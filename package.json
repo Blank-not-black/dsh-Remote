@@ -1,7 +1,7 @@
 {
   "name": "dsh-remote",
-  "version": "0.9.2-rc.3",
-  "androidVersionCode": 8080,
+  "version": "0.9.2-rc.4",
+  "androidVersionCode": 8081,
   "private": true,
   "dsh": {
     "bundle": {
@@ -16,7 +16,7 @@
     }
   },
   "description": "DSH Remote：DeepSeek Harness 手机远程控制台，查看会话、接审批、回答提问、继续对话与收发文件；内置网关，支持 Android 与手机/桌面 WebUI。",
-  "updateNotes": "基础云中转可在对话中上传单个不超过 5 MB 的文件；有文件传输权限的连接可上传小于 30 MB 的对话附件。修复会话图片附件保存、手机窄屏诊疗浮层顶部遮挡以及跨域文件上传中断。排队时收起未开启的 Plan 卡片，并调整虹夏、凉和喜多皮肤的半透明效果。",
+  "updateNotes": "基础云中转可在对话和手机文件页上传单个不超过 5 MB 的文件。超限的静态 JPEG、PNG 和 WebP 图片会在设备上尝试压缩，保留原图；有文件传输权限的连接可上传小于 30 MB 的对话附件。修复会话图片附件保存、手机窄屏诊疗浮层顶部遮挡以及跨域文件上传中断。排队时收起未开启的 Plan 卡片，并调整虹夏、凉和喜多皮肤的半透明效果。",
   "bin": "gateway.js",
   "pkg": {
     "assets": [

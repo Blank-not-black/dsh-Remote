@@ -91,6 +91,64 @@
  const tr = (zh, en) => root.I18N?.lang === 'en' ? en : zh
  const basicSizeError = () => tr('基础中转的对话附件每个最多 5 MB', 'Basic relay allows up to 5 MB per chat attachment')
 
+ async function staticRasterType(file) {
+  const header = new Uint8Array(await file.slice(0, 32).arrayBuffer())
+  const ascii = (data, start, count) => String.fromCharCode(...data.subarray(start, start + count))
+  if (header[0] === 255 && header[1] === 216 && header[2] === 255) return 'image/jpeg'
+  if (ascii(header, 0, 4) === 'RIFF' && ascii(header, 8, 4) === 'WEBP') {
+   const chunk = ascii(header, 12, 4)
+   if (chunk === 'VP8 ' || chunk === 'VP8L' || (chunk === 'VP8X' && !(header[20] & 2))) return 'image/webp'
+  }
+  if (header[0] !== 137 || ascii(header, 1, 3) !== 'PNG') return ''
+  // The animation control chunk must precede the first PNG image data.
+  for (let offset = 8, count = 0; offset + 8 <= file.size && count < 128; count++) {
+   const chunk = new Uint8Array(await file.slice(offset, offset + 8).arrayBuffer())
+   const kind = ascii(chunk, 4, 4)
+   if (kind === 'IDAT') return 'image/png'
+   if (kind === 'acTL' || kind === 'IEND') return ''
+   offset += new DataView(chunk.buffer).getUint32(0) + 12
+  }
+  return ''
+ }
+
+ async function compressImage(file, limit) {
+  if (file.size <= limit) return file
+  if (!root.createImageBitmap || file.size > 64 * 1024 * 1024) return null
+  let image
+  try {
+   const type = await staticRasterType(file)
+   if (!type) return null
+   image = await root.createImageBitmap(file)
+   if (image.width * image.height > 64_000_000) return null
+   const canvas = root.document.createElement('canvas')
+   const drawing = canvas.getContext('2d')
+   let scale = Math.min(1, 3072 / Math.max(image.width, image.height))
+   const formats = type === 'image/png' ? ['image/png', 'image/webp'] : [type]
+   for (let attempt = 0; attempt < 5; attempt++, scale *= .72) {
+    canvas.width = Math.max(1, Math.round(image.width * scale))
+    canvas.height = Math.max(1, Math.round(image.height * scale))
+    drawing.drawImage(image, 0, 0, canvas.width, canvas.height)
+    for (const format of formats) {
+     for (const quality of format === 'image/png' ? [undefined] : [.9, .76, .6]) {
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, format, quality))
+      if (blob?.type !== format) break
+      if (blob.size && blob.size <= limit) {
+       const name = format === type ? file.name : file.name.replace(/\.[^./\\]+$/, '') + '.webp'
+       return new root.File([blob], name, { type: format, lastModified: file.lastModified })
+      }
+     }
+    }
+   }
+  } catch {} finally { image?.close() }
+  return null
+ }
+
+ const compressedLabel = (before, after) => {
+  const sizes = [before.size, after.size].map(bytes => (bytes / 1_000_000).toFixed(2) + ' MB')
+  return tr('图片已压缩', 'Image compressed') + ' · ' + sizes.join(' → ')
+ }
+
+ const uploadLimit = scope => scope.fileLimit === BASIC_UPLOAD_BYTES ? BASIC_UPLOAD_BYTES : MAX_UPLOAD_BYTES - 1
  function uploadSizeError(file, scope) {
   if (scope.fileLimit === BASIC_UPLOAD_BYTES && file.size > BASIC_UPLOAD_BYTES) return basicSizeError()
   if (file.size >= MAX_UPLOAD_BYTES) return tr('文件须小于 30 MB', 'Each file must be smaller than 30 MB')
@@ -98,12 +156,12 @@
  }
 
  function bindComposer({ button, input, list, capture, allowed, notice, onPick }) {
-  let pickedScope, controller, rendered
+  let pickedScope, controller, rendered, preparing
   let pending = []
 
   function refresh() {
    button.classList.toggle('hidden', !allowed())
-   button.disabled = !!controller
+   button.disabled = !!(controller || preparing)
    list.classList.toggle('hidden', pending.length === 0)
    const html = pending.map(({ file }, index) => `
     <span class="composer-file" title="${esc(file.name)}">
@@ -114,30 +172,38 @@
   }
 
   button.addEventListener('click', () => {
-   if (!allowed() || controller) return
+   if (!allowed() || controller || preparing) return
    pickedScope = capture()
    onPick?.()
    input.click()
   })
-  input.addEventListener('change', () => {
+  input.addEventListener('change', async () => {
    const chosen = Array.from(input.files || [])
    input.value = ''
    const scope = pickedScope
    pickedScope = null
    if (!scope?.valid() || !allowed()) return
-   for (const file of chosen) {
-    const sizeError = uploadSizeError(file, scope)
-    if (sizeError) {
-     notice(sizeError + ' · ' + file.name, 'err')
-     continue
-    }
-    if (pending.length >= MAX_DRAFT_FILES) {
-     notice(tr('每条消息最多添加 20 个文件', 'Add up to 20 files per message'), 'err')
-     break
-    }
-    pending.push({ file })
-   }
+   const batch = preparing = {}
    refresh()
+   try {
+    for (const original of chosen) {
+     if (pending.length >= MAX_DRAFT_FILES) {
+      notice(tr('每条消息最多添加 20 个文件', 'Add up to 20 files per message'), 'err')
+      break
+     }
+     const limit = uploadLimit(scope)
+     const file = original.size > limit ? await compressImage(original, limit) : original
+     if (preparing !== batch || !scope.valid() || !allowed()) return
+     if (!file) {
+      notice(uploadSizeError(original, scope) + ' · ' + original.name, 'err')
+      continue
+     }
+     if (file !== original) notice(compressedLabel(original, file), 'ok')
+     pending.push({ file })
+    }
+   } finally {
+    if (preparing === batch) { preparing = null; refresh() }
+   }
   })
   list.addEventListener('click', event => {
    const remove = event.target.closest?.('[data-remove-chat-file]')
@@ -208,15 +274,17 @@
   refresh()
   return {
    refresh, stage, items: () => pending.slice(), has: items => items.every(item => pending.includes(item)),
+   isPreparing: () => !!preparing,
    discard(items) { pending = pending.filter(item => !items.includes(item)); refresh() },
    clear() {
     controller?.abort()
     controller = null
+    preparing = null
     pickedScope = null
     pending = []
     refresh()
    },
   }
  }
- return {pathOf,relativePath,render,bind,bindComposer}
+ return {pathOf,relativePath,render,bind,bindComposer,compressImage,compressedLabel}
 })

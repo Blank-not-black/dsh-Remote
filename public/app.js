@@ -176,6 +176,7 @@ for (const key of ['server', 'token']) {
       state.queues = {}; state.jobs = {}; state.compactions = {}; state.compactionTerminals = {}; state.compactionSeqs = {}; state.compactionBootAt = Date.now(); state.pendingCommands = {}; state.sessionTurnTimes = {}
       state.sessionActivity = new Set(); state.pendingPrompts = new Set()
       state.fs.path = null; state.fs.initial = null; state.fs.loaded = false; state.fs.roots = []; state.fs.rootIndex = 0
+      state.fs.preparing = null
       state.wb = null; state.wbProjects = []; state.wbArchived = []; state.wbPinned = []; state.workspaceFilter = ''; state.fs.workspaceId = ''; clearTimeout(scheduleHistoryCacheSave._t)
       window.DshPluginCenter?.close()
       window.DshInsights?.close()
@@ -4297,6 +4298,7 @@ function renderComposerImages() {
 }
 
 function clearComposerImages() {
+  state.composerImagePreparing = null
   state.composerImages.splice(0).forEach(item => { try { URL.revokeObjectURL(item.url) } catch {} })
   renderComposerImages()
 }
@@ -4310,20 +4312,34 @@ function removeComposerImage(id) {
   toast(t('composer.imageRemoved'), 'ok')
 }
 
-function addComposerImages(files) {
+async function addComposerImages(files) {
   const incoming = Array.from(files || []).filter(Boolean)
-  if (!incoming.length) return
+  if (!incoming.length || state.composerImagePreparing) return
   if (state.composerImages.length + incoming.length > 20) {
     toast(t('composer.imageLimit', { count: 20 }), 'err')
     return
   }
-  for (const file of incoming) {
-    if (!imageTypeOk(file.type)) { toast(t('composer.imageUnsupported'), 'err'); continue }
-    if (file.size > 3.5 * 1024 * 1024) { toast(t('composer.imageTooLarge', { size: '3.5 MB' }), 'err'); continue }
-    state.composerImages.push({ id: uuid(), file, url: URL.createObjectURL(file) })
+  const connection = captureConnection(), sessionId = state.current
+  const batch = state.composerImagePreparing = {}
+  let added = 0
+  try {
+    for (const original of incoming) {
+      if (!imageTypeOk(original.type)) { toast(t('composer.imageUnsupported'), 'err'); continue }
+      const limit = 3.5 * 1024 * 1024
+      const file = original.size > limit ? await window.DshChatFiles?.compressImage(original, limit) : original
+      if (state.composerImagePreparing !== batch || !connection.valid() || state.current !== sessionId) return
+      if (!file) { toast(t('composer.imageTooLarge', { size: '3.5 MB' }), 'err'); continue }
+      if (file !== original) toast(window.DshChatFiles.compressedLabel(original, file), 'ok')
+      state.composerImages.push({ id: uuid(), file, url: URL.createObjectURL(file) })
+      added++
+    }
+  } finally {
+    if (state.composerImagePreparing === batch) {
+      state.composerImagePreparing = null
+      renderComposerImages()
+    }
   }
-  renderComposerImages()
-  if (incoming.length) toast(t('composer.imageAdded'), 'ok')
+  if (added && incoming.every(file => file.size <= 3.5 * 1024 * 1024)) toast(t('composer.imageAdded'), 'ok')
 }
 
 function dataUrlToFile(dataUrl, name = 'photo.jpg') {
@@ -4592,6 +4608,10 @@ async function encodeComposerImagesFor(images) {
 }
 
 async function sendMessage(requestedMode) {
+  if (state.composerFiles?.isPreparing?.() || state.composerImagePreparing) {
+    toast(t('composer.compressingImage'), 'err')
+    return
+  }
   const input = $('composer-input')
   if (typeof window !== 'undefined') window.DshSlashSuggestions?.close()
   const originalText = input.value
@@ -6412,11 +6432,21 @@ async function hashFsRange(file, hasher, start, end, up) {
   }
 }
 
-function uploadFsFile(file) {
+async function uploadFsFile(file) {
   if (!file) return
   if (!state.token) { toast(t('fs.noTokenToast'), 'err'); showView('view-settings'); return }
-  if (file.size > 2 * 1024 * 1024 * 1024) { toast(t('fs.tooLarge'), 'err'); return }
-  if (state.fs.upload?.active) { toast(t('fs.uploadBusy'), 'err'); return }
+  if (state.fs.upload?.active || state.fs.preparing) { toast(t('fs.uploadBusy'), 'err'); return }
+  const limit = activeGatewayHealth({ allowStale: true })?.capabilities?.filePageUploadMaxBytes || 2 * 1024 * 1024 * 1024
+  if (file.size > limit) {
+    const connection = captureConnection(), path = state.fs.path
+    const batch = state.fs.preparing = {}
+    const original = file
+    try { file = await window.DshChatFiles?.compressImage(original, limit) }
+    finally { if (state.fs.preparing === batch) state.fs.preparing = null }
+    if (!connection.valid() || path !== state.fs.path || state.fs.upload?.active) return
+    if (!file) { toast(t(limit === 5_000_000 ? 'fs.basicUploadLimit' : 'fs.tooLarge'), 'err'); return }
+    toast(window.DshChatFiles.compressedLabel(original, file), 'ok')
+  }
 
   const prev = state.fs.upload
   if (prev && prev.path === state.fs.path && prev.name === file.name && prev.size === file.size) {
@@ -6641,7 +6671,7 @@ async function runFsUpload(up) {
     }
     up.paused = true
     setFsButtons(true, true)
-    toast(t('fs.uploadInterrupted', { msg: e.message }), 'err')
+    toast(t('fs.uploadInterrupted', { msg: e.message === 'BASIC_UPLOAD_TOO_LARGE' ? t('fs.basicUploadLimit') : e.message }), 'err')
   } finally {
     up.active = false
   }

@@ -2967,6 +2967,7 @@ async function waitCommandOperation(sessionId, initial, connection) {
 }
 
 async function sendMessage(requestedMode = 'queue') {
+  if (state.composerFiles?.isPreparing?.()) { toast(t('ds.compressingImage'), 'err'); return }
   if (typeof window !== 'undefined') window.DshSlashSuggestions?.close()
   if (state.byId.get(state.current)?.origin === 'subagent') { toast('子代理记录为只读 / Subagent records are read only'); return false }
   const input = $('composer')

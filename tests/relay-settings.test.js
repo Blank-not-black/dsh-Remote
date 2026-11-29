@@ -313,7 +313,7 @@ test('relay settings distinguishes service-month quota from the legacy daily all
 test('basic plan restrictions are visible before the first cloud usage update',async()=>{
   const h=harness(async()=>response({...initial,configured:true,phase:'connecting',quotaPeriod:'month',monthlyLimitBytes:5e9,fileTransfer:false,quotaPending:true}))
   await next();await next()
-  assert.ok(h.nodes().some(node=>!node.hidden&&node.textContent.includes('一个服务月 5 GB')&&node.textContent.includes('5 MB 以内的对话附件')))
+  assert.ok(h.nodes().some(node=>!node.hidden&&node.textContent.includes('一个服务月 5 GB')&&node.textContent.includes('单个文件最多 5 MB')))
   assert.ok(h.nodes().some(node=>node.textContent.includes('等待云端确认')))
   h.component.destroy()
 })

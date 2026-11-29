@@ -9,7 +9,7 @@ const { FileRate } = require('./file-rate.cjs')
 const { Registry, fault, live, isEarlyTest, signingText } = require('./registry.cjs')
 const { line, send, link } = require('./wire.cjs')
 const { DailyQuota, MonthlyQuota, meteredSocket } = require('./quota.cjs')
-const { basicPolicy, imageResponse, basicBody, basicChatUpload, relayFileRequest } = require('./basic-policy.cjs')
+const { basicPolicy, imageResponse, basicBody, basicUploadRequest, relayFileRequest } = require('./basic-policy.cjs')
 const { basicHttp, rejectOverrides, validateOperation, validateResponse, ByteLimit } = require('./basic-http.cjs')
 const { createTrafficMonitor } = require('./traffic-alert.cjs')
 const { createOperationsNotifier, hermesAlertDelivery } = require('./operations.cjs')
@@ -326,7 +326,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       basic = registry.get(r.id)?.plan === 'sponsor-basic'
       if (r.e2ee) throw fault('E2EE_TRANSPORT_REQUIRED', 426)
       if (basic) monitor.request(r)
-      const sponsorFile = basic && relayFileRequest(req) && (usage(r).fileTransfer === true || basicChatUpload(req))
+      const sponsorFile = basic && relayFileRequest(req) && (usage(r).fileTransfer === true || basicUploadRequest(req))
       if (sponsorFile) rejectOverrides(req)
       const fallback = basic && !sponsorFile
       const policy = fallback ? basicHttp(req) : null

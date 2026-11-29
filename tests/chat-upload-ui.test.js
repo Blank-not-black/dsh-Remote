@@ -9,7 +9,7 @@ function fixture(upload, fileLimit) {
   function node() {
     const listeners = {}
     return { classList: { toggle() {} }, addEventListener(name, fn) { listeners[name] = fn },
-      click() { listeners.click?.({}) }, change() { listeners.change() } }
+      click() { listeners.click?.({}) }, change() { return listeners.change() } }
   }
   const button = node(), input = node(), list = node()
   const notices = [], requests = []
@@ -31,13 +31,13 @@ function fixture(upload, fileLimit) {
     allowed: () => !!session, notice: (...args) => notices.push(args),
   })
   return { draft, notices, requests, list, input, button, changeSession(id) { session = id; draft.clear() },
-    choose(...files) { button.click(); input.files = files; input.change() } }
+    choose(...files) { button.click(); input.files = files; return input.change() } }
 }
 
 test('valid attachments remain local until send, then use a binary upload and the Host receipt', async () => {
   const h = fixture()
   const file = new File(['file bytes'], '报告 <draft>.pdf')
-  h.choose(file, { size: 30_000_000, name: 'large.bin' })
+  await h.choose(file, { size: 30_000_000, name: 'large.bin' })
   assert.equal(h.draft.items().length, 1)
   assert.equal(h.requests.length, 0)
   assert.match(h.notices[0][0], /小于 30 MB/)
@@ -55,9 +55,9 @@ test('valid attachments remain local until send, then use a binary upload and th
   assert.equal(h.draft.items().length, 0)
 })
 
-test('the basic relay draft accepts exactly 5 MB and rejects the next byte before uploading', () => {
+test('the basic relay draft accepts exactly 5 MB and rejects the next byte before uploading', async () => {
   const h = fixture(undefined, 5_000_000)
-  h.choose({ size: 5_000_000, name: 'limit.bin' }, { size: 5_000_001, name: 'too-large.bin' })
+  await h.choose({ size: 5_000_000, name: 'limit.bin' }, { size: 5_000_001, name: 'too-large.bin' })
   assert.equal(h.draft.items().length, 1)
   assert.match(h.list.innerHTML, /limit\.bin/)
   assert.equal(h.requests.length, 0)

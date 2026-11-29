@@ -8,7 +8,7 @@ const { loadIdentity, HOSTNAME } = require('./e2ee-identity.cjs')
 const { createPairing } = require('./e2ee-channel.cjs')
 const { E2eeEndpoint } = require('./e2ee-endpoint.cjs')
 const { DeviceStore } = require('./e2ee-devices.cjs')
-const { BASIC_CHAT_UPLOAD_BYTES } = require('./basic-policy.cjs')
+const { BASIC_UPLOAD_BYTES } = require('./basic-policy.cjs')
 const DEFAULT_ORIGIN = 'https://relay-pilot.blankalwaysgoeson.site'
 
 // Runs inside the gateway process: no launcher, scheduled task or runtime install.
@@ -45,9 +45,9 @@ class RelayHost {
   fullFileAccess() {
     return this.daily?.fileTransfer === true && this.daily.resetsAt > Date.now()
   }
-  chatUploadLimit(req) {
+  uploadLimit(req) {
     return this.isRelayRequest(req) && this.config?.quotaPeriod === 'month' && !this.fullFileAccess()
-      ? BASIC_CHAT_UPLOAD_BYTES : null
+      ? BASIC_UPLOAD_BYTES : null
   }
   status() {
     const config = this.config

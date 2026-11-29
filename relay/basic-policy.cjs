@@ -2,7 +2,7 @@
 const { fault } = require('./registry.cjs')
 const IMAGE = /^image\/(?:png|jpeg|gif|webp)$/
 const IMAGE_MAX = 12 * 1024 * 1024
-const BASIC_CHAT_UPLOAD_BYTES = 5_000_000
+const BASIC_UPLOAD_BYTES = 5_000_000
 const ROUTING_OVERRIDES = ['x-http-method', 'x-http-method-override', 'x-method-override', 'x-original-url', 'x-rewrite-url', 'x-forwarded-uri', 'x-forwarded-prefix']
 function rejectOverrides(req) {
   if (ROUTING_OVERRIDES.some(name => Object.hasOwn(req.headers, name))) throw fault('RELAY_ROUTING_OVERRIDE_NOT_ALLOWED', 403)
@@ -17,23 +17,43 @@ function relayFileRequest(req) {
     req.method === 'POST' && FILE_WRITES.has(route)
 }
 
-function basicChatUpload(req) {
-  if (!['POST', 'OPTIONS'].includes(req.method) || !req.url.startsWith('/fs/upload?')) return false
+function exactQuery(query, required, optional = []) {
+  return required.every(name => query.getAll(name).length === 1)
+    && [...query.keys()].every(name => required.includes(name) || optional.includes(name) && query.getAll(name).length === 1)
+}
+
+function basicUploadRequest(req) {
+  const route = req.url.split('?', 1)[0]
+  const preflight = req.method === 'OPTIONS'
+  const method = preflight ? req.headers['access-control-request-method'] : req.method
+  const length = req.headers['content-length']
+  if (req.headers['transfer-encoding']) return false
+  const empty = length === undefined || length === '0'
+  if (route === '/fs/list') return method === 'GET' && empty
+  if (!['/fs/upload', '/fs/upload-probe', '/fs/upload-control'].includes(route)) return false
   const query = new URL(req.url, 'http://relay.invalid').searchParams
-  const names = ['chatSessionId', 'fileName', 'uploadId', 'size', 'offset']
-  if (query.size !== names.length || names.some(name => query.getAll(name).length !== 1)) return false
-  if (!query.get('chatSessionId') || !query.get('fileName') || !/^[a-f0-9]{32}$/.test(query.get('uploadId'))) return false
+  const fileTarget = ['path', 'name', 'session']
+  if (route === '/fs/upload-probe') {
+    return method === 'GET' && empty && exactQuery(query, fileTarget, ['size'])
+  }
+  if (method !== 'POST') return false
+  if (route === '/fs/upload-control') {
+    return empty && exactQuery(query, [...fileTarget, 'action']) && query.get('action') === 'cancel'
+  }
+  const chat = query.has('chatSessionId')
+  if (chat) {
+    if (!exactQuery(query, ['chatSessionId', 'fileName', 'uploadId', 'size', 'offset'])
+        || !query.get('chatSessionId') || !query.get('fileName') || !/^[a-f0-9]{32}$/.test(query.get('uploadId'))) return false
+  } else if (!exactQuery(query, [...fileTarget, 'size', 'offset'], ['finish', 'sha256', 'overwrite'])
+      || fileTarget.some(key => !query.get(key))) return false
   const size = Number(query.get('size')), offset = Number(query.get('offset'))
   if (!/^\d+$/.test(query.get('size')) || !/^\d+$/.test(query.get('offset'))
       || !Number.isSafeInteger(size) || !Number.isSafeInteger(offset) || offset > size) return false
-  if (size > BASIC_CHAT_UPLOAD_BYTES) throw fault('BASIC_CHAT_UPLOAD_TOO_LARGE', 413)
-  if (req.headers['transfer-encoding']) return false
-  const length = req.headers['content-length']
-  if (req.method === 'OPTIONS') {
-    return req.headers['access-control-request-method'] === 'POST' && (length === undefined || length === '0')
-  }
-  return req.headers['content-type'] === 'application/octet-stream' && /^\d+$/.test(length || '')
-    && Number(length) <= size - offset && (Number(length) > 0 || size === 0)
+  if (size > BASIC_UPLOAD_BYTES) throw fault(chat ? 'BASIC_CHAT_UPLOAD_TOO_LARGE' : 'BASIC_UPLOAD_TOO_LARGE', 413)
+  if (preflight) return empty
+  const type = req.headers['content-type']
+  return (type === 'application/octet-stream' || !chat && type === undefined) && /^\d+$/.test(length || '')
+    && Number(length) <= size - offset && (!chat || Number(length) > 0 || size === 0)
 }
 
 function basicPolicy(req) {
@@ -93,4 +113,4 @@ async function basicBody(req) {
   if (url.pathname === '/api/operations' && /^(?:session[./](?:attachment|export)|files?[./])/.test(String(value?.method))) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
   return raw
 }
-module.exports = { BASIC_CHAT_UPLOAD_BYTES, basicPolicy, imageResponse, basicBody, basicChatUpload, relayFileRequest, rejectOverrides }
+module.exports = { BASIC_UPLOAD_BYTES, basicPolicy, imageResponse, basicBody, basicUploadRequest, relayFileRequest, rejectOverrides }

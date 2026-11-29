@@ -360,6 +360,7 @@ for (const encrypted of [false, true]) test(`basic chat uploads and full pack tr
     : request(f.port, host.domain, route, { token: host.token, ...options })
 
   assert.equal((await open('/fs/file?path=report.txt')).status, 403)
+  assert.equal((await open('/fs/list?path=docs')).status, 200)
   const chatUpload = size => '/fs/upload?' + new URLSearchParams({ chatSessionId: 'fixture', fileName: 'report.txt', uploadId: 'f'.repeat(32), size, offset: 0 })
   const data = 'conversation file'
   const uploadOptions = { method: 'POST', data, headers: { 'content-type': 'application/octet-stream', 'content-length': String(Buffer.byteLength(data)) } }
@@ -378,6 +379,15 @@ for (const encrypted of [false, true]) test(`basic chat uploads and full pack tr
   assert.equal(basicChat.status, 200)
   assert.equal(JSON.parse(basicChat.body).bytes, Buffer.byteLength(data))
   assert.ok(f.broker.monthlyQuota.view(id).usedBytes >= Buffer.byteLength(data))
+  const target = 'path=docs&name=report.txt&session=fixture-upload'
+  assert.equal((await open('/fs/upload-probe?' + target)).status, 200)
+  assert.equal((await open('/fs/upload-control?' + target + '&action=cancel', { method: 'POST' })).status, 200)
+  const workspaceUpload = size => '/fs/upload?' + target + '&offset=0&size=' + size
+  assert.equal((await open(workspaceUpload(5_000_000), uploadOptions)).status, 200)
+  assert.equal((await open(workspaceUpload(5_000_001), uploadOptions)).status, 413)
+  assert.equal((await open(workspaceUpload(1), uploadOptions)).status, 403, 'body cannot exceed the declared remaining size')
+  assert.equal((await open('/fs/upload?' + target, uploadOptions)).status, 403, 'no raw upload with an unspecified total')
+  assert.equal((await open('/fs/mkdir?path=docs&name=new', { method: 'POST' })).status, 403)
   f.registry.change(state => {
     const grant = state.grants.find(item => item.id === id)
     grant.sponsorPeriods = [{ startsAt: grant.periodStartsAt, expiresAt: grant.expiresAt, anchorDay: 23, packIds: ['order:0:0'] }]
@@ -1213,7 +1223,7 @@ test('three-role sponsor flow issues, binds, meters and revokes one gateway thro
   const { code } = (await api('applications/' + draft.id + '/claim', draft.token)).data
   const gateway = http.createServer((req, res) => {
     res.writeHead(req.headers.authorization === 'Bearer ' + access ? 200 : 401, { 'content-type': 'application/json' })
-    res.end(JSON.stringify({ ok: true, chatFileUploadMaxBytes: host.chatUploadLimit(req) }))
+    res.end(JSON.stringify({ ok: true, chatFileUploadMaxBytes: host.uploadLimit(req) }))
   })
   const port = await listen(gateway)
   const host = new RelayHost({ root: path.join(f.root, 'host'), gateway: 'http://127.0.0.1:' + port, origin: 'https://localhost:' + f.port, ca: cert, e2eeEnabled: false })
@@ -1230,13 +1240,13 @@ test('three-role sponsor flow issues, binds, meters and revokes one gateway thro
   assert.equal(JSON.parse(health.body).chatFileUploadMaxBytes, 5_000_000)
   const local = await fetch('http://127.0.0.1:' + port + '/health', { headers: { authorization: 'Bearer ' + access } })
   assert.equal((await local.json()).chatFileUploadMaxBytes, null)
-  assert.equal((await tenant('/fs/list')).status, 403)
-  assert.equal((await tenant('/fs/list')).status, 403)
+  assert.equal((await tenant('/fs/preview')).status, 403)
+  assert.equal((await tenant('/fs/preview')).status, 403)
   assert.equal((await tenant('/health')).status, 200)
   const { applications: [reviewed], alerts } = (await api('admin/applications', admin)).data
   assert.deepEqual(alerts.map(alert => alert.event), ['SPONSOR_RELAY_POLICY_REJECTIONS', 'SPONSOR_RELAY_REQUEST_SURGE'])
   assert.ok(alerts.every(alert => alert.grantId === reviewed.grantId && alert.count === 2))
-  assert.doesNotMatch(JSON.stringify(alerts), /\/fs\/list|three-role-access-token/)
+  assert.doesNotMatch(JSON.stringify(alerts), /\/fs\/preview|three-role-access-token/)
   assert.equal((await api('admin/applications', draft.token)).status, 401)
   assert.equal((await api('config')).data.alerts, undefined)
   assert.equal(reviewed.usage.period, 'month'); assert.equal(reviewed.usage.online, true); assert.equal(reviewed.usage.limitBytes, 5e9)
@@ -1291,7 +1301,7 @@ test('sponsor diagnostics distinguish relayed 503, broker capacity, client rejec
   }
   const tenant = (route, options = {}, host = alpha) => request(f.port, host.domain, route, { token: host.token, agent: false, ...options })
   const readAdmin = token => request(f.port, 'localhost', '/sponsor/api/admin/applications', { token })
-  assert.equal((await tenant('/fs/list')).status, 403)
+  assert.equal((await tenant('/fs/preview')).status, 403)
   for (let attempt = 0; attempt < 3; attempt++) {
     const response = await tenant('/health')
     assert.equal(response.status, 503)
