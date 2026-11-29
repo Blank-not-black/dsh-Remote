@@ -1683,7 +1683,7 @@ function onMuxFrame(full) {
     renderNotifStack(); if (typeof refreshPlanReview === 'function') refreshPlanReview(); return
   }
   if (f.type === 'session/queue') {
-    if (hostQueue?.accept(f.sessionId, f.seq) !== false) state.queues[f.sessionId] = f.items || []
+    if (hostQueue?.accept(f.sessionId, f.seq) !== false) setSessionQueue(f.sessionId, f.items || [])
     renderQueue(); return
   }
   if (f.type === 'session/projection') {
@@ -3067,11 +3067,18 @@ function updateComposerStatus() {
     : t('ds.composerRunning')
   updateSessionActions()
 }
+function setSessionQueue(sessionId, items) {
+  const previous = state.queues[sessionId]
+  state.queues[sessionId] = items
+  const hasPending = window.DshPlanReview?.hasPendingMessages
+  if (sessionId === state.current && hasPending && hasPending(previous) !== hasPending(items)) refreshPlanReview()
+}
+
 const hostAccess = connection => window.DshHostQueue.readAccess(connection, apiUrl)
 const hostQueue = window.DshHostQueue?.create({ rpc, access: hostAccess, capture: captureConnection, box: () => $('queue-dock'),
   session: () => state.current, items: () => state.queues[state.current], running: () => !!state.byId.get(state.current)?.running,
   apply(sessionId, snapshot) {
-    state.queues[sessionId] = snapshot.items
+    setSessionQueue(sessionId, snapshot.items)
     const session = state.byId.get(sessionId)
     if (session) session.running = snapshot.running
   },
@@ -3640,6 +3647,7 @@ function planReviewSnapshot(sessionId) {
   const plan = session?.projections?.values?.plan
   return {
     plan,
+    queue: state.queues[sessionId],
     questions: (state.questions || []).filter(frame => String(frame?.sessionId || '') === String(sessionId || '')),
     connected: !!state.streamsOk?.mux,
     readOnly: false,
@@ -3649,9 +3657,7 @@ function planReviewSnapshot(sessionId) {
 
 function updatePlanReviewVisibility(view) {
   if (!planReviewHost) return
-  const visible = !!(view?.plan?.supported || view?.review || (Array.isArray(view?.plans) && view.plans.length)
-    || (state.current && state.history.loaded))
-  planReviewHost.classList.toggle('hidden', !visible)
+  planReviewHost.classList.toggle('hidden', !window.DshPlanReview.hasContent(view))
 }
 
 function refreshPlanReview() {

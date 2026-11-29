@@ -2232,7 +2232,7 @@ function onMuxFrame(full) {
     renderPending(); if (typeof refreshPlanReview === 'function') refreshPlanReview(); return
   }
   if (f.type === 'session/queue') {
-    if (hostQueue?.accept(f.sessionId, f.seq) !== false) state.queues[f.sessionId] = f.items || []
+    if (hostQueue?.accept(f.sessionId, f.seq) !== false) setSessionQueue(f.sessionId, f.items || [])
     renderQueue(); return
   }
   if (f.type === 'session/jobs') { state.jobs[f.sessionId] = f.jobs || []; renderJobs(); return }
@@ -4933,6 +4933,7 @@ function planReviewSnapshot(sessionId) {
   const plan = session?.projections?.values?.plan
   return {
     plan,
+    queue: state.queues[sessionId],
     questions: (state.questions || []).filter(frame => String(frame?.sessionId || '') === String(sessionId || '')),
     connected: !!state.streamsOk?.mux,
     readOnly: false,
@@ -4942,12 +4943,7 @@ function planReviewSnapshot(sessionId) {
 
 function updatePlanReviewVisibility(view) {
   if (!planReviewHost) return
-  // The controller decides whether a disconnected session still has a plan to show.
-  const decide = window.DshPlanReview?.hasContent
-  const visible = typeof decide === 'function'
-    ? !!decide(view)
-    : !!(view?.plan?.supported || view?.review || (Array.isArray(view?.plans) && view.plans.length))
-  planReviewHost.classList.toggle('hidden', !visible)
+  planReviewHost.classList.toggle('hidden', !window.DshPlanReview.hasContent(view))
 }
 
 function refreshPlanReview() {
@@ -5835,11 +5831,18 @@ async function submitQuestion() {
 }
 
 /* ---------------- 后台任务 ---------------- */
+function setSessionQueue(sessionId, items) {
+  const previous = state.queues[sessionId]
+  state.queues[sessionId] = items
+  const hasPending = window.DshPlanReview?.hasPendingMessages
+  if (sessionId === state.current && hasPending && hasPending(previous) !== hasPending(items)) refreshPlanReview()
+}
+
 const hostAccess = connection => window.DshHostQueue.readAccess(connection, apiUrl)
 const hostQueue = window.DshHostQueue?.create({ rpc, access: hostAccess, capture: captureConnection, box: () => $('queue-dock'),
   session: () => state.current, items: () => state.queues[state.current], running: () => !!state.byId.get(state.current)?.running,
   apply(sessionId, snapshot) {
-    state.queues[sessionId] = snapshot.items
+    setSessionQueue(sessionId, snapshot.items)
     const session = state.byId.get(sessionId)
     if (session) session.running = snapshot.running
   },
@@ -6453,8 +6456,7 @@ async function runFsUpload(up) {
     xhr.setRequestHeader('authorization', 'Bearer ' + state.token)
     xhr.setRequestHeader('x-dsh-remote-client', CAP?.isNativePlatform?.() ? 'app' : 'web')
     if (CLIENT_ID) xhr.setRequestHeader('x-dsh-remote-client-id', CLIENT_ID)
-    if (params.offset != null) xhr.setRequestHeader('Upload-Offset', String(params.offset))
-    if (params.size != null) xhr.setRequestHeader('Upload-Length', String(params.size))
+    // Offset and size are already included in the URL for every resumable chunk.
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) {
         const loaded = up.offset + Math.min(e.loaded, e.total)

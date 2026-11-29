@@ -93,6 +93,10 @@
     return null
   }
 
+  function hasPendingMessages(items) {
+    return safeArray(items).some(item => item?.placement === 'queued' || item?.placement === 'steering')
+  }
+
   /**
    * Derive everything the chip renders, including why an action is unavailable.
    * The returned `action.kind` is `enter` or `exit`; a pending selection disables
@@ -109,7 +113,7 @@
     // Disconnected sessions must not surface a stale Plan card when neither is true.
     const exists = plan.supported && (plan.active || plan.pending)
     const state = {
-      supported, connected, readOnly, exists,
+      supported, connected, readOnly, exists, queuePending: hasPendingMessages(snap.queue),
       active: plan.active, pending: plan.pending, target: plan.target,
       status: 'unsupported', label: '', hint: '', action: null,
     }
@@ -263,8 +267,7 @@
 
   function statusHtml(view) {
     const state = view.plan
-    // There is nothing to show while disconnected and no plan was ever active or pending.
-    if (state.status === 'disconnected' && !state.exists) return ''
+    if (!showsStatus(state)) return ''
     const reviewClass = view.review ? ' dr-plan-status--review' : ''
     const action = state.action
     const button = action
@@ -342,20 +345,18 @@
     return `<div class="dr-plan" data-dr-plan-root>${statusHtml(view)}${noticeHtml(view)}${reviewHtml(view)}${historyHtml(view.plans)}</div>`
   }
 
-  /**
-   * Whether the plan section has anything meaningful to show. Kept outside the
-   * DOM so the app can hide the whole section when a disconnected session has
-   * no plan and no review/history to display.
-   */
+  function showsStatus(plan) {
+    if (!plan) return false
+    if (plan.exists) return true
+    if (plan.queuePending || plan.status === 'disconnected') return false
+    return plan.supported || plan.status === 'unsupported'
+  }
+
   function hasContent(view) {
     if (!view || typeof view !== 'object') return false
     if (view.review) return true
     if (Array.isArray(view.plans) && view.plans.length) return true
-    const plan = view.plan
-    if (!plan || typeof plan !== 'object') return false
-    if (!plan.supported) return plan.status === 'unsupported'
-    if (plan.status === 'disconnected') return plan.exists === true
-    return true
+    return !!showsStatus(view.plan)
   }
 
   /* --------------------------------------------------------------- controller */
@@ -633,7 +634,7 @@
 
   const api = {
     MAX_HISTORY,
-    normalizePlan, describePlan, planReviewOf, reviewFromFrame, historyPlans, hasContent,
+    normalizePlan, describePlan, planReviewOf, reviewFromFrame, historyPlans, hasContent, hasPendingMessages,
     statusHtml, reviewHtml, historyHtml, noticeHtml, viewHtml,
     create, init: create, bind, esc, firstHeading,
   }

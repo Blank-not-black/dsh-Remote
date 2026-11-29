@@ -901,6 +901,33 @@ test('相同续传分片并发写入返回 409，不能截断正在写入的分�
   } finally { pending.destroy() }
 })
 
+test('Capacitor 跨域上传允许旧客户端的续传请求头，其他来源仍需授权', async () => {
+  const name = 'cors-upload.bin'
+  const session = 'cors-upload'
+  const url = fsUrl('/fs/upload', { path: tmpRoot, name, session })
+  const origin = 'https://localhost'
+  const requested = ['authorization', 'upload-offset', 'upload-length', 'x-dsh-remote-client', 'x-dsh-remote-client-id']
+  const preflight = origin => fetch(url, { method: 'OPTIONS', headers: {
+    origin, 'access-control-request-method': 'POST', 'access-control-request-headers': requested.join(','),
+  } })
+  const allowed = await preflight(origin)
+  assert.equal(allowed.status, 204)
+  assert.equal(allowed.headers.get('access-control-allow-origin'), origin)
+  const allowedHeaders = allowed.headers.get('access-control-allow-headers').split(/,\s*/)
+  for (const name of requested) assert.ok(allowedHeaders.includes(name), name)
+  assert.equal((await preflight('https://untrusted.invalid')).headers.get('access-control-allow-origin'), null)
+
+  const bytes = Buffer.from('跨域上传')
+  const sha256 = crypto.createHash('sha256').update(bytes).digest('hex')
+  const result = await fetch(url + `&finish=1&sha256=${sha256}`, {
+    method: 'POST', headers: authHeaders({ origin, 'upload-offset': '0', 'upload-length': String(bytes.length) }), body: bytes,
+  })
+  assert.equal(result.status, 201)
+  assert.equal(result.headers.get('access-control-allow-origin'), origin)
+  assert.equal((await result.json()).sha256, sha256)
+  assert.deepEqual(fs.readFileSync(path.join(tmpRoot, name)), bytes)
+})
+
 test('分块续传 + SHA-256：正常提交成功，错误校验失败', async () => {
   const name = 'upload.bin'
   const session = `it-session-${Date.now()}`

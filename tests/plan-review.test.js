@@ -108,6 +108,33 @@ test('断线且没有 Plan 时不显示 Plan 卡片', () => {
   assert.equal(plan.hasContent({}), false)
 })
 
+test('排队或待注入时隐藏空闲 Plan 状态，保留计划审阅、历史和模式切换状态', () => {
+  const h = host()
+  const controller = plan.create(h.adapter)
+  assert.equal(plan.hasContent(controller.view()), true)
+  for (const placement of ['queued', 'steering']) {
+    h.set({ queue: [{ placement }] })
+    const view = controller.view()
+    assert.equal(plan.hasContent(view), false)
+    assert.equal(plan.statusHtml(view), '')
+    assert.equal(plan.hasContent({ ...view, plans: [{ title: '旧计划' }] }), true)
+  }
+  h.set({ questions: [{ sessionId: 's1', rpcId: 'rpc-1', questions: [question()] }] })
+  const review = controller.view()
+  assert.equal(plan.hasContent(review), true)
+  assert.match(plan.viewHtml(review), /Ship the plan/)
+  h.set({ questions: [] })
+  for (const state of [{ active: true }, { active: false, pending: true }]) {
+    h.set({ plan: state })
+    assert.equal(plan.hasContent(controller.view()), true)
+    assert.match(plan.statusHtml(controller.view()), /dr-plan-status--(?:active|entering)/)
+  }
+  h.set({ plan: { active: false }, queue: [{ placement: 'context' }] })
+  assert.match(plan.statusHtml(controller.view()), /dr-plan-status--inactive/)
+  h.set({ queue: [] })
+  assert.match(plan.statusHtml(controller.view()), /dr-plan-status--inactive/)
+})
+
 test('计划审阅只认主机 intent；正文、批准与继续选项都来自主机', () => {
   const review = plan.planReviewOf(question())
   assert.equal(review.title, 'Ship the plan')

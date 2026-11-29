@@ -8,13 +8,13 @@ function fixture({ bytes = 'abcdef', probe, upload, confirm = () => true } = {})
   const calls = [], notices = []; let valid = true
   const up = { session: 'ui-upload', path: '/fixture', name: file.name, size: file.size, offset: 0, file }
   class XHR {
-    constructor() { this.upload = {} }
+    constructor() { this.upload = {}; this.headers = new Headers() }
     open(_, url) { this.params = Object.fromEntries(new URL(url).searchParams) }
-    setRequestHeader() {}
+    setRequestHeader(name, value) { this.headers.set(name, value) }
     abort() { this.onabort?.() }
     send(blob) {
       calls.push(this.params)
-      Promise.resolve(upload?.(this.params, blob, calls.length) || { status: 201, json: { sha256: this.params.sha256 } })
+      Promise.resolve(upload?.(this.params, blob, calls.length, this.headers) || { status: 201, json: { sha256: this.params.sha256 } })
         .then(r => { this.status = r.status; this.responseText = JSON.stringify(r.json); this.onload() })
     }
   }
@@ -29,6 +29,18 @@ function fixture({ bytes = 'abcdef', probe, upload, confirm = () => true } = {})
   vm.runInContext(source.slice(source.indexOf('async function cancelFsUpload()'), source.indexOf('\nfunction fsUp()')), context)
   return { context, up, calls, notices, run: () => context.runFsUpload(up), invalidate: () => { valid = false; context.state.fs.upload = null } }
 }
+test('上传请求用查询参数传递续传信息，可通过旧网关的跨域预检', async () => {
+  const h = fixture({ upload(params, blob, _, headers) {
+    assert.equal(params.offset, '0')
+    assert.equal(params.size, String(blob.size))
+    assert.equal(headers.get('authorization'), 'Bearer fixture')
+    assert.deepEqual([...headers.keys()], ['authorization', 'x-dsh-remote-client'])
+    return { status: 201, json: { sha256: params.sha256 } }
+  } })
+  await h.run()
+  assert.equal(h.context.state.fs.upload, null)
+})
+
 test('空文件收尾时遇到覆盖冲突，只确认一次并带覆盖授权重试', async () => {
   let confirms = 0
   const h = fixture({ bytes: '', confirm: () => ++confirms < 4, upload: p => p.overwrite ? { status: 201, json: {} } : { status: 409, json: { error: 'conflict' } } })
