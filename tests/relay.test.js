@@ -359,6 +359,9 @@ for (const encrypted of [false, true]) test(`approved pack enables uploads and d
     : request(f.port, host.domain, route, { token: host.token, ...options })
 
   assert.equal((await open('/fs/file?path=report.txt')).status, 403)
+  const chatUpload = '/fs/upload?chatSessionId=fixture&fileName=report.txt'
+  const uploadOptions = { method: 'POST', data: 'conversation file' }
+  assert.equal((await open(chatUpload, uploadOptions)).status, 403)
   f.registry.change(state => {
     const grant = state.grants.find(item => item.id === id)
     grant.sponsorPeriods = [{ startsAt: grant.periodStartsAt, expiresAt: grant.expiresAt, anchorDay: 23, packIds: ['order:0:0'] }]
@@ -370,6 +373,9 @@ for (const encrypted of [false, true]) test(`approved pack enables uploads and d
   const uploaded = await open('/fs/upload?path=docs', { method: 'POST', data: 'test-content' })
   assert.equal(uploaded.status, 200)
   assert.equal(JSON.parse(uploaded.body).bytes, 12)
+  const chatFile = await open(chatUpload, uploadOptions)
+  assert.equal(chatFile.status, 200)
+  assert.equal(JSON.parse(chatFile.body).bytes, Buffer.byteLength(uploadOptions.data))
   const monthly = f.broker.monthlyQuota
   const view = monthly.view(id)
   assert.equal(monthly.consume(id, view.remainingBytes), true)

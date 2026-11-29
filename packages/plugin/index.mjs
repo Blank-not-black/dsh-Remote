@@ -20,7 +20,7 @@ import { readApprovalSummary } from './approval-summary.mjs'
 import { readTeamInsights } from './teams.mjs'
 import { readTaskBoard } from './task-board.mjs'
 import { readPeakReminders } from './peak-reminders.mjs'
-import { serveSessionFile } from './session-file.mjs'
+import { serveSessionFile, watchSessionFiles } from './session-file.mjs'
 import { createSkillsAdapter } from './skills.mjs'
 import { registerDoctorSkill } from './doctor-skill.mjs'
 import { readDoctorTarget, watchDoctorWorkspaces } from './doctor-target.mjs'
@@ -1791,6 +1791,7 @@ export function apply(ctx) {
   registerDoctorSkill(ctx)
   registerFileDeliveryTools(ctx, { gatewayBase, gatewayToken })
   watchDoctorWorkspaces(ctx)
+  watchSessionFiles(ctx)
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: MOUNT,

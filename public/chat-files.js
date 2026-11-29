@@ -1,4 +1,4 @@
-/* Explicit user downloads only; attachment IDs never become filesystem paths. */
+/* Session attachments use Host receipts and verified references. */
 (function(root,factory){const api=factory(root);if(typeof module==='object')module.exports=api;root.DshChatFiles=api})(typeof window!=='undefined'?window:globalThis,(root)=>{
  const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
  function relativePath(path) {
@@ -18,7 +18,8 @@
 
  function render(block) {
   const a=block.attachment||block,raw=a.path||block.path||''
-  const path=pathOf(raw)||(relativePath(raw)?raw:''),id=/^[a-f0-9]{64}$/.test(a.attachmentId||'')?a.attachmentId:''
+  const candidate = typeof a.attachmentId === 'string' ? a.attachmentId.replace(/^sha256:/, '') : ''
+  const path=pathOf(raw)||(relativePath(raw)?raw:''),id=/^[a-f0-9]{64}$/.test(candidate)?candidate:''
   const name=a.name||block.name||'file'
   const preview=path&&/\.(?:txt|md|markdown|log|json|jsonl|js|ts|py|css|html|htm|xml|yaml|yml|toml)$/i.test(name||path)&&Number(a.bytes??block.bytes??0)<=1048576
   return `<div class="chat-file"><span class="chat-file-name">📎 ${esc(name)} <small>${esc(a.bytes??block.bytes??'')} bytes</small></span>${preview?`<button type="button" data-dsh-preview="1" data-dsh-file-path="${esc(path)}" data-dsh-file-name="${esc(name)}">预览</button>`:''}${id||path?`<button type="button" ${id?'data-dsh-attachment="'+esc(id)+'"':''} ${path?'data-dsh-file-path="'+esc(path)+'"':''} data-dsh-file-name="${esc(name)}">下载文件</button>`:''}</div>`
@@ -83,5 +84,127 @@
    if(c.valid()){control.textContent=original;c.notice(error.message,'err')}
   }finally{control.removeAttribute('aria-busy')}
  })}
- return {pathOf,relativePath,render,bind}
+ const MAX_UPLOAD_BYTES = 30_000_000
+ const UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024
+ const MAX_DRAFT_FILES = 20
+ const tr = (zh, en) => root.I18N?.lang === 'en' ? en : zh
+
+ function bindComposer({ button, input, list, capture, allowed, notice, onPick }) {
+  let pickedScope, controller, rendered
+  let pending = []
+
+  function refresh() {
+   button.classList.toggle('hidden', !allowed())
+   button.disabled = !!controller
+   list.classList.toggle('hidden', pending.length === 0)
+   const html = pending.map(({ file }, index) => `
+    <span class="composer-file" title="${esc(file.name)}">
+      <span>${esc(file.name)}</span>
+      <button type="button" data-remove-chat-file="${index}" aria-label="${esc(tr('移除文件', 'Remove file') + ' ' + file.name)}"${controller ? ' disabled' : ''}>×</button>
+    </span>`).join('') + (controller && pending.length ? `<span>${tr('正在上传文件…', 'Uploading files…')}</span>` : '')
+   if (rendered !== html) list.innerHTML = rendered = html
+  }
+
+  button.addEventListener('click', () => {
+   if (!allowed() || controller) return
+   pickedScope = capture()
+   onPick?.()
+   input.click()
+  })
+  input.addEventListener('change', () => {
+   const chosen = Array.from(input.files || [])
+   input.value = ''
+   const scope = pickedScope
+   pickedScope = null
+   if (!scope?.valid() || !allowed()) return
+   for (const file of chosen) {
+    if (file.size >= MAX_UPLOAD_BYTES) {
+     notice(tr('文件须小于 30 MB', 'Each file must be smaller than 30 MB') + ' · ' + file.name, 'err')
+     continue
+    }
+    if (pending.length >= MAX_DRAFT_FILES) {
+     notice(tr('每条消息最多添加 20 个文件', 'Add up to 20 files per message'), 'err')
+     break
+    }
+    pending.push({ file })
+   }
+   refresh()
+  })
+  list.addEventListener('click', event => {
+   const remove = event.target.closest?.('[data-remove-chat-file]')
+   if (!remove || controller) return
+   pending.splice(Number(remove.dataset.removeChatFile), 1)
+   refresh()
+  })
+
+  async function uploadFile(scope, file, signal) {
+   const url = new URL(scope.server + '/fs/upload', root.location.href)
+   const uploadId = Array.from(root.crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+   url.searchParams.set('chatSessionId', scope.sessionId)
+   url.searchParams.set('fileName', file.name)
+   url.searchParams.set('uploadId', uploadId)
+   url.searchParams.set('size', String(file.size))
+   for (let offset = 0; ; ) {
+    signal.throwIfAborted()
+    if (!scope.valid() || !allowed()) throw new Error(tr('当前会话无法上传文件', 'This conversation cannot upload files'))
+    const end = Math.min(offset + UPLOAD_CHUNK_BYTES, file.size)
+    url.searchParams.set('offset', String(offset))
+    const res = await root.fetch(url.href, {
+     method: 'POST', redirect: 'error', headers: { ...scope.headers, 'content-type': 'application/octet-stream' },
+     body: file.slice(offset, end), signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]),
+    })
+    const result = await res.json().catch(() => null)
+    signal.throwIfAborted()
+    if (!scope.valid()) throw new Error(tr('会话已切换', 'The conversation changed'))
+    if (res.status === 401 || res.status === 403) throw new Error(tr('当前连接没有文件传输权限', 'This connection has no file transfer access'))
+    if ([404, 405, 501].includes(res.status)) throw new Error(tr('当前 DSH 主机暂不支持对话文件上传', 'This DSH Host does not support conversation uploads'))
+    if (res.ok && result?.ok === true) {
+     if (end < file.size && result.offset === end) {
+      offset = end
+      continue
+     }
+     const value = result.value
+     if (end === file.size && /^[A-Za-z0-9_-]{1,128}$/.test(value?.receiptId || '') && value.file?.bytes === file.size) return value.receiptId
+    }
+    throw new Error(tr('主机未接收文件', 'The Host did not accept the file') + ' · ' + file.name)
+   }
+  }
+
+  async function stage(items) {
+   if (!items.length) return []
+   const scope = capture()
+   const upload = new AbortController()
+   controller = upload
+   refresh()
+   const parts = []
+   try {
+    for (const item of items) {
+     upload.signal.throwIfAborted()
+     if (!scope.valid() || !allowed()) throw new Error(tr('当前会话无法上传文件', 'This conversation cannot upload files'))
+     item.receiptId ||= await uploadFile(scope, item.file, upload.signal)
+     parts.push({ type: 'file', receiptId: item.receiptId })
+    }
+    return parts
+   } finally {
+    if (controller === upload) {
+     controller = null
+     refresh()
+    }
+   }
+  }
+
+  refresh()
+  return {
+   refresh, stage, items: () => pending.slice(), has: items => items.every(item => pending.includes(item)),
+   discard(items) { pending = pending.filter(item => !items.includes(item)); refresh() },
+   clear() {
+    controller?.abort()
+    controller = null
+    pickedScope = null
+    pending = []
+    refresh()
+   },
+  }
+ }
+ return {pathOf,relativePath,render,bind,bindComposer}
 })

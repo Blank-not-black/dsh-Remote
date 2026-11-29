@@ -168,6 +168,7 @@ for (const key of ['server', 'token']) {
         state.errCount = 0
       }
       state.current = null; state.history = emptyHistory(); state.subagentSessions = {}; window.DshSubagents?.reset()
+      state.composerFiles?.clear()
       state.models = { loaded: false, loading: false, groups: [], current: null, failures: [] }
       state.modelSettings = { status: 'idle', error: '', writable: false, hasDocument: false, providers: [], namespaces: [], credentials: {} }; state.modelEditor = null
       state.goalEdit = null; state.goalEditContext = null
@@ -3160,6 +3161,7 @@ async function openSession(id) {
     if (typeof stashComposerDraft === 'function') stashComposerDraft(state.current)
     // Attachments belong to the conversation that added them, never to the next one.
     if (typeof clearComposerImages === 'function') clearComposerImages()
+    state.composerFiles?.clear()
     if (typeof hideComposerMenu === 'function') hideComposerMenu()
     try { $('composer-image-menu')?.classList?.add('hidden') } catch {}
     void archiveEmptySessionOnLeave(state.current,true)
@@ -3231,6 +3233,7 @@ async function closeSession() {
   cancelHistoryLoad()
   const connection=captureConnection(),discard=!wasLoading&&shouldDiscardEmptySession(sessionId)
   state.current = null
+  state.composerFiles?.clear()
   if (typeof updateContextRing === 'function') updateContextRing()
   if (typeof syncComposerToolsScope === 'function') syncComposerToolsScope()
   if (typeof planReviewController !== 'undefined') planReviewController?.setSession?.(null)
@@ -4506,10 +4509,10 @@ function bindComposerSend(button) {
   button.addEventListener('click', () => { if (Date.now() >= suppressClickUntil) void sendMessage() })
 }
 
-async function sendSessionContent(text, images, requestedMode = 'queue') {
+async function sendSessionContent(text, images, requestedMode = 'queue', files = []) {
   if (state.byId.get(state.current)?.origin === 'subagent') { toast('子代理记录为只读 / Subagent records are read only'); return false }
   const clean = String(text || '').trim()
-  if ((!clean && !images.length) || !state.current || composerSending) return false
+  if ((!clean && !images.length && !files.length) || !state.current || composerSending) return false
   const sessionId = state.current
   const context = composerContext()
   const onboardingContext = window.DshOnboarding ? { connection: connectionGeneration, session: sessionId } : null
@@ -4526,13 +4529,14 @@ async function sendSessionContent(text, images, requestedMode = 'queue') {
   try {
     if (mode === 'steer') setComposerSendFeedback(context, 'send.steerPending', 'pending')
     else { composerSendFeedback.delete(context); renderComposerSend() }
-    if (images.length === 0 && clean && await runSlashCommand(clean)) {
+    if (!images.length && !files.length && clean && await runSlashCommand(clean)) {
       sessionActivity.add(sessionId)
       return true
     }
-    const content = [...await encodeComposerImagesFor(images)]
+    const content = files.length ? await state.composerFiles.stage(files) : []
+    content.push(...await encodeComposerImagesFor(images))
     if (clean) content.push({ type: 'text', text: clean })
-    if (composerContext() !== context) {
+    if (composerContext() !== context || (files.length && !state.composerFiles.has(files))) {
       setComposerSendFeedback(context, 'send.contextChanged', 'error')
       return false
     }
@@ -4569,7 +4573,7 @@ async function sendSessionContent(text, images, requestedMode = 'queue') {
     if (mode === 'steer') setComposerSendFeedback(context, 'send.steerRejected', 'error', e?.message || String(e))
     if (composerContext() === context) {
       setSessionRecovery('error', e?.message)
-      toast(t('composer.imageReadFailed', { msg: e?.message || e }), 'err')
+      toast(t(files.length ? 'composer.fileUploadFailed' : 'composer.imageReadFailed', { msg: e?.message || e }), 'err')
     }
     return false
   } finally {
@@ -4600,13 +4604,16 @@ async function sendMessage(requestedMode) {
   const text = [quoteText, clean].filter(Boolean).join('\n\n')
   const context = composerContext()
   const images = state.composerImages.slice()
-  if ((!text && !images.length) || !state.current) return
+  const files = state.composerFiles?.items() || []
+  if ((!text && !images.length && !files.length) || !state.current) return
+  if (files.length && clean.startsWith('/')) { toast(t('composer.fileSlashUnsupported'), 'err'); return }
   if (images.length && clean.startsWith('/')) { toast(t('composer.imageSlashUnsupported'), 'err'); return }
   const mode = typeof requestedMode === 'string' ? requestedMode : composerSendMode()
-  if (await sendSessionContent(text, images, mode) && composerContext() === context) {
+  if (await sendSessionContent(text, images, mode, files) && composerContext() === context) {
     if (input.value === originalText) { input.value = ''; autosize(input) }
     if (typeof composerDrafts !== 'undefined' && composerDrafts.get(state.current) === originalText) composerDrafts.delete(state.current)
     if (state.composerImages.length === images.length && images.every((item, i) => item === state.composerImages[i])) clearComposerImages()
+    if (files.length) state.composerFiles?.discard(files)
     if (quoted.length) composerTools?.clearQuotes(quoted.map(quote => quote.id))
   }
 }
@@ -8514,6 +8521,7 @@ async function openModelConfigDocument() {
 }
 /* ---------------- 视图切换 ---------------- */
 function showView(id, pluginRoute = 'manage') {
+  state.composerFiles?.refresh()
   if (groupDrawerOpen()) closeGroupDrawer({ restoreFocus: false })
   window.DshSlashSuggestions?.close()
   window.DshExtensions?.closeShortcuts()
@@ -8588,6 +8596,7 @@ function mobileConnectionStatus() {
 }
 
 function updateConn() {
+  state.composerFiles?.refresh()
   overviewDetector?.observe()
   const el = $('conn-badge')
   // mux/host 的打开顺序不稳定；连接状态改变时同步重绘总览，避免后打开的
@@ -9610,6 +9619,15 @@ function bindUi() {
   bindComposerSend($('btn-fs-send'))
   $('btn-plus').addEventListener('click', toggleComposerMenu)
   $('btn-image').addEventListener('click', toggleComposerImageMenu)
+  state.composerFiles = window.DshChatFiles?.bindComposer?.({
+    button: $('btn-chat-file'), input: $('composer-file-input'), list: $('composer-files'),
+    allowed: () => !!state.current && !!state.token && state.byId.get(state.current)?.origin !== 'subagent' && activeGatewayCapability('chatFileUpload') === true,
+    capture: () => {
+      const connection = captureConnection(), sessionId = state.current
+      return { ...connection, sessionId, headers: fsHeaders(), valid: () => connection.valid() && state.current === sessionId }
+    },
+    notice: toast, onPick: toggleComposerImageMenu,
+  })
   $('composer-image-menu').addEventListener('click', (e) => {
     const option = e.target.closest('[data-image-source]')
     if (!option) return

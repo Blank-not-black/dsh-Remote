@@ -38,6 +38,7 @@ const os = require('node:os')
 const crypto = require('node:crypto')
 const zlib = require('node:zlib')
 const { pipeline } = require('node:stream')
+const { pipeline: pipelineAsync, finished } = require('node:stream/promises')
 
 // BEGIN GENERATED RELAY HOST
 const embeddedRelayHost = (() => {
@@ -1855,6 +1856,7 @@ const CAPABILITIES = Object.freeze({
   sessionContinuation: 1,
   cloudRelay: 1,
   workspaceFiles: 2,
+  chatFileUpload: 1,
   fileInbox: 1,
   imagePromptTransport: 1,
   dshLifecycle: DSH_CONTROL_SUPPORT.supported ? 2 : 0,
@@ -7247,6 +7249,98 @@ async function fsUploadControl(req, res, url) {
     fsJson(res, 200, { ok: true, cancelled: true, removed, session })
 }
 
+const CHAT_FILE_LIMIT = 30_000_000
+const CHAT_FILE_CHUNK = 4 * 1024 * 1024
+const CHAT_UPLOAD_DIR = path.join(os.homedir(), '.dsh-remote', 'chat-uploads', String(PORT))
+const DSH_CHAT_UPLOAD_PATH = '/api/session/uploadFileBinary'
+const chatUploads = new Map()
+rememberUploadDir(CHAT_UPLOAD_DIR)
+
+function removeChatUpload(key, job) {
+  clearTimeout(job.timer)
+  chatUploads.delete(key)
+  try { fs.unlinkSync(job.part) } catch {}
+}
+
+async function finishChatUpload(res, job) {
+  const upstream = new URL(DSH_CHAT_UPLOAD_PATH, UPSTREAM)
+  upstream.searchParams.set('sessionId', job.sessionId)
+  upstream.searchParams.set('name', job.fileName)
+  const body = fs.createReadStream(job.part)
+  const closed = finished(body).catch(() => {})
+  const abort = new AbortController()
+  const cancel = () => abort.abort()
+  res.once('close', cancel)
+  try {
+    const reply = await fetch(upstream, {
+      method: 'POST', redirect: 'error', body, duplex: 'half',
+      headers: dshUpstreamHeaders({ 'content-type': 'application/octet-stream', 'content-length': String(job.size) }),
+      signal: AbortSignal.any([abort.signal, AbortSignal.timeout(90_000)]),
+    })
+    const raw = await readResponseText(reply, 16384)
+    const result = parseRpcJson(raw)
+    return { status: reply.status === 200 && !result ? 502 : reply.status, result: result || { error: 'chat-file-host-unsupported' } }
+  } finally {
+    res.off('close', cancel)
+    body.destroy()
+    await closed
+  }
+}
+
+async function proxyChatUpload(req, res, url) {
+  const query = url.searchParams
+  const sessionId = query.get('chatSessionId')
+  const fileName = query.get('fileName')
+  const uploadId = query.get('uploadId')
+  const size = Number(query.get('size'))
+  const offset = Number(query.get('offset'))
+  if (!sessionId || sessionId.length > 200 || /[\x00-\x1f]/.test(sessionId)
+      || !fsValidName(fileName) || /[\x00-\x1f]/.test(fileName) || !/^[a-f0-9]{32}$/.test(uploadId || '')
+      || query.size !== 5 || new Set(query.keys()).size !== 5 || !/^\d+$/.test(query.get('size') || '')
+      || !/^\d+$/.test(query.get('offset') || '') || !Number.isSafeInteger(size) || !Number.isSafeInteger(offset)) {
+    return fsJson(res, 400, { error: 'invalid-chat-file' })
+  }
+  if (size >= CHAT_FILE_LIMIT) return fsJson(res, 413, { error: 'chat-file-too-large', limit: CHAT_FILE_LIMIT })
+  if (req.headers['content-type'] !== 'application/octet-stream') {
+    return fsJson(res, 415, { error: 'invalid-chat-file-type' })
+  }
+  const length = Number(req.headers['content-length'])
+  if (!Number.isSafeInteger(length) || length < 0) return fsJson(res, 411, { error: 'content-length-required' })
+  if (length > CHAT_FILE_CHUNK || offset + length > size || (!length && size)) {
+    return fsJson(res, 413, { error: 'invalid-chat-file-chunk', limit: CHAT_FILE_CHUNK })
+  }
+  const { type, id } = req.dshRemoteAuth
+  const key = JSON.stringify([type, id, uploadId])
+  let job = chatUploads.get(key)
+  try {
+    if (!job && !offset) {
+      if (chatUploads.size >= 32) return fsJson(res, 429, { error: 'chat-upload-busy' })
+      fs.mkdirSync(CHAT_UPLOAD_DIR, { recursive: true, mode: 0o700 })
+      job = { sessionId, fileName, size, offset: 0, part: fsPartPath(CHAT_UPLOAD_DIR, 'chat-file', crypto.randomUUID()) }
+      chatUploads.set(key, job)
+    }
+    if (!job || job.busy || job.offset !== offset || job.size !== size || job.sessionId !== sessionId || job.fileName !== fileName) {
+      return fsJson(res, 409, { error: 'chat-upload-conflict' })
+    }
+    clearTimeout(job.timer)
+    job.busy = true
+    await pipelineAsync(req, fs.createWriteStream(job.part, { flags: offset ? 'a' : 'wx', mode: 0o600 }))
+    job.offset += length
+    if (job.offset < size) {
+      job.busy = false
+      job.timer = setTimeout(() => removeChatUpload(key, job), 10 * 60_000)
+      job.timer.unref?.()
+      return fsJson(res, 200, { ok: true, offset: job.offset })
+    }
+    const { status, result } = await finishChatUpload(res, job)
+    removeChatUpload(key, job)
+    if (!res.destroyed) fsJson(res, status, result)
+  } catch {
+    if (job) removeChatUpload(key, job)
+    if (!res.headersSent && !res.destroyed) fsJson(res, 502, { error: 'chat-file-upload-failed' })
+  }
+}
+
 async function serveFs(req, res, url) {
   const sub = url.pathname.slice('/fs'.length)
 
@@ -7272,6 +7366,8 @@ async function serveFs(req, res, url) {
       return
     }
     if (!fsAuthorized(req, url, res)) return
+    // Keep conversation uploads on the file route already gated by both relay transports.
+    if (url.searchParams.has('chatSessionId')) return proxyChatUpload(req, res, url)
     touchDevice(req)
     const resolved = await fsResolve(url.searchParams.get('path') ?? '')
     if (resolved.error) return fsJson(res, resolved.error === 'forbidden' ? 403 : 404, { error: resolved.error })
@@ -8097,7 +8193,8 @@ function proxyApi(req, res, url) {
   }
   let rpcRoute
   try { rpcRoute = decodeURIComponent(url.pathname).replace(/\/{2,}/g, '/').replace(/\/+$/, '') } catch { rpcRoute = '' }
-  if (rpcRoute === '/api/session/attachment' || (rpcRoute === '/api/session.attachment' && (url.pathname !== '/api/session.attachment' || req.method !== 'POST')) || rpcRoute === '/api/session.continue') {
+  const hostFileUpload = /^\/api\/(?:session[./]uploadFile(?:Binary)?|fileUploads[./]upload)$/i.test(rpcRoute)
+  if (hostFileUpload || rpcRoute === '/api/session/attachment' || (rpcRoute === '/api/session.attachment' && (url.pathname !== '/api/session.attachment' || req.method !== 'POST')) || rpcRoute === '/api/session.continue') {
     cors(res)
     return sendHttpBody(res, 404, { 'content-type': 'application/json' }, JSON.stringify({ error: 'unsupported-endpoint' }))
   }
