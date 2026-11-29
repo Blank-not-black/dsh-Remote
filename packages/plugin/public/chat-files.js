@@ -85,9 +85,17 @@
   }finally{control.removeAttribute('aria-busy')}
  })}
  const MAX_UPLOAD_BYTES = 30_000_000
+ const BASIC_UPLOAD_BYTES = 5_000_000
  const UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024
  const MAX_DRAFT_FILES = 20
  const tr = (zh, en) => root.I18N?.lang === 'en' ? en : zh
+ const basicSizeError = () => tr('基础中转的对话附件每个最多 5 MB', 'Basic relay allows up to 5 MB per chat attachment')
+
+ function uploadSizeError(file, scope) {
+  if (scope.fileLimit === BASIC_UPLOAD_BYTES && file.size > BASIC_UPLOAD_BYTES) return basicSizeError()
+  if (file.size >= MAX_UPLOAD_BYTES) return tr('文件须小于 30 MB', 'Each file must be smaller than 30 MB')
+  return ''
+ }
 
  function bindComposer({ button, input, list, capture, allowed, notice, onPick }) {
   let pickedScope, controller, rendered
@@ -118,8 +126,9 @@
    pickedScope = null
    if (!scope?.valid() || !allowed()) return
    for (const file of chosen) {
-    if (file.size >= MAX_UPLOAD_BYTES) {
-     notice(tr('文件须小于 30 MB', 'Each file must be smaller than 30 MB') + ' · ' + file.name, 'err')
+    const sizeError = uploadSizeError(file, scope)
+    if (sizeError) {
+     notice(sizeError + ' · ' + file.name, 'err')
      continue
     }
     if (pending.length >= MAX_DRAFT_FILES) {
@@ -156,6 +165,7 @@
     const result = await res.json().catch(() => null)
     signal.throwIfAborted()
     if (!scope.valid()) throw new Error(tr('会话已切换', 'The conversation changed'))
+    if (res.status === 413 && result?.error === 'BASIC_CHAT_UPLOAD_TOO_LARGE') throw new Error(basicSizeError())
     if (res.status === 401 || res.status === 403) throw new Error(tr('当前连接没有文件传输权限', 'This connection has no file transfer access'))
     if ([404, 405, 501].includes(res.status)) throw new Error(tr('当前 DSH 主机暂不支持对话文件上传', 'This DSH Host does not support conversation uploads'))
     if (res.ok && result?.ok === true) {
@@ -181,6 +191,8 @@
     for (const item of items) {
      upload.signal.throwIfAborted()
      if (!scope.valid() || !allowed()) throw new Error(tr('当前会话无法上传文件', 'This conversation cannot upload files'))
+     const sizeError = uploadSizeError(item.file, scope)
+     if (sizeError && !item.receiptId) throw new Error(sizeError + ' · ' + item.file.name)
      item.receiptId ||= await uploadFile(scope, item.file, upload.signal)
      parts.push({ type: 'file', receiptId: item.receiptId })
     }

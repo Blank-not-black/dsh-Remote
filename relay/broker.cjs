@@ -9,7 +9,7 @@ const { FileRate } = require('./file-rate.cjs')
 const { Registry, fault, live, isEarlyTest, signingText } = require('./registry.cjs')
 const { line, send, link } = require('./wire.cjs')
 const { DailyQuota, MonthlyQuota, meteredSocket } = require('./quota.cjs')
-const { basicPolicy, imageResponse, basicBody, relayFileRequest } = require('./basic-policy.cjs')
+const { basicPolicy, imageResponse, basicBody, basicChatUpload, relayFileRequest } = require('./basic-policy.cjs')
 const { basicHttp, rejectOverrides, validateOperation, validateResponse, ByteLimit } = require('./basic-http.cjs')
 const { createTrafficMonitor } = require('./traffic-alert.cjs')
 const { createOperationsNotifier, hermesAlertDelivery } = require('./operations.cjs')
@@ -325,9 +325,11 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       r = tenant(req)
       basic = registry.get(r.id)?.plan === 'sponsor-basic'
       if (r.e2ee) throw fault('E2EE_TRANSPORT_REQUIRED', 426)
-      const packedFile = basic && relayFileRequest(req) && usage(r).fileTransfer === true
-      if (basic) { monitor.request(r); if (packedFile) rejectOverrides(req) }
-      const policy = basic && !packedFile ? basicHttp(req) : null
+      if (basic) monitor.request(r)
+      const sponsorFile = basic && relayFileRequest(req) && (usage(r).fileTransfer === true || basicChatUpload(req))
+      if (sponsorFile) rejectOverrides(req)
+      const fallback = basic && !sponsorFile
+      const policy = fallback ? basicHttp(req) : null
       const mode = policy?.image
       let buffered = null
       if (policy && (mode || req.method === 'POST' && policy.route.startsWith('/api/'))) {
@@ -339,16 +341,16 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
         validateOperation(policy.route, buffered)
       }
       const pathname = new URL(req.url, 'http://relay.invalid').pathname
-      if (packedFile || !mode && (pathname === '/fs' || pathname.startsWith('/fs/'))) {
+      if (sponsorFile || !mode && (pathname === '/fs' || pathname.startsWith('/fs/'))) {
         if (fileTransfers >= fileTransferLimit) throw fault('FILE_TRANSFER_BUSY', 429)
         fileTransfers++; fileSlot = true
       }
-      work = await take(r, basic && !packedFile)
+      work = await take(r, fallback)
       if (req.destroyed && !req.complete || res.destroyed) { work.destroy(); release(); return }
       if (r.active >= channelLimit) throw observedFault('HOST_BUSY', 'RELAY_TENANT_CONCURRENCY_LIMIT')
       r.active++; counted = true; r.usage.requests++
       res.once('close', release); res.once('finish', release)
-      request = upstream(req, work, false, basic, basic && !packedFile)
+      request = upstream(req, work, false, basic, fallback)
       req.on('data', chunk => { r.usage.upstreamBytes += chunk.length })
       req.once('aborted', () => request.destroy())
       res.once('close', () => { if (!res.writableFinished) request.destroy() })

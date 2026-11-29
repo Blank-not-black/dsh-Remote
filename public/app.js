@@ -9624,7 +9624,8 @@ function bindUi() {
     allowed: () => !!state.current && !!state.token && state.byId.get(state.current)?.origin !== 'subagent' && activeGatewayCapability('chatFileUpload') === true,
     capture: () => {
       const connection = captureConnection(), sessionId = state.current
-      return { ...connection, sessionId, headers: fsHeaders(), valid: () => connection.valid() && state.current === sessionId }
+      const fileLimit = activeGatewayHealth({ allowStale: true })?.capabilities?.chatFileUploadMaxBytes
+      return { ...connection, sessionId, fileLimit, headers: fsHeaders(), valid: () => connection.valid() && state.current === sessionId }
     },
     notice: toast, onPick: toggleComposerImageMenu,
   })

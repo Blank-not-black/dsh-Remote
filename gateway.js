@@ -782,7 +782,7 @@ module.exports = { track, contains }
 const http = require('node:http')
 const https = require('node:https')
 const { headersOf } = require('./http-headers.cjs')
-const { basicPolicy, basicBody, imageResponse, relayFileRequest, rejectOverrides } = require('./basic-policy.cjs')
+const { basicPolicy, basicBody, basicChatUpload, imageResponse, relayFileRequest, rejectOverrides } = require('./basic-policy.cjs')
 const { link } = require('./wire.cjs')
 const { fault } = require('./registry.cjs')
 const { FileRate } = require('./file-rate.cjs')
@@ -790,11 +790,12 @@ const { FileRate } = require('./file-rate.cjs')
 // Attached only to authenticated reverse work streams, never a listening port.
 // Access authentication remains owned by the real local gateway.
 class E2eeEndpoint {
-  constructor({ identity, target, policy, expiresAt, devices, allowFiles = () => false }) {
+  constructor({ identity, target, policy, expiresAt, devices, allowFiles = () => false, allowSmallUploads = () => false }) {
     if (!['standard', 'sponsor-basic'].includes(policy) || !Number.isFinite(expiresAt)) throw fault('E2EE_POLICY_REQUIRED')
     this.policy = policy; this.expiresAt = expiresAt; this.sockets = new Set(); this.active = 0; this.buffered = 0; this.files = 0
     this.devices = devices
     this.allowFiles = allowFiles
+    this.allowSmallUploads = allowSmallUploads
     this.expiryTimer = setInterval(() => {
       for (const socket of this.sockets) if (Date.now() >= this.expiresAt || socket.deviceId && !this.devices?.active(socket.deviceId)) socket.destroy()
     }, 1000); this.expiryTimer.unref()
@@ -826,7 +827,7 @@ class E2eeEndpoint {
     if (this.devices) req.socket.deviceId = this.devices.authorize(req.headers['x-dsh-relay-device'])
     if (this.active >= 32) throw fault('HOST_BUSY', 503)
     if (this.policy !== 'sponsor-basic') return null
-    if (!upgrade && this.allowFiles() && relayFileRequest(req)) {
+    if (!upgrade && ((this.allowFiles() && relayFileRequest(req)) || (this.allowSmallUploads() && basicChatUpload(req)))) {
       rejectOverrides(req)
       return 'file'
     }
@@ -968,6 +969,7 @@ module.exports = { FileRate }
 const { fault } = require('./registry.cjs')
 const IMAGE = /^image\/(?:png|jpeg|gif|webp)$/
 const IMAGE_MAX = 12 * 1024 * 1024
+const BASIC_CHAT_UPLOAD_BYTES = 5_000_000
 const ROUTING_OVERRIDES = ['x-http-method', 'x-http-method-override', 'x-method-override', 'x-original-url', 'x-rewrite-url', 'x-forwarded-uri', 'x-forwarded-prefix']
 function rejectOverrides(req) {
   if (ROUTING_OVERRIDES.some(name => Object.hasOwn(req.headers, name))) throw fault('RELAY_ROUTING_OVERRIDE_NOT_ALLOWED', 403)
@@ -981,6 +983,26 @@ function relayFileRequest(req) {
   return (req.method === 'GET' || req.method === 'HEAD') && FILE_READS.has(route) ||
     req.method === 'POST' && FILE_WRITES.has(route)
 }
+
+function basicChatUpload(req) {
+  if (!['POST', 'OPTIONS'].includes(req.method) || !req.url.startsWith('/fs/upload?')) return false
+  const query = new URL(req.url, 'http://relay.invalid').searchParams
+  const names = ['chatSessionId', 'fileName', 'uploadId', 'size', 'offset']
+  if (query.size !== names.length || names.some(name => query.getAll(name).length !== 1)) return false
+  if (!query.get('chatSessionId') || !query.get('fileName') || !/^[a-f0-9]{32}$/.test(query.get('uploadId'))) return false
+  const size = Number(query.get('size')), offset = Number(query.get('offset'))
+  if (!/^\d+$/.test(query.get('size')) || !/^\d+$/.test(query.get('offset'))
+      || !Number.isSafeInteger(size) || !Number.isSafeInteger(offset) || offset > size) return false
+  if (size > BASIC_CHAT_UPLOAD_BYTES) throw fault('BASIC_CHAT_UPLOAD_TOO_LARGE', 413)
+  if (req.headers['transfer-encoding']) return false
+  const length = req.headers['content-length']
+  if (req.method === 'OPTIONS') {
+    return req.headers['access-control-request-method'] === 'POST' && (length === undefined || length === '0')
+  }
+  return req.headers['content-type'] === 'application/octet-stream' && /^\d+$/.test(length || '')
+    && Number(length) <= size - offset && (Number(length) > 0 || size === 0)
+}
+
 function basicPolicy(req) {
   const url = new URL(req.url, 'http://relay.invalid')
   let route
@@ -989,7 +1011,7 @@ function basicPolicy(req) {
   if (route === '/fs/file' && ['GET', 'HEAD'].includes(req.method)
       && url.searchParams.getAll('path').length === 1 && /\.(?:png|jpe?g|gif|webp)$/i.test(url.searchParams.get('path')) && !req.headers.range) return 'image'
   if (route === '/fs' || route.startsWith('/fs/') || /^\/(?:remote\/)?(?:admin\/)?api\/(?:session-file|file-inbox)(?:\/|$)/.test(route)
-      || /^\/api\/(?:session[./]export|attachments?(?:[./]|$)|files?(?:[./]|$))/.test(route)) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
+      || /^\/api\/(?:session[./](?:export|uploadFile(?:Binary)?)|fileUploads[./]upload|attachments?(?:[./]|$)|files?(?:[./]|$))/i.test(route)) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
   if (route === '/api/session.attachment') return 'attachment'
   return null
 }
@@ -998,7 +1020,7 @@ async function imageResponse(response, res, mode) {
     response.destroy()
     if (res.headersSent) return res.destroy()
     res.writeHead(403, { 'content-type': 'application/json', 'cache-control': 'no-store' })
-    res.end(JSON.stringify({ error: 'FILE_TRANSFER_NOT_ALLOWED', message: '基础中转不支持文件传输，仅允许对话图片预览。' }))
+    res.end(JSON.stringify({ error: 'FILE_TRANSFER_NOT_ALLOWED', message: '此接口仅支持预览对话图片。' }))
   }
   // Buffer only bounded image responses. No arbitrary file bytes reach the browser first.
   try {
@@ -1038,7 +1060,7 @@ async function basicBody(req) {
   if (url.pathname === '/api/operations' && /^(?:session[./](?:attachment|export)|files?[./])/.test(String(value?.method))) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
   return raw
 }
-module.exports = { basicPolicy, imageResponse, basicBody, relayFileRequest, rejectOverrides }
+module.exports = { BASIC_CHAT_UPLOAD_BYTES, basicPolicy, imageResponse, basicBody, basicChatUpload, relayFileRequest, rejectOverrides }
 },
 "./host.cjs": function(require, module, exports) {
 'use strict'
@@ -1051,6 +1073,7 @@ const { loadIdentity, HOSTNAME } = require('./e2ee-identity.cjs')
 const { createPairing } = require('./e2ee-channel.cjs')
 const { E2eeEndpoint } = require('./e2ee-endpoint.cjs')
 const { DeviceStore } = require('./e2ee-devices.cjs')
+const { BASIC_CHAT_UPLOAD_BYTES } = require('./basic-policy.cjs')
 const DEFAULT_ORIGIN = 'https://relay-pilot.blankalwaysgoeson.site'
 
 // Runs inside the gateway process: no launcher, scheduled task or runtime install.
@@ -1080,6 +1103,16 @@ class RelayHost {
     // Basic monthly relay has no encrypted entry. Data packs opt in explicitly.
     if (this.config.quotaPeriod !== 'month') return true
     return daily?.fileTransfer === true || this.config.dataPack === true
+  }
+  regularQuotaAvailable() {
+    return this.daily?.remainingBytes > 0 && this.daily.resetsAt > Date.now()
+  }
+  fullFileAccess() {
+    return this.daily?.fileTransfer === true && this.daily.resetsAt > Date.now()
+  }
+  chatUploadLimit(req) {
+    return this.isRelayRequest(req) && this.config?.quotaPeriod === 'month' && !this.fullFileAccess()
+      ? BASIC_CHAT_UPLOAD_BYTES : null
   }
   status() {
     const config = this.config
@@ -1128,7 +1161,7 @@ class RelayHost {
       if (!policy) throw fault('E2EE_POLICY_REQUIRED')
       const { gatewayAddress } = require('./client.cjs')
       this.endpoint = new E2eeEndpoint({ identity, target: gatewayAddress(this.gateway), policy, expiresAt: this.config.expiresAt, devices: this.devices,
-        allowFiles: () => this.daily?.fileTransfer === true && this.daily.resetsAt > Date.now() })
+        allowFiles: () => this.fullFileAccess(), allowSmallUploads: () => this.regularQuotaAvailable() })
       const endpoint = this.endpoint
       e2ee = { routeTokenHash: crypto.createHash('sha256').update(identity.routeToken).digest('hex'), devices: this.devices.routes(), policy, allowPlain: true, accept: socket => endpoint.accept(socket), acceptPlain: socket => endpoint.acceptPlain(socket) }
       const pairing = createPairing(identity.certificate, HOSTNAME)
@@ -7301,6 +7334,8 @@ async function proxyChatUpload(req, res, url) {
     return fsJson(res, 400, { error: 'invalid-chat-file' })
   }
   if (size >= CHAT_FILE_LIMIT) return fsJson(res, 413, { error: 'chat-file-too-large', limit: CHAT_FILE_LIMIT })
+  const relayLimit = relayHost.chatUploadLimit(req)
+  if (relayLimit !== null && size > relayLimit) return fsJson(res, 413, { error: 'BASIC_CHAT_UPLOAD_TOO_LARGE', limit: relayLimit })
   if (req.headers['content-type'] !== 'application/octet-stream') {
     return fsJson(res, 415, { error: 'invalid-chat-file-type' })
   }
@@ -8511,7 +8546,8 @@ async function serveHealth(req, res, url) {
     readiness,
     version: VERSION,
     protocol: { version: PROTOCOL_VERSION },
-    capabilities: { ...CAPABILITIES, dshLifecycle: control.supported ? 2 : 0 },
+    capabilities: { ...CAPABILITIES, dshLifecycle: control.supported ? 2 : 0,
+      chatFileUploadMaxBytes: relayHost.chatUploadLimit(req) ?? CHAT_FILE_LIMIT - 1 },
     dshControl: control,
     pid: process.pid,
     upstream: UPSTREAM.origin,

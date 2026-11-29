@@ -5,7 +5,7 @@ const fs = require('node:fs')
 const vm = require('node:vm')
 
 const source = fs.readFileSync(require('node:path').join(__dirname, '../public/chat-files.js'), 'utf8')
-function fixture(upload) {
+function fixture(upload, fileLimit) {
   function node() {
     const listeners = {}
     return { classList: { toggle() {} }, addEventListener(name, fn) { listeners[name] = fn },
@@ -25,7 +25,7 @@ function fixture(upload) {
   const draft = window.DshChatFiles.bindComposer({
     button, input, list, capture() {
       const sessionId = session
-      return { server: 'https://gateway.example', sessionId, valid: () => sessionId === session,
+      return { server: 'https://gateway.example', sessionId, fileLimit, valid: () => sessionId === session,
         headers: { authorization: 'Bearer test-token' } }
     },
     allowed: () => !!session, notice: (...args) => notices.push(args),
@@ -53,6 +53,15 @@ test('valid attachments remain local until send, then use a binary upload and th
   assert.equal(h.requests.length, 1, 'reuse the staged receipt for the same draft')
   h.draft.discard(h.draft.items())
   assert.equal(h.draft.items().length, 0)
+})
+
+test('the basic relay draft accepts exactly 5 MB and rejects the next byte before uploading', () => {
+  const h = fixture(undefined, 5_000_000)
+  h.choose({ size: 5_000_000, name: 'limit.bin' }, { size: 5_000_001, name: 'too-large.bin' })
+  assert.equal(h.draft.items().length, 1)
+  assert.match(h.list.innerHTML, /limit\.bin/)
+  assert.equal(h.requests.length, 0)
+  assert.match(h.notices[0][0], /最多 5 MB/)
 })
 
 test('a large attachment is chunked before any Host receipt is used', async () => {
