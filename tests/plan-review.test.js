@@ -103,36 +103,65 @@ test('断线且没有 Plan 时不显示 Plan 卡片', () => {
   assert.match(plan.statusHtml({ plan: known, review: null }), /dr-plan-status--disconnected/)
   const connected = plan.describePlan({ ...supported, plan: { active: false, pending: false } })
   assert.equal(connected.exists, false)
-  assert.equal(plan.hasContent({ plan: connected, review: null, plans: [] }), true)
-  assert.equal(plan.hasContent({ plan: plan.describePlan({ capability: false }), review: null, plans: [] }), true)
+  assert.equal(plan.hasContent({ plan: connected, review: null, plans: [] }), false)
+  assert.equal(plan.hasContent({ plan: plan.describePlan({ capability: false }), review: null, plans: [] }), false)
   assert.equal(plan.hasContent({}), false)
 })
 
-test('排队或待注入时隐藏空闲 Plan 状态，保留计划审阅、历史和模式切换状态', () => {
+test('会话内只保留活动或切换中的 Plan、计划审阅和历史', () => {
   const h = host()
   const controller = plan.create(h.adapter)
-  assert.equal(plan.hasContent(controller.view()), true)
-  for (const placement of ['queued', 'steering']) {
-    h.set({ queue: [{ placement }] })
-    const view = controller.view()
-    assert.equal(plan.hasContent(view), false)
-    assert.equal(plan.statusHtml(view), '')
-    assert.equal(plan.hasContent({ ...view, plans: [{ title: '旧计划' }] }), true)
-  }
+  assert.equal(plan.hasContent(controller.view()), false)
+  assert.equal(plan.statusHtml(controller.view()), '')
+  assert.equal(plan.hasContent({ ...controller.view(), plans: [{ title: '旧计划' }] }), true)
+
+  h.set({ questions: [{ sessionId: 's1', rpcId: 'general', questions: [{ id: 'question', question: '普通提问' }] }] })
+  assert.equal(plan.hasContent(controller.view()), false)
   h.set({ questions: [{ sessionId: 's1', rpcId: 'rpc-1', questions: [question()] }] })
   const review = controller.view()
   assert.equal(plan.hasContent(review), true)
   assert.match(plan.viewHtml(review), /Ship the plan/)
+  assert.doesNotMatch(plan.viewHtml(review), /dr-plan-status--inactive/)
+
   h.set({ questions: [] })
-  for (const state of [{ active: true }, { active: false, pending: true }]) {
+  for (const state of [{ active: true }, { active: false, pending: true }, { active: true, pending: true }]) {
     h.set({ plan: state })
     assert.equal(plan.hasContent(controller.view()), true)
-    assert.match(plan.statusHtml(controller.view()), /dr-plan-status--(?:active|entering)/)
+    assert.match(plan.statusHtml(controller.view()), /dr-plan-status--(?:active|entering|leaving)/)
   }
-  h.set({ plan: { active: false }, queue: [{ placement: 'context' }] })
-  assert.match(plan.statusHtml(controller.view()), /dr-plan-status--inactive/)
-  h.set({ queue: [] })
-  assert.match(plan.statusHtml(controller.view()), /dr-plan-status--inactive/)
+  h.set({ plan: { active: false } })
+  assert.equal(plan.statusHtml(controller.view()), '')
+})
+
+test('Plan 菜单入口可进入模式，断线、只读或切换中时不会提交', async () => {
+  const h = host()
+  let click, closes = 0, hidden = true
+  const notifications = []
+  const entry = {
+    classList: { toggle(name, value) { assert.equal(name, 'hidden'); hidden = value } },
+    closest: () => ({ close: () => closes++ }),
+    addEventListener(name, listener) { assert.equal(name, 'click'); click = listener },
+    removeEventListener() { click = null },
+  }
+  const controller = plan.create({ ...h.adapter, dom: { entry }, notify: (...message) => notifications.push(message) })
+  assert.equal(entry.textContent, '进入计划模式')
+  assert.equal(hidden, false)
+  assert.equal(entry.disabled, false)
+  await click()
+  assert.equal(closes, 1)
+  assert.deepEqual(h.calls.command, [{ line: '/plan', opts: { sessionId: 's1' } }])
+  assert.equal(notifications[0][1], 'ok')
+
+  for (const state of [{ connected: false }, { readOnly: true }, { plan: { active: false, pending: true } }]) {
+    h.set({ connected: true, readOnly: false, ...state })
+    controller.render()
+    assert.equal(hidden, true)
+    assert.equal(entry.disabled, true)
+    await click()
+  }
+  assert.equal(h.calls.command.length, 1)
+  controller.dispose()
+  assert.equal(click, null)
 })
 
 test('计划审阅只认主机 intent；正文、批准与继续选项都来自主机', () => {
@@ -173,7 +202,7 @@ test('兼容既有接线：planReviewOf 接受 questions 数组或帧对象', ()
 test('状态/审阅/历史 HTML 转义不可信内容且不伪造批准选项', () => {
   const hostile = plan.describePlan({ capability: false })
   const status = plan.statusHtml({ plan: hostile, review: null })
-  assert.match(status, /dr-plan-status--unsupported/)
+  assert.equal(status, '')
   const dangerous = plan.planReviewOf(question({
     detail: '# <img src=x onerror=alert(1)>\n\nbody',
     header: '"><script>alert(1)</script>',
@@ -334,7 +363,7 @@ test('控制器把历史计划渲染为只读，且没有待审阅请求时批�
 })
 
 test('事件订阅只消费计划相关帧，绑定按钮触发主机命令', async () => {
-  const fake = host()
+  const fake = host({ plan: { active: true } })
   const root = {
     innerHTML: '',
     dataset: {},
@@ -343,14 +372,14 @@ test('事件订阅只消费计划相关帧，绑定按钮触发主机命令', as
   }
   fake.adapter.dom = { root }
   const controller = plan.create(fake.adapter)
-  assert.match(root.innerHTML, /data-dr-plan-action="enter"/)
+  assert.match(root.innerHTML, /data-dr-plan-action="exit"/)
   assert.equal(controller.handleFrame({ payload: { type: 'session/projection', sessionId: 's1', key: 'title', value: 'x' } }), false)
   assert.equal(controller.handleEvent('s1', { type: 'approval/asked', seq: 3, data: {} }), false)
-  const button = { dataset: { drPlanAction: 'enter' }, disabled: false, closest: () => null }
+  const button = { dataset: { drPlanAction: 'exit' }, disabled: false, closest: () => null }
   root.handler({ target: { closest: () => button } })
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(fake.calls.command.length, 1)
-  assert.equal(fake.calls.command[0].line, '/plan')
+  assert.equal(fake.calls.command[0].line, '/plan off')
 })
 
 test('静态约束：模块不包含聊天消息兜底或本地第二套 Plan 状态', () => {

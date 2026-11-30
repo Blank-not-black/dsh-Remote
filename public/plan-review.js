@@ -23,6 +23,7 @@
  *   } | null
  *   state.entries(sessionId) -> Array<{ seq, event }>   // Session log entries
  *   dom.root -> Element                                  // container for rendered HTML
+ *   dom.entry -> HTMLButtonElement                        // Plan action in the session menu
  *   onOpenPlan({ sessionId, planText, title, source, seq, callId }) -> void
  *   notify(message, kind) -> void                        // optional toast bridge
  */
@@ -93,10 +94,6 @@
     return null
   }
 
-  function hasPendingMessages(items) {
-    return safeArray(items).some(item => item?.placement === 'queued' || item?.placement === 'steering')
-  }
-
   /**
    * Derive everything the chip renders, including why an action is unavailable.
    * The returned `action.kind` is `enter` or `exit`; a pending selection disables
@@ -109,11 +106,11 @@
     const connected = snap.connected !== false
     const readOnly = snap.readOnly === true
     const supported = capability === true || (capability !== false && plan.supported)
-    // A plan is only "known" when the Host says it is active or a switch/review is pending.
-    // Disconnected sessions must not surface a stale Plan card when neither is true.
+    // The inline status belongs to a Host-confirmed active plan or a mode switch.
+    // Reviews are rendered independently of the projection.
     const exists = plan.supported && (plan.active || plan.pending)
     const state = {
-      supported, connected, readOnly, exists, queuePending: hasPendingMessages(snap.queue),
+      supported, connected, readOnly, exists,
       active: plan.active, pending: plan.pending, target: plan.target,
       status: 'unsupported', label: '', hint: '', action: null,
     }
@@ -346,10 +343,7 @@
   }
 
   function showsStatus(plan) {
-    if (!plan) return false
-    if (plan.exists) return true
-    if (plan.queuePending || plan.status === 'disconnected') return false
-    return plan.supported || plan.status === 'unsupported'
+    return plan?.exists === true
   }
 
   function hasContent(view) {
@@ -366,6 +360,7 @@
     const stateApi = api.state && typeof api.state === 'object' ? api.state : {}
     let sessionId = typeof stateApi.sessionId === 'function' ? stateApi.sessionId() : (stateApi.sessionId || null)
     let rootEl = api.dom?.root || null
+    const entry = api.dom?.entry
     let unbind = null
     let disposed = false
     let busy = ''
@@ -428,6 +423,12 @@
         rootEl = container
       }
       const view = buildView()
+      if (entry) {
+        const available = !!view.sessionId && view.plan.action?.kind === 'enter' && !view.plan.action.disabled && !view.review
+        entry.classList.toggle('hidden', !available)
+        entry.disabled = !available || !!view.busy
+        if (available) entry.textContent = view.plan.action.label
+      }
       if (rootEl && typeof rootEl === 'object' && 'innerHTML' in rootEl) {
         rootEl.innerHTML = viewHtml(view)
         if (!unbind) unbind = bind(rootEl, controller)
@@ -584,6 +585,7 @@
       dispose() {
         disposed = true
         if (unbind) unbind()
+        entry?.removeEventListener('click', openFromMenu)
         unbind = null
         frameReviews.clear()
         resolved.clear()
@@ -593,7 +595,17 @@
         notice = null
       },
     }
-    if (rootEl) render()
+    async function openFromMenu() {
+      if (disposed || entry.disabled) return
+      const selected = sessionId
+      entry.closest('dialog')?.close()
+      const result = await controller.enter()
+      if (disposed || sessionId !== selected) return
+      if (result.ok && notice) api.notify?.(notice.text, notice.kind)
+      else if (result.error) api.notify?.(result.error, 'err')
+    }
+    entry?.addEventListener('click', openFromMenu)
+    if (rootEl || entry) render()
     return controller
   }
 
@@ -634,7 +646,7 @@
 
   const api = {
     MAX_HISTORY,
-    normalizePlan, describePlan, planReviewOf, reviewFromFrame, historyPlans, hasContent, hasPendingMessages,
+    normalizePlan, describePlan, planReviewOf, reviewFromFrame, historyPlans, hasContent,
     statusHtml, reviewHtml, historyHtml, noticeHtml, viewHtml,
     create, init: create, bind, esc, firstHeading,
   }

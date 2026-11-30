@@ -4960,10 +4960,9 @@ function planReviewSnapshot(sessionId) {
   const plan = session?.projections?.values?.plan
   return {
     plan,
-    queue: state.queues[sessionId],
     questions: (state.questions || []).filter(frame => String(frame?.sessionId || '') === String(sessionId || '')),
     connected: !!state.streamsOk?.mux,
-    readOnly: false,
+    readOnly: session?.origin === 'subagent',
     capability: plan === undefined ? undefined : true,
   }
 }
@@ -5057,7 +5056,7 @@ function initReviewFeatures() {
           snapshot: sessionId => planReviewSnapshot(sessionId),
           entries: sessionId => state.current === sessionId ? state.history.visible : [],
         },
-        dom: { root: planReviewHost },
+        dom: { root: planReviewHost, entry: $('btn-plan-enter') },
         onOpenPlan: () => {},
         notify: (message, kind) => { if (message) toast(message, kind === 'err' ? 'err' : '') },
       })
@@ -5859,10 +5858,7 @@ async function submitQuestion() {
 
 /* ---------------- 后台任务 ---------------- */
 function setSessionQueue(sessionId, items) {
-  const previous = state.queues[sessionId]
   state.queues[sessionId] = items
-  const hasPending = window.DshPlanReview?.hasPendingMessages
-  if (sessionId === state.current && hasPending && hasPending(previous) !== hasPending(items)) refreshPlanReview()
 }
 
 const hostAccess = connection => window.DshHostQueue.readAccess(connection, apiUrl)
