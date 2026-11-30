@@ -230,6 +230,12 @@
     }
     reset() {cancelAnimationFrame(this.frame);cancelAnimationFrame(this.releaseFrame);this.frame=0;this.entries=[];this.start=this.end=this.previousLength=0;this.lastRange='';this.nodes.clear();this.disclosures.clear();this.reading=false;this.pendingOlder=false;this.suppress=false;this.intentUntil=0;this.pendingLive='';this.pending=null;this.paused=false;this.lastScrollTop=0;this.box.replaceChildren()}
   }
+  const HISTORY_BYTES = 32 * 1024 * 1024
+  const FALLBACK_HISTORY_BYTES = 2_500_000
+  const HISTORY_ENTRIES = 80
+  const historyRowKey = /^historyCacheV2:[a-f0-9]{64}:session:/
+  const storedBytes = (text) => typeof TextEncoder === 'function' ? new TextEncoder().encode(text).length : text.length * 2
+
   let cacheEpoch=0
   let database
   function openDatabase() {
@@ -239,8 +245,14 @@
       let request,settled=false
       const done=db=>{if(settled){db?.close();return}settled=true;clearTimeout(timer);resolve(db)}
       const timer=setTimeout(()=>done(null),1500)
-      try{request=indexedDB.open('dshRemoteHistoryV1',1)}catch{done(null);return}
-      request.onupgradeneeded=()=>{const store=request.result.createObjectStore('history',{keyPath:'key'});store.createIndex('scopeTime',['scope','updatedAt'])}
+      try{request=indexedDB.open('dshRemoteHistoryV1',2)}catch{done(null);return}
+      request.onupgradeneeded = event => {
+        const store = event.oldVersion === 0
+          ? request.result.createObjectStore('history', { keyPath: 'key' })
+          : request.transaction.objectStore('history')
+        if (event.oldVersion === 0) store.createIndex('scopeTime', ['scope', 'updatedAt'])
+        store.createIndex('updatedAt', 'updatedAt')
+      }
       request.onsuccess=()=>{request.result.onversionchange=()=>{request.result.close();database=null};done(request.result)}
       request.onerror=request.onblocked=()=>done(null)
     })
@@ -303,6 +315,34 @@
     // One-time compatibility with the old per-connection JSON cache.
     try{const value=await legacy?.(id);if(value){void cacheSave(scope,id,value);return compactCachedValue(value)}return null}catch{return null}
   }
+  function pruneHistory(store) {
+    const request = store.index('updatedAt').openCursor(null, 'prev')
+    let bytes = 0, count = 0, full = false
+    request.onsuccess = () => {
+      const cursor = request.result
+      if (!cursor) return
+      const size = cursor.value.cacheBytes ?? storedBytes(JSON.stringify(cursor.value))
+      full ||= ++count > HISTORY_ENTRIES || bytes + size > HISTORY_BYTES
+      if (full) cursor.delete()
+      else bytes += size
+      cursor.continue()
+    }
+  }
+  function pruneHistoryFallback(activeKey, activeValue) {
+    if (!historyRowKey.test(activeKey)) return
+    const rows = Object.keys(localStorage).filter(key => key !== activeKey && historyRowKey.test(key)).map(key => {
+      const value = localStorage.getItem(key)
+      let updatedAt = 0
+      try { updatedAt = Number(JSON.parse(value)?.updatedAt) || 0 } catch {}
+      return { key, updatedAt, bytes: (value?.length || 0) * 2 }
+    }).sort((a, b) => b.updatedAt - a.updatedAt)
+    let bytes = activeValue.length * 2, count = 1, full = false
+    for (const row of rows) {
+      full ||= ++count > HISTORY_ENTRIES || bytes + row.bytes > FALLBACK_HISTORY_BYTES
+      if (full) localStorage.removeItem(row.key)
+      else bytes += row.bytes
+    }
+  }
   async function cacheSave(scope,id,value,maxEvents=Infinity) {
     const epoch=cacheEpoch,key=cacheKey(scope,id),kept=[];let size=0
     const events=compactCacheEvents(value.events||[])
@@ -312,17 +352,20 @@
     const data={...value,events:kept,traceTurns:2,minSeq:kept.length<events.length?kept[0].seq:value.minSeq??kept[0].seq,hasMore:value.hasMore||kept.length<events.length,key,scope,id,updatedAt:Date.now()},db=await openDatabase()
     if(epoch!==cacheEpoch)return false
     if(db)try{const saved=await new Promise(resolve=>{
-      const tx=db.transaction('history','readwrite'),store=tx.objectStore('history');store.put(data)
+      const tx=db.transaction('history','readwrite'),store=tx.objectStore('history')
+      store.put({ ...data, cacheBytes: storedBytes(JSON.stringify(data)) })
       let settled=false
       const done=value=>{if(settled)return;settled=true;clearTimeout(timer);resolve(value)}
       const timer=setTimeout(()=>{done(false);try{tx.abort()}catch{}},1500)
       let count=0;const request=store.index('scopeTime').openKeyCursor(IDBKeyRange.bound([scope,0],[scope,Number.MAX_SAFE_INTEGER]),'prev')
-      request.onsuccess=()=>{const cursor=request.result;if(!cursor)return;if(++count>10)store.delete(cursor.primaryKey);cursor.continue()}
+      request.onsuccess=()=>{const cursor=request.result;if(!cursor){pruneHistory(store);return}if(++count>10)store.delete(cursor.primaryKey);cursor.continue()}
       tx.oncomplete=()=>done(true);tx.onabort=tx.onerror=()=>{globalThis.DshDiagnostics?.storageFailure(scope,tx.error||{name:'UnknownError'},'indexeddb');done(false)}
     });if(saved)return true}catch(error){globalThis.DshDiagnostics?.storageFailure(scope,error,'indexeddb')}
     if(epoch!==cacheEpoch)return false
     try{
       const indexKey=scope+':cache-index',index=JSON.parse(localStorage.getItem(indexKey)||'[]').filter(item=>item!==key),serialized=JSON.stringify(data)
+      if (serialized.length * 2 > FALLBACK_HISTORY_BYTES) return false
+      pruneHistoryFallback(key, serialized)
       let diagnosed=false
       while(true){try{localStorage.setItem(key,serialized);break}catch(error){if(!diagnosed){diagnosed=true;globalThis.DshDiagnostics?.storageFailure(scope,error)}if(!index.length)throw error;localStorage.removeItem(index.pop())}}
       index.unshift(key)
@@ -341,7 +384,7 @@
     })
   }
   async function cacheStats() {
-    const rows=new Map(),bytes=value=>{const text=JSON.stringify(value);return typeof TextEncoder==='function'?new TextEncoder().encode(text).length:text.length*2}
+    const rows=new Map(),bytes=value=>value.cacheBytes ?? storedBytes(JSON.stringify(value))
     const available=await cacheInspect('readonly',(store,result)=>{
       const request=store.openCursor()
       request.onsuccess=()=>{const cursor=request.result;if(!cursor){result(true);return}rows.set(cursor.primaryKey,bytes(cursor.value));cursor.continue()}

@@ -95,8 +95,8 @@ function occupiedSlots(state, now) {
   }
   return occupied.size + newDrafts
 }
-const signingText = (nonce, id, role, session = '', e2ee) => Buffer.from(JSON.stringify(
-  e2ee ? ['dsh-relay-e2ee-v1', nonce, id, role, session, e2ee.routeTokenHash, e2ee.policy, ...(e2ee.allowPlain === undefined ? [] : [e2ee.allowPlain]), ...(e2ee.devices === undefined ? [] : [e2ee.devices.map(d => [d.id, d.routeTokenHash, d.expiresAt])])] : ['dsh-relay-v1', nonce, id, role, session]))
+const signingText = (nonce, id, role, session = '', e2ee, fileLane = false) => Buffer.from(JSON.stringify(
+  e2ee ? ['dsh-relay-e2ee-v1', nonce, id, role, session, e2ee.routeTokenHash, e2ee.policy, ...(e2ee.allowPlain === undefined ? [] : [e2ee.allowPlain]), ...(e2ee.devices === undefined ? [] : [e2ee.devices.map(d => [d.id, d.routeTokenHash, d.expiresAt])]), ...(fileLane ? ['file-lane-v1'] : [])] : ['dsh-relay-v1', nonce, id, role, session]))
 function issueInState(state, { label = '', domain, expiresAt, plan, now = Date.now() } = {}) {
   if (state.grants.filter(g => live(g, now)).length >= state.maxUsers) throw fault('PILOT_FULL', 409)
   const id = crypto.randomBytes(8).toString('hex')
@@ -342,8 +342,9 @@ class RelayClient extends EventEmitter {
       const challenge = await line(socket)
       if (challenge.type !== 'challenge' || !/^[A-Za-z0-9_-]{43}$/.test(challenge.nonce || '')) throw fault('INVALID_CHALLENGE')
       const capability = role === 'control' && this.e2ee ? { routeTokenHash: this.e2ee.routeTokenHash, policy: this.e2ee.policy, ...(this.e2ee.allowPlain === true ? { allowPlain: true } : {}), ...(this.e2ee.devices ? { devices: this.e2ee.devices } : {}) } : undefined
-      const signature = crypto.sign(null, signingText(challenge.nonce, this.grantId, role, session, capability), this.privateKey).toString('base64url')
-      send(socket, { grantId: this.grantId, role, session, signature, ...(capability ? { e2ee: capability } : {}) })
+      const fileLane = !!capability && this.e2ee.fileLane === true && challenge.fileLane === true
+      const signature = crypto.sign(null, signingText(challenge.nonce, this.grantId, role, session, capability, fileLane), this.privateKey).toString('base64url')
+      send(socket, { grantId: this.grantId, role, session, signature, ...(capability ? { e2ee: capability, ...(fileLane ? { fileLane: true } : {}) } : {}) })
       const accepted = await line(socket)
       if (accepted.type === 'rejected') {
         const error = fault(accepted.code || 'CONNECTION_NOT_ACCEPTED', accepted.code === 'AUTHORIZATION_INACTIVE' ? 403 : 409)
@@ -418,13 +419,13 @@ class RelayClient extends EventEmitter {
       this.refill(context)
       if (start.transport === 'relay-plain-v1') {
         if (!this.e2ee?.allowPlain || typeof this.e2ee.acceptPlain !== 'function') throw fault('PLAIN_RELAY_NOT_SUPPORTED')
-        this.e2ee.acceptPlain(remote)
+        this.e2ee.acceptPlain(remote, start.fileTraffic === true)
         await new Promise(resolve => remote.once('close', resolve))
         return
       }
       if (start.transport === 'e2ee-v1') {
         if (!this.e2ee) throw fault('E2EE_NOT_CONFIGURED')
-        this.e2ee.accept(remote)
+        this.e2ee.accept(remote, start.fileTraffic === true)
         await new Promise(resolve => remote.once('close', resolve))
         return
       }
@@ -782,7 +783,7 @@ module.exports = { track, contains }
 const http = require('node:http')
 const https = require('node:https')
 const { headersOf } = require('./http-headers.cjs')
-const { basicPolicy, basicBody, basicUploadRequest, imageResponse, relayFileRequest, rejectOverrides } = require('./basic-policy.cjs')
+const { basicPolicy, basicBody, basicUploadRequest, fileUploadRequest, imageResponse, relayFileRequest, rejectOverrides } = require('./basic-policy.cjs')
 const { link } = require('./wire.cjs')
 const { fault } = require('./registry.cjs')
 const { FileRate } = require('./file-rate.cjs')
@@ -790,38 +791,42 @@ const { FileRate } = require('./file-rate.cjs')
 // Attached only to authenticated reverse work streams, never a listening port.
 // Access authentication remains owned by the real local gateway.
 class E2eeEndpoint {
-  constructor({ identity, target, policy, expiresAt, devices, allowFiles = () => false, allowSmallUploads = () => false }) {
+  constructor({ identity, target, policy, expiresAt, devices, allowFiles = () => false, allowSmallUploads = () => false, requireFileLane = () => false }) {
     if (!['standard', 'sponsor-basic'].includes(policy) || !Number.isFinite(expiresAt)) throw fault('E2EE_POLICY_REQUIRED')
     this.policy = policy; this.expiresAt = expiresAt; this.sockets = new Set(); this.active = 0; this.buffered = 0; this.files = 0
     this.devices = devices
     this.allowFiles = allowFiles
     this.allowSmallUploads = allowSmallUploads
+    this.requireFileLane = requireFileLane
     this.expiryTimer = setInterval(() => {
       for (const socket of this.sockets) if (Date.now() >= this.expiresAt || socket.deviceId && !this.devices?.active(socket.deviceId)) socket.destroy()
     }, 1000); this.expiryTimer.unref()
-    this.server = https.createServer({ cert: identity.certificate, key: identity.privateKey,
-      minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3', handshakeTimeout: 10000,
-      ALPNProtocols: ['http/1.1'] }, (req, res) => this.proxy(req, res))
     this.target = target
-    this.server.headersTimeout = 15000; this.server.requestTimeout = 120000
-    this.server.maxHeadersCount = 100
-    this.server.on('secureConnection', socket => this.track(socket))
-    this.server.on('tlsClientError', (_, socket) => socket.destroy())
-    this.server.on('upgrade', (req, socket, head) => this.upgrade(req, socket, head))
-    this.plainServer = http.createServer((req, res) => this.proxy(req, res))
-    this.plainServer.headersTimeout = 15000; this.plainServer.requestTimeout = 120000; this.plainServer.maxHeadersCount = 100
-    this.plainServer.on('upgrade', (req, socket, head) => this.upgrade(req, socket, head))
+    this.servers = [false, true].map(fileTraffic => {
+      const request = (req, res) => this.proxy(req, res, fileTraffic)
+      const secure = https.createServer({ cert: identity.certificate, key: identity.privateKey,
+        minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3', handshakeTimeout: 10000,
+        ALPNProtocols: ['http/1.1'] }, request)
+      secure.on('secureConnection', socket => this.track(socket))
+      secure.on('tlsClientError', (_, socket) => socket.destroy())
+      const plain = http.createServer(request)
+      for (const server of [secure, plain]) {
+        server.headersTimeout = 15000; server.requestTimeout = 120000; server.maxHeadersCount = 100
+        server.on('upgrade', (req, socket, head) => this.upgrade(req, socket, head, fileTraffic))
+      }
+      return { secure, plain }
+    })
   }
   track(socket) { this.sockets.add(socket); socket.on('error', () => {}); socket.once('close', () => this.sockets.delete(socket)) }
-  accept(socket) {
+  accept(socket, fileTraffic = false) {
     if (Date.now() >= this.expiresAt || this.sockets.size >= 64) return socket.destroy()
-    this.track(socket); this.server.emit('connection', socket); socket.resume()
+    this.track(socket); this.servers[Number(fileTraffic)].secure.emit('connection', socket); socket.resume()
   }
-  acceptPlain(socket) {
+  acceptPlain(socket, fileTraffic = false) {
     if (Date.now() >= this.expiresAt || this.sockets.size >= 64) return socket.destroy()
-    this.track(socket); this.plainServer.emit('connection', socket); socket.resume()
+    this.track(socket); this.servers[Number(fileTraffic)].plain.emit('connection', socket); socket.resume()
   }
-  check(req, upgrade = false) {
+  check(req, upgrade = false, fileTraffic = false) {
     if (!req.url.startsWith('/') || req.url.startsWith('//')) throw fault('INVALID_REQUEST_TARGET')
     if (Date.now() >= this.expiresAt) throw fault('AUTHORIZATION_INACTIVE', 403)
     if (this.devices) req.socket.deviceId = this.devices.authorize(req.headers['x-dsh-relay-device'])
@@ -829,8 +834,12 @@ class E2eeEndpoint {
     if (this.policy !== 'sponsor-basic') return null
     if (!upgrade && ((this.allowFiles() && relayFileRequest(req)) || (this.allowSmallUploads() && basicUploadRequest(req)))) {
       rejectOverrides(req)
+      const upload = fileUploadRequest(req)
+      if (fileTraffic && !upload) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
+      if (upload && !fileTraffic && !this.allowFiles() && this.requireFileLane()) throw fault('FILE_QUOTA_ROUTE_REQUIRED', 403)
       return 'file'
     }
+    if (fileTraffic) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
     const mode = basicPolicy(req)
     if (upgrade && (mode || req.method !== 'GET' || !/^\/api\/events\.(?:mux|host)(?:\?|$)/.test(req.url))) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
     return mode
@@ -844,7 +853,7 @@ class E2eeEndpoint {
     request.setTimeout(120000, () => request.destroy())
     return request
   }
-  async proxy(req, res) {
+  async proxy(req, res, fileTraffic) {
     let request, counted = false, buffered = false, file = false, upload, download
     const release = () => {
       if (counted) { counted = false; this.active-- }; if (buffered) { buffered = false; this.buffered-- }
@@ -857,7 +866,7 @@ class E2eeEndpoint {
       res.end(JSON.stringify({ error: error.code || 'HOST_CONNECTION_LOST' }))
     }
     try {
-      const mode = this.check(req)
+      const mode = this.check(req, false, fileTraffic)
       const pathname = new URL(req.url, 'http://relay.invalid').pathname
       if (mode === 'file' || !mode && (pathname === '/fs' || pathname.startsWith('/fs/'))) {
         if (this.files >= 2) throw fault('FILE_TRANSFER_BUSY', 429)
@@ -894,7 +903,7 @@ class E2eeEndpoint {
       } else req.pipe(request)
     } catch (error) { request?.destroy(); fail(error) }
   }
-  upgrade(req, socket, head) {
+  upgrade(req, socket, head, fileTraffic) {
     let request, counted = false
     const release = () => { if (counted) { counted = false; this.active-- } }
     const fail = error => {
@@ -903,7 +912,7 @@ class E2eeEndpoint {
     }
     try {
       if (String(req.headers.upgrade).toLowerCase() !== 'websocket' || req.method !== 'GET') throw fault('INVALID_UPGRADE')
-      this.check(req, true); this.active++; counted = true
+      this.check(req, true, fileTraffic); this.active++; counted = true
       socket.once('close', () => { release(); request?.destroy() })
       request = this.request(req, true); request.on('error', fail)
       request.on('response', response => {
@@ -920,7 +929,7 @@ class E2eeEndpoint {
       request.end()
     } catch (error) { fail(error) }
   }
-  close() { clearInterval(this.expiryTimer); for (const socket of this.sockets) socket.destroy(); this.server.close(); this.plainServer.close() }
+  close() { clearInterval(this.expiryTimer); for (const socket of this.sockets) socket.destroy(); for (const { secure, plain } of this.servers) { secure.close(); plain.close() } }
 }
 module.exports = { E2eeEndpoint }
 },
@@ -989,6 +998,9 @@ function exactQuery(query, required, optional = []) {
     && [...query.keys()].every(name => required.includes(name) || optional.includes(name) && query.getAll(name).length === 1)
 }
 
+function fileUploadRequest(req) {
+  return req.method === 'POST' && req.url.split('?', 1)[0] === '/fs/upload'
+}
 function basicUploadRequest(req) {
   const route = req.url.split('?', 1)[0]
   const preflight = req.method === 'OPTIONS'
@@ -1080,7 +1092,7 @@ async function basicBody(req) {
   if (url.pathname === '/api/operations' && /^(?:session[./](?:attachment|export)|files?[./])/.test(String(value?.method))) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
   return raw
 }
-module.exports = { BASIC_UPLOAD_BYTES, basicPolicy, imageResponse, basicBody, basicUploadRequest, relayFileRequest, rejectOverrides }
+module.exports = { BASIC_UPLOAD_BYTES, basicPolicy, imageResponse, basicBody, basicUploadRequest, fileUploadRequest, relayFileRequest, rejectOverrides }
 },
 "./host.cjs": function(require, module, exports) {
 'use strict'
@@ -1181,9 +1193,11 @@ class RelayHost {
       if (!policy) throw fault('E2EE_POLICY_REQUIRED')
       const { gatewayAddress } = require('./client.cjs')
       this.endpoint = new E2eeEndpoint({ identity, target: gatewayAddress(this.gateway), policy, expiresAt: this.config.expiresAt, devices: this.devices,
-        allowFiles: () => this.fullFileAccess(), allowSmallUploads: () => this.regularQuotaAvailable() })
+        allowFiles: () => this.fullFileAccess(), allowSmallUploads: () => this.regularQuotaAvailable(),
+        requireFileLane: () => Number(this.daily?.basicReserveBytes) > 0 })
       const endpoint = this.endpoint
-      e2ee = { routeTokenHash: crypto.createHash('sha256').update(identity.routeToken).digest('hex'), devices: this.devices.routes(), policy, allowPlain: true, accept: socket => endpoint.accept(socket), acceptPlain: socket => endpoint.acceptPlain(socket) }
+      e2ee = { routeTokenHash: crypto.createHash('sha256').update(identity.routeToken).digest('hex'), devices: this.devices.routes(), policy, allowPlain: true, fileLane: true,
+        accept: (socket, fileTraffic) => endpoint.accept(socket, fileTraffic), acceptPlain: (socket, fileTraffic) => endpoint.acceptPlain(socket, fileTraffic) }
       const pairing = createPairing(identity.certificate, HOSTNAME)
       this.e2eeFingerprint = pairing.fingerprint
       // Shared prototype credentials are no longer usable or exported.
@@ -1965,7 +1979,11 @@ const FS_ROOTS = process.env.DSH_REMOTE_FS_ROOT
   : fsDefaultRoots(process.platform, FS_DEFAULT_ROOT, root => fs.statSync(root).isDirectory())
 const FS_WINDOWS_DEFAULT = process.platform === 'win32' && !process.env.DSH_REMOTE_FS_ROOT
 const FS_WORKSPACE_CACHE_MS = durationEnv('DSH_REMOTE_FS_WORKSPACE_CACHE_MS', 15_000, 1000, 10 * 60_000)
-const FS_MAX_UPLOAD = Number(process.env.DSH_REMOTE_FS_MAX_UPLOAD) || 2 * 1024 * 1024 * 1024
+const configuredFsUpload = Number(process.env.DSH_REMOTE_FS_MAX_UPLOAD)
+const FS_MAX_UPLOAD = Number.isSafeInteger(configuredFsUpload) && configuredFsUpload > 0 ? configuredFsUpload : 2 * 1024 * 1024 * 1024
+function filePageUploadLimit(req) {
+  return Math.min(FS_MAX_UPLOAD, relayHost.uploadLimit(req) ?? FS_MAX_UPLOAD)
+}
 const FS_UPLOAD_TTL_MS = durationEnv('DSH_REMOTE_FS_UPLOAD_TTL_MS', 24 * 60 * 60 * 1000, 60_000, 7 * 24 * 60 * 60 * 1000)
 let FS_ROOT_REALS = null
 let fsWorkspaceRootsCache = { roots: [], reals: [], fetchedAt: 0 }
@@ -5808,6 +5826,34 @@ function serveFeedback(req, res, url) {
 }
 
 // ---------- 静态文件 ----------
+const staticAssetCache = new Map()
+const staticAssetCacheBudget = 8 * 1024 * 1024
+let staticAssetCacheBytes = 0
+async function readStaticAsset(file, stat, cacheable) {
+  // Include ctime and file identity so same-size replacements with a restored mtime are reread.
+  const key = stat.dev + ':' + stat.ino + ':' + stat.size + ':' + stat.mtimeMs + ':' + stat.ctimeMs
+  const cached = staticAssetCache.get(file)
+  if (cacheable && cached?.key === key) {
+    staticAssetCache.delete(file)
+    staticAssetCache.set(file, cached)
+    return cached
+  }
+  const bytes = await fs.promises.readFile(file)
+  const asset = { key, bytes, digest: crypto.createHash('sha256').update(bytes).digest('hex') }
+  if (cacheable && bytes.length > 0 && bytes.length <= staticAssetCacheBudget / 4) {
+    const previous = staticAssetCache.get(file)
+    if (previous) staticAssetCacheBytes -= previous.bytes.length
+    staticAssetCache.delete(file)
+    staticAssetCache.set(file, asset)
+    staticAssetCacheBytes += bytes.length
+    while (staticAssetCacheBytes > staticAssetCacheBudget || staticAssetCache.size > 128) {
+      const oldest = staticAssetCache.keys().next().value
+      staticAssetCacheBytes -= staticAssetCache.get(oldest).bytes.length
+      staticAssetCache.delete(oldest)
+    }
+  }
+  return asset
+}
 function serveStatic(req, res, url) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8' })
@@ -5871,13 +5917,17 @@ function serveStatic(req, res, url) {
     const text = compressibleType(type)
     const zipped = HTTP_COMPRESSION && text && st.size >= 1024 && req.method !== 'HEAD' && !req.headers.range && acceptsGzip(req)
     const versioned = ['.html','.js','.css'].includes(ext) || pathname === '/build.json'
-    let body
+    let asset
     if(versioned) {
-      try { body = await fs.promises.readFile(filePath) }
+      // Mutable pages and unversioned resource requests keep full content revalidation.
+      const version = url.searchParams.get('dsr-build')
+      const cacheable = (ext === '.js' || ext === '.css') && /^[a-f0-9]{64}$/.test(version || '')
+      try { asset = await readStaticAsset(filePath, st, cacheable) }
       catch { if(!res.destroyed){res.writeHead(503,{'cache-control':'no-store'});res.end()}return }
       if(res.destroyed||res.writableEnded)return
     }
-    const digest = body ? crypto.createHash('sha256').update(body).digest('hex') : st.size+'-'+st.mtimeMs
+    const body = asset?.bytes
+    const digest = asset?.digest ?? st.size+'-'+st.mtimeMs
     const etag = `W/"${digest}-${zipped ? 'gzip' : 'identity'}"`
     cors(res)
     const ims = req.headers['if-modified-since']
@@ -7118,6 +7168,7 @@ function fsUploadResumable(req, res, url, dirLex, dirReal, maxUpload = FS_MAX_UP
   if (uploadLength !== null && (!Number.isSafeInteger(uploadLength) || uploadLength < 0)) {
     return fsJson(res, 400, { error: 'bad-length', detail: 'size/Upload-Length 必须是非负整数' })
   }
+  if (uploadLength !== null && uploadLength > maxUpload) return fsJson(res, 413, { error: 'too-large', limit: maxUpload })
   const finish = url.searchParams.get('finish') === '1' || url.searchParams.get('complete') === '1'
   const overwrite = url.searchParams.get('overwrite') === '1' || url.searchParams.get('overwrite') === 'true'
   const sha256Expected = (url.searchParams.get('sha256') || '').trim().toLowerCase()
@@ -7448,7 +7499,7 @@ async function serveFs(req, res, url) {
     }
     // 带 session/offset 进入分块续传模式; 不带则保持 raw/multipart 一次性上传
     if (url.searchParams.has('session') || url.searchParams.has('offset')) {
-      return fsUploadResumable(req, res, url, resolved.abs, checked.abs, relayLimit ?? FS_MAX_UPLOAD)
+      return fsUploadResumable(req, res, url, resolved.abs, checked.abs, filePageUploadLimit(req))
     }
     const contentType = String(req.headers['content-type'] || '')
     if (contentType.startsWith('multipart/form-data')) {
@@ -8576,7 +8627,7 @@ async function serveHealth(req, res, url) {
     protocol: { version: PROTOCOL_VERSION },
     capabilities: { ...CAPABILITIES, dshLifecycle: control.supported ? 2 : 0,
       chatFileUploadMaxBytes: relayHost.uploadLimit(req) ?? CHAT_FILE_LIMIT - 1,
-      filePageUploadMaxBytes: relayHost.uploadLimit(req) ?? FS_MAX_UPLOAD },
+      filePageUploadMaxBytes: filePageUploadLimit(req) },
     dshControl: control,
     pid: process.pid,
     upstream: UPSTREAM.origin,

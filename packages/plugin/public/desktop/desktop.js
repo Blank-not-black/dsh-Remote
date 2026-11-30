@@ -131,6 +131,7 @@ for (const key of ['server', 'token']) {
       state.sessions = []; state.byId.clear(); state.pendingProjections.clear(); state.runtimeErrors = new Map()
       state.hostInfo = null
       if(typeof closeStream==='function'&&typeof streamMeta!=='undefined'){closeStream('mux');closeStream('host')}
+      if (typeof planReviewController !== 'undefined') planReviewController?.reset?.()
       state.current = null; state.history = emptyDesktopHistory(); state.subagentSessions = {}; window.DshSubagents?.reset()
       state.composerFiles?.clear()
       state.models = { loaded: false, loading: false, groups: [], current: null, failures: [] }
@@ -1595,22 +1596,18 @@ async function pollKind(kind, cancellation) {
   if (!res.ok) return
   if (!valid()) return
   if (!data || !Array.isArray(data.events)) return
-  const reset = data.reset === true || (!!data.epoch && !!cursors[kind + 'Epoch'] && cursors[kind + 'Epoch'] !== data.epoch) || data.truncated === true || (typeof data.latestSeq === 'number' && data.latestSeq < since)
-  if (reset) {
-    state.pollSeq[kind] = 0
-    if (kind === 'mux') renderNotifStack()
-    refreshSessions()
-    if (state.current) void resyncCurrentSession()
-  }
-  if (data.epoch) cursors[kind + 'Epoch'] = data.epoch
-  for (const frame of data.baseline || []) { if (kind === 'mux') onMuxFrame(frame); else onHostFrame(frame) }
-  for (const item of data.events) {
-    if (item.seq > (state.pollSeq[kind] || 0)) {
-      state.pollSeq[kind] = item.seq
-      if (kind === 'mux') onMuxFrame(item.event)
-      else onHostFrame(item.event)
-    }
-  }
+  window.DshNetwork.replayPollPage(cursors, kind, data, {
+    onReset() {
+      if (kind === 'mux') {
+        state.approvals = []
+        state.questions = []
+        renderNotifStack()
+      }
+      refreshSessions()
+      if (state.current) void resyncCurrentSession()
+    },
+    apply: frame => kind === 'mux' ? onMuxFrame(frame) : onHostFrame(frame),
+  })
   return data.waitSupported === true ? 100 : 4000
 }
 
@@ -3755,6 +3752,7 @@ function initReviewFeatures() {
         respond: (rpcId, value) => respond(rpcId, value),
         state: {
           sessionId: () => state.current,
+          connection: captureConnection,
           snapshot: sessionId => planReviewSnapshot(sessionId),
           entries: sessionId => state.current === sessionId ? state.history.visible : [],
         },

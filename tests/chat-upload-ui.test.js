@@ -64,6 +64,14 @@ test('the basic relay draft accepts exactly 5 MB and rejects the next byte befor
   assert.match(h.notices[0][0], /最多 5 MB/)
 })
 
+test('a gateway-advertised custom byte cap applies to the draft', async () => {
+  const h = fixture(undefined, 2_000_000)
+  await h.choose({ size: 2_000_000, name: 'fits.bin' }, { size: 2_000_001, name: 'above.bin' })
+  assert.equal(h.draft.items().length, 1)
+  assert.match(h.notices[0][0], /2 MB/)
+  assert.equal(h.requests.length, 0)
+})
+
 test('a large attachment is chunked before any Host receipt is used', async () => {
   const h = fixture(async (url, init) => {
     const query = new URL(url).searchParams

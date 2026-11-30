@@ -265,6 +265,31 @@ test('进入/退出只走主机 /plan 命令，主机状态不被客户端乐观
   assert.equal(controller.view().plan.status, 'active')
 })
 
+test('旧会话回执不能覆盖新会话状态', async () => {
+  const pending = new Map()
+  let generation = 1
+  const controller = plan.create({
+    state: {
+      sessionId: () => 'a',
+      snapshot: () => ({ plan: { active: false } }),
+      connection: () => { const captured = generation; return { valid: () => generation === captured } },
+    },
+    command: (line, { sessionId }) => new Promise(resolve => { pending.set(sessionId, resolve) }),
+  })
+  const old = controller.enter()
+  generation++
+  controller.reset()
+  controller.setSession('b')
+  const next = controller.enter()
+  pending.get('a')({ executed: true })
+  assert.deepEqual(await old, { ok: false, stale: true })
+  assert.equal(controller.view().busy, 'command')
+  assert.equal(controller.view().notice, null)
+  pending.get('b')({ executed: true })
+  assert.deepEqual(await next, { ok: true })
+  assert.equal(controller.view().busy, '')
+})
+
 test('主机拒绝命令时明确报错，不显示成功也不改本地状态', async () => {
   const fake = host({ commandResult: { executed: false, message: 'command-not-executed' } })
   const controller = plan.create(fake.adapter)

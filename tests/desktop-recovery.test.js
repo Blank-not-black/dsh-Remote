@@ -42,6 +42,20 @@ for(const file of ['public/app.js','public/desktop/desktop.js']){
   stalled.resolve({epoch:'old-gateway',events:[]});await settle()
   assert.equal(state.pollSeq.muxEpoch,'new-gateway')
  })
+ test(file+': an empty new epoch replaces stale approvals and questions',async()=>{
+  const state={streamMode:'poll',token:'test',pollSeq:{mux:12,muxEpoch:'old'},
+    approvals:[{approvalId:'old-approval'}],questions:[{rpcId:'old-question'}]}
+  const network=require('../public/network.js')
+  const c=vm.createContext({state,window:{DshNetwork:network},DshNetwork:network,AbortSignal,CAP:null,
+    captureConnection:()=>({valid:()=>true}),clientIdHeaders:()=>({}),apiUrl:x=>x,updateConn(){},
+    renderPending(){},renderNotifStack(){},scheduleRefresh(){},refreshSessions(){},
+    fetch:async()=>({ok:true,status:200,json:async()=>({epoch:'new',reset:true,latestSeq:0,events:[],baseline:[]})})})
+  vm.runInContext(cut(source,'async function pollKind(','function tryRestoreWs('),c)
+  await c.pollKind('mux')
+  assert.equal(state.approvals.length,0)
+  assert.equal(state.questions.length,0)
+  assert.equal(state.pollSeq.muxEpoch,'new')
+ })
  test(file+': local host metadata never overrides failed upstream health',async()=>{
   const health={upstreamReachable:false,upstreamOk:false},state={token:'test',hostInfo:null},desktop=file.includes('desktop/')
   const c=vm.createContext({state,captureConnection:()=>({valid:()=>true}),rpc:async()=>({home:'fixture'}),activeGatewayHealth:()=>health,$:()=>null,t:()=>'',renderOverview:()=>{},renderOverviewDesktop:()=>{},setTimeout:()=>1,clearTimeout:()=>{}})

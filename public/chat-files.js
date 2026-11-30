@@ -148,11 +148,15 @@
   return tr('图片已压缩', 'Image compressed') + ' · ' + sizes.join(' → ')
  }
 
- const uploadLimit = scope => scope.fileLimit === BASIC_UPLOAD_BYTES ? BASIC_UPLOAD_BYTES : MAX_UPLOAD_BYTES - 1
+ const uploadLimit = scope => Number.isSafeInteger(scope.fileLimit) && scope.fileLimit >= 0
+  ? Math.min(scope.fileLimit, MAX_UPLOAD_BYTES - 1) : MAX_UPLOAD_BYTES - 1
  function uploadSizeError(file, scope) {
-  if (scope.fileLimit === BASIC_UPLOAD_BYTES && file.size > BASIC_UPLOAD_BYTES) return basicSizeError()
-  if (file.size >= MAX_UPLOAD_BYTES) return tr('文件须小于 30 MB', 'Each file must be smaller than 30 MB')
-  return ''
+  const limit = uploadLimit(scope)
+  if (file.size <= limit) return ''
+  if (limit === BASIC_UPLOAD_BYTES) return basicSizeError()
+  if (limit === MAX_UPLOAD_BYTES - 1) return tr('文件须小于 30 MB', 'Each file must be smaller than 30 MB')
+  const size = (limit / 1_000_000).toLocaleString(root.I18N?.lang === 'en' ? 'en' : 'zh', { maximumFractionDigits: 6 }) + ' MB'
+  return tr('对话附件每个最多 ' + size, 'Each chat attachment can be up to ' + size)
  }
 
  function bindComposer({ button, input, list, capture, allowed, notice, onPick }) {
@@ -232,6 +236,9 @@
     signal.throwIfAborted()
     if (!scope.valid()) throw new Error(tr('会话已切换', 'The conversation changed'))
     if (res.status === 413 && result?.error === 'BASIC_CHAT_UPLOAD_TOO_LARGE') throw new Error(basicSizeError())
+    if (res.status === 429 && result?.error === 'FILE_QUOTA_EXCEEDED') {
+     throw new Error(tr('本期可用于上传的流量已用完', 'The file upload allowance for this service month has been used'))
+    }
     if (res.status === 401 || res.status === 403) throw new Error(tr('当前连接没有文件传输权限', 'This connection has no file transfer access'))
     if ([404, 405, 501].includes(res.status)) throw new Error(tr('当前 DSH 主机暂不支持对话文件上传', 'This DSH Host does not support conversation uploads'))
     if (res.ok && result?.ok === true) {

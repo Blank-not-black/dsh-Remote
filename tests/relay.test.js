@@ -18,7 +18,7 @@ const { Registry, signingText } = require('../relay/registry.cjs')
 const { createBroker } = require('../relay/broker.cjs')
 const { RelayClient, enroll, gatewayAddress } = require('../relay/client.cjs')
 const { line, send, link } = require('../relay/wire.cjs')
-const { DailyQuota, DAILY_BYTES, dayAt, resetAt } = require('../relay/quota.cjs')
+const { DailyQuota, MonthlyQuota, DAILY_BYTES, dayAt, resetAt } = require('../relay/quota.cjs')
 const { RelayHost } = require('../relay/host.cjs')
 const { E2eeEndpoint } = require('../relay/e2ee-endpoint.cjs')
 const { generateIdentity, HOSTNAME } = require('../relay/e2ee-identity.cjs')
@@ -185,9 +185,11 @@ async function fixture(t, hostCount = 2, extra = {}) {
     }
     let use
     const endpoint = identity ? new E2eeEndpoint({ identity, target: { host: '127.0.0.1', port: gatewayPort }, policy: basic ? 'sponsor-basic' : 'standard', expiresAt: config.expiresAt, devices,
-      allowFiles: () => use?.fileTransfer === true, allowSmallUploads: () => use?.remainingBytes > 0 }) : null
+      allowFiles: () => use?.fileTransfer === true, allowSmallUploads: () => use?.remainingBytes > 0,
+      requireFileLane: () => extra.fileLane && use?.basicReserveBytes > 0 }) : null
     if (endpoint) cleanupTasks.push(() => endpoint.close())
-    const e2ee = endpoint ? { routeTokenHash: crypto.createHash('sha256').update(identity.routeToken).digest('hex'), policy: endpoint.policy, accept: socket => endpoint.accept(socket), ...(extra.allowPlain ? { allowPlain: true, acceptPlain: socket => endpoint.acceptPlain(socket) } : {}) } : undefined
+    const e2ee = endpoint ? { routeTokenHash: crypto.createHash('sha256').update(identity.routeToken).digest('hex'), policy: endpoint.policy, fileLane: extra.fileLane, accept: (socket, file) => endpoint.accept(socket, file),
+      ...(extra.allowPlain ? { allowPlain: true, acceptPlain: (socket, file) => endpoint.acceptPlain(socket, file) } : {}) } : undefined
     if(devices)e2ee.devices=devices.routes()
     const client = new RelayClient({ ...config, privateKey: pair.privateKey, gateway: `http://127.0.0.1:${gatewayPort}`, ca: cert, reconnectMs: 30, poolSize: 3, e2ee })
     client.on('usage', usage => { use = usage })
@@ -418,6 +420,39 @@ for (const encrypted of [false, true]) test(`basic chat uploads and full pack tr
     assert.equal((await open('/health')).status, 200)
   }
   assert.ok(monthly.view(id).fallbackUsedBytes > 0)
+})
+
+for (const encrypted of [false, true]) test('basic reserve protects interactive traffic over ' + (encrypted ? 'E2EE' : 'HTTPS'), async t => {
+  const f = await fixture(t, 1, { basicHost: 'alpha', e2ee: encrypted, fileLane: true, quotaOptions: { limit: 500_000 } })
+  const [host] = f.hosts, id = host.issued.grant.id
+  const quota = f.broker.monthlyQuota
+  const open = async (route, options = {}, fileTraffic = false) => encrypted
+    ? inner(await connectRelay(paired(f, host), { ca: cert, lookup: localLookup, fileTraffic }), host, route, options)
+    : request(f.port, host.domain, route, { token: host.token, ...options })
+  const upload = '/fs/upload?path=docs&name=reserve.txt&session=fixture&offset=0&size=1'
+  const options = { method: 'POST', data: 'x', headers: { origin: 'https://localhost', 'content-length': '1', 'content-type': 'application/octet-stream' } }
+  const fresh = quota.view(id)
+  assert.equal(fresh.basicReserveBytes, 100_000)
+  assert.ok(fresh.fileRemainingBytes <= 400_000)
+  if (encrypted) {
+    await until(() => host.usage?.basicReserveBytes === 100_000)
+    assert.equal((await open(upload, options)).status, 403)
+  }
+  assert.equal((await open(upload, options, true)).status, 200)
+  const share = quota.view(id).fileRemainingBytes
+  assert.equal(quota.consume(id, share), true, 'ordinary requests may spend the entire shared portion')
+  if (encrypted) {
+    await assert.rejects(open(upload, options, true), { code: 'FILE_QUOTA_EXCEEDED', status: 429 })
+  } else {
+    const denied = await open(upload, options)
+    assert.equal(denied.status, 429)
+    assert.equal(JSON.parse(denied.body).error, 'FILE_QUOTA_EXCEEDED')
+    assert.equal(denied.headers['access-control-allow-origin'], 'https://localhost')
+  }
+  assert.equal(quota.view(id).remainingBytes, 100_000)
+  assert.equal((await open('/health')).status, 200)
+  assert.equal((await open('/fs/list')).status, 200)
+  assert.ok(quota.view(id).remainingBytes > 0)
 })
 
 test('offline E2EE host answers with a retryable HOST_OFFLINE', async t => {
@@ -903,6 +938,22 @@ test('relay client CLI stop actually terminates its control connection and proce
   await until(() => f.broker.stats().every(s => !s.online))
 })
 
+test('basic file reservation survives restart without drawing down the reserved gigabyte', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-file-reserve-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const file = path.join(root, 'monthly-quota.json'), id = 'a'.repeat(16)
+  const grant = { plan: 'sponsor-basic', periodStartsAt: 1, expiresAt: 100_000, packIds: [] }
+  const registry = { get: () => grant }
+  const before = new MonthlyQuota(file, registry)
+  assert.equal(before.consume(id, 4_000_000_000, false, grant, true), true)
+  assert.equal(before.consume(id, 1, false, grant, true), false)
+  const after = new MonthlyQuota(file, registry)
+  assert.equal(after.view(id).remainingBytes, 1_000_000_000)
+  assert.equal(after.view(id).fileRemainingBytes, 0)
+  assert.equal(after.consume(id, 1_000_000_000), true)
+  assert.equal(after.view(id).exhausted, true)
+})
+
 test('relay daily quota: decimal 5GB, Beijing midnight, durable reservations and no restart reset', t => {
   assert.equal(DAILY_BYTES, 5_000_000_000)
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-relay-quota-'))
@@ -1003,9 +1054,10 @@ for (const encrypted of [false, true, 'default']) test('relay gateway settings: 
   if (encrypted === 'default') {
     const pub=path.join(home,'public');fs.mkdirSync(pub)
     const resource=path.join(pub,'cache.js');fs.writeFileSync(resource,'const a=1;')
-    const stat=fs.statSync(resource),first=await fetch(base+'/cache.js',{headers:{'accept-encoding':'identity'}}),old=first.headers.get('etag')
+    const url=base+'/cache.js?dsr-build='+'a'.repeat(64)
+    const stat=fs.statSync(resource),first=await fetch(url,{headers:{'accept-encoding':'identity'}}),old=first.headers.get('etag')
     await first.text();fs.writeFileSync(resource,'const a=2;');fs.utimesSync(resource,stat.atime,stat.mtime)
-    const changed=await fetch(base+'/cache.js',{headers:{'accept-encoding':'identity','if-none-match':old,'if-modified-since':stat.mtime.toUTCString()}})
+    const changed=await fetch(url,{headers:{'accept-encoding':'identity','if-none-match':old,'if-modified-since':stat.mtime.toUTCString()}})
     assert.equal(changed.status,200);assert.equal(await changed.text(),'const a=2;');assert.notEqual(changed.headers.get('etag'),old)
   }
   assert.equal((await api('/relay',undefined,'invalid')).status,401)

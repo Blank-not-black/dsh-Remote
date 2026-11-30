@@ -22,6 +22,9 @@ function exactQuery(query, required, optional = []) {
     && [...query.keys()].every(name => required.includes(name) || optional.includes(name) && query.getAll(name).length === 1)
 }
 
+function fileUploadRequest(req) {
+  return req.method === 'POST' && req.url.split('?', 1)[0] === '/fs/upload'
+}
 function basicUploadRequest(req) {
   const route = req.url.split('?', 1)[0]
   const preflight = req.method === 'OPTIONS'
@@ -113,4 +116,4 @@ async function basicBody(req) {
   if (url.pathname === '/api/operations' && /^(?:session[./](?:attachment|export)|files?[./])/.test(String(value?.method))) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
   return raw
 }
-module.exports = { BASIC_UPLOAD_BYTES, basicPolicy, imageResponse, basicBody, basicUploadRequest, relayFileRequest, rejectOverrides }
+module.exports = { BASIC_UPLOAD_BYTES, basicPolicy, imageResponse, basicBody, basicUploadRequest, fileUploadRequest, relayFileRequest, rejectOverrides }

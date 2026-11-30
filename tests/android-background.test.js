@@ -141,7 +141,7 @@ test('foreground fallback polling resolves a delivered batch before its baseline
  const baseline=frame('approval/requested','closed'),requested=frame('approval/requested','closed'),resolved=frame('approval/resolved','closed')
  const bridge={handlePendingEvent:(_base,_token,json,enabled)=>calls.push({frame:JSON.parse(json),enabled})}
  const c=vm.createContext({state:{streamMode:'poll',token:'fixture',pollSeq:{mux:10}},CAP:null,AbortSignal,
-  window:{NativeBackground:bridge},captureConnection:()=>({valid:()=>true}),clientIdHeaders:()=>({}),apiUrl:value=>value,bgBase:()=> 'http://fixture',
+  window:{NativeBackground:bridge,DshNetwork:require('../public/network.js')},captureConnection:()=>({valid:()=>true}),clientIdHeaders:()=>({}),apiUrl:value=>value,bgBase:()=> 'http://fixture',
   fetch:async()=>({ok:true,status:200,json:async()=>({latestSeq:13,baseline:[baseline],events:[{seq:5,event:frame('approval/resolved','old')},{seq:11,event:requested},{seq:12,event:resolved},{seq:13,event:frame('approval/requested','open')}]})}),
   onMuxFrame:value=>bridge.handlePendingEvent('http://fixture','fixture',JSON.stringify(value),true),onHostFrame(){},renderPending(){},scheduleRefresh(){},updateConn(){}})
  const start=source.indexOf('async function pollKind('),end=source.indexOf('\nfunction tryRestoreWs(',start)

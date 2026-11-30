@@ -167,6 +167,7 @@ for (const key of ['server', 'token']) {
         state.pollSeq = { mux: 0, host: 0 }
         state.errCount = 0
       }
+      if (typeof planReviewController !== 'undefined') planReviewController?.reset?.()
       state.current = null; state.history = emptyHistory(); state.subagentSessions = {}; window.DshSubagents?.reset()
       state.composerFiles?.clear()
       state.models = { loaded: false, loading: false, groups: [], current: null, failures: [] }
@@ -2039,36 +2040,28 @@ async function pollKind(kind, cancellation) {
   if (!received) return
   // 网关重启或客户端离线过久后，游标可能落后于内存环形缓冲；
   // 从当前缓冲重新接收，并刷新权威会话列表，避免静默漏事件。
-  const reset = data.reset === true || (!!data.epoch && !!cursors[kind + 'Epoch'] && cursors[kind + 'Epoch'] !== data.epoch) || data.truncated === true || (typeof data.latestSeq === 'number' && data.latestSeq < since)
-  if (reset) {
-    state.pollSeq[kind] = 0
-    if (kind === 'mux') {
-      state.approvals = []
-      state.questions = []
-      renderPending()
-    }
-    scheduleRefresh()
-    if (state.current) void resyncCurrentSession()
-  }
-  if (data.epoch) cursors[kind + 'Epoch'] = data.epoch
-  // The fallback poll may contain a request and its resolution together. Seed
-  // native tombstones first, including before the pending baseline is replayed.
-  if (kind === 'mux' && typeof window !== 'undefined' && window.NativeBackground?.handlePendingEvent) {
-    for (const item of data.events) {
-      const payload = item.event?.payload
-      if (item.seq > (reset ? 0 : since) && ['approval/resolved', 'question/resolved'].includes(payload?.type)) {
-        window.NativeBackground.handlePendingEvent(bgBase(), state.token || '', JSON.stringify(item.event), false)
+  window.DshNetwork.replayPollPage(cursors, kind, data, {
+    onReset() {
+      if (kind === 'mux') {
+        state.approvals = []
+        state.questions = []
+        renderPending()
       }
-    }
-  }
-  for (const frame of data.baseline || []) { if (kind === 'mux') onMuxFrame(frame); else onHostFrame(frame) }
-  for (const item of data.events) {
-    if (item.seq > (state.pollSeq[kind] || 0)) {
-      state.pollSeq[kind] = item.seq
-      if (kind === 'mux') onMuxFrame(item.event)
-      else onHostFrame(item.event)
-    }
-  }
+      scheduleRefresh()
+      if (state.current) void resyncCurrentSession()
+    },
+    beforeReplay(events, effectiveSince) {
+      if (kind !== 'mux' || !window.NativeBackground?.handlePendingEvent) return
+      // Mark resolved requests before replaying the baseline to avoid duplicate notifications.
+      for (const item of events) {
+        const payload = item.event?.payload
+        if (item.seq > effectiveSince && ['approval/resolved', 'question/resolved'].includes(payload?.type)) {
+          window.NativeBackground.handlePendingEvent(bgBase(), state.token || '', JSON.stringify(item.event), false)
+        }
+      }
+    },
+    apply: frame => kind === 'mux' ? onMuxFrame(frame) : onHostFrame(frame),
+  })
   return data.waitSupported === true ? 100 : 4000
 }
 
@@ -4399,7 +4392,7 @@ let turnDiffController = null
 let turnDiffRoot = null
 const composerSendFeedback = new Map()
 const steeringInFlight = new Set()
-function composerContext() { return `${state.server}\0${state.current}` }
+function composerContext() { return `${connectionGeneration}\0${state.current}` }
 function steerSendingEnabled() { return LS.get('steerSendingEnabled', '0') === '1' }
 function composerIsBusy() {
   return !!state.byId.get(state.current)?.running || (state.queues[state.current] || []).some(item => item.placement === 'queued')
@@ -5053,6 +5046,7 @@ function initReviewFeatures() {
         respond: (rpcId, value) => respond(rpcId, value),
         state: {
           sessionId: () => state.current,
+          connection: captureConnection,
           snapshot: sessionId => planReviewSnapshot(sessionId),
           entries: sessionId => state.current === sessionId ? state.history.visible : [],
         },
@@ -6440,7 +6434,7 @@ async function uploadFsFile(file) {
     try { file = await window.DshChatFiles?.compressImage(original, limit) }
     finally { if (state.fs.preparing === batch) state.fs.preparing = null }
     if (!connection.valid() || path !== state.fs.path || state.fs.upload?.active) return
-    if (!file) { toast(t(limit === 5_000_000 ? 'fs.basicUploadLimit' : 'fs.tooLarge'), 'err'); return }
+    if (!file) { toast(limit === 5_000_000 ? t('fs.basicUploadLimit') : t('fs.uploadSizeLimit', { size: fmtSize(limit) }), 'err'); return }
     toast(window.DshChatFiles.compressedLabel(original, file), 'ok')
   }
 
@@ -6667,7 +6661,8 @@ async function runFsUpload(up) {
     }
     up.paused = true
     setFsButtons(true, true)
-    toast(t('fs.uploadInterrupted', { msg: e.message === 'BASIC_UPLOAD_TOO_LARGE' ? t('fs.basicUploadLimit') : e.message }), 'err')
+    const notice = { BASIC_UPLOAD_TOO_LARGE: 'fs.basicUploadLimit', FILE_QUOTA_EXCEEDED: 'fs.fileQuotaReached' }[e.message]
+    toast(t('fs.uploadInterrupted', { msg: notice ? t(notice) : e.message }), 'err')
   } finally {
     up.active = false
   }
