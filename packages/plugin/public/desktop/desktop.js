@@ -131,7 +131,9 @@ for (const key of ['server', 'token']) {
       state.sessions = []; state.byId.clear(); state.pendingProjections.clear(); state.runtimeErrors = new Map()
       state.hostInfo = null
       if(typeof closeStream==='function'&&typeof streamMeta!=='undefined'){closeStream('mux');closeStream('host')}
+      if (typeof planReviewController !== 'undefined') planReviewController?.reset?.()
       state.current = null; state.history = emptyDesktopHistory(); state.subagentSessions = {}; window.DshSubagents?.reset()
+      state.composerFiles?.clear()
       state.models = { loaded: false, loading: false, groups: [], current: null, failures: [] }
       state.approvals = []; state.questions = []; state.questionModal = null
       state.queues = {}; state.compactions = {}; state.compactionTerminals = {}; state.compactionSeqs = {}; state.compactionBootAt = Date.now(); state.pendingCommands = {}; state.sessionTurnTimes = {}
@@ -1594,22 +1596,18 @@ async function pollKind(kind, cancellation) {
   if (!res.ok) return
   if (!valid()) return
   if (!data || !Array.isArray(data.events)) return
-  const reset = data.reset === true || (!!data.epoch && !!cursors[kind + 'Epoch'] && cursors[kind + 'Epoch'] !== data.epoch) || data.truncated === true || (typeof data.latestSeq === 'number' && data.latestSeq < since)
-  if (reset) {
-    state.pollSeq[kind] = 0
-    if (kind === 'mux') renderNotifStack()
-    refreshSessions()
-    if (state.current) void resyncCurrentSession()
-  }
-  if (data.epoch) cursors[kind + 'Epoch'] = data.epoch
-  for (const frame of data.baseline || []) { if (kind === 'mux') onMuxFrame(frame); else onHostFrame(frame) }
-  for (const item of data.events) {
-    if (item.seq > (state.pollSeq[kind] || 0)) {
-      state.pollSeq[kind] = item.seq
-      if (kind === 'mux') onMuxFrame(item.event)
-      else onHostFrame(item.event)
-    }
-  }
+  window.DshNetwork.replayPollPage(cursors, kind, data, {
+    onReset() {
+      if (kind === 'mux') {
+        state.approvals = []
+        state.questions = []
+        renderNotifStack()
+      }
+      refreshSessions()
+      if (state.current) void resyncCurrentSession()
+    },
+    apply: frame => kind === 'mux' ? onMuxFrame(frame) : onHostFrame(frame),
+  })
   return data.waitSupported === true ? 100 : 4000
 }
 
@@ -1683,7 +1681,7 @@ function onMuxFrame(full) {
     renderNotifStack(); if (typeof refreshPlanReview === 'function') refreshPlanReview(); return
   }
   if (f.type === 'session/queue') {
-    if (hostQueue?.accept(f.sessionId, f.seq) !== false) state.queues[f.sessionId] = f.items || []
+    if (hostQueue?.accept(f.sessionId, f.seq) !== false) setSessionQueue(f.sessionId, f.items || [])
     renderQueue(); return
   }
   if (f.type === 'session/projection') {
@@ -2223,7 +2221,10 @@ async function archiveEmptySessionOnLeave(sessionId, leaving = false) {
 
 async function openSession(id) {
   globalThis.DshDiagnostics?.record('session.open',{phase:'start',sessionId:id,server:state.server})
-  if (state.current && state.current !== id) void archiveEmptySessionOnLeave(state.current,true)
+  if (state.current && state.current !== id) {
+    state.composerFiles?.clear()
+    void archiveEmptySessionOnLeave(state.current,true)
+  }
   cancelHistoryLoad()
   state.current = id
   if (typeof syncComposerToolsScope === 'function') syncComposerToolsScope()
@@ -2266,6 +2267,7 @@ async function closeSession() {
   cancelHistoryLoad()
   const cleanup=sessionId&&!wasLoading&&state.history.loaded&&!state.history.loading&&!state.history.renderError
   state.current = null
+  state.composerFiles?.clear()
   if (typeof syncComposerToolsScope === 'function') syncComposerToolsScope()
   if (typeof planReviewController !== 'undefined') planReviewController?.setSession?.(null)
   if (typeof turnDiffController !== 'undefined') turnDiffController?.setSession?.(null)
@@ -2962,6 +2964,7 @@ async function waitCommandOperation(sessionId, initial, connection) {
 }
 
 async function sendMessage(requestedMode = 'queue') {
+  if (state.composerFiles?.isPreparing?.()) { toast(t('ds.compressingImage'), 'err'); return }
   if (typeof window !== 'undefined') window.DshSlashSuggestions?.close()
   if (state.byId.get(state.current)?.origin === 'subagent') { toast('子代理记录为只读 / Subagent records are read only'); return false }
   const input = $('composer')
@@ -2969,7 +2972,9 @@ async function sendMessage(requestedMode = 'queue') {
   const quoted = clean && !clean.startsWith('/') && typeof composerTools !== 'undefined' ? composerTools?.quotes() || [] : []
   const quoteText = quoted.length ? window.DshComposerTools.formatQuotes(quoted) : ''
   const text = [quoteText, clean].filter(Boolean).join('\n\n')
-  if (!text || !state.current) return
+  const files = state.composerFiles?.items() || []
+  if ((!text && !files.length) || !state.current) return
+  if (files.length && clean.startsWith('/')) { toast(t('ds.fileSlashUnsupported'), 'err'); return }
   const sessionId = state.current, connection = captureConnection(), history = state.history
   const pending = sendMessage.pending ||= new Set()
   if (pending.has(history)) return
@@ -2977,17 +2982,27 @@ async function sendMessage(requestedMode = 'queue') {
   const valid = () => connection.valid() && state.current === sessionId && state.history === history
   try {
     state.sessionActivity.add(sessionId)
-    if (await runSlashCommand(clean)) { if (valid() && input.value === originalText) input.value = ''; return }
+    if (!files.length && await runSlashCommand(clean)) { if (valid() && input.value === originalText) input.value = ''; return }
+    let content = []
+    if (files.length) {
+      try { content = await state.composerFiles.stage(files) }
+      catch (error) {
+        if (valid()) toast(t('ds.fileUploadFailed', { msg: error.message }), 'err')
+        return
+      }
+    }
+    if (text) content.push({ type: 'text', text })
     if (!valid()) return
     setSessionRecovery('resuming')
     const v = await safeRpc('session.prompt', {
       sessionId,
       mode: requestedMode === 'steer' && state.byId.get(sessionId)?.running ? 'steer' : 'queue',
-      content: [{ type: 'text', text }]
+      content
     }, '')
     if (!valid()) return
     if (v?.accepted) {
       if (input.value === originalText) input.value = ''
+      if (files.length) state.composerFiles?.discard(files)
       if (quoted.length) composerTools?.clearQuotes(quoted.map(quote => quote.id))
       setSessionRecovery('ready'); noteSessionTurnTime(sessionId, Date.now()); renderSessions(); toast(t('ds.toastSent'), 'ok')
     }
@@ -3067,11 +3082,15 @@ function updateComposerStatus() {
     : t('ds.composerRunning')
   updateSessionActions()
 }
+function setSessionQueue(sessionId, items) {
+  state.queues[sessionId] = items
+}
+
 const hostAccess = connection => window.DshHostQueue.readAccess(connection, apiUrl)
 const hostQueue = window.DshHostQueue?.create({ rpc, access: hostAccess, capture: captureConnection, box: () => $('queue-dock'),
   session: () => state.current, items: () => state.queues[state.current], running: () => !!state.byId.get(state.current)?.running,
   apply(sessionId, snapshot) {
-    state.queues[sessionId] = snapshot.items
+    setSessionQueue(sessionId, snapshot.items)
     const session = state.byId.get(sessionId)
     if (session) session.running = snapshot.running
   },
@@ -3642,16 +3661,14 @@ function planReviewSnapshot(sessionId) {
     plan,
     questions: (state.questions || []).filter(frame => String(frame?.sessionId || '') === String(sessionId || '')),
     connected: !!state.streamsOk?.mux,
-    readOnly: false,
+    readOnly: session?.origin === 'subagent',
     capability: plan === undefined ? undefined : true,
   }
 }
 
 function updatePlanReviewVisibility(view) {
   if (!planReviewHost) return
-  const visible = !!(view?.plan?.supported || view?.review || (Array.isArray(view?.plans) && view.plans.length)
-    || (state.current && state.history.loaded))
-  planReviewHost.classList.toggle('hidden', !visible)
+  planReviewHost.classList.toggle('hidden', !window.DshPlanReview.hasContent(view))
 }
 
 function refreshPlanReview() {
@@ -3735,10 +3752,11 @@ function initReviewFeatures() {
         respond: (rpcId, value) => respond(rpcId, value),
         state: {
           sessionId: () => state.current,
+          connection: captureConnection,
           snapshot: sessionId => planReviewSnapshot(sessionId),
           entries: sessionId => state.current === sessionId ? state.history.visible : [],
         },
-        dom: { root: planReviewHost },
+        dom: { root: planReviewHost, entry: $('btn-plan-enter') },
         onOpenPlan: () => {},
         notify: (message, kind) => { if (message) toast(message, kind === 'err' ? 'err' : '') },
       })
@@ -4706,6 +4724,7 @@ function openDesktopPlugins(route = 'manage') {
 }
 
 function showView(id, pluginRoute = 'manage') {
+  state.composerFiles?.refresh()
   window.DshSlashSuggestions?.close()
   window.DshExtensions?.closeShortcuts()
   if (id !== 'view-chat') window.DshSubagents?.close()
@@ -4772,6 +4791,7 @@ function showSettingsPage(name) {
   if (name === 'general') renderPresetSummary()
 }
 function updateConn() {
+  state.composerFiles?.refresh()
   overviewDetector?.observe()
   const el = $('conn-badge')
   // 双实时通道可能按任意顺序打开，连接刷新必须同时刷新系统总览。
@@ -4832,6 +4852,16 @@ function bindSessionDialogs() {
 }
 
 function bindUi() {
+  state.composerFiles = window.DshChatFiles?.bindComposer?.({
+    button: $('btn-chat-file'), input: $('composer-file-input'), list: $('composer-files'),
+    allowed: () => !!state.current && !!state.token && state.byId.get(state.current)?.origin !== 'subagent' && activeGatewayCapability('chatFileUpload') === true,
+    capture: () => {
+      const connection = captureConnection(), sessionId = state.current
+      const fileLimit = activeGatewayHealth()?.capabilities?.chatFileUploadMaxBytes
+      return { ...connection, sessionId, fileLimit, headers: { authorization: 'Bearer ' + connection.token, ...clientIdHeaders() }, valid: () => connection.valid() && state.current === sessionId }
+    },
+    notice: toast,
+  })
   $('conn-badge').addEventListener('click', () => { toast(t('ds.connRefresh')); openStreams(); void refreshSessions(); startOverviewDetection(true) })
   window.DshExtensions?.bindShortcuts({ trigger: $('btn-plugin-shortcuts'), menu: $('plugin-shortcuts-menu'),
     config: () => optionalPluginConfig(), connected: () => !!state.token, hasSession: () => !!state.current,

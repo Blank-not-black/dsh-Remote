@@ -65,6 +65,24 @@
   const STREAM_KEY='dshWeakStreamOff'
   function streamSetting(){try{return root.localStorage.getItem(STREAM_KEY)!=='0'}catch{return true}}
   function streamTrimmed(){return streamSetting()&&profile().weak}
+  function replayPollPage(cursors, kind, page, { onReset, beforeReplay, apply }) {
+    const since = cursors[kind] || 0
+    const epochKey = kind + 'Epoch'
+    const reset = page.reset === true || (page.epoch && cursors[epochKey] && cursors[epochKey] !== page.epoch)
+      || page.truncated === true || (typeof page.latestSeq === 'number' && page.latestSeq < since)
+    if (reset) {
+      cursors[kind] = 0
+      onReset()
+    }
+    if (page.epoch) cursors[epochKey] = page.epoch
+    beforeReplay?.(page.events, reset ? 0 : since)
+    for (const frame of page.baseline || []) apply(frame)
+    for (const item of page.events) {
+      if (item.seq <= (cursors[kind] || 0)) continue
+      cursors[kind] = item.seq
+      apply(item.event)
+    }
+  }
   class PollLoop {
     constructor(options){this.options=options;this.jobs={};this.setTimer=options.setTimer||((fn,ms)=>setTimeout(fn,ms));this.clearTimer=options.clearTimer||(timer=>clearTimeout(timer))}
     stop(){for(const job of Object.values(this.jobs)){job.controller.abort();this.clearTimer(job.timer)}this.jobs={}}
@@ -126,7 +144,7 @@
     if(streamTitle)streamTitle.textContent=english?'No streaming on weak networks':'弱网时关闭流式输出'
     if(streamDetail)streamDetail.textContent=english?'Show only finished messages and tool results on weak networks; live thinking and calls that have not returned stay hidden.':'弱网下只显示已完成的消息和工具结果，隐藏流式思考和尚未返回的工具调用；标准网络不受影响。'
   }
-  const api={profile,setMode,PollLoop,shareRead,readWithDeadline,probeGateway,observeLatency:ms=>{if(Number.isFinite(ms))measuredLatency=ms},preferences,streamTrimmed}
+  const api={profile,setMode,PollLoop,replayPollPage,shareRead,readWithDeadline,probeGateway,observeLatency:ms=>{if(Number.isFinite(ms))measuredLatency=ms},preferences,streamTrimmed}
   if(typeof module!=='undefined'&&module.exports)module.exports=api
   else{root.DshNetwork=api;root.document.addEventListener('DOMContentLoaded',()=>{preferences();new MutationObserver(preferences).observe(root.document.documentElement,{attributes:true,attributeFilter:['lang']})})}
 })(typeof window==='undefined'?globalThis:window)

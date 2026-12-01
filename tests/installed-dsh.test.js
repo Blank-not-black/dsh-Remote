@@ -206,6 +206,58 @@ export async function apply(ctx) {
   assert.ok(Array.isArray((await rpc('session.list')).items))
   const created = await rpc('session.create', { cwd: home })
   assert.ok(created.sessionId)
+  if (process.env.DSH_TEST_CHAT_FILES_ONLY === '1') {
+    const bytes = Buffer.from('isolated conversation attachment')
+    const name = '对话文件.txt'
+    const sessionId = created.sessionId
+    const params = new URLSearchParams({ chatSessionId: sessionId, fileName: name, uploadId: crypto.randomBytes(16).toString('hex'), size: bytes.length, offset: 0 })
+    const upload = await fetch(base + '/fs/upload?' + params, {
+      method: 'POST', headers: { ...remoteHeaders, 'content-type': 'application/octet-stream' }, body: bytes,
+    })
+    const result = await upload.json()
+    assert.equal(upload.status, 200, JSON.stringify(result))
+    assert.equal(result.ok, true, JSON.stringify(result))
+    const { receiptId, file } = result.value
+    assert.equal(file.bytes, bytes.length)
+    assert.equal(file.name, name)
+    const content = [{ type: 'file', receiptId }]
+    const foreign = await rpc('session.create', { cwd: home })
+    const denied = await rawRpc('session.prompt', { sessionId: foreign.sessionId, mode: 'queue', content })
+    assert.equal(denied.result?.error?.details?.reason, 'FILE_NOT_STAGED')
+
+    const operation = base + '/api/operations?id=' + crypto.randomBytes(16).toString('hex')
+    assert.equal((await fetch(operation, { method: 'POST', headers: remoteHeaders,
+      body: JSON.stringify({ method: 'session.prompt', payload: { sessionId, mode: 'queue', content } }),
+    })).status, 202)
+    let receipt
+    for (let attempt = 0; attempt < 50; attempt++) {
+      receipt = await (await fetch(operation, { headers: remoteHeaders })).json()
+      if (receipt.phase !== 'running') break
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    assert.equal(receipt.result?.result?.value?.accepted, true, JSON.stringify(receipt))
+    const attachmentId = file.attachmentId.replace(/^sha256:/, '')
+    const download = id => fetch(base + '/remote/api/session-file?' + new URLSearchParams({ sessionId: id, attachmentId }), { headers: remoteHeaders })
+    let response
+    for (let attempt = 0; attempt < 50; attempt++) {
+      response = await download(sessionId)
+      if (response.ok) break
+      await response.arrayBuffer()
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    assert.equal(response.status, 200)
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes)
+    assert.equal((await download(foreign.sessionId)).status, 404)
+
+    const source = await rpc('session.history', { sessionId: 'compat-parent', maxMessages: 60 })
+    const image = source.events.find(({ event }) => event.data?.id === 'fixture-image').event.data.content[0].attachment
+    const query = new URLSearchParams({ sessionId: 'compat-parent', attachmentId: image.attachmentId.replace(/^sha256:/, '') })
+    const imageDownload = await fetch(base + '/remote/api/session-file?' + query, { headers: remoteHeaders })
+    assert.equal(imageDownload.status, 200)
+    assert.equal((await imageDownload.arrayBuffer()).byteLength, image.bytes)
+    t.diagnostic('Verified raw upload, session-scoped receipt, durable prompt, byte-identical download and prefixed image download against installed DSH')
+    return
+  }
   if (process.env.DSH_TEST_HOST_STATE_ONLY && major === 0 && minor === 2 && patch < 2) {
     const response = await fetch(base + '/api/schedule.list', { method: 'POST', headers: { authorization: `Bearer ${env.DSH_REMOTE_TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'old-schedule-list', method: 'schedule.list', payload: {} }) })
     assert.equal((await response.json()).result?.error?.code, 'schedule/unsupported')

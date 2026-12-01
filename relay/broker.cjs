@@ -9,7 +9,7 @@ const { FileRate } = require('./file-rate.cjs')
 const { Registry, fault, live, isEarlyTest, signingText } = require('./registry.cjs')
 const { line, send, link } = require('./wire.cjs')
 const { DailyQuota, MonthlyQuota, meteredSocket } = require('./quota.cjs')
-const { basicPolicy, imageResponse, basicBody, relayFileRequest } = require('./basic-policy.cjs')
+const { basicPolicy, imageResponse, basicBody, basicUploadRequest, fileUploadRequest, relayFileRequest } = require('./basic-policy.cjs')
 const { basicHttp, rejectOverrides, validateOperation, validateResponse, ByteLimit } = require('./basic-http.cjs')
 const { createTrafficMonitor } = require('./traffic-alert.cjs')
 const { createOperationsNotifier, hermesAlertDelivery } = require('./operations.cjs')
@@ -41,6 +41,11 @@ function reply(res, status, code) {
   if (res.headersSent) return res.destroy()
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
   res.end(JSON.stringify({ error: code }))
+}
+function fileQuotaCors(req) {
+  const origin = req.headers.origin
+  return ['https://localhost', 'http://localhost', 'capacitor://localhost', 'ionic://localhost'].includes(origin)
+    ? { 'access-control-allow-origin': origin, vary: 'Origin' } : {}
 }
 function observedFault(code, diagnosticCode, status = 503) {
   return Object.assign(fault(code, status), { diagnosticCode })
@@ -125,7 +130,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
   function disconnect(r) {
     for (const waiter of r.waiting.splice(0)) { clearTimeout(waiter.timer); waiter.reject(fault('AUTHORIZATION_INACTIVE', 403)) }
     for (const socket of [...r.sockets]) socket.destroy()
-    r.control = null; r.session = null; r.pool = []; r.e2ee = null; r.lastPongAt = 0
+    r.control = null; r.session = null; r.pool = []; r.e2ee = null; r.fileLane = false; r.lastPongAt = 0
   }
   function valid(r) {
     const grant = registry.get(r.id)
@@ -133,7 +138,17 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       && r.periodStartsAt === grant.periodStartsAt
       && (!r.e2ee || r.e2ee.policy === (grant.plan === 'sponsor-basic' ? 'sponsor-basic' : 'standard'))
   }
-  function usage(r) { try { return ledger(r.id).view(r.id) } catch { return { unavailable: true } } }
+  function usage(r) {
+    try {
+      const view = ledger(r.id).view(r.id)
+      if (r.e2ee && !r.fileLane && view.basicReserveBytes > 0) {
+        // Older encrypted hosts agree on total usage only. Activate the split when their Host supports tagging.
+        delete view.basicReserveBytes
+        delete view.fileRemainingBytes
+      }
+      return view
+    } catch { return { unavailable: true } }
+  }
   function controlPlan(grant) {
     if (live(grant) && grant.plan === 'sponsor-basic') return { authorization: { expiresAt: grant.serviceExpiresAt || grant.expiresAt } }
     return live(grant) && isEarlyTest(grant) ? { authorization: { displayPlan: 'early-test', expiresAt: grant.expiresAt } } : {}
@@ -150,21 +165,28 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
   function closeExhaustedTraffic(r) {
     const view = usage(r)
     if (!canTransfer(view, true)) return closeTraffic(r)
-    if (!view.exhausted) return
+    if (!view.exhausted) {
+      if (view.fileRemainingBytes === 0) for (const socket of r.traffic) if (socket.relayFile) socket.destroy()
+      return
+    }
     quotaChanged(r)
     for (const socket of r.traffic) if (!socket.relayFallback) socket.destroy()
   }
-  function checkQuota(r, fallback) {
-    if (canTransfer(ledger(r.id).view(r.id), fallback)) return
-    closeExhaustedTraffic(r)
-    throw fault(quotaError(r.id), 429)
+  function checkQuota(r, fallback, fileTraffic) {
+    const view = ledger(r.id).view(r.id)
+    if (!canTransfer(view, fallback)) {
+      closeExhaustedTraffic(r)
+      throw fault(quotaError(r.id), 429)
+    }
+    if (fileTraffic && view.fileRemainingBytes === 0) throw fault('FILE_QUOTA_EXCEEDED', 429)
   }
-  function charge(r, bytes, basic, fallback = false) {
+  function charge(r, bytes, basic, fallback = false, fileTraffic = false) {
     try {
       const grant = registry.get(r.id)
       if (!live(grant) || r.periodStartsAt !== grant.periodStartsAt) throw fault('AUTHORIZATION_INACTIVE', 403)
-      const allowed = basic ? monthlyQuota.consume(r.id, bytes, fallback, grant) : quota.consume(r.id, bytes)
+      const allowed = basic ? monthlyQuota.consume(r.id, bytes, fallback, grant, fileTraffic) : quota.consume(r.id, bytes)
       if (basic && allowed) monitor.bytes(r, bytes)
+      if (basic && !allowed && fileTraffic) throw fault('FILE_QUOTA_EXCEEDED', 429)
       if (basic && !allowed) monitor.reject(r, 'MONTHLY_QUOTA_EXCEEDED')
       return allowed
     } catch (error) {
@@ -180,7 +202,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
     else if (r.pool.length < 8) r.pool.push(socket)
     else socket.destroy()
   }
-  async function take(r, fallback = false, channel = 'http') {
+  async function take(r, fallback = false, channel = 'http', fileTraffic = false) {
     if (!valid(r)) {
       const grant = registry.get(r.id)
       if ((!r.control || r.control.destroyed) && live(grant) && grant.publicKey) {
@@ -188,7 +210,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       }
       throw fault('AUTHORIZATION_INACTIVE', 403)
     }
-    checkQuota(r, fallback)
+    checkQuota(r, fallback, fileTraffic)
     if (!r.control || r.control.destroyed) throw observedFault('HOST_OFFLINE', 'HOST_CONTROL_DISCONNECTED')
     if (channel === 'ws' ? r.ws >= channelLimit : r.active >= channelLimit) throw observedFault('HOST_BUSY', 'RELAY_TENANT_CONCURRENCY_LIMIT')
     while (r.pool.length) { const socket = r.pool.shift(); if (!socket.destroyed) return socket }
@@ -205,7 +227,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
     try {
       track(socket); socket.setNoDelay(true); socket.setKeepAlive(true, 30000)
       const nonce = crypto.randomBytes(32).toString('base64url')
-      send(socket, { type: 'challenge', nonce })
+      send(socket, { type: 'challenge', nonce, fileLane: true })
       const auth = await line(socket, challengeTimeoutMs)
       const grant = registry.get(auth.grantId)
       if (!grant?.publicKey || !['control', 'work'].includes(auth.role) || !/^[A-Za-z0-9_-]{86}$/.test(auth.signature || '')) throw fault('INVALID_AUTHORIZATION', 403)
@@ -216,7 +238,8 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
             || new Set(auth.e2ee.devices.map(d => d.id)).size !== auth.e2ee.devices.length)
           || auth.e2ee.allowPlain !== undefined && typeof auth.e2ee.allowPlain !== 'boolean'
           || !/^[a-f0-9]{64}$/.test(auth.e2ee.routeTokenHash || '') || auth.e2ee.policy !== (grant.plan === 'sponsor-basic' ? 'sponsor-basic' : 'standard'))) throw fault('INVALID_AUTHORIZATION', 403)
-      if (!crypto.verify(null, signingText(nonce, grant.id, auth.role, auth.session || '', auth.e2ee), grant.publicKey, Buffer.from(auth.signature, 'base64url'))) throw fault('INVALID_AUTHORIZATION', 403)
+      if (auth.fileLane !== undefined && (auth.fileLane !== true || !auth.e2ee)) throw fault('INVALID_AUTHORIZATION', 403)
+      if (!crypto.verify(null, signingText(nonce, grant.id, auth.role, auth.session || '', auth.e2ee, auth.fileLane), grant.publicKey, Buffer.from(auth.signature, 'base64url'))) throw fault('INVALID_AUTHORIZATION', 403)
       if (!live(grant)) throw fault('AUTHORIZATION_INACTIVE', 403)
       if (auth.role === 'control') {
         if (auth.session) throw fault('INVALID_AUTHORIZATION', 403)
@@ -232,6 +255,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
         r.control = socket; r.session = crypto.randomBytes(24).toString('base64url'); r.fingerprint = grant.publicKey
         r.periodStartsAt = grant.periodStartsAt
         r.e2ee = auth.e2ee || null
+        r.fileLane = !!r.e2ee && auth.fileLane === true
         r.lastPongAt = Date.now()
         track(socket, r)
         const session = r.session
@@ -290,11 +314,12 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
     if (!req.socket.relayTenant) { req.socket.relayTenant = r.id; track(req.socket, r) }
     return r
   }
-  function upstream(req, work, upgrade, basic, fallback = false) {
+  function upstream(req, work, upgrade, basic, fallback = false, fileTraffic = false) {
     send(work, { type: 'start' })
     const r = runtime(req.socket.relayTenant)
-    const metered = meteredSocket(work, bytes => charge(r, bytes, basic, fallback), () => closeExhaustedTraffic(r))
+    const metered = meteredSocket(work, bytes => charge(r, bytes, basic, fallback, fileTraffic), () => closeExhaustedTraffic(r))
     metered.relayFallback = fallback
+    metered.relayFile = fileTraffic
     r.traffic.add(metered); metered.once('close', () => r.traffic.delete(metered))
     const agent = new http.Agent({ keepAlive: false })
     agent.createConnection = () => metered
@@ -325,9 +350,12 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       r = tenant(req)
       basic = registry.get(r.id)?.plan === 'sponsor-basic'
       if (r.e2ee) throw fault('E2EE_TRANSPORT_REQUIRED', 426)
-      const packedFile = basic && relayFileRequest(req) && usage(r).fileTransfer === true
-      if (basic) { monitor.request(r); if (packedFile) rejectOverrides(req) }
-      const policy = basic && !packedFile ? basicHttp(req) : null
+      if (basic) monitor.request(r)
+      const sponsorFile = basic && relayFileRequest(req) && (usage(r).fileTransfer === true || basicUploadRequest(req))
+      if (sponsorFile) rejectOverrides(req)
+      const fallback = basic && !sponsorFile
+      const fileTraffic = sponsorFile && fileUploadRequest(req) && usage(r).basicReserveBytes > 0
+      const policy = fallback ? basicHttp(req) : null
       const mode = policy?.image
       let buffered = null
       if (policy && (mode || req.method === 'POST' && policy.route.startsWith('/api/'))) {
@@ -339,16 +367,16 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
         validateOperation(policy.route, buffered)
       }
       const pathname = new URL(req.url, 'http://relay.invalid').pathname
-      if (packedFile || !mode && (pathname === '/fs' || pathname.startsWith('/fs/'))) {
+      if (sponsorFile || !mode && (pathname === '/fs' || pathname.startsWith('/fs/'))) {
         if (fileTransfers >= fileTransferLimit) throw fault('FILE_TRANSFER_BUSY', 429)
         fileTransfers++; fileSlot = true
       }
-      work = await take(r, basic && !packedFile)
+      work = await take(r, fallback, 'http', fileTraffic)
       if (req.destroyed && !req.complete || res.destroyed) { work.destroy(); release(); return }
       if (r.active >= channelLimit) throw observedFault('HOST_BUSY', 'RELAY_TENANT_CONCURRENCY_LIMIT')
       r.active++; counted = true; r.usage.requests++
       res.once('close', release); res.once('finish', release)
-      request = upstream(req, work, false, basic, basic && !packedFile)
+      request = upstream(req, work, false, basic, fallback, fileTraffic)
       req.on('data', chunk => { r.usage.upstreamBytes += chunk.length })
       req.once('aborted', () => request.destroy())
       res.once('close', () => { if (!res.writableFinished) request.destroy() })
@@ -356,7 +384,12 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
         release(); work.destroy()
         if (req.aborted || res.destroyed || res.writableEnded) return
         if (basic && !error.status) monitor.failure('HOST_CONNECTION_LOST')
-        reply(res, error.status || 503, error.code?.endsWith('QUOTA_EXCEEDED') ? quotaError(r.id) : 'HOST_CONNECTION_LOST')
+        const code = error.code === 'FILE_QUOTA_EXCEEDED' ? error.code
+          : error.code?.endsWith('QUOTA_EXCEEDED') ? quotaError(r.id) : 'HOST_CONNECTION_LOST'
+        if (code === 'FILE_QUOTA_EXCEEDED' && !res.headersSent) {
+          for (const [name, value] of Object.entries(fileQuotaCors(req))) res.setHeader(name, value)
+        }
+        reply(res, error.status || 503, code)
       })
       request.on('response', response => {
         if (res.destroyed) { response.destroy(); return }
@@ -414,7 +447,8 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       if (basic && !req.aborted && !res.destroyed) monitor.reject(r, error.code, error.diagnosticCode)
       if (error.code?.endsWith('QUOTA_EXCEEDED') && r) {
         const view = ledger(r.id).view(r.id)
-        res.writeHead(429, { 'content-type': 'application/json', 'cache-control': 'no-store', 'retry-after': String(Math.max(1, Math.ceil((view.resetsAt-Date.now())/1000))) })
+        res.writeHead(429, { 'content-type': 'application/json', 'cache-control': 'no-store', 'retry-after': String(Math.max(1, Math.ceil((view.resetsAt-Date.now())/1000))),
+          ...(error.code === 'FILE_QUOTA_EXCEEDED' ? fileQuotaCors(req) : {}) })
         return res.end(JSON.stringify({ error: error.code, daily: view, ...(view.period === 'month' ? { monthly: view } : {}) }))
       }
       reply(res, error.status || 503, error.code || 'RELAY_UNAVAILABLE')
@@ -490,19 +524,24 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
         if (basic) monitor.request(r)
         if (plain && !r.e2ee.allowPlain) throw fault('PLAIN_RELAY_NOT_SUPPORTED', 403)
         const session = r.session
-        work = await take(r, basic, 'ws')
+        const usesReserve = basic && r.fileLane && usage(r).basicReserveBytes > 0
+        const fileTraffic = usesReserve && req.headers['x-dsh-relay-traffic'] === 'file'
+        const fallback = basic && !fileTraffic
+        work = await take(r, fallback, 'ws', fileTraffic)
         if (socket.destroyed) { work.destroy(); return }
         if (!valid(r) || r.session !== session || !routeValid()) throw fault('AUTHORIZATION_INACTIVE', 403)
         if (r.ws >= channelLimit) throw observedFault('HOST_BUSY', 'RELAY_TENANT_CONCURRENCY_LIMIT')
         r.ws++; counted = true; r.usage.requests++
         work.once('close', () => { if (counted) { counted = false; r.ws-- } })
-        send(work, { type: 'start', transport: encrypted ? 'e2ee-v1' : 'relay-plain-v1' })
+        send(work, { type: 'start', transport: encrypted ? 'e2ee-v1' : 'relay-plain-v1',
+          ...(usesReserve ? { fileTraffic } : {}) })
         const metered = meteredSocket(work, (bytes, direction) => {
           r.usage[direction === 'upstream' ? 'upstreamBytes' : 'downstreamBytes'] += bytes
-          return charge(r, bytes, basic, basic)
+          return charge(r, bytes, basic, fallback, fileTraffic)
         }, () => closeExhaustedTraffic(r))
-        // Pack fallback keeps this tunnel alive after the regular monthly quota is used up.
-        metered.relayFallback = basic
+        // Pack fallback keeps basic traffic alive after the regular monthly quota is used up.
+        metered.relayFallback = fallback
+        metered.relayFile = fileTraffic
         r.traffic.add(metered); metered.once('close', () => r.traffic.delete(metered))
         if (basic) metered.once('error', error => { if (!socket.destroyed && !error.status) monitor.failure('RELAY_TUNNEL_INTERRUPTED') })
         socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ' + (encrypted ? 'dsh-e2ee-v1' : 'dsh-relay-plain-v1') + '\r\n\r\n')
@@ -563,7 +602,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
         if (r.traffic.size) {
           const view = usage(r)
           if (view.unavailable && registry.get(r.id)?.plan === 'sponsor-basic') monitor.reject(r, 'QUOTA_STORAGE_UNAVAILABLE')
-          if (view.exhausted || view.unavailable) closeExhaustedTraffic(r)
+          if (view.exhausted || view.unavailable || view.fileRemainingBytes === 0) closeExhaustedTraffic(r)
         }
       } catch { disconnect(r) }
     }

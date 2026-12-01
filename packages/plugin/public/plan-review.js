@@ -23,6 +23,7 @@
  *   } | null
  *   state.entries(sessionId) -> Array<{ seq, event }>   // Session log entries
  *   dom.root -> Element                                  // container for rendered HTML
+ *   dom.entry -> HTMLButtonElement                        // Plan action in the session menu
  *   onOpenPlan({ sessionId, planText, title, source, seq, callId }) -> void
  *   notify(message, kind) -> void                        // optional toast bridge
  */
@@ -105,8 +106,8 @@
     const connected = snap.connected !== false
     const readOnly = snap.readOnly === true
     const supported = capability === true || (capability !== false && plan.supported)
-    // A plan is only "known" when the Host says it is active or a switch/review is pending.
-    // Disconnected sessions must not surface a stale Plan card when neither is true.
+    // The inline status belongs to a Host-confirmed active plan or a mode switch.
+    // Reviews are rendered independently of the projection.
     const exists = plan.supported && (plan.active || plan.pending)
     const state = {
       supported, connected, readOnly, exists,
@@ -263,8 +264,7 @@
 
   function statusHtml(view) {
     const state = view.plan
-    // There is nothing to show while disconnected and no plan was ever active or pending.
-    if (state.status === 'disconnected' && !state.exists) return ''
+    if (!showsStatus(state)) return ''
     const reviewClass = view.review ? ' dr-plan-status--review' : ''
     const action = state.action
     const button = action
@@ -342,20 +342,15 @@
     return `<div class="dr-plan" data-dr-plan-root>${statusHtml(view)}${noticeHtml(view)}${reviewHtml(view)}${historyHtml(view.plans)}</div>`
   }
 
-  /**
-   * Whether the plan section has anything meaningful to show. Kept outside the
-   * DOM so the app can hide the whole section when a disconnected session has
-   * no plan and no review/history to display.
-   */
+  function showsStatus(plan) {
+    return plan?.exists === true
+  }
+
   function hasContent(view) {
     if (!view || typeof view !== 'object') return false
     if (view.review) return true
     if (Array.isArray(view.plans) && view.plans.length) return true
-    const plan = view.plan
-    if (!plan || typeof plan !== 'object') return false
-    if (!plan.supported) return plan.status === 'unsupported'
-    if (plan.status === 'disconnected') return plan.exists === true
-    return true
+    return !!showsStatus(view.plan)
   }
 
   /* --------------------------------------------------------------- controller */
@@ -365,9 +360,10 @@
     const stateApi = api.state && typeof api.state === 'object' ? api.state : {}
     let sessionId = typeof stateApi.sessionId === 'function' ? stateApi.sessionId() : (stateApi.sessionId || null)
     let rootEl = api.dom?.root || null
+    const entry = api.dom?.entry
     let unbind = null
     let disposed = false
-    let busy = ''
+    let operation = null
     let notice = null
     const frameReviews = new Map()
     const resolved = new Set()
@@ -417,7 +413,7 @@
         plan,
         review,
         plans: historyPlans(currentEntries(sessionId)),
-        busy,
+        busy: operation?.kind || '',
         notice,
       }
     }
@@ -427,6 +423,12 @@
         rootEl = container
       }
       const view = buildView()
+      if (entry) {
+        const available = !!view.sessionId && view.plan.action?.kind === 'enter' && !view.plan.action.disabled && !view.review
+        entry.classList.toggle('hidden', !available)
+        entry.disabled = !available || !!view.busy
+        if (available) entry.textContent = view.plan.action.label
+      }
       if (rootEl && typeof rootEl === 'object' && 'innerHTML' in rootEl) {
         rootEl.innerHTML = viewHtml(view)
         if (!unbind) unbind = bind(rootEl, controller)
@@ -452,51 +454,60 @@
       render()
       return { ok: true }
     }
+    function beginAction(kind) {
+      const connection = stateApi.connection?.()
+      const action = { kind, valid: () => !disposed && operation === action && (connection?.valid() ?? true) }
+      operation = action
+      render()
+      return action
+    }
+    function finishAction(action) {
+      if (operation !== action) return false
+      const current = action.valid()
+      operation = null
+      if (current) render()
+      return current
+    }
     async function runPlanCommand(line, message) {
-      if (busy) return { ok: false, error: text('操作进行中', 'An action is already running') }
+      if (operation) return { ok: false, error: text('操作进行中', 'An action is already running') }
       const problem = describeProblem()
       if (problem) return fail(problem)
       if (typeof api.command !== 'function') return fail(text('未接入主机命令接口，无法切换 Plan 模式', 'The Host command bridge is not connected'))
-      busy = 'command'
-      render()
+      const action = beginAction('command')
       try {
         const result = await api.command(line, { sessionId })
-        if (disposed) return { ok: false, error: text('模块已释放', 'The module was disposed') }
+        if (!action.valid()) return { ok: false, stale: true }
         if (!result || result.executed !== true) {
           const reason = result?.message ? String(result.message).slice(0, 300) : text('主机未执行该命令', 'The Host did not execute the command')
           return fail(reason)
         }
         return succeed(message)
       } catch (error) {
-        if (disposed) return { ok: false, error: text('模块已释放', 'The module was disposed') }
+        if (!action.valid()) return { ok: false, stale: true }
         return fail(error?.message ? String(error.message).slice(0, 300) : text('主机命令失败', 'The Host command failed'))
       } finally {
-        busy = ''
-        render()
+        finishAction(action)
       }
     }
     async function submitAnswer(review, value, successMessage) {
-      if (busy) return { ok: false, error: text('操作进行中', 'An action is already running') }
+      if (operation) return { ok: false, error: text('操作进行中', 'An action is already running') }
       if (typeof api.respond !== 'function') return fail(text('未接入主机交互接口，无法提交审批', 'The Host interaction channel is not connected'))
       const problem = describeProblem()
       if (problem) return fail(problem)
       if (!review.rpcId) return fail(text('主机未提供请求标识，无法提交审批', 'The Host supplied no request id'))
-      busy = 'approve'
-      render()
+      const action = beginAction('approve')
       try {
         const accepted = await api.respond(review.rpcId, value)
-        if (disposed) return { ok: false, error: text('模块已释放', 'The module was disposed') }
+        if (!action.valid()) return { ok: false, stale: true }
         if (accepted !== true) return fail(text('主机未接受本次提交：待审阅请求可能已在其他终端处理或已失效。', 'The Host did not accept the submission; the review may have been handled elsewhere or expired.'))
         answered.add(review.rpcId)
         frameReviews.delete(review.rpcId)
         return succeed(successMessage)
       } catch (error) {
-        if (disposed) return { ok: false, error: text('模块已释放', 'The module was disposed') }
+        if (!action.valid()) return { ok: false, stale: true }
         return fail(error?.message ? String(error.message).slice(0, 300) : text('提交审批失败', 'The review submission failed'))
       } finally {
-        busy = ''
-        render()
-        api.notify?.(notice?.text || '', notice?.kind)
+        if (finishAction(action)) api.notify?.(notice?.text || '', notice?.kind)
       }
     }
     const controller = {
@@ -507,8 +518,16 @@
       setSession(next) {
         sessionId = next === null || next === undefined || next === '' ? null : String(next)
         notice = null
-        busy = ''
+        operation = null
         return render()
+      },
+      reset() {
+        frameReviews.clear()
+        resolved.clear()
+        answered.clear()
+        knownReviews.clear()
+        extraEntries.clear()
+        return controller.setSession(null)
       },
       handleFrame(frame) {
         if (disposed) return false
@@ -583,6 +602,7 @@
       dispose() {
         disposed = true
         if (unbind) unbind()
+        entry?.removeEventListener('click', openFromMenu)
         unbind = null
         frameReviews.clear()
         resolved.clear()
@@ -592,7 +612,17 @@
         notice = null
       },
     }
-    if (rootEl) render()
+    async function openFromMenu() {
+      if (disposed || entry.disabled) return
+      const selected = sessionId
+      entry.closest('dialog')?.close()
+      const result = await controller.enter()
+      if (disposed || result.stale || sessionId !== selected) return
+      if (result.ok && notice) api.notify?.(notice.text, notice.kind)
+      else if (result.error) api.notify?.(result.error, 'err')
+    }
+    entry?.addEventListener('click', openFromMenu)
+    if (rootEl || entry) render()
     return controller
   }
 

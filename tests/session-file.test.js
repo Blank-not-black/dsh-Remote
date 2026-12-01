@@ -60,13 +60,20 @@ test('a late preflight after switching sessions cannot enqueue a file download',
 
 test('inline image blocks without a host-side name download with a media-type extension', async t=>{
  const {serveSessionFile}=await import('../packages/plugin/session-file.mjs')
- const bytes=Buffer.from('image-fixture'),ref={attachmentId:id,mediaType:'image/jpeg',bytes:bytes.length}
- const ctx={get:name=>name==='sessionController'?{inspect:async()=>({events:[{type:'assistant/message',data:{message:{content:[{type:'image',attachment:ref}]}}}]})}:{async *readFileStream(){yield bytes}}}
+ const bytes=Buffer.from('image-fixture'),ref={attachmentId:'sha256:'+id,mediaType:'image/jpeg',bytes:bytes.length}
+ let reads=0
+ const ctx={get:name=>name==='sessionController'?{inspect:async sessionId=>({events:sessionId==='S'?[{type:'assistant/message',data:{message:{content:[{type:'image',attachment:ref}]}}}]:[]})}:{async readImage(found){assert.equal(found,ref);reads++;return {data:bytes}}}}
  const server=http.createServer((req,res)=>void serveSessionFile(ctx,req,res,new URL(req.url,'http://host')))
  await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)))
- const res=await fetch('http://127.0.0.1:'+server.address().port+'/?sessionId=S&attachmentId='+id)
+ const url='http://127.0.0.1:'+server.address().port+'/?sessionId=S&attachmentId='+id
+ assert.equal((await fetch(url.replace('sessionId=S','sessionId=OTHER'))).status,404)
+ assert.equal((await fetch(url,{method:'HEAD'})).status,200)
+ assert.equal(reads,0)
+ const res=await fetch(url)
  assert.equal(res.status,200);assert.deepEqual(Buffer.from(await res.arrayBuffer()),bytes)
+ assert.equal(reads,1)
  assert.match(res.headers.get('content-disposition'),/image-[a-f0-9]{8}\.jpg/)
+ assert.match(require('../public/chat-files.js').render({attachment:{attachmentId:'sha256:'+id,name:'report.txt'}}),new RegExp('data-dsh-attachment="'+id+'"'))
 })
 
 test('native chat-image saves anchor on the gateway origin and send bare attachment ids', async ()=>{
