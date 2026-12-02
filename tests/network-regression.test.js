@@ -370,8 +370,8 @@ test('设备识别使用跨标签页持久化 client ID，并让 HTTP 与 WS 共
   assert.match(gateway, /fsEntityTag/, 'file ETag')
   assert.match(gateway, /upload-expires/, 'upload expiration')
   assert.match(gateway, /cleanupExpiredUploadParts/, 'upload cleanup')
-  assert.match(app, /Upload-Offset/, 'tus-style upload offset')
-  assert.match(app, /Upload-Length/, 'tus-style upload length')
+  assert.match(gateway, /req\.headers\['upload-offset'\]/, 'legacy upload offset header')
+  assert.match(gateway, /req\.headers\['upload-length'\]/, 'legacy upload length header')
 })
 
 test('扫码连接优先使用实时摄像头取帧，识别失败仍保留拍照回退', () => {

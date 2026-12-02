@@ -167,7 +167,9 @@ for (const key of ['server', 'token']) {
         state.pollSeq = { mux: 0, host: 0 }
         state.errCount = 0
       }
+      if (typeof planReviewController !== 'undefined') planReviewController?.reset?.()
       state.current = null; state.history = emptyHistory(); state.subagentSessions = {}; window.DshSubagents?.reset()
+      state.composerFiles?.clear()
       state.models = { loaded: false, loading: false, groups: [], current: null, failures: [] }
       state.modelSettings = { status: 'idle', error: '', writable: false, hasDocument: false, providers: [], namespaces: [], credentials: {} }; state.modelEditor = null
       state.goalEdit = null; state.goalEditContext = null
@@ -175,6 +177,7 @@ for (const key of ['server', 'token']) {
       state.queues = {}; state.jobs = {}; state.compactions = {}; state.compactionTerminals = {}; state.compactionSeqs = {}; state.compactionBootAt = Date.now(); state.pendingCommands = {}; state.sessionTurnTimes = {}
       state.sessionActivity = new Set(); state.pendingPrompts = new Set()
       state.fs.path = null; state.fs.initial = null; state.fs.loaded = false; state.fs.roots = []; state.fs.rootIndex = 0
+      state.fs.preparing = null
       state.wb = null; state.wbProjects = []; state.wbArchived = []; state.wbPinned = []; state.workspaceFilter = ''; state.fs.workspaceId = ''; clearTimeout(scheduleHistoryCacheSave._t)
       window.DshPluginCenter?.close()
       window.DshInsights?.close()
@@ -2037,36 +2040,28 @@ async function pollKind(kind, cancellation) {
   if (!received) return
   // 网关重启或客户端离线过久后，游标可能落后于内存环形缓冲；
   // 从当前缓冲重新接收，并刷新权威会话列表，避免静默漏事件。
-  const reset = data.reset === true || (!!data.epoch && !!cursors[kind + 'Epoch'] && cursors[kind + 'Epoch'] !== data.epoch) || data.truncated === true || (typeof data.latestSeq === 'number' && data.latestSeq < since)
-  if (reset) {
-    state.pollSeq[kind] = 0
-    if (kind === 'mux') {
-      state.approvals = []
-      state.questions = []
-      renderPending()
-    }
-    scheduleRefresh()
-    if (state.current) void resyncCurrentSession()
-  }
-  if (data.epoch) cursors[kind + 'Epoch'] = data.epoch
-  // The fallback poll may contain a request and its resolution together. Seed
-  // native tombstones first, including before the pending baseline is replayed.
-  if (kind === 'mux' && typeof window !== 'undefined' && window.NativeBackground?.handlePendingEvent) {
-    for (const item of data.events) {
-      const payload = item.event?.payload
-      if (item.seq > (reset ? 0 : since) && ['approval/resolved', 'question/resolved'].includes(payload?.type)) {
-        window.NativeBackground.handlePendingEvent(bgBase(), state.token || '', JSON.stringify(item.event), false)
+  window.DshNetwork.replayPollPage(cursors, kind, data, {
+    onReset() {
+      if (kind === 'mux') {
+        state.approvals = []
+        state.questions = []
+        renderPending()
       }
-    }
-  }
-  for (const frame of data.baseline || []) { if (kind === 'mux') onMuxFrame(frame); else onHostFrame(frame) }
-  for (const item of data.events) {
-    if (item.seq > (state.pollSeq[kind] || 0)) {
-      state.pollSeq[kind] = item.seq
-      if (kind === 'mux') onMuxFrame(item.event)
-      else onHostFrame(item.event)
-    }
-  }
+      scheduleRefresh()
+      if (state.current) void resyncCurrentSession()
+    },
+    beforeReplay(events, effectiveSince) {
+      if (kind !== 'mux' || !window.NativeBackground?.handlePendingEvent) return
+      // Mark resolved requests before replaying the baseline to avoid duplicate notifications.
+      for (const item of events) {
+        const payload = item.event?.payload
+        if (item.seq > effectiveSince && ['approval/resolved', 'question/resolved'].includes(payload?.type)) {
+          window.NativeBackground.handlePendingEvent(bgBase(), state.token || '', JSON.stringify(item.event), false)
+        }
+      }
+    },
+    apply: frame => kind === 'mux' ? onMuxFrame(frame) : onHostFrame(frame),
+  })
   return data.waitSupported === true ? 100 : 4000
 }
 
@@ -2232,7 +2227,7 @@ function onMuxFrame(full) {
     renderPending(); if (typeof refreshPlanReview === 'function') refreshPlanReview(); return
   }
   if (f.type === 'session/queue') {
-    if (hostQueue?.accept(f.sessionId, f.seq) !== false) state.queues[f.sessionId] = f.items || []
+    if (hostQueue?.accept(f.sessionId, f.seq) !== false) setSessionQueue(f.sessionId, f.items || [])
     renderQueue(); return
   }
   if (f.type === 'session/jobs') { state.jobs[f.sessionId] = f.jobs || []; renderJobs(); return }
@@ -2402,6 +2397,7 @@ function observeCompactionEvent(sessionId, event, meta = {}) {
 
 function onSessionEvent(sessionId, event, meta = {}) {
   if (!event) return
+  if (state.current === sessionId) state.composerFiles?.observe?.([event])
   if (typeof planReviewController !== 'undefined') planReviewController?.handleEvent?.(sessionId, event)
   if (typeof turnDiffController !== 'undefined') turnDiffController?.handleEvent?.(sessionId, event)
   if (['agent/status', 'agent/error', 'turn/start', 'turn/end', 'goal/completed'].includes(event.type) && typeof window !== 'undefined' && window.NativeBackground?.handleTaskEvent) window.NativeBackground.handleTaskEvent(bgBase(), state.token || '', JSON.stringify({ payload: { sessionId, event } }), meta.replay === true)
@@ -3160,6 +3156,7 @@ async function openSession(id) {
     if (typeof stashComposerDraft === 'function') stashComposerDraft(state.current)
     // Attachments belong to the conversation that added them, never to the next one.
     if (typeof clearComposerImages === 'function') clearComposerImages()
+    state.composerFiles?.clear()
     if (typeof hideComposerMenu === 'function') hideComposerMenu()
     try { $('composer-image-menu')?.classList?.add('hidden') } catch {}
     void archiveEmptySessionOnLeave(state.current,true)
@@ -3231,6 +3228,7 @@ async function closeSession() {
   cancelHistoryLoad()
   const connection=captureConnection(),discard=!wasLoading&&shouldDiscardEmptySession(sessionId)
   state.current = null
+  state.composerFiles?.clear()
   if (typeof updateContextRing === 'function') updateContextRing()
   if (typeof syncComposerToolsScope === 'function') syncComposerToolsScope()
   if (typeof planReviewController !== 'undefined') planReviewController?.setSession?.(null)
@@ -3646,6 +3644,7 @@ async function loadHistory(reset = true) {
     liveReasoning=(history.reasoningVersion||0)!==reasoningVersion?new Map(history.partialReasoning):null
     hydrateSessionProjections(id,v.projections);history.loaded=true
     const incoming=v.events||[],prepared=[]
+    state.composerFiles?.observe?.(incoming)
     let approvalChanged=false
     for (const entry of incoming) {
       const ev=entry?.event
@@ -4294,6 +4293,7 @@ function renderComposerImages() {
 }
 
 function clearComposerImages() {
+  state.composerImagePreparing = null
   state.composerImages.splice(0).forEach(item => { try { URL.revokeObjectURL(item.url) } catch {} })
   renderComposerImages()
 }
@@ -4307,20 +4307,34 @@ function removeComposerImage(id) {
   toast(t('composer.imageRemoved'), 'ok')
 }
 
-function addComposerImages(files) {
+async function addComposerImages(files) {
   const incoming = Array.from(files || []).filter(Boolean)
-  if (!incoming.length) return
+  if (!incoming.length || state.composerImagePreparing) return
   if (state.composerImages.length + incoming.length > 20) {
     toast(t('composer.imageLimit', { count: 20 }), 'err')
     return
   }
-  for (const file of incoming) {
-    if (!imageTypeOk(file.type)) { toast(t('composer.imageUnsupported'), 'err'); continue }
-    if (file.size > 3.5 * 1024 * 1024) { toast(t('composer.imageTooLarge', { size: '3.5 MB' }), 'err'); continue }
-    state.composerImages.push({ id: uuid(), file, url: URL.createObjectURL(file) })
+  const connection = captureConnection(), sessionId = state.current
+  const batch = state.composerImagePreparing = {}
+  let added = 0
+  try {
+    for (const original of incoming) {
+      if (!imageTypeOk(original.type)) { toast(t('composer.imageUnsupported'), 'err'); continue }
+      const limit = 3.5 * 1024 * 1024
+      const file = original.size > limit ? await window.DshChatFiles?.compressImage(original, limit) : original
+      if (state.composerImagePreparing !== batch || !connection.valid() || state.current !== sessionId) return
+      if (!file) { toast(t('composer.imageTooLarge', { size: '3.5 MB' }), 'err'); continue }
+      if (file !== original) toast(window.DshChatFiles.compressedLabel(original, file), 'ok')
+      state.composerImages.push({ id: uuid(), file, url: URL.createObjectURL(file) })
+      added++
+    }
+  } finally {
+    if (state.composerImagePreparing === batch) {
+      state.composerImagePreparing = null
+      renderComposerImages()
+    }
   }
-  renderComposerImages()
-  if (incoming.length) toast(t('composer.imageAdded'), 'ok')
+  if (added && incoming.every(file => file.size <= 3.5 * 1024 * 1024)) toast(t('composer.imageAdded'), 'ok')
 }
 
 function dataUrlToFile(dataUrl, name = 'photo.jpg') {
@@ -4380,7 +4394,7 @@ let turnDiffController = null
 let turnDiffRoot = null
 const composerSendFeedback = new Map()
 const steeringInFlight = new Set()
-function composerContext() { return `${state.server}\0${state.current}` }
+function composerContext() { return `${connectionGeneration}\0${state.current}` }
 function steerSendingEnabled() { return LS.get('steerSendingEnabled', '0') === '1' }
 function composerIsBusy() {
   return !!state.byId.get(state.current)?.running || (state.queues[state.current] || []).some(item => item.placement === 'queued')
@@ -4506,10 +4520,10 @@ function bindComposerSend(button) {
   button.addEventListener('click', () => { if (Date.now() >= suppressClickUntil) void sendMessage() })
 }
 
-async function sendSessionContent(text, images, requestedMode = 'queue') {
+async function sendSessionContent(text, images, requestedMode = 'queue', files = []) {
   if (state.byId.get(state.current)?.origin === 'subagent') { toast('子代理记录为只读 / Subagent records are read only'); return false }
   const clean = String(text || '').trim()
-  if ((!clean && !images.length) || !state.current || composerSending) return false
+  if ((!clean && !images.length && !files.length) || !state.current || composerSending) return false
   const sessionId = state.current
   const context = composerContext()
   const onboardingContext = window.DshOnboarding ? { connection: connectionGeneration, session: sessionId } : null
@@ -4526,13 +4540,14 @@ async function sendSessionContent(text, images, requestedMode = 'queue') {
   try {
     if (mode === 'steer') setComposerSendFeedback(context, 'send.steerPending', 'pending')
     else { composerSendFeedback.delete(context); renderComposerSend() }
-    if (images.length === 0 && clean && await runSlashCommand(clean)) {
+    if (!images.length && !files.length && clean && await runSlashCommand(clean)) {
       sessionActivity.add(sessionId)
       return true
     }
-    const content = [...await encodeComposerImagesFor(images)]
+    const content = files.length ? await state.composerFiles.stage(files) : []
+    content.push(...await encodeComposerImagesFor(images))
     if (clean) content.push({ type: 'text', text: clean })
-    if (composerContext() !== context) {
+    if (composerContext() !== context || (files.length && !state.composerFiles.has(files))) {
       setComposerSendFeedback(context, 'send.contextChanged', 'error')
       return false
     }
@@ -4554,7 +4569,10 @@ async function sendSessionContent(text, images, requestedMode = 'queue') {
         setSessionRecovery('ready')
         noteSessionTurnTime(sessionId, Date.now())
         renderSessions()
-        if (mode !== 'steer') toast(images.length ? t('send.imageSent') : (clean.startsWith('/') ? t('send.commandSent') : t('send.sent')), 'ok')
+        if (files.length) {
+          state.composerFiles?.submitted?.(v.requestId)
+          scheduleSessionSync(sessionId)
+        } else if (mode !== 'steer') toast(images.length ? t('send.imageSent') : (clean.startsWith('/') ? t('send.commandSent') : t('send.sent')), 'ok')
       }
       return true
     }
@@ -4569,7 +4587,7 @@ async function sendSessionContent(text, images, requestedMode = 'queue') {
     if (mode === 'steer') setComposerSendFeedback(context, 'send.steerRejected', 'error', e?.message || String(e))
     if (composerContext() === context) {
       setSessionRecovery('error', e?.message)
-      toast(t('composer.imageReadFailed', { msg: e?.message || e }), 'err')
+      toast(t(files.length ? 'composer.fileUploadFailed' : 'composer.imageReadFailed', { msg: e?.message || e }), 'err')
     }
     return false
   } finally {
@@ -4588,6 +4606,10 @@ async function encodeComposerImagesFor(images) {
 }
 
 async function sendMessage(requestedMode) {
+  if (state.composerFiles?.isPreparing?.() || state.composerImagePreparing) {
+    toast(t('composer.compressingImage'), 'err')
+    return
+  }
   const input = $('composer-input')
   if (typeof window !== 'undefined') window.DshSlashSuggestions?.close()
   const originalText = input.value
@@ -4600,13 +4622,16 @@ async function sendMessage(requestedMode) {
   const text = [quoteText, clean].filter(Boolean).join('\n\n')
   const context = composerContext()
   const images = state.composerImages.slice()
-  if ((!text && !images.length) || !state.current) return
+  const files = state.composerFiles?.items() || []
+  if ((!text && !images.length && !files.length) || !state.current) return
+  if (files.length && clean.startsWith('/')) { toast(t('composer.fileSlashUnsupported'), 'err'); return }
   if (images.length && clean.startsWith('/')) { toast(t('composer.imageSlashUnsupported'), 'err'); return }
   const mode = typeof requestedMode === 'string' ? requestedMode : composerSendMode()
-  if (await sendSessionContent(text, images, mode) && composerContext() === context) {
+  if (await sendSessionContent(text, images, mode, files) && composerContext() === context) {
     if (input.value === originalText) { input.value = ''; autosize(input) }
     if (typeof composerDrafts !== 'undefined' && composerDrafts.get(state.current) === originalText) composerDrafts.delete(state.current)
     if (state.composerImages.length === images.length && images.every((item, i) => item === state.composerImages[i])) clearComposerImages()
+    if (files.length) state.composerFiles?.discard(files)
     if (quoted.length) composerTools?.clearQuotes(quoted.map(quote => quote.id))
   }
 }
@@ -4935,19 +4960,14 @@ function planReviewSnapshot(sessionId) {
     plan,
     questions: (state.questions || []).filter(frame => String(frame?.sessionId || '') === String(sessionId || '')),
     connected: !!state.streamsOk?.mux,
-    readOnly: false,
+    readOnly: session?.origin === 'subagent',
     capability: plan === undefined ? undefined : true,
   }
 }
 
 function updatePlanReviewVisibility(view) {
   if (!planReviewHost) return
-  // The controller decides whether a disconnected session still has a plan to show.
-  const decide = window.DshPlanReview?.hasContent
-  const visible = typeof decide === 'function'
-    ? !!decide(view)
-    : !!(view?.plan?.supported || view?.review || (Array.isArray(view?.plans) && view.plans.length))
-  planReviewHost.classList.toggle('hidden', !visible)
+  planReviewHost.classList.toggle('hidden', !window.DshPlanReview.hasContent(view))
 }
 
 function refreshPlanReview() {
@@ -5031,10 +5051,11 @@ function initReviewFeatures() {
         respond: (rpcId, value) => respond(rpcId, value),
         state: {
           sessionId: () => state.current,
+          connection: captureConnection,
           snapshot: sessionId => planReviewSnapshot(sessionId),
           entries: sessionId => state.current === sessionId ? state.history.visible : [],
         },
-        dom: { root: planReviewHost },
+        dom: { root: planReviewHost, entry: $('btn-plan-enter') },
         onOpenPlan: () => {},
         notify: (message, kind) => { if (message) toast(message, kind === 'err' ? 'err' : '') },
       })
@@ -5835,11 +5856,15 @@ async function submitQuestion() {
 }
 
 /* ---------------- 后台任务 ---------------- */
+function setSessionQueue(sessionId, items) {
+  state.queues[sessionId] = items
+}
+
 const hostAccess = connection => window.DshHostQueue.readAccess(connection, apiUrl)
 const hostQueue = window.DshHostQueue?.create({ rpc, access: hostAccess, capture: captureConnection, box: () => $('queue-dock'),
   session: () => state.current, items: () => state.queues[state.current], running: () => !!state.byId.get(state.current)?.running,
   apply(sessionId, snapshot) {
-    state.queues[sessionId] = snapshot.items
+    setSessionQueue(sessionId, snapshot.items)
     const session = state.byId.get(sessionId)
     if (session) session.running = snapshot.running
   },
@@ -6402,11 +6427,21 @@ async function hashFsRange(file, hasher, start, end, up) {
   }
 }
 
-function uploadFsFile(file) {
+async function uploadFsFile(file) {
   if (!file) return
   if (!state.token) { toast(t('fs.noTokenToast'), 'err'); showView('view-settings'); return }
-  if (file.size > 2 * 1024 * 1024 * 1024) { toast(t('fs.tooLarge'), 'err'); return }
-  if (state.fs.upload?.active) { toast(t('fs.uploadBusy'), 'err'); return }
+  if (state.fs.upload?.active || state.fs.preparing) { toast(t('fs.uploadBusy'), 'err'); return }
+  const limit = activeGatewayHealth({ allowStale: true })?.capabilities?.filePageUploadMaxBytes || 2 * 1024 * 1024 * 1024
+  if (file.size > limit) {
+    const connection = captureConnection(), path = state.fs.path
+    const batch = state.fs.preparing = {}
+    const original = file
+    try { file = await window.DshChatFiles?.compressImage(original, limit) }
+    finally { if (state.fs.preparing === batch) state.fs.preparing = null }
+    if (!connection.valid() || path !== state.fs.path || state.fs.upload?.active) return
+    if (!file) { toast(limit === 5_000_000 ? t('fs.basicUploadLimit') : t('fs.uploadSizeLimit', { size: fmtSize(limit) }), 'err'); return }
+    toast(window.DshChatFiles.compressedLabel(original, file), 'ok')
+  }
 
   const prev = state.fs.upload
   if (prev && prev.path === state.fs.path && prev.name === file.name && prev.size === file.size) {
@@ -6453,8 +6488,7 @@ async function runFsUpload(up) {
     xhr.setRequestHeader('authorization', 'Bearer ' + state.token)
     xhr.setRequestHeader('x-dsh-remote-client', CAP?.isNativePlatform?.() ? 'app' : 'web')
     if (CLIENT_ID) xhr.setRequestHeader('x-dsh-remote-client-id', CLIENT_ID)
-    if (params.offset != null) xhr.setRequestHeader('Upload-Offset', String(params.offset))
-    if (params.size != null) xhr.setRequestHeader('Upload-Length', String(params.size))
+    // Offset and size are already included in the URL for every resumable chunk.
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) {
         const loaded = up.offset + Math.min(e.loaded, e.total)
@@ -6632,7 +6666,8 @@ async function runFsUpload(up) {
     }
     up.paused = true
     setFsButtons(true, true)
-    toast(t('fs.uploadInterrupted', { msg: e.message }), 'err')
+    const notice = { BASIC_UPLOAD_TOO_LARGE: 'fs.basicUploadLimit', FILE_QUOTA_EXCEEDED: 'fs.fileQuotaReached' }[e.message]
+    toast(t('fs.uploadInterrupted', { msg: notice ? t(notice) : e.message }), 'err')
   } finally {
     up.active = false
   }
@@ -8512,6 +8547,7 @@ async function openModelConfigDocument() {
 }
 /* ---------------- 视图切换 ---------------- */
 function showView(id, pluginRoute = 'manage') {
+  state.composerFiles?.refresh()
   if (groupDrawerOpen()) closeGroupDrawer({ restoreFocus: false })
   window.DshSlashSuggestions?.close()
   window.DshExtensions?.closeShortcuts()
@@ -8586,6 +8622,7 @@ function mobileConnectionStatus() {
 }
 
 function updateConn() {
+  state.composerFiles?.refresh()
   overviewDetector?.observe()
   const el = $('conn-badge')
   // mux/host 的打开顺序不稳定；连接状态改变时同步重绘总览，避免后打开的
@@ -9608,6 +9645,16 @@ function bindUi() {
   bindComposerSend($('btn-fs-send'))
   $('btn-plus').addEventListener('click', toggleComposerMenu)
   $('btn-image').addEventListener('click', toggleComposerImageMenu)
+  state.composerFiles = window.DshChatFiles?.bindComposer?.({
+    button: $('btn-chat-file'), input: $('composer-file-input'), list: $('composer-files'),
+    allowed: () => !!state.current && !!state.token && state.byId.get(state.current)?.origin !== 'subagent' && activeGatewayCapability('chatFileUpload') === true,
+    capture: () => {
+      const connection = captureConnection(), sessionId = state.current
+      const fileLimit = activeGatewayHealth({ allowStale: true })?.capabilities?.chatFileUploadMaxBytes
+      return { ...connection, sessionId, fileLimit, headers: fsHeaders(), valid: () => connection.valid() && state.current === sessionId }
+    },
+    notice: toast, onPick: toggleComposerImageMenu,
+  })
   $('composer-image-menu').addEventListener('click', (e) => {
     const option = e.target.closest('[data-image-source]')
     if (!option) return

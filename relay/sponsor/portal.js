@@ -442,7 +442,7 @@
     const first = packs[0]
     $('initial-total').textContent = estimate(packs)
     $('initial-entitlements').textContent = packs.length > 1 ? packs.length + ' 个服务月 · 流量按期发放'
-      : '1 个服务月 · ' + (5 + 5 * first) + ' GB · ' + (first ? '含文件传输' : '文本与图片预览')
+      : '1 个服务月 · ' + (5 + 5 * first) + ' GB · ' + (first ? '含文件传输' : '文件上传使用前 4 GB 的共享额度 · 1 GB 预留给基本使用')
   }
   function showRenewalEstimate() {
     const packs = renewalPacks()

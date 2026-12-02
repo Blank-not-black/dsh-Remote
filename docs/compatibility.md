@@ -13,6 +13,7 @@ Remote 按探测到的接口与 `/health` 能力选择路径，不仅凭 DSH 版
 | DSH 0.1.5 历史/事件 | cursorless 思考快照、重试/结束、通用附件显示、V3 历史与统计游标 |
 | DSH 0.2 队列/任务变更 | 归档回执、Inbox queue、job roster、持久投影中的子代理兼容路径 |
 | DSH 0.2.2 | 历史与定时投递状态优先读 `session/events`，方法缺失时回退 `session/page`。图片仅从所请求会话的历史中确认引用后读取。独立分支可不带父会话字段。 |
+| DSH 0.2.3-alpha.3 | 从 Host 的 `webserver/entry-url` 取得同源签名入口并兑换上游 Cookie。Desktop 浏览器交接使用 Host 鉴权并要求 owner。插件中心优先读取 Host 的 `profileContext`。 |
 
 未知/失败的 flavor 探测保留 `unknown` 并重试；不能因为登录 Cookie 尚未就绪就永久认定 legacy。新接口失败只对已有、明确的适配表尝试回退，不发明 RPC。
 
@@ -26,7 +27,7 @@ Remote 按探测到的接口与 `/health` 能力选择路径，不仅凭 DSH 版
 
 真实安装版测试需显式设置 `DSH_TEST_CLI_ROOT`，会在临时 HOME/profile 启动实际 DSH，再经 Remote 网关验证。费用插件测试另需 `DSH_TEST_INSIGHTS_ROOT`；Desktop 管理测试需同一安装的 `DSH_TEST_DESKTOP_EXE/DSH_TEST_DESKTOP_CLI`。没有设置时的跳过不算真实 DSH 已验收。
 
-`.github/workflows/compat.yml` 定期用 npm 当前发布的 Remote 与最新 DSH 做安装/挂载检查。对 `dev` PR，另以 `0.2.1-rc.2`、`0.2.2-rc.5` 启动临时 profile，验证当前 checkout 的 RPC、历史、图片授权和实时通道，新版也覆盖原生团队投影。模型执行和客户端真机需另验。
+`.github/workflows/compat.yml` 定期用 npm 当前发布的 Remote 与最新 DSH 做安装/挂载检查。对 `dev` PR，另以 `0.2.1-rc.2`、npm `latest` 和 `0.2.3-alpha.3` 启动临时 profile，验证插件兑换 Cookie、RPC、历史、图片授权和实时通道。最新版还使用本地模型桩验证附件消息完成一轮、落入历史、字节一致下载和跨会话拒绝。
 
 ## 能力与平台限制
 

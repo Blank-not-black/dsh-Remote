@@ -616,5 +616,7 @@ test('full-screen doctor overlay keeps the status bar off its header', () => {
   // theme-vars.css defines --dsr-safe-top; an undefined --dsr-safe-t fallback used
   // to let the title and close button sit under the system status bar.
   assert.match(css, /\.doctor-overlay \{[\s\S]*?padding: max\(24px, var\(--dsr-safe-top, 0px\)\)/)
+  assert.match(css, /@media \(max-width: 620px\) \{\s*\.doctor-overlay \{[^}]*padding: var\(--dsr-safe-top, 0px\) 0 0/)
+  assert.match(css, /max-height: calc\(100dvh - var\(--dsr-safe-top, 0px\)\)/)
   assert.doesNotMatch(css, /var\(--dsr-safe-t\b/)
 })

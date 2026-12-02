@@ -103,16 +103,19 @@ class MonthlyQuota extends DailyQuota {
     const packs = grant.packIds || []
     const fallbackUsedBytes = this.fallbackUsed.get(id)
     const remainingBytes = limitBytes - usedBytes
+    const basicReserveBytes = packs.length ? 0 : Math.floor(limitBytes / 5)
     return { day: row.day, timezone: 'Asia/Shanghai', limitBytes, usedBytes, remainingBytes, exhausted: !remainingBytes,
+      basicReserveBytes, fileRemainingBytes: Math.max(0, remainingBytes - basicReserveBytes),
       period: 'month', startsAt: grant.periodStartsAt, resetsAt: grant.expiresAt,
       fileTransfer: !!packs.length && remainingBytes > 0,
       fallbackLimitBytes: packs.length ? FALLBACK_BYTES : 0, fallbackUsedBytes,
       fallbackRemainingBytes: packs.length ? Math.max(0, FALLBACK_BYTES - fallbackUsedBytes) : 0 }
   }
-  consume(id, bytes, fallback = false, grant = this.registry.get(id)) {
+  consume(id, bytes, fallback = false, grant = this.registry.get(id), fileTraffic = false) {
     if (!Number.isSafeInteger(bytes) || bytes < 0) throw fault('INVALID_BYTE_COUNT')
     const row = this.account(id, grant), limit = this.limitFor(grant)
-    const current = this.used.get(id), spare = Math.max(0, limit - current)
+    const ceiling = fileTraffic && !grant.packIds?.length ? limit - Math.floor(limit / 5) : limit
+    const current = this.used.get(id), spare = Math.max(0, ceiling - current)
     const regular = Math.min(bytes, spare)
     const fallbackLimit = fallback && grant.packIds?.length ? FALLBACK_BYTES : 0
     const usedFallback = this.fallbackUsed.get(id)
@@ -120,7 +123,7 @@ class MonthlyQuota extends DailyQuota {
     const next = current + regular, nextFallback = usedFallback + extra
     let save = false
     if (next > row.reserved) {
-      row.reserved = Math.min(limit, Math.ceil(next / this.block) * this.block)
+      row.reserved = Math.min(ceiling, Math.ceil(next / this.block) * this.block)
       save = true
     }
     if (nextFallback > (row.fallbackReserved || 0)) {
