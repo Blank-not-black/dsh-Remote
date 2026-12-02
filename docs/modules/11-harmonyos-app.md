@@ -18,11 +18,13 @@
 | `components/PlanQuestion.ets` | 计划正文、按主机选项批准或继续完善，以及修改意见 |
 | `components/SessionActions.ets` | 会话重命名、停止本轮、归档与恢复界面 |
 | `components/MarkdownView.ets` | ArkUI 对话排版、可横滑的表格与代码块、块级剪贴板反馈 |
+| `components/HostFilesPage.ets` | 主机目录、文本与 Markdown 预览、下载进度和设备保存入口 |
 | `services/ConnectionStore.ets` | 规范化 HTTP/HTTPS 网关地址、解析配对链接、在设备 Preferences 保存多主机及上次连接 |
 | `services/Gateway.ets` | 网关健康检查、Bearer RPC、操作回执、`/api/respond`、WebSocket 握手凭证和长轮询请求 |
 | `services/EventFeed.ets` | mux / host 双通道 WebSocket、重放、断线重连、长轮询回退与恢复 |
 | `services/Interactions.ets` | 待处理帧的申请、撤销和基线恢复 |
 | `services/PlanHistory.ets` | 从会话记录合并历史计划及主机结果 |
+| `services/HostFiles.ets`、`services/FileDownload.ets` | 远端路径边界和分段校验、暂存与设备文件选择器 |
 | `services/AssistantPreview.ets` | 会话内的实时文本、思考块和旧版增量去重 |
 | `services/Markdown.ets` | Markdown 分块和行内样式解析、链接筛选、富内容渲染预算 |
 
@@ -54,7 +56,13 @@
 
 无窗口模拟器已通过隔离网关验证审阅重放、正文展开、批准、附带修改意见、混合提问、跨会话隔离、主机撤销和历史查看。修改意见通过隔离包预填测试文本，联调核对了实际交互请求的选项和意见内容。
 
-未决事项包括会话置顶与排序、在鸿蒙端切换计划模式、文件、平板布局、系统通知、后台任务及加密中转。当前阶段以模拟器和直连网关联调为验证范围，系统权限和设备兼容性需另做真机验证。
+会话列表的「文件」打开主机默认目录，会话内的「文件」优先打开该会话工作目录。目录返回和切换遵循网关返回的允许根，兼容 Windows 盘符、UNC 共享目录和 POSIX 路径。网关允许的文本可直接预览，Markdown 采用与对话相同的排版。
+
+下载先读取主机文件大小及 ETag，再用 Range 和 If-Range 分段写入应用缓存，每段核对版本、范围和字节数。下载完整后才打开系统保存界面，由用户选择设备上的保存位置。取消下载或文件版本变化时清理暂存，只取消保存选择时可再次选择位置。
+
+无窗口模拟器已通过隔离 Windows 网关验证工作目录、允许根、Markdown 预览、取消下载、远端文件中途变更、系统保存和空文件。联调包逐字节核对了保存到设备上的多段测试文件。路径回归覆盖 Windows 盘符和 UNC 共享根以及 POSIX 路径边界。
+
+未决事项包括会话置顶与排序、在鸿蒙端切换计划模式、文件上传、平板布局、系统通知、后台任务及加密中转。当前阶段以模拟器和直连网关联调为验证范围，系统权限和设备兼容性需另做真机验证。
 
 `com.dshremote.app` 使用系统 ArkTS/ArkUI 与 SDK，侧载分发。提供手机和宽屏布局及主要远程会话能力；各端功能存在明确差异，不宣称全面对齐 Android。原长篇模块中的日期记录和技术演进保留在[开发历史](../archive/harmonyos-development-history.md)。
 

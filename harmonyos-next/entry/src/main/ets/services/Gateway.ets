@@ -4,12 +4,14 @@ import { Connection } from './ConnectionStore';
 import { ClientResponse, LiveFrame, PendingResponse } from './Interactions';
 import { AssistantSnapshot, LegacyAssistantData } from './AssistantPreview';
 import type { PlanLogData, PlanLogEvent, PlanLogResult, PlanLogSource } from './PlanHistory';
+import { FileSnapshot, HostDirectory, HostPreview, rangeMatches } from './HostFiles';
 
 export interface Session {
   sessionId: string;
   title?: string;
   name?: string;
   workspace?: string;
+  cwd?: string;
   running?: boolean;
   projections?: SessionProjections;
 }
@@ -180,6 +182,23 @@ interface Headers {
   'Content-Type': string;
   'X-Dsh-Remote-Client': string;
   Authorization?: string;
+  Range?: string;
+  'If-Range'?: string;
+}
+
+interface DownloadRange {
+  start: number;
+  end: number;
+  snapshot: FileSnapshot;
+}
+
+function responseHeader(response: http.HttpResponse, name: string): string {
+  const headers = response.header as Record<string, string | string[] | number>;
+  if (!headers) return '';
+  const key = Object.keys(headers).find(key => key.toLowerCase() === name);
+  if (!key) return '';
+  const value = headers[key];
+  return Array.isArray(value) ? value[0] ?? '' : typeof value === 'string' || typeof value === 'number' ? String(value) : '';
 }
 
 interface SocketHeaders {
@@ -231,29 +250,39 @@ export class Gateway {
 
   private async request<T>(route: string, method: http.RequestMethod, body?: Object,
     readTimeout: number = 15000, authenticated: boolean = true): Promise<T> {
+    const response = await this.exchange(route, { method: method,
+      extraData: body === undefined ? undefined : JSON.stringify(body), expectDataType: http.HttpDataType.STRING,
+      readTimeout: readTimeout }, authenticated);
+    if (typeof response.result !== 'string') throw new GatewayError('网关返回了无法读取的数据。');
+    try {
+      return JSON.parse(response.result) as T;
+    } catch {
+      throw new GatewayError('网关返回了无法读取的数据。');
+    }
+  }
+
+  private async exchange(route: string, options: http.HttpRequestOptions,
+    authenticated: boolean = true, range?: DownloadRange): Promise<http.HttpResponse> {
     if (this.closed) {
       throw new GatewayError('连接已关闭。');
     }
     const request = http.createHttp();
     this.requests.add(request);
-    const headers: Headers = { 'Content-Type': 'application/json', 'X-Dsh-Remote-Client': 'app' };
+    const headers: Headers = range ? { 'Content-Type': 'application/json', 'X-Dsh-Remote-Client': 'app',
+      Range: 'bytes=' + range.start + '-' + range.end, 'If-Range': range.snapshot.etag } :
+      { 'Content-Type': 'application/json', 'X-Dsh-Remote-Client': 'app' };
     if (authenticated) {
       headers.Authorization = 'Bearer ' + this.connection.token;
     }
+    options.header = headers;
+    options.connectTimeout = 6000;
+    options.maxRedirects = 0;
+    options.usingCache = false;
     try {
-      const response = await request.request(this.connection.address + route, {
-        method: method,
-        header: headers,
-        extraData: body === undefined ? undefined : JSON.stringify(body),
-        expectDataType: http.HttpDataType.STRING,
-        connectTimeout: 6000,
-        readTimeout: readTimeout,
-        maxRedirects: 0,
-        usingCache: false
-      });
+      const response = await request.request(this.connection.address + route, options);
       const status = response.responseCode;
       if (status === 401 || status === 403) {
-        throw new GatewayError('网关拒绝了访问，请核对令牌或设备权限。', true);
+        throw new GatewayError('网关拒绝了访问，请核对令牌或设备权限。', true, status);
       }
       if (status === 426) {
         throw new GatewayError('此入口要求专用的加密中转连接。请使用直连地址。', true);
@@ -261,10 +290,7 @@ export class Gateway {
       if (status < 200 || status >= 300) {
         throw new GatewayError('网关返回 HTTP ' + status + '。', status >= 400 && status < 500, status);
       }
-      if (typeof response.result !== 'string') {
-        throw new GatewayError('网关返回了无法读取的数据。');
-      }
-      return JSON.parse(response.result) as T;
+      return response;
     } catch (error) {
       if (error instanceof GatewayError) {
         throw error;
@@ -275,6 +301,51 @@ export class Gateway {
         request.destroy();
       }
     }
+  }
+
+  async fileDirectory(path: string): Promise<HostDirectory> {
+    const data = await this.request<HostDirectory>('/fs/list?path=' + encodeURIComponent(path), http.RequestMethod.GET);
+    if (typeof data?.path !== 'string' || !data.path || !Array.isArray(data.entries)) {
+      throw new GatewayError('网关返回了无法读取的目录。');
+    }
+    return { path: data.path, platform: data.platform, separator: data.separator,
+      roots: Array.isArray(data.roots) ? data.roots.filter(root => typeof root === 'string' && !!root) : [],
+      entries: data.entries.filter(entry => !!entry && typeof entry.name === 'string' && !!entry.name &&
+        typeof entry.path === 'string' && !!entry.path && (entry.type === 'dir' ||
+          (entry.type === 'file' && Number.isSafeInteger(entry.size) && entry.size >= 0))) };
+  }
+
+  async filePreview(path: string): Promise<HostPreview> {
+    const data = await this.request<HostPreview>('/fs/preview?path=' + encodeURIComponent(path), http.RequestMethod.GET);
+    if (typeof data?.content !== 'string' || typeof data.extension !== 'string') {
+      throw new GatewayError('网关返回了无法读取的预览。');
+    }
+    return data;
+  }
+
+  async fileSnapshot(path: string): Promise<FileSnapshot> {
+    const response = await this.exchange('/fs/file?path=' + encodeURIComponent(path),
+      { method: http.RequestMethod.HEAD, readTimeout: 12000 });
+    const length = responseHeader(response, 'content-length');
+    const size = Number(length);
+    const etag = responseHeader(response, 'etag');
+    if (!/^[0-9]+$/.test(length) || !Number.isSafeInteger(size) || size < 0 || !/^"[^"\r\n]+"$/.test(etag)) {
+      throw new GatewayError('网关未提供可验证的文件版本。');
+    }
+    return { size: size, etag: etag };
+  }
+
+  async fileRange(path: string, snapshot: FileSnapshot, start: number, end: number): Promise<ArrayBuffer> {
+    const response = await this.exchange('/fs/file?path=' + encodeURIComponent(path),
+      { method: http.RequestMethod.GET, expectDataType: http.HttpDataType.ARRAY_BUFFER, readTimeout: 30000,
+        maxLimit: Math.max(65536, end - start + 1) }, true, { start: start, end: end, snapshot: snapshot });
+    const range = responseHeader(response, 'content-range');
+    const etag = responseHeader(response, 'etag');
+    if (response.responseCode !== 206 || !(response.result instanceof ArrayBuffer) ||
+      !rangeMatches(snapshot, start, end, range, etag, response.result.byteLength)) {
+      throw new GatewayError('下载期间主机文件已变化，或网关返回的分段不完整。');
+    }
+    return response.result;
   }
 
   async check(): Promise<void> {

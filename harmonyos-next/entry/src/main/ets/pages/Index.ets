@@ -8,6 +8,7 @@ import { PendingRequest, PendingResponse, QuestionAnswer, planRevision, updatePe
 import { QuestionForm } from '../components/QuestionForm';
 import { SessionAction, SessionActions } from '../components/SessionActions';
 import { MarkdownView } from '../components/MarkdownView';
+import { HostFilesPage } from '../components/HostFilesPage';
 import { AssistantPreview, isAssistantChunk } from '../services/AssistantPreview';
 import { EventBatch, EventFeed, EventMode } from '../services/EventFeed';
 import { PlanHistory, PlanRecord, planOutcomeLabel } from '../services/PlanHistory';
@@ -102,6 +103,9 @@ struct Index {
   @State private planRecords: PlanRecord[] = [];
   @State private showPlanHistory: boolean = false;
   @State private selectedPlanSeq: number = -1;
+  @State private showFiles: boolean = false;
+  @State private filesPath: string = '';
+  @State private filesBack: number = 0;
 
   private store?: ConnectionStore;
   private activeHostId: string = '';
@@ -156,6 +160,10 @@ struct Index {
   onBackPress(): boolean {
     if (this.pairing) {
       this.cancelPairing();
+      return true;
+    }
+    if (this.showFiles) {
+      this.filesBack++;
       return true;
     }
     if (this.showCreate) {
@@ -276,6 +284,8 @@ struct Index {
     this.gateway?.close();
     this.gateway = undefined;
     this.connected = false;
+    this.showFiles = false;
+    this.filesPath = '';
     this.sessions = [];
     this.archivedIds = [];
     this.archivesKnown = false;
@@ -540,7 +550,12 @@ struct Index {
 
   private withTitle(session: Session, title: string): Session {
     return { sessionId: session.sessionId, title: title, name: session.name, workspace: session.workspace,
-      running: session.running, projections: { values: { title: title } } };
+      cwd: session.cwd, running: session.running, projections: { values: { title: title } } };
+  }
+
+  private openFiles(path: string = ''): void {
+    this.filesPath = path;
+    this.showFiles = true;
   }
 
   private async openCreate(): Promise<void> {
@@ -681,7 +696,8 @@ struct Index {
 
   private applyHistory(page: HistoryPage, older: boolean, initial: boolean): void {
     const previousTail = this.messages[this.messages.length - 1]?.seq ?? -1;
-    const follow = !older && !this.showPending && !this.showSessionActions && !this.showPlanHistory && this.scroller.isAtEnd();
+    const follow = !older && !this.showPending && !this.showSessionActions && !this.showPlanHistory &&
+      !this.showFiles && this.scroller.isAtEnd();
     const rows = new Map<number, Message>();
     this.messages.forEach(message => rows.set(message.seq, message));
     let floor: number | undefined = undefined;
@@ -707,7 +723,7 @@ struct Index {
     if (initial || (follow && nextTail > previousTail)) {
       const session = this.active;
       setTimeout((): void => {
-        if (this.active === session && !this.showPending && !this.showSessionActions && !this.showPlanHistory) {
+        if (this.active === session && !this.showPending && !this.showSessionActions && !this.showPlanHistory && !this.showFiles) {
           this.scroller.scrollEdge(Edge.Bottom);
         }
       }, 30);
@@ -746,13 +762,13 @@ struct Index {
 
   private updatePreview(): void {
     this.previewRevision++;
-    const follow = !!this.active && !this.showPending && !this.showPlanHistory && this.scroller.isAtEnd();
+    const follow = !!this.active && !this.showPending && !this.showPlanHistory && !this.showFiles && this.scroller.isAtEnd();
     this.liveAnswer = this.preview.answer();
     this.liveReasoning = this.preview.reasoning();
     if (follow && (this.liveAnswer || this.liveReasoning)) {
       const sessionId = this.active?.sessionId;
       setTimeout((): void => {
-        if (!this.showPending && !this.showPlanHistory && this.active?.sessionId === sessionId) {
+        if (!this.showPending && !this.showPlanHistory && !this.showFiles && this.active?.sessionId === sessionId) {
           this.scroller.scrollEdge(Edge.Bottom);
         }
       }, 30);
@@ -1165,6 +1181,7 @@ struct Index {
       }.width('100%')
       Row({ space: 10 }) {
         Button('新建会话').id('open_create').backgroundColor($r('app.color.accent')).onClick(() => { void this.openCreate(); })
+        Button('文件').id('open_host_files').type(ButtonType.Normal).onClick(() => this.openFiles())
         if (this.archivesKnown) {
           Button(this.showArchived ? '日常会话' : '已归档').id('toggle_archived').type(ButtonType.Normal)
             .onClick(() => this.showArchived = !this.showArchived)
@@ -1221,16 +1238,15 @@ struct Index {
       if (this.sessionNotice) {
         Text(this.sessionNotice).fontSize(14).fontColor($r('app.color.muted')).width('100%')
       }
-      if (this.planRecords.length || this.pendingRequests.some(item => item.sessionId === this.active?.sessionId)) {
-        Row({ space: 8 }) {
-          if (this.pendingRequests.some(item => item.sessionId === this.active?.sessionId)) {
-            Button('查看待处理请求').id('open_session_pending').onClick(() => this.openPending(this.active?.sessionId))
-          }
-          if (this.planRecords.length) {
-            Button('历史计划').id('open_plan_history').type(ButtonType.Normal).onClick(() => this.showPlanHistory = true)
-          }
-        }.width('100%')
-      }
+      Row({ space: 8 }) {
+        Button('文件').id('open_session_files').type(ButtonType.Normal).onClick(() => this.openFiles(this.active?.cwd ?? ''))
+        if (this.pendingRequests.some(item => item.sessionId === this.active?.sessionId)) {
+          Button('查看待处理请求').id('open_session_pending').onClick(() => this.openPending(this.active?.sessionId))
+        }
+        if (this.planRecords.length) {
+          Button('历史计划').id('open_plan_history').type(ButtonType.Normal).onClick(() => this.showPlanHistory = true)
+        }
+      }.width('100%')
       this.alert()
       if (this.sendUncertain) {
         Column({ space: 5 }) {
@@ -1312,6 +1328,9 @@ struct Index {
         }.width('100%').height('100%').align(Alignment.Top)
       } else if (this.showCreate) {
         this.createForm()
+      } else if (this.showFiles && this.gateway) {
+        HostFilesPage({ connection: this.gateway.connection, initialPath: this.filesPath, backSignal: this.filesBack,
+          onExit: () => { this.showFiles = false; } })
       } else if (this.showPending) {
         this.pendingForm()
       } else if (this.active && this.showPlanHistory) {

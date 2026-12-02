@@ -1,0 +1,318 @@
+import { common } from '@kit.AbilityKit';
+import { Connection } from '../services/ConnectionStore';
+import { Gateway, GatewayError } from '../services/Gateway';
+import { FileDownload, StagedFile, removeStaged, saveToDevice } from '../services/FileDownload';
+import { HostDirectory, HostFileEntry, HostPreview, boundedParent, fileSizeText } from '../services/HostFiles';
+import { MarkdownView } from './MarkdownView';
+
+@Component
+export struct HostFilesPage {
+  @Prop connection: Connection = { address: '', token: '' };
+  @Prop initialPath: string = '';
+  @Prop @Watch('back') backSignal: number = 0;
+  onExit: () => void = () => {};
+  @State private directory?: HostDirectory = undefined;
+  @State private parents: string[] = [];
+  @State private rootsVisible: boolean = false;
+  @State private selected?: HostFileEntry = undefined;
+  @State private preview?: HostPreview = undefined;
+  @State private staged?: StagedFile = undefined;
+  @State private loading: boolean = false;
+  @State private downloading: boolean = false;
+  @State private exporting: boolean = false;
+  @State private downloaded: number = 0;
+  @State private total: number = 0;
+  @State private message: string = '';
+  private active: boolean = false;
+  private reader?: Gateway;
+  private transfer?: FileDownload;
+  private generation: number = 0;
+
+  aboutToAppear(): void {
+    this.active = true;
+    void this.openDirectory(this.initialPath, [], !!this.initialPath);
+  }
+
+  aboutToDisappear(): void {
+    this.active = false;
+    this.generation++;
+    this.reader?.close();
+    this.transfer?.cancel();
+    const staged = this.staged;
+    if (staged && !this.exporting) void removeStaged(staged.path);
+  }
+
+  private replaceReader(): Gateway {
+    this.reader?.close();
+    const reader = new Gateway(this.connection);
+    this.reader = reader;
+    return reader;
+  }
+
+  private current(generation: number): boolean {
+    return this.active && generation === this.generation;
+  }
+
+  private error(error: Object): string {
+    return error instanceof GatewayError ? error.message : '文件操作失败，请重试。';
+  }
+
+  private async openDirectory(path: string, parents: string[], fallback: boolean = false): Promise<void> {
+    const generation = ++this.generation;
+    const reader = this.replaceReader();
+    this.loading = true;
+    this.rootsVisible = false;
+    this.message = '';
+    try {
+      let directory: HostDirectory;
+      try {
+        directory = await reader.fileDirectory(path);
+      } catch (error) {
+        if (!fallback || !(error instanceof GatewayError && [400, 403, 404].includes(error.status))) throw new GatewayError(this.error(error));
+        if (!this.current(generation)) return;
+        directory = await reader.fileDirectory('');
+        if (this.current(generation)) this.message = '工作区目录不可用，已打开主机默认目录。';
+      }
+      if (this.current(generation)) {
+        this.directory = directory;
+        this.parents = parents;
+      }
+    } catch (error) {
+      if (this.current(generation)) this.message = this.error(error);
+    } finally {
+      if (this.current(generation)) this.loading = false;
+    }
+  }
+
+  private async openEntry(entry: HostFileEntry): Promise<void> {
+    if (this.loading) return;
+    if (entry.type === 'dir') {
+      await this.openDirectory(entry.path, this.directory ? [...this.parents, this.directory.path] : []);
+      return;
+    }
+    const generation = ++this.generation;
+    const reader = this.replaceReader();
+    this.selected = entry;
+    this.preview = undefined;
+    this.loading = true;
+    this.message = '';
+    try {
+      const preview = await reader.filePreview(entry.path);
+      if (this.current(generation)) this.preview = preview;
+    } catch (error) {
+      if (!this.current(generation)) return;
+      const status = error instanceof GatewayError ? error.status : 0;
+      this.message = status === 415 ? '此文件可下载保存。' :
+        status === 413 ? '文件超过主机的预览大小限制，可下载保存。' : this.error(error);
+    } finally {
+      if (this.current(generation)) this.loading = false;
+    }
+  }
+
+  private parent(): string | undefined {
+    return this.parents[this.parents.length - 1] ?? (this.directory ? boundedParent(this.directory) : undefined);
+  }
+
+  private up(): void {
+    const parent = this.parent();
+    if (parent) void this.openDirectory(parent, this.parents.slice(0, -1));
+  }
+
+  private back(): void {
+    if (this.exporting) return;
+    if (this.downloading) {
+      this.transfer?.cancel();
+    } else if (this.selected) {
+      this.generation++;
+      this.reader?.close();
+      this.selected = undefined;
+      this.preview = undefined;
+      this.loading = false;
+      this.message = '';
+      this.clearStage();
+    } else if (this.rootsVisible) {
+      this.rootsVisible = false;
+    } else if (this.parent()) {
+      this.up();
+    } else {
+      this.onExit();
+    }
+  }
+
+  private clearStage(): void {
+    const staged = this.staged;
+    this.staged = undefined;
+    if (staged) void removeStaged(staged.path);
+  }
+
+  private async download(): Promise<void> {
+    const entry = this.selected;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    if (!entry || !context || this.downloading || this.exporting) return;
+    if (this.staged) {
+      await this.exportFile(context, entry, this.staged);
+      return;
+    }
+    const generation = this.generation;
+    const transfer = new FileDownload(this.connection);
+    this.transfer = transfer;
+    this.downloading = true;
+    this.downloaded = 0;
+    this.total = entry.size;
+    this.message = '';
+    let completed: StagedFile | undefined;
+    try {
+      completed = await transfer.stage(entry.path, context.cacheDir, (saved: number, total: number) => {
+        if (this.current(generation)) {
+          this.downloaded = saved;
+          this.total = total;
+        }
+      });
+      if (this.current(generation)) this.staged = completed;
+      else await removeStaged(completed.path);
+    } catch (error) {
+      if (this.current(generation)) this.message = this.error(error);
+    } finally {
+      if (this.current(generation)) {
+        this.transfer = undefined;
+        this.downloading = false;
+      }
+    }
+    if (completed && this.current(generation)) await this.exportFile(context, entry, completed);
+  }
+
+  private async exportFile(context: common.UIAbilityContext, entry: HostFileEntry, staged: StagedFile): Promise<void> {
+    const generation = this.generation;
+    this.exporting = true;
+    this.message = '';
+    try {
+      const saved = await saveToDevice(context, staged, entry.name, () => this.current(generation));
+      if (this.current(generation)) {
+        this.message = saved ? '已保存到设备。' : '下载已完成，可重新选择保存位置。';
+        if (saved) this.clearStage();
+      }
+    } catch {
+      if (this.current(generation)) this.message = '未能保存到设备，可重新选择保存位置。';
+    } finally {
+      if (this.current(generation)) this.exporting = false;
+      else await removeStaged(staged.path);
+    }
+  }
+
+  @Builder
+  private status() {
+    if (this.message) {
+      Text(this.message).id('host_files_status').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+    }
+  }
+
+  @Builder
+  private folder() {
+    if (this.directory) {
+      Text(this.directory.path).id('host_directory_path').fontSize(14).fontColor($r('app.color.muted'))
+        .wordBreak(WordBreak.BREAK_ALL).width('100%')
+      Row({ space: 8 }) {
+        if (this.parent()) {
+          Button('上一级').id('host_files_up').type(ButtonType.Normal).enabled(!this.loading).onClick(() => this.up())
+        }
+        if (this.directory.roots.length) {
+          Button(this.rootsVisible ? '目录内容' : '可用目录').id('host_files_roots').type(ButtonType.Normal)
+            .enabled(!this.loading).onClick(() => this.rootsVisible = !this.rootsVisible)
+        }
+        Button('刷新').id('host_files_refresh').type(ButtonType.Normal).enabled(!this.loading)
+          .onClick(() => { void this.openDirectory(this.directory?.path ?? '', this.parents); })
+      }.width('100%')
+      this.status()
+      if (this.loading) {
+        Text('正在读取目录…').fontSize(14).fontColor($r('app.color.muted'))
+      } else if (this.rootsVisible) {
+        List({ space: 8 }) {
+          ForEach(this.directory.roots, (root: string) => {
+            ListItem() {
+              Button(root).type(ButtonType.Normal).width('100%').onClick(() => { void this.openDirectory(root, []); })
+            }
+          }, (root: string) => root)
+        }.layoutWeight(1).width('100%')
+      } else {
+        if (!this.directory.entries.length) {
+          Text('此目录为空。').fontSize(14).fontColor($r('app.color.muted'))
+        }
+        List({ space: 8 }) {
+          ForEach(this.directory.entries, (entry: HostFileEntry) => {
+            ListItem() {
+              Row({ space: 12 }) {
+                Text(entry.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+                  .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(entry.type === 'dir' ? '目录 ›' : fileSizeText(entry.size))
+                  .fontSize(13).fontColor($r('app.color.muted'))
+              }.width('100%').padding(14).borderRadius(12).backgroundColor($r('app.color.surface'))
+                .onClick(() => { void this.openEntry(entry); })
+            }
+          }, (entry: HostFileEntry) => entry.path + ':' + entry.type + ':' + entry.size + ':' + (entry.mtimeMs ?? ''))
+        }.layoutWeight(1).width('100%')
+      }
+    } else {
+      this.status()
+      if (this.loading) {
+        Text('正在读取目录…').fontSize(14).fontColor($r('app.color.muted'))
+      } else {
+        Button('重试').type(ButtonType.Normal).onClick(() => { void this.openDirectory('', []); })
+      }
+    }
+  }
+
+  @Builder
+  private file() {
+    if (this.selected) {
+      Text(this.selected.name).fontSize(20).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+        .wordBreak(WordBreak.BREAK_WORD).width('100%')
+      Text(fileSizeText(this.selected.size)).fontSize(13).fontColor($r('app.color.muted')).width('100%')
+      Row({ space: 8 }) {
+        Button(this.exporting ? '正在保存…' : this.staged ? '选择保存位置' : this.downloading ? '正在下载…' : '下载到设备')
+          .id('host_file_download').backgroundColor($r('app.color.accent'))
+          .enabled(!this.downloading && !this.exporting).onClick(() => { void this.download(); })
+        if (this.downloading) {
+          Button('取消下载').id('cancel_host_download').type(ButtonType.Normal).onClick(() => this.transfer?.cancel())
+        }
+      }.width('100%')
+      if (this.downloading) {
+        Progress({ value: this.total ? 100 * this.downloaded / this.total : 0, total: 100, type: ProgressType.Linear })
+          .width('100%')
+        Text(fileSizeText(this.downloaded) + ' / ' + fileSizeText(this.total))
+          .fontSize(13).fontColor($r('app.color.muted')).width('100%')
+      }
+      this.status()
+      if (this.loading) {
+        Text('正在读取预览…').fontSize(14).fontColor($r('app.color.muted'))
+      } else if (this.preview) {
+        Scroll() {
+          Column() {
+            if (!this.preview.content) {
+              Text('文件为空。').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+            } else if (this.preview.extension === '.md' || this.preview.extension === '.markdown') {
+              MarkdownView({ source: this.preview.content, viewId: 'host_file_preview' })
+            } else {
+              Text(this.preview.content).id('host_file_preview').fontSize(14).fontFamily('monospace')
+                .fontColor($r('app.color.ink')).width('100%').wordBreak(WordBreak.BREAK_ALL)
+                .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
+            }
+          }.width('100%').padding(12).borderRadius(12).backgroundColor($r('app.color.surface'))
+        }.width('100%').layoutWeight(1).align(Alignment.Top)
+      }
+    }
+  }
+
+  build() {
+    Column({ space: 12 }) {
+      Row({ space: 12 }) {
+        Button('返回').id('host_files_back').type(ButtonType.Normal).enabled(!this.exporting).onClick(() => this.back())
+        Text('主机文件').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+      }.width('100%')
+      if (this.selected) {
+        this.file()
+      } else {
+        this.folder()
+      }
+    }.width('100%').height('100%').constraintSize({ maxWidth: 760 }).alignItems(HorizontalAlign.Start).padding(18)
+  }
+}
