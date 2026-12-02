@@ -2005,6 +2005,7 @@ function setGoalCollapsed(sessionId, goal, collapsed) {
   LS.set(COLLAPSED_GOALS_KEY, JSON.stringify(next.slice(-100)))
 }
 function onSessionEvent(sessionId, event, meta = {}) {
+  if (state.current === sessionId) state.composerFiles?.observe?.([event])
   if (typeof planReviewController !== 'undefined') planReviewController?.handleEvent?.(sessionId, event)
   if (typeof turnDiffController !== 'undefined') turnDiffController?.handleEvent?.(sessionId, event)
   if (collectApprovalEvent(sessionId, event)) renderApprovalRecordsDesktop()
@@ -2436,6 +2437,7 @@ async function loadHistory(reset = true) {
     liveReasoning=(history.reasoningVersion||0)!==reasoningVersion?new Map(history.partialReasoning):null
     hydrateSessionProjections(id,v.projections);history.loaded=true
     const incoming=v.events||[],prepared=[]
+    state.composerFiles?.observe?.(incoming)
     let approvalChanged=false
     for (const entry of incoming) {
       const ev=entry?.event
@@ -3002,9 +3004,13 @@ async function sendMessage(requestedMode = 'queue') {
     if (!valid()) return
     if (v?.accepted) {
       if (input.value === originalText) input.value = ''
-      if (files.length) state.composerFiles?.discard(files)
+      if (files.length) {
+        state.composerFiles?.submitted?.(v.requestId)
+        state.composerFiles?.discard(files)
+        scheduleSessionSync(sessionId)
+      } else toast(t('ds.toastSent'), 'ok')
       if (quoted.length) composerTools?.clearQuotes(quoted.map(quote => quote.id))
-      setSessionRecovery('ready'); noteSessionTurnTime(sessionId, Date.now()); renderSessions(); toast(t('ds.toastSent'), 'ok')
+      setSessionRecovery('ready'); noteSessionTurnTime(sessionId, Date.now()); renderSessions()
     }
     else setSessionRecovery('error')
   } finally { pending.delete(history); window.DshWorkflow?.update() }

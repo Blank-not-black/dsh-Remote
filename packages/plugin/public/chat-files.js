@@ -159,20 +159,104 @@
   return tr('对话附件每个最多 ' + size, 'Each chat attachment can be up to ' + size)
  }
 
+ function submissionEvent(event) {
+  if (!Number.isSafeInteger(event?.seq)) return null
+  const data = event.data || {}
+  if (event.type === 'turn/start' || event.type === 'turn/end') {
+   return { type: event.type, turn: data.turn, reason: data.reason?.kind }
+  }
+  if (event.type === 'agent/inbox/spliced' && Array.isArray(data.inserted) && Number.isSafeInteger(data.start)) {
+   return {
+    type: event.type, target: data.target, start: data.start, removed: data.removedCount || 0,
+    inserted: data.inserted.map(message => message?.source?.rpcId), outcome: data.outcome,
+   }
+  }
+  if (event.type === 'user/message') {
+   const message = data.message ?? data
+   if (message.source?.rpcId && Array.isArray(message.content)
+    && message.content.some(block => block?.type === 'file' && block.attachment?.attachmentId)) {
+    return { type: event.type, requestId: message.source.rpcId }
+   }
+  }
+  return null
+ }
+
+ function submissionPhase(requestId, events) {
+  if (!requestId) return 'accepted'
+  let activeTurn, target, index = -1, claimedTurn, admittedTurn
+  let inHistory = false
+  for (const event of events) {
+   if (event.type === 'turn/start') activeTurn = event.turn
+   if (event.type === 'agent/inbox/spliced') {
+    if (target === event.target && index >= event.start) {
+     if (index < event.start + event.removed) {
+      if (event.outcome === 'canceled' && !inHistory) return 'canceled'
+      index = -1
+      claimedTurn = activeTurn
+     } else index += event.inserted.length - event.removed
+    }
+    const insertedAt = event.inserted.indexOf(requestId)
+    if (insertedAt !== -1) {
+     target = event.target
+     index = event.start + insertedAt
+     claimedTurn = undefined
+    }
+   }
+   if (event.type === 'user/message' && event.requestId === requestId) {
+    inHistory = true
+    admittedTurn = activeTurn
+   }
+   if (event.type === 'turn/end') {
+    if (event.turn === activeTurn) activeTurn = undefined
+    const matchingTurn = inHistory ? admittedTurn : claimedTurn
+    if (matchingTurn !== undefined && event.turn === matchingTurn) {
+     if (['error', 'failed', 'blocked', 'rejected', 'max-tokens'].includes(event.reason)) {
+      return inHistory ? 'history-failed' : 'failed'
+     }
+     if (inHistory) return 'history'
+    }
+   }
+  }
+  return inHistory ? 'history' : 'queued'
+ }
+
+ function submissionLabel(phase) {
+  switch (phase) {
+   case 'history': return tr('附件已进入会话历史', 'Attachments are in the conversation history')
+   case 'history-failed': return tr('本轮失败，附件已保留在会话历史', 'The turn failed. Attachments are in the conversation history.')
+   case 'failed': return tr('本轮失败，附件未进入会话历史', 'The turn failed before the attachments reached history')
+   case 'canceled': return tr('含附件的消息已从队列移除', 'The message with attachments was removed from the queue')
+   case 'accepted': return tr('主机已接收附件消息，请在会话历史中查看', 'The Host accepted the message. Check the conversation history.')
+   default: return tr('附件消息已提交，等待写入会话历史', 'The message with attachments is queued for the conversation history.')
+  }
+ }
+
  function bindComposer({ button, input, list, capture, allowed, notice, onPick }) {
   let pickedScope, controller, rendered, preparing
+  let submission
+  const submissionEvents = new Map()
   let pending = []
 
   function refresh() {
    button.classList.toggle('hidden', !allowed())
    button.disabled = !!(controller || preparing)
-   list.classList.toggle('hidden', pending.length === 0)
+   list.classList.toggle('hidden', pending.length === 0 && !submission)
+   const phase = submission?.phase
    const html = pending.map(({ file }, index) => `
     <span class="composer-file" title="${esc(file.name)}">
       <span>${esc(file.name)}</span>
       <button type="button" data-remove-chat-file="${index}" aria-label="${esc(tr('移除文件', 'Remove file') + ' ' + file.name)}"${controller ? ' disabled' : ''}>×</button>
     </span>`).join('') + (controller && pending.length ? `<span>${tr('正在上传文件…', 'Uploading files…')}</span>` : '')
+    + (phase ? `<span class="composer-file-status" role="status" data-phase="${phase}">${esc(submissionLabel(phase))}</span>` : '')
    if (rendered !== html) list.innerHTML = rendered = html
+  }
+
+  function reconcileSubmission() {
+   if (!submission) return
+   const events = [...submissionEvents.keys()].sort((a, b) => a - b)
+   const phase = submissionPhase(submission.requestId, events.map(seq => submissionEvents.get(seq)))
+   if (phase === 'queued' && submission.phase !== 'queued') return
+   if (phase !== submission.phase) { submission.phase = phase; refresh() }
   }
 
   button.addEventListener('click', () => {
@@ -281,6 +365,25 @@
   refresh()
   return {
    refresh, stage, items: () => pending.slice(), has: items => items.every(item => pending.includes(item)),
+   submitted(requestId) {
+    submission = { requestId, phase: 'queued' }
+    reconcileSubmission()
+    refresh()
+   },
+   observe(events) {
+    let changed = false
+    for (const event of events) {
+     const record = submissionEvent(event?.event ?? event)
+     const seq = event?.event?.seq ?? event?.seq
+     if (!record || submissionEvents.has(seq)) continue
+     submissionEvents.set(seq, record)
+     changed = true
+    }
+    if (submissionEvents.size > 256) {
+     for (const seq of [...submissionEvents.keys()].sort((a, b) => a - b).slice(0, -256)) submissionEvents.delete(seq)
+    }
+    if (changed) reconcileSubmission()
+   },
    isPreparing: () => !!preparing,
    discard(items) { pending = pending.filter(item => !items.includes(item)); refresh() },
    clear() {
@@ -288,6 +391,8 @@
     controller = null
     preparing = null
     pickedScope = null
+    submission = null
+    submissionEvents.clear()
     pending = []
     refresh()
    },

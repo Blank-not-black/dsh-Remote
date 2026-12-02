@@ -105,3 +105,42 @@ test('a forbidden or stale upload yields no prompt block and leaves no cross-ses
   await assert.rejects(stage, { name: 'AbortError' })
   assert.equal(h.draft.items().length, 0)
 })
+
+test('attachment feedback follows the matching Host queue entry into history even when events precede the receipt', () => {
+  const h = fixture()
+  const requestId = 'test-prompt'
+  const source = { kind: 'user', rpcId: requestId }
+  h.draft.observe([{ seq: 4, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [{ source }] } }])
+  h.draft.submitted(requestId)
+  assert.match(h.list.innerHTML, /data-phase="queued"/)
+  h.draft.observe([
+    { seq: 5, type: 'turn/start', data: { turn: 1 } },
+    { seq: 6, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
+    { seq: 7, type: 'user/message', data: { source, content: [{ type: 'file', attachment: { attachmentId: 'file' } }] } },
+  ])
+  assert.match(h.list.innerHTML, /data-phase="history"/)
+  h.draft.observe([{ seq: 8, type: 'turn/end', data: { turn: 1, reason: { kind: 'error' } } }])
+  assert.match(h.list.innerHTML, /data-phase="history-failed"/)
+  h.changeSession('session-b')
+  assert.equal(h.list.innerHTML, '')
+})
+
+test('only a turn that claimed this queued attachment can fail its submission', () => {
+  const h = fixture()
+  h.draft.submitted('test-prompt')
+  h.draft.observe([
+    { seq: 1, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [
+      { source: { rpcId: 'other' } }, { source: { rpcId: 'test-prompt' } },
+    ] } },
+    { seq: 2, type: 'turn/start', data: { turn: 1 } },
+    { seq: 3, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
+    { seq: 4, type: 'turn/end', data: { turn: 1, reason: { kind: 'error' } } },
+  ])
+  assert.match(h.list.innerHTML, /data-phase="queued"/)
+  h.draft.observe([
+    { seq: 7, type: 'turn/end', data: { turn: 2, reason: { kind: 'error' } } },
+    { seq: 5, type: 'turn/start', data: { turn: 2 } },
+    { seq: 6, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
+  ])
+  assert.match(h.list.innerHTML, /data-phase="failed"/)
+})

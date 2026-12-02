@@ -11,6 +11,8 @@ const { execFileSync, spawn } = require('node:child_process')
 const { once } = require('node:events')
 const net = require('node:net')
 const crypto = require('node:crypto')
+const { createRequire } = require('node:module')
+const { pathToFileURL } = require('node:url')
 
 test('installed DSH: isolated Web boot and Remote RPC compatibility', { skip: !process.env.DSH_TEST_CLI_ROOT, timeout: 90000 }, async t => {
   const installedVersion = JSON.parse(fs.readFileSync(path.join(process.env.DSH_TEST_CLI_ROOT, 'package.json'))).version
@@ -20,7 +22,8 @@ test('installed DSH: isolated Web boot and Remote RPC compatibility', { skip: !p
   const hasIndependentFork = major > 0 || minor > 2 || (minor === 2 && patch >= 2)
   t.diagnostic('Isolated installed DSH ' + installedVersion)
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-remote-installed-'))
-  const env = { ...process.env, HOME: home, USERPROFILE: home, DSH_HOME: path.join(home, '.dsh'), DSH_REMOTE_FS_ROOT: home, DSH_REMOTE_TOKEN: 'installed-dsh-test-token', DSH_REMOTE_AUTOSTART: '0' }
+  const cookieFile = path.join(home, 'upstream.cookie')
+  const env = { ...process.env, HOME: home, USERPROFILE: home, DSH_HOME: path.join(home, '.dsh'), DSH_REMOTE_FS_ROOT: home, DSH_REMOTE_TOKEN: 'installed-dsh-test-token', DSH_REMOTE_AUTOSTART: '0', DSH_REMOTE_DSH_COOKIE_FILE: cookieFile, DSH_TELEMETRY_DISABLED: '1' }
   for (const key of Object.keys(env)) if (/proxy|api[_-]?key|secret/i.test(key)) delete env[key]
   const children = []
   t.after(async () => {
@@ -40,6 +43,39 @@ test('installed DSH: isolated Web boot and Remote RPC compatibility', { skip: !p
     fs.writeFileSync(path.join(diffWorkspace, 'fixture reference.txt'), 'before change\n')
   }
   const plugins = [{ id: 'remote-test', name: path.join(__dirname, '../packages/plugin/index.mjs').replace(/\\/g, '/') }]
+  const authFixture = path.join(home, 'remote-auth-fixture.mjs')
+  fs.writeFileSync(authFixture, `
+import { refreshDshUpstreamCookie } from ${JSON.stringify(pathToFileURL(plugins[0].name).href)}
+export const inject = ['connection', 'webServer']
+export function apply(ctx) {
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: '/api/remote-compat-auth', methods: ['POST'], requestBody: 'buffered',
+    async fetch() { return Response.json({ ok: await refreshDshUpstreamCookie(ctx) }) },
+  }))
+}
+`)
+  plugins.push({ id: 'remote-auth-fixture', name: authFixture.replace(/\\/g, '/') })
+  if (process.env.DSH_TEST_CHAT_FILES_ONLY === '1') {
+    const modelFixture = path.join(home, 'local-model.mjs')
+    const requireHost = createRequire(path.join(process.env.DSH_TEST_CLI_ROOT, 'package.json'))
+    const llmEntry = pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-llm')).href
+    fs.writeFileSync(modelFixture, `
+import { LlmAdapter } from ${JSON.stringify(llmEntry)}
+export const inject = ['llm']
+class LocalModel extends LlmAdapter {
+  providerInfo(provider) { return { id: provider, name: 'Local test model' } }
+  async listModels(provider) { return [{ provider, id: 'local', name: 'Local test model', inputModalities: ['text'] }] }
+  async *stream() {
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield { type: 'text-delta', index: 0, text: 'Local attachment reply' }
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: 'Local attachment reply' } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+}
+export function apply(ctx) { ctx.llm.registerAdapter(['remote-fixture'], new LocalModel()) }
+`)
+    plugins.push({ id: 'remote-local-model', name: modelFixture.replace(/\\/g, '/') })
+  }
   if (hasCurrentDescriptor && process.env.DSH_TEST_TEAMS_ROOT) plugins.push({ id: 'teams-published', name: path.join(process.env.DSH_TEST_TEAMS_ROOT, 'lib/index.js').replace(/\\/g, '/'), config: { stateDir: '.agent-teams' } })
   for (const [id, key] of [['cost-published', 'DSH_TEST_COST_ROOT'], ['tasks-published', 'DSH_TEST_TASKBOARD_ROOT'], ['skills-published', 'DSH_TEST_SKILLS_ROOT'], ['context-published', 'DSH_TEST_CONTEXT_ROOT']]) {
     if (process.env[key]) plugins.push({ id, name: path.join(process.env[key], 'lib/index.js').replace(/\\/g, '/') })
@@ -158,15 +194,28 @@ export async function apply(ctx) {
   assert.ok(cookie)
   const pluginPage = await fetch(new URL('/remote/', url), { headers: { cookie } })
   assert.equal(pluginPage.status, 200, 'Remote plugin mounted on the real DSH Web server')
+  if (major === 0 && minor === 2 && patch >= 3) {
+    const launch = new URL('/remote/admin/api/browser-launch', url)
+    const headers = { 'x-dsh-remote-client': 'entry' }
+    assert.equal((await fetch(launch, { method: 'POST', headers })).status, 401)
+    assert.equal((await fetch(launch, { method: 'POST', headers: { ...headers, cookie, origin: 'https://untrusted.invalid' } })).status, 403)
+    const authenticated = await fetch(launch, { method: 'POST', headers: { ...headers, cookie } })
+    assert.equal(authenticated.status, 200)
+    const landing = new URL((await authenticated.json()).url)
+    assert.equal(landing.origin, new URL(url).origin)
+    assert.equal(landing.hash, '#dsh-remote-connect')
+    assert.ok(landing.searchParams.get('token'))
+  }
   for (const asset of ['genui.js', 'genui.css', 'md.js', 'subagents.js', 'subagents.css', 'turn-results.js', 'teams.js', 'announcement-forms.js', 'host-queue.js', 'host-schedule.js', 'host-state.css']) {
     const served = await fetch(new URL('/remote/' + asset, url), { headers: { cookie } })
     assert.equal(served.status, 200)
     assert.equal(await served.text(), fs.readFileSync(path.join(__dirname, '../public', asset), 'utf8'), 'DSH serves current ' + asset)
   }
-  const cookieFile = path.join(home, 'upstream.cookie')
-  fs.writeFileSync(cookieFile, cookie, { mode: 0o600 })
-  fs.mkdirSync(path.join(home, '.dsh-remote'), { recursive: true })
-  fs.writeFileSync(path.join(home, '.dsh-remote/dsh-upstream.cookie'), cookie, { mode: 0o600 })
+  assert.equal(fs.existsSync(cookieFile), false, 'fixture starts without a gateway credential')
+  const exchanged = await fetch(new URL('/api/remote-compat-auth', url), { method: 'POST', headers: { cookie } })
+  assert.equal(exchanged.status, 200)
+  assert.deepEqual(await exchanged.json(), { ok: true }, 'Remote obtains the Host cookie from its signed entry')
+  assert.ok(fs.statSync(cookieFile).size > 0)
   const reserve = net.createServer()
   reserve.listen(0, '127.0.0.1')
   await once(reserve, 'listening')
@@ -210,6 +259,8 @@ export async function apply(ctx) {
     const bytes = Buffer.from('isolated conversation attachment')
     const name = '对话文件.txt'
     const sessionId = created.sessionId
+    assert.deepEqual((await rpc('session.selectModel', { sessionId, provider: 'remote-fixture', model: 'local' })).selected,
+      { provider: 'remote-fixture', model: 'local' })
     const params = new URLSearchParams({ chatSessionId: sessionId, fileName: name, uploadId: crypto.randomBytes(16).toString('hex'), size: bytes.length, offset: 0 })
     const upload = await fetch(base + '/fs/upload?' + params, {
       method: 'POST', headers: { ...remoteHeaders, 'content-type': 'application/octet-stream' }, body: bytes,
@@ -225,7 +276,8 @@ export async function apply(ctx) {
     const denied = await rawRpc('session.prompt', { sessionId: foreign.sessionId, mode: 'queue', content })
     assert.equal(denied.result?.error?.details?.reason, 'FILE_NOT_STAGED')
 
-    const operation = base + '/api/operations?id=' + crypto.randomBytes(16).toString('hex')
+    const requestId = crypto.randomBytes(16).toString('hex')
+    const operation = base + '/api/operations?id=' + requestId
     assert.equal((await fetch(operation, { method: 'POST', headers: remoteHeaders,
       body: JSON.stringify({ method: 'session.prompt', payload: { sessionId, mode: 'queue', content } }),
     })).status, 202)
@@ -236,7 +288,21 @@ export async function apply(ctx) {
       await new Promise(resolve => setTimeout(resolve, 50))
     }
     assert.equal(receipt.result?.result?.value?.accepted, true, JSON.stringify(receipt))
+    assert.equal(receipt.result.result.value.requestId, requestId)
+    let ending, events
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const history = await rpc('session.history', { sessionId, maxMessages: 60 })
+      events = history.events.map(({ event }) => event)
+      ending = events.find(event => event.type === 'turn/end')
+      if (ending) break
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    assert.equal(ending?.data?.reason?.kind, 'completed',
+      'Local test model must complete the turn: ' + JSON.stringify(ending?.data?.reason))
     const attachmentId = file.attachmentId.replace(/^sha256:/, '')
+    assert.ok(events.some(event => event.type === 'user/message' && event.data?.source?.rpcId === requestId
+      && event.data.content?.some(block => block.type === 'file' && block.attachment?.attachmentId?.replace(/^sha256:/, '') === attachmentId)),
+      'The Host history contains a file block with the same prompt receipt identity')
     const download = id => fetch(base + '/remote/api/session-file?' + new URLSearchParams({ sessionId: id, attachmentId }), { headers: remoteHeaders })
     let response
     for (let attempt = 0; attempt < 50; attempt++) {
@@ -255,7 +321,7 @@ export async function apply(ctx) {
     const imageDownload = await fetch(base + '/remote/api/session-file?' + query, { headers: remoteHeaders })
     assert.equal(imageDownload.status, 200)
     assert.equal((await imageDownload.arrayBuffer()).byteLength, image.bytes)
-    t.diagnostic('Verified raw upload, session-scoped receipt, durable prompt, byte-identical download and prefixed image download against installed DSH')
+    t.diagnostic('Verified raw upload, completed local model turn, byte-identical session-scoped file download and prefixed image download')
     return
   }
   if (process.env.DSH_TEST_HOST_STATE_ONLY && major === 0 && minor === 2 && patch < 2) {

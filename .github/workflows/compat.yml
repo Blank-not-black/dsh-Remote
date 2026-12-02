@@ -94,7 +94,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dsh: [0.2.1-rc.2, 0.2.2-rc.5]
+        dsh: [0.2.1-rc.2, latest, 0.2.3-alpha.3]
     env:
       DSH_VERSION: ${{ matrix.dsh }}
     steps:
@@ -111,3 +111,6 @@ jobs:
         run: |
           npm run sync-plugin
           node --test tests/installed-dsh.test.js
+      - name: Verify conversation file admission and download
+        if: matrix.dsh == 'latest'
+        run: DSH_TEST_CHAT_FILES_ONLY=1 node --test tests/installed-dsh.test.js

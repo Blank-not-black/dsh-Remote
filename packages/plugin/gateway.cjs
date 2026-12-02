@@ -7941,6 +7941,10 @@ async function executeOperation(key, job, payload) {
     stage = 'response-validation'
     if (typeof body?.result?.ok !== 'boolean' || Buffer.byteLength(JSON.stringify(body)) > 256 * 1024) throw Object.assign(new Error('upstream-uncertain'), { receiptCategory: 'invalid-response', httpStatus: responseStatus })
     job.result = operationResult(body, job.method)
+    if (job.method === 'session.prompt' && job.result.result.value?.accepted === true
+      && Array.isArray(payload.content) && payload.content.some(block => block?.type === 'file')) {
+      job.result.result.value.requestId = job.id
+    }
     job.phase = body.result.ok === true ? 'complete' : 'rejected'
   } catch (error) {
     job.phase = 'unknown'

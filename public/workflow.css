@@ -245,6 +245,7 @@ html[data-theme] body.mobile-ui.workflow-v8:not(.in-session)::after { opacity:.0
 .composer-file > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .composer-file > button { flex:none; min-width:36px; min-height:36px; border:0; background:transparent; color:inherit; font:inherit; cursor:pointer; }
 .composer-file > button:disabled { opacity:.5; cursor:default; }
+.composer-file-status { min-width:0; line-height:1.4; }
 .workflow-v8 .session-head { background:var(--dsr-bg); border-bottom:1px solid var(--dsr-divider); box-shadow:none; }
 .workflow-v8 #session-sub { border:0; border-radius:0; background:transparent; color:var(--dsr-muted); }
 .workflow-v8 .msg { box-shadow:none; border-radius:16px; }
