@@ -6,6 +6,25 @@
 
 ## 1. 模块定位
 
+从零重写的客户端工程在 `harmonyos-next/`，使用独立的 ArkTS/ArkUI 源码和华为官方构建任务。它沿用网关协议与 `com.dshremote.app` 应用标识。下文的页面和服务清单描述 `harmonyos/` 旧版工程。
+
+### 重写工程开发版
+
+| 区域 | 当前行为 |
+| --- | --- |
+| `entryability/EntryAbility.ets` | 启动 Stage 模型入口 |
+| `pages/Index.ets` | 主机连接、会话列表、分段文本历史、文本发送与断线恢复提示 |
+| `services/ConnectionStore.ets` | 规范化 HTTP/HTTPS 网关地址，在设备 Preferences 保存一组地址和令牌 |
+| `services/Gateway.ets` | 网关健康检查、Bearer RPC、操作回执和带实例标识的 mux 长轮询 |
+
+网关具备操作回执时，发送正文仅提交一次，后续按同一操作编号查询。旧网关使用既有 `session.prompt` RPC。两条路径遇到提交结果不明确时都需要用户核对会话。前台长轮询在网络恢复或网关实例切换后重新同步历史。
+
+使用 DevEco Studio 打开 `harmonyos-next/`，也可以按[构建指南](../harmonyos-self-build.md)调用 Hvigor，将工作目录换成 `harmonyos-next/`。本工程目标 SDK 为 `26.0.1`，兼容配置为 `6.1.0(23)`。开发 HAP 的版本号、签名和从旧版覆盖升级的策略需在分发前验收。
+
+已在 HarmonyOS 7 26.0.1 的无窗口模拟器安装并启动开发 HAP。采用预填测试地址、令牌和文本的同源联调包，通过隔离运行的仓库网关和模拟 DSH 上游验证鉴权、会话列表、历史、发送和无需手动刷新的延迟回复。
+
+未决事项包括多主机和扫码配对、双通道 WebSocket、会话新建和管理、流式消息与 Markdown、审批和提问、文件、平板布局、系统通知、后台任务及加密中转。当前阶段只按直连网关和文字对话验收，系统权限和设备兼容性需另做真机验证。
+
 `com.dshremote.app` 使用系统 ArkTS/ArkUI 与 SDK，侧载分发。提供手机和宽屏布局及主要远程会话能力；各端功能存在明确差异，不宣称全面对齐 Android。原长篇模块中的日期记录和技术演进保留在[开发历史](../archive/harmonyos-development-history.md)。
 
 2026-10-30 `pages/FeedbackPage.ets` 将普通反馈校验提升为 20000 个 UTF-16 单元，增加当前长度计数，超限不清除输入；需要新网关和配套收集器才能完整提交。源码已纳入本轮开发集成，未构建或安装新 HAP。本次 Markdown/代码复制按钮只用于 Web/Android/桌面，不能视为鸿蒙已经同步提供。审计与边界见[大小限制与对话复制](../size-limits-and-chat-copy.md)。

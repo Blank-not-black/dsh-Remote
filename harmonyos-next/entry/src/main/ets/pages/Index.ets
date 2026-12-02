@@ -1,0 +1,455 @@
+import { common } from '@kit.AbilityKit';
+import { Connection, ConnectionStore, createConnection } from '../services/ConnectionStore';
+import { Gateway, GatewayError, HistoryPage, PollPage, Session, SessionEvent } from '../services/Gateway';
+
+interface Message {
+  seq: number;
+  user: boolean;
+  text: string;
+}
+
+function toMessage(event: SessionEvent): Message | undefined {
+  if (!event || !Number.isSafeInteger(event.seq) || !event.data) {
+    return undefined;
+  }
+  const user = event.type === 'user/message';
+  if (!user && event.type !== 'assistant/message') {
+    return undefined;
+  }
+  const data = event.data;
+  const source = data.source ?? data.message?.source;
+  if (user && source?.kind && source.kind !== 'user') {
+    return undefined;
+  }
+  const content = data.message?.content ?? data.content;
+  const text = Array.isArray(content) ? content.filter(block => block?.type === 'text' && typeof block.text === 'string')
+    .map(block => block.text).join('\n\n').trim() : (data.text ?? '').trim();
+  return text ? { seq: event.seq, user: user, text: text } : undefined;
+}
+
+function sessionTitle(session: Session): string {
+  return session.title || session.name || '未命名会话';
+}
+
+@Entry
+@Component
+struct Index {
+  @State private address: string = '';
+  @State private token: string = '';
+  @State private connected: boolean = false;
+  @State private connecting: boolean = false;
+  @State private sessions: Session[] = [];
+  @State private active: Session | undefined = undefined;
+  @State private messages: Message[] = [];
+  @State private draft: string = '';
+  @State private errorText: string = '';
+  @State private syncText: string = '';
+  @State private loading: boolean = false;
+  @State private sending: boolean = false;
+  @State private hasOlder: boolean = false;
+  @State private sendUncertain: boolean = false;
+  @State private receiptId: string = '';
+
+  private store?: ConnectionStore;
+  private gateway?: Gateway;
+  private connectionGeneration: number = 0;
+  private historyGeneration: number = 0;
+  private listGeneration: number = 0;
+  private pollGeneration: number = 0;
+  private visible: boolean = true;
+  private oldestSeq: number | undefined = undefined;
+  private readonly scroller: Scroller = new Scroller();
+
+  aboutToAppear(): void {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    this.store = new ConnectionStore(context);
+    void this.restore();
+  }
+
+  aboutToDisappear(): void {
+    this.connectionGeneration++;
+    this.pollGeneration++;
+    this.gateway?.close();
+  }
+
+  onPageShow(): void {
+    this.visible = true;
+    if (this.gateway && this.connected) {
+      this.startPoll(this.gateway);
+      if (this.active) void this.refreshHistory(false);
+      else void this.refreshSessions();
+    }
+  }
+
+  onPageHide(): void {
+    this.visible = false;
+    this.pollGeneration++;
+  }
+
+  onBackPress(): boolean {
+    if (!this.active) return false;
+    this.backToSessions();
+    return true;
+  }
+
+  private async restore(): Promise<void> {
+    const generation = this.connectionGeneration;
+    try {
+      const saved = await this.store?.load();
+      if (saved && generation === this.connectionGeneration && !this.address && !this.token) {
+        this.address = saved.address;
+        this.token = saved.token;
+        await this.connect();
+      }
+    } catch {
+      if (generation === this.connectionGeneration) this.errorText = '无法读取已保存的主机，请重新连接。';
+    }
+  }
+
+  private async connect(): Promise<void> {
+    if (this.connecting) return;
+    this.errorText = '';
+    let connection: Connection;
+    try {
+      connection = createConnection(this.address, this.token);
+    } catch (error) {
+      this.errorText = error instanceof Error && error.message.startsWith('请') ? error.message : '网关地址格式有误。';
+      return;
+    }
+    const generation = ++this.connectionGeneration;
+    const gateway = new Gateway(connection);
+    this.gateway?.close();
+    this.gateway = gateway;
+    this.connecting = true;
+    try {
+      await gateway.check();
+      const sessions = await gateway.sessions();
+      if (generation !== this.connectionGeneration) return;
+      try {
+        await this.store?.save(connection);
+      } catch {
+        if (generation === this.connectionGeneration) this.errorText = '已连接。设备未能保存此主机。';
+      }
+      if (generation !== this.connectionGeneration) return;
+      this.address = connection.address;
+      this.sessions = sessions;
+      this.connected = true;
+      if (this.visible) this.startPoll(gateway);
+    } catch (error) {
+      if (generation !== this.connectionGeneration) return;
+      this.errorText = error instanceof GatewayError ? error.message : '连接失败，请重新尝试。';
+      gateway.close();
+      this.gateway = undefined;
+    } finally {
+      if (generation === this.connectionGeneration) this.connecting = false;
+    }
+  }
+
+  private async disconnect(): Promise<void> {
+    this.connectionGeneration++;
+    this.pollGeneration++;
+    this.gateway?.close();
+    this.gateway = undefined;
+    this.connected = false;
+    this.sessions = [];
+    this.errorText = '';
+    this.token = '';
+    this.syncText = '';
+    this.backToSessions();
+    this.connecting = true;
+    try {
+      await this.store?.clear();
+    } catch {
+      this.errorText = '无法清除设备上保存的主机。请稍后重试。';
+    } finally {
+      this.connecting = false;
+    }
+  }
+
+  private async refreshSessions(): Promise<void> {
+    const gateway = this.gateway;
+    if (!gateway) return;
+    const request = ++this.listGeneration;
+    try {
+      const sessions = await gateway.sessions();
+      if (this.gateway === gateway && request === this.listGeneration) {
+        this.sessions = sessions;
+        if (!this.active) this.errorText = '';
+      }
+    } catch (error) {
+      if (!this.active && this.gateway === gateway && request === this.listGeneration) {
+        this.errorText = error instanceof GatewayError ? error.message : '无法更新会话。';
+      }
+    }
+  }
+
+  private backToSessions(): void {
+    this.historyGeneration++;
+    this.active = undefined;
+    this.messages = [];
+    this.oldestSeq = undefined;
+    this.hasOlder = false;
+    this.draft = '';
+    this.loading = false;
+    this.sending = false;
+    this.sendUncertain = false;
+    this.receiptId = '';
+    this.errorText = '';
+  }
+
+  private openSession(session: Session): void {
+    this.backToSessions();
+    this.active = session;
+    void this.refreshHistory(false);
+  }
+
+  private applyHistory(page: HistoryPage, older: boolean, initial: boolean): void {
+    const rows = new Map<number, Message>();
+    this.messages.forEach(message => rows.set(message.seq, message));
+    let floor: number | undefined = undefined;
+    for (const entry of page.events) {
+      const event = entry?.event;
+      if (!event || !Number.isSafeInteger(event.seq)) continue;
+      floor = floor === undefined ? event.seq : Math.min(floor, event.seq);
+      const message = toMessage(event);
+      if (message) rows.set(message.seq, message);
+    }
+    this.messages = Array.from(rows.values()).sort((left, right) => left.seq - right.seq);
+    if (older || initial || this.oldestSeq === undefined) {
+      const previous = this.oldestSeq;
+      this.oldestSeq = floor === undefined ? previous : previous === undefined ? floor : Math.min(previous, floor);
+      this.hasOlder = page.hasMore === true && floor !== undefined && (!older || previous === undefined || floor < previous);
+    }
+    if (initial) {
+      const session = this.active;
+      setTimeout((): void => {
+        if (this.active === session) this.scroller.scrollEdge(Edge.Bottom);
+      }, 30);
+    }
+  }
+
+  private async refreshHistory(older: boolean): Promise<void> {
+    const gateway = this.gateway;
+    const session = this.active;
+    if (!gateway || !session || (older && (this.loading || !this.hasOlder))) return;
+    const generation = ++this.historyGeneration;
+    const initial = this.oldestSeq === undefined;
+    this.loading = true;
+    try {
+      const page = await gateway.history(session.sessionId, older ? this.oldestSeq : undefined);
+      if (this.gateway === gateway && generation === this.historyGeneration) {
+        this.applyHistory(page, older, initial);
+        if (!this.sendUncertain && !this.sending) this.errorText = '';
+      }
+    } catch (error) {
+      if (this.gateway === gateway && generation === this.historyGeneration) {
+        this.errorText = error instanceof GatewayError ? error.message : '无法更新会话历史。';
+      }
+    } finally {
+      if (this.gateway === gateway && generation === this.historyGeneration) this.loading = false;
+    }
+  }
+
+  private startPoll(gateway: Gateway): void {
+    const generation = ++this.pollGeneration;
+    void this.poll(gateway, generation);
+  }
+
+  private async poll(gateway: Gateway, generation: number): Promise<void> {
+    let since = 0;
+    let epoch = '';
+    let first = true;
+    let delay = 0;
+    while (this.gateway === gateway && this.visible && generation === this.pollGeneration) {
+      try {
+        const page: PollPage = await gateway.poll(since, epoch);
+        if (this.gateway !== gateway || generation !== this.pollGeneration) return;
+        if (!Number.isSafeInteger(page.latestSeq) || page.latestSeq < 0 || !Array.isArray(page.events)) {
+          throw new GatewayError('事件响应格式有误。');
+        }
+        const recovered = delay > 0;
+        const reset = page.reset === true || page.truncated === true || page.latestSeq < since ||
+          (!!epoch && !!page.epoch && epoch !== page.epoch);
+        since = page.latestSeq;
+        epoch = page.epoch ?? '';
+        delay = 0;
+        this.syncText = '同步中';
+        const sessionId = this.active?.sessionId;
+        if (sessionId && (recovered || reset || page.events.some(record =>
+          record?.event?.payload?.type === 'session/event' && record.event.payload.sessionId === sessionId))) {
+          await this.refreshHistory(false);
+        } else if (!sessionId && (recovered || (!first && (reset || page.events.length > 0)))) {
+          await this.refreshSessions();
+        }
+        first = false;
+      } catch {
+        if (this.gateway !== gateway || generation !== this.pollGeneration) return;
+        this.syncText = '连接中断，正在重试';
+        delay = Math.min(15000, delay ? delay * 2 : 1000);
+        await new Promise<void>((resolve: () => void) => setTimeout(resolve, delay));
+      }
+    }
+  }
+
+  private async send(): Promise<void> {
+    const gateway = this.gateway;
+    const session = this.active;
+    const text = this.draft.trim();
+    if (!gateway || !session || !text || this.sending || this.sendUncertain) return;
+    this.sending = true;
+    this.errorText = '';
+    this.receiptId = '';
+    try {
+      await gateway.send(session.sessionId, text, (id: string) => {
+        if (this.gateway === gateway && this.active === session) this.receiptId = id;
+      });
+      if (this.gateway === gateway && this.active === session) {
+        if (this.draft.trim() === text) this.draft = '';
+        this.receiptId = '';
+        await this.refreshHistory(false);
+        if (this.gateway === gateway && this.active === session) this.scroller.scrollEdge(Edge.Bottom);
+      }
+    } catch (error) {
+      if (this.gateway === gateway && this.active === session) {
+        this.sendUncertain = !(error instanceof GatewayError && error.rejected);
+        this.errorText = this.sendUncertain ? '发送结果待确认。请刷新并核对对话记录。' :
+          (error instanceof GatewayError ? error.message : '发送失败。');
+        if (!this.sendUncertain) this.receiptId = '';
+      }
+    } finally {
+      if (this.gateway === gateway && this.active === session) this.sending = false;
+    }
+  }
+
+  @Builder
+  private alert() {
+    if (this.errorText) {
+      Text(this.errorText).fontSize(14).fontColor($r('app.color.danger')).width('100%')
+        .padding({ left: 12, right: 12, top: 10, bottom: 10 }).backgroundColor($r('app.color.surface')).borderRadius(12)
+    }
+  }
+
+  @Builder
+  private setup() {
+    Column({ space: 18 }) {
+      Column({ space: 8 }) {
+        Text('DSH Remote').fontSize(34).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        Text('连接运行 DSH 的电脑，查看会话并继续对话。').fontSize(16).fontColor($r('app.color.muted'))
+      }.alignItems(HorizontalAlign.Start).width('100%')
+      Column({ space: 12 }) {
+        Text('网关地址').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+        TextInput({ text: this.address, placeholder: 'http://电脑地址:8787' })
+          .id('gateway_address').onChange(value => this.address = value).enabled(!this.connecting)
+        Text('访问令牌').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+        TextInput({ text: this.token, placeholder: '从主机管理页复制' }).type(InputType.Password)
+          .id('gateway_token').onChange(value => this.token = value).enabled(!this.connecting)
+        Text('局域网可用 HTTP，公网请使用 HTTPS。').fontSize(13).fontColor($r('app.color.muted'))
+        Button(this.connecting ? '正在连接…' : '连接主机').id('connect_gateway').width('100%')
+          .backgroundColor($r('app.color.accent')).enabled(!this.connecting).onClick(() => { void this.connect(); })
+      }.alignItems(HorizontalAlign.Start).width('100%').padding(18).backgroundColor($r('app.color.surface')).borderRadius(20)
+      this.alert()
+    }.width('100%').constraintSize({ maxWidth: 560 }).padding({ left: 22, right: 22, top: 46, bottom: 22 })
+  }
+
+  @Builder
+  private sessionList() {
+    Column({ space: 14 }) {
+      Row({ space: 10 }) {
+        Column({ space: 5 }) {
+          Text('会话').fontSize(30).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+          Text(this.address).fontSize(13).fontColor($r('app.color.muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Button('刷新').type(ButtonType.Normal).borderRadius(12).onClick(() => { void this.refreshSessions(); })
+        Button('断开').type(ButtonType.Normal).borderRadius(12).onClick(() => { void this.disconnect(); })
+      }.width('100%')
+      if (this.syncText) {
+        Text(this.syncText).width('100%').fontSize(13).fontColor($r('app.color.muted'))
+      }
+      this.alert()
+      if (this.sessions.length === 0) {
+        Text('这个主机目前没有会话').fontSize(16).fontColor($r('app.color.muted')).padding(24)
+      }
+      List({ space: 8 }) {
+        ForEach(this.sessions, (session: Session) => {
+          ListItem() {
+            Row() {
+              Text(sessionTitle(session)).layoutWeight(1).fontSize(16).fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.ink')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text('›').fontSize(24).fontColor($r('app.color.muted'))
+            }.width('100%').padding(15).backgroundColor($r('app.color.surface')).borderRadius(14)
+              .onClick(() => this.openSession(session))
+          }
+        }, (session: Session) => session.sessionId)
+      }.width('100%').layoutWeight(1)
+    }.width('100%').height('100%').constraintSize({ maxWidth: 720 }).padding(18)
+  }
+
+  @Builder
+  private conversation() {
+    Column({ space: 10 }) {
+      Row({ space: 10 }) {
+        Button('返回').type(ButtonType.Normal).borderRadius(12).onClick(() => this.backToSessions())
+        Text(this.active ? sessionTitle(this.active) : '').layoutWeight(1).fontSize(19)
+          .fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Button('刷新').type(ButtonType.Normal).borderRadius(12).onClick(() => { void this.refreshHistory(false); })
+      }.width('100%')
+      this.alert()
+      if (this.sendUncertain) {
+        Column({ space: 5 }) {
+          if (this.receiptId) {
+            Text('操作编号 ' + this.receiptId).fontSize(12).fontColor($r('app.color.muted')).width('100%')
+          }
+          Button('已核对，恢复编辑').fontSize(13).onClick(() => {
+            this.sendUncertain = false;
+            this.receiptId = '';
+            this.errorText = '';
+          })
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }
+      List({ space: 10, scroller: this.scroller }) {
+        if (this.hasOlder) {
+          ListItem() {
+            Button('较早消息').fontSize(13).enabled(!this.loading).onClick(() => { void this.refreshHistory(true); })
+          }
+        }
+        if (this.messages.length === 0) {
+          ListItem() {
+            Text(this.loading ? '正在载入会话…' : '这段会话暂无文本消息')
+              .fontSize(15).fontColor($r('app.color.muted')).padding(14)
+          }
+        }
+        ForEach(this.messages, (message: Message) => {
+          ListItem() {
+            Row() {
+              Column({ space: 6 }) {
+                Text(message.user ? '我' : 'DSH').fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
+                Text(message.text).fontSize(16).fontColor($r('app.color.ink')).textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
+              }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: '91%' }).padding(14).borderRadius(16)
+                .backgroundColor(message.user ? $r('app.color.bubble') : $r('app.color.surface'))
+            }.width('100%').justifyContent(message.user ? FlexAlign.End : FlexAlign.Start)
+          }
+        }, (message: Message) => String(message.seq))
+      }.width('100%').layoutWeight(1)
+      Row({ space: 8 }) {
+        TextArea({ text: this.draft, placeholder: '发给 DSH' }).id('composer').layoutWeight(1)
+          .constraintSize({ minHeight: 46, maxHeight: 108 }).onChange(value => this.draft = value)
+        Button(this.sending ? '发送中…' : '发送').id('send_prompt').backgroundColor($r('app.color.accent'))
+          .enabled(!!this.draft.trim() && !this.sending && !this.sendUncertain).onClick(() => { void this.send(); })
+      }.width('100%').alignItems(VerticalAlign.Bottom)
+    }.width('100%').height('100%').constraintSize({ maxWidth: 760 }).padding(16)
+  }
+
+  build() {
+    Column() {
+      if (!this.connected) {
+        Scroll() {
+          this.setup()
+        }.width('100%').height('100%').align(Alignment.Top)
+      } else if (this.active) {
+        this.conversation()
+      } else {
+        this.sessionList()
+      }
+    }.width('100%').height('100%').backgroundColor($r('app.color.canvas'))
+  }
+}

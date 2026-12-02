@@ -1,0 +1,12 @@
+{
+  "string": [
+    {
+      "value": "DSH Remote",
+      "name": "module_desc"
+    },
+    {
+      "value": "DSH Remote",
+      "name": "EntryAbility_label"
+    }
+  ]
+}

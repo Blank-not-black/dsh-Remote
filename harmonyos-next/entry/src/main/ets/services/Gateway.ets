@@ -1,0 +1,283 @@
+import { http } from '@kit.NetworkKit';
+import { util } from '@kit.ArkTS';
+import { Connection } from './ConnectionStore';
+
+export interface Session {
+  sessionId: string;
+  title?: string;
+  name?: string;
+  workspace?: string;
+}
+
+interface SessionList {
+  items: Session[];
+}
+
+interface HealthCapabilities {
+  operations?: number | boolean;
+}
+
+interface Health {
+  ok: boolean;
+  capabilities?: HealthCapabilities;
+}
+
+export interface ContentBlock {
+  type: string;
+  text?: string;
+}
+
+interface MessageSource {
+  kind?: string;
+}
+
+interface NestedMessage {
+  content?: ContentBlock[];
+  source?: MessageSource;
+}
+
+interface EventData {
+  content?: ContentBlock[];
+  message?: NestedMessage;
+  source?: MessageSource;
+  text?: string;
+}
+
+export interface SessionEvent {
+  type: string;
+  seq: number;
+  data?: EventData;
+}
+
+export interface HistoryEntry {
+  event: SessionEvent;
+}
+
+export interface HistoryPage {
+  events: HistoryEntry[];
+  hasMore?: boolean;
+}
+
+interface LivePayload {
+  type: string;
+  sessionId?: string;
+}
+
+interface LiveFrame {
+  payload?: LivePayload;
+}
+
+interface PollEvent {
+  event: LiveFrame;
+}
+
+export interface PollPage {
+  latestSeq: number;
+  epoch?: string;
+  reset?: boolean;
+  truncated?: boolean;
+  baseline?: LiveFrame[];
+  events: PollEvent[];
+}
+
+interface HistoryQuery {
+  sessionId: string;
+  maxMessages: number;
+  beforeSeq?: number;
+}
+
+interface Prompt {
+  sessionId: string;
+  mode: string;
+  content: ContentBlock[];
+}
+
+interface Envelope {
+  type: string;
+  rpcId: string;
+  method: string;
+  payload: Object;
+}
+
+interface ReceiptStart {
+  method: string;
+  payload: Prompt;
+}
+
+interface RpcResult {
+  ok: boolean;
+  value?: Object;
+}
+
+interface RpcResponse {
+  result?: RpcResult;
+}
+
+interface Receipt {
+  phase: string;
+  result?: RpcResponse;
+}
+
+interface Headers {
+  'Content-Type': string;
+  'X-Dsh-Remote-Client': string;
+  Authorization?: string;
+}
+
+export class GatewayError extends Error {
+  readonly rejected: boolean;
+  constructor(message: string, rejected: boolean = false) {
+    super(message);
+    this.rejected = rejected;
+  }
+}
+
+export class Gateway {
+  readonly connection: Connection;
+  private readonly requests: Set<http.HttpRequest> = new Set();
+  private receipts: boolean = false;
+  private closed: boolean = false;
+
+  constructor(connection: Connection) {
+    this.connection = connection;
+  }
+
+  close(): void {
+    this.closed = true;
+    this.requests.forEach((request: http.HttpRequest) => request.destroy());
+    this.requests.clear();
+  }
+
+  private async request<T>(route: string, method: http.RequestMethod, body?: Object,
+    readTimeout: number = 15000, authenticated: boolean = true): Promise<T> {
+    if (this.closed) {
+      throw new GatewayError('连接已关闭。');
+    }
+    const request = http.createHttp();
+    this.requests.add(request);
+    const headers: Headers = { 'Content-Type': 'application/json', 'X-Dsh-Remote-Client': 'app' };
+    if (authenticated) {
+      headers.Authorization = 'Bearer ' + this.connection.token;
+    }
+    try {
+      const response = await request.request(this.connection.address + route, {
+        method: method,
+        header: headers,
+        extraData: body === undefined ? undefined : JSON.stringify(body),
+        expectDataType: http.HttpDataType.STRING,
+        connectTimeout: 6000,
+        readTimeout: readTimeout,
+        maxRedirects: 0,
+        usingCache: false
+      });
+      const status = response.responseCode;
+      if (status === 401 || status === 403) {
+        throw new GatewayError('网关拒绝了访问，请核对令牌或设备权限。', true);
+      }
+      if (status === 426) {
+        throw new GatewayError('此入口要求专用的加密中转连接。请使用直连地址。', true);
+      }
+      if (status < 200 || status >= 300) {
+        throw new GatewayError('网关返回 HTTP ' + status + '。', status >= 400 && status < 500);
+      }
+      if (typeof response.result !== 'string') {
+        throw new GatewayError('网关返回了无法读取的数据。');
+      }
+      return JSON.parse(response.result) as T;
+    } catch (error) {
+      if (error instanceof GatewayError) {
+        throw error;
+      }
+      throw new GatewayError('无法读取网关响应，请检查网络和主机地址。');
+    } finally {
+      if (this.requests.delete(request)) {
+        request.destroy();
+      }
+    }
+  }
+
+  async check(): Promise<void> {
+    const health = await this.request<Health>('/health', http.RequestMethod.GET, undefined, 6000, false);
+    if (!health?.ok) {
+      throw new GatewayError('此地址没有返回 DSH Remote 网关状态。');
+    }
+    const operations = health.capabilities?.operations;
+    this.receipts = operations === true || operations === 1;
+  }
+
+  private unwrap<T>(response?: RpcResponse): T {
+    if (!response?.result) {
+      throw new GatewayError('网关响应缺少操作结果。');
+    }
+    if (response.result.ok !== true) {
+      throw new GatewayError('主机拒绝了本次操作。', true);
+    }
+    return response.result.value as T;
+  }
+
+  private async rpc<T>(method: string, payload: Object): Promise<T> {
+    const body: Envelope = { type: 'client-request', rpcId: util.generateRandomUUID(), method: method, payload: payload };
+    return this.unwrap<T>(await this.request<RpcResponse>('/api/' + method, http.RequestMethod.POST, body));
+  }
+
+  async sessions(): Promise<Session[]> {
+    const list = await this.rpc<SessionList>('session.list', new Object());
+    if (!Array.isArray(list?.items)) {
+      throw new GatewayError('网关返回了无法读取的会话列表。');
+    }
+    return list.items.filter((session: Session) => typeof session?.sessionId === 'string' && session.sessionId.length > 0);
+  }
+
+  async history(sessionId: string, beforeSeq?: number): Promise<HistoryPage> {
+    const query: HistoryQuery = { sessionId: sessionId, maxMessages: 40, beforeSeq: beforeSeq };
+    const page = await this.rpc<HistoryPage>('session.history', query);
+    if (!Array.isArray(page?.events)) {
+      throw new GatewayError('网关返回了无法读取的会话历史。');
+    }
+    return page;
+  }
+
+  poll(since: number, epoch: string): Promise<PollPage> {
+    const route = '/api/events.poll?kind=mux&wait=25000&since=' + since + '&epoch=' + encodeURIComponent(epoch);
+    return this.request<PollPage>(route, http.RequestMethod.GET, undefined, 32000);
+  }
+
+  async send(sessionId: string, text: string, onReceipt: (id: string) => void): Promise<void> {
+    const prompt: Prompt = { sessionId: sessionId, mode: 'queue', content: [{ type: 'text', text: text }] };
+    if (!this.receipts) {
+      await this.rpc<Object>('session.prompt', prompt);
+      return;
+    }
+    const id = util.generateRandomUUID();
+    const route = '/api/operations?id=' + id;
+    const body: ReceiptStart = { method: 'session.prompt', payload: prompt };
+    onReceipt(id);
+    let receipt: Receipt | undefined;
+    try {
+      receipt = await this.request<Receipt>(route, http.RequestMethod.POST, body);
+    } catch (error) {
+      if (error instanceof GatewayError && error.rejected) {
+        throw error;
+      }
+    }
+    const deadline = Date.now() + 30000;
+    while (!this.closed) {
+      if (receipt?.phase === 'complete' || receipt?.phase === 'rejected') {
+        this.unwrap<Object>(receipt.result);
+        return;
+      }
+      if (receipt?.phase === 'unknown' || Date.now() >= deadline) {
+        break;
+      }
+      await new Promise<void>((resolve: () => void) => setTimeout(resolve, 1000));
+      try {
+        receipt = await this.request<Receipt>(route, http.RequestMethod.GET, undefined, 5000);
+      } catch (error) {
+        if (error instanceof GatewayError && error.rejected) {
+          break;
+        }
+      }
+    }
+    throw new GatewayError('发送结果待确认。请先查看对话，再决定是否重新发送。');
+  }
+}

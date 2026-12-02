@@ -1,0 +1,36 @@
+{
+  "color": [
+    {
+      "value": "#101722",
+      "name": "start_window_background"
+    },
+    {
+      "value": "#101722",
+      "name": "canvas"
+    },
+    {
+      "value": "#1E293B",
+      "name": "surface"
+    },
+    {
+      "value": "#F2F6FD",
+      "name": "ink"
+    },
+    {
+      "value": "#BCC9DC",
+      "name": "muted"
+    },
+    {
+      "value": "#315BC0",
+      "name": "accent"
+    },
+    {
+      "value": "#FFB2C0",
+      "name": "danger"
+    },
+    {
+      "value": "#293E6C",
+      "name": "bubble"
+    }
+  ]
+}
