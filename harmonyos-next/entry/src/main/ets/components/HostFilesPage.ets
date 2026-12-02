@@ -1,7 +1,9 @@
 import { common } from '@kit.AbilityKit';
+import { fileUri, picker } from '@kit.CoreFileKit';
 import { Connection } from '../services/ConnectionStore';
 import { Gateway, GatewayError } from '../services/Gateway';
 import { FileDownload, StagedFile, removeStaged, saveToDevice } from '../services/FileDownload';
+import { FileUpload, UploadPhase } from '../services/FileUpload';
 import { HostDirectory, HostFileEntry, HostPreview, boundedParent, fileSizeText } from '../services/HostFiles';
 import { MarkdownView } from './MarkdownView';
 
@@ -23,9 +25,19 @@ export struct HostFilesPage {
   @State private downloaded: number = 0;
   @State private total: number = 0;
   @State private message: string = '';
+  @State private uploadName: string = '';
+  @State private uploadBusy: boolean = false;
+  @State private uploadPicker: boolean = false;
+  @State private uploadCleaning: boolean = false;
+  @State private uploadDiscardOnly: boolean = false;
+  @State private uploadStarted: boolean = false;
+  @State private uploadPhase: UploadPhase = 'preparing';
+  @State private uploadOffset: number = 0;
+  @State private uploadTotal: number = 0;
   private active: boolean = false;
   private reader?: Gateway;
   private transfer?: FileDownload;
+  private upload?: FileUpload;
   private generation: number = 0;
 
   aboutToAppear(): void {
@@ -38,6 +50,7 @@ export struct HostFilesPage {
     this.generation++;
     this.reader?.close();
     this.transfer?.cancel();
+    if (!this.uploadCleaning) void this.upload?.discard().catch(() => {});
     const staged = this.staged;
     if (staged && !this.exporting) void removeStaged(staged.path);
   }
@@ -119,8 +132,10 @@ export struct HostFilesPage {
   }
 
   private back(): void {
-    if (this.exporting) return;
-    if (this.downloading) {
+    if (this.exporting || this.uploadPicker || this.uploadCleaning) return;
+    if (this.upload) {
+      if (!this.uploadBusy || this.uploadPhase !== 'finishing') void this.discardUpload();
+    } else if (this.downloading) {
       this.transfer?.cancel();
     } else if (this.selected) {
       this.generation++;
@@ -137,6 +152,110 @@ export struct HostFilesPage {
     } else {
       this.onExit();
     }
+  }
+
+  private async pickUpload(): Promise<void> {
+    const directory = this.directory;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    if (!directory || !context || this.loading || this.uploadPicker || this.upload) return;
+    const generation = this.generation;
+    this.uploadPicker = true;
+    this.message = '';
+    try {
+      const options = new picker.DocumentSelectOptions();
+      options.maxSelectNumber = 1;
+      const uris = await new picker.DocumentViewPicker(context).select(options);
+      if (!this.current(generation) || !uris[0]) return;
+      const name = new fileUri.FileUri(uris[0]).name;
+      if (!name || name === '.' || name === '..' || /[\\/\x00]/.test(name)) {
+        this.message = '所选文件名不受主机支持。';
+        return;
+      }
+      this.upload = new FileUpload(this.connection, directory.path, name, uris[0], context.cacheDir);
+      this.uploadName = name;
+      this.uploadStarted = false;
+      this.uploadDiscardOnly = false;
+    } catch {
+      if (this.current(generation)) this.message = '未能读取所选文件。';
+    } finally {
+      if (this.current(generation)) this.uploadPicker = false;
+    }
+  }
+
+  private async sendUpload(): Promise<void> {
+    const upload = this.upload;
+    if (!upload || this.uploadBusy || this.uploadCleaning || this.uploadDiscardOnly) return;
+    this.uploadStarted = true;
+    this.uploadBusy = true;
+    this.uploadPhase = 'preparing';
+    this.message = '';
+    try {
+      await upload.start((phase: UploadPhase, offset: number, total: number) => {
+        if (this.active && this.upload === upload && !this.uploadCleaning) {
+          this.uploadPhase = phase;
+          this.uploadOffset = offset;
+          this.uploadTotal = total;
+        }
+      });
+      if (this.active && this.upload === upload && !this.uploadCleaning) {
+        this.upload = undefined;
+        this.uploadName = '';
+        const refresh = this.openDirectory(upload.directory, this.parents);
+        this.message = '已上传并核对文件。';
+        await refresh;
+      }
+    } catch (error) {
+      if (this.active && this.upload === upload && !this.uploadCleaning) this.message = this.error(error);
+    } finally {
+      if (this.active) this.uploadBusy = false;
+    }
+  }
+
+  private async discardUpload(): Promise<void> {
+    const upload = this.upload;
+    if (!upload || this.uploadCleaning || (this.uploadBusy && this.uploadPhase === 'finishing')) return;
+    this.uploadCleaning = true;
+    this.uploadDiscardOnly = true;
+    this.message = '';
+    try {
+      await upload.discard();
+      if (this.active && this.upload === upload) {
+        this.upload = undefined;
+        this.uploadName = '';
+        this.message = this.uploadStarted ? '已清理上传暂存。' : '';
+      }
+    } catch {
+      if (this.active) this.message = '主机暂未确认清理上传分片，可再试一次。';
+    } finally {
+      if (this.active) this.uploadCleaning = false;
+    }
+  }
+
+  @Builder
+  private uploadPanel() {
+    Text(this.uploadName).fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
+      .wordBreak(WordBreak.BREAK_WORD)
+    if (this.uploadBusy && !this.uploadCleaning) {
+      Text(this.uploadPhase === 'preparing' ? '正在准备并校验…' :
+        this.uploadPhase === 'finishing' ? '主机正在核对并保存…' :
+          fileSizeText(this.uploadOffset) + ' / ' + fileSizeText(this.uploadTotal))
+        .fontSize(14).fontColor($r('app.color.muted')).width('100%')
+      if (this.uploadPhase !== 'finishing') {
+        Progress({ value: this.uploadTotal ? 100 * this.uploadOffset / this.uploadTotal : 0, total: 100,
+          type: ProgressType.Linear }).width('100%')
+      }
+    }
+    this.status()
+    Row({ space: 8 }) {
+      if (!this.uploadDiscardOnly) {
+        Button(this.uploadStarted ? '继续上传' : '上传到此目录').id('confirm_host_upload')
+          .backgroundColor($r('app.color.accent')).enabled(!this.uploadBusy).onClick(() => { void this.sendUpload(); })
+      }
+      Button(this.uploadCleaning ? '正在清理…' : this.uploadDiscardOnly ? '重试清理' : '取消上传')
+        .id('cancel_host_upload').type(ButtonType.Normal)
+        .enabled(!this.uploadCleaning && !(this.uploadBusy && this.uploadPhase === 'finishing'))
+        .onClick(() => { void this.discardUpload(); })
+    }.width('100%')
   }
 
   private clearStage(): void {
@@ -211,6 +330,24 @@ export struct HostFilesPage {
     if (this.directory) {
       Text(this.directory.path).id('host_directory_path').fontSize(14).fontColor($r('app.color.muted'))
         .wordBreak(WordBreak.BREAK_ALL).width('100%')
+      if (this.uploadName) {
+        this.uploadPanel()
+      } else {
+        this.directoryList()
+      }
+    } else {
+      this.status()
+      if (this.loading) {
+        Text('正在读取目录…').fontSize(14).fontColor($r('app.color.muted'))
+      } else {
+        Button('重试').type(ButtonType.Normal).onClick(() => { void this.openDirectory('', []); })
+      }
+    }
+  }
+
+  @Builder
+  private directoryList() {
+    if (this.directory) {
       Row({ space: 8 }) {
         if (this.parent()) {
           Button('上一级').id('host_files_up').type(ButtonType.Normal).enabled(!this.loading).onClick(() => this.up())
@@ -222,6 +359,10 @@ export struct HostFilesPage {
         Button('刷新').id('host_files_refresh').type(ButtonType.Normal).enabled(!this.loading)
           .onClick(() => { void this.openDirectory(this.directory?.path ?? '', this.parents); })
       }.width('100%')
+      if (!this.rootsVisible) {
+        Button('选择上传文件').id('pick_host_upload').type(ButtonType.Normal)
+          .enabled(!this.loading && !this.uploadPicker).onClick(() => { void this.pickUpload(); })
+      }
       this.status()
       if (this.loading) {
         Text('正在读取目录…').fontSize(14).fontColor($r('app.color.muted'))
@@ -250,13 +391,6 @@ export struct HostFilesPage {
             }
           }, (entry: HostFileEntry) => entry.path + ':' + entry.type + ':' + entry.size + ':' + (entry.mtimeMs ?? ''))
         }.layoutWeight(1).width('100%')
-      }
-    } else {
-      this.status()
-      if (this.loading) {
-        Text('正在读取目录…').fontSize(14).fontColor($r('app.color.muted'))
-      } else {
-        Button('重试').type(ButtonType.Normal).onClick(() => { void this.openDirectory('', []); })
       }
     }
   }

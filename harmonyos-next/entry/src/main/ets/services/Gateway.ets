@@ -192,6 +192,38 @@ interface DownloadRange {
   snapshot: FileSnapshot;
 }
 
+export interface UploadTarget {
+  path: string;
+  name: string;
+  session: string;
+  size: number;
+}
+
+export interface UploadProbe {
+  ok: boolean;
+  partialSize: number;
+  partExists: boolean;
+  targetExists: boolean;
+}
+
+export interface UploadReceipt {
+  ok: boolean;
+  partial?: boolean;
+  offset?: number;
+  size: number;
+  session: string;
+  sha256?: string;
+}
+
+interface UploadCancellation {
+  cancelled: boolean;
+}
+
+function uploadQuery(target: UploadTarget): string {
+  return '?path=' + encodeURIComponent(target.path) + '&name=' + encodeURIComponent(target.name) +
+    '&session=' + encodeURIComponent(target.session) + '&size=' + target.size;
+}
+
 function responseHeader(response: http.HttpResponse, name: string): string {
   const headers = response.header as Record<string, string | string[] | number>;
   if (!headers) return '';
@@ -253,6 +285,10 @@ export class Gateway {
     const response = await this.exchange(route, { method: method,
       extraData: body === undefined ? undefined : JSON.stringify(body), expectDataType: http.HttpDataType.STRING,
       readTimeout: readTimeout }, authenticated);
+    return this.decode<T>(response);
+  }
+
+  private decode<T>(response: http.HttpResponse): T {
     if (typeof response.result !== 'string') throw new GatewayError('网关返回了无法读取的数据。');
     try {
       return JSON.parse(response.result) as T;
@@ -268,9 +304,10 @@ export class Gateway {
     }
     const request = http.createHttp();
     this.requests.add(request);
-    const headers: Headers = range ? { 'Content-Type': 'application/json', 'X-Dsh-Remote-Client': 'app',
+    const contentType = options.extraData instanceof ArrayBuffer ? 'application/octet-stream' : 'application/json';
+    const headers: Headers = range ? { 'Content-Type': contentType, 'X-Dsh-Remote-Client': 'app',
       Range: 'bytes=' + range.start + '-' + range.end, 'If-Range': range.snapshot.etag } :
-      { 'Content-Type': 'application/json', 'X-Dsh-Remote-Client': 'app' };
+      { 'Content-Type': contentType, 'X-Dsh-Remote-Client': 'app' };
     if (authenticated) {
       headers.Authorization = 'Bearer ' + this.connection.token;
     }
@@ -346,6 +383,25 @@ export class Gateway {
       throw new GatewayError('下载期间主机文件已变化，或网关返回的分段不完整。');
     }
     return response.result;
+  }
+
+  uploadProbe(target: UploadTarget): Promise<UploadProbe> {
+    return this.request<UploadProbe>('/fs/upload-probe' + uploadQuery(target), http.RequestMethod.GET);
+  }
+
+  async uploadChunk(target: UploadTarget, offset: number, bytes: ArrayBuffer, sha256: string = ''): Promise<UploadReceipt> {
+    const finish = sha256 ? '&finish=1&sha256=' + encodeURIComponent(sha256) : '';
+    const response = await this.exchange('/fs/upload' + uploadQuery(target) + '&offset=' + offset + finish,
+      { method: http.RequestMethod.POST, extraData: bytes.byteLength ? bytes : undefined, expectDataType: http.HttpDataType.STRING,
+        readTimeout: sha256 ? 120000 : 45000, maxLimit: 65536 });
+    if (response.responseCode !== (sha256 ? 201 : 200)) throw new GatewayError('主机未确认上传进度。');
+    return this.decode<UploadReceipt>(response);
+  }
+
+  async cancelUpload(target: UploadTarget): Promise<void> {
+    const result = await this.request<UploadCancellation>('/fs/upload-control' + uploadQuery(target) + '&action=cancel',
+      http.RequestMethod.POST);
+    if (result?.cancelled !== true) throw new GatewayError('主机暂未确认清理上传分片。');
   }
 
   async check(): Promise<void> {
