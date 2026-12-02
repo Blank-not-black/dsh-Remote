@@ -1,4 +1,4 @@
-import { AssistantSnapshot, LegacyAssistantData } from './AssistantPreview';
+import type { AssistantSnapshot, LegacyAssistantData } from './AssistantPreview';
 
 export interface Choice {
   label: string;
@@ -9,8 +9,23 @@ export interface Question {
   id: string;
   header?: string;
   question: string;
+  detail?: string;
+  intent?: QuestionIntent;
   options?: Choice[];
   multiSelect?: boolean;
+}
+
+interface QuestionIntent {
+  kind: string;
+  approve?: string;
+  callId?: string;
+}
+
+export interface PlanReview {
+  id: string;
+  document: string;
+  approve?: Choice;
+  revisions: Choice[];
 }
 
 interface LiveSessionEvent {
@@ -79,6 +94,58 @@ export interface ClientResponse {
   result: ResponseResult;
 }
 
+export const PLAN_FEEDBACK_LIMIT = 2000;
+
+export function planReview(question: Question): PlanReview | undefined {
+  if (question.intent?.kind !== 'plan-review' || !question.id) return undefined;
+  const options = new Map<string, Choice>();
+  if (Array.isArray(question.options)) {
+    for (const option of question.options) {
+      if (typeof option?.label === 'string' && option.label.trim() && !options.has(option.label)) {
+        options.set(option.label, { label: option.label,
+          description: typeof option.description === 'string' ? option.description : undefined });
+      }
+    }
+  }
+  const approval = question.intent.approve;
+  return {
+    id: question.id,
+    document: typeof question.detail === 'string' ? question.detail : '',
+    approve: approval ? options.get(approval) : undefined,
+    revisions: Array.from(options.values()).filter(option => option.label !== approval)
+  };
+}
+
+export function planAnswer(review: PlanReview, approve: boolean, option: string = '',
+  feedback: string = ''): QuestionAnswer | undefined {
+  if (approve) {
+    return review.approve ? { id: review.id, selected: [review.approve.label] } : undefined;
+  }
+  const custom = feedback.replace(/\r\n?/g, '\n').trim();
+  if (custom.length > PLAN_FEEDBACK_LIMIT || (!option && (review.revisions.length || !custom)) ||
+    (option && !review.revisions.some(choice => choice.label === option))) return undefined;
+  return { id: review.id, selected: option ? [option] : [], custom: custom || undefined };
+}
+
+export function planRevision(questions: Question[]): string {
+  const plans = questions.filter(question => !!planReview(question));
+  return plans.length ? JSON.stringify(plans) : '';
+}
+
+export function validPlanAnswers(questions: Question[], answers: QuestionAnswer[]): boolean {
+  return questions.every(question => {
+    const review = planReview(question);
+    if (!review) return true;
+    const matching = answers.filter(item => item.id === review.id);
+    if (matching.length !== 1) return false;
+    const answer = matching[0];
+    if (answer.selected.length > 1) return false;
+    const option = answer.selected[0] ?? '';
+    if (review.approve && option === review.approve.label) return !answer.custom;
+    return !!planAnswer(review, false, option, answer.custom);
+  });
+}
+
 function description(value?: Object | string | number | boolean): string {
   if (value === undefined || value === null) return '';
   return typeof value === 'string' ? value : JSON.stringify(value, undefined, 2);
@@ -111,7 +178,8 @@ export function updatePending(previous: PendingRequest[], frames: LiveFrame[]): 
         const key = 'question:' + frame.rpcId;
         requests.set(key, {
           key: key, kind: 'question', rpcId: frame.rpcId, sessionId: payload.sessionId,
-          title: '主机提问', detail: '', questions: questions
+          title: questions.some(question => !!planReview(question)) ? '计划审阅' : '主机提问',
+          detail: '', questions: questions
         });
       }
     }

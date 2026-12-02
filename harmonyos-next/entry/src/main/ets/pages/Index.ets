@@ -4,12 +4,13 @@ import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { ConnectionStore, HostProfile, PAIRING_LINK_KEY, Pairing, createConnection, newHost,
   parsePairingLink } from '../services/ConnectionStore';
 import { AgentPreset, EventChannel, Gateway, GatewayError, HistoryPage, Session, SessionEvent, Workspace } from '../services/Gateway';
-import { PendingRequest, PendingResponse, QuestionAnswer, updatePending } from '../services/Interactions';
+import { PendingRequest, PendingResponse, QuestionAnswer, planRevision, updatePending, validPlanAnswers } from '../services/Interactions';
 import { QuestionForm } from '../components/QuestionForm';
 import { SessionAction, SessionActions } from '../components/SessionActions';
 import { MarkdownView } from '../components/MarkdownView';
 import { AssistantPreview, isAssistantChunk } from '../services/AssistantPreview';
 import { EventBatch, EventFeed, EventMode } from '../services/EventFeed';
+import { PlanHistory, PlanRecord, planOutcomeLabel } from '../services/PlanHistory';
 
 interface Message {
   seq: number;
@@ -98,6 +99,9 @@ struct Index {
   @State private sessionActionReceipt: string = '';
   @State private sessionActionFeedback: string = '';
   @State private sessionNotice: string = '';
+  @State private planRecords: PlanRecord[] = [];
+  @State private showPlanHistory: boolean = false;
+  @State private selectedPlanSeq: number = -1;
 
   private store?: ConnectionStore;
   private activeHostId: string = '';
@@ -120,6 +124,7 @@ struct Index {
   private oldestSeq: number | undefined = undefined;
   private readonly scroller: Scroller = new Scroller();
   private readonly preview: AssistantPreview = new AssistantPreview();
+  private readonly planLog: PlanHistory = new PlanHistory();
 
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -159,6 +164,10 @@ struct Index {
     }
     if (this.showPending) {
       this.closePending();
+      return true;
+    }
+    if (this.showPlanHistory) {
+      this.closePlanHistory();
       return true;
     }
     if (this.showSessionActions) {
@@ -416,6 +425,10 @@ struct Index {
   private backToSessions(): void {
     this.historyGeneration++;
     this.active = undefined;
+    this.planLog.clear();
+    this.planRecords = [];
+    this.showPlanHistory = false;
+    this.selectedPlanSeq = -1;
     this.messages = [];
     this.oldestSeq = undefined;
     this.hasOlder = false;
@@ -620,7 +633,16 @@ struct Index {
 
   private async submitPending(request: PendingRequest, value: PendingResponse): Promise<void> {
     const gateway = this.gateway;
-    if (!gateway || this.pendingBusy || !this.pendingRequests.some(item => item.key === request.key && item.rpcId === request.rpcId)) return;
+    if (!gateway || this.pendingBusy) return;
+    const current = this.pendingRequests.find(item =>
+      item.key === request.key && item.rpcId === request.rpcId && item.sessionId === request.sessionId);
+    if (!current) return;
+    const revision = planRevision(current.questions);
+    if (revision !== planRevision(request.questions) || (revision && (this.archivedIds.includes(request.sessionId) ||
+      !validPlanAnswers(current.questions, value.answer?.answers ?? [])))) {
+      this.errorText = '计划或可用选项已变化，请核对当前请求。';
+      return;
+    }
     this.pendingBusy = true;
     this.errorText = '';
     try {
@@ -659,7 +681,7 @@ struct Index {
 
   private applyHistory(page: HistoryPage, older: boolean, initial: boolean): void {
     const previousTail = this.messages[this.messages.length - 1]?.seq ?? -1;
-    const follow = !older && !this.showPending && !this.showSessionActions && this.scroller.isAtEnd();
+    const follow = !older && !this.showPending && !this.showSessionActions && !this.showPlanHistory && this.scroller.isAtEnd();
     const rows = new Map<number, Message>();
     this.messages.forEach(message => rows.set(message.seq, message));
     let floor: number | undefined = undefined;
@@ -667,10 +689,15 @@ struct Index {
       const event = entry?.event;
       if (!event || !Number.isSafeInteger(event.seq)) continue;
       floor = floor === undefined ? event.seq : Math.min(floor, event.seq);
+      this.planLog.add(event);
       const message = toMessage(event);
       if (message) rows.set(message.seq, message);
     }
     this.messages = Array.from(rows.values()).sort((left, right) => left.seq - right.seq);
+    this.planRecords = this.planLog.records();
+    if (this.selectedPlanSeq >= 0 && !this.planRecords.some(record => record.seq === this.selectedPlanSeq)) {
+      this.selectedPlanSeq = -1;
+    }
     if (older || initial || this.oldestSeq === undefined) {
       const previous = this.oldestSeq;
       this.oldestSeq = floor === undefined ? previous : previous === undefined ? floor : Math.min(previous, floor);
@@ -680,7 +707,9 @@ struct Index {
     if (initial || (follow && nextTail > previousTail)) {
       const session = this.active;
       setTimeout((): void => {
-        if (this.active === session && !this.showPending && !this.showSessionActions) this.scroller.scrollEdge(Edge.Bottom);
+        if (this.active === session && !this.showPending && !this.showSessionActions && !this.showPlanHistory) {
+          this.scroller.scrollEdge(Edge.Bottom);
+        }
       }, 30);
     }
   }
@@ -717,13 +746,15 @@ struct Index {
 
   private updatePreview(): void {
     this.previewRevision++;
-    const follow = !!this.active && !this.showPending && this.scroller.isAtEnd();
+    const follow = !!this.active && !this.showPending && !this.showPlanHistory && this.scroller.isAtEnd();
     this.liveAnswer = this.preview.answer();
     this.liveReasoning = this.preview.reasoning();
     if (follow && (this.liveAnswer || this.liveReasoning)) {
       const sessionId = this.active?.sessionId;
       setTimeout((): void => {
-        if (!this.showPending && this.active?.sessionId === sessionId) this.scroller.scrollEdge(Edge.Bottom);
+        if (!this.showPending && !this.showPlanHistory && this.active?.sessionId === sessionId) {
+          this.scroller.scrollEdge(Edge.Bottom);
+        }
       }, 30);
     }
   }
@@ -1067,11 +1098,12 @@ struct Index {
                 } else {
                   QuestionForm({
                     questions: request.questions, busy: this.pendingBusy,
+                    planReadOnly: this.archivedIds.includes(request.sessionId),
                     onSubmit: (answers: QuestionAnswer[]): void => this.answer(request, answers)
                   })
                 }
               }.alignItems(HorizontalAlign.Start).width('100%')
-            }, (request: PendingRequest): string => request.key + ':' + request.rpcId)
+            }, (request: PendingRequest): string => request.key + ':' + request.rpcId + ':' + planRevision(request.questions))
           }
         }.width('100%').padding({ bottom: 20 }).alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
@@ -1083,6 +1115,41 @@ struct Index {
     if (session) return sessionTitle(session);
     if (this.active?.sessionId === sessionId) return sessionTitle(this.active);
     return sessionId;
+  }
+
+  private closePlanHistory(): void {
+    if (this.selectedPlanSeq >= 0) this.selectedPlanSeq = -1;
+    else this.showPlanHistory = false;
+  }
+
+  @Builder
+  private planHistoryView() {
+    Column({ space: 14 }) {
+      Row({ space: 12 }) {
+        Button('返回').id('close_plan_history').type(ButtonType.Normal).onClick(() => this.closePlanHistory())
+        Text('历史计划').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+      }.width('100%')
+      Scroll() {
+        Column({ space: 10 }) {
+          if (this.selectedPlanSeq < 0) {
+            ForEach(this.planRecords, (record: PlanRecord) => {
+              Column({ space: 5 }) {
+                Text(record.title).fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+                Text(planOutcomeLabel(record)).fontSize(13).fontColor($r('app.color.muted'))
+              }.width('100%').alignItems(HorizontalAlign.Start).borderRadius(12).padding(14)
+                .backgroundColor($r('app.color.surface')).onClick(() => this.selectedPlanSeq = record.seq)
+            }, (record: PlanRecord) => String(record.seq) + ':' + record.outcome)
+          } else {
+            ForEach(this.planRecords.filter(record => record.seq === this.selectedPlanSeq), (record: PlanRecord) => {
+              Column({ space: 9 }) {
+                Text(planOutcomeLabel(record)).fontSize(13).fontColor($r('app.color.muted')).width('100%')
+                MarkdownView({ source: record.document, viewId: 'history_plan_' + record.seq })
+              }.width('100%').alignItems(HorizontalAlign.Start)
+            }, (record: PlanRecord) => String(record.seq) + ':' + record.outcome)
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }.width('100%').layoutWeight(1).align(Alignment.Top)
+    }.width('100%').height('100%').constraintSize({ maxWidth: 720 }).padding(18)
   }
 
   @Builder
@@ -1154,8 +1221,15 @@ struct Index {
       if (this.sessionNotice) {
         Text(this.sessionNotice).fontSize(14).fontColor($r('app.color.muted')).width('100%')
       }
-      if (this.pendingRequests.some(item => item.sessionId === this.active?.sessionId)) {
-        Button('查看待处理请求').id('open_session_pending').onClick(() => this.openPending(this.active?.sessionId))
+      if (this.planRecords.length || this.pendingRequests.some(item => item.sessionId === this.active?.sessionId)) {
+        Row({ space: 8 }) {
+          if (this.pendingRequests.some(item => item.sessionId === this.active?.sessionId)) {
+            Button('查看待处理请求').id('open_session_pending').onClick(() => this.openPending(this.active?.sessionId))
+          }
+          if (this.planRecords.length) {
+            Button('历史计划').id('open_plan_history').type(ButtonType.Normal).onClick(() => this.showPlanHistory = true)
+          }
+        }.width('100%')
       }
       this.alert()
       if (this.sendUncertain) {
@@ -1240,6 +1314,8 @@ struct Index {
         this.createForm()
       } else if (this.showPending) {
         this.pendingForm()
+      } else if (this.active && this.showPlanHistory) {
+        this.planHistoryView()
       } else if (this.active && this.showSessionActions) {
         SessionActions({
           title: this.pendingSessionTitle(this.active.sessionId),

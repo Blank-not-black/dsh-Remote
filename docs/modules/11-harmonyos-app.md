@@ -14,13 +14,15 @@
 | --- | --- |
 | `entryability/EntryAbility.ets` | Stage 模型入口和配对深链接收 |
 | `pages/Index.ets` | 主机管理和配对、会话列表与归档、按工作区和 Agent 类型新建、分段文本历史、文本发送、待处理与断线恢复提示 |
-| `components/QuestionForm.ets` | 主机提问的单选、多选和自定义回答 |
+| `components/QuestionForm.ets` | 主机提问的单选、多选、自定义回答和混合请求 |
+| `components/PlanQuestion.ets` | 计划正文、按主机选项批准或继续完善，以及修改意见 |
 | `components/SessionActions.ets` | 会话重命名、停止本轮、归档与恢复界面 |
 | `components/MarkdownView.ets` | ArkUI 对话排版、可横滑的表格与代码块、块级剪贴板反馈 |
 | `services/ConnectionStore.ets` | 规范化 HTTP/HTTPS 网关地址、解析配对链接、在设备 Preferences 保存多主机及上次连接 |
 | `services/Gateway.ets` | 网关健康检查、Bearer RPC、操作回执、`/api/respond`、WebSocket 握手凭证和长轮询请求 |
 | `services/EventFeed.ets` | mux / host 双通道 WebSocket、重放、断线重连、长轮询回退与恢复 |
 | `services/Interactions.ets` | 待处理帧的申请、撤销和基线恢复 |
+| `services/PlanHistory.ets` | 从会话记录合并历史计划及主机结果 |
 | `services/AssistantPreview.ets` | 会话内的实时文本、思考块和旧版增量去重 |
 | `services/Markdown.ets` | Markdown 分块和行内样式解析、链接筛选、富内容渲染预算 |
 
@@ -48,7 +50,11 @@
 
 无窗口模拟器已验证历史排版、横滑表格、流式预览增长和正式回复替换，通过隔离包的系统粘贴按钮逐块核对剪贴板原文。解析回归覆盖 CRLF、嵌套围栏、转义管道、链接筛选和渲染预算回退。
 
-未决事项包括会话置顶与排序、计划审阅专用界面、文件、平板布局、系统通知、后台任务及加密中转。当前阶段以模拟器和直连网关联调为验证范围，系统权限和设备兼容性需另做真机验证。
+主机发来的计划审阅会显示在待处理列表和所属会话。可展开 Markdown 正文，按主机指定的选项批准或附上意见继续完善。审阅决定通过同一请求的 `/api/respond` 提交。计划审阅和普通提问同批到达时，可以组合为一份回答。主机撤销请求后，处理按钮会随之移除。会话中的「历史计划」根据已加载的记录显示正文和主机结果，仅供查看。
+
+无窗口模拟器已通过隔离网关验证审阅重放、正文展开、批准、附带修改意见、混合提问、跨会话隔离、主机撤销和历史查看。修改意见通过隔离包预填测试文本，联调核对了实际交互请求的选项和意见内容。
+
+未决事项包括会话置顶与排序、在鸿蒙端切换计划模式、文件、平板布局、系统通知、后台任务及加密中转。当前阶段以模拟器和直连网关联调为验证范围，系统权限和设备兼容性需另做真机验证。
 
 `com.dshremote.app` 使用系统 ArkTS/ArkUI 与 SDK，侧载分发。提供手机和宽屏布局及主要远程会话能力；各端功能存在明确差异，不宣称全面对齐 Android。原长篇模块中的日期记录和技术演进保留在[开发历史](../archive/harmonyos-development-history.md)。
 

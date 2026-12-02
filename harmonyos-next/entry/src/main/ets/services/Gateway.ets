@@ -3,6 +3,7 @@ import { util } from '@kit.ArkTS';
 import { Connection } from './ConnectionStore';
 import { ClientResponse, LiveFrame, PendingResponse } from './Interactions';
 import { AssistantSnapshot, LegacyAssistantData } from './AssistantPreview';
+import type { PlanLogData, PlanLogEvent, PlanLogResult, PlanLogSource } from './PlanHistory';
 
 export interface Session {
   sessionId: string;
@@ -89,22 +90,22 @@ export interface ContentBlock {
   text?: string;
 }
 
-interface MessageSource {
+interface MessageSource extends PlanLogSource {
   kind?: string;
 }
 
-interface NestedMessage {
+interface NestedMessage extends PlanLogResult {
   content?: ContentBlock[];
   source?: MessageSource;
 }
 
-interface EventData extends LegacyAssistantData {
+interface EventData extends LegacyAssistantData, PlanLogData {
   content?: ContentBlock[];
   message?: NestedMessage;
   source?: MessageSource;
 }
 
-export interface SessionEvent {
+export interface SessionEvent extends PlanLogEvent {
   type: string;
   seq: number;
   data?: EventData;
