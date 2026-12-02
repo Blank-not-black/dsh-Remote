@@ -10,6 +10,7 @@ export interface EventBatch {
   baseline?: LiveFrame[];
   reset: boolean;
   resync: boolean;
+  live?: boolean;
 }
 
 interface WireEvent extends LiveFrame {
@@ -123,7 +124,7 @@ export class EventFeed {
         this.mark('poll');
         if (reset || backoff || frames.length) {
           this.receive({ frames: frames, baseline: reset ? page.baseline : undefined, reset: reset,
-            resync: reset || backoff > 0 });
+            resync: reset || backoff > 0, live: !reset });
         }
         backoff = 0;
         if (wait > 0 && page.waitSupported !== true && !frames.length) {
@@ -159,7 +160,9 @@ export class EventFeed {
       };
       const flush = (): void => {
         const frames = take();
-        if (!this.stopped && frames.length) this.receive({ frames: frames, reset: false, resync: false });
+        if (!this.stopped && frames.length) {
+          this.receive({ frames: frames, reset: false, resync: false, live: this.hasReadyMarker });
+        }
       };
       const close = (): void => {
         void socket.close().then(() => socket.off('open')).catch(() => {});

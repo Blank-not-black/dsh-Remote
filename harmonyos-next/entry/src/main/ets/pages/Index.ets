@@ -15,6 +15,8 @@ import { EventBatch, EventFeed, EventMode } from '../services/EventFeed';
 import { PlanHistory, PlanRecord, planOutcomeLabel } from '../services/PlanHistory';
 import { PlanObservation, PlanProjection, isObservedTarget, observedPlan, validSequence } from '../services/PlanMode';
 import { SessionSort, arrangeSessions, sessionIds, sessionTime } from '../services/SessionCatalog';
+import { PENDING_NOTICE_KEY, PendingNoticeTarget, parsePendingNotice, requestForPendingNotice } from '../services/PendingNoticeTarget';
+import { PendingNotices } from '../services/PendingNotices';
 
 interface Message {
   seq: number;
@@ -80,6 +82,7 @@ struct Index {
   @State private scanning: boolean = false;
   @State private removeHostId: string = '';
   @StorageLink(PAIRING_LINK_KEY) @Watch('receivePairing') private pairingLink: string = '';
+  @StorageLink(PENDING_NOTICE_KEY) @Watch('receivePendingNotice') private pendingNotice: string = '';
   @State private connected: boolean = false;
   @State private connecting: boolean = false;
   @State private sessions: Session[] = [];
@@ -120,6 +123,10 @@ struct Index {
   @State private pendingSession: string = '';
   @State private pendingBusy: boolean = false;
   @State private pendingFeedback: string = '';
+  @State private showNotificationSettings: boolean = false;
+  @State private notificationAllowed: boolean | undefined = undefined;
+  @State private notificationBusy: boolean = false;
+  @State private notificationFeedback: string = '';
   @State private showSessionActions: boolean = false;
   @State private sessionActionBusy: boolean = false;
   @State private sessionActionUncertain: boolean = false;
@@ -138,6 +145,9 @@ struct Index {
   private nextPlanChange: number = 0;
 
   private store?: ConnectionStore;
+  private notices?: PendingNotices;
+  private noticeTarget?: PendingNoticeTarget;
+  private pendingReady: boolean = false;
   private activeHostId: string = '';
   private gateway?: Gateway;
   private connectionGeneration: number = 0;
@@ -168,8 +178,10 @@ struct Index {
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.store = new ConnectionStore(context);
+    this.notices = new PendingNotices(context);
     void this.restoreSessionSort();
     this.receivePairing();
+    this.receivePendingNotice();
     void this.restore();
   }
 
@@ -181,6 +193,7 @@ struct Index {
 
   onPageShow(): void {
     this.visible = true;
+    if (this.showNotificationSettings && !this.notificationBusy) void this.refreshNotificationPermission();
     if (this.gateway && this.connected) {
       this.startFeeds(this.gateway);
       void this.refreshSessions();
@@ -204,6 +217,10 @@ struct Index {
     }
     if (this.showCreate) {
       this.closeCreate();
+      return true;
+    }
+    if (this.showNotificationSettings) {
+      if (!this.notificationBusy) this.showNotificationSettings = false;
       return true;
     }
     if (this.showPending) {
@@ -364,6 +381,8 @@ struct Index {
     this.showPending = false;
     this.pendingFeedback = '';
     this.pendingBusy = false;
+    this.showNotificationSettings = false;
+    this.notices?.clear();
     this.createGeneration++;
     this.showCreate = false;
     this.createBusy = false;
@@ -383,6 +402,7 @@ struct Index {
     this.address = '';
     this.token = '';
     this.activeHostId = '';
+    this.noticeTarget = undefined;
     this.connecting = true;
     try {
       await this.saveHosts();
@@ -416,6 +436,60 @@ struct Index {
     if (!link) return;
     this.pairingLink = '';
     this.reviewPairing(link);
+  }
+
+  private receivePendingNotice(): void {
+    const value = this.pendingNotice;
+    if (!value) return;
+    this.pendingNotice = '';
+    const target = parsePendingNotice(value);
+    if (!target) return;
+    this.noticeTarget = target;
+    this.openPendingNotice();
+  }
+
+  private openPendingNotice(): void {
+    const target = this.noticeTarget;
+    if (!target) return;
+    if (target.expiresAt <= Date.now() || (this.connected && this.activeHostId !== target.hostId)) {
+      this.noticeTarget = undefined;
+      return;
+    }
+    if (!this.connected || !this.visible || !this.pendingReady || this.pendingBusy) return;
+    this.noticeTarget = undefined;
+    const request = requestForPendingNotice(target, this.activeHostId, this.pendingRequests);
+    this.openPending(target.sessionId);
+    this.selectedPending = request?.key ?? '';
+    if (!request) this.pendingFeedback = '该通知对应的请求已处理或取消。';
+  }
+
+  private openNotificationSettings(): void {
+    this.showNotificationSettings = true;
+    this.notificationFeedback = '';
+    void this.refreshNotificationPermission();
+  }
+
+  private async refreshNotificationPermission(): Promise<void> {
+    try {
+      this.notificationAllowed = await this.notices?.permission();
+    } catch {
+      this.notificationAllowed = undefined;
+    }
+  }
+
+  private async changeNotificationPermission(settings: boolean): Promise<void> {
+    if (!this.notices || this.notificationBusy) return;
+    this.notificationBusy = true;
+    this.notificationFeedback = '';
+    try {
+      await this.notices.openPermission(settings);
+    } catch {
+      this.notificationFeedback = settings ?
+        '暂时无法打开通知设置。' : '可在系统通知设置中允许发送通知。';
+    } finally {
+      await this.refreshNotificationPermission();
+      this.notificationBusy = false;
+    }
   }
 
   private reviewPairing(link: string): void {
@@ -864,13 +938,17 @@ struct Index {
       const accepted = await gateway.respond(request.rpcId, value);
       if (this.gateway !== gateway) return;
       this.pendingRequests = this.pendingRequests.filter(item => item.key !== request.key || item.rpcId !== request.rpcId);
+      this.notices?.update(this.activeHostId, [], this.pendingRequests);
       this.selectedPending = '';
       this.pendingFeedback = accepted ? '主机已接收处理结果。' : '主机已不再等待此请求。';
       if (this.active?.sessionId === request.sessionId) void this.refreshHistory(false);
     } catch (error) {
       if (this.gateway === gateway) this.errorText = error instanceof GatewayError ? error.message : '未能确认处理结果。';
     } finally {
-      if (this.gateway === gateway) this.pendingBusy = false;
+      if (this.gateway === gateway) {
+        this.pendingBusy = false;
+        this.openPendingNotice();
+      }
     }
   }
 
@@ -887,11 +965,19 @@ struct Index {
   private applyPending(batch: EventBatch): void {
     const frames = batch.reset && Array.isArray(batch.baseline) ? batch.baseline : batch.frames;
     if (!batch.reset && frames.length === 0) return;
+    const previous = this.pendingRequests;
     this.pendingRequests = updatePending(batch.reset ? [] : this.pendingRequests, frames);
+    const incoming = batch.live && !batch.reset ? frames.filter(frame => {
+      const payload = frame?.payload;
+      return payload?.replay !== true && (payload?.type === 'approval/requested' || payload?.type === 'question/requested');
+    }) : [];
+    this.notices?.update(this.activeHostId, previous, this.pendingRequests, incoming.length ? updatePending([], incoming) : []);
     if (!this.pendingBusy && this.selectedPending && !this.pendingRequests.some(item => item.key === this.selectedPending)) {
       this.selectedPending = '';
       this.pendingFeedback = '主机已处理或取消该请求。';
     }
+    if (batch.reset) this.pendingReady = true;
+    this.openPendingNotice();
   }
 
   private applyHistory(page: HistoryPage, older: boolean, initial: boolean): void {
@@ -1008,6 +1094,7 @@ struct Index {
   }
 
   private stopFeeds(): void {
+    this.pendingReady = false;
     this.eventGeneration++;
     this.feeds.forEach(feed => feed.stop());
     this.feeds = [];
@@ -1292,6 +1379,31 @@ struct Index {
   }
 
   @Builder
+  private notificationSettings() {
+    Column({ space: 16 }) {
+      Row({ space: 12 }) {
+        Button('返回').id('close_notification_settings').type(ButtonType.Normal).borderRadius(12)
+          .enabled(!this.notificationBusy).onClick(() => { this.showNotificationSettings = false; })
+        Text('通知提醒').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+      }.width('100%')
+      Text('应用在前台收到主机的新审批或提问时会发出通知。点击通知可查看请求。')
+        .fontSize(16).fontColor($r('app.color.muted')).width('100%')
+      Text(this.notificationAllowed === undefined ? '正在读取或暂时无法读取权限' :
+        this.notificationAllowed ? '系统已允许通知' : '系统尚未允许通知')
+        .fontSize(15).fontColor($r('app.color.ink')).width('100%')
+      if (this.notificationFeedback) {
+        Text(this.notificationFeedback).fontSize(14).fontColor($r('app.color.muted')).width('100%')
+      }
+      if (this.notificationAllowed !== true) {
+        Button('开启通知').id('request_notifications').enabled(!this.notificationBusy)
+          .onClick(() => { void this.changeNotificationPermission(false); })
+      }
+      Button('系统通知设置').id('system_notification_settings').type(ButtonType.Normal)
+        .enabled(!this.notificationBusy).onClick(() => { void this.changeNotificationPermission(true); })
+    }.width('100%').height('100%').constraintSize({ maxWidth: 660 }).alignItems(HorizontalAlign.Start).padding(18)
+  }
+
+  @Builder
   private pendingForm() {
     Column({ space: 14 }) {
       Row({ space: 12 }) {
@@ -1412,9 +1524,11 @@ struct Index {
           Button('待处理 ' + this.pendingRequests.length).id('open_pending').onClick(() => this.openPending())
         }
       }.width('100%')
-      if (this.syncText) {
-        Text(this.syncText).width('100%').fontSize(13).fontColor($r('app.color.muted'))
-      }
+      Row({ space: 8 }) {
+        Text(this.syncText).layoutWeight(1).fontSize(13).fontColor($r('app.color.muted'))
+        Button('通知').id('open_notification_settings').type(ButtonType.Normal).borderRadius(8).height(30).fontSize(13)
+          .onClick(() => this.openNotificationSettings())
+      }.width('100%')
       Row({ space: 8 }) {
         Button('最近活动').id('sort_sessions_time').type(ButtonType.Normal).layoutWeight(1)
           .backgroundColor(this.sessionSort === 'time' ? $r('app.color.accent') : $r('app.color.surface'))
@@ -1653,6 +1767,8 @@ struct Index {
       } else if (this.showFiles && this.gateway) {
         HostFilesPage({ connection: this.gateway.connection, initialPath: this.filesPath, backSignal: this.filesBack,
           onExit: () => { this.showFiles = false; } })
+      } else if (this.showNotificationSettings) {
+        this.notificationSettings()
       } else if (this.showPending) {
         this.pendingForm()
       } else if (this.active && this.showPlanHistory) {

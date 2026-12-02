@@ -1,6 +1,7 @@
 import { UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { PAIRING_LINK_KEY } from '../services/ConnectionStore';
+import { PENDING_NOTICE_ACTION, PENDING_NOTICE_KEY, PENDING_NOTICE_PARAM, parsePendingNotice } from '../services/PendingNoticeTarget';
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want): void {
@@ -12,6 +13,11 @@ export default class EntryAbility extends UIAbility {
   }
 
   private receiveLink(want: Want): void {
+    if (want.action === PENDING_NOTICE_ACTION) {
+      const value = want.parameters?.[PENDING_NOTICE_PARAM];
+      if (typeof value === 'string' && parsePendingNotice(value)) AppStorage.setOrCreate(PENDING_NOTICE_KEY, value);
+      return;
+    }
     if (want.uri && /^dshremote:\/\/pair\?/i.test(want.uri) && want.uri.length <= 16384) {
       AppStorage.setOrCreate(PAIRING_LINK_KEY, want.uri);
     }
