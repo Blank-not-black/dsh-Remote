@@ -1,34 +1,53 @@
 import type { PendingRequest } from './Interactions';
 
 export const PENDING_NOTICE_ACTION = 'com.dshremote.app.action.OPEN_PENDING_NOTICE';
+export const TASK_NOTICE_ACTION = 'com.dshremote.app.action.OPEN_TASK_NOTICE';
 export const PENDING_NOTICE_PARAM = 'dshRemotePendingNotice';
 export const PENDING_NOTICE_KEY = 'remotePendingNotice';
+export const TASK_NOTICE_KEY = 'remoteTaskNotice';
 export const PENDING_NOTICE_LIFETIME = 60 * 60 * 1000;
 
-export interface PendingNoticeTarget {
+export interface NoticeTarget {
   hostId: string;
   sessionId: string;
+  expiresAt: number;
+}
+
+export interface PendingNoticeTarget extends NoticeTarget {
   key: string;
   rpcId: string;
-  expiresAt: number;
+}
+
+export interface TaskNoticeTarget extends NoticeTarget {
+  kind: string;
 }
 
 function validId(value: string, limit: number): boolean {
   return typeof value === 'string' && value.length > 0 && value.length <= limit && !/[\x00-\x1f\x7f]/.test(value);
 }
 
-export function parsePendingNotice(value: string, now: number = Date.now()): PendingNoticeTarget | undefined {
+function readNotice(value: string, now: number): NoticeTarget | undefined {
   if (typeof value !== 'string' || value.length > 8192) return undefined;
   try {
-    const target = JSON.parse(value) as PendingNoticeTarget;
-    if (!target || !validId(target.hostId, 128) || !validId(target.sessionId, 1024) || !validId(target.key, 1100) ||
-      !validId(target.rpcId, 1024) || !Number.isSafeInteger(target.expiresAt) ||
-      target.expiresAt <= now || target.expiresAt > now + PENDING_NOTICE_LIFETIME ||
-      !(target.key.startsWith('approval:') || target.key === 'question:' + target.rpcId)) return undefined;
+    const target = JSON.parse(value) as NoticeTarget;
+    if (!target || !validId(target.hostId, 128) || !validId(target.sessionId, 1024) || !Number.isSafeInteger(target.expiresAt) ||
+      target.expiresAt <= now || target.expiresAt > now + PENDING_NOTICE_LIFETIME) return undefined;
     return target;
   } catch {
     return undefined;
   }
+}
+
+export function parsePendingNotice(value: string, now: number = Date.now()): PendingNoticeTarget | undefined {
+  const target = readNotice(value, now) as PendingNoticeTarget | undefined;
+  if (!target || !validId(target.key, 1100) || !validId(target.rpcId, 1024) ||
+    !(target.key.startsWith('approval:') || target.key === 'question:' + target.rpcId)) return undefined;
+  return target;
+}
+
+export function parseTaskNotice(value: string, now: number = Date.now()): TaskNoticeTarget | undefined {
+  const target = readNotice(value, now) as TaskNoticeTarget | undefined;
+  return target?.kind === 'task' ? target : undefined;
 }
 
 export function pendingNoticeIdentity(request: PendingRequest): string {

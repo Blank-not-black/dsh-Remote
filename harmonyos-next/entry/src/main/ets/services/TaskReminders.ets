@@ -1,0 +1,91 @@
+export const TASK_ENDED = 1;
+export const TASK_GOAL_COMPLETED = 2;
+export const TASK_ERROR = 3;
+
+const MAX_SESSIONS = 512;
+const MAX_HOST_EVENTS = 1024;
+
+export interface TaskResult {
+  sessionId: string;
+  run: number;
+  outcome: number;
+}
+
+interface TaskRun {
+  run: number;
+  running: boolean;
+  outcome: number;
+  muxSeq: number;
+}
+
+export class TaskReminders {
+  private readonly sessions: Map<string, TaskRun> = new Map();
+  private readonly hostEvents: Set<string> = new Set();
+  private nextRun: number = 0;
+
+  clear(): void {
+    this.sessions.clear();
+    this.hostEvents.clear();
+  }
+
+  remove(sessionId: string): void {
+    this.sessions.delete(sessionId);
+  }
+
+  seed(sessionId: string, running: boolean): void {
+    if (running && !this.sessions.has(sessionId)) this.start(sessionId, -1);
+  }
+
+  host(sessionId: string, type: string, running?: boolean, id?: string): TaskResult | undefined {
+    if (type !== 'host/agent-error' && (type !== 'host/session-status' || typeof running !== 'boolean')) return undefined;
+    if (id && id.length <= 160) {
+      if (this.hostEvents.has(id)) return undefined;
+      if (this.hostEvents.size >= MAX_HOST_EVENTS) {
+        const oldest = this.hostEvents.values().next().value as string | undefined;
+        if (oldest) this.hostEvents.delete(oldest);
+      }
+      this.hostEvents.add(id);
+    }
+    const current = this.sessions.get(sessionId);
+    if (type === 'host/agent-error') {
+      const run = current ?? this.start(sessionId, -1);
+      run.running = false;
+      return this.advance(sessionId, run, TASK_ERROR);
+    }
+    if (running) {
+      if (!current?.running) this.start(sessionId, current?.muxSeq ?? -1);
+    } else if (current?.running) {
+      current.running = false;
+      return this.advance(sessionId, current, TASK_ENDED);
+    }
+    return undefined;
+  }
+
+  mux(sessionId: string, type: string, seq: number, reason?: string): TaskResult | undefined {
+    const run = this.sessions.get(sessionId);
+    if (!run || !Number.isSafeInteger(seq) || seq <= run.muxSeq) return undefined;
+    run.muxSeq = seq;
+    if (type === 'goal/completed' && run.running) return this.advance(sessionId, run, TASK_GOAL_COMPLETED);
+    if (type === 'agent/error' || (type === 'turn/end' && reason === 'error')) {
+      return this.advance(sessionId, run, TASK_ERROR);
+    }
+    return undefined;
+  }
+
+  private start(sessionId: string, muxSeq: number): TaskRun {
+    this.sessions.delete(sessionId);
+    if (this.sessions.size >= MAX_SESSIONS) {
+      const first = this.sessions.keys().next().value as string | undefined;
+      if (first) this.sessions.delete(first);
+    }
+    const run: TaskRun = { run: ++this.nextRun, running: true, outcome: 0, muxSeq: muxSeq };
+    this.sessions.set(sessionId, run);
+    return run;
+  }
+
+  private advance(sessionId: string, run: TaskRun, outcome: number): TaskResult | undefined {
+    if (outcome <= run.outcome) return undefined;
+    run.outcome = outcome;
+    return { sessionId: sessionId, run: run.run, outcome: outcome };
+  }
+}

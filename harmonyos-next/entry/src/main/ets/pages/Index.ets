@@ -15,8 +15,10 @@ import { EventBatch, EventFeed, EventMode } from '../services/EventFeed';
 import { PlanHistory, PlanRecord, planOutcomeLabel } from '../services/PlanHistory';
 import { PlanObservation, PlanProjection, isObservedTarget, observedPlan, validSequence } from '../services/PlanMode';
 import { SessionSort, arrangeSessions, sessionIds, sessionTime } from '../services/SessionCatalog';
-import { PENDING_NOTICE_KEY, PendingNoticeTarget, parsePendingNotice, requestForPendingNotice } from '../services/PendingNoticeTarget';
-import { PendingNotices } from '../services/PendingNotices';
+import { PENDING_NOTICE_KEY, TASK_NOTICE_KEY, PendingNoticeTarget, TaskNoticeTarget,
+  parsePendingNotice, parseTaskNotice, requestForPendingNotice } from '../services/PendingNoticeTarget';
+import { RemoteNotices } from '../services/RemoteNotices';
+import { TaskReminders, TaskResult } from '../services/TaskReminders';
 
 interface Message {
   seq: number;
@@ -83,6 +85,7 @@ struct Index {
   @State private removeHostId: string = '';
   @StorageLink(PAIRING_LINK_KEY) @Watch('receivePairing') private pairingLink: string = '';
   @StorageLink(PENDING_NOTICE_KEY) @Watch('receivePendingNotice') private pendingNotice: string = '';
+  @StorageLink(TASK_NOTICE_KEY) @Watch('receiveTaskNotice') private taskNotice: string = '';
   @State private connected: boolean = false;
   @State private connecting: boolean = false;
   @State private sessions: Session[] = [];
@@ -145,8 +148,10 @@ struct Index {
   private nextPlanChange: number = 0;
 
   private store?: ConnectionStore;
-  private notices?: PendingNotices;
+  private notices?: RemoteNotices;
   private noticeTarget?: PendingNoticeTarget;
+  private taskNoticeTarget?: TaskNoticeTarget;
+  private readonly taskReminders: TaskReminders = new TaskReminders();
   private pendingReady: boolean = false;
   private activeHostId: string = '';
   private gateway?: Gateway;
@@ -178,10 +183,11 @@ struct Index {
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.store = new ConnectionStore(context);
-    this.notices = new PendingNotices(context);
+    this.notices = new RemoteNotices(context);
     void this.restoreSessionSort();
     this.receivePairing();
     this.receivePendingNotice();
+    this.receiveTaskNotice();
     void this.restore();
   }
 
@@ -198,6 +204,7 @@ struct Index {
       this.startFeeds(this.gateway);
       void this.refreshSessions();
       if (this.active) void this.refreshHistory(false);
+      this.openTaskNotice();
     }
   }
 
@@ -341,7 +348,9 @@ struct Index {
       this.address = gateway.connection.address;
       this.token = '';
       this.sessions = sessions;
+      sessions.forEach(session => this.taskReminders.seed(session.sessionId, session.running === true));
       this.connected = true;
+      this.openTaskNotice();
       void this.refreshWorkspaceRegistry();
       if (this.visible) this.startFeeds(gateway);
     } catch (error) {
@@ -383,6 +392,7 @@ struct Index {
     this.pendingBusy = false;
     this.showNotificationSettings = false;
     this.notices?.clear();
+    this.taskReminders.clear();
     this.createGeneration++;
     this.showCreate = false;
     this.createBusy = false;
@@ -403,6 +413,7 @@ struct Index {
     this.token = '';
     this.activeHostId = '';
     this.noticeTarget = undefined;
+    this.taskNoticeTarget = undefined;
     this.connecting = true;
     try {
       await this.saveHosts();
@@ -463,6 +474,41 @@ struct Index {
     if (!request) this.pendingFeedback = '该通知对应的请求已处理或取消。';
   }
 
+  private receiveTaskNotice(): void {
+    const value = this.taskNotice;
+    if (!value) return;
+    this.taskNotice = '';
+    const target = parseTaskNotice(value);
+    if (!target) return;
+    this.taskNoticeTarget = target;
+    this.openTaskNotice();
+  }
+
+  private openTaskNotice(): void {
+    const target = this.taskNoticeTarget;
+    if (!target) return;
+    if (target.expiresAt <= Date.now() || (this.connected && this.activeHostId !== target.hostId)) {
+      this.taskNoticeTarget = undefined;
+      return;
+    }
+    if (!this.connected || !this.visible || this.pairing || this.showFiles || this.notificationBusy ||
+      this.sending || this.sendUncertain || this.createBusy || this.pendingBusy || this.sessionActionBusy ||
+      this.sessionActionUncertain) return;
+    const session = this.sessions.find(item => item.sessionId === target.sessionId);
+    if (!session) return;
+    this.taskNoticeTarget = undefined;
+    if (this.showCreate) this.closeCreate();
+    this.showPending = false;
+    this.showNotificationSettings = false;
+    this.showPlanHistory = false;
+    this.closeSessionActions();
+    this.openSession(session);
+  }
+
+  private postTaskNotice(result?: TaskResult): void {
+    if (result && this.activeHostId) this.notices?.postTask(this.activeHostId, result);
+  }
+
   private openNotificationSettings(): void {
     this.showNotificationSettings = true;
     this.notificationFeedback = '';
@@ -489,6 +535,7 @@ struct Index {
     } finally {
       await this.refreshNotificationPermission();
       this.notificationBusy = false;
+      this.openTaskNotice();
     }
   }
 
@@ -548,6 +595,7 @@ struct Index {
       const sessions = await gateway.sessions();
       if (this.gateway === gateway && request === this.listGeneration) {
         this.sessions = sessions;
+        this.openTaskNotice();
         this.confirmPlanChanges();
         if (!this.active && !this.showCreate && !this.showPending) this.errorText = '';
       }
@@ -729,7 +777,10 @@ struct Index {
         this.sessionActionFeedback = '操作结果待确认，请返回会话核对主机状态。';
       }
     } finally {
-      if (this.gateway === gateway && this.active?.sessionId === sessionId) this.sessionActionBusy = false;
+      if (this.gateway === gateway && this.active?.sessionId === sessionId) {
+        this.sessionActionBusy = false;
+        this.openTaskNotice();
+      }
     }
   }
 
@@ -859,7 +910,10 @@ struct Index {
         this.errorText = error instanceof GatewayError ? error.message : '无法读取主机工作区。';
       }
     } finally {
-      if (this.gateway === gateway && generation === this.createGeneration) this.createBusy = false;
+      if (this.gateway === gateway && generation === this.createGeneration) {
+        this.createBusy = false;
+        this.openTaskNotice();
+      }
     }
   }
 
@@ -895,7 +949,10 @@ struct Index {
         (error instanceof GatewayError ? error.message : '无法创建会话。');
       if (!this.createUnknown) this.createReceiptId = '';
     } finally {
-      if (this.gateway === gateway && generation === this.createGeneration) this.createBusy = false;
+      if (this.gateway === gateway && generation === this.createGeneration) {
+        this.createBusy = false;
+        this.openTaskNotice();
+      }
     }
   }
 
@@ -948,6 +1005,7 @@ struct Index {
       if (this.gateway === gateway) {
         this.pendingBusy = false;
         this.openPendingNotice();
+        this.openTaskNotice();
       }
     }
   }
@@ -1124,6 +1182,9 @@ struct Index {
       const payload = frame?.payload;
       const event = payload?.event;
       const id = payload?.sessionId;
+      if (!batch.reset && batch.live && payload?.replay !== true && payload?.type === 'session/event' && id && event) {
+        this.postTaskNotice(this.taskReminders.mux(id, event.type, event.seq, event.data?.reason?.kind));
+      }
       if (!id || payload?.type !== 'session/event' || (event?.type !== 'turn/start' && event?.type !== 'turn/end')) continue;
       const time = sessionTime(event.time);
       if (time > ((activity ?? this.turnTimes).get(id) ?? 0)) {
@@ -1154,6 +1215,9 @@ struct Index {
     for (const frame of [...(batch.baseline ?? []), ...batch.frames]) {
       const payload = frame?.payload;
       if (!payload) continue;
+      if (!batch.reset && batch.live && payload.replay !== true && payload.sessionId) {
+        this.postTaskNotice(this.taskReminders.host(payload.sessionId, payload.type, payload.running, frame.remoteEventId));
+      }
       if (catalogEvents.includes(payload.type)) catalogChanged = true;
       if (payload.type === 'host/pinned-sessions-changed') {
         const pins = sessionIds(payload.pinnedSessionIds);
@@ -1170,6 +1234,7 @@ struct Index {
       if (payload.type === 'host/session-removed' && payload.sessionId) {
         statusChanged = running.delete(payload.sessionId) || statusChanged;
         this.sessionDrafts.delete(payload.sessionId);
+        this.taskReminders.remove(payload.sessionId);
       }
     }
     if (statusChanged) this.runningStates = Array.from(running.values());
@@ -1227,7 +1292,10 @@ struct Index {
         if (!this.sendUncertain) this.receiptId = '';
       }
     } finally {
-      if (this.gateway === gateway && this.active === session) this.sending = false;
+      if (this.gateway === gateway && this.active === session) {
+        this.sending = false;
+        this.openTaskNotice();
+      }
     }
   }
 
@@ -1386,7 +1454,7 @@ struct Index {
           .enabled(!this.notificationBusy).onClick(() => { this.showNotificationSettings = false; })
         Text('通知提醒').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
       }.width('100%')
-      Text('应用在前台收到主机的新审批或提问时会发出通知。点击通知可查看请求。')
+      Text('应用在前台时可接收审批、提问和任务结果通知。点击通知可打开请求或会话。')
         .fontSize(16).fontColor($r('app.color.muted')).width('100%')
       Text(this.notificationAllowed === undefined ? '正在读取或暂时无法读取权限' :
         this.notificationAllowed ? '系统已允许通知' : '系统尚未允许通知')
@@ -1669,6 +1737,7 @@ struct Index {
             this.sendUncertain = false;
             this.receiptId = '';
             this.errorText = '';
+            this.openTaskNotice();
           })
         }.width('100%').alignItems(HorizontalAlign.Start)
       }
@@ -1766,7 +1835,7 @@ struct Index {
         this.createForm()
       } else if (this.showFiles && this.gateway) {
         HostFilesPage({ connection: this.gateway.connection, initialPath: this.filesPath, backSignal: this.filesBack,
-          onExit: () => { this.showFiles = false; } })
+          onExit: () => { this.showFiles = false; this.openTaskNotice(); } })
       } else if (this.showNotificationSettings) {
         this.notificationSettings()
       } else if (this.showPending) {

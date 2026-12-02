@@ -29,11 +29,19 @@ export interface PlanReview {
   revisions: Choice[];
 }
 
+interface LiveReason {
+  kind?: string;
+}
+
+interface LiveEventData extends LegacyAssistantData {
+  reason?: LiveReason;
+}
+
 interface LiveSessionEvent {
   type: string;
   seq: number;
   time?: number;
-  data?: LegacyAssistantData;
+  data?: LiveEventData;
 }
 
 interface LivePayload extends AssistantSnapshot {
@@ -57,6 +65,7 @@ interface LivePayload extends AssistantSnapshot {
 
 export interface LiveFrame {
   rpcId?: string;
+  remoteEventId?: string;
   payload?: LivePayload;
 }
 
