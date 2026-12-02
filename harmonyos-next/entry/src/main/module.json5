@@ -19,6 +19,7 @@
         "label": "$string:EntryAbility_label",
         "startWindowIcon": "$media:remote_icon",
         "startWindowBackground": "$color:start_window_background",
+        "orientation": "auto_rotation_restricted",
         "exported": true,
         "skills": [
           {

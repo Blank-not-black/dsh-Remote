@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { LengthMetrics } from '@kit.ArkUI';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { ConnectionStore, HostProfile, PAIRING_LINK_KEY, Pairing, createConnection, newHost,
   parsePairingLink } from '../services/ConnectionStore';
@@ -34,6 +35,7 @@ interface CatalogRow {
 }
 
 type PlanChangePhase = 'sending' | 'awaiting' | 'unknown';
+const WIDE_LAYOUT_WIDTH = 600;
 
 interface PlanChange {
   sessionId: string;
@@ -88,6 +90,7 @@ struct Index {
   @State private turnTimes: Map<string, number> = new Map();
   @State private sessionSort: SessionSort = 'time';
   @State private sortError: string = '';
+  @State private wideLayout: boolean = false;
   @State private showArchived: boolean = false;
   @State private runningStates: RunningState[] = [];
   @State private active: Session | undefined = undefined;
@@ -158,6 +161,7 @@ struct Index {
   private visible: boolean = true;
   private oldestSeq: number | undefined = undefined;
   private readonly scroller: Scroller = new Scroller();
+  private readonly sessionDrafts: Map<string, string> = new Map();
   private readonly preview: AssistantPreview = new AssistantPreview();
   private readonly planLog: PlanHistory = new PlanHistory();
 
@@ -366,6 +370,7 @@ struct Index {
     this.createUnknown = false;
     this.createReceiptId = '';
     this.backToSessions();
+    this.sessionDrafts.clear();
     this.removeHostId = '';
   }
 
@@ -502,6 +507,9 @@ struct Index {
   }
 
   private backToSessions(): void {
+    if (this.active && this.draft.trim() && !this.sending && !this.sendUncertain) {
+      this.sessionDrafts.set(this.active.sessionId, this.draft);
+    }
     this.historyGeneration++;
     this.active = undefined;
     this.planLog.clear();
@@ -526,8 +534,11 @@ struct Index {
   }
 
   private openSession(session: Session): void {
+    if (this.active?.sessionId === session.sessionId) return;
     this.backToSessions();
     this.active = session;
+    this.draft = this.sessionDrafts.get(session.sessionId) ?? '';
+    this.sessionDrafts.delete(session.sessionId);
     void this.refreshHistory(false);
   }
 
@@ -1071,6 +1082,7 @@ struct Index {
       }
       if (payload.type === 'host/session-removed' && payload.sessionId) {
         statusChanged = running.delete(payload.sessionId) || statusChanged;
+        this.sessionDrafts.delete(payload.sessionId);
       }
     }
     if (statusChanged) this.runningStates = Array.from(running.values());
@@ -1380,7 +1392,7 @@ struct Index {
 
   @Builder
   private sessionList() {
-    Column({ space: 14 }) {
+    Column({ space: this.wideLayout ? 8 : 14 }) {
       Row({ space: 10 }) {
         Column({ space: 5 }) {
           Text(this.showArchived ? '已归档' : '会话').fontSize(30).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
@@ -1389,7 +1401,7 @@ struct Index {
         Button('刷新').type(ButtonType.Normal).borderRadius(12).onClick(() => { void this.refreshSessions(); })
         Button('主机').id('host_settings').type(ButtonType.Normal).borderRadius(12).onClick(() => { void this.disconnect(); })
       }.width('100%')
-      Row({ space: 10 }) {
+      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {
         Button('新建会话').id('open_create').backgroundColor($r('app.color.accent')).onClick(() => { void this.openCreate(); })
         Button('文件').id('open_host_files').type(ButtonType.Normal).onClick(() => this.openFiles())
         if (this.archivesKnown) {
@@ -1418,7 +1430,7 @@ struct Index {
       if (this.sortError) {
         Text(this.sortError).width('100%').fontSize(13).fontColor($r('app.color.danger'))
       }
-      this.alert()
+      if (!this.wideLayout || !this.active) this.alert()
       if (!this.sessions.some(session => this.archivedIds.includes(session.sessionId) === this.showArchived)) {
         Text(this.showArchived ? '暂无已归档会话' : '这个主机目前没有日常会话')
           .fontSize(16).fontColor($r('app.color.muted')).padding(24)
@@ -1437,8 +1449,16 @@ struct Index {
                   Text('运行中').fontSize(12).fontColor($r('app.color.muted')).margin({ right: 8 })
                 }
                 Text('›').fontSize(24).fontColor($r('app.color.muted'))
-              }.width('100%').padding(15).backgroundColor($r('app.color.surface')).borderRadius(14)
-                .onClick(() => { if (row.session) this.openSession(row.session); })
+              }.width('100%').padding(15).borderRadius(14)
+                .backgroundColor(this.active?.sessionId === row.session?.sessionId ?
+                  $r('app.color.bubble') : $r('app.color.surface'))
+                .accessibilitySelected(this.active?.sessionId === row.session?.sessionId)
+                .id('catalog_session_' + row.session?.sessionId)
+                .enabled(!this.sending && !this.sendUncertain)
+                .onClick(() => {
+                  const session = this.sessions.find(item => item.sessionId === row.session?.sessionId);
+                  if (session && !this.sending && !this.sendUncertain) this.openSession(session);
+                })
             } else {
               Text(row.label).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
                 .width('100%').padding({ left: 3, top: 6 })
@@ -1446,7 +1466,7 @@ struct Index {
           }
         }, (row: CatalogRow) => row.key + ':' + row.label + ':' + String(row.pinned))
       }.width('100%').layoutWeight(1)
-    }.width('100%').height('100%').constraintSize({ maxWidth: 720 }).padding(18)
+    }.width('100%').height('100%').constraintSize({ maxWidth: 720 }).padding(this.wideLayout ? 14 : 18)
   }
 
   @Builder
@@ -1495,12 +1515,14 @@ struct Index {
   private conversation() {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
-        Button('返回').type(ButtonType.Normal).borderRadius(12).onClick(() => this.backToSessions())
+        if (!this.wideLayout) {
+          Button('返回').id('back_to_sessions').type(ButtonType.Normal).borderRadius(12).onClick(() => this.backToSessions())
+        }
         Text(this.active ? this.pendingSessionTitle(this.active.sessionId) : '').layoutWeight(1).fontSize(19)
           .fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         Button('操作').id('open_session_actions').type(ButtonType.Normal).borderRadius(12).enabled(!this.sending)
           .onClick(() => this.showSessionActions = true)
-        Button('刷新').type(ButtonType.Normal).borderRadius(12).onClick(() => {
+        Button(this.wideLayout ? '刷新对话' : '刷新').id('refresh_conversation').type(ButtonType.Normal).borderRadius(12).onClick(() => {
           void this.refreshSessions();
           void this.refreshHistory(false);
         })
@@ -1514,7 +1536,7 @@ struct Index {
         Text(this.sessionNotice).fontSize(14).fontColor($r('app.color.muted')).width('100%')
       }
       this.planModeControl()
-      Row({ space: 8 }) {
+      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {
         Button('文件').id('open_session_files').type(ButtonType.Normal).onClick(() => this.openFiles(this.active?.cwd ?? ''))
         if (this.pendingRequests.some(item => item.sessionId === this.active?.sessionId)) {
           Button('查看待处理请求').id('open_session_pending').onClick(() => this.openPending(this.active?.sessionId))
@@ -1558,7 +1580,7 @@ struct Index {
                 .backgroundColor(message.user ? $r('app.color.bubble') : $r('app.color.surface'))
             }.width('100%').justifyContent(message.user ? FlexAlign.End : FlexAlign.Start)
           }
-        }, (message: Message) => String(message.seq))
+        }, (message: Message) => (this.active?.sessionId ?? '') + ':' + message.seq)
         if (this.liveReasoning) {
           ListItem() {
             Column({ space: 8 }) {
@@ -1590,6 +1612,30 @@ struct Index {
         }.width('100%').alignItems(VerticalAlign.Bottom)
       }
     }.width('100%').height('100%').constraintSize({ maxWidth: 760 }).padding(16)
+  }
+
+  @Builder
+  private sessionBrowser() {
+    Row() {
+      if (this.wideLayout || !this.active) {
+        Column() {
+          this.sessionList()
+        }.width(this.wideLayout ? '42%' : '100%').height('100%')
+          .constraintSize({ maxWidth: this.wideLayout ? 380 : 720 }).id('session_catalog_pane')
+      }
+      if (this.wideLayout) {
+        Divider().vertical(true).height('100%').color($r('app.color.bubble'))
+      }
+      if (this.wideLayout || this.active) {
+        Column() {
+          if (this.active) {
+            this.conversation()
+          } else {
+            Text('选择一个会话').fontSize(18).fontColor($r('app.color.muted'))
+          }
+        }.height('100%').layoutWeight(1).justifyContent(FlexAlign.Center).id('session_detail_pane')
+      }
+    }.width('100%').height('100%').justifyContent(FlexAlign.Center)
   }
 
   build() {
@@ -1625,11 +1671,13 @@ struct Index {
           onSubmit: (action: SessionAction, title: string) => { void this.submitSessionAction(action, title); },
           onVerified: () => { void this.verifySessionAction(); }
         })
-      } else if (this.active) {
-        this.conversation()
       } else {
-        this.sessionList()
+        this.sessionBrowser()
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.canvas'))
+      .onSizeChange((_previous: SizeOptions, current: SizeOptions) => {
+        const wide = Number(current.width) >= WIDE_LAYOUT_WIDTH;
+        if (wide !== this.wideLayout) this.wideLayout = wide;
+      })
   }
 }
