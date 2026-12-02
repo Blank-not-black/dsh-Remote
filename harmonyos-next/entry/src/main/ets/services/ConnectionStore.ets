@@ -1,11 +1,28 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
-import { url } from '@kit.ArkTS';
+import { url, util } from '@kit.ArkTS';
 
 export interface Connection {
   address: string;
   token: string;
 }
+
+export interface Pairing {
+  addresses: string[];
+  token: string;
+}
+
+export interface HostProfile extends Pairing {
+  id: string;
+  lastAddress?: string;
+}
+
+export interface SavedHosts {
+  profiles: HostProfile[];
+  activeId: string;
+}
+
+export const PAIRING_LINK_KEY = 'remotePairingLink';
 
 export function createConnection(address: string, token: string): Connection {
   const input = address.trim();
@@ -23,6 +40,29 @@ export function createConnection(address: string, token: string): Connection {
   return { address: parsed.toString().replace(/\/+$/, ''), token: credential };
 }
 
+export function parsePairingLink(input: string): Pairing {
+  const link = input.trim();
+  if (link.length > 16384 || !/^dshremote:\/\/pair\?/i.test(link) || /[\s#]/.test(link)) {
+    throw new Error('配对链接格式有误。');
+  }
+  const params = url.URL.parseURL(link).params;
+  const tokens = params.getAll('token');
+  const servers = params.getAll('server');
+  if (tokens.length !== 1 || !servers.length || servers.length > 64) {
+    throw new Error('配对链接缺少有效的访问令牌或主机地址。');
+  }
+  const addresses: string[] = [];
+  for (const server of servers) {
+    const address = createConnection(server, tokens[0]).address;
+    if (!addresses.includes(address)) addresses.push(address);
+  }
+  return { addresses: addresses, token: tokens[0].trim() };
+}
+
+export function newHost(pairing: Pairing): HostProfile {
+  return { id: util.generateRandomUUID(), addresses: pairing.addresses, token: pairing.token };
+}
+
 export class ConnectionStore {
   private readonly context: common.UIAbilityContext;
 
@@ -30,24 +70,27 @@ export class ConnectionStore {
     this.context = context;
   }
 
-  async load(): Promise<Connection | undefined> {
+  async load(): Promise<SavedHosts> {
     const storage = await preferences.getPreferences(this.context, 'remote_connection');
-    const value = await storage.get('connection', '');
-    if (typeof value !== 'string' || !value) {
-      return undefined;
+    const value = await storage.get('hosts', '');
+    if (typeof value === 'string' && value) {
+      const saved = JSON.parse(value) as SavedHosts;
+      if (!Array.isArray(saved?.profiles) || typeof saved.activeId !== 'string') {
+        throw new Error('已保存的主机格式有误。');
+      }
+      return saved;
     }
-    const saved = JSON.parse(value) as Connection;
-    return createConnection(saved.address, saved.token);
+    const legacy = await storage.get('connection', '');
+    if (typeof legacy !== 'string' || !legacy) return { profiles: [], activeId: '' };
+    const saved = JSON.parse(legacy) as Connection;
+    const connection = createConnection(saved.address, saved.token);
+    const host = newHost({ addresses: [connection.address], token: connection.token });
+    return { profiles: [host], activeId: host.id };
   }
 
-  async save(connection: Connection): Promise<void> {
+  async save(state: SavedHosts): Promise<void> {
     const storage = await preferences.getPreferences(this.context, 'remote_connection');
-    await storage.put('connection', JSON.stringify(connection));
-    await storage.flush();
-  }
-
-  async clear(): Promise<void> {
-    const storage = await preferences.getPreferences(this.context, 'remote_connection');
+    await storage.put('hosts', JSON.stringify(state));
     await storage.delete('connection');
     await storage.flush();
   }

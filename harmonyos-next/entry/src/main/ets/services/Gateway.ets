@@ -56,6 +56,10 @@ interface HealthCapabilities {
 
 interface Health {
   ok: boolean;
+  service?: string;
+  version?: string;
+  pid?: number;
+  upstream?: string;
   capabilities?: HealthCapabilities;
 }
 
@@ -230,7 +234,9 @@ export class Gateway {
 
   async check(): Promise<void> {
     const health = await this.request<Health>('/health', http.RequestMethod.GET, undefined, 6000, false);
-    if (!health?.ok) {
+    const legacyGateway = health?.service === undefined && typeof health?.version === 'string' &&
+      Number.isSafeInteger(health?.pid) && typeof health?.upstream === 'string';
+    if (health?.ok !== true || (health.service !== 'dsh-remote' && !legacyGateway)) {
       throw new GatewayError('此地址没有返回 DSH Remote 网关状态。');
     }
     const operations = health.capabilities?.operations;

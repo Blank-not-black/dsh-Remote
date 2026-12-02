@@ -1,5 +1,8 @@
 import { common } from '@kit.AbilityKit';
-import { Connection, ConnectionStore, createConnection } from '../services/ConnectionStore';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { scanBarcode, scanCore } from '@kit.ScanKit';
+import { ConnectionStore, HostProfile, PAIRING_LINK_KEY, Pairing, createConnection, newHost,
+  parsePairingLink } from '../services/ConnectionStore';
 import { AgentPreset, Gateway, GatewayError, HistoryPage, PollPage, Session, SessionEvent, Workspace } from '../services/Gateway';
 import { LiveFrame, PendingRequest, PendingResponse, QuestionAnswer, updatePending } from '../services/Interactions';
 import { QuestionForm } from '../components/QuestionForm';
@@ -39,6 +42,14 @@ function sessionTitle(session: Session): string {
 struct Index {
   @State private address: string = '';
   @State private token: string = '';
+  @State private profiles: HostProfile[] = [];
+  @State private readingHosts: boolean = true;
+  @State private pairing: Pairing | undefined = undefined;
+  @State private pairingInput: string = '';
+  @State private showPairingInput: boolean = false;
+  @State private scanning: boolean = false;
+  @State private removeHostId: string = '';
+  @StorageLink(PAIRING_LINK_KEY) @Watch('receivePairing') private pairingLink: string = '';
   @State private connected: boolean = false;
   @State private connecting: boolean = false;
   @State private sessions: Session[] = [];
@@ -71,6 +82,7 @@ struct Index {
   @State private pendingFeedback: string = '';
 
   private store?: ConnectionStore;
+  private activeHostId: string = '';
   private gateway?: Gateway;
   private connectionGeneration: number = 0;
   private historyGeneration: number = 0;
@@ -86,6 +98,7 @@ struct Index {
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.store = new ConnectionStore(context);
+    this.receivePairing();
     void this.restore();
   }
 
@@ -110,6 +123,10 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.pairing) {
+      this.cancelPairing();
+      return true;
+    }
     if (this.showCreate) {
       this.closeCreate();
       return true;
@@ -127,56 +144,93 @@ struct Index {
     const generation = this.connectionGeneration;
     try {
       const saved = await this.store?.load();
-      if (saved && generation === this.connectionGeneration && !this.address && !this.token) {
-        this.address = saved.address;
-        this.token = saved.token;
-        await this.connect();
-      }
+      if (!saved || generation !== this.connectionGeneration) return;
+      this.profiles = saved.profiles;
+      this.activeHostId = saved.activeId;
+      const host = saved.profiles.find(profile => profile.id === saved.activeId);
+      if (host && !this.pairing) await this.connectHost(host);
     } catch {
       if (generation === this.connectionGeneration) this.errorText = '无法读取已保存的主机，请重新连接。';
+    } finally {
+      this.readingHosts = false;
     }
   }
 
+  private profileFor(pairing: Pairing, replaceAddresses: boolean): HostProfile {
+    const saved = this.profiles.find(profile => profile.token === pairing.token &&
+      profile.addresses.some(address => pairing.addresses.includes(address)));
+    if (!saved) return newHost(pairing);
+    if (!replaceAddresses) return saved;
+    return { id: saved.id, token: saved.token, addresses: pairing.addresses };
+  }
+
   private async connect(): Promise<void> {
-    if (this.connecting) return;
+    if (this.connecting || this.readingHosts) return;
     this.errorText = '';
-    let connection: Connection;
     try {
-      connection = createConnection(this.address, this.token);
+      const connection = createConnection(this.address, this.token);
+      const host = this.profileFor({ addresses: [connection.address], token: connection.token }, false);
+      await this.connectHost(host, connection.address);
     } catch (error) {
       this.errorText = error instanceof Error && error.message.startsWith('请') ? error.message : '网关地址格式有误。';
-      return;
     }
-    const generation = ++this.connectionGeneration;
-    const gateway = new Gateway(connection);
-    this.gateway?.close();
-    this.gateway = gateway;
+  }
+
+  private async connectHost(host: HostProfile, preferred: string = host.lastAddress ?? ''): Promise<void> {
+    if (this.connecting) return;
+    this.resetConnection();
+    const generation = this.connectionGeneration;
     this.connecting = true;
+    const addresses = host.addresses.includes(preferred) ?
+      [preferred, ...host.addresses.filter(address => address !== preferred)] : host.addresses;
     try {
-      await gateway.check();
+      let gateway: Gateway | undefined;
+      let lastError: GatewayError | undefined;
+      for (const address of addresses) {
+        const candidate = new Gateway({ address: address, token: host.token });
+        this.gateway = candidate;
+        try {
+          await candidate.check();
+          gateway = candidate;
+          break;
+        } catch (error) {
+          candidate.close();
+          if (generation !== this.connectionGeneration) return;
+          lastError = error instanceof GatewayError ? error : undefined;
+        }
+      }
+      if (generation !== this.connectionGeneration) return;
+      if (!gateway) throw lastError ?? new GatewayError('无法连接主机，请检查网关地址。');
       const sessions = await gateway.sessions();
       if (generation !== this.connectionGeneration) return;
+      const saved: HostProfile = { id: host.id, addresses: host.addresses, token: host.token,
+        lastAddress: gateway.connection.address };
+      const existing = this.profiles.some(profile => profile.id === saved.id);
+      this.profiles = existing ? this.profiles.map(profile => profile.id === saved.id ? saved : profile) :
+        [...this.profiles, saved];
+      this.activeHostId = saved.id;
       try {
-        await this.store?.save(connection);
+        await this.saveHosts();
       } catch {
         if (generation === this.connectionGeneration) this.errorText = '已连接。设备未能保存此主机。';
       }
       if (generation !== this.connectionGeneration) return;
-      this.address = connection.address;
+      this.address = gateway.connection.address;
+      this.token = '';
       this.sessions = sessions;
       this.connected = true;
       if (this.visible) this.startPoll(gateway);
     } catch (error) {
       if (generation !== this.connectionGeneration) return;
       this.errorText = error instanceof GatewayError ? error.message : '连接失败，请重新尝试。';
-      gateway.close();
+      this.gateway?.close();
       this.gateway = undefined;
     } finally {
       if (generation === this.connectionGeneration) this.connecting = false;
     }
   }
 
-  private async disconnect(): Promise<void> {
+  private resetConnection(): void {
     this.connectionGeneration++;
     this.pollGeneration++;
     this.gateway?.close();
@@ -184,7 +238,6 @@ struct Index {
     this.connected = false;
     this.sessions = [];
     this.errorText = '';
-    this.token = '';
     this.syncText = '';
     this.pendingRequests = [];
     this.selectedPending = '';
@@ -198,14 +251,98 @@ struct Index {
     this.createUnknown = false;
     this.createReceiptId = '';
     this.backToSessions();
+    this.removeHostId = '';
+  }
+
+  private saveHosts(): Promise<void> | undefined {
+    return this.store?.save({ profiles: this.profiles, activeId: this.activeHostId });
+  }
+
+  private async disconnect(): Promise<void> {
+    this.resetConnection();
+    this.address = '';
+    this.token = '';
+    this.activeHostId = '';
     this.connecting = true;
     try {
-      await this.store?.clear();
+      await this.saveHosts();
     } catch {
-      this.errorText = '无法清除设备上保存的主机。请稍后重试。';
+      this.errorText = '无法保存断开状态。';
     } finally {
       this.connecting = false;
     }
+  }
+
+  private async removeHost(id: string): Promise<void> {
+    if (this.connecting) return;
+    this.connecting = true;
+    const profiles = this.profiles.filter(profile => profile.id !== id);
+    const activeId = id === this.activeHostId ? '' : this.activeHostId;
+    try {
+      await this.store?.save({ profiles: profiles, activeId: activeId });
+      this.profiles = profiles;
+      this.activeHostId = activeId;
+      this.removeHostId = '';
+      this.errorText = '';
+    } catch {
+      this.errorText = '无法移除主机，请重试。';
+    } finally {
+      this.connecting = false;
+    }
+  }
+
+  private receivePairing(): void {
+    const link = this.pairingLink;
+    if (!link) return;
+    this.pairingLink = '';
+    this.reviewPairing(link);
+  }
+
+  private reviewPairing(link: string): void {
+    try {
+      this.pairing = parsePairingLink(link);
+      this.pairingInput = '';
+      this.showPairingInput = false;
+      this.errorText = '';
+    } catch {
+      this.errorText = '配对链接无效，请从主机管理页重新获取。';
+    }
+  }
+
+  private async scanPairing(): Promise<void> {
+    if (this.scanning) return;
+    const context = this.getUIContext().getHostContext();
+    if (!context) return;
+    this.scanning = true;
+    this.errorText = '';
+    try {
+      const result = await scanBarcode.startScanForResult(context, {
+        scanTypes: [scanCore.ScanType.QR_CODE], enableAlbum: true, enableMultiMode: false
+      });
+      this.reviewPairing(result.originalValue);
+    } catch (error) {
+      if ((error as BusinessError).code !== 1000500002) {
+        this.errorText = '无法打开或读取二维码，请使用配对链接。';
+        this.showPairingInput = true;
+      }
+    } finally {
+      this.scanning = false;
+    }
+  }
+
+  private async confirmPairing(): Promise<void> {
+    const pairing = this.pairing;
+    if (!pairing || this.connecting || this.readingHosts) return;
+    this.pairing = undefined;
+    this.token = '';
+    this.address = '';
+    await this.connectHost(this.profileFor(pairing, true), pairing.addresses[0]);
+    if (!this.connected && !this.pairing) this.pairing = pairing;
+  }
+
+  private cancelPairing(): void {
+    this.pairing = undefined;
+    this.errorText = '';
   }
 
   private async refreshSessions(): Promise<void> {
@@ -561,19 +698,85 @@ struct Index {
         Text('DSH Remote').fontSize(34).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
         Text('连接运行 DSH 的电脑，查看会话并继续对话。').fontSize(16).fontColor($r('app.color.muted'))
       }.alignItems(HorizontalAlign.Start).width('100%')
+      if (this.profiles.length > 0) {
+        Column({ space: 12 }) {
+          Text('已保存主机').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+          ForEach(this.profiles, (host: HostProfile) => {
+            Column({ space: 8 }) {
+              Text(host.addresses[0]).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+              if (host.addresses.length > 1) {
+                Text('另有 ' + (host.addresses.length - 1) + ' 个备用地址')
+                  .fontSize(13).fontColor($r('app.color.muted'))
+              }
+              if (this.removeHostId === host.id) {
+                Text('移除后需重新配对或填写访问令牌。').fontSize(13).fontColor($r('app.color.muted'))
+                Row({ space: 8 }) {
+                  Button('取消').type(ButtonType.Normal).enabled(!this.connecting).onClick(() => this.removeHostId = '')
+                  Button('确认移除').type(ButtonType.Normal).enabled(!this.connecting).onClick(() => { void this.removeHost(host.id); })
+                }
+              } else {
+                Row({ space: 8 }) {
+                  Button('连接').type(ButtonType.Normal).enabled(!this.connecting).onClick(() => { void this.connectHost(host); })
+                  Button('移除').type(ButtonType.Normal).enabled(!this.connecting).onClick(() => this.removeHostId = host.id)
+                }
+              }
+            }.width('100%').alignItems(HorizontalAlign.Start)
+          }, (host: HostProfile) => host.id + ':' + host.addresses.join('|'))
+        }.alignItems(HorizontalAlign.Start).width('100%').padding(18).backgroundColor($r('app.color.surface')).borderRadius(20)
+      }
+      Row({ space: 8 }) {
+        Button(this.scanning ? '正在扫码…' : '扫码配对').id('scan_pairing').enabled(!this.connecting && !this.scanning)
+          .onClick(() => { void this.scanPairing(); })
+        Button('粘贴配对链接').type(ButtonType.Normal).enabled(!this.connecting)
+          .onClick(() => {
+            this.showPairingInput = !this.showPairingInput;
+            if (!this.showPairingInput) this.pairingInput = '';
+          })
+      }.width('100%')
+      if (this.showPairingInput) {
+        Column({ space: 10 }) {
+          TextInput({ text: this.pairingInput, placeholder: '粘贴主机管理页提供的配对链接' }).type(InputType.Password)
+            .showPasswordIcon(false).enableAutoFill(false).maxLength(16384)
+            .onChange(value => this.pairingInput = value).enabled(!this.connecting)
+          Button('查看配对信息').enabled(!this.connecting && this.pairingInput.length > 0)
+            .onClick(() => this.reviewPairing(this.pairingInput))
+        }.alignItems(HorizontalAlign.Start).width('100%')
+      }
       Column({ space: 12 }) {
         Text('网关地址').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
         TextInput({ text: this.address, placeholder: 'http://电脑地址:8787' })
           .id('gateway_address').onChange(value => this.address = value).enabled(!this.connecting)
         Text('访问令牌').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
         TextInput({ text: this.token, placeholder: '从主机管理页复制' }).type(InputType.Password)
-          .id('gateway_token').onChange(value => this.token = value).enabled(!this.connecting)
+          .id('gateway_token').enableAutoFill(false).onChange(value => this.token = value).enabled(!this.connecting)
         Text('局域网可用 HTTP，公网请使用 HTTPS。').fontSize(13).fontColor($r('app.color.muted'))
         Button(this.connecting ? '正在连接…' : '连接主机').id('connect_gateway').width('100%')
-          .backgroundColor($r('app.color.accent')).enabled(!this.connecting).onClick(() => { void this.connect(); })
+          .backgroundColor($r('app.color.accent')).enabled(!this.connecting && !this.readingHosts)
+          .onClick(() => { void this.connect(); })
       }.alignItems(HorizontalAlign.Start).width('100%').padding(18).backgroundColor($r('app.color.surface')).borderRadius(20)
       this.alert()
     }.width('100%').constraintSize({ maxWidth: 560 }).padding({ left: 22, right: 22, top: 46, bottom: 22 })
+  }
+
+  @Builder
+  private pairingReview() {
+    Column({ space: 16 }) {
+      Text('配对主机').id('pairing_review').fontSize(28).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+      Text('确认这些地址来自你的 DSH Remote 主机管理页。连接时优先尝试第一个地址。')
+        .fontSize(15).fontColor($r('app.color.muted'))
+      ForEach(this.pairing?.addresses ?? [], (address: string) => {
+        Text(address).width('100%').fontSize(15).fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_ALL)
+      }, (address: string) => address)
+      if (this.pairing?.addresses.some(address => address.startsWith('http://'))) {
+        Text('局域网可用 HTTP，公网请使用 HTTPS。').fontSize(13).fontColor($r('app.color.muted'))
+      }
+      this.alert()
+      Row({ space: 10 }) {
+        Button('取消').type(ButtonType.Normal).onClick(() => this.cancelPairing())
+        Button('确认并连接').id('confirm_pairing').backgroundColor($r('app.color.accent'))
+          .enabled(!this.connecting && !this.readingHosts).onClick(() => { void this.confirmPairing(); })
+      }.width('100%')
+    }.alignItems(HorizontalAlign.Start).width('100%').constraintSize({ maxWidth: 560 }).padding(22)
   }
 
   @Builder
@@ -699,7 +902,7 @@ struct Index {
           Text(this.address).fontSize(13).fontColor($r('app.color.muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         Button('刷新').type(ButtonType.Normal).borderRadius(12).onClick(() => { void this.refreshSessions(); })
-        Button('断开').type(ButtonType.Normal).borderRadius(12).onClick(() => { void this.disconnect(); })
+        Button('主机').id('host_settings').type(ButtonType.Normal).borderRadius(12).onClick(() => { void this.disconnect(); })
       }.width('100%')
       Row({ space: 10 }) {
         Button('新建会话').id('open_create').backgroundColor($r('app.color.accent')).onClick(() => { void this.openCreate(); })
@@ -810,7 +1013,11 @@ struct Index {
 
   build() {
     Column() {
-      if (!this.connected) {
+      if (this.pairing) {
+        Scroll() {
+          this.pairingReview()
+        }.width('100%').height('100%').align(Alignment.Top)
+      } else if (!this.connected) {
         Scroll() {
           this.setup()
         }.width('100%').height('100%').align(Alignment.Top)

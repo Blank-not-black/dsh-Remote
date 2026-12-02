@@ -12,10 +12,10 @@
 
 | 区域 | 当前行为 |
 | --- | --- |
-| `entryability/EntryAbility.ets` | 启动 Stage 模型入口 |
-| `pages/Index.ets` | 主机连接、会话列表、按工作区和 Agent 类型新建、分段文本历史、文本发送、待处理与断线恢复提示 |
+| `entryability/EntryAbility.ets` | Stage 模型入口和配对深链接收 |
+| `pages/Index.ets` | 主机管理和配对、会话列表、按工作区和 Agent 类型新建、分段文本历史、文本发送、待处理与断线恢复提示 |
 | `components/QuestionForm.ets` | 主机提问的单选、多选和自定义回答 |
-| `services/ConnectionStore.ets` | 规范化 HTTP/HTTPS 网关地址，在设备 Preferences 保存一组地址和令牌 |
+| `services/ConnectionStore.ets` | 规范化 HTTP/HTTPS 网关地址、解析配对链接、在设备 Preferences 保存多主机及上次连接 |
 | `services/Gateway.ets` | 网关健康检查、Bearer RPC、操作回执、`/api/respond` 和带实例标识的 mux 长轮询 |
 | `services/Interactions.ets` | 待处理帧的申请、撤销和基线恢复 |
 | `services/AssistantPreview.ets` | 会话内的实时文本、思考块和旧版增量去重 |
@@ -28,7 +28,11 @@
 
 回复生成期间显示流式文本，思考过程可单独展开。支持新版网关的可替换预览快照和旧 DSH 的增量帧。已在无窗口模拟器联调验证预览增长、思考展开、正式回复接管、迟到预览丢弃、旧版增量去重和失败尝试清理。网关的新版增量转换另有协议回归测试。
 
-未决事项包括多主机和扫码配对、双通道 WebSocket、会话管理、Markdown、计划审阅专用界面、文件、平板布局、系统通知、后台任务及加密中转。当前阶段以模拟器和直连网关联调为验证范围，系统权限和设备兼容性需另做真机验证。
+支持手动填写、使用系统扫码界面或粘贴配对链接添加网关。系统打开 `dshremote://pair` 时，客户端列出二维码中的网关地址，用户确认后才连接。首个地址优先，健康检查失败时尝试同一配对的备用地址。客户端通过无凭据的健康检查选定返回 DSH Remote 状态的地址，再发送访问令牌。主机列表保留已认证的地址和令牌，同一地址使用不同令牌时分别保存。断开保留主机，移除主机会清除保存的凭据。
+
+无窗口模拟器已验证深链冷启动和前台接收、单地址链接、备用地址连接、已保存主机切换、重启恢复、移除和重写版单地址配置升级。扫码入口已调起系统相机授权界面，实际识别待真机验证。
+
+未决事项包括双通道 WebSocket、会话管理、Markdown、计划审阅专用界面、文件、平板布局、系统通知、后台任务及加密中转。当前阶段以模拟器和直连网关联调为验证范围，系统权限和设备兼容性需另做真机验证。
 
 `com.dshremote.app` 使用系统 ArkTS/ArkUI 与 SDK，侧载分发。提供手机和宽屏布局及主要远程会话能力；各端功能存在明确差异，不宣称全面对齐 Android。原长篇模块中的日期记录和技术演进保留在[开发历史](../archive/harmonyos-development-history.md)。
 
