@@ -81,3 +81,26 @@ test('HarmonyOS history joins plan calls and results across pages without creati
   history.clear()
   assert.deepEqual(history.records(), [])
 })
+
+test('HarmonyOS displays the newest authoritative plan state without guessing unsupported modes', async () => {
+  const { observedPlan, isObservedTarget } = await load('PlanMode')
+  assert.equal(observedPlan(undefined), undefined)
+  assert.equal(observedPlan({ pending: true }), undefined)
+  const opening = { sessionId: 'one', seq: 15, value: { active: false, pending: true } }
+  assert.deepEqual(observedPlan({ active: false }, 12, opening), { active: false, pending: true })
+  assert.equal(isObservedTarget(observedPlan({ active: false }, 12, opening), false), false)
+  const settled = { sessionId: 'one', seq: 16, value: { active: true, pending: false } }
+  assert.equal(isObservedTarget(observedPlan({ active: false }, undefined, settled), true), true)
+  assert.equal(observedPlan({ active: true }, 18, { ...settled, seq: 19, value: null }), undefined)
+  assert.deepEqual(observedPlan({ active: false }, 18, settled), { active: false, pending: false })
+})
+
+test('HarmonyOS plan command status rejects reused, unrelated and unidentified receipts', async () => {
+  const { samePlanCommand } = await load('PlanMode')
+  const initial = { id: 'start-1', command: 'plan', startedAt: 10, active: true, phase: 'running' }
+  assert.equal(samePlanCommand(initial, { ...initial, active: false, phase: 'complete' }), true)
+  assert.equal(samePlanCommand(initial, { ...initial, id: 'start-2' }), false)
+  assert.equal(samePlanCommand(initial, { ...initial, command: 'compact' }), false)
+  assert.equal(samePlanCommand({ ...initial, id: undefined }, { ...initial, id: undefined }), true)
+  assert.equal(samePlanCommand({ ...initial, id: undefined, startedAt: 0 }, { ...initial, startedAt: 0 }), false)
+})

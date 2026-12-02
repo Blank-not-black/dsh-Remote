@@ -12,6 +12,7 @@ import { HostFilesPage } from '../components/HostFilesPage';
 import { AssistantPreview, isAssistantChunk } from '../services/AssistantPreview';
 import { EventBatch, EventFeed, EventMode } from '../services/EventFeed';
 import { PlanHistory, PlanRecord, planOutcomeLabel } from '../services/PlanHistory';
+import { PlanObservation, PlanProjection, isObservedTarget, observedPlan, validSequence } from '../services/PlanMode';
 
 interface Message {
   seq: number;
@@ -22,6 +23,15 @@ interface Message {
 interface RunningState {
   sessionId: string;
   running: boolean;
+}
+
+type PlanChangePhase = 'sending' | 'awaiting' | 'unknown';
+
+interface PlanChange {
+  sessionId: string;
+  id: number;
+  target: boolean;
+  phase: PlanChangePhase;
 }
 
 function toMessage(event: SessionEvent): Message | undefined {
@@ -106,6 +116,10 @@ struct Index {
   @State private showFiles: boolean = false;
   @State private filesPath: string = '';
   @State private filesBack: number = 0;
+  @State private planEvents: PlanObservation[] = [];
+  @State private planChanges: PlanChange[] = [];
+  @State private planError: string = '';
+  private nextPlanChange: number = 0;
 
   private store?: ConnectionStore;
   private activeHostId: string = '';
@@ -286,6 +300,9 @@ struct Index {
     this.connected = false;
     this.showFiles = false;
     this.filesPath = '';
+    this.planEvents = [];
+    this.planChanges = [];
+    this.planError = '';
     this.sessions = [];
     this.archivedIds = [];
     this.archivesKnown = false;
@@ -408,6 +425,7 @@ struct Index {
       const sessions = await gateway.sessions();
       if (this.gateway === gateway && request === this.listGeneration) {
         this.sessions = sessions;
+        this.confirmPlanChanges();
         if (!this.active && !this.showCreate && !this.showPending) this.errorText = '';
       }
     } catch (error) {
@@ -452,6 +470,7 @@ struct Index {
     this.reasoningExpanded = false;
     this.errorText = '';
     this.sessionNotice = '';
+    this.planError = '';
     this.closeSessionActions();
   }
 
@@ -550,7 +569,95 @@ struct Index {
 
   private withTitle(session: Session, title: string): Session {
     return { sessionId: session.sessionId, title: title, name: session.name, workspace: session.workspace,
-      cwd: session.cwd, running: session.running, projections: { values: { title: title } } };
+      cwd: session.cwd, running: session.running, projections: { asOfSeq: session.projections?.asOfSeq,
+        values: { title: title, plan: session.projections?.values?.plan } } };
+  }
+
+  private planFor(sessionId: string): PlanProjection | undefined {
+    const catalog = this.sessions.find(session => session.sessionId === sessionId);
+    const session = catalog ?? (this.active?.sessionId === sessionId ? this.active : undefined);
+    const event = this.planEvents.find(item => item.sessionId === sessionId);
+    return observedPlan(session?.projections?.values?.plan, session?.projections?.asOfSeq, event);
+  }
+
+  private activePlan(): PlanProjection | undefined {
+    return this.active ? this.planFor(this.active.sessionId) : undefined;
+  }
+
+  private activePlanChange(): PlanChange | undefined {
+    return this.planChanges.find(item => item.sessionId === this.active?.sessionId);
+  }
+
+  private confirmPlanChanges(): void {
+    const pending = this.planChanges.filter(item =>
+      item.phase === 'sending' || !isObservedTarget(this.planFor(item.sessionId), item.target));
+    if (pending.length !== this.planChanges.length) this.planChanges = pending;
+  }
+
+  private planChangeIsCurrent(gateway: Gateway, change: PlanChange): boolean {
+    return this.gateway === gateway && this.planChanges.some(item => item.id === change.id);
+  }
+
+  private changePlanPhase(change: PlanChange, phase: PlanChangePhase): void {
+    this.planChanges = this.planChanges.map(item => item.id === change.id ?
+      { sessionId: change.sessionId, id: change.id, target: change.target, phase: phase } : item);
+  }
+
+  private removePlanChange(change: PlanChange): void {
+    this.planChanges = this.planChanges.filter(item => item.id !== change.id);
+  }
+
+  private async togglePlanMode(): Promise<void> {
+    const gateway = this.gateway;
+    const session = this.active;
+    const plan = this.activePlan();
+    if (!gateway || !session || !plan || plan.pending || this.isActiveArchived() || this.activePlanChange()) return;
+    this.planError = '';
+    const change: PlanChange = { sessionId: session.sessionId, id: ++this.nextPlanChange,
+      target: !plan.active, phase: 'sending' };
+    this.planChanges = [...this.planChanges, change];
+    try {
+      await gateway.executePlanMode(change.sessionId, change.target);
+      if (!this.planChangeIsCurrent(gateway, change)) return;
+      this.changePlanPhase(change, 'awaiting');
+      this.confirmPlanChanges();
+      for (let attempt = 0; attempt < 5 && this.planChangeIsCurrent(gateway, change); attempt++) {
+        await this.refreshSessions(false);
+        if (this.planChangeIsCurrent(gateway, change)) await new Promise<void>(resolve => setTimeout(resolve, 1000));
+      }
+      if (this.planChangeIsCurrent(gateway, change)) this.changePlanPhase(change, 'unknown');
+    } catch (error) {
+      if (!this.planChangeIsCurrent(gateway, change)) return;
+      if (isObservedTarget(this.planFor(change.sessionId), change.target)) {
+        this.removePlanChange(change);
+      } else if (error instanceof GatewayError && error.rejected) {
+        this.removePlanChange(change);
+        if (this.active?.sessionId === change.sessionId) {
+          this.planError = [404, 405].includes(error.status) ? '当前主机未提供计划模式命令接口。' : error.message;
+        }
+      } else {
+        this.changePlanPhase(change, 'unknown');
+        void this.refreshSessions(false);
+      }
+    }
+  }
+
+  private applyPlanEvents(batch: EventBatch): void {
+    const frames = [...(batch.baseline ?? []), ...batch.frames].filter(frame =>
+      frame?.payload?.type === 'session/projection' && frame.payload.key === 'plan' && !!frame.payload.sessionId);
+    if (!batch.reset && !frames.length) return;
+    const current = new Map<string, PlanObservation>();
+    if (!batch.reset) this.planEvents.forEach(item => current.set(item.sessionId, item));
+    for (const frame of frames) {
+      const payload = frame?.payload;
+      const sessionId = payload?.sessionId;
+      if (!payload || !sessionId) continue;
+      const prior = current.get(sessionId);
+      if (validSequence(prior?.seq) && (!validSequence(payload.seq) || (payload.seq ?? 0) < (prior?.seq ?? 0))) continue;
+      current.set(sessionId, { sessionId: sessionId, seq: payload.seq, value: payload.value });
+    }
+    this.planEvents = Array.from(current.values());
+    if (!batch.reset) this.confirmPlanChanges();
   }
 
   private openFiles(path: string = ''): void {
@@ -831,15 +938,16 @@ struct Index {
 
   private applyMux(batch: EventBatch): void {
     this.applyPending(batch);
+    this.applyPlanEvents(batch);
     const sessionId = this.active?.sessionId;
     if (sessionId) this.applyPreview(batch, sessionId);
     const reloadHistory = !!sessionId && (batch.resync || batch.frames.some(frame =>
       frame?.payload?.type === 'session/event' && frame.payload.sessionId === sessionId &&
         !!frame.payload.event && !isAssistantChunk(frame.payload.event.type)));
     const titleChanged = batch.frames.some(frame => frame?.payload?.type === 'session/projection' && frame.payload.key === 'title');
-    const reloadSessions = titleChanged || (!sessionId && (batch.resync || batch.frames.some(frame =>
+    const reloadSessions = titleChanged || batch.resync || (!sessionId && batch.frames.some(frame =>
       frame?.payload?.type === 'session/subscribed' ||
-        (frame?.payload?.type === 'session/event' && !!frame.payload.event && !isAssistantChunk(frame.payload.event.type)))));
+        (frame?.payload?.type === 'session/event' && !!frame.payload.event && !isAssistantChunk(frame.payload.event.type))));
     this.queueEventReads(reloadHistory, reloadSessions);
   }
 
@@ -1217,6 +1325,48 @@ struct Index {
   }
 
   @Builder
+  private planModeControl() {
+    if (this.activePlan() || this.activePlanChange() || this.planError) {
+      Column({ space: 6 }) {
+        Row({ space: 8 }) {
+          Text(this.planModeLabel()).fontSize(14).fontColor($r('app.color.muted')).layoutWeight(1)
+          if (this.activePlan() && !this.isActiveArchived()) {
+            Button(this.activePlan()?.active ? '退出计划模式' : '开启计划模式')
+              .id('toggle_plan_mode').type(ButtonType.Normal).borderRadius(10)
+              .enabled(!this.activePlan()?.pending && !this.activePlanChange())
+              .onClick(() => { void this.togglePlanMode(); })
+          }
+        }.width('100%')
+        if (this.activePlanChange()?.phase === 'unknown') {
+          Text('切换结果待核对。刷新模式可重新读取主机状态。')
+            .fontSize(13).fontColor($r('app.color.muted')).width('100%')
+          Row({ space: 8 }) {
+            Button('刷新模式').id('refresh_plan_mode').type(ButtonType.Normal)
+              .onClick(() => { void this.refreshSessions(false); })
+            Button('已核对，恢复切换').id('unlock_plan_mode').type(ButtonType.Normal).onClick(() => {
+              const change = this.activePlanChange();
+              if (change?.phase === 'unknown') this.removePlanChange(change);
+            })
+          }.width('100%')
+        }
+        if (this.planError) {
+          Text(this.planError).fontSize(13).fontColor($r('app.color.danger')).width('100%')
+        }
+      }.width('100%').padding(10).borderRadius(10).backgroundColor($r('app.color.surface'))
+    }
+  }
+
+  private planModeLabel(): string {
+    const change = this.activePlanChange();
+    if (change?.phase === 'sending') return '正在提交切换命令…';
+    if (change?.phase === 'awaiting') return '等待主机确认计划模式…';
+    const plan = this.activePlan();
+    if (!plan) return '等待主机提供计划模式状态';
+    if (plan.pending) return plan.active ? '计划模式正在退出…' : '计划模式正在开启…';
+    return plan.active ? '计划模式已开启' : '计划模式未开启';
+  }
+
+  @Builder
   private conversation() {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
@@ -1238,6 +1388,7 @@ struct Index {
       if (this.sessionNotice) {
         Text(this.sessionNotice).fontSize(14).fontColor($r('app.color.muted')).width('100%')
       }
+      this.planModeControl()
       Row({ space: 8 }) {
         Button('文件').id('open_session_files').type(ButtonType.Normal).onClick(() => this.openFiles(this.active?.cwd ?? ''))
         if (this.pendingRequests.some(item => item.sessionId === this.active?.sessionId)) {

@@ -1,4 +1,5 @@
 import type { AssistantSnapshot, LegacyAssistantData } from './AssistantPreview';
+import type { PlanProjection } from './PlanMode';
 
 export interface Choice {
   label: string;
@@ -47,6 +48,8 @@ interface LivePayload extends AssistantSnapshot {
   event?: LiveSessionEvent;
   replay?: boolean;
   key?: string;
+  value?: PlanProjection | null;
+  seq?: number;
   running?: boolean;
 }
 

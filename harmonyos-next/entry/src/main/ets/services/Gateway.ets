@@ -5,6 +5,7 @@ import { ClientResponse, LiveFrame, PendingResponse } from './Interactions';
 import { AssistantSnapshot, LegacyAssistantData } from './AssistantPreview';
 import type { PlanLogData, PlanLogEvent, PlanLogResult, PlanLogSource } from './PlanHistory';
 import { FileSnapshot, HostDirectory, HostPreview, rangeMatches } from './HostFiles';
+import { CommandOperation, PlanProjection, samePlanCommand } from './PlanMode';
 
 export interface Session {
   sessionId: string;
@@ -18,10 +19,12 @@ export interface Session {
 
 interface SessionProjections {
   values?: SessionProjectionValues;
+  asOfSeq?: number;
 }
 
 interface SessionProjectionValues {
   title?: string;
+  plan?: PlanProjection | null;
 }
 
 interface SessionList {
@@ -219,6 +222,19 @@ interface UploadCancellation {
   cancelled: boolean;
 }
 
+interface PlanCommandInput {
+  sessionId: string;
+  line: string;
+  async: boolean;
+}
+
+interface PlanCommandResponse {
+  ok: boolean;
+  executed?: boolean;
+  accepted?: boolean;
+  operation?: CommandOperation;
+}
+
 function uploadQuery(target: UploadTarget): string {
   return '?path=' + encodeURIComponent(target.path) + '&name=' + encodeURIComponent(target.name) +
     '&session=' + encodeURIComponent(target.session) + '&size=' + target.size;
@@ -402,6 +418,38 @@ export class Gateway {
     const result = await this.request<UploadCancellation>('/fs/upload-control' + uploadQuery(target) + '&action=cancel',
       http.RequestMethod.POST);
     if (result?.cancelled !== true) throw new GatewayError('主机暂未确认清理上传分片。');
+  }
+
+  async executePlanMode(sessionId: string, turnOn: boolean): Promise<void> {
+    const input: PlanCommandInput = { sessionId: sessionId, line: turnOn ? '/plan' : '/plan off', async: true };
+    const reply = await this.request<PlanCommandResponse>('/remote/api/command', http.RequestMethod.POST, input, 10000);
+    if (reply?.ok === false || reply?.executed === false) {
+      throw new GatewayError('主机未执行计划模式命令。', true);
+    }
+    if (reply?.ok !== true || reply.executed !== true) throw new GatewayError('未收到可确认的主机命令回执。');
+    if (reply.accepted !== true) return;
+    const first = reply.operation;
+    if (!first || !samePlanCommand(first, first)) throw new GatewayError('主机未提供可追踪的命令回执。');
+    const deadline = Date.now() + 15000;
+    let current = first;
+    while (current.active === true && Date.now() < deadline && !this.closed) {
+      await new Promise<void>(resolve => setTimeout(resolve, 400));
+      let status: PlanCommandResponse;
+      try {
+        status = await this.request<PlanCommandResponse>(
+          '/remote/api/command-status?sessionId=' + encodeURIComponent(sessionId), http.RequestMethod.GET, undefined, 4500);
+      } catch {
+        throw new GatewayError('暂时无法核对主机命令状态。');
+      }
+      if (status?.ok !== true || !status.operation || !samePlanCommand(first, status.operation)) {
+        throw new GatewayError('未收到匹配的主机命令状态。');
+      }
+      current = status.operation;
+    }
+    if (current.active === false && (current.phase === 'failed' || current.executed === false)) {
+      throw new GatewayError('主机未完成计划模式命令。', true);
+    }
+    if (current.active !== false || current.phase !== 'complete') throw new GatewayError('命令结果仍待主机确认。');
   }
 
   async check(): Promise<void> {
