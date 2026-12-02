@@ -1,16 +1,52 @@
 import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { Connection } from './ConnectionStore';
+import { ClientResponse, LiveFrame, PendingResponse } from './Interactions';
 
 export interface Session {
   sessionId: string;
   title?: string;
   name?: string;
   workspace?: string;
+  projections?: SessionProjections;
+}
+
+interface SessionProjections {
+  values?: SessionProjectionValues;
+}
+
+interface SessionProjectionValues {
+  title?: string;
 }
 
 interface SessionList {
   items: Session[];
+}
+
+export interface Workspace {
+  workspaceId: string;
+  title?: string;
+  path?: string;
+}
+
+export interface AgentPreset {
+  id: string;
+  name?: string;
+  broken?: boolean;
+  isDefault?: boolean;
+}
+
+interface WorkspaceList {
+  items: Workspace[];
+}
+
+interface PresetList {
+  presets: AgentPreset[];
+}
+
+interface CreateRequest {
+  workspaceId: string;
+  agentPreset?: string;
 }
 
 interface HealthCapabilities {
@@ -58,21 +94,13 @@ export interface HistoryPage {
   hasMore?: boolean;
 }
 
-interface LivePayload {
-  type: string;
-  sessionId?: string;
-}
-
-interface LiveFrame {
-  payload?: LivePayload;
-}
-
 interface PollEvent {
   event: LiveFrame;
 }
 
 export interface PollPage {
   latestSeq: number;
+  waitSupported?: boolean;
   epoch?: string;
   reset?: boolean;
   truncated?: boolean;
@@ -101,7 +129,7 @@ interface Envelope {
 
 interface ReceiptStart {
   method: string;
-  payload: Prompt;
+  payload: Object;
 }
 
 interface RpcResult {
@@ -116,6 +144,10 @@ interface RpcResponse {
 interface Receipt {
   phase: string;
   result?: RpcResponse;
+}
+
+interface RespondReceipt {
+  accepted: boolean;
 }
 
 interface Headers {
@@ -228,6 +260,44 @@ export class Gateway {
     return list.items.filter((session: Session) => typeof session?.sessionId === 'string' && session.sessionId.length > 0);
   }
 
+  async workspaces(): Promise<Workspace[]> {
+    const value = await this.rpc<WorkspaceList>('workspace.list', new Object());
+    if (!Array.isArray(value?.items)) {
+      throw new GatewayError('网关返回了无法读取的工作区列表。');
+    }
+    return value.items.filter(item => typeof item?.workspaceId === 'string' && item.workspaceId.length > 0);
+  }
+
+  async presets(): Promise<AgentPreset[]> {
+    const value = await this.rpc<PresetList>('agentPresets.list', new Object());
+    if (!Array.isArray(value?.presets)) return [];
+    const seen = new Set<string>();
+    return value.presets.filter((item: AgentPreset): boolean => {
+      if (typeof item?.id !== 'string' || !item.id || item.id.length > 200 || seen.has(item.id)) return false;
+      seen.add(item.id);
+      return true;
+    });
+  }
+
+  async create(workspaceId: string, presetId: string, onReceipt: (id: string) => void): Promise<Session> {
+    const request: CreateRequest = { workspaceId: workspaceId };
+    if (presetId) request.agentPreset = presetId;
+    const created = await this.write<Session>('session.create', request, onReceipt);
+    if (typeof created?.sessionId !== 'string' || !created.sessionId) {
+      throw new GatewayError('主机响应未能确认新会话。');
+    }
+    return created;
+  }
+
+  async respond(rpcId: string, value: PendingResponse): Promise<boolean> {
+    const body: ClientResponse = { type: 'client-response', rpcId: rpcId, result: { ok: true, value: value } };
+    const reply = await this.request<RespondReceipt>('/api/respond', http.RequestMethod.POST, body);
+    if (typeof reply?.accepted !== 'boolean') {
+      throw new GatewayError('网关未能确认处理结果。');
+    }
+    return reply.accepted;
+  }
+
   async history(sessionId: string, beforeSeq?: number): Promise<HistoryPage> {
     const query: HistoryQuery = { sessionId: sessionId, maxMessages: 40, beforeSeq: beforeSeq };
     const page = await this.rpc<HistoryPage>('session.history', query);
@@ -244,13 +314,16 @@ export class Gateway {
 
   async send(sessionId: string, text: string, onReceipt: (id: string) => void): Promise<void> {
     const prompt: Prompt = { sessionId: sessionId, mode: 'queue', content: [{ type: 'text', text: text }] };
+    await this.write<Object>('session.prompt', prompt, onReceipt);
+  }
+
+  private async write<T>(method: string, payload: Object, onReceipt: (id: string) => void): Promise<T> {
     if (!this.receipts) {
-      await this.rpc<Object>('session.prompt', prompt);
-      return;
+      return this.rpc<T>(method, payload);
     }
     const id = util.generateRandomUUID();
     const route = '/api/operations?id=' + id;
-    const body: ReceiptStart = { method: 'session.prompt', payload: prompt };
+    const body: ReceiptStart = { method: method, payload: payload };
     onReceipt(id);
     let receipt: Receipt | undefined;
     try {
@@ -263,8 +336,7 @@ export class Gateway {
     const deadline = Date.now() + 30000;
     while (!this.closed) {
       if (receipt?.phase === 'complete' || receipt?.phase === 'rejected') {
-        this.unwrap<Object>(receipt.result);
-        return;
+        return this.unwrap<T>(receipt.result);
       }
       if (receipt?.phase === 'unknown' || Date.now() >= deadline) {
         break;
@@ -278,6 +350,6 @@ export class Gateway {
         }
       }
     }
-    throw new GatewayError('发送结果待确认。请先查看对话，再决定是否重新发送。');
+    throw new GatewayError('操作结果待确认，请先检查主机状态。');
   }
 }

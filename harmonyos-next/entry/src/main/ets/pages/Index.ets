@@ -1,6 +1,8 @@
 import { common } from '@kit.AbilityKit';
 import { Connection, ConnectionStore, createConnection } from '../services/ConnectionStore';
-import { Gateway, GatewayError, HistoryPage, PollPage, Session, SessionEvent } from '../services/Gateway';
+import { AgentPreset, Gateway, GatewayError, HistoryPage, PollPage, Session, SessionEvent, Workspace } from '../services/Gateway';
+import { LiveFrame, PendingRequest, PendingResponse, QuestionAnswer, updatePending } from '../services/Interactions';
+import { QuestionForm } from '../components/QuestionForm';
 
 interface Message {
   seq: number;
@@ -28,7 +30,7 @@ function toMessage(event: SessionEvent): Message | undefined {
 }
 
 function sessionTitle(session: Session): string {
-  return session.title || session.name || '未命名会话';
+  return session.projections?.values?.title || session.title || session.name || '未命名会话';
 }
 
 @Entry
@@ -49,6 +51,20 @@ struct Index {
   @State private hasOlder: boolean = false;
   @State private sendUncertain: boolean = false;
   @State private receiptId: string = '';
+  @State private showCreate: boolean = false;
+  @State private createBusy: boolean = false;
+  @State private createUnknown: boolean = false;
+  @State private createReceiptId: string = '';
+  @State private workspaces: Workspace[] = [];
+  @State private presets: AgentPreset[] = [];
+  @State private selectedWorkspace: string = '';
+  @State private selectedPreset: string = '';
+  @State private showPending: boolean = false;
+  @State private pendingRequests: PendingRequest[] = [];
+  @State private selectedPending: string = '';
+  @State private pendingSession: string = '';
+  @State private pendingBusy: boolean = false;
+  @State private pendingFeedback: string = '';
 
   private store?: ConnectionStore;
   private gateway?: Gateway;
@@ -56,6 +72,7 @@ struct Index {
   private historyGeneration: number = 0;
   private listGeneration: number = 0;
   private pollGeneration: number = 0;
+  private createGeneration: number = 0;
   private visible: boolean = true;
   private oldestSeq: number | undefined = undefined;
   private readonly scroller: Scroller = new Scroller();
@@ -87,6 +104,14 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.showCreate) {
+      this.closeCreate();
+      return true;
+    }
+    if (this.showPending) {
+      this.closePending();
+      return true;
+    }
     if (!this.active) return false;
     this.backToSessions();
     return true;
@@ -155,6 +180,17 @@ struct Index {
     this.errorText = '';
     this.token = '';
     this.syncText = '';
+    this.pendingRequests = [];
+    this.selectedPending = '';
+    this.pendingSession = '';
+    this.showPending = false;
+    this.pendingFeedback = '';
+    this.pendingBusy = false;
+    this.createGeneration++;
+    this.showCreate = false;
+    this.createBusy = false;
+    this.createUnknown = false;
+    this.createReceiptId = '';
     this.backToSessions();
     this.connecting = true;
     try {
@@ -174,7 +210,7 @@ struct Index {
       const sessions = await gateway.sessions();
       if (this.gateway === gateway && request === this.listGeneration) {
         this.sessions = sessions;
-        if (!this.active) this.errorText = '';
+        if (!this.active && !this.showCreate && !this.showPending) this.errorText = '';
       }
     } catch (error) {
       if (!this.active && this.gateway === gateway && request === this.listGeneration) {
@@ -201,6 +237,136 @@ struct Index {
     this.backToSessions();
     this.active = session;
     void this.refreshHistory(false);
+  }
+
+  private async openCreate(): Promise<void> {
+    const gateway = this.gateway;
+    if (!gateway || this.showCreate) return;
+    const generation = ++this.createGeneration;
+    this.showCreate = true;
+    this.createBusy = true;
+    this.errorText = '';
+    this.workspaces = [];
+    this.presets = [];
+    this.selectedWorkspace = '';
+    this.selectedPreset = '';
+    try {
+      const workspaces = await gateway.workspaces();
+      if (this.gateway !== gateway || generation !== this.createGeneration) return;
+      this.workspaces = workspaces;
+      this.selectedWorkspace = workspaces[0]?.workspaceId ?? '';
+      try {
+        const presets = await gateway.presets();
+        if (this.gateway === gateway && generation === this.createGeneration) this.presets = presets;
+      } catch {
+        // Hosts without a preset catalog still choose their own default.
+      }
+    } catch (error) {
+      if (this.gateway === gateway && generation === this.createGeneration) {
+        this.errorText = error instanceof GatewayError ? error.message : '无法读取主机工作区。';
+      }
+    } finally {
+      if (this.gateway === gateway && generation === this.createGeneration) this.createBusy = false;
+    }
+  }
+
+  private closeCreate(): void {
+    if (this.createBusy) return;
+    this.createGeneration++;
+    this.showCreate = false;
+    this.errorText = '';
+    if (this.createUnknown) void this.refreshSessions();
+  }
+
+  private async createSession(): Promise<void> {
+    const gateway = this.gateway;
+    if (!gateway || !this.selectedWorkspace || this.createBusy || this.createUnknown) return;
+    const generation = this.createGeneration;
+    this.createBusy = true;
+    this.errorText = '';
+    this.createReceiptId = '';
+    try {
+      const session = await gateway.create(this.selectedWorkspace, this.selectedPreset, (id: string): void => {
+        if (this.gateway === gateway && generation === this.createGeneration) this.createReceiptId = id;
+      });
+      if (this.gateway !== gateway || generation !== this.createGeneration) return;
+      this.createReceiptId = '';
+      this.showCreate = false;
+      this.sessions = [session, ...this.sessions.filter(item => item.sessionId !== session.sessionId)];
+      this.openSession(session);
+      void this.refreshSessions();
+    } catch (error) {
+      if (this.gateway !== gateway || generation !== this.createGeneration) return;
+      this.createUnknown = !(error instanceof GatewayError && error.rejected);
+      this.errorText = this.createUnknown ? '创建结果待确认。请返回并核对会话列表。' :
+        (error instanceof GatewayError ? error.message : '无法创建会话。');
+      if (!this.createUnknown) this.createReceiptId = '';
+    } finally {
+      if (this.gateway === gateway && generation === this.createGeneration) this.createBusy = false;
+    }
+  }
+
+  private openPending(sessionId: string = ''): void {
+    this.selectedPending = '';
+    this.pendingFeedback = '';
+    this.errorText = '';
+    this.showPending = true;
+    this.pendingSession = sessionId;
+    const requests = this.visiblePending();
+    if (requests.length === 1) this.selectedPending = requests[0].key;
+  }
+
+  private visiblePending(): PendingRequest[] {
+    return this.pendingRequests.filter(item => !this.pendingSession || item.sessionId === this.pendingSession);
+  }
+
+  private closePending(): void {
+    if (this.pendingBusy) return;
+    if (this.selectedPending) this.selectedPending = '';
+    else this.showPending = false;
+    this.errorText = '';
+  }
+
+  private async submitPending(request: PendingRequest, value: PendingResponse): Promise<void> {
+    const gateway = this.gateway;
+    if (!gateway || this.pendingBusy || !this.pendingRequests.some(item => item.key === request.key && item.rpcId === request.rpcId)) return;
+    this.pendingBusy = true;
+    this.errorText = '';
+    try {
+      const accepted = await gateway.respond(request.rpcId, value);
+      if (this.gateway !== gateway) return;
+      this.pendingRequests = this.pendingRequests.filter(item => item.key !== request.key || item.rpcId !== request.rpcId);
+      this.selectedPending = '';
+      this.pendingFeedback = accepted ? '主机已接收处理结果。' : '主机已不再等待此请求。';
+      if (this.active?.sessionId === request.sessionId) void this.refreshHistory(false);
+    } catch (error) {
+      if (this.gateway === gateway) this.errorText = error instanceof GatewayError ? error.message : '未能确认处理结果。';
+    } finally {
+      if (this.gateway === gateway) this.pendingBusy = false;
+    }
+  }
+
+  private answer(request: PendingRequest, answers: QuestionAnswer[]): void {
+    if (answers.length > 0) void this.submitPending(request, { sessionId: request.sessionId, answer: { answers: answers } });
+  }
+
+  private decide(request: PendingRequest, allow: boolean): void {
+    void this.submitPending(request, {
+      sessionId: request.sessionId, approvalId: request.approvalId, outcome: allow ? 'allowed-once' : 'rejected'
+    });
+  }
+
+  private applyPending(page: PollPage, initial: boolean): void {
+    const frames: LiveFrame[] = [];
+    const baseline = initial && Array.isArray(page.baseline);
+    if (baseline) frames.push(...(page.baseline ?? []));
+    else for (const record of page.events) if (record?.event) frames.push(record.event);
+    if (!initial && frames.length === 0) return;
+    this.pendingRequests = updatePending(initial ? [] : this.pendingRequests, frames);
+    if (!this.pendingBusy && this.selectedPending && !this.pendingRequests.some(item => item.key === this.selectedPending)) {
+      this.selectedPending = '';
+      this.pendingFeedback = '主机已处理或取消该请求。';
+    }
   }
 
   private applyHistory(page: HistoryPage, older: boolean, initial: boolean): void {
@@ -239,10 +405,10 @@ struct Index {
       const page = await gateway.history(session.sessionId, older ? this.oldestSeq : undefined);
       if (this.gateway === gateway && generation === this.historyGeneration) {
         this.applyHistory(page, older, initial);
-        if (!this.sendUncertain && !this.sending) this.errorText = '';
+        if (!this.showPending && !this.sendUncertain && !this.sending) this.errorText = '';
       }
     } catch (error) {
-      if (this.gateway === gateway && generation === this.historyGeneration) {
+      if (!this.showPending && this.gateway === gateway && generation === this.historyGeneration) {
         this.errorText = error instanceof GatewayError ? error.message : '无法更新会话历史。';
       }
     } finally {
@@ -270,6 +436,7 @@ struct Index {
         const recovered = delay > 0;
         const reset = page.reset === true || page.truncated === true || page.latestSeq < since ||
           (!!epoch && !!page.epoch && epoch !== page.epoch);
+        this.applyPending(page, first || reset);
         since = page.latestSeq;
         epoch = page.epoch ?? '';
         delay = 0;
@@ -282,6 +449,9 @@ struct Index {
           await this.refreshSessions();
         }
         first = false;
+        if (page.waitSupported === false && page.events.length === 0) {
+          await new Promise<void>((resolve: () => void) => setTimeout(resolve, 1500));
+        }
       } catch {
         if (this.gateway !== gateway || generation !== this.pollGeneration) return;
         this.syncText = '连接中断，正在重试';
@@ -352,6 +522,120 @@ struct Index {
   }
 
   @Builder
+  private createForm() {
+    Column({ space: 14 }) {
+      Row({ space: 12 }) {
+        Button('返回').type(ButtonType.Normal).borderRadius(12).enabled(!this.createBusy).onClick(() => this.closeCreate())
+        Text('新建会话').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
+      }.width('100%')
+      this.alert()
+      if (this.createUnknown) {
+        Text('请核对主机的会话列表后再试。').fontSize(14).fontColor($r('app.color.muted'))
+        if (this.createReceiptId) Text('操作编号 ' + this.createReceiptId).fontSize(13).fontColor($r('app.color.muted'))
+        Button('已核对，恢复创建').enabled(!this.createBusy).onClick(() => {
+          this.createUnknown = false;
+          this.createReceiptId = '';
+          this.errorText = '';
+        })
+      }
+      Scroll() {
+        Column({ space: 10 }) {
+          Text('工作区').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+          if (this.workspaces.length === 0) {
+            Text(this.createBusy ? '正在读取工作区…' : '主机暂无可选工作区').fontSize(14).fontColor($r('app.color.muted'))
+          }
+          ForEach(this.workspaces, (item: Workspace) => {
+            Column({ space: 4 }) {
+              Text(item.title || item.path || '未命名工作区').fontSize(16).fontColor($r('app.color.ink'))
+              if (item.title && item.path) Text(item.path).fontSize(13).fontColor($r('app.color.muted'))
+            }.width('100%').alignItems(HorizontalAlign.Start).padding(13).borderRadius(12)
+              .backgroundColor(this.selectedWorkspace === item.workspaceId ? $r('app.color.bubble') : $r('app.color.surface'))
+              .onClick(() => { if (!this.createBusy) this.selectedWorkspace = item.workspaceId; })
+          }, (item: Workspace): string => item.workspaceId)
+          Text('对话类型').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).margin({ top: 7 })
+          Button('跟随主机默认').type(ButtonType.Normal).borderRadius(12).width('100%')
+            .fontColor(this.selectedPreset === '' ? Color.White : $r('app.color.ink'))
+            .backgroundColor(this.selectedPreset === '' ? $r('app.color.accent') : $r('app.color.surface'))
+            .enabled(!this.createBusy).onClick(() => { this.selectedPreset = ''; })
+          ForEach(this.presets, (item: AgentPreset) => {
+            Button((item.name || item.id) + (item.isDefault ? '（主机默认）' : '') + (item.broken ? ' · 暂不可用' : ''))
+              .type(ButtonType.Normal).borderRadius(12).width('100%')
+              .fontColor(this.selectedPreset === item.id ? Color.White : $r('app.color.ink'))
+              .backgroundColor(this.selectedPreset === item.id ? $r('app.color.accent') : $r('app.color.surface'))
+              .enabled(!this.createBusy && !item.broken).onClick(() => { this.selectedPreset = item.id; })
+          }, (item: AgentPreset): string => item.id)
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }.width('100%').layoutWeight(1).align(Alignment.Top)
+      Button(this.createBusy ? '处理中…' : '创建会话').id('create_session').width('100%')
+        .backgroundColor($r('app.color.accent')).enabled(!!this.selectedWorkspace && !this.createBusy && !this.createUnknown)
+        .onClick(() => { void this.createSession(); })
+    }.width('100%').height('100%').constraintSize({ maxWidth: 720 }).padding(18)
+  }
+
+  @Builder
+  private pendingForm() {
+    Column({ space: 14 }) {
+      Row({ space: 12 }) {
+        Button('返回').type(ButtonType.Normal).borderRadius(12).enabled(!this.pendingBusy).onClick(() => this.closePending())
+        Text('待处理').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
+      }.width('100%')
+      this.alert()
+      if (this.pendingFeedback) {
+        Text(this.pendingFeedback).width('100%').fontSize(14).fontColor($r('app.color.muted'))
+      }
+      Scroll() {
+        Column({ space: 12 }) {
+          if (!this.selectedPending) {
+            if (this.visiblePending().length === 0) {
+              Text('当前没有待处理请求').fontSize(16).fontColor($r('app.color.muted'))
+            }
+            ForEach(this.visiblePending(), (request: PendingRequest) => {
+              Column({ space: 6 }) {
+                Text(request.title).fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+                Text(this.pendingSessionTitle(request.sessionId)).fontSize(13).fontColor($r('app.color.muted')).maxLines(2)
+              }.width('100%').padding(14).borderRadius(14).alignItems(HorizontalAlign.Start)
+                .backgroundColor($r('app.color.surface')).onClick(() => {
+                  this.selectedPending = request.key;
+                  this.pendingFeedback = '';
+                  this.errorText = '';
+                })
+            }, (request: PendingRequest): string => request.key + ':' + request.rpcId)
+          } else {
+            ForEach(this.pendingRequests.filter(item => item.key === this.selectedPending), (request: PendingRequest) => {
+              Column({ space: 10 }) {
+                Text(request.title).fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+                Text(this.pendingSessionTitle(request.sessionId)).fontSize(13).fontColor($r('app.color.muted'))
+                if (request.kind === 'approval') {
+                  Text(request.detail || '主机没有提供更多审批详情。').fontSize(15).fontColor($r('app.color.ink'))
+                    .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE).width('100%')
+                    .padding(12).backgroundColor($r('app.color.surface')).borderRadius(12)
+                  Row({ space: 8 }) {
+                    Button('拒绝').id('reject_approval').enabled(!this.pendingBusy).onClick(() => this.decide(request, false))
+                    Button('允许一次').id('allow_approval').backgroundColor($r('app.color.accent'))
+                      .enabled(!this.pendingBusy).onClick(() => this.decide(request, true))
+                  }
+                } else {
+                  QuestionForm({
+                    questions: request.questions, busy: this.pendingBusy,
+                    onSubmit: (answers: QuestionAnswer[]): void => this.answer(request, answers)
+                  })
+                }
+              }.alignItems(HorizontalAlign.Start).width('100%')
+            }, (request: PendingRequest): string => request.key + ':' + request.rpcId)
+          }
+        }.width('100%').padding({ bottom: 20 }).alignItems(HorizontalAlign.Start)
+      }.width('100%').layoutWeight(1).align(Alignment.Top)
+    }.width('100%').height('100%').constraintSize({ maxWidth: 720 }).padding(18)
+  }
+
+  private pendingSessionTitle(sessionId: string): string {
+    const session = this.sessions.find(item => item.sessionId === sessionId);
+    if (session) return sessionTitle(session);
+    if (this.active?.sessionId === sessionId) return sessionTitle(this.active);
+    return sessionId;
+  }
+
+  @Builder
   private sessionList() {
     Column({ space: 14 }) {
       Row({ space: 10 }) {
@@ -361,6 +645,12 @@ struct Index {
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         Button('刷新').type(ButtonType.Normal).borderRadius(12).onClick(() => { void this.refreshSessions(); })
         Button('断开').type(ButtonType.Normal).borderRadius(12).onClick(() => { void this.disconnect(); })
+      }.width('100%')
+      Row({ space: 10 }) {
+        Button('新建会话').id('open_create').backgroundColor($r('app.color.accent')).onClick(() => { void this.openCreate(); })
+        if (this.pendingRequests.length > 0) {
+          Button('待处理 ' + this.pendingRequests.length).id('open_pending').onClick(() => this.openPending())
+        }
       }.width('100%')
       if (this.syncText) {
         Text(this.syncText).width('100%').fontSize(13).fontColor($r('app.color.muted'))
@@ -389,10 +679,13 @@ struct Index {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
         Button('返回').type(ButtonType.Normal).borderRadius(12).onClick(() => this.backToSessions())
-        Text(this.active ? sessionTitle(this.active) : '').layoutWeight(1).fontSize(19)
+        Text(this.active ? this.pendingSessionTitle(this.active.sessionId) : '').layoutWeight(1).fontSize(19)
           .fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         Button('刷新').type(ButtonType.Normal).borderRadius(12).onClick(() => { void this.refreshHistory(false); })
       }.width('100%')
+      if (this.pendingRequests.some(item => item.sessionId === this.active?.sessionId)) {
+        Button('查看待处理请求').id('open_session_pending').onClick(() => this.openPending(this.active?.sessionId))
+      }
       this.alert()
       if (this.sendUncertain) {
         Column({ space: 5 }) {
@@ -445,6 +738,10 @@ struct Index {
         Scroll() {
           this.setup()
         }.width('100%').height('100%').align(Alignment.Top)
+      } else if (this.showCreate) {
+        this.createForm()
+      } else if (this.showPending) {
+        this.pendingForm()
       } else if (this.active) {
         this.conversation()
       } else {

@@ -1,0 +1,68 @@
+import { Choice, Question, QuestionAnswer } from '../services/Interactions';
+
+@Component
+export struct QuestionForm {
+  @Prop questions: Question[] = [];
+  @Prop busy: boolean = false;
+  onSubmit: (answers: QuestionAnswer[]) => void = () => {};
+  @State private answers: QuestionAnswer[] = [];
+
+  private selected(id: string, label: string): boolean {
+    return this.answers.find(item => item.id === id)?.selected.includes(label) === true;
+  }
+
+  private change(question: Question, selection?: string, text?: string): void {
+    const current = this.answers.find(item => item.id === question.id);
+    let selected = current?.selected ?? [];
+    if (selection !== undefined) {
+      if (selected.includes(selection)) selected = selected.filter(item => item !== selection);
+      else selected = question.multiSelect ? [...selected, selection] : [selection];
+    }
+    const custom = text ?? current?.custom;
+    const answer: QuestionAnswer = { id: question.id, selected: selected, custom: custom };
+    this.answers = [...this.answers.filter(item => item.id !== question.id), answer];
+  }
+
+  private result(): QuestionAnswer[] {
+    return this.questions.map((question: Question): QuestionAnswer => {
+      const draft = this.answers.find(item => item.id === question.id);
+      const selected = (draft?.selected ?? []).filter(label => Array.isArray(question.options) &&
+        question.options.some(option => option?.label === label));
+      return { id: question.id, selected: question.multiSelect ? selected : selected.slice(0, 1),
+        custom: draft?.custom?.trim() || undefined };
+    }).filter(item => item.selected.length > 0 || !!item.custom);
+  }
+
+  build() {
+    Column({ space: 12 }) {
+      ForEach(this.questions, (question: Question) => {
+        Column({ space: 8 }) {
+          if (question.header) {
+            Text(question.header).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+          }
+          Text(question.question).fontSize(15).fontColor($r('app.color.ink')).width('100%')
+          if (Array.isArray(question.options)) {
+            ForEach(question.options.filter((option: Choice): boolean => typeof option?.label === 'string' && !!option.label),
+              (option: Choice) => {
+                Column({ space: 2 }) {
+                  Button(option.label)
+                    .type(ButtonType.Normal).borderRadius(10).width('100%').enabled(!this.busy)
+                    .fontColor(this.selected(question.id, option.label) ? Color.White : $r('app.color.ink'))
+                    .backgroundColor(this.selected(question.id, option.label) ? $r('app.color.accent') : $r('app.color.bubble'))
+                    .onClick(() => this.change(question, option.label))
+                  if (option.description) {
+                    Text(option.description).fontSize(13).fontColor($r('app.color.muted'))
+                  }
+                }.alignItems(HorizontalAlign.Start).width('100%')
+              }, (option: Choice): string => option.label)
+          }
+          TextArea({ text: this.answers.find(item => item.id === question.id)?.custom ?? '', placeholder: '自定义回答' })
+            .constraintSize({ minHeight: 54, maxHeight: 120 }).enabled(!this.busy)
+            .onChange((value: string): void => this.change(question, undefined, value))
+        }.width('100%').alignItems(HorizontalAlign.Start).padding(12).backgroundColor($r('app.color.surface')).borderRadius(12)
+      }, (question: Question): string => question.id)
+      Button(this.busy ? '提交中…' : '提交回答').id('submit_question').backgroundColor($r('app.color.accent'))
+        .enabled(!this.busy && this.result().length > 0).onClick(() => this.onSubmit(this.result()))
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+}
