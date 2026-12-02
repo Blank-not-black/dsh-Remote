@@ -1,0 +1,94 @@
+export enum SessionAction {
+  None,
+  Rename,
+  Stop,
+  Archive,
+  Restore
+}
+
+@Component
+export struct SessionActions {
+  @Prop title: string = '';
+  @Prop archived: boolean = false;
+  @Prop busy: boolean = false;
+  @Prop uncertain: boolean = false;
+  @Prop receiptId: string = '';
+  @Prop feedback: string = '';
+  onClose: () => void = () => {};
+  onSubmit: (action: SessionAction, title: string) => void = () => {};
+  onVerified: () => void = () => {};
+  @State private action: SessionAction = SessionAction.None;
+  @State private newTitle: string = '';
+
+  private choose(action: SessionAction): void {
+    this.action = action;
+    if (action === SessionAction.Rename) this.newTitle = this.title;
+  }
+
+  private confirmation(): string {
+    switch (this.action) {
+      case SessionAction.Stop: return '请求主机停止当前这轮运行？';
+      case SessionAction.Archive: return '归档后，可在「已归档」中查看历史或恢复会话。';
+      case SessionAction.Restore: return '将该会话移回日常会话列表？';
+      default: return '';
+    }
+  }
+
+  private actionLabel(): string {
+    switch (this.action) {
+      case SessionAction.Rename: return '保存名称';
+      case SessionAction.Stop: return '确认停止';
+      case SessionAction.Archive: return '确认归档';
+      case SessionAction.Restore: return '确认恢复';
+      default: return '';
+    }
+  }
+
+  build() {
+    Scroll() {
+      Column({ space: 16 }) {
+        Row({ space: 10 }) {
+          Button('返回').type(ButtonType.Normal).enabled(!this.busy && !this.uncertain)
+            .onClick(() => this.onClose())
+          Text('会话操作').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        }.width('100%')
+        Text(this.title).fontSize(16).fontColor($r('app.color.muted')).width('100%')
+        if (this.feedback) {
+          Text(this.feedback).fontSize(14).fontColor($r('app.color.danger')).width('100%')
+        }
+        if (this.uncertain) {
+          if (this.receiptId) {
+            Text('操作编号 ' + this.receiptId).fontSize(13).fontColor($r('app.color.muted')).width('100%')
+          }
+          Button('返回会话核对').id('verify_session_action').onClick(() => this.onVerified())
+        } else if (this.action === SessionAction.None) {
+          if (this.archived) {
+            Button('恢复会话').id('action_restore').type(ButtonType.Normal).width('100%')
+              .onClick(() => this.choose(SessionAction.Restore))
+          } else {
+            Button('重命名').id('action_rename').type(ButtonType.Normal).width('100%')
+              .onClick(() => this.choose(SessionAction.Rename))
+            Button('停止本轮').id('action_stop').type(ButtonType.Normal).width('100%')
+              .onClick(() => this.choose(SessionAction.Stop))
+            Button('归档会话').id('action_archive').type(ButtonType.Normal).width('100%')
+              .onClick(() => this.choose(SessionAction.Archive))
+          }
+        } else {
+          if (this.action === SessionAction.Rename) {
+            TextInput({ text: this.newTitle, placeholder: '输入新的会话名称' })
+              .id('action_title').maxLength(160).enabled(!this.busy).onChange(value => this.newTitle = value)
+          } else {
+            Text(this.confirmation()).fontSize(15).fontColor($r('app.color.ink')).width('100%')
+          }
+          Row({ space: 8 }) {
+            Button('取消').type(ButtonType.Normal).enabled(!this.busy).onClick(() => this.choose(SessionAction.None))
+            Button(this.busy ? '正在提交…' : this.actionLabel()).id('confirm_session_action')
+              .backgroundColor($r('app.color.accent'))
+              .enabled(!this.busy && (this.action !== SessionAction.Rename || !!this.newTitle.trim()))
+              .onClick(() => this.onSubmit(this.action, this.newTitle.trim()))
+          }.width('100%')
+        }
+      }.width('100%').constraintSize({ maxWidth: 560 }).alignItems(HorizontalAlign.Start).padding(20)
+    }.width('100%').height('100%').align(Alignment.Top)
+  }
+}

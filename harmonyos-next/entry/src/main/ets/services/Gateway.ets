@@ -9,6 +9,7 @@ export interface Session {
   title?: string;
   name?: string;
   workspace?: string;
+  running?: boolean;
   projections?: SessionProjections;
 }
 
@@ -39,6 +40,7 @@ export interface AgentPreset {
 
 interface WorkspaceList {
   items: Workspace[];
+  archivedSessionIds?: string[];
 }
 
 interface PresetList {
@@ -48,6 +50,24 @@ interface PresetList {
 interface CreateRequest {
   workspaceId: string;
   agentPreset?: string;
+}
+
+interface SessionTarget {
+  sessionId: string;
+}
+
+interface RenameSessionRequest extends SessionTarget {
+  title: string;
+}
+
+interface RenameSessionReply {
+  title?: string;
+  accepted?: boolean;
+}
+
+interface ArchiveReply {
+  archived?: boolean;
+  archivedSessionIds?: string[];
 }
 
 interface HealthCapabilities {
@@ -274,6 +294,12 @@ export class Gateway {
     return value.items.filter(item => typeof item?.workspaceId === 'string' && item.workspaceId.length > 0);
   }
 
+  async archives(): Promise<string[] | undefined> {
+    const value = await this.rpc<WorkspaceList>('workspace.list', new Object());
+    return Array.isArray(value?.archivedSessionIds) ?
+      value.archivedSessionIds.filter(id => typeof id === 'string' && !!id) : undefined;
+  }
+
   async presets(): Promise<AgentPreset[]> {
     const value = await this.rpc<PresetList>('agentPresets.list', new Object());
     if (!Array.isArray(value?.presets)) return [];
@@ -313,14 +339,45 @@ export class Gateway {
     return page;
   }
 
-  poll(since: number, epoch: string): Promise<PollPage> {
-    const route = '/api/events.poll?kind=mux&wait=25000&since=' + since + '&epoch=' + encodeURIComponent(epoch);
+  poll(kind: 'mux' | 'host', since: number, epoch: string): Promise<PollPage> {
+    const route = '/api/events.poll?kind=' + kind + '&wait=25000&since=' + since + '&epoch=' + encodeURIComponent(epoch);
     return this.request<PollPage>(route, http.RequestMethod.GET, undefined, 32000);
   }
 
   async send(sessionId: string, text: string, onReceipt: (id: string) => void): Promise<void> {
     const prompt: Prompt = { sessionId: sessionId, mode: 'queue', content: [{ type: 'text', text: text }] };
     await this.write<Object>('session.prompt', prompt, onReceipt);
+  }
+
+  async rename(sessionId: string, title: string, onReceipt: (id: string) => void): Promise<string> {
+    const request: RenameSessionRequest = { sessionId: sessionId, title: title };
+    const result = await this.write<RenameSessionReply>('session.rename', request, onReceipt);
+    if (typeof result?.title === 'string' && result.title.trim()) return result.title;
+    if (result?.accepted === true) return title;
+    const actual = (await this.sessions()).find(session => session.sessionId === sessionId);
+    if ((actual?.projections?.values?.title ?? actual?.title ?? actual?.name) === title) return title;
+    throw new GatewayError('主机未确认新名称。');
+  }
+
+  async stop(sessionId: string, onReceipt: (id: string) => void): Promise<void> {
+    const request: SessionTarget = { sessionId: sessionId };
+    const result = await this.write<RespondReceipt>('session.cancel', request, onReceipt);
+    if (result?.accepted !== true) {
+      throw new GatewayError('主机未接受停止请求。', result?.accepted === false);
+    }
+  }
+
+  async archive(sessionId: string, archive: boolean, onReceipt: (id: string) => void): Promise<string[] | undefined> {
+    const request: SessionTarget = { sessionId: sessionId };
+    const result = archive ? await this.write<ArchiveReply>('workspace.archiveSession', request, onReceipt) :
+      await this.rpc<ArchiveReply>('workspace.unarchiveSession', request);
+    if (Array.isArray(result?.archivedSessionIds) && result.archivedSessionIds.includes(sessionId) === archive) {
+      return result.archivedSessionIds;
+    }
+    if (archive && result?.archived === true) return undefined;
+    const current = await this.archives();
+    if (current && current.includes(sessionId) === archive) return current;
+    throw new GatewayError('主机未确认归档状态。');
   }
 
   private async write<T>(method: string, payload: Object, onReceipt: (id: string) => void): Promise<T> {

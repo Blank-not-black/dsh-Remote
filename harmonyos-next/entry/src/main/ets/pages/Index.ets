@@ -6,12 +6,18 @@ import { ConnectionStore, HostProfile, PAIRING_LINK_KEY, Pairing, createConnecti
 import { AgentPreset, Gateway, GatewayError, HistoryPage, PollPage, Session, SessionEvent, Workspace } from '../services/Gateway';
 import { LiveFrame, PendingRequest, PendingResponse, QuestionAnswer, updatePending } from '../services/Interactions';
 import { QuestionForm } from '../components/QuestionForm';
+import { SessionAction, SessionActions } from '../components/SessionActions';
 import { AssistantPreview, isAssistantChunk } from '../services/AssistantPreview';
 
 interface Message {
   seq: number;
   user: boolean;
   text: string;
+}
+
+interface RunningState {
+  sessionId: string;
+  running: boolean;
 }
 
 function toMessage(event: SessionEvent): Message | undefined {
@@ -53,6 +59,10 @@ struct Index {
   @State private connected: boolean = false;
   @State private connecting: boolean = false;
   @State private sessions: Session[] = [];
+  @State private archivedIds: string[] = [];
+  @State private archivesKnown: boolean = false;
+  @State private showArchived: boolean = false;
+  @State private runningStates: RunningState[] = [];
   @State private active: Session | undefined = undefined;
   @State private messages: Message[] = [];
   @State private draft: string = '';
@@ -80,6 +90,12 @@ struct Index {
   @State private pendingSession: string = '';
   @State private pendingBusy: boolean = false;
   @State private pendingFeedback: string = '';
+  @State private showSessionActions: boolean = false;
+  @State private sessionActionBusy: boolean = false;
+  @State private sessionActionUncertain: boolean = false;
+  @State private sessionActionReceipt: string = '';
+  @State private sessionActionFeedback: string = '';
+  @State private sessionNotice: string = '';
 
   private store?: ConnectionStore;
   private activeHostId: string = '';
@@ -87,6 +103,7 @@ struct Index {
   private connectionGeneration: number = 0;
   private historyGeneration: number = 0;
   private listGeneration: number = 0;
+  private archiveGeneration: number = 0;
   private pollGeneration: number = 0;
   private previewRevision: number = 0;
   private createGeneration: number = 0;
@@ -112,8 +129,8 @@ struct Index {
     this.visible = true;
     if (this.gateway && this.connected) {
       this.startPoll(this.gateway);
+      void this.refreshSessions();
       if (this.active) void this.refreshHistory(false);
-      else void this.refreshSessions();
     }
   }
 
@@ -133,6 +150,10 @@ struct Index {
     }
     if (this.showPending) {
       this.closePending();
+      return true;
+    }
+    if (this.showSessionActions) {
+      if (!this.sessionActionBusy && !this.sessionActionUncertain) this.closeSessionActions();
       return true;
     }
     if (!this.active) return false;
@@ -219,6 +240,7 @@ struct Index {
       this.token = '';
       this.sessions = sessions;
       this.connected = true;
+      void this.refreshArchives();
       if (this.visible) this.startPoll(gateway);
     } catch (error) {
       if (generation !== this.connectionGeneration) return;
@@ -237,6 +259,10 @@ struct Index {
     this.gateway = undefined;
     this.connected = false;
     this.sessions = [];
+    this.archivedIds = [];
+    this.archivesKnown = false;
+    this.showArchived = false;
+    this.runningStates = [];
     this.errorText = '';
     this.syncText = '';
     this.pendingRequests = [];
@@ -345,9 +371,10 @@ struct Index {
     this.errorText = '';
   }
 
-  private async refreshSessions(): Promise<void> {
+  private async refreshSessions(withArchives: boolean = true): Promise<void> {
     const gateway = this.gateway;
     if (!gateway) return;
+    if (withArchives) void this.refreshArchives();
     const request = ++this.listGeneration;
     try {
       const sessions = await gateway.sessions();
@@ -359,6 +386,21 @@ struct Index {
       if (!this.active && this.gateway === gateway && request === this.listGeneration) {
         this.errorText = error instanceof GatewayError ? error.message : '无法更新会话。';
       }
+    }
+  }
+
+  private async refreshArchives(): Promise<void> {
+    const gateway = this.gateway;
+    if (!gateway) return;
+    const generation = ++this.archiveGeneration;
+    try {
+      const ids = await gateway.archives();
+      if (ids && this.gateway === gateway && generation === this.archiveGeneration) {
+        this.archivedIds = ids;
+        this.archivesKnown = true;
+      }
+    } catch {
+      // Keep the last known archive list when the host is temporarily unreachable.
     }
   }
 
@@ -377,12 +419,106 @@ struct Index {
     this.updatePreview();
     this.reasoningExpanded = false;
     this.errorText = '';
+    this.sessionNotice = '';
+    this.closeSessionActions();
   }
 
   private openSession(session: Session): void {
     this.backToSessions();
     this.active = session;
     void this.refreshHistory(false);
+  }
+
+  private shownSessions(): Session[] {
+    const archived = new Set(this.archivedIds);
+    return this.sessions.filter(session => archived.has(session.sessionId) === this.showArchived);
+  }
+
+  private sessionRunning(session: Session): boolean {
+    return this.runningStates.find(item => item.sessionId === session.sessionId)?.running ?? (session.running === true);
+  }
+
+  private activeRunning(): boolean {
+    const active = this.active;
+    return !!active && this.sessionRunning(this.sessions.find(session => session.sessionId === active.sessionId) ?? active);
+  }
+
+  private isActiveArchived(): boolean {
+    return !!this.active && this.archivedIds.includes(this.active.sessionId);
+  }
+
+  private closeSessionActions(): void {
+    this.showSessionActions = false;
+    this.sessionActionBusy = false;
+    this.sessionActionUncertain = false;
+    this.sessionActionFeedback = '';
+    this.sessionActionReceipt = '';
+  }
+
+  private async verifySessionAction(): Promise<void> {
+    const actionId = this.sessionActionReceipt;
+    this.closeSessionActions();
+    this.sessionNotice = '请核对主机上的会话状态。' + (actionId ? ' 操作编号 ' + actionId : '');
+    await Promise.all([this.refreshSessions(), this.refreshHistory(false)]);
+  }
+
+  private async submitSessionAction(action: SessionAction, title: string): Promise<void> {
+    const gateway = this.gateway;
+    const session = this.active;
+    if (!gateway || !session || this.sessionActionBusy || this.sessionActionUncertain || action === SessionAction.None) return;
+    if (this.isActiveArchived() !== (action === SessionAction.Restore)) {
+      this.sessionActionFeedback = '会话归档状态已变化，请返回后重新打开操作。';
+      return;
+    }
+    if (action === SessionAction.Rename && (!title || title.length > 160)) return;
+
+    this.sessionActionBusy = true;
+    this.sessionActionFeedback = '';
+    this.sessionActionReceipt = '';
+    const sessionId = session.sessionId;
+    const onReceipt = (id: string): void => {
+      if (this.gateway === gateway && this.active === session) this.sessionActionReceipt = id;
+    };
+    try {
+      if (action === SessionAction.Rename) {
+        const name = await gateway.rename(sessionId, title, onReceipt);
+        if (this.gateway !== gateway || this.active !== session) return;
+        this.listGeneration++;
+        this.sessions = this.sessions.map(item => item.sessionId === sessionId ? this.withTitle(item, name) : item);
+        if (!this.sessions.some(item => item.sessionId === sessionId)) this.active = this.withTitle(session, name);
+        this.sessionNotice = '';
+      } else if (action === SessionAction.Stop) {
+        await gateway.stop(sessionId, onReceipt);
+        if (this.gateway !== gateway || this.active !== session) return;
+        this.sessionNotice = '已请求主机停止本轮。';
+      } else {
+        const archive = action === SessionAction.Archive;
+        const ids = await gateway.archive(sessionId, archive, onReceipt);
+        if (this.gateway !== gateway || this.active !== session) return;
+        this.archiveGeneration++;
+        this.archivedIds = ids ?? [...this.archivedIds.filter(id => id !== sessionId), sessionId];
+        this.archivesKnown = true;
+        if (archive) this.backToSessions();
+        else this.sessionNotice = '会话已恢复。';
+      }
+      this.closeSessionActions();
+      void this.refreshSessions();
+    } catch (error) {
+      if (this.gateway !== gateway || this.active !== session) return;
+      if (error instanceof GatewayError && error.rejected) {
+        this.sessionActionFeedback = error.message;
+      } else {
+        this.sessionActionUncertain = true;
+        this.sessionActionFeedback = '操作结果待确认，请返回会话核对主机状态。';
+      }
+    } finally {
+      if (this.gateway === gateway && this.active?.sessionId === sessionId) this.sessionActionBusy = false;
+    }
+  }
+
+  private withTitle(session: Session, title: string): Session {
+    return { sessionId: session.sessionId, title: title, name: session.name, workspace: session.workspace,
+      running: session.running, projections: { values: { title: title } } };
   }
 
   private async openCreate(): Promise<void> {
@@ -608,17 +744,57 @@ struct Index {
 
   private startPoll(gateway: Gateway): void {
     const generation = ++this.pollGeneration;
-    void this.poll(gateway, generation);
+    void this.poll(gateway, generation, 'mux');
+    void this.poll(gateway, generation, 'host');
   }
 
-  private async poll(gateway: Gateway, generation: number): Promise<void> {
+  private async applyMux(page: PollPage, first: boolean, reset: boolean, recovered: boolean): Promise<void> {
+    this.applyPending(page, first || reset);
+    this.syncText = '同步中';
+    const sessionId = this.active?.sessionId;
+    if (sessionId) this.applyPreview(page, sessionId, first || reset);
+    const reloadHistory = sessionId && (recovered || reset || page.events.some(record =>
+      record?.event?.payload?.type === 'session/event' && record.event.payload.sessionId === sessionId &&
+        !!record.event.payload.event && !isAssistantChunk(record.event.payload.event.type)));
+    const titleChanged = page.events.some(record =>
+      record?.event?.payload?.type === 'session/projection' && record.event.payload.key === 'title');
+    const reloadSessions = titleChanged || (!sessionId && (recovered || (!first && (reset || page.events.length > 0))));
+    await Promise.all([reloadHistory ? this.refreshHistory(false) : undefined,
+      reloadSessions ? this.refreshSessions(false) : undefined]);
+  }
+
+  private async applyHost(page: PollPage, first: boolean, reset: boolean, recovered: boolean): Promise<void> {
+    const catalogEvents = ['host/session-added', 'host/session-removed', 'host/workspace-changed',
+      'host/workspace-removed', 'host/workspace-order-changed', 'host/archived-sessions-changed'];
+    const running = new Map<string, RunningState>();
+    if (!first && !reset) this.runningStates.forEach(item => running.set(item.sessionId, item));
+    let catalogChanged = false;
+    let statusChanged = first || reset;
+    for (const record of page.events) {
+      const payload = record?.event?.payload;
+      if (!payload) continue;
+      if (catalogEvents.includes(payload.type)) catalogChanged = true;
+      if (payload.type === 'host/session-status' && typeof payload.sessionId === 'string' &&
+        payload.sessionId && typeof payload.running === 'boolean') {
+        running.set(payload.sessionId, { sessionId: payload.sessionId, running: payload.running });
+        statusChanged = true;
+      }
+      if (payload.type === 'host/session-removed' && payload.sessionId) {
+        statusChanged = running.delete(payload.sessionId) || statusChanged;
+      }
+    }
+    if (statusChanged) this.runningStates = Array.from(running.values());
+    if (catalogChanged || reset || recovered) await this.refreshSessions();
+  }
+
+  private async poll(gateway: Gateway, generation: number, kind: 'mux' | 'host'): Promise<void> {
     let since = 0;
     let epoch = '';
     let first = true;
     let delay = 0;
     while (this.gateway === gateway && this.visible && generation === this.pollGeneration) {
       try {
-        const page: PollPage = await gateway.poll(since, epoch);
+        const page: PollPage = await gateway.poll(kind, since, epoch);
         if (this.gateway !== gateway || generation !== this.pollGeneration) return;
         if (!Number.isSafeInteger(page.latestSeq) || page.latestSeq < 0 || !Array.isArray(page.events)) {
           throw new GatewayError('事件响应格式有误。');
@@ -626,27 +802,18 @@ struct Index {
         const recovered = delay > 0;
         const reset = page.reset === true || page.truncated === true || page.latestSeq < since ||
           (!!epoch && !!page.epoch && epoch !== page.epoch);
-        this.applyPending(page, first || reset);
         since = page.latestSeq;
         epoch = page.epoch ?? '';
         delay = 0;
-        this.syncText = '同步中';
-        const sessionId = this.active?.sessionId;
-        if (sessionId) this.applyPreview(page, sessionId, first || reset);
-        if (sessionId && (recovered || reset || page.events.some(record =>
-          record?.event?.payload?.type === 'session/event' && record.event.payload.sessionId === sessionId &&
-            !!record.event.payload.event && !isAssistantChunk(record.event.payload.event.type)))) {
-          await this.refreshHistory(false);
-        } else if (!sessionId && (recovered || (!first && (reset || page.events.length > 0)))) {
-          await this.refreshSessions();
-        }
+        if (kind === 'mux') await this.applyMux(page, first, reset, recovered);
+        else await this.applyHost(page, first, reset, recovered);
         first = false;
         if (page.waitSupported === false && page.events.length === 0) {
           await new Promise<void>((resolve: () => void) => setTimeout(resolve, 1500));
         }
       } catch {
         if (this.gateway !== gateway || generation !== this.pollGeneration) return;
-        this.syncText = '连接中断，正在重试';
+        if (kind === 'mux') this.syncText = '连接中断，正在重试';
         delay = Math.min(15000, delay ? delay * 2 : 1000);
         await new Promise<void>((resolve: () => void) => setTimeout(resolve, delay));
       }
@@ -657,8 +824,9 @@ struct Index {
     const gateway = this.gateway;
     const session = this.active;
     const text = this.draft.trim();
-    if (!gateway || !session || !text || this.sending || this.sendUncertain) return;
+    if (!gateway || !session || !text || this.sending || this.sendUncertain || this.isActiveArchived()) return;
     this.sending = true;
+    this.sessionNotice = '';
     this.errorText = '';
     this.receiptId = '';
     try {
@@ -898,7 +1066,7 @@ struct Index {
     Column({ space: 14 }) {
       Row({ space: 10 }) {
         Column({ space: 5 }) {
-          Text('会话').fontSize(30).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+          Text(this.showArchived ? '已归档' : '会话').fontSize(30).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
           Text(this.address).fontSize(13).fontColor($r('app.color.muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         Button('刷新').type(ButtonType.Normal).borderRadius(12).onClick(() => { void this.refreshSessions(); })
@@ -906,6 +1074,10 @@ struct Index {
       }.width('100%')
       Row({ space: 10 }) {
         Button('新建会话').id('open_create').backgroundColor($r('app.color.accent')).onClick(() => { void this.openCreate(); })
+        if (this.archivesKnown) {
+          Button(this.showArchived ? '日常会话' : '已归档').id('toggle_archived').type(ButtonType.Normal)
+            .onClick(() => this.showArchived = !this.showArchived)
+        }
         if (this.pendingRequests.length > 0) {
           Button('待处理 ' + this.pendingRequests.length).id('open_pending').onClick(() => this.openPending())
         }
@@ -914,20 +1086,24 @@ struct Index {
         Text(this.syncText).width('100%').fontSize(13).fontColor($r('app.color.muted'))
       }
       this.alert()
-      if (this.sessions.length === 0) {
-        Text('这个主机目前没有会话').fontSize(16).fontColor($r('app.color.muted')).padding(24)
+      if (this.shownSessions().length === 0) {
+        Text(this.showArchived ? '暂无已归档会话' : '这个主机目前没有日常会话')
+          .fontSize(16).fontColor($r('app.color.muted')).padding(24)
       }
       List({ space: 8 }) {
-        ForEach(this.sessions, (session: Session) => {
+        ForEach(this.shownSessions(), (session: Session) => {
           ListItem() {
             Row() {
               Text(sessionTitle(session)).layoutWeight(1).fontSize(16).fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.ink')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+              if (!this.showArchived && this.sessionRunning(session)) {
+                Text('运行中').fontSize(12).fontColor($r('app.color.muted')).margin({ right: 8 })
+              }
               Text('›').fontSize(24).fontColor($r('app.color.muted'))
             }.width('100%').padding(15).backgroundColor($r('app.color.surface')).borderRadius(14)
               .onClick(() => this.openSession(session))
           }
-        }, (session: Session) => session.sessionId)
+        }, (session: Session) => session.sessionId + ':' + sessionTitle(session))
       }.width('100%').layoutWeight(1)
     }.width('100%').height('100%').constraintSize({ maxWidth: 720 }).padding(18)
   }
@@ -939,8 +1115,21 @@ struct Index {
         Button('返回').type(ButtonType.Normal).borderRadius(12).onClick(() => this.backToSessions())
         Text(this.active ? this.pendingSessionTitle(this.active.sessionId) : '').layoutWeight(1).fontSize(19)
           .fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Button('刷新').type(ButtonType.Normal).borderRadius(12).onClick(() => { void this.refreshHistory(false); })
+        Button('操作').id('open_session_actions').type(ButtonType.Normal).borderRadius(12).enabled(!this.sending)
+          .onClick(() => this.showSessionActions = true)
+        Button('刷新').type(ButtonType.Normal).borderRadius(12).onClick(() => {
+          void this.refreshSessions();
+          void this.refreshHistory(false);
+        })
       }.width('100%')
+      if (this.isActiveArchived()) {
+        Text('已归档').fontSize(13).fontColor($r('app.color.muted')).width('100%')
+      } else if (this.activeRunning()) {
+        Text('运行中').fontSize(13).fontColor($r('app.color.muted')).width('100%')
+      }
+      if (this.sessionNotice) {
+        Text(this.sessionNotice).fontSize(14).fontColor($r('app.color.muted')).width('100%')
+      }
       if (this.pendingRequests.some(item => item.sessionId === this.active?.sessionId)) {
         Button('查看待处理请求').id('open_session_pending').onClick(() => this.openPending(this.active?.sessionId))
       }
@@ -1002,12 +1191,14 @@ struct Index {
           }
         }
       }.width('100%').layoutWeight(1)
-      Row({ space: 8 }) {
-        TextArea({ text: this.draft, placeholder: '发给 DSH' }).id('composer').layoutWeight(1)
-          .constraintSize({ minHeight: 46, maxHeight: 108 }).onChange(value => this.draft = value)
-        Button(this.sending ? '发送中…' : '发送').id('send_prompt').backgroundColor($r('app.color.accent'))
-          .enabled(!!this.draft.trim() && !this.sending && !this.sendUncertain).onClick(() => { void this.send(); })
-      }.width('100%').alignItems(VerticalAlign.Bottom)
+      if (!this.isActiveArchived()) {
+        Row({ space: 8 }) {
+          TextArea({ text: this.draft, placeholder: '发给 DSH' }).id('composer').layoutWeight(1)
+            .constraintSize({ minHeight: 46, maxHeight: 108 }).onChange(value => this.draft = value)
+          Button(this.sending ? '发送中…' : '发送').id('send_prompt').backgroundColor($r('app.color.accent'))
+            .enabled(!!this.draft.trim() && !this.sending && !this.sendUncertain).onClick(() => { void this.send(); })
+        }.width('100%').alignItems(VerticalAlign.Bottom)
+      }
     }.width('100%').height('100%').constraintSize({ maxWidth: 760 }).padding(16)
   }
 
@@ -1025,6 +1216,18 @@ struct Index {
         this.createForm()
       } else if (this.showPending) {
         this.pendingForm()
+      } else if (this.active && this.showSessionActions) {
+        SessionActions({
+          title: this.pendingSessionTitle(this.active.sessionId),
+          archived: this.isActiveArchived(),
+          busy: this.sessionActionBusy,
+          uncertain: this.sessionActionUncertain,
+          receiptId: this.sessionActionReceipt,
+          feedback: this.sessionActionFeedback,
+          onClose: () => this.closeSessionActions(),
+          onSubmit: (action: SessionAction, title: string) => { void this.submitSessionAction(action, title); },
+          onVerified: () => { void this.verifySessionAction(); }
+        })
       } else if (this.active) {
         this.conversation()
       } else {

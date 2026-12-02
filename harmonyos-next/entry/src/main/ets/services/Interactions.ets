@@ -31,6 +31,8 @@ interface LivePayload extends AssistantSnapshot {
   questions?: Question[];
   event?: LiveSessionEvent;
   replay?: boolean;
+  key?: string;
+  running?: boolean;
 }
 
 export interface LiveFrame {
