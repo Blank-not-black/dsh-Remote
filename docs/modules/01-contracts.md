@@ -96,6 +96,8 @@ dshremote://pair?token=<token>&server=<url-1>&server=<url-2>...
 | `/remote/*` | DSH 插件内嵌入口 | 由插件注册 prefix 路由 |
 | `/stats/*` | Token 统计 | 数据来自网关统计核心，包含 token 量与已知模型的费用估算 |
 
+网关通过 `/health` 的 `capabilities.wsReplayReady` 声明支持 WebSocket 重放边界。客户端在 `/api/events.mux` 或 `/api/events.host` 的握手请求中加 `replayReady=1` 后，网关发送缓存重放，再发 `{"type":"remote/events-ready","kind":"mux"}`（host 连接的 `kind` 为 `host`），然后继续发送实时帧。该帧用于确认基线已发送。旧网关和未请求该标记的客户端继续使用原有事件格式。
+
 插件内嵌 `/remote/admin/api/*` 已处于 DSH 登录边界内，前端不得发送 Remote Bearer 头覆盖反向代理的 Basic `Authorization`。独立网关 `/admin/api/*` 仍使用 Remote Bearer token。
 
 `/fs/list` 返回规范化的当前 `path`、每个条目的完整 `path`、允许根 `roots`、主机 `platform` 和路径 `separator`。客户端必须把 Windows 盘符和 UNC share 当作有边界的根，不得把 `C:\Users\...` 的父级误算为 `/`，也不得在切换服务器后复用上一主机的文件路径。

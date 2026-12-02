@@ -72,6 +72,7 @@ interface ArchiveReply {
 
 interface HealthCapabilities {
   operations?: number | boolean;
+  wsReplayReady?: number | boolean;
 }
 
 interface Health {
@@ -180,11 +181,29 @@ interface Headers {
   Authorization?: string;
 }
 
+interface SocketHeaders {
+  'X-Dsh-Remote-Client': string;
+  Authorization?: string;
+}
+
+interface SocketTicket {
+  ticket: string;
+}
+
+export interface EventSocketTarget {
+  address: string;
+  headers: Object;
+}
+
+export type EventChannel = 'mux' | 'host';
+
 export class GatewayError extends Error {
   readonly rejected: boolean;
-  constructor(message: string, rejected: boolean = false) {
+  readonly status: number;
+  constructor(message: string, rejected: boolean = false, status: number = 0) {
     super(message);
     this.rejected = rejected;
+    this.status = status;
   }
 }
 
@@ -192,10 +211,15 @@ export class Gateway {
   readonly connection: Connection;
   private readonly requests: Set<http.HttpRequest> = new Set();
   private receipts: boolean = false;
+  private replayReady: boolean = false;
   private closed: boolean = false;
 
   constructor(connection: Connection) {
     this.connection = connection;
+  }
+
+  get wsReplayReady(): boolean {
+    return this.replayReady;
   }
 
   close(): void {
@@ -234,7 +258,7 @@ export class Gateway {
         throw new GatewayError('此入口要求专用的加密中转连接。请使用直连地址。', true);
       }
       if (status < 200 || status >= 300) {
-        throw new GatewayError('网关返回 HTTP ' + status + '。', status >= 400 && status < 500);
+        throw new GatewayError('网关返回 HTTP ' + status + '。', status >= 400 && status < 500, status);
       }
       if (typeof response.result !== 'string') {
         throw new GatewayError('网关返回了无法读取的数据。');
@@ -261,6 +285,8 @@ export class Gateway {
     }
     const operations = health.capabilities?.operations;
     this.receipts = operations === true || operations === 1;
+    const replayReady = health.capabilities?.wsReplayReady;
+    this.replayReady = replayReady === true || replayReady === 1;
   }
 
   private unwrap<T>(response?: RpcResponse): T {
@@ -339,9 +365,28 @@ export class Gateway {
     return page;
   }
 
-  poll(kind: 'mux' | 'host', since: number, epoch: string): Promise<PollPage> {
-    const route = '/api/events.poll?kind=' + kind + '&wait=25000&since=' + since + '&epoch=' + encodeURIComponent(epoch);
-    return this.request<PollPage>(route, http.RequestMethod.GET, undefined, 32000);
+  poll(kind: EventChannel, since: number, epoch: string, wait: number): Promise<PollPage> {
+    const route = '/api/events.poll?kind=' + kind + '&wait=' + wait + '&since=' + since + '&epoch=' + encodeURIComponent(epoch);
+    return this.request<PollPage>(route, http.RequestMethod.GET, undefined, wait + 7000);
+  }
+
+  async eventSocket(kind: EventChannel, ready: boolean): Promise<EventSocketTarget> {
+    const headers: SocketHeaders = { 'X-Dsh-Remote-Client': 'app' };
+    let address = this.connection.address.replace(/^http/i, 'ws') + '/api/events.' + kind + '?client=app';
+    if (ready) address += '&replayReady=1';
+    try {
+      const result = await this.request<SocketTicket>('/api/ws-ticket', http.RequestMethod.POST, undefined, 5000);
+      if (typeof result?.ticket !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(result.ticket)) {
+        throw new GatewayError('无法读取实时连接凭证。');
+      }
+      address += '&ticket=' + encodeURIComponent(result.ticket);
+    } catch (error) {
+      if (!(error instanceof GatewayError && [404, 405, 501].includes(error.status))) {
+        throw new GatewayError('无法获取实时连接凭证。');
+      }
+      headers.Authorization = 'Bearer ' + this.connection.token;
+    }
+    return { address: address, headers: headers };
   }
 
   async send(sessionId: string, text: string, onReceipt: (id: string) => void): Promise<void> {

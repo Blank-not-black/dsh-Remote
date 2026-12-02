@@ -3,11 +3,12 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { ConnectionStore, HostProfile, PAIRING_LINK_KEY, Pairing, createConnection, newHost,
   parsePairingLink } from '../services/ConnectionStore';
-import { AgentPreset, Gateway, GatewayError, HistoryPage, PollPage, Session, SessionEvent, Workspace } from '../services/Gateway';
-import { LiveFrame, PendingRequest, PendingResponse, QuestionAnswer, updatePending } from '../services/Interactions';
+import { AgentPreset, EventChannel, Gateway, GatewayError, HistoryPage, Session, SessionEvent, Workspace } from '../services/Gateway';
+import { PendingRequest, PendingResponse, QuestionAnswer, updatePending } from '../services/Interactions';
 import { QuestionForm } from '../components/QuestionForm';
 import { SessionAction, SessionActions } from '../components/SessionActions';
 import { AssistantPreview, isAssistantChunk } from '../services/AssistantPreview';
+import { EventBatch, EventFeed, EventMode } from '../services/EventFeed';
 
 interface Message {
   seq: number;
@@ -104,7 +105,14 @@ struct Index {
   private historyGeneration: number = 0;
   private listGeneration: number = 0;
   private archiveGeneration: number = 0;
-  private pollGeneration: number = 0;
+  private eventGeneration: number = 0;
+  private feeds: EventFeed[] = [];
+  private muxMode: EventMode = 'connecting';
+  private hostMode: EventMode = 'connecting';
+  private refreshingEvents: boolean = false;
+  private needsHistory: boolean = false;
+  private needsSessions: boolean = false;
+  private needsArchives: boolean = false;
   private previewRevision: number = 0;
   private createGeneration: number = 0;
   private visible: boolean = true;
@@ -121,14 +129,14 @@ struct Index {
 
   aboutToDisappear(): void {
     this.connectionGeneration++;
-    this.pollGeneration++;
+    this.stopFeeds();
     this.gateway?.close();
   }
 
   onPageShow(): void {
     this.visible = true;
     if (this.gateway && this.connected) {
-      this.startPoll(this.gateway);
+      this.startFeeds(this.gateway);
       void this.refreshSessions();
       if (this.active) void this.refreshHistory(false);
     }
@@ -136,7 +144,7 @@ struct Index {
 
   onPageHide(): void {
     this.visible = false;
-    this.pollGeneration++;
+    this.stopFeeds();
   }
 
   onBackPress(): boolean {
@@ -241,7 +249,7 @@ struct Index {
       this.sessions = sessions;
       this.connected = true;
       void this.refreshArchives();
-      if (this.visible) this.startPoll(gateway);
+      if (this.visible) this.startFeeds(gateway);
     } catch (error) {
       if (generation !== this.connectionGeneration) return;
       this.errorText = error instanceof GatewayError ? error.message : '连接失败，请重新尝试。';
@@ -254,7 +262,7 @@ struct Index {
 
   private resetConnection(): void {
     this.connectionGeneration++;
-    this.pollGeneration++;
+    this.stopFeeds();
     this.gateway?.close();
     this.gateway = undefined;
     this.connected = false;
@@ -638,13 +646,10 @@ struct Index {
     });
   }
 
-  private applyPending(page: PollPage, initial: boolean): void {
-    const frames: LiveFrame[] = [];
-    const baseline = initial && Array.isArray(page.baseline);
-    if (baseline) frames.push(...(page.baseline ?? []));
-    else for (const record of page.events) if (record?.event) frames.push(record.event);
-    if (!initial && frames.length === 0) return;
-    this.pendingRequests = updatePending(initial ? [] : this.pendingRequests, frames);
+  private applyPending(batch: EventBatch): void {
+    const frames = batch.reset && Array.isArray(batch.baseline) ? batch.baseline : batch.frames;
+    if (!batch.reset && frames.length === 0) return;
+    this.pendingRequests = updatePending(batch.reset ? [] : this.pendingRequests, frames);
     if (!this.pendingBusy && this.selectedPending && !this.pendingRequests.some(item => item.key === this.selectedPending)) {
       this.selectedPending = '';
       this.pendingFeedback = '主机已处理或取消该请求。';
@@ -719,10 +724,10 @@ struct Index {
     }
   }
 
-  private applyPreview(page: PollPage, sessionId: string, initial: boolean): void {
+  private applyPreview(batch: EventBatch, sessionId: string): void {
     let changed = false;
-    if (initial) {
-      const snapshot = page.baseline?.find(frame => frame?.payload?.type === 'session/reasoning' &&
+    if (batch.reset) {
+      const snapshot = batch.baseline?.find(frame => frame?.payload?.type === 'session/reasoning' &&
         frame.payload.sessionId === sessionId)?.payload;
       if (snapshot && this.preview.replace(snapshot)) {
         this.updatePreview();
@@ -731,47 +736,71 @@ struct Index {
       this.preview.resetLive();
       changed = true;
     }
-    for (const record of page.events) {
-      const payload = record?.event?.payload;
+    for (const frame of batch.frames) {
+      const payload = frame?.payload;
       if (!payload || payload.sessionId !== sessionId) continue;
       if (payload.type === 'session/reasoning') changed = this.preview.replace(payload) || changed;
-      if (payload.type === 'session/event' && payload.event && (!payload.replay || initial)) {
+      if (payload.type === 'session/event' && payload.event && (!payload.replay || batch.reset)) {
         changed = this.preview.applyLegacy(payload.event.type, payload.event.seq, payload.event.data) || changed;
       }
     }
     if (changed) this.updatePreview();
   }
 
-  private startPoll(gateway: Gateway): void {
-    const generation = ++this.pollGeneration;
-    void this.poll(gateway, generation, 'mux');
-    void this.poll(gateway, generation, 'host');
+  private startFeeds(gateway: Gateway): void {
+    this.stopFeeds();
+    this.onFeedMode('mux', 'connecting');
+    const mux = new EventFeed(gateway, 'mux', batch => this.applyMux(batch), mode => this.onFeedMode('mux', mode));
+    const host = new EventFeed(gateway, 'host', batch => this.applyHost(batch), mode => this.onFeedMode('host', mode));
+    this.feeds = [mux, host];
+    this.feeds.forEach(feed => { void feed.run(); });
   }
 
-  private async applyMux(page: PollPage, first: boolean, reset: boolean, recovered: boolean): Promise<void> {
-    this.applyPending(page, first || reset);
-    this.syncText = '同步中';
+  private stopFeeds(): void {
+    this.eventGeneration++;
+    this.feeds.forEach(feed => feed.stop());
+    this.feeds = [];
+    this.muxMode = 'connecting';
+    this.hostMode = 'connecting';
+    this.refreshingEvents = false;
+    this.needsHistory = false;
+    this.needsSessions = false;
+    this.needsArchives = false;
+  }
+
+  private onFeedMode(channel: EventChannel, mode: EventMode): void {
+    if (channel === 'mux') this.muxMode = mode;
+    else this.hostMode = mode;
+    if (this.muxMode === 'socket' && this.hostMode === 'socket') this.syncText = '实时同步';
+    else if (this.muxMode === 'poll' || this.hostMode === 'poll') this.syncText = '长轮询同步';
+    else if (this.muxMode === 'socket' || this.hostMode === 'socket') this.syncText = '部分实时连接已就绪';
+    else if (this.muxMode === 'retrying' || this.hostMode === 'retrying') this.syncText = '连接中断，正在重试';
+    else this.syncText = '正在连接实时事件';
+  }
+
+  private applyMux(batch: EventBatch): void {
+    this.applyPending(batch);
     const sessionId = this.active?.sessionId;
-    if (sessionId) this.applyPreview(page, sessionId, first || reset);
-    const reloadHistory = sessionId && (recovered || reset || page.events.some(record =>
-      record?.event?.payload?.type === 'session/event' && record.event.payload.sessionId === sessionId &&
-        !!record.event.payload.event && !isAssistantChunk(record.event.payload.event.type)));
-    const titleChanged = page.events.some(record =>
-      record?.event?.payload?.type === 'session/projection' && record.event.payload.key === 'title');
-    const reloadSessions = titleChanged || (!sessionId && (recovered || (!first && (reset || page.events.length > 0))));
-    await Promise.all([reloadHistory ? this.refreshHistory(false) : undefined,
-      reloadSessions ? this.refreshSessions(false) : undefined]);
+    if (sessionId) this.applyPreview(batch, sessionId);
+    const reloadHistory = !!sessionId && (batch.resync || batch.frames.some(frame =>
+      frame?.payload?.type === 'session/event' && frame.payload.sessionId === sessionId &&
+        !!frame.payload.event && !isAssistantChunk(frame.payload.event.type)));
+    const titleChanged = batch.frames.some(frame => frame?.payload?.type === 'session/projection' && frame.payload.key === 'title');
+    const reloadSessions = titleChanged || (!sessionId && (batch.resync || batch.frames.some(frame =>
+      frame?.payload?.type === 'session/subscribed' ||
+        (frame?.payload?.type === 'session/event' && !!frame.payload.event && !isAssistantChunk(frame.payload.event.type)))));
+    this.queueEventReads(reloadHistory, reloadSessions);
   }
 
-  private async applyHost(page: PollPage, first: boolean, reset: boolean, recovered: boolean): Promise<void> {
+  private applyHost(batch: EventBatch): void {
     const catalogEvents = ['host/session-added', 'host/session-removed', 'host/workspace-changed',
       'host/workspace-removed', 'host/workspace-order-changed', 'host/archived-sessions-changed'];
     const running = new Map<string, RunningState>();
-    if (!first && !reset) this.runningStates.forEach(item => running.set(item.sessionId, item));
+    if (!batch.reset) this.runningStates.forEach(item => running.set(item.sessionId, item));
     let catalogChanged = false;
-    let statusChanged = first || reset;
-    for (const record of page.events) {
-      const payload = record?.event?.payload;
+    let statusChanged = batch.reset;
+    for (const frame of [...(batch.baseline ?? []), ...batch.frames]) {
+      const payload = frame?.payload;
       if (!payload) continue;
       if (catalogEvents.includes(payload.type)) catalogChanged = true;
       if (payload.type === 'host/session-status' && typeof payload.sessionId === 'string' &&
@@ -784,40 +813,31 @@ struct Index {
       }
     }
     if (statusChanged) this.runningStates = Array.from(running.values());
-    if (catalogChanged || reset || recovered) await this.refreshSessions();
+    if (catalogChanged || batch.resync) this.queueEventReads(false, true, true);
   }
 
-  private async poll(gateway: Gateway, generation: number, kind: 'mux' | 'host'): Promise<void> {
-    let since = 0;
-    let epoch = '';
-    let first = true;
-    let delay = 0;
-    while (this.gateway === gateway && this.visible && generation === this.pollGeneration) {
-      try {
-        const page: PollPage = await gateway.poll(kind, since, epoch);
-        if (this.gateway !== gateway || generation !== this.pollGeneration) return;
-        if (!Number.isSafeInteger(page.latestSeq) || page.latestSeq < 0 || !Array.isArray(page.events)) {
-          throw new GatewayError('事件响应格式有误。');
-        }
-        const recovered = delay > 0;
-        const reset = page.reset === true || page.truncated === true || page.latestSeq < since ||
-          (!!epoch && !!page.epoch && epoch !== page.epoch);
-        since = page.latestSeq;
-        epoch = page.epoch ?? '';
-        delay = 0;
-        if (kind === 'mux') await this.applyMux(page, first, reset, recovered);
-        else await this.applyHost(page, first, reset, recovered);
-        first = false;
-        if (page.waitSupported === false && page.events.length === 0) {
-          await new Promise<void>((resolve: () => void) => setTimeout(resolve, 1500));
-        }
-      } catch {
-        if (this.gateway !== gateway || generation !== this.pollGeneration) return;
-        if (kind === 'mux') this.syncText = '连接中断，正在重试';
-        delay = Math.min(15000, delay ? delay * 2 : 1000);
-        await new Promise<void>((resolve: () => void) => setTimeout(resolve, delay));
-      }
+  private queueEventReads(history: boolean, sessions: boolean, archives: boolean = false): void {
+    this.needsHistory = this.needsHistory || history;
+    this.needsSessions = this.needsSessions || sessions;
+    this.needsArchives = this.needsArchives || archives;
+    if (!this.refreshingEvents && (this.needsHistory || this.needsSessions)) {
+      void this.drainEventReads(this.eventGeneration);
     }
+  }
+
+  private async drainEventReads(generation: number): Promise<void> {
+    this.refreshingEvents = true;
+    while (generation === this.eventGeneration && (this.needsHistory || this.needsSessions)) {
+      const history = this.needsHistory;
+      const sessions = this.needsSessions;
+      const archives = this.needsArchives;
+      this.needsHistory = false;
+      this.needsSessions = false;
+      this.needsArchives = false;
+      await Promise.all([history ? this.refreshHistory(false) : undefined,
+        sessions ? this.refreshSessions(archives) : undefined]);
+    }
+    if (generation === this.eventGeneration) this.refreshingEvents = false;
   }
 
   private async send(): Promise<void> {

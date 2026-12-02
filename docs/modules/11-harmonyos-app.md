@@ -17,7 +17,8 @@
 | `components/QuestionForm.ets` | 主机提问的单选、多选和自定义回答 |
 | `components/SessionActions.ets` | 会话重命名、停止本轮、归档与恢复界面 |
 | `services/ConnectionStore.ets` | 规范化 HTTP/HTTPS 网关地址、解析配对链接、在设备 Preferences 保存多主机及上次连接 |
-| `services/Gateway.ets` | 网关健康检查、Bearer RPC、操作回执、`/api/respond` 和各自维护游标的 mux / host 长轮询 |
+| `services/Gateway.ets` | 网关健康检查、Bearer RPC、操作回执、`/api/respond`、WebSocket 握手凭证和长轮询请求 |
+| `services/EventFeed.ets` | mux / host 双通道 WebSocket、重放、断线重连、长轮询回退与恢复 |
 | `services/Interactions.ets` | 待处理帧的申请、撤销和基线恢复 |
 | `services/AssistantPreview.ets` | 会话内的实时文本、思考块和旧版增量去重 |
 
@@ -37,7 +38,11 @@
 
 无窗口模拟器已通过隔离网关验证重命名、停止与取消、回执拒绝及未确认、归档后的历史浏览、恢复和其他客户端触发的标题及归档同步。重命名联调使用预填测试标题，系统输入法录入待验证。
 
-未决事项包括双通道 WebSocket、会话置顶与排序、Markdown、计划审阅专用界面、文件、平板布局、系统通知、后台任务及加密中转。当前阶段以模拟器和直连网关联调为验证范围，系统权限和设备兼容性需另做真机验证。
+前台优先使用 mux 与 host 两条 WebSocket。每条连接独立处理重连和回退，连续失败三次后使用该通道的长轮询游标同步，约 30 秒后尝试恢复 WebSocket。新网关通过重放结束标记确认待处理请求基线。旧网关通过原有事件格式恢复，只有短时凭证接口明确不支持时才用 Bearer 请求头握手。进入后台会关闭两条事件连接，回到前台后重新同步。
+
+无窗口模拟器已通过隔离网关验证双通道鉴权、待处理请求重放和撤销、增量回复、单通道失败和恢复期间的消息去重，以及进入后台断开和返回前台重建连接。使用隐去新能力的测试网关验证旧版握手回退。
+
+未决事项包括会话置顶与排序、Markdown、计划审阅专用界面、文件、平板布局、系统通知、后台任务及加密中转。当前阶段以模拟器和直连网关联调为验证范围，系统权限和设备兼容性需另做真机验证。
 
 `com.dshremote.app` 使用系统 ArkTS/ArkUI 与 SDK，侧载分发。提供手机和宽屏布局及主要远程会话能力；各端功能存在明确差异，不宣称全面对齐 Android。原长篇模块中的日期记录和技术演进保留在[开发历史](../archive/harmonyos-development-history.md)。
 

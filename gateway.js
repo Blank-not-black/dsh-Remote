@@ -1848,6 +1848,7 @@ const VERSION = gatewayVersion()
 const PROTOCOL_VERSION = 1
 const CAPABILITIES = Object.freeze({
   wsTicket: 1,
+  wsReplayReady: 1,
   streamContinuity: 1,
   eventPolling: 1,
   eventEpoch: 1,
@@ -8681,7 +8682,8 @@ function acceptCollectorClient(req, socket, head, kind, device) {
   if (head?.length) socket.unshift(head)
   socket.setNoDelay(true)
   collectorClients[kind].add(socket)
-  const streamId = new URL(req.url, 'http://dsh-remote.local').searchParams.get('stream')
+  const query = new URL(req.url, 'http://dsh-remote.local').searchParams
+  const streamId = query.get('stream')
   if (kind === 'mux' && /^[a-f0-9]{32}$/.test(streamId || '')) {
     const id = continuityKey(req.dshRemoteAuth, streamId)
     continuitySockets.set(id, socket)
@@ -8756,7 +8758,12 @@ function acceptCollectorClient(req, socket, head, kind, device) {
       const frame=encodeWsText(raw)
       if(socket.writableLength+frame.length>WS_CLIENT_BUFFER_MAX){socket.destroy();break}
       socket.write(frame)
-    } catch { break }
+    } catch { socket.destroy(); break }
+  }
+  if (query.get('replayReady') === '1' && !socket.destroyed && socket.writable) {
+    const ready = encodeWsText(JSON.stringify({ type: 'remote/events-ready', kind }))
+    if (socket.writableLength + ready.length > WS_CLIENT_BUFFER_MAX) socket.destroy()
+    else socket.write(ready)
   }
   stopHeartbeat = startWsClientHeartbeat(socket, () => socket.destroy())
   const release = () => {
