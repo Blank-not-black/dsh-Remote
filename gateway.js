@@ -4835,28 +4835,43 @@ function applyModernWorkspaceFrame(value) {
 }
 
 // 0.1.5 streams are process-local and have no durable seq. Keep a bounded,
-// replaceable reasoning baseline for HTTP history, polling and late WS clients.
+// replaceable preview for HTTP history, polling and late WS clients.
 function modernReasoningValue(sessionId) {
   const stream = modernState.assistantStreams.get(sessionId)
-  return stream ? { partialReasoning: [...stream.blocks.values()] } : {}
+  return stream ? { partialReasoning: [...stream.blocks.values()], partialText: [...stream.textBlocks.values()] } : {}
 }
 
 function applyModernAssistantStream(sessionId, value, baseline = false) {
   let stream = modernState.assistantStreams.get(sessionId)
-  const publish = () => legacyPush('mux', { type: 'session/reasoning', sessionId, ...modernReasoningValue(sessionId) })
+  const publish = () => {
+    if (stream.textTimer) clearTimeout(stream.textTimer)
+    stream.textTimer = null
+    if (stream.textDirty) stream.lastTextPublish = Date.now()
+    stream.textDirty = false
+    legacyPush('mux', { type: 'session/reasoning', sessionId, ...modernReasoningValue(sessionId) })
+  }
   const fold = chunk => {
-    if (!chunk || !Number.isSafeInteger(chunk.index) || chunk.index < 0 || chunk.index >= 64) return false
-    const item = stream.blocks.get(chunk.index) || { turn: stream.turn, step: stream.step, index: chunk.index, text: '' }
-    if (chunk.type === 'reasoning-delta') item.text = (item.text + String(chunk.text || '')).slice(0, 12000)
-    else if (chunk.type === 'block-start' && chunk.blockType === 'reasoning') item.text = ''
-    else if (chunk.type === 'block-end' && chunk.block?.type === 'reasoning') item.text = String(chunk.block.text || '').slice(0, 12000)
-    else return false
-    stream.blocks.set(chunk.index, item)
-    return true
+    if (!chunk || !Number.isSafeInteger(chunk.index) || chunk.index < 0 || chunk.index >= 64) return ''
+    const kind = chunk.type === 'text-delta' ? 'text' : chunk.type === 'reasoning-delta' ? 'reasoning'
+      : chunk.type === 'block-start' ? chunk.blockType : chunk.type === 'block-end' ? chunk.block?.type : ''
+    if (kind !== 'text' && kind !== 'reasoning') return ''
+    const blocks = kind === 'text' ? stream.textBlocks : stream.blocks
+    const item = blocks.get(chunk.index) || { turn: stream.turn, step: stream.step, index: chunk.index, text: '' }
+    const text = chunk.type === 'block-start' ? '' : chunk.type === 'block-end' ? String(chunk.block.text ?? chunk.block.content ?? '')
+      : item.text + String(chunk.text || '')
+    let room = 12000
+    if (kind === 'text') {
+      for (const [index, block] of blocks) if (index !== chunk.index) room -= block.text.length
+    }
+    item.text = text.slice(0, Math.max(0, room))
+    blocks.set(chunk.index, item)
+    return kind
   }
   if (baseline || value?.type === 'start') {
+    if (stream?.textTimer) clearTimeout(stream.textTimer)
     const attempt = baseline ? value?.activeAttempt : value
-    stream = { revision: value?.revision || 0, attemptId: attempt?.attemptId, turn: attempt?.turn, step: attempt?.step, nextIndex: attempt?.nextIndex || 0, blocks: new Map() }
+    stream = { revision: value?.revision || 0, attemptId: attempt?.attemptId, turn: attempt?.turn, step: attempt?.step,
+      nextIndex: attempt?.nextIndex || 0, blocks: new Map(), textBlocks: new Map(), lastTextPublish: 0 }
     modernState.assistantStreams.set(sessionId, stream)
     for (const record of attempt?.stream || []) {
       if (record.type === 'chunk') fold(record.chunk)
@@ -4868,6 +4883,7 @@ function applyModernAssistantStream(sessionId, value, baseline = false) {
   if (!stream || value?.revision <= stream.revision) return
   if (value?.revision !== stream.revision + 1 || value.attemptId !== stream.attemptId || value.index !== stream.nextIndex) {
     stream.blocks.clear()
+    stream.textBlocks.clear()
     stream.attemptId = undefined
     stream.revision = value?.revision || stream.revision
     publish()
@@ -4876,11 +4892,25 @@ function applyModernAssistantStream(sessionId, value, baseline = false) {
   stream.revision = value.revision
   if (value.type === 'end') {
     stream.blocks.clear()
+    stream.textBlocks.clear()
     stream.attemptId = undefined
     publish()
   } else if (value.type === 'chunk') {
     stream.nextIndex++
-    if (fold(value.chunk)) publish()
+    const kind = fold(value.chunk)
+    if (kind === 'reasoning') publish()
+    else if (kind === 'text') {
+      stream.textDirty = true
+      const delay = 80 - (Date.now() - stream.lastTextPublish)
+      if (delay <= 0) publish()
+      else if (!stream.textTimer) {
+        const owner = stream
+        stream.textTimer = setTimeout(() => {
+          if (modernState.assistantStreams.get(sessionId) === owner) publish()
+        }, delay)
+        stream.textTimer.unref?.()
+      }
+    }
   }
 }
 

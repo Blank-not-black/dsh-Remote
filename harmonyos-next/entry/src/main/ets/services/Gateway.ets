@@ -2,6 +2,7 @@ import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { Connection } from './ConnectionStore';
 import { ClientResponse, LiveFrame, PendingResponse } from './Interactions';
+import { AssistantSnapshot, LegacyAssistantData } from './AssistantPreview';
 
 export interface Session {
   sessionId: string;
@@ -72,11 +73,10 @@ interface NestedMessage {
   source?: MessageSource;
 }
 
-interface EventData {
+interface EventData extends LegacyAssistantData {
   content?: ContentBlock[];
   message?: NestedMessage;
   source?: MessageSource;
-  text?: string;
 }
 
 export interface SessionEvent {
@@ -89,7 +89,7 @@ export interface HistoryEntry {
   event: SessionEvent;
 }
 
-export interface HistoryPage {
+export interface HistoryPage extends AssistantSnapshot {
   events: HistoryEntry[];
   hasMore?: boolean;
 }

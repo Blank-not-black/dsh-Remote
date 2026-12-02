@@ -3,6 +3,7 @@ import { Connection, ConnectionStore, createConnection } from '../services/Conne
 import { AgentPreset, Gateway, GatewayError, HistoryPage, PollPage, Session, SessionEvent, Workspace } from '../services/Gateway';
 import { LiveFrame, PendingRequest, PendingResponse, QuestionAnswer, updatePending } from '../services/Interactions';
 import { QuestionForm } from '../components/QuestionForm';
+import { AssistantPreview, isAssistantChunk } from '../services/AssistantPreview';
 
 interface Message {
   seq: number;
@@ -51,6 +52,9 @@ struct Index {
   @State private hasOlder: boolean = false;
   @State private sendUncertain: boolean = false;
   @State private receiptId: string = '';
+  @State private liveAnswer: string = '';
+  @State private liveReasoning: string = '';
+  @State private reasoningExpanded: boolean = false;
   @State private showCreate: boolean = false;
   @State private createBusy: boolean = false;
   @State private createUnknown: boolean = false;
@@ -72,10 +76,12 @@ struct Index {
   private historyGeneration: number = 0;
   private listGeneration: number = 0;
   private pollGeneration: number = 0;
+  private previewRevision: number = 0;
   private createGeneration: number = 0;
   private visible: boolean = true;
   private oldestSeq: number | undefined = undefined;
   private readonly scroller: Scroller = new Scroller();
+  private readonly preview: AssistantPreview = new AssistantPreview();
 
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -230,6 +236,9 @@ struct Index {
     this.sending = false;
     this.sendUncertain = false;
     this.receiptId = '';
+    this.preview.clear();
+    this.updatePreview();
+    this.reasoningExpanded = false;
     this.errorText = '';
   }
 
@@ -399,12 +408,20 @@ struct Index {
     const session = this.active;
     if (!gateway || !session || (older && (this.loading || !this.hasOlder))) return;
     const generation = ++this.historyGeneration;
+    const previewRevision = this.previewRevision;
     const initial = this.oldestSeq === undefined;
     this.loading = true;
     try {
       const page = await gateway.history(session.sessionId, older ? this.oldestSeq : undefined);
       if (this.gateway === gateway && generation === this.historyGeneration) {
         this.applyHistory(page, older, initial);
+        let committed = false;
+        if (!older) {
+          for (const entry of page.events) {
+            if (entry?.event?.type === 'assistant/message') committed = this.preview.commit(entry.event.data) || committed;
+          }
+        }
+        if ((!older && this.previewRevision === previewRevision && this.preview.replace(page)) || committed) this.updatePreview();
         if (!this.showPending && !this.sendUncertain && !this.sending) this.errorText = '';
       }
     } catch (error) {
@@ -414,6 +431,42 @@ struct Index {
     } finally {
       if (this.gateway === gateway && generation === this.historyGeneration) this.loading = false;
     }
+  }
+
+  private updatePreview(): void {
+    this.previewRevision++;
+    const follow = !!this.active && !this.showPending && this.scroller.isAtEnd();
+    this.liveAnswer = this.preview.answer();
+    this.liveReasoning = this.preview.reasoning();
+    if (follow && (this.liveAnswer || this.liveReasoning)) {
+      const sessionId = this.active?.sessionId;
+      setTimeout((): void => {
+        if (!this.showPending && this.active?.sessionId === sessionId) this.scroller.scrollEdge(Edge.Bottom);
+      }, 30);
+    }
+  }
+
+  private applyPreview(page: PollPage, sessionId: string, initial: boolean): void {
+    let changed = false;
+    if (initial) {
+      const snapshot = page.baseline?.find(frame => frame?.payload?.type === 'session/reasoning' &&
+        frame.payload.sessionId === sessionId)?.payload;
+      if (snapshot && this.preview.replace(snapshot)) {
+        this.updatePreview();
+        return;
+      }
+      this.preview.resetLive();
+      changed = true;
+    }
+    for (const record of page.events) {
+      const payload = record?.event?.payload;
+      if (!payload || payload.sessionId !== sessionId) continue;
+      if (payload.type === 'session/reasoning') changed = this.preview.replace(payload) || changed;
+      if (payload.type === 'session/event' && payload.event && (!payload.replay || initial)) {
+        changed = this.preview.applyLegacy(payload.event.type, payload.event.seq, payload.event.data) || changed;
+      }
+    }
+    if (changed) this.updatePreview();
   }
 
   private startPoll(gateway: Gateway): void {
@@ -442,8 +495,10 @@ struct Index {
         delay = 0;
         this.syncText = '同步中';
         const sessionId = this.active?.sessionId;
+        if (sessionId) this.applyPreview(page, sessionId, first || reset);
         if (sessionId && (recovered || reset || page.events.some(record =>
-          record?.event?.payload?.type === 'session/event' && record.event.payload.sessionId === sessionId))) {
+          record?.event?.payload?.type === 'session/event' && record.event.payload.sessionId === sessionId &&
+            !!record.event.payload.event && !isAssistantChunk(record.event.payload.event.type)))) {
           await this.refreshHistory(false);
         } else if (!sessionId && (recovered || (!first && (reset || page.events.length > 0)))) {
           await this.refreshSessions();
@@ -705,7 +760,7 @@ struct Index {
             Button('较早消息').fontSize(13).enabled(!this.loading).onClick(() => { void this.refreshHistory(true); })
           }
         }
-        if (this.messages.length === 0) {
+        if (this.messages.length === 0 && !this.liveAnswer && !this.liveReasoning) {
           ListItem() {
             Text(this.loading ? '正在载入会话…' : '这段会话暂无文本消息')
               .fontSize(15).fontColor($r('app.color.muted')).padding(14)
@@ -722,6 +777,27 @@ struct Index {
             }.width('100%').justifyContent(message.user ? FlexAlign.End : FlexAlign.Start)
           }
         }, (message: Message) => String(message.seq))
+        if (this.liveReasoning) {
+          ListItem() {
+            Column({ space: 8 }) {
+              Button(this.reasoningExpanded ? '收起思考过程' : '展开思考过程').type(ButtonType.Normal).borderRadius(10)
+                .id('toggle_live_reasoning').onClick(() => { this.reasoningExpanded = !this.reasoningExpanded; })
+              if (this.reasoningExpanded) {
+                Text(this.liveReasoning).id('live_reasoning_text').fontSize(15).fontColor($r('app.color.muted')).width('100%')
+              }
+            }.width('100%').padding(12).backgroundColor($r('app.color.surface')).borderRadius(16)
+              .alignItems(HorizontalAlign.Start)
+          }
+        }
+        if (this.liveAnswer) {
+          ListItem() {
+            Column({ space: 6 }) {
+              Text('DSH 正在回复').fontSize(13).fontColor($r('app.color.muted'))
+              Text(this.liveAnswer).id('live_answer_text').fontSize(16).fontColor($r('app.color.ink'))
+            }.width('100%').padding(14).borderRadius(16).backgroundColor($r('app.color.surface'))
+              .alignItems(HorizontalAlign.Start)
+          }
+        }
       }.width('100%').layoutWeight(1)
       Row({ space: 8 }) {
         TextArea({ text: this.draft, placeholder: '发给 DSH' }).id('composer').layoutWeight(1)

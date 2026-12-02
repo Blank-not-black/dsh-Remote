@@ -1,3 +1,5 @@
+import { AssistantSnapshot, LegacyAssistantData } from './AssistantPreview';
+
 export interface Choice {
   label: string;
   description?: string;
@@ -11,7 +13,13 @@ export interface Question {
   multiSelect?: boolean;
 }
 
-interface LivePayload {
+interface LiveSessionEvent {
+  type: string;
+  seq: number;
+  data?: LegacyAssistantData;
+}
+
+interface LivePayload extends AssistantSnapshot {
   type: string;
   sessionId?: string;
   approvalId?: string;
@@ -21,6 +29,8 @@ interface LivePayload {
   reason?: Object | string | number | boolean;
   arguments?: Object | string | number | boolean;
   questions?: Question[];
+  event?: LiveSessionEvent;
+  replay?: boolean;
 }
 
 export interface LiveFrame {

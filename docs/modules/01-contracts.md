@@ -159,6 +159,8 @@ generated Remote 的 `api-session/activity(sessionId, updatedAt)` 统一转换�
 
 ### 当前事件、异步与缓存契约
 
+新版 DSH 生成中的输出经 mux 的 `session/reasoning` 帧传递。已有 `partialReasoning` 继续承载思考块，可选 `partialText` 承载文本块，字段均为可替换快照。每个块含 `turn/step/index/text`，空数组清除对应预览。`session.history` 的响应也可带这两个字段。预览没有持久化消息序号，正式消息以 `assistant/message` 和历史接口为准。旧上游仍可发送 `assistant/chunk` 和 `reasoning-chunks`。
+
 DSH 0.2 Inbox 的 next-turn / next-step 转换为客户端 queued / context 条目，保留消息 id 与 content；替换和空列表都是有效状态。普通会话订阅 job/list roster，替换/清空后更新重放基线；子代理查询从持久投影兼容，不能继续假定旧 subagent.list 必定存在。归档成功回执先更新网关已提交状态，不等待 workspace 流才报告归档。
 
 连接上下文包括规范化地址、令牌与 generation；会话操作另捕获 sessionId/请求序号。请求开始、回执、body 读取及 finally 均检查归属，A→B→A 也不能放行第一次 A 的旧结果。history.js 按连接身份分区缓存与分页，切换时不复用旧会话的队列、模型、审批或文件路径。

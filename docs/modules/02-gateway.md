@@ -83,6 +83,8 @@ Windows CLI 中的插件会将经过 profile 检查的 Node 路径、原始启�
 
 为兼容新版 Remote 的按需 Session 读取，`api-session/activity` 会变换为旧客户端可消费的 `host/session-activity`，两端据此更新会话时间和排序。RemoteError/legacy 错误只以 RPC 名、状态和稳定错误码计入诊断，不转发可能携带用户输入的服务端错误文本。
 
+新版 DSH 的 assistant stream 预览按会话和 attempt 保存在内存。`session/reasoning` 和历史响应包含相同快照，文本预览总长上限为 12000 个 UTF-16 单元，连续文本增量在约 80 毫秒内合并。结束、重试或发现增量断档时立即清空旧快照，预览更新不推进持久化会话游标。
+
 **DSH 0.2.0-rc.2（Remote 0.7.1-rc.1）**：control baseline 与 session snapshot 中的 `inbox` 投影，以及后续投影更新，统一转换为 `session/queue`。`next-turn` 对应 `queued`，`next-step` 对应 `context`，保留消息 id、内容与来源；空投影会清空客户端队列。被按需观察的活动普通会话另外订阅 `job/list`，将完整 `rows.jobs` 转为 `session/jobs`，空列表同样下发。旧版 control 的 queue/jobs 帧继续支持；旧上游不提供 job namespace 时仅忽略该可选流的“方法不可用”错误，其他错误仍展示。
 
 新加入的 WS 客户端重放最新队列和任务列表，包括清空状态；会话删除会取消两个流并移除对应缓存。`workspace/archiveSession` 成功回执中的 `archivedSessionIds` 先更新本地工作区缓存，避免紧接着的 `workspace.list` 因另一连接上的 follow 帧尚未抵达而返回旧归档状态。该适配已用隔离的真实 DSH 0.2.0-rc.2 验证，不调用收费模型，也不接触用户会话。
