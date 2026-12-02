@@ -3,13 +3,17 @@ export enum SessionAction {
   Rename,
   Stop,
   Archive,
-  Restore
+  Restore,
+  Pin,
+  Unpin
 }
 
 @Component
 export struct SessionActions {
   @Prop title: string = '';
   @Prop archived: boolean = false;
+  @Prop canPin: boolean = false;
+  @Prop pinned: boolean = false;
   @Prop busy: boolean = false;
   @Prop uncertain: boolean = false;
   @Prop receiptId: string = '';
@@ -30,6 +34,8 @@ export struct SessionActions {
       case SessionAction.Stop: return '请求主机停止当前这轮运行？';
       case SessionAction.Archive: return '归档后，可在「已归档」中查看历史或恢复会话。';
       case SessionAction.Restore: return '将该会话移回日常会话列表？';
+      case SessionAction.Pin: return '在主机上置顶此会话？';
+      case SessionAction.Unpin: return '在主机上取消置顶此会话？';
       default: return '';
     }
   }
@@ -40,6 +46,8 @@ export struct SessionActions {
       case SessionAction.Stop: return '确认停止';
       case SessionAction.Archive: return '确认归档';
       case SessionAction.Restore: return '确认恢复';
+      case SessionAction.Pin: return '确认置顶';
+      case SessionAction.Unpin: return '确认取消置顶';
       default: return '';
     }
   }
@@ -70,6 +78,10 @@ export struct SessionActions {
               .onClick(() => this.choose(SessionAction.Rename))
             Button('停止本轮').id('action_stop').type(ButtonType.Normal).width('100%')
               .onClick(() => this.choose(SessionAction.Stop))
+            if (this.canPin) {
+              Button(this.pinned ? '取消置顶' : '置顶').id('action_pin').type(ButtonType.Normal).width('100%')
+                .onClick(() => this.choose(this.pinned ? SessionAction.Unpin : SessionAction.Pin))
+            }
             Button('归档会话').id('action_archive').type(ButtonType.Normal).width('100%')
               .onClick(() => this.choose(SessionAction.Archive))
           }

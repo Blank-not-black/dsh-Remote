@@ -32,6 +32,7 @@ export interface PlanReview {
 interface LiveSessionEvent {
   type: string;
   seq: number;
+  time?: number;
   data?: LegacyAssistantData;
 }
 
@@ -51,6 +52,7 @@ interface LivePayload extends AssistantSnapshot {
   value?: PlanProjection | null;
   seq?: number;
   running?: boolean;
+  pinnedSessionIds?: string[];
 }
 
 export interface LiveFrame {

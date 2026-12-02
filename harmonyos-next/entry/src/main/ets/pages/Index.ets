@@ -13,6 +13,7 @@ import { AssistantPreview, isAssistantChunk } from '../services/AssistantPreview
 import { EventBatch, EventFeed, EventMode } from '../services/EventFeed';
 import { PlanHistory, PlanRecord, planOutcomeLabel } from '../services/PlanHistory';
 import { PlanObservation, PlanProjection, isObservedTarget, observedPlan, validSequence } from '../services/PlanMode';
+import { SessionSort, arrangeSessions, sessionIds, sessionTime } from '../services/SessionCatalog';
 
 interface Message {
   seq: number;
@@ -23,6 +24,13 @@ interface Message {
 interface RunningState {
   sessionId: string;
   running: boolean;
+}
+
+interface CatalogRow {
+  key: string;
+  label: string;
+  session?: Session;
+  pinned: boolean;
 }
 
 type PlanChangePhase = 'sending' | 'awaiting' | 'unknown';
@@ -75,6 +83,11 @@ struct Index {
   @State private sessions: Session[] = [];
   @State private archivedIds: string[] = [];
   @State private archivesKnown: boolean = false;
+  @State private pinnedIds: string[] | undefined = undefined;
+  @State private catalogWorkspaces: Workspace[] = [];
+  @State private turnTimes: Map<string, number> = new Map();
+  @State private sessionSort: SessionSort = 'time';
+  @State private sortError: string = '';
   @State private showArchived: boolean = false;
   @State private runningStates: RunningState[] = [];
   @State private active: Session | undefined = undefined;
@@ -127,7 +140,11 @@ struct Index {
   private connectionGeneration: number = 0;
   private historyGeneration: number = 0;
   private listGeneration: number = 0;
-  private archiveGeneration: number = 0;
+  private registryGeneration: number = 0;
+  private archiveRevision: number = 0;
+  private pinRevision: number = 0;
+  private sortSave: Promise<void> = Promise.resolve();
+  private sortChanged: boolean = false;
   private eventGeneration: number = 0;
   private feeds: EventFeed[] = [];
   private muxMode: EventMode = 'connecting';
@@ -135,7 +152,7 @@ struct Index {
   private refreshingEvents: boolean = false;
   private needsHistory: boolean = false;
   private needsSessions: boolean = false;
-  private needsArchives: boolean = false;
+  private needsRegistry: boolean = false;
   private previewRevision: number = 0;
   private createGeneration: number = 0;
   private visible: boolean = true;
@@ -147,6 +164,7 @@ struct Index {
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.store = new ConnectionStore(context);
+    void this.restoreSessionSort();
     this.receivePairing();
     void this.restore();
   }
@@ -217,6 +235,29 @@ struct Index {
     }
   }
 
+  private async restoreSessionSort(): Promise<void> {
+    try {
+      const sort = await this.store?.loadSessionSort();
+      if (sort && !this.sortChanged) this.sessionSort = sort;
+    } catch {
+      // The list can still use the default order when preferences are unavailable.
+    }
+  }
+
+  private selectSessionSort(sort: SessionSort): void {
+    if (sort === this.sessionSort) return;
+    this.sortChanged = true;
+    this.sessionSort = sort;
+    this.sortError = '';
+    this.sortSave = this.sortSave.then(async () => {
+      try {
+        await this.store?.saveSessionSort(sort);
+      } catch {
+        if (this.sessionSort === sort) this.sortError = '设备未能记住此次排序。';
+      }
+    });
+  }
+
   private profileFor(pairing: Pairing, replaceAddresses: boolean): HostProfile {
     const saved = this.profiles.find(profile => profile.token === pairing.token &&
       profile.addresses.some(address => pairing.addresses.includes(address)));
@@ -280,7 +321,7 @@ struct Index {
       this.token = '';
       this.sessions = sessions;
       this.connected = true;
-      void this.refreshArchives();
+      void this.refreshWorkspaceRegistry();
       if (this.visible) this.startFeeds(gateway);
     } catch (error) {
       if (generation !== this.connectionGeneration) return;
@@ -306,6 +347,9 @@ struct Index {
     this.sessions = [];
     this.archivedIds = [];
     this.archivesKnown = false;
+    this.pinnedIds = undefined;
+    this.catalogWorkspaces = [];
+    this.turnTimes = new Map();
     this.showArchived = false;
     this.runningStates = [];
     this.errorText = '';
@@ -416,10 +460,10 @@ struct Index {
     this.errorText = '';
   }
 
-  private async refreshSessions(withArchives: boolean = true): Promise<void> {
+  private async refreshSessions(withRegistry: boolean = true): Promise<void> {
     const gateway = this.gateway;
     if (!gateway) return;
-    if (withArchives) void this.refreshArchives();
+    const registry = withRegistry ? this.refreshWorkspaceRegistry() : undefined;
     const request = ++this.listGeneration;
     try {
       const sessions = await gateway.sessions();
@@ -432,21 +476,28 @@ struct Index {
       if (!this.active && this.gateway === gateway && request === this.listGeneration) {
         this.errorText = error instanceof GatewayError ? error.message : '无法更新会话。';
       }
+    } finally {
+      await registry;
     }
   }
 
-  private async refreshArchives(): Promise<void> {
+  private async refreshWorkspaceRegistry(): Promise<void> {
     const gateway = this.gateway;
     if (!gateway) return;
-    const generation = ++this.archiveGeneration;
+    const generation = ++this.registryGeneration;
+    const archiveRevision = this.archiveRevision;
+    const pinRevision = this.pinRevision;
     try {
-      const ids = await gateway.archives();
-      if (ids && this.gateway === gateway && generation === this.archiveGeneration) {
-        this.archivedIds = ids;
+      const registry = await gateway.workspaceRegistry();
+      if (this.gateway !== gateway || generation !== this.registryGeneration) return;
+      if (registry.items) this.catalogWorkspaces = registry.items;
+      if (registry.archivedIds && archiveRevision === this.archiveRevision) {
+        this.archivedIds = registry.archivedIds;
         this.archivesKnown = true;
       }
+      if (pinRevision === this.pinRevision) this.pinnedIds = registry.pinnedIds;
     } catch {
-      // Keep the last known archive list when the host is temporarily unreachable.
+      // Keep the last known registry when the host is temporarily unreachable.
     }
   }
 
@@ -480,9 +531,23 @@ struct Index {
     void this.refreshHistory(false);
   }
 
-  private shownSessions(): Session[] {
+  private catalogRows(): CatalogRow[] {
     const archived = new Set(this.archivedIds);
-    return this.sessions.filter(session => archived.has(session.sessionId) === this.showArchived);
+    const sessions = this.sessions.filter(session => archived.has(session.sessionId) === this.showArchived);
+    const pins = this.showArchived ? [] : this.pinnedIds ?? [];
+    const pinned = new Set(pins);
+    const byId = new Map(sessions.map(session => [session.sessionId, session]));
+    const rows: CatalogRow[] = [];
+    for (const group of arrangeSessions(sessions, this.catalogWorkspaces, pins, this.turnTimes, this.sessionSort)) {
+      if (group.title) rows.push({ key: group.key, label: group.title, pinned: false });
+      for (const id of group.ids) {
+        const session = byId.get(id);
+        if (!session) continue;
+        const title = sessionTitle(session);
+        rows.push({ key: 'session:' + id, label: title, session: session, pinned: pinned.has(id) });
+      }
+    }
+    return rows;
   }
 
   private sessionRunning(session: Session): boolean {
@@ -522,6 +587,13 @@ struct Index {
       return;
     }
     if (action === SessionAction.Rename && (!title || title.length > 160)) return;
+    const pins = this.pinnedIds;
+    const changePin = action === SessionAction.Pin || action === SessionAction.Unpin;
+    const pin = action === SessionAction.Pin;
+    if (changePin && (!pins || pins.includes(session.sessionId) === pin)) {
+      this.sessionActionFeedback = '置顶状态已变化，请返回后重新打开操作。';
+      return;
+    }
 
     this.sessionActionBusy = true;
     this.sessionActionFeedback = '';
@@ -542,11 +614,20 @@ struct Index {
         await gateway.stop(sessionId, onReceipt);
         if (this.gateway !== gateway || this.active !== session) return;
         this.sessionNotice = '已请求主机停止本轮。';
+      } else if (changePin) {
+        const pinRevision = this.pinRevision;
+        const ids = await gateway.setPinned(sessionId, pin);
+        if (this.gateway !== gateway || this.active !== session) return;
+        if (pinRevision === this.pinRevision) {
+          this.pinRevision++;
+          this.pinnedIds = ids;
+        }
+        this.sessionNotice = '';
       } else {
         const archive = action === SessionAction.Archive;
         const ids = await gateway.archive(sessionId, archive, onReceipt);
         if (this.gateway !== gateway || this.active !== session) return;
-        this.archiveGeneration++;
+        this.archiveRevision++;
         this.archivedIds = ids ?? [...this.archivedIds.filter(id => id !== sessionId), sessionId];
         this.archivesKnown = true;
         if (archive) this.backToSessions();
@@ -569,7 +650,8 @@ struct Index {
 
   private withTitle(session: Session, title: string): Session {
     return { sessionId: session.sessionId, title: title, name: session.name, workspace: session.workspace,
-      cwd: session.cwd, running: session.running, projections: { asOfSeq: session.projections?.asOfSeq,
+      cwd: session.cwd, workspaceId: session.workspaceId, createdAt: session.createdAt, updatedAt: session.updatedAt,
+      running: session.running, projections: { asOfSeq: session.projections?.asOfSeq,
         values: { title: title, plan: session.projections?.values?.plan } } };
   }
 
@@ -923,7 +1005,7 @@ struct Index {
     this.refreshingEvents = false;
     this.needsHistory = false;
     this.needsSessions = false;
-    this.needsArchives = false;
+    this.needsRegistry = false;
   }
 
   private onFeedMode(channel: EventChannel, mode: EventMode): void {
@@ -939,6 +1021,19 @@ struct Index {
   private applyMux(batch: EventBatch): void {
     this.applyPending(batch);
     this.applyPlanEvents(batch);
+    let activity: Map<string, number> | undefined;
+    for (const frame of [...(batch.baseline ?? []), ...batch.frames]) {
+      const payload = frame?.payload;
+      const event = payload?.event;
+      const id = payload?.sessionId;
+      if (!id || payload?.type !== 'session/event' || (event?.type !== 'turn/start' && event?.type !== 'turn/end')) continue;
+      const time = sessionTime(event.time);
+      if (time > ((activity ?? this.turnTimes).get(id) ?? 0)) {
+        if (!activity) activity = new Map(this.turnTimes);
+        activity.set(id, time);
+      }
+    }
+    if (activity) this.turnTimes = activity;
     const sessionId = this.active?.sessionId;
     if (sessionId) this.applyPreview(batch, sessionId);
     const reloadHistory = !!sessionId && (batch.resync || batch.frames.some(frame =>
@@ -962,6 +1057,13 @@ struct Index {
       const payload = frame?.payload;
       if (!payload) continue;
       if (catalogEvents.includes(payload.type)) catalogChanged = true;
+      if (payload.type === 'host/pinned-sessions-changed') {
+        const pins = sessionIds(payload.pinnedSessionIds);
+        if (pins) {
+          this.pinRevision++;
+          this.pinnedIds = pins;
+        }
+      }
       if (payload.type === 'host/session-status' && typeof payload.sessionId === 'string' &&
         payload.sessionId && typeof payload.running === 'boolean') {
         running.set(payload.sessionId, { sessionId: payload.sessionId, running: payload.running });
@@ -975,10 +1077,10 @@ struct Index {
     if (catalogChanged || batch.resync) this.queueEventReads(false, true, true);
   }
 
-  private queueEventReads(history: boolean, sessions: boolean, archives: boolean = false): void {
+  private queueEventReads(history: boolean, sessions: boolean, registry: boolean = false): void {
     this.needsHistory = this.needsHistory || history;
     this.needsSessions = this.needsSessions || sessions;
-    this.needsArchives = this.needsArchives || archives;
+    this.needsRegistry = this.needsRegistry || registry;
     if (!this.refreshingEvents && (this.needsHistory || this.needsSessions)) {
       void this.drainEventReads(this.eventGeneration);
     }
@@ -989,12 +1091,12 @@ struct Index {
     while (generation === this.eventGeneration && (this.needsHistory || this.needsSessions)) {
       const history = this.needsHistory;
       const sessions = this.needsSessions;
-      const archives = this.needsArchives;
+      const registry = this.needsRegistry;
       this.needsHistory = false;
       this.needsSessions = false;
-      this.needsArchives = false;
+      this.needsRegistry = false;
       await Promise.all([history ? this.refreshHistory(false) : undefined,
-        sessions ? this.refreshSessions(archives) : undefined]);
+        sessions ? this.refreshSessions(registry) : undefined]);
     }
     if (generation === this.eventGeneration) this.refreshingEvents = false;
   }
@@ -1301,25 +1403,48 @@ struct Index {
       if (this.syncText) {
         Text(this.syncText).width('100%').fontSize(13).fontColor($r('app.color.muted'))
       }
+      Row({ space: 8 }) {
+        Button('最近活动').id('sort_sessions_time').type(ButtonType.Normal).layoutWeight(1)
+          .backgroundColor(this.sessionSort === 'time' ? $r('app.color.accent') : $r('app.color.surface'))
+          .fontColor(this.sessionSort === 'time' ? Color.White : $r('app.color.ink'))
+          .accessibilitySelected(this.sessionSort === 'time')
+          .onClick(() => this.selectSessionSort('time'))
+        Button('按工作区').id('sort_sessions_workspace').type(ButtonType.Normal).layoutWeight(1)
+          .backgroundColor(this.sessionSort === 'workspace' ? $r('app.color.accent') : $r('app.color.surface'))
+          .fontColor(this.sessionSort === 'workspace' ? Color.White : $r('app.color.ink'))
+          .accessibilitySelected(this.sessionSort === 'workspace')
+          .onClick(() => this.selectSessionSort('workspace'))
+      }.width('100%')
+      if (this.sortError) {
+        Text(this.sortError).width('100%').fontSize(13).fontColor($r('app.color.danger'))
+      }
       this.alert()
-      if (this.shownSessions().length === 0) {
+      if (!this.sessions.some(session => this.archivedIds.includes(session.sessionId) === this.showArchived)) {
         Text(this.showArchived ? '暂无已归档会话' : '这个主机目前没有日常会话')
           .fontSize(16).fontColor($r('app.color.muted')).padding(24)
       }
       List({ space: 8 }) {
-        ForEach(this.shownSessions(), (session: Session) => {
+        ForEach(this.catalogRows(), (row: CatalogRow) => {
           ListItem() {
-            Row() {
-              Text(sessionTitle(session)).layoutWeight(1).fontSize(16).fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.ink')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-              if (!this.showArchived && this.sessionRunning(session)) {
-                Text('运行中').fontSize(12).fontColor($r('app.color.muted')).margin({ right: 8 })
-              }
-              Text('›').fontSize(24).fontColor($r('app.color.muted'))
-            }.width('100%').padding(15).backgroundColor($r('app.color.surface')).borderRadius(14)
-              .onClick(() => this.openSession(session))
+            if (row.session) {
+              Row() {
+                Text(row.label).layoutWeight(1).fontSize(16).fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.ink')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                if (row.pinned) {
+                  Text('置顶').fontSize(12).fontColor($r('app.color.accent')).margin({ right: 8 })
+                }
+                if (!this.showArchived && this.sessionRunning(row.session)) {
+                  Text('运行中').fontSize(12).fontColor($r('app.color.muted')).margin({ right: 8 })
+                }
+                Text('›').fontSize(24).fontColor($r('app.color.muted'))
+              }.width('100%').padding(15).backgroundColor($r('app.color.surface')).borderRadius(14)
+                .onClick(() => { if (row.session) this.openSession(row.session); })
+            } else {
+              Text(row.label).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
+                .width('100%').padding({ left: 3, top: 6 })
+            }
           }
-        }, (session: Session) => session.sessionId + ':' + sessionTitle(session))
+        }, (row: CatalogRow) => row.key + ':' + row.label + ':' + String(row.pinned))
       }.width('100%').layoutWeight(1)
     }.width('100%').height('100%').constraintSize({ maxWidth: 720 }).padding(18)
   }
@@ -1490,6 +1615,8 @@ struct Index {
         SessionActions({
           title: this.pendingSessionTitle(this.active.sessionId),
           archived: this.isActiveArchived(),
+          canPin: this.pinnedIds !== undefined,
+          pinned: this.pinnedIds?.includes(this.active.sessionId) === true,
           busy: this.sessionActionBusy,
           uncertain: this.sessionActionUncertain,
           receiptId: this.sessionActionReceipt,

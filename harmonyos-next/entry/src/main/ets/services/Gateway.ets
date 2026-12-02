@@ -6,13 +6,12 @@ import { AssistantSnapshot, LegacyAssistantData } from './AssistantPreview';
 import type { PlanLogData, PlanLogEvent, PlanLogResult, PlanLogSource } from './PlanHistory';
 import { FileSnapshot, HostDirectory, HostPreview, rangeMatches } from './HostFiles';
 import { CommandOperation, PlanProjection, samePlanCommand } from './PlanMode';
+import { CatalogSession, CatalogWorkspace, sessionIds } from './SessionCatalog';
 
-export interface Session {
-  sessionId: string;
+export interface Session extends CatalogSession {
   title?: string;
   name?: string;
   workspace?: string;
-  cwd?: string;
   running?: boolean;
   projections?: SessionProjections;
 }
@@ -31,10 +30,7 @@ interface SessionList {
   items: Session[];
 }
 
-export interface Workspace {
-  workspaceId: string;
-  title?: string;
-  path?: string;
+export interface Workspace extends CatalogWorkspace {
 }
 
 export interface AgentPreset {
@@ -44,9 +40,19 @@ export interface AgentPreset {
   isDefault?: boolean;
 }
 
-interface WorkspaceList {
+interface PinReply {
+  pinnedSessionIds?: string[];
+}
+
+interface WorkspaceList extends PinReply {
   items: Workspace[];
   archivedSessionIds?: string[];
+}
+
+export interface WorkspaceRegistry {
+  items?: Workspace[];
+  archivedIds?: string[];
+  pinnedIds?: string[];
 }
 
 interface PresetList {
@@ -489,17 +495,20 @@ export class Gateway {
   }
 
   async workspaces(): Promise<Workspace[]> {
-    const value = await this.rpc<WorkspaceList>('workspace.list', new Object());
-    if (!Array.isArray(value?.items)) {
+    const registry = await this.workspaceRegistry();
+    if (!registry.items) {
       throw new GatewayError('网关返回了无法读取的工作区列表。');
     }
-    return value.items.filter(item => typeof item?.workspaceId === 'string' && item.workspaceId.length > 0);
+    return registry.items;
   }
 
-  async archives(): Promise<string[] | undefined> {
+  async workspaceRegistry(): Promise<WorkspaceRegistry> {
     const value = await this.rpc<WorkspaceList>('workspace.list', new Object());
-    return Array.isArray(value?.archivedSessionIds) ?
+    const items = Array.isArray(value?.items) ? value.items.filter(item =>
+      typeof item?.workspaceId === 'string' && !!item.workspaceId) : undefined;
+    const archived = Array.isArray(value?.archivedSessionIds) ?
       value.archivedSessionIds.filter(id => typeof id === 'string' && !!id) : undefined;
+    return { items: items, archivedIds: archived, pinnedIds: sessionIds(value?.pinnedSessionIds) };
   }
 
   async presets(): Promise<AgentPreset[]> {
@@ -596,9 +605,25 @@ export class Gateway {
       return result.archivedSessionIds;
     }
     if (archive && result?.archived === true) return undefined;
-    const current = await this.archives();
+    const current = (await this.workspaceRegistry()).archivedIds;
     if (current && current.includes(sessionId) === archive) return current;
     throw new GatewayError('主机未确认归档状态。');
+  }
+
+  async setPinned(sessionId: string, pinned: boolean): Promise<string[]> {
+    const request: SessionTarget = { sessionId: sessionId };
+    const method = pinned ? 'workspace.pinSession' : 'workspace.unpinSession';
+    try {
+      const reply = await this.rpc<PinReply>(method, request);
+      const ids = sessionIds(reply?.pinnedSessionIds);
+      if (ids && ids.includes(sessionId) === pinned) return ids;
+    } catch (error) {
+      if (error instanceof GatewayError && error.rejected) throw error;
+    }
+    const registry = await this.workspaceRegistry().catch(() => undefined);
+    const current = registry?.pinnedIds;
+    if (current && current.includes(sessionId) === pinned) return current;
+    throw new GatewayError('主机未确认置顶状态。');
   }
 
   private async write<T>(method: string, payload: Object, onReceipt: (id: string) => void): Promise<T> {

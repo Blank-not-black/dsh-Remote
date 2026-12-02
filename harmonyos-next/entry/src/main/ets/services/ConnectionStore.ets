@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { url, util } from '@kit.ArkTS';
+import type { SessionSort } from './SessionCatalog';
 
 export interface Connection {
   address: string;
@@ -92,6 +93,17 @@ export class ConnectionStore {
     const storage = await preferences.getPreferences(this.context, 'remote_connection');
     await storage.put('hosts', JSON.stringify(state));
     await storage.delete('connection');
+    await storage.flush();
+  }
+
+  async loadSessionSort(): Promise<SessionSort> {
+    const storage = await preferences.getPreferences(this.context, 'remote_connection');
+    return (await storage.get('session_sort', 'time')) === 'workspace' ? 'workspace' : 'time';
+  }
+
+  async saveSessionSort(sort: SessionSort): Promise<void> {
+    const storage = await preferences.getPreferences(this.context, 'remote_connection');
+    await storage.put('session_sort', sort);
     await storage.flush();
   }
 }
