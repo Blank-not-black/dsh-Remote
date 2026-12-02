@@ -7,6 +7,7 @@ import { AgentPreset, EventChannel, Gateway, GatewayError, HistoryPage, Session,
 import { PendingRequest, PendingResponse, QuestionAnswer, updatePending } from '../services/Interactions';
 import { QuestionForm } from '../components/QuestionForm';
 import { SessionAction, SessionActions } from '../components/SessionActions';
+import { MarkdownView } from '../components/MarkdownView';
 import { AssistantPreview, isAssistantChunk } from '../services/AssistantPreview';
 import { EventBatch, EventFeed, EventMode } from '../services/EventFeed';
 
@@ -36,8 +37,8 @@ function toMessage(event: SessionEvent): Message | undefined {
   }
   const content = data.message?.content ?? data.content;
   const text = Array.isArray(content) ? content.filter(block => block?.type === 'text' && typeof block.text === 'string')
-    .map(block => block.text).join('\n\n').trim() : (data.text ?? '').trim();
-  return text ? { seq: event.seq, user: user, text: text } : undefined;
+    .map(block => block.text).join('\n\n') : (typeof data.text === 'string' ? data.text : '');
+  return text.trim() ? { seq: event.seq, user: user, text: text } : undefined;
 }
 
 function sessionTitle(session: Session): string {
@@ -657,6 +658,8 @@ struct Index {
   }
 
   private applyHistory(page: HistoryPage, older: boolean, initial: boolean): void {
+    const previousTail = this.messages[this.messages.length - 1]?.seq ?? -1;
+    const follow = !older && !this.showPending && !this.showSessionActions && this.scroller.isAtEnd();
     const rows = new Map<number, Message>();
     this.messages.forEach(message => rows.set(message.seq, message));
     let floor: number | undefined = undefined;
@@ -673,10 +676,11 @@ struct Index {
       this.oldestSeq = floor === undefined ? previous : previous === undefined ? floor : Math.min(previous, floor);
       this.hasOlder = page.hasMore === true && floor !== undefined && (!older || previous === undefined || floor < previous);
     }
-    if (initial) {
+    const nextTail = this.messages[this.messages.length - 1]?.seq ?? -1;
+    if (initial || (follow && nextTail > previousTail)) {
       const session = this.active;
       setTimeout((): void => {
-        if (this.active === session) this.scroller.scrollEdge(Edge.Bottom);
+        if (this.active === session && !this.showPending && !this.showSessionActions) this.scroller.scrollEdge(Edge.Bottom);
       }, 30);
     }
   }
@@ -1183,7 +1187,7 @@ struct Index {
             Row() {
               Column({ space: 6 }) {
                 Text(message.user ? '我' : 'DSH').fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
-                Text(message.text).fontSize(16).fontColor($r('app.color.ink')).textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
+                MarkdownView({ source: message.text, viewId: 'message_' + message.seq })
               }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: '91%' }).padding(14).borderRadius(16)
                 .backgroundColor(message.user ? $r('app.color.bubble') : $r('app.color.surface'))
             }.width('100%').justifyContent(message.user ? FlexAlign.End : FlexAlign.Start)
@@ -1205,7 +1209,7 @@ struct Index {
           ListItem() {
             Column({ space: 6 }) {
               Text('DSH 正在回复').fontSize(13).fontColor($r('app.color.muted'))
-              Text(this.liveAnswer).id('live_answer_text').fontSize(16).fontColor($r('app.color.ink'))
+              MarkdownView({ source: this.liveAnswer, streaming: true, viewId: 'live_answer_text' })
             }.width('100%').padding(14).borderRadius(16).backgroundColor($r('app.color.surface'))
               .alignItems(HorizontalAlign.Start)
           }

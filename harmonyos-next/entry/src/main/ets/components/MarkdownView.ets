@@ -1,0 +1,188 @@
+import { common } from '@kit.AbilityKit';
+import { pasteboard } from '@kit.BasicServicesKit';
+import { InlinePart, MarkdownBlock, MarkdownCell, isWebLink, parseMarkdown } from '../services/Markdown';
+
+@Component
+struct MarkdownCode {
+  @Prop source: string = '';
+  @Prop language: string = '';
+  @Prop copyEnabled: boolean = false;
+  @Prop copyId: string = '';
+  @State private feedback: string = '';
+  @State private copying: boolean = false;
+  private feedbackTimer: number = -1;
+  private visible: boolean = false;
+  private appearance: number = 0;
+
+  aboutToAppear(): void {
+    this.visible = true;
+    this.copying = false;
+    this.feedback = '';
+  }
+
+  aboutToDisappear(): void {
+    this.visible = false;
+    this.appearance++;
+    clearTimeout(this.feedbackTimer);
+  }
+
+  private languageName(): string {
+    const language = this.language.toLowerCase();
+    return language === 'md' || language === 'markdown' ? 'Markdown' : this.language || '代码';
+  }
+
+  private async copy(): Promise<void> {
+    if (!this.visible || this.copying || !this.copyEnabled || !this.source) return;
+    const appearance = this.appearance;
+    this.copying = true;
+    clearTimeout(this.feedbackTimer);
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.source);
+      const properties = data.getProperty();
+      properties.shareOption = pasteboard.ShareOption.LOCALDEVICE;
+      data.setProperty(properties);
+      await pasteboard.getSystemPasteboard().setData(data);
+      if (this.visible && this.appearance === appearance) this.feedback = '已复制';
+    } catch {
+      if (this.visible && this.appearance === appearance) this.feedback = '复制失败';
+    } finally {
+      if (this.visible && this.appearance === appearance) {
+        this.copying = false;
+        this.feedbackTimer = setTimeout(() => this.feedback = '', 2500);
+      }
+    }
+  }
+
+  build() {
+    Column() {
+      Row() {
+        Text(this.languageName()).fontSize(12).fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.muted')).layoutWeight(1)
+        if (this.copyEnabled && this.source) {
+          Button(this.feedback || '复制').id(this.copyId).type(ButtonType.Normal)
+            .height(44).constraintSize({ minWidth: 44 }).borderRadius(8).fontSize(12)
+            .backgroundColor(Color.Transparent).fontColor($r('app.color.ink'))
+            .enabled(!this.copying).onClick(() => { void this.copy(); })
+        }
+      }.width('100%').padding({ left: 10, right: 4 }).constraintSize({ minHeight: 32 })
+      Divider().color($r('app.color.bubble'))
+      Scroll() {
+        Text(this.source).fontSize(13).fontFamily('monospace').fontColor($r('app.color.ink'))
+          .lineHeight(20).padding(10).copyOption(CopyOptions.LocalDevice)
+          .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%').align(Alignment.TopStart)
+    }.width('100%').borderRadius(10).clip(true).backgroundColor($r('app.color.canvas'))
+  }
+}
+
+@Component
+export struct MarkdownView {
+  @Prop @Watch('updateBlocks') source: string = '';
+  @Prop streaming: boolean = false;
+  @Prop viewId: string = '';
+  @State private blocks: MarkdownBlock[] = [];
+
+  aboutToAppear(): void {
+    this.updateBlocks();
+  }
+
+  private updateBlocks(): void {
+    this.blocks = parseMarkdown(this.source);
+  }
+
+  private async openLink(address: string): Promise<void> {
+    if (!isWebLink(address)) return;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    if (!context) return;
+    try {
+      await context.startAbility({ action: 'ohos.want.action.viewData', entities: ['entity.system.browsable'], uri: address });
+    } catch {
+      this.getUIContext().getPromptAction().showToast({ message: '无法打开此链接' });
+    }
+  }
+
+  private cellAlign(cell: MarkdownCell): TextAlign {
+    if (cell.align === 'center') return TextAlign.Center;
+    return cell.align === 'right' ? TextAlign.End : TextAlign.Start;
+  }
+
+  @Builder
+  private rich(parts: InlinePart[], size: number, weight: FontWeight, alignment: TextAlign = TextAlign.Start) {
+    Text() {
+      ForEach(parts, (part: InlinePart) => {
+        if (part.href) {
+          Span(part.text).fontColor($r('app.color.ink'))
+            .fontWeight(part.bold ? FontWeight.Bold : weight)
+            .fontStyle(part.italic ? FontStyle.Italic : FontStyle.Normal)
+            .decoration({ type: TextDecorationType.Underline })
+            .onClick(() => { if (part.href) void this.openLink(part.href); })
+        } else if (part.code) {
+          Span(part.text).fontFamily('monospace').textBackgroundStyle({ color: $r('app.color.canvas'), radius: 3 })
+        } else {
+          Span(part.text).fontWeight(part.bold ? FontWeight.Bold : weight)
+            .fontStyle(part.italic ? FontStyle.Italic : FontStyle.Normal)
+            .decoration({ type: part.strike ? TextDecorationType.LineThrough : TextDecorationType.None })
+        }
+      }, (part: InlinePart, index: number) => index + ':' + part.text + ':' + (part.href ?? '') + ':' +
+        String(part.bold) + String(part.italic) + String(part.strike) + String(part.code))
+    }.fontSize(size).fontWeight(weight).fontColor($r('app.color.ink')).textAlign(alignment).width('100%')
+      .wordBreak(WordBreak.BREAK_WORD).lineHeight(size + 7).copyOption(CopyOptions.LocalDevice)
+      .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
+  }
+
+  @Builder
+  private table(rows: MarkdownCell[][]) {
+    Scroll() {
+      Column() {
+        ForEach(rows, (row: MarkdownCell[], rowIndex: number) => {
+          Row() {
+            ForEach(row, (cell: MarkdownCell, column: number) => {
+              Column() {
+                this.rich(cell.parts, 13, rowIndex === 0 ? FontWeight.Medium : FontWeight.Normal, this.cellAlign(cell))
+              }.width(136).padding(8).border({ width: { right: 1 }, color: $r('app.color.bubble') })
+            }, (cell: MarkdownCell, column: number) => String(column))
+          }.alignItems(VerticalAlign.Top).backgroundColor(rowIndex === 0 ? $r('app.color.bubble') : $r('app.color.canvas'))
+            .border({ width: { bottom: 1 }, color: $r('app.color.bubble') })
+        }, (row: MarkdownCell[], rowIndex: number) => String(rowIndex))
+      }.alignItems(HorizontalAlign.Start)
+    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%').align(Alignment.TopStart)
+      .borderRadius(8).clip(true)
+  }
+
+  build() {
+    Column({ space: 8 }) {
+      if (this.blocks[0]?.kind === 'plain') {
+        Text(this.source).fontSize(16).fontColor($r('app.color.ink')).width('100%')
+          .wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
+          .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
+      } else {
+        ForEach(this.blocks, (item: MarkdownBlock, index: number) => {
+          if (item.kind === 'code') {
+            MarkdownCode({ source: item.text, language: item.language ?? '', copyEnabled: !this.streaming,
+              copyId: this.viewId + '_copy_' + index })
+          } else if (item.kind === 'table') {
+            this.table(item.rows ?? [])
+          } else if (item.kind === 'rule') {
+            Divider().color($r('app.color.muted')).width('100%')
+          } else if (item.kind === 'quote') {
+            Column() {
+              this.rich(item.parts, 15, FontWeight.Normal)
+            }.width('100%').padding({ left: 10 }).border({ width: { left: 3 }, color: $r('app.color.accent') })
+          } else if (item.kind === 'list') {
+            Row({ space: 8 }) {
+              Text(item.marker ?? '•').fontSize(15).fontColor($r('app.color.muted'))
+              Column() {
+                this.rich(item.parts, 15, FontWeight.Normal)
+              }.layoutWeight(1)
+            }.width('100%').alignItems(VerticalAlign.Top).padding({ left: (item.level ?? 0) * 12 })
+          } else if (item.kind === 'heading') {
+            this.rich(item.parts, Math.max(16, 24 - 2 * (item.level ?? 1)), FontWeight.Bold)
+          } else {
+            this.rich(item.parts, 16, FontWeight.Normal)
+          }
+        }, (item: MarkdownBlock, index: number) =>
+          index + ':' + item.kind + ':' + (item.language ?? item.marker ?? item.level ?? '') + ':' + item.text)
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).id(this.viewId)
+  }
+}
