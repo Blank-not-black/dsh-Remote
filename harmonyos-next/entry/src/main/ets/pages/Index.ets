@@ -45,7 +45,8 @@ import { SlashEntry, slashCanBecomeMessage, slashName, slashPrefix } from '../se
 import { SessionExport, clearSessionZipCache } from '../services/SessionExport';
 import { StagedFile, removeStaged, saveToDevice } from '../services/FileDownload';
 import { sessionZipName } from '../services/SessionZipFormat';
-import { BranchMarker, BranchPoint, ForkReceiptReference, TurnBranches } from '../services/TurnBranches';
+import { BranchMarker, BranchPoint, ForkReceiptReference, TurnBranches, TurnResult } from '../services/TurnBranches';
+import { TurnResultBar } from '../components/TurnResultBar';
 import { TurnChangesPage } from '../components/TurnChangesPage';
 import { TurnChange, mergeTurnChanges, turnChange } from '../services/TurnChanges';
 
@@ -53,6 +54,11 @@ interface Message extends SearchableMessage {
   user: boolean;
   images: ConversationImage[];
   turn?: number;
+}
+
+interface ChatRow {
+  seq: number;
+  message?: Message;
 }
 
 interface SessionDraft {
@@ -166,7 +172,9 @@ struct Index {
   @State private connecting: boolean = false;
   @State private sessions: Session[] = [];
   @State private confirmedBranches: Session[] = [];
-  @State private branchPoints: BranchPoint[] = [];
+  @State private turnResults: Map<number, TurnResult> = new Map();
+  @State private expandedTurnUsage: number[] = [];
+  @State private chatRows: ChatRow[] = [];
   @State private turnChanges: TurnChange[] = [];
   @State private changesByReply: Map<number, number> = new Map();
   @State private reviewTurn?: number = undefined;
@@ -1169,7 +1177,9 @@ struct Index {
     this.conversationGeneration++;
     this.forkChoice = undefined;
     this.turnBranches.clear();
-    this.branchPoints = [];
+    this.turnResults = new Map();
+    this.expandedTurnUsage = [];
+    this.chatRows = [];
     this.turnChanges = [];
     this.changesByReply = new Map();
     this.reviewTurn = undefined;
@@ -1420,11 +1430,23 @@ struct Index {
     return this.forkSave;
   }
 
-  private chooseFork(message: Message): void {
+  private chooseFork(atSeq: number): void {
     const source = this.active;
-    const point = this.branchPoints.find(entry => entry.assistantSeq === message.seq);
-    if (!source || !point || !this.canFork() || this.sending || this.sendUncertain || this.activeFork()) return;
-    this.forkChoice = { sourceId: source.sessionId, point: point, summary: message.text.slice(0, 220) };
+    const result = this.turnResults.get(atSeq);
+    const message = this.messages.find(item => item.seq === result?.assistantSeq);
+    if (!source || !message || !result || !this.canFork() || this.sending || this.sendUncertain || this.activeFork()) return;
+    this.forkChoice = { sourceId: source.sessionId, point: { assistantSeq: message.seq, atSeq: result.atSeq },
+      summary: message.text.slice(0, 220) };
+  }
+
+  private toggleTurnUsage(seq: number): void {
+    this.expandedTurnUsage = this.expandedTurnUsage.includes(seq) ? this.expandedTurnUsage.filter(item => item !== seq) :
+      [...this.expandedTurnUsage, seq];
+  }
+
+  private turnResultText(seq: number): string {
+    const source = this.turnResults.get(seq)?.copySeq;
+    return this.messages.find(message => message.seq === source)?.text ?? '';
   }
 
   private openTurnChanges(turn: number): void {
@@ -1479,7 +1501,7 @@ struct Index {
     const choice = this.forkChoice;
     if (!gateway || !source || !choice || choice.sourceId !== source.sessionId || !this.canFork() ||
       this.sending || this.sendUncertain || this.activeFork() ||
-      !this.branchPoints.some(point => point.atSeq === choice.point.atSeq && point.assistantSeq === choice.point.assistantSeq)) return;
+      this.turnResults.get(choice.point.atSeq)?.assistantSeq !== choice.point.assistantSeq) return;
     const generation = this.conversationGeneration;
     const sourceId = source.sessionId;
     const atSeq = choice.point.atSeq;
@@ -2039,7 +2061,7 @@ struct Index {
   }
 
   private applyHistory(page: HistoryPage, older: boolean, initial: boolean): void {
-    const previousTail = this.messages[this.messages.length - 1]?.seq ?? -1;
+    const previousTail = this.chatRows[this.chatRows.length - 1]?.seq ?? -1;
     const follow = !older && this.reviewTurn === undefined && !this.forkChoice &&
       !this.searchHistorySnippet && !this.showSearch && !this.showSubagents && !this.showPending &&
       !this.showSessionActions && !this.showPlanHistory &&
@@ -2065,12 +2087,17 @@ struct Index {
         (event.type === 'user/message' && (!source?.kind || source.kind === 'user')))) {
         const turn = event.data?.turn;
         markers.push({ seq: event.seq, type: event.type, turn: Number.isSafeInteger(turn) ? turn : undefined,
-          visibleAssistant: event.type === 'assistant/message' && !!message });
+          visibleAssistant: event.type === 'assistant/message' && !!message,
+          hasText: event.type === 'assistant/message' && !!message?.text.trim(), usage: event.data?.usage, time: event.time });
       }
     }
     this.turnBranches.add(markers, floor, ceiling, older ? this.oldestSeq : undefined);
-    this.branchPoints = this.turnBranches.points();
+    const results = this.turnBranches.results();
+    this.turnResults = new Map(results.map(result => [result.atSeq, result]));
     this.messages = Array.from(rows.values()).sort((left, right) => left.seq - right.seq);
+    const chatRows = this.messages.map((message): ChatRow => ({ seq: message.seq, message: message }));
+    this.chatRows = chatRows.concat(results.map((result): ChatRow => ({ seq: result.atSeq })))
+      .sort((left, right) => left.seq - right.seq);
     if (changes.length) this.turnChanges = mergeTurnChanges(this.turnChanges, changes);
     if (this.turnChanges.length) {
       const latestReplies = new Map<number, number>();
@@ -2093,7 +2120,7 @@ struct Index {
       this.oldestSeq = floor === undefined ? previous : previous === undefined ? floor : Math.min(previous, floor);
       this.hasOlder = page.hasMore === true && floor !== undefined && (!older || previous === undefined || floor < previous);
     }
-    const nextTail = this.messages[this.messages.length - 1]?.seq ?? -1;
+    const nextTail = this.chatRows[this.chatRows.length - 1]?.seq ?? -1;
     if (this.reviewTurn === undefined && !this.forkChoice && !this.searchHistorySnippet && !this.showSearch && !this.showSubagents &&
       (initial || (follow && nextTail > previousTail))) {
       const session = this.active;
@@ -2162,7 +2189,7 @@ struct Index {
           this.searchHistoryStatus = '';
           setTimeout((): void => {
             if (this.active !== session || this.searchHitSeq !== seq || this.showSearch) return;
-            const index = this.messages.findIndex(message => message.seq === seq);
+            const index = this.chatRows.findIndex(row => row.message?.seq === seq);
             if (index >= 0) this.scroller.scrollToIndex(index + Number(this.hasOlder), false, ScrollAlign.CENTER);
           }, 35);
           return;
@@ -3209,6 +3236,29 @@ struct Index {
   }
 
   @Builder
+  private chatMessage(message: Message) {
+    Row() {
+      Column({ space: 6 }) {
+        Text(message.user ? '我' : 'DSH').fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
+        if (message.seq === this.searchHitSeq) {
+          Text('搜索命中').id('located_search_message').fontSize(13).fontColor($r('app.color.accent'))
+        }
+        if (message.text) MarkdownView({ source: message.text, viewId: 'message_' + message.seq })
+        ForEach(message.images, (item: ConversationImage, index: number) => {
+          Button('图片 · ' + item.name).type(ButtonType.Normal).borderRadius(10)
+            .id('chat_image_' + message.seq + '_' + index).onClick(() => { void this.openImage(item); })
+        }, (item: ConversationImage, index: number) => index + ':' + item.name)
+        if (!this.isActiveRecord() && this.changesByReply.has(message.seq)) {
+          Button('查看改动').type(ButtonType.Normal).id('changes_from_' + message.seq).fontSize(13).height(30)
+            .onClick(() => this.openTurnChanges(this.changesByReply.get(message.seq) ?? 0))
+        }
+      }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: '91%' }).padding(14).borderRadius(16)
+        .backgroundColor(message.user ? $r('app.color.bubble') : $r('app.color.surface'))
+        .border({ width: message.seq === this.searchHitSeq ? 2 : 0, color: $r('app.color.accent') })
+    }.width('100%').justifyContent(message.user ? FlexAlign.End : FlexAlign.Start)
+  }
+
+  @Builder
   private conversation() {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
@@ -3317,41 +3367,25 @@ struct Index {
             Button('较早消息').fontSize(13).enabled(!this.loading).onClick(() => { void this.refreshHistory(true); })
           }
         }
-        if (this.messages.length === 0 && !this.liveAnswer && !this.liveReasoning) {
+        if (this.chatRows.length === 0 && !this.liveAnswer && !this.liveReasoning) {
           ListItem() {
             Text(this.loading ? '正在载入会话…' : '这段会话暂无消息')
               .fontSize(15).fontColor($r('app.color.muted')).padding(14)
           }
         }
-        ForEach(this.messages, (message: Message) => {
+        ForEach(this.chatRows, (row: ChatRow) => {
           ListItem() {
-            Row() {
-              Column({ space: 6 }) {
-                Text(message.user ? '我' : 'DSH').fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
-                if (message.seq === this.searchHitSeq) {
-                  Text('搜索命中').id('located_search_message').fontSize(13).fontColor($r('app.color.accent'))
-                }
-                if (message.text) MarkdownView({ source: message.text, viewId: 'message_' + message.seq })
-                ForEach(message.images, (item: ConversationImage, index: number) => {
-                  Button('图片 · ' + item.name).type(ButtonType.Normal).borderRadius(10)
-                    .id('chat_image_' + message.seq + '_' + index)
-                    .onClick(() => { void this.openImage(item); })
-                }, (item: ConversationImage, index: number) => index + ':' + item.name)
-                if (this.canFork() && this.branchPoints.some(point => point.assistantSeq === message.seq)) {
-                  Button('从此处分支').type(ButtonType.Normal).id('fork_from_' + message.seq)
-                    .fontSize(13).height(30).enabled(!this.sending && !this.sendUncertain && !this.activeFork())
-                    .onClick(() => this.chooseFork(message))
-                }
-                if (!this.isActiveRecord() && this.changesByReply.has(message.seq)) {
-                  Button('查看改动').type(ButtonType.Normal).id('changes_from_' + message.seq).fontSize(13).height(30)
-                    .onClick(() => this.openTurnChanges(this.changesByReply.get(message.seq) ?? 0))
-                }
-              }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: '91%' }).padding(14).borderRadius(16)
-                .backgroundColor(message.user ? $r('app.color.bubble') : $r('app.color.surface'))
-                .border({ width: message.seq === this.searchHitSeq ? 2 : 0, color: $r('app.color.accent') })
-            }.width('100%').justifyContent(message.user ? FlexAlign.End : FlexAlign.Start)
+            if (row.message) {
+              this.chatMessage(row.message)
+            } else {
+              TurnResultBar({ result: this.turnResults.get(row.seq), copyText: this.turnResultText(row.seq),
+                expanded: this.expandedTurnUsage.includes(row.seq),
+                forkAvailable: this.canFork() && this.turnResults.get(row.seq)?.assistantSeq !== undefined,
+                forkEnabled: !this.sending && !this.sendUncertain && !this.activeFork(),
+                onFork: () => this.chooseFork(row.seq), onToggle: () => this.toggleTurnUsage(row.seq) })
+            }
           }
-        }, (message: Message) => (this.active?.sessionId ?? '') + ':' + message.seq)
+        }, (row: ChatRow) => (this.active?.sessionId ?? '') + ':' + row.seq)
         if (this.liveReasoning) {
           ListItem() {
             Column({ space: 8 }) {

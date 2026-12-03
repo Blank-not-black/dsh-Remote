@@ -11,6 +11,12 @@ const { execFileSync, spawn } = require('node:child_process')
 const { once } = require('node:events')
 const net = require('node:net')
 const crypto = require('node:crypto')
+const { stripTypeScriptTypes } = require('node:module')
+
+function loadHarmonyService(name) {
+  const source = fs.readFileSync(path.join(__dirname, '../harmonyos-next/entry/src/main/ets/services', name + '.ets'), 'utf8')
+  return import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(source)))
+}
 
 test('installed DSH: isolated Web boot and Remote RPC compatibility', { skip: !process.env.DSH_TEST_CLI_ROOT, timeout: 90000 }, async t => {
   const installedVersion = JSON.parse(fs.readFileSync(path.join(process.env.DSH_TEST_CLI_ROOT, 'package.json'))).version
@@ -279,8 +285,7 @@ export async function apply(ctx) {
       const summary = await summaryResponse.json()
       const index = summary.files.findIndex(file => file.path === 'fixture reference.txt')
       assert.ok(index >= 0)
-      const nativeSource = fs.readFileSync(path.join(__dirname, '../harmonyos-next/entry/src/main/ets/services/TurnChanges.ets'), 'utf8')
-      const nativeChanges = await import('data:text/javascript,' + encodeURIComponent(require('node:module').stripTypeScriptTypes(nativeSource)))
+      const nativeChanges = await loadHarmonyService('TurnChanges')
       const nativeSummary = nativeChanges.readChangeSummary(summary, notice.data.turn)
       assert.equal(nativeSummary?.files.find(file => file.index === index)?.path, 'fixture reference.txt')
       query.set('index', String(index))
@@ -499,6 +504,21 @@ export async function apply(ctx) {
     assert.equal(footer.total, 8)
     assert.equal(footer.partial, false)
     assert.equal(footer.time, source.events.find(entry => entry.event.seq === boundary).event.time)
+    const { TurnBranches } = await loadHarmonyService('TurnBranches')
+    const nativeHistory = new TurnBranches()
+    const markers = source.events.map(({ event }) => {
+      const assistant = event.type === 'assistant/message'
+      const blocks = event.data?.message?.content ?? event.data?.content
+      return { seq: event.seq, type: event.type, turn: event.data?.turn, usage: event.data?.usage, time: event.time,
+        visibleAssistant: assistant && Array.isArray(blocks) && blocks.length > 0,
+        hasText: assistant && Array.isArray(blocks) && blocks.some(block => block.type === 'text' && block.text?.trim()) }
+    })
+    nativeHistory.add(markers, markers[0].seq, markers.at(-1).seq)
+    const nativeResult = nativeHistory.results().find(item => item.atSeq === boundary)
+    assert.equal(nativeResult?.copySeq, markers.find(item => item.hasText).seq)
+    assert.deepEqual(nativeResult.usage, { inputTokens: 3, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 8 })
+    assert.equal(nativeResult.partial, false)
+    assert.equal(nativeResult.endedAt, footer.time)
     t.diagnostic('Verified real DSH exact completed-turn fork, final answer, usage and timestamp without a model call')
     for (const [parentSessionId, childSessionId, hasChildren] of [['compat-parent', 'compat-child', true], ['compat-child', 'compat-grandchild', false]]) {
       const catalog = await rpc('subagent.list', { parentSessionId })

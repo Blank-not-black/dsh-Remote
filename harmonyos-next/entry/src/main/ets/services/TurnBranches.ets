@@ -8,6 +8,27 @@ export interface BranchMarker {
   type: string;
   turn?: number;
   visibleAssistant?: boolean;
+  hasText?: boolean;
+  usage?: TurnUsage;
+  time?: number | string;
+}
+
+export interface TurnUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  totalTokens?: number;
+}
+
+export interface TurnResult {
+  atSeq: number;
+  assistantSeq?: number;
+  copySeq?: number;
+  endedAt?: number;
+  usage: TurnUsage;
+  partial: boolean;
+  breakdownPartial: boolean;
 }
 
 export interface ForkReceiptReference {
@@ -25,10 +46,47 @@ interface TurnDraft {
   turn?: number;
   started: boolean;
   assistantSeq?: number;
+  copySeq?: number;
+  messageCount: number;
+  usageCount: number;
+  breakdownCount: number;
+  usage: TurnUsage;
 }
 
 function changedTurn(turn: TurnDraft, marker: BranchMarker): boolean {
   return turn.turn !== undefined && marker.turn !== undefined && turn.turn !== marker.turn;
+}
+
+function beginTurn(turn: number | undefined, started: boolean): TurnDraft {
+  return { turn: turn, started: started, messageCount: 0, usageCount: 0, breakdownCount: 0, usage: {} };
+}
+
+function tokenCount(value?: number): number | undefined {
+  return Number.isSafeInteger(value) && (value ?? -1) >= 0 ? value : undefined;
+}
+
+function appendUsage(turn: TurnDraft, usage?: TurnUsage): void {
+  const input = tokenCount(usage?.inputTokens);
+  const output = tokenCount(usage?.outputTokens);
+  const read = tokenCount(usage?.cacheReadTokens);
+  const write = tokenCount(usage?.cacheWriteTokens);
+  const total = tokenCount(usage?.totalTokens) ?? (input !== undefined && output !== undefined ?
+    tokenCount(input + output + (read ?? 0) + (write ?? 0)) : undefined);
+  if (total === undefined) return;
+  const sums = turn.usage;
+  sums.totalTokens = (sums.totalTokens ?? 0) + total;
+  if (input !== undefined) sums.inputTokens = (sums.inputTokens ?? 0) + input;
+  if (output !== undefined) sums.outputTokens = (sums.outputTokens ?? 0) + output;
+  if (read !== undefined || input !== undefined) sums.cacheReadTokens = (sums.cacheReadTokens ?? 0) + (read ?? 0);
+  if (write !== undefined || input !== undefined) sums.cacheWriteTokens = (sums.cacheWriteTokens ?? 0) + (write ?? 0);
+  turn.usageCount++;
+  if (input !== undefined && output !== undefined) turn.breakdownCount++;
+}
+
+function endTime(value?: number | string): number | undefined {
+  const time = typeof value === 'string' ?
+    (/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/i.test(value) ? Date.parse(value) : 0) : value ?? 0;
+  return Number.isFinite(time) && time > 0 && Number.isFinite(new Date(time).getTime()) ? time : undefined;
 }
 
 export function validBranchTarget(id?: string, atSeq?: number): boolean {
@@ -76,8 +134,8 @@ export class TurnBranches {
     this.ranges = merged;
   }
 
-  points(): BranchPoint[] {
-    const points: BranchPoint[] = [];
+  results(): TurnResult[] {
+    const results: TurnResult[] = [];
     let turn: TurnDraft | undefined;
     let rangeIndex = 0;
     const markers = Array.from(this.markers.values()).sort((left, right) => left.seq - right.seq);
@@ -87,18 +145,23 @@ export class TurnBranches {
         turn = undefined;
       }
       if (marker.type === 'turn/start' || (marker.type === 'user/message' && (!turn?.started || changedTurn(turn, marker)))) {
-        turn = { turn: marker.turn, started: marker.type === 'turn/start' };
+        turn = beginTurn(marker.turn, marker.type === 'turn/start');
       } else if (marker.type === 'assistant/message') {
-        if (!turn || changedTurn(turn, marker)) turn = { turn: marker.turn, started: false };
+        if (!turn || changedTurn(turn, marker)) turn = beginTurn(marker.turn, false);
         if (turn.turn === undefined) turn.turn = marker.turn;
+        turn.messageCount++;
         if (marker.visibleAssistant) turn.assistantSeq = marker.seq;
+        if (marker.hasText) turn.copySeq = marker.seq;
+        appendUsage(turn, marker.usage);
       } else if (marker.type === 'turn/end') {
-        if (turn && !changedTurn(turn, marker) && turn.assistantSeq !== undefined && marker.seq > turn.assistantSeq) {
-          points.push({ assistantSeq: turn.assistantSeq, atSeq: marker.seq });
+        if (turn && !changedTurn(turn, marker) && turn.messageCount) {
+          results.push({ atSeq: marker.seq, assistantSeq: turn.assistantSeq, copySeq: turn.copySeq,
+            endedAt: endTime(marker.time), usage: turn.usage, partial: !turn.started || turn.usageCount < turn.messageCount,
+            breakdownPartial: !turn.started || turn.breakdownCount < turn.messageCount });
         }
         turn = undefined;
       }
     }
-    return points;
+    return results;
   }
 }

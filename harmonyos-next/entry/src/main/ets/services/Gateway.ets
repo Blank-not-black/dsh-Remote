@@ -20,7 +20,7 @@ import { GoalMutation, GoalRef, GoalWire, readGoalRef } from './SessionGoals';
 import { QueueMutation, QueueView, readQueue } from './SessionQueue';
 import { SearchReply, readSearchReply, searchQueryError } from './SessionSearch';
 import { SubagentCatalog, WireSubagentCatalog, readSubagentCatalog } from './Subagents';
-import { validBranchTarget, validForkReceiptId } from './TurnBranches';
+import { TurnUsage, validBranchTarget, validForkReceiptId } from './TurnBranches';
 import { ChangeDiff, ChangeFile, ChangeSummary, TurnChange, WireChangeDiff, WireChangeSummary,
   changesRoute, readChangeDiff, readChangeSummary } from './TurnChanges';
 import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
@@ -191,12 +191,14 @@ interface EventData extends LegacyAssistantData, PlanLogData {
   content?: ContentBlock[];
   message?: NestedMessage;
   source?: MessageSource;
+  usage?: TurnUsage;
 }
 
 export interface SessionEvent extends PlanLogEvent {
   type: string;
   seq: number;
   data?: EventData;
+  time?: number | string;
 }
 
 export interface HistoryEntry {

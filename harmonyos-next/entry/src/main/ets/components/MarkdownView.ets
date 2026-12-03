@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
-import { pasteboard } from '@kit.BasicServicesKit';
 import { InlinePart, MarkdownBlock, MarkdownCell, isWebLink, parseMarkdown } from '../services/Markdown';
+import { copyDeviceText } from '../services/Clipboard';
 
 @Component
 struct MarkdownCode {
@@ -37,11 +37,7 @@ struct MarkdownCode {
     this.copying = true;
     clearTimeout(this.feedbackTimer);
     try {
-      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.source);
-      const properties = data.getProperty();
-      properties.shareOption = pasteboard.ShareOption.LOCALDEVICE;
-      data.setProperty(properties);
-      await pasteboard.getSystemPasteboard().setData(data);
+      await copyDeviceText(this.source);
       if (this.visible && this.appearance === appearance) this.feedback = '已复制';
     } catch {
       if (this.visible && this.appearance === appearance) this.feedback = '复制失败';
