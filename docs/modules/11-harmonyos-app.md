@@ -17,6 +17,7 @@
 | `components/QuestionForm.ets` | 主机提问的单选、多选、自定义回答和混合请求 |
 | `components/PlanQuestion.ets` | 计划正文、按主机选项批准或继续完善，以及修改意见 |
 | `components/SessionActions.ets` | 会话重命名、停止本轮、归档与恢复、置顶与取消置顶 |
+| `components/SessionModelsPage.ets` | 会话模型、推理档位及写入结果核对 |
 | `components/MarkdownView.ets` | ArkUI 对话排版、可横滑的表格与代码块、块级剪贴板反馈 |
 | `components/HostFilesPage.ets` | 主机目录、文本与 Markdown 预览、上传与下载进度以及文件选择和保存 |
 | `services/ConnectionStore.ets` | 规范化 HTTP/HTTPS 网关地址、解析配对链接、在设备 Preferences 保存多主机及上次连接 |
@@ -29,6 +30,7 @@
 | `services/PlanHistory.ets` | 从会话记录合并历史计划及主机结果 |
 | `services/PlanMode.ets` | 合并主机的计划模式状态，并核对同一次斜杠命令的回执 |
 | `services/SessionCatalog.ets` | 主机置顶集合、最近活动排序和工作区归组 |
+| `services/ModelCatalog.ets` | 读取主机公布的模型和推理档位，核对确认的配置 |
 | `services/HostFiles.ets`、`services/FileDownload.ets` | 远端路径边界和分段校验、暂存与设备文件选择器 |
 | `services/FileUpload.ets` | 设备文件暂存、上传偏移恢复、SHA-256 校验和取消清理 |
 | `services/AssistantPreview.ets` | 会话内的实时文本、思考块和旧版增量去重 |
@@ -47,6 +49,10 @@
 无窗口模拟器已验证深链冷启动和前台接收、单地址链接、备用地址连接、已保存主机切换、重启恢复、移除和重写版单地址配置升级。扫码入口已调起系统相机授权界面，实际识别待真机验证。
 
 从会话右上角的「操作」可以重命名、停止本轮和归档。已归档会话可查看历史或恢复后继续对话。应用按主机返回的归档集合更新列表，前台通过 host 事件同步运行状态和归档变化，通过 mux 事件同步标题变化。支持回执的网关为重命名、停止与归档保存操作编号，恢复会话使用已有的取消归档 RPC。结果无法确认时，应用提示核对主机状态。
+
+会话中的「模型」显示当前配置和主机发布的可选模型。推理档位兼容主机目录中的新版描述和旧版字符串列表。应用配置时沿用 `session.selectModel` 回执，确认结果不完整时重新读取当前配置。模型页中的候选选择只在应用配置时提交，归档会话只供查看。
+
+无窗口模拟器通过隔离网关验证了新版和旧版档位、按会话独立保存、回执缺失后回读、状态未确认时刷新不重发，以及归档只读。
 
 主机提供置顶集合时，未归档会话的「操作」支持置顶和取消置顶。改动通过 `workspace.pinSession` 或 `workspace.unpinSession` 保存到主机。缺少可确认的回执时重新读取置顶集合，前台也会接收其他客户端触发的置顶变更。
 

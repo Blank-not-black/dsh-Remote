@@ -8,6 +8,7 @@ import { FileSnapshot, HostDirectory, HostPreview, rangeMatches } from './HostFi
 import { CommandOperation, PlanProjection, samePlanCommand } from './PlanMode';
 import { CatalogSession, CatalogWorkspace, sessionIds } from './SessionCatalog';
 import type { HostEventPosition } from './HostEventResume';
+import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
 
 export interface Session extends CatalogSession {
   title?: string;
@@ -67,6 +68,16 @@ interface CreateRequest {
 
 interface SessionTarget {
   sessionId: string;
+}
+
+interface ModelRequest extends SessionTarget {
+  provider: string;
+  model: string;
+  reasoningEffort?: string;
+}
+
+interface ModelReply {
+  selected?: ModelSelection;
 }
 
 interface RenameSessionRequest extends SessionTarget {
@@ -582,6 +593,21 @@ export class Gateway {
   async send(sessionId: string, text: string, onReceipt: (id: string) => void): Promise<void> {
     const prompt: Prompt = { sessionId: sessionId, mode: 'queue', content: [{ type: 'text', text: text }] };
     await this.write<Object>('session.prompt', prompt, onReceipt);
+  }
+
+  async models(sessionId: string): Promise<ModelCatalog> {
+    const request: SessionTarget = { sessionId: sessionId };
+    const result = await this.rpc<WireModelCatalog>('session.models', request);
+    if (!Array.isArray(result?.groups)) throw new GatewayError('主机未返回可用的模型目录。');
+    return readModelCatalog(result);
+  }
+
+  async selectModel(sessionId: string, selection: ModelSelection,
+    onReceipt: (id: string) => void): Promise<ModelSelection | undefined> {
+    const request: ModelRequest = { sessionId: sessionId, provider: selection.provider, model: selection.model,
+      reasoningEffort: selection.reasoningEffort };
+    const result = await this.write<ModelReply>('session.selectModel', request, onReceipt);
+    return readModelSelection(result?.selected);
   }
 
   async rename(sessionId: string, title: string, onReceipt: (id: string) => void): Promise<string> {

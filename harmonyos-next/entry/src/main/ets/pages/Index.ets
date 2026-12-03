@@ -8,6 +8,7 @@ import { AgentPreset, EventChannel, Gateway, GatewayError, HistoryPage, Session,
 import { PendingRequest, PendingResponse, QuestionAnswer, planRevision, updatePending, validPlanAnswers } from '../services/Interactions';
 import { QuestionForm } from '../components/QuestionForm';
 import { SessionAction, SessionActions } from '../components/SessionActions';
+import { SessionModelsPage } from '../components/SessionModelsPage';
 import { MarkdownView } from '../components/MarkdownView';
 import { HostFilesPage } from '../components/HostFilesPage';
 import { AssistantPreview, isAssistantChunk } from '../services/AssistantPreview';
@@ -141,6 +142,8 @@ struct Index {
   @State private showPlanHistory: boolean = false;
   @State private selectedPlanSeq: number = -1;
   @State private showFiles: boolean = false;
+  @State private showModels: boolean = false;
+  @State private modelsBack: number = 0;
   @State private filesPath: string = '';
   @State private filesBack: number = 0;
   @State private planEvents: PlanObservation[] = [];
@@ -223,6 +226,10 @@ struct Index {
     }
     if (this.showFiles) {
       this.filesBack++;
+      return true;
+    }
+    if (this.showModels) {
+      this.modelsBack++;
       return true;
     }
     if (this.showCreate) {
@@ -496,7 +503,7 @@ struct Index {
       this.taskNoticeTarget = undefined;
       return;
     }
-    if (!this.connected || !this.visible || this.pairing || this.showFiles || this.notificationBusy ||
+    if (!this.connected || !this.visible || this.pairing || this.showFiles || this.showModels || this.notificationBusy ||
       this.sending || this.sendUncertain || this.createBusy || this.pendingBusy || this.sessionActionBusy ||
       this.sessionActionUncertain) return;
     const session = this.sessions.find(item => item.sessionId === target.sessionId);
@@ -642,6 +649,7 @@ struct Index {
       this.sessionDrafts.set(this.active.sessionId, this.draft);
     }
     this.historyGeneration++;
+    this.showModels = false;
     this.active = undefined;
     this.planLog.clear();
     this.planRecords = [];
@@ -1050,7 +1058,7 @@ struct Index {
   private applyHistory(page: HistoryPage, older: boolean, initial: boolean): void {
     const previousTail = this.messages[this.messages.length - 1]?.seq ?? -1;
     const follow = !older && !this.showPending && !this.showSessionActions && !this.showPlanHistory &&
-      !this.showFiles && this.scroller.isAtEnd();
+      !this.showFiles && !this.showModels && this.scroller.isAtEnd();
     const rows = new Map<number, Message>();
     this.messages.forEach(message => rows.set(message.seq, message));
     let floor: number | undefined = undefined;
@@ -1076,7 +1084,8 @@ struct Index {
     if (initial || (follow && nextTail > previousTail)) {
       const session = this.active;
       setTimeout((): void => {
-        if (this.active === session && !this.showPending && !this.showSessionActions && !this.showPlanHistory && !this.showFiles) {
+        if (this.active === session && !this.showPending && !this.showSessionActions && !this.showPlanHistory &&
+          !this.showFiles && !this.showModels) {
           this.scroller.scrollEdge(Edge.Bottom);
         }
       }, 30);
@@ -1739,6 +1748,8 @@ struct Index {
       this.planModeControl()
       Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {
         Button('文件').id('open_session_files').type(ButtonType.Normal).onClick(() => this.openFiles(this.active?.cwd ?? ''))
+        Button('模型').id('open_models').type(ButtonType.Normal).borderRadius(10).enabled(!this.sending)
+          .onClick(() => { this.showModels = true; })
         if (this.pendingRequests.some(item => item.sessionId === this.active?.sessionId)) {
           Button('查看待处理请求').id('open_session_pending').onClick(() => this.openPending(this.active?.sessionId))
         }
@@ -1855,6 +1866,9 @@ struct Index {
       } else if (this.showFiles && this.gateway) {
         HostFilesPage({ connection: this.gateway.connection, initialPath: this.filesPath, backSignal: this.filesBack,
           onExit: () => { this.showFiles = false; this.openTaskNotice(); } })
+      } else if (this.showModels && this.gateway && this.active) {
+        SessionModelsPage({ gateway: this.gateway, sessionId: this.active.sessionId, readOnly: this.isActiveArchived(),
+          backSignal: this.modelsBack, onExit: () => { this.showModels = false; this.openTaskNotice(); } })
       } else if (this.showNotificationSettings) {
         this.notificationSettings()
       } else if (this.showPending) {
