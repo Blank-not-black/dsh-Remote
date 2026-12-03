@@ -1,6 +1,7 @@
 import type { AssistantSnapshot, LegacyAssistantData } from './AssistantPreview';
 import type { PlanProjection } from './PlanMode';
 import type { GoalWire } from './SessionGoals';
+import type { QueueRow } from './SessionQueue';
 
 export interface Choice {
   label: string;
@@ -60,6 +61,7 @@ interface LivePayload extends AssistantSnapshot {
   key?: string;
   value?: PlanProjection | GoalWire | null;
   seq?: number;
+  items?: QueueRow[];
   running?: boolean;
   pinnedSessionIds?: string[];
 }

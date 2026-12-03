@@ -13,6 +13,8 @@ import { QuestionForm } from '../components/QuestionForm';
 import { SessionAction, SessionActions } from '../components/SessionActions';
 import { SessionModelsPage } from '../components/SessionModelsPage';
 import { SessionGoalPage } from '../components/SessionGoalPage';
+import { SessionQueuePage } from '../components/SessionQueuePage';
+import { QueueFeed, QueueObservation, QueueRisk, queueIsOlder, readQueue } from '../services/SessionQueue';
 import { GoalMutation, GoalObservation, GoalProjection, GoalRef, GoalWire, GoalWrite, canChangeGoal,
   goalOutcomeMatches, newerGoal, readGoal } from '../services/SessionGoals';
 import { MarkdownView } from '../components/MarkdownView';
@@ -201,6 +203,10 @@ struct Index {
   @State private showFiles: boolean = false;
   @State private showModels: boolean = false;
   @State private showGoals: boolean = false;
+  @State private showQueue: boolean = false;
+  @State private queueBack: number = 0;
+  @State private queueFeed: QueueFeed = { epoch: 0, sessions: [] };
+  @State private queueRisks: QueueRisk[] = [];
   @State private goalEvents: GoalObservation[] = [];
   @State private goalWrites: GoalWrite[] = [];
   @State private goalMessage: string = '';
@@ -316,6 +322,10 @@ struct Index {
     }
     if (this.showGoals) {
       this.closeGoals();
+      return true;
+    }
+    if (this.showQueue) {
+      this.queueBack++;
       return true;
     }
     if (this.showCreate) {
@@ -480,6 +490,8 @@ struct Index {
     this.planChanges = [];
     this.goalEvents = [];
     this.goalWrites = [];
+    this.queueFeed = { epoch: 0, sessions: [] };
+    this.queueRisks = [];
     this.slashRuns = [];
     this.clearSessionZip();
     this.planError = '';
@@ -577,7 +589,7 @@ struct Index {
       this.noticeTarget = undefined;
       return;
     }
-    if (!this.connected || !this.visible || !this.pendingReady || this.pendingBusy || this.showGoals ||
+    if (!this.connected || !this.visible || !this.pendingReady || this.pendingBusy || this.showGoals || this.showQueue ||
       this.imageTitle || this.choosingImages) return;
     this.noticeTarget = undefined;
     const request = requestForPendingNotice(target, this.activeHostId, this.pendingRequests);
@@ -603,8 +615,8 @@ struct Index {
       this.taskNoticeTarget = undefined;
       return;
     }
-    if (!this.connected || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels || this.showGoals ||
-      this.notificationBusy ||
+    if (!this.connected || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels ||
+      this.showGoals || this.showQueue || this.notificationBusy ||
       this.imageTitle || this.choosingImages || this.sending || this.sendUncertain || this.createBusy ||
       this.pendingBusy || this.sessionActionBusy ||
       this.sessionActionUncertain) return;
@@ -808,6 +820,7 @@ struct Index {
     this.historyGeneration++;
     this.showModels = false;
     this.showGoals = false;
+    this.showQueue = false;
     this.goalMessage = '';
     this.refreshingGoal = false;
     this.active = undefined;
@@ -1182,6 +1195,35 @@ struct Index {
     this.openTaskNotice();
   }
 
+  private setQueueRisk(gateway: Gateway, sessionId: string, risk?: QueueRisk): void {
+    if (this.gateway !== gateway) return;
+    const others = this.queueRisks.filter(item => item.sessionId !== sessionId);
+    this.queueRisks = risk ? [...others, risk] : others;
+  }
+
+  private closeQueue(): void {
+    this.showQueue = false;
+    this.openPendingNotice();
+    this.openTaskNotice();
+  }
+
+  private applyQueueEvents(batch: EventBatch): void {
+    const frames = [...(batch.baseline ?? []), ...batch.frames].filter(frame => frame?.payload?.type === 'session/queue');
+    if (!batch.reset && !frames.length) return;
+    const current = new Map<string, QueueObservation>();
+    if (!batch.reset) this.queueFeed.sessions.forEach(row => current.set(row.sessionId, row));
+    for (const frame of frames) {
+      const payload = frame.payload;
+      const sessionId = payload?.sessionId;
+      const queue = readQueue(payload?.items, payload?.seq);
+      if (!sessionId || !queue) continue;
+      const sequence = current.get(sessionId)?.sequence;
+      if (queueIsOlder(queue, sequence)) continue;
+      current.set(sessionId, { sessionId: sessionId, queue: queue, sequence: queue.seq ?? sequence });
+    }
+    this.queueFeed = { epoch: this.queueFeed.epoch + (batch.reset ? 1 : 0), sessions: Array.from(current.values()) };
+  }
+
   private openFiles(path: string = ''): void {
     this.filesPath = path;
     this.showFiles = true;
@@ -1345,7 +1387,7 @@ struct Index {
   private applyHistory(page: HistoryPage, older: boolean, initial: boolean): void {
     const previousTail = this.messages[this.messages.length - 1]?.seq ?? -1;
     const follow = !older && !this.showPending && !this.showSessionActions && !this.showPlanHistory &&
-      !this.showFiles && !this.showModels && !this.showGoals && this.scroller.isAtEnd();
+      !this.showFiles && !this.showModels && !this.showGoals && !this.showQueue && this.scroller.isAtEnd();
     const rows = new Map<number, Message>();
     this.messages.forEach(message => rows.set(message.seq, message));
     let floor: number | undefined = undefined;
@@ -1372,7 +1414,7 @@ struct Index {
       const session = this.active;
       setTimeout((): void => {
         if (this.active === session && !this.showPending && !this.showSessionActions && !this.showPlanHistory &&
-          !this.showFiles && !this.showModels && !this.showGoals) {
+          !this.showFiles && !this.showModels && !this.showGoals && !this.showQueue) {
           this.scroller.scrollEdge(Edge.Bottom);
         }
       }, 30);
@@ -1483,6 +1525,7 @@ struct Index {
     this.applyPending(batch);
     this.applyPlanEvents(batch);
     this.applyGoalEvents(batch);
+    this.applyQueueEvents(batch);
     let activity: Map<string, number> | undefined;
     for (const frame of [...(batch.baseline ?? []), ...batch.frames]) {
       const payload = frame?.payload;
@@ -2390,6 +2433,9 @@ struct Index {
         Button('文件').id('open_session_files').type(ButtonType.Normal).onClick(() => this.openFiles(this.active?.cwd ?? ''))
         Button('模型').id('open_models').type(ButtonType.Normal).borderRadius(10).enabled(!this.sending)
           .onClick(() => { this.showModels = true; })
+        Button('队列').id('open_queue').type(ButtonType.Normal).borderRadius(10).onClick(() => {
+          this.showQueue = true;
+        })
         if (this.active && this.goalFor(this.active.sessionId)) {
           Button('目标').id('open_goals').type(ButtonType.Normal).borderRadius(10).onClick(() => {
             this.goalMessage = '';
@@ -2587,6 +2633,12 @@ struct Index {
           readOnly: this.isActiveArchived(), refreshing: this.refreshingGoal, message: this.goalMessage,
           onExit: () => this.closeGoals(), onRefresh: () => { void this.refreshGoalPage(); },
           onRelease: () => this.releaseGoal(), onSubmit: (mutation: GoalMutation) => { void this.submitGoalMutation(mutation); } })
+      } else if (this.showQueue && this.gateway && this.active) {
+        SessionQueuePage({ gateway: this.gateway, sessionId: this.active.sessionId, archived: this.isActiveArchived(),
+          running: this.activeRunning(), feed: this.queueFeed, backSignal: this.queueBack,
+          risk: this.queueRisks.find(item => item.sessionId === this.active?.sessionId),
+          onExit: () => this.closeQueue(),
+          onRisk: (gateway: Gateway, id: string, risk?: QueueRisk) => this.setQueueRisk(gateway, id, risk) })
       } else if (this.showNotificationSettings) {
         this.notificationSettings()
       } else if (this.showPending) {

@@ -14,6 +14,7 @@ import type { HostEventPosition } from './HostEventResume';
 import { DraftImage, ImageBlock, ImageReference, MAX_VIEW_IMAGE_BYTES, imageBytes, imageReference } from './ChatImageFormat';
 import { MAX_EXPORT_BYTES } from './SessionZipFormat';
 import { GoalMutation, GoalRef, GoalWire, readGoalRef } from './SessionGoals';
+import { QueueMutation, QueueView, readQueue } from './SessionQueue';
 import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
 
 export interface Session extends CatalogSession {
@@ -184,6 +185,10 @@ interface HistoryQuery {
   beforeSeq?: number;
 }
 
+interface QueueQuery {
+  sessionId: string;
+}
+
 interface AttachmentQuery {
   sessionId: string;
   attachment: ImageReference;
@@ -217,6 +222,15 @@ interface ReceiptStart {
 interface RpcResult {
   ok: boolean;
   value?: Object;
+  error?: RpcFailure;
+}
+
+interface RpcFailure {
+  code?: string;
+}
+
+interface HostStateAccess {
+  writable?: boolean;
 }
 
 interface RpcResponse {
@@ -336,10 +350,12 @@ export type EventChannel = 'mux' | 'host';
 export class GatewayError extends Error {
   readonly rejected: boolean;
   readonly status: number;
-  constructor(message: string, rejected: boolean = false, status: number = 0) {
+  readonly code?: string;
+  constructor(message: string, rejected: boolean = false, status: number = 0, code?: string) {
     super(message);
     this.rejected = rejected;
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -683,7 +699,7 @@ export class Gateway {
       throw new GatewayError('网关响应缺少操作结果。');
     }
     if (response.result.ok !== true) {
-      throw new GatewayError('主机拒绝了本次操作。', true);
+      throw new GatewayError('主机拒绝了本次操作。', true, 0, response.result.error?.code);
     }
     return response.result.value as T;
   }
@@ -889,6 +905,28 @@ export class Gateway {
       await this.write<GoalReply>(method, input, onReceipt);
     if (result?.ref) return readGoalRef({ id: result.ref.id, revision: result.ref.revision });
     return readGoalRef({ id: result?.id, revision: result?.revision });
+  }
+
+  async queueState(sessionId: string): Promise<QueueView> {
+    const query: QueueQuery = { sessionId: sessionId };
+    const reply = await this.rpc<QueueView>('session.queueState', query);
+    const queue = readQueue(reply?.items, reply?.seq, reply?.running);
+    if (!queue || typeof queue.running !== 'boolean') throw new GatewayError('主机未返回可核对的队列。');
+    return queue;
+  }
+
+  async queueWritable(): Promise<boolean | undefined> {
+    try {
+      const access = await this.request<HostStateAccess>('/api/host-state-access', http.RequestMethod.GET);
+      return typeof access?.writable === 'boolean' ? access.writable : undefined;
+    } catch (error) {
+      return error instanceof GatewayError && error.status === 403 ? false : undefined;
+    }
+  }
+
+  async updateQueue(mutation: QueueMutation, onReceipt: (id: string) => void): Promise<void> {
+    const reply = await this.write<RespondReceipt>('session.updateQueue', mutation, onReceipt);
+    if (reply?.accepted !== true) throw new GatewayError('主机尚未确认队列操作。');
   }
 
   private async write<T>(method: string, payload: Object, onReceipt: (id: string) => void): Promise<T> {
