@@ -26,6 +26,8 @@ import { MarkdownView } from '../components/MarkdownView';
 import { HostFilesPage } from '../components/HostFilesPage';
 import { WorkspaceManagementPage } from '../components/WorkspaceManagementPage';
 import { WorkspaceIntent, WorkspaceWrite, planWorkspace, workspaceConfirmed } from '../services/WorkspaceChanges';
+import { HostSchedulePage } from '../components/HostSchedulePage';
+import { ScheduleChoice, ScheduleReference } from '../services/HostSchedule';
 import { AssistantPreview, isAssistantChunk } from '../services/AssistantPreview';
 import { EventBatch, EventFeed, EventMode } from '../services/EventFeed';
 import { PlanHistory, PlanRecord, planOutcomeLabel } from '../services/PlanHistory';
@@ -172,6 +174,12 @@ struct Index {
   @State private workspaceBusy: boolean = false;
   @State private workspaceFeedback: string = '';
   @State private workspacePending?: WorkspaceWrite = undefined;
+  @State private showSchedule: boolean = false;
+  @State private scheduleBack: number = 0;
+  @State private scheduleRefresh: number = 0;
+  @State private scheduleCheckpointReady: boolean = false;
+  @State private scheduleReference?: ScheduleReference = undefined;
+  private scheduleCheckpointSave: Promise<void> = Promise.resolve();
   @State private turnTimes: Map<string, number> = new Map();
   @State private sessionSort: SessionSort = 'time';
   @State private sortError: string = '';
@@ -339,6 +347,7 @@ struct Index {
     this.visible = true;
     if (this.showNotificationSettings && !this.notificationBusy) void this.refreshNotificationPermission();
     if (this.gateway && this.connected) {
+      if (this.showSchedule) this.scheduleRefresh++;
       this.startFeeds(this.gateway);
       void this.refreshSessions();
       if (this.active) void this.refreshHistory(false);
@@ -372,6 +381,10 @@ struct Index {
     }
     if (this.showWorkspaceManager) {
       this.workspaceBack++;
+      return true;
+    }
+    if (this.showSchedule) {
+      this.scheduleBack++;
       return true;
     }
     if (this.forkChoice) {
@@ -541,6 +554,8 @@ struct Index {
       if (generation !== this.connectionGeneration) return;
       this.forkRuns = (forkReceipts ?? []).map((receipt): ForkRun => ({ sourceId: receipt.sourceId,
         atSeq: receipt.atSeq, receiptId: receipt.receiptId, phase: 'unknown' }));
+      await this.loadScheduleCheckpoint(gateway, saved.id);
+      if (generation !== this.connectionGeneration) return;
       this.taskRestoreHostId = '';
       if (savedTask && this.taskReminders.restore(savedTask.runs)) {
         this.hostEventResume.checkpoint(savedTask.position);
@@ -596,6 +611,9 @@ struct Index {
     this.workspaceBusy = false;
     this.workspaceFeedback = '';
     this.workspacePending = undefined;
+    this.showSchedule = false;
+    this.scheduleCheckpointReady = false;
+    this.scheduleReference = undefined;
     this.turnTimes = new Map();
     this.showArchived = false;
     this.runningStates = [];
@@ -661,6 +679,8 @@ struct Index {
       await this.forkSave.then(async () => {
         await this.store?.saveForkReceipts(id, []).catch(() => {});
       });
+      await this.scheduleCheckpointSave;
+      await this.store?.saveScheduleReference(id).catch(() => {});
       this.removeHostId = '';
       this.errorText = '';
     } catch {
@@ -695,7 +715,7 @@ struct Index {
       return;
     }
     if (!this.connected || !this.visible || !this.pendingReady || this.pendingBusy || this.showGoals || this.showQueue || this.forkChoice ||
-      this.showSearch || this.showSubagents || this.showWorkspaceManager ||
+      this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule ||
       this.imageTitle || this.choosingImages) return;
     this.noticeTarget = undefined;
     const request = requestForPendingNotice(target, this.activeHostId, this.pendingRequests);
@@ -722,7 +742,7 @@ struct Index {
       return;
     }
     if (!this.connected || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels ||
-      this.showGoals || this.showQueue || this.showSearch || this.showSubagents || this.showWorkspaceManager ||
+      this.showGoals || this.showQueue || this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule ||
       this.forkChoice || this.notificationBusy ||
       this.imageTitle || this.choosingImages || this.sending || this.sendUncertain || this.createBusy ||
       this.pendingBusy || this.sessionActionBusy ||
@@ -1045,6 +1065,76 @@ struct Index {
     if (this.workspaceBusy || !this.workspacePending?.checked) return;
     this.workspacePending = undefined;
     this.workspaceFeedback = '已确认当前工作区列表。';
+  }
+
+  private async loadScheduleCheckpoint(gateway: Gateway, hostId: string): Promise<void> {
+    if (!this.store) return;
+    try {
+      await this.scheduleCheckpointSave;
+      const reference = await this.store.loadScheduleReference(hostId);
+      if (this.gateway !== gateway || this.activeHostId !== hostId) return;
+      this.scheduleReference = reference;
+      this.scheduleCheckpointReady = true;
+    } catch {
+      if (this.gateway === gateway) this.scheduleCheckpointReady = false;
+    }
+  }
+
+  private async saveScheduleCheckpoint(gateway: Gateway, reference?: ScheduleReference): Promise<void> {
+    const store = this.store;
+    const hostId = this.activeHostId;
+    if (!store || !hostId || this.gateway !== gateway || !this.scheduleCheckpointReady) {
+      throw new GatewayError('无法保存当前主机的操作回执。', true);
+    }
+    const saved = this.scheduleCheckpointSave.then(() => store.saveScheduleReference(hostId, reference));
+    this.scheduleCheckpointSave = saved.catch(() => {});
+    try {
+      await saved;
+    } catch {
+      throw new Error('设备未能更新自动化操作回执。');
+    }
+    if (this.gateway !== gateway || this.activeHostId !== hostId) {
+      throw new GatewayError('当前主机连接已变化。', true);
+    }
+    this.scheduleReference = reference;
+  }
+
+  private openSchedule(): void {
+    const gateway = this.gateway;
+    if (!gateway || this.sending || this.sendUncertain) return;
+    this.showSchedule = true;
+    if (!this.scheduleCheckpointReady) void this.loadScheduleCheckpoint(gateway, this.activeHostId);
+  }
+
+  private closeSchedule(): void {
+    this.showSchedule = false;
+    this.openPendingNotice();
+    this.openTaskNotice();
+  }
+
+  private scheduleSessions(): ScheduleChoice[] {
+    return [{ value: '', label: '请选择会话' }, ...this.listedSessions()
+      .filter(session => session.origin !== 'subagent' && !session.readOnly && !this.archivedIds.includes(session.sessionId))
+      .map((session): ScheduleChoice => ({ value: session.sessionId, label: sessionTitle(session) }))];
+  }
+
+  private scheduleWorkspaces(): ScheduleChoice[] {
+    return [{ value: '', label: '主机默认工作区' }, ...this.catalogWorkspaces
+      .filter(item => !!item.path).map((item): ScheduleChoice => ({ value: item.path ?? '', label: item.title || item.path || '' }))];
+  }
+
+  private async openScheduleDelivery(id: string): Promise<void> {
+    const gateway = this.gateway;
+    if (!gateway || !id || !this.showSchedule) return;
+    let session = this.findListedSession(id);
+    if (!session || !this.archivesKnown) {
+      await this.refreshSessions();
+      session = this.findListedSession(id);
+    }
+    if (this.gateway !== gateway || !this.showSchedule) return;
+    this.showSchedule = false;
+    const target: Session = session ?? { sessionId: id, readOnly: true };
+    this.openSession(target);
   }
 
   private backToSessions(): void {
@@ -2180,6 +2270,7 @@ struct Index {
         this.postTaskNotice(this.taskReminders.host(payload.sessionId, payload.type, payload.running, frame.remoteEventId));
       }
       if (catalogEvents.includes(payload.type)) catalogChanged = true;
+      if (payload.type === 'schedule/changed' && this.showSchedule) this.scheduleRefresh++;
       if (payload.type === 'host/pinned-sessions-changed') {
         const pins = sessionIds(payload.pinnedSessionIds);
         if (pins) {
@@ -2842,6 +2933,8 @@ struct Index {
         Button('文件').id('open_host_files').type(ButtonType.Normal).onClick(() => this.openFiles())
         Button('工作区').id('open_workspace_manager').type(ButtonType.Normal)
           .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openWorkspaceManager())
+        Button('自动化').id('open_host_schedule').type(ButtonType.Normal)
+          .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openSchedule())
         if (this.archivesKnown) {
           Button(this.showArchived ? '日常会话' : '已归档').id('toggle_archived').type(ButtonType.Normal)
             .onClick(() => this.showArchived = !this.showArchived)
@@ -3311,6 +3404,12 @@ struct Index {
           busy: this.workspaceBusy, pending: this.workspacePending, feedback: this.workspaceFeedback,
           onExit: () => this.closeWorkspaceManager(), onRefresh: () => { void this.refreshManagedWorkspaces(); },
           onRelease: () => this.releaseWorkspaceWrite(), onSubmit: (intent: WorkspaceIntent) => this.submitWorkspace(intent) })
+      } else if (this.showSchedule && this.gateway) {
+        HostSchedulePage({ gateway: this.gateway, sessions: this.scheduleSessions(), workspaces: this.scheduleWorkspaces(),
+          reference: this.scheduleReference, checkpointReady: this.scheduleCheckpointReady,
+          backSignal: this.scheduleBack, hostSignal: this.scheduleRefresh, onExit: () => this.closeSchedule(),
+          onCheckpoint: (gateway: Gateway, reference?: ScheduleReference) => this.saveScheduleCheckpoint(gateway, reference),
+          onOpenSession: (id: string) => { void this.openScheduleDelivery(id); } })
       } else if (this.forkChoice) {
         this.forkConfirmation()
       } else if (this.showSubagents && this.gateway && this.active) {

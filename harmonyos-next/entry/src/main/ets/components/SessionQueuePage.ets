@@ -97,7 +97,7 @@ export struct SessionQueuePage {
       const epoch = this.feedEpoch;
       const version = this.eventVersion;
       const result = await Promise.all([gateway.queueState(this.sessionId),
-        this.archived ? Promise.resolve(false) : gateway.queueWritable()]);
+        this.archived ? Promise.resolve(false) : gateway.hostStateWritable()]);
       const queue = result[0];
       const writable = result[1];
       if (this.disposed) return undefined;

@@ -135,6 +135,10 @@ DSH RPC 通用请求形态：
 
 鸿蒙端在写入后重新读取工作区清单以确认状态。结果未确认时，刷新只读取清单和已存在的登记回执。
 
+主机自动化由 `schedule.list({limit, offset})`、`schedule.view({id})` 和 `schedule.history({id, limit, before?})` 提供列表、任务版本和投递记录。`schedule.create` 接收名称、任务内容、触发规则和投递目标。`schedule.edit` 接收 `{id, action, expectedUpdatedAt, patch?}`，仅更新 patch 提供的属性，删除使用 `action: 'delete'`。`schedule.run({id})` 请求投递一次。设备写入权限来自 `/api/host-state-access`。支持操作回执的网关可通过 `/api/operations` 提交这三类写入，鸿蒙端按主机保存最近一项待核对的回执编号和关联任务标识。
+
+投递历史中的 `messageId` 与 `targetSessionId` 用于向 `session.deliveryStatus` 提交 `{sessionId, messageId}`。执行状态由网关按对应会话的队列和轮次证据判断。客户端收到了投递回执但没有匹配的执行证据时，显示执行状态未证实。
+
 目标读取使用 `session.list` 的 `projections.values.goal` 或 mux 的 `session/projection` 帧（`key: "goal"`）。客户端兼容扁平对象、`{goal: …}` 包装、显式空值和旧版 `cleared` 状态。目标阶段为 `active`、`paused`、`blocked`、`complete`。新建用 `goal.create` RPC 和 `{sessionId, objective}`。修改、暂停、恢复、完成和清除分别用 `goal.edit`、`goal.pause`、`goal.resume`、`goal.complete` 和 `goal.clear`，均需传 `{sessionId, ref: {id, revision}}`，修改还需传 `objective`。网关声明支持操作回执时，这五种操作可走 `/api/operations`。鸿蒙端从目标投影核对效果，结果不明时刷新读取，无自动重发。
 
 斜杠命令走插件的 `ctx.commands.execute`。客户端按会话读取 `GET /remote/api/command?sessionId=...`，技能可通过 `skills.list` 读取。执行使用 `POST /remote/api/command` 和 `{sessionId, line, async: true}`。当回复包含 `accepted:true` 时，客户端用 `GET /remote/api/command-status?sessionId=...` 核对同一操作的终态。收到模糊结果或不同操作的回执时不自动重发。

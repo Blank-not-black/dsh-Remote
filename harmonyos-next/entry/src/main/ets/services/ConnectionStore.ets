@@ -3,6 +3,7 @@ import { preferences } from '@kit.ArkData';
 import { url, util } from '@kit.ArkTS';
 import type { SessionSort } from './SessionCatalog';
 import { ForkReceiptReference, readForkReceipts } from './TurnBranches';
+import { ScheduleReference, scheduleReference } from './HostSchedule';
 
 export interface Connection {
   address: string;
@@ -113,6 +114,24 @@ export class ConnectionStore {
   async saveSessionSort(sort: SessionSort): Promise<void> {
     const storage = await preferences.getPreferences(this.context, 'remote_connection');
     await storage.put('session_sort', sort);
+    await storage.flush();
+  }
+
+  async loadScheduleReference(hostId: string): Promise<ScheduleReference | undefined> {
+    const storage = await preferences.getPreferences(this.context, 'remote_schedule_receipts');
+    const value = await storage.get(hostId, '');
+    if (typeof value === 'string' && value) {
+      const reference = scheduleReference(value);
+      if (!reference) throw new Error('无法读取已保存的自动化回执。');
+      return reference;
+    }
+    return undefined;
+  }
+
+  async saveScheduleReference(hostId: string, reference?: ScheduleReference): Promise<void> {
+    const storage = await preferences.getPreferences(this.context, 'remote_schedule_receipts');
+    if (reference) await storage.put(hostId, JSON.stringify(reference));
+    else await storage.delete(hostId);
     await storage.flush();
   }
 

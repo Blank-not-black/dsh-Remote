@@ -11,6 +11,8 @@ import { CommandOperation, PlanProjection, sameCommandOperation } from './PlanMo
 import { SlashEntry, SlashEntryWire, slashCanBecomeMessage, slashCatalog, slashName } from './SlashCommands';
 import { CatalogSession, CatalogWorkspace, sessionIds } from './SessionCatalog';
 import { WorkspaceChange } from './WorkspaceChanges';
+import { ScheduleEdit, ScheduleHistory, ScheduleOutcome, SchedulePage, SchedulePatch, ScheduleReference,
+  ScheduleTask } from './HostSchedule';
 import type { HostEventPosition } from './HostEventResume';
 import { DraftImage, ImageBlock, ImageReference, MAX_VIEW_IMAGE_BYTES, imageBytes, imageReference } from './ChatImageFormat';
 import { MAX_EXPORT_BYTES } from './SessionZipFormat';
@@ -298,6 +300,36 @@ interface RpcFailure {
 
 interface HostStateAccess {
   writable?: boolean;
+}
+
+interface SchedulePageQuery {
+  limit: number;
+  offset: number;
+}
+
+interface ScheduleIdQuery {
+  id: string;
+}
+
+interface ScheduleHistoryQuery {
+  id: string;
+  limit: number;
+  before?: string;
+}
+
+interface DeliveryStatusQuery {
+  sessionId: string;
+  messageId: string;
+}
+
+interface DeliveryStatusReply {
+  status?: string;
+}
+
+interface ScheduleReply {
+  id?: string;
+  deleted?: boolean;
+  code?: string;
 }
 
 interface RpcResponse {
@@ -1099,13 +1131,82 @@ export class Gateway {
     return queue;
   }
 
-  async queueWritable(): Promise<boolean | undefined> {
+  async hostStateWritable(): Promise<boolean | undefined> {
     try {
       const access = await this.request<HostStateAccess>('/api/host-state-access', http.RequestMethod.GET);
       return typeof access?.writable === 'boolean' ? access.writable : undefined;
     } catch (error) {
       return error instanceof GatewayError && error.status === 403 ? false : undefined;
     }
+  }
+
+  async schedulePage(offset: number, limit: number): Promise<SchedulePage> {
+    const query: SchedulePageQuery = { limit: limit, offset: offset };
+    const page = await this.rpc<SchedulePage>('schedule.list', query);
+    if (!Array.isArray(page?.items) || !Number.isSafeInteger(page.total) || page.total < 0) {
+      throw new GatewayError('主机未提供兼容的自动化列表。', true, 0, 'schedule/unsupported');
+    }
+    return { items: page.items.filter(item => typeof item?.id === 'string' && !!item.id && typeof item.title === 'string'),
+      total: page.total };
+  }
+
+  async scheduleTask(id: string): Promise<ScheduleTask> {
+    const query: ScheduleIdQuery = { id: id };
+    const task = await this.rpc<ScheduleTask>('schedule.view', query);
+    if (task?.id !== id || typeof task.title !== 'string') {
+      throw new GatewayError('暂时无法核对该任务。');
+    }
+    return task;
+  }
+
+  async scheduleHistory(id: string, before?: string): Promise<ScheduleHistory> {
+    const query: ScheduleHistoryQuery = { id: id, limit: 10, before: before };
+    const reply = await this.rpc<ScheduleHistory>('schedule.history', query);
+    if (reply?.code) throw new GatewayError('主机无法提供该任务的投递记录。', true, 0, reply.code);
+    if (reply?.id !== id || !Array.isArray(reply.records)) throw new GatewayError('主机返回了无法读取的投递记录。');
+    reply.records = reply.records.filter(item => typeof item?.messageId === 'string' && !!item.messageId);
+    if (typeof reply.nextBefore !== 'string' || reply.nextBefore === before) reply.nextBefore = undefined;
+    return reply;
+  }
+
+  async scheduleDeliveryStatus(sessionId: string, messageId: string): Promise<string> {
+    const query: DeliveryStatusQuery = { sessionId: sessionId, messageId: messageId };
+    const reply = await this.rpc<DeliveryStatusReply>('session.deliveryStatus', query);
+    return typeof reply?.status === 'string' ? reply.status : 'unverified';
+  }
+
+  async mutateSchedule(reference: ScheduleReference, settings: SchedulePatch | ScheduleEdit | undefined,
+    checkpoint: (id?: string) => Promise<void>): Promise<void> {
+    const query: ScheduleIdQuery = { id: reference.taskId ?? '' };
+    const payload: Object = settings ?? query;
+    if (!this.receipts) await checkpoint();
+    const reply = await this.write<ScheduleReply>(reference.method, payload, checkpoint);
+    if (reply?.code) throw new GatewayError('主机拒绝了自动化操作。', true, 0, reply.code);
+    if (this.scheduleOutcome(reference, reply).phase !== 'confirmed') {
+      throw new GatewayError('无法确认主机是否已执行。');
+    }
+  }
+
+  private scheduleOutcome(reference: ScheduleReference, reply?: ScheduleReply): ScheduleOutcome {
+    if (typeof reply?.id !== 'string' || !reply.id ||
+      (reference.taskId && reply.id !== reference.taskId) || (reference.deleting && reply.deleted !== true)) {
+      return { phase: 'unknown' };
+    }
+    return { phase: 'confirmed', taskId: reply.id };
+  }
+
+  async scheduleReceipt(reference: ScheduleReference): Promise<ScheduleOutcome> {
+    if (!reference.receiptId) return { phase: 'unknown' };
+    const route = '/api/operations?id=' + encodeURIComponent(reference.receiptId);
+    const reply = await this.request<Receipt>(route, http.RequestMethod.GET, undefined, 5000);
+    if (reply?.id !== reference.receiptId || reply.method !== reference.method) return { phase: 'unknown' };
+    if (reply.phase === 'complete' && reply.result?.result?.ok === true) {
+      return this.scheduleOutcome(reference, this.unwrap<ScheduleReply>(reply.result));
+    }
+    if (reply.phase === 'rejected' && reply.result?.result?.ok === false) {
+      return { phase: 'rejected', code: reply.result.result.error?.code };
+    }
+    return { phase: reply.phase === 'running' ? 'running' : 'unknown' };
   }
 
   async updateQueue(mutation: QueueMutation, onReceipt: (id: string) => void): Promise<void> {
@@ -1132,7 +1233,8 @@ export class Gateway {
     }
     const deadline = Date.now() + 30000;
     while (!this.closed) {
-      if (method === 'session.fork' && (receipt?.id !== id || receipt.method !== method)) receipt = undefined;
+      if ((method === 'session.fork' || method.startsWith('schedule.')) &&
+        (receipt?.id !== id || receipt.method !== method)) receipt = undefined;
       if (receipt?.phase === 'complete' || receipt?.phase === 'rejected') {
         return this.unwrap<T>(receipt.result);
       }
