@@ -26,6 +26,7 @@ import { TaskReminders, TaskResult } from '../services/TaskReminders';
 import { HostEventResume } from '../services/HostEventResume';
 import { ConversationImage, DraftImage, MAX_DRAFT_IMAGES, MAX_DRAFT_IMAGE_BYTES, conversationImage } from '../services/ChatImageFormat';
 import { previewChatImage, readDraftImage } from '../services/ChatImages';
+import { SlashEntry, slashCanBecomeMessage, slashName, slashPrefix } from '../services/SlashCommands';
 
 interface Message {
   seq: number;
@@ -37,6 +38,13 @@ interface Message {
 interface SessionDraft {
   text: string;
   images: DraftImage[];
+}
+
+interface SlashRun {
+  sessionId: string;
+  name: string;
+  phase: 'running' | 'unknown';
+  operationId?: string;
 }
 
 interface RunningState {
@@ -126,6 +134,11 @@ struct Index {
   @State private active: Session | undefined = undefined;
   @State private messages: Message[] = [];
   @State private draft: string = '';
+  @State private slashRows: SlashEntry[] = [];
+  @State private slashLoading: boolean = false;
+  @State private slashUnavailable: boolean = false;
+  @State private slashPanel: boolean = false;
+  @State private slashRuns: SlashRun[] = [];
   @State private draftImages: DraftImage[] = [];
   @State private choosingImages: boolean = false;
   @State private imageTitle: string = '';
@@ -213,6 +226,8 @@ struct Index {
   private readonly sessionDrafts: Map<string, SessionDraft> = new Map();
   private imageGeneration: number = 0;
   private imagePickerGeneration: number = 0;
+  private slashCatalogGeneration: number = 0;
+  private slashCatalogLoaded: boolean = false;
   private imageReader?: Gateway;
   private readonly preview: AssistantPreview = new AssistantPreview();
   private readonly planLog: PlanHistory = new PlanHistory();
@@ -433,6 +448,7 @@ struct Index {
     this.filesPath = '';
     this.planEvents = [];
     this.planChanges = [];
+    this.slashRuns = [];
     this.planError = '';
     this.sessions = [];
     this.archivedIds = [];
@@ -745,6 +761,12 @@ struct Index {
     this.closeImage();
     this.choosingImages = false;
     this.imagePickerGeneration++;
+    this.slashCatalogGeneration++;
+    this.slashCatalogLoaded = false;
+    this.slashLoading = false;
+    this.slashUnavailable = false;
+    this.slashPanel = false;
+    this.slashRows = [];
     this.historyGeneration++;
     this.showModels = false;
     this.active = undefined;
@@ -946,7 +968,8 @@ struct Index {
     const gateway = this.gateway;
     const session = this.active;
     const plan = this.activePlan();
-    if (!gateway || !session || !plan || plan.pending || this.isActiveArchived() || this.activePlanChange()) return;
+    if (!gateway || !session || !plan || plan.pending || this.isActiveArchived() || this.activePlanChange() ||
+      this.activeSlash()) return;
     this.planError = '';
     const change: PlanChange = { sessionId: session.sessionId, id: ++this.nextPlanChange,
       target: !plan.active, phase: 'sending' };
@@ -1399,7 +1422,20 @@ struct Index {
     const text = this.draft.trim();
     const pictures = this.draftImages;
     if (!gateway || !session || (!text && !pictures.length) || this.choosingImages ||
-      this.sending || this.sendUncertain || this.isActiveArchived()) return;
+      this.sending || this.sendUncertain || this.isActiveArchived() || this.activeSlash()) return;
+    const name = pictures.length ? '' : slashName(text);
+    if (name) {
+      if (name === 'export') {
+        this.errorText = '此版本还不能保存会话导出文件。';
+        return;
+      }
+      if (this.activePlanChange()) {
+        this.errorText = '当前会话的计划模式命令正在等待确认。';
+        return;
+      }
+      const handled = await this.sendSlash(gateway, session, name, text);
+      if (handled || this.gateway !== gateway || this.active !== session || this.draft.trim() !== text || this.draftImages.length) return;
+    }
     this.sending = true;
     this.sessionNotice = '';
     this.errorText = '';
@@ -1428,6 +1464,94 @@ struct Index {
         this.openTaskNotice();
       }
     }
+  }
+
+  private activeSlash(): SlashRun | undefined {
+    return this.slashRuns.find(run => run.sessionId === this.active?.sessionId);
+  }
+
+  private setSlashRun(sessionId: string, value?: SlashRun): void {
+    const others = this.slashRuns.filter(run => run.sessionId !== sessionId);
+    this.slashRuns = value ? [...others, value] : others;
+  }
+
+  private async sendSlash(gateway: Gateway, session: Session, name: string, text: string): Promise<boolean> {
+    const sessionId = session.sessionId;
+    this.slashPanel = false;
+    this.errorText = '';
+    this.sessionNotice = '';
+    let operationId: string | undefined;
+    this.setSlashRun(sessionId, { sessionId: sessionId, name: name, phase: 'running' });
+    try {
+      const executed = await gateway.executeSlashCommand(sessionId, text, operation => {
+        operationId = operation.id;
+        if (this.gateway === gateway) {
+          this.setSlashRun(sessionId, { sessionId: sessionId, name: name, phase: 'running', operationId: operationId });
+        }
+      });
+      if (this.gateway !== gateway) return true;
+      this.setSlashRun(sessionId);
+      if (!executed) {
+        if (slashCanBecomeMessage(name)) return false;
+        if (this.active?.sessionId === sessionId) this.errorText = '主机未执行 /' + name + '。';
+        return true;
+      }
+      if (this.active?.sessionId === sessionId) {
+        if (this.draft.trim() === text) this.draft = '';
+        this.sessionNotice = '已执行 /' + name;
+        void this.refreshHistory(false);
+        void this.refreshSessions();
+      } else {
+        const saved = this.sessionDrafts.get(sessionId);
+        if (saved?.text.trim() === text) {
+          if (saved.images.length) this.sessionDrafts.set(sessionId, { text: '', images: saved.images });
+          else this.sessionDrafts.delete(sessionId);
+        }
+      }
+      return true;
+    } catch (error) {
+      if (this.gateway !== gateway) return true;
+      if (error instanceof GatewayError && error.rejected) {
+        this.setSlashRun(sessionId);
+        if (this.active?.sessionId === sessionId) this.errorText = error.message;
+      } else {
+        this.setSlashRun(sessionId, { sessionId: sessionId, name: name, phase: 'unknown', operationId: operationId });
+      }
+      return true;
+    }
+  }
+
+  private changeDraft(value: string): void {
+    this.draft = value;
+    if (slashPrefix(value) === undefined) this.slashPanel = false;
+    else if (!this.draftImages.length) {
+      this.slashPanel = true;
+      void this.loadSlashCatalog();
+    }
+  }
+
+  private async loadSlashCatalog(): Promise<void> {
+    const gateway = this.gateway;
+    const session = this.active;
+    if (!gateway || !session || this.slashLoading || this.slashCatalogLoaded) return;
+    const generation = this.slashCatalogGeneration;
+    this.slashLoading = true;
+    this.slashUnavailable = false;
+    try {
+      const rows = await gateway.listSlashCommands(session.sessionId);
+      if (generation !== this.slashCatalogGeneration) return;
+      this.slashRows = rows;
+      this.slashCatalogLoaded = true;
+    } catch {
+      if (generation === this.slashCatalogGeneration) this.slashUnavailable = true;
+    } finally {
+      if (generation === this.slashCatalogGeneration) this.slashLoading = false;
+    }
+  }
+
+  private visibleSlashRows(): SlashEntry[] {
+    const prefix = slashPrefix(this.draft) ?? '';
+    return this.slashRows.filter(item => item.name.startsWith(prefix)).slice(0, 24);
   }
 
   private async chooseImages(): Promise<void> {
@@ -1940,6 +2064,40 @@ struct Index {
   }
 
   @Builder
+  private slashSuggestions() {
+    Column({ space: 6 }) {
+      if (this.slashLoading) {
+        Text('正在读取主机命令…').fontSize(14).fontColor($r('app.color.muted'))
+      } else if (this.slashUnavailable) {
+        Button('重试读取主机命令').type(ButtonType.Normal).onClick(() => { void this.loadSlashCatalog(); })
+      } else if (this.visibleSlashRows().length === 0) {
+        Text('没有匹配的命令或技能').fontSize(14).fontColor($r('app.color.muted'))
+      } else {
+        Scroll() {
+          Column({ space: 6 }) {
+            ForEach(this.visibleSlashRows(), (item: SlashEntry) => {
+              Button({ type: ButtonType.Normal }) {
+                Column({ space: 2 }) {
+                  Text('/' + item.name + (item.hint ? ' ' + item.hint : '')).fontSize(15).maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.ink'))
+                  if (item.description || item.skill) {
+                    Text((item.skill ? '技能 · ' : '') + item.description).fontSize(13)
+                      .fontColor($r('app.color.muted')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                }.alignItems(HorizontalAlign.Start).width('100%').padding(6)
+              }.id('slash_option_' + item.name).width('100%').borderRadius(10).onClick(() => {
+                this.draft = '/' + item.name + ' ';
+                this.slashPanel = false;
+              })
+            }, (item: SlashEntry) => item.name)
+          }.width('100%')
+        }.width('100%').constraintSize({ maxHeight: 170 })
+      }
+    }.width('100%').padding(8).borderRadius(12).backgroundColor($r('app.color.surface'))
+      .alignItems(HorizontalAlign.Start).id('slash_suggestions')
+  }
+
+  @Builder
   private conversation() {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
@@ -1968,6 +2126,14 @@ struct Index {
         Button('文件').id('open_session_files').type(ButtonType.Normal).onClick(() => this.openFiles(this.active?.cwd ?? ''))
         Button('模型').id('open_models').type(ButtonType.Normal).borderRadius(10).enabled(!this.sending)
           .onClick(() => { this.showModels = true; })
+        if (!this.isActiveArchived()) {
+          Button('命令').id('open_slash_commands').type(ButtonType.Normal).borderRadius(10)
+            .enabled(!this.draftImages.length && (!this.draft.trim() || slashPrefix(this.draft) !== undefined))
+            .onClick(() => {
+              this.slashPanel = !this.slashPanel;
+              if (this.slashPanel) void this.loadSlashCatalog();
+            })
+        }
         if (this.pendingRequests.some(item => item.sessionId === this.active?.sessionId)) {
           Button('查看待处理请求').id('open_session_pending').onClick(() => this.openPending(this.active?.sessionId))
         }
@@ -1976,6 +2142,20 @@ struct Index {
         }
       }.width('100%')
       this.alert()
+      if (this.activeSlash()?.phase === 'running') {
+        Text('主机正在处理 /' + (this.activeSlash()?.name ?? '')).id('slash_running')
+          .fontSize(14).fontColor($r('app.color.muted')).width('100%')
+      } else if (this.activeSlash()?.phase === 'unknown') {
+        Column({ space: 5 }) {
+          Text('/' + (this.activeSlash()?.name ?? '') + ' 的结果待确认。').id('slash_uncertain')
+            .fontSize(14).fontColor($r('app.color.danger'))
+          if (this.activeSlash()?.operationId) {
+            Text('操作编号 ' + this.activeSlash()?.operationId).fontSize(12).fontColor($r('app.color.muted'))
+          }
+          Button('已核对命令，恢复发送').id('acknowledge_slash').type(ButtonType.Normal).fontSize(13)
+            .onClick(() => { if (this.active) this.setSlashRun(this.active.sessionId); })
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }
       if (this.sendUncertain) {
         Column({ space: 5 }) {
           if (this.receiptId) {
@@ -2040,6 +2220,7 @@ struct Index {
         }
       }.width('100%').layoutWeight(1)
       if (!this.isActiveArchived()) {
+        if (this.slashPanel && !this.draftImages.length) this.slashSuggestions()
         ForEach(this.draftImages, (item: DraftImage) => {
           Row({ space: 8 }) {
             Button(item.name).type(ButtonType.Normal).layoutWeight(1).id('draft_image_' + item.id)
@@ -2054,10 +2235,10 @@ struct Index {
             .enabled(!this.choosingImages && !this.sending && !this.sendUncertain && this.draftImages.length < MAX_DRAFT_IMAGES)
             .onClick(() => { void this.chooseImages(); })
           TextArea({ text: this.draft, placeholder: '发给 DSH' }).id('composer').layoutWeight(1)
-            .constraintSize({ minHeight: 46, maxHeight: 108 }).onChange(value => this.draft = value)
+            .constraintSize({ minHeight: 46, maxHeight: 108 }).onChange(value => this.changeDraft(value))
           Button(this.sending ? '发送中…' : '发送').id('send_prompt').backgroundColor($r('app.color.accent'))
             .enabled((!!this.draft.trim() || this.draftImages.length > 0) && !this.choosingImages &&
-              !this.sending && !this.sendUncertain).onClick(() => { void this.send(); })
+              !this.sending && !this.sendUncertain && !this.activeSlash()).onClick(() => { void this.send(); })
         }.width('100%').alignItems(VerticalAlign.Bottom)
       }
     }.width('100%').height('100%').constraintSize({ maxWidth: 760 }).padding(16)

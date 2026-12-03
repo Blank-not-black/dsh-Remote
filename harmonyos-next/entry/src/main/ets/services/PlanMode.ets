@@ -36,6 +36,12 @@ export function isObservedTarget(plan: PlanProjection | undefined, target: boole
 
 export function samePlanCommand(initial: CommandOperation, current: CommandOperation): boolean {
   if (initial.command !== 'plan' || current.command !== 'plan') return false;
+  return sameCommandOperation('plan', initial, current);
+}
+
+export function sameCommandOperation(name: string, initial: CommandOperation, current: CommandOperation): boolean {
+  if ((initial.command !== undefined && initial.command !== name) ||
+    (current.command !== undefined && current.command !== name)) return false;
   if (typeof initial.id === 'string' && initial.id) return current.id === initial.id;
   return Number.isSafeInteger(initial.startedAt) && (initial.startedAt ?? 0) > 0 && current.startedAt === initial.startedAt;
 }

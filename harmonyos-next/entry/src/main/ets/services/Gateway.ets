@@ -7,7 +7,8 @@ import { ClientResponse, LiveFrame, PendingResponse } from './Interactions';
 import { AssistantSnapshot, LegacyAssistantData } from './AssistantPreview';
 import type { PlanLogData, PlanLogEvent, PlanLogResult, PlanLogSource } from './PlanHistory';
 import { FileSnapshot, HostDirectory, HostPreview, rangeMatches } from './HostFiles';
-import { CommandOperation, PlanProjection, samePlanCommand } from './PlanMode';
+import { CommandOperation, PlanProjection, sameCommandOperation } from './PlanMode';
+import { SlashEntry, SlashEntryWire, slashCanBecomeMessage, slashCatalog, slashName } from './SlashCommands';
 import { CatalogSession, CatalogWorkspace, sessionIds } from './SessionCatalog';
 import type { HostEventPosition } from './HostEventResume';
 import { DraftImage, ImageBlock, ImageReference, MAX_VIEW_IMAGE_BYTES, imageBytes, imageReference } from './ChatImageFormat';
@@ -264,17 +265,26 @@ interface UploadCancellation {
   cancelled: boolean;
 }
 
-interface PlanCommandInput {
+interface HostCommandInput {
   sessionId: string;
   line: string;
   async: boolean;
 }
 
-interface PlanCommandResponse {
+interface HostCommandResponse {
   ok: boolean;
   executed?: boolean;
   accepted?: boolean;
   operation?: CommandOperation;
+}
+
+interface CommandsReply {
+  ok?: boolean;
+  commands?: SlashEntryWire[];
+}
+
+interface SkillsReply {
+  skills?: SlashEntryWire[];
 }
 
 function uploadQuery(target: UploadTarget): string {
@@ -489,35 +499,67 @@ export class Gateway {
   }
 
   async executePlanMode(sessionId: string, turnOn: boolean): Promise<void> {
-    const input: PlanCommandInput = { sessionId: sessionId, line: turnOn ? '/plan' : '/plan off', async: true };
-    const reply = await this.request<PlanCommandResponse>('/remote/api/command', http.RequestMethod.POST, input, 10000);
-    if (reply?.ok === false || reply?.executed === false) {
+    if (!await this.executeSlashCommand(sessionId, turnOn ? '/plan' : '/plan off')) {
       throw new GatewayError('主机未执行计划模式命令。', true);
     }
+  }
+
+  async listSlashCommands(sessionId: string): Promise<SlashEntry[]> {
+    const scope: SessionTarget = { sessionId: sessionId };
+    const replies = await Promise.all([
+      this.request<CommandsReply>('/remote/api/command?sessionId=' + encodeURIComponent(sessionId),
+        http.RequestMethod.GET, undefined, 5000).catch(() => undefined),
+      this.rpc<SkillsReply>('skills.list', scope, 5000).catch(() => undefined)
+    ]);
+    const commands = replies[0];
+    const skills = replies[1];
+    if (commands?.ok !== true && !Array.isArray(skills?.skills)) throw new GatewayError('暂时无法读取主机命令。');
+    return slashCatalog(commands?.ok === true ? commands.commands : undefined, skills?.skills);
+  }
+
+  async executeSlashCommand(sessionId: string, line: string, onAccepted?: (operation: CommandOperation) => void): Promise<boolean> {
+    const name = slashName(line);
+    if (!name) throw new GatewayError('主机命令格式有误。', true);
+    const input: HostCommandInput = { sessionId: sessionId, line: line, async: true };
+    if (new util.TextEncoder().encodeInto(JSON.stringify(input)).byteLength > 8192) {
+      throw new GatewayError('主机命令参数太长。', true);
+    }
+    let reply: HostCommandResponse;
+    try {
+      reply = await this.request<HostCommandResponse>('/remote/api/command', http.RequestMethod.POST, input, 10000);
+    } catch (error) {
+      if (error instanceof GatewayError && [404, 405].includes(error.status) && slashCanBecomeMessage(name)) return false;
+      throw error as Error;
+    }
+    if (reply?.ok === true && reply.executed === false) return false;
+    if (name === 'plan' && reply?.ok === false) throw new GatewayError('主机未执行计划模式命令。', true);
     if (reply?.ok !== true || reply.executed !== true) throw new GatewayError('未收到可确认的主机命令回执。');
-    if (reply.accepted !== true) return;
+    if (reply.accepted !== true) return true;
     const first = reply.operation;
-    if (!first || !samePlanCommand(first, first)) throw new GatewayError('主机未提供可追踪的命令回执。');
-    const deadline = Date.now() + 15000;
+    if (!first || !sameCommandOperation(name, first, first)) throw new GatewayError('主机未提供可追踪的命令回执。');
+    onAccepted?.(first);
+    const deadline = Date.now() + (name === 'compact' ? 125000 : 20000);
     let current = first;
     while (current.active === true && Date.now() < deadline && !this.closed) {
       await new Promise<void>(resolve => setTimeout(resolve, 400));
-      let status: PlanCommandResponse;
+      if (this.closed || Date.now() >= deadline) break;
+      let status: HostCommandResponse;
       try {
-        status = await this.request<PlanCommandResponse>(
-          '/remote/api/command-status?sessionId=' + encodeURIComponent(sessionId), http.RequestMethod.GET, undefined, 4500);
+        status = await this.request<HostCommandResponse>(
+          '/remote/api/command-status?sessionId=' + encodeURIComponent(sessionId), http.RequestMethod.GET, undefined,
+          Math.max(1, Math.min(4500, deadline - Date.now())));
       } catch {
         throw new GatewayError('暂时无法核对主机命令状态。');
       }
-      if (status?.ok !== true || !status.operation || !samePlanCommand(first, status.operation)) {
+      if (status?.ok !== true || !status.operation || !sameCommandOperation(name, first, status.operation)) {
         throw new GatewayError('未收到匹配的主机命令状态。');
       }
       current = status.operation;
     }
-    if (current.active === false && (current.phase === 'failed' || current.executed === false)) {
-      throw new GatewayError('主机未完成计划模式命令。', true);
-    }
+    if (current.active === false && current.executed === false && ['complete', 'failed'].includes(current.phase)) return false;
+    if (current.active === false && current.phase === 'failed') throw new GatewayError('主机报告命令执行失败。', true);
     if (current.active !== false || current.phase !== 'complete') throw new GatewayError('命令结果仍待主机确认。');
+    return true;
   }
 
   async check(): Promise<void> {
