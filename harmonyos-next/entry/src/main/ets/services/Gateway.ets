@@ -13,6 +13,7 @@ import { CatalogSession, CatalogWorkspace, sessionIds } from './SessionCatalog';
 import type { HostEventPosition } from './HostEventResume';
 import { DraftImage, ImageBlock, ImageReference, MAX_VIEW_IMAGE_BYTES, imageBytes, imageReference } from './ChatImageFormat';
 import { MAX_EXPORT_BYTES } from './SessionZipFormat';
+import { GoalMutation, GoalRef, GoalWire, readGoalRef } from './SessionGoals';
 import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
 
 export interface Session extends CatalogSession {
@@ -34,6 +35,7 @@ interface SessionProjections {
 interface SessionProjectionValues {
   title?: string;
   plan?: PlanProjection | null;
+  goal?: GoalWire | null;
 }
 
 interface SessionList {
@@ -76,6 +78,17 @@ interface CreateRequest {
 
 interface SessionTarget {
   sessionId: string;
+}
+
+interface GoalPayload extends SessionTarget {
+  ref?: GoalRef;
+  objective?: string;
+}
+
+interface GoalReply {
+  id?: string;
+  revision?: number;
+  ref?: GoalRef;
 }
 
 interface ModelRequest extends SessionTarget {
@@ -867,6 +880,15 @@ export class Gateway {
     const current = registry?.pinnedIds;
     if (current && current.includes(sessionId) === pinned) return current;
     throw new GatewayError('主机未确认置顶状态。');
+  }
+
+  async mutateGoal(sessionId: string, mutation: GoalMutation, onReceipt: (id: string) => void): Promise<GoalRef | undefined> {
+    const input: GoalPayload = { sessionId: sessionId, ref: mutation.ref, objective: mutation.objective };
+    const method = 'goal.' + mutation.action;
+    const result = mutation.action === 'create' ? await this.rpc<GoalReply>(method, input) :
+      await this.write<GoalReply>(method, input, onReceipt);
+    if (result?.ref) return readGoalRef({ id: result.ref.id, revision: result.ref.revision });
+    return readGoalRef({ id: result?.id, revision: result?.revision });
   }
 
   private async write<T>(method: string, payload: Object, onReceipt: (id: string) => void): Promise<T> {

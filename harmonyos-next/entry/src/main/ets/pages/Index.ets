@@ -12,6 +12,9 @@ import { PendingRequest, PendingResponse, QuestionAnswer, planRevision, updatePe
 import { QuestionForm } from '../components/QuestionForm';
 import { SessionAction, SessionActions } from '../components/SessionActions';
 import { SessionModelsPage } from '../components/SessionModelsPage';
+import { SessionGoalPage } from '../components/SessionGoalPage';
+import { GoalMutation, GoalObservation, GoalProjection, GoalRef, GoalWire, GoalWrite, canChangeGoal,
+  goalOutcomeMatches, newerGoal, readGoal } from '../services/SessionGoals';
 import { MarkdownView } from '../components/MarkdownView';
 import { HostFilesPage } from '../components/HostFilesPage';
 import { AssistantPreview, isAssistantChunk } from '../services/AssistantPreview';
@@ -197,6 +200,11 @@ struct Index {
   @State private selectedPlanSeq: number = -1;
   @State private showFiles: boolean = false;
   @State private showModels: boolean = false;
+  @State private showGoals: boolean = false;
+  @State private goalEvents: GoalObservation[] = [];
+  @State private goalWrites: GoalWrite[] = [];
+  @State private goalMessage: string = '';
+  @State private refreshingGoal: boolean = false;
   @State private modelsBack: number = 0;
   @State private filesPath: string = '';
   @State private filesBack: number = 0;
@@ -304,6 +312,10 @@ struct Index {
     }
     if (this.showModels) {
       this.modelsBack++;
+      return true;
+    }
+    if (this.showGoals) {
+      this.closeGoals();
       return true;
     }
     if (this.showCreate) {
@@ -466,6 +478,8 @@ struct Index {
     this.filesPath = '';
     this.planEvents = [];
     this.planChanges = [];
+    this.goalEvents = [];
+    this.goalWrites = [];
     this.slashRuns = [];
     this.clearSessionZip();
     this.planError = '';
@@ -563,7 +577,8 @@ struct Index {
       this.noticeTarget = undefined;
       return;
     }
-    if (!this.connected || !this.visible || !this.pendingReady || this.pendingBusy || this.imageTitle || this.choosingImages) return;
+    if (!this.connected || !this.visible || !this.pendingReady || this.pendingBusy || this.showGoals ||
+      this.imageTitle || this.choosingImages) return;
     this.noticeTarget = undefined;
     const request = requestForPendingNotice(target, this.activeHostId, this.pendingRequests);
     this.openPending(target.sessionId);
@@ -588,7 +603,8 @@ struct Index {
       this.taskNoticeTarget = undefined;
       return;
     }
-    if (!this.connected || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels || this.notificationBusy ||
+    if (!this.connected || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels || this.showGoals ||
+      this.notificationBusy ||
       this.imageTitle || this.choosingImages || this.sending || this.sendUncertain || this.createBusy ||
       this.pendingBusy || this.sessionActionBusy ||
       this.sessionActionUncertain) return;
@@ -727,9 +743,9 @@ struct Index {
     this.errorText = '';
   }
 
-  private async refreshSessions(withRegistry: boolean = true): Promise<void> {
+  private async refreshSessions(withRegistry: boolean = true): Promise<boolean> {
     const gateway = this.gateway;
-    if (!gateway) return;
+    if (!gateway) return false;
     const registry = withRegistry ? this.refreshWorkspaceRegistry() : undefined;
     const request = ++this.listGeneration;
     try {
@@ -742,7 +758,9 @@ struct Index {
         }
         this.openTaskNotice();
         this.confirmPlanChanges();
+        this.confirmGoalWrites();
         if (!this.active && !this.showCreate && !this.showPending) this.errorText = '';
+        return true;
       }
     } catch (error) {
       if (!this.active && this.gateway === gateway && request === this.listGeneration) {
@@ -751,6 +769,7 @@ struct Index {
     } finally {
       await registry;
     }
+    return false;
   }
 
   private async refreshWorkspaceRegistry(): Promise<void> {
@@ -788,6 +807,9 @@ struct Index {
     this.slashRows = [];
     this.historyGeneration++;
     this.showModels = false;
+    this.showGoals = false;
+    this.goalMessage = '';
+    this.refreshingGoal = false;
     this.active = undefined;
     this.planLog.clear();
     this.planRecords = [];
@@ -1031,10 +1053,133 @@ struct Index {
       if (!payload || !sessionId) continue;
       const prior = current.get(sessionId);
       if (validSequence(prior?.seq) && (!validSequence(payload.seq) || (payload.seq ?? 0) < (prior?.seq ?? 0))) continue;
-      current.set(sessionId, { sessionId: sessionId, seq: payload.seq, value: payload.value });
+      current.set(sessionId, { sessionId: sessionId, seq: payload.seq, value: payload.value as PlanProjection | null | undefined });
     }
     this.planEvents = Array.from(current.values());
     if (!batch.reset) this.confirmPlanChanges();
+  }
+
+  private goalFor(sessionId: string): GoalProjection | undefined {
+    const snapshot = this.sessions.find(session => session.sessionId === sessionId)?.projections;
+    return newerGoal(readGoal(snapshot?.values?.goal), snapshot?.asOfSeq,
+      this.goalEvents.find(event => event.sessionId === sessionId));
+  }
+
+  private applyGoalEvents(batch: EventBatch): void {
+    const frames = [...(batch.baseline ?? []), ...batch.frames].filter(frame =>
+      frame?.payload?.type === 'session/projection' && frame.payload.key === 'goal');
+    if (!batch.reset && !frames.length) return;
+    const current = new Map<string, GoalObservation>();
+    if (!batch.reset) this.goalEvents.forEach(event => current.set(event.sessionId, event));
+    for (const frame of frames) {
+      const payload = frame.payload;
+      const sessionId = payload?.sessionId;
+      const projection = readGoal(payload?.value as GoalWire | null | undefined);
+      if (!sessionId || !projection) continue;
+      const prior = current.get(sessionId);
+      if (validSequence(prior?.seq) && (!validSequence(payload.seq) || (payload.seq ?? 0) < (prior?.seq ?? 0))) continue;
+      const previousGoal = prior?.projection.goal;
+      const nextGoal = projection.goal;
+      if (previousGoal && nextGoal && previousGoal.id === nextGoal.id && previousGoal.revision > nextGoal.revision) continue;
+      current.set(sessionId, { sessionId: sessionId, seq: payload.seq, projection: projection });
+    }
+    this.goalEvents = Array.from(current.values());
+    this.confirmGoalWrites();
+  }
+
+  private goalWriteFor(sessionId: string): GoalWrite | undefined {
+    return this.goalWrites.find(write => write.sessionId === sessionId);
+  }
+
+  private setGoalWrite(sessionId: string, value?: GoalWrite): void {
+    const others = this.goalWrites.filter(write => write.sessionId !== sessionId);
+    this.goalWrites = value ? [...others, value] : others;
+  }
+
+  private confirmGoalWrites(): void {
+    for (const write of this.goalWrites) {
+      if (write.state === 'sending' || !goalOutcomeMatches(this.goalFor(write.sessionId), write.mutation, write.confirmedRef)) continue;
+      this.setGoalWrite(write.sessionId);
+      if (this.showGoals && this.active?.sessionId === write.sessionId) this.goalMessage = '主机已确认目标变更。';
+    }
+  }
+
+  private async submitGoalMutation(mutation: GoalMutation): Promise<void> {
+    const gateway = this.gateway;
+    const sessionId = this.active?.sessionId;
+    if (!gateway || !sessionId || this.isActiveArchived() || this.refreshingGoal || this.goalWriteFor(sessionId)) return;
+    if (!canChangeGoal(this.goalFor(sessionId), mutation)) {
+      this.goalMessage = '主机目标已变化，请核对当前内容后再操作。';
+      return;
+    }
+    this.goalMessage = '';
+    this.setGoalWrite(sessionId, { sessionId: sessionId, mutation: mutation, state: 'sending' });
+    let operationId: string | undefined;
+    let confirmedRef: GoalRef | undefined;
+    try {
+      confirmedRef = await gateway.mutateGoal(sessionId, mutation, id => {
+        operationId = id;
+        if (this.gateway === gateway) {
+          this.setGoalWrite(sessionId, { sessionId: sessionId, mutation: mutation, state: 'sending', operationId: id });
+        }
+      });
+      if (this.gateway !== gateway) return;
+      this.setGoalWrite(sessionId, { sessionId: sessionId, mutation: mutation, state: 'checking',
+        operationId: operationId, confirmedRef: confirmedRef });
+      this.confirmGoalWrites();
+      for (let read = 0; read < 3 && this.gateway === gateway && this.goalWriteFor(sessionId); read++) {
+        if (read > 0) await new Promise<void>(resolve => setTimeout(resolve, 500));
+        if (this.gateway === gateway && this.goalWriteFor(sessionId)) await this.refreshSessions(false);
+      }
+    } catch (error) {
+      if (this.gateway !== gateway) return;
+      if (error instanceof GatewayError && error.rejected) {
+        this.setGoalWrite(sessionId);
+        if (this.showGoals && this.active?.sessionId === sessionId) this.goalMessage = error.message;
+        void this.refreshSessions(false);
+        return;
+      }
+    }
+    if (this.gateway === gateway && this.goalWriteFor(sessionId)) {
+      this.setGoalWrite(sessionId, { sessionId: sessionId, mutation: mutation, state: 'unknown',
+        operationId: operationId, confirmedRef: confirmedRef });
+      this.confirmGoalWrites();
+    }
+  }
+
+  private async refreshGoalPage(): Promise<void> {
+    const gateway = this.gateway;
+    const sessionId = this.active?.sessionId;
+    if (!gateway || !sessionId || this.refreshingGoal) return;
+    this.refreshingGoal = true;
+    this.goalMessage = '';
+    const refreshed = await this.refreshSessions(false);
+    if (this.gateway !== gateway || this.active?.sessionId !== sessionId) return;
+    this.refreshingGoal = false;
+    if (!refreshed) {
+      if (this.showGoals) this.goalMessage = '暂时无法刷新主机目标。';
+      return;
+    }
+    const write = this.goalWriteFor(sessionId);
+    if (write?.state === 'unknown') {
+      this.setGoalWrite(sessionId, { sessionId: sessionId, mutation: write.mutation, state: 'unknown',
+        operationId: write.operationId, confirmedRef: write.confirmedRef, refreshed: true });
+    }
+  }
+
+  private releaseGoal(): void {
+    const sessionId = this.active?.sessionId;
+    const write = sessionId ? this.goalWriteFor(sessionId) : undefined;
+    if (!sessionId || write?.state !== 'unknown' || !write.refreshed) return;
+    this.setGoalWrite(sessionId);
+    this.goalMessage = '';
+  }
+
+  private closeGoals(): void {
+    this.showGoals = false;
+    this.goalMessage = '';
+    this.openPendingNotice();
+    this.openTaskNotice();
   }
 
   private openFiles(path: string = ''): void {
@@ -1200,7 +1345,7 @@ struct Index {
   private applyHistory(page: HistoryPage, older: boolean, initial: boolean): void {
     const previousTail = this.messages[this.messages.length - 1]?.seq ?? -1;
     const follow = !older && !this.showPending && !this.showSessionActions && !this.showPlanHistory &&
-      !this.showFiles && !this.showModels && this.scroller.isAtEnd();
+      !this.showFiles && !this.showModels && !this.showGoals && this.scroller.isAtEnd();
     const rows = new Map<number, Message>();
     this.messages.forEach(message => rows.set(message.seq, message));
     let floor: number | undefined = undefined;
@@ -1227,7 +1372,7 @@ struct Index {
       const session = this.active;
       setTimeout((): void => {
         if (this.active === session && !this.showPending && !this.showSessionActions && !this.showPlanHistory &&
-          !this.showFiles && !this.showModels) {
+          !this.showFiles && !this.showModels && !this.showGoals) {
           this.scroller.scrollEdge(Edge.Bottom);
         }
       }, 30);
@@ -1337,6 +1482,7 @@ struct Index {
   private applyMux(batch: EventBatch): void {
     this.applyPending(batch);
     this.applyPlanEvents(batch);
+    this.applyGoalEvents(batch);
     let activity: Map<string, number> | undefined;
     for (const frame of [...(batch.baseline ?? []), ...batch.frames]) {
       const payload = frame?.payload;
@@ -1359,7 +1505,9 @@ struct Index {
       frame?.payload?.type === 'session/event' && frame.payload.sessionId === sessionId &&
         !!frame.payload.event && !isAssistantChunk(frame.payload.event.type)));
     const titleChanged = batch.frames.some(frame => frame?.payload?.type === 'session/projection' && frame.payload.key === 'title');
-    const reloadSessions = titleChanged || batch.resync || (!sessionId && batch.frames.some(frame =>
+    const goalChanged = batch.frames.some(frame => frame?.payload?.type === 'session/event' &&
+      !!frame.payload.event?.type.startsWith('goal/'));
+    const reloadSessions = titleChanged || goalChanged || batch.resync || (!sessionId && batch.frames.some(frame =>
       frame?.payload?.type === 'session/subscribed' ||
         (frame?.payload?.type === 'session/event' && !!frame.payload.event && !isAssistantChunk(frame.payload.event.type))));
     this.queueEventReads(reloadHistory, reloadSessions);
@@ -2242,6 +2390,12 @@ struct Index {
         Button('文件').id('open_session_files').type(ButtonType.Normal).onClick(() => this.openFiles(this.active?.cwd ?? ''))
         Button('模型').id('open_models').type(ButtonType.Normal).borderRadius(10).enabled(!this.sending)
           .onClick(() => { this.showModels = true; })
+        if (this.active && this.goalFor(this.active.sessionId)) {
+          Button('目标').id('open_goals').type(ButtonType.Normal).borderRadius(10).onClick(() => {
+            this.goalMessage = '';
+            this.showGoals = true;
+          })
+        }
         if (!this.isActiveArchived()) {
           Button('命令').id('open_slash_commands').type(ButtonType.Normal).borderRadius(10)
             .enabled(!this.draftImages.length && (!this.draft.trim() || slashPrefix(this.draft) !== undefined))
@@ -2428,6 +2582,11 @@ struct Index {
       } else if (this.showModels && this.gateway && this.active) {
         SessionModelsPage({ gateway: this.gateway, sessionId: this.active.sessionId, readOnly: this.isActiveArchived(),
           backSignal: this.modelsBack, onExit: () => { this.showModels = false; this.openTaskNotice(); } })
+      } else if (this.showGoals && this.active) {
+        SessionGoalPage({ projection: this.goalFor(this.active.sessionId), pending: this.goalWriteFor(this.active.sessionId),
+          readOnly: this.isActiveArchived(), refreshing: this.refreshingGoal, message: this.goalMessage,
+          onExit: () => this.closeGoals(), onRefresh: () => { void this.refreshGoalPage(); },
+          onRelease: () => this.releaseGoal(), onSubmit: (mutation: GoalMutation) => { void this.submitGoalMutation(mutation); } })
       } else if (this.showNotificationSettings) {
         this.notificationSettings()
       } else if (this.showPending) {
