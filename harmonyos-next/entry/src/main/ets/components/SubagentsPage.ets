@@ -1,0 +1,273 @@
+import { LengthMetrics } from '@kit.ArkUI';
+import { Gateway, GatewayError } from '../services/Gateway';
+import { MAX_SUBAGENT_DEPTH, SubagentCatalog, SubagentEntry, SubagentPathEntry, SubagentStop,
+  subagentCanStop, subagentStopped } from '../services/Subagents';
+
+function statusLabel(entry: SubagentEntry): string {
+  if (entry.completed) return '已完成';
+  if (entry.activity === 'running') return '运行中';
+  if (entry.activity === 'waiting') return '等待中';
+  if (entry.activity === 'inactive') return '未运行';
+  return '状态未知';
+}
+
+function issueLabel(issue?: string): string {
+  switch (issue) {
+    case 'migration-required': return '请先在 DSH 打开原会话完成迁移。';
+    case 'cycle': return '该目录关系有重复或循环。';
+    case 'external': return '外部代理任务可在 DSH 中查看。';
+    case 'unsupported': return '当前客户端无法识别此任务类型。';
+    case 'corrupt': return '主机返回的任务信息不一致。';
+    default: return '暂时无法读取此任务。';
+  }
+}
+
+@Component
+export struct SubagentsPage {
+  gateway?: Gateway;
+  root: SubagentPathEntry = { id: '', title: '' };
+  @Prop parentIds: string[] = [];
+  @Prop readOnly: boolean = false;
+  @Prop archivedIds: string[] = [];
+  @Prop stops: SubagentStop[] = [];
+  @Prop @Watch('eventsChanged') updates: string[] = [];
+  @Prop @Watch('back') backSignal: number = 0;
+  onExit: () => void = () => {};
+  onOpen: (entry: SubagentEntry, path: SubagentPathEntry[]) => void = () => {};
+  onStop: (gateway: Gateway, parentId: string, childId: string, state?: SubagentStop) => void = () => {};
+  @State private path: SubagentPathEntry[] = [];
+  @State private catalog?: SubagentCatalog = undefined;
+  @State private loading: boolean = false;
+  @State private stopping: boolean = false;
+  @State private feedback: string = '';
+  @State private confirmation?: SubagentEntry = undefined;
+  @State private checked: string[] = [];
+  private readId: number = 0;
+  private refreshTimer: number = -1;
+  private disposed: boolean = false;
+
+  aboutToAppear(): void {
+    this.disposed = false;
+    this.navigate([this.root]);
+  }
+
+  aboutToDisappear(): void {
+    this.disposed = true;
+    clearTimeout(this.refreshTimer);
+    this.readId++;
+  }
+
+  private currentId(): string {
+    return this.path[this.path.length - 1]?.id ?? '';
+  }
+
+  private navigate(path: SubagentPathEntry[]): void {
+    clearTimeout(this.refreshTimer);
+    this.readId++;
+    this.path = path;
+    this.catalog = undefined;
+    this.loading = false;
+    this.checked = [];
+    this.feedback = '';
+    this.confirmation = undefined;
+    void this.refresh(false);
+  }
+
+  private back(): void {
+    if (this.stopping) return;
+    if (this.confirmation) {
+      this.confirmation = undefined;
+    } else if (this.path.length > 1) {
+      this.navigate(this.path.slice(0, -1));
+    } else {
+      this.onExit();
+    }
+  }
+
+  private eventsChanged(): void {
+    if (!this.updates.some(id => id === this.currentId() || this.catalog?.entries.some(row => row.id === id))) return;
+    clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => { if (!this.disposed) void this.refresh(false); }, 400);
+  }
+
+  private lock(id: string): SubagentStop | undefined {
+    return this.stops.find(item => item.parentId === this.currentId() && item.childId === id);
+  }
+
+  private allowed(id: string): boolean {
+    return !this.readOnly && !this.archivedIds.includes(id) &&
+      !this.path.some(node => this.archivedIds.includes(node.id));
+  }
+
+  private canStop(id: string): boolean {
+    return !this.loading && !this.stopping && !this.lock(id) && this.allowed(id) && subagentCanStop(this.catalog, id);
+  }
+
+  private ancestorIds(): string[] {
+    return [...this.parentIds, ...this.path.map(item => item.id)];
+  }
+
+  private observe(catalog: SubagentCatalog, manual: boolean): void {
+    const gateway = this.gateway;
+    if (!gateway) return;
+    this.catalog = catalog;
+    const parentId = this.currentId();
+    if (manual) this.checked = [];
+    for (const stop of this.stops) {
+      if (stop.parentId !== parentId || stop.phase === 'sending') continue;
+      if (subagentStopped(catalog, stop.childId)) {
+        this.onStop(gateway, parentId, stop.childId);
+        this.feedback = '主机已确认该任务停止。';
+      } else if (manual && catalog.entries.some(entry => entry.id === stop.childId && !entry.issue)) {
+        this.checked = [...this.checked, stop.childId];
+      }
+    }
+  }
+
+  private async refresh(manual: boolean): Promise<void> {
+    const gateway = this.gateway;
+    const parentId = this.currentId();
+    if (!gateway || !parentId || this.loading || this.stopping) return;
+    const request = ++this.readId;
+    this.loading = true;
+    this.feedback = '';
+    try {
+      const catalog = await gateway.subagents(parentId, this.ancestorIds());
+      if (!this.disposed && this.readId === request) this.observe(catalog, manual);
+    } catch (error) {
+      if (!this.disposed && this.readId === request) {
+        this.checked = [];
+        this.feedback = error instanceof GatewayError && error.code === 'session/migration-required' ?
+          issueLabel('migration-required') : '暂时无法读取子任务目录。';
+      }
+    } finally {
+      if (!this.disposed && this.readId === request) this.loading = false;
+    }
+  }
+
+  private async interrupt(row: SubagentEntry): Promise<void> {
+    const gateway = this.gateway;
+    const parentId = this.currentId();
+    if (!gateway || !this.canStop(row.id)) return;
+    const ancestors = this.ancestorIds();
+    this.confirmation = undefined;
+    this.stopping = true;
+    this.feedback = '';
+    this.checked = [];
+    let sent = false;
+    let phase: 'accepted' | 'unknown' = 'unknown';
+    let settled = false;
+    try {
+      const before = await gateway.subagents(parentId, ancestors);
+      if (this.disposed) return;
+      this.catalog = before;
+      if (!this.allowed(row.id) || !subagentCanStop(before, row.id)) {
+        this.feedback = '该任务当前无法中断。';
+        return;
+      }
+      sent = true;
+      this.onStop(gateway, parentId, row.id, { parentId: parentId, childId: row.id, phase: 'sending' });
+      await gateway.interruptSubagent(parentId, row.id);
+      phase = 'accepted';
+      if (this.disposed) return;
+      const after = await gateway.subagents(parentId, ancestors);
+      if (this.disposed) return;
+      this.catalog = after;
+      if (subagentStopped(after, row.id)) {
+        settled = true;
+        this.feedback = '主机已确认该任务停止。';
+      }
+    } catch (error) {
+      settled = sent && phase === 'unknown' && error instanceof GatewayError && error.rejected;
+      if (!this.disposed && (!sent || settled)) {
+        this.feedback = sent ? '主机拒绝了中断请求。' : '无法核对当前任务状态，请刷新。';
+      }
+    } finally {
+      if (sent) {
+        this.onStop(gateway, parentId, row.id, settled ? undefined : { parentId: parentId, childId: row.id, phase: phase });
+      }
+      if (!this.disposed) this.stopping = false;
+    }
+  }
+
+  private release(row: SubagentEntry): void {
+    const gateway = this.gateway;
+    if (!gateway || this.loading || this.stopping || !this.checked.includes(row.id) || this.lock(row.id)?.phase === 'sending') return;
+    this.onStop(gateway, this.currentId(), row.id);
+    this.checked = this.checked.filter(id => id !== row.id);
+  }
+
+  @Builder
+  private entryRow(row: SubagentEntry) {
+    Column({ space: 7 }) {
+      Text(row.label).fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+      if (row.issue) {
+        Text(issueLabel(row.issue)).id('subagent_issue_' + row.key).fontSize(14).fontColor($r('app.color.muted'))
+      } else {
+        Text(statusLabel(row) + (row.mode === 'one-shot' ? ' · 单次任务' : row.mode === 'continuable' ? ' · 可续接' : ''))
+          .id('subagent_status_' + row.id).fontSize(14).fontColor($r('app.color.muted'))
+        if (row.durationMs !== undefined) {
+          Text('运行时长 ' + Math.floor(row.durationMs / 1000) + ' 秒').fontSize(13).fontColor($r('app.color.muted'))
+        }
+        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(7) } }) {
+          Button('查看记录').type(ButtonType.Normal).id('open_subagent_' + row.id).enabled(!this.loading && !this.stopping)
+            .onClick(() => this.onOpen(row, this.path))
+          if (row.expandable && this.path.length + this.parentIds.length < MAX_SUBAGENT_DEPTH) {
+            Button('下一级').id('expand_subagent_' + row.id).type(ButtonType.Normal).enabled(!this.loading && !this.stopping)
+              .onClick(() => this.navigate([...this.path, { id: row.id, title: row.label, mode: row.mode }]))
+          }
+          if (this.allowed(row.id) && subagentCanStop(this.catalog, row.id)) {
+            Button('中断任务').id('stop_subagent_' + row.id).type(ButtonType.Normal).enabled(this.canStop(row.id))
+              .onClick(() => this.confirmation = row)
+          }
+        }.width('100%')
+        if (this.lock(row.id) && !this.stopping) {
+          Text(this.lock(row.id)?.phase === 'accepted' ? '主机已接受请求，正在等待状态确认。' :
+            this.lock(row.id)?.phase === 'sending' ? '正在提交中断请求…' : '中断结果待确认，请刷新核对。')
+            .id('subagent_stop_pending_' + row.id).fontSize(14).fontColor($r('app.color.muted'))
+          if (this.checked.includes(row.id)) {
+            Button('已核对，恢复操作').id('release_subagent_' + row.id).type(ButtonType.Normal)
+              .enabled(!this.loading && !this.stopping).onClick(() => this.release(row))
+          }
+        }
+      }
+    }.width('100%').padding(12).borderRadius(12).backgroundColor($r('app.color.bubble')).alignItems(HorizontalAlign.Start)
+  }
+
+  build() {
+    Column({ space: 12 }) {
+      Row({ space: 8 }) {
+        Button('返回').id('close_subagents').type(ButtonType.Normal).enabled(!this.stopping).onClick(() => this.back())
+        Text('子任务').fontSize(23).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
+        Button(this.loading ? '刷新中…' : '刷新').id('refresh_subagents').type(ButtonType.Normal)
+          .enabled(!this.stopping && !this.loading).onClick(() => { void this.refresh(true); })
+      }.width('100%')
+      Text(this.path.map(node => node.title).join(' › ')).id('subagent_scope').fontSize(15).fontColor($r('app.color.ink'))
+        .width('100%')
+      if (this.feedback || this.stopping) {
+        Text(this.stopping ? '正在核对任务状态…' : this.feedback).id('subagent_feedback')
+          .fontSize(14).fontColor($r('app.color.muted')).width('100%')
+      }
+      if (this.confirmation) {
+        Text('中断「' + this.confirmation?.label + '」？').id('subagent_stop_confirmation')
+          .fontSize(16).fontColor($r('app.color.ink'))
+        Row({ space: 8 }) {
+          Button('取消').id('cancel_subagent_stop').type(ButtonType.Normal).onClick(() => this.confirmation = undefined)
+          Button('确认中断').id('confirm_subagent_stop').enabled(!this.loading && !this.stopping)
+            .onClick(() => { if (this.confirmation) void this.interrupt(this.confirmation); })
+        }
+      }
+      if (this.catalog?.limited) {
+        Text('这里只显示主机返回的前 300 项。').fontSize(13).fontColor($r('app.color.muted'))
+      }
+      if (this.catalog && !this.catalog?.entries.length) {
+        Text('暂无子任务。').id('subagent_empty').fontSize(15).fontColor($r('app.color.muted'))
+      }
+      List({ space: 8 }) {
+        ForEach(this.catalog?.entries ?? [], (row: SubagentEntry) => {
+          ListItem() { this.entryRow(row) }
+        }, (row: SubagentEntry) => JSON.stringify(row))
+      }.width('100%').layoutWeight(1)
+    }.width('100%').height('100%').padding(18).alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: 760 })
+  }
+}

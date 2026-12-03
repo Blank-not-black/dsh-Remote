@@ -15,6 +15,8 @@ import { SessionModelsPage } from '../components/SessionModelsPage';
 import { SessionGoalPage } from '../components/SessionGoalPage';
 import { SessionQueuePage } from '../components/SessionQueuePage';
 import { SessionSearchPage } from '../components/SessionSearchPage';
+import { SubagentsPage } from '../components/SubagentsPage';
+import { MAX_SUBAGENT_DEPTH, SubagentEntry, SubagentPathEntry, SubagentStop } from '../services/Subagents';
 import { SEARCH_OLDER_PAGES, SearchCatalogEntry, SearchMemory, SearchResult, SearchableMessage,
   searchSnippetSeq } from '../services/SessionSearch';
 import { QueueFeed, QueueObservation, QueueRisk, queueIsOlder, readQueue } from '../services/SessionQueue';
@@ -207,6 +209,11 @@ struct Index {
   @State private showGoals: boolean = false;
   @State private showQueue: boolean = false;
   @State private showSearch: boolean = false;
+  @State private showSubagents: boolean = false;
+  @State private subagentsBack: number = 0;
+  @State private subagentUpdates: string[] = [];
+  @State private subagentStops: SubagentStop[] = [];
+  private subagentParents: Session[] = [];
   @State private returnToSearch: boolean = false;
   @State private searchMemory: SearchMemory = { draft: '', workspace: '', includeArchived: false };
   @State private searchHitSeq: number = -1;
@@ -331,6 +338,10 @@ struct Index {
     }
     if (this.showSearch) {
       this.closeSearch();
+      return true;
+    }
+    if (this.showSubagents) {
+      this.subagentsBack++;
       return true;
     }
     if (this.showFiles) {
@@ -526,6 +537,8 @@ struct Index {
     this.searchMemory = { draft: '', workspace: '', includeArchived: false };
     this.queueFeed = { epoch: 0, sessions: [] };
     this.queueRisks = [];
+    this.subagentUpdates = [];
+    this.subagentStops = [];
     this.slashRuns = [];
     this.clearSessionZip();
     this.planError = '';
@@ -629,7 +642,8 @@ struct Index {
       this.noticeTarget = undefined;
       return;
     }
-    if (!this.connected || !this.visible || !this.pendingReady || this.pendingBusy || this.showGoals || this.showQueue || this.showSearch ||
+    if (!this.connected || !this.visible || !this.pendingReady || this.pendingBusy || this.showGoals || this.showQueue ||
+      this.showSearch || this.showSubagents ||
       this.imageTitle || this.choosingImages) return;
     this.noticeTarget = undefined;
     const request = requestForPendingNotice(target, this.activeHostId, this.pendingRequests);
@@ -656,7 +670,7 @@ struct Index {
       return;
     }
     if (!this.connected || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels ||
-      this.showGoals || this.showQueue || this.showSearch || this.notificationBusy ||
+      this.showGoals || this.showQueue || this.showSearch || this.showSubagents || this.notificationBusy ||
       this.imageTitle || this.choosingImages || this.sending || this.sendUncertain || this.createBusy ||
       this.pendingBusy || this.sessionActionBusy ||
       this.sessionActionUncertain) return;
@@ -876,6 +890,8 @@ struct Index {
     this.showModels = false;
     this.showGoals = false;
     this.showQueue = false;
+    this.showSubagents = false;
+    this.subagentParents = [];
     this.goalMessage = '';
     this.refreshingGoal = false;
     this.active = undefined;
@@ -921,8 +937,80 @@ struct Index {
 
   private backFromConversation(): void {
     const reopen = this.returnToSearch;
+    const child = this.active;
+    if (!reopen && child?.origin === 'subagent' && child.parentSessionId) {
+      const trail = this.subagentParents.slice(0, -1);
+      const parent = this.subagentParents[this.subagentParents.length - 1] ??
+        this.sessions.find(session => session.sessionId === child.parentSessionId);
+      if (parent && parent.sessionId !== child.sessionId) {
+        this.openSession(parent);
+        this.subagentParents = trail;
+        return;
+      }
+    }
     this.backToSessions();
     if (reopen) this.showSearch = true;
+  }
+
+  private subagentRoot(session: Session): SubagentPathEntry {
+    return { id: session.sessionId, title: this.pendingSessionTitle(session.sessionId) };
+  }
+
+  private subagentAncestorIds(): string[] {
+    const ids = this.subagentParents.map(parent => parent.sessionId);
+    let id = this.active?.origin === 'subagent' ? this.active.parentSessionId : undefined;
+    while (id && !ids.includes(id) && ids.length < MAX_SUBAGENT_DEPTH) {
+      ids.push(id);
+      const parent = this.sessions.find(session => session.sessionId === id);
+      id = parent?.origin === 'subagent' ? parent.parentSessionId : undefined;
+    }
+    return ids;
+  }
+
+  private closeSubagents(): void {
+    this.showSubagents = false;
+    this.openPendingNotice();
+    this.openTaskNotice();
+  }
+
+  private setSubagentStop(gateway: Gateway, parentId: string, childId: string, state?: SubagentStop): void {
+    if (this.gateway !== gateway) return;
+    const others = this.subagentStops.filter(item => item.parentId !== parentId || item.childId !== childId);
+    this.subagentStops = state ? [...others, state] : others;
+  }
+
+  private childRecord(parent: Session, child: SubagentPathEntry): Session {
+    return { sessionId: child.id, title: child.title, parentSessionId: parent.sessionId,
+      origin: 'subagent', subagentMode: child.mode ?? 'unknown' };
+  }
+
+  private openSubagentRecord(entry: SubagentEntry, path: SubagentPathEntry[]): void {
+    const root = this.active;
+    if (!this.showSubagents || !root || path[0]?.id !== root.sessionId || entry.issue) return;
+    const ancestorIds = new Set(this.subagentAncestorIds());
+    const trail: Session[] = [...this.subagentParents, root];
+    for (const step of path.slice(1)) {
+      if (ancestorIds.has(step.id) || trail.some(session => session.sessionId === step.id)) return;
+      trail.push(this.childRecord(trail[trail.length - 1], step));
+    }
+    if (ancestorIds.has(entry.id) || trail.some(session => session.sessionId === entry.id)) return;
+    this.openSession(this.childRecord(trail[trail.length - 1], { id: entry.id, title: entry.label, mode: entry.mode }));
+    this.subagentParents = trail;
+  }
+
+  private updateSubagentRoster(batch: EventBatch): void {
+    if (!this.showSubagents) return;
+    const ids = new Set<string>();
+    for (const frame of batch.frames) {
+      const payload = frame?.payload;
+      if (!payload?.sessionId) continue;
+      if (payload.type === 'session/jobs' || payload.type === 'host/session-status' ||
+        (payload.type === 'session/projection' && (payload.key === 'subagentCatalog' || payload.key === 'subagentTiming'))) {
+        ids.add(payload.sessionId);
+      }
+    }
+    if (batch.reset && this.active) ids.add(this.active.sessionId);
+    if (ids.size) this.subagentUpdates = Array.from(ids);
   }
 
   private searchCatalog(): SearchCatalogEntry[] {
@@ -961,7 +1049,7 @@ struct Index {
     if (this.gateway !== gateway || !this.showSearch || this.pairing || this.relayReview ||
       request !== this.searchOpenGeneration) return false;
     this.showSearch = false;
-    const selected: Session = session ?? { sessionId: result.sessionId, title: result.title };
+    const selected: Session = session ?? { sessionId: result.sessionId, title: result.title, readOnly: true };
     this.openSession(selected, result.snippet);
     this.returnToSearch = true;
     return true;
@@ -969,7 +1057,8 @@ struct Index {
 
   private catalogRows(): CatalogRow[] {
     const archived = new Set(this.archivedIds);
-    const sessions = this.sessions.filter(session => archived.has(session.sessionId) === this.showArchived);
+    const sessions = this.sessions.filter(session => session.origin !== 'subagent' &&
+      archived.has(session.sessionId) === this.showArchived);
     const pins = this.showArchived ? [] : this.pinnedIds ?? [];
     const pinned = new Set(pins);
     const byId = new Map(sessions.map(session => [session.sessionId, session]));
@@ -999,6 +1088,14 @@ struct Index {
     return !!this.active && this.archivedIds.includes(this.active.sessionId);
   }
 
+  private isActiveRecord(): boolean {
+    return this.active?.origin === 'subagent' || this.active?.readOnly === true;
+  }
+
+  private isActiveReadOnly(): boolean {
+    return this.isActiveArchived() || this.isActiveRecord();
+  }
+
   private closeSessionActions(): void {
     this.showSessionActions = false;
     this.sessionActionBusy = false;
@@ -1017,7 +1114,8 @@ struct Index {
   private async submitSessionAction(action: SessionAction, title: string): Promise<void> {
     const gateway = this.gateway;
     const session = this.active;
-    if (!gateway || !session || this.sessionActionBusy || this.sessionActionUncertain || action === SessionAction.None) return;
+    if (!gateway || !session || this.isActiveRecord() || this.sessionActionBusy ||
+      this.sessionActionUncertain || action === SessionAction.None) return;
     if (this.isActiveArchived() !== (action === SessionAction.Restore)) {
       this.sessionActionFeedback = '会话归档状态已变化，请返回后重新打开操作。';
       return;
@@ -1132,7 +1230,7 @@ struct Index {
     const gateway = this.gateway;
     const session = this.active;
     const plan = this.activePlan();
-    if (!gateway || !session || !plan || plan.pending || this.isActiveArchived() || this.activePlanChange() ||
+    if (!gateway || !session || !plan || plan.pending || this.isActiveReadOnly() || this.activePlanChange() ||
       this.activeSlash()) return;
     this.planError = '';
     const change: PlanChange = { sessionId: session.sessionId, id: ++this.nextPlanChange,
@@ -1230,7 +1328,7 @@ struct Index {
   private async submitGoalMutation(mutation: GoalMutation): Promise<void> {
     const gateway = this.gateway;
     const sessionId = this.active?.sessionId;
-    if (!gateway || !sessionId || this.isActiveArchived() || this.refreshingGoal || this.goalWriteFor(sessionId)) return;
+    if (!gateway || !sessionId || this.isActiveReadOnly() || this.refreshingGoal || this.goalWriteFor(sessionId)) return;
     if (!canChangeGoal(this.goalFor(sessionId), mutation)) {
       this.goalMessage = '主机目标已变化，请核对当前内容后再操作。';
       return;
@@ -1496,7 +1594,7 @@ struct Index {
 
   private applyHistory(page: HistoryPage, older: boolean, initial: boolean): void {
     const previousTail = this.messages[this.messages.length - 1]?.seq ?? -1;
-    const follow = !older && !this.searchHistorySnippet && !this.showSearch && !this.showPending &&
+    const follow = !older && !this.searchHistorySnippet && !this.showSearch && !this.showSubagents && !this.showPending &&
       !this.showSessionActions && !this.showPlanHistory &&
       !this.showFiles && !this.showModels && !this.showGoals && !this.showQueue && this.scroller.isAtEnd();
     const rows = new Map<number, Message>();
@@ -1521,10 +1619,10 @@ struct Index {
       this.hasOlder = page.hasMore === true && floor !== undefined && (!older || previous === undefined || floor < previous);
     }
     const nextTail = this.messages[this.messages.length - 1]?.seq ?? -1;
-    if (!this.searchHistorySnippet && !this.showSearch && (initial || (follow && nextTail > previousTail))) {
+    if (!this.searchHistorySnippet && !this.showSearch && !this.showSubagents && (initial || (follow && nextTail > previousTail))) {
       const session = this.active;
       setTimeout((): void => {
-        if (this.active === session && !this.searchHistorySnippet && !this.showSearch && !this.showPending &&
+        if (this.active === session && !this.searchHistorySnippet && !this.showSearch && !this.showSubagents && !this.showPending &&
           !this.showSessionActions && !this.showPlanHistory &&
           !this.showFiles && !this.showModels && !this.showGoals && !this.showQueue) {
           this.scroller.scrollEdge(Edge.Bottom);
@@ -1546,7 +1644,7 @@ struct Index {
     const initial = this.oldestSeq === undefined;
     this.loading = true;
     try {
-      const page = await gateway.history(session.sessionId, older ? this.oldestSeq : undefined);
+      const page = await gateway.history(session, older ? this.oldestSeq : undefined);
       if (this.gateway === gateway && generation === this.historyGeneration) {
         this.applyHistory(page, older, initial);
         let committed = false;
@@ -1593,7 +1691,7 @@ struct Index {
           return;
         }
         if (!this.hasOlder || this.oldestSeq === undefined || page === SEARCH_OLDER_PAGES) break;
-        const older = await gateway.history(session.sessionId, this.oldestSeq);
+        const older = await gateway.history(session, this.oldestSeq);
         if (!current()) return;
         this.applyHistory(older, true, false);
       }
@@ -1608,14 +1706,14 @@ struct Index {
 
   private updatePreview(): void {
     this.previewRevision++;
-    const follow = !!this.active && !this.searchHistorySnippet && !this.showSearch &&
+    const follow = !!this.active && !this.searchHistorySnippet && !this.showSearch && !this.showSubagents &&
       !this.showPending && !this.showPlanHistory && !this.showFiles && this.scroller.isAtEnd();
     this.liveAnswer = this.preview.answer();
     this.liveReasoning = this.preview.reasoning();
     if (follow && (this.liveAnswer || this.liveReasoning)) {
       const sessionId = this.active?.sessionId;
       setTimeout((): void => {
-        if (!this.searchHistorySnippet && !this.showSearch && !this.showPending && !this.showPlanHistory &&
+        if (!this.searchHistorySnippet && !this.showSearch && !this.showSubagents && !this.showPending && !this.showPlanHistory &&
           !this.showFiles && this.active?.sessionId === sessionId) {
           this.scroller.scrollEdge(Edge.Bottom);
         }
@@ -1683,6 +1781,7 @@ struct Index {
     this.applyPlanEvents(batch);
     this.applyGoalEvents(batch);
     this.applyQueueEvents(batch);
+    this.updateSubagentRoster(batch);
     let activity: Map<string, number> | undefined;
     let taskChanged = false;
     for (const frame of [...(batch.baseline ?? []), ...batch.frames]) {
@@ -1721,6 +1820,7 @@ struct Index {
   }
 
   private applyHost(batch: EventBatch): void {
+    this.updateSubagentRoster(batch);
     const catalogEvents = ['host/session-added', 'host/session-removed', 'host/workspace-changed',
       'host/workspace-removed', 'host/workspace-order-changed', 'host/archived-sessions-changed'];
     const running = new Map<string, RunningState>();
@@ -1801,7 +1901,7 @@ struct Index {
     const text = this.draft.trim();
     const pictures = this.draftImages;
     if (!gateway || !session || (!text && !pictures.length) || this.choosingImages ||
-      this.sending || this.sendUncertain || this.isActiveArchived() || this.activeSlash()) return;
+      this.sending || this.sendUncertain || this.isActiveReadOnly() || this.activeSlash()) return;
     const name = pictures.length ? '' : slashName(text);
     if (name) {
       if (name === 'export' && (this.sessionZip || this.slashRuns.some(run => run.name === 'export'))) {
@@ -2001,7 +2101,7 @@ struct Index {
   }
 
   private async chooseImages(): Promise<void> {
-    if (!this.active || this.choosingImages || this.sending || this.sendUncertain || this.isActiveArchived() ||
+    if (!this.active || this.choosingImages || this.sending || this.sendUncertain || this.isActiveReadOnly() ||
       this.draftImages.length >= MAX_DRAFT_IMAGES) return;
     const generation = ++this.imagePickerGeneration;
     this.choosingImages = true;
@@ -2433,7 +2533,8 @@ struct Index {
         Text(this.sortError).width('100%').fontSize(13).fontColor($r('app.color.danger'))
       }
       if (!this.wideLayout || !this.active) this.alert()
-      if (!this.sessions.some(session => this.archivedIds.includes(session.sessionId) === this.showArchived)) {
+      if (!this.sessions.some(session => session.origin !== 'subagent' &&
+        this.archivedIds.includes(session.sessionId) === this.showArchived)) {
         Text(this.showArchived ? '暂无已归档会话' : '这个主机目前没有日常会话')
           .fontSize(16).fontColor($r('app.color.muted')).padding(24)
       }
@@ -2477,7 +2578,7 @@ struct Index {
       Column({ space: 6 }) {
         Row({ space: 8 }) {
           Text(this.planModeLabel()).fontSize(14).fontColor($r('app.color.muted')).layoutWeight(1)
-          if (this.activePlan() && !this.isActiveArchived()) {
+          if (this.activePlan() && !this.isActiveReadOnly()) {
             Button(this.activePlan()?.active ? '退出计划模式' : '开启计划模式')
               .id('toggle_plan_mode').type(ButtonType.Normal).borderRadius(10)
               .enabled(!this.activePlan()?.pending && !this.activePlanChange())
@@ -2581,20 +2682,26 @@ struct Index {
   private conversation() {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
-        if (!this.wideLayout || this.returnToSearch) {
-          Button(this.returnToSearch ? '搜索结果' : '返回').id('back_to_sessions').type(ButtonType.Normal).borderRadius(12)
+        if (!this.wideLayout || this.returnToSearch || this.active?.origin === 'subagent') {
+          Button(this.returnToSearch ? '搜索结果' : this.active?.origin === 'subagent' ? '父会话' : '返回')
+            .id('back_to_sessions').type(ButtonType.Normal).borderRadius(12)
             .onClick(() => this.backFromConversation())
         }
         Text(this.active ? this.pendingSessionTitle(this.active.sessionId) : '').layoutWeight(1).fontSize(19)
           .fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Button('操作').id('open_session_actions').type(ButtonType.Normal).borderRadius(12).enabled(!this.sending)
-          .onClick(() => this.showSessionActions = true)
+        if (!this.isActiveRecord()) {
+          Button('操作').id('open_session_actions').type(ButtonType.Normal).borderRadius(12).enabled(!this.sending)
+            .onClick(() => this.showSessionActions = true)
+        }
         Button(this.wideLayout ? '刷新对话' : '刷新').id('refresh_conversation').type(ButtonType.Normal).borderRadius(12).onClick(() => {
           void this.refreshSessions();
           void this.refreshHistory(false);
         })
       }.width('100%')
-      if (this.isActiveArchived()) {
+      if (this.isActiveRecord()) {
+        Text(this.active?.origin === 'subagent' ? '子任务记录 · 只读' : '只读记录').id('readonly_conversation')
+          .fontSize(13).fontColor($r('app.color.muted')).width('100%')
+      } else if (this.isActiveArchived()) {
         Text('已归档').fontSize(13).fontColor($r('app.color.muted')).width('100%')
       } else if (this.activeRunning()) {
         Text('运行中').fontSize(13).fontColor($r('app.color.muted')).width('100%')
@@ -2605,21 +2712,28 @@ struct Index {
       if (this.searchHistoryStatus) {
         Text(this.searchHistoryStatus).id('search_history_status').fontSize(14).fontColor($r('app.color.muted')).width('100%')
       }
-      this.planModeControl()
+      if (!this.isActiveRecord()) this.planModeControl()
       Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {
-        Button('文件').id('open_session_files').type(ButtonType.Normal).onClick(() => this.openFiles(this.active?.cwd ?? ''))
-        Button('模型').id('open_models').type(ButtonType.Normal).borderRadius(10).enabled(!this.sending)
-          .onClick(() => { this.showModels = true; })
-        Button('队列').id('open_queue').type(ButtonType.Normal).borderRadius(10).onClick(() => {
-          this.showQueue = true;
+        Button('子任务').id('open_subagents').type(ButtonType.Normal).borderRadius(10).enabled(!this.sending && !this.sendUncertain)
+          .onClick(() => {
+            this.subagentUpdates = [];
+            this.showSubagents = true;
         })
-        if (this.active && this.goalFor(this.active.sessionId)) {
-          Button('目标').id('open_goals').type(ButtonType.Normal).borderRadius(10).onClick(() => {
-            this.goalMessage = '';
-            this.showGoals = true;
+        if (!this.isActiveRecord()) {
+          Button('文件').id('open_session_files').type(ButtonType.Normal).onClick(() => this.openFiles(this.active?.cwd ?? ''))
+          Button('模型').id('open_models').type(ButtonType.Normal).borderRadius(10).enabled(!this.sending)
+            .onClick(() => { this.showModels = true; })
+          Button('队列').id('open_queue').type(ButtonType.Normal).borderRadius(10).onClick(() => {
+            this.showQueue = true;
           })
+          if (this.active && this.goalFor(this.active.sessionId)) {
+            Button('目标').id('open_goals').type(ButtonType.Normal).borderRadius(10).onClick(() => {
+              this.goalMessage = '';
+              this.showGoals = true;
+            })
+          }
         }
-        if (!this.isActiveArchived()) {
+        if (!this.isActiveReadOnly()) {
           Button('命令').id('open_slash_commands').type(ButtonType.Normal).borderRadius(10)
             .enabled(!this.draftImages.length && (!this.draft.trim() || slashPrefix(this.draft) !== undefined))
             .onClick(() => {
@@ -2627,7 +2741,7 @@ struct Index {
               if (this.slashPanel) void this.loadSlashCatalog();
             })
         }
-        if (this.pendingRequests.some(item => item.sessionId === this.active?.sessionId)) {
+        if (!this.isActiveRecord() && this.pendingRequests.some(item => item.sessionId === this.active?.sessionId)) {
           Button('查看待处理请求').id('open_session_pending').onClick(() => this.openPending(this.active?.sessionId))
         }
         if (this.planRecords.length) {
@@ -2717,7 +2831,7 @@ struct Index {
           }
         }
       }.width('100%').layoutWeight(1)
-      if (!this.isActiveArchived()) {
+      if (!this.isActiveReadOnly()) {
         if (this.slashPanel && !this.draftImages.length) this.slashSuggestions()
         ForEach(this.draftImages, (item: DraftImage) => {
           Row({ space: 8 }) {
@@ -2805,6 +2919,16 @@ struct Index {
         SessionSearchPage({ connection: this.gateway.connection, memory: this.searchMemory, catalog: this.searchCatalog(),
           workspaces: this.catalogWorkspaces, archivedIds: this.archivedIds,
           onExit: () => this.closeSearch(), onOpen: (result: SearchResult) => this.openSearchResult(result) })
+      } else if (this.showSubagents && this.gateway && this.active) {
+        SubagentsPage({ gateway: this.gateway, root: this.subagentRoot(this.active),
+          parentIds: this.subagentAncestorIds(),
+          readOnly: this.isActiveArchived() || this.active.readOnly === true ||
+            this.subagentParents.some(parent => parent.readOnly === true) ||
+            this.subagentAncestorIds().some(id => this.archivedIds.includes(id)),
+          archivedIds: this.archivedIds, stops: this.subagentStops, updates: this.subagentUpdates, backSignal: this.subagentsBack,
+          onExit: () => this.closeSubagents(), onOpen: (entry: SubagentEntry, path: SubagentPathEntry[]) => this.openSubagentRecord(entry, path),
+          onStop: (gateway: Gateway, parentId: string, childId: string, state?: SubagentStop) =>
+            this.setSubagentStop(gateway, parentId, childId, state) })
       } else if (this.showCreate) {
         this.createForm()
       } else if (this.showFiles && this.gateway) {

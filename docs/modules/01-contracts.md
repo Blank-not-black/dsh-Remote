@@ -177,6 +177,8 @@ generated Remote 的 `api-session/activity(sessionId, updatedAt)` 统一转换�
 
 DSH 0.2 Inbox 的 `next-turn` 转换为 `queued`，`next-step` 中的用户消息转换为 `steering`，其他上下文转换为 `context`。队列保留消息 id 与 content，替换和空列表都是有效状态。普通会话订阅 job/list roster，替换/清空后更新重放基线；子代理查询从持久投影兼容，不能继续假定旧 subagent.list 必定存在。归档成功回执先更新网关已提交状态，不等待 workspace 流才报告归档。
 
+鸿蒙端用 `subagent.list {parentSessionId}` 逐级读取目录。读取子代理历史和图片附件时，`sessionId` 为子会话，另带直接父会话的 `parentSessionId` 和 `subagentMode`。仅对目录中仍为 `running` 的 `continuable` 条目提交 `subagent.interrupt {parentSessionId, childSessionId, mode: "continuable"}`。客户端以同一父会话的目录状态核对停止效果。
+
 鸿蒙端通过 `session.queueState` 读取 `{items, seq, running}`，通过 mux 的 `session/queue` 帧同步替换队列。当设备的 `GET /api/host-state-access` 返回 `writable: true` 且会话未归档时，应用可在重新读取快照后提交 `session.updateQueue`。写入传 `{sessionId, itemId, action: {kind}}`。纯文本 `edit` 还传 `action.content` 和 `expectedContent`。仅主机运行中且条目为 `queued` 时提交 `steer`，`context` 不参与写入。支持回执的网关使用 `/api/operations`，结果不明确时刷新读取状态。
 
 连接上下文包括规范化地址、令牌与 generation；会话操作另捕获 sessionId/请求序号。请求开始、回执、body 读取及 finally 均检查归属，A→B→A 也不能放行第一次 A 的旧结果。history.js 按连接身份分区缓存与分页，切换时不复用旧会话的队列、模型、审批或文件路径。

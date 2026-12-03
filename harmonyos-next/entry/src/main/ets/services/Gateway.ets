@@ -16,6 +16,7 @@ import { MAX_EXPORT_BYTES } from './SessionZipFormat';
 import { GoalMutation, GoalRef, GoalWire, readGoalRef } from './SessionGoals';
 import { QueueMutation, QueueView, readQueue } from './SessionQueue';
 import { SearchReply, readSearchReply, searchQueryError } from './SessionSearch';
+import { SubagentCatalog, WireSubagentCatalog, readSubagentCatalog } from './Subagents';
 import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
 
 export interface Session extends CatalogSession {
@@ -24,6 +25,7 @@ export interface Session extends CatalogSession {
   workspace?: string;
   running?: boolean;
   origin?: string;
+  readOnly?: boolean;
   blank?: boolean;
   parentSessionId?: string;
   subagentMode?: string;
@@ -185,6 +187,18 @@ interface HistoryQuery {
   sessionId: string;
   maxMessages: number;
   beforeSeq?: number;
+  parentSessionId?: string;
+  subagentMode?: string;
+}
+
+interface SubagentQuery {
+  parentSessionId: string;
+}
+
+interface SubagentInterrupt {
+  parentSessionId: string;
+  childSessionId: string;
+  mode: string;
 }
 
 interface QueueQuery {
@@ -776,13 +790,29 @@ export class Gateway {
     return reply.accepted;
   }
 
-  async history(sessionId: string, beforeSeq?: number): Promise<HistoryPage> {
-    const query: HistoryQuery = { sessionId: sessionId, maxMessages: 40, beforeSeq: beforeSeq };
+  async history(session: Session, beforeSeq?: number): Promise<HistoryPage> {
+    const query: HistoryQuery = { sessionId: session.sessionId, maxMessages: 40, beforeSeq: beforeSeq };
+    if (session.origin === 'subagent' && session.parentSessionId) {
+      query.parentSessionId = session.parentSessionId;
+      query.subagentMode = session.subagentMode || 'unknown';
+    }
     const page = await this.rpc<HistoryPage>('session.history', query);
     if (!Array.isArray(page?.events)) {
       throw new GatewayError('网关返回了无法读取的会话历史。');
     }
     return page;
+  }
+
+  async subagents(parentId: string, ancestors: string[]): Promise<SubagentCatalog> {
+    const query: SubagentQuery = { parentSessionId: parentId };
+    const reply = readSubagentCatalog(await this.rpc<WireSubagentCatalog>('subagent.list', query, 15000, 1024 * 1024), ancestors);
+    if (!reply) throw new GatewayError('主机未返回可读取的子任务目录。');
+    return reply;
+  }
+
+  async interruptSubagent(parentId: string, childId: string): Promise<void> {
+    const query: SubagentInterrupt = { parentSessionId: parentId, childSessionId: childId, mode: 'continuable' };
+    await this.rpc<Object>('subagent.interrupt', query);
   }
 
   async searchSessions(query: string): Promise<SearchReply> {
