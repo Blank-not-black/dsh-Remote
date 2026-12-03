@@ -48,6 +48,8 @@ dshremote://pair?token=<token>&server=<url-1>&server=<url-2>...
 
 网关收集 `host/session-status`、`host/agent-error` 时，为帧顶层覆盖生成 `remoteEventId: <EVENT_STREAM_EPOCH>:host:<collector seq>`，同一帧在 WS 和 `/api/events.poll` 的 `event` 内保持一致；不使用上游 rpcId 推断投递身份。字段只作有界客户端去重，不参与鉴权；网关重启 epoch 更换。旧客户端忽略额外字段，新 Android 遇到旧网关无此字段时仅用 host 周期状态判定。只有 host 状态可建立运行周期，mux 会话日志的开始/结束不能再建立第二个周期。通知被系统拒绝时不记录已成功处理回执。
 
+协商 `replayReady=1` 的 host WebSocket 在 `remote/events-ready` 中提供当前 `epoch` 与 `latestSeq`。客户端可通过 `taskEpoch` 和 `taskSince` 请求该位置之后的任务状态。游标属于当前进程且缓冲区覆盖完整区间时，就绪标记附带 `taskResume: { since, events }`，最多包含 128 条按 `seq` 排列的运行状态、错误类型和会话移除记录。错误正文不进入补收数据。游标过期、缓冲缺口或超限时保留新的就绪位置，省略 `taskResume`。历史不足时客户端重新读取会话状态。
+
 
 ### Android 局域网配对 v1（0.8.2-rc.1）
 

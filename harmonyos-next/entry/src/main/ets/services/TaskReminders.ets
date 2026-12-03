@@ -48,7 +48,7 @@ export class TaskReminders {
     }
     const current = this.sessions.get(sessionId);
     if (type === 'host/agent-error') {
-      const run = current ?? this.start(sessionId, -1);
+      const run = current?.run ? current : this.start(sessionId, -1);
       run.running = false;
       return this.advance(sessionId, run, TASK_ERROR);
     }
@@ -57,13 +57,15 @@ export class TaskReminders {
     } else if (current?.running) {
       current.running = false;
       return this.advance(sessionId, current, TASK_ENDED);
+    } else if (!current) {
+      this.remember(sessionId, { run: 0, running: false, outcome: 0, muxSeq: -1 });
     }
     return undefined;
   }
 
   mux(sessionId: string, type: string, seq: number, reason?: string): TaskResult | undefined {
     const run = this.sessions.get(sessionId);
-    if (!run || !Number.isSafeInteger(seq) || seq <= run.muxSeq) return undefined;
+    if (!run?.run || !Number.isSafeInteger(seq) || seq <= run.muxSeq) return undefined;
     run.muxSeq = seq;
     if (type === 'goal/completed' && run.running) return this.advance(sessionId, run, TASK_GOAL_COMPLETED);
     if (type === 'agent/error' || (type === 'turn/end' && reason === 'error')) {
@@ -73,14 +75,18 @@ export class TaskReminders {
   }
 
   private start(sessionId: string, muxSeq: number): TaskRun {
+    const run: TaskRun = { run: ++this.nextRun, running: true, outcome: 0, muxSeq: muxSeq };
+    this.remember(sessionId, run);
+    return run;
+  }
+
+  private remember(sessionId: string, run: TaskRun): void {
     this.sessions.delete(sessionId);
     if (this.sessions.size >= MAX_SESSIONS) {
       const first = this.sessions.keys().next().value as string | undefined;
       if (first) this.sessions.delete(first);
     }
-    const run: TaskRun = { run: ++this.nextRun, running: true, outcome: 0, muxSeq: muxSeq };
     this.sessions.set(sessionId, run);
-    return run;
   }
 
   private advance(sessionId: string, run: TaskRun, outcome: number): TaskResult | undefined {

@@ -7,6 +7,7 @@ import type { PlanLogData, PlanLogEvent, PlanLogResult, PlanLogSource } from './
 import { FileSnapshot, HostDirectory, HostPreview, rangeMatches } from './HostFiles';
 import { CommandOperation, PlanProjection, samePlanCommand } from './PlanMode';
 import { CatalogSession, CatalogWorkspace, sessionIds } from './SessionCatalog';
+import type { HostEventPosition } from './HostEventResume';
 
 export interface Session extends CatalogSession {
   title?: string;
@@ -132,6 +133,7 @@ export interface HistoryPage extends AssistantSnapshot {
 }
 
 interface PollEvent {
+  seq?: number;
   event: LiveFrame;
 }
 
@@ -555,10 +557,13 @@ export class Gateway {
     return this.request<PollPage>(route, http.RequestMethod.GET, undefined, wait + 7000);
   }
 
-  async eventSocket(kind: EventChannel, ready: boolean): Promise<EventSocketTarget> {
+  async eventSocket(kind: EventChannel, ready: boolean, resume?: HostEventPosition): Promise<EventSocketTarget> {
     const headers: SocketHeaders = { 'X-Dsh-Remote-Client': 'app' };
     let address = this.connection.address.replace(/^http/i, 'ws') + '/api/events.' + kind + '?client=app';
     if (ready) address += '&replayReady=1';
+    if (kind === 'host' && ready && resume) {
+      address += '&taskEpoch=' + encodeURIComponent(resume.epoch) + '&taskSince=' + resume.seq;
+    }
     try {
       const result = await this.request<SocketTicket>('/api/ws-ticket', http.RequestMethod.POST, undefined, 5000);
       if (typeof result?.ticket !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(result.ticket)) {

@@ -4442,6 +4442,29 @@ function eventPollPayload(kind, since, waitSupported = false, epoch = '') {
     baseline, events: reset ? buf.slice() : events }
 }
 
+function hostTaskResume(query, latestSeq) {
+  const rawSince = query.get('taskSince')
+  if (query.get('taskEpoch') !== EVENT_STREAM_EPOCH || !/^(0|[1-9]\d*)$/.test(rawSince ?? '')) return undefined
+  const since = Number(rawSince)
+  const buffer = eventBuffers.host
+  if (!Number.isSafeInteger(since) || since > latestSeq || (buffer.length && since < buffer[0].seq - 1)) return undefined
+  const events = []
+  for (const record of buffer) {
+    if (record.seq <= since) continue
+    const payload = record.event?.payload
+    if (typeof payload?.sessionId !== 'string' || !payload.sessionId || payload.sessionId.length > 1024 || payload.replay === true) continue
+    const { type, sessionId, running } = payload
+    if (type !== 'host/agent-error' && type !== 'host/session-removed' &&
+      (type !== 'host/session-status' || typeof running !== 'boolean')) continue
+    if (events.length >= 128) return undefined
+    events.push({ seq: record.seq, event: {
+      remoteEventId: record.event.remoteEventId,
+      payload: { type, sessionId, ...(type === 'host/session-status' && { running }) }
+    } })
+  }
+  return { since, events }
+}
+
 function sendEventPollResponse(waiter, payload) {
   if (waiter.req.destroyed || waiter.res.destroyed) return
   cors(waiter.res)
@@ -8761,7 +8784,9 @@ function acceptCollectorClient(req, socket, head, kind, device) {
     } catch { socket.destroy(); break }
   }
   if (query.get('replayReady') === '1' && !socket.destroyed && socket.writable) {
-    const ready = encodeWsText(JSON.stringify({ type: 'remote/events-ready', kind }))
+    const latestSeq = eventNextSeq[kind] - 1
+    const resume = kind === 'host' ? { epoch: EVENT_STREAM_EPOCH, latestSeq, taskResume: hostTaskResume(query, latestSeq) } : {}
+    const ready = encodeWsText(JSON.stringify({ type: 'remote/events-ready', kind, ...resume }))
     if (socket.writableLength + ready.length > WS_CLIENT_BUFFER_MAX) socket.destroy()
     else socket.write(ready)
   }

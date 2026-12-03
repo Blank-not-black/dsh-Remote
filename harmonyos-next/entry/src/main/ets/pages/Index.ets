@@ -19,6 +19,7 @@ import { PENDING_NOTICE_KEY, TASK_NOTICE_KEY, PendingNoticeTarget, TaskNoticeTar
   parsePendingNotice, parseTaskNotice, requestForPendingNotice } from '../services/PendingNoticeTarget';
 import { RemoteNotices } from '../services/RemoteNotices';
 import { TaskReminders, TaskResult } from '../services/TaskReminders';
+import { HostEventResume } from '../services/HostEventResume';
 
 interface Message {
   seq: number;
@@ -152,6 +153,8 @@ struct Index {
   private noticeTarget?: PendingNoticeTarget;
   private taskNoticeTarget?: TaskNoticeTarget;
   private readonly taskReminders: TaskReminders = new TaskReminders();
+  private readonly hostEventResume: HostEventResume = new HostEventResume();
+  private needsTaskBaseline: boolean = false;
   private pendingReady: boolean = false;
   private activeHostId: string = '';
   private gateway?: Gateway;
@@ -393,6 +396,8 @@ struct Index {
     this.showNotificationSettings = false;
     this.notices?.clear();
     this.taskReminders.clear();
+    this.hostEventResume.checkpoint();
+    this.needsTaskBaseline = false;
     this.createGeneration++;
     this.showCreate = false;
     this.createBusy = false;
@@ -595,6 +600,10 @@ struct Index {
       const sessions = await gateway.sessions();
       if (this.gateway === gateway && request === this.listGeneration) {
         this.sessions = sessions;
+        if (this.needsTaskBaseline) {
+          this.needsTaskBaseline = false;
+          sessions.forEach(session => this.taskReminders.seed(session.sessionId, session.running === true));
+        }
         this.openTaskNotice();
         this.confirmPlanChanges();
         if (!this.active && !this.showCreate && !this.showPending) this.errorText = '';
@@ -1146,7 +1155,7 @@ struct Index {
     this.stopFeeds();
     this.onFeedMode('mux', 'connecting');
     const mux = new EventFeed(gateway, 'mux', batch => this.applyMux(batch), mode => this.onFeedMode('mux', mode));
-    const host = new EventFeed(gateway, 'host', batch => this.applyHost(batch), mode => this.onFeedMode('host', mode));
+    const host = new EventFeed(gateway, 'host', batch => this.applyHost(batch), mode => this.onFeedMode('host', mode), this.hostEventResume);
     this.feeds = [mux, host];
     this.feeds.forEach(feed => { void feed.run(); });
   }
@@ -1210,6 +1219,16 @@ struct Index {
       'host/workspace-removed', 'host/workspace-order-changed', 'host/archived-sessions-changed'];
     const running = new Map<string, RunningState>();
     if (!batch.reset) this.runningStates.forEach(item => running.set(item.sessionId, item));
+    if (batch.taskRecovery?.reset) {
+      this.taskReminders.clear();
+      this.needsTaskBaseline = true;
+    }
+    for (const frame of batch.taskRecovery?.frames ?? []) {
+      const payload = frame?.payload;
+      if (!payload?.sessionId) continue;
+      if (payload.type === 'host/session-removed') this.taskReminders.remove(payload.sessionId);
+      else this.postTaskNotice(this.taskReminders.host(payload.sessionId, payload.type, payload.running, frame.remoteEventId));
+    }
     let catalogChanged = false;
     let statusChanged = batch.reset;
     for (const frame of [...(batch.baseline ?? []), ...batch.frames]) {

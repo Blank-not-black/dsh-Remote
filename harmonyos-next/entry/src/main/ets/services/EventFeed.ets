@@ -2,6 +2,7 @@ import { webSocket } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { EventChannel, EventSocketTarget, Gateway, GatewayError } from './Gateway';
 import { LiveFrame } from './Interactions';
+import { HostEventResume, HostResumeRange, HostTaskRecovery, hostEventPosition } from './HostEventResume';
 
 export type EventMode = 'connecting' | 'socket' | 'poll' | 'retrying';
 
@@ -11,11 +12,15 @@ export interface EventBatch {
   reset: boolean;
   resync: boolean;
   live?: boolean;
+  taskRecovery?: HostTaskRecovery;
 }
 
 interface WireEvent extends LiveFrame {
   type?: string;
   kind?: string;
+  epoch?: string;
+  latestSeq?: number;
+  taskResume?: HostResumeRange;
 }
 
 const SOCKET_ATTEMPTS = 3;
@@ -30,6 +35,7 @@ export class EventFeed {
   private readonly channel: EventChannel;
   private readonly receive: (batch: EventBatch) => void;
   private readonly modeChanged: (mode: EventMode) => void;
+  private readonly hostResume?: HostEventResume;
   private stopped: boolean = false;
   private mode?: EventMode;
   private endSocket?: () => void;
@@ -39,13 +45,14 @@ export class EventFeed {
   private freshPoll: boolean = true;
 
   constructor(gateway: Gateway, channel: EventChannel, receive: (batch: EventBatch) => void,
-    modeChanged: (mode: EventMode) => void) {
+    modeChanged: (mode: EventMode) => void, hostResume?: HostEventResume) {
     // Foreground event requests can be cancelled independently of in-flight RPCs.
     this.reader = new Gateway(gateway.connection);
     this.hasReadyMarker = gateway.wsReplayReady;
     this.channel = channel;
     this.receive = receive;
     this.modeChanged = modeChanged;
+    this.hostResume = hostResume;
   }
 
   stop(): void {
@@ -67,7 +74,7 @@ export class EventFeed {
 
       let openTime = 0;
       try {
-        const target = await this.reader.eventSocket(this.channel, this.hasReadyMarker);
+        const target = await this.reader.eventSocket(this.channel, this.hasReadyMarker, this.hostResume?.position);
         if (this.stopped) return;
         openTime = await this.listen(target);
       } catch {
@@ -106,6 +113,11 @@ export class EventFeed {
   }
 
   private async pollUntil(until: number): Promise<void> {
+    const checkpoint = this.hostResume?.position;
+    if (this.freshPoll && checkpoint) {
+      this.since = checkpoint.seq;
+      this.epoch = checkpoint.epoch;
+    }
     let backoff = 0;
     while (!this.stopped && Date.now() < until) {
       try {
@@ -115,8 +127,12 @@ export class EventFeed {
         if (!Number.isSafeInteger(page.latestSeq) || page.latestSeq < 0 || !Array.isArray(page.events)) {
           throw new GatewayError('事件响应格式有误。');
         }
-        const reset = this.freshPoll || page.reset === true || page.truncated === true || page.latestSeq < this.since ||
+        const gap = page.reset === true || page.truncated === true || page.latestSeq < this.since ||
           (!!this.epoch && !!page.epoch && this.epoch !== page.epoch);
+        const reset = this.freshPoll || gap;
+        const position = hostEventPosition(page.epoch, page.latestSeq);
+        const recovery = reset ? this.hostResume?.recover(position, { since: this.since, events: page.events }, gap) : undefined;
+        if (!reset) this.hostResume?.checkpoint(position);
         const frames = page.events.filter(record => !!record?.event?.payload).map(record => record.event);
         this.since = page.latestSeq;
         this.epoch = page.epoch ?? '';
@@ -124,7 +140,7 @@ export class EventFeed {
         this.mark('poll');
         if (reset || backoff || frames.length) {
           this.receive({ frames: frames, baseline: reset ? page.baseline : undefined, reset: reset,
-            resync: reset || backoff > 0, live: !reset });
+            resync: reset || backoff > 0, live: !reset, taskRecovery: recovery });
         }
         backoff = 0;
         if (wait > 0 && page.waitSupported !== true && !frames.length) {
@@ -161,6 +177,7 @@ export class EventFeed {
       const flush = (): void => {
         const frames = take();
         if (!this.stopped && frames.length) {
+          this.hostResume?.observe(frames);
           this.receive({ frames: frames, reset: false, resync: false, live: this.hasReadyMarker });
         }
       };
@@ -180,12 +197,13 @@ export class EventFeed {
         this.endSocket = undefined;
         resolve(readyAt ? Math.max(1, Date.now() - readyAt) : 0);
       };
-      const begin = (): void => {
+      const begin = (frame?: WireEvent): void => {
         if (readyAt || ended || this.stopped) return;
         readyAt = Date.now();
         clearTimeout(openTimer);
         this.mark('socket');
-        this.receive({ frames: [], baseline: take(), reset: true, resync: true });
+        const taskRecovery = this.hostResume?.recover(hostEventPosition(frame?.epoch, frame?.latestSeq), frame?.taskResume);
+        this.receive({ frames: [], baseline: take(), reset: true, resync: true, taskRecovery: taskRecovery });
       };
 
       this.endSocket = finish;
@@ -206,7 +224,7 @@ export class EventFeed {
           }
           const frame = JSON.parse(raw) as WireEvent;
           if (this.hasReadyMarker && frame?.type === 'remote/events-ready' && frame.kind === this.channel) {
-            begin();
+            begin(frame);
           } else if (typeof frame?.payload?.type === 'string') {
             buffered.push(frame);
             bufferedChars += raw.length;
