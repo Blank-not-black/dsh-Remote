@@ -12,7 +12,9 @@ export struct HostFilesPage {
   @Prop connection: Connection = { address: '', token: '' };
   @Prop initialPath: string = '';
   @Prop @Watch('back') backSignal: number = 0;
+  @Prop pickingDirectory: boolean = false;
   onExit: () => void = () => {};
+  onChooseDirectory: (path: string) => void = () => {};
   @State private directory?: HostDirectory = undefined;
   @State private parents: string[] = [];
   @State private rootsVisible: boolean = false;
@@ -359,7 +361,10 @@ export struct HostFilesPage {
         Button('刷新').id('host_files_refresh').type(ButtonType.Normal).enabled(!this.loading)
           .onClick(() => { void this.openDirectory(this.directory?.path ?? '', this.parents); })
       }.width('100%')
-      if (!this.rootsVisible) {
+      if (!this.rootsVisible && this.pickingDirectory) {
+        Button('选用此目录').id('choose_workspace_directory').backgroundColor($r('app.color.accent'))
+          .enabled(!this.loading).onClick(() => { if (this.directory) this.onChooseDirectory(this.directory.path); })
+      } else if (!this.rootsVisible) {
         Button('选择上传文件').id('pick_host_upload').type(ButtonType.Normal)
           .enabled(!this.loading && !this.uploadPicker).onClick(() => { void this.pickUpload(); })
       }
@@ -375,11 +380,11 @@ export struct HostFilesPage {
           }, (root: string) => root)
         }.layoutWeight(1).width('100%')
       } else {
-        if (!this.directory.entries.length) {
-          Text('此目录为空。').fontSize(14).fontColor($r('app.color.muted'))
+        if (!this.directory.entries.some(entry => !this.pickingDirectory || entry.type === 'dir')) {
+          Text(this.pickingDirectory ? '没有子目录。' : '此目录为空。').fontSize(14).fontColor($r('app.color.muted'))
         }
         List({ space: 8 }) {
-          ForEach(this.directory.entries, (entry: HostFileEntry) => {
+          ForEach(this.directory.entries.filter(entry => !this.pickingDirectory || entry.type === 'dir'), (entry: HostFileEntry) => {
             ListItem() {
               Row({ space: 12 }) {
                 Text(entry.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
@@ -440,7 +445,7 @@ export struct HostFilesPage {
     Column({ space: 12 }) {
       Row({ space: 12 }) {
         Button('返回').id('host_files_back').type(ButtonType.Normal).enabled(!this.exporting).onClick(() => this.back())
-        Text('主机文件').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        Text(this.pickingDirectory ? '选择主机目录' : '主机文件').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
       }.width('100%')
       if (this.selected) {
         this.file()

@@ -24,6 +24,8 @@ import { GoalMutation, GoalObservation, GoalProjection, GoalRef, GoalWire, GoalW
   goalOutcomeMatches, newerGoal, readGoal } from '../services/SessionGoals';
 import { MarkdownView } from '../components/MarkdownView';
 import { HostFilesPage } from '../components/HostFilesPage';
+import { WorkspaceManagementPage } from '../components/WorkspaceManagementPage';
+import { WorkspaceIntent, WorkspaceWrite, planWorkspace, workspaceConfirmed } from '../services/WorkspaceChanges';
 import { AssistantPreview, isAssistantChunk } from '../services/AssistantPreview';
 import { EventBatch, EventFeed, EventMode } from '../services/EventFeed';
 import { PlanHistory, PlanRecord, planOutcomeLabel } from '../services/PlanHistory';
@@ -165,6 +167,11 @@ struct Index {
   @State private archivesKnown: boolean = false;
   @State private pinnedIds: string[] | undefined = undefined;
   @State private catalogWorkspaces: Workspace[] = [];
+  @State private showWorkspaceManager: boolean = false;
+  @State private workspaceBack: number = 0;
+  @State private workspaceBusy: boolean = false;
+  @State private workspaceFeedback: string = '';
+  @State private workspacePending?: WorkspaceWrite = undefined;
   @State private turnTimes: Map<string, number> = new Map();
   @State private sessionSort: SessionSort = 'time';
   @State private sortError: string = '';
@@ -361,6 +368,10 @@ struct Index {
     }
     if (this.showSearch) {
       this.closeSearch();
+      return true;
+    }
+    if (this.showWorkspaceManager) {
+      this.workspaceBack++;
       return true;
     }
     if (this.forkChoice) {
@@ -581,6 +592,10 @@ struct Index {
     this.archivesKnown = false;
     this.pinnedIds = undefined;
     this.catalogWorkspaces = [];
+    this.showWorkspaceManager = false;
+    this.workspaceBusy = false;
+    this.workspaceFeedback = '';
+    this.workspacePending = undefined;
     this.turnTimes = new Map();
     this.showArchived = false;
     this.runningStates = [];
@@ -680,7 +695,7 @@ struct Index {
       return;
     }
     if (!this.connected || !this.visible || !this.pendingReady || this.pendingBusy || this.showGoals || this.showQueue || this.forkChoice ||
-      this.showSearch || this.showSubagents ||
+      this.showSearch || this.showSubagents || this.showWorkspaceManager ||
       this.imageTitle || this.choosingImages) return;
     this.noticeTarget = undefined;
     const request = requestForPendingNotice(target, this.activeHostId, this.pendingRequests);
@@ -707,7 +722,8 @@ struct Index {
       return;
     }
     if (!this.connected || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels ||
-      this.showGoals || this.showQueue || this.showSearch || this.showSubagents || this.forkChoice || this.notificationBusy ||
+      this.showGoals || this.showQueue || this.showSearch || this.showSubagents || this.showWorkspaceManager ||
+      this.forkChoice || this.notificationBusy ||
       this.imageTitle || this.choosingImages || this.sending || this.sendUncertain || this.createBusy ||
       this.pendingBusy || this.sessionActionBusy ||
       this.sessionActionUncertain) return;
@@ -887,24 +903,148 @@ struct Index {
     return false;
   }
 
-  private async refreshWorkspaceRegistry(): Promise<void> {
+  private async refreshWorkspaceRegistry(): Promise<Workspace[] | undefined> {
     const gateway = this.gateway;
-    if (!gateway) return;
+    if (!gateway) return undefined;
     const generation = ++this.registryGeneration;
     const archiveRevision = this.archiveRevision;
     const pinRevision = this.pinRevision;
     try {
       const registry = await gateway.workspaceRegistry();
-      if (this.gateway !== gateway || generation !== this.registryGeneration) return;
-      if (registry.items) this.catalogWorkspaces = registry.items;
+      if (this.gateway !== gateway || generation !== this.registryGeneration) return undefined;
+      if (registry.items) {
+        this.catalogWorkspaces = registry.items;
+        const pending = this.workspacePending;
+        if (pending?.phase === 'unknown' && workspaceConfirmed(registry.items, pending.change, pending.createdId)) {
+          this.workspacePending = undefined;
+          this.workspaceFeedback = '已核对主机变更。';
+        }
+      }
       if (registry.archivedIds && archiveRevision === this.archiveRevision) {
         this.archivedIds = registry.archivedIds;
         this.archivesKnown = true;
       }
       if (pinRevision === this.pinRevision) this.pinnedIds = registry.pinnedIds;
+      return registry.items;
     } catch {
       // Keep the last known registry when the host is temporarily unreachable.
+      return undefined;
     }
+  }
+
+  private openWorkspaceManager(): void {
+    if (!this.gateway || this.sending || this.sendUncertain || this.createBusy || this.createUnknown) return;
+    if (this.showCreate) this.closeCreate();
+    this.showWorkspaceManager = true;
+    void this.refreshManagedWorkspaces();
+  }
+
+  private closeWorkspaceManager(): void {
+    if (this.workspaceBusy) return;
+    this.showWorkspaceManager = false;
+    this.openPendingNotice();
+    this.openTaskNotice();
+  }
+
+  private async submitWorkspace(intent: WorkspaceIntent): Promise<boolean> {
+    const gateway = this.gateway;
+    if (!gateway || !this.showWorkspaceManager || this.workspaceBusy || this.workspacePending) return false;
+    this.workspaceBusy = true;
+    this.workspaceFeedback = '';
+    let accepted = false;
+    try {
+      const items = await this.refreshWorkspaceRegistry();
+      if (this.gateway !== gateway) return false;
+      if (!items) {
+        this.workspaceFeedback = '暂时无法读取工作区，请刷新后再试。';
+        return false;
+      }
+      const plan = planWorkspace(items, intent);
+      const change = plan.change;
+      if (!change) {
+        this.workspaceFeedback = plan.feedback ?? '无法执行此操作。';
+        return false;
+      }
+      let receiptId = '';
+      let createdId: string | undefined;
+      this.workspacePending = { change: change, phase: 'sending' };
+      try {
+        createdId = await gateway.mutateWorkspace(change, (id: string): void => {
+          if (this.gateway !== gateway) return;
+          receiptId = id;
+          this.workspacePending = { change: change, phase: 'sending', receiptId: id };
+        });
+        accepted = true;
+      } catch (error) {
+        if (this.gateway !== gateway) return false;
+        if (error instanceof GatewayError && error.rejected) {
+          this.workspacePending = undefined;
+          this.workspaceFeedback = error.message;
+          return false;
+        }
+      }
+      if (this.gateway !== gateway) return false;
+      this.workspacePending = { change: change, phase: 'unknown', receiptId: receiptId, createdId: createdId };
+      for (let attempt = 0; attempt < 3 && this.gateway === gateway && this.workspacePending; attempt++) {
+        if (attempt > 0) await new Promise<void>((resolve: () => void) => setTimeout(resolve, 350));
+        if (this.gateway !== gateway || !this.workspacePending) break;
+        await this.refreshWorkspaceRegistry();
+      }
+      if (this.gateway !== gateway) return false;
+      if (!this.workspacePending) return true;
+      this.workspaceFeedback = accepted ? '主机已响应，列表尚未显示变更。' : '暂时无法确认主机是否已执行。';
+      return true;
+    } finally {
+      if (this.gateway === gateway) this.workspaceBusy = false;
+    }
+  }
+
+  private async refreshManagedWorkspaces(): Promise<void> {
+    const gateway = this.gateway;
+    if (!gateway || this.workspaceBusy) return;
+    this.workspaceBusy = true;
+    this.workspaceFeedback = '';
+    try {
+      const saved = this.workspacePending;
+      if (saved?.change.action === 'create' && saved.receiptId && !saved.createdId) {
+        try {
+          const result = await gateway.workspaceCreationResult(saved.receiptId);
+          if (this.gateway !== gateway) return;
+          if (this.workspacePending?.receiptId === saved.receiptId) {
+            if (result.rejected) {
+              this.workspacePending = undefined;
+              this.workspaceFeedback = result.rejected;
+            } else if (result.workspaceId) {
+              this.workspacePending = { change: saved.change, phase: 'unknown',
+                receiptId: saved.receiptId, createdId: result.workspaceId };
+            }
+          }
+        } catch {
+          // An unavailable receipt can still be checked against the workspace registry.
+        }
+      }
+      if (this.gateway !== gateway) return;
+      const items = await this.refreshWorkspaceRegistry();
+      if (this.gateway !== gateway) return;
+      if (!items) {
+        if (!this.workspaceFeedback) this.workspaceFeedback = '工作区读取失败，请重试。';
+        return;
+      }
+      const pending = this.workspacePending;
+      if (pending?.phase === 'unknown') {
+        this.workspacePending = { change: pending.change, phase: 'unknown', receiptId: pending.receiptId,
+          createdId: pending.createdId, checked: true };
+        this.workspaceFeedback = '刷新后仍未看到变更。请核对当前列表。';
+      }
+    } finally {
+      if (this.gateway === gateway) this.workspaceBusy = false;
+    }
+  }
+
+  private releaseWorkspaceWrite(): void {
+    if (this.workspaceBusy || !this.workspacePending?.checked) return;
+    this.workspacePending = undefined;
+    this.workspaceFeedback = '已确认当前工作区列表。';
   }
 
   private backToSessions(): void {
@@ -2526,6 +2666,9 @@ struct Index {
           Text('工作区').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
           if (this.workspaces.length === 0) {
             Text(this.createBusy ? '正在读取工作区…' : '主机暂无可选工作区').fontSize(14).fontColor($r('app.color.muted'))
+            if (!this.createBusy && !this.createUnknown) {
+              Button('管理工作区').id('create_manage_workspaces').type(ButtonType.Normal).onClick(() => this.openWorkspaceManager())
+            }
           }
           ForEach(this.workspaces, (item: Workspace) => {
             Column({ space: 4 }) {
@@ -2697,6 +2840,8 @@ struct Index {
         Button('搜索').id('open_session_search').type(ButtonType.Normal)
           .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openSearch())
         Button('文件').id('open_host_files').type(ButtonType.Normal).onClick(() => this.openFiles())
+        Button('工作区').id('open_workspace_manager').type(ButtonType.Normal)
+          .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openWorkspaceManager())
         if (this.archivesKnown) {
           Button(this.showArchived ? '日常会话' : '已归档').id('toggle_archived').type(ButtonType.Normal)
             .onClick(() => this.showArchived = !this.showArchived)
@@ -3160,6 +3305,12 @@ struct Index {
         SessionSearchPage({ connection: this.gateway.connection, memory: this.searchMemory, catalog: this.searchCatalog(),
           workspaces: this.catalogWorkspaces, archivedIds: this.archivedIds,
           onExit: () => this.closeSearch(), onOpen: (result: SearchResult) => this.openSearchResult(result) })
+      } else if (this.showWorkspaceManager && this.gateway) {
+        WorkspaceManagementPage({ connection: this.gateway.connection, items: this.catalogWorkspaces,
+          sessions: this.listedSessions(), archivedIds: this.archivedIds, backSignal: this.workspaceBack,
+          busy: this.workspaceBusy, pending: this.workspacePending, feedback: this.workspaceFeedback,
+          onExit: () => this.closeWorkspaceManager(), onRefresh: () => { void this.refreshManagedWorkspaces(); },
+          onRelease: () => this.releaseWorkspaceWrite(), onSubmit: (intent: WorkspaceIntent) => this.submitWorkspace(intent) })
       } else if (this.forkChoice) {
         this.forkConfirmation()
       } else if (this.showSubagents && this.gateway && this.active) {

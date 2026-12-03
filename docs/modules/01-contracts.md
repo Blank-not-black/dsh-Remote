@@ -123,6 +123,18 @@ DSH RPC 通用请求形态：
 
 `session.fork` 接收 `{sessionId, atSeq}` 并返回新会话的 `sessionId`。鸿蒙端使用已加载历史中的 `turn/end` 序号作为包含该事件的边界，经 `/api/operations` 提交后只以同一 ID 和方法的回执核对结果。分支操作无需发送消息。
 
+工作区和区内会话的顺序以 `workspace.list` 的 `items` 和各工作区的 `sessionIds` 为准。
+
+| RPC | 请求字段 | 主机行为 |
+| --- | --- | --- |
+| `workspace.create` | `{path}` | 登记主机上已存在的目录，返回 `{workspace, created}`。网关支持回执时可通过 `/api/operations` 提交 |
+| `workspace.rename` | `{workspaceId, title}` | 修改登记名称 |
+| `workspace.delete` | `{workspaceId}` | 移除登记，保留会话与主机目录 |
+| `workspace.insertBefore` | `{workspaceId, beforeWorkspaceId?}` | 将工作区移到锚点之前，省略锚点时移至末尾 |
+| `workspace.insertSessionBefore` | `{workspaceId, sessionId, beforeSessionId?}` | 调整已登记会话的区内顺序，省略锚点时移至末尾。会话继续使用原工作目录 |
+
+鸿蒙端在写入后重新读取工作区清单以确认状态。结果未确认时，刷新只读取清单和已存在的登记回执。
+
 目标读取使用 `session.list` 的 `projections.values.goal` 或 mux 的 `session/projection` 帧（`key: "goal"`）。客户端兼容扁平对象、`{goal: …}` 包装、显式空值和旧版 `cleared` 状态。目标阶段为 `active`、`paused`、`blocked`、`complete`。新建用 `goal.create` RPC 和 `{sessionId, objective}`。修改、暂停、恢复、完成和清除分别用 `goal.edit`、`goal.pause`、`goal.resume`、`goal.complete` 和 `goal.clear`，均需传 `{sessionId, ref: {id, revision}}`，修改还需传 `objective`。网关声明支持操作回执时，这五种操作可走 `/api/operations`。鸿蒙端从目标投影核对效果，结果不明时刷新读取，无自动重发。
 
 斜杠命令走插件的 `ctx.commands.execute`。客户端按会话读取 `GET /remote/api/command?sessionId=...`，技能可通过 `skills.list` 读取。执行使用 `POST /remote/api/command` 和 `{sessionId, line, async: true}`。当回复包含 `accepted:true` 时，客户端用 `GET /remote/api/command-status?sessionId=...` 核对同一操作的终态。收到模糊结果或不同操作的回执时不自动重发。

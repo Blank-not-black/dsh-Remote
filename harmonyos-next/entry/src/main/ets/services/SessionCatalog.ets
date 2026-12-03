@@ -95,5 +95,12 @@ export function arrangeSessions(sessions: CatalogSession[], workspaces: CatalogW
     const workspaceId = workspaceFor(session)?.workspaceId ?? '';
     (groups.get(workspaceId) ?? other).ids.push(session.sessionId);
   }
+  for (const workspace of workspaces) {
+    const group = groups.get(workspace.workspaceId);
+    if (!group?.ids.length || !workspace.sessionIds?.length) continue;
+    const members = new Set(group.ids);
+    const registered = workspace.sessionIds.filter(id => members.delete(id));
+    group.ids = registered.concat(Array.from(members));
+  }
   return [pinnedGroup, ...Array.from(groups.values()), other].filter(group => group.ids.length > 0);
 }

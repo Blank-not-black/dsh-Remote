@@ -10,6 +10,7 @@ import { FileSnapshot, HostDirectory, HostPreview, rangeMatches } from './HostFi
 import { CommandOperation, PlanProjection, sameCommandOperation } from './PlanMode';
 import { SlashEntry, SlashEntryWire, slashCanBecomeMessage, slashCatalog, slashName } from './SlashCommands';
 import { CatalogSession, CatalogWorkspace, sessionIds } from './SessionCatalog';
+import { WorkspaceChange } from './WorkspaceChanges';
 import type { HostEventPosition } from './HostEventResume';
 import { DraftImage, ImageBlock, ImageReference, MAX_VIEW_IMAGE_BYTES, imageBytes, imageReference } from './ChatImageFormat';
 import { MAX_EXPORT_BYTES } from './SessionZipFormat';
@@ -72,6 +73,39 @@ export interface WorkspaceRegistry {
   items?: Workspace[];
   archivedIds?: string[];
   pinnedIds?: string[];
+}
+
+interface WorkspacePathRequest {
+  path: string;
+}
+
+interface WorkspaceTitleRequest {
+  workspaceId: string;
+  title: string;
+}
+
+interface WorkspaceIdentity {
+  workspaceId: string;
+}
+
+interface WorkspaceOrderRequest {
+  workspaceId: string;
+  beforeWorkspaceId?: string;
+}
+
+interface WorkspaceSessionOrderRequest {
+  workspaceId: string;
+  sessionId: string;
+  beforeSessionId?: string;
+}
+
+interface WorkspaceCreation {
+  workspace?: Workspace;
+}
+
+export interface WorkspaceCreationCheck {
+  workspaceId?: string;
+  rejected?: string;
 }
 
 interface PresetList {
@@ -769,10 +803,69 @@ export class Gateway {
     return registry.items;
   }
 
+  async mutateWorkspace(change: WorkspaceChange, onReceipt: (id: string) => void): Promise<string | undefined> {
+    const workspaceId = change.workspaceId ?? '';
+    switch (change.action) {
+      case 'create': {
+        const request: WorkspacePathRequest = { path: change.value ?? '' };
+        const result = await this.write<WorkspaceCreation>('workspace.create', request, onReceipt);
+        return this.createdWorkspaceId(result);
+      }
+      case 'rename': {
+        const request: WorkspaceTitleRequest = { workspaceId: workspaceId, title: change.value ?? '' };
+        await this.rpc<Object>('workspace.rename', request);
+        break;
+      }
+      case 'remove': {
+        const request: WorkspaceIdentity = { workspaceId: workspaceId };
+        await this.rpc<Object>('workspace.delete', request);
+        break;
+      }
+      case 'workspace-order': {
+        const request: WorkspaceOrderRequest = { workspaceId: workspaceId };
+        if (change.before !== undefined) request.beforeWorkspaceId = change.before;
+        await this.rpc<Object>('workspace.insertBefore', request);
+        break;
+      }
+      case 'session-order': {
+        const request: WorkspaceSessionOrderRequest = { workspaceId: workspaceId, sessionId: change.sessionId ?? '' };
+        if (change.before !== undefined) request.beforeSessionId = change.before;
+        await this.rpc<Object>('workspace.insertSessionBefore', request);
+        break;
+      }
+    }
+    return undefined;
+  }
+
+  private createdWorkspaceId(result?: WorkspaceCreation): string | undefined {
+    const id = result?.workspace?.workspaceId;
+    return typeof id === 'string' && id.length > 0 ? id : undefined;
+  }
+
+  async workspaceCreationResult(id: string): Promise<WorkspaceCreationCheck> {
+    const route = '/api/operations?id=' + encodeURIComponent(id);
+    const receipt = await this.request<Receipt>(route, http.RequestMethod.GET, undefined, 5000);
+    if (receipt?.id !== id || receipt.method !== 'workspace.create') return {};
+    if (receipt.phase === 'complete' && receipt.result?.result?.ok === true) {
+      return { workspaceId: this.createdWorkspaceId(this.unwrap<WorkspaceCreation>(receipt.result)) };
+    }
+    if (receipt.phase === 'rejected' && receipt.result?.result?.ok === false) {
+      try {
+        this.unwrap<WorkspaceCreation>(receipt.result);
+      } catch (error) {
+        return { rejected: error instanceof GatewayError ? error.message : '主机拒绝登记工作区。' };
+      }
+    }
+    return {};
+  }
+
   async workspaceRegistry(): Promise<WorkspaceRegistry> {
     const value = await this.rpc<WorkspaceList>('workspace.list', new Object());
     const items = Array.isArray(value?.items) ? value.items.filter(item =>
-      typeof item?.workspaceId === 'string' && !!item.workspaceId) : undefined;
+      typeof item?.workspaceId === 'string' && !!item.workspaceId).map((item: Workspace): Workspace => {
+      return { workspaceId: item.workspaceId, title: typeof item.title === 'string' ? item.title : undefined,
+        path: typeof item.path === 'string' ? item.path : undefined, sessionIds: sessionIds(item.sessionIds) };
+    }) : undefined;
     const archived = Array.isArray(value?.archivedSessionIds) ?
       value.archivedSessionIds.filter(id => typeof id === 'string' && !!id) : undefined;
     return { items: items, archivedIds: archived, pinnedIds: sessionIds(value?.pinnedSessionIds) };
