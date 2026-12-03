@@ -20,10 +20,12 @@
 | `components/SessionModelsPage.ets` | 会话模型、推理档位及写入结果核对 |
 | `components/MarkdownView.ets` | ArkUI 对话排版、可横滑的表格与代码块、块级剪贴板反馈 |
 | `components/HostFilesPage.ets` | 主机目录、文本与 Markdown 预览、上传与下载进度以及文件选择和保存 |
-| `services/ConnectionStore.ets` | 规范化 HTTP/HTTPS 网关地址、解析配对链接、在设备 Preferences 保存多主机及上次连接 |
+| `services/ConnectionStore.ets` | 规范化 HTTP/HTTPS 网关地址、解析配对链接、在应用私有 Preferences 保存多主机、加密配对及上次连接 |
 | `services/Gateway.ets` | 网关健康检查、Bearer RPC、操作回执、`/api/respond`、WebSocket 握手凭证和长轮询请求 |
-| `services/RelayPairing.ets`、`services/RelayChannel.ets` | 解析 v2 中转配对文件，校验外层证书域名与内层 TLS 1.3 证书指纹，提供待接入网关的加密字节流 |
-| `services/EventFeed.ets` | mux / host 双通道 WebSocket、重放、断线重连、长轮询回退与恢复 |
+| `services/RelayPairing.ets`、`services/RelayChannel.ets` | 导入 v2 中转配对文件，校验外层证书域名与内层 TLS 1.3 证书指纹 |
+| `services/RelayHttp.ets`、`services/RelayResponseReader.ets` | 加密通道内的网关 HTTP 请求、二进制响应和分帧校验 |
+| `services/RelayBytes.ets` | 有界接收队列，收到系统关闭事件后先处理已排队的末尾数据 |
+| `services/EventFeed.ets` | 直连 mux / host 双通道 WebSocket 与回退长轮询，加密中转双通道长轮询 |
 | `services/HostEventResume.ets` | 验证 host 事件位置并补收连接断开期间的任务状态 |
 | `services/Interactions.ets` | 待处理帧的申请、撤销和基线恢复 |
 | `services/RemoteNotices.ets`、`services/PendingNoticeTarget.ets` | 系统通知授权、发布与撤销，以及点击后定位当前主机的请求或会话 |
@@ -67,7 +69,7 @@
 
 无窗口模拟器已通过隔离网关验证重命名、停止与取消、回执拒绝及未确认、归档后的历史浏览、恢复和其他客户端触发的标题及归档同步。重命名联调使用预填测试标题，系统输入法录入待验证。
 
-前台优先使用 mux 与 host 两条 WebSocket。每条连接独立处理重连和回退，连续失败三次后使用该通道的长轮询游标同步，约 30 秒后尝试恢复 WebSocket。新网关通过重放结束标记确认待处理请求基线。旧网关通过原有事件格式恢复，只有短时凭证接口明确不支持时才用 Bearer 请求头握手。进入后台会关闭两条事件连接，回到前台后重新同步。
+直连主机在前台优先使用 mux 与 host 两条 WebSocket。每条连接独立处理重连和回退，连续失败三次后使用该通道的长轮询游标同步，约 30 秒后尝试恢复 WebSocket。新网关通过重放结束标记确认待处理请求基线。旧网关通过原有事件格式恢复，只有短时凭证接口明确不支持时才用 Bearer 请求头握手。加密中转主机分别通过加密请求长轮询 mux 与 host。进入后台会关闭两条事件连接，回到前台后重新同步。
 
 无窗口模拟器已通过隔离网关验证双通道鉴权、待处理请求重放和撤销、增量回复、单通道失败和恢复期间的消息去重，以及进入后台断开和返回前台重建连接。使用隐去新能力的测试网关验证旧版握手回退。
 
@@ -105,7 +107,9 @@
 
 无窗口模拟器已验证由系统选择文件、确认前零上传请求、丢失首段回执后从主机偏移续传、最终 SHA-256 与字节一致、同名冲突保留现有文件，以及取消后清理主机分片。
 
-重写工程已在无窗口模拟器通过本地 HTTPS 中转夹具和仓库的 `E2eeEndpoint` 验证双层 TLS，逐字节核对了 64 KiB 请求和 256 KiB 响应。配对指纹错误时不建立连接，外层域名错误时不发送路由令牌，内层证书错误时不发送网关令牌或设备凭据。中转端只转发内层 TLS 密文。配对导入入口、网关请求、实时事件和文件传输尚未接入该字节流。
+在连接页选择「导入加密中转配对文件」，从系统文件选择器打开主机本地管理页导出的设备配对 JSON，核对中转地址、证书指纹和到期时间，再填写该主机的访问令牌。确认后通过双层 TLS 执行网关健康检查和会话鉴权，连接成功后保存主机。会话请求、事件长轮询和标准档文件传输都走同一加密传输。移除主机会删除保存的凭据，应用继续要求该中转地址重新配对。
+
+重写工程已在无窗口模拟器通过本地 HTTPS 中转夹具、仓库的 `E2eeEndpoint` 和隔离网关验证双层 TLS。配对指纹错误时不建立连接，外层域名错误时不发送路由令牌，内层证书错误时不发送网关令牌或设备凭据。中转端只转发内层 TLS 密文。已验证系统文件导入、确认前无中转请求、网关鉴权、会话历史、文本发送、经加密长轮询收到回复，以及多段下载后重新上传的文件 SHA-256。三路并发的 60 次健康和会话请求均成功。应用进程重启后能恢复已保存配对，设备撤销后显示访问被拒绝且未走直连。中转 WebSocket、公网服务和真机仍待验收。
 
 应用切到后台后暂停实时连接，回到前台后恢复。后台事件投递与后台文件传输需要分别接入系统能力。系统权限和设备兼容性需另做真机验证。详见[华为长时任务指南](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/continuous-task/)。
 

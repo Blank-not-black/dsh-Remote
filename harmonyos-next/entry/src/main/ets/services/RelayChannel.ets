@@ -1,56 +1,13 @@
 import { connection, socket } from '@kit.NetworkKit';
 import { cert } from '@kit.DeviceCertificateKit';
 import { util } from '@kit.ArkTS';
+import { RelayBytes } from './RelayBytes';
 import { RELAY_HOST_NAME, RELAY_PATH, RELAY_UPGRADE, RelayPairing, certificateFingerprint, certificateNamesHost,
   readRelayPairing } from './RelayPairing';
 
 const TIMEOUT = 6000;
 const MAX_HEADER = 8192;
-const MAX_QUEUE = 4 * 1024 * 1024;
 const LOOPBACK = '127.0.0.1';
-
-class RelayBytes {
-  private readonly packets: ArrayBuffer[] = [];
-  private size: number = 0;
-  private ended: boolean = false;
-  private resolveRead?: (packet: ArrayBuffer | undefined) => void;
-
-  add(message: ArrayBuffer): boolean {
-    if (this.ended || this.size + message.byteLength > MAX_QUEUE) return false;
-    // TLS callbacks can return a native byte view despite the SDK's ArrayBuffer declaration.
-    // TCP sends require an ArkTS ArrayBuffer to preserve the ciphertext byte for byte.
-    const bytes = new Uint8Array(message.byteLength);
-    bytes.set(new Uint8Array(message));
-    const packet = bytes.buffer as ArrayBuffer;
-    if (this.resolveRead) {
-      const resolve = this.resolveRead;
-      this.resolveRead = undefined;
-      resolve(packet);
-      return true;
-    }
-    this.packets.push(packet);
-    this.size += packet.byteLength;
-    return true;
-  }
-
-  read(): Promise<ArrayBuffer | undefined> {
-    const packet = this.packets.shift();
-    if (packet) {
-      this.size -= packet.byteLength;
-      return Promise.resolve(packet);
-    }
-    if (this.ended) return Promise.resolve(undefined);
-    if (this.resolveRead) return Promise.reject(new Error('中转连接已有读取操作。'));
-    return new Promise<ArrayBuffer | undefined>(resolve => { this.resolveRead = resolve; });
-  }
-
-  end(): void {
-    this.ended = true;
-    const resolve = this.resolveRead;
-    this.resolveRead = undefined;
-    resolve?.(undefined);
-  }
-}
 
 function loopback(port?: number): socket.NetAddress {
   return { address: LOOPBACK, family: 1, port: port ?? 0 };
@@ -72,6 +29,8 @@ function upgradeAccepted(header: string): boolean {
 }
 
 export class RelayChannel {
+  readonly origin: string;
+  readonly deviceCredential: string;
   private readonly outerBytes = new RelayBytes();
   private readonly innerBytes = new RelayBytes();
   private readonly bridgeBytes = new RelayBytes();
@@ -84,11 +43,15 @@ export class RelayChannel {
   private closed: boolean = false;
   private verified: boolean = false;
 
-  private constructor() {}
+  private constructor(pair: RelayPairing) {
+    this.origin = pair.origin;
+    this.deviceCredential = pair.deviceId + '.' + pair.deviceSecret;
+  }
 
-  static async open(pairingFile: string): Promise<RelayChannel> {
+  static async open(pairingFile: string, attach?: (channel: RelayChannel) => void): Promise<RelayChannel> {
     const pair = await readRelayPairing(pairingFile);
-    const channel = new RelayChannel();
+    const channel = new RelayChannel(pair);
+    attach?.(channel);
     const deadline = setTimeout(() => channel.close(), TIMEOUT * 3);
     try {
       await channel.connect(pair);
@@ -125,6 +88,7 @@ export class RelayChannel {
   }
 
   private async connect(pair: RelayPairing): Promise<void> {
+    if (this.closed) throw new Error('中转连接已关闭。');
     if (pair.expiresAt <= Date.now()) throw new Error('中转设备已过期。');
     const addresses = await connection.getAddressesByName(pair.relayHost);
     if (this.closed) throw new Error('中转连接已关闭。');
@@ -154,8 +118,15 @@ export class RelayChannel {
 
   private watch(tls: socket.TLSSocket, bytes: RelayBytes): void {
     tls.on('message', data => { if (!bytes.add(data.message)) this.close(); });
-    tls.on('close', () => bytes.end());
-    tls.on('error', () => this.close());
+    tls.on('close', () => bytes.endAfterSocketEvents());
+    tls.on('error', () => this.endRead(bytes));
+  }
+
+  private endRead(bytes: RelayBytes): void {
+    // Once authenticated, drain any complete TLS packets already in the receive queue.
+    // The HTTP reader rejects an incomplete response even if the socket reports EOF.
+    if (this.verified) bytes.endAfterSocketEvents();
+    else this.close();
   }
 
   private async requireUpgrade(): Promise<void> {
@@ -204,8 +175,8 @@ export class RelayChannel {
     await listener.close();
     this.listener = undefined;
     bridge.on('message', data => { if (!this.bridgeBytes.add(data.message)) this.close(); });
-    bridge.on('close', () => this.bridgeBytes.end());
-    bridge.on('error', () => this.close());
+    bridge.on('close', () => this.bridgeBytes.endAfterSocketEvents());
+    bridge.on('error', () => this.endRead(this.bridgeBytes));
     void this.pipeToOuter(outer);
     void this.pipeToInner(bridge);
     const inner = socket.constructTLSSocketInstance(tcp);
@@ -249,7 +220,7 @@ export class RelayChannel {
         await outer.send(chunk);
       }
     } catch {
-      this.close();
+      this.endRead(this.outerBytes);
     }
   }
 

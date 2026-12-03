@@ -2,8 +2,10 @@ import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
-import { ConnectionStore, HostProfile, PAIRING_LINK_KEY, Pairing, createConnection, newHost,
+import { picker } from '@kit.CoreFileKit';
+import { ConnectionStore, HostProfile, PAIRING_LINK_KEY, Pairing, connectionOrigin, createConnection, newHost,
   parsePairingLink } from '../services/ConnectionStore';
+import { RelayPairingReview, readRelayPairingFile } from '../services/RelayPairing';
 import { AgentPreset, EventChannel, Gateway, GatewayError, HistoryPage, Session, SessionEvent, Workspace } from '../services/Gateway';
 import { PendingRequest, PendingResponse, QuestionAnswer, planRevision, updatePending, validPlanAnswers } from '../services/Interactions';
 import { QuestionForm } from '../components/QuestionForm';
@@ -84,6 +86,9 @@ struct Index {
   @State private pairingInput: string = '';
   @State private showPairingInput: boolean = false;
   @State private scanning: boolean = false;
+  @State private selectingRelay: boolean = false;
+  @State private relayReview?: RelayPairingReview = undefined;
+  @State private relayToken: string = '';
   @State private removeHostId: string = '';
   @StorageLink(PAIRING_LINK_KEY) @Watch('receivePairing') private pairingLink: string = '';
   @StorageLink(PENDING_NOTICE_KEY) @Watch('receivePendingNotice') private pendingNotice: string = '';
@@ -160,6 +165,7 @@ struct Index {
   private needsTaskBaseline: boolean = false;
   private pendingReady: boolean = false;
   private activeHostId: string = '';
+  private readonly relayOrigins = new Set<string>();
   private gateway?: Gateway;
   private connectionGeneration: number = 0;
   private historyGeneration: number = 0;
@@ -220,6 +226,10 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.relayReview) {
+      this.cancelRelayPairing();
+      return true;
+    }
     if (this.pairing) {
       this.cancelPairing();
       return true;
@@ -263,6 +273,9 @@ struct Index {
       const saved = await this.store?.load();
       if (!saved || generation !== this.connectionGeneration) return;
       this.profiles = saved.profiles;
+      saved.relayOrigins?.forEach(origin => this.relayOrigins.add(origin));
+      saved.profiles.filter(profile => profile.relayPairing !== undefined)
+        .forEach(profile => profile.addresses.forEach(address => this.relayOrigins.add(connectionOrigin(address))));
       this.activeHostId = saved.activeId;
       const host = saved.profiles.find(profile => profile.id === saved.activeId);
       if (host && !this.pairing) await this.connectHost(host);
@@ -298,10 +311,11 @@ struct Index {
 
   private profileFor(pairing: Pairing, replaceAddresses: boolean): HostProfile {
     const saved = this.profiles.find(profile => profile.token === pairing.token &&
+      (profile.relayPairing === undefined) === (pairing.relayPairing === undefined) &&
       profile.addresses.some(address => pairing.addresses.includes(address)));
     if (!saved) return newHost(pairing);
     if (!replaceAddresses) return saved;
-    return { id: saved.id, token: saved.token, addresses: pairing.addresses };
+    return { id: saved.id, token: saved.token, addresses: pairing.addresses, relayPairing: pairing.relayPairing };
   }
 
   private async connect(): Promise<void> {
@@ -327,7 +341,11 @@ struct Index {
       let gateway: Gateway | undefined;
       let lastError: GatewayError | undefined;
       for (const address of addresses) {
-        const candidate = new Gateway({ address: address, token: host.token });
+        if (host.relayPairing === undefined && this.relayOrigins.has(connectionOrigin(address))) {
+          lastError = new GatewayError('此地址需要加密中转。请选择已配对的主机，或重新导入配对文件。', true);
+          continue;
+        }
+        const candidate = new Gateway({ address: address, token: host.token, relayPairing: host.relayPairing });
         this.gateway = candidate;
         try {
           await candidate.check();
@@ -344,7 +362,8 @@ struct Index {
       const sessions = await gateway.sessions();
       if (generation !== this.connectionGeneration) return;
       const saved: HostProfile = { id: host.id, addresses: host.addresses, token: host.token,
-        lastAddress: gateway.connection.address };
+        lastAddress: gateway.connection.address, relayPairing: host.relayPairing };
+      if (saved.relayPairing !== undefined) this.relayOrigins.add(connectionOrigin(gateway.connection.address));
       const existing = this.profiles.some(profile => profile.id === saved.id);
       this.profiles = existing ? this.profiles.map(profile => profile.id === saved.id ? saved : profile) :
         [...this.profiles, saved];
@@ -416,7 +435,7 @@ struct Index {
   }
 
   private saveHosts(): Promise<void> | undefined {
-    return this.store?.save({ profiles: this.profiles, activeId: this.activeHostId });
+    return this.store?.save({ profiles: this.profiles, activeId: this.activeHostId, relayOrigins: Array.from(this.relayOrigins) });
   }
 
   private async disconnect(): Promise<void> {
@@ -442,7 +461,7 @@ struct Index {
     const profiles = this.profiles.filter(profile => profile.id !== id);
     const activeId = id === this.activeHostId ? '' : this.activeHostId;
     try {
-      await this.store?.save({ profiles: profiles, activeId: activeId });
+      await this.store?.save({ profiles: profiles, activeId: activeId, relayOrigins: Array.from(this.relayOrigins) });
       this.profiles = profiles;
       this.activeHostId = activeId;
       this.removeHostId = '';
@@ -503,7 +522,7 @@ struct Index {
       this.taskNoticeTarget = undefined;
       return;
     }
-    if (!this.connected || !this.visible || this.pairing || this.showFiles || this.showModels || this.notificationBusy ||
+    if (!this.connected || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels || this.notificationBusy ||
       this.sending || this.sendUncertain || this.createBusy || this.pendingBusy || this.sessionActionBusy ||
       this.sessionActionUncertain) return;
     const session = this.sessions.find(item => item.sessionId === target.sessionId);
@@ -554,6 +573,7 @@ struct Index {
   private reviewPairing(link: string): void {
     try {
       this.pairing = parsePairingLink(link);
+      this.cancelRelayPairing();
       this.pairingInput = '';
       this.showPairingInput = false;
       this.errorText = '';
@@ -595,6 +615,48 @@ struct Index {
 
   private cancelPairing(): void {
     this.pairing = undefined;
+    this.errorText = '';
+  }
+
+  private async chooseRelayPairing(): Promise<void> {
+    if (this.selectingRelay || this.connecting || this.readingHosts) return;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const options = new picker.DocumentSelectOptions();
+    options.maxSelectNumber = 1;
+    this.selectingRelay = true;
+    this.errorText = '';
+    try {
+      const files = await new picker.DocumentViewPicker(context).select(options);
+      if (!files.length || this.pairing) return;
+      const review = await readRelayPairingFile(files[0]);
+      if (!this.pairing) this.relayReview = review;
+    } catch {
+      this.errorText = '无法导入加密中转配对。请核对文件来源和有效期。';
+    } finally {
+      this.selectingRelay = false;
+    }
+  }
+
+  private async confirmRelayPairing(): Promise<void> {
+    const review = this.relayReview;
+    if (!review || this.connecting || this.readingHosts) return;
+    let pairing: Pairing;
+    try {
+      const connection = createConnection(review.origin, this.relayToken);
+      pairing = { addresses: [review.origin], token: connection.token, relayPairing: review.pairingFile };
+    } catch {
+      this.errorText = '请输入对应主机的访问令牌。';
+      return;
+    }
+    this.relayOrigins.add(review.origin);
+    this.cancelRelayPairing();
+    await this.connectHost(this.profileFor(pairing, true));
+    if (!this.connected && !this.pairing && !this.relayReview) this.relayReview = review;
+  }
+
+  private cancelRelayPairing(): void {
+    this.relayReview = undefined;
+    this.relayToken = '';
     this.errorText = '';
   }
 
@@ -1342,13 +1404,16 @@ struct Index {
         Text('DSH Remote').fontSize(34).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
         Text('连接运行 DSH 的电脑，查看会话并继续对话。').fontSize(16).fontColor($r('app.color.muted'))
       }.alignItems(HorizontalAlign.Start).width('100%')
+      this.alert()
       if (this.profiles.length > 0) {
         Column({ space: 12 }) {
           Text('已保存主机').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
           ForEach(this.profiles, (host: HostProfile) => {
             Column({ space: 8 }) {
               Text(host.addresses[0]).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-              if (host.addresses.length > 1) {
+              if (host.relayPairing !== undefined) {
+                Text('加密中转').fontSize(13).fontColor($r('app.color.muted'))
+              } else if (host.addresses.length > 1) {
                 Text('另有 ' + (host.addresses.length - 1) + ' 个备用地址')
                   .fontSize(13).fontColor($r('app.color.muted'))
               }
@@ -1377,6 +1442,9 @@ struct Index {
             if (!this.showPairingInput) this.pairingInput = '';
           })
       }.width('100%')
+      Button(this.selectingRelay ? '正在读取配对文件…' : '导入加密中转配对文件').id('import_relay_pairing')
+        .type(ButtonType.Normal).enabled(!this.connecting && !this.readingHosts && !this.selectingRelay)
+        .onClick(() => { void this.chooseRelayPairing(); })
       if (this.showPairingInput) {
         Column({ space: 10 }) {
           TextInput({ text: this.pairingInput, placeholder: '粘贴主机管理页提供的配对链接' }).type(InputType.Password)
@@ -1398,7 +1466,6 @@ struct Index {
           .backgroundColor($r('app.color.accent')).enabled(!this.connecting && !this.readingHosts)
           .onClick(() => { void this.connect(); })
       }.alignItems(HorizontalAlign.Start).width('100%').padding(18).backgroundColor($r('app.color.surface')).borderRadius(20)
-      this.alert()
     }.width('100%').constraintSize({ maxWidth: 560 }).padding({ left: 22, right: 22, top: 46, bottom: 22 })
   }
 
@@ -1419,6 +1486,30 @@ struct Index {
         Button('取消').type(ButtonType.Normal).onClick(() => this.cancelPairing())
         Button('确认并连接').id('confirm_pairing').backgroundColor($r('app.color.accent'))
           .enabled(!this.connecting && !this.readingHosts).onClick(() => { void this.confirmPairing(); })
+      }.width('100%')
+    }.alignItems(HorizontalAlign.Start).width('100%').constraintSize({ maxWidth: 560 }).padding(22)
+  }
+
+  @Builder
+  private relayPairingReview() {
+    Column({ space: 14 }) {
+      Text('加密中转配对').id('relay_pairing_review').fontSize(28).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+      Text('请核对主机管理页上的中转地址和证书指纹。').fontSize(15).fontColor($r('app.color.muted'))
+      Text(this.relayReview?.origin ?? '').width('100%').fontSize(16).fontColor($r('app.color.ink'))
+        .wordBreak(WordBreak.BREAK_ALL)
+      Text('证书 SHA-256 指纹').fontSize(14).fontColor($r('app.color.muted'))
+      Text(this.relayReview?.fingerprint ?? '').width('100%').fontSize(14).fontColor($r('app.color.ink'))
+        .wordBreak(WordBreak.BREAK_ALL)
+      Text('到期时间 ' + new Date(this.relayReview?.expiresAt ?? 0).toLocaleString())
+        .fontSize(14).fontColor($r('app.color.muted'))
+      TextInput({ text: this.relayToken, placeholder: '输入对应主机的访问令牌' }).type(InputType.Password)
+        .id('relay_gateway_token').enableAutoFill(false).showPasswordIcon(false).onChange(value => this.relayToken = value)
+      this.alert()
+      Row({ space: 10 }) {
+        Button('取消').type(ButtonType.Normal).onClick(() => this.cancelRelayPairing())
+        Button('确认并连接').id('confirm_relay_pairing').backgroundColor($r('app.color.accent'))
+          .enabled(!this.connecting && !this.readingHosts && this.relayToken.trim().length > 0)
+          .onClick(() => { void this.confirmRelayPairing(); })
       }.width('100%')
     }.alignItems(HorizontalAlign.Start).width('100%').constraintSize({ maxWidth: 560 }).padding(22)
   }
@@ -1853,7 +1944,11 @@ struct Index {
 
   build() {
     Column() {
-      if (this.pairing) {
+      if (this.relayReview) {
+        Scroll() {
+          this.relayPairingReview()
+        }.width('100%').height('100%').align(Alignment.Top)
+      } else if (this.pairing) {
         Scroll() {
           this.pairingReview()
         }.width('100%').height('100%').align(Alignment.Top)

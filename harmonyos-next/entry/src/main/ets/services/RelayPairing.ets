@@ -1,11 +1,13 @@
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { cert } from '@kit.DeviceCertificateKit';
 import { url, util } from '@kit.ArkTS';
+import { fileIo } from '@kit.CoreFileKit';
 
 export const RELAY_HOST_NAME = 'dsh-remote-e2ee.local';
 export const RELAY_UPGRADE = 'dsh-e2ee-v1';
 export const RELAY_PATH = '/relay/v1/e2ee';
 const DEVICE_PROTOCOL = 'dsh-remote-native-tls13-v2';
+const MAX_PAIRING_BYTES = 16384;
 
 interface PairingFile {
   protocol: string;
@@ -20,6 +22,7 @@ interface PairingFile {
 }
 
 export interface RelayPairing {
+  origin: string;
   relayHost: string;
   relayPort: number;
   certificate: string;
@@ -28,6 +31,36 @@ export interface RelayPairing {
   deviceId: string;
   deviceSecret: string;
   expiresAt: number;
+}
+
+export interface RelayPairingReview {
+  pairingFile: string;
+  origin: string;
+  fingerprint: string;
+  expiresAt: number;
+}
+
+export async function readRelayPairingFile(uri: string): Promise<RelayPairingReview> {
+  const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+  let text: string;
+  try {
+    const stat = await fileIo.stat(file.fd);
+    if (!stat.isFile() || stat.size < 1 || stat.size > MAX_PAIRING_BYTES) throw new Error('中转配对文件大小无效。');
+    const bytes = new Uint8Array(stat.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const packet = new ArrayBuffer(bytes.length - offset);
+      const count = await fileIo.read(file.fd, packet, { offset: offset });
+      if (count <= 0 || count > packet.byteLength) throw new Error('无法读取中转配对文件。');
+      bytes.set(new Uint8Array(packet, 0, count), offset);
+      offset += count;
+    }
+    text = util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(bytes).replace(/^\uFEFF/, '');
+  } finally {
+    await fileIo.close(file.fd);
+  }
+  const pair = await readRelayPairing(text);
+  return { pairingFile: text, origin: pair.origin, fingerprint: pair.fingerprint, expiresAt: pair.expiresAt };
 }
 
 function dnsName(value: string): boolean {
@@ -66,7 +99,7 @@ export async function certificateFingerprint(peer: cert.X509Cert): Promise<strin
 }
 
 export async function readRelayPairing(text: string): Promise<RelayPairing> {
-  if (typeof text !== 'string' || text.length < 1 || text.length > 16384) throw new Error('中转配对文件无效。');
+  if (typeof text !== 'string' || text.length < 1 || text.length > MAX_PAIRING_BYTES) throw new Error('中转配对文件无效。');
   const pair = JSON.parse(text) as PairingFile;
   if (!pair || pair.protocol !== DEVICE_PROTOCOL || pair.hostname !== RELAY_HOST_NAME ||
     typeof pair.relayUrl !== 'string' || !/^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?\/relay\/v1\/e2ee$/i.test(pair.relayUrl) ||
@@ -78,13 +111,17 @@ export async function readRelayPairing(text: string): Promise<RelayPairing> {
     typeof pair.deviceSecret !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(pair.deviceSecret) ||
     !Number.isSafeInteger(pair.expiresAt) || pair.expiresAt <= Date.now()) throw new Error('中转配对无效或已过期。');
   const destination = url.URL.parseURL(pair.relayUrl);
-  if (destination.pathname !== RELAY_PATH || !dnsName(destination.hostname)) throw new Error('中转地址无效。');
+  const port = Number(destination.port || '443');
+  if (destination.pathname !== RELAY_PATH || !dnsName(destination.hostname) || port < 1 || port > 65535) {
+    throw new Error('中转地址无效。');
+  }
   const peer = await cert.createX509Cert({ data: new util.TextEncoder().encodeInto(pair.certificate),
     encodingFormat: cert.EncodingFormat.FORMAT_PEM });
   if (!certificateNamesHost(peer, RELAY_HOST_NAME) || await certificateFingerprint(peer) !== pair.fingerprint) {
     throw new Error('配对证书与主机标识不符。');
   }
-  return { relayHost: destination.hostname, relayPort: Number(destination.port || '443'), certificate: pair.certificate,
+  const origin = 'https://' + destination.hostname + (port === 443 ? '' : ':' + port);
+  return { origin: origin, relayHost: destination.hostname, relayPort: port, certificate: pair.certificate,
     fingerprint: pair.fingerprint, routeToken: pair.routeToken, deviceId: pair.deviceId,
     deviceSecret: pair.deviceSecret, expiresAt: pair.expiresAt };
 }

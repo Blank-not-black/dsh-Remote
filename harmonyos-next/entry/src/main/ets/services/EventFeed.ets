@@ -63,6 +63,10 @@ export class EventFeed {
   }
 
   async run(): Promise<void> {
+    if (this.reader.connection.relayPairing !== undefined) {
+      while (!this.stopped) await this.pollUntil(Date.now() + POLL_BEFORE_RETRY);
+      return;
+    }
     let failures = 0;
     while (!this.stopped) {
       if (failures >= SOCKET_ATTEMPTS) {

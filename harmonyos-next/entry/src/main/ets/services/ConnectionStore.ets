@@ -6,11 +6,13 @@ import type { SessionSort } from './SessionCatalog';
 export interface Connection {
   address: string;
   token: string;
+  relayPairing?: string;
 }
 
 export interface Pairing {
   addresses: string[];
   token: string;
+  relayPairing?: string;
 }
 
 export interface HostProfile extends Pairing {
@@ -21,9 +23,14 @@ export interface HostProfile extends Pairing {
 export interface SavedHosts {
   profiles: HostProfile[];
   activeId: string;
+  relayOrigins?: string[];
 }
 
 export const PAIRING_LINK_KEY = 'remotePairingLink';
+
+export function connectionOrigin(address: string): string {
+  return url.URL.parseURL(address).origin;
+}
 
 export function createConnection(address: string, token: string): Connection {
   const input = address.trim();
@@ -61,7 +68,8 @@ export function parsePairingLink(input: string): Pairing {
 }
 
 export function newHost(pairing: Pairing): HostProfile {
-  return { id: util.generateRandomUUID(), addresses: pairing.addresses, token: pairing.token };
+  return { id: util.generateRandomUUID(), addresses: pairing.addresses, token: pairing.token,
+    relayPairing: pairing.relayPairing };
 }
 
 export class ConnectionStore {

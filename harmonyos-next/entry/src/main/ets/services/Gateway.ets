@@ -1,5 +1,6 @@
 import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
+import { RelayHttp } from './RelayHttp';
 import { Connection } from './ConnectionStore';
 import { ClientResponse, LiveFrame, PendingResponse } from './Interactions';
 import { AssistantSnapshot, LegacyAssistantData } from './AssistantPreview';
@@ -208,6 +209,12 @@ interface Headers {
   'If-Range'?: string;
 }
 
+interface GatewayResponse {
+  responseCode: number;
+  header: Object;
+  result: string | Object | ArrayBuffer;
+}
+
 interface DownloadRange {
   start: number;
   end: number;
@@ -259,7 +266,7 @@ function uploadQuery(target: UploadTarget): string {
     '&session=' + encodeURIComponent(target.session) + '&size=' + target.size;
 }
 
-function responseHeader(response: http.HttpResponse, name: string): string {
+function responseHeader(response: GatewayResponse, name: string): string {
   const headers = response.header as Record<string, string | string[] | number>;
   if (!headers) return '';
   const key = Object.keys(headers).find(key => key.toLowerCase() === name);
@@ -297,12 +304,16 @@ export class GatewayError extends Error {
 export class Gateway {
   readonly connection: Connection;
   private readonly requests: Set<http.HttpRequest> = new Set();
+  private readonly relay?: RelayHttp;
   private receipts: boolean = false;
   private replayReady: boolean = false;
   private closed: boolean = false;
 
   constructor(connection: Connection) {
     this.connection = connection;
+    if (connection.relayPairing !== undefined) {
+      this.relay = new RelayHttp(connection.address, connection.relayPairing);
+    }
   }
 
   get wsReplayReady(): boolean {
@@ -311,6 +322,7 @@ export class Gateway {
 
   close(): void {
     this.closed = true;
+    this.relay?.close();
     this.requests.forEach((request: http.HttpRequest) => request.destroy());
     this.requests.clear();
   }
@@ -323,7 +335,7 @@ export class Gateway {
     return this.decode<T>(response);
   }
 
-  private decode<T>(response: http.HttpResponse): T {
+  private decode<T>(response: GatewayResponse): T {
     if (typeof response.result !== 'string') throw new GatewayError('网关返回了无法读取的数据。');
     try {
       return JSON.parse(response.result) as T;
@@ -333,12 +345,10 @@ export class Gateway {
   }
 
   private async exchange(route: string, options: http.HttpRequestOptions,
-    authenticated: boolean = true, range?: DownloadRange): Promise<http.HttpResponse> {
+    authenticated: boolean = true, range?: DownloadRange): Promise<GatewayResponse> {
     if (this.closed) {
       throw new GatewayError('连接已关闭。');
     }
-    const request = http.createHttp();
-    this.requests.add(request);
     const contentType = options.extraData instanceof ArrayBuffer ? 'application/octet-stream' : 'application/json';
     const headers: Headers = range ? { 'Content-Type': contentType, 'X-Dsh-Remote-Client': 'app',
       Range: 'bytes=' + range.start + '-' + range.end, 'If-Range': range.snapshot.etag } :
@@ -346,18 +356,14 @@ export class Gateway {
     if (authenticated) {
       headers.Authorization = 'Bearer ' + this.connection.token;
     }
-    options.header = headers;
-    options.connectTimeout = 6000;
-    options.maxRedirects = 0;
-    options.usingCache = false;
     try {
-      const response = await request.request(this.connection.address + route, options);
+      const response = await this.exchangeTransport(route, options, headers);
       const status = response.responseCode;
       if (status === 401 || status === 403) {
         throw new GatewayError('网关拒绝了访问，请核对令牌或设备权限。', true, status);
       }
       if (status === 426) {
-        throw new GatewayError('此入口要求专用的加密中转连接。请使用直连地址。', true);
+        throw new GatewayError('此入口需要加密中转配对。请从主机管理页获取设备配对文件。', true, status);
       }
       if (status < 200 || status >= 300) {
         throw new GatewayError('网关返回 HTTP ' + status + '。', status >= 400 && status < 500, status);
@@ -367,7 +373,31 @@ export class Gateway {
       if (error instanceof GatewayError) {
         throw error;
       }
-      throw new GatewayError('无法读取网关响应，请检查网络和主机地址。');
+      throw new GatewayError(this.relay ? '无法连接加密中转，请检查网络、配对有效期和主机状态。' :
+        '无法读取网关响应，请检查网络和主机地址。');
+    }
+  }
+
+  private async exchangeTransport(route: string, options: http.HttpRequestOptions,
+    headers: Headers): Promise<GatewayResponse> {
+    if (this.relay) {
+      const data = options.extraData;
+      const response = await this.relay.request({ method: options.method ?? http.RequestMethod.GET,
+        route: route, headers: headers, body: typeof data === 'string' || data instanceof ArrayBuffer ? data : undefined,
+        timeout: options.readTimeout ?? 15000, maxBytes: options.maxLimit });
+      return { responseCode: response.status, header: response.headers,
+        result: options.expectDataType === http.HttpDataType.ARRAY_BUFFER ? response.body :
+          util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(response.body)) };
+    }
+    const request = http.createHttp();
+    this.requests.add(request);
+    options.header = headers;
+    options.connectTimeout = 6000;
+    options.maxRedirects = 0;
+    options.usingCache = false;
+    try {
+      const response = await request.request(this.connection.address + route, options);
+      return { responseCode: response.responseCode, header: response.header, result: response.result };
     } finally {
       if (this.requests.delete(request)) {
         request.destroy();
@@ -569,6 +599,7 @@ export class Gateway {
   }
 
   async eventSocket(kind: EventChannel, ready: boolean, resume?: HostEventPosition): Promise<EventSocketTarget> {
+    if (this.relay) throw new GatewayError('加密中转使用长轮询接收事件。');
     const headers: SocketHeaders = { 'X-Dsh-Remote-Client': 'app' };
     let address = this.connection.address.replace(/^http/i, 'ws') + '/api/events.' + kind + '?client=app';
     if (ready) address += '&replayReady=1';
