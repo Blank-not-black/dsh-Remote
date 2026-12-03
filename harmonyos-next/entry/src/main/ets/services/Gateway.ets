@@ -21,21 +21,17 @@ import { QueueMutation, QueueView, readQueue } from './SessionQueue';
 import { SearchReply, readSearchReply, searchQueryError } from './SessionSearch';
 import { SubagentCatalog, WireSubagentCatalog, readSubagentCatalog } from './Subagents';
 import { TurnUsage, validBranchTarget, validForkReceiptId } from './TurnBranches';
+import { HandoffPointer, HandoffSession, readHandoff } from './Handoff';
 import { ChangeDiff, ChangeFile, ChangeSummary, TurnChange, WireChangeDiff, WireChangeSummary,
   changesRoute, readChangeDiff, readChangeSummary } from './TurnChanges';
 import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
 
-export interface Session extends CatalogSession {
+export interface Session extends CatalogSession, HandoffSession {
   title?: string;
   name?: string;
   workspace?: string;
-  running?: boolean;
-  origin?: string;
-  readOnly?: boolean;
-  blank?: boolean;
   parentSessionId?: string;
   subagentMode?: string;
-  formatStatus?: string;
   projections?: SessionProjections;
 }
 
@@ -52,6 +48,11 @@ interface SessionProjectionValues {
 
 interface SessionList {
   items: Session[];
+}
+
+interface HandoffReply {
+  ok?: boolean;
+  handoff?: HandoffPointer | null;
 }
 
 export interface Workspace extends CatalogWorkspace {
@@ -829,6 +830,15 @@ export class Gateway {
       throw new GatewayError('网关返回了无法读取的会话列表。');
     }
     return list.items.filter((session: Session) => typeof session?.sessionId === 'string' && session.sessionId.length > 0);
+  }
+
+  async handoff(clientId: string): Promise<HandoffPointer | undefined> {
+    const reply = await this.request<HandoffReply>('/handoff', http.RequestMethod.GET, undefined, 5000, true, 4096);
+    return reply?.ok === true ? readHandoff(reply.handoff, clientId, Date.now()) : undefined;
+  }
+
+  async publishHandoff(pointer: HandoffPointer): Promise<void> {
+    await this.request<HandoffReply>('/handoff', http.RequestMethod.PUT, pointer, 5000, true, 4096);
   }
 
   async workspaces(): Promise<Workspace[]> {

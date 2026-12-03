@@ -4,6 +4,7 @@ import { url, util } from '@kit.ArkTS';
 import type { SessionSort } from './SessionCatalog';
 import { ForkReceiptReference, readForkReceipts } from './TurnBranches';
 import { ScheduleReference, scheduleReference } from './HostSchedule';
+import { validHandoffClientId } from './Handoff';
 
 export interface Connection {
   address: string;
@@ -114,6 +115,36 @@ export class ConnectionStore {
   async saveSessionSort(sort: SessionSort): Promise<void> {
     const storage = await preferences.getPreferences(this.context, 'remote_connection');
     await storage.put('session_sort', sort);
+    await storage.flush();
+  }
+
+  async handoffClientId(): Promise<string> {
+    const storage = await preferences.getPreferences(this.context, 'remote_handoff');
+    const saved = await storage.get('device', '');
+    if (typeof saved === 'string' && validHandoffClientId(saved)) return saved;
+    let id = util.generateRandomUUID();
+    try {
+      const legacy = await preferences.getPreferences(this.context, 'dsh_remote');
+      const client = await legacy.get('client_id', '');
+      if (typeof client === 'string' && validHandoffClientId(client)) id = client;
+    } catch {
+      // A device without legacy preferences starts with its own ID.
+    }
+    await storage.put('device', id);
+    await storage.flush();
+    return id;
+  }
+
+  async loadHandoffDismissal(hostId: string): Promise<string> {
+    const storage = await preferences.getPreferences(this.context, 'remote_handoff');
+    const value = await storage.get('ignored_' + hostId, '');
+    return typeof value === 'string' && value.length <= 512 ? value : '';
+  }
+
+  async saveHandoffDismissal(hostId: string, key?: string): Promise<void> {
+    const storage = await preferences.getPreferences(this.context, 'remote_handoff');
+    if (key) await storage.put('ignored_' + hostId, key);
+    else await storage.delete('ignored_' + hostId);
     await storage.flush();
   }
 

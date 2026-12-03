@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { picker } from '@kit.CoreFileKit';
@@ -49,6 +49,8 @@ import { BranchMarker, BranchPoint, ForkReceiptReference, TurnBranches, TurnResu
 import { TurnResultBar } from '../components/TurnResultBar';
 import { TurnChangesPage } from '../components/TurnChangesPage';
 import { TurnChange, mergeTurnChanges, turnChange } from '../services/TurnChanges';
+import { HandoffCard } from '../components/HandoffCard';
+import { HandoffPointer, freshHandoff, handoffEligible, handoffKey, handoffPublication } from '../services/Handoff';
 
 interface Message extends SearchableMessage {
   user: boolean;
@@ -169,6 +171,9 @@ struct Index {
   @StorageLink(PENDING_NOTICE_KEY) @Watch('receivePendingNotice') private pendingNotice: string = '';
   @StorageLink(TASK_NOTICE_KEY) @Watch('receiveTaskNotice') private taskNotice: string = '';
   @State private connected: boolean = false;
+  @State private handoff?: HandoffPointer = undefined;
+  @State private handoffOpening: boolean = false;
+  @State private handoffNotice: string = '';
   @State private connecting: boolean = false;
   @State private sessions: Session[] = [];
   @State private confirmedBranches: Session[] = [];
@@ -306,6 +311,13 @@ struct Index {
   private searchHistorySnippet: string = '';
   private readHistoryAfterSearch: boolean = false;
   private listGeneration: number = 0;
+  private handoffGeneration: number = 0;
+  private handoffIdentity: Promise<string> = Promise.resolve('');
+  private handoffClientId: string = '';
+  private handoffDismissed: string = '';
+  private handoffUnsupported: boolean = false;
+  private handoffWrites: Promise<void> = Promise.resolve();
+  private handoffDismissWrites: Promise<void> = Promise.resolve();
   private registryGeneration: number = 0;
   private archiveRevision: number = 0;
   private pinRevision: number = 0;
@@ -342,6 +354,7 @@ struct Index {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     void clearSessionZipCache(context.cacheDir);
     this.store = new ConnectionStore(context);
+    this.handoffIdentity = this.store.handoffClientId().catch(() => '');
     this.notices = new RemoteNotices(context);
     this.taskCheckpoint = new TaskCheckpointStore(context);
     void this.restoreSessionSort();
@@ -353,6 +366,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.connectionGeneration++;
+    this.handoffGeneration++;
     this.stopFeeds();
     this.checkpointTasks();
     this.gateway?.close();
@@ -368,12 +382,14 @@ struct Index {
       if (this.showSchedule) this.scheduleRefresh++;
       this.startFeeds(this.gateway);
       void this.refreshSessions();
+      if (!this.active) void this.refreshHandoff();
       if (this.active) void this.refreshHistory(false);
       this.openTaskNotice();
     }
   }
 
   onPageHide(): void {
+    if (this.visible && !this.choosingImages && !this.imageTitle && !this.showFiles) this.publishActiveHandoff();
     this.visible = false;
     this.conversationGeneration++;
     this.stopFeeds();
@@ -588,7 +604,8 @@ struct Index {
       }
       this.connected = true;
       this.openTaskNotice();
-      void this.refreshWorkspaceRegistry();
+      const registry = this.refreshWorkspaceRegistry();
+      void this.initializeHandoff(gateway, saved.id, registry);
       if (this.visible) this.startFeeds(gateway);
     } catch (error) {
       if (generation !== this.connectionGeneration) return;
@@ -606,6 +623,14 @@ struct Index {
     this.gateway?.close();
     this.gateway = undefined;
     this.connected = false;
+    this.handoffGeneration++;
+    this.handoffClientId = '';
+    this.handoffDismissed = '';
+    this.handoffUnsupported = false;
+    this.handoffWrites = Promise.resolve();
+    this.handoff = undefined;
+    this.handoffOpening = false;
+    this.handoffNotice = '';
     this.showFiles = false;
     this.filesPath = '';
     this.planEvents = [];
@@ -703,6 +728,8 @@ struct Index {
       });
       await this.scheduleCheckpointSave;
       await this.store?.saveScheduleReference(id).catch(() => {});
+      await this.handoffDismissWrites;
+      await this.store?.saveHandoffDismissal(id).catch(() => {});
       this.removeHostId = '';
       this.errorText = '';
     } catch {
@@ -975,6 +1002,119 @@ struct Index {
     }
   }
 
+  private async initializeHandoff(gateway: Gateway, hostId: string, registry: Promise<Workspace[] | undefined>): Promise<void> {
+    const generation = this.connectionGeneration;
+    await this.handoffDismissWrites;
+    const clientId = await this.handoffIdentity;
+    const dismissed = await this.store?.loadHandoffDismissal(hostId).catch(() => '');
+    await registry;
+    if (generation !== this.connectionGeneration || this.gateway !== gateway || this.activeHostId !== hostId || !clientId) return;
+    this.handoffClientId = clientId;
+    this.handoffDismissed = dismissed ?? '';
+    await this.refreshHandoff();
+  }
+
+  private unsupportedHandoff(error: Object): boolean {
+    return error instanceof GatewayError && [404, 405, 501].includes(error.status);
+  }
+
+  private async refreshHandoff(): Promise<HandoffPointer | undefined> {
+    const gateway = this.gateway;
+    const clientId = this.handoffClientId;
+    if (!gateway || !this.connected || !clientId) return undefined;
+    const generation = ++this.handoffGeneration;
+    await this.handoffWrites;
+    if (this.gateway !== gateway || generation !== this.handoffGeneration) return undefined;
+    try {
+      const pointer = await gateway.handoff(clientId);
+      if (this.gateway !== gateway || generation !== this.handoffGeneration) return undefined;
+      this.handoffUnsupported = false;
+      this.handoff = pointer && handoffKey(pointer) !== this.handoffDismissed ? pointer : undefined;
+      return this.handoff;
+    } catch (error) {
+      if (this.gateway === gateway && generation === this.handoffGeneration) {
+        this.handoffUnsupported = this.handoffUnsupported || this.unsupportedHandoff(error as Error);
+        this.handoff = undefined;
+      }
+      return undefined;
+    }
+  }
+
+  private publishActiveHandoff(): void {
+    const gateway = this.gateway;
+    const active = this.active;
+    const listed = active && this.findListedSession(active.sessionId);
+    if (!gateway || !this.connected || !active || !listed || this.handoffUnsupported || this.isActiveReadOnly()) return;
+    const pointer = handoffPublication(listed, this.archivedIds.includes(listed.sessionId),
+      this.messages.length > 0 || this.sessionRunning(listed),
+      sessionTitle(listed), deviceInfo.marketName || 'HarmonyOS', this.handoffClientId, Date.now());
+    if (!pointer) return;
+    this.handoffGeneration++;
+    this.handoff = undefined;
+    this.handoffWrites = this.handoffWrites.then(async () => {
+      if (this.gateway !== gateway || this.handoffUnsupported) return;
+      try {
+        await gateway.publishHandoff(pointer);
+      } catch (error) {
+        if (this.gateway === gateway) this.handoffUnsupported = this.unsupportedHandoff(error as Error);
+      }
+    });
+  }
+
+  private handoffSession(pointer?: HandoffPointer): Session | undefined {
+    if (!pointer || !freshHandoff(pointer.at, Date.now())) return undefined;
+    const session = this.findListedSession(pointer.sessionId);
+    return session && handoffEligible(session, this.archivedIds.includes(session.sessionId)) ? session : undefined;
+  }
+
+  private handoffTitle(): string {
+    const session = this.handoffSession(this.handoff);
+    return session?.projections?.values?.title || session?.title || session?.name || this.handoff?.title || '未命名会话';
+  }
+
+  private canOpenHandoff(): boolean {
+    return this.visible && this.connected && !this.showArchived && !this.active && !this.showSearch && !this.showCreate &&
+      !this.showPending && !this.showFiles && !this.showWorkspaceManager && !this.showSchedule &&
+      !this.showNotificationSettings && !this.pairing && !this.relayReview;
+  }
+
+  private async openHandoff(pointer: HandoffPointer): Promise<void> {
+    const gateway = this.gateway;
+    const conversation = this.conversationGeneration;
+    const selected = handoffKey(pointer);
+    if (!gateway || !this.canOpenHandoff() || this.handoffOpening || !this.handoff || handoffKey(this.handoff) !== selected) return;
+    this.handoffOpening = true;
+    this.handoffNotice = '';
+    try {
+      const outcome = await Promise.all([this.refreshHandoff(), this.refreshSessions()]);
+      if (this.gateway !== gateway || conversation !== this.conversationGeneration || !this.canOpenHandoff()) return;
+      const latest = outcome[0];
+      const session = this.handoffSession(latest);
+      if (latest && handoffKey(latest) !== selected) {
+        this.handoffNotice = '其他设备更新了接续记录，请重新选择。';
+      } else if (!outcome[1] || !session) {
+        this.handoffNotice = '暂时无法接续这个会话。';
+      } else {
+        this.handoff = undefined;
+        this.openSession(session);
+      }
+    } finally {
+      if (this.gateway === gateway) this.handoffOpening = false;
+    }
+  }
+
+  private dismissHandoff(pointer: HandoffPointer): void {
+    const key = handoffKey(pointer);
+    const hostId = this.activeHostId;
+    if (!hostId || !this.canOpenHandoff() || !this.handoff || handoffKey(this.handoff) !== key) return;
+    this.handoffDismissed = key;
+    this.handoff = undefined;
+    this.handoffNotice = '';
+    this.handoffDismissWrites = this.handoffDismissWrites.then(async () => {
+      await this.store?.saveHandoffDismissal(hostId, key).catch(() => {});
+    });
+  }
+
   private openWorkspaceManager(): void {
     if (!this.gateway || this.sending || this.sendUncertain || this.createBusy || this.createUnknown) return;
     if (this.showCreate) this.closeCreate();
@@ -1160,7 +1300,9 @@ struct Index {
     this.openSession(target);
   }
 
-  private backToSessions(): void {
+  private backToSessions(publish: boolean = true): void {
+    if (publish) this.publishActiveHandoff();
+    this.handoffNotice = '';
     if (this.active && (this.draft.trim() || this.draftImages.length) && !this.sending && !this.sendUncertain) {
       this.sessionDrafts.set(this.active.sessionId, { text: this.draft, images: this.draftImages });
     }
@@ -1252,6 +1394,7 @@ struct Index {
     }
     this.backToSessions();
     if (reopen) this.showSearch = true;
+    else void this.refreshHandoff();
   }
 
   private subagentRoot(session: Session): SubagentPathEntry {
@@ -1632,7 +1775,10 @@ struct Index {
         this.archiveRevision++;
         this.archivedIds = ids ?? [...this.archivedIds.filter(id => id !== sessionId), sessionId];
         this.archivesKnown = true;
-        if (archive) this.backToSessions();
+        if (archive) {
+          this.backToSessions(false);
+          void this.refreshHandoff();
+        }
         else this.sessionNotice = '会话已恢复。';
       }
       this.closeSessionActions();
@@ -3007,7 +3153,11 @@ struct Index {
           Text(this.showArchived ? '已归档' : '会话').fontSize(30).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
           Text(this.address).fontSize(13).fontColor($r('app.color.muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        Button('刷新').type(ButtonType.Normal).borderRadius(12).onClick(() => { void this.refreshSessions(); })
+        Button('刷新').id('refresh_session_catalog').type(ButtonType.Normal).borderRadius(12).onClick(() => {
+          this.handoffNotice = '';
+          void this.refreshSessions();
+          void this.refreshHandoff();
+        })
         Button('主机').id('host_settings').type(ButtonType.Normal).borderRadius(12).onClick(() => { void this.disconnect(); })
       }.width('100%')
       Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {
@@ -3054,6 +3204,18 @@ struct Index {
           .fontSize(16).fontColor($r('app.color.muted')).padding(24)
       }
       List({ space: 8 }) {
+        if (this.canOpenHandoff() && this.handoff && this.handoffSession(this.handoff)) {
+          ListItem() {
+            HandoffCard({ pointer: this.handoff, title: this.handoffTitle(), opening: this.handoffOpening,
+              onOpen: (pointer: HandoffPointer) => { void this.openHandoff(pointer); },
+              onDismiss: (pointer: HandoffPointer) => this.dismissHandoff(pointer) })
+          }
+        }
+        if (this.canOpenHandoff() && this.handoffNotice) {
+          ListItem() {
+            Text(this.handoffNotice).id('handoff_notice').fontSize(14).fontColor($r('app.color.muted'))
+          }
+        }
         ForEach(this.catalogRows(), (row: CatalogRow) => {
           ListItem() {
             if (row.session) {

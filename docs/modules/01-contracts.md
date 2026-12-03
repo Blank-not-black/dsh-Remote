@@ -160,9 +160,9 @@ generated Remote 的 `api-session/activity(sessionId, updatedAt)` 统一转换�
 网关单条记录式端点，Bearer 鉴权，用于设备间接续提示（"在 xx 设备上打开过"卡片）。只传指针不传消息内容，消息仍走实时通道。
 
 - **PUT**（写方离开会话时调用）：请求体 `{ sessionId, title, device, clientId, at }`——`sessionId` 目标会话 id；`title` 会话显示名；`device` 写方设备名（`deviceInfo.marketName`）；`clientId` 写方客户端 id（`StorageService.getOrCreateClientId`）；`at` 毫秒 epoch。网关整条覆盖存储，7 天过期。
-- **GET**（接收方打开会话列表时调用）：返回记录或 `{}`；客户端必须**按 `clientId` 排除自己写入的记录**，`at` 超过 7 天视为过期忽略。
+- **GET**（接收方打开会话列表时调用）：返回 `{ok: true, handoff: 记录或 null}`。客户端必须**按 `clientId` 排除自己写入的记录**，`at` 超过 7 天视为过期忽略。
 - **DELETE**：清除记录。
-- 消费方：HarmonyOS `models/HandoffState.ets`（解析）+ `components/HandoffCard.ets`（展示）；网关实现见 02-gateway.md §4。
+- 鸿蒙重写端从会话列表核对接续指针，发布数据只包含上述五个字段。重写端的「忽略」按设备和主机保存该条记录的标识。网关实现见 02-gateway.md §4。
 - 兼容约束：字段只增不改语义；旧网关无此端点时客户端必须静默降级（不展示卡片、不报错）。
 
 模型配置沿用 DSH 已声明的设置/凭据服务：`llm.providers` 和 `settings.describe` 读取提供方与设置元数据，`credentials.describe` 只读取“是否已配置”等非秘密状态，`credentials.set/unset` 写入或清除密钥，`settings.mutate` 保存 API 地址、协议和模型目录，`llm.discoverModels` 获取候选模型，`settings.openDocument` 请求 DSH 打开配置文件。客户端不得把 API key 写入 localStorage、URL、二维码、反馈或日志。
