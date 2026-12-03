@@ -127,6 +127,8 @@ DSH RPC 通用请求形态：
 
 `workspace/changes` 只公告所属回合。针对同一会话和回合，以该事件的最大序号为准。Bearer 鉴权的 `GET /api/changes.summary?sessionId=&seq=` 返回文件列表及完整计数，`GET /api/changes.diff?sessionId=&seq=&index=` 返回该列表原始下标对应的文件对比。客户端校验摘要的回合和对比的文件路径。主机快照不可用时，保留历史入口和不可用提示。
 
+`deliverables/presented` 记录 `{turn, callId, files: [{path, description?}]}`。鸿蒙端按事件位置显示交付路径，同一个调用的相同路径去重。相对路径以交付时已知的主机工作目录解析。读取当前文件使用网关已有的 `/fs/preview` 和 `/fs/file`，沿用鉴权、允许根与文件版本校验。
+
 工作区和区内会话的顺序以 `workspace.list` 的 `items` 和各工作区的 `sessionIds` 为准。
 
 | RPC | 请求字段 | 主机行为 |

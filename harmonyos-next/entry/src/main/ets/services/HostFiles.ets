@@ -1,6 +1,13 @@
-export interface HostFileEntry {
+export interface HostFileLink {
   name: string;
   path: string;
+}
+
+export interface HostFileSelection extends HostFileLink {
+  size?: number;
+}
+
+export interface HostFileEntry extends HostFileSelection {
   type: 'dir' | 'file';
   size: number;
   mtimeMs?: number;

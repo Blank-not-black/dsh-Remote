@@ -1,16 +1,22 @@
 import { common } from '@kit.AbilityKit';
 import { fileUri, picker } from '@kit.CoreFileKit';
+import { image } from '@kit.ImageKit';
 import { Connection } from '../services/ConnectionStore';
 import { Gateway, GatewayError } from '../services/Gateway';
 import { FileDownload, StagedFile, removeStaged, saveToDevice } from '../services/FileDownload';
 import { FileUpload, UploadPhase } from '../services/FileUpload';
-import { HostDirectory, HostFileEntry, HostPreview, boundedParent, fileSizeText } from '../services/HostFiles';
+import { HostDirectory, HostFileEntry, HostFileLink, HostFileSelection, HostPreview, boundedParent,
+  fileSizeText } from '../services/HostFiles';
 import { MarkdownView } from './MarkdownView';
+import { previewImageBytes } from '../services/ChatImages';
+
+const DELIVERY_IMAGE_BYTES = 8 * 1024 * 1024;
 
 @Component
 export struct HostFilesPage {
   @Prop connection: Connection = { address: '', token: '' };
   @Prop initialPath: string = '';
+  @Prop initialFile?: HostFileLink = undefined;
   @Prop @Watch('back') backSignal: number = 0;
   @Prop pickingDirectory: boolean = false;
   onExit: () => void = () => {};
@@ -18,8 +24,10 @@ export struct HostFilesPage {
   @State private directory?: HostDirectory = undefined;
   @State private parents: string[] = [];
   @State private rootsVisible: boolean = false;
-  @State private selected?: HostFileEntry = undefined;
+  @State private selected?: HostFileSelection = undefined;
   @State private preview?: HostPreview = undefined;
+  @State private picture?: image.PixelMap = undefined;
+  @State private pictureSize?: number = undefined;
   @State private staged?: StagedFile = undefined;
   @State private loading: boolean = false;
   @State private downloading: boolean = false;
@@ -44,13 +52,19 @@ export struct HostFilesPage {
 
   aboutToAppear(): void {
     this.active = true;
-    void this.openDirectory(this.initialPath, [], !!this.initialPath);
+    if (this.initialFile) {
+      const file: HostFileSelection = { path: this.initialFile.path, name: this.initialFile.name };
+      void this.openFile(file);
+    } else {
+      void this.openDirectory(this.initialPath, [], !!this.initialPath);
+    }
   }
 
   aboutToDisappear(): void {
     this.active = false;
     this.generation++;
     this.reader?.close();
+    this.clearPicture();
     this.transfer?.cancel();
     if (!this.uploadCleaning) void this.upload?.discard().catch(() => {});
     const staged = this.staged;
@@ -105,20 +119,40 @@ export struct HostFilesPage {
       await this.openDirectory(entry.path, this.directory ? [...this.parents, this.directory.path] : []);
       return;
     }
+    await this.openFile(entry);
+  }
+
+  private async openFile(entry: HostFileSelection): Promise<void> {
     const generation = ++this.generation;
     const reader = this.replaceReader();
     this.selected = entry;
     this.preview = undefined;
+    this.clearPicture();
     this.loading = true;
     this.message = '';
+    const picture = !!this.initialFile && /\.(?:png|jpe?g|gif|webp)$/i.test(entry.name);
     try {
-      const preview = await reader.filePreview(entry.path);
-      if (this.current(generation)) this.preview = preview;
+      if (picture) {
+        const snapshot = await reader.fileSnapshot(entry.path);
+        if (!this.current(generation)) return;
+        this.pictureSize = snapshot.size;
+        if (snapshot.size <= 0 || snapshot.size > DELIVERY_IMAGE_BYTES) throw new GatewayError('图片超出预览大小限制。', true, 413);
+        const bytes = await reader.fileRange(entry.path, snapshot, 0, snapshot.size - 1);
+        if (!this.current(generation)) return;
+        const rendered = await previewImageBytes(new Uint8Array(bytes));
+        if (this.current(generation)) this.picture = rendered;
+        else await rendered.release();
+      } else {
+        const preview = await reader.filePreview(entry.path);
+        if (this.current(generation)) this.preview = preview;
+      }
     } catch (error) {
       if (!this.current(generation)) return;
       const status = error instanceof GatewayError ? error.status : 0;
       this.message = status === 415 ? '此文件可下载保存。' :
-        status === 413 ? '文件超过主机的预览大小限制，可下载保存。' : this.error(error);
+        status === 413 ? '文件超过主机的预览大小限制，可下载保存。' :
+        status === 404 && this.initialFile ? '主机上的交付文件已找不到。' :
+        picture && !(error instanceof GatewayError) ? '无法预览此图片，可下载保存。' : this.error(error);
     } finally {
       if (this.current(generation)) this.loading = false;
     }
@@ -144,9 +178,11 @@ export struct HostFilesPage {
       this.reader?.close();
       this.selected = undefined;
       this.preview = undefined;
+      this.clearPicture();
       this.loading = false;
       this.message = '';
       this.clearStage();
+      if (this.initialFile) this.onExit();
     } else if (this.rootsVisible) {
       this.rootsVisible = false;
     } else if (this.parent()) {
@@ -266,6 +302,13 @@ export struct HostFilesPage {
     if (staged) void removeStaged(staged.path);
   }
 
+  private clearPicture(): void {
+    const picture = this.picture;
+    this.picture = undefined;
+    this.pictureSize = undefined;
+    if (picture) void picture.release().catch(() => {});
+  }
+
   private async download(): Promise<void> {
     const entry = this.selected;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
@@ -279,7 +322,7 @@ export struct HostFilesPage {
     this.transfer = transfer;
     this.downloading = true;
     this.downloaded = 0;
-    this.total = entry.size;
+    this.total = entry.size ?? 0;
     this.message = '';
     let completed: StagedFile | undefined;
     try {
@@ -302,7 +345,7 @@ export struct HostFilesPage {
     if (completed && this.current(generation)) await this.exportFile(context, entry, completed);
   }
 
-  private async exportFile(context: common.UIAbilityContext, entry: HostFileEntry, staged: StagedFile): Promise<void> {
+  private async exportFile(context: common.UIAbilityContext, entry: HostFileSelection, staged: StagedFile): Promise<void> {
     const generation = this.generation;
     this.exporting = true;
     this.message = '';
@@ -404,8 +447,14 @@ export struct HostFilesPage {
   private file() {
     if (this.selected) {
       Text(this.selected.name).fontSize(20).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-        .wordBreak(WordBreak.BREAK_WORD).width('100%')
-      Text(fileSizeText(this.selected.size)).fontSize(13).fontColor($r('app.color.muted')).width('100%')
+        .id('host_file_name').wordBreak(WordBreak.BREAK_WORD).width('100%')
+      if (this.initialFile) {
+        Text('主机上的当前版本').fontSize(13).fontColor($r('app.color.muted'))
+      }
+      if (this.selected.size !== undefined || this.preview || this.staged || this.pictureSize !== undefined) {
+        Text(fileSizeText(this.selected.size ?? this.preview?.size ?? this.staged?.size ?? this.pictureSize ?? 0))
+          .fontSize(13).fontColor($r('app.color.muted')).width('100%')
+      }
       Row({ space: 8 }) {
         Button(this.exporting ? '正在保存…' : this.staged ? '选择保存位置' : this.downloading ? '正在下载…' : '下载到设备')
           .id('host_file_download').backgroundColor($r('app.color.accent'))
@@ -423,6 +472,9 @@ export struct HostFilesPage {
       this.status()
       if (this.loading) {
         Text('正在读取预览…').fontSize(14).fontColor($r('app.color.muted'))
+      } else if (this.picture) {
+        Image(this.picture).id('host_delivery_image').accessibilityText(this.selected.name)
+          .width('100%').layoutWeight(1).objectFit(ImageFit.Contain)
       } else if (this.preview) {
         Scroll() {
           Column() {
@@ -445,7 +497,8 @@ export struct HostFilesPage {
     Column({ space: 12 }) {
       Row({ space: 12 }) {
         Button('返回').id('host_files_back').type(ButtonType.Normal).enabled(!this.exporting).onClick(() => this.back())
-        Text(this.pickingDirectory ? '选择主机目录' : '主机文件').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        Text(this.pickingDirectory ? '选择主机目录' : this.initialFile ? '交付文件' : '主机文件').fontSize(24)
+          .fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
       }.width('100%')
       if (this.selected) {
         this.file()

@@ -22,6 +22,7 @@ import { SearchReply, readSearchReply, searchQueryError } from './SessionSearch'
 import { SubagentCatalog, WireSubagentCatalog, readSubagentCatalog } from './Subagents';
 import { TurnUsage, validBranchTarget, validForkReceiptId } from './TurnBranches';
 import { HandoffPointer, HandoffSession, readHandoff } from './Handoff';
+import type { WireDeliveryFile } from './Deliverables';
 import { ChangeDiff, ChangeFile, ChangeSummary, TurnChange, WireChangeDiff, WireChangeSummary,
   changesRoute, readChangeDiff, readChangeSummary } from './TurnChanges';
 import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
@@ -193,6 +194,8 @@ interface EventData extends LegacyAssistantData, PlanLogData {
   message?: NestedMessage;
   source?: MessageSource;
   usage?: TurnUsage;
+  files?: WireDeliveryFile[];
+  cwd?: string;
 }
 
 export interface SessionEvent extends PlanLogEvent {

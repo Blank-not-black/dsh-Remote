@@ -124,6 +124,8 @@ export async function apply(ctx) {
           // Await the real workspace recorder's initial snapshot before editing.
           await fixture.parallel('agent/turn-stopping', { agent, turn: 1 })
           await writeFile(join(${JSON.stringify(diffWorkspace)}, 'fixture reference.txt'), 'after change\\n')
+          session.append('deliverables/presented', { turn: 1, callId: 'fixture-delivered-reference',
+            files: [{ path: 'fixture reference.txt', description: 'Output included in the session' }] })
           session.append('tool/result', { turn: 1, step: 0, message: {
             id: 'fixture-change-result', role: 'tool', source: { kind: 'tool', callId: 'fixture-file-update' },
             toolCallId: 'fixture-file-update', content: [{ type: 'text', text: 'Updated fixture file' }], isError: false,
@@ -296,6 +298,15 @@ export async function apply(ctx) {
       assert.equal(nativeDiff?.kind, 'modified')
       assert.ok(nativeDiff.rows.some(row => row.kind === 'remove' && row.text.includes('before change')))
       assert.ok(nativeDiff.rows.some(row => row.kind === 'add' && row.text.includes('after change')))
+      const deliveryEvent = history.events.map(entry => entry.event || entry).find(event => event.type === 'deliverables/presented')
+      assert.ok(deliveryEvent, 'The real Host history retained the delivery record')
+      const { deliveryNotice, deliveryTarget } = await loadHarmonyService('Deliverables')
+      const delivery = deliveryNotice(deliveryEvent.type, deliveryEvent.seq, deliveryEvent.data.turn,
+        deliveryEvent.data.callId, deliveryEvent.data.files)
+      const deliveryPath = deliveryTarget(delivery.files[0].path, diffWorkspace)
+      const preview = await fetch(base + '/fs/preview?' + new URLSearchParams({ path: deliveryPath.path }), { headers: remoteHeaders })
+      assert.equal(preview.status, 200, await preview.clone().text())
+      assert.equal((await preview.json()).content, 'after change\n')
     })
   }
   await t.test('Host queue snapshot and cross-client Schedule CRUD', { skip: !/^0\.2\.(?:[2-9]|\d{2,})(?:[.-]|$)/.test(installedVersion) }, async () => {

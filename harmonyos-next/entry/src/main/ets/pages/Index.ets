@@ -51,6 +51,9 @@ import { TurnChangesPage } from '../components/TurnChangesPage';
 import { TurnChange, mergeTurnChanges, turnChange } from '../services/TurnChanges';
 import { HandoffCard } from '../components/HandoffCard';
 import { HandoffPointer, freshHandoff, handoffEligible, handoffKey, handoffPublication } from '../services/Handoff';
+import { DeliveredFile, DeliveryDirectory, DeliveryNotice, deliveryDirectory, deliveryNotice, deliveryTarget,
+  distinctDeliveries } from '../services/Deliverables';
+import type { HostFileLink } from '../services/HostFiles';
 
 interface Message extends SearchableMessage {
   user: boolean;
@@ -61,6 +64,7 @@ interface Message extends SearchableMessage {
 interface ChatRow {
   seq: number;
   message?: Message;
+  delivery?: boolean;
 }
 
 interface SessionDraft {
@@ -284,7 +288,12 @@ struct Index {
   @State private refreshingGoal: boolean = false;
   @State private modelsBack: number = 0;
   @State private filesPath: string = '';
+  @State private deliveredFile?: HostFileLink = undefined;
+  @State private deliveryCards: Map<number, DeliveryNotice> = new Map();
   @State private filesBack: number = 0;
+  private deliveryAnchorIndex: number = 0;
+  private readonly deliveryLog: Map<number, DeliveryNotice> = new Map();
+  private readonly deliveryDirectories: Map<number, DeliveryDirectory> = new Map();
   @State private planEvents: PlanObservation[] = [];
   @State private planChanges: PlanChange[] = [];
   @State private planError: string = '';
@@ -633,6 +642,7 @@ struct Index {
     this.handoffNotice = '';
     this.showFiles = false;
     this.filesPath = '';
+    this.deliveredFile = undefined;
     this.planEvents = [];
     this.planChanges = [];
     this.goalEvents = [];
@@ -1322,6 +1332,9 @@ struct Index {
     this.turnResults = new Map();
     this.expandedTurnUsage = [];
     this.chatRows = [];
+    this.deliveryCards = new Map();
+    this.deliveryLog.clear();
+    this.deliveryDirectories.clear();
     this.turnChanges = [];
     this.changesByReply = new Map();
     this.reviewTurn = undefined;
@@ -1605,8 +1618,12 @@ struct Index {
     this.reviewTurn = undefined;
     this.openPendingNotice();
     this.openTaskNotice();
+    this.restoreChatPosition(session, index);
+  }
+
+  private restoreChatPosition(session: Session | undefined, index: number): void {
     setTimeout((): void => {
-      if (this.active === session && !this.showPending && this.reviewTurn === undefined) {
+      if (this.active === session && !this.showPending && !this.showFiles && this.reviewTurn === undefined) {
         this.scroller.scrollToIndex(index, false, ScrollAlign.START);
       }
     }, 30);
@@ -2047,8 +2064,38 @@ struct Index {
   }
 
   private openFiles(path: string = ''): void {
+    this.deliveredFile = undefined;
     this.filesPath = path;
     this.showFiles = true;
+  }
+
+  private openDeliveredFile(seq: number, file: DeliveredFile): void {
+    const session = this.active;
+    const card = this.deliveryCards.get(seq);
+    if (!this.gateway || !session || this.showFiles ||
+      !card?.files.some(item => item.index === file.index && item.path === file.path)) return;
+    const cwd = deliveryDirectory(seq, this.findListedSession(session.sessionId)?.cwd ?? session.cwd ?? '',
+      Array.from(this.deliveryDirectories.values()));
+    const target = deliveryTarget(file.path, cwd);
+    if (!target) {
+      this.sessionNotice = '暂时无法确认此交付文件的主机路径。';
+      return;
+    }
+    this.sessionNotice = '';
+    this.deliveryAnchorIndex = this.chatFirstVisible;
+    this.deliveredFile = target;
+    this.filesPath = '';
+    this.showFiles = true;
+  }
+
+  private closeFiles(): void {
+    const restore = this.deliveredFile !== undefined;
+    const session = this.active;
+    this.showFiles = false;
+    this.deliveredFile = undefined;
+    this.openPendingNotice();
+    this.openTaskNotice();
+    if (restore && session) this.restoreChatPosition(session, this.deliveryAnchorIndex);
   }
 
   private async openCreate(): Promise<void> {
@@ -2218,6 +2265,7 @@ struct Index {
     let ceiling: number | undefined = undefined;
     const markers: BranchMarker[] = [];
     const changes: TurnChange[] = [];
+    let receivedDelivery = false;
     for (const entry of page.events) {
       const event = entry?.event;
       if (!event || !Number.isSafeInteger(event.seq)) continue;
@@ -2228,6 +2276,14 @@ struct Index {
       if (message) rows.set(message.seq, message);
       const change = turnChange(event.type, event.seq, event.data?.turn);
       if (change) changes.push(change);
+      const delivery = deliveryNotice(event.type, event.seq, event.data?.turn, event.data?.callId, event.data?.files);
+      if (delivery) {
+        this.deliveryLog.set(delivery.seq, delivery);
+        receivedDelivery = true;
+      }
+      if (event.type === 'working-directory/change' && typeof event.data?.cwd === 'string' && event.data.cwd) {
+        this.deliveryDirectories.set(event.seq, { seq: event.seq, path: event.data.cwd });
+      }
       const source = event.data?.source ?? event.data?.message?.source;
       if (event.seq >= 0 && (event.type === 'turn/start' || event.type === 'turn/end' || event.type === 'assistant/message' ||
         (event.type === 'user/message' && (!source?.kind || source.kind === 'user')))) {
@@ -2242,7 +2298,12 @@ struct Index {
     this.turnResults = new Map(results.map(result => [result.atSeq, result]));
     this.messages = Array.from(rows.values()).sort((left, right) => left.seq - right.seq);
     const chatRows = this.messages.map((message): ChatRow => ({ seq: message.seq, message: message }));
-    this.chatRows = chatRows.concat(results.map((result): ChatRow => ({ seq: result.atSeq })))
+    if (receivedDelivery) {
+      const notices = distinctDeliveries(Array.from(this.deliveryLog.values()));
+      this.deliveryCards = new Map(notices.map(notice => [notice.seq, notice]));
+    }
+    const deliveryRows = Array.from(this.deliveryCards.keys()).map((seq): ChatRow => ({ seq: seq, delivery: true }));
+    this.chatRows = chatRows.concat(results.map((result): ChatRow => ({ seq: result.atSeq }))).concat(deliveryRows)
       .sort((left, right) => left.seq - right.seq);
     if (changes.length) this.turnChanges = mergeTurnChanges(this.turnChanges, changes);
     if (this.turnChanges.length) {
@@ -3398,6 +3459,28 @@ struct Index {
   }
 
   @Builder
+  private deliveryCard(seq: number) {
+    Column({ space: 8 }) {
+      Text('交付文件').fontSize(14).fontColor($r('app.color.muted'))
+      ForEach(this.deliveryCards.get(seq)?.files ?? [], (file: DeliveredFile) => {
+        Button({ type: ButtonType.Normal, stateEffect: true }) {
+          Column({ space: 4 }) {
+            Text(file.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+              .width('100%').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .wordBreak(WordBreak.BREAK_ALL)
+            if (file.description) {
+              Text(file.description).fontSize(13).fontColor($r('app.color.muted')).width('100%')
+                .maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+          }.width('100%').alignItems(HorizontalAlign.Start).padding(12)
+        }.id('delivered_file_' + seq + '_' + file.index).width('100%').borderRadius(12)
+          .backgroundColor($r('app.color.bubble')).onClick(() => this.openDeliveredFile(seq, file))
+      }, (file: DeliveredFile): string => String(file.index) + ':' + file.path + ':' + file.description)
+    }.id('delivery_card_' + seq).width('91%').constraintSize({ maxWidth: 580 }).alignItems(HorizontalAlign.Start)
+      .padding(12).borderRadius(14).backgroundColor($r('app.color.surface'))
+  }
+
+  @Builder
   private chatMessage(message: Message) {
     Row() {
       Column({ space: 6 }) {
@@ -3539,6 +3622,8 @@ struct Index {
           ListItem() {
             if (row.message) {
               this.chatMessage(row.message)
+            } else if (row.delivery) {
+              this.deliveryCard(row.seq)
             } else {
               TurnResultBar({ result: this.turnResults.get(row.seq), copyText: this.turnResultText(row.seq),
                 expanded: this.expandedTurnUsage.includes(row.seq),
@@ -3688,8 +3773,8 @@ struct Index {
       } else if (this.showCreate) {
         this.createForm()
       } else if (this.showFiles && this.gateway) {
-        HostFilesPage({ connection: this.gateway.connection, initialPath: this.filesPath, backSignal: this.filesBack,
-          onExit: () => { this.showFiles = false; this.openTaskNotice(); } })
+        HostFilesPage({ connection: this.gateway.connection, initialPath: this.filesPath, initialFile: this.deliveredFile,
+          backSignal: this.filesBack, onExit: () => this.closeFiles() })
       } else if (this.showModels && this.gateway && this.active) {
         SessionModelsPage({ gateway: this.gateway, sessionId: this.active.sessionId, readOnly: this.isActiveArchived(),
           backSignal: this.modelsBack, onExit: () => { this.showModels = false; this.openTaskNotice(); } })

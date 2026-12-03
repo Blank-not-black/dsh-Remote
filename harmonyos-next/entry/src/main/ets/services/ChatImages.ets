@@ -56,8 +56,13 @@ export async function previewChatImage(data: string, mediaType?: string, expecte
   const size = imageBytes(data);
   if (!size || (expectedBytes !== undefined && size !== expectedBytes)) throw new Error('图片大小无效。');
   const bytes = new util.Base64Helper().decodeSync(data);
+  if (bytes.length !== size) throw new Error('图片大小无效。');
+  return previewImageBytes(bytes, mediaType);
+}
+
+export async function previewImageBytes(bytes: Uint8Array, mediaType?: string): Promise<image.PixelMap> {
   const format = imageFormat(bytes);
-  if (!format || (mediaType !== undefined && mediaType !== format) || bytes.length !== size) {
+  if (!format || (mediaType !== undefined && mediaType !== format)) {
     throw new Error('图片格式无效。');
   }
   const source = sourceFor(bytes);
