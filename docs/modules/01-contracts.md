@@ -123,6 +123,8 @@ DSH RPC 通用请求形态：
 
 `session.fork` 接收 `{sessionId, atSeq}` 并返回新会话的 `sessionId`。鸿蒙端使用已加载历史中的 `turn/end` 序号作为包含该事件的边界，经 `/api/operations` 提交后只以同一 ID 和方法的回执核对结果。分支操作无需发送消息。
 
+`workspace/changes` 只公告所属回合。针对同一会话和回合，以该事件的最大序号为准。Bearer 鉴权的 `GET /api/changes.summary?sessionId=&seq=` 返回文件列表及完整计数，`GET /api/changes.diff?sessionId=&seq=&index=` 返回该列表原始下标对应的文件对比。客户端校验摘要的回合和对比的文件路径。主机快照不可用时，保留历史入口和不可用提示。
+
 工作区和区内会话的顺序以 `workspace.list` 的 `items` 和各工作区的 `sessionIds` 为准。
 
 | RPC | 请求字段 | 主机行为 |

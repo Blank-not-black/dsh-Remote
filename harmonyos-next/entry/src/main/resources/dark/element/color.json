@@ -31,6 +31,14 @@
     {
       "value": "#293E6C",
       "name": "bubble"
+    },
+    {
+      "value": "#163C32",
+      "name": "diff_add"
+    },
+    {
+      "value": "#492B37",
+      "name": "diff_remove"
     }
   ]
 }

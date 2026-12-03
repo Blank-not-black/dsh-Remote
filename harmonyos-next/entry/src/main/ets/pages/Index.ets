@@ -46,10 +46,13 @@ import { SessionExport, clearSessionZipCache } from '../services/SessionExport';
 import { StagedFile, removeStaged, saveToDevice } from '../services/FileDownload';
 import { sessionZipName } from '../services/SessionZipFormat';
 import { BranchMarker, BranchPoint, ForkReceiptReference, TurnBranches } from '../services/TurnBranches';
+import { TurnChangesPage } from '../components/TurnChangesPage';
+import { TurnChange, mergeTurnChanges, turnChange } from '../services/TurnChanges';
 
 interface Message extends SearchableMessage {
   user: boolean;
   images: ConversationImage[];
+  turn?: number;
 }
 
 interface SessionDraft {
@@ -133,7 +136,8 @@ function toMessage(event: SessionEvent): Message | undefined {
       if (item) images.push(item);
     }
   }
-  return text.trim() || images.length ? { seq: event.seq, user: user, text: text, images: images } : undefined;
+  return text.trim() || images.length ? { seq: event.seq, user: user, text: text, images: images,
+    turn: Number.isSafeInteger(data.turn) ? data.turn : undefined } : undefined;
 }
 
 function sessionTitle(session: Session): string {
@@ -163,6 +167,12 @@ struct Index {
   @State private sessions: Session[] = [];
   @State private confirmedBranches: Session[] = [];
   @State private branchPoints: BranchPoint[] = [];
+  @State private turnChanges: TurnChange[] = [];
+  @State private changesByReply: Map<number, number> = new Map();
+  @State private reviewTurn?: number = undefined;
+  @State private reviewBack: number = 0;
+  private chatFirstVisible: number = 0;
+  private reviewAnchorIndex: number = 0;
   @State private forkChoice?: ForkChoice = undefined;
   @State private forkRuns: ForkRun[] = [];
   @State private archivedIds: string[] = [];
@@ -385,6 +395,10 @@ struct Index {
     }
     if (this.showSchedule) {
       this.scheduleBack++;
+      return true;
+    }
+    if (this.reviewTurn !== undefined) {
+      this.reviewBack++;
       return true;
     }
     if (this.forkChoice) {
@@ -715,7 +729,7 @@ struct Index {
       return;
     }
     if (!this.connected || !this.visible || !this.pendingReady || this.pendingBusy || this.showGoals || this.showQueue || this.forkChoice ||
-      this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule ||
+      this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule || this.reviewTurn !== undefined ||
       this.imageTitle || this.choosingImages) return;
     this.noticeTarget = undefined;
     const request = requestForPendingNotice(target, this.activeHostId, this.pendingRequests);
@@ -743,6 +757,7 @@ struct Index {
     }
     if (!this.connected || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels ||
       this.showGoals || this.showQueue || this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule ||
+      this.reviewTurn !== undefined ||
       this.forkChoice || this.notificationBusy ||
       this.imageTitle || this.choosingImages || this.sending || this.sendUncertain || this.createBusy ||
       this.pendingBusy || this.sessionActionBusy ||
@@ -1155,6 +1170,10 @@ struct Index {
     this.forkChoice = undefined;
     this.turnBranches.clear();
     this.branchPoints = [];
+    this.turnChanges = [];
+    this.changesByReply = new Map();
+    this.reviewTurn = undefined;
+    this.chatFirstVisible = 0;
     this.returnToSearch = false;
     this.searchHistorySnippet = '';
     this.readHistoryAfterSearch = false;
@@ -1408,6 +1427,26 @@ struct Index {
     this.forkChoice = { sourceId: source.sessionId, point: point, summary: message.text.slice(0, 220) };
   }
 
+  private openTurnChanges(turn: number): void {
+    if (!this.gateway || !this.active || this.isActiveRecord() || !this.turnChanges.length) return;
+    if (turn !== 0 && !this.turnChanges.some(change => change.turn === turn)) return;
+    this.reviewAnchorIndex = this.chatFirstVisible;
+    this.reviewTurn = turn;
+  }
+
+  private closeTurnChanges(): void {
+    const session = this.active;
+    const index = this.reviewAnchorIndex;
+    this.reviewTurn = undefined;
+    this.openPendingNotice();
+    this.openTaskNotice();
+    setTimeout((): void => {
+      if (this.active === session && !this.showPending && this.reviewTurn === undefined) {
+        this.scroller.scrollToIndex(index, false, ScrollAlign.START);
+      }
+    }, 30);
+  }
+
   private closeForkChoice(): void {
     this.forkChoice = undefined;
     this.openPendingNotice();
@@ -1425,7 +1464,7 @@ struct Index {
     if (this.active === source && generation === this.conversationGeneration && this.visible && !this.pairing &&
       !this.relayReview && !this.showSearch && !this.showPending && !this.showFiles && !this.showModels &&
       !this.showGoals && !this.showQueue && !this.showSubagents && !this.showSessionActions &&
-      !this.showPlanHistory && !this.showCreate && !this.showNotificationSettings && !this.imageTitle &&
+      !this.showPlanHistory && !this.showCreate && !this.showNotificationSettings && !this.imageTitle && this.reviewTurn === undefined &&
       !this.sending && !this.sendUncertain) {
       this.openSession(branch);
     } else if (this.active === source) {
@@ -2001,7 +2040,8 @@ struct Index {
 
   private applyHistory(page: HistoryPage, older: boolean, initial: boolean): void {
     const previousTail = this.messages[this.messages.length - 1]?.seq ?? -1;
-    const follow = !older && !this.forkChoice && !this.searchHistorySnippet && !this.showSearch && !this.showSubagents && !this.showPending &&
+    const follow = !older && this.reviewTurn === undefined && !this.forkChoice &&
+      !this.searchHistorySnippet && !this.showSearch && !this.showSubagents && !this.showPending &&
       !this.showSessionActions && !this.showPlanHistory &&
       !this.showFiles && !this.showModels && !this.showGoals && !this.showQueue && this.scroller.isAtEnd();
     const rows = new Map<number, Message>();
@@ -2009,6 +2049,7 @@ struct Index {
     let floor: number | undefined = undefined;
     let ceiling: number | undefined = undefined;
     const markers: BranchMarker[] = [];
+    const changes: TurnChange[] = [];
     for (const entry of page.events) {
       const event = entry?.event;
       if (!event || !Number.isSafeInteger(event.seq)) continue;
@@ -2017,6 +2058,8 @@ struct Index {
       this.planLog.add(event);
       const message = toMessage(event);
       if (message) rows.set(message.seq, message);
+      const change = turnChange(event.type, event.seq, event.data?.turn);
+      if (change) changes.push(change);
       const source = event.data?.source ?? event.data?.message?.source;
       if (event.seq >= 0 && (event.type === 'turn/start' || event.type === 'turn/end' || event.type === 'assistant/message' ||
         (event.type === 'user/message' && (!source?.kind || source.kind === 'user')))) {
@@ -2028,6 +2071,19 @@ struct Index {
     this.turnBranches.add(markers, floor, ceiling, older ? this.oldestSeq : undefined);
     this.branchPoints = this.turnBranches.points();
     this.messages = Array.from(rows.values()).sort((left, right) => left.seq - right.seq);
+    if (changes.length) this.turnChanges = mergeTurnChanges(this.turnChanges, changes);
+    if (this.turnChanges.length) {
+      const latestReplies = new Map<number, number>();
+      for (const message of this.messages) {
+        if (!message.user && message.turn !== undefined) latestReplies.set(message.turn, message.seq);
+      }
+      const byReply = new Map<number, number>();
+      for (const change of this.turnChanges) {
+        const reply = latestReplies.get(change.turn);
+        if (reply !== undefined) byReply.set(reply, change.turn);
+      }
+      this.changesByReply = byReply;
+    }
     this.planRecords = this.planLog.records();
     if (this.selectedPlanSeq >= 0 && !this.planRecords.some(record => record.seq === this.selectedPlanSeq)) {
       this.selectedPlanSeq = -1;
@@ -2038,11 +2094,11 @@ struct Index {
       this.hasOlder = page.hasMore === true && floor !== undefined && (!older || previous === undefined || floor < previous);
     }
     const nextTail = this.messages[this.messages.length - 1]?.seq ?? -1;
-    if (!this.forkChoice && !this.searchHistorySnippet && !this.showSearch && !this.showSubagents &&
+    if (this.reviewTurn === undefined && !this.forkChoice && !this.searchHistorySnippet && !this.showSearch && !this.showSubagents &&
       (initial || (follow && nextTail > previousTail))) {
       const session = this.active;
       setTimeout((): void => {
-        if (this.active === session && !this.forkChoice && !this.searchHistorySnippet && !this.showSearch &&
+        if (this.active === session && this.reviewTurn === undefined && !this.forkChoice && !this.searchHistorySnippet && !this.showSearch &&
           !this.showSubagents && !this.showPending &&
           !this.showSessionActions && !this.showPlanHistory &&
           !this.showFiles && !this.showModels && !this.showGoals && !this.showQueue) {
@@ -2127,14 +2183,15 @@ struct Index {
 
   private updatePreview(): void {
     this.previewRevision++;
-    const follow = !!this.active && !this.forkChoice && !this.searchHistorySnippet && !this.showSearch && !this.showSubagents &&
+    const follow = !!this.active && this.reviewTurn === undefined && !this.forkChoice &&
+      !this.searchHistorySnippet && !this.showSearch && !this.showSubagents &&
       !this.showPending && !this.showPlanHistory && !this.showFiles && this.scroller.isAtEnd();
     this.liveAnswer = this.preview.answer();
     this.liveReasoning = this.preview.reasoning();
     if (follow && (this.liveAnswer || this.liveReasoning)) {
       const sessionId = this.active?.sessionId;
       setTimeout((): void => {
-        if (!this.forkChoice && !this.searchHistorySnippet && !this.showSearch && !this.showSubagents &&
+        if (this.reviewTurn === undefined && !this.forkChoice && !this.searchHistorySnippet && !this.showSearch && !this.showSubagents &&
           !this.showPending && !this.showPlanHistory &&
           !this.showFiles && this.active?.sessionId === sessionId) {
           this.scroller.scrollEdge(Edge.Bottom);
@@ -3221,6 +3278,9 @@ struct Index {
         if (this.planRecords.length) {
           Button('历史计划').id('open_plan_history').type(ButtonType.Normal).onClick(() => this.showPlanHistory = true)
         }
+        if (!this.isActiveRecord() && this.turnChanges.length) {
+          Button('回合改动').id('open_turn_changes').type(ButtonType.Normal).onClick(() => this.openTurnChanges(0))
+        }
       }.width('100%')
       this.alert()
       if (this.sessionZip && this.sessionZip.sessionId === this.active?.sessionId) this.zipExportStatus()
@@ -3282,6 +3342,10 @@ struct Index {
                     .fontSize(13).height(30).enabled(!this.sending && !this.sendUncertain && !this.activeFork())
                     .onClick(() => this.chooseFork(message))
                 }
+                if (!this.isActiveRecord() && this.changesByReply.has(message.seq)) {
+                  Button('查看改动').type(ButtonType.Normal).id('changes_from_' + message.seq).fontSize(13).height(30)
+                    .onClick(() => this.openTurnChanges(this.changesByReply.get(message.seq) ?? 0))
+                }
               }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: '91%' }).padding(14).borderRadius(16)
                 .backgroundColor(message.user ? $r('app.color.bubble') : $r('app.color.surface'))
                 .border({ width: message.seq === this.searchHitSeq ? 2 : 0, color: $r('app.color.accent') })
@@ -3309,7 +3373,7 @@ struct Index {
               .alignItems(HorizontalAlign.Start)
           }
         }
-      }.width('100%').layoutWeight(1)
+      }.width('100%').layoutWeight(1).onScrollIndex(first => { if (first >= 0) this.chatFirstVisible = first; })
       if (!this.isActiveReadOnly()) {
         if (this.slashPanel && !this.draftImages.length) this.slashSuggestions()
         ForEach(this.draftImages, (item: DraftImage) => {
@@ -3410,6 +3474,9 @@ struct Index {
           backSignal: this.scheduleBack, hostSignal: this.scheduleRefresh, onExit: () => this.closeSchedule(),
           onCheckpoint: (gateway: Gateway, reference?: ScheduleReference) => this.saveScheduleCheckpoint(gateway, reference),
           onOpenSession: (id: string) => { void this.openScheduleDelivery(id); } })
+      } else if (this.reviewTurn !== undefined && this.gateway && this.active) {
+        TurnChangesPage({ connection: this.gateway.connection, sessionId: this.active.sessionId, changes: this.turnChanges,
+          initialTurn: this.reviewTurn, backSignal: this.reviewBack, onExit: () => this.closeTurnChanges() })
       } else if (this.forkChoice) {
         this.forkConfirmation()
       } else if (this.showSubagents && this.gateway && this.active) {

@@ -21,6 +21,8 @@ import { QueueMutation, QueueView, readQueue } from './SessionQueue';
 import { SearchReply, readSearchReply, searchQueryError } from './SessionSearch';
 import { SubagentCatalog, WireSubagentCatalog, readSubagentCatalog } from './Subagents';
 import { validBranchTarget, validForkReceiptId } from './TurnBranches';
+import { ChangeDiff, ChangeFile, ChangeSummary, TurnChange, WireChangeDiff, WireChangeSummary,
+  changesRoute, readChangeDiff, readChangeSummary } from './TurnChanges';
 import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
 
 export interface Session extends CatalogSession {
@@ -944,6 +946,24 @@ export class Gateway {
       throw new GatewayError('网关返回了无法读取的会话历史。');
     }
     return page;
+  }
+
+  async turnChanges(sessionId: string, change: TurnChange): Promise<ChangeSummary> {
+    const route = changesRoute(sessionId, change.seq);
+    if (!route) throw new GatewayError('回合改动引用无效。', true);
+    const summary = readChangeSummary(await this.request<WireChangeSummary>(route, http.RequestMethod.GET,
+      undefined, 12000, true, 1024 * 1024), change.turn);
+    if (!summary) throw new GatewayError('主机返回的摘要与此回合不匹配，或格式有误。', true);
+    return summary;
+  }
+
+  async turnDiff(sessionId: string, change: TurnChange, file: ChangeFile): Promise<ChangeDiff> {
+    const route = changesRoute(sessionId, change.seq, file.index);
+    if (!route) throw new GatewayError('文件改动引用无效。', true);
+    const diff = readChangeDiff(await this.request<WireChangeDiff>(route, http.RequestMethod.GET,
+      undefined, 15000, true, 8 * 1024 * 1024), file.path);
+    if (!diff) throw new GatewayError('主机返回的对比与此文件不匹配，或格式有误。', true);
+    return diff;
   }
 
   async subagents(parentId: string, ancestors: string[]): Promise<SubagentCatalog> {
