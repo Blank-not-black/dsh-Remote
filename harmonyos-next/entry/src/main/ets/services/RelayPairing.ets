@@ -1,0 +1,90 @@
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { cert } from '@kit.DeviceCertificateKit';
+import { url, util } from '@kit.ArkTS';
+
+export const RELAY_HOST_NAME = 'dsh-remote-e2ee.local';
+export const RELAY_UPGRADE = 'dsh-e2ee-v1';
+export const RELAY_PATH = '/relay/v1/e2ee';
+const DEVICE_PROTOCOL = 'dsh-remote-native-tls13-v2';
+
+interface PairingFile {
+  protocol: string;
+  relayUrl: string;
+  hostname: string;
+  certificate: string;
+  fingerprint: string;
+  routeToken: string;
+  deviceId: string;
+  deviceSecret: string;
+  expiresAt: number;
+}
+
+export interface RelayPairing {
+  relayHost: string;
+  relayPort: number;
+  certificate: string;
+  fingerprint: string;
+  routeToken: string;
+  deviceId: string;
+  deviceSecret: string;
+  expiresAt: number;
+}
+
+function dnsName(value: string): boolean {
+  return value.length <= 253 && value.includes('.') && !/^\d+(\.\d+){3}$/.test(value) &&
+    value.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));
+}
+
+export function certificateNamesHost(peer: cert.X509Cert, host: string): boolean {
+  if (!dnsName(host)) return false;
+  const target = host.toLowerCase();
+  const labels = target.split('.');
+  const wildcard = labels.length >= 3 ? '*.' + labels.slice(1).join('.') : '';
+  for (const raw of peer.getSubjectAltNames().data) {
+    const bytes = raw.length && raw[raw.length - 1] === 0 ? raw.slice(0, -1) : raw;
+    if (!bytes.length || bytes.length > 253 || bytes.some(value => value < 33 || value > 126)) continue;
+    const name = Array.from(bytes).map(value => String.fromCharCode(value)).join('').toLowerCase();
+    if (name !== target && name !== wildcard) continue;
+    const offset = bytes.length < 128 ? 2 : 3;
+    const der = new Uint8Array(bytes.length + offset);
+    der[0] = 0x82;
+    if (offset === 3) der[1] = 0x81;
+    der[offset - 1] = bytes.length;
+    der.set(bytes, offset);
+    if (peer.match({ subjectAlternativeNames: [{ type: cert.GeneralNameType.GENERAL_NAME_TYPE_DNS_NAME, name: der }],
+      matchAllSubjectAltNames: true })) return true;
+  }
+  return false;
+}
+
+export async function certificateFingerprint(peer: cert.X509Cert): Promise<string> {
+  const der = await peer.getEncoded();
+  const md = cryptoFramework.createMd('SHA256');
+  await md.update({ data: der.data });
+  const hash = await md.digest();
+  return Array.from(hash.data).map(value => value.toString(16).padStart(2, '0')).join('');
+}
+
+export async function readRelayPairing(text: string): Promise<RelayPairing> {
+  if (typeof text !== 'string' || text.length < 1 || text.length > 16384) throw new Error('中转配对文件无效。');
+  const pair = JSON.parse(text) as PairingFile;
+  if (!pair || pair.protocol !== DEVICE_PROTOCOL || pair.hostname !== RELAY_HOST_NAME ||
+    typeof pair.relayUrl !== 'string' || !/^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?\/relay\/v1\/e2ee$/i.test(pair.relayUrl) ||
+    typeof pair.certificate !== 'string' || pair.certificate.length > 8192 ||
+    !/^-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*$/.test(pair.certificate) ||
+    typeof pair.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(pair.fingerprint) ||
+    typeof pair.routeToken !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(pair.routeToken) ||
+    typeof pair.deviceId !== 'string' || !/^[a-f0-9]{32}$/.test(pair.deviceId) ||
+    typeof pair.deviceSecret !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(pair.deviceSecret) ||
+    !Number.isSafeInteger(pair.expiresAt) || pair.expiresAt <= Date.now()) throw new Error('中转配对无效或已过期。');
+  const destination = url.URL.parseURL(pair.relayUrl);
+  if (destination.pathname !== RELAY_PATH || !dnsName(destination.hostname)) throw new Error('中转地址无效。');
+  const peer = await cert.createX509Cert({ data: new util.TextEncoder().encodeInto(pair.certificate),
+    encodingFormat: cert.EncodingFormat.FORMAT_PEM });
+  if (!certificateNamesHost(peer, RELAY_HOST_NAME) || await certificateFingerprint(peer) !== pair.fingerprint) {
+    throw new Error('配对证书与主机标识不符。');
+  }
+  return { relayHost: destination.hostname, relayPort: Number(destination.port || '443'), certificate: pair.certificate,
+    fingerprint: pair.fingerprint, routeToken: pair.routeToken, deviceId: pair.deviceId,
+    deviceSecret: pair.deviceSecret, expiresAt: pair.expiresAt };
+}

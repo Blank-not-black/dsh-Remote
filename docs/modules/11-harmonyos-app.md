@@ -22,6 +22,7 @@
 | `components/HostFilesPage.ets` | 主机目录、文本与 Markdown 预览、上传与下载进度以及文件选择和保存 |
 | `services/ConnectionStore.ets` | 规范化 HTTP/HTTPS 网关地址、解析配对链接、在设备 Preferences 保存多主机及上次连接 |
 | `services/Gateway.ets` | 网关健康检查、Bearer RPC、操作回执、`/api/respond`、WebSocket 握手凭证和长轮询请求 |
+| `services/RelayPairing.ets`、`services/RelayChannel.ets` | 解析 v2 中转配对文件，校验外层证书域名与内层 TLS 1.3 证书指纹，提供待接入网关的加密字节流 |
 | `services/EventFeed.ets` | mux / host 双通道 WebSocket、重放、断线重连、长轮询回退与恢复 |
 | `services/HostEventResume.ets` | 验证 host 事件位置并补收连接断开期间的任务状态 |
 | `services/Interactions.ets` | 待处理帧的申请、撤销和基线恢复 |
@@ -104,7 +105,9 @@
 
 无窗口模拟器已验证由系统选择文件、确认前零上传请求、丢失首段回执后从主机偏移续传、最终 SHA-256 与字节一致、同名冲突保留现有文件，以及取消后清理主机分片。
 
-未决事项包括后台接收及加密中转。应用切到后台后暂停实时连接，回到前台后恢复。后台事件投递与后台文件传输需要分别接入系统能力。系统权限和设备兼容性需另做真机验证。详见[华为长时任务指南](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/continuous-task/)。
+重写工程已在无窗口模拟器通过本地 HTTPS 中转夹具和仓库的 `E2eeEndpoint` 验证双层 TLS，逐字节核对了 64 KiB 请求和 256 KiB 响应。配对指纹错误时不建立连接，外层域名错误时不发送路由令牌，内层证书错误时不发送网关令牌或设备凭据。中转端只转发内层 TLS 密文。配对导入入口、网关请求、实时事件和文件传输尚未接入该字节流。
+
+应用切到后台后暂停实时连接，回到前台后恢复。后台事件投递与后台文件传输需要分别接入系统能力。系统权限和设备兼容性需另做真机验证。详见[华为长时任务指南](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/continuous-task/)。
 
 `com.dshremote.app` 使用系统 ArkTS/ArkUI 与 SDK，侧载分发。提供手机和宽屏布局及主要远程会话能力；各端功能存在明确差异，不宣称全面对齐 Android。原长篇模块中的日期记录和技术演进保留在[开发历史](../archive/harmonyos-development-history.md)。
 
