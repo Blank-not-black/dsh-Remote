@@ -115,7 +115,7 @@ DSH RPC 通用请求形态：
 }
 ```
 
-`session.prompt` 必须使用 `{ sessionId, mode: "queue", content: [{ type: "text", text }] }`；带图片时在 `content` 中加入图片块。斜杠命令走插件 `ctx.commands.execute`，不走 DSH API proxy 白名单。
+`session.prompt` 必须使用 `{ sessionId, mode: "queue", content: [{ type: "text", text }] }`；带图片时在 `content` 中加入 `{ type: "image", mediaType, data, name }`，其中 `data` 是原始图片字节的 Base64。只发送图片时可省略文字块。历史图片既可内联，也可由 `attachment` 引用；`session.attachment` 按会话和引用读取。斜杠命令走插件 `ctx.commands.execute`，不走 DSH API proxy 白名单。
 
 网关通过点号 RPC 与 generated slash RPC 双向适配 DSH 版本。在点号 RPC 返回 404/405/501 时，网关只对已知的无副作用或客户端既有 RPC 尝试对应的 slash RPC；成功后切换实时采集器。`/feedback` 只有 `includeDiagnostics: true` 时才把当前脱敏诊断快照交给收集器，客户端默认不勾选。
 

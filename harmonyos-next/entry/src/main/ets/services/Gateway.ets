@@ -10,6 +10,7 @@ import { FileSnapshot, HostDirectory, HostPreview, rangeMatches } from './HostFi
 import { CommandOperation, PlanProjection, samePlanCommand } from './PlanMode';
 import { CatalogSession, CatalogWorkspace, sessionIds } from './SessionCatalog';
 import type { HostEventPosition } from './HostEventResume';
+import { DraftImage, ImageBlock, ImageReference, MAX_VIEW_IMAGE_BYTES, imageBytes, imageReference } from './ChatImageFormat';
 import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
 
 export interface Session extends CatalogSession {
@@ -17,6 +18,9 @@ export interface Session extends CatalogSession {
   name?: string;
   workspace?: string;
   running?: boolean;
+  origin?: string;
+  parentSessionId?: string;
+  subagentMode?: string;
   projections?: SessionProjections;
 }
 
@@ -110,8 +114,7 @@ interface Health {
   capabilities?: HealthCapabilities;
 }
 
-export interface ContentBlock {
-  type: string;
+export interface ContentBlock extends ImageBlock {
   text?: string;
 }
 
@@ -164,6 +167,18 @@ interface HistoryQuery {
   sessionId: string;
   maxMessages: number;
   beforeSeq?: number;
+}
+
+interface AttachmentQuery {
+  sessionId: string;
+  attachment: ImageReference;
+  parentSessionId?: string;
+  subagentMode?: string;
+}
+
+interface AttachmentResult {
+  data: string;
+  attachment?: ImageReference;
 }
 
 interface Prompt {
@@ -330,10 +345,12 @@ export class Gateway {
   }
 
   private async request<T>(route: string, method: http.RequestMethod, body?: Object,
-    readTimeout: number = 15000, authenticated: boolean = true): Promise<T> {
-    const response = await this.exchange(route, { method: method,
+    readTimeout: number = 15000, authenticated: boolean = true, maxBytes?: number): Promise<T> {
+    const options: http.HttpRequestOptions = { method: method,
       extraData: body === undefined ? undefined : JSON.stringify(body), expectDataType: http.HttpDataType.STRING,
-      readTimeout: readTimeout }, authenticated);
+      readTimeout: readTimeout };
+    if (maxBytes !== undefined) options.maxLimit = maxBytes;
+    const response = await this.exchange(route, options, authenticated);
     return this.decode<T>(response);
   }
 
@@ -526,9 +543,9 @@ export class Gateway {
     return response.result.value as T;
   }
 
-  private async rpc<T>(method: string, payload: Object): Promise<T> {
+  private async rpc<T>(method: string, payload: Object, timeout?: number, maxBytes?: number): Promise<T> {
     const body: Envelope = { type: 'client-request', rpcId: util.generateRandomUUID(), method: method, payload: payload };
-    return this.unwrap<T>(await this.request<RpcResponse>('/api/' + method, http.RequestMethod.POST, body));
+    return this.unwrap<T>(await this.request<RpcResponse>('/api/' + method, http.RequestMethod.POST, body, timeout, true, maxBytes));
   }
 
   async sessions(): Promise<Session[]> {
@@ -628,9 +645,34 @@ export class Gateway {
     return new RelayWebSocket(this.relay, target.route, target.headers);
   }
 
-  async send(sessionId: string, text: string, onReceipt: (id: string) => void): Promise<void> {
-    const prompt: Prompt = { sessionId: sessionId, mode: 'queue', content: [{ type: 'text', text: text }] };
+  async send(sessionId: string, text: string, pictures: DraftImage[], onReceipt: (id: string) => void): Promise<void> {
+    const content = pictures.map((item): ContentBlock =>
+      ({ type: 'image', data: item.data, mediaType: item.mediaType, name: item.name }));
+    if (text) content.push({ type: 'text', text: text });
+    const prompt: Prompt = { sessionId: sessionId, mode: 'queue', content: content };
     await this.write<Object>('session.prompt', prompt, onReceipt);
+  }
+
+  async attachment(session: Session, reference: ImageReference): Promise<AttachmentResult> {
+    const expected = imageReference(reference);
+    if (!expected) throw new GatewayError('图片引用无效。', true);
+    const query: AttachmentQuery = { sessionId: session.sessionId, attachment: expected };
+    if (session.origin === 'subagent' && session.parentSessionId) {
+      query.parentSessionId = session.parentSessionId;
+      query.subagentMode = session.subagentMode || 'unknown';
+    }
+    const result = await this.rpc<AttachmentResult>('session.attachment', query, 60000,
+      Math.ceil(MAX_VIEW_IMAGE_BYTES / 3) * 4 + 16384);
+    const size = imageBytes(result?.data);
+    const actual = imageReference(result?.attachment);
+    if (!size || (expected.bytes !== undefined && expected.bytes !== size) ||
+      (result?.attachment !== undefined && (!actual ||
+        actual.attachmentId.replace(/^sha256:/, '') !== expected.attachmentId.replace(/^sha256:/, '') ||
+        (actual.bytes !== undefined && actual.bytes !== size) ||
+        (actual.mediaType && expected.mediaType && actual.mediaType !== expected.mediaType)))) {
+      throw new GatewayError('主机返回的图片与会话记录不符。');
+    }
+    return { data: result.data, attachment: actual ?? expected };
   }
 
   async models(sessionId: string): Promise<ModelCatalog> {

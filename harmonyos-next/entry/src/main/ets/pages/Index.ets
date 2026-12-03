@@ -3,6 +3,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { picker } from '@kit.CoreFileKit';
+import { image } from '@kit.ImageKit';
 import { ConnectionStore, HostProfile, PAIRING_LINK_KEY, Pairing, connectionOrigin, createConnection, newHost,
   parsePairingLink } from '../services/ConnectionStore';
 import { RelayPairingReview, readRelayPairingFile } from '../services/RelayPairing';
@@ -23,11 +24,19 @@ import { PENDING_NOTICE_KEY, TASK_NOTICE_KEY, PendingNoticeTarget, TaskNoticeTar
 import { RemoteNotices } from '../services/RemoteNotices';
 import { TaskReminders, TaskResult } from '../services/TaskReminders';
 import { HostEventResume } from '../services/HostEventResume';
+import { ConversationImage, DraftImage, MAX_DRAFT_IMAGES, MAX_DRAFT_IMAGE_BYTES, conversationImage } from '../services/ChatImageFormat';
+import { previewChatImage, readDraftImage } from '../services/ChatImages';
 
 interface Message {
   seq: number;
   user: boolean;
   text: string;
+  images: ConversationImage[];
+}
+
+interface SessionDraft {
+  text: string;
+  images: DraftImage[];
 }
 
 interface RunningState {
@@ -68,7 +77,15 @@ function toMessage(event: SessionEvent): Message | undefined {
   const content = data.message?.content ?? data.content;
   const text = Array.isArray(content) ? content.filter(block => block?.type === 'text' && typeof block.text === 'string')
     .map(block => block.text).join('\n\n') : (typeof data.text === 'string' ? data.text : '');
-  return text.trim() ? { seq: event.seq, user: user, text: text } : undefined;
+  const images: ConversationImage[] = [];
+  if (Array.isArray(content)) {
+    for (const block of content) {
+      if (block?.type !== 'image') continue;
+      const item = conversationImage(block);
+      if (item) images.push(item);
+    }
+  }
+  return text.trim() || images.length ? { seq: event.seq, user: user, text: text, images: images } : undefined;
 }
 
 function sessionTitle(session: Session): string {
@@ -109,6 +126,11 @@ struct Index {
   @State private active: Session | undefined = undefined;
   @State private messages: Message[] = [];
   @State private draft: string = '';
+  @State private draftImages: DraftImage[] = [];
+  @State private choosingImages: boolean = false;
+  @State private imageTitle: string = '';
+  @State private imageError: string = '';
+  @State private imagePixel?: image.PixelMap = undefined;
   @State private errorText: string = '';
   @State private syncText: string = '';
   @State private loading: boolean = false;
@@ -188,7 +210,10 @@ struct Index {
   private visible: boolean = true;
   private oldestSeq: number | undefined = undefined;
   private readonly scroller: Scroller = new Scroller();
-  private readonly sessionDrafts: Map<string, string> = new Map();
+  private readonly sessionDrafts: Map<string, SessionDraft> = new Map();
+  private imageGeneration: number = 0;
+  private imagePickerGeneration: number = 0;
+  private imageReader?: Gateway;
   private readonly preview: AssistantPreview = new AssistantPreview();
   private readonly planLog: PlanHistory = new PlanHistory();
 
@@ -207,6 +232,8 @@ struct Index {
     this.connectionGeneration++;
     this.stopFeeds();
     this.gateway?.close();
+    this.closeImage();
+    this.imagePickerGeneration++;
   }
 
   onPageShow(): void {
@@ -226,6 +253,10 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.imageTitle) {
+      this.closeImage(true);
+      return true;
+    }
     if (this.relayReview) {
       this.cancelRelayPairing();
       return true;
@@ -497,7 +528,7 @@ struct Index {
       this.noticeTarget = undefined;
       return;
     }
-    if (!this.connected || !this.visible || !this.pendingReady || this.pendingBusy) return;
+    if (!this.connected || !this.visible || !this.pendingReady || this.pendingBusy || this.imageTitle || this.choosingImages) return;
     this.noticeTarget = undefined;
     const request = requestForPendingNotice(target, this.activeHostId, this.pendingRequests);
     this.openPending(target.sessionId);
@@ -523,7 +554,8 @@ struct Index {
       return;
     }
     if (!this.connected || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels || this.notificationBusy ||
-      this.sending || this.sendUncertain || this.createBusy || this.pendingBusy || this.sessionActionBusy ||
+      this.imageTitle || this.choosingImages || this.sending || this.sendUncertain || this.createBusy ||
+      this.pendingBusy || this.sessionActionBusy ||
       this.sessionActionUncertain) return;
     const session = this.sessions.find(item => item.sessionId === target.sessionId);
     if (!session) return;
@@ -707,9 +739,12 @@ struct Index {
   }
 
   private backToSessions(): void {
-    if (this.active && this.draft.trim() && !this.sending && !this.sendUncertain) {
-      this.sessionDrafts.set(this.active.sessionId, this.draft);
+    if (this.active && (this.draft.trim() || this.draftImages.length) && !this.sending && !this.sendUncertain) {
+      this.sessionDrafts.set(this.active.sessionId, { text: this.draft, images: this.draftImages });
     }
+    this.closeImage();
+    this.choosingImages = false;
+    this.imagePickerGeneration++;
     this.historyGeneration++;
     this.showModels = false;
     this.active = undefined;
@@ -721,6 +756,7 @@ struct Index {
     this.oldestSeq = undefined;
     this.hasOlder = false;
     this.draft = '';
+    this.draftImages = [];
     this.loading = false;
     this.sending = false;
     this.sendUncertain = false;
@@ -738,7 +774,9 @@ struct Index {
     if (this.active?.sessionId === session.sessionId) return;
     this.backToSessions();
     this.active = session;
-    this.draft = this.sessionDrafts.get(session.sessionId) ?? '';
+    const draft = this.sessionDrafts.get(session.sessionId);
+    this.draft = draft?.text ?? '';
+    this.draftImages = draft?.images ?? [];
     this.sessionDrafts.delete(session.sessionId);
     void this.refreshHistory(false);
   }
@@ -1359,17 +1397,20 @@ struct Index {
     const gateway = this.gateway;
     const session = this.active;
     const text = this.draft.trim();
-    if (!gateway || !session || !text || this.sending || this.sendUncertain || this.isActiveArchived()) return;
+    const pictures = this.draftImages;
+    if (!gateway || !session || (!text && !pictures.length) || this.choosingImages ||
+      this.sending || this.sendUncertain || this.isActiveArchived()) return;
     this.sending = true;
     this.sessionNotice = '';
     this.errorText = '';
     this.receiptId = '';
     try {
-      await gateway.send(session.sessionId, text, (id: string) => {
+      await gateway.send(session.sessionId, text, pictures, (id: string) => {
         if (this.gateway === gateway && this.active === session) this.receiptId = id;
       });
       if (this.gateway === gateway && this.active === session) {
         if (this.draft.trim() === text) this.draft = '';
+        this.draftImages = [];
         this.receiptId = '';
         await this.refreshHistory(false);
         if (this.gateway === gateway && this.active === session) this.scroller.scrollEdge(Edge.Bottom);
@@ -1386,6 +1427,92 @@ struct Index {
         this.sending = false;
         this.openTaskNotice();
       }
+    }
+  }
+
+  private async chooseImages(): Promise<void> {
+    if (!this.active || this.choosingImages || this.sending || this.sendUncertain || this.isActiveArchived() ||
+      this.draftImages.length >= MAX_DRAFT_IMAGES) return;
+    const generation = ++this.imagePickerGeneration;
+    this.choosingImages = true;
+    this.errorText = '';
+    const selected = this.draftImages.slice();
+    let remaining = MAX_DRAFT_IMAGE_BYTES - selected.reduce((total, item) => total + item.size, 0);
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const options = new picker.DocumentSelectOptions();
+      options.maxSelectNumber = MAX_DRAFT_IMAGES - selected.length;
+      options.fileSuffixFilters = ['图片|.png,.jpg,.jpeg,.gif,.webp'];
+      const uris = await new picker.DocumentViewPicker(context).select(options);
+      for (const uri of uris.slice(0, options.maxSelectNumber)) {
+        if (generation !== this.imagePickerGeneration) return;
+        try {
+          const draft = await readDraftImage(uri, remaining);
+          selected.push(draft);
+          remaining -= draft.size;
+        } catch (error) {
+          if (generation === this.imagePickerGeneration) {
+            this.errorText = error instanceof Error && /^[\u4e00-\u9fff]/.test(error.message) ? error.message :
+              '有一张图片无法添加。';
+          }
+        }
+      }
+      if (generation === this.imagePickerGeneration) this.draftImages = selected;
+    } catch {
+      if (generation === this.imagePickerGeneration) this.errorText = '无法打开图片选择器。';
+    } finally {
+      if (generation === this.imagePickerGeneration) {
+        this.choosingImages = false;
+        this.openPendingNotice();
+        this.openTaskNotice();
+      }
+    }
+  }
+
+  private async openImage(item: ConversationImage): Promise<void> {
+    const session = this.active;
+    const gateway = this.gateway;
+    if (!session || !gateway || this.imageTitle) return;
+    const generation = ++this.imageGeneration;
+    this.imageTitle = item.name;
+    this.imageError = '';
+    let reader: Gateway | undefined;
+    try {
+      let data = item.data ?? '';
+      let mediaType = item.mediaType;
+      let expected = item.attachment?.bytes;
+      if (item.attachment) {
+        reader = new Gateway(gateway.connection);
+        this.imageReader = reader;
+        const result = await reader.attachment(session, item.attachment);
+        if (generation !== this.imageGeneration) return;
+        data = result.data;
+        mediaType = result.attachment?.mediaType;
+        expected = result.attachment?.bytes ?? expected;
+      }
+      const pixel = await previewChatImage(data, mediaType, expected);
+      if (generation === this.imageGeneration) this.imagePixel = pixel;
+      else void pixel.release().catch(() => {});
+    } catch {
+      if (generation === this.imageGeneration) this.imageError = '无法预览这张图片。';
+    } finally {
+      reader?.close();
+      if (this.imageReader === reader) this.imageReader = undefined;
+    }
+  }
+
+  private closeImage(resumeNotices: boolean = false): void {
+    this.imageGeneration++;
+    this.imageReader?.close();
+    this.imageReader = undefined;
+    const pixel = this.imagePixel;
+    this.imagePixel = undefined;
+    this.imageTitle = '';
+    this.imageError = '';
+    if (pixel) void pixel.release().catch(() => {});
+    if (resumeNotices) {
+      this.openPendingNotice();
+      this.openTaskNotice();
     }
   }
 
@@ -1870,7 +1997,7 @@ struct Index {
         }
         if (this.messages.length === 0 && !this.liveAnswer && !this.liveReasoning) {
           ListItem() {
-            Text(this.loading ? '正在载入会话…' : '这段会话暂无文本消息')
+            Text(this.loading ? '正在载入会话…' : '这段会话暂无消息')
               .fontSize(15).fontColor($r('app.color.muted')).padding(14)
           }
         }
@@ -1879,7 +2006,12 @@ struct Index {
             Row() {
               Column({ space: 6 }) {
                 Text(message.user ? '我' : 'DSH').fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
-                MarkdownView({ source: message.text, viewId: 'message_' + message.seq })
+                if (message.text) MarkdownView({ source: message.text, viewId: 'message_' + message.seq })
+                ForEach(message.images, (item: ConversationImage, index: number) => {
+                  Button('图片 · ' + item.name).type(ButtonType.Normal).borderRadius(10)
+                    .id('chat_image_' + message.seq + '_' + index)
+                    .onClick(() => { void this.openImage(item); })
+                }, (item: ConversationImage, index: number) => index + ':' + item.name)
               }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: '91%' }).padding(14).borderRadius(16)
                 .backgroundColor(message.user ? $r('app.color.bubble') : $r('app.color.surface'))
             }.width('100%').justifyContent(message.user ? FlexAlign.End : FlexAlign.Start)
@@ -1908,11 +2040,24 @@ struct Index {
         }
       }.width('100%').layoutWeight(1)
       if (!this.isActiveArchived()) {
+        ForEach(this.draftImages, (item: DraftImage) => {
+          Row({ space: 8 }) {
+            Button(item.name).type(ButtonType.Normal).layoutWeight(1).id('draft_image_' + item.id)
+              .onClick(() => { void this.openImage({ name: item.name, mediaType: item.mediaType, data: item.data }); })
+            Button('移除').type(ButtonType.Normal).id('remove_draft_image_' + item.id)
+              .accessibilityText('移除 ' + item.name).enabled(!this.choosingImages && !this.sending && !this.sendUncertain)
+              .onClick(() => this.draftImages = this.draftImages.filter(picture => picture.id !== item.id))
+          }.width('100%')
+        }, (item: DraftImage) => item.id)
         Row({ space: 8 }) {
+          Button('图片').type(ButtonType.Normal).id('pick_chat_image')
+            .enabled(!this.choosingImages && !this.sending && !this.sendUncertain && this.draftImages.length < MAX_DRAFT_IMAGES)
+            .onClick(() => { void this.chooseImages(); })
           TextArea({ text: this.draft, placeholder: '发给 DSH' }).id('composer').layoutWeight(1)
             .constraintSize({ minHeight: 46, maxHeight: 108 }).onChange(value => this.draft = value)
           Button(this.sending ? '发送中…' : '发送').id('send_prompt').backgroundColor($r('app.color.accent'))
-            .enabled(!!this.draft.trim() && !this.sending && !this.sendUncertain).onClick(() => { void this.send(); })
+            .enabled((!!this.draft.trim() || this.draftImages.length > 0) && !this.choosingImages &&
+              !this.sending && !this.sendUncertain).onClick(() => { void this.send(); })
         }.width('100%').alignItems(VerticalAlign.Bottom)
       }
     }.width('100%').height('100%').constraintSize({ maxWidth: 760 }).padding(16)
@@ -1942,7 +2087,28 @@ struct Index {
     }.width('100%').height('100%').justifyContent(FlexAlign.Center)
   }
 
-  build() {
+  @Builder
+  private imageViewer() {
+    Column({ space: 16 }) {
+      Row({ space: 12 }) {
+        Button('关闭').type(ButtonType.Normal).borderRadius(12).id('close_chat_image')
+          .onClick(() => this.closeImage(true))
+        Text(this.imageTitle).fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+          .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+      }.width('100%')
+      if (this.imagePixel) {
+        Image(this.imagePixel).id('chat_image_pixels').objectFit(ImageFit.Contain).width('100%').layoutWeight(1)
+          .accessibilityText(this.imageTitle)
+      } else {
+        Text(this.imageError || '正在读取图片…').id('chat_image_status').width('100%').layoutWeight(1)
+          .fontSize(16).fontColor(this.imageError ? $r('app.color.danger') : $r('app.color.muted'))
+          .textAlign(TextAlign.Center)
+      }
+    }.width('100%').height('100%').padding(18).backgroundColor($r('app.color.canvas')).id('chat_image_viewer')
+  }
+
+  @Builder
+  private mainPage() {
     Column() {
       if (this.relayReview) {
         Scroll() {
@@ -1987,7 +2153,14 @@ struct Index {
       } else {
         this.sessionBrowser()
       }
-    }.width('100%').height('100%').backgroundColor($r('app.color.canvas'))
+    }.width('100%').height('100%').backgroundColor($r('app.color.canvas')).enabled(!this.imageTitle)
+  }
+
+  build() {
+    Stack() {
+      this.mainPage()
+      if (this.imageTitle) this.imageViewer()
+    }.width('100%').height('100%')
       .onSizeChange((_previous: SizeOptions, current: SizeOptions) => {
         const wide = Number(current.width) >= WIDE_LAYOUT_WIDTH;
         if (wide !== this.wideLayout) this.wideLayout = wide;
