@@ -14,6 +14,9 @@ import { SessionAction, SessionActions } from '../components/SessionActions';
 import { SessionModelsPage } from '../components/SessionModelsPage';
 import { SessionGoalPage } from '../components/SessionGoalPage';
 import { SessionQueuePage } from '../components/SessionQueuePage';
+import { SessionSearchPage } from '../components/SessionSearchPage';
+import { SEARCH_OLDER_PAGES, SearchCatalogEntry, SearchMemory, SearchResult, SearchableMessage,
+  searchSnippetSeq } from '../services/SessionSearch';
 import { QueueFeed, QueueObservation, QueueRisk, queueIsOlder, readQueue } from '../services/SessionQueue';
 import { GoalMutation, GoalObservation, GoalProjection, GoalRef, GoalWire, GoalWrite, canChangeGoal,
   goalOutcomeMatches, newerGoal, readGoal } from '../services/SessionGoals';
@@ -36,10 +39,8 @@ import { SessionExport, clearSessionZipCache } from '../services/SessionExport';
 import { StagedFile, removeStaged, saveToDevice } from '../services/FileDownload';
 import { sessionZipName } from '../services/SessionZipFormat';
 
-interface Message {
-  seq: number;
+interface Message extends SearchableMessage {
   user: boolean;
-  text: string;
   images: ConversationImage[];
 }
 
@@ -204,6 +205,11 @@ struct Index {
   @State private showModels: boolean = false;
   @State private showGoals: boolean = false;
   @State private showQueue: boolean = false;
+  @State private showSearch: boolean = false;
+  @State private returnToSearch: boolean = false;
+  @State private searchMemory: SearchMemory = { draft: '', workspace: '', includeArchived: false };
+  @State private searchHitSeq: number = -1;
+  @State private searchHistoryStatus: string = '';
   @State private queueBack: number = 0;
   @State private queueFeed: QueueFeed = { epoch: 0, sessions: [] };
   @State private queueRisks: QueueRisk[] = [];
@@ -232,6 +238,9 @@ struct Index {
   private gateway?: Gateway;
   private connectionGeneration: number = 0;
   private historyGeneration: number = 0;
+  private searchOpenGeneration: number = 0;
+  private searchHistorySnippet: string = '';
+  private readHistoryAfterSearch: boolean = false;
   private listGeneration: number = 0;
   private registryGeneration: number = 0;
   private archiveRevision: number = 0;
@@ -312,6 +321,10 @@ struct Index {
       this.cancelPairing();
       return true;
     }
+    if (this.showSearch) {
+      this.closeSearch();
+      return true;
+    }
     if (this.showFiles) {
       this.filesBack++;
       return true;
@@ -349,7 +362,7 @@ struct Index {
       return true;
     }
     if (!this.active) return false;
-    this.backToSessions();
+    this.backFromConversation();
     return true;
   }
 
@@ -490,6 +503,9 @@ struct Index {
     this.planChanges = [];
     this.goalEvents = [];
     this.goalWrites = [];
+    this.showSearch = false;
+    this.searchOpenGeneration++;
+    this.searchMemory = { draft: '', workspace: '', includeArchived: false };
     this.queueFeed = { epoch: 0, sessions: [] };
     this.queueRisks = [];
     this.slashRuns = [];
@@ -589,7 +605,7 @@ struct Index {
       this.noticeTarget = undefined;
       return;
     }
-    if (!this.connected || !this.visible || !this.pendingReady || this.pendingBusy || this.showGoals || this.showQueue ||
+    if (!this.connected || !this.visible || !this.pendingReady || this.pendingBusy || this.showGoals || this.showQueue || this.showSearch ||
       this.imageTitle || this.choosingImages) return;
     this.noticeTarget = undefined;
     const request = requestForPendingNotice(target, this.activeHostId, this.pendingRequests);
@@ -616,7 +632,7 @@ struct Index {
       return;
     }
     if (!this.connected || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels ||
-      this.showGoals || this.showQueue || this.notificationBusy ||
+      this.showGoals || this.showQueue || this.showSearch || this.notificationBusy ||
       this.imageTitle || this.choosingImages || this.sending || this.sendUncertain || this.createBusy ||
       this.pendingBusy || this.sessionActionBusy ||
       this.sessionActionUncertain) return;
@@ -818,6 +834,11 @@ struct Index {
     this.slashPanel = false;
     this.slashRows = [];
     this.historyGeneration++;
+    this.returnToSearch = false;
+    this.searchHistorySnippet = '';
+    this.readHistoryAfterSearch = false;
+    this.searchHitSeq = -1;
+    this.searchHistoryStatus = '';
     this.showModels = false;
     this.showGoals = false;
     this.showQueue = false;
@@ -846,15 +867,70 @@ struct Index {
     this.closeSessionActions();
   }
 
-  private openSession(session: Session): void {
-    if (this.active?.sessionId === session.sessionId) return;
-    this.backToSessions();
-    this.active = session;
-    const draft = this.sessionDrafts.get(session.sessionId);
-    this.draft = draft?.text ?? '';
-    this.draftImages = draft?.images ?? [];
-    this.sessionDrafts.delete(session.sessionId);
+  private openSession(session: Session, snippet?: string): void {
+    if (this.active?.sessionId !== session.sessionId) {
+      this.backToSessions();
+      this.active = session;
+      const draft = this.sessionDrafts.get(session.sessionId);
+      this.draft = draft?.text ?? '';
+      this.draftImages = draft?.images ?? [];
+      this.sessionDrafts.delete(session.sessionId);
+    } else if (snippet === undefined) {
+      return;
+    }
+    this.searchHistorySnippet = snippet ?? '';
+    this.searchHistoryStatus = snippet ? '正在定位搜索命中…' : '';
+    this.searchHitSeq = -1;
+    this.loading = false;
     void this.refreshHistory(false);
+  }
+
+  private backFromConversation(): void {
+    const reopen = this.returnToSearch;
+    this.backToSessions();
+    if (reopen) this.showSearch = true;
+  }
+
+  private searchCatalog(): SearchCatalogEntry[] {
+    return this.sessions.map((session): SearchCatalogEntry => ({
+      sessionId: session.sessionId, title: sessionTitle(session), workspaceId: session.workspaceId, cwd: session.cwd,
+      blank: session.blank, origin: session.origin
+    }));
+  }
+
+  private openSearch(): void {
+    if (this.sending || this.sendUncertain) return;
+    if (!this.searchMemory.draft && this.showArchived) {
+      this.searchMemory = { draft: '', workspace: '', includeArchived: true };
+    }
+    this.showSearch = true;
+  }
+
+  private closeSearch(): void {
+    this.searchOpenGeneration++;
+    this.showSearch = false;
+    this.openPendingNotice();
+    this.openTaskNotice();
+  }
+
+  private async openSearchResult(result: SearchResult): Promise<boolean> {
+    const gateway = this.gateway;
+    if (!gateway || !this.showSearch || this.sending || this.sendUncertain) return false;
+    const request = ++this.searchOpenGeneration;
+    let session = this.sessions.find(row => row.sessionId === result.sessionId);
+    if (!session) {
+      await this.refreshSessions();
+      session = this.sessions.find(row => row.sessionId === result.sessionId);
+    } else if (!this.archivesKnown) {
+      await this.refreshWorkspaceRegistry();
+    }
+    if (this.gateway !== gateway || !this.showSearch || this.pairing || this.relayReview ||
+      request !== this.searchOpenGeneration) return false;
+    this.showSearch = false;
+    const selected: Session = session ?? { sessionId: result.sessionId, title: result.title };
+    this.openSession(selected, result.snippet);
+    this.returnToSearch = true;
+    return true;
   }
 
   private catalogRows(): CatalogRow[] {
@@ -1386,7 +1462,8 @@ struct Index {
 
   private applyHistory(page: HistoryPage, older: boolean, initial: boolean): void {
     const previousTail = this.messages[this.messages.length - 1]?.seq ?? -1;
-    const follow = !older && !this.showPending && !this.showSessionActions && !this.showPlanHistory &&
+    const follow = !older && !this.searchHistorySnippet && !this.showSearch && !this.showPending &&
+      !this.showSessionActions && !this.showPlanHistory &&
       !this.showFiles && !this.showModels && !this.showGoals && !this.showQueue && this.scroller.isAtEnd();
     const rows = new Map<number, Message>();
     this.messages.forEach(message => rows.set(message.seq, message));
@@ -1410,10 +1487,11 @@ struct Index {
       this.hasOlder = page.hasMore === true && floor !== undefined && (!older || previous === undefined || floor < previous);
     }
     const nextTail = this.messages[this.messages.length - 1]?.seq ?? -1;
-    if (initial || (follow && nextTail > previousTail)) {
+    if (!this.searchHistorySnippet && !this.showSearch && (initial || (follow && nextTail > previousTail))) {
       const session = this.active;
       setTimeout((): void => {
-        if (this.active === session && !this.showPending && !this.showSessionActions && !this.showPlanHistory &&
+        if (this.active === session && !this.searchHistorySnippet && !this.showSearch && !this.showPending &&
+          !this.showSessionActions && !this.showPlanHistory &&
           !this.showFiles && !this.showModels && !this.showGoals && !this.showQueue) {
           this.scroller.scrollEdge(Edge.Bottom);
         }
@@ -1425,6 +1503,10 @@ struct Index {
     const gateway = this.gateway;
     const session = this.active;
     if (!gateway || !session || (older && (this.loading || !this.hasOlder))) return;
+    if (this.searchHistorySnippet && this.loading) {
+      this.readHistoryAfterSearch = true;
+      return;
+    }
     const generation = ++this.historyGeneration;
     const previewRevision = this.previewRevision;
     const initial = this.oldestSeq === undefined;
@@ -1441,25 +1523,66 @@ struct Index {
         }
         if ((!older && this.previewRevision === previewRevision && this.preview.replace(page)) || committed) this.updatePreview();
         if (!this.showPending && !this.sendUncertain && !this.sending) this.errorText = '';
+        if (!older && this.searchHistorySnippet) await this.locateSearchMessage(gateway, session, generation);
       }
     } catch (error) {
-      if (!this.showPending && this.gateway === gateway && generation === this.historyGeneration) {
-        this.errorText = error instanceof GatewayError ? error.message : '无法更新会话历史。';
+      if (this.gateway === gateway && generation === this.historyGeneration) {
+        if (!this.showPending) this.errorText = error instanceof GatewayError ? error.message : '无法更新会话历史。';
+        if (this.searchHistorySnippet) this.searchHistoryStatus = '暂时无法读取历史以定位命中。';
+        this.searchHistorySnippet = '';
       }
     } finally {
-      if (this.gateway === gateway && generation === this.historyGeneration) this.loading = false;
+      if (this.gateway === gateway && generation === this.historyGeneration) {
+        this.loading = false;
+        if (this.readHistoryAfterSearch) {
+          this.readHistoryAfterSearch = false;
+          void this.refreshHistory(false);
+        }
+      }
+    }
+  }
+
+  private async locateSearchMessage(gateway: Gateway, session: Session, generation: number): Promise<void> {
+    const snippet = this.searchHistorySnippet;
+    const current = (): boolean => this.gateway === gateway && this.active === session && generation === this.historyGeneration;
+    try {
+      for (let page = 0; page <= SEARCH_OLDER_PAGES; page++) {
+        const seq = searchSnippetSeq(this.messages, snippet);
+        if (seq !== undefined) {
+          this.searchHitSeq = seq;
+          this.searchHistoryStatus = '';
+          setTimeout((): void => {
+            if (this.active !== session || this.searchHitSeq !== seq || this.showSearch) return;
+            const index = this.messages.findIndex(message => message.seq === seq);
+            if (index >= 0) this.scroller.scrollToIndex(index + Number(this.hasOlder), false, ScrollAlign.CENTER);
+          }, 35);
+          return;
+        }
+        if (!this.hasOlder || this.oldestSeq === undefined || page === SEARCH_OLDER_PAGES) break;
+        const older = await gateway.history(session.sessionId, this.oldestSeq);
+        if (!current()) return;
+        this.applyHistory(older, true, false);
+      }
+      this.searchHistoryStatus = this.hasOlder ? '已加载的历史中未找到命中片段，可继续查看较早消息。' :
+        '主机返回的历史中未能定位命中片段。';
+    } catch {
+      if (current()) this.searchHistoryStatus = '暂时无法读取较早的消息来定位命中。';
+    } finally {
+      if (current()) this.searchHistorySnippet = '';
     }
   }
 
   private updatePreview(): void {
     this.previewRevision++;
-    const follow = !!this.active && !this.showPending && !this.showPlanHistory && !this.showFiles && this.scroller.isAtEnd();
+    const follow = !!this.active && !this.searchHistorySnippet && !this.showSearch &&
+      !this.showPending && !this.showPlanHistory && !this.showFiles && this.scroller.isAtEnd();
     this.liveAnswer = this.preview.answer();
     this.liveReasoning = this.preview.reasoning();
     if (follow && (this.liveAnswer || this.liveReasoning)) {
       const sessionId = this.active?.sessionId;
       setTimeout((): void => {
-        if (!this.showPending && !this.showPlanHistory && !this.showFiles && this.active?.sessionId === sessionId) {
+        if (!this.searchHistorySnippet && !this.showSearch && !this.showPending && !this.showPlanHistory &&
+          !this.showFiles && this.active?.sessionId === sessionId) {
           this.scroller.scrollEdge(Edge.Bottom);
         }
       }, 30);
@@ -2230,6 +2353,8 @@ struct Index {
       }.width('100%')
       Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {
         Button('新建会话').id('open_create').backgroundColor($r('app.color.accent')).onClick(() => { void this.openCreate(); })
+        Button('搜索').id('open_session_search').type(ButtonType.Normal)
+          .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openSearch())
         Button('文件').id('open_host_files').type(ButtonType.Normal).onClick(() => this.openFiles())
         if (this.archivesKnown) {
           Button(this.showArchived ? '日常会话' : '已归档').id('toggle_archived').type(ButtonType.Normal)
@@ -2408,8 +2533,9 @@ struct Index {
   private conversation() {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
-        if (!this.wideLayout) {
-          Button('返回').id('back_to_sessions').type(ButtonType.Normal).borderRadius(12).onClick(() => this.backToSessions())
+        if (!this.wideLayout || this.returnToSearch) {
+          Button(this.returnToSearch ? '搜索结果' : '返回').id('back_to_sessions').type(ButtonType.Normal).borderRadius(12)
+            .onClick(() => this.backFromConversation())
         }
         Text(this.active ? this.pendingSessionTitle(this.active.sessionId) : '').layoutWeight(1).fontSize(19)
           .fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -2427,6 +2553,9 @@ struct Index {
       }
       if (this.sessionNotice) {
         Text(this.sessionNotice).fontSize(14).fontColor($r('app.color.muted')).width('100%')
+      }
+      if (this.searchHistoryStatus) {
+        Text(this.searchHistoryStatus).id('search_history_status').fontSize(14).fontColor($r('app.color.muted')).width('100%')
       }
       this.planModeControl()
       Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {
@@ -2503,6 +2632,9 @@ struct Index {
             Row() {
               Column({ space: 6 }) {
                 Text(message.user ? '我' : 'DSH').fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
+                if (message.seq === this.searchHitSeq) {
+                  Text('搜索命中').id('located_search_message').fontSize(13).fontColor($r('app.color.accent'))
+                }
                 if (message.text) MarkdownView({ source: message.text, viewId: 'message_' + message.seq })
                 ForEach(message.images, (item: ConversationImage, index: number) => {
                   Button('图片 · ' + item.name).type(ButtonType.Normal).borderRadius(10)
@@ -2511,6 +2643,7 @@ struct Index {
                 }, (item: ConversationImage, index: number) => index + ':' + item.name)
               }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: '91%' }).padding(14).borderRadius(16)
                 .backgroundColor(message.user ? $r('app.color.bubble') : $r('app.color.surface'))
+                .border({ width: message.seq === this.searchHitSeq ? 2 : 0, color: $r('app.color.accent') })
             }.width('100%').justifyContent(message.user ? FlexAlign.End : FlexAlign.Start)
           }
         }, (message: Message) => (this.active?.sessionId ?? '') + ':' + message.seq)
@@ -2620,6 +2753,10 @@ struct Index {
         Scroll() {
           this.setup()
         }.width('100%').height('100%').align(Alignment.Top)
+      } else if (this.showSearch && this.gateway) {
+        SessionSearchPage({ connection: this.gateway.connection, memory: this.searchMemory, catalog: this.searchCatalog(),
+          workspaces: this.catalogWorkspaces, archivedIds: this.archivedIds,
+          onExit: () => this.closeSearch(), onOpen: (result: SearchResult) => this.openSearchResult(result) })
       } else if (this.showCreate) {
         this.createForm()
       } else if (this.showFiles && this.gateway) {

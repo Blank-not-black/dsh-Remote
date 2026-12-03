@@ -41,12 +41,37 @@ function pathKey(path?: string): string {
   return /^[a-z]:|^\/\//i.test(normalized) ? normalized.toLowerCase() : normalized;
 }
 
-export function arrangeSessions(sessions: CatalogSession[], workspaces: CatalogWorkspace[], pinnedIds: string[],
-  activity: Map<string, number>, sort: SessionSort): SessionGroup[] {
-  const pinned = new Set(pinnedIds);
+export function catalogWorkspace(workspaces: CatalogWorkspace[]): (session: CatalogSession) => CatalogWorkspace | undefined {
   const byId = new Map<string, CatalogWorkspace>();
   const bySession = new Map<string, CatalogWorkspace>();
   const paths = new Map<string, string>();
+  for (const workspace of workspaces) {
+    byId.set(workspace.workspaceId, workspace);
+    for (const id of Array.isArray(workspace.sessionIds) ? workspace.sessionIds : []) {
+      if (!bySession.has(id)) bySession.set(id, workspace);
+    }
+    const path = pathKey(workspace.path);
+    if (path) paths.set(workspace.workspaceId, path);
+  }
+  return (session: CatalogSession): CatalogWorkspace | undefined => {
+    const assigned = byId.get(session.workspaceId ?? '') ?? bySession.get(session.sessionId);
+    if (assigned) return assigned;
+    const cwd = pathKey(session.cwd);
+    let workspaceId = '';
+    let longest = 0;
+    paths.forEach((path, id) => {
+      if (path.length > longest && (cwd === path || cwd.startsWith(path === '/' ? path : path + '/'))) {
+        workspaceId = id;
+        longest = path.length;
+      }
+    });
+    return byId.get(workspaceId);
+  };
+}
+
+export function arrangeSessions(sessions: CatalogSession[], workspaces: CatalogWorkspace[], pinnedIds: string[],
+  activity: Map<string, number>, sort: SessionSort): SessionGroup[] {
+  const pinned = new Set(pinnedIds);
   const groups = new Map<string, SessionGroup>();
   const pinnedGroup: SessionGroup = { key: 'pinned', title: '已置顶', ids: [] };
   const other: SessionGroup = { key: 'other', title: '未分组', ids: [] };
@@ -57,13 +82,8 @@ export function arrangeSessions(sessions: CatalogSession[], workspaces: CatalogW
     return pinOrder || bTime - aTime;
   });
   if (sort === 'time') return [{ key: 'time', title: '', ids: ordered.map(session => session.sessionId) }];
+  const workspaceFor = catalogWorkspace(workspaces);
   for (const workspace of workspaces) {
-    byId.set(workspace.workspaceId, workspace);
-    for (const id of Array.isArray(workspace.sessionIds) ? workspace.sessionIds : []) {
-      if (!bySession.has(id)) bySession.set(id, workspace);
-    }
-    const path = pathKey(workspace.path);
-    if (path) paths.set(workspace.workspaceId, path);
     groups.set(workspace.workspaceId, { key: 'workspace:' + workspace.workspaceId,
       title: label(workspace.title) || label(workspace.path) || '未命名工作区', ids: [] });
   }
@@ -72,18 +92,7 @@ export function arrangeSessions(sessions: CatalogSession[], workspaces: CatalogW
       pinnedGroup.ids.push(session.sessionId);
       continue;
     }
-    const workspace = byId.get(session.workspaceId ?? '') ?? bySession.get(session.sessionId);
-    let workspaceId = workspace?.workspaceId ?? '';
-    if (!workspace) {
-      const cwd = pathKey(session.cwd);
-      let longest = 0;
-      paths.forEach((path, id) => {
-        if (path.length > longest && (cwd === path || cwd.startsWith(path === '/' ? path : path + '/'))) {
-          workspaceId = id;
-          longest = path.length;
-        }
-      });
-    }
+    const workspaceId = workspaceFor(session)?.workspaceId ?? '';
     (groups.get(workspaceId) ?? other).ids.push(session.sessionId);
   }
   return [pinnedGroup, ...Array.from(groups.values()), other].filter(group => group.ids.length > 0);

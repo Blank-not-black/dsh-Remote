@@ -117,6 +117,8 @@ DSH RPC 通用请求形态：
 
 `session.prompt` 必须使用 `{ sessionId, mode: "queue", content: [{ type: "text", text }] }`；带图片时在 `content` 中加入 `{ type: "image", mediaType, data, name }`，其中 `data` 是原始图片字节的 Base64。只发送图片时可省略文字块。历史图片既可内联，也可由 `attachment` 引用；`session.attachment` 按会话和引用读取。
 
+`session.search` 接收 `{query}`，返回 `{items: [{sessionId, snippet}], hasMore}`。正文由主机搜索，客户端根据当前目录的工作区和归档状态筛选结果。搜索条目没有历史序号，鸿蒙端只在会话历史中找到了相同片段时标记命中。查询最多 500 个字符，正文搜索不可用时可单独展示本地标题或会话 ID 匹配。
+
 目标读取使用 `session.list` 的 `projections.values.goal` 或 mux 的 `session/projection` 帧（`key: "goal"`）。客户端兼容扁平对象、`{goal: …}` 包装、显式空值和旧版 `cleared` 状态。目标阶段为 `active`、`paused`、`blocked`、`complete`。新建用 `goal.create` RPC 和 `{sessionId, objective}`。修改、暂停、恢复、完成和清除分别用 `goal.edit`、`goal.pause`、`goal.resume`、`goal.complete` 和 `goal.clear`，均需传 `{sessionId, ref: {id, revision}}`，修改还需传 `objective`。网关声明支持操作回执时，这五种操作可走 `/api/operations`。鸿蒙端从目标投影核对效果，结果不明时刷新读取，无自动重发。
 
 斜杠命令走插件的 `ctx.commands.execute`。客户端按会话读取 `GET /remote/api/command?sessionId=...`，技能可通过 `skills.list` 读取。执行使用 `POST /remote/api/command` 和 `{sessionId, line, async: true}`。当回复包含 `accepted:true` 时，客户端用 `GET /remote/api/command-status?sessionId=...` 核对同一操作的终态。收到模糊结果或不同操作的回执时不自动重发。

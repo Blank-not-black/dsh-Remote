@@ -15,6 +15,7 @@ import { DraftImage, ImageBlock, ImageReference, MAX_VIEW_IMAGE_BYTES, imageByte
 import { MAX_EXPORT_BYTES } from './SessionZipFormat';
 import { GoalMutation, GoalRef, GoalWire, readGoalRef } from './SessionGoals';
 import { QueueMutation, QueueView, readQueue } from './SessionQueue';
+import { SearchReply, readSearchReply, searchQueryError } from './SessionSearch';
 import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
 
 export interface Session extends CatalogSession {
@@ -23,6 +24,7 @@ export interface Session extends CatalogSession {
   workspace?: string;
   running?: boolean;
   origin?: string;
+  blank?: boolean;
   parentSessionId?: string;
   subagentMode?: string;
   projections?: SessionProjections;
@@ -189,6 +191,10 @@ interface QueueQuery {
   sessionId: string;
 }
 
+interface SessionSearchQuery {
+  query: string;
+}
+
 interface AttachmentQuery {
   sessionId: string;
   attachment: ImageReference;
@@ -227,6 +233,7 @@ interface RpcResult {
 
 interface RpcFailure {
   code?: string;
+  message?: string;
 }
 
 interface HostStateAccess {
@@ -351,11 +358,13 @@ export class GatewayError extends Error {
   readonly rejected: boolean;
   readonly status: number;
   readonly code?: string;
-  constructor(message: string, rejected: boolean = false, status: number = 0, code?: string) {
+  readonly detail?: string;
+  constructor(message: string, rejected: boolean = false, status: number = 0, code?: string, detail?: string) {
     super(message);
     this.rejected = rejected;
     this.status = status;
     this.code = code;
+    this.detail = detail;
   }
 }
 
@@ -699,7 +708,10 @@ export class Gateway {
       throw new GatewayError('网关响应缺少操作结果。');
     }
     if (response.result.ok !== true) {
-      throw new GatewayError('主机拒绝了本次操作。', true, 0, response.result.error?.code);
+      const failure = response.result.error;
+      throw new GatewayError('主机拒绝了本次操作。', true, 0,
+        typeof failure?.code === 'string' ? failure.code : undefined,
+        typeof failure?.message === 'string' ? failure.message.slice(0, 1000) : undefined);
     }
     return response.result.value as T;
   }
@@ -771,6 +783,15 @@ export class Gateway {
       throw new GatewayError('网关返回了无法读取的会话历史。');
     }
     return page;
+  }
+
+  async searchSessions(query: string): Promise<SearchReply> {
+    const validation = searchQueryError(query);
+    if (validation) throw new GatewayError(validation, true);
+    const request: SessionSearchQuery = { query: query.trim() };
+    const result = readSearchReply(await this.rpc<SearchReply>('session.search', request, 12000, 512 * 1024));
+    if (!result) throw new GatewayError('主机返回了无法读取的搜索结果。');
+    return result;
   }
 
   poll(kind: EventChannel, since: number, epoch: string, wait: number): Promise<PollPage> {
