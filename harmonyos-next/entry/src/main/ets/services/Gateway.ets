@@ -12,6 +12,7 @@ import { SlashEntry, SlashEntryWire, slashCanBecomeMessage, slashCatalog, slashN
 import { CatalogSession, CatalogWorkspace, sessionIds } from './SessionCatalog';
 import type { HostEventPosition } from './HostEventResume';
 import { DraftImage, ImageBlock, ImageReference, MAX_VIEW_IMAGE_BYTES, imageBytes, imageReference } from './ChatImageFormat';
+import { MAX_EXPORT_BYTES } from './SessionZipFormat';
 import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
 
 export interface Session extends CatalogSession {
@@ -221,6 +222,7 @@ interface RespondReceipt {
 interface Headers {
   'Content-Type': string;
   'X-Dsh-Remote-Client': string;
+  'Accept-Encoding'?: string;
   Authorization?: string;
   Range?: string;
   'If-Range'?: string;
@@ -292,8 +294,8 @@ function uploadQuery(target: UploadTarget): string {
     '&session=' + encodeURIComponent(target.session) + '&size=' + target.size;
 }
 
-function responseHeader(response: GatewayResponse, name: string): string {
-  const headers = response.header as Record<string, string | string[] | number>;
+function responseHeader(header: Object, name: string): string {
+  const headers = header as Record<string, string | string[] | number>;
   if (!headers) return '';
   const key = Object.keys(headers).find(key => key.toLowerCase() === name);
   if (!key) return '';
@@ -331,6 +333,7 @@ export class GatewayError extends Error {
 export class Gateway {
   readonly connection: Connection;
   private readonly requests: Set<http.HttpRequest> = new Set();
+  private readonly streamCancels: Set<() => void> = new Set();
   private readonly relay?: RelayHttp;
   private receipts: boolean = false;
   private replayReady: boolean = false;
@@ -350,6 +353,7 @@ export class Gateway {
   close(): void {
     this.closed = true;
     this.relay?.close();
+    this.streamCancels.forEach(cancel => cancel());
     this.requests.forEach((request: http.HttpRequest) => request.destroy());
     this.requests.clear();
   }
@@ -457,9 +461,9 @@ export class Gateway {
   async fileSnapshot(path: string): Promise<FileSnapshot> {
     const response = await this.exchange('/fs/file?path=' + encodeURIComponent(path),
       { method: http.RequestMethod.HEAD, readTimeout: 12000 });
-    const length = responseHeader(response, 'content-length');
+    const length = responseHeader(response.header, 'content-length');
     const size = Number(length);
-    const etag = responseHeader(response, 'etag');
+    const etag = responseHeader(response.header, 'etag');
     if (!/^[0-9]+$/.test(length) || !Number.isSafeInteger(size) || size < 0 || !/^"[^"\r\n]+"$/.test(etag)) {
       throw new GatewayError('网关未提供可验证的文件版本。');
     }
@@ -470,8 +474,8 @@ export class Gateway {
     const response = await this.exchange('/fs/file?path=' + encodeURIComponent(path),
       { method: http.RequestMethod.GET, expectDataType: http.HttpDataType.ARRAY_BUFFER, readTimeout: 30000,
         maxLimit: Math.max(65536, end - start + 1) }, true, { start: start, end: end, snapshot: snapshot });
-    const range = responseHeader(response, 'content-range');
-    const etag = responseHeader(response, 'etag');
+    const range = responseHeader(response.header, 'content-range');
+    const etag = responseHeader(response.header, 'etag');
     if (response.responseCode !== 206 || !(response.result instanceof ArrayBuffer) ||
       !rangeMatches(snapshot, start, end, range, etag, response.result.byteLength)) {
       throw new GatewayError('下载期间主机文件已变化，或网关返回的分段不完整。');
@@ -496,6 +500,92 @@ export class Gateway {
     const result = await this.request<UploadCancellation>('/fs/upload-control' + uploadQuery(target) + '&action=cancel',
       http.RequestMethod.POST);
     if (result?.cancelled !== true) throw new GatewayError('主机暂未确认清理上传分片。');
+  }
+
+  async downloadSessionZip(sessionId: string, started: (total?: number) => void,
+    write: (bytes: ArrayBuffer) => void): Promise<void> {
+    const route = '/api/session.export?sessionId=' + encodeURIComponent(sessionId) + '&includeDescendants=true';
+    const deadline = 125000;
+    await this.exchange(route, { method: http.RequestMethod.HEAD, readTimeout: deadline });
+    if (this.closed) throw new GatewayError('已取消下载。');
+    const headers: Headers = { 'Content-Type': 'application/json', 'X-Dsh-Remote-Client': 'app',
+      'Accept-Encoding': 'identity', Authorization: 'Bearer ' + this.connection.token };
+    const receiveHeaders = (values: Object): void => {
+      const type = responseHeader(values, 'content-type').split(';', 1)[0].trim().toLowerCase();
+      const encoding = responseHeader(values, 'content-encoding').toLowerCase();
+      const length = responseHeader(values, 'content-length');
+      if (!['application/zip', 'application/octet-stream', 'application/x-zip-compressed'].includes(type) ||
+        (encoding && encoding !== 'identity')) throw new GatewayError('主机未返回可保存的 ZIP 文件。');
+      if (length && (!/^\d+$/.test(length) || Number(length) > MAX_EXPORT_BYTES)) {
+        throw new GatewayError('会话导出超过 64 MiB 或大小无效。');
+      }
+      started(length ? Number(length) : undefined);
+    };
+    if (this.relay) {
+      await this.relay.stream({ method: http.RequestMethod.GET, route: route, headers: headers,
+        timeout: deadline, maxBytes: MAX_EXPORT_BYTES }, head => {
+        if (head.status !== 200) throw new GatewayError('主机拒绝下载会话 ZIP。', true, head.status);
+        receiveHeaders(head.headers);
+      }, write);
+    } else {
+      await this.streamSessionZip(route, headers, deadline, receiveHeaders, write);
+    }
+  }
+
+  private streamSessionZip(route: string, headers: Headers, timeout: number, receiveHeaders: (values: Object) => void,
+    write: (bytes: ArrayBuffer) => void): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const request = http.createHttp();
+      let done = false;
+      let ended = false;
+      let gotHeaders = false;
+      let status: number | undefined;
+      let timer = -1;
+      const finish = (error?: GatewayError): void => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        this.streamCancels.delete(cancel);
+        request.off('headersReceive');
+        request.off('dataReceive');
+        request.off('dataEnd');
+        request.destroy();
+        if (error) reject(error);
+        else resolve();
+      };
+      const cancel = (): void => finish(new GatewayError('已取消下载。'));
+      const settle = (): void => {
+        if (status === undefined) return;
+        if (status !== 200) finish(new GatewayError('主机拒绝下载会话 ZIP。', true, status));
+        else if (ended) finish(gotHeaders ? undefined : new GatewayError('会话 ZIP 响应缺少文件信息。'));
+      };
+      this.streamCancels.add(cancel);
+      request.on('headersReceive', values => {
+        if (done) return;
+        try {
+          receiveHeaders(values);
+          gotHeaders = true;
+        } catch (error) {
+          finish(error instanceof GatewayError ? error : new GatewayError('会话 ZIP 文件信息无效。'));
+        }
+      });
+      request.on('dataReceive', bytes => {
+        if (done) return;
+        try {
+          write(bytes);
+        } catch (error) {
+          finish(error instanceof GatewayError ? error : new GatewayError('无法暂存会话 ZIP。'));
+        }
+      });
+      request.on('dataEnd', () => { ended = true; settle(); });
+      timer = setTimeout(() => finish(new GatewayError('下载会话 ZIP 超时。')), timeout);
+      void request.requestInStream(this.connection.address + route, { method: http.RequestMethod.GET,
+        header: headers, connectTimeout: 6000, readTimeout: timeout, maxRedirects: 0,
+        usingCache: false, maxLimit: MAX_EXPORT_BYTES }).then(code => {
+        status = code;
+        settle();
+      }).catch(() => finish(new GatewayError('会话 ZIP 下载中断。')));
+    });
   }
 
   async executePlanMode(sessionId: string, turnOn: boolean): Promise<void> {
@@ -538,7 +628,7 @@ export class Gateway {
     const first = reply.operation;
     if (!first || !sameCommandOperation(name, first, first)) throw new GatewayError('主机未提供可追踪的命令回执。');
     onAccepted?.(first);
-    const deadline = Date.now() + (name === 'compact' ? 125000 : 20000);
+    const deadline = Date.now() + (['compact', 'export'].includes(name) ? 125000 : 20000);
     let current = first;
     while (current.active === true && Date.now() < deadline && !this.closed) {
       await new Promise<void>(resolve => setTimeout(resolve, 400));

@@ -1,7 +1,7 @@
 import { util } from '@kit.ArkTS';
 import { RelayChannel } from './RelayChannel';
 import { RELAY_HOST_NAME } from './RelayPairing';
-import { RelayHttpResponse, RelayResponseReader } from './RelayResponseReader';
+import { RelayHttpHead, RelayHttpResponse, RelayResponseReader } from './RelayResponseReader';
 
 export interface RelayHttpRequest {
   method: string;
@@ -35,6 +35,20 @@ export class RelayHttp {
   }
 
   async request(input: RelayHttpRequest): Promise<RelayHttpResponse> {
+    return this.withResponse<RelayHttpResponse>(input,
+      reader => reader.response(input.method === 'HEAD', input.maxBytes ?? DEFAULT_LIMIT));
+  }
+
+  async stream(input: RelayHttpRequest, onHead: (head: RelayHttpHead) => void,
+    write: (bytes: ArrayBuffer) => void): Promise<void> {
+    return this.withResponse<void>(input, async reader => {
+      const head = await reader.finalHead();
+      onHead(head);
+      await reader.streamBody(head, input.maxBytes ?? DEFAULT_LIMIT, write);
+    });
+  }
+
+  private async withResponse<T>(input: RelayHttpRequest, use: (reader: RelayResponseReader) => Promise<T>): Promise<T> {
     if (!/^(GET|HEAD|POST)$/.test(input.method) || !/^\/(?!\/)[\x21-\x7e]*$/.test(input.route) ||
       /[\\#]/.test(input.route)) throw new Error('加密中转的请求地址无效。');
 
@@ -50,7 +64,7 @@ export class RelayHttp {
     }
     if (input.method === 'POST') fields += 'Content-Length: ' + (body?.byteLength ?? 0) + '\r\n';
 
-    return this.withChannel<RelayHttpResponse>(async transport => {
+    return this.withChannel<T>(async transport => {
       const deadline = setTimeout(() => transport.close(), input.timeout);
       try {
         await transport.send(input.method + ' ' + input.route + ' HTTP/1.1\r\nHost: ' + RELAY_HOST_NAME +
@@ -58,7 +72,7 @@ export class RelayHttp {
           '\r\n' + fields + '\r\n');
         if (body?.byteLength) await transport.send(body);
         const reader = new RelayResponseReader(() => transport.read());
-        return await reader.response(input.method === 'HEAD', input.maxBytes ?? DEFAULT_LIMIT);
+        return await use(reader);
       } finally {
         clearTimeout(deadline);
       }

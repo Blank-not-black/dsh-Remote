@@ -28,7 +28,7 @@ test('HarmonyOS merges scoped host commands and skills, prioritizing the host co
   const entries = slashCatalog([{ name: 'brief', hint: 'topic', description: 'x'.repeat(600) }, { name: 'export' },
     { name: 'bad/name' }, { name: 'evil\\ntext' }, null],
   [{ name: 'brief', description: 'shadow' }, { name: 'review' }])
-  assert.deepEqual(entries.map(item => [item.name, item.skill]), [['brief', false], ['review', true]])
+  assert.deepEqual(entries.map(item => [item.name, item.skill]), [['brief', false], ['export', false], ['review', true]])
   assert.equal(entries[0].hint, 'topic')
   assert.equal(entries[0].description.length, 500)
 })

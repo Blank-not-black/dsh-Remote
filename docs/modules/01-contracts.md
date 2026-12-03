@@ -119,6 +119,8 @@ DSH RPC 通用请求形态：
 
 斜杠命令走插件的 `ctx.commands.execute`。客户端按会话读取 `GET /remote/api/command?sessionId=...`，技能可通过 `skills.list` 读取。执行使用 `POST /remote/api/command` 和 `{sessionId, line, async: true}`。当回复包含 `accepted:true` 时，客户端用 `GET /remote/api/command-status?sessionId=...` 核对同一操作的终态。收到模糊结果或不同操作的回执时不自动重发。
 
+`/export` 的成功回执表示主机已准备归档。客户端以 `HEAD` 探测 `/api/session.export?sessionId=...&includeDescendants=true`，再以 `GET` 读取 ZIP。鸿蒙用 Bearer 请求头鉴权，通过当前主机的连接方式传输，失败后的下载重试无需再次提交命令。
+
 网关通过点号 RPC 与 generated slash RPC 双向适配 DSH 版本。在点号 RPC 返回 404/405/501 时，网关只对已知的无副作用或客户端既有 RPC 尝试对应的 slash RPC；成功后切换实时采集器。`/feedback` 只有 `includeDiagnostics: true` 时才把当前脱敏诊断快照交给收集器，客户端默认不勾选。
 
 普通 `/feedback` 正文上限为 20000 个 UTF-16 单元，投票编码上限仍为 2000，网关/配套收集器请求体上限为 256 KiB。收集器正文落盘后返回 `messageSha256`，网关核对已提供的摘要；旧服务明确拒绝长度/请求体时返回可辨识的 `collector-message-limit` / `collector-body-limit`，摘要不一致返回 `feedback-content-unconfirmed`，不裁剪或自动重发正文。轮询缓冲保留完整事件，按条数和总字节目标淘汰整条记录，与 WS 正文一致。详见[限制审计](../size-limits-and-chat-copy.md)。

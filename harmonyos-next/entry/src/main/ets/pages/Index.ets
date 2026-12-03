@@ -27,6 +27,9 @@ import { HostEventResume } from '../services/HostEventResume';
 import { ConversationImage, DraftImage, MAX_DRAFT_IMAGES, MAX_DRAFT_IMAGE_BYTES, conversationImage } from '../services/ChatImageFormat';
 import { previewChatImage, readDraftImage } from '../services/ChatImages';
 import { SlashEntry, slashCanBecomeMessage, slashName, slashPrefix } from '../services/SlashCommands';
+import { SessionExport, clearSessionZipCache } from '../services/SessionExport';
+import { StagedFile, removeStaged, saveToDevice } from '../services/FileDownload';
+import { sessionZipName } from '../services/SessionZipFormat';
 
 interface Message {
   seq: number;
@@ -45,6 +48,15 @@ interface SlashRun {
   name: string;
   phase: 'running' | 'unknown';
   operationId?: string;
+}
+
+interface SessionZip {
+  id: number;
+  sessionId: string;
+  received: number;
+  total?: number;
+  staged?: StagedFile;
+  error?: string;
 }
 
 interface RunningState {
@@ -139,6 +151,8 @@ struct Index {
   @State private slashUnavailable: boolean = false;
   @State private slashPanel: boolean = false;
   @State private slashRuns: SlashRun[] = [];
+  @State private sessionZip?: SessionZip = undefined;
+  @State private savingZip: boolean = false;
   @State private draftImages: DraftImage[] = [];
   @State private choosingImages: boolean = false;
   @State private imageTitle: string = '';
@@ -228,12 +242,15 @@ struct Index {
   private imagePickerGeneration: number = 0;
   private slashCatalogGeneration: number = 0;
   private slashCatalogLoaded: boolean = false;
+  private zipGeneration: number = 0;
+  private zipDownloader?: SessionExport;
   private imageReader?: Gateway;
   private readonly preview: AssistantPreview = new AssistantPreview();
   private readonly planLog: PlanHistory = new PlanHistory();
 
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    void clearSessionZipCache(context.cacheDir);
     this.store = new ConnectionStore(context);
     this.notices = new RemoteNotices(context);
     void this.restoreSessionSort();
@@ -248,6 +265,7 @@ struct Index {
     this.stopFeeds();
     this.gateway?.close();
     this.closeImage();
+    this.clearSessionZip();
     this.imagePickerGeneration++;
   }
 
@@ -449,6 +467,7 @@ struct Index {
     this.planEvents = [];
     this.planChanges = [];
     this.slashRuns = [];
+    this.clearSessionZip();
     this.planError = '';
     this.sessions = [];
     this.archivedIds = [];
@@ -1425,8 +1444,8 @@ struct Index {
       this.sending || this.sendUncertain || this.isActiveArchived() || this.activeSlash()) return;
     const name = pictures.length ? '' : slashName(text);
     if (name) {
-      if (name === 'export') {
-        this.errorText = '此版本还不能保存会话导出文件。';
+      if (name === 'export' && (this.sessionZip || this.slashRuns.some(run => run.name === 'export'))) {
+        this.errorText = '已有会话 ZIP 等待完成。';
         return;
       }
       if (this.activePlanChange()) {
@@ -1508,6 +1527,7 @@ struct Index {
           else this.sessionDrafts.delete(sessionId);
         }
       }
+      if (name === 'export') void this.downloadSessionZip(sessionId);
       return true;
     } catch (error) {
       if (this.gateway !== gateway) return true;
@@ -1518,6 +1538,72 @@ struct Index {
         this.setSlashRun(sessionId, { sessionId: sessionId, name: name, phase: 'unknown', operationId: operationId });
       }
       return true;
+    }
+  }
+
+  private async downloadSessionZip(sessionId: string): Promise<void> {
+    const gateway = this.gateway;
+    if (!gateway || this.zipDownloader || this.savingZip) return;
+    const id = ++this.zipGeneration;
+    this.sessionZip = { id: id, sessionId: sessionId, received: 0 };
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const download = new SessionExport(gateway.connection);
+    this.zipDownloader = download;
+    try {
+      const zipped = await download.stage(sessionId, context.cacheDir, (received, total) => {
+        if (id === this.zipGeneration) this.sessionZip = { id: id, sessionId: sessionId, received: received, total: total };
+      });
+      if (id === this.zipGeneration) {
+        this.sessionZip = { id: id, sessionId: sessionId, received: zipped.size, staged: zipped };
+      } else {
+        await removeStaged(zipped.path);
+      }
+    } catch (error) {
+      if (id === this.zipGeneration) {
+        const message = error instanceof GatewayError ? error.message : '会话 ZIP 下载中断。';
+        this.sessionZip = { id: id, sessionId: sessionId, received: 0, error: message };
+      }
+    } finally {
+      if (this.zipDownloader === download) this.zipDownloader = undefined;
+    }
+  }
+
+  private clearSessionZip(): void {
+    this.zipGeneration++;
+    this.zipDownloader?.cancel();
+    this.zipDownloader = undefined;
+    const staged = this.sessionZip?.staged;
+    this.sessionZip = undefined;
+    if (staged && !this.savingZip) void removeStaged(staged.path);
+    this.savingZip = false;
+  }
+
+  private cancelZipDownload(): void {
+    const sessionId = this.sessionZip?.sessionId;
+    if (!sessionId || !this.zipDownloader) return;
+    this.clearSessionZip();
+    this.sessionZip = { id: this.zipGeneration, sessionId: sessionId, received: 0, error: '已取消会话 ZIP 下载。' };
+  }
+
+  private async saveSessionZip(): Promise<void> {
+    const current = this.sessionZip;
+    const staged = current?.staged;
+    if (!current || !staged || this.savingZip) return;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    this.savingZip = true;
+    this.errorText = '';
+    try {
+      const saved = await saveToDevice(context, staged, sessionZipName(current.sessionId),
+        () => this.zipGeneration === current.id && this.active?.sessionId === current.sessionId);
+      if (saved && this.zipGeneration === current.id) {
+        this.clearSessionZip();
+        this.sessionNotice = '会话 ZIP 已保存。';
+      }
+    } catch {
+      if (this.zipGeneration === current.id) this.errorText = '无法保存会话 ZIP，请重试。';
+    } finally {
+      if (this.zipGeneration === current.id) this.savingZip = false;
+      else await removeStaged(staged.path);
     }
   }
 
@@ -2098,6 +2184,36 @@ struct Index {
   }
 
   @Builder
+  private zipExportStatus() {
+    Column({ space: 6 }) {
+      if (this.sessionZip?.staged) {
+        Text('会话 ZIP 已下载').id('zip_export_ready').fontSize(14).fontColor($r('app.color.ink'))
+        Row({ space: 8 }) {
+          Button(this.savingZip ? '正在保存…' : '保存 ZIP').id('save_session_zip').enabled(!this.savingZip)
+            .onClick(() => { void this.saveSessionZip(); })
+          Button('放弃').type(ButtonType.Normal).id('discard_session_zip').enabled(!this.savingZip)
+            .onClick(() => this.clearSessionZip())
+        }
+      } else if (this.sessionZip?.error) {
+        Text(this.sessionZip?.error).id('zip_export_error').fontSize(14).fontColor($r('app.color.danger'))
+        Row({ space: 8 }) {
+          Button('重试下载').type(ButtonType.Normal).id('retry_session_zip')
+            .onClick(() => { if (this.sessionZip) void this.downloadSessionZip(this.sessionZip.sessionId); })
+          Button('关闭').type(ButtonType.Normal).id('discard_session_zip').onClick(() => this.clearSessionZip())
+        }
+      } else {
+        Text('正在下载会话 ZIP · ' + ((this.sessionZip?.received ?? 0) / 1048576).toFixed(1) + ' MiB')
+          .id('zip_export_progress').fontSize(14).fontColor($r('app.color.muted'))
+        if (this.sessionZip?.total) {
+          Progress({ value: this.sessionZip?.received ?? 0, total: this.sessionZip?.total }).width('100%')
+        }
+        Button('取消下载').type(ButtonType.Normal).id('cancel_session_zip').onClick(() => this.cancelZipDownload())
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(12)
+      .backgroundColor($r('app.color.surface'))
+  }
+
+  @Builder
   private conversation() {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
@@ -2142,6 +2258,7 @@ struct Index {
         }
       }.width('100%')
       this.alert()
+      if (this.sessionZip && this.sessionZip.sessionId === this.active?.sessionId) this.zipExportStatus()
       if (this.activeSlash()?.phase === 'running') {
         Text('主机正在处理 /' + (this.activeSlash()?.name ?? '')).id('slash_running')
           .fontSize(14).fontColor($r('app.color.muted')).width('100%')

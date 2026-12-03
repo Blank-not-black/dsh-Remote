@@ -1,6 +1,7 @@
 const HEADER_BYTES = 32768;
 const LINE_BYTES = 8192;
 const CHUNK_LINE_BYTES = 1024;
+const STREAM_BYTES = 64 * 1024;
 const FIELD = /^[!#$%&'*+.^_\x60|~0-9A-Za-z-]+$/;
 
 export interface RelayHttpHead {
@@ -103,9 +104,9 @@ export class RelayResponseReader {
     throw invalidResponse();
   }
 
-  private async chunked(maxBytes: number): Promise<ArrayBuffer> {
-    const segments: ArrayBuffer[] = [];
+  private async chunked(maxBytes: number, consume: (length: number) => Promise<void>): Promise<number> {
     let total = 0;
+    let chunks = 0;
     for (;;) {
       const line = await this.line(CHUNK_LINE_BYTES);
       const rawSize = line.split(';', 1)[0].trim();
@@ -114,47 +115,67 @@ export class RelayResponseReader {
       if (!Number.isSafeInteger(length) || length > maxBytes - total) throw invalidResponse();
       if (length === 0) break;
       // A large number of tiny chunks would otherwise amplify allocation and parsing costs.
-      if (segments.length >= 16384) throw invalidResponse();
-      segments.push(await this.readBytes(length));
+      if (++chunks > 16384) throw invalidResponse();
+      await consume(length);
       total += length;
       if (await this.line(0) !== '') throw invalidResponse();
     }
     await this.trailers();
+    return total;
+  }
+
+  async finalHead(): Promise<RelayHttpHead> {
+    let head = await this.head();
+    for (let count = 0; head.status >= 100 && head.status < 200 && head.status !== 101 && count < 4; count++) {
+      head = await this.head();
+    }
+    if (head.status < 200) throw invalidResponse();
+    return head;
+  }
+
+  private contentLength(head: RelayHttpHead, maxBytes: number): number | undefined {
+    const transfer = head.headers['transfer-encoding'];
+    const lengthHeader = head.headers['content-length'];
+    const encoding = head.headers['content-encoding'];
+    if (encoding && encoding.toLowerCase() !== 'identity') throw invalidResponse();
+    if (transfer !== undefined) {
+      if (transfer.toLowerCase() !== 'chunked' || lengthHeader !== undefined) throw invalidResponse();
+      return undefined;
+    }
+    // A reset and a graceful close are indistinguishable at the socket boundary.
+    const length = Number(lengthHeader);
+    if (!/^\d+$/.test(lengthHeader ?? '') || !Number.isSafeInteger(length) || length > maxBytes) throw invalidResponse();
+    return length;
+  }
+
+  async streamBody(head: RelayHttpHead, maxBytes: number, write: (bytes: ArrayBuffer) => void): Promise<void> {
+    const length = this.contentLength(head, maxBytes);
+    const consume = async (size: number): Promise<void> => {
+      for (let remaining = size; remaining > 0;) {
+        const count = Math.min(remaining, STREAM_BYTES);
+        write(await this.readBytes(count));
+        remaining -= count;
+      }
+    };
+    if (length === undefined) await this.chunked(maxBytes, consume);
+    else await consume(length);
+  }
+
+  async response(headOnly: boolean, maxBytes: number): Promise<RelayHttpResponse> {
+    const head = await this.finalHead();
+    if (headOnly || head.status === 204 || head.status >= 300) {
+      return { status: head.status, headers: head.headers, body: new ArrayBuffer(0) };
+    }
+    const length = this.contentLength(head, maxBytes);
+    if (length !== undefined) return { status: head.status, headers: head.headers, body: await this.readBytes(length) };
+    const segments: ArrayBuffer[] = [];
+    const total = await this.chunked(maxBytes, async size => { segments.push(await this.readBytes(size)); });
     const output = new Uint8Array(total);
     let offset = 0;
     for (const segment of segments) {
       output.set(new Uint8Array(segment), offset);
       offset += segment.byteLength;
     }
-    return output.buffer as ArrayBuffer;
-  }
-
-  async response(headOnly: boolean, maxBytes: number): Promise<RelayHttpResponse> {
-    let head = await this.head();
-    for (let count = 0; head.status >= 100 && head.status < 200 && head.status !== 101 && count < 4; count++) {
-      head = await this.head();
-    }
-    if (head.status < 200) throw invalidResponse();
-    if (headOnly || head.status === 204 || head.status === 304 || head.status >= 300) {
-      return { status: head.status, headers: head.headers, body: new ArrayBuffer(0) };
-    }
-    const transfer = head.headers['transfer-encoding'];
-    const lengthHeader = head.headers['content-length'];
-    const encoding = head.headers['content-encoding'];
-    if (encoding && encoding.toLowerCase() !== 'identity') throw invalidResponse();
-    let body: ArrayBuffer;
-    if (transfer !== undefined) {
-      if (transfer.toLowerCase() !== 'chunked' || lengthHeader !== undefined) throw invalidResponse();
-      body = await this.chunked(maxBytes);
-    } else {
-      // A reset and a graceful close are indistinguishable at the socket boundary.
-      // The gateway provides explicit framing for successful responses.
-      const length = Number(lengthHeader);
-      if (!/^\d+$/.test(lengthHeader ?? '') || !Number.isSafeInteger(length) || length > maxBytes) {
-        throw invalidResponse();
-      }
-      body = await this.readBytes(length);
-    }
-    return { status: head.status, headers: head.headers, body: body };
+    return { status: head.status, headers: head.headers, body: output.buffer as ArrayBuffer };
   }
 }

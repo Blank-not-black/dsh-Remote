@@ -32,7 +32,7 @@ export function slashCatalog(commands?: SlashEntryWire[], skills?: SlashEntryWir
     if (!Array.isArray(entries)) return;
     for (const value of entries) {
       const name = value?.name;
-      if (typeof name !== 'string' || !NAME.test(name) || name === 'export' || result.has(name)) continue;
+      if (typeof name !== 'string' || !NAME.test(name) || result.has(name)) continue;
       result.set(name, { name: name, hint: typeof value.hint === 'string' ? value.hint.slice(0, 120) : '',
         description: typeof value.description === 'string' ? value.description.slice(0, 500) : '', skill: skill });
     }
