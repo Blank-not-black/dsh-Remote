@@ -31,7 +31,7 @@
 | `services/RelayBytes.ets` | 有界接收队列，收到系统关闭事件后先处理已排队的末尾数据 |
 | `services/RelayWebSocket.ets`、`services/RelaySocketFrames.ets` | 在加密通道内校验 WebSocket 升级、拼接消息分片和处理掩码控制帧 |
 | `services/EventFeed.ets` | 直连与加密中转的 mux / host 双通道 WebSocket、重放、重连和长轮询回退 |
-| `services/HostEventResume.ets` | 验证 host 事件位置并补收连接断开期间的任务状态 |
+| `services/HostEventResume.ets`、`services/TaskCheckpointStore.ets` | 验证 host 事件位置，保存当前主机的任务恢复点并补收任务状态 |
 | `services/Interactions.ets` | 待处理帧的申请、撤销和基线恢复 |
 | `services/RemoteNotices.ets`、`services/PendingNoticeTarget.ets` | 系统通知授权、发布与撤销，以及点击后定位当前主机的请求或会话 |
 | `services/TaskReminders.ets` | 按主机运行状态记录任务周期并合并结果事件 |
@@ -96,9 +96,11 @@
 
 前台任务提醒支持任务结束、目标完成和执行错误。任务周期以主机运行状态为准，首次同步中正在运行的会话也可跟踪后续状态。目标或错误到达时可更新同一轮任务的通知。通知只显示结果类型，点击可打开同一主机的对应会话。
 
-应用进程保留且网关仍保有完整事件区间时，回到前台后可补收离开期间的任务结束和执行错误。重新连接时以 host 游标接续 WebSocket 或轮询。更换主机、网关重启或缓冲不足时重新同步会话状态。目标完成提醒取自前台的 mux 增量。
+回到前台或应用重开后，网关仍保有完整事件区间时，可以补收离开期间的任务结束和执行错误。鸿蒙端把当前已认证主机的 host 游标和任务状态一起保存在应用私有 Preferences 中，冷启动恢复点有效期为一小时。存档只含标识、游标和任务状态。更换主机、显式断开、网关重启或缓冲不足时会从新的会话状态继续跟踪。目标完成提醒取自前台的 mux 增量。
 
 无窗口模拟器通过隔离网关验证了返回前台后的补收、WebSocket 不可用时回退轮询、重复返回时去重，以及缓冲缺失后的重新同步。补收通知可打开对应会话。
+
+冷启动联调终止了隔离应用进程，并在此期间结束主机任务。应用重开第一次连接失败，随后重试同一主机仍能补收一次通知。点击通知打开了原会话。另验证了冷启动的长轮询回退、缺失事件时重新同步、后续任务仍能提醒，以及显式断开后清除恢复点。
 
 无窗口模拟器已验证空闲和重放保持静默、连接前已开始的任务可提醒、同一轮的结果更新、点击跳转，以及待处理审批通知仍能正常打开。联调确认通知跳转未提交主机操作。
 
@@ -150,7 +152,7 @@
 
 加密实时事件联调覆盖两路短时凭证、Ping/Pong 和回复同步。测试只关闭 mux，并向其返回错误的 WebSocket 握手校验值。mux 切到加密长轮询，host 保持在线；恢复 mux 后，两路重新使用 WebSocket。进入后台时两路均断开，返回前台时 host 带上原有事件位置。撤销设备会关闭两路连接，外层中转始终只转发密文。中转公网服务和真机仍待验收。
 
-应用切到后台后暂停实时连接，回到前台后恢复。后台事件投递与后台文件传输需要分别接入系统能力。系统权限和设备兼容性需另做真机验证。详见[华为长时任务指南](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/continuous-task/)。
+应用切到后台后暂停实时连接，回到前台后恢复。应用进程被回收时，任务结果在重开后按网关保留的事件补收。后台实时推送与后台文件传输仍需分别接入系统能力，实际文件传输可使用系统支持的长时任务。详见[华为后台网络说明](https://developer.huawei.com/consumer/cn/doc/harmonyOS-faqs/faqs-network-95/)和[长时任务指南](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/continuous-task/)。
 
 `com.dshremote.app` 使用系统 ArkTS/ArkUI 与 SDK，侧载分发。提供手机和宽屏布局及主要远程会话能力；各端功能存在明确差异，不宣称全面对齐 Android。原长篇模块中的日期记录和技术演进保留在[开发历史](../archive/harmonyos-development-history.md)。
 

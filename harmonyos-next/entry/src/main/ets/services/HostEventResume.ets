@@ -1,4 +1,8 @@
 import type { LiveFrame } from './Interactions';
+import type { TaskRunSnapshot } from './TaskReminders';
+
+const CHECKPOINT_MAX_AGE = 60 * 60 * 1000;
+const MAX_CHECKPOINT_CHARS = 192 * 1024;
 
 export interface HostEventPosition {
   epoch: string;
@@ -18,6 +22,38 @@ export interface HostResumeRange {
 export interface HostTaskRecovery {
   reset: boolean;
   frames: LiveFrame[];
+}
+
+export interface TaskCheckpoint {
+  hostId: string;
+  position: HostEventPosition;
+  runs: TaskRunSnapshot[];
+}
+
+interface StoredTaskCheckpoint {
+  version: number;
+  savedAt: number;
+  data: TaskCheckpoint;
+}
+
+export function encodeTaskCheckpoint(data: TaskCheckpoint, now: number = Date.now()): string {
+  const stored: StoredTaskCheckpoint = { version: 1, savedAt: now, data: data };
+  const raw = JSON.stringify(stored);
+  return raw.length <= MAX_CHECKPOINT_CHARS ? raw : '';
+}
+
+export function decodeTaskCheckpoint(raw: string, hostId: string, now: number = Date.now()): TaskCheckpoint | undefined {
+  if (!raw || raw.length > MAX_CHECKPOINT_CHARS || !hostId) return undefined;
+  try {
+    const stored = JSON.parse(raw) as StoredTaskCheckpoint;
+    const data = stored?.data;
+    if (stored?.version !== 1 || !Number.isSafeInteger(stored.savedAt) || stored.savedAt > now ||
+      stored.savedAt <= now - CHECKPOINT_MAX_AGE || data?.hostId !== hostId || !Array.isArray(data.runs)) return undefined;
+    const position = hostEventPosition(data.position?.epoch, data.position?.seq);
+    return position ? { hostId: hostId, position: position, runs: data.runs } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function hostEventPosition(epoch?: string, seq?: number): HostEventPosition | undefined {

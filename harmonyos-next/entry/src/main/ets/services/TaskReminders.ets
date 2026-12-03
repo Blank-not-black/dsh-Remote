@@ -18,6 +18,10 @@ interface TaskRun {
   muxSeq: number;
 }
 
+export interface TaskRunSnapshot extends TaskRun {
+  sessionId: string;
+}
+
 export class TaskReminders {
   private readonly sessions: Map<string, TaskRun> = new Map();
   private readonly hostEvents: Set<string> = new Set();
@@ -30,6 +34,35 @@ export class TaskReminders {
 
   remove(sessionId: string): void {
     this.sessions.delete(sessionId);
+  }
+
+  snapshot(): TaskRunSnapshot[] {
+    const rows: TaskRunSnapshot[] = [];
+    this.sessions.forEach((run, id) => {
+      if (run.run && id.length <= 256) rows.push({ sessionId: id, run: run.run, running: run.running,
+        outcome: run.outcome, muxSeq: run.muxSeq });
+    });
+    return rows;
+  }
+
+  restore(rows: TaskRunSnapshot[]): boolean {
+    if (!Array.isArray(rows) || rows.length > MAX_SESSIONS) return false;
+    const ids = new Set<string>();
+    const runs = new Set<number>();
+    for (const row of rows) {
+      if (typeof row?.sessionId !== 'string' || !row.sessionId || row.sessionId.length > 256 ||
+        !Number.isSafeInteger(row.run) || row.run <= 0 || typeof row.running !== 'boolean' ||
+        !Number.isInteger(row.outcome) || row.outcome < 0 || row.outcome > TASK_ERROR ||
+        !Number.isSafeInteger(row.muxSeq) || row.muxSeq < -1 || ids.has(row.sessionId) || runs.has(row.run)) return false;
+      ids.add(row.sessionId);
+      runs.add(row.run);
+    }
+    this.clear();
+    for (const row of rows) {
+      this.remember(row.sessionId, { run: row.run, running: row.running, outcome: row.outcome, muxSeq: row.muxSeq });
+      this.nextRun = Math.max(this.nextRun, row.run);
+    }
+    return true;
   }
 
   seed(sessionId: string, running: boolean): void {

@@ -49,6 +49,27 @@ test('HarmonyOS updates a single run result in priority order and rejects stale 
   assert.equal(tracker.host('a', 'host/session-status', false), undefined)
 })
 
+test('HarmonyOS cold resume restores an in-flight run and preserves already announced outcomes', async () => {
+  const { TaskReminders, TASK_ENDED, TASK_ERROR } = await load('TaskReminders')
+  const before = new TaskReminders()
+  before.seed('active', true)
+  before.seed('announced', true)
+  before.mux('announced', 'goal/completed', 20)
+  const snapshot = before.snapshot()
+  const recovered = new TaskReminders()
+  assert.equal(recovered.restore(snapshot), true)
+  assert.deepEqual(recovered.snapshot(), snapshot)
+  assert.equal(recovered.restore([snapshot[0], snapshot[0]]), false)
+  assert.equal(recovered.restore([{ ...snapshot[0], run: -1 }]), false)
+  assert.deepEqual(recovered.snapshot(), snapshot, 'invalid data leaves the active tracker untouched')
+  assert.equal(recovered.host('active', 'host/session-status', false).outcome, TASK_ENDED)
+  assert.equal(recovered.mux('announced', 'agent/error', 19), undefined)
+  assert.equal(recovered.host('announced', 'host/session-status', false), undefined)
+  const later = recovered.host('other', 'host/agent-error')
+  assert.equal(later.outcome, TASK_ERROR)
+  assert.ok(later.run > Math.max(...snapshot.map(row => row.run)))
+})
+
 test('HarmonyOS task notice routing validates its type, expiration and session identifiers', async () => {
   const { parseTaskNotice, parsePendingNotice } = await load('PendingNoticeTarget')
   const target = { hostId: 'host-a', sessionId: 'a', kind: 'task', expiresAt: 15000 }

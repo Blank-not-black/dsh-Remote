@@ -30,6 +30,21 @@ test('HarmonyOS resumes task events once and discards malformed or discontinuous
   assert.deepEqual(resume.recover(undefined), { reset: true, frames: [] })
 })
 
+test('HarmonyOS restores a bounded recent checkpoint only for the same saved host', async () => {
+  const { decodeTaskCheckpoint, encodeTaskCheckpoint } = await load()
+  const checkpoint = { hostId: 'saved-a', position: { epoch: 'gateway-epoch', seq: 19 },
+    runs: [{ sessionId: 'active-task', run: 1, running: true, outcome: 0, muxSeq: -1 }] }
+  const now = 3600_000
+  const stored = encodeTaskCheckpoint(checkpoint, now)
+  assert.deepEqual(decodeTaskCheckpoint(stored, 'saved-a', now + 1), checkpoint)
+  assert.equal(decodeTaskCheckpoint(stored, 'saved-b', now + 1), undefined)
+  assert.equal(decodeTaskCheckpoint(stored, 'saved-a', now + 3600_000), undefined)
+  assert.equal(decodeTaskCheckpoint(stored, 'saved-a', now - 1), undefined)
+  assert.equal(decodeTaskCheckpoint(stored.slice(1), 'saved-a', now), undefined)
+  assert.equal(decodeTaskCheckpoint(encodeTaskCheckpoint({ ...checkpoint, position: { epoch: 'ignored:host', seq: 19 } }, now),
+    'saved-a', now), undefined)
+})
+
 test('the real gateway sends a sealed host resume range with task state only', async t => {
   const stack = await createRealisticStack()
   t.after(() => stack.stop())

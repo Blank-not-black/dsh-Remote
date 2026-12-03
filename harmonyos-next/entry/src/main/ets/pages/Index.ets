@@ -31,6 +31,7 @@ import { PENDING_NOTICE_KEY, TASK_NOTICE_KEY, PendingNoticeTarget, TaskNoticeTar
   parsePendingNotice, parseTaskNotice, requestForPendingNotice } from '../services/PendingNoticeTarget';
 import { RemoteNotices } from '../services/RemoteNotices';
 import { TaskReminders, TaskResult } from '../services/TaskReminders';
+import { TaskCheckpointStore } from '../services/TaskCheckpointStore';
 import { HostEventResume } from '../services/HostEventResume';
 import { ConversationImage, DraftImage, MAX_DRAFT_IMAGES, MAX_DRAFT_IMAGE_BYTES, conversationImage } from '../services/ChatImageFormat';
 import { previewChatImage, readDraftImage } from '../services/ChatImages';
@@ -231,6 +232,10 @@ struct Index {
   private taskNoticeTarget?: TaskNoticeTarget;
   private readonly taskReminders: TaskReminders = new TaskReminders();
   private readonly hostEventResume: HostEventResume = new HostEventResume();
+  private taskCheckpoint?: TaskCheckpointStore;
+  private taskPublications: Promise<void> = Promise.resolve();
+  private restoringTaskCheckpoint: boolean = false;
+  private taskRestoreHostId: string = '';
   private needsTaskBaseline: boolean = false;
   private pendingReady: boolean = false;
   private activeHostId: string = '';
@@ -276,6 +281,7 @@ struct Index {
     void clearSessionZipCache(context.cacheDir);
     this.store = new ConnectionStore(context);
     this.notices = new RemoteNotices(context);
+    this.taskCheckpoint = new TaskCheckpointStore(context);
     void this.restoreSessionSort();
     this.receivePairing();
     this.receivePendingNotice();
@@ -286,6 +292,7 @@ struct Index {
   aboutToDisappear(): void {
     this.connectionGeneration++;
     this.stopFeeds();
+    this.checkpointTasks();
     this.gateway?.close();
     this.closeImage();
     this.clearSessionZip();
@@ -306,6 +313,7 @@ struct Index {
   onPageHide(): void {
     this.visible = false;
     this.stopFeeds();
+    this.checkpointTasks();
   }
 
   onBackPress(): boolean {
@@ -376,6 +384,7 @@ struct Index {
       saved.profiles.filter(profile => profile.relayPairing !== undefined)
         .forEach(profile => profile.addresses.forEach(address => this.relayOrigins.add(connectionOrigin(address))));
       this.activeHostId = saved.activeId;
+      this.taskRestoreHostId = saved.activeId;
       const host = saved.profiles.find(profile => profile.id === saved.activeId);
       if (host && !this.pairing) await this.connectHost(host);
     } catch {
@@ -476,7 +485,16 @@ struct Index {
       this.address = gateway.connection.address;
       this.token = '';
       this.sessions = sessions;
-      sessions.forEach(session => this.taskReminders.seed(session.sessionId, session.running === true));
+      const savedTask = this.taskRestoreHostId === saved.id ? await this.taskCheckpoint?.load(saved.id) : undefined;
+      if (generation !== this.connectionGeneration) return;
+      this.taskRestoreHostId = '';
+      if (savedTask && this.taskReminders.restore(savedTask.runs)) {
+        this.hostEventResume.checkpoint(savedTask.position);
+        this.restoringTaskCheckpoint = true;
+      } else {
+        this.taskCheckpoint?.checkpoint();
+        sessions.forEach(session => this.taskReminders.seed(session.sessionId, session.running === true));
+      }
       this.connected = true;
       this.openTaskNotice();
       void this.refreshWorkspaceRegistry();
@@ -531,6 +549,8 @@ struct Index {
     this.notices?.clear();
     this.taskReminders.clear();
     this.hostEventResume.checkpoint();
+    this.taskPublications = Promise.resolve();
+    this.restoringTaskCheckpoint = false;
     this.needsTaskBaseline = false;
     this.createGeneration++;
     this.showCreate = false;
@@ -548,6 +568,8 @@ struct Index {
 
   private async disconnect(): Promise<void> {
     this.resetConnection();
+    this.taskRestoreHostId = '';
+    this.taskCheckpoint?.checkpoint();
     this.address = '';
     this.token = '';
     this.activeHostId = '';
@@ -570,6 +592,8 @@ struct Index {
     const activeId = id === this.activeHostId ? '' : this.activeHostId;
     try {
       await this.store?.save({ profiles: profiles, activeId: activeId, relayOrigins: Array.from(this.relayOrigins) });
+      if (id === this.activeHostId) this.taskCheckpoint?.checkpoint();
+      if (id === this.taskRestoreHostId) this.taskRestoreHostId = '';
       this.profiles = profiles;
       this.activeHostId = activeId;
       this.removeHostId = '';
@@ -648,7 +672,16 @@ struct Index {
   }
 
   private postTaskNotice(result?: TaskResult): void {
-    if (result && this.activeHostId) this.notices?.postTask(this.activeHostId, result);
+    if (!result || !this.activeHostId || !this.notices) return;
+    const publication = this.notices.postTask(this.activeHostId, result);
+    this.taskPublications = Promise.all([this.taskPublications, publication]).then(() => {}).catch(() => {});
+  }
+
+  private checkpointTasks(): void {
+    const position = this.hostEventResume.position;
+    if (!this.connected || !this.activeHostId || !position || this.restoringTaskCheckpoint || this.needsTaskBaseline) return;
+    this.taskCheckpoint?.checkpoint({ hostId: this.activeHostId, position: position, runs: this.taskReminders.snapshot() },
+      this.taskPublications);
   }
 
   private openNotificationSettings(): void {
@@ -783,6 +816,7 @@ struct Index {
         if (this.needsTaskBaseline) {
           this.needsTaskBaseline = false;
           sessions.forEach(session => this.taskReminders.seed(session.sessionId, session.running === true));
+          this.checkpointTasks();
         }
         this.openTaskNotice();
         this.confirmPlanChanges();
@@ -1650,12 +1684,18 @@ struct Index {
     this.applyGoalEvents(batch);
     this.applyQueueEvents(batch);
     let activity: Map<string, number> | undefined;
+    let taskChanged = false;
     for (const frame of [...(batch.baseline ?? []), ...batch.frames]) {
       const payload = frame?.payload;
       const event = payload?.event;
       const id = payload?.sessionId;
-      if (!batch.reset && batch.live && payload?.replay !== true && payload?.type === 'session/event' && id && event) {
-        this.postTaskNotice(this.taskReminders.mux(id, event.type, event.seq, event.data?.reason?.kind));
+      if (!this.restoringTaskCheckpoint && !batch.reset && batch.live &&
+        payload?.replay !== true && payload?.type === 'session/event' && id && event) {
+        const result = this.taskReminders.mux(id, event.type, event.seq, event.data?.reason?.kind);
+        if (result) {
+          taskChanged = true;
+          this.postTaskNotice(result);
+        }
       }
       if (!id || payload?.type !== 'session/event' || (event?.type !== 'turn/start' && event?.type !== 'turn/end')) continue;
       const time = sessionTime(event.time);
@@ -1664,6 +1704,7 @@ struct Index {
         activity.set(id, time);
       }
     }
+    if (taskChanged) this.checkpointTasks();
     if (activity) this.turnTimes = activity;
     const sessionId = this.active?.sessionId;
     if (sessionId) this.applyPreview(batch, sessionId);
@@ -1686,6 +1727,10 @@ struct Index {
     if (!batch.reset) this.runningStates.forEach(item => running.set(item.sessionId, item));
     if (batch.taskRecovery?.reset) {
       this.taskReminders.clear();
+      this.needsTaskBaseline = true;
+    }
+    if (batch.reset && this.restoringTaskCheckpoint) {
+      this.restoringTaskCheckpoint = false;
       this.needsTaskBaseline = true;
     }
     for (const frame of batch.taskRecovery?.frames ?? []) {
@@ -1722,6 +1767,7 @@ struct Index {
       }
     }
     if (statusChanged) this.runningStates = Array.from(running.values());
+    this.checkpointTasks();
     if (catalogChanged || batch.resync) this.queueEventReads(false, true, true);
   }
 
@@ -2226,6 +2272,8 @@ struct Index {
       }.width('100%')
       Text('应用在前台时可接收审批、提问和任务结果通知。点击通知可打开请求或会话。')
         .fontSize(16).fontColor($r('app.color.muted')).width('100%')
+      Text('重新打开应用后，可以补收网关仍保留的任务结果。')
+        .fontSize(14).fontColor($r('app.color.muted')).width('100%')
       Text(this.notificationAllowed === undefined ? '正在读取或暂时无法读取权限' :
         this.notificationAllowed ? '系统已允许通知' : '系统尚未允许通知')
         .fontSize(15).fontColor($r('app.color.ink')).width('100%')

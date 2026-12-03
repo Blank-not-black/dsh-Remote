@@ -82,13 +82,13 @@ export class RemoteNotices {
     this.tasks.forEach((publication, run) => this.cancelTask(run, publication));
   }
 
-  postTask(hostId: string, result: TaskResult): void {
+  postTask(hostId: string, result: TaskResult): Promise<void> {
     const now = Date.now();
     const prior = this.tasks.get(result.run);
     const expiresAt = prior?.notice.expiresAt ?? now + PENDING_NOTICE_LIFETIME;
     const target: TaskNoticeTarget = { hostId: hostId, sessionId: result.sessionId, kind: 'task', expiresAt: expiresAt };
     const payload = JSON.stringify(target);
-    if (!parseTaskNotice(payload, now)) return;
+    if (!parseTaskNotice(payload, now)) return Promise.resolve();
     this.tasks.forEach((publication, run) => {
       if (publication.notice.expiresAt <= now) this.tasks.delete(run);
     });
@@ -108,6 +108,7 @@ export class RemoteNotices {
       await this.publish(notice, () => this.tasks.get(result.run)?.operation === operation);
     });
     this.tasks.set(result.run, { notice: notice, operation: operation });
+    return operation;
   }
 
   private cancelTask(run: number, publication: TaskPublication): void {
