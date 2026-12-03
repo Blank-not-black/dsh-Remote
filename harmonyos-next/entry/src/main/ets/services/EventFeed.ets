@@ -25,6 +25,7 @@ interface WireEvent extends LiveFrame {
 
 const SOCKET_ATTEMPTS = 3;
 const OPEN_TIMEOUT = 8000;
+const RELAY_OPEN_TIMEOUT = 26000;
 const POLL_BEFORE_RETRY = 30000;
 const MAX_FRAMES = 512;
 const MAX_BUFFER_CHARS = 2 * 1024 * 1024;
@@ -63,10 +64,6 @@ export class EventFeed {
   }
 
   async run(): Promise<void> {
-    if (this.reader.connection.relayPairing !== undefined) {
-      while (!this.stopped) await this.pollUntil(Date.now() + POLL_BEFORE_RETRY);
-      return;
-    }
     let failures = 0;
     while (!this.stopped) {
       if (failures >= SOCKET_ATTEMPTS) {
@@ -161,14 +158,13 @@ export class EventFeed {
 
   private listen(target: EventSocketTarget): Promise<number> {
     return new Promise<number>(resolve => {
-      const socket = webSocket.createWebSocket();
-      const decoder = util.TextDecoder.create('utf-8');
       let buffered: LiveFrame[] = [];
       let bufferedChars = 0;
       let readyAt = 0;
       let ended = false;
       let flushTimer = -1;
       let openTimer = -1;
+      let disconnect = (): void => {};
 
       const take = (): LiveFrame[] => {
         clearTimeout(flushTimer);
@@ -185,19 +181,13 @@ export class EventFeed {
           this.receive({ frames: frames, reset: false, resync: false, live: this.hasReadyMarker });
         }
       };
-      const close = (): void => {
-        void socket.close().then(() => socket.off('open')).catch(() => {});
-      };
       const finish = (): void => {
         if (ended) return;
         ended = true;
         clearTimeout(openTimer);
         if (readyAt) flush();
         else take();
-        socket.off('message');
-        socket.off('close');
-        socket.off('error');
-        close();
+        disconnect();
         this.endSocket = undefined;
         resolve(readyAt ? Math.max(1, Date.now() - readyAt) : 0);
       };
@@ -210,18 +200,9 @@ export class EventFeed {
         this.receive({ frames: [], baseline: take(), reset: true, resync: true, taskRecovery: taskRecovery });
       };
 
-      this.endSocket = finish;
-      socket.on('open', (error): void => {
-        if (ended) close();
-        else if (error) finish();
-        else if (!this.hasReadyMarker) begin();
-      });
-      socket.on('close', () => finish());
-      socket.on('error', () => finish());
-      socket.on('message', (error, value): void => {
-        if (ended || this.stopped || error) return;
+      const receive = (raw: string): void => {
+        if (ended || this.stopped) return;
         try {
-          const raw = typeof value === 'string' ? value : decoder.decodeToString(new Uint8Array(value));
           if (buffered.length >= MAX_FRAMES || bufferedChars + raw.length > MAX_BUFFER_CHARS) {
             finish();
             return;
@@ -237,9 +218,46 @@ export class EventFeed {
         } catch {
           // Non-event messages have no effect on the feed.
         }
+      };
+      const opened = (): void => { if (!this.hasReadyMarker) begin(); };
+      this.endSocket = finish;
+      const address = target.address;
+      if (address === undefined) {
+        const relaySocket = this.reader.relayEventSocket(target);
+        disconnect = (): void => relaySocket.close();
+        openTimer = setTimeout(finish, RELAY_OPEN_TIMEOUT);
+        void relaySocket.run(opened, receive).then(finish, finish);
+        return;
+      }
+
+      const socket = webSocket.createWebSocket();
+      const decoder = util.TextDecoder.create('utf-8');
+      const close = (): void => {
+        void socket.close().then(() => socket.off('open')).catch(() => {});
+      };
+      disconnect = (): void => {
+        socket.off('message');
+        socket.off('close');
+        socket.off('error');
+        close();
+      };
+      socket.on('open', (error): void => {
+        if (ended) close();
+        else if (error) finish();
+        else opened();
+      });
+      socket.on('close', () => finish());
+      socket.on('error', () => finish());
+      socket.on('message', (error, value): void => {
+        if (error || ended) return;
+        try {
+          receive(typeof value === 'string' ? value : decoder.decodeToString(new Uint8Array(value)));
+        } catch {
+          finish();
+        }
       });
       openTimer = setTimeout(finish, OPEN_TIMEOUT);
-      void socket.connect(target.address, { header: target.headers, pingInterval: 30, pongTimeout: 30 })
+      void socket.connect(address, { header: target.headers, pingInterval: 30, pongTimeout: 30 })
         .then((started: boolean) => {
           if (ended && started) close();
           else if (!started) finish();

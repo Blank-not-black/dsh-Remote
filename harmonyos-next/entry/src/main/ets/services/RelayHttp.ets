@@ -35,7 +35,6 @@ export class RelayHttp {
   }
 
   async request(input: RelayHttpRequest): Promise<RelayHttpResponse> {
-    if (this.closed || this.pending >= MAX_REQUESTS) throw new Error('加密中转连接暂不可用。');
     if (!/^(GET|HEAD|POST)$/.test(input.method) || !/^\/(?!\/)[\x21-\x7e]*$/.test(input.route) ||
       /[\\#]/.test(input.route)) throw new Error('加密中转的请求地址无效。');
 
@@ -51,29 +50,37 @@ export class RelayHttp {
     }
     if (input.method === 'POST') fields += 'Content-Length: ' + (body?.byteLength ?? 0) + '\r\n';
 
+    return this.withChannel<RelayHttpResponse>(async transport => {
+      const deadline = setTimeout(() => transport.close(), input.timeout);
+      try {
+        await transport.send(input.method + ' ' + input.route + ' HTTP/1.1\r\nHost: ' + RELAY_HOST_NAME +
+          '\r\nConnection: close\r\nAccept-Encoding: identity\r\nX-DSH-Relay-Device: ' + transport.deviceCredential +
+          '\r\n' + fields + '\r\n');
+        if (body?.byteLength) await transport.send(body);
+        const reader = new RelayResponseReader(() => transport.read());
+        return await reader.response(input.method === 'HEAD', input.maxBytes ?? DEFAULT_LIMIT);
+      } finally {
+        clearTimeout(deadline);
+      }
+    });
+  }
+
+  async withChannel<T>(use: (channel: RelayChannel) => Promise<T>, attach?: (channel: RelayChannel) => void): Promise<T> {
+    if (this.closed || this.pending >= MAX_REQUESTS) throw new Error('加密中转连接暂不可用。');
     let channel: RelayChannel | undefined;
-    let deadline = -1;
     this.pending++;
     try {
       const transport = await RelayChannel.open(this.pairing, opened => {
-        if (this.closed || opened.origin !== this.origin) {
-          throw new Error('加密中转的主机与配对记录不符。');
-        }
+        if (this.closed || opened.origin !== this.origin) throw new Error('加密中转的主机与配对记录不符。');
         channel = opened;
         this.channels.add(opened);
+        attach?.(opened);
       });
       if (this.closed) throw new Error('加密中转连接已关闭。');
-      deadline = setTimeout(() => transport.close(), input.timeout);
-      await transport.send(input.method + ' ' + input.route + ' HTTP/1.1\r\nHost: ' + RELAY_HOST_NAME +
-        '\r\nConnection: close\r\nAccept-Encoding: identity\r\nX-DSH-Relay-Device: ' + transport.deviceCredential +
-        '\r\n' + fields + '\r\n');
-      if (body?.byteLength) await transport.send(body);
-      const reader = new RelayResponseReader(() => transport.read());
-      const response = await reader.response(input.method === 'HEAD', input.maxBytes ?? DEFAULT_LIMIT);
+      const response = await use(transport);
       if (this.closed) throw new Error('加密中转连接已关闭。');
       return response;
     } finally {
-      clearTimeout(deadline);
       if (channel) {
         this.channels.delete(channel);
         channel.close();

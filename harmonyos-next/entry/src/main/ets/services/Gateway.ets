@@ -1,6 +1,7 @@
 import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { RelayHttp } from './RelayHttp';
+import { RelayWebSocket } from './RelayWebSocket';
 import { Connection } from './ConnectionStore';
 import { ClientResponse, LiveFrame, PendingResponse } from './Interactions';
 import { AssistantSnapshot, LegacyAssistantData } from './AssistantPreview';
@@ -285,7 +286,8 @@ interface SocketTicket {
 }
 
 export interface EventSocketTarget {
-  address: string;
+  route: string;
+  address?: string;
   headers: Object;
 }
 
@@ -599,26 +601,31 @@ export class Gateway {
   }
 
   async eventSocket(kind: EventChannel, ready: boolean, resume?: HostEventPosition): Promise<EventSocketTarget> {
-    if (this.relay) throw new GatewayError('加密中转使用长轮询接收事件。');
     const headers: SocketHeaders = { 'X-Dsh-Remote-Client': 'app' };
-    let address = this.connection.address.replace(/^http/i, 'ws') + '/api/events.' + kind + '?client=app';
-    if (ready) address += '&replayReady=1';
+    let route = '/api/events.' + kind + '?client=app';
+    if (ready) route += '&replayReady=1';
     if (kind === 'host' && ready && resume) {
-      address += '&taskEpoch=' + encodeURIComponent(resume.epoch) + '&taskSince=' + resume.seq;
+      route += '&taskEpoch=' + encodeURIComponent(resume.epoch) + '&taskSince=' + resume.seq;
     }
     try {
       const result = await this.request<SocketTicket>('/api/ws-ticket', http.RequestMethod.POST, undefined, 5000);
       if (typeof result?.ticket !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(result.ticket)) {
         throw new GatewayError('无法读取实时连接凭证。');
       }
-      address += '&ticket=' + encodeURIComponent(result.ticket);
+      route += '&ticket=' + encodeURIComponent(result.ticket);
     } catch (error) {
       if (!(error instanceof GatewayError && [404, 405, 501].includes(error.status))) {
         throw new GatewayError('无法获取实时连接凭证。');
       }
       headers.Authorization = 'Bearer ' + this.connection.token;
     }
-    return { address: address, headers: headers };
+    const address = this.relay ? undefined : this.connection.address.replace(/^http/i, 'ws') + route;
+    return { route: route, address: address, headers: headers };
+  }
+
+  relayEventSocket(target: EventSocketTarget): RelayWebSocket {
+    if (!this.relay || target.address !== undefined) throw new GatewayError('缺少实时连接的中转配对。');
+    return new RelayWebSocket(this.relay, target.route, target.headers);
   }
 
   async send(sessionId: string, text: string, onReceipt: (id: string) => void): Promise<void> {
