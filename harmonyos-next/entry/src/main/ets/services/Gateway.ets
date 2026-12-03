@@ -17,6 +17,7 @@ import { GoalMutation, GoalRef, GoalWire, readGoalRef } from './SessionGoals';
 import { QueueMutation, QueueView, readQueue } from './SessionQueue';
 import { SearchReply, readSearchReply, searchQueryError } from './SessionSearch';
 import { SubagentCatalog, WireSubagentCatalog, readSubagentCatalog } from './Subagents';
+import { validBranchTarget, validForkReceiptId } from './TurnBranches';
 import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
 
 export interface Session extends CatalogSession {
@@ -29,6 +30,7 @@ export interface Session extends CatalogSession {
   blank?: boolean;
   parentSessionId?: string;
   subagentMode?: string;
+  formatStatus?: string;
   projections?: SessionProjections;
 }
 
@@ -201,6 +203,16 @@ interface SubagentInterrupt {
   mode: string;
 }
 
+interface ForkQuery {
+  sessionId: string;
+  atSeq: number;
+}
+
+export interface ForkLookup {
+  phase: 'complete' | 'rejected' | 'pending';
+  sessionId?: string;
+}
+
 interface QueueQuery {
   sessionId: string;
 }
@@ -259,6 +271,8 @@ interface RpcResponse {
 }
 
 interface Receipt {
+  id?: string;
+  method?: string;
   phase: string;
   result?: RpcResponse;
 }
@@ -400,6 +414,10 @@ export class Gateway {
 
   get wsReplayReady(): boolean {
     return this.replayReady;
+  }
+
+  get supportsOperations(): boolean {
+    return this.receipts;
   }
 
   close(): void {
@@ -815,6 +833,28 @@ export class Gateway {
     await this.rpc<Object>('subagent.interrupt', query);
   }
 
+  private forkId(result: Session, sourceId: string): string {
+    const id = result?.sessionId;
+    if (!id || id === sourceId || !validBranchTarget(id, 0)) throw new GatewayError('主机未返回可核对的分支会话。');
+    return id;
+  }
+
+  async fork(sourceId: string, atSeq: number, onReceipt: (id: string) => Promise<void>): Promise<string> {
+    if (!this.receipts || !validBranchTarget(sourceId, atSeq)) throw new GatewayError('当前会话无法从此回合创建分支。', true);
+    const query: ForkQuery = { sessionId: sourceId, atSeq: atSeq };
+    return this.forkId(await this.write<Session>('session.fork', query, onReceipt), sourceId);
+  }
+
+  async forkResult(id: string, sourceId: string): Promise<ForkLookup> {
+    if (!validForkReceiptId(id)) throw new GatewayError('分支操作编号无效。');
+    const receipt = await this.request<Receipt>('/api/operations?id=' + id, http.RequestMethod.GET, undefined, 5000);
+    if (receipt?.id !== id || receipt.method !== 'session.fork') return { phase: 'pending' };
+    if (receipt?.phase === 'complete' && receipt.result?.result?.ok === true) {
+      return { phase: 'complete', sessionId: this.forkId(this.unwrap<Session>(receipt.result), sourceId) };
+    }
+    return { phase: receipt?.phase === 'rejected' && receipt.result?.result?.ok === false ? 'rejected' : 'pending' };
+  }
+
   async searchSessions(query: string): Promise<SearchReply> {
     const validation = searchQueryError(query);
     if (validation) throw new GatewayError(validation, true);
@@ -980,14 +1020,15 @@ export class Gateway {
     if (reply?.accepted !== true) throw new GatewayError('主机尚未确认队列操作。');
   }
 
-  private async write<T>(method: string, payload: Object, onReceipt: (id: string) => void): Promise<T> {
+  private async write<T>(method: string, payload: Object, onReceipt: (id: string) => void | Promise<void>): Promise<T> {
     if (!this.receipts) {
       return this.rpc<T>(method, payload);
     }
     const id = util.generateRandomUUID();
     const route = '/api/operations?id=' + id;
     const body: ReceiptStart = { method: method, payload: payload };
-    onReceipt(id);
+    await onReceipt(id);
+    if (this.closed) throw new GatewayError('连接已关闭。', true);
     let receipt: Receipt | undefined;
     try {
       receipt = await this.request<Receipt>(route, http.RequestMethod.POST, body);
@@ -998,6 +1039,7 @@ export class Gateway {
     }
     const deadline = Date.now() + 30000;
     while (!this.closed) {
+      if (method === 'session.fork' && (receipt?.id !== id || receipt.method !== method)) receipt = undefined;
       if (receipt?.phase === 'complete' || receipt?.phase === 'rejected') {
         return this.unwrap<T>(receipt.result);
       }

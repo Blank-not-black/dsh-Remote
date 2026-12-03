@@ -41,6 +41,7 @@ import { SlashEntry, slashCanBecomeMessage, slashName, slashPrefix } from '../se
 import { SessionExport, clearSessionZipCache } from '../services/SessionExport';
 import { StagedFile, removeStaged, saveToDevice } from '../services/FileDownload';
 import { sessionZipName } from '../services/SessionZipFormat';
+import { BranchMarker, BranchPoint, ForkReceiptReference, TurnBranches } from '../services/TurnBranches';
 
 interface Message extends SearchableMessage {
   user: boolean;
@@ -50,6 +51,20 @@ interface Message extends SearchableMessage {
 interface SessionDraft {
   text: string;
   images: DraftImage[];
+}
+
+interface ForkChoice {
+  sourceId: string;
+  point: BranchPoint;
+  summary: string;
+}
+
+interface ForkRun {
+  sourceId: string;
+  atSeq: number;
+  phase: 'submitting' | 'checking' | 'unknown';
+  receiptId?: string;
+  checked?: boolean;
 }
 
 interface SlashRun {
@@ -142,6 +157,10 @@ struct Index {
   @State private connected: boolean = false;
   @State private connecting: boolean = false;
   @State private sessions: Session[] = [];
+  @State private confirmedBranches: Session[] = [];
+  @State private branchPoints: BranchPoint[] = [];
+  @State private forkChoice?: ForkChoice = undefined;
+  @State private forkRuns: ForkRun[] = [];
   @State private archivedIds: string[] = [];
   @State private archivesKnown: boolean = false;
   @State private pinnedIds: string[] | undefined = undefined;
@@ -273,6 +292,9 @@ struct Index {
   private oldestSeq: number | undefined = undefined;
   private readonly scroller: Scroller = new Scroller();
   private readonly sessionDrafts: Map<string, SessionDraft> = new Map();
+  private readonly turnBranches: TurnBranches = new TurnBranches();
+  private conversationGeneration: number = 0;
+  private forkSave: Promise<void> = Promise.resolve();
   private imageGeneration: number = 0;
   private imagePickerGeneration: number = 0;
   private slashCatalogGeneration: number = 0;
@@ -319,6 +341,7 @@ struct Index {
 
   onPageHide(): void {
     this.visible = false;
+    this.conversationGeneration++;
     this.stopFeeds();
     this.checkpointTasks();
   }
@@ -338,6 +361,10 @@ struct Index {
     }
     if (this.showSearch) {
       this.closeSearch();
+      return true;
+    }
+    if (this.forkChoice) {
+      this.closeForkChoice();
       return true;
     }
     if (this.showSubagents) {
@@ -497,7 +524,12 @@ struct Index {
       this.token = '';
       this.sessions = sessions;
       const savedTask = this.taskRestoreHostId === saved.id ? await this.taskCheckpoint?.load(saved.id) : undefined;
+      await this.forkSave;
       if (generation !== this.connectionGeneration) return;
+      const forkReceipts = await this.store?.loadForkReceipts(saved.id).catch(() => []);
+      if (generation !== this.connectionGeneration) return;
+      this.forkRuns = (forkReceipts ?? []).map((receipt): ForkRun => ({ sourceId: receipt.sourceId,
+        atSeq: receipt.atSeq, receiptId: receipt.receiptId, phase: 'unknown' }));
       this.taskRestoreHostId = '';
       if (savedTask && this.taskReminders.restore(savedTask.runs)) {
         this.hostEventResume.checkpoint(savedTask.position);
@@ -543,6 +575,8 @@ struct Index {
     this.clearSessionZip();
     this.planError = '';
     this.sessions = [];
+    this.confirmedBranches = [];
+    this.forkRuns = [];
     this.archivedIds = [];
     this.archivesKnown = false;
     this.pinnedIds = undefined;
@@ -609,6 +643,9 @@ struct Index {
       if (id === this.taskRestoreHostId) this.taskRestoreHostId = '';
       this.profiles = profiles;
       this.activeHostId = activeId;
+      await this.forkSave.then(async () => {
+        await this.store?.saveForkReceipts(id, []).catch(() => {});
+      });
       this.removeHostId = '';
       this.errorText = '';
     } catch {
@@ -642,7 +679,7 @@ struct Index {
       this.noticeTarget = undefined;
       return;
     }
-    if (!this.connected || !this.visible || !this.pendingReady || this.pendingBusy || this.showGoals || this.showQueue ||
+    if (!this.connected || !this.visible || !this.pendingReady || this.pendingBusy || this.showGoals || this.showQueue || this.forkChoice ||
       this.showSearch || this.showSubagents ||
       this.imageTitle || this.choosingImages) return;
     this.noticeTarget = undefined;
@@ -670,7 +707,7 @@ struct Index {
       return;
     }
     if (!this.connected || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels ||
-      this.showGoals || this.showQueue || this.showSearch || this.showSubagents || this.notificationBusy ||
+      this.showGoals || this.showQueue || this.showSearch || this.showSubagents || this.forkChoice || this.notificationBusy ||
       this.imageTitle || this.choosingImages || this.sending || this.sendUncertain || this.createBusy ||
       this.pendingBusy || this.sessionActionBusy ||
       this.sessionActionUncertain) return;
@@ -827,6 +864,8 @@ struct Index {
       const sessions = await gateway.sessions();
       if (this.gateway === gateway && request === this.listGeneration) {
         this.sessions = sessions;
+        const visibleIds = new Set(sessions.map(session => session.sessionId));
+        this.confirmedBranches = this.confirmedBranches.filter(branch => !visibleIds.has(branch.sessionId));
         if (this.needsTaskBaseline) {
           this.needsTaskBaseline = false;
           sessions.forEach(session => this.taskReminders.seed(session.sessionId, session.running === true));
@@ -882,6 +921,10 @@ struct Index {
     this.slashPanel = false;
     this.slashRows = [];
     this.historyGeneration++;
+    this.conversationGeneration++;
+    this.forkChoice = undefined;
+    this.turnBranches.clear();
+    this.branchPoints = [];
     this.returnToSearch = false;
     this.searchHistorySnippet = '';
     this.readHistoryAfterSearch = false;
@@ -1014,7 +1057,7 @@ struct Index {
   }
 
   private searchCatalog(): SearchCatalogEntry[] {
-    return this.sessions.map((session): SearchCatalogEntry => ({
+    return this.listedSessions().map((session): SearchCatalogEntry => ({
       sessionId: session.sessionId, title: sessionTitle(session), workspaceId: session.workspaceId, cwd: session.cwd,
       blank: session.blank, origin: session.origin
     }));
@@ -1039,10 +1082,10 @@ struct Index {
     const gateway = this.gateway;
     if (!gateway || !this.showSearch || this.sending || this.sendUncertain) return false;
     const request = ++this.searchOpenGeneration;
-    let session = this.sessions.find(row => row.sessionId === result.sessionId);
+    let session = this.findListedSession(result.sessionId);
     if (!session) {
       await this.refreshSessions();
-      session = this.sessions.find(row => row.sessionId === result.sessionId);
+      session = this.findListedSession(result.sessionId);
     } else if (!this.archivesKnown) {
       await this.refreshWorkspaceRegistry();
     }
@@ -1057,7 +1100,7 @@ struct Index {
 
   private catalogRows(): CatalogRow[] {
     const archived = new Set(this.archivedIds);
-    const sessions = this.sessions.filter(session => session.origin !== 'subagent' &&
+    const sessions = this.listedSessions().filter(session => session.origin !== 'subagent' &&
       archived.has(session.sessionId) === this.showArchived);
     const pins = this.showArchived ? [] : this.pinnedIds ?? [];
     const pinned = new Set(pins);
@@ -1084,6 +1127,15 @@ struct Index {
     return !!active && this.sessionRunning(this.sessions.find(session => session.sessionId === active.sessionId) ?? active);
   }
 
+  private listedSessions(): Session[] {
+    return this.confirmedBranches.length ? [...this.sessions, ...this.confirmedBranches] : this.sessions;
+  }
+
+  private findListedSession(id: string): Session | undefined {
+    return this.sessions.find(session => session.sessionId === id) ??
+      this.confirmedBranches.find(session => session.sessionId === id);
+  }
+
   private isActiveArchived(): boolean {
     return !!this.active && this.archivedIds.includes(this.active.sessionId);
   }
@@ -1094,6 +1146,131 @@ struct Index {
 
   private isActiveReadOnly(): boolean {
     return this.isActiveArchived() || this.isActiveRecord();
+  }
+
+  private activeFork(): ForkRun | undefined {
+    return this.forkRuns.find(run => run.sourceId === this.active?.sessionId);
+  }
+
+  private canFork(): boolean {
+    return this.gateway?.supportsOperations === true && !!this.active && !this.isActiveReadOnly() &&
+      (this.findListedSession(this.active.sessionId)?.formatStatus ?? this.active.formatStatus) !== 'migration-required';
+  }
+
+  private setForkRun(sourceId: string, next?: ForkRun): Promise<void> {
+    const other = this.forkRuns.filter(run => run.sourceId !== sourceId);
+    this.forkRuns = next ? [...other, next] : other;
+    const hostId = this.activeHostId;
+    const store = this.store;
+    if (!store || !hostId) return Promise.resolve();
+    const rows: ForkReceiptReference[] = [];
+    this.forkRuns.forEach(run => {
+      if (run.receiptId) rows.push({ sourceId: run.sourceId, atSeq: run.atSeq, receiptId: run.receiptId });
+    });
+    this.forkSave = this.forkSave.then(() => store.saveForkReceipts(hostId, rows)).catch(() => {});
+    return this.forkSave;
+  }
+
+  private chooseFork(message: Message): void {
+    const source = this.active;
+    const point = this.branchPoints.find(entry => entry.assistantSeq === message.seq);
+    if (!source || !point || !this.canFork() || this.sending || this.sendUncertain || this.activeFork()) return;
+    this.forkChoice = { sourceId: source.sessionId, point: point, summary: message.text.slice(0, 220) };
+  }
+
+  private closeForkChoice(): void {
+    this.forkChoice = undefined;
+    this.openPendingNotice();
+    this.openTaskNotice();
+  }
+
+  private finishFork(source: Session, newId: string, generation: number): void {
+    void this.setForkRun(source.sessionId);
+    let branch = this.findListedSession(newId);
+    if (!branch) {
+      branch = { sessionId: newId, title: sessionTitle(source) + ' 的分支',
+        workspaceId: source.workspaceId, cwd: source.cwd, createdAt: Date.now(), origin: 'fork' };
+      this.confirmedBranches = [...this.confirmedBranches, branch];
+    }
+    if (this.active === source && generation === this.conversationGeneration && this.visible && !this.pairing &&
+      !this.relayReview && !this.showSearch && !this.showPending && !this.showFiles && !this.showModels &&
+      !this.showGoals && !this.showQueue && !this.showSubagents && !this.showSessionActions &&
+      !this.showPlanHistory && !this.showCreate && !this.showNotificationSettings && !this.imageTitle &&
+      !this.sending && !this.sendUncertain) {
+      this.openSession(branch);
+    } else if (this.active === source) {
+      this.sessionNotice = '分支已创建，可以在会话列表打开。';
+    }
+    void this.refreshSessions(false);
+  }
+
+  private async submitFork(): Promise<void> {
+    const gateway = this.gateway;
+    const source = this.active;
+    const choice = this.forkChoice;
+    if (!gateway || !source || !choice || choice.sourceId !== source.sessionId || !this.canFork() ||
+      this.sending || this.sendUncertain || this.activeFork() ||
+      !this.branchPoints.some(point => point.atSeq === choice.point.atSeq && point.assistantSeq === choice.point.assistantSeq)) return;
+    const generation = this.conversationGeneration;
+    const sourceId = source.sessionId;
+    const atSeq = choice.point.atSeq;
+    this.forkChoice = undefined;
+    this.sessionNotice = '';
+    let receiptId: string | undefined;
+    void this.setForkRun(sourceId, { sourceId: sourceId, atSeq: atSeq, phase: 'submitting' });
+    try {
+      const branch = await gateway.fork(sourceId, atSeq, async id => {
+        receiptId = id;
+        if (this.gateway === gateway) {
+          await this.setForkRun(sourceId, { sourceId: sourceId, atSeq: atSeq, receiptId: id, phase: 'submitting' });
+        }
+      });
+      if (this.gateway === gateway) this.finishFork(source, branch, generation);
+    } catch (error) {
+      if (this.gateway !== gateway) return;
+      if (error instanceof GatewayError && error.rejected) {
+        await this.setForkRun(sourceId);
+        if (this.active === source) this.sessionNotice = error.message;
+      } else {
+        await this.setForkRun(sourceId, { sourceId: sourceId, atSeq: atSeq, receiptId: receiptId, phase: 'unknown' });
+      }
+    }
+  }
+
+  private async verifyFork(): Promise<void> {
+    const gateway = this.gateway;
+    const source = this.active;
+    const run = this.activeFork();
+    if (!gateway || !source || run?.phase !== 'unknown') return;
+    const generation = this.conversationGeneration;
+    const sourceId = source.sessionId;
+    void this.setForkRun(sourceId, { sourceId: sourceId, atSeq: run.atSeq, receiptId: run.receiptId, phase: 'checking' });
+    try {
+      const reply = run.receiptId ? await gateway.forkResult(run.receiptId, sourceId) : undefined;
+      if (this.gateway !== gateway) return;
+      if (reply?.phase === 'complete' && reply.sessionId) {
+        this.finishFork(source, reply.sessionId, generation);
+        return;
+      }
+      if (reply?.phase === 'rejected') {
+        await this.setForkRun(sourceId);
+        if (this.active === source) this.sessionNotice = '主机拒绝了分支请求。';
+        return;
+      }
+    } catch {
+      // Read failure does not authorize another submission.
+    }
+    if (this.gateway !== gateway) return;
+    const checked = await this.refreshSessions(false);
+    if (this.gateway === gateway) {
+      await this.setForkRun(sourceId, { sourceId: sourceId, atSeq: run.atSeq, receiptId: run.receiptId,
+        phase: 'unknown', checked: checked });
+    }
+  }
+
+  private releaseFork(): void {
+    const run = this.activeFork();
+    if (run?.phase === 'unknown' && run.checked) void this.setForkRun(run.sourceId);
   }
 
   private closeSessionActions(): void {
@@ -1594,20 +1771,32 @@ struct Index {
 
   private applyHistory(page: HistoryPage, older: boolean, initial: boolean): void {
     const previousTail = this.messages[this.messages.length - 1]?.seq ?? -1;
-    const follow = !older && !this.searchHistorySnippet && !this.showSearch && !this.showSubagents && !this.showPending &&
+    const follow = !older && !this.forkChoice && !this.searchHistorySnippet && !this.showSearch && !this.showSubagents && !this.showPending &&
       !this.showSessionActions && !this.showPlanHistory &&
       !this.showFiles && !this.showModels && !this.showGoals && !this.showQueue && this.scroller.isAtEnd();
     const rows = new Map<number, Message>();
     this.messages.forEach(message => rows.set(message.seq, message));
     let floor: number | undefined = undefined;
+    let ceiling: number | undefined = undefined;
+    const markers: BranchMarker[] = [];
     for (const entry of page.events) {
       const event = entry?.event;
       if (!event || !Number.isSafeInteger(event.seq)) continue;
       floor = floor === undefined ? event.seq : Math.min(floor, event.seq);
+      ceiling = ceiling === undefined ? event.seq : Math.max(ceiling, event.seq);
       this.planLog.add(event);
       const message = toMessage(event);
       if (message) rows.set(message.seq, message);
+      const source = event.data?.source ?? event.data?.message?.source;
+      if (event.seq >= 0 && (event.type === 'turn/start' || event.type === 'turn/end' || event.type === 'assistant/message' ||
+        (event.type === 'user/message' && (!source?.kind || source.kind === 'user')))) {
+        const turn = event.data?.turn;
+        markers.push({ seq: event.seq, type: event.type, turn: Number.isSafeInteger(turn) ? turn : undefined,
+          visibleAssistant: event.type === 'assistant/message' && !!message });
+      }
     }
+    this.turnBranches.add(markers, floor, ceiling, older ? this.oldestSeq : undefined);
+    this.branchPoints = this.turnBranches.points();
     this.messages = Array.from(rows.values()).sort((left, right) => left.seq - right.seq);
     this.planRecords = this.planLog.records();
     if (this.selectedPlanSeq >= 0 && !this.planRecords.some(record => record.seq === this.selectedPlanSeq)) {
@@ -1619,10 +1808,12 @@ struct Index {
       this.hasOlder = page.hasMore === true && floor !== undefined && (!older || previous === undefined || floor < previous);
     }
     const nextTail = this.messages[this.messages.length - 1]?.seq ?? -1;
-    if (!this.searchHistorySnippet && !this.showSearch && !this.showSubagents && (initial || (follow && nextTail > previousTail))) {
+    if (!this.forkChoice && !this.searchHistorySnippet && !this.showSearch && !this.showSubagents &&
+      (initial || (follow && nextTail > previousTail))) {
       const session = this.active;
       setTimeout((): void => {
-        if (this.active === session && !this.searchHistorySnippet && !this.showSearch && !this.showSubagents && !this.showPending &&
+        if (this.active === session && !this.forkChoice && !this.searchHistorySnippet && !this.showSearch &&
+          !this.showSubagents && !this.showPending &&
           !this.showSessionActions && !this.showPlanHistory &&
           !this.showFiles && !this.showModels && !this.showGoals && !this.showQueue) {
           this.scroller.scrollEdge(Edge.Bottom);
@@ -1706,14 +1897,15 @@ struct Index {
 
   private updatePreview(): void {
     this.previewRevision++;
-    const follow = !!this.active && !this.searchHistorySnippet && !this.showSearch && !this.showSubagents &&
+    const follow = !!this.active && !this.forkChoice && !this.searchHistorySnippet && !this.showSearch && !this.showSubagents &&
       !this.showPending && !this.showPlanHistory && !this.showFiles && this.scroller.isAtEnd();
     this.liveAnswer = this.preview.answer();
     this.liveReasoning = this.preview.reasoning();
     if (follow && (this.liveAnswer || this.liveReasoning)) {
       const sessionId = this.active?.sessionId;
       setTimeout((): void => {
-        if (!this.searchHistorySnippet && !this.showSearch && !this.showSubagents && !this.showPending && !this.showPlanHistory &&
+        if (!this.forkChoice && !this.searchHistorySnippet && !this.showSearch && !this.showSubagents &&
+          !this.showPending && !this.showPlanHistory &&
           !this.showFiles && this.active?.sessionId === sessionId) {
           this.scroller.scrollEdge(Edge.Bottom);
         }
@@ -1861,6 +2053,7 @@ struct Index {
         statusChanged = true;
       }
       if (payload.type === 'host/session-removed' && payload.sessionId) {
+        this.confirmedBranches = this.confirmedBranches.filter(branch => branch.sessionId !== payload.sessionId);
         statusChanged = running.delete(payload.sessionId) || statusChanged;
         this.sessionDrafts.delete(payload.sessionId);
         this.taskReminders.remove(payload.sessionId);
@@ -2447,7 +2640,7 @@ struct Index {
   }
 
   private pendingSessionTitle(sessionId: string): string {
-    const session = this.sessions.find(item => item.sessionId === sessionId);
+    const session = this.findListedSession(sessionId);
     if (session) return sessionTitle(session);
     if (this.active?.sessionId === sessionId) return sessionTitle(this.active);
     return sessionId;
@@ -2533,7 +2726,7 @@ struct Index {
         Text(this.sortError).width('100%').fontSize(13).fontColor($r('app.color.danger'))
       }
       if (!this.wideLayout || !this.active) this.alert()
-      if (!this.sessions.some(session => session.origin !== 'subagent' &&
+      if (!this.listedSessions().some(session => session.origin !== 'subagent' &&
         this.archivedIds.includes(session.sessionId) === this.showArchived)) {
         Text(this.showArchived ? '暂无已归档会话' : '这个主机目前没有日常会话')
           .fontSize(16).fontColor($r('app.color.muted')).padding(24)
@@ -2559,7 +2752,7 @@ struct Index {
                 .id('catalog_session_' + row.session?.sessionId)
                 .enabled(!this.sending && !this.sendUncertain)
                 .onClick(() => {
-                  const session = this.sessions.find(item => item.sessionId === row.session?.sessionId);
+                  const session = this.findListedSession(row.session?.sessionId ?? '');
                   if (session && !this.sending && !this.sendUncertain) this.openSession(session);
                 })
             } else {
@@ -2679,6 +2872,48 @@ struct Index {
   }
 
   @Builder
+  private forkConfirmation() {
+    Column({ space: 14 }) {
+      Text('从此处分支').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+      if (this.active) {
+        Text(this.pendingSessionTitle(this.active.sessionId)).fontSize(16).fontColor($r('app.color.muted'))
+      }
+      if (this.forkChoice?.summary) {
+        Text(this.forkChoice?.summary).maxLines(5).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontSize(16).fontColor($r('app.color.ink')).padding(12).backgroundColor($r('app.color.bubble')).width('100%')
+      }
+      Text('新会话包含截至所选回合的历史。创建后可在分支中继续对话。')
+        .fontSize(15).fontColor($r('app.color.muted')).width('100%')
+      Row({ space: 10 }) {
+        Button('取消').id('cancel_fork').type(ButtonType.Normal).onClick(() => this.closeForkChoice())
+        Button('创建分支').id('confirm_fork').backgroundColor($r('app.color.accent')).onClick(() => { void this.submitFork(); })
+      }
+    }.width('100%').height('100%').padding(20).alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: 640 })
+  }
+
+  @Builder
+  private forkStatus() {
+    Column({ space: 6 }) {
+      if (this.activeFork()?.phase === 'unknown') {
+        Text('分支结果待确认。查询回执后可核对会话列表。').id('fork_uncertain')
+          .fontSize(14).fontColor($r('app.color.danger'))
+        if (this.activeFork()?.receiptId) {
+          Text('操作编号 ' + this.activeFork()?.receiptId).fontSize(12).fontColor($r('app.color.muted'))
+        }
+        Row({ space: 8 }) {
+          Button('查询分支回执').id('verify_fork_receipt').type(ButtonType.Normal).onClick(() => { void this.verifyFork(); })
+          if (this.activeFork()?.checked) {
+            Button('已核对，恢复操作').id('release_fork_receipt').type(ButtonType.Normal).onClick(() => this.releaseFork())
+          }
+        }.width('100%')
+      } else {
+        Text(this.activeFork()?.phase === 'checking' ? '正在核对分支…' : '正在创建分支…').id('fork_running')
+          .fontSize(14).fontColor($r('app.color.muted'))
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
   private conversation() {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
@@ -2709,6 +2944,7 @@ struct Index {
       if (this.sessionNotice) {
         Text(this.sessionNotice).fontSize(14).fontColor($r('app.color.muted')).width('100%')
       }
+      if (this.activeFork()) this.forkStatus()
       if (this.searchHistoryStatus) {
         Text(this.searchHistoryStatus).id('search_history_status').fontSize(14).fontColor($r('app.color.muted')).width('100%')
       }
@@ -2803,6 +3039,11 @@ struct Index {
                     .id('chat_image_' + message.seq + '_' + index)
                     .onClick(() => { void this.openImage(item); })
                 }, (item: ConversationImage, index: number) => index + ':' + item.name)
+                if (this.canFork() && this.branchPoints.some(point => point.assistantSeq === message.seq)) {
+                  Button('从此处分支').type(ButtonType.Normal).id('fork_from_' + message.seq)
+                    .fontSize(13).height(30).enabled(!this.sending && !this.sendUncertain && !this.activeFork())
+                    .onClick(() => this.chooseFork(message))
+                }
               }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: '91%' }).padding(14).borderRadius(16)
                 .backgroundColor(message.user ? $r('app.color.bubble') : $r('app.color.surface'))
                 .border({ width: message.seq === this.searchHitSeq ? 2 : 0, color: $r('app.color.accent') })
@@ -2919,6 +3160,8 @@ struct Index {
         SessionSearchPage({ connection: this.gateway.connection, memory: this.searchMemory, catalog: this.searchCatalog(),
           workspaces: this.catalogWorkspaces, archivedIds: this.archivedIds,
           onExit: () => this.closeSearch(), onOpen: (result: SearchResult) => this.openSearchResult(result) })
+      } else if (this.forkChoice) {
+        this.forkConfirmation()
       } else if (this.showSubagents && this.gateway && this.active) {
         SubagentsPage({ gateway: this.gateway, root: this.subagentRoot(this.active),
           parentIds: this.subagentAncestorIds(),

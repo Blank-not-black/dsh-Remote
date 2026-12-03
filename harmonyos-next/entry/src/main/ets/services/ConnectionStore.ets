@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { url, util } from '@kit.ArkTS';
 import type { SessionSort } from './SessionCatalog';
+import { ForkReceiptReference, readForkReceipts } from './TurnBranches';
 
 export interface Connection {
   address: string;
@@ -112,6 +113,19 @@ export class ConnectionStore {
   async saveSessionSort(sort: SessionSort): Promise<void> {
     const storage = await preferences.getPreferences(this.context, 'remote_connection');
     await storage.put('session_sort', sort);
+    await storage.flush();
+  }
+
+  async loadForkReceipts(hostId: string): Promise<ForkReceiptReference[]> {
+    const storage = await preferences.getPreferences(this.context, 'remote_fork_receipts');
+    const value = await storage.get(hostId, '');
+    return typeof value === 'string' && value ? readForkReceipts(value) : [];
+  }
+
+  async saveForkReceipts(hostId: string, rows: ForkReceiptReference[]): Promise<void> {
+    const storage = await preferences.getPreferences(this.context, 'remote_fork_receipts');
+    if (rows.length) await storage.put(hostId, JSON.stringify(rows.slice(-64)));
+    else await storage.delete(hostId);
     await storage.flush();
   }
 }
