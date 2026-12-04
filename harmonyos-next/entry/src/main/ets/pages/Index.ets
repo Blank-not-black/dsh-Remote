@@ -46,6 +46,7 @@ import { PENDING_NOTICE_KEY, TASK_NOTICE_KEY, PendingNoticeCheckpoint, PendingNo
   parsePendingNotice, parseTaskNotice, pendingNoticeCheckpoint, recoverPendingNotices,
   requestForPendingNotice } from '../services/PendingNoticeTarget';
 import { RemoteNotices } from '../services/RemoteNotices';
+import { PushReadiness, PushReadinessCheck, pushReadinessText } from '../services/PushReadiness';
 import { PeakReminderDevice } from '../services/PeakReminderDevice';
 import { PeakReminders, PeakReminderView } from '../services/PeakReminders';
 import { TaskReminders, TaskResult } from '../services/TaskReminders';
@@ -329,6 +330,8 @@ struct Index {
   @State private messageNotices: boolean = false;
   @State private messageNoticesReady: boolean = false;
   @State private messageNoticesSaving: boolean = false;
+  @State private pushReadiness?: PushReadiness = undefined;
+  @State private checkingPushReadiness: boolean = false;
   @State private peakReminder: PeakReminderView = { ready: false, enabled: false, phase: '', next: '', status: '' };
   @State private showSessionActions: boolean = false;
   @State private sessionActionBusy: boolean = false;
@@ -375,6 +378,7 @@ struct Index {
 
   private store?: ConnectionStore;
   private notices?: RemoteNotices;
+  private readonly pushReadinessCheck: PushReadinessCheck = new PushReadinessCheck();
   private pendingNoticeSnapshot?: PendingNoticeCheckpoint;
   private pendingNoticeBaseline: boolean = false;
   private pendingNoticeWrites: Promise<void> = Promise.resolve();
@@ -1187,6 +1191,16 @@ struct Index {
       this.notificationAllowed = await this.notices?.permission();
     } catch {
       this.notificationAllowed = undefined;
+    }
+  }
+
+  private async checkPushReadiness(): Promise<void> {
+    if (this.checkingPushReadiness || this.notificationAllowed !== true) return;
+    this.checkingPushReadiness = true;
+    try {
+      this.pushReadiness = await this.pushReadinessCheck.check();
+    } finally {
+      this.checkingPushReadiness = false;
     }
   }
 
@@ -3951,6 +3965,16 @@ struct Index {
       }
       Button('系统通知设置').id('system_notification_settings').type(ButtonType.Normal)
         .enabled(!this.notificationBusy).onClick(() => { void this.changeNotificationPermission(true); })
+      Row({ space: 10 }) {
+        Text('离线推送诊断').fontSize(15).fontColor($r('app.color.ink')).layoutWeight(1)
+        Button(this.checkingPushReadiness ? '检测中…' : '检测').id('check_push_readiness').type(ButtonType.Normal)
+          .enabled(this.notificationAllowed === true && !this.checkingPushReadiness)
+          .onClick(() => { void this.checkPushReadiness(); })
+      }.width('100%')
+      if (this.pushReadiness && this.notificationAllowed === true) {
+        Text(pushReadinessText(this.pushReadiness)).id('push_readiness_status').fontSize(14)
+          .fontColor($r('app.color.muted')).width('100%')
+      }
       if (this.connected) {
         Divider()
         Row({ space: 12 }) {

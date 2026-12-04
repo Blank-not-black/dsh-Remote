@@ -30,6 +30,7 @@
 | `components/MarkdownView.ets` | ArkUI 对话排版、可横滑的表格与代码块、块级剪贴板反馈 |
 | `components/ReferenceSuggestions.ets`、`services/ComposerReferences.ets` | 文件与会话候选、光标处的引用替换、路径引号和主机会话标记校验 |
 | `services/VoiceDictation.ets` | 普通话离线转写、麦克风权限与释放、将确认后的转写插入草稿 |
+| `services/PushReadiness.ets` | 在系统允许通知后按需检查设备能力、应用签名身份和 Push Kit 开通状态 |
 | `components/CommunityPage.ets`、`services/Community.ets`、`services/CommunityJournal.ets` | 当前主机公告、往期和已读状态、投票与问卷、反馈及提交状态 |
 | `components/AppAboutPage.ets`、`services/AppRelease.ets` | 本机版本和系统 API、独立的鸿蒙发布清单、兼容性检查与对应版本的发布页 |
 | `services/ChatImageFormat.ets`、`services/ChatImages.ets` | 会话图引用、草稿图格式检查、系统文件读取与 PixelMap 预览 |
@@ -264,6 +265,10 @@ HarmonyOS 7 无窗口模拟器验证了前台系统通知、断网缓存、冷�
 应用切到后台后暂停实时连接，回到前台后恢复。应用进程被回收时，任务结果在重开后按网关保留的事件补收。后台实时通知另需接入系统推送能力。详见[华为后台网络说明](https://developer.huawei.com/consumer/cn/doc/harmonyOS-faqs/faqs-network-95/)。
 
 会话通知开启时，客户端在设备私有存储按主机记住最近一小时内所见的待处理请求标识。重新连接收到主机确认的完整待处理快照后，可补提醒此前未见且仍待处理的审批或提问。首次配对只建立基线，已经见过、撤销或主机标为历史重放的请求保持静默。后台实时投递仍需要通过华为 Push Kit 开通应用通知能力和授权发送端。 [华为 Push Kit 开发指南](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-guides/push-gettingstart/)
+
+「通知提醒 → 离线推送诊断」在用户允许系统通知后可手动检测 Push Kit，区分不支持、身份校验失败、推送未开通、网络问题、地区限制和超时。检测调用合并并短期缓存状态，推送令牌只用于判断是否可获取。通过设备诊断后仍需核对网关到发送端和实际设备送达。 [Push Kit 获取令牌](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/push-get-token/)
+
+无窗口模拟器的隔离测试包在系统允许通知后实际调用 Push Kit，系统返回了应用身份校验失败，页面显示相应原因。使用授权签名包取得令牌并验证实际送达仍待验收。
 
 无窗口模拟器验证了初次连接静默、进程重启和回前台时补提醒、撤销及历史重放不弹通知、再次重启不重复，以及点击通知打开对应审批。系统通知仅显示通用提示。
 

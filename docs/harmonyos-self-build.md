@@ -79,6 +79,8 @@ HarmonyOS 7 无窗口模拟器以独立包名和 SDK 测试签名完成了覆盖
 
 没有本地设备时，可通过 HarmonyOS 开发者中心的「质量和运维 → 云调试」申请系统版本满足候选包要求的真机。上传前先准备开发者签名的 HAP，只连接用于验收的隔离网关。云调试可用于安装和交互验证，物理相机、录音和系统推送按设备实际能力分别验收。[华为云调试指南](https://developer.huawei.com/consumer/cn/doc/App/agc-help-clouddebug-debugapp-0000002289629821/)
 
+Push Kit 由项目管理员开通并根据签名方式更新 Profile。签名包安装后，在客户端「通知提醒」开启系统通知并检测「离线推送诊断」。HarmonyOS NEXT 的服务端调用使用 v3 接口和服务账号 JWT，服务账号私钥只交给获授权的发送进程。设备能取得令牌后再核对离线送达。 [开通推送服务](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/push-config-setting) · [服务端 JWT 指南](https://developer.huawei.com/consumer/en/doc/HarmonyOS-Guides/push-jwt-token/)
+
 - 手机与平板布局、宽屏断点、分组展开、系统返回链路。
 - 配对多地址、切换服务器/令牌、连接恢复、迟到响应隔离。
 - 历史/实时消息、思考基线、图片附件、目标、停止生成与长按插队。
