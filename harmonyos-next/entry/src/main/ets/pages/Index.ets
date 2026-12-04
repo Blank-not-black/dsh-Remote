@@ -5,7 +5,9 @@ import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { picker } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { ConnectionStore, HostProfile, PAIRING_LINK_KEY, Pairing, connectionOrigin, createConnection, newHost,
-  parsePairingLink } from '../services/ConnectionStore';
+  normalizeConnectionAddress, parsePairingLink } from '../services/ConnectionStore';
+import type { Connection } from '../services/ConnectionStore';
+import { ConnectionStatusPage } from '../components/ConnectionStatusPage';
 import { RelayPairingReview, readRelayPairingFile } from '../services/RelayPairing';
 import { AgentPreset, EventChannel, Gateway, GatewayError, HistoryPage, Session, SessionEvent, Workspace } from '../services/Gateway';
 import type { PromptMode, SendPreference } from '../services/Gateway';
@@ -258,6 +260,9 @@ struct Index {
   @State private imagePixel?: image.PixelMap = undefined;
   @State private errorText: string = '';
   @State private syncText: string = '';
+  @State private statusConnection?: Connection = undefined;
+  @State private statusProfileId: string = '';
+  private statusAnchorIndex: number = 0;
   @State private loading: boolean = false;
   @State private sending: boolean = false;
   @State private sendingMode: PromptMode = 'queue';
@@ -379,8 +384,8 @@ struct Index {
   private readonly failures: Map<number, TurnFailure> = new Map();
   private eventGeneration: number = 0;
   private feeds: EventFeed[] = [];
-  private muxMode: EventMode = 'connecting';
-  private hostMode: EventMode = 'connecting';
+  @State private muxMode: EventMode = 'connecting';
+  @State private hostMode: EventMode = 'connecting';
   private refreshingEvents: boolean = false;
   private needsHistory: boolean = false;
   private needsSessions: boolean = false;
@@ -465,6 +470,10 @@ struct Index {
     }
     if (this.pairing) {
       this.cancelPairing();
+      return true;
+    }
+    if (this.statusConnection) {
+      this.closeConnectionStatus();
       return true;
     }
     if (this.showSearch) {
@@ -714,6 +723,8 @@ struct Index {
     this.gateway?.close();
     this.gateway = undefined;
     this.connected = false;
+    this.statusConnection = undefined;
+    this.statusProfileId = '';
     this.handoffGeneration++;
     this.handoffClientId = '';
     this.handoffDismissed = '';
@@ -806,6 +817,70 @@ struct Index {
     }
   }
 
+  private openConnectionStatus(host?: HostProfile): void {
+    if (this.connecting || this.statusConnection) return;
+    if (!host) {
+      if (!this.connected || !this.gateway) return;
+      this.statusAnchorIndex = this.chatFirstVisible;
+      this.statusConnection = this.gateway.connection;
+      this.statusProfileId = '';
+      return;
+    }
+    const address = host.lastAddress && host.addresses.includes(host.lastAddress) ? host.lastAddress : host.addresses[0];
+    if (!address) return;
+    if (host.relayPairing === undefined && this.relayOrigins.has(connectionOrigin(address))) {
+      this.errorText = '此地址需要加密中转。请选择已配对的主机，或重新导入配对文件。';
+      return;
+    }
+    this.statusProfileId = host.id;
+    this.statusConnection = { address: address, token: host.token, relayPairing: host.relayPairing };
+  }
+
+  private probeTypedConnection(): void {
+    if (this.connecting || this.statusConnection || this.connected) return;
+    try {
+      const connection: Connection = this.token.trim() ? createConnection(this.address, this.token) :
+        { address: normalizeConnectionAddress(this.address), token: '' };
+      if (this.relayOrigins.has(connectionOrigin(connection.address))) {
+        this.errorText = '此地址需要加密中转。请选择已配对的主机，或重新导入配对文件。';
+        return;
+      }
+      this.statusProfileId = '';
+      this.statusConnection = connection;
+    } catch (error) {
+      this.errorText = error instanceof Error ? error.message : '请检查网关地址和访问令牌。';
+    }
+  }
+
+  private closeConnectionStatus(): void {
+    const session = this.active;
+    this.statusConnection = undefined;
+    this.statusProfileId = '';
+    this.openPendingNotice();
+    this.openTaskNotice();
+    if (session && this.active === session && !this.showPending) this.restoreChatPosition(session, this.statusAnchorIndex);
+  }
+
+  private reconnectFromStatus(): void {
+    if (this.connected || this.connecting || !this.statusConnection) return;
+    if (!this.statusProfileId) {
+      void this.connect();
+      return;
+    }
+    const host = this.profiles.find(profile => profile.id === this.statusProfileId);
+    if (host) void this.connectHost(host, this.statusConnection.address);
+  }
+
+  private async resyncFromStatus(): Promise<boolean> {
+    const gateway = this.gateway;
+    if (!gateway || !this.connected || !this.visible || !this.statusConnection || this.statusProfileId) return false;
+    this.startFeeds(gateway);
+    const refresh = this.refreshSessions();
+    if (this.active) void this.refreshHistory(false);
+    else void this.refreshHandoff();
+    return await refresh && this.gateway === gateway;
+  }
+
   private async removeHost(id: string): Promise<void> {
     if (this.connecting) return;
     this.connecting = true;
@@ -859,7 +934,8 @@ struct Index {
       this.noticeTarget = undefined;
       return;
     }
-    if (!this.connected || !this.visible || !this.pendingReady || this.pendingBusy || this.showGoals || this.showQueue || this.forkChoice ||
+    if (!this.connected || this.statusConnection || !this.visible || !this.pendingReady || this.pendingBusy ||
+      this.showGoals || this.showQueue || this.forkChoice ||
       this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule || this.reviewTurn !== undefined ||
       this.imageTitle || this.choosingImages) return;
     this.noticeTarget = undefined;
@@ -886,7 +962,7 @@ struct Index {
       this.taskNoticeTarget = undefined;
       return;
     }
-    if (!this.connected || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels ||
+    if (!this.connected || this.statusConnection || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels ||
       this.showGoals || this.showQueue || this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule ||
       this.reviewTurn !== undefined ||
       this.forkChoice || this.notificationBusy ||
@@ -1904,7 +1980,8 @@ struct Index {
 
   private restoreChatPosition(session: Session | undefined, index: number): void {
     setTimeout((): void => {
-      if (this.active === session && !this.showPending && !this.showFiles && this.reviewTurn === undefined) {
+      if (this.active === session && !this.statusConnection && !this.showPending && !this.showFiles &&
+        this.reviewTurn === undefined) {
         this.scroller.scrollToIndex(index, false, ScrollAlign.START);
       }
     }, 30);
@@ -3337,6 +3414,8 @@ struct Index {
               } else {
                 Row({ space: 8 }) {
                   Button('连接').type(ButtonType.Normal).enabled(!this.connecting).onClick(() => { void this.connectHost(host); })
+                  Button('检测').id('probe_saved_' + host.id).type(ButtonType.Normal).enabled(!this.connecting)
+                    .onClick(() => this.openConnectionStatus(host))
                   Button('移除').type(ButtonType.Normal).enabled(!this.connecting).onClick(() => this.removeHostId = host.id)
                 }
               }
@@ -3373,9 +3452,14 @@ struct Index {
         TextInput({ text: this.token, placeholder: '从主机管理页复制' }).type(InputType.Password)
           .id('gateway_token').enableAutoFill(false).onChange(value => this.token = value).enabled(!this.connecting)
         Text('局域网可用 HTTP，公网请使用 HTTPS。').fontSize(13).fontColor($r('app.color.muted'))
-        Button(this.connecting ? '正在连接…' : '连接主机').id('connect_gateway').width('100%')
-          .backgroundColor($r('app.color.accent')).enabled(!this.connecting && !this.readingHosts)
-          .onClick(() => { void this.connect(); })
+        Row({ space: 8 }) {
+          Button(this.connecting ? '正在连接…' : '连接主机').id('connect_gateway').layoutWeight(1)
+            .backgroundColor($r('app.color.accent')).enabled(!this.connecting && !this.readingHosts)
+            .onClick(() => { void this.connect(); })
+          Button('检测').id('probe_typed_connection').type(ButtonType.Normal)
+            .enabled(!this.connecting && !this.readingHosts && !!this.address.trim())
+            .onClick(() => this.probeTypedConnection())
+        }.width('100%')
       }.alignItems(HorizontalAlign.Start).width('100%').padding(18).backgroundColor($r('app.color.surface')).borderRadius(20)
     }.width('100%').constraintSize({ maxWidth: 560 }).padding({ left: 22, right: 22, top: 46, bottom: 22 })
   }
@@ -3662,7 +3746,9 @@ struct Index {
         }
       }.width('100%')
       Row({ space: 8 }) {
-        Text(this.syncText).layoutWeight(1).fontSize(13).fontColor($r('app.color.muted'))
+        Button(this.syncText || '连接状态').id('open_connection_status').type(ButtonType.Normal).layoutWeight(1)
+          .accessibilityDescription('打开连接状态')
+          .height(30).fontSize(13).accessibilityDescription('查看连接状态').onClick(() => this.openConnectionStatus())
         Button('发送设置').id('open_send_preferences').type(ButtonType.Normal).borderRadius(8).height(30).fontSize(13)
           .onClick(() => this.showSendPreferences = !this.showSendPreferences)
         Button('通知').id('open_notification_settings').type(ButtonType.Normal).borderRadius(8).height(30).fontSize(13)
@@ -4031,6 +4117,8 @@ struct Index {
               if (this.slashPanel) void this.loadSlashCatalog();
             })
         }
+        Button('连接状态').id('open_chat_connection_status').type(ButtonType.Normal).borderRadius(10)
+          .onClick(() => this.openConnectionStatus())
         if (!this.isActiveRecord() && this.pendingRequests.some(item => item.sessionId === this.active?.sessionId)) {
           Button('查看待处理请求').id('open_session_pending').onClick(() => this.openPending(this.active?.sessionId))
         }
@@ -4223,6 +4311,12 @@ struct Index {
         Scroll() {
           this.pairingReview()
         }.width('100%').height('100%').align(Alignment.Top)
+      } else if (this.statusConnection) {
+        ConnectionStatusPage({ connection: this.statusConnection, connected: this.connected && !this.statusProfileId,
+          mux: this.connected && !this.statusProfileId ? this.muxMode : 'idle',
+          host: this.connected && !this.statusProfileId ? this.hostMode : 'idle',
+          onExit: () => this.closeConnectionStatus(), onConnect: () => this.reconnectFromStatus(),
+          onResync: () => this.resyncFromStatus() })
       } else if (!this.connected) {
         Scroll() {
           this.setup()

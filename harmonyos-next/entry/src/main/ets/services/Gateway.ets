@@ -26,6 +26,8 @@ import type { WireDeliveryFile } from './Deliverables';
 import type { TurnEndReason } from './Continuation';
 import { ComposerReference, WireFileReference, WireSessionReference,
   fileReferenceRows, sessionReferenceRows } from './ComposerReferences';
+import { CredentialStatus, GatewayStatus, WireGatewayHealth, failedGateway,
+  readGatewayStatus, verifiedGateway } from './GatewayStatus';
 import { ChangeDiff, ChangeFile, ChangeSummary, TurnChange, WireChangeDiff, WireChangeSummary,
   changesRoute, readChangeDiff, readChangeSummary } from './TurnChanges';
 import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
@@ -172,12 +174,7 @@ interface HealthCapabilities {
   sessionContinuation?: number | boolean;
 }
 
-interface Health {
-  ok: boolean;
-  service?: string;
-  version?: string;
-  pid?: number;
-  upstream?: string;
+interface Health extends WireGatewayHealth {
   capabilities?: HealthCapabilities;
 }
 
@@ -540,11 +537,11 @@ export class Gateway {
   }
 
   private decode<T>(response: GatewayResponse): T {
-    if (typeof response.result !== 'string') throw new GatewayError('网关返回了无法读取的数据。');
+    if (typeof response.result !== 'string') throw new GatewayError('网关返回了无法读取的数据。', false, 0, 'INVALID_JSON');
     try {
       return JSON.parse(response.result) as T;
     } catch {
-      throw new GatewayError('网关返回了无法读取的数据。');
+      throw new GatewayError('网关返回了无法读取的数据。', false, 0, 'INVALID_JSON');
     }
   }
 
@@ -825,9 +822,7 @@ export class Gateway {
 
   async check(): Promise<void> {
     const health = await this.request<Health>('/health', http.RequestMethod.GET, undefined, 6000, false);
-    const legacyGateway = health?.service === undefined && typeof health?.version === 'string' &&
-      Number.isSafeInteger(health?.pid) && typeof health?.upstream === 'string';
-    if (health?.ok !== true || (health.service !== 'dsh-remote' && !legacyGateway)) {
+    if (!verifiedGateway(health)) {
       throw new GatewayError('此地址没有返回 DSH Remote 网关状态。');
     }
     const operations = health.capabilities?.operations;
@@ -836,6 +831,30 @@ export class Gateway {
     this.continuation = continuation === true || continuation === 1;
     const replayReady = health.capabilities?.wsReplayReady;
     this.replayReady = replayReady === true || replayReady === 1;
+  }
+
+  async connectionStatus(): Promise<GatewayStatus> {
+    try {
+      const reply = await this.request<Health>('/health?probe=fresh', http.RequestMethod.GET, undefined,
+        this.relay ? 26000 : 8000, false, 65536);
+      return readGatewayStatus(reply);
+    } catch (error) {
+      if (error instanceof GatewayError && error.status === 426) return failedGateway('relay-required');
+      if (error instanceof GatewayError && (error.code === 'INVALID_JSON' || [404, 405].includes(error.status))) {
+        return failedGateway('unexpected');
+      }
+      return failedGateway('offline');
+    }
+  }
+
+  async connectionCredential(): Promise<CredentialStatus> {
+    try {
+      const access = await this.request<HostStateAccess>('/api/host-state-access', http.RequestMethod.GET, undefined, 5000,
+        true, 4096);
+      return access?.writable === true ? 'accepted' : access?.writable === false ? 'host-read-only' : 'unknown';
+    } catch (error) {
+      return error instanceof GatewayError && [401, 403].includes(error.status) ? 'rejected' : 'unknown';
+    }
   }
 
   private unwrap<T>(response?: RpcResponse): T {

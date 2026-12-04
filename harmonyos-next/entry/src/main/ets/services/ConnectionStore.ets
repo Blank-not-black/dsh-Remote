@@ -37,7 +37,7 @@ export function connectionOrigin(address: string): string {
   return url.URL.parseURL(address).origin;
 }
 
-export function createConnection(address: string, token: string): Connection {
+export function normalizeConnectionAddress(address: string): string {
   const input = address.trim();
   if (!/^https?:\/\//i.test(input) || /[\s\\?#]/.test(input)) {
     throw new Error('请输入以 http:// 或 https:// 开头的网关地址。');
@@ -46,11 +46,16 @@ export function createConnection(address: string, token: string): Connection {
   if (!parsed.hostname || parsed.username || parsed.password || input.indexOf('@') !== -1) {
     throw new Error('请填写网关地址，并在下方单独填写访问令牌。');
   }
+  return parsed.toString().replace(/\/+$/, '');
+}
+
+export function createConnection(address: string, token: string): Connection {
+  const normalized = normalizeConnectionAddress(address);
   const credential = token.trim();
   if (!credential || /[^\x21-\x7e]/.test(credential)) {
     throw new Error('请输入有效的访问令牌。');
   }
-  return { address: parsed.toString().replace(/\/+$/, ''), token: credential };
+  return { address: normalized, token: credential };
 }
 
 export function parsePairingLink(input: string): Pairing {

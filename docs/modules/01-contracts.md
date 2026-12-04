@@ -89,6 +89,7 @@ dshremote://pair?token=<token>&server=<url-1>&server=<url-2>...
 | 路径 | 作用 | 约束 |
 | --- | --- | --- |
 | `/health` | 网关存活、上游和 mux/host 就绪状态 | `ok` 是网关响应成功；实时可用还需看 `events.mux/host` |
+| `GET /api/host-state-access` | 本设备的访问令牌和主机状态写权限 | Bearer token；`writable: false` 表示令牌有效且主机状态权限为只读 |
 | `/diagnostics` | 兼容性诊断快照 | Bearer token；只含协议/版本、接口失败摘要和实时链路状态，禁止含 token、Cookie、对话或文件路径 |
 | `/api/*` | DSH HTTP RPC 代理 | Bearer token；不得凭空发明 DSH RPC |
 | `/api/ws-ticket` | 短时 WS 凭证 | 新客户端优先使用；旧网关保留 token 回退 |
@@ -99,6 +100,8 @@ dshremote://pair?token=<token>&server=<url-1>&server=<url-2>...
 | `/admin/api/*` | 管理状态、设备密钥、网关控制 | 主令牌；设备令牌只可访问指定控制路由 |
 | `/remote/*` | DSH 插件内嵌入口 | 由插件注册 prefix 路由 |
 | `/stats/*` | Token 统计 | 数据来自网关统计核心，包含 token 量与已知模型的费用估算 |
+
+鸿蒙连接状态页先发送无令牌的 `GET /health?probe=fresh`。确认网关身份后，使用已有令牌读取 `GET /api/host-state-access`，并把上游探测结果、网关事件采集和本机事件传输状态分别显示。
 
 网关通过 `/health` 的 `capabilities.wsReplayReady` 声明支持 WebSocket 重放边界。客户端在 `/api/events.mux` 或 `/api/events.host` 的握手请求中加 `replayReady=1` 后，网关发送缓存重放，再发 `{"type":"remote/events-ready","kind":"mux"}`（host 连接的 `kind` 为 `host`），然后继续发送实时帧。该帧用于确认基线已发送。旧网关和未请求该标记的客户端继续使用原有事件格式。
 
