@@ -1,9 +1,12 @@
 import { util } from '@kit.ArkTS';
 import type { Connection } from '../services/ConnectionStore';
 import { Gateway, GatewayError, PluginReadme } from '../services/Gateway';
-import { PluginAction, PluginDetails, PluginIndex, PluginIntent, PluginItem, PluginJob, PluginMarketItem, PluginPlan,
-  PluginState, PluginTicket, PluginBlocker, RuntimePlugin, matchingPluginJob, pluginActionLabel, pluginIntentAllowed, pluginLocalized, pluginName,
-  pluginPhaseLabel, pluginRevision, pluginText, pluginVersion, requiresPluginPlan, validPluginPlan } from '../services/Plugins';
+import { PLUGIN_BATCH_LIMIT, PLUGIN_BATCH_NAME, PluginAction, PluginBatchOffer, PluginBlocker, PluginDetails,
+  PluginIndex, PluginIntent, PluginItem, PluginJob, PluginLockReview, PluginMarketItem, PluginPlan, PluginState,
+  PluginTarget, PluginTargetResult, PluginTicket, RuntimePlugin, comparePluginTargets, comparePluginVersions,
+  legacyPluginLockAllowed, matchingPluginJob, pluginActionLabel, pluginBatchSkip, pluginIntentAllowed, pluginLocalized,
+  pluginName, pluginPhaseLabel, pluginRevision, pluginSelfUpdate, pluginTargetResults, pluginText, pluginVersion, requiresPluginPlan,
+  validPluginPlan } from '../services/Plugins';
 import { MarkdownView } from './MarkdownView';
 
 type PluginTab = 'installed' | 'market' | 'jobs';
@@ -47,10 +50,22 @@ export struct PluginCenterPage {
   @State private pending?: PluginTicket = undefined;
   @State private expandedJob: string = '';
   @State private showRuntime: boolean = false;
+  @State private batchOpen: boolean = false;
+  @State private batchChecking: boolean = false;
+  @State private batchProgress: string = '';
+  @State private batchError: string = '';
+  @State private batchOffers: PluginBatchOffer[] = [];
+  @State private batchSelected: string[] = [];
+  @State private batchSkipped: string[] = [];
+  @State private showBatchSkipped: boolean = false;
+  @State private lockReview?: PluginLockReview = undefined;
   private reader?: Gateway;
   private marketGeneration: number = 0;
   private detailGeneration: number = 0;
   private planGeneration: number = 0;
+  private batchGeneration: number = 0;
+  private batchRevision: string = '';
+  private batchProfile: string = '';
   private timer: number = -1;
 
   aboutToAppear(): void {
@@ -81,6 +96,14 @@ export struct PluginCenterPage {
       this.onExit();
     } else if (this.review) {
       this.cancelReview();
+    } else if (this.lockReview) {
+      this.lockReview = undefined;
+    } else if (this.batchOpen) {
+      this.closeBatch();
+    } else if (this.lockReview) {
+      this.lockReview = undefined;
+    } else if (this.batchOpen) {
+      this.closeBatch();
     } else if (this.detailOpen) {
       this.detailGeneration++;
       this.detailOpen = false;
@@ -249,15 +272,159 @@ export struct PluginCenterPage {
 
   private canManage(): boolean {
     return this.ready && this.fresh && this.state?.writable === true && !this.state.busy &&
-      !this.pending && !this.submitting && !this.review;
+      !this.pending && !this.submitting && !this.review && !this.lockReview && !this.batchChecking;
   }
 
-  private async begin(action: PluginAction, name: string, version?: string, restoreFrom?: string): Promise<void> {
+  private canBatch(): boolean {
+    return this.canManage() && this.state?.capabilities?.updateAll === true &&
+      this.state.capabilities.preflight === true && pluginRevision(this.state.revision);
+  }
+
+  private closeBatch(): void {
+    this.batchGeneration++;
+    this.batchOpen = false;
+    this.batchChecking = false;
+  }
+
+  private async checkBatch(): Promise<void> {
+    const reader = this.reader;
+    if (!reader || !this.canBatch()) return;
+    const generation = ++this.batchGeneration;
+    const current = (): boolean => this.reader === reader && this.batchGeneration === generation;
+    this.batchOpen = true;
+    this.batchChecking = true;
+    this.batchProgress = '正在读取当前主机插件清单…';
+    this.batchError = '';
+    this.batchOffers = [];
+    this.batchSelected = [];
+    this.batchSkipped = [];
+    this.showBatchSkipped = false;
+    this.batchRevision = '';
+    this.batchProfile = '';
+    this.status = '';
+    try {
+      const start = await reader.pluginState();
+      if (!current()) return;
+      if (!start.writable || start.busy || start.capabilities?.updateAll !== true ||
+        start.capabilities.preflight !== true || !start.profile || !start.revision || !pluginRevision(start.revision)) {
+        throw new GatewayError('主机无法开始批量更新，请刷新并核对权限和任务状态。');
+      }
+      const candidates: PluginItem[] = [];
+      const skipped: string[] = [];
+      const offers: PluginBatchOffer[] = [];
+      const seen = new Set<string>();
+      for (const item of start.items) {
+        if (seen.has(item.name)) continue;
+        seen.add(item.name);
+        const reason = pluginBatchSkip(item);
+        if (reason) skipped.push(item.name + ' · ' + reason);
+        else candidates.push(item);
+      }
+      if (candidates.length > PLUGIN_BATCH_LIMIT) {
+        throw new GatewayError('可检查的插件超过单批 100 项，请逐个更新。');
+      }
+      let checked = 0;
+      this.batchProgress = '正在检查更新 0/' + candidates.length;
+      for (let offset = 0; offset < candidates.length && current(); offset += 4) {
+        await Promise.all(candidates.slice(offset, offset + 4).map(async (item: PluginItem) => {
+          try {
+            const latest = await reader.pluginDetails(item.name, 'latest');
+            if (!current()) return;
+            const order = comparePluginVersions(latest.version, item.version);
+            if (latest.bundle && order !== null && order > 0 && (!latest.protected || item.name === 'dsh-remote-plugin')) {
+              offers.push({ name: item.name, fromVersion: item.version ?? '', version: latest.version });
+            } else {
+              skipped.push(item.name + ' · ' + (order !== null && order <= 0 ?
+                '已是最新或更高版本' : '目标版本不可批量更新'));
+            }
+          } catch {
+            if (current()) skipped.push(item.name + ' · 无法检查最新版本');
+          } finally {
+            if (current()) this.batchProgress = '正在检查更新 ' + (++checked) + '/' + candidates.length;
+          }
+        }));
+      }
+      if (!current()) return;
+      const finish = await reader.pluginState();
+      if (!current()) return;
+      this.state = finish;
+      this.fresh = true;
+      if (finish.profile !== start.profile || finish.revision !== start.revision || finish.busy || !finish.writable ||
+        finish.capabilities?.updateAll !== true || finish.capabilities.preflight !== true) {
+        throw new GatewayError('检查期间主机配置或权限已变化，请重新检查。');
+      }
+      this.batchRevision = start.revision;
+      this.batchProfile = start.profile;
+      this.batchOffers = offers.sort(comparePluginTargets);
+      this.batchSelected = this.batchOffers.map(row => row.name);
+      this.batchSkipped = skipped.sort((a, b) => a.localeCompare(b));
+    } catch (error) {
+      if (current()) this.batchError = this.error(error as Object, '无法检查插件更新。');
+    } finally {
+      if (current()) this.batchChecking = false;
+    }
+  }
+
+  private setBatchSelected(name: string, checked: boolean): void {
+    const selected = this.batchSelected.filter(value => value !== name);
+    if (checked) selected.push(name);
+    this.batchSelected = selected;
+  }
+
+  private canReviewBatch(): boolean {
+    return this.canBatch() && this.state?.profile === this.batchProfile && this.state.revision === this.batchRevision &&
+      this.batchSelected.length > 0;
+  }
+
+  private async reviewBatch(): Promise<void> {
+    if (!this.canReviewBatch()) return;
+    const targets = this.batchOffers.filter(row => this.batchSelected.includes(row.name)).map((row): PluginTarget =>
+      ({ name: row.name, version: row.version }));
+    await this.begin('update-all', PLUGIN_BATCH_NAME, undefined, undefined, targets);
+  }
+
+  private canReviewLock(): boolean {
+    const state = this.state;
+    return this.ready && this.fresh && !this.submitting && !this.pending && typeof state?.profile === 'string' &&
+      !!state.revision && !!state.recovery && legacyPluginLockAllowed(state,
+        { id: state.recovery.id, revision: state.revision, profile: state.profile });
+  }
+
+  private openLockReview(): void {
+    const state = this.state;
+    if (!this.canReviewLock() || !state?.profile || !state.revision || !state.recovery) return;
+    this.lockReview = { id: state.recovery.id, revision: state.revision, profile: state.profile };
+    this.status = '';
+  }
+
+  private async recoverLock(): Promise<void> {
+    const reader = this.reader;
+    const review = this.lockReview;
+    if (!reader || !review || !this.canReviewLock() || !legacyPluginLockAllowed(this.state, review)) return;
+    this.submitting = true;
+    this.status = '';
+    try {
+      await reader.recoverPluginLock(review);
+      if (this.reader === reader) this.status = '已解除旧任务锁，可在操作记录查看状态。';
+    } catch (error) {
+      if (this.reader === reader) this.status = this.error(error as Object, '解除结果待核对，请查看主机状态。');
+    } finally {
+      if (this.reader === reader) {
+        this.submitting = false;
+        this.lockReview = undefined;
+        this.tab = 'jobs';
+        void this.refresh();
+      }
+    }
+  }
+
+  private async begin(action: PluginAction, name: string, version?: string, restoreFrom?: string,
+    targets?: PluginTarget[]): Promise<void> {
     const state = this.state;
     const reader = this.reader;
     if (!state?.profile || !state.revision || !reader || !this.canManage()) return;
     const intent: PluginIntent = { id: util.generateRandomUUID(), revision: state.revision, action: action,
-      name: name, version: version, restoreFrom: restoreFrom };
+      name: name, version: version, restoreFrom: restoreFrom, targets: targets };
     if (!pluginIntentAllowed(state, intent)) {
       this.status = '当前主机状态不允许此操作，请刷新后核对。';
       return;
@@ -297,6 +464,8 @@ export struct PluginCenterPage {
     const review = this.review;
     if (!review || !this.fresh || this.submitting || this.preflighting || this.pending ||
       this.state?.profile !== review.profile || !pluginIntentAllowed(this.state, review.intent)) return false;
+    if (review.intent.action === 'update-all' && this.plan?.targets?.every(target =>
+      this.state?.items.find(item => item.name === target.name)?.version === target.fromVersion) !== true) return false;
     return !requiresPluginPlan(review.intent.action) ||
       (validPluginPlan(this.plan, review.intent, Date.now()) && (!this.needsConsent() || this.consent));
   }
@@ -305,9 +474,9 @@ export struct PluginCenterPage {
     const review = this.review;
     if (!review || !this.canConfirm()) return;
     const intent: PluginIntent = { id: review.intent.id, revision: review.intent.revision, action: review.intent.action,
-      name: review.intent.name, version: review.intent.version, restoreFrom: review.intent.restoreFrom,
+      name: review.intent.name, version: review.intent.version, targets: review.intent.targets, restoreFrom: review.intent.restoreFrom,
       preflightKey: this.plan?.key, confirmReleasePolicy: this.needsConsent() && this.consent,
-      confirmSelfUpdate: review.intent.action === 'update' && review.intent.name === 'dsh-remote-plugin',
+      confirmSelfUpdate: pluginSelfUpdate(review.intent),
       confirmRestore: review.intent.action === 'restore' };
     await this.submit({ profile: review.profile, intent: intent }, true);
   }
@@ -334,6 +503,7 @@ export struct PluginCenterPage {
       await this.clearTicket();
       if (this.reader !== reader) return;
       this.detailOpen = false;
+      this.closeBatch();
       this.tab = 'jobs';
       this.status = '主机已受理任务，可在操作记录查看结果。';
     } catch (error) {
@@ -344,6 +514,7 @@ export struct PluginCenterPage {
       } else {
         this.tab = 'jobs';
         this.detailOpen = false;
+        this.closeBatch();
         this.status = '任务结果待确认。可刷新核对，或用原编号重试同一请求。';
       }
     } finally {
@@ -418,6 +589,11 @@ export struct PluginCenterPage {
 
   @Builder
   private installed() {
+    if (this.state?.capabilities?.updateAll === true) {
+      Button('检查批量更新').id('plugin_batch_open').type(ButtonType.Normal)
+        .enabled(this.canBatch()).onClick(() => { void this.checkBatch(); })
+    }
+    this.legacyLockNotice()
     TextInput({ text: this.filter, placeholder: '筛选已安装插件' }).id('plugin_filter').maxLength(80)
       .onChange(value => this.filter = value)
     if (this.state && !this.filteredItems().length) {
@@ -436,6 +612,76 @@ export struct PluginCenterPage {
               .fontSize(13).fontColor($r('app.color.muted')).width('100%').wordBreak(WordBreak.BREAK_ALL)
           }
         }, (row: RuntimePlugin) => (row?.id ?? '') + ':' + row?.name + ':' + row?.phase)
+      }
+    }
+  }
+
+  @Builder
+  private legacyLockNotice() {
+    if (this.state?.recovery) {
+      Text(pluginText(this.state.recovery.reason) || '主机有旧插件任务锁待人工核对。')
+        .fontSize(14).fontColor($r('app.color.muted')).width('100%')
+      Button('核对旧任务锁').id('plugin_lock_open').type(ButtonType.Normal)
+        .enabled(this.canReviewLock()).onClick(() => this.openLockReview())
+    }
+  }
+
+  @Builder
+  private legacyLockConfirmation() {
+    if (this.lockReview) {
+      Text('解除旧任务锁').fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).width('100%')
+      Text('请在主机确认安装或卸载进程已经退出。解除锁定会保留当前文件和备份。')
+        .fontSize(15).fontColor($r('app.color.ink')).width('100%')
+      Text(this.lockReview.profile + ' · ' + this.lockReview.id).fontSize(14).fontColor($r('app.color.muted'))
+        .width('100%').wordBreak(WordBreak.BREAK_ALL)
+      Row({ space: 8 }) {
+        Button('取消').id('plugin_lock_cancel').type(ButtonType.Normal).enabled(!this.submitting)
+          .onClick(() => this.lockReview = undefined)
+        Button('已确认进程退出，解除锁定').id('plugin_lock_confirm')
+          .enabled(this.canReviewLock() && legacyPluginLockAllowed(this.state, this.lockReview))
+          .onClick(() => { void this.recoverLock(); })
+      }.width('100%')
+    }
+  }
+
+  @Builder
+  private batchUpdates() {
+    Text('批量更新').fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).width('100%')
+    if (this.batchChecking) {
+      Text(this.batchProgress).id('plugin_batch_progress').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+      Button('取消检查').id('plugin_batch_cancel').type(ButtonType.Normal).onClick(() => this.closeBatch())
+    } else {
+      if (this.batchError) {
+        Text(this.batchError).id('plugin_batch_error').fontSize(14).fontColor($r('app.color.danger')).width('100%')
+      } else {
+        Text(this.batchOffers.length ? '已选 ' + this.batchSelected.length + ' / ' + this.batchOffers.length :
+          '没有可批量更新的插件。').id('plugin_batch_selection').fontSize(15).fontColor($r('app.color.ink')).width('100%')
+      }
+      ForEach(this.batchOffers, (row: PluginBatchOffer) => {
+        Row({ space: 10 }) {
+          Toggle({ type: ToggleType.Checkbox, isOn: this.batchSelected.includes(row.name) })
+            .id('plugin_batch_pick_' + row.name).accessibilityText('更新 ' + row.name)
+            .enabled(!this.submitting).onChange(value => this.setBatchSelected(row.name, value))
+          Text(row.name + ' · ' + row.fromVersion + ' → ' + row.version).fontSize(14)
+            .fontColor($r('app.color.ink')).layoutWeight(1).wordBreak(WordBreak.BREAK_ALL)
+        }.width('100%')
+      }, (row: PluginBatchOffer) => row.name)
+      Row({ space: 8 }) {
+        Button('重新检查').id('plugin_batch_rescan').type(ButtonType.Normal).enabled(this.canBatch())
+          .onClick(() => { void this.checkBatch(); })
+        if (this.batchOffers.length) {
+          Button('预检所选').id('plugin_batch_preview').enabled(this.canReviewBatch())
+            .onClick(() => { void this.reviewBatch(); })
+        }
+      }.width('100%')
+      if (this.batchSkipped.length) {
+        Button((this.showBatchSkipped ? '收起' : '查看') + '跳过项（' + this.batchSkipped.length + '）')
+          .id('plugin_batch_skipped').type(ButtonType.Normal).onClick(() => this.showBatchSkipped = !this.showBatchSkipped)
+        if (this.showBatchSkipped) {
+          ForEach(this.batchSkipped, (row: string) => {
+            Text(row).fontSize(13).fontColor($r('app.color.muted')).width('100%').wordBreak(WordBreak.BREAK_ALL)
+          }, (row: string, index: number) => index + ':' + row)
+        }
       }
     }
   }
@@ -505,6 +751,7 @@ export struct PluginCenterPage {
 
   @Builder
   private jobs() {
+    this.legacyLockNotice()
     if (this.pending) {
       Column({ space: 8 }) {
         Text('待核对任务 ' + this.pending.intent.id).id('plugin_pending').fontSize(14)
@@ -519,11 +766,18 @@ export struct PluginCenterPage {
     }
     ForEach(this.state?.operations ?? [], (job: PluginJob) => {
       Column({ space: 6 }) {
-        Text(pluginActionLabel(job.action) + ' ' + job.name + (job.version ? ' · ' + job.version : ''))
+        Text(job.name === PLUGIN_BATCH_NAME ? pluginActionLabel(job.action) :
+          pluginActionLabel(job.action) + ' ' + job.name + (job.version ? ' · ' + job.version : ''))
           .fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
         Text(pluginPhaseLabel(job.phase)).id('plugin_job_' + job.id)
           .fontSize(14).fontColor($r('app.color.muted')).width('100%')
         if (pluginText(job.message)) Text(pluginText(job.message, 1000)).fontSize(14).fontColor($r('app.color.ink')).width('100%')
+        ForEach(pluginTargetResults(job), (row: PluginTargetResult) => {
+          Text(row.name + ' · ' + row.fromVersion + ' → ' + row.version + ' · ' + pluginPhaseLabel(row.phase) +
+            (pluginText(row.message) ? ' · ' + pluginText(row.message) : ''))
+            .id('plugin_batch_result_' + row.name).fontSize(13).fontColor($r('app.color.muted'))
+            .width('100%').wordBreak(WordBreak.BREAK_ALL)
+        }, (row: PluginTargetResult) => row.name + ':' + row.phase + ':' + row.message)
         if (pluginText(job.log)) {
           Button(this.expandedJob === job.id ? '收起日志' : '展开日志').type(ButtonType.Normal).height(34)
             .onClick(() => this.expandedJob = this.expandedJob === job.id ? '' : job.id)
@@ -537,7 +791,8 @@ export struct PluginCenterPage {
             .enabled(this.canManage()).onClick(() => { void this.begin('restore', job.name, undefined, job.id); })
         }
       }.width('100%').padding(12).borderRadius(12).backgroundColor($r('app.color.surface')).alignItems(HorizontalAlign.Start)
-    }, (job: PluginJob) => job.id + ':' + job.phase + ':' + job.canRestore + ':' + job.message + ':' + job.log?.length)
+    }, (job: PluginJob) => job.id + ':' + job.phase + ':' + job.canRestore + ':' + job.message + ':' + job.log?.length +
+      ':' + pluginTargetResults(job).map(row => row.name + ':' + row.phase + ':' + row.message).join('|'))
   }
 
   @Builder
@@ -579,21 +834,30 @@ export struct PluginCenterPage {
     if (this.review) {
       Text('确认' + pluginActionLabel(this.review.intent.action)).fontSize(20).fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.ink')).width('100%')
-      Text(this.review.intent.name + (this.review.intent.version ? ' · ' + this.review.intent.version : '') +
+      Text((this.review.intent.action === 'update-all' ? '共 ' + (this.review.intent.targets?.length ?? 0) + ' 个插件' :
+        this.review.intent.name + (this.review.intent.version ? ' · ' + this.review.intent.version : '')) +
         ' · ' + this.review.profile).fontSize(15).fontColor($r('app.color.ink')).width('100%')
       Text('配置修改在重启 DSH 后生效。').fontSize(14).fontColor($r('app.color.muted')).width('100%')
-      if (this.review.intent.name === 'dsh-remote-plugin' && this.review.intent.action === 'update') {
+      if (pluginSelfUpdate(this.review.intent)) {
         Text('这是主机 Remote 插件的更新，重启期间连接可能短暂中断。').fontSize(14)
           .fontColor($r('app.color.muted')).width('100%')
       }
       if (this.review.intent.action === 'restore') {
-        Text('恢复该任务开始前备份的插件及配置。').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+        Text(this.review.intent.name === PLUGIN_BATCH_NAME ? '恢复备份会撤销整批更新，包括已完成的项目。' :
+          '恢复该任务开始前备份的插件及配置。').fontSize(14).fontColor($r('app.color.muted')).width('100%')
       }
       if (this.preflighting) {
         Text('正在检查版本和主机发布年龄规则…').id('plugin_preflighting').fontSize(14)
           .fontColor($r('app.color.muted')).width('100%')
       }
       if (this.plan) {
+        if (this.review.intent.action === 'update-all') {
+          Text('主机按顺序执行，遇到失败会停止后续项目。').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+          ForEach(this.plan.targets ?? [], (row: PluginBatchOffer) => {
+            Text(row.name + ' · ' + row.fromVersion + ' → ' + row.version).id('plugin_batch_plan_' + row.name)
+              .fontSize(14).fontColor($r('app.color.ink')).width('100%').wordBreak(WordBreak.BREAK_ALL)
+          }, (row: PluginBatchOffer) => row.name)
+        }
         if (this.plan.baselineWarning) {
           Text(pluginText(this.plan.baselineWarning, 1500)).fontSize(14).fontColor($r('app.color.danger')).width('100%')
         }
@@ -639,7 +903,7 @@ export struct PluginCenterPage {
         Text('正在读取主机插件…').fontSize(14).fontColor($r('app.color.muted')).width('100%')
       }
       if (this.status) Text(this.status).id('plugin_status').fontSize(14).fontColor($r('app.color.muted')).width('100%')
-      if (!this.detailOpen && !this.review) {
+      if (!this.detailOpen && !this.review && !this.batchOpen && !this.lockReview) {
         Row({ space: 6 }) {
           this.tabButton('installed', '已安装')
           this.tabButton('market', '发现')
@@ -649,6 +913,8 @@ export struct PluginCenterPage {
       Scroll() {
         Column({ space: 10 }) {
           if (this.review) this.confirmation()
+          else if (this.lockReview) this.legacyLockConfirmation()
+          else if (this.batchOpen) this.batchUpdates()
           else if (this.detailOpen) this.details()
           else if (this.tab === 'installed') this.installed()
           else if (this.tab === 'market') this.market()

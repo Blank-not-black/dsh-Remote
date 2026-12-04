@@ -31,7 +31,7 @@ import { CredentialStatus, GatewayStatus, WireGatewayHealth, failedGateway,
 import { UsageDetail, UsageSummary, WireUsageDetail, WireUsageSummary,
   readUsageDetail, readUsageSummary, usageDate } from './UsageStats';
 import { PeakSchedule, readPeakSchedule } from './PeakSchedule';
-import { PluginDetails, PluginIndexes, PluginIntent, PluginJob, PluginMarketPage, PluginPlan, PluginState, PluginTicket,
+import { PluginDetails, PluginIndexes, PluginIntent, PluginJob, PluginLockReview, PluginMarketPage, PluginPlan, PluginState, PluginTicket,
   matchingPluginJob, pluginName, pluginVersion, validPluginPlan } from './Plugins';
 import { ChangeDiff, ChangeFile, ChangeSummary, TurnChange, WireChangeDiff, WireChangeSummary,
   changesRoute, readChangeDiff, readChangeSummary } from './TurnChanges';
@@ -196,6 +196,16 @@ interface PluginPlanReply {
 interface PluginJobReply {
   ok?: boolean;
   operation?: PluginJob;
+}
+
+interface PluginLockRequest {
+  id: string;
+  revision: string;
+  confirmNoRunningProcess: boolean;
+}
+
+interface PluginLockReply {
+  ok: boolean;
 }
 
 export interface PluginReadme {
@@ -976,6 +986,13 @@ export class Gateway {
       throw new GatewayError('暂未收到匹配的插件任务回执。');
     }
     return reply.operation;
+  }
+
+  async recoverPluginLock(review: PluginLockReview): Promise<void> {
+    const body: PluginLockRequest = { id: review.id, revision: review.revision, confirmNoRunningProcess: true };
+    const reply = await this.request<PluginLockReply>('/remote/api/plugins/recover', http.RequestMethod.POST,
+      body, 15000, true, 64 * 1024);
+    if (reply?.ok !== true) throw new GatewayError('主机未确认解除旧任务锁。');
   }
 
   private unwrap<T>(response?: RpcResponse): T {

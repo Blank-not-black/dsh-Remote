@@ -10,13 +10,15 @@ const { stripTypeScriptTypes } = require('node:module')
 const root = path.join(__dirname, '../harmonyos-next/entry/src/main/ets')
 const source = fs.readFileSync(path.join(root, 'services/Plugins.ets'), 'utf8').replace(/\bexport /g, '')
 const page = fs.readFileSync(path.join(root, 'components/PluginCenterPage.ets'), 'utf8')
-const methods = page.slice(page.indexOf('  private cancelReview('), page.indexOf('  private runtimeLabel('))
-const { pluginIntentAllowed, validPluginPlan, matchingPluginJob, readPluginTicket, Page } =
+const methods = page.slice(page.indexOf('  private canManage('), page.indexOf('  private runtimeLabel('))
+const { pluginIntentAllowed, validPluginPlan, matchingPluginJob, readPluginTicket, comparePluginVersions,
+  legacyPluginLockAllowed, Page } =
   Function('return ' + stripTypeScriptTypes(`(function () {
     ${source}
     class GatewayError extends Error {}
     class Page { ${methods} }
-    return { pluginIntentAllowed, validPluginPlan, matchingPluginJob, readPluginTicket, Page };
+    return { pluginIntentAllowed, validPluginPlan, matchingPluginJob, readPluginTicket, comparePluginVersions,
+      legacyPluginLockAllowed, Page };
   })()`))()
 
 const name = 'example-plugin'
@@ -48,31 +50,36 @@ test('HarmonyOS gates plugin writes on the current revision, management capabili
   assert.equal(pluginIntentAllowed({ ...state, operations: [{ ...operation, phase: 'complete' }] }, restore), false)
 })
 
-test('HarmonyOS accepts the real host preflight and keeps the precise request after a lost receipt', async t => {
+async function pluginHost(t, names) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'harmonyos-plugin-'))
   t.after(() => fs.rmSync(home, { recursive: true, force: true }))
   const dir = path.join(home, 'profiles', profile)
-  const pkg = path.join(dir, 'node_modules', name)
-  fs.mkdirSync(pkg, { recursive: true })
-  fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name, version: '1.0.0', dsh: { bundle: { patch: './patch.yml' } } }))
-  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ dependencies: { [name]: '1.0.0' }, dsh: { profile: { bundles: [name] } } }))
+  const dependencies = Object.fromEntries(names.map(name => [name, '1.0.0']))
+  for (const name of names) {
+    const pkg = path.join(dir, 'node_modules', name)
+    fs.mkdirSync(pkg, { recursive: true })
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name, version: '1.0.0', dsh: { bundle: { patch: './patch.yml' } } }))
+  }
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ dependencies, dsh: { profile: { bundles: names } } }))
   fs.writeFileSync(path.join(dir, 'pnpm-lock.yaml'), [
     "lockfileVersion: '9.0'",
     'importers:',
     '  .:',
     '    dependencies:',
-    '      example-plugin:',
-    '        specifier: 1.0.0',
-    '        version: 1.0.0',
+    ...names.flatMap(name => ['      ' + name + ':', '        specifier: 1.0.0', '        version: 1.0.0']),
     'packages:',
-    '  example-plugin@1.0.0: {}',
+    ...names.map(name => '  ' + name + '@1.0.0: {}'),
     '',
   ].join('\n'))
   fs.writeFileSync(path.join(dir, 'pnpm-workspace.yaml'), 'minimumReleaseAge: 1440\n')
   const { createPluginCenter } = await import('../packages/plugin/plugin-center.mjs')
-  const center = createPluginCenter({}, { profile: { dir, home, name: profile, cli: path.join(home, 'cli.cjs') },
+  return createPluginCenter({}, { profile: { dir, home, name: profile, cli: path.join(home, 'cli.cjs') },
     publicationTimes: async () => ({ '1.0.0': '2020-01-01T00:00:00Z', '2.0.0': new Date().toISOString() }),
     details: async () => ({ bundle: true }), launch: async () => {} })
+}
+
+test('HarmonyOS accepts the real host preflight and keeps the precise request after a lost receipt', async t => {
+  const center = await pluginHost(t, [name])
   const state = await center.inventory()
   const ticket = { profile, intent: { ...intent, revision: state.revision } }
   const { plan } = await center.preflight(ticket.intent)
@@ -112,4 +119,113 @@ test('HarmonyOS accepts the real host preflight and keeps the precise request af
   assert.equal(requests.length, 2)
   assert.equal((await center.inventory()).operations.length, 1)
   assert.equal(stored, undefined)
+})
+
+test('HarmonyOS checks current registry plugins, rejects stale inventory and compares complete numeric versions', async () => {
+  assert.equal(comparePluginVersions('9007199254740993.0.0', '9007199254740992.0.0'), 1)
+  assert.equal(comparePluginVersions('1.0.0-rc.10', '1.0.0-rc.2'), 1)
+  assert.equal(comparePluginVersions('1.0.0', '1.0.0-rc.0'), 1)
+  assert.equal(comparePluginVersions('1.0.0+new', '1.0.0+old'), 0)
+  assert.equal(comparePluginVersions('1.0.0-rc.01', '1.0.0'), null)
+  const items = [
+    { ...managed, requested: '^1.0.0' },
+    { ...managed, name: 'linked-plugin', requested: 'file:../linked' },
+    { ...managed, name: 'dsh-remote-plugin', requested: '1.0.0', managed: false, selfUpdate: true },
+    { ...managed, name: 'higher-plugin', requested: '4.0.0', version: '4.0.0' },
+    { ...managed, name: 'unreachable-plugin', requested: '1.0.0' },
+  ]
+  const state = { ...writable, items, capabilities: { ...writable.capabilities, updateAll: true } }
+  const page = new Page()
+  let stateReads = 0
+  let changed = false
+  const queries = []
+  Object.assign(page, { state, batchGeneration: 0, ready: true, fresh: true, reader: {
+    async pluginState() {
+      stateReads++
+      return changed && stateReads === 2 ? { ...state, revision: 'b'.repeat(64) } : state
+    },
+    async pluginDetails(name, tag) {
+      queries.push([name, tag])
+      if (name === 'unreachable-plugin') throw new Error('unavailable')
+      return { name, version: '2.0.0', bundle: true }
+    },
+  }, error(error) { return error.message } })
+  await page.checkBatch()
+  assert.deepEqual(page.batchOffers.map(row => row.name), [name, 'dsh-remote-plugin'])
+  assert.equal(page.batchSkipped.length, 3)
+  assert.equal(queries.some(([name]) => name === 'linked-plugin'), false)
+  assert.ok(queries.every(([, tag]) => tag === 'latest'))
+  page.setBatchSelected('dsh-remote-plugin', false)
+  assert.deepEqual(page.batchSelected, [name])
+  assert.equal(page.canReviewBatch(), true)
+  stateReads = 0
+  changed = true
+  await page.checkBatch()
+  assert.equal(page.canReviewBatch(), false)
+  assert.match(page.batchError, /主机配置或权限已变化/)
+})
+
+test('HarmonyOS binds a real batch plan and durable receipt to the exact selected versions', async t => {
+  const remote = 'dsh-remote-plugin'
+  const center = await pluginHost(t, [name, remote])
+  const state = await center.inventory()
+  const targets = [remote, name].map(name => ({ name, version: '2.0.0' }))
+  const batch = { id, action: 'update-all', name: 'all-plugins', revision: state.revision, targets }
+  assert.equal(pluginIntentAllowed(state, batch), true)
+  assert.equal(pluginIntentAllowed(state, { ...batch, targets: [targets[0], targets[0]] }), false)
+  assert.equal(pluginIntentAllowed({ ...state, capabilities: { preflight: true } }, batch), false)
+  const { plan } = await center.preflight(batch)
+  assert.deepEqual(plan.targets.map(row => row.name), [name, remote])
+  assert.equal(validPluginPlan(plan, batch, Date.now()), true)
+  assert.equal(validPluginPlan({ ...plan, targets: plan.targets.slice(0, 1) }, batch, Date.now()), false)
+  assert.equal(validPluginPlan({ ...plan, targets: [plan.targets[0], { ...plan.targets[1], version: '3.0.0' }] }, batch, Date.now()), false)
+  const ticket = { profile, intent: batch }
+  const page = new Page()
+  let saved
+  let sends = 0
+  Object.assign(page, { state, review: ticket, plan, ready: true, fresh: true, consent: false,
+    async onSaveTicket(value) { saved = JSON.stringify(value) }, refresh() {},
+    reader: { async submitPlugin(request) {
+      sends++
+      assert.equal(request.intent.confirmSelfUpdate, true)
+      assert.deepEqual(request.intent.targets, targets)
+      await center.handle('POST', '/operations', request.intent)
+      throw new Error('receipt missing')
+    } },
+  })
+  await page.confirm()
+  assert.equal(sends, 0)
+  page.consent = true
+  await page.confirm()
+  const pending = readPluginTicket(saved)
+  assert.deepEqual(pending.intent.targets, targets)
+  assert.equal(matchingPluginJob((await center.inventory()).operations[0], pending), true)
+  const receipt = (await center.inventory()).operations[0]
+  assert.equal(matchingPluginJob({ ...receipt, targets: receipt.targets.slice(1) }, pending), false)
+  assert.equal(matchingPluginJob({ ...receipt, targets: [receipt.targets[0], receipt.targets[0]] }, pending), false)
+
+  const longTargets = Array.from({ length: 100 }, (_, index) => ({ name: 'example-' + 'x'.repeat(100) + index, version: '2.0.0' }))
+  const large = { profile, intent: { ...pending.intent, targets: longTargets } }
+  assert.ok(JSON.stringify(large).length > 8192)
+  assert.deepEqual(readPluginTicket(JSON.stringify(large)).intent.targets, longTargets)
+})
+
+test('HarmonyOS requires a fresh matching legacy lock before removing it', async () => {
+  const review = { id, profile, revision }
+  const state = { ...writable, busy: true, recovery: { id } }
+  assert.equal(legacyPluginLockAllowed(state, review), true)
+  assert.equal(legacyPluginLockAllowed({ ...state, recovery: { id: 'new-legacy-lock-0000' } }, review), false)
+  assert.equal(legacyPluginLockAllowed({ ...state, writable: false }, review), false)
+  const page = new Page()
+  let writes = 0
+  Object.assign(page, { state, ready: true, fresh: true, reader: { async recoverPluginLock() { writes++ } }, refresh() {} })
+  await page.recoverLock()
+  assert.equal(writes, 0)
+  page.openLockReview()
+  page.state = { ...state, revision: 'b'.repeat(64) }
+  await page.recoverLock()
+  assert.equal(writes, 0)
+  page.state = state
+  await page.recoverLock()
+  assert.equal(writes, 1)
 })

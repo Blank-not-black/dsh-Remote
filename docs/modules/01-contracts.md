@@ -107,8 +107,11 @@ dshremote://pair?token=<token>&server=<url-1>&server=<url-2>...
 | `GET /remote/api/plugins/market/indexes`、`GET /remote/api/plugins/market` | 主机配置的市场 | 分页继续使用返回的 `nextOffset` 和 `fetchedAt` |
 | `GET /remote/api/plugins/details`、`GET /remote/api/plugins/readme` | 包版本详情及包级说明 | 安装或更新使用主机确认的精确版本 |
 | `POST /remote/api/plugins/preflight`、`POST /remote/api/plugins/operations` | 插件预检与操作 | 预检绑定操作和精确版本。任务使用同一编号重复提交同一意图时只创建一次 |
+| `POST /remote/api/plugins/recover` | 解除旧任务锁 | 在主机确认相关进程已退出后，提交锁编号、当前配置版本和 `confirmNoRunningProcess: true` |
 
 鸿蒙连接状态页先发送无令牌的 `GET /health?probe=fresh`。确认网关身份后，使用已有令牌读取 `GET /api/host-state-access`，并把上游探测结果、网关事件采集和本机事件传输状态分别显示。
+
+当插件状态的 `capabilities.updateAll` 与 `preflight` 均为真时，批量预检和提交均使用 `action: 'update-all'`、`name: 'all-plugins'` 和同一组 `targets: [{ name, version }]`。批量任务回执中的所有目标须与本地确认的版本一致。包含 Remote 本体时，还需在确认后提交 `confirmSelfUpdate: true`。
 
 网关通过 `/health` 的 `capabilities.wsReplayReady` 声明支持 WebSocket 重放边界。客户端在 `/api/events.mux` 或 `/api/events.host` 的握手请求中加 `replayReady=1` 后，网关发送缓存重放，再发 `{"type":"remote/events-ready","kind":"mux"}`（host 连接的 `kind` 为 `host`），然后继续发送实时帧。该帧用于确认基线已发送。旧网关和未请求该标记的客户端继续使用原有事件格式。
 

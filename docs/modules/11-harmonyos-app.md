@@ -36,7 +36,7 @@
 | `components/ConnectionStatusPage.ets`、`services/GatewayStatus.ets` | 连接检测、网关到 DSH 的状态、设备凭据、双通道状态及本机摘要 |
 | `components/UsageStatsPage.ets`、`services/UsageStats.ets` | 最近 7、30、90 日 Token、单日模型与小时明细、网关费用估算 |
 | `services/PeakSchedule.ets`、`services/PeakReminders.ets`、`services/PeakReminderDevice.ets` | 校验主机峰谷时间表、显示当前峰谷、系统代理提醒与前台通知 |
-| `components/PluginCenterPage.ets`、`services/Plugins.ets` | 主机插件清单、市场与精确版本查询、安装或更新预检、启停、卸载、操作记录与备份恢复 |
+| `components/PluginCenterPage.ets`、`services/Plugins.ets` | 主机插件清单、市场与精确版本查询、单项及批量预检、启停、卸载、操作记录、备份恢复与旧任务锁确认 |
 | `services/RelayPairing.ets`、`services/RelayChannel.ets` | 导入 v2 中转配对文件，校验外层证书域名与内层 TLS 1.3 证书指纹 |
 | `services/RelayHttp.ets`、`services/RelayResponseReader.ets` | 加密通道内的网关 HTTP 请求、二进制响应和分帧校验 |
 | `services/RelayBytes.ets` | 有界接收队列，收到系统关闭事件后先处理已排队的末尾数据 |
@@ -64,6 +64,10 @@
 使用 DevEco Studio 打开 `harmonyos-next/`，也可以按[构建指南](../harmonyos-self-build.md)调用 Hvigor，将工作目录换成 `harmonyos-next/`。本工程目标 SDK 为 `26.0.1`，兼容配置为 `6.1.0(23)`。开发 HAP 的版本号、签名和从旧版覆盖升级的策略需在分发前验收。
 
 从会话列表点「插件」，可查看当前主机的 DSH profile、插件启用与运行状态、市场目录和操作记录。安装、更新和卸载使用主机预检，若预检列出发布年龄豁免或规则调整，需逐次明确批准。应用按已保存主机记录操作编号，断线或关闭应用后可用同一编号核对或重试。恢复备份仅对主机标记可恢复的失败或中断任务开放。
+
+「检查批量更新」检查当前 profile 的 registry 插件，显示可用的新版本与跳过原因。可取消勾选个别插件，预检确认后主机按列表顺序更新，Remote 本体放在最后。操作记录显示各项目的完成、失败或未执行状态。恢复整批备份会撤销先前已完成的项目。主机若报告无进程信息的旧任务锁，须先在主机核对相关进程已退出，再在应用中确认解锁。
+
+无窗口模拟器联调用隔离 profile 验证了解除旧任务锁、按精确版本批量预检、断线并重启后的回执核对、主机在部分失败后停止，以及恢复整批备份。主机事务使用仓库的实际 worker，包管理器操作由夹具模拟。
 
 在会话列表「通知」页可为当前主机开启峰谷提醒。策略由 DSH 的 `dsh-cost-meter` 提供，应用在前台每五分钟、回到前台或手动刷新时读取规则，显示按北京时间计算的当前峰谷和下一次提醒。临时断线时继续使用仍有效的时间表。主机关闭规则、连接权限被拒绝、切换主机或关闭本机提醒时清理原调度。
 
