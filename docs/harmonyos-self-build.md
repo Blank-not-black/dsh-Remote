@@ -49,6 +49,12 @@ hdc shell aa start -a EntryAbility -b com.dshremote.app
 
 安装成功后再验证实际应用版本、配对和功能。侧载签名的设备授权/有效期由自己的证书与 profile 决定。
 
+### 应用内更新清单
+
+发布并验收签名 HAP 后，可以在 `public/update.json` 写入独立的 `harmonyos` 对象。使用 HAP manifest 中的 `version`、`versionCode` 和 `bundleName`，并填入兼容系统 API `minApi`。将 `hapUrl` 指向项目 GitHub Release 上同版本的 HAP 资产。标签可用 `v<version>` 或 `harmonyos-v<version>`。可附加 `sha256` 和 `notes`。
+
+Android 发布脚本会保留已有的 `harmonyos` 对象。客户端只打开对应项目发布页，下载和覆盖安装由用户完成。按正常静态资源同步流程分发清单，公开发布和签名仍需单独授权。
+
 ### 覆盖旧版
 
 准备与旧安装签名身份一致的候选 HAP，并核对候选的版本号高于设备上的旧安装。使用 `hdc install -r` 保留应用沙箱，再启动客户端核对当前主机和旧地址。签名不匹配时系统会拒绝覆盖，仍可用另一个测试包名做并装验证。 [华为 Bundle Manager 工具说明](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/bm-tool/)

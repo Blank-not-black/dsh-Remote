@@ -27,9 +27,11 @@ fs.copyFileSync(apkSrc, apkDst)
 const apkSha256 = crypto.createHash('sha256').update(fs.readFileSync(apkDst)).digest('hex')
 const updatePath = path.join(root, 'public', 'update.json')
 let history = []
+let harmonyos
 if (fs.existsSync(updatePath)) {
   try {
     const old = JSON.parse(fs.readFileSync(updatePath, 'utf8'))
+    harmonyos = old.harmonyos
     if (Array.isArray(old.history)) {
       history = old.history.filter(h => h && typeof h.version === 'string' && typeof h.notes === 'string')
     }
@@ -49,7 +51,8 @@ fs.writeFileSync(updatePath,
     sha256: apkSha256,
     releasedAt: new Date().toISOString(),
     notes: pkg.updateNotes || '',
-    history
+    history,
+    harmonyos
   }, null, 2) + '\n')
 
 console.log('已发布 v' + pkg.version)

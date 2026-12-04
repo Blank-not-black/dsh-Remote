@@ -11,6 +11,7 @@ import { ConnectionStatusPage } from '../components/ConnectionStatusPage';
 import { UsageStatsPage } from '../components/UsageStatsPage';
 import { PluginCenterPage } from '../components/PluginCenterPage';
 import { CommunityPage } from '../components/CommunityPage';
+import { AppAboutPage } from '../components/AppAboutPage';
 import { CommunityJournal } from '../services/CommunityJournal';
 import type { PluginTicket } from '../services/Plugins';
 import { RelayPairingReview, readRelayPairingFile } from '../services/RelayPairing';
@@ -255,6 +256,7 @@ struct Index {
   @State private showUsage: boolean = false;
   @State private showPlugins: boolean = false;
   @State private showCommunity: boolean = false;
+  @State private showAbout: boolean = false;
   @State private communityBack: number = 0;
   @State private pluginsBack: number = 0;
   private pluginHostId: string = '';
@@ -516,6 +518,10 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.showAbout) {
+      this.closeAbout();
+      return true;
+    }
     if (this.showVoice) {
       this.closeVoice();
       return true;
@@ -888,6 +894,7 @@ struct Index {
     this.showUsage = false;
     this.showPlugins = false;
     this.showCommunity = false;
+    this.showAbout = false;
     this.pluginHostId = '';
     this.scheduleCheckpointReady = false;
     this.scheduleReference = undefined;
@@ -1076,7 +1083,7 @@ struct Index {
     if (!this.connected || this.statusConnection || !this.visible || !this.pendingReady || this.pendingBusy ||
       this.showGoals || this.showQueue || this.forkChoice ||
       this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule || this.showUsage ||
-      this.showPlugins || this.showCommunity ||
+      this.showPlugins || this.showCommunity || this.showAbout ||
       this.reviewTurn !== undefined ||
       this.imageTitle || this.choosingImages) return;
     this.noticeTarget = undefined;
@@ -1106,7 +1113,7 @@ struct Index {
     }
     if (!this.connected || this.statusConnection || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels ||
       this.showGoals || this.showQueue || this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule ||
-      this.showUsage || this.showPlugins || this.showCommunity ||
+      this.showUsage || this.showPlugins || this.showCommunity || this.showAbout ||
       this.reviewTurn !== undefined ||
       this.forkChoice || this.notificationBusy ||
       this.imageTitle || this.choosingImages || this.sending || this.sendUncertain || this.createBusy ||
@@ -1202,6 +1209,7 @@ struct Index {
       this.pairing = parsePairingLink(link);
       this.closeVoice();
       this.showCommunity = false;
+      this.showAbout = false;
       this.cancelRelayPairing();
       this.pairingInput = '';
       this.showPairingInput = false;
@@ -1423,7 +1431,7 @@ struct Index {
   private canOpenHandoff(): boolean {
     return this.visible && this.connected && !this.showArchived && !this.active && !this.showSearch && !this.showCreate &&
       !this.showPending && !this.showFiles && !this.showWorkspaceManager && !this.showSchedule && !this.showUsage && !this.showPlugins &&
-      !this.showCommunity && !this.showNotificationSettings && !this.pairing && !this.relayReview;
+      !this.showCommunity && !this.showAbout && !this.showNotificationSettings && !this.pairing && !this.relayReview;
   }
 
   private async openHandoff(pointer: HandoffPointer): Promise<void> {
@@ -1644,6 +1652,12 @@ struct Index {
 
   private closeCommunity(): void {
     this.showCommunity = false;
+    this.openPendingNotice();
+    this.openTaskNotice();
+  }
+
+  private closeAbout(): void {
+    this.showAbout = false;
     this.openPendingNotice();
     this.openTaskNotice();
   }
@@ -3725,7 +3739,11 @@ struct Index {
   private setup() {
     Column({ space: 18 }) {
       Column({ space: 8 }) {
-        Text('DSH Remote').fontSize(34).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        Row({ space: 8 }) {
+          Text('DSH Remote').fontSize(34).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
+          Button('关于').id('open_app_about_setup').type(ButtonType.Normal).enabled(!this.connecting)
+            .onClick(() => this.showAbout = true)
+        }.width('100%')
         Text('连接运行 DSH 的电脑，查看会话并继续对话。').fontSize(16).fontColor($r('app.color.muted'))
       }.alignItems(HorizontalAlign.Start).width('100%')
       this.alert()
@@ -4101,6 +4119,8 @@ struct Index {
           .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openPlugins())
         Button('公告').id('open_community').type(ButtonType.Normal)
           .enabled(!this.sending && !this.sendUncertain).onClick(() => this.showCommunity = true)
+        Button('关于').id('open_app_about').type(ButtonType.Normal)
+          .enabled(!this.sending && !this.sendUncertain).onClick(() => this.showAbout = true)
         if (this.archivesKnown) {
           Button(this.showArchived ? '日常会话' : '已归档').id('toggle_archived').type(ButtonType.Normal)
             .onClick(() => this.showArchived = !this.showArchived)
@@ -4719,6 +4739,8 @@ struct Index {
           host: this.connected && !this.statusProfileId ? this.hostMode : 'idle',
           onExit: () => this.closeConnectionStatus(), onConnect: () => this.reconnectFromStatus(),
           onResync: () => this.resyncFromStatus() })
+      } else if (this.showAbout) {
+        AppAboutPage({ connection: this.connected ? this.gateway?.connection : undefined, onExit: () => this.closeAbout() })
       } else if (!this.connected) {
         Scroll() {
           this.setup()

@@ -63,9 +63,11 @@ writeJson(join(root, 'package-lock.json'), lock)
 writeJson(join(root, 'public', 'version.json'), { version })
 const updatePath = join(root, 'public', 'update.json')
 let history = []
+let harmonyos
 if (existsSync(updatePath)) {
   try {
     const old = readJson(updatePath)
+    harmonyos = old.harmonyos
     if (Array.isArray(old.history)) {
       history = old.history.filter(h => h && typeof h.version === 'string' && typeof h.notes === 'string')
     }
@@ -81,7 +83,8 @@ if (!noBuild) writeJson(join(root, 'public', 'update.json'), {
   version,
   apkUrl: 'dsh-remote.apk',
   notes: rootPkg.updateNotes || '',
-  history
+  history,
+  harmonyos
 })
 console.log(`版本 ${old} -> ${version}`)
 if (dry) {

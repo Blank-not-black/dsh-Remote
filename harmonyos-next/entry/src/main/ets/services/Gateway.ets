@@ -38,6 +38,7 @@ import { ChangeDiff, ChangeFile, ChangeSummary, TurnChange, WireChangeDiff, Wire
 import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
 import { ANNOUNCEMENT_BYTES, Announcement, AnnouncementFeed, FeedbackOutcome, FeedbackReply, FeedbackSubmission,
   WireAnnouncement, feedbackOutcome, readAnnouncements } from './Community';
+import { ReleaseCatalog } from './AppRelease';
 
 export interface Session extends CatalogSession, HandoffSession {
   title?: string;
@@ -651,6 +652,15 @@ export class Gateway {
       http.RequestMethod.GET, undefined, 12000, false, ANNOUNCEMENT_BYTES);
     if (!result || typeof result !== 'object') throw new GatewayError('网关返回了无法读取的公告。');
     return readAnnouncements(result, Date.now(), appVersion);
+  }
+
+  async appReleaseCatalog(localVersion: string): Promise<ReleaseCatalog> {
+    const catalog = await this.request<ReleaseCatalog>('/update.json?local=' + encodeURIComponent(localVersion),
+      http.RequestMethod.GET, undefined, 8000, false, 256 * 1024);
+    if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog)) {
+      throw new GatewayError('网关返回了无法读取的发布信息。');
+    }
+    return catalog;
   }
 
   async submitCommunity(payload: FeedbackSubmission): Promise<FeedbackOutcome> {

@@ -30,8 +30,8 @@
 | `components/MarkdownView.ets` | ArkUI 对话排版、可横滑的表格与代码块、块级剪贴板反馈 |
 | `components/ReferenceSuggestions.ets`、`services/ComposerReferences.ets` | 文件与会话候选、光标处的引用替换、路径引号和主机会话标记校验 |
 | `services/VoiceDictation.ets` | 普通话离线转写、麦克风权限与释放、将确认后的转写插入草稿 |
-| `components/CommunityPage.ets`、`services/Community.ets`、`services/CommunityJournal.ets` | 公告和往期记录、单选与混合问卷、按主机记录投票回执、反馈提交 |
 | `components/CommunityPage.ets`、`services/Community.ets`、`services/CommunityJournal.ets` | 当前主机公告、往期和已读状态、投票与问卷、反馈及提交状态 |
+| `components/AppAboutPage.ets`、`services/AppRelease.ets` | 本机版本和系统 API、独立的鸿蒙发布清单、兼容性检查与对应版本的发布页 |
 | `services/ChatImageFormat.ets`、`services/ChatImages.ets` | 会话图引用、草稿图格式检查、系统文件读取与 PixelMap 预览 |
 | `components/HostFilesPage.ets` | 主机目录、文本与 Markdown 预览、上传与下载进度以及文件选择和保存 |
 | `services/ConnectionStore.ets`、`services/LegacyHosts.ets` | 地址规范化、配对链接、多主机与加密配对保存、旧版主机与连接偏好迁移 |
@@ -96,6 +96,10 @@ HarmonyOS 7 无窗口模拟器验证了前台系统通知、断网缓存、冷�
 投票沿用网关的 `POST /feedback`，支持旧单选和新版的单选、多选、文字题组合。客户端在发送前记录待确认状态，网关确认后保存回执。结果不明确时保留状态，避免重新进入页面后重复发送；本机只保存回执和旧单选的选项标识。普通反馈支持问题、建议和其他分类，正文上限为 20000 个 UTF-16 单元。只有显式打开开关才附加网关诊断摘要。节流、拒绝和不确定响应均保留当前表单，用户可以复制全文。
 
 无窗口模拟器使用回环网关和隔离收集器验证了公告正文展开、混合问卷、应用重启后的下架公告和回执恢复、旧单选投票、反馈限流保留原文，以及默认不附加网关诊断。测试包用夹具按钮填入测试文本，收集器记录用于核对实际请求。
+
+主机选择页和会话列表都可打开「关于」，查看已安装的鸿蒙版本、版本码和系统 API。已连接时可手动读取网关公开的发布清单。客户端匹配独立的鸿蒙条目、包名、版本码与系统 API，正式版继续使用正式发布渠道。符合条件时打开该版本的项目发布页，侧载签名由系统验证。清单仅提供 Android 信息时，页面提示暂无鸿蒙安装包。
+
+无窗口模拟器验证了离线版本显示，以及 Android 清单、包名不匹配、发布地址无效、设备 API 不足、当前版本与兼容更新等分支。请求使用模拟器实装的版本号，公开清单读取不附带 Bearer 凭据。验证使用回环清单夹具，未下载发布资产。
 
 支持手动填写、使用系统扫码界面或粘贴配对链接添加网关。系统打开 `dshremote://pair` 时，客户端列出二维码中的网关地址，用户确认后才连接。首个地址优先，健康检查失败时尝试同一配对的备用地址。客户端通过无凭据的健康检查选定返回 DSH Remote 状态的地址，再发送访问令牌。主机列表保留已认证的地址和令牌，同一地址使用不同令牌时分别保存。断开保留主机，移除主机会清除保存的凭据。
 
