@@ -57,6 +57,9 @@ import { DeliveredFile, DeliveryDirectory, DeliveryNotice, deliveryDirectory, de
 import type { HostFileLink } from '../services/HostFiles';
 import { ContinuationProjection, ContinuationReceipt, TurnFailure, continuationProjection, mergeContinuation,
   turnFailure } from '../services/Continuation';
+import { ReferenceSuggestions } from '../components/ReferenceSuggestions';
+import { ComposerReference, ReferenceCatalog, ReferenceEdit, ReferenceSelection, editedCaret, insertReference,
+  openReference, referenceAt, sameReference } from '../services/ComposerReferences';
 
 interface Message extends SearchableMessage {
   user: boolean;
@@ -239,6 +242,9 @@ struct Index {
   @State private messages: Message[] = [];
   @State private draft: string = '';
   @State private slashRows: SlashEntry[] = [];
+  @State private referenceEdit?: ReferenceEdit = undefined;
+  @State private referenceFiles: ReferenceCatalog = { phase: 'loading', rows: [] };
+  @State private referenceSessions: ReferenceCatalog = { phase: 'loading', rows: [] };
   @State private slashLoading: boolean = false;
   @State private slashUnavailable: boolean = false;
   @State private slashPanel: boolean = false;
@@ -364,6 +370,12 @@ struct Index {
   private sendTouch?: SendTouch;
   private cancelledSendTouch: boolean = false;
   private continuationSave: Promise<void> = Promise.resolve();
+  private readonly composerInput: TextAreaController = new TextAreaController();
+  private referenceSelection?: ReferenceSelection;
+  private suppressedReference?: ReferenceEdit;
+  private referenceGeneration: number = 0;
+  private referenceTimer: number = -1;
+  private referenceCaretTimer: number = -1;
   private readonly failures: Map<number, TurnFailure> = new Map();
   private eventGeneration: number = 0;
   private feeds: EventFeed[] = [];
@@ -416,6 +428,7 @@ struct Index {
     this.closeImage();
     this.clearSessionZip();
     this.imagePickerGeneration++;
+    this.closeReferences();
   }
 
   onPageShow(): void {
@@ -435,6 +448,7 @@ struct Index {
     if (this.visible && !this.choosingImages && !this.imageTitle && !this.showFiles) this.publishActiveHandoff();
     this.visible = false;
     this.heldSendMode = undefined;
+    this.closeReferences();
     this.conversationGeneration++;
     this.stopFeeds();
     this.checkpointTasks();
@@ -511,6 +525,10 @@ struct Index {
     }
     if (this.showSessionActions) {
       if (!this.sessionActionBusy && !this.sessionActionUncertain) this.closeSessionActions();
+      return true;
+    }
+    if (this.referenceEdit) {
+      this.closeReferences(true);
       return true;
     }
     if (!this.active) return false;
@@ -1394,6 +1412,9 @@ struct Index {
     this.slashUnavailable = false;
     this.slashPanel = false;
     this.slashRows = [];
+    this.closeReferences();
+    this.referenceSelection = undefined;
+    this.suppressedReference = undefined;
     this.historyGeneration++;
     this.conversationGeneration++;
     this.forkChoice = undefined;
@@ -2769,10 +2790,13 @@ struct Index {
     const activeId = this.active?.sessionId;
     let activity: Map<string, number> | undefined;
     let taskChanged = false;
+    let referenceDirectoryChanged = false;
     for (const frame of [...(batch.baseline ?? []), ...batch.frames]) {
       const payload = frame?.payload;
       const event = payload?.event;
       const id = payload?.sessionId;
+      if (activeId && id === activeId && payload?.type === 'session/event' &&
+        payload.replay !== true && event?.type === 'working-directory/change') referenceDirectoryChanged = true;
       if (activeId && id === activeId && payload?.type === 'session/projection' &&
         payload.key === 'conversationContinuation' &&
         (typeof payload.value === 'number' || payload.value === null || payload.value === undefined)) {
@@ -2795,6 +2819,7 @@ struct Index {
       }
     }
     if (taskChanged) this.checkpointTasks();
+    if ((referenceDirectoryChanged || batch.reset) && this.referenceEdit) this.loadReferences(this.referenceEdit, true);
     if (activity) this.turnTimes = activity;
     const sessionId = this.active?.sessionId;
     if (sessionId) this.applyPreview(batch, sessionId);
@@ -2895,6 +2920,7 @@ struct Index {
     const text = draft.trim();
     const pictures = this.draftImages;
     if (!gateway || !session || !this.canSendDraft() || (mode === 'steer' && !this.shortcutAvailable())) return;
+    this.closeReferences();
     const name = pictures.length ? '' : slashName(text);
     if (name) {
       if (name === 'export' && (this.sessionZip || this.slashRuns.some(run => run.name === 'export'))) {
@@ -3067,12 +3093,101 @@ struct Index {
   }
 
   private changeDraft(value: string): void {
-    this.draft = value;
+    if (this.draft !== value) {
+      const caret = editedCaret(this.draft, value);
+      this.referenceSelection = { start: caret, end: caret };
+      this.draft = value;
+    }
+    this.updateReferences();
     if (slashPrefix(value) === undefined) this.slashPanel = false;
     else if (!this.draftImages.length) {
       this.slashPanel = true;
       void this.loadSlashCatalog();
     }
+  }
+
+  private canReference(): boolean {
+    return !!this.gateway && !!this.active && !this.isActiveReadOnly() && !this.sending && !this.sendUncertain &&
+      !this.activeSlash() && !this.draft.trimStart().startsWith('/');
+  }
+
+  private changeComposerSelection(start: number, end: number): void {
+    if (this.referenceCaretTimer !== -1) return;
+    this.referenceSelection = { start: start, end: end };
+    if (!this.referenceEdit?.manual) this.updateReferences();
+  }
+
+  private updateReferences(): void {
+    const edit = this.canReference() ? referenceAt(this.draft, this.referenceSelection) : undefined;
+    if (!edit || sameReference(edit, this.suppressedReference)) {
+      if (this.referenceEdit) this.closeReferences();
+      return;
+    }
+    this.loadReferences(edit);
+  }
+
+  private loadReferences(edit: ReferenceEdit, force: boolean = false): void {
+    const gateway = this.gateway;
+    const session = this.active;
+    if (!gateway || !session || !this.canReference() || (!force && sameReference(edit, this.referenceEdit))) return;
+    this.slashPanel = false;
+    this.referenceEdit = edit;
+    this.referenceFiles = { phase: 'loading', rows: [] };
+    this.referenceSessions = { phase: 'loading', rows: [] };
+    const generation = ++this.referenceGeneration;
+    clearTimeout(this.referenceTimer);
+    this.referenceTimer = setTimeout(() => {
+      if (!this.ownsReferences(gateway, session, generation)) return;
+      void this.readReferences(gateway, session, edit.query, generation, true);
+      void this.readReferences(gateway, session, edit.query, generation, false);
+    }, force || edit.manual ? 0 : 220);
+  }
+
+  private ownsReferences(gateway: Gateway, session: Session, generation: number): boolean {
+    return this.gateway === gateway && this.active === session && generation === this.referenceGeneration &&
+      !!this.referenceEdit && this.referenceEdit.draft === this.draft && this.canReference();
+  }
+
+  private async readReferences(gateway: Gateway, session: Session, query: string, generation: number,
+    files: boolean): Promise<void> {
+    let catalog: ReferenceCatalog;
+    try {
+      const rows = await (files ? gateway.composerFiles(session.sessionId, query) : gateway.composerSessions(session.sessionId, query));
+      catalog = { phase: 'ready', rows: rows };
+    } catch {
+      catalog = { phase: 'unavailable', rows: [] };
+    }
+    if (!this.ownsReferences(gateway, session, generation)) return;
+    if (files) this.referenceFiles = catalog;
+    else this.referenceSessions = catalog;
+  }
+
+  private closeReferences(remember: boolean = false): void {
+    if (remember) this.suppressedReference = this.referenceEdit;
+    clearTimeout(this.referenceTimer);
+    clearTimeout(this.referenceCaretTimer);
+    this.referenceCaretTimer = -1;
+    this.referenceGeneration++;
+    this.referenceEdit = undefined;
+    this.referenceFiles = { phase: 'loading', rows: [] };
+    this.referenceSessions = { phase: 'loading', rows: [] };
+  }
+
+  private chooseReference(row: ComposerReference): void {
+    const edit = this.referenceEdit;
+    const session = this.active;
+    const rows = row.kind === 'session' ? this.referenceSessions.rows : this.referenceFiles.rows;
+    if (!edit || !session || !this.canReference() || this.draft !== edit.draft ||
+      !rows.some(item => item.kind === row.kind && item.value === row.value)) return;
+    const result = insertReference(edit, row);
+    this.closeReferences();
+    this.draft = result.text;
+    this.referenceSelection = { start: result.caret, end: result.caret };
+    this.referenceCaretTimer = setTimeout(() => {
+      if (this.active === session && this.draft === result.text) this.composerInput.caretPosition(result.caret);
+      this.referenceCaretTimer = -1;
+    }, 30);
+    if (row.kind === 'directory') this.updateReferences();
   }
 
   private async loadSlashCatalog(): Promise<void> {
@@ -3911,6 +4026,7 @@ struct Index {
           Button('命令').id('open_slash_commands').type(ButtonType.Normal).borderRadius(10)
             .enabled(!this.draftImages.length && (!this.draft.trim() || slashPrefix(this.draft) !== undefined))
             .onClick(() => {
+              this.closeReferences();
               this.slashPanel = !this.slashPanel;
               if (this.slashPanel) void this.loadSlashCatalog();
             })
@@ -4011,6 +4127,11 @@ struct Index {
       }.width('100%').layoutWeight(1).onScrollIndex(first => { if (first >= 0) this.chatFirstVisible = first; })
       if (!this.isActiveReadOnly()) {
         if (this.slashPanel && !this.draftImages.length) this.slashSuggestions()
+        if (this.referenceEdit) {
+          ReferenceSuggestions({ files: this.referenceFiles, sessions: this.referenceSessions,
+            onSelect: row => this.chooseReference(row), onClose: () => this.closeReferences(true),
+            onRetry: () => { if (this.referenceEdit) this.loadReferences(this.referenceEdit, true); } })
+        }
         ForEach(this.draftImages, (item: DraftImage) => {
           Row({ space: 8 }) {
             Button(item.name).type(ButtonType.Normal).layoutWeight(1).id('draft_image_' + item.id)
@@ -4024,8 +4145,14 @@ struct Index {
           Button('图片').type(ButtonType.Normal).id('pick_chat_image')
             .enabled(!this.choosingImages && !this.sending && !this.sendUncertain && this.draftImages.length < MAX_DRAFT_IMAGES)
             .onClick(() => { void this.chooseImages(); })
-          TextArea({ text: this.draft, placeholder: '发给 DSH' }).id('composer').layoutWeight(1)
+          Button('@').type(ButtonType.Normal).id('open_references').width(36).padding(0).accessibilityText('引用文件或会话')
+            .enabled(this.canReference()).onClick(() => {
+              if (this.referenceEdit) this.closeReferences(true);
+              else this.loadReferences(openReference(this.draft, this.referenceSelection));
+            })
+          TextArea({ text: this.draft, controller: this.composerInput, placeholder: '发给 DSH' }).id('composer').layoutWeight(1)
             .constraintSize({ minHeight: 46, maxHeight: 108 }).onChange(value => this.changeDraft(value))
+            .onTextSelectionChange((start, end) => this.changeComposerSelection(start, end))
           Button(this.sendButtonLabel()).id('send_prompt').backgroundColor($r('app.color.accent'))
             .enabled(this.canSendDraft())
             .accessibilityDescription(this.shortcutAvailable() ?

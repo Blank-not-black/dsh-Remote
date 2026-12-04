@@ -24,6 +24,8 @@ import { TurnUsage, validBranchTarget, validForkReceiptId } from './TurnBranches
 import { HandoffPointer, HandoffSession, readHandoff } from './Handoff';
 import type { WireDeliveryFile } from './Deliverables';
 import type { TurnEndReason } from './Continuation';
+import { ComposerReference, WireFileReference, WireSessionReference,
+  fileReferenceRows, sessionReferenceRows } from './ComposerReferences';
 import { ChangeDiff, ChangeFile, ChangeSummary, TurnChange, WireChangeDiff, WireChangeSummary,
   changesRoute, readChangeDiff, readChangeSummary } from './TurnChanges';
 import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
@@ -274,6 +276,11 @@ interface QueueQuery {
 }
 
 interface SessionSearchQuery {
+  query: string;
+}
+
+interface ComposerReferenceQuery {
+  sessionId: string;
   query: string;
 }
 
@@ -1062,6 +1069,23 @@ export class Gateway {
     const result = readSearchReply(await this.rpc<SearchReply>('session.search', request, 12000, 512 * 1024));
     if (!result) throw new GatewayError('主机返回了无法读取的搜索结果。');
     return result;
+  }
+
+  async composerFiles(sessionId: string, query: string): Promise<ComposerReference[]> {
+    const input: ComposerReferenceQuery = { sessionId: sessionId, query: query };
+    const rows = await this.rpc<WireFileReference[]>('fileReferences.list', input, 6000, 512 * 1024);
+    if (!Array.isArray(rows)) throw new GatewayError('主机未返回文件引用。');
+    return fileReferenceRows(rows);
+  }
+
+  async composerSessions(sessionId: string, query: string): Promise<ComposerReference[]> {
+    const input: ComposerReferenceQuery = { sessionId: sessionId, query: query };
+    const rows = await this.rpc<WireSessionReference[]>('sessionReferenceResolver.candidates', input, 6000, 512 * 1024);
+    if (!Array.isArray(rows)) throw new GatewayError('主机未返回会话引用。');
+    const encoder = new util.TextEncoder();
+    const base64 = new util.Base64Helper();
+    return sessionReferenceRows(rows, id => base64.encodeToStringSync(encoder.encodeInto(JSON.stringify(id)))
+      .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
   }
 
   poll(kind: EventChannel, since: number, epoch: string, wait: number): Promise<PollPage> {

@@ -207,6 +207,8 @@ DSH 0.2 Inbox 的 `next-turn` 转换为 `queued`，`next-step` 中的用户消�
 
 鸿蒙输入框通过 `session.prompt` 提交当前草稿，发送模式为 `queue` 或 `steer`。输入框的插队入口使用当前会话运行状态与 `queued` 条目共同判断；斜杠命令沿用原入口。支持回执的网关使用同一个操作编号查询结果，旧网关使用一次 RPC。插队确认需要 `accepted: true`。主机拒绝或回执缺失时客户端保留草稿，用户可以核对会话与队列。
 
+鸿蒙输入框独立读取 `fileReferences.list` 和 `sessionReferenceResolver.candidates`，参数均为 `{ sessionId, query }`。文件候选保留主机路径，目录以斜杠结尾，路径中的空格用 `@"…"` 语法保留。会话候选保留主机的规范 `@[label](dsh-session:…)`，客户端会核对 URI 与该候选的会话标识。引用作为普通消息正文的一部分提交，由主机解释。
+
 鸿蒙端仅在网关声明 `sessionContinuation` 和操作回执能力、`conversationContinuation` 与当前会话某条失败的 `turn/end` 序号一致时显示继续生成。资格来自最新历史投影和 mux 的同名 `session/projection`。客户端在 `/api/operations` 提交 `session.continue` 和 `{ sessionId, ending }`。网关再次读取主机投影，通过后用同一操作编号调用主机的空内容提示。鸿蒙必须收到方法、编号和接受状态都匹配的回执。重启后的核对仅读取原回执。
 
 连接上下文包括规范化地址、令牌与 generation；会话操作另捕获 sessionId/请求序号。请求开始、回执、body 读取及 finally 均检查归属，A→B→A 也不能放行第一次 A 的旧结果。history.js 按连接身份分区缓存与分页，切换时不复用旧会话的队列、模型、审批或文件路径。

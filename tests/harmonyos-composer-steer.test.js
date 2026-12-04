@@ -43,6 +43,7 @@ function setup() {
     draft: 'fixture draft', draftImages: [], queueFeed: { sessions: [] }, sendPreference: 'off',
     activeRunning: () => false, isActiveReadOnly: () => false, activeSlash: () => undefined,
     activeContinuation: () => undefined,
+    closeReferences() {},
     openTaskNotice() {}, refreshHistory() {}, scroller: { scrollEdge() {} },
   })
   return { page, gateway, requests }
