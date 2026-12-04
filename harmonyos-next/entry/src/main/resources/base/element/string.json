@@ -7,6 +7,10 @@
     {
       "value": "DSH Remote",
       "name": "EntryAbility_label"
+    },
+    {
+      "value": "将录音离线转成会话草稿文字",
+      "name": "reason_microphone"
     }
   ]
 }

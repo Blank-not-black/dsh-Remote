@@ -69,6 +69,7 @@ import { ContinuationProjection, ContinuationReceipt, TurnFailure, continuationP
 import { ReferenceSuggestions } from '../components/ReferenceSuggestions';
 import { ComposerReference, ReferenceCatalog, ReferenceEdit, ReferenceSelection, editedCaret, insertReference,
   openReference, referenceAt, sameReference } from '../services/ComposerReferences';
+import { VoiceDictation, VoiceView, insertDictation } from '../services/VoiceDictation';
 
 interface Message extends SearchableMessage {
   user: boolean;
@@ -95,6 +96,13 @@ interface SessionDraft {
   images: DraftImage[];
   unconfirmed?: PromptMode;
   receiptId?: string;
+}
+
+interface VoiceTarget {
+  sessionId: string;
+  generation: number;
+  draft: string;
+  caret: number;
 }
 
 interface SendTouch {
@@ -402,6 +410,10 @@ struct Index {
   private cancelledSendTouch: boolean = false;
   private continuationSave: Promise<void> = Promise.resolve();
   private readonly composerInput: TextAreaController = new TextAreaController();
+  private voice?: VoiceDictation;
+  private voiceTarget?: VoiceTarget;
+  @State private showVoice: boolean = false;
+  @State private voiceView: VoiceView = { phase: 'idle', text: '', message: '' };
   private referenceSelection?: ReferenceSelection;
   private suppressedReference?: ReferenceEdit;
   private referenceGeneration: number = 0;
@@ -442,6 +454,9 @@ struct Index {
     void clearSessionZipCache(context.cacheDir);
     void clearHostTransferCache(context.cacheDir);
     this.store = new ConnectionStore(context);
+    this.voice = new VoiceDictation(context, view => {
+      if (this.showVoice) this.voiceView = view;
+    });
     this.handoffIdentity = this.store.handoffClientId().catch(() => '');
     this.notices = new RemoteNotices(context);
     this.notices.setEnabled(false);
@@ -456,6 +471,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.closeVoice();
     this.peakReminders?.release();
     this.connectionGeneration++;
     this.handoffGeneration++;
@@ -485,6 +501,7 @@ struct Index {
   onPageHide(): void {
     if (this.visible && !this.choosingImages && !this.imageTitle && !this.showFiles) this.publishActiveHandoff();
     this.visible = false;
+    this.closeVoice();
     this.peakReminders?.setForeground(false);
     this.heldSendMode = undefined;
     this.closeReferences();
@@ -495,6 +512,10 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.showVoice) {
+      this.closeVoice();
+      return true;
+    }
     if (this.imageTitle) {
       this.closeImage(true);
       return true;
@@ -809,6 +830,7 @@ struct Index {
   }
 
   private resetConnection(): void {
+    this.closeVoice();
     this.connectionGeneration++;
     this.stopFeeds();
     this.gateway?.close();
@@ -1046,6 +1068,7 @@ struct Index {
       this.reviewTurn !== undefined ||
       this.imageTitle || this.choosingImages) return;
     this.noticeTarget = undefined;
+    this.closeVoice();
     const request = requestForPendingNotice(target, this.activeHostId, this.pendingRequests);
     this.openPending(target.sessionId);
     this.selectedPending = request?.key ?? '';
@@ -1080,6 +1103,7 @@ struct Index {
     const session = this.sessions.find(item => item.sessionId === target.sessionId);
     if (!session) return;
     this.taskNoticeTarget = undefined;
+    this.closeVoice();
     if (this.showCreate) this.closeCreate();
     this.showPending = false;
     this.showNotificationSettings = false;
@@ -1164,6 +1188,7 @@ struct Index {
   private reviewPairing(link: string): void {
     try {
       this.pairing = parsePairingLink(link);
+      this.closeVoice();
       this.cancelRelayPairing();
       this.pairingInput = '';
       this.showPairingInput = false;
@@ -1642,6 +1667,7 @@ struct Index {
   }
 
   private backToSessions(publish: boolean = true): void {
+    this.closeVoice();
     if (publish) this.publishActiveHandoff();
     this.handoffNotice = '';
     if (this.active && !this.sending && (this.draft.trim() || this.draftImages.length || this.sendUncertain)) {
@@ -3388,6 +3414,43 @@ struct Index {
     }
   }
 
+  private openVoice(): void {
+    const session = this.active;
+    if (!session || !this.visible || this.isActiveReadOnly() || this.sending || this.sendUncertain) return;
+    this.voiceTarget = { sessionId: session.sessionId, generation: this.conversationGeneration,
+      draft: this.draft, caret: this.referenceSelection?.end ?? this.draft.length };
+    this.closeReferences();
+    this.voiceView = { phase: 'idle', text: '', message: '使用系统离线识别普通话。' };
+    this.showVoice = true;
+  }
+
+  private closeVoice(): void {
+    if (!this.showVoice) return;
+    this.showVoice = false;
+    this.voiceTarget = undefined;
+    this.voiceView = { phase: 'idle', text: '', message: '' };
+    this.voice?.cancel();
+  }
+
+  private insertVoiceDraft(): void {
+    const target = this.voiceTarget;
+    const session = this.active;
+    if (!target || !session || !this.visible || this.voiceView.phase !== 'review' || !this.voiceView.text.trim()) return;
+    if (target.sessionId !== session.sessionId || target.generation !== this.conversationGeneration ||
+      this.isActiveReadOnly() || this.sending || this.sendUncertain || this.draft !== target.draft) {
+      this.voiceView = { phase: 'review', text: this.voiceView.text, message: '草稿或会话已变化，可复制转写后返回。' };
+      return;
+    }
+    const insertion = insertDictation(this.draft, this.voiceView.text, target.caret);
+    this.closeVoice();
+    this.changeDraft(insertion.text);
+    this.referenceSelection = { start: insertion.caret, end: insertion.caret };
+    this.referenceCaretTimer = setTimeout(() => {
+      if (this.active === session && this.draft === insertion.text) this.composerInput.caretPosition(insertion.caret);
+      this.referenceCaretTimer = -1;
+    }, 30);
+  }
+
   private changeDraft(value: string): void {
     if (this.draft !== value) {
       const caret = editedCaret(this.draft, value);
@@ -4513,6 +4576,9 @@ struct Index {
               .onClick(() => this.draftImages = this.draftImages.filter(picture => picture.id !== item.id))
           }.width('100%')
         }, (item: DraftImage) => item.id)
+        TextArea({ text: this.draft, controller: this.composerInput, placeholder: '发给 DSH' }).id('composer').width('100%')
+          .constraintSize({ minHeight: 46, maxHeight: 108 }).onChange(value => this.changeDraft(value))
+          .onTextSelectionChange((start, end) => this.changeComposerSelection(start, end))
         Row({ space: 8 }) {
           Button('图片').type(ButtonType.Normal).id('pick_chat_image')
             .enabled(!this.choosingImages && !this.sending && !this.sendUncertain && this.draftImages.length < MAX_DRAFT_IMAGES)
@@ -4522,9 +4588,9 @@ struct Index {
               if (this.referenceEdit) this.closeReferences(true);
               else this.loadReferences(openReference(this.draft, this.referenceSelection));
             })
-          TextArea({ text: this.draft, controller: this.composerInput, placeholder: '发给 DSH' }).id('composer').layoutWeight(1)
-            .constraintSize({ minHeight: 46, maxHeight: 108 }).onChange(value => this.changeDraft(value))
-            .onTextSelectionChange((start, end) => this.changeComposerSelection(start, end))
+          Button('语音输入').type(ButtonType.Normal).id('open_voice_draft')
+            .enabled(!this.choosingImages && !this.sending && !this.sendUncertain).onClick(() => this.openVoice())
+          Blank()
           Button(this.sendButtonLabel()).id('send_prompt').backgroundColor($r('app.color.accent'))
             .enabled(this.canSendDraft())
             .accessibilityDescription(this.shortcutAvailable() ?
@@ -4585,6 +4651,37 @@ struct Index {
   }
 
   @Builder
+  private voiceDraftPage() {
+    Column({ space: 16 }) {
+      Row({ space: 12 }) {
+        Button('返回').type(ButtonType.Normal).id('close_voice_draft').onClick(() => this.closeVoice())
+        Text('语音输入').fontSize(22).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
+      }.width('100%')
+      Text(this.voiceView.message).id('voice_status').width('100%').fontSize(15)
+        .fontColor(this.voiceView.phase === 'error' ? $r('app.color.danger') : $r('app.color.muted'))
+      if (this.voiceView.phase === 'review') {
+        TextArea({ text: this.voiceView.text, placeholder: '编辑识别结果' }).id('voice_transcript').width('100%')
+          .constraintSize({ minHeight: 100, maxHeight: 240 }).onChange(text => {
+            if (this.showVoice && this.voiceView.phase === 'review') {
+              this.voiceView = { phase: 'review', text: text, message: this.voiceView.message };
+            }
+          })
+        Button('插入草稿').id('insert_voice_draft').backgroundColor($r('app.color.accent'))
+          .enabled(!!this.voiceView.text.trim()).onClick(() => this.insertVoiceDraft())
+      } else if (this.voiceView.phase === 'recording' || this.voiceView.phase === 'finishing') {
+        Text(this.voiceView.text).id('voice_live_text').width('100%').fontSize(16)
+          .fontColor($r('app.color.ink'))
+        if (this.voiceView.phase === 'recording') {
+          Button('停止录音').id('stop_voice_recording').onClick(() => this.voice?.stop())
+        }
+      } else if (this.voiceView.phase === 'idle' || this.voiceView.phase === 'error') {
+        Button('开始录音').id('start_voice_recording').onClick(() => { void this.voice?.start(); })
+      }
+    }.width('100%').constraintSize({ maxWidth: 640 }).padding(20)
+      .alignItems(HorizontalAlign.Start).id('voice_draft_page')
+  }
+
+  @Builder
   private mainPage() {
     Column() {
       if (this.relayReview) {
@@ -4604,6 +4701,10 @@ struct Index {
       } else if (!this.connected) {
         Scroll() {
           this.setup()
+        }.width('100%').height('100%').align(Alignment.Top)
+      } else if (this.showVoice) {
+        Scroll() {
+          this.voiceDraftPage()
         }.width('100%').height('100%').align(Alignment.Top)
       } else if (this.showSearch && this.gateway) {
         SessionSearchPage({ connection: this.gateway.connection, memory: this.searchMemory, catalog: this.searchCatalog(),

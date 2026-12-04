@@ -1,0 +1,201 @@
+'use strict'
+
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { stripTypeScriptTypes } = require('node:module')
+
+const root = path.join(__dirname, '../harmonyos-next/entry/src/main/ets')
+const controller = fs.readFileSync(path.join(root, 'services/VoiceDictation.ets'), 'utf8')
+  .replace(/^import .*;$/gm, '').replace(/\bexport /g, '')
+const page = fs.readFileSync(path.join(root, 'pages/Index.ets'), 'utf8')
+const pageMethods = page.slice(page.indexOf('  private openVoice('), page.indexOf('  private changeDraft('))
+const makeVoice = Function('abilityAccessCtrl', 'audio', 'speechRecognizer', 'canIUse', 'setTimeout', 'clearTimeout',
+  'return ' + stripTypeScriptTypes(`(function () {
+    ${controller}
+    class Page { ${pageMethods} }
+    return { VoiceDictation, insertDictation, Page };
+  })()`))
+const flush = () => new Promise(resolve => setImmediate(resolve))
+
+function device({ supported = true, grant = Promise.resolve({ authResults: [0] }), start = Promise.resolve(),
+  initialize } = {}) {
+  const calls = []
+  const frames = []
+  let listener
+  let audioData
+  let session
+  let nextTimer = 0
+  const timers = new Map()
+  const permission = { GrantStatus: { PERMISSION_GRANTED: 0 },
+    createAtManager: () => ({ requestPermissionsFromUser: (_context, names) => {
+      calls.push(['permission', names])
+      return grant
+    } }) }
+  const mic = {
+    on: (_name, callback) => { audioData = callback },
+    off: () => { audioData = undefined },
+    start: () => { calls.push('startMic'); return start },
+    stop: async () => { calls.push('stopMic') },
+    release: async () => { calls.push('releaseMic') },
+  }
+  const audio = {
+    AudioSamplingRate: { SAMPLE_RATE_16000: 16000 },
+    AudioChannel: { CHANNEL_1: 1 },
+    AudioSampleFormat: { SAMPLE_FORMAT_S16LE: 16 },
+    AudioEncodingType: { ENCODING_TYPE_RAW: 0 },
+    SourceType: { SOURCE_TYPE_VOICE_RECOGNITION: 1 },
+    createAudioCapturer: async options => { calls.push(['mic', options]); return mic },
+  }
+  const engine = {
+    setListener: value => { listener = value },
+    startListening: value => { session = value.sessionId; calls.push(['listen', value.audioInfo]) },
+    writeAudio: (_id, data) => frames.push(data),
+    finish: () => { calls.push('finish') },
+    cancel: () => { calls.push('cancel') },
+    shutdown: () => { calls.push('shutdown') },
+  }
+  const speech = { createEngine: async options => {
+    calls.push(['engine', options])
+    if (initialize) await initialize
+    return engine
+  } }
+  const { VoiceDictation, insertDictation, Page } = makeVoice(permission, audio, speech, () => supported,
+    (callback, delay) => { timers.set(++nextTimer, { callback, delay }); return nextTimer },
+    id => timers.delete(id))
+  const views = []
+  const dictation = new VoiceDictation({}, view => views.push(view))
+  return { dictation, insertDictation, Page, calls, frames, views, timers,
+    startListener() { listener.onStart(session, ''); return flush() },
+    data(bytes) { audioData?.(Uint8Array.from(bytes).buffer) },
+    result(text, isFinal, isLast, id = session) { listener.onResult(id, { result: text, isFinal, isLast }) },
+    complete() { listener.onComplete(session, '') } }
+}
+
+test('HarmonyOS voice is permission gated and releases resources during startup cancellation', async () => {
+  const unavailable = device({ supported: false })
+  await unavailable.dictation.start()
+  assert.equal(unavailable.views.at(-1).phase, 'error')
+  assert.deepEqual(unavailable.calls, [])
+  const denied = device({ grant: Promise.resolve({ authResults: [-1] }) })
+  await denied.dictation.start()
+  assert.match(denied.views.at(-1).message, /权限未授予/)
+  assert.deepEqual(denied.calls, [['permission', ['ohos.permission.MICROPHONE']]])
+
+  const authorization = Promise.withResolvers()
+  const leaving = device({ grant: authorization.promise })
+  const starting = leaving.dictation.start()
+  leaving.dictation.cancel()
+  authorization.resolve({ authResults: [0] })
+  await starting
+  assert.deepEqual(leaving.calls, [['permission', ['ohos.permission.MICROPHONE']]])
+
+  const initialization = Promise.withResolvers()
+  const pending = device({ initialize: initialization.promise })
+  const attempt = pending.dictation.start()
+  await flush()
+  pending.dictation.cancel()
+  await pending.dictation.start()
+  assert.match(pending.views.at(-1).message, /正在释放/)
+  initialization.resolve()
+  await attempt
+  assert.deepEqual(pending.calls, [
+    ['permission', ['ohos.permission.MICROPHONE']], ['engine', { language: 'zh-CN', online: 1 }], 'shutdown',
+  ])
+})
+
+test('HarmonyOS voice starts capture after speech readiness and retains PCM across callbacks', async () => {
+  const env = device()
+  await env.dictation.start()
+  assert.deepEqual(env.calls[1], ['engine', { language: 'zh-CN', online: 1 }])
+  assert.equal(env.calls.includes('startMic'), false)
+  assert.deepEqual(env.calls[3], ['listen', { audioType: 'pcm', sampleRate: 16000, soundChannel: 1, sampleBit: 16 }])
+  await env.startListener()
+  assert.equal(env.views.at(-1).phase, 'recording')
+  env.data(Array(638).fill(11))
+  assert.equal(env.frames.length, 0)
+  env.data([12, 13, 14, 15])
+  assert.deepEqual(Array.from(env.frames[0].slice(636)), [11, 11, 12, 13])
+  env.result('旧连接', true, true, 'stale')
+  env.result('待确认', false, false)
+  env.result('确认第一句。', true, false)
+  env.result('临时内容', false, false)
+  env.dictation.stop()
+  env.dictation.stop()
+  assert.equal(env.views.at(-1).phase, 'finishing')
+  assert.deepEqual(Array.from(env.frames[1]), [14, 15, ...Array(638).fill(0)])
+  env.data([16, 17])
+  env.result('确认第二句。', true, true)
+  env.complete()
+  await flush()
+  assert.deepEqual(env.views.at(-1), { phase: 'review', text: '确认第一句。确认第二句。', message: '确认文字后可插入草稿。' })
+  assert.equal(env.timers.size, 0)
+  assert.equal(env.frames.length, 2)
+  for (const call of ['stopMic', 'releaseMic', 'finish', 'shutdown']) {
+    assert.equal(env.calls.filter(value => value === call).length, 1)
+  }
+  assert.equal(env.calls.includes('cancel'), false)
+})
+
+test('HarmonyOS voice cancellation rejects late results and releases a microphone still starting', async () => {
+  const start = Promise.withResolvers()
+  const env = device({ start: start.promise })
+  await env.dictation.start()
+  await env.startListener()
+  env.dictation.cancel()
+  env.result('不应插入', true, true)
+  env.complete()
+  env.data([1, 2])
+  start.resolve()
+  await flush()
+  assert.deepEqual(env.calls.slice(-4), ['cancel', 'shutdown', 'stopMic', 'releaseMic'])
+  assert.equal(env.views.some(view => view.phase === 'review' || view.phase === 'recording'), false)
+  assert.deepEqual(env.frames, [])
+  assert.equal(env.timers.size, 0)
+})
+
+test('HarmonyOS voice times out without exposing unfinished text or leaving a microphone active', async () => {
+  const env = device()
+  await env.dictation.start()
+  await env.startListener()
+  env.result('尚未稳定的文字', false, false)
+  const [recording] = env.timers.values()
+  assert.equal(recording.delay, 59000)
+  recording.callback()
+  const [finishing] = env.timers.values()
+  assert.equal(finishing.delay, 4000)
+  finishing.callback()
+  await flush()
+  assert.equal(env.views.at(-1).phase, 'error')
+  assert.equal(env.views.at(-1).text, '')
+  assert.equal(env.timers.size, 0)
+  assert.ok(env.calls.includes('releaseMic'))
+})
+
+test('HarmonyOS voice inserts only reviewed text without erasing a draft or switching sessions', () => {
+  const { Page, insertDictation } = device()
+  assert.deepEqual(insertDictation('甲😺乙', ' 嗨 ', 2), { text: '甲😺嗨乙', caret: 4 })
+  assert.deepEqual(insertDictation('原稿', '文字', -1), { text: '原稿文字', caret: 4 })
+  const p = new Page()
+  Object.assign(p, {
+    active: { sessionId: 'a' }, visible: true, draft: '前后', referenceSelection: { start: 0, end: 1 },
+    conversationGeneration: 7, closeReferences() {}, isActiveReadOnly: () => false,
+    changeDraft(text) { this.draft = text },
+  })
+  p.openVoice()
+  p.voiceView = { phase: 'review', text: '文本', message: '' }
+  p.active = { sessionId: 'b' }
+  p.insertVoiceDraft()
+  assert.equal(p.draft, '前后')
+  assert.match(p.voiceView.message, /会话已变化/)
+  p.active = { sessionId: 'a' }
+  p.draft = '新草稿'
+  p.insertVoiceDraft()
+  assert.equal(p.draft, '新草稿')
+  p.draft = '前后'
+  p.insertVoiceDraft()
+  assert.equal(p.showVoice, false)
+  assert.equal(p.draft, '前文本后')
+  assert.deepEqual(p.referenceSelection, { start: 3, end: 3 })
+})
