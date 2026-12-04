@@ -49,6 +49,14 @@ hdc shell aa start -a EntryAbility -b com.dshremote.app
 
 安装成功后再验证实际应用版本、配对和功能。侧载签名的设备授权/有效期由自己的证书与 profile 决定。
 
+签名后可以用 SDK 的 `hap-sign-tool.jar` 核对包内证书和 Profile。在本机临时目录运行，下列路径替换为实际位置。核对输出中的 `verify-app success`，并将导出的证书和 Profile 与预期签名材料比对。验签结果用于筛查构建产物，设备仍会在安装时校验应用身份、授权和证书信任。
+
+```sh
+java -jar <SDK工具目录>/lib/hap-sign-tool.jar verify-app -inFile <候选HAP> -outCertChain <临时目录>/chain.cer -outProfile <临时目录>/profile.p7b
+```
+
+[华为证书与 Profile 核验说明](https://developer.huawei.com/consumer/cn/doc/app/agc-help-cert-faq-0000002329508280/)
+
 ### 应用内更新清单
 
 发布并验收签名 HAP 后，可以在 `public/update.json` 写入独立的 `harmonyos` 对象。使用 HAP manifest 中的 `version`、`versionCode` 和 `bundleName`，并填入兼容系统 API `minApi`。将 `hapUrl` 指向项目 GitHub Release 上同版本的 HAP 资产。标签可用 `v<version>` 或 `harmonyos-v<version>`。可附加 `sha256` 和 `notes`。
@@ -57,7 +65,9 @@ Android 发布脚本会保留已有的 `harmonyos` 对象。客户端只打开�
 
 ### 覆盖旧版
 
-准备与旧安装签名身份一致的候选 HAP，并核对候选的版本号高于设备上的旧安装。使用 `hdc install -r` 保留应用沙箱，再启动客户端核对当前主机和旧地址。签名不匹配时系统会拒绝覆盖，仍可用另一个测试包名做并装验证。 [华为 Bundle Manager 工具说明](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/bm-tool/)
+准备与旧安装具有同一应用身份的候选 HAP，并核对候选版本码高于设备上的旧安装。使用 `hdc install -r` 保留应用沙箱，再启动客户端核对当前主机和旧地址。验收时记录旧包、新包的版本码、App ID 和签名渠道。用另一个测试包名可以做并装验证。[华为 Bundle Manager 工具说明](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/bm-tool/)
+
+HarmonyOS 7 无窗口模拟器以独立包名和 SDK 测试签名完成了覆盖安装验收。不同签名身份的候选包被拒绝，旧版本码保持 6269。相同签名身份的候选包覆盖至 6270，保留旧版沙箱，迁移后的主机能自动连接。SDK 也拒绝了改动后的已签名测试包副本。正式签名和覆盖升级仍需在目标华为真机用正式的签名材料验收。
 
 ## 真机验收
 
