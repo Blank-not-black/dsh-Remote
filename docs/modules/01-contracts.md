@@ -99,7 +99,9 @@ dshremote://pair?token=<token>&server=<url-1>&server=<url-2>...
 | `/handoff` | 跨端接续指针（单条记录） | Bearer token；GET/PUT/DELETE；7 天过期；只传指针不传消息内容 |
 | `/admin/api/*` | 管理状态、设备密钥、网关控制 | 主令牌；设备令牌只可访问指定控制路由 |
 | `/remote/*` | DSH 插件内嵌入口 | 由插件注册 prefix 路由 |
-| `/stats/*` | Token 统计 | 数据来自网关统计核心，包含 token 量与已知模型的费用估算 |
+| `GET /stats/summary?days=N` | Token 汇总 | Bearer token。返回按北京时间划分的 `days`，包含日期、总量、峰谷和按模型聚合，费用使用网关的已知价格估算 |
+| `GET /stats/detail?date=YYYY-MM-DD` | 单日小时明细 | Bearer token。返回 24 个北京时间小时及主机给出的峰谷分类，客户端会核对返回日期 |
+| `POST /stats/ingest` | Plugin 用量事件入队 | Bearer token。网关按会话与事件序号去重处理 |
 
 鸿蒙连接状态页先发送无令牌的 `GET /health?probe=fresh`。确认网关身份后，使用已有令牌读取 `GET /api/host-state-access`，并把上游探测结果、网关事件采集和本机事件传输状态分别显示。
 

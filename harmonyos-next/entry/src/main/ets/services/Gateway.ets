@@ -28,6 +28,8 @@ import { ComposerReference, WireFileReference, WireSessionReference,
   fileReferenceRows, sessionReferenceRows } from './ComposerReferences';
 import { CredentialStatus, GatewayStatus, WireGatewayHealth, failedGateway,
   readGatewayStatus, verifiedGateway } from './GatewayStatus';
+import { UsageDetail, UsageSummary, WireUsageDetail, WireUsageSummary,
+  readUsageDetail, readUsageSummary, usageDate } from './UsageStats';
 import { ChangeDiff, ChangeFile, ChangeSummary, TurnChange, WireChangeDiff, WireChangeSummary,
   changesRoute, readChangeDiff, readChangeSummary } from './TurnChanges';
 import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
@@ -855,6 +857,24 @@ export class Gateway {
     } catch (error) {
       return error instanceof GatewayError && [401, 403].includes(error.status) ? 'rejected' : 'unknown';
     }
+  }
+
+  async usageSummary(days: number): Promise<UsageSummary> {
+    if (!Number.isSafeInteger(days) || days < 1 || days > 90) throw new GatewayError('用量查询范围无效。', true);
+    const wire = await this.request<WireUsageSummary>('/stats/summary?days=' + days, http.RequestMethod.GET,
+      undefined, 15000, true, 2 * 1024 * 1024);
+    const summary = readUsageSummary(wire, days);
+    if (!summary) throw new GatewayError('网关返回的用量汇总格式有误。');
+    return summary;
+  }
+
+  async usageDetail(date: string): Promise<UsageDetail> {
+    if (!usageDate(date)) throw new GatewayError('用量查询日期无效。', true);
+    const wire = await this.request<WireUsageDetail>('/stats/detail?date=' + encodeURIComponent(date), http.RequestMethod.GET,
+      undefined, 10000, true, 1024 * 1024);
+    const detail = readUsageDetail(wire, date);
+    if (!detail) throw new GatewayError('网关返回的用量明细与所选日期不符，或格式有误。');
+    return detail;
   }
 
   private unwrap<T>(response?: RpcResponse): T {
