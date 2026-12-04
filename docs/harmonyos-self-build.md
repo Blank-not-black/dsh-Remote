@@ -6,7 +6,7 @@
 
 鸿蒙重写候选工程位于 `harmonyos-next/`，bundle 为 `com.dshremote.app`。当前开发版为 `0.6.27-rc.1`（`versionCode:6270`），目标 SDK `26.0.1`，兼容 SDK `6.1.0(23)`。旧版工程位于 `harmonyos/`，版本为 `0.6.26`（`versionCode:6269`），使用同一 bundle。
 
-根 `npm run release` 与当前 GitHub release workflow 不构建 HAP，也不更新鸿蒙 manifest。不能把根项目 `0.7.4` 当作 HAP 版本，不能把 APK 当成鸿蒙安装包。当前没有仓库级 `build-harmonyos-local.ps1` 或 HAP 校验脚本，历史环境中的个人脚本不作为克隆后的可用命令。
+根 `npm run release` 与当前 GitHub release workflow 只处理现有发布产物。鸿蒙版本来自工程 manifest，侧载产物为 HAP。用 DevEco 构建后，可运行仓库的 HAP 检查脚本。
 
 ## 准备环境
 
@@ -57,6 +57,12 @@ java -jar <SDK工具目录>/lib/hap-sign-tool.jar verify-app -inFile <候选HAP>
 
 [华为证书与 Profile 核验说明](https://developer.huawei.com/consumer/cn/doc/app/agc-help-cert-faq-0000002329508280/)
 
+Windows 上可用 PowerShell 7 执行仓库的 HAP 检查脚本。它输出包名、版本码、系统 API、文件 SHA-256 和验签结果。传入旧版 HAP 时还会比较版本码和签名身份。模拟器开发包可用 `-AllowUnsigned` 检查清单和哈希，覆盖身份比较仍要求新旧包通过验签。[HAP 检查脚本](../scripts/check-harmonyos-hap.ps1)
+
+```powershell
+./scripts/check-harmonyos-hap.ps1 -DevEcoHome 'D:\DevEco Studio' -Hap '<已签名候选HAP>' -PreviousHap '<已签名旧版HAP>'
+```
+
 ### 应用内更新清单
 
 发布并验收签名 HAP 后，可以在 `public/update.json` 写入独立的 `harmonyos` 对象。使用 HAP manifest 中的 `version`、`versionCode` 和 `bundleName`，并填入兼容系统 API `minApi`。将 `hapUrl` 指向项目 GitHub Release 上同版本的 HAP 资产。标签可用 `v<version>` 或 `harmonyos-v<version>`。可附加 `sha256` 和 `notes`。
@@ -71,6 +77,8 @@ HarmonyOS 7 无窗口模拟器以独立包名和 SDK 测试签名完成了覆盖
 
 ## 真机验收
 
+没有本地设备时，可通过 HarmonyOS 开发者中心的「质量和运维 → 云调试」申请系统版本满足候选包要求的真机。上传前先准备开发者签名的 HAP，只连接用于验收的隔离网关。云调试可用于安装和交互验证，物理相机、录音和系统推送按设备实际能力分别验收。[华为云调试指南](https://developer.huawei.com/consumer/cn/doc/App/agc-help-clouddebug-debugapp-0000002289629821/)
+
 - 手机与平板布局、宽屏断点、分组展开、系统返回链路。
 - 配对多地址、切换服务器/令牌、连接恢复、迟到响应隔离。
 - 历史/实时消息、思考基线、图片附件、目标、停止生成与长按插队。
@@ -79,4 +87,4 @@ HarmonyOS 7 无窗口模拟器以独立包名和 SDK 测试签名完成了覆盖
 - 通知授权、后台长时任务、峰谷提醒代理被拒后的回退。
 - 系统深浅切换、ASR 麦克风授权与释放、侧载后台限制。
 
-编译成功只能证明该工具链接受工程；历史真机记录只适用于当时版本。本轮文档更新没有构建或安装 HAP。
+构建、验签和模拟器覆盖的结果按实际测试版本记录。发布验收还需记录目标真机系统版本、安装渠道和实际功能结果。
