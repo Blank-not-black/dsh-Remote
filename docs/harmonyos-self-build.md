@@ -35,7 +35,7 @@ cd /d "<仓库根目录>\harmonyos-next"
 
 ## 签名与安装
 
-未签名 HAP 不能直接当作可安装包。推荐在 DevEco Studio 登录自己的开发者账号，在 Project Structure → Signing Configs 使用自动签名，连接目标设备后 Run 或构建已签名 HAP。
+开发模拟器可安装未签名 HAP。真机侧载需要匹配包名和目标设备的签名与调试 Profile。可登录 DevEco Studio，在 Project Structure → Signing Configs 使用自动签名，连接目标设备后 Run 或构建已签名 HAP。 [华为应用调试配置说明](https://developer.huawei.com/consumer/cn/doc/app/agc-help-debug-overview-0000001955332054)
 
 本地生成的证书、profile、`.p12/.p7b`、口令和设备材料不要入库。仓库 `build-profile.json5` 保持 `signingConfigs:[]` 且 product 不引用私人签名配置；不要把含签名信息的整个文件提交到 release 的 `git add -A`。
 

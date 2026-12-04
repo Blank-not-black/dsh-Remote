@@ -39,8 +39,9 @@ import { EventBatch, EventFeed, EventMode } from '../services/EventFeed';
 import { PlanHistory, PlanRecord, planOutcomeLabel } from '../services/PlanHistory';
 import { PlanObservation, PlanProjection, isObservedTarget, observedPlan, validSequence } from '../services/PlanMode';
 import { SessionSort, arrangeSessions, sessionIds, sessionTime } from '../services/SessionCatalog';
-import { PENDING_NOTICE_KEY, TASK_NOTICE_KEY, PendingNoticeTarget, TaskNoticeTarget,
-  parsePendingNotice, parseTaskNotice, requestForPendingNotice } from '../services/PendingNoticeTarget';
+import { PENDING_NOTICE_KEY, TASK_NOTICE_KEY, PendingNoticeCheckpoint, PendingNoticeTarget, TaskNoticeTarget,
+  parsePendingNotice, parseTaskNotice, pendingNoticeCheckpoint, recoverPendingNotices,
+  requestForPendingNotice } from '../services/PendingNoticeTarget';
 import { RemoteNotices } from '../services/RemoteNotices';
 import { PeakReminderDevice } from '../services/PeakReminderDevice';
 import { PeakReminders, PeakReminderView } from '../services/PeakReminders';
@@ -360,6 +361,9 @@ struct Index {
 
   private store?: ConnectionStore;
   private notices?: RemoteNotices;
+  private pendingNoticeSnapshot?: PendingNoticeCheckpoint;
+  private pendingNoticeBaseline: boolean = false;
+  private pendingNoticeWrites: Promise<void> = Promise.resolve();
   private peakReminders?: PeakReminders;
   private noticeTarget?: PendingNoticeTarget;
   private taskNoticeTarget?: TaskNoticeTarget;
@@ -485,6 +489,7 @@ struct Index {
     this.heldSendMode = undefined;
     this.closeReferences();
     this.conversationGeneration++;
+    if (this.pendingNoticeBaseline) void this.recordPendingNoticeCheckpoint(true);
     this.stopFeeds();
     this.checkpointTasks();
   }
@@ -760,12 +765,15 @@ struct Index {
       this.token = '';
       this.sessions = sessions;
       const savedTask = this.taskRestoreHostId === saved.id ? await this.taskCheckpoint?.load(saved.id) : undefined;
-      await Promise.all([this.forkSave, this.continuationSave]);
+      await Promise.all([this.forkSave, this.continuationSave, this.pendingNoticeWrites]);
       if (generation !== this.connectionGeneration) return;
       const continuationLoad = this.store?.loadContinuationReceipts(saved.id).catch(() => undefined);
+      const pendingLoad = this.store?.loadPendingNoticeCheckpoint(saved.id).catch(() => undefined);
       const forkReceipts = await this.store?.loadForkReceipts(saved.id).catch(() => []);
       const continuations = await continuationLoad;
+      const pendingSnapshot = await pendingLoad;
       if (generation !== this.connectionGeneration) return;
+      this.pendingNoticeSnapshot = pendingSnapshot;
       this.forkRuns = (forkReceipts ?? []).map((receipt): ForkRun => ({ sourceId: receipt.sourceId,
         atSeq: receipt.atSeq, receiptId: receipt.receiptId, phase: 'unknown' }));
       this.continuationRuns = (continuations ?? []).map((row): ContinuationRun => ({ sessionId: row.sessionId,
@@ -858,6 +866,7 @@ struct Index {
     this.errorText = '';
     this.syncText = '';
     this.pendingRequests = [];
+    this.pendingNoticeSnapshot = undefined;
     this.selectedPending = '';
     this.pendingSession = '';
     this.showPending = false;
@@ -991,6 +1000,8 @@ struct Index {
       await this.continuationSave;
       await this.store?.saveContinuationReceipts(id, []).catch(() => {});
       await this.store?.savePluginTicket(id).catch(() => {});
+      await this.pendingNoticeWrites;
+      await this.store?.savePendingNoticeCheckpoint(id).catch(() => {});
       await this.peakReminders?.forget(id).catch(() => {});
       await this.scheduleCheckpointSave;
       await this.store?.saveScheduleReference(id).catch(() => {});
@@ -2727,6 +2738,7 @@ struct Index {
       if (this.gateway !== gateway) return;
       this.pendingRequests = this.pendingRequests.filter(item => item.key !== request.key || item.rpcId !== request.rpcId);
       this.notices?.update(this.activeHostId, [], this.pendingRequests);
+      if (this.pendingNoticeBaseline) void this.recordPendingNoticeCheckpoint();
       this.selectedPending = '';
       this.pendingFeedback = accepted ? '主机已接收处理结果。' : '主机已不再等待此请求。';
       if (this.active?.sessionId === request.sessionId) void this.refreshHistory(false);
@@ -2752,21 +2764,53 @@ struct Index {
   }
 
   private applyPending(batch: EventBatch): void {
-    const frames = batch.reset && Array.isArray(batch.baseline) ? batch.baseline : batch.frames;
+    const snapshot = batch.reset && Array.isArray(batch.baseline) ? batch.baseline : batch.frames;
+    const frames = snapshot.filter(frame => {
+      const type = frame?.payload?.type;
+      return type === 'approval/requested' || type === 'question/requested' ||
+        type === 'approval/resolved' || type === 'question/resolved';
+    });
     if (!batch.reset && frames.length === 0) return;
     const previous = this.pendingRequests;
     this.pendingRequests = updatePending(batch.reset ? [] : this.pendingRequests, frames);
-    const incoming = batch.live && !batch.reset ? frames.filter(frame => {
-      const payload = frame?.payload;
-      return payload?.replay !== true && (payload?.type === 'approval/requested' || payload?.type === 'question/requested');
-    }) : [];
-    this.notices?.update(this.activeHostId, previous, this.pendingRequests, incoming.length ? updatePending([], incoming) : []);
+    if (batch.reset) this.pendingNoticeBaseline = batch.pendingSnapshot === true;
+    const incoming = batch.live || batch.pendingSnapshot ? updatePending([], frames.filter(frame => frame.payload?.replay !== true)) : [];
+    this.notices?.update(this.activeHostId, previous, this.pendingRequests, !batch.reset && batch.live ? incoming : []);
+    if (this.pendingNoticeBaseline && (batch.pendingSnapshot || batch.live)) {
+      const hostId = this.activeHostId;
+      const connection = this.connectionGeneration;
+      const caughtUp = batch.pendingSnapshot ? recoverPendingNotices(this.pendingNoticeSnapshot, hostId, incoming) : [];
+      const write = this.recordPendingNoticeCheckpoint(batch.pendingSnapshot === true);
+      if (caughtUp.length) void write.then(saved => {
+        if (saved && connection === this.connectionGeneration && this.visible && this.activeHostId === hostId) {
+          this.notices?.update(hostId, previous, this.pendingRequests, caughtUp);
+        }
+      });
+    }
     if (!this.pendingBusy && this.selectedPending && !this.pendingRequests.some(item => item.key === this.selectedPending)) {
       this.selectedPending = '';
       this.pendingFeedback = '主机已处理或取消该请求。';
     }
     if (batch.reset) this.pendingReady = true;
     this.openPendingNotice();
+  }
+
+  private recordPendingNoticeCheckpoint(refreshTime: boolean = false): Promise<boolean> {
+    const store = this.store;
+    const hostId = this.activeHostId;
+    if (!store || !hostId) return Promise.resolve(false);
+    const latest = pendingNoticeCheckpoint(hostId, this.pendingRequests);
+    const previous = this.pendingNoticeSnapshot;
+    if (!latest && !previous) return Promise.resolve(false);
+    if (!refreshTime && latest && previous?.hostId === hostId &&
+      JSON.stringify(latest.identities) === JSON.stringify(previous.identities)) return Promise.resolve(true);
+    this.pendingNoticeSnapshot = latest;
+    const write = this.pendingNoticeWrites.then(() => store.savePendingNoticeCheckpoint(hostId, latest));
+    this.pendingNoticeWrites = write.catch(() => {});
+    return write.then(() => latest !== undefined, () => {
+      if (this.pendingNoticeSnapshot === latest) this.pendingNoticeSnapshot = undefined;
+      return false;
+    });
   }
 
   private applyHistory(page: HistoryPage, older: boolean, initial: boolean): void {
@@ -2994,6 +3038,7 @@ struct Index {
 
   private stopFeeds(): void {
     this.pendingReady = false;
+    this.pendingNoticeBaseline = false;
     this.eventGeneration++;
     this.feeds.forEach(feed => feed.stop());
     this.feeds = [];

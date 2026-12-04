@@ -8,6 +8,7 @@ import { PluginTicket, readPluginTicket } from './Plugins';
 import { ForkReceiptReference, readForkReceipts } from './TurnBranches';
 import { ScheduleReference, scheduleReference } from './HostSchedule';
 import { validHandoffClientId } from './Handoff';
+import { PendingNoticeCheckpoint, readPendingNoticeCheckpoint } from './PendingNoticeTarget';
 import { readLegacyHosts } from './LegacyHosts';
 
 export interface Connection {
@@ -178,6 +179,19 @@ export class ConnectionStore {
     const storage = await preferences.getPreferences(this.context, 'remote_connection');
     await storage.put('message_notices', enabled);
     await storage.flush();
+  }
+
+  async loadPendingNoticeCheckpoint(hostId: string): Promise<PendingNoticeCheckpoint | undefined> {
+    const store = await preferences.getPreferences(this.context, 'remote_pending_resume');
+    const raw = await store.get(hostId, '');
+    return typeof raw === 'string' ? readPendingNoticeCheckpoint(raw, hostId) : undefined;
+  }
+
+  async savePendingNoticeCheckpoint(hostId: string, value?: PendingNoticeCheckpoint): Promise<void> {
+    const store = await preferences.getPreferences(this.context, 'remote_pending_resume');
+    if (value) await store.put(hostId, JSON.stringify(value));
+    else await store.delete(hostId);
+    await store.flush();
   }
 
   async handoffClientId(): Promise<string> {

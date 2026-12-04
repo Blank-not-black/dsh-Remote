@@ -10,6 +10,7 @@ export interface EventBatch {
   frames: LiveFrame[];
   baseline?: LiveFrame[];
   reset: boolean;
+  pendingSnapshot?: boolean;
   resync: boolean;
   live?: boolean;
   taskRecovery?: HostTaskRecovery;
@@ -141,6 +142,7 @@ export class EventFeed {
         this.mark('poll');
         if (reset || backoff || frames.length) {
           this.receive({ frames: frames, baseline: reset ? page.baseline : undefined, reset: reset,
+            pendingSnapshot: this.channel === 'mux' && reset && Array.isArray(page.baseline),
             resync: reset || backoff > 0, live: !reset, taskRecovery: recovery });
         }
         backoff = 0;
@@ -197,7 +199,8 @@ export class EventFeed {
         clearTimeout(openTimer);
         this.mark('socket');
         const taskRecovery = this.hostResume?.recover(hostEventPosition(frame?.epoch, frame?.latestSeq), frame?.taskResume);
-        this.receive({ frames: [], baseline: take(), reset: true, resync: true, taskRecovery: taskRecovery });
+        this.receive({ frames: [], baseline: take(), reset: true, resync: true,
+          pendingSnapshot: this.channel === 'mux' && frame !== undefined, taskRecovery: taskRecovery });
       };
 
       const receive = (raw: string): void => {

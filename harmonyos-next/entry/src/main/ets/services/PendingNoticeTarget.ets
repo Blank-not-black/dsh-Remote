@@ -6,6 +6,15 @@ export const PENDING_NOTICE_PARAM = 'dshRemotePendingNotice';
 export const PENDING_NOTICE_KEY = 'remotePendingNotice';
 export const TASK_NOTICE_KEY = 'remoteTaskNotice';
 export const PENDING_NOTICE_LIFETIME = 60 * 60 * 1000;
+const PENDING_CHECKPOINT_LIMIT = 128;
+const PENDING_CHECKPOINT_BYTES = 128 * 1024;
+
+export interface PendingNoticeCheckpoint {
+  version: number;
+  hostId: string;
+  observedAt: number;
+  identities: string[];
+}
 
 export interface NoticeTarget {
   hostId: string;
@@ -52,6 +61,49 @@ export function parseTaskNotice(value: string, now: number = Date.now()): TaskNo
 
 export function pendingNoticeIdentity(request: PendingRequest): string {
   return JSON.stringify([request.sessionId, request.key, request.rpcId]);
+}
+
+export function pendingNoticeCheckpoint(hostId: string, requests: PendingRequest[],
+  now: number = Date.now()): PendingNoticeCheckpoint | undefined {
+  if (!validId(hostId, 128) || requests.length > PENDING_CHECKPOINT_LIMIT) return undefined;
+  const identities = new Set<string>();
+  for (const request of requests) {
+    if (!validId(request.sessionId, 1024) || !validId(request.key, 1100) || !validId(request.rpcId, 1024)) return undefined;
+    identities.add(pendingNoticeIdentity(request));
+  }
+  const result: PendingNoticeCheckpoint = { version: 1, hostId: hostId, observedAt: now,
+    identities: Array.from(identities).sort() };
+  return JSON.stringify(result).length <= PENDING_CHECKPOINT_BYTES ? result : undefined;
+}
+
+export function readPendingNoticeCheckpoint(raw: string, hostId: string,
+  now: number = Date.now()): PendingNoticeCheckpoint | undefined {
+  if (!raw || raw.length > PENDING_CHECKPOINT_BYTES || !validId(hostId, 128)) return undefined;
+  try {
+    const row = JSON.parse(raw) as PendingNoticeCheckpoint;
+    if (row?.version !== 1 || row.hostId !== hostId || !Number.isSafeInteger(row.observedAt) ||
+      row.observedAt > now || row.observedAt <= now - PENDING_NOTICE_LIFETIME ||
+      !Array.isArray(row.identities) || row.identities.length > PENDING_CHECKPOINT_LIMIT) return undefined;
+    const identities = new Set<string>();
+    for (const identity of row.identities) {
+      if (typeof identity !== 'string' || identities.has(identity)) return undefined;
+      const ids = JSON.parse(identity) as string[];
+      if (!Array.isArray(ids) || ids.length !== 3 || !validId(ids[0], 1024) || !validId(ids[1], 1100) ||
+        !validId(ids[2], 1024) || JSON.stringify(ids) !== identity) return undefined;
+      identities.add(identity);
+    }
+    return row;
+  } catch {
+    return undefined;
+  }
+}
+
+export function recoverPendingNotices(checkpoint: PendingNoticeCheckpoint | undefined, hostId: string,
+  current: PendingRequest[], now: number = Date.now()): PendingRequest[] {
+  if (!checkpoint || checkpoint.hostId !== hostId || checkpoint.observedAt > now ||
+    checkpoint.observedAt <= now - PENDING_NOTICE_LIFETIME) return [];
+  const previous = new Set<string>(checkpoint.identities);
+  return current.filter(request => !previous.has(pendingNoticeIdentity(request)));
 }
 
 export function requestForPendingNotice(target: PendingNoticeTarget, activeHost: string,
