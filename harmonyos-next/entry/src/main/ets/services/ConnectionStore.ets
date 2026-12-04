@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { url, util } from '@kit.ArkTS';
 import type { SessionSort } from './SessionCatalog';
+import type { SendPreference } from './Gateway';
 import { ForkReceiptReference, readForkReceipts } from './TurnBranches';
 import { ScheduleReference, scheduleReference } from './HostSchedule';
 import { validHandoffClientId } from './Handoff';
@@ -115,6 +116,18 @@ export class ConnectionStore {
   async saveSessionSort(sort: SessionSort): Promise<void> {
     const storage = await preferences.getPreferences(this.context, 'remote_connection');
     await storage.put('session_sort', sort);
+    await storage.flush();
+  }
+
+  async loadSendPreference(): Promise<SendPreference> {
+    const storage = await preferences.getPreferences(this.context, 'remote_connection');
+    const value = await storage.get('send_preference', 'off');
+    return value === 'queue' || value === 'steer' ? value : 'off';
+  }
+
+  async saveSendPreference(value: SendPreference): Promise<void> {
+    const storage = await preferences.getPreferences(this.context, 'remote_connection');
+    await storage.put('send_preference', value);
     await storage.flush();
   }
 

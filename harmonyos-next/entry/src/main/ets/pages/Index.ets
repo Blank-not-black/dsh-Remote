@@ -8,6 +8,7 @@ import { ConnectionStore, HostProfile, PAIRING_LINK_KEY, Pairing, connectionOrig
   parsePairingLink } from '../services/ConnectionStore';
 import { RelayPairingReview, readRelayPairingFile } from '../services/RelayPairing';
 import { AgentPreset, EventChannel, Gateway, GatewayError, HistoryPage, Session, SessionEvent, Workspace } from '../services/Gateway';
+import type { PromptMode, SendPreference } from '../services/Gateway';
 import { PendingRequest, PendingResponse, QuestionAnswer, planRevision, updatePending, validPlanAnswers } from '../services/Interactions';
 import { QuestionForm } from '../components/QuestionForm';
 import { SessionAction, SessionActions } from '../components/SessionActions';
@@ -70,6 +71,14 @@ interface ChatRow {
 interface SessionDraft {
   text: string;
   images: DraftImage[];
+  unconfirmed?: PromptMode;
+  receiptId?: string;
+}
+
+interface SendTouch {
+  id: number;
+  x: number;
+  y: number;
 }
 
 interface ForkChoice {
@@ -232,6 +241,11 @@ struct Index {
   @State private syncText: string = '';
   @State private loading: boolean = false;
   @State private sending: boolean = false;
+  @State private sendingMode: PromptMode = 'queue';
+  @State private sendPreference: SendPreference = 'off';
+  @State private showSendPreferences: boolean = false;
+  @State private sendPreferenceError: string = '';
+  @State private heldSendMode?: PromptMode = undefined;
   @State private hasOlder: boolean = false;
   @State private sendUncertain: boolean = false;
   @State private receiptId: string = '';
@@ -332,6 +346,10 @@ struct Index {
   private pinRevision: number = 0;
   private sortSave: Promise<void> = Promise.resolve();
   private sortChanged: boolean = false;
+  private sendPreferenceChanged: boolean = false;
+  private sendPreferenceSave: Promise<void> = Promise.resolve();
+  private sendTouch?: SendTouch;
+  private cancelledSendTouch: boolean = false;
   private eventGeneration: number = 0;
   private feeds: EventFeed[] = [];
   private muxMode: EventMode = 'connecting';
@@ -367,6 +385,7 @@ struct Index {
     this.notices = new RemoteNotices(context);
     this.taskCheckpoint = new TaskCheckpointStore(context);
     void this.restoreSessionSort();
+    void this.restoreSendPreference();
     this.receivePairing();
     this.receivePendingNotice();
     this.receiveTaskNotice();
@@ -400,6 +419,7 @@ struct Index {
   onPageHide(): void {
     if (this.visible && !this.choosingImages && !this.imageTitle && !this.showFiles) this.publishActiveHandoff();
     this.visible = false;
+    this.heldSendMode = undefined;
     this.conversationGeneration++;
     this.stopFeeds();
     this.checkpointTasks();
@@ -522,6 +542,30 @@ struct Index {
         await this.store?.saveSessionSort(sort);
       } catch {
         if (this.sessionSort === sort) this.sortError = '设备未能记住此次排序。';
+      }
+    });
+  }
+
+  private async restoreSendPreference(): Promise<void> {
+    try {
+      const value = await this.store?.loadSendPreference();
+      if (value && !this.sendPreferenceChanged) this.sendPreference = value;
+    } catch {
+      // Sending is available with the default preference.
+    }
+  }
+
+  private selectSendPreference(value: SendPreference): void {
+    if (value === this.sendPreference) return;
+    this.sendPreferenceChanged = true;
+    this.sendPreference = value;
+    this.heldSendMode = undefined;
+    this.sendPreferenceError = '';
+    this.sendPreferenceSave = this.sendPreferenceSave.then(async () => {
+      try {
+        await this.store?.saveSendPreference(value);
+      } catch {
+        if (this.sendPreference === value) this.sendPreferenceError = '设备未能记住此次发送设置。';
       }
     });
   }
@@ -1313,8 +1357,9 @@ struct Index {
   private backToSessions(publish: boolean = true): void {
     if (publish) this.publishActiveHandoff();
     this.handoffNotice = '';
-    if (this.active && (this.draft.trim() || this.draftImages.length) && !this.sending && !this.sendUncertain) {
-      this.sessionDrafts.set(this.active.sessionId, { text: this.draft, images: this.draftImages });
+    if (this.active && !this.sending && (this.draft.trim() || this.draftImages.length || this.sendUncertain)) {
+      this.sessionDrafts.set(this.active.sessionId, { text: this.draft, images: this.draftImages,
+        unconfirmed: this.sendUncertain ? this.sendingMode : undefined, receiptId: this.receiptId });
     }
     this.closeImage();
     this.choosingImages = false;
@@ -1363,6 +1408,7 @@ struct Index {
     this.draftImages = [];
     this.loading = false;
     this.sending = false;
+    this.heldSendMode = undefined;
     this.sendUncertain = false;
     this.receiptId = '';
     this.preview.clear();
@@ -1381,6 +1427,12 @@ struct Index {
       const draft = this.sessionDrafts.get(session.sessionId);
       this.draft = draft?.text ?? '';
       this.draftImages = draft?.images ?? [];
+      if (draft?.unconfirmed) {
+        this.sendingMode = draft.unconfirmed;
+        this.sendUncertain = true;
+        this.receiptId = draft.receiptId ?? '';
+        this.errorText = this.unconfirmedSendText();
+      }
       this.sessionDrafts.delete(session.sessionId);
     } else if (snippet === undefined) {
       return;
@@ -1393,6 +1445,7 @@ struct Index {
   }
 
   private backFromConversation(): void {
+    if (this.sending) return;
     const reopen = this.returnToSearch;
     const child = this.active;
     if (!reopen && child?.origin === 'subagent' && child.parentSessionId) {
@@ -1540,6 +1593,70 @@ struct Index {
   private activeRunning(): boolean {
     const active = this.active;
     return !!active && this.sessionRunning(this.sessions.find(session => session.sessionId === active.sessionId) ?? active);
+  }
+
+  private shortcutAvailable(): boolean {
+    const id = this.active?.sessionId;
+    if (!id || this.sendPreference === 'off' || this.draft.trim().startsWith('/')) return false;
+    const queue = this.queueFeed.sessions.find(item => item.sessionId === id)?.queue;
+    return this.activeRunning() || queue?.items.some(item => item.placement === 'queued') === true;
+  }
+
+  private preferredSendMode(): PromptMode {
+    return this.shortcutAvailable() && this.sendPreference === 'steer' ? 'steer' : 'queue';
+  }
+
+  private canSendDraft(): boolean {
+    return !!this.gateway && !!this.active && (!!this.draft.trim() || this.draftImages.length > 0) &&
+      !this.choosingImages && !this.sending && !this.sendUncertain && !this.isActiveReadOnly() && !this.activeSlash();
+  }
+
+  private trackSendTouch(event: TouchEvent): void {
+    if (event.type === TouchType.Down && event.touches.length === 1) {
+      const point = event.touches[0];
+      this.sendTouch = { id: point.id, x: point.windowX, y: point.windowY };
+      this.cancelledSendTouch = false;
+      return;
+    }
+    const origin = this.sendTouch;
+    if (!origin) return;
+    const point = event.changedTouches.find(touch => touch.id === origin.id);
+    if (event.type === TouchType.Cancel || event.touches.length > 1 ||
+      (point && Math.hypot(point.windowX - origin.x, point.windowY - origin.y) > 12)) {
+      this.cancelledSendTouch = true;
+      this.heldSendMode = undefined;
+      this.sendTouch = undefined;
+    } else if (event.type === TouchType.Up) {
+      this.sendTouch = undefined;
+    }
+  }
+
+  private armSendShortcut(): void {
+    if (!this.cancelledSendTouch && this.shortcutAvailable() && this.canSendDraft()) {
+      this.heldSendMode = this.preferredSendMode() === 'steer' ? 'queue' : 'steer';
+    }
+  }
+
+  private releaseSendShortcut(): void {
+    const mode = this.heldSendMode;
+    this.heldSendMode = undefined;
+    if (!mode || !this.visible || !this.canSendDraft()) return;
+    if (!this.shortcutAvailable()) {
+      this.errorText = '当前会话状态已变化，请重新选择发送方式。';
+      return;
+    }
+    void this.send(mode);
+  }
+
+  private sendButtonLabel(): string {
+    if (this.heldSendMode) return this.heldSendMode === 'steer' ? '松开插队' : '松开排队';
+    if (this.sending) return this.sendingMode === 'steer' ? '提交插队…' : '发送中…';
+    if (!this.shortcutAvailable()) return '发送';
+    return this.preferredSendMode() === 'steer' ? '插队发送' : '排队发送';
+  }
+
+  private unconfirmedSendText(): string {
+    return this.sendingMode === 'steer' ? '插队结果待确认，请先核对会话和队列。' : '发送结果待确认。请刷新并核对对话记录。';
   }
 
   private listedSessions(): Session[] {
@@ -2610,13 +2727,13 @@ struct Index {
     if (generation === this.eventGeneration) this.refreshingEvents = false;
   }
 
-  private async send(): Promise<void> {
+  private async send(mode: PromptMode = 'queue'): Promise<void> {
     const gateway = this.gateway;
     const session = this.active;
-    const text = this.draft.trim();
+    const draft = this.draft;
+    const text = draft.trim();
     const pictures = this.draftImages;
-    if (!gateway || !session || (!text && !pictures.length) || this.choosingImages ||
-      this.sending || this.sendUncertain || this.isActiveReadOnly() || this.activeSlash()) return;
+    if (!gateway || !session || !this.canSendDraft() || (mode === 'steer' && !this.shortcutAvailable())) return;
     const name = pictures.length ? '' : slashName(text);
     if (name) {
       if (name === 'export' && (this.sessionZip || this.slashRuns.some(run => run.name === 'export'))) {
@@ -2630,6 +2747,7 @@ struct Index {
       const handled = await this.sendSlash(gateway, session, name, text);
       if (handled || this.gateway !== gateway || this.active !== session || this.draft.trim() !== text || this.draftImages.length) return;
     }
+    this.sendingMode = mode;
     this.sending = true;
     this.sessionNotice = '';
     this.errorText = '';
@@ -2637,19 +2755,24 @@ struct Index {
     try {
       await gateway.send(session.sessionId, text, pictures, (id: string) => {
         if (this.gateway === gateway && this.active === session) this.receiptId = id;
-      });
+      }, mode);
       if (this.gateway === gateway && this.active === session) {
-        if (this.draft.trim() === text) this.draft = '';
-        this.draftImages = [];
+        if (this.draft === draft) this.draft = '';
+        if (this.draftImages === pictures) this.draftImages = [];
         this.receiptId = '';
+        if (mode === 'steer') this.sessionNotice = '主机已接受插队请求。当前工具可能仍在运行。';
         await this.refreshHistory(false);
         if (this.gateway === gateway && this.active === session) this.scroller.scrollEdge(Edge.Bottom);
       }
     } catch (error) {
       if (this.gateway === gateway && this.active === session) {
         this.sendUncertain = !(error instanceof GatewayError && error.rejected);
-        this.errorText = this.sendUncertain ? '发送结果待确认。请刷新并核对对话记录。' :
-          (error instanceof GatewayError ? error.message : '发送失败。');
+        if (this.sendUncertain) {
+          this.errorText = this.unconfirmedSendText();
+        } else {
+          this.errorText = mode === 'steer' && error instanceof GatewayError && error.code === 'session/steer-unavailable' ?
+            '当前轮次已无法插队，草稿已保留。' : (error instanceof GatewayError ? error.message : '发送失败。');
+        }
         if (!this.sendUncertain) this.receiptId = '';
       }
     } finally {
@@ -3207,6 +3330,30 @@ struct Index {
   }
 
   @Builder
+  private sendPreferenceButton(value: SendPreference, title: string) {
+    Button(title).id('send_preference_' + value).type(ButtonType.Normal).layoutWeight(1)
+      .backgroundColor(this.sendPreference === value ? $r('app.color.accent') : $r('app.color.surface'))
+      .fontColor(this.sendPreference === value ? Color.White : $r('app.color.ink'))
+      .accessibilitySelected(this.sendPreference === value)
+      .onClick(() => this.selectSendPreference(value))
+  }
+
+  @Builder
+  private sendPreferences() {
+    Column({ space: 6 }) {
+      Text('会话繁忙时，长按发送键可切换本次发送方式。').fontSize(13).fontColor($r('app.color.muted')).width('100%')
+      Row({ space: 6 }) {
+        this.sendPreferenceButton('off', '关闭长按')
+        this.sendPreferenceButton('queue', '轻点排队')
+        this.sendPreferenceButton('steer', '轻点插队')
+      }.width('100%')
+      if (this.sendPreferenceError) {
+        Text(this.sendPreferenceError).width('100%').fontSize(13).fontColor($r('app.color.danger'))
+      }
+    }.width('100%')
+  }
+
+  @Builder
   private sessionList() {
     Column({ space: this.wideLayout ? 8 : 14 }) {
       Row({ space: 10 }) {
@@ -3240,9 +3387,12 @@ struct Index {
       }.width('100%')
       Row({ space: 8 }) {
         Text(this.syncText).layoutWeight(1).fontSize(13).fontColor($r('app.color.muted'))
+        Button('发送设置').id('open_send_preferences').type(ButtonType.Normal).borderRadius(8).height(30).fontSize(13)
+          .onClick(() => this.showSendPreferences = !this.showSendPreferences)
         Button('通知').id('open_notification_settings').type(ButtonType.Normal).borderRadius(8).height(30).fontSize(13)
           .onClick(() => this.openNotificationSettings())
       }.width('100%')
+      if (this.showSendPreferences) this.sendPreferences()
       Row({ space: 8 }) {
         Button('最近活动').id('sort_sessions_time').type(ButtonType.Normal).layoutWeight(1)
           .backgroundColor(this.sessionSort === 'time' ? $r('app.color.accent') : $r('app.color.surface'))
@@ -3509,7 +3659,7 @@ struct Index {
       Row({ space: 10 }) {
         if (!this.wideLayout || this.returnToSearch || this.active?.origin === 'subagent') {
           Button(this.returnToSearch ? '搜索结果' : this.active?.origin === 'subagent' ? '父会话' : '返回')
-            .id('back_to_sessions').type(ButtonType.Normal).borderRadius(12)
+            .id('back_to_sessions').type(ButtonType.Normal).borderRadius(12).enabled(!this.sending)
             .onClick(() => this.backFromConversation())
         }
         Text(this.active ? this.pendingSessionTitle(this.active.sessionId) : '').layoutWeight(1).fontSize(19)
@@ -3598,7 +3748,7 @@ struct Index {
           if (this.receiptId) {
             Text('操作编号 ' + this.receiptId).fontSize(12).fontColor($r('app.color.muted')).width('100%')
           }
-          Button('已核对，恢复编辑').fontSize(13).onClick(() => {
+          Button('已核对，恢复编辑').id('acknowledge_prompt').fontSize(13).onClick(() => {
             this.sendUncertain = false;
             this.receiptId = '';
             this.errorText = '';
@@ -3672,9 +3822,16 @@ struct Index {
             .onClick(() => { void this.chooseImages(); })
           TextArea({ text: this.draft, placeholder: '发给 DSH' }).id('composer').layoutWeight(1)
             .constraintSize({ minHeight: 46, maxHeight: 108 }).onChange(value => this.changeDraft(value))
-          Button(this.sending ? '发送中…' : '发送').id('send_prompt').backgroundColor($r('app.color.accent'))
-            .enabled((!!this.draft.trim() || this.draftImages.length > 0) && !this.choosingImages &&
-              !this.sending && !this.sendUncertain && !this.activeSlash()).onClick(() => { void this.send(); })
+          Button(this.sendButtonLabel()).id('send_prompt').backgroundColor($r('app.color.accent'))
+            .enabled(this.canSendDraft())
+            .accessibilityDescription(this.shortcutAvailable() ?
+              (this.preferredSendMode() === 'steer' ? '长按松开排队发送' : '长按松开插队发送') : '')
+            .onClick(() => { void this.send(this.preferredSendMode()); })
+            .onTouch(event => this.trackSendTouch(event))
+            .priorityGesture(LongPressGesture({ fingers: 1, repeat: false, duration: 450, allowableMovement: 20 })
+              .onAction(() => this.armSendShortcut())
+              .onActionEnd(() => this.releaseSendShortcut())
+              .onActionCancel(() => { this.heldSendMode = undefined; }))
         }.width('100%').alignItems(VerticalAlign.Bottom)
       }
     }.width('100%').height('100%').constraintSize({ maxWidth: 760 }).padding(16)

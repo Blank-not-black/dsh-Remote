@@ -277,9 +277,12 @@ interface AttachmentResult {
   attachment?: ImageReference;
 }
 
+export type PromptMode = 'queue' | 'steer';
+export type SendPreference = 'off' | PromptMode;
+
 interface Prompt {
   sessionId: string;
-  mode: string;
+  mode: PromptMode;
   content: ContentBlock[];
 }
 
@@ -1057,12 +1060,14 @@ export class Gateway {
     return new RelayWebSocket(this.relay, target.route, target.headers);
   }
 
-  async send(sessionId: string, text: string, pictures: DraftImage[], onReceipt: (id: string) => void): Promise<void> {
+  async send(sessionId: string, text: string, pictures: DraftImage[], onReceipt: (id: string) => void,
+    mode: PromptMode = 'queue'): Promise<void> {
     const content = pictures.map((item): ContentBlock =>
       ({ type: 'image', data: item.data, mediaType: item.mediaType, name: item.name }));
     if (text) content.push({ type: 'text', text: text });
-    const prompt: Prompt = { sessionId: sessionId, mode: 'queue', content: content };
-    await this.write<Object>('session.prompt', prompt, onReceipt);
+    const prompt: Prompt = { sessionId: sessionId, mode: mode, content: content };
+    const reply = await this.write<RespondReceipt>('session.prompt', prompt, onReceipt);
+    if (mode === 'steer' && reply?.accepted !== true) throw new GatewayError('主机尚未确认插队发送。');
   }
 
   async attachment(session: Session, reference: ImageReference): Promise<AttachmentResult> {

@@ -205,6 +205,8 @@ DSH 0.2 Inbox 的 `next-turn` 转换为 `queued`，`next-step` 中的用户消�
 
 鸿蒙端通过 `session.queueState` 读取 `{items, seq, running}`，通过 mux 的 `session/queue` 帧同步替换队列。当设备的 `GET /api/host-state-access` 返回 `writable: true` 且会话未归档时，应用可在重新读取快照后提交 `session.updateQueue`。写入传 `{sessionId, itemId, action: {kind}}`。纯文本 `edit` 还传 `action.content` 和 `expectedContent`。仅主机运行中且条目为 `queued` 时提交 `steer`，`context` 不参与写入。支持回执的网关使用 `/api/operations`，结果不明确时刷新读取状态。
 
+鸿蒙输入框通过 `session.prompt` 提交当前草稿，发送模式为 `queue` 或 `steer`。输入框的插队入口使用当前会话运行状态与 `queued` 条目共同判断；斜杠命令沿用原入口。支持回执的网关使用同一个操作编号查询结果，旧网关使用一次 RPC。插队确认需要 `accepted: true`。主机拒绝或回执缺失时客户端保留草稿，用户可以核对会话与队列。
+
 连接上下文包括规范化地址、令牌与 generation；会话操作另捕获 sessionId/请求序号。请求开始、回执、body 读取及 finally 均检查归属，A→B→A 也不能放行第一次 A 的旧结果。history.js 按连接身份分区缓存与分页，切换时不复用旧会话的队列、模型、审批或文件路径。
 
 Web 轮询使用 mux/host 独立长请求（wait=25000）与 since 游标；4 秒是任务检查周期。weak/normal/auto 是网络偏好，不是新的协议版本。goal phase 为 active/paused/blocked/complete，completed 不能替代 complete。

@@ -1,0 +1,138 @@
+'use strict'
+
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { stripTypeScriptTypes } = require('node:module')
+
+const root = path.join(__dirname, '../harmonyos-next/entry/src/main/ets')
+const read = name => fs.readFileSync(path.join(root, name), 'utf8')
+function section(source, start, end) {
+  const offset = source.indexOf(start)
+  const stop = source.indexOf(end, offset)
+  assert.ok(offset !== -1 && stop > offset, start)
+  return source.slice(offset, stop)
+}
+
+const gatewaySource = read('services/Gateway.ets')
+const pageSource = read('pages/Index.ets')
+const errorClass = section(gatewaySource, 'export class GatewayError', 'export class Gateway {').replace('export ', '')
+const gatewayMethods = section(gatewaySource, '  async send(', '  async attachment(')
+const pageMethods = section(pageSource, '  private shortcutAvailable(', '  private listedSessions(') +
+  section(pageSource, '  private async send(', '  private activeSlash(')
+const { GatewayError, Gateway, Page } = Function('return ' + stripTypeScriptTypes(`(function () {
+  ${errorClass}
+  const slashName = text => text.startsWith('/') ? text.slice(1) : ''
+  const Edge = { Bottom: 'bottom' }
+  const TouchType = { Down: 'down', Move: 'move', Up: 'up', Cancel: 'cancel' }
+  class Gateway { ${gatewayMethods} }
+  class Page { ${pageMethods} }
+  return { GatewayError, Gateway, Page };
+})()`))()
+
+function setup() {
+  const gateway = new Gateway(), page = new Page(), requests = []
+  gateway.write = async (method, prompt, onReceipt) => {
+    onReceipt('fixture-operation')
+    requests.push({ method, ...prompt })
+    return { accepted: true }
+  }
+  Object.assign(page, {
+    gateway, active: { sessionId: 'a' }, visible: true,
+    draft: 'fixture draft', draftImages: [], queueFeed: { sessions: [] }, sendPreference: 'off',
+    activeRunning: () => false, isActiveReadOnly: () => false, activeSlash: () => undefined,
+    openTaskNotice() {}, refreshHistory() {}, scroller: { scrollEdge() {} },
+  })
+  return { page, gateway, requests }
+}
+
+test('HarmonyOS derives the alternate send from running or queued state of the active conversation', async () => {
+  const { page, requests } = setup()
+  page.activeRunning = () => true
+  assert.equal(page.preferredSendMode(), 'queue')
+  page.armSendShortcut()
+  assert.equal(page.heldSendMode, undefined)
+  page.sendPreference = 'queue'
+  page.armSendShortcut()
+  assert.equal(page.heldSendMode, 'steer')
+  assert.equal(requests.length, 0)
+  const origin = { id: 1, windowX: 10, windowY: 10 }
+  page.trackSendTouch({ type: 'down', touches: [origin] })
+  page.trackSendTouch({ type: 'move', touches: [origin], changedTouches: [{ ...origin, windowY: 40 }] })
+  page.releaseSendShortcut()
+  assert.equal(requests.length, 0)
+  page.trackSendTouch({ type: 'down', touches: [origin] })
+  page.armSendShortcut()
+  assert.equal(page.heldSendMode, 'steer')
+  page.activeRunning = () => false
+  page.releaseSendShortcut()
+  assert.equal(requests.length, 0)
+  assert.match(page.errorText, /状态已变化/)
+  page.queueFeed.sessions = [{ sessionId: 'other', queue: { items: [{ placement: 'queued' }] } }]
+  assert.equal(page.shortcutAvailable(), false)
+  page.queueFeed.sessions.push({ sessionId: 'a', queue: { items: [{ placement: 'steering' }] } })
+  assert.equal(page.shortcutAvailable(), false)
+  page.queueFeed.sessions[1].queue.items[0].placement = 'queued'
+  assert.equal(page.shortcutAvailable(), true)
+  page.sendPreference = 'steer'
+  assert.equal(page.preferredSendMode(), 'steer')
+  page.armSendShortcut()
+  page.releaseSendShortcut()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(requests.map(({ mode }) => mode), ['queue'])
+  assert.equal(page.draft, '')
+})
+
+test('HarmonyOS sends images and text through one steer receipt and preserves edits made during the request', async () => {
+  const { page, gateway, requests } = setup()
+  page.activeRunning = () => true
+  page.sendPreference = 'queue'
+  const originalWrite = gateway.write
+  let finish
+  const delayed = new Promise(resolve => { finish = resolve })
+  gateway.write = async (...args) => { await originalWrite(...args); return delayed }
+  page.draftImages = [{ id: 'pic', data: 'sample', mediaType: 'image/png', name: 'fixture.png' }]
+  const submission = page.send('steer')
+  await page.send('steer')
+  assert.deepEqual(requests, [{
+    method: 'session.prompt', sessionId: 'a', mode: 'steer',
+    content: [{ type: 'image', data: 'sample', mediaType: 'image/png', name: 'fixture.png' },
+      { type: 'text', text: 'fixture draft' }],
+  }])
+  page.draft = 'new draft'
+  finish({ accepted: true })
+  await submission
+  assert.equal(page.draft, 'new draft')
+  assert.deepEqual(page.draftImages, [])
+  assert.match(page.sessionNotice, /已接受插队/)
+})
+
+test('HarmonyOS keeps failed steer drafts and never submits a slash command as steer', async () => {
+  const { page, gateway, requests } = setup()
+  page.activeRunning = () => true
+  page.sendPreference = 'steer'
+  page.draft = '/plan'
+  await page.send('steer')
+  assert.equal(requests.length, 0)
+  assert.equal(page.preferredSendMode(), 'queue')
+  page.draft = 'do not duplicate'
+  const originalWrite = gateway.write
+  gateway.write = async (...args) => {
+    await originalWrite(...args)
+    throw new GatewayError('rejected', true, 0, 'session/steer-unavailable')
+  }
+  await page.send('steer')
+  assert.equal(page.sendUncertain, false)
+  assert.match(page.errorText, /草稿已保留/)
+  gateway.write = async (...args) => {
+    await originalWrite(...args)
+    return { accepted: false }
+  }
+  await page.send('steer')
+  await page.send('queue')
+  assert.equal(page.sendUncertain, true)
+  assert.equal(page.receiptId, 'fixture-operation')
+  assert.equal(page.draft, 'do not duplicate')
+  assert.deepEqual(requests.map(({ mode }) => mode), ['steer', 'steer'])
+})

@@ -37,6 +37,7 @@ test('installed DSH: isolated Web boot and Remote RPC compatibility', { skip: !p
   })
   const pluginPatch = path.join(home, 'remote.patch.yml')
   const liveQueueSessionId = crypto.randomUUID()
+  const liveSteerSessionId = crypto.randomUUID()
   const liveContinuationSessionId = crypto.randomUUID()
   const testCombinedFeatures = process.env.DSH_TEST_HOST_STATE_ONLY === '1' && /^0\.2\.(?:[2-9]|\d{2,})(?:[.-]|$)/.test(installedVersion)
   const diffWorkspace = path.join(home, 'reference-workspace')
@@ -88,8 +89,16 @@ export async function apply(ctx) {
     session.append('turn/end', { turn: 0, reason: { kind: 'error', error: { code: 'TIMEOUT', message: 'Fixture provider timeout', status: 504 } } })
   }
   appendFailure(ctx.sessions.create('compat-provider-failure', { meta: { cwd: ${JSON.stringify(home)} } }))
-  ctx.on('agent/pre-step', ({ agent }, next) => {
+  let releaseSteer
+  ctx.on('agent/pre-step', async ({ agent }, next) => {
     if (agent.session.id === ${JSON.stringify(liveContinuationSessionId)}) throw new Error('Compatibility fixture stops before model execution')
+    if (${testCombinedFeatures} && agent.session.id === ${JSON.stringify(liveSteerSessionId)}) {
+      await new Promise(resolve => {
+        const timeout = setTimeout(resolve, 20000)
+        releaseSteer = () => { clearTimeout(timeout); resolve() }
+      })
+      throw new Error('Steering fixture stops before model execution')
+    }
     return next()
   })
   const queued = ctx.sessions.create('compat-queue-state', { meta: { cwd: ${JSON.stringify(home)} } })
@@ -111,6 +120,10 @@ export async function apply(ctx) {
           const { sessionId, task } = await request.json()
           const agent = fixture.agents.get(sessionId)
           if (!agent) return new Response('Fixture agent unavailable', { status: 404 })
+          if (task === 'release-steer' && sessionId === ${JSON.stringify(liveSteerSessionId)}) {
+            releaseSteer?.()
+            return Response.json({ ok: true })
+          }
           if (task === 'review') {
             const tool = fixture.tools.get('exit_plan_mode', agent)
             if (!tool) return new Response('Plan tool unavailable', { status: 404 })
@@ -309,6 +322,40 @@ export async function apply(ctx) {
       assert.equal((await preview.json()).content, 'after change\n')
     })
   }
+  if (testCombinedFeatures) await t.test('real Host receives a composer steer prompt in the running session inbox', async () => {
+    const { sessionId } = await rpc('session.create', { cwd: home, sessionId: liveSteerSessionId })
+    assert.equal(sessionId, liveSteerSessionId)
+    async function prompt(mode, text) {
+      const id = crypto.randomUUID()
+      const operationUrl = base + '/api/operations?id=' + id
+      const start = await fetch(operationUrl, { method: 'POST', headers: remoteHeaders,
+        body: JSON.stringify({ method: 'session.prompt', payload: { sessionId, mode, content: [{ type: 'text', text }] } }) })
+      assert.equal(start.status, 202)
+      await start.json()
+      let receipt
+      for (let attempt = 0; attempt < 40; attempt++) {
+        receipt = await (await fetch(operationUrl, { headers: remoteHeaders })).json()
+        if (receipt.phase !== 'running') break
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      assert.equal(receipt.phase, 'complete', JSON.stringify(receipt))
+      assert.equal(receipt.result?.result?.value?.accepted, true)
+    }
+    try {
+      await prompt('queue', 'Start isolated turn')
+      const before = await rpc('session.queueState', { sessionId })
+      assert.equal(before.running, true)
+      const text = 'Isolated steer input'
+      await prompt('steer', text)
+      const after = await rpc('session.queueState', { sessionId })
+      const row = after.items.find(item => (item.content ?? item.message?.content)?.[0]?.text === text)
+      assert.equal(row?.placement, 'steering')
+    } finally {
+      const release = await fetch(new URL('/api/remote-compat-fixture', url), { method: 'POST',
+        headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ sessionId, task: 'release-steer' }) })
+      assert.equal(release.status, 200)
+    }
+  })
   await t.test('Host queue snapshot and cross-client Schedule CRUD', { skip: !/^0\.2\.(?:[2-9]|\d{2,})(?:[.-]|$)/.test(installedVersion) }, async () => {
     const native = async (method, args) => {
       const response = await fetch(new URL('/api/' + method, url), { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'native-' + method, method, payload: { args } }) })
