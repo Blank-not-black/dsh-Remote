@@ -393,6 +393,7 @@ struct Index {
   private readonly relayOrigins = new Set<string>();
   private gateway?: Gateway;
   private connectionGeneration: number = 0;
+  private pairingRevision: number = 0;
   private historyGeneration: number = 0;
   private searchOpenGeneration: number = 0;
   private searchHistorySnippet: string = '';
@@ -478,6 +479,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.closeVoice();
+    this.pairingRevision++;
     this.peakReminders?.release();
     this.connectionGeneration++;
     this.handoffGeneration++;
@@ -845,6 +847,7 @@ struct Index {
 
   private resetConnection(): void {
     this.closeVoice();
+    this.pairingRevision++;
     this.connectionGeneration++;
     this.stopFeeds();
     this.gateway?.close();
@@ -1207,6 +1210,7 @@ struct Index {
   private reviewPairing(link: string): void {
     try {
       this.pairing = parsePairingLink(link);
+      this.pairingRevision++;
       this.closeVoice();
       this.showCommunity = false;
       this.showAbout = false;
@@ -1219,19 +1223,25 @@ struct Index {
     }
   }
 
+  private canImportPairing(): boolean {
+    return !this.connecting && !this.readingHosts && !this.scanning && !this.selectingRelay &&
+      !this.connected && !this.pairing && !this.relayReview;
+  }
+
   private async scanPairing(): Promise<void> {
-    if (this.scanning) return;
+    if (!this.canImportPairing()) return;
     const context = this.getUIContext().getHostContext();
     if (!context) return;
+    const revision = this.pairingRevision;
     this.scanning = true;
     this.errorText = '';
     try {
       const result = await scanBarcode.startScanForResult(context, {
         scanTypes: [scanCore.ScanType.QR_CODE], enableAlbum: true, enableMultiMode: false
       });
-      this.reviewPairing(result.originalValue);
+      if (revision === this.pairingRevision) this.reviewPairing(result.originalValue);
     } catch (error) {
-      if ((error as BusinessError).code !== 1000500002) {
+      if (revision === this.pairingRevision && (error as BusinessError | undefined)?.code !== 1000500002) {
         this.errorText = '无法打开或读取二维码，请使用配对链接。';
         this.showPairingInput = true;
       }
@@ -1256,19 +1266,20 @@ struct Index {
   }
 
   private async chooseRelayPairing(): Promise<void> {
-    if (this.selectingRelay || this.connecting || this.readingHosts) return;
+    if (!this.canImportPairing()) return;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const revision = this.pairingRevision;
     const options = new picker.DocumentSelectOptions();
     options.maxSelectNumber = 1;
     this.selectingRelay = true;
     this.errorText = '';
     try {
       const files = await new picker.DocumentViewPicker(context).select(options);
-      if (!files.length || this.pairing) return;
+      if (!files.length || revision !== this.pairingRevision) return;
       const review = await readRelayPairingFile(files[0]);
-      if (!this.pairing) this.relayReview = review;
+      if (revision === this.pairingRevision) this.relayReview = review;
     } catch {
-      this.errorText = '无法导入加密中转配对。请核对文件来源和有效期。';
+      if (revision === this.pairingRevision) this.errorText = '无法导入加密中转配对。请核对文件来源和有效期。';
     } finally {
       this.selectingRelay = false;
     }
@@ -3764,7 +3775,7 @@ struct Index {
         }.alignItems(HorizontalAlign.Start).width('100%').padding(18).backgroundColor($r('app.color.surface')).borderRadius(20)
       }
       Row({ space: 8 }) {
-        Button(this.scanning ? '正在扫码…' : '扫码配对').id('scan_pairing').enabled(!this.connecting && !this.scanning)
+        Button(this.scanning ? '正在扫码…' : '扫码配对').id('scan_pairing').enabled(this.canImportPairing())
           .onClick(() => { void this.scanPairing(); })
         Button('粘贴配对链接').type(ButtonType.Normal).enabled(!this.connecting)
           .onClick(() => {
@@ -3773,7 +3784,7 @@ struct Index {
           })
       }.width('100%')
       Button(this.selectingRelay ? '正在读取配对文件…' : '导入加密中转配对文件').id('import_relay_pairing')
-        .type(ButtonType.Normal).enabled(!this.connecting && !this.readingHosts && !this.selectingRelay)
+        .type(ButtonType.Normal).enabled(this.canImportPairing())
         .onClick(() => { void this.chooseRelayPairing(); })
       if (this.showPairingInput) {
         Column({ space: 10 }) {
