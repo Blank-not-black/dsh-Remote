@@ -35,6 +35,7 @@
 | `services/Gateway.ets` | 网关健康检查、Bearer RPC、操作回执、`/api/respond`、WebSocket 握手凭证和长轮询请求 |
 | `components/ConnectionStatusPage.ets`、`services/GatewayStatus.ets` | 连接检测、网关到 DSH 的状态、设备凭据、双通道状态及本机摘要 |
 | `components/UsageStatsPage.ets`、`services/UsageStats.ets` | 最近 7、30、90 日 Token、单日模型与小时明细、网关费用估算 |
+| `components/PluginCenterPage.ets`、`services/Plugins.ets` | 主机插件清单、市场与精确版本查询、安装或更新预检、启停、卸载、操作记录与备份恢复 |
 | `services/RelayPairing.ets`、`services/RelayChannel.ets` | 导入 v2 中转配对文件，校验外层证书域名与内层 TLS 1.3 证书指纹 |
 | `services/RelayHttp.ets`、`services/RelayResponseReader.ets` | 加密通道内的网关 HTTP 请求、二进制响应和分帧校验 |
 | `services/RelayBytes.ets` | 有界接收队列，收到系统关闭事件后先处理已排队的末尾数据 |
@@ -60,6 +61,8 @@
 网关具备操作回执时，发送正文和新建会话仅各提交一次，后续按同一操作编号查询。旧网关使用既有 RPC。新建所用工作区与可选 Agent 类型来自主机，也可以跟随主机默认类型。提交结果不明确时需要用户核对会话。前台长轮询在网络恢复或网关实例切换后重新同步历史，并从基线恢复待处理列表。审批可以查看主机给出的原因和参数，再选择允许一次或拒绝。审批与提问都通过 `/api/respond` 向对应请求提交，主机撤销后移除该项。
 
 使用 DevEco Studio 打开 `harmonyos-next/`，也可以按[构建指南](../harmonyos-self-build.md)调用 Hvigor，将工作目录换成 `harmonyos-next/`。本工程目标 SDK 为 `26.0.1`，兼容配置为 `6.1.0(23)`。开发 HAP 的版本号、签名和从旧版覆盖升级的策略需在分发前验收。
+
+从会话列表点「插件」，可查看当前主机的 DSH profile、插件启用与运行状态、市场目录和操作记录。安装、更新和卸载使用主机预检，若预检列出发布年龄豁免或规则调整，需逐次明确批准。应用按已保存主机记录操作编号，断线或关闭应用后可用同一编号核对或重试。恢复备份仅对主机标记可恢复的失败或中断任务开放。
 
 已在 HarmonyOS 7 26.0.1 的无窗口模拟器安装并启动开发 HAP。采用预填测试地址、令牌和文本的同源联调包，通过隔离运行的仓库网关和模拟 DSH 上游验证鉴权、会话列表、历史、发送和无需手动刷新的延迟回复。另验证了指定工作区及 Agent 类型创建、审批允许一次、单选和多选回答，以及待处理请求重连恢复和主机撤销。
 

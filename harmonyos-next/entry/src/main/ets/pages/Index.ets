@@ -9,6 +9,8 @@ import { ConnectionStore, HostProfile, PAIRING_LINK_KEY, Pairing, connectionOrig
 import type { Connection } from '../services/ConnectionStore';
 import { ConnectionStatusPage } from '../components/ConnectionStatusPage';
 import { UsageStatsPage } from '../components/UsageStatsPage';
+import { PluginCenterPage } from '../components/PluginCenterPage';
+import type { PluginTicket } from '../services/Plugins';
 import { RelayPairingReview, readRelayPairingFile } from '../services/RelayPairing';
 import { AgentPreset, EventChannel, Gateway, GatewayError, HistoryPage, Session, SessionEvent, Workspace } from '../services/Gateway';
 import type { PromptMode, SendPreference } from '../services/Gateway';
@@ -231,6 +233,9 @@ struct Index {
   @State private workspacePending?: WorkspaceWrite = undefined;
   @State private showSchedule: boolean = false;
   @State private showUsage: boolean = false;
+  @State private showPlugins: boolean = false;
+  @State private pluginsBack: number = 0;
+  private pluginHostId: string = '';
   @State private usageBack: number = 0;
   @State private scheduleBack: number = 0;
   @State private scheduleRefresh: number = 0;
@@ -493,6 +498,10 @@ struct Index {
     }
     if (this.showUsage) {
       this.usageBack++;
+      return true;
+    }
+    if (this.showPlugins) {
+      this.pluginsBack++;
       return true;
     }
     if (this.reviewTurn !== undefined) {
@@ -772,6 +781,8 @@ struct Index {
     this.workspacePending = undefined;
     this.showSchedule = false;
     this.showUsage = false;
+    this.showPlugins = false;
+    this.pluginHostId = '';
     this.scheduleCheckpointReady = false;
     this.scheduleReference = undefined;
     this.turnTimes = new Map();
@@ -905,6 +916,7 @@ struct Index {
       });
       await this.continuationSave;
       await this.store?.saveContinuationReceipts(id, []).catch(() => {});
+      await this.store?.savePluginTicket(id).catch(() => {});
       await this.scheduleCheckpointSave;
       await this.store?.saveScheduleReference(id).catch(() => {});
       await this.handoffDismissWrites;
@@ -944,7 +956,7 @@ struct Index {
     }
     if (!this.connected || this.statusConnection || !this.visible || !this.pendingReady || this.pendingBusy ||
       this.showGoals || this.showQueue || this.forkChoice ||
-      this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule || this.showUsage ||
+      this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule || this.showUsage || this.showPlugins ||
       this.reviewTurn !== undefined ||
       this.imageTitle || this.choosingImages) return;
     this.noticeTarget = undefined;
@@ -973,7 +985,7 @@ struct Index {
     }
     if (!this.connected || this.statusConnection || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels ||
       this.showGoals || this.showQueue || this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule ||
-      this.showUsage ||
+      this.showUsage || this.showPlugins ||
       this.reviewTurn !== undefined ||
       this.forkChoice || this.notificationBusy ||
       this.imageTitle || this.choosingImages || this.sending || this.sendUncertain || this.createBusy ||
@@ -1256,7 +1268,7 @@ struct Index {
 
   private canOpenHandoff(): boolean {
     return this.visible && this.connected && !this.showArchived && !this.active && !this.showSearch && !this.showCreate &&
-      !this.showPending && !this.showFiles && !this.showWorkspaceManager && !this.showSchedule && !this.showUsage &&
+      !this.showPending && !this.showFiles && !this.showWorkspaceManager && !this.showSchedule && !this.showUsage && !this.showPlugins &&
       !this.showNotificationSettings && !this.pairing && !this.relayReview;
   }
 
@@ -1461,6 +1473,31 @@ struct Index {
     this.showUsage = false;
     this.openPendingNotice();
     this.openTaskNotice();
+  }
+
+  private openPlugins(): void {
+    if (!this.gateway || !this.activeHostId || this.sending || this.sendUncertain) return;
+    this.pluginHostId = this.activeHostId;
+    this.showPlugins = true;
+  }
+
+  private closePlugins(): void {
+    this.showPlugins = false;
+    this.pluginHostId = '';
+    this.openPendingNotice();
+    this.openTaskNotice();
+  }
+
+  private async loadPluginTicket(): Promise<PluginTicket | undefined> {
+    const host = this.pluginHostId;
+    if (!host || host !== this.activeHostId || !this.store) throw new Error('当前主机连接已变化。');
+    return this.store.loadPluginTicket(host);
+  }
+
+  private async savePluginTicket(ticket?: PluginTicket): Promise<void> {
+    const host = this.pluginHostId;
+    if (!host || host !== this.activeHostId || !this.store) throw new Error('当前主机连接已变化。');
+    await this.store.savePluginTicket(host, ticket);
   }
 
   private scheduleSessions(): ScheduleChoice[] {
@@ -3755,6 +3792,8 @@ struct Index {
           .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openSchedule())
         Button('用量').id('open_usage').type(ButtonType.Normal)
           .enabled(!this.sending && !this.sendUncertain).onClick(() => this.showUsage = true)
+        Button('插件').id('open_plugins').type(ButtonType.Normal)
+          .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openPlugins())
         if (this.archivesKnown) {
           Button(this.showArchived ? '日常会话' : '已归档').id('toggle_archived').type(ButtonType.Normal)
             .onClick(() => this.showArchived = !this.showArchived)
@@ -4357,6 +4396,9 @@ struct Index {
           onOpenSession: (id: string) => { void this.openScheduleDelivery(id); } })
       } else if (this.showUsage && this.gateway) {
         UsageStatsPage({ connection: this.gateway.connection, backSignal: this.usageBack, onExit: () => this.closeUsage() })
+      } else if (this.showPlugins && this.gateway) {
+        PluginCenterPage({ connection: this.gateway.connection, backSignal: this.pluginsBack, onExit: () => this.closePlugins(),
+          onLoadTicket: () => this.loadPluginTicket(), onSaveTicket: ticket => this.savePluginTicket(ticket) })
       } else if (this.reviewTurn !== undefined && this.gateway && this.active) {
         TurnChangesPage({ connection: this.gateway.connection, sessionId: this.active.sessionId, changes: this.turnChanges,
           initialTurn: this.reviewTurn, backSignal: this.reviewBack, onExit: () => this.closeTurnChanges() })

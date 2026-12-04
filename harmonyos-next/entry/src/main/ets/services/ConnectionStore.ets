@@ -4,6 +4,7 @@ import { url, util } from '@kit.ArkTS';
 import type { SessionSort } from './SessionCatalog';
 import type { SendPreference } from './Gateway';
 import { ContinuationReceipt, readContinuationReceipts } from './Continuation';
+import { PluginTicket, readPluginTicket } from './Plugins';
 import { ForkReceiptReference, readForkReceipts } from './TurnBranches';
 import { ScheduleReference, scheduleReference } from './HostSchedule';
 import { validHandoffClientId } from './Handoff';
@@ -207,6 +208,22 @@ export class ConnectionStore {
   async saveContinuationReceipts(hostId: string, rows: ContinuationReceipt[]): Promise<void> {
     const storage = await preferences.getPreferences(this.context, 'remote_continuation_receipts');
     if (rows.length) await storage.put(hostId, JSON.stringify(rows.slice(-64)));
+    else await storage.delete(hostId);
+    await storage.flush();
+  }
+
+  async loadPluginTicket(hostId: string): Promise<PluginTicket | undefined> {
+    const storage = await preferences.getPreferences(this.context, 'remote_plugin_ticket');
+    const value = await storage.get(hostId, '');
+    if (typeof value !== 'string' || !value) return undefined;
+    const ticket = readPluginTicket(value);
+    if (!ticket) throw new Error('无法读取已保存的插件任务。');
+    return ticket;
+  }
+
+  async savePluginTicket(hostId: string, ticket?: PluginTicket): Promise<void> {
+    const storage = await preferences.getPreferences(this.context, 'remote_plugin_ticket');
+    if (ticket) await storage.put(hostId, JSON.stringify(ticket));
     else await storage.delete(hostId);
     await storage.flush();
   }

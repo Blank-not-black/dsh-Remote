@@ -30,6 +30,8 @@ import { CredentialStatus, GatewayStatus, WireGatewayHealth, failedGateway,
   readGatewayStatus, verifiedGateway } from './GatewayStatus';
 import { UsageDetail, UsageSummary, WireUsageDetail, WireUsageSummary,
   readUsageDetail, readUsageSummary, usageDate } from './UsageStats';
+import { PluginDetails, PluginIndexes, PluginIntent, PluginJob, PluginMarketPage, PluginPlan, PluginState, PluginTicket,
+  matchingPluginJob, pluginName, pluginVersion, validPluginPlan } from './Plugins';
 import { ChangeDiff, ChangeFile, ChangeSummary, TurnChange, WireChangeDiff, WireChangeSummary,
   changesRoute, readChangeDiff, readChangeSummary } from './TurnChanges';
 import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
@@ -178,6 +180,28 @@ interface HealthCapabilities {
 
 interface Health extends WireGatewayHealth {
   capabilities?: HealthCapabilities;
+}
+
+interface PluginDetailsReply {
+  ok?: boolean;
+  item?: PluginDetails;
+}
+
+interface PluginPlanReply {
+  ok?: boolean;
+  plan?: PluginPlan;
+}
+
+interface PluginJobReply {
+  ok?: boolean;
+  operation?: PluginJob;
+}
+
+export interface PluginReadme {
+  ok?: boolean;
+  available?: boolean;
+  content?: string;
+  truncated?: boolean;
 }
 
 export interface ContentBlock extends ImageBlock {
@@ -875,6 +899,74 @@ export class Gateway {
     const detail = readUsageDetail(wire, date);
     if (!detail) throw new GatewayError('网关返回的用量明细与所选日期不符，或格式有误。');
     return detail;
+  }
+
+  async pluginState(): Promise<PluginState> {
+    const state = await this.request<PluginState>('/remote/api/plugins/state', http.RequestMethod.GET, undefined,
+      15000, true, 2 * 1024 * 1024);
+    if (state?.ok !== true || !Array.isArray(state.items) || !Array.isArray(state.operations)) {
+      throw new GatewayError('主机未返回可读取的插件清单。');
+    }
+    state.items = state.items.filter(item => typeof item?.name === 'string' && !!item.name && item.name.length <= 300);
+    state.operations = state.operations.filter(job => typeof job?.id === 'string' && !!job.id && typeof job.name === 'string');
+    return state;
+  }
+
+  async pluginIndexes(): Promise<PluginIndexes> {
+    const reply = await this.request<PluginIndexes>('/remote/api/plugins/market/indexes', http.RequestMethod.GET,
+      undefined, 23000, true, 256 * 1024);
+    if (reply?.ok !== true || !Array.isArray(reply.indexes)) throw new GatewayError('主机未返回可读取的市场索引。');
+    reply.indexes = reply.indexes.filter(row => typeof row?.url === 'string' && /^https?:\/\//i.test(row.url) &&
+      row.url.length <= 2048 && !row.code);
+    return reply;
+  }
+
+  async pluginMarket(index: string, query: string, offset: number, fetchedAt?: number): Promise<PluginMarketPage> {
+    let route = '/remote/api/plugins/market?index=' + encodeURIComponent(index) + '&q=' + encodeURIComponent(query.trim()) +
+      '&offset=' + offset;
+    if (fetchedAt !== undefined) route += '&fetchedAt=' + fetchedAt;
+    const reply = await this.request<PluginMarketPage>(route, http.RequestMethod.GET, undefined, 23000, true, 512 * 1024);
+    if (reply?.ok !== true || !Array.isArray(reply.items)) throw new GatewayError('主机未返回可读取的市场内容。');
+    reply.items = reply.items.filter(row => pluginName(row?.name));
+    return reply;
+  }
+
+  async pluginDetails(name: string, version: string): Promise<PluginDetails> {
+    if (!pluginName(name) || (version !== 'latest' && !pluginVersion(version))) {
+      throw new GatewayError('请填写合法的包名和版本。', true);
+    }
+    const route = '/remote/api/plugins/details?name=' + encodeURIComponent(name) + '&version=' + encodeURIComponent(version);
+    const reply = await this.request<PluginDetailsReply>(route, http.RequestMethod.GET, undefined, 23000, true, 128 * 1024);
+    if (reply?.ok !== true || !reply.item || reply.item.name !== name || !pluginVersion(reply.item.version) ||
+      (version !== 'latest' && reply.item.version !== version)) throw new GatewayError('主机返回的包名或版本不匹配。');
+    return reply.item;
+  }
+
+  async pluginReadme(name: string): Promise<PluginReadme> {
+    if (!pluginName(name)) throw new GatewayError('插件包名无效。', true);
+    const route = '/remote/api/plugins/readme?name=' + encodeURIComponent(name);
+    const reply = await this.request<PluginReadme>(route, http.RequestMethod.GET, undefined, 23000, true, 512 * 1024);
+    if (reply?.ok !== true) throw new GatewayError('主机未返回可读取的说明。');
+    return reply;
+  }
+
+  async preflightPlugin(intent: PluginIntent): Promise<PluginPlan> {
+    const reply = await this.request<PluginPlanReply>('/remote/api/plugins/preflight', http.RequestMethod.POST, intent,
+      130000, true, 1024 * 1024);
+    const plan = reply?.plan;
+    if (reply?.ok !== true || !plan || !validPluginPlan(plan, intent, Date.now())) {
+      throw new GatewayError('主机未返回有效的预检计划。');
+    }
+    return plan;
+  }
+
+  async submitPlugin(ticket: PluginTicket): Promise<PluginJob> {
+    const reply = await this.request<PluginJobReply>('/remote/api/plugins/operations', http.RequestMethod.POST, ticket.intent,
+      30000, true, 128 * 1024);
+    if (reply?.ok !== true || !reply.operation || !matchingPluginJob(reply.operation, ticket)) {
+      throw new GatewayError('暂未收到匹配的插件任务回执。');
+    }
+    return reply.operation;
   }
 
   private unwrap<T>(response?: RpcResponse): T {
