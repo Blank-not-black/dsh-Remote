@@ -31,6 +31,7 @@ export class RemoteNotices {
   private readonly active: Map<string, Promise<number | undefined>> = new Map();
   private readonly tasks: Map<number, TaskPublication> = new Map();
   private sequence: number = 0x20000000 + Math.floor(Math.random() * 0x4000000);
+  private enabled: boolean = true;
 
   constructor(context: common.UIAbilityContext) {
     this.context = context;
@@ -42,6 +43,11 @@ export class RemoteNotices {
 
   permission(): Promise<boolean> {
     return notificationManager.isNotificationEnabled();
+  }
+
+  setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+    if (!enabled) this.clear();
   }
 
   async openPermission(settings: boolean): Promise<void> {
@@ -59,7 +65,7 @@ export class RemoteNotices {
   }
 
   update(hostId: string, previous: PendingRequest[], current: PendingRequest[], live: PendingRequest[] = []): void {
-    if (!this.active.size && !live.length) return;
+    if (!this.enabled || (!this.active.size && !live.length)) return;
     const remaining = new Set(current.map(pendingNoticeIdentity));
     this.active.forEach((publication, identity) => {
       if (!remaining.has(identity)) this.cancel(identity, publication);
@@ -83,6 +89,7 @@ export class RemoteNotices {
   }
 
   postTask(hostId: string, result: TaskResult): Promise<void> {
+    if (!this.enabled) return Promise.resolve();
     const now = Date.now();
     const prior = this.tasks.get(result.run);
     const expiresAt = prior?.notice.expiresAt ?? now + PENDING_NOTICE_LIFETIME;
@@ -139,7 +146,7 @@ export class RemoteNotices {
   private async publish(notice: LocalNotice, isCurrent: () => boolean): Promise<number | undefined> {
     try {
       await this.initialCleanup;
-      if (!isCurrent() || !await this.permission()) return undefined;
+      if (!this.enabled || !isCurrent() || !await this.permission()) return undefined;
       const info = this.context.abilityInfo;
       const parameters: Record<string, Object> = {};
       parameters[PENDING_NOTICE_PARAM] = notice.payload;
@@ -152,7 +159,7 @@ export class RemoteNotices {
         requestCode: notice.id,
         actionFlags: [wantAgent.WantAgentFlags.ONE_TIME_FLAG, wantAgent.WantAgentFlags.CONSTANT_FLAG]
       });
-      if (!isCurrent()) return undefined;
+      if (!this.enabled || !isCurrent()) return undefined;
       await notificationManager.publish({
         id: notice.id, groupName: notice.group, notificationSlotType: notificationManager.SlotType.SERVICE_INFORMATION,
         autoDeletedTime: notice.expiresAt, tapDismissed: true, wantAgent: intent, isAlertOnce: true,

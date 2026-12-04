@@ -31,7 +31,7 @@
 | `components/ReferenceSuggestions.ets`、`services/ComposerReferences.ets` | 文件与会话候选、光标处的引用替换、路径引号和主机会话标记校验 |
 | `services/ChatImageFormat.ets`、`services/ChatImages.ets` | 会话图引用、草稿图格式检查、系统文件读取与 PixelMap 预览 |
 | `components/HostFilesPage.ets` | 主机目录、文本与 Markdown 预览、上传与下载进度以及文件选择和保存 |
-| `services/ConnectionStore.ets` | 规范化 HTTP/HTTPS 网关地址、解析配对链接、在应用私有 Preferences 保存多主机、加密配对、上次连接和发送偏好 |
+| `services/ConnectionStore.ets`、`services/LegacyHosts.ets` | 地址规范化、配对链接、多主机与加密配对保存、旧版主机与连接偏好迁移 |
 | `services/Gateway.ets` | 网关健康检查、Bearer RPC、操作回执、`/api/respond`、WebSocket 握手凭证和长轮询请求 |
 | `components/ConnectionStatusPage.ets`、`services/GatewayStatus.ets` | 连接检测、网关到 DSH 的状态、设备凭据、双通道状态及本机摘要 |
 | `components/UsageStatsPage.ets`、`services/UsageStats.ets` | 最近 7、30、90 日 Token、单日模型与小时明细、网关费用估算 |
@@ -61,7 +61,11 @@
 
 网关具备操作回执时，发送正文和新建会话仅各提交一次，后续按同一操作编号查询。旧网关使用既有 RPC。新建所用工作区与可选 Agent 类型来自主机，也可以跟随主机默认类型。提交结果不明确时需要用户核对会话。前台长轮询在网络恢复或网关实例切换后重新同步历史，并从基线恢复待处理列表。审批可以查看主机给出的原因和参数，再选择允许一次或拒绝。审批与提问都通过 `/api/respond` 向对应请求提交，主机撤销后移除该项。
 
-使用 DevEco Studio 打开 `harmonyos-next/`，也可以按[构建指南](../harmonyos-self-build.md)调用 Hvigor，将工作目录换成 `harmonyos-next/`。本工程目标 SDK 为 `26.0.1`，兼容配置为 `6.1.0(23)`。开发 HAP 的版本号、签名和从旧版覆盖升级的策略需在分发前验收。
+使用 DevEco Studio 打开 `harmonyos-next/`，也可以按[构建指南](../harmonyos-self-build.md)调用 Hvigor。本工程目标 SDK 为 `26.0.1`，兼容配置为 `6.1.0(23)`。开发候选版本 `0.6.27-rc.1` 的版本码 `6270` 高于旧版 `6269`。正式侧载签名身份和真机覆盖升级需在分发前验收。
+
+覆盖旧版后，首次加载会在设备私有存储迁移旧版主机、备注、分组、当前选择和设备标识，并在连接前保存迁移结果。旧版独立地址逐条保留，同一令牌的不同地址仍由用户选择。缺少有效令牌时可在原条目补填。重写版已有的主机和加密中转配对优先，之后删除的主机不会从旧存储再次导入。发送偏好及会话通知开关沿用已有设置。旧版峰谷提醒开关在原来选中的有效主机上启用，时间表使用该主机的当前规则。
+
+无窗口模拟器使用独立测试包名，以旧工程的 Preferences 写入夹具数据，然后从版本码 6269 覆盖至 6270。已验证沙箱保留、原主机自动连通、备注及分组显示、通知开关、缺失令牌在原条目补填，以及重启后保留断开和移除状态。两份测试 HAP 使用模拟器的开发安装路径。
 
 从会话列表点「插件」，可查看当前主机的 DSH profile、插件启用与运行状态、市场目录和操作记录。安装、更新和卸载使用主机预检，若预检列出发布年龄豁免或规则调整，需逐次明确批准。应用按已保存主机记录操作编号，断线或关闭应用后可用同一编号核对或重试。恢复备份仅对主机标记可恢复的失败或中断任务开放。
 

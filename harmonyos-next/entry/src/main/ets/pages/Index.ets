@@ -185,6 +185,11 @@ function sessionTitle(session: Session): string {
   return session.projections?.values?.title || session.title || session.name || '未命名会话';
 }
 
+interface SavedHostGroup {
+  name: string;
+  hosts: HostProfile[];
+}
+
 @Entry
 @Component
 struct Index {
@@ -200,6 +205,7 @@ struct Index {
   @State private relayReview?: RelayPairingReview = undefined;
   @State private relayToken: string = '';
   @State private removeHostId: string = '';
+  private credentialHostId: string = '';
   @StorageLink(PAIRING_LINK_KEY) @Watch('receivePairing') private pairingLink: string = '';
   @StorageLink(PENDING_NOTICE_KEY) @Watch('receivePendingNotice') private pendingNotice: string = '';
   @StorageLink(TASK_NOTICE_KEY) @Watch('receiveTaskNotice') private taskNotice: string = '';
@@ -304,6 +310,9 @@ struct Index {
   @State private notificationAllowed: boolean | undefined = undefined;
   @State private notificationBusy: boolean = false;
   @State private notificationFeedback: string = '';
+  @State private messageNotices: boolean = false;
+  @State private messageNoticesReady: boolean = false;
+  @State private messageNoticesSaving: boolean = false;
   @State private peakReminder: PeakReminderView = { ready: false, enabled: false, phase: '', next: '', status: '' };
   @State private showSessionActions: boolean = false;
   @State private sessionActionBusy: boolean = false;
@@ -427,6 +436,7 @@ struct Index {
     this.store = new ConnectionStore(context);
     this.handoffIdentity = this.store.handoffClientId().catch(() => '');
     this.notices = new RemoteNotices(context);
+    this.notices.setEnabled(false);
     this.peakReminders = new PeakReminders(new PeakReminderDevice(context), view => this.peakReminder = view);
     this.taskCheckpoint = new TaskCheckpointStore(context);
     void this.restoreSessionSort();
@@ -572,6 +582,7 @@ struct Index {
   private async restore(): Promise<void> {
     const generation = this.connectionGeneration;
     try {
+      await this.restoreMessageNotices();
       const saved = await this.store?.load();
       if (!saved || generation !== this.connectionGeneration) return;
       this.profiles = saved.profiles;
@@ -581,7 +592,13 @@ struct Index {
       this.activeHostId = saved.activeId;
       this.taskRestoreHostId = saved.activeId;
       const host = saved.profiles.find(profile => profile.id === saved.activeId);
-      if (host && !this.pairing) await this.connectHost(host);
+      if (host && !this.pairing) {
+        if (host.token) await this.connectHost(host);
+        else {
+          this.peakReminders?.selectHost('');
+          this.requestSavedCredential(host);
+        }
+      }
       else if (!host) this.peakReminders?.selectHost('');
     } catch {
       if (generation === this.connectionGeneration) this.errorText = '无法读取已保存的主机，请重新连接。';
@@ -638,12 +655,39 @@ struct Index {
   }
 
   private profileFor(pairing: Pairing, replaceAddresses: boolean): HostProfile {
-    const saved = this.profiles.find(profile => profile.token === pairing.token &&
+    const exact = this.profiles.find(profile => profile.token === pairing.token &&
       (profile.relayPairing === undefined) === (pairing.relayPairing === undefined) &&
       profile.addresses.some(address => pairing.addresses.includes(address)));
+    const missing = pairing.relayPairing === undefined && this.credentialHostId ?
+      this.profiles.find(profile => profile.id === this.credentialHostId && !profile.token &&
+        profile.relayPairing === undefined && profile.addresses.some(address => pairing.addresses.includes(address))) : undefined;
+    const saved = exact ?? missing;
     if (!saved) return newHost(pairing);
-    if (!replaceAddresses) return saved;
-    return { id: saved.id, token: saved.token, addresses: pairing.addresses, relayPairing: pairing.relayPairing };
+    return { id: saved.id, token: pairing.token, addresses: replaceAddresses ? pairing.addresses : saved.addresses,
+      relayPairing: replaceAddresses ? pairing.relayPairing : saved.relayPairing, lastAddress: saved.lastAddress,
+      note: saved.note, group: saved.group };
+  }
+
+  private requestSavedCredential(host: HostProfile): void {
+    if (host.relayPairing !== undefined) {
+      this.errorText = '请重新导入此主机的加密中转配对文件。';
+      return;
+    }
+    this.credentialHostId = host.id;
+    this.address = host.lastAddress ?? host.addresses[0] ?? '';
+    this.token = '';
+    this.errorText = '请填写此主机的访问令牌。';
+  }
+
+  private savedHostGroups(): SavedHostGroup[] {
+    const groups = new Map<string, SavedHostGroup>();
+    for (const host of this.profiles) {
+      const group = host.group || '默认';
+      const known = groups.get(group);
+      if (known) known.hosts.push(host);
+      else groups.set(group, { name: group, hosts: [host] });
+    }
+    return Array.from(groups.values());
   }
 
   private async connect(): Promise<void> {
@@ -660,6 +704,10 @@ struct Index {
 
   private async connectHost(host: HostProfile, preferred: string = host.lastAddress ?? ''): Promise<void> {
     if (this.connecting) return;
+    if (!host.token) {
+      this.requestSavedCredential(host);
+      return;
+    }
     this.resetConnection();
     this.peakReminders?.selectHost(host.id);
     const generation = this.connectionGeneration;
@@ -691,12 +739,13 @@ struct Index {
       const sessions = await gateway.sessions();
       if (generation !== this.connectionGeneration) return;
       const saved: HostProfile = { id: host.id, addresses: host.addresses, token: host.token,
-        lastAddress: gateway.connection.address, relayPairing: host.relayPairing };
+        lastAddress: gateway.connection.address, relayPairing: host.relayPairing, note: host.note, group: host.group };
       if (saved.relayPairing !== undefined) this.relayOrigins.add(connectionOrigin(gateway.connection.address));
       const existing = this.profiles.some(profile => profile.id === saved.id);
       this.profiles = existing ? this.profiles.map(profile => profile.id === saved.id ? saved : profile) :
         [...this.profiles, saved];
       this.activeHostId = saved.id;
+      this.credentialHostId = '';
       try {
         await this.saveHosts();
       } catch {
@@ -838,6 +887,7 @@ struct Index {
     this.taskCheckpoint?.checkpoint();
     this.address = '';
     this.token = '';
+    this.credentialHostId = '';
     this.activeHostId = '';
     this.noticeTarget = undefined;
     this.taskNoticeTarget = undefined;
@@ -926,6 +976,11 @@ struct Index {
       if (id === this.taskRestoreHostId) this.taskRestoreHostId = '';
       this.profiles = profiles;
       this.activeHostId = activeId;
+      if (id === this.credentialHostId) {
+        this.credentialHostId = '';
+        this.address = '';
+        this.token = '';
+      }
       await this.forkSave.then(async () => {
         await this.store?.saveForkReceipts(id, []).catch(() => {});
       });
@@ -1035,6 +1090,35 @@ struct Index {
     this.showNotificationSettings = true;
     this.notificationFeedback = '';
     void this.refreshNotificationPermission();
+  }
+
+  private async restoreMessageNotices(): Promise<void> {
+    const notices = this.notices;
+    try {
+      this.messageNotices = await this.store?.loadMessageNotices() === true;
+      if (this.notices === notices) notices?.setEnabled(this.messageNotices);
+    } catch {
+      this.messageNotices = false;
+    } finally {
+      this.messageNoticesReady = true;
+    }
+  }
+
+  private async changeMessageNotices(): Promise<void> {
+    const store = this.store;
+    if (!store || !this.messageNoticesReady || this.messageNoticesSaving) return;
+    const enabled = !this.messageNotices;
+    this.messageNoticesSaving = true;
+    this.notificationFeedback = '';
+    try {
+      await store.saveMessageNotices(enabled);
+      this.messageNotices = enabled;
+      this.notices?.setEnabled(enabled);
+    } catch {
+      this.notificationFeedback = '设备未能保存通知设置。';
+    } finally {
+      this.messageNoticesSaving = false;
+    }
   }
 
   private async refreshNotificationPermission(): Promise<void> {
@@ -3456,6 +3540,41 @@ struct Index {
   }
 
   @Builder
+  private savedHostCard(host: HostProfile) {
+    Column({ space: 8 }) {
+      if (host.note) {
+        Text(host.note).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+          .width('100%').wordBreak(WordBreak.BREAK_WORD)
+      }
+      Text(host.addresses[0]).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+        .width('100%').wordBreak(WordBreak.BREAK_ALL)
+      if (host.relayPairing !== undefined) {
+        Text('加密中转').fontSize(13).fontColor($r('app.color.muted'))
+      } else if (host.addresses.length > 1) {
+        Text('另有 ' + (host.addresses.length - 1) + ' 个备用地址')
+          .fontSize(13).fontColor($r('app.color.muted'))
+      }
+      if (this.removeHostId === host.id) {
+        Text('移除后需重新配对或填写访问令牌。').fontSize(13).fontColor($r('app.color.muted'))
+        Row({ space: 8 }) {
+          Button('取消').type(ButtonType.Normal).enabled(!this.connecting).onClick(() => this.removeHostId = '')
+          Button('确认移除').id('confirm_remove_saved_' + host.id).type(ButtonType.Normal).enabled(!this.connecting)
+            .onClick(() => { void this.removeHost(host.id); })
+        }
+      } else {
+        Row({ space: 8 }) {
+          Button(host.token ? '连接' : '填写令牌').id('connect_saved_' + host.id).type(ButtonType.Normal)
+            .enabled(!this.connecting).onClick(() => { void this.connectHost(host); })
+          Button('检测').id('probe_saved_' + host.id).type(ButtonType.Normal).enabled(!this.connecting)
+            .onClick(() => this.openConnectionStatus(host))
+          Button('移除').id('remove_saved_' + host.id).type(ButtonType.Normal).enabled(!this.connecting)
+            .onClick(() => this.removeHostId = host.id)
+        }
+      }
+    }.id('saved_host_' + host.id).width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
   private setup() {
     Column({ space: 18 }) {
       Column({ space: 8 }) {
@@ -3466,31 +3585,17 @@ struct Index {
       if (this.profiles.length > 0) {
         Column({ space: 12 }) {
           Text('已保存主机').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-          ForEach(this.profiles, (host: HostProfile) => {
-            Column({ space: 8 }) {
-              Text(host.addresses[0]).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-              if (host.relayPairing !== undefined) {
-                Text('加密中转').fontSize(13).fontColor($r('app.color.muted'))
-              } else if (host.addresses.length > 1) {
-                Text('另有 ' + (host.addresses.length - 1) + ' 个备用地址')
-                  .fontSize(13).fontColor($r('app.color.muted'))
+          ForEach(this.savedHostGroups(), (group: SavedHostGroup) => {
+            Column({ space: 12 }) {
+              if (group.name !== '默认') {
+                Text(group.name).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
+                  .width('100%').wordBreak(WordBreak.BREAK_WORD)
               }
-              if (this.removeHostId === host.id) {
-                Text('移除后需重新配对或填写访问令牌。').fontSize(13).fontColor($r('app.color.muted'))
-                Row({ space: 8 }) {
-                  Button('取消').type(ButtonType.Normal).enabled(!this.connecting).onClick(() => this.removeHostId = '')
-                  Button('确认移除').type(ButtonType.Normal).enabled(!this.connecting).onClick(() => { void this.removeHost(host.id); })
-                }
-              } else {
-                Row({ space: 8 }) {
-                  Button('连接').type(ButtonType.Normal).enabled(!this.connecting).onClick(() => { void this.connectHost(host); })
-                  Button('检测').id('probe_saved_' + host.id).type(ButtonType.Normal).enabled(!this.connecting)
-                    .onClick(() => this.openConnectionStatus(host))
-                  Button('移除').type(ButtonType.Normal).enabled(!this.connecting).onClick(() => this.removeHostId = host.id)
-                }
-              }
+              ForEach(group.hosts, (host: HostProfile) => {
+                this.savedHostCard(host)
+              }, (host: HostProfile) => host.id + ':' + host.addresses.join('|') + ':' + String(!!host.token))
             }.width('100%').alignItems(HorizontalAlign.Start)
-          }, (host: HostProfile) => host.id + ':' + host.addresses.join('|'))
+          }, (group: SavedHostGroup) => group.name + ':' + group.hosts.map(host => host.id).join('|'))
         }.alignItems(HorizontalAlign.Start).width('100%').padding(18).backgroundColor($r('app.color.surface')).borderRadius(20)
       }
       Row({ space: 8 }) {
@@ -3652,6 +3757,12 @@ struct Index {
         .fontSize(16).fontColor($r('app.color.muted')).width('100%')
       Text('重新打开应用后，可以补收网关仍保留的任务结果。')
         .fontSize(14).fontColor($r('app.color.muted')).width('100%')
+      Row({ space: 10 }) {
+        Text('审批、提问与任务结果').fontSize(15).fontColor($r('app.color.ink')).layoutWeight(1)
+        Button(this.messageNotices ? '关闭' : '开启').id('message_notices_toggle').type(ButtonType.Normal)
+          .enabled(this.messageNoticesReady && !this.messageNoticesSaving)
+          .onClick(() => { void this.changeMessageNotices(); })
+      }.width('100%')
       Text(this.notificationAllowed === undefined ? '正在读取或暂时无法读取权限' :
         this.notificationAllowed ? '系统已允许通知' : '系统尚未允许通知')
         .fontSize(15).fontColor($r('app.color.ink')).width('100%')

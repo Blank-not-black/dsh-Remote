@@ -1,17 +1,17 @@
 # HarmonyOS 自构建与签名
 
-[文档首页](README.md) · [工程说明](../harmonyos/README.md) · [客户端模块](modules/11-harmonyos-app.md)
+[文档首页](README.md) · [旧版工程说明](../harmonyos/README.md) · [客户端模块](modules/11-harmonyos-app.md)
 
 ## 工程与产物边界
 
-仓库提供 ArkTS/ArkUI 工程 `harmonyos/`，bundle 为 `com.dshremote.app`。截至本轮源码核对（2026-10-12），manifest 为 `versionName:0.6.26`、`versionCode:6269`，目标 SDK `26.0.0`、兼容 SDK `6.1.1(24)`。这些是配置值，不是本轮构建或设备兼容性实测结果。
+鸿蒙重写候选工程位于 `harmonyos-next/`，bundle 为 `com.dshremote.app`。当前开发版为 `0.6.27-rc.1`（`versionCode:6270`），目标 SDK `26.0.1`，兼容 SDK `6.1.0(23)`。旧版工程位于 `harmonyos/`，版本为 `0.6.26`（`versionCode:6269`），使用同一 bundle。
 
 根 `npm run release` 与当前 GitHub release workflow 不构建 HAP，也不更新鸿蒙 manifest。不能把根项目 `0.7.4` 当作 HAP 版本，不能把 APK 当成鸿蒙安装包。当前没有仓库级 `build-harmonyos-local.ps1` 或 HAP 校验脚本，历史环境中的个人脚本不作为克隆后的可用命令。
 
 ## 准备环境
 
 1. 安装支持工程目标 SDK 的 DevEco Studio 与官方 SDK/Node/Hvigor 工具链。
-2. 打开 `harmonyos/`，按 IDE 提示同步已有工程依赖；不添加第三方运行时包。
+2. 打开 `harmonyos-next/`，按 IDE 提示同步已有工程依赖。
 3. 阅读[目录守则](../harmonyos/AGENTS.md)。`build.cmd`、`local.properties` 和签名材料属于本机配置。
 4. 如使用 CLI，在 `local.properties` 写入本机 SDK 路径，文件保持被忽略。不要复制旧报告中的个人机器路径。
 
@@ -25,7 +25,7 @@
 set "DEVECO=<DevEco Studio 安装目录>"
 set "PATH=%DEVECO%\jbr\bin;%DEVECO%\tools\node;%PATH%"
 set "DEVECO_SDK_HOME=%DEVECO%\sdk"
-cd /d "<仓库根目录>\harmonyos"
+cd /d "<仓库根目录>\harmonyos-next"
 "%DEVECO%\tools\hvigor\bin\hvigorw.bat" assembleHap --mode module -p module=entry@default -p product=default
 ```
 
@@ -48,6 +48,10 @@ hdc shell aa start -a EntryAbility -b com.dshremote.app
 ```
 
 安装成功后再验证实际应用版本、配对和功能。侧载签名的设备授权/有效期由自己的证书与 profile 决定。
+
+### 覆盖旧版
+
+准备与旧安装签名身份一致的候选 HAP，并核对候选的版本号高于设备上的旧安装。使用 `hdc install -r` 保留应用沙箱，再启动客户端核对当前主机和旧地址。签名不匹配时系统会拒绝覆盖，仍可用另一个测试包名做并装验证。 [华为 Bundle Manager 工具说明](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/bm-tool/)
 
 ## 真机验收
 

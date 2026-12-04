@@ -8,6 +8,7 @@ import { PluginTicket, readPluginTicket } from './Plugins';
 import { ForkReceiptReference, readForkReceipts } from './TurnBranches';
 import { ScheduleReference, scheduleReference } from './HostSchedule';
 import { validHandoffClientId } from './Handoff';
+import { readLegacyHosts } from './LegacyHosts';
 
 export interface Connection {
   address: string;
@@ -24,6 +25,8 @@ export interface Pairing {
 export interface HostProfile extends Pairing {
   id: string;
   lastAddress?: string;
+  note?: string;
+  group?: string;
 }
 
 export interface SavedHosts {
@@ -101,11 +104,33 @@ export class ConnectionStore {
       return saved;
     }
     const legacy = await storage.get('connection', '');
-    if (typeof legacy !== 'string' || !legacy) return { profiles: [], activeId: '' };
-    const saved = JSON.parse(legacy) as Connection;
-    const connection = createConnection(saved.address, saved.token);
-    const host = newHost({ addresses: [connection.address], token: connection.token });
-    return { profiles: [host], activeId: host.id };
+    if (typeof legacy === 'string' && legacy) {
+      const saved = JSON.parse(legacy) as Connection;
+      const connection = createConnection(saved.address, saved.token);
+      const host = newHost({ addresses: [connection.address], token: connection.token, relayPairing: saved.relayPairing });
+      const state: SavedHosts = { profiles: [host], activeId: host.id };
+      await this.save(state);
+      return state;
+    }
+    return await this.loadLegacyHosts();
+  }
+
+  private async loadLegacyHosts(): Promise<SavedHosts> {
+    const legacy = await preferences.getPreferences(this.context, 'dsh_remote');
+    const hosts = await legacy.get('servers_v2', '');
+    if (typeof hosts !== 'string' || !hosts) return { profiles: [], activeId: '' };
+    const selected = await legacy.get('active_server_id', '');
+    const state = readLegacyHosts(hosts, typeof selected === 'string' ? selected : '', normalizeConnectionAddress);
+    const active = state.profiles.find(row => row.id === state.activeId && !!row.token);
+    if (active && await legacy.get('peak_remind', '') === '1') {
+      const peak = await preferences.getPreferences(this.context, 'remote_peak_reminders');
+      if (await peak.get(active.id, 0) === 0) {
+        await peak.put(active.id, Date.now());
+        await peak.flush();
+      }
+    }
+    await this.save(state);
+    return state;
   }
 
   async save(state: SavedHosts): Promise<void> {
@@ -128,13 +153,30 @@ export class ConnectionStore {
 
   async loadSendPreference(): Promise<SendPreference> {
     const storage = await preferences.getPreferences(this.context, 'remote_connection');
-    const value = await storage.get('send_preference', 'off');
-    return value === 'queue' || value === 'steer' ? value : 'off';
+    const value = await storage.get('send_preference', '');
+    if (value === 'queue' || value === 'steer' || value === 'off') return value;
+    const legacy = await preferences.getPreferences(this.context, 'dsh_remote');
+    if (await legacy.get('steer_sending_enabled', '') !== '1') return 'off';
+    return await legacy.get('busy_send_mode', '') === 'steer' ? 'steer' : 'queue';
   }
 
   async saveSendPreference(value: SendPreference): Promise<void> {
     const storage = await preferences.getPreferences(this.context, 'remote_connection');
     await storage.put('send_preference', value);
+    await storage.flush();
+  }
+
+  async loadMessageNotices(): Promise<boolean> {
+    const storage = await preferences.getPreferences(this.context, 'remote_connection');
+    const value = await storage.get('message_notices', '');
+    if (typeof value === 'boolean') return value;
+    const legacy = await preferences.getPreferences(this.context, 'dsh_remote');
+    return await legacy.get('notify_enabled', '') !== '0';
+  }
+
+  async saveMessageNotices(enabled: boolean): Promise<void> {
+    const storage = await preferences.getPreferences(this.context, 'remote_connection');
+    await storage.put('message_notices', enabled);
     await storage.flush();
   }
 
