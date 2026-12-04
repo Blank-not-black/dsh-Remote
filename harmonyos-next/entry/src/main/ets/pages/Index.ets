@@ -42,6 +42,8 @@ import { SessionSort, arrangeSessions, sessionIds, sessionTime } from '../servic
 import { PENDING_NOTICE_KEY, TASK_NOTICE_KEY, PendingNoticeTarget, TaskNoticeTarget,
   parsePendingNotice, parseTaskNotice, requestForPendingNotice } from '../services/PendingNoticeTarget';
 import { RemoteNotices } from '../services/RemoteNotices';
+import { PeakReminderDevice } from '../services/PeakReminderDevice';
+import { PeakReminders, PeakReminderView } from '../services/PeakReminders';
 import { TaskReminders, TaskResult } from '../services/TaskReminders';
 import { TaskCheckpointStore } from '../services/TaskCheckpointStore';
 import { HostEventResume } from '../services/HostEventResume';
@@ -302,6 +304,7 @@ struct Index {
   @State private notificationAllowed: boolean | undefined = undefined;
   @State private notificationBusy: boolean = false;
   @State private notificationFeedback: string = '';
+  @State private peakReminder: PeakReminderView = { ready: false, enabled: false, phase: '', next: '', status: '' };
   @State private showSessionActions: boolean = false;
   @State private sessionActionBusy: boolean = false;
   @State private sessionActionUncertain: boolean = false;
@@ -347,6 +350,7 @@ struct Index {
 
   private store?: ConnectionStore;
   private notices?: RemoteNotices;
+  private peakReminders?: PeakReminders;
   private noticeTarget?: PendingNoticeTarget;
   private taskNoticeTarget?: TaskNoticeTarget;
   private readonly taskReminders: TaskReminders = new TaskReminders();
@@ -423,6 +427,7 @@ struct Index {
     this.store = new ConnectionStore(context);
     this.handoffIdentity = this.store.handoffClientId().catch(() => '');
     this.notices = new RemoteNotices(context);
+    this.peakReminders = new PeakReminders(new PeakReminderDevice(context), view => this.peakReminder = view);
     this.taskCheckpoint = new TaskCheckpointStore(context);
     void this.restoreSessionSort();
     void this.restoreSendPreference();
@@ -433,6 +438,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.peakReminders?.release();
     this.connectionGeneration++;
     this.handoffGeneration++;
     this.stopFeeds();
@@ -446,6 +452,7 @@ struct Index {
 
   onPageShow(): void {
     this.visible = true;
+    this.peakReminders?.setForeground(true);
     if (this.showNotificationSettings && !this.notificationBusy) void this.refreshNotificationPermission();
     if (this.gateway && this.connected) {
       if (this.showSchedule) this.scheduleRefresh++;
@@ -460,6 +467,7 @@ struct Index {
   onPageHide(): void {
     if (this.visible && !this.choosingImages && !this.imageTitle && !this.showFiles) this.publishActiveHandoff();
     this.visible = false;
+    this.peakReminders?.setForeground(false);
     this.heldSendMode = undefined;
     this.closeReferences();
     this.conversationGeneration++;
@@ -574,6 +582,7 @@ struct Index {
       this.taskRestoreHostId = saved.activeId;
       const host = saved.profiles.find(profile => profile.id === saved.activeId);
       if (host && !this.pairing) await this.connectHost(host);
+      else if (!host) this.peakReminders?.selectHost('');
     } catch {
       if (generation === this.connectionGeneration) this.errorText = '无法读取已保存的主机，请重新连接。';
     } finally {
@@ -652,6 +661,7 @@ struct Index {
   private async connectHost(host: HostProfile, preferred: string = host.lastAddress ?? ''): Promise<void> {
     if (this.connecting) return;
     this.resetConnection();
+    this.peakReminders?.selectHost(host.id);
     const generation = this.connectionGeneration;
     this.connecting = true;
     const addresses = host.addresses.includes(preferred) ?
@@ -719,6 +729,7 @@ struct Index {
         sessions.forEach(session => this.taskReminders.seed(session.sessionId, session.running === true));
       }
       this.connected = true;
+      this.peakReminders?.selectHost(saved.id, gateway);
       this.openTaskNotice();
       const registry = this.refreshWorkspaceRegistry();
       void this.initializeHandoff(gateway, saved.id, registry);
@@ -726,6 +737,9 @@ struct Index {
     } catch (error) {
       if (generation !== this.connectionGeneration) return;
       this.errorText = error instanceof GatewayError ? error.message : '连接失败，请重新尝试。';
+      if (error instanceof GatewayError && (error.status === 401 || error.status === 403)) {
+        this.peakReminders?.rejectHost();
+      }
       this.gateway?.close();
       this.gateway = undefined;
     } finally {
@@ -819,6 +833,7 @@ struct Index {
 
   private async disconnect(): Promise<void> {
     this.resetConnection();
+    this.peakReminders?.selectHost('');
     this.taskRestoreHostId = '';
     this.taskCheckpoint?.checkpoint();
     this.address = '';
@@ -917,6 +932,7 @@ struct Index {
       await this.continuationSave;
       await this.store?.saveContinuationReceipts(id, []).catch(() => {});
       await this.store?.savePluginTicket(id).catch(() => {});
+      await this.peakReminders?.forget(id).catch(() => {});
       await this.scheduleCheckpointSave;
       await this.store?.saveScheduleReference(id).catch(() => {});
       await this.handoffDismissWrites;
@@ -1040,6 +1056,7 @@ struct Index {
         '暂时无法打开通知设置。' : '可在系统通知设置中允许发送通知。';
     } finally {
       await this.refreshNotificationPermission();
+      this.peakReminders?.refresh();
       this.notificationBusy = false;
       this.openTaskNotice();
     }
@@ -3618,6 +3635,13 @@ struct Index {
 
   @Builder
   private notificationSettings() {
+    Scroll() {
+      this.notificationSettingsContent()
+    }.width('100%').height('100%').constraintSize({ maxWidth: 660 })
+  }
+
+  @Builder
+  private notificationSettingsContent() {
     Column({ space: 16 }) {
       Row({ space: 12 }) {
         Button('返回').id('close_notification_settings').type(ButtonType.Normal).borderRadius(12)
@@ -3640,7 +3664,30 @@ struct Index {
       }
       Button('系统通知设置').id('system_notification_settings').type(ButtonType.Normal)
         .enabled(!this.notificationBusy).onClick(() => { void this.changeNotificationPermission(true); })
-    }.width('100%').height('100%').constraintSize({ maxWidth: 660 }).alignItems(HorizontalAlign.Start).padding(18)
+      if (this.connected) {
+        Divider()
+        Row({ space: 12 }) {
+          Text('峰谷提醒').fontSize(20).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.ink')).layoutWeight(1)
+          Button(this.peakReminder.enabled ? '关闭' : '开启').id('peak_reminder_toggle').type(ButtonType.Normal)
+            .enabled(this.peakReminder.ready).onClick(() => this.peakReminders?.setEnabled(!this.peakReminder.enabled))
+        }.width('100%')
+        Text('使用当前主机 dsh-cost-meter 的峰谷规则。').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+        Text(this.peakReminder.status).id('peak_reminder_status').fontSize(15).fontColor($r('app.color.ink')).width('100%')
+        if (this.peakReminder.enabled) {
+          if (this.peakReminder.phase) {
+            Text(this.peakReminder.phase).id('peak_reminder_phase').fontSize(14)
+              .fontColor($r('app.color.ink')).width('100%')
+          }
+          if (this.peakReminder.next) {
+            Text(this.peakReminder.next).id('peak_reminder_next').fontSize(14)
+              .fontColor($r('app.color.muted')).width('100%')
+          }
+          Button('刷新规则').id('peak_reminder_refresh').type(ButtonType.Normal)
+            .onClick(() => this.peakReminders?.refresh())
+        }
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(18)
   }
 
   @Builder

@@ -102,6 +102,7 @@ dshremote://pair?token=<token>&server=<url-1>&server=<url-2>...
 | `GET /stats/summary?days=N` | Token 汇总 | Bearer token。返回按北京时间划分的 `days`，包含日期、总量、峰谷和按模型聚合，费用使用网关的已知价格估算 |
 | `GET /stats/detail?date=YYYY-MM-DD` | 单日小时明细 | Bearer token。返回 24 个北京时间小时及主机给出的峰谷分类，客户端会核对返回日期 |
 | `POST /stats/ingest` | Plugin 用量事件入队 | Bearer token。网关按会话与事件序号去重处理 |
+| `GET /remote/api/insights/peak-reminders` | 主机峰谷时间表 | Bearer token。投影 `dsh-cost-meter` 公开的切换时刻、通知时刻、规则有效期和当前峰谷时间线，提醒方向由主机控制 |
 | `GET /remote/api/plugins/state` | 主机插件信息 | 返回 profile、配置版本、读写权限、插件清单与最近任务 |
 | `GET /remote/api/plugins/market/indexes`、`GET /remote/api/plugins/market` | 主机配置的市场 | 分页继续使用返回的 `nextOffset` 和 `fetchedAt` |
 | `GET /remote/api/plugins/details`、`GET /remote/api/plugins/readme` | 包版本详情及包级说明 | 安装或更新使用主机确认的精确版本 |

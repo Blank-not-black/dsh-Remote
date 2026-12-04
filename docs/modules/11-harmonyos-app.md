@@ -35,6 +35,7 @@
 | `services/Gateway.ets` | 网关健康检查、Bearer RPC、操作回执、`/api/respond`、WebSocket 握手凭证和长轮询请求 |
 | `components/ConnectionStatusPage.ets`、`services/GatewayStatus.ets` | 连接检测、网关到 DSH 的状态、设备凭据、双通道状态及本机摘要 |
 | `components/UsageStatsPage.ets`、`services/UsageStats.ets` | 最近 7、30、90 日 Token、单日模型与小时明细、网关费用估算 |
+| `services/PeakSchedule.ets`、`services/PeakReminders.ets`、`services/PeakReminderDevice.ets` | 校验主机峰谷时间表、显示当前峰谷、系统代理提醒与前台通知 |
 | `components/PluginCenterPage.ets`、`services/Plugins.ets` | 主机插件清单、市场与精确版本查询、安装或更新预检、启停、卸载、操作记录与备份恢复 |
 | `services/RelayPairing.ets`、`services/RelayChannel.ets` | 导入 v2 中转配对文件，校验外层证书域名与内层 TLS 1.3 证书指纹 |
 | `services/RelayHttp.ets`、`services/RelayResponseReader.ets` | 加密通道内的网关 HTTP 请求、二进制响应和分帧校验 |
@@ -63,6 +64,12 @@
 使用 DevEco Studio 打开 `harmonyos-next/`，也可以按[构建指南](../harmonyos-self-build.md)调用 Hvigor，将工作目录换成 `harmonyos-next/`。本工程目标 SDK 为 `26.0.1`，兼容配置为 `6.1.0(23)`。开发 HAP 的版本号、签名和从旧版覆盖升级的策略需在分发前验收。
 
 从会话列表点「插件」，可查看当前主机的 DSH profile、插件启用与运行状态、市场目录和操作记录。安装、更新和卸载使用主机预检，若预检列出发布年龄豁免或规则调整，需逐次明确批准。应用按已保存主机记录操作编号，断线或关闭应用后可用同一编号核对或重试。恢复备份仅对主机标记可恢复的失败或中断任务开放。
+
+在会话列表「通知」页可为当前主机开启峰谷提醒。策略由 DSH 的 `dsh-cost-meter` 提供，应用在前台每五分钟、回到前台或手动刷新时读取规则，显示按北京时间计算的当前峰谷和下一次提醒。临时断线时继续使用仍有效的时间表。主机关闭规则、连接权限被拒绝、切换主机或关闭本机提醒时清理原调度。
+
+设备授予代理提醒能力时，客户端把最近最多 30 个事件交给系统定时。代理提醒被限制时，页面显示前台投递状态，应用在前台使用系统通知并在三十分钟内补发最近一次未投递的切换。应用持久化待投递和已处理标记。代理提醒受设备和应用签名授权约束，实际后台投递需真机验收。详见[华为代理提醒指南](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/agent-powered-reminder)。
+
+HarmonyOS 7 无窗口模拟器验证了前台系统通知、断网缓存、冷启动恢复开关、通知去重及主机关停后清理。当前侧载测试包使用前台投递路径。
 
 已在 HarmonyOS 7 26.0.1 的无窗口模拟器安装并启动开发 HAP。采用预填测试地址、令牌和文本的同源联调包，通过隔离运行的仓库网关和模拟 DSH 上游验证鉴权、会话列表、历史、发送和无需手动刷新的延迟回复。另验证了指定工作区及 Agent 类型创建、审批允许一次、单选和多选回答，以及待处理请求重连恢复和主机撤销。
 

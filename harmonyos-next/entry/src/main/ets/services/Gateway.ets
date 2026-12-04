@@ -30,6 +30,7 @@ import { CredentialStatus, GatewayStatus, WireGatewayHealth, failedGateway,
   readGatewayStatus, verifiedGateway } from './GatewayStatus';
 import { UsageDetail, UsageSummary, WireUsageDetail, WireUsageSummary,
   readUsageDetail, readUsageSummary, usageDate } from './UsageStats';
+import { PeakSchedule, readPeakSchedule } from './PeakSchedule';
 import { PluginDetails, PluginIndexes, PluginIntent, PluginJob, PluginMarketPage, PluginPlan, PluginState, PluginTicket,
   matchingPluginJob, pluginName, pluginVersion, validPluginPlan } from './Plugins';
 import { ChangeDiff, ChangeFile, ChangeSummary, TurnChange, WireChangeDiff, WireChangeSummary,
@@ -899,6 +900,14 @@ export class Gateway {
     const detail = readUsageDetail(wire, date);
     if (!detail) throw new GatewayError('网关返回的用量明细与所选日期不符，或格式有误。');
     return detail;
+  }
+
+  async peakReminderSchedule(): Promise<PeakSchedule> {
+    const wire = await this.request<PeakSchedule>('/remote/api/insights/peak-reminders', http.RequestMethod.GET,
+      undefined, 23000, true, 128 * 1024);
+    const schedule = readPeakSchedule(wire, Date.now());
+    if (!schedule) throw new GatewayError('主机返回了无效或过期的峰谷时间表。');
+    return schedule;
   }
 
   async pluginState(): Promise<PluginState> {
