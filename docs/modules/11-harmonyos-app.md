@@ -30,6 +30,8 @@
 | `components/MarkdownView.ets` | ArkUI 对话排版、可横滑的表格与代码块、块级剪贴板反馈 |
 | `components/ReferenceSuggestions.ets`、`services/ComposerReferences.ets` | 文件与会话候选、光标处的引用替换、路径引号和主机会话标记校验 |
 | `services/VoiceDictation.ets` | 普通话离线转写、麦克风权限与释放、将确认后的转写插入草稿 |
+| `components/CommunityPage.ets`、`services/Community.ets`、`services/CommunityJournal.ets` | 公告和往期记录、单选与混合问卷、按主机记录投票回执、反馈提交 |
+| `components/CommunityPage.ets`、`services/Community.ets`、`services/CommunityJournal.ets` | 当前主机公告、往期和已读状态、投票与问卷、反馈及提交状态 |
 | `services/ChatImageFormat.ets`、`services/ChatImages.ets` | 会话图引用、草稿图格式检查、系统文件读取与 PixelMap 预览 |
 | `components/HostFilesPage.ets` | 主机目录、文本与 Markdown 预览、上传与下载进度以及文件选择和保存 |
 | `services/ConnectionStore.ets`、`services/LegacyHosts.ets` | 地址规范化、配对链接、多主机与加密配对保存、旧版主机与连接偏好迁移 |
@@ -88,6 +90,12 @@ HarmonyOS 7 无窗口模拟器验证了前台系统通知、断网缓存、冷�
 会话编辑器中的「语音输入」使用系统离线语音服务识别普通话。点「开始录音」才申请麦克风权限。停止后可编辑识别结果，点「插入草稿」才写入原会话，发送仍需点发送按钮。录音和未确认的转写只在内存中暂存。返回、切换会话或退到后台会结束录音并丢弃未确认的内容。
 
 无窗口模拟器验证了系统麦克风授权弹窗、明确拒绝后的提示、原草稿完整保留，以及返回键退出语音页。服务测试覆盖音频分块、超时、晚到回调与资源释放。实际语音识别需在支持的华为设备验收。[华为语音识别调试说明](https://developer.huawei.com/consumer/cn/doc/harmonyOS-faqs/core-speech-kit-troubleshooting-0001/)
+
+从会话列表打开「公告」可浏览当前主机的公开公告和本机保存的往期记录。公告按客户端版本、发布时间和有效期筛选，正文可以包含可展开章节。每个主机分别保存历史、已读状态和投票回执。往期公告仍可查看，关闭或已下架的投票无法提交。
+
+投票沿用网关的 `POST /feedback`，支持旧单选和新版的单选、多选、文字题组合。客户端在发送前记录待确认状态，网关确认后保存回执。结果不明确时保留状态，避免重新进入页面后重复发送；本机只保存回执和旧单选的选项标识。普通反馈支持问题、建议和其他分类，正文上限为 20000 个 UTF-16 单元。只有显式打开开关才附加网关诊断摘要。节流、拒绝和不确定响应均保留当前表单，用户可以复制全文。
+
+无窗口模拟器使用回环网关和隔离收集器验证了公告正文展开、混合问卷、应用重启后的下架公告和回执恢复、旧单选投票、反馈限流保留原文，以及默认不附加网关诊断。测试包用夹具按钮填入测试文本，收集器记录用于核对实际请求。
 
 支持手动填写、使用系统扫码界面或粘贴配对链接添加网关。系统打开 `dshremote://pair` 时，客户端列出二维码中的网关地址，用户确认后才连接。首个地址优先，健康检查失败时尝试同一配对的备用地址。客户端通过无凭据的健康检查选定返回 DSH Remote 状态的地址，再发送访问令牌。主机列表保留已认证的地址和令牌，同一地址使用不同令牌时分别保存。断开保留主机，移除主机会清除保存的凭据。
 

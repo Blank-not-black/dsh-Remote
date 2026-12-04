@@ -10,6 +10,8 @@ import type { Connection } from '../services/ConnectionStore';
 import { ConnectionStatusPage } from '../components/ConnectionStatusPage';
 import { UsageStatsPage } from '../components/UsageStatsPage';
 import { PluginCenterPage } from '../components/PluginCenterPage';
+import { CommunityPage } from '../components/CommunityPage';
+import { CommunityJournal } from '../services/CommunityJournal';
 import type { PluginTicket } from '../services/Plugins';
 import { RelayPairingReview, readRelayPairingFile } from '../services/RelayPairing';
 import { AgentPreset, EventChannel, Gateway, GatewayError, HistoryPage, Session, SessionEvent, Workspace } from '../services/Gateway';
@@ -252,6 +254,8 @@ struct Index {
   @State private showSchedule: boolean = false;
   @State private showUsage: boolean = false;
   @State private showPlugins: boolean = false;
+  @State private showCommunity: boolean = false;
+  @State private communityBack: number = 0;
   @State private pluginsBack: number = 0;
   private pluginHostId: string = '';
   @State private usageBack: number = 0;
@@ -550,6 +554,10 @@ struct Index {
     }
     if (this.showPlugins) {
       this.pluginsBack++;
+      return true;
+    }
+    if (this.showCommunity) {
+      this.communityBack++;
       return true;
     }
     if (this.reviewTurn !== undefined) {
@@ -879,6 +887,7 @@ struct Index {
     this.showSchedule = false;
     this.showUsage = false;
     this.showPlugins = false;
+    this.showCommunity = false;
     this.pluginHostId = '';
     this.scheduleCheckpointReady = false;
     this.scheduleReference = undefined;
@@ -1022,6 +1031,8 @@ struct Index {
       await this.continuationSave;
       await this.store?.saveContinuationReceipts(id, []).catch(() => {});
       await this.store?.savePluginTicket(id).catch(() => {});
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+      if (context) new CommunityJournal(context.filesDir, id).clear();
       await this.pendingNoticeWrites;
       await this.store?.savePendingNoticeCheckpoint(id).catch(() => {});
       await this.peakReminders?.forget(id).catch(() => {});
@@ -1064,7 +1075,8 @@ struct Index {
     }
     if (!this.connected || this.statusConnection || !this.visible || !this.pendingReady || this.pendingBusy ||
       this.showGoals || this.showQueue || this.forkChoice ||
-      this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule || this.showUsage || this.showPlugins ||
+      this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule || this.showUsage ||
+      this.showPlugins || this.showCommunity ||
       this.reviewTurn !== undefined ||
       this.imageTitle || this.choosingImages) return;
     this.noticeTarget = undefined;
@@ -1094,7 +1106,7 @@ struct Index {
     }
     if (!this.connected || this.statusConnection || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels ||
       this.showGoals || this.showQueue || this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule ||
-      this.showUsage || this.showPlugins ||
+      this.showUsage || this.showPlugins || this.showCommunity ||
       this.reviewTurn !== undefined ||
       this.forkChoice || this.notificationBusy ||
       this.imageTitle || this.choosingImages || this.sending || this.sendUncertain || this.createBusy ||
@@ -1189,6 +1201,7 @@ struct Index {
     try {
       this.pairing = parsePairingLink(link);
       this.closeVoice();
+      this.showCommunity = false;
       this.cancelRelayPairing();
       this.pairingInput = '';
       this.showPairingInput = false;
@@ -1410,7 +1423,7 @@ struct Index {
   private canOpenHandoff(): boolean {
     return this.visible && this.connected && !this.showArchived && !this.active && !this.showSearch && !this.showCreate &&
       !this.showPending && !this.showFiles && !this.showWorkspaceManager && !this.showSchedule && !this.showUsage && !this.showPlugins &&
-      !this.showNotificationSettings && !this.pairing && !this.relayReview;
+      !this.showCommunity && !this.showNotificationSettings && !this.pairing && !this.relayReview;
   }
 
   private async openHandoff(pointer: HandoffPointer): Promise<void> {
@@ -1625,6 +1638,12 @@ struct Index {
   private closePlugins(): void {
     this.showPlugins = false;
     this.pluginHostId = '';
+    this.openPendingNotice();
+    this.openTaskNotice();
+  }
+
+  private closeCommunity(): void {
+    this.showCommunity = false;
     this.openPendingNotice();
     this.openTaskNotice();
   }
@@ -4080,6 +4099,8 @@ struct Index {
           .enabled(!this.sending && !this.sendUncertain).onClick(() => this.showUsage = true)
         Button('插件').id('open_plugins').type(ButtonType.Normal)
           .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openPlugins())
+        Button('公告').id('open_community').type(ButtonType.Normal)
+          .enabled(!this.sending && !this.sendUncertain).onClick(() => this.showCommunity = true)
         if (this.archivesKnown) {
           Button(this.showArchived ? '日常会话' : '已归档').id('toggle_archived').type(ButtonType.Normal)
             .onClick(() => this.showArchived = !this.showArchived)
@@ -4727,6 +4748,9 @@ struct Index {
       } else if (this.showPlugins && this.gateway) {
         PluginCenterPage({ connection: this.gateway.connection, backSignal: this.pluginsBack, onExit: () => this.closePlugins(),
           onLoadTicket: () => this.loadPluginTicket(), onSaveTicket: ticket => this.savePluginTicket(ticket) })
+      } else if (this.showCommunity && this.gateway) {
+        CommunityPage({ connection: this.gateway.connection, hostId: this.activeHostId,
+          backSignal: this.communityBack, onExit: () => this.closeCommunity() })
       } else if (this.reviewTurn !== undefined && this.gateway && this.active) {
         TurnChangesPage({ connection: this.gateway.connection, sessionId: this.active.sessionId, changes: this.turnChanges,
           initialTurn: this.reviewTurn, backSignal: this.reviewBack, onExit: () => this.closeTurnChanges() })

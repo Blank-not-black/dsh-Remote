@@ -36,6 +36,8 @@ import { PluginDetails, PluginIndexes, PluginIntent, PluginJob, PluginLockReview
 import { ChangeDiff, ChangeFile, ChangeSummary, TurnChange, WireChangeDiff, WireChangeSummary,
   changesRoute, readChangeDiff, readChangeSummary } from './TurnChanges';
 import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
+import { ANNOUNCEMENT_BYTES, Announcement, AnnouncementFeed, FeedbackOutcome, FeedbackReply, FeedbackSubmission,
+  WireAnnouncement, feedbackOutcome, readAnnouncements } from './Community';
 
 export interface Session extends CatalogSession, HandoffSession {
   title?: string;
@@ -583,7 +585,7 @@ export class Gateway {
   }
 
   private async exchange(route: string, options: http.HttpRequestOptions,
-    authenticated: boolean = true, range?: DownloadRange): Promise<GatewayResponse> {
+    authenticated: boolean = true, range?: DownloadRange, readErrorResponse: boolean = false): Promise<GatewayResponse> {
     if (this.closed) {
       throw new GatewayError('连接已关闭。');
     }
@@ -597,6 +599,7 @@ export class Gateway {
     try {
       const response = await this.exchangeTransport(route, options, headers);
       const status = response.responseCode;
+      if (readErrorResponse) return response;
       if (status === 401 || status === 403) {
         throw new GatewayError('网关拒绝了访问，请核对令牌或设备权限。', true, status);
       }
@@ -640,6 +643,25 @@ export class Gateway {
       if (this.requests.delete(request)) {
         request.destroy();
       }
+    }
+  }
+
+  async announcements(appVersion: string): Promise<Announcement[]> {
+    const result = await this.request<AnnouncementFeed | WireAnnouncement | WireAnnouncement[]>('/announcements.json',
+      http.RequestMethod.GET, undefined, 12000, false, ANNOUNCEMENT_BYTES);
+    if (!result || typeof result !== 'object') throw new GatewayError('网关返回了无法读取的公告。');
+    return readAnnouncements(result, Date.now(), appVersion);
+  }
+
+  async submitCommunity(payload: FeedbackSubmission): Promise<FeedbackOutcome> {
+    try {
+      const response = await this.exchange('/feedback', { method: http.RequestMethod.POST, extraData: JSON.stringify(payload),
+        expectDataType: http.HttpDataType.STRING, readTimeout: 40000, maxLimit: 64 * 1024 }, true, undefined, true);
+      let data: FeedbackReply | undefined;
+      try { data = this.decode<FeedbackReply>(response); } catch (_error) {}
+      return feedbackOutcome(response.responseCode, data);
+    } catch (_error) {
+      return feedbackOutcome(0);
     }
   }
 
