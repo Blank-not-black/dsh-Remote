@@ -59,7 +59,7 @@ interface LivePayload extends AssistantSnapshot {
   event?: LiveSessionEvent;
   replay?: boolean;
   key?: string;
-  value?: PlanProjection | GoalWire | null;
+  value?: PlanProjection | GoalWire | number | null;
   seq?: number;
   items?: QueueRow[];
   running?: boolean;

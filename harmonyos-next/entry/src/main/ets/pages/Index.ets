@@ -55,6 +55,8 @@ import { HandoffPointer, freshHandoff, handoffEligible, handoffKey, handoffPubli
 import { DeliveredFile, DeliveryDirectory, DeliveryNotice, deliveryDirectory, deliveryNotice, deliveryTarget,
   distinctDeliveries } from '../services/Deliverables';
 import type { HostFileLink } from '../services/HostFiles';
+import { ContinuationProjection, ContinuationReceipt, TurnFailure, continuationProjection, mergeContinuation,
+  turnFailure } from '../services/Continuation';
 
 interface Message extends SearchableMessage {
   user: boolean;
@@ -66,6 +68,14 @@ interface ChatRow {
   seq: number;
   message?: Message;
   delivery?: boolean;
+  failure?: TurnFailure;
+}
+
+interface ContinuationRun {
+  sessionId: string;
+  ending: number;
+  receiptId?: string;
+  phase: 'submitting' | 'checking' | 'unknown' | 'accepted';
 }
 
 interface SessionDraft {
@@ -201,6 +211,9 @@ struct Index {
   private reviewAnchorIndex: number = 0;
   @State private forkChoice?: ForkChoice = undefined;
   @State private forkRuns: ForkRun[] = [];
+  @State private continuation?: ContinuationProjection = undefined;
+  @State private continuationRuns: ContinuationRun[] = [];
+  @State private continuationReady: boolean = false;
   @State private archivedIds: string[] = [];
   @State private archivesKnown: boolean = false;
   @State private pinnedIds: string[] | undefined = undefined;
@@ -350,6 +363,8 @@ struct Index {
   private sendPreferenceSave: Promise<void> = Promise.resolve();
   private sendTouch?: SendTouch;
   private cancelledSendTouch: boolean = false;
+  private continuationSave: Promise<void> = Promise.resolve();
+  private readonly failures: Map<number, TurnFailure> = new Map();
   private eventGeneration: number = 0;
   private feeds: EventFeed[] = [];
   private muxMode: EventMode = 'connecting';
@@ -639,12 +654,17 @@ struct Index {
       this.token = '';
       this.sessions = sessions;
       const savedTask = this.taskRestoreHostId === saved.id ? await this.taskCheckpoint?.load(saved.id) : undefined;
-      await this.forkSave;
+      await Promise.all([this.forkSave, this.continuationSave]);
       if (generation !== this.connectionGeneration) return;
+      const continuationLoad = this.store?.loadContinuationReceipts(saved.id).catch(() => undefined);
       const forkReceipts = await this.store?.loadForkReceipts(saved.id).catch(() => []);
+      const continuations = await continuationLoad;
       if (generation !== this.connectionGeneration) return;
       this.forkRuns = (forkReceipts ?? []).map((receipt): ForkRun => ({ sourceId: receipt.sourceId,
         atSeq: receipt.atSeq, receiptId: receipt.receiptId, phase: 'unknown' }));
+      this.continuationRuns = (continuations ?? []).map((row): ContinuationRun => ({ sessionId: row.sessionId,
+        ending: row.ending, receiptId: row.receiptId, phase: row.accepted ? 'accepted' : 'unknown' }));
+      this.continuationReady = continuations !== undefined;
       await this.loadScheduleCheckpoint(gateway, saved.id);
       if (generation !== this.connectionGeneration) return;
       this.taskRestoreHostId = '';
@@ -704,6 +724,8 @@ struct Index {
     this.sessions = [];
     this.confirmedBranches = [];
     this.forkRuns = [];
+    this.continuationRuns = [];
+    this.continuationReady = false;
     this.archivedIds = [];
     this.archivesKnown = false;
     this.pinnedIds = undefined;
@@ -780,6 +802,8 @@ struct Index {
       await this.forkSave.then(async () => {
         await this.store?.saveForkReceipts(id, []).catch(() => {});
       });
+      await this.continuationSave;
+      await this.store?.saveContinuationReceipts(id, []).catch(() => {});
       await this.scheduleCheckpointSave;
       await this.store?.saveScheduleReference(id).catch(() => {});
       await this.handoffDismissWrites;
@@ -1375,6 +1399,8 @@ struct Index {
     this.forkChoice = undefined;
     this.turnBranches.clear();
     this.turnResults = new Map();
+    this.continuation = undefined;
+    this.failures.clear();
     this.expandedTurnUsage = [];
     this.chatRows = [];
     this.deliveryCards = new Map();
@@ -1608,7 +1634,8 @@ struct Index {
 
   private canSendDraft(): boolean {
     return !!this.gateway && !!this.active && (!!this.draft.trim() || this.draftImages.length > 0) &&
-      !this.choosingImages && !this.sending && !this.sendUncertain && !this.isActiveReadOnly() && !this.activeSlash();
+      !this.choosingImages && !this.sending && !this.sendUncertain && !this.isActiveReadOnly() && !this.activeSlash() &&
+      this.activeContinuation()?.phase !== 'submitting';
   }
 
   private trackSendTouch(event: TouchEvent): void {
@@ -1687,6 +1714,122 @@ struct Index {
   private canFork(): boolean {
     return this.gateway?.supportsOperations === true && !!this.active && !this.isActiveReadOnly() &&
       (this.findListedSession(this.active.sessionId)?.formatStatus ?? this.active.formatStatus) !== 'migration-required';
+  }
+
+  private activeContinuation(): ContinuationRun | undefined {
+    return this.continuationRuns.find(row => row.sessionId === this.active?.sessionId);
+  }
+
+  private continuationAvailable(ending: number): boolean {
+    const session = this.active;
+    const run = this.activeContinuation();
+    return !!session && this.archivesKnown && this.continuationReady && this.gateway?.supportsContinuation === true &&
+      !this.isActiveReadOnly() &&
+      (this.findListedSession(session.sessionId)?.formatStatus ?? session.formatStatus) !== 'migration-required' &&
+      this.continuation?.ending === ending && !this.activeRunning() &&
+      (!run || (run.phase === 'accepted' && run.ending < ending));
+  }
+
+  private setContinuationRun(sessionId: string, next?: ContinuationRun): void {
+    const others = this.continuationRuns.filter(row => row.sessionId !== sessionId);
+    this.continuationRuns = next ? [...others, next] : others;
+  }
+
+  private saveContinuations(): Promise<void> {
+    const host = this.activeHostId;
+    const store = this.store;
+    if (!host || !store) return Promise.reject(new GatewayError('设备无法保存继续生成的操作编号。', true));
+    const settled: ContinuationReceipt[] = [];
+    const pending: ContinuationReceipt[] = [];
+    for (const row of this.continuationRuns) {
+      if (!row.receiptId) continue;
+      const reference: ContinuationReceipt = { sessionId: row.sessionId, ending: row.ending, receiptId: row.receiptId,
+        accepted: row.phase === 'accepted' };
+      (reference.accepted ? settled : pending).push(reference);
+    }
+    if (pending.length > 64) return Promise.reject(new GatewayError('请先核对已有的继续生成回执。', true));
+    const references = settled.concat(pending);
+    const write = this.continuationSave.then(() => store.saveContinuationReceipts(host, references));
+    this.continuationSave = write.catch(() => {});
+    return write;
+  }
+
+  private async continueTurn(ending: number): Promise<void> {
+    const gateway = this.gateway;
+    const session = this.active;
+    if (!gateway || !session || !this.continuationAvailable(ending) || !this.failures.has(ending) ||
+      this.sending || this.sendUncertain || this.activeSlash()) return;
+    const id = session.sessionId;
+    this.sessionNotice = '';
+    let receiptId: string | undefined;
+    this.setContinuationRun(id, { sessionId: id, ending: ending, phase: 'submitting' });
+    try {
+      await gateway.continueTurn(id, ending, async receipt => {
+        this.setContinuationRun(id, { sessionId: id, ending: ending, receiptId: receipt, phase: 'submitting' });
+        try {
+          await this.saveContinuations();
+        } catch {
+          throw new GatewayError('设备无法保存继续生成的操作编号，请重试。', true);
+        }
+        receiptId = receipt;
+      });
+      if (this.gateway === gateway) this.finishContinuation(id, ending, receiptId, true);
+    } catch (error) {
+      if (this.gateway !== gateway) return;
+      if (error instanceof GatewayError && error.rejected) {
+        if (receiptId) this.finishContinuation(id, ending, receiptId, false);
+        else {
+          this.setContinuationRun(id);
+          if (this.active?.sessionId === id) this.sessionNotice = error.message;
+        }
+      } else {
+        this.setContinuationRun(id, { sessionId: id, ending: ending, receiptId: receiptId, phase: 'unknown' });
+      }
+    }
+  }
+
+  private finishContinuation(id: string, ending: number, receiptId: string | undefined, accepted: boolean): void {
+    this.setContinuationRun(id, accepted ? { sessionId: id, ending: ending, receiptId: receiptId, phase: 'accepted' } : undefined);
+    void this.saveContinuations().catch(() => {});
+    if (this.active?.sessionId !== id) return;
+    const projection = this.continuation;
+    if (!accepted && projection?.ending === ending) this.continuation = { seq: projection.seq };
+    this.sessionNotice = accepted ? '主机已接受继续生成。' : '主机未接受继续生成，正在核对会话状态。';
+    void this.refreshHistory(false);
+    void this.refreshSessions(false);
+  }
+
+  private async verifyContinuation(): Promise<void> {
+    const gateway = this.gateway;
+    const run = this.activeContinuation();
+    if (!gateway || !run || run.phase !== 'unknown' || !run.receiptId) return;
+    const id = run.sessionId;
+    this.setContinuationRun(id, { sessionId: id, ending: run.ending, receiptId: run.receiptId, phase: 'checking' });
+    try {
+      const result = await gateway.continuationResult(run.receiptId);
+      if (this.gateway !== gateway) return;
+      if (result !== 'pending') {
+        this.finishContinuation(id, run.ending, run.receiptId, result === 'accepted');
+        return;
+      }
+    } catch {
+      // The saved receipt remains the only way to check this submission.
+    }
+    if (this.gateway !== gateway) return;
+    this.setContinuationRun(id, run);
+    if (this.active?.sessionId === id) void this.refreshHistory(false);
+  }
+
+  private canDismissContinuation(run?: ContinuationRun): boolean {
+    return !!this.continuation && run?.phase === 'unknown' && this.continuation.seq > run.ending &&
+      this.continuation.ending !== run.ending;
+  }
+
+  private dismissContinuation(): void {
+    const run = this.activeContinuation();
+    if (!run || !this.canDismissContinuation(run)) return;
+    this.setContinuationRun(run.sessionId);
+    void this.saveContinuations().catch(() => {});
   }
 
   private setForkRun(sourceId: string, next?: ForkRun): Promise<void> {
@@ -2371,6 +2514,10 @@ struct Index {
   }
 
   private applyHistory(page: HistoryPage, older: boolean, initial: boolean): void {
+    if (!older && page.projections) {
+      this.continuation = mergeContinuation(this.continuation,
+        continuationProjection(page.projections.asOfSeq, page.projections.values?.conversationContinuation));
+    }
     const previousTail = this.chatRows[this.chatRows.length - 1]?.seq ?? -1;
     const follow = !older && this.reviewTurn === undefined && !this.forkChoice &&
       !this.searchHistorySnippet && !this.showSearch && !this.showSubagents && !this.showPending &&
@@ -2391,6 +2538,8 @@ struct Index {
       this.planLog.add(event);
       const message = toMessage(event);
       if (message) rows.set(message.seq, message);
+      const failure = turnFailure(event.type, event.seq, event.data?.reason);
+      if (failure) this.failures.set(event.seq, failure);
       const change = turnChange(event.type, event.seq, event.data?.turn);
       if (change) changes.push(change);
       const delivery = deliveryNotice(event.type, event.seq, event.data?.turn, event.data?.callId, event.data?.files);
@@ -2420,7 +2569,11 @@ struct Index {
       this.deliveryCards = new Map(notices.map(notice => [notice.seq, notice]));
     }
     const deliveryRows = Array.from(this.deliveryCards.keys()).map((seq): ChatRow => ({ seq: seq, delivery: true }));
-    this.chatRows = chatRows.concat(results.map((result): ChatRow => ({ seq: result.atSeq }))).concat(deliveryRows)
+    const endings = results.map((result): ChatRow => ({ seq: result.atSeq, failure: this.failures.get(result.atSeq) }));
+    for (const failure of this.failures.values()) {
+      if (!this.turnResults.has(failure.seq)) endings.push({ seq: failure.seq, failure: failure });
+    }
+    this.chatRows = chatRows.concat(endings).concat(deliveryRows)
       .sort((left, right) => left.seq - right.seq);
     if (changes.length) this.turnChanges = mergeTurnChanges(this.turnChanges, changes);
     if (this.turnChanges.length) {
@@ -2612,12 +2765,20 @@ struct Index {
     this.applyGoalEvents(batch);
     this.applyQueueEvents(batch);
     this.updateSubagentRoster(batch);
+    if (batch.reset) this.continuation = undefined;
+    const activeId = this.active?.sessionId;
     let activity: Map<string, number> | undefined;
     let taskChanged = false;
     for (const frame of [...(batch.baseline ?? []), ...batch.frames]) {
       const payload = frame?.payload;
       const event = payload?.event;
       const id = payload?.sessionId;
+      if (activeId && id === activeId && payload?.type === 'session/projection' &&
+        payload.key === 'conversationContinuation' &&
+        (typeof payload.value === 'number' || payload.value === null || payload.value === undefined)) {
+        const ending = typeof payload.value === 'number' ? payload.value : undefined;
+        this.continuation = mergeContinuation(this.continuation, continuationProjection(payload.seq, ending), true);
+      }
       if (!this.restoringTaskCheckpoint && !batch.reset && batch.live &&
         payload?.replay !== true && payload?.type === 'session/event' && id && event) {
         const result = this.taskReminders.mux(id, event.type, event.seq, event.data?.reason?.kind);
@@ -2637,7 +2798,7 @@ struct Index {
     if (activity) this.turnTimes = activity;
     const sessionId = this.active?.sessionId;
     if (sessionId) this.applyPreview(batch, sessionId);
-    const reloadHistory = !!sessionId && (batch.resync || batch.frames.some(frame =>
+    const reloadHistory = !!sessionId && (batch.reset || batch.resync || batch.frames.some(frame =>
       frame?.payload?.type === 'session/event' && frame.payload.sessionId === sessionId &&
         !!frame.payload.event && !isAssistantChunk(frame.payload.event.type)));
     const titleChanged = batch.frames.some(frame => frame?.payload?.type === 'session/projection' && frame.payload.key === 'title');
@@ -3654,6 +3815,43 @@ struct Index {
   }
 
   @Builder
+  private failureCard(failure: TurnFailure) {
+    Column({ space: 6 }) {
+      Text('运行出错').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.danger'))
+      Text(failure.message).id('failure_text_' + failure.seq).fontSize(15).fontColor($r('app.color.ink'))
+        .width('100%').wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
+      if (failure.facts) Text(failure.facts).fontSize(13).fontColor($r('app.color.muted'))
+      if (this.continuationAvailable(failure.seq)) {
+        Button('继续生成').id('continue_turn_' + failure.seq).type(ButtonType.Normal)
+          .height(36).fontSize(14).enabled(!this.sending && !this.sendUncertain && !this.activeSlash())
+          .onClick(() => { void this.continueTurn(failure.seq); })
+      }
+    }.width('91%').constraintSize({ maxWidth: 580 }).padding(12).borderRadius(14)
+      .id('turn_failure_' + failure.seq).backgroundColor($r('app.color.surface')).alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private continuationStatus() {
+    if (this.activeContinuation()?.phase === 'unknown') {
+      Column({ space: 5 }) {
+        Text('继续生成的结果待确认。').id('continuation_unknown').fontSize(14).fontColor($r('app.color.danger'))
+        if (this.activeContinuation()?.receiptId) {
+          Text('操作编号 ' + this.activeContinuation()?.receiptId).id('continuation_id')
+            .fontSize(12).fontColor($r('app.color.muted'))
+          Button('核对结果').id('check_continuation').type(ButtonType.Normal).fontSize(13)
+            .onClick(() => { void this.verifyContinuation(); })
+        }
+        if (this.canDismissContinuation(this.activeContinuation())) {
+          Button('关闭提示').id('dismiss_continuation').type(ButtonType.Normal).fontSize(13)
+            .onClick(() => this.dismissContinuation())
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    } else if (this.activeContinuation()?.phase === 'submitting' || this.activeContinuation()?.phase === 'checking') {
+      Text('正在核对继续生成的回执…').id('continuation_working').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+    }
+  }
+
+  @Builder
   private conversation() {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
@@ -3756,6 +3954,7 @@ struct Index {
           })
         }.width('100%').alignItems(HorizontalAlign.Start)
       }
+      this.continuationStatus()
       List({ space: 10, scroller: this.scroller }) {
         if (this.hasOlder) {
           ListItem() {
@@ -3775,11 +3974,16 @@ struct Index {
             } else if (row.delivery) {
               this.deliveryCard(row.seq)
             } else {
-              TurnResultBar({ result: this.turnResults.get(row.seq), copyText: this.turnResultText(row.seq),
-                expanded: this.expandedTurnUsage.includes(row.seq),
-                forkAvailable: this.canFork() && this.turnResults.get(row.seq)?.assistantSeq !== undefined,
-                forkEnabled: !this.sending && !this.sendUncertain && !this.activeFork(),
-                onFork: () => this.chooseFork(row.seq), onToggle: () => this.toggleTurnUsage(row.seq) })
+              Column({ space: 8 }) {
+                if (row.failure) this.failureCard(row.failure)
+                if (this.turnResults.has(row.seq)) {
+                  TurnResultBar({ result: this.turnResults.get(row.seq), copyText: this.turnResultText(row.seq),
+                    expanded: this.expandedTurnUsage.includes(row.seq),
+                    forkAvailable: this.canFork() && this.turnResults.get(row.seq)?.assistantSeq !== undefined,
+                    forkEnabled: !this.sending && !this.sendUncertain && !this.activeFork(),
+                    onFork: () => this.chooseFork(row.seq), onToggle: () => this.toggleTurnUsage(row.seq) })
+                }
+              }.width('100%').alignItems(HorizontalAlign.Start)
             }
           }
         }, (row: ChatRow) => (this.active?.sessionId ?? '') + ':' + row.seq)

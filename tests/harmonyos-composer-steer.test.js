@@ -42,6 +42,7 @@ function setup() {
     gateway, active: { sessionId: 'a' }, visible: true,
     draft: 'fixture draft', draftImages: [], queueFeed: { sessions: [] }, sendPreference: 'off',
     activeRunning: () => false, isActiveReadOnly: () => false, activeSlash: () => undefined,
+    activeContinuation: () => undefined,
     openTaskNotice() {}, refreshHistory() {}, scroller: { scrollEdge() {} },
   })
   return { page, gateway, requests }

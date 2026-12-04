@@ -23,6 +23,7 @@ import { SubagentCatalog, WireSubagentCatalog, readSubagentCatalog } from './Sub
 import { TurnUsage, validBranchTarget, validForkReceiptId } from './TurnBranches';
 import { HandoffPointer, HandoffSession, readHandoff } from './Handoff';
 import type { WireDeliveryFile } from './Deliverables';
+import type { TurnEndReason } from './Continuation';
 import { ChangeDiff, ChangeFile, ChangeSummary, TurnChange, WireChangeDiff, WireChangeSummary,
   changesRoute, readChangeDiff, readChangeSummary } from './TurnChanges';
 import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
@@ -45,6 +46,7 @@ interface SessionProjectionValues {
   title?: string;
   plan?: PlanProjection | null;
   goal?: GoalWire | null;
+  conversationContinuation?: number | null;
 }
 
 interface SessionList {
@@ -165,6 +167,7 @@ interface ArchiveReply {
 interface HealthCapabilities {
   operations?: number | boolean;
   wsReplayReady?: number | boolean;
+  sessionContinuation?: number | boolean;
 }
 
 interface Health {
@@ -196,6 +199,7 @@ interface EventData extends LegacyAssistantData, PlanLogData {
   usage?: TurnUsage;
   files?: WireDeliveryFile[];
   cwd?: string;
+  reason?: TurnEndReason;
 }
 
 export interface SessionEvent extends PlanLogEvent {
@@ -212,7 +216,15 @@ export interface HistoryEntry {
 export interface HistoryPage extends AssistantSnapshot {
   events: HistoryEntry[];
   hasMore?: boolean;
+  projections?: SessionProjections;
 }
+
+interface ContinuationQuery {
+  sessionId: string;
+  ending: number;
+}
+
+export type ContinuationOutcome = 'accepted' | 'rejected' | 'pending';
 
 interface PollEvent {
   seq?: number;
@@ -479,6 +491,7 @@ export class Gateway {
   private readonly streamCancels: Set<() => void> = new Set();
   private readonly relay?: RelayHttp;
   private receipts: boolean = false;
+  private continuation: boolean = false;
   private replayReady: boolean = false;
   private closed: boolean = false;
 
@@ -495,6 +508,10 @@ export class Gateway {
 
   get supportsOperations(): boolean {
     return this.receipts;
+  }
+
+  get supportsContinuation(): boolean {
+    return this.receipts && this.continuation;
   }
 
   close(): void {
@@ -808,6 +825,8 @@ export class Gateway {
     }
     const operations = health.capabilities?.operations;
     this.receipts = operations === true || operations === 1;
+    const continuation = health.capabilities?.sessionContinuation;
+    this.continuation = continuation === true || continuation === 1;
     const replayReady = health.capabilities?.wsReplayReady;
     this.replayReady = replayReady === true || replayReady === 1;
   }
@@ -1016,6 +1035,24 @@ export class Gateway {
       return { phase: 'complete', sessionId: this.forkId(this.unwrap<Session>(receipt.result), sourceId) };
     }
     return { phase: receipt?.phase === 'rejected' && receipt.result?.result?.ok === false ? 'rejected' : 'pending' };
+  }
+
+  async continueTurn(sessionId: string, ending: number, onReceipt: (id: string) => Promise<void>): Promise<void> {
+    if (!this.supportsContinuation || !validBranchTarget(sessionId, ending)) {
+      throw new GatewayError('当前主机无法继续此回合。', true);
+    }
+    const query: ContinuationQuery = { sessionId: sessionId, ending: ending };
+    const result = await this.write<RespondReceipt>('session.continue', query, onReceipt);
+    if (result?.accepted !== true) throw new GatewayError('主机尚未确认继续生成。');
+  }
+
+  async continuationResult(id: string): Promise<ContinuationOutcome> {
+    if (!validForkReceiptId(id)) throw new GatewayError('继续生成的操作编号无效。');
+    const receipt = await this.request<Receipt>('/api/operations?id=' + id, http.RequestMethod.GET, undefined, 5000);
+    if (receipt?.id !== id || receipt.method !== 'session.continue') return 'pending';
+    if (receipt.phase === 'complete' && receipt.result?.result?.ok === true &&
+      this.unwrap<RespondReceipt>(receipt.result)?.accepted === true) return 'accepted';
+    return receipt.phase === 'rejected' && receipt.result?.result?.ok === false ? 'rejected' : 'pending';
   }
 
   async searchSessions(query: string): Promise<SearchReply> {
@@ -1273,8 +1310,10 @@ export class Gateway {
     }
     const deadline = Date.now() + 30000;
     while (!this.closed) {
-      if ((method === 'session.fork' || method.startsWith('schedule.')) &&
+      if ((method === 'session.fork' || method === 'session.continue' || method.startsWith('schedule.')) &&
         (receipt?.id !== id || receipt.method !== method)) receipt = undefined;
+      if (method === 'session.continue' && ((receipt?.phase === 'complete' && receipt.result?.result?.ok !== true) ||
+        (receipt?.phase === 'rejected' && receipt.result?.result?.ok !== false))) receipt = undefined;
       if (receipt?.phase === 'complete' || receipt?.phase === 'rejected') {
         return this.unwrap<T>(receipt.result);
       }
