@@ -56,6 +56,7 @@
 | `services/ModelCatalog.ets` | 读取主机公布的模型和推理档位，核对确认的配置 |
 | `services/HostFiles.ets`、`services/FileDownload.ets` | 远端路径边界和分段校验、暂存与设备文件选择器 |
 | `services/FileUpload.ets` | 设备文件暂存、上传偏移恢复、SHA-256 校验和取消清理 |
+| `services/BackgroundFileTransfer.ets` | 为上传、下载和会话 ZIP 申请系统长时任务，更新真实进度并释放所属任务 |
 | `services/AssistantPreview.ets` | 会话内的实时文本、思考块和旧版增量去重 |
 | `services/Markdown.ets` | Markdown 分块和行内样式解析、链接筛选、富内容渲染预算 |
 
@@ -241,7 +242,11 @@ HarmonyOS 7 无窗口模拟器验证了前台系统通知、断网缓存、冷�
 
 加密实时事件联调覆盖两路短时凭证、Ping/Pong 和回复同步。测试只关闭 mux，并向其返回错误的 WebSocket 握手校验值。mux 切到加密长轮询，host 保持在线；恢复 mux 后，两路重新使用 WebSocket。进入后台时两路均断开，返回前台时 host 带上原有事件位置。撤销设备会关闭两路连接，外层中转始终只转发密文。中转公网服务和真机仍待验收。
 
-应用切到后台后暂停实时连接，回到前台后恢复。应用进程被回收时，任务结果在重开后按网关保留的事件补收。后台实时推送与后台文件传输仍需分别接入系统能力，实际文件传输可使用系统支持的长时任务。详见[华为后台网络说明](https://developer.huawei.com/consumer/cn/doc/harmonyOS-faqs/faqs-network-95/)和[长时任务指南](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/continuous-task/)。
+应用切到后台后暂停实时连接，回到前台后恢复。应用进程被回收时，任务结果在重开后按网关保留的事件补收。后台实时通知另需接入系统推送能力。详见[华为后台网络说明](https://developer.huawei.com/consumer/cn/doc/harmonyOS-faqs/faqs-network-95/)。
+
+实际上传、下载和会话 ZIP 在开始时申请 `dataTransfer` 长时任务，完成、失败、取消或离开对应页面时按编号释放。支持进度通知的系统展示实际传输进度，通知只使用通用操作名称。授权受限时页面提示保持应用在前台。后台下载完成后保留设备暂存文件，回到应用后可自行打开系统文件选择器。由系统通知停止上传时，已确认的分片可继续上传。 [华为长时任务指南](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/continuous-task/)
+
+HarmonyOS 7 无窗口模拟器验证了系统授予任务、切到后台后继续分段下载和上传、主机核对上传哈希、回到应用后再选择保存位置，以及会话 ZIP 流在后台完成。另验证了取消上传会清理主机暂存分片。实际低速限制、设备后台策略和较早版本的系统通知样式仍需对应真机验收。
 
 `com.dshremote.app` 使用系统 ArkTS/ArkUI 与 SDK，侧载分发。提供手机和宽屏布局及主要远程会话能力；各端功能存在明确差异，不宣称全面对齐 Android。原长篇模块中的日期记录和技术演进保留在[开发历史](../archive/harmonyos-development-history.md)。
 

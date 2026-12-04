@@ -9,6 +9,7 @@ import { HostDirectory, HostFileEntry, HostFileLink, HostFileSelection, HostPrev
   fileSizeText } from '../services/HostFiles';
 import { MarkdownView } from './MarkdownView';
 import { previewImageBytes } from '../services/ChatImages';
+import { BackgroundFileTransfer, FileTransferKind, FileTransferSupport, transferSupportLabel } from '../services/BackgroundFileTransfer';
 
 const DELIVERY_IMAGE_BYTES = 8 * 1024 * 1024;
 
@@ -19,6 +20,7 @@ export struct HostFilesPage {
   @Prop initialFile?: HostFileLink = undefined;
   @Prop @Watch('back') backSignal: number = 0;
   @Prop pickingDirectory: boolean = false;
+  @Prop foreground: boolean = true;
   onExit: () => void = () => {};
   onChooseDirectory: (path: string) => void = () => {};
   @State private directory?: HostDirectory = undefined;
@@ -44,10 +46,12 @@ export struct HostFilesPage {
   @State private uploadPhase: UploadPhase = 'preparing';
   @State private uploadOffset: number = 0;
   @State private uploadTotal: number = 0;
+  @State private backgroundSupport: FileTransferSupport = 'idle';
   private active: boolean = false;
   private reader?: Gateway;
   private transfer?: FileDownload;
   private upload?: FileUpload;
+  private backgroundTransfer?: BackgroundFileTransfer;
   private generation: number = 0;
 
   aboutToAppear(): void {
@@ -66,9 +70,28 @@ export struct HostFilesPage {
     this.reader?.close();
     this.clearPicture();
     this.transfer?.cancel();
+    this.backgroundTransfer?.finish();
+    this.backgroundTransfer = undefined;
     if (!this.uploadCleaning) void this.upload?.discard().catch(() => {});
     const staged = this.staged;
     if (staged && !this.exporting) void removeStaged(staged.path);
+  }
+
+  private beginBackgroundTransfer(context: common.UIAbilityContext, kind: FileTransferKind,
+    stop: () => void): BackgroundFileTransfer {
+    const task = new BackgroundFileTransfer(context, kind, support => {
+      if (this.active && this.backgroundTransfer === task) this.backgroundSupport = support;
+    }, () => {
+      if (this.active && this.backgroundTransfer === task) stop();
+    });
+    this.backgroundTransfer = task;
+    task.start();
+    return task;
+  }
+
+  private finishBackgroundTransfer(task: BackgroundFileTransfer, complete: boolean = false): void {
+    task.finish(complete);
+    if (this.backgroundTransfer === task) this.backgroundTransfer = undefined;
   }
 
   private replaceReader(): Gateway {
@@ -222,19 +245,23 @@ export struct HostFilesPage {
 
   private async sendUpload(): Promise<void> {
     const upload = this.upload;
-    if (!upload || this.uploadBusy || this.uploadCleaning || this.uploadDiscardOnly) return;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    if (!upload || !context || this.uploadBusy || this.uploadCleaning || this.uploadDiscardOnly) return;
     this.uploadStarted = true;
     this.uploadBusy = true;
     this.uploadPhase = 'preparing';
     this.message = '';
+    const background = this.beginBackgroundTransfer(context, 'upload', () => upload.pause());
     try {
       await upload.start((phase: UploadPhase, offset: number, total: number) => {
         if (this.active && this.upload === upload && !this.uploadCleaning) {
           this.uploadPhase = phase;
           this.uploadOffset = offset;
           this.uploadTotal = total;
+          if (phase === 'uploading') background.report(offset, total);
         }
       });
+      this.finishBackgroundTransfer(background, true);
       if (this.active && this.upload === upload && !this.uploadCleaning) {
         this.upload = undefined;
         this.uploadName = '';
@@ -245,6 +272,7 @@ export struct HostFilesPage {
     } catch (error) {
       if (this.active && this.upload === upload && !this.uploadCleaning) this.message = this.error(error);
     } finally {
+      this.finishBackgroundTransfer(background);
       if (this.active) this.uploadBusy = false;
     }
   }
@@ -254,6 +282,7 @@ export struct HostFilesPage {
     if (!upload || this.uploadCleaning || (this.uploadBusy && this.uploadPhase === 'finishing')) return;
     this.uploadCleaning = true;
     this.uploadDiscardOnly = true;
+    this.backgroundTransfer?.finish();
     this.message = '';
     try {
       await upload.discard();
@@ -274,6 +303,7 @@ export struct HostFilesPage {
     Text(this.uploadName).fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
       .wordBreak(WordBreak.BREAK_WORD)
     if (this.uploadBusy && !this.uploadCleaning) {
+      this.transferSupport()
       Text(this.uploadPhase === 'preparing' ? '正在准备并校验…' :
         this.uploadPhase === 'finishing' ? '主机正在核对并保存…' :
           fileSizeText(this.uploadOffset) + ' / ' + fileSizeText(this.uploadTotal))
@@ -294,6 +324,14 @@ export struct HostFilesPage {
         .enabled(!this.uploadCleaning && !(this.uploadBusy && this.uploadPhase === 'finishing'))
         .onClick(() => { void this.discardUpload(); })
     }.width('100%')
+  }
+
+  @Builder
+  private transferSupport() {
+    if (this.backgroundSupport !== 'idle') {
+      Text(transferSupportLabel(this.backgroundSupport)).id('host_file_background').fontSize(13)
+        .fontColor($r('app.color.muted')).width('100%')
+    }
   }
 
   private clearStage(): void {
@@ -324,12 +362,14 @@ export struct HostFilesPage {
     this.downloaded = 0;
     this.total = entry.size ?? 0;
     this.message = '';
+    const background = this.beginBackgroundTransfer(context, 'download', () => transfer.cancel());
     let completed: StagedFile | undefined;
     try {
       completed = await transfer.stage(entry.path, context.cacheDir, (saved: number, total: number) => {
         if (this.current(generation)) {
           this.downloaded = saved;
           this.total = total;
+          background.report(saved, total);
         }
       });
       if (this.current(generation)) this.staged = completed;
@@ -337,12 +377,16 @@ export struct HostFilesPage {
     } catch (error) {
       if (this.current(generation)) this.message = this.error(error);
     } finally {
+      this.finishBackgroundTransfer(background, completed !== undefined);
       if (this.current(generation)) {
         this.transfer = undefined;
         this.downloading = false;
       }
     }
-    if (completed && this.current(generation)) await this.exportFile(context, entry, completed);
+    if (completed && this.current(generation)) {
+      if (this.foreground) await this.exportFile(context, entry, completed);
+      else this.message = '下载已完成，可选择保存位置。';
+    }
   }
 
   private async exportFile(context: common.UIAbilityContext, entry: HostFileSelection, staged: StagedFile): Promise<void> {
@@ -464,6 +508,7 @@ export struct HostFilesPage {
         }
       }.width('100%')
       if (this.downloading) {
+        this.transferSupport()
         Progress({ value: this.total ? 100 * this.downloaded / this.total : 0, total: 100, type: ProgressType.Linear })
           .width('100%')
         Text(fileSizeText(this.downloaded) + ' / ' + fileSizeText(this.total))

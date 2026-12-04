@@ -20,6 +20,16 @@ export async function removeStaged(path: string): Promise<void> {
   }
 }
 
+export async function clearHostTransferCache(cacheDir: string): Promise<void> {
+  try {
+    for (const name of await fileIo.listFile(cacheDir)) {
+      if (/^host-(file|upload)-[0-9a-f-]{36}$/.test(name)) await removeStaged(cacheDir + '/' + name);
+    }
+  } catch {
+    // A fresh install or system-cleaned cache may not contain a local transfer.
+  }
+}
+
 export class FileDownload {
   private readonly reader: Gateway;
   private cancelled: boolean = false;

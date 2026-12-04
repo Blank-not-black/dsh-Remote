@@ -51,7 +51,8 @@ import { ConversationImage, DraftImage, MAX_DRAFT_IMAGES, MAX_DRAFT_IMAGE_BYTES,
 import { previewChatImage, readDraftImage } from '../services/ChatImages';
 import { SlashEntry, slashCanBecomeMessage, slashName, slashPrefix } from '../services/SlashCommands';
 import { SessionExport, clearSessionZipCache } from '../services/SessionExport';
-import { StagedFile, removeStaged, saveToDevice } from '../services/FileDownload';
+import { StagedFile, clearHostTransferCache, removeStaged, saveToDevice } from '../services/FileDownload';
+import { BackgroundFileTransfer, FileTransferSupport, transferSupportLabel } from '../services/BackgroundFileTransfer';
 import { sessionZipName } from '../services/SessionZipFormat';
 import { BranchMarker, BranchPoint, ForkReceiptReference, TurnBranches, TurnResult } from '../services/TurnBranches';
 import { TurnResultBar } from '../components/TurnResultBar';
@@ -413,7 +414,7 @@ struct Index {
   private needsRegistry: boolean = false;
   private previewRevision: number = 0;
   private createGeneration: number = 0;
-  private visible: boolean = true;
+  @State private visible: boolean = true;
   private oldestSeq: number | undefined = undefined;
   private readonly scroller: Scroller = new Scroller();
   private readonly sessionDrafts: Map<string, SessionDraft> = new Map();
@@ -426,6 +427,8 @@ struct Index {
   private slashCatalogLoaded: boolean = false;
   private zipGeneration: number = 0;
   private zipDownloader?: SessionExport;
+  private zipBackground?: BackgroundFileTransfer;
+  @State private zipBackgroundSupport: FileTransferSupport = 'idle';
   private imageReader?: Gateway;
   private readonly preview: AssistantPreview = new AssistantPreview();
   private readonly planLog: PlanHistory = new PlanHistory();
@@ -433,6 +436,7 @@ struct Index {
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     void clearSessionZipCache(context.cacheDir);
+    void clearHostTransferCache(context.cacheDir);
     this.store = new ConnectionStore(context);
     this.handoffIdentity = this.store.handoffClientId().catch(() => '');
     this.notices = new RemoteNotices(context);
@@ -3265,10 +3269,21 @@ struct Index {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     const download = new SessionExport(gateway.connection);
     this.zipDownloader = download;
+    const background = new BackgroundFileTransfer(context, 'export', support => {
+      if (this.zipGeneration === id) this.zipBackgroundSupport = support;
+    }, () => {
+      if (this.zipGeneration === id && this.zipDownloader === download) this.cancelZipDownload();
+    });
+    this.zipBackground = background;
+    background.start();
     try {
       const zipped = await download.stage(sessionId, context.cacheDir, (received, total) => {
-        if (id === this.zipGeneration) this.sessionZip = { id: id, sessionId: sessionId, received: received, total: total };
+        if (id === this.zipGeneration) {
+          background.report(received, total);
+          this.sessionZip = { id: id, sessionId: sessionId, received: received, total: total };
+        }
       });
+      background.finish(true);
       if (id === this.zipGeneration) {
         this.sessionZip = { id: id, sessionId: sessionId, received: zipped.size, staged: zipped };
       } else {
@@ -3280,6 +3295,8 @@ struct Index {
         this.sessionZip = { id: id, sessionId: sessionId, received: 0, error: message };
       }
     } finally {
+      background.finish();
+      if (this.zipBackground === background) this.zipBackground = undefined;
       if (this.zipDownloader === download) this.zipDownloader = undefined;
     }
   }
@@ -3288,6 +3305,9 @@ struct Index {
     this.zipGeneration++;
     this.zipDownloader?.cancel();
     this.zipDownloader = undefined;
+    this.zipBackground?.finish();
+    this.zipBackground = undefined;
+    this.zipBackgroundSupport = 'idle';
     const staged = this.sessionZip?.staged;
     this.sessionZip = undefined;
     if (staged && !this.savingZip) void removeStaged(staged.path);
@@ -4134,6 +4154,10 @@ struct Index {
       } else {
         Text('正在下载会话 ZIP · ' + ((this.sessionZip?.received ?? 0) / 1048576).toFixed(1) + ' MiB')
           .id('zip_export_progress').fontSize(14).fontColor($r('app.color.muted'))
+        if (this.zipBackgroundSupport !== 'idle') {
+          Text(transferSupportLabel(this.zipBackgroundSupport)).id('zip_export_background')
+            .fontSize(13).fontColor($r('app.color.muted'))
+        }
         if (this.sessionZip?.total) {
           Progress({ value: this.sessionZip?.received ?? 0, total: this.sessionZip?.total }).width('100%')
         }
@@ -4576,7 +4600,7 @@ struct Index {
         this.createForm()
       } else if (this.showFiles && this.gateway) {
         HostFilesPage({ connection: this.gateway.connection, initialPath: this.filesPath, initialFile: this.deliveredFile,
-          backSignal: this.filesBack, onExit: () => this.closeFiles() })
+          backSignal: this.filesBack, foreground: this.visible, onExit: () => this.closeFiles() })
       } else if (this.showModels && this.gateway && this.active) {
         SessionModelsPage({ gateway: this.gateway, sessionId: this.active.sessionId, readOnly: this.isActiveArchived(),
           backSignal: this.modelsBack, onExit: () => { this.showModels = false; this.openTaskNotice(); } })

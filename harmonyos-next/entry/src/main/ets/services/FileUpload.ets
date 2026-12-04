@@ -29,8 +29,10 @@ export class FileUpload {
   private runPromise?: Promise<void>;
   private stopRequest?: () => void;
   private cancelled: boolean = false;
+  private interrupted: boolean = false;
   private remoteStarted: boolean = false;
   private finishStarted: boolean = false;
+  private finalizing: boolean = false;
   private committed: boolean = false;
 
   constructor(connection: Connection, directory: string, name: string, uri: string, cacheDir: string) {
@@ -44,14 +46,23 @@ export class FileUpload {
   start(report: UploadProgress): Promise<void> {
     if (this.runPromise) return this.runPromise;
     if (this.cancelled || this.committed) return Promise.reject(new GatewayError('这项上传已经结束。'));
+    this.interrupted = false;
     const gateway = new Gateway(this.connection);
     this.gateway = gateway;
     this.runPromise = this.perform(gateway, report).finally(() => {
       gateway.close();
       this.gateway = undefined;
       this.runPromise = undefined;
+      this.finalizing = false;
     });
     return this.runPromise;
+  }
+
+  pause(): void {
+    if (!this.runPromise || this.finalizing) return;
+    this.interrupted = true;
+    this.stopRequest?.();
+    this.gateway?.close();
   }
 
   async discard(): Promise<void> {
@@ -75,11 +86,12 @@ export class FileUpload {
 
   private active(): void {
     if (this.cancelled) throw new GatewayError('已停止上传。');
+    if (this.interrupted) throw new GatewayError('系统已停止后台上传，可继续上传。');
   }
 
   private async whileActive<T>(request: Promise<T>): Promise<T> {
     const stopped = new Promise<T>((_resolve, reject) => {
-      this.stopRequest = () => reject(new GatewayError('已停止上传。'));
+      this.stopRequest = () => reject(new GatewayError(this.interrupted ? '系统已停止后台上传，可继续上传。' : '已停止上传。'));
     });
     try {
       return await Promise.race([request, stopped]);
@@ -171,6 +183,7 @@ export class FileUpload {
         report('uploading', offset, target.size);
       }
       this.active();
+      this.finalizing = true;
       report('finishing', offset, target.size);
       this.remoteStarted = true;
       this.finishStarted = true;
