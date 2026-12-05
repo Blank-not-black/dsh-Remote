@@ -504,6 +504,8 @@ body.in-session .view {
 .session-pending .pc-title { line-height:1.45; overflow-wrap:anywhere; word-break:break-word; }
 .session-pending .pc-desc { line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; }
 .session-pending .goal-actions { justify-content:flex-end; }
+.md-math-block { max-width: 100%; overflow-x: auto; margin: 8px 0; }
+.md-math-block math { width: max-content; min-width: 100%; }
 .md-table-wrap { max-width: 100%; overflow-x: auto; margin: 8px 0; }
 .md-table-wrap table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: .94em; }
 .md-table-wrap th, .md-table-wrap td { padding: 6px 9px; border: 1px solid var(--dsr-line); text-align: left; white-space: nowrap; }
