@@ -8,6 +8,9 @@ import { http } from '@kit.NetworkKit';
 import { ConnectionStore, HostProfile, PAIRING_LINK_KEY, Pairing, connectionOrigin, createConnection, newHost,
   normalizeConnectionAddress, parsePairingLink } from '../services/ConnectionStore';
 import type { Connection } from '../services/ConnectionStore';
+import { LanDiscovery } from '../services/LanDiscovery';
+import type { LanDiscoveryView } from '../services/LanDiscovery';
+import type { LanDiscoveryHost } from '../services/LanDiscoveryProtocol';
 import { ConnectionStatusPage } from '../components/ConnectionStatusPage';
 import { UsageStatsPage } from '../components/UsageStatsPage';
 import { InsightsPage } from '../components/InsightsPage';
@@ -232,6 +235,9 @@ struct Index {
   @State private pairing: Pairing | undefined = undefined;
   @State private pairingInput: string = '';
   @State private showPairingInput: boolean = false;
+  @State private lanView: LanDiscoveryView = { phase: 'idle', error: '', hosts: [] };
+  @State private lanVisible: boolean = false;
+  @State private lanNotice: string = '';
   @State private scanning: boolean = false;
   @State private selectingRelay: boolean = false;
   @State private relayReview?: RelayPairingReview = undefined;
@@ -409,6 +415,7 @@ struct Index {
   private nextPlanChange: number = 0;
 
   private store?: ConnectionStore;
+  private lanDiscovery?: LanDiscovery;
   private notices?: RemoteNotices;
   private readonly pushReadinessCheck: PushReadinessCheck = new PushReadinessCheck();
   private pendingNoticeSnapshot?: PendingNoticeCheckpoint;
@@ -511,6 +518,7 @@ struct Index {
     void clearHostTransferCache(context.cacheDir);
     this.store = new ConnectionStore(context);
     this.historyCache = new HistoryCacheStore(context);
+    this.lanDiscovery = new LanDiscovery(view => this.applyLanDiscovery(view));
     this.voice = new VoiceDictation(context, view => {
       if (this.showVoice) this.voiceView = view;
     });
@@ -532,6 +540,7 @@ struct Index {
   aboutToDisappear(): void {
     this.closeVoice();
     this.pairingRevision++;
+    this.lanDiscovery?.stop();
     this.peakReminders?.release();
     this.connectionGeneration++;
     this.handoffGeneration++;
@@ -565,6 +574,7 @@ struct Index {
   onPageHide(): void {
     if (this.visible && !this.choosingImages && !this.imageTitle && !this.showFiles) this.publishActiveHandoff();
     this.visible = false;
+    this.stopLanSearch();
     this.closeVoice();
     this.peakReminders?.setForeground(false);
     this.heldSendMode = undefined;
@@ -817,6 +827,7 @@ struct Index {
 
   private async connectHost(host: HostProfile, preferred: string = host.lastAddress ?? ''): Promise<void> {
     if (this.connecting) return;
+    this.stopLanSearch();
     if (!host.token) {
       this.requestSavedCredential(host);
       return;
@@ -1433,9 +1444,54 @@ struct Index {
     }
   }
 
+  private applyLanDiscovery(view: LanDiscoveryView): void {
+    this.lanView = view;
+  }
+
+  private startLanSearch(): void {
+    if (this.connecting || this.readingHosts) return;
+    this.errorText = '';
+    this.lanNotice = '';
+    this.lanVisible = true;
+    this.lanDiscovery?.start();
+  }
+
+  private stopLanSearch(): void {
+    this.lanDiscovery?.stop();
+    if (!this.lanVisible && this.lanView.phase === 'idle') return;
+    this.lanVisible = false;
+    this.lanNotice = '';
+    this.lanView = { phase: 'idle', error: '', hosts: [] };
+  }
+
+  private pickLanHost(host: LanDiscoveryHost): void {
+    this.address = host.server;
+    this.errorText = '';
+    this.lanNotice = '已填入「' + host.name + '」的地址；请确认访问令牌后点「连接主机」。';
+  }
+
+  private lanStatus(): string {
+    if (this.lanView.error === 'WIFI_REQUIRED') return '请先连接 Wi-Fi。';
+    if (this.lanView.error === 'NETWORK_PERMISSION_REQUIRED') return '请检查系统网络访问权限。';
+    if (this.lanView.error !== '') return '搜索失败，请检查网络后重试；也可以直接填写下方网关地址。';
+    if (this.lanView.phase === 'searching') {
+      return this.lanView.hosts.length ? '已找到电脑，正在继续搜索…' : '正在搜索同一 Wi-Fi 下开放配对的电脑…';
+    }
+    if (this.lanView.phase === 'done') {
+      return this.lanView.hosts.length ? '搜索结束，请选择电脑。' :
+        '没有找到电脑。请在电脑端开启局域网配对，确认连接同一 Wi-Fi；也可继续手动填写下方地址。';
+    }
+    return '';
+  }
+
+  private lanLatency(host: LanDiscoveryHost): string {
+    return host.latencyMs === undefined ? '最近响应' : '延迟 ' + String(host.latencyMs) + ' ms';
+  }
+
   private reviewPairing(link: string): void {
     try {
       this.pairing = parsePairingLink(link);
+      this.stopLanSearch();
       this.pairingRevision++;
       this.closeVoice();
       this.showCommunity = false;
@@ -1460,6 +1516,7 @@ struct Index {
     if (!context) return;
     const revision = this.pairingRevision;
     this.scanning = true;
+    this.stopLanSearch();
     this.errorText = '';
     try {
       const result = await scanBarcode.startScanForResult(context, {
@@ -1498,6 +1555,7 @@ struct Index {
     const options = new picker.DocumentSelectOptions();
     options.maxSelectNumber = 1;
     this.selectingRelay = true;
+    this.stopLanSearch();
     this.errorText = '';
     try {
       const files = await new picker.DocumentViewPicker(context).select(options);
@@ -4400,6 +4458,43 @@ struct Index {
       Button(this.selectingRelay ? '正在读取配对文件…' : '导入加密中转配对文件').id('import_relay_pairing')
         .type(ButtonType.Normal).enabled(this.canImportPairing())
         .onClick(() => { void this.chooseRelayPairing(); })
+      Column({ space: 10 }) {
+        Row({ space: 8 }) {
+          Button(this.lanView.phase === 'searching' ? '正在搜索…' :
+            (this.lanView.phase === 'done' || this.lanView.phase === 'error' ? '重新搜索' : '搜索同一 Wi-Fi 下的电脑'))
+            .id('search_lan_hosts').type(ButtonType.Normal).layoutWeight(1)
+            .enabled(!this.connecting && !this.readingHosts &&
+              (!this.lanVisible || this.lanView.phase === 'done' || this.lanView.phase === 'error'))
+            .onClick(() => this.startLanSearch())
+          if (this.lanVisible) {
+            Button('停止搜索').id('stop_lan_search').type(ButtonType.Normal)
+              .onClick(() => this.stopLanSearch())
+          }
+        }.width('100%')
+        if (this.lanVisible) {
+          Text(this.lanStatus()).id('lan_search_status').width('100%').fontSize(14)
+            .fontColor(this.lanView.error !== '' ? $r('app.color.danger') : $r('app.color.muted'))
+          ForEach(this.lanView.hosts, (host: LanDiscoveryHost) => {
+            Row({ space: 10 }) {
+              Column({ space: 4 }) {
+                Text(host.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+                  .width('100%').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(host.server).fontSize(14).fontColor($r('app.color.muted'))
+                  .width('100%').wordBreak(WordBreak.BREAK_ALL)
+                Text(this.lanLatency(host)).fontSize(12).fontColor($r('app.color.muted'))
+              }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+              Button('填入地址').id('fill_lan_host_' + host.id).type(ButtonType.Normal)
+                .enabled(!this.connecting).onClick(() => this.pickLanHost(host))
+            }.width('100%').padding(12).backgroundColor($r('app.color.canvas')).borderRadius(12)
+          }, (host: LanDiscoveryHost) => host.id)
+        }
+        if (this.lanNotice) {
+          Text(this.lanNotice).id('lan_search_notice').width('100%').fontSize(13).fontColor($r('app.color.ink'))
+        }
+        Text('搜索约 6 秒，只使用当前 Wi-Fi 的 IPv4 子网广播；不会自动连接，也可继续扫码或手动填写。')
+          .fontSize(12).fontColor($r('app.color.muted'))
+      }.alignItems(HorizontalAlign.Start).width('100%').padding(14)
+        .backgroundColor($r('app.color.surface')).borderRadius(16)
       if (this.showPairingInput) {
         Column({ space: 10 }) {
           TextInput({ text: this.pairingInput, placeholder: '粘贴主机管理页提供的配对链接' }).type(InputType.Password)
