@@ -43,6 +43,8 @@ import { EventBatch, EventFeed, EventMode } from '../services/EventFeed';
 import { PlanHistory, PlanRecord, planOutcomeLabel } from '../services/PlanHistory';
 import { PlanObservation, PlanProjection, isObservedTarget, observedPlan, validSequence } from '../services/PlanMode';
 import { SessionSort, arrangeSessions, sessionIds, sessionTime } from '../services/SessionCatalog';
+import { MORE_GROUPS, PRIMARY_ENTRIES, MoreEntryContext, MoreEntryDef, MoreEntryKey, MoreGroupDef, PrimaryEntry,
+  PrimaryEntryDef, moreEntryEnabled } from '../services/PrimaryNav';
 import { PENDING_NOTICE_KEY, TASK_NOTICE_KEY, PendingNoticeCheckpoint, PendingNoticeTarget, TaskNoticeTarget,
   parsePendingNotice, parseTaskNotice, pendingNoticeCheckpoint, recoverPendingNotices,
   requestForPendingNotice } from '../services/PendingNoticeTarget';
@@ -359,6 +361,8 @@ struct Index {
   @State private showPlanHistory: boolean = false;
   @State private selectedPlanSeq: number = -1;
   @State private showFiles: boolean = false;
+  // 0.8 三入口：会话 / 文件 / 更多。showFiles 保留为「文件入口处于前台」的既有判据。
+  @State private primaryTab: PrimaryEntry = 'sessions';
   @State private showModels: boolean = false;
   @State private showGoals: boolean = false;
   @State private showQueue: boolean = false;
@@ -606,7 +610,9 @@ struct Index {
       return true;
     }
     if (this.showFiles) {
-      this.filesBack++;
+      // 文件入口：先交给主机文件页逐级返回，已在根目录时它会回调 closeFiles 回到会话。
+      if (this.gateway) this.filesBack++;
+      else this.selectPrimaryTab('sessions');
       return true;
     }
     if (this.showModels) {
@@ -643,6 +649,11 @@ struct Index {
     }
     if (this.referenceEdit) {
       this.closeReferences(true);
+      return true;
+    }
+    if (this.primaryTab !== 'sessions') {
+      // 更多/文件入口先回到会话，再按既有规则处理会话内返回。
+      this.selectPrimaryTab('sessions');
       return true;
     }
     if (!this.active) return false;
@@ -891,6 +902,7 @@ struct Index {
     this.handoffOpening = false;
     this.handoffNotice = '';
     this.showFiles = false;
+    this.primaryTab = 'sessions';
     this.filesPath = '';
     this.deliveredFile = undefined;
     this.planEvents = [];
@@ -1858,6 +1870,9 @@ struct Index {
     this.closeVoice();
     if (publish) this.publishActiveHandoff();
     this.handoffNotice = '';
+    // 打开会话、关闭子代理或归档都回到会话入口，避免停留在文件/更多入口。
+    this.primaryTab = 'sessions';
+    this.showFiles = false;
     if (this.active && (!this.sending || this.uploadingChatFiles) &&
       (this.draft.trim() || this.draftImages.length || this.draftFiles.length || this.sendUncertain)) {
       this.sessionDrafts.set(this.active.sessionId, { text: this.draft, images: this.draftImages, files: this.draftFiles,
@@ -2816,6 +2831,7 @@ struct Index {
     this.deliveredFile = undefined;
     this.filesPath = path;
     this.showFiles = true;
+    this.primaryTab = 'files';
   }
 
   private openDeliveredFile(seq: number, file: DeliveredFile): void {
@@ -2835,16 +2851,74 @@ struct Index {
     this.deliveredFile = target;
     this.filesPath = '';
     this.showFiles = true;
+    this.primaryTab = 'files';
   }
 
   private closeFiles(): void {
     const restore = this.deliveredFile !== undefined;
     const session = this.active;
     this.showFiles = false;
+    this.primaryTab = 'sessions';
+    this.filesPath = '';
     this.deliveredFile = undefined;
     this.openPendingNotice();
     this.openTaskNotice();
     if (restore && session) this.restoreChatPosition(session, this.deliveryAnchorIndex);
+  }
+
+  // 底部 Tab / 宽屏入口栏切换。文件入口需要重新确定起始目录，其余入口保留各自页面状态。
+  private selectPrimaryTab(entry: PrimaryEntry): void {
+    if (this.primaryTab === entry) return;
+    const leavingFiles = this.primaryTab === 'files';
+    this.primaryTab = entry;
+    this.showFiles = entry === 'files';
+    this.filesPath = '';
+    this.deliveredFile = undefined;
+    // 离开文件入口等同于关闭它：补投被文件页挡住的待处理与任务提醒。
+    if (leavingFiles) {
+      this.openPendingNotice();
+      this.openTaskNotice();
+    }
+    // 会话内容会随入口切换重建，回到会话入口时按离开前的位置恢复。
+    if (entry === 'sessions' && this.active) this.restoreChatPosition(this.active, this.chatFirstVisible);
+  }
+
+  private moreEntryUsable(entry: MoreEntryDef): boolean {
+    const context: MoreEntryContext = { connected: this.connected && this.gateway !== undefined,
+      hostReady: this.activeHostId !== '', sending: this.sending || this.sendUncertain };
+    return moreEntryEnabled(entry, context);
+  }
+
+  // 更多页沿用收敛前的页面与路由，只把入口收拢到一处。
+  private openMoreEntry(key: MoreEntryKey): void {
+    switch (key) {
+      case 'connection':
+        this.openConnectionStatus();
+        return;
+      case 'usage':
+        if (this.gateway) this.showUsage = true;
+        return;
+      case 'workspace':
+        this.openWorkspaceManager();
+        return;
+      case 'schedule':
+        this.openSchedule();
+        return;
+      case 'plugins':
+        this.openPlugins();
+        return;
+      case 'community':
+        if (this.gateway) this.showCommunity = true;
+        return;
+      case 'notifications':
+        this.openNotificationSettings();
+        return;
+      case 'about':
+        this.showAbout = true;
+        return;
+      default:
+        return;
+    }
   }
 
   private async openCreate(): Promise<void> {
@@ -4409,18 +4483,6 @@ struct Index {
         Button('搜索').id('open_session_search').type(ButtonType.Normal)
           .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openSearch())
         Button('文件').id('open_host_files').type(ButtonType.Normal).onClick(() => this.openFiles())
-        Button('工作区').id('open_workspace_manager').type(ButtonType.Normal)
-          .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openWorkspaceManager())
-        Button('自动化').id('open_host_schedule').type(ButtonType.Normal)
-          .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openSchedule())
-        Button('用量').id('open_usage').type(ButtonType.Normal)
-          .enabled(!this.sending && !this.sendUncertain).onClick(() => this.showUsage = true)
-        Button('插件').id('open_plugins').type(ButtonType.Normal)
-          .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openPlugins())
-        Button('公告').id('open_community').type(ButtonType.Normal)
-          .enabled(!this.sending && !this.sendUncertain).onClick(() => this.showCommunity = true)
-        Button('关于').id('open_app_about').type(ButtonType.Normal)
-          .enabled(!this.sending && !this.sendUncertain).onClick(() => this.showAbout = true)
         if (this.archivesKnown) {
           Button(this.showArchived ? '日常会话' : '已归档').id('toggle_archived').type(ButtonType.Normal)
             .onClick(() => this.showArchived = !this.showArchived)
@@ -4435,8 +4497,6 @@ struct Index {
           .height(30).fontSize(13).accessibilityDescription('查看连接状态').onClick(() => this.openConnectionStatus())
         Button('发送设置').id('open_send_preferences').type(ButtonType.Normal).borderRadius(8).height(30).fontSize(13)
           .onClick(() => this.showSendPreferences = !this.showSendPreferences)
-        Button('通知').id('open_notification_settings').type(ButtonType.Normal).borderRadius(8).height(30).fontSize(13)
-          .onClick(() => this.openNotificationSettings())
       }.width('100%')
       if (this.showSendPreferences) this.sendPreferences()
       Row({ space: 8 }) {
@@ -4965,6 +5025,117 @@ struct Index {
     }.width('100%').height('100%').constraintSize({ maxWidth: 760 }).padding(16)
   }
 
+  // 0.8 三入口外壳：手机底部 Tab，宽屏左侧入口栏 + 既有会话分栏。
+  @Builder
+  private primaryShell() {
+    Row() {
+      if (this.wideLayout) {
+        this.primaryRail()
+        Divider().vertical(true).height('100%').color($r('app.color.bubble'))
+      }
+      Column() {
+        Stack() {
+          if (this.primaryTab === 'files') {
+            this.filesEntry()
+          } else if (this.primaryTab === 'more') {
+            this.moreEntry()
+          } else {
+            this.sessionBrowser()
+          }
+        }.width('100%').layoutWeight(1)
+        if (!this.wideLayout) this.primaryTabBar()
+      }.width('100%').height('100%').layoutWeight(1)
+    }.width('100%').height('100%')
+  }
+
+  @Builder
+  private primaryTabBar() {
+    Column() {
+      Divider().width('100%').color($r('app.color.bubble'))
+      Row() {
+        ForEach(PRIMARY_ENTRIES, (entry: PrimaryEntryDef) => {
+          Text(entry.label).fontSize(13)
+            .fontWeight(this.primaryTab === entry.key ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(this.primaryTab === entry.key ? $r('app.color.accent') : $r('app.color.muted'))
+            .layoutWeight(1).height(52).textAlign(TextAlign.Center)
+            .id('primary_tab_' + entry.key)
+            .accessibilityText(entry.accessibility)
+            .accessibilitySelected(this.primaryTab === entry.key)
+            .onClick(() => this.selectPrimaryTab(entry.key))
+        }, (entry: PrimaryEntryDef) => entry.key)
+      }.width('100%').height(52)
+    }.width('100%').backgroundColor($r('app.color.surface'))
+  }
+
+  @Builder
+  private primaryRail() {
+    Column({ space: 4 }) {
+      ForEach(PRIMARY_ENTRIES, (entry: PrimaryEntryDef) => {
+        Text(entry.label).fontSize(13)
+          .fontWeight(this.primaryTab === entry.key ? FontWeight.Bold : FontWeight.Normal)
+          .fontColor(this.primaryTab === entry.key ? $r('app.color.accent') : $r('app.color.muted'))
+          .width('100%').height(52).textAlign(TextAlign.Center)
+          .backgroundColor(this.primaryTab === entry.key ? $r('app.color.bubble') : Color.Transparent)
+          .borderRadius(12)
+          .id('primary_tab_' + entry.key)
+          .accessibilityText(entry.accessibility)
+          .accessibilitySelected(this.primaryTab === entry.key)
+          .onClick(() => this.selectPrimaryTab(entry.key))
+      }, (entry: PrimaryEntryDef) => entry.key)
+    }.width(84).height('100%').padding({ top: 12, bottom: 12, left: 8, right: 8 })
+      .backgroundColor($r('app.color.surface'))
+  }
+
+  @Builder
+  private filesEntry() {
+    if (this.gateway) {
+      HostFilesPage({ connection: this.gateway.connection, initialPath: this.filesPath, initialFile: this.deliveredFile,
+        backSignal: this.filesBack, foreground: this.visible, onExit: () => this.closeFiles() })
+    } else {
+      Column({ space: 12 }) {
+        Text('连接主机后可浏览文件').fontSize(16).fontColor($r('app.color.muted'))
+        Button('返回会话').id('files_entry_back').type(ButtonType.Normal).borderRadius(12)
+          .onClick(() => this.selectPrimaryTab('sessions'))
+      }.width('100%').height('100%').justifyContent(FlexAlign.Center).id('files_entry_empty')
+    }
+  }
+
+  @Builder
+  private moreEntry() {
+    Scroll() {
+      Column({ space: 14 }) {
+        Row({ space: 10 }) {
+          Column({ space: 4 }) {
+            Text('更多').fontSize(30).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+            Text(this.address).fontSize(13).fontColor($r('app.color.muted'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          Button('主机').id('more_host_settings').type(ButtonType.Normal).borderRadius(12)
+            .onClick(() => { void this.disconnect(); })
+        }.width('100%')
+        ForEach(MORE_GROUPS, (group: MoreGroupDef) => {
+          Column({ space: 6 }) {
+            Text(group.label).fontSize(13).fontColor($r('app.color.muted')).width('100%')
+            ForEach(group.entries, (entry: MoreEntryDef) => {
+              Row({ space: 10 }) {
+                Column({ space: 3 }) {
+                  Text(entry.label).fontSize(16)
+                    .fontColor(this.moreEntryUsable(entry) ? $r('app.color.ink') : $r('app.color.muted'))
+                  Text(entry.description).fontSize(12).fontColor($r('app.color.muted')).maxLines(2)
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                Text('›').fontSize(22).fontColor($r('app.color.muted'))
+              }.width('100%').padding(14).borderRadius(12).backgroundColor($r('app.color.surface'))
+                .id(entry.controlId)
+                .enabled(this.moreEntryUsable(entry))
+                .accessibilityText(entry.label)
+                .onClick(() => this.openMoreEntry(entry.key))
+            }, (entry: MoreEntryDef) => entry.key)
+          }.width('100%').alignItems(HorizontalAlign.Start)
+        }, (group: MoreGroupDef) => group.key)
+      }.width('100%').constraintSize({ maxWidth: 720 }).padding(18).alignItems(HorizontalAlign.Start)
+    }.width('100%').height('100%').align(Alignment.Top).id('more_entry_page')
+  }
+
   @Builder
   private sessionBrowser() {
     Row() {
@@ -5108,9 +5279,6 @@ struct Index {
             this.setSubagentStop(gateway, parentId, childId, state) })
       } else if (this.showCreate) {
         this.createForm()
-      } else if (this.showFiles && this.gateway) {
-        HostFilesPage({ connection: this.gateway.connection, initialPath: this.filesPath, initialFile: this.deliveredFile,
-          backSignal: this.filesBack, foreground: this.visible, onExit: () => this.closeFiles() })
       } else if (this.showModels && this.gateway && this.active) {
         SessionModelsPage({ gateway: this.gateway, sessionId: this.active.sessionId, readOnly: this.isActiveArchived(),
           backSignal: this.modelsBack, onExit: () => { this.showModels = false; this.openTaskNotice(); } })
@@ -5146,7 +5314,7 @@ struct Index {
           onVerified: () => { void this.verifySessionAction(); }
         })
       } else {
-        this.sessionBrowser()
+        this.primaryShell()
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.canvas')).enabled(!this.imageTitle)
   }
