@@ -28,7 +28,7 @@
 | `services/Continuation.ets` | 失败轮次原因、主机恢复资格与继续生成回执 |
 | `components/TurnChangesPage.ets`、`services/TurnChanges.ets` | 回合改动清单、按需读取主机快照、统一差异和行号 |
 | `services/Deliverables.ets` | 识别会话中的主机交付文件、历史工作目录和路径校验 |
-| `components/MarkdownView.ets` | ArkUI 对话排版、可横滑的表格与代码块、块级剪贴板反馈 |
+| `components/MarkdownView.ets`、`components/DshUiPreviewView.ets` | ArkUI 对话排版、可横滑的表格与代码块、dsh-ui/HTML 只读预览与源码回退、块级剪贴板反馈 |
 | `components/GenUiView.ets`、`services/GenUi.ets` | DSH UI（`dsh-ui` 围栏）只读子集：文本、卡片、网格、列表、键值、指标与进度，未支持组件和非法规格回退原文；默认关闭，接入方式见 [HarmonyOS GenUI](../genui-harmonyos.md) |
 | `components/ReferenceSuggestions.ets`、`services/ComposerReferences.ets` | 文件与会话候选、光标处的引用替换、路径引号和主机会话标记校验 |
 | `services/VoiceDictation.ets` | 普通话离线转写、麦克风权限与释放、将确认后的转写插入草稿 |
@@ -64,7 +64,9 @@
 | `services/FileUpload.ets` | 设备文件暂存、上传偏移恢复、SHA-256 校验和取消清理 |
 | `services/BackgroundFileTransfer.ets` | 为上传、下载和会话 ZIP 申请系统长时任务，更新真实进度并释放所属任务 |
 | `services/AssistantPreview.ets` | 会话内的实时文本、思考块和旧版增量去重 |
-| `services/Markdown.ets` | Markdown 分块和行内样式解析、链接筛选、富内容渲染预算 |
+| `services/Markdown.ets`、`services/DshUiPreview.ets` | Markdown 分块和行内样式解析、链接筛选、富内容渲染预算，以及 dsh-ui/HTML 围栏的白名单清洗和只读预览模型 |
+
+对话中的 `dsh-ui` 与 `html`/`htm` 围栏在已闭合时使用原生 ArkUI 只读预览：标题、段落、列表、表格、引用、代码块和简单强调/颜色。`dsh-ui` 额外识别 text、list/timeline/steps、table、keyvalue、badge、callout、stat/hero、progress、code/json、diff、file-tree、tabs/accordion 等文本子集；图表、图片和未知组件显示「暂不支持」提示并保留源码。预览数据由纯逻辑模块 `services/DshUiPreview.ets` 生成，不执行脚本、不加载图片或外部资源、不打开链接；`script`/`style`/`iframe` 等标签、事件属性、URL 属性与 HTML 样式属性一律丢弃。围栏未闭合、JSON 无效或超过 200000 字符、12000 个 HTML token、300 个块、240 个 GenUI 节点、60 行表格等上限时回退源码。预览卡片保留「源码」切换与「复制」，复制内容始终是原始围栏文本，不经过预览模型。重写工程不使用 ArkWeb；`harmonyos/` 旧版仍按源码展示。本轮只完成 hvigor 构建和 Node 清洗器测试，原生预览的模拟器/真机观感尚未验收。
 
 网关具备操作回执时，发送正文和新建会话仅各提交一次，后续按同一操作编号查询。旧网关使用既有 RPC。新建所用工作区与可选 Agent 类型来自主机，也可以跟随主机默认类型。提交结果不明确时需要用户核对会话。前台长轮询在网络恢复或网关实例切换后重新同步历史，并从基线恢复待处理列表。审批可以查看主机给出的原因和参数，再选择允许一次或拒绝。审批与提问都通过 `/api/respond` 向对应请求提交，主机撤销后移除该项。
 

@@ -2,7 +2,7 @@
 
 > Checked against the published dsh-genui 0.17.0 schema. [Documentation](README.md).
 
-手机 WebUI/Android 与桌面 WebUI 共用 `public/genui.js`；HarmonyOS 默认仍把 `dsh-ui` 显示为源码，另有默认关闭的原生只读子集（文本、卡片、网格、列表、指标、进度），范围与接入方式见 [HarmonyOS GenUI](genui-harmonyos.md)。这里列出的本地交互不回传模型、不读写主机文件。HTML 预览针对会话中的 HTML/HTM 代码块，不承诺文件浏览器中的独立 HTML 页面预览。
+手机 WebUI/Android 与桌面 WebUI 共用 `public/genui.js`；HarmonyOS 重写版（`harmonyos-next/`）提供原生 ArkUI 只读子集预览（`dsh-ui` 与 HTML/HTM 代码块），`harmonyos/` 旧版仅显示源码。GenUI 预览默认关闭，范围与接入方式见 [HarmonyOS GenUI](genui-harmonyos.md)。这里列出的本地交互不回传模型、不读写主机文件。HTML 预览针对会话中的 HTML/HTM 代码块，不承诺文件浏览器中的独立 HTML 页面预览。
 
 Remote renders a dependency-free, read-only subset. The original JSON is
 available below each preview. Local controls reset when their message is rerendered.

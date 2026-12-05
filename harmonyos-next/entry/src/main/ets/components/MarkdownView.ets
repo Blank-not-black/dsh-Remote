@@ -1,17 +1,23 @@
 import { common } from '@kit.AbilityKit';
 import { InlinePart, MarkdownBlock, MarkdownCell, isWebLink, parseMarkdown } from '../services/Markdown';
+import { buildDshUiPreview, DshUiPreview } from '../services/DshUiPreview';
 import { copyDeviceText } from '../services/Clipboard';
 import { isGenUiLanguage } from '../services/GenUi';
 import { GenUiView } from './GenUiView';
+import { DshUiPreviewView } from './DshUiPreviewView';
 
 @Component
 struct MarkdownCode {
-  @Prop source: string = '';
-  @Prop language: string = '';
+  @Prop @Watch('refreshPreview') source: string = '';
+  @Prop @Watch('refreshPreview') language: string = '';
+  @Prop @Watch('refreshPreview') info: string = '';
+  @Prop @Watch('refreshPreview') closed: boolean = false;
   @Prop copyEnabled: boolean = false;
   @Prop copyId: string = '';
   @State private feedback: string = '';
   @State private copying: boolean = false;
+  @State private preview: DshUiPreview | undefined = undefined;
+  @State private showSource: boolean = false;
   private feedbackTimer: number = -1;
   private visible: boolean = false;
   private appearance: number = 0;
@@ -20,6 +26,7 @@ struct MarkdownCode {
     this.visible = true;
     this.copying = false;
     this.feedback = '';
+    this.refreshPreview();
   }
 
   aboutToDisappear(): void {
@@ -28,9 +35,29 @@ struct MarkdownCode {
     clearTimeout(this.feedbackTimer);
   }
 
+  private refreshPreview(): void {
+    this.showSource = false;
+    this.preview = this.closed ? buildDshUiPreview(this.previewLanguage(), this.source) : undefined;
+  }
+
+  private previewLanguage(): string {
+    const info = this.info.toLowerCase().trim();
+    if (/^(?:dsh-ui|json dsh-ui|dsh-ui json)$/.test(info)) return 'dsh-ui';
+    return this.language.toLowerCase();
+  }
+
   private languageName(): string {
-    const language = this.language.toLowerCase();
-    return language === 'md' || language === 'markdown' ? 'Markdown' : this.language || '代码';
+    const language = this.previewLanguage();
+    if (language === 'dsh-ui') return 'DSH UI（源码）';
+    if (language === 'html' || language === 'htm') return 'HTML（源码）';
+    return language === 'md' || language === 'markdown' ? 'Markdown' : language || '代码';
+  }
+
+  private headerName(): string {
+    if (this.preview !== undefined && !this.showSource) {
+      return this.previewLanguage() === 'dsh-ui' ? 'DSH UI · 只读预览' : 'HTML · 只读预览';
+    }
+    return this.languageName();
   }
 
   private async copy(): Promise<void> {
@@ -54,8 +81,16 @@ struct MarkdownCode {
   build() {
     Column() {
       Row() {
-        Text(this.languageName()).fontSize(12).fontWeight(FontWeight.Medium)
+        Text(this.headerName()).fontSize(12).fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.muted')).layoutWeight(1)
+        if (this.preview !== undefined) {
+          Button(this.showSource ? '预览' : '源码').id(this.copyId + '_view').type(ButtonType.Normal)
+            .height(44).constraintSize({ minWidth: 44 }).borderRadius(8).fontSize(12)
+            .backgroundColor(Color.Transparent).fontColor($r('app.color.accent'))
+            .onClick(() => {
+              this.showSource = !this.showSource;
+            })
+        }
         if (this.copyEnabled && this.source) {
           Button(this.feedback || '复制').id(this.copyId).type(ButtonType.Normal)
             .height(44).constraintSize({ minWidth: 44 }).borderRadius(8).fontSize(12)
@@ -64,11 +99,17 @@ struct MarkdownCode {
         }
       }.width('100%').padding({ left: 10, right: 4 }).constraintSize({ minHeight: 32 })
       Divider().color($r('app.color.bubble'))
-      Scroll() {
-        Text(this.source).fontSize(13).fontFamily('monospace').fontColor($r('app.color.ink'))
-          .lineHeight(20).padding(10).copyOption(CopyOptions.LocalDevice)
-          .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
-      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%').align(Alignment.TopStart)
+      if (this.preview !== undefined && !this.showSource) {
+        Column() {
+          DshUiPreviewView({ blocks: this.preview.blocks, sourceKind: this.preview.source })
+        }.width('100%').padding(10)
+      } else {
+        Scroll() {
+          Text(this.source).fontSize(13).fontFamily('monospace').fontColor($r('app.color.ink'))
+            .lineHeight(20).padding(10).copyOption(CopyOptions.LocalDevice)
+            .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
+        }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%').align(Alignment.TopStart)
+      }
     }.width('100%').borderRadius(10).clip(true).backgroundColor($r('app.color.canvas'))
   }
 }
@@ -166,7 +207,8 @@ export struct MarkdownView {
               GenUiView({ source: item.text, viewId: this.viewId + '_genui_' + index,
                 copyEnabled: !this.streaming })
             } else {
-              MarkdownCode({ source: item.text, language: item.language ?? '', copyEnabled: !this.streaming,
+              MarkdownCode({ source: item.text, language: item.language ?? '', info: item.info ?? '',
+                closed: item.closed === true, copyEnabled: !this.streaming,
                 copyId: this.viewId + '_copy_' + index })
             }
           } else if (item.kind === 'table') {

@@ -29,6 +29,14 @@
       "name": "danger"
     },
     {
+      "value": "#0A7A3D",
+      "name": "positive"
+    },
+    {
+      "value": "#8A5300",
+      "name": "warning"
+    },
+    {
       "value": "#DCE7FF",
       "name": "bubble"
     },
