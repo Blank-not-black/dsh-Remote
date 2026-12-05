@@ -62,6 +62,7 @@ import { readDraftFile, uploadDraftFile } from '../services/ChatFileUpload';
 import { previewChatImage, readDraftImage } from '../services/ChatImages';
 import { SlashEntry, slashCanBecomeMessage, slashName, slashPrefix } from '../services/SlashCommands';
 import { SessionExport, clearSessionZipCache } from '../services/SessionExport';
+import { HistoryCacheStore } from '../services/HistoryCacheStore';
 import { FileDownload, StagedFile, clearHostTransferCache, removeStaged, saveToDevice } from '../services/FileDownload';
 import { BackgroundFileTransfer, FileTransferSupport, transferSupportLabel } from '../services/BackgroundFileTransfer';
 import { sessionZipName } from '../services/SessionZipFormat';
@@ -499,12 +500,17 @@ struct Index {
   @State private onboardingAccept: OnboardingNotice = EMPTY_NOTICE;
   @State private onboardingHistoryReady: boolean = false;
   private onboardingStore?: OnboardingStore;
+  private historyCache?: HistoryCacheStore;
+  private cacheFirstPaint: boolean = false;
+  private cacheClearArmed: boolean = false;
+  private cacheClearTimer: number = -1;
 
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     void clearSessionZipCache(context.cacheDir);
     void clearHostTransferCache(context.cacheDir);
     this.store = new ConnectionStore(context);
+    this.historyCache = new HistoryCacheStore(context);
     this.voice = new VoiceDictation(context, view => {
       if (this.showVoice) this.voiceView = view;
     });
@@ -536,6 +542,7 @@ struct Index {
     this.cancelChatFile();
     this.chatUploadGateway?.close();
     this.clearSessionZip();
+    this.historyCache?.flush();
     this.imagePickerGeneration++;
     this.closeReferences();
   }
@@ -852,6 +859,7 @@ struct Index {
         [...this.profiles, saved];
       this.activeHostId = saved.id;
       this.credentialHostId = '';
+      this.historyCache?.attach(gateway.connection, saved.id);
       try {
         await this.saveHosts();
       } catch {
@@ -919,6 +927,7 @@ struct Index {
     this.connected = false;
     this.onboardingAccept = EMPTY_NOTICE;
     this.onboardingHistoryReady = false;
+    this.historyCache?.detach();
     this.statusConnection = undefined;
     this.statusProfileId = '';
     this.handoffGeneration++;
@@ -1134,6 +1143,9 @@ struct Index {
       if (id === this.taskRestoreHostId) this.taskRestoreHostId = '';
       this.profiles = profiles;
       this.activeHostId = activeId;
+      this.cacheFirstPaint = false;
+      this.historyCache?.forgetHost(id);
+      if (!activeId) this.historyCache?.detach();
       if (id === this.credentialHostId) {
         this.credentialHostId = '';
         this.address = '';
@@ -1162,6 +1174,33 @@ struct Index {
     } finally {
       this.connecting = false;
     }
+  }
+
+  /**
+   * Manual clear entry for the local conversation cache. Two taps: the first arms
+   * the button, the second clears. Only cached messages are removed; hosts, tokens,
+   * preferences and announcement receipts are untouched.
+   */
+  private clearHistoryCache(): void {
+    if (!this.cacheClearArmed) {
+      this.cacheClearArmed = true;
+      if (this.cacheClearTimer !== -1) clearTimeout(this.cacheClearTimer);
+      this.cacheClearTimer = setTimeout(() => {
+        this.cacheClearTimer = -1;
+        this.cacheClearArmed = false;
+      }, 4000);
+      return;
+    }
+    if (this.cacheClearTimer !== -1) {
+      clearTimeout(this.cacheClearTimer);
+      this.cacheClearTimer = -1;
+    }
+    this.cacheClearArmed = false;
+    const cleared = this.historyCache?.clear();
+    const sessions = cleared === undefined ? 0 : cleared.sessions;
+    this.getUIContext().getPromptAction().showToast({
+      message: sessions > 0 ? '已清除 ' + sessions + ' 个会话的本地历史缓存' : '本地没有历史缓存'
+    });
   }
 
   private receivePairing(): void {
@@ -1921,6 +1960,8 @@ struct Index {
   }
 
   private backToSessions(publish: boolean = true): void {
+    this.historyCache?.flush();
+    this.cacheFirstPaint = false;
     this.closeVoice();
     if (publish) this.publishActiveHandoff();
     this.handoffNotice = '';
@@ -2018,6 +2059,7 @@ struct Index {
         this.errorText = this.unconfirmedSendText();
       }
       this.sessionDrafts.delete(session.sessionId);
+      this.restoreCachedHistory(session);
     } else if (snippet === undefined) {
       return;
     }
@@ -3264,6 +3306,19 @@ struct Index {
     }
   }
 
+  /**
+   * Cache-first paint. Reads the local cache synchronously and reuses the normal
+   * history path, so cached turn markers, plan calls and deliveries render before
+   * the host answers. The host page then merges on top; `applyHistory` only adds
+   * rows, so an older host response can never roll the visible tail back.
+   */
+  private restoreCachedHistory(session: Session): void {
+    const page = this.historyCache?.load(session.sessionId);
+    if (!page || !page.events.length) return;
+    this.cacheFirstPaint = true;
+    this.applyHistory(page, false, true);
+  }
+
   private async refreshHistory(older: boolean): Promise<void> {
     const gateway = this.gateway;
     const session = this.active;
@@ -3281,6 +3336,13 @@ struct Index {
       if (this.gateway === gateway && generation === this.historyGeneration) {
         this.applyHistory(page, older, initial);
         this.onboardingHistoryReady = true;
+        if (!older) {
+          if (this.cacheFirstPaint) {
+            this.cacheFirstPaint = false;
+            this.hasOlder = page.hasMore === true && this.oldestSeq !== undefined;
+          }
+          this.historyCache?.remember(session.sessionId, page.events, page.hasMore === true);
+        }
         let committed = false;
         if (!older) {
           for (const entry of page.events) {
@@ -4722,6 +4784,9 @@ struct Index {
           .height(30).fontSize(13).accessibilityDescription('查看连接状态').onClick(() => this.openConnectionStatus())
         Button('发送设置').id('open_send_preferences').type(ButtonType.Normal).borderRadius(8).height(30).fontSize(13)
           .onClick(() => this.showSendPreferences = !this.showSendPreferences)
+        Button(this.cacheClearArmed ? '确认' : '清缓存').id('clear_history_cache').type(ButtonType.Normal)
+          .borderRadius(8).height(30).fontSize(13).accessibilityDescription('清理本地历史缓存')
+          .onClick(() => this.clearHistoryCache())
       }.width('100%')
       if (this.showSendPreferences) this.sendPreferences()
       Row({ space: 8 }) {

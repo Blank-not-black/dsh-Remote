@@ -57,6 +57,7 @@
 | `services/PlanMode.ets` | 合并主机的计划模式状态，并核对同一次斜杠命令的回执 |
 | `services/SlashCommands.ets` | 按会话合并主机命令和技能，匹配输入前缀，识别必须由主机执行的命令 |
 | `services/SessionExport.ets`、`services/SessionZipFormat.ets` | 分块暂存会话 ZIP、校验目录和记录边界、生成系统保存文件名 |
+| `services/HistoryCache.ets`、`services/HistoryCacheStore.ets` | 按连接身份与会话缓存的本地历史尾部：缓存优先渲染、按 seq 合并去重、schema 与容量/LRU 裁剪、移除主机和手动清理 |
 | `services/SessionCatalog.ets` | 主机置顶集合、最近活动排序和工作区归组 |
 | `components/WorkspaceManagementPage.ets`、`services/WorkspaceChanges.ets` | 工作区登记、改名、移除登记、工作区和区内会话排序 |
 | `components/HandoffCard.ets`、`services/Handoff.ets` | 跨设备接续卡片、指针校验和本机忽略 |
@@ -113,6 +114,8 @@ HarmonyOS 7 无窗口模拟器验证了前台系统通知、断网缓存、冷�
 已在 HarmonyOS 7 26.0.1 的无窗口模拟器安装并启动开发 HAP。采用预填测试地址、令牌和文本的同源联调包，通过隔离运行的仓库网关和模拟 DSH 上游验证鉴权、会话列表、历史、发送和无需手动刷新的延迟回复。另验证了指定工作区及 Agent 类型创建、审批允许一次、单选和多选回答，以及待处理请求重连恢复和主机撤销。
 
 回复生成期间显示流式文本，思考过程可单独展开。支持新版网关的可替换预览快照和旧 DSH 的增量帧。已在无窗口模拟器联调验证预览增长、思考展开、正式回复接管、迟到预览丢弃、旧版增量去重和失败尝试清理。网关的新版增量转换另有协议回归测试。
+
+会话历史带本地缓存：打开会话时同步读取上次缓存并先渲染，再请求主机历史；主机分页按 `seq` 合并去重，同序号以主机为准，主机返回比缓存更旧的数据时只追加、不回退已显示的尾部。缓存按「地址 + 令牌」的 SHA-256 指纹与会话 id 隔离（schema=1），只保留渲染所需的最少事件字段（用户/助手消息、回合起止、工作目录变更，以及最近两个回合的工具调用与计划），更早回合的思考/工具轨迹会裁剪。单会话上限 160 条事件 / 192 KiB，整机 16 个会话 / 4 MiB，按最近使用时间 LRU 回收并在 30 天未用后过期；连接令牌只参与指纹，不写入文件名、索引或记录。移除已保存主机时删除其全部缓存；会话列表的设置行新增「清缓存」入口（点两次确认），只清历史缓存，不动主机、令牌、偏好和公告回执。窗口化渲染本次未实现，历史仍整体进入列表。缓存读写失败静默降级，不影响会话。
 
 会话编辑器中的「语音输入」使用系统离线语音服务识别普通话。点「开始录音」才申请麦克风权限。停止后可编辑识别结果，点「插入草稿」才写入原会话，发送仍需点发送按钮。录音和未确认的转写只在内存中暂存。返回、切换会话或退到后台会结束录音并丢弃未确认的内容。
 
@@ -372,7 +375,7 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 - 系统 ArkUI/SDK，零新增第三方运行时依赖；允许现有官方测试 devDependencies。
 - API key 不进入日志或反馈，配对 token 保持设备 preferences 与请求使用边界。
 - 本机签名配置/证书不入库，`signingConfigs` 保持空。
-- `dsh-ui` 默认降级源码；`harmonyos-next` 已有默认关闭的只读子集（文本/卡片/网格/列表/指标/进度，见 [HarmonyOS GenUI](../genui-harmonyos.md)），聊天流不启用。不宣称 Web GenUI、安全 HTML 预览、图表/表格/交互动作、上下文与费用洞察或 Web 本地历史缓存已移植。
+- `dsh-ui` 默认降级源码；`harmonyos-next` 已有默认关闭的只读子集（文本/卡片/网格/列表/指标/进度，见 [HarmonyOS GenUI](../genui-harmonyos.md)），聊天流不启用；dsh-ui/HTML 的原生只读预览已接入 `MarkdownView`。不宣称 Web GenUI 的图表、表格与交互动作已移植。上下文与费用洞察已移植（见 §1）；本地历史缓存为鸿蒙端自实现，不复制 Web 的 DOM/IndexedDB 实现。
 - 删除会话入口仍受上游能力约束，不能把归档当永久删除。
 - 根 release 不构建 HAP，不自动同步该工程版本。
 
@@ -381,6 +384,8 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 `tests/harmonyos-context.test.js` 在 Node 中擦除类型、执行生产控制器方法，验证请求/手势上下文；不验证 ArkUI Watch、系统路由与权限。构建与签名步骤统一在[自构建指南](../harmonyos-self-build.md)。
 
 `tests/harmonyos-nav3.test.js` 覆盖三入口标签、更多页入口与可用性判据，以及 `Index.ets` 中文件入口的打开/关闭、入口切换和更多页分发；并检查旧入口 id 仍由 `services/PrimaryNav.ets` 提供、`oh-package.json5` 依赖仍为空。源码已通过 `hvigorw assembleHap --mode module -p module=entry@default -p product=default --no-daemon`（BUILD SUCCESSFUL）；手机 Tab、宽屏入口栏、返回后入口保持与深色适配仍需真机或模拟器逐项确认。
+
+`tests/harmonyos-history-cache.test.js` 同样在 Node 中擦除类型后执行 `services/HistoryCache.ets`，覆盖缓存键指纹、SHA-256 向量、事件投影/裁剪、按 seq 合并去重、单会话/总量裁剪与索引 LRU/过期；不执行真实文件 IO，也不验证 ArkUI 渲染和真机弱网。缓存优先渲染仍需在模拟器或真机上以「先产生缓存 → 断网冷启动 → 恢复网络校正」验收。
 
 最新关于页源码改动没有在本轮构建/真机验证；2026-10-02/03 及更早构建与实机记录见历史。后续需要重测手机/平板布局、A→B→A、改令牌、重试确认、后台、通知、相机/ASR权限、大文件与深色。
 
@@ -395,6 +400,10 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 - 三入口只落在重写工程 `harmonyos-next/`；旧工程 `harmonyos/` 仍是会话、文件、主页、插件、设置五入口，本次未改，`docs/usage.md` 的 HarmonyOS 列仍按旧工程描述。重写工程的三入口未在真机或模拟器上验收，底部 Tab 在深色、横屏与手势条的显示，以及宽屏入口栏与分栏的联动仍需实测。
 
 - 会话洞察与本地历史缓存已移植到重写工程（`services/Insights.ets`、`services/HistoryCache.ets`）；真实主机上的 `dsh-context`/`dsh-cost-meter` 联调、弱网首帧与低端机文件写入耗时仍待验收。
+
+- 历史缓存的窗口化渲染未实现：缓存与主机分页都整体进入 `chatRows`；缓存也只覆盖最近尾部（160 条事件/会话），更早历史仍按需向主机读取。
+
+- 缓存不保存会话列表、投影（计划/目标/接续）与图片二进制；离线打开会话时这些信息仍缺省，等待主机恢复。
 
 - `harmonyos-next` 的 DSH UI 只读子集（`services/GenUi.ets`、`components/GenUiView.ets`）默认关闭、未接入聊天流，只覆盖文本/卡片/网格/列表/指标/进度；图表、表格、`tabs`、图片与动作回传仍未移植，启用前需真机验收，见 [HarmonyOS GenUI](../genui-harmonyos.md)。dsh-ui/HTML 的原生只读预览已接入 `MarkdownView`（源码/预览切换），其真机观感尚未验收。
 
