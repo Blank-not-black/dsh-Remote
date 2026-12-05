@@ -19,6 +19,7 @@
  *   TOKEN       访问令牌; 不设置则读 TOKEN_FILE, 仍没有则自动生成
  *   TOKEN_FILE  令牌文件, 默认 ~/.dsh-remote/token
  *   DSH_REMOTE_DEVICE_KEYS 独立设备密钥状态文件, 默认 ~/.dsh-remote/device-keys.json
+ *   DSH_REMOTE_HARMONY_PUSH_CONFIG 华为 Push Kit 服务账号 JSON 路径，留空时不发送
  *   DSH_REMOTE_FS_ROOT       文件传输额外允许根, 默认 ~, 使用系统路径分隔符配置多根
  *   DSH_REMOTE_FS_MAX_UPLOAD 上传字节上限, 默认 2147483648 (2GB)
  *   DSH_REMOTE_WORKBENCH     工作台绑定文件, 默认 ~/.dsh-remote/workbench.json
@@ -38,6 +39,7 @@ const os = require('node:os')
 const crypto = require('node:crypto')
 const zlib = require('node:zlib')
 const { pipeline } = require('node:stream')
+const { pipeline: pipelineAsync, finished } = require('node:stream/promises')
 
 // BEGIN GENERATED RELAY HOST
 const embeddedRelayHost = (() => {
@@ -1750,6 +1752,9 @@ const PAIRING_LOG_LIMIT_BYTES = 512 * 1024
 const DSH_CONTROL_DIR = path.join(path.dirname(TOKEN_FILE), 'lifecycle-' + PORT)
 const NOTES_FILE = process.env.DSH_REMOTE_NOTES || path.join(os.homedir(), '.dsh-remote', 'device-notes.json')
 const DEVICE_KEYS_FILE = process.env.DSH_REMOTE_DEVICE_KEYS || path.join(os.homedir(), '.dsh-remote', 'device-keys.json')
+const HARMONY_PUSH_CONFIG = process.env.DSH_REMOTE_HARMONY_PUSH_CONFIG || ''
+const HARMONY_PUSH_DIR = DEVICE_KEYS_FILE + '.harmony-push'
+const HARMONY_PUSH_REGISTRY = path.join(HARMONY_PUSH_DIR, 'devices.json')
 const WORKBENCH_FILE = process.env.DSH_REMOTE_WORKBENCH || path.join(os.homedir(), '.dsh-remote', 'workbench.json')
 const HANDOFF_FILE = process.env.DSH_REMOTE_HANDOFF || path.join(os.homedir(), '.dsh-remote', 'handoff.json')
 const STARTED_AT = Date.now()
@@ -1949,9 +1954,11 @@ const FS_PROTECTED_DIRS = [...new Set([
   path.resolve(path.join(FS_DEFAULT_ROOT, '.dsh-remote')),
   path.resolve(ROOT),
   path.resolve(DSH_CONTROL_DIR),
+  path.resolve(HARMONY_PUSH_DIR),
 ].flatMap(value => [value, fsCanonicalPath(value)]))]
 const FS_PROTECTED_FILES = [...new Set([TOKEN_FILE, DEVICE_KEYS_FILE, NOTES_FILE, WORKBENCH_FILE,
-  HANDOFF_FILE, DSH_UPSTREAM_COOKIE_FILE, DSH_LAUNCH_FILE].filter(Boolean).flatMap(value => [path.resolve(String(value)), fsCanonicalPath(String(value))]))]
+  HANDOFF_FILE, DSH_UPSTREAM_COOKIE_FILE, DSH_LAUNCH_FILE, HARMONY_PUSH_CONFIG, HARMONY_PUSH_REGISTRY].filter(Boolean)
+  .flatMap(value => [path.resolve(String(value)), fsCanonicalPath(String(value))]))]
 
 function fsSamePath(left, right) {
   return fsInsideRoot(left, right) && fsInsideRoot(right, left)
@@ -2229,6 +2236,230 @@ function loadDeviceKeys() {
 
 const deviceKeyState = loadDeviceKeys()
 let deviceKeysSaveTimer = null
+
+const HARMONY_PUSH_LEASE_MS = 7 * 24 * 60 * 60 * 1000
+const HARMONY_PUSH_AUDIENCE = 'https://oauth-login.cloud.huawei.com/oauth2/v3/token'
+const HARMONY_PUSH_TOKEN = /^[A-Za-z0-9._~+/=-]{1,512}$/
+
+function loadHarmonyPushConfig() {
+  if (!HARMONY_PUSH_CONFIG) return null
+  try {
+    const stat = fs.statSync(HARMONY_PUSH_CONFIG)
+    if (!stat.isFile() || stat.size > 32768 || (process.platform !== 'win32' && stat.mode & 0o077)) throw new Error()
+    const { projectId, key_id: keyId, sub_account: issuer, private_key: privateKey, category, testMessage } =
+      JSON.parse(fs.readFileSync(HARMONY_PUSH_CONFIG, 'utf8'))
+    if (typeof projectId !== 'string' || !/^\d{8,64}$/.test(projectId) ||
+        typeof keyId !== 'string' || !/^[\w.-]{1,128}$/.test(keyId) ||
+        typeof issuer !== 'string' || !/^[\w.@-]{1,256}$/.test(issuer) ||
+        typeof privateKey !== 'string' ||
+        typeof category !== 'string' || !/^[A-Z_]{1,32}$/.test(category)) throw new Error()
+    const key = crypto.createPrivateKey(privateKey.startsWith('-----BEGIN') ? privateKey.replace(/\\n/g, '\n') :
+      { key: Buffer.from(privateKey, 'base64'), format: 'der', type: 'pkcs8' })
+    if (key.asymmetricKeyType !== 'rsa' || key.asymmetricKeyDetails?.modulusLength < 2048) throw new Error()
+    return { projectId, keyId, issuer, key, category, testMessage: testMessage === true }
+  } catch {
+    console.warn('[harmony-push] configuration rejected')
+    return null
+  }
+}
+
+const harmonyPushConfig = loadHarmonyPushConfig()
+let harmonyPushJwt
+
+function harmonyPushCredential(device) {
+  return crypto.createHash('sha256').update('dsh-harmony-push-registration\0').update(device.token).digest('hex')
+}
+
+function liveHarmonyPushDevice(id, tag) {
+  return deviceKeyState.enabled && deviceKeyState.keys.find(row => row.id === id && harmonyPushCredential(row) === tag)
+}
+
+function loadHarmonyPushRegistry() {
+  if (!harmonyPushConfig) return new Map()
+  try {
+    if (fs.statSync(HARMONY_PUSH_REGISTRY).size > 128 * 1024) return new Map()
+    const data = JSON.parse(fs.readFileSync(HARMONY_PUSH_REGISTRY, 'utf8'))
+    if (data?.projectId !== harmonyPushConfig.projectId || !Array.isArray(data.devices)) return new Map()
+    return new Map(data.devices.slice(0, 100).filter(row => row && typeof row.id === 'string' &&
+      typeof row.token === 'string' && HARMONY_PUSH_TOKEN.test(row.token) && Number.isSafeInteger(row.expiresAt) &&
+      row.expiresAt > Date.now() && liveHarmonyPushDevice(row.id, row.tag)).map(row => [row.id, row]))
+  } catch {
+    return new Map()
+  }
+}
+
+let harmonyPushRegistrations = loadHarmonyPushRegistry()
+
+function writeHarmonyPushRegistry(registrations) {
+  const temporary = path.join(HARMONY_PUSH_DIR, crypto.randomUUID() + '.tmp')
+  try {
+    fs.mkdirSync(HARMONY_PUSH_DIR, { recursive: true, mode: 0o700 })
+    fs.writeFileSync(temporary, JSON.stringify({ projectId: harmonyPushConfig.projectId,
+      devices: [...registrations.values()] }) + '\n', { mode: 0o600, flag: 'wx' })
+    try {
+      fs.renameSync(temporary, HARMONY_PUSH_REGISTRY)
+    } finally {
+      try { fs.unlinkSync(temporary) } catch {}
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+function activeHarmonyPushRegistration(id, now = Date.now()) {
+  const row = harmonyPushRegistrations.get(id)
+  return row?.expiresAt > now && liveHarmonyPushDevice(id, row.tag) ? row : undefined
+}
+
+function pruneHarmonyPushRegistrations() {
+  if (!harmonyPushRegistrations.size) return
+  const next = new Map([...harmonyPushRegistrations].filter(([id]) => activeHarmonyPushRegistration(id)))
+  if (next.size === harmonyPushRegistrations.size) return
+  harmonyPushRegistrations = next
+  if (!writeHarmonyPushRegistry(next)) {
+    console.warn('[harmony-push] could not persist registry cleanup')
+  }
+}
+
+async function serveHarmonyPush(req, res, url) {
+  cors(res)
+  res.setHeader('access-control-allow-methods', 'GET, PUT, DELETE, OPTIONS')
+  const reply = (status, body) => {
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(JSON.stringify(body))
+  }
+  if (req.headers.origin && !res.getHeader('access-control-allow-origin')) return reply(403, { error: 'ORIGIN_DENIED' })
+  if (req.method === 'OPTIONS') { res.writeHead(204); return res.end() }
+  if (!/^Bearer\s+\S+$/i.test(req.headers.authorization || '') || !authorized(req, url)) {
+    return reply(401, { error: 'UNAUTHORIZED' })
+  }
+  if (!['GET', 'PUT', 'DELETE'].includes(req.method)) return reply(405, { error: 'METHOD_NOT_ALLOWED' })
+  const auth = req.dshRemoteAuth
+  const configured = !!harmonyPushConfig && auth.type === 'device'
+  const row = configured ? activeHarmonyPushRegistration(auth.id) : undefined
+  if (req.method === 'GET') return reply(200, { configured, expiresAt: row?.expiresAt || 0 })
+  if (!configured) return reply(409, { error: 'PUSH_UNAVAILABLE' })
+  const previousExpiry = row?.expiresAt
+  const before = deviceKeyState.keys.find(device => device.id === auth.id)
+  const tag = before && harmonyPushCredential(before)
+  if (!tag) return reply(401, { error: 'UNAUTHORIZED' })
+  let token
+  let renewFrom
+  if (req.method === 'PUT') {
+    try {
+      const input = JSON.parse(await readBody(req, 2048))
+      if (typeof input?.token !== 'string' || !HARMONY_PUSH_TOKEN.test(input.token)) throw new Error()
+      token = input.token
+      renewFrom = input.renewFrom
+      if (renewFrom !== undefined && (!Number.isSafeInteger(renewFrom) || renewFrom <= 0)) throw new Error()
+    } catch {
+      return reply(400, { error: 'INVALID_PUSH_TOKEN' })
+    }
+  }
+  if (!liveHarmonyPushDevice(auth.id, tag)) return reply(401, { error: 'UNAUTHORIZED' })
+  const current = activeHarmonyPushRegistration(auth.id)
+  if (renewFrom !== undefined && renewFrom !== current?.expiresAt) {
+    return reply(200, { configured, expiresAt: current?.expiresAt || 0 })
+  }
+  if (token && (row !== current || previousExpiry !== current?.expiresAt)) {
+    return reply(409, { error: 'PUSH_REGISTRATION_CHANGED' })
+  }
+  const next = new Map([...harmonyPushRegistrations].filter(([id]) => activeHarmonyPushRegistration(id)))
+  const expiresAt = token ? Date.now() + HARMONY_PUSH_LEASE_MS : 0
+  if (token) next.set(auth.id, { id: auth.id, tag, token, expiresAt })
+  else next.delete(auth.id)
+  if (!writeHarmonyPushRegistry(next)) return reply(503, { error: 'PUSH_REGISTRY_UNAVAILABLE' })
+  // A lease extension keeps the identity held by queued sends. A new token or
+  // a registration made after removal must use a new identity.
+  if (current && current.token === token) {
+    current.expiresAt = expiresAt
+    next.set(auth.id, current)
+  }
+  harmonyPushRegistrations = next
+  return reply(200, { configured, expiresAt })
+}
+
+function harmonyPushBearer(now = Math.floor(Date.now() / 1000)) {
+  if (harmonyPushJwt?.iat <= now && harmonyPushJwt.exp > now + 60) return harmonyPushJwt.jwt
+  const { keyId, issuer, key } = harmonyPushConfig
+  const exp = now + 3600
+  const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
+  const input = encode({ alg: 'PS256', kid: keyId, typ: 'JWT' }) + '.' +
+    encode({ aud: HARMONY_PUSH_AUDIENCE, iss: issuer, iat: now, exp })
+  const signature = crypto.sign('sha256', Buffer.from(input), { key, padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: 32 })
+  const jwt = input + '.' + signature.toString('base64url')
+  harmonyPushJwt = { iat: now, exp, jwt }
+  return jwt
+}
+
+const harmonyPushTasks = []
+let harmonyPushInFlight = 0
+
+function offerHarmonyPush(kind, full) {
+  if (!harmonyPushConfig || !harmonyPushRegistrations.size || kind !== 'mux') return
+  const { payload, rpcId } = full
+  if (payload?.replay === true || full.replay === true || typeof rpcId !== 'string' || !rpcId || rpcId.length > 256 ||
+      typeof payload?.sessionId !== 'string' || !payload.sessionId || payload.sessionId.length > 256) return
+  const approval = payload.type === 'approval/requested' && typeof payload.approvalId === 'string' && !!payload.approvalId &&
+    payload.approvalId.length <= 256
+  const question = payload.type === 'question/requested' && Array.isArray(payload.questions) &&
+    payload.questions.some(item => typeof item?.id === 'string' && item.id && typeof item.question === 'string')
+  if (!approval && !question) return
+  const key = approval ? 'approval:' + payload.approvalId : 'question:' + rpcId
+  if (collectorReplay.mux.has(key)) return
+  const identity = JSON.stringify([payload.sessionId, key, rpcId])
+  const deadline = Date.now() + 30_000
+  for (const id of harmonyPushRegistrations.keys()) {
+    if (harmonyPushTasks.length >= 100) break
+    const row = activeHarmonyPushRegistration(id)
+    if (row) harmonyPushTasks.push({ row, identity, key, approval, deadline })
+  }
+  // Wait for the collector to record the pending request before checking that it still exists.
+  queueMicrotask(drainHarmonyPush)
+}
+
+function drainHarmonyPush() {
+  while (harmonyPushInFlight < 4 && harmonyPushTasks.length) {
+    const job = harmonyPushTasks.shift()
+    if (job.deadline <= Date.now() || activeHarmonyPushRegistration(job.row.id) !== job.row ||
+        !collectorReplay.mux.has(job.key)) continue
+    harmonyPushInFlight++
+    void sendHarmonyPush(job).finally(() => {
+      harmonyPushInFlight--
+      drainHarmonyPush()
+    })
+  }
+}
+
+async function sendHarmonyPush({ row, identity, approval }) {
+  try {
+    const device = liveHarmonyPushDevice(row.id, row.tag)
+    if (!device) return
+    const appMessageId = crypto.createHash('sha256').update(JSON.stringify([device.token, identity])).digest('hex')
+    const { projectId, category, testMessage } = harmonyPushConfig
+    const notification = {
+      title: approval ? 'DSH Remote 有待审批请求' : 'DSH Remote 有待回答请求',
+      body: '打开 DSH Remote 查看待处理请求。',
+      clickAction: { actionType: 0 },
+      foregroundShow: false,
+      appMessageId,
+      category
+    }
+    const response = await fetch('https://push-api.cloud.huawei.com/v3/' + projectId + '/messages:send', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+      headers: { authorization: 'Bearer ' + harmonyPushBearer(), 'content-type': 'application/json', 'push-type': '0' },
+      body: JSON.stringify({ payload: { notification }, target: { token: [row.token] }, pushOptions: { ttl: 120, testMessage } })
+    })
+    const data = JSON.parse(await readResponseText(response, 16384))
+    if (!response.ok || data.code !== '80000000') {
+      const code = /^\d{8}$/.test(data.code) ? data.code : response.status
+      console.warn('[harmony-push] delivery rejected: ' + code)
+    }
+  } catch {
+    console.warn('[harmony-push] delivery unavailable')
+  }
+}
 
 function saveDeviceKeys() {
   try {
@@ -4424,6 +4655,7 @@ function pushEvent(kind, full, raw = JSON.stringify(full)) {
   // Evict whole records, never alter message content. Keep the newest complete
   // event even if it alone exceeds the target budget; cursor gaps trigger reset.
   while (buf.length > 1 && (buf.length > EVENT_BUFFER_MAX || buf.retainedBytes > EVENT_BUFFER_MAX_BYTES)) buf.retainedBytes -= buf.shift().bytes
+  offerHarmonyPush(kind, full)
   rememberCollectorReplay(kind, full, raw)
   broadcastCollectorFrame(kind, raw)
   flushEventPollWaiters(kind)
@@ -5136,6 +5368,15 @@ function startModernEventCollector() {
       try {
         const data = typeof ev.data === 'string' ? ev.data : Buffer.isBuffer(ev.data) ? ev.data.toString() : String(ev.data)
         const frame = JSON.parse(data)
+        if (frame.streamId === 'events' && (frame.type === 'end' || frame.type === 'error')) {
+          // The event client and its pending requests belong to the logical
+          // stream. Its lifetime can end before the WebSocket closes.
+          const message = frame.type === 'end' ? 'modern event stream ended' : frame.error?.message || 'modern stream error'
+          finish(0, '', message)
+          try { current.close() } catch {}
+          if (frame.type === 'error') legacyPush('mux', { type: 'stream/error', error: frame.error || { message } })
+          return
+        }
         const observed = [...sessionStreams].find(([, streams]) => streams.session === frame.streamId || streams.jobs === frame.streamId)
         if ((frame.streamId?.startsWith('session:') || frame.streamId?.startsWith('jobs:')) && !observed) return
         if (frame.type === 'error') {
@@ -6038,6 +6279,7 @@ async function serveAdminApi(req, res, url) {
           deviceKeyState.enabled = previous
           return send(500, { error: 'write-failed', detail: '无法保存独立设备密钥设置' })
         }
+        pruneHarmonyPushRegistrations()
         wsTickets.clear()
         lanPairing.close()
         const disconnected = kickRemoteClients()
@@ -6083,6 +6325,7 @@ async function serveAdminApi(req, res, url) {
           Object.assign(record, previous)
           return send(500, { error: 'write-failed', detail: '无法轮换设备令牌' })
         }
+        pruneHarmonyPushRegistrations()
         wsTickets.clear()
         const disconnected = kickCredential(record.id)
         return send(200, { ok: true, disconnected, entry: { ...record } })
@@ -6093,6 +6336,7 @@ async function serveAdminApi(req, res, url) {
           deviceKeyState.keys.splice(index, 0, record)
           return send(500, { error: 'write-failed', detail: '无法退出设备' })
         }
+        pruneHarmonyPushRegistrations()
         wsTickets.clear()
         const disconnected = kickCredential(record.id)
         return send(200, { ok: true, disconnected, id: record.id })
@@ -7301,6 +7545,98 @@ async function fsUploadControl(req, res, url) {
     fsJson(res, 200, { ok: true, cancelled: true, removed, session })
 }
 
+const CHAT_FILE_LIMIT = 30_000_000
+const CHAT_FILE_CHUNK = 4 * 1024 * 1024
+const CHAT_UPLOAD_DIR = path.join(os.homedir(), '.dsh-remote', 'chat-uploads', String(PORT))
+const DSH_CHAT_UPLOAD_PATH = '/api/session/uploadFileBinary'
+const chatUploads = new Map()
+rememberUploadDir(CHAT_UPLOAD_DIR)
+
+function removeChatUpload(key, job) {
+  clearTimeout(job.timer)
+  try { fs.unlinkSync(job.part) } catch {}
+  chatUploads.delete(key)
+}
+
+async function finishChatUpload(res, job) {
+  const upstream = new URL(DSH_CHAT_UPLOAD_PATH, UPSTREAM)
+  upstream.searchParams.set('sessionId', job.sessionId)
+  upstream.searchParams.set('name', job.fileName)
+  const body = job.size ? fs.createReadStream(job.part) : Buffer.alloc(0)
+  const closed = job.size ? finished(body).catch(() => {}) : undefined
+  const abort = new AbortController()
+  const cancel = () => abort.abort()
+  res.once('close', cancel)
+  try {
+    const reply = await fetch(upstream, {
+      method: 'POST', redirect: 'error', body, duplex: 'half',
+      headers: dshUpstreamHeaders({ 'content-type': 'application/octet-stream', 'content-length': String(job.size) }),
+      signal: AbortSignal.any([abort.signal, AbortSignal.timeout(90_000)]),
+    })
+    const result = parseRpcJson(await readResponseText(reply, 16384))
+    return { status: reply.status === 200 && !result ? 502 : reply.status,
+      result: result || { error: 'chat-file-host-unsupported' } }
+  } finally {
+    res.off('close', cancel)
+    if (closed) {
+      body.destroy()
+      await closed
+    }
+  }
+}
+
+async function proxyChatUpload(req, res, url) {
+  const query = url.searchParams
+  const sessionId = query.get('chatSessionId')
+  const fileName = query.get('fileName')
+  const uploadId = query.get('uploadId')
+  const size = Number(query.get('size'))
+  const offset = Number(query.get('offset'))
+  if (!sessionId || sessionId.length > 200 || /[\x00-\x1f]/.test(sessionId) || !fsValidName(fileName) ||
+      /[\x00-\x1f]/.test(fileName) || !/^[a-f0-9]{32}$/.test(uploadId || '') || query.size !== 5 ||
+      new Set(query.keys()).size !== 5 || !/^\d+$/.test(query.get('size') || '') ||
+      !/^\d+$/.test(query.get('offset') || '') || !Number.isSafeInteger(size) || !Number.isSafeInteger(offset)) {
+    return fsJson(res, 400, { error: 'invalid-chat-file' })
+  }
+  if (size >= CHAT_FILE_LIMIT) return fsJson(res, 413, { error: 'chat-file-too-large', limit: CHAT_FILE_LIMIT })
+  if (req.headers['content-type'] !== 'application/octet-stream') return fsJson(res, 415, { error: 'invalid-chat-file-type' })
+  const length = Number(req.headers['content-length'] ?? (size === 0 && !req.headers['transfer-encoding'] ? 0 : NaN))
+  if (!Number.isSafeInteger(length) || length < 0) return fsJson(res, 411, { error: 'content-length-required' })
+  if (length > CHAT_FILE_CHUNK || offset > size - length || (!length && size)) {
+    return fsJson(res, 413, { error: 'invalid-chat-file-chunk', limit: CHAT_FILE_CHUNK })
+  }
+  const { type, id } = req.dshRemoteAuth
+  const key = JSON.stringify([type, id, uploadId])
+  let job = chatUploads.get(key)
+  try {
+    if (!job && !offset) {
+      if (chatUploads.size >= 32) return fsJson(res, 429, { error: 'chat-upload-busy' })
+      fs.mkdirSync(CHAT_UPLOAD_DIR, { recursive: true, mode: 0o700 })
+      job = { sessionId, fileName, size, offset: 0, part: fsPartPath(CHAT_UPLOAD_DIR, 'chat-file', crypto.randomUUID()) }
+      chatUploads.set(key, job)
+    }
+    if (!job || job.busy || job.offset !== offset || job.size !== size || job.sessionId !== sessionId || job.fileName !== fileName) {
+      return fsJson(res, 409, { error: 'chat-upload-conflict' })
+    }
+    clearTimeout(job.timer)
+    job.busy = true
+    await pipelineAsync(req, fs.createWriteStream(job.part, { flags: offset ? 'a' : 'wx', mode: 0o600 }))
+    job.offset += length
+    if (job.offset < size) {
+      job.busy = false
+      job.timer = setTimeout(() => removeChatUpload(key, job), 10 * 60_000)
+      job.timer.unref?.()
+      return fsJson(res, 200, { ok: true, offset: job.offset })
+    }
+    const { status, result } = await finishChatUpload(res, job)
+    removeChatUpload(key, job)
+    if (!res.destroyed) fsJson(res, status, result)
+  } catch {
+    if (job) removeChatUpload(key, job)
+    if (!res.headersSent && !res.destroyed) fsJson(res, 502, { error: 'chat-file-upload-failed' })
+  }
+}
+
 async function serveFs(req, res, url) {
   const sub = url.pathname.slice('/fs'.length)
 
@@ -7327,6 +7663,7 @@ async function serveFs(req, res, url) {
     }
     if (!fsAuthorized(req, url, res)) return
     touchDevice(req)
+    if (url.searchParams.has('chatSessionId')) return proxyChatUpload(req, res, url)
     const resolved = await fsResolve(url.searchParams.get('path') ?? '')
     if (resolved.error) return fsJson(res, resolved.error === 'forbidden' ? 403 : 404, { error: resolved.error })
     const checked = fsRealChecked(resolved.abs)
@@ -8048,6 +8385,7 @@ async function proxyLegacyRespond(req, res) {
 
 async function proxyLegacyApi(req, res, url) {
   const method = url.pathname.startsWith('/api/') ? decodeURIComponent(url.pathname.slice('/api/'.length)) : ''
+  const sessionFile = url.pathname === '/remote/api/session-file' && ['GET', 'HEAD'].includes(req.method)
   if (req.method === 'POST' && url.pathname === '/api/respond') return proxyLegacyRespond(req, res)
   if (req.method === 'POST' && ADAPTIVE_RPC_METHODS.has(method)) {
     return proxyLegacyRpcWithModernFallback(req, res, url)
@@ -8078,12 +8416,13 @@ async function proxyLegacyApi(req, res, url) {
   }, (upstreamRes) => {
     const out = { ...upstreamRes.headers }
     for (const key of ['connection', 'keep-alive', 'transfer-encoding', 'te', 'trailer', 'upgrade', 'proxy-connection', 'proxy-authenticate', 'proxy-authorization', ...String(out.connection || '').toLowerCase().split(',').map(value => value.trim())]) delete out[key]
-    delete out['content-length']
+    if (!sessionFile) delete out['content-length']
     cors(res)
     res.writeHead(upstreamRes.statusCode || 502, out)
     upstreamRes.on('error', (err) => {
       if (responseDone || res.destroyed) return
       responseDone = true
+      if (sessionFile && res.headersSent) return res.destroy()
       if (!res.headersSent) res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' })
       res.end(JSON.stringify({ error: 'upstream-response-error', detail: String(err.message || err) }))
     })
@@ -8151,7 +8490,8 @@ function proxyApi(req, res, url) {
   }
   let rpcRoute
   try { rpcRoute = decodeURIComponent(url.pathname).replace(/\/{2,}/g, '/').replace(/\/+$/, '') } catch { rpcRoute = '' }
-  if (rpcRoute === '/api/session/attachment' || (rpcRoute === '/api/session.attachment' && (url.pathname !== '/api/session.attachment' || req.method !== 'POST')) || rpcRoute === '/api/session.continue') {
+  const hostFileUpload = /^\/api\/(?:session[./]uploadFile(?:Binary)?|fileUploads[./]upload)$/i.test(rpcRoute)
+  if (hostFileUpload || rpcRoute === '/api/session/attachment' || (rpcRoute === '/api/session.attachment' && (url.pathname !== '/api/session.attachment' || req.method !== 'POST')) || rpcRoute === '/api/session.continue') {
     cors(res)
     return sendHttpBody(res, 404, { 'content-type': 'application/json' }, JSON.stringify({ error: 'unsupported-endpoint' }))
   }
@@ -8520,6 +8860,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/admin/api')) return await serveAdminApi(req, res, url)
     if (url.pathname.startsWith('/stats')) return serveStats(req, res, url)
     if (url.pathname === '/api/ws-ticket') return serveWsTicket(req, res, url)
+    if (url.pathname === '/api/harmony-push') return await serveHarmonyPush(req, res, url)
     if (url.pathname === '/api/operations') return await serveOperations(req, res, url)
     if (url.pathname === '/api/events.poll') return serveEventPoll(req, res, url)
     if (url.pathname.startsWith('/remote/')) return proxyApi(req, res, url)
@@ -8958,7 +9299,13 @@ server.listen(PORT, HOST, () => {
   void loginAutostart.refresh().catch(() => { console.error('[autostart] refresh failed; reopen login startup settings') })
   void refreshHealthProbe()
   void dshControlDescription()
-  const healthRefresh = setInterval(() => { void refreshHealthProbe(true); void dshControlDescription(true) }, 5000)
+    const healthRefresh = setInterval(() => {
+      void refreshHealthProbe(true)
+      void dshControlDescription(true)
+      // A Host still booting can reject the first RPC probe after its HTTP listener opens.
+      // Retry discovery even when every mobile client is offline.
+      if (upstreamApiFlavor === 'unknown') void detectUpstreamApiFlavor()
+    }, 5000)
   healthRefresh.unref?.()
   recordCrash('gateway','startup')
   const crashWatch=setInterval(()=>{void checkDesktopCrash()},5000);crashWatch.unref?.()

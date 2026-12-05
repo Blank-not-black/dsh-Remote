@@ -18,7 +18,8 @@ function section(source, start, end) {
 const gatewaySource = read('services/Gateway.ets')
 const pageSource = read('pages/Index.ets')
 const errorClass = section(gatewaySource, 'export class GatewayError', 'export class Gateway {').replace('export ', '')
-const gatewayMethods = section(gatewaySource, '  async send(', '  async attachment(')
+const gatewayMethods = section(gatewaySource, '  async send(', '  async attachment(') +
+  section(gatewaySource, '  async uploadChatFileChunk(', '  async downloadSessionZip(')
 const pageMethods = section(pageSource, '  private shortcutAvailable(', '  private listedSessions(') +
   section(pageSource, '  private async send(', '  private activeSlash(')
 const { GatewayError, Gateway, Page } = Function('return ' + stripTypeScriptTypes(`(function () {
@@ -26,6 +27,7 @@ const { GatewayError, Gateway, Page } = Function('return ' + stripTypeScriptType
   const slashName = text => text.startsWith('/') ? text.slice(1) : ''
   const Edge = { Bottom: 'bottom' }
   const TouchType = { Down: 'down', Move: 'move', Up: 'up', Cancel: 'cancel' }
+  const http = { RequestMethod: { POST: 'POST' }, HttpDataType: { STRING: 'STRING' } }
   class Gateway { ${gatewayMethods} }
   class Page { ${pageMethods} }
   return { GatewayError, Gateway, Page };
@@ -40,7 +42,7 @@ function setup() {
   }
   Object.assign(page, {
     gateway, active: { sessionId: 'a' }, visible: true,
-    draft: 'fixture draft', draftImages: [], queueFeed: { sessions: [] }, sendPreference: 'off',
+    draft: 'fixture draft', draftImages: [], draftFiles: [], queueFeed: { sessions: [] }, sendPreference: 'off',
     activeRunning: () => false, isActiveReadOnly: () => false, activeSlash: () => undefined,
     activeContinuation: () => undefined,
     closeReferences() {},
@@ -108,6 +110,36 @@ test('HarmonyOS sends images and text through one steer receipt and preserves ed
   assert.equal(page.draft, 'new draft')
   assert.deepEqual(page.draftImages, [])
   assert.match(page.sessionNotice, /已接受插队/)
+})
+
+test('HarmonyOS keeps ordinary attachments after upload failure and sends file receipts in one prompt', async () => {
+  const { page, requests } = setup()
+  const files = [{ uri: 'file://test/selected.bin', name: 'selected.bin', size: 17 }]
+  page.draft = ''
+  page.draftFiles = files
+  page.stageChatFiles = async () => { throw new GatewayError('主机暂不可达。') }
+  await page.send()
+  assert.equal(page.sendUncertain, false)
+  assert.equal(page.draftFiles, files)
+  assert.equal(requests.length, 0)
+  page.stageChatFiles = async () => ['staged-file']
+  await page.send()
+  assert.deepEqual(requests[0].content, [{ type: 'file', receiptId: 'staged-file' }])
+  assert.deepEqual(page.draftFiles, [])
+})
+
+test('HarmonyOS submits an empty attachment with binary content type and no ArrayBuffer body', async () => {
+  const gateway = new Gateway()
+  const hash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+  gateway.exchange = async (route, options) => {
+    assert.match(route, /\/fs\/upload\?chatSessionId=s&fileName=empty.txt&uploadId=\w+&size=0&offset=0/)
+    assert.equal(options.header['Content-Type'], 'application/octet-stream')
+    assert.equal(options.extraData, undefined)
+    return { ok: true, value: { receiptId: 'empty-receipt', file: { attachmentId: 'sha256:' + hash, bytes: 0 } } }
+  }
+  gateway.decode = value => value
+  assert.equal(await gateway.uploadChatFileChunk('s', { name: 'empty.txt', size: 0 }, 'test', 0, new ArrayBuffer(0), hash),
+    'empty-receipt')
 })
 
 test('HarmonyOS keeps failed steer drafts and never submits a slash command as steer', async () => {

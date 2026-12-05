@@ -96,3 +96,63 @@ test('HarmonyOS ignores a late encrypted pairing file and keeps the latest link 
   assert.equal(ui.pairing, undefined)
   assert.equal(ui.canImportPairing(), true)
 })
+
+function removalFixture({ offline = false, alias = false } = {}) {
+  const steps = []
+  class Gateway {
+    constructor(connection) { steps.push(['gateway', connection.address]) }
+    async check() {
+      steps.push('check')
+      if (offline) throw new Error('fixture offline')
+    }
+    async harmonyPush(method = 'GET') {
+      steps.push(method)
+      return { configured: true, expiresAt: method === 'GET' ? Date.now() + 10000 : 0 }
+    }
+    close() { steps.push('close') }
+  }
+  const start = page.indexOf('  private async removeHost(')
+  const cleanup = page.indexOf('  private async revokeSavedHostPush(')
+  const code = page.slice(cleanup >= 0 ? cleanup : start, page.indexOf('  private receivePairing(', start))
+  const create = Function('Gateway', 'http', 'connectionOrigin',
+    'return ' + stripTypeScriptTypes('class RemovalPage { ' + code + ' }'))
+  const Page = create(Gateway, { RequestMethod: { DELETE: 'DELETE' } }, address => new URL(address).origin)
+  const view = new Page()
+  const host = { id: 'saved', addresses: ['http://fixture.test', 'https://fixture.test'], token: 'fixture-credential',
+    lastAddress: 'http://fixture.test' }
+  Object.assign(view, {
+    profiles: alias ? [host, { ...host, id: 'alias' }] : [host],
+    relayOrigins: new Set(), activeHostId: '', connecting: false,
+    store: {
+      async save(value) { steps.push(['save', value.profiles.map(row => row.id)]) },
+      async saveForkReceipts() {}, async saveContinuationReceipts() {}, async savePluginTicket() {},
+      async savePendingNoticeCheckpoint() {}, async saveScheduleReference() {}, async saveHandoffDismissal() {},
+    },
+    forkSave: Promise.resolve(), getUIContext: () => ({ getHostContext: () => undefined }),
+  })
+  return { view, steps }
+}
+
+test('HarmonyOS forgets the saved host and unregisters its offline push through the secure address', async () => {
+  const { view, steps } = removalFixture()
+  await view.removeHost('saved')
+  assert.deepEqual(view.profiles, [])
+  assert.deepEqual(steps, [['save', []], ['gateway', 'https://fixture.test'], 'check', 'GET', 'DELETE', 'close'])
+  assert.equal(view.errorText, '')
+})
+
+test('HarmonyOS can forget an offline host and reports an unconfirmed push removal', async () => {
+  const { view, steps } = removalFixture({ offline: true })
+  await view.removeHost('saved')
+  assert.deepEqual(view.profiles, [])
+  assert.deepEqual(steps, [['save', []], ['gateway', 'https://fixture.test'], 'check', 'close'])
+  assert.match(view.errorText, /未确认撤销离线推送/)
+})
+
+test('HarmonyOS keeps the push registration used by another saved entry for the same host', async () => {
+  const { view, steps } = removalFixture({ alias: true })
+  await view.removeHost('saved')
+  assert.deepEqual(view.profiles.map(row => row.id), ['alias'])
+  assert.deepEqual(steps, [['save', ['alias']]])
+  assert.equal(view.errorText, '')
+})

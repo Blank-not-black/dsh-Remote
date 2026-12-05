@@ -1,6 +1,8 @@
 import { common, wantAgent } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { notificationManager } from '@kit.NotificationKit';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { util } from '@kit.ArkTS';
 import type { PendingRequest } from './Interactions';
 import { PENDING_NOTICE_ACTION, PENDING_NOTICE_LIFETIME, PENDING_NOTICE_PARAM, TASK_NOTICE_ACTION, PendingNoticeTarget,
   TaskNoticeTarget, newPendingNotices, parsePendingNotice, parseTaskNotice, pendingNoticeIdentity } from './PendingNoticeTarget';
@@ -18,6 +20,7 @@ interface LocalNotice {
   expiresAt: number;
   title: string;
   text: string;
+  appMessageId?: string;
 }
 
 interface TaskPublication {
@@ -32,6 +35,7 @@ export class RemoteNotices {
   private readonly tasks: Map<number, TaskPublication> = new Map();
   private sequence: number = 0x20000000 + Math.floor(Math.random() * 0x4000000);
   private enabled: boolean = true;
+  private pendingPushIdentity: string = '';
 
   constructor(context: common.UIAbilityContext) {
     this.context = context;
@@ -48,6 +52,10 @@ export class RemoteNotices {
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     if (!enabled) this.clear();
+  }
+
+  setPendingPushIdentity(token: string): void {
+    this.pendingPushIdentity = token;
   }
 
   async openPermission(settings: boolean): Promise<void> {
@@ -136,10 +144,20 @@ export class RemoteNotices {
       rpcId: request.rpcId, expiresAt: Date.now() + PENDING_NOTICE_LIFETIME };
     const encoded = JSON.stringify(target);
     if (!parsePendingNotice(encoded)) return undefined;
+    const accessToken = this.pendingPushIdentity;
+    let appMessageId: string | undefined;
+    if (accessToken) {
+      try {
+        const digest = cryptoFramework.createMd('SHA256');
+        const input = JSON.stringify([accessToken, pendingNoticeIdentity(request)]);
+        await digest.update({ data: new util.TextEncoder().encodeInto(input) });
+        appMessageId = Array.from((await digest.digest()).data).map(byte => byte.toString(16).padStart(2, '0')).join('');
+      } catch (_error) {}
+    }
     return await this.publish({
       id: id, group: PENDING_GROUP, action: PENDING_NOTICE_ACTION, payload: encoded, expiresAt: target.expiresAt,
       title: request.kind === 'approval' ? 'DSH Remote 有待审批请求' : 'DSH Remote 有待回答请求',
-      text: '打开 DSH Remote 查看请求。'
+      text: '打开 DSH Remote 查看请求。', appMessageId: appMessageId
     }, isCurrent);
   }
 
@@ -162,6 +180,7 @@ export class RemoteNotices {
       if (!this.enabled || !isCurrent()) return undefined;
       await notificationManager.publish({
         id: notice.id, groupName: notice.group, notificationSlotType: notificationManager.SlotType.SERVICE_INFORMATION,
+        appMessageId: notice.appMessageId,
         autoDeletedTime: notice.expiresAt, tapDismissed: true, wantAgent: intent, isAlertOnce: true,
         distributedOption: { isDistributed: false },
         content: {

@@ -20,7 +20,7 @@ import { readApprovalSummary } from './approval-summary.mjs'
 import { readTeamInsights } from './teams.mjs'
 import { readTaskBoard } from './task-board.mjs'
 import { readPeakReminders } from './peak-reminders.mjs'
-import { serveSessionFile } from './session-file.mjs'
+import { serveSessionFile, watchSessionFiles } from './session-file.mjs'
 import { createSkillsAdapter } from './skills.mjs'
 import { registerDoctorSkill } from './doctor-skill.mjs'
 import { readDoctorTarget, watchDoctorWorkspaces } from './doctor-target.mjs'
@@ -97,7 +97,7 @@ try {
 
 // DSH 实际监听地址由 apply 时从 webServer 服务读取
 let dshListen = { host: '127.0.0.1', port: 3080 }
-let dshConnection = null
+let dshHostContext = null
 
 // 监听通配地址不是连接目标；保留地址族，避免 IPv6-only 服务退回 IPv4。
 export function upstreamUrlForListener({ host, port }) {
@@ -113,26 +113,43 @@ export function browserLaunchUrl(ctx) {
   const base = new URL(upstreamUrlForListener(ctx.webServer))
   if (ctx.webServer.protocol === 'https:') base.protocol = 'https:'
   if (!['127.0.0.1', '[::1]'].includes(base.hostname)) return null
-  const url = new URL(ctx.connection.authenticatedUrl(base.href))
-  if (url.origin !== base.origin || url.pathname !== '/' || url.username || url.password) return null
+  const url = authenticatedDshEntry(ctx, base.href)
+  if (!url) return null
   url.hash = 'dsh-remote-connect'
   return url.href
+}
+
+function authenticatedDshEntry(ctx, baseUrl) {
+  const base = new URL(baseUrl)
+  const sameListener = value => {
+    try {
+      const url = new URL(value)
+      if (url.origin === base.origin && url.pathname === '/' && !url.username && !url.password) return url
+    } catch {}
+    return null
+  }
+  if (typeof ctx.connection?.authenticatedUrl === 'function') {
+    return sameListener(ctx.connection.authenticatedUrl(baseUrl))
+  }
+  const entries = []
+  ctx.emit?.(ctx.webServer, 'webserver/entry-url', base.href, entries)
+  for (const entry of entries) {
+    const url = sameListener(entry?.url)
+    if (url?.searchParams.get('token')) return url
+  }
+  return null
 }
 
 function dshUpstreamCookieFile() {
   return process.env.DSH_REMOTE_DSH_COOKIE_FILE || `${homedir()}/.dsh-remote/dsh-upstream.cookie`
 }
 
-/**
- * DSH 0.1.2-alpha.1 起，Host RPC 与 WebSocket 都要求浏览器会话 Cookie。
- * 新版 connection 服务可把仅进程内可见的启动令牌兑换为 Cookie；旧版没有
- * authenticatedUrl，直接跳过即可。文件只让同一用户的独立网关读取。
- */
-async function refreshDshUpstreamCookie() {
-  if (typeof dshConnection?.authenticatedUrl !== 'function') return false
-  const upstream = upstreamUrlForListener(dshListen)
+/** 用 Host 提供的同源签名入口兑换独立网关所需的会话 Cookie。 */
+export async function refreshDshUpstreamCookie(ctx = dshHostContext) {
+  if (!ctx) return false
   try {
-    const loginUrl = dshConnection.authenticatedUrl(upstream)
+    const loginUrl = authenticatedDshEntry(ctx, upstreamUrlForListener(ctx.webServer))
+    if (!loginUrl) return false
     const response = await fetch(loginUrl, {
       redirect: 'manual',
       signal: AbortSignal.timeout(2500),
@@ -144,12 +161,15 @@ async function refreshDshUpstreamCookie() {
     }
     const file = dshUpstreamCookieFile()
     mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, cookie + '\n', { mode: 0o600 })
-    chmodSync(file, 0o600)
+    const temporary = file + '.' + randomUUID() + '.tmp'
+    try {
+      writeFileSync(temporary, cookie + '\n', { mode: 0o600, flag: 'wx' })
+      chmodSync(temporary, 0o600)
+      renameSync(temporary, file)
+    } finally { rmSync(temporary, { force: true }) }
     return true
-  } catch (e) {
-    // 禁止记录带启动令牌的 URL 或 Cookie，只保留不含凭据的错误摘要。
-    logGateway('刷新 DSH 上游认证失败: ' + (e?.message || String(e)))
+  } catch {
+    logGateway('刷新 DSH 上游认证失败')
     return false
   }
 }
@@ -259,7 +279,8 @@ function runExit(cmd, args) {
 }
 
 const GATEWAY_ENV_KEYS = [
-  'TOKEN', 'TOKEN_FILE', 'DSH_REMOTE_TOKEN', 'DSH_REMOTE_DEVICE_KEYS', 'DSH_REMOTE_FS_ROOT', 'DSH_REMOTE_FS_WORKSPACE_CACHE_MS', 'DSH_REMOTE_FS_MAX_UPLOAD',
+  'TOKEN', 'TOKEN_FILE', 'DSH_REMOTE_TOKEN', 'DSH_REMOTE_DEVICE_KEYS', 'DSH_REMOTE_HARMONY_PUSH_CONFIG',
+  'DSH_REMOTE_FS_ROOT', 'DSH_REMOTE_FS_WORKSPACE_CACHE_MS', 'DSH_REMOTE_FS_MAX_UPLOAD',
   'DSH_REMOTE_DSH_COOKIE_FILE',
   'DSH_REMOTE_NOTES', 'DSH_REMOTE_WORKBENCH', 'DSH_REMOTE_ADVERTISE_HOSTS', 'DSH_REMOTE_DSH_SERVICE', 'DSH_REMOTE_SYSTEMCTL', 'DSH_REMOTE_DSH_CONTROL_MODE',
   'DSH_REMOTE_AUTO_RESTART', 'DSH_REMOTE_CRASH_LOG_FILE',
@@ -838,6 +859,7 @@ async function startGateway() {
     logGateway(`端口 ${port} 已被占用, 拒绝启动`)
     return { ok: false, running: false, error: `端口 ${port} 已被占用，请在插件页修改网关端口后重试` }
   }
+  await refreshDshUpstreamCookie()
   // Windows 上运行中的 exe 不能被覆盖，网关解释器必须位于 DSH 安装目录之外，
   // 否则 DSH 原地更新(NSIS 替换整棵安装目录)会被插件进程挡住。
   // 顺序: DSH_REMOTE_NODE > PATH node > 桌面版内置 runtime 副本 > process.execPath(显式警告)。
@@ -983,12 +1005,12 @@ function ensureGateway() {
     try {
       // 提前解析解释器(结果缓存)：即使网关已在运行，插件页也能显示实际选择与理由。
       const runtime = await gatewayRuntimePlan()
-      await refreshDshUpstreamCookie()
       const health = await gatewayRunning()
       if (!health.running) {
         const out = await startGateway()
         return !!out.running
       }
+      await refreshDshUpstreamCookie()
       const upstream = upstreamUrlForListener(dshListen)
       const oldUpstream = health.upstream || ''
       const oldVersion = health.version || '?'
@@ -1782,9 +1804,10 @@ export function saveDshLaunchConfig(ctx) {
 }
 
 export function apply(ctx) {
+  watchSessionFiles(ctx)
   pluginCenters.set(ctx, createPluginCenter(ctx))
-  dshListen = { host: ctx.webServer.host, port: ctx.webServer.port }
-  dshConnection = ctx.connection
+  dshListen = ctx.webServer
+  dshHostContext = ctx
   saveDshLaunchConfig(ctx)
   // Optional on older DSH: register the packaged read-only doctor skill when
   // the host exposes a skill registry. Failure never blocks the plugin.

@@ -6,6 +6,11 @@ export type PushReadiness = 'unsupported' | 'identity' | 'activation' | 'network
 const RETRY_DELAY = 60000;
 const CHECK_TIMEOUT = 8000;
 
+interface PushDeviceResult {
+  state: PushReadiness;
+  token?: string;
+}
+
 export function pushReadinessText(state: PushReadiness): string {
   switch (state) {
     case 'unsupported': return '此设备无法获取 Push Kit 推送令牌。';
@@ -30,6 +35,23 @@ function pushError(code?: number): PushReadiness {
   }
 }
 
+export async function readPushDevice(): Promise<PushDeviceResult> {
+  if (!canIUse('SystemCapability.Push.PushService')) return { state: 'unsupported' };
+  let timer = -1;
+  try {
+    const status = pushService.getToken().then((token): PushDeviceResult =>
+      typeof token === 'string' && !!token.trim() ? { state: 'ready', token: token } : { state: 'unavailable' });
+    const timeout = new Promise<PushDeviceResult>(resolve => {
+      timer = setTimeout(() => resolve({ state: 'timeout' }), CHECK_TIMEOUT);
+    });
+    return await Promise.race([status, timeout]);
+  } catch (error) {
+    return { state: pushError((error as BusinessError | undefined)?.code) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class PushReadinessCheck {
   private pending?: Promise<PushReadiness>;
   private cached?: PushReadiness;
@@ -39,7 +61,8 @@ export class PushReadinessCheck {
     if (this.pending) return this.pending;
     const elapsed = Date.now() - this.checkedAt;
     if (this.cached && elapsed >= 0 && elapsed < RETRY_DELAY) return Promise.resolve(this.cached);
-    this.pending = this.read().then(state => {
+    this.pending = readPushDevice().then(result => {
+      const state = result.state;
       this.cached = state;
       this.checkedAt = Date.now();
       return state;
@@ -47,20 +70,4 @@ export class PushReadinessCheck {
     return this.pending;
   }
 
-  private async read(): Promise<PushReadiness> {
-    if (!canIUse('SystemCapability.Push.PushService')) return 'unsupported';
-    let timer = -1;
-    try {
-      const status = pushService.getToken().then((value): PushReadiness =>
-        typeof value === 'string' && !!value.trim() ? 'ready' : 'unavailable');
-      const timeout = new Promise<PushReadiness>(resolve => {
-        timer = setTimeout(() => resolve('timeout'), CHECK_TIMEOUT);
-      });
-      return await Promise.race([status, timeout]);
-    } catch (error) {
-      return pushError((error as BusinessError | undefined)?.code);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
 }

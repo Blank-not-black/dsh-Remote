@@ -1,6 +1,6 @@
 /* Profile-scoped plugin management. No shell input, dependencies or client-selected paths. */
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, readdirSync, copyFileSync, cpSync, unlinkSync, realpathSync, openSync, closeSync } from 'node:fs'
-import { dirname, basename, join, resolve } from 'node:path'
+import { dirname, basename, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { spawn, execFile } from 'node:child_process'
@@ -170,12 +170,16 @@ async function profileLock(dir, probe = probeProcesses) {
 
 export function detectProfile(ctx, cli = process.argv[1], runtime = process) {
   try {
-    const dir = realpathSync(fileURLToPath(ctx.root?.baseUrl || ctx.baseUrl))
+    const hostProfile = ctx.get?.('profileContext')
+    if (hostProfile && (typeof hostProfile.dir !== 'string' || !isAbsolute(hostProfile.dir)
+      || typeof hostProfile.home !== 'string' || !isAbsolute(hostProfile.home))) return null
+    const dir = realpathSync(hostProfile?.dir ?? fileURLToPath(ctx.root?.baseUrl || ctx.baseUrl))
     const manifest = read(join(dir, 'package.json'))
     if (basename(dirname(dir)) !== 'profiles' || !Array.isArray(manifest.dsh?.profile?.bundles)) return null
     const name = basename(dir)
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*(?![\s\S])/.test(name)) return null
     const base = { dir, name, home: dirname(dirname(dir)), cli: null }
+    if (hostProfile && (hostProfile.name !== name || realpathSync(hostProfile.home) !== base.home)) return null
     // Desktop reserves this profile for its installation-owned carrier CLI.
     // Bind to the host that booted this root, never a global CLI or PATH entry.
     if (name === 'desktop') {

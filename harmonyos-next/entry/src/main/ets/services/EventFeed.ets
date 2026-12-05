@@ -11,6 +11,7 @@ export interface EventBatch {
   baseline?: LiveFrame[];
   reset: boolean;
   pendingSnapshot?: boolean;
+  pendingOnly?: boolean;
   resync: boolean;
   live?: boolean;
   taskRecovery?: HostTaskRecovery;
@@ -91,8 +92,24 @@ export class EventFeed {
       failures = openTime >= POLL_BEFORE_RETRY ? 1 : Math.min(SOCKET_ATTEMPTS, failures + 1);
       if (failures < SOCKET_ATTEMPTS) {
         this.mark('retrying');
-        await this.pause(Math.round(1500 * Math.pow(2, failures - 1) * (0.8 + Math.random() * 0.4)));
+        const retry = this.pause(Math.round(1500 * Math.pow(2, failures - 1) * (0.8 + Math.random() * 0.4)));
+        if (this.channel === 'mux' && this.hasReadyMarker && failures === 1 && openTime === 0) {
+          await this.restorePendingDuringRetry(retry);
+        }
+        await retry;
       }
+    }
+  }
+
+  private async restorePendingDuringRetry(retry: Promise<void>): Promise<void> {
+    try {
+      const page = await Promise.race([this.reader.poll('mux', 0, '', 0), retry.then((): undefined => undefined)]);
+      if (!page || this.stopped || !Array.isArray(page.baseline) ||
+        !Number.isSafeInteger(page.latestSeq) || page.latestSeq < 0) return;
+      this.receive({ frames: [], baseline: page.baseline, reset: true, pendingSnapshot: true,
+        pendingOnly: true, resync: false });
+    } catch {
+      // The next live attempt still owns recovery.
     }
   }
 

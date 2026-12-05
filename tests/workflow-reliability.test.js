@@ -195,7 +195,7 @@ test('new epoch resets even when the restarted process sequence already passed t
 test('host lifecycle delivery IDs match WS and poll and do not confuse a reused upstream RPC ID with an event',()=>{
   const buffers={mux:[],host:[]},broadcasts=[]
   const context=vm.createContext({Buffer,EVENT_BUFFER_MAX_BYTES:8*1024*1024,EVENT_STREAM_EPOCH:'process-epoch',EVENT_BUFFER_MAX:1000,eventBuffers:buffers,eventNextSeq:{mux:1,host:1},eventCollectorState:{host:{}},
-    truncateEventValue:value=>JSON.parse(JSON.stringify(value)),rememberCollectorReplay(){},broadcastCollectorFrame:(kind,raw)=>broadcasts.push(JSON.parse(raw)),flushEventPollWaiters(){}})
+    truncateEventValue:value=>JSON.parse(JSON.stringify(value)),offerHarmonyPush(){},rememberCollectorReplay(){},broadcastCollectorFrame:(kind,raw)=>broadcasts.push(JSON.parse(raw)),flushEventPollWaiters(){}})
   const start=source.indexOf('function pushEvent('),end=source.indexOf('\nfunction eventPollPayload(',start)
   vm.runInContext(source.slice(start,end),context)
   context.pushEvent('host',{rpcId:'shared-stream',remoteEventId:'untrusted',payload:{type:'host/session-status',sessionId:'S',running:true}})

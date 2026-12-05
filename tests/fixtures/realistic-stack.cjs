@@ -54,7 +54,7 @@ function encodeWsJson(value) {
   return encodeWsFrame(0x1, JSON.stringify(value))
 }
 
-function attachAutoPong(socket) {
+function attachAutoPong(socket, onMessage) {
   let pending = Buffer.alloc(0)
   socket.on('data', (chunk) => {
     pending = Buffer.concat([pending, chunk])
@@ -85,6 +85,7 @@ function attachAutoPong(socket) {
       }
       pending = pending.subarray(offset + length)
       const opcode = first & 0x0f
+      if (opcode === 0x1 && onMessage) onMessage(JSON.parse(payload.toString('utf8')))
       if (opcode === 0x9 && !socket.destroyed) socket.write(encodeWsFrame(0xA, payload))
       if (opcode === 0x8) socket.end()
     }
@@ -155,10 +156,12 @@ function rpcValue(method, payload, state) {
 
 async function createDshServer(port, tmpRoot, records, options = {}) {
   let seq = 10
-  const sockets = { mux: new Set(), host: new Set() }
+  const sockets = { mux: new Set(), host: new Set(), modern: new Set() }
+  const modernEventStreams = new Map()
   const state = {
     tmpRoot,
     createdSessions: 0,
+    eventClientCount: 0,
     archivedSessionIds: [],
     workspaces: [
       { workspaceId: 'workspace-1', path: path.join(tmpRoot, 'project-one'), title: 'project-one', sessionIds: ['session-1', 'session-child-1'] },
@@ -201,6 +204,11 @@ async function createDshServer(port, tmpRoot, records, options = {}) {
   const server = http.createServer(async (req, res) => {
     try {
       if (req.url === '/') return json(res, 200, { ok: true, service: 'realistic-fake-dsh' })
+      if (options.sessionFile && req.url.startsWith('/remote/api/session-file?')) return await options.sessionFile(req, res)
+      if (options.modernEvents && req.url === '/api/session/list' && req.method === 'POST') {
+        await readJson(req)
+        return json(res, 200, { result: { ok: true, value: { items: state.sessions } } })
+      }
       if (req.url === '/api/respond') {
         const body = await readJson(req)
         records.responses.push(body)
@@ -227,9 +235,14 @@ async function createDshServer(port, tmpRoot, records, options = {}) {
   })
 
   server.on('upgrade', (req, socket) => {
-    const kind = req.url.includes('events.host') ? 'host' : 'mux'
+    const modern = options.modernEvents && req.url === '/api/remote.mux'
+    if (options.modernEvents && !modern) return socket.destroy()
+    const kind = modern ? 'modern' : req.url.includes('events.host') ? 'host' : 'mux'
     sockets[kind].add(socket)
-    socket.on('close', () => sockets[kind].delete(socket))
+    socket.on('close', () => {
+      sockets[kind].delete(socket)
+      modernEventStreams.delete(socket)
+    })
     socket.on('error', () => {})
     socket.write(
       'HTTP/1.1 101 Switching Protocols\r\n' +
@@ -237,6 +250,15 @@ async function createDshServer(port, tmpRoot, records, options = {}) {
       'Connection: Upgrade\r\n' +
       `Sec-WebSocket-Accept: ${wsAccept(req.headers['sec-websocket-key'])}\r\n\r\n`
     )
+    if (modern) {
+      attachAutoPong(socket, frame => {
+        if (frame.type !== 'open' || frame.endpoint !== '$events') return
+        const clientId = 'fixture-client-' + ++state.eventClientCount
+        modernEventStreams.set(socket, frame.streamId)
+        socket.write(encodeWsJson({ type: 'item', streamId: frame.streamId, value: { type: 'ready', clientId, host: {} } }))
+      })
+      return
+    }
     attachAutoPong(socket)
     const payload = kind === 'host'
       ? { type: 'host/session-status', sessionId: 'session-1', running: false }
@@ -253,6 +275,13 @@ async function createDshServer(port, tmpRoot, records, options = {}) {
     port: boundPort,
     state,
     broadcast,
+    broadcastModernFrame(frame) {
+      for (const [socket, streamId] of modernEventStreams) {
+        if (socket.destroyed) continue
+        socket.write(encodeWsJson({ ...frame, streamId }))
+        if (frame.type === 'end' || frame.type === 'error') modernEventStreams.delete(socket)
+      }
+    },
     broadcastSessionEvent,
     requestApproval() {
       broadcast('mux', { type: 'approval/requested', sessionId: 'session-1', approvalId: 'approval-1', toolName: 'shell', reason: '执行测试命令' }, 'approval-rpc-1')
@@ -380,6 +409,8 @@ async function createRealisticStack(options = {}) {
     HOST: '127.0.0.1',
     TOKEN: token,
     TOKEN_FILE: path.join(tmpRoot, 'token'),
+    DSH_REMOTE_DEVICE_KEYS: path.join(tmpRoot, 'device-keys.json'),
+    DSH_REMOTE_HARMONY_PUSH_CONFIG: '',
     DSH_UPSTREAM: `http://127.0.0.1:${dsh.port}`,
     DSH_REMOTE_FS_ROOT: tmpRoot,
     DSH_REMOTE_NOTES: path.join(tmpRoot, 'notes.json'),
@@ -396,6 +427,7 @@ async function createRealisticStack(options = {}) {
     UPDATE_INTERVAL_MS: '3600000',
     UPDATE_PROXY: '',
     HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', NO_PROXY: '*',
+    ...options.gatewayEnvironment?.(tmpRoot),
   }
   delete env.NODE_USE_ENV_PROXY
   if (options.feedbackUrl) env.DSH_REMOTE_FEEDBACK_URL = options.feedbackUrl
@@ -406,7 +438,7 @@ async function createRealisticStack(options = {}) {
   delete env.all_proxy
   const capture = chunk => { logs = (logs + chunk.toString()).slice(-12000) }
   const launchGateway = () => {
-    const child=spawn(process.execPath,[GATEWAY],{cwd:ROOT,env,stdio:['ignore','pipe','pipe']})
+    const child=spawn(process.execPath,[...(options.gatewayNodeArgs ?? []), GATEWAY],{cwd:ROOT,env,windowsHide:true,stdio:['ignore','pipe','pipe']})
     child.stdout.on('data',capture);child.stderr.on('data',capture)
     return child
   }

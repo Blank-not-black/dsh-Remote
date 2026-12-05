@@ -1,8 +1,10 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { Connection } from './ConnectionStore';
 import { Gateway, GatewayError } from './Gateway';
+import { ConversationFile } from './ChatFileFormat';
 
 export interface StagedFile {
   path: string;
@@ -104,6 +106,52 @@ export class FileDownload {
         }
       }
       if (!completed) await removeStaged(local);
+    }
+  }
+
+  async stageAttachment(sessionId: string, attachment: ConversationFile, cacheDir: string): Promise<StagedFile> {
+    const path = cacheDir + '/host-file-' + util.generateRandomUUID();
+    let file: fileIo.File | undefined;
+    let completed = false;
+    try {
+      this.checkActive();
+      const opened = await fileIo.open(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      file = opened;
+      this.checkActive();
+      const digest = cryptoFramework.createMd('SHA256');
+      const size = await this.reader.downloadSessionFile(sessionId, attachment, packet => {
+        this.checkActive();
+        const data = new Uint8Array(new Uint8Array(packet));
+        const buffer = data.buffer as ArrayBuffer;
+        let written = 0;
+        while (written < buffer.byteLength) {
+          const count = fileIo.writeSync(opened.fd, written ? buffer.slice(written) : buffer);
+          if (!Number.isSafeInteger(count) || count <= 0 || count > buffer.byteLength - written) {
+            throw new GatewayError('设备未能完整写入附件。');
+          }
+          written += count;
+        }
+        if (data.byteLength) digest.updateSync({ data: data });
+      });
+      const checksum = Array.from(digest.digestSync().data, byte => byte.toString(16).padStart(2, '0')).join('');
+      await fileIo.fsync(opened.fd);
+      if ((await fileIo.stat(opened.fd)).size !== size || checksum !== attachment.attachmentId) {
+        throw new GatewayError('附件校验失败，请重新下载。');
+      }
+      await fileIo.close(opened);
+      file = undefined;
+      this.checkActive();
+      completed = true;
+      return { path: path, size: size };
+    } finally {
+      this.reader.close();
+      if (file) {
+        try {
+          await fileIo.close(file);
+        } catch {
+        }
+      }
+      if (!completed) await removeStaged(path);
     }
   }
 }

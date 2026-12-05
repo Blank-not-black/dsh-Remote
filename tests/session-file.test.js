@@ -69,6 +69,39 @@ test('inline image blocks without a host-side name download with a media-type ex
  assert.match(res.headers.get('content-disposition'),/image-[a-f0-9]{8}\.jpg/)
 })
 
+test('the gateway preserves the authorized file length for a prefixed DSH reference', async t => {
+ const { serveSessionFile } = await import('../packages/plugin/session-file.mjs')
+ const { createRealisticStack } = require('./fixtures/realistic-stack.cjs')
+ const bytes = Buffer.from('prefixed attachment')
+ const digest = require('node:crypto').createHash('sha256').update(bytes).digest('hex')
+ const ref = { attachmentId: `sha256:${digest}`, name: '报告.txt', bytes: bytes.length }
+ const ctx = { get: name => name === 'sessionController' ? {
+  async inspect(sessionId) {
+   return { events: sessionId === 'S' ? [{ type: 'user/message', data: { content: [{ type: 'file', attachment: ref }] } }] : [] }
+  },
+ } : {
+  async *readFileStream(found) {
+   assert.equal(found, ref)
+   yield bytes
+  },
+ } }
+ const stack = await createRealisticStack({
+  sessionFile(req, res) { return serveSessionFile(ctx, req, res, new URL(req.url, 'http://host')) },
+ })
+ t.after(() => stack.stop())
+ const route = `${stack.base}/remote/api/session-file?attachmentId=${digest}&sessionId=`
+ const headers = { authorization: 'Bearer ' + stack.token }
+ const head = await fetch(route + 'S', { method: 'HEAD', headers })
+ assert.equal(head.status, 200)
+ assert.equal(head.headers.get('content-length'), String(bytes.length))
+ const response = await fetch(route + 'S', { headers })
+ assert.equal(response.status, 200)
+ assert.equal(response.headers.get('content-length'), String(bytes.length))
+ assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes)
+ assert.equal((await fetch(route + 'OTHER', { headers })).status, 404)
+ assert.equal((await fetch(route + 'S')).status, 401)
+})
+
 test('native chat-image saves anchor on the gateway origin and send bare attachment ids', async ()=>{
  const fs=require('node:fs'),vm=require('node:vm')
  const source=fs.readFileSync('public/app.js','utf8'),start=source.indexOf('async function saveChatImage('),end=source.indexOf('function fsAuthError(',start)

@@ -77,7 +77,7 @@ HarmonyOS 7 无窗口模拟器以独立包名和 SDK 测试签名完成了覆盖
 
 ## 真机验收
 
-没有本地设备时，可通过 HarmonyOS 开发者中心的「质量和运维 → 云调试」申请系统版本满足候选包要求的真机。上传前先准备开发者签名的 HAP，只连接用于验收的隔离网关。云调试可用于安装和交互验证，物理相机、录音和系统推送按设备实际能力分别验收。[华为云调试指南](https://developer.huawei.com/consumer/cn/doc/App/agc-help-clouddebug-debugapp-0000002289629821/)
+没有本地设备时，可通过 HarmonyOS 开发者中心的「质量和运维 → 云调试」申请系统版本满足候选包要求的真机，验证安装和交互。上传前先准备开发者签名的 HAP，只连接用于验收的隔离网关。Push Kit 普通通知使用带项目调试签名的本地模拟器或实体设备验收，华为云真机不支持 Push Kit 调试。[华为云调试指南](https://developer.huawei.com/consumer/cn/doc/App/agc-help-clouddebug-debugapp-0000002289629821/) · [Push Kit 设备支持](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/push-kit-introduction/)
 
 Push Kit 由项目管理员开通并根据签名方式更新 Profile。签名包安装后，在客户端「通知提醒」开启系统通知并检测「离线推送诊断」。HarmonyOS NEXT 的服务端调用使用 v3 接口和服务账号 JWT，服务账号私钥只交给获授权的发送进程。设备能取得令牌后再核对离线送达。 [开通推送服务](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/push-config-setting) · [服务端 JWT 指南](https://developer.huawei.com/consumer/en/doc/HarmonyOS-Guides/push-jwt-token/)
 
@@ -90,3 +90,29 @@ Push Kit 由项目管理员开通并根据签名方式更新 Profile。签名包
 - 系统深浅切换、ASR 麦克风授权与释放、侧载后台限制。
 
 构建、验签和模拟器覆盖的结果按实际测试版本记录。发布验收还需记录目标真机系统版本、安装渠道和实际功能结果。
+
+本地 review 候选 `dshremote-harmonyos-0.6.27-rc.1-debug.hap` 从工作树源码直接构建，使用项目调试签名。该 HAP 已通过验签、无窗口模拟器安装和启动。通过系统测试工具向 ArkUI 输入框录入中文，点击发送前隔离主机收到零次请求，点击后只收到一次且会话显示回包。小艺软键盘的输入流程仍需人工验收。
+
+2026-12-05 核验该 HAP 内嵌的调试 Profile 已开通 Push Kit，授权了三台调试设备，有效期至北京时间 2027-12-05 11:32。发布包的签名、目标实体设备安装与覆盖升级需单独验收。
+
+同一候选的仓库语法和嵌入资产检查全部通过。Windows 沙箱全量测试记录 1667 项通过、6 项失败、20 项跳过。6 项失败涉及进程身份查询和加密中转证书目录权限，在 Windows 原生权限下定向复测均通过。真实 DSH `0.2.1-rc.2` 和 `0.2.3-alpha.3` 的隔离联调已另行运行。
+
+### 离线审批推送联调
+
+可以先在临时 DSH profile 复验网关链路。`DSH_TEST_CLI_ROOT` 指向已安装的 `@deepseek-ai/dsh` 包。联调使用真实 DSH 发起并处理审批与提问，发送端使用模拟 Push Kit。测试只写临时目录，不调用模型。
+
+```powershell
+$env:DSH_TEST_CLI_ROOT = '<已安装的 DSH CLI 包目录>'
+$env:DSH_TEST_HARMONY_PUSH = '1'
+node --test tests/installed-dsh.test.js
+```
+
+1. 在 AppGallery Connect 开通 Push Kit，更新签名 Profile，并创建具备发送权限的服务账号。用项目对应的签名 HAP 和支持 Push Kit 的测试设备确认可以获得推送令牌。
+2. 在隔离网关的私有路径保存服务账号 JSON。保留其 `key_id`、`sub_account`、`private_key`，另填项目 ID 字符串 `projectId`、华为允许用于该场景的 `category`，调试时设置 `"testMessage": true`。已获工作提醒分类权限时可使用 `WORK`。POSIX 文件权限用 `0600`，Windows 用运行网关账号的私有目录。把文件路径设为网关启动环境中的 `DSH_REMOTE_HARMONY_PUSH_CONFIG` 后重启该网关。 [华为通知参数](https://developer.huawei.com/consumer/en/doc/harmonyos-references/push-scenariozed-api-request-param/)
+3. 用独立设备密钥把客户端连至测试网关，连接使用 HTTPS 或加密中转。允许系统通知，在「通知提醒 → 离线审批与提问」开启并确认已注册。
+4. 将 App 退到后台，分别发起带有可辨识测试正文的审批和提问。核对通知只显示通用提醒，点击进入 App 后再核对请求正文。
+5. 在 App 关闭离线提醒，再发起一个新请求，确认设备不再收到通知。重新开启后用网关管理页撤销设备密钥，再发起新请求，确认撤销同样生效。
+
+`0.6.27-rc.1` 已在本地 HarmonyOS 7 模拟器上验证真实 Push Kit v3 送达。此次使用项目级服务账号的 RSA 4096 位密钥，`category` 为 `MARKETING`，发送的是测试消息。App 进程停止后，审批和提问两条通知均显示在系统通知中心，只有通用标题和提醒。撤销设备密钥后，两类新事件仍进入隔离网关，发送记录没有增加。
+
+点击真实审批推送后，模拟器冷启动并恢复主机连接，待处理列表显示审批正文。打开通知时，隔离主机未收到答复。手动点击「拒绝」后，隔离主机只收到一次拒绝。审批已在主机处理时，点击旧通知仍可打开应用，待处理列表不再显示可操作的审批，也没有新增答复。

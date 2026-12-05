@@ -11,7 +11,9 @@ const { execFileSync, spawn } = require('node:child_process')
 const { once } = require('node:events')
 const net = require('node:net')
 const crypto = require('node:crypto')
-const { stripTypeScriptTypes } = require('node:module')
+const { createRequire, stripTypeScriptTypes } = require('node:module')
+const { pathToFileURL } = require('node:url')
+const { prepareInstalledHarmonyPush, verifyInstalledHarmonyPush } = require('./fixtures/installed-harmonyos-push.cjs')
 
 function loadHarmonyService(name) {
   const source = fs.readFileSync(path.join(__dirname, '../harmonyos-next/entry/src/main/ets/services', name + '.ets'), 'utf8')
@@ -26,7 +28,8 @@ test('installed DSH: isolated Web boot and Remote RPC compatibility', { skip: !p
   const hasIndependentFork = major > 0 || minor > 2 || (minor === 2 && patch >= 2)
   t.diagnostic('Isolated installed DSH ' + installedVersion)
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-remote-installed-'))
-  const env = { ...process.env, HOME: home, USERPROFILE: home, DSH_HOME: path.join(home, '.dsh'), DSH_REMOTE_FS_ROOT: home, DSH_REMOTE_TOKEN: 'installed-dsh-test-token', DSH_REMOTE_AUTOSTART: '0' }
+  const cookieFile = path.join(home, 'upstream.cookie')
+  const env = { ...process.env, HOME: home, USERPROFILE: home, DSH_HOME: path.join(home, '.dsh'), DSH_REMOTE_FS_ROOT: home, DSH_REMOTE_TOKEN: 'installed-dsh-test-token', DSH_REMOTE_AUTOSTART: '0', DSH_REMOTE_DSH_COOKIE_FILE: cookieFile, DSH_TELEMETRY_DISABLED: '1' }
   for (const key of Object.keys(env)) if (/proxy|api[_-]?key|secret/i.test(key)) delete env[key]
   const children = []
   t.after(async () => {
@@ -47,6 +50,42 @@ test('installed DSH: isolated Web boot and Remote RPC compatibility', { skip: !p
     fs.writeFileSync(path.join(diffWorkspace, 'fixture reference.txt'), 'before change\n')
   }
   const plugins = [{ id: 'remote-test', name: path.join(__dirname, '../packages/plugin/index.mjs').replace(/\\/g, '/') }]
+  const authFixture = path.join(home, 'remote-auth-fixture.mjs')
+  fs.writeFileSync(authFixture, `
+import { refreshDshUpstreamCookie } from ${JSON.stringify(pathToFileURL(plugins[0].name).href)}
+export const inject = ['connection', 'webServer']
+export function apply(ctx) {
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: '/api/remote-compat-auth', methods: ['POST'], requestBody: 'buffered',
+    async fetch() { return Response.json({ ok: await refreshDshUpstreamCookie(ctx) }) },
+  }))
+}
+`)
+  plugins.push({ id: 'remote-auth-fixture', name: authFixture.replace(/\\/g, '/') })
+  const harmonyPush = process.env.DSH_TEST_HARMONY_PUSH === '1' ? prepareInstalledHarmonyPush(home) : undefined
+  if (harmonyPush) plugins.push(harmonyPush.plugin)
+  const testChatFiles = process.env.DSH_TEST_CHAT_FILES_ONLY === '1'
+  if (testChatFiles) {
+    const modelFixture = path.join(home, 'local-model.mjs')
+    const requireHost = createRequire(path.join(process.env.DSH_TEST_CLI_ROOT, 'package.json'))
+    const llmEntry = pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-llm')).href
+    fs.writeFileSync(modelFixture, `
+import { LlmAdapter } from ${JSON.stringify(llmEntry)}
+export const inject = ['llm']
+class LocalModel extends LlmAdapter {
+  providerInfo(provider) { return { id: provider, name: 'Local test model' } }
+  async listModels(provider) { return [{ provider, id: 'local', name: 'Local test model', inputModalities: ['text'] }] }
+  async *stream() {
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield { type: 'text-delta', index: 0, text: 'Local attachment reply' }
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: 'Local attachment reply' } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+}
+export function apply(ctx) { ctx.llm.registerAdapter(['remote-fixture'], new LocalModel()) }
+`)
+    plugins.push({ id: 'remote-local-model', name: modelFixture.replace(/\\/g, '/') })
+  }
   if (hasCurrentDescriptor && process.env.DSH_TEST_TEAMS_ROOT) plugins.push({ id: 'teams-published', name: path.join(process.env.DSH_TEST_TEAMS_ROOT, 'lib/index.js').replace(/\\/g, '/'), config: { stateDir: '.agent-teams' } })
   for (const [id, key] of [['cost-published', 'DSH_TEST_COST_ROOT'], ['tasks-published', 'DSH_TEST_TASKBOARD_ROOT'], ['skills-published', 'DSH_TEST_SKILLS_ROOT'], ['context-published', 'DSH_TEST_CONTEXT_ROOT']]) {
     if (process.env[key]) plugins.push({ id, name: path.join(process.env[key], 'lib/index.js').replace(/\\/g, '/') })
@@ -184,17 +223,24 @@ export async function apply(ctx) {
     assert.equal(served.status, 200)
     assert.equal(await served.text(), fs.readFileSync(path.join(__dirname, '../public', asset), 'utf8'), 'DSH serves current ' + asset)
   }
-  const cookieFile = path.join(home, 'upstream.cookie')
-  fs.writeFileSync(cookieFile, cookie, { mode: 0o600 })
-  fs.mkdirSync(path.join(home, '.dsh-remote'), { recursive: true })
-  fs.writeFileSync(path.join(home, '.dsh-remote/dsh-upstream.cookie'), cookie, { mode: 0o600 })
+  assert.equal(fs.existsSync(cookieFile), false, 'the isolated gateway starts without an upstream cookie')
+  const exchanged = await fetch(new URL('/api/remote-compat-auth', url), { method: 'POST', headers: { cookie } })
+  assert.equal(exchanged.status, 200)
+  assert.deepEqual(await exchanged.json(), { ok: true }, 'Remote exchanges the Host signed entry for a cookie')
+  assert.ok(fs.statSync(cookieFile).size > 0)
   const reserve = net.createServer()
   reserve.listen(0, '127.0.0.1')
   await once(reserve, 'listening')
   const port = reserve.address().port
   await new Promise(resolve => reserve.close(resolve))
   const base = `http://127.0.0.1:${port}`
-  const gateway = spawn(process.execPath, [path.join(__dirname, '../gateway.js')], { cwd: home, env: { ...env, HOST: '127.0.0.1', PORT: String(port), TOKEN: env.DSH_REMOTE_TOKEN, DSH_UPSTREAM: new URL(url).origin, DSH_REMOTE_DSH_COOKIE_FILE: cookieFile, UPDATE_CHECK_URL: 'http://127.0.0.1:1/update.json' }, windowsHide: true, stdio: 'ignore' })
+  const gateway = spawn(process.execPath, [...(harmonyPush?.args ?? []), path.join(__dirname, '../gateway.js')], {
+    cwd: home,
+    env: { ...env, HOST: '127.0.0.1', PORT: String(port), TOKEN: env.DSH_REMOTE_TOKEN,
+      DSH_UPSTREAM: new URL(url).origin, DSH_REMOTE_DSH_COOKIE_FILE: cookieFile, UPDATE_CHECK_URL: 'http://127.0.0.1:1/update.json',
+      DSH_REMOTE_HARMONY_PUSH_CONFIG: '', ...harmonyPush?.env },
+    windowsHide: true, stdio: 'ignore',
+  })
   children.push(gateway)
   let ready = false
   for (let i = 0; i < 100; i++) {
@@ -227,6 +273,67 @@ export async function apply(ctx) {
   assert.ok(Array.isArray((await rpc('session.list')).items))
   const created = await rpc('session.create', { cwd: home })
   assert.ok(created.sessionId)
+  if (testChatFiles) {
+    await t.test('conversation file uploads commit exact bytes and stage only for the receiving session', async () => {
+      const sessionId = created.sessionId
+      const foreign = await rpc('session.create', { cwd: home })
+      await rpc('session.selectModel', { sessionId, provider: 'remote-fixture', model: 'local' })
+      const sendChunk = (params, bytes, headers = remoteHeaders) => fetch(base + '/fs/upload?' + params, {
+        method: 'POST', headers: { ...headers, 'content-type': 'application/octet-stream' }, body: bytes,
+      })
+      const limit = 1024 * 1024
+      const inputs = [{ name: '对话文件.bin', bytes: crypto.randomBytes(limit + 23) }, { name: '空附件.txt', bytes: Buffer.alloc(0) }]
+      const uploads = []
+      for (const { name, bytes } of inputs) {
+        const params = new URLSearchParams({ chatSessionId: sessionId, fileName: name,
+          uploadId: crypto.randomBytes(16).toString('hex'), size: bytes.length, offset: 0 })
+        assert.equal((await sendChunk(params, bytes.subarray(0, limit), {})).status, 401)
+        if (bytes.length > limit) {
+          const first = await sendChunk(params, bytes.subarray(0, limit))
+          assert.equal(first.status, 200)
+          assert.deepEqual(await first.json(), { ok: true, offset: limit })
+          params.set('offset', limit + 1)
+          assert.equal((await sendChunk(params, bytes.subarray(limit + 1))).status, 409)
+          params.set('offset', limit)
+        }
+        const response = await sendChunk(params, bytes.subarray(Number(params.get('offset'))))
+        const result = await response.json()
+        assert.equal(response.status, 200, JSON.stringify(result))
+        assert.equal(result.ok, true, JSON.stringify(result))
+        assert.equal(result.value.file.name, name)
+        assert.equal(result.value.file.bytes, bytes.length)
+        assert.equal(result.value.file.attachmentId, 'sha256:' + crypto.createHash('sha256').update(bytes).digest('hex'))
+        uploads.push(result.value)
+      }
+      assert.equal((await fetch(base + '/api/session/uploadFileBinary', { method: 'POST', headers: remoteHeaders })).status, 404)
+      const content = uploads.map(({ receiptId }) => ({ type: 'file', receiptId }))
+      const denied = await rawRpc('session.prompt', { sessionId: foreign.sessionId, mode: 'queue', content })
+      assert.equal(denied.result?.error?.details?.reason, 'FILE_NOT_STAGED')
+      const requestId = crypto.randomBytes(16).toString('hex')
+      const operation = base + '/api/operations?id=' + requestId
+      assert.equal((await fetch(operation, { method: 'POST', headers: remoteHeaders,
+        body: JSON.stringify({ method: 'session.prompt', payload: { sessionId, mode: 'queue', content } }),
+      })).status, 202)
+      let receipt, events = []
+      for (let attempt = 0; attempt < 60; attempt++) {
+        receipt = await (await fetch(operation, { headers: remoteHeaders })).json()
+        events = (await rpc('session.history', { sessionId, maxMessages: 60 })).events.map(({ event }) => event)
+        if (receipt.phase !== 'running' && events.some(event => event.type === 'turn/end')) break
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      assert.equal(receipt.result?.result?.value?.accepted, true, JSON.stringify(receipt))
+      assert.equal(events.find(event => event.type === 'turn/end')?.data.reason.kind, 'completed')
+      const saved = events.find(event => event.type === 'user/message' && event.data.source?.rpcId === requestId)
+      assert.deepEqual(saved?.data.content.map(block => block.attachment?.attachmentId), uploads.map(item => item.file.attachmentId))
+      for (const [index, { file }] of uploads.entries()) {
+        const params = new URLSearchParams({ sessionId, attachmentId: file.attachmentId.slice(7) })
+        const download = await fetch(base + '/remote/api/session-file?' + params, { headers: remoteHeaders })
+        assert.equal(download.status, 200)
+        assert.deepEqual(Buffer.from(await download.arrayBuffer()), inputs[index].bytes)
+      }
+    })
+    return
+  }
   if (process.env.DSH_TEST_HOST_STATE_ONLY && major === 0 && minor === 2 && patch < 2) {
     const response = await fetch(base + '/api/schedule.list', { method: 'POST', headers: { authorization: `Bearer ${env.DSH_REMOTE_TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'old-schedule-list', method: 'schedule.list', payload: {} }) })
     assert.equal((await response.json()).result?.error?.code, 'schedule/unsupported')
@@ -372,7 +479,12 @@ export async function apply(ctx) {
       assert.equal(body.result?.ok, true, `${method}: ${JSON.stringify(body)}`)
       return body.result.value
     }
-    assert.deepEqual((await rpc('session.queueState', { sessionId: created.sessionId })).items, [])
+    const freshQueue = await rpc('session.queueState', { sessionId: created.sessionId })
+    const { readQueue, queueEditable } = await loadHarmonyService('SessionQueue')
+    const projected = readQueue(freshQueue.items, freshQueue.seq, freshQueue.running)
+    assert.ok(projected, 'HarmonyOS accepts the actual initial Host queue')
+    assert.ok(projected.items.every(row => row.placement === 'context' && !queueEditable(row)),
+      'A new session has no queued user messages; Host context is read-only')
     const queue = await rpc('session.queueState', { sessionId: 'compat-queue-state' })
     assert.deepEqual(queue.items.map(({ id, placement }) => [id, placement]), [['fixture-queued', 'queued'], ['fixture-steered', 'steering'], ['fixture-context', 'context']])
     assert.equal((await rpc('session.deliveryStatus', { sessionId: 'compat-queue-state', messageId: 'fixture-queued' })).status, 'pending')
@@ -690,4 +802,8 @@ export async function apply(ctx) {
     await verifyImages({ ...remoteHeaders, authorization: 'Bearer ' + device.entry.token })
     t.diagnostic('Verified session-scoped historical images in real DSH with master and device credentials')
   }
+  if (harmonyPush) await t.test('real DSH approval and question produce generic mock pushes and accept responses through Remote', async () => {
+    await verifyInstalledHarmonyPush({ fixture: harmonyPush, base, url, cookie, adminToken: env.DSH_REMOTE_TOKEN,
+      sessionId: created.sessionId })
+  })
 })

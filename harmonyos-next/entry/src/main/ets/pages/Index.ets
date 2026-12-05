@@ -4,6 +4,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { picker } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
+import { http } from '@kit.NetworkKit';
 import { ConnectionStore, HostProfile, PAIRING_LINK_KEY, Pairing, connectionOrigin, createConnection, newHost,
   normalizeConnectionAddress, parsePairingLink } from '../services/ConnectionStore';
 import type { Connection } from '../services/ConnectionStore';
@@ -16,7 +17,7 @@ import { CommunityJournal } from '../services/CommunityJournal';
 import type { PluginTicket } from '../services/Plugins';
 import { RelayPairingReview, readRelayPairingFile } from '../services/RelayPairing';
 import { AgentPreset, EventChannel, Gateway, GatewayError, HistoryPage, Session, SessionEvent, Workspace } from '../services/Gateway';
-import type { PromptMode, SendPreference } from '../services/Gateway';
+import type { HarmonyPushRegistration, PromptMode, SendPreference } from '../services/Gateway';
 import { PendingRequest, PendingResponse, QuestionAnswer, planRevision, updatePending, validPlanAnswers } from '../services/Interactions';
 import { QuestionForm } from '../components/QuestionForm';
 import { SessionAction, SessionActions } from '../components/SessionActions';
@@ -46,17 +47,19 @@ import { PENDING_NOTICE_KEY, TASK_NOTICE_KEY, PendingNoticeCheckpoint, PendingNo
   parsePendingNotice, parseTaskNotice, pendingNoticeCheckpoint, recoverPendingNotices,
   requestForPendingNotice } from '../services/PendingNoticeTarget';
 import { RemoteNotices } from '../services/RemoteNotices';
-import { PushReadiness, PushReadinessCheck, pushReadinessText } from '../services/PushReadiness';
+import { PushReadiness, PushReadinessCheck, pushReadinessText, readPushDevice } from '../services/PushReadiness';
 import { PeakReminderDevice } from '../services/PeakReminderDevice';
 import { PeakReminders, PeakReminderView } from '../services/PeakReminders';
 import { TaskReminders, TaskResult } from '../services/TaskReminders';
 import { TaskCheckpointStore } from '../services/TaskCheckpointStore';
 import { HostEventResume } from '../services/HostEventResume';
 import { ConversationImage, DraftImage, MAX_DRAFT_IMAGES, MAX_DRAFT_IMAGE_BYTES, conversationImage } from '../services/ChatImageFormat';
+import { ConversationFile, DraftFile, MAX_DRAFT_FILES, conversationFile } from '../services/ChatFileFormat';
+import { readDraftFile, uploadDraftFile } from '../services/ChatFileUpload';
 import { previewChatImage, readDraftImage } from '../services/ChatImages';
 import { SlashEntry, slashCanBecomeMessage, slashName, slashPrefix } from '../services/SlashCommands';
 import { SessionExport, clearSessionZipCache } from '../services/SessionExport';
-import { StagedFile, clearHostTransferCache, removeStaged, saveToDevice } from '../services/FileDownload';
+import { FileDownload, StagedFile, clearHostTransferCache, removeStaged, saveToDevice } from '../services/FileDownload';
 import { BackgroundFileTransfer, FileTransferSupport, transferSupportLabel } from '../services/BackgroundFileTransfer';
 import { sessionZipName } from '../services/SessionZipFormat';
 import { BranchMarker, BranchPoint, ForkReceiptReference, TurnBranches, TurnResult } from '../services/TurnBranches';
@@ -78,6 +81,7 @@ import { VoiceDictation, VoiceView, insertDictation } from '../services/VoiceDic
 interface Message extends SearchableMessage {
   user: boolean;
   images: ConversationImage[];
+  files: ConversationFile[];
   turn?: number;
 }
 
@@ -98,6 +102,7 @@ interface ContinuationRun {
 interface SessionDraft {
   text: string;
   images: DraftImage[];
+  files: DraftFile[];
   unconfirmed?: PromptMode;
   receiptId?: string;
 }
@@ -184,14 +189,17 @@ function toMessage(event: SessionEvent): Message | undefined {
   const text = Array.isArray(content) ? content.filter(block => block?.type === 'text' && typeof block.text === 'string')
     .map(block => block.text).join('\n\n') : (typeof data.text === 'string' ? data.text : '');
   const images: ConversationImage[] = [];
+  const files: ConversationFile[] = [];
   if (Array.isArray(content)) {
     for (const block of content) {
-      if (block?.type !== 'image') continue;
-      const item = conversationImage(block);
-      if (item) images.push(item);
+      if (!block) continue;
+      const image = conversationImage(block);
+      if (image) images.push(image);
+      const file = conversationFile(block);
+      if (file) files.push(file);
     }
   }
-  return text.trim() || images.length ? { seq: event.seq, user: user, text: text, images: images,
+  return text.trim() || images.length || files.length ? { seq: event.seq, user: user, text: text, images: images, files: files,
     turn: Number.isSafeInteger(data.turn) ? data.turn : undefined } : undefined;
 }
 
@@ -286,7 +294,10 @@ struct Index {
   @State private slashRuns: SlashRun[] = [];
   @State private sessionZip?: SessionZip = undefined;
   @State private savingZip: boolean = false;
+  @State private savingChatFile: string = '';
   @State private draftImages: DraftImage[] = [];
+  @State private draftFiles: DraftFile[] = [];
+  @State private uploadingChatFiles: boolean = false;
   @State private choosingImages: boolean = false;
   @State private imageTitle: string = '';
   @State private imageError: string = '';
@@ -332,6 +343,11 @@ struct Index {
   @State private messageNoticesSaving: boolean = false;
   @State private pushReadiness?: PushReadiness = undefined;
   @State private checkingPushReadiness: boolean = false;
+  @State private offlinePush?: HarmonyPushRegistration = undefined;
+  @State private offlinePushBusy: boolean = false;
+  @State private offlinePushFeedback: string = '';
+  private offlinePushRevision: number = 0;
+  private offlinePushRenewAt: number = 0;
   @State private peakReminder: PeakReminderView = { ready: false, enabled: false, phase: '', next: '', status: '' };
   @State private showSessionActions: boolean = false;
   @State private sessionActionBusy: boolean = false;
@@ -454,6 +470,8 @@ struct Index {
   private slashCatalogLoaded: boolean = false;
   private zipGeneration: number = 0;
   private zipDownloader?: SessionExport;
+  private chatFileDownloader?: FileDownload;
+  private chatUploadGateway?: Gateway;
   private zipBackground?: BackgroundFileTransfer;
   @State private zipBackgroundSupport: FileTransferSupport = 'idle';
   private imageReader?: Gateway;
@@ -491,6 +509,8 @@ struct Index {
     this.checkpointTasks();
     this.gateway?.close();
     this.closeImage();
+    this.cancelChatFile();
+    this.chatUploadGateway?.close();
     this.clearSessionZip();
     this.imagePickerGeneration++;
     this.closeReferences();
@@ -501,6 +521,7 @@ struct Index {
     this.peakReminders?.setForeground(true);
     if (this.showNotificationSettings && !this.notificationBusy) void this.refreshNotificationPermission();
     if (this.gateway && this.connected) {
+      if (this.visible && (this.showNotificationSettings || this.offlinePush?.expiresAt)) void this.refreshOfflinePush(true);
       if (this.showSchedule) this.scheduleRefresh++;
       this.startFeeds(this.gateway);
       void this.refreshSessions();
@@ -831,6 +852,8 @@ struct Index {
         sessions.forEach(session => this.taskReminders.seed(session.sessionId, session.running === true));
       }
       this.connected = true;
+      this.notices?.setPendingPushIdentity(gateway.securePushTransport ? gateway.connection.token : '');
+      void this.refreshOfflinePush(true);
       this.peakReminders?.selectHost(saved.id, gateway);
       this.openTaskNotice();
       const registry = this.refreshWorkspaceRegistry();
@@ -918,6 +941,12 @@ struct Index {
     this.pendingFeedback = '';
     this.pendingBusy = false;
     this.showNotificationSettings = false;
+    this.offlinePushRevision++;
+    this.offlinePush = undefined;
+    this.offlinePushBusy = false;
+    this.offlinePushFeedback = '';
+    this.offlinePushRenewAt = 0;
+    this.notices?.setPendingPushIdentity('');
     this.notices?.clear();
     this.taskReminders.clear();
     this.hostEventResume.checkpoint();
@@ -1023,8 +1052,36 @@ struct Index {
     return await refresh && this.gateway === gateway;
   }
 
+  private async revokeSavedHostPush(host: HostProfile): Promise<boolean> {
+    if (!host.token || this.profiles.some(other => other.token === host.token &&
+      other.relayPairing === host.relayPairing && other.addresses.some(address => host.addresses.includes(address)))) return true;
+    const secureAddresses = host.addresses.filter(address => address.startsWith('https://') &&
+      (host.relayPairing !== undefined || !this.relayOrigins.has(connectionOrigin(address))));
+    const preferred = host.lastAddress;
+    const address = preferred && secureAddresses.includes(preferred) ? preferred : secureAddresses[0];
+    if (!address) return true;
+
+    const gateway = new Gateway({ address: address, token: host.token, relayPairing: host.relayPairing });
+    const unregister = async (): Promise<boolean> => {
+      await gateway.check();
+      const registration = await gateway.harmonyPush();
+      if (!registration.configured || registration.expiresAt === 0) return true;
+      const removed = await gateway.harmonyPush(http.RequestMethod.DELETE);
+      return removed.expiresAt === 0;
+    };
+    let timer = -1;
+    const deadline = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), 3500); });
+    try {
+      return await Promise.race([unregister(), deadline]);
+    } finally {
+      clearTimeout(timer);
+      gateway.close();
+    }
+  }
+
   private async removeHost(id: string): Promise<void> {
-    if (this.connecting) return;
+    const host = this.profiles.find(profile => profile.id === id);
+    if (this.connecting || !host) return;
     this.connecting = true;
     const profiles = this.profiles.filter(profile => profile.id !== id);
     const activeId = id === this.activeHostId ? '' : this.activeHostId;
@@ -1039,6 +1096,7 @@ struct Index {
         this.address = '';
         this.token = '';
       }
+      const revoke = this.revokeSavedHostPush(host).catch(() => false);
       await this.forkSave.then(async () => {
         await this.store?.saveForkReceipts(id, []).catch(() => {});
       });
@@ -1055,7 +1113,7 @@ struct Index {
       await this.handoffDismissWrites;
       await this.store?.saveHandoffDismissal(id).catch(() => {});
       this.removeHostId = '';
-      this.errorText = '';
+      this.errorText = await revoke ? '' : '主机已从本机移除，但未确认撤销离线推送。可在主机管理页撤销此设备密钥。';
     } catch {
       this.errorText = '无法移除主机，请重试。';
     } finally {
@@ -1092,7 +1150,7 @@ struct Index {
       this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule || this.showUsage ||
       this.showPlugins || this.showCommunity || this.showAbout ||
       this.reviewTurn !== undefined ||
-      this.imageTitle || this.choosingImages) return;
+      this.imageTitle || this.choosingImages || this.savingChatFile) return;
     this.noticeTarget = undefined;
     this.closeVoice();
     const request = requestForPendingNotice(target, this.activeHostId, this.pendingRequests);
@@ -1123,7 +1181,7 @@ struct Index {
       this.showUsage || this.showPlugins || this.showCommunity || this.showAbout ||
       this.reviewTurn !== undefined ||
       this.forkChoice || this.notificationBusy ||
-      this.imageTitle || this.choosingImages || this.sending || this.sendUncertain || this.createBusy ||
+      this.imageTitle || this.choosingImages || this.savingChatFile || this.sending || this.sendUncertain || this.createBusy ||
       this.pendingBusy || this.sessionActionBusy ||
       this.sessionActionUncertain) return;
     const session = this.sessions.find(item => item.sessionId === target.sessionId);
@@ -1155,6 +1213,78 @@ struct Index {
     this.showNotificationSettings = true;
     this.notificationFeedback = '';
     void this.refreshNotificationPermission();
+    void this.refreshOfflinePush();
+  }
+
+  private async refreshOfflinePush(renew: boolean = false): Promise<void> {
+    const gateway = this.gateway;
+    if (!gateway || !this.connected || !gateway.securePushTransport || this.offlinePushBusy) return;
+    const revision = ++this.offlinePushRevision;
+    const current = (): boolean => gateway === this.gateway && revision === this.offlinePushRevision;
+    try {
+      const state = await gateway.harmonyPush();
+      if (!current()) return;
+      this.offlinePush = state;
+      this.offlinePushFeedback = '';
+      if (!renew || !state.configured || !state.expiresAt || Date.now() < this.offlinePushRenewAt) return;
+      const allowed = await this.notices?.permission();
+      if (!current() || allowed === undefined) return;
+      const token = allowed ? (await readPushDevice()).token : undefined;
+      if (!current() || (allowed && !token)) return;
+
+      this.offlinePushBusy = true;
+      try {
+        const updated = allowed ? await gateway.harmonyPush(http.RequestMethod.PUT, token, state.expiresAt) :
+          await gateway.harmonyPush(http.RequestMethod.DELETE);
+        if (current()) {
+          this.offlinePush = updated;
+          this.offlinePushRenewAt = Date.now() + 60 * 60 * 1000;
+        }
+      } finally {
+        if (current()) this.offlinePushBusy = false;
+      }
+    } catch (_error) {
+      if (current() && !this.offlinePush) this.offlinePushFeedback = '暂时无法读取主机离线推送状态。';
+    }
+  }
+
+  private async changeOfflinePush(): Promise<void> {
+    const gateway = this.gateway;
+    if (!gateway || !this.offlinePush?.configured || this.offlinePushBusy) return;
+    this.offlinePushBusy = true;
+    this.offlinePushFeedback = '';
+    const revision = ++this.offlinePushRevision;
+    const current = (): boolean => gateway === this.gateway && revision === this.offlinePushRevision;
+    try {
+      const disabling = this.offlinePush.expiresAt > Date.now();
+      let token: string | undefined;
+      if (!disabling) {
+        const allowed = await this.notices?.permission();
+        if (!current()) return;
+        if (allowed !== true) {
+          this.offlinePushFeedback = '请先允许系统通知。';
+          return;
+        }
+        const device = await readPushDevice();
+        if (!current()) return;
+        if (!device.token) {
+          this.offlinePushFeedback = pushReadinessText(device.state);
+          return;
+        }
+        token = device.token;
+      }
+      const state = await gateway.harmonyPush(disabling ? http.RequestMethod.DELETE : http.RequestMethod.PUT, token);
+      if (!current()) return;
+      this.offlinePush = state;
+      this.offlinePushRenewAt = Date.now() + 60 * 60 * 1000;
+    } catch (_error) {
+      if (current()) {
+        this.offlinePushFeedback = '主机未确认更新推送设置，请刷新后核对。';
+        this.offlinePush = undefined;
+      }
+    } finally {
+      if (current()) this.offlinePushBusy = false;
+    }
   }
 
   private async restoreMessageNotices(): Promise<void> {
@@ -1728,11 +1858,16 @@ struct Index {
     this.closeVoice();
     if (publish) this.publishActiveHandoff();
     this.handoffNotice = '';
-    if (this.active && !this.sending && (this.draft.trim() || this.draftImages.length || this.sendUncertain)) {
-      this.sessionDrafts.set(this.active.sessionId, { text: this.draft, images: this.draftImages,
+    if (this.active && (!this.sending || this.uploadingChatFiles) &&
+      (this.draft.trim() || this.draftImages.length || this.draftFiles.length || this.sendUncertain)) {
+      this.sessionDrafts.set(this.active.sessionId, { text: this.draft, images: this.draftImages, files: this.draftFiles,
         unconfirmed: this.sendUncertain ? this.sendingMode : undefined, receiptId: this.receiptId });
     }
     this.closeImage();
+    this.cancelChatFile();
+    this.chatUploadGateway?.close();
+    this.chatUploadGateway = undefined;
+    this.uploadingChatFiles = false;
     this.choosingImages = false;
     this.imagePickerGeneration++;
     this.slashCatalogGeneration++;
@@ -1782,6 +1917,7 @@ struct Index {
     this.hasOlder = false;
     this.draft = '';
     this.draftImages = [];
+    this.draftFiles = [];
     this.loading = false;
     this.sending = false;
     this.heldSendMode = undefined;
@@ -1803,6 +1939,7 @@ struct Index {
       const draft = this.sessionDrafts.get(session.sessionId);
       this.draft = draft?.text ?? '';
       this.draftImages = draft?.images ?? [];
+      this.draftFiles = draft?.files ?? [];
       if (draft?.unconfirmed) {
         this.sendingMode = draft.unconfirmed;
         this.sendUncertain = true;
@@ -1983,7 +2120,7 @@ struct Index {
   }
 
   private canSendDraft(): boolean {
-    return !!this.gateway && !!this.active && (!!this.draft.trim() || this.draftImages.length > 0) &&
+    return !!this.gateway && !!this.active && (!!this.draft.trim() || this.draftImages.length > 0 || this.draftFiles.length > 0) &&
       !this.choosingImages && !this.sending && !this.sendUncertain && !this.isActiveReadOnly() && !this.activeSlash() &&
       this.activeContinuation()?.phase !== 'submitting';
   }
@@ -2027,6 +2164,7 @@ struct Index {
 
   private sendButtonLabel(): string {
     if (this.heldSendMode) return this.heldSendMode === 'steer' ? '松开插队' : '松开排队';
+    if (this.uploadingChatFiles) return '上传附件…';
     if (this.sending) return this.sendingMode === 'steer' ? '提交插队…' : '发送中…';
     if (!this.shortcutAvailable()) return '发送';
     return this.preferredSendMode() === 'steer' ? '插队发送' : '排队发送';
@@ -3146,6 +3284,7 @@ struct Index {
 
   private applyMux(batch: EventBatch): void {
     this.applyPending(batch);
+    if (batch.pendingOnly) return;
     this.applyPlanEvents(batch);
     this.applyGoalEvents(batch);
     this.applyQueueEvents(batch);
@@ -3283,9 +3422,10 @@ struct Index {
     const draft = this.draft;
     const text = draft.trim();
     const pictures = this.draftImages;
+    const files = this.draftFiles;
     if (!gateway || !session || !this.canSendDraft() || (mode === 'steer' && !this.shortcutAvailable())) return;
     this.closeReferences();
-    const name = pictures.length ? '' : slashName(text);
+    const name = pictures.length || files.length ? '' : slashName(text);
     if (name) {
       if (name === 'export' && (this.sessionZip || this.slashRuns.some(run => run.name === 'export'))) {
         this.errorText = '已有会话 ZIP 等待完成。';
@@ -3296,20 +3436,27 @@ struct Index {
         return;
       }
       const handled = await this.sendSlash(gateway, session, name, text);
-      if (handled || this.gateway !== gateway || this.active !== session || this.draft.trim() !== text || this.draftImages.length) return;
+      if (handled || this.gateway !== gateway || this.active !== session || this.draft.trim() !== text ||
+        this.draftImages.length || this.draftFiles.length) return;
     }
     this.sendingMode = mode;
     this.sending = true;
     this.sessionNotice = '';
     this.errorText = '';
     this.receiptId = '';
+    const current = (): boolean => this.gateway === gateway && this.active === session;
+    let submitting = false;
     try {
+      const fileReceipts = files.length ? await this.stageChatFiles(gateway, session.sessionId, files, current) : [];
+      if (!current()) return;
+      submitting = true;
       await gateway.send(session.sessionId, text, pictures, (id: string) => {
         if (this.gateway === gateway && this.active === session) this.receiptId = id;
-      }, mode);
+      }, mode, fileReceipts);
       if (this.gateway === gateway && this.active === session) {
         if (this.draft === draft) this.draft = '';
         if (this.draftImages === pictures) this.draftImages = [];
+        if (this.draftFiles === files) this.draftFiles = [];
         this.receiptId = '';
         if (mode === 'steer') this.sessionNotice = '主机已接受插队请求。当前工具可能仍在运行。';
         await this.refreshHistory(false);
@@ -3317,12 +3464,14 @@ struct Index {
       }
     } catch (error) {
       if (this.gateway === gateway && this.active === session) {
-        this.sendUncertain = !(error instanceof GatewayError && error.rejected);
+        this.sendUncertain = submitting && !(error instanceof GatewayError && error.rejected);
         if (this.sendUncertain) {
           this.errorText = this.unconfirmedSendText();
         } else {
+          if (submitting) files.forEach(file => file.receiptId = undefined);
           this.errorText = mode === 'steer' && error instanceof GatewayError && error.code === 'session/steer-unavailable' ?
-            '当前轮次已无法插队，草稿已保留。' : (error instanceof GatewayError ? error.message : '发送失败。');
+            '当前轮次已无法插队，草稿已保留。' :
+            (error instanceof GatewayError ? error.message : submitting ? '发送失败。' : '无法读取或上传附件，草稿已保留。');
         }
         if (!this.sendUncertain) this.receiptId = '';
       }
@@ -3336,6 +3485,29 @@ struct Index {
 
   private activeSlash(): SlashRun | undefined {
     return this.slashRuns.find(run => run.sessionId === this.active?.sessionId);
+  }
+
+  private async stageChatFiles(gateway: Gateway, sessionId: string, files: DraftFile[],
+    current: () => boolean): Promise<string[]> {
+    const uploader = new Gateway(gateway.connection);
+    this.chatUploadGateway = uploader;
+    this.uploadingChatFiles = true;
+    const receipts: string[] = [];
+    try {
+      for (const file of files) {
+        if (!current()) throw new GatewayError('会话已切换。', true);
+        const receipt = file.receiptId ?? await uploadDraftFile(uploader, sessionId, file, current);
+        file.receiptId = receipt;
+        receipts.push(receipt);
+      }
+      return receipts;
+    } finally {
+      uploader.close();
+      if (this.chatUploadGateway === uploader) {
+        this.chatUploadGateway = undefined;
+        this.uploadingChatFiles = false;
+      }
+    }
   }
 
   private setSlashRun(sessionId: string, value?: SlashRun): void {
@@ -3372,7 +3544,7 @@ struct Index {
       } else {
         const saved = this.sessionDrafts.get(sessionId);
         if (saved?.text.trim() === text) {
-          if (saved.images.length) this.sessionDrafts.set(sessionId, { text: '', images: saved.images });
+          if (saved.images.length || saved.files.length) saved.text = '';
           else this.sessionDrafts.delete(sessionId);
         }
       }
@@ -3472,6 +3644,41 @@ struct Index {
     }
   }
 
+  private cancelChatFile(): void {
+    this.chatFileDownloader?.cancel();
+    this.chatFileDownloader = undefined;
+    this.savingChatFile = '';
+  }
+
+  private async saveChatFile(key: string, attachment: ConversationFile): Promise<void> {
+    const gateway = this.gateway;
+    const sessionId = this.active?.sessionId;
+    if (!gateway || !sessionId || this.chatFileDownloader) return;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const download = new FileDownload(gateway.connection);
+    const current = (): boolean => this.chatFileDownloader === download && this.gateway === gateway &&
+      this.active?.sessionId === sessionId;
+    this.chatFileDownloader = download;
+    this.savingChatFile = key;
+    this.errorText = '';
+    let staged: StagedFile | undefined;
+    try {
+      staged = await download.stageAttachment(sessionId, attachment, context.cacheDir);
+      if (current() && await saveToDevice(context, staged, attachment.name, current) && current()) {
+        this.sessionNotice = '附件已保存。';
+      }
+    } catch (error) {
+      if (current()) this.errorText = error instanceof GatewayError ? error.message : '无法保存会话附件，请重试。';
+    } finally {
+      if (staged) await removeStaged(staged.path);
+      if (current()) {
+        this.cancelChatFile();
+        this.openPendingNotice();
+        this.openTaskNotice();
+      }
+    }
+  }
+
   private openVoice(): void {
     const session = this.active;
     if (!session || !this.visible || this.isActiveReadOnly() || this.sending || this.sendUncertain) return;
@@ -3517,7 +3724,7 @@ struct Index {
     }
     this.updateReferences();
     if (slashPrefix(value) === undefined) this.slashPanel = false;
-    else if (!this.draftImages.length) {
+    else if (!this.draftImages.length && !this.draftFiles.length) {
       this.slashPanel = true;
       void this.loadSlashCatalog();
     }
@@ -3661,6 +3868,41 @@ struct Index {
       if (generation === this.imagePickerGeneration) this.draftImages = selected;
     } catch {
       if (generation === this.imagePickerGeneration) this.errorText = '无法打开图片选择器。';
+    } finally {
+      if (generation === this.imagePickerGeneration) {
+        this.choosingImages = false;
+        this.openPendingNotice();
+        this.openTaskNotice();
+      }
+    }
+  }
+
+  private async chooseFiles(): Promise<void> {
+    if (!this.active || this.choosingImages || this.sending || this.sendUncertain || this.isActiveReadOnly() ||
+      this.draftFiles.length >= MAX_DRAFT_FILES) return;
+    const generation = ++this.imagePickerGeneration;
+    this.choosingImages = true;
+    this.errorText = '';
+    const selected = this.draftFiles.slice();
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const options = new picker.DocumentSelectOptions();
+      options.maxSelectNumber = MAX_DRAFT_FILES - selected.length;
+      const uris = await new picker.DocumentViewPicker(context).select(options);
+      for (const uri of uris.slice(0, options.maxSelectNumber)) {
+        if (generation !== this.imagePickerGeneration) return;
+        if (selected.some(item => item.uri === uri)) continue;
+        try {
+          selected.push(await readDraftFile(uri));
+        } catch (error) {
+          if (generation === this.imagePickerGeneration) {
+            this.errorText = error instanceof GatewayError ? error.message : '有一个文件无法添加。';
+          }
+        }
+      }
+      if (generation === this.imagePickerGeneration) this.draftFiles = selected;
+    } catch {
+      if (generation === this.imagePickerGeneration) this.errorText = '无法打开文件选择器。';
     } finally {
       if (generation === this.imagePickerGeneration) {
         this.choosingImages = false;
@@ -3974,6 +4216,29 @@ struct Index {
       if (this.pushReadiness && this.notificationAllowed === true) {
         Text(pushReadinessText(this.pushReadiness)).id('push_readiness_status').fontSize(14)
           .fontColor($r('app.color.muted')).width('100%')
+      }
+      if (this.connected) {
+        Row({ space: 10 }) {
+          Text('离线审批与提问').fontSize(15).fontColor($r('app.color.ink')).layoutWeight(1)
+          if (this.offlinePush?.configured) {
+            Button(this.offlinePush.expiresAt > Date.now() ? '关闭' : '开启')
+              .id('offline_push_toggle').type(ButtonType.Normal).enabled(!this.offlinePushBusy)
+              .onClick(() => { void this.changeOfflinePush(); })
+          } else if (this.gateway?.securePushTransport) {
+            Button('刷新').id('refresh_offline_push').type(ButtonType.Normal)
+              .onClick(() => { void this.refreshOfflinePush(); })
+          }
+        }.width('100%')
+        if (!this.gateway?.securePushTransport) {
+          Text('离线推送需要 HTTPS 或加密中转。').fontSize(14).fontColor($r('app.color.muted'))
+        } else if (this.offlinePush?.configured === false) {
+          Text('此功能需要主机配置推送服务和独立设备密钥。').fontSize(14).fontColor($r('app.color.muted'))
+        } else if (this.offlinePush?.expiresAt && this.offlinePush.expiresAt > Date.now()) {
+          Text('当前主机已注册离线通知。').id('offline_push_registered').fontSize(14).fontColor($r('app.color.muted'))
+        }
+        if (this.offlinePushFeedback) {
+          Text(this.offlinePushFeedback).id('offline_push_feedback').fontSize(14).fontColor($r('app.color.muted'))
+        }
       }
       if (this.connected) {
         Divider()
@@ -4428,6 +4693,11 @@ struct Index {
           Button('图片 · ' + item.name).type(ButtonType.Normal).borderRadius(10)
             .id('chat_image_' + message.seq + '_' + index).onClick(() => { void this.openImage(item); })
         }, (item: ConversationImage, index: number) => index + ':' + item.name)
+        ForEach(message.files, (item: ConversationFile, index: number) => {
+          Button(this.savingChatFile === message.seq + '_' + index ? '正在保存…' : '保存附件 · ' + item.name)
+            .type(ButtonType.Normal).borderRadius(10).id('chat_file_' + message.seq + '_' + index)
+            .enabled(!this.savingChatFile).onClick(() => { void this.saveChatFile(message.seq + '_' + index, item); })
+        }, (item: ConversationFile, index: number) => index + ':' + item.attachmentId + ':' + item.name)
         if (!this.isActiveRecord() && this.changesByReply.has(message.seq)) {
           Button('查看改动').type(ButtonType.Normal).id('changes_from_' + message.seq).fontSize(13).height(30)
             .onClick(() => this.openTurnChanges(this.changesByReply.get(message.seq) ?? 0))
@@ -4533,7 +4803,7 @@ struct Index {
         }
         if (!this.isActiveReadOnly()) {
           Button('命令').id('open_slash_commands').type(ButtonType.Normal).borderRadius(10)
-            .enabled(!this.draftImages.length && (!this.draft.trim() || slashPrefix(this.draft) !== undefined))
+            .enabled(!this.draftImages.length && !this.draftFiles.length && (!this.draft.trim() || slashPrefix(this.draft) !== undefined))
             .onClick(() => {
               this.closeReferences();
               this.slashPanel = !this.slashPanel;
@@ -4637,7 +4907,7 @@ struct Index {
         }
       }.width('100%').layoutWeight(1).onScrollIndex(first => { if (first >= 0) this.chatFirstVisible = first; })
       if (!this.isActiveReadOnly()) {
-        if (this.slashPanel && !this.draftImages.length) this.slashSuggestions()
+        if (this.slashPanel && !this.draftImages.length && !this.draftFiles.length) this.slashSuggestions()
         if (this.referenceEdit) {
           ReferenceSuggestions({ files: this.referenceFiles, sessions: this.referenceSessions,
             onSelect: row => this.chooseReference(row), onClose: () => this.closeReferences(true),
@@ -4652,22 +4922,35 @@ struct Index {
               .onClick(() => this.draftImages = this.draftImages.filter(picture => picture.id !== item.id))
           }.width('100%')
         }, (item: DraftImage) => item.id)
+        ForEach(this.draftFiles, (item: DraftFile) => {
+          Row({ space: 8 }) {
+            Text(item.name).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .id('draft_file_' + item.id)
+            Button('移除').type(ButtonType.Normal).id('remove_draft_file_' + item.id)
+              .accessibilityText('移除 ' + item.name).enabled(!this.choosingImages && !this.sending && !this.sendUncertain)
+              .onClick(() => this.draftFiles = this.draftFiles.filter(file => file.id !== item.id))
+          }.width('100%')
+        }, (item: DraftFile) => item.id)
         TextArea({ text: this.draft, controller: this.composerInput, placeholder: '发给 DSH' }).id('composer').width('100%')
           .constraintSize({ minHeight: 46, maxHeight: 108 }).onChange(value => this.changeDraft(value))
           .onTextSelectionChange((start, end) => this.changeComposerSelection(start, end))
-        Row({ space: 8 }) {
-          Button('图片').type(ButtonType.Normal).id('pick_chat_image')
+        Row({ space: 6 }) {
+          Button('图片').type(ButtonType.Normal).id('pick_chat_image').layoutWeight(1).padding({ left: 4, right: 4 })
             .enabled(!this.choosingImages && !this.sending && !this.sendUncertain && this.draftImages.length < MAX_DRAFT_IMAGES)
             .onClick(() => { void this.chooseImages(); })
+          Button('附件').type(ButtonType.Normal).id('pick_chat_file').layoutWeight(1).padding({ left: 4, right: 4 })
+            .enabled(!this.choosingImages && !this.sending && !this.sendUncertain && this.draftFiles.length < MAX_DRAFT_FILES)
+            .onClick(() => { void this.chooseFiles(); })
           Button('@').type(ButtonType.Normal).id('open_references').width(36).padding(0).accessibilityText('引用文件或会话')
             .enabled(this.canReference()).onClick(() => {
               if (this.referenceEdit) this.closeReferences(true);
               else this.loadReferences(openReference(this.draft, this.referenceSelection));
             })
-          Button('语音输入').type(ButtonType.Normal).id('open_voice_draft')
+          Button('语音').type(ButtonType.Normal).id('open_voice_draft').accessibilityText('语音输入')
+            .layoutWeight(1).padding({ left: 4, right: 4 })
             .enabled(!this.choosingImages && !this.sending && !this.sendUncertain).onClick(() => this.openVoice())
-          Blank()
           Button(this.sendButtonLabel()).id('send_prompt').backgroundColor($r('app.color.accent'))
+            .constraintSize({ minWidth: 64, maxWidth: 110 }).padding({ left: 8, right: 8 })
             .enabled(this.canSendDraft())
             .accessibilityDescription(this.shortcutAvailable() ?
               (this.preferredSendMode() === 'steer' ? '长按松开排队发送' : '长按松开插队发送') : '')

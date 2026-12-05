@@ -10,6 +10,65 @@ const project = join(__dirname, '../harmonyos-next/entry/src/main/ets')
 const service = join(project, 'services/PendingNoticeTarget.ets')
 const load = () => import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(readFileSync(service, 'utf8'))))
 
+const nextTurn = () => new Promise(resolve => setImmediate(resolve))
+
+function muxRetryHarness(pollResult) {
+  const retries = Promise.withResolvers()
+  const secondSocket = Promise.withResolvers()
+  const polls = [], batches = []
+  let attempts = 0
+  class Gateway {
+    async eventSocket() {
+      if (++attempts === 1) throw new Error('Fixture WebSocket failure')
+      return secondSocket.promise
+    }
+    async poll(...args) { polls.push(args); return pollResult }
+    close() { secondSocket.resolve(undefined) }
+  }
+  const source = readFileSync(join(project, 'services/EventFeed.ets'), 'utf8')
+    .replace(/^import .*;\r?$/gm, '').replace(/\bexport /g, '')
+  const EventFeed = Function('Gateway', stripTypeScriptTypes(source) + '\nreturn EventFeed')(Gateway)
+  const feed = new EventFeed({ connection: {}, wsReplayReady: true }, 'mux', batch => batches.push(batch), () => {})
+  feed.pause = () => retries.promise
+  const finished = feed.run()
+  return { feed, retries, polls, batches, finished, attempts: () => attempts }
+}
+
+test('HarmonyOS restores pending requests during the first mux reconnect delay', async () => {
+  const frame = requestFrame('visible-during-retry')
+  const h = muxRetryHarness(Promise.resolve({ latestSeq: 12, baseline: [frame], events: [] }))
+  await nextTurn()
+  try {
+    assert.equal(h.attempts(), 1)
+    assert.deepEqual(h.polls, [['mux', 0, '', 0]])
+    assert.deepEqual(h.batches, [{ frames: [], baseline: [frame], reset: true,
+      pendingSnapshot: true, pendingOnly: true, resync: false }])
+    assert.equal(h.feed.since, 0, 'the pending snapshot must not advance the stream cursor')
+  } finally {
+    h.feed.stop()
+    h.retries.resolve()
+    await h.finished
+  }
+})
+
+test('HarmonyOS ignores a pending-only response after the next mux attempt has started', async () => {
+  const delayed = Promise.withResolvers()
+  const h = muxRetryHarness(delayed.promise)
+  await nextTurn()
+  h.retries.resolve()
+  await nextTurn()
+  try {
+    assert.equal(h.attempts(), 2)
+    assert.deepEqual(h.polls, [['mux', 0, '', 0]])
+    delayed.resolve({ latestSeq: 12, baseline: [requestFrame('late')], events: [] })
+    await nextTurn()
+    assert.deepEqual(h.batches, [])
+  } finally {
+    h.feed.stop()
+    await h.finished
+  }
+})
+
 test('HarmonyOS notification taps expire and are scoped to the exact active Host, session and request', async () => {
   const { parsePendingNotice, requestForPendingNotice } = await load()
   const approval = { sessionId: 's', key: 'approval:a', rpcId: 'r' }

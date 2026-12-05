@@ -15,6 +15,7 @@ import { ScheduleEdit, ScheduleHistory, ScheduleOutcome, SchedulePage, ScheduleP
   ScheduleTask } from './HostSchedule';
 import type { HostEventPosition } from './HostEventResume';
 import { DraftImage, ImageBlock, ImageReference, MAX_VIEW_IMAGE_BYTES, imageBytes, imageReference } from './ChatImageFormat';
+import { ConversationFile, DraftFile, MAX_CHAT_FILE_BYTES } from './ChatFileFormat';
 import { MAX_EXPORT_BYTES } from './SessionZipFormat';
 import { GoalMutation, GoalRef, GoalWire, readGoalRef } from './SessionGoals';
 import { QueueMutation, QueueView, readQueue } from './SessionQueue';
@@ -220,6 +221,18 @@ export interface PluginReadme {
 
 export interface ContentBlock extends ImageBlock {
   text?: string;
+  receiptId?: string;
+}
+
+interface ChatUploadValue {
+  receiptId: string;
+  file?: ImageReference;
+}
+
+interface ChatUploadReply {
+  ok?: boolean;
+  offset?: number;
+  value?: ChatUploadValue;
 }
 
 interface MessageSource extends PlanLogSource {
@@ -515,6 +528,16 @@ export interface EventSocketTarget {
 
 export type EventChannel = 'mux' | 'host';
 
+export interface HarmonyPushRegistration {
+  configured: boolean;
+  expiresAt: number;
+}
+
+interface HarmonyPushToken {
+  token: string;
+  renewFrom?: number;
+}
+
 export class GatewayError extends Error {
   readonly rejected: boolean;
   readonly status: number;
@@ -590,7 +613,8 @@ export class Gateway {
     if (this.closed) {
       throw new GatewayError('连接已关闭。');
     }
-    const contentType = options.extraData instanceof ArrayBuffer ? 'application/octet-stream' : 'application/json';
+    const explicitType = options.header ? responseHeader(options.header, 'content-type') : '';
+    const contentType = explicitType || (options.extraData instanceof ArrayBuffer ? 'application/octet-stream' : 'application/json');
     const headers: Headers = range ? { 'Content-Type': contentType, 'X-Dsh-Remote-Client': 'app',
       Range: 'bytes=' + range.start + '-' + range.end, 'If-Range': range.snapshot.etag } :
       { 'Content-Type': contentType, 'X-Dsh-Remote-Client': 'app' };
@@ -661,6 +685,31 @@ export class Gateway {
       throw new GatewayError('网关返回了无法读取的发布信息。');
     }
     return catalog;
+  }
+
+  get securePushTransport(): boolean {
+    return !!this.relay || this.connection.address.startsWith('https://');
+  }
+
+  async harmonyPush(method: http.RequestMethod = http.RequestMethod.GET, token?: string,
+    renewFrom?: number): Promise<HarmonyPushRegistration> {
+    if (!this.securePushTransport) throw new GatewayError('离线推送需要 HTTPS 或加密中转。');
+    const body: HarmonyPushToken | undefined = token === undefined ? undefined : { token: token, renewFrom: renewFrom };
+    try {
+      const state = await this.request<HarmonyPushRegistration>('/api/harmony-push', method, body, 8000);
+      if (!state || typeof state.configured !== 'boolean' || !Number.isSafeInteger(state.expiresAt) || state.expiresAt < 0) {
+        throw new GatewayError('网关返回了无法识别的推送状态。');
+      }
+      return state;
+    } catch (error) {
+      if (error instanceof GatewayError) {
+        if (method === http.RequestMethod.GET && (error.status === 404 || error.status === 405)) {
+          return { configured: false, expiresAt: 0 };
+        }
+        throw error;
+      }
+      throw new GatewayError('无法读取当前网关的离线推送状态。');
+    }
   }
 
   async submitCommunity(payload: FeedbackSubmission): Promise<FeedbackOutcome> {
@@ -739,14 +788,30 @@ export class Gateway {
     if (result?.cancelled !== true) throw new GatewayError('主机暂未确认清理上传分片。');
   }
 
+  async uploadChatFileChunk(sessionId: string, file: DraftFile, uploadId: string, offset: number,
+    bytes: ArrayBuffer, checksum: string): Promise<string> {
+    const route = '/fs/upload?chatSessionId=' + encodeURIComponent(sessionId) + '&fileName=' + encodeURIComponent(file.name) +
+      '&uploadId=' + uploadId + '&size=' + file.size + '&offset=' + offset;
+    const response = await this.exchange(route, { method: http.RequestMethod.POST, extraData: bytes.byteLength ? bytes : undefined,
+      header: { 'Content-Type': 'application/octet-stream' },
+      expectDataType: http.HttpDataType.STRING, readTimeout: 120000, maxLimit: 16384 });
+    const reply = this.decode<ChatUploadReply>(response);
+    const end = offset + bytes.byteLength;
+    if (reply?.ok === true) {
+      if (end < file.size && reply.offset === end) return '';
+      const value = reply.value;
+      if (end === file.size && typeof value?.receiptId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value.receiptId) &&
+        value.file?.bytes === file.size && value.file.attachmentId === 'sha256:' + checksum) return value.receiptId;
+    }
+    throw new GatewayError('主机未确认收到完整附件。', true);
+  }
+
   async downloadSessionZip(sessionId: string, started: (total?: number) => void,
     write: (bytes: ArrayBuffer) => void): Promise<void> {
     const route = '/api/session.export?sessionId=' + encodeURIComponent(sessionId) + '&includeDescendants=true';
     const deadline = 125000;
     await this.exchange(route, { method: http.RequestMethod.HEAD, readTimeout: deadline });
     if (this.closed) throw new GatewayError('已取消下载。');
-    const headers: Headers = { 'Content-Type': 'application/json', 'X-Dsh-Remote-Client': 'app',
-      'Accept-Encoding': 'identity', Authorization: 'Bearer ' + this.connection.token };
     const receiveHeaders = (values: Object): void => {
       const type = responseHeader(values, 'content-type').split(';', 1)[0].trim().toLowerCase();
       const encoding = responseHeader(values, 'content-encoding').toLowerCase();
@@ -758,19 +823,58 @@ export class Gateway {
       }
       started(length ? Number(length) : undefined);
     };
+    await this.streamFile(route, deadline, MAX_EXPORT_BYTES, '会话 ZIP', receiveHeaders, write);
+  }
+
+  async downloadSessionFile(sessionId: string, file: ConversationFile, write: (bytes: ArrayBuffer) => void): Promise<number> {
+    if (!sessionId || sessionId.length > 200 || !/^[a-f0-9]{64}$/.test(file.attachmentId)) {
+      throw new GatewayError('会话附件引用无效。');
+    }
+    const route = '/remote/api/session-file?sessionId=' + encodeURIComponent(sessionId) +
+      '&attachmentId=' + encodeURIComponent(file.attachmentId);
+    const deadline = 125000;
+    const head = await this.exchange(route, { method: http.RequestMethod.HEAD, readTimeout: deadline });
+    const validate = (values: Object, expected?: number): number => {
+      const type = responseHeader(values, 'content-type').split(';', 1)[0].trim().toLowerCase();
+      const encoding = responseHeader(values, 'content-encoding').trim().toLowerCase();
+      const length = responseHeader(values, 'content-length');
+      const size = Number(length);
+      if (type !== 'application/octet-stream' || (encoding && encoding !== 'identity') || !/^\d+$/.test(length) ||
+        !Number.isSafeInteger(size) || (expected !== undefined && expected !== size)) {
+        throw new GatewayError('会话附件的响应大小或格式无效。');
+      }
+      if (size > MAX_CHAT_FILE_BYTES) throw new GatewayError('会话附件超过 64 MiB。');
+      return size;
+    };
+    const size = validate(head.header, file.bytes);
+    let received = 0;
+    await this.streamFile(route, deadline, MAX_CHAT_FILE_BYTES, '会话附件', values => { validate(values, size); }, packet => {
+      if (packet.byteLength > size - received) throw new GatewayError('会话附件超过主机声明的大小。');
+      write(packet);
+      received += packet.byteLength;
+    });
+    if (received !== size) throw new GatewayError('会话附件下载不完整。');
+    return received;
+  }
+
+  private async streamFile(route: string, deadline: number, limit: number, label: string,
+    receiveHeaders: (values: Object) => void, write: (bytes: ArrayBuffer) => void): Promise<void> {
+    if (this.closed) throw new GatewayError('已取消下载。');
+    const headers: Headers = { 'Content-Type': 'application/json', 'X-Dsh-Remote-Client': 'app',
+      'Accept-Encoding': 'identity', Authorization: 'Bearer ' + this.connection.token };
     if (this.relay) {
       await this.relay.stream({ method: http.RequestMethod.GET, route: route, headers: headers,
-        timeout: deadline, maxBytes: MAX_EXPORT_BYTES }, head => {
-        if (head.status !== 200) throw new GatewayError('主机拒绝下载会话 ZIP。', true, head.status);
+        timeout: deadline, maxBytes: limit }, head => {
+        if (head.status !== 200) throw new GatewayError('主机拒绝下载' + label + '。', true, head.status);
         receiveHeaders(head.headers);
       }, write);
     } else {
-      await this.streamSessionZip(route, headers, deadline, receiveHeaders, write);
+      await this.streamDirectFile(route, headers, deadline, limit, label, receiveHeaders, write);
     }
   }
 
-  private streamSessionZip(route: string, headers: Headers, timeout: number, receiveHeaders: (values: Object) => void,
-    write: (bytes: ArrayBuffer) => void): Promise<void> {
+  private streamDirectFile(route: string, headers: Headers, timeout: number, limit: number, label: string,
+    receiveHeaders: (values: Object) => void, write: (bytes: ArrayBuffer) => void): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const request = http.createHttp();
       let done = false;
@@ -793,8 +897,8 @@ export class Gateway {
       const cancel = (): void => finish(new GatewayError('已取消下载。'));
       const settle = (): void => {
         if (status === undefined) return;
-        if (status !== 200) finish(new GatewayError('主机拒绝下载会话 ZIP。', true, status));
-        else if (ended) finish(gotHeaders ? undefined : new GatewayError('会话 ZIP 响应缺少文件信息。'));
+        if (status !== 200) finish(new GatewayError('主机拒绝下载' + label + '。', true, status));
+        else if (ended) finish(gotHeaders ? undefined : new GatewayError(label + '响应缺少文件信息。'));
       };
       this.streamCancels.add(cancel);
       request.on('headersReceive', values => {
@@ -803,7 +907,7 @@ export class Gateway {
           receiveHeaders(values);
           gotHeaders = true;
         } catch (error) {
-          finish(error instanceof GatewayError ? error : new GatewayError('会话 ZIP 文件信息无效。'));
+          finish(error instanceof GatewayError ? error : new GatewayError(label + '文件信息无效。'));
         }
       });
       request.on('dataReceive', bytes => {
@@ -811,17 +915,17 @@ export class Gateway {
         try {
           write(bytes);
         } catch (error) {
-          finish(error instanceof GatewayError ? error : new GatewayError('无法暂存会话 ZIP。'));
+          finish(error instanceof GatewayError ? error : new GatewayError('无法暂存' + label + '。'));
         }
       });
       request.on('dataEnd', () => { ended = true; settle(); });
-      timer = setTimeout(() => finish(new GatewayError('下载会话 ZIP 超时。')), timeout);
+      timer = setTimeout(() => finish(new GatewayError('下载' + label + '超时。')), timeout);
       void request.requestInStream(this.connection.address + route, { method: http.RequestMethod.GET,
         header: headers, connectTimeout: 6000, readTimeout: timeout, maxRedirects: 0,
-        usingCache: false, maxLimit: MAX_EXPORT_BYTES }).then(code => {
+        usingCache: false, maxLimit: limit }).then(code => {
         status = code;
         settle();
-      }).catch(() => finish(new GatewayError('会话 ZIP 下载中断。')));
+      }).catch(() => finish(new GatewayError(label + '下载中断。')));
     });
   }
 
@@ -1311,9 +1415,10 @@ export class Gateway {
   }
 
   async send(sessionId: string, text: string, pictures: DraftImage[], onReceipt: (id: string) => void,
-    mode: PromptMode = 'queue'): Promise<void> {
+    mode: PromptMode = 'queue', fileReceipts: string[] = []): Promise<void> {
     const content = pictures.map((item): ContentBlock =>
       ({ type: 'image', data: item.data, mediaType: item.mediaType, name: item.name }));
+    fileReceipts.forEach(receiptId => content.push({ type: 'file', receiptId: receiptId }));
     if (text) content.push({ type: 'text', text: text });
     const prompt: Prompt = { sessionId: sessionId, mode: mode, content: content };
     const reply = await this.write<RespondReceipt>('session.prompt', prompt, onReceipt);

@@ -55,9 +55,13 @@
 
 ### 实时事件
 
+鸿蒙离线提醒由 `DSH_REMOTE_HARMONY_PUSH_CONFIG` 显式启用。网关按独立设备密钥保存七天注册，设备撤销、密钥轮换或关闭独立密钥模式后，后续帧及仍在本地排队的提醒不再投递到旧注册。续期以当前注册有效期为写入条件，晚到的续期无法恢复已撤销的注册。同一推送令牌续期时保留已排队的提醒。已提交给华为的提醒仍可能送达。网关监听新的待审批和待回答事件，跳过历史重放及仍处于待处理状态的重复帧。送给 Push Kit v3 的内容只有固定的标题和提示、设备推送令牌，以及通知路由和不透明去重字段。发送端配置及设备注册文件受文件传输路径保护。参见[鸿蒙联调步骤](../harmonyos-self-build.md#离线审批推送联调)。
+
 0.8.2-rc.2 的 host 运行状态与错误帧携带网关生成的 `remoteEventId`，与 collector epoch/序号绑定；WS 广播与 poll 缓冲使用同一份值，用于 Android 前后台去重。上游相同 rpcId 的不同事件仍有不同投递身份，详见 [跨模块契约](01-contracts.md)。
 
 `startEventCollector('mux'|'host')` 在网关启动时连接 DSH。连接阶段的 `error`、`close`、超时和构造异常通过幂等收口统一安排退避重连，避免旧连接事件影响新连接。
+
+新版 `/api/remote.mux` 的 `$events` 逻辑流主动结束或报错时，网关会清除该流的客户端标识，撤回待处理的审批与提问，并重新建立上游连接。尚未发给 Push Kit 的提醒随待处理请求撤回。隔离联调用真实网关连接模拟 DSH 和模拟 Push Kit，验证了单条审批取消、逻辑流结束和重连后继续发送新提醒。
 
 斜杠 RPC 的 modern collector 启动时仅打开 `$events`、`session/control`、`workspace/follow` 三条全局逻辑流，不按会话列表全量打开 `session/follow`。针对 [issue #21](https://github.com/Blank-not-black/dsh-Remote/issues/21)，成功读取历史后才登记该会话的短期观察需求，且只有宿主已经激活的普通会话（`agentAvailable` 或 `running` 为 true）才订阅日志和 `job/list`；冷历史及子会话保持只读，Remote 不通过 follow 恢复冷 Agent。需求最多保留最近 8 个会话，90 秒未续期后由 15 秒维护任务取消订阅；现有客户端每 15 秒同步当前历史，无需新增客户端协议。取消使用上游 `cancel`，重新观察分配新 stream id，丢弃旧连接和旧订阅的晚到帧，并清理旧 cursor、推理和任务重放。审批与问题仍由全局事件流投递，不受会话观察上限影响。
 
@@ -103,7 +107,7 @@ DSH 0.2 移除 `subagents/list` 后，`subagent.list` 会在该接口明确不�
 
 ### 上游 API flavor 探测
 
-探测（`session/list` probe）失败时保持 `unknown` 等待下轮重探，**不固化**为 `legacy`——否则网关先于 DSH Cookie 就绪启动（插件自启场景常见）会把 collector 永久钉在旧双流端点，表现为 events 长期 degraded。仅在探测**成功**且确认不支持 slash RPC 时才标记 legacy。
+启动时的 `session/list` 探测失败会保留 `unknown`。网关在后台每五秒重试一次，直到确认 DSH 的事件协议，因此等到认证或控制器就绪后也能在手机离线时恢复采集。只有探测到旧接口的有效响应，才会标记为 `legacy`。
 
 ### modern mux 会话过滤
 
