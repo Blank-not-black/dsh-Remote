@@ -21,6 +21,8 @@ export interface MarkdownBlock {
   level?: number;
   marker?: string;
   language?: string;
+  info?: string;
+  closed?: boolean;
   rows?: MarkdownCell[][];
 }
 
@@ -171,10 +173,13 @@ export function parseMarkdown(source: string): MarkdownBlock[] {
       const indent = new RegExp('^ {0,' + open[1].length + '}');
       const body: string[] = [];
       while (index < lines.length && !close.test(lines[index])) body.push(raw[index++].replace(indent, ''));
-      if (index < lines.length) index++;
-      const hint = open[3].trim().split(/\s+/, 1)[0];
-      blocks.push({ kind: 'code', parts: [], text: lineText(body.join('')),
-        language: /^[A-Za-z0-9_+.-]{1,30}$/.test(hint) ? hint : '' });
+      const closed = index < lines.length;
+      if (closed) index++;
+      const info = open[3].trim();
+      const hint = info.split(/\s+/, 1)[0];
+      blocks.push({ kind: 'code', parts: [], text: lineText(body.join('')), closed: closed,
+        language: /^[A-Za-z0-9_+.-]{1,30}$/.test(hint) ? hint : '',
+        info: info.length > 64 ? info.slice(0, 64) : info });
     } else if (heading) {
       blocks.push(block('heading', heading[2].replace(/[ \t]+#+[ \t]*$/, ''), heading[1].length));
     } else if (RULE.test(line)) {
