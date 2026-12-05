@@ -1,7 +1,10 @@
 import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { util } from '@kit.ArkTS';
-import { DraftImage, MAX_DRAFT_IMAGE_BYTES, imageBytes, imageFormat, imageName } from './ChatImageFormat';
+import { DraftImage, ImageReference, MAX_DRAFT_IMAGE_BYTES, MAX_VIEW_IMAGE_BYTES, imageBytes, imageFormat,
+  imageName } from './ChatImageFormat';
+import { CacheFileEntry, CacheTrimLimits, IMAGE_CACHE_DIR, IMAGE_CACHE_MAX_AGE_MS, IMAGE_CACHE_MAX_BYTES,
+  IMAGE_CACHE_MAX_ENTRIES, cacheImageFileName, cacheTrimPlan } from './CacheUsageFormat';
 
 const MAX_SIDE = 8192;
 const MAX_PIXELS = 24 * 1024 * 1024;
@@ -73,5 +76,166 @@ export async function previewImageBytes(bytes: Uint8Array, mediaType?: string): 
       height: Math.max(1, Math.round(dimensions.height * scale)) } });
   } finally {
     await source.release();
+  }
+}
+
+// Conversation images are content-addressed by their attachment ID, so a cached
+// copy can be reused without asking the host again. The cache lives in the
+// application cache directory that the system may reclaim at any time.
+export interface ImageCacheUsage {
+  bytes: number;
+  entries: number;
+}
+
+function imageCacheDirectory(cacheDir: string): string {
+  return cacheDir + '/' + IMAGE_CACHE_DIR;
+}
+
+async function imageCacheEntries(cacheDir: string): Promise<CacheFileEntry[]> {
+  const rows: CacheFileEntry[] = [];
+  const directory = imageCacheDirectory(cacheDir);
+  const names = await fileIo.listFile(directory);
+  for (const name of names) {
+    if (!name.endsWith('.img')) continue;
+    try {
+      const stat = await fileIo.stat(directory + '/' + name);
+      if (!stat.isFile() || stat.size <= 0) continue;
+      rows.push({ name: name, bytes: stat.size, mtime: stat.mtime });
+    } catch {
+      // A file reclaimed by the system does not need accounting.
+    }
+  }
+  return rows;
+}
+
+export async function imageCacheUsage(cacheDir: string): Promise<ImageCacheUsage> {
+  let rows: CacheFileEntry[] = [];
+  try {
+    rows = await imageCacheEntries(cacheDir);
+  } catch {
+    rows = [];
+  }
+  let bytes = 0;
+  for (const row of rows) bytes += row.bytes;
+  return { bytes: bytes, entries: rows.length };
+}
+
+export async function clearImageCache(cacheDir: string): Promise<ImageCacheUsage> {
+  let rows: CacheFileEntry[] = [];
+  try {
+    rows = await imageCacheEntries(cacheDir);
+  } catch {
+    rows = [];
+  }
+  let bytes = 0;
+  let entries = 0;
+  for (const row of rows) {
+    try {
+      await fileIo.unlink(imageCacheDirectory(cacheDir) + '/' + row.name);
+      bytes += row.bytes;
+      entries += 1;
+    } catch {
+      // The system may have reclaimed the file since it was listed.
+    }
+  }
+  return { bytes: bytes, entries: entries };
+}
+
+async function readCacheBytes(path: string, size: number): Promise<Uint8Array> {
+  const file = await fileIo.open(path, fileIo.OpenMode.READ_ONLY);
+  try {
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const buffer = new ArrayBuffer(bytes.length - offset);
+      const count = await fileIo.read(file.fd, buffer, { offset: offset });
+      if (count <= 0 || count > buffer.byteLength) throw new Error('图片缓存不完整。');
+      bytes.set(new Uint8Array(buffer, 0, count), offset);
+      offset += count;
+    }
+    return bytes;
+  } finally {
+    await fileIo.close(file.fd);
+  }
+}
+
+async function removeCachedImage(cacheDir: string, name: string): Promise<void> {
+  try {
+    await fileIo.unlink(imageCacheDirectory(cacheDir) + '/' + name);
+  } catch {
+    // Removing a stale cache entry is best effort.
+  }
+}
+
+export async function readCachedImage(cacheDir: string, attachment: ImageReference): Promise<Uint8Array | undefined> {
+  const name = cacheImageFileName(attachment.attachmentId);
+  if (!cacheDir || !name) return undefined;
+  const path = imageCacheDirectory(cacheDir) + '/' + name;
+  try {
+    const stat = await fileIo.stat(path);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_VIEW_IMAGE_BYTES) {
+      await removeCachedImage(cacheDir, name);
+      return undefined;
+    }
+    if (attachment.bytes !== undefined && stat.size !== attachment.bytes) {
+      await removeCachedImage(cacheDir, name);
+      return undefined;
+    }
+    const bytes = await readCacheBytes(path, stat.size);
+    const format = imageFormat(bytes);
+    if (!format || (attachment.mediaType !== undefined && attachment.mediaType !== format)) {
+      await removeCachedImage(cacheDir, name);
+      return undefined;
+    }
+    return bytes;
+  } catch {
+    return undefined;
+  }
+}
+
+async function pruneImageCache(cacheDir: string): Promise<void> {
+  let rows: CacheFileEntry[] = [];
+  try {
+    rows = await imageCacheEntries(cacheDir);
+  } catch {
+    return;
+  }
+  const limits: CacheTrimLimits = { bytes: IMAGE_CACHE_MAX_BYTES, entries: IMAGE_CACHE_MAX_ENTRIES,
+    maxAgeMs: IMAGE_CACHE_MAX_AGE_MS };
+  for (const name of cacheTrimPlan(rows, limits, Date.now())) await removeCachedImage(cacheDir, name);
+}
+
+// Cache writes are best effort: a full disk or a reclaimed cache directory must
+// never stop an image from being displayed.
+export async function rememberChatImage(cacheDir: string, attachment: ImageReference, data: string): Promise<void> {
+  try {
+    const name = cacheImageFileName(attachment.attachmentId);
+    const size = imageBytes(data);
+    if (!cacheDir || !name || !size || size > MAX_VIEW_IMAGE_BYTES) return;
+    if (attachment.bytes !== undefined && attachment.bytes !== size) return;
+    const bytes = new util.Base64Helper().decodeSync(data);
+    if (bytes.length !== size) return;
+    const format = imageFormat(bytes);
+    if (!format || (attachment.mediaType !== undefined && attachment.mediaType !== format)) return;
+    await fileIo.mkdir(imageCacheDirectory(cacheDir), true);
+    const file = await fileIo.open(imageCacheDirectory(cacheDir) + '/' + name,
+      fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+    try {
+      const buffer = bytes.buffer as ArrayBuffer;
+      let offset = 0;
+      while (offset < buffer.byteLength) {
+        const count = await fileIo.write(file.fd, offset ? buffer.slice(offset) : buffer);
+        if (!Number.isSafeInteger(count) || count <= 0 || count > buffer.byteLength - offset) {
+          throw new Error('无法写入图片缓存。');
+        }
+        offset += count;
+      }
+      await fileIo.fsync(file.fd);
+    } finally {
+      await fileIo.close(file.fd);
+    }
+    await pruneImageCache(cacheDir);
+  } catch {
+    // The cache is optional; viewing the image still succeeds.
   }
 }

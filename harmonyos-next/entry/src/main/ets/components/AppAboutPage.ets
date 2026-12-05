@@ -9,6 +9,7 @@ import { copyDeviceText } from '../services/Clipboard';
 export struct AppAboutPage {
   @Prop connection?: Connection = undefined;
   onExit: () => void = () => {};
+  onOpenCache: () => void = () => {};
   @State private installed?: InstalledApp = undefined;
   @State private checking: boolean = false;
   @State private result?: ReleaseStatus = undefined;
@@ -97,6 +98,13 @@ export struct AppAboutPage {
           }.width('100%').padding(14).alignItems(HorizontalAlign.Start)
             .backgroundColor($r('app.color.surface')).borderRadius(12)
         }
+        Column({ space: 8 }) {
+          Text('本地数据').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
+          Text('查看并清理本机的图片、历史与临时缓存。').fontSize(13)
+            .fontColor($r('app.color.muted')).width('100%')
+          Button('本地数据').id('open_cache_cleanup').type(ButtonType.Normal).onClick(this.onOpenCache)
+        }.width('100%').padding(14).alignItems(HorizontalAlign.Start)
+          .backgroundColor($r('app.color.surface')).borderRadius(12)
         Button(this.checking ? '检查中…' : '检查鸿蒙更新').id('check_harmonyos_update')
           .enabled(!!this.installed && !!this.connection && !this.checking).onClick(() => { void this.checkUpdates(); })
         if (!this.connection) {

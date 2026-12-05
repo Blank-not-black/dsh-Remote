@@ -35,7 +35,8 @@
 | `services/PushReadiness.ets` | 在系统允许通知后按需检查设备能力、应用签名身份和 Push Kit 开通状态 |
 | `components/CommunityPage.ets`、`services/Community.ets`、`services/CommunityJournal.ets` | 当前主机公告、往期和已读状态、投票与问卷、反馈及提交状态 |
 | `components/AppAboutPage.ets`、`services/AppRelease.ets` | 本机版本和系统 API、独立的鸿蒙发布清单、兼容性检查与对应版本的发布页 |
-| `services/ChatImageFormat.ets`、`services/ChatImages.ets` | 会话图引用、草稿图格式检查、系统文件读取与 PixelMap 预览 |
+| `components/CacheCleanupPage.ets`、`services/CacheUsage.ets`、`services/CacheUsageFormat.ets` | 本机缓存占用、刷新、确认清理与结果反馈；大小格式化、缓存分类和修剪计划为纯逻辑 |
+| `services/ChatImageFormat.ets`、`services/ChatImages.ets` | 会话图引用、草稿图格式检查、系统文件读取与 PixelMap 预览、有界图片缓存 |
 | `components/HostFilesPage.ets` | 主机目录、文本与 Markdown 预览、上传与下载进度以及文件选择和保存 |
 | `services/ConnectionStore.ets`、`services/LegacyHosts.ets` | 地址规范化、配对链接、多主机与加密配对保存、旧版主机与连接偏好迁移 |
 | `services/LanDiscovery.ets`、`services/LanDiscoveryProtocol.ets` | 当前 Wi-Fi 的 IPv4 子网广播搜索、回复校验、去重与 6 秒超时；结果只填入地址，不自动连接 |
@@ -320,6 +321,8 @@ HarmonyOS 7 无窗口模拟器已通过直连网关验证了纯附件消息、�
 
 HarmonyOS 7 无窗口模拟器验证了系统授予任务、切到后台后继续分段下载和上传、主机核对上传哈希、回到应用后再选择保存位置，以及会话 ZIP 流在后台完成。另验证了取消上传会清理主机暂存分片。实际低速限制、设备后台策略和较早版本的系统通知样式仍需对应真机验收。
 
+从会话列表或连接页的「关于」进入「本地数据」，可查看并清理本机缓存。占用按图片缓存、临时文件和可用的历史缓存分类统计，不含系统数据库索引等开销；可刷新、单独清理每一类或清理全部。图片缓存按附件内容寻址保存在应用私有 `cacheDir`，会话中再次查看同一图片时直接复用；单个文件不超过 3 MiB，写入后按最近使用修剪到合计最多 64 MiB、200 项，并淘汰超过 30 天未使用的旧图。临时文件对应尚未完成的下载、上传和会话 ZIP 暂存（`host-file-*`、`host-upload-*`、`session-export-*`）。清理只删除本机缓存，保留已保存主机、连接凭据、偏好及当前草稿；清理期间进行中的传输可能中断。历史缓存尚未移植：页面仅在该功能注册探测接口或写入 `filesDir/history-cache` 时显示历史类别。清理结果在页面和系统提示中反馈，读取或清理失败显示可读提示。
+
 `com.dshremote.app` 使用系统 ArkTS/ArkUI 与 SDK，侧载分发。提供手机和宽屏布局及主要远程会话能力；各端功能存在明确差异，不宣称全面对齐 Android。原长篇模块中的日期记录和技术演进保留在[开发历史](../archive/harmonyos-development-history.md)。
 
 2026-10-30 `pages/FeedbackPage.ets` 将普通反馈校验提升为 20000 个 UTF-16 单元，增加当前长度计数，超限不清除输入；需要新网关和配套收集器才能完整提交。源码已纳入本轮开发集成，未构建或安装新 HAP。本次 Markdown/代码复制按钮只用于 Web/Android/桌面，不能视为鸿蒙已经同步提供。审计与边界见[大小限制与对话复制](../size-limits-and-chat-copy.md)。
@@ -392,6 +395,8 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 
 `tests/harmonyos-history-cache.test.js` 同样在 Node 中擦除类型后执行 `services/HistoryCache.ets`，覆盖缓存键指纹、SHA-256 向量、事件投影/裁剪、按 seq 合并去重、单会话/总量裁剪与索引 LRU/过期；不执行真实文件 IO，也不验证 ArkUI 渲染和真机弱网。缓存优先渲染仍需在模拟器或真机上以「先产生缓存 → 断网冷启动 → 恢复网络校正」验收。
 
+`tests/harmonyos-cache-cleanup.test.js` 在 Node 中擦除类型后验证缓存大小格式化、临时文件分类、图片缓存文件名和修剪计划；本轮 `hvigorw assembleHap` 构建通过，未安装到模拟器或真机。
+
 最新关于页源码改动没有在本轮构建/真机验证；2026-10-02/03 及更早构建与实机记录见历史。后续需要重测手机/平板布局、A→B→A、改令牌、重试确认、后台、通知、相机/ASR权限、大文件与深色。
 
 ## 9. 修改前检查清单
@@ -409,6 +414,8 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 - 历史缓存的窗口化渲染未实现：缓存与主机分页都整体进入 `chatRows`；缓存也只覆盖最近尾部（160 条事件/会话），更早历史仍按需向主机读取。
 
 - 缓存不保存会话列表、投影（计划/目标/接续）与图片二进制；离线打开会话时这些信息仍缺省，等待主机恢复。
+
+- 「本地数据」清理图片缓存、传输暂存，并识别 `<filesDir>/history-cache` 的历史缓存；图片缓存不按连接身份隔离，移除主机不会自动清该主机图片，需用户手动清理。`CacheUsage` 预留 `registerHistoryCacheProbe`，后续可把其他缓存类别接入。
 
 - `harmonyos-next` 的 DSH UI 只读子集（`services/GenUi.ets`、`components/GenUiView.ets`）默认关闭、未接入聊天流，只覆盖文本/卡片/网格/列表/指标/进度；图表、表格、`tabs`、图片与动作回传仍未移植，启用前需真机验收，见 [HarmonyOS GenUI](../genui-harmonyos.md)。dsh-ui/HTML 的原生只读预览已接入 `MarkdownView`（源码/预览切换），其真机观感尚未验收。
 

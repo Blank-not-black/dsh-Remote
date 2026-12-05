@@ -17,6 +17,7 @@ import { InsightsPage } from '../components/InsightsPage';
 import { PluginCenterPage } from '../components/PluginCenterPage';
 import { CommunityPage } from '../components/CommunityPage';
 import { AppAboutPage } from '../components/AppAboutPage';
+import { CacheCleanupPage } from '../components/CacheCleanupPage';
 import { CommunityJournal } from '../services/CommunityJournal';
 import type { PluginTicket } from '../services/Plugins';
 import { RelayPairingReview, readRelayPairingFile } from '../services/RelayPairing';
@@ -62,7 +63,8 @@ import { HostEventResume } from '../services/HostEventResume';
 import { ConversationImage, DraftImage, MAX_DRAFT_IMAGES, MAX_DRAFT_IMAGE_BYTES, conversationImage } from '../services/ChatImageFormat';
 import { ConversationFile, DraftFile, MAX_DRAFT_FILES, conversationFile } from '../services/ChatFileFormat';
 import { readDraftFile, uploadDraftFile } from '../services/ChatFileUpload';
-import { previewChatImage, readDraftImage } from '../services/ChatImages';
+import { previewChatImage, previewImageBytes, readCachedImage, readDraftImage,
+  rememberChatImage } from '../services/ChatImages';
 import { SlashEntry, slashCanBecomeMessage, slashName, slashPrefix } from '../services/SlashCommands';
 import { SessionExport, clearSessionZipCache } from '../services/SessionExport';
 import { HistoryCacheStore } from '../services/HistoryCacheStore';
@@ -285,6 +287,7 @@ struct Index {
   @State private showPlugins: boolean = false;
   @State private showCommunity: boolean = false;
   @State private showAbout: boolean = false;
+  @State private showCacheCleanup: boolean = false;
   @State private communityBack: number = 0;
   @State private pluginsBack: number = 0;
   private pluginHostId: string = '';
@@ -586,6 +589,10 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.showCacheCleanup) {
+      this.closeCacheCleanup();
+      return true;
+    }
     if (this.showAbout) {
       this.closeAbout();
       return true;
@@ -1975,9 +1982,18 @@ struct Index {
   }
 
   private closeAbout(): void {
+    this.showCacheCleanup = false;
     this.showAbout = false;
     this.openPendingNotice();
     this.openTaskNotice();
+  }
+
+  private openCacheCleanup(): void {
+    this.showCacheCleanup = true;
+  }
+
+  private closeCacheCleanup(): void {
+    this.showCacheCleanup = false;
   }
 
   private async loadPluginTicket(): Promise<PluginTicket | undefined> {
@@ -4169,25 +4185,35 @@ struct Index {
     const gateway = this.gateway;
     if (!session || !gateway || this.imageTitle) return;
     const generation = ++this.imageGeneration;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const cacheDir = context ? context.cacheDir : '';
     this.imageTitle = item.name;
     this.imageError = '';
     let reader: Gateway | undefined;
+    let cached: Uint8Array | undefined = undefined;
     try {
       let data = item.data ?? '';
       let mediaType = item.mediaType;
       let expected = item.attachment?.bytes;
       if (item.attachment) {
-        reader = new Gateway(gateway.connection);
-        this.imageReader = reader;
-        const result = await reader.attachment(session, item.attachment);
+        cached = await readCachedImage(cacheDir, item.attachment);
         if (generation !== this.imageGeneration) return;
-        data = result.data;
-        mediaType = result.attachment?.mediaType;
-        expected = result.attachment?.bytes ?? expected;
+        mediaType = item.attachment.mediaType ?? mediaType;
+        if (!cached) {
+          reader = new Gateway(gateway.connection);
+          this.imageReader = reader;
+          const result = await reader.attachment(session, item.attachment);
+          if (generation !== this.imageGeneration) return;
+          data = result.data;
+          mediaType = result.attachment?.mediaType ?? mediaType;
+          expected = result.attachment?.bytes ?? expected;
+        }
       }
-      const pixel = await previewChatImage(data, mediaType, expected);
+      const pixel = cached ? await previewImageBytes(cached, mediaType) :
+        await previewChatImage(data, mediaType, expected);
       if (generation === this.imageGeneration) this.imagePixel = pixel;
       else void pixel.release().catch(() => {});
+      if (item.attachment && !cached && data) void rememberChatImage(cacheDir, item.attachment, data);
     } catch {
       if (generation === this.imageGeneration) this.imageError = '无法预览这张图片。';
     } finally {
@@ -5619,8 +5645,11 @@ struct Index {
           host: this.connected && !this.statusProfileId ? this.hostMode : 'idle',
           onExit: () => this.closeConnectionStatus(), onConnect: () => this.reconnectFromStatus(),
           onResync: () => this.resyncFromStatus() })
+      } else if (this.showCacheCleanup) {
+        CacheCleanupPage({ onExit: () => this.closeCacheCleanup() })
       } else if (this.showAbout) {
-        AppAboutPage({ connection: this.connected ? this.gateway?.connection : undefined, onExit: () => this.closeAbout() })
+        AppAboutPage({ connection: this.connected ? this.gateway?.connection : undefined,
+          onExit: () => this.closeAbout(), onOpenCache: () => this.openCacheCleanup() })
       } else if (!this.connected) {
         Scroll() {
           this.setup()
