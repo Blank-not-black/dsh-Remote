@@ -22,6 +22,7 @@ import { PendingRequest, PendingResponse, QuestionAnswer, planRevision, updatePe
 import { QuestionForm } from '../components/QuestionForm';
 import { SessionAction, SessionActions } from '../components/SessionActions';
 import { SessionModelsPage } from '../components/SessionModelsPage';
+import { ModelProvidersPage } from '../components/ModelProvidersPage';
 import { SessionGoalPage } from '../components/SessionGoalPage';
 import { SessionQueuePage } from '../components/SessionQueuePage';
 import { SessionSearchPage } from '../components/SessionSearchPage';
@@ -360,6 +361,8 @@ struct Index {
   @State private selectedPlanSeq: number = -1;
   @State private showFiles: boolean = false;
   @State private showModels: boolean = false;
+  @State private showModelProviders: boolean = false;
+  @State private modelProvidersBack: number = 0;
   @State private showGoals: boolean = false;
   @State private showQueue: boolean = false;
   @State private showSearch: boolean = false;
@@ -611,6 +614,10 @@ struct Index {
     }
     if (this.showModels) {
       this.modelsBack++;
+      return true;
+    }
+    if (this.showModelProviders) {
+      this.modelProvidersBack++;
       return true;
     }
     if (this.showGoals) {
@@ -923,6 +930,7 @@ struct Index {
     this.showSchedule = false;
     this.showUsage = false;
     this.showPlugins = false;
+    this.showModelProviders = false;
     this.showCommunity = false;
     this.showAbout = false;
     this.pluginHostId = '';
@@ -1177,6 +1185,7 @@ struct Index {
       return;
     }
     if (!this.connected || this.statusConnection || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels ||
+      this.showModelProviders ||
       this.showGoals || this.showQueue || this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule ||
       this.showUsage || this.showPlugins || this.showCommunity || this.showAbout ||
       this.reviewTurn !== undefined ||
@@ -1586,6 +1595,7 @@ struct Index {
   private canOpenHandoff(): boolean {
     return this.visible && this.connected && !this.showArchived && !this.active && !this.showSearch && !this.showCreate &&
       !this.showPending && !this.showFiles && !this.showWorkspaceManager && !this.showSchedule && !this.showUsage && !this.showPlugins &&
+      !this.showModelProviders &&
       !this.showCommunity && !this.showAbout && !this.showNotificationSettings && !this.pairing && !this.relayReview;
   }
 
@@ -1901,6 +1911,7 @@ struct Index {
     this.searchHitSeq = -1;
     this.searchHistoryStatus = '';
     this.showModels = false;
+    this.showModelProviders = false;
     this.showGoals = false;
     this.showQueue = false;
     this.showSubagents = false;
@@ -2394,6 +2405,7 @@ struct Index {
     }
     if (this.active === source && generation === this.conversationGeneration && this.visible && !this.pairing &&
       !this.relayReview && !this.showSearch && !this.showPending && !this.showFiles && !this.showModels &&
+      !this.showModelProviders &&
       !this.showGoals && !this.showQueue && !this.showSubagents && !this.showSessionActions &&
       !this.showPlanHistory && !this.showCreate && !this.showNotificationSettings && !this.imageTitle && this.reviewTurn === undefined &&
       !this.sending && !this.sendUncertain) {
@@ -3044,7 +3056,7 @@ struct Index {
     const follow = !older && this.reviewTurn === undefined && !this.forkChoice &&
       !this.searchHistorySnippet && !this.showSearch && !this.showSubagents && !this.showPending &&
       !this.showSessionActions && !this.showPlanHistory &&
-      !this.showFiles && !this.showModels && !this.showGoals && !this.showQueue && this.scroller.isAtEnd();
+      !this.showFiles && !this.showModels && !this.showModelProviders && !this.showGoals && !this.showQueue && this.scroller.isAtEnd();
     const rows = new Map<number, Message>();
     this.messages.forEach(message => rows.set(message.seq, message));
     let floor: number | undefined = undefined;
@@ -3127,7 +3139,7 @@ struct Index {
         if (this.active === session && this.reviewTurn === undefined && !this.forkChoice && !this.searchHistorySnippet && !this.showSearch &&
           !this.showSubagents && !this.showPending &&
           !this.showSessionActions && !this.showPlanHistory &&
-          !this.showFiles && !this.showModels && !this.showGoals && !this.showQueue) {
+          !this.showFiles && !this.showModels && !this.showModelProviders && !this.showGoals && !this.showQueue) {
           this.scroller.scrollEdge(Edge.Bottom);
         }
       }, 30);
@@ -4417,6 +4429,8 @@ struct Index {
           .enabled(!this.sending && !this.sendUncertain).onClick(() => this.showUsage = true)
         Button('插件').id('open_plugins').type(ButtonType.Normal)
           .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openPlugins())
+        Button('模型与提供方').id('open_model_providers').type(ButtonType.Normal)
+          .enabled(!this.sending && !this.sendUncertain).onClick(() => { this.showModelProviders = true; })
         Button('公告').id('open_community').type(ButtonType.Normal)
           .enabled(!this.sending && !this.sendUncertain).onClick(() => this.showCommunity = true)
         Button('关于').id('open_app_about').type(ButtonType.Normal)
@@ -5088,6 +5102,9 @@ struct Index {
       } else if (this.showPlugins && this.gateway) {
         PluginCenterPage({ connection: this.gateway.connection, backSignal: this.pluginsBack, onExit: () => this.closePlugins(),
           onLoadTicket: () => this.loadPluginTicket(), onSaveTicket: ticket => this.savePluginTicket(ticket) })
+      } else if (this.showModelProviders && this.gateway) {
+        ModelProvidersPage({ connection: this.gateway.connection, backSignal: this.modelProvidersBack,
+          onExit: () => { this.showModelProviders = false; this.openTaskNotice(); } })
       } else if (this.showCommunity && this.gateway) {
         CommunityPage({ connection: this.gateway.connection, hostId: this.activeHostId,
           backSignal: this.communityBack, onExit: () => this.closeCommunity() })
