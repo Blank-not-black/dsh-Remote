@@ -39,6 +39,7 @@
 | `services/Gateway.ets` | 网关健康检查、Bearer RPC、操作回执、`/api/respond`、WebSocket 握手凭证和长轮询请求 |
 | `components/ConnectionStatusPage.ets`、`services/GatewayStatus.ets` | 连接检测、网关到 DSH 的状态、设备凭据、双通道状态及本机摘要 |
 | `components/UsageStatsPage.ets`、`services/UsageStats.ets` | 最近 7、30、90 日 Token、单日模型与小时明细、网关费用估算 |
+| `components/InsightsPage.ets`、`services/Insights.ets` | 当前会话与主机维度的上下文占用/变化和费用/额度摘要、明细、空态及不可用提示 |
 | `services/PeakSchedule.ets`、`services/PeakReminders.ets`、`services/PeakReminderDevice.ets` | 校验主机峰谷时间表、显示当前峰谷、系统代理提醒与前台通知 |
 | `components/PluginCenterPage.ets`、`services/Plugins.ets` | 主机插件清单、市场与精确版本查询、单项及批量预检、启停、卸载、操作记录、备份恢复与旧任务锁确认 |
 | `services/RelayPairing.ets`、`services/RelayChannel.ets` | 导入 v2 中转配对文件，校验外层证书域名与内层 TLS 1.3 证书指纹 |
@@ -157,6 +158,8 @@ HarmonyOS 7 无窗口模拟器验证了前台系统通知、断网缓存、冷�
 会话列表的「用量」显示当前网关最近 7、30 或 90 天按北京时间归集的 Token 总量、输入、输出、缓存读取和缓存写入。点一天可以查看当天的模型、峰谷 Token，以及有用量的小时。费用直接使用网关估算，覆盖已计价的模型。模型缺少价格时保留 Token 用量，费用显示「暂无金额」。旧网关缺少接口和所选范围暂无记录各有独立提示。
 
 无窗口模拟器通过实际隔离网关验证了范围切换、单日模型和小时、未知模型、日期不匹配，以及空数据和接口不可用后的刷新恢复。快速切换时迟到的汇总被忽略，小时明细只在点开对应日期后读取。
+
+会话列表工具条的「洞察」`open_insights` 打开当前主机的费用维度，会话工具条的「洞察」`open_session_insights` 打开当前会话的上下文与费用。上下文档读取 `session.list` 投影里的 `contextTimeline`/`contextPressure`；投影带 `detailRev` 时再按需 `POST /api/dsh-context/detail`，最多接受 500 条变化记录，并只采用与投影 revision 匹配的明细。费用读取 `GET /remote/api/insights/cost`（可带 `sessionId`），按插件账本的 USD 金额、余额币种、套餐等值与子代理费用分开显示，遵守主机隐藏开关，不把失败或缺失金额变成零。旧网关缺少费用路由、主机未安装/不兼容插件、权限拒绝、格式错误与网络失败分别给出明确状态；单页最多保留一份上下文和一份费用快照，刷新失败时继续显示上次有效数据并标注。该页面尚未做真机或真实主机的联调验收。
 
 无窗口模拟器通过实际隔离网关验证了健康检查与摘要复制。通过联调代理分别验证了 DSH 返回 HTTP 503、上游不可达、只读设备、令牌被拒、非网关地址和加密中转要求。单独断开 mux 后，界面显示该路长轮询而 host 仍走 WebSocket。重新同步后双通道恢复，历史重新读取，草稿仍在。未填写令牌时只检测公开状态，已保存的主机可从状态页连接。
 
