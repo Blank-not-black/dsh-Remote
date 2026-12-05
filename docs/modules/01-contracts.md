@@ -62,6 +62,7 @@ dshremote://pair?token=<token>&server=<url-1>&server=<url-2>...
 - finish 为 `{step:'finish',challengeId,proof:<clientProof>}`；挑战绑定来源 IP，30 秒有效且一次使用（失败亦消耗）。每来源最多 12 次 hello、最多 32 个待处理挑战、最多 128 个来源；10 次错误 proof 关闭整个窗口。输入长度有界，不把错误内容或密钥写入日志。
 - AES-256-GCM 密钥为 HMAC-SHA256(codeKey, UTF-8(`key\n` + transcript + `\n`) || ECDH sharedSecret)，12-byte 随机 IV，AAD 为 transcript，16-byte tag。结果 `{iv,ciphertext,tag}` 均为标准 Base64，明文仅 `{token,deviceId}`。成功创建可撤销的独立设备密钥后关闭配对窗口。不交付管理令牌、不自动启用独立设备密钥模式，不自动重试不确定的凭据兑换。
 - Android `NativeLan`：`search()`、`getState()`、`pair(hostId,code)`、`takePairResult()`、`cancel()`。hostId 必须来自当前搜索结果；成功凭据通过 take 一次消费，不进入发现状态。关闭/退后台递增 generation，晚到响应不能切换当前连接。
+- 鸿蒙重写版只实现发现段：当前 Wi-Fi 的 IPv4 子网广播上述查询，校验源地址同子网、报文长度与 nonce，列表显示名称、地址和延迟；选择结果只填入地址，仍需用户核对令牌或继续扫码，不调用 `/api/lan-pair`，也不交付任何凭据。
 
 
 手机端和桌面端共享 localStorage 的 `servers-v2`：

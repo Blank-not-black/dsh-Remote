@@ -32,7 +32,8 @@ function fixture() {
   const ui = new Page()
   Object.assign(ui, { pairingRevision: 0, scanning: false, selectingRelay: false, connecting: false, readingHosts: false,
     connected: false, getUIContext: () => ({ getHostContext: () => ({}) }),
-    closeVoice() {}, cancelRelayPairing() { this.relayReview = undefined } })
+    closeVoice() {}, cancelRelayPairing() { this.relayReview = undefined },
+    stopLanSearch() { this.lanVisible = false; this.lanNotice = '' } })
   return { ui, scan, filePicker, relay, get scanCount() { return scanCount }, get relayCount() { return relayCount } }
 }
 
