@@ -24,7 +24,7 @@
 | 插件运行与自启 | `plugin-runtime.test.js`、`plugin-autostart.test.js` |
 | 会话/思考/工作区/文件 UI | `session-list-ui.test.js`、`reasoning-ui.test.js`、`workspace-*` |
 | 管理/公告/更新/设备 | `doctor-ui.test.js`、`device-keys*`、`announcement-poll-ui.test.js`、`app-gateway-version-ui.test.js` |
-| 模型配置 | `model-settings.test.js` |
+| 模型配置 | `model-settings.test.js`、`harmonyos-model-provider.test.js` |
 | Markdown、统计、转写、通知 | `md.test.js`、`stats.test.js`、`transcribe-core.test.js`、`mobile-select-peak-reminder.test.js`、`asr-test-ui.test.js` |
 
 ## 3. 当前功能

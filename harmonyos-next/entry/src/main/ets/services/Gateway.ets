@@ -37,6 +37,8 @@ import { PluginDetails, PluginIndexes, PluginIntent, PluginJob, PluginLockReview
 import { ChangeDiff, ChangeFile, ChangeSummary, TurnChange, WireChangeDiff, WireChangeSummary,
   changesRoute, readChangeDiff, readChangeSummary } from './TurnChanges';
 import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readModelSelection } from './ModelCatalog';
+import { CredentialStateWire, DiscoveredModelWire, DiscoverRequest, ModelProviderEntryWire,
+  SettingsDescriptionWire, SettingsMutation, SettingsNamespaceWire } from './ModelProviderSettings';
 import { ANNOUNCEMENT_BYTES, Announcement, AnnouncementFeed, FeedbackOutcome, FeedbackReply, FeedbackSubmission,
   WireAnnouncement, feedbackOutcome, readAnnouncements } from './Community';
 import { ReleaseCatalog } from './AppRelease';
@@ -164,6 +166,27 @@ interface ModelRequest extends SessionTarget {
 
 interface ModelReply {
   selected?: ModelSelection;
+}
+
+interface ModelProviderDirectoryReply {
+  providers?: ModelProviderEntryWire[];
+}
+
+interface CredentialsDescriptionReply {
+  credentials?: Record<string, CredentialStateWire>;
+}
+
+interface DiscoverModelsReply {
+  models?: DiscoveredModelWire[];
+}
+
+interface CredentialSetRequest {
+  ref: string;
+  value: string;
+}
+
+interface CredentialRefRequest {
+  ref: string;
 }
 
 interface RenameSessionRequest extends SessionTarget {
@@ -1482,6 +1505,51 @@ export class Gateway {
       reasoningEffort: selection.reasoningEffort };
     const result = await this.write<ModelReply>('session.selectModel', request, onReceipt);
     return readModelSelection(result?.selected);
+  }
+
+  // 模型提供方配置沿用 DSH 设置/凭据服务（docs/modules/01-contracts.md §5）。
+  async modelProviders(): Promise<ModelProviderEntryWire[]> {
+    const reply = await this.rpc<ModelProviderDirectoryReply>('llm.providers', new Object());
+    if (!Array.isArray(reply?.providers)) throw new GatewayError('当前主机未提供可配置的模型提供方目录。');
+    return reply.providers;
+  }
+
+  async settingsDescription(): Promise<SettingsDescriptionWire> {
+    const reply = await this.rpc<SettingsDescriptionWire>('settings.describe', new Object());
+    if (!reply || !Array.isArray(reply.namespaces)) throw new GatewayError('当前主机未提供模型设置接口。');
+    return reply;
+  }
+
+  async credentialStates(refs: string[]): Promise<Record<string, CredentialStateWire>> {
+    if (!refs.length) return {};
+    const request: Record<string, Object> = {};
+    request['refs'] = refs;
+    const reply = await this.rpc<CredentialsDescriptionReply>('credentials.describe', request);
+    const credentials = reply?.credentials;
+    if (credentials === undefined || credentials === null || typeof credentials !== 'object' || Array.isArray(credentials)) {
+      throw new GatewayError('当前主机未提供凭据状态接口。');
+    }
+    return credentials;
+  }
+
+  async mutateSettings(mutation: SettingsMutation): Promise<SettingsNamespaceWire | undefined> {
+    return this.rpc<SettingsNamespaceWire>('settings.mutate', mutation);
+  }
+
+  async setCredential(ref: string, value: string): Promise<void> {
+    const request: CredentialSetRequest = { ref: ref, value: value };
+    await this.rpc<Object>('credentials.set', request);
+  }
+
+  async unsetCredential(ref: string): Promise<void> {
+    const request: CredentialRefRequest = { ref: ref };
+    await this.rpc<Object>('credentials.unset', request);
+  }
+
+  async discoverModels(request: DiscoverRequest): Promise<DiscoveredModelWire[]> {
+    const reply = await this.rpc<DiscoverModelsReply>('llm.discoverModels', request);
+    if (!Array.isArray(reply?.models)) throw new GatewayError('当前主机未返回可发现的模型目录。');
+    return reply.models;
   }
 
   async rename(sessionId: string, title: string, onReceipt: (id: string) => void): Promise<string> {

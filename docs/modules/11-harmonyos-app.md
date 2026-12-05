@@ -19,6 +19,7 @@
 | `components/PlanQuestion.ets` | 计划正文、按主机选项批准或继续完善，以及修改意见 |
 | `components/SessionActions.ets` | 会话重命名、停止本轮、归档与恢复、置顶与取消置顶 |
 | `components/SessionModelsPage.ets` | 会话模型、推理档位及写入结果核对 |
+| `components/ModelProvidersPage.ets`、`services/ModelProviderSettings.ets` | 主机声明的模型提供方、只读密钥状态、API 地址/协议/模型目录与思考档位编辑、模型发现和保存后回读 |
 | `components/SessionGoalPage.ets`、`services/SessionGoals.ets` | 会话目标、受阻原因、版本校验和写入后确认 |
 | `components/SessionQueuePage.ets`、`services/SessionQueue.ets` | 主机队列、实时替换、设备权限、待发送消息编辑、插队和移除 |
 | `components/HostSchedulePage.ets`、`components/ScheduleEditor.ets`、`services/HostSchedule.ets` | 主机自动化、触发时间与投递目标、分页投递历史和执行核对 |
@@ -148,6 +149,10 @@ HarmonyOS 7 无窗口模拟器验证了前台系统通知、断网缓存、冷�
 从会话右上角的「操作」可以重命名、停止本轮和归档。已归档会话可查看历史或恢复后继续对话。应用按主机返回的归档集合更新列表，前台通过 host 事件同步运行状态和归档变化，通过 mux 事件同步标题变化。支持回执的网关为重命名、停止与归档保存操作编号，恢复会话使用已有的取消归档 RPC。结果无法确认时，应用提示核对主机状态。
 
 会话中的「模型」显示当前配置和主机发布的可选模型。推理档位兼容主机目录中的新版描述和旧版字符串列表。应用配置时沿用 `session.selectModel` 回执，确认结果不完整时重新读取当前配置。模型页中的候选选择只在应用配置时提交，归档会话只供查看。
+
+会话列表的「模型与提供方」读取 `llm.providers`、`settings.describe` 和只返回配置状态的 `credentials.describe`，列出主机声明的可配置提供方、是否已配置、密钥是否已保存以及自定义模型数量。`settings.describe.writable` 为真时可编辑提供方的 API 地址、协议和模型目录（含每个模型的思考档位），也可经 `llm.discoverModels` 获取候选模型后勾选加入；候选不会自动写入。API 密钥输入框为密码框，提交时只经 `credentials.set` 写入，清除用 `credentials.unset`，已保存的密钥不回显。保存只提交实际变化的字段，`settings.mutate` 携带 `expectedRevision`；主机确认后回读提供方目录并提示「模型配置已保存」。设置已写入但密钥写入失败、回读失败或主机报告版本冲突时保留草稿并提示。主机未提供设置/凭据接口或 `writable` 为假时明确提示只读或不支持，不提供提供方新增、删除或启停。
+
+表单校验、字段差异写回计划、密钥只写、保存草稿、模型发现筛选与回读快照由 `tests/harmonyos-model-provider.test.js` 在 Node 中覆盖；本轮未运行模拟器，ArkUI 交互、真实主机保存和设置文件回读仍需模拟器/真机验收。
 
 无窗口模拟器通过隔离网关验证了新版和旧版档位、按会话独立保存、回执缺失后回读、状态未确认时刷新不重发，以及归档只读。
 
@@ -426,5 +431,9 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 - 引导第 7 步的「AI 排查」在鸿蒙端没有对应面板，暂用只读「连接状态」替代；第 3 步的示例草稿填入未移植，避免改写用户草稿。后续如接入 AI 排查或示例草稿，需要同步更新步骤说明与测试。
 
 - 长按插队与队列单条插队的语义已按 Web 0.8 对齐（繁忙时运行状态或排队条目、单条确认、不自动降级、长按/轻点单一提交），但本轮只用 Node 单元测试和 `hvigorw assembleHap` 验证，未做无窗口模拟器/真机交互验收。
+
+- 模型提供方的显示名称仍由主机 `llm.providers` 声明；新增自定义提供方、删除或启停提供方不在 Remote 契约与 Web/Android 模型设置中，鸿蒙端不提供，也不自造 RPC。
+
+- 设置文件打开入口（`settings.openDocument`，请求主机打开配置文件）未移植。
 - 侧载代理提醒、后台长时任务和新 API 设备兼容需逐机验证。
 - 工程版本与根项目分离，未来 HAP 发布策略需另行定义。
