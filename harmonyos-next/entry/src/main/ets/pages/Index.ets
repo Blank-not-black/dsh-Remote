@@ -34,7 +34,7 @@ import { SubagentsPage } from '../components/SubagentsPage';
 import { MAX_SUBAGENT_DEPTH, SubagentEntry, SubagentPathEntry, SubagentStop } from '../services/Subagents';
 import { SEARCH_OLDER_PAGES, SearchCatalogEntry, SearchMemory, SearchResult, SearchableMessage,
   searchSnippetSeq } from '../services/SessionSearch';
-import { QueueFeed, QueueObservation, QueueRisk, queueIsOlder, readQueue } from '../services/SessionQueue';
+import { QueueFeed, QueueObservation, QueueRisk, queueBusy, queueIsOlder, readQueue } from '../services/SessionQueue';
 import { GoalMutation, GoalObservation, GoalProjection, GoalRef, GoalWire, GoalWrite, canChangeGoal,
   goalOutcomeMatches, newerGoal, readGoal } from '../services/SessionGoals';
 import { MarkdownView } from '../components/MarkdownView';
@@ -337,6 +337,7 @@ struct Index {
   @State private showSendPreferences: boolean = false;
   @State private sendPreferenceError: string = '';
   @State private heldSendMode?: PromptMode = undefined;
+  private sendHoldConsumed: boolean = false;
   @State private hasOlder: boolean = false;
   @State private sendUncertain: boolean = false;
   @State private receiptId: string = '';
@@ -2299,7 +2300,7 @@ struct Index {
     const id = this.active?.sessionId;
     if (!id || this.sendPreference === 'off' || this.draft.trim().startsWith('/')) return false;
     const queue = this.queueFeed.sessions.find(item => item.sessionId === id)?.queue;
-    return this.activeRunning() || queue?.items.some(item => item.placement === 'queued') === true;
+    return queueBusy(this.activeRunning(), queue);
   }
 
   private preferredSendMode(): PromptMode {
@@ -2317,6 +2318,7 @@ struct Index {
       const point = event.touches[0];
       this.sendTouch = { id: point.id, x: point.windowX, y: point.windowY };
       this.cancelledSendTouch = false;
+      this.sendHoldConsumed = false;
       return;
     }
     const origin = this.sendTouch;
@@ -2327,6 +2329,8 @@ struct Index {
       this.cancelledSendTouch = true;
       this.heldSendMode = undefined;
       this.sendTouch = undefined;
+      // A cancelled gesture must not fall through to the button's tap handler.
+      this.sendHoldConsumed = true;
     } else if (event.type === TouchType.Up) {
       this.sendTouch = undefined;
     }
@@ -2341,11 +2345,27 @@ struct Index {
   private releaseSendShortcut(): void {
     const mode = this.heldSendMode;
     this.heldSendMode = undefined;
-    if (!mode || !this.visible || !this.canSendDraft()) return;
-    if (!this.shortcutAvailable()) {
-      this.errorText = '当前会话状态已变化，请重新选择发送方式。';
+    if (!mode) return;
+    // A completed long press must not also fire the button's tap handler.
+    this.sendHoldConsumed = true;
+    if (!this.visible || !this.canSendDraft()) return;
+    if (mode === 'steer' && !this.shortcutAvailable()) {
+      this.errorText = '当前会话状态已变化，未提交插队。草稿已保留。';
       return;
     }
+    this.sendFromComposer(mode);
+  }
+
+  private tapSend(): void {
+    if (this.sendHoldConsumed) {
+      this.sendHoldConsumed = false;
+      return;
+    }
+    this.sendFromComposer(this.preferredSendMode());
+  }
+
+  private sendFromComposer(mode: PromptMode): void {
+    if (!this.canSendDraft()) return;
     void this.send(mode);
   }
 
@@ -3690,7 +3710,11 @@ struct Index {
     const text = draft.trim();
     const pictures = this.draftImages;
     const files = this.draftFiles;
-    if (!gateway || !session || !this.canSendDraft() || (mode === 'steer' && !this.shortcutAvailable())) return;
+    if (!gateway || !session || !this.canSendDraft()) return;
+    if (mode === 'steer' && !this.shortcutAvailable()) {
+      this.errorText = '当前会话已不繁忙或队列已变化，未提交插队。草稿已保留。';
+      return;
+    }
     this.closeReferences();
     const name = pictures.length || files.length ? '' : slashName(text);
     if (name) {
@@ -5431,7 +5455,7 @@ struct Index {
             .enabled(this.canSendDraft())
             .accessibilityDescription(this.shortcutAvailable() ?
               (this.preferredSendMode() === 'steer' ? '长按松开排队发送' : '长按松开插队发送') : '')
-            .onClick(() => { void this.send(this.preferredSendMode()); })
+            .onClick(() => this.tapSend())
             .onTouch(event => this.trackSendTouch(event))
             .priorityGesture(LongPressGesture({ fingers: 1, repeat: false, duration: 450, allowableMovement: 20 })
               .onAction(() => this.armSendShortcut())

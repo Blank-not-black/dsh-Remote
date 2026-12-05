@@ -1,7 +1,7 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { Gateway, GatewayError } from '../services/Gateway';
-import { QueueAction, QueueFeed, QueuePlacement, QueueRisk, QueueRow, QueueView, queueAttachments, queueEditable,
-  queueIsOlder, queueMutation, queueRowKey, queueText, queueWriteVisible } from '../services/SessionQueue';
+import { QueueAction, QueueFeed, QueuePlacement, QueueRisk, QueueRow, QueueView, queueAttachments, queueCanSteer,
+  queueEditable, queueIsOlder, queueMutation, queueRowKey, queueText, queueWriteVisible } from '../services/SessionQueue';
 
 function placementLabel(placement: QueuePlacement): string {
   switch (placement) {
@@ -40,6 +40,7 @@ export struct SessionQueuePage {
   @State private checked: boolean = false;
   @State private feedback: string = '';
   @State private pendingRemoval?: QueueRow = undefined;
+  @State private pendingSteer?: QueueRow = undefined;
   @State private editor?: QueueRow = undefined;
   @State private draft: string = '';
   @State private expanded: string = '';
@@ -47,6 +48,7 @@ export struct SessionQueuePage {
   private feedEpoch: number = -1;
   private feedView?: QueueView;
   private eventVersion: number = 0;
+  private writeGeneration: number = 0;
 
   aboutToAppear(): void {
     this.disposed = false;
@@ -60,7 +62,7 @@ export struct SessionQueuePage {
 
   private back(): void {
     if (this.saving) return;
-    if (this.editor || this.pendingRemoval) {
+    if (this.editor || this.pendingRemoval || this.pendingSteer) {
       this.cancelForm();
       return;
     }
@@ -132,15 +134,30 @@ export struct SessionQueuePage {
   private cancelForm(): void {
     this.editor = undefined;
     this.pendingRemoval = undefined;
+    this.pendingSteer = undefined;
     this.draft = '';
   }
 
   private beginEdit(row: QueueRow): void {
     if (!this.canWrite() || !queueEditable(row)) return;
     this.pendingRemoval = undefined;
+    this.pendingSteer = undefined;
     this.editor = this.view?.items.find(item => item.id === row.id) ?? row;
     this.draft = queueText(row);
     this.feedback = '';
+  }
+
+  // A steer is confirmed before it is submitted so a single tap cannot reorder the Host queue by accident.
+  private beginSteer(row: QueueRow): void {
+    if (!this.canWrite() || !this.steerReady(row)) return;
+    this.editor = undefined;
+    this.pendingRemoval = undefined;
+    this.pendingSteer = this.view?.items.find(item => item.id === row.id) ?? row;
+    this.feedback = '';
+  }
+
+  private steerReady(row: QueueRow): boolean {
+    return queueCanSteer(row, this.running === true || this.view?.running === true);
   }
 
   private release(): void {
@@ -155,6 +172,9 @@ export struct SessionQueuePage {
     const gateway = this.gateway;
     if (!gateway || !this.canWrite()) return;
     const sessionId = this.sessionId;
+    const generation = ++this.writeGeneration;
+    const current = (): boolean => generation === this.writeGeneration && this.gateway === gateway &&
+      this.sessionId === sessionId && !this.disposed;
     const text = kind === 'edit' ? this.draft : '';
     this.saving = true;
     this.feedback = '';
@@ -163,35 +183,37 @@ export struct SessionQueuePage {
     let accepted = false;
     let settled = false;
     try {
-      const current = await this.readQueue(gateway);
-      if (!current || this.disposed) return;
+      const snapshot = await this.readQueue(gateway);
+      if (!snapshot || !current()) return;
       if (this.archived || this.writable !== true) {
         this.feedback = '当前设备未取得队列编辑权限。';
         return;
       }
-      const mutation = queueMutation(sessionId, current, original, kind, text);
+      const mutation = queueMutation(sessionId, snapshot, original, kind, text);
       if (!mutation) {
-        this.feedback = kind === 'steer' ? '当前轮次或消息状态已变化，请核对队列。' : '队列内容已变化，请核对后再操作。';
+        this.feedback = kind === 'steer' ? '当前轮次或消息状态已变化，未提交插队。请核对队列。' :
+          '队列内容已变化，请核对后再操作。';
         return;
       }
       sent = true;
       this.onRisk(gateway, sessionId, { sessionId: sessionId, accepted: false, pending: true });
       await gateway.updateQueue(mutation, id => {
         operationId = id;
+        if (!current()) return;
         this.onRisk(gateway, sessionId, { sessionId: sessionId, operationId: id, accepted: false, pending: true });
       });
       accepted = true;
-      if (this.disposed) return;
+      if (!current()) return;
       this.cancelForm();
       const latest = await this.readQueue(gateway);
-      if (latest && queueWriteVisible(latest, mutation)) {
+      if (current() && latest && queueWriteVisible(latest, mutation)) {
         settled = true;
         this.feedback = '主机已接受操作，队列已刷新。';
         return;
       }
     } catch (error) {
       settled = !accepted && error instanceof GatewayError && error.rejected;
-      if (this.disposed) return;
+      if (!current()) return;
       if (!sent || (!accepted && error instanceof GatewayError && error.rejected)) {
         if (!sent || (error instanceof GatewayError && (error.status === 403 || error.code === 'host-state/access-denied'))) {
           this.writable = undefined;
@@ -200,13 +222,13 @@ export struct SessionQueuePage {
         return;
       }
     } finally {
-      if (sent) {
+      if (sent && current()) {
         this.onRisk(gateway, sessionId, settled ? undefined :
           { sessionId: sessionId, operationId: operationId, accepted: accepted });
       }
       if (!this.disposed) this.saving = false;
     }
-    if (!this.disposed) this.checked = false;
+    if (current()) this.checked = false;
   }
 
   @Builder
@@ -224,11 +246,16 @@ export struct SessionQueuePage {
       ForEach(queueAttachments(row), (name: string) => {
         Text('附件 ' + name).fontSize(14).fontColor($r('app.color.muted'))
       })
-      if (row.placement !== 'context' && !this.archived && this.writable === true && !this.editor && !this.pendingRemoval) {
+      if (row.placement !== 'context' && !this.archived && this.writable === true && !this.editor && !this.pendingRemoval &&
+        !this.pendingSteer) {
         Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {
-          if (row.placement === 'queued' && (this.view?.running === true || this.running)) {
-            Button('插队').type(ButtonType.Normal).id('steer_queue_' + row.id).enabled(this.canWrite())
-              .onClick(() => { void this.submit(row, 'steer'); })
+          if (row.placement === 'queued') {
+            Button('插队').type(ButtonType.Normal).id('steer_queue_' + row.id)
+              .enabled(this.canWrite() && this.steerReady(row))
+              .onClick(() => this.beginSteer(row))
+            if (!this.steerReady(row)) {
+              Text('主机不在运行，暂不能插队。').fontSize(13).fontColor($r('app.color.muted'))
+            }
           }
           if (queueEditable(row)) {
             Button('编辑').type(ButtonType.Normal).id('edit_queue_' + row.id).enabled(this.canWrite())
@@ -246,7 +273,12 @@ export struct SessionQueuePage {
   @Builder
   private form() {
     Column({ space: 9 }) {
-      if (this.editor) {
+      if (this.pendingSteer) {
+        Text('将这条排队消息插队？').id('queue_steer_confirmation').fontSize(17).fontColor($r('app.color.ink'))
+        Text('插队会把它移到当前轮次的下一个注入点，不会中断当前步骤。').fontSize(13).fontColor($r('app.color.muted'))
+        Text(queueText(this.pendingSteer!) || queueAttachments(this.pendingSteer!).join('、')).maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(14).fontColor($r('app.color.muted'))
+      } else if (this.editor) {
         Text('编辑待发送消息').fontSize(17).fontColor($r('app.color.ink'))
         TextArea({ text: this.draft, placeholder: '消息正文' }).id('queue_draft')
           .constraintSize({ minHeight: 104, maxHeight: 180 }).enabled(!this.saving).onChange(value => this.draft = value)
@@ -257,12 +289,15 @@ export struct SessionQueuePage {
       }
       Row({ space: 10 }) {
         Button('取消').id('queue_cancel_form').type(ButtonType.Normal).enabled(!this.saving).onClick(() => this.cancelForm())
-        Button(this.editor ? '保存修改' : '确认移除').id('queue_confirm_form')
-          .enabled(this.canWrite() && (!this.editor || (!!this.draft.trim() && this.draft !== queueText(this.editor))))
+        Button(this.pendingSteer ? '确认插队' : this.editor ? '保存修改' : '确认移除').id('queue_confirm_form')
+          .enabled(this.canWrite() && (this.pendingSteer ? this.steerReady(this.pendingSteer) :
+            (!this.editor || (!!this.draft.trim() && this.draft !== queueText(this.editor)))))
           .onClick(() => {
+            const steer = this.pendingSteer;
             const editor = this.editor;
             const removal = this.pendingRemoval;
-            if (editor) void this.submit(editor, 'edit');
+            if (steer) void this.submit(steer, 'steer');
+            else if (editor) void this.submit(editor, 'edit');
             else if (removal) void this.submit(removal, 'remove');
           })
       }
@@ -297,7 +332,7 @@ export struct SessionQueuePage {
       if (this.feedback) {
         Text(this.feedback).id('queue_feedback').fontSize(14).fontColor($r('app.color.muted')).width('100%')
       }
-      if (this.editor || this.pendingRemoval) this.form()
+      if (this.editor || this.pendingRemoval || this.pendingSteer) this.form()
       Scroll() {
         Column({ space: 8 }) {
           if (this.view) {

@@ -74,6 +74,16 @@ export function queueIsOlder(incoming: QueueView, sequence?: number): boolean {
   return incoming.seq !== undefined && sequence !== undefined && incoming.seq < sequence;
 }
 
+// Web 0.8 treats a conversation as busy when it is running or still has a message waiting for the next turn.
+export function queueBusy(running: boolean, queue?: QueueView): boolean {
+  return running || (queue !== undefined && queue.items.some(item => item.placement === 'queued'));
+}
+
+// A queued item can only be promoted to the current turn while the Host reports the session as running.
+export function queueCanSteer(row: QueueRow, running: boolean): boolean {
+  return running === true && row.placement === 'queued';
+}
+
 function queueContent(row: QueueRow): QueueBlock[] {
   const content = row.message?.content ?? row.content;
   return Array.isArray(content) ? content : [];
