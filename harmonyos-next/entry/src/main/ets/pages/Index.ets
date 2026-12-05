@@ -80,6 +80,12 @@ import { ReferenceSuggestions } from '../components/ReferenceSuggestions';
 import { ComposerReference, ReferenceCatalog, ReferenceEdit, ReferenceSelection, editedCaret, insertReference,
   openReference, referenceAt, sameReference } from '../services/ComposerReferences';
 import { VoiceDictation, VoiceView, insertDictation } from '../services/VoiceDictation';
+import { OnboardingCard, OnboardingEntry, OnboardingRestartRow } from '../components/Onboarding';
+import { EMPTY_NOTICE, ONBOARDING_STEPS, OnboardingLive, OnboardingNotice, OnboardingProgress,
+  OnboardingRestartCopy, acceptNotice, advanceProgress, backProgress, defaultProgress, entryDetail, entryTitle,
+  entryVisible, noticeSent, pauseProgress, restartCopy, skipAllProgress, startProgress, statusText,
+  stepReady } from '../services/Onboarding';
+import { OnboardingStore } from '../services/OnboardingStore';
 
 interface Message extends SearchableMessage {
   user: boolean;
@@ -486,6 +492,13 @@ struct Index {
   private imageReader?: Gateway;
   private readonly preview: AssistantPreview = new AssistantPreview();
   private readonly planLog: PlanHistory = new PlanHistory();
+  @State private onboarding: OnboardingProgress = defaultProgress();
+  @State private onboardingActive: boolean = false;
+  @State private onboardingFolded: boolean = false;
+  @State private onboardingNotice: string = '';
+  @State private onboardingAccept: OnboardingNotice = EMPTY_NOTICE;
+  @State private onboardingHistoryReady: boolean = false;
+  private onboardingStore?: OnboardingStore;
 
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -500,6 +513,8 @@ struct Index {
     this.notices.setEnabled(false);
     this.peakReminders = new PeakReminders(new PeakReminderDevice(context), view => this.peakReminder = view);
     this.taskCheckpoint = new TaskCheckpointStore(context);
+    this.onboardingStore = new OnboardingStore(context);
+    void this.restoreOnboarding();
     void this.restoreSessionSort();
     void this.restoreSendPreference();
     this.receivePairing();
@@ -872,6 +887,8 @@ struct Index {
         sessions.forEach(session => this.taskReminders.seed(session.sessionId, session.running === true));
       }
       this.connected = true;
+      this.onboardingAccept = EMPTY_NOTICE;
+      this.onboardingHistoryReady = false;
       this.notices?.setPendingPushIdentity(gateway.securePushTransport ? gateway.connection.token : '');
       void this.refreshOfflinePush(true);
       this.peakReminders?.selectHost(saved.id, gateway);
@@ -900,6 +917,8 @@ struct Index {
     this.gateway?.close();
     this.gateway = undefined;
     this.connected = false;
+    this.onboardingAccept = EMPTY_NOTICE;
+    this.onboardingHistoryReady = false;
     this.statusConnection = undefined;
     this.statusProfileId = '';
     this.handoffGeneration++;
@@ -1986,6 +2005,8 @@ struct Index {
     if (this.active?.sessionId !== session.sessionId) {
       this.backToSessions();
       this.active = session;
+      this.onboardingAccept = EMPTY_NOTICE;
+      this.onboardingHistoryReady = false;
       const draft = this.sessionDrafts.get(session.sessionId);
       this.draft = draft?.text ?? '';
       this.draftImages = draft?.images ?? [];
@@ -3259,6 +3280,7 @@ struct Index {
       const page = await gateway.history(session, older ? this.oldestSeq : undefined);
       if (this.gateway === gateway && generation === this.historyGeneration) {
         this.applyHistory(page, older, initial);
+        this.onboardingHistoryReady = true;
         let committed = false;
         if (!older) {
           for (const entry of page.events) {
@@ -3567,6 +3589,7 @@ struct Index {
         if (this.draftImages === pictures) this.draftImages = [];
         if (this.draftFiles === files) this.draftFiles = [];
         this.receiptId = '';
+        if (!name) this.recordOnboardingAccepted(session.sessionId);
         if (mode === 'steer') this.sessionNotice = '主机已接受插队请求。当前工具可能仍在运行。';
         await this.refreshHistory(false);
         if (this.gateway === gateway && this.active === session) this.scroller.scrollEdge(Edge.Bottom);
@@ -4068,6 +4091,169 @@ struct Index {
     }
   }
 
+  private async restoreOnboarding(): Promise<void> {
+    const progress = await this.onboardingStore?.load();
+    if (!progress) return;
+    this.onboarding = progress;
+    this.onboardingActive = false;
+  }
+
+  private onboardingLive(): OnboardingLive {
+    const sessionId = this.active?.sessionId ?? '';
+    return { connected: this.connected, session: sessionId !== '',
+      sessionReady: this.onboardingHistoryReady && sessionId !== '',
+      sent: noticeSent(this.onboardingAccept, sessionId) };
+  }
+
+  private onboardingReady(): boolean {
+    return stepReady(this.onboarding, this.onboardingLive());
+  }
+
+  private onboardingStatus(): string {
+    return statusText(this.onboarding, this.onboardingLive());
+  }
+
+  private onboardingEntryVisible(): boolean {
+    return entryVisible(this.onboarding, this.sessions.length > 0);
+  }
+
+  private onboardingEntryTitle(): string {
+    return entryTitle(this.onboarding);
+  }
+
+  private onboardingEntryDetail(): string {
+    return entryDetail();
+  }
+
+  private onboardingRestartCopy(): OnboardingRestartCopy {
+    return restartCopy(this.onboarding);
+  }
+
+  private saveOnboarding(): void {
+    this.onboardingStore?.save(this.onboarding, noticeSent(this.onboardingAccept, this.active?.sessionId ?? ''));
+  }
+
+  private startOnboarding(reset: boolean): void {
+    this.onboarding = startProgress(this.onboarding, reset);
+    this.onboardingActive = true;
+    this.onboardingFolded = false;
+    this.onboardingNotice = '';
+    this.saveOnboarding();
+  }
+
+  private pauseOnboarding(): void {
+    const sent = noticeSent(this.onboardingAccept, this.active?.sessionId ?? '');
+    this.onboarding = pauseProgress(this.onboarding, sent);
+    this.onboardingActive = false;
+    this.onboardingFolded = false;
+    this.onboardingNotice = '';
+    this.saveOnboarding();
+  }
+
+  private skipAllOnboarding(): void {
+    this.onboarding = skipAllProgress(this.onboarding);
+    this.onboardingActive = false;
+    this.onboardingFolded = false;
+    this.onboardingNotice = '';
+    this.saveOnboarding();
+  }
+
+  private nextOnboarding(): void {
+    const next = advanceProgress(this.onboarding, false, this.onboardingReady());
+    if (next === this.onboarding) return;
+    this.advanceOnboardingTo(next);
+  }
+
+  private skipOnboardingStep(): void {
+    this.advanceOnboardingTo(advanceProgress(this.onboarding, true, true));
+  }
+
+  private advanceOnboardingTo(next: OnboardingProgress): void {
+    this.onboarding = next;
+    this.onboardingNotice = '';
+    this.onboardingFolded = false;
+    if (this.onboarding.status === 'complete') this.onboardingActive = false;
+    this.saveOnboarding();
+  }
+
+  private backOnboarding(): void {
+    this.onboarding = backProgress(this.onboarding);
+    this.onboardingNotice = '';
+    this.saveOnboarding();
+  }
+
+  private recordOnboardingAccepted(sessionId: string): void {
+    const notice = acceptNotice(this.onboarding, this.onboardingActive, sessionId);
+    if (!notice.sent) return;
+    this.onboardingAccept = notice;
+    this.saveOnboarding();
+  }
+
+  /** Opens the existing control for the current step. Never sends, uploads or submits. */
+  private practiceOnboarding(): void {
+    const step = ONBOARDING_STEPS[Math.min(this.onboarding.step, ONBOARDING_STEPS.length - 1)];
+    if (!step) return;
+    this.onboardingNotice = '';
+    if (step.id === 'connect') {
+      if (this.connected) this.openConnectionStatus();
+      else this.onboardingNotice = '在下方填写网关地址与访问令牌，或扫码配对。';
+      return;
+    }
+    if (!this.connected) {
+      this.onboardingNotice = '尚未连接主机，先完成第 1 步。';
+      return;
+    }
+    if (step.id === 'session') {
+      void this.openCreate();
+      return;
+    }
+    if (step.id === 'message') {
+      if (!this.active) this.onboardingNotice = '先打开或新建一段会话，再回到这一步。';
+      else focusControl.requestFocus('composer');
+      return;
+    }
+    if (step.id === 'results') {
+      this.openPending();
+      return;
+    }
+    if (step.id === 'files') {
+      this.openFiles(this.active?.cwd ?? '');
+      return;
+    }
+    if (step.id === 'branch') {
+      if (!this.active) this.onboardingNotice = '先打开一段已有完整回复的会话，再查看分支入口。';
+      else this.scroller.scrollEdge(Edge.Bottom);
+      return;
+    }
+    if (step.id === 'diagnosis') {
+      this.openConnectionStatus();
+      return;
+    }
+    if (step.id === 'feedback') {
+      this.showCommunity = true;
+    }
+  }
+
+  @Builder
+  private onboardingPanel() {
+    if (this.onboardingActive) {
+      Scroll() {
+        OnboardingCard({ step: this.onboarding.step, folded: this.onboardingFolded, ready: this.onboardingReady(),
+          statusText: this.onboardingStatus(), notice: this.onboardingNotice,
+          onFold: () => this.onboardingFolded = !this.onboardingFolded,
+          onPause: () => this.pauseOnboarding(),
+          onPractice: () => this.practiceOnboarding(),
+          onNext: () => this.nextOnboarding(),
+          onSkip: () => this.skipOnboardingStep(),
+          onBack: () => this.backOnboarding(),
+          onSkipAll: () => this.skipAllOnboarding() })
+      }.width('100%').constraintSize({ maxHeight: 260 }).align(Alignment.Top).scrollBar(BarState.Off)
+    } else if (this.onboardingEntryVisible()) {
+      OnboardingEntry({ title: this.onboardingEntryTitle(), detail: this.onboardingEntryDetail(),
+        onStart: () => this.startOnboarding(false) })
+    }
+  }
+
   @Builder
   private alert() {
     if (this.errorText) {
@@ -4122,6 +4308,7 @@ struct Index {
         }.width('100%')
         Text('连接运行 DSH 的电脑，查看会话并继续对话。').fontSize(16).fontColor($r('app.color.muted'))
       }.alignItems(HorizontalAlign.Start).width('100%')
+      this.onboardingPanel()
       this.alert()
       if (this.profiles.length > 0) {
         Column({ space: 12 }) {
@@ -4501,6 +4688,7 @@ struct Index {
   @Builder
   private sessionList() {
     Column({ space: this.wideLayout ? 8 : 14 }) {
+      this.onboardingPanel()
       Row({ space: 10 }) {
         Column({ space: 5 }) {
           Text(this.showArchived ? '已归档' : '会话').fontSize(30).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
@@ -4600,6 +4788,9 @@ struct Index {
           }
         }, (row: CatalogRow) => row.key + ':' + row.label + ':' + String(row.pinned))
       }.width('100%').layoutWeight(1)
+      if (!this.onboardingActive) {
+        OnboardingRestartRow({ copy: this.onboardingRestartCopy(), onRestart: () => this.startOnboarding(true) })
+      }
     }.width('100%').height('100%').constraintSize({ maxWidth: 720 }).padding(this.wideLayout ? 14 : 18)
   }
 
@@ -4877,6 +5068,7 @@ struct Index {
       if (this.searchHistoryStatus) {
         Text(this.searchHistoryStatus).id('search_history_status').fontSize(14).fontColor($r('app.color.muted')).width('100%')
       }
+      if (!this.wideLayout) this.onboardingPanel()
       if (!this.isActiveRecord()) this.planModeControl()
       Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {
         Button('子任务').id('open_subagents').type(ButtonType.Normal).borderRadius(10).enabled(!this.sending && !this.sendUncertain)
