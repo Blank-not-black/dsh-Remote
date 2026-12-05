@@ -117,3 +117,20 @@ node --test tests/installed-dsh.test.js
 `0.6.27-rc.1` 已在本地 HarmonyOS 7 模拟器上验证真实 Push Kit v3 送达。此次使用项目级服务账号的 RSA 4096 位密钥，`category` 为 `MARKETING`，发送的是测试消息。App 进程停止后，审批和提问两条通知均显示在系统通知中心，只有通用标题和提醒。撤销设备密钥后，两类新事件仍进入隔离网关，发送记录没有增加。
 
 点击真实审批推送后，模拟器冷启动并恢复主机连接，待处理列表显示审批正文。打开通知时，隔离主机未收到答复。手动点击「拒绝」后，隔离主机只收到一次拒绝。审批已在主机处理时，点击旧通知仍可打开应用，待处理列表不再显示可操作的审批，也没有新增答复。
+
+## 0.6.27-rc.1 收尾候选（2026-12-05）
+
+2026-12-05 21:11–21:31 对当前工作树（分支 `codex/harmonyos-rewrite`，未提交状态）冷构建 `harmonyos-next/`，并完成验签、模拟器安装启动和全量回归。产物、日志和截图保存在本机任务目录 `dist/harmonyos-rewrite-rc-20261205-2115/`（`dist/` 被忽略，不入库）。
+
+- `dshremote-harmonyos-0.6.27-rc.1-unsigned.hap`：3,746,796 字节，SHA-256 `9b1db66d883682a7c22785d98f114645784c71510f7997b4c9f53aa1c38fb235`。冷构建 `BUILD SUCCESSFUL in 33 s 893 ms`，只出现预期的 `No signingConfig found` 和既有 ArkTS 告警。
+- `dshremote-harmonyos-0.6.27-rc.1-debug-signed.hap`：3,811,193 字节，SHA-256 `1c8a919ac69e342f30cd2ac97941634c3072eb8690b9ad430d553eaaa34e3c76`。使用 DevEco 自动签名缓存的 2026-12-05 项目调试材料，经 hvigor `SignHap` 签名；未用 SDK 公共测试材料另签模拟器包。临时 `.sign/` 和 `signingConfig` 指针在构建后已删除并还原，`build-profile.json5` 与 HEAD 一致。
+
+两个包都通过 `scripts/check-harmonyos-hap.ps1`：bundle `com.dshremote.app`、版本 `0.6.27-rc.1`、`versionCode` 6270、`minApi` 23、`targetApi` 26。未签名包为 `signing: unsigned`；签名包为 `signing: verified`、`profileType: debug`。签名包的 `verify-app` 通过，`verify-profile` 返回 `verifiedPassed: true`：调试 Profile 授权三台设备（含模拟器 UDID），有效期至北京时间 2027-12-05 11:32，叶片证书 SHA-256 为 `56:7E:79:04…:FE:85`。该 Profile 只用于调试和侧载，正式发布仍需 AGC 发布证书与 Profile。
+
+模拟器冒烟：签名包 `hdc install -r` 成功，`bm dump` 显示 `versionName=0.6.27-rc.1`、`versionCode=6270`、`appProvisionType=debug` 和同一叶片证书指纹，`aa start` 启动后正常渲染配对页。未签名包无法覆盖已安装的签名版本（`install sign info inconsistent`），属签名身份不一致，不是构建缺陷。本轮只验证安装与启动，未连接主机做功能冒烟。
+
+全量回归：同一工作树 `npm run check` 退出码 0，`node --test tests/*.test.js` 加载 216 个测试文件，共 1698 项，1678 通过、0 失败、20 跳过，复跑结果一致。20 项跳过都是测试自带的环境开关（可选夹具根、仅 Linux 和 Python 用例），非回归。新增的 E2EE 与离线推送用例、以及本次改动涉及的测试文件全部通过。`gateway.js` 与 `packages/plugin/gateway.cjs` 的 SHA-256 相同，收尾测试期间没有契约或网关行为变化。
+
+E2EE 普通附件：HarmonyOS 7 无窗口模拟器经本地 HTTPS 中转夹具、生产 `E2eeEndpoint` 和隔离的真实 DSH `0.2.3-alpha.3`，发送 1048595 字节普通文件（随附文本）和 0 字节空文件，并从会话中保存回设备。设备 Documents 落盘的两个文件与主机原件逐字一致（SHA-256 `e4fa69cb…f670`、`e3b0c442…b855`），上传分片为 1048576 + 19 字节，下载为 4 次 HEAD/GET 且均返回 200。外层中转只转发内层密文，没有明文业务请求，隧道中也未出现上传/下载路径、访问令牌或设备密钥明文（`direct`、`leaks`、`leakedCredentials` 恒为 0）。撤销设备密钥后，保存与发送都在中转鉴权处被拒绝，`hostAfterRevoke=0` 且上传/下载计数不再增加，界面显示红色「网关拒绝了访问，请核对令牌或设备权限。」并保留草稿。上传保存的字节证据与撤销后发送的拒绝分属两次夹具运行；首轮中断是夹具自带的测试超时到寿（DSH 子进程退出，App 收到 HTTP 503），延长夹具寿命后重跑，未改 E2EE 产品代码。
+
+本轮未提交、未发布。真机、公网中转和正式发布签名仍需单独验收。
