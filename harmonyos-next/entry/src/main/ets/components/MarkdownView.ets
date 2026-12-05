@@ -1,6 +1,8 @@
 import { common } from '@kit.AbilityKit';
 import { InlinePart, MarkdownBlock, MarkdownCell, isWebLink, parseMarkdown } from '../services/Markdown';
 import { copyDeviceText } from '../services/Clipboard';
+import { isGenUiLanguage } from '../services/GenUi';
+import { GenUiView } from './GenUiView';
 
 @Component
 struct MarkdownCode {
@@ -75,6 +77,12 @@ struct MarkdownCode {
 export struct MarkdownView {
   @Prop @Watch('updateBlocks') source: string = '';
   @Prop streaming: boolean = false;
+  /**
+   * DSH UI（GenUI）只读渲染开关，默认关闭：聊天流仍把 ```dsh-ui 围栏按源码显示。
+   * 开启后只走 services/GenUi.ets 的安全子集（不执行脚本、不加载外链、无动作回传），
+   * 解析失败或组件未支持时回退原文。接入位置见 docs/genui-harmonyos.md。
+   */
+  @Prop genUiPreview: boolean = false;
   @Prop viewId: string = '';
   @State private blocks: MarkdownBlock[] = [];
 
@@ -154,8 +162,13 @@ export struct MarkdownView {
       } else {
         ForEach(this.blocks, (item: MarkdownBlock, index: number) => {
           if (item.kind === 'code') {
-            MarkdownCode({ source: item.text, language: item.language ?? '', copyEnabled: !this.streaming,
-              copyId: this.viewId + '_copy_' + index })
+            if (this.genUiPreview && isGenUiLanguage(item.language ?? '')) {
+              GenUiView({ source: item.text, viewId: this.viewId + '_genui_' + index,
+                copyEnabled: !this.streaming })
+            } else {
+              MarkdownCode({ source: item.text, language: item.language ?? '', copyEnabled: !this.streaming,
+                copyId: this.viewId + '_copy_' + index })
+            }
           } else if (item.kind === 'table') {
             this.table(item.rows ?? [])
           } else if (item.kind === 'rule') {

@@ -28,6 +28,7 @@
 | `components/TurnChangesPage.ets`、`services/TurnChanges.ets` | 回合改动清单、按需读取主机快照、统一差异和行号 |
 | `services/Deliverables.ets` | 识别会话中的主机交付文件、历史工作目录和路径校验 |
 | `components/MarkdownView.ets` | ArkUI 对话排版、可横滑的表格与代码块、块级剪贴板反馈 |
+| `components/GenUiView.ets`、`services/GenUi.ets` | DSH UI（`dsh-ui` 围栏）只读子集：文本、卡片、网格、列表、键值、指标与进度，未支持组件和非法规格回退原文；默认关闭，接入方式见 [HarmonyOS GenUI](../genui-harmonyos.md) |
 | `components/ReferenceSuggestions.ets`、`services/ComposerReferences.ets` | 文件与会话候选、光标处的引用替换、路径引号和主机会话标记校验 |
 | `services/VoiceDictation.ets` | 普通话离线转写、麦克风权限与释放、将确认后的转写插入草稿 |
 | `services/PushReadiness.ets` | 在系统允许通知后按需检查设备能力、应用签名身份和 Push Kit 开通状态 |
@@ -358,7 +359,7 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 - 系统 ArkUI/SDK，零新增第三方运行时依赖；允许现有官方测试 devDependencies。
 - API key 不进入日志或反馈，配对 token 保持设备 preferences 与请求使用边界。
 - 本机签名配置/证书不入库，`signingConfigs` 保持空。
-- `dsh-ui` 降级源码；不宣称 Web GenUI、安全 HTML 预览、上下文与费用洞察或 Web 本地历史缓存已移植。
+- `dsh-ui` 默认降级源码；`harmonyos-next` 已有默认关闭的只读子集（文本/卡片/网格/列表/指标/进度，见 [HarmonyOS GenUI](../genui-harmonyos.md)），聊天流不启用。不宣称 Web GenUI、安全 HTML 预览、图表/表格/交互动作、上下文与费用洞察或 Web 本地历史缓存已移植。
 - 删除会话入口仍受上游能力约束，不能把归档当永久删除。
 - 根 release 不构建 HAP，不自动同步该工程版本。
 
@@ -376,7 +377,7 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 
 - 0.8.0-rc.1 网关兼容：源码轮询增加 epoch 与 baseline 处理，跨进程序号重置不会仅靠数值大小猜测。本轮未构建 HAP、未做 ArkUI/真机验收；三入口 UI 与操作回执客户端仍属于 Web/Android RC 范围，鸿蒙不宣称已移植。
 
-- 会话洞察、Web 历史缓存与 GenUI 未移植。
+- 会话洞察、Web 历史缓存与 GenUI 未移植。`harmonyos-next` 的 DSH UI 只读子集（`services/GenUi.ets`、`components/GenUiView.ets`）默认关闭、未接入聊天流，只覆盖文本/卡片/网格/列表/指标/进度；图表、表格、`tabs`、图片、HTML 预览与动作回传仍未移植，启用前需真机验收，见 [HarmonyOS GenUI](../genui-harmonyos.md)。
 - 长按插队繁忙判定的排队维度和队列单条 steer UI 尚未对齐。
 - 侧载代理提醒、后台长时任务和新 API 设备兼容需逐机验证。
 - 工程版本与根项目分离，未来 HAP 发布策略需另行定义。
