@@ -15,7 +15,7 @@
 > 源码核对：2026-10-12，仓库 0.7.4。下列第三方版本是已记录的接口基线，非最新版本声明。[文档首页](README.md)。
 
 
-手机 Web/Android 与桌面端共用只读会话洞察；HarmonyOS 尚未移植。数据源与主机 Remote 桥接缺失时明确显示不可用。
+手机 Web/Android 与桌面端共用只读会话洞察；HarmonyOS 重写端（`harmonyos-next/`）已移植只读的上下文与费用页，入口为会话列表的 `open_insights` 与会话工具条的 `open_session_insights`，尚待真机/真实主机验证。数据源与主机 Remote 桥接缺失时明确显示不可用。
 
 ## 入口和显示范围
 

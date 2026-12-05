@@ -40,6 +40,7 @@ import { ModelCatalog, ModelSelection, WireModelCatalog, readModelCatalog, readM
 import { ANNOUNCEMENT_BYTES, Announcement, AnnouncementFeed, FeedbackOutcome, FeedbackReply, FeedbackSubmission,
   WireAnnouncement, feedbackOutcome, readAnnouncements } from './Community';
 import { ReleaseCatalog } from './AppRelease';
+import type { ContextDetailWire, ContextPressureWire, ContextTimelineWire, CostInsightsWire } from './Insights';
 
 export interface Session extends CatalogSession, HandoffSession {
   title?: string;
@@ -50,7 +51,7 @@ export interface Session extends CatalogSession, HandoffSession {
   projections?: SessionProjections;
 }
 
-interface SessionProjections {
+export interface SessionProjections {
   values?: SessionProjectionValues;
   asOfSeq?: number;
 }
@@ -60,6 +61,8 @@ interface SessionProjectionValues {
   plan?: PlanProjection | null;
   goal?: GoalWire | null;
   conversationContinuation?: number | null;
+  contextTimeline?: ContextTimelineWire;
+  contextPressure?: ContextPressureWire;
 }
 
 interface SessionList {
@@ -536,6 +539,10 @@ export interface HarmonyPushRegistration {
 interface HarmonyPushToken {
   token: string;
   renewFrom?: number;
+}
+
+interface ContextDetailRequest {
+  sessionId: string;
 }
 
 export class GatewayError extends Error {
@@ -1054,6 +1061,21 @@ export class Gateway {
     const schedule = readPeakSchedule(wire, Date.now());
     if (!schedule) throw new GatewayError('主机返回了无效或过期的峰谷时间表。');
     return schedule;
+  }
+
+  // Read-only dsh-context detail. The Web panel sends the same JSON body to this exact
+  // Connection Fetch route; the gateway forwards it without an RPC envelope.
+  async insightsContext(sessionId: string): Promise<ContextDetailWire> {
+    const body: ContextDetailRequest = { sessionId: sessionId };
+    return this.request<ContextDetailWire>('/api/dsh-context/detail', http.RequestMethod.POST, body, 25000,
+      true, 512 * 1024);
+  }
+
+  // Read-only dsh-cost-meter bridge. Omit sessionId for the host overview.
+  async insightsCost(sessionId: string = ''): Promise<CostInsightsWire> {
+    const route = sessionId === '' ? '/remote/api/insights/cost' :
+      '/remote/api/insights/cost?sessionId=' + encodeURIComponent(sessionId);
+    return this.request<CostInsightsWire>(route, http.RequestMethod.GET, undefined, 25000, true, 512 * 1024);
   }
 
   async pluginState(): Promise<PluginState> {

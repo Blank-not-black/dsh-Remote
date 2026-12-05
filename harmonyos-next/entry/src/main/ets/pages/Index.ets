@@ -10,6 +10,7 @@ import { ConnectionStore, HostProfile, PAIRING_LINK_KEY, Pairing, connectionOrig
 import type { Connection } from '../services/ConnectionStore';
 import { ConnectionStatusPage } from '../components/ConnectionStatusPage';
 import { UsageStatsPage } from '../components/UsageStatsPage';
+import { InsightsPage } from '../components/InsightsPage';
 import { PluginCenterPage } from '../components/PluginCenterPage';
 import { CommunityPage } from '../components/CommunityPage';
 import { AppAboutPage } from '../components/AppAboutPage';
@@ -17,7 +18,7 @@ import { CommunityJournal } from '../services/CommunityJournal';
 import type { PluginTicket } from '../services/Plugins';
 import { RelayPairingReview, readRelayPairingFile } from '../services/RelayPairing';
 import { AgentPreset, EventChannel, Gateway, GatewayError, HistoryPage, Session, SessionEvent, Workspace } from '../services/Gateway';
-import type { HarmonyPushRegistration, PromptMode, SendPreference } from '../services/Gateway';
+import type { HarmonyPushRegistration, PromptMode, SendPreference, SessionProjections } from '../services/Gateway';
 import { PendingRequest, PendingResponse, QuestionAnswer, planRevision, updatePending, validPlanAnswers } from '../services/Interactions';
 import { QuestionForm } from '../components/QuestionForm';
 import { SessionAction, SessionActions } from '../components/SessionActions';
@@ -265,6 +266,9 @@ struct Index {
   @State private workspacePending?: WorkspaceWrite = undefined;
   @State private showSchedule: boolean = false;
   @State private showUsage: boolean = false;
+  @State private showInsights: boolean = false;
+  @State private insightsSessionId: string = '';
+  @State private insightsProjection?: SessionProjections = undefined;
   @State private showPlugins: boolean = false;
   @State private showCommunity: boolean = false;
   @State private showAbout: boolean = false;
@@ -272,6 +276,7 @@ struct Index {
   @State private pluginsBack: number = 0;
   private pluginHostId: string = '';
   @State private usageBack: number = 0;
+  @State private insightsBack: number = 0;
   @State private scheduleBack: number = 0;
   @State private scheduleRefresh: number = 0;
   @State private scheduleCheckpointReady: boolean = false;
@@ -587,6 +592,10 @@ struct Index {
     }
     if (this.showUsage) {
       this.usageBack++;
+      return true;
+    }
+    if (this.showInsights) {
+      this.insightsBack++;
       return true;
     }
     if (this.showPlugins) {
@@ -934,6 +943,9 @@ struct Index {
     this.workspacePending = undefined;
     this.showSchedule = false;
     this.showUsage = false;
+    this.showInsights = false;
+    this.insightsSessionId = '';
+    this.insightsProjection = undefined;
     this.showPlugins = false;
     this.showCommunity = false;
     this.showAbout = false;
@@ -1160,7 +1172,7 @@ struct Index {
     if (!this.connected || this.statusConnection || !this.visible || !this.pendingReady || this.pendingBusy ||
       this.showGoals || this.showQueue || this.forkChoice ||
       this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule || this.showUsage ||
-      this.showPlugins || this.showCommunity || this.showAbout ||
+      this.showInsights || this.showPlugins || this.showCommunity || this.showAbout ||
       this.reviewTurn !== undefined ||
       this.imageTitle || this.choosingImages || this.savingChatFile) return;
     this.noticeTarget = undefined;
@@ -1190,7 +1202,7 @@ struct Index {
     }
     if (!this.connected || this.statusConnection || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels ||
       this.showGoals || this.showQueue || this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule ||
-      this.showUsage || this.showPlugins || this.showCommunity || this.showAbout ||
+      this.showUsage || this.showInsights || this.showPlugins || this.showCommunity || this.showAbout ||
       this.reviewTurn !== undefined ||
       this.forkChoice || this.notificationBusy ||
       this.imageTitle || this.choosingImages || this.savingChatFile || this.sending || this.sendUncertain || this.createBusy ||
@@ -1598,6 +1610,7 @@ struct Index {
   private canOpenHandoff(): boolean {
     return this.visible && this.connected && !this.showArchived && !this.active && !this.showSearch && !this.showCreate &&
       !this.showPending && !this.showFiles && !this.showWorkspaceManager && !this.showSchedule && !this.showUsage && !this.showPlugins &&
+      !this.showInsights &&
       !this.showCommunity && !this.showAbout && !this.showNotificationSettings && !this.pairing && !this.relayReview;
   }
 
@@ -1800,6 +1813,28 @@ struct Index {
 
   private closeUsage(): void {
     this.showUsage = false;
+    this.openPendingNotice();
+    this.openTaskNotice();
+  }
+
+  private openHostInsights(): void {
+    if (!this.gateway || this.sending || this.sendUncertain) return;
+    this.insightsSessionId = '';
+    this.insightsProjection = undefined;
+    this.showInsights = true;
+  }
+
+  private openSessionInsights(): void {
+    if (!this.gateway || !this.active || this.sending || this.sendUncertain) return;
+    this.insightsSessionId = this.active.sessionId;
+    this.insightsProjection = this.active.projections;
+    this.showInsights = true;
+  }
+
+  private closeInsights(): void {
+    this.showInsights = false;
+    this.insightsSessionId = '';
+    this.insightsProjection = undefined;
     this.openPendingNotice();
     this.openTaskNotice();
   }
@@ -2409,7 +2444,7 @@ struct Index {
     }
     if (this.active === source && generation === this.conversationGeneration && this.visible && !this.pairing &&
       !this.relayReview && !this.showSearch && !this.showPending && !this.showFiles && !this.showModels &&
-      !this.showGoals && !this.showQueue && !this.showSubagents && !this.showSessionActions &&
+      !this.showGoals && !this.showQueue && !this.showSubagents && !this.showSessionActions && !this.showInsights &&
       !this.showPlanHistory && !this.showCreate && !this.showNotificationSettings && !this.imageTitle && this.reviewTurn === undefined &&
       !this.sending && !this.sendUncertain) {
       this.openSession(branch);
@@ -4483,6 +4518,8 @@ struct Index {
         Button('搜索').id('open_session_search').type(ButtonType.Normal)
           .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openSearch())
         Button('文件').id('open_host_files').type(ButtonType.Normal).onClick(() => this.openFiles())
+        Button('洞察').id('open_insights').type(ButtonType.Normal)
+          .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openHostInsights())
         if (this.archivesKnown) {
           Button(this.showArchived ? '日常会话' : '已归档').id('toggle_archived').type(ButtonType.Normal)
             .onClick(() => this.showArchived = !this.showArchived)
@@ -4854,6 +4891,8 @@ struct Index {
           Button('队列').id('open_queue').type(ButtonType.Normal).borderRadius(10).onClick(() => {
             this.showQueue = true;
           })
+          Button('洞察').id('open_session_insights').type(ButtonType.Normal).borderRadius(10)
+            .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openSessionInsights())
           if (this.active && this.goalFor(this.active.sessionId)) {
             Button('目标').id('open_goals').type(ButtonType.Normal).borderRadius(10).onClick(() => {
               this.goalMessage = '';
@@ -5256,6 +5295,9 @@ struct Index {
           onOpenSession: (id: string) => { void this.openScheduleDelivery(id); } })
       } else if (this.showUsage && this.gateway) {
         UsageStatsPage({ connection: this.gateway.connection, backSignal: this.usageBack, onExit: () => this.closeUsage() })
+      } else if (this.showInsights && this.gateway) {
+        InsightsPage({ connection: this.gateway.connection, sessionId: this.insightsSessionId,
+          projection: this.insightsProjection, backSignal: this.insightsBack, onExit: () => this.closeInsights() })
       } else if (this.showPlugins && this.gateway) {
         PluginCenterPage({ connection: this.gateway.connection, backSignal: this.pluginsBack, onExit: () => this.closePlugins(),
           onLoadTicket: () => this.loadPluginTicket(), onSaveTicket: ticket => this.savePluginTicket(ticket) })
