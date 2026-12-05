@@ -17,12 +17,14 @@ function section(source, start, end) {
 
 const gatewaySource = read('services/Gateway.ets')
 const pageSource = read('pages/Index.ets')
+const queueSource = read('services/SessionQueue.ets').replace(/\bexport /g, '')
 const errorClass = section(gatewaySource, 'export class GatewayError', 'export class Gateway {').replace('export ', '')
 const gatewayMethods = section(gatewaySource, '  async send(', '  async attachment(') +
   section(gatewaySource, '  async uploadChatFileChunk(', '  async downloadSessionZip(')
 const pageMethods = section(pageSource, '  private shortcutAvailable(', '  private listedSessions(') +
   section(pageSource, '  private async send(', '  private activeSlash(')
 const { GatewayError, Gateway, Page } = Function('return ' + stripTypeScriptTypes(`(function () {
+  ${queueSource}
   ${errorClass}
   const slashName = text => text.startsWith('/') ? text.slice(1) : ''
   const Edge = { Bottom: 'bottom' }
@@ -44,7 +46,7 @@ function setup() {
     gateway, active: { sessionId: 'a' }, visible: true,
     draft: 'fixture draft', draftImages: [], draftFiles: [], queueFeed: { sessions: [] }, sendPreference: 'off',
     activeRunning: () => false, isActiveReadOnly: () => false, activeSlash: () => undefined,
-    activeContinuation: () => undefined,
+    activeContinuation: () => undefined, sendHoldConsumed: false,
     closeReferences() {},
     openTaskNotice() {}, refreshHistory() {}, scroller: { scrollEdge() {} },
   })
@@ -169,4 +171,41 @@ test('HarmonyOS keeps failed steer drafts and never submits a slash command as s
   assert.equal(page.receiptId, 'fixture-operation')
   assert.equal(page.draft, 'do not duplicate')
   assert.deepEqual(requests.map(({ mode }) => mode), ['steer', 'steer'])
+})
+
+test('HarmonyOS counts queued entries as busy and refuses a stale steer instead of queueing it', async () => {
+  const { page, requests } = setup()
+  page.sendPreference = 'queue'
+  page.queueFeed = { sessions: [{ sessionId: 'a', queue: { items: [{ id: 'queued', placement: 'queued' }], running: false } }] }
+  assert.equal(page.shortcutAvailable(), true)
+  assert.equal(page.preferredSendMode(), 'queue')
+  page.armSendShortcut()
+  assert.equal(page.heldSendMode, 'steer')
+  page.activeRunning = () => false
+  page.queueFeed = { sessions: [] }
+  page.releaseSendShortcut()
+  assert.equal(requests.length, 0)
+  assert.match(page.errorText, /未提交插队/)
+  await page.send('steer')
+  assert.equal(requests.length, 0)
+  assert.match(page.errorText, /未提交插队/)
+  await page.send('queue')
+  assert.deepEqual(requests.map(({ mode }) => mode), ['queue'])
+  assert.equal(page.draft, '')
+})
+
+test('HarmonyOS submits one request for a held send and ignores the trailing tap', async () => {
+  const { page, requests } = setup()
+  page.activeRunning = () => true
+  page.sendPreference = 'queue'
+  page.armSendShortcut()
+  assert.equal(page.heldSendMode, 'steer')
+  page.releaseSendShortcut()
+  page.tapSend()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(requests.map(({ mode }) => mode), ['steer'])
+  page.draft = 'second draft'
+  page.tapSend()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(requests.map(({ mode }) => mode), ['steer', 'queue'])
 })

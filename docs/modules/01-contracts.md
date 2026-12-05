@@ -218,9 +218,9 @@ DSH 0.2 Inbox 的 `next-turn` 转换为 `queued`，`next-step` 中的用户消�
 
 鸿蒙端用 `subagent.list {parentSessionId}` 逐级读取目录。读取子代理历史和图片附件时，`sessionId` 为子会话，另带直接父会话的 `parentSessionId` 和 `subagentMode`。仅对目录中仍为 `running` 的 `continuable` 条目提交 `subagent.interrupt {parentSessionId, childSessionId, mode: "continuable"}`。客户端以同一父会话的目录状态核对停止效果。
 
-鸿蒙端通过 `session.queueState` 读取 `{items, seq, running}`，通过 mux 的 `session/queue` 帧同步替换队列。当设备的 `GET /api/host-state-access` 返回 `writable: true` 且会话未归档时，应用可在重新读取快照后提交 `session.updateQueue`。写入传 `{sessionId, itemId, action: {kind}}`。纯文本 `edit` 还传 `action.content` 和 `expectedContent`。仅主机运行中且条目为 `queued` 时提交 `steer`，`context` 不参与写入。支持回执的网关使用 `/api/operations`，结果不明确时刷新读取状态。
+鸿蒙端通过 `session.queueState` 读取 `{items, seq, running}`，通过 mux 的 `session/queue` 帧同步替换队列。当设备的 `GET /api/host-state-access` 返回 `writable: true` 且会话未归档时，应用可在重新读取快照后提交 `session.updateQueue`。写入传 `{sessionId, itemId, action: {kind}}`。纯文本 `edit` 还传 `action.content` 和 `expectedContent`。仅主机运行中且条目为 `queued` 时提交 `steer`，`context` 不参与写入；单条插队先由用户确认，只提交一次写入，被拒绝或结果不明时保留条目并提示，不改走 `session.prompt` 排队发送。支持回执的网关使用 `/api/operations`，结果不明确时刷新读取状态。
 
-鸿蒙输入框通过 `session.prompt` 提交当前草稿，发送模式为 `queue` 或 `steer`。输入框的插队入口使用当前会话运行状态与 `queued` 条目共同判断；斜杠命令沿用原入口。支持回执的网关使用同一个操作编号查询结果，旧网关使用一次 RPC。插队确认需要 `accepted: true`。主机拒绝或回执缺失时客户端保留草稿，用户可以核对会话与队列。
+鸿蒙输入框通过 `session.prompt` 提交当前草稿，发送模式为 `queue` 或 `steer`。输入框的插队入口使用当前会话运行状态与 `queued` 条目共同判断；斜杠命令沿用原入口。点击与长按使用同一个提交入口，长按后的尾部点击被忽略。支持回执的网关使用同一个操作编号查询结果，旧网关使用一次 RPC。插队确认需要 `accepted: true`。主机拒绝或回执缺失时客户端保留草稿，不自动降级为排队发送，用户可以核对会话与队列。
 
 鸿蒙输入框独立读取 `fileReferences.list` 和 `sessionReferenceResolver.candidates`，参数均为 `{ sessionId, query }`。文件候选保留主机路径，目录以斜杠结尾，路径中的空格用 `@"…"` 语法保留。会话候选保留主机的规范 `@[label](dsh-session:…)`，客户端会核对 URI 与该候选的会话标识。引用作为普通消息正文的一部分提交，由主机解释。
 
