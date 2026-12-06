@@ -13,7 +13,8 @@ test('native receiver restores enabled settings at foreground entry and hands of
  assert.match(activity,/public void onStart\(\)[\s\S]*?RemotePollService.restoreIfEnabled/)
  assert.match(activity,/public void onPause\(\)[\s\S]*?RemotePollService.restoreIfEnabled[\s\S]*?super.onPause/)
  assert.match(service,/getBoolean\(KEY_LOGIN_EXPIRED, false\)/);assert.match(service,/onTimeout\(int startId, int foregroundServiceType\)/)
- assert.match(service,/if \(stopped \|\| !prefs.getBoolean\(KEY_ENABLED/)
+ assert.match(service,/if \(stopped \|\| pollGeneration != generation \|\| !prefs\.getBoolean\(KEY_ENABLED/)
+ assert.match(service,/pending=1/, 'incremental polls request the narrow pending replay')
 })
 
 test('Android replaces stale realtime sockets once after backgrounding and preserves fallback poll cursors', async () => {
