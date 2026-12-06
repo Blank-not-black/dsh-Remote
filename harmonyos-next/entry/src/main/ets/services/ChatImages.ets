@@ -3,8 +3,8 @@ import { image } from '@kit.ImageKit';
 import { util } from '@kit.ArkTS';
 import { DraftImage, ImageReference, MAX_DRAFT_IMAGE_BYTES, MAX_VIEW_IMAGE_BYTES, imageBytes, imageFormat,
   imageName } from './ChatImageFormat';
-import { CacheFileEntry, CacheTrimLimits, IMAGE_CACHE_DIR, IMAGE_CACHE_MAX_AGE_MS, IMAGE_CACHE_MAX_BYTES,
-  IMAGE_CACHE_MAX_ENTRIES, cacheImageFileName, cacheTrimPlan } from './CacheUsageFormat';
+import { CacheFileEntry, IMAGE_CACHE_DIR, cacheImageFileName, imageCacheDirectoryFor, imageCacheEntryName,
+  imageCacheHostDirectoryName, imageCacheMigrationPlan, imageCacheTrimPlan } from './CacheUsageFormat';
 
 const MAX_SIDE = 8192;
 const MAX_PIXELS = 24 * 1024 * 1024;
@@ -79,24 +79,41 @@ export async function previewImageBytes(bytes: Uint8Array, mediaType?: string): 
   }
 }
 
-// Conversation images are content-addressed by their attachment ID, so a cached
-// copy can be reused without asking the host again. The cache lives in the
-// application cache directory that the system may reclaim at any time.
+// Conversation images are content-addressed by their attachment ID and, since
+// the host-scoped layout, live under <cacheDir>/chat-images/<hostKey>. The
+// cache lives in the application cache directory that the system may reclaim
+// at any time, so every operation below is optional and best effort.
 export interface ImageCacheUsage {
   bytes: number;
   entries: number;
 }
 
+/** Flat directory that held every host's images before host scoping. */
 function imageCacheDirectory(cacheDir: string): string {
   return cacheDir + '/' + IMAGE_CACHE_DIR;
 }
 
-async function imageCacheEntries(cacheDir: string): Promise<CacheFileEntry[]> {
+function imageCacheHostDirectory(cacheDir: string, hostKey: string): string {
+  return imageCacheDirectoryFor(cacheDir, hostKey);
+}
+
+async function listCacheNames(path: string): Promise<string[]> {
+  if (!path) return [];
+  try {
+    return await fileIo.listFile(path);
+  } catch {
+    // A missing or reclaimed directory behaves like an empty one.
+    return [];
+  }
+}
+
+/** Cache file rows of one directory; foreign names are never accounted. */
+async function imageCacheEntries(directory: string): Promise<CacheFileEntry[]> {
   const rows: CacheFileEntry[] = [];
-  const directory = imageCacheDirectory(cacheDir);
-  const names = await fileIo.listFile(directory);
+  if (!directory) return rows;
+  const names = await listCacheNames(directory);
   for (const name of names) {
-    if (!name.endsWith('.img')) continue;
+    if (!imageCacheEntryName(name)) continue;
     try {
       const stat = await fileIo.stat(directory + '/' + name);
       if (!stat.isFile() || stat.size <= 0) continue;
@@ -108,35 +125,75 @@ async function imageCacheEntries(cacheDir: string): Promise<CacheFileEntry[]> {
   return rows;
 }
 
+/** Host directory names currently present under the image cache root. */
+async function imageCacheHostDirectories(cacheDir: string): Promise<string[]> {
+  if (!cacheDir) return [];
+  const names = await listCacheNames(imageCacheDirectory(cacheDir));
+  const directories: string[] = [];
+  for (const name of names) {
+    if (!imageCacheHostDirectoryName(name)) continue;
+    try {
+      const stat = await fileIo.stat(imageCacheDirectory(cacheDir) + '/' + name);
+      if (stat.isDirectory()) directories.push(name);
+    } catch {
+      // Vanished between listing and stat.
+    }
+  }
+  return directories;
+}
+
+/** Every directory that may hold image cache files: the flat root and hosts. */
+async function imageCacheScopes(cacheDir: string): Promise<string[]> {
+  const scopes: string[] = [];
+  if (!cacheDir) return scopes;
+  scopes.push(imageCacheDirectory(cacheDir));
+  for (const hostKey of await imageCacheHostDirectories(cacheDir)) {
+    scopes.push(imageCacheHostDirectory(cacheDir, hostKey));
+  }
+  return scopes;
+}
+
+/** Total image cache usage across every host directory and flat leftovers. */
 export async function imageCacheUsage(cacheDir: string): Promise<ImageCacheUsage> {
-  let rows: CacheFileEntry[] = [];
+  const rows: CacheFileEntry[] = [];
   try {
-    rows = await imageCacheEntries(cacheDir);
+    for (const directory of await imageCacheScopes(cacheDir)) {
+      const nested = await imageCacheEntries(directory);
+      for (const row of nested) rows.push(row);
+    }
   } catch {
-    rows = [];
+    // An unreadable scope simply does not count.
   }
   let bytes = 0;
   for (const row of rows) bytes += row.bytes;
   return { bytes: bytes, entries: rows.length };
 }
 
+/** Reclaim every image cache file (all hosts and flat leftovers). */
 export async function clearImageCache(cacheDir: string): Promise<ImageCacheUsage> {
-  let rows: CacheFileEntry[] = [];
-  try {
-    rows = await imageCacheEntries(cacheDir);
-  } catch {
-    rows = [];
-  }
   let bytes = 0;
   let entries = 0;
-  for (const row of rows) {
-    try {
-      await fileIo.unlink(imageCacheDirectory(cacheDir) + '/' + row.name);
-      bytes += row.bytes;
-      entries += 1;
-    } catch {
-      // The system may have reclaimed the file since it was listed.
+  try {
+    for (const directory of await imageCacheScopes(cacheDir)) {
+      for (const row of await imageCacheEntries(directory)) {
+        try {
+          await fileIo.unlink(directory + '/' + row.name);
+          bytes += row.bytes;
+          entries += 1;
+        } catch {
+          // The system may have reclaimed the file since it was listed.
+        }
+      }
     }
+    for (const hostKey of await imageCacheHostDirectories(cacheDir)) {
+      try {
+        await fileIo.rmdir(imageCacheHostDirectory(cacheDir, hostKey));
+      } catch {
+        // Foreign files may keep the directory around; its images are gone.
+      }
+    }
+  } catch {
+    // Best effort; the cleanup page reports what was reclaimed.
   }
   return { bytes: bytes, entries: entries };
 }
@@ -159,66 +216,75 @@ async function readCacheBytes(path: string, size: number): Promise<Uint8Array> {
   }
 }
 
-async function removeCachedImage(cacheDir: string, name: string): Promise<void> {
+async function removeCachedImage(directory: string, name: string): Promise<void> {
   try {
-    await fileIo.unlink(imageCacheDirectory(cacheDir) + '/' + name);
+    await fileIo.unlink(directory + '/' + name);
   } catch {
     // Removing a stale cache entry is best effort.
   }
 }
 
-export async function readCachedImage(cacheDir: string, attachment: ImageReference): Promise<Uint8Array | undefined> {
+/**
+ * Read the cached copy of one attachment from the given host's directory.
+ * A vanished or unreadable entry returns `undefined`, so the caller falls
+ * back to fetching the image from the host.
+ */
+export async function readHostCachedImage(cacheDir: string, hostKey: string,
+  attachment: ImageReference): Promise<Uint8Array | undefined> {
+  scheduleLegacyImageMigration(cacheDir, hostKey);
   const name = cacheImageFileName(attachment.attachmentId);
-  if (!cacheDir || !name) return undefined;
-  const path = imageCacheDirectory(cacheDir) + '/' + name;
+  const directory = imageCacheHostDirectory(cacheDir, hostKey);
+  if (!directory || !name) return undefined;
+  const path = directory + '/' + name;
   try {
     const stat = await fileIo.stat(path);
     if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_VIEW_IMAGE_BYTES) {
-      await removeCachedImage(cacheDir, name);
+      await removeCachedImage(directory, name);
       return undefined;
     }
     if (attachment.bytes !== undefined && stat.size !== attachment.bytes) {
-      await removeCachedImage(cacheDir, name);
+      await removeCachedImage(directory, name);
       return undefined;
     }
     const bytes = await readCacheBytes(path, stat.size);
     const format = imageFormat(bytes);
     if (!format || (attachment.mediaType !== undefined && attachment.mediaType !== format)) {
-      await removeCachedImage(cacheDir, name);
+      await removeCachedImage(directory, name);
       return undefined;
     }
     return bytes;
   } catch {
+    // A file disappearing mid-read (trim, clear or system reclaim) is a miss.
     return undefined;
   }
 }
 
-async function pruneImageCache(cacheDir: string): Promise<void> {
-  let rows: CacheFileEntry[] = [];
-  try {
-    rows = await imageCacheEntries(cacheDir);
-  } catch {
-    return;
-  }
-  const limits: CacheTrimLimits = { bytes: IMAGE_CACHE_MAX_BYTES, entries: IMAGE_CACHE_MAX_ENTRIES,
-    maxAgeMs: IMAGE_CACHE_MAX_AGE_MS };
-  for (const name of cacheTrimPlan(rows, limits, Date.now())) await removeCachedImage(cacheDir, name);
+async function pruneHostImageCache(cacheDir: string, hostKey: string): Promise<void> {
+  const directory = imageCacheHostDirectory(cacheDir, hostKey);
+  if (!directory) return;
+  const rows = await imageCacheEntries(directory);
+  for (const name of imageCacheTrimPlan(rows, Date.now())) await removeCachedImage(directory, name);
 }
 
 // Cache writes are best effort: a full disk or a reclaimed cache directory must
-// never stop an image from being displayed.
-export async function rememberChatImage(cacheDir: string, attachment: ImageReference, data: string): Promise<void> {
+// never stop an image from being displayed. New files only ever land in the
+// calling host's directory; the flat root receives nothing.
+export async function rememberHostChatImage(cacheDir: string, hostKey: string, attachment: ImageReference,
+  data: string): Promise<void> {
   try {
     const name = cacheImageFileName(attachment.attachmentId);
     const size = imageBytes(data);
-    if (!cacheDir || !name || !size || size > MAX_VIEW_IMAGE_BYTES) return;
+    const directory = imageCacheHostDirectory(cacheDir, hostKey);
+    if (!directory || !name || !size || size > MAX_VIEW_IMAGE_BYTES) return;
     if (attachment.bytes !== undefined && attachment.bytes !== size) return;
     const bytes = new util.Base64Helper().decodeSync(data);
     if (bytes.length !== size) return;
     const format = imageFormat(bytes);
     if (!format || (attachment.mediaType !== undefined && attachment.mediaType !== format)) return;
-    await fileIo.mkdir(imageCacheDirectory(cacheDir), true);
-    const file = await fileIo.open(imageCacheDirectory(cacheDir) + '/' + name,
+    scheduleLegacyImageMigration(cacheDir, hostKey);
+    await fileIo.mkdir(directory, true);
+    const hostPath = directory + '/' + name;
+    const file = await fileIo.open(hostPath,
       fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
     try {
       const buffer = bytes.buffer as ArrayBuffer;
@@ -234,8 +300,96 @@ export async function rememberChatImage(cacheDir: string, attachment: ImageRefer
     } finally {
       await fileIo.close(file.fd);
     }
-    await pruneImageCache(cacheDir);
+    await pruneHostImageCache(cacheDir, hostKey);
   } catch {
     // The cache is optional; viewing the image still succeeds.
   }
+}
+
+/**
+ * Best-effort removal of one host's image cache directory. Never rejects: a
+ * missing directory or a file already reclaimed by the system is fine, and
+ * other hosts' directories are never touched.
+ */
+export async function clearHostImageCache(cacheDir: string, hostKey: string): Promise<void> {
+  const directory = imageCacheHostDirectory(cacheDir, hostKey);
+  if (!directory) return;
+  const rows = await imageCacheEntries(directory);
+  for (const row of rows) {
+    try {
+      await fileIo.unlink(directory + '/' + row.name);
+    } catch {
+      // Already gone or reclaimed by the system.
+    }
+  }
+  try {
+    await fileIo.rmdir(directory);
+  } catch {
+    // Foreign files may keep the directory; the images are gone either way.
+  }
+}
+
+/* ------------------------------------------------------------------------- */
+/* One-time migration from the old flat cache layout                         */
+/* ------------------------------------------------------------------------- */
+
+const migratedImageCacheKeys: Set<string> = new Set<string>();
+let imageCacheMigration: Promise<void> = Promise.resolve();
+
+/**
+ * Move old flat-cache files into the given host's directory (a rename per
+ * file, atomic) on the first host-scoped access. Serialized and re-entrant:
+ * a failed or capped pass leaves the sources in place and the next access
+ * retries, while a fully drained flat directory is remembered so later
+ * accesses stop rescanning it.
+ */
+function scheduleLegacyImageMigration(cacheDir: string, hostKey: string): void {
+  if (!cacheDir || !hostKey) return;
+  const key = cacheDir + '\n' + hostKey;
+  if (migratedImageCacheKeys.has(key)) return;
+  imageCacheMigration = imageCacheMigration.then(async () => {
+    if (migratedImageCacheKeys.has(key)) return;
+    const remaining = await migrateLegacyImageCache(cacheDir, hostKey);
+    if (!remaining) migratedImageCacheKeys.add(key);
+  }).catch(() => {
+    // Any IO failure simply retries on the next host-scoped access.
+  });
+}
+
+/**
+ * Returns whether movable legacy files may remain for a later retry. Never
+ * throws: junk in the flat root is ignored, and single-file failures keep
+ * their source in place for the next pass.
+ */
+async function migrateLegacyImageCache(cacheDir: string, hostKey: string): Promise<boolean> {
+  const directory = imageCacheHostDirectory(cacheDir, hostKey);
+  if (!directory) return false;
+  const legacy = await imageCacheEntries(imageCacheDirectory(cacheDir));
+  if (!legacy.length) return false;
+  const legacyNames: string[] = [];
+  for (const row of legacy) legacyNames.push(row.name);
+  const hostNames: string[] = [];
+  for (const row of await imageCacheEntries(directory)) hostNames.push(row.name);
+  const plan = imageCacheMigrationPlan(cacheDir, hostKey, legacyNames, hostNames);
+  let remaining = plan.pending > 0;
+  if (!plan.steps.length) return remaining;
+  await fileIo.mkdir(directory, true);
+  for (const step of plan.steps) {
+    const source = imageCacheDirectory(cacheDir) + '/' + step.name;
+    if (step.action === 'move') {
+      try {
+        await fileIo.rename(source, step.target);
+      } catch {
+        // The source stays in place for the next pass, whatever the reason.
+        remaining = true;
+      }
+    } else {
+      try {
+        await fileIo.unlink(source);
+      } catch {
+        remaining = true;
+      }
+    }
+  }
+  return remaining;
 }
