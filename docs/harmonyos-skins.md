@@ -65,6 +65,8 @@
 | `navInk` / `navAccent` / `navSelection` | 导航未选中文字、选中文字、选中底色 | 跟随皮肤；企鹅系用米色/黄色强调 |
 | `line` | 分隔线、卡片描边 | 来自 `skinFinish(id).line` |
 
+`palette()` 另补齐了 `bg2`/`panel2`/`accentSoft`/`accentLine`/`textDisabled`/`codeBg`/`overlay`/`shadow`/`radius` 与按皮肤明暗派生的语义色（success/warning/error/info 及 soft/line），基础组件见 `components/UiKit.ets`（`UiChip`/`UiPrimaryButton`/`UiIconButton`/`UiCard`/`UiSectionHead`/`UiStatCard`/`UiPageHead`/`UiPill`，统一按 `palette(paletteId)` 取色）；既有页面仍沿用上表的 `$r` 语义色。
+
 `palette('')` 或未知 id 回退到原生资源回退表（`$r('app.color.*')`），用于首帧尚未读到偏好、
 或偏好被清理的场景；`validPalette(id)` 会把空、未知、超长（>64）值归一为 `'default'`。
 语义色（`danger` / `positive` / `warning` / `diff_add` / `diff_remove`）保持 `$r('app.color.*')`，
