@@ -28,6 +28,7 @@
 | Markdown、统计、转写、通知 | `md.test.js`、`stats.test.js`、`transcribe-core.test.js`、`mobile-select-peak-reminder.test.js`、`asr-test-ui.test.js` |
 | 后台轮询增量补齐、去重与身份切换 | `pending-notifications.test.js`、`android-background.test.js`、`gateway.test.js` |
 | HarmonyOS 图片缓存隔离、排查材料与 GenUI | `harmonyos-image-cache-host.test.js`、`harmonyos-diagnostics.test.js`、`harmonyos-genui.test.js`、`harmonyos-chat-images.test.js` |
+| HarmonyOS 皮肤、磨砂与动效 | `harmonyos-appearance.test.js` |
 
 ## 3. 当前功能
 
@@ -123,3 +124,4 @@ macOS 的 `macos-files.yml` 在 Apple Silicon / Node 22 上执行全量检查；
 - 当前 UI 大部分使用静态源码测试，未来若引入浏览器自动化，需要先评估依赖、运行环境和与零新增依赖约束的兼容性。
 
 历史变更见[模块历史记录](../archive/module-changes.md)。
+
