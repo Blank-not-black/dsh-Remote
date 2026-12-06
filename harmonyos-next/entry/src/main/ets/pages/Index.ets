@@ -94,7 +94,7 @@ import { EMPTY_NOTICE, ONBOARDING_STEPS, OnboardingLive, OnboardingNotice, Onboa
   entryVisible, noticeSent, pauseProgress, restartCopy, skipAllProgress, startProgress, statusText,
   stepReady } from '../services/Onboarding';
 import { OnboardingStore } from '../services/OnboardingStore';
-import { PALETTE_KEY, palette, validPalette } from '../services/Appearance';
+import { PALETTE_KEY, findSkin, palette, validPalette } from '../services/Appearance';
 import { AppearanceStore } from '../services/AppearanceStore';
 import { AppearancePage } from '../components/AppearancePage';
 import { SkinBackdrop } from '../components/SkinBackdrop';
@@ -2024,8 +2024,15 @@ struct Index {
   private async restoreAppearance(): Promise<void> {
     const store = this.appearanceStore;
     if (!store) return;
-    const id = await store.load();
-    AppStorage.setOrCreate(PALETTE_KEY, validPalette(id));
+    const id = validPalette(await store.load());
+    AppStorage.setOrCreate(PALETTE_KEY, id);
+  }
+
+  /** 磨砂材质跟随皮肤深浅，避免深色皮肤配到亮色玻璃。 */
+  private blurMode(): ThemeColorMode {
+    const skin = findSkin(this.paletteId);
+    if (!skin) return ThemeColorMode.SYSTEM;
+    return skin.dark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT;
   }
 
   private applyAppearance(id: string): void {
@@ -5177,7 +5184,7 @@ struct Index {
         }.width('100%').constraintSize({ maxHeight: 170 })
       }
     }.width('100%').padding(8).borderRadius(12).backgroundColor(palette(this.paletteId).glass)
-      .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR)
+      .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, { colorMode: this.blurMode() })
       .border({ width: 1, color: palette(this.paletteId).line })
       .alignItems(HorizontalAlign.Start).id('slash_suggestions')
   }
@@ -5371,7 +5378,7 @@ struct Index {
         })
       }.width('100%').padding({ left: 10, right: 10, top: 8, bottom: 8 }).borderRadius(16)
         .backgroundColor(palette(this.paletteId).navGlass)
-        .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR)
+        .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, { colorMode: this.blurMode() })
         .border({ width: 1, color: palette(this.paletteId).line })
       if (this.isActiveRecord()) {
         Text(this.active?.origin === 'subagent' ? '子任务记录 · 只读' : '只读记录').id('readonly_conversation')
@@ -5585,7 +5592,7 @@ struct Index {
           }.width('100%').alignItems(VerticalAlign.Bottom)
         }.width('100%').padding(10).borderRadius(18)
           .backgroundColor(palette(this.paletteId).glass)
-          .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR)
+          .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, { colorMode: this.blurMode() })
           .border({ width: 1, color: palette(this.paletteId).line })
       }
     }.width('100%').height('100%').constraintSize({ maxWidth: 760 }).padding(16)
@@ -5643,7 +5650,7 @@ struct Index {
         }, (entry: PrimaryEntryDef) => entry.key)
       }.width('100%').height(52)
     }.width('100%').backgroundColor(palette(this.paletteId).navGlass)
-      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: this.blurMode() })
   }
 
   @Builder
@@ -5664,7 +5671,7 @@ struct Index {
       }, (entry: PrimaryEntryDef) => entry.key)
     }.width(84).height('100%').padding({ top: 12, bottom: 12, left: 8, right: 8 })
       .backgroundColor(palette(this.paletteId).navGlass)
-      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: this.blurMode() })
   }
 
   @Builder
@@ -5939,3 +5946,8 @@ struct Index {
       })
   }
 }
+
+
+
+
+

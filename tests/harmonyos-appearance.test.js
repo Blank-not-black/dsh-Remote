@@ -106,7 +106,7 @@ test('Index.ets restores, applies and persists the selected skin without restart
   assert.match(page, /new AppearanceStore\(context\)/)
   assert.match(page, /void this\.restoreAppearance\(\)/)
   assert.match(page, /await store\.load\(\)/)
-  assert.match(page, /AppStorage\.setOrCreate\(PALETTE_KEY, validPalette\(id\)\)/)
+  assert.match(page, /const id = validPalette\(await store\.load\(\)\)/)
   assert.match(page, /AppStorage\.setOrCreate\(PALETTE_KEY, next\)/)
   assert.match(page, /animateTo\(\{ duration: 220, curve: Curve\.EaseOut \}/)
   assert.ok(count(page, 'validPalette(') >= 2, 'both startup and selection go through validPalette')
@@ -115,6 +115,15 @@ test('Index.ets restores, applies and persists the selected skin without restart
   assert.match(page, /this\.openMoreEntry\('appearance'\)/)
 })
 
+test('the ability sets the skin as the system default theme before the first frame', () => {
+  const ability = read('entryability/EntryAbility.ets')
+  assert.match(ability, /ThemeControl\.setDefaultTheme\(appearanceTheme\(id\)\)/)
+  assert.match(ability, /new AppearanceStore\(this\.context\)\.load\(\)/)
+  assert.match(ability, /AppStorage\.setOrCreate\(PALETTE_KEY, id\)/)
+  // 主题必须在 loadContent 之前设置，否则系统默认按钮不会跟随皮肤。
+  assert.ok(ability.indexOf('setDefaultTheme') < ability.indexOf("stage.loadContent('pages/Index')"), 'theme must precede loadContent')
+  assert.match(ability, /stage\.loadContent\('pages\/Index'\)/)
+})
 test('the entry shell renders SkinBackdrop below content and never blocks taps', () => {
   assert.match(page, /SkinBackdrop\(\{ skinId: this\.paletteId, showArtwork: this\.backdropArtwork\(\),/)
   assert.match(page, /private backdropArtwork\(\): boolean/)
@@ -131,7 +140,7 @@ test('the tab bar, wide rail, chat header and composer use frosted translucent s
   const conversation = page.slice(page.indexOf('private conversation()'), page.indexOf('private primaryShell()'))
   for (const [name, source] of [['tab bar', tabBar], ['wide rail', rail], ['conversation', conversation]]) {
     assert.match(source, /palette\(this\.paletteId\)\.(navGlass|glass)/, `${name} needs a glass background`)
-    assert.match(source, /backgroundBlurStyle\(BlurStyle\.COMPONENT_(THICK|REGULAR)\)/, `${name} needs a blur style`)
+    assert.match(source, /backgroundBlurStyle\(BlurStyle\.COMPONENT_(THICK|REGULAR), \{ colorMode: this\.blurMode\(\) \}\)/, `${name} needs a skin-aware blur style`)
   }
   assert.ok(count(conversation, 'backgroundBlurStyle(') >= 2, 'chat header and composer are both frosted')
   assert.match(conversation, /\.id\('composer'\)/)
@@ -182,3 +191,7 @@ test('the skin work keeps zero new runtime dependencies', () => {
     assert.match(source, /"dependencies":\s*\{\s*\}/, `${file} dependencies must stay empty`)
   }
 })
+
+
+
+
