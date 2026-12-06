@@ -33,37 +33,14 @@ function probeBudget() {
   return { fallback: Number(match[1]), min: Number(match[2]), ceiling: Number(match[3]) }
 }
 
-/** Every client abort budget paired with the request it guards. */
-function clientAbortBudgets() {
-  const budget = ms => {
-    const match = ms.match(/(\d+)\s*\)?/)
-    assert.ok(match, `unparsable abort budget: ${ms}`)
-    return Number(match[1])
-  }
-  const budgets = []
-  for (const file of CLIENT_FILES) {
-    const source = fs.readFileSync(path.join(ROOT, file), 'utf8')
-    for (const line of source.split('\n')) {
-      if (!line.includes('probe=fresh')) continue
-      const local = line.match(/AbortSignal\.timeout\((\d+)\)/)
-      if (local) budgets.push({ file, ms: Number(local[1]), kind: 'signal' })
-    }
-    // probeOverviewLinks guards the same request with a manual timer + AbortController.
-    const timer = source.match(/timer\s*=\s*setTimeout\(cancel,\s*(\d+)\)/)
-    if (timer) budgets.push({ file, ms: Number(timer[1]), kind: 'timer' })
-  }
-  return budgets
-}
-
-test('explicit fresh probes stay inside the clients abort budget', () => {
+test('the shared explicit fresh probe stays inside the gateway probe ceiling', () => {
   const { fallback, ceiling } = probeBudget()
-  const budgets = clientAbortBudgets()
-  assert.ok(fallback <= ceiling, 'default probe budget must not exceed its own ceiling')
-  assert.ok(ceiling > 0)
-  for (const file of CLIENT_FILES) assert.ok(budgets.some(b => b.file === file), `${file} must guard its fresh probe with a budget`)
-  for (const { file, ms, kind } of budgets) {
-    assert.ok(ms > ceiling, `${file} (${kind} ${ms}ms) must exceed the ${ceiling}ms server probe ceiling, else a slow upstream looks like a failed probe`)
-  }
+  const source = fs.readFileSync(path.join(ROOT, 'public/network.js'), 'utf8')
+  const budget = Number(source.match(/const FRESH_PROBE_MS = (\d+)/)?.[1])
+  assert.ok(fallback <= ceiling)
+  assert.ok(budget > ceiling)
+  assert.match(source, /read\('fresh', FRESH_PROBE_MS\)/)
+  for (const file of CLIENT_FILES) assert.match(fs.readFileSync(path.join(ROOT, file), 'utf8'), /new window\.DshNetwork\.ConnectionMonitor/)
 })
 
 test('a hanging upstream is cut off at the configured probe budget instead of the client budget', async t => {

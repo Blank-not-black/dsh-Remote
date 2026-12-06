@@ -47,7 +47,7 @@ test('gateway reachability does not qualify an unauthorized route for automatic 
   fetch: async (url, options) => {
    calls.push({ url, options })
    if (url.includes('/health?')) return Response.json({ service: 'dsh-remote', ok: true })
-   if (options.headers.authorization === 'Bearer current') return Response.json({ schema: 1, gateway: { version: '0.8.9' } })
+   if (options.headers.authorization === 'Bearer current') return Response.json({ ok:true, kind:'host', check:true })
    return Response.json({}, { status: 401 })
   },
  })
@@ -69,8 +69,7 @@ test('older gateways can prove access through a read-only event poll', async () 
   fetch: async (url, options) => {
    const { pathname } = new URL(url)
    paths.push(pathname)
-   if (pathname === '/health') return Response.json({ ok: true })
-   if (pathname === '/diagnostics') return new Response(null, { status: 404 })
+   if (pathname === '/health') return Response.json({ ok: true, version: '0.8.1', upstreamOk: true })
    assert.equal(options.headers.authorization, 'Bearer legacy')
    return Response.json({ ok: true, kind: 'host', events: [] })
   },
@@ -78,7 +77,7 @@ test('older gateways can prove access through a read-only event poll', async () 
  vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/network.js'), 'utf8'), context)
  const latency = await context.module.exports.probeGateway('http://gateway.test', { headers: { authorization: 'Bearer legacy' } })
  assert.ok(Number.isFinite(latency))
- assert.deepEqual(paths, ['/health', '/diagnostics', '/api/events.poll'])
+ assert.deepEqual(paths, ['/health', '/api/events.poll'])
 })
 
 test('Independent polling receives a second approval without waiting for an idle host channel',async()=>{
@@ -96,8 +95,19 @@ test('Weak-network settings alter read budgets and paging without changing send 
  const values=new Map(),root={navigator:{connection:{effectiveType:'4g',downlink:10,rtt:20}},localStorage:{getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)}}
  const c=vm.createContext({globalThis:root,module:{exports:{}},AbortController,setTimeout,clearTimeout});vm.runInContext(fs.readFileSync(path.join(__dirname,'../public/network.js'),'utf8'),c)
  const api=c.module.exports;assert.equal(api.profile().historyPageSize,60);api.setMode('weak');assert.equal(api.profile().historyPageSize,20);assert.equal(api.profile().readTimeout,90000)
- api.setMode('auto');api.observeLatency(1200);assert.equal(api.profile().weak,true);api.setMode('normal');assert.equal(api.profile().weak,false)
- api.setMode('auto');api.observeLatency(100);root.navigator.connection.effectiveType='2g';assert.equal(api.profile().weak,true)
+ api.setMode('auto')
+ const now=Date.now()
+ root.navigator.connection={effectiveType:'2g',downlink:0.5,rtt:750,saveData:true}
+ api.observeLatency(3000,now-30000)
+ api.observeLatency(3000,now-29000)
+ assert.equal(api.profile().weak,false,'browser estimates and repeated measurements in one burst do not qualify')
+ api.observeLatency(1350,now-15000);assert.equal(api.profile().weak,false)
+ api.observeLatency(1400,now);assert.equal(api.profile().weak,true)
+ api.setMode('normal');assert.equal(api.profile().weak,false)
+ api.setMode('auto')
+ api.observeLatency(100,now+15000);assert.equal(api.profile().weak,true)
+ api.observeLatency(100,now+30000);assert.equal(api.profile().weak,false)
+ api.resetLatency();assert.equal(api.profile().weak,false)
 })
 test('Network preferences mount after the secondary page without losing their group or change handler',()=>{
  class Element {

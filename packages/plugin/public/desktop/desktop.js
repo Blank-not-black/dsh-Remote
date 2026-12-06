@@ -97,11 +97,6 @@ const state = {
   sessionTurnTimes: {},
   questionModal: null,
   streamsOk: { mux: false, host: false },
-  errCount: 0,
-  streamInfo: {
-    mux: { status: 'idle', lastOpenAt: 0, lastCloseAt: 0, lastCloseCode: 0, lastCloseReason: '' },
-    host: { status: 'idle', lastOpenAt: 0, lastCloseAt: 0, lastCloseCode: 0, lastCloseReason: '' },
-  },
   streamMode: 'ws', // 'ws' | 'poll'
   pollSeq: { mux: 0, host: 0 },
   fs: { path: null, initial: null, loaded: false, roots: [], rootIndex: 0 },
@@ -130,7 +125,7 @@ for (const key of ['server', 'token']) {
       clearTimeout(state.refreshTimer); state.refreshTimer = null
       state.sessions = []; state.byId.clear(); state.pendingProjections.clear(); state.runtimeErrors = new Map()
       state.hostInfo = null
-      if(typeof closeStream==='function'&&typeof streamMeta!=='undefined'){closeStream('mux');closeStream('host')}
+      resetRealtimeConnection()
       if (typeof planReviewController !== 'undefined') planReviewController?.reset?.()
       state.current = null; state.history = emptyDesktopHistory(); state.subagentSessions = {}; window.DshSubagents?.reset()
       state.composerFiles?.clear()
@@ -166,12 +161,6 @@ function captureConnection() {
   const generation = connectionGeneration, server = state.server, token = state.token
   return { server, token, valid: () => generation === connectionGeneration && server === state.server && token === state.token }
 }
-
-const streams = {}
-let pollTimer = null
-let wsRetryTimer = null
-let connTickTimer = null
-let reconnectInfo = null
 
 function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])) }
 function short(id) { return '…' + String(id).slice(-8) }
@@ -739,7 +728,7 @@ async function getWsTicket() {
         signal,
         headers: { authorization: 'Bearer ' + token, 'x-dsh-remote-client': 'web', ...clientIdHeaders() }
       })
-      if (!res.ok) throw Object.assign(new Error('ws ticket HTTP ' + res.status), { unsupported: [404, 405, 501].includes(res.status) })
+      if (!res.ok) throw Object.assign(new Error('ws ticket HTTP ' + res.status), { status: res.status, unsupported: [404, 405, 501].includes(res.status) })
       return res.json()
     }
     const data = await (globalThis.DshNetwork?.readWithDeadline
@@ -995,11 +984,9 @@ function activeGatewayHealth() {
 }
 
 function dshReachable() {
-  const health = activeGatewayHealth()
-  if (health && typeof health.upstreamOk === 'boolean') return health.upstreamOk
-  if (health && typeof health.upstreamReachable === 'boolean') return health.upstreamReachable
-  return !!state.hostInfo && state.hostInfo.metadataOnly !== true
+  return connectionSnapshot().links.dsh.state === 'ok'
 }
+
 async function selectFastestServer({ silent = false, reconnect = true } = {}) {
   const request = selectFastestServer.request = (selectFastestServer.request || 0) + 1
   const connection = captureConnection(), group = state.activeGroup
@@ -1034,7 +1021,6 @@ async function selectFastestServer({ silent = false, reconnect = true } = {}) {
       }
     }
     if (!valid()) return null
-    if (typeof window !== 'undefined') window.DshNetwork?.observeLatency(ms)
     renderServers()
     if (chosen !== state.server || chosenToken !== state.token) {
       state.hostInfo = null
@@ -1343,259 +1329,206 @@ function deleteGroup(name) {
   if (state.token) selectFastestServer({ silent: true })
 }
 
-/* ---------------- 事件流 (WebSocket + 轮询降级) ---------------- */
-const streamMeta = {
-  mux: { generation: 0, attempt: 0, failures: 0, retryTimer: null },
-  host: { generation: 0, attempt: 0, failures: 0, retryTimer: null },
+var connectionHealthMonitor
+var realtimeStreams
+var recoveryPending
+var realtimeWasHidden = false
+var lastRealtimeRecovery = 0
+
+function connectionHeaders(connection) {
+  return { authorization: 'Bearer ' + connection.token, 'x-dsh-remote-client': 'web', ...clientIdHeaders() }
 }
 
-function clearStreamTimers(ws) {
-  if (!ws) return
-  if (ws._retryTimer) clearTimeout(ws._retryTimer)
-  ws._retryTimer = null
+function eventPollUrl(connection) {
+  return (connection.server || '') + '/api/events.poll'
 }
 
-function streamIsCurrent(kind, ws, generation) {
-  return streams[kind] === ws && streamMeta[kind].generation === generation
+function getConnectionMonitor() {
+  return connectionHealthMonitor ??= new window.DshNetwork.ConnectionMonitor({
+    capture: captureConnection, online: () => navigator.onLine !== false,
+    healthUrl: (connection, probe) => String(connection.server || location.origin).replace(/\/+$/, '') + '/health?probe=' + probe,
+    onHealth: (connection, health) => {
+      const key = String(connection.server || location.origin).replace(/\/+$/, '')
+      state.gatewayHealth[key] = health
+    },
+    pollUrl: eventPollUrl, headers: connectionHeaders, changed: updateConn,
+  })
 }
 
-function aggregateStreamFailures() {
-  state.errCount = Math.max(streamMeta.mux.failures, streamMeta.host.failures)
+function refreshConnectionHealth() {
+  return getConnectionMonitor().check()
 }
 
-function markStreamInfo(kind, patch) {
-  state.streamInfo[kind] = { ...state.streamInfo[kind], ...patch }
+function connectionSnapshot() {
+  const monitor = getConnectionMonitor()
+  const sample = monitor.current()
+  const channels = {}
+  for (const kind of ['mux', 'host']) {
+    const channel = realtimeStreams?.channels[kind]
+    const link = channel?.link || { state: 'checking' }
+    const collector = monitor.recentHealth()?.events?.[kind]
+    channels[kind] = collector?.connected === false && (link.state === 'ws' || link.state === 'poll')
+      ? { ...link, transport: link.state, state: 'degraded', code: kind.toUpperCase() + '_COLLECTOR_DOWN', at: sample.gateway.at }
+      : link
+  }
+  const syncing = !state.current ? { state: 'idle' } : state.history.loading || state.history.source === 'syncing'
+    ? { state: 'checking' } : state.history.source === 'error'
+      ? { state: 'degraded', code: 'SESSION_SYNC_FAILED' }
+      : { state: state.sessionRecovery.status === 'cached' ? 'cached' : 'ok' }
+  return monitor.snapshot({
+    configured: !!state.token, online: navigator.onLine !== false,
+    recovering: !!recoveryPending || Object.values(channels).some(link => link.state === 'recovering'),
+    channels, syncing
+  })
 }
 
-function allStreamsOpen() {
-  return streams.mux?.readyState === WebSocket.OPEN && streams.host?.readyState === WebSocket.OPEN
+function activeConnectionIssue() {
+  return connectionHealthMonitor?.current().auth.httpStatus || null
 }
 
-function clearStreamRetry(kind) {
-  const meta = streamMeta[kind]
-  if (meta.retryTimer) clearTimeout(meta.retryTimer)
-  meta.retryTimer = null
+function authFailure(status = 401) {
+  const previous = activeConnectionIssue()
+  getConnectionMonitor().observeAuth(captureConnection(), status)
+  if (!previous) toast(t('ds.toastAuth'), 'err')
 }
 
-function closeStream(kind) {
-  const meta = streamMeta[kind]
-  clearStreamRetry(kind)
-  meta.generation++
-  const ws = streams[kind]
-  streams[kind] = null
-  state.streamsOk[kind] = false
-  try { ws?.close() } catch {}
-}
-
-function clearConnTick() {
-  clearInterval(connTickTimer)
-  connTickTimer = null
-}
-
-function startConnTick() {
-  if (connTickTimer) return
-  connTickTimer = setInterval(() => {
-    updateConn()
-    if (!reconnectInfo || state.streamMode === 'poll' || !navigator.onLine ||
-        (streams.mux?.readyState === WebSocket.OPEN && streams.host?.readyState === WebSocket.OPEN)) {
-      clearConnTick()
+function getRealtimeStreams() {
+  return realtimeStreams ??= new window.DshNetwork.RealtimeStreams({
+    capture: captureConnection,
+    enabled: () => !!state.token && navigator.onLine !== false && !document.hidden && !realtimeWasHidden,
+    ticket: getWsTicket,
+    scope: () => ({ client: 'web', id: CLIENT_ID }),
+    headers: connectionHeaders,
+    pollUrl: eventPollUrl,
+    continuity: kind => {
+      const version = Number(activeGatewayHealth({ allowStale: true })?.capabilities?.streamContinuity)
+      return version >= 2 || (version >= 1 && kind === 'mux')
+    },
+    auth: (connection, status) => {
+      if (!connection.valid()) return
+      if (status === 401 || status === 426) authFailure(status)
+      else getConnectionMonitor().observeAuth(connection)
+    },
+    poll: pollKind,
+    pollStarted: kind => {
+      state.pollSeq[kind] = 0
+      delete state.pollSeq[kind + 'Epoch']
+      if (kind === 'mux') refreshSessions()
+    },
+    changed: () => {
+      for (const kind of ['mux', 'host']) state.streamsOk[kind] = realtimeStreams.channels[kind].link.state === 'ws'
+      state.streamMode = Object.values(realtimeStreams.channels).some(channel => channel.poll) ? 'poll' : 'ws'
+      updateConn()
+    },
+    frame: (kind, frame) => kind === 'mux' ? onMuxFrame(frame) : onHostFrame(frame),
+    opened: (kind, restoring) => {
+      if (kind === 'mux') {
+        if (!restoring) { state.approvals = []; state.questions = []; renderNotifStack() }
+        refreshSessions()
+        resyncAfterStreamOpen()
+      } else if (state.streamsOk.mux) resyncAfterStreamOpen()
+      if (state.streamsOk.mux && state.streamsOk.host) void refreshHostDescriptionDesktop()
     }
-  }, 1000)
+  })
 }
 
-function setReconnect(delay) {
-  reconnectInfo = { at: Date.now() + delay }
-  startConnTick()
-  updateConn()
-}
-
-function clearReconnect() {
-  reconnectInfo = null
-  clearConnTick()
+function resetRealtimeConnection() {
+  if (recoveryPending) clearTimeout(recoveryPending)
+  recoveryPending = null
+  lastRealtimeRecovery = 0
+  realtimeStreams?.reset()
+  connectionHealthMonitor?.reset()
+  window.DshNetwork?.resetLatency()
+  state.streamsOk = { mux: false, host: false }
+  state.streamMode = 'ws'
+  state.pollSeq = { mux: 0, host: 0 }
 }
 
 function openStreams() {
-  if (!state.token) return
-  if (state.streamMode !== 'poll') state.streamMode = 'ws'
-  openStream('mux', onMuxFrame, true)
-  openStream('host', onHostFrame, false)
-}
-function openStream(kind, handler, refreshOnOpen, isRestore, ticket = null) {
-  if (!state.token) return
-  if (ticket === null) {
-    if (streams[kind] && [WebSocket.OPEN, WebSocket.CONNECTING].includes(streams[kind].readyState)) return
-    const connection=captureConnection(), generation=streamMeta[kind].generation
-    const valid=()=>connection.valid() && generation===streamMeta[kind].generation
-    void getWsTicket().then((value) => {
-      if (valid()) openStream(kind, handler, refreshOnOpen, isRestore, value)
-    }).catch((error) => {
-      // 兼容旧网关/插件副本: ticket 接口不可用时临时回退旧 token 握手。
-      if (!valid()) return
-      if (error.unsupported) openStream(kind, handler, refreshOnOpen, isRestore, '')
-      else {
-        clearStreamRetry(kind)
-        const meta = streamMeta[kind]
-        meta.failures++
-        aggregateStreamFailures()
-        if (state.streamMode !== 'poll' && meta.failures >= 3) { enterPollMode(); return }
-        const delay = Math.round(Math.min(1500 * 2 ** Math.min(meta.attempt++, 6), 60000) * (0.8 + Math.random() * 0.4))
-        meta.retryTimer = setTimeout(() => { meta.retryTimer = null; if (valid() && navigator.onLine) openStream(kind, handler, refreshOnOpen, isRestore) }, delay)
-        setReconnect(delay)
-      }
-    })
-    return
-  }
-  let base
-  if (state.server) base = state.server.replace(/^http/, 'ws')
-  else { const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'; base = `${proto}//${location.host}` }
-  const auth = ticket ? `ticket=${encodeURIComponent(ticket)}` : `token=${encodeURIComponent(state.token)}`
-  const clientId = CLIENT_ID ? `&clientId=${encodeURIComponent(CLIENT_ID)}` : ''
-  const streamUrl = `${base}/api/events.${kind}?${auth}&client=web${clientId}`
-  const current = streams[kind]
-  if (current?._streamUrl === streamUrl &&
-      (current.readyState === WebSocket.OPEN || current.readyState === WebSocket.CONNECTING)) return
-  if (current && current._streamUrl !== streamUrl) {
-    streamMeta[kind].attempt = 0
-    streamMeta[kind].failures = 0
-    aggregateStreamFailures()
-  }
-  closeStream(kind)
-  const meta = streamMeta[kind]
-  const generation = meta.generation
-  const ws = new WebSocket(streamUrl)
-  streams[kind] = ws
-  ws._streamUrl = streamUrl
-  ws._generation = generation
-  ws._isRestore = !!isRestore
-  ws.onopen = () => {
-    if (!streamIsCurrent(kind, ws, generation)) return
-    globalThis.DshDiagnostics?.record('stream.state',{channel:kind,status:'open',attempt:meta.failures})
-    state.streamsOk[kind] = true
-    markStreamInfo(kind, { status: 'open', lastOpenAt: Date.now(), lastCloseCode: 0, lastCloseReason: '' })
-    meta.attempt = 0
-    meta.failures = 0
-    aggregateStreamFailures()
-    clearStreamTimers(ws)
-    // DSH mux/host 是只下行 WebSocket, 浏览器不能发送应用层 ping。
-    // 网关负责 RFC6455 Ping/Pong, 前端只监听业务帧和 close 事件。
-    if (state.streamMode === 'poll' && allStreamsOpen()) {
-      stopPolling()
-      state.streamMode = 'ws'
-    }
-    if (allStreamsOpen()) clearReconnect()
-    updateConn()
-    if (kind === 'mux') { state.approvals = []; state.questions = []; renderNotifStack() }
-    if (refreshOnOpen) refreshSessions()
-    if (allStreamsOpen()) {
-      resyncAfterStreamOpen()
-      void pingServer(state.server || location.origin)
-      void refreshHostDescriptionDesktop()
-    }
-  }
-  ws.onmessage = (msg) => {
-    if (!streamIsCurrent(kind, ws, generation)) return
-    state.streamsOk[kind] = true
-    updateConn()
-    try { handler(JSON.parse(msg.data)) } catch {}
-  }
-  ws.onclose = (event) => {
-    clearStreamTimers(ws)
-    if (!streamIsCurrent(kind, ws, generation)) return
-    streams[kind] = null
-    state.streamsOk[kind] = false
-    markStreamInfo(kind, {
-      status: 'closed',
-      lastCloseAt: Date.now(),
-      lastCloseCode: Number(event.code) || 0,
-      lastCloseReason: String(event.reason || '').slice(0, 200),
-    })
-    globalThis.DshDiagnostics?.record('stream.state',{channel:kind,status:'closed',closeCode:Number(event.code)||0,attempt:meta.failures+1})
-    meta.failures++
-    aggregateStreamFailures()
-    updateConn()
-    if (!navigator.onLine) { clearReconnect(); return }
-    // 任一通道连续失败 3 次就降级轮询；另一个通道不会清零它的失败计数。
-    if (state.streamMode !== 'poll' && meta.failures >= 3) { enterPollMode(); return }
-    if (state.servers.length && meta.failures % 5 === 0) setTimeout(() => selectFastestServer({ silent: true }), 300)
-    // VPN/跨地域链路使用更宽松的指数退避: 1.5s 起步, 最大 60s, 带 20% 抖动。
-    const attempt = meta.attempt++
-    const baseDelay = Math.min(1500 * Math.pow(2, attempt), 60000)
-    const delay = Math.round(baseDelay * (0.8 + Math.random() * 0.4))
-    globalThis.DshDiagnostics?.record('stream.retry',{channel:kind,attempt:meta.attempt,delayMs:delay})
-    setReconnect(delay)
-    clearStreamRetry(kind)
-    meta.retryTimer = setTimeout(() => {
-      meta.retryTimer = null
-      if (state.token && navigator.onLine) openStream(kind, handler, refreshOnOpen, state.streamMode === 'poll')
-    }, delay)
-  }
-  ws.onerror = () => { try { ws.close() } catch {} }
+  if (!state.token || navigator.onLine === false || document.hidden || realtimeWasHidden) return
+  void refreshConnectionHealth()
+  getRealtimeStreams().repair()
 }
 
-/* ---------------- 轮询降级模式 ---------------- */
-function enterPollMode() {
-  globalThis.DshDiagnostics?.record('poll.state',{status:'poll'})
-  if (state.streamMode === 'poll') return
-  state.streamMode = 'poll'
-  state.pollSeq = { mux: 0, host: 0 }
-  state.streamsOk = { mux: false, host: false }
-  closeStream('mux')
-  closeStream('host')
-  refreshSessions()
-  startPolling()
+function markRealtimeBackgrounded() {
+  if (realtimeWasHidden) return
+  realtimeWasHidden = true
+  if (recoveryPending) clearTimeout(recoveryPending)
+  recoveryPending = null
+  realtimeStreams?.suspend()
+  connectionHealthMonitor?.suspend()
+}
+
+function recoverRealtime() {
+  if (document.hidden || !state.token || navigator.onLine === false || recoveryPending) return
+  if (!realtimeWasHidden && Date.now() - lastRealtimeRecovery < 750) return
+  recoveryPending = setTimeout(() => {
+    recoveryPending = null
+    if (document.hidden || navigator.onLine === false || !state.token) return
+    if (realtimeWasHidden) {
+      realtimeWasHidden = false
+      wsTicketPromise = null
+      wsTicketConnection = null
+      getRealtimeStreams().resume()
+    }
+    lastRealtimeRecovery = Date.now()
+    openStreams()
+    recoverSessionHistory()
+    updateConn()
+  }, 120)
   updateConn()
 }
 
-function stopPolling() {
-  pollInFlight?.stop()
-  pollInFlight = null
-  clearInterval(pollTimer); pollTimer = null
-  clearInterval(wsRetryTimer); wsRetryTimer = null
-}
-function startPolling() {
-  stopPolling()
-  pollTimer = setInterval(pollOnce, 4000)
-  wsRetryTimer = setInterval(tryRestoreWs, 30000)
-  void pollOnce()
-}
-let pollInFlight = null
-async function pollOnce() {
-  if (state.streamMode !== 'poll') return
-  if (!pollInFlight) pollInFlight = new window.DshNetwork.PollLoop({
-    active: () => state.streamMode === 'poll' && !!state.token,
-    capture: () => { const connection = captureConnection(), cursors = state.pollSeq; return { valid: () => connection.valid() && state.pollSeq === cursors } },
-    read: pollKind
-  })
-  return pollInFlight.tick()
-}
+window.addEventListener('offline', () => {
+  resetRealtimeConnection()
+  updateConn()
+})
+window.addEventListener('online', recoverRealtime)
+// Only an actual interface type change starts a new route. Effective type is
+// a latency estimate and can change without the phone changing networks.
+let networkConnectionType = navigator.connection?.type
+navigator.connection?.addEventListener?.('change', () => {
+  const type = navigator.connection.type
+  if (!type || type === networkConnectionType) return
+  networkConnectionType = type
+  resetRealtimeConnection()
+  if (document.hidden || !state.token) return
+  recoverRealtime()
+  if (state.servers.length) void selectFastestServer({ silent: true })
+})
+
+setInterval(() => {
+  if (!document.hidden && state.token && navigator.onLine !== false) {
+    openStreams()
+    sessionSyncTick()
+  }
+}, window.DshNetwork.CHECK_INTERVAL_MS)
 
 async function pollKind(kind, cancellation) {
-  if (state.streamMode !== 'poll') return
+  if (!getRealtimeStreams().isPolling(kind)) return
   const connection = captureConnection(), cursors = state.pollSeq
-  const valid = () => connection.valid() && state.streamMode === 'poll' && state.pollSeq === cursors && !cancellation?.aborted
+  const valid = () => connection.valid() && getRealtimeStreams().isPolling(kind) && state.pollSeq === cursors && !cancellation?.aborted
   const since = state.pollSeq[kind] || 0
   let res, data
   try {
-    const timeoutMs = window.DshNetwork?.profile().pollTimeout || 30000
-    const headers = { authorization: 'Bearer ' + state.token, 'x-dsh-remote-client': 'web', ...clientIdHeaders() }
     const read = async signal => {
-      const response = await fetch(apiUrl(`/api/events.poll?kind=${kind}&since=${since}&wait=25000&epoch=${encodeURIComponent(cursors[kind + "Epoch"] || "")}`), { ...(signal ? { signal } : {}), headers })
-      return {res:response,data:response.ok ? await response.json() : null}
+      const query = new URLSearchParams({ kind, since: String(since), wait: '25000', epoch: cursors[kind + 'Epoch'] || '' })
+      const response = await fetch(eventPollUrl(connection) + '?' + query, { signal, headers: connectionHeaders(connection) })
+      return { res: response, data: response.ok ? await response.json() : null }
     }
-    let result
-    if(globalThis.DshNetwork?.readWithDeadline)result=await globalThis.DshNetwork.readWithDeadline(read,timeoutMs,cancellation)
-    else {
-      const timeout = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined
-      const signal = cancellation && timeout && typeof AbortSignal.any === 'function' ? AbortSignal.any([cancellation, timeout]) : timeout || cancellation
-      result=await read(signal)
-    }
-    res=result.res;data=result.data
-  } catch { return }
+    const result = await window.DshNetwork.readWithDeadline(read, window.DshNetwork.profile().pollTimeout, cancellation)
+    res = result.res
+    data = result.data
+  } catch (error) {
+    if (valid()) getRealtimeStreams().pollResult(kind, false, error.name === 'TimeoutError' ? 'POLL_TIMEOUT' : 'POLL_REQUEST_FAILED')
+    return
+  }
   if (!valid()) return
-  if (res.status === 401) { toast(t('ds.toastAuth'), 'err'); return }
-  if (!res.ok) return
-  if (!valid()) return
-  if (!data || !Array.isArray(data.events)) return
+  if (res.status === 401 || res.status === 426) authFailure(res.status)
+  const received = res.ok && Array.isArray(data?.events)
+  getRealtimeStreams().pollResult(kind, received, received ? '' : res.ok ? 'POLL_RESPONSE_INVALID' : 'POLL_HTTP_' + res.status)
+  if (!received) return
+  getConnectionMonitor().observeAuth(connection)
   window.DshNetwork.replayPollPage(cursors, kind, data, {
     onReset() {
       if (kind === 'mux') {
@@ -1611,46 +1544,11 @@ async function pollKind(kind, cancellation) {
   return data.waitSupported === true ? 100 : 4000
 }
 
-function tryRestoreWs() {
-  if (state.streamMode !== 'poll' || !state.token) return
-  // 轮询继续跑，等 WS 真正 onopen 后再切回，避免重连窗口丢事件
-  if (!streams.mux && !streamMeta.mux.retryTimer) openStream('mux', onMuxFrame, true, true)
-  if (!streams.host && !streamMeta.host.retryTimer) openStream('host', onHostFrame, false, true)
-}
-
-/* 网络感知: 离线立刻关 WS + 显示离线, 在线立即重连 */
-window.addEventListener('offline', () => {
-  clearReconnect()
-  closeStream('mux')
-  closeStream('host')
-  if (state.streamMode === 'poll') stopPolling()
-  updateConn()
-})
-window.addEventListener('online', () => {
-  if (!state.token) { updateConn(); return }
-  state.errCount = 0
-  clearReconnect()
-  recoverSessionHistory()
-  openStreams()
-  updateConn()
-})
-// Connection metrics also emit change; only a network type change needs recovery.
-let networkConnectionType=navigator.connection?.type||navigator.connection?.effectiveType
-navigator.connection?.addEventListener?.('change',()=>{
-  const type=navigator.connection.type||navigator.connection.effectiveType
-  if(type===networkConnectionType)return
-  networkConnectionType=type
-  if(document.visibilityState==='visible'&&state.token){recoverSessionHistory();openStreams();if(state.servers.length)void selectFastestServer({silent:true})}
-})
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && state.token) { recoverSessionHistory();openStreams() }
-  if (document.visibilityState === 'visible' && state.token &&
-      (streams.mux?.readyState !== WebSocket.OPEN || streams.host?.readyState !== WebSocket.OPEN)) {
-    repairMissingStreams()
-  }
+  if (document.hidden) markRealtimeBackgrounded()
+  else recoverRealtime()
 })
-
-setInterval(sessionSyncTick, 15000)
+window.addEventListener('pageshow', recoverRealtime)
 
 function onMuxFrame(full) {
   const f = full.payload
@@ -4556,39 +4454,26 @@ let overviewPulse = null
 function setOverviewText(id,value){const node=$(id);if(overviewPulse)overviewPulse.text(node,value);else if(node)node.textContent=value}
 let overviewStarting = true
 function overviewChecks() {
-  const confirmed=overviewDetector?.model.gateway===true,health=activeGatewayHealth()
+  const { links } = connectionSnapshot()
   return {
-    gateway: !!state.token && (!!state.server || /^https?:$/.test(location.protocol)) && confirmed,
-    dsh: dshReachable() && confirmed,
-    mux: !!state.streamsOk?.mux && confirmed && health?.events?.mux?.connected!==false,
-    host: !!state.streamsOk?.host && confirmed && health?.events?.host?.connected!==false
+    gateway: links.gateway.state === 'ok',
+    dsh: links.dsh.state === 'ok',
+    mux: links.mux.state === 'ws' || links.mux.state === 'poll',
+    host: links.host.state === 'ws' || links.host.state === 'poll'
   }
 }
+
 function repairMissingStreams() {
-  if(!state.token||!navigator.onLine||state.selectingServer||overviewStarting)return
-  if(state.streamMode==='poll'){tryRestoreWs();return}
-  for(const [kind,handler,refresh] of [['mux',onMuxFrame,true],['host',onHostFrame,false]]) {
-    const ws=streams[kind]
-    if((!ws||ws.readyState===WebSocket.CLOSED)&&!streamMeta[kind].retryTimer)openStream(kind,handler,refresh)
-  }
+  if (!state.selectingServer && !overviewStarting && !recoveryPending) getRealtimeStreams().repair()
 }
+
 async function probeOverviewLinks(signal) {
-  const connection=captureConnection(),base=String(connection.server||location.origin).replace(/\/+$/,'')
-  let timer
-  const controller=new AbortController(),cancel=()=>controller.abort()
-  signal.addEventListener('abort',cancel,{once:true});if(signal.aborted)controller.abort()
-  timer=setTimeout(cancel,6500)
-  const healthRequest=fetch(base+'/health?probe=fresh&t='+Date.now(),{signal:controller.signal,cache:'no-store'}).then(async response=>{
-    if(!response.ok)throw Error('health')
-    const health=await response.json();if(health?.ok!==true)throw Error('health')
-    return health
-  }).catch(()=>null).finally(()=>{clearTimeout(timer);signal.removeEventListener('abort',cancel)})
-  const [health,host]=await Promise.all([healthRequest,refreshHostDescriptionDesktop()])
-  if(!connection.valid()||signal.aborted)throw Error('stale check')
-  if(health){state.gatewayHealth[base]=health}
-  else delete state.gatewayHealth[base]
-  return {gateway:!!health}
+  const connection = captureConnection()
+  await refreshConnectionHealth()
+  if (!connection.valid() || signal.aborted) throw Error('stale check')
+  return { gateway: connectionSnapshot().links.gateway.state === 'ok' }
 }
+
 function startOverviewDetection(force=false,identityChanged=false) {
   if(identityChanged)overviewDetector?.pause()
   if(!window.DshLinkCheck)return
@@ -4684,7 +4569,8 @@ function renderOverviewDesktop() {
   $('ds-overview-dsh-version').textContent = state.hostInfo?.version || '—'
   $('ds-overview-gateway-version').textContent = checks.gateway ? t('ds.online') : t('ds.offlineShort')
   $('ds-overview-active-sessions').textContent = String(running)
-  $('ds-overview-connection-mode').textContent = state.token ? t(state.streamMode === 'poll' ? 'ds.poll' : 'ds.liveWs') : '—'
+  const connectionMode = connectionSnapshot().primary
+  $('ds-overview-connection-mode').textContent = window.DshNetwork.connectionLabel(connectionMode, I18N.lang === 'en')
   $('ds-overview-active-count').textContent = running ? t('ds.activeCount', { n: running }) : ''
   $('ds-overview-session-list').innerHTML = sessions.length ? sessions.map(s => `<button type="button" class="ds-overview-session-item ${s.running ? 'running' : ''}" data-ds-overview-session="${esc(s.sessionId)}">
     <span class="ds-overview-mark">${s.running ? '●' : '○'}</span><span class="ds-overview-copy"><span class="ds-overview-item-title">${esc(sessionLabelOf(s))}</span><span class="ds-overview-item-desc">${s.running ? esc(t('ds.running')) + ' · ' : ''}${esc(fmtTime(sessionSortTime(s)))}</span></span><span class="ds-overview-arrow">›</span>
@@ -4800,46 +4686,18 @@ function updateConn() {
   state.composerFiles?.refresh()
   overviewDetector?.observe()
   const el = $('conn-badge')
+  el.removeAttribute('data-i18n-title')
   // 双实时通道可能按任意顺序打开，连接刷新必须同时刷新系统总览。
   renderOverviewDesktop()
   const cur = currentServerEntry()
   const group = cur ? cur.group : state.activeGroup
   const label = cur ? (cur.note || cur.url) : (state.server || t('ds.origin'))
   const serverText = t('ds.currentServer', { group, url: label })
-  if (!navigator.onLine) {
-    el.textContent = t('ds.connOffline')
-    el.className = 'ds-conn off'
-    el.title = serverText
-    $('server-badge').textContent = serverText
-    return
-  }
-  if (state.streamMode === 'poll') {
-    el.textContent = '●'
-    el.className = 'ds-conn off'
-    el.title = t('ds.connPollTitle')
-    $('server-badge').textContent = serverText
-    return
-  }
-  const any = Object.values(state.streamsOk).some(Boolean)
-  const all = state.streamsOk.mux && state.streamsOk.host
-  if (!all && reconnectInfo) {
-    const remain = Math.max(0, Math.ceil((reconnectInfo.at - Date.now()) / 1000))
-    el.textContent = remain > 0 ? t('ds.connReconnectIn', { n: remain }) : t('ds.connReconnecting')
-    el.className = 'ds-conn ing'
-    el.title = t('ds.connReconnecting') + ' · ' + serverText
-    $('server-badge').textContent = serverText
-    return
-  }
-  if (!all && state.errCount > 0 && !any) {
-    el.textContent = t('ds.connFailed')
-    el.className = 'ds-conn off'
-    el.title = serverText
-    $('server-badge').textContent = serverText
-    return
-  }
-  el.textContent = '●'
-  el.className = 'ds-conn ' + (all ? 'on' : any ? 'ing' : '')
-  el.title = all ? t('ds.connOn') : any ? t('ds.connIng') : t('ds.connOff')
+  const snapshot = connectionSnapshot()
+  const labelText = window.DshNetwork.connectionLabel(snapshot.primary, I18N.lang === 'en')
+  el.textContent = labelText
+  el.className = 'ds-conn ' + (snapshot.primary === 'online' ? 'on' : 'ing')
+  el.title = labelText + ' · ' + serverText
   $('server-badge').textContent = serverText
 }
 
@@ -5153,9 +5011,9 @@ async function start() {
   if (state.token) restoreCachedSessionList()
   checkNotesOnStart()
   if (state.token) {
-    if (!doctorSessionHandoff) await selectFastestServer({ silent: true, reconnect: false })
     overviewStarting=false
     openStreams()
+    if (!doctorSessionHandoff) void selectFastestServer({ silent: true })
     await Promise.all([refreshSessions(),refreshHostDescriptionDesktop()])
     refreshWorkbench({ silent: true })
   }
@@ -5171,8 +5029,7 @@ function mountWorkflowDesktop() {
   window.DshWorkflow?.mount({
     desktop:true, start:()=>{if(state.view==='view-overview')showView('view-sessions')},
     snapshot:()=>({token:!!state.token,host:currentServerEntry()?.note || state.server || location.host,
-      gateway:activeGatewayHealth()?.ok || !!state.streamsOk?.mux,dsh:dshReachable(),
-      mux:!!state.streamsOk?.mux,hostEvents:!!state.streamsOk?.host,pending:state.approvals.length+state.questions.length,
+      connection:connectionSnapshot(), connectionIssue:activeConnectionIssue(), pending:state.approvals.length+state.questions.length,
       busy:!!state.byId.get(state.current)?.running,sending:sendMessage.pending?.has(state.history)}),
     settings:name=>{showView('view-settings');showSettingsPage(name)},plugins:()=>showView('view-plugins'),
     feedback:openFeedbackModal,
@@ -5185,7 +5042,7 @@ function mountWorkflowDesktop() {
         closeWorkspaceModal();renderNewSessionWorkspace(value.workspace.workspaceId);await createSessionInWorkspace()
       }catch(error){if(connection.valid())toast(error.message,'err')}
     },
-    command:runSlashCommand,send:sendMessage,refresh:refreshSessions,retry:()=>{startOverviewDetection(true);void refreshSessions()},
+    command:runSlashCommand,send:sendMessage,refresh:refreshSessions,retry:()=>{openStreams();startOverviewDetection(true);void refreshSessions()},
     operations:()=>{const connection=captureConnection();return {url:apiUrl,headers:{authorization:'Bearer '+connection.token},valid:connection.valid}},
     relay:()=>{const connection=captureConnection();return {url:()=>apiUrl('/admin/api/relay'),headers:{authorization:'Bearer '+connection.token},valid:connection.valid,connected:!!connection.token}},
     discover:()=>{if(confirm('登记当前绑定目录下的子目录为工作区？'))void refreshWorkbench({discover:true})},
@@ -5207,7 +5064,7 @@ function mountWorkflowDesktop() {
         if(!connection.valid())return
         const current=currentServerEntry();if(current)state.servers=state.servers.filter(s=>s.id!==current.id)
         state.groupActive[state.activeGroup]='';state.token='';state.server='';LS.del('token');LS.del('server');saveServers()
-        closeStream('mux');closeStream('host');stopPolling();renderServers();showView('view-settings');showSettingsPage('servers');return
+        resetRealtimeConnection();renderServers();showView('view-settings');showSettingsPage('servers');return
       }
       const results=[]
       if(kind!=='images')cancelHistoryLoad()

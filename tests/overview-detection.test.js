@@ -35,10 +35,14 @@ test('Going offline during an in-flight request changes status immediately and i
 })
 for(const file of ['public/app.js','public/desktop/desktop.js']){
  const source=fs.readFileSync(path.join(__dirname,'..',file),'utf8'),desktop=file.includes('desktop')
- test(file+': repair preserves healthy/connecting sockets and honors channel backoff',()=>{
+ test(file+': overview defers repair while startup, host selection or recovery is pending',()=>{
   const a=source.indexOf('function repairMissingStreams()'),b=source.indexOf('async function probeOverviewLinks',a),calls=[]
-  const ctx=vm.createContext({state:{token:'test',selectingServer:false,streamMode:'ws'},navigator:{onLine:true},overviewStarting:false,streams:{mux:{readyState:1},host:{readyState:0}},streamMeta:{mux:{retryTimer:null},host:{retryTimer:null}},WebSocket:{CLOSED:3},onMuxFrame:()=>{},onHostFrame:()=>{},openStream:kind=>calls.push(kind),tryRestoreWs:()=>calls.push('poll')})
-  vm.runInContext(source.slice(a,b),ctx);ctx.repairMissingStreams();assert.deepEqual(calls,[]);ctx.streams.host=null;ctx.streamMeta.host.retryTimer=1;ctx.repairMissingStreams();assert.deepEqual(calls,[]);ctx.streamMeta.host.retryTimer=null;ctx.repairMissingStreams();assert.deepEqual(calls,['host']);ctx.state.streamMode='poll';ctx.repairMissingStreams();assert.equal(calls.at(-1),'poll')
+  const ctx=vm.createContext({state:{selectingServer:false},overviewStarting:true,recoveryPending:null,getRealtimeStreams:()=>({repair:()=>calls.push('repair')})})
+  vm.runInContext(source.slice(a,b),ctx)
+  ctx.repairMissingStreams();ctx.overviewStarting=false;ctx.state.selectingServer=true
+  ctx.repairMissingStreams();ctx.state.selectingServer=false;ctx.recoveryPending=1
+  ctx.repairMissingStreams();assert.deepEqual(calls,[])
+  ctx.recoveryPending=null;ctx.repairMissingStreams();assert.deepEqual(calls,['repair'])
  })
  test(file+': host metadata requests reject stale token/ABA responses without suppressing current probe',async()=>{
   const name=desktop?'refreshHostDescriptionDesktop':'refreshHostDescription',a=source.indexOf('let hostDescribePromise'),b=source.indexOf(desktop?'function uuid':'function authFailure',a),pending=[];let generation=1
@@ -46,11 +50,21 @@ for(const file of ['public/app.js','public/desktop/desktop.js']){
   vm.runInContext(source.slice(a,b),ctx)
   const first=ctx[name]();generation++;ctx.state.token='b';const second=ctx[name]();assert.equal(pending.length,2);pending[0]({version:'old'});await first;assert.equal(ctx.state.hostInfo,null);pending[1]({version:'new'});await second;assert.equal(ctx.state.hostInfo.version,'new')
  })
- test(file+': local WS alone cannot falsely report gateway collector online',()=>{
-  const a=source.indexOf('function overviewChecks()'),b=source.indexOf('function repairMissingStreams()',a),health={events:{mux:{connected:false},host:{connected:true}}}
-  const ctx=vm.createContext({state:{token:'test',server:'',streamsOk:{mux:true,host:true}},location:{protocol:'http:'},overviewDetector:{model:{gateway:true}},activeGatewayHealth:()=>health,dshReachable:()=>true})
-  vm.runInContext(source.slice(a,b),ctx);assert.equal(ctx.overviewChecks().gateway,true);assert.equal(ctx.overviewChecks().mux,false);assert.equal(ctx.overviewChecks().host,true);ctx.overviewDetector.model.gateway=false;assert.ok(Object.values(ctx.overviewChecks()).every(value=>!value))
+ test(file+': a local WS cannot mask a failed upstream collector in the shared overview',()=>{
+  const snapshotStart=source.indexOf('function connectionSnapshot()')
+  const overviewStart=source.indexOf('function overviewChecks()')
+  const health={events:{mux:{connected:false},host:{connected:true}}}
+  const monitor={recentHealth:()=>health,current:()=>({gateway:{at:100}}),snapshot:({channels})=>({links:{...channels,gateway:{state:'ok'},dsh:{state:'ok'}}})}
+  const ctx=vm.createContext({state:{token:'test'},navigator:{onLine:true},recoveryPending:null,
+   getConnectionMonitor:()=>monitor,realtimeStreams:{channels:{mux:{link:{state:'ws'}},host:{link:{state:'ws'}}}}})
+  vm.runInContext(source.slice(snapshotStart,source.indexOf('function activeConnectionIssue()',snapshotStart))+
+   source.slice(overviewStart,source.indexOf('function repairMissingStreams()',overviewStart)),ctx)
+  assert.equal(ctx.overviewChecks().gateway,true)
+  assert.equal(ctx.overviewChecks().mux,false)
+  assert.equal(ctx.overviewChecks().host,true)
+  assert.equal(ctx.connectionSnapshot().links.mux.code,'MUX_COLLECTOR_DOWN')
  })
+
 }
 test('Two overview layouts use pending animation with reduced-motion fallback and live status',()=>{
  for(const [html,css,prefix]of [['public/index.html','public/styles.css',''],['public/desktop/desktop.html','public/desktop/desktop.css','ds-']]){

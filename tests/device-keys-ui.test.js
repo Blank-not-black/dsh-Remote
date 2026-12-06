@@ -43,7 +43,7 @@ test('移动端和桌面端读取 health 能力并对旧网关保持兼容回退
     assert.match(source, /gatewayHealth:/)
     assert.match(source, /function activeGatewayCapability\(/)
     assert.match(source, /activeGatewayCapability\('wsTicket'\) === false/)
-    assert.match(source, /ticket 接口不可用时临时回退旧 token 握手/)
+    assert.match(source, /ticket: getWsTicket/)
   }
   assert.match(mobile, /activeGatewayCapability\('dshLifecycle'\) === false/)
 })

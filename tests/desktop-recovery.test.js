@@ -29,16 +29,18 @@ for(const file of ['public/app.js','public/desktop/desktop.js']){
  test(file+': a stalled long-poll body is released so the next gateway epoch can recover',async()=>{
   const timers=[],netContext=vm.createContext({module:{exports:{}},AbortController,setTimeout:(fn,ms)=>{timers.push({fn,ms});return timers.length},clearTimeout(){}})
   vm.runInContext(read('public/network.js'),netContext)
-  const stalled=deferred(),state={token:'test',server:'http://fixture',streamMode:'poll',pollSeq:{mux:0,host:0,muxReady:true}};let reads=0
-  const c=vm.createContext({state,window:{DshNetwork:netContext.module.exports},DshNetwork:netContext.module.exports,AbortSignal,CAP:null,captureConnection:()=>({valid:()=>true}),clientIdHeaders:()=>({}),apiUrl:x=>x,updateConn(){},
+  const results=[],stalled=deferred(),state={token:'test',server:'http://fixture',pollSeq:{mux:0,host:0}};let reads=0
+  const c=vm.createContext({state,window:{DshNetwork:netContext.module.exports},DshNetwork:netContext.module.exports,URLSearchParams,captureConnection:()=>({valid:()=>true}),
+   connectionHeaders:()=>({}),eventPollUrl:()=>'/api/events.poll',getRealtimeStreams:()=>({isPolling:()=>true,pollResult:(_kind,ready)=>results.push(ready)}),getConnectionMonitor:()=>({observeAuth(){}}),
    fetch:async()=>({ok:true,status:200,json:()=>++reads===1?stalled.promise:Promise.resolve({epoch:'new-gateway',events:[],waitSupported:true})})})
-  vm.runInContext(cut(source,'async function pollKind(','function tryRestoreWs('),c)
+  const pollStart=source.indexOf('async function pollKind(')
+  vm.runInContext(source.slice(pollStart,source.indexOf('\n}',pollStart)+2),c)
   const first=c.pollKind('mux',new AbortController().signal);await settle()
   assert.equal(timers.length,1,'polling must bound JSON decoding as well as response headers')
   timers[0].fn();assert.equal(await first,undefined)
-  if(file==='public/app.js')assert.equal(state.pollSeq.muxReady,false)
+  assert.deepEqual(results,[false])
   assert.equal(await c.pollKind('mux',new AbortController().signal),100)
-  if(file==='public/app.js')assert.equal(state.pollSeq.muxReady,true)
+  assert.deepEqual(results,[false,true])
   stalled.resolve({epoch:'old-gateway',events:[]});await settle()
   assert.equal(state.pollSeq.muxEpoch,'new-gateway')
  })
@@ -62,16 +64,7 @@ for(const file of ['public/app.js','public/desktop/desktop.js']){
   vm.runInContext(cut(source,'let hostDescribePromise',desktop?'function uuid':'function authFailure'),c)
   await c[desktop?'refreshHostDescriptionDesktop':'refreshHostDescription']();assert.equal(health.upstreamReachable,false)
  })
- test(file+': closing records the actual CloseEvent rather than nonexistent socket fields',()=>{
-  const streams={},meta={mux:{generation:0,attempt:0,failures:0}},records=[],sync=[]
-  class Socket { static OPEN=1;static CONNECTING=0;constructor(){this.readyState=0}close(){} }
-  const c=vm.createContext({state:{server:'http://fixture',token:'test',servers:[],streamMode:'ws',streamsOk:{}},streams,streamMeta:meta,CAP:null,CLIENT_ID:'fixture',WebSocket:Socket,Date,Math,navigator:{onLine:true},
-   closeStream:kind=>{meta[kind].generation++},streamIsCurrent:(kind,ws,g)=>streams[kind]===ws&&meta[kind].generation===g,clearStreamTimers(){},markStreamInfo:(_kind,value)=>records.push(value),aggregateStreamFailures(){},updateConn(){},setReconnect(){},clearStreamRetry(){},setTimeout:()=>1,scheduleSessionSync:()=>sync.push('history')})
-  vm.runInContext(cut(source,'function openStream(kind,','/* ---------------- 轮询降级模式'),c)
-  c.openStream('mux',()=>{},true,false,'ticket');streams.mux.onclose({code:1008,reason:'invalid ticket'})
-  assert.equal(records[0].lastCloseCode,1008);assert.equal(records[0].lastCloseReason,'invalid ticket')
-  if(file==='public/app.js')assert.deepEqual(sync,['history'])
- })
+
 }
 function controlFixture(){
  const source=read('public/app.js'),state={token:'A',server:'http://A'},rendered=[],jobs=[],nodes=new Map();let generation=1
