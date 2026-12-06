@@ -64,8 +64,9 @@ import { HostEventResume } from '../services/HostEventResume';
 import { ConversationImage, DraftImage, MAX_DRAFT_IMAGES, MAX_DRAFT_IMAGE_BYTES, conversationImage } from '../services/ChatImageFormat';
 import { ConversationFile, DraftFile, MAX_DRAFT_FILES, conversationFile } from '../services/ChatFileFormat';
 import { readDraftFile, uploadDraftFile } from '../services/ChatFileUpload';
-import { previewChatImage, previewImageBytes, readCachedImage, readDraftImage,
-  rememberChatImage } from '../services/ChatImages';
+import { clearHostImageCache, previewChatImage, previewImageBytes, readDraftImage,
+  readHostCachedImage, rememberHostChatImage } from '../services/ChatImages';
+import { hostCacheKey } from '../services/CacheUsageFormat';
 import { SlashEntry, slashCanBecomeMessage, slashName, slashPrefix } from '../services/SlashCommands';
 import { SessionExport, clearSessionZipCache } from '../services/SessionExport';
 import { HistoryCacheStore } from '../services/HistoryCacheStore';
@@ -1186,7 +1187,11 @@ struct Index {
       await this.store?.saveContinuationReceipts(id, []).catch(() => {});
       await this.store?.savePluginTicket(id).catch(() => {});
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
-      if (context) new CommunityJournal(context.filesDir, id).clear();
+      if (context) {
+        new CommunityJournal(context.filesDir, id).clear();
+        const imageHostKey = hostCacheKey(id);
+        if (imageHostKey) void clearHostImageCache(context.cacheDir, imageHostKey);
+      }
       await this.pendingNoticeWrites;
       await this.store?.savePendingNoticeCheckpoint(id).catch(() => {});
       await this.peakReminders?.forget(id).catch(() => {});
@@ -4222,6 +4227,7 @@ struct Index {
     const generation = ++this.imageGeneration;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     const cacheDir = context ? context.cacheDir : '';
+    const hostKey = hostCacheKey(this.activeHostId);
     this.imageTitle = item.name;
     this.imageError = '';
     let reader: Gateway | undefined;
@@ -4231,7 +4237,7 @@ struct Index {
       let mediaType = item.mediaType;
       let expected = item.attachment?.bytes;
       if (item.attachment) {
-        cached = await readCachedImage(cacheDir, item.attachment);
+        cached = await readHostCachedImage(cacheDir, hostKey, item.attachment);
         if (generation !== this.imageGeneration) return;
         mediaType = item.attachment.mediaType ?? mediaType;
         if (!cached) {
@@ -4248,7 +4254,7 @@ struct Index {
         await previewChatImage(data, mediaType, expected);
       if (generation === this.imageGeneration) this.imagePixel = pixel;
       else void pixel.release().catch(() => {});
-      if (item.attachment && !cached && data) void rememberChatImage(cacheDir, item.attachment, data);
+      if (item.attachment && !cached && data) void rememberHostChatImage(cacheDir, hostKey, item.attachment, data);
     } catch {
       if (generation === this.imageGeneration) this.imageError = '无法预览这张图片。';
     } finally {
