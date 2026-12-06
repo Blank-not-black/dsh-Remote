@@ -5198,6 +5198,15 @@ function startModernEventCollector() {
       try {
         const data = typeof ev.data === 'string' ? ev.data : Buffer.isBuffer(ev.data) ? ev.data.toString() : String(ev.data)
         const frame = JSON.parse(data)
+        if (frame.streamId === 'events' && (frame.type === 'end' || frame.type === 'error')) {
+          // The event client and its pending requests belong to the logical
+          // stream. Its lifetime can end before the WebSocket closes.
+          const message = frame.type === 'end' ? 'modern event stream ended' : frame.error?.message || 'modern stream error'
+          finish(0, '', message)
+          try { current.close() } catch {}
+          if (frame.type === 'error') legacyPush('mux', { type: 'stream/error', error: frame.error || { message } })
+          return
+        }
         const observed = [...sessionStreams].find(([, streams]) => streams.session === frame.streamId || streams.jobs === frame.streamId)
         if ((frame.streamId?.startsWith('session:') || frame.streamId?.startsWith('jobs:')) && !observed) return
         if (frame.type === 'error') {
