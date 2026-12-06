@@ -263,9 +263,14 @@ test('UiKit self-check gallery exercises every component for compilation', () =>
     assert.match(gallery, new RegExp(`\\b${name}\\(`), `${name} must be instantiated in the gallery`)
   }
   assert.match(gallery, /\.id\('ui_kit_gallery'\)/)
-  // 页面重排不引用 UiKitGallery，编译自检只在本文件内闭环。
+  // 页面重排阶段直接引用基础件；UiKitGallery 仍只在组件文件内做编译自检。
   const page = read('pages/Index.ets')
-  assert.doesNotMatch(page, /UiKit/, 'the base kit must not be wired into Index.ets yet')
+  assert.match(page, /from '\.\.\/components\/UiKit'/, 'Index.ets must import the base kit')
+  for (const name of ['UiChip', 'UiPrimaryButton', 'UiIconButton', 'UiCard', 'UiSectionHead',
+    'UiPageHead', 'UiPill']) {
+    assert.match(page, new RegExp(`\\b${name}\\(`), `${name} must be wired into the session/home UI`)
+  }
+  assert.doesNotMatch(page, /UiKitGallery/, 'the self-check gallery stays out of the page')
 })
 
 test('the appearance work keeps zero new runtime dependencies', () => {
