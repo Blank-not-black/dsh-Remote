@@ -12,6 +12,8 @@ struct MarkdownCode {
   @Prop @Watch('refreshPreview') language: string = '';
   @Prop @Watch('refreshPreview') info: string = '';
   @Prop @Watch('refreshPreview') closed: boolean = false;
+  /** 旧 dsh-ui/HTML 只读预览开关；false 时（如第三方 README）直接按源码块显示。 */
+  @Prop @Watch('refreshPreview') previewEnabled: boolean = true;
   @Prop copyEnabled: boolean = false;
   @Prop copyId: string = '';
   @State private feedback: string = '';
@@ -37,7 +39,9 @@ struct MarkdownCode {
 
   private refreshPreview(): void {
     this.showSource = false;
-    this.preview = this.closed ? buildDshUiPreview(this.previewLanguage(), this.source) : undefined;
+    this.preview = this.closed && this.previewEnabled
+      ? buildDshUiPreview(this.previewLanguage(), this.source)
+      : undefined;
   }
 
   private previewLanguage(): string {
@@ -126,6 +130,12 @@ export struct MarkdownView {
    * 范围与差异见 docs/genui-harmonyos.md。
    */
   @Prop genUiPreview: boolean = true;
+  /**
+   * 富内容总开关，默认开启；对应 Web `mdToHtml` 的 `richContent`。传 false 时同时关闭
+   * `GenUiView` 与 `MarkdownCode` 的旧 dsh-ui/HTML 只读预览（例如第三方插件 README），
+   * 所有围栏都按源码显示。
+   */
+  @Prop richContent: boolean = true;
   @Prop viewId: string = '';
   @State private blocks: MarkdownBlock[] = [];
 
@@ -137,9 +147,9 @@ export struct MarkdownView {
     this.blocks = parseMarkdown(this.source);
   }
 
-  /** 只有已闭合、且完整 info 属于三种 dsh-ui 写法的围栏才交给 GenUI；其余保持既有路径。 */
+  /** 只有富内容开启、已闭合、且完整 info 属于三种 dsh-ui 写法的围栏才交给 GenUI；其余保持既有路径。 */
   private showsGenUi(item: MarkdownBlock): boolean {
-    return this.genUiPreview && item.closed === true &&
+    return this.richContent && this.genUiPreview && item.closed === true &&
       isGenUiFence(item.language ?? '', item.info ?? '');
   }
 
@@ -216,7 +226,7 @@ export struct MarkdownView {
                 copyEnabled: !this.streaming })
             } else {
               MarkdownCode({ source: item.text, language: item.language ?? '', info: item.info ?? '',
-                closed: item.closed === true, copyEnabled: !this.streaming,
+                closed: item.closed === true, previewEnabled: this.richContent, copyEnabled: !this.streaming,
                 copyId: this.viewId + '_copy_' + index })
             }
           } else if (item.kind === 'table') {
