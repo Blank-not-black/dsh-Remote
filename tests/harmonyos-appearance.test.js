@@ -207,24 +207,31 @@ test('the session drawer reuses the skin tokens, keeps unique ids and closes on 
   for (const id of ids) assert.ok(!loaded.moreControlIds().includes(id), `${id} must not collide with 更多`)
 
   const drawer = page.slice(page.indexOf('private sidebarPanel()'), page.indexOf('private mainPage()'))
-  assert.match(page, /Button\('☰'\)\.id\('open_app_sidebar'\)/)
+  // 顶栏入口是 brand 风格按钮（品牌名 + 当前主机 + 侧栏图标），不再是一个孤立的 ☰。
+  assert.match(page, /Text\('DSH Remote'\)\.fontSize\(13\)[\s\S]{0,900}?\.id\('open_app_sidebar'\)/)
   assert.match(page, /\.accessibilityText\('打开侧栏'\)/)
   assert.match(page, /if \(this\.sidebarOpen\) this\.sidebarPanel\(\)/)
+  // 两栏抽屉：左图标栏（数据来自 SIDEBAR_RAIL）+ 右内容面板（设置面板复用 SIDEBAR_GROUPS）。
+  assert.match(drawer, /this\.sidebarRail\(\)[\s\S]*?if \(this\.sidebarPanelKey !== ''\) this\.sidebarPanelBody\(\)/)
+  assert.match(drawer, /ForEach\(this\.sidebarRailMiddle\(\), \(rail: SidebarRailDef\) =>/)
+  assert.match(drawer, /\.id\(rail\.controlId\)/)
   assert.match(drawer, /ForEach\(SIDEBAR_GROUPS, \(group: SidebarGroupDef\) =>/)
   assert.match(drawer, /\.id\(entry\.controlId\)/)
-  assert.match(drawer, /\.width\('82%'\)\.constraintSize\(\{ maxWidth: SIDEBAR_PANEL_MAX_WIDTH \}\)/)
+  assert.match(drawer, /\.width\(SIDEBAR_RAIL_WIDTH\)/)
+  assert.match(drawer, /\.constraintSize\(\{ maxWidth: SIDEBAR_SLIDE_DISTANCE \}\)/)
   assert.match(drawer, /\.backgroundColor\(palette\(this\.paletteId\)\.surface\)/)
   assert.match(drawer, /backgroundBlurStyle\(BlurStyle\.COMPONENT_THICK, \{ colorMode: this\.blurMode\(\) \}\)/)
   assert.match(drawer, /\.border\(\{ width: \{ right: 1 \}, color: palette\(this\.paletteId\)\.line \}\)/)
-  assert.match(drawer, /\.translate\(\{ x: this\.sidebarShift \* SIDEBAR_PANEL_MAX_WIDTH \}\)/)
-  // 遮罩是半透明黑，点一下就关；面板保持正常命中测试，才能点条目。
+  assert.match(drawer, /\.translate\(\{ x: this\.sidebarShift \* SIDEBAR_SLIDE_DISTANCE \}\)/)
+  // 遮罩是半透明黑，点一下就关；图标栏与面板保持正常命中测试，才能点条目。
   assert.match(drawer, /\.backgroundColor\(Color\.Black\)/)
   assert.match(drawer, /\.opacity\(this\.sidebarShade \* 0\.45\)/)
   assert.match(drawer, /\.onClick\(\(\) => this\.closeSidebar\(\)\)/)
   assert.match(drawer, /\.hitTestBehavior\(HitTestMode\.Block\)/, '遮罩要挡住下层页面')
-  assert.match(drawer, /\.hitTestBehavior\(HitTestMode\.Default\)/)
-  assert.match(drawer, /\.onClick\(\(\) => \{ \}\)/, '点面板空白处不关闭抽屉')
-  // 开合都由 200ms EaseOut 的 animateTo 驱动面板位移与遮罩透明度。
+  // 滑入容器本身 Transparent：收起面板后右侧空白仍能把点击让给遮罩。
+  assert.match(drawer, /\.hitTestBehavior\(HitTestMode\.Transparent\)/)
+  assert.match(drawer, /\.onClick\(\(\) => \{ \}\)/, '点图标栏/面板空白处不关闭抽屉')
+  // 开合都由 200ms EaseOut 的 animateTo 驱动整体位移与遮罩透明度。
   assert.match(page, /private openSidebar\(\): void \{[\s\S]*?animateTo\(\{ duration: 200, curve: Curve\.EaseOut \}, \(\) => \{[\s\S]*?this\.sidebarShift = 0;/)
   assert.match(page, /private closeSidebar\(\): void \{[\s\S]*?animateTo\(\{ duration: 200, curve: Curve\.EaseOut \}, \(\) => \{[\s\S]*?this\.sidebarShift = -1;/)
 })

@@ -13,8 +13,8 @@ const read = name => fs.readFileSync(path.join(root, name), 'utf8')
 const navSource = read('services/PrimaryNav.ets').replace(/\bexport /g, '')
 const nav = Function('return ' + stripTypeScriptTypes(`(function () {
   ${navSource}
-  return { PRIMARY_ENTRIES, MORE_GROUPS, SIDEBAR_GROUPS, moreEntryEnabled, moreEntryByKey, moreControlIds,
-    sidebarControlIds, primaryEntryLabel };
+  return { PRIMARY_ENTRIES, MORE_GROUPS, SIDEBAR_GROUPS, SIDEBAR_RAIL, sidebarRailControlIds, sidebarRailByKey,
+    moreEntryEnabled, moreEntryByKey, moreControlIds, sidebarControlIds, primaryEntryLabel };
 })()`))()
 
 const page = read('pages/Index.ets')
@@ -174,7 +174,7 @@ test('Index.ets renders three entries for phone and wide layouts and routes file
   assert.equal(count(page, ".id('sort_sessions_workspace')"), 1)
 })
 
-test('the session-home button wall collapses into three sidebar groups with stable control ids', () => {
+test('the session-home button wall collapses into three 设置 panel groups with stable control ids', () => {
   assert.deepEqual(nav.SIDEBAR_GROUPS.map(group => group.key), ['session', 'data', 'settings'])
   assert.deepEqual(nav.SIDEBAR_GROUPS.map(group => group.label), ['会话', '数据', '设置'])
   assert.deepEqual(nav.SIDEBAR_GROUPS[0].entries.map(entry => entry.controlId),
@@ -201,6 +201,137 @@ test('the session-home button wall collapses into three sidebar groups with stab
     'toggle_archived', 'open_connection_status', 'open_send_preferences', 'clear_history_cache']) {
     assert.ok(ids.includes(moved), `${moved} must stay reachable from the sidebar`)
   }
+})
+
+// Android/Web 的 group-drawer-rail 顺序；HarmonyOS 侧栏按同一顺序渲染图标栏。
+const RAIL_ORDER = ['close', 'new', 'search', 'recent', 'files', 'operations', 'plugins', 'groups', 'settings',
+  'version']
+
+test('the sidebar rail keeps the Android/Web icon order with unique, real symbol names', () => {
+  const rail = nav.SIDEBAR_RAIL
+  assert.deepEqual(rail.map(item => item.key), RAIL_ORDER)
+  assert.deepEqual(rail.map(item => item.controlId), RAIL_ORDER.map(key => 'side_rail_' + key))
+  assert.deepEqual(nav.sidebarRailControlIds(), rail.map(item => item.controlId))
+  assert.equal(new Set(nav.sidebarRailControlIds()).size, rail.length, 'rail control ids must stay unique')
+  for (const item of rail) {
+    assert.ok(item.label.trim().length > 0, item.key + ' needs an accessibility label')
+    assert.ok(item.symbol.trim().length > 0, item.key + ' needs a sys.symbol name')
+    // $r('sys.symbol.' + symbol) 是运行时解析，名字里不能带点或空格。
+    assert.match(item.symbol, /^[a-z0-9_]+$/, item.key + ' symbol must be a plain symbol name')
+  }
+  // 关闭/新建/搜索/最近/文件/操作/插件/分组/设置/版本，与 Web 的 rail 顺序一一对应。
+  assert.equal(nav.sidebarRailByKey('new').symbol, 'plus')
+  assert.equal(nav.sidebarRailByKey('search').symbol, 'magnifyingglass')
+  assert.equal(nav.sidebarRailByKey('recent').symbol, 'clock')
+  assert.equal(nav.sidebarRailByKey('files').symbol, 'folder')
+  assert.equal(nav.sidebarRailByKey('operations').symbol, 'doc_text')
+  assert.equal(nav.sidebarRailByKey('settings').symbol, 'slider_horizontal_2')
+  assert.equal(nav.sidebarRailByKey('version').symbol, 'info_circle')
+  // 左栏与设置面板共用一棵树：两套 id 不能撞。
+  for (const id of nav.sidebarRailControlIds()) {
+    assert.ok(!nav.sidebarControlIds().includes(id), `${id} must not collide with the 设置 panel`)
+    assert.ok(!nav.moreControlIds().includes(id), `${id} must not collide with 更多`)
+  }
+})
+
+// 本机装了 DevEco 时用 SDK 的真实符号表核对；CI/无 SDK 的机器跳过（symbol 仍由唯一性/格式断言兜底）。
+const devEcoSdk = process.env.DEVECO_SDK_HOME || path.join('D:\\DevEco Studio', 'sdk')
+const sysResourceFile = path.join(devEcoSdk, 'default/openharmony/ets/build-tools/ets-loader/sysResource.js')
+const sysResourceAvailable = fs.existsSync(sysResourceFile)
+
+test('every sidebar rail symbol exists in the local SDK sys.symbol table',
+  { skip: sysResourceAvailable ? false : 'DevEco SDK sysResource.js not installed on this machine' }, () => {
+    const source = fs.readFileSync(sysResourceFile, 'utf8')
+    const start = source.indexOf('    symbol: {')
+    assert.ok(start >= 0, 'sysResource.js must contain a symbol section')
+    const tail = source.slice(start + 1)
+    const next = tail.search(/\n    [a-z]+: \{/)
+    const section = next > 0 ? tail.slice(0, next) : tail
+    const names = new Set([...section.matchAll(/^\s*([a-z0-9_]+):\s*\d+,/gm)].map(match => match[1]))
+    assert.ok(names.size > 3000, 'the symbol table looks truncated: ' + names.size)
+    for (const item of nav.SIDEBAR_RAIL) {
+      assert.ok(names.has(item.symbol), `sys.symbol.${item.symbol} (${item.key}) is missing from the SDK`)
+    }
+  })
+
+test('Index.ets renders the icon rail and mounts exactly one content panel at a time', () => {
+  const drawer = page.slice(page.indexOf('private sidebarPanel()'), page.indexOf('private mainPage()'))
+  assert.match(drawer, /ForEach\(this\.sidebarRailMiddle\(\), \(rail: SidebarRailDef\) =>/)
+  assert.match(drawer, /SymbolGlyph\(\$r\('sys\.symbol\.' \+ rail\.symbol\)\)/)
+  assert.match(drawer, /\.id\(rail\.controlId\)/, 'rail ids come from PrimaryNav.SIDEBAR_RAIL')
+  assert.match(drawer, /\.width\(SIDEBAR_RAIL_WIDTH\)/)
+  assert.match(drawer, /\.constraintSize\(\{ maxWidth: SIDEBAR_SLIDE_DISTANCE \}\)/)
+  // 图标栏与内容面板在同一个滑入容器里。
+  assert.match(drawer, /this\.sidebarRail\(\)[\s\S]*?if \(this\.sidebarPanelKey !== ''\) this\.sidebarPanelBody\(\)/)
+  assert.match(drawer, /\.translate\(\{ x: this\.sidebarShift \* SIDEBAR_SLIDE_DISTANCE \}\)/)
+  assert.match(drawer, /\.backgroundBlurStyle\(BlurStyle\.COMPONENT_THICK, \{ colorMode: this\.blurMode\(\) \}\)/)
+  // 标题行 + 收起按钮：收起只收面板。
+  assert.match(drawer, /\.id\('side_panel_title'\)/)
+  assert.match(drawer, /Text\('‹ 收起'\)\.id\('collapse_sidebar_panel'\)/)
+  assert.match(drawer, /this\.collapseSidebarPanel\(\)/)
+  // 九个面板各有稳定 id，同一时刻只挂载一个。
+  for (const key of ['new', 'search', 'recent', 'files', 'operations', 'plugins', 'groups', 'settings', 'version']) {
+    assert.match(page, new RegExp("\\.id\\('side_panel_" + key + "'\\)"), `side_panel_${key} must stay stable`)
+    assert.match(drawer, new RegExp("this\\.sidebarPanelKey === '" + key + "'"))
+  }
+  // 待处理角标：红色小点 + 计数。
+  assert.match(drawer, /rail\.key === 'operations' && this\.pendingRequests\.length > 0/)
+  assert.match(drawer, /this\.pendingCountLabel\(\)/)
+  assert.match(drawer, /backgroundColor\(\$r\('app\.color\.danger'\)\)/)
+  // 顶栏 brand 触发按钮：品牌名 + 当前主机 + 侧栏图标。
+  assert.match(page, /Text\('DSH Remote'\)\.fontSize\(13\)/)
+  assert.match(page, /Text\(this\.hostTitle\(\)\)/)
+  assert.match(page, /SymbolGlyph\(\$r\('sys\.symbol\.layout_left_right'\)\)/)
+  assert.match(page, /\.id\('open_app_sidebar'\)/)
+  // 返回键：先收面板，再关抽屉。
+  assert.match(page, /if \(this\.sidebarPanelKey !== ''\) this\.collapseSidebarPanel\(\);\s*else this\.closeSidebar\(\);/)
+})
+
+test('rail taps toggle one panel at a time, keep the rail when collapsing and close the drawer from ×', () => {
+  const panelMethods = page.slice(page.indexOf('  private openSidebarPanel('),
+    page.indexOf('  private sidebarPanelTitle('))
+  const Page = Function('return ' + stripTypeScriptTypes(`class PanelPage {
+  ${panelMethods}
+}`))()
+  const ui = new Page()
+  const calls = []
+  Object.assign(ui, {
+    sidebarPanelKey: '',
+    closeSidebar() { calls.push('close'); },
+    readGatewayVersion() { calls.push('version'); },
+  })
+  ui.openSidebarPanel('new')
+  assert.equal(ui.sidebarPanelKey, 'new', 'tapping an icon opens its panel')
+  assert.deepEqual(calls, [])
+  ui.openSidebarPanel('new')
+  assert.equal(ui.sidebarPanelKey, '', 'tapping the active icon collapses the panel')
+  ui.openSidebarPanel('recent')
+  assert.equal(ui.sidebarPanelKey, 'recent', 'switching icons replaces the panel')
+  ui.openSidebarPanel('version')
+  assert.equal(ui.sidebarPanelKey, 'version')
+  assert.deepEqual(calls, ['version'], 'the version panel reads the gateway version once')
+  ui.openSidebarPanel('close')
+  assert.deepEqual(calls, ['version', 'close'], '× closes the whole drawer')
+  assert.equal(ui.sidebarPanelKey, 'version', '× does not try to collapse a panel first')
+})
+
+test('every panel key has a title and an unknown key falls back to an empty title', () => {
+  const titleMethods = page.slice(page.indexOf('  private sidebarPanelTitle('),
+    page.indexOf('  private sidebarRailSelected('))
+  const Page = Function('return ' + stripTypeScriptTypes(`class TitlePage {
+  ${titleMethods}
+}`))()
+  const ui = new Page()
+  const expected = {
+    new: '新建会话', search: '搜索会话', recent: '最近会话', files: '主机文件',
+    operations: '待处理与回执', plugins: '插件', groups: '主机与分组', settings: '设置', version: '版本与关于',
+  }
+  for (const key of Object.keys(expected)) {
+    ui.sidebarPanelKey = key
+    assert.equal(ui.sidebarPanelTitle(), expected[key], key + ' needs a panel title')
+  }
+  ui.sidebarPanelKey = ''
+  assert.equal(ui.sidebarPanelTitle(), '', 'the closed drawer has no title')
 })
 
 test('the sidebar drawer dispatches every entry to an existing route after closing itself', () => {

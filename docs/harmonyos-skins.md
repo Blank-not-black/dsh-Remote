@@ -13,7 +13,8 @@
 - 皮肤选择入口在「更多 → 外观与皮肤」，点选立即生效并写入本机 preferences，重启后恢复。
 - 背景层统一由 `SkinBackdrop` 绘制：皮肤水洗渐变 + 立绘/线稿，不拦截点击。
 - 底部 Tab、宽屏左侧入口栏、聊天顶部栏、输入区使用原生 `backgroundBlurStyle` 做磨砂。
-- 会话页的按钮墙收进左侧抽屉侧栏（三组分 13 项），主页面只留新建、待处理、刷新、主机与排序。
+- 会话页的按钮墙收进两栏抽屉侧栏（左侧图标栏 + 右侧内容面板，对齐 Android `group-drawer`），主页面只留新建、
+  待处理、brand/刷新/主机与排序；「设置」面板复用原三组 13 项。
 - 入口切换、会话卡片与聊天消息使用原生轻量动画，不引入第三方库，不做循环/闪烁动画。
 
 ## 2. 14 套皮肤
@@ -106,7 +107,7 @@ API 11+；工程兼容版本为 `6.1.0(23)`，目标 `26.0.1`，无需降级判�
 | 聊天顶部栏（`conversation` 头部 Row） | `navGlass` | `COMPONENT_REGULAR` | 1px `line`，圆角 16 |
 | 聊天输入区（含 @/图片/附件/语音/发送按钮） | `glass` | `COMPONENT_REGULAR` | 1px `line`，圆角 18；TextArea 用 `surface` 底 + `ink` 字 + `muted` 占位 |
 | 斜杠命令候选（`slash_suggestions`） | `glass` | `COMPONENT_REGULAR` | 1px `line` |
-| 会话侧栏（`sidebarPanel` 面板） | `surface` | `COMPONENT_THICK` | 右侧 1px `line`；遮罩为 45% 黑 |
+| 会话侧栏（`sidebarRail` 图标栏 + `sidebarPanelBody` 面板） | `surface` | `COMPONENT_THICK` | 各自右侧 1px `line`；遮罩为 45% 黑 |
 | 会话卡片 | `card`（选中用 `bubble`） | — | 1px `line`（选中 `accent`） |
 | 助手消息 | `article` | — | 1px `line`；用户气泡保持 `bubble` |
 | 交付卡 / 失败卡 / 推理过程卡 | `card` | — | 1px `line` |
@@ -115,53 +116,104 @@ API 11+；工程兼容版本为 `6.1.0(23)`，目标 `26.0.1`，无需降级判�
 
 密集页不做整页模糊，避免低端机滚动掉帧；模糊只落在固定高度的导航/输入/候选层。
 
-## 6. 会话侧栏（抽屉）
+## 6. 会话侧栏（两栏抽屉）
 
 会话页顶部原先堆了两排按钮（新建/搜索/文件/洞察/模型与提供方/已归档/待处理 + 实时同步/发送设置/清缓存），
-在手机上像一面按钮墙。本轮按 Android/Web 版的组织方式改成左侧抽屉：页面只留高频操作，其余入口收进侧栏。
+在手机上像一面按钮墙。上一版把它收成单列文字列表，与 Android/Web 的组织方式并不一致；本轮按 Android
+`public/index.html` 的 `#group-drawer` 重做为**左侧图标栏 + 右侧内容面板**的两栏抽屉：图标栏窄而常驻，点图标在
+右栏切换一个面板，同一时刻只挂一个面板。页面只留高频操作，其余入口收进侧栏。
 
-**入口**：会话页标题右侧的 `☰`（`open_app_sidebar`，chips 样式，accessibilityText「打开侧栏」）。打开时同时
-显示遮罩与面板；`onBackPress` 在图片查看器之后优先收起侧栏。
+**入口**：会话页标题右侧的 brand 按钮（`open_app_sidebar`）：`DSH Remote` + 当前主机（备注，缺失时用最近地址）+
+侧栏图标（`sys.symbol.layout_left_right`），替代原先孤立的 ☰。打开时只出图标栏、不预选面板（与 Web 的
+`openGroupDrawer()` 把 `data-panel` 置空一致）；`onBackPress` 在图片查看器之后、其它页面之前处理侧栏。
 
-**分组与 id**（唯一权威来源是 `services/PrimaryNav.ets` 的 `SIDEBAR_GROUPS`，页面按 `.id(entry.controlId)` 渲染）：
+**结构**（`pages/Index.ets` 的 `sidebarPanel()` / `sidebarRail()` / `sidebarPanelBody()`）：
 
-| 分组 | 条目 | controlId |
-| --- | --- | --- |
-| 会话 | 搜索会话 | `open_session_search` |
-| 会话 | 待处理请求 | `open_pending` |
-| 会话 | 已归档 / 日常会话 | `toggle_archived` |
-| 会话 | 主机文件 | `open_host_files` |
-| 数据 | 会话洞察 | `open_insights` |
-| 数据 | 模型与提供方 | `open_model_providers` |
-| 数据 | 主机自动化 | `side_schedule` |
-| 设置 | 连接与健康 | `open_connection_status` |
-| 设置 | 发送设置 | `open_send_preferences` |
-| 设置 | 清理历史缓存 | `clear_history_cache` |
-| 设置 | 外观与皮肤 | `side_appearance` |
-| 设置 | 通知与后台 | `side_notifications` |
-| 设置 | 关于 | `side_about` |
+- 遮罩：`Color.Black` + `opacity(0.45 × sidebarShade)`，点任意处关闭。
+- 抽屉：图标栏与内容面板在**同一个**滑入容器里，整体
+  `translate({ x: sidebarShift × SIDEBAR_SLIDE_DISTANCE })`。常量 `SIDEBAR_RAIL_WIDTH = 64`、
+  `SIDEBAR_PANEL_MAX_WIDTH = 340`、`SIDEBAR_SLIDE_DISTANCE = 404`；窄屏由面板的 `layoutWeight(1)` 自动收窄，
+  宽屏/平板封顶 404vp。
+- 图标栏：`surface` + `backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: this.blurMode() })`，
+  右侧 1px `line`；关闭在顶部、功能图标可滚动、版本固定在底部（与 Web 的 rail 布局一致）。
+- 内容面板：同样的磨砂材质 + 右侧 1px `line`；标题行（`side_panel_title`）+「‹ 收起」
+  （`collapse_sidebar_panel`）+ 可滚动内容。面板从收起状态展开时有 160ms 的 `OPACITY` 淡入。
+- 图标：`SymbolGlyph($r('sys.symbol.' + symbol))`，数据来自 `SIDEBAR_RAIL`；选中态底色 `navSelection`、图标色
+  `accentText`，未选中 `muted`；每项带 `.id(rail.controlId)` 与 `accessibilityText(label)`。
 
-原先只在会话页出现的按钮沿用旧 id，既有 onboarding/uitest 断言仍能命中；「更多」页已经用掉的
-`open_appearance` / `open_notification_settings` / `open_app_about` / `open_host_schedule` 不再复用，
-侧栏改用 `side_` 前缀，避免同一棵树里 id 重复。
+**图标栏**（唯一权威来源是 `services/PrimaryNav.ets` 的 `SIDEBAR_RAIL`，顺序照抄 Web 的 `.group-drawer-rail`）：
 
-**抽屉交互**：
+| # | key | 图标（sys.symbol） | controlId | 说明 |
+| --- | --- | --- | --- | --- |
+| 1 | close | `xmark` | `side_rail_close` | 直接关抽屉（取代上一版的 `close_app_sidebar` 按钮） |
+| 2 | new | `plus` | `side_rail_new` | 新建会话面板 |
+| 3 | search | `magnifyingglass` | `side_rail_search` | 会话搜索 |
+| 4 | recent | `clock` | `side_rail_recent` | 最近会话 |
+| 5 | files | `folder` | `side_rail_files` | 主机文件 |
+| 6 | operations | `doc_text` | `side_rail_operations` | 待处理与回执，带红色数量角标（`99+` 封顶） |
+| 7 | plugins | `square_grid_2x2` | `side_rail_plugins` | 插件 |
+| 8 | groups | `square_stack_3d` | `side_rail_groups` | 主机与分组 |
+| 9 | settings | `slider_horizontal_2` | `side_rail_settings` | 设置（原单列列表的三组） |
+| 10 | version | `info_circle` | `side_rail_version` | 版本与关于，固定在底部 |
 
-- 遮罩：`Color.Black` + `opacity(0.45 × sidebarShade)`，点击任意处关闭。
-- 面板：宽 82%、最大 384vp（`SIDEBAR_PANEL_MAX_WIDTH`），`surface` 底 +
-  `backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: this.blurMode() })` 磨砂，右侧 1px `line` 分隔；
-  `hitTestBehavior(HitTestMode.Default)` 保证行可点，面板自身消费空白处点击，不会误触遮罩关闭。
-- 行：label 16sp `ink` + hint 12sp `muted` + 右侧 `›`，`card` 底 + 1px `line` 描边；当前不可用的行置灰禁用。
-- 底部固定显示当前皮肤名 +「外观与皮肤」入口（`side_appearance_footer`）。
-- 开合都由 `this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseOut })` 驱动面板 `translate` 与
-  遮罩透明度；关闭后延时 220ms 卸载面板，避免动画被立刻裁掉。
+`symbol` 只在 `sys.symbol` 真实存在时可用，而 `$r('sys.symbol.' + symbol)` 是运行时解析、构建期不校验资源名，
+所以由 `tests/harmonyos-nav3.test.js` 读本机 SDK 的
+`ets/build-tools/ets-loader/sysResource.js` 的 symbol 段逐个核对（无 DevEco 的机器跳过该条，仍校验格式与唯一性）。
+
+**面板与落地程度**（`pages/Index.ets` 的 `sidebarNewPanel()` … `sidebarVersionPanel()`，每个面板根容器带稳定 id）：
+
+| 面板 | id | 内容 | 去向 | 与 Web 的差距 |
+| --- | --- | --- | --- | --- |
+| 新建 | `side_panel_new` | 连接状态 + 「新建会话」；未连接时「去连接主机」 | `openCreate()` / 更多 → 连接与健康 | Web 内嵌完整新建表单；鸿蒙只给入口 |
+| 搜索 | `side_panel_search` | 说明 + 「打开会话搜索」 | `openSearch()`（整页） | Web 把搜索框内嵌在面板里 |
+| 最近 | `side_panel_recent` | `listedSessions()` 前 8 条（标题 + 工作区/相对时间），底部「查看全部」 | `openSession(session)`；查看全部只收起抽屉 | Web 内嵌 5 条并提供完整列表按钮 |
+| 文件 | `side_panel_files` | 主机地址 + 当前会话 cwd + 「打开文件页」 | `openFiles()` | Web 面板里列目录；鸿蒙跳整页文件入口 |
+| 操作 | `side_panel_operations` | `pendingRequests` 前 5 条（标题 + 类型/会话）+ 总数 +「查看全部待办」 | `openPending()` | Web 还显示回执摘要；鸿蒙只有待处理 |
+| 插件 | `side_panel_plugins` | 说明 + 「打开插件中心」 | `openMoreEntry('plugins')`，可用性同更多页 | Web 面板里列插件状态；鸿蒙跳整页 |
+| 分组 | `side_panel_groups` | 当前连接方式 + `profiles` 列表（备注/地址 + 当前标记）+「连接与健康」 | 点主机 `connectHost(profile)`；按钮 `openMoreEntry('connection')` | Web 按 server group 聚合；鸿蒙按本机已存主机 |
+| 设置 | `side_panel_settings` | `SIDEBAR_GROUPS` 三组 13 项（复用 `sidebarEntryUsable/Label/Hint` 与 `openSidebarEntry`） | 各既有整页路由 | 与 Web 设置项列表同构，条目按鸿蒙能力裁剪 |
+| 版本 | `side_panel_version` | 客户端版本（`bundleManager`）、网关版本（首次打开读 `/health`，旧网关不返回时显示「未知」）、主机地址 +「关于」 | `openMoreEntry('about')` | Web 有「检查更新」；鸿蒙放在关于页 |
+
+**未实现**：Web 的「编辑」面板（勾选图标栏要显示的功能、恢复默认、持久化到 `groupDrawerHiddenShortcutsV1`）本轮没有做，
+因此图标栏里没有 edit 图标，避免出现点了没反应的死入口；`SIDEBAR_RAIL` 也还没有隐藏项/持久化字段，要做时需要新增
+preferences 存储、edit 面板与对应的 rail 过滤。
+
+**设置面板与 id 约定**：原先只在会话页出现的按钮沿用旧 controlId（`open_session_search`、`open_pending`、
+`toggle_archived`、`open_host_files`、`open_insights`、`open_model_providers`、`open_connection_status`、
+`open_send_preferences`、`clear_history_cache` 等），既有 onboarding/uitest 断言仍能命中；「更多」页已经用掉的
+`open_appearance` / `open_notification_settings` / `open_app_about` / `open_host_schedule` 不再复用，侧栏条目改用
+`side_` 前缀，避免同一棵树里 id 重复。图标栏与面板各自用 `side_rail_*` / `side_panel_*`，与设置面板的行 id 不重叠。
+
+**交互**：
+
+- 同一图标再点一次收起面板；「‹ 收起」（`collapse_sidebar_panel`）只收右栏、保留图标栏；`onBackPress` 先收面板，
+  面板已收起时再关抽屉。
+- 开合都由 `this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseOut })` 驱动整体位移与遮罩透明度；
+  关闭后延时 220ms 卸载抽屉，滑动期间保留当前面板（不会先突然变窄再滑出）。
+- 遮罩是 45% 黑；图标栏与面板各自消费空白处点击（`.onClick(() => { })`），点图标间隙或面板空白不会误关抽屉。
+- 行：label 15–16sp `ink` + hint 11–12sp `muted`，`card` 底 + 1px `line` 描边；当前不可用的行置灰禁用
+  （发送中禁用搜索/会话行，未连接禁用新建/文件，插件按 `moreEntryEnabled` 判据）。
+
+**与 Android `group-drawer` 的对应关系**：
+
+| Android/Web（`public/index.html` / `styles.css` / `app.js`） | HarmonyOS |
+| --- | --- |
+| `.brand.brand-trigger` + `#brand-group-name` | 会话页 brand 按钮（`open_app_sidebar`） |
+| `#group-drawer-backdrop` | 45% 黑遮罩，点击关闭 |
+| `.group-drawer-rail`（64px） | `sidebarRail()`，`SIDEBAR_RAIL_WIDTH = 64` |
+| `.group-drawer-icon`（44×44，svg 22） | `sidebarRailIcon()`（40×40，`SymbolGlyph` 22） |
+| `#group-drawer-panel`（总宽 `min(352px, 100vw-24)`） | 内容面板 ≤ 340vp，总宽 ≤ 404vp |
+| `#group-drawer-panel-title` + `#group-drawer-collapse` | `side_panel_title` + `collapse_sidebar_panel` |
+| `data-drawer-open-panel` 切换 `<section>` | `openSidebarPanel(key)` 按 `sidebarPanelKey` 只挂一个面板 |
+| `#group-drawer-pending` 角标 | 操作图标上的红色计数角标 |
+| `data-drawer-shortcut` 编辑面板与持久化 | 未实现（见上） |
 
 **与三入口的关系**：侧栏只属于「会话」入口，是会话页内部的二级菜单，不改变底部 Tab / 宽屏入口栏的三项结构。
 侧栏打开的整页路由（搜索、洞察、通知设置、关于等）与从会话页原有按钮打开完全一致，关闭后回到会话入口；
-宽屏（≥600vp）仍显示左侧入口栏，抽屉在该断点下同样可用。
+宽屏（≥600vp）仍显示左侧入口栏，抽屉在该断点下同样可用，两者叠加时的观感未在真机确认。
 
 **页面保留的高频操作**：`新建会话`（`open_create`，实心 accent）、有请求时的 `待处理 N`
-（`open_pending_badge`，chip，与侧栏 `open_pending` 区分 id）、标题行 `☰ / 刷新 / 主机`
+（`open_pending_badge`，chip，与设置面板里的 `open_pending` 区分 id）、标题行 brand / `刷新` / `主机`
 （`open_app_sidebar` / `refresh_session_catalog` / `host_settings`），以及 `最近活动 / 按工作区` 排序分段控件。
 
 ## 7. 动效清单
@@ -176,7 +228,8 @@ API 11+；工程兼容版本为 `6.1.0(23)`，目标 `26.0.1`，无需降级判�
 | 聊天消息到达 | 消息行 `.transition(OPACITY)`；实时回复卡淡入 | 200–220ms / EaseOut |
 | 按压反馈 | Tab/入口栏 Text 与会话卡片、更多页外观入口使用系统 `clickEffect({ level: ClickEffectLevel.LIGHT })`（卡片 scale 0.98/0.99） | 系统弹簧 |
 | 外观页选中行 | `.animation({ duration: 200, curve: Curve.EaseOut })` 平滑底色/描边/字色 | 200ms / EaseOut |
-| 会话侧栏开合 | `openSidebar()` / `closeSidebar()` 用 `animateTo` 驱动面板 `translate({ x })` 与遮罩透明度；关闭后 220ms 卸载 | 200ms / EaseOut |
+| 会话侧栏开合 | `openSidebar()` / `closeSidebar()` 用 `animateTo` 驱动整体（图标栏 + 面板）`translate({ x })` 与遮罩透明度；关闭后 220ms 卸载 | 200ms / EaseOut |
+| 侧栏面板切换 | 面板挂载时 `.transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Curve.EaseOut }))` | 160ms / EaseOut |
 
 `animateTo` 统一走 `this.getUIContext().animateTo(...)`，避免全局 `animateTo` 的弃用告警。
 `selectPrimaryTab()` 本身保持纯状态切换，便于 Node 测试直接执行（见 `tests/harmonyos-nav3.test.js`）。
@@ -219,13 +272,14 @@ CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿�
   `BUILD SUCCESSFUL`（ArkTS 严格类型）。
 - `node --test tests/harmonyos-appearance.test.js`：14 套 id 唯一、`skinFinish` 全覆盖、
   `palette('')` 原生回退、`validPalette()` 归一、`PALETTE_KEY` 稳定、背景层/磨砂/动效/外观页
-  与更多入口的源码级断言、侧栏分组 id 唯一与磨砂/遮罩/开合动效断言、零新增依赖。
+  与更多入口的源码级断言、两栏侧栏的磨砂/遮罩/开合动效与图标栏源码断言、零新增依赖。
 - `node --test tests/harmonyos-nav3.test.js tests/harmonyos-markdown.test.js
   tests/harmonyos-genui.test.js`：既有导航/渲染断言保持通过（GenUI 的 import 断言同步加入了
-  本地 `../services/Appearance`，仍是零第三方依赖）；nav3 另覆盖 `SIDEBAR_GROUPS` 的
-  分组/controlId 映射、旧按钮 id 只由侧栏提供，以及 `openSidebarEntry` 的逐条分发。
+  本地 `../services/Appearance`，仍是零第三方依赖）；nav3 另覆盖 `SIDEBAR_RAIL` 顺序/controlId/符号真实性
+  （读本机 SDK 的 symbol 表）、图标栏与九面板源码结构、面板标题与收起/关闭语义，以及 `SIDEBAR_GROUPS` 的
+  分组/controlId 映射与 `openSidebarEntry` 的逐条分发。
 - `tests/harmonyos-chat-images.test.js`、`tests/harmonyos-chat-files.test.js` 及全部
-  `tests/harmonyos-*.test.js`（297 项）通过。
+  `tests/harmonyos-*.test.js`（302 项）通过。
 
 未验证（需真机/模拟器）：
 
@@ -235,12 +289,13 @@ CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿�
   `miku` 青底与 `mono` 黑底）；WCAG 对比度未实测。
 - 立绘在不同屏幕比例、宽屏分栏与安全区下的裁切位置（当前用百分比定位）。
 - 切换皮肤时整页重绘的开销（14 套 × 全页组件）与低端机掉帧风险。
-- 抽屉侧栏的真机观感与手感：滑入/遮罩淡出的实际帧率、82% 宽面板在窄屏与横屏的手势条避让、
-  面板内 13 行的滚动与点击热区；本机只做了源码级断言与 hvigor 构建，未在模拟器/真机点击验证。
+- 两栏抽屉侧栏的真机观感与手感：整体滑入/遮罩淡出的实际帧率、64vp 图标栏 + ≤340vp 面板在窄屏与横屏的手势条
+  避让、图标栏 10 个 40×40 热区与面板内滚动的跟手程度；本机只做了源码级断言与 hvigor 构建，未在模拟器/真机点击验证。
 - uitest 自动点击/截图未在本机执行；仅保证以下稳定 id 存在：
   `open_appearance`（更多页入口）、`appearance_page`（外观页根）、
   `appearance_skin_<id>`（每套皮肤）、`primary_tab_<sessions|files|more>`（底部 Tab 保持不变）、
-  `open_app_sidebar`（会话页抽屉按钮）、`close_app_sidebar`（抽屉内关闭）、
+  `open_app_sidebar`（会话页 brand 触发按钮）、`side_rail_<close|new|search|recent|files|operations|plugins|groups|settings|version>`
+  （图标栏十项）、`collapse_sidebar_panel`（收起面板）、`side_panel_<key>`（九个面板），
   以及 `SIDEBAR_GROUPS` 里的全部 `controlId`。
 
 ## 11. 回归注意
@@ -248,7 +303,10 @@ CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿�
 - 新增皮肤：只改 `Appearance.ets` 的 `SKINS` 与 `FINISHES`，并同步本文件第 2 节；`AppearancePage`
   自动列出，无需改 UI。
 - 新增页面若使用 `SkinBackdrop`，记住 `hitTestBehavior(HitTestMode.None)` 且放在内容层之下。
-- 侧栏条目只改 `services/PrimaryNav.ets` 的 `SIDEBAR_GROUPS`；`Index.ets` 的 `openSidebarEntry`
-  需要为新 key 补一个分发分支，`sidebarControlIds()` 随数据自动更新。
+- 侧栏图标只改 `services/PrimaryNav.ets` 的 `SIDEBAR_RAIL`；新增 key 需要在 `Index.ets` 的 `openSidebarPanel` /
+  `sidebarPanelBody` 补一个面板分支与 `side_panel_<key>` id，`sidebarRailControlIds()` 随数据自动更新。symbol 必须是
+  本机 SDK `sys.symbol` 的真实名称（`tests/harmonyos-nav3.test.js` 会核对）。
+- 设置面板条目只改 `services/PrimaryNav.ets` 的 `SIDEBAR_GROUPS`；`Index.ets` 的 `openSidebarEntry` 需要为新 key
+  补一个分发分支，`sidebarControlIds()` 随数据自动更新。
 - 颜色不要写死 hex；语义色仍走 `$r('app.color.*')`。
-- 不要修改 `docs/modules/11-harmonyos-app.md` 的现有内容来记录本特性（合并时由维护者统一补一行）。
+- `docs/modules/11-harmonyos-app.md` 只同步了侧栏描述一句，本特性的完整说明以本文件为准。

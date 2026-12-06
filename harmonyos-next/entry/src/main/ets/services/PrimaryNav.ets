@@ -121,8 +121,51 @@ export function primaryEntryLabel(key: PrimaryEntry): string {
   return '';
 }
 
-// 会话页左侧抽屉侧栏：把原先堆在会话首页的两排按钮按 Android/Web 版的组织方式收进
-// 「会话 / 数据 / 设置」三组，主页面只留新建、待处理、刷新、主机与排序。
+// 会话页左侧抽屉侧栏：对齐 Android/Web 的 group-drawer —— 左边是窄图标栏（icon rail），
+// 右边是按图标切换的内容面板。主页面只留新建、待处理、刷新、主机与排序。
+//
+// 图标栏顺序照抄 Web/*/public/index.html 的 .group-drawer-rail：
+//   关闭(×)、新建(+)、搜索、最近(时钟)、文件(文件夹)、操作(清单)、插件、分组、设置(滑杆)，
+//   底部固定版本(ⓘ)。Web 的「编辑（勾选左栏功能）」面板本轮未实现，因此这里没有 edit 图标，
+//   避免出现点了没反应的死入口（见 docs/harmonyos-skins.md §6）。
+//
+// symbol 必须是本机 SDK sys.symbol 里真实存在的名称（dev 机的
+// D:\DevEco Studio\sdk\default\openharmony\ets\build-tools\ets-loader\sysResource.js 的 symbol 段）。
+// 注意 $r('sys.symbol.' + symbol) 是运行时解析、构建期不校验资源名，名字写错只会在真机上缺图标，
+// 所以 tests/harmonyos-nav3.test.js 会直接读 SDK 符号表逐个核对。
+export type SidebarRailKey = 'close' | 'new' | 'search' | 'recent' | 'files' | 'operations' |
+  'plugins' | 'groups' | 'settings' | 'version';
+
+export interface SidebarRailDef {
+  key: SidebarRailKey;
+  controlId: string;
+  label: string;
+  symbol: string;
+}
+
+export const SIDEBAR_RAIL: SidebarRailDef[] = [
+  { key: 'close', controlId: 'side_rail_close', label: '关闭侧栏', symbol: 'xmark' },
+  { key: 'new', controlId: 'side_rail_new', label: '新建会话', symbol: 'plus' },
+  { key: 'search', controlId: 'side_rail_search', label: '搜索会话', symbol: 'magnifyingglass' },
+  { key: 'recent', controlId: 'side_rail_recent', label: '最近会话', symbol: 'clock' },
+  { key: 'files', controlId: 'side_rail_files', label: '主机文件', symbol: 'folder' },
+  { key: 'operations', controlId: 'side_rail_operations', label: '待处理与回执', symbol: 'doc_text' },
+  { key: 'plugins', controlId: 'side_rail_plugins', label: '插件', symbol: 'square_grid_2x2' },
+  { key: 'groups', controlId: 'side_rail_groups', label: '主机与分组', symbol: 'square_stack_3d' },
+  { key: 'settings', controlId: 'side_rail_settings', label: '设置', symbol: 'slider_horizontal_2' },
+  { key: 'version', controlId: 'side_rail_version', label: '版本与关于', symbol: 'info_circle' },
+];
+
+export function sidebarRailControlIds(): string[] {
+  return SIDEBAR_RAIL.map((rail: SidebarRailDef): string => rail.controlId);
+}
+
+export function sidebarRailByKey(key: SidebarRailKey): SidebarRailDef | undefined {
+  return SIDEBAR_RAIL.find((rail: SidebarRailDef): boolean => rail.key === key);
+}
+
+// 「设置」面板的内容：把原先堆在会话首页的两排按钮按 Android/Web 版的组织方式收进
+// 「会话 / 数据 / 设置」三组。
 // 与原会话首页按钮同名同 id 的条目沿用旧 controlId，既有 onboarding / uitest 断言仍可命中；
 // 其余条目改用 side_ 前缀，避免和更多页（MORE_GROUPS / APPEARANCE_ENTRY）在同一棵树里撞 id。
 export type SidebarEntryKey = 'session_search' | 'pending' | 'archived' | 'host_files' |
@@ -142,6 +185,8 @@ export interface SidebarGroupDef {
   entries: SidebarEntryDef[];
 }
 
+// 设置面板（图标栏「设置」）渲染这三组；侧栏的其他面板各自读取会话/待处理/主机数据，
+// 不复用这份列表，避免把面板内的行误当成全局入口。
 export const SIDEBAR_GROUPS: SidebarGroupDef[] = [
   {
     key: 'session',
