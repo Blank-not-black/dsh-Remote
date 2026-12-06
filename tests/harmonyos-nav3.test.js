@@ -278,9 +278,18 @@ test('Index.ets renders the icon rail and mounts exactly one content panel at a 
   assert.match(drawer, /rail\.key === 'operations' && this\.pendingRequests\.length > 0/)
   assert.match(drawer, /this\.pendingCountLabel\(\)/)
   assert.match(drawer, /backgroundColor\(\$r\('app\.color\.danger'\)\)/)
-  // 顶栏 brand 触发按钮：品牌名 + 当前主机 + 侧栏图标。
+  // 顶栏第一行：brand 只放品牌名 + 侧栏图标（不放主机地址），Blank() 撑开后才接刷新/主机。
   assert.match(page, /Text\('DSH Remote'\)\.fontSize\(13\)/)
-  assert.match(page, /Text\(this\.hostTitle\(\)\)/)
+  assert.match(page, /Text\('DSH Remote'\)\.fontSize\(13\)[\s\S]{0,700}?\.id\('open_app_sidebar'\)/)
+  assert.match(page, /\.id\('open_app_sidebar'\)[\s\S]{0,220}?Blank\(\)[\s\S]{0,160}?\.id\('refresh_session_catalog'\)/)
+  assert.match(page, /Blank\(\)[\s\S]{0,500}?\.id\('host_settings'\)/)
+  assert.doesNotMatch(page, /Text\(this\.hostTitle\(\)\)/, 'brand 不再放主机地址')
+  // 顶栏行在标题之前收口；标题与地址单独一行，标题 30sp 单行省略，避免再被顶栏按钮挤成竖排。
+  assert.match(page, /\.id\('host_settings'\)[\s\S]{0,400}?\}\.width\('100%'\)\s*\n\s*\/\/ 页面标题单独一行/)
+  const head = page.slice(page.indexOf("Text(this.showArchived ? '已归档' : '会话')"),
+    page.indexOf("Button('新建会话').id('open_create')"))
+  assert.match(head, /Text\(this\.showArchived \? '已归档' : '会话'\)\.fontSize\(30\)[\s\S]{0,120}?\.maxLines\(1\)/)
+  assert.match(head, /Text\(this\.address\)\.fontSize\(13\)[\s\S]{0,120}?\.maxLines\(1\)/)
   assert.match(page, /SymbolGlyph\(\$r\('sys\.symbol\.layout_left_right'\)\)/)
   assert.match(page, /\.id\('open_app_sidebar'\)/)
   // 返回键：先收面板，再关抽屉。

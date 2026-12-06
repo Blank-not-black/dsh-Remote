@@ -5283,29 +5283,24 @@ struct Index {
   private sessionList() {
     Column({ space: this.wideLayout ? 8 : 14 }) {
       this.onboardingPanel()
+      // 顶栏第一行：brand（只放品牌名 + 侧栏图标，不塞地址）+ 撑开 + 刷新/主机。
       Row({ space: 8 }) {
-        Column({ space: 5 }) {
-          Text(this.showArchived ? '已归档' : '会话').fontSize(30).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
-          Text(this.address).fontSize(13).fontColor(palette(this.paletteId).muted).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        // 对齐 Android/Web 顶栏的 brand 按钮：品牌名 + 当前主机 + 侧栏图标，点击打开抽屉。
         Row({ space: 6 }) {
-          Column({ space: 1 }) {
-            Text('DSH Remote').fontSize(13).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
-              .maxLines(1)
-            Text(this.hostTitle()).fontSize(10).fontColor(palette(this.paletteId).muted).maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: 104 })
+          Text('DSH Remote').fontSize(13).fontWeight(FontWeight.Bold)
+            .fontColor(palette(this.paletteId).ink).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
           SymbolGlyph($r('sys.symbol.layout_left_right')).fontSize(18)
             .fontColor([palette(this.paletteId).ink])
         }
-        .padding({ left: 10, right: 8, top: 5, bottom: 5 })
+        .constraintSize({ maxWidth: 200 })
+        .padding({ left: 10, right: 8, top: 6, bottom: 6 })
         .borderRadius(12)
         .backgroundColor(palette(this.paletteId).glass)
         .id('open_app_sidebar')
         .accessibilityText('打开侧栏')
         .clickEffect({ level: ClickEffectLevel.LIGHT })
         .onClick(() => this.openSidebar())
+        Blank()
         Button('刷新').id('refresh_session_catalog').backgroundColor(palette(this.paletteId).glass).fontColor(palette(this.paletteId).ink).type(ButtonType.Normal).borderRadius(12).onClick(() => {
           this.handoffNotice = '';
           void this.refreshSessions();
@@ -5313,6 +5308,14 @@ struct Index {
         })
         Button('主机').id('host_settings').backgroundColor(palette(this.paletteId).glass).fontColor(palette(this.paletteId).ink).type(ButtonType.Normal).borderRadius(12).onClick(() => { void this.disconnect(); })
       }.width('100%')
+      // 页面标题单独一行：30sp 单行 + 地址小字，避免和顶栏按钮抢宽度（上一版标题被挤成两行）。
+      Column({ space: 5 }) {
+        Text(this.showArchived ? '已归档' : '会话').fontSize(30).fontWeight(FontWeight.Bold)
+          .fontColor(palette(this.paletteId).ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+        Text(this.address).fontSize(13).fontColor(palette(this.paletteId).muted).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+      }.width('100%').alignItems(HorizontalAlign.Start)
       // 主操作只留新建与待处理；搜索、文件、洞察、模型、归档等入口已收进左侧抽屉。
       Row({ space: 8 }) {
         Button('新建会话').id('open_create').backgroundColor(palette(this.paletteId).accent).fontColor(palette(this.paletteId).onAccent).onClick(() => { void this.openCreate(); })

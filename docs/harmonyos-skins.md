@@ -212,9 +212,10 @@ preferences 存储、edit 面板与对应的 rail 过滤。
 侧栏打开的整页路由（搜索、洞察、通知设置、关于等）与从会话页原有按钮打开完全一致，关闭后回到会话入口；
 宽屏（≥600vp）仍显示左侧入口栏，抽屉在该断点下同样可用，两者叠加时的观感未在真机确认。
 
-**页面保留的高频操作**：`新建会话`（`open_create`，实心 accent）、有请求时的 `待处理 N`
-（`open_pending_badge`，chip，与设置面板里的 `open_pending` 区分 id）、标题行 brand / `刷新` / `主机`
-（`open_app_sidebar` / `refresh_session_catalog` / `host_settings`），以及 `最近活动 / 按工作区` 排序分段控件。
+**页面保留的高频操作**：第一行 brand 按钮（`open_app_sidebar`，只放 `DSH Remote` + 侧栏图标，不放地址）/ `刷新`
+（`refresh_session_catalog`）/ `主机`（`host_settings`）；第二行 `会话 / 已归档` 标题（30sp 单行）与主机地址（单行
+省略）；第三行 `新建会话`（`open_create`，实心 accent）与有请求时的 `待处理 N`（`open_pending_badge`，chip，与设置
+面板里的 `open_pending` 区分 id）；最后是 `最近活动 / 按工作区` 排序分段控件。
 
 ## 7. 动效清单
 
