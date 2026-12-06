@@ -113,6 +113,11 @@ API 11+；工程兼容版本为 `6.1.0(23)`，目标 `26.0.1`，无需降级判�
 
 密集页不做整页模糊，避免低端机滚动掉帧；模糊只落在固定高度的导航/输入/候选层。
 
+磨砂材质的明暗跟随皮肤：`Index.ets` 的 `blurMode()` 按 `SKINS.dark` 选择
+`ThemeColorMode.DARK` / `LIGHT`（尚未读到偏好时用 `SYSTEM`），作为
+`backgroundBlurStyle(style, { colorMode: this.blurMode() })` 的第二个参数；否则深色皮肤会配到
+系统亮色玻璃、底部 Tab 变成浅灰底，文字对比度明显不足。
+
 ## 6. 动效清单
 
 全部使用系统 ArkUI 能力，无第三方动画库；时长 180–240ms、`Curve.EaseOut`，不做循环动画。
@@ -140,6 +145,11 @@ API 11+；工程兼容版本为 `6.1.0(23)`，目标 `26.0.1`，无需降级判�
   `AppStorage` 并异步 `persistAppearance(id)`；写入失败只影响下次启动默认值，不回滚本次切换。
 - 首次启动（偏好尚未加载）`paletteId` 为 `''`，`palette('')` 使用原生资源色；`SkinBackdrop`
   同时以原生 canvas 打底，因此不会出现黑屏或透明窗口。
+- **系统控件主题**：`entryability/EntryAbility.ets` 在 `loadContent('pages/Index')` 之前用
+  `ThemeControl.setDefaultTheme(appearanceTheme(id))` 把皮肤主色设为应用默认主题，这样没有显式
+  设色的系统按钮/开关（连接页的「连接/检测/移除」、会话页的「刷新/主机/搜索」等）也会跟随皮肤，
+  不会在粉色皮肤上留一排系统蓝按钮。主题只在启动时设置一次；切换皮肤后系统控件在下次启动才
+  完全统一，`palette()` 自绘的部分立即生效。读取偏好失败时保持系统默认主题。
 
 ## 8. 与 Android / Web 皮肤的差异
 
@@ -161,13 +171,25 @@ CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿�
 
 ## 9. 验证与未验证项
 
+模拟器观察（2026-12-06，无窗口模拟器，签名调试包）：
+
+- 已连上隔离网关并截图：默认深空皮肤下画布、文字、输入框、主按钮已按 `palette()` 着色，会话列表
+  与底部 Tab 正常渲染。
+- 首轮发现两个真实问题，已修复：① 未显式设色的系统按钮仍用系统蓝，粉/青色皮肤会显得突兀 →
+  改为在 `EntryAbility` 首帧前 `ThemeControl.setDefaultTheme`；② 底部 Tab 磨砂材质按系统亮色
+  渲染，深色皮肤上出现浅灰玻璃、`navInk` 对比度不足 → 按 `SKINS.dark` 传
+  `BackgroundBlurStyleOptions.colorMode`。
+- 修复后的构建 `BUILD SUCCESSFUL`，但随后模拟器渲染服务失效（`uitest screenCap` 报
+  "Failed to get display pixelMap"、`aa dump -l` 无 mission，重启模拟器 3 次未恢复，与已知的
+  DevEco 模拟器句柄泄漏问题一致），因此**修复后的观感尚未截图确认**，需要模拟器/真机恢复后补测。
+
 已做（可在任意开发机复现）：
 
 - `hvigorw assembleHap --mode module -p module=entry@default -p product=default --no-daemon` →
   `BUILD SUCCESSFUL`（ArkTS 严格类型）。
-- `node --test tests/harmonyos-appearance.test.js`：14 套 id 唯一、`skinFinish` 全覆盖、
-  `palette('')` 原生回退、`validPalette()` 归一、`PALETTE_KEY` 稳定、背景层/磨砂/动效/外观页
-  与更多入口的源码级断言、零新增依赖。
+- `node --test tests/harmonyos-appearance.test.js`：13 项（14 套 id 唯一、`skinFinish` 全覆盖、
+  `palette('')` 原生回退、`validPalette()` 归一、`PALETTE_KEY` 稳定、`ThemeControl` 在
+  `loadContent` 之前、磨砂 `colorMode`、背景层/动效/外观页/更多入口的源码级断言、零新增依赖）。
 - `node --test tests/harmonyos-nav3.test.js tests/harmonyos-markdown.test.js
   tests/harmonyos-genui.test.js`：既有导航/渲染断言保持通过（GenUI 的 import 断言同步加入了
   本地 `../services/Appearance`，仍是零第三方依赖）。
@@ -193,3 +215,4 @@ CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿�
 - 新增页面若使用 `SkinBackdrop`，记住 `hitTestBehavior(HitTestMode.None)` 且放在内容层之下。
 - 颜色不要写死 hex；语义色仍走 `$r('app.color.*')`。
 - 不要修改 `docs/modules/11-harmonyos-app.md` 的现有内容来记录本特性（合并时由维护者统一补一行）。
+
