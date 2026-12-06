@@ -148,8 +148,28 @@
     if(links){
       const details=element('details','workflow-technical'),summary=element('summary','',label('连接与运行详情','Connection details'))
       details.append(summary);const clone=element('div','workflow-link-status')
-      for(const [key,name] of [['gateway','网关 / Gateway'],['dsh','DSH'],['mux','实时 / mux'],['hostEvents','主机事件 / host']]){
-        clone.append(element('p','',name+' · '+(snapshot[key]?label('在线','Online'):label('未就绪','Not ready'))))
+      const diagnostics = snapshot.connection?.links
+      if (diagnostics) {
+        const english = root.I18N?.lang === 'en'
+        for (const [key, name] of [
+          ['gateway', label('网关', 'Gateway')], ['auth', label('认证', 'Authentication')], ['dsh', 'DSH'],
+          ['mux', 'mux'], ['host', 'host'], ['sync', label('会话同步', 'Session sync')]
+        ]) {
+          const link = diagnostics[key]
+          if (!link) continue
+          const facts = [name, root.DshNetwork.linkLabel(link.state, english)]
+          if (link.transport) facts.push(root.DshNetwork.linkLabel(link.transport, english))
+          if (link.code) facts.push(link.code)
+          if (link.httpStatus) facts.push('HTTP ' + link.httpStatus)
+          if (link.closeCode) facts.push('WS ' + link.closeCode)
+          if (Number.isFinite(link.elapsedMs)) facts.push(link.elapsedMs + ' ms')
+          if (link.at) facts.push(new Date(link.at).toLocaleTimeString())
+          clone.append(element('p', '', facts.join(' · ')))
+        }
+      } else {
+        for (const [key, name] of [['gateway', '网关 / Gateway'], ['dsh', 'DSH'], ['mux', 'mux'], ['hostEvents', 'host']]) {
+          clone.append(element('p', '', name + ' · ' + (snapshot[key] ? label('在线', 'Online') : label('未就绪', 'Not ready'))))
+        }
       }
       details.append(clone);content.append(details)
     }
@@ -433,8 +453,11 @@
       if(identity!==receiptIdentity){receiptIdentity=identity;void root.DshOperations.restore(context).then(()=>{if(identity===receiptIdentity)update()}).catch(()=>{})}
     }
     if(connectionButton){
-      const online = !snapshot.connectionIssue && !snapshot.offline && !!snapshot.gateway && !!snapshot.dsh
-      const status = snapshot.connectionIssue===426 ? label('需配对', 'Pair device') : snapshot.connectionIssue ? label('鉴权失败', 'Access denied')
+      const primary = snapshot.connection?.primary
+      const online = primary ? ['online', 'partial', 'poll'].includes(primary) :
+        !snapshot.connectionIssue && !snapshot.offline && !!snapshot.gateway && !!snapshot.dsh
+      const status = primary ? root.DshNetwork.connectionLabel(primary, english)
+        : snapshot.connectionIssue===426 ? label('需配对', 'Pair device') : snapshot.connectionIssue ? label('鉴权失败', 'Access denied')
         : !snapshot.token ? label('连接主机', 'Connect host') : snapshot.offline ? label('设备离线', 'Device offline')
         : online ? label('已连接', 'Connected') : label('正在恢复连接', 'Reconnecting')
       connectionButton.textContent = config.desktop ? status + ' · ' + (snapshot.host || label('当前主机', 'Current host')) : status

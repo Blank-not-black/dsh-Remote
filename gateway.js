@@ -1848,7 +1848,7 @@ const VERSION = gatewayVersion()
 const PROTOCOL_VERSION = 1
 const CAPABILITIES = Object.freeze({
   wsTicket: 1,
-  streamContinuity: 1,
+  streamContinuity: 2,
   eventPolling: 1,
   eventEpoch: 1,
   operations: 1,
@@ -3203,9 +3203,12 @@ async function probeDshUpstream(timeoutMs = 2500) {
       status: probe.status,
       elapsedMs: Date.now() - startedAt,
       error: probe.ok ? '' : `DSH HTTP ${probe.status}`,
+      code: probe.ok ? '' : `DSH_HTTP_${probe.status}`,
     }
   } catch (err) {
-    return { ok: false, reachable: false, status: 0, elapsedMs: Date.now() - startedAt, error: String(err?.message || err || '连接失败').slice(0, 500) }
+    return { ok: false, reachable: false, status: 0, elapsedMs: Date.now() - startedAt,
+      code: err?.name === 'TimeoutError' ? 'DSH_PROBE_TIMEOUT' : 'DSH_UNREACHABLE',
+      error: String(err?.message || err || '连接失败').slice(0, 500) }
   }
 }
 
@@ -3658,7 +3661,7 @@ const EVENT_STREAM_EPOCH = crypto.randomUUID()
 const WS_CLIENT_BUFFER_MAX = durationEnv('GATEWAY_WS_CLIENT_BUFFER_MAX', 2 * 1024 * 1024, 65536, 16 * 1024 * 1024)
 const collectorClients = { mux: new Set(), host: new Set() }
 const continuitySockets = new Map()
-const continuityKey = (auth, id) => JSON.stringify([auth.type, auth.id, id])
+const continuityKey = (auth, kind, id) => JSON.stringify([auth.type, auth.id, kind, id])
 const collectorReplay = { mux: new Map(), host: new Map() }
 const eventPollWaiters = { mux: new Set(), host: new Set() }
 const eventCollectorState = {
@@ -4510,10 +4513,10 @@ function serveEventPoll(req, res, url) {
   }
   touchDevice(req)
   const kind = url.searchParams.get('kind')
-  if (kind === 'mux' && url.searchParams.has('wsProbe')) {
+  if ((kind === 'mux' || kind === 'host') && url.searchParams.has('wsProbe')) {
     const id = url.searchParams.get('stream'), nonce = url.searchParams.get('wsProbe')
     const socket = /^[a-f0-9]{32}$/.test(id || '') && /^[a-f0-9]{32}$/.test(nonce || '')
-      ? continuitySockets.get(continuityKey(req.dshRemoteAuth, id)) : null
+      ? continuitySockets.get(continuityKey(req.dshRemoteAuth, kind, id)) : null
     const frame = socket && encodeWsText(JSON.stringify({ type: 'relay/ws-probe', nonce }))
     const available = socket?.writable && !socket.destroyed && socket.writableLength + frame.length <= WS_CLIENT_BUFFER_MAX
     if (available) socket.write(frame)
@@ -4526,6 +4529,12 @@ function serveEventPoll(req, res, url) {
     cors(res)
     res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' })
     res.end(JSON.stringify({ error: 'bad-kind', detail: 'kind 必须是 mux 或 host' }))
+    return
+  }
+  if (url.searchParams.get('check') === '1') {
+    cors(res)
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(JSON.stringify({ ok: true, kind, check: true }))
     return
   }
   const sinceRaw = url.searchParams.get('since')
@@ -8398,7 +8407,7 @@ async function serveHealth(req, res, url) {
   if (fresh) await probeTask
   // A small cold-start budget preserves useful readiness on fast local upstreams.
   if (!live && !healthProbeState.checkedAt) await Promise.race([probeTask, delay(100)])
-  const { ok: upstreamOk, reachable: upstreamReachable, status: upstreamStatus, error: upstreamError } = healthProbeState
+  const { ok: upstreamOk, reachable: upstreamReachable, status: upstreamStatus, error: upstreamError, code: upstreamCode, elapsedMs: upstreamLatencyMs } = healthProbeState
   const eventsOk = eventHealth.mux.connected && eventHealth.host.connected
   const readiness = { ok: upstreamOk && eventsOk, upstreamOk, eventsOk }
   const status = readiness.ok ? 'ready' : upstreamReachable ? 'degraded' : 'offline'
@@ -8424,6 +8433,8 @@ async function serveHealth(req, res, url) {
     upstreamStatus,
     upstreamCheckedAt: healthProbeState.checkedAt,
     upstreamChecking: !!healthProbeTask,
+    ...(upstreamCode ? { upstreamCode } : {}),
+    ...(Number.isFinite(upstreamLatencyMs) ? { upstreamLatencyMs } : {}),
     ...(upstreamError ? { upstreamError } : {}),
     events: eventHealth,
     runtime: runtimeState,
@@ -8652,8 +8663,8 @@ function acceptCollectorClient(req, socket, head, kind, device) {
   socket.setNoDelay(true)
   collectorClients[kind].add(socket)
   const streamId = new URL(req.url, 'http://dsh-remote.local').searchParams.get('stream')
-  if (kind === 'mux' && /^[a-f0-9]{32}$/.test(streamId || '')) {
-    const id = continuityKey(req.dshRemoteAuth, streamId)
+  if (/^[a-f0-9]{32}$/.test(streamId || '')) {
+    const id = continuityKey(req.dshRemoteAuth, kind, streamId)
     continuitySockets.set(id, socket)
     socket.once('close', () => { if (continuitySockets.get(id) === socket) continuitySockets.delete(id) })
   }
