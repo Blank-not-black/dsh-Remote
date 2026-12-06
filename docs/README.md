@@ -29,6 +29,8 @@ DSH Remote 把电脑上的 DeepSeek Harness 会话带到手机：查看进度、
 | 找到手机连接入口、了解首次提示与 Better Sidebar 共存 | [更多菜单与连接引导](remote-entry.md) |
 | 查看结构化图表与 HTML 安全预览 | [DSH UI 支持范围](dsh-ui-support.md)、[示例](genui-sample.md) |
 | 评估 HarmonyOS 上的 DSH UI 只读预览 | [HarmonyOS GenUI](genui-harmonyos.md) |
+| 了解 HarmonyOS 图片缓存的主机隔离、迁移与清理 | [HarmonyOS 图片缓存](harmonyos-image-cache.md) |
+| 采集并复制 HarmonyOS 的脱敏排查材料 | [HarmonyOS 排查材料](harmonyos-diagnostics.md) |
 | 查看当前界面与截图来源 | [rc.9 WebUI 与旧版截图库](screenshots/README.md) |
 | 自行构建和签名 HarmonyOS 客户端 | [HarmonyOS 自构建](harmonyos-self-build.md) |
 

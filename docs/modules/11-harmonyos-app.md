@@ -37,12 +37,13 @@
 | `components/CommunityPage.ets`、`services/Community.ets`、`services/CommunityJournal.ets` | 当前主机公告、往期和已读状态、投票与问卷、反馈及提交状态 |
 | `components/AppAboutPage.ets`、`services/AppRelease.ets` | 本机版本和系统 API、独立的鸿蒙发布清单、兼容性检查与对应版本的发布页 |
 | `components/CacheCleanupPage.ets`、`services/CacheUsage.ets`、`services/CacheUsageFormat.ets` | 本机缓存占用、刷新、确认清理与结果反馈；大小格式化、缓存分类和修剪计划为纯逻辑 |
-| `services/ChatImageFormat.ets`、`services/ChatImages.ets` | 会话图引用、草稿图格式检查、系统文件读取与 PixelMap 预览、有界图片缓存 |
+| `services/ChatImageFormat.ets`、`services/ChatImages.ets` | 会话图引用、草稿图格式检查、系统文件读取与 PixelMap 预览、按主机隔离的有界图片缓存（内容寻址、旧扁平缓存一次性迁移、移除主机时清理） |
 | `components/HostFilesPage.ets` | 主机目录、文本与 Markdown 预览、上传与下载进度以及文件选择和保存 |
 | `services/ConnectionStore.ets`、`services/LegacyHosts.ets` | 地址规范化、配对链接、多主机与加密配对保存、旧版主机与连接偏好迁移 |
 | `services/LanDiscovery.ets`、`services/LanDiscoveryProtocol.ets` | 当前 Wi-Fi 的 IPv4 子网广播搜索、回复校验、去重与 6 秒超时；结果只填入地址，不自动连接 |
 | `services/Gateway.ets` | 网关健康检查、Bearer RPC、操作回执、`/api/respond`、WebSocket 握手凭证和长轮询请求 |
-| `components/ConnectionStatusPage.ets`、`services/GatewayStatus.ets` | 连接检测、网关到 DSH 的状态、设备凭据、双通道状态及本机摘要 |
+| `components/ConnectionStatusPage.ets`、`services/GatewayStatus.ets` | 连接检测、网关到 DSH 的状态、设备凭据、双通道状态、本机摘要，以及脱敏排查材料的预览与复制 |
+| `services/Diagnostics.ets` | 排查材料采集与脱敏：白名单字段、错误只留类别、关键错误独立配额、容量与保留上限，文本与 JSON 同源；不含地址、令牌、对话正文和原始错误文案 |
 | `components/UsageStatsPage.ets`、`services/UsageStats.ets` | 最近 7、30、90 日 Token、单日模型与小时明细、网关费用估算 |
 | `components/InsightsPage.ets`、`services/Insights.ets` | 当前会话与主机维度的上下文占用/变化和费用/额度摘要、明细、空态及不可用提示 |
 | `services/PeakSchedule.ets`、`services/PeakReminders.ets`、`services/PeakReminderDevice.ets` | 校验主机峰谷时间表、显示当前峰谷、系统代理提醒与前台通知 |
@@ -178,7 +179,7 @@ HarmonyOS 7 无窗口模拟器验证了前台系统通知、断网缓存、冷�
 
 无窗口模拟器已通过隔离网关验证双通道鉴权、待处理请求重放和撤销、增量回复、单通道失败和恢复期间的消息去重，以及进入后台断开和返回前台重建连接。使用隐去新能力的测试网关验证旧版握手回退。
 
-可以在配对前检测已填写的地址，也可以从已保存主机、会话列表的同步状态或对话内打开「连接状态」。页面显示设备到网关、网关到 DSH 及两段事件通道的状态。确认地址返回 DSH Remote 后，再使用已填写或保存的令牌检查设备权限。已连接时可重新同步会话目录、当前历史和应用事件通道，保留当前草稿。可复制到本机粘贴板的摘要只包含版本、连接方式和状态。
+可以在配对前检测已填写的地址，也可以从已保存主机、会话列表的同步状态或对话内打开「连接状态」。页面显示设备到网关、网关到 DSH 及两段事件通道的状态。确认地址返回 DSH Remote 后，再使用已填写或保存的令牌检查设备权限。已连接时可重新同步会话目录、当前历史和应用事件通道，保留当前草稿。可复制到本机粘贴板的摘要只包含版本、连接方式和状态。页面还提供脱敏的「排查材料」：先预览再复制版本、构建指纹、网关/凭据/双通道/缓存/通知状态与最近操作时间线，不含主机地址、访问令牌、对话正文和原始错误文案。
 
 会话列表的「用量」显示当前网关最近 7、30 或 90 天按北京时间归集的 Token 总量、输入、输出、缓存读取和缓存写入。点一天可以查看当天的模型、峰谷 Token，以及有用量的小时。费用直接使用网关估算，覆盖已计价的模型。模型缺少价格时保留 Token 用量，费用显示「暂无金额」。旧网关缺少接口和所选范围暂无记录各有独立提示。
 
@@ -330,7 +331,7 @@ HarmonyOS 7 无窗口模拟器已通过直连网关验证了纯附件消息、�
 
 HarmonyOS 7 无窗口模拟器验证了系统授予任务、切到后台后继续分段下载和上传、主机核对上传哈希、回到应用后再选择保存位置，以及会话 ZIP 流在后台完成。另验证了取消上传会清理主机暂存分片。实际低速限制、设备后台策略和较早版本的系统通知样式仍需对应真机验收。
 
-从会话列表或连接页的「关于」进入「本地数据」，可查看并清理本机缓存。占用按图片缓存、临时文件和可用的历史缓存分类统计，不含系统数据库索引等开销；可刷新、单独清理每一类或清理全部。图片缓存按附件内容寻址保存在应用私有 `cacheDir`，会话中再次查看同一图片时直接复用；单个文件不超过 3 MiB，写入后按最近使用修剪到合计最多 64 MiB、200 项，并淘汰超过 30 天未使用的旧图。临时文件对应尚未完成的下载、上传和会话 ZIP 暂存（`host-file-*`、`host-upload-*`、`session-export-*`）。清理只删除本机缓存，保留已保存主机、连接凭据、偏好及当前草稿；清理期间进行中的传输可能中断。历史缓存尚未移植：页面仅在该功能注册探测接口或写入 `filesDir/history-cache` 时显示历史类别。清理结果在页面和系统提示中反馈，读取或清理失败显示可读提示。
+从会话列表或连接页的「关于」进入「本地数据」，可查看并清理本机缓存。占用按图片缓存、临时文件和可用的历史缓存分类统计，不含系统数据库索引等开销；可刷新、单独清理每一类或清理全部。图片缓存按附件内容寻址、按主机隔离保存在应用私有 `cacheDir/chat-images/<hostKey>`（目录名由主机标识哈希得到，不含地址或令牌），会话中再次查看同一图片时直接复用；旧版扁平缓存会在首次访问时一次性迁入当前活动主机，移除主机时清理该主机目录、其它主机不受影响；单个文件不超过 3 MiB，每个主机按最近使用修剪到合计最多 64 MiB、200 项，并淘汰超过 30 天未使用的旧图。临时文件对应尚未完成的下载、上传和会话 ZIP 暂存（`host-file-*`、`host-upload-*`、`session-export-*`）。清理只删除本机缓存，保留已保存主机、连接凭据、偏好及当前草稿；清理期间进行中的传输可能中断，正在查看的图片会回退向主机重新读取。历史缓存尚未移植：页面仅在该功能注册探测接口或写入 `filesDir/history-cache` 时显示历史类别。清理结果在页面和系统提示中反馈，读取或清理失败显示可读提示。
 
 `com.dshremote.app` 使用系统 ArkTS/ArkUI 与 SDK，侧载分发。提供手机和宽屏布局及主要远程会话能力；各端功能存在明确差异，不宣称全面对齐 Android。原长篇模块中的日期记录和技术演进保留在[开发历史](../archive/harmonyos-development-history.md)。
 
@@ -406,7 +407,7 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 
 `tests/harmonyos-history-cache.test.js` 同样在 Node 中擦除类型后执行 `services/HistoryCache.ets`，覆盖缓存键指纹、SHA-256 向量、事件投影/裁剪、按 seq 合并去重、单会话/总量裁剪与索引 LRU/过期；不执行真实文件 IO，也不验证 ArkUI 渲染和真机弱网。缓存优先渲染仍需在模拟器或真机上以「先产生缓存 → 断网冷启动 → 恢复网络校正」验收。
 
-`tests/harmonyos-cache-cleanup.test.js` 在 Node 中擦除类型后验证缓存大小格式化、临时文件分类、图片缓存文件名和修剪计划；本轮 `hvigorw assembleHap` 构建通过，未安装到模拟器或真机。
+`tests/harmonyos-cache-cleanup.test.js` 在 Node 中擦除类型后验证缓存大小格式化、临时文件分类、图片缓存文件名和修剪计划；`tests/harmonyos-image-cache-host.test.js` 另外覆盖主机键派生、按主机目录隔离、旧扁平缓存迁移计划（冲突/非法名/幂等）和按主机修剪；`tests/harmonyos-diagnostics.test.js` 覆盖排查材料的脱敏（地址、令牌、正文、原始错误都不出现）、容量与关键错误保留、文本/JSON 同源和源码约束。本轮 `hvigorw assembleHap` 构建通过，未安装到模拟器或真机做文件系统与渲染验收。
 
 最新关于页源码改动没有在本轮构建/真机验证；2026-10-02/03 及更早构建与实机记录见历史。后续需要重测手机/平板布局、A→B→A、改令牌、重试确认、后台、通知、相机/ASR权限、大文件与深色。
 
@@ -426,13 +427,13 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 
 - 缓存不保存会话列表、投影（计划/目标/接续）与图片二进制；离线打开会话时这些信息仍缺省，等待主机恢复。
 
-- 「本地数据」清理图片缓存、传输暂存，并识别 `<filesDir>/history-cache` 的历史缓存；图片缓存不按连接身份隔离，移除主机不会自动清该主机图片，需用户手动清理。`CacheUsage` 预留 `registerHistoryCacheProbe`，后续可把其他缓存类别接入。
+- 「本地数据」清理图片缓存、传输暂存，并识别 `<filesDir>/history-cache` 的历史缓存；图片缓存按主机隔离，移除主机时自动清理该主机目录并保留其它主机的缓存；旧版扁平缓存一次性迁入迁移时所在的主机（内容寻址，需要时自动重新向主机取图）。`CacheUsage` 预留 `registerHistoryCacheProbe`，后续可把其他缓存类别接入。
 
 - `harmonyos-next` 的 DSH UI 只读子集（`services/GenUi.ets`、`components/GenUiView.ets`）已作为已闭合 `dsh-ui` 围栏（`dsh-ui`/`json dsh-ui`/`dsh-ui json`）的默认渲染器接入 `MarkdownView`：聊天消息、历史计划、计划审批正文（`PlanQuestion`）与主机文件预览自动生效，插件 README 传 `richContent: false`，GenUI 与旧 dsh-ui/HTML 只读预览一起关闭（对应 Web）；未闭合围栏保持源码，已闭合围栏流式期间同样渲染，预览器可在预览/源码之间切换。只覆盖文本/卡片/网格/列表/键值/指标/进度等安全子集；图表、表格、`tabs`、图片与动作回传仍未移植，未知组件回退原文，见 [HarmonyOS GenUI](../genui-harmonyos.md)。旧的 dsh-ui 只读预览（`DshUiPreview.ets`，会把 table/tabs/diff 等渲染成文本块）仍用于 HTML（`richContent` 开启时）；未闭合围栏与 `richContent: false` 回退源码，其真机观感尚未验收。
 
 - 新手引导本轮只做了 `hvigorw assembleHap` 构建与 `tests/harmonyos-onboarding.test.js` 的纯状态机测试，未在无窗口模拟器或真机走查卡片布局、收起和滚动；完成判定依赖的 `connected`/历史加载/发送回执路径是既有代码，未单独做端到端联调。
 
-- 引导第 7 步的「AI 排查」在鸿蒙端没有对应面板，暂用只读「连接状态」替代；第 3 步的示例草稿填入未移植，避免改写用户草稿。后续如接入 AI 排查或示例草稿，需要同步更新步骤说明与测试。
+- 引导第 7 步的只读诊断入口打开「连接状态」：页面已提供脱敏排查材料的预览与复制（版本、构建指纹、网关/凭据/通道/缓存/通知状态与操作时间线），但不会自动创建 AI 排查会话——「AI 排查问题」仍由 Web/Android 端发起，鸿蒙端只提供可粘贴的材料。第 3 步的示例草稿填入未移植，避免改写用户草稿。后续如接入 AI 排查会话或示例草稿，需要同步更新步骤说明与测试。
 
 - 长按插队与队列单条插队的语义已按 Web 0.8 对齐（繁忙时运行状态或排队条目、单条确认、不自动降级、长按/轻点单一提交），但本轮只用 Node 单元测试和 `hvigorw assembleHap` 验证，未做无窗口模拟器/真机交互验收。
 

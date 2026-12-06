@@ -26,6 +26,8 @@
 | 管理/公告/更新/设备 | `doctor-ui.test.js`、`device-keys*`、`announcement-poll-ui.test.js`、`app-gateway-version-ui.test.js` |
 | 模型配置 | `model-settings.test.js`、`harmonyos-model-provider.test.js` |
 | Markdown、统计、转写、通知 | `md.test.js`、`stats.test.js`、`transcribe-core.test.js`、`mobile-select-peak-reminder.test.js`、`asr-test-ui.test.js` |
+| 后台轮询增量补齐、去重与身份切换 | `pending-notifications.test.js`、`android-background.test.js`、`gateway.test.js` |
+| HarmonyOS 图片缓存隔离、排查材料与 GenUI | `harmonyos-image-cache-host.test.js`、`harmonyos-diagnostics.test.js`、`harmonyos-genui.test.js`、`harmonyos-chat-images.test.js` |
 
 ## 3. 当前功能
 
