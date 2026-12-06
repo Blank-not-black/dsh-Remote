@@ -22,6 +22,11 @@
     if(entries[low]?.seq===entry.seq)entries[low]=entry
     else entries.splice(low,0,entry)
   }
+  function activityGroupKey(entry) {
+    const group = entry?.view?.activityGroup
+    return group && globalThis.DshActivity?.groupKey?.(group)
+  }
+
   class HistoryView {
     constructor(box, options) {
       this.box=box; this.options=options; this.entries=[]; this.start=0; this.end=0; this.nodes=new Map(); this.disclosures=new Map(); this.reading=false; this.suppress=false; this.frame=0; this.pendingOlder=false
@@ -60,7 +65,7 @@
         if(node.hidden)continue
         const row=node.getBoundingClientRect()
         if(row.bottom<bounds.top+1)continue
-        const anchor={seq:Number(node.dataset.historySeq),top:row.top,scrollTop:box.scrollTop}
+        const anchor={seq:Number(node.dataset.historySeq),node,top:row.top,scrollTop:box.scrollTop}
         // Within a tall group, use the visible tool/reasoning heading as the anchor.
         for(const summary of node.querySelectorAll('details[data-activity-key] > summary')){
           const rect=summary.getBoundingClientRect()
@@ -90,24 +95,37 @@
       // Real position wins over the intent flag: never snap a reader back to the tail just
       // because a layout scroll cleared `reading` while new content arrived.
       const wasAtBottom=this.atBottom
-      const anchor=this.anchor(), oldStart=this.entries[this.start]?.seq, oldEnd=this.entries[Math.max(this.start,this.end-1)]?.seq
+      const anchor=this.anchor(), oldStart=this.entries[this.start], oldEnd=this.entries[Math.max(this.start,this.end-1)]
+      const anchoredEntry=anchor && this.entries.find(entry=>entry.seq===anchor.seq)
+      const positionOf = old => {
+        if (!old) return -1
+        const key = activityGroupKey(old)
+        return key ? entries.findIndex(entry => activityGroupKey(entry) === key) : entries.findIndex(entry => entry.seq === old.seq)
+      }
       this.entries=entries.slice(); this.hasMore=hasMore; this.loading=loading
       if(reset || !this.end){this.end=entries.length;this.start=Math.max(0,this.end-WINDOW_SIZE);this.reading=false}
       else if(!this.reading && this.end>=this.previousLength){
         this.end=entries.length;this.start=Math.max(0,this.end-WINDOW_SIZE)
         // Appending to a full window must not evict its visible anchor.
         if(!wasAtBottom&&anchor){
-          const position=entries.findIndex(entry=>entry.seq===anchor.seq)
+          const position=positionOf(anchoredEntry)
           if(position>=0&&position<this.start){
-            this.start=Math.max(0,entries.findIndex(entry=>entry.seq===oldStart))
+            this.start=Math.max(0,positionOf(oldStart))
             this.reading=true
           }
         }
       }
       else {
-        let start=entries.findIndex(e=>e.seq===oldStart),end=entries.findIndex(e=>e.seq===oldEnd)
-        if(start<0)start=anchor?entries.findIndex(e=>e.seq===anchor.seq):0
-        this.start=Math.max(0,start-(this.pendingOlder?WINDOW_STEP:0));this.end=Math.min(entries.length,Math.max(this.start+1,end+1,this.start+Math.min(WINDOW_SIZE,oldWidth)))
+        let start=positionOf(oldStart),end=positionOf(oldEnd)
+        if(start<0)start=positionOf(anchoredEntry)
+        this.start=Math.max(0,start-(this.pendingOlder?WINDOW_STEP:0))
+        // A completed turn can add a summary ahead of the open live row. Keep the
+        // row in the window when both it and the viewport anchor still fit.
+        const startToKeepEnd = end + 1 - WINDOW_SIZE
+        if (!this.pendingOlder && startToKeepEnd > this.start && activityGroupKey(oldEnd) && positionOf(anchoredEntry) >= startToKeepEnd) {
+          this.start = startToKeepEnd
+        }
+        this.end=Math.min(entries.length,Math.max(this.start+1,end+1,this.start+Math.min(WINDOW_SIZE,oldWidth)))
       }
       this.previousLength=entries.length
       this.emptyLabel=emptyLabel
@@ -153,6 +171,8 @@
       let changed=rangeKey!==this.lastRange || this.live.innerHTML!==this.liveHtml
       this.lastRange=rangeKey
       this.renderErrors=0
+      const previousGroups = new Map()
+      for (const cached of this.nodes.values()) if (cached.groupKey) previousGroups.set(cached.groupKey, cached)
       for(const entry of slice) {
         // Hidden events render an empty string; keeping their node would leave dead gaps.
         let key=null,cached=this.nodes.get(entry.seq),html,failed=false
@@ -161,7 +181,28 @@
         if(key!=null&&cached?.key===key){desired.push(cached.node);continue}
         try{html=this.options.html(entry);if(key==null)key=signature(entry)}catch(error){failed=true;this.renderErrors++;key='render-error';globalThis.DshDiagnostics?.record('history.row',{phase:'failed',...globalThis.DshDiagnostics.errorFacts(error),category:'render'})}
         if(!html&&!failed){if(this.nodes.delete(entry.seq))changed=true;continue}
-        if(!cached || cached.key!==key){changed=true;const node=document.createElement('div');node.className='history-entry';node.dataset.historySeq=String(entry.seq);if(failed)node.textContent=this.options.errorLabel?.()||'This message could not be displayed. Retry loading history.';else{node.innerHTML=html;this.restoreDisclosures(node)}cached={key,node};this.nodes.set(entry.seq,cached)}
+        if (!cached || cached.key !== key) {
+          changed = true
+          let node = document.createElement('div')
+          node.className = 'history-entry'
+          const group = entry.view?.activityGroup
+          const groupKey = !failed && activityGroupKey(entry)
+          if (failed) node.textContent = this.options.errorLabel?.() || 'This message could not be displayed. Retry loading history.'
+          else {
+            node.innerHTML = html
+            const previous = groupKey && previousGroups.get(groupKey)
+            if (previous) {
+              // The live row can receive a durable sequence when the final message arrives.
+              globalThis.DshActivity.updateGroup(previous.node.firstElementChild, node.firstElementChild, previous.group, group)
+              node = previous.node
+              previousGroups.delete(groupKey)
+            }
+            this.restoreDisclosures(node)
+          }
+          node.dataset.historySeq = String(entry.seq)
+          cached = { key, node, groupKey, group }
+          this.nodes.set(entry.seq, cached)
+        }
         desired.push(cached.node)
       }
       this.more.hidden=this.start===0&&!this.hasMore
@@ -180,7 +221,7 @@
       if(this.live.parentNode!==box)box.append(this.live)
       if(bottom)box.scrollTop=box.scrollHeight
       else if(anchor){
-        const current=this.nodes.get(anchor.seq)?.node
+        const current=anchor.node?.parentNode===box ? anchor.node : this.nodes.get(anchor.seq)?.node
         let summary
         if(anchor.activity){
           for(const heading of (current||box).querySelectorAll('details[data-activity-key] > summary')){
