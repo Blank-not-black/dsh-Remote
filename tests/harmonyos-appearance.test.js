@@ -1,0 +1,197 @@
+'use strict'
+
+const assert = require('node:assert/strict')
+const { readFileSync } = require('node:fs')
+const { stripTypeScriptTypes } = require('node:module')
+const { join } = require('node:path')
+const test = require('node:test')
+
+const project = join(__dirname, '../harmonyos-next')
+const root = join(project, 'entry/src/main/ets')
+const read = name => readFileSync(join(root, name), 'utf8')
+
+// Appearance.ets 的模块级数据必须保持纯逻辑：$r 只在 palette('') 回退到原生色时才被访问。
+// 这里给 Node 一个最小 $r 桩，加载的是真实源码而不是副本。
+globalThis.$r = name => name
+const loadAppearance = () => import('data:text/javascript,' + encodeURIComponent(
+  stripTypeScriptTypes(read('services/Appearance.ets'))))
+
+const page = read('pages/Index.ets')
+const nav = read('services/PrimaryNav.ets')
+const store = read('services/AppearanceStore.ets')
+const appearancePage = read('components/AppearancePage.ets')
+const backdrop = read('components/SkinBackdrop.ets')
+
+function count(source, needle) {
+  let total = 0
+  let index = source.indexOf(needle)
+  while (index !== -1) {
+    total++
+    index = source.indexOf(needle, index + needle.length)
+  }
+  return total
+}
+
+test('HarmonyOS ships 14 unique skins and a finish for every one of them', async () => {
+  const appearance = await loadAppearance()
+  assert.equal(appearance.SKINS.length, 14)
+  const ids = appearance.SKINS.map(skin => skin.id)
+  assert.equal(new Set(ids).size, ids.length, 'skin ids must stay unique')
+  assert.ok(ids.includes('default'))
+  for (const id of ids) {
+    const finish = appearance.skinFinish(id)
+    assert.ok(finish, `missing finish for ${id}`)
+    assert.equal(finish.id, id)
+    assert.match(finish.wash, /^#[0-9A-Fa-f]{6}$/)
+    assert.match(finish.paper, /^#[0-9A-Fa-f]{6}$/)
+    assert.match(finish.line, /^#[0-9A-Fa-f]{6}$/)
+    assert.ok(finish.radius > 0)
+  }
+  assert.equal(appearance.skinFinish('missing'), undefined)
+  assert.equal(appearance.findSkin('missing'), undefined)
+  assert.equal(appearance.findSkin('fish').label, '蓝色大肥鱼')
+})
+
+test('PALETTE_KEY stays stable and every skin palette exposes all semantic slots', async () => {
+  const appearance = await loadAppearance()
+  assert.equal(appearance.PALETTE_KEY, 'dsh_remote_palette')
+  const slots = ['canvas', 'surface', 'ink', 'muted', 'accent', 'accentText', 'onAccent', 'bubble',
+    'card', 'article', 'glass', 'navGlass', 'navInk', 'navAccent', 'navSelection', 'line']
+  for (const skin of appearance.SKINS) {
+    const value = appearance.palette(skin.id)
+    for (const slot of slots) assert.ok(value[slot], `${skin.id}.${slot} must be set`)
+    assert.equal(value.canvas, skin.canvas)
+    assert.equal(value.accent, skin.accent)
+    assert.match(String(value.bubble), /^#26[0-9A-Fa-f]{6}$/, 'bubble keeps a 15% accent wash')
+    assert.match(String(value.card), /^#E8[0-9A-Fa-f]{6}$/)
+    assert.match(String(value.line), /^#[0-9A-Fa-f]{6}$/)
+  }
+})
+
+test('palette() falls back to the native resource palette for empty or unknown ids', async () => {
+  const appearance = await loadAppearance()
+  const fallback = appearance.palette('')
+  assert.equal(fallback.canvas, 'app.color.canvas')
+  assert.equal(fallback.surface, 'app.color.surface')
+  assert.equal(fallback.ink, 'app.color.ink')
+  assert.equal(fallback.navGlass, 'app.color.surface')
+  assert.deepEqual(appearance.palette('unknown-skin'), fallback)
+  const theme = appearance.appearanceTheme('')
+  assert.equal(theme.colors.backgroundPrimary, 'app.color.canvas')
+  assert.equal(theme.colors.fontPrimary, 'app.color.ink')
+})
+
+test('validPalette() only accepts a registered skin id and normalises everything else', async () => {
+  const appearance = await loadAppearance()
+  assert.equal(appearance.validPalette(''), 'default')
+  assert.equal(appearance.validPalette('nope'), 'default')
+  assert.equal(appearance.validPalette('x'.repeat(65)), 'default')
+  assert.equal(appearance.validPalette('x'.repeat(4096)), 'default')
+  assert.equal(appearance.validPalette(undefined), 'default')
+  assert.equal(appearance.validPalette(42), 'default')
+  for (const skin of appearance.SKINS) assert.equal(appearance.validPalette(skin.id), skin.id)
+})
+
+test('AppearanceStore persists PALETTE_KEY in preferences and normalises loaded values', () => {
+  assert.match(store, /import \{ preferences \} from '@kit\.ArkData'/)
+  assert.match(store, /import \{ PALETTE_KEY, validPalette \} from '\.\/Appearance'/)
+  assert.match(store, /storage\.get\(PALETTE_KEY, ''\)/)
+  assert.match(store, /storage\.put\(PALETTE_KEY, next\)/)
+  assert.match(store, /storage\.flush\(\)/)
+  assert.match(store, /return validPalette\(typeof value === 'string' \? value : ''\)/)
+  assert.match(store, /return 'default'/)
+})
+
+test('Index.ets restores, applies and persists the selected skin without restarting', () => {
+  assert.match(page, /new AppearanceStore\(context\)/)
+  assert.match(page, /void this\.restoreAppearance\(\)/)
+  assert.match(page, /await store\.load\(\)/)
+  assert.match(page, /const id = validPalette\(await store\.load\(\)\)/)
+  assert.match(page, /AppStorage\.setOrCreate\(PALETTE_KEY, next\)/)
+  assert.match(page, /animateTo\(\{ duration: 220, curve: Curve\.EaseOut \}/)
+  assert.ok(count(page, 'validPalette(') >= 2, 'both startup and selection go through validPalette')
+  assert.match(page, /AppearancePage\(\{ onExit: \(\) => this\.closeAppearance\(\),/)
+  assert.match(page, /\.id\(APPEARANCE_ENTRY\.controlId\)/)
+  assert.match(page, /this\.openMoreEntry\('appearance'\)/)
+})
+
+test('the ability sets the skin as the system default theme before the first frame', () => {
+  const ability = read('entryability/EntryAbility.ets')
+  assert.match(ability, /ThemeControl\.setDefaultTheme\(appearanceTheme\(id\)\)/)
+  assert.match(ability, /new AppearanceStore\(this\.context\)\.load\(\)/)
+  assert.match(ability, /AppStorage\.setOrCreate\(PALETTE_KEY, id\)/)
+  // 主题必须在 loadContent 之前设置，否则系统默认按钮不会跟随皮肤。
+  assert.ok(ability.indexOf('setDefaultTheme') < ability.indexOf("stage.loadContent('pages/Index')"), 'theme must precede loadContent')
+  assert.match(ability, /stage\.loadContent\('pages\/Index'\)/)
+})
+test('the entry shell renders SkinBackdrop below content and never blocks taps', () => {
+  assert.match(page, /SkinBackdrop\(\{ skinId: this\.paletteId, showArtwork: this\.backdropArtwork\(\),/)
+  assert.match(page, /private backdropArtwork\(\): boolean/)
+  assert.match(page, /private backdropQuiet\(\): boolean/)
+  assert.match(backdrop, /hitTestBehavior\(HitTestMode\.None\)/)
+  assert.match(backdrop, /backgroundColor\(palette\(this\.skinId\)\.canvas\)/)
+  assert.match(backdrop, /\.backgroundBlurStyle|linearGradient/)
+  assert.match(backdrop, /no-hide-descendants/)
+})
+
+test('the tab bar, wide rail, chat header and composer use frosted translucent surfaces', () => {
+  const tabBar = page.slice(page.indexOf('private primaryTabBar()'), page.indexOf('private primaryRail()'))
+  const rail = page.slice(page.indexOf('private primaryRail()'), page.indexOf('private filesEntry()'))
+  const conversation = page.slice(page.indexOf('private conversation()'), page.indexOf('private primaryShell()'))
+  for (const [name, source] of [['tab bar', tabBar], ['wide rail', rail], ['conversation', conversation]]) {
+    assert.match(source, /palette\(this\.paletteId\)\.(navGlass|glass)/, `${name} needs a glass background`)
+    assert.match(source, /backgroundBlurStyle\(BlurStyle\.COMPONENT_(THICK|REGULAR), \{ colorMode: this\.blurMode\(\) \}\)/, `${name} needs a skin-aware blur style`)
+  }
+  assert.ok(count(conversation, 'backgroundBlurStyle(') >= 2, 'chat header and composer are both frosted')
+  assert.match(conversation, /\.id\('composer'\)/)
+  assert.match(conversation, /\.placeholderColor\(palette\(this\.paletteId\)\.muted\)/)
+})
+
+test('entry switches and new rows use restrained native animations', () => {
+  assert.match(page, /animateTo\(\{ duration: 200, curve: Curve\.EaseOut \}, \(\) => this\.selectPrimaryTab\(entry\)\)/)
+  assert.match(page, /TransitionEffect\.OPACITY\.combine\(TransitionEffect\.translate/)
+  assert.match(page, /private entryTransition\(\): TransitionEffect/)
+  assert.match(page, /\.transition\(TransitionEffect\.OPACITY\.animation\(\{ duration: 200, curve: Curve\.EaseOut \}\)\)/)
+  assert.match(page, /clickEffect\(\{ level: ClickEffectLevel\.LIGHT/)
+  assert.doesNotMatch(page, /infinite|repeat: true|setInterval/)
+})
+
+test('the appearance page exposes stable uitest ids and its own skin backdrop', () => {
+  assert.match(appearancePage, /\.id\('appearance_page'\)/)
+  assert.match(appearancePage, /\.id\('appearance_skin_' \+ skin\.id\)/)
+  assert.match(appearancePage, /SkinBackdrop\(\{ skinId: this\.paletteId/)
+  assert.match(appearancePage, /ForEach\(SKINS, \(skin: Skin\) =>/)
+  assert.match(appearancePage, /palette\(this\.paletteId\)\./)
+  assert.match(page, /AppearancePage\(\{/)
+})
+
+test('the 更多 page routes the appearance entry without reshuffling the existing groups', () => {
+  assert.match(nav, /controlId: 'open_appearance'/)
+  assert.match(nav, /key: 'appearance'/)
+  const settingsGroup = nav.slice(nav.indexOf("key: 'settings'"), nav.indexOf('export const APPEARANCE_ENTRY'))
+  assert.doesNotMatch(settingsGroup, /appearance/, 'existing 设置 group order must stay unchanged')
+
+  // 与 nav3 同法：擦除类型后直接执行纯逻辑。
+  const source = nav.replace(/\bexport /g, '')
+  const loaded = Function('return ' + stripTypeScriptTypes(`(function () {
+    ${source}
+    return { MORE_GROUPS, APPEARANCE_ENTRY, moreEntryByKey, moreControlIds };
+  })()`))()
+  assert.equal(loaded.APPEARANCE_ENTRY.controlId, 'open_appearance')
+  assert.equal(loaded.APPEARANCE_ENTRY.key, 'appearance')
+  assert.equal(loaded.moreEntryByKey('appearance').controlId, 'open_appearance')
+  assert.ok(loaded.moreControlIds().includes('open_appearance'))
+  assert.deepEqual(loaded.MORE_GROUPS.map(group => group.key), ['host', 'extend', 'settings'])
+  assert.deepEqual(loaded.MORE_GROUPS[2].entries.map(entry => entry.key), ['notifications', 'about'])
+})
+
+test('the skin work keeps zero new runtime dependencies', () => {
+  for (const file of ['oh-package.json5', 'entry/oh-package.json5']) {
+    const source = readFileSync(join(project, file), 'utf8')
+    assert.match(source, /"dependencies":\s*\{\s*\}/, `${file} dependencies must stay empty`)
+  }
+})
+
+
+
+

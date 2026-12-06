@@ -1,5 +1,6 @@
 import { GENUI_EMPTY_NODE, GenUiDocument, GenUiNode, GenUiPair, emptyGenUiDocument, parseGenUi } from '../services/GenUi';
 import { copyDeviceText } from '../services/Clipboard';
+import { PALETTE_KEY, palette } from '../services/Appearance';
 
 /**
  * DSH UI（GenUI）只读渲染器。
@@ -14,6 +15,7 @@ import { copyDeviceText } from '../services/Clipboard';
 
 @Component
 struct GenUiBlock {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   node: GenUiNode = GENUI_EMPTY_NODE;
   depth: number = 0;
 
@@ -82,17 +84,17 @@ struct GenUiBlock {
     Column({ space: 6 }) {
       ForEach(this.node.items, (child: GenUiNode, index: number) => {
         Row({ space: 8 }) {
-          Text('•').fontSize(14).fontColor($r('app.color.muted'))
+          Text('•').fontSize(14).fontColor(palette(this.paletteId).muted)
           Column({ space: 2 }) {
             if (child.label) {
-              Text(child.label).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+              Text(child.label).fontSize(14).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
                 .width('100%').wordBreak(WordBreak.BREAK_WORD)
             }
             if (child.text) {
-              Text(child.text).fontSize(14).fontColor($r('app.color.ink')).width('100%')
+              Text(child.text).fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
                 .wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
             }
-            if (child.subtitle) Text(child.subtitle).fontSize(12).fontColor($r('app.color.muted'))
+            if (child.subtitle) Text(child.subtitle).fontSize(12).fontColor(palette(this.paletteId).muted)
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         }.width('100%').alignItems(VerticalAlign.Top)
       }, (child: GenUiNode, index: number) => this.childKey('l', child, index))
@@ -104,9 +106,9 @@ struct GenUiBlock {
     Column({ space: 4 }) {
       ForEach(this.node.pairs, (pair: GenUiPair, index: number) => {
         Row({ space: 8 }) {
-          Text(pair.key).fontSize(13).fontColor($r('app.color.muted')).width('40%')
+          Text(pair.key).fontSize(13).fontColor(palette(this.paletteId).muted).width('40%')
             .wordBreak(WordBreak.BREAK_WORD)
-          Text(pair.value).fontSize(13).fontColor($r('app.color.ink')).layoutWeight(1)
+          Text(pair.value).fontSize(13).fontColor(palette(this.paletteId).ink).layoutWeight(1)
             .wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
         }.width('100%').alignItems(VerticalAlign.Top)
       }, (pair: GenUiPair, index: number) => 'p' + index + ':' + pair.key + ':' + pair.value)
@@ -117,21 +119,21 @@ struct GenUiBlock {
     if (this.node.kind === 'text') {
       Text(this.node.text).fontSize(this.textSize())
         .fontWeight(this.node.level > 0 ? FontWeight.Bold : FontWeight.Normal)
-        .fontColor($r('app.color.ink')).width('100%').wordBreak(WordBreak.BREAK_WORD)
+        .fontColor(palette(this.paletteId).ink).width('100%').wordBreak(WordBreak.BREAK_WORD)
         .copyOption(CopyOptions.LocalDevice)
     } else if (this.node.kind === 'card') {
       Column({ space: 8 }) {
         if (this.node.title) {
-          Text(this.node.title).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+          Text(this.node.title).fontSize(15).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
             .width('100%').wordBreak(WordBreak.BREAK_WORD)
         }
         this.children()
-      }.width('100%').padding(10).borderRadius(10).backgroundColor($r('app.color.canvas'))
-        .border({ width: 1, color: $r('app.color.bubble') }).alignItems(HorizontalAlign.Start)
+      }.width('100%').padding(10).borderRadius(10).backgroundColor(palette(this.paletteId).canvas)
+        .border({ width: 1, color: palette(this.paletteId).bubble }).alignItems(HorizontalAlign.Start)
     } else if (this.node.kind === 'grid') {
       Column({ space: 8 }) {
         if (this.node.title) {
-          Text(this.node.title).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+          Text(this.node.title).fontSize(15).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
             .width('100%')
         }
         this.cells()
@@ -140,7 +142,7 @@ struct GenUiBlock {
       // 手机窄屏按列堆叠，避免行内容被挤成不可读的一行。
       Column({ space: 8 }) {
         if (this.node.title) {
-          Text(this.node.title).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+          Text(this.node.title).fontSize(15).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
             .width('100%')
         }
         this.children()
@@ -148,7 +150,7 @@ struct GenUiBlock {
     } else if (this.node.kind === 'list') {
       Column({ space: 6 }) {
         if (this.node.title) {
-          Text(this.node.title).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+          Text(this.node.title).fontSize(15).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
             .width('100%')
         }
         this.listItems()
@@ -156,7 +158,7 @@ struct GenUiBlock {
     } else if (this.node.kind === 'keyvalue') {
       Column({ space: 6 }) {
         if (this.node.title) {
-          Text(this.node.title).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+          Text(this.node.title).fontSize(15).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
             .width('100%')
         }
         this.pairs()
@@ -164,73 +166,73 @@ struct GenUiBlock {
     } else if (this.node.kind === 'stat') {
       Column({ space: 3 }) {
         if (this.node.title) {
-          Text(this.node.title).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+          Text(this.node.title).fontSize(13).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
             .width('100%').wordBreak(WordBreak.BREAK_WORD)
         }
         if (this.node.label) {
-          Text(this.node.label).fontSize(12).fontColor($r('app.color.muted')).width('100%')
+          Text(this.node.label).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
             .wordBreak(WordBreak.BREAK_WORD)
         }
         if (this.node.value) {
-          Text(this.node.value).fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+          Text(this.node.value).fontSize(24).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
             .width('100%').wordBreak(WordBreak.BREAK_WORD)
         }
         if (this.node.delta) {
-          Text(this.node.delta).fontSize(12).fontColor($r('app.color.muted')).width('100%')
+          Text(this.node.delta).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
             .wordBreak(WordBreak.BREAK_WORD)
         }
         if (this.node.subtitle) {
-          Text(this.node.subtitle).fontSize(12).fontColor($r('app.color.muted')).width('100%')
+          Text(this.node.subtitle).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
             .wordBreak(WordBreak.BREAK_WORD)
         }
-      }.width('100%').padding(10).borderRadius(10).backgroundColor($r('app.color.bubble'))
+      }.width('100%').padding(10).borderRadius(10).backgroundColor(palette(this.paletteId).bubble)
         .alignItems(HorizontalAlign.Start)
     } else if (this.node.kind === 'progress') {
       Column({ space: 5 }) {
         if (this.node.label) {
-          Text(this.node.label).fontSize(13).fontColor($r('app.color.ink')).width('100%')
+          Text(this.node.label).fontSize(13).fontColor(palette(this.paletteId).ink).width('100%')
             .wordBreak(WordBreak.BREAK_WORD)
         }
         Progress({ value: this.node.percent, total: 100, type: ProgressType.Linear }).width('100%')
-        Text(this.progressLabel()).fontSize(12).fontColor($r('app.color.muted'))
+        Text(this.progressLabel()).fontSize(12).fontColor(palette(this.paletteId).muted)
       }.width('100%').alignItems(HorizontalAlign.Start)
     } else if (this.node.kind === 'badge') {
-      Text(this.node.label).fontSize(12).fontColor($r('app.color.ink'))
+      Text(this.node.label).fontSize(12).fontColor(palette(this.paletteId).ink)
         .padding({ left: 9, right: 9, top: 2, bottom: 2 }).borderRadius(20)
-        .border({ width: 1, color: $r('app.color.bubble') })
+        .border({ width: 1, color: palette(this.paletteId).bubble })
     } else if (this.node.kind === 'callout') {
       Column({ space: 4 }) {
         if (this.node.title) {
-          Text(this.node.title).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+          Text(this.node.title).fontSize(14).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
             .width('100%').wordBreak(WordBreak.BREAK_WORD)
         }
         if (this.node.text) {
-          Text(this.node.text).fontSize(14).fontColor($r('app.color.ink')).width('100%')
+          Text(this.node.text).fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
             .wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
         }
       }.width('100%').padding({ left: 10, right: 10, top: 8, bottom: 8 })
-        .border({ width: { left: 3 }, color: $r('app.color.accent') }).alignItems(HorizontalAlign.Start)
+        .border({ width: { left: 3 }, color: palette(this.paletteId).accent }).alignItems(HorizontalAlign.Start)
     } else if (this.node.kind === 'code') {
       Scroll() {
-        Text(this.node.text).fontSize(13).fontFamily('monospace').fontColor($r('app.color.ink'))
+        Text(this.node.text).fontSize(13).fontFamily('monospace').fontColor(palette(this.paletteId).ink)
           .lineHeight(20).padding(10).copyOption(CopyOptions.LocalDevice)
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%')
-        .align(Alignment.TopStart).borderRadius(8).backgroundColor($r('app.color.canvas'))
+        .align(Alignment.TopStart).borderRadius(8).backgroundColor(palette(this.paletteId).canvas)
     } else if (this.node.kind === 'divider') {
-      Divider().color($r('app.color.bubble')).width('100%')
+      Divider().color(palette(this.paletteId).bubble).width('100%')
     } else if (this.node.kind === 'spacer') {
       Column().height(12).width('100%')
     } else if (this.node.kind === 'item') {
       Column({ space: 2 }) {
         if (this.node.label) {
-          Text(this.node.label).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+          Text(this.node.label).fontSize(14).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
             .width('100%').wordBreak(WordBreak.BREAK_WORD)
         }
         if (this.node.text) {
-          Text(this.node.text).fontSize(14).fontColor($r('app.color.ink')).width('100%')
+          Text(this.node.text).fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
             .wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
         }
-        if (this.node.subtitle) Text(this.node.subtitle).fontSize(12).fontColor($r('app.color.muted'))
+        if (this.node.subtitle) Text(this.node.subtitle).fontSize(12).fontColor(palette(this.paletteId).muted)
       }.width('100%').alignItems(HorizontalAlign.Start)
     } else {
       // 未支持组件与解析异常都保留原文，不做任何动作。
@@ -238,7 +240,7 @@ struct GenUiBlock {
         Text(this.node.reason ? '暂不支持 / Unsupported: ' + this.node.reason : '暂不支持 / Unsupported')
           .fontSize(12).fontColor($r('app.color.danger')).width('100%').wordBreak(WordBreak.BREAK_WORD)
         if (this.node.text) {
-          Text(this.node.text).fontSize(12).fontFamily('monospace').fontColor($r('app.color.muted'))
+          Text(this.node.text).fontSize(12).fontFamily('monospace').fontColor(palette(this.paletteId).muted)
             .width('100%').wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
         }
       }.width('100%').padding({ left: 8 }).border({ width: { left: 2 }, color: $r('app.color.danger') })
@@ -249,6 +251,7 @@ struct GenUiBlock {
 
 @Component
 export struct GenUiView {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop @Watch('reparse') source: string = '';
   @Prop viewId: string = '';
   @Prop copyEnabled: boolean = false;
@@ -308,45 +311,45 @@ export struct GenUiView {
   build() {
     Column({ space: 8 }) {
       Row() {
-        Text('DSH UI · 只读预览 / Read-only').fontSize(11).fontColor($r('app.color.muted')).layoutWeight(1)
+        Text('DSH UI · 只读预览 / Read-only').fontSize(11).fontColor(palette(this.paletteId).muted).layoutWeight(1)
         if (this.document.ok) {
           Button(this.showSource ? '预览' : '源码').id(this.viewId + '_genui_view').type(ButtonType.Normal)
             .height(32).constraintSize({ minWidth: 44 }).borderRadius(8).fontSize(12)
-            .backgroundColor(Color.Transparent).fontColor($r('app.color.accent'))
+            .backgroundColor(Color.Transparent).fontColor(palette(this.paletteId).accentText)
             .onClick(() => { this.showSource = !this.showSource; })
         }
         if (this.copyEnabled && this.source) {
           Button(this.feedback || '复制原文').id(this.viewId + '_genui_copy').type(ButtonType.Normal)
             .height(32).constraintSize({ minWidth: 44 }).borderRadius(8).fontSize(12)
-            .backgroundColor(Color.Transparent).fontColor($r('app.color.ink'))
+            .backgroundColor(Color.Transparent).fontColor(palette(this.paletteId).ink)
             .enabled(!this.copying).onClick(() => { void this.copySource(); })
         }
       }.width('100%').constraintSize({ minHeight: 28 })
       if (this.showSource) {
         Scroll() {
-          Text(this.source).fontSize(12).fontFamily('monospace').fontColor($r('app.color.ink'))
+          Text(this.source).fontSize(12).fontFamily('monospace').fontColor(palette(this.paletteId).ink)
             .lineHeight(18).padding(8).copyOption(CopyOptions.LocalDevice)
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%')
-          .align(Alignment.TopStart).borderRadius(8).backgroundColor($r('app.color.canvas'))
+          .align(Alignment.TopStart).borderRadius(8).backgroundColor(palette(this.paletteId).canvas)
       } else if (this.document.ok) {
         if (this.document.title) {
-          Text(this.document.title).fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+          Text(this.document.title).fontSize(17).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
             .width('100%').wordBreak(WordBreak.BREAK_WORD)
         }
         ForEach(this.document.nodes, (node: GenUiNode, index: number) => {
           GenUiBlock({ node: node, depth: 0 })
         }, (node: GenUiNode, index: number) => this.nodeKey(node, index))
       } else {
-        Text(this.fallbackLabel()).fontSize(12).fontColor($r('app.color.muted')).width('100%')
+        Text(this.fallbackLabel()).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
           .wordBreak(WordBreak.BREAK_WORD)
         Scroll() {
-          Text(this.source).fontSize(12).fontFamily('monospace').fontColor($r('app.color.ink'))
+          Text(this.source).fontSize(12).fontFamily('monospace').fontColor(palette(this.paletteId).ink)
             .lineHeight(18).padding(8).copyOption(CopyOptions.LocalDevice)
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%')
-          .align(Alignment.TopStart).borderRadius(8).backgroundColor($r('app.color.canvas'))
+          .align(Alignment.TopStart).borderRadius(8).backgroundColor(palette(this.paletteId).canvas)
       }
     }.id(this.viewId).width('100%').alignItems(HorizontalAlign.Start).padding(12)
-      .borderRadius(12).border({ width: 1, color: $r('app.color.bubble') })
-      .backgroundColor($r('app.color.surface'))
+      .borderRadius(12).border({ width: 1, color: palette(this.paletteId).bubble })
+      .backgroundColor(palette(this.paletteId).surface)
   }
 }

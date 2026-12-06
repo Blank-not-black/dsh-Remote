@@ -1,7 +1,9 @@
 import { ComposerReference, ReferenceCatalog } from '../services/ComposerReferences';
+import { PALETTE_KEY, palette } from '../services/Appearance';
 
 @Component
 export struct ReferenceSuggestions {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop files: ReferenceCatalog = { phase: 'loading', rows: [] };
   @Prop sessions: ReferenceCatalog = { phase: 'loading', rows: [] };
   @State private showSessions: boolean = false;
@@ -17,19 +19,19 @@ export struct ReferenceSuggestions {
   private catalog() {
     Column({ space: 4 }) {
       if (this.activeCatalog().phase === 'loading') {
-        Text('正在查询…').fontSize(13).fontColor($r('app.color.muted')).width('100%')
+        Text('正在查询…').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       } else if (this.activeCatalog().phase === 'unavailable') {
-        Text('主机暂未提供候选').fontSize(13).fontColor($r('app.color.muted')).width('100%')
+        Text('主机暂未提供候选').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       } else if (!this.activeCatalog().rows.length) {
-        Text('没有匹配项').fontSize(13).fontColor($r('app.color.muted')).width('100%')
+        Text('没有匹配项').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       } else {
         ForEach(this.activeCatalog().rows, (row: ComposerReference, index: number) => {
           Button({ type: ButtonType.Normal }) {
             Column({ space: 2 }) {
               Text(row.label).fontSize(15).maxLines(2).wordBreak(WordBreak.BREAK_WORD)
-                .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.ink')).width('100%')
+                .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor(palette(this.paletteId).ink).width('100%')
               if (row.detail || row.kind === 'directory') {
-                Text(row.detail || '目录').fontSize(12).fontColor($r('app.color.muted')).maxLines(1)
+                Text(row.detail || '目录').fontSize(12).fontColor(palette(this.paletteId).muted).maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
               }
             }.padding(6).width('100%').alignItems(HorizontalAlign.Start)
@@ -43,7 +45,7 @@ export struct ReferenceSuggestions {
   build() {
     Column({ space: 6 }) {
       Row({ space: 6 }) {
-        Text('插入引用').fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
+        Text('插入引用').fontSize(15).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).layoutWeight(1)
         if (this.files.phase === 'unavailable' || this.sessions.phase === 'unavailable') {
           Button('重试').id('retry_references').type(ButtonType.Normal).height(32).fontSize(13).onClick(() => this.onRetry())
         }
@@ -52,17 +54,17 @@ export struct ReferenceSuggestions {
       Row({ space: 6 }) {
         Button('文件和目录').id('reference_tab_files').type(ButtonType.Normal).height(32).layoutWeight(1)
           .accessibilitySelected(!this.showSessions)
-          .backgroundColor(this.showSessions ? $r('app.color.surface') : $r('app.color.bubble'))
-          .fontColor($r('app.color.ink')).onClick(() => this.showSessions = false)
+          .backgroundColor(this.showSessions ? palette(this.paletteId).surface : palette(this.paletteId).bubble)
+          .fontColor(palette(this.paletteId).ink).onClick(() => this.showSessions = false)
         Button('会话').id('reference_tab_sessions').type(ButtonType.Normal).height(32).layoutWeight(1)
           .accessibilitySelected(this.showSessions)
-          .backgroundColor(this.showSessions ? $r('app.color.bubble') : $r('app.color.surface'))
-          .fontColor($r('app.color.ink')).onClick(() => this.showSessions = true)
+          .backgroundColor(this.showSessions ? palette(this.paletteId).bubble : palette(this.paletteId).surface)
+          .fontColor(palette(this.paletteId).ink).onClick(() => this.showSessions = true)
       }.width('100%')
       Scroll() {
         this.catalog()
       }.width('100%').constraintSize({ maxHeight: 192 })
     }.id('reference_suggestions').width('100%').padding(8).borderRadius(12)
-      .backgroundColor($r('app.color.surface')).alignItems(HorizontalAlign.Start)
+      .backgroundColor(palette(this.paletteId).surface).alignItems(HorizontalAlign.Start)
   }
 }

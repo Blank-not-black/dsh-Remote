@@ -1,4 +1,5 @@
 import { DshUiBlock, DshUiCell, DshUiSpan } from '../services/DshUiPreview';
+import { PALETTE_KEY, palette } from '../services/Appearance';
 
 /**
  * dsh-ui / HTML 围栏的只读原生预览。
@@ -6,6 +7,7 @@ import { DshUiBlock, DshUiCell, DshUiSpan } from '../services/DshUiPreview';
  */
 @Component
 export struct DshUiPreviewView {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop blocks: DshUiBlock[] = [];
   @Prop sourceKind: string = '';
 
@@ -13,9 +15,9 @@ export struct DshUiPreviewView {
     if (tone === 'positive') return $r('app.color.positive');
     if (tone === 'negative') return $r('app.color.danger');
     if (tone === 'warning') return $r('app.color.warning');
-    if (tone === 'accent') return $r('app.color.accent');
-    if (tone === 'muted') return $r('app.color.muted');
-    return $r('app.color.ink');
+    if (tone === 'accent') return palette(this.paletteId).accent;
+    if (tone === 'muted') return palette(this.paletteId).muted;
+    return palette(this.paletteId).ink;
   }
 
   private headingSize(level: number): number {
@@ -51,7 +53,7 @@ export struct DshUiPreviewView {
         }
       }, (part: DshUiSpan, index: number) => index + ':' + part.text + ':' + (part.tone ?? '') +
         String(part.bold) + String(part.italic) + String(part.code))
-    }.fontSize(size).fontWeight(weight).fontColor($r('app.color.ink')).width('100%')
+    }.fontSize(size).fontWeight(weight).fontColor(palette(this.paletteId).ink).width('100%')
       .wordBreak(WordBreak.BREAK_WORD).lineHeight(size + 6)
       .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
   }
@@ -59,7 +61,7 @@ export struct DshUiPreviewView {
   @Builder
   private listItem(item: DshUiBlock) {
     Row({ space: 8 }) {
-      Text(item.marker ?? '•').fontSize(15).fontColor($r('app.color.muted'))
+      Text(item.marker ?? '•').fontSize(15).fontColor(palette(this.paletteId).muted)
       Column() {
         this.rich(item.parts, 15, FontWeight.Normal)
       }.layoutWeight(1)
@@ -70,32 +72,32 @@ export struct DshUiPreviewView {
   private statBlock(item: DshUiBlock) {
     Column({ space: 3 }) {
       if (item.label) {
-        Text(item.label).fontSize(12).fontColor($r('app.color.muted')).width('100%')
+        Text(item.label).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
       }
       if (item.valueText) {
         Text(item.valueText).fontSize(22).fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.ink')).width('100%')
+          .fontColor(palette(this.paletteId).ink).width('100%')
       }
       if (item.subtitle) {
-        Text(item.subtitle).fontSize(13).fontColor($r('app.color.muted')).width('100%')
+        Text(item.subtitle).fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       }
       if (item.delta) {
         Text(item.delta).fontSize(13).fontColor(this.toneColor(item.tone)).width('100%')
       }
     }.width('100%').alignItems(HorizontalAlign.Start).padding(10)
-      .borderRadius(10).backgroundColor($r('app.color.bubble'))
+      .borderRadius(10).backgroundColor(palette(this.paletteId).bubble)
   }
 
   @Builder
   private progressBlock(item: DshUiBlock) {
     Column({ space: 4 }) {
       Row() {
-        Text(item.label || '进度').fontSize(13).fontColor($r('app.color.muted')).layoutWeight(1)
-        Text(item.valueText || ((item.value ?? 0) + '%')).fontSize(13).fontColor($r('app.color.ink'))
+        Text(item.label || '进度').fontSize(13).fontColor(palette(this.paletteId).muted).layoutWeight(1)
+        Text(item.valueText || ((item.value ?? 0) + '%')).fontSize(13).fontColor(palette(this.paletteId).ink)
       }.width('100%')
       Progress({ value: item.value ?? 0, total: 100, type: ProgressType.Linear }).width('100%')
       if (item.target !== undefined) {
-        Text('目标 ' + item.target + '%').fontSize(12).fontColor($r('app.color.muted')).width('100%')
+        Text('目标 ' + item.target + '%').fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -109,7 +111,7 @@ export struct DshUiPreviewView {
       }
       if (item.parts.length) this.rich(item.parts, 14, FontWeight.Normal)
     }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(8)
-      .backgroundColor($r('app.color.bubble'))
+      .backgroundColor(palette(this.paletteId).bubble)
       .border({ width: { left: 3 }, color: $r('app.color.warning') })
   }
 
@@ -124,11 +126,11 @@ export struct DshUiPreviewView {
                 if (cell.parts.length) {
                   this.rich(cell.parts, 13, cell.header ? FontWeight.Medium : FontWeight.Normal)
                 }
-              }.width(136).padding(8).border({ width: { right: 1 }, color: $r('app.color.bubble') })
+              }.width(136).padding(8).border({ width: { right: 1 }, color: palette(this.paletteId).bubble })
             }, (cell: DshUiCell, column: number) => String(column))
           }.alignItems(VerticalAlign.Top)
-            .backgroundColor(rowIndex === 0 ? $r('app.color.bubble') : $r('app.color.canvas'))
-            .border({ width: { bottom: 1 }, color: $r('app.color.bubble') })
+            .backgroundColor(rowIndex === 0 ? palette(this.paletteId).bubble : palette(this.paletteId).canvas)
+            .border({ width: { bottom: 1 }, color: palette(this.paletteId).bubble })
         }, (row: DshUiCell[], rowIndex: number) => String(rowIndex))
       }.alignItems(HorizontalAlign.Start)
     }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%')
@@ -138,11 +140,11 @@ export struct DshUiPreviewView {
   @Builder
   private codeBlock(text: string) {
     Scroll() {
-      Text(text).fontSize(13).fontFamily('monospace').fontColor($r('app.color.ink'))
+      Text(text).fontSize(13).fontFamily('monospace').fontColor(palette(this.paletteId).ink)
         .lineHeight(20).padding(8).copyOption(CopyOptions.LocalDevice)
         .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
     }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%')
-      .align(Alignment.TopStart).borderRadius(8).backgroundColor($r('app.color.canvas'))
+      .align(Alignment.TopStart).borderRadius(8).backgroundColor(palette(this.paletteId).canvas)
   }
 
   @Builder
@@ -153,25 +155,25 @@ export struct DshUiPreviewView {
       this.listItem(item)
     } else if (item.kind === 'table') {
       if (item.label) {
-        Text(item.label).fontSize(12).fontColor($r('app.color.muted')).width('100%')
+        Text(item.label).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
       }
       this.tableBlock(item.rows ?? [])
     } else if (item.kind === 'quote') {
       Column() {
         this.rich(item.parts, 15, FontWeight.Normal)
       }.width('100%').padding({ left: 10 })
-        .border({ width: { left: 3 }, color: $r('app.color.accent') })
+        .border({ width: { left: 3 }, color: palette(this.paletteId).accent })
     } else if (item.kind === 'rule') {
-      Divider().color($r('app.color.muted')).width('100%')
+      Divider().color(palette(this.paletteId).muted).width('100%')
     } else if (item.kind === 'code') {
       this.codeBlock(item.text ?? '')
     } else if (item.kind === 'note') {
-      Text(item.text ?? this.partsText(item.parts)).fontSize(13).fontColor($r('app.color.muted'))
-        .width('100%').padding(8).borderRadius(6).backgroundColor($r('app.color.bubble'))
+      Text(item.text ?? this.partsText(item.parts)).fontSize(13).fontColor(palette(this.paletteId).muted)
+        .width('100%').padding(8).borderRadius(6).backgroundColor(palette(this.paletteId).bubble)
     } else if (item.kind === 'badge') {
       Text(item.text ?? this.partsText(item.parts)).fontSize(13)
-        .fontColor($r('app.color.accent')).padding({ left: 8, right: 8, top: 3, bottom: 3 })
-        .borderRadius(6).backgroundColor($r('app.color.bubble'))
+        .fontColor(palette(this.paletteId).accentText).padding({ left: 8, right: 8, top: 3, bottom: 3 })
+        .borderRadius(6).backgroundColor(palette(this.paletteId).bubble)
     } else if (item.kind === 'stat') {
       this.statBlock(item)
     } else if (item.kind === 'progress') {

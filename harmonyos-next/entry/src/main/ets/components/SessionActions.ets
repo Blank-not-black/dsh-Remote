@@ -1,3 +1,4 @@
+import { PALETTE_KEY, palette } from '../services/Appearance';
 export enum SessionAction {
   None,
   Rename,
@@ -10,6 +11,7 @@ export enum SessionAction {
 
 @Component
 export struct SessionActions {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop title: string = '';
   @Prop archived: boolean = false;
   @Prop canPin: boolean = false;
@@ -58,15 +60,15 @@ export struct SessionActions {
         Row({ space: 10 }) {
           Button('返回').type(ButtonType.Normal).enabled(!this.busy && !this.uncertain)
             .onClick(() => this.onClose())
-          Text('会话操作').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+          Text('会话操作').fontSize(24).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
         }.width('100%')
-        Text(this.title).fontSize(16).fontColor($r('app.color.muted')).width('100%')
+        Text(this.title).fontSize(16).fontColor(palette(this.paletteId).muted).width('100%')
         if (this.feedback) {
           Text(this.feedback).fontSize(14).fontColor($r('app.color.danger')).width('100%')
         }
         if (this.uncertain) {
           if (this.receiptId) {
-            Text('操作编号 ' + this.receiptId).fontSize(13).fontColor($r('app.color.muted')).width('100%')
+            Text('操作编号 ' + this.receiptId).fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
           }
           Button('返回会话核对').id('verify_session_action').onClick(() => this.onVerified())
         } else if (this.action === SessionAction.None) {
@@ -90,12 +92,12 @@ export struct SessionActions {
             TextInput({ text: this.newTitle, placeholder: '输入新的会话名称' })
               .id('action_title').maxLength(160).enabled(!this.busy).onChange(value => this.newTitle = value)
           } else {
-            Text(this.confirmation()).fontSize(15).fontColor($r('app.color.ink')).width('100%')
+            Text(this.confirmation()).fontSize(15).fontColor(palette(this.paletteId).ink).width('100%')
           }
           Row({ space: 8 }) {
             Button('取消').type(ButtonType.Normal).enabled(!this.busy).onClick(() => this.choose(SessionAction.None))
             Button(this.busy ? '正在提交…' : this.actionLabel()).id('confirm_session_action')
-              .backgroundColor($r('app.color.accent'))
+              .backgroundColor(palette(this.paletteId).accent)
               .enabled(!this.busy && (this.action !== SessionAction.Rename || !!this.newTitle.trim()))
               .onClick(() => this.onSubmit(this.action, this.newTitle.trim()))
           }.width('100%')

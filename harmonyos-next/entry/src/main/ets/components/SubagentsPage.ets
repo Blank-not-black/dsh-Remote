@@ -2,6 +2,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { Gateway, GatewayError } from '../services/Gateway';
 import { MAX_SUBAGENT_DEPTH, SubagentCatalog, SubagentEntry, SubagentPathEntry, SubagentStop,
   subagentCanStop, subagentStopped } from '../services/Subagents';
+import { PALETTE_KEY, palette } from '../services/Appearance';
 
 function statusLabel(entry: SubagentEntry): string {
   if (entry.completed) return '已完成';
@@ -24,6 +25,7 @@ function issueLabel(issue?: string): string {
 
 @Component
 export struct SubagentsPage {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   gateway?: Gateway;
   root: SubagentPathEntry = { id: '', title: '' };
   @Prop parentIds: string[] = [];
@@ -200,14 +202,14 @@ export struct SubagentsPage {
   @Builder
   private entryRow(row: SubagentEntry) {
     Column({ space: 7 }) {
-      Text(row.label).fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+      Text(row.label).fontSize(17).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
       if (row.issue) {
-        Text(issueLabel(row.issue)).id('subagent_issue_' + row.key).fontSize(14).fontColor($r('app.color.muted'))
+        Text(issueLabel(row.issue)).id('subagent_issue_' + row.key).fontSize(14).fontColor(palette(this.paletteId).muted)
       } else {
         Text(statusLabel(row) + (row.mode === 'one-shot' ? ' · 单次任务' : row.mode === 'continuable' ? ' · 可续接' : ''))
-          .id('subagent_status_' + row.id).fontSize(14).fontColor($r('app.color.muted'))
+          .id('subagent_status_' + row.id).fontSize(14).fontColor(palette(this.paletteId).muted)
         if (row.durationMs !== undefined) {
-          Text('运行时长 ' + Math.floor(row.durationMs / 1000) + ' 秒').fontSize(13).fontColor($r('app.color.muted'))
+          Text('运行时长 ' + Math.floor(row.durationMs / 1000) + ' 秒').fontSize(13).fontColor(palette(this.paletteId).muted)
         }
         Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(7) } }) {
           Button('查看记录').type(ButtonType.Normal).id('open_subagent_' + row.id).enabled(!this.loading && !this.stopping)
@@ -224,33 +226,33 @@ export struct SubagentsPage {
         if (this.lock(row.id) && !this.stopping) {
           Text(this.lock(row.id)?.phase === 'accepted' ? '主机已接受请求，正在等待状态确认。' :
             this.lock(row.id)?.phase === 'sending' ? '正在提交中断请求…' : '中断结果待确认，请刷新核对。')
-            .id('subagent_stop_pending_' + row.id).fontSize(14).fontColor($r('app.color.muted'))
+            .id('subagent_stop_pending_' + row.id).fontSize(14).fontColor(palette(this.paletteId).muted)
           if (this.checked.includes(row.id)) {
             Button('已核对，恢复操作').id('release_subagent_' + row.id).type(ButtonType.Normal)
               .enabled(!this.loading && !this.stopping).onClick(() => this.release(row))
           }
         }
       }
-    }.width('100%').padding(12).borderRadius(12).backgroundColor($r('app.color.bubble')).alignItems(HorizontalAlign.Start)
+    }.width('100%').padding(12).borderRadius(12).backgroundColor(palette(this.paletteId).bubble).alignItems(HorizontalAlign.Start)
   }
 
   build() {
     Column({ space: 12 }) {
       Row({ space: 8 }) {
         Button('返回').id('close_subagents').type(ButtonType.Normal).enabled(!this.stopping).onClick(() => this.back())
-        Text('子任务').fontSize(23).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
+        Text('子任务').fontSize(23).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).layoutWeight(1)
         Button(this.loading ? '刷新中…' : '刷新').id('refresh_subagents').type(ButtonType.Normal)
           .enabled(!this.stopping && !this.loading).onClick(() => { void this.refresh(true); })
       }.width('100%')
-      Text(this.path.map(node => node.title).join(' › ')).id('subagent_scope').fontSize(15).fontColor($r('app.color.ink'))
+      Text(this.path.map(node => node.title).join(' › ')).id('subagent_scope').fontSize(15).fontColor(palette(this.paletteId).ink)
         .width('100%')
       if (this.feedback || this.stopping) {
         Text(this.stopping ? '正在核对任务状态…' : this.feedback).id('subagent_feedback')
-          .fontSize(14).fontColor($r('app.color.muted')).width('100%')
+          .fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
       }
       if (this.confirmation) {
         Text('中断「' + this.confirmation?.label + '」？').id('subagent_stop_confirmation')
-          .fontSize(16).fontColor($r('app.color.ink'))
+          .fontSize(16).fontColor(palette(this.paletteId).ink)
         Row({ space: 8 }) {
           Button('取消').id('cancel_subagent_stop').type(ButtonType.Normal).onClick(() => this.confirmation = undefined)
           Button('确认中断').id('confirm_subagent_stop').enabled(!this.loading && !this.stopping)
@@ -258,10 +260,10 @@ export struct SubagentsPage {
         }
       }
       if (this.catalog?.limited) {
-        Text('这里只显示主机返回的前 300 项。').fontSize(13).fontColor($r('app.color.muted'))
+        Text('这里只显示主机返回的前 300 项。').fontSize(13).fontColor(palette(this.paletteId).muted)
       }
       if (this.catalog && !this.catalog?.entries.length) {
-        Text('暂无子任务。').id('subagent_empty').fontSize(15).fontColor($r('app.color.muted'))
+        Text('暂无子任务。').id('subagent_empty').fontSize(15).fontColor(palette(this.paletteId).muted)
       }
       List({ space: 8 }) {
         ForEach(this.catalog?.entries ?? [], (row: SubagentEntry) => {

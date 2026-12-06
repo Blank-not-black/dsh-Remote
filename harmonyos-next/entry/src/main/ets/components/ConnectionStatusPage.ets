@@ -12,9 +12,11 @@ import type { DiagnosticCategory, DiagnosticChannel, DiagnosticEntry } from '../
 import { buildDiagnosticsReport, buildFingerprint, categorizeError, deviceDiagnostics } from '../services/Diagnostics';
 import type { DiagnosticsCacheInput, DiagnosticsEventsInput, DiagnosticsGatewayInput, DiagnosticsHostInput,
   DiagnosticsInput, DiagnosticsNotificationsInput } from '../services/Diagnostics';
+import { PALETTE_KEY, palette } from '../services/Appearance';
 
 @Component
 export struct ConnectionStatusPage {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop connection: Connection = { address: '', token: '' };
   @Prop connected: boolean = false;
   @Prop @Watch('onMuxMode') mux: ClientEventStatus = 'idle';
@@ -323,8 +325,8 @@ export struct ConnectionStatusPage {
   @Builder
   private line(title: string, value: () => string, id: string) {
     Row({ space: 10 }) {
-      Text(title).fontSize(14).fontColor($r('app.color.muted')).layoutWeight(1)
-      Text(value()).fontSize(15).fontColor($r('app.color.ink')).id(id).maxLines(2)
+      Text(title).fontSize(14).fontColor(palette(this.paletteId).muted).layoutWeight(1)
+      Text(value()).fontSize(15).fontColor(palette(this.paletteId).ink).id(id).maxLines(2)
     }.width('100%').alignItems(VerticalAlign.Center)
   }
 
@@ -340,29 +342,29 @@ export struct ConnectionStatusPage {
         this.credential === 'unknown' && this.probing ? '正在确认…' : credentialLabel(this.credential),
         'connection_credential')
       this.line('网关到 DSH', () => this.status ? upstreamLabel(this.status) : '正在检测…', 'connection_upstream')
-    }.width('100%').padding(14).borderRadius(14).backgroundColor($r('app.color.surface'))
+    }.width('100%').padding(14).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
   }
 
   @Builder
   private events() {
     Column({ space: 10 }) {
-      Text('事件通道').fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
+      Text('事件通道').fontSize(17).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
       this.line('应用对话事件', () => eventStatusLabel(this.mux), 'connection_app_mux')
       this.line('应用主机事件', () => eventStatusLabel(this.host), 'connection_app_host')
       this.line('网关对话接收', () => this.status ? collectorLabel(this.status.mux) : '未知', 'connection_gateway_mux')
       this.line('网关主机接收', () => this.status ? collectorLabel(this.status.host) : '未知', 'connection_gateway_host')
-    }.width('100%').padding(14).borderRadius(14).backgroundColor($r('app.color.surface'))
+    }.width('100%').padding(14).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
   }
 
   @Builder
   private diagnosticsPanel() {
     Column({ space: 10 }) {
-      Text('排查材料').fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
+      Text('排查材料').fontSize(17).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
       Text('反馈或交给 AI 排查用的脱敏摘要：只含版本、连接阶段、耗时、错误类别与统计，不含访问令牌、地址、对话正文或文件路径。')
-        .fontSize(13).fontColor($r('app.color.muted')).width('100%')
+        .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       if (!this.environmentReady) {
         Text('正在采集本机缓存与通知状态，稍后重新预览可补全。').id('diagnostics_pending')
-          .fontSize(12).fontColor($r('app.color.muted')).width('100%')
+          .fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
       }
       Flex({ wrap: FlexWrap.Wrap }) {
         Button(this.reporting ? '正在生成…' : '预览排查材料').id('preview_diagnostics').type(ButtonType.Normal)
@@ -372,16 +374,16 @@ export struct ConnectionStatusPage {
       }.width('100%')
       if (this.diagnosticsMessage) {
         Text(this.diagnosticsMessage).id('diagnostics_feedback').fontSize(14)
-          .fontColor($r('app.color.muted')).width('100%')
+          .fontColor(palette(this.paletteId).muted).width('100%')
       }
       if (this.preview) {
         Scroll() {
           Text(this.preview).id('diagnostics_preview').fontSize(12).fontFamily('monospace')
-            .fontColor($r('app.color.ink')).width('100%').lineHeight(18).copyOption(CopyOptions.LocalDevice)
-        }.width('100%').height(320).padding(12).backgroundColor($r('app.color.canvas')).borderRadius(12)
+            .fontColor(palette(this.paletteId).ink).width('100%').lineHeight(18).copyOption(CopyOptions.LocalDevice)
+        }.width('100%').height(320).padding(12).backgroundColor(palette(this.paletteId).canvas).borderRadius(12)
           .scrollable(ScrollDirection.Vertical).scrollBar(BarState.Auto).align(Alignment.TopStart)
       }
-    }.width('100%').padding(14).borderRadius(14).backgroundColor($r('app.color.surface'))
+    }.width('100%').padding(14).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
   }
 
   build() {
@@ -389,9 +391,9 @@ export struct ConnectionStatusPage {
       Column({ space: 14 }) {
         Row({ space: 12 }) {
           Button('返回').id('close_connection_status').type(ButtonType.Normal).onClick(() => this.onExit())
-          Text('连接状态').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+          Text('连接状态').fontSize(24).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
         }.width('100%')
-        Text(this.connection.address).fontSize(13).fontColor($r('app.color.muted')).width('100%')
+        Text(this.connection.address).fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
           .wordBreak(WordBreak.BREAK_ALL)
         this.details()
         this.events()
@@ -411,7 +413,7 @@ export struct ConnectionStatusPage {
             .enabled(!!this.status && !this.probing).margin(4).onClick(() => { void this.copy(); })
         }.width('100%')
         if (this.message) {
-          Text(this.message).id('connection_feedback').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+          Text(this.message).id('connection_feedback').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
         }
       }.width('100%').constraintSize({ maxWidth: 640 }).alignItems(HorizontalAlign.Start).padding(16)
     }.width('100%').height('100%').align(Alignment.Top)

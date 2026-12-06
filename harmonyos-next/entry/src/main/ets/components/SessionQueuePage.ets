@@ -2,6 +2,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { Gateway, GatewayError } from '../services/Gateway';
 import { QueueAction, QueueFeed, QueuePlacement, QueueRisk, QueueRow, QueueView, queueAttachments, queueCanSteer,
   queueEditable, queueIsOlder, queueMutation, queueRowKey, queueText, queueWriteVisible } from '../services/SessionQueue';
+import { PALETTE_KEY, palette } from '../services/Appearance';
 
 function placementLabel(placement: QueuePlacement): string {
   switch (placement) {
@@ -24,6 +25,7 @@ function queueRejection(error: GatewayError): string {
 
 @Component
 export struct SessionQueuePage {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   gateway?: Gateway;
   @Prop sessionId: string = '';
   @Prop archived: boolean = false;
@@ -234,9 +236,9 @@ export struct SessionQueuePage {
   @Builder
   private row(row: QueueRow) {
     Column({ space: 7 }) {
-      Text(placementLabel(row.placement)).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
+      Text(placementLabel(row.placement)).fontSize(13).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).muted)
       Text(queueText(row) || (queueAttachments(row).length ? '' : '主机未公开正文。'))
-        .fontSize(16).fontColor($r('app.color.ink')).maxLines(this.expanded === row.id ? 10000 : 4)
+        .fontSize(16).fontColor(palette(this.paletteId).ink).maxLines(this.expanded === row.id ? 10000 : 4)
         .textOverflow({ overflow: TextOverflow.Ellipsis }).copyOption(CopyOptions.LocalDevice)
       if (queueText(row).length > 120 || queueText(row).split('\n').length > 4) {
         Button(this.expanded === row.id ? '收起正文' : '展开正文').type(ButtonType.Normal).onClick(() => {
@@ -244,7 +246,7 @@ export struct SessionQueuePage {
         })
       }
       ForEach(queueAttachments(row), (name: string) => {
-        Text('附件 ' + name).fontSize(14).fontColor($r('app.color.muted'))
+        Text('附件 ' + name).fontSize(14).fontColor(palette(this.paletteId).muted)
       })
       if (row.placement !== 'context' && !this.archived && this.writable === true && !this.editor && !this.pendingRemoval &&
         !this.pendingSteer) {
@@ -254,7 +256,7 @@ export struct SessionQueuePage {
               .enabled(this.canWrite() && this.steerReady(row))
               .onClick(() => this.beginSteer(row))
             if (!this.steerReady(row)) {
-              Text('主机不在运行，暂不能插队。').fontSize(13).fontColor($r('app.color.muted'))
+              Text('主机不在运行，暂不能插队。').fontSize(13).fontColor(palette(this.paletteId).muted)
             }
           }
           if (queueEditable(row)) {
@@ -267,25 +269,25 @@ export struct SessionQueuePage {
           })
         }.width('100%')
       }
-    }.width('100%').padding(12).borderRadius(12).backgroundColor($r('app.color.bubble')).alignItems(HorizontalAlign.Start)
+    }.width('100%').padding(12).borderRadius(12).backgroundColor(palette(this.paletteId).bubble).alignItems(HorizontalAlign.Start)
   }
 
   @Builder
   private form() {
     Column({ space: 9 }) {
       if (this.pendingSteer) {
-        Text('将这条排队消息插队？').id('queue_steer_confirmation').fontSize(17).fontColor($r('app.color.ink'))
-        Text('插队会把它移到当前轮次的下一个注入点，不会中断当前步骤。').fontSize(13).fontColor($r('app.color.muted'))
+        Text('将这条排队消息插队？').id('queue_steer_confirmation').fontSize(17).fontColor(palette(this.paletteId).ink)
+        Text('插队会把它移到当前轮次的下一个注入点，不会中断当前步骤。').fontSize(13).fontColor(palette(this.paletteId).muted)
         Text(queueText(this.pendingSteer!) || queueAttachments(this.pendingSteer!).join('、')).maxLines(3)
-          .textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(14).fontColor($r('app.color.muted'))
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(14).fontColor(palette(this.paletteId).muted)
       } else if (this.editor) {
-        Text('编辑待发送消息').fontSize(17).fontColor($r('app.color.ink'))
+        Text('编辑待发送消息').fontSize(17).fontColor(palette(this.paletteId).ink)
         TextArea({ text: this.draft, placeholder: '消息正文' }).id('queue_draft')
           .constraintSize({ minHeight: 104, maxHeight: 180 }).enabled(!this.saving).onChange(value => this.draft = value)
       } else {
-        Text('从主机队列移除这条消息？').id('queue_remove_confirmation').fontSize(17).fontColor($r('app.color.ink'))
+        Text('从主机队列移除这条消息？').id('queue_remove_confirmation').fontSize(17).fontColor(palette(this.paletteId).ink)
         Text(queueText(this.pendingRemoval!) || queueAttachments(this.pendingRemoval!).join('、')).maxLines(3)
-          .textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(14).fontColor($r('app.color.muted'))
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(14).fontColor(palette(this.paletteId).muted)
       }
       Row({ space: 10 }) {
         Button('取消').id('queue_cancel_form').type(ButtonType.Normal).enabled(!this.saving).onClick(() => this.cancelForm())
@@ -308,43 +310,43 @@ export struct SessionQueuePage {
     Column({ space: 13 }) {
       Row({ space: 8 }) {
         Button('返回').id('close_queue').type(ButtonType.Normal).enabled(!this.saving).onClick(() => this.back())
-        Text('主机队列').fontSize(23).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
+        Text('主机队列').fontSize(23).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).layoutWeight(1)
         Button(this.loading ? '刷新中…' : '刷新').id('refresh_queue').type(ButtonType.Normal)
           .enabled(!this.loading && !this.saving).onClick(() => { void this.reload(); })
       }.width('100%')
       if (this.archived || this.writable === false) {
-        Text('队列只读').id('queue_read_only').fontSize(14).fontColor($r('app.color.muted'))
+        Text('队列只读').id('queue_read_only').fontSize(14).fontColor(palette(this.paletteId).muted)
       } else if (!this.loading && this.view && this.writable === undefined) {
-        Text('暂时无法核对队列编辑权限。').fontSize(14).fontColor($r('app.color.muted'))
+        Text('暂时无法核对队列编辑权限。').fontSize(14).fontColor(palette(this.paletteId).muted)
       }
       if (this.saving) {
-        Text('正在核对主机队列…').id('queue_saving').fontSize(14).fontColor($r('app.color.muted'))
+        Text('正在核对主机队列…').id('queue_saving').fontSize(14).fontColor(palette(this.paletteId).muted)
       }
       if (this.risk && !this.saving) {
         Text(this.risk?.pending ? '正在等待主机回执…' :
           this.risk?.accepted ? '主机已接受操作，请刷新核对队列。' : '操作结果待确认，请刷新核对队列。')
           .id('queue_uncertain').fontSize(14).fontColor($r('app.color.danger'))
-        if (this.risk?.operationId) Text('操作编号 ' + this.risk?.operationId).fontSize(12).fontColor($r('app.color.muted'))
+        if (this.risk?.operationId) Text('操作编号 ' + this.risk?.operationId).fontSize(12).fontColor(palette(this.paletteId).muted)
         if (this.checked && !this.risk?.pending) {
           Button('已核对，恢复操作').id('release_queue_write').type(ButtonType.Normal).onClick(() => this.release())
         }
       }
       if (this.feedback) {
-        Text(this.feedback).id('queue_feedback').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+        Text(this.feedback).id('queue_feedback').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
       }
       if (this.editor || this.pendingRemoval || this.pendingSteer) this.form()
       Scroll() {
         Column({ space: 8 }) {
           if (this.view) {
             if (!this.view.items.length) {
-              Text('队列为空。').id('queue_empty').fontSize(15).fontColor($r('app.color.muted'))
+              Text('队列为空。').id('queue_empty').fontSize(15).fontColor(palette(this.paletteId).muted)
             } else {
               ForEach(this.view.items, (row: QueueRow) => {
                 this.row(row)
               }, (row: QueueRow) => queueRowKey(row))
             }
           } else if (!this.feedback) {
-            Text(this.loading ? '正在读取队列…' : '暂未收到主机队列。').fontSize(15).fontColor($r('app.color.muted'))
+            Text(this.loading ? '正在读取队列…' : '暂未收到主机队列。').fontSize(15).fontColor(palette(this.paletteId).muted)
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1)

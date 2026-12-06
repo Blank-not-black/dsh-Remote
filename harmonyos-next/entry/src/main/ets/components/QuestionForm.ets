@@ -1,8 +1,10 @@
 import { Choice, PlanReview, Question, QuestionAnswer, planReview, validPlanAnswers } from '../services/Interactions';
 import { PlanQuestion } from './PlanQuestion';
+import { PALETTE_KEY, palette } from '../services/Appearance';
 
 @Component
 export struct QuestionForm {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop questions: Question[] = [];
   @Prop busy: boolean = false;
   @Prop planReadOnly: boolean = false;
@@ -72,7 +74,7 @@ export struct QuestionForm {
         }
       }, (question: Question): string => question.id)
       if (!this.isSinglePlan()) {
-        Button(this.busy ? '提交中…' : '提交回答').id('submit_question').backgroundColor($r('app.color.accent'))
+        Button(this.busy ? '提交中…' : '提交回答').id('submit_question').backgroundColor(palette(this.paletteId).accent)
           .enabled(!this.busy && this.submitReady()).onClick(() => this.onSubmit(this.result()))
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
@@ -82,20 +84,20 @@ export struct QuestionForm {
   private ordinaryFields(question: Question) {
     Column({ space: 8 }) {
       if (question.header) {
-        Text(question.header).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+        Text(question.header).fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
       }
-      Text(question.question).fontSize(15).fontColor($r('app.color.ink')).width('100%')
+      Text(question.question).fontSize(15).fontColor(palette(this.paletteId).ink).width('100%')
       if (Array.isArray(question.options)) {
         ForEach(question.options.filter((option: Choice): boolean => typeof option?.label === 'string' && !!option.label),
           (option: Choice) => {
             Column({ space: 2 }) {
               Button(option.label)
                 .type(ButtonType.Normal).borderRadius(10).width('100%').enabled(!this.busy)
-                .fontColor(this.selected(question.id, option.label) ? Color.White : $r('app.color.ink'))
-                .backgroundColor(this.selected(question.id, option.label) ? $r('app.color.accent') : $r('app.color.bubble'))
+                .fontColor(this.selected(question.id, option.label) ? Color.White : palette(this.paletteId).ink)
+                .backgroundColor(this.selected(question.id, option.label) ? palette(this.paletteId).accent : palette(this.paletteId).bubble)
                 .onClick(() => this.change(question, option.label))
               if (option.description) {
-                Text(option.description).fontSize(13).fontColor($r('app.color.muted'))
+                Text(option.description).fontSize(13).fontColor(palette(this.paletteId).muted)
               }
             }.alignItems(HorizontalAlign.Start).width('100%')
           }, (option: Choice): string => option.label)
@@ -103,6 +105,6 @@ export struct QuestionForm {
       TextArea({ text: this.answers.find(item => item.id === question.id)?.custom ?? '', placeholder: '自定义回答' })
         .constraintSize({ minHeight: 54, maxHeight: 120 }).enabled(!this.busy)
         .onChange((value: string): void => this.change(question, undefined, value))
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(12).backgroundColor($r('app.color.surface')).borderRadius(12)
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(12).backgroundColor(palette(this.paletteId).surface).borderRadius(12)
   }
 }

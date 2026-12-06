@@ -17,7 +17,7 @@ export const PRIMARY_ENTRIES: PrimaryEntryDef[] = [
 ];
 
 export type MoreEntryKey = 'connection' | 'usage' | 'workspace' | 'schedule' | 'plugins' | 'community' |
-  'notifications' | 'about';
+  'notifications' | 'appearance' | 'about';
 
 export interface MoreEntryDef {
   key: MoreEntryKey;
@@ -75,6 +75,13 @@ export const MORE_GROUPS: MoreGroupDef[] = [
   },
 ];
 
+// 外观与皮肤入口独立于既有三组：追加到 MORE_GROUPS 会改变既有分组断言与排序，
+// 这里单列一条并复用同一套 MoreEntryDef / 分发约定。
+export const APPEARANCE_ENTRY: MoreEntryDef = {
+  key: 'appearance', controlId: 'open_appearance', label: '外观与皮肤',
+  description: '14 套皮肤、半透明磨砂与切换动效，点选立即生效', needsHost: false, allowBusy: true,
+};
+
 export interface MoreEntryContext {
   connected: boolean;
   hostReady: boolean;
@@ -89,6 +96,7 @@ export function moreEntryEnabled(entry: MoreEntryDef, context: MoreEntryContext)
 }
 
 export function moreEntryByKey(key: MoreEntryKey): MoreEntryDef | undefined {
+  if (key === APPEARANCE_ENTRY.key) return APPEARANCE_ENTRY;
   for (const group of MORE_GROUPS) {
     for (const entry of group.entries) {
       if (entry.key === key) return entry;
@@ -102,6 +110,7 @@ export function moreControlIds(): string[] {
   for (const group of MORE_GROUPS) {
     for (const entry of group.entries) ids.push(entry.controlId);
   }
+  ids.push(APPEARANCE_ENTRY.controlId);
   return ids;
 }
 
