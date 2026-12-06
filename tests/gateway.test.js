@@ -46,6 +46,7 @@ const fakeInterruptCalls = []
 let fakeWorkspaceRoots = []
 const fakeDshHttpCookies = []
 const fakeDshWsCookies = []
+const fakeChatUploads = []
 let fakeAnnouncements = {
   items: [{
     id: 'central-initial',
@@ -67,7 +68,14 @@ const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 const MUX_EVENTS = [
   { rpcId: 'm1', payload: { type: 'approval/requested', approvalId: 'a1', toolName: 'bash', reason: 'test' } },
   { rpcId: 'm2', payload: { type: 'session/event', sessionId: 's1', event: { type: 'agent/status', seq: 1, data: { running: true } } } },
-  { rpcId: 'm3', payload: { type: 'session/projection', sessionId: 's1', key: 'title', value: 'poll test', seq: 2 } }
+  { rpcId: 'm3', payload: { type: 'session/projection', sessionId: 's1', key: 'title', value: 'poll test', seq: 2 } },
+  // Still-pending question that must keep showing up in the narrow pending replay.
+  { rpcId: 'q-open', payload: { type: 'question/requested', questionRpcId: 'q-open', sessionId: 's1', questions: [{ id: 'q1', question: '继续？' }] } },
+  // A resolved request pair: neither frame may appear in the pending replay.
+  { rpcId: 'q-done', payload: { type: 'question/requested', questionRpcId: 'q-done', sessionId: 's1', questions: [] } },
+  { rpcId: 'q-done-resolved', payload: { type: 'question/resolved', questionRpcId: 'q-done', sessionId: 's1' } },
+  { rpcId: 'a2', payload: { type: 'approval/requested', approvalId: 'a2', toolName: 'write', reason: 'test' } },
+  { rpcId: 'a2-resolved', payload: { type: 'approval/resolved', approvalId: 'a2' } }
 ]
 const HOST_EVENT = { rpcId: 'h1', payload: { type: 'host/session-status', sessionId: 's1', running: true } }
 
@@ -159,6 +167,20 @@ function attachWsAutoPong(socket, outgoingMasked) {
 function startFakeUpstream(listenPort = 0) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
+      if (req.url.startsWith('/api/session/uploadFileBinary?') && req.method === 'POST') {
+        const query = new URL(req.url, 'http://fixture').searchParams
+        const digest = crypto.createHash('sha256')
+        let bytes = 0
+        req.on('data', chunk => { bytes += chunk.length; digest.update(chunk) })
+        req.on('end', () => {
+          const attachmentId = digest.digest('hex')
+          const name = query.get('name')
+          fakeChatUploads.push({ sessionId: query.get('sessionId'), name, bytes, attachmentId, cookie: req.headers.cookie, auth: req.headers.authorization })
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ ok: true, value: { receiptId: 'host-receipt', file: { attachmentId, name, bytes } } }))
+        })
+        return
+      }
       if (req.url === '/remote/api/probe-headers') {
         res.writeHead(200, { 'content-type': 'application/json', 'transfer-encoding': 'chunked', connection: 'x-private-hop', 'x-private-hop': 'hidden', trailer: 'x-test-trailer', te: 'trailers' })
         res.end(JSON.stringify(req.headers))
@@ -901,6 +923,65 @@ test('相同续传分片并发写入返回 409，不能截断正在写入的分�
   } finally { pending.destroy() }
 })
 
+test('Capacitor 跨域上传允许旧客户端的续传请求头，其他来源仍需授权', async () => {
+  const name = 'cors-upload.bin'
+  const session = 'cors-upload'
+  const url = fsUrl('/fs/upload', { path: tmpRoot, name, session })
+  const origin = 'https://localhost'
+  const requested = ['authorization', 'upload-offset', 'upload-length', 'x-dsh-remote-client', 'x-dsh-remote-client-id']
+  const preflight = origin => fetch(url, { method: 'OPTIONS', headers: {
+    origin, 'access-control-request-method': 'POST', 'access-control-request-headers': requested.join(','),
+  } })
+  const allowed = await preflight(origin)
+  assert.equal(allowed.status, 204)
+  assert.equal(allowed.headers.get('access-control-allow-origin'), origin)
+  const allowedHeaders = allowed.headers.get('access-control-allow-headers').split(/,\s*/)
+  for (const name of requested) assert.ok(allowedHeaders.includes(name), name)
+  assert.equal((await preflight('https://untrusted.invalid')).headers.get('access-control-allow-origin'), null)
+
+  const bytes = Buffer.from('跨域上传')
+  const sha256 = crypto.createHash('sha256').update(bytes).digest('hex')
+  const result = await fetch(url + `&finish=1&sha256=${sha256}`, {
+    method: 'POST', headers: authHeaders({ origin, 'upload-offset': '0', 'upload-length': String(bytes.length) }), body: bytes,
+  })
+  assert.equal(result.status, 201)
+  assert.equal(result.headers.get('access-control-allow-origin'), origin)
+  assert.equal((await result.json()).sha256, sha256)
+  assert.deepEqual(fs.readFileSync(path.join(tmpRoot, name)), bytes)
+})
+
+test('对话附件以原始字节流交给 DSH，以会话绑定回执发送，恰好 30 MB 时拒绝', async () => {
+  const bytes = Buffer.alloc(29_999_999, 0x41)
+  const params = { chatSessionId: 'conversation-file', fileName: '对话 报告.pdf', uploadId: '7'.repeat(32), size: bytes.length }
+  const urlAt = (offset, extra) => fsUrl('/fs/upload', { ...params, offset, ...extra })
+  const url = urlAt(0)
+  const origin = 'https://localhost'
+  const headers = authHeaders({ origin, 'content-type': 'application/octet-stream', cookie: 'browser=ignored' })
+  assert.equal((await fetch(url, { method: 'POST', body: 'denied' })).status, 401)
+  assert.equal((await fetch(url + '&path=ignored', { method: 'POST', body: bytes.subarray(0, 1), headers })).status, 400)
+  assert.equal((await fetch(urlAt(0, { size: 30_000_000 }), { method: 'POST', body: bytes.subarray(0, 1), headers })).status, 413)
+  assert.equal((await fragmentedRequest(url, 'POST', { ...headers, 'transfer-encoding': 'chunked' }, ['abc'])).status, 411)
+  const unbounded = fsUrl('/api/session/uploadFileBinary', { sessionId: 'conversation-file', name: '报告.pdf' })
+  assert.equal((await fetch(unbounded, { method: 'POST', body: bytes.subarray(0, 1), headers })).status, 404)
+  const before = fakeChatUploads.length
+  for (let offset = 0; offset < bytes.length;) {
+    const end = Math.min(offset + 4 * 1024 * 1024, bytes.length)
+    const accepted = await fetch(urlAt(offset), { method: 'POST', body: bytes.subarray(offset, end), headers })
+    assert.equal(accepted.status, 200)
+    assert.equal(accepted.headers.get('access-control-allow-origin'), origin)
+    const reply = await accepted.json()
+    if (end < bytes.length) {
+      assert.equal(reply.offset, end)
+      assert.equal(fakeChatUploads.length, before)
+    } else assert.equal(reply.value.receiptId, 'host-receipt')
+    offset = end
+  }
+  assert.equal(fakeChatUploads.length, before + 1)
+  const attachmentId = crypto.createHash('sha256').update(bytes).digest('hex')
+  assert.deepEqual(fakeChatUploads.at(-1), { sessionId: 'conversation-file', name: '对话 报告.pdf', bytes: bytes.length, attachmentId, cookie: DSH_COOKIE, auth: undefined })
+  assert.deepEqual(fs.readdirSync(path.join(tmpRoot, '.dsh-remote', 'chat-uploads', String(port))), [])
+})
+
 test('分块续传 + SHA-256：正常提交成功，错误校验失败', async () => {
   const name = 'upload.bin'
   const session = `it-session-${Date.now()}`
@@ -1362,6 +1443,67 @@ test('事件轮询：坏参数 400', async () => {
     headers: authHeaders()
   })
   assert.equal(badSince.status, 400)
+})
+
+test('事件轮询：pending=1 窄查询返回仍待处理的审批/提问且不改变增量契约', async () => {
+  const all = await waitForPollEvents('mux', 1)
+  const since = all.latestSeq
+
+  // 增量（since=最新）普通响应：空事件、没有 pending 字段。
+  const plainRes = await fetch(fsUrl('/api/events.poll', { kind: 'mux', since }), { headers: authHeaders() })
+  assert.equal(plainRes.status, 200)
+  const plain = await plainRes.json()
+  assert.deepEqual(plain.events, [])
+  assert.equal(Object.hasOwn(plain, 'pending'), false, '未请求 pending 时响应形状不变')
+
+  // 同一增量位置加 pending=1：只多出 pending 快照，其他字段逐项一致。
+  const pendingRes = await fetch(fsUrl('/api/events.poll', { kind: 'mux', since, pending: '1' }), { headers: authHeaders() })
+  assert.equal(pendingRes.status, 200)
+  const withPending = await pendingRes.json()
+  assert.ok(Array.isArray(withPending.pending))
+  for (const field of ['ok', 'kind', 'epoch', 'since', 'latestSeq', 'truncated', 'reset', 'waitSupported']) {
+    assert.deepEqual(withPending[field], plain[field], `pending=1 不应改变 ${field}`)
+  }
+  assert.deepEqual(withPending.events, plain.events)
+  const ids = withPending.pending.map(frame => frame.payload?.approvalId || frame.rpcId)
+  assert.ok(ids.includes('a1'), '仍待处理的审批应出现在增量 pending 中')
+  assert.ok(ids.includes('q-open'), '仍待处理的提问应出现在增量 pending 中')
+  assert.ok(!ids.includes('a2'), '已 resolved 的审批不应复活')
+  assert.ok(!ids.includes('q-done'), '已 resolved 的提问不应复活')
+  assert.ok(withPending.pending.every(frame => ['approval/requested', 'question/requested'].includes(frame.payload?.type)))
+  assert.ok(withPending.pending.every(frame => !String(frame.payload?.type).endsWith('/resolved')))
+
+  // 有增量事件时 pending 也并入同一响应，且不修改事件内容。
+  const incPlain = await (await fetch(fsUrl('/api/events.poll', { kind: 'mux', since: 1 }), { headers: authHeaders() })).json()
+  const incPending = await (await fetch(fsUrl('/api/events.poll', { kind: 'mux', since: 1, pending: '1' }), { headers: authHeaders() })).json()
+  assert.deepEqual(incPending.events, incPlain.events)
+  assert.deepEqual(incPending.pending, withPending.pending)
+
+  // 首次同步（since=0）仍返回完整 baseline；pending 是独立快照，两者可重复，
+  // 客户端按请求身份去重（现有 seen tombstone）。
+  const first = await (await fetch(fsUrl('/api/events.poll', { kind: 'mux', since: 0, pending: '1' }), { headers: authHeaders() })).json()
+  assert.ok(first.baseline.some(frame => frame.payload?.type === 'approval/requested'))
+  assert.ok(first.pending.some(frame => frame.payload?.approvalId === 'a1'))
+
+  // host 通道没有审批/提问重放记录。
+  const hostPending = await (await fetch(fsUrl('/api/events.poll', { kind: 'host', since: 0, pending: '1' }), { headers: authHeaders() })).json()
+  assert.deepEqual(hostPending.pending, [])
+
+  // 长轮询等待路径也要带上 pending；pending 本身不能立即唤醒（否则客户端忙轮询）。
+  const startedAt = Date.now()
+  const waited = await (await fetch(fsUrl('/api/events.poll', { kind: 'mux', since, pending: '1', wait: 150 }), { headers: authHeaders() })).json()
+  const elapsed = Date.now() - startedAt
+  assert.ok(Array.isArray(waited.pending) && waited.pending.some(frame => frame.payload?.approvalId === 'a1'))
+  if (waited.events.length === 0) assert.ok(elapsed >= 80, `pending 不应让空长轮询立即返回（${elapsed}ms）`)
+
+  // 非法取值 400；pending=0 等同省略。
+  for (const value of ['2', 'true', '']) {
+    const bad = await fetch(fsUrl('/api/events.poll', { kind: 'mux', since, pending: value }), { headers: authHeaders() })
+    assert.equal(bad.status, 400, `pending=${value} 应被拒绝`)
+    assert.equal((await bad.json()).error, 'bad-pending')
+  }
+  const zero = await (await fetch(fsUrl('/api/events.poll', { kind: 'mux', since, pending: '0' }), { headers: authHeaders() })).json()
+  assert.equal(Object.hasOwn(zero, 'pending'), false)
 })
 
 test('WebSocket 透传：idle 超时销毁死连接', async () => {

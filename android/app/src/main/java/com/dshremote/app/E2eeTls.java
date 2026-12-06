@@ -43,12 +43,15 @@ public final class E2eeTls {
   // Test-only package overload can trust a local fixture CA. The Android bridge
   // always calls the public overload using the system outer HTTPS trust store.
   static Channel connect(URI relay, String routeToken, byte[] der, String pin, SSLSocketFactory outerFactory) throws Exception {
-    return (Channel) connectTransport(relay, routeToken, der, pin, true, outerFactory);
+    return (Channel) connectTransport(relay, routeToken, der, pin, true, false, outerFactory);
   }
   public static Transport open(URI relay, String routeToken, byte[] der, String pin, boolean encrypted) throws Exception {
-    return connectTransport(relay, routeToken, der, pin, encrypted, (SSLSocketFactory) SSLSocketFactory.getDefault());
+    return open(relay, routeToken, der, pin, encrypted, false);
   }
-  private static Transport connectTransport(URI relay, String routeToken, byte[] der, String pin, boolean encrypted, SSLSocketFactory outerFactory) throws Exception {
+  public static Transport open(URI relay, String routeToken, byte[] der, String pin, boolean encrypted, boolean fileTraffic) throws Exception {
+    return connectTransport(relay, routeToken, der, pin, encrypted, fileTraffic, (SSLSocketFactory) SSLSocketFactory.getDefault());
+  }
+  private static Transport connectTransport(URI relay, String routeToken, byte[] der, String pin, boolean encrypted, boolean fileTraffic, SSLSocketFactory outerFactory) throws Exception {
     if (encrypted) certificate(der, pin); // No automatic fallback on validation failure.
     if (!"https".equals(relay.getScheme()) || relay.getHost() == null || relay.getRawUserInfo() != null
         || !"/relay/v1/e2ee".equals(relay.getRawPath()) || relay.getRawQuery() != null || relay.getRawFragment() != null
@@ -62,7 +65,8 @@ public final class E2eeTls {
       String host = relay.getHost() + (port == 443 ? "" : ":" + port);
       String upgrade = encrypted ? "dsh-e2ee-v1" : "dsh-relay-plain-v1";
       outer.getOutputStream().write(("GET " + (encrypted ? "/relay/v1/e2ee" : "/relay/v1/plain") + " HTTP/1.1\r\nHost: " + host
-          + "\r\nConnection: Upgrade\r\nUpgrade: " + upgrade + "\r\nAuthorization: DSHRelay " + routeToken + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+          + "\r\nConnection: Upgrade\r\nUpgrade: " + upgrade + "\r\nAuthorization: DSHRelay " + routeToken
+          + (fileTraffic ? "\r\nX-DSH-Relay-Traffic: file" : "") + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
       String header = readHeader(outer.getInputStream(), 16384);
       if (!header.startsWith("HTTP/1.1 101 ") || !header.toLowerCase(java.util.Locale.ROOT).contains("\r\nupgrade: " + upgrade + "\r\n")) throw rejection(outer, header);
       if (!encrypted) { outer.setSoTimeout(120000); return new PlainChannel(outer); }

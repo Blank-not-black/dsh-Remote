@@ -12,6 +12,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Map;
 
 /** Shared by the WebView and poll service: one reminder per host, credential and request. */
@@ -112,6 +113,28 @@ final class PendingNotifications {
     SharedPreferences.Editor edit = prefs.edit();
     for (String key : prefs.getAll().keySet()) if (key.startsWith("active:")) {
       if (manager != null) manager.cancel(key.substring(7), 1);
+      edit.remove(key);
+    }
+    edit.apply();
+  }
+
+  /**
+   * Host/credential switch: cancel notifications delivered for the previous
+   * identity and forget their active markers. `seen:` tombstones are kept so a
+   * delayed replay of an already resolved request cannot resurrect a reminder;
+   * requests from the old identity can no longer notify after the switch.
+   */
+  static synchronized void clearForIdentity(Context context, String base, String token) {
+    if ((base == null || base.isEmpty()) && (token == null || token.isEmpty())) return;
+    String host = identity(base, token) + ":";
+    SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    NotificationManager manager = context.getSystemService(NotificationManager.class);
+    SharedPreferences.Editor edit = prefs.edit();
+    for (String key : new ArrayList<>(prefs.getAll().keySet())) {
+      if (!key.startsWith("active:")) continue;
+      String tag = key.substring(7);
+      if (!tag.startsWith(host)) continue;
+      if (manager != null) manager.cancel(tag, 1);
       edit.remove(key);
     }
     edit.apply();

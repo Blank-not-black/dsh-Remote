@@ -224,15 +224,6 @@ public class RemotePollService extends Service {
     if (nm != null) nm.notify(EVENT_NOTIFICATION_ID, notification);
   }
 
-  private boolean isAssistantMessage(JSONObject full) {
-    if (full == null) return false;
-    JSONObject payload = full.optJSONObject("payload");
-    if (payload == null) return false;
-    if ("assistant/message".equals(payload.optString("type", ""))) return true;
-    JSONObject ev = payload.optJSONObject("event");
-    return ev != null && "assistant/message".equals(ev.optString("type", ""));
-  }
-
   private String resolveSessionLabel(JSONObject full) {
     if (full == null) return "";
     JSONObject payload = full.optJSONObject("payload");
@@ -280,10 +271,13 @@ public class RemotePollService extends Service {
       stopSelf();
       return false;
     }
+    // Any restart, interval change or disable bumps generation; a response that
+    // belongs to an older round must not post reminders or move the cursor.
+    final int pollGeneration = generation;
     List<Future<Integer>> futures = new ArrayList<>();
     for (String kind : KINDS) {
       int since = prefs.getInt(seqKey(kind), 0);
-      futures.add(pollExecutor.submit(() -> pollKind(base, token, clientId, kind, since)));
+      futures.add(pollExecutor.submit(() -> pollKind(base, token, clientId, kind, since, pollGeneration)));
     }
     boolean authFailed = false;
     boolean healthy = true;
@@ -300,7 +294,8 @@ public class RemotePollService extends Service {
       // 单个通道失败不应阻塞另一个通道；下一轮继续增量拉取。
       healthy = false;
     }
-    if (stopped || !base.equals(prefs.getString(KEY_BASE, "")) || !token.equals(prefs.getString(KEY_TOKEN, ""))) return false;
+    if (stopped || pollGeneration != generation || !prefs.getBoolean(KEY_ENABLED, false)
+        || !base.equals(prefs.getString(KEY_BASE, "")) || !token.equals(prefs.getString(KEY_TOKEN, ""))) return false;
     if (authFailed) {
       authFailures++;
       if (authFailures >= 3) {
@@ -315,12 +310,15 @@ public class RemotePollService extends Service {
     return healthy;
   }
 
-  private int pollKind(String base, String token, String clientId, String kind, int since) {
+  private int pollKind(String base, String token, String clientId, String kind, int since, int pollGeneration) {
     HttpURLConnection conn = null;
     try {
       String epoch = getSharedPreferences(PREFS, MODE_PRIVATE).getString("epoch_" + kind, "");
+      // pending=1 asks the gateway for a narrow replay of still-pending
+      // approval/question requests on every incremental round. Older gateways
+      // ignore the unknown parameter, so the app stays backward compatible.
       String url = base.replaceAll("/+$", "")
-          + "/api/events.poll?kind=" + kind + "&since=" + since + "&wait=25000&epoch=" + epoch.replaceAll("[^A-Za-z0-9_-]", "");
+          + "/api/events.poll?kind=" + kind + "&since=" + since + "&wait=25000&pending=1&epoch=" + epoch.replaceAll("[^A-Za-z0-9_-]", "");
       conn = E2eeBridge.open(this, url);
       conn.setRequestMethod("GET");
       conn.setInstanceFollowRedirects(false);
@@ -344,36 +342,36 @@ public class RemotePollService extends Service {
       JSONObject obj = new JSONObject(body);
       synchronized (PendingNotifications.class) {
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        if (stopped || !prefs.getBoolean(KEY_ENABLED, false) || !base.equals(prefs.getString(KEY_BASE, "")) || !token.equals(prefs.getString(KEY_TOKEN, ""))) return 0;
+        // A disable, interval change or host/credential switch while this long
+        // poll was in flight must not deliver a reminder or advance the cursor.
+        if (stopped || pollGeneration != generation || !prefs.getBoolean(KEY_ENABLED, false)
+            || !base.equals(prefs.getString(KEY_BASE, "")) || !token.equals(prefs.getString(KEY_TOKEN, ""))) return 0;
         prefs.edit().putLong("last_success_at", System.currentTimeMillis()).apply();
         if (obj.optBoolean("waitSupported", false)) longPollSupported = true;
         JSONArray events = obj.optJSONArray("events");
         int latestSeq = obj.optInt("latestSeq", since);
         String currentEpoch = obj.optString("epoch", "");
-        boolean reset = obj.optBoolean("reset", false) || (!epoch.isEmpty() && !currentEpoch.isEmpty() && !epoch.equals(currentEpoch))
-            || obj.optBoolean("truncated", false) || latestSeq < since;
-        JSONArray baseline = obj.optJSONArray("baseline");
-        JSONArray pendingBatch = new JSONArray();
-        if (baseline != null) for (int i = 0; i < baseline.length(); i++) {
-          JSONObject full = baseline.optJSONObject(i);
-          if (full != null) pendingBatch.put(full);
-        }
-        int effectiveSince = reset ? 0 : since;
+        boolean reset = PollBatch.shouldReset(
+            obj.optBoolean("reset", false), obj.optBoolean("truncated", false),
+            latestSeq, since, epoch, currentEpoch);
+        int effectiveSince = PollBatch.effectiveSince(reset, since);
+        boolean seed = PollBatch.isSeed(prefs.getBoolean("seeded_" + kind, false), reset);
+        // Baseline + still-new events + the narrow pending replay share one batch,
+        // so a resolution in this round is applied before any reminder is posted.
+        JSONArray batch = PollBatch.merge(
+            obj.optJSONArray("baseline"), events, obj.optJSONArray("pending"), effectiveSince);
         int newCount = 0;
-        boolean seed = !prefs.getBoolean("seeded_" + kind, false) || reset;
         if (events != null) {
           for (int i = 0; i < events.length(); i++) {
             JSONObject ev = events.optJSONObject(i);
-            if (ev == null) continue;
-            if (ev.optInt("seq", 0) > effectiveSince) {
-              JSONObject full = ev.optJSONObject("event");
-              if (full != null) pendingBatch.put(full);
-              if (full != null) TaskNotifications.handle(this, base, token, full, prefs.getBoolean(KEY_NOTIFY_TASK_DONE, true), seed);
-              if (isAssistantMessage(full)) newCount++;
-            }
+            if (ev == null || !PollBatch.isNewEvent(ev.optInt("seq", 0), effectiveSince)) continue;
+            JSONObject full = ev.optJSONObject("event");
+            if (full == null) continue;
+            TaskNotifications.handle(this, base, token, full, prefs.getBoolean(KEY_NOTIFY_TASK_DONE, true), seed);
+            if (PollBatch.isAssistantMessage(full)) newCount++;
           }
         }
-        PendingNotifications.handleBatch(this, base, token, pendingBatch, prefs.getBoolean("notify_pending", false));
+        PendingNotifications.handleBatch(this, base, token, batch, prefs.getBoolean("notify_pending", false));
         if (newCount > 0 && !seed) {
           showEventNotification(newCount);
         }

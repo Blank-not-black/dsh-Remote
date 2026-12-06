@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
 import org.json.JSONObject;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -16,6 +17,8 @@ import java.util.Map;
 final class TaskNotifications {
   static final String CHANNEL = "dsh_remote_task_results";
   private static final String PREFS = "dsh_remote_task_results";
+  private static final String[] STATE_PREFIXES = {"run:", "running:", "posted:", "host:", "time:"};
+  private static final String POSTED_PREFIX = "posted-notification:";
 
   static void channel(Context context) {
     if (Build.VERSION.SDK_INT >= 26) {
@@ -53,7 +56,9 @@ final class TaskNotifications {
     }
     if (active == null && !"turn/end".equals(type) && !"goal/completed".equals(type)
         && !"host/agent-error".equals(type) && !"agent/error".equals(type)) return;
-    String key = PendingNotifications.identity(PendingNotifications.identity(base, token), sid);
+    // Host identity prefixes the per-session key so a host/credential switch can
+    // clear exactly the previous identity's task state and delivered results.
+    String key = PendingNotifications.identity(base, token) + ":" + PendingNotifications.identity(sid, "");
     SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     String eventId = frame.optString("remoteEventId");
     String seen = !eventId.isEmpty() && eventId.length() <= 160
@@ -65,34 +70,68 @@ final class TaskNotifications {
     policy.hostKnown = prefs.getBoolean("host:" + key, false);
     policy.posted = prefs.getInt("posted:" + key, 0);
     int result = policy.accept(type, active, replay || payload.optBoolean("replay", false));
-    boolean retry = false;
+    boolean retry = false, posted = false;
+    String notificationTag = "result:" + key + ":" + policy.run;
     if (result != TaskReminderPolicy.NONE && enabled) {
       String label = data.optString("title");
       if (label.isEmpty()) label = sid.length() > 8 ? "…" + sid.substring(sid.length() - 8) : sid;
       if (label.length() > 240) label = label.substring(0, 240) + "…";
-      if (post(context, base, token, sid, key + ":" + policy.run, result, label)) policy.delivered(result);
-      else retry = true;
+      if (post(context, base, token, sid, key + ":" + policy.run, result, label)) {
+        policy.delivered(result);
+        posted = true;
+      } else retry = true;
     } else if (!enabled && result != TaskReminderPolicy.NONE) policy.delivered(result);
     SharedPreferences.Editor edit = prefs.edit().putLong("run:" + key, policy.run)
         .putBoolean("running:" + key, policy.running).putInt("posted:" + key, policy.posted)
         .putBoolean("host:" + key, policy.hostKnown)
         .putLong("time:" + key, System.currentTimeMillis());
+    // Track the exact notification tag per identity so an identity switch can
+    // cancel this identity's delivered results without touching other hosts.
+    if (posted) edit.putLong(POSTED_PREFIX + notificationTag, System.currentTimeMillis());
     if (!seen.isEmpty() && !retry) edit.putLong(seen, System.currentTimeMillis());
     // Bound persisted session state. Never include tokens or message bodies.
     Map<String, ?> saved = new HashMap<>(prefs.getAll());
     while (saved.size() >= 1016) {
       String oldest = null; long at = Long.MAX_VALUE;
       for (Map.Entry<String, ?> entry : saved.entrySet()) {
-        if ((entry.getKey().startsWith("time:") || entry.getKey().startsWith("seen:"))
+        if ((entry.getKey().startsWith("time:") || entry.getKey().startsWith("seen:")
+            || entry.getKey().startsWith(POSTED_PREFIX))
             && !entry.getKey().equals("time:" + key) && !entry.getKey().equals(seen)
             && entry.getValue() instanceof Long && (Long) entry.getValue() < at) {
           oldest = entry.getKey(); at = (Long) entry.getValue();
         }
       }
       if (oldest == null) break;
-      if (oldest.startsWith("seen:")) { edit.remove(oldest); saved.remove(oldest); }
-      else for (String prefix : new String[]{"run:", "running:", "posted:", "host:", "time:"}) {
+      if (oldest.startsWith("seen:") || oldest.startsWith(POSTED_PREFIX)) {
+        edit.remove(oldest); saved.remove(oldest);
+      } else for (String prefix : STATE_PREFIXES) {
         String remove = prefix + oldest.substring(5); edit.remove(remove); saved.remove(remove);
+      }
+    }
+    edit.apply();
+  }
+
+  /**
+   * Host/credential switch: cancel the previous identity's delivered task
+   * notifications and drop its per-session run state. Deduplication receipts
+   * (`seen:` event hashes) are intentionally retained; they only suppress a
+   * replay of the same old-identity event.
+   */
+  static synchronized void clearForIdentity(Context context, String base, String token) {
+    if ((base == null || base.isEmpty()) && (token == null || token.isEmpty())) return;
+    String hostKeyPrefix = PendingNotifications.identity(base, token) + ":";
+    String postedPrefix = POSTED_PREFIX + "result:" + hostKeyPrefix;
+    SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    NotificationManager manager = context.getSystemService(NotificationManager.class);
+    SharedPreferences.Editor edit = prefs.edit();
+    for (String key : new ArrayList<>(prefs.getAll().keySet())) {
+      if (key.startsWith(postedPrefix)) {
+        if (manager != null) manager.cancel(key.substring(POSTED_PREFIX.length()), 1);
+        edit.remove(key);
+        continue;
+      }
+      for (String prefix : STATE_PREFIXES) {
+        if (key.startsWith(prefix + hostKeyPrefix)) { edit.remove(key); break; }
       }
     }
     edit.apply();
