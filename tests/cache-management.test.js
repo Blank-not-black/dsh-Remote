@@ -8,7 +8,7 @@ function fixture(file){
   const root={I18N:{lang:'en'},DshHistory:{cacheClear:async scope=>{calls.push(['history',scope]);return true}},DshImageCache:{clear:async scope=>{calls.push(['images',scope]);return true}},DshWorkflow:{clearStorage:()=>calls.push(['settings'])},NativeBackground:{}}
   const c=vm.createContext({window:root,state,localStorage,confirm:()=>true,clearTimeout,scheduleHistoryCacheSave(){},cancelHistoryLoad:()=>calls.push(['cancel-history']),historyCacheScope:()=>state.token,connectionCacheReadKeys:()=>[state.token],
     clearSessionCache:scope=>calls.push(['sessions',scope]),clearAllSessionCaches:()=>{calls.push(['sessions-all']);return true},
-    captureConnection:()=>({valid:()=>valid}),currentServerEntry:()=>({id:'current'}),LS:{del:key=>delete values[key]},saveServers(){},closeStream(){},stopPolling(){},renderServers(){},showView(){},showSettingsPage(){},toast(){},cancelPeakReminders:async()=>{},resetAnnouncementStorage(){},location:{reload:()=>calls.push(['reload'])}})
+    captureConnection:()=>({valid:()=>valid}),currentServerEntry:()=>({id:'current'}),LS:{del:key=>delete values[key]},saveServers(){},resetRealtimeConnection(){},renderServers(){},showView(){},showSettingsPage(){},toast(){},cancelPeakReminders:async()=>{},resetAnnouncementStorage(){},location:{reload:()=>calls.push(['reload'])}})
   let body
   if(file==='public/app.js'){
     body=source.slice(source.indexOf('async function clearWorkflowData('),source.indexOf('\nfunction openPluginPage(',source.indexOf('async function clearWorkflowData(')))+'\nthis.clear=clearWorkflowData'

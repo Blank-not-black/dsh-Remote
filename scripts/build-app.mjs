@@ -18,4 +18,5 @@ const run = (file, args, cwd = root) => {
 
 run(process.execPath, ['scripts/prepare-version.mjs'])
 run(npx, ['cap', 'sync', 'android'])
+run(process.execPath, ['scripts/verify-web-assets.mjs', 'android/app/src/main/assets/public'])
 run(gradle, ['--no-daemon', 'assembleDebug'], android)

@@ -117,11 +117,7 @@ const state = {
   sessionActivity: new Set(), // 已发送消息或已执行命令的会话
   pendingPrompts: new Set(),  // 正在提交消息的会话
   history: emptyHistory(),
-  errCount: 0,
-  streamInfo: {
-    mux: { status: 'idle', lastOpenAt: 0, lastCloseAt: 0, lastCloseCode: 0, lastCloseReason: '' },
-    host: { status: 'idle', lastOpenAt: 0, lastCloseAt: 0, lastCloseCode: 0, lastCloseReason: '' },
-  },
+  streamsOk: { mux: false, host: false },
   streamMode: 'ws', // 'ws' | 'poll'
   pollSeq: { mux: 0, host: 0 },
   refreshTimer: null,
@@ -155,19 +151,10 @@ for (const key of ['server', 'token']) {
       clearTimeout(state.refreshTimer); state.refreshTimer = null
       state.sessions = []; state.byId.clear(); state.pendingProjections.clear(); state.runtimeErrors = new Map()
       state.hostInfo = null
-      if (typeof closeStream === 'function' && typeof streamMeta !== 'undefined') {
-        stopPolling()
-        clearReconnect()
-        for (const kind of ['mux', 'host']) {
-          closeStream(kind)
-          streamMeta[kind].attempt = 0
-          streamMeta[kind].failures = 0
-        }
-        state.streamMode = 'ws'
-        state.pollSeq = { mux: 0, host: 0 }
-        state.errCount = 0
-      }
+      resetRealtimeConnection()
+      if (typeof planReviewController !== 'undefined') planReviewController?.reset?.()
       state.current = null; state.history = emptyHistory(); state.subagentSessions = {}; window.DshSubagents?.reset()
+      state.composerFiles?.clear()
       state.models = { loaded: false, loading: false, groups: [], current: null, failures: [] }
       state.modelSettings = { status: 'idle', error: '', writable: false, hasDocument: false, providers: [], namespaces: [], credentials: {} }; state.modelEditor = null
       state.goalEdit = null; state.goalEditContext = null
@@ -175,6 +162,7 @@ for (const key of ['server', 'token']) {
       state.queues = {}; state.jobs = {}; state.compactions = {}; state.compactionTerminals = {}; state.compactionSeqs = {}; state.compactionBootAt = Date.now(); state.pendingCommands = {}; state.sessionTurnTimes = {}
       state.sessionActivity = new Set(); state.pendingPrompts = new Set()
       state.fs.path = null; state.fs.initial = null; state.fs.loaded = false; state.fs.roots = []; state.fs.rootIndex = 0
+      state.fs.preparing = null
       state.wb = null; state.wbProjects = []; state.wbArchived = []; state.wbPinned = []; state.workspaceFilter = ''; state.fs.workspaceId = ''; clearTimeout(scheduleHistoryCacheSave._t)
       window.DshPluginCenter?.close()
       window.DshInsights?.close()
@@ -633,7 +621,7 @@ async function getWsTicket() {
           ...clientIdHeaders(),
         }
       })
-      if (!res.ok) throw Object.assign(new Error('ws ticket HTTP ' + res.status), { unsupported: [404, 405, 501].includes(res.status) })
+      if (!res.ok) throw Object.assign(new Error('ws ticket HTTP ' + res.status), { status: res.status, unsupported: [404, 405, 501].includes(res.status) })
       return res.json()
     }
     const data = await (globalThis.DshNetwork?.readWithDeadline
@@ -740,10 +728,7 @@ async function safeRpc(method, payload, errText) {
   try {
     const value = await rpc(method, payload)
     if (!connection.valid()) return null
-    if (method === 'session.list' && activeConnectionIssue()) {
-      connectionIssue = null
-      updateConn()
-    }
+    if (method === 'session.list' && activeConnectionIssue()) getConnectionMonitor().observeAuth(connection)
     return value
   }
   catch (e) {
@@ -761,9 +746,13 @@ let hostDescribeConnection = null
 let hostDescribeRetryTimer = null
 let hostDescribeFailures = 0
 function hostDescriptionText(host) {
-  const detail = t('settings.hostDesc', { version: host.version || t('settings.unknown'), cwd: host.cwd || t('settings.unknown'), n: Number.isSafeInteger(host.attachedSessions) ? host.attachedSessions : t('settings.unknown') })
-  const health = activeGatewayHealth()
-  return health ? detail + ' · ' + t('settings.hostHealth', { status: t(health.upstreamOk ? 'conn.on' : 'conn.off'), http: health.upstreamStatus || '—', mux: health.events?.mux?.connected ? '✓' : '×', host: health.events?.host?.connected ? '✓' : '×', time: health.upstreamCheckedAt ? new Date(health.upstreamCheckedAt).toLocaleTimeString() : '—' }) : detail
+  const detail = t('settings.hostDesc', { version: host?.version || t('settings.unknown'), cwd: host?.cwd || t('settings.unknown'), n: Number.isSafeInteger(host?.attachedSessions) ? host.attachedSessions : t('settings.unknown') })
+  const { links } = connectionSnapshot()
+  const upstream = window.DshNetwork.linkLabel(links.dsh.state, I18N.lang === 'en')
+  const details = [...['mux', 'host'].map(kind => kind + ' ' + window.DshNetwork.linkLabel(links[kind].state, I18N.lang === 'en'))]
+  if (links.dsh.code) details.unshift(links.dsh.code)
+  if (links.dsh.at) details.push(new Date(links.dsh.at).toLocaleTimeString())
+  return [detail, upstream, ...details].join(' · ')
 }
 
 function scheduleHostDescribeRetry() {
@@ -783,13 +772,7 @@ async function refreshHostDescription({ notify = false } = {}) {
   hostDescribeConnection = connection
   const job = (async () => {
     try {
-      if (notify) {
-        const base = String(connection.server || location.origin).replace(/\/+$/, '')
-        const response = await fetch(base + '/health?probe=fresh', { cache: 'no-store', signal: AbortSignal.timeout(6500) })
-        const health = await response.json()
-        if (!connection.valid()) return null
-        if (response.ok && health?.service === 'dsh-remote') state.gatewayHealth[base] = health
-      }
+      if (notify) void refreshConnectionHealth()
       const host = await rpc('host.describe', {}, 5000)
       if (!connection.valid()) return null
       state.hostInfo = host
@@ -816,20 +799,6 @@ async function refreshHostDescription({ notify = false } = {}) {
   })()
   hostDescribePromise = job
   return job
-}
-
-let connectionIssue = null
-
-function activeConnectionIssue() {
-  return connectionIssue?.connection.valid() ? connectionIssue.status : null
-}
-
-function authFailure(status = 401) {
-  const previous = activeConnectionIssue()
-  if (previous === status) return
-  connectionIssue = { connection: captureConnection(), status }
-  updateConn()
-  if (!previous) toast(t(status === 426 ? 'conn.pairingNotice' : 'conn.authNotice'), 'err')
 }
 
 /* ---------------- 多服务器分组管理 + 自动选优 ---------------- */
@@ -990,55 +959,12 @@ function activeGatewayCapability(name) {
 }
 
 function activeGatewayHealth({ allowStale = false } = {}) {
-  if (!allowStale && currentConnectionHealth() === null) return null
   const key = String(state.server || location.origin || '').replace(/\/+$/, '')
   return state.gatewayHealth[key] || null
 }
 
 function dshReachable() {
-  const health = activeGatewayHealth()
-  if (health && typeof health.upstreamOk === 'boolean') return health.upstreamOk
-  if (health && typeof health.upstreamReachable === 'boolean') return health.upstreamReachable
-  return !!state.hostInfo && state.hostInfo.metadataOnly !== true
-}
-
-let connectionHealthProbe = null
-function currentConnectionHealth() {
-  return connectionHealthProbe?.connection.valid() ? connectionHealthProbe.health : undefined
-}
-
-async function refreshConnectionHealth() {
-  if (!state.token || navigator.onLine === false) return null
-  const current = connectionHealthProbe?.connection.valid() ? connectionHealthProbe : null
-  if (current?.task) return current.task
-  const connection = captureConnection()
-  const base = String(connection.server || location.origin).replace(/\/+$/, '')
-  const probe = { connection, health: current?.health, task: null }
-  connectionHealthProbe = probe
-  const read = async (url, signal) => {
-    try {
-      const response = await fetch(url, { cache: 'no-store', signal })
-      const value = response.ok ? await response.json() : null
-      return value?.ok === true ? value : null
-    } catch {}
-    return null
-  }
-  probe.task = (async () => {
-    let health = await read(base + '/health?probe=fresh', AbortSignal.timeout(6500))
-    if (!health && probe === connectionHealthProbe && connection.valid()) {
-      // The fresh probe waits for DSH. Check gateway liveness separately if that request fails.
-      const live = await read(base + '/health?probe=live', AbortSignal.timeout(3500))
-      if (live?.service === 'dsh-remote') health = live
-    }
-    if (probe !== connectionHealthProbe || !connection.valid()) return null
-    probe.health = health
-    // Failed probes do not invalidate advertised capabilities such as message receipts.
-    if (health) state.gatewayHealth[base] = health
-    probe.task = null
-    updateConn()
-    return health
-  })()
-  return probe.task
+  return connectionSnapshot().links.dsh.state === 'ok'
 }
 
 async function selectFastestServer({ silent = false, reconnect = true } = {}) {
@@ -1079,7 +1005,6 @@ async function selectFastestServer({ silent = false, reconnect = true } = {}) {
     }
 
     if (!valid()) return null
-    if (typeof window !== 'undefined') window.DshNetwork?.observeLatency(ms)
     renderServers()
     if (chosen !== state.server || chosenToken !== state.token) {
       state.hostInfo = null
@@ -1748,458 +1673,257 @@ function deleteGroup(name) {
 }
 
 /* ---------------- 事件流 (WebSocket + 轮询降级) ---------------- */
-const streams = {}
-state.streamsOk = { mux: false, host: false }
-const streamMeta = {
-  mux: { generation: 0, attempt: 0, failures: 0, retryTimer: null },
-  host: { generation: 0, attempt: 0, failures: 0, retryTimer: null },
-}
-let pollTimer = null
-let wsRetryTimer = null
-let connTickTimer = null
-let reconnectInfo = null
+var connectionHealthMonitor
+var realtimeStreams
+var recoveryPending
+var realtimeWasHidden = false
+var lastRealtimeRecovery = 0
 
-function clearStreamTimers(ws) {
-  if (!ws) return
-  if (ws._retryTimer) clearTimeout(ws._retryTimer)
-  ws._retryTimer = null
+function connectionHeaders(connection) {
+  return { authorization: 'Bearer ' + connection.token, 'x-dsh-remote-client': CAP?.isNativePlatform?.() ? 'app' : 'web', ...clientIdHeaders() }
 }
 
-function streamIsCurrent(kind, ws, generation) {
-  return streams[kind] === ws && streamMeta[kind].generation === generation
+function eventPollUrl(connection) {
+  return (connection.server || '') + '/api/events.poll'
 }
 
-function aggregateStreamFailures() {
-  state.errCount = Math.max(streamMeta.mux.failures, streamMeta.host.failures)
+function getConnectionMonitor() {
+  return connectionHealthMonitor ??= new window.DshNetwork.ConnectionMonitor({
+    capture: captureConnection, online: () => navigator.onLine !== false,
+    healthUrl: (connection, probe) => String(connection.server || location.origin).replace(/\/+$/, '') + '/health?probe=' + probe,
+    onHealth: (connection, health) => {
+      const key = String(connection.server || location.origin).replace(/\/+$/, '')
+      state.gatewayHealth[key] = health
+    },
+    pollUrl: eventPollUrl, headers: connectionHeaders, changed: updateConn,
+  })
 }
 
-function markStreamInfo(kind, patch) {
-  state.streamInfo[kind] = { ...state.streamInfo[kind], ...patch }
+function refreshConnectionHealth() {
+  return getConnectionMonitor().check()
 }
 
-function allStreamsOpen() {
-  return streams.mux?.readyState === WebSocket.OPEN && streams.host?.readyState === WebSocket.OPEN
+function connectionSnapshot() {
+  const monitor = getConnectionMonitor()
+  const sample = monitor.current()
+  const channels = {}
+  for (const kind of ['mux', 'host']) {
+    const channel = realtimeStreams?.channels[kind]
+    const link = channel?.link || { state: 'checking' }
+    const collector = monitor.recentHealth()?.events?.[kind]
+    channels[kind] = collector?.connected === false && (link.state === 'ws' || link.state === 'poll')
+      ? { ...link, transport: link.state, state: 'degraded', code: kind.toUpperCase() + '_COLLECTOR_DOWN', at: sample.gateway.at }
+      : link
+  }
+  const syncing = !state.current ? { state: 'idle' } : state.history.loading || state.history.source === 'syncing'
+    ? { state: 'checking' } : state.history.source === 'error'
+      ? { state: 'degraded', code: 'SESSION_SYNC_FAILED' }
+      : { state: state.sessionRecovery.status === 'cached' ? 'cached' : 'ok' }
+  return monitor.snapshot({
+    configured: !!state.token, online: navigator.onLine !== false,
+    recovering: !!recoveryPending || Object.values(channels).some(link => link.state === 'recovering'),
+    channels, syncing
+  })
 }
 
-function clearStreamRetry(kind) {
-  const meta = streamMeta[kind]
-  if (meta.retryTimer) clearTimeout(meta.retryTimer)
-  meta.retryTimer = null
+function activeConnectionIssue() {
+  return connectionHealthMonitor?.current().auth.httpStatus || null
 }
 
-function closeStream(kind) {
-  const meta = streamMeta[kind]
-  clearStreamRetry(kind)
-  meta.generation++
-  const ws = streams[kind]
-  streams[kind] = null
-  state.streamsOk[kind] = false
-  ws?._continuity?.finish(true)
-  try { ws?.close() } catch {}
+function authFailure(status = 401) {
+  const previous = activeConnectionIssue()
+  getConnectionMonitor().observeAuth(captureConnection(), status)
+  if (!previous) toast(t(status === 426 ? 'conn.pairingNotice' : 'conn.authNotice'), 'err')
 }
 
-function clearConnTick() {
-  clearInterval(connTickTimer)
-  connTickTimer = null
-}
-
-function startConnTick() {
-  if (connTickTimer) return
-  connTickTimer = setInterval(() => {
-    updateConn()
-    if (!reconnectInfo || state.streamMode === 'poll' || !navigator.onLine ||
-        (streams.mux?.readyState === WebSocket.OPEN && streams.host?.readyState === WebSocket.OPEN)) {
-      clearConnTick()
+function getRealtimeStreams() {
+  return realtimeStreams ??= new window.DshNetwork.RealtimeStreams({
+    capture: captureConnection,
+    enabled: () => !!state.token && navigator.onLine !== false && !document.hidden && !realtimeWasHidden,
+    ticket: getWsTicket,
+    scope: () => ({ client: CAP?.isNativePlatform?.() ? 'app' : 'web', id: CLIENT_ID }),
+    headers: connectionHeaders,
+    pollUrl: eventPollUrl,
+    continuity: kind => {
+      const version = Number(activeGatewayHealth({ allowStale: true })?.capabilities?.streamContinuity)
+      return version >= 2 || (version >= 1 && kind === 'mux')
+    },
+    auth: (connection, status) => {
+      if (!connection.valid()) return
+      if (status === 401 || status === 426) authFailure(status)
+      else getConnectionMonitor().observeAuth(connection)
+    },
+    poll: pollKind,
+    pollStarted: kind => {
+      state.pollSeq[kind] = 0
+      delete state.pollSeq[kind + 'Epoch']
+      if (kind === 'mux') refreshAll()
+    },
+    changed: () => {
+      for (const kind of ['mux', 'host']) state.streamsOk[kind] = realtimeStreams.channels[kind].link.state === 'ws'
+      state.streamMode = Object.values(realtimeStreams.channels).some(channel => channel.poll) ? 'poll' : 'ws'
+      updateConn()
+    },
+    frame: (kind, frame) => kind === 'mux' ? onMuxFrame(frame) : onHostFrame(frame),
+    opened: (kind, restoring) => {
+      if (kind === 'mux') {
+        if (!restoring) { state.approvals = []; state.questions = []; renderPending() }
+        refreshAll()
+        resyncAfterStreamOpen()
+      } else if (state.streamsOk.mux) resyncAfterStreamOpen()
+      if (state.streamsOk.mux && state.streamsOk.host) void refreshHostDescription()
     }
-  }, 1000)
+  })
 }
 
-function setReconnect(delay) {
-  reconnectInfo = { at: Date.now() + delay }
-  startConnTick()
-  updateConn()
-}
-
-function clearReconnect() {
-  reconnectInfo = null
-  clearConnTick()
+function resetRealtimeConnection() {
+  if (recoveryPending) clearTimeout(recoveryPending)
+  recoveryPending = null
+  lastRealtimeRecovery = 0
+  realtimeStreams?.reset()
+  connectionHealthMonitor?.reset()
+  window.DshNetwork?.resetLatency()
+  state.streamsOk = { mux: false, host: false }
+  state.streamMode = 'ws'
+  state.pollSeq = { mux: 0, host: 0 }
 }
 
 function openStreams() {
-  if (!state.token) return
+  if (!state.token || navigator.onLine === false || document.hidden || realtimeWasHidden) return
   void refreshConnectionHealth()
-  if (state.streamMode === 'poll' && !pollTimer && navigator.onLine) startPolling()
-  openStream('mux', onMuxFrame, true)
-  openStream('host', onHostFrame, false)
+  getRealtimeStreams().repair()
 }
 
-function openStream(kind, handler, refreshOnOpen, isRestore, ticket = null) {
-  if (!state.token) return
-  if (ticket === null) {
-    if (streams[kind] && [WebSocket.OPEN, WebSocket.CONNECTING].includes(streams[kind].readyState)) return
-    const connection=captureConnection(), generation=streamMeta[kind].generation
-    const valid=()=>connection.valid() && generation===streamMeta[kind].generation
-    void getWsTicket().then((value) => {
-      if (valid()) openStream(kind, handler, refreshOnOpen, isRestore, value)
-    }).catch((error) => {
-      // 兼容旧网关/插件副本: ticket 接口不可用时临时回退旧 token 握手。
-      if (!valid()) return
-      if (error.unsupported) openStream(kind, handler, refreshOnOpen, isRestore, '')
-      else {
-        clearStreamRetry(kind)
-        const meta = streamMeta[kind]
-        meta.failures++
-        aggregateStreamFailures()
-        if (state.streamMode !== 'poll' && meta.failures >= 3) { enterPollMode(); return }
-        const delay = Math.round(Math.min(1500 * 2 ** Math.min(meta.attempt++, 6), 60000) * (0.8 + Math.random() * 0.4))
-        meta.retryTimer = setTimeout(() => { meta.retryTimer = null; if (valid() && navigator.onLine) openStream(kind, handler, refreshOnOpen, isRestore) }, delay)
-        setReconnect(delay)
-      }
-    })
-    return
-  }
-  let base
-  if (state.server) {
-    base = state.server.replace(/^http/, 'ws')
-  } else {
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
-    base = `${proto}//${location.host}`
-  }
-  const clientMark = CAP?.isNativePlatform?.() ? 'app' : 'web'
-  const auth = ticket ? `ticket=${encodeURIComponent(ticket)}` : `token=${encodeURIComponent(state.token)}`
-  const clientId = CLIENT_ID ? `&clientId=${encodeURIComponent(CLIENT_ID)}` : ''
-  const current = streams[kind]
-  const streamId = kind === 'mux' && clientMark === 'app' ? current?._continuityId || continuityNonce() : ''
-  const streamUrl = `${base}/api/events.${kind}?${auth}&client=${clientMark}${clientId}${streamId ? '&stream=' + streamId : ''}`
-  if (current?._streamUrl === streamUrl &&
-      (current.readyState === WebSocket.OPEN || current.readyState === WebSocket.CONNECTING)) return
-  if (current && current._streamUrl !== streamUrl) {
-    streamMeta[kind].attempt = 0
-    streamMeta[kind].failures = 0
-    aggregateStreamFailures()
-  }
-  closeStream(kind)
-  const meta = streamMeta[kind]
-  const generation = meta.generation
-  const ws = new WebSocket(streamUrl)
-  streams[kind] = ws
-  ws._streamUrl = streamUrl
-  ws._continuityId = streamId
-  ws._generation = generation
-  ws._isRestore = !!isRestore
-  ws.onopen = () => {
-    if (!streamIsCurrent(kind, ws, generation)) return
-    globalThis.DshDiagnostics?.record('stream.state',{channel:kind,status:'open',attempt:meta.failures})
-    state.streamsOk[kind] = true
-    markStreamInfo(kind, { status: 'open', lastOpenAt: Date.now(), lastCloseCode: 0, lastCloseReason: '' })
-    meta.attempt = 0
-    meta.failures = 0
-    aggregateStreamFailures()
-    clearStreamTimers(ws)
-    // DSH mux/host 是只下行 WebSocket, 浏览器不能发送应用层 ping。
-    // 网关负责 RFC6455 Ping/Pong, 前端只监听业务帧和 close 事件。
-    if (state.streamMode === 'poll' && allStreamsOpen()) {
-      stopPolling()
-      state.streamMode = 'ws'
-    }
-    if (allStreamsOpen()) clearReconnect()
-    updateConn()
-    // mux 每次(重)连接都会重放“仍待处理”的审批/提问基线:
-    // 先清空旧列表, 避免“桌面已自定义回答, 手机漏收 question/resolved”后永久残留。
-    if (kind === 'mux') {
-      state.approvals = []
-      state.questions = []
-      renderPending()
-      resyncAfterStreamOpen()
-    }
-    if (refreshOnOpen) refreshAll()
-    if (allStreamsOpen()) {
-      void pingServer(state.server || location.origin)
-      void refreshHostDescription()
-    }
-  }
-  ws.onmessage = (msg) => {
-    if (!streamIsCurrent(kind, ws, generation)) return
-    state.streamsOk[kind] = true
-    updateConn()
-    try {
-      const full = JSON.parse(msg.data)
-      if (full?.type === 'relay/ws-probe') {
-        if (ws._continuity && full.nonce === ws._continuity.nonce) ws._continuity.finish(true)
-        return
-      }
-      handler(full)
-    } catch {}
-  }
-  ws.onclose = (event) => {
-    clearStreamTimers(ws)
-    if (!streamIsCurrent(kind, ws, generation)) return
-    streams[kind] = null
-    state.streamsOk[kind] = false
-    markStreamInfo(kind, {
-      status: 'closed',
-      lastCloseAt: Date.now(),
-      lastCloseCode: Number(event.code) || 0,
-      lastCloseReason: String(event.reason || '').slice(0, 200),
-    })
-    globalThis.DshDiagnostics?.record('stream.state',{channel:kind,status:'closed',closeCode:Number(event.code)||0,attempt:meta.failures+1})
-    meta.failures++
-    aggregateStreamFailures()
-    updateConn()
-    if (!navigator.onLine) { clearReconnect(); return }
-    if (kind === 'mux') scheduleSessionSync()
-    // 任一通道连续失败 3 次就降级轮询；另一个通道不会清零它的失败计数。
-    if (state.streamMode !== 'poll' && meta.failures >= 3) { enterPollMode(); return }
-    // 多服务器: 连续掉线若干次就重测速, 自动换到当前可达的最快地址
-    if (state.servers.length && meta.failures % 5 === 0) setTimeout(() => selectFastestServer({ silent: true }), 300)
-    // VPN/跨地域链路使用更宽松的指数退避: 1.5s 起步, 最大 60s, 带 20% 抖动。
-    const attempt = meta.attempt++
-    const baseDelay = Math.min(1500 * Math.pow(2, attempt), 60000)
-    const delay = Math.round(baseDelay * (0.8 + Math.random() * 0.4))
-    globalThis.DshDiagnostics?.record('stream.retry',{channel:kind,attempt:meta.attempt,delayMs:delay})
-    setReconnect(delay)
-    clearStreamRetry(kind)
-    meta.retryTimer = setTimeout(() => {
-      meta.retryTimer = null
-      if (state.token && navigator.onLine) openStream(kind, handler, refreshOnOpen, state.streamMode === 'poll')
-    }, delay)
-  }
-  ws.onerror = () => { try { ws.close() } catch {} }
+function markRealtimeBackgrounded() {
+  if (realtimeWasHidden) return
+  realtimeWasHidden = true
+  if (recoveryPending) clearTimeout(recoveryPending)
+  recoveryPending = null
+  realtimeStreams?.suspend()
+  connectionHealthMonitor?.suspend()
 }
 
-/* ---------------- 轮询降级模式 ---------------- */
-function enterPollMode() {
-  globalThis.DshDiagnostics?.record('poll.state',{status:'poll'})
-  if (state.streamMode === 'poll') return
-  state.streamMode = 'poll'
-  state.pollSeq = { mux: 0, host: 0 }
-  state.streamsOk = { mux: false, host: false }
-  closeStream('mux')
-  closeStream('host')
-  refreshAll()
-  startPolling()
+function recoverRealtime() {
+  if (document.hidden || !state.token || navigator.onLine === false || recoveryPending) return
+  if (!realtimeWasHidden && Date.now() - lastRealtimeRecovery < 750) return
+  recoveryPending = setTimeout(() => {
+    recoveryPending = null
+    if (document.hidden || navigator.onLine === false || !state.token) return
+    if (realtimeWasHidden) {
+      realtimeWasHidden = false
+      wsTicketPromise = null
+      wsTicketConnection = null
+      getRealtimeStreams().resume()
+    }
+    lastRealtimeRecovery = Date.now()
+    openStreams()
+    recoverSessionHistory()
+    updateConn()
+  }, 120)
   updateConn()
 }
 
-function stopPolling() {
-  pollInFlight?.stop()
-  pollInFlight = null
-  delete state.pollSeq.muxReady
-  clearInterval(pollTimer); pollTimer = null
-  clearInterval(wsRetryTimer); wsRetryTimer = null
-}
-function startPolling() {
-  stopPolling()
-  pollTimer = setInterval(pollOnce, 4000)
-  wsRetryTimer = setInterval(tryRestoreWs, 30000)
-  void pollOnce()
-}
-let pollInFlight = null
-async function pollOnce() {
-  if (state.streamMode !== 'poll') return
-  if (!pollInFlight) pollInFlight = new window.DshNetwork.PollLoop({
-    active: () => state.streamMode === 'poll' && !!state.token,
-    capture: () => { const connection = captureConnection(), cursors = state.pollSeq; return { valid: () => connection.valid() && state.pollSeq === cursors } },
-    read: pollKind
-  })
-  return pollInFlight.tick()
-}
+window.addEventListener('offline', () => {
+  resetRealtimeConnection()
+  updateConn()
+})
+window.addEventListener('online', recoverRealtime)
+// Only an actual interface type change starts a new route. Effective type is
+// a latency estimate and can change without the phone changing networks.
+let networkConnectionType = navigator.connection?.type
+navigator.connection?.addEventListener?.('change', () => {
+  const type = navigator.connection.type
+  if (!type || type === networkConnectionType) return
+  networkConnectionType = type
+  resetRealtimeConnection()
+  if (document.hidden || !state.token) return
+  recoverRealtime()
+  if (state.servers.length) void selectFastestServer({ silent: true })
+})
+
+setInterval(() => {
+  if (!document.hidden && state.token && navigator.onLine !== false) {
+    openStreams()
+    sessionSyncTick()
+  }
+}, window.DshNetwork.CHECK_INTERVAL_MS)
 
 async function pollKind(kind, cancellation) {
-  if (state.streamMode !== 'poll') return
+  if (!getRealtimeStreams().isPolling(kind)) return
   const connection = captureConnection(), cursors = state.pollSeq
-  const valid = () => connection.valid() && state.streamMode === 'poll' && state.pollSeq === cursors && !cancellation?.aborted
+  const valid = () => connection.valid() && getRealtimeStreams().isPolling(kind) && state.pollSeq === cursors && !cancellation?.aborted
   const since = state.pollSeq[kind] || 0
   let res, data
   try {
-    const timeoutMs = window.DshNetwork?.profile().pollTimeout || 30000
-    const headers = { authorization: 'Bearer ' + state.token, 'x-dsh-remote-client': CAP?.isNativePlatform?.() ? 'app' : 'web', ...clientIdHeaders() }
     const read = async signal => {
-      const response = await fetch(apiUrl(`/api/events.poll?kind=${kind}&since=${since}&wait=25000&epoch=${encodeURIComponent(cursors[kind + "Epoch"] || "")}`), { ...(signal ? { signal } : {}), headers })
-      return {res:response,data:response.ok ? await response.json() : null}
+      const query = new URLSearchParams({ kind, since: String(since), wait: '25000', epoch: cursors[kind + 'Epoch'] || '' })
+      const response = await fetch(eventPollUrl(connection) + '?' + query, { signal, headers: connectionHeaders(connection) })
+      return { res: response, data: response.ok ? await response.json() : null }
     }
-    let result
-    if(globalThis.DshNetwork?.readWithDeadline)result=await globalThis.DshNetwork.readWithDeadline(read,timeoutMs,cancellation)
-    else {
-      const timeout = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined
-      const signal = cancellation && timeout && typeof AbortSignal.any === 'function' ? AbortSignal.any([cancellation, timeout]) : timeout || cancellation
-      result=await read(signal)
-    }
-    res=result.res;data=result.data
-  } catch {}
-  if (!valid()) return
-  const received = !!res?.ok && Array.isArray(data?.events)
-  if (kind === 'mux' && !!cursors.muxReady !== received) {
-    cursors.muxReady = received
-    updateConn()
+    const result = await window.DshNetwork.readWithDeadline(read, window.DshNetwork.profile().pollTimeout, cancellation)
+    res = result.res
+    data = result.data
+  } catch (error) {
+    if (valid()) getRealtimeStreams().pollResult(kind, false, error.name === 'TimeoutError' ? 'POLL_TIMEOUT' : 'POLL_REQUEST_FAILED')
+    return
   }
-  if (res?.status === 401) { authFailure(); return }
+  if (!valid()) return
+  if (res.status === 401 || res.status === 426) authFailure(res.status)
+  const received = res.ok && Array.isArray(data?.events)
+  getRealtimeStreams().pollResult(kind, received, received ? '' : res.ok ? 'POLL_RESPONSE_INVALID' : 'POLL_HTTP_' + res.status)
   if (!received) return
+  getConnectionMonitor().observeAuth(connection)
   // 网关重启或客户端离线过久后，游标可能落后于内存环形缓冲；
   // 从当前缓冲重新接收，并刷新权威会话列表，避免静默漏事件。
-  const reset = data.reset === true || (!!data.epoch && !!cursors[kind + 'Epoch'] && cursors[kind + 'Epoch'] !== data.epoch) || data.truncated === true || (typeof data.latestSeq === 'number' && data.latestSeq < since)
-  if (reset) {
-    state.pollSeq[kind] = 0
-    if (kind === 'mux') {
-      state.approvals = []
-      state.questions = []
-      renderPending()
-    }
-    scheduleRefresh()
-    if (state.current) void resyncCurrentSession()
-  }
-  if (data.epoch) cursors[kind + 'Epoch'] = data.epoch
-  // The fallback poll may contain a request and its resolution together. Seed
-  // native tombstones first, including before the pending baseline is replayed.
-  if (kind === 'mux' && typeof window !== 'undefined' && window.NativeBackground?.handlePendingEvent) {
-    for (const item of data.events) {
-      const payload = item.event?.payload
-      if (item.seq > (reset ? 0 : since) && ['approval/resolved', 'question/resolved'].includes(payload?.type)) {
-        window.NativeBackground.handlePendingEvent(bgBase(), state.token || '', JSON.stringify(item.event), false)
+  window.DshNetwork.replayPollPage(cursors, kind, data, {
+    onReset() {
+      if (kind === 'mux') {
+        state.approvals = []
+        state.questions = []
+        renderPending()
       }
-    }
-  }
-  for (const frame of data.baseline || []) { if (kind === 'mux') onMuxFrame(frame); else onHostFrame(frame) }
-  for (const item of data.events) {
-    if (item.seq > (state.pollSeq[kind] || 0)) {
-      state.pollSeq[kind] = item.seq
-      if (kind === 'mux') onMuxFrame(item.event)
-      else onHostFrame(item.event)
-    }
-  }
+      scheduleRefresh()
+      if (state.current) void resyncCurrentSession()
+    },
+    beforeReplay(events, effectiveSince) {
+      if (kind !== 'mux' || !window.NativeBackground?.handlePendingEvent) return
+      // Mark resolved requests before replaying the baseline to avoid duplicate notifications.
+      for (const item of events) {
+        const payload = item.event?.payload
+        if (item.seq > effectiveSince && ['approval/resolved', 'question/resolved'].includes(payload?.type)) {
+          window.NativeBackground.handlePendingEvent(bgBase(), state.token || '', JSON.stringify(item.event), false)
+        }
+      }
+    },
+    apply: frame => kind === 'mux' ? onMuxFrame(frame) : onHostFrame(frame),
+  })
   return data.waitSupported === true ? 100 : 4000
 }
 
-function tryRestoreWs() {
-  if (state.streamMode !== 'poll' || !state.token) return
-  // 轮询继续跑，等 WS 真正 onopen 后再切回，避免重连窗口丢事件
-  if (!streams.mux && !streamMeta.mux.retryTimer) openStream('mux', onMuxFrame, true, true)
-  if (!streams.host && !streamMeta.host.retryTimer) openStream('host', onHostFrame, false, true)
-}
-
-let backgroundConnection = null
-function continuityNonce() {
-  const bytes = globalThis.crypto?.getRandomValues?.(new Uint8Array(16))
-  return bytes ? Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('') : ''
-}
-function markRealtimeBackgrounded() {
-  if (!state.token || !CAP?.isNativePlatform?.()) return
-  backgroundConnection = captureConnection()
-  streams.mux?._continuity?.finish(true)
-}
-
-function verifyRetainedMux(ws, connection) {
-  const nonce = continuityNonce()
-  const controller = new AbortController()
-  const finish = alive => {
-    if (ws._continuity?.nonce !== nonce) return
-    ws._continuity = null
-    clearTimeout(timer)
-    controller.abort()
-    if (alive || !connection.valid() || streams.mux !== ws) return
-    closeStream('mux')
-    if (navigator.onLine) openStream('mux', onMuxFrame, true)
-    updateConn()
-  }
-  const timer = setTimeout(() => finish(false), 2500)
-  ws._continuity = { nonce, finish }
-  const headers = { authorization: 'Bearer ' + connection.token, 'x-dsh-remote-client': 'app', ...clientIdHeaders() }
-  // A response on HTTP is insufficient: the nonce must arrive on the retained WebSocket.
-  void fetch(apiUrl(`/api/events.poll?kind=mux&stream=${ws._continuityId}&wsProbe=${nonce}`), {
-    headers, signal: controller.signal, cache: 'no-store'
-  }).then(response => { if (response.status !== 204) finish(false) }, () => finish(false))
-}
-
-function resetRealtimeAfterBackground() {
-  const reconnect = backgroundConnection?.valid()
-  backgroundConnection = null
-  if (!reconnect) return
-
-  // Android can suspend the relay path without delivering a WebSocket close to the WebView.
-  wsTicketPromise = null
-  wsTicketConnection = null
-  connectionHealthProbe = null
-  clearReconnect()
-  const mux = streams.mux
-  const retainMux = navigator.onLine && state.streamMode === 'ws' && mux?.readyState === WebSocket.OPEN &&
-    mux._continuityId && activeGatewayCapability('streamContinuity') === true
-  for (const kind of ['mux', 'host']) {
-    if (kind !== 'mux' || !retainMux) closeStream(kind)
-    streamMeta[kind].attempt = 0
-    streamMeta[kind].failures = 0
-  }
-  aggregateStreamFailures()
-  if (state.streamMode === 'poll') stopPolling()
-  if (retainMux) verifyRetainedMux(mux, captureConnection())
-}
-
-/* 回前台恢复: 强制重排修复 MIUI WebView 后台切回时 sticky 顶栏不绘制的问题 */
+/* Restore the mobile layout when Android's WebView becomes visible. */
 function onResume() {
-  if (document.visibilityState !== 'visible') return
-  resetRealtimeAfterBackground()
+  if (document.hidden) return
   applyNativeInsets()
-  // 视图状态与 body class 兜底同步(会话页顶栏按设计隐藏, 主页必须恢复显示)
   document.body.classList.toggle('in-session', !$('view-session').classList.contains('hidden'))
   const bar = document.querySelector('.topbar')
   if (bar) {
     bar.style.display = 'none'
-    void bar.offsetHeight // 强制回流
+    void bar.offsetHeight
     bar.style.display = ''
   }
   window.scrollTo(0, 0)
-  updateConn()
   void openPendingNavigation()
-  recoverSessionHistory()
-  if (state.token && navigator.onLine) openStreams()
+  recoverRealtime()
 }
 
-/* 回前台 / 定时兜底: 任何流不在 OPEN 就重连; 多服务器时顺便重测速 */
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') {
-    onResume()
-    if (window.NativeBackground?.getPendingNavigation?.()) return
-    if (state.servers.length) selectFastestServer({ silent: true })
-    else if (state.token) repairMissingStreams()
-  } else markRealtimeBackgrounded()
+  if (document.hidden) markRealtimeBackgrounded()
+  else onResume()
 })
 window.addEventListener('pageshow', onResume)
 setInterval(() => {
-  if (document.visibilityState === 'visible' && state.token && navigator.onLine) {
-    void refreshConnectionHealth()
-    repairMissingStreams()
-    sessionSyncTick()
-  }
-}, 15000)
-// 多服务器: 每 5 分钟重测一次延迟, 网络环境变化(离开 Wi-Fi / 挂上 Tailscale)时自动换线
-setInterval(() => {
-  if (document.visibilityState === 'visible' && state.servers.length) selectFastestServer({ silent: true })
+  if (!document.hidden && state.servers.length) void selectFastestServer({ silent: true })
 }, 300000)
-
-/* 网络感知: 离线立刻关 WS + 显示离线, 在线立即重连 */
-window.addEventListener('offline', () => {
-  connectionHealthProbe = null
-  clearReconnect()
-  closeStream('mux')
-  closeStream('host')
-  if (state.streamMode === 'poll') stopPolling()
-  updateConn()
-})
-window.addEventListener('online', () => {
-  if (!state.token) { updateConn(); return }
-  state.errCount = 0
-  clearReconnect()
-  recoverSessionHistory()
-  openStreams()
-  updateConn()
-})
-// Connection metrics also emit change; only a network type change needs recovery.
-let networkConnectionType=navigator.connection?.type||navigator.connection?.effectiveType
-navigator.connection?.addEventListener?.('change',()=>{
-  const type=navigator.connection.type||navigator.connection.effectiveType
-  if(type===networkConnectionType)return
-  networkConnectionType=type
-  if(document.visibilityState==='visible'&&state.token){recoverSessionHistory();openStreams();if(state.servers.length)void selectFastestServer({silent:true})}
-})
 
 function onMuxFrame(full) {
   const f = full.payload
@@ -2232,7 +1956,7 @@ function onMuxFrame(full) {
     renderPending(); if (typeof refreshPlanReview === 'function') refreshPlanReview(); return
   }
   if (f.type === 'session/queue') {
-    if (hostQueue?.accept(f.sessionId, f.seq) !== false) state.queues[f.sessionId] = f.items || []
+    if (hostQueue?.accept(f.sessionId, f.seq) !== false) setSessionQueue(f.sessionId, f.items || [])
     renderQueue(); return
   }
   if (f.type === 'session/jobs') { state.jobs[f.sessionId] = f.jobs || []; renderJobs(); return }
@@ -2402,6 +2126,7 @@ function observeCompactionEvent(sessionId, event, meta = {}) {
 
 function onSessionEvent(sessionId, event, meta = {}) {
   if (!event) return
+  if (state.current === sessionId) state.composerFiles?.observe?.([event])
   if (typeof planReviewController !== 'undefined') planReviewController?.handleEvent?.(sessionId, event)
   if (typeof turnDiffController !== 'undefined') turnDiffController?.handleEvent?.(sessionId, event)
   if (['agent/status', 'agent/error', 'turn/start', 'turn/end', 'goal/completed'].includes(event.type) && typeof window !== 'undefined' && window.NativeBackground?.handleTaskEvent) window.NativeBackground.handleTaskEvent(bgBase(), state.token || '', JSON.stringify({ payload: { sessionId, event } }), meta.replay === true)
@@ -3160,6 +2885,7 @@ async function openSession(id) {
     if (typeof stashComposerDraft === 'function') stashComposerDraft(state.current)
     // Attachments belong to the conversation that added them, never to the next one.
     if (typeof clearComposerImages === 'function') clearComposerImages()
+    state.composerFiles?.clear()
     if (typeof hideComposerMenu === 'function') hideComposerMenu()
     try { $('composer-image-menu')?.classList?.add('hidden') } catch {}
     void archiveEmptySessionOnLeave(state.current,true)
@@ -3231,6 +2957,7 @@ async function closeSession() {
   cancelHistoryLoad()
   const connection=captureConnection(),discard=!wasLoading&&shouldDiscardEmptySession(sessionId)
   state.current = null
+  state.composerFiles?.clear()
   if (typeof updateContextRing === 'function') updateContextRing()
   if (typeof syncComposerToolsScope === 'function') syncComposerToolsScope()
   if (typeof planReviewController !== 'undefined') planReviewController?.setSession?.(null)
@@ -3646,6 +3373,7 @@ async function loadHistory(reset = true) {
     liveReasoning=(history.reasoningVersion||0)!==reasoningVersion?new Map(history.partialReasoning):null
     hydrateSessionProjections(id,v.projections);history.loaded=true
     const incoming=v.events||[],prepared=[]
+    state.composerFiles?.observe?.(incoming)
     let approvalChanged=false
     for (const entry of incoming) {
       const ev=entry?.event
@@ -4294,6 +4022,7 @@ function renderComposerImages() {
 }
 
 function clearComposerImages() {
+  state.composerImagePreparing = null
   state.composerImages.splice(0).forEach(item => { try { URL.revokeObjectURL(item.url) } catch {} })
   renderComposerImages()
 }
@@ -4307,20 +4036,34 @@ function removeComposerImage(id) {
   toast(t('composer.imageRemoved'), 'ok')
 }
 
-function addComposerImages(files) {
+async function addComposerImages(files) {
   const incoming = Array.from(files || []).filter(Boolean)
-  if (!incoming.length) return
+  if (!incoming.length || state.composerImagePreparing) return
   if (state.composerImages.length + incoming.length > 20) {
     toast(t('composer.imageLimit', { count: 20 }), 'err')
     return
   }
-  for (const file of incoming) {
-    if (!imageTypeOk(file.type)) { toast(t('composer.imageUnsupported'), 'err'); continue }
-    if (file.size > 3.5 * 1024 * 1024) { toast(t('composer.imageTooLarge', { size: '3.5 MB' }), 'err'); continue }
-    state.composerImages.push({ id: uuid(), file, url: URL.createObjectURL(file) })
+  const connection = captureConnection(), sessionId = state.current
+  const batch = state.composerImagePreparing = {}
+  let added = 0
+  try {
+    for (const original of incoming) {
+      if (!imageTypeOk(original.type)) { toast(t('composer.imageUnsupported'), 'err'); continue }
+      const limit = 3.5 * 1024 * 1024
+      const file = original.size > limit ? await window.DshChatFiles?.compressImage(original, limit) : original
+      if (state.composerImagePreparing !== batch || !connection.valid() || state.current !== sessionId) return
+      if (!file) { toast(t('composer.imageTooLarge', { size: '3.5 MB' }), 'err'); continue }
+      if (file !== original) toast(window.DshChatFiles.compressedLabel(original, file), 'ok')
+      state.composerImages.push({ id: uuid(), file, url: URL.createObjectURL(file) })
+      added++
+    }
+  } finally {
+    if (state.composerImagePreparing === batch) {
+      state.composerImagePreparing = null
+      renderComposerImages()
+    }
   }
-  renderComposerImages()
-  if (incoming.length) toast(t('composer.imageAdded'), 'ok')
+  if (added && incoming.every(file => file.size <= 3.5 * 1024 * 1024)) toast(t('composer.imageAdded'), 'ok')
 }
 
 function dataUrlToFile(dataUrl, name = 'photo.jpg') {
@@ -4380,7 +4123,7 @@ let turnDiffController = null
 let turnDiffRoot = null
 const composerSendFeedback = new Map()
 const steeringInFlight = new Set()
-function composerContext() { return `${state.server}\0${state.current}` }
+function composerContext() { return `${connectionGeneration}\0${state.current}` }
 function steerSendingEnabled() { return LS.get('steerSendingEnabled', '0') === '1' }
 function composerIsBusy() {
   return !!state.byId.get(state.current)?.running || (state.queues[state.current] || []).some(item => item.placement === 'queued')
@@ -4506,10 +4249,10 @@ function bindComposerSend(button) {
   button.addEventListener('click', () => { if (Date.now() >= suppressClickUntil) void sendMessage() })
 }
 
-async function sendSessionContent(text, images, requestedMode = 'queue') {
+async function sendSessionContent(text, images, requestedMode = 'queue', files = []) {
   if (state.byId.get(state.current)?.origin === 'subagent') { toast('子代理记录为只读 / Subagent records are read only'); return false }
   const clean = String(text || '').trim()
-  if ((!clean && !images.length) || !state.current || composerSending) return false
+  if ((!clean && !images.length && !files.length) || !state.current || composerSending) return false
   const sessionId = state.current
   const context = composerContext()
   const onboardingContext = window.DshOnboarding ? { connection: connectionGeneration, session: sessionId } : null
@@ -4526,13 +4269,14 @@ async function sendSessionContent(text, images, requestedMode = 'queue') {
   try {
     if (mode === 'steer') setComposerSendFeedback(context, 'send.steerPending', 'pending')
     else { composerSendFeedback.delete(context); renderComposerSend() }
-    if (images.length === 0 && clean && await runSlashCommand(clean)) {
+    if (!images.length && !files.length && clean && await runSlashCommand(clean)) {
       sessionActivity.add(sessionId)
       return true
     }
-    const content = [...await encodeComposerImagesFor(images)]
+    const content = files.length ? await state.composerFiles.stage(files) : []
+    content.push(...await encodeComposerImagesFor(images))
     if (clean) content.push({ type: 'text', text: clean })
-    if (composerContext() !== context) {
+    if (composerContext() !== context || (files.length && !state.composerFiles.has(files))) {
       setComposerSendFeedback(context, 'send.contextChanged', 'error')
       return false
     }
@@ -4554,7 +4298,10 @@ async function sendSessionContent(text, images, requestedMode = 'queue') {
         setSessionRecovery('ready')
         noteSessionTurnTime(sessionId, Date.now())
         renderSessions()
-        if (mode !== 'steer') toast(images.length ? t('send.imageSent') : (clean.startsWith('/') ? t('send.commandSent') : t('send.sent')), 'ok')
+        if (files.length) {
+          state.composerFiles?.submitted?.(v.requestId)
+          scheduleSessionSync(sessionId)
+        } else if (mode !== 'steer') toast(images.length ? t('send.imageSent') : (clean.startsWith('/') ? t('send.commandSent') : t('send.sent')), 'ok')
       }
       return true
     }
@@ -4569,7 +4316,7 @@ async function sendSessionContent(text, images, requestedMode = 'queue') {
     if (mode === 'steer') setComposerSendFeedback(context, 'send.steerRejected', 'error', e?.message || String(e))
     if (composerContext() === context) {
       setSessionRecovery('error', e?.message)
-      toast(t('composer.imageReadFailed', { msg: e?.message || e }), 'err')
+      toast(t(files.length ? 'composer.fileUploadFailed' : 'composer.imageReadFailed', { msg: e?.message || e }), 'err')
     }
     return false
   } finally {
@@ -4588,6 +4335,10 @@ async function encodeComposerImagesFor(images) {
 }
 
 async function sendMessage(requestedMode) {
+  if (state.composerFiles?.isPreparing?.() || state.composerImagePreparing) {
+    toast(t('composer.compressingImage'), 'err')
+    return
+  }
   const input = $('composer-input')
   if (typeof window !== 'undefined') window.DshSlashSuggestions?.close()
   const originalText = input.value
@@ -4600,13 +4351,16 @@ async function sendMessage(requestedMode) {
   const text = [quoteText, clean].filter(Boolean).join('\n\n')
   const context = composerContext()
   const images = state.composerImages.slice()
-  if ((!text && !images.length) || !state.current) return
+  const files = state.composerFiles?.items() || []
+  if ((!text && !images.length && !files.length) || !state.current) return
+  if (files.length && clean.startsWith('/')) { toast(t('composer.fileSlashUnsupported'), 'err'); return }
   if (images.length && clean.startsWith('/')) { toast(t('composer.imageSlashUnsupported'), 'err'); return }
   const mode = typeof requestedMode === 'string' ? requestedMode : composerSendMode()
-  if (await sendSessionContent(text, images, mode) && composerContext() === context) {
+  if (await sendSessionContent(text, images, mode, files) && composerContext() === context) {
     if (input.value === originalText) { input.value = ''; autosize(input) }
     if (typeof composerDrafts !== 'undefined' && composerDrafts.get(state.current) === originalText) composerDrafts.delete(state.current)
     if (state.composerImages.length === images.length && images.every((item, i) => item === state.composerImages[i])) clearComposerImages()
+    if (files.length) state.composerFiles?.discard(files)
     if (quoted.length) composerTools?.clearQuotes(quoted.map(quote => quote.id))
   }
 }
@@ -4935,19 +4689,14 @@ function planReviewSnapshot(sessionId) {
     plan,
     questions: (state.questions || []).filter(frame => String(frame?.sessionId || '') === String(sessionId || '')),
     connected: !!state.streamsOk?.mux,
-    readOnly: false,
+    readOnly: session?.origin === 'subagent',
     capability: plan === undefined ? undefined : true,
   }
 }
 
 function updatePlanReviewVisibility(view) {
   if (!planReviewHost) return
-  // The controller decides whether a disconnected session still has a plan to show.
-  const decide = window.DshPlanReview?.hasContent
-  const visible = typeof decide === 'function'
-    ? !!decide(view)
-    : !!(view?.plan?.supported || view?.review || (Array.isArray(view?.plans) && view.plans.length))
-  planReviewHost.classList.toggle('hidden', !visible)
+  planReviewHost.classList.toggle('hidden', !window.DshPlanReview.hasContent(view))
 }
 
 function refreshPlanReview() {
@@ -5031,10 +4780,11 @@ function initReviewFeatures() {
         respond: (rpcId, value) => respond(rpcId, value),
         state: {
           sessionId: () => state.current,
+          connection: captureConnection,
           snapshot: sessionId => planReviewSnapshot(sessionId),
           entries: sessionId => state.current === sessionId ? state.history.visible : [],
         },
-        dom: { root: planReviewHost },
+        dom: { root: planReviewHost, entry: $('btn-plan-enter') },
         onOpenPlan: () => {},
         notify: (message, kind) => { if (message) toast(message, kind === 'err' ? 'err' : '') },
       })
@@ -5456,28 +5206,26 @@ let overviewPulse = null
 function setOverviewText(id,value){const node=$(id);if(overviewPulse)overviewPulse.text(node,value);else if(node)node.textContent=value}
 let overviewStarting = true
 function overviewChecks() {
-  const confirmed=overviewDetector?.model.gateway===true,health=activeGatewayHealth()
+  const { links } = connectionSnapshot()
   return {
-    gateway: !!state.token && (!!state.server || /^https?:$/.test(location.protocol)) && confirmed,
-    dsh: dshReachable() && confirmed,
-    mux: !!state.streamsOk?.mux && confirmed && health?.events?.mux?.connected!==false,
-    host: !!state.streamsOk?.host && confirmed && health?.events?.host?.connected!==false
+    gateway: links.gateway.state === 'ok',
+    dsh: links.dsh.state === 'ok',
+    mux: links.mux.state === 'ws' || links.mux.state === 'poll',
+    host: links.host.state === 'ws' || links.host.state === 'poll'
   }
 }
+
 function repairMissingStreams() {
-  if(!state.token||!navigator.onLine||state.selectingServer||overviewStarting)return
-  if(state.streamMode==='poll'){tryRestoreWs();return}
-  for(const [kind,handler,refresh] of [['mux',onMuxFrame,true],['host',onHostFrame,false]]) {
-    const ws=streams[kind]
-    if((!ws||ws.readyState===WebSocket.CLOSED)&&!streamMeta[kind].retryTimer)openStream(kind,handler,refresh)
-  }
+  if (!state.selectingServer && !overviewStarting && !recoveryPending) getRealtimeStreams().repair()
 }
+
 async function probeOverviewLinks(signal) {
   const connection = captureConnection()
-  const [health] = await Promise.all([refreshConnectionHealth(), refreshHostDescription()])
+  await refreshConnectionHealth()
   if (!connection.valid() || signal.aborted) throw Error('stale check')
-  return { gateway: !!health }
+  return { gateway: connectionSnapshot().links.gateway.state === 'ok' }
 }
+
 function startOverviewDetection(force=false,identityChanged=false) {
   if(identityChanged)overviewDetector?.pause()
   if(!window.DshLinkCheck)return
@@ -5578,8 +5326,8 @@ function renderOverview() {
   $('overview-dsh-version').textContent = state.hostInfo?.version || '—'
   $('overview-gateway-version').textContent = checks.gateway ? t('overview.online') : t('overview.offlineShort')
   $('overview-active-sessions').textContent = String(running)
-  const connectionStatus = mobileConnectionStatus()
-  $('overview-connection-mode').textContent = t(connectionStatus === 'conn.on' ? 'overview.ws' : connectionStatus)
+  const connectionMode = connectionSnapshot().primary
+  $('overview-connection-mode').textContent = window.DshNetwork.connectionLabel(connectionMode, I18N.lang === 'en')
   $('overview-active-count').textContent = running ? t('overview.activeCount', { n: running }) : ''
   $('overview-session-list').innerHTML = sessions.length ? sessions.map(s => `<button type="button" class="overview-session-item ${s.running ? 'running' : ''}" data-overview-session="${esc(s.sessionId)}">
     <span class="overview-item-mark">${s.running ? '●' : '○'}</span><span class="overview-item-copy"><span class="overview-item-title">${esc(sessionLabelOf(s))}</span><span class="overview-item-desc">${s.running ? esc(t('sessions.running')) + ' · ' : ''}${esc(fmtTime(sessionSortTime(s)))}</span></span><span class="overview-item-arrow">›</span>
@@ -5835,11 +5583,15 @@ async function submitQuestion() {
 }
 
 /* ---------------- 后台任务 ---------------- */
+function setSessionQueue(sessionId, items) {
+  state.queues[sessionId] = items
+}
+
 const hostAccess = connection => window.DshHostQueue.readAccess(connection, apiUrl)
 const hostQueue = window.DshHostQueue?.create({ rpc, access: hostAccess, capture: captureConnection, box: () => $('queue-dock'),
   session: () => state.current, items: () => state.queues[state.current], running: () => !!state.byId.get(state.current)?.running,
   apply(sessionId, snapshot) {
-    state.queues[sessionId] = snapshot.items
+    setSessionQueue(sessionId, snapshot.items)
     const session = state.byId.get(sessionId)
     if (session) session.running = snapshot.running
   },
@@ -6402,11 +6154,21 @@ async function hashFsRange(file, hasher, start, end, up) {
   }
 }
 
-function uploadFsFile(file) {
+async function uploadFsFile(file) {
   if (!file) return
   if (!state.token) { toast(t('fs.noTokenToast'), 'err'); showView('view-settings'); return }
-  if (file.size > 2 * 1024 * 1024 * 1024) { toast(t('fs.tooLarge'), 'err'); return }
-  if (state.fs.upload?.active) { toast(t('fs.uploadBusy'), 'err'); return }
+  if (state.fs.upload?.active || state.fs.preparing) { toast(t('fs.uploadBusy'), 'err'); return }
+  const limit = activeGatewayHealth({ allowStale: true })?.capabilities?.filePageUploadMaxBytes || 2 * 1024 * 1024 * 1024
+  if (file.size > limit) {
+    const connection = captureConnection(), path = state.fs.path
+    const batch = state.fs.preparing = {}
+    const original = file
+    try { file = await window.DshChatFiles?.compressImage(original, limit) }
+    finally { if (state.fs.preparing === batch) state.fs.preparing = null }
+    if (!connection.valid() || path !== state.fs.path || state.fs.upload?.active) return
+    if (!file) { toast(limit === 5_000_000 ? t('fs.basicUploadLimit') : t('fs.uploadSizeLimit', { size: fmtSize(limit) }), 'err'); return }
+    toast(window.DshChatFiles.compressedLabel(original, file), 'ok')
+  }
 
   const prev = state.fs.upload
   if (prev && prev.path === state.fs.path && prev.name === file.name && prev.size === file.size) {
@@ -6453,8 +6215,7 @@ async function runFsUpload(up) {
     xhr.setRequestHeader('authorization', 'Bearer ' + state.token)
     xhr.setRequestHeader('x-dsh-remote-client', CAP?.isNativePlatform?.() ? 'app' : 'web')
     if (CLIENT_ID) xhr.setRequestHeader('x-dsh-remote-client-id', CLIENT_ID)
-    if (params.offset != null) xhr.setRequestHeader('Upload-Offset', String(params.offset))
-    if (params.size != null) xhr.setRequestHeader('Upload-Length', String(params.size))
+    // Offset and size are already included in the URL for every resumable chunk.
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) {
         const loaded = up.offset + Math.min(e.loaded, e.total)
@@ -6632,7 +6393,8 @@ async function runFsUpload(up) {
     }
     up.paused = true
     setFsButtons(true, true)
-    toast(t('fs.uploadInterrupted', { msg: e.message }), 'err')
+    const notice = { BASIC_UPLOAD_TOO_LARGE: 'fs.basicUploadLimit', FILE_QUOTA_EXCEEDED: 'fs.fileQuotaReached' }[e.message]
+    toast(t('fs.uploadInterrupted', { msg: notice ? t(notice) : e.message }), 'err')
   } finally {
     up.active = false
   }
@@ -8512,6 +8274,7 @@ async function openModelConfigDocument() {
 }
 /* ---------------- 视图切换 ---------------- */
 function showView(id, pluginRoute = 'manage') {
+  state.composerFiles?.refresh()
   if (groupDrawerOpen()) closeGroupDrawer({ restoreFocus: false })
   window.DshSlashSuggestions?.close()
   window.DshExtensions?.closeShortcuts()
@@ -8568,26 +8331,12 @@ function showSettingsPage(name) {
   if (name === 'general' && typeof initTurnDiffSetting === 'function') initTurnDiffSetting()
 }
 
-function mobileConnectionStatus() {
-  const issue = activeConnectionIssue()
-  if (issue) return issue === 426 ? 'conn.pairingRequired' : 'conn.authFailed'
-  if (!navigator.onLine) return 'conn.offline'
-  if (!state.token) return 'conn.off'
-  const health = currentConnectionHealth()
-  if (health === undefined) return 'conn.checking'
-  if (health === null) return 'conn.gatewayOffline'
-  const upstream = health.upstreamOk ?? health.upstreamReachable
-  if (upstream === false) return 'conn.dshOffline'
-  if (upstream !== true && (!state.hostInfo || state.hostInfo.metadataOnly === true)) return 'conn.checking'
-  if (state.streamMode === 'poll' && state.pollSeq.muxReady) return 'conn.poll'
-  if (state.streamMode === 'ws' && state.streamsOk?.mux && health.events?.mux?.connected !== false) return 'conn.on'
-  if (reconnectInfo) return 'conn.reconnecting'
-  return state.errCount > 0 ? 'conn.failed' : 'conn.checking'
-}
-
 function updateConn() {
+  state.composerFiles?.refresh()
   overviewDetector?.observe()
   const el = $('conn-badge')
+  el.removeAttribute('data-i18n')
+  el.removeAttribute('data-i18n-title')
   // mux/host 的打开顺序不稳定；连接状态改变时同步重绘总览，避免后打开的
   // 通道只更新顶栏、总览却永久停留在 3/4。
   renderOverview()
@@ -8600,11 +8349,12 @@ function updateConn() {
   const issue = activeConnectionIssue()
   const hint = $(el.getAttribute('aria-describedby'))
   if (hint) hint.textContent = t(issue ? 'conn.troubleshoot' : hint.dataset.i18n)
-  const status = mobileConnectionStatus()
-  const remain = status === 'conn.reconnecting' ? Math.ceil((reconnectInfo.at - Date.now()) / 1000) : 0
-  el.textContent = remain > 0 ? t('conn.reconnectIn', { n: remain }) : t(status)
-  el.className = 'topbar-btn conn-badge ' + (status === 'conn.on' ? 'on' : 'off')
-  const statusTitle = issue ? t('conn.troubleshoot') : status === 'conn.poll' ? t('conn.pollTitle') : ''
+  const snapshot = connectionSnapshot()
+  el.textContent = window.DshNetwork.connectionLabel(snapshot.primary, I18N.lang === 'en')
+  el.className = 'topbar-btn conn-badge ' + (snapshot.primary === 'online' ? 'on' : 'off')
+  const statusTitle = issue ? t('conn.troubleshoot') : snapshot.primary === 'poll' ? t('conn.pollTitle') : ''
+  const hostDesc = $('host-desc')
+  if (hostDesc) hostDesc.textContent = hostDescriptionText(state.hostInfo)
   el.title = statusTitle ? statusTitle + ' · ' + titleBase : titleBase
 }
 
@@ -9608,6 +9358,16 @@ function bindUi() {
   bindComposerSend($('btn-fs-send'))
   $('btn-plus').addEventListener('click', toggleComposerMenu)
   $('btn-image').addEventListener('click', toggleComposerImageMenu)
+  state.composerFiles = window.DshChatFiles?.bindComposer?.({
+    button: $('btn-chat-file'), input: $('composer-file-input'), list: $('composer-files'),
+    allowed: () => !!state.current && !!state.token && state.byId.get(state.current)?.origin !== 'subagent' && activeGatewayCapability('chatFileUpload') === true,
+    capture: () => {
+      const connection = captureConnection(), sessionId = state.current
+      const fileLimit = activeGatewayHealth({ allowStale: true })?.capabilities?.chatFileUploadMaxBytes
+      return { ...connection, sessionId, fileLimit, headers: fsHeaders(), valid: () => connection.valid() && state.current === sessionId }
+    },
+    notice: toast, onPick: toggleComposerImageMenu,
+  })
   $('composer-image-menu').addEventListener('click', (e) => {
     const option = e.target.closest('[data-image-source]')
     if (!option) return
@@ -10014,9 +9774,9 @@ async function boot() {
     $('token-desc').textContent = t('token.notSetHint')
   } else {
     // 多服务器: 启动时静默测速一次, 选最快的连接(同源页面也参与比较)
-    if (!doctorSessionHandoff) await selectFastestServer({ silent: true, reconnect: false })
     overviewStarting=false
     openStreams()
+    if (!doctorSessionHandoff) void selectFastestServer({ silent: true })
     // The version read is only for update prompts and announcements. Do not
     // hold streams or session refresh behind it; 1.5s is enforced inside.
     void versionReady.then(() => maybeWarnAppBehindGateway({ probe: true })).catch(() => {})
@@ -10043,8 +9803,7 @@ function mountWorkflow() {
     start: () => { if (!$('view-activity').classList.contains('hidden')) showView('view-home') },
     snapshot: () => ({ token: !!state.token, host: currentServerEntry()?.note || state.server || location.host,
       connectionIssue: activeConnectionIssue(), address: state.server || location.host, offline: navigator.onLine === false,
-      gateway: activeGatewayHealth()?.ok || !!state.streamsOk?.mux, dsh: dshReachable(),
-      mux: !!state.streamsOk?.mux, hostEvents: !!state.streamsOk?.host,
+      connection: connectionSnapshot(),
       pending: state.approvals.length + state.questions.length, busy: composerIsBusy(), sending: composerSending }),
     settings: name => { showView('view-settings'); showSettingsPage(name) },
     cloudRelayReady: () => pendingNavigationReady,
@@ -10071,12 +9830,12 @@ function mountWorkflow() {
     e2eeConnect: globalThis.DSH_REMOTE_E2EE_DISABLED === true ? undefined : (origin, connection) => {
       if (!connection.valid()) return
       const token = connection.headers.authorization.slice(7)
-      closeStream('mux'); closeStream('host'); stopPolling(); state.wsTicket = null
+      resetRealtimeConnection(); state.wsTicket = null
       if (applyPairUrl('dshremote://pair?' + new URLSearchParams({ server: origin, token }).toString())) { void refreshAll(); openStreams() }
     },
     e2eeModeChange: globalThis.DSH_REMOTE_E2EE_DISABLED === true ? undefined : (origin, connection) => {
       if (!connection.valid() || new URL(apiUrl('/relay'),location.href).origin !== origin) return
-      closeStream('mux'); closeStream('host'); stopPolling(); state.wsTicket = null
+      resetRealtimeConnection(); state.wsTicket = null
       syncBgConfig(); void refreshAll(); openStreams()
     },
     discover: () => { if (confirm('登记当前绑定目录下的子目录为工作区？')) void refreshWorkbench({ discover: true }) },
@@ -10109,7 +9868,7 @@ function mountOnboarding() {
   window.DshOnboarding?.mount({
     snapshot: () => ({ connection: connectionGeneration, session: state.current, hasSessions: state.sessions.length > 0,
       connected: navigator.onLine !== false && !!state.token && dshReachable()
-        && (!!state.streamsOk?.mux || (state.streamMode === 'poll' && !!state.hostInfo)),
+        && (!!state.streamsOk?.mux || (connectionSnapshot().links.mux.state === 'poll')),
       sessionReady: state.sessionRecovery.status === 'ready' && !state.history.loading }),
     actions: {
       connect: () => { showView('view-settings'); showSettingsPage('servers') },
@@ -10171,7 +9930,7 @@ async function clearWorkflowData(kind) {
     if (current) state.servers = state.servers.filter(server => server.id !== current.id)
     state.groupActive[state.activeGroup] = ''
     state.token = ''; state.server = ''; LS.del('token'); LS.del('server'); saveServers()
-    closeStream('mux'); closeStream('host'); stopPolling(); renderServers(); showView('view-settings'); showSettingsPage('servers')
+    resetRealtimeConnection(); renderServers(); showView('view-settings'); showSettingsPage('servers')
     return
   }
   await cancelPeakReminders()

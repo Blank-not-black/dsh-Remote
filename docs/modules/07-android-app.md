@@ -14,6 +14,7 @@ Capacitor WebView 承载根 `public/`，系统层负责下载、安装、inset�
 | --- | --- |
 | `android/app/src/main/java/com/dshremote/app/MainActivity.java` | WebView、UpdateBridge、BackgroundBridge |
 | 同目录 `RemotePollService.java` | 双通道事件轮询、后台通知、gzip 解码 |
+| 同目录 `PollBatch.java` | 游标/reset/seed 判定、baseline+事件+pending 合并与窄查询过滤的纯 JVM 策略 |
 | 同目录 `TaskNotifications.java`、`TaskReminderPolicy.java` | 前后台共享任务状态、独立结果渠道、按会话/轮次去重和通知跳转 |
 | 同目录 `LanDiscovery.java`、`LanPairCrypto.java` | 用户触发的 Wi-Fi 搜索、限时配对；纯系统/JDK 加密，generation 丢弃晚到结果 |
 | 同目录 `PeakReminderService.java`、`PeakReminderPolicy.java` | 从主机更新峰谷通知时间表，后台发送、去重、限时补发和过期停用 |
@@ -40,6 +41,8 @@ MainActivity 注册三个 JS 对象：`NativeUpdate`、`NativeFile` 复用 Updat
 
 后台补拉先合并 baseline 与本批新增帧，处理全部 resolved 后再决定 requested 的提醒；前台降级轮询也先把本批 resolved 送入系统桥，避免已经处理的审批/提问短暂响铃。真正的实时 requested 仍及时提醒，不延时等待未来的 resolved。审批测试使用实际 `notify` 结果：权限预检查后系统拒绝投递也返回 false，成功提交仍不等于用户实际看到、听到通知。
 
+后台轮询可靠性修复（`codex/feat-bg-poll`）：`RemotePollService` 每轮请求 `/api/events.poll?...&pending=1`，把网关仍待处理的审批/提问重放记录与 baseline、增量事件合并为同一批，再交给 `PendingNotifications.handleBatch()`。这样提醒当时因通知开关关闭、系统权限/渠道被拒、通知被清除或服务重启后从持久化游标继续而没发出时，后续增量轮询会补发；批次内先处理 resolved 再发 requested，`seen:` tombstone 保证同一请求只提醒一次，已 resolved 的旧 pending 不会复活。游标/reset/seed/批次合并/窄查询过滤抽到无 Android 依赖的 `PollBatch`，用 JDK 假 JSON 类测试。配置变更语义：关闭轮询后不再有后台提醒，正在等待的长轮询返回时会因 enabled 或服务代次不匹配丢弃；切换服务器或令牌时取消旧身份已投递的审批与任务结果通知、清除该身份的 run/running/posted 任务状态并重置游标，保留 `seen:` 去重墓碑；修改间隔立即重排轮询，in-flight 结果不会重复提醒。前台桥 `handlePendingEvent` 只接受当前保存的主机/凭据，旧身份的晚到帧不会新建通知。
+
 RemotePollService 的 SharedPreferences 为 `dsh_remote_bg`；mux/host 独立轮询，保存 seq，401 达阈值后标记失效并停止。网络恢复补查，接受 gzip。Doze/厂商后台限制会延迟，前台服务不能保证无限保活。
 
 `PeakReminderService` 每 5 分钟读取认证只读接口 `/remote/api/insights/peak-reminders`，每 30 秒检查有效缓存中的变化点，不再写死 9/12/14/18 点。旧通知 8801–8804 在启动时取消，当前通知使用独立渠道。接收器重启不重复发出已成功通知的变化点，断网时仅用有效期内缓存，晚到最多补发 30 分钟。具体接口、限制和验收见[峰谷通知与 issue #18](../peak-reminders-and-issue18.md)。鸿蒙端仍是自己的代理提醒实现。云端公告与投票不是该服务的职责。
@@ -58,7 +61,7 @@ RemotePollService 的 SharedPreferences 为 `dsh_remote_bg`；mux/host 独立轮
 | `NativeBackground` 任务提醒 | `handleTaskEvent(base,token,json,replay)`、`testNotification(kind)`；配置读回包含系统通知、审批渠道及任务渠道是否启用 |
 | `NativeLan` | `search()`、`getState()`、`pair(hostId,code)`、`takePairResult()`、`cancel()` |
 
-后台配置包含启用、间隔、base、token、clientId 与任务完成通知设置。凭证只用于本地请求，不进入通知/日志。桥接存在性必须先检查；下载状态回调按生产实现处理，不以旧方法推断新壳能力。
+后台配置包含启用、间隔、base、token、clientId 与任务完成通知设置。凭证只用于本地请求，不进入通知/日志。桥接存在性必须先检查；下载状态回调按生产实现处理，不以旧方法推断新壳能力。后台轮询请求 `GET /api/events.poll?kind=mux|host&since=N&wait=25000&pending=1&epoch=...`；响应在旧字段之外可带 `pending` 数组（仍待处理的审批/提问重放）。旧网关忽略该参数，客户端按“无 pending”降级。`handlePendingEvent(base,token,json,enabled)` 在已保存配置存在时只处理匹配的 base/token；`saveBackgroundConfig` 检测到主机/凭据变化会清理旧身份的通知与任务状态。
 
 版本从根 package 读取；RC versionName 连字符转点。versionCode 的独立发布计数与签名策略见[构建发布](../release.md)。目前使用仓库侧载 debug 签名，不能表述成商店正式签名。
 
@@ -70,7 +73,7 @@ RemotePollService 的 SharedPreferences 为 `dsh_remote_bg`；mux/host 独立轮
 
 `tests/apk-progress.test.js` 验证下载与桥契约，`asr-test-ui.test.js` 验证 Android ASR 已移除，`mobile-select-peak-reminder.test.js`、`peak-reminders.test.js`、`android-background.test.js` 验证插件规则、手机开关、旧通知清理、发送边界与后台状态。构建见[开发指南](../development.md)，真机单独检查扫码、权限、通知、深链、安装/升级、后台与弱网。
 
-新增 `tests/lan-pairing.test.js` 的 loopback UDP、完整网关鉴权/撤销与实际 Node↔Java 加密互通，`lan-discovery-ui.test.js` 的搜索/取消/凭据消费，`pending-notifications.test.js` 的实际 Java 通知策略与 OS fakes。以上不代表真机 Wi-Fi、ROM 通知、息屏或覆盖安装已通过，须单独验收；浏览器与鸿蒙未新增发现入口。
+新增 `tests/lan-pairing.test.js` 的 loopback UDP、完整网关鉴权/撤销与实际 Node↔Java 加密互通，`lan-discovery-ui.test.js` 的搜索/取消/凭据消费，`pending-notifications.test.js` 的实际 Java 通知策略与 OS fakes。后者同时覆盖 `PollBatch` 的游标/合并/窄查询过滤、两轮增量只提醒一次、通知关闭后补发仍待处理请求、resolved 不复活，以及切换主机/凭据只清理旧身份的通知与任务状态并保留 `seen:` 墓碑。以上不代表真机 Wi-Fi、ROM 通知、息屏或覆盖安装已通过，须单独验收；浏览器与鸿蒙未新增发现入口。
 
 ## 9. 修改前检查清单
 

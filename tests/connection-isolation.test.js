@@ -28,7 +28,7 @@ function fixture(file) {
     fsApiUrl: () => 'http://A/fs', fsHeaders: () => ({}), fsAuthError() {}, esc: value => value,
     closeWorkspaceModal() {}, loadFs: async () => {}, refreshSessions: async () => {}, openSession() {},
   })
-  vm.runInContext(section(source, 'const state = {') + '\n' + section(source, 'function cancelHistoryLoad(') + '\n' + section(source, '// Increment on every identity transition', file.includes('desktop') ? '\nconst streams' : '\nconst $') + '\nthis.state = state; this.captureConnection = captureConnection', context)
+  vm.runInContext(section(source, 'const state = {') + '\n' + section(source, 'function cancelHistoryLoad(') + '\n' + section(source, '// Increment on every identity transition', file.includes('desktop') ? '\nfunction esc(' : '\nconst $') + '\n' + section(source, 'var connectionHealthMonitor', '\nfunction connectionHeaders') + section(source, 'function resetRealtimeConnection()') + '\nthis.state = state; this.captureConnection = captureConnection', context)
   context.state.server = 'http://A'; context.state.token = 'token-a'
   if (!file.includes('desktop')) vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/sha256.js'), 'utf8') + '\n' + section(source, 'const CACHE = {', '\nconst state'), context)
   return { context, source, store, $ }

@@ -5,7 +5,7 @@ const { fault } = require('./registry.cjs')
 
 // Native/Node reference client; pairing is imported via a trusted local channel.
 // Caller supplies application credentials only after this Promise resolves.
-function connectRelay(pairing, { ca, timeoutMs = 10000, lookup, mode = 'encrypted', acknowledgeDisclosure = false } = {}) {
+function connectRelay(pairing, { ca, timeoutMs = 10000, lookup, mode = 'encrypted', acknowledgeDisclosure = false, fileTraffic = false } = {}) {
   return new Promise((resolve, reject) => {
     let url, pinned, routeToken
     try {
@@ -19,6 +19,7 @@ function connectRelay(pairing, { ca, timeoutMs = 10000, lookup, mode = 'encrypte
     const upgrade = mode === 'legacy' ? 'dsh-relay-plain-v1' : 'dsh-e2ee-v1'
     const request = https.request(url, { ca, lookup, agent: false, headers: {
       connection: 'Upgrade', upgrade, authorization: 'DSHRelay ' + routeToken,
+      ...(fileTraffic ? { 'x-dsh-relay-traffic': 'file' } : {}),
     } })
     let finished = false
     const timer = setTimeout(() => request.destroy(fault('E2EE_RELAY_TIMEOUT', 408)), timeoutMs)

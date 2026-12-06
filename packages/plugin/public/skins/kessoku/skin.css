@@ -3,6 +3,9 @@
  * 不接管导航定位与滑动逻辑。 */
 html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) {
   --btr-grain: url("grain.png");
+  --btr-chrome: var(--btr-glass);
+  --btr-chrome-filter: blur(14px) saturate(1.12);
+  --btr-content: var(--btr-reading);
   --dsr-radius: 16px;
   background-color: var(--btr-paper);
   background-image: radial-gradient(ellipse at 100% 0, var(--btr-wash), transparent 58%), linear-gradient(145deg, #FFFFFF, var(--btr-paper));
@@ -99,10 +102,13 @@ html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .workflo
 html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .onboarding-entry { background: var(--btr-tint); border-color: var(--btr-line); }
 html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .onboarding-entry strong { color: var(--dsr-text); }
 
-/* 04 · 轻玻璃只给功能层。不设置 position / top / bottom / transform。 */
-html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) :is(.topbar, .ds-topbar, .bottom-nav, .composer-wrap, .ds-composer) {
-  background: var(--btr-glass); border-color: var(--btr-line);
-  -webkit-backdrop-filter: blur(14px) saturate(1.12); backdrop-filter: blur(14px) saturate(1.12);
+/* 04 · 固定功能层采用轻玻璃，使用实际移动布局的选择器。 */
+html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) :is(
+  .mobile-ui .topbar:has(#group-drawer-trigger), .mobile-ui #mobile-nav,
+  .workflow-v8 .composer-wrap, .workflow-v8 .composer-wrap:not(.fs), .ds-topbar, .ds-composer
+) {
+  background: var(--btr-chrome); border-color: var(--btr-line);
+  -webkit-backdrop-filter: var(--btr-chrome-filter); backdrop-filter: var(--btr-chrome-filter);
 }
 html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) :is(.topbar, .ds-topbar) { box-shadow: 0 1px 0 rgba(255, 255, 255, .8) inset; }
 html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .bottom-nav { border-radius: 22px; box-shadow: 0 8px 26px var(--btr-shadow), inset 0 1px 0 #FFFFFF; }
@@ -140,8 +146,16 @@ html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .ds-nav-
 html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .nav-wave-fill { fill: #FFFFFF; }
 html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .nav-wave-line { stroke: var(--btr-line); }
 
-/* 05 · 阅读层。右侧留白可展示立绘，消息本身有不透明纸面。 */
-html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .workflow-v8 #history { background: linear-gradient(90deg, var(--btr-reading) 0 62%, var(--btr-reading-edge) 100%); }
+/* 05 · 纸面跟随内容，立绘从卡片之间透出。 */
+html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .workflow-v8 :is(
+  .queue-dock, .ds-queue-dock, .chat-activity-turn, .chat-activity-group, .chat-activity:not(.is-error)
+) { background-color: var(--btr-content); border-radius: 12px; }
+html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .workflow-v8 :is(
+  .chat-activity-turn .chat-activity-group, :is(.chat-activity-turn, .chat-activity-group) .chat-activity:not(.is-error)
+) { background-color: transparent; }
+html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) #view-files :is(
+  .fs-workspace-nav, .fs-path, .fs-progress, .fs-row:not(:active), .ds-fs-list, .file-inbox-files
+) { background-color: var(--btr-content); }
 html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .workflow-v8 :is(.msg.assistant, .ds-msg.assistant) {
   max-width: min(100%, 760px); padding: 14px 16px; background: var(--btr-card);
   border: 1px solid var(--btr-line); border-radius: 14px; box-shadow: 0 2px 8px var(--btr-shadow); color: var(--dsr-text);
@@ -152,7 +166,7 @@ html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) :is(.msg
   content: ''; display: inline-block; width: 24px; height: 24px; margin-right: 6px; vertical-align: -5px;
   background: var(--btr-assistant) center / contain no-repeat;
 }
-html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .workflow-v8 :is(.queue-dock, .session-pending, .history-wrap) { background-color: transparent; }
+html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .workflow-v8 :is(.session-pending, .history-wrap) { background-color: transparent; }
 
 /* 06 · 品牌、助手、空状态分配角色点缀；不重复给每个卡片盖章。 */
 html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .ds-sidebar {
@@ -204,9 +218,12 @@ html[data-theme] .theme-option:is([data-theme="nijika"], [data-theme="ryo"], [da
 
 @media (max-width: 680px) {
   html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) body::before { background-size: 100% 100%, auto 85vh; background-position: center, var(--btr-mobile-position); opacity: var(--btr-mobile-opacity, .28); }
-  html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .workflow-v8 #history { background: var(--btr-reading); }
 }
 @media (prefers-reduced-transparency: reduce) {
-  html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) :is(.topbar, .ds-topbar, .bottom-nav, .composer-wrap, .ds-composer) { background: var(--btr-paper); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) {
+    --btr-chrome: var(--btr-paper);
+    --btr-chrome-filter: none;
+    --btr-content: var(--btr-paper);
+  }
 }
 @media (prefers-reduced-motion: reduce) { html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .sc-archive-btn { transition: none; } }
