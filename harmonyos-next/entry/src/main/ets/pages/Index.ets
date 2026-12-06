@@ -6146,7 +6146,10 @@ struct Index {
     .padding({ top: 8, bottom: 8 })
     .alignItems(HorizontalAlign.Center)
     .backgroundColor(palette(this.paletteId).surface)
-    .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: this.blurMode() })
+    // 图标栏刻意不加 backgroundBlurStyle：ArkUI 的磨砂材质绘制在 backgroundColor 之上，
+    // 深色皮肤下会把 surface(#161B22) 压到 #0D1016 左右，与遮罩后的页面同色，
+    // 图标看起来就像浮在页面上。Android 的 group-drawer-rail 也是实色面板，故这里用不透明
+    // surface；右侧内容面板保留磨砂（见 docs/harmonyos-skins.md §5/§6）。
     .border({ width: { right: 1 }, color: palette(this.paletteId).line })
     // 图标之间的空隙不把手势让给遮罩，避免「点空一点就关抽屉」。
     .onClick(() => { })

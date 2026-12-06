@@ -107,7 +107,8 @@ API 11+；工程兼容版本为 `6.1.0(23)`，目标 `26.0.1`，无需降级判�
 | 聊天顶部栏（`conversation` 头部 Row） | `navGlass` | `COMPONENT_REGULAR` | 1px `line`，圆角 16 |
 | 聊天输入区（含 @/图片/附件/语音/发送按钮） | `glass` | `COMPONENT_REGULAR` | 1px `line`，圆角 18；TextArea 用 `surface` 底 + `ink` 字 + `muted` 占位 |
 | 斜杠命令候选（`slash_suggestions`） | `glass` | `COMPONENT_REGULAR` | 1px `line` |
-| 会话侧栏（`sidebarRail` 图标栏 + `sidebarPanelBody` 面板） | `surface` | `COMPONENT_THICK` | 各自右侧 1px `line`；遮罩为 45% 黑 |
+| 会话侧栏图标栏（`sidebarRail`） | `surface` | —（实色，不用磨砂） | 右侧 1px `line`；遮罩为 45% 黑 |
+| 会话侧栏内容面板（`sidebarPanelBody`） | `surface` | `COMPONENT_THICK` | 右侧 1px `line`；遮罩为 45% 黑 |
 | 会话卡片 | `card`（选中用 `bubble`） | — | 1px `line`（选中 `accent`） |
 | 助手消息 | `article` | — | 1px `line`；用户气泡保持 `bubble` |
 | 交付卡 / 失败卡 / 推理过程卡 | `card` | — | 1px `line` |
@@ -134,10 +135,13 @@ API 11+；工程兼容版本为 `6.1.0(23)`，目标 `26.0.1`，无需降级判�
   `translate({ x: sidebarShift × SIDEBAR_SLIDE_DISTANCE })`。常量 `SIDEBAR_RAIL_WIDTH = 64`、
   `SIDEBAR_PANEL_MAX_WIDTH = 340`、`SIDEBAR_SLIDE_DISTANCE = 404`；窄屏由面板的 `layoutWeight(1)` 自动收窄，
   宽屏/平板封顶 404vp。
-- 图标栏：`surface` + `backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: this.blurMode() })`，
-  右侧 1px `line`；关闭在顶部、功能图标可滚动、版本固定在底部（与 Web 的 rail 布局一致）。
-- 内容面板：同样的磨砂材质 + 右侧 1px `line`；标题行（`side_panel_title`）+「‹ 收起」
-  （`collapse_sidebar_panel`）+ 可滚动内容。面板从收起状态展开时有 160ms 的 `OPACITY` 淡入。
+- 图标栏：不透明 `surface`，右侧 1px `line`；关闭在顶部、功能图标可滚动、版本固定在底部（与 Web 的 rail 布局一致）。
+  这里**不用** `backgroundBlurStyle`：ArkUI 的磨砂材质绘制在 `backgroundColor` 之上，模拟器实测会把深色皮肤的
+  `surface`（`#161B22`）压到 `#0D1016` 左右，与遮罩后的页面几乎同色，图标看起来像浮在页面上；Android 的
+  `group-drawer-rail` 同样是实色面板，故图标栏用实色。
+- 内容面板：`surface` + `backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: this.blurMode() })` + 右侧
+  1px `line`；标题行（`side_panel_title`）+「‹ 收起」（`collapse_sidebar_panel`）+ 可滚动内容。面板从收起状态
+  展开时有 160ms 的 `OPACITY` 淡入。
 - 图标：`SymbolGlyph($r('sys.symbol.' + symbol))`，数据来自 `SIDEBAR_RAIL`；选中态底色 `navSelection`、图标色
   `accentText`，未选中 `muted`；每项带 `.id(rail.controlId)` 与 `accessibilityText(label)`。
 
