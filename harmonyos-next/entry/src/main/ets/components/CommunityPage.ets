@@ -9,6 +9,7 @@ import { CommunityJournal } from '../services/CommunityJournal';
 import { copyDeviceText } from '../services/Clipboard';
 import { LengthMetrics } from '@kit.ArkUI';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiCard, UiChip, UiIconButton, UiPageHead, UiPrimaryButton, UiSectionHead } from './UiKit';
 
 @Component
 export struct CommunityPage {
@@ -237,105 +238,143 @@ export struct CommunityPage {
   @Builder
   private board() {
     if (this.boardStatus) {
-      Text(this.boardStatus).id('announcement_status').fontSize(14).fontColor(palette(this.paletteId).muted)
+      Text(this.boardStatus).id('announcement_status').fontSize(12).fontColor(palette(this.paletteId).muted)
     }
     if (!this.items.length) {
-      Text(this.loading ? '正在读取公告…' : '目前没有公告').fontSize(16).fontColor(palette(this.paletteId).muted)
+      Text(this.loading ? '正在读取公告…' : '目前没有公告').fontSize(13)
+        .fontColor(palette(this.paletteId).muted)
     }
     ForEach(this.items, (item: Announcement, index: number) => {
-      Column({ space: 6 }) {
-        Button(item.title).id('announcement_' + index).type(ButtonType.Normal).width('100%')
-          .fontColor(palette(this.paletteId).ink).onClick(() => this.open(item))
-        if (!this.seen.includes(item.id)) Text('未读').fontSize(12).fontColor(palette(this.paletteId).accentText)
-        if (item.publishedAt) {
-          Text(new Date(item.publishedAt).toLocaleDateString()).fontSize(13).fontColor(palette(this.paletteId).muted)
+      Column() {
+        UiCard({ viewId: 'announcement_card_' + index }) {
+          Column({ space: 5 }) {
+            Row({ space: 8 }) {
+              Text(item.title).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
+                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+              if (!this.seen.includes(item.id)) {
+                Text('未读').fontSize(11).fontColor(palette(this.paletteId).accentText)
+                  .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                  .borderRadius(6).backgroundColor(palette(this.paletteId).accentSoft)
+              }
+              Text('›').fontSize(20).fontColor(palette(this.paletteId).muted)
+            }.width('100%').alignItems(VerticalAlign.Center)
+            if (item.publishedAt) {
+              Text(new Date(item.publishedAt).toLocaleDateString()).fontSize(11)
+                .fontColor(palette(this.paletteId).muted).width('100%')
+            }
+            if (item.summary) {
+              Text(item.summary).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
+            }
+          }.width('100%').alignItems(HorizontalAlign.Start)
         }
-        if (item.summary) {
-          Text(item.summary).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-            .fontSize(14).fontColor(palette(this.paletteId).muted)
-        }
-      }.padding(12).width('100%').alignItems(HorizontalAlign.Start).backgroundColor(palette(this.paletteId).surface).borderRadius(12)
+      }.id('announcement_' + index).width('100%').onClick(() => this.open(item))
     }, (item: Announcement) => item.id + ':' + this.boardRevision)
   }
 
   @Builder
   private detail(item: Announcement) {
-    Text(item.title).id('announcement_title').fontSize(23).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
+    Text(item.title).id('announcement_title').fontSize(21).fontWeight(700)
+      .fontColor(palette(this.paletteId).ink).width('100%').wordBreak(WordBreak.BREAK_WORD)
     if (item.sections.length) {
-      Text(item.summary).fontColor(palette(this.paletteId).ink).width('100%')
+      Text(item.summary).fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       ForEach(item.sections, (section: AnnouncementSection, index: number) => {
         Column({ space: 8 }) {
-          Button(section.title).id('announcement_section_' + index).type(ButtonType.Normal).width('100%')
+          Row({ space: 10 }) {
+            Text(section.title).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).layoutWeight(1)
+            Text(this.expandedSections.includes(index) ? '˅' : '›').fontSize(20)
+              .fontColor(palette(this.paletteId).muted)
+          }.id('announcement_section_' + index).width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 })
+            .borderRadius(palette(this.paletteId).radius)
+            .backgroundColor(palette(this.paletteId).surface)
+            .border({ width: 1, color: palette(this.paletteId).line })
             .accessibilityDescription(this.expandedSections.includes(index) ? '收起' : '展开')
             .onClick(() => this.toggleSection(index))
           if (this.expandedSections.includes(index)) {
-            Text(section.content).fontColor(palette(this.paletteId).ink).width('100%')
+            Text(section.content).fontSize(13).fontColor(palette(this.paletteId).ink).width('100%')
+              .padding({ left: 2, right: 2 })
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }, (_section: AnnouncementSection, index: number) => index.toString())
     } else {
-      Text(item.content).id('announcement_body').fontColor(palette(this.paletteId).ink).width('100%')
+      Text(item.content).id('announcement_body').fontSize(13)
+        .fontColor(palette(this.paletteId).ink).width('100%')
     }
     if (item.actionUrl) {
-      Button(item.actionText || '打开公告链接').id('announcement_link').type(ButtonType.Normal)
-        .onClick(() => { void this.openLink(item.actionUrl); })
+      UiChip({ label: item.actionText || '打开公告链接', viewId: 'announcement_link_chip',
+        onTap: () => { void this.openLink(item.actionUrl ?? ''); } }).id('announcement_link')
     }
     if (item.poll) {
       if (this.receipt(item) && !this.busy) {
-        Text(this.receiptLabel(item)).id('community_vote_receipt').fontColor(palette(this.paletteId).ink)
+        Text(this.receiptLabel(item)).id('community_vote_receipt').fontSize(13)
+          .fontColor(palette(this.paletteId).success)
       } else if (pollAvailable(item, this.live.includes(item.id))) {
         this.poll(item, item.poll)
       } else {
-        Text('当前无法投票').fontColor(palette(this.paletteId).muted)
+        Text('当前无法投票').fontSize(13).fontColor(palette(this.paletteId).muted)
       }
     }
-    if (this.detailStatus) Text(this.detailStatus).id('community_vote_status').fontColor(palette(this.paletteId).muted)
+    if (this.detailStatus) {
+      Text(this.detailStatus).id('community_vote_status').fontSize(12)
+        .fontColor(palette(this.paletteId).muted)
+    }
   }
 
   @Builder
   private poll(item: Announcement, poll: CommunityPoll) {
     Column({ space: 12 }) {
-      Text(poll.question).fontSize(18).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+      Text(poll.question).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
       ForEach(poll.questions, (question: CommunityQuestion, index: number) => {
-        Column({ space: 6 }) {
+        Column({ space: 8 }) {
           if (poll.questions.length !== 1 || question.question !== poll.question) {
-            Text(question.question).fontSize(15).fontColor(palette(this.paletteId).ink)
+            Text(question.question).fontSize(13).fontColor(palette(this.paletteId).ink)
           }
           if (question.type === 'text') {
             TextArea({ text: this.answers.find(row => row.questionId === question.id)?.text ?? '',
               placeholder: question.placeholder || '输入回答' })
-              .id('community_text_' + index).enabled(!this.busy).constraintSize({ minHeight: 60, maxHeight: 180 })
+              .id('community_text_' + index).enabled(!this.busy).width('100%')
+              .constraintSize({ minHeight: 60, maxHeight: 180 })
+              .fontSize(15).fontColor(palette(this.paletteId).ink)
+              .placeholderColor(palette(this.paletteId).muted)
+              .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+              .borderRadius(16).backgroundColor(palette(this.paletteId).surface)
+              .border({ width: 1, color: palette(this.paletteId).line })
               .onChange(value => this.answer(question, undefined, value))
             Text((question.min ? '必填 · ' : '选填 · ') + '最多 ' + question.max + ' 字符')
-              .fontSize(13).fontColor(palette(this.paletteId).muted)
+              .fontSize(11).fontColor(palette(this.paletteId).muted)
           } else {
             Text(question.type === 'single' ? (question.min ? '请选择一项' : '可选择一项') :
-              '可选 ' + question.min + '–' + question.max + ' 项').fontSize(13).fontColor(palette(this.paletteId).muted)
+              '可选 ' + question.min + '–' + question.max + ' 项').fontSize(11)
+              .fontColor(palette(this.paletteId).muted)
             ForEach(question.options, (option: CommunityOption, optionIndex: number) => {
-              Button(option.label).type(ButtonType.Normal).id('community_option_' + index + '_' + optionIndex)
-                .width('100%').enabled(!this.busy)
-                .accessibilitySelected(this.answers.find(row => row.questionId === question.id)?.optionIds?.includes(option.id) === true)
-                .backgroundColor(this.answers.find(row => row.questionId === question.id)?.optionIds?.includes(option.id) ?
-                  palette(this.paletteId).accent : palette(this.paletteId).bubble)
-                .fontColor(this.answers.find(row => row.questionId === question.id)?.optionIds?.includes(option.id) ?
-                  Color.White : palette(this.paletteId).ink).onClick(() => this.answer(question, option.id))
-              if (option.description) Text(option.description).fontSize(13).fontColor(palette(this.paletteId).muted)
+              Column({ space: 4 }) {
+                UiChip({ label: option.label, viewId: 'community_option_' + index + '_' + optionIndex,
+                  current: this.answers.find(row => row.questionId === question.id)?.optionIds?.includes(option.id) === true,
+                  isEnabled: !this.busy, onTap: () => this.answer(question, option.id) })
+                  .id('community_option_' + index + '_' + optionIndex)
+                  .accessibilitySelected(this.answers.find(row => row.questionId === question.id)?.optionIds?.includes(option.id) === true)
+                if (option.description) {
+                  Text(option.description).fontSize(11).fontColor(palette(this.paletteId).muted)
+                }
+              }.width('100%').alignItems(HorizontalAlign.Start)
             }, (option: CommunityOption) => option.id)
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }, (question: CommunityQuestion) => question.id)
-      Button(this.busy ? '提交中…' : '提交投票').id('submit_community_vote').enabled(!this.busy)
-        .onClick(() => { void this.submitVote(item); })
-    }.width('100%').padding(12).alignItems(HorizontalAlign.Start).backgroundColor(palette(this.paletteId).surface).borderRadius(12)
+      UiPrimaryButton({ label: this.busy ? '提交中…' : '提交投票', viewId: 'community_submit_vote',
+        isEnabled: !this.busy, onTap: () => { void this.submitVote(item); } }).id('submit_community_vote').width('100%')
+    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).alignItems(HorizontalAlign.Start)
+      .backgroundColor(palette(this.paletteId).surface)
+      .borderRadius(palette(this.paletteId).radius)
+      .border({ width: 1, color: palette(this.paletteId).line })
   }
 
   @Builder
   private feedbackChoice(value: FeedbackType, label: string) {
-    Button(label).id('feedback_type_' + value).type(ButtonType.Normal).enabled(!this.busy)
+    UiChip({ label: label, viewId: 'feedback_type_' + value, current: this.feedbackType === value,
+      isEnabled: !this.busy, onTap: () => this.feedbackType = value })
+      .id('feedback_type_' + value)
       .accessibilitySelected(this.feedbackType === value)
-      .backgroundColor(this.feedbackType === value ? palette(this.paletteId).accent : palette(this.paletteId).bubble)
-      .fontColor(this.feedbackType === value ? Color.White : palette(this.paletteId).ink)
-      .onClick(() => this.feedbackType = value)
   }
 
   @Builder
@@ -346,53 +385,81 @@ export struct CommunityPage {
       this.feedbackChoice('other', '其他')
     }.width('100%')
     TextArea({ text: this.message, placeholder: '描述遇到的问题或建议' }).id('community_feedback_message')
-      .accessibilityText('反馈正文').enabled(!this.busy).width('100%').constraintSize({ minHeight: 140, maxHeight: 260 })
+      .accessibilityText('反馈正文').enabled(!this.busy).width('100%')
+      .constraintSize({ minHeight: 140, maxHeight: 260 })
+      .fontSize(15).fontColor(palette(this.paletteId).ink)
+      .placeholderColor(palette(this.paletteId).muted)
+      .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+      .borderRadius(16).backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
       .onChange(value => this.message = value)
-    Text(this.message.trim().length + ' / ' + FEEDBACK_LIMIT).fontSize(13)
-      .fontColor(this.message.trim().length > FEEDBACK_LIMIT ? $r('app.color.danger') : palette(this.paletteId).muted)
+    Text(this.message.trim().length + ' / ' + FEEDBACK_LIMIT).fontSize(11)
+      .fontColor(this.message.trim().length > FEEDBACK_LIMIT ? palette(this.paletteId).error : palette(this.paletteId).muted)
     TextInput({ text: this.contact, placeholder: '联系方式（选填）' }).id('community_feedback_contact')
-      .accessibilityText('联系方式').enabled(!this.busy).width('100%').onChange(value => this.contact = value)
+      .accessibilityText('联系方式').enabled(!this.busy).width('100%').height(44)
+      .fontSize(15).fontColor(palette(this.paletteId).ink)
+      .placeholderColor(palette(this.paletteId).muted)
+      .padding({ left: 14, right: 14 })
+      .borderRadius(12).backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
+      .onChange(value => this.contact = value)
     if (this.contact.trim().length > CONTACT_LIMIT) {
-      Text('联系方式最多 ' + CONTACT_LIMIT + ' 字符').fontSize(13).fontColor($r('app.color.danger'))
+      Text('联系方式最多 ' + CONTACT_LIMIT + ' 字符').fontSize(11)
+        .fontColor(palette(this.paletteId).error)
     }
     Row({ space: 10 }) {
-      Text('附加网关诊断摘要').layoutWeight(1).fontColor(palette(this.paletteId).ink)
+      Text('附加网关诊断摘要').fontSize(13).layoutWeight(1).fontColor(palette(this.paletteId).ink)
       Toggle({ type: ToggleType.Switch, isOn: this.diagnostics }).id('community_feedback_diagnostics')
         .accessibilityText('附加网关诊断摘要').enabled(!this.busy).onChange(value => this.diagnostics = value)
     }.width('100%')
-    Text('反馈由当前网关转发至项目反馈服务。').fontSize(13).fontColor(palette(this.paletteId).muted)
-    if (this.feedbackStatus) Text(this.feedbackStatus).id('community_feedback_status').fontColor(palette(this.paletteId).ink)
+    Text('反馈由当前网关转发至项目反馈服务。').fontSize(11).fontColor(palette(this.paletteId).textDisabled)
+    if (this.feedbackStatus) {
+      Text(this.feedbackStatus).id('community_feedback_status').fontSize(12)
+        .fontColor(palette(this.paletteId).ink)
+    }
     Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {
-      Button(this.busy ? '提交中…' : '发送反馈').id('submit_community_feedback').enabled(this.feedbackReady())
-        .onClick(() => { void this.submitFeedback(); })
+      UiPrimaryButton({ label: this.busy ? '提交中…' : '发送反馈', viewId: 'community_submit_feedback',
+        isEnabled: this.feedbackReady(), onTap: () => { void this.submitFeedback(); } })
+        .id('submit_community_feedback')
       if (this.message) {
-        Button('复制正文').id('copy_community_feedback').type(ButtonType.Normal).enabled(!this.busy)
-          .onClick(() => { void this.copyFeedback(); })
+        UiChip({ label: '复制正文', viewId: 'community_copy_feedback', isEnabled: !this.busy,
+          onTap: () => { void this.copyFeedback(); } }).id('copy_community_feedback')
       }
       if (this.feedbackUncertain) {
-        Button('允许再次提交').id('retry_community_feedback').type(ButtonType.Normal)
-          .onClick(() => this.feedbackUncertain = false)
+        UiChip({ label: '允许再次提交', viewId: 'community_retry_feedback',
+          onTap: () => this.feedbackUncertain = false }).id('retry_community_feedback')
       }
     }.width('100%')
   }
 
+  @Builder
+  private header() {
+    Row({ space: 10 }) {
+      UiIconButton({ label: '←', viewId: 'community_back', isEnabled: !this.busy,
+        onTap: () => this.back() }).id('close_community')
+      Column() {
+        UiPageHead({ title: this.selected ? '公告详情' : this.tab === 'feedback' ? '用户反馈' : '公告',
+          subtitle: '公告、投票、问卷与反馈', viewId: 'community' }) {
+          if (!this.selected && this.tab === 'board') {
+            UiChip({ label: '刷新', viewId: 'community_refresh', isEnabled: !this.loading,
+              onTap: () => { void this.refresh(); } }).id('refresh_announcements')
+            UiChip({ label: '反馈', viewId: 'community_feedback_entry',
+              onTap: () => this.tab = 'feedback' }).id('open_community_feedback')
+          }
+        }
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%').alignItems(VerticalAlign.Center)
+  }
+
   build() {
     Scroll() {
-      Column({ space: 14 }) {
-        Row({ space: 8 }) {
-          Button('返回').type(ButtonType.Normal).id('close_community').enabled(!this.busy).onClick(() => this.back())
-          Text(this.selected ? '公告详情' : this.tab === 'feedback' ? '用户反馈' : '公告')
-            .fontSize(22).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-          if (!this.selected && this.tab === 'board') {
-            Button('刷新').id('refresh_announcements').type(ButtonType.Normal).enabled(!this.loading)
-              .onClick(() => { void this.refresh(); })
-            Button('反馈').id('open_community_feedback').type(ButtonType.Normal).onClick(() => this.tab = 'feedback')
-          }
-        }.width('100%')
+      Column({ space: 10 }) {
+        this.header()
         if (this.selected) this.detail(this.selected)
         else if (this.tab === 'feedback') this.feedbackForm()
         else this.board()
-      }.width('100%').constraintSize({ maxWidth: 720 }).padding(16).alignItems(HorizontalAlign.Start)
+      }.width('100%').constraintSize({ maxWidth: 720 })
+        .padding({ left: 16, right: 16, top: 12, bottom: 24 }).alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top).id('community_page')
   }
 }

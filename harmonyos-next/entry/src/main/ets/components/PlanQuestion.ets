@@ -1,6 +1,7 @@
 import { Choice, PlanReview, PLAN_FEEDBACK_LIMIT, QuestionAnswer, planAnswer } from '../services/Interactions';
 import { MarkdownView } from './MarkdownView';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiChip } from './UiKit';
 
 @Component
 export struct PlanQuestion {
@@ -68,15 +69,20 @@ export struct PlanQuestion {
         }
         TextArea({ text: this.feedback, placeholder: '希望计划如何调整…' })
           .id('plan_feedback').constraintSize({ minHeight: 66, maxHeight: 130 }).width('100%')
+          .fontSize(15).fontColor(palette(this.paletteId).ink).placeholderColor(palette(this.paletteId).muted)
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .borderRadius(palette(this.paletteId).radius)
+          .backgroundColor(palette(this.paletteId).surface)
+          .border({ width: 1, color: palette(this.paletteId).line })
           .maxLength(PLAN_FEEDBACK_LIMIT).enabled(!this.busy).onChange(value => this.feedback = value)
-        Button(this.combined ? '选择继续完善' : '继续完善计划').id('revise_plan').type(ButtonType.Normal)
-          .width('100%').enabled(!this.busy && !!planAnswer(this.review, false, this.revision, this.feedback))
-          .onClick(() => this.choose(false))
+        UiChip({ label: this.combined ? '选择继续完善' : '继续完善计划', viewId: 'plan_revise', current: this.combined,
+          isEnabled: !this.busy && !!planAnswer(this.review, false, this.revision, this.feedback),
+          onTap: () => this.choose(false) }).id('revise_plan').width('100%')
         if (this.combined && this.selected) {
           Text(this.selected + '，提交整组回答后生效。').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
         }
       }
     }.width('100%').alignItems(HorizontalAlign.Start).padding(14)
-      .backgroundColor(palette(this.paletteId).surface).borderRadius(12)
+      .backgroundColor(palette(this.paletteId).surface).borderRadius(palette(this.paletteId).radius).border({ width: 1, color: palette(this.paletteId).line })
   }
 }

@@ -100,6 +100,8 @@ export struct TurnResultBar {
         this.breakdown()
       }
     }.id('turn_result_' + this.result?.atSeq).alignItems(HorizontalAlign.Start)
-      .width('91%').constraintSize({ maxWidth: 580 }).padding(12).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
+      .width('91%').constraintSize({ maxWidth: 580 }).padding({ left: 13, right: 13, top: 12, bottom: 12 })
+      .borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
   }
 }

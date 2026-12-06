@@ -1,5 +1,6 @@
 import { ComposerReference, ReferenceCatalog } from '../services/ComposerReferences';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiChip } from './UiKit';
 
 @Component
 export struct ReferenceSuggestions {
@@ -45,21 +46,19 @@ export struct ReferenceSuggestions {
   build() {
     Column({ space: 6 }) {
       Row({ space: 6 }) {
-        Text('插入引用').fontSize(15).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).layoutWeight(1)
+        Text('插入引用').fontWeight(600).fontColor(palette(this.paletteId).ink).layoutWeight(1)
         if (this.files.phase === 'unavailable' || this.sessions.phase === 'unavailable') {
-          Button('重试').id('retry_references').type(ButtonType.Normal).height(32).fontSize(13).onClick(() => this.onRetry())
+          UiChip({ label: '重试', viewId: 'references_retry', onTap: () => this.onRetry() }).id('retry_references')
         }
-        Button('关闭').id('close_references').type(ButtonType.Normal).height(32).fontSize(13).onClick(() => this.onClose())
+        UiChip({ label: '关闭', viewId: 'references_close', onTap: () => this.onClose() }).id('close_references')
       }.width('100%')
       Row({ space: 6 }) {
-        Button('文件和目录').id('reference_tab_files').type(ButtonType.Normal).height(32).layoutWeight(1)
-          .accessibilitySelected(!this.showSessions)
-          .backgroundColor(this.showSessions ? palette(this.paletteId).surface : palette(this.paletteId).bubble)
-          .fontColor(palette(this.paletteId).ink).onClick(() => this.showSessions = false)
-        Button('会话').id('reference_tab_sessions').type(ButtonType.Normal).height(32).layoutWeight(1)
-          .accessibilitySelected(this.showSessions)
-          .backgroundColor(this.showSessions ? palette(this.paletteId).bubble : palette(this.paletteId).surface)
-          .fontColor(palette(this.paletteId).ink).onClick(() => this.showSessions = true)
+        UiChip({ label: '文件和目录', viewId: 'references_tab_files', current: !this.showSessions,
+          onTap: () => this.showSessions = false }).id('reference_tab_files')
+          .accessibilitySelected(!this.showSessions).layoutWeight(1)
+        UiChip({ label: '会话', viewId: 'references_tab_sessions', current: this.showSessions,
+          onTap: () => this.showSessions = true }).id('reference_tab_sessions')
+          .accessibilitySelected(this.showSessions).layoutWeight(1)
       }.width('100%')
       Scroll() {
         this.catalog()

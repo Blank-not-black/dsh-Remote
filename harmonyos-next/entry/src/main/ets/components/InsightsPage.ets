@@ -5,6 +5,7 @@ import { ContextCategory, ContextChange, ContextInsight, ContextProjection, Cost
   contextCategoryLabel, contextChangeLabel, insightsMoney, insightsPercent, insightsShare, insightsTime,
   insightsTokens, progressPercent } from '../services/Insights';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiChip, UiIconButton, UiPageHead } from './UiKit';
 
 const MAX_VISIBLE_CHANGES = 20;
 const MAX_VISIBLE_WINDOWS = 8;
@@ -189,8 +190,8 @@ export struct InsightsPage {
   private metric(title: string, value: string, note: string) {
     Column({ space: 3 }) {
       Row({ space: 8 }) {
-        Text(title).fontSize(14).fontColor(palette(this.paletteId).muted).layoutWeight(1)
-        Text(value).fontSize(15).fontColor(palette(this.paletteId).ink).textAlign(TextAlign.End)
+        Text(title).fontSize(12).fontColor(palette(this.paletteId).muted).layoutWeight(1)
+        Text(value).fontSize(13).fontWeight(600).fontColor(palette(this.paletteId).ink).textAlign(TextAlign.End)
       }.width('100%')
       if (note) Text(note).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
     }.width('100%')
@@ -199,7 +200,7 @@ export struct InsightsPage {
   @Builder
   private notice(id: string, text: string, danger: boolean) {
     if (text) {
-      Text(text).id(id).fontSize(14).fontColor(danger ? $r('app.color.danger') : palette(this.paletteId).muted)
+      Text(text).id(id).fontSize(14).fontColor(danger ? palette(this.paletteId).error : palette(this.paletteId).muted)
         .width('100%')
     }
   }
@@ -208,7 +209,7 @@ export struct InsightsPage {
   private occupancyCard() {
     Column({ space: 8 }) {
       Row({ space: 8 }) {
-        Text('上下文占用').fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+        Text('上下文占用').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
           .layoutWeight(1)
         Text('dsh-context').fontSize(11).fontColor(palette(this.paletteId).muted)
       }.width('100%')
@@ -236,13 +237,14 @@ export struct InsightsPage {
         Text('部分组成字段缺失，仅显示主机提供的数据。').id('insights_partial').fontSize(12)
           .fontColor(palette(this.paletteId).muted).width('100%')
       }
-    }.width('100%').padding(14).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
+    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
   }
 
   @Builder
   private compositionCard() {
     Column({ space: 7 }) {
-      Text('当前组成').fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
+      Text('当前组成').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
       ForEach(this.contextInsight?.timeline.categories ?? [], (row: ContextCategory) => {
         Row({ space: 8 }) {
           Text(contextCategoryLabel(row.key)).fontSize(13).fontColor(palette(this.paletteId).ink).width(76)
@@ -252,20 +254,22 @@ export struct InsightsPage {
             .textAlign(TextAlign.End)
         }.width('100%')
       }, (row: ContextCategory) => row.key)
-    }.width('100%').padding(14).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
+    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
   }
 
   @Builder
   private countsCard() {
     if (this.contextInsight?.timeline.counts) {
       Column({ space: 6 }) {
-        Text('累计变化').fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
+        Text('累计变化').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
         Row({ space: 10 }) {
           this.countMetric('压缩', insightsTokens(this.contextInsight?.timeline.counts?.compactions))
           this.countMetric('裁剪', insightsTokens(this.contextInsight?.timeline.counts?.prunes))
           this.countMetric('注入', insightsTokens(this.contextInsight?.timeline.counts?.injects))
         }.width('100%')
-      }.width('100%').padding(14).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
+      }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
     }
   }
 
@@ -280,7 +284,7 @@ export struct InsightsPage {
   @Builder
   private changesCard() {
     Column({ space: 6 }) {
-      Text('最近上下文变化').fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+      Text('最近上下文变化').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
         .width('100%')
       if (this.contextInsight && !this.contextInsight.eventsComplete) {
         Text('变化记录暂不可用，点击刷新重试。').id('insights_changes_unavailable').fontSize(13)
@@ -301,7 +305,8 @@ export struct InsightsPage {
           }.id('insights_change_' + index).width('100%')
         }, (row: ContextChange, index: number) => row.kind + ':' + index)
       }
-    }.width('100%').padding(14).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
+    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
   }
 
   @Builder
@@ -331,7 +336,7 @@ export struct InsightsPage {
     if (this.costData) {
       Column({ space: 9 }) {
         Row({ space: 8 }) {
-          Text('摘要').fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).layoutWeight(1)
+          Text('摘要').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).layoutWeight(1)
           Text(this.costData.currency).fontSize(11).fontColor(palette(this.paletteId).muted)
         }.width('100%')
         if (this.sessionId) {
@@ -356,19 +361,21 @@ export struct InsightsPage {
         }
         Text('费用由主机插件账本按用量估算，以供应商账单为准；套餐等值金额不计入 API 费用，子代理费用单独列出。')
           .fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
-      }.width('100%').padding(14).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
+      }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
     }
   }
 
   @Builder
   private balanceCard(balance: CostBalance) {
     Column({ space: 6 }) {
-      Text('账户余额').fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
+      Text('账户余额').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
       this.metric('账户余额', balance.status === 'ok' ?
         insightsMoney(balance.total, balance.currency || 'USD', 2) : '—',
         balance.status === 'ok' ? '供应商查询于 · ' + insightsTime(balance.fetchedAt) :
           this.statusLabel(balance.status))
-    }.width('100%').padding(14).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
+    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
   }
 
   private todayTokenNote(): string {
@@ -404,7 +411,7 @@ export struct InsightsPage {
   private plansCard() {
     if (this.costData) {
       Column({ space: 8 }) {
-        Text('套餐额度 · 已用').fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+        Text('套餐额度 · 已用').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
           .width('100%')
         if (!this.costData.plans.length) {
           Text('主机未启用可展示的套餐额度。').id('insights_plans_empty').fontSize(13)
@@ -431,7 +438,8 @@ export struct InsightsPage {
             }
           }.width('100%').padding({ bottom: 6 })
         }, (plan: CostPlan, index: number) => plan.name + ':' + index)
-      }.width('100%').padding(14).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
+      }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
     }
   }
 
@@ -439,14 +447,15 @@ export struct InsightsPage {
   private customBalancesCard() {
     if (this.costData && this.costData.customBalances.length) {
       Column({ space: 6 }) {
-        Text('自定义渠道余额').fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+        Text('自定义渠道余额').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
           .width('100%')
         ForEach(this.costData.customBalances, (row: CostCustomBalance, index: number) => {
           this.metric(row.name, row.remaining !== undefined ?
             (row.currency || '—') + ' ' + row.remaining.toFixed(2) : '—',
             this.statusLabel(row.status) + (row.fetchedAt !== undefined ? ' · ' + insightsTime(row.fetchedAt) : ''))
         }, (row: CostCustomBalance, index: number) => row.name + ':' + index)
-      }.width('100%').padding(14).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
+      }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
     }
   }
 
@@ -476,19 +485,21 @@ export struct InsightsPage {
           }
         }.width('100%').padding({ top: 4, bottom: 4 })
       }, (account: CostAccount, accountIndex: number) => account.name + ':' + accountIndex)
-    }.width('100%').padding(14).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
+    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
   }
 
   @Builder
   private gatewayQuotasCard() {
     if (this.costData && this.costData.gatewayQuotas.length) {
       Column({ space: 6 }) {
-        Text('网关账户额度 · 已用').fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+        Text('网关账户额度 · 已用').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
           .width('100%')
         ForEach(this.costData.gatewayQuotas, (source: CostGateway, index: number) => {
           this.gatewayQuotaCard(source)
         }, (source: CostGateway, index: number) => source.name + ':' + index)
-      }.width('100%').padding(14).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
+      }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
     }
   }
 
@@ -496,7 +507,7 @@ export struct InsightsPage {
   private historyCard() {
     if (this.costData && this.costData.history.length) {
       Column({ space: 5 }) {
-        Text('近 7 日账本').fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+        Text('近 7 日账本').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
           .width('100%')
         Row({ space: 6 }) {
           Text('日期').fontSize(12).fontColor(palette(this.paletteId).muted).layoutWeight(1)
@@ -515,7 +526,8 @@ export struct InsightsPage {
               .textAlign(TextAlign.End)
           }.id('insights_history_' + row.date).width('100%')
         }, (row: CostHistoryRow) => row.date)
-      }.width('100%').padding(14).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
+      }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
     }
   }
 
@@ -545,37 +557,41 @@ export struct InsightsPage {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  @Builder
+  private header() {
+    Row({ space: 10 }) {
+      UiIconButton({ label: '←', viewId: 'insights_back_icon', onTap: () => this.back() }).id('insights_back')
+      Column() {
+        UiPageHead({ title: this.sessionId ? '上下文与费用' : '主机费用洞察',
+          subtitle: '只读视图：不修改主机配置、账本或会话', viewId: 'insights' }) {
+          UiChip({ label: this.loadingContext || this.loadingCost ? '读取中…' : '刷新',
+            viewId: 'insights_refresh_chip', isEnabled: !this.loadingContext && !this.loadingCost,
+            onTap: () => this.refresh() }).id('insights_refresh')
+        }
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%').alignItems(VerticalAlign.Center)
+  }
+
   build() {
     Column({ space: 10 }) {
-      Row({ space: 10 }) {
-        Button('返回').id('insights_back').type(ButtonType.Normal).borderRadius(12)
-          .onClick(() => this.back())
-        Text(this.sessionId ? '上下文与费用' : '主机费用洞察').fontSize(21).fontWeight(FontWeight.Bold)
-          .fontColor(palette(this.paletteId).ink).layoutWeight(1).maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Button(this.loadingContext || this.loadingCost ? '读取中…' : '刷新').id('insights_refresh')
-          .type(ButtonType.Normal).borderRadius(12)
-          .enabled(!this.loadingContext && !this.loadingCost).onClick(() => this.refresh())
-      }.width('100%')
+      this.header()
       if (this.sessionId) {
         Row({ space: 8 }) {
-          Button('上下文').id('insights_tab_context').type(ButtonType.Normal).layoutWeight(1)
-            .backgroundColor(this.tab === 'context' ? palette(this.paletteId).bubble : palette(this.paletteId).surface)
-            .fontColor(palette(this.paletteId).ink).accessibilitySelected(this.tab === 'context')
-            .onClick(() => this.selectTab('context'))
-          Button('费用与额度').id('insights_tab_cost').type(ButtonType.Normal).layoutWeight(1)
-            .backgroundColor(this.tab === 'cost' ? palette(this.paletteId).bubble : palette(this.paletteId).surface)
-            .fontColor(palette(this.paletteId).ink).accessibilitySelected(this.tab === 'cost')
-            .onClick(() => this.selectTab('cost'))
+          UiChip({ label: '上下文', viewId: 'insights_tab_context', current: this.tab === 'context',
+            onTap: () => this.selectTab('context') }).id('insights_tab_context')
+            .accessibilitySelected(this.tab === 'context')
+          UiChip({ label: '费用与额度', viewId: 'insights_tab_cost', current: this.tab === 'cost',
+            onTap: () => this.selectTab('cost') }).id('insights_tab_cost')
+            .accessibilitySelected(this.tab === 'cost')
         }.width('100%')
       }
-      Text('只读视图：不修改主机配置、账本或会话。').fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
       Scroll(this.scroller) {
         Column({ space: 12 }) {
           if (this.tab === 'context') this.contextView()
           else this.costView()
-        }.width('100%').alignItems(HorizontalAlign.Start)
-      }.width('100%').layoutWeight(1).align(Alignment.Top)
-    }.id('insights_page').width('100%').height('100%').constraintSize({ maxWidth: 720 }).padding(16)
+        }.width('100%').alignItems(HorizontalAlign.Start).padding({ bottom: 24 })
+      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+    }.id('insights_page').width('100%').height('100%').constraintSize({ maxWidth: 720 })
+      .padding({ left: 16, right: 16, top: 12 })
   }
 }

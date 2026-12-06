@@ -5,7 +5,9 @@ import { Gateway } from '../services/Gateway';
 import { InstalledApp, PROJECT_RELEASES, ReleaseStatus, harmonyReleaseStatus, releaseStatusText } from '../services/AppRelease';
 import { copyDeviceText } from '../services/Clipboard';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiCard, UiChip, UiIconButton, UiPageHead, UiPrimaryButton, UiSectionHead } from './UiKit';
 
+// 关于页：页头 + 版本卡 + 本地数据入口 + 更新检查，版式对齐 Web `.mobile-page-head` / `.session-card`。
 @Component
 export struct AppAboutPage {
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
@@ -84,48 +86,82 @@ export struct AppAboutPage {
     }
   }
 
+  @Builder
+  private header() {
+    Row({ space: 10 }) {
+      UiIconButton({ label: '←', viewId: 'app_about_back', onTap: this.onExit }).id('close_app_about')
+      Column() {
+        UiPageHead({ title: '关于 DSH Remote', subtitle: '版本、发布与本地数据', viewId: 'app_about' })
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%').alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  private installedCard() {
+    Column({ space: 6 }) {
+      Text('鸿蒙客户端 ' + (this.installed?.version ?? '')).id('installed_app_version')
+        .fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
+      Text('版本码 ' + (this.installed?.versionCode ?? '') + ' · 系统 API ' + (this.installed?.apiLevel ?? ''))
+        .id('installed_app_build').fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private updateActions() {
+    Flex({ wrap: FlexWrap.Wrap }) {
+      UiChip({ label: '查看此版本发布页', viewId: 'about_release_page',
+        onTap: () => { void this.openRelease(this.result?.release?.releaseUrl ?? ''); } })
+        .id('open_harmonyos_version_release').margin(4)
+      if (this.result?.release?.sha256) {
+        UiChip({ label: '复制 SHA-256', viewId: 'about_copy_sha',
+          onTap: () => { void this.copyChecksum(); } }).id('copy_harmonyos_release_sha').margin(4)
+      }
+      UiChip({ label: '项目发布页', viewId: 'about_project_releases',
+        onTap: () => { void this.openRelease(PROJECT_RELEASES); } }).id('open_project_releases').margin(4)
+    }.width('100%')
+  }
+
   build() {
     Scroll() {
-      Column({ space: 16 }) {
-        Row({ space: 12 }) {
-          Button('返回').id('close_app_about').type(ButtonType.Normal).onClick(this.onExit)
-          Text('关于 DSH Remote').fontSize(24).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
-        }.width('100%')
-        if (this.installed) {
-          Column({ space: 8 }) {
-            Text('鸿蒙客户端 ' + this.installed.version).id('installed_app_version')
-              .fontSize(18).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
-            Text('版本码 ' + this.installed.versionCode + ' · 系统 API ' + this.installed.apiLevel)
-              .id('installed_app_build').fontSize(14).fontColor(palette(this.paletteId).muted)
-          }.width('100%').padding(14).alignItems(HorizontalAlign.Start)
-            .backgroundColor(palette(this.paletteId).surface).borderRadius(12)
-        }
-        Column({ space: 8 }) {
-          Text('本地数据').fontSize(18).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
-          Text('查看并清理本机的图片、历史与临时缓存。').fontSize(13)
-            .fontColor(palette(this.paletteId).muted).width('100%')
-          Button('本地数据').id('open_cache_cleanup').type(ButtonType.Normal).onClick(this.onOpenCache)
-        }.width('100%').padding(14).alignItems(HorizontalAlign.Start)
-          .backgroundColor(palette(this.paletteId).surface).borderRadius(12)
-        Button(this.checking ? '检查中…' : '检查鸿蒙更新').id('check_harmonyos_update')
-          .enabled(!!this.installed && !!this.connection && !this.checking).onClick(() => { void this.checkUpdates(); })
-        if (!this.connection) {
-          Text('连接主机后可读取发布清单。').fontSize(14).fontColor(palette(this.paletteId).muted)
-        }
-        if (this.status) Text(this.status).id('harmonyos_update_status').fontSize(15).fontColor(palette(this.paletteId).ink)
-        if (this.result?.state === 'available' && this.result.release) {
-          Text(this.result.release.notes).fontSize(15).fontColor(palette(this.paletteId).ink)
-          Text(this.result.release.assetName).fontSize(14).fontColor(palette(this.paletteId).muted)
-          Button('查看此版本发布页').id('open_harmonyos_version_release').type(ButtonType.Normal)
-            .onClick(() => { void this.openRelease(this.result?.release?.releaseUrl ?? ''); })
-          if (this.result.release.sha256) {
-            Button('复制 SHA-256').id('copy_harmonyos_release_sha').type(ButtonType.Normal)
-              .onClick(() => { void this.copyChecksum(); })
+      Column({ space: 8 }) {
+        this.header()
+          if (this.installed) {
+            UiCard({ viewId: 'app_about_installed' }) {
+              this.installedCard()
+            }
           }
-        }
-        Button('项目发布页').id('open_project_releases').type(ButtonType.Normal)
-          .onClick(() => { void this.openRelease(PROJECT_RELEASES); })
-      }.width('100%').constraintSize({ maxWidth: 680 }).padding(16).alignItems(HorizontalAlign.Start)
+          UiSectionHead({ title: '本地数据', viewId: 'app_about_local' })
+          UiCard({ viewId: 'app_about_cache' }) {
+            Column({ space: 8 }) {
+              Text('查看并清理本机的图片、历史与临时缓存。').fontSize(12)
+                .fontColor(palette(this.paletteId).muted).width('100%')
+              UiChip({ label: '打开本地数据', viewId: 'app_about_open_cache', onTap: this.onOpenCache })
+                .id('open_cache_cleanup')
+            }.width('100%').alignItems(HorizontalAlign.Start)
+          }
+          UiSectionHead({ title: '更新', viewId: 'app_about_update' })
+          UiPrimaryButton({ label: this.checking ? '检查中…' : '检查鸿蒙更新', viewId: 'app_about_check',
+            isEnabled: !!this.installed && !!this.connection && !this.checking,
+            onTap: () => { void this.checkUpdates(); } }).id('check_harmonyos_update').width('100%')
+          if (!this.connection) {
+            Text('连接主机后可读取发布清单。').fontSize(12).fontColor(palette(this.paletteId).muted)
+          }
+          if (this.status) {
+            Text(this.status).id('harmonyos_update_status').fontSize(13)
+              .fontColor(palette(this.paletteId).ink).width('100%')
+          }
+          if (this.result?.state === 'available' && this.result.release) {
+            UiCard({ viewId: 'app_about_release' }) {
+              Column({ space: 6 }) {
+                Text(this.result.release.notes).fontSize(13).fontColor(palette(this.paletteId).ink).width('100%')
+                Text(this.result.release.assetName).fontSize(11)
+                  .fontColor(palette(this.paletteId).muted).width('100%')
+                this.updateActions()
+              }.width('100%').alignItems(HorizontalAlign.Start)
+            }
+          }
+        }.width('100%').constraintSize({ maxWidth: 680 }).padding({ left: 16, right: 16, top: 12, bottom: 24 })
+          .alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top).id('app_about_page')
   }
 }

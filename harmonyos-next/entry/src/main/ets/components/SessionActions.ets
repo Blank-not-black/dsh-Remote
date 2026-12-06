@@ -1,4 +1,5 @@
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiIconButton, UiPageHead } from './UiKit';
 export enum SessionAction {
   None,
   Rename,
@@ -58,13 +59,14 @@ export struct SessionActions {
     Scroll() {
       Column({ space: 16 }) {
         Row({ space: 10 }) {
-          Button('返回').type(ButtonType.Normal).enabled(!this.busy && !this.uncertain)
-            .onClick(() => this.onClose())
-          Text('会话操作').fontSize(24).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
-        }.width('100%')
-        Text(this.title).fontSize(16).fontColor(palette(this.paletteId).muted).width('100%')
+          UiIconButton({ label: '←', viewId: 'session_actions_back', isEnabled: !this.busy && !this.uncertain,
+            onTap: () => this.onClose() })
+          Column() {
+            UiPageHead({ title: '会话操作', subtitle: this.title, viewId: 'session_actions' })
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        }.width('100%').alignItems(VerticalAlign.Center)
         if (this.feedback) {
-          Text(this.feedback).fontSize(14).fontColor($r('app.color.danger')).width('100%')
+          Text(this.feedback).fontSize(14).fontColor(palette(this.paletteId).error).width('100%')
         }
         if (this.uncertain) {
           if (this.receiptId) {

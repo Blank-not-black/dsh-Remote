@@ -4,6 +4,7 @@ import { CatalogWorkspace, catalogWorkspace } from '../services/SessionCatalog';
 import { SEARCH_QUERY_LIMIT, SearchCatalogEntry, SearchMemory, SearchRecord, SearchResult, UNGROUPED_SEARCH,
   mergeSearch, searchFailure, searchQueryError } from '../services/SessionSearch';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiChip, UiIconButton, UiPageHead, UiPrimaryButton } from './UiKit';
 
 interface WorkspaceChoice {
   key: string;
@@ -144,68 +145,94 @@ export struct SessionSearchPage {
 
   @Builder
   private resultRow(result: SearchResult) {
-    Button({ type: ButtonType.Normal, stateEffect: true }) {
-      Column({ space: 6 }) {
-        Text(result.title).fontColor(palette(this.paletteId).ink).fontSize(17).fontWeight(FontWeight.Medium)
-          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(this.label(result)).fontColor(palette(this.paletteId).muted).fontSize(13).maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+    Row({ space: 10 }) {
+      Column({ space: 5 }) {
+        Text(result.title).fontColor(palette(this.paletteId).ink).fontSize(15).fontWeight(600)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+        Text(this.label(result)).fontColor(palette(this.paletteId).muted).fontSize(12).maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
         if (result.snippet) {
-          Text(result.snippet).fontColor(palette(this.paletteId).ink).fontSize(15)
-            .maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(result.snippet).fontColor(palette(this.paletteId).ink).fontSize(13)
+            .maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
         }
-      }.width('100%').alignItems(HorizontalAlign.Start)
-    }.id('search_result_' + result.sessionId).width('100%').borderRadius(12).padding(13)
-      .backgroundColor(palette(this.paletteId).bubble).enabled(!this.opening && !this.loading)
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      Text('›').fontSize(20).fontColor(palette(this.paletteId).muted)
+    }.id('search_result_' + result.sessionId).width('100%')
+      .padding({ left: 13, right: 13, top: 12, bottom: 12 })
+      .borderRadius(palette(this.paletteId).radius)
+      .backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
+      .opacity(this.opening || this.loading ? 0.6 : 1)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
       .onClick(() => { void this.open(result); })
   }
 
+  @Builder
+  private header() {
+    Row({ space: 10 }) {
+      UiIconButton({ label: '←', viewId: 'session_search_back', onTap: () => this.onExit() })
+        .id('close_session_search')
+      Column() {
+        UiPageHead({ title: '搜索会话', subtitle: '标题、会话 ID 或正文关键词', viewId: 'session_search' })
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%').alignItems(VerticalAlign.Center)
+  }
+
   build() {
-    Column({ space: 13 }) {
-      Row({ space: 8 }) {
-        Button('返回').id('close_session_search').type(ButtonType.Normal).onClick(() => this.onExit())
-        Text('搜索会话').fontSize(23).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-      }.width('100%')
+    Column({ space: 10 }) {
+      this.header()
       Row({ space: 8 }) {
         TextInput({ text: this.draft, placeholder: '标题、会话 ID 或正文关键词' }).id('session_search_query')
-          .maxLength(SEARCH_QUERY_LIMIT).layoutWeight(1).enterKeyType(EnterKeyType.Search)
+          .height(44).maxLength(SEARCH_QUERY_LIMIT).layoutWeight(1).enterKeyType(EnterKeyType.Search)
+          .fontSize(15).fontColor(palette(this.paletteId).ink).placeholderColor(palette(this.paletteId).muted)
+          .padding({ left: 14, right: 14 })
+          .borderRadius(12).backgroundColor(palette(this.paletteId).surface)
+          .border({ width: 1, color: palette(this.paletteId).line })
           .enabled(!this.opening).onChange(value => this.change(value)).onSubmit(() => { void this.search(); })
-        Button(this.loading ? '搜索中…' : '搜索').id('submit_session_search').backgroundColor(palette(this.paletteId).accent)
-          .enabled(!!this.draft.trim() && !this.loading && !this.opening).onClick(() => { void this.search(); })
-      }.width('100%')
+        UiPrimaryButton({ label: this.loading ? '搜索中…' : '搜索', viewId: 'session_search_submit',
+          isEnabled: !!this.draft.trim() && !this.loading && !this.opening,
+          onTap: () => { void this.search(); } }).id('submit_session_search')
+      }.width('100%').alignItems(VerticalAlign.Center)
       Row({ space: 8 }) {
         if (this.workspaces.length) {
           Select(this.choices().map((choice): SelectOption => ({ value: choice.label })))
             .id('filter_search_workspace').selected(this.selected()).value(this.choices()[this.selected()].label)
+            .height(44).borderRadius(12).backgroundColor(palette(this.paletteId).surface)
+            .border({ width: 1, color: palette(this.paletteId).line })
             .layoutWeight(1).enabled(!this.opening).onSelect(index => {
               this.workspace = this.choices()[index]?.key ?? '';
               this.remember();
             })
         }
-        Button(this.includeArchived ? '含归档 ✓' : '包含归档').type(ButtonType.Normal).id('filter_search_archived')
-          .accessibilitySelected(this.includeArchived).enabled(!this.opening).onClick(() => {
+        UiChip({ label: this.includeArchived ? '含归档 ✓' : '包含归档', viewId: 'session_search_archived',
+          current: this.includeArchived, isEnabled: !this.opening,
+          onTap: () => {
             this.includeArchived = !this.includeArchived;
             this.remember();
-          })
+          } }).id('filter_search_archived').accessibilitySelected(this.includeArchived)
       }.width('100%')
       if (this.loading || this.opening || this.feedback || this.record?.message) {
         Text(this.loading ? '正在搜索主机正文…' : this.opening ? '正在打开会话…' : this.feedback || this.record?.message)
-          .id('session_search_status').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
+          .id('session_search_status').fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
       }
       if (this.record?.status === 'unavailable' && this.results().length) {
-        Text('本机已加载的标题和会话 ID 匹配').id('session_search_local').fontSize(13).fontColor(palette(this.paletteId).muted)
+        Text('本机已加载的标题和会话 ID 匹配').id('session_search_local').fontSize(12)
+          .fontColor(palette(this.paletteId).muted)
       }
       if (this.record?.status === 'ready' && !this.results().length) {
-        Text('当前筛选条件下没有匹配会话。').id('session_search_empty').fontSize(14).fontColor(palette(this.paletteId).muted)
+        Text('当前筛选条件下没有匹配会话。').id('session_search_empty').fontSize(13)
+          .fontColor(palette(this.paletteId).muted)
       }
       if (this.record?.reply?.hasMore) {
-        Text('主机还有匹配结果，可缩小关键词范围。').id('session_search_more').fontSize(13).fontColor(palette(this.paletteId).muted)
+        Text('主机还有匹配结果，可缩小关键词范围。').id('session_search_more').fontSize(12)
+          .fontColor(palette(this.paletteId).muted)
       }
       List({ space: 8 }) {
         ForEach(this.results(), (result: SearchResult) => {
           ListItem() { this.resultRow(result) }
         }, (result: SearchResult) => JSON.stringify(result))
       }.width('100%').layoutWeight(1)
-    }.width('100%').height('100%').padding(18).alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: 760 })
+    }.width('100%').height('100%').padding({ left: 16, right: 16, top: 12 })
+      .alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: 760 })
   }
 }

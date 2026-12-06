@@ -3,6 +3,7 @@ import { ScheduleChoice, ScheduleDelivery, ScheduleEdit, ScheduleOutcome, Schedu
   ScheduleTask, deliveryStatus, scheduleDraft, scheduleRules, scheduleStatus, scheduleTargets } from '../services/HostSchedule';
 import { ScheduleEditor } from './ScheduleEditor';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiChip, UiIconButton, UiPageHead } from './UiKit';
 
 const PAGE_SIZE: number = 15;
 type ScheduleAction = 'run' | 'toggle' | 'delete';
@@ -401,7 +402,7 @@ export struct HostSchedulePage {
   @Builder
   private taskRow(task: ScheduleTask) {
     Column({ space: 8 }) {
-      Text(task.title).fontSize(18).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+      Text(task.title).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
       Text(scheduleStatus(task.status) + ' · ' + (scheduleRules.find(row => row.value === task.kind)?.label ?? task.kind ?? ''))
         .fontSize(14).fontColor(palette(this.paletteId).muted)
       if (task.status === 'active' && task.scheduledAt) {
@@ -427,7 +428,7 @@ export struct HostSchedulePage {
         Button('删除').id('delete_schedule_' + task.id).type(ButtonType.Normal).enabled(this.canWrite())
           .onClick(() => this.action(task, 'delete'))
       }.width('100%')
-    }.width('100%').padding(12).alignItems(HorizontalAlign.Start).backgroundColor(palette(this.paletteId).surface).borderRadius(14)
+    }.width('100%').padding(12).alignItems(HorizontalAlign.Start).backgroundColor(palette(this.paletteId).surface).borderRadius(palette(this.paletteId).radius).border({ width: 1, color: palette(this.paletteId).line })
   }
 
   @Builder
@@ -448,7 +449,7 @@ export struct HostSchedulePage {
           Text('下次触发 ' + this.time(task.scheduledAt) + '（本机时间）').fontSize(14).fontColor(palette(this.paletteId).muted)
         }
         Text(this.target(task)).fontSize(15).fontColor(palette(this.paletteId).muted)
-        Text('任务内容').fontSize(17).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+        Text('任务内容').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
         Text(task.prompt ?? '').id('schedule_detail_prompt').fontSize(16).fontColor(palette(this.paletteId).ink)
           .copyOption(CopyOptions.LocalDevice)
         Row({ space: 8 }) {
@@ -457,7 +458,7 @@ export struct HostSchedulePage {
           Button('编辑').id('schedule_detail_edit').type(ButtonType.Normal).enabled(this.canWrite())
             .onClick(() => { void this.openEditor(task); })
         }.width('100%')
-      }.width('100%').padding(14).alignItems(HorizontalAlign.Start).backgroundColor(palette(this.paletteId).surface).borderRadius(14)
+      }.width('100%').padding(14).alignItems(HorizontalAlign.Start).backgroundColor(palette(this.paletteId).surface).borderRadius(palette(this.paletteId).radius).border({ width: 1, color: palette(this.paletteId).line })
     }.width('100%').layoutWeight(1).align(Alignment.Top)
   }
 
@@ -488,7 +489,7 @@ export struct HostSchedulePage {
 
   @Builder
   private history() {
-    Text(this.historyTask?.title ?? '').fontSize(18).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+    Text(this.historyTask?.title ?? '').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
     Text('投递表示消息已写入会话收件箱。').fontSize(14).fontColor(palette(this.paletteId).muted)
     if (this.historyError || this.historyPartial) {
       Text(this.historyError || '更早的记录已清理或不可用。').fontSize(14).fontColor(palette(this.paletteId).muted)
@@ -538,15 +539,20 @@ export struct HostSchedulePage {
   }
 
   build() {
-    Column({ space: 12 }) {
-      Row({ space: 8 }) {
-        Button('返回').id('schedule_back').type(ButtonType.Normal).enabled(!this.busy).onClick(() => this.back())
-        Text(this.historyTask ? '投递历史' : this.editing ? this.editorTask ? '编辑任务' : '新建任务' :
-          this.detailsTask ? '任务详情' : '自动化')
-          .fontSize(23).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-        Button(this.loading || this.busy ? '正在核对…' : '刷新').id('refresh_schedule').type(ButtonType.Normal)
-          .enabled(!this.loading && !this.busy && !this.historyBusy).onClick(() => { void this.refresh(true); })
-      }.width('100%')
+    Column({ space: 10 }) {
+      Row({ space: 10 }) {
+        UiIconButton({ label: '←', viewId: 'schedule_back_icon', isEnabled: !this.busy,
+          onTap: () => this.back() }).id('schedule_back')
+        Column() {
+          UiPageHead({ title: this.historyTask ? '投递历史' : this.editing ? this.editorTask ? '编辑任务' : '新建任务' :
+            this.detailsTask ? '任务详情' : '自动化', subtitle: '定时投递、触发时间与执行记录',
+            viewId: 'schedule' }) {
+            UiChip({ label: this.loading || this.busy ? '正在核对…' : '刷新', viewId: 'schedule_refresh',
+              isEnabled: !this.loading && !this.busy && !this.historyBusy,
+              onTap: () => { void this.refresh(true); } }).id('refresh_schedule')
+          }
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.width('100%').alignItems(VerticalAlign.Center)
       if (this.error || this.feedback) {
         Text(this.error || this.feedback).id('schedule_feedback').fontSize(14).fontColor(palette(this.paletteId).ink)
       }

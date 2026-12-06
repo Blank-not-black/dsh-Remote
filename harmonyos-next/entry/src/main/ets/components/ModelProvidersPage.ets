@@ -22,6 +22,7 @@ import {
   withSavedDraft
 } from '../services/ModelProviderSettings';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiChip, UiIconButton, UiPageHead } from './UiKit';
 
 @Component
 export struct ModelProvidersPage {
@@ -417,9 +418,11 @@ export struct ModelProvidersPage {
       Row({ space: 8 }) {
         Text('●').fontSize(13).fontColor(this.row(provider)?.keyConfigured === true ?
           palette(this.paletteId).accent : palette(this.paletteId).muted)
-        Text(this.row(provider)?.displayName ?? provider).fontSize(17).fontWeight(FontWeight.Medium)
+        Text(this.row(provider)?.displayName ?? provider).fontSize(15).fontWeight(600)
           .fontColor(palette(this.paletteId).ink).layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Button('编辑').id('edit_provider_' + provider).type(ButtonType.Normal).borderRadius(9).height(30).fontSize(13)
+        Button('编辑').id('edit_provider_' + provider).type(ButtonType.Normal).height(32).borderRadius(9).fontSize(13)
+          .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
+          .border({ width: 1, color: palette(this.paletteId).line })
           .enabled(this.writable && !this.saving && (this.row(provider)?.available ?? false))
           .onClick(() => {
             const row = this.row(provider);
@@ -449,7 +452,8 @@ export struct ModelProvidersPage {
       if (!(this.row(provider)?.available ?? false)) {
         Text('主机没有提供此提供方的设置命名空间，无法编辑。').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       }
-    }.width('100%').padding(14).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
+    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
       .alignItems(HorizontalAlign.Start)
   }
 
@@ -464,7 +468,7 @@ export struct ModelProvidersPage {
     }
     if (this.message) {
       Text(this.message).id('model_providers_message').fontSize(14)
-        .fontColor(this.messageOk ? palette(this.paletteId).muted : $r('app.color.danger')).width('100%')
+        .fontColor(this.messageOk ? palette(this.paletteId).muted : palette(this.paletteId).error).width('100%')
         .wordBreak(WordBreak.BREAK_WORD)
     }
     ForEach(this.rows, (row: ModelProviderRow) => {
@@ -542,7 +546,8 @@ export struct ModelProvidersPage {
       } else {
         Text('未配置档位，使用提供方默认行为。').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       }
-    }.width('100%').padding(12).borderRadius(12).backgroundColor(palette(this.paletteId).surface)
+    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
       .alignItems(HorizontalAlign.Start)
   }
 
@@ -565,9 +570,11 @@ export struct ModelProvidersPage {
               Text(candidate.name).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
             }
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        }.width('100%').padding(6).borderRadius(9).backgroundColor(palette(this.paletteId).canvas)
+        }.width('100%').padding(8).borderRadius(9).backgroundColor(palette(this.paletteId).bg2)
+          .border({ width: 1, color: palette(this.paletteId).line })
       }, (candidate: DiscoveredModelWire) => candidate.id ?? '')
-    }.width('100%').padding(12).borderRadius(12).backgroundColor(palette(this.paletteId).surface)
+    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
       .alignItems(HorizontalAlign.Start)
   }
 
@@ -576,7 +583,7 @@ export struct ModelProvidersPage {
     if (this.currentRow()) {
       Column({ space: 10 }) {
         Row({ space: 8 }) {
-          Text(this.currentRow()?.displayName ?? '').fontSize(20).fontWeight(FontWeight.Bold)
+          Text(this.currentRow()?.displayName ?? '').fontSize(19).fontWeight(700)
             .fontColor(palette(this.paletteId).ink).layoutWeight(1).maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(this.currentRow()?.provider ?? '').fontSize(12).fontColor(palette(this.paletteId).muted)
@@ -584,7 +591,11 @@ export struct ModelProvidersPage {
         Text('编辑模型提供方').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
         Text('API 密钥').fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
         TextInput({ text: this.keyDraft, placeholder: this.keyPlaceholder() })
-          .id('provider_api_key').type(InputType.Password).width('100%').enabled(!this.saving)
+          .id('provider_api_key').type(InputType.Password).width('100%').height(44).enabled(!this.saving)
+          .fontSize(15).padding({ left: 14, right: 14 }).borderRadius(12)
+          .backgroundColor(palette(this.paletteId).surface)
+          .border({ width: 1, color: palette(this.paletteId).line })
+          .placeholderColor(palette(this.paletteId).muted)
           .maxLength(4096).onChange(value => this.keyDraft = value)
         Text('密钥只写入主机，不会回显已保存值。').fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
         if ((this.currentRow()?.keyConfigured ?? false) && (this.currentRow()?.keyWritable ?? false)) {
@@ -592,18 +603,26 @@ export struct ModelProvidersPage {
             .type(ButtonType.Normal).height(32).fontSize(13).enabled(!this.saving)
             .onClick(() => { this.clearKey = !this.clearKey; })
         }
-        Text('API 地址').fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
+        Text('API 地址').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
         TextInput({ text: this.editBaseURL, placeholder: '提供方默认' }).id('provider_base_url')
-          .width('100%').enabled(!this.saving).maxLength(2048)
+          .width('100%').height(44).fontSize(15).padding({ left: 14, right: 14 }).borderRadius(12)
+          .backgroundColor(palette(this.paletteId).surface)
+          .border({ width: 1, color: palette(this.paletteId).line })
+          .placeholderColor(palette(this.paletteId).muted)
+          .enabled(!this.saving).maxLength(2048)
           .onChange(value => this.editBaseURL = value)
         if (this.currentRow()?.editApi) {
-          Text('协议').fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
+          Text('协议').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
           TextInput({ text: this.editApi, placeholder: '提供方协议' }).id('provider_api')
-            .width('100%').enabled(!this.saving).maxLength(64)
+            .width('100%').height(44).fontSize(15).padding({ left: 14, right: 14 }).borderRadius(12)
+            .backgroundColor(palette(this.paletteId).surface)
+            .border({ width: 1, color: palette(this.paletteId).line })
+            .placeholderColor(palette(this.paletteId).muted)
+            .enabled(!this.saving).maxLength(64)
             .onChange(value => this.editApi = value)
         }
         Row({ space: 8 }) {
-          Text('模型目录').fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).layoutWeight(1)
+          Text('模型目录').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).layoutWeight(1)
           Button(this.discovering ? '获取中…' : '获取可用模型').id('provider_discover')
             .type(ButtonType.Normal).height(32).fontSize(13)
             .enabled(!this.saving && !this.discovering).onClick(() => { void this.discover(); })
@@ -621,7 +640,7 @@ export struct ModelProvidersPage {
         if (this.discovered.length) this.discoveryPanel()
         if (this.message) {
           Text(this.message).id('model_provider_feedback').fontSize(14)
-            .fontColor(this.messageOk ? palette(this.paletteId).muted : $r('app.color.danger')).width('100%')
+            .fontColor(this.messageOk ? palette(this.paletteId).muted : palette(this.paletteId).error).width('100%')
             .wordBreak(WordBreak.BREAK_WORD)
         }
         Text(this.effectText()).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
@@ -636,24 +655,33 @@ export struct ModelProvidersPage {
     }
   }
 
+  @Builder
+  private header() {
+    Row({ space: 10 }) {
+      UiIconButton({ label: '←', viewId: 'model_providers_back', isEnabled: !this.saving,
+        onTap: () => this.back() }).id('close_model_providers')
+      Column() {
+        UiPageHead({ title: '模型与提供方', subtitle: '配置当前主机的模型提供方；API 密钥只写入主机，不在本机保存。',
+          viewId: 'model_providers' }) {
+          UiChip({ label: '刷新', viewId: 'model_providers_reload',
+            isEnabled: !this.saving && !this.loading && !this.editorProvider,
+            onTap: () => { void this.reload(); } }).id('reload_model_providers')
+        }
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%').alignItems(VerticalAlign.Center)
+  }
+
   build() {
     Column({ space: 10 }) {
-      Row({ space: 10 }) {
-        Button('返回').id('close_model_providers').type(ButtonType.Normal).borderRadius(12)
-          .enabled(!this.saving).onClick(() => this.back())
-        Text('模型与提供方').fontSize(23).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-        Button('刷新').id('reload_model_providers').type(ButtonType.Normal).borderRadius(12)
-          .enabled(!this.saving && !this.loading && !this.editorProvider).onClick(() => { void this.reload(); })
-      }.width('100%')
-      Text('配置当前主机的模型提供方；API 密钥只写入主机，不在本机保存。').fontSize(13)
-        .fontColor(palette(this.paletteId).muted).width('100%')
+      this.header()
       Scroll() {
         Column({ space: 12 }) {
           if (this.editorProvider && this.currentRow()) this.editor()
           else this.providerList()
-        }.width('100%').alignItems(HorizontalAlign.Start)
-      }.width('100%').layoutWeight(1).align(Alignment.Top)
-    }.id('model_providers_page').width('100%').height('100%').constraintSize({ maxWidth: 700 }).padding(16)
+        }.width('100%').alignItems(HorizontalAlign.Start).padding({ bottom: 24 })
+      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+    }.id('model_providers_page').width('100%').height('100%').constraintSize({ maxWidth: 700 })
+      .padding({ left: 16, right: 16, top: 12 })
       .alignItems(HorizontalAlign.Start)
   }
 }

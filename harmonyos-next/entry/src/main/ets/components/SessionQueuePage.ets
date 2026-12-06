@@ -3,6 +3,7 @@ import { Gateway, GatewayError } from '../services/Gateway';
 import { QueueAction, QueueFeed, QueuePlacement, QueueRisk, QueueRow, QueueView, queueAttachments, queueCanSteer,
   queueEditable, queueIsOlder, queueMutation, queueRowKey, queueText, queueWriteVisible } from '../services/SessionQueue';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiChip, UiIconButton, UiPageHead } from './UiKit';
 
 function placementLabel(placement: QueuePlacement): string {
   switch (placement) {
@@ -308,12 +309,16 @@ export struct SessionQueuePage {
 
   build() {
     Column({ space: 13 }) {
-      Row({ space: 8 }) {
-        Button('返回').id('close_queue').type(ButtonType.Normal).enabled(!this.saving).onClick(() => this.back())
-        Text('主机队列').fontSize(23).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-        Button(this.loading ? '刷新中…' : '刷新').id('refresh_queue').type(ButtonType.Normal)
-          .enabled(!this.loading && !this.saving).onClick(() => { void this.reload(); })
-      }.width('100%')
+      Row({ space: 10 }) {
+        UiIconButton({ label: '←', viewId: 'queue_back', isEnabled: !this.saving,
+          onTap: () => this.back() }).id('close_queue')
+        Column() {
+          UiPageHead({ title: '主机队列', subtitle: '查看、编辑与插队待发送消息', viewId: 'session_queue' }) {
+            UiChip({ label: this.loading ? '刷新中…' : '刷新', viewId: 'queue_refresh',
+              isEnabled: !this.loading && !this.saving, onTap: () => { void this.reload(); } }).id('refresh_queue')
+          }
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.width('100%').alignItems(VerticalAlign.Center)
       if (this.archived || this.writable === false) {
         Text('队列只读').id('queue_read_only').fontSize(14).fontColor(palette(this.paletteId).muted)
       } else if (!this.loading && this.view && this.writable === undefined) {
@@ -325,7 +330,7 @@ export struct SessionQueuePage {
       if (this.risk && !this.saving) {
         Text(this.risk?.pending ? '正在等待主机回执…' :
           this.risk?.accepted ? '主机已接受操作，请刷新核对队列。' : '操作结果待确认，请刷新核对队列。')
-          .id('queue_uncertain').fontSize(14).fontColor($r('app.color.danger'))
+          .id('queue_uncertain').fontSize(14).fontColor(palette(this.paletteId).error)
         if (this.risk?.operationId) Text('操作编号 ' + this.risk?.operationId).fontSize(12).fontColor(palette(this.paletteId).muted)
         if (this.checked && !this.risk?.pending) {
           Button('已核对，恢复操作').id('release_queue_write').type(ButtonType.Normal).onClick(() => this.release())

@@ -3,6 +3,7 @@ import { Gateway, GatewayError } from '../services/Gateway';
 import { MAX_SUBAGENT_DEPTH, SubagentCatalog, SubagentEntry, SubagentPathEntry, SubagentStop,
   subagentCanStop, subagentStopped } from '../services/Subagents';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiChip, UiIconButton, UiPageHead } from './UiKit';
 
 function statusLabel(entry: SubagentEntry): string {
   if (entry.completed) return '已完成';
@@ -202,7 +203,7 @@ export struct SubagentsPage {
   @Builder
   private entryRow(row: SubagentEntry) {
     Column({ space: 7 }) {
-      Text(row.label).fontSize(17).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+      Text(row.label).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
       if (row.issue) {
         Text(issueLabel(row.issue)).id('subagent_issue_' + row.key).fontSize(14).fontColor(palette(this.paletteId).muted)
       } else {
@@ -237,15 +238,21 @@ export struct SubagentsPage {
   }
 
   build() {
-    Column({ space: 12 }) {
-      Row({ space: 8 }) {
-        Button('返回').id('close_subagents').type(ButtonType.Normal).enabled(!this.stopping).onClick(() => this.back())
-        Text('子任务').fontSize(23).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-        Button(this.loading ? '刷新中…' : '刷新').id('refresh_subagents').type(ButtonType.Normal)
-          .enabled(!this.stopping && !this.loading).onClick(() => { void this.refresh(true); })
-      }.width('100%')
-      Text(this.path.map(node => node.title).join(' › ')).id('subagent_scope').fontSize(15).fontColor(palette(this.paletteId).ink)
-        .width('100%')
+    Column({ space: 10 }) {
+      Row({ space: 10 }) {
+        UiIconButton({ label: '←', viewId: 'subagents_back', isEnabled: !this.stopping,
+          onTap: () => this.back() }).id('close_subagents')
+        Column() {
+          UiPageHead({ title: '子任务', subtitle: '查看子代理进度与产物', viewId: 'subagents' }) {
+            UiChip({ label: this.loading ? '刷新中…' : '刷新', viewId: 'subagents_refresh',
+              isEnabled: !this.stopping && !this.loading,
+              onTap: () => { void this.refresh(true); } }).id('refresh_subagents')
+          }
+          Text(this.path.map(node => node.title).join(' › ')).id('subagent_scope').fontSize(12)
+            .fontColor(palette(this.paletteId).muted).width('100%').maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.width('100%').alignItems(VerticalAlign.Center)
       if (this.feedback || this.stopping) {
         Text(this.stopping ? '正在核对任务状态…' : this.feedback).id('subagent_feedback')
           .fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
