@@ -1336,8 +1336,10 @@ test('early tester authorization refreshes an already-bound host without re-enro
 test('sponsor diagnostics distinguish relayed 503, broker capacity, client rejection, and missing host link', async t => {
   const admin = 'isolated-diagnostics-test-admin-secret', report = []
   const holds = new Set()
-  const f = await fixture(t, 2, { basicE2ee: true, sponsor: { adminToken: admin },
-    trafficAlerts: { now: () => 1000, highFailures: 2, report: alert => report.push(alert) } })
+  let alertClock = 1000
+  const operationsToken = 'F'.repeat(43)
+  const f = await fixture(t, 2, { basicE2ee: true, sponsor: { adminToken: admin, operationsToken },
+    trafficAlerts: { now: () => alertClock, highFailures: 2, report: alert => report.push(alert) } })
   const [alpha, beta] = f.hosts
   for (const host of f.hosts) {
     host.gateway.removeAllListeners('request')
@@ -1390,6 +1392,28 @@ test('sponsor diagnostics distinguish relayed 503, broker capacity, client rejec
   assert.deepEqual(alerts.map(({ code, source, count }) => [code, source, count]), [['UPSTREAM_HTTP_503', 'host', 2]])
   assert.deepEqual(alerts, report)
   assert.doesNotMatch(JSON.stringify({ alerts, diagnostics }), /host-private-error-detail|\/fs\/list|private-gateway-token|alpha\.relay\.test/)
+  for (let i = 0; i < 5; i++) {
+    alertClock += 60_000
+    assert.equal((await tenant('/health')).status, 503)
+  }
+  assert.equal(report.length, 2)
+  assert.equal(report[1].grantId, alpha.issued.grant.id)
+  const response = await request(f.port, 'localhost', '/sponsor/api/operations', { token: operationsToken })
+  assert.equal(response.status, 200)
+  assert.deepEqual(JSON.parse(response.body).alerts[0], {
+    event: 'SPONSOR_RELAY_HOST_OFFLINE', at: report[1].at, code: 'HOST_CONTROL_DISCONNECTED',
+    count: 6, source: 'unknown', durationSeconds: 300
+  })
+  alpha.client.start()
+  await until(() => f.broker.stats().some(row => row.grantId === alpha.issued.grant.id && row.online))
+  alpha.client.stop()
+  await until(() => f.broker.stats().some(row => row.grantId === alpha.issued.grant.id && !row.online))
+  for (let i = 0; i <= 5; i++) {
+    alertClock += 60_000
+    assert.equal((await tenant('/health')).status, 503)
+  }
+  assert.equal(report.length, 3)
+  assert.equal(report[2].event, 'SPONSOR_RELAY_HOST_OFFLINE')
   assert.equal((await readAdmin('wrong')).status, 401)
   assert.equal(JSON.parse((await request(f.port, 'localhost', '/sponsor/api/config')).body).diagnostics, undefined)
 })

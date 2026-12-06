@@ -257,6 +257,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
         r.e2ee = auth.e2ee || null
         r.fileLane = !!r.e2ee && auth.fileLane === true
         r.lastPongAt = Date.now()
+        monitor.hostConnected(r)
         track(socket, r)
         const session = r.session
         send(socket, { type: 'accepted', session, usage: usage(r), ...controlPlan(grant), ...(r.e2ee ? { e2ee: true } : {}) })
