@@ -68,7 +68,14 @@ const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 const MUX_EVENTS = [
   { rpcId: 'm1', payload: { type: 'approval/requested', approvalId: 'a1', toolName: 'bash', reason: 'test' } },
   { rpcId: 'm2', payload: { type: 'session/event', sessionId: 's1', event: { type: 'agent/status', seq: 1, data: { running: true } } } },
-  { rpcId: 'm3', payload: { type: 'session/projection', sessionId: 's1', key: 'title', value: 'poll test', seq: 2 } }
+  { rpcId: 'm3', payload: { type: 'session/projection', sessionId: 's1', key: 'title', value: 'poll test', seq: 2 } },
+  // Still-pending question that must keep showing up in the narrow pending replay.
+  { rpcId: 'q-open', payload: { type: 'question/requested', questionRpcId: 'q-open', sessionId: 's1', questions: [{ id: 'q1', question: '继续？' }] } },
+  // A resolved request pair: neither frame may appear in the pending replay.
+  { rpcId: 'q-done', payload: { type: 'question/requested', questionRpcId: 'q-done', sessionId: 's1', questions: [] } },
+  { rpcId: 'q-done-resolved', payload: { type: 'question/resolved', questionRpcId: 'q-done', sessionId: 's1' } },
+  { rpcId: 'a2', payload: { type: 'approval/requested', approvalId: 'a2', toolName: 'write', reason: 'test' } },
+  { rpcId: 'a2-resolved', payload: { type: 'approval/resolved', approvalId: 'a2' } }
 ]
 const HOST_EVENT = { rpcId: 'h1', payload: { type: 'host/session-status', sessionId: 's1', running: true } }
 
@@ -1436,6 +1443,67 @@ test('事件轮询：坏参数 400', async () => {
     headers: authHeaders()
   })
   assert.equal(badSince.status, 400)
+})
+
+test('事件轮询：pending=1 窄查询返回仍待处理的审批/提问且不改变增量契约', async () => {
+  const all = await waitForPollEvents('mux', 1)
+  const since = all.latestSeq
+
+  // 增量（since=最新）普通响应：空事件、没有 pending 字段。
+  const plainRes = await fetch(fsUrl('/api/events.poll', { kind: 'mux', since }), { headers: authHeaders() })
+  assert.equal(plainRes.status, 200)
+  const plain = await plainRes.json()
+  assert.deepEqual(plain.events, [])
+  assert.equal(Object.hasOwn(plain, 'pending'), false, '未请求 pending 时响应形状不变')
+
+  // 同一增量位置加 pending=1：只多出 pending 快照，其他字段逐项一致。
+  const pendingRes = await fetch(fsUrl('/api/events.poll', { kind: 'mux', since, pending: '1' }), { headers: authHeaders() })
+  assert.equal(pendingRes.status, 200)
+  const withPending = await pendingRes.json()
+  assert.ok(Array.isArray(withPending.pending))
+  for (const field of ['ok', 'kind', 'epoch', 'since', 'latestSeq', 'truncated', 'reset', 'waitSupported']) {
+    assert.deepEqual(withPending[field], plain[field], `pending=1 不应改变 ${field}`)
+  }
+  assert.deepEqual(withPending.events, plain.events)
+  const ids = withPending.pending.map(frame => frame.payload?.approvalId || frame.rpcId)
+  assert.ok(ids.includes('a1'), '仍待处理的审批应出现在增量 pending 中')
+  assert.ok(ids.includes('q-open'), '仍待处理的提问应出现在增量 pending 中')
+  assert.ok(!ids.includes('a2'), '已 resolved 的审批不应复活')
+  assert.ok(!ids.includes('q-done'), '已 resolved 的提问不应复活')
+  assert.ok(withPending.pending.every(frame => ['approval/requested', 'question/requested'].includes(frame.payload?.type)))
+  assert.ok(withPending.pending.every(frame => !String(frame.payload?.type).endsWith('/resolved')))
+
+  // 有增量事件时 pending 也并入同一响应，且不修改事件内容。
+  const incPlain = await (await fetch(fsUrl('/api/events.poll', { kind: 'mux', since: 1 }), { headers: authHeaders() })).json()
+  const incPending = await (await fetch(fsUrl('/api/events.poll', { kind: 'mux', since: 1, pending: '1' }), { headers: authHeaders() })).json()
+  assert.deepEqual(incPending.events, incPlain.events)
+  assert.deepEqual(incPending.pending, withPending.pending)
+
+  // 首次同步（since=0）仍返回完整 baseline；pending 是独立快照，两者可重复，
+  // 客户端按请求身份去重（现有 seen tombstone）。
+  const first = await (await fetch(fsUrl('/api/events.poll', { kind: 'mux', since: 0, pending: '1' }), { headers: authHeaders() })).json()
+  assert.ok(first.baseline.some(frame => frame.payload?.type === 'approval/requested'))
+  assert.ok(first.pending.some(frame => frame.payload?.approvalId === 'a1'))
+
+  // host 通道没有审批/提问重放记录。
+  const hostPending = await (await fetch(fsUrl('/api/events.poll', { kind: 'host', since: 0, pending: '1' }), { headers: authHeaders() })).json()
+  assert.deepEqual(hostPending.pending, [])
+
+  // 长轮询等待路径也要带上 pending；pending 本身不能立即唤醒（否则客户端忙轮询）。
+  const startedAt = Date.now()
+  const waited = await (await fetch(fsUrl('/api/events.poll', { kind: 'mux', since, pending: '1', wait: 150 }), { headers: authHeaders() })).json()
+  const elapsed = Date.now() - startedAt
+  assert.ok(Array.isArray(waited.pending) && waited.pending.some(frame => frame.payload?.approvalId === 'a1'))
+  if (waited.events.length === 0) assert.ok(elapsed >= 80, `pending 不应让空长轮询立即返回（${elapsed}ms）`)
+
+  // 非法取值 400；pending=0 等同省略。
+  for (const value of ['2', 'true', '']) {
+    const bad = await fetch(fsUrl('/api/events.poll', { kind: 'mux', since, pending: value }), { headers: authHeaders() })
+    assert.equal(bad.status, 400, `pending=${value} 应被拒绝`)
+    assert.equal((await bad.json()).error, 'bad-pending')
+  }
+  const zero = await (await fetch(fsUrl('/api/events.poll', { kind: 'mux', since, pending: '0' }), { headers: authHeaders() })).json()
+  assert.equal(Object.hasOwn(zero, 'pending'), false)
 })
 
 test('WebSocket 透传：idle 超时销毁死连接', async () => {

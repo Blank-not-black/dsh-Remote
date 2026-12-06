@@ -89,7 +89,7 @@ dshremote://pair?token=<token>&server=<url-1>&server=<url-2>...
 | `/api/*` | DSH HTTP RPC 代理 | Bearer token；不得凭空发明 DSH RPC |
 | `/api/ws-ticket` | 短时 WS 凭证 | 新客户端优先使用；旧网关保留 token 回退 |
 | `/api/events.mux`、`/api/events.host` | 实时事件双通道 | downlink-only；客户端不发送应用层 ping |
-| `/api/events.poll` | WS 受阻时的增量轮询 | `kind` 为 `mux`/`host`，使用 `since` 序号 |
+| `/api/events.poll` | WS 受阻时的增量轮询 | `kind` 为 `mux`/`host`，使用 `since` 序号；可选 `pending=1` 返回仍待处理请求 |
 | `/fs/*` | 文件列表、预览、上传、下载 | Bearer token、根目录与符号链接隔离 |
 | `/handoff` | 跨端接续指针（单条记录） | Bearer token；GET/PUT/DELETE；7 天过期；只传指针不传消息内容 |
 | `/admin/api/*` | 管理状态、设备密钥、网关控制 | 主令牌；设备令牌只可访问指定控制路由 |
@@ -174,6 +174,8 @@ Web 轮询使用 mux/host 独立长请求（wait=25000）与 since 游标；4 �
 回执按上游地址、认证凭证和 ID 隔离，最长保留 24 小时、最多 1000 条；只存操作元数据、请求摘要和必要结果，不存输入正文或令牌。重启前仍在运行的回执恢复为 unknown，不重新执行。旧 DSH 的执行与网关记账之间没有跨进程事务，unknown 必须由用户核对，不能解释为失败后可安全重发。旧网关不声明此能力时保留原 RPC 路径。
 
 `/api/events.poll` 新增可选 `epoch` 参数及响应 `epoch/reset/baseline`。网关实例变化、序号回退或缓冲截断均可触发 reset；客户端清理旧游标，处理基线和新事件，重新同步会话。baseline 来自 collector 的当前会话及待处理请求重放记录，不是完整历史。移动 Web、桌面 Web、Android 后台和 HarmonyOS 轮询都读取该实例标识。WS 仍遵守仅下行协议，慢客户端积压超过上限后断开并按既有重连/轮询机制恢复。
+
+`/api/events.poll` 另增可选 `pending` 窄查询（`pending=1`）。响应新增 `pending` 数组，只含 collector 重放基线中仍待处理的 `approval/requested` 与 `question/requested` 记录；`since>0` 的增量轮询也能取到它们，用于补发此前未投递的提醒。`pending` 与 `since` 无关，首次/重置响应里可能与 `baseline` 重复，客户端必须按请求身份去重（Android 的 `seen:` tombstone 已保证同一请求只提醒一次）；resolved 事件在网关重放表里删除对应条目，不会复活。`pending=0` 或省略参数时响应不含该字段，其他取值返回 400 `bad-pending`。`pending` 不改变 `events`/`latestSeq`/`reset`/`baseline` 的既有语义，也不作为长轮询的唤醒条件（避免客户端拿同一快照忙轮询）。旧客户端完全兼容；旧网关忽略未知参数，新客户端退化为原来的“仅重置补发”行为。
 
 - 不把二维码、HTTP API、WS、文件传输和 DSH RPC 混成一个未经说明的“万能协议”。
 - 不因为 HTTP `/health` 返回 200 就声称实时链路健康。
