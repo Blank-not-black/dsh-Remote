@@ -13,6 +13,7 @@
 - 皮肤选择入口在「更多 → 外观与皮肤」，点选立即生效并写入本机 preferences，重启后恢复。
 - 背景层统一由 `SkinBackdrop` 绘制：皮肤水洗渐变 + 立绘/线稿，不拦截点击。
 - 底部 Tab、宽屏左侧入口栏、聊天顶部栏、输入区使用原生 `backgroundBlurStyle` 做磨砂。
+- 会话页的按钮墙收进左侧抽屉侧栏（三组分 13 项），主页面只留新建、待处理、刷新、主机与排序。
 - 入口切换、会话卡片与聊天消息使用原生轻量动画，不引入第三方库，不做循环/闪烁动画。
 
 ## 2. 14 套皮肤
@@ -105,6 +106,7 @@ API 11+；工程兼容版本为 `6.1.0(23)`，目标 `26.0.1`，无需降级判�
 | 聊天顶部栏（`conversation` 头部 Row） | `navGlass` | `COMPONENT_REGULAR` | 1px `line`，圆角 16 |
 | 聊天输入区（含 @/图片/附件/语音/发送按钮） | `glass` | `COMPONENT_REGULAR` | 1px `line`，圆角 18；TextArea 用 `surface` 底 + `ink` 字 + `muted` 占位 |
 | 斜杠命令候选（`slash_suggestions`） | `glass` | `COMPONENT_REGULAR` | 1px `line` |
+| 会话侧栏（`sidebarPanel` 面板） | `surface` | `COMPONENT_THICK` | 右侧 1px `line`；遮罩为 45% 黑 |
 | 会话卡片 | `card`（选中用 `bubble`） | — | 1px `line`（选中 `accent`） |
 | 助手消息 | `article` | — | 1px `line`；用户气泡保持 `bubble` |
 | 交付卡 / 失败卡 / 推理过程卡 | `card` | — | 1px `line` |
@@ -113,7 +115,56 @@ API 11+；工程兼容版本为 `6.1.0(23)`，目标 `26.0.1`，无需降级判�
 
 密集页不做整页模糊，避免低端机滚动掉帧；模糊只落在固定高度的导航/输入/候选层。
 
-## 6. 动效清单
+## 6. 会话侧栏（抽屉）
+
+会话页顶部原先堆了两排按钮（新建/搜索/文件/洞察/模型与提供方/已归档/待处理 + 实时同步/发送设置/清缓存），
+在手机上像一面按钮墙。本轮按 Android/Web 版的组织方式改成左侧抽屉：页面只留高频操作，其余入口收进侧栏。
+
+**入口**：会话页标题右侧的 `☰`（`open_app_sidebar`，chips 样式，accessibilityText「打开侧栏」）。打开时同时
+显示遮罩与面板；`onBackPress` 在图片查看器之后优先收起侧栏。
+
+**分组与 id**（唯一权威来源是 `services/PrimaryNav.ets` 的 `SIDEBAR_GROUPS`，页面按 `.id(entry.controlId)` 渲染）：
+
+| 分组 | 条目 | controlId |
+| --- | --- | --- |
+| 会话 | 搜索会话 | `open_session_search` |
+| 会话 | 待处理请求 | `open_pending` |
+| 会话 | 已归档 / 日常会话 | `toggle_archived` |
+| 会话 | 主机文件 | `open_host_files` |
+| 数据 | 会话洞察 | `open_insights` |
+| 数据 | 模型与提供方 | `open_model_providers` |
+| 数据 | 主机自动化 | `side_schedule` |
+| 设置 | 连接与健康 | `open_connection_status` |
+| 设置 | 发送设置 | `open_send_preferences` |
+| 设置 | 清理历史缓存 | `clear_history_cache` |
+| 设置 | 外观与皮肤 | `side_appearance` |
+| 设置 | 通知与后台 | `side_notifications` |
+| 设置 | 关于 | `side_about` |
+
+原先只在会话页出现的按钮沿用旧 id，既有 onboarding/uitest 断言仍能命中；「更多」页已经用掉的
+`open_appearance` / `open_notification_settings` / `open_app_about` / `open_host_schedule` 不再复用，
+侧栏改用 `side_` 前缀，避免同一棵树里 id 重复。
+
+**抽屉交互**：
+
+- 遮罩：`Color.Black` + `opacity(0.45 × sidebarShade)`，点击任意处关闭。
+- 面板：宽 82%、最大 384vp（`SIDEBAR_PANEL_MAX_WIDTH`），`surface` 底 +
+  `backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: this.blurMode() })` 磨砂，右侧 1px `line` 分隔；
+  `hitTestBehavior(HitTestMode.Default)` 保证行可点，面板自身消费空白处点击，不会误触遮罩关闭。
+- 行：label 16sp `ink` + hint 12sp `muted` + 右侧 `›`，`card` 底 + 1px `line` 描边；当前不可用的行置灰禁用。
+- 底部固定显示当前皮肤名 +「外观与皮肤」入口（`side_appearance_footer`）。
+- 开合都由 `this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseOut })` 驱动面板 `translate` 与
+  遮罩透明度；关闭后延时 220ms 卸载面板，避免动画被立刻裁掉。
+
+**与三入口的关系**：侧栏只属于「会话」入口，是会话页内部的二级菜单，不改变底部 Tab / 宽屏入口栏的三项结构。
+侧栏打开的整页路由（搜索、洞察、通知设置、关于等）与从会话页原有按钮打开完全一致，关闭后回到会话入口；
+宽屏（≥600vp）仍显示左侧入口栏，抽屉在该断点下同样可用。
+
+**页面保留的高频操作**：`新建会话`（`open_create`，实心 accent）、有请求时的 `待处理 N`
+（`open_pending_badge`，chip，与侧栏 `open_pending` 区分 id）、标题行 `☰ / 刷新 / 主机`
+（`open_app_sidebar` / `refresh_session_catalog` / `host_settings`），以及 `最近活动 / 按工作区` 排序分段控件。
+
+## 7. 动效清单
 
 全部使用系统 ArkUI 能力，无第三方动画库；时长 180–240ms、`Curve.EaseOut`，不做循环动画。
 
@@ -125,11 +176,12 @@ API 11+；工程兼容版本为 `6.1.0(23)`，目标 `26.0.1`，无需降级判�
 | 聊天消息到达 | 消息行 `.transition(OPACITY)`；实时回复卡淡入 | 200–220ms / EaseOut |
 | 按压反馈 | Tab/入口栏 Text 与会话卡片、更多页外观入口使用系统 `clickEffect({ level: ClickEffectLevel.LIGHT })`（卡片 scale 0.98/0.99） | 系统弹簧 |
 | 外观页选中行 | `.animation({ duration: 200, curve: Curve.EaseOut })` 平滑底色/描边/字色 | 200ms / EaseOut |
+| 会话侧栏开合 | `openSidebar()` / `closeSidebar()` 用 `animateTo` 驱动面板 `translate({ x })` 与遮罩透明度；关闭后 220ms 卸载 | 200ms / EaseOut |
 
 `animateTo` 统一走 `this.getUIContext().animateTo(...)`，避免全局 `animateTo` 的弃用告警。
 `selectPrimaryTab()` 本身保持纯状态切换，便于 Node 测试直接执行（见 `tests/harmonyos-nav3.test.js`）。
 
-## 7. 选择与持久化
+## 8. 选择与持久化
 
 - `services/AppearanceStore.ets`：ArkData `preferences`，文件名 `remote_appearance`，键为
   `PALETTE_KEY = 'dsh_remote_palette'`。`load()` 读取后经 `validPalette()` 归一，读取异常回退
@@ -141,7 +193,7 @@ API 11+；工程兼容版本为 `6.1.0(23)`，目标 `26.0.1`，无需降级判�
 - 首次启动（偏好尚未加载）`paletteId` 为 `''`，`palette('')` 使用原生资源色；`SkinBackdrop`
   同时以原生 canvas 打底，因此不会出现黑屏或透明窗口。
 
-## 8. 与 Android / Web 皮肤的差异
+## 9. 与 Android / Web 皮肤的差异
 
 Android 端是 Capacitor 壳，皮肤由 `public/theme-vars.css` + `public/skins/<name>/skin.css` 的
 CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿蒙端是原生 ArkUI，差异：
@@ -159,7 +211,7 @@ CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿�
 6. **系统深色模式**：鸿蒙皮肤是显式选择，不跟随系统深浅；`palette('')` 的原生回退才是系统色。
    选择结果与系统深浅互不覆盖。
 
-## 9. 验证与未验证项
+## 10. 验证与未验证项
 
 已做（可在任意开发机复现）：
 
@@ -167,12 +219,13 @@ CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿�
   `BUILD SUCCESSFUL`（ArkTS 严格类型）。
 - `node --test tests/harmonyos-appearance.test.js`：14 套 id 唯一、`skinFinish` 全覆盖、
   `palette('')` 原生回退、`validPalette()` 归一、`PALETTE_KEY` 稳定、背景层/磨砂/动效/外观页
-  与更多入口的源码级断言、零新增依赖。
+  与更多入口的源码级断言、侧栏分组 id 唯一与磨砂/遮罩/开合动效断言、零新增依赖。
 - `node --test tests/harmonyos-nav3.test.js tests/harmonyos-markdown.test.js
   tests/harmonyos-genui.test.js`：既有导航/渲染断言保持通过（GenUI 的 import 断言同步加入了
-  本地 `../services/Appearance`，仍是零第三方依赖）。
+  本地 `../services/Appearance`，仍是零第三方依赖）；nav3 另覆盖 `SIDEBAR_GROUPS` 的
+  分组/controlId 映射、旧按钮 id 只由侧栏提供，以及 `openSidebarEntry` 的逐条分发。
 - `tests/harmonyos-chat-images.test.js`、`tests/harmonyos-chat-files.test.js` 及全部
-  `tests/harmonyos-*.test.js`（293 项）通过。
+  `tests/harmonyos-*.test.js`（297 项）通过。
 
 未验证（需真机/模拟器）：
 
@@ -182,14 +235,20 @@ CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿�
   `miku` 青底与 `mono` 黑底）；WCAG 对比度未实测。
 - 立绘在不同屏幕比例、宽屏分栏与安全区下的裁切位置（当前用百分比定位）。
 - 切换皮肤时整页重绘的开销（14 套 × 全页组件）与低端机掉帧风险。
+- 抽屉侧栏的真机观感与手感：滑入/遮罩淡出的实际帧率、82% 宽面板在窄屏与横屏的手势条避让、
+  面板内 13 行的滚动与点击热区；本机只做了源码级断言与 hvigor 构建，未在模拟器/真机点击验证。
 - uitest 自动点击/截图未在本机执行；仅保证以下稳定 id 存在：
   `open_appearance`（更多页入口）、`appearance_page`（外观页根）、
-  `appearance_skin_<id>`（每套皮肤）、`primary_tab_<sessions|files|more>`（底部 Tab 保持不变）。
+  `appearance_skin_<id>`（每套皮肤）、`primary_tab_<sessions|files|more>`（底部 Tab 保持不变）、
+  `open_app_sidebar`（会话页抽屉按钮）、`close_app_sidebar`（抽屉内关闭）、
+  以及 `SIDEBAR_GROUPS` 里的全部 `controlId`。
 
-## 10. 回归注意
+## 11. 回归注意
 
 - 新增皮肤：只改 `Appearance.ets` 的 `SKINS` 与 `FINISHES`，并同步本文件第 2 节；`AppearancePage`
   自动列出，无需改 UI。
 - 新增页面若使用 `SkinBackdrop`，记住 `hitTestBehavior(HitTestMode.None)` 且放在内容层之下。
+- 侧栏条目只改 `services/PrimaryNav.ets` 的 `SIDEBAR_GROUPS`；`Index.ets` 的 `openSidebarEntry`
+  需要为新 key 补一个分发分支，`sidebarControlIds()` 随数据自动更新。
 - 颜色不要写死 hex；语义色仍走 `$r('app.color.*')`。
 - 不要修改 `docs/modules/11-harmonyos-app.md` 的现有内容来记录本特性（合并时由维护者统一补一行）。

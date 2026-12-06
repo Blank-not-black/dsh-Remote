@@ -378,7 +378,12 @@ test('HarmonyOS reuses the existing read-only gateway routes with bounded respon
 
 test('HarmonyOS exposes host and session insights entries and mounts the page', () => {
   const index = fs.readFileSync(path.join(root, 'pages/Index.ets'), 'utf8')
-  assert.match(index, /id\('open_insights'\)/)
+  const nav = fs.readFileSync(path.join(root, 'services/PrimaryNav.ets'), 'utf8')
+  // 主机洞察入口收进会话页侧栏：id 仍由 PrimaryNav 的 SIDEBAR_GROUPS 提供，页面按 entry.controlId 渲染。
+  assert.match(nav, /controlId: 'open_insights'/)
+  assert.match(index, /ForEach\(SIDEBAR_GROUPS, \(group: SidebarGroupDef\) =>/)
+  assert.match(index, /\.id\(entry\.controlId\)/)
+  assert.doesNotMatch(index, /id\('open_insights'\)/, 'the host insights id must not be duplicated on the page')
   assert.match(index, /id\('open_session_insights'\)/)
   assert.match(index, /InsightsPage\(\{ connection: this\.gateway\.connection/)
   assert.match(index, /sessionId: this\.insightsSessionId/)

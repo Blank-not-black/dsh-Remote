@@ -13,7 +13,8 @@ const read = name => fs.readFileSync(path.join(root, name), 'utf8')
 const navSource = read('services/PrimaryNav.ets').replace(/\bexport /g, '')
 const nav = Function('return ' + stripTypeScriptTypes(`(function () {
   ${navSource}
-  return { PRIMARY_ENTRIES, MORE_GROUPS, moreEntryEnabled, moreEntryByKey, moreControlIds, primaryEntryLabel };
+  return { PRIMARY_ENTRIES, MORE_GROUPS, SIDEBAR_GROUPS, moreEntryEnabled, moreEntryByKey, moreControlIds,
+    sidebarControlIds, primaryEntryLabel };
 })()`))()
 
 const page = read('pages/Index.ets')
@@ -21,6 +22,12 @@ const page = read('pages/Index.ets')
 const methods = page.slice(page.indexOf('  private openFiles('), page.indexOf('  private async openCreate('))
 const createPage = Function('moreEntryEnabled', 'return ' + stripTypeScriptTypes(`class NavPage {
   ${methods}
+}`))
+
+// 侧栏分发只做「先关抽屉，再调用既有入口方法」，可以脱离 ArkUI 单独执行。
+const sidebarMethods = page.slice(page.indexOf('  private openSidebarEntry('), page.indexOf('  private sidebarEntryUsable('))
+const createSidebarPage = Function('return ' + stripTypeScriptTypes(`class SidebarPage {
+  ${sidebarMethods}
 }`))
 
 function entry(key) {
@@ -146,15 +153,91 @@ test('Index.ets renders three entries for phone and wide layouts and routes file
   assert.equal(count(page, 'this.primaryShell()'), 1, 'mainPage falls back to the entry shell')
   assert.equal(count(page, 'this.sessionBrowser()'), 1, 'session split only renders inside the entry shell')
   assert.equal(count(page, 'HostFilesPage({'), 1, 'files entry owns the single HostFilesPage mount')
-  assert.equal(count(page, '.id(entry.controlId)'), 1, '更多 rows render from the shared control ids')
+  assert.equal(count(page, 'ForEach(MORE_GROUPS'), 1, '更多 rows render from the shared groups')
+  assert.equal(count(page, 'ForEach(SIDEBAR_GROUPS'), 1, '侧栏 rows render from the shared groups')
+  assert.equal(count(page, '.id(entry.controlId)'), 2, '更多 rows and sidebar rows share .id(entry.controlId)')
   for (const legacy of ['open_usage', 'open_plugins', 'open_community', 'open_app_about',
     'open_workspace_manager', 'open_host_schedule', 'open_notification_settings']) {
     assert.equal(count(page, `.id('${legacy}')`), 0, `${legacy} moved into 更多; ids stay in PrimaryNav.ets`)
   }
-  // 文件入口仍保留会话首页的原按钮 id，待办也仍在会话首页。
-  assert.equal(count(page, ".id('open_host_files')"), 1)
-  assert.equal(count(page, ".id('open_pending')"), 1)
+  // 会话首页的按钮墙收进侧栏：这些 id 只由 PrimaryNav 的 SIDEBAR_GROUPS 提供，页面按 entry.controlId 渲染。
+  for (const moved of ['open_session_search', 'open_host_files', 'open_insights', 'open_model_providers',
+    'toggle_archived', 'open_connection_status', 'open_send_preferences', 'clear_history_cache']) {
+    assert.equal(count(page, `.id('${moved}')`), 0, `${moved} must stay inside the sidebar`)
+  }
+  assert.equal(count(page, ".id('open_pending')"), 0, 'the sidebar owns open_pending')
+  assert.equal(count(page, ".id('open_pending_badge')"), 1, 'the page keeps a distinct pending badge')
+  assert.equal(count(page, ".id('open_app_sidebar')"), 1, 'the page header opens the drawer')
   assert.equal(count(page, ".id('host_settings')"), 1)
+  // 排序是高频操作，仍留在页面上。
+  assert.equal(count(page, ".id('sort_sessions_time')"), 1)
+  assert.equal(count(page, ".id('sort_sessions_workspace')"), 1)
+})
+
+test('the session-home button wall collapses into three sidebar groups with stable control ids', () => {
+  assert.deepEqual(nav.SIDEBAR_GROUPS.map(group => group.key), ['session', 'data', 'settings'])
+  assert.deepEqual(nav.SIDEBAR_GROUPS.map(group => group.label), ['会话', '数据', '设置'])
+  assert.deepEqual(nav.SIDEBAR_GROUPS[0].entries.map(entry => entry.controlId),
+    ['open_session_search', 'open_pending', 'toggle_archived', 'open_host_files'])
+  assert.deepEqual(nav.SIDEBAR_GROUPS[1].entries.map(entry => entry.controlId),
+    ['open_insights', 'open_model_providers', 'side_schedule'])
+  assert.deepEqual(nav.SIDEBAR_GROUPS[2].entries.map(entry => entry.controlId),
+    ['open_connection_status', 'open_send_preferences', 'clear_history_cache', 'side_appearance',
+      'side_notifications', 'side_about'])
+  for (const group of nav.SIDEBAR_GROUPS) {
+    assert.ok(group.entries.length > 0, group.key + ' must not be empty')
+    for (const entry of group.entries) {
+      assert.ok(entry.label.trim().length > 0, entry.key + ' needs a label')
+      assert.ok(entry.hint.trim().length > 0, entry.key + ' needs a hint')
+    }
+  }
+  const ids = nav.sidebarControlIds()
+  assert.equal(new Set(ids).size, ids.length, 'sidebar control ids must stay unique')
+  // 侧栏不复用更多页的 id：同一棵树里两个入口会撞 id。
+  for (const id of ids) {
+    assert.ok(!nav.moreControlIds().includes(id), `${id} must not collide with 更多`)
+  }
+  for (const moved of ['open_session_search', 'open_host_files', 'open_insights', 'open_model_providers',
+    'toggle_archived', 'open_connection_status', 'open_send_preferences', 'clear_history_cache']) {
+    assert.ok(ids.includes(moved), `${moved} must stay reachable from the sidebar`)
+  }
+})
+
+test('the sidebar drawer dispatches every entry to an existing route after closing itself', () => {
+  const Page = createSidebarPage()
+  const ui = new Page()
+  const calls = []
+  Object.assign(ui, {
+    showArchived: false, showSendPreferences: false, showModelProviders: false,
+    closeSidebar() { calls.push('close'); },
+    openSearch() { calls.push('search'); },
+    openPending() { calls.push('pending'); },
+    openFiles() { calls.push('files'); },
+    openHostInsights() { calls.push('insights'); },
+    openMoreEntry(key) { calls.push('more:' + key); },
+    clearHistoryCache() { calls.push('cache'); },
+    openAppearance() { calls.push('appearance'); },
+  })
+  const route = {
+    session_search: 'search', pending: 'pending', host_files: 'files', insights: 'insights',
+    schedule: 'more:schedule', connection: 'more:connection', clear_cache: 'cache',
+    appearance: 'appearance', notifications: 'more:notifications', about: 'more:about',
+  }
+  for (const key of Object.keys(route)) {
+    calls.length = 0
+    ui.openSidebarEntry(key)
+    assert.deepEqual(calls, ['close', route[key]], key + ' must close the drawer before routing')
+  }
+  calls.length = 0
+  ui.openSidebarEntry('model_providers')
+  assert.equal(ui.showModelProviders, true)
+  assert.deepEqual(calls, ['close'])
+  ui.openSidebarEntry('archived')
+  assert.equal(ui.showArchived, true)
+  ui.openSidebarEntry('archived')
+  assert.equal(ui.showArchived, false, 'the archived row toggles back to 会话')
+  ui.openSidebarEntry('send_preferences')
+  assert.equal(ui.showSendPreferences, true, 'the send preference panel opens on the session page')
 })
 
 test('the three-entry rewrite keeps zero runtime dependencies', () => {

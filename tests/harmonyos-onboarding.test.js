@@ -10,6 +10,16 @@ const service = join(__dirname, '../harmonyos-next/entry/src/main/ets/services/O
 const guide = () => import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(readFileSync(service, 'utf8'))))
 const live = (overrides = {}) => ({ connected: false, session: false, sessionReady: false, sent: false, ...overrides })
 
+// 会话页的按钮墙收进左侧抽屉后，引导指向的待处理/文件/连接仍是真实控件：id 由侧栏分组数据提供。
+const navFile = join(__dirname, '../harmonyos-next/entry/src/main/ets/services/PrimaryNav.ets')
+const navSource = readFileSync(navFile, 'utf8').replace(/\bexport /g, '')
+const nav = () => Function('return ' + stripTypeScriptTypes(`(function () {
+  ${navSource}
+  return { SIDEBAR_GROUPS, sidebarControlIds };
+})()`))()
+const pageSource = () => readFileSync(
+  join(__dirname, '../harmonyos-next/entry/src/main/ets/pages/Index.ets'), 'utf8')
+
 test('HarmonyOS guides the eight documented steps in order and points at real controls', async () => {
   const { ONBOARDING_STEPS } = await guide()
   assert.deepEqual(ONBOARDING_STEPS.map(step => step.id),
@@ -22,6 +32,13 @@ test('HarmonyOS guides the eight documented steps in order and points at real co
     assert.ok(step.action.trim().length > 0)
     assert.ok(step.tips.length >= 2)
   }
+  // 三个原本在会话首页的按钮已收进左侧抽屉；页面不再重复渲染这些 id，而是按 entry.controlId 渲染侧栏行。
+  const sidebar = nav().sidebarControlIds()
+  for (const target of ['open_pending', 'open_host_files', 'open_connection_status']) {
+    assert.ok(sidebar.includes(target), `${target} must stay a real sidebar control`)
+    assert.doesNotMatch(pageSource(), new RegExp(`id\\('${target}'\\)`), `${target} must not be duplicated on the page`)
+  }
+  assert.match(pageSource(), /ForEach\(SIDEBAR_GROUPS, \(group: SidebarGroupDef\) =>/)
 })
 
 test('HarmonyOS keeps only schema, step and status on the device', async () => {

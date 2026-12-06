@@ -49,8 +49,9 @@ import { EventBatch, EventFeed, EventMode } from '../services/EventFeed';
 import { PlanHistory, PlanRecord, planOutcomeLabel } from '../services/PlanHistory';
 import { PlanObservation, PlanProjection, isObservedTarget, observedPlan, validSequence } from '../services/PlanMode';
 import { SessionSort, arrangeSessions, sessionIds, sessionTime } from '../services/SessionCatalog';
-import { MORE_GROUPS, APPEARANCE_ENTRY, PRIMARY_ENTRIES, MoreEntryContext, MoreEntryDef, MoreEntryKey, MoreGroupDef,
-  PrimaryEntry, PrimaryEntryDef, moreEntryEnabled } from '../services/PrimaryNav';
+import { MORE_GROUPS, APPEARANCE_ENTRY, PRIMARY_ENTRIES, SIDEBAR_GROUPS, MoreEntryContext, MoreEntryDef, MoreEntryKey,
+  MoreGroupDef, PrimaryEntry, PrimaryEntryDef, SidebarEntryDef, SidebarEntryKey, SidebarGroupDef, moreEntryEnabled }
+  from '../services/PrimaryNav';
 import { PENDING_NOTICE_KEY, TASK_NOTICE_KEY, PendingNoticeCheckpoint, PendingNoticeTarget, TaskNoticeTarget,
   parsePendingNotice, parseTaskNotice, pendingNoticeCheckpoint, recoverPendingNotices,
   requestForPendingNotice } from '../services/PendingNoticeTarget';
@@ -185,6 +186,8 @@ interface CatalogRow {
 
 type PlanChangePhase = 'sending' | 'awaiting' | 'unknown';
 const WIDE_LAYOUT_WIDTH = 600;
+// 抽屉侧栏最大宽度（vp）。面板按 82% 宽、封顶这个值，滑出位移必须足够盖住面板本身。
+const SIDEBAR_PANEL_MAX_WIDTH = 384;
 
 interface PlanChange {
   sessionId: string;
@@ -393,6 +396,11 @@ struct Index {
   @State private showFiles: boolean = false;
   // 0.8 三入口：会话 / 文件 / 更多。showFiles 保留为「文件入口处于前台」的既有判据。
   @State private primaryTab: PrimaryEntry = 'sessions';
+  // 会话页左侧抽屉侧栏：sidebarOpen 控制挂载，shift/shade 供 animateTo 驱动滑入与遮罩淡入。
+  @State private sidebarOpen: boolean = false;
+  @State private sidebarShift: number = -1;
+  @State private sidebarShade: number = 0;
+  private sidebarTimer: number = -1;
   @State private showModels: boolean = false;
   @State private showModelProviders: boolean = false;
   @State private modelProvidersBack: number = 0;
@@ -571,6 +579,10 @@ struct Index {
     this.historyCache?.flush();
     this.imagePickerGeneration++;
     this.closeReferences();
+    if (this.sidebarTimer !== -1) {
+      clearTimeout(this.sidebarTimer);
+      this.sidebarTimer = -1;
+    }
   }
 
   onPageShow(): void {
@@ -617,6 +629,11 @@ struct Index {
     }
     if (this.imageTitle) {
       this.closeImage(true);
+      return true;
+    }
+    if (this.sidebarOpen) {
+      // 侧栏盖在主页之上，返回键先收起它。
+      this.closeSidebar();
       return true;
     }
     if (this.relayReview) {
@@ -3170,6 +3187,118 @@ struct Index {
     this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseOut }, () => this.selectPrimaryTab(entry));
   }
 
+  // 侧栏开合：animateTo 同时驱动面板 translate 与遮罩透明度；关闭后等动画结束再卸载面板。
+  private openSidebar(): void {
+    if (this.sidebarOpen) return;
+    if (this.sidebarTimer !== -1) {
+      clearTimeout(this.sidebarTimer);
+      this.sidebarTimer = -1;
+    }
+    this.sidebarShift = -1;
+    this.sidebarShade = 0;
+    this.sidebarOpen = true;
+    this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseOut }, () => {
+      this.sidebarShift = 0;
+      this.sidebarShade = 1;
+    });
+  }
+
+  private closeSidebar(): void {
+    if (!this.sidebarOpen) return;
+    if (this.sidebarTimer !== -1) clearTimeout(this.sidebarTimer);
+    this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseOut }, () => {
+      this.sidebarShift = -1;
+      this.sidebarShade = 0;
+    });
+    this.sidebarTimer = setTimeout(() => {
+      this.sidebarTimer = -1;
+      if (this.sidebarShift < 0) this.sidebarOpen = false;
+    }, 220);
+  }
+
+  // 侧栏条目分发：先收起抽屉，再走既有入口方法，避免同一次点击里两套浮层叠在一起。
+  private openSidebarEntry(key: SidebarEntryKey): void {
+    this.closeSidebar();
+    switch (key) {
+      case 'session_search':
+        this.openSearch();
+        return;
+      case 'pending':
+        this.openPending();
+        return;
+      case 'archived':
+        this.showArchived = !this.showArchived;
+        return;
+      case 'host_files':
+        this.openFiles();
+        return;
+      case 'insights':
+        this.openHostInsights();
+        return;
+      case 'model_providers':
+        this.showModelProviders = true;
+        return;
+      case 'schedule':
+        this.openMoreEntry('schedule');
+        return;
+      case 'connection':
+        this.openMoreEntry('connection');
+        return;
+      case 'send_preferences':
+        this.showSendPreferences = !this.showSendPreferences;
+        return;
+      case 'clear_cache':
+        this.clearHistoryCache();
+        return;
+      case 'appearance':
+        this.openAppearance();
+        return;
+      case 'notifications':
+        this.openMoreEntry('notifications');
+        return;
+      case 'about':
+        this.openMoreEntry('about');
+        return;
+      default:
+        return;
+    }
+  }
+
+  // 侧栏行沿用原会话首页按钮的可用性判据：发送中禁用只读查询，归档未知时禁用切换。
+  private sidebarEntryUsable(entry: SidebarEntryDef): boolean {
+    switch (entry.key) {
+      case 'session_search':
+      case 'insights':
+        return !this.sending && !this.sendUncertain;
+      case 'model_providers':
+        return this.gateway !== undefined && !this.sending && !this.sendUncertain;
+      case 'schedule':
+        return this.gateway !== undefined && !this.sending && !this.sendUncertain;
+      case 'archived':
+        return this.archivesKnown;
+      default:
+        return true;
+    }
+  }
+
+  // 条目文案随状态变化：归档行显示要去哪一侧，清缓存行在第二次点击前提示「确认」。
+  private sidebarEntryLabel(entry: SidebarEntryDef): string {
+    if (entry.key === 'archived') return this.showArchived ? '日常会话' : entry.label;
+    if (entry.key === 'clear_cache' && this.cacheClearArmed) return '确认清理历史缓存';
+    return entry.label;
+  }
+
+  private sidebarEntryHint(entry: SidebarEntryDef): string {
+    if (entry.key === 'clear_cache' && this.cacheClearArmed) return '再次点击才会删除本机会话历史';
+    // 实时同步状态原先挂在会话首页的连接按钮上，收进侧栏后跟随「连接与健康」一行显示。
+    if (entry.key === 'connection' && this.syncText) return this.syncText + ' · ' + entry.hint;
+    return entry.hint;
+  }
+
+  private skinLabel(): string {
+    return findSkin(this.paletteId)?.label ?? '默认深空';
+  }
+
   private moreEntryUsable(entry: MoreEntryDef): boolean {
     const context: MoreEntryContext = { connected: this.connected && this.gateway !== undefined,
       hostReady: this.activeHostId !== '', sending: this.sending || this.sendUncertain };
@@ -4995,11 +5124,14 @@ struct Index {
   private sessionList() {
     Column({ space: this.wideLayout ? 8 : 14 }) {
       this.onboardingPanel()
-      Row({ space: 10 }) {
+      Row({ space: 8 }) {
         Column({ space: 5 }) {
           Text(this.showArchived ? '已归档' : '会话').fontSize(30).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
           Text(this.address).fontSize(13).fontColor(palette(this.paletteId).muted).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Button('☰').id('open_app_sidebar').width(40).padding(0)
+          .backgroundColor(palette(this.paletteId).glass).fontColor(palette(this.paletteId).ink).type(ButtonType.Normal)
+          .borderRadius(12).accessibilityText('打开侧栏').onClick(() => this.openSidebar())
         Button('刷新').id('refresh_session_catalog').backgroundColor(palette(this.paletteId).glass).fontColor(palette(this.paletteId).ink).type(ButtonType.Normal).borderRadius(12).onClick(() => {
           this.handoffNotice = '';
           void this.refreshSessions();
@@ -5007,32 +5139,13 @@ struct Index {
         })
         Button('主机').id('host_settings').backgroundColor(palette(this.paletteId).glass).fontColor(palette(this.paletteId).ink).type(ButtonType.Normal).borderRadius(12).onClick(() => { void this.disconnect(); })
       }.width('100%')
-      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {
-        Button('新建会话').id('open_create').backgroundColor(palette(this.paletteId).accent).fontColor(palette(this.paletteId).onAccent).onClick(() => { void this.openCreate(); })
-        Button('搜索').id('open_session_search').backgroundColor(palette(this.paletteId).glass).fontColor(palette(this.paletteId).ink).type(ButtonType.Normal)
-          .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openSearch())
-        Button('文件').id('open_host_files').backgroundColor(palette(this.paletteId).glass).fontColor(palette(this.paletteId).ink).type(ButtonType.Normal).onClick(() => this.openFiles())
-        Button('洞察').id('open_insights').backgroundColor(palette(this.paletteId).glass).fontColor(palette(this.paletteId).ink).type(ButtonType.Normal)
-          .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openHostInsights())
-        Button('模型与提供方').id('open_model_providers').backgroundColor(palette(this.paletteId).glass).fontColor(palette(this.paletteId).ink).type(ButtonType.Normal)
-          .enabled(!this.sending && !this.sendUncertain).onClick(() => { this.showModelProviders = true; })
-        if (this.archivesKnown) {
-          Button(this.showArchived ? '日常会话' : '已归档').id('toggle_archived').backgroundColor(palette(this.paletteId).glass).fontColor(palette(this.paletteId).ink).type(ButtonType.Normal)
-            .onClick(() => this.showArchived = !this.showArchived)
-        }
-        if (this.pendingRequests.length > 0) {
-          Button('待处理 ' + this.pendingRequests.length).id('open_pending').backgroundColor(palette(this.paletteId).glass).fontColor(palette(this.paletteId).ink).onClick(() => this.openPending())
-        }
-      }.width('100%')
+      // 主操作只留新建与待处理；搜索、文件、洞察、模型、归档等入口已收进左侧抽屉。
       Row({ space: 8 }) {
-        Button(this.syncText || '连接状态').id('open_connection_status').backgroundColor(palette(this.paletteId).glass).fontColor(palette(this.paletteId).ink).type(ButtonType.Normal).layoutWeight(1)
-          .accessibilityDescription('打开连接状态')
-          .height(30).fontSize(13).accessibilityDescription('查看连接状态').onClick(() => this.openConnectionStatus())
-        Button('发送设置').id('open_send_preferences').backgroundColor(palette(this.paletteId).glass).fontColor(palette(this.paletteId).ink).type(ButtonType.Normal).borderRadius(8).height(30).fontSize(13)
-          .onClick(() => this.showSendPreferences = !this.showSendPreferences)
-        Button(this.cacheClearArmed ? '确认' : '清缓存').id('clear_history_cache').backgroundColor(palette(this.paletteId).glass).fontColor(palette(this.paletteId).ink).type(ButtonType.Normal)
-          .borderRadius(8).height(30).fontSize(13).accessibilityDescription('清理本地历史缓存')
-          .onClick(() => this.clearHistoryCache())
+        Button('新建会话').id('open_create').backgroundColor(palette(this.paletteId).accent).fontColor(palette(this.paletteId).onAccent).onClick(() => { void this.openCreate(); })
+        if (this.pendingRequests.length > 0) {
+          Button('待处理 ' + this.pendingRequests.length).id('open_pending_badge').backgroundColor(palette(this.paletteId).glass).fontColor(palette(this.paletteId).ink).type(ButtonType.Normal)
+            .onClick(() => this.openPending())
+        }
       }.width('100%')
       if (this.showSendPreferences) this.sendPreferences()
       Row({ space: 8 }) {
@@ -5812,6 +5925,84 @@ struct Index {
       .alignItems(HorizontalAlign.Start).id('voice_draft_page')
   }
 
+  // 会话页左侧抽屉：半透明遮罩 + 磨砂面板。分组与条目来自 services/PrimaryNav.ets，这里只管渲染与分发。
+  @Builder
+  private sidebarPanel() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor(Color.Black)
+        .opacity(this.sidebarShade * 0.45)
+        .hitTestBehavior(HitTestMode.Block)
+        .accessibilityText('关闭侧栏')
+        .onClick(() => this.closeSidebar())
+      Column() {
+        Row({ space: 10 }) {
+          Column({ space: 3 }) {
+            Text('菜单').fontSize(22).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
+            Text(this.address).fontSize(12).fontColor(palette(this.paletteId).muted)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          Button('关闭').id('close_app_sidebar').backgroundColor(palette(this.paletteId).glass)
+            .fontColor(palette(this.paletteId).ink).type(ButtonType.Normal).borderRadius(12)
+            .accessibilityText('关闭侧栏').onClick(() => this.closeSidebar())
+        }.width('100%').padding({ left: 16, right: 12, top: 14, bottom: 12 })
+        Divider().width('100%').color(palette(this.paletteId).line)
+        Scroll() {
+          Column({ space: 12 }) {
+            ForEach(SIDEBAR_GROUPS, (group: SidebarGroupDef) => {
+              Column({ space: 4 }) {
+                Text(group.label).fontSize(12).fontWeight(FontWeight.Medium)
+                  .fontColor(palette(this.paletteId).muted).width('100%')
+                ForEach(group.entries, (entry: SidebarEntryDef) => {
+                  Row({ space: 10 }) {
+                    Column({ space: 2 }) {
+                      Text(this.sidebarEntryLabel(entry)).fontSize(16)
+                        .fontColor(this.sidebarEntryUsable(entry) ? palette(this.paletteId).ink :
+                          palette(this.paletteId).muted)
+                      Text(this.sidebarEntryHint(entry)).fontSize(12).fontColor(palette(this.paletteId).muted)
+                        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                    Text('›').fontSize(22).fontColor(palette(this.paletteId).muted)
+                  }.width('100%').padding({ left: 12, right: 12, top: 10, bottom: 10 }).borderRadius(12)
+                    .backgroundColor(palette(this.paletteId).card)
+                    .border({ width: 1, color: palette(this.paletteId).line })
+                    .id(entry.controlId)
+                    .enabled(this.sidebarEntryUsable(entry))
+                    .accessibilityText(this.sidebarEntryLabel(entry))
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+                    .onClick(() => this.openSidebarEntry(entry.key))
+                }, (entry: SidebarEntryDef) => entry.key)
+              }.width('100%').alignItems(HorizontalAlign.Start)
+            }, (group: SidebarGroupDef) => group.key)
+          }.width('100%').padding({ left: 12, right: 12, top: 10, bottom: 10 }).alignItems(HorizontalAlign.Start)
+        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+        Divider().width('100%').color(palette(this.paletteId).line)
+        Row({ space: 10 }) {
+          Column({ space: 2 }) {
+            Text('当前皮肤').fontSize(12).fontColor(palette(this.paletteId).muted)
+            Text(this.skinLabel()).fontSize(16).fontColor(palette(this.paletteId).ink)
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          Text('外观与皮肤').fontSize(14).fontColor(palette(this.paletteId).accentText)
+          Text('›').fontSize(22).fontColor(palette(this.paletteId).muted)
+        }.width('100%').padding({ left: 16, right: 14, top: 12, bottom: 12 })
+          .backgroundColor(palette(this.paletteId).surface)
+          .id('side_appearance_footer')
+          .accessibilityText('外观与皮肤')
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+          .onClick(() => this.openSidebarEntry('appearance'))
+      }.width('82%').constraintSize({ maxWidth: SIDEBAR_PANEL_MAX_WIDTH }).height('100%')
+        .backgroundColor(palette(this.paletteId).surface)
+        .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: this.blurMode() })
+        .border({ width: { right: 1 }, color: palette(this.paletteId).line })
+        .translate({ x: this.sidebarShift * SIDEBAR_PANEL_MAX_WIDTH })
+        .hitTestBehavior(HitTestMode.Default)
+        // 面板空白处（分组标题、内边距）不把点击让给遮罩：点行才分发，点空白不关抽屉。
+        .onClick(() => { })
+    }.width('100%').height('100%')
+  }
+
   @Builder
   private mainPage() {
     Column() {
@@ -5938,6 +6129,7 @@ struct Index {
       SkinBackdrop({ skinId: this.paletteId, showArtwork: this.backdropArtwork(),
         quietArtwork: this.backdropQuiet() })
       this.mainPage()
+      if (this.sidebarOpen) this.sidebarPanel()
       if (this.imageTitle) this.imageViewer()
     }.width('100%').height('100%')
       .onSizeChange((_previous: SizeOptions, current: SizeOptions) => {

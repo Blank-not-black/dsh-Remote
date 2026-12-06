@@ -120,3 +120,79 @@ export function primaryEntryLabel(key: PrimaryEntry): string {
   }
   return '';
 }
+
+// 会话页左侧抽屉侧栏：把原先堆在会话首页的两排按钮按 Android/Web 版的组织方式收进
+// 「会话 / 数据 / 设置」三组，主页面只留新建、待处理、刷新、主机与排序。
+// 与原会话首页按钮同名同 id 的条目沿用旧 controlId，既有 onboarding / uitest 断言仍可命中；
+// 其余条目改用 side_ 前缀，避免和更多页（MORE_GROUPS / APPEARANCE_ENTRY）在同一棵树里撞 id。
+export type SidebarEntryKey = 'session_search' | 'pending' | 'archived' | 'host_files' |
+  'insights' | 'model_providers' | 'schedule' |
+  'connection' | 'send_preferences' | 'clear_cache' | 'appearance' | 'notifications' | 'about';
+
+export interface SidebarEntryDef {
+  key: SidebarEntryKey;
+  controlId: string;
+  label: string;
+  hint: string;
+}
+
+export interface SidebarGroupDef {
+  key: string;
+  label: string;
+  entries: SidebarEntryDef[];
+}
+
+export const SIDEBAR_GROUPS: SidebarGroupDef[] = [
+  {
+    key: 'session',
+    label: '会话',
+    entries: [
+      { key: 'session_search', controlId: 'open_session_search', label: '搜索会话',
+        hint: '按标题、正文与工作区查找' },
+      { key: 'pending', controlId: 'open_pending', label: '待处理请求',
+        hint: '审批、提问与计划确认' },
+      { key: 'archived', controlId: 'toggle_archived', label: '已归档会话',
+        hint: '在会话与已归档之间切换' },
+      { key: 'host_files', controlId: 'open_host_files', label: '主机文件',
+        hint: '浏览、上传与下载主机文件' },
+    ],
+  },
+  {
+    key: 'data',
+    label: '数据',
+    entries: [
+      { key: 'insights', controlId: 'open_insights', label: '会话洞察',
+        hint: '上下文占用、Token 与费用估算' },
+      { key: 'model_providers', controlId: 'open_model_providers', label: '模型与提供方',
+        hint: '查看模型清单与提供方配置' },
+      { key: 'schedule', controlId: 'side_schedule', label: '主机自动化',
+        hint: '定时投递、触发时间与执行记录' },
+    ],
+  },
+  {
+    key: 'settings',
+    label: '设置',
+    entries: [
+      { key: 'connection', controlId: 'open_connection_status', label: '连接与健康',
+        hint: '双通道状态、设备凭据与健康检查' },
+      { key: 'send_preferences', controlId: 'open_send_preferences', label: '发送设置',
+        hint: '会话繁忙时长按发送的处理方式' },
+      { key: 'clear_cache', controlId: 'clear_history_cache', label: '清理历史缓存',
+        hint: '删除本机缓存的会话历史' },
+      { key: 'appearance', controlId: 'side_appearance', label: '外观与皮肤',
+        hint: '14 套皮肤、半透明磨砂与切换动效' },
+      { key: 'notifications', controlId: 'side_notifications', label: '通知与后台',
+        hint: '通知授权、离线审批推送与峰谷提醒' },
+      { key: 'about', controlId: 'side_about', label: '关于',
+        hint: '本机版本、系统 API 与发布清单' },
+    ],
+  },
+];
+
+export function sidebarControlIds(): string[] {
+  const ids: string[] = [];
+  for (const group of SIDEBAR_GROUPS) {
+    for (const entry of group.entries) ids.push(entry.controlId);
+  }
+  return ids;
+}
