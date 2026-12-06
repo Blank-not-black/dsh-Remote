@@ -820,7 +820,9 @@ export struct PluginCenterPage {
       if (this.readme) {
         if (this.readme.available && typeof this.readme.content === 'string') {
           Text('包级 README').fontSize(14).fontColor($r('app.color.muted')).width('100%')
-          MarkdownView({ source: this.readme.content.slice(0, 100000), viewId: 'plugin_readme_body' })
+          // 第三方 README 与 Web 插件中心一致（richContent: false）：不渲染 GenUI 预览，保留源码。
+          MarkdownView({ source: this.readme.content.slice(0, 100000), viewId: 'plugin_readme_body',
+            genUiPreview: false })
           if (this.readme.truncated) Text('较长的说明已截断。').fontSize(13).fontColor($r('app.color.muted')).width('100%')
         } else {
           Text('此包暂无 README。').fontSize(14).fontColor($r('app.color.muted')).width('100%')

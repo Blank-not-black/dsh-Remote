@@ -253,6 +253,7 @@ export struct GenUiView {
   @Prop viewId: string = '';
   @Prop copyEnabled: boolean = false;
   @State private document: GenUiDocument = emptyGenUiDocument();
+  @State private showSource: boolean = false;
   @State private feedback: string = '';
   @State private copying: boolean = false;
   private visible: boolean = false;
@@ -272,6 +273,7 @@ export struct GenUiView {
 
   private reparse(): void {
     this.document = parseGenUi(this.source);
+    this.showSource = false;
   }
 
   private async copySource(): Promise<void> {
@@ -307,6 +309,12 @@ export struct GenUiView {
     Column({ space: 8 }) {
       Row() {
         Text('DSH UI · 只读预览 / Read-only').fontSize(11).fontColor($r('app.color.muted')).layoutWeight(1)
+        if (this.document.ok) {
+          Button(this.showSource ? '预览' : '源码').id(this.viewId + '_genui_view').type(ButtonType.Normal)
+            .height(32).constraintSize({ minWidth: 44 }).borderRadius(8).fontSize(12)
+            .backgroundColor(Color.Transparent).fontColor($r('app.color.accent'))
+            .onClick(() => { this.showSource = !this.showSource; })
+        }
         if (this.copyEnabled && this.source) {
           Button(this.feedback || '复制原文').id(this.viewId + '_genui_copy').type(ButtonType.Normal)
             .height(32).constraintSize({ minWidth: 44 }).borderRadius(8).fontSize(12)
@@ -314,7 +322,13 @@ export struct GenUiView {
             .enabled(!this.copying).onClick(() => { void this.copySource(); })
         }
       }.width('100%').constraintSize({ minHeight: 28 })
-      if (this.document.ok) {
+      if (this.showSource) {
+        Scroll() {
+          Text(this.source).fontSize(12).fontFamily('monospace').fontColor($r('app.color.ink'))
+            .lineHeight(18).padding(8).copyOption(CopyOptions.LocalDevice)
+        }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%')
+          .align(Alignment.TopStart).borderRadius(8).backgroundColor($r('app.color.canvas'))
+      } else if (this.document.ok) {
         if (this.document.title) {
           Text(this.document.title).fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
             .width('100%').wordBreak(WordBreak.BREAK_WORD)

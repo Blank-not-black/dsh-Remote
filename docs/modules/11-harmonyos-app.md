@@ -29,8 +29,8 @@
 | `services/Continuation.ets` | 失败轮次原因、主机恢复资格与继续生成回执 |
 | `components/TurnChangesPage.ets`、`services/TurnChanges.ets` | 回合改动清单、按需读取主机快照、统一差异和行号 |
 | `services/Deliverables.ets` | 识别会话中的主机交付文件、历史工作目录和路径校验 |
-| `components/MarkdownView.ets`、`components/DshUiPreviewView.ets` | ArkUI 对话排版、可横滑的表格与代码块、dsh-ui/HTML 只读预览与源码回退、块级剪贴板反馈 |
-| `components/GenUiView.ets`、`services/GenUi.ets` | DSH UI（`dsh-ui` 围栏）只读子集：文本、卡片、网格、列表、键值、指标与进度，未支持组件和非法规格回退原文；默认关闭，接入方式见 [HarmonyOS GenUI](../genui-harmonyos.md) |
+| `components/MarkdownView.ets`、`components/DshUiPreviewView.ets` | ArkUI 对话排版、可横滑的表格与代码块、HTML 与显式关闭时的 dsh-ui 只读预览、源码回退与块级剪贴板反馈 |
+| `components/GenUiView.ets`、`services/GenUi.ets` | DSH UI（`dsh-ui` 围栏）只读子集：文本、卡片、网格、列表、键值、指标与进度，未支持组件和非法规格回退原文；已闭合的 `dsh-ui`/`json dsh-ui`/`dsh-ui json` 围栏默认走该渲染器（未闭合围栏保持源码，可切回源码），见 [HarmonyOS GenUI](../genui-harmonyos.md) |
 | `components/ReferenceSuggestions.ets`、`services/ComposerReferences.ets` | 文件与会话候选、光标处的引用替换、路径引号和主机会话标记校验 |
 | `services/VoiceDictation.ets` | 普通话离线转写、麦克风权限与释放、将确认后的转写插入草稿 |
 | `services/PushReadiness.ets` | 在系统允许通知后按需检查设备能力、应用签名身份和 Push Kit 开通状态 |
@@ -72,7 +72,7 @@
 | `services/Markdown.ets`、`services/DshUiPreview.ets` | Markdown 分块和行内样式解析、链接筛选、富内容渲染预算，以及 dsh-ui/HTML 围栏的白名单清洗和只读预览模型 |
 | `components/Onboarding.ets`、`services/Onboarding.ets`、`services/OnboardingStore.ets` | 8 步新手引导卡片与设置行入口、单步/整体跳过、暂停与恢复、完成判定和本机进度 |
 
-对话中的 `dsh-ui` 与 `html`/`htm` 围栏在已闭合时使用原生 ArkUI 只读预览：标题、段落、列表、表格、引用、代码块和简单强调/颜色。`dsh-ui` 额外识别 text、list/timeline/steps、table、keyvalue、badge、callout、stat/hero、progress、code/json、diff、file-tree、tabs/accordion 等文本子集；图表、图片和未知组件显示「暂不支持」提示并保留源码。预览数据由纯逻辑模块 `services/DshUiPreview.ets` 生成，不执行脚本、不加载图片或外部资源、不打开链接；`script`/`style`/`iframe` 等标签、事件属性、URL 属性与 HTML 样式属性一律丢弃。围栏未闭合、JSON 无效或超过 200000 字符、12000 个 HTML token、300 个块、240 个 GenUI 节点、60 行表格等上限时回退源码。预览卡片保留「源码」切换与「复制」，复制内容始终是原始围栏文本，不经过预览模型。重写工程不使用 ArkWeb；`harmonyos/` 旧版仍按源码展示。本轮只完成 hvigor 构建和 Node 清洗器测试，原生预览的模拟器/真机观感尚未验收。
+对话中的 `dsh-ui` 与 `html`/`htm` 围栏有两条原生只读预览路径。默认路径是 `dsh-ui` 围栏（已闭合、完整 info 为 `dsh-ui`/`json dsh-ui`/`dsh-ui json`）交给 `services/GenUi.ets` + `components/GenUiView.ets`：文本、卡片、网格、列表、键值、指标、进度、徽标、提示块与代码；图表、表格、`tabs`、`image`、`compare` 等未支持组件显示「暂不支持」并保留原文块（最多 2000 字符），整段 JSON 非法/超预算时整段回退源码，未闭合围栏保持源码；与 Web 一致，已闭合围栏即使消息仍在流式输出也渲染预览。另一条是既有 `MarkdownCode`/`DshUiPreviewView` 路径：HTML/HTM 围栏（标题、段落、列表、表格、引用、代码块和简单强调/颜色）以及显式关闭 GenUI（插件 README）或围栏未闭合时的 `dsh-ui` 围栏；预览数据由纯逻辑模块 `services/DshUiPreview.ets` 生成，旧预览会把 `dsh-ui` 的 table/diff/file-tree/tabs 等渲染成文本块。两条路径都不执行脚本、不加载图片或外部资源、不打开链接；`script`/`style`/`iframe` 等标签、事件属性、URL 属性与 HTML 样式属性一律丢弃。围栏未闭合、JSON 无效或超过 200000 字符、12000 个 HTML token、300 个块、240 个 GenUI 节点、60 行表格等上限时回退源码。预览卡片保留「源码」切换与「复制」，复制内容始终是原始围栏文本，不经过预览模型。重写工程不使用 ArkWeb；`harmonyos/` 旧版仍按源码展示。本轮只完成 hvigor 构建和 Node 解析/清洗器测试，原生预览的模拟器/真机观感尚未验收。
 
 网关具备操作回执时，发送正文和新建会话仅各提交一次，后续按同一操作编号查询。旧网关使用既有 RPC。新建所用工作区与可选 Agent 类型来自主机，也可以跟随主机默认类型。提交结果不明确时需要用户核对会话。前台长轮询在网络恢复或网关实例切换后重新同步历史，并从基线恢复待处理列表。审批可以查看主机给出的原因和参数，再选择允许一次或拒绝。审批与提问都通过 `/api/respond` 向对应请求提交，主机撤销后移除该项。
 
@@ -392,13 +392,15 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 - 系统 ArkUI/SDK，零新增第三方运行时依赖；允许现有官方测试 devDependencies。
 - API key 不进入日志或反馈，配对 token 保持设备 preferences 与请求使用边界。
 - 本机签名配置/证书不入库，`signingConfigs` 保持空。
-- `dsh-ui` 默认降级源码；`harmonyos-next` 已有默认关闭的只读子集（文本/卡片/网格/列表/指标/进度，见 [HarmonyOS GenUI](../genui-harmonyos.md)），聊天流不启用；dsh-ui/HTML 的原生只读预览已接入 `MarkdownView`。不宣称 Web GenUI 的图表、表格与交互动作已移植。上下文与费用洞察已移植（见 §1）；本地历史缓存为鸿蒙端自实现，不复制 Web 的 DOM/IndexedDB 实现。
+- `dsh-ui` 围栏默认走 `harmonyos-next` 的只读子集（已闭合时；文本/卡片/网格/列表/键值/指标/进度，见 [HarmonyOS GenUI](../genui-harmonyos.md)），聊天流已启用；未闭合围栏保持源码，已闭合围栏流式期间同样渲染（与 Web 一致）；插件 README 显式关闭 GenUI（对应 Web `richContent: false`），HTML 预览与旧的 dsh-ui 预览（`DshUiPreview.ets`）仍走 `MarkdownView`。不宣称 Web GenUI 的图表、表格与交互动作已移植。上下文与费用洞察已移植（见 §1）；本地历史缓存为鸿蒙端自实现，不复制 Web 的 DOM/IndexedDB 实现。
 - 删除会话入口仍受上游能力约束，不能把归档当永久删除。
 - 根 release 不构建 HAP，不自动同步该工程版本。
 
 ## 8. 测试与验收
 
 `tests/harmonyos-context.test.js` 在 Node 中擦除类型、执行生产控制器方法，验证请求/手势上下文；不验证 ArkUI Watch、系统路由与权限。`tests/harmonyos-session-queue.test.js` 另外取出 `SessionQueuePage` 的读取、确认和写入方法，验证单条插队的确认、禁用、拒绝和并发/切换会话丢弃；`tests/harmonyos-composer-steer.test.js` 验证繁忙判定、长按/轻点单一提交和插队不降级。构建与签名步骤统一在[自构建指南](../harmonyos-self-build.md)。
+
+`tests/harmonyos-genui.test.js` 用 `stripTypeScriptTypes` 在 Node 中执行 `services/GenUi.ets` 与 `services/Markdown.ets`，覆盖三种 `dsh-ui` 围栏写法（含首词是 `json` 的 `json dsh-ui`）、安全子集与别名、非法/超预算回退、未支持组件保留原文、恶意字符串保持惰性文本、默认渲染器门控（未闭合围栏回退源码；已闭合围栏流式期间也渲染；插件 README 显式关闭）、源码切换与 id 唯一性，并静态核对 `MarkdownView` 各调用点的开关；不验证 ArkUI 渲染与真机观感。
 
 `tests/harmonyos-nav3.test.js` 覆盖三入口标签、更多页入口与可用性判据，以及 `Index.ets` 中文件入口的打开/关闭、入口切换和更多页分发；并检查旧入口 id 仍由 `services/PrimaryNav.ets` 提供、`oh-package.json5` 依赖仍为空。源码已通过 `hvigorw assembleHap --mode module -p module=entry@default -p product=default --no-daemon`（BUILD SUCCESSFUL）；手机 Tab、宽屏入口栏、返回后入口保持与深色适配仍需真机或模拟器逐项确认。
 
@@ -426,7 +428,7 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 
 - 「本地数据」清理图片缓存、传输暂存，并识别 `<filesDir>/history-cache` 的历史缓存；图片缓存不按连接身份隔离，移除主机不会自动清该主机图片，需用户手动清理。`CacheUsage` 预留 `registerHistoryCacheProbe`，后续可把其他缓存类别接入。
 
-- `harmonyos-next` 的 DSH UI 只读子集（`services/GenUi.ets`、`components/GenUiView.ets`）默认关闭、未接入聊天流，只覆盖文本/卡片/网格/列表/指标/进度；图表、表格、`tabs`、图片与动作回传仍未移植，启用前需真机验收，见 [HarmonyOS GenUI](../genui-harmonyos.md)。dsh-ui/HTML 的原生只读预览已接入 `MarkdownView`（源码/预览切换），其真机观感尚未验收。
+- `harmonyos-next` 的 DSH UI 只读子集（`services/GenUi.ets`、`components/GenUiView.ets`）已作为已闭合 `dsh-ui` 围栏（`dsh-ui`/`json dsh-ui`/`dsh-ui json`）的默认渲染器接入 `MarkdownView`：聊天消息、历史计划、计划审批正文（`PlanQuestion`）与主机文件预览自动生效，插件 README 显式关闭（对应 Web `richContent: false`）；未闭合围栏保持源码，已闭合围栏流式期间同样渲染，预览器可在预览/源码之间切换。只覆盖文本/卡片/网格/列表/键值/指标/进度等安全子集；图表、表格、`tabs`、图片与动作回传仍未移植，未知组件回退原文，见 [HarmonyOS GenUI](../genui-harmonyos.md)。旧的 dsh-ui 只读预览（`DshUiPreview.ets`，会把 table/tabs/diff 等渲染成文本块）仍用于 HTML 与显式关闭/未闭合路径，其真机观感尚未验收。
 
 - 新手引导本轮只做了 `hvigorw assembleHap` 构建与 `tests/harmonyos-onboarding.test.js` 的纯状态机测试，未在无窗口模拟器或真机走查卡片布局、收起和滚动；完成判定依赖的 `connected`/历史加载/发送回执路径是既有代码，未单独做端到端联调。
 

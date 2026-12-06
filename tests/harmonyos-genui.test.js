@@ -11,7 +11,10 @@ const ets = join(root, 'harmonyos-next/entry/src/main/ets')
 const read = file => readFileSync(join(root, file), 'utf8')
 const source = readFileSync(join(ets, 'services/GenUi.ets'), 'utf8')
 const component = readFileSync(join(ets, 'components/GenUiView.ets'), 'utf8')
+const markdownService = readFileSync(join(ets, 'services/Markdown.ets'), 'utf8')
 const load = async () => import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(source)))
+const loadMarkdown = async () =>
+  import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(markdownService)))
 
 test('HarmonyOS GenUI recognises the three dsh-ui fence languages and nothing else', async () => {
   const { isGenUiLanguage } = await load()
@@ -96,6 +99,8 @@ test('HarmonyOS GenUI falls back to the original source when parsing or budgets 
     ['', '没有规格内容'],
     ['   ', '没有规格内容'],
     ['not json', 'JSON 解析失败'],
+    ['{"items":[', 'JSON 解析失败'],
+    ['```dsh-ui', 'JSON 解析失败'],
     ['"text"', '规格不是对象'],
     ['123', '规格不是对象'],
     ['{"items":[]}', '没有可预览的组件'],
@@ -124,11 +129,15 @@ test('HarmonyOS GenUI marks unsupported components, conditional nodes and transf
       { type: 'card', when: { field: 'x' }, items: [{ type: 'text', content: '隐藏分支' }] },
       { type: 'table', columns: ['A'], rows: [['1']], filter: 'x' },
       { type: 'progress', value: 'abc' },
+      { type: 'tabs', tabs: [{ label: 'A', items: [{ type: 'text', content: 'a' }] }] },
+      { type: 'compare', before: { src: '/api/session/1/image' }, after: { src: '/api/session/2/image' } },
+      { type: 'diff', diffs: [{ path: 'a.txt', oldText: 'a', newText: 'b' }] },
     ],
   }))
   assert.equal(document.ok, true)
   assert.deepEqual(document.nodes.map(node => node.kind),
-    ['unsupported', 'text', 'unsupported', 'unsupported', 'unsupported', 'unsupported'])
+    ['unsupported', 'text', 'unsupported', 'unsupported', 'unsupported', 'unsupported',
+      'unsupported', 'unsupported', 'unsupported'])
   assert.equal(document.nodes[0].reason, 'chart')
   assert.match(document.nodes[0].text, /"type":"chart"/)
   assert.match(document.nodes[0].text, /"value":1/)
@@ -136,6 +145,10 @@ test('HarmonyOS GenUI marks unsupported components, conditional nodes and transf
   assert.match(document.nodes[3].reason, /conditional visibility/)
   assert.match(document.nodes[4].reason, /数据转换/)
   assert.equal(document.nodes[5].reason, 'progress value')
+  assert.equal(document.nodes[6].reason, 'tabs')
+  assert.equal(document.nodes[7].reason, 'compare')
+  assert.match(document.nodes[7].text, /\/api\/session\/1\/image/)
+  assert.equal(document.nodes[8].reason, 'diff')
   assert.equal(document.nodes[1].text, '仍显示')
 })
 
@@ -200,10 +213,89 @@ test('HarmonyOS GenUI component stays on system ArkUI and adds no third-party de
     assert.deepEqual(JSON.parse(read(file)).dependencies, {}, file)
   }
   const markdown = read('harmonyos-next/entry/src/main/ets/components/MarkdownView.ets')
-  assert.match(markdown, /@Prop genUiPreview: boolean = false;/)
-  assert.match(markdown, /this\.genUiPreview && isGenUiLanguage\(item\.language \?\? ''\)/)
-  // 聊天流入口不传该开关：默认仍按源码显示，接入点保留在 MarkdownView 的 code 分支。
-  assert.equal(read('harmonyos-next/entry/src/main/ets/pages/Index.ets').includes('genUiPreview'), false)
+  assert.match(markdown, /@Prop genUiPreview: boolean = true;/)
+})
+
+test('HarmonyOS GenUI is the default renderer for closed dsh-ui fences and keeps a per-block source toggle', () => {
+  const markdown = read('harmonyos-next/entry/src/main/ets/components/MarkdownView.ets')
+  // 默认渲染器：已闭合的三种 dsh-ui 围栏走 GenUiView，其余围栏仍走 MarkdownCode（含 HTML 只读预览）。
+  assert.match(markdown,
+    /private showsGenUi\(item: MarkdownBlock\): boolean \{\s*\r?\n\s*return this\.genUiPreview && item\.closed === true &&\s*\r?\n\s*isGenUiFence\(item\.language \?\? '', item\.info \?\? ''\);/)
+  assert.match(markdown, /if \(this\.showsGenUi\(item\)\) \{\s*\r?\n\s*GenUiView\(/)
+  // 只看 language 会漏掉首词为 json 的 `json dsh-ui`；门控必须看完整 info。
+  assert.doesNotMatch(markdown, /isGenUiLanguage\(item\.language/)
+  // 与 Web richContent 一致：流式输出不是额外门控，已闭合围栏在流式期间也渲染。
+  assert.doesNotMatch(markdown, /showsGenUi\(item: MarkdownBlock\): boolean \{\s*\r?\n\s*return [^;]*this\.streaming/)
+  // 剪贴板与渲染分开：流式期间预览照常渲染，但复制按钮仍随 streaming 关闭。
+  assert.match(markdown, /copyEnabled: !this\.streaming/)
+  // 预览器保留「源码/预览」切换与「复制原文」，重新解析时重置为预览。
+  assert.match(component, /Button\(this\.showSource \? '预览' : '源码'\)/)
+  assert.match(component, /this\.showSource = !this\.showSource;/)
+  assert.match(component, /if \(this\.showSource\) \{/)
+  assert.match(component,
+    /private reparse\(\): void \{\s*\r?\n\s*this\.document = parseGenUi\(this\.source\);\s*\r?\n\s*this\.showSource = false;/)
+  assert.match(component, /复制原文/)
+  // 切换、复制与 MarkdownCode 的复制/切换 id 分属不同后缀，不会互相覆盖。
+  assert.match(component, /\.id\(this\.viewId \+ '_genui_view'\)/)
+  assert.match(component, /\.id\(this\.viewId \+ '_genui_copy'\)/)
+  assert.match(markdown, /viewId: this\.viewId \+ '_genui_' \+ index/)
+  assert.match(markdown, /copyId: this\.viewId \+ '_copy_' \+ index/)
+  // 未知组件走 unsupported 原文块；整段非法时整段回退 source。
+  assert.match(source, /unsupportedNode\(raw, type \? type : '未知组件'\)/)
+  assert.match(component, /this\.document\.ok/)
+  assert.match(component, /Text\(this\.source\)/)
+})
+
+test('HarmonyOS GenUI routes all three fence languages when Markdown only keeps the first info token', async () => {
+  const { parseMarkdown } = await loadMarkdown()
+  const { isGenUiFence } = await load()
+  const message = [
+    '```dsh-ui', '{"items":[{"type":"text","content":"A"}]}', '```',
+    '```json dsh-ui', '{"items":[{"type":"text","content":"B"}]}', '```',
+    '```dsh-ui json', '{"items":[{"type":"text","content":"C"}]}', '```',
+    '```JSON DSH-UI', '{"items":[]}', '```',
+    '```dsh-ui extra', '{"items":[]}', '```',
+    '```html', '<b>x</b>', '```',
+    '```json', '{"items":[]}', '```',
+  ].join('\n')
+  const fences = parseMarkdown(message).filter(block => block.kind === 'code')
+  assert.deepEqual(fences.map(block => [block.language, block.info, block.closed]), [
+    ['dsh-ui', 'dsh-ui', true],
+    ['json', 'json dsh-ui', true],
+    ['dsh-ui', 'dsh-ui json', true],
+    ['JSON', 'JSON DSH-UI', true],
+    ['dsh-ui', 'dsh-ui extra', true],
+    ['html', 'html', true],
+    ['json', 'json', true],
+  ])
+  assert.deepEqual(fences.map(block => isGenUiFence(block.language, block.info)),
+    [true, true, true, true, false, false, false])
+  // 未闭合围栏即使内容恰好是完整 JSON 也不进 GenUI（与 Web md.js 的 part.closed 一致）。
+  const unclosed = parseMarkdown('```dsh-ui\n{"items":[{"type":"text","content":"半截"}]}')
+    .filter(block => block.kind === 'code')
+  assert.equal(unclosed.length, 1)
+  assert.equal(unclosed[0].closed, false)
+})
+
+test('HarmonyOS GenUI follows Web rich-content policy at every MarkdownView call site', () => {
+  const index = read('harmonyos-next/entry/src/main/ets/pages/Index.ets')
+  const defaultSites = {
+    'pages/Index.ets': index,
+    'components/PlanQuestion.ets': read('harmonyos-next/entry/src/main/ets/components/PlanQuestion.ets'),
+    'components/HostFilesPage.ets': read('harmonyos-next/entry/src/main/ets/components/HostFilesPage.ets'),
+  }
+  // 对应 Web 默认 richContent 的调用点全部不传开关，继承默认开启；聊天消息入口由用户本人合并。
+  for (const [file, text] of Object.entries(defaultSites)) {
+    assert.equal(text.includes('genUiPreview'), false, file)
+    assert.match(text, /MarkdownView\(\{ source: /, file)
+  }
+  assert.match(index, /if \(message\.text\) MarkdownView\(\{ source: message\.text, viewId: 'message_' \+ message\.seq \}\)/)
+  // 流式回复显式 streaming: true，但已闭合围栏仍渲染预览（Web 的 richContent 不看流式）。
+  assert.match(index, /MarkdownView\(\{ source: this\.liveAnswer, streaming: true, viewId: 'live_answer_text' \}\)/)
+  // 第三方 README 与 Web 插件中心一致（richContent: false）：显式关闭 GenUI。
+  const pluginCenter = read('harmonyos-next/entry/src/main/ets/components/PluginCenterPage.ets')
+  assert.match(pluginCenter,
+    /MarkdownView\(\{ source: this\.readme\.content\.slice\(0, 100000\), viewId: 'plugin_readme_body',\s*\r?\n\s*genUiPreview: false \}\)/)
 })
 
 test('HarmonyOS GenUI parses the documented Web sample into previews plus explicit unsupported blocks', () => {
