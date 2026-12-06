@@ -121,8 +121,9 @@ export struct MarkdownView {
   /**
    * DSH UI（GenUI）只读渲染开关，默认开启：已闭合的 `dsh-ui` 围栏（`dsh-ui` / `json dsh-ui` /
    * `dsh-ui json`）走 services/GenUi.ets 的安全子集（不执行脚本、不加载外链、无动作回传），
-   * 解析失败或组件未支持时回退原文。流式输出与未闭合围栏仍按源码显示，避免半截 JSON 反复回退；
-   * 紧凑场景可显式传 false。范围与差异见 docs/genui-harmonyos.md。
+   * 解析失败或组件未支持时回退原文。与 Web `richContent` 一致，已闭合围栏即使消息仍在流式输出
+   * 也渲染预览；未闭合围栏保持源码，避免半截 JSON。紧凑场景可显式传 false，
+   * 范围与差异见 docs/genui-harmonyos.md。
    */
   @Prop genUiPreview: boolean = true;
   @Prop viewId: string = '';
@@ -138,7 +139,7 @@ export struct MarkdownView {
 
   /** 只有已闭合、且完整 info 属于三种 dsh-ui 写法的围栏才交给 GenUI；其余保持既有路径。 */
   private showsGenUi(item: MarkdownBlock): boolean {
-    return this.genUiPreview && !this.streaming && item.closed === true &&
+    return this.genUiPreview && item.closed === true &&
       isGenUiFence(item.language ?? '', item.info ?? '');
   }
 

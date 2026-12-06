@@ -16,8 +16,8 @@
 | 不建议移植 | HTML 预览、表单/按钮动作回传、Mermaid/3D/表达式绘图 | HarmonyOS 没有等价的空 sandbox iframe；渲染 HTML 要么自写 HTML 子集渲染器，要么引入系统 Web 组件（等于把脚本面与浏览器引擎带进客户端，违背零依赖与安全边界）。动作回传在 Remote 只读子集里本来就不支持，需要主机侧状态通道，属于单独设计 |
 
 首版原型已落地：`services/GenUi.ets`（解析）+ `components/GenUiView.ets`（渲染），并已作为
-`dsh-ui` 围栏的默认渲染器接入 `MarkdownView`（聊天消息、历史计划、计划审批正文、主机文件预览和
-插件 README 等所有 Markdown 场景）；流式输出与未闭合围栏不启用 GenUI（未闭合围栏保持源码）。
+`dsh-ui` 围栏的默认渲染器接入 `MarkdownView`（聊天消息、历史计划、计划审批正文、主机文件预览等
+所有 Markdown 场景）；未闭合围栏保持源码，已闭合围栏即使消息仍在流式输出也渲染预览（与 Web 一致）。
 范围与开关见第 8、9 节。
 
 ## 2. 数据来源与渲染链路
@@ -34,9 +34,9 @@
    因此客户端拿到的始终是**消息文本**，没有新增 RPC，也不需要网关配合。
 4. HarmonyOS 现状：`components/MarkdownView.ets` 对 `code` 块有两条路径——已闭合的 `dsh-ui` 围栏
    （`dsh-ui`、`json dsh-ui`、`dsh-ui json`，按完整 info 判定，与 `public/md.js` 一致）默认交给
-   `GenUiView`（`services/GenUi.ets` 的安全子集）；其余围栏（含 `html`/`htm`、未闭合围栏、流式输出、
-   显式关闭 GenUI）仍走 `MarkdownCode` 的源码块与既有只读预览。`services/Markdown.ets` 的
-   `parseMarkdown()` 负责分块；与 [DSH UI 支持范围](dsh-ui-support.md) 的记录一致。
+   `GenUiView`（`services/GenUi.ets` 的安全子集），流式输出期间同样渲染；其余围栏（含 `html`/`htm`、
+   未闭合围栏、显式关闭 GenUI）仍走 `MarkdownCode` 的源码块与既有只读预览。`services/Markdown.ets`
+   的 `parseMarkdown()` 负责分块；与 [DSH UI 支持范围](dsh-ui-support.md) 的记录一致。
 
 ## 3. 允许的组件与动作
 
@@ -129,30 +129,33 @@ GenUiNode     { kind, title, text, label, value, delta, subtitle, level, columns
   （`reparse`）时重置回预览；切换按钮 id 用 `_genui_view`、复制用 `_genui_copy`，与 `MarkdownCode`
   的 `_copy_<index>`/`_view` 前缀不同，不会互相覆盖。
 - `components/MarkdownView.ets`：`@Prop genUiPreview: boolean = true`，已闭合的 `dsh-ui` 围栏在
-  `genUiPreview && !streaming` 时走 `GenUiView`，否则走原有 `MarkdownCode`（源码；已闭合的
-  `dsh-ui`/HTML 仍可用其既有只读预览）。**聊天页 `pages/Index.ets` 不传该参数**，默认值就是接入点：
-  历史消息、历史计划、计划审批正文（`PlanQuestion`）、插件 README 和主机文件预览都自动获得 GenUI，
-  流式回复（`liveAnswer`）保持源码。
+  `genUiPreview` 为真时走 `GenUiView`（流式输出期间同样渲染，复制按钮仍随 `streaming` 关闭），
+  否则走原有 `MarkdownCode`（源码；已闭合的 `dsh-ui`/HTML 仍可用其既有只读预览）。
+  **聊天页 `pages/Index.ets` 不传该参数**，默认值就是接入点：历史消息、历史计划、计划审批正文
+  （`PlanQuestion`）和主机文件预览都自动获得 GenUI，对应 Web 默认 `richContent`；插件 README 在
+  `PluginCenterPage` 显式传 `genUiPreview: false`，对应 Web 插件中心的 `richContent: false`；
+  流式回复（`liveAnswer`）的围栏闭合后同样渲染预览。
 - 紧凑场景（列表摘要、通知详情）不使用 `MarkdownView`，因此不受影响；将来若复用需显式传
   `genUiPreview: false`，对应 Web 的 `richContent: false`。
 - `tests/harmonyos-genui.test.js`：12 项，覆盖语言识别、安全子集与别名、非法/超预算回退、
   未支持组件保留原文、预算截断、恶意字符串保持惰性文本、零第三方依赖、默认渲染器与源码切换、
-  三种围栏语言（含首词是 `json` 的写法）、未闭合围栏与调用点、`docs/genui-sample.md` 的真实样例。
+  三种围栏语言（含首词是 `json` 的写法）、未闭合围栏回退/流式已闭合渲染/README 关闭与其它调用点、
+  `docs/genui-sample.md` 的真实样例。
 
 ## 9. 已知边界
 
 1. **未知组件回退原文块**：`chart`、`table`、`tabs`、`image`、`compare`、`diff`、`file-tree` 等渲染为
    带原因的原文块（单块原文最多 2000 字符），不会静默丢弃或显示错误数据；整段 JSON 非法/超预算时
    整段回退源码。注意默认 GenUI 路径比旧的 `DshUiPreview` 窄：旧预览会把 `table`/`tabs`/`diff` 等
-   渲染成文本块，GenUI 把它们标为未支持；HTML 与显式关闭/流式路径仍走旧预览。
-2. **流式输出不启用 GenUI**：未闭合围栏保持源码（与 Web `md.js` 的 `part.closed` 一致），避免半截
-   JSON 反复回退；流式期间已闭合的围栏仍走既有 `MarkdownCode` 预览，消息结束后切换为 `GenUiView`。
+   渲染成文本块，GenUI 把它们标为未支持；HTML 与显式关闭 GenUI 的路径仍走旧预览，未闭合围栏只显示源码。
+2. **未闭合围栏保持源码**：与 Web `md.js` 的 `part.closed` 一致，避免半截 JSON 反复回退；围栏一旦
+   闭合，即使消息仍在流式输出也渲染 `GenUiView`，与 Web/Android 的 `richContent` 行为一致。
 3. **不做灰度开关**：当前没有「发送设置/偏好」里的 GenUI 开关；如需按主机/版本灰度，在
    `MarkdownView` 的调用处传 `genUiPreview` 即可，无需改 `GenUi.ets`。
 4. **密集页面保持关闭**：不要给列表摘要、通知详情等紧凑预览开启。
-5. **第三方 README 与 Web 策略不同**：Web 插件中心用 `richContent: false` 渲染 README，鸿蒙端沿用
-   `MarkdownView` 默认行为（与既有 HTML 预览一致）。如需对齐，在 `PluginCenterPage` 传
-   `genUiPreview: false`；HTML 预览另需开关，本轮未改。
+5. **插件 README 关闭 GenUI**：`PluginCenterPage` 显式传 `genUiPreview: false`，对应 Web 插件中心的
+   `richContent: false`；注意旧的 `MarkdownCode` HTML/dsh-ui 只读预览仍会显示（既有行为），Web 的
+   `richContent: false` 连 HTML 预览也关闭，这条差异本轮未加开关。
 
 **注意**：
 
@@ -180,14 +183,13 @@ GenUiNode     { kind, title, text, label, value, delta, subtitle, level, columns
 ## 11. 验证
 
 - `hvigorw assembleHap --mode module -p module=entry@default -p product=default --no-daemon`：
-  `BUILD SUCCESSFUL in 26 s 148 ms`（`codex/feat-genui-chat`），产物
-  `entry/build/default/outputs/default/entry-default-unsigned.hap`。只有既有
+  `BUILD SUCCESSFUL in 24 s 110 ms`（`codex/feat-genui-chat`），产物
+  `entry/build/default/outputs/default/entry-default-unsigned.hap`（4,968,018 字节）。只有既有
   「Function may throw exceptions」ArkTS 告警与 `Index.ets` 的 `discard_session_zip` 重复 id 告警
   （本轮未改 `pages/Index.ets`）；`GenUi.ets`/`GenUiView.ets` 无新增告警。
-- `node --test tests/harmonyos-genui.test.js`：12 项全通过（含默认渲染器、三种围栏语言、流式/未闭合
-  门控、源码切换与 id 唯一性、所有 `MarkdownView` 调用点）。
-- `npm run check`：1786 项，1763 通过、20 跳过；3 项 `plugin-*` 因 Windows 临时目录 `EPERM`
-  失败（与本次改动无关），单独重跑后通过（`plugin-autostart` 5/5、`plugin-center` 24/24、
-  `plugin-transaction` 27 通过 + 1 跳过）。
+- `node --test tests/harmonyos-genui.test.js`：12 项全通过（含默认渲染器、三种围栏语言、未闭合回退/
+  流式已闭合渲染、插件 README 显式关闭、源码切换与 id 唯一性、所有 `MarkdownView` 调用点）。
+- `npm run check`：1786 项，1765 通过、20 跳过；1 项 `plugin-center` 因 Windows 临时目录 `EPERM`
+  失败（与本次改动无关），单独重跑 24/24 通过。
 - 未验证：ArkUI 真机/模拟器渲染、深色主题、剪贴板、宽屏分栏、流式回复末尾的围栏闭合切换。
   按目录守则，真机行为不能由静态构建结果代替。

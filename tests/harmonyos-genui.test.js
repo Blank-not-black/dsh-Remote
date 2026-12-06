@@ -220,11 +220,14 @@ test('HarmonyOS GenUI is the default renderer for closed dsh-ui fences and keeps
   const markdown = read('harmonyos-next/entry/src/main/ets/components/MarkdownView.ets')
   // 默认渲染器：已闭合的三种 dsh-ui 围栏走 GenUiView，其余围栏仍走 MarkdownCode（含 HTML 只读预览）。
   assert.match(markdown,
-    /private showsGenUi\(item: MarkdownBlock\): boolean \{\s*\r?\n\s*return this\.genUiPreview && !this\.streaming && item\.closed === true &&\s*\r?\n\s*isGenUiFence\(item\.language \?\? '', item\.info \?\? ''\);/)
+    /private showsGenUi\(item: MarkdownBlock\): boolean \{\s*\r?\n\s*return this\.genUiPreview && item\.closed === true &&\s*\r?\n\s*isGenUiFence\(item\.language \?\? '', item\.info \?\? ''\);/)
   assert.match(markdown, /if \(this\.showsGenUi\(item\)\) \{\s*\r?\n\s*GenUiView\(/)
   // 只看 language 会漏掉首词为 json 的 `json dsh-ui`；门控必须看完整 info。
   assert.doesNotMatch(markdown, /isGenUiLanguage\(item\.language/)
-  assert.match(markdown, /!this\.streaming && item\.closed === true/)
+  // 与 Web richContent 一致：流式输出不是额外门控，已闭合围栏在流式期间也渲染。
+  assert.doesNotMatch(markdown, /showsGenUi\(item: MarkdownBlock\): boolean \{\s*\r?\n\s*return [^;]*this\.streaming/)
+  // 剪贴板与渲染分开：流式期间预览照常渲染，但复制按钮仍随 streaming 关闭。
+  assert.match(markdown, /copyEnabled: !this\.streaming/)
   // 预览器保留「源码/预览」切换与「复制原文」，重新解析时重置为预览。
   assert.match(component, /Button\(this\.showSource \? '预览' : '源码'\)/)
   assert.match(component, /this\.showSource = !this\.showSource;/)
@@ -274,22 +277,25 @@ test('HarmonyOS GenUI routes all three fence languages when Markdown only keeps 
   assert.equal(unclosed[0].closed, false)
 })
 
-test('HarmonyOS GenUI default reaches every MarkdownView call site and live streaming keeps source', () => {
+test('HarmonyOS GenUI follows Web rich-content policy at every MarkdownView call site', () => {
   const index = read('harmonyos-next/entry/src/main/ets/pages/Index.ets')
-  const callSites = {
+  const defaultSites = {
     'pages/Index.ets': index,
     'components/PlanQuestion.ets': read('harmonyos-next/entry/src/main/ets/components/PlanQuestion.ets'),
     'components/HostFilesPage.ets': read('harmonyos-next/entry/src/main/ets/components/HostFilesPage.ets'),
-    'components/PluginCenterPage.ets': read('harmonyos-next/entry/src/main/ets/components/PluginCenterPage.ets'),
   }
-  // 调用点全部不传开关，继承默认开启；聊天消息入口由用户本人合并，测试只锁现状。
-  for (const [file, text] of Object.entries(callSites)) {
+  // 对应 Web 默认 richContent 的调用点全部不传开关，继承默认开启；聊天消息入口由用户本人合并。
+  for (const [file, text] of Object.entries(defaultSites)) {
     assert.equal(text.includes('genUiPreview'), false, file)
     assert.match(text, /MarkdownView\(\{ source: /, file)
   }
   assert.match(index, /if \(message\.text\) MarkdownView\(\{ source: message\.text, viewId: 'message_' \+ message\.seq \}\)/)
-  // 流式回复显式 streaming: true，门控让 GenUI 让位给源码。
+  // 流式回复显式 streaming: true，但已闭合围栏仍渲染预览（Web 的 richContent 不看流式）。
   assert.match(index, /MarkdownView\(\{ source: this\.liveAnswer, streaming: true, viewId: 'live_answer_text' \}\)/)
+  // 第三方 README 与 Web 插件中心一致（richContent: false）：显式关闭 GenUI。
+  const pluginCenter = read('harmonyos-next/entry/src/main/ets/components/PluginCenterPage.ets')
+  assert.match(pluginCenter,
+    /MarkdownView\(\{ source: this\.readme\.content\.slice\(0, 100000\), viewId: 'plugin_readme_body',\s*\r?\n\s*genUiPreview: false \}\)/)
 })
 
 test('HarmonyOS GenUI parses the documented Web sample into previews plus explicit unsupported blocks', () => {
