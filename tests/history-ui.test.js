@@ -72,6 +72,45 @@ test('activity expansion survives live HTML replacement and is cleared when chan
  view.reset();assert.equal(view.disclosures.size,0)
  view.set(entries(1,1),{reset:true,live:'different conversation'});flush();assert.equal(detail.open,false)
 })
+test('expanded reasoning retains its row while streaming and when completion adds a summary to a full page', () => {
+  const activity = require('../public/activity.js')
+  const patches = []
+  const { view, box, flush } = domFixture({
+    groupKey: activity.groupKey,
+    updateGroup: (_current, _next, previous, group) => patches.push([previous.items.at(-1).text, group.items.at(-1).text])
+  })
+  const thought = (seq, text, live, preceding = []) => ({
+    seq, event: { type: 'activity/group' },
+    view: { activityGroup: { items: [...preceding, { kind: 'reasoning', key: 'reasoning:[1,1,0]', text, live }] } }
+  })
+  const older = entries(1, 179)
+  view.set([...older, thought(179.001, 'first', true)], { reset: true })
+  flush()
+  const original = box.querySelectorAll().at(-1)
+  box.scrollTop = box.scrollHeight - box.clientHeight - 40
+  box.fire('pointerdown')
+  const anchor = view.anchor()
+  view.set([...older, thought(179.001, 'first delta', true)])
+  flush()
+  assert.equal(box.querySelectorAll().at(-1), original)
+  assert.equal(view.anchor().node, anchor.node)
+
+  const summary = { seq: 183, event: { type: 'activity/turn' } }
+  const reply = entries(185, 1)[0]
+  const tool = { kind: 'tool', seq: 182 }
+  view.set([...older, thought(182, 'second delta', true, [tool])])
+  flush()
+  assert.equal(box.querySelectorAll().at(-1), original)
+  assert.equal(view.anchor().node, anchor.node)
+  view.set([...older, summary, thought(184, 'final thought', false, [tool]), reply])
+  flush()
+  assert.equal(box.querySelectorAll().at(-1), original)
+  assert.equal(original.dataset.historySeq, '184')
+  assert.equal(view.anchor().node, anchor.node)
+  assert.equal(view.unread, 1)
+  assert.deepEqual(patches, [['first', 'first delta'], ['first delta', 'second delta'], ['second delta', 'final thought']])
+})
+
 test('rebuilding an open activity group restores tools and their lazy descendants',()=>{
  const activity=require('../public/activity.js')
  const {view}=domFixture(activity)
