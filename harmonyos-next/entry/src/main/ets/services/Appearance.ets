@@ -155,6 +155,8 @@ export function palette(id: string): Palette {
 export function appearanceTheme(id: string): CustomTheme {
   const selected = palette(id);
   const colors: CustomColors = {
+    // 未显式设色的系统按钮沿用皮肤强调色；主界面把次要按钮显式改成半透明卡片色，
+    // 只有主操作保留实心强调色，避免整屏都是实心按钮。
     brand: selected.accent,
     backgroundEmphasize: selected.accent,
     fontEmphasize: selected.accentText,
@@ -167,3 +169,6 @@ export function appearanceTheme(id: string): CustomTheme {
   };
   return { colors: colors };
 }
+
+
+
