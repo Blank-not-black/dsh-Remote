@@ -4661,17 +4661,40 @@ function pushEvent(kind, full, raw = JSON.stringify(full)) {
   flushEventPollWaiters(kind)
 }
 
-function eventPollPayload(kind, since, waitSupported = false, epoch = '') {
+function replayFrames(kind) {
+  return [...collectorReplay[kind].values()].map(raw => {
+    try { return JSON.parse(raw) } catch { return null }
+  }).filter(Boolean)
+}
+
+// Narrow replay for clients that persist a `since` cursor. `baseline` is only
+// sent on the first request or after a reset, so an incrementally polling
+// client would otherwise never see a request whose reminder was not delivered
+// (permission denied, notification cleared, service restart). Only the two
+// still-pending request kinds are exposed; resolved entries are already removed
+// by rememberCollectorReplay().
+function collectorPendingFrames(kind) {
+  return replayFrames(kind).filter(frame => {
+    const type = frame?.payload?.type
+    return type === 'approval/requested' || type === 'question/requested'
+  })
+}
+
+function eventPollPayload(kind, since, waitSupported = false, epoch = '', withPending = false) {
   const buf = eventBuffers[kind]
   const events = buf.filter(r => r.seq > since)
   const latestSeq = buf.length ? buf[buf.length - 1].seq : 0
   const truncated = buf.length > 0 && since < buf[0].seq - 1
   const reset = !!epoch && epoch !== EVENT_STREAM_EPOCH || latestSeq < since || truncated
-  const baseline = since === 0 || reset ? [...collectorReplay[kind].values()].map(raw => {
-    try { return JSON.parse(raw) } catch { return null }
-  }).filter(Boolean) : []
-  return { ok: true, kind, epoch: EVENT_STREAM_EPOCH, since, latestSeq, truncated, reset, waitSupported,
+  const baseline = since === 0 || reset ? replayFrames(kind) : []
+  const payload = { ok: true, kind, epoch: EVENT_STREAM_EPOCH, since, latestSeq, truncated, reset, waitSupported,
     baseline, events: reset ? buf.slice() : events }
+  // pending=1 is an additive snapshot: it is not part of the incremental
+  // events/latestSeq/reset contract and must not wake or short-circuit a long
+  // poll (otherwise a client that keeps receiving the same pending request
+  // would spin). Default responses keep exactly the old shape.
+  if (withPending) payload.pending = collectorPendingFrames(kind)
+  return payload
 }
 
 function hostTaskResume(query, latestSeq) {
@@ -4709,7 +4732,7 @@ function sendEventPollResponse(waiter, payload) {
 function finishEventPollWaiter(waiter, send = true) {
   if (!eventPollWaiters[waiter.kind]?.delete(waiter)) return
   clearTimeout(waiter.timer)
-  if (send) sendEventPollResponse(waiter, eventPollPayload(waiter.kind, waiter.since, true, waiter.epoch))
+  if (send) sendEventPollResponse(waiter, eventPollPayload(waiter.kind, waiter.since, true, waiter.epoch, waiter.withPending))
 }
 
 function flushEventPollWaiters(kind) {
@@ -4800,10 +4823,21 @@ function serveEventPoll(req, res, url) {
     res.end(JSON.stringify({ error: 'bad-wait', detail: 'wait 必须是非负数字' }))
     return
   }
+  const pendingRaw = url.searchParams.get('pending')
+  if (pendingRaw !== null && pendingRaw !== '0' && pendingRaw !== '1') {
+    cors(res)
+    res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ error: 'bad-pending', detail: 'pending 只能是 0 或 1' }))
+    return
+  }
+  const withPending = pendingRaw === '1'
   const wait = Math.min(Math.floor(requestedWait), EVENT_POLL_WAIT_MAX)
   const waitSupported = wait > 0 && EVENT_POLL_WAIT_MAX > 0
   const epoch = String(url.searchParams.get('epoch') || '').slice(0, 80)
-  const payload = eventPollPayload(kind, since, waitSupported, epoch)
+  const payload = eventPollPayload(kind, since, waitSupported, epoch, withPending)
+  // Pending replay is not a wake-up condition: answering an empty long poll
+  // immediately with the same still-pending snapshot would make the client
+  // re-request in a tight loop. It is attached when the poll would return anyway.
   if (payload.events.length || payload.reset || payload.baseline.length || wait <= 0 || EVENT_POLL_WAIT_MAX <= 0) {
     cors(res)
     sendHttpBody(res, 200, {
@@ -4812,7 +4846,7 @@ function serveEventPoll(req, res, url) {
     }, JSON.stringify(payload), true)
     return
   }
-  const waiter = { req, res, kind, since, epoch, timer: null }
+  const waiter = { req, res, kind, since, epoch, withPending, timer: null }
   eventPollWaiters[kind].add(waiter)
   waiter.timer = setTimeout(() => finishEventPollWaiter(waiter, true), wait)
   waiter.timer.unref?.()

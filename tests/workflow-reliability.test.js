@@ -184,7 +184,7 @@ test('branch receipts preserve the exact turn boundary and never create a second
   assert.equal(s.records.requests.find(row=>row.body.method==='session.fork').body.payload.atSeq,6)
 })
 test('new epoch resets even when the restarted process sequence already passed the old cursor, restoring pending baseline',()=>{
-  const start=source.indexOf('function eventPollPayload('),end=source.indexOf('\nfunction sendEventPollResponse(',start)
+  const start=source.indexOf('function replayFrames('),end=source.indexOf('\nfunction sendEventPollResponse(',start)
   const context=vm.createContext({EVENT_STREAM_EPOCH:'new-process',eventBuffers:{mux:Array.from({length:50},(_,i)=>({seq:i+1}))},collectorReplay:{mux:new Map([['approval',JSON.stringify({payload:{type:'approval/requested',approvalId:'A'}})]])}})
   vm.runInContext(source.slice(start,end),context)
   const result=context.eventPollPayload('mux',20,true,'old-process')
