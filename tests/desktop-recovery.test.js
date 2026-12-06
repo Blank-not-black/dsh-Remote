@@ -48,11 +48,13 @@ for(const file of ['public/app.js','public/desktop/desktop.js']){
   const state={streamMode:'poll',token:'test',pollSeq:{mux:12,muxEpoch:'old'},
     approvals:[{approvalId:'old-approval'}],questions:[{rpcId:'old-question'}]}
   const network=require('../public/network.js')
-  const c=vm.createContext({state,window:{DshNetwork:network},DshNetwork:network,AbortSignal,CAP:null,
-    captureConnection:()=>({valid:()=>true}),clientIdHeaders:()=>({}),apiUrl:x=>x,updateConn(){},
+  const c=vm.createContext({state,window:{DshNetwork:network},URLSearchParams,
+    captureConnection:()=>({valid:()=>true}),connectionHeaders:()=>({}),eventPollUrl:()=>'/api/events.poll',
+    getRealtimeStreams:()=>({isPolling:()=>true,pollResult(){}}),getConnectionMonitor:()=>({observeAuth(){}}),
     renderPending(){},renderNotifStack(){},scheduleRefresh(){},refreshSessions(){},
     fetch:async()=>({ok:true,status:200,json:async()=>({epoch:'new',reset:true,latestSeq:0,events:[],baseline:[]})})})
-  vm.runInContext(cut(source,'async function pollKind(','function tryRestoreWs('),c)
+  const pollStart=source.indexOf('async function pollKind(')
+  vm.runInContext(source.slice(pollStart,source.indexOf('\n}',pollStart)+2),c)
   await c.pollKind('mux')
   assert.equal(state.approvals.length,0)
   assert.equal(state.questions.length,0)
