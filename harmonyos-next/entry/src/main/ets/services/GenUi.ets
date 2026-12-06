@@ -90,6 +90,19 @@ export function isGenUiLanguage(language: string): boolean {
   return normalized === 'dsh-ui' || normalized === 'json dsh-ui' || normalized === 'dsh-ui json';
 }
 
+/**
+ * 已解析的 Markdown 围栏是否属于 DSH UI 只读预览。
+ *
+ * `services/Markdown.ets` 的 `language` 只取 info 的第一个词，`json dsh-ui` 会变成 `json`，
+ * 只看 `language` 会漏掉这种合法写法；`public/md.js` 判定的是完整 info。所以这里优先用完整
+ * info 精确匹配三种写法（`dsh-ui extra` 这类多余内容不算），info 缺失时才回退到 language。
+ */
+export function isGenUiFence(language: string, info: string): boolean {
+  const full = typeof info === 'string' ? info.trim() : '';
+  if (full) return isGenUiLanguage(full);
+  return typeof language === 'string' ? isGenUiLanguage(language) : false;
+}
+
 interface RawPair {
   key?: Object;
   value?: Object;

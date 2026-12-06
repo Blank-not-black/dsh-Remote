@@ -2,7 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { InlinePart, MarkdownBlock, MarkdownCell, isWebLink, parseMarkdown } from '../services/Markdown';
 import { buildDshUiPreview, DshUiPreview } from '../services/DshUiPreview';
 import { copyDeviceText } from '../services/Clipboard';
-import { isGenUiLanguage } from '../services/GenUi';
+import { isGenUiFence } from '../services/GenUi';
 import { GenUiView } from './GenUiView';
 import { DshUiPreviewView } from './DshUiPreviewView';
 
@@ -119,11 +119,12 @@ export struct MarkdownView {
   @Prop @Watch('updateBlocks') source: string = '';
   @Prop streaming: boolean = false;
   /**
-   * DSH UI（GenUI）只读渲染开关，默认关闭：聊天流仍把 ```dsh-ui 围栏按源码显示。
-   * 开启后只走 services/GenUi.ets 的安全子集（不执行脚本、不加载外链、无动作回传），
-   * 解析失败或组件未支持时回退原文。接入位置见 docs/genui-harmonyos.md。
+   * DSH UI（GenUI）只读渲染开关，默认开启：已闭合的 `dsh-ui` 围栏（`dsh-ui` / `json dsh-ui` /
+   * `dsh-ui json`）走 services/GenUi.ets 的安全子集（不执行脚本、不加载外链、无动作回传），
+   * 解析失败或组件未支持时回退原文。流式输出与未闭合围栏仍按源码显示，避免半截 JSON 反复回退；
+   * 紧凑场景可显式传 false。范围与差异见 docs/genui-harmonyos.md。
    */
-  @Prop genUiPreview: boolean = false;
+  @Prop genUiPreview: boolean = true;
   @Prop viewId: string = '';
   @State private blocks: MarkdownBlock[] = [];
 
@@ -133,6 +134,12 @@ export struct MarkdownView {
 
   private updateBlocks(): void {
     this.blocks = parseMarkdown(this.source);
+  }
+
+  /** 只有已闭合、且完整 info 属于三种 dsh-ui 写法的围栏才交给 GenUI；其余保持既有路径。 */
+  private showsGenUi(item: MarkdownBlock): boolean {
+    return this.genUiPreview && !this.streaming && item.closed === true &&
+      isGenUiFence(item.language ?? '', item.info ?? '');
   }
 
   private async openLink(address: string): Promise<void> {
@@ -203,7 +210,7 @@ export struct MarkdownView {
       } else {
         ForEach(this.blocks, (item: MarkdownBlock, index: number) => {
           if (item.kind === 'code') {
-            if (this.genUiPreview && isGenUiLanguage(item.language ?? '')) {
+            if (this.showsGenUi(item)) {
               GenUiView({ source: item.text, viewId: this.viewId + '_genui_' + index,
                 copyEnabled: !this.streaming })
             } else {
