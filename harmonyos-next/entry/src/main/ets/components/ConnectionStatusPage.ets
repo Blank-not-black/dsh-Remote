@@ -1,15 +1,24 @@
+import { bundleManager, common } from '@kit.AbilityKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { notificationManager } from '@kit.NotificationKit';
 import type { Connection } from '../services/ConnectionStore';
-import { Gateway } from '../services/Gateway';
+import { Gateway, GatewayError } from '../services/Gateway';
 import { ClientEventStatus, CredentialStatus, GatewayStatus, collectorLabel, connectionSummary,
   credentialLabel, eventStatusLabel, failedGateway, gatewayLabel, upstreamLabel } from '../services/GatewayStatus';
 import { copyDeviceText } from '../services/Clipboard';
+import { scanCacheUsage } from '../services/CacheUsage';
+import { PushReadiness, readPushDevice } from '../services/PushReadiness';
+import type { DiagnosticCategory, DiagnosticChannel, DiagnosticEntry } from '../services/Diagnostics';
+import { buildDiagnosticsReport, buildFingerprint, categorizeError, deviceDiagnostics } from '../services/Diagnostics';
+import type { DiagnosticsCacheInput, DiagnosticsEventsInput, DiagnosticsGatewayInput, DiagnosticsHostInput,
+  DiagnosticsInput, DiagnosticsNotificationsInput } from '../services/Diagnostics';
 
 @Component
 export struct ConnectionStatusPage {
   @Prop connection: Connection = { address: '', token: '' };
   @Prop connected: boolean = false;
-  @Prop mux: ClientEventStatus = 'idle';
-  @Prop host: ClientEventStatus = 'idle';
+  @Prop @Watch('onMuxMode') mux: ClientEventStatus = 'idle';
+  @Prop @Watch('onHostMode') host: ClientEventStatus = 'idle';
   onExit: () => void = () => {};
   onConnect: () => void = () => {};
   onResync: () => Promise<boolean> = async () => false;
@@ -18,12 +27,36 @@ export struct ConnectionStatusPage {
   @State private probing: boolean = false;
   @State private syncing: boolean = false;
   @State private message: string = '';
+  @State private preview: string = '';
+  @State private diagnosticsMessage: string = '';
+  @State private environmentReady: boolean = false;
   private reader?: Gateway;
   private open: boolean = false;
+  private reporting: boolean = false;
+  private configured: boolean = false;
+  private versionText: string = '';
+  private fingerprint: string = '';
+  private cacheDir: string = '';
+  private filesDir: string = '';
+  private cacheBytes: number = 0;
+  private cacheEntries: number = 0;
+  private cacheAvailable: boolean = false;
+  private notificationAllowed: boolean | undefined = undefined;
+  private pushReadiness: string = 'unchecked';
+  private probeStarted: number = 0;
+  private probeState: string = '';
+  private probeCategory: DiagnosticCategory = 'unknown';
+  private credentialChecked: boolean = false;
+  private credentialOk: boolean = false;
+  private credentialRejected: boolean = false;
+  private probeGeneration: number = 0;
 
   aboutToAppear(): void {
     this.open = true;
-    void this.probe();
+    this.configured = !!this.connection.token;
+    this.readInstalledApp();
+    void this.probeAndRecord();
+    void this.collectEnvironment();
   }
 
   aboutToDisappear(): void {
@@ -32,12 +65,117 @@ export struct ConnectionStatusPage {
     this.reader = undefined;
   }
 
+  private readInstalledApp(): void {
+    try {
+      const bundle = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      this.versionText = bundle.versionName;
+      this.fingerprint = buildFingerprint([bundle.name, bundle.versionName, String(bundle.versionCode),
+        String(deviceInfo.sdkApiVersion)]);
+    } catch (_error) {
+      this.versionText = '';
+      this.fingerprint = '';
+    }
+  }
+
+  private async collectEnvironment(): Promise<void> {
+    try {
+      const context = this.getUIContext().getHostContext();
+      if (context) {
+        const ability = context as common.UIAbilityContext;
+        this.cacheDir = ability.cacheDir;
+        this.filesDir = ability.filesDir;
+      }
+    } catch (_error) {
+      this.cacheDir = '';
+      this.filesDir = '';
+    }
+    await this.collectCache();
+    await this.collectNotifications();
+    if (this.open) this.environmentReady = true;
+  }
+
+  private async collectCache(): Promise<void> {
+    if (!this.cacheDir || !this.filesDir) return;
+    const started = Date.now();
+    try {
+      const snapshot = await scanCacheUsage(this.cacheDir, this.filesDir);
+      this.cacheBytes = snapshot.bytes;
+      this.cacheEntries = snapshot.entries;
+      this.cacheAvailable = true;
+      deviceDiagnostics.record({ key: 'cache.scan', phase: 'complete', ok: true, durationMs: Date.now() - started });
+    } catch (_error) {
+      this.cacheAvailable = false;
+      deviceDiagnostics.record({ key: 'cache.scan', phase: 'failed', ok: false,
+        durationMs: Date.now() - started, category: 'unknown' });
+    }
+  }
+
+  private async collectNotifications(): Promise<void> {
+    const started = Date.now();
+    let allowed = false;
+    try {
+      allowed = await notificationManager.isNotificationEnabled();
+      this.notificationAllowed = allowed;
+      deviceDiagnostics.record({ key: 'notifications.permission', phase: 'complete', ok: true,
+        durationMs: Date.now() - started });
+    } catch (_error) {
+      this.notificationAllowed = undefined;
+      deviceDiagnostics.record({ key: 'notifications.permission', phase: 'failed', ok: false,
+        durationMs: Date.now() - started, category: 'unknown' });
+      return;
+    }
+    if (!allowed) {
+      this.pushReadiness = 'unchecked';
+      return;
+    }
+    const pushStarted = Date.now();
+    try {
+      // 只保留 Push Kit 的状态，不保存令牌。
+      const device = await readPushDevice();
+      this.pushReadiness = device.state;
+      const entry: DiagnosticEntry = { key: 'notifications.push',
+        phase: device.state === 'ready' ? 'complete' : 'failed', ok: device.state === 'ready',
+        durationMs: Date.now() - pushStarted };
+      if (device.state !== 'ready') entry.category = this.pushCategory(device.state);
+      deviceDiagnostics.record(entry);
+    } catch (_error) {
+      this.pushReadiness = 'unchecked';
+      deviceDiagnostics.record({ key: 'notifications.push', phase: 'failed', ok: false,
+        durationMs: Date.now() - pushStarted, category: 'unknown' });
+    }
+  }
+
+  private pushCategory(state: PushReadiness): DiagnosticCategory {
+    if (state === 'timeout') return 'timeout';
+    if (state === 'network') return 'network';
+    if (state === 'identity' || state === 'activation') return 'authentication';
+    return 'unknown';
+  }
+
+  private onMuxMode(): void {
+    this.recordEventMode('mux', this.mux);
+  }
+
+  private onHostMode(): void {
+    this.recordEventMode('host', this.host);
+  }
+
+  private recordEventMode(channel: DiagnosticChannel, mode: ClientEventStatus): void {
+    deviceDiagnostics.record({ key: 'events.mode', phase: 'complete', channel: channel, mode: mode });
+  }
+
   private async probe(): Promise<void> {
     if (this.probing || !this.open) return;
     this.probing = true;
     this.message = '';
     this.status = undefined;
     this.credential = 'unknown';
+    this.probeStarted = Date.now();
+    this.probeState = 'running';
+    this.probeCategory = 'unknown';
+    this.credentialChecked = false;
+    this.credentialOk = false;
+    this.credentialRejected = false;
     let reader: Gateway | undefined;
     try {
       reader = new Gateway(this.connection);
@@ -45,12 +183,22 @@ export struct ConnectionStatusPage {
       const result = await reader.connectionStatus();
       if (!this.open || this.reader !== reader) return;
       this.status = result;
-      if (result.gateway === 'online' && this.connection.token) {
+      const online = result.gateway === 'online';
+      this.probeState = online ? 'online' : 'failed';
+      if (!online) this.probeCategory = this.gatewayCategory(result);
+      if (online && this.connection.token) {
         const credential = await reader.connectionCredential();
-        if (this.open && this.reader === reader) this.credential = credential;
+        if (!this.open || this.reader !== reader) return;
+        this.credential = credential;
+        const accepted = credential === 'accepted' || credential === 'host-read-only';
+        this.credentialChecked = true;
+        this.credentialOk = accepted;
+        this.credentialRejected = credential === 'rejected';
       }
-    } catch {
+    } catch (error) {
       if (this.open && this.reader === reader) this.status = failedGateway('offline');
+      this.probeState = 'failed';
+      this.probeCategory = this.categoryOf(error);
     } finally {
       reader?.close();
       if (this.open && this.reader === reader) {
@@ -58,6 +206,24 @@ export struct ConnectionStatusPage {
         this.probing = false;
       }
     }
+  }
+
+  private gatewayCategory(status: GatewayStatus): DiagnosticCategory {
+    if (status.gateway === 'offline') return 'network';
+    if (status.gateway === 'relay-required') return 'authentication';
+    if (status.gateway === 'unexpected') return 'protocol';
+    return 'unknown';
+  }
+
+  private categoryOf(error: Object): DiagnosticCategory {
+    if (error instanceof GatewayError) {
+      return categorizeError({ name: error.name, message: error.message, code: error.code,
+        status: error.status, rejected: error.rejected });
+    }
+    if (error instanceof Error) {
+      return categorizeError({ name: error.name, message: error.message });
+    }
+    return 'unknown';
   }
 
   private async copy(): Promise<void> {
@@ -72,6 +238,28 @@ export struct ConnectionStatusPage {
     }
   }
 
+  /** 记录探测结果；记录器调用放在 probe() 之外，保持探测本身只依赖网关读取。 */
+  private async probeAndRecord(): Promise<void> {
+    if (this.probing) return;
+    const generation = ++this.probeGeneration;
+    await this.probe();
+    if (generation !== this.probeGeneration) return;
+    if (this.probeState !== 'online' && this.probeState !== 'failed') return;
+    const duration = Math.max(0, Date.now() - this.probeStarted);
+    const healthy = this.probeState === 'online';
+    const entry: DiagnosticEntry = { key: 'gateway.health', phase: healthy ? 'complete' : 'failed',
+      ok: healthy, durationMs: duration };
+    if (!healthy) entry.category = this.probeCategory;
+    deviceDiagnostics.record(entry);
+    if (this.credentialChecked) {
+      const credentialEntry: DiagnosticEntry = { key: 'gateway.credential',
+        phase: this.credentialRejected ? 'failed' : 'complete', ok: this.credentialOk,
+        durationMs: duration, method: 'gateway.credential' };
+      if (this.credentialRejected) credentialEntry.category = 'authentication';
+      deviceDiagnostics.record(credentialEntry);
+    }
+  }
+
   private async resync(): Promise<void> {
     if (!this.connected || this.syncing || this.credential === 'rejected') return;
     this.syncing = true;
@@ -81,6 +269,54 @@ export struct ConnectionStatusPage {
       if (this.open) this.message = ok ? '会话目录已刷新。' : '暂时无法刷新会话目录。';
     } finally {
       if (this.open) this.syncing = false;
+    }
+  }
+
+  /** 报告输入：只给布尔/白名单状态，不含地址、令牌、备注或原始错误。 */
+  private reportInput(): DiagnosticsInput {
+    const gateway: DiagnosticsGatewayInput = { credential: this.credential };
+    if (this.status !== undefined) {
+      gateway.ok = this.status.gateway === 'online';
+      if (this.status.version !== undefined) gateway.version = this.status.version;
+      if (this.status.upstream === 'ready' || this.status.upstream === 'degraded') gateway.upstreamReachable = true;
+      else if (this.status.upstream === 'unreachable') gateway.upstreamReachable = false;
+    }
+    const events: DiagnosticsEventsInput = { mux: this.mux, host: this.host };
+    const cache: DiagnosticsCacheInput = { bytes: this.cacheBytes, entries: this.cacheEntries,
+      available: this.cacheAvailable };
+    const notifications: DiagnosticsNotificationsInput = { pushReadiness: this.pushReadiness };
+    if (this.notificationAllowed !== undefined) notifications.allowed = this.notificationAllowed;
+    const host: DiagnosticsHostInput = { configured: this.configured };
+    return { clientVersion: this.versionText, buildFingerprint: this.fingerprint, host: host, gateway: gateway,
+      events: events, cache: cache, notifications: notifications, records: deviceDiagnostics.rows(),
+      dropped: deviceDiagnostics.dropped };
+  }
+
+  private buildPreview(): void {
+    if (this.reporting) return;
+    this.reporting = true;
+    this.diagnosticsMessage = '';
+    try {
+      const result = buildDiagnosticsReport(this.reportInput());
+      this.preview = result.text;
+      this.diagnosticsMessage = '已生成脱敏排查材料（' + result.data.records.length + ' 条记录）。';
+    } catch (_error) {
+      this.preview = '';
+      this.diagnosticsMessage = '暂时无法生成排查材料，请稍后重试。';
+    } finally {
+      this.reporting = false;
+    }
+  }
+
+  private async copyDiagnostics(): Promise<void> {
+    // 复制前重新生成，避免复制到上一次的旧快照。
+    this.buildPreview();
+    if (!this.preview) return;
+    try {
+      await copyDeviceText(this.preview);
+      if (this.open) this.diagnosticsMessage = '排查材料已复制，不含访问令牌与地址。';
+    } catch (_error) {
+      if (this.open) this.diagnosticsMessage = '无法复制排查材料，请重新预览后再试。';
     }
   }
 
@@ -118,6 +354,36 @@ export struct ConnectionStatusPage {
     }.width('100%').padding(14).borderRadius(14).backgroundColor($r('app.color.surface'))
   }
 
+  @Builder
+  private diagnosticsPanel() {
+    Column({ space: 10 }) {
+      Text('排查材料').fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
+      Text('反馈或交给 AI 排查用的脱敏摘要：只含版本、连接阶段、耗时、错误类别与统计，不含访问令牌、地址、对话正文或文件路径。')
+        .fontSize(13).fontColor($r('app.color.muted')).width('100%')
+      if (!this.environmentReady) {
+        Text('正在采集本机缓存与通知状态，稍后重新预览可补全。').id('diagnostics_pending')
+          .fontSize(12).fontColor($r('app.color.muted')).width('100%')
+      }
+      Flex({ wrap: FlexWrap.Wrap }) {
+        Button(this.reporting ? '正在生成…' : '预览排查材料').id('preview_diagnostics').type(ButtonType.Normal)
+          .enabled(!this.reporting).margin(4).onClick(() => this.buildPreview())
+        Button('复制排查材料').id('copy_diagnostics').type(ButtonType.Normal)
+          .enabled(!this.reporting).margin(4).onClick(() => { void this.copyDiagnostics(); })
+      }.width('100%')
+      if (this.diagnosticsMessage) {
+        Text(this.diagnosticsMessage).id('diagnostics_feedback').fontSize(14)
+          .fontColor($r('app.color.muted')).width('100%')
+      }
+      if (this.preview) {
+        Scroll() {
+          Text(this.preview).id('diagnostics_preview').fontSize(12).fontFamily('monospace')
+            .fontColor($r('app.color.ink')).width('100%').lineHeight(18).copyOption(CopyOptions.LocalDevice)
+        }.width('100%').height(320).padding(12).backgroundColor($r('app.color.canvas')).borderRadius(12)
+          .scrollable(ScrollDirection.Vertical).scrollBar(BarState.Auto).align(Alignment.TopStart)
+      }
+    }.width('100%').padding(14).borderRadius(14).backgroundColor($r('app.color.surface'))
+  }
+
   build() {
     Scroll() {
       Column({ space: 14 }) {
@@ -129,9 +395,10 @@ export struct ConnectionStatusPage {
           .wordBreak(WordBreak.BREAK_ALL)
         this.details()
         this.events()
+        this.diagnosticsPanel()
         Flex({ wrap: FlexWrap.Wrap }) {
           Button(this.probing ? '正在检测…' : '重新检测').id('probe_connection').type(ButtonType.Normal)
-            .enabled(!this.probing).margin(4).onClick(() => { void this.probe(); })
+            .enabled(!this.probing).margin(4).onClick(() => { void this.probeAndRecord(); })
           if (this.connected) {
             Button(this.syncing ? '正在同步…' : '重新同步').id('resync_connection').type(ButtonType.Normal)
               .enabled(!this.syncing && this.credential !== 'rejected').margin(4).onClick(() => { void this.resync(); })
