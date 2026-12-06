@@ -21,9 +21,11 @@ import {
   readProviderCatalog,
   withSavedDraft
 } from '../services/ModelProviderSettings';
+import { PALETTE_KEY, palette } from '../services/Appearance';
 
 @Component
 export struct ModelProvidersPage {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop @Watch('connectionChanged') connection: Connection = { address: '', token: '' };
   @Prop @Watch('back') backSignal: number = 0;
   onExit: () => void = () => {};
@@ -414,9 +416,9 @@ export struct ModelProvidersPage {
     Column({ space: 7 }) {
       Row({ space: 8 }) {
         Text('●').fontSize(13).fontColor(this.row(provider)?.keyConfigured === true ?
-          $r('app.color.accent') : $r('app.color.muted'))
+          palette(this.paletteId).accent : palette(this.paletteId).muted)
         Text(this.row(provider)?.displayName ?? provider).fontSize(17).fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.ink')).layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontColor(palette(this.paletteId).ink).layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
         Button('编辑').id('edit_provider_' + provider).type(ButtonType.Normal).borderRadius(9).height(30).fontSize(13)
           .enabled(this.writable && !this.saving && (this.row(provider)?.available ?? false))
           .onClick(() => {
@@ -424,45 +426,45 @@ export struct ModelProvidersPage {
             if (row) this.openEditor(row);
           })
       }.width('100%')
-      Text(provider).id('provider_route_' + provider).fontSize(12).fontColor($r('app.color.muted')).width('100%')
+      Text(provider).id('provider_route_' + provider).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
       Row({ space: 8 }) {
         Text(this.row(provider)?.configured === true ? '已配置' : '未配置').fontSize(13)
-          .fontColor(this.row(provider)?.configured === true ? $r('app.color.ink') : $r('app.color.muted'))
+          .fontColor(this.row(provider)?.configured === true ? palette(this.paletteId).ink : palette(this.paletteId).muted)
         if (this.row(provider)?.keyRef) {
           Text(this.row(provider)?.keyConfigured === true ? '密钥已保存' : '未保存密钥').id('provider_key_state_' + provider)
-            .fontSize(13).fontColor($r('app.color.muted'))
+            .fontSize(13).fontColor(palette(this.paletteId).muted)
         }
         if (this.row(provider)?.declared === true) {
-          Text('自定义提供方').fontSize(13).fontColor($r('app.color.muted'))
+          Text('自定义提供方').fontSize(13).fontColor(palette(this.paletteId).muted)
         }
       }.width('100%')
       if ((this.row(provider)?.editBaseURL ?? '').length > 0) {
         Text('API 地址：' + (this.row(provider)?.editBaseURL ?? '')).id('provider_base_url_' + provider)
-          .fontSize(13).fontColor($r('app.color.muted')).width('100%').maxLines(2)
+          .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%').maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       Text((this.row(provider)?.editModels.length ?? 0) > 0 ?
         '自定义模型目录：' + (this.row(provider)?.editModels.length ?? 0) + ' 个' : '模型目录使用提供方默认')
-        .id('provider_models_' + provider).fontSize(13).fontColor($r('app.color.muted')).width('100%')
+        .id('provider_models_' + provider).fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       if (!(this.row(provider)?.available ?? false)) {
-        Text('主机没有提供此提供方的设置命名空间，无法编辑。').fontSize(13).fontColor($r('app.color.muted')).width('100%')
+        Text('主机没有提供此提供方的设置命名空间，无法编辑。').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       }
-    }.width('100%').padding(14).borderRadius(14).backgroundColor($r('app.color.surface'))
+    }.width('100%').padding(14).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
       .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
   private providerList() {
     if (this.loading) {
-      Text('正在读取模型配置…').id('model_providers_loading').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+      Text('正在读取模型配置…').id('model_providers_loading').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
     }
     if (!this.writable) {
       Text('当前主机的模型配置只读，仍可查看提供方与模型目录。').id('model_providers_readonly')
-        .fontSize(14).fontColor($r('app.color.muted')).width('100%')
+        .fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
     }
     if (this.message) {
       Text(this.message).id('model_providers_message').fontSize(14)
-        .fontColor(this.messageOk ? $r('app.color.muted') : $r('app.color.danger')).width('100%')
+        .fontColor(this.messageOk ? palette(this.paletteId).muted : $r('app.color.danger')).width('100%')
         .wordBreak(WordBreak.BREAK_WORD)
     }
     ForEach(this.rows, (row: ModelProviderRow) => {
@@ -471,7 +473,7 @@ export struct ModelProvidersPage {
       String(row.editModels.length) + ':' + row.displayName + ':' + row.editBaseURL)
     if (!this.loading && !this.rows.length) {
       Text('当前 DSH 未声明可配置的模型提供方。').id('model_providers_empty')
-        .fontSize(15).fontColor($r('app.color.muted')).width('100%').padding(14)
+        .fontSize(15).fontColor(palette(this.paletteId).muted).width('100%').padding(14)
     }
   }
 
@@ -479,7 +481,7 @@ export struct ModelProvidersPage {
   private modelCard(modelIndex: number) {
     Column({ space: 7 }) {
       Row({ space: 8 }) {
-        Text('模型 ID').fontSize(13).fontColor($r('app.color.muted')).width(64)
+        Text('模型 ID').fontSize(13).fontColor(palette(this.paletteId).muted).width(64)
         TextInput({ text: this.editModels[modelIndex]?.id ?? '', placeholder: '例如 my-model' })
           .id('model_id_' + modelIndex).layoutWeight(1).enabled(!this.saving).maxLength(200)
           .onChange(value => this.setModelId(modelIndex, value))
@@ -487,13 +489,13 @@ export struct ModelProvidersPage {
           .enabled(!this.saving).onClick(() => this.removeModel(modelIndex))
       }.width('100%')
       Row({ space: 8 }) {
-        Text('名称').fontSize(13).fontColor($r('app.color.muted')).width(64)
+        Text('名称').fontSize(13).fontColor(palette(this.paletteId).muted).width(64)
         TextInput({ text: this.editModels[modelIndex]?.name ?? '', placeholder: '名称（可选）' })
           .id('model_name_' + modelIndex).layoutWeight(1).enabled(!this.saving).maxLength(200)
           .onChange(value => this.setModelName(modelIndex, value))
       }.width('100%')
       Row({ space: 8 }) {
-        Text('思考档位').fontSize(13).fontColor($r('app.color.muted')).layoutWeight(1)
+        Text('思考档位').fontSize(13).fontColor(palette(this.paletteId).muted).layoutWeight(1)
         Button('添加档位').id('add_effort_' + modelIndex).type(ButtonType.Normal).height(30).fontSize(13)
           .enabled(!this.saving && (this.editModels[modelIndex]?.efforts.length ?? 0) < MODEL_REASONING_LIMIT)
           .onClick(() => this.addEffort(modelIndex))
@@ -517,30 +519,30 @@ export struct ModelProvidersPage {
           TextInput({ text: effort.description, placeholder: '说明（可选）' })
             .id('effort_description_' + modelIndex + '_' + effortIndex).width('100%').enabled(!this.saving).maxLength(200)
             .onChange(value => this.setEffortField(modelIndex, effortIndex, 'description', value))
-        }.width('100%').padding(8).borderRadius(9).backgroundColor($r('app.color.canvas'))
+        }.width('100%').padding(8).borderRadius(9).backgroundColor(palette(this.paletteId).canvas)
       }, (effort: ProviderModelEffort, effortIndex: number) => String(effortIndex))
       if ((this.editModels[modelIndex]?.efforts.length ?? 0) > 0) {
-        Text('默认档位').fontSize(13).fontColor($r('app.color.muted')).width('100%')
+        Text('默认档位').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
         Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
           Button('使用提供方默认').id('default_effort_none_' + modelIndex).type(ButtonType.Normal).height(30).fontSize(12)
             .backgroundColor((this.editModels[modelIndex]?.defaultEffort ?? '') === '' ?
-              $r('app.color.bubble') : $r('app.color.canvas'))
+              palette(this.paletteId).bubble : palette(this.paletteId).canvas)
             .accessibilitySelected((this.editModels[modelIndex]?.defaultEffort ?? '') === '')
             .enabled(!this.saving).onClick(() => this.setDefaultEffort(modelIndex, ''))
           ForEach(this.editModels[modelIndex]?.efforts ?? [], (effort: ProviderModelEffort, effortIndex: number) => {
             Button((effort.name || effort.id || '档位 ' + (effortIndex + 1)))
               .id('default_effort_' + modelIndex + '_' + effortIndex).type(ButtonType.Normal).height(30).fontSize(12)
               .backgroundColor((this.editModels[modelIndex]?.defaultEffort ?? '') === effort.id ?
-                $r('app.color.bubble') : $r('app.color.canvas'))
+                palette(this.paletteId).bubble : palette(this.paletteId).canvas)
               .accessibilitySelected((this.editModels[modelIndex]?.defaultEffort ?? '') === effort.id)
               .enabled(!this.saving && !!effort.id)
               .onClick(() => this.setDefaultEffort(modelIndex, effort.id))
           }, (effort: ProviderModelEffort, effortIndex: number) => String(effortIndex) + ':' + effort.id)
         }.width('100%')
       } else {
-        Text('未配置档位，使用提供方默认行为。').fontSize(13).fontColor($r('app.color.muted')).width('100%')
+        Text('未配置档位，使用提供方默认行为。').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       }
-    }.width('100%').padding(12).borderRadius(12).backgroundColor($r('app.color.surface'))
+    }.width('100%').padding(12).borderRadius(12).backgroundColor(palette(this.paletteId).surface)
       .alignItems(HorizontalAlign.Start)
   }
 
@@ -548,7 +550,7 @@ export struct ModelProvidersPage {
   private discoveryPanel() {
     Column({ space: 7 }) {
       Row({ space: 8 }) {
-        Text('发现的模型').fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
+        Text('发现的模型').fontSize(15).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).layoutWeight(1)
         Button('加入选中模型').id('add_selected_candidates').type(ButtonType.Normal).height(30).fontSize(13)
           .enabled(!this.saving && this.selectedCandidates.length > 0).onClick(() => this.addSelected())
       }.width('100%')
@@ -558,14 +560,14 @@ export struct ModelProvidersPage {
             .id('candidate_' + (candidate.id ?? '')).enabled(!this.saving)
             .onChange((value: boolean) => this.toggleCandidate(candidate.id ?? '', value))
           Column({ space: 2 }) {
-            Text(candidate.id ?? '').fontSize(14).fontColor($r('app.color.ink')).width('100%')
+            Text(candidate.id ?? '').fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
             if (candidate.name) {
-              Text(candidate.name).fontSize(12).fontColor($r('app.color.muted')).width('100%')
+              Text(candidate.name).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
             }
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        }.width('100%').padding(6).borderRadius(9).backgroundColor($r('app.color.canvas'))
+        }.width('100%').padding(6).borderRadius(9).backgroundColor(palette(this.paletteId).canvas)
       }, (candidate: DiscoveredModelWire) => candidate.id ?? '')
-    }.width('100%').padding(12).borderRadius(12).backgroundColor($r('app.color.surface'))
+    }.width('100%').padding(12).borderRadius(12).backgroundColor(palette(this.paletteId).surface)
       .alignItems(HorizontalAlign.Start)
   }
 
@@ -575,33 +577,33 @@ export struct ModelProvidersPage {
       Column({ space: 10 }) {
         Row({ space: 8 }) {
           Text(this.currentRow()?.displayName ?? '').fontSize(20).fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.ink')).layoutWeight(1).maxLines(2)
+            .fontColor(palette(this.paletteId).ink).layoutWeight(1).maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.currentRow()?.provider ?? '').fontSize(12).fontColor($r('app.color.muted'))
+          Text(this.currentRow()?.provider ?? '').fontSize(12).fontColor(palette(this.paletteId).muted)
         }.width('100%')
-        Text('编辑模型提供方').fontSize(13).fontColor($r('app.color.muted')).width('100%')
-        Text('API 密钥').fontSize(14).fontColor($r('app.color.ink')).width('100%')
+        Text('编辑模型提供方').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
+        Text('API 密钥').fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
         TextInput({ text: this.keyDraft, placeholder: this.keyPlaceholder() })
           .id('provider_api_key').type(InputType.Password).width('100%').enabled(!this.saving)
           .maxLength(4096).onChange(value => this.keyDraft = value)
-        Text('密钥只写入主机，不会回显已保存值。').fontSize(12).fontColor($r('app.color.muted')).width('100%')
+        Text('密钥只写入主机，不会回显已保存值。').fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
         if ((this.currentRow()?.keyConfigured ?? false) && (this.currentRow()?.keyWritable ?? false)) {
           Button(this.clearKey ? '撤销清除密钥' : '清除已保存的密钥').id('provider_clear_key')
             .type(ButtonType.Normal).height(32).fontSize(13).enabled(!this.saving)
             .onClick(() => { this.clearKey = !this.clearKey; })
         }
-        Text('API 地址').fontSize(14).fontColor($r('app.color.ink')).width('100%')
+        Text('API 地址').fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
         TextInput({ text: this.editBaseURL, placeholder: '提供方默认' }).id('provider_base_url')
           .width('100%').enabled(!this.saving).maxLength(2048)
           .onChange(value => this.editBaseURL = value)
         if (this.currentRow()?.editApi) {
-          Text('协议').fontSize(14).fontColor($r('app.color.ink')).width('100%')
+          Text('协议').fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
           TextInput({ text: this.editApi, placeholder: '提供方协议' }).id('provider_api')
             .width('100%').enabled(!this.saving).maxLength(64)
             .onChange(value => this.editApi = value)
         }
         Row({ space: 8 }) {
-          Text('模型目录').fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
+          Text('模型目录').fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).layoutWeight(1)
           Button(this.discovering ? '获取中…' : '获取可用模型').id('provider_discover')
             .type(ButtonType.Normal).height(32).fontSize(13)
             .enabled(!this.saving && !this.discovering).onClick(() => { void this.discover(); })
@@ -609,25 +611,25 @@ export struct ModelProvidersPage {
             .enabled(!this.saving).onClick(() => this.addModel())
         }.width('100%')
         Text('模型选择器使用以下模型；不修改则使用提供方默认目录。').fontSize(12)
-          .fontColor($r('app.color.muted')).width('100%')
+          .fontColor(palette(this.paletteId).muted).width('100%')
         ForEach(this.editModels, (model: ProviderModel, index: number) => {
           this.modelCard(index)
         }, (model: ProviderModel, index: number) => String(index))
         if (!this.editModels.length) {
-          Text('暂无自定义模型，当前使用提供方默认目录。').fontSize(13).fontColor($r('app.color.muted')).width('100%')
+          Text('暂无自定义模型，当前使用提供方默认目录。').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
         }
         if (this.discovered.length) this.discoveryPanel()
         if (this.message) {
           Text(this.message).id('model_provider_feedback').fontSize(14)
-            .fontColor(this.messageOk ? $r('app.color.muted') : $r('app.color.danger')).width('100%')
+            .fontColor(this.messageOk ? palette(this.paletteId).muted : $r('app.color.danger')).width('100%')
             .wordBreak(WordBreak.BREAK_WORD)
         }
-        Text(this.effectText()).fontSize(12).fontColor($r('app.color.muted')).width('100%')
+        Text(this.effectText()).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
         Row({ space: 10 }) {
           Button('取消').id('cancel_provider_edit').type(ButtonType.Normal).layoutWeight(1)
             .enabled(!this.saving).onClick(() => this.cancelEdit())
           Button(this.saving ? '保存中…' : '保存').id('save_provider').layoutWeight(1)
-            .backgroundColor($r('app.color.accent')).enabled(!this.saving && this.writable)
+            .backgroundColor(palette(this.paletteId).accent).enabled(!this.saving && this.writable)
             .onClick(() => { void this.save(); })
         }.width('100%')
       }.width('100%').alignItems(HorizontalAlign.Start)
@@ -639,12 +641,12 @@ export struct ModelProvidersPage {
       Row({ space: 10 }) {
         Button('返回').id('close_model_providers').type(ButtonType.Normal).borderRadius(12)
           .enabled(!this.saving).onClick(() => this.back())
-        Text('模型与提供方').fontSize(23).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
+        Text('模型与提供方').fontSize(23).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).layoutWeight(1)
         Button('刷新').id('reload_model_providers').type(ButtonType.Normal).borderRadius(12)
           .enabled(!this.saving && !this.loading && !this.editorProvider).onClick(() => { void this.reload(); })
       }.width('100%')
       Text('配置当前主机的模型提供方；API 密钥只写入主机，不在本机保存。').fontSize(13)
-        .fontColor($r('app.color.muted')).width('100%')
+        .fontColor(palette(this.paletteId).muted).width('100%')
       Scroll() {
         Column({ space: 12 }) {
           if (this.editorProvider && this.currentRow()) this.editor()

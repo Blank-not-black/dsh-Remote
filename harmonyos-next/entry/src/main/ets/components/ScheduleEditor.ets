@@ -1,9 +1,11 @@
 import { i18n } from '@kit.LocalizationKit';
 import { ScheduleChoice, ScheduleDraft, SchedulePatch, ScheduleTask, scheduleDraft, schedulePatch,
   scheduleRules, scheduleTargets } from '../services/HostSchedule';
+import { PALETTE_KEY, palette } from '../services/Appearance';
 
 @Component
 export struct ScheduleEditor {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop task?: ScheduleTask = undefined;
   @Prop sessions: ScheduleChoice[] = [];
   @Prop workspaces: ScheduleChoice[] = [];
@@ -61,7 +63,7 @@ export struct ScheduleEditor {
 
   @Builder
   private label(value: string) {
-    Text(value).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+    Text(value).fontSize(15).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
   }
 
   build() {
@@ -112,9 +114,9 @@ export struct ScheduleEditor {
       }
       Row({ space: 8 }) {
         Button('取消').id('cancel_schedule_editor').type(ButtonType.Normal).enabled(!this.locked).onClick(() => this.onCancel())
-        Button('保存到主机').id('save_schedule').backgroundColor($r('app.color.accent'))
+        Button('保存到主机').id('save_schedule').backgroundColor(palette(this.paletteId).accent)
           .enabled(!this.locked).onClick(() => this.save())
       }.width('100%')
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(14).backgroundColor($r('app.color.surface')).borderRadius(16)
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(14).backgroundColor(palette(this.paletteId).surface).borderRadius(16)
   }
 }

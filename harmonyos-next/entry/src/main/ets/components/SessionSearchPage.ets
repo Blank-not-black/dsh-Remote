@@ -3,6 +3,7 @@ import { Gateway, GatewayError } from '../services/Gateway';
 import { CatalogWorkspace, catalogWorkspace } from '../services/SessionCatalog';
 import { SEARCH_QUERY_LIMIT, SearchCatalogEntry, SearchMemory, SearchRecord, SearchResult, UNGROUPED_SEARCH,
   mergeSearch, searchFailure, searchQueryError } from '../services/SessionSearch';
+import { PALETTE_KEY, palette } from '../services/Appearance';
 
 interface WorkspaceChoice {
   key: string;
@@ -11,6 +12,7 @@ interface WorkspaceChoice {
 
 @Component
 export struct SessionSearchPage {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   connection?: Connection;
   @Link memory: SearchMemory;
   @Prop catalog: SearchCatalogEntry[] = [];
@@ -144,17 +146,17 @@ export struct SessionSearchPage {
   private resultRow(result: SearchResult) {
     Button({ type: ButtonType.Normal, stateEffect: true }) {
       Column({ space: 6 }) {
-        Text(result.title).fontColor($r('app.color.ink')).fontSize(17).fontWeight(FontWeight.Medium)
+        Text(result.title).fontColor(palette(this.paletteId).ink).fontSize(17).fontWeight(FontWeight.Medium)
           .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(this.label(result)).fontColor($r('app.color.muted')).fontSize(13).maxLines(2)
+        Text(this.label(result)).fontColor(palette(this.paletteId).muted).fontSize(13).maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         if (result.snippet) {
-          Text(result.snippet).fontColor($r('app.color.ink')).fontSize(15)
+          Text(result.snippet).fontColor(palette(this.paletteId).ink).fontSize(15)
             .maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
       }.width('100%').alignItems(HorizontalAlign.Start)
     }.id('search_result_' + result.sessionId).width('100%').borderRadius(12).padding(13)
-      .backgroundColor($r('app.color.bubble')).enabled(!this.opening && !this.loading)
+      .backgroundColor(palette(this.paletteId).bubble).enabled(!this.opening && !this.loading)
       .onClick(() => { void this.open(result); })
   }
 
@@ -162,13 +164,13 @@ export struct SessionSearchPage {
     Column({ space: 13 }) {
       Row({ space: 8 }) {
         Button('返回').id('close_session_search').type(ButtonType.Normal).onClick(() => this.onExit())
-        Text('搜索会话').fontSize(23).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
+        Text('搜索会话').fontSize(23).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).layoutWeight(1)
       }.width('100%')
       Row({ space: 8 }) {
         TextInput({ text: this.draft, placeholder: '标题、会话 ID 或正文关键词' }).id('session_search_query')
           .maxLength(SEARCH_QUERY_LIMIT).layoutWeight(1).enterKeyType(EnterKeyType.Search)
           .enabled(!this.opening).onChange(value => this.change(value)).onSubmit(() => { void this.search(); })
-        Button(this.loading ? '搜索中…' : '搜索').id('submit_session_search').backgroundColor($r('app.color.accent'))
+        Button(this.loading ? '搜索中…' : '搜索').id('submit_session_search').backgroundColor(palette(this.paletteId).accent)
           .enabled(!!this.draft.trim() && !this.loading && !this.opening).onClick(() => { void this.search(); })
       }.width('100%')
       Row({ space: 8 }) {
@@ -188,16 +190,16 @@ export struct SessionSearchPage {
       }.width('100%')
       if (this.loading || this.opening || this.feedback || this.record?.message) {
         Text(this.loading ? '正在搜索主机正文…' : this.opening ? '正在打开会话…' : this.feedback || this.record?.message)
-          .id('session_search_status').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+          .id('session_search_status').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
       }
       if (this.record?.status === 'unavailable' && this.results().length) {
-        Text('本机已加载的标题和会话 ID 匹配').id('session_search_local').fontSize(13).fontColor($r('app.color.muted'))
+        Text('本机已加载的标题和会话 ID 匹配').id('session_search_local').fontSize(13).fontColor(palette(this.paletteId).muted)
       }
       if (this.record?.status === 'ready' && !this.results().length) {
-        Text('当前筛选条件下没有匹配会话。').id('session_search_empty').fontSize(14).fontColor($r('app.color.muted'))
+        Text('当前筛选条件下没有匹配会话。').id('session_search_empty').fontSize(14).fontColor(palette(this.paletteId).muted)
       }
       if (this.record?.reply?.hasMore) {
-        Text('主机还有匹配结果，可缩小关键词范围。').id('session_search_more').fontSize(13).fontColor($r('app.color.muted'))
+        Text('主机还有匹配结果，可缩小关键词范围。').id('session_search_more').fontSize(13).fontColor(palette(this.paletteId).muted)
       }
       List({ space: 8 }) {
         ForEach(this.results(), (result: SearchResult) => {

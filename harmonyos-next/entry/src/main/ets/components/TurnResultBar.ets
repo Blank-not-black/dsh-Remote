@@ -1,9 +1,11 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { TurnResult } from '../services/TurnBranches';
 import { copyDeviceText } from '../services/Clipboard';
+import { PALETTE_KEY, palette } from '../services/Appearance';
 
 @Component
 export struct TurnResultBar {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop result?: TurnResult = undefined;
   @Prop copyText: string = '';
   @Prop expanded: boolean = false;
@@ -75,15 +77,15 @@ export struct TurnResultBar {
   @Builder
   private breakdown() {
     if (this.result?.usage.totalTokens === undefined) {
-      Text('主机未提供该回合的用量。').fontSize(13).fontColor($r('app.color.muted'))
+      Text('主机未提供该回合的用量。').fontSize(13).fontColor(palette(this.paletteId).muted)
     } else {
       Column({ space: 5 }) {
-        Text('输入 ' + this.count(this.result?.usage.inputTokens)).fontSize(13).fontColor($r('app.color.ink'))
-        Text('输出 ' + this.count(this.result?.usage.outputTokens)).fontSize(13).fontColor($r('app.color.ink'))
-        Text('缓存读取 ' + this.count(this.result?.usage.cacheReadTokens)).fontSize(13).fontColor($r('app.color.ink'))
-        Text('缓存写入 ' + this.count(this.result?.usage.cacheWriteTokens)).fontSize(13).fontColor($r('app.color.ink'))
+        Text('输入 ' + this.count(this.result?.usage.inputTokens)).fontSize(13).fontColor(palette(this.paletteId).ink)
+        Text('输出 ' + this.count(this.result?.usage.outputTokens)).fontSize(13).fontColor(palette(this.paletteId).ink)
+        Text('缓存读取 ' + this.count(this.result?.usage.cacheReadTokens)).fontSize(13).fontColor(palette(this.paletteId).ink)
+        Text('缓存写入 ' + this.count(this.result?.usage.cacheWriteTokens)).fontSize(13).fontColor(palette(this.paletteId).ink)
         if (this.result?.breakdownPartial) {
-          Text('此处显示已取得的用量明细。').fontSize(13).fontColor($r('app.color.muted'))
+          Text('此处显示已取得的用量明细。').fontSize(13).fontColor(palette(this.paletteId).muted)
         }
       }.id('turn_breakdown_' + this.result?.atSeq).width('100%').alignItems(HorizontalAlign.Start)
     }
@@ -92,12 +94,12 @@ export struct TurnResultBar {
   build() {
     Column({ space: 8 }) {
       Text(this.result?.endedAt === undefined ? '结束时间未知' : '结束 ' + new Date(this.result.endedAt).toLocaleString())
-        .id('turn_end_time_' + this.result?.atSeq).fontSize(13).fontColor($r('app.color.muted'))
+        .id('turn_end_time_' + this.result?.atSeq).fontSize(13).fontColor(palette(this.paletteId).muted)
       this.actionRow()
       if (this.expanded) {
         this.breakdown()
       }
     }.id('turn_result_' + this.result?.atSeq).alignItems(HorizontalAlign.Start)
-      .width('91%').constraintSize({ maxWidth: 580 }).padding(12).borderRadius(14).backgroundColor($r('app.color.surface'))
+      .width('91%').constraintSize({ maxWidth: 580 }).padding(12).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
   }
 }

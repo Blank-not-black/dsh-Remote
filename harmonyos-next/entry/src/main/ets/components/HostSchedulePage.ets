@@ -2,6 +2,7 @@ import { Gateway, GatewayError } from '../services/Gateway';
 import { ScheduleChoice, ScheduleDelivery, ScheduleEdit, ScheduleOutcome, SchedulePatch, ScheduleReference,
   ScheduleTask, deliveryStatus, scheduleDraft, scheduleRules, scheduleStatus, scheduleTargets } from '../services/HostSchedule';
 import { ScheduleEditor } from './ScheduleEditor';
+import { PALETTE_KEY, palette } from '../services/Appearance';
 
 const PAGE_SIZE: number = 15;
 type ScheduleAction = 'run' | 'toggle' | 'delete';
@@ -18,6 +19,7 @@ interface DeliveryRow {
 
 @Component
 export struct HostSchedulePage {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   gateway?: Gateway;
   @Prop sessions: ScheduleChoice[] = [];
   @Prop workspaces: ScheduleChoice[] = [];
@@ -399,15 +401,15 @@ export struct HostSchedulePage {
   @Builder
   private taskRow(task: ScheduleTask) {
     Column({ space: 8 }) {
-      Text(task.title).fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+      Text(task.title).fontSize(18).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
       Text(scheduleStatus(task.status) + ' · ' + (scheduleRules.find(row => row.value === task.kind)?.label ?? task.kind ?? ''))
-        .fontSize(14).fontColor($r('app.color.muted'))
+        .fontSize(14).fontColor(palette(this.paletteId).muted)
       if (task.status === 'active' && task.scheduledAt) {
-        Text('下次触发 ' + this.time(task.scheduledAt) + '（本机时间）').fontSize(13).fontColor($r('app.color.muted'))
+        Text('下次触发 ' + this.time(task.scheduledAt) + '（本机时间）').fontSize(13).fontColor(palette(this.paletteId).muted)
       }
-      Text(this.target(task)).fontSize(13).fontColor($r('app.color.muted')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+      Text(this.target(task)).fontSize(13).fontColor(palette(this.paletteId).muted).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       if (task.prompt) {
-        Text(task.prompt).fontSize(14).fontColor($r('app.color.ink')).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(task.prompt).fontSize(14).fontColor(palette(this.paletteId).ink).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       Flex({ wrap: FlexWrap.Wrap }) {
         Button('详情').id('schedule_detail_' + task.id).type(ButtonType.Normal).enabled(!this.busy)
@@ -425,29 +427,29 @@ export struct HostSchedulePage {
         Button('删除').id('delete_schedule_' + task.id).type(ButtonType.Normal).enabled(this.canWrite())
           .onClick(() => this.action(task, 'delete'))
       }.width('100%')
-    }.width('100%').padding(12).alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.surface')).borderRadius(14)
+    }.width('100%').padding(12).alignItems(HorizontalAlign.Start).backgroundColor(palette(this.paletteId).surface).borderRadius(14)
   }
 
   @Builder
   private details(task: ScheduleTask) {
     Scroll() {
       Column({ space: 14 }) {
-        Text(task.title).fontSize(21).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+        Text(task.title).fontSize(21).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
         Text(scheduleStatus(task.status) + ' · ' + (scheduleRules.find(row => row.value === task.kind)?.label ?? task.kind ?? ''))
-          .fontSize(15).fontColor($r('app.color.muted'))
-        Text(this.rule(task)).id('schedule_detail_rule').fontSize(15).fontColor($r('app.color.ink'))
+          .fontSize(15).fontColor(palette(this.paletteId).muted)
+        Text(this.rule(task)).id('schedule_detail_rule').fontSize(15).fontColor(palette(this.paletteId).ink)
         if (task.weekdays?.length) {
-          Text('星期 ' + task.weekdays?.join('、')).fontSize(15).fontColor($r('app.color.muted'))
+          Text('星期 ' + task.weekdays?.join('、')).fontSize(15).fontColor(palette(this.paletteId).muted)
         }
         if (task.timeZone) {
-          Text(task.timeZone).fontSize(15).fontColor($r('app.color.muted'))
+          Text(task.timeZone).fontSize(15).fontColor(palette(this.paletteId).muted)
         }
         if (task.status === 'active' && task.scheduledAt) {
-          Text('下次触发 ' + this.time(task.scheduledAt) + '（本机时间）').fontSize(14).fontColor($r('app.color.muted'))
+          Text('下次触发 ' + this.time(task.scheduledAt) + '（本机时间）').fontSize(14).fontColor(palette(this.paletteId).muted)
         }
-        Text(this.target(task)).fontSize(15).fontColor($r('app.color.muted'))
-        Text('任务内容').fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-        Text(task.prompt ?? '').id('schedule_detail_prompt').fontSize(16).fontColor($r('app.color.ink'))
+        Text(this.target(task)).fontSize(15).fontColor(palette(this.paletteId).muted)
+        Text('任务内容').fontSize(17).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+        Text(task.prompt ?? '').id('schedule_detail_prompt').fontSize(16).fontColor(palette(this.paletteId).ink)
           .copyOption(CopyOptions.LocalDevice)
         Row({ space: 8 }) {
           Button('投递历史').id('schedule_detail_history').type(ButtonType.Normal).enabled(!this.busy)
@@ -455,14 +457,14 @@ export struct HostSchedulePage {
           Button('编辑').id('schedule_detail_edit').type(ButtonType.Normal).enabled(this.canWrite())
             .onClick(() => { void this.openEditor(task); })
         }.width('100%')
-      }.width('100%').padding(14).alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.surface')).borderRadius(14)
+      }.width('100%').padding(14).alignItems(HorizontalAlign.Start).backgroundColor(palette(this.paletteId).surface).borderRadius(14)
     }.width('100%').layoutWeight(1).align(Alignment.Top)
   }
 
   @Builder
   private catalog() {
     if (!this.tasks.length && this.loaded) {
-      Text('主机暂无自动化任务。').fontSize(15).fontColor($r('app.color.muted'))
+      Text('主机暂无自动化任务。').fontSize(15).fontColor(palette(this.paletteId).muted)
     }
     List({ space: 8 }) {
       ForEach(this.tasks, (task: ScheduleTask) => {
@@ -476,7 +478,7 @@ export struct HostSchedulePage {
       Row({ space: 8 }) {
         Button('上一页').id('schedule_prev').type(ButtonType.Normal).enabled(!this.loading && !this.busy && this.pageOffset > 0)
           .onClick(() => { void this.loadList(this.pageOffset - PAGE_SIZE); })
-        Text(String(this.pageOffset / PAGE_SIZE + 1) + ' / ' + Math.ceil(this.total / PAGE_SIZE)).fontColor($r('app.color.muted'))
+        Text(String(this.pageOffset / PAGE_SIZE + 1) + ' / ' + Math.ceil(this.total / PAGE_SIZE)).fontColor(palette(this.paletteId).muted)
         Button('下一页').id('schedule_next').type(ButtonType.Normal)
           .enabled(!this.loading && !this.busy && this.pageOffset + PAGE_SIZE < this.total)
           .onClick(() => { void this.loadList(this.pageOffset + PAGE_SIZE); })
@@ -486,26 +488,26 @@ export struct HostSchedulePage {
 
   @Builder
   private history() {
-    Text(this.historyTask?.title ?? '').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-    Text('投递表示消息已写入会话收件箱。').fontSize(14).fontColor($r('app.color.muted'))
+    Text(this.historyTask?.title ?? '').fontSize(18).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+    Text('投递表示消息已写入会话收件箱。').fontSize(14).fontColor(palette(this.paletteId).muted)
     if (this.historyError || this.historyPartial) {
-      Text(this.historyError || '更早的记录已清理或不可用。').fontSize(14).fontColor($r('app.color.muted'))
+      Text(this.historyError || '更早的记录已清理或不可用。').fontSize(14).fontColor(palette(this.paletteId).muted)
     }
     if (this.historyBusy) {
-      Text('正在读取投递记录…').fontSize(14).fontColor($r('app.color.muted'))
+      Text('正在读取投递记录…').fontSize(14).fontColor(palette(this.paletteId).muted)
     } else if (this.deliveries.length === 0 && !this.historyError) {
-      Text('暂无已保存的投递记录。').fontSize(14).fontColor($r('app.color.muted'))
+      Text('暂无已保存的投递记录。').fontSize(14).fontColor(palette(this.paletteId).muted)
     }
     List({ space: 8 }) {
       ForEach(this.deliveries, (row: DeliveryRow) => {
         ListItem() {
           Column({ space: 8 }) {
             Text(deliveryStatus(row.state)).id('schedule_execution_' + row.record.messageId)
-              .fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+              .fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
             Text('计划 ' + this.time(row.record.scheduledAt) + '\n投递 ' + this.time(row.record.deliveredAt))
-              .fontSize(13).fontColor($r('app.color.muted'))
+              .fontSize(13).fontColor(palette(this.paletteId).muted)
             if (typeof row.record.prompt === 'string') {
-              Text(row.record.prompt).fontSize(14).fontColor($r('app.color.ink')).copyOption(CopyOptions.LocalDevice)
+              Text(row.record.prompt).fontSize(14).fontColor(palette(this.paletteId).ink).copyOption(CopyOptions.LocalDevice)
             }
             Row({ space: 8 }) {
               Button('核对执行').id('check_delivery_' + row.record.messageId).type(ButtonType.Normal)
@@ -513,7 +515,7 @@ export struct HostSchedulePage {
               Button('打开会话').id('open_delivery_' + row.record.messageId).type(ButtonType.Normal)
                 .enabled(!!row.record.targetSessionId && !this.busy).onClick(() => this.onOpenSession(row.record.targetSessionId ?? ''))
             }.width('100%')
-          }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(14).backgroundColor($r('app.color.surface'))
+          }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
         }
       }, (row: DeliveryRow) => row.record.messageId + ':' + row.state)
     }.width('100%').layoutWeight(1)
@@ -525,13 +527,13 @@ export struct HostSchedulePage {
 
   @Builder
   private confirm() {
-    Text(this.confirmation?.task.title ?? '').fontSize(19).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+    Text(this.confirmation?.task.title ?? '').fontSize(19).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
     Text(this.confirmation?.action === 'delete' ? '删除任务及其保存的投递记录。已投递的会话消息会保留。' :
-      '请求主机立即向任务目标投递一次。').fontSize(15).fontColor($r('app.color.muted'))
+      '请求主机立即向任务目标投递一次。').fontSize(15).fontColor(palette(this.paletteId).muted)
     Row({ space: 8 }) {
       Button('取消').id('cancel_schedule_action').type(ButtonType.Normal).onClick(() => this.confirmation = undefined)
       Button(this.confirmation?.action === 'delete' ? '确认删除' : '确认投递').id('confirm_schedule_action')
-        .backgroundColor($r('app.color.accent')).enabled(this.canWrite()).onClick(() => this.confirmAction())
+        .backgroundColor(palette(this.paletteId).accent).enabled(this.canWrite()).onClick(() => this.confirmAction())
     }
   }
 
@@ -541,15 +543,15 @@ export struct HostSchedulePage {
         Button('返回').id('schedule_back').type(ButtonType.Normal).enabled(!this.busy).onClick(() => this.back())
         Text(this.historyTask ? '投递历史' : this.editing ? this.editorTask ? '编辑任务' : '新建任务' :
           this.detailsTask ? '任务详情' : '自动化')
-          .fontSize(23).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
+          .fontSize(23).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).layoutWeight(1)
         Button(this.loading || this.busy ? '正在核对…' : '刷新').id('refresh_schedule').type(ButtonType.Normal)
           .enabled(!this.loading && !this.busy && !this.historyBusy).onClick(() => { void this.refresh(true); })
       }.width('100%')
       if (this.error || this.feedback) {
-        Text(this.error || this.feedback).id('schedule_feedback').fontSize(14).fontColor($r('app.color.ink'))
+        Text(this.error || this.feedback).id('schedule_feedback').fontSize(14).fontColor(palette(this.paletteId).ink)
       }
       if (this.reference) {
-        Text('有一次提交待核对。').id('schedule_pending').fontSize(14).fontColor($r('app.color.muted'))
+        Text('有一次提交待核对。').id('schedule_pending').fontSize(14).fontColor(palette(this.paletteId).muted)
         if (this.allowRelease) {
           Button('已核对主机状态').id('release_schedule').type(ButtonType.Normal).enabled(!this.loading && !this.busy)
             .onClick(() => { void this.release(); })
@@ -557,7 +559,7 @@ export struct HostSchedulePage {
       } else if (this.loaded && (!this.checkpointReady || this.writable !== true)) {
         Text(!this.checkpointReady ? '设备暂时无法保存操作回执，仅可查看。' :
           this.writable === false ? '此设备仅可查看自动化。' : '暂时无法确认设备写入权限。')
-          .id('schedule_read_only').fontSize(14).fontColor($r('app.color.muted'))
+          .id('schedule_read_only').fontSize(14).fontColor(palette(this.paletteId).muted)
       }
       if (this.confirmation) {
         this.confirm()
@@ -571,8 +573,8 @@ export struct HostSchedulePage {
       } else if (this.detailsTask) {
         this.details(this.detailsTask)
       } else {
-        Text('由 DSH 主机调度。关闭应用后，运行中的主机会继续调度。').fontSize(14).fontColor($r('app.color.muted'))
-        Button('新建任务').id('create_schedule').backgroundColor($r('app.color.accent')).enabled(this.canWrite())
+        Text('由 DSH 主机调度。关闭应用后，运行中的主机会继续调度。').fontSize(14).fontColor(palette(this.paletteId).muted)
+        Button('新建任务').id('create_schedule').backgroundColor(palette(this.paletteId).accent).enabled(this.canWrite())
           .onClick(() => { void this.openEditor(); })
         this.catalog()
       }

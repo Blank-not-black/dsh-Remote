@@ -208,7 +208,8 @@ test('HarmonyOS GenUI keeps hostile model strings as inert text and never normal
 
 test('HarmonyOS GenUI component stays on system ArkUI and adds no third-party dependency', () => {
   const imports = [...component.matchAll(/^import .* from '([^']+)'/gm)].map(match => match[1])
-  assert.deepEqual(imports.sort(), ['../services/Clipboard', '../services/GenUi'])
+  // 皮肤/配色改造后 GenUiView 通过本工程 Appearance 服务取色；仍是本地模块，不是第三方依赖。
+  assert.deepEqual(imports.sort(), ['../services/Appearance', '../services/Clipboard', '../services/GenUi'])
   for (const file of ['harmonyos-next/oh-package.json5', 'harmonyos-next/entry/oh-package.json5']) {
     assert.deepEqual(JSON.parse(read(file)).dependencies, {}, file)
   }

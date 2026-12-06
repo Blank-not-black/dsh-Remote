@@ -5,9 +5,11 @@ import { copyDeviceText } from '../services/Clipboard';
 import { isGenUiFence } from '../services/GenUi';
 import { GenUiView } from './GenUiView';
 import { DshUiPreviewView } from './DshUiPreviewView';
+import { PALETTE_KEY, palette } from '../services/Appearance';
 
 @Component
 struct MarkdownCode {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop @Watch('refreshPreview') source: string = '';
   @Prop @Watch('refreshPreview') language: string = '';
   @Prop @Watch('refreshPreview') info: string = '';
@@ -86,11 +88,11 @@ struct MarkdownCode {
     Column() {
       Row() {
         Text(this.headerName()).fontSize(12).fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.muted')).layoutWeight(1)
+          .fontColor(palette(this.paletteId).muted).layoutWeight(1)
         if (this.preview !== undefined) {
           Button(this.showSource ? '预览' : '源码').id(this.copyId + '_view').type(ButtonType.Normal)
             .height(44).constraintSize({ minWidth: 44 }).borderRadius(8).fontSize(12)
-            .backgroundColor(Color.Transparent).fontColor($r('app.color.accent'))
+            .backgroundColor(Color.Transparent).fontColor(palette(this.paletteId).accentText)
             .onClick(() => {
               this.showSource = !this.showSource;
             })
@@ -98,28 +100,29 @@ struct MarkdownCode {
         if (this.copyEnabled && this.source) {
           Button(this.feedback || '复制').id(this.copyId).type(ButtonType.Normal)
             .height(44).constraintSize({ minWidth: 44 }).borderRadius(8).fontSize(12)
-            .backgroundColor(Color.Transparent).fontColor($r('app.color.ink'))
+            .backgroundColor(Color.Transparent).fontColor(palette(this.paletteId).ink)
             .enabled(!this.copying).onClick(() => { void this.copy(); })
         }
       }.width('100%').padding({ left: 10, right: 4 }).constraintSize({ minHeight: 32 })
-      Divider().color($r('app.color.bubble'))
+      Divider().color(palette(this.paletteId).bubble)
       if (this.preview !== undefined && !this.showSource) {
         Column() {
           DshUiPreviewView({ blocks: this.preview.blocks, sourceKind: this.preview.source })
         }.width('100%').padding(10)
       } else {
         Scroll() {
-          Text(this.source).fontSize(13).fontFamily('monospace').fontColor($r('app.color.ink'))
+          Text(this.source).fontSize(13).fontFamily('monospace').fontColor(palette(this.paletteId).ink)
             .lineHeight(20).padding(10).copyOption(CopyOptions.LocalDevice)
             .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%').align(Alignment.TopStart)
       }
-    }.width('100%').borderRadius(10).clip(true).backgroundColor($r('app.color.canvas'))
+    }.width('100%').borderRadius(10).clip(true).backgroundColor(palette(this.paletteId).canvas)
   }
 }
 
 @Component
 export struct MarkdownView {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop @Watch('updateBlocks') source: string = '';
   @Prop streaming: boolean = false;
   /**
@@ -174,13 +177,13 @@ export struct MarkdownView {
     Text() {
       ForEach(parts, (part: InlinePart) => {
         if (part.href) {
-          Span(part.text).fontColor($r('app.color.ink'))
+          Span(part.text).fontColor(palette(this.paletteId).ink)
             .fontWeight(part.bold ? FontWeight.Bold : weight)
             .fontStyle(part.italic ? FontStyle.Italic : FontStyle.Normal)
             .decoration({ type: TextDecorationType.Underline })
             .onClick(() => { if (part.href) void this.openLink(part.href); })
         } else if (part.code) {
-          Span(part.text).fontFamily('monospace').textBackgroundStyle({ color: $r('app.color.canvas'), radius: 3 })
+          Span(part.text).fontFamily('monospace').textBackgroundStyle({ color: palette(this.paletteId).canvas, radius: 3 })
         } else {
           Span(part.text).fontWeight(part.bold ? FontWeight.Bold : weight)
             .fontStyle(part.italic ? FontStyle.Italic : FontStyle.Normal)
@@ -188,7 +191,7 @@ export struct MarkdownView {
         }
       }, (part: InlinePart, index: number) => index + ':' + part.text + ':' + (part.href ?? '') + ':' +
         String(part.bold) + String(part.italic) + String(part.strike) + String(part.code))
-    }.fontSize(size).fontWeight(weight).fontColor($r('app.color.ink')).textAlign(alignment).width('100%')
+    }.fontSize(size).fontWeight(weight).fontColor(palette(this.paletteId).ink).textAlign(alignment).width('100%')
       .wordBreak(WordBreak.BREAK_WORD).lineHeight(size + 7).copyOption(CopyOptions.LocalDevice)
       .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
   }
@@ -202,10 +205,10 @@ export struct MarkdownView {
             ForEach(row, (cell: MarkdownCell, column: number) => {
               Column() {
                 this.rich(cell.parts, 13, rowIndex === 0 ? FontWeight.Medium : FontWeight.Normal, this.cellAlign(cell))
-              }.width(136).padding(8).border({ width: { right: 1 }, color: $r('app.color.bubble') })
+              }.width(136).padding(8).border({ width: { right: 1 }, color: palette(this.paletteId).bubble })
             }, (cell: MarkdownCell, column: number) => String(column))
-          }.alignItems(VerticalAlign.Top).backgroundColor(rowIndex === 0 ? $r('app.color.bubble') : $r('app.color.canvas'))
-            .border({ width: { bottom: 1 }, color: $r('app.color.bubble') })
+          }.alignItems(VerticalAlign.Top).backgroundColor(rowIndex === 0 ? palette(this.paletteId).bubble : palette(this.paletteId).canvas)
+            .border({ width: { bottom: 1 }, color: palette(this.paletteId).bubble })
         }, (row: MarkdownCell[], rowIndex: number) => String(rowIndex))
       }.alignItems(HorizontalAlign.Start)
     }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%').align(Alignment.TopStart)
@@ -215,7 +218,7 @@ export struct MarkdownView {
   build() {
     Column({ space: 8 }) {
       if (this.blocks[0]?.kind === 'plain') {
-        Text(this.source).fontSize(16).fontColor($r('app.color.ink')).width('100%')
+        Text(this.source).fontSize(16).fontColor(palette(this.paletteId).ink).width('100%')
           .wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
           .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
       } else {
@@ -232,14 +235,14 @@ export struct MarkdownView {
           } else if (item.kind === 'table') {
             this.table(item.rows ?? [])
           } else if (item.kind === 'rule') {
-            Divider().color($r('app.color.muted')).width('100%')
+            Divider().color(palette(this.paletteId).muted).width('100%')
           } else if (item.kind === 'quote') {
             Column() {
               this.rich(item.parts, 15, FontWeight.Normal)
-            }.width('100%').padding({ left: 10 }).border({ width: { left: 3 }, color: $r('app.color.accent') })
+            }.width('100%').padding({ left: 10 }).border({ width: { left: 3 }, color: palette(this.paletteId).accent })
           } else if (item.kind === 'list') {
             Row({ space: 8 }) {
-              Text(item.marker ?? '•').fontSize(15).fontColor($r('app.color.muted'))
+              Text(item.marker ?? '•').fontSize(15).fontColor(palette(this.paletteId).muted)
               Column() {
                 this.rich(item.parts, 15, FontWeight.Normal)
               }.layoutWeight(1)

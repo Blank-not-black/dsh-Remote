@@ -1,6 +1,7 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { GOAL_TEXT_LIMIT, GoalAction, GoalMutation, GoalPhase, GoalProjection, GoalWrite,
   canChangeGoal, goalOutcomeMatches } from '../services/SessionGoals';
+import { PALETTE_KEY, palette } from '../services/Appearance';
 
 function phaseLabel(phase: GoalPhase): string {
   switch (phase) {
@@ -13,6 +14,7 @@ function phaseLabel(phase: GoalPhase): string {
 
 @Component
 export struct SessionGoalPage {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop @Watch('observeEditor') projection?: GoalProjection = undefined;
   @Prop pending?: GoalWrite = undefined;
   @Prop readOnly: boolean = false;
@@ -66,14 +68,14 @@ export struct SessionGoalPage {
   private editForm() {
     Column({ space: 8 }) {
       Text(this.editor?.action === 'create' ? '目标内容' : '修改目标内容').fontSize(16).fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.ink'))
+        .fontColor(palette(this.paletteId).ink)
       TextArea({ text: this.draft, placeholder: '输入目标' }).id('goal_objective')
         .maxLength(GOAL_TEXT_LIMIT).constraintSize({ minHeight: 120, maxHeight: 210 })
         .enabled(!this.pending && !this.readOnly).onChange(value => this.draft = value)
       Row({ space: 8 }) {
         Button('取消').type(ButtonType.Normal).onClick(() => { this.editor = undefined; this.draft = ''; })
         Button(this.editor?.action === 'create' ? '创建目标' : '保存目标').id('submit_goal')
-          .backgroundColor($r('app.color.accent'))
+          .backgroundColor(palette(this.paletteId).accent)
           .enabled(!this.readOnly && !this.pending && !this.refreshing && this.editorInput() !== undefined &&
             canChangeGoal(this.projection, this.editorInput()!))
           .onClick(() => {
@@ -88,7 +90,7 @@ export struct SessionGoalPage {
   private confirmForm() {
     Column({ space: 8 }) {
       Text(this.confirmation?.action === 'clear' ? '清除当前目标？' : '将当前目标标为完成？')
-        .id('goal_confirmation').fontSize(16).fontColor($r('app.color.ink'))
+        .id('goal_confirmation').fontSize(16).fontColor(palette(this.paletteId).ink)
       Row({ space: 8 }) {
         Button('取消').type(ButtonType.Normal).id('cancel_goal_action').onClick(() => this.confirmation = undefined)
         Button(this.confirmation?.action === 'clear' ? '确认清除' : '确认完成').id('confirm_goal_action')
@@ -133,7 +135,7 @@ export struct SessionGoalPage {
     Column({ space: 14 }) {
       Row({ space: 10 }) {
         Button('返回').type(ButtonType.Normal).id('close_goals').onClick(() => this.onExit())
-        Text('会话目标').fontSize(23).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
+        Text('会话目标').fontSize(23).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).layoutWeight(1)
         Button(this.refreshing ? '刷新中…' : '刷新').type(ButtonType.Normal).id('refresh_goal')
           .enabled(!this.refreshing && this.pending?.state !== 'sending' && this.pending?.state !== 'checking')
           .onClick(() => this.onRefresh())
@@ -142,18 +144,18 @@ export struct SessionGoalPage {
         Column({ space: 12 }) {
           if (this.projection?.goal) {
             Text(phaseLabel(this.projection!.goal!.phase)).id('goal_phase').fontSize(15).fontWeight(FontWeight.Medium)
-              .fontColor(this.projection?.goal?.phase === 'blocked' ? $r('app.color.danger') : $r('app.color.muted'))
+              .fontColor(this.projection?.goal?.phase === 'blocked' ? $r('app.color.danger') : palette(this.paletteId).muted)
             Text(this.projection?.goal?.objective).id('goal_current_objective').width('100%').fontSize(17)
-              .fontColor($r('app.color.ink')).copyOption(CopyOptions.LocalDevice)
+              .fontColor(palette(this.paletteId).ink).copyOption(CopyOptions.LocalDevice)
             if (this.projection?.goal?.phase === 'blocked' && this.projection?.goal?.blockedReason) {
-              Text(this.projection?.goal?.blockedReason).id('goal_blocked_reason').fontSize(14).fontColor($r('app.color.muted'))
+              Text(this.projection?.goal?.blockedReason).id('goal_blocked_reason').fontSize(14).fontColor(palette(this.paletteId).muted)
             }
           } else {
             Text(this.projection ? '当前没有目标。' : '主机暂未返回目标状态。').id('goal_empty')
-              .fontSize(15).fontColor($r('app.color.muted'))
+              .fontSize(15).fontColor(palette(this.paletteId).muted)
           }
           if (this.message) {
-            Text(this.message).id('goal_feedback').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+            Text(this.message).id('goal_feedback').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
           }
           if (this.pending) {
             if (this.pending?.state === 'unknown') {
@@ -163,10 +165,10 @@ export struct SessionGoalPage {
                 Button('已核对，恢复操作').id('release_goal').type(ButtonType.Normal).onClick(() => this.onRelease())
               }
             } else {
-              Text('正在确认主机目标…').id('goal_pending').fontSize(14).fontColor($r('app.color.muted'))
+              Text('正在确认主机目标…').id('goal_pending').fontSize(14).fontColor(palette(this.paletteId).muted)
             }
             if (this.pending?.operationId) {
-              Text('操作编号 ' + this.pending?.operationId).fontSize(12).fontColor($r('app.color.muted'))
+              Text('操作编号 ' + this.pending?.operationId).fontSize(12).fontColor(palette(this.paletteId).muted)
             }
           }
           if (!this.readOnly && this.projection) {

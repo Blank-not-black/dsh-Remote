@@ -8,11 +8,13 @@ import { PLUGIN_BATCH_LIMIT, PLUGIN_BATCH_NAME, PluginAction, PluginBatchOffer, 
   pluginName, pluginPhaseLabel, pluginRevision, pluginSelfUpdate, pluginTargetResults, pluginText, pluginVersion, requiresPluginPlan,
   validPluginPlan } from '../services/Plugins';
 import { MarkdownView } from './MarkdownView';
+import { PALETTE_KEY, palette } from '../services/Appearance';
 
 type PluginTab = 'installed' | 'market' | 'jobs';
 
 @Component
 export struct PluginCenterPage {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop connection: Connection = { address: '', token: '' };
   @Prop @Watch('back') backSignal: number = 0;
   onExit: () => void = () => {};
@@ -553,8 +555,8 @@ export struct PluginCenterPage {
   @Builder
   private tabButton(tab: PluginTab, title: string) {
     Button(title).id('plugin_tab_' + tab).type(ButtonType.Normal).layoutWeight(1)
-      .backgroundColor(this.tab === tab ? $r('app.color.accent') : $r('app.color.surface'))
-      .fontColor(this.tab === tab ? Color.White : $r('app.color.ink'))
+      .backgroundColor(this.tab === tab ? palette(this.paletteId).accent : palette(this.paletteId).surface)
+      .fontColor(this.tab === tab ? Color.White : palette(this.paletteId).ink)
       .accessibilitySelected(this.tab === tab).onClick(() => this.chooseTab(tab))
   }
 
@@ -562,14 +564,14 @@ export struct PluginCenterPage {
   private installedCard(item: PluginItem) {
     Column({ space: 6 }) {
       Text(pluginText(item.displayName) || item.name).fontSize(17).fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.ink')).width('100%')
+        .fontColor(palette(this.paletteId).ink).width('100%')
       Text(item.name + (pluginText(item.version) ? ' · ' + pluginText(item.version) : '')).fontSize(13)
-        .fontColor($r('app.color.muted')).wordBreak(WordBreak.BREAK_ALL).width('100%')
+        .fontColor(palette(this.paletteId).muted).wordBreak(WordBreak.BREAK_ALL).width('100%')
       if (pluginText(item.description)) {
-        Text(pluginText(item.description)).fontSize(14).fontColor($r('app.color.ink')).width('100%')
+        Text(pluginText(item.description)).fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
       }
       Text((item.enabled ? '已配置启用' : '已配置停用') + ' · ' + this.runtimeLabel(item))
-        .fontSize(13).fontColor($r('app.color.muted')).width('100%')
+        .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       Flex({ wrap: FlexWrap.Wrap }) {
         if (pluginName(item.name)) {
           Button('详情').id('plugin_details_' + item.name).type(ButtonType.Normal).height(34).margin(3)
@@ -584,7 +586,7 @@ export struct PluginCenterPage {
             .onClick(() => { void this.begin('remove', item.name); })
         }
       }.width('100%')
-    }.width('100%').padding(12).borderRadius(12).backgroundColor($r('app.color.surface')).alignItems(HorizontalAlign.Start)
+    }.width('100%').padding(12).borderRadius(12).backgroundColor(palette(this.paletteId).surface).alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -597,7 +599,7 @@ export struct PluginCenterPage {
     TextInput({ text: this.filter, placeholder: '筛选已安装插件' }).id('plugin_filter').maxLength(80)
       .onChange(value => this.filter = value)
     if (this.state && !this.filteredItems().length) {
-      Text('没有匹配的已安装插件。').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+      Text('没有匹配的已安装插件。').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
     }
     ForEach(this.filteredItems(), (item: PluginItem) => {
       this.installedCard(item)
@@ -609,7 +611,7 @@ export struct PluginCenterPage {
         ForEach(this.state?.runtime ?? [], (row: RuntimePlugin) => {
           if (row?.name) {
             Text(pluginText(row.name) + ' · ' + pluginPhaseLabel(row.phase))
-              .fontSize(13).fontColor($r('app.color.muted')).width('100%').wordBreak(WordBreak.BREAK_ALL)
+              .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%').wordBreak(WordBreak.BREAK_ALL)
           }
         }, (row: RuntimePlugin) => (row?.id ?? '') + ':' + row?.name + ':' + row?.phase)
       }
@@ -620,7 +622,7 @@ export struct PluginCenterPage {
   private legacyLockNotice() {
     if (this.state?.recovery) {
       Text(pluginText(this.state.recovery.reason) || '主机有旧插件任务锁待人工核对。')
-        .fontSize(14).fontColor($r('app.color.muted')).width('100%')
+        .fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
       Button('核对旧任务锁').id('plugin_lock_open').type(ButtonType.Normal)
         .enabled(this.canReviewLock()).onClick(() => this.openLockReview())
     }
@@ -629,10 +631,10 @@ export struct PluginCenterPage {
   @Builder
   private legacyLockConfirmation() {
     if (this.lockReview) {
-      Text('解除旧任务锁').fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).width('100%')
+      Text('解除旧任务锁').fontSize(20).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).width('100%')
       Text('请在主机确认安装或卸载进程已经退出。解除锁定会保留当前文件和备份。')
-        .fontSize(15).fontColor($r('app.color.ink')).width('100%')
-      Text(this.lockReview.profile + ' · ' + this.lockReview.id).fontSize(14).fontColor($r('app.color.muted'))
+        .fontSize(15).fontColor(palette(this.paletteId).ink).width('100%')
+      Text(this.lockReview.profile + ' · ' + this.lockReview.id).fontSize(14).fontColor(palette(this.paletteId).muted)
         .width('100%').wordBreak(WordBreak.BREAK_ALL)
       Row({ space: 8 }) {
         Button('取消').id('plugin_lock_cancel').type(ButtonType.Normal).enabled(!this.submitting)
@@ -646,16 +648,16 @@ export struct PluginCenterPage {
 
   @Builder
   private batchUpdates() {
-    Text('批量更新').fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).width('100%')
+    Text('批量更新').fontSize(20).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).width('100%')
     if (this.batchChecking) {
-      Text(this.batchProgress).id('plugin_batch_progress').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+      Text(this.batchProgress).id('plugin_batch_progress').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
       Button('取消检查').id('plugin_batch_cancel').type(ButtonType.Normal).onClick(() => this.closeBatch())
     } else {
       if (this.batchError) {
         Text(this.batchError).id('plugin_batch_error').fontSize(14).fontColor($r('app.color.danger')).width('100%')
       } else {
         Text(this.batchOffers.length ? '已选 ' + this.batchSelected.length + ' / ' + this.batchOffers.length :
-          '没有可批量更新的插件。').id('plugin_batch_selection').fontSize(15).fontColor($r('app.color.ink')).width('100%')
+          '没有可批量更新的插件。').id('plugin_batch_selection').fontSize(15).fontColor(palette(this.paletteId).ink).width('100%')
       }
       ForEach(this.batchOffers, (row: PluginBatchOffer) => {
         Row({ space: 10 }) {
@@ -663,7 +665,7 @@ export struct PluginCenterPage {
             .id('plugin_batch_pick_' + row.name).accessibilityText('更新 ' + row.name)
             .enabled(!this.submitting).onChange(value => this.setBatchSelected(row.name, value))
           Text(row.name + ' · ' + row.fromVersion + ' → ' + row.version).fontSize(14)
-            .fontColor($r('app.color.ink')).layoutWeight(1).wordBreak(WordBreak.BREAK_ALL)
+            .fontColor(palette(this.paletteId).ink).layoutWeight(1).wordBreak(WordBreak.BREAK_ALL)
         }.width('100%')
       }, (row: PluginBatchOffer) => row.name)
       Row({ space: 8 }) {
@@ -679,7 +681,7 @@ export struct PluginCenterPage {
           .id('plugin_batch_skipped').type(ButtonType.Normal).onClick(() => this.showBatchSkipped = !this.showBatchSkipped)
         if (this.showBatchSkipped) {
           ForEach(this.batchSkipped, (row: string) => {
-            Text(row).fontSize(13).fontColor($r('app.color.muted')).width('100%').wordBreak(WordBreak.BREAK_ALL)
+            Text(row).fontSize(13).fontColor(palette(this.paletteId).muted).width('100%').wordBreak(WordBreak.BREAK_ALL)
           }, (row: string, index: number) => index + ':' + row)
         }
       }
@@ -707,36 +709,36 @@ export struct PluginCenterPage {
         .enabled(!!this.activeIndex).onClick(() => { void this.searchMarket(false); })
     }.width('100%')
     if (this.searching) {
-      Text('正在查询市场…').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+      Text('正在查询市场…').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
     }
     if (this.marketStatus) {
-      Text(this.marketStatus).id('plugin_market_status').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+      Text(this.marketStatus).id('plugin_market_status').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
     }
     if (!this.indexes.length && !this.searching) {
       Button('重读市场索引').type(ButtonType.Normal).onClick(() => { void this.loadMarketIndexes(); })
     }
     ForEach(this.marketItems, (row: PluginMarketItem) => {
       Column({ space: 6 }) {
-        Text(pluginLocalized(row.title) || row.name).fontSize(17).fontColor($r('app.color.ink')).width('100%')
+        Text(pluginLocalized(row.title) || row.name).fontSize(17).fontColor(palette(this.paletteId).ink).width('100%')
         Text(row.name + (row.version ? ' · ' + row.version : '')).fontSize(13)
-          .fontColor($r('app.color.muted')).width('100%').wordBreak(WordBreak.BREAK_ALL)
+          .fontColor(palette(this.paletteId).muted).width('100%').wordBreak(WordBreak.BREAK_ALL)
         if (pluginLocalized(row.description)) {
-          Text(pluginLocalized(row.description)).fontSize(14).fontColor($r('app.color.ink')).width('100%')
+          Text(pluginLocalized(row.description)).fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
         }
         if (row.compatibility?.compatible === false) {
-          Text('需要其他 DSH 版本').fontSize(13).fontColor($r('app.color.muted')).width('100%')
+          Text('需要其他 DSH 版本').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
         }
         Button('查看版本').id('plugin_market_item_' + row.name).type(ButtonType.Normal).height(34).onClick(() => {
           void this.openDetails(row.name, pluginVersion(row.version) ? row.version ?? 'latest' : 'latest',
             row.installSupported === true && row.compatibility?.compatible !== false && pluginVersion(row.version));
         })
-      }.width('100%').padding(12).borderRadius(12).backgroundColor($r('app.color.surface')).alignItems(HorizontalAlign.Start)
+      }.width('100%').padding(12).borderRadius(12).backgroundColor(palette(this.paletteId).surface).alignItems(HorizontalAlign.Start)
     }, (row: PluginMarketItem) => row.name + ':' + row.version)
     if (this.marketOffset !== undefined) {
       Button('加载更多').id('plugin_market_more').type(ButtonType.Normal).enabled(!this.searching)
         .onClick(() => { void this.searchMarket(true); })
     }
-    Text('按包名查询').fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
+    Text('按包名查询').fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
     TextInput({ text: this.packageName, placeholder: '包名，例如 package-name' }).id('plugin_exact_name').maxLength(214)
       .onChange(value => this.packageName = value)
     Row({ space: 6 }) {
@@ -755,34 +757,34 @@ export struct PluginCenterPage {
     if (this.pending) {
       Column({ space: 8 }) {
         Text('待核对任务 ' + this.pending.intent.id).id('plugin_pending').fontSize(14)
-          .fontColor($r('app.color.ink')).width('100%').wordBreak(WordBreak.BREAK_ALL)
+          .fontColor(palette(this.paletteId).ink).width('100%').wordBreak(WordBreak.BREAK_ALL)
         Button('重试同一请求').id('plugin_retry_ticket').type(ButtonType.Normal)
           .enabled(this.ready && this.fresh && this.state?.writable === true && this.state.profile === this.pending.profile &&
             !this.submitting).onClick(() => { if (this.pending) void this.submit(this.pending, false); })
-      }.width('100%').padding(12).borderRadius(12).backgroundColor($r('app.color.surface')).alignItems(HorizontalAlign.Start)
+      }.width('100%').padding(12).borderRadius(12).backgroundColor(palette(this.paletteId).surface).alignItems(HorizontalAlign.Start)
     }
     if (!this.state?.operations.length) {
-      Text('主机暂无插件操作记录。').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+      Text('主机暂无插件操作记录。').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
     }
     ForEach(this.state?.operations ?? [], (job: PluginJob) => {
       Column({ space: 6 }) {
         Text(job.name === PLUGIN_BATCH_NAME ? pluginActionLabel(job.action) :
           pluginActionLabel(job.action) + ' ' + job.name + (job.version ? ' · ' + job.version : ''))
-          .fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
+          .fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
         Text(pluginPhaseLabel(job.phase)).id('plugin_job_' + job.id)
-          .fontSize(14).fontColor($r('app.color.muted')).width('100%')
-        if (pluginText(job.message)) Text(pluginText(job.message, 1000)).fontSize(14).fontColor($r('app.color.ink')).width('100%')
+          .fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
+        if (pluginText(job.message)) Text(pluginText(job.message, 1000)).fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
         ForEach(pluginTargetResults(job), (row: PluginTargetResult) => {
           Text(row.name + ' · ' + row.fromVersion + ' → ' + row.version + ' · ' + pluginPhaseLabel(row.phase) +
             (pluginText(row.message) ? ' · ' + pluginText(row.message) : ''))
-            .id('plugin_batch_result_' + row.name).fontSize(13).fontColor($r('app.color.muted'))
+            .id('plugin_batch_result_' + row.name).fontSize(13).fontColor(palette(this.paletteId).muted)
             .width('100%').wordBreak(WordBreak.BREAK_ALL)
         }, (row: PluginTargetResult) => row.name + ':' + row.phase + ':' + row.message)
         if (pluginText(job.log)) {
           Button(this.expandedJob === job.id ? '收起日志' : '展开日志').type(ButtonType.Normal).height(34)
             .onClick(() => this.expandedJob = this.expandedJob === job.id ? '' : job.id)
           if (this.expandedJob === job.id) {
-            Text(pluginText(job.log, 4000)).fontSize(12).fontColor($r('app.color.muted')).width('100%')
+            Text(pluginText(job.log, 4000)).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
               .wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
           }
         }
@@ -790,25 +792,25 @@ export struct PluginCenterPage {
           Button('恢复更新前状态').id('plugin_restore_' + job.id).type(ButtonType.Normal).height(34)
             .enabled(this.canManage()).onClick(() => { void this.begin('restore', job.name, undefined, job.id); })
         }
-      }.width('100%').padding(12).borderRadius(12).backgroundColor($r('app.color.surface')).alignItems(HorizontalAlign.Start)
+      }.width('100%').padding(12).borderRadius(12).backgroundColor(palette(this.paletteId).surface).alignItems(HorizontalAlign.Start)
     }, (job: PluginJob) => job.id + ':' + job.phase + ':' + job.canRestore + ':' + job.message + ':' + job.log?.length +
       ':' + pluginTargetResults(job).map(row => row.name + ':' + row.phase + ':' + row.message).join('|'))
   }
 
   @Builder
   private details() {
-    if (this.detailLoading) Text('正在读取插件详情…').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+    if (this.detailLoading) Text('正在读取插件详情…').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
     if (this.detailError) Text(this.detailError).fontSize(14).fontColor($r('app.color.danger')).width('100%')
     if (this.detail) {
-      Text(this.detail.name).fontSize(20).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+      Text(this.detail.name).fontSize(20).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
         .width('100%').wordBreak(WordBreak.BREAK_ALL)
       Text('版本 ' + this.detail.version).id('plugin_detail_version').fontSize(14)
-        .fontColor($r('app.color.muted')).width('100%')
+        .fontColor(palette(this.paletteId).muted).width('100%')
       if (pluginText(this.detail.description)) {
-        Text(pluginText(this.detail.description, 2000)).fontSize(15).fontColor($r('app.color.ink')).width('100%')
+        Text(pluginText(this.detail.description, 2000)).fontSize(15).fontColor(palette(this.paletteId).ink).width('100%')
       }
       if (this.detail.bundle !== true) {
-        Text('此版本未声明 DSH 插件。').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+        Text('此版本未声明 DSH 插件。').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
       }
       if (this.canApplyDetails()) {
         Button('预检' + pluginActionLabel(this.detailAction())).id('plugin_begin_version').type(ButtonType.Normal).onClick(() => {
@@ -819,13 +821,13 @@ export struct PluginCenterPage {
         .enabled(!this.readmeLoading).onClick(() => { void this.loadReadme(); })
       if (this.readme) {
         if (this.readme.available && typeof this.readme.content === 'string') {
-          Text('包级 README').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+          Text('包级 README').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
           // 第三方 README 与 Web 插件中心一致（richContent: false）：GenUI 与旧只读预览都关闭，保留源码。
           MarkdownView({ source: this.readme.content.slice(0, 100000), viewId: 'plugin_readme_body',
             richContent: false })
-          if (this.readme.truncated) Text('较长的说明已截断。').fontSize(13).fontColor($r('app.color.muted')).width('100%')
+          if (this.readme.truncated) Text('较长的说明已截断。').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
         } else {
-          Text('此包暂无 README。').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+          Text('此包暂无 README。').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
         }
       }
     }
@@ -835,29 +837,29 @@ export struct PluginCenterPage {
   private confirmation() {
     if (this.review) {
       Text('确认' + pluginActionLabel(this.review.intent.action)).fontSize(20).fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.ink')).width('100%')
+        .fontColor(palette(this.paletteId).ink).width('100%')
       Text((this.review.intent.action === 'update-all' ? '共 ' + (this.review.intent.targets?.length ?? 0) + ' 个插件' :
         this.review.intent.name + (this.review.intent.version ? ' · ' + this.review.intent.version : '')) +
-        ' · ' + this.review.profile).fontSize(15).fontColor($r('app.color.ink')).width('100%')
-      Text('配置修改在重启 DSH 后生效。').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+        ' · ' + this.review.profile).fontSize(15).fontColor(palette(this.paletteId).ink).width('100%')
+      Text('配置修改在重启 DSH 后生效。').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
       if (pluginSelfUpdate(this.review.intent)) {
         Text('这是主机 Remote 插件的更新，重启期间连接可能短暂中断。').fontSize(14)
-          .fontColor($r('app.color.muted')).width('100%')
+          .fontColor(palette(this.paletteId).muted).width('100%')
       }
       if (this.review.intent.action === 'restore') {
         Text(this.review.intent.name === PLUGIN_BATCH_NAME ? '恢复备份会撤销整批更新，包括已完成的项目。' :
-          '恢复该任务开始前备份的插件及配置。').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+          '恢复该任务开始前备份的插件及配置。').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
       }
       if (this.preflighting) {
         Text('正在检查版本和主机发布年龄规则…').id('plugin_preflighting').fontSize(14)
-          .fontColor($r('app.color.muted')).width('100%')
+          .fontColor(palette(this.paletteId).muted).width('100%')
       }
       if (this.plan) {
         if (this.review.intent.action === 'update-all') {
-          Text('主机按顺序执行，遇到失败会停止后续项目。').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+          Text('主机按顺序执行，遇到失败会停止后续项目。').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
           ForEach(this.plan.targets ?? [], (row: PluginBatchOffer) => {
             Text(row.name + ' · ' + row.fromVersion + ' → ' + row.version).id('plugin_batch_plan_' + row.name)
-              .fontSize(14).fontColor($r('app.color.ink')).width('100%').wordBreak(WordBreak.BREAK_ALL)
+              .fontSize(14).fontColor(palette(this.paletteId).ink).width('100%').wordBreak(WordBreak.BREAK_ALL)
           }, (row: PluginBatchOffer) => row.name)
         }
         if (this.plan.baselineWarning) {
@@ -865,18 +867,18 @@ export struct PluginCenterPage {
         }
         if (this.needsConsent()) {
           Text('发布年龄要求 ' + this.plan.minutes + ' 分钟').fontSize(15).fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.ink')).width('100%')
+            .fontColor(palette(this.paletteId).ink).width('100%')
           ForEach(this.plan.blockers, (row: PluginBlocker) => {
             Text(row.name + '@' + row.version + ' · 可用时间 ' + new Date(row.eligibleAt).toLocaleString())
-              .fontSize(13).fontColor($r('app.color.ink')).width('100%').wordBreak(WordBreak.BREAK_ALL)
+              .fontSize(13).fontColor(palette(this.paletteId).ink).width('100%').wordBreak(WordBreak.BREAK_ALL)
           }, (row: PluginBlocker) => row.name + '@' + row.version)
           ForEach(this.plan.ruleChanges, (rule: string, index: number) => {
-            Text(rule).fontSize(13).fontColor($r('app.color.muted')).width('100%').wordBreak(WordBreak.BREAK_ALL)
+            Text(rule).fontSize(13).fontColor(palette(this.paletteId).muted).width('100%').wordBreak(WordBreak.BREAK_ALL)
           }, (rule: string, index: number) => String(index) + ':' + rule)
           Row({ space: 8 }) {
             Toggle({ type: ToggleType.Checkbox, isOn: this.consent }).id('plugin_policy_consent')
               .accessibilityText('批准列出的精确版本豁免与规则调整').onChange(value => this.consent = value)
-            Text('批准列出的精确版本豁免与规则调整').fontSize(14).fontColor($r('app.color.ink')).layoutWeight(1)
+            Text('批准列出的精确版本豁免与规则调整').fontSize(14).fontColor(palette(this.paletteId).ink).layoutWeight(1)
           }.width('100%')
         }
       }
@@ -891,20 +893,20 @@ export struct PluginCenterPage {
     Column({ space: 12 }) {
       Row({ space: 10 }) {
         Button('返回').id('plugin_back').type(ButtonType.Normal).onClick(() => this.back())
-        Text('主机插件').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
+        Text('主机插件').fontSize(24).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).layoutWeight(1)
         Button('刷新').id('plugin_refresh').type(ButtonType.Normal).enabled(!this.reading)
           .onClick(() => { this.status = ''; void this.refresh(); })
       }.width('100%')
       if (this.state) {
         Text((this.state.profile || '当前主机') + (this.state.writable ? '' : ' · 只读'))
-          .id('plugin_profile').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+          .id('plugin_profile').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
         if (this.state.pendingRestart) {
-          Text('有插件改动待重启 DSH 生效。').id('plugin_restart_needed').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+          Text('有插件改动待重启 DSH 生效。').id('plugin_restart_needed').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
         }
       } else if (this.reading) {
-        Text('正在读取主机插件…').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+        Text('正在读取主机插件…').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
       }
-      if (this.status) Text(this.status).id('plugin_status').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+      if (this.status) Text(this.status).id('plugin_status').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
       if (!this.detailOpen && !this.review && !this.batchOpen && !this.lockReview) {
         Row({ space: 6 }) {
           this.tabButton('installed', '已安装')

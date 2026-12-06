@@ -1,9 +1,11 @@
 import { Connection } from '../services/ConnectionStore';
 import { Gateway, GatewayError } from '../services/Gateway';
 import { ChangeDiff, ChangeFile, ChangeLine, ChangeSummary, TurnChange, changeFileStatus } from '../services/TurnChanges';
+import { PALETTE_KEY, palette } from '../services/Appearance';
 
 @Component
 export struct TurnChangesPage {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   connection: Connection = { address: '', token: '' };
   sessionId: string = '';
   @Prop @Watch('receiveChanges') changes: TurnChange[] = [];
@@ -137,8 +139,8 @@ export struct TurnChangesPage {
     switch (row.kind) {
       case 'add': return $r('app.color.diff_add');
       case 'remove': return $r('app.color.diff_remove');
-      case 'hunk': return $r('app.color.bubble');
-      default: return $r('app.color.surface');
+      case 'hunk': return palette(this.paletteId).bubble;
+      default: return palette(this.paletteId).surface;
     }
   }
 
@@ -148,7 +150,7 @@ export struct TurnChangesPage {
       ForEach(this.changes, (item: TurnChange) => {
         ListItem() {
           Button('第 ' + item.turn + ' 回合').id('change_turn_' + item.turn).type(ButtonType.Normal)
-            .width('100%').fontColor($r('app.color.ink')).backgroundColor($r('app.color.surface'))
+            .width('100%').fontColor(palette(this.paletteId).ink).backgroundColor(palette(this.paletteId).surface)
             .onClick(() => { void this.loadSummary(item); })
         }
       }, (item: TurnChange): string => String(item.seq))
@@ -159,23 +161,23 @@ export struct TurnChangesPage {
   private files() {
     if (this.summary) {
       Text(this.summary.total + ' 个文件 · +' + this.summary.added + ' / −' + this.summary.deleted)
-        .id('change_totals').fontSize(16).fontColor($r('app.color.ink'))
+        .id('change_totals').fontSize(16).fontColor(palette(this.paletteId).ink)
       if (this.summary.total > this.summary.files.length) {
-        Text('此处显示 ' + this.summary.files.length + ' 个文件。').fontSize(14).fontColor($r('app.color.muted'))
+        Text('此处显示 ' + this.summary.files.length + ' 个文件。').fontSize(14).fontColor(palette(this.paletteId).muted)
       } else if (!this.summary.total) {
-        Text('主机快照中没有改动。').fontSize(15).fontColor($r('app.color.muted'))
+        Text('主机快照中没有改动。').fontSize(15).fontColor(palette(this.paletteId).muted)
       }
       List({ space: 8 }) {
         ForEach(this.summary.files, (file: ChangeFile) => {
           ListItem() {
             Button({ type: ButtonType.Normal, stateEffect: true }) {
               Column({ space: 4 }) {
-                Text(file.label).fontSize(16).fontColor($r('app.color.ink')).width('100%')
+                Text(file.label).fontSize(16).fontColor(palette(this.paletteId).ink).width('100%')
                   .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).wordBreak(WordBreak.BREAK_ALL)
                 Text(file.binary ? '二进制文件' : file.oversized ? '文件过大' : '+' + file.added + ' / −' + file.deleted)
-                  .fontSize(14).fontColor($r('app.color.muted'))
+                  .fontSize(14).fontColor(palette(this.paletteId).muted)
               }.width('100%').alignItems(HorizontalAlign.Start).padding(12)
-            }.id('change_file_' + file.index).width('100%').backgroundColor($r('app.color.surface')).borderRadius(12)
+            }.id('change_file_' + file.index).width('100%').backgroundColor(palette(this.paletteId).surface).borderRadius(12)
               .onClick(() => { void this.loadFile(file); })
           }
         }, (file: ChangeFile): string => String(file.index) + ':' + file.path)
@@ -185,21 +187,21 @@ export struct TurnChangesPage {
 
   @Builder
   private comparison() {
-    Text(this.file?.label ?? '').fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+    Text(this.file?.label ?? '').fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
       .width('100%').wordBreak(WordBreak.BREAK_ALL).maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis })
       .copyOption(CopyOptions.LocalDevice)
     if (this.fileLabel()) {
-      Text(this.fileLabel()).id('change_file_kind').fontSize(14).fontColor($r('app.color.muted'))
+      Text(this.fileLabel()).id('change_file_kind').fontSize(14).fontColor(palette(this.paletteId).muted)
     }
     if (this.diff?.coarse) {
-      Text('主机以整文件替换的方式显示对比。').fontSize(14).fontColor($r('app.color.muted'))
+      Text('主机以整文件替换的方式显示对比。').fontSize(14).fontColor(palette(this.paletteId).muted)
     }
     if (this.diff?.limited) {
       Text('对比内容较长，此处只展示部分行或字符。').id('change_diff_limited')
-        .fontSize(14).fontColor($r('app.color.muted'))
+        .fontSize(14).fontColor(palette(this.paletteId).muted)
     }
     if (this.diff && this.diff.kind !== 'binary' && this.diff.kind !== 'oversized' && !this.diff.rows.length) {
-      Text('主机未返回文本行差异。').fontSize(14).fontColor($r('app.color.muted'))
+      Text('主机未返回文本行差异。').fontSize(14).fontColor(palette(this.paletteId).muted)
     }
     if (this.diff?.rows?.length) {
       List({ space: 1 }) {
@@ -208,14 +210,14 @@ export struct TurnChangesPage {
             Row({ space: 8 }) {
               if (row.kind !== 'hunk') {
                 Text(row.oldNo === undefined ? '' : String(row.oldNo)).width(42).textAlign(TextAlign.End)
-                  .fontSize(12).fontColor($r('app.color.muted')).fontFamily('monospace')
+                  .fontSize(12).fontColor(palette(this.paletteId).muted).fontFamily('monospace')
                   .accessibilityText(row.oldNo === undefined ? '' : '旧行号 ' + row.oldNo)
                 Text(row.newNo === undefined ? '' : String(row.newNo)).width(42).textAlign(TextAlign.End)
-                  .fontSize(12).fontColor($r('app.color.muted')).fontFamily('monospace')
+                  .fontSize(12).fontColor(palette(this.paletteId).muted).fontFamily('monospace')
                   .accessibilityText(row.newNo === undefined ? '' : '新行号 ' + row.newNo)
               }
               Text(row.text).id('change_line_' + index).fontFamily('monospace').fontSize(14)
-                .layoutWeight(1).fontColor($r('app.color.ink')).wordBreak(WordBreak.BREAK_ALL)
+                .layoutWeight(1).fontColor(palette(this.paletteId).ink).wordBreak(WordBreak.BREAK_ALL)
                 .copyOption(CopyOptions.LocalDevice)
             }.width('100%').padding({ left: 6, right: 8, top: 5, bottom: 5 })
               .backgroundColor(this.rowBackground(row)).alignItems(VerticalAlign.Top)
@@ -230,7 +232,7 @@ export struct TurnChangesPage {
       Row({ space: 8 }) {
         Button('返回').id('turn_changes_back').type(ButtonType.Normal).onClick(() => this.back())
         Text(this.selected ? '第 ' + this.selected.turn + ' 回合' : '回合改动')
-          .fontSize(23).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink')).layoutWeight(1)
+          .fontSize(23).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).layoutWeight(1)
         if (this.selected && !this.file?.binary && !this.file?.oversized) {
           Button('刷新').id('refresh_turn_changes').type(ButtonType.Normal)
             .enabled(!this.waiting).onClick(() => this.refresh())
@@ -238,7 +240,7 @@ export struct TurnChangesPage {
       }.width('100%')
       if (this.waiting || this.problem) {
         Text(this.waiting ? '正在读取主机快照…' : this.problem).id('turn_changes_status')
-          .fontSize(15).fontColor(this.problem ? $r('app.color.danger') : $r('app.color.muted'))
+          .fontSize(15).fontColor(this.problem ? $r('app.color.danger') : palette(this.paletteId).muted)
       }
       if (this.file) {
         this.comparison()

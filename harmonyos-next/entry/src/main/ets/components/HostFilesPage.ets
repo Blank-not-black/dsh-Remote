@@ -10,11 +10,13 @@ import { HostDirectory, HostFileEntry, HostFileLink, HostFileSelection, HostPrev
 import { MarkdownView } from './MarkdownView';
 import { previewImageBytes } from '../services/ChatImages';
 import { BackgroundFileTransfer, FileTransferKind, FileTransferSupport, transferSupportLabel } from '../services/BackgroundFileTransfer';
+import { PALETTE_KEY, palette } from '../services/Appearance';
 
 const DELIVERY_IMAGE_BYTES = 8 * 1024 * 1024;
 
 @Component
 export struct HostFilesPage {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop connection: Connection = { address: '', token: '' };
   @Prop initialPath: string = '';
   @Prop initialFile?: HostFileLink = undefined;
@@ -300,14 +302,14 @@ export struct HostFilesPage {
 
   @Builder
   private uploadPanel() {
-    Text(this.uploadName).fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
+    Text(this.uploadName).fontSize(18).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
       .wordBreak(WordBreak.BREAK_WORD)
     if (this.uploadBusy && !this.uploadCleaning) {
       this.transferSupport()
       Text(this.uploadPhase === 'preparing' ? '正在准备并校验…' :
         this.uploadPhase === 'finishing' ? '主机正在核对并保存…' :
           fileSizeText(this.uploadOffset) + ' / ' + fileSizeText(this.uploadTotal))
-        .fontSize(14).fontColor($r('app.color.muted')).width('100%')
+        .fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
       if (this.uploadPhase !== 'finishing') {
         Progress({ value: this.uploadTotal ? 100 * this.uploadOffset / this.uploadTotal : 0, total: 100,
           type: ProgressType.Linear }).width('100%')
@@ -317,7 +319,7 @@ export struct HostFilesPage {
     Row({ space: 8 }) {
       if (!this.uploadDiscardOnly) {
         Button(this.uploadStarted ? '继续上传' : '上传到此目录').id('confirm_host_upload')
-          .backgroundColor($r('app.color.accent')).enabled(!this.uploadBusy).onClick(() => { void this.sendUpload(); })
+          .backgroundColor(palette(this.paletteId).accent).enabled(!this.uploadBusy).onClick(() => { void this.sendUpload(); })
       }
       Button(this.uploadCleaning ? '正在清理…' : this.uploadDiscardOnly ? '重试清理' : '取消上传')
         .id('cancel_host_upload').type(ButtonType.Normal)
@@ -330,7 +332,7 @@ export struct HostFilesPage {
   private transferSupport() {
     if (this.backgroundSupport !== 'idle') {
       Text(transferSupportLabel(this.backgroundSupport)).id('host_file_background').fontSize(13)
-        .fontColor($r('app.color.muted')).width('100%')
+        .fontColor(palette(this.paletteId).muted).width('100%')
     }
   }
 
@@ -410,14 +412,14 @@ export struct HostFilesPage {
   @Builder
   private status() {
     if (this.message) {
-      Text(this.message).id('host_files_status').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+      Text(this.message).id('host_files_status').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
     }
   }
 
   @Builder
   private folder() {
     if (this.directory) {
-      Text(this.directory.path).id('host_directory_path').fontSize(14).fontColor($r('app.color.muted'))
+      Text(this.directory.path).id('host_directory_path').fontSize(14).fontColor(palette(this.paletteId).muted)
         .wordBreak(WordBreak.BREAK_ALL).width('100%')
       if (this.uploadName) {
         this.uploadPanel()
@@ -427,7 +429,7 @@ export struct HostFilesPage {
     } else {
       this.status()
       if (this.loading) {
-        Text('正在读取目录…').fontSize(14).fontColor($r('app.color.muted'))
+        Text('正在读取目录…').fontSize(14).fontColor(palette(this.paletteId).muted)
       } else {
         Button('重试').type(ButtonType.Normal).onClick(() => { void this.openDirectory('', []); })
       }
@@ -449,7 +451,7 @@ export struct HostFilesPage {
           .onClick(() => { void this.openDirectory(this.directory?.path ?? '', this.parents); })
       }.width('100%')
       if (!this.rootsVisible && this.pickingDirectory) {
-        Button('选用此目录').id('choose_workspace_directory').backgroundColor($r('app.color.accent'))
+        Button('选用此目录').id('choose_workspace_directory').backgroundColor(palette(this.paletteId).accent)
           .enabled(!this.loading).onClick(() => { if (this.directory) this.onChooseDirectory(this.directory.path); })
       } else if (!this.rootsVisible) {
         Button('选择上传文件').id('pick_host_upload').type(ButtonType.Normal)
@@ -457,7 +459,7 @@ export struct HostFilesPage {
       }
       this.status()
       if (this.loading) {
-        Text('正在读取目录…').fontSize(14).fontColor($r('app.color.muted'))
+        Text('正在读取目录…').fontSize(14).fontColor(palette(this.paletteId).muted)
       } else if (this.rootsVisible) {
         List({ space: 8 }) {
           ForEach(this.directory.roots, (root: string) => {
@@ -468,17 +470,17 @@ export struct HostFilesPage {
         }.layoutWeight(1).width('100%')
       } else {
         if (!this.directory.entries.some(entry => !this.pickingDirectory || entry.type === 'dir')) {
-          Text(this.pickingDirectory ? '没有子目录。' : '此目录为空。').fontSize(14).fontColor($r('app.color.muted'))
+          Text(this.pickingDirectory ? '没有子目录。' : '此目录为空。').fontSize(14).fontColor(palette(this.paletteId).muted)
         }
         List({ space: 8 }) {
           ForEach(this.directory.entries.filter(entry => !this.pickingDirectory || entry.type === 'dir'), (entry: HostFileEntry) => {
             ListItem() {
               Row({ space: 12 }) {
-                Text(entry.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+                Text(entry.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
                   .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
                 Text(entry.type === 'dir' ? '目录 ›' : fileSizeText(entry.size))
-                  .fontSize(13).fontColor($r('app.color.muted'))
-              }.width('100%').padding(14).borderRadius(12).backgroundColor($r('app.color.surface'))
+                  .fontSize(13).fontColor(palette(this.paletteId).muted)
+              }.width('100%').padding(14).borderRadius(12).backgroundColor(palette(this.paletteId).surface)
                 .onClick(() => { void this.openEntry(entry); })
             }
           }, (entry: HostFileEntry) => entry.path + ':' + entry.type + ':' + entry.size + ':' + (entry.mtimeMs ?? ''))
@@ -490,18 +492,18 @@ export struct HostFilesPage {
   @Builder
   private file() {
     if (this.selected) {
-      Text(this.selected.name).fontSize(20).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+      Text(this.selected.name).fontSize(20).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
         .id('host_file_name').wordBreak(WordBreak.BREAK_WORD).width('100%')
       if (this.initialFile) {
-        Text('主机上的当前版本').fontSize(13).fontColor($r('app.color.muted'))
+        Text('主机上的当前版本').fontSize(13).fontColor(palette(this.paletteId).muted)
       }
       if (this.selected.size !== undefined || this.preview || this.staged || this.pictureSize !== undefined) {
         Text(fileSizeText(this.selected.size ?? this.preview?.size ?? this.staged?.size ?? this.pictureSize ?? 0))
-          .fontSize(13).fontColor($r('app.color.muted')).width('100%')
+          .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       }
       Row({ space: 8 }) {
         Button(this.exporting ? '正在保存…' : this.staged ? '选择保存位置' : this.downloading ? '正在下载…' : '下载到设备')
-          .id('host_file_download').backgroundColor($r('app.color.accent'))
+          .id('host_file_download').backgroundColor(palette(this.paletteId).accent)
           .enabled(!this.downloading && !this.exporting).onClick(() => { void this.download(); })
         if (this.downloading) {
           Button('取消下载').id('cancel_host_download').type(ButtonType.Normal).onClick(() => this.transfer?.cancel())
@@ -512,11 +514,11 @@ export struct HostFilesPage {
         Progress({ value: this.total ? 100 * this.downloaded / this.total : 0, total: 100, type: ProgressType.Linear })
           .width('100%')
         Text(fileSizeText(this.downloaded) + ' / ' + fileSizeText(this.total))
-          .fontSize(13).fontColor($r('app.color.muted')).width('100%')
+          .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       }
       this.status()
       if (this.loading) {
-        Text('正在读取预览…').fontSize(14).fontColor($r('app.color.muted'))
+        Text('正在读取预览…').fontSize(14).fontColor(palette(this.paletteId).muted)
       } else if (this.picture) {
         Image(this.picture).id('host_delivery_image').accessibilityText(this.selected.name)
           .width('100%').layoutWeight(1).objectFit(ImageFit.Contain)
@@ -524,15 +526,15 @@ export struct HostFilesPage {
         Scroll() {
           Column() {
             if (!this.preview.content) {
-              Text('文件为空。').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+              Text('文件为空。').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
             } else if (this.preview.extension === '.md' || this.preview.extension === '.markdown') {
               MarkdownView({ source: this.preview.content, viewId: 'host_file_preview' })
             } else {
               Text(this.preview.content).id('host_file_preview').fontSize(14).fontFamily('monospace')
-                .fontColor($r('app.color.ink')).width('100%').wordBreak(WordBreak.BREAK_ALL)
+                .fontColor(palette(this.paletteId).ink).width('100%').wordBreak(WordBreak.BREAK_ALL)
                 .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
             }
-          }.width('100%').padding(12).borderRadius(12).backgroundColor($r('app.color.surface'))
+          }.width('100%').padding(12).borderRadius(12).backgroundColor(palette(this.paletteId).surface)
         }.width('100%').layoutWeight(1).align(Alignment.Top)
       }
     }
@@ -543,7 +545,7 @@ export struct HostFilesPage {
       Row({ space: 12 }) {
         Button('返回').id('host_files_back').type(ButtonType.Normal).enabled(!this.exporting).onClick(() => this.back())
         Text(this.pickingDirectory ? '选择主机目录' : this.initialFile ? '交付文件' : '主机文件').fontSize(24)
-          .fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+          .fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
       }.width('100%')
       if (this.selected) {
         this.file()

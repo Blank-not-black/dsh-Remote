@@ -1,9 +1,11 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { Gateway, GatewayError } from '../services/Gateway';
 import { ModelCatalog, ModelChoice, ModelGroup, ModelSelection, ReasoningEffort, findModel, matchesModel } from '../services/ModelCatalog';
+import { PALETTE_KEY, palette } from '../services/Appearance';
 
 @Component
 export struct SessionModelsPage {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   gateway?: Gateway;
   @Prop sessionId: string = '';
   @Prop readOnly: boolean = false;
@@ -147,54 +149,54 @@ export struct SessionModelsPage {
       Row({ space: 10 }) {
         Button('返回').id('close_models').type(ButtonType.Normal).borderRadius(12)
           .enabled(!this.saving).onClick(() => this.back())
-        Text('模型与推理').fontSize(24).fontWeight(FontWeight.Bold).layoutWeight(1).fontColor($r('app.color.ink'))
+        Text('模型与推理').fontSize(24).fontWeight(FontWeight.Bold).layoutWeight(1).fontColor(palette(this.paletteId).ink)
         Button('刷新').id('reload_models').type(ButtonType.Normal).borderRadius(12)
           .enabled(!this.saving && !this.loading).onClick(() => { void this.reload(); })
       }.width('100%')
       Scroll() {
         Column({ space: 13 }) {
-          Text('当前配置').fontSize(13).fontColor($r('app.color.muted')).width('100%')
-          Text(this.currentLabel()).id('current_model').fontSize(17).fontColor($r('app.color.ink')).width('100%')
+          Text('当前配置').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
+          Text(this.currentLabel()).id('current_model').fontSize(17).fontColor(palette(this.paletteId).ink).width('100%')
           if (this.loading) {
-            Text('正在读取模型目录…').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+            Text('正在读取模型目录…').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
           } else if (!this.catalog.groups.length) {
-            Text('主机暂无可选模型').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+            Text('主机暂无可选模型').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
           }
           if (this.readOnly) {
-            Text('已归档会话可查看模型配置').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+            Text('已归档会话可查看模型配置').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
           }
           ForEach(this.catalog.groups, (group: ModelGroup) => {
             Column({ space: 6 }) {
-              Text(group.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
+              Text(group.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
               Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
                 ForEach(group.models, (item: ModelChoice) => {
                   Button(item.name).id('model_' + group.id + '_' + item.id).type(ButtonType.Normal).borderRadius(10)
                     .accessibilitySelected(this.provider === group.id && this.model === item.id)
                     .backgroundColor(this.provider === group.id && this.model === item.id ?
-                      $r('app.color.bubble') : $r('app.color.surface'))
-                    .fontColor($r('app.color.ink')).enabled(!this.saving && !this.loading && !this.unresolved && !this.readOnly)
+                      palette(this.paletteId).bubble : palette(this.paletteId).surface)
+                    .fontColor(palette(this.paletteId).ink).enabled(!this.saving && !this.loading && !this.unresolved && !this.readOnly)
                     .onClick(() => this.choose(group.id, item))
                 }, (item: ModelChoice) => item.id + ':' + item.name)
               }.width('100%')
             }.width('100%')
           }, (group: ModelGroup) => JSON.stringify(group))
           if (this.selected()?.efforts.length) {
-            Text('推理档位').fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
+            Text('推理档位').fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
             Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
               ForEach(this.selected()?.efforts ?? [], (item: ReasoningEffort) => {
                 Button(item.name ?? item.id).id('effort_' + item.id).type(ButtonType.Normal).borderRadius(10)
                   .accessibilitySelected(this.effort === item.id).accessibilityDescription(item.description ?? '')
-                  .backgroundColor(this.effort === item.id ? $r('app.color.bubble') : $r('app.color.surface'))
-                  .fontColor($r('app.color.ink')).enabled(!this.saving && !this.loading && !this.unresolved && !this.readOnly)
+                  .backgroundColor(this.effort === item.id ? palette(this.paletteId).bubble : palette(this.paletteId).surface)
+                  .fontColor(palette(this.paletteId).ink).enabled(!this.saving && !this.loading && !this.unresolved && !this.readOnly)
                   .onClick(() => { this.effort = item.id; this.message = ''; })
               }, (item: ReasoningEffort) => JSON.stringify(item))
             }.width('100%')
           }
           if (this.receipt && this.unresolved) {
-            Text('操作编号 ' + this.receipt).fontSize(13).fontColor($r('app.color.muted')).width('100%')
+            Text('操作编号 ' + this.receipt).fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
           }
           if (this.message) {
-            Text(this.message).id('model_feedback').fontSize(14).fontColor($r('app.color.muted')).width('100%')
+            Text(this.message).id('model_feedback').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
@@ -208,7 +210,7 @@ export struct SessionModelsPage {
           })
       } else if (!this.readOnly) {
         Button(this.saving ? '正在保存…' : '应用配置').id('save_model').width('100%')
-          .backgroundColor($r('app.color.accent')).enabled(this.canSave()).onClick(() => { void this.save(); })
+          .backgroundColor(palette(this.paletteId).accent).enabled(this.canSave()).onClick(() => { void this.save(); })
       }
     }.width('100%').height('100%').constraintSize({ maxWidth: 690 }).padding(18).alignItems(HorizontalAlign.Start)
   }

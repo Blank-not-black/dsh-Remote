@@ -4,9 +4,11 @@ import type { Connection } from '../services/ConnectionStore';
 import { Gateway } from '../services/Gateway';
 import { InstalledApp, PROJECT_RELEASES, ReleaseStatus, harmonyReleaseStatus, releaseStatusText } from '../services/AppRelease';
 import { copyDeviceText } from '../services/Clipboard';
+import { PALETTE_KEY, palette } from '../services/Appearance';
 
 @Component
 export struct AppAboutPage {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop connection?: Connection = undefined;
   onExit: () => void = () => {};
   onOpenCache: () => void = () => {};
@@ -87,33 +89,33 @@ export struct AppAboutPage {
       Column({ space: 16 }) {
         Row({ space: 12 }) {
           Button('返回').id('close_app_about').type(ButtonType.Normal).onClick(this.onExit)
-          Text('关于 DSH Remote').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+          Text('关于 DSH Remote').fontSize(24).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
         }.width('100%')
         if (this.installed) {
           Column({ space: 8 }) {
             Text('鸿蒙客户端 ' + this.installed.version).id('installed_app_version')
-              .fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+              .fontSize(18).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
             Text('版本码 ' + this.installed.versionCode + ' · 系统 API ' + this.installed.apiLevel)
-              .id('installed_app_build').fontSize(14).fontColor($r('app.color.muted'))
+              .id('installed_app_build').fontSize(14).fontColor(palette(this.paletteId).muted)
           }.width('100%').padding(14).alignItems(HorizontalAlign.Start)
-            .backgroundColor($r('app.color.surface')).borderRadius(12)
+            .backgroundColor(palette(this.paletteId).surface).borderRadius(12)
         }
         Column({ space: 8 }) {
-          Text('本地数据').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
+          Text('本地数据').fontSize(18).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
           Text('查看并清理本机的图片、历史与临时缓存。').fontSize(13)
-            .fontColor($r('app.color.muted')).width('100%')
+            .fontColor(palette(this.paletteId).muted).width('100%')
           Button('本地数据').id('open_cache_cleanup').type(ButtonType.Normal).onClick(this.onOpenCache)
         }.width('100%').padding(14).alignItems(HorizontalAlign.Start)
-          .backgroundColor($r('app.color.surface')).borderRadius(12)
+          .backgroundColor(palette(this.paletteId).surface).borderRadius(12)
         Button(this.checking ? '检查中…' : '检查鸿蒙更新').id('check_harmonyos_update')
           .enabled(!!this.installed && !!this.connection && !this.checking).onClick(() => { void this.checkUpdates(); })
         if (!this.connection) {
-          Text('连接主机后可读取发布清单。').fontSize(14).fontColor($r('app.color.muted'))
+          Text('连接主机后可读取发布清单。').fontSize(14).fontColor(palette(this.paletteId).muted)
         }
-        if (this.status) Text(this.status).id('harmonyos_update_status').fontSize(15).fontColor($r('app.color.ink'))
+        if (this.status) Text(this.status).id('harmonyos_update_status').fontSize(15).fontColor(palette(this.paletteId).ink)
         if (this.result?.state === 'available' && this.result.release) {
-          Text(this.result.release.notes).fontSize(15).fontColor($r('app.color.ink'))
-          Text(this.result.release.assetName).fontSize(14).fontColor($r('app.color.muted'))
+          Text(this.result.release.notes).fontSize(15).fontColor(palette(this.paletteId).ink)
+          Text(this.result.release.assetName).fontSize(14).fontColor(palette(this.paletteId).muted)
           Button('查看此版本发布页').id('open_harmonyos_version_release').type(ButtonType.Normal)
             .onClick(() => { void this.openRelease(this.result?.release?.releaseUrl ?? ''); })
           if (this.result.release.sha256) {
