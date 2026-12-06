@@ -218,9 +218,9 @@ test('HarmonyOS GenUI component stays on system ArkUI and adds no third-party de
 
 test('HarmonyOS GenUI is the default renderer for closed dsh-ui fences and keeps a per-block source toggle', () => {
   const markdown = read('harmonyos-next/entry/src/main/ets/components/MarkdownView.ets')
-  // 默认渲染器：已闭合的三种 dsh-ui 围栏走 GenUiView，其余围栏仍走 MarkdownCode（含 HTML 只读预览）。
+  // 默认渲染器：富内容开启时，已闭合的三种 dsh-ui 围栏走 GenUiView，其余围栏仍走 MarkdownCode。
   assert.match(markdown,
-    /private showsGenUi\(item: MarkdownBlock\): boolean \{\s*\r?\n\s*return this\.genUiPreview && item\.closed === true &&\s*\r?\n\s*isGenUiFence\(item\.language \?\? '', item\.info \?\? ''\);/)
+    /private showsGenUi\(item: MarkdownBlock\): boolean \{\s*\r?\n\s*return this\.richContent && this\.genUiPreview && item\.closed === true &&\s*\r?\n\s*isGenUiFence\(item\.language \?\? '', item\.info \?\? ''\);/)
   assert.match(markdown, /if \(this\.showsGenUi\(item\)\) \{\s*\r?\n\s*GenUiView\(/)
   // 只看 language 会漏掉首词为 json 的 `json dsh-ui`；门控必须看完整 info。
   assert.doesNotMatch(markdown, /isGenUiLanguage\(item\.language/)
@@ -287,15 +287,31 @@ test('HarmonyOS GenUI follows Web rich-content policy at every MarkdownView call
   // 对应 Web 默认 richContent 的调用点全部不传开关，继承默认开启；聊天消息入口由用户本人合并。
   for (const [file, text] of Object.entries(defaultSites)) {
     assert.equal(text.includes('genUiPreview'), false, file)
+    assert.equal(text.includes('richContent'), false, file)
     assert.match(text, /MarkdownView\(\{ source: /, file)
   }
   assert.match(index, /if \(message\.text\) MarkdownView\(\{ source: message\.text, viewId: 'message_' \+ message\.seq \}\)/)
   // 流式回复显式 streaming: true，但已闭合围栏仍渲染预览（Web 的 richContent 不看流式）。
   assert.match(index, /MarkdownView\(\{ source: this\.liveAnswer, streaming: true, viewId: 'live_answer_text' \}\)/)
-  // 第三方 README 与 Web 插件中心一致（richContent: false）：显式关闭 GenUI。
+  // 第三方 README 与 Web 插件中心一致（richContent: false）：GenUI 与旧只读预览一起关闭。
   const pluginCenter = read('harmonyos-next/entry/src/main/ets/components/PluginCenterPage.ets')
   assert.match(pluginCenter,
-    /MarkdownView\(\{ source: this\.readme\.content\.slice\(0, 100000\), viewId: 'plugin_readme_body',\s*\r?\n\s*genUiPreview: false \}\)/)
+    /MarkdownView\(\{ source: this\.readme\.content\.slice\(0, 100000\), viewId: 'plugin_readme_body',\s*\r?\n\s*richContent: false \}\)/)
+  assert.equal(pluginCenter.includes('genUiPreview'), false)
+})
+
+test('HarmonyOS GenUI richContent false also disables the legacy dsh-ui/HTML preview', () => {
+  const markdown = read('harmonyos-next/entry/src/main/ets/components/MarkdownView.ets')
+  // 总开关与 GenUI 专用开关分开；README 传总开关即可同时关两套预览。
+  assert.match(markdown, /@Prop genUiPreview: boolean = true;/)
+  assert.match(markdown, /@Prop richContent: boolean = true;/)
+  assert.match(markdown, /return this\.richContent && this\.genUiPreview && item\.closed === true &&/)
+  assert.match(markdown, /previewEnabled: this\.richContent/)
+  // MarkdownCode 的旧预览只依赖 closed 与 previewEnabled，关闭时 html/htm 和 dsh-ui 都回源码块。
+  assert.match(markdown, /@Prop @Watch\('refreshPreview'\) previewEnabled: boolean = true;/)
+  assert.match(markdown,
+    /private refreshPreview\(\): void \{\s*\r?\n\s*this\.showSource = false;\s*\r?\n\s*this\.preview = this\.closed && this\.previewEnabled\s*\r?\n\s*\? buildDshUiPreview\(this\.previewLanguage\(\), this\.source\)\s*\r?\n\s*: undefined;/)
+  assert.match(markdown, /closed: item\.closed === true, previewEnabled: this\.richContent/)
 })
 
 test('HarmonyOS GenUI parses the documented Web sample into previews plus explicit unsupported blocks', () => {
