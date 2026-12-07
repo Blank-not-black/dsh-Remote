@@ -138,7 +138,10 @@
     if (!health || health.upstreamCheckedAt === 0) return checking()
     const at = health.upstreamCheckedAt
     // Freshness is assigned by the client; gateway check timestamps are diagnostic.
-    const fields = { at, httpStatus: health.upstreamStatus, elapsedMs: health.upstreamLatencyMs }
+    // `phase` lets the label distinguish "DSH is still starting" from "DSH stopped
+    // answering"; older gateways omit it and keep the single generic label.
+    const phase = typeof health.upstreamPhase === 'string' ? health.upstreamPhase : ''
+    const fields = { at, phase, httpStatus: health.upstreamStatus, elapsedMs: health.upstreamLatencyMs }
     if (health.upstreamOk === true || (health.upstreamOk == null && health.upstreamReachable === true &&
         (!health.upstreamStatus || health.upstreamStatus >= 200 && health.upstreamStatus < 300))) return status('ok', '', fields)
     if (health.upstreamReachable === true) return status('degraded', health.upstreamStatus ? 'DSH_HTTP_' + health.upstreamStatus : 'DSH_HTTP_ERROR', fields)
@@ -324,7 +327,12 @@
       else if (links.auth.code === 'PAIRING_REQUIRED') primary = 'pairing'
       else if (links.auth.code === 'AUTH_REJECTED') primary = 'auth'
       else if (links.gateway.state === 'unavailable') primary = 'gatewayOffline'
-      else if (upstream.state === 'unavailable') primary = 'dshOffline'
+      else if (upstream.state === 'unavailable') {
+        primary = upstream.phase === 'starting' ? 'dshStarting'
+          : upstream.phase === 'stopped' ? 'dshStopped'
+            : upstream.phase === 'timeout' ? 'dshTimeout'
+              : 'dshOffline'
+      }
       else if (upstream.state === 'degraded') primary = 'dshDegraded'
       else if (recovering) primary = 'recovering'
       else if (upstream.state !== 'ok') primary = 'checking'
@@ -641,6 +649,8 @@
       unconfigured: ['未连接', 'Connect host'], deviceOffline: ['设备离线', 'Device offline'],
       pairing: ['需配对', 'Pair device'], auth: ['鉴权失败', 'Access denied'],
       gatewayOffline: ['网关无响应', 'Gateway not responding'], dshOffline: ['DSH 无响应', 'DSH not responding'],
+      dshStarting: ['DSH 启动中', 'DSH starting'], dshStopped: ['DSH 未启动', 'DSH not running'],
+      dshTimeout: ['DSH 响应超时', 'DSH timed out'],
       dshDegraded: ['DSH 响应异常', 'DSH response error'], recovering: ['恢复连接中', 'Reconnecting'],
       checking: ['检查连接中', 'Checking connection'], poll: ['轮询接收中', 'Polling'],
       online: ['已连接', 'Connected'], partial: ['实时部分可用', 'Realtime partially available']

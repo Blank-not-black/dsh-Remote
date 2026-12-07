@@ -1855,4 +1855,19 @@ export function apply(ctx) {
     timer.unref?.()
     return () => { active = false; clearTimeout(timer) }
   }, 'dsh-remote: refresh upstream authentication')
+  // 手机端没有可打开的插件页。周期看守只补"网关不在了"这一种情况，不重复做
+  // 版本/解释器迁移：那种判断一旦不收敛会变成每分钟一次的自动重启。
+  ctx.effect(() => {
+    const timer = setInterval(() => {
+      void (async () => {
+        try {
+          if (!gatewayAutostart()) return
+          const health = await gatewayRunning()
+          if (!health.running) await ensureGateway()
+        } catch {}
+      })()
+    }, 60_000)
+    timer.unref?.()
+    return () => clearInterval(timer)
+  }, 'dsh-remote: gateway watchdog')
 }

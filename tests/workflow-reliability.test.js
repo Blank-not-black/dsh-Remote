@@ -141,7 +141,7 @@ test('the protocol probe requires a successful dotted list before leaving modern
   let dotted = { status: 404, raw: '' }
   const context = vm.createContext({
     URL, AbortSignal, crypto, UPSTREAM: new URL('http://isolated'),
-    UPSTREAM_REQUEST_TIMEOUT_MS: 1000, UPSTREAM_API_FLAVOR_RECHECK_MS: 0,
+    UPSTREAM_REQUEST_TIMEOUT_MS: 1000, UPSTREAM_API_FLAVOR_RECHECK_MS: 0, UPSTREAM_FLAVOR_PROBE_MS: 8000,
     upstreamApiFlavor: 'modern', upstreamApiAuthRejected: false, upstreamApiFlavorProbe: null, upstreamApiFlavorCheckedAt: 0, upstreamApiFlavorChangedAt: 0,
     callUpstreamRemote: async () => slash,
     forwardLegacyRpc: async () => dotted,

@@ -144,3 +144,33 @@ test('Desktop first setup exposes token input without calling an unsupported pro
  assert.match(html,/id="desktop-token-input" type="password" autocomplete="off"/)
  assert.match(source,/if \(!state\.token\) \{ showView\('view-settings'\)/)
 })
+
+test('upstream phase separates a booting DSH from a dead one and keeps older gateways unchanged',()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../public/network.js'),'utf8')
+ const context=vm.createContext({module:{exports:{}},AbortController,Date,setTimeout,clearTimeout,fetch:async()=>{throw new Error('offline')}})
+ vm.runInContext(source,context)
+ const {ConnectionMonitor}=context.module.exports
+ const monitorFor=()=>new ConnectionMonitor({
+  capture:()=>({valid:()=>true,token:'t',base:'http://gw.test'}),
+  online:()=>true,changed(){},onHealth(){},headers:()=>({}),
+  healthUrl:()=>'http://gw.test/health',pollUrl:()=>'http://gw.test/api/events.poll'
+ })
+ const snapshotFor=health=>{
+  const monitor=monitorFor(),sample=monitor.current()
+  assert.ok(monitor.acceptHealth(sample,Object.assign({pid:1,upstream:'http://127.0.0.1:65161',upstreamCheckedAt:Date.now(),upstreamReachable:false,upstreamOk:false,events:{}},health))===undefined)
+  return monitor.snapshot({configured:true,online:true,recovering:false,channels:{mux:{state:'ws'},host:{state:'ws'}},syncing:null})
+ }
+ const starting=snapshotFor({upstreamPhase:'starting'})
+ assert.equal(starting.primary,'dshStarting')
+ assert.equal(starting.links.dsh.phase,'starting')
+ assert.equal(snapshotFor({upstreamPhase:'stopped'}).primary,'dshStopped')
+ assert.equal(snapshotFor({upstreamPhase:'timeout'}).primary,'dshTimeout')
+ assert.equal(snapshotFor({upstreamPhase:'unreachable'}).primary,'dshOffline')
+ // Older gateways send no phase field: the generic label must remain.
+ assert.equal(snapshotFor({}).primary,'dshOffline')
+ const labels=context.module.exports.connectionLabel
+ assert.equal(labels('dshStarting',false),'DSH 启动中')
+ assert.equal(labels('dshStarting',true),'DSH starting')
+ assert.equal(labels('dshStopped',false),'DSH 未启动')
+ assert.equal(labels('dshTimeout',false),'DSH 响应超时')
+})

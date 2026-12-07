@@ -1814,6 +1814,90 @@ function applyUpstream(value) {
   void refreshHealthProbe(true).catch(() => {})
   return UPSTREAM.origin
 }
+// DSH desktop binds a fresh random loopback port on every launch. A gateway that
+// started before DSH (Windows logon autostart) therefore holds the previous
+// session's origin, and the plugin hot swap is the only thing that used to correct
+// it. The plugin writes the live origin to the launch config on every apply, so a
+// dead upstream can be repaired without waiting for a client request.
+const UPSTREAM_DISCOVERY_MS = durationEnv('GATEWAY_UPSTREAM_DISCOVERY_MS', 2000, 500, 60000)
+const UPSTREAM_STARTING_GRACE_MS = durationEnv('GATEWAY_UPSTREAM_STARTING_GRACE_MS', 60000, 5000, 10 * 60 * 1000)
+let upstreamSource = 'env'
+let upstreamEverReachable = false
+let upstreamDiscoveryTask = null
+let upstreamDiscoveryAt = 0
+
+/** Loopback origin recorded by the plugin for the DSH instance that last started. */
+function launchUpstreamHint() {
+  try {
+    const stat = fs.statSync(DSH_LAUNCH_FILE)
+    if (!stat.isFile() || stat.size > 64 * 1024) return ''
+    const config = JSON.parse(fs.readFileSync(DSH_LAUNCH_FILE, 'utf8'))
+    const value = typeof config?.upstream === 'string' ? config.upstream.trim() : ''
+    if (!value || value.length > 200) return ''
+    const url = new URL(value)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
+    if (url.username || url.password || url.search || url.hash) return ''
+    if (!['127.0.0.1', 'localhost', '::1'].includes(url.hostname.replace(/^\[|\]$/g, ''))) return ''
+    if (!Number(url.port)) return ''
+    return url.origin
+  } catch { return '' }
+}
+
+async function originAnswers(origin) {
+  try {
+    // Deliberately without the DSH session cookie: this only proves a listener,
+    // and a squatter on a recycled loopback port must never receive credentials.
+    const response = await fetch(new URL(DSH_HEALTH_PATH, origin), {
+      signal: AbortSignal.timeout(1500),
+      redirect: 'manual',
+      cache: 'no-store',
+    })
+    void response.body?.cancel().catch(() => {})
+    // Any answer below 5xx proves a listener; the health probe grades it properly.
+    return response.status < 500
+  } catch { return false }
+}
+
+/** Adopt the launch-config origin when the configured upstream is dead. */
+function discoverUpstream(reason = '') {
+  if (upstreamDiscoveryTask) return upstreamDiscoveryTask
+  if (Date.now() - upstreamDiscoveryAt < UPSTREAM_DISCOVERY_MS) return Promise.resolve(false)
+  upstreamDiscoveryAt = Date.now()
+  const task = (async () => {
+    const candidate = launchUpstreamHint()
+    if (!candidate || candidate === UPSTREAM.origin) return false
+    if (!await originAnswers(candidate)) return false
+    if (candidate === UPSTREAM.origin) return false
+    const applied = applyUpstream(candidate)
+    if (!applied) return false
+    upstreamSource = 'launch-file'
+    recordCompatibility('upstream-discovery', { reason, status: 200 })
+    console.log('[upstream] 采用 DSH 启动配置: ' + applied)
+    return true
+  })().catch(() => false).finally(() => { if (upstreamDiscoveryTask === task) upstreamDiscoveryTask = null })
+  upstreamDiscoveryTask = task
+  return task
+}
+
+function watchDshLaunchFile() {
+  try {
+    const watcher = fs.watch(path.dirname(DSH_LAUNCH_FILE), { persistent: false }, (_event, file) => {
+      if (file && file !== path.basename(DSH_LAUNCH_FILE)) return
+      void discoverUpstream('launch-file')
+    })
+    watcher.on('error', () => watcher.close())
+  } catch {}
+}
+
+function upstreamPhase() {
+  if (!healthProbeState.checkedAt) return 'checking'
+  if (healthProbeState.ok) return 'ready'
+  if (healthProbeState.reachable) return 'http-error'
+  if (healthProbeState.code === 'DSH_PROBE_TIMEOUT') return 'timeout'
+  if (upstreamEverReachable) return 'unreachable'
+  // Never answered since this process started: DSH is still booting, not hung.
+  return Date.now() - STARTED_AT < UPSTREAM_STARTING_GRACE_MS ? 'starting' : 'stopped'
+}
 const DSH_HEALTH_PATH = String(process.env.DSH_HEALTH_PATH || '/').startsWith('/')
   ? String(process.env.DSH_HEALTH_PATH || '/')
   : '/' + String(process.env.DSH_HEALTH_PATH)
@@ -3790,6 +3874,10 @@ let upstreamApiFlavorChangedAt = 0
 let compatibleCollectorFlavor = ''
 let compatibleCollectorRestartScheduled = false
 const UPSTREAM_API_FLAVOR_RECHECK_MS = durationEnv('DSH_REMOTE_UPSTREAM_API_RECHECK_MS', 15_000, 3_000, 10 * 60_000)
+// A cold DSH scans session projections before it answers session/list. A 2.5s budget
+// reported "unknown" on those launches, and unknown used to strand the collectors on
+// the legacy protocol until a client request triggered another probe.
+const UPSTREAM_FLAVOR_PROBE_MS = durationEnv('GATEWAY_FLAVOR_PROBE_MS', 8000, 1000, 30000)
 const COMPATIBILITY_LOG_MAX = durationEnv('DSH_REMOTE_COMPATIBILITY_LOG_MAX', 80, 10, 500)
 const compatibilityLog = []
 
@@ -3874,9 +3962,13 @@ async function detectUpstreamApiFlavor(force = false) {
   if (!force && upstreamApiFlavor !== 'unknown') return upstreamApiFlavor
   if (upstreamApiFlavorProbe) return upstreamApiFlavorProbe
   const upstream = UPSTREAM
-  const task = (async () => {
+  // Declared before the probe: a synchronous throw inside the IIFE reaches the
+  // `finally` before `task` would be assigned, which used to surface as a TDZ
+  // error that hid the real failure.
+  let task
+  task = (async () => {
     try {
-      const signal = AbortSignal.timeout(Math.min(2500, UPSTREAM_REQUEST_TIMEOUT_MS))
+      const signal = AbortSignal.timeout(Math.min(UPSTREAM_FLAVOR_PROBE_MS, UPSTREAM_REQUEST_TIMEOUT_MS))
       const probe = await callUpstreamRemote('session/list', { _request: {} }, undefined, signal)
       let detected
       let authRejected = probe.status === 401 || probe.status === 403
@@ -3884,8 +3976,11 @@ async function detectUpstreamApiFlavor(force = false) {
         detected = 'modern'
       } else if ([404, 405, 501].includes(probe.status) || (probe.status >= 200 && probe.status < 300)) {
         // A missing slash route or an HTML response alone does not establish legacy support.
+        // The legacy probe needs its own budget: reusing the modern signal meant a probe
+        // that consumed the timeout aborted the fallback immediately.
         const raw = JSON.stringify({ type: 'client-request', rpcId: crypto.randomUUID(), method: 'session.list', payload: {} })
-        const legacy = await forwardLegacyRpc(new URL('/api/session.list', upstream), raw, false, signal)
+        const legacySignal = AbortSignal.timeout(Math.min(UPSTREAM_FLAVOR_PROBE_MS, UPSTREAM_REQUEST_TIMEOUT_MS))
+        const legacy = await forwardLegacyRpc(new URL('/api/session.list', upstream), raw, false, legacySignal)
         if (isSessionListReply(legacy.status, parseRpcJson(legacy.raw))) detected = 'legacy'
         authRejected = legacy.status === 401 || legacy.status === 403
       }
@@ -8700,10 +8795,14 @@ function refreshHealthProbe(force = false) {
     if (UPSTREAM !== upstream || healthProbeTask !== task) return healthProbeState
     const recovered = value.reachable && (!healthProbeState.reachable || (value.ok && !healthProbeState.ok))
     healthProbeState = { ...value, checkedAt: Date.now() }
+    if (value.ok && value.reachable) upstreamEverReachable = true
     if (recovered) {
       if (upstreamApiFlavor === 'unknown') scheduleCompatibleCollectorRestart()
       else reconnectUpstreamCollectors()
     }
+    // A dead configured origin usually means DSH restarted on a new port. Look for
+    // the origin the plugin recorded instead of waiting for a client request.
+    if (!value.reachable) void discoverUpstream('probe-failed')
     return healthProbeState
   }).finally(() => { if (healthProbeTask === task) healthProbeTask = null })
   healthProbeTask = task
@@ -8781,6 +8880,9 @@ async function serveHealth(req, res, url) {
     upstreamStatus,
     upstreamCheckedAt: healthProbeState.checkedAt,
     upstreamChecking: !!healthProbeTask,
+    upstreamPhase: upstreamPhase(),
+    upstreamSource,
+    upstreamEverReachable,
     ...(upstreamCode ? { upstreamCode } : {}),
     ...(Number.isFinite(upstreamLatencyMs) ? { upstreamLatencyMs } : {}),
     ...(upstreamError ? { upstreamError } : {}),
@@ -9254,6 +9356,8 @@ server.listen(PORT, HOST, () => {
   relayHost.startSaved()
   void loginAutostart.refresh().catch(() => { console.error('[autostart] refresh failed; reopen login startup settings') })
   watchUpstreamCookie()
+  watchDshLaunchFile()
+  void discoverUpstream('startup')
   void refreshHealthProbe()
   void dshControlDescription()
   const healthRefresh = setInterval(() => { void refreshHealthProbe(true); void dshControlDescription(true) }, 5000)
