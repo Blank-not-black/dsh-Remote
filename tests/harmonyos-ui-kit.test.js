@@ -15,7 +15,7 @@ globalThis.$r = name => name
 const loadAppearance = () => import('data:text/javascript,' + encodeURIComponent(
   stripTypeScriptTypes(read('services/Appearance.ets'))))
 
-const uiKit = read('components/UiKit.ets')
+const uiKit = read('components/UiKit.ets').replace(/\r\n?/g, '\n')
 
 // 按 struct 切段做源码断言：从 `export struct X` 到下一个 struct/文件尾。
 function structSource(name, nextName) {
@@ -282,3 +282,4 @@ test('the appearance work keeps zero new runtime dependencies', () => {
     assert.match(source, /"dependencies":\s*\{\s*\}/, `${file} dependencies must stay empty`)
   }
 })
+

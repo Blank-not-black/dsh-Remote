@@ -31,6 +31,7 @@
 | `services/Deliverables.ets` | 识别会话中的主机交付文件、历史工作目录和路径校验 |
 | `components/MarkdownView.ets`、`components/DshUiPreviewView.ets` | ArkUI 对话排版、可横滑的表格与代码块、HTML/旧 dsh-ui 只读预览（`richContent` 关闭时回退源码）、块级剪贴板反馈 |
 | `components/GenUiView.ets`、`services/GenUi.ets` | DSH UI（`dsh-ui` 围栏）只读子集：文本、卡片、网格、列表、键值、指标与进度，未支持组件和非法规格回退原文；已闭合的 `dsh-ui`/`json dsh-ui`/`dsh-ui json` 围栏默认走该渲染器（未闭合围栏保持源码；`richContent: false` 时与旧预览一起关闭，可切回源码），见 [HarmonyOS GenUI](../genui-harmonyos.md) |
+| `components/UiKit.ets` | Web/Android 同款基础件：Chip/主按钮/图标按钮/卡片/分区标题/统计卡/页头/状态胶囊；尺寸与颜色令牌来自 `Appearance.ets`，逐项对照见 [UI 对齐规范](../harmonyos-ui-parity.md) |
 | `components/ReferenceSuggestions.ets`、`services/ComposerReferences.ets` | 文件与会话候选、光标处的引用替换、路径引号和主机会话标记校验 |
 | `services/VoiceDictation.ets` | 普通话离线转写、麦克风权限与释放、将确认后的转写插入草稿 |
 | `services/PushReadiness.ets` | 在系统允许通知后按需检查设备能力、应用签名身份和 Push Kit 开通状态 |

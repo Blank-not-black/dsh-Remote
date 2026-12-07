@@ -31,6 +31,7 @@ DSH Remote 把电脑上的 DeepSeek Harness 会话带到手机：查看进度、
 | 评估 HarmonyOS 上的 DSH UI 只读预览 | [HarmonyOS GenUI](genui-harmonyos.md) |
 | 了解 HarmonyOS 图片缓存的主机隔离、迁移与清理 | [HarmonyOS 图片缓存](harmonyos-image-cache.md) |
 | 查看 HarmonyOS 的 14 套皮肤、磨砂与动效 | [HarmonyOS 皮肤](harmonyos-skins.md) |
+| 对照 Android/Web 新版 UI 的组件与间距规范 | [HarmonyOS UI 对齐规范](harmonyos-ui-parity.md) |
 | 采集并复制 HarmonyOS 的脱敏排查材料 | [HarmonyOS 排查材料](harmonyos-diagnostics.md) |
 | 查看当前界面与截图来源 | [rc.9 WebUI 与旧版截图库](screenshots/README.md) |
 | 自行构建和签名 HarmonyOS 客户端 | [HarmonyOS 自构建](harmonyos-self-build.md) |
