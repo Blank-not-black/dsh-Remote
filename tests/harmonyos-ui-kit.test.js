@@ -177,6 +177,8 @@ test('UiChip mirrors .mini-btn and exposes stable chip ids', () => {
   assert.match(chip, /palette\(this\.paletteId\)\.accentLine/)
   assert.match(chip, /\.id\(viewId\('ui_chip', this\.viewId\)\)/)
   assert.match(chip, /\.onClick\(\(\) => this\.onTap\(\)\)/)
+  // 真机/模拟器上 Button + border 会丢圆角，组件内部必须 clip，页面不再逐个补。
+  assert.match(chip, /\.clip\(true\)/)
 })
 
 test('UiPrimaryButton matches .btn.primary', () => {
@@ -199,6 +201,7 @@ test('UiIconButton is a 34x34 icon target', () => {
   assert.match(icon, /palette\(this\.paletteId\)\.surface/)
   assert.match(icon, /palette\(this\.paletteId\)\.line/)
   assert.match(icon, /\.id\(viewId\('ui_icon', this\.viewId\)\)/)
+  assert.match(icon, /\.clip\(true\)/)
 })
 
 test('UiCard is the .session-card surface with a content builder', () => {
@@ -254,6 +257,7 @@ test('UiPill maps on/off/unknown to success/warning/muted at 44 high', () => {
   assert.match(pill, /palette\(this\.paletteId\)\.warning/)
   assert.match(pill, /palette\(this\.paletteId\)\.muted/)
   assert.match(pill, /\.id\(viewId\('ui_pill', this\.viewId\)\)/)
+  assert.match(pill, /\.clip\(true\)/)
 })
 
 test('UiKit self-check gallery exercises every component for compilation', () => {

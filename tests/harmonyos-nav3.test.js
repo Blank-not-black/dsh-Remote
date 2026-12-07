@@ -151,6 +151,8 @@ test('Index.ets renders three entries for phone and wide layouts and routes file
   assert.equal(count(page, 'ForEach(PRIMARY_ENTRIES'), 2, 'bottom tabs and wide rail share PRIMARY_ENTRIES')
   assert.equal(count(page, ".id('primary_tab_' + entry.key)"), 2)
   assert.equal(count(page, 'this.primaryShell()'), 1, 'mainPage falls back to the entry shell')
+  // 进入会话后隐藏底部 dock（in-session），只留输入卡。
+  assert.match(page, /if \(!this\.wideLayout && !this\.active\) this\.primaryTabBar\(\)/)
   assert.equal(count(page, 'this.sessionBrowser()'), 1, 'session split only renders inside the entry shell')
   assert.equal(count(page, 'HostFilesPage({'), 1, 'files entry owns the single HostFilesPage mount')
   assert.equal(count(page, 'ForEach(MORE_GROUPS'), 1, '更多 rows render from the shared groups')
@@ -300,6 +302,9 @@ test('Index.ets renders the icon rail and mounts exactly one content panel at a 
   assert.match(head, /Text\(this\.showArchived \? '已归档' : '会话'\)\.fontSize\(FONT\.page\)[\s\S]{0,160}?\.maxLines\(1\)/)
   assert.match(head, /Button\(\{ type: ButtonType\.Normal \}\)[\s\S]{0,400}?\.id\('open_create'\)/)
   assert.match(page, /SymbolGlyph\(\$r\('sys\.symbol\.layout_left_right'\)\)/)
+  // 对话页次要操作收进「更多操作」菜单，旧 id 留在 MenuItem 上；消息区有「对话」小节。
+  assert.match(page, /\.id\('open_session_more'\)[\s\S]{0,80}?\.bindMenu\(this\.sessionActionsMenu\)/)
+  assert.match(page, /\.id\('chat_conversation_section'\)/)
   assert.match(page, /\.id\('open_app_sidebar'\)/)
   // 返回键：先收面板，再关抽屉。
   assert.match(page, /if \(this\.sidebarPanelKey !== ''\) this\.collapseSidebarPanel\(\);\s*else this\.closeSidebar\(\);/)

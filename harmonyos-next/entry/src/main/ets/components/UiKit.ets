@@ -27,20 +27,25 @@ export struct UiChip {
   onTap: () => void = () => {};
 
   build() {
-    Button(this.label)
-      .type(ButtonType.Normal)
-      .height(32)
-      .padding({ left: 12, right: 12 })
-      .borderRadius(9)
-      .fontSize(13)
-      .fontWeight(FontWeight.Medium)
-      .fontColor(palette(this.paletteId).accentText)
-      .backgroundColor(this.current ? palette(this.paletteId).accentSoft : palette(this.paletteId).surface)
-      .border({ width: 1, color: this.current ? palette(this.paletteId).accentLine : palette(this.paletteId).line })
-      .enabled(this.isEnabled)
-      .opacity(this.isEnabled ? 1 : 0.45)
-      .id(viewId('ui_chip', this.viewId))
-      .onClick(() => this.onTap())
+    // ArkUI 的 Button 在同时设置 border 时会丢掉 borderRadius；外层裁切节点保证圆角生效。
+    Column() {
+      Button(this.label)
+        .type(ButtonType.Normal)
+        .height(32)
+        .padding({ left: 12, right: 12 })
+        .borderRadius(9)
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(palette(this.paletteId).accentText)
+        .backgroundColor(this.current ? palette(this.paletteId).accentSoft : palette(this.paletteId).surface)
+        .border({ width: 1, color: this.current ? palette(this.paletteId).accentLine : palette(this.paletteId).line })
+        .enabled(this.isEnabled)
+        .opacity(this.isEnabled ? 1 : 0.45)
+        .id(viewId('ui_chip', this.viewId))
+        .onClick(() => this.onTap())
+    }
+    .borderRadius(9)
+    .clip(true)
   }
 }
 
@@ -81,28 +86,32 @@ export struct UiIconButton {
   onTap: () => void = () => {};
 
   build() {
-    Button() {
-      if (this.symbol !== '') {
-        SymbolGlyph($r('sys.symbol.' + this.symbol))
-          .fontSize(18)
-          .fontColor([palette(this.paletteId).accentText])
-      } else {
-        Text(this.label)
-          .fontSize(15)
-          .fontColor(palette(this.paletteId).accentText)
+    Column() {
+      Button() {
+        if (this.symbol !== '') {
+          SymbolGlyph($r('sys.symbol.' + this.symbol))
+            .fontSize(18)
+            .fontColor([palette(this.paletteId).accentText])
+        } else {
+          Text(this.label)
+            .fontSize(15)
+            .fontColor(palette(this.paletteId).accentText)
+        }
       }
+      .type(ButtonType.Normal)
+      .width(34)
+      .height(34)
+      .padding(0)
+      .borderRadius(10)
+      .backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
+      .enabled(this.isEnabled)
+      .opacity(this.isEnabled ? 1 : 0.45)
+      .id(viewId('ui_icon', this.viewId))
+      .onClick(() => this.onTap())
     }
-    .type(ButtonType.Normal)
-    .width(34)
-    .height(34)
-    .padding(0)
     .borderRadius(10)
-    .backgroundColor(palette(this.paletteId).surface)
-    .border({ width: 1, color: palette(this.paletteId).line })
-    .enabled(this.isEnabled)
-    .opacity(this.isEnabled ? 1 : 0.45)
-    .id(viewId('ui_icon', this.viewId))
-    .onClick(() => this.onTap())
+    .clip(true)
   }
 }
 
@@ -263,28 +272,32 @@ export struct UiPill {
   }
 
   build() {
-    Button() {
-      Row({ space: 6 }) {
-        Row()
-          .width(7)
-          .height(7)
-          .borderRadius(4)
-          .backgroundColor(this.tone())
-        Text(this.label)
-          .fontSize(12.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.tone())
-          .maxLines(1)
+    Column() {
+      Button() {
+        Row({ space: 6 }) {
+          Row()
+            .width(7)
+            .height(7)
+            .borderRadius(4)
+            .backgroundColor(this.tone())
+          Text(this.label)
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.tone())
+            .maxLines(1)
+        }
       }
+      .type(ButtonType.Normal)
+      .height(44)
+      .padding({ left: 14, right: 14 })
+      .borderRadius(999)
+      .backgroundColor(this.toneSoft())
+      .border({ width: 1, color: this.toneLine() })
+      .id(viewId('ui_pill', this.viewId))
+      .onClick(() => this.onTap())
     }
-    .type(ButtonType.Normal)
-    .height(44)
-    .padding({ left: 14, right: 14 })
     .borderRadius(999)
-    .backgroundColor(this.toneSoft())
-    .border({ width: 1, color: this.toneLine() })
-    .id(viewId('ui_pill', this.viewId))
-    .onClick(() => this.onTap())
+    .clip(true)
   }
 }
 
