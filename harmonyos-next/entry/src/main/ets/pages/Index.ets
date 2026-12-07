@@ -1,6 +1,5 @@
 import { bundleManager, common } from '@kit.AbilityKit';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
-import { LengthMetrics } from '@kit.ArkUI';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { picker } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
@@ -102,8 +101,7 @@ import { AppearanceStore } from '../services/AppearanceStore';
 import { AppearancePage } from '../components/AppearancePage';
 import { SkinBackdrop } from '../components/SkinBackdrop';
 // 与 Web 端一一对应的基础件（docs/harmonyos-ui-parity.md 第 2 节）。
-import { UiCard, UiChip, UiIconButton, UiPageHead, UiPill, UiPrimaryButton, UiSectionHead }
-  from '../components/UiKit';
+import { UiChip, UiIconButton, UiPageHead, UiPill, UiSectionHead } from '../components/UiKit';
 
 interface Message extends SearchableMessage {
   user: boolean;
@@ -300,6 +298,8 @@ struct Index {
   private chatFirstVisible: number = 0;
   // 会话卡的按压态（panel2）；只是视觉状态，不参与业务判断。
   @State private pressedCatalog: string = '';
+  // 会话首页的工作区过滤（仅目录呈现，不改 RPC 与会话排序）。
+  @State private workspaceFilter: string = '';
   private reviewAnchorIndex: number = 0;
   @State private forkChoice?: ForkChoice = undefined;
   @State private forkRuns: ForkRun[] = [];
@@ -2410,7 +2410,7 @@ struct Index {
   private catalogRows(): CatalogRow[] {
     const archived = new Set(this.archivedIds);
     const sessions = this.listedSessions().filter(session => session.origin !== 'subagent' &&
-      archived.has(session.sessionId) === this.showArchived);
+      archived.has(session.sessionId) === this.showArchived && this.sessionInWorkspaceFilter(session));
     const pins = this.showArchived ? [] : this.pinnedIds ?? [];
     const pinned = new Set(pins);
     const byId = new Map(sessions.map(session => [session.sessionId, session]));
@@ -2437,18 +2437,6 @@ struct Index {
   }
 
   // —— 会话首页统计条（Web .stat-strip）：口径与当前列表一致，只读现有状态，不新增 RPC ——
-  private statRunningCount(): number {
-    const archived = new Set(this.archivedIds);
-    return this.listedSessions().filter((session: Session): boolean => session.origin !== 'subagent' &&
-      archived.has(session.sessionId) === this.showArchived && this.sessionRunning(session)).length;
-  }
-
-  private statSessionCount(): number {
-    const archived = new Set(this.archivedIds);
-    return this.listedSessions().filter((session: Session): boolean => session.origin !== 'subagent' &&
-      archived.has(session.sessionId) === this.showArchived).length;
-  }
-
   // 顶栏连接胶囊：on/off/unknown 分别对应已连接/未连接/连接中。
   private connectionTone(): string {
     if (this.connected) return 'on';
@@ -2460,29 +2448,6 @@ struct Index {
     if (this.connected) return '已连接';
     if (this.connecting) return '连接中';
     return '未连接';
-  }
-
-  // 统计数值语义色（Web .stat.running/.pending/.ctx）。
-  private statTone(tone: string): ResourceColor {
-    if (tone === 'running') return palette(this.paletteId).warning;
-    if (tone === 'pending') return palette(this.paletteId).accentText;
-    return palette(this.paletteId).info;
-  }
-
-  @Builder
-  private statCard(value: string, label: string, tone: string, viewId: string) {
-    Column({ space: 2 }) {
-      Text(value).fontSize(FONT.stat).fontWeight(700).fontColor(this.statTone(tone))
-        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      Text(label).fontSize(FONT.caption).fontColor(palette(this.paletteId).muted)
-        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-    }
-    .width('100%').layoutWeight(1).alignItems(HorizontalAlign.Start)
-    .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-    .borderRadius(palette(this.paletteId).radius)
-    .backgroundColor(palette(this.paletteId).surface)
-    .border({ width: 1, color: palette(this.paletteId).line })
-    .id(viewId)
   }
 
   // 品牌副标题：优先当前主机别名/地址，没有主机时退回 Web 的默认分组名。
@@ -2506,12 +2471,30 @@ struct Index {
     return title || this.pathTail(session.cwd ?? '');
   }
 
-  // 会话卡状态胶囊：只读主机投影里的目标阶段（goal），拿不到就不显示。
-  private sessionGoalChip(session: Session): string {
-    const goal = session.projections?.values?.goal;
-    const phase = goal?.goal?.phase ?? goal?.phase;
-    if (phase === 'active' || phase === 'paused' || phase === 'blocked') return '目标·' + phase;
-    return '';
+  // 工作区筛选只影响会话目录的呈现，不改任何 RPC/排序逻辑。
+  private workspaceFilterLabel(): string {
+    if (this.workspaceFilter === '') return '全部工作区';
+    const workspace = this.catalogWorkspaces.find((item: Workspace): boolean =>
+      item.workspaceId === this.workspaceFilter);
+    const title = (workspace?.title ?? '').trim();
+    return title || workspace?.path || '全部工作区';
+  }
+
+  private sessionInWorkspaceFilter(session: Session): boolean {
+    if (this.workspaceFilter === '') return true;
+    if (session.workspaceId === this.workspaceFilter) return true;
+    const workspace = this.catalogWorkspaces.find((item: Workspace): boolean =>
+      item.workspaceId === this.workspaceFilter);
+    return (workspace?.sessionIds ?? []).includes(session.sessionId);
+  }
+
+  // 输入区「脑力」chip：当前会话的上下文占用（优先 DSH 投影），拿不到就不显示。
+  private contextUsageLabel(): string {
+    const pressure = this.active?.projections?.values?.contextPressure;
+    const occupied = pressure?.pressureTokens;
+    const window = pressure?.contextWindow;
+    if (typeof occupied !== 'number' || typeof window !== 'number' || !(window > 0)) return '';
+    return '脑力 ' + Math.min(999, Math.round(Math.max(0, occupied) / window * 100)) + '%';
   }
 
   private shortcutAvailable(): boolean {
@@ -5391,31 +5374,63 @@ struct Index {
   }
 
   @Builder
+  private workspaceMenu() {
+    Menu() {
+      MenuItem({ content: '全部工作区' }).onClick(() => { this.workspaceFilter = ''; })
+      ForEach(this.catalogWorkspaces, (item: Workspace) => {
+        MenuItem({ content: item.title || item.path || '未命名工作区' })
+          .onClick(() => { this.workspaceFilter = item.workspaceId; })
+      }, (item: Workspace) => item.workspaceId)
+    }
+  }
+
+  // 输入卡「+」菜单：保留原有四个附件/引用入口的 id 与动作。
+  @Builder
+  private composerMenu() {
+    Menu() {
+      MenuItem({ content: '图片' }).id('pick_chat_image')
+        .enabled(!this.choosingImages && !this.sending && !this.sendUncertain && this.draftImages.length < MAX_DRAFT_IMAGES)
+        .onClick(() => { void this.chooseImages(); })
+      MenuItem({ content: '附件' }).id('pick_chat_file')
+        .enabled(!this.choosingImages && !this.sending && !this.sendUncertain && this.draftFiles.length < MAX_DRAFT_FILES)
+        .onClick(() => { void this.chooseFiles(); })
+      MenuItem({ content: '引用文件或会话' }).id('open_references')
+        .enabled(this.canReference()).onClick(() => {
+          if (this.referenceEdit) this.closeReferences(true);
+          else this.loadReferences(openReference(this.draft, this.referenceSelection));
+        })
+      MenuItem({ content: '语音输入' }).id('open_voice_draft')
+        .enabled(!this.choosingImages && !this.sending && !this.sendUncertain)
+        .onClick(() => this.openVoice())
+    }
+  }
+
+  @Builder
   private sessionList() {
-    Column({ space: this.wideLayout ? SPACE.sm : SPACE.lg }) {
+    Column({ space: SPACE.md }) {
       this.onboardingPanel()
-      // 顶栏：brand 圆点 + 品牌名/当前主机（点第二行直接进主机面板）+ 侧栏图标；右侧插件/会话/刷新 + 连接胶囊。
-      Row({ space: 4 }) {
+      // 顶栏：品牌点 + 品牌名/当前主机；右侧只有插件快捷与连接胶囊。
+      Row({ space: 8 }) {
         Row({ space: 5 }) {
-          Row().width(10).height(10).borderRadius(5)
+          Row().width(8).height(8).borderRadius(4)
             .linearGradient({ angle: 135, colors: [[palette(this.paletteId).accent, 0],
               [palette(this.paletteId).accentText, 1]] })
           Column({ space: 0 }) {
-            Text('DSH Remote').fontSize(13).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
+            Text('DSH Remote').fontSize(13.5).fontWeight(650).fontColor(palette(this.paletteId).ink)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(this.brandSubtitle()).id('host_settings').fontSize(10.5).fontWeight(FontWeight.Medium)
+            Text(this.brandSubtitle()).id('host_settings').fontSize(11).fontWeight(FontWeight.Medium)
               .fontColor(palette(this.paletteId).muted).maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .onClick(() => {
                 if (this.sidebarPanelKey !== 'groups') this.openSidebarPanel('groups');
                 this.openSidebar();
               })
-          }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: 132 })
+          }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: 150 })
           SymbolGlyph($r('sys.symbol.layout_left_right')).fontSize(19)
             .fontColor([palette(this.paletteId).muted])
         }
-        .layoutWeight(1).constraintSize({ maxWidth: 190 })
-        .padding({ left: 2, right: 5, top: 4, bottom: 4 })
+        .layoutWeight(1)
+        .padding({ left: 2, right: 5, top: 2, bottom: 2 })
         .borderRadius(11)
         .backgroundColor(this.sidebarOpen ? palette(this.paletteId).accentSoft : Color.Transparent)
         .id('open_app_sidebar')
@@ -5423,71 +5438,80 @@ struct Index {
         .clickEffect({ level: ClickEffectLevel.LIGHT })
         .onClick(() => this.openSidebar())
         Blank()
-        UiIconButton({ symbol: 'square_grid_2x2', viewId: 'open_plugin_shortcuts', onTap: () => this.openPlugins() })
-          .id('open_plugin_shortcuts').borderRadius(10).clip(true).accessibilityText('插件中心')
-        UiIconButton({ symbol: 'message', viewId: 'open_session_search_top', onTap: () => this.openSearch() })
-          .id('open_session_search_top').borderRadius(10).clip(true).accessibilityText('搜索会话')
-        UiIconButton({ symbol: 'arrow_clockwise', viewId: 'refresh_session_catalog', onTap: () => {
-          this.handoffNotice = '';
-          void this.refreshSessions();
-          void this.refreshHandoff();
-        } }).id('refresh_session_catalog').borderRadius(10).clip(true).accessibilityText('刷新会话')
+        Button() {
+          SymbolGlyph($r('sys.symbol.square_grid_2x2')).fontSize(24)
+            .fontColor([palette(this.paletteId).accentText])
+        }.type(ButtonType.Normal).width(44).height(44).padding(0).backgroundColor(Color.Transparent)
+        .id('open_plugin_shortcuts').accessibilityText('插件中心').onClick(() => this.openPlugins())
         UiPill({ status: this.connectionTone(), label: this.connectionLabel(), viewId: 'conn_badge',
           onTap: () => this.openConnectionStatus() }).id('conn_badge').borderRadius(999).clip(true)
       }.width('100%').alignItems(VerticalAlign.Center)
-      // 页面标题单独一行：24sp 单行 + 地址小字，避免和顶栏按钮抢宽度。
-      Column({ space: 2 }) {
-        Text(this.showArchived ? '已归档' : '会话').fontSize(FONT.page).fontWeight(FontWeight.Bold)
+      // 标题行：24sp/700 + 实心「+ 新会话」。
+      Row({ space: 8 }) {
+        Text(this.showArchived ? '已归档' : '会话').fontSize(FONT.page).fontWeight(700)
           .fontColor(palette(this.paletteId).ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
-        Text(this.address).fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-      }.width('100%').alignItems(HorizontalAlign.Start)
-      // 统计条（Web .stat-strip）：3 列、gap 8，数据只读现有列表/待处理状态。
-      Row({ space: 8 }) {
-        this.statCard(String(this.statRunningCount()), '运行中', 'running', 'stat_running')
-        this.statCard(String(this.pendingRequests.length), '待处理', 'pending', 'stat_pending')
-        this.statCard(String(this.statSessionCount()), '会话总数', 'info', 'stat_total')
-      }.width('100%')
-      if (this.showSendPreferences) this.sendPreferences()
-      // 分区头 + 排序：等宽大块改为 32 高 chip，保留原控件 id。
-      Row({ space: 6 }) {
-        Text(this.showArchived ? '已归档' : '最近会话').fontSize(13).fontWeight(700)
-          .fontColor(palette(this.paletteId).muted).letterSpacing(1).maxLines(1).layoutWeight(1)
-        UiChip({ label: '最近活动', viewId: 'sort_sessions_time', current: this.sessionSort === 'time',
-          onTap: () => this.selectSessionSort('time') }).id('sort_sessions_time')
-          .borderRadius(9).clip(true)
-          .accessibilitySelected(this.sessionSort === 'time')
-        UiChip({ label: '按工作区', viewId: 'sort_sessions_workspace', current: this.sessionSort === 'workspace',
-          onTap: () => this.selectSessionSort('workspace') }).id('sort_sessions_workspace')
-          .borderRadius(9).clip(true)
-          .accessibilitySelected(this.sessionSort === 'workspace')
+          .layoutWeight(1)
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 4 }) {
+            Text('+').fontSize(16).fontWeight(600).fontColor(palette(this.paletteId).onAccent)
+            Text('新会话').fontSize(14).fontWeight(650).fontColor(palette(this.paletteId).onAccent)
+          }
+        }.height(40).padding({ left: 12, right: 14 }).borderRadius(14)
+        .backgroundColor(palette(this.paletteId).accent)
+        .id('open_create')
+        .onClick(() => { void this.openCreate(); })
       }.width('100%').alignItems(VerticalAlign.Center)
-      // 主操作只留新建与待处理；搜索、文件、洞察、模型、归档等入口已收进左侧抽屉。
+      // 工作区行：整行下拉 + 右侧「…」。
       Row({ space: 8 }) {
-        UiPrimaryButton({ label: '新建会话', viewId: 'open_create', onTap: () => { void this.openCreate(); } })
-          .id('open_create')
-        if (this.pendingRequests.length > 0) {
-          UiChip({ label: '待处理 ' + this.pendingRequests.length, viewId: 'open_pending_badge',
-            onTap: () => this.openPending() }).id('open_pending_badge').borderRadius(9).clip(true)
+        Row({ space: 6 }) {
+          Text(this.workspaceFilterLabel()).fontSize(13).fontColor(palette(this.paletteId).ink)
+            .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text('▾').fontSize(12).fontColor(palette(this.paletteId).muted)
         }
+        .height(38).layoutWeight(1).padding({ left: 12, right: 12 }).borderRadius(12)
+        .backgroundColor(palette(this.paletteId).bg2)
+        .border({ width: 1, color: palette(this.paletteId).line })
+        .id('workspace_selector')
+        .bindMenu(this.workspaceMenu)
+        Button() {
+          Text('…').fontSize(20).fontColor(palette(this.paletteId).muted)
+        }.type(ButtonType.Normal).width(38).height(38).padding(0).borderRadius(12)
+        .backgroundColor(palette(this.paletteId).bg2)
+        .border({ width: 1, color: palette(this.paletteId).line })
+        .id('workspace_more').accessibilityText('管理工作区')
+        .onClick(() => this.openWorkspaceManager())
+      }.width('100%')
+      // 分区头 + 排序：右侧是 34 高的小控件，点按在「按时间/按工作区」间切换。
+      Row({ space: 6 }) {
+        Text(this.showArchived ? '已归档' : '最近会话').fontSize(12.5).fontWeight(500)
+          .fontColor(palette(this.paletteId).muted).maxLines(1).layoutWeight(1)
+        Row({ space: 4 }) {
+          Text(this.sessionSort === 'time' ? '按时间' : '按工作区').fontSize(12)
+            .fontColor(palette(this.paletteId).muted)
+          Text('▾').fontSize(11).fontColor(palette(this.paletteId).muted)
+        }
+        .height(34).padding({ left: 10, right: 10 }).borderRadius(10)
+        .backgroundColor(palette(this.paletteId).surface)
+        .border({ width: 1, color: palette(this.paletteId).line })
+        .id(this.sessionSort === 'time' ? 'sort_sessions_time' : 'sort_sessions_workspace')
+        .accessibilityText(this.sessionSort === 'time' ? '按时间排序' : '按工作区排序')
+        .onClick(() => this.selectSessionSort(this.sessionSort === 'time' ? 'workspace' : 'time'))
       }.width('100%').alignItems(VerticalAlign.Center)
+      if (this.pendingRequests.length > 0) {
+        UiChip({ label: '待处理 ' + this.pendingRequests.length, viewId: 'open_pending_badge',
+          onTap: () => this.openPending() }).id('open_pending_badge').borderRadius(9).clip(true)
+      }
       if (this.sortError) {
-        Text(this.sortError).width('100%').fontSize(13).fontColor($r('app.color.danger'))
+        Text(this.sortError).width('100%').fontSize(12).fontColor(palette(this.paletteId).error)
       }
       if (!this.wideLayout || !this.active) this.alert()
       if (!this.listedSessions().some(session => session.origin !== 'subagent' &&
         this.archivedIds.includes(session.sessionId) === this.showArchived)) {
-        UiCard({ viewId: 'catalog_empty' }) {
-          Column({ space: 4 }) {
-            Text(this.showArchived ? '暂无已归档会话' : '这个主机目前没有日常会话')
-              .fontSize(FONT.title).fontColor(palette(this.paletteId).ink).width('100%')
-            Text(this.showArchived ? '归档后的会话会出现在这里。' : '新建会话后，最近的活动会列在这里。')
-              .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
-          }.alignItems(HorizontalAlign.Start)
-        }
+        Text(this.showArchived ? '暂无已归档会话' : '这个主机目前没有日常会话')
+          .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).padding({ left: 4, top: 8 })
       }
-      List({ space: 8 }) {
+      // 会话列表：一张 panel 包住平铺行，行间 1px line。
+      List({ space: 0 }) {
         if (this.canOpenHandoff() && this.handoff && this.handoffSession(this.handoff)) {
           ListItem() {
             HandoffCard({ pointer: this.handoff, title: this.handoffTitle(), opening: this.handoffOpening,
@@ -5503,48 +5527,36 @@ struct Index {
         ForEach(this.catalogRows(), (row: CatalogRow) => {
           ListItem() {
             if (row.session) {
-              Column({ space: 4 }) {
-                Row() {
-                  Text(row.label).layoutWeight(1).fontSize(FONT.title).fontWeight(600)
-                    .fontColor(palette(this.paletteId).ink).maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  if (row.pinned) {
-                    Text('置顶').fontSize(FONT.caption).fontColor(palette(this.paletteId).accentText)
-                      .margin({ left: 6 })
-                  }
-                  Text('›').fontSize(20).fontColor(palette(this.paletteId).muted)
-                    .margin({ left: 6 })
-                }.width('100%').alignItems(VerticalAlign.Center)
-                Row({ space: 8 }) {
-                  Text(sessionTimeLabel(row.session.updatedAt ?? row.session.createdAt))
-                    .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).maxLines(1)
+              Row() {
+                Column({ space: 3 }) {
+                  Row({ space: 6 }) {
+                    Text(row.label).layoutWeight(1).fontSize(FONT.title).fontWeight(600)
+                      .fontColor(palette(this.paletteId).ink).maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    if (row.pinned) {
+                      Text('置顶').fontSize(FONT.caption).fontColor(palette(this.paletteId).accentText)
+                    }
+                  }.width('100%')
+                  Row({ space: 8 }) {
+                    Text(this.sessionWorkspaceLabel(row.session) !== '' ?
+                      this.sessionWorkspaceLabel(row.session) : '工作区')
+                      .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                    Text(sessionTimeLabel(row.session.updatedAt ?? row.session.createdAt))
+                      .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).maxLines(1)
+                  }.width('100%').alignItems(VerticalAlign.Center)
                   if (!this.showArchived && this.sessionRunning(row.session)) {
-                    Text('运行中').fontSize(FONT.meta).fontColor(palette(this.paletteId).warning).maxLines(1)
+                    Text('运行中').fontSize(FONT.meta)
+                      .fontColor(palette(this.paletteId).muted).maxLines(1)
                   }
-                  if (this.sessionGoalChip(row.session) !== '') {
-                    Text(this.sessionGoalChip(row.session)).fontSize(FONT.meta)
-                      .fontColor(palette(this.paletteId).accentText)
-                      .padding({ left: 7, right: 7, top: 1, bottom: 1 })
-                      .borderRadius(999)
-                      .backgroundColor(palette(this.paletteId).accentSoft)
-                      .border({ width: 1, color: palette(this.paletteId).accentLine })
-                      .maxLines(1)
-                  }
-                }.width('100%').alignItems(VerticalAlign.Center)
-                if (this.sessionWorkspaceLabel(row.session) !== '') {
-                  Text('△ ' + this.sessionWorkspaceLabel(row.session)).fontSize(11)
-                    .fontColor(palette(this.paletteId).muted).maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-                }
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                Text('›').fontSize(20).fontColor(palette(this.paletteId).muted)
               }.width('100%')
-                .padding({ left: 13, right: 13, top: 12, bottom: 12 })
-                .borderRadius(palette(this.paletteId).radius)
+                .padding({ left: 14, right: 14, top: 12, bottom: 12 })
                 .backgroundColor(this.active?.sessionId === row.session?.sessionId ?
                   palette(this.paletteId).accentSoft :
                   (this.pressedCatalog === row.session?.sessionId ? palette(this.paletteId).panel2 :
-                    palette(this.paletteId).surface))
-                .border({ width: 1, color: this.active?.sessionId === row.session?.sessionId ?
-                  palette(this.paletteId).accentLine : palette(this.paletteId).line })
+                    Color.Transparent))
                 .accessibilitySelected(this.active?.sessionId === row.session?.sessionId)
                 .id('catalog_session_' + row.session?.sessionId)
                 .enabled(!this.sending && !this.sendUncertain)
@@ -5560,17 +5572,22 @@ struct Index {
                   if (session && !this.sending && !this.sendUncertain) this.openSession(session);
                 })
             } else {
-              Text(row.label).fontSize(13).fontWeight(700).fontColor(palette(this.paletteId).muted)
-                .letterSpacing(1).width('100%')
-                .padding({ left: 2, right: 2, top: 8, bottom: 2 })
+              Text(row.label).fontSize(12).fontWeight(500).fontColor(palette(this.paletteId).muted)
+                .width('100%').padding({ left: 14, right: 14, top: 10, bottom: 4 })
             }
           }
         }, (row: CatalogRow) => row.key + ':' + row.label + ':' + String(row.pinned))
       }.width('100%').layoutWeight(1)
+        .backgroundColor(palette(this.paletteId).surface)
+        .borderRadius(16)
+        .border({ width: 1, color: palette(this.paletteId).line })
+        .divider({ strokeWidth: 1, color: palette(this.paletteId).line, startMargin: 14, endMargin: 14 })
+        .clip(true)
       if (!this.onboardingActive) {
         OnboardingRestartRow({ copy: this.onboardingRestartCopy(), onRestart: () => this.startOnboarding(true) })
       }
-    }.width('100%').height('100%').constraintSize({ maxWidth: 720 }).padding(this.wideLayout ? 14 : 18)
+    }.width('100%').height('100%').constraintSize({ maxWidth: 720 })
+      .padding({ left: this.wideLayout ? 14 : 12, right: this.wideLayout ? 14 : 12, top: 8, bottom: 4 })
   }
 
   @Builder
@@ -5769,39 +5786,54 @@ struct Index {
   @Builder
   private chatMessage(message: Message) {
     Row() {
-      Column({ space: 6 }) {
-        Text(message.user ? '我' : 'DSH').fontSize(11).fontWeight(FontWeight.Medium)
-          .fontColor(message.user ? palette(this.paletteId).accentText : palette(this.paletteId).textDisabled)
-          .opacity(0.65)
+      Column({ space: 3 }) {
+        if (message.user) {
+          Text('我').fontSize(11).fontColor(palette(this.paletteId).muted)
+        }
         if (message.seq === this.searchHitSeq) {
-          Text('搜索命中').id('located_search_message').fontSize(11).fontColor(palette(this.paletteId).accentText)
+          Text('搜索命中').id('located_search_message').fontSize(11)
+            .fontColor(message.user ? palette(this.paletteId).onAccent : palette(this.paletteId).accentText)
         }
-        if (message.text) MarkdownView({ source: message.text, viewId: 'message_' + message.seq })
-        ForEach(message.images, (item: ConversationImage, index: number) => {
-          Button('图片 · ' + item.name).type(ButtonType.Normal).borderRadius(8).fontSize(13)
-            .fontColor(palette(this.paletteId).accentText).backgroundColor(palette(this.paletteId).accentSoft)
-            .id('chat_image_' + message.seq + '_' + index).onClick(() => { void this.openImage(item); })
-        }, (item: ConversationImage, index: number) => index + ':' + item.name)
-        ForEach(message.files, (item: ConversationFile, index: number) => {
-          Button(this.savingChatFile === message.seq + '_' + index ? '正在保存…' : '保存附件 · ' + item.name)
-            .type(ButtonType.Normal).borderRadius(8).fontSize(13)
-            .fontColor(palette(this.paletteId).accentText).backgroundColor(palette(this.paletteId).accentSoft)
-            .id('chat_file_' + message.seq + '_' + index)
-            .enabled(!this.savingChatFile).onClick(() => { void this.saveChatFile(message.seq + '_' + index, item); })
-        }, (item: ConversationFile, index: number) => index + ':' + item.attachmentId + ':' + item.name)
-        if (!this.isActiveRecord() && this.changesByReply.has(message.seq)) {
-          Button('查看改动').type(ButtonType.Normal).id('changes_from_' + message.seq).fontSize(12).height(30)
-            .borderRadius(9).fontColor(palette(this.paletteId).accentText)
-            .backgroundColor(palette(this.paletteId).accentSoft)
-            .onClick(() => this.openTurnChanges(this.changesByReply.get(message.seq) ?? 0))
-        }
-      }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: '94%' })
-        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-        .borderRadius(palette(this.paletteId).radius)
-        .backgroundColor(message.user ? palette(this.paletteId).accentSoft : palette(this.paletteId).surface)
-        .border({ width: message.seq === this.searchHitSeq ? 2 : 1,
-          color: message.seq === this.searchHitSeq ? palette(this.paletteId).accent :
-            (message.user ? palette(this.paletteId).accentLine : palette(this.paletteId).line) })
+        Column({ space: 6 }) {
+          if (message.user) {
+            if (message.text) {
+              Text(message.text).fontSize(15).fontColor(palette(this.paletteId).onAccent)
+                .wordBreak(WordBreak.BREAK_WORD)
+            }
+          } else if (message.text) MarkdownView({ source: message.text, viewId: 'message_' + message.seq })
+          ForEach(message.images, (item: ConversationImage, index: number) => {
+            Button('图片 · ' + item.name).type(ButtonType.Normal).borderRadius(8).fontSize(13)
+              .fontColor(message.user ? palette(this.paletteId).onAccent : palette(this.paletteId).accentText)
+              .backgroundColor(message.user ? palette(this.paletteId).accentLine : palette(this.paletteId).accentSoft)
+              .id('chat_image_' + message.seq + '_' + index).onClick(() => { void this.openImage(item); })
+          }, (item: ConversationImage, index: number) => index + ':' + item.name)
+          ForEach(message.files, (item: ConversationFile, index: number) => {
+            Button(this.savingChatFile === message.seq + '_' + index ? '正在保存…' : '保存附件 · ' + item.name)
+              .type(ButtonType.Normal).borderRadius(8).fontSize(13)
+              .fontColor(message.user ? palette(this.paletteId).onAccent : palette(this.paletteId).accentText)
+              .backgroundColor(message.user ? palette(this.paletteId).accentLine : palette(this.paletteId).accentSoft)
+              .id('chat_file_' + message.seq + '_' + index)
+              .enabled(!this.savingChatFile).onClick(() => { void this.saveChatFile(message.seq + '_' + index, item); })
+          }, (item: ConversationFile, index: number) => index + ':' + item.attachmentId + ':' + item.name)
+          if (!this.isActiveRecord() && this.changesByReply.has(message.seq)) {
+            Button('查看改动').type(ButtonType.Normal).id('changes_from_' + message.seq).fontSize(12).height(30)
+              .borderRadius(9)
+              .fontColor(message.user ? palette(this.paletteId).onAccent : palette(this.paletteId).accentText)
+              .backgroundColor(message.user ? palette(this.paletteId).accentLine : palette(this.paletteId).accentSoft)
+              .onClick(() => this.openTurnChanges(this.changesByReply.get(message.seq) ?? 0))
+          }
+        }.alignItems(HorizontalAlign.Start)
+          .constraintSize({ maxWidth: message.user ? '90%' : '96%' })
+          .padding(message.user ?
+            { left: 14, right: 14, top: 10, bottom: 10 } :
+            { left: 14, right: 14, top: 12, bottom: 12 })
+          .borderRadius(message.user ? 16 : 14)
+          .backgroundColor(message.user ? palette(this.paletteId).accent : palette(this.paletteId).surface)
+          .border({ width: message.seq === this.searchHitSeq ? 2 : (message.user ? 0 : 1),
+            color: message.seq === this.searchHitSeq ? palette(this.paletteId).accentText :
+              palette(this.paletteId).line })
+      }.alignItems(message.user ? HorizontalAlign.End : HorizontalAlign.Start)
+        .constraintSize({ maxWidth: '96%' })
     }.width('100%').justifyContent(message.user ? FlexAlign.End : FlexAlign.Start)
       .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut }))
   }
@@ -5855,6 +5887,7 @@ struct Index {
   @Builder
   private conversation() {
     Column({ space: 10 }) {
+      // 浮动顶栏：‹ + 会话标题 +（子代理）+「…」；刷新/操作收进「…」与侧栏。
       Row({ space: 6 }) {
         if (!this.wideLayout || this.returnToSearch || this.active?.origin === 'subagent') {
           UiIconButton({ symbol: 'arrow_left', viewId: 'back_to_sessions', isEnabled: !this.sending,
@@ -5862,33 +5895,51 @@ struct Index {
             .borderRadius(10).clip(true)
             .accessibilityText(this.returnToSearch ? '搜索结果' : this.active?.origin === 'subagent' ? '父会话' : '返回')
         }
-        Text(this.active ? this.pendingSessionTitle(this.active.sessionId) : '').layoutWeight(1).fontSize(19)
-          .fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).maxLines(1)
+        Text(this.active ? this.pendingSessionTitle(this.active.sessionId) : '').layoutWeight(1).fontSize(15)
+          .fontWeight(600).fontColor(palette(this.paletteId).ink).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (!this.isActiveRecord()) {
-          UiIconButton({ symbol: 'slider_horizontal_2', viewId: 'open_session_actions',
-            isEnabled: !this.sending, onTap: () => this.showSessionActions = true }).id('open_session_actions')
-            .borderRadius(10).clip(true)
-            .accessibilityText('会话操作')
+        if (this.active?.origin === 'subagent') {
+          Text('子代理').fontSize(11).fontColor(palette(this.paletteId).muted)
+            .height(24).padding({ left: 8, right: 8 }).borderRadius(999)
+            .backgroundColor(palette(this.paletteId).bg2)
+            .border({ width: 1, color: palette(this.paletteId).line })
         }
-        UiIconButton({ symbol: 'arrow_clockwise', viewId: 'refresh_conversation', onTap: () => {
-          void this.refreshSessions();
-          void this.refreshHistory(false);
-        } }).id('refresh_conversation').borderRadius(10).clip(true).accessibilityText('刷新对话')
-      }.width('100%').padding({ left: 8, right: 8, top: 6, bottom: 6 })
+        if (!this.isActiveRecord()) {
+          Button() {
+            Text('…').fontSize(20).fontColor(palette(this.paletteId).accentText)
+          }.type(ButtonType.Normal).width(34).height(34).padding(0).borderRadius(10)
+          .backgroundColor(palette(this.paletteId).surface)
+          .id('open_session_actions').enabled(!this.sending)
+          .accessibilityText('会话操作')
+          .onClick(() => this.showSessionActions = true)
+        }
+      }.width('100%').padding({ left: 6, right: 6, top: 6, bottom: 6 })
         .backgroundColor(palette(this.paletteId).navGlass)
         .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, { colorMode: this.blurMode() })
-        .border({ width: { top: 1, bottom: 1 }, color: palette(this.paletteId).line })
+        .borderRadius(18)
+        .border({ width: 1, color: palette(this.paletteId).line })
+        .shadow({ radius: 14, color: palette(this.paletteId).shadow, offsetX: 0, offsetY: 3 })
+      // 工作区行：📁 工作区 › + 右侧同步条数。
+      Row({ space: 6 }) {
+        SymbolGlyph($r('sys.symbol.folder')).fontSize(14).fontColor([palette(this.paletteId).muted])
+        Text(this.active && this.sessionWorkspaceLabel(this.active) !== '' ?
+          this.sessionWorkspaceLabel(this.active) : '工作区').fontSize(FONT.meta)
+          .fontColor(palette(this.paletteId).muted).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text('›').fontSize(14).fontColor(palette(this.paletteId).muted)
+        Blank()
+        if (!this.isActiveRecord() && this.messages.length > 0) {
+          Text('最新记录已同步 ' + this.messages.length + ' 条').fontSize(FONT.caption)
+            .fontColor(palette(this.paletteId).muted).maxLines(1)
+        }
+      }.width('100%').padding({ left: 6, right: 6 })
       if (this.isActiveRecord()) {
         Text(this.active?.origin === 'subagent' ? '子任务记录 · 只读' : '只读记录').id('readonly_conversation')
           .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
       } else if (this.isActiveArchived()) {
         Text('已归档').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
-      } else if (this.activeRunning()) {
-        Text('运行中').fontSize(FONT.meta).fontColor(palette(this.paletteId).warning).width('100%')
       }
       if (this.sessionNotice) {
-        Text(this.sessionNotice).fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
+        Text(this.sessionNotice).fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
       }
       if (this.activeFork()) this.forkStatus()
       if (this.searchHistoryStatus) {
@@ -5896,49 +5947,58 @@ struct Index {
       }
       if (!this.wideLayout) this.onboardingPanel()
       if (!this.isActiveRecord()) this.planModeControl()
-      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {
-        Button('子任务').id('open_subagents').height(32).fontSize(13).backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText).border({ width: 1, color: palette(this.paletteId).line }).type(ButtonType.Normal).borderRadius(10).enabled(!this.sending && !this.sendUncertain)
-          .onClick(() => {
-            this.subagentUpdates = [];
-            this.showSubagents = true;
-        })
-        if (!this.isActiveRecord()) {
-          Button('文件').id('open_session_files').height(32).fontSize(13).backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText).border({ width: 1, color: palette(this.paletteId).line }).type(ButtonType.Normal).onClick(() => this.openFiles(this.active?.cwd ?? ''))
-          Button('模型').id('open_models').height(32).fontSize(13).backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText).border({ width: 1, color: palette(this.paletteId).line }).type(ButtonType.Normal).borderRadius(10).enabled(!this.sending)
-            .onClick(() => { this.showModels = true; })
-          Button('队列').id('open_queue').height(32).fontSize(13).backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText).border({ width: 1, color: palette(this.paletteId).line }).type(ButtonType.Normal).borderRadius(10).onClick(() => {
-            this.showQueue = true;
-          })
-          Button('洞察').id('open_session_insights').height(32).fontSize(13).backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText).border({ width: 1, color: palette(this.paletteId).line }).type(ButtonType.Normal).borderRadius(10)
-            .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openSessionInsights())
-          if (this.active && this.goalFor(this.active.sessionId)) {
-            Button('目标').id('open_goals').height(32).fontSize(13).backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText).border({ width: 1, color: palette(this.paletteId).line }).type(ButtonType.Normal).borderRadius(10).onClick(() => {
-              this.goalMessage = '';
-              this.showGoals = true;
-            })
-          }
-        }
-        if (!this.isActiveReadOnly()) {
-          Button('命令').id('open_slash_commands').height(32).fontSize(13).backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText).border({ width: 1, color: palette(this.paletteId).line }).type(ButtonType.Normal).borderRadius(10)
-            .enabled(!this.draftImages.length && !this.draftFiles.length && (!this.draft.trim() || slashPrefix(this.draft) !== undefined))
+      // 次要操作收成一行可横滑的 32 高 chip，避免再占两行。
+      Scroll() {
+        Row({ space: 6 }) {
+          Button('子任务').id('open_subagents').height(32).fontSize(13).backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText).border({ width: 1, color: palette(this.paletteId).line }).type(ButtonType.Normal).borderRadius(10).enabled(!this.sending && !this.sendUncertain)
             .onClick(() => {
-              this.closeReferences();
-              this.slashPanel = !this.slashPanel;
-              if (this.slashPanel) void this.loadSlashCatalog();
+              this.subagentUpdates = [];
+              this.showSubagents = true;
+          })
+          if (!this.isActiveRecord()) {
+            Button('文件').id('open_session_files').height(32).fontSize(13).backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText).border({ width: 1, color: palette(this.paletteId).line }).type(ButtonType.Normal).borderRadius(10)
+              .onClick(() => this.openFiles(this.active?.cwd ?? ''))
+            Button('队列').id('open_queue').height(32).fontSize(13).backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText).border({ width: 1, color: palette(this.paletteId).line }).type(ButtonType.Normal).borderRadius(10).onClick(() => {
+              this.showQueue = true;
+            })
+            Button('洞察').id('open_session_insights').height(32).fontSize(13).backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText).border({ width: 1, color: palette(this.paletteId).line }).type(ButtonType.Normal).borderRadius(10)
+              .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openSessionInsights())
+            if (this.active && this.goalFor(this.active.sessionId)) {
+              Button('目标').id('open_goals').height(32).fontSize(13).backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText).border({ width: 1, color: palette(this.paletteId).line }).type(ButtonType.Normal).borderRadius(10).onClick(() => {
+                this.goalMessage = '';
+                this.showGoals = true;
+              })
+            }
+          }
+          Button('连接状态').id('open_chat_connection_status').height(32).fontSize(13).backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText).border({ width: 1, color: palette(this.paletteId).line }).type(ButtonType.Normal).borderRadius(10)
+            .onClick(() => this.openConnectionStatus())
+          if (!this.isActiveRecord() && this.pendingRequests.some(item => item.sessionId === this.active?.sessionId)) {
+            Button('查看待处理请求').id('open_session_pending').height(32).fontSize(13)
+              .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
+              .border({ width: 1, color: palette(this.paletteId).line }).type(ButtonType.Normal).borderRadius(10)
+              .onClick(() => this.openPending(this.active?.sessionId))
+          }
+          if (this.planRecords.length) {
+            Button('历史计划').id('open_plan_history').height(32).fontSize(13)
+              .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
+              .border({ width: 1, color: palette(this.paletteId).line }).type(ButtonType.Normal).borderRadius(10)
+              .onClick(() => this.showPlanHistory = true)
+          }
+          if (!this.isActiveRecord() && this.turnChanges.length) {
+            Button('回合改动').id('open_turn_changes').height(32).fontSize(13)
+              .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
+              .border({ width: 1, color: palette(this.paletteId).line }).type(ButtonType.Normal).borderRadius(10)
+              .onClick(() => this.openTurnChanges(0))
+          }
+          Button('刷新').id('refresh_conversation').height(32).fontSize(13)
+            .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
+            .border({ width: 1, color: palette(this.paletteId).line }).type(ButtonType.Normal).borderRadius(10)
+            .onClick(() => {
+              void this.refreshSessions();
+              void this.refreshHistory(false);
             })
         }
-        Button('连接状态').id('open_chat_connection_status').height(32).fontSize(13).backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText).border({ width: 1, color: palette(this.paletteId).line }).type(ButtonType.Normal).borderRadius(10)
-          .onClick(() => this.openConnectionStatus())
-        if (!this.isActiveRecord() && this.pendingRequests.some(item => item.sessionId === this.active?.sessionId)) {
-          Button('查看待处理请求').id('open_session_pending').onClick(() => this.openPending(this.active?.sessionId))
-        }
-        if (this.planRecords.length) {
-          Button('历史计划').id('open_plan_history').type(ButtonType.Normal).onClick(() => this.showPlanHistory = true)
-        }
-        if (!this.isActiveRecord() && this.turnChanges.length) {
-          Button('回合改动').id('open_turn_changes').type(ButtonType.Normal).onClick(() => this.openTurnChanges(0))
-        }
-      }.width('100%')
+      }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).edgeEffect(EdgeEffect.None)
       this.alert()
       if (this.sessionZip && this.sessionZip.sessionId === this.active?.sessionId) this.zipExportStatus()
       if (this.activeSlash()?.phase === 'running') {
@@ -6005,13 +6065,16 @@ struct Index {
           ListItem() {
             Column({ space: 6 }) {
               Row({ space: 6 }) {
-                Text('思考过程').fontSize(13).fontWeight(600).fontColor(palette(this.paletteId).accentText)
-                  .layoutWeight(1).maxLines(1)
-                Button(this.reasoningExpanded ? '收起' : '展开').type(ButtonType.Normal).height(28).fontSize(12)
-                  .borderRadius(8).backgroundColor(palette(this.paletteId).accentSoft)
+                Text(this.reasoningExpanded ? '⌄' : '›').fontSize(14)
+                  .fontColor(palette(this.paletteId).muted)
+                Text('✦ 思考过程').fontSize(13).fontColor(palette(this.paletteId).muted).layoutWeight(1).maxLines(1)
+                Text(this.reasoningExpanded ? '收起' : '展开').fontSize(11)
                   .fontColor(palette(this.paletteId).accentText)
-                  .id('toggle_live_reasoning').onClick(() => { this.reasoningExpanded = !this.reasoningExpanded; })
-              }.width('100%').alignItems(VerticalAlign.Center)
+              }.width('100%').height(40).padding({ left: 12, right: 12 })
+              .alignItems(VerticalAlign.Center)
+              .backgroundColor(palette(this.paletteId).codeBg)
+              .borderRadius(10)
+              .id('toggle_live_reasoning').onClick(() => { this.reasoningExpanded = !this.reasoningExpanded; })
               if (this.reasoningExpanded) {
                 Scroll() {
                   Text(this.liveReasoning).id('live_reasoning_text').fontSize(11.5)
@@ -6020,12 +6083,6 @@ struct Index {
                 .padding(8).borderRadius(8).backgroundColor(palette(this.paletteId).codeBg)
               }
             }.width('100%').alignItems(HorizontalAlign.Start)
-              .padding({ left: 11, right: 11, top: 8, bottom: 8 })
-              .backgroundColor(palette(this.paletteId).surface)
-              .border({ width: { left: 3, top: 1, right: 1, bottom: 1 },
-                color: { left: palette(this.paletteId).accentText, top: palette(this.paletteId).line,
-                  right: palette(this.paletteId).line, bottom: palette(this.paletteId).line } })
-              .borderRadius(10)
           }
         }
         if (this.liveAnswer) {
@@ -6043,8 +6100,8 @@ struct Index {
         }
       }.width('100%').layoutWeight(1).onScrollIndex(first => { if (first >= 0) this.chatFirstVisible = first; })
       if (!this.isActiveReadOnly()) {
-        // 输入区贴底在 Tab 之上：glass 底 + 原生背景模糊 + 顶部 1px 分隔线。
-        Column({ space: 8 }) {
+        // 浮动输入卡：状态行（运行中 + 停止本轮）、无边框 textarea、指令/模型/脑力 chips、排队/插队发送。
+        Column({ space: 6 }) {
           if (this.slashPanel && !this.draftImages.length && !this.draftFiles.length) this.slashSuggestions()
           if (this.referenceEdit) {
             ReferenceSuggestions({ files: this.referenceFiles, sessions: this.referenceSessions,
@@ -6069,54 +6126,71 @@ struct Index {
                 .onClick(() => this.draftFiles = this.draftFiles.filter(file => file.id !== item.id))
             }.width('100%')
           }, (item: DraftFile) => item.id)
-          TextArea({ text: this.draft, controller: this.composerInput, placeholder: '发给 DSH' }).id('composer').width('100%')
-            .constraintSize({ minHeight: CONTROL_HEIGHT.input, maxHeight: 120 }).onChange(value => this.changeDraft(value))
+          Row({ space: 6 }) {
+            Row().width(7).height(7).borderRadius(4)
+              .backgroundColor(this.activeRunning() ? palette(this.paletteId).accentText :
+                palette(this.paletteId).textDisabled)
+            Text(this.activeRunning() ? '运行中…' : (this.sending ? '发送中…' : '就绪')).fontSize(12)
+              .fontColor(palette(this.paletteId).muted).maxLines(1).layoutWeight(1)
+            if (this.activeRunning() && !this.isActiveRecord()) {
+              Button('停止本轮').type(ButtonType.Normal).height(32).fontSize(12)
+                .fontColor(palette(this.paletteId).error)
+                .backgroundColor(palette(this.paletteId).errorSoft)
+                .border({ width: 1, color: palette(this.paletteId).errorLine }).borderRadius(999)
+                .enabled(!this.sessionActionBusy)
+                .onClick(() => { void this.submitSessionAction(SessionAction.Stop, ''); })
+            }
+            Button() {
+              Text('+').fontSize(20).fontColor(palette(this.paletteId).accentText)
+            }.type(ButtonType.Normal).width(34).height(34).padding(0).backgroundColor(Color.Transparent)
+            .id('open_composer_menu').accessibilityText('添加附件或引用').bindMenu(this.composerMenu)
+          }.width('100%').alignItems(VerticalAlign.Center)
+          TextArea({ text: this.draft, controller: this.composerInput, placeholder: '给 DSH 发消息…' }).id('composer').width('100%')
+            .constraintSize({ minHeight: 44, maxHeight: 120 }).onChange(value => this.changeDraft(value))
             .onTextSelectionChange((start, end) => this.changeComposerSelection(start, end))
             .fontSize(15)
-            .backgroundColor(palette(this.paletteId).surface)
+            .backgroundColor(Color.Transparent)
             .fontColor(palette(this.paletteId).ink)
             .placeholderColor(palette(this.paletteId).muted)
-            .borderRadius(16)
-            .border({ width: 1, color: palette(this.paletteId).line })
-            .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+            .borderRadius(14)
+            .border({ width: 0, color: Color.Transparent })
+            .padding({ left: 4, right: 4, top: 2, bottom: 2 })
           Row({ space: 6 }) {
-            Button() {
-              SymbolGlyph($r('sys.symbol.picture')).fontSize(20).fontColor([palette(this.paletteId).accentText])
-            }.type(ButtonType.Normal).id('pick_chat_image').width(42).height(42).padding(0).borderRadius(14)
-              .backgroundColor(palette(this.paletteId).surface)
-              .border({ width: 1, color: palette(this.paletteId).line })
-              .enabled(!this.choosingImages && !this.sending && !this.sendUncertain && this.draftImages.length < MAX_DRAFT_IMAGES)
-              .accessibilityText('图片')
-              .onClick(() => { void this.chooseImages(); })
-            Button() {
-              SymbolGlyph($r('sys.symbol.paperclip')).fontSize(20).fontColor([palette(this.paletteId).accentText])
-            }.type(ButtonType.Normal).id('pick_chat_file').width(42).height(42).padding(0).borderRadius(14)
-              .backgroundColor(palette(this.paletteId).surface)
-              .border({ width: 1, color: palette(this.paletteId).line })
-              .enabled(!this.choosingImages && !this.sending && !this.sendUncertain && this.draftFiles.length < MAX_DRAFT_FILES)
-              .accessibilityText('附件')
-              .onClick(() => { void this.chooseFiles(); })
-            Button() {
-              SymbolGlyph($r('sys.symbol.at')).fontSize(20).fontColor([palette(this.paletteId).accentText])
-            }.type(ButtonType.Normal).id('open_references').width(42).height(42).padding(0).borderRadius(14)
-              .backgroundColor(palette(this.paletteId).surface)
-              .border({ width: 1, color: palette(this.paletteId).line })
-              .accessibilityText('引用文件或会话')
-              .enabled(this.canReference()).onClick(() => {
-                if (this.referenceEdit) this.closeReferences(true);
-                else this.loadReferences(openReference(this.draft, this.referenceSelection));
+            Button('指令').type(ButtonType.Normal).id('open_slash_commands').height(32).fontSize(12)
+              .fontColor(palette(this.paletteId).muted).backgroundColor(palette(this.paletteId).bg2)
+              .padding({ left: 8, right: 8 })
+              .border({ width: 1, color: palette(this.paletteId).line }).borderRadius(10)
+              .enabled(!this.draftImages.length && !this.draftFiles.length && (!this.draft.trim() || slashPrefix(this.draft) !== undefined))
+              .onClick(() => {
+                this.closeReferences();
+                this.slashPanel = !this.slashPanel;
+                if (this.slashPanel) void this.loadSlashCatalog();
               })
-            Button() {
-              SymbolGlyph($r('sys.symbol.mic')).fontSize(20).fontColor([palette(this.paletteId).accentText])
-            }.type(ButtonType.Normal).id('open_voice_draft').width(42).height(42).padding(0).borderRadius(14)
-              .backgroundColor(palette(this.paletteId).surface)
-              .border({ width: 1, color: palette(this.paletteId).line })
-              .accessibilityText('语音输入')
-              .enabled(!this.choosingImages && !this.sending && !this.sendUncertain).onClick(() => this.openVoice())
+            Button('模型').type(ButtonType.Normal).id('open_models').height(32).fontSize(12)
+              .fontColor(palette(this.paletteId).muted).backgroundColor(palette(this.paletteId).bg2)
+              .padding({ left: 8, right: 8 })
+              .border({ width: 1, color: palette(this.paletteId).line }).borderRadius(10)
+              .enabled(!this.sending).onClick(() => { this.showModels = true; })
+            if (this.contextUsageLabel() !== '') {
+              Button(this.contextUsageLabel()).type(ButtonType.Normal).height(32).fontSize(12)
+                .fontColor(palette(this.paletteId).muted).backgroundColor(palette(this.paletteId).bg2)
+                .padding({ left: 8, right: 8 })
+                .border({ width: 1, color: palette(this.paletteId).line }).borderRadius(10)
+                .onClick(() => this.openSessionInsights())
+            }
             Blank()
+            if (this.shortcutAvailable()) {
+              Button('插队发送').type(ButtonType.Normal).id('send_prompt_steer').height(36).fontSize(12)
+                .fontColor(palette(this.paletteId).accentText)
+                .backgroundColor(palette(this.paletteId).surface)
+                .padding({ left: 8, right: 8 })
+                .border({ width: 1, color: palette(this.paletteId).line }).borderRadius(12)
+                .enabled(this.canSendDraft())
+                .onClick(() => this.sendFromComposer('steer'))
+            }
             Button(this.sendButtonLabel()).id('send_prompt').backgroundColor(palette(this.paletteId).accent)
               .fontColor(palette(this.paletteId).onAccent).fontSize(13)
-              .height(42).constraintSize({ minWidth: 64, maxWidth: 110 }).padding({ left: 10, right: 10 })
+              .height(38).constraintSize({ minWidth: 64, maxWidth: 108 }).padding({ left: 10, right: 10 })
               .borderRadius(14)
               .enabled(this.canSendDraft())
               .opacity(this.canSendDraft() ? 1 : 0.45)
@@ -6128,13 +6202,16 @@ struct Index {
                 .onAction(() => this.armSendShortcut())
                 .onActionEnd(() => this.releaseSendShortcut())
                 .onActionCancel(() => { this.heldSendMode = undefined; }))
-          }.width('100%').alignItems(VerticalAlign.Bottom)
-        }.width('100%').padding({ left: 10, right: 10, top: 8, bottom: 8 })
+          }.width('100%').alignItems(VerticalAlign.Center)
+        }.width('100%').padding({ left: 12, right: 12, top: 10, bottom: 10 })
           .backgroundColor(palette(this.paletteId).glass)
           .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, { colorMode: this.blurMode() })
-          .border({ width: { top: 1 }, color: palette(this.paletteId).line })
+          .borderRadius(24)
+          .border({ width: 1, color: palette(this.paletteId).line })
+          .shadow({ radius: 18, color: palette(this.paletteId).shadow, offsetX: 0, offsetY: 4 })
       }
-    }.width('100%').height('100%').constraintSize({ maxWidth: 760 }).padding(16)
+    }.width('100%').height('100%').constraintSize({ maxWidth: 760 })
+      .padding({ left: 8, right: 8, top: 6, bottom: 0 })
   }
 
   // 入口切换的入场动画：淡入 + 轻微上移，由 switchPrimaryTab 的 animateTo 驱动。
@@ -6174,11 +6251,10 @@ struct Index {
   @Builder
   private primaryTabBar() {
     Column() {
-      Divider().width('100%').color(palette(this.paletteId).line)
       Row() {
         ForEach(PRIMARY_ENTRIES, (entry: PrimaryEntryDef) => {
           Column({ space: 3 }) {
-            SymbolGlyph($r('sys.symbol.' + this.primaryTabSymbol(entry.key))).fontSize(21)
+            SymbolGlyph($r('sys.symbol.' + this.primaryTabSymbol(entry.key))).fontSize(24)
               .fontColor([this.primaryTab === entry.key ? palette(this.paletteId).navAccent :
                 palette(this.paletteId).navInk])
             Text(entry.label).fontSize(11)
@@ -6187,16 +6263,20 @@ struct Index {
                 palette(this.paletteId).navInk)
               .maxLines(1)
           }
-          .layoutWeight(1).height(56).justifyContent(FlexAlign.Center)
+          .layoutWeight(1).height(60).justifyContent(FlexAlign.Center)
           .id('primary_tab_' + entry.key)
           .accessibilityText(entry.accessibility)
           .accessibilitySelected(this.primaryTab === entry.key)
           .clickEffect({ level: ClickEffectLevel.LIGHT })
           .onClick(() => this.switchPrimaryTab(entry.key))
         }, (entry: PrimaryEntryDef) => entry.key)
-      }.width('100%').height(56).alignItems(VerticalAlign.Center)
-    }.width('100%').backgroundColor(palette(this.paletteId).navGlass)
-      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: this.blurMode() })
+      }.width('100%').height(60).alignItems(VerticalAlign.Center)
+        .backgroundColor(palette(this.paletteId).navGlass)
+        .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: this.blurMode() })
+        .borderRadius(22)
+        .border({ width: 1, color: palette(this.paletteId).line })
+        .shadow({ radius: 18, color: palette(this.paletteId).shadow, offsetX: 0, offsetY: 4 })
+    }.width('100%').padding({ left: 10, right: 10, top: 4, bottom: 8 })
   }
 
   @Builder
@@ -6560,10 +6640,23 @@ struct Index {
           this.openSession(session);
         })
       }, (session: Session) => session.sessionId)
-      Button('查看全部').id('side_recent_all').type(ButtonType.Normal).width('100%')
-        .backgroundColor(palette(this.paletteId).card).fontColor(palette(this.paletteId).ink)
-        .border({ width: 1, color: palette(this.paletteId).line }).borderRadius(12)
-        .onClick(() => this.closeSidebar())
+      Row({ space: 6 }) {
+        Button('刷新会话').id('refresh_session_catalog').type(ButtonType.Normal).layoutWeight(1)
+          .height(36).fontSize(13).borderRadius(10)
+          .backgroundColor(palette(this.paletteId).surface)
+          .fontColor(palette(this.paletteId).accentText)
+          .border({ width: 1, color: palette(this.paletteId).line })
+          .onClick(() => {
+            this.handoffNotice = '';
+            void this.refreshSessions();
+            void this.refreshHandoff();
+          })
+        Button('查看全部').id('side_recent_all').type(ButtonType.Normal).layoutWeight(1)
+          .height(36).fontSize(13).borderRadius(10)
+          .backgroundColor(palette(this.paletteId).card).fontColor(palette(this.paletteId).ink)
+          .border({ width: 1, color: palette(this.paletteId).line })
+          .onClick(() => this.closeSidebar())
+      }.width('100%')
     }.id('side_panel_recent').width('100%').alignItems(HorizontalAlign.Start)
   }
 

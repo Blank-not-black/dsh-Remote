@@ -169,9 +169,11 @@ test('Index.ets renders three entries for phone and wide layouts and routes file
   assert.equal(count(page, ".id('open_pending_badge')"), 1, 'the page keeps a distinct pending badge')
   assert.equal(count(page, ".id('open_app_sidebar')"), 1, 'the page header opens the drawer')
   assert.equal(count(page, ".id('host_settings')"), 1)
-  // 排序是高频操作，仍留在页面上。
-  assert.equal(count(page, ".id('sort_sessions_time')"), 1)
-  assert.equal(count(page, ".id('sort_sessions_workspace')"), 1)
+  // 排序是高频操作，仍留在页面上（一个 34 高的小控件，两种模式共用）。
+  assert.equal(count(page, "'sort_sessions_time'"), 1)
+  assert.equal(count(page, "'sort_sessions_workspace'"), 1)
+  assert.equal(count(page, ".id('workspace_selector')"), 1)
+  assert.equal(count(page, ".id('workspace_more')"), 1)
 })
 
 test('the session-home button wall collapses into three 设置 panel groups with stable control ids', () => {
@@ -278,23 +280,25 @@ test('Index.ets renders the icon rail and mounts exactly one content panel at a 
   assert.match(drawer, /rail\.key === 'operations' && this\.pendingRequests\.length > 0/)
   assert.match(drawer, /this\.pendingCountLabel\(\)/)
   assert.match(drawer, /backgroundColor\(\$r\('app\.color\.danger'\)\)/)
-  // 顶栏：brand 副标题（主机名）保留 host_settings 入口；Blank() 撑开后接图标按钮与连接胶囊。
-  assert.match(page, /Text\('DSH Remote'\)\.fontSize\(13\)/)
-  assert.match(page, /Text\('DSH Remote'\)\.fontSize\(13\)[\s\S]{0,1600}?\.id\('open_app_sidebar'\)/)
-  assert.match(page, /\.id\('open_app_sidebar'\)[\s\S]{0,220}?Blank\(\)[\s\S]{0,700}?\.id\('refresh_session_catalog'\)/)
+  // 顶栏：brand 副标题（主机名）保留 host_settings 入口；右侧只有插件快捷与连接胶囊。
+  assert.match(page, /Text\('DSH Remote'\)\.fontSize\(13\.5\)/)
+  assert.match(page, /Text\('DSH Remote'\)\.fontSize\(13\.5\)[\s\S]{0,1600}?\.id\('open_app_sidebar'\)/)
+  assert.match(page, /\.id\('open_app_sidebar'\)[\s\S]{0,220}?Blank\(\)[\s\S]{0,900}?\.id\('conn_badge'\)/)
+  assert.match(page, /\.id\('open_plugin_shortcuts'\)[\s\S]{0,300}?\.id\('conn_badge'\)/)
   assert.match(page, /\.id\('host_settings'\)/, 'the brand subtitle keeps the host control id')
-  assert.match(page, /Blank\(\)[\s\S]{0,900}?\.id\('conn_badge'\)/)
   assert.doesNotMatch(page, /Text\(this\.hostTitle\(\)\)/, 'brand 不再放主机地址')
-  // 顶栏行在标题之前收口；标题与地址单独一行，标题 24sp 单行省略。
-  assert.match(page, /\}\.width\('100%'\)\.alignItems\(VerticalAlign\.Center\)\s*\n\s*\/\/ 页面标题单独一行/)
+  // 新版首页顶栏没有刷新/主机按钮（刷新收进侧栏），也没有统计条。
+  assert.equal(count(page, ".id('refresh_session_catalog')"), 1)
+  const topbarStart = page.indexOf('// 顶栏：品牌点');
+  const topbarEnd = page.indexOf('// 标题行：24sp');
+  assert.ok(topbarStart > 0 && topbarEnd > topbarStart, 'topbar block must stay delimited')
+  assert.doesNotMatch(page.slice(topbarStart, topbarEnd), /refresh_session_catalog/)
+  assert.equal(count(page, ".id('stat_running')"), 0)
+  // 标题行：24sp 单行 + 实心「+ 新会话」。
   const head = page.slice(page.indexOf("Text(this.showArchived ? '已归档' : '会话')"),
-    page.indexOf("UiPrimaryButton({ label: '新建会话'"))
+    page.indexOf(".id('open_create')") + 40)
   assert.match(head, /Text\(this\.showArchived \? '已归档' : '会话'\)\.fontSize\(FONT\.page\)[\s\S]{0,160}?\.maxLines\(1\)/)
-  assert.match(head, /Text\(this\.address\)\.fontSize\(FONT\.meta\)[\s\S]{0,160}?\.maxLines\(1\)/)
-  // 统计条三张卡与连接胶囊的稳定 id（statCard 由 @Builder 参数落 id）。
-  for (const id of ['stat_running', 'stat_pending', 'stat_total', 'conn_badge']) {
-    assert.ok(page.includes("'" + id + "'"), `${id} must stay stable`)
-  }
+  assert.match(head, /Button\(\{ type: ButtonType\.Normal \}\)[\s\S]{0,400}?\.id\('open_create'\)/)
   assert.match(page, /SymbolGlyph\(\$r\('sys\.symbol\.layout_left_right'\)\)/)
   assert.match(page, /\.id\('open_app_sidebar'\)/)
   // 返回键：先收面板，再关抽屉。

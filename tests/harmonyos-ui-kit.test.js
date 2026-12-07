@@ -266,8 +266,7 @@ test('UiKit self-check gallery exercises every component for compilation', () =>
   // 页面重排阶段直接引用基础件；UiKitGallery 仍只在组件文件内做编译自检。
   const page = read('pages/Index.ets')
   assert.match(page, /from '\.\.\/components\/UiKit'/, 'Index.ets must import the base kit')
-  for (const name of ['UiChip', 'UiPrimaryButton', 'UiIconButton', 'UiCard', 'UiSectionHead',
-    'UiPageHead', 'UiPill']) {
+  for (const name of ['UiChip', 'UiIconButton', 'UiSectionHead', 'UiPageHead', 'UiPill']) {
     assert.match(page, new RegExp(`\\b${name}\\(`), `${name} must be wired into the session/home UI`)
   }
   assert.doesNotMatch(page, /UiKitGallery/, 'the self-check gallery stays out of the page')

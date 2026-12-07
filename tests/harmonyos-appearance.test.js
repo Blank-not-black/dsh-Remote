@@ -208,7 +208,7 @@ test('the session drawer reuses the skin tokens, keeps unique ids and closes on 
 
   const drawer = page.slice(page.indexOf('private sidebarPanel()'), page.indexOf('private mainPage()'))
   // 顶栏入口是 brand 风格按钮（品牌名 + 当前主机 + 侧栏图标），不再是一个孤立的 ☰。
-  assert.match(page, /Text\('DSH Remote'\)\.fontSize\(13\)[\s\S]{0,1600}?\.id\('open_app_sidebar'\)/)
+  assert.match(page, /Text\('DSH Remote'\)\.fontSize\(13\.5\)[\s\S]{0,1600}?\.id\('open_app_sidebar'\)/)
   assert.match(page, /\.accessibilityText\('打开侧栏'\)/)
   assert.match(page, /if \(this\.sidebarOpen\) this\.sidebarPanel\(\)/)
   // 两栏抽屉：左图标栏（数据来自 SIDEBAR_RAIL）+ 右内容面板（设置面板复用 SIDEBAR_GROUPS）。
