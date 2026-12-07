@@ -216,6 +216,12 @@ public class MainActivity extends BridgeActivity {
     }
     main.removeCallbacks(pollCloudRelay);
     main.post(pollCloudRelay);
+    // Chromium may deliver visibilitychange late (or not at all) when a frozen
+    // WebView resumes; give the client an explicit recovery signal in parallel.
+    if (getBridge() != null) {
+      getBridge().getWebView().evaluateJavascript(
+          "window.dispatchEvent(new Event('dshremote:resume'))", null);
+    }
   }
 
   @Override

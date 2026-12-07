@@ -349,6 +349,8 @@
   const PROBE_TIMEOUT_MS = 6000
   const STABLE_WS_MS = 30000
   const FALLBACK_MIN_SPAN_MS = 10000
+  // A page hidden longer than this cannot rely on surviving NAT/app-suspend.
+  const RESUME_PROBE_SKIP_MS = 60000
 
   function socketId() {
     const bytes = root.crypto?.getRandomValues?.(new Uint8Array(16))
@@ -575,6 +577,9 @@
 
     suspend() {
       this.pollLoop.stop()
+      // Remember when the page went away: after a long freeze the retained
+      // socket is usually dead and the 6s continuity probe only delays recovery.
+      this.suspendedAt = nowMs()
       for (const kind of CHANNELS) {
         const channel = this.channels[kind]
         this.cancelProbe(channel)
@@ -586,12 +591,23 @@
     }
 
     resume() {
+      const suspendedFor = this.suspendedAt ? nowMs() - this.suspendedAt : 0
+      this.suspendedAt = 0
       for (const kind of CHANNELS) {
         const channel = this.channels[kind]
         channel.failures = 0
         channel.firstFailure = 0
         channel.attemptCount = 0
-        if (channel.socket && channel.openedAt) this.verify(kind, true)
+        if (!channel.socket || !channel.openedAt) continue
+        if (suspendedFor >= RESUME_PROBE_SKIP_MS) {
+          // The socket through a frozen browser is almost certainly gone; probing
+          // it costs the full timeout before the replacement connection starts.
+          this.close(kind)
+          this.setLink(kind, 'recovering', 'WS_RESUME_REPLACED')
+          void this.open(kind)
+        } else {
+          this.verify(kind, true)
+        }
       }
       this.repair()
     }

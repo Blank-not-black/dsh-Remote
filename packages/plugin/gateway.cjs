@@ -2033,6 +2033,7 @@ const CAPABILITIES = Object.freeze({
   wsTicket: 1,
   streamContinuity: 2,
   eventPolling: 1,
+  eventsStream: 1,
   eventEpoch: 1,
   operations: 1,
   sessionContinuation: 1,
@@ -4642,6 +4643,7 @@ function pushEvent(kind, full, raw = JSON.stringify(full)) {
   while (buf.length > 1 && (buf.length > EVENT_BUFFER_MAX || buf.retainedBytes > EVENT_BUFFER_MAX_BYTES)) buf.retainedBytes -= buf.shift().bytes
   rememberCollectorReplay(kind, full, raw)
   broadcastCollectorFrame(kind, raw)
+  fanOutEventStream(kind, record)
   flushEventPollWaiters(kind)
 }
 
@@ -4701,6 +4703,117 @@ function flushEventPollWaiters(kind) {
     const payload = eventPollPayload(kind, waiter.since, true, waiter.epoch)
     if (payload.events.length || payload.reset) finishEventPollWaiter(waiter, true)
   }
+}
+
+// ---------- 事件流（SSE） ----------
+// A long-lived stream removes the per-round handshake of the long poll and gives
+// a native foreground service a transport that is independent of the WebView.
+// Frames reuse the poll payload contract so a client can switch transports and
+// keep the same `since` cursor.
+const eventStreamClients = { mux: new Set(), host: new Set() }
+const EVENT_STREAM_HEARTBEAT_MS = durationEnv('GATEWAY_EVENT_STREAM_HEARTBEAT_MS', 15000, 5000, 60000)
+const EVENT_STREAM_MAX_CLIENTS = durationEnv('GATEWAY_EVENT_STREAM_MAX_CLIENTS', 32, 1, 512)
+const EVENT_STREAM_BUFFER_MAX = 512 * 1024
+
+function sendEventStreamFrame(res, event, payload) {
+  if (res.destroyed || res.writableEnded) return false
+  // A phone that stops reading must not retain an unbounded host queue; it
+  // reconnects with its cursor and replays from the buffer instead.
+  if (res.writableLength > EVENT_STREAM_BUFFER_MAX) return false
+  try {
+    res.write('event: ' + event + '\ndata: ' + JSON.stringify(payload) + '\n\n')
+    return true
+  } catch { return false }
+}
+
+function dropEventStreamClient(client) {
+  const set = eventStreamClients[client.kind]
+  if (!set || !set.delete(client)) return
+  clearInterval(client.heartbeat)
+  try { client.res.end() } catch {}
+}
+
+function fanOutEventStream(kind, record) {
+  const set = eventStreamClients[kind]
+  if (!set?.size) return
+  const payload = { ok: true, kind, epoch: EVENT_STREAM_EPOCH, since: record.seq - 1,
+    latestSeq: record.seq, truncated: false, reset: false, waitSupported: true,
+    baseline: [], events: [record] }
+  for (const client of [...set]) {
+    if (!sendEventStreamFrame(client.res, 'batch', payload)) dropEventStreamClient(client)
+  }
+}
+
+function serveEventStream(req, res, url) {
+  if (req.method === 'OPTIONS') {
+    cors(res)
+    res.writeHead(204)
+    res.end()
+    return
+  }
+  if (req.method !== 'GET') {
+    res.writeHead(405, { allow: 'GET, OPTIONS' })
+    res.end()
+    return
+  }
+  if (!authorized(req, url)) {
+    authFailures++
+    touchDevice(req, { failedAuth: true })
+    cors(res)
+    res.writeHead(401, { 'content-type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ error: 'unauthorized' }))
+    return
+  }
+  const kind = url.searchParams.get('kind')
+  if (kind !== 'mux' && kind !== 'host') {
+    cors(res)
+    res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ error: 'bad-kind', detail: 'kind 必须是 mux 或 host' }))
+    return
+  }
+  if (eventStreamClients[kind].size >= EVENT_STREAM_MAX_CLIENTS) {
+    cors(res)
+    res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ error: 'too-many-streams' }))
+    return
+  }
+  const sinceRaw = url.searchParams.get('since')
+  const since = sinceRaw === null ? 0 : Number(sinceRaw)
+  if (!Number.isSafeInteger(since) || since < 0) {
+    cors(res)
+    res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ error: 'bad-since', detail: 'since 必须是非负整数' }))
+    return
+  }
+  const epoch = String(url.searchParams.get('epoch') || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96)
+  const withPending = url.searchParams.get('pending') === '1'
+  touchDevice(req)
+  cors(res)
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-store, no-transform',
+    connection: 'keep-alive',
+    'x-accel-buffering': 'no',
+  })
+  res.write(':connected\n\n')
+  // Replay under the same reset/baseline rules as the incremental poll so a
+  // client that switches transports keeps exactly one cursor.
+  sendEventStreamFrame(res, 'batch', eventPollPayload(kind, since, true, epoch, withPending))
+  const client = { kind, req, res, heartbeat: null }
+  eventStreamClients[kind].add(client)
+  client.heartbeat = setInterval(() => {
+    if (res.destroyed || res.writableEnded) { dropEventStreamClient(client); return }
+    try {
+      // Keeps proxies and the device "online" bookkeeping alive without events.
+      res.write(':hb\n\n')
+      touchDevice(req)
+    } catch { dropEventStreamClient(client) }
+  }, EVENT_STREAM_HEARTBEAT_MS)
+  client.heartbeat.unref?.()
+  const closed = () => dropEventStreamClient(client)
+  req.once('close', closed)
+  res.once('close', closed)
+  res.once('error', closed)
 }
 
 function serveWsTicket(req, res, url) {
@@ -8928,6 +9041,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/stats')) return serveStats(req, res, url)
     if (url.pathname === '/api/ws-ticket') return serveWsTicket(req, res, url)
     if (url.pathname === '/api/operations') return await serveOperations(req, res, url)
+    if (url.pathname === '/api/events.stream') return serveEventStream(req, res, url)
     if (url.pathname === '/api/events.poll') return serveEventPoll(req, res, url)
     if (url.pathname.startsWith('/remote/')) return proxyApi(req, res, url)
     if (url.pathname.startsWith('/api/')) return proxyApi(req, res, url)

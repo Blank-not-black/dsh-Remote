@@ -556,7 +556,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       if (r.e2ee) throw fault('E2EE_TRANSPORT_REQUIRED', 426)
       if (basic) { monitor.request(r); rejectOverrides(req) }
       if (!takeRateToken(r.upgrades)) throw observedFault('HOST_BUSY', 'RELAY_UPGRADE_RATE_LIMIT', 429)
-      if (basic && (basicPolicy(req) || !/^\/api\/events\.(?:mux|host)(?:\?|$)/.test(req.url))) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
+      if (basic && (basicPolicy(req) || !/^\/api\/events\.(?:mux|host|stream)(?:\?|$)/.test(req.url))) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
       work = await take(r, basic, 'ws')
       if (socket.destroyed) { work.destroy(); return }
       if (r.ws >= channelLimit) throw observedFault('HOST_BUSY', 'RELAY_TENANT_CONCURRENCY_LIMIT')

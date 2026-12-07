@@ -1828,6 +1828,8 @@ window.addEventListener('offline', () => {
   updateConn()
 })
 window.addEventListener('online', recoverRealtime)
+// Native shells may resume a frozen WebView before visibilitychange fires.
+window.addEventListener('dshremote:resume', recoverRealtime)
 // Only an actual interface type change starts a new route. Effective type is
 // a latency estimate and can change without the phone changing networks.
 let networkConnectionType = navigator.connection?.type
