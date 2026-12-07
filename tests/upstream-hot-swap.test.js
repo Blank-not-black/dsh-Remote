@@ -16,9 +16,14 @@ function freePort() {
     server.listen(0, '127.0.0.1', () => { const port = server.address().port; server.close(() => resolve(port)) })
   })
 }
-function fakeUpstream(name) {
+function fakeUpstream(name, sessionList) {
   return new Promise(resolve => {
     const server = http.createServer((req, res) => {
+      if (req.url === '/api/session/list' && sessionList) {
+        const reply = sessionList(req)
+        res.writeHead(reply.status, { 'content-type': 'application/json' })
+        return res.end(JSON.stringify(reply.body))
+      }
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ name, url: req.url }))
     })
@@ -37,12 +42,22 @@ async function until(check, message, timeout = 12000) {
 
 test('a live gateway repoints its upstream without restarting', { timeout: 45000 }, async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-upstream-swap-'))
-  const first = await fakeUpstream('A'), second = await fakeUpstream('B')
+  let rejectedProbe = false
+  const first = await fakeUpstream('A')
+  const second = await fakeUpstream('B', req => {
+    if (req.headers.cookie !== 'dsh=test-session') {
+      rejectedProbe = true
+      return { status: 401, body: { error: 'unauthorized' } }
+    }
+    return { status: 200, body: { result: { ok: true, value: { items: [] } } } }
+  })
   const port = await freePort()
   const env = { ...process.env }
   for (const key of Object.keys(env)) if (/proxy|^DSH_|^TOKEN(?:_FILE)?$|^HOST$|^PORT$/i.test(key)) delete env[key]
   Object.assign(env, {
     HOME: home, USERPROFILE: home, DSH_HOME: home, TOKEN, PORT: String(port), HOST: '127.0.0.1',
+    DSH_REMOTE_FS_ROOT: home, DSH_REMOTE_DSH_COOKIE_FILE: path.join(home, 'dsh-upstream.cookie'),
+    DSH_REMOTE_UPSTREAM_API_RECHECK_MS: '3000',
     DSH_UPSTREAM: 'http://127.0.0.1:' + first.port, DSH_REMOTE_AUTOSTART: '0',
     UPDATE_CHECK_URL: 'http://127.0.0.1:1/update', NO_PROXY: '*',
   })
@@ -75,12 +90,21 @@ test('a live gateway repoints its upstream without restarting', { timeout: 45000
   })).json()
   assert.deepEqual(swapped, { ok: true, upstream: 'http://127.0.0.1:' + second.port })
 
+  // The plugin can write the new DSH cookie after the gateway attempts its first probe.
+  await until(() => rejectedProbe, 'the new upstream did not reject the pre-cookie probe')
+  fs.writeFileSync(env.DSH_REMOTE_DSH_COOKIE_FILE, 'dsh=test-session')
+  await until(async () => {
+    const res = await fetch(base + '/diagnostics', { headers })
+    const state = await res.json()
+    return state.upstream?.apiFlavor === 'modern' && state.upstream?.collectorFlavor === 'modern'
+  }, 'the gateway did not discover the new DSH protocol without a client RPC', 9000)
+
   const proxied = await until(async () => {
-    const res = await fetch(base + '/api/hot-swap-probe', { method: 'POST', headers, body: '{}' })
+    const res = await fetch(base + '/api/dsh-context/detail', { method: 'POST', headers, body: '{}' })
     const body = await res.json().catch(() => null)
     return body?.name === 'B' ? body : null
   }, 'proxy did not reach the new upstream')
-  assert.equal(proxied.url, '/api/hot-swap-probe')
+  assert.equal(proxied.url, '/api/dsh-context/detail')
   const after = await (await fetch(base + '/health')).json()
   assert.equal(after.pid, health.pid)
   assert.equal(after.upstream, 'http://127.0.0.1:' + second.port)

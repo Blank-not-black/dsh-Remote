@@ -9184,6 +9184,12 @@ server.listen(PORT, HOST, () => {
   console.log('  上游:  ' + UPSTREAM.origin + '  (Ctrl+C 退出)')
   // 事件轮询缓冲：网关自身上游 WS 采集，断线自动重连
   void startCompatibleEventCollectors()
+  // The desktop host or its session cookie can become ready after the first probe.
+  // Retry discovery even when clients only consume events and send no RPCs.
+  const protocolRecheck = setInterval(() => {
+    if (upstreamApiFlavor === 'unknown') void startCompatibleEventCollectors()
+  }, UPSTREAM_API_FLAVOR_RECHECK_MS)
+  protocolRecheck.unref?.()
   // 启动 8 秒后首查, 之后每 6 小时查一次 GitHub/镜像最新版
   setTimeout(() => checkForUpdates(false), 8000)
   setInterval(() => checkForUpdates(false), UPDATE_INTERVAL_MS)
