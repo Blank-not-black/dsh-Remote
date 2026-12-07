@@ -13,7 +13,7 @@ import { buildDiagnosticsReport, buildFingerprint, categorizeError, deviceDiagno
 import type { DiagnosticsCacheInput, DiagnosticsEventsInput, DiagnosticsGatewayInput, DiagnosticsHostInput,
   DiagnosticsInput, DiagnosticsNotificationsInput } from '../services/Diagnostics';
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiCard, UiChip, UiIconButton, UiPageHead, UiPill, UiPrimaryButton, UiSectionHead } from './UiKit';
+import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPill, UiPrimaryButton, UiRow } from './UiKit';
 
 @Component
 export struct ConnectionStatusPage {
@@ -323,52 +323,58 @@ export struct ConnectionStatusPage {
     }
   }
 
+  // 分组行：标题 + 尾部状态值（保留原 id），行间 1px 分隔。
   @Builder
-  private line(title: string, value: () => string, id: string) {
-    Row({ space: 10 }) {
-      Text(title).fontSize(12).fontColor(palette(this.paletteId).muted).layoutWeight(1)
-      Text(value()).fontSize(13).fontWeight(600).fontColor(palette(this.paletteId).ink).id(id).maxLines(2)
-        .textAlign(TextAlign.End)
-    }.width('100%').alignItems(VerticalAlign.Center)
-  }
-
-  @Builder
-  private details() {
-    UiCard({ viewId: 'connection_details' }) {
-      Column({ space: 10 }) {
-        this.line('连接方式', () => this.connection.relayPairing === undefined ? '直连' : '加密中转', 'connection_transport')
-        this.line('网关', () => this.status ? gatewayLabel(this.status.gateway) : '正在检测…', 'connection_gateway')
-        if (this.status?.version) {
-          this.line('网关版本', () => this.status?.version ?? '', 'connection_version')
-        }
-        this.line('设备凭据', () => !this.connection.token ? '未填写访问令牌' :
-          this.credential === 'unknown' && this.probing ? '正在确认…' : credentialLabel(this.credential),
-          'connection_credential')
-        this.line('网关到 DSH', () => this.status ? upstreamLabel(this.status) : '正在检测…', 'connection_upstream')
-      }.width('100%').alignItems(HorizontalAlign.Start)
+  private detailRow(title: string, value: () => string, id: string, symbol: string, first: boolean) {
+    UiRow({ controlId: 'connection_row_' + id, title: title, symbol: symbol, first: first }) {
+      Text(value()).id(id).fontSize(13).fontWeight(600).fontColor(palette(this.paletteId).ink)
+        .maxLines(2).textAlign(TextAlign.End).constraintSize({ maxWidth: 190 })
     }
   }
 
   @Builder
+  private details() {
+    Column() {
+      UiGroupHead({ title: '连接', viewId: 'connection_details_section' })
+      UiGroup({ viewId: 'connection_details' }) {
+        this.detailRow('连接方式', () => this.connection.relayPairing === undefined ? '直连' : '加密中转',
+          'connection_transport', 'layout_left_right', true)
+        this.detailRow('网关', () => this.status ? gatewayLabel(this.status.gateway) : '正在检测…',
+          'connection_gateway', 'wifi', false)
+        if (this.status?.version) {
+          this.detailRow('网关版本', () => this.status?.version ?? '', 'connection_version', 'info_circle', false)
+        }
+        this.detailRow('设备凭据', () => !this.connection.token ? '未填写访问令牌' :
+          this.credential === 'unknown' && this.probing ? '正在确认…' : credentialLabel(this.credential),
+          'connection_credential', 'lock', false)
+        this.detailRow('网关到 DSH', () => this.status ? upstreamLabel(this.status) : '正在检测…',
+          'connection_upstream', 'link', false)
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
   private events() {
-    Column({ space: 4 }) {
-      UiSectionHead({ title: '事件通道', viewId: 'connection_events' })
-      UiCard({ viewId: 'connection_event_status' }) {
-        Column({ space: 10 }) {
-          this.line('应用对话事件', () => eventStatusLabel(this.mux), 'connection_app_mux')
-          this.line('应用主机事件', () => eventStatusLabel(this.host), 'connection_app_host')
-          this.line('网关对话接收', () => this.status ? collectorLabel(this.status.mux) : '未知', 'connection_gateway_mux')
-          this.line('网关主机接收', () => this.status ? collectorLabel(this.status.host) : '未知', 'connection_gateway_host')
-        }.width('100%').alignItems(HorizontalAlign.Start)
+    Column() {
+      UiGroupHead({ title: '事件通道', viewId: 'connection_events' })
+      UiGroup({ viewId: 'connection_event_status' }) {
+        this.detailRow('应用对话事件', () => eventStatusLabel(this.mux), 'connection_app_mux',
+          'dot_radiowaves_left_and_right', true)
+        this.detailRow('应用主机事件', () => eventStatusLabel(this.host), 'connection_app_host',
+          'dot_radiowaves_left_and_right', false)
+        this.detailRow('网关对话接收', () => this.status ? collectorLabel(this.status.mux) : '未知',
+          'connection_gateway_mux', 'link', false)
+        this.detailRow('网关主机接收', () => this.status ? collectorLabel(this.status.host) : '未知',
+          'connection_gateway_host', 'link', false)
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder
   private diagnosticsPanel() {
-    Column({ space: 4 }) {
-      UiSectionHead({ title: '排查材料', viewId: 'connection_diagnostics' })
-      UiCard({ viewId: 'connection_diagnostics_card' }) {
+    Column() {
+      UiGroupHead({ title: '排查材料', viewId: 'connection_diagnostics' })
+      UiGroup({ viewId: 'connection_diagnostics_card' }) {
         Column({ space: 10 }) {
           Text('反馈或交给 AI 排查用的脱敏摘要：只含版本、连接阶段、耗时、错误类别与统计，不含访问令牌、地址、对话正文或文件路径。')
             .fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
@@ -393,7 +399,7 @@ export struct ConnectionStatusPage {
             }.width('100%').height(320).padding(10).backgroundColor(palette(this.paletteId).codeBg).borderRadius(8)
               .scrollable(ScrollDirection.Vertical).scrollBar(BarState.Auto).align(Alignment.TopStart)
           }
-        }.width('100%').alignItems(HorizontalAlign.Start)
+        }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 14, right: 14, top: 12, bottom: 12 })
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -451,9 +457,8 @@ export struct ConnectionStatusPage {
 
   build() {
     Scroll() {
-      Column({ space: 10 }) {
+      Column({ space: 14 }) {
         this.header()
-        UiSectionHead({ title: '连接', viewId: 'connection_details_section' })
         this.details()
         this.events()
         this.diagnosticsPanel()

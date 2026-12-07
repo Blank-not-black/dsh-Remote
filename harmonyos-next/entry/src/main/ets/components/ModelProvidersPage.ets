@@ -22,7 +22,7 @@ import {
   withSavedDraft
 } from '../services/ModelProviderSettings';
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiChip, UiIconButton, UiPageHead } from './UiKit';
+import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead } from './UiKit';
 
 @Component
 export struct ModelProvidersPage {
@@ -413,8 +413,8 @@ export struct ModelProvidersPage {
   }
 
   @Builder
-  private providerCard(provider: string) {
-    Column({ space: 7 }) {
+  private providerRow(provider: string, index: number) {
+    Column({ space: 5 }) {
       Row({ space: 8 }) {
         Text('●').fontSize(13).fontColor(this.row(provider)?.keyConfigured === true ?
           palette(this.paletteId).accent : palette(this.paletteId).muted)
@@ -452,8 +452,8 @@ export struct ModelProvidersPage {
       if (!(this.row(provider)?.available ?? false)) {
         Text('主机没有提供此提供方的设置命名空间，无法编辑。').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       }
-    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
-      .border({ width: 1, color: palette(this.paletteId).line })
+    }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
       .alignItems(HorizontalAlign.Start)
   }
 
@@ -471,10 +471,17 @@ export struct ModelProvidersPage {
         .fontColor(this.messageOk ? palette(this.paletteId).muted : palette(this.paletteId).error).width('100%')
         .wordBreak(WordBreak.BREAK_WORD)
     }
-    ForEach(this.rows, (row: ModelProviderRow) => {
-      this.providerCard(row.provider)
-    }, (row: ModelProviderRow) => row.provider + ':' + String(row.configured) + ':' + String(row.keyConfigured) + ':' +
-      String(row.editModels.length) + ':' + row.displayName + ':' + row.editBaseURL)
+    if (this.rows.length) {
+      Column() {
+        UiGroupHead({ title: '提供方', viewId: 'model_providers_head' })
+        UiGroup({ viewId: 'model_providers_group' }) {
+          ForEach(this.rows, (row: ModelProviderRow, index: number) => {
+            this.providerRow(row.provider, index)
+          }, (row: ModelProviderRow) => row.provider + ':' + String(row.configured) + ':' + String(row.keyConfigured) +
+            ':' + String(row.editModels.length) + ':' + row.displayName + ':' + row.editBaseURL)
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }
     if (!this.loading && !this.rows.length) {
       Text('当前 DSH 未声明可配置的模型提供方。').id('model_providers_empty')
         .fontSize(15).fontColor(palette(this.paletteId).muted).width('100%').padding(14)
@@ -546,36 +553,37 @@ export struct ModelProvidersPage {
       } else {
         Text('未配置档位，使用提供方默认行为。').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       }
-    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
-      .border({ width: 1, color: palette(this.paletteId).line })
+    }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      .border({ width: { top: modelIndex === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
       .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
   private discoveryPanel() {
-    Column({ space: 7 }) {
-      Row({ space: 8 }) {
-        Text('发现的模型').fontSize(15).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-        Button('加入选中模型').id('add_selected_candidates').type(ButtonType.Normal).height(30).fontSize(13)
-          .enabled(!this.saving && this.selectedCandidates.length > 0).onClick(() => this.addSelected())
-      }.width('100%')
-      ForEach(this.discovered, (candidate: DiscoveredModelWire) => {
+    Column() {
+      UiGroupHead({ title: '发现的模型', viewId: 'model_discovery_head' })
+      UiGroup({ viewId: 'model_discovery_group' }) {
         Row({ space: 8 }) {
-          Toggle({ type: ToggleType.Checkbox, isOn: this.selectedCandidates.includes(candidate.id ?? '') })
-            .id('candidate_' + (candidate.id ?? '')).enabled(!this.saving)
-            .onChange((value: boolean) => this.toggleCandidate(candidate.id ?? '', value))
-          Column({ space: 2 }) {
-            Text(candidate.id ?? '').fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
-            if (candidate.name) {
-              Text(candidate.name).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
-            }
-          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        }.width('100%').padding(8).borderRadius(9).backgroundColor(palette(this.paletteId).bg2)
-          .border({ width: 1, color: palette(this.paletteId).line })
-      }, (candidate: DiscoveredModelWire) => candidate.id ?? '')
-    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
-      .border({ width: 1, color: palette(this.paletteId).line })
-      .alignItems(HorizontalAlign.Start)
+          Text('勾选后加入模型目录').fontSize(12).fontColor(palette(this.paletteId).muted).layoutWeight(1)
+          Button('加入选中模型').id('add_selected_candidates').type(ButtonType.Normal).height(30).fontSize(13)
+            .enabled(!this.saving && this.selectedCandidates.length > 0).onClick(() => this.addSelected())
+        }.width('100%').padding({ left: 14, right: 14, top: 10, bottom: 10 })
+        ForEach(this.discovered, (candidate: DiscoveredModelWire, index: number) => {
+          Row({ space: 8 }) {
+            Toggle({ type: ToggleType.Checkbox, isOn: this.selectedCandidates.includes(candidate.id ?? '') })
+              .id('candidate_' + (candidate.id ?? '')).enabled(!this.saving)
+              .onChange((value: boolean) => this.toggleCandidate(candidate.id ?? '', value))
+            Column({ space: 2 }) {
+              Text(candidate.id ?? '').fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
+              if (candidate.name) {
+                Text(candidate.name).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
+              }
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          }.width('100%').padding({ left: 14, right: 14, top: 10, bottom: 10 })
+            .border({ width: { top: 1 }, color: palette(this.paletteId).line })
+        }, (candidate: DiscoveredModelWire) => candidate.id ?? '')
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -621,8 +629,8 @@ export struct ModelProvidersPage {
             .enabled(!this.saving).maxLength(64)
             .onChange(value => this.editApi = value)
         }
+        UiGroupHead({ title: '模型目录', viewId: 'model_editor_dir' })
         Row({ space: 8 }) {
-          Text('模型目录').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).layoutWeight(1)
           Button(this.discovering ? '获取中…' : '获取可用模型').id('provider_discover')
             .type(ButtonType.Normal).height(32).fontSize(13)
             .enabled(!this.saving && !this.discovering).onClick(() => { void this.discover(); })
@@ -631,9 +639,13 @@ export struct ModelProvidersPage {
         }.width('100%')
         Text('模型选择器使用以下模型；不修改则使用提供方默认目录。').fontSize(12)
           .fontColor(palette(this.paletteId).muted).width('100%')
-        ForEach(this.editModels, (model: ProviderModel, index: number) => {
-          this.modelCard(index)
-        }, (model: ProviderModel, index: number) => String(index))
+        if (this.editModels.length) {
+          UiGroup({ viewId: 'model_editor_models' }) {
+            ForEach(this.editModels, (model: ProviderModel, index: number) => {
+              this.modelCard(index)
+            }, (model: ProviderModel, index: number) => String(index))
+          }
+        }
         if (!this.editModels.length) {
           Text('暂无自定义模型，当前使用提供方默认目录。').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
         }

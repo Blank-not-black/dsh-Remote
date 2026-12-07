@@ -4,7 +4,7 @@ import { CatalogWorkspace, catalogWorkspace } from '../services/SessionCatalog';
 import { SEARCH_QUERY_LIMIT, SearchCatalogEntry, SearchMemory, SearchRecord, SearchResult, UNGROUPED_SEARCH,
   mergeSearch, searchFailure, searchQueryError } from '../services/SessionSearch';
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiChip, UiIconButton, UiPageHead, UiPrimaryButton } from './UiKit';
+import { UiChip, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton } from './UiKit';
 
 interface WorkspaceChoice {
   key: string;
@@ -143,27 +143,27 @@ export struct SessionSearchPage {
     }
   }
 
+  // 搜索结果行：一个分组容器里的分隔行（不逐行画卡片）。
   @Builder
-  private resultRow(result: SearchResult) {
-    Row({ space: 10 }) {
-      Column({ space: 5 }) {
+  private resultRow(result: SearchResult, index: number) {
+    Column({ space: 5 }) {
+      Row({ space: 8 }) {
         Text(result.title).fontColor(palette(this.paletteId).ink).fontSize(15).fontWeight(600)
-          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-        Text(this.label(result)).fontColor(palette(this.paletteId).muted).fontSize(12).maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-        if (result.snippet) {
-          Text(result.snippet).fontColor(palette(this.paletteId).ink).fontSize(13)
-            .maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-        }
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      Text('›').fontSize(20).fontColor(palette(this.paletteId).muted)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        Text('›').fontSize(19).fontColor(palette(this.paletteId).muted)
+      }.width('100%').alignItems(VerticalAlign.Center)
+      Text(this.label(result)).fontColor(palette(this.paletteId).muted).fontSize(12).maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+      if (result.snippet) {
+        Text(result.snippet).fontColor(palette(this.paletteId).ink).fontSize(13)
+          .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+      }
     }.id('search_result_' + result.sessionId).width('100%')
-      .padding({ left: 13, right: 13, top: 12, bottom: 12 })
-      .borderRadius(palette(this.paletteId).radius)
-      .backgroundColor(palette(this.paletteId).surface)
-      .border({ width: 1, color: palette(this.paletteId).line })
+      .alignItems(HorizontalAlign.Start)
+      .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
       .opacity(this.opening || this.loading ? 0.6 : 1)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+      .clickEffect({ level: ClickEffectLevel.LIGHT })
       .onClick(() => { void this.open(result); })
   }
 
@@ -227,11 +227,19 @@ export struct SessionSearchPage {
         Text('主机还有匹配结果，可缩小关键词范围。').id('session_search_more').fontSize(12)
           .fontColor(palette(this.paletteId).muted)
       }
-      List({ space: 8 }) {
-        ForEach(this.results(), (result: SearchResult) => {
-          ListItem() { this.resultRow(result) }
-        }, (result: SearchResult) => JSON.stringify(result))
-      }.width('100%').layoutWeight(1)
+      if (this.results().length) {
+        UiGroupHead({ title: '搜索结果', viewId: 'session_search_results' })
+        List() {
+          ForEach(this.results(), (result: SearchResult, index: number) => {
+            ListItem() { this.resultRow(result, index) }
+          }, (result: SearchResult) => JSON.stringify(result))
+        }.width('100%').layoutWeight(1)
+          .borderRadius(16)
+          .backgroundColor(palette(this.paletteId).surface)
+          .border({ width: 1, color: palette(this.paletteId).line })
+          .clip(true)
+          .scrollBar(BarState.Off)
+      }
     }.width('100%').height('100%').padding({ left: 16, right: 16, top: 12 })
       .alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: 760 })
   }

@@ -3,7 +3,7 @@ import { ScheduleChoice, ScheduleDelivery, ScheduleEdit, ScheduleOutcome, Schedu
   ScheduleTask, deliveryStatus, scheduleDraft, scheduleRules, scheduleStatus, scheduleTargets } from '../services/HostSchedule';
 import { ScheduleEditor } from './ScheduleEditor';
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiChip, UiIconButton, UiPageHead } from './UiKit';
+import { UiChip, UiGroupHead, UiIconButton, UiPageHead } from './UiKit';
 
 const PAGE_SIZE: number = 15;
 type ScheduleAction = 'run' | 'toggle' | 'delete';
@@ -400,7 +400,7 @@ export struct HostSchedulePage {
   }
 
   @Builder
-  private taskRow(task: ScheduleTask) {
+  private taskRow(task: ScheduleTask, index: number) {
     Column({ space: 8 }) {
       Text(task.title).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
       Text(scheduleStatus(task.status) + ' · ' + (scheduleRules.find(row => row.value === task.kind)?.label ?? task.kind ?? ''))
@@ -428,7 +428,9 @@ export struct HostSchedulePage {
         Button('删除').id('delete_schedule_' + task.id).type(ButtonType.Normal).enabled(this.canWrite())
           .onClick(() => this.action(task, 'delete'))
       }.width('100%')
-    }.width('100%').padding(12).alignItems(HorizontalAlign.Start).backgroundColor(palette(this.paletteId).surface).borderRadius(palette(this.paletteId).radius).border({ width: 1, color: palette(this.paletteId).line })
+    }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
+      .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -467,14 +469,21 @@ export struct HostSchedulePage {
     if (!this.tasks.length && this.loaded) {
       Text('主机暂无自动化任务。').fontSize(15).fontColor(palette(this.paletteId).muted)
     }
-    List({ space: 8 }) {
-      ForEach(this.tasks, (task: ScheduleTask) => {
+    if (this.tasks.length) {
+      UiGroupHead({ title: '自动化任务', viewId: 'schedule_list_head' })
+    }
+    List() {
+      ForEach(this.tasks, (task: ScheduleTask, index: number) => {
         ListItem() {
-          this.taskRow(task)
+          this.taskRow(task, index)
         }
       }, (task: ScheduleTask) => task.id + ':' + (task.updatedAt ?? '') + ':' + task.status + ':' +
         task.scheduledAt + ':' + task.executionActive)
     }.width('100%').layoutWeight(1)
+      .borderRadius(16)
+      .backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
+      .clip(true)
     if (this.total > PAGE_SIZE) {
       Row({ space: 8 }) {
         Button('上一页').id('schedule_prev').type(ButtonType.Normal).enabled(!this.loading && !this.busy && this.pageOffset > 0)

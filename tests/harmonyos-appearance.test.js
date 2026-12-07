@@ -185,7 +185,10 @@ test('the appearance page exposes stable uitest ids and its own skin backdrop', 
   assert.match(appearancePage, /\.id\('appearance_page'\)/)
   assert.match(appearancePage, /\.id\('appearance_skin_' \+ skin\.id\)/)
   assert.match(appearancePage, /SkinBackdrop\(\{ skinId: this\.paletteId/)
-  assert.match(appearancePage, /ForEach\(SKINS, \(skin: Skin\) =>/)
+  // 皮肤行改为一张分组容器里的分隔行（需要 index 控制首行不画分隔线），其余语义不变。
+  assert.match(appearancePage, /ForEach\(SKINS, \(skin: Skin, index: number\) =>/)
+  assert.match(appearancePage, /UiGroup\(\{ viewId: 'appearance_skins' \}\)/)
+  assert.match(appearancePage, /UiGroupHead\(\{ title: '皮肤 · ' \+ SKINS\.length \+ ' 套'/)
   assert.match(appearancePage, /palette\(this\.paletteId\)\./)
   assert.match(page, /AppearancePage\(\{/)
 })

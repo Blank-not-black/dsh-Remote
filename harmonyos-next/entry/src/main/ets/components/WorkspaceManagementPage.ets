@@ -3,7 +3,7 @@ import { Session, Workspace } from '../services/Gateway';
 import { WorkspaceIntent, WorkspaceWrite } from '../services/WorkspaceChanges';
 import { HostFilesPage } from './HostFilesPage';
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiChip, UiIconButton, UiPageHead } from './UiKit';
+import { UiChip, UiGroupHead, UiIconButton, UiPageHead } from './UiKit';
 
 type WorkspaceForm = '' | 'create' | 'rename' | 'remove';
 
@@ -154,7 +154,10 @@ export struct WorkspaceManagementPage {
     if (!this.items.length) {
       Text(this.busy ? '正在读取工作区…' : '主机暂无工作区。').fontSize(15).fontColor(palette(this.paletteId).muted)
     }
-    List({ space: 8 }) {
+    if (this.items.length) {
+      UiGroupHead({ title: '工作区列表', viewId: 'workspace_list_head' })
+    }
+    List() {
       ForEach(this.items, (item: Workspace, index: number) => {
         ListItem() {
           Column({ space: 8 }) {
@@ -174,10 +177,16 @@ export struct WorkspaceManagementPage {
               Button('移除登记').id('remove_workspace_' + item.workspaceId).type(ButtonType.Normal)
                 .enabled(this.canWrite()).onClick(() => this.edit('remove', item))
             }.width('100%')
-          }.width('100%').alignItems(HorizontalAlign.Start).padding(12).backgroundColor(palette(this.paletteId).surface).borderRadius(palette(this.paletteId).radius).border({ width: 1, color: palette(this.paletteId).line })
+          }.width('100%').alignItems(HorizontalAlign.Start)
+            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
         }
       }, (item: Workspace, index: number) => item.workspaceId + ':' + index + ':' + this.label(item))
     }.layoutWeight(1).width('100%')
+      .borderRadius(16)
+      .backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
+      .clip(true)
   }
 
   @Builder
@@ -188,7 +197,10 @@ export struct WorkspaceManagementPage {
     } else if (!this.selected()?.sessionIds?.length) {
       Text('暂无可排序的会话。').fontSize(15).fontColor(palette(this.paletteId).muted)
     }
-    List({ space: 8 }) {
+    if (this.selected()?.sessionIds?.length) {
+      UiGroupHead({ title: '区内会话', viewId: 'workspace_sessions_head' })
+    }
+    List() {
       ForEach(this.selected()?.sessionIds ?? [], (id: string, index: number) => {
         ListItem() {
           Row({ space: 8 }) {
@@ -199,10 +211,16 @@ export struct WorkspaceManagementPage {
             Button('下移').id('workspace_session_down_' + id).type(ButtonType.Normal)
               .enabled(this.canWrite() && index + 1 < (this.selected()?.sessionIds?.length ?? 0))
               .onClick(() => this.move(this.selectedId, 1, id))
-          }.width('100%').padding(12).backgroundColor(palette(this.paletteId).surface).borderRadius(palette(this.paletteId).radius).border({ width: 1, color: palette(this.paletteId).line })
+          }.width('100%')
+            .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+            .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
         }
       }, (id: string, index: number) => id + ':' + index + ':' + this.sessionLabel(id))
     }.layoutWeight(1).width('100%')
+      .borderRadius(16)
+      .backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
+      .clip(true)
   }
 
   build() {
