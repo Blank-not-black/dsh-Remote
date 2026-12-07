@@ -90,3 +90,48 @@ test('HarmonyOS restores only validated branch receipt references', async () => 
   assert.equal(validBranchTarget(' parent-1', 0), false)
   assert.equal(validBranchTarget('parent-1', 1.5), false)
 })
+
+test('HarmonyOS turn end bar is one compact icon row with the same actions, labels and ids', () => {
+  const source = readFileSync(join(__dirname, '../harmonyos-next/entry/src/main/ets/components/TurnResultBar.ets'), 'utf8')
+  // 图标动作：复制 / 分支 / 展开箭头都由系统 SymbolGlyph 提供，不再用文字大按钮。
+  assert.match(source, /SymbolGlyph\(\$r\('sys\.symbol\.' \+ symbol\)\)/)
+  for (const symbol of ['rectangle_on_rectangle', 'arrowshape_turn_up_right']) {
+    assert.ok(source.includes("'" + symbol + "'"), symbol + ' icon must stay in use')
+  }
+  assert.match(source, /sys\.symbol\.chevron_up/)
+  assert.match(source, /sys\.symbol\.chevron_down/)
+  assert.doesNotMatch(source, /Button\('复制结果'\)/)
+  assert.doesNotMatch(source, /Button\('从此处分支'\)/)
+  assert.doesNotMatch(source, /Button\(this\.usageLabel\(\)\)/)
+  // 语义与可访问性：图标按钮用 accessibilityText 说明动作，用量可点并带选中态。
+  assert.ok(source.includes("'复制结果'"))
+  assert.ok(source.includes("'从此处分支'"))
+  assert.match(source, /\.accessibilityText\(label\)/)
+  assert.match(source, /\.accessibilityText\(this\.revealed \? '收起用量明细' : '展开用量明细'\)/)
+  assert.match(source, /\.accessibilitySelected\(this\.revealed\)/)
+  // 列表 item key 不变时 ForEach 不会重建子组件：本地镜像 + @Watch 让展开即时生效，同时仍回调 onToggle。
+  assert.match(source, /@Prop @Watch\('syncRevealed'\) expanded: boolean = false;/)
+  assert.match(source, /private toggleRevealed\(\): void \{\s*this\.revealed = !this\.revealed;\s*this\.onToggle\(\);/)
+  // 业务回调与 uitest id 原样保留。
+  assert.match(source, /\(\) => \{ void this\.copy\(\); \}\)/)
+  assert.match(source, /\(\) => this\.onFork\(\)/)
+  assert.match(source, /\.onClick\(\(\) => this\.toggleRevealed\(\)\)/)
+  for (const id of ["'copy_result_' + this.result?.atSeq", "'fork_from_' + this.result?.assistantSeq",
+    "'turn_usage_' + this.result?.atSeq", "'turn_end_time_' + this.result?.atSeq",
+    "'turn_breakdown_' + this.result?.atSeq"]) {
+    assert.ok(source.includes(id), 'missing id ' + id)
+  }
+  // 内联紧凑行：约 30 高、透明底，不再包一层 surface 卡片，时间用 11sp 短格式。
+  assert.match(source, /\.constraintSize\(\{ minHeight: 30 \}\)/)
+  assert.match(source, /\.padding\(\{ left: 4, right: 4 \}\)/)
+  assert.doesNotMatch(source, /backgroundColor\(palette\(this\.paletteId\)\.surface\)/)
+  assert.doesNotMatch(source, /toLocaleString\(\)/)
+  assert.match(source, /getMonth\(\) \+ 1\) \+ '\/' \+ date\.getDate\(\)/)
+  // 用量压缩成 1 位小数的 M/k，部分数据加 ~；明细用 bg2 + 11.5sp。
+  assert.match(source, /\(value \/ 1000000\)\.toFixed\(1\) \+ 'M'/)
+  assert.match(source, /\(value \/ 1000\)\.toFixed\(1\) \+ 'k'/)
+  assert.match(source, /this\.result\?\.partial \? '~' : ''/)
+  assert.match(source, /\.backgroundColor\(palette\(this\.paletteId\)\.bg2\)/)
+  assert.match(source, /\.fontSize\(11\.5\)/)
+  assert.match(source, /\.fontSize\(11\)\s*\.fontColor\(palette\(this\.paletteId\)\.textDisabled\)/)
+})
