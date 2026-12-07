@@ -5475,9 +5475,10 @@ struct Index {
         .bindMenu(this.workspaceMenu)
         Button() {
           Text('…').fontSize(20).fontColor(palette(this.paletteId).muted)
-        }.type(ButtonType.Normal).width(38).height(38).padding(0).borderRadius(12)
+        }.type(ButtonType.Normal).width(38).height(38).padding(0)
         .backgroundColor(palette(this.paletteId).bg2)
         .border({ width: 1, color: palette(this.paletteId).line })
+        .borderRadius(12)
         .id('workspace_more').accessibilityText('管理工作区')
         .onClick(() => this.openWorkspaceManager())
       }.width('100%')
@@ -5613,14 +5614,15 @@ struct Index {
             .fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
           Row({ space: 8 }) {
             Button('刷新模式').id('refresh_plan_mode').type(ButtonType.Normal).height(32).fontSize(13)
-              .borderRadius(9).backgroundColor(palette(this.paletteId).surface)
+              .backgroundColor(palette(this.paletteId).surface)
               .fontColor(palette(this.paletteId).accentText)
               .border({ width: 1, color: palette(this.paletteId).line })
+              .borderRadius(9)
               .onClick(() => { void this.refreshSessions(false); })
             Button('已核对，恢复切换').id('unlock_plan_mode').type(ButtonType.Normal).height(32).fontSize(13)
-              .borderRadius(9).backgroundColor(palette(this.paletteId).surface)
+              .backgroundColor(palette(this.paletteId).surface)
               .fontColor(palette(this.paletteId).accentText)
-              .border({ width: 1, color: palette(this.paletteId).line }).onClick(() => {
+              .border({ width: 1, color: palette(this.paletteId).line }).borderRadius(9).onClick(() => {
                 const change = this.activePlanChange();
                 if (change?.phase === 'unknown') this.removePlanChange(change);
               })
@@ -5788,7 +5790,9 @@ struct Index {
     Row() {
       Column({ space: 3 }) {
         if (message.user) {
-          Text('我').fontSize(11).fontColor(palette(this.paletteId).muted)
+          Row() {
+            Text('我').fontSize(11).fontColor(palette(this.paletteId).muted)
+          }.width('100%').justifyContent(FlexAlign.Start)
         }
         if (message.seq === this.searchHitSeq) {
           Text('搜索命中').id('located_search_message').fontSize(11)
@@ -5847,10 +5851,11 @@ struct Index {
       if (failure.facts) Text(failure.facts).fontSize(12).fontColor(palette(this.paletteId).muted)
       if (this.continuationAvailable(failure.seq)) {
         Button('继续生成').id('continue_turn_' + failure.seq).type(ButtonType.Normal)
-          .height(32).fontSize(13).borderRadius(9)
+          .height(32).fontSize(13)
           .backgroundColor(palette(this.paletteId).accentSoft)
           .fontColor(palette(this.paletteId).accentText)
           .border({ width: 1, color: palette(this.paletteId).accentLine })
+          .borderRadius(9)
           .enabled(!this.sending && !this.sendUncertain && !this.activeSlash())
           .onClick(() => { void this.continueTurn(failure.seq); })
       }
@@ -6159,7 +6164,8 @@ struct Index {
             Button('指令').type(ButtonType.Normal).id('open_slash_commands').height(32).fontSize(12)
               .fontColor(palette(this.paletteId).muted).backgroundColor(palette(this.paletteId).bg2)
               .padding({ left: 8, right: 8 })
-              .border({ width: 1, color: palette(this.paletteId).line }).borderRadius(10)
+              .border({ width: 1, color: palette(this.paletteId).line })
+              .borderRadius(10)
               .enabled(!this.draftImages.length && !this.draftFiles.length && (!this.draft.trim() || slashPrefix(this.draft) !== undefined))
               .onClick(() => {
                 this.closeReferences();
@@ -6169,13 +6175,15 @@ struct Index {
             Button('模型').type(ButtonType.Normal).id('open_models').height(32).fontSize(12)
               .fontColor(palette(this.paletteId).muted).backgroundColor(palette(this.paletteId).bg2)
               .padding({ left: 8, right: 8 })
-              .border({ width: 1, color: palette(this.paletteId).line }).borderRadius(10)
+              .border({ width: 1, color: palette(this.paletteId).line })
+              .borderRadius(10)
               .enabled(!this.sending).onClick(() => { this.showModels = true; })
             if (this.contextUsageLabel() !== '') {
               Button(this.contextUsageLabel()).type(ButtonType.Normal).height(32).fontSize(12)
                 .fontColor(palette(this.paletteId).muted).backgroundColor(palette(this.paletteId).bg2)
                 .padding({ left: 8, right: 8 })
-                .border({ width: 1, color: palette(this.paletteId).line }).borderRadius(10)
+                .border({ width: 1, color: palette(this.paletteId).line })
+                .borderRadius(10)
                 .onClick(() => this.openSessionInsights())
             }
             Blank()
@@ -6184,7 +6192,8 @@ struct Index {
                 .fontColor(palette(this.paletteId).accentText)
                 .backgroundColor(palette(this.paletteId).surface)
                 .padding({ left: 8, right: 8 })
-                .border({ width: 1, color: palette(this.paletteId).line }).borderRadius(12)
+                .border({ width: 1, color: palette(this.paletteId).line })
+                .borderRadius(12)
                 .enabled(this.canSendDraft())
                 .onClick(() => this.sendFromComposer('steer'))
             }
