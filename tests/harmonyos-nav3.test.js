@@ -157,7 +157,10 @@ test('Index.ets renders three entries for phone and wide layouts and routes file
   assert.equal(count(page, 'HostFilesPage({'), 1, 'files entry owns the single HostFilesPage mount')
   assert.equal(count(page, 'ForEach(MORE_GROUPS'), 1, '更多 rows render from the shared groups')
   assert.equal(count(page, 'ForEach(SIDEBAR_GROUPS'), 1, '侧栏 rows render from the shared groups')
-  assert.equal(count(page, '.id(entry.controlId)'), 2, '更多 rows and sidebar rows share .id(entry.controlId)')
+  assert.equal(count(page, 'controlId: entry.controlId'), 2, '更多/设置行都经 UiRow 透传 control id')
+  assert.equal(count(page, 'UiGroupHead('), 2, '更多页与设置面板每组一个分组标题')
+  assert.equal(count(page, 'UiGroup({'), 2, '更多页与设置面板每组一张分组容器')
+  assert.equal(count(page, 'UiRow({'), 3, '更多页动态行 + 外观行 + 设置面板动态行')
   for (const legacy of ['open_usage', 'open_plugins', 'open_community', 'open_app_about',
     'open_workspace_manager', 'open_host_schedule', 'open_notification_settings']) {
     assert.equal(count(page, `.id('${legacy}')`), 0, `${legacy} moved into 更多; ids stay in PrimaryNav.ets`)
@@ -176,6 +179,49 @@ test('Index.ets renders three entries for phone and wide layouts and routes file
   assert.equal(count(page, "'sort_sessions_workspace'"), 1)
   assert.equal(count(page, ".id('workspace_selector')"), 1)
   assert.equal(count(page, ".id('workspace_more')"), 1)
+})
+
+test('the 更多 page renders grouped containers with inline icons and a single host icon button', () => {
+  const more = page.slice(page.indexOf('private moreEntry()'), page.indexOf('private sessionBrowser()'))
+  assert.match(more, /UiPageHead\(\{ title: '更多', subtitle: this\.address/)
+  assert.match(more, /UiIconButton\(\{ symbol: 'square_stack_3d'/)
+  assert.match(more, /\.id\('more_host_settings'\)/)
+  assert.doesNotMatch(more, /Button\('主机'\)/, '页头文字按钮换成 34×34 图标按钮')
+  assert.doesNotMatch(more, /backgroundColor\(palette\(this\.paletteId\)\.card\)/, '不再每行一张卡')
+  assert.match(more, /ForEach\(MORE_GROUPS[\s\S]*?UiGroupHead\(\{ title: group\.label/)
+  assert.match(more, /UiGroup\(\{ viewId: 'more_' \+ group\.key \}\)/)
+  assert.match(more, /ForEach\(group\.entries, \(entry: MoreEntryDef, index: number\)/)
+  assert.match(more, /symbol: this\.moreEntrySymbol\(entry\.key\)/)
+  assert.match(more, /first: index === 0/)
+  assert.match(more, /isEnabled: this\.moreEntryUsable\(entry\)/)
+  assert.match(more, /onTap: \(\) => this\.openMoreEntry\(entry\.key\)/)
+  // 外观与皮肤保持独立数据源，但渲染为「设置」组最后一行。
+  assert.match(more, /controlId: APPEARANCE_ENTRY\.controlId/)
+  // entry.key → sys.symbol 映射（名字同时由文件末尾的 SDK 符号表测试核对）。
+  const symbols = {
+    connection: 'desktop', usage: 'doc_text', workspace: 'folder_badge_plus', schedule: 'clock',
+    plugins: 'square_grid_2x2', community: 'text_bubble_left_2', notifications: 'bell',
+    about: 'info_circle', appearance: 'paintbrush',
+  }
+  for (const [key, symbol] of Object.entries(symbols)) {
+    assert.match(page, new RegExp("case '" + key + "':\\s*\\r?\\n\\s*return '" + symbol + "';"),
+      `${key} must map to ${symbol}`)
+  }
+})
+
+test('the 设置 panel renders three grouped containers instead of one card per row', () => {
+  const settings = page.slice(page.indexOf('private sidebarSettingsPanel()'),
+    page.indexOf('private sidebarVersionPanel()'))
+  assert.match(settings, /ForEach\(SIDEBAR_GROUPS, \(group: SidebarGroupDef\) =>/)
+  assert.match(settings, /UiGroupHead\(\{ title: group\.label/)
+  assert.match(settings, /UiGroup\(\{ viewId: 'side_' \+ group\.key \}\)/)
+  assert.match(settings, /ForEach\(group\.entries, \(entry: SidebarEntryDef, index: number\)/)
+  assert.match(settings, /controlId: entry\.controlId, title: this\.sidebarEntryLabel\(entry\)/)
+  assert.match(settings, /description: this\.sidebarEntryHint\(entry\)/)
+  assert.match(settings, /first: index === 0/)
+  assert.match(settings, /isEnabled: this\.sidebarEntryUsable\(entry\)/)
+  assert.match(settings, /onTap: \(\) => this\.openSidebarEntry\(entry\.key\)/)
+  assert.doesNotMatch(settings, /backgroundColor\(palette\(this\.paletteId\)\.card\)/, '不再每行一张卡')
 })
 
 test('the session-home button wall collapses into three 设置 panel groups with stable control ids', () => {
@@ -255,6 +301,11 @@ test('every sidebar rail symbol exists in the local SDK sys.symbol table',
     assert.ok(names.size > 3000, 'the symbol table looks truncated: ' + names.size)
     for (const item of nav.SIDEBAR_RAIL) {
       assert.ok(names.has(item.symbol), `sys.symbol.${item.symbol} (${item.key}) is missing from the SDK`)
+    }
+    // 更多页行内图标同样必须是 SDK 真实符号（$r 运行时解析，写错只会在真机缺图标）。
+    for (const symbol of ['desktop', 'doc_text', 'folder_badge_plus', 'clock', 'square_grid_2x2',
+      'text_bubble_left_2', 'bell', 'info_circle', 'paintbrush']) {
+      assert.ok(names.has(symbol), `sys.symbol.${symbol} (更多页行图标) is missing from the SDK`)
     }
   })
 

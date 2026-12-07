@@ -7,6 +7,7 @@ const { join } = require('node:path')
 const test = require('node:test')
 
 const source = readFileSync(join(__dirname, '../harmonyos-next/entry/src/main/ets/services/Handoff.ets'), 'utf8')
+const page = readFileSync(join(__dirname, '../harmonyos-next/entry/src/main/ets/pages/Index.ets'), 'utf8')
 const load = () => import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(source)))
 const now = Date.UTC(2031, 2, 14)
 const week = 7 * 24 * 3600000
@@ -49,4 +50,19 @@ test('HarmonyOS dismissal identity covers the original publication only', async 
   for (const newer of [{ ...first, at: now + 1 }, { ...first, clientId: 'other' }, { ...first, sessionId: 'session:2' }]) {
     assert.notEqual(handoffKey(first), handoffKey(newer))
   }
+})
+
+test('the session home no longer renders the handoff card while read/publish stays wired', () => {
+  // 组件文件保留（另一个入口将来可复用），但首页不再挂载它。
+  assert.doesNotMatch(page, /from '\.\.\/components\/HandoffCard'/, 'HandoffCard import is gone from the page')
+  assert.doesNotMatch(page, /\bHandoffCard\s*\(/, 'no HandoffCard instance on the home page')
+  assert.doesNotMatch(page, /\.id\('handoff_card'\)/)
+  assert.doesNotMatch(page, /\.id\('open_handoff'\)/)
+  assert.doesNotMatch(page, /\.id\('handoff_notice'\)/)
+  // 指针仍由网关保存：读取/发布逻辑与状态保留，/handoff 契约不变。
+  assert.match(page, /private handoff\?: HandoffPointer/)
+  assert.match(page, /private async refreshHandoff\(/)
+  assert.match(page, /private publishActiveHandoff\(/)
+  assert.match(page, /gateway\.handoff\(clientId\)/)
+  assert.match(page, /gateway\.publishHandoff\(pointer\)/)
 })
