@@ -1,7 +1,7 @@
 {
   "name": "dsh-remote",
-  "version": "0.9.3-rc.2",
-  "androidVersionCode": 8088,
+  "version": "0.9.3-rc.3",
+  "androidVersionCode": 8089,
   "private": true,
   "dsh": {
     "bundle": {
@@ -16,7 +16,7 @@
     }
   },
   "description": "DSH Remote：DeepSeek Harness 手机远程控制台，查看会话、接审批、回答提问、继续对话与收发文件；内置网关，支持 Android 与手机/桌面 WebUI。",
-  "updateNotes": "思考过程机器翻译：DSH 启用官方「思考过程机器翻译」插件后，手机与桌面 WebUI 展开的思考行可显示译文并切换原文/译文；已保存的译文直接复用，翻译失败可重试。同时包含 0.9.3-rc.1 的连接稳定性改进：DSH 重启后自动发现新端口，新增 SSE 事件流通道，回前台直接重建实时连接。",
+  "updateNotes": "思考过程机器翻译：修复译文与原文交替闪烁（思考行重渲染时直接绘制当前译文），翻译失败保留原文并可「重试」。其余同 0.9.3-rc.2：支持 DSH 官方思考翻译插件，并包含连接稳定性改进。",
   "bin": "gateway.js",
   "pkg": {
     "assets": [
