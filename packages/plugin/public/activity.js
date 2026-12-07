@@ -36,7 +36,12 @@
     const display=cut(source,12000)
     rememberReasoningSource(value.key,display)
     const hint=brief(source.split('\n').filter(line=>line.trim()).at(-1)||'')
-    return shell('reasoning',value.key,text(value.live?'思考中':'思考过程',value.live?'Thinking':'Reasoning'),hint,value.live?text('进行中','Live'):'',`<div class="activity-reasoning-text">${esc(display)}</div>`,!!value.live)
+    // Draw the current translation view together with the row: a re-render must
+    // never paint the original first and swap in the translation a moment later.
+    const translation=value.live||value.key==null?null:root.DshReasoningTranslation?.rowView?.(value.key,display)||null
+    const toolbar=translation?root.DshReasoningTranslation?.toolbarHtml?.(value.key,translation)||'':''
+    const body=translation&&translation.ready&&translation.view!=='original'?translation.text:display
+    return shell('reasoning',value.key,text(value.live?'思考中':'思考过程',value.live?'Thinking':'Reasoning'),hint,value.live?text('进行中','Live'):'',`${toolbar}<div class="activity-reasoning-text">${esc(body)}</div>`,!!value.live)
   }
   const errorOf=data=>!!(data?.error||data?.ok===false||data?.isError===true)
   function tool(value={}){

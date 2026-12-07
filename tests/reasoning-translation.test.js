@@ -125,10 +125,73 @@ test('机器翻译：启用后复用会话里已保存的译文，并只翻译�
   assert.equal(view.view, 'translated')
   assert.equal(view.ready, true)
   assert.equal(view.pending, false)
+  // The row render path asks the same controller, so re-renders draw the
+  // translation directly instead of the original text.
+  assert.equal(typeof moduleApi.rowView, 'function')
+  const rendered = moduleApi.rowView('reasoning:0', '第一段\n\n第二段')
+  assert.equal(rendered.text, '第一段\n\nSecond')
+  const toolbar = moduleApi.toolbarHtml('reasoning:0', rendered)
+  assert.match(toolbar, /class="activity-reasoning-toolbar"/)
+  assert.match(toolbar, /原文/)
+  const escaped = moduleApi.toolbarHtml('k"<x', rendered)
+  assert.match(escaped, /data-reasoning-key="k&quot;&lt;x"/)
+  assert.doesNotMatch(escaped, /k"<x/)
   // A different session resets the index instead of leaking translations across Sessions.
   controller.sync()
   const stale = controller.viewFor('reasoning:1', '第二段')
   assert.equal(stale.text, 'Second')
+})
+
+test('机器翻译：渲染思考行时直接画出译文，避免重渲染先闪原文', () => {
+  const context = { window: { I18N: { lang: 'zh' }, DshReasoningTranslation: null } }
+  vm.createContext(context)
+  vm.runInContext(read('public/activity.js'), context)
+  const activity = context.window.DshActivity
+  const calls = []
+  context.window.DshReasoningTranslation = {
+    rowView: (key, source) => {
+      calls.push({ key, source })
+      return { text: '你好\n\n世界', translated: 2, total: 2, view: 'translated', pending: false, failed: false, ready: true }
+    },
+    toolbarHtml: () => '<div class="activity-reasoning-toolbar">TOOLBAR</div>',
+  }
+  const html = activity.reasoning({ text: 'Hello\n\nWorld', key: 'reasoning:1' })
+  assert.match(html, /你好/)
+  assert.match(html, /TOOLBAR/)
+  assert.doesNotMatch(html, />Hello</)
+  assert.deepEqual(calls, [{ key: 'reasoning:1', source: 'Hello\n\nWorld' }])
+
+  // The original view keeps the source text but still renders the toolbar.
+  context.window.DshReasoningTranslation.rowView = () => ({ text: '你好', translated: 1, total: 1, view: 'original', pending: false, failed: false, ready: true })
+  const original = activity.reasoning({ text: 'Hello', key: 'reasoning:2' })
+  assert.match(original, />Hello</)
+  assert.match(original, /TOOLBAR/)
+
+  // Live reasoning must never consult or render the translation layer.
+  context.window.DshReasoningTranslation.rowView = () => { throw new Error('live rows must not translate') }
+  const live = activity.reasoning({ text: 'Streaming', key: 'live-reasoning:1', live: true })
+  assert.match(live, /Streaming/)
+  assert.doesNotMatch(live, /TOOLBAR/)
+})
+
+test('机器翻译：文案与键值在渲染期工具栏中转义', () => {
+  const controller = moduleApi.attach({
+    sessionId: () => 's-escape',
+    connectionKey: () => 'c-escape',
+    rpc: async (method) => {
+      if (method === 'cotTranslation.limits') return { maxTextChars: 4000, preferences: { provider: 'bing', targetLanguage: 'zh' }, availableProviders: ['bing'] }
+      throw new Error('unexpected method ' + method)
+    },
+    language: () => 'zh',
+    source: () => '',
+    labels: () => ({ original: '原<文>', translation: '译"文"', retry: '重试' }),
+  })
+  const view = { text: 'x', translated: 1, total: 1, view: 'translated', pending: true, failed: false, ready: true }
+  const html = moduleApi.toolbarHtml('k<"&', view)
+  assert.match(html, /原&lt;文&gt;/)
+  assert.match(html, /data-reasoning-key="k&lt;&quot;&amp;"/)
+  assert.match(html, /activity-reasoning-state">…/)
+  assert.equal(controller.enabled, false)
 })
 
 test('网关：思考翻译使用官方 cotTranslation/limits 与 translate 端点', async () => {
@@ -205,6 +268,10 @@ test('两个前端外壳都接线：观察记录、同步行、按需翻译并�
   assert.match(activity, /function reasoningSource\(key\)\{return reasoningSources\.get\(String\(key\)\)\}/)
   assert.match(activity, /reasoningSources\.size>600/, 'the source registry stays bounded')
   assert.match(activity, /reasoningSource,/)
+  // A translated row is drawn with its translation, never repainted afterwards.
+  assert.match(activity, /root\.DshReasoningTranslation\?\.rowView\?\./)
+  assert.match(activity, /root\.DshReasoningTranslation\?\.toolbarHtml\?\./)
+  assert.match(activity, /value\.live\|\|value\.key==null\?null:/)
   for (const [file, base] of [['public/index.html', 'reasoning-translation.js'], ['public/desktop/desktop.html', '../reasoning-translation.js']]) {
     const html = read(file)
     const script = new RegExp('<script src="' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:\\?dsr-build=[a-f0-9]{64})?"></script>')

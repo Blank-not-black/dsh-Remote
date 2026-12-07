@@ -292,6 +292,10 @@
     }
 
     function viewFor(key, source) {
+      // Rendering calls this while the chat view is being built, before the
+      // post-render sync, so a connection or Session switch must be noticed here.
+      trackConnection()
+      trackSession()
       if (!state.enabled || !source) return null
       const row = ensureRow(key, source)
       const composed = composeFragments(row.fragments, text => row.values.get(text))
@@ -331,47 +335,60 @@
       return bar
     }
 
-    function toolbarButton(bar, action, label, disabled = false) {
-      const button = document.createElement('button')
-      button.type = 'button'
-      button.className = 'activity-reasoning-action'
-      button.dataset.reasoningAction = action
-      button.disabled = disabled === true
-      button.textContent = label
-      bar.appendChild(button)
-      return button
+    function escapeHtml(value) {
+      return String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]))
+    }
+
+    function viewSignature(view) {
+      return [view.pending, view.failed, view.ready, view.view, view.translated, view.total].join('|')
+    }
+
+    // One toolbar plan feeds both the render-time HTML and later DOM updates, so
+    // a re-render and a state change always show the same controls.
+    function toolbarParts(view) {
+      if (!view) return []
+      const text = labels()
+      if (!view.ready && view.pending) return [{ action: 'none', label: text.translating || '…', disabled: true }]
+      if (!view.ready && view.failed) return [{ action: 'retry', label: text.retry || 'Retry' }, { note: text.failed || 'Translation failed' }]
+      if (!view.ready) return [{ action: 'translate', label: text.translate || 'Translate' }]
+      const parts = [{ action: 'toggle', label: view.view === 'original' ? (text.translation || 'Translation') : (text.original || 'Original') }]
+      if (view.pending) parts.push({ note: text.translating || '…' })
+      else if (view.failed) parts.push({ action: 'retry', label: text.retry || 'Retry' })
+      return parts
+    }
+
+    function toolbarHtml(key, view) {
+      const parts = toolbarParts(view)
+      if (!parts.length) return ''
+      const content = parts.map(part => part.note
+        ? `<span class="activity-reasoning-state">${escapeHtml(part.note)}</span>`
+        : `<button type="button" class="activity-reasoning-action" data-reasoning-action="${escapeHtml(part.action)}" data-reasoning-key="${escapeHtml(key)}"${part.disabled ? ' disabled' : ''}>${escapeHtml(part.label)}</button>`).join('')
+      return `<div class="activity-reasoning-toolbar" role="group" data-reasoning-signature="${escapeHtml(viewSignature(view))}">${content}</div>`
     }
 
     function updateToolbar(bar, view, key) {
       if (!bar) return
-      const text = labels()
-      const signature = [view.pending, view.failed, view.ready, view.view, view.translated, view.total].join('|')
+      const signature = viewSignature(view)
       if (bar.dataset.reasoningSignature === signature) return
       bar.dataset.reasoningSignature = signature
       bar.textContent = ''
-      if (!view.ready && view.pending) {
-        toolbarButton(bar, 'none', text.translating || '…', true)
-      } else if (!view.ready && view.failed) {
-        toolbarButton(bar, 'retry', text.retry || 'Retry')
-        const note = document.createElement('span')
-        note.className = 'activity-reasoning-state'
-        note.textContent = text.failed || 'Translation failed'
-        bar.appendChild(note)
-      } else if (view.ready) {
-        const toggled = view.view === 'original'
-        toolbarButton(bar, 'toggle', toggled ? (text.translation || 'Translation') : (text.original || 'Original'))
-        if (view.pending) {
+      for (const part of toolbarParts(view)) {
+        if (part.note) {
           const note = document.createElement('span')
           note.className = 'activity-reasoning-state'
-          note.textContent = text.translating || '…'
+          note.textContent = part.note
           bar.appendChild(note)
-        } else if (view.failed) {
-          toolbarButton(bar, 'retry', text.retry || 'Retry')
+          continue
         }
-      } else {
-        toolbarButton(bar, 'translate', text.translate || 'Translate')
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.className = 'activity-reasoning-action'
+        button.dataset.reasoningAction = part.action
+        button.dataset.reasoningKey = key
+        button.disabled = part.disabled === true
+        button.textContent = part.label
+        bar.appendChild(button)
       }
-      for (const button of bar.querySelectorAll('button[data-reasoning-action]')) button.dataset.reasoningKey = key
     }
 
     function applyRow(element, key, source) {
@@ -621,14 +638,23 @@
       get rowCount() { return state.rows.size },
       get recordCount() { return state.records.size },
       viewFor,
+      toolbarHtml,
       splitReasoning,
       composeFragments,
     }
     bind()
+    active = controller
     return controller
   }
 
-  const api = { splitReasoning, composeFragments, createRecordIndex, attach, SOURCE_LIMIT, normalizeLanguage }
+  let active = null
+  const api = {
+    splitReasoning, composeFragments, createRecordIndex, attach, SOURCE_LIMIT, normalizeLanguage,
+    /** Render-time view used by activity.js while building a reasoning row. */
+    rowView: (key, source) => (active === null ? null : active.viewFor(key, source)),
+    /** Render-time toolbar HTML for the same row; empty when the feature is off. */
+    toolbarHtml: (key, view) => (active === null || !view ? '' : active.toolbarHtml(key, view)),
+  }
   root.DshReasoningTranslation = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
 })(typeof window === 'undefined' ? globalThis : window)
