@@ -41,7 +41,7 @@ test('Explicit fresh probe reports an upstream outage despite an earlier healthy
  assert.equal(snapshot().primary,'poll')
 })
 
-test('parallel liveness remains available after a failed upstream refresh without losing gateway capabilities', async t => {
+test('gateway liveness remains available when the subsequent fresh probe fails', async t => {
   const stack = await createRealisticStack()
   t.after(() => stack.stop())
   const network = fs.readFileSync(path.join(__dirname, '../public/network.js'), 'utf8')

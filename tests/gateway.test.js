@@ -1892,18 +1892,17 @@ test('事件采集：启动时 upstream 不可达，恢复后自动重连', asyn
   startChild()
   await waitForHealth(base)
 
-  const failed = await waitForCollectors((events) =>
-    events.mux.lastError || events.host.lastError
-  )
+  const failed = await (await fetch(base + '/health?probe=fresh')).json()
+  assert.equal(failed.upstreamReachable, false)
   assert.equal(failed.events.mux.connected, false)
   assert.equal(failed.events.host.connected, false)
+  assert.equal(failed.events.mux.reconnects + failed.events.host.reconnects, 0, 'wait for HTTP before attempting events')
 
   await startFakeUpstream(unavailablePort)
   const recovered = await waitForCollectors((events) =>
     events.mux.connected && events.host.connected
   )
-  assert.ok(recovered.events.mux.reconnects >= 1)
-  assert.ok(recovered.events.host.reconnects >= 1)
+  assert.equal(recovered.upstreamOk, true)
 })
 
 test('中央公告首次不可达时回退内置公告', async () => {

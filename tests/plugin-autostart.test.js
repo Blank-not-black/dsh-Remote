@@ -111,6 +111,8 @@ test(`插件自启：${listenHost} 上游认证、HTTP 和 WS 使用回环地址
   const disposers = []
   const dshCookie = 'dsh-browser-plugin-test=authenticated'
   const authBases = []
+  let loginAttempts = 0
+  const lateAuth = listenHost === '::'
   const ctx = {
     connection: {
       authenticatedUrl(baseUrl) { authBases.push(baseUrl); return `${baseUrl}/?token=plugin-process-token` },
@@ -140,6 +142,12 @@ test(`插件自启：${listenHost} 上游认证、HTTP 和 WS 使用回环地址
       return
     }
     if (req.url === '/?token=plugin-process-token') {
+      loginAttempts++
+      if (lateAuth && loginAttempts === 1) {
+        // Complete after another authentication attempt would be inside the startup cooldown.
+        setTimeout(() => res.writeHead(503).end(), 1800)
+        return
+      }
       res.writeHead(303, { location: '/', 'set-cookie': `${dshCookie}; Path=/; HttpOnly; SameSite=Strict` })
       res.end()
       return
@@ -232,7 +240,7 @@ test(`插件自启：${listenHost} 上游认证、HTTP 和 WS 使用回环地址
       const body = await res.json()
       observedHealth = body
       return body.upstream === dshBase && body.upstreamOk && body.events.mux.connected && body.events.host.connected ? body : false
-    }, 7000, '插件未通过 fallback 拉起网关')
+    }, lateAuth ? 9500 : 7000, '插件未通过 fallback 拉起网关')
   } catch (err) {
     err.message += `；最后健康状态=${JSON.stringify(observedHealth)}`
     throw err
@@ -245,6 +253,7 @@ test(`插件自启：${listenHost} 上游认证、HTTP 和 WS 使用回环地址
   fs.renameSync(movedPlugin, pluginDir)
   assert.equal((await (await fetch(`${gatewayBase}/health`)).json()).pid, health.pid)
   assert.ok(authBases.length > 0)
+  if (lateAuth) assert.ok(loginAttempts >= 2, 'the delayed startup authentication must run despite the cooldown')
   assert.ok(authBases.every(base => base === dshBase))
   const apiResponse = await fetch(`${gatewayBase}/api/upstream-test`, { headers: { authorization: `Bearer ${TOKEN}` } })
   assert.equal(apiResponse.status, 200)

@@ -157,6 +157,7 @@ export async function refreshDshUpstreamCookie(ctx = dshHostContext) {
       signal: AbortSignal.timeout(2500),
     })
     const setCookie = response.headers.get('set-cookie') || ''
+    void response.body?.cancel().catch(() => {})
     const cookie = setCookie.split(';', 1)[0].trim()
     if (response.status !== 303 || !cookie.includes('=') || cookie.length > 4096 || /[\0\r\n]/.test(cookie)) {
       throw new Error(`认证交换返回 HTTP ${response.status}`)
@@ -325,13 +326,6 @@ function portInUse(port) {
 }
 
 let gatewayHealthJob = null
-/** Probe a loopback DSH origin with a short timeout; any non-5xx answer proves the listener is up. */
-async function upstreamReachable(url) {
-  try {
-    const res = await fetch(String(url).replace(/\/+$/, '') + '/', { signal: AbortSignal.timeout(2500), redirect: 'manual' })
-    return res.status < 500
-  } catch { return false }
-}
 async function gatewayRunning() {
   const base = gatewayBase()
   if (gatewayHealthJob?.base === base) return gatewayHealthJob.promise
@@ -838,8 +832,9 @@ function gatewayRuntimeStateFor(plan, candidate) {
 /** 启动随插件分发的 gateway.cjs; 已运行则直接返回。 */
 const GATEWAY_AUTH_HINT = '网关正在运行，但管理认证不可用。请检查 TOKEN_FILE、TOKEN / DSH_REMOTE_TOKEN 与文件权限；若旧网关无法恢复令牌，请在主机上确认进程归属后手动重启网关，再刷新此页。'
 
-async function startGateway() {
+async function startGateway({ authAttempted = false } = {}) {
   const upstream = upstreamUrlForListener(dshListen)
+  if (!authAttempted) await refreshDshUpstreamCookie()
   const health = await gatewayRunning()
   if (health.running) {
     const auth = await proxyGateway('/admin/api/state', 'GET', '')
@@ -1008,7 +1003,7 @@ function ensureGateway() {
       await refreshDshUpstreamCookie()
       const health = await gatewayRunning()
       if (!health.running) {
-        const out = await startGateway()
+        const out = await startGateway({ authAttempted: true })
         return !!out.running
       }
       const upstream = upstreamUrlForListener(dshListen)
@@ -1031,13 +1026,16 @@ function ensureGateway() {
         // upstream in place, which keeps the relay control channel and public path up;
         // only a version/runtime change still needs a gateway restart.
         if (upstreamChanged && oldUpstream && !versionMismatch && !runtimeMismatch) {
-          const reachable = await upstreamReachable(upstream)
-          const swapped = reachable ? await proxyGateway('/admin/api/upstream', 'POST', JSON.stringify({ url: upstream })) : null
+          const swapped = await proxyGateway('/admin/api/upstream', 'POST', JSON.stringify({ url: upstream }))
           if (swapped?.status === 200 && swapped.json?.ok === true) {
             logGateway(`上游已热切换: ${oldUpstream} -> ${upstream}`)
             return true
           }
-          logGateway(`上游热切换未生效(${reachable ? swapped?.json?.error || swapped?.status || 'unknown' : '上游暂不可达'}), 回退重启网关`)
+          if (![400, 404, 405, 501].includes(swapped?.status)) {
+            logGateway(`上游热切换未确认 (HTTP ${swapped?.status || '无响应'})，保留当前网关`)
+            return false
+          }
+          logGateway(`当前网关不支持该上游地址 (HTTP ${swapped.status})，回退重启网关`)
         }
         if (!await killGateway(health)) {
           logGateway('拒绝自动重启: 无法通过认证关闭旧网关，请检查令牌或端口占用')
@@ -1047,12 +1045,14 @@ function ensureGateway() {
           if (!(await gatewayRunning()).running) break
           await sleep(200)
         }
-        const out = await startGateway()
+        const out = await startGateway({ authAttempted: true })
         return !!out.running
       }
       return true
     } finally {
-      setTimeout(() => { ensurePromise = null }, 4000)
+      const finished = ensurePromise
+      const cooldown = setTimeout(() => { if (ensurePromise === finished) ensurePromise = null }, 4000)
+      cooldown?.unref?.()
     }
   })()
   return ensurePromise
@@ -1843,8 +1843,16 @@ export function apply(ctx) {
   void ensureGateway()
   // apply 可能早于 Web 监听完成；延迟再交换一次新版 DSH 的会话 Cookie。
   ctx.effect(() => {
-    const timer = setTimeout(() => { void ensureGateway() }, 5000)
+    let active = true
+    const timer = setTimeout(() => {
+      const previous = ensurePromise
+      void Promise.resolve(previous).catch(() => {}).then(() => {
+        if (!active || dshHostContext !== ctx) return
+        if (ensurePromise === previous) ensurePromise = null
+        return ensureGateway()
+      }).catch(() => {})
+    }, 5000)
     timer.unref?.()
-    return () => clearTimeout(timer)
+    return () => { active = false; clearTimeout(timer) }
   }, 'dsh-remote: refresh upstream authentication')
 }

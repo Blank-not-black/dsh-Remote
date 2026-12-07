@@ -234,13 +234,21 @@
       }
     }
 
-    check() {
+    check({ fresh = true } = {}) {
       const sample = this.current()
       const { connection } = sample
       if (!connection.token || !this.options.online()) return Promise.resolve(null)
-      if (sample.task && !sample.controller?.signal.aborted && sample.controller) return sample.task
+      if (sample.task && !sample.controller?.signal.aborted && sample.controller) {
+        if (fresh && sample.freshSkipped) {
+          return sample.task.then(() => this.sample === sample && connection.valid() ? this.check() : null)
+        }
+        if (fresh) sample.requestFresh = true
+        return sample.task
+      }
       const controller = new AbortController()
       sample.controller = controller
+      sample.requestFresh = fresh
+      sample.freshSkipped = false
       const started = nowMs()
       const valid = () => this.sample === sample && sample.controller === controller && connection.valid() && !controller.signal.aborted
       const read = (probe, timeout) => readWithDeadline(async signal => {
@@ -272,16 +280,23 @@
         }
         this.options.changed()
       }
-      // Start both reads immediately. A slow upstream cannot delay gateway liveness.
-      const live = read('live', 3500).then(result => report(result, true))
-      const fresh = read('fresh', FRESH_PROBE_MS).then(result => report(result, false))
+      const healthCheck = read('live', 3500).then(async result => {
+        report(result, true)
+        if (!valid()) return
+        // The gateway refreshes its snapshot itself. Confirm a fault or an old
+        // sample with a fresh probe after publishing gateway liveness.
+        const current = sample.upstreamAt && nowMs() - sample.upstreamAt < EVIDENCE_MS
+        if (sample.requestFresh || !result.health || !current || sample.upstream.state !== 'ok') {
+          report(await read('fresh', FRESH_PROBE_MS), false)
+        } else sample.freshSkipped = true
+      })
       const auth = this.options.pollUrl && started - (sample.auth.at || 0) >= EVIDENCE_MS
         ? checkEventPoll(this.options.pollUrl(connection), this.options.headers(connection), 'mux', controller.signal).then(result => {
           if (valid() && (sample.auth.at || 0) <= started && (result.ok || result.auth)) {
             this.observeAuth(connection, result.auth || 200)
           }
         }) : null
-      sample.task = Promise.all([live, fresh, auth]).then(() => {
+      sample.task = Promise.all([healthCheck, auth]).then(() => {
         if (!valid()) return null
         if (liveFailed && freshFailed && sample.provenAt < started) {
           sample.failed++

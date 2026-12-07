@@ -8,7 +8,7 @@ const code = fs.readFileSync(path.join(__dirname, '../public/network.js'), 'utf8
 const turn = () => new Promise(setImmediate)
 const health = extra => ({ ok: true, service: 'dsh-remote', upstreamOk: true, upstreamCheckedAt: Date.now(), ...extra })
 
-function fixture(fetcher, ticket = async () => 'fixture-ticket') {
+function fixture(fetcher, ticket = async () => 'fixture-ticket', monitorOptions = {}) {
   let now = 100000
   let seq = 0
   let generation = 1
@@ -39,7 +39,8 @@ function fixture(fetcher, ticket = async () => 'fixture-ticket') {
   const pollUrl = connection => connection.server + '/api/events.poll'
   const monitor = new api.ConnectionMonitor({
     capture, online: () => true,
-    healthUrl: (c, probe) => c.server + '/health?probe=' + probe, changed() {}
+    healthUrl: (c, probe) => c.server + '/health?probe=' + probe, changed() {},
+    ...monitorOptions
   })
   const streams = new api.RealtimeStreams({
     Socket, capture, enabled: () => enabled,
@@ -82,6 +83,43 @@ test('cold-start liveness publishes before delayed upstream and makes 503 distin
   await check
   assert.equal(f.snapshot().primary, 'dshDegraded')
   assert.equal(f.snapshot().links.dsh.code, 'DSH_HTTP_503')
+})
+
+test('healthy snapshots avoid a second health request and loss is confirmed in order', async () => {
+  let healthy = true
+  let checkedAt = 100
+  const f = fixture(url => {
+    const sample = { upstreamCheckedAt: ++checkedAt }
+    if (url.search.includes('live') && !healthy) {
+      Object.assign(sample, { upstreamOk: false, upstreamReachable: false, upstreamCode: 'DSH_PROBE_TIMEOUT' })
+    }
+    return Response.json(health(sample))
+  })
+  await f.monitor.check({ fresh: false })
+  assert.deepEqual(f.calls.map(call => call.url.search), ['?probe=live'])
+  healthy = false
+  await f.monitor.check({ fresh: false })
+  assert.deepEqual(f.calls.map(call => call.url.search), ['?probe=live', '?probe=live', '?probe=fresh'])
+  assert.equal(f.snapshot().links.dsh.state, 'ok')
+})
+
+test('an explicit fresh check still runs if a lightweight round is finishing authentication', async () => {
+  let finishAuth
+  const f = fixture(url => url.pathname === '/api/events.poll'
+    ? new Promise(resolve => { finishAuth = resolve })
+    : Response.json(health()), undefined, {
+      pollUrl: c => c.server + '/api/events.poll',
+      headers: () => ({})
+    })
+  const lightweight = f.monitor.check({ fresh: false })
+  await turn()
+  const healthProbes = () => f.calls.map(call => call.url.searchParams.get('probe')).filter(Boolean)
+  assert.deepEqual(healthProbes(), ['live'])
+  const explicit = f.monitor.check()
+  finishAuth(Response.json({ kind: 'mux', check: true, ok: true }))
+  await lightweight
+  await explicit
+  assert.deepEqual(healthProbes(), ['live', 'live', 'fresh'])
 })
 
 test('stale health cannot publish after a switch; two failed rounds without proof mark gateway unreachable', async () => {

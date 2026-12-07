@@ -1699,8 +1699,8 @@ function getConnectionMonitor() {
   })
 }
 
-function refreshConnectionHealth() {
-  return getConnectionMonitor().check()
+function refreshConnectionHealth(options) {
+  return getConnectionMonitor().check(options)
 }
 
 function connectionSnapshot() {
@@ -1788,9 +1788,9 @@ function resetRealtimeConnection() {
   state.pollSeq = { mux: 0, host: 0 }
 }
 
-function openStreams() {
+function openStreams(fresh = false) {
   if (!state.token || navigator.onLine === false || document.hidden || realtimeWasHidden) return
-  void refreshConnectionHealth()
+  void refreshConnectionHealth({ fresh: fresh === true })
   getRealtimeStreams().repair()
 }
 
@@ -1816,7 +1816,7 @@ function recoverRealtime() {
       getRealtimeStreams().resume()
     }
     lastRealtimeRecovery = Date.now()
-    openStreams()
+    openStreams(true)
     recoverSessionHistory()
     updateConn()
   }, 120)
@@ -9177,7 +9177,7 @@ function bindUi() {
     if (action === 'session' && button.dataset.overviewSession) return openSession(button.dataset.overviewSession)
     if (action === 'new') return newSession()
     if (action === 'settings') return showView('view-settings')
-    if (action === 'refresh') return openStreams()
+    if (action === 'refresh') return openStreams(true)
     const first = document.querySelector('.overview-attention-item')
     if (first) {
       first.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -9821,7 +9821,7 @@ function mountWorkflow() {
         state.workspaceFilter=value.workspace.workspaceId;closeWorkspaceModal();await newSession()
       }catch(error){if(connection.valid())toast(error.message,'err')}
     },
-    command: runSlashCommand, refresh: refreshAll, retry: () => { openStreams(); startOverviewDetection(true); void refreshAll() },
+    command: runSlashCommand, refresh: refreshAll, retry: () => { openStreams(true); startOverviewDetection(true); void refreshAll() },
     operations: () => { const connection=captureConnection(); return { url:apiUrl,headers:{authorization:'Bearer '+connection.token},valid:connection.valid } },
     relay: () => { const connection=captureConnection(); return { url:()=>adminApiUrl('/admin/api/relay'),headers:{authorization:'Bearer '+connection.token,...clientIdHeaders()},valid:connection.valid,connected:!!connection.token,setupId:relaySetupFor(connection) } },
     syncRelayActivation: globalThis.DSH_REMOTE_E2EE_DISABLED !== true && CAP?.isNativePlatform?.() ? status => syncRelayActivation(status.activationId, true) : undefined,

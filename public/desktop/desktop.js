@@ -1355,8 +1355,8 @@ function getConnectionMonitor() {
   })
 }
 
-function refreshConnectionHealth() {
-  return getConnectionMonitor().check()
+function refreshConnectionHealth(options) {
+  return getConnectionMonitor().check(options)
 }
 
 function connectionSnapshot() {
@@ -1444,9 +1444,9 @@ function resetRealtimeConnection() {
   state.pollSeq = { mux: 0, host: 0 }
 }
 
-function openStreams() {
+function openStreams(fresh = false) {
   if (!state.token || navigator.onLine === false || document.hidden || realtimeWasHidden) return
-  void refreshConnectionHealth()
+  void refreshConnectionHealth({ fresh: fresh === true })
   getRealtimeStreams().repair()
 }
 
@@ -1472,7 +1472,7 @@ function recoverRealtime() {
       getRealtimeStreams().resume()
     }
     lastRealtimeRecovery = Date.now()
-    openStreams()
+    openStreams(true)
     recoverSessionHistory()
     updateConn()
   }, 120)
@@ -4726,7 +4726,7 @@ function bindUi() {
     },
     notice: toast,
   })
-  $('conn-badge').addEventListener('click', () => { toast(t('ds.connRefresh')); openStreams(); void refreshSessions(); startOverviewDetection(true) })
+  $('conn-badge').addEventListener('click', () => { toast(t('ds.connRefresh')); openStreams(true); void refreshSessions(); startOverviewDetection(true) })
   window.DshExtensions?.bindShortcuts({ trigger: $('btn-plugin-shortcuts'), menu: $('plugin-shortcuts-menu'),
     config: () => optionalPluginConfig(), connected: () => !!state.token, hasSession: () => !!state.current,
     beforeOpen: () => setMobileSidebar(false),
@@ -5042,7 +5042,7 @@ function mountWorkflowDesktop() {
         closeWorkspaceModal();renderNewSessionWorkspace(value.workspace.workspaceId);await createSessionInWorkspace()
       }catch(error){if(connection.valid())toast(error.message,'err')}
     },
-    command:runSlashCommand,send:sendMessage,refresh:refreshSessions,retry:()=>{openStreams();startOverviewDetection(true);void refreshSessions()},
+    command:runSlashCommand,send:sendMessage,refresh:refreshSessions,retry:()=>{openStreams(true);startOverviewDetection(true);void refreshSessions()},
     operations:()=>{const connection=captureConnection();return {url:apiUrl,headers:{authorization:'Bearer '+connection.token},valid:connection.valid}},
     relay:()=>{const connection=captureConnection();return {url:()=>apiUrl('/admin/api/relay'),headers:{authorization:'Bearer '+connection.token},valid:connection.valid,connected:!!connection.token}},
     discover:()=>{if(confirm('登记当前绑定目录下的子目录为工作区？'))void refreshWorkbench({discover:true})},
