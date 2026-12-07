@@ -3,6 +3,7 @@ import { Session, Workspace } from '../services/Gateway';
 import { WorkspaceIntent, WorkspaceWrite } from '../services/WorkspaceChanges';
 import { HostFilesPage } from './HostFilesPage';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiChip, UiIconButton, UiPageHead } from './UiKit';
 
 type WorkspaceForm = '' | 'create' | 'rename' | 'remove';
 
@@ -88,13 +89,17 @@ export struct WorkspaceManagementPage {
 
   @Builder
   private controls() {
-    Row({ space: 8 }) {
-      Button('返回').id('workspace_manager_back').type(ButtonType.Normal).enabled(!this.busy).onClick(() => this.back())
-      Text(this.selectedId ? '区内会话顺序' : '工作区').fontSize(23).fontWeight(FontWeight.Bold)
-        .fontColor(palette(this.paletteId).ink).layoutWeight(1)
-      Button(this.busy ? '正在核对…' : '刷新').id('refresh_workspaces').type(ButtonType.Normal)
-        .enabled(!this.busy).onClick(() => this.onRefresh())
-    }.width('100%')
+    Row({ space: 10 }) {
+      UiIconButton({ label: '←', viewId: 'workspaces_back', isEnabled: !this.busy,
+        onTap: () => this.back() }).id('workspace_manager_back')
+      Column() {
+        UiPageHead({ title: this.selectedId ? '区内会话顺序' : '工作区', subtitle: '登记、改名、排序与释放工作区',
+          viewId: 'workspaces' }) {
+          UiChip({ label: this.busy ? '正在核对…' : '刷新', viewId: 'workspaces_refresh',
+            isEnabled: !this.busy, onTap: () => this.onRefresh() }).id('refresh_workspaces')
+        }
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%').alignItems(VerticalAlign.Center)
     if (this.feedback || this.pending) {
       Column({ space: 8 }) {
         if (this.feedback) {
@@ -118,7 +123,7 @@ export struct WorkspaceManagementPage {
   private editor() {
     Column({ space: 10 }) {
       Text(this.form === 'create' ? '登记工作区' : this.form === 'rename' ? '修改名称' : '移除工作区登记')
-        .fontSize(18).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+        .fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
       if (this.form === 'remove') {
         Text(this.label(this.target)).fontSize(15).fontColor(palette(this.paletteId).ink)
         Text('会话、主机目录和文件会保留。移除后，该工作区会从主机的工作区列表消失。')
@@ -139,7 +144,7 @@ export struct WorkspaceManagementPage {
           .enabled(this.canWrite() && (this.form === 'remove' || this.value.trim().length > 0))
           .onClick(() => { void this.submitForm(); })
       }
-    }.width('100%').padding(14).alignItems(HorizontalAlign.Start).backgroundColor(palette(this.paletteId).surface).borderRadius(14)
+    }.width('100%').padding(14).alignItems(HorizontalAlign.Start).backgroundColor(palette(this.paletteId).surface).borderRadius(palette(this.paletteId).radius).border({ width: 1, color: palette(this.paletteId).line })
   }
 
   @Builder
@@ -153,7 +158,7 @@ export struct WorkspaceManagementPage {
       ForEach(this.items, (item: Workspace, index: number) => {
         ListItem() {
           Column({ space: 8 }) {
-            Text(this.label(item)).fontSize(17).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+            Text(this.label(item)).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
             if (item.path && item.path !== this.label(item)) {
               Text(item.path).fontSize(13).fontColor(palette(this.paletteId).muted).copyOption(CopyOptions.LocalDevice)
             }
@@ -169,7 +174,7 @@ export struct WorkspaceManagementPage {
               Button('移除登记').id('remove_workspace_' + item.workspaceId).type(ButtonType.Normal)
                 .enabled(this.canWrite()).onClick(() => this.edit('remove', item))
             }.width('100%')
-          }.width('100%').alignItems(HorizontalAlign.Start).padding(12).backgroundColor(palette(this.paletteId).surface).borderRadius(14)
+          }.width('100%').alignItems(HorizontalAlign.Start).padding(12).backgroundColor(palette(this.paletteId).surface).borderRadius(palette(this.paletteId).radius).border({ width: 1, color: palette(this.paletteId).line })
         }
       }, (item: Workspace, index: number) => item.workspaceId + ':' + index + ':' + this.label(item))
     }.layoutWeight(1).width('100%')
@@ -177,7 +182,7 @@ export struct WorkspaceManagementPage {
 
   @Builder
   private sessionRows() {
-    Text(this.label(this.selected())).fontSize(18).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+    Text(this.label(this.selected())).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
     if (!this.selected()) {
       Text('该工作区已从主机移除。').fontSize(15).fontColor(palette(this.paletteId).muted)
     } else if (!this.selected()?.sessionIds?.length) {
@@ -194,7 +199,7 @@ export struct WorkspaceManagementPage {
             Button('下移').id('workspace_session_down_' + id).type(ButtonType.Normal)
               .enabled(this.canWrite() && index + 1 < (this.selected()?.sessionIds?.length ?? 0))
               .onClick(() => this.move(this.selectedId, 1, id))
-          }.width('100%').padding(12).backgroundColor(palette(this.paletteId).surface).borderRadius(14)
+          }.width('100%').padding(12).backgroundColor(palette(this.paletteId).surface).borderRadius(palette(this.paletteId).radius).border({ width: 1, color: palette(this.paletteId).line })
         }
       }, (id: string, index: number) => id + ':' + index + ':' + this.sessionLabel(id))
     }.layoutWeight(1).width('100%')

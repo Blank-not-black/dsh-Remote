@@ -2,6 +2,7 @@ import { Connection } from '../services/ConnectionStore';
 import { Gateway, GatewayError } from '../services/Gateway';
 import { ChangeDiff, ChangeFile, ChangeLine, ChangeSummary, TurnChange, changeFileStatus } from '../services/TurnChanges';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiChip, UiIconButton, UiPageHead } from './UiKit';
 
 @Component
 export struct TurnChangesPage {
@@ -177,7 +178,7 @@ export struct TurnChangesPage {
                 Text(file.binary ? '二进制文件' : file.oversized ? '文件过大' : '+' + file.added + ' / −' + file.deleted)
                   .fontSize(14).fontColor(palette(this.paletteId).muted)
               }.width('100%').alignItems(HorizontalAlign.Start).padding(12)
-            }.id('change_file_' + file.index).width('100%').backgroundColor(palette(this.paletteId).surface).borderRadius(12)
+            }.id('change_file_' + file.index).width('100%').backgroundColor(palette(this.paletteId).surface).borderRadius(palette(this.paletteId).radius).border({ width: 1, color: palette(this.paletteId).line })
               .onClick(() => { void this.loadFile(file); })
           }
         }, (file: ChangeFile): string => String(file.index) + ':' + file.path)
@@ -187,7 +188,7 @@ export struct TurnChangesPage {
 
   @Builder
   private comparison() {
-    Text(this.file?.label ?? '').fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+    Text(this.file?.label ?? '').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
       .width('100%').wordBreak(WordBreak.BREAK_ALL).maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis })
       .copyOption(CopyOptions.LocalDevice)
     if (this.fileLabel()) {
@@ -229,18 +230,22 @@ export struct TurnChangesPage {
 
   build() {
     Column({ space: 10 }) {
-      Row({ space: 8 }) {
-        Button('返回').id('turn_changes_back').type(ButtonType.Normal).onClick(() => this.back())
-        Text(this.selected ? '第 ' + this.selected.turn + ' 回合' : '回合改动')
-          .fontSize(23).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-        if (this.selected && !this.file?.binary && !this.file?.oversized) {
-          Button('刷新').id('refresh_turn_changes').type(ButtonType.Normal)
-            .enabled(!this.waiting).onClick(() => this.refresh())
-        }
-      }.width('100%')
+      Row({ space: 10 }) {
+        UiIconButton({ label: '←', viewId: 'turn_changes_back_icon', onTap: () => this.back() })
+          .id('turn_changes_back')
+        Column() {
+          UiPageHead({ title: this.selected ? '第 ' + this.selected.turn + ' 回合' : '回合改动',
+            subtitle: '查看本回合改动的文件与 diff', viewId: 'turn_changes' }) {
+            if (this.selected && !this.file?.binary && !this.file?.oversized) {
+              UiChip({ label: '刷新', viewId: 'turn_changes_refresh', isEnabled: !this.waiting,
+                onTap: () => this.refresh() }).id('refresh_turn_changes')
+            }
+          }
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.width('100%').alignItems(VerticalAlign.Center)
       if (this.waiting || this.problem) {
         Text(this.waiting ? '正在读取主机快照…' : this.problem).id('turn_changes_status')
-          .fontSize(15).fontColor(this.problem ? $r('app.color.danger') : palette(this.paletteId).muted)
+          .fontSize(15).fontColor(this.problem ? palette(this.paletteId).error : palette(this.paletteId).muted)
       }
       if (this.file) {
         this.comparison()

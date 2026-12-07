@@ -11,6 +11,7 @@ import { MarkdownView } from './MarkdownView';
 import { previewImageBytes } from '../services/ChatImages';
 import { BackgroundFileTransfer, FileTransferKind, FileTransferSupport, transferSupportLabel } from '../services/BackgroundFileTransfer';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiChip, UiIconButton, UiPageHead, UiPrimaryButton } from './UiKit';
 
 const DELIVERY_IMAGE_BYTES = 8 * 1024 * 1024;
 
@@ -441,21 +442,25 @@ export struct HostFilesPage {
     if (this.directory) {
       Row({ space: 8 }) {
         if (this.parent()) {
-          Button('上一级').id('host_files_up').type(ButtonType.Normal).enabled(!this.loading).onClick(() => this.up())
+          UiChip({ label: '上一级', viewId: 'host_files_up_chip', isEnabled: !this.loading,
+            onTap: () => this.up() }).id('host_files_up')
         }
         if (this.directory.roots.length) {
-          Button(this.rootsVisible ? '目录内容' : '可用目录').id('host_files_roots').type(ButtonType.Normal)
-            .enabled(!this.loading).onClick(() => this.rootsVisible = !this.rootsVisible)
+          UiChip({ label: this.rootsVisible ? '目录内容' : '可用目录', viewId: 'host_files_roots_chip',
+            isEnabled: !this.loading, onTap: () => this.rootsVisible = !this.rootsVisible }).id('host_files_roots')
         }
-        Button('刷新').id('host_files_refresh').type(ButtonType.Normal).enabled(!this.loading)
-          .onClick(() => { void this.openDirectory(this.directory?.path ?? '', this.parents); })
+        UiChip({ label: '刷新', viewId: 'host_files_refresh_chip', isEnabled: !this.loading,
+          onTap: () => { void this.openDirectory(this.directory?.path ?? '', this.parents); } })
+          .id('host_files_refresh')
       }.width('100%')
       if (!this.rootsVisible && this.pickingDirectory) {
-        Button('选用此目录').id('choose_workspace_directory').backgroundColor(palette(this.paletteId).accent)
-          .enabled(!this.loading).onClick(() => { if (this.directory) this.onChooseDirectory(this.directory.path); })
+        UiPrimaryButton({ label: '选用此目录', viewId: 'host_files_choose_directory', isEnabled: !this.loading,
+          onTap: () => { if (this.directory) this.onChooseDirectory(this.directory.path); } })
+          .id('choose_workspace_directory').width('100%')
       } else if (!this.rootsVisible) {
-        Button('选择上传文件').id('pick_host_upload').type(ButtonType.Normal)
-          .enabled(!this.loading && !this.uploadPicker).onClick(() => { void this.pickUpload(); })
+        UiChip({ label: '选择上传文件', viewId: 'host_files_pick_upload',
+          isEnabled: !this.loading && !this.uploadPicker, onTap: () => { void this.pickUpload(); } })
+          .id('pick_host_upload')
       }
       this.status()
       if (this.loading) {
@@ -476,11 +481,12 @@ export struct HostFilesPage {
           ForEach(this.directory.entries.filter(entry => !this.pickingDirectory || entry.type === 'dir'), (entry: HostFileEntry) => {
             ListItem() {
               Row({ space: 12 }) {
-                Text(entry.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+                Text(entry.name).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
                   .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
                 Text(entry.type === 'dir' ? '目录 ›' : fileSizeText(entry.size))
                   .fontSize(13).fontColor(palette(this.paletteId).muted)
-              }.width('100%').padding(14).borderRadius(12).backgroundColor(palette(this.paletteId).surface)
+              }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
+                .border({ width: 1, color: palette(this.paletteId).line })
                 .onClick(() => { void this.openEntry(entry); })
             }
           }, (entry: HostFileEntry) => entry.path + ':' + entry.type + ':' + entry.size + ':' + (entry.mtimeMs ?? ''))
@@ -492,7 +498,7 @@ export struct HostFilesPage {
   @Builder
   private file() {
     if (this.selected) {
-      Text(this.selected.name).fontSize(20).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+      Text(this.selected.name).fontSize(19).fontWeight(700).fontColor(palette(this.paletteId).ink)
         .id('host_file_name').wordBreak(WordBreak.BREAK_WORD).width('100%')
       if (this.initialFile) {
         Text('主机上的当前版本').fontSize(13).fontColor(palette(this.paletteId).muted)
@@ -502,11 +508,12 @@ export struct HostFilesPage {
           .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       }
       Row({ space: 8 }) {
-        Button(this.exporting ? '正在保存…' : this.staged ? '选择保存位置' : this.downloading ? '正在下载…' : '下载到设备')
-          .id('host_file_download').backgroundColor(palette(this.paletteId).accent)
-          .enabled(!this.downloading && !this.exporting).onClick(() => { void this.download(); })
+        UiPrimaryButton({ label: this.exporting ? '正在保存…' : this.staged ? '选择保存位置' : this.downloading ? '正在下载…' : '下载到设备',
+          viewId: 'host_file_download_primary', isEnabled: !this.downloading && !this.exporting,
+          onTap: () => { void this.download(); } }).id('host_file_download')
         if (this.downloading) {
-          Button('取消下载').id('cancel_host_download').type(ButtonType.Normal).onClick(() => this.transfer?.cancel())
+          UiChip({ label: '取消下载', viewId: 'host_file_cancel_download',
+            onTap: () => this.transfer?.cancel() }).id('cancel_host_download')
         }
       }.width('100%')
       if (this.downloading) {
@@ -534,24 +541,33 @@ export struct HostFilesPage {
                 .fontColor(palette(this.paletteId).ink).width('100%').wordBreak(WordBreak.BREAK_ALL)
                 .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
             }
-          }.width('100%').padding(12).borderRadius(12).backgroundColor(palette(this.paletteId).surface)
+          }.width('100%').padding(10).borderRadius(8).backgroundColor(palette(this.paletteId).codeBg)
         }.width('100%').layoutWeight(1).align(Alignment.Top)
       }
     }
   }
 
+  @Builder
+  private header() {
+    Row({ space: 10 }) {
+      UiIconButton({ label: '←', viewId: 'host_files_back_icon', isEnabled: !this.exporting,
+        onTap: () => this.back() }).id('host_files_back')
+      Column() {
+        UiPageHead({ title: this.pickingDirectory ? '选择主机目录' : this.initialFile ? '交付文件' : '主机文件',
+          subtitle: '浏览主机文件、预览并下载到设备', viewId: 'host_files' })
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%').alignItems(VerticalAlign.Center)
+  }
+
   build() {
-    Column({ space: 12 }) {
-      Row({ space: 12 }) {
-        Button('返回').id('host_files_back').type(ButtonType.Normal).enabled(!this.exporting).onClick(() => this.back())
-        Text(this.pickingDirectory ? '选择主机目录' : this.initialFile ? '交付文件' : '主机文件').fontSize(24)
-          .fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
-      }.width('100%')
+    Column({ space: 10 }) {
+      this.header()
       if (this.selected) {
         this.file()
       } else {
         this.folder()
       }
-    }.width('100%').height('100%').constraintSize({ maxWidth: 760 }).alignItems(HorizontalAlign.Start).padding(18)
+    }.width('100%').height('100%').constraintSize({ maxWidth: 760 }).alignItems(HorizontalAlign.Start)
+      .padding({ left: 16, right: 16, top: 12, bottom: 8 })
   }
 }

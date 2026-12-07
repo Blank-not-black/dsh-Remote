@@ -14,7 +14,7 @@
 | --- | --- |
 | `entryability/EntryAbility.ets` | Stage 模型入口和配对深链接收 |
 | `pages/Index.ets` | 主机管理和配对、三入口外壳（手机底部 Tab、宽屏左侧入口栏）、会话分栏、会话列表与归档、按工作区和 Agent 类型新建、分段文本历史、消息排队和长按插队、待处理与断线恢复提示 |
-| `services/PrimaryNav.ets` | 三入口标签、更多页分组与入口、可用性判据（未连接、发送中、未选主机） |
+| `services/PrimaryNav.ets` | 三入口标签、更多页分组与入口、会话页侧栏图标栏与设置面板分组、可用性判据（未连接、发送中、未选主机） |
 | `components/QuestionForm.ets` | 主机提问的单选、多选、自定义回答和混合请求 |
 | `components/PlanQuestion.ets` | 计划正文、按主机选项批准或继续完善，以及修改意见 |
 | `components/SessionActions.ets` | 会话重命名、停止本轮、归档与恢复、置顶与取消置顶 |
@@ -31,7 +31,6 @@
 | `services/Deliverables.ets` | 识别会话中的主机交付文件、历史工作目录和路径校验 |
 | `components/MarkdownView.ets`、`components/DshUiPreviewView.ets` | ArkUI 对话排版、可横滑的表格与代码块、HTML/旧 dsh-ui 只读预览（`richContent` 关闭时回退源码）、块级剪贴板反馈 |
 | `components/GenUiView.ets`、`services/GenUi.ets` | DSH UI（`dsh-ui` 围栏）只读子集：文本、卡片、网格、列表、键值、指标与进度，未支持组件和非法规格回退原文；已闭合的 `dsh-ui`/`json dsh-ui`/`dsh-ui json` 围栏默认走该渲染器（未闭合围栏保持源码；`richContent: false` 时与旧预览一起关闭，可切回源码），见 [HarmonyOS GenUI](../genui-harmonyos.md) |
-| `services/Appearance.ets`、`services/AppearanceStore.ets`、`components/SkinBackdrop.ets`、`components/AppearancePage.ets` | 14 套皮肤调色板与材质、偏好持久化、渐变/立绘背景层、外观选择页；磨砂与动效范围见 [HarmonyOS 皮肤](../harmonyos-skins.md) |
 | `components/ReferenceSuggestions.ets`、`services/ComposerReferences.ets` | 文件与会话候选、光标处的引用替换、路径引号和主机会话标记校验 |
 | `services/VoiceDictation.ets` | 普通话离线转写、麦克风权限与释放、将确认后的转写插入草稿 |
 | `services/PushReadiness.ets` | 在系统允许通知后按需检查设备能力、应用签名身份和 Push Kit 开通状态 |
@@ -78,9 +77,9 @@
 
 网关具备操作回执时，发送正文和新建会话仅各提交一次，后续按同一操作编号查询。旧网关使用既有 RPC。新建所用工作区与可选 Agent 类型来自主机，也可以跟随主机默认类型。提交结果不明确时需要用户核对会话。前台长轮询在网络恢复或网关实例切换后重新同步历史，并从基线恢复待处理列表。审批可以查看主机给出的原因和参数，再选择允许一次或拒绝。审批与提问都通过 `/api/respond` 向对应请求提交，主机撤销后移除该项。
 
-重写工程按 0.8 的三入口组织：会话、文件、更多。手机在底部显示三项 Tab，宽屏显示左侧入口栏并保留既有会话分栏（约 600vp 断点）。会话首页保留待处理（待办）入口、新建、搜索和归档；文件入口直接进入主机文件页，会话内交付卡片仍从同一入口打开对应文件；更多页聚合连接与健康、用量、工作区、自动化、插件中心、社区与公告、通知与后台、外观与皮肤、关于。既有页面仍以整页路由打开（例如插件中心、用量统计、通知设置），关闭后回到发起它的入口，入口选择不因打开子页而丢失。文件入口内部的逐级返回由主机文件页处理，返回到根目录或切换到其他入口时回到会话；离开文件入口会补投被它挡住的待处理与任务提醒。打开会话（含点击通知提醒、关闭子代理、归档）一律回到会话入口。三入口标签与更多页入口集中定义在 `services/PrimaryNav.ets`，新增入口需要同时更新该文件与 `pages/Index.ets` 的 `openMoreEntry`。
+重写工程按 0.8 的三入口组织：会话、文件、更多。手机底部是浮起的三项 dock（圆角、半透明、选中色），宽屏显示左侧入口栏并保留既有会话分栏（约 600vp 断点）。会话首页按新版 workflow-v8 重排：品牌顶栏（品牌点 + `DSH Remote` + 主机副标题 + 侧栏图标、插件快捷、连接胶囊）、标题行「会话」与「+ 新会话」、整宽工作区下拉 + 「…」、`最近会话` 分区与排序控件、平铺会话行（1px 分隔：标题 15/600、工作区 + 相对时间、运行态）以及浮起 dock；进入会话后隐藏 dock。搜索、归档、文件、洞察、模型与提供方、连接与健康、发送设置、清缓存、外观、通知和关于收进两栏抽屉侧栏（左侧 `SIDEBAR_RAIL` 图标栏 + 右侧按图标切换的内容面板，对齐 Android `group-drawer`；「设置」面板按 `SIDEBAR_GROUPS` 渲染；只属于会话入口，不改变三入口结构）。对话页为浮动圆角顶栏（返回 + 标题 + 「…」）、工作区面包屑、用户气泡 + 助手面板卡 + 工具折叠行、浮动输入卡（状态行 + 停止本轮 + 指令/模型 chips + 排队/插队发送）。文件入口直接进入主机文件页，会话内交付卡片仍从同一入口打开对应文件；更多页聚合连接与健康、用量、工作区、自动化、插件中心、社区与公告、通知与后台、关于。既有页面仍以整页路由打开（例如插件中心、用量统计、通知设置），关闭后回到发起它的入口，入口选择不因打开子页而丢失。文件入口内部的逐级返回由主机文件页处理，返回到根目录或切换到其他入口时回到会话；离开文件入口会补投被它挡住的待处理与任务提醒。打开会话（含点击通知提醒、关闭子代理、归档）一律回到会话入口。三入口标签、更多页入口与侧栏图标/分组集中定义在 `services/PrimaryNav.ets`，新增入口需要同时更新该文件与 `pages/Index.ets` 的 `openMoreEntry` / `openSidebarPanel` / `openSidebarEntry`。
 
-界面支持 14 套皮肤（含 Web/Android 同名的角色皮肤），入口在「更多 → 外观与皮肤」，点选立即生效并写入本机 preferences，重启后恢复。皮肤由 `services/Appearance.ets` 的调色板令牌驱动：所有组件颜色经 `@StorageProp(PALETTE_KEY)` + `palette(paletteId)` 取值，语义色仍走资源；`SkinBackdrop` 在最底层绘制水洗渐变与立绘/线稿且不拦截点击；底部 Tab、宽屏入口栏、聊天顶部栏与输入区使用系统 `backgroundBlurStyle` 原生磨砂，磨砂明暗跟随皮肤深浅；入口切换、卡片与消息使用 180–240ms 的轻量动效。`entryability/EntryAbility.ets` 在首帧前把皮肤主色设为系统默认主题，使未显式设色的系统按钮也跟随皮肤。范围、素材来源与差异见 [HarmonyOS 皮肤](../harmonyos-skins.md)。
+界面支持 14 套皮肤（含 Web/Android 同名的角色皮肤），入口在「更多 → 外观与皮肤」，点选立即生效并写入本机 preferences，重启后恢复。皮肤由 `services/Appearance.ets` 的调色板令牌驱动：所有组件颜色经 `@StorageProp(PALETTE_KEY)` + `palette(paletteId)` 取值，语义色仍走资源；`SkinBackdrop` 在最底层绘制水洗渐变与立绘/线稿且不拦截点击；底部 dock、侧栏面板、聊天顶栏与输入卡使用系统 `backgroundBlurStyle` 原生磨砂，磨砂明暗跟随皮肤深浅；入口切换、卡片与消息使用 180–240ms 的轻量动效。`entryability/EntryAbility.ets` 在首帧前把皮肤主色设为系统默认主题，使未显式设色的系统按钮也跟随皮肤。逐项对照与差距见 [HarmonyOS UI 对齐规范](../harmonyos-ui-parity.md)，素材与范围见 [HarmonyOS 皮肤](../harmonyos-skins.md)。
 
 引导按 `public/onboarding.js` 与 `docs/onboarding-guided-practice.md` 的 8 步重写：连接、会话、第一条消息、回复与审批、图片与文件、分支、只读诊断、反馈。首次打开且尚无会话时，主机选择页和会话列表顶部显示入口；已有会话的用户不显示这个入口，只在会话列表末尾保留「新手引导」普通设置行，完成或整体跳过后仍然保留，可重新走一遍。卡片可以收起为一行、稍后继续、先跳过这步、上一步和跳过整个引导；会话页的卡片限高并可滚动，页面标题与输入区保持可用。前三步必须由真实状态确认：「连接」要求当前主机已连接，「会话」要求会话打开且历史成功加载，「第一条消息」只认主机对普通消息的 accepted 回执（点击发送、结果未确认、拒绝和斜杠命令都不算）；后五步只看说明即可继续。第 3 步不再提供示例草稿填入，第 7 步因鸿蒙端没有 AI 排查面板，改为打开只读的「连接状态」。引导只打开已有页面或定位输入框，不会自动发送消息、调用模型、选择文件、创建分支或代填反馈；打开子页面时教学卡隐藏，返回后保持原进度。
 
@@ -406,7 +405,7 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 
 `tests/harmonyos-genui.test.js` 用 `stripTypeScriptTypes` 在 Node 中执行 `services/GenUi.ets` 与 `services/Markdown.ets`，覆盖三种 `dsh-ui` 围栏写法（含首词是 `json` 的 `json dsh-ui`）、安全子集与别名、非法/超预算回退、未支持组件保留原文、恶意字符串保持惰性文本、默认渲染器门控（未闭合围栏回退源码；已闭合围栏流式期间也渲染；插件 README 传 `richContent: false`，GenUI 与旧预览一起关闭）、源码切换与 id 唯一性，并静态核对 `MarkdownView` 各调用点的开关；不验证 ArkUI 渲染与真机观感。
 
-`tests/harmonyos-nav3.test.js` 覆盖三入口标签、更多页入口与可用性判据，以及 `Index.ets` 中文件入口的打开/关闭、入口切换和更多页分发；并检查旧入口 id 仍由 `services/PrimaryNav.ets` 提供、`oh-package.json5` 依赖仍为空。源码已通过 `hvigorw assembleHap --mode module -p module=entry@default -p product=default --no-daemon`（BUILD SUCCESSFUL）；手机 Tab、宽屏入口栏、返回后入口保持与深色适配仍需真机或模拟器逐项确认。
+`tests/harmonyos-nav3.test.js` 覆盖三入口标签、更多页入口与可用性判据，以及 `Index.ets` 中文件入口的打开/关闭、入口切换和更多页分发；并核对侧栏 `SIDEBAR_RAIL` 的顺序与符号（读本机 SDK 的 `sys.symbol` 表）、两栏抽屉的源码结构，以及旧入口 id 仍由 `services/PrimaryNav.ets` 提供、`oh-package.json5` 依赖仍为空。源码已通过 `hvigorw assembleHap --mode module -p module=entry@default -p product=default --no-daemon`（BUILD SUCCESSFUL）；手机 Tab、宽屏入口栏、返回后入口保持与深色适配仍需真机或模拟器逐项确认。
 
 `tests/harmonyos-history-cache.test.js` 同样在 Node 中擦除类型后执行 `services/HistoryCache.ets`，覆盖缓存键指纹、SHA-256 向量、事件投影/裁剪、按 seq 合并去重、单会话/总量裁剪与索引 LRU/过期；不执行真实文件 IO，也不验证 ArkUI 渲染和真机弱网。缓存优先渲染仍需在模拟器或真机上以「先产生缓存 → 断网冷启动 → 恢复网络校正」验收。
 
@@ -445,3 +444,4 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 - 设置文件打开入口（`settings.openDocument`，请求主机打开配置文件）未移植。
 - 侧载代理提醒、后台长时任务和新 API 设备兼容需逐机验证。
 - 工程版本与根项目分离，未来 HAP 发布策略需另行定义。
+

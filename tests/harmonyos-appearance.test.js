@@ -185,6 +185,57 @@ test('the 更多 page routes the appearance entry without reshuffling the existi
   assert.deepEqual(loaded.MORE_GROUPS[2].entries.map(entry => entry.key), ['notifications', 'about'])
 })
 
+test('the session drawer reuses the skin tokens, keeps unique ids and closes on scrim taps', () => {
+  const source = nav.replace(/\bexport /g, '')
+  const loaded = Function('return ' + stripTypeScriptTypes(`(function () {
+    ${source}
+    return { SIDEBAR_GROUPS, sidebarControlIds, moreControlIds, APPEARANCE_ENTRY };
+  })()`))()
+  assert.equal(loaded.SIDEBAR_GROUPS.length, 3, '会话 / 数据 / 设置 三组')
+  const ids = loaded.sidebarControlIds()
+  assert.equal(new Set(ids).size, ids.length, 'sidebar control ids must stay unique')
+  for (const group of loaded.SIDEBAR_GROUPS) {
+    assert.ok(group.entries.length > 0, `${group.key} must not be empty`)
+    for (const entry of group.entries) assert.ok(entry.controlId.trim().length > 0, `${entry.key} needs a control id`)
+  }
+  const entries = loaded.SIDEBAR_GROUPS.flatMap(group => group.entries)
+  const appearance = entries.find(entry => entry.key === 'appearance')
+  assert.ok(appearance, 'the drawer keeps the 外观与皮肤 entry')
+  assert.equal(appearance.controlId, 'side_appearance')
+  // 更多页仍用 open_appearance；侧栏改用 side_appearance，同一棵树里不会撞 id。
+  assert.ok(loaded.moreControlIds().includes(loaded.APPEARANCE_ENTRY.controlId))
+  for (const id of ids) assert.ok(!loaded.moreControlIds().includes(id), `${id} must not collide with 更多`)
+
+  const drawer = page.slice(page.indexOf('private sidebarPanel()'), page.indexOf('private mainPage()'))
+  // 顶栏入口是 brand 风格按钮（品牌名 + 当前主机 + 侧栏图标），不再是一个孤立的 ☰。
+  assert.match(page, /Text\('DSH Remote'\)\.fontSize\(13\.5\)[\s\S]{0,1600}?\.id\('open_app_sidebar'\)/)
+  assert.match(page, /\.accessibilityText\('打开侧栏'\)/)
+  assert.match(page, /if \(this\.sidebarOpen\) this\.sidebarPanel\(\)/)
+  // 两栏抽屉：左图标栏（数据来自 SIDEBAR_RAIL）+ 右内容面板（设置面板复用 SIDEBAR_GROUPS）。
+  assert.match(drawer, /this\.sidebarRail\(\)[\s\S]*?if \(this\.sidebarPanelKey !== ''\) this\.sidebarPanelBody\(\)/)
+  assert.match(drawer, /ForEach\(this\.sidebarRailMiddle\(\), \(rail: SidebarRailDef\) =>/)
+  assert.match(drawer, /\.id\(rail\.controlId\)/)
+  assert.match(drawer, /ForEach\(SIDEBAR_GROUPS, \(group: SidebarGroupDef\) =>/)
+  assert.match(drawer, /\.id\(entry\.controlId\)/)
+  assert.match(drawer, /\.width\(SIDEBAR_RAIL_WIDTH\)/)
+  assert.match(drawer, /\.constraintSize\(\{ maxWidth: SIDEBAR_SLIDE_DISTANCE \}\)/)
+  assert.match(drawer, /\.backgroundColor\(palette\(this\.paletteId\)\.surface\)/)
+  assert.match(drawer, /backgroundBlurStyle\(BlurStyle\.COMPONENT_THICK, \{ colorMode: this\.blurMode\(\) \}\)/)
+  assert.match(drawer, /\.border\(\{ width: \{ right: 1 \}, color: palette\(this\.paletteId\)\.line \}\)/)
+  assert.match(drawer, /\.translate\(\{ x: this\.sidebarShift \* SIDEBAR_SLIDE_DISTANCE \}\)/)
+  // 遮罩是半透明黑，点一下就关；图标栏与面板保持正常命中测试，才能点条目。
+  assert.match(drawer, /\.backgroundColor\(Color\.Black\)/)
+  assert.match(drawer, /\.opacity\(this\.sidebarShade \* 0\.45\)/)
+  assert.match(drawer, /\.onClick\(\(\) => this\.closeSidebar\(\)\)/)
+  assert.match(drawer, /\.hitTestBehavior\(HitTestMode\.Block\)/, '遮罩要挡住下层页面')
+  // 滑入容器本身 Transparent：收起面板后右侧空白仍能把点击让给遮罩。
+  assert.match(drawer, /\.hitTestBehavior\(HitTestMode\.Transparent\)/)
+  assert.match(drawer, /\.onClick\(\(\) => \{ \}\)/, '点图标栏/面板空白处不关闭抽屉')
+  // 开合都由 200ms EaseOut 的 animateTo 驱动整体位移与遮罩透明度。
+  assert.match(page, /private openSidebar\(\): void \{[\s\S]*?animateTo\(\{ duration: 200, curve: Curve\.EaseOut \}, \(\) => \{[\s\S]*?this\.sidebarShift = 0;/)
+  assert.match(page, /private closeSidebar\(\): void \{[\s\S]*?animateTo\(\{ duration: 200, curve: Curve\.EaseOut \}, \(\) => \{[\s\S]*?this\.sidebarShift = -1;/)
+})
+
 test('the skin work keeps zero new runtime dependencies', () => {
   for (const file of ['oh-package.json5', 'entry/oh-package.json5']) {
     const source = readFileSync(join(project, file), 'utf8')

@@ -1,0 +1,284 @@
+'use strict'
+
+const assert = require('node:assert/strict')
+const { readFileSync } = require('node:fs')
+const { stripTypeScriptTypes } = require('node:module')
+const { join } = require('node:path')
+const test = require('node:test')
+
+const project = join(__dirname, '../harmonyos-next')
+const root = join(project, 'entry/src/main/ets')
+const read = name => readFileSync(join(root, name), 'utf8')
+
+// Appearance.ets 只在 palette('') 回退时才访问 $r；给 Node 一个最小桩即可加载真实源码。
+globalThis.$r = name => name
+const loadAppearance = () => import('data:text/javascript,' + encodeURIComponent(
+  stripTypeScriptTypes(read('services/Appearance.ets'))))
+
+const uiKit = read('components/UiKit.ets')
+
+// 按 struct 切段做源码断言：从 `export struct X` 到下一个 struct/文件尾。
+function structSource(name, nextName) {
+  const start = uiKit.indexOf('export struct ' + name)
+  assert.ok(start >= 0, `UiKit.ets must define ${name}`)
+  const end = nextName ? uiKit.indexOf('export struct ' + nextName, start) : uiKit.length
+  assert.ok(end > start, `${nextName} must follow ${name}`)
+  return uiKit.slice(start, end)
+}
+
+const SEMANTIC_DARK = ['#4BCF7E', '#FF9E64', '#FF8F6B', '#7DCFFF']
+const SEMANTIC_LIGHT = ['#237A46', '#965A0B', '#B7423F', '#2563C0']
+const NEW_SLOTS = ['bg2', 'panel2', 'accentSoft', 'accentLine', 'textDisabled', 'codeBg', 'overlay', 'shadow',
+  'success', 'successSoft', 'successLine', 'warning', 'warningSoft', 'warningLine',
+  'error', 'errorSoft', 'errorLine', 'info', 'infoSoft', 'infoLine']
+
+test('the colour helpers mix, alpha-blend and measure luminance deterministically', async () => {
+  const appearance = await loadAppearance()
+  // mixHex 的权重是目标色占比，四舍五入到两位十六进制。
+  assert.equal(appearance.mixHex('#000000', '#FFFFFF', 0.5), '#808080')
+  assert.equal(appearance.mixHex('#000000', '#FFFFFF', 0), '#000000')
+  assert.equal(appearance.mixHex('#000000', '#FFFFFF', 1), '#FFFFFF')
+  assert.equal(appearance.mixHex('#000000', '#FFFFFF', -3), '#000000')
+  assert.equal(appearance.mixHex('#000000', '#FFFFFF', 9), '#FFFFFF')
+  // 皮肤色的实际派生向量：bg2（canvas→surface 55%）、panel2（surface→白 12%）、textDisabled（muted 60%）。
+  assert.equal(appearance.mixHex('#0D1117', '#161B22', 0.55), '#12171D')
+  assert.equal(appearance.mixHex('#161B22', '#FFFFFF', 0.12), '#32363D')
+  assert.equal(appearance.mixHex('#A7B0BC', '#161B22', 0.4), '#6D747E')
+  assert.equal(appearance.mixHex('#ffffff', '#000000', 0.5), '#808080', 'lowercase input is normalised')
+  // withAlpha 输出 ArkUI 的 #AARRGGBB，并统一大写。
+  assert.equal(appearance.withAlpha('#58a6ff', '1f'), '#1F58A6FF')
+  assert.equal(appearance.withAlpha('#58A6FF', '66'), '#6658A6FF')
+  assert.equal(appearance.withAlpha('#176B87', '0F'), '#0F176B87')
+  // luminance：黑 0、白 1、中灰（#808080）约 0.216。
+  assert.equal(appearance.luminance('#000000'), 0)
+  assert.ok(Math.abs(appearance.luminance('#FFFFFF') - 1) < 1e-9)
+  assert.ok(Math.abs(appearance.luminance('#808080') - 0.2158) < 0.001)
+  assert.equal(appearance.isDarkColor('#0D1117'), true)
+  assert.equal(appearance.isDarkColor('#F5F7F8'), false)
+  assert.equal(appearance.isDarkColor('#808080'), true)
+  assert.equal(appearance.isDarkColor('#CCCCCC'), false)
+})
+
+test('every skin palette exposes the Web-derived slots with skin-derived values', async () => {
+  const appearance = await loadAppearance()
+  assert.equal(appearance.APP_RADIUS_DEFAULT, 14)
+  let darkCode = 0
+  let lightCode = 0
+  const seenSemantic = { dark: new Set(), light: new Set() }
+  for (const skin of appearance.SKINS) {
+    const value = appearance.palette(skin.id)
+    for (const slot of NEW_SLOTS) assert.ok(value[slot], `${skin.id}.${slot} must be set`)
+    assert.equal(typeof value.radius, 'number')
+    assert.equal(value.radius, appearance.skinFinish(skin.id).radius, `${skin.id}.radius comes from skinFinish`)
+
+    assert.equal(value.accentSoft, '#1F' + skin.accent.slice(1), `${skin.id}.accentSoft is 12% accent`)
+    assert.equal(value.accentLine, '#66' + skin.accent.slice(1), `${skin.id}.accentLine is 40% accent`)
+    assert.match(String(value.accentSoft), /^#1F[0-9A-F]{6}$/)
+    assert.match(String(value.accentLine), /^#66[0-9A-F]{6}$/)
+
+    assert.match(String(value.bg2), /^#[0-9A-F]{6}$/)
+    assert.notEqual(value.bg2, value.canvas, `${skin.id}.bg2 must differ from canvas`)
+    assert.match(String(value.panel2), /^#[0-9A-F]{6}$/)
+    assert.notEqual(value.panel2, value.surface, `${skin.id}.panel2 must give press feedback`)
+    assert.match(String(value.textDisabled), /^#[0-9A-F]{6}$/)
+    assert.notEqual(value.textDisabled, value.muted)
+    assert.notEqual(value.textDisabled, value.surface)
+
+    assert.equal(value.overlay, '#A805070E')
+    assert.equal(value.shadow, '#66000000')
+    if (skin.dark) {
+      assert.equal(value.codeBg, '#47000000', `${skin.id} is dark and keeps the 28% code bed`)
+      darkCode++
+    } else {
+      assert.equal(value.codeBg, '#0F000000', `${skin.id} is light and uses the 6% code bed`)
+      lightCode++
+    }
+    // 皮肤明暗与 canvas 真实亮度必须一致，语义色/代码底色都靠它选档。
+    assert.equal(appearance.isDarkColor(skin.canvas), skin.dark, `${skin.id} dark flag must match canvas luminance`)
+
+    const semantic = skin.dark ? SEMANTIC_DARK : SEMANTIC_LIGHT
+    const names = ['success', 'warning', 'error', 'info']
+    names.forEach((name, index) => {
+      assert.equal(value[name], semantic[index], `${skin.id}.${name}`)
+      assert.equal(value[name + 'Soft'], '#1F' + semantic[index].slice(1), `${skin.id}.${name}Soft is 12%`)
+      assert.equal(value[name + 'Line'], '#66' + semantic[index].slice(1), `${skin.id}.${name}Line is 40%`)
+    })
+    seenSemantic[skin.dark ? 'dark' : 'light'].add(value.success)
+  }
+  assert.equal(darkCode, 5, 'default/dark/mono/penguin-logistics/penguin-night are dark')
+  assert.equal(lightCode, 9, 'the other nine skins are light')
+  assert.deepEqual([...seenSemantic.dark], [SEMANTIC_DARK[0]])
+  assert.deepEqual([...seenSemantic.light], [SEMANTIC_LIGHT[0]])
+})
+
+test('palette() native fallback carries every derived slot without touching $r for maths', async () => {
+  const appearance = await loadAppearance()
+  const fallback = appearance.palette('')
+  assert.equal(fallback.canvas, 'app.color.canvas')
+  for (const slot of NEW_SLOTS) assert.ok(fallback[slot], `native fallback.${slot} must be set`)
+  assert.equal(fallback.radius, appearance.APP_RADIUS_DEFAULT)
+  assert.equal(fallback.bg2, '#12171D')
+  assert.equal(fallback.panel2, '#32363D', 'native fallback mirrors the default skin')
+  assert.equal(fallback.accentSoft, '#1F58A6FF')
+  assert.equal(fallback.accentLine, '#6658A6FF')
+  assert.equal(fallback.textDisabled, '#6D747E')
+  assert.equal(fallback.codeBg, '#47000000')
+  assert.equal(fallback.overlay, '#A805070E')
+  assert.equal(fallback.shadow, '#66000000')
+  assert.equal(fallback.success, 'app.color.positive')
+  assert.equal(fallback.warning, 'app.color.warning')
+  assert.equal(fallback.error, 'app.color.danger')
+  assert.equal(fallback.info, 'app.color.accent')
+  assert.equal(fallback.successSoft, '#1F4BCF7E')
+  assert.equal(fallback.successLine, '#664BCF7E')
+  assert.deepEqual(appearance.palette('unknown-skin'), fallback)
+})
+
+test('the geometry and type constants match the Web baseline', async () => {
+  const appearance = await loadAppearance()
+  assert.deepEqual(appearance.CONTROL_HEIGHT, { mini: 32, input: 44, icon: 34 })
+  assert.deepEqual(appearance.SPACE, { xs: 4, sm: 8, md: 12, lg: 14, xl: 16 })
+  assert.deepEqual(appearance.FONT,
+    { caption: 11, meta: 12, body: 13, title: 15, button: 13, page: 24, stat: 21 })
+  assert.equal(appearance.APP_RADIUS_DEFAULT, 14)
+})
+
+test('UiKit only depends on Appearance and the system ArkUI built-ins', () => {
+  const imports = uiKit.split('\n').filter(line => line.trimStart().startsWith('import '))
+  assert.deepEqual(imports, ["import { PALETTE_KEY, palette } from '../services/Appearance';"])
+  assert.doesNotMatch(uiKit, /from '@[a-z]+\//i, 'no kit imports')
+  assert.doesNotMatch(uiKit, /from '(?!\.\.\/services\/Appearance')[^']+'/, 'no other local imports')
+  assert.doesNotMatch(uiKit, /\b(ohpm|har\b|@ibestservices|ibest)/i, 'no third-party UI kit')
+  // 颜色一律来自皮肤令牌，组件源码里不出现硬编码 hex。
+  assert.doesNotMatch(uiKit, /#[0-9A-Fa-f]{6,8}\b/, 'UiKit must not hardcode colours')
+  assert.ok((uiKit.match(/@StorageProp\(PALETTE_KEY\) private paletteId: string = '';/g) ?? []).length >= 8,
+    'every exported component must read the skin palette')
+  assert.ok((uiKit.match(/palette\(this\.paletteId\)/g) ?? []).length >= 30, 'colours all go through palette()')
+  // ArkUI 的 CustomComponent 已占用 enabled / onClick 作为通用属性方法，成员必须换名，否则构建报
+  // “Property 'enabled' in type 'UiChip' is not assignable to the same property in base type 'CustomComponent'”。
+  assert.doesNotMatch(uiKit, /@Prop enabled:/, 'enabled is reserved by CustomComponent')
+  assert.doesNotMatch(uiKit, /^\s+onClick: \(\) => void/m, 'onClick is reserved by CustomComponent')
+  assert.match(uiKit, /@Prop isEnabled: boolean = true;/)
+  assert.match(uiKit, /onTap: \(\) => void = \(\) => \{\};/)
+})
+
+test('UiChip mirrors .mini-btn and exposes stable chip ids', () => {
+  const chip = structSource('UiChip', 'UiPrimaryButton')
+  assert.match(chip, /@Prop isEnabled: boolean = true/)
+  assert.match(chip, /@Prop current: boolean = false/)
+  assert.match(chip, /\.height\(32\)/)
+  assert.match(chip, /\.padding\(\{ left: 12, right: 12 \}\)/)
+  assert.match(chip, /\.borderRadius\(9\)/)
+  assert.match(chip, /\.fontSize\(13\)/)
+  assert.match(chip, /palette\(this\.paletteId\)\.surface/)
+  assert.match(chip, /palette\(this\.paletteId\)\.line/)
+  assert.match(chip, /palette\(this\.paletteId\)\.accentText/)
+  assert.match(chip, /palette\(this\.paletteId\)\.accentSoft/)
+  assert.match(chip, /palette\(this\.paletteId\)\.accentLine/)
+  assert.match(chip, /\.id\(viewId\('ui_chip', this\.viewId\)\)/)
+  assert.match(chip, /\.onClick\(\(\) => this\.onTap\(\)\)/)
+  // 真机/模拟器上 Button + border 会丢圆角，组件内部必须 clip，页面不再逐个补。
+  assert.match(chip, /\.clip\(true\)/)
+})
+
+test('UiPrimaryButton matches .btn.primary', () => {
+  const primary = structSource('UiPrimaryButton', 'UiIconButton')
+  assert.match(primary, /\.height\(44\)/)
+  assert.match(primary, /\.borderRadius\(12\)/)
+  assert.match(primary, /\.fontSize\(15\)/)
+  assert.match(primary, /\.fontWeight\(600\)/)
+  assert.match(primary, /palette\(this\.paletteId\)\.accent\)/)
+  assert.match(primary, /palette\(this\.paletteId\)\.onAccent\)/)
+  assert.match(primary, /\.id\(viewId\('ui_primary', this\.viewId\)\)/)
+})
+
+test('UiIconButton is a 34x34 icon target', () => {
+  const icon = structSource('UiIconButton', 'UiCard')
+  assert.match(icon, /\.width\(34\)/)
+  assert.match(icon, /\.height\(34\)/)
+  assert.match(icon, /\.borderRadius\(10\)/)
+  assert.match(icon, /SymbolGlyph\(\$r\('sys\.symbol\.' \+ this\.symbol\)\)/)
+  assert.match(icon, /palette\(this\.paletteId\)\.surface/)
+  assert.match(icon, /palette\(this\.paletteId\)\.line/)
+  assert.match(icon, /\.id\(viewId\('ui_icon', this\.viewId\)\)/)
+  assert.match(icon, /\.clip\(true\)/)
+})
+
+test('UiCard is the .session-card surface with a content builder', () => {
+  const card = structSource('UiCard', 'UiSectionHead')
+  assert.match(card, /@BuilderParam content: \(\) => void = this\.defaultContent/)
+  assert.match(card, /@Builder\s+private defaultContent\(\)/)
+  assert.match(card, /\.padding\(\{ left: 13, right: 13, top: 12, bottom: 12 \}\)/)
+  assert.match(card, /\.borderRadius\(palette\(this\.paletteId\)\.radius\)/)
+  assert.match(card, /\.border\(\{ width: 1, color: palette\(this\.paletteId\)\.line \}\)/)
+  assert.match(card, /\.id\(viewId\('ui_card', this\.viewId\)\)/)
+})
+
+test('UiSectionHead and UiStatCard carry the section/stat typography', () => {
+  const section = structSource('UiSectionHead', 'UiStatCard')
+  assert.match(section, /\.fontSize\(13\)/)
+  assert.match(section, /\.fontWeight\(700\)/)
+  assert.match(section, /palette\(this\.paletteId\)\.muted/)
+  assert.match(section, /\.letterSpacing\(1\)/)
+  assert.match(section, /\.margin\(\{ left: 2, right: 2, top: 14, bottom: 8 \}\)/)
+  assert.match(section, /\.id\(viewId\('ui_section', this\.viewId\)\)/)
+
+  const stat = structSource('UiStatCard', 'UiPageHead')
+  assert.match(stat, /\.fontSize\(21\)/)
+  assert.match(stat, /\.fontWeight\(700\)/)
+  assert.match(stat, /\.fontSize\(11\)/)
+  assert.match(stat, /\.padding\(\{ left: 12, right: 12, top: 10, bottom: 10 \}\)/)
+  assert.match(stat, /palette\(this\.paletteId\)\.warning/)
+  assert.match(stat, /palette\(this\.paletteId\)\.info/)
+  assert.match(stat, /palette\(this\.paletteId\)\.accentText/)
+  assert.match(stat, /\.borderRadius\(palette\(this\.paletteId\)\.radius\)/)
+  assert.match(stat, /\.id\(viewId\('ui_stat', this\.viewId\)\)/)
+})
+
+test('UiPageHead is a 24/700 title with optional actions and subtitle', () => {
+  const pageHead = structSource('UiPageHead', 'UiPill')
+  assert.match(pageHead, /@BuilderParam actions: \(\) => void = this\.defaultActions/)
+  assert.match(pageHead, /\.fontSize\(24\)/)
+  assert.match(pageHead, /\.fontWeight\(700\)/)
+  assert.match(pageHead, /\.maxLines\(1\)/)
+  assert.match(pageHead, /this\.actions\(\)/)
+  assert.match(pageHead, /this\.subtitle !== ''/)
+  assert.match(pageHead, /\.fontSize\(12\)/)
+  assert.match(pageHead, /palette\(this\.paletteId\)\.ink/)
+  assert.match(pageHead, /\.id\(viewId\('ui_page_head', this\.viewId\)\)/)
+})
+
+test('UiPill maps on/off/unknown to success/warning/muted at 44 high', () => {
+  const pill = structSource('UiPill', 'UiKitGallery')
+  assert.match(pill, /\.height\(44\)/)
+  assert.match(pill, /\.borderRadius\(999\)/)
+  assert.match(pill, /\.fontSize\(12\.5\)/)
+  assert.match(pill, /palette\(this\.paletteId\)\.success/)
+  assert.match(pill, /palette\(this\.paletteId\)\.warning/)
+  assert.match(pill, /palette\(this\.paletteId\)\.muted/)
+  assert.match(pill, /\.id\(viewId\('ui_pill', this\.viewId\)\)/)
+  assert.match(pill, /\.clip\(true\)/)
+})
+
+test('UiKit self-check gallery exercises every component for compilation', () => {
+  const gallery = structSource('UiKitGallery')
+  for (const name of ['UiPageHead', 'UiIconButton', 'UiSectionHead', 'UiChip', 'UiCard', 'UiStatCard',
+    'UiPrimaryButton', 'UiPill']) {
+    assert.match(gallery, new RegExp(`\\b${name}\\(`), `${name} must be instantiated in the gallery`)
+  }
+  assert.match(gallery, /\.id\('ui_kit_gallery'\)/)
+  // 页面重排阶段直接引用基础件；UiKitGallery 仍只在组件文件内做编译自检。
+  const page = read('pages/Index.ets')
+  assert.match(page, /from '\.\.\/components\/UiKit'/, 'Index.ets must import the base kit')
+  for (const name of ['UiChip', 'UiIconButton', 'UiSectionHead', 'UiPageHead', 'UiPill']) {
+    assert.match(page, new RegExp(`\\b${name}\\(`), `${name} must be wired into the session/home UI`)
+  }
+  assert.doesNotMatch(page, /UiKitGallery/, 'the self-check gallery stays out of the page')
+})
+
+test('the appearance work keeps zero new runtime dependencies', () => {
+  for (const file of ['oh-package.json5', 'entry/oh-package.json5']) {
+    const source = readFileSync(join(project, file), 'utf8')
+    assert.match(source, /"dependencies":\s*\{\s*\}/, `${file} dependencies must stay empty`)
+  }
+})

@@ -2,6 +2,7 @@ import { i18n } from '@kit.LocalizationKit';
 import { ScheduleChoice, ScheduleDraft, SchedulePatch, ScheduleTask, scheduleDraft, schedulePatch,
   scheduleRules, scheduleTargets } from '../services/HostSchedule';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiChip, UiPrimaryButton } from './UiKit';
 
 @Component
 export struct ScheduleEditor {
@@ -63,7 +64,7 @@ export struct ScheduleEditor {
 
   @Builder
   private label(value: string) {
-    Text(value).fontSize(15).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+    Text(value).fontWeight(600).fontColor(palette(this.paletteId).ink)
   }
 
   build() {
@@ -110,13 +111,14 @@ export struct ScheduleEditor {
           () => this.draft.cwd, value => this.draft.cwd = value)
       }
       if (this.problem) {
-        Text(this.problem).fontSize(14).fontColor($r('app.color.danger'))
+        Text(this.problem).fontSize(14).fontColor(palette(this.paletteId).error)
       }
       Row({ space: 8 }) {
-        Button('取消').id('cancel_schedule_editor').type(ButtonType.Normal).enabled(!this.locked).onClick(() => this.onCancel())
-        Button('保存到主机').id('save_schedule').backgroundColor(palette(this.paletteId).accent)
-          .enabled(!this.locked).onClick(() => this.save())
+        UiChip({ label: '取消', viewId: 'schedule_editor_cancel', isEnabled: !this.locked,
+          onTap: () => this.onCancel() }).id('cancel_schedule_editor')
+        UiPrimaryButton({ label: '保存到主机', viewId: 'schedule_editor_save', isEnabled: !this.locked,
+          onTap: () => this.save() }).id('save_schedule').layoutWeight(1)
       }.width('100%')
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(14).backgroundColor(palette(this.paletteId).surface).borderRadius(16)
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(14).backgroundColor(palette(this.paletteId).surface).borderRadius(palette(this.paletteId).radius).border({ width: 1, color: palette(this.paletteId).line })
   }
 }

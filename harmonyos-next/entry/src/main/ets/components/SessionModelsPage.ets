@@ -2,6 +2,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { Gateway, GatewayError } from '../services/Gateway';
 import { ModelCatalog, ModelChoice, ModelGroup, ModelSelection, ReasoningEffort, findModel, matchesModel } from '../services/ModelCatalog';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiChip, UiIconButton, UiPageHead } from './UiKit';
 
 @Component
 export struct SessionModelsPage {
@@ -147,12 +148,15 @@ export struct SessionModelsPage {
   build() {
     Column({ space: 12 }) {
       Row({ space: 10 }) {
-        Button('返回').id('close_models').type(ButtonType.Normal).borderRadius(12)
-          .enabled(!this.saving).onClick(() => this.back())
-        Text('模型与推理').fontSize(24).fontWeight(FontWeight.Bold).layoutWeight(1).fontColor(palette(this.paletteId).ink)
-        Button('刷新').id('reload_models').type(ButtonType.Normal).borderRadius(12)
-          .enabled(!this.saving && !this.loading).onClick(() => { void this.reload(); })
-      }.width('100%')
+        UiIconButton({ label: '←', viewId: 'models_back', isEnabled: !this.saving,
+          onTap: () => this.back() }).id('close_models')
+        Column() {
+          UiPageHead({ title: '模型与推理', subtitle: '为当前会话选择模型与推理档位', viewId: 'session_models' }) {
+            UiChip({ label: '刷新', viewId: 'models_reload', isEnabled: !this.saving && !this.loading,
+              onTap: () => { void this.reload(); } }).id('reload_models')
+          }
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.width('100%').alignItems(VerticalAlign.Center)
       Scroll() {
         Column({ space: 13 }) {
           Text('当前配置').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
@@ -167,7 +171,7 @@ export struct SessionModelsPage {
           }
           ForEach(this.catalog.groups, (group: ModelGroup) => {
             Column({ space: 6 }) {
-              Text(group.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
+              Text(group.name).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
               Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
                 ForEach(group.models, (item: ModelChoice) => {
                   Button(item.name).id('model_' + group.id + '_' + item.id).type(ButtonType.Normal).borderRadius(10)
@@ -181,7 +185,7 @@ export struct SessionModelsPage {
             }.width('100%')
           }, (group: ModelGroup) => JSON.stringify(group))
           if (this.selected()?.efforts.length) {
-            Text('推理档位').fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
+            Text('推理档位').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
             Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
               ForEach(this.selected()?.efforts ?? [], (item: ReasoningEffort) => {
                 Button(item.name ?? item.id).id('effort_' + item.id).type(ButtonType.Normal).borderRadius(10)

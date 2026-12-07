@@ -12,9 +12,9 @@ export struct DshUiPreviewView {
   @Prop sourceKind: string = '';
 
   private toneColor(tone?: string): ResourceColor {
-    if (tone === 'positive') return $r('app.color.positive');
-    if (tone === 'negative') return $r('app.color.danger');
-    if (tone === 'warning') return $r('app.color.warning');
+    if (tone === 'positive') return palette(this.paletteId).success;
+    if (tone === 'negative') return palette(this.paletteId).error;
+    if (tone === 'warning') return palette(this.paletteId).warning;
     if (tone === 'accent') return palette(this.paletteId).accent;
     if (tone === 'muted') return palette(this.paletteId).muted;
     return palette(this.paletteId).ink;
@@ -85,7 +85,7 @@ export struct DshUiPreviewView {
         Text(item.delta).fontSize(13).fontColor(this.toneColor(item.tone)).width('100%')
       }
     }.width('100%').alignItems(HorizontalAlign.Start).padding(10)
-      .borderRadius(10).backgroundColor(palette(this.paletteId).bubble)
+      .borderRadius(8).backgroundColor(palette(this.paletteId).bg2)
   }
 
   @Builder
@@ -107,12 +107,12 @@ export struct DshUiPreviewView {
     Column({ space: 3 }) {
       if (item.label) {
         Text(item.label).fontSize(13).fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.warning')).width('100%')
+          .fontColor(palette(this.paletteId).warning).width('100%')
       }
       if (item.parts.length) this.rich(item.parts, 14, FontWeight.Normal)
     }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(8)
-      .backgroundColor(palette(this.paletteId).bubble)
-      .border({ width: { left: 3 }, color: $r('app.color.warning') })
+      .backgroundColor(palette(this.paletteId).bg2)
+      .border({ width: { left: 3 }, color: palette(this.paletteId).warning })
   }
 
   @Builder
@@ -126,11 +126,11 @@ export struct DshUiPreviewView {
                 if (cell.parts.length) {
                   this.rich(cell.parts, 13, cell.header ? FontWeight.Medium : FontWeight.Normal)
                 }
-              }.width(136).padding(8).border({ width: { right: 1 }, color: palette(this.paletteId).bubble })
+              }.width(136).padding(8).border({ width: { right: 1 }, color: palette(this.paletteId).line })
             }, (cell: DshUiCell, column: number) => String(column))
           }.alignItems(VerticalAlign.Top)
-            .backgroundColor(rowIndex === 0 ? palette(this.paletteId).bubble : palette(this.paletteId).canvas)
-            .border({ width: { bottom: 1 }, color: palette(this.paletteId).bubble })
+            .backgroundColor(rowIndex === 0 ? palette(this.paletteId).panel2 : palette(this.paletteId).surface)
+            .border({ width: { bottom: 1 }, color: palette(this.paletteId).line })
         }, (row: DshUiCell[], rowIndex: number) => String(rowIndex))
       }.alignItems(HorizontalAlign.Start)
     }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%')
@@ -144,7 +144,7 @@ export struct DshUiPreviewView {
         .lineHeight(20).padding(8).copyOption(CopyOptions.LocalDevice)
         .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
     }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%')
-      .align(Alignment.TopStart).borderRadius(8).backgroundColor(palette(this.paletteId).canvas)
+      .align(Alignment.TopStart).borderRadius(8).backgroundColor(palette(this.paletteId).codeBg).border({ width: 1, color: palette(this.paletteId).line })
   }
 
   @Builder
@@ -162,18 +162,18 @@ export struct DshUiPreviewView {
       Column() {
         this.rich(item.parts, 15, FontWeight.Normal)
       }.width('100%').padding({ left: 10 })
-        .border({ width: { left: 3 }, color: palette(this.paletteId).accent })
+        .border({ width: { left: 3 }, color: palette(this.paletteId).accentText })
     } else if (item.kind === 'rule') {
       Divider().color(palette(this.paletteId).muted).width('100%')
     } else if (item.kind === 'code') {
       this.codeBlock(item.text ?? '')
     } else if (item.kind === 'note') {
       Text(item.text ?? this.partsText(item.parts)).fontSize(13).fontColor(palette(this.paletteId).muted)
-        .width('100%').padding(8).borderRadius(6).backgroundColor(palette(this.paletteId).bubble)
+        .width('100%').padding(8).borderRadius(6).backgroundColor(palette(this.paletteId).bg2)
     } else if (item.kind === 'badge') {
       Text(item.text ?? this.partsText(item.parts)).fontSize(13)
         .fontColor(palette(this.paletteId).accentText).padding({ left: 8, right: 8, top: 3, bottom: 3 })
-        .borderRadius(6).backgroundColor(palette(this.paletteId).bubble)
+        .borderRadius(6).backgroundColor(palette(this.paletteId).accentSoft)
     } else if (item.kind === 'stat') {
       this.statBlock(item)
     } else if (item.kind === 'progress') {

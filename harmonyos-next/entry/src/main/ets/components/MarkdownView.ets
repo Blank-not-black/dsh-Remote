@@ -104,7 +104,7 @@ struct MarkdownCode {
             .enabled(!this.copying).onClick(() => { void this.copy(); })
         }
       }.width('100%').padding({ left: 10, right: 4 }).constraintSize({ minHeight: 32 })
-      Divider().color(palette(this.paletteId).bubble)
+      Divider().color(palette(this.paletteId).line)
       if (this.preview !== undefined && !this.showSource) {
         Column() {
           DshUiPreviewView({ blocks: this.preview.blocks, sourceKind: this.preview.source })
@@ -112,11 +112,11 @@ struct MarkdownCode {
       } else {
         Scroll() {
           Text(this.source).fontSize(13).fontFamily('monospace').fontColor(palette(this.paletteId).ink)
-            .lineHeight(20).padding(10).copyOption(CopyOptions.LocalDevice)
+            .lineHeight(19).padding(10).fontSize(11.5).copyOption(CopyOptions.LocalDevice)
             .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%').align(Alignment.TopStart)
       }
-    }.width('100%').borderRadius(10).clip(true).backgroundColor(palette(this.paletteId).canvas)
+    }.width('100%').borderRadius(8).clip(true).backgroundColor(palette(this.paletteId).codeBg).border({ width: 1, color: palette(this.paletteId).line })
   }
 }
 
@@ -183,7 +183,7 @@ export struct MarkdownView {
             .decoration({ type: TextDecorationType.Underline })
             .onClick(() => { if (part.href) void this.openLink(part.href); })
         } else if (part.code) {
-          Span(part.text).fontFamily('monospace').textBackgroundStyle({ color: palette(this.paletteId).canvas, radius: 3 })
+          Span(part.text).fontFamily('monospace').textBackgroundStyle({ color: palette(this.paletteId).accentSoft, radius: 4 })
         } else {
           Span(part.text).fontWeight(part.bold ? FontWeight.Bold : weight)
             .fontStyle(part.italic ? FontStyle.Italic : FontStyle.Normal)
@@ -205,10 +205,10 @@ export struct MarkdownView {
             ForEach(row, (cell: MarkdownCell, column: number) => {
               Column() {
                 this.rich(cell.parts, 13, rowIndex === 0 ? FontWeight.Medium : FontWeight.Normal, this.cellAlign(cell))
-              }.width(136).padding(8).border({ width: { right: 1 }, color: palette(this.paletteId).bubble })
+              }.width(136).padding(8).border({ width: { right: 1 }, color: palette(this.paletteId).line })
             }, (cell: MarkdownCell, column: number) => String(column))
-          }.alignItems(VerticalAlign.Top).backgroundColor(rowIndex === 0 ? palette(this.paletteId).bubble : palette(this.paletteId).canvas)
-            .border({ width: { bottom: 1 }, color: palette(this.paletteId).bubble })
+          }.alignItems(VerticalAlign.Top).backgroundColor(rowIndex === 0 ? palette(this.paletteId).panel2 : palette(this.paletteId).surface)
+            .border({ width: { bottom: 1 }, color: palette(this.paletteId).line })
         }, (row: MarkdownCell[], rowIndex: number) => String(rowIndex))
       }.alignItems(HorizontalAlign.Start)
     }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%').align(Alignment.TopStart)
@@ -235,11 +235,11 @@ export struct MarkdownView {
           } else if (item.kind === 'table') {
             this.table(item.rows ?? [])
           } else if (item.kind === 'rule') {
-            Divider().color(palette(this.paletteId).muted).width('100%')
+            Divider().color(palette(this.paletteId).line).width('100%')
           } else if (item.kind === 'quote') {
             Column() {
               this.rich(item.parts, 15, FontWeight.Normal)
-            }.width('100%').padding({ left: 10 }).border({ width: { left: 3 }, color: palette(this.paletteId).accent })
+            }.width('100%').padding({ left: 10, top: 2, bottom: 2 }).border({ width: { left: 3 }, color: palette(this.paletteId).accentText })
           } else if (item.kind === 'list') {
             Row({ space: 8 }) {
               Text(item.marker ?? '•').fontSize(15).fontColor(palette(this.paletteId).muted)

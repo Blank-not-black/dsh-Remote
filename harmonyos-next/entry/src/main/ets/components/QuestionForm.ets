@@ -1,6 +1,7 @@
 import { Choice, PlanReview, Question, QuestionAnswer, planReview, validPlanAnswers } from '../services/Interactions';
 import { PlanQuestion } from './PlanQuestion';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiChip } from './UiKit';
 
 @Component
 export struct QuestionForm {
@@ -84,18 +85,15 @@ export struct QuestionForm {
   private ordinaryFields(question: Question) {
     Column({ space: 8 }) {
       if (question.header) {
-        Text(question.header).fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+        Text(question.header).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
       }
       Text(question.question).fontSize(15).fontColor(palette(this.paletteId).ink).width('100%')
       if (Array.isArray(question.options)) {
         ForEach(question.options.filter((option: Choice): boolean => typeof option?.label === 'string' && !!option.label),
           (option: Choice) => {
             Column({ space: 2 }) {
-              Button(option.label)
-                .type(ButtonType.Normal).borderRadius(10).width('100%').enabled(!this.busy)
-                .fontColor(this.selected(question.id, option.label) ? Color.White : palette(this.paletteId).ink)
-                .backgroundColor(this.selected(question.id, option.label) ? palette(this.paletteId).accent : palette(this.paletteId).bubble)
-                .onClick(() => this.change(question, option.label))
+              UiChip({ label: option.label, viewId: 'question_option', current: this.selected(question.id, option.label),
+                isEnabled: !this.busy, onTap: () => this.change(question, option.label) })
               if (option.description) {
                 Text(option.description).fontSize(13).fontColor(palette(this.paletteId).muted)
               }
@@ -104,7 +102,13 @@ export struct QuestionForm {
       }
       TextArea({ text: this.answers.find(item => item.id === question.id)?.custom ?? '', placeholder: '自定义回答' })
         .constraintSize({ minHeight: 54, maxHeight: 120 }).enabled(!this.busy)
+        .width('100%').fontSize(15).fontColor(palette(this.paletteId).ink)
+        .placeholderColor(palette(this.paletteId).muted)
+        .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+        .borderRadius(palette(this.paletteId).radius)
+        .backgroundColor(palette(this.paletteId).surface)
+        .border({ width: 1, color: palette(this.paletteId).line })
         .onChange((value: string): void => this.change(question, undefined, value))
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(12).backgroundColor(palette(this.paletteId).surface).borderRadius(12)
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(12).backgroundColor(palette(this.paletteId).surface).borderRadius(palette(this.paletteId).radius).border({ width: 1, color: palette(this.paletteId).line })
   }
 }

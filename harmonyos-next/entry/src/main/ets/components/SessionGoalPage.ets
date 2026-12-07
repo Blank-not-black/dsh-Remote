@@ -2,6 +2,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { GOAL_TEXT_LIMIT, GoalAction, GoalMutation, GoalPhase, GoalProjection, GoalWrite,
   canChangeGoal, goalOutcomeMatches } from '../services/SessionGoals';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiChip, UiIconButton, UiPageHead } from './UiKit';
 
 function phaseLabel(phase: GoalPhase): string {
   switch (phase) {
@@ -67,7 +68,7 @@ export struct SessionGoalPage {
   @Builder
   private editForm() {
     Column({ space: 8 }) {
-      Text(this.editor?.action === 'create' ? '目标内容' : '修改目标内容').fontSize(16).fontWeight(FontWeight.Medium)
+      Text(this.editor?.action === 'create' ? '目标内容' : '修改目标内容').fontSize(15).fontWeight(600)
         .fontColor(palette(this.paletteId).ink)
       TextArea({ text: this.draft, placeholder: '输入目标' }).id('goal_objective')
         .maxLength(GOAL_TEXT_LIMIT).constraintSize({ minHeight: 120, maxHeight: 210 })
@@ -134,17 +135,20 @@ export struct SessionGoalPage {
   build() {
     Column({ space: 14 }) {
       Row({ space: 10 }) {
-        Button('返回').type(ButtonType.Normal).id('close_goals').onClick(() => this.onExit())
-        Text('会话目标').fontSize(23).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-        Button(this.refreshing ? '刷新中…' : '刷新').type(ButtonType.Normal).id('refresh_goal')
-          .enabled(!this.refreshing && this.pending?.state !== 'sending' && this.pending?.state !== 'checking')
-          .onClick(() => this.onRefresh())
-      }.width('100%')
+        UiIconButton({ label: '←', viewId: 'goals_back', onTap: () => this.onExit() }).id('close_goals')
+        Column() {
+          UiPageHead({ title: '会话目标', subtitle: '查看与修改当前会话目标', viewId: 'goals' }) {
+            UiChip({ label: this.refreshing ? '刷新中…' : '刷新', viewId: 'goals_refresh',
+              isEnabled: !this.refreshing && this.pending?.state !== 'sending' && this.pending?.state !== 'checking',
+              onTap: () => this.onRefresh() }).id('refresh_goal')
+          }
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.width('100%').alignItems(VerticalAlign.Center)
       Scroll() {
         Column({ space: 12 }) {
           if (this.projection?.goal) {
-            Text(phaseLabel(this.projection!.goal!.phase)).id('goal_phase').fontSize(15).fontWeight(FontWeight.Medium)
-              .fontColor(this.projection?.goal?.phase === 'blocked' ? $r('app.color.danger') : palette(this.paletteId).muted)
+            Text(phaseLabel(this.projection!.goal!.phase)).id('goal_phase').fontWeight(600)
+              .fontColor(this.projection?.goal?.phase === 'blocked' ? palette(this.paletteId).error : palette(this.paletteId).muted)
             Text(this.projection?.goal?.objective).id('goal_current_objective').width('100%').fontSize(17)
               .fontColor(palette(this.paletteId).ink).copyOption(CopyOptions.LocalDevice)
             if (this.projection?.goal?.phase === 'blocked' && this.projection?.goal?.blockedReason) {
@@ -160,7 +164,7 @@ export struct SessionGoalPage {
           if (this.pending) {
             if (this.pending?.state === 'unknown') {
               Text('操作结果待确认。请先刷新并核对主机目标。').id('goal_uncertain')
-                .fontSize(14).fontColor($r('app.color.danger'))
+                .fontSize(14).fontColor(palette(this.paletteId).error)
               if (this.pending?.refreshed) {
                 Button('已核对，恢复操作').id('release_goal').type(ButtonType.Normal).onClick(() => this.onRelease())
               }

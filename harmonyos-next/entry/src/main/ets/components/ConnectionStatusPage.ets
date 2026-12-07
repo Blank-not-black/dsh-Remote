@@ -13,6 +13,7 @@ import { buildDiagnosticsReport, buildFingerprint, categorizeError, deviceDiagno
 import type { DiagnosticsCacheInput, DiagnosticsEventsInput, DiagnosticsGatewayInput, DiagnosticsHostInput,
   DiagnosticsInput, DiagnosticsNotificationsInput } from '../services/Diagnostics';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiCard, UiChip, UiIconButton, UiPageHead, UiPill, UiPrimaryButton, UiSectionHead } from './UiKit';
 
 @Component
 export struct ConnectionStatusPage {
@@ -325,97 +326,140 @@ export struct ConnectionStatusPage {
   @Builder
   private line(title: string, value: () => string, id: string) {
     Row({ space: 10 }) {
-      Text(title).fontSize(14).fontColor(palette(this.paletteId).muted).layoutWeight(1)
-      Text(value()).fontSize(15).fontColor(palette(this.paletteId).ink).id(id).maxLines(2)
+      Text(title).fontSize(12).fontColor(palette(this.paletteId).muted).layoutWeight(1)
+      Text(value()).fontSize(13).fontWeight(600).fontColor(palette(this.paletteId).ink).id(id).maxLines(2)
+        .textAlign(TextAlign.End)
     }.width('100%').alignItems(VerticalAlign.Center)
   }
 
   @Builder
   private details() {
-    Column({ space: 10 }) {
-      this.line('连接方式', () => this.connection.relayPairing === undefined ? '直连' : '加密中转', 'connection_transport')
-      this.line('网关', () => this.status ? gatewayLabel(this.status.gateway) : '正在检测…', 'connection_gateway')
-      if (this.status?.version) {
-        this.line('网关版本', () => this.status?.version ?? '', 'connection_version')
-      }
-      this.line('设备凭据', () => !this.connection.token ? '未填写访问令牌' :
-        this.credential === 'unknown' && this.probing ? '正在确认…' : credentialLabel(this.credential),
-        'connection_credential')
-      this.line('网关到 DSH', () => this.status ? upstreamLabel(this.status) : '正在检测…', 'connection_upstream')
-    }.width('100%').padding(14).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
+    UiCard({ viewId: 'connection_details' }) {
+      Column({ space: 10 }) {
+        this.line('连接方式', () => this.connection.relayPairing === undefined ? '直连' : '加密中转', 'connection_transport')
+        this.line('网关', () => this.status ? gatewayLabel(this.status.gateway) : '正在检测…', 'connection_gateway')
+        if (this.status?.version) {
+          this.line('网关版本', () => this.status?.version ?? '', 'connection_version')
+        }
+        this.line('设备凭据', () => !this.connection.token ? '未填写访问令牌' :
+          this.credential === 'unknown' && this.probing ? '正在确认…' : credentialLabel(this.credential),
+          'connection_credential')
+        this.line('网关到 DSH', () => this.status ? upstreamLabel(this.status) : '正在检测…', 'connection_upstream')
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }
   }
 
   @Builder
   private events() {
-    Column({ space: 10 }) {
-      Text('事件通道').fontSize(17).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
-      this.line('应用对话事件', () => eventStatusLabel(this.mux), 'connection_app_mux')
-      this.line('应用主机事件', () => eventStatusLabel(this.host), 'connection_app_host')
-      this.line('网关对话接收', () => this.status ? collectorLabel(this.status.mux) : '未知', 'connection_gateway_mux')
-      this.line('网关主机接收', () => this.status ? collectorLabel(this.status.host) : '未知', 'connection_gateway_host')
-    }.width('100%').padding(14).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
+    Column({ space: 4 }) {
+      UiSectionHead({ title: '事件通道', viewId: 'connection_events' })
+      UiCard({ viewId: 'connection_event_status' }) {
+        Column({ space: 10 }) {
+          this.line('应用对话事件', () => eventStatusLabel(this.mux), 'connection_app_mux')
+          this.line('应用主机事件', () => eventStatusLabel(this.host), 'connection_app_host')
+          this.line('网关对话接收', () => this.status ? collectorLabel(this.status.mux) : '未知', 'connection_gateway_mux')
+          this.line('网关主机接收', () => this.status ? collectorLabel(this.status.host) : '未知', 'connection_gateway_host')
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder
   private diagnosticsPanel() {
-    Column({ space: 10 }) {
-      Text('排查材料').fontSize(17).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
-      Text('反馈或交给 AI 排查用的脱敏摘要：只含版本、连接阶段、耗时、错误类别与统计，不含访问令牌、地址、对话正文或文件路径。')
-        .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
-      if (!this.environmentReady) {
-        Text('正在采集本机缓存与通知状态，稍后重新预览可补全。').id('diagnostics_pending')
-          .fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
+    Column({ space: 4 }) {
+      UiSectionHead({ title: '排查材料', viewId: 'connection_diagnostics' })
+      UiCard({ viewId: 'connection_diagnostics_card' }) {
+        Column({ space: 10 }) {
+          Text('反馈或交给 AI 排查用的脱敏摘要：只含版本、连接阶段、耗时、错误类别与统计，不含访问令牌、地址、对话正文或文件路径。')
+            .fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
+          if (!this.environmentReady) {
+            Text('正在采集本机缓存与通知状态，稍后重新预览可补全。').id('diagnostics_pending')
+              .fontSize(11).fontColor(palette(this.paletteId).textDisabled).width('100%')
+          }
+          Row({ space: 8 }) {
+            UiChip({ label: this.reporting ? '正在生成…' : '预览排查材料', viewId: 'connection_preview_diag',
+              isEnabled: !this.reporting, onTap: () => this.buildPreview() }).id('preview_diagnostics')
+            UiChip({ label: '复制排查材料', viewId: 'connection_copy_diag', isEnabled: !this.reporting,
+              onTap: () => { void this.copyDiagnostics(); } }).id('copy_diagnostics')
+          }.width('100%')
+          if (this.diagnosticsMessage) {
+            Text(this.diagnosticsMessage).id('diagnostics_feedback').fontSize(12)
+              .fontColor(palette(this.paletteId).muted).width('100%')
+          }
+          if (this.preview) {
+            Scroll() {
+              Text(this.preview).id('diagnostics_preview').fontSize(11.5).fontFamily('monospace')
+                .fontColor(palette(this.paletteId).ink).width('100%').lineHeight(18).copyOption(CopyOptions.LocalDevice)
+            }.width('100%').height(320).padding(10).backgroundColor(palette(this.paletteId).codeBg).borderRadius(8)
+              .scrollable(ScrollDirection.Vertical).scrollBar(BarState.Auto).align(Alignment.TopStart)
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
       }
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  private gatewayPillStatus(): string {
+    if (this.probing) return 'unknown';
+    if (!this.status) return 'unknown';
+    return this.status.gateway === 'online' ? 'on' : 'off';
+  }
+
+  private gatewayPillLabel(): string {
+    if (this.probing) return '检测中';
+    return this.status ? gatewayLabel(this.status.gateway) : '未检测';
+  }
+
+  @Builder
+  private header() {
+    Row({ space: 10 }) {
+      UiIconButton({ label: '←', viewId: 'connection_status_back', onTap: () => this.onExit() })
+        .id('close_connection_status')
+      Column() {
+        UiPageHead({ title: '连接状态', subtitle: this.connection.address, viewId: 'connection_status' }) {
+          UiPill({ status: this.gatewayPillStatus(), label: this.gatewayPillLabel(), viewId: 'connection_status_pill' })
+        }
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%').alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  private primaryActions() {
+    Column({ space: 8 }) {
       Flex({ wrap: FlexWrap.Wrap }) {
-        Button(this.reporting ? '正在生成…' : '预览排查材料').id('preview_diagnostics').type(ButtonType.Normal)
-          .enabled(!this.reporting).margin(4).onClick(() => this.buildPreview())
-        Button('复制排查材料').id('copy_diagnostics').type(ButtonType.Normal)
-          .enabled(!this.reporting).margin(4).onClick(() => { void this.copyDiagnostics(); })
+        UiChip({ label: this.probing ? '正在检测…' : '重新检测', viewId: 'connection_probe',
+          isEnabled: !this.probing, onTap: () => { void this.probeAndRecord(); } }).id('probe_connection').margin(4)
+        if (this.connected) {
+          UiChip({ label: this.syncing ? '正在同步…' : '重新同步', viewId: 'connection_resync',
+            isEnabled: !this.syncing && this.credential !== 'rejected',
+            onTap: () => { void this.resync(); } }).id('resync_connection').margin(4)
+        }
+        UiChip({ label: '复制状态摘要', viewId: 'connection_copy_summary',
+          isEnabled: !!this.status && !this.probing,
+          onTap: () => { void this.copy(); } }).id('copy_connection_status').margin(4)
       }.width('100%')
-      if (this.diagnosticsMessage) {
-        Text(this.diagnosticsMessage).id('diagnostics_feedback').fontSize(14)
+      if (!this.connected) {
+        UiPrimaryButton({ label: '连接此主机', viewId: 'connection_connect',
+          isEnabled: !this.probing && !!this.connection.token && this.credential !== 'rejected',
+          onTap: () => this.onConnect() }).id('connect_diagnosed_host').width('100%')
+      }
+      if (this.message) {
+        Text(this.message).id('connection_feedback').fontSize(12)
           .fontColor(palette(this.paletteId).muted).width('100%')
       }
-      if (this.preview) {
-        Scroll() {
-          Text(this.preview).id('diagnostics_preview').fontSize(12).fontFamily('monospace')
-            .fontColor(palette(this.paletteId).ink).width('100%').lineHeight(18).copyOption(CopyOptions.LocalDevice)
-        }.width('100%').height(320).padding(12).backgroundColor(palette(this.paletteId).canvas).borderRadius(12)
-          .scrollable(ScrollDirection.Vertical).scrollBar(BarState.Auto).align(Alignment.TopStart)
-      }
-    }.width('100%').padding(14).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   build() {
     Scroll() {
-      Column({ space: 14 }) {
-        Row({ space: 12 }) {
-          Button('返回').id('close_connection_status').type(ButtonType.Normal).onClick(() => this.onExit())
-          Text('连接状态').fontSize(24).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
-        }.width('100%')
-        Text(this.connection.address).fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
-          .wordBreak(WordBreak.BREAK_ALL)
+      Column({ space: 10 }) {
+        this.header()
+        UiSectionHead({ title: '连接', viewId: 'connection_details_section' })
         this.details()
         this.events()
         this.diagnosticsPanel()
-        Flex({ wrap: FlexWrap.Wrap }) {
-          Button(this.probing ? '正在检测…' : '重新检测').id('probe_connection').type(ButtonType.Normal)
-            .enabled(!this.probing).margin(4).onClick(() => { void this.probeAndRecord(); })
-          if (this.connected) {
-            Button(this.syncing ? '正在同步…' : '重新同步').id('resync_connection').type(ButtonType.Normal)
-              .enabled(!this.syncing && this.credential !== 'rejected').margin(4).onClick(() => { void this.resync(); })
-          } else {
-            Button('连接此主机').id('connect_diagnosed_host').type(ButtonType.Normal)
-              .enabled(!this.probing && !!this.connection.token && this.credential !== 'rejected')
-              .margin(4).onClick(() => this.onConnect())
-          }
-          Button('复制状态摘要').id('copy_connection_status').type(ButtonType.Normal)
-            .enabled(!!this.status && !this.probing).margin(4).onClick(() => { void this.copy(); })
-        }.width('100%')
-        if (this.message) {
-          Text(this.message).id('connection_feedback').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
-        }
-      }.width('100%').constraintSize({ maxWidth: 640 }).alignItems(HorizontalAlign.Start).padding(16)
+        this.primaryActions()
+      }.width('100%').constraintSize({ maxWidth: 640 }).alignItems(HorizontalAlign.Start)
+        .padding({ left: 16, right: 16, top: 12, bottom: 24 })
     }.width('100%').height('100%').align(Alignment.Top)
   }
 }

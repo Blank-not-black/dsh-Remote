@@ -128,8 +128,8 @@ struct GenUiBlock {
             .width('100%').wordBreak(WordBreak.BREAK_WORD)
         }
         this.children()
-      }.width('100%').padding(10).borderRadius(10).backgroundColor(palette(this.paletteId).canvas)
-        .border({ width: 1, color: palette(this.paletteId).bubble }).alignItems(HorizontalAlign.Start)
+      }.width('100%').padding(10).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).bg2)
+        .border({ width: 1, color: palette(this.paletteId).line }).alignItems(HorizontalAlign.Start)
     } else if (this.node.kind === 'grid') {
       Column({ space: 8 }) {
         if (this.node.title) {
@@ -185,7 +185,7 @@ struct GenUiBlock {
           Text(this.node.subtitle).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
             .wordBreak(WordBreak.BREAK_WORD)
         }
-      }.width('100%').padding(10).borderRadius(10).backgroundColor(palette(this.paletteId).bubble)
+      }.width('100%').padding(10).borderRadius(8).backgroundColor(palette(this.paletteId).bg2)
         .alignItems(HorizontalAlign.Start)
     } else if (this.node.kind === 'progress') {
       Column({ space: 5 }) {
@@ -199,7 +199,7 @@ struct GenUiBlock {
     } else if (this.node.kind === 'badge') {
       Text(this.node.label).fontSize(12).fontColor(palette(this.paletteId).ink)
         .padding({ left: 9, right: 9, top: 2, bottom: 2 }).borderRadius(20)
-        .border({ width: 1, color: palette(this.paletteId).bubble })
+        .border({ width: 1, color: palette(this.paletteId).line })
     } else if (this.node.kind === 'callout') {
       Column({ space: 4 }) {
         if (this.node.title) {
@@ -211,15 +211,15 @@ struct GenUiBlock {
             .wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
         }
       }.width('100%').padding({ left: 10, right: 10, top: 8, bottom: 8 })
-        .border({ width: { left: 3 }, color: palette(this.paletteId).accent }).alignItems(HorizontalAlign.Start)
+        .border({ width: { left: 3 }, color: palette(this.paletteId).accentText }).alignItems(HorizontalAlign.Start)
     } else if (this.node.kind === 'code') {
       Scroll() {
         Text(this.node.text).fontSize(13).fontFamily('monospace').fontColor(palette(this.paletteId).ink)
           .lineHeight(20).padding(10).copyOption(CopyOptions.LocalDevice)
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%')
-        .align(Alignment.TopStart).borderRadius(8).backgroundColor(palette(this.paletteId).canvas)
+        .align(Alignment.TopStart).borderRadius(8).backgroundColor(palette(this.paletteId).codeBg).border({ width: 1, color: palette(this.paletteId).line })
     } else if (this.node.kind === 'divider') {
-      Divider().color(palette(this.paletteId).bubble).width('100%')
+      Divider().color(palette(this.paletteId).line).width('100%')
     } else if (this.node.kind === 'spacer') {
       Column().height(12).width('100%')
     } else if (this.node.kind === 'item') {
@@ -238,12 +238,12 @@ struct GenUiBlock {
       // 未支持组件与解析异常都保留原文，不做任何动作。
       Column({ space: 4 }) {
         Text(this.node.reason ? '暂不支持 / Unsupported: ' + this.node.reason : '暂不支持 / Unsupported')
-          .fontSize(12).fontColor($r('app.color.danger')).width('100%').wordBreak(WordBreak.BREAK_WORD)
+          .fontSize(12).fontColor(palette(this.paletteId).error).width('100%').wordBreak(WordBreak.BREAK_WORD)
         if (this.node.text) {
           Text(this.node.text).fontSize(12).fontFamily('monospace').fontColor(palette(this.paletteId).muted)
             .width('100%').wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
         }
-      }.width('100%').padding({ left: 8 }).border({ width: { left: 2 }, color: $r('app.color.danger') })
+      }.width('100%').padding({ left: 8 }).border({ width: { left: 2 }, color: palette(this.paletteId).error })
         .alignItems(HorizontalAlign.Start)
     }
   }
@@ -330,7 +330,7 @@ export struct GenUiView {
           Text(this.source).fontSize(12).fontFamily('monospace').fontColor(palette(this.paletteId).ink)
             .lineHeight(18).padding(8).copyOption(CopyOptions.LocalDevice)
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%')
-          .align(Alignment.TopStart).borderRadius(8).backgroundColor(palette(this.paletteId).canvas)
+          .align(Alignment.TopStart).borderRadius(8).backgroundColor(palette(this.paletteId).codeBg).border({ width: 1, color: palette(this.paletteId).line })
       } else if (this.document.ok) {
         if (this.document.title) {
           Text(this.document.title).fontSize(17).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
@@ -346,10 +346,10 @@ export struct GenUiView {
           Text(this.source).fontSize(12).fontFamily('monospace').fontColor(palette(this.paletteId).ink)
             .lineHeight(18).padding(8).copyOption(CopyOptions.LocalDevice)
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%')
-          .align(Alignment.TopStart).borderRadius(8).backgroundColor(palette(this.paletteId).canvas)
+          .align(Alignment.TopStart).borderRadius(8).backgroundColor(palette(this.paletteId).codeBg).border({ width: 1, color: palette(this.paletteId).line })
       }
     }.id(this.viewId).width('100%').alignItems(HorizontalAlign.Start).padding(12)
-      .borderRadius(12).border({ width: 1, color: palette(this.paletteId).bubble })
+      .borderRadius(12).border({ width: 1, color: palette(this.paletteId).line })
       .backgroundColor(palette(this.paletteId).surface)
   }
 }

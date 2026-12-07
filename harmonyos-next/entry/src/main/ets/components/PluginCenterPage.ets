@@ -9,6 +9,7 @@ import { PLUGIN_BATCH_LIMIT, PLUGIN_BATCH_NAME, PluginAction, PluginBatchOffer, 
   validPluginPlan } from '../services/Plugins';
 import { MarkdownView } from './MarkdownView';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { UiChip, UiIconButton, UiPageHead, UiPrimaryButton } from './UiKit';
 
 type PluginTab = 'installed' | 'market' | 'jobs';
 
@@ -554,16 +555,15 @@ export struct PluginCenterPage {
 
   @Builder
   private tabButton(tab: PluginTab, title: string) {
-    Button(title).id('plugin_tab_' + tab).type(ButtonType.Normal).layoutWeight(1)
-      .backgroundColor(this.tab === tab ? palette(this.paletteId).accent : palette(this.paletteId).surface)
-      .fontColor(this.tab === tab ? Color.White : palette(this.paletteId).ink)
-      .accessibilitySelected(this.tab === tab).onClick(() => this.chooseTab(tab))
+    UiChip({ label: title, viewId: 'plugin_tab_' + tab, current: this.tab === tab,
+      onTap: () => this.chooseTab(tab) }).id('plugin_tab_' + tab)
+      .accessibilitySelected(this.tab === tab)
   }
 
   @Builder
   private installedCard(item: PluginItem) {
     Column({ space: 6 }) {
-      Text(pluginText(item.displayName) || item.name).fontSize(17).fontWeight(FontWeight.Medium)
+      Text(pluginText(item.displayName) || item.name).fontSize(15).fontWeight(600)
         .fontColor(palette(this.paletteId).ink).width('100%')
       Text(item.name + (pluginText(item.version) ? ' · ' + pluginText(item.version) : '')).fontSize(13)
         .fontColor(palette(this.paletteId).muted).wordBreak(WordBreak.BREAK_ALL).width('100%')
@@ -574,7 +574,9 @@ export struct PluginCenterPage {
         .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       Flex({ wrap: FlexWrap.Wrap }) {
         if (pluginName(item.name)) {
-          Button('详情').id('plugin_details_' + item.name).type(ButtonType.Normal).height(34).margin(3)
+          Button('详情').id('plugin_details_' + item.name).type(ButtonType.Normal).height(32).fontSize(13).borderRadius(9)
+            .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
+            .border({ width: 1, color: palette(this.paletteId).line }).margin(3)
             .onClick(() => { void this.openDetails(item.name, 'latest'); })
         }
         if (item.managed && !item.name.startsWith('@deepseek-ai/') && item.name !== 'dsh-remote-plugin') {
@@ -586,7 +588,8 @@ export struct PluginCenterPage {
             .onClick(() => { void this.begin('remove', item.name); })
         }
       }.width('100%')
-    }.width('100%').padding(12).borderRadius(12).backgroundColor(palette(this.paletteId).surface).alignItems(HorizontalAlign.Start)
+    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface).alignItems(HorizontalAlign.Start)
+      .border({ width: 1, color: palette(this.paletteId).line })
   }
 
   @Builder
@@ -654,7 +657,7 @@ export struct PluginCenterPage {
       Button('取消检查').id('plugin_batch_cancel').type(ButtonType.Normal).onClick(() => this.closeBatch())
     } else {
       if (this.batchError) {
-        Text(this.batchError).id('plugin_batch_error').fontSize(14).fontColor($r('app.color.danger')).width('100%')
+        Text(this.batchError).id('plugin_batch_error').fontSize(14).fontColor(palette(this.paletteId).error).width('100%')
       } else {
         Text(this.batchOffers.length ? '已选 ' + this.batchSelected.length + ' / ' + this.batchOffers.length :
           '没有可批量更新的插件。').id('plugin_batch_selection').fontSize(15).fontColor(palette(this.paletteId).ink).width('100%')
@@ -728,17 +731,20 @@ export struct PluginCenterPage {
         if (row.compatibility?.compatible === false) {
           Text('需要其他 DSH 版本').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
         }
-        Button('查看版本').id('plugin_market_item_' + row.name).type(ButtonType.Normal).height(34).onClick(() => {
+        Button('查看版本').id('plugin_market_item_' + row.name).type(ButtonType.Normal).height(32).fontSize(13).borderRadius(9)
+            .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
+            .border({ width: 1, color: palette(this.paletteId).line }).onClick(() => {
           void this.openDetails(row.name, pluginVersion(row.version) ? row.version ?? 'latest' : 'latest',
             row.installSupported === true && row.compatibility?.compatible !== false && pluginVersion(row.version));
         })
-      }.width('100%').padding(12).borderRadius(12).backgroundColor(palette(this.paletteId).surface).alignItems(HorizontalAlign.Start)
+      }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface).alignItems(HorizontalAlign.Start)
+      .border({ width: 1, color: palette(this.paletteId).line })
     }, (row: PluginMarketItem) => row.name + ':' + row.version)
     if (this.marketOffset !== undefined) {
       Button('加载更多').id('plugin_market_more').type(ButtonType.Normal).enabled(!this.searching)
         .onClick(() => { void this.searchMarket(true); })
     }
-    Text('按包名查询').fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
+    Text('按包名查询').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
     TextInput({ text: this.packageName, placeholder: '包名，例如 package-name' }).id('plugin_exact_name').maxLength(214)
       .onChange(value => this.packageName = value)
     Row({ space: 6 }) {
@@ -761,7 +767,8 @@ export struct PluginCenterPage {
         Button('重试同一请求').id('plugin_retry_ticket').type(ButtonType.Normal)
           .enabled(this.ready && this.fresh && this.state?.writable === true && this.state.profile === this.pending.profile &&
             !this.submitting).onClick(() => { if (this.pending) void this.submit(this.pending, false); })
-      }.width('100%').padding(12).borderRadius(12).backgroundColor(palette(this.paletteId).surface).alignItems(HorizontalAlign.Start)
+      }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface).alignItems(HorizontalAlign.Start)
+      .border({ width: 1, color: palette(this.paletteId).line })
     }
     if (!this.state?.operations.length) {
       Text('主机暂无插件操作记录。').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
@@ -770,7 +777,7 @@ export struct PluginCenterPage {
       Column({ space: 6 }) {
         Text(job.name === PLUGIN_BATCH_NAME ? pluginActionLabel(job.action) :
           pluginActionLabel(job.action) + ' ' + job.name + (job.version ? ' · ' + job.version : ''))
-          .fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
+          .fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
         Text(pluginPhaseLabel(job.phase)).id('plugin_job_' + job.id)
           .fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
         if (pluginText(job.message)) Text(pluginText(job.message, 1000)).fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
@@ -781,7 +788,9 @@ export struct PluginCenterPage {
             .width('100%').wordBreak(WordBreak.BREAK_ALL)
         }, (row: PluginTargetResult) => row.name + ':' + row.phase + ':' + row.message)
         if (pluginText(job.log)) {
-          Button(this.expandedJob === job.id ? '收起日志' : '展开日志').type(ButtonType.Normal).height(34)
+          Button(this.expandedJob === job.id ? '收起日志' : '展开日志').type(ButtonType.Normal).height(32).fontSize(13).borderRadius(9)
+            .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
+            .border({ width: 1, color: palette(this.paletteId).line })
             .onClick(() => this.expandedJob = this.expandedJob === job.id ? '' : job.id)
           if (this.expandedJob === job.id) {
             Text(pluginText(job.log, 4000)).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
@@ -789,10 +798,13 @@ export struct PluginCenterPage {
           }
         }
         if (job.canRestore && this.state?.capabilities?.restore === true) {
-          Button('恢复更新前状态').id('plugin_restore_' + job.id).type(ButtonType.Normal).height(34)
+          Button('恢复更新前状态').id('plugin_restore_' + job.id).type(ButtonType.Normal).height(32).fontSize(13).borderRadius(9)
+            .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
+            .border({ width: 1, color: palette(this.paletteId).line })
             .enabled(this.canManage()).onClick(() => { void this.begin('restore', job.name, undefined, job.id); })
         }
-      }.width('100%').padding(12).borderRadius(12).backgroundColor(palette(this.paletteId).surface).alignItems(HorizontalAlign.Start)
+      }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface).alignItems(HorizontalAlign.Start)
+      .border({ width: 1, color: palette(this.paletteId).line })
     }, (job: PluginJob) => job.id + ':' + job.phase + ':' + job.canRestore + ':' + job.message + ':' + job.log?.length +
       ':' + pluginTargetResults(job).map(row => row.name + ':' + row.phase + ':' + row.message).join('|'))
   }
@@ -800,9 +812,9 @@ export struct PluginCenterPage {
   @Builder
   private details() {
     if (this.detailLoading) Text('正在读取插件详情…').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
-    if (this.detailError) Text(this.detailError).fontSize(14).fontColor($r('app.color.danger')).width('100%')
+    if (this.detailError) Text(this.detailError).fontSize(14).fontColor(palette(this.paletteId).error).width('100%')
     if (this.detail) {
-      Text(this.detail.name).fontSize(20).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
+      Text(this.detail.name).fontSize(19).fontWeight(700).fontColor(palette(this.paletteId).ink)
         .width('100%').wordBreak(WordBreak.BREAK_ALL)
       Text('版本 ' + this.detail.version).id('plugin_detail_version').fontSize(14)
         .fontColor(palette(this.paletteId).muted).width('100%')
@@ -863,7 +875,7 @@ export struct PluginCenterPage {
           }, (row: PluginBatchOffer) => row.name)
         }
         if (this.plan.baselineWarning) {
-          Text(pluginText(this.plan.baselineWarning, 1500)).fontSize(14).fontColor($r('app.color.danger')).width('100%')
+          Text(pluginText(this.plan.baselineWarning, 1500)).fontSize(14).fontColor(palette(this.paletteId).error).width('100%')
         }
         if (this.needsConsent()) {
           Text('发布年龄要求 ' + this.plan.minutes + ' 分钟').fontSize(15).fontWeight(FontWeight.Medium)
@@ -889,24 +901,36 @@ export struct PluginCenterPage {
     }
   }
 
-  build() {
-    Column({ space: 12 }) {
-      Row({ space: 10 }) {
-        Button('返回').id('plugin_back').type(ButtonType.Normal).onClick(() => this.back())
-        Text('主机插件').fontSize(24).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-        Button('刷新').id('plugin_refresh').type(ButtonType.Normal).enabled(!this.reading)
-          .onClick(() => { this.status = ''; void this.refresh(); })
-      }.width('100%')
-      if (this.state) {
-        Text((this.state.profile || '当前主机') + (this.state.writable ? '' : ' · 只读'))
-          .id('plugin_profile').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
-        if (this.state.pendingRestart) {
-          Text('有插件改动待重启 DSH 生效。').id('plugin_restart_needed').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
+  @Builder
+  private header() {
+    Row({ space: 10 }) {
+      UiIconButton({ label: '←', viewId: 'plugin_back_icon', onTap: () => this.back() }).id('plugin_back')
+      Column() {
+        UiPageHead({ title: '主机插件', viewId: 'plugin_center' }) {
+          UiChip({ label: '刷新', viewId: 'plugin_refresh_chip', isEnabled: !this.reading,
+            onTap: () => { this.status = ''; void this.refresh(); } }).id('plugin_refresh')
         }
-      } else if (this.reading) {
-        Text('正在读取主机插件…').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
+        Text((this.state?.profile || '当前主机') + (this.state?.writable === false ? ' · 只读' : ''))
+          .id('plugin_profile').fontSize(12).fontColor(palette(this.paletteId).muted).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%').alignItems(VerticalAlign.Center)
+  }
+
+  build() {
+    Column({ space: 10 }) {
+      this.header()
+      if (this.state?.pendingRestart) {
+        Text('有插件改动待重启 DSH 生效。').id('plugin_restart_needed').fontSize(12)
+          .fontColor(palette(this.paletteId).warning).width('100%')
       }
-      if (this.status) Text(this.status).id('plugin_status').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
+      if (!this.state && this.reading) {
+        Text('正在读取主机插件…').fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
+      }
+      if (this.status) {
+        Text(this.status).id('plugin_status').fontSize(12)
+          .fontColor(palette(this.paletteId).muted).width('100%')
+      }
       if (!this.detailOpen && !this.review && !this.batchOpen && !this.lockReview) {
         Row({ space: 6 }) {
           this.tabButton('installed', '已安装')
@@ -923,8 +947,9 @@ export struct PluginCenterPage {
           else if (this.tab === 'installed') this.installed()
           else if (this.tab === 'market') this.market()
           else this.jobs()
-        }.width('100%').alignItems(HorizontalAlign.Start)
-      }.width('100%').layoutWeight(1).align(Alignment.Top)
-    }.id('plugin_center_page').width('100%').height('100%').constraintSize({ maxWidth: 720 }).padding(16)
+        }.width('100%').alignItems(HorizontalAlign.Start).padding({ bottom: 24 })
+      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+    }.id('plugin_center_page').width('100%').height('100%').constraintSize({ maxWidth: 720 })
+      .padding({ left: 16, right: 16, top: 12 })
   }
 }
