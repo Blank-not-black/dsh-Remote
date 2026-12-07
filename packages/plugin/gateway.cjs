@@ -4420,6 +4420,25 @@ async function translateModernRpc(method, payload, rpcId, strictReceipt = false,
     if (!payload?.sessionId) return legacyFallback('session id required for session references')
     endpoint = 'sessionReferenceResolver/candidates'
     args = { agentId: payload.sessionId, query: String(payload.query || '') }
+  } else if (method === 'cotTranslation.limits') {
+    // Optional bundle: a Host without it rejects the generated endpoint and
+    // the client simply keeps the original reasoning.
+    endpoint = 'cotTranslation/limits'
+    args = {}
+  } else if (method === 'cotTranslation.translate') {
+    const language = typeof payload?.targetLanguage === 'string' ? payload.targetLanguage : ''
+    if (typeof payload?.text !== 'string' || !payload.text || payload.text.length > 20000
+      || !/^(?:auto|[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{1,8})*)$/.test(language)) {
+      return legacyEnvelope(rpcId, modernError('Invalid translation request.', 'cotTranslation/invalid-request'))
+    }
+    endpoint = 'cotTranslation/translate'
+    args = { request: {
+      text: payload.text,
+      targetLanguage: language,
+      ...(typeof payload.sessionId === 'string' && payload.sessionId.length > 0 && payload.sessionId.length <= 256 ? { sessionId: payload.sessionId } : {}),
+      ...(['google', 'bing', 'deepseek-account', 'deepseek-official'].includes(payload.provider) ? { provider: payload.provider } : {}),
+      ...(typeof payload.sourceLanguage === 'string' && payload.sourceLanguage.length > 0 && payload.sourceLanguage.length <= 32 ? { sourceLanguage: payload.sourceLanguage } : {}),
+    } }
   } else if (method.startsWith('goal.')) {
     const verb = method.slice('goal.'.length)
     if (!['create', 'edit', 'pause', 'resume', 'complete', 'clear'].includes(verb)) return legacyFallback('no generated RPC adapter')
@@ -4478,7 +4497,10 @@ async function translateModernRpc(method, payload, rpcId, strictReceipt = false,
     return legacyFallback('no generated RPC adapter')
   }
 
-  let response = method === 'session.history' ? await readModernSessionPage(args.request, rpcId, readSignal) : await callUpstreamRemote(endpoint, args, rpcId)
+  // Translation may wait on a provider call or Session activation; it gets its own
+  // deadline instead of the generic upstream RPC bound.
+  const operationSignal = method === 'cotTranslation.translate' ? AbortSignal.timeout(120000) : undefined
+  let response = method === 'session.history' ? await readModernSessionPage(args.request, rpcId, readSignal) : await callUpstreamRemote(endpoint, args, rpcId, operationSignal)
   let receiptStage = 'modern-request'
   if (method.startsWith('schedule.')) {
     if (response.status === 403 || modernResponseNeedsLegacyFallback(response)) return legacyEnvelope(rpcId, hostStateError(response, 'schedule/unsupported'))
@@ -8061,6 +8083,8 @@ const ADAPTIVE_RPC_METHODS = new Set([
   'subagent.interrupt', 'commands.list', 'fileReferences.list',
   'sessionReferenceResolver.candidates', 'settings.describe', 'settings.mutate', 'settings.openDocument',
   'credentials.describe', 'credentials.set', 'credentials.unset', 'llm.providers', 'llm.discoverModels',
+  // Reasoning machine translation from the optional cot-translation bundle.
+  'cotTranslation.limits', 'cotTranslation.translate',
 ])
 
 function readApiRequest(req, maxBytes = 4 * 1024 * 1024) {

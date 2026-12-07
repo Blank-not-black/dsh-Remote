@@ -107,3 +107,10 @@
 .ext-shortcut-empty { margin:8px; padding:10px 4px; font-size:13px; line-height:1.6; color:var(--dsr-muted); }
 .ext-shortcuts :is(button):focus-visible { outline:2px solid var(--dsr-accent); outline-offset:2px; }
 .ext-sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; border:0; }
+/* 思考过程机器翻译：只在官方 cot-translation 插件启用且思考行展开时出现 */
+.activity-reasoning-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:0 0 6px; padding-left:12px; }
+.activity-reasoning-action { min-height:28px; padding:2px 10px; border:1px solid var(--dsr-line); border-radius:999px; background:var(--dsr-panel); color:var(--dsr-text); font:inherit; font-size:12px; line-height:1.4; cursor:pointer; }
+.activity-reasoning-action:hover:not(:disabled) { border-color:var(--dsr-accent); background:var(--dsr-accent-soft); }
+.activity-reasoning-action:disabled { cursor:default; opacity:.6; }
+.activity-reasoning-state { color:var(--dsr-muted); font-size:12px; }
+.activity-reasoning[data-reasoning-translation="failed"] .activity-reasoning-state { color:var(--dsr-danger, #d9534f); }

@@ -20,10 +20,23 @@
     const content=lazy?lazyBody(key,render):`<div class="activity-body">${render()}</div>`
     return `<details class="chat-activity activity-${kind}${live?' is-live':''}${error?' is-error':''}" data-activity-key="${esc(key)}"><summary>${icon(kind)}<span class="activity-copy"><span class="activity-title">${esc(title)}</span>${hint?`<span class="activity-hint">${esc(hint)}</span>`:''}</span><span class="activity-state">${live?'<i aria-hidden="true"></i>':''}${esc(state)}</span><span class="activity-chevron" aria-hidden="true"></span></summary>${content}</details>`
   }
+  // The displayed reasoning text is the translation source. Keep it addressable
+  // by activity key so the optional translation layer never re-reads the DOM.
+  const reasoningSources=new Map()
+  function rememberReasoningSource(key,source){
+    if(key==null)return
+    const id=String(key)
+    reasoningSources.delete(id)
+    reasoningSources.set(id,source)
+    if(reasoningSources.size>600)reasoningSources.delete(reasoningSources.keys().next().value)
+  }
+  function reasoningSource(key){return reasoningSources.get(String(key))}
   function reasoning(value={}){
     const source=String(value.text??'')
+    const display=cut(source,12000)
+    rememberReasoningSource(value.key,display)
     const hint=brief(source.split('\n').filter(line=>line.trim()).at(-1)||'')
-    return shell('reasoning',value.key,text(value.live?'思考中':'思考过程',value.live?'Thinking':'Reasoning'),hint,value.live?text('进行中','Live'):'',`<div class="activity-reasoning-text">${esc(cut(source,12000))}</div>`,!!value.live)
+    return shell('reasoning',value.key,text(value.live?'思考中':'思考过程',value.live?'Thinking':'Reasoning'),hint,value.live?text('进行中','Live'):'',`<div class="activity-reasoning-text">${esc(display)}</div>`,!!value.live)
   }
   const errorOf=data=>!!(data?.error||data?.ok===false||data?.isError===true)
   function tool(value={}){
@@ -424,7 +437,7 @@
     return [...blocks].filter(([,value])=>value).map(([index,value])=>reasoning({text:value,key:`attempt:${event.seq}:${index}`})).join('')+failureHtml(failure(event),true)
   }
   const streamNotice=()=>`<div class="activity-note" role="status">${esc(text('弱网精简已隐藏实时思考，完成后可查看；可在网络设置中关闭精简。','Live reasoning is hidden in weak-network mode. View it after completion or disable trimming in network settings.'))}</div>`
-  const api={hasVisibleText,prepare,tool,toolEvent,isToolEvent,reasoning,reasoningKey,group,groupKey,groupHtml,updateGroup,turnHtml,failure,failureHtml,groupFailures,failureGroupHtml,attemptHtml,streamNotice,withContinuation,hydrate,renderLazy}
+  const api={hasVisibleText,prepare,tool,toolEvent,isToolEvent,reasoning,reasoningSource,reasoningKey,group,groupKey,groupHtml,updateGroup,turnHtml,failure,failureHtml,groupFailures,failureGroupHtml,attemptHtml,streamNotice,withContinuation,hydrate,renderLazy}
   if(typeof module!=='undefined'&&module.exports)module.exports=api
   else root.DshActivity=api
 })(typeof window==='undefined'?globalThis:window)

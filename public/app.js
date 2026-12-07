@@ -2154,7 +2154,11 @@ function onSessionEvent(sessionId, event, meta = {}) {
     if (event.data?.title && s) s.projections.values.title = event.data.title
     if (state.current === sessionId) renderSessionTitle()
   }
-  if (state.current === sessionId) insertLiveEvent(event)
+  if (state.current === sessionId) {
+    // Translator records are durable Session events but never displayed rows.
+    try { window.DshReasoningTranslation?.observe?.(sessionId, [event]) } catch {}
+    insertLiveEvent(event)
+  }
   if (['plan/mode', 'tool/call', 'tool/result'].includes(event.type) && typeof refreshPlanReview === 'function') refreshPlanReview()
   if (['goal/created', 'goal/updated', 'goal/completed', 'goal/cleared', 'todo/updated', 'plan/updated', 'checkpoint/created'].includes(event.type)) scheduleRefresh()
 }
@@ -3280,7 +3284,7 @@ function getConversationView() {
     errorLabel:()=>t('history.renderFailed'),
     older:()=>loadHistory(false),olderLabel:()=>t('history.earlier'),loadingLabel:()=>t('history.loadingEarlier'),live:partialReasoningHtml,
     retry:()=>loadHistory(true),retryLabel:()=>t('history.retry'),unreadableLabel:()=>I18N.lang==='en'?'No displayable messages on this page. Load earlier records or retry. If DSH reports a migration failure, open the original session in DSH.':'本页历史没有可显示的消息，请加载更早记录或重试。如提示格式迁移失败，请先在 DSH 中打开原会话。',
-    changed:view=>{state.history.renderStart=view.start;state.history.renderEnd=view.end;const latest=$('btn-history-latest');if(latest){latest.classList.toggle('hidden',view.atBottom&&view.unread===0&&!state.history.tailEvicted);latest.textContent=t('history.latest')+(view.unread?' ('+view.unread+')':view.hasPending?' · '+(I18N.lang==='en'?'New content':'有新内容'):'')}updateRail(view.domChanged)},
+    changed:view=>{state.history.renderStart=view.start;state.history.renderEnd=view.end;const latest=$('btn-history-latest');if(latest){latest.classList.toggle('hidden',view.atBottom&&view.unread===0&&!state.history.tailEvicted);latest.textContent=t('history.latest')+(view.unread?' ('+view.unread+')':view.hasPending?' · '+(I18N.lang==='en'?'New content':'有新内容'):'')}updateRail(view.domChanged);window.DshReasoningTranslation?.sync?.()},
     scrolled:()=>{updateRail()}
   })
   return conversationView
@@ -3375,6 +3379,7 @@ async function loadHistory(reset = true) {
     liveReasoning=(history.reasoningVersion||0)!==reasoningVersion?new Map(history.partialReasoning):null
     hydrateSessionProjections(id,v.projections);history.loaded=true
     const incoming=v.events||[],prepared=[]
+    try { window.DshReasoningTranslation?.observe?.(id, incoming) } catch {}
     state.composerFiles?.observe?.(incoming)
     let approvalChanged=false
     for (const entry of incoming) {
@@ -9997,4 +10002,15 @@ globalThis.DshCacheUpgrade?.mount({
   safe:()=>!state.current&&!state.approvals.length&&!state.questions.length&&!composerSending
     &&![...document.querySelectorAll('textarea,input:not([type="checkbox"]):not([type="radio"])')].some(input=>input.getBoundingClientRect().width&&input.value)
     &&!document.querySelector('[data-transfer-id]')&&!state.sessions.some(session=>session.running)
+})
+
+// 思考过程机器翻译：官方 cot-translation 插件启用时，展开的思考行可切换译文/原文。
+globalThis.DshReasoningTranslation?.attach({
+  sessionId:()=>state.current,
+  connectionKey:()=>state.server+'\u0000'+state.token,
+  rpc:(method,payload,timeout,signal)=>rpc(method,payload,timeout,signal),
+  language:()=>I18N.lang==='en'?'en':'zh',
+  source:key=>window.DshActivity?.reasoningSource?.(key)||'',
+  labels:()=>({original:t('reasoning.original'),translation:t('reasoning.translation'),translate:t('reasoning.translate'),
+    translating:t('reasoning.translating'),failed:t('reasoning.translationFailed'),retry:t('reasoning.retry')}),
 })
