@@ -50,6 +50,16 @@
 | `.group-drawer` | rail 64px、整体 `min(352px, 100vw-24)`、radius 22、overlay 66% | 已实现的侧栏：rail 64 + 面板 ≤340，与之一致 |
 | `.modal-card`/`.sheet` | radius 22、surface 底、overlay 66%、阴影 | 弹层统一圆角 22 |
 
+### 2.1 弹层、抽屉与列表行
+
+| Web 组件 | 关键值 | HarmonyOS 对应 |
+| --- | --- | --- |
+| `.sheet`（底部面板） | 底部贴边、`bg-2` 底、顶部 1px line、圆角 20 20 0 0、padding 8 12、`box-shadow 0 -10px 34px`、最大 72vh、`sheet-handle` 38×4 圆角 | 底部面板（选择器/确认/预览）：圆角上 20、bg2、阴影、顶部把手 38×4 |
+| `.modal` / `.modal-card` | 遮罩 `overlay` + `blur(3px)`、卡片 max 460、max-height 82vh、圆角与面板一致 | 居中弹窗：overlay 66% + 轻模糊、卡片 max 460/82vh |
+| `.setting-row` | padding 13×14、行间 1px line、右侧 › 20px muted、标题 15/600 + 描述 12 muted | 设置行（通知/关于/缓存）：同样行高与分隔 |
+| `.server-row` | `bg-2` 底 + line、radius 10、padding 9 8 9 11；当前项 `info-soft` 底 + `info-line` 描边；名称 13、地址 11.5 muted | 已保存主机行（连接页/分组面板） |
+| `.menu-chip` / `.session-deck-tab` | 圆角 999（chip）或 10（tab）、高 34–36、12–12.5sp、panel 底 + line；选中 `accent-soft` 底 + `accent-line` 描边 + 700 | 输入区上方的模式/权限 chip、排序切换 |
+
 ## 3. 皮肤派生规则（`Appearance.ets` 需要补的令牌）
 
 现有 `palette()` 只有 canvas/surface/ink/muted/accent/accentText/onAccent/bubble/card/article/glass/navGlass/
@@ -74,25 +84,37 @@ navInk/navAccent/navSelection/line。需补齐 Web 端同义的派生值（全�
 
 ## 4. 分屏差距清单（按优先级）
 
-### 4.1 会话页
-- [ ] 顶栏改实色 canvas + 下边框；brand 触发加品牌圆点（渐变+glow），右侧 19px 侧栏图标；连接状态改胶囊（现有「主机」按钮位置）。
-- [ ] 加统计条（3 列：运行中/待处理/上下文占用），数值 21/700，按状态用 warning/accent2/info。
-- [ ] 排序控件从「等宽两个大块」改为 30 高、radius 8 的小控件（Android 是 select，可保留两段但缩到 30 高）。
-- [ ] 会话卡：radius 14、padding 12×13、标题 15/600、meta 12 muted、工作区 11 muted、当前项 accent-line 描边；现在卡片偏大偏空。
-- [ ] 底部 Tab：半透明 nav 底（95%）+ 顶部 1px line；选中 `accentStrong`；高度约 56 + 安全区；图标 21、文字 11。
-- [ ] `新建会话` 主按钮圆角 12、15/600；次要 chip 统一 `.mini-btn` 规格（高 32、radius 9、13sp）。
+### 4.1 会话页（workflow-v8 新版）
 
-### 4.2 对话页
-- [ ] 气泡按 `.msg`：最大 94%、radius 14、padding 10×12；用户 accent/on-accent，助手 panel+line；行内 code accent-soft。
-- [ ] 工具卡：panel + line + 左 3px accent-2 竖条、radius 10；输出区 codeBg、8 圆角、11.5sp。
-- [ ] 输入区：固定底部、在 Tab 之上；`composer-bg` + `blur(10)`、顶部 line；textarea radius 16、padding 10×14、15sp；plus/send 42×42 radius 14；send accent 底。
-- [ ] 顶部会话头：返回/操作/刷新降到 icon-btn 规格（34×34 或 44 高），标题 19/700 单行；不要一排实心按钮。
+> 以 2026-12-06 实际运行的新版移动 UI 截图（`D:/dsh-remote/ui-new-01-home.png`）为准；0.7.4 的「三统计卡 + 大卡片列表」是老版，不要照搬。
+
+- [ ] 顶栏：品牌点 8px + `DSH Remote` 13–14/650 + 副标题「默认」11 muted + 19px 侧栏图标；右侧仅 44×44 无边框插件图标 + 绿色「已连接」`UiPill`。没有刷新/主机按钮。
+- [ ] 标题行：`会话` 24–26/700 + 右侧 `+ 新会话` 实心按钮（圆角 14、约 40 高、14/650）。
+- [ ] 工作区行：整宽下拉（38 高、圆角 12、13sp、panel+line）+ 38×38「…」按钮。
+- [ ] 分区头：`最近会话` 12–13/500 muted + 右侧 `按时间 ▾`（34 高、圆角 10、12sp）。
+- [ ] 会话列表：**平铺行 + 1px `line` 分隔**（不是卡片）：标题 15/600 单行；第二行工作区 12 muted + 右侧相对时间 12 muted；有运行态时第三行「运行中」12 muted；右侧 `›`；按压 `panel2`、当前项 `accentSoft`。
+- [ ] 底部导航：浮起 dock（左右 8–12 内缩、圆角 20–24、panel 半透明 + 阴影 + 顶部 1px line），3 项图标 24、文字 11，选中 `accentText`。
+- [ ] 次要操作统一进侧栏/「…」菜单，不再堆在首页。
+
+### 4.2 对话页（workflow-v8 新版）
+
+> 以 `D:/dsh-remote/ui-new-04-chat.png` 为准。
+
+- [ ] 顶部浮动条：左右 8–12 内缩、圆角 16–20、panel 半透明 + 阴影；`‹` 返回 icon-btn + 标题 15/600 单行 +「子代理」chip +「…」按钮（操作/刷新收进菜单）。
+- [ ] 工作区行：`📁 工作区 ›` 12 muted + 右侧「最新记录已同步 N 条」11 muted。
+- [ ] 助手消息：白色 panel 卡片（radius 14、padding 12×14、1px line），卡下 meta（复制/分享 + 「已知用量 … tok · 时间」11 muted）。
+- [ ] 用户消息：accent 气泡（radius 16、padding 10×14、onAccent、最大 90%），上方左侧「我」11 muted。
+- [ ] 工具调用：折叠行/小卡（13sp、codeBg 或 panel 底、左侧 `› ✦`），不是大卡片。
+- [ ] 输入区：浮动卡（左右/底部 8、radius 24、panel + 阴影 + 1px line）：状态行「● 运行中…」12sp + 「停止本轮」danger 胶囊（32 高）；textarea 无边框 15sp；底部 `指令/模型/脑力` chips（32 高、圆角 10）+ 主「排队发送」+ 次「插队发送」。
 
 ### 4.3 侧栏 / 更多 / 设置
+
+> 以 `D:/dsh-remote/ui-new-02-more.png` 为准：更多页是「分组标题 + 一张圆角容器里若干行」，行内左侧 36–40 的圆角图标块（`accentSoft` 底 + 图标）、标题 15/600、描述 12 muted、右侧 `›`，行间 1px `line`；不是每行一张独立卡片。
+
 - [x] 侧栏：rail 64 + 面板，已对齐；rail 实色、面板磨砂。
-- [ ] 更多页入口行改为 `.session-card` 规格（panel+line+radius 14、padding 12×13、标题 15/600、描述 12 muted、右侧 ›）。
-- [ ] 设置/关于/缓存等整页：页头 22–24/700 + 返回 icon-btn；分组标题用 section-head；行高 44–48、分隔 line。
-- [ ] 弹层（选择器/确认/预览）统一 radius 22、overlay 66%、阴影。
+- [ ] 更多页：`UiPageHead`（标题 24–26/700）；分组标题 `连接与工作`/`偏好与维护`（12–13/500 muted）；每组一张 `surface`+`line`+radius 16 的容器，内部行带 36–40 图标块、标题 15/600、描述 12 muted、`›`、行间 line。
+- [ ] 设置/关于/缓存等整页：页头 24/700 + 返回 `UiIconButton`；分组标题 `UiSectionHead`；行高 48–56、行内图标块 + 标题/描述、行间 line；不要再给每行单独大卡片。
+- [ ] 弹层（选择器/确认/预览）统一：底部 sheet 上圆角 20、`bg2`、把手 38×4、阴影；居中弹窗 overlay 66% + 轻模糊、卡片 max 460/82vh。
 
 ## 5. 非目标 / 后续
 - 底部导航的波浪 SVG 底（`.nav-wave`）先不做；用半透明底 + 顶部描边近似。
