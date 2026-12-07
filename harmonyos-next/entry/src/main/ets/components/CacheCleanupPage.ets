@@ -4,9 +4,9 @@ import type { CacheKind } from '../services/CacheUsageFormat';
 import { CacheClearKind, CacheClearResult, clearAll, clearHistory, clearImages, clearTemp,
   scanCacheUsage } from '../services/CacheUsage';
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiCard, UiChip, UiIconButton, UiPageHead, UiSectionHead } from './UiKit';
+import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiRow } from './UiKit';
 
-// 本地数据页：页头 + 合计卡 + 分类卡 + 清理行 + 确认面板（对齐 Web `.session-card` / `.setting-row` / `.sheet`）。
+// 本地数据页：页头 + 缓存分组 + 清理分组 + 底部确认面板（对齐 Android 新版「分组 + 行」与 Web `.setting-row` / `.sheet`）。
 @Component
 export struct CacheCleanupPage {
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
@@ -69,6 +69,12 @@ export struct CacheCleanupPage {
     return this.category(kind)?.entries ?? 0;
   }
 
+  private categorySymbol(kind: CacheKind): string {
+    if (kind === 'images') return 'camera';
+    if (kind === 'history') return 'clock';
+    return 'archivebox';
+  }
+
   private async clear(kind: CacheClearKind): Promise<void> {
     if (!this.interactive()) return;
     this.busy = true;
@@ -121,32 +127,6 @@ export struct CacheCleanupPage {
   }
 
   @Builder
-  private categoryRow(row: CacheCategoryUsage) {
-    Row({ space: 10 }) {
-      Column({ space: 3 }) {
-        Text(row.label).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
-        Text(row.entries + ' 项').fontSize(12).fontColor(palette(this.paletteId).muted)
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      Text(formatCacheSize(row.bytes)).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
-      Text('›').fontSize(20).fontColor(palette(this.paletteId).muted)
-    }.id('cache_row_' + row.kind).width('100%').alignItems(VerticalAlign.Center)
-  }
-
-  @Builder
-  private clearRow(label: string, id: string, enabled: boolean, kind: string) {
-    Row({ space: 10 }) {
-      Text(label).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-      Text('›').fontSize(20).fontColor(palette(this.paletteId).muted)
-    }.id(id).width('100%').padding({ left: 13, right: 13, top: 13, bottom: 13 })
-      .borderRadius(palette(this.paletteId).radius)
-      .backgroundColor(palette(this.paletteId).surface)
-      .border({ width: 1, color: palette(this.paletteId).line })
-      .opacity(enabled ? 1 : 0.45)
-      .enabled(enabled)
-      .onClick(() => this.confirming = kind)
-  }
-
-  @Builder
   private confirmSheet() {
     Column({ space: 10 }) {
       Row().width(38).height(4).borderRadius(2).backgroundColor(palette(this.paletteId).panel2)
@@ -171,39 +151,58 @@ export struct CacheCleanupPage {
       .shadow({ radius: 34, color: palette(this.paletteId).shadow, offsetY: -10, offsetX: 0 })
   }
 
+  // 合计 + 分类：一张容器，首行是合计，其余每个分类一行；分类行尾部显示占用大小。
   @Builder
   private totals() {
     if (this.snapshot) {
-      UiCard({ viewId: 'cache_total' }) {
-        Column({ space: 4 }) {
-          Text('本机缓存合计').fontSize(11).fontColor(palette(this.paletteId).muted).width('100%')
-          Text(formatCacheSize(this.snapshot.bytes)).id('cache_total_size').fontSize(30)
-            .fontWeight(700).fontColor(palette(this.paletteId).accentText).width('100%')
-          Text(this.snapshot.entries + ' 项').id('cache_total_entries').fontSize(12)
-            .fontColor(palette(this.paletteId).muted).width('100%')
-        }.width('100%').alignItems(HorizontalAlign.Start)
-      }
-      ForEach(this.snapshot.categories, (row: CacheCategoryUsage) => {
-        UiCard({ viewId: 'cache_category_' + row.kind }) {
-          this.categoryRow(row)
+      Column() {
+        UiGroupHead({ title: '本机缓存', viewId: 'cache_total' })
+        UiGroup({ viewId: 'cache_total_group' }) {
+          Row({ space: 8 }) {
+            Column({ space: 2 }) {
+              Text('合计').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
+              Text(this.snapshot.entries + ' 项').id('cache_total_entries').fontSize(12)
+                .fontColor(palette(this.paletteId).muted)
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+            Text(formatCacheSize(this.snapshot.bytes)).id('cache_total_size').fontSize(24)
+              .fontWeight(700).fontColor(palette(this.paletteId).accentText).maxLines(1)
+          }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            .alignItems(VerticalAlign.Center)
+          ForEach(this.snapshot.categories, (row: CacheCategoryUsage) => {
+            UiRow({ controlId: 'cache_row_' + row.kind, title: row.label, description: row.entries + ' 项',
+              symbol: this.categorySymbol(row.kind), first: false }) {
+              Text(formatCacheSize(row.bytes)).fontSize(13).fontColor(palette(this.paletteId).muted)
+                .maxLines(1)
+            }
+          }, (row: CacheCategoryUsage) => row.kind)
         }
-      }, (row: CacheCategoryUsage) => row.kind)
+      }.width('100%').alignItems(HorizontalAlign.Start)
     }
+  }
+
+  @Builder
+  private clearRow(label: string, controlId: string, enabled: boolean, kind: string, symbol: string, first: boolean) {
+    UiRow({ controlId: controlId, title: label, symbol: symbol, first: first, isEnabled: enabled,
+      onTap: () => this.confirming = kind })
   }
 
   @Builder
   private actions() {
     if (this.snapshot) {
-      Column({ space: 8 }) {
-        UiSectionHead({ title: '清理', viewId: 'cache_actions' })
-        this.clearRow('清理图片缓存', 'cache_clear_images', this.interactive() && this.entriesOf('images') > 0, 'images')
-        if (this.category('history')) {
-          this.clearRow('清理历史缓存', 'cache_clear_history',
-            this.interactive() && this.entriesOf('history') > 0, 'history')
+      Column({ space: 10 }) {
+        UiGroupHead({ title: '清理', viewId: 'cache_actions' })
+        UiGroup({ viewId: 'cache_actions_group' }) {
+          this.clearRow('清理图片缓存', 'cache_clear_images',
+            this.interactive() && this.entriesOf('images') > 0, 'images', 'camera', true)
+          if (this.category('history')) {
+            this.clearRow('清理历史缓存', 'cache_clear_history',
+              this.interactive() && this.entriesOf('history') > 0, 'history', 'clock', false)
+          }
+          this.clearRow('清理临时文件', 'cache_clear_temp', this.interactive() && this.entriesOf('temp') > 0,
+            'temp', 'archivebox', !this.category('history'))
+          this.clearRow('清理全部缓存', 'cache_clear_all',
+            this.interactive() && (this.snapshot?.entries ?? 0) > 0, 'all', 'trash', false)
         }
-        this.clearRow('清理临时文件', 'cache_clear_temp', this.interactive() && this.entriesOf('temp') > 0, 'temp')
-        this.clearRow('清理全部缓存', 'cache_clear_all',
-          this.interactive() && (this.snapshot?.entries ?? 0) > 0, 'all')
         Text('清理只删除本机缓存，保留已保存主机、连接凭据、偏好与当前草稿。进行中的下载或上传可能中断。')
           .fontSize(12).fontColor(palette(this.paletteId).textDisabled).width('100%')
         if (this.confirming) this.confirmSheet()
@@ -213,7 +212,7 @@ export struct CacheCleanupPage {
 
   build() {
     Scroll() {
-      Column({ space: 10 }) {
+      Column({ space: 14 }) {
         this.header()
         if (this.loading && !this.snapshot) {
           Text('正在读取本机缓存…').id('cache_loading').fontSize(12)

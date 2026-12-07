@@ -1,7 +1,7 @@
 'use strict'
 
 const assert = require('node:assert/strict')
-const { readFileSync } = require('node:fs')
+const { readFileSync, existsSync } = require('node:fs')
 const { stripTypeScriptTypes } = require('node:module')
 const { join } = require('node:path')
 const test = require('node:test')
@@ -111,7 +111,7 @@ test('Index.ets restores, applies and persists the selected skin without restart
   assert.match(page, /animateTo\(\{ duration: 220, curve: Curve\.EaseOut \}/)
   assert.ok(count(page, 'validPalette(') >= 2, 'both startup and selection go through validPalette')
   assert.match(page, /AppearancePage\(\{ onExit: \(\) => this\.closeAppearance\(\),/)
-  assert.match(page, /\.id\(APPEARANCE_ENTRY\.controlId\)/)
+  assert.match(page, /controlId: APPEARANCE_ENTRY\.controlId/, '外观行由 UiRow 透传 control id')
   assert.match(page, /this\.openMoreEntry\('appearance'\)/)
 })
 
@@ -147,6 +147,31 @@ test('the tab bar, wide rail, chat header and composer use frosted translucent s
   assert.match(conversation, /\.placeholderColor\(palette\(this\.paletteId\)\.muted\)/)
 })
 
+test('the bottom dock uses the skin nav artwork and falls back to sys.symbol', async () => {
+  const appearance = await loadAppearance()
+  const rawRoot = join(project, 'entry/src/main/resources/rawfile/skins')
+  const withNav = appearance.SKINS.filter(skin => appearance.skinFinish(skin.id).nav)
+  assert.equal(withNav.length, 8, 'fish/logistics/penguin/penguin-night/bocchi/nijika/ryo/kita ship nav art')
+  for (const skin of withNav) {
+    const nav = appearance.skinFinish(skin.id).nav
+    assert.equal(nav.length, 3, `${skin.id} needs 会话/文件/更多 三张图标`)
+    for (const name of nav) {
+      assert.match(name, /\.(png|svg)$/)
+      assert.ok(existsSync(join(rawRoot, name)), `${skin.id} nav asset ${name} must exist`)
+    }
+  }
+  const tabBar = page.slice(page.indexOf('private primaryTabBar()'), page.indexOf('private primaryRail()'))
+  assert.match(page, /private primaryTabNavIcon\(index: number\): string \{[\s\S]{0,260}?skinFinish\(this\.paletteId\)/,
+    'the dock reads the skin finish')
+  assert.match(tabBar, /this\.primaryTabNavIcon\(index\)/, 'the dock asks for the skin nav artwork per entry')
+  assert.match(tabBar, /Image\(\$rawfile\('skins\/' \+ this\.primaryTabNavIcon\(index\)\)\)/)
+  assert.match(tabBar, /SymbolGlyph\(\$r\('sys\.symbol\.' \+ this\.primaryTabSymbol\(entry\.key\)\)\)/,
+    'skins without nav art keep sys.symbol icons')
+  assert.match(tabBar, /\.opacity\(this\.primaryTab === entry\.key \? 1 : 0\.72\)/)
+  assert.match(tabBar, /\.scale\(\{ x: this\.primaryTab === entry\.key \? 1\.06 : 1,/)
+  assert.match(page, /private primaryTabNavIcon\(index: number\): string \{[\s\S]{0,260}?finish\.nav\[index\]/)
+})
+
 test('entry switches and new rows use restrained native animations', () => {
   assert.match(page, /animateTo\(\{ duration: 200, curve: Curve\.EaseOut \}, \(\) => this\.selectPrimaryTab\(entry\)\)/)
   assert.match(page, /TransitionEffect\.OPACITY\.combine\(TransitionEffect\.translate/)
@@ -160,7 +185,10 @@ test('the appearance page exposes stable uitest ids and its own skin backdrop', 
   assert.match(appearancePage, /\.id\('appearance_page'\)/)
   assert.match(appearancePage, /\.id\('appearance_skin_' \+ skin\.id\)/)
   assert.match(appearancePage, /SkinBackdrop\(\{ skinId: this\.paletteId/)
-  assert.match(appearancePage, /ForEach\(SKINS, \(skin: Skin\) =>/)
+  // 皮肤行改为一张分组容器里的分隔行（需要 index 控制首行不画分隔线），其余语义不变。
+  assert.match(appearancePage, /ForEach\(SKINS, \(skin: Skin, index: number\) =>/)
+  assert.match(appearancePage, /UiGroup\(\{ viewId: 'appearance_skins' \}\)/)
+  assert.match(appearancePage, /UiGroupHead\(\{ title: '皮肤 · ' \+ SKINS\.length \+ ' 套'/)
   assert.match(appearancePage, /palette\(this\.paletteId\)\./)
   assert.match(page, /AppearancePage\(\{/)
 })
@@ -216,7 +244,7 @@ test('the session drawer reuses the skin tokens, keeps unique ids and closes on 
   assert.match(drawer, /ForEach\(this\.sidebarRailMiddle\(\), \(rail: SidebarRailDef\) =>/)
   assert.match(drawer, /\.id\(rail\.controlId\)/)
   assert.match(drawer, /ForEach\(SIDEBAR_GROUPS, \(group: SidebarGroupDef\) =>/)
-  assert.match(drawer, /\.id\(entry\.controlId\)/)
+  assert.match(drawer, /controlId: entry\.controlId/)
   assert.match(drawer, /\.width\(SIDEBAR_RAIL_WIDTH\)/)
   assert.match(drawer, /\.constraintSize\(\{ maxWidth: SIDEBAR_SLIDE_DISTANCE \}\)/)
   assert.match(drawer, /\.backgroundColor\(palette\(this\.paletteId\)\.surface\)/)

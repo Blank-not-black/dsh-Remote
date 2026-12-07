@@ -5,9 +5,9 @@ import { Gateway } from '../services/Gateway';
 import { InstalledApp, PROJECT_RELEASES, ReleaseStatus, harmonyReleaseStatus, releaseStatusText } from '../services/AppRelease';
 import { copyDeviceText } from '../services/Clipboard';
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiCard, UiChip, UiIconButton, UiPageHead, UiPrimaryButton, UiSectionHead } from './UiKit';
+import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton, UiRow } from './UiKit';
 
-// 关于页：页头 + 版本卡 + 本地数据入口 + 更新检查，版式对齐 Web `.mobile-page-head` / `.session-card`。
+// 关于页：页头 + 版本分组 + 本地数据分组 + 更新分组，版式对齐 Android 新版「分组标题 + 一张容器 + 行」。
 @Component
 export struct AppAboutPage {
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
@@ -91,18 +91,43 @@ export struct AppAboutPage {
     Row({ space: 10 }) {
       UiIconButton({ label: '←', viewId: 'app_about_back', onTap: this.onExit }).id('close_app_about')
       Column() {
-        UiPageHead({ title: '关于 DSH Remote', subtitle: '版本、发布与本地数据', viewId: 'app_about' })
+        UiPageHead({ title: '关于', subtitle: '版本、发布与本地数据', viewId: 'app_about' })
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
     }.width('100%').alignItems(VerticalAlign.Center)
   }
 
   @Builder
-  private installedCard() {
-    Column({ space: 6 }) {
-      Text('鸿蒙客户端 ' + (this.installed?.version ?? '')).id('installed_app_version')
-        .fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
-      Text('版本码 ' + (this.installed?.versionCode ?? '') + ' · 系统 API ' + (this.installed?.apiLevel ?? ''))
-        .id('installed_app_build').fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
+  private versionGroup() {
+    Column() {
+      UiGroupHead({ title: '版本', viewId: 'app_about_version_head' })
+      UiGroup({ viewId: 'app_about_version_group' }) {
+        if (this.installed) {
+          UiRow({ controlId: 'app_about_installed_version', title: '鸿蒙客户端', symbol: 'info_circle',
+            first: true }) {
+            Text(this.installed?.version ?? '').id('installed_app_version').fontSize(13)
+              .fontColor(palette(this.paletteId).muted).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          UiRow({ controlId: 'app_about_installed_build', title: '版本码与系统 API', symbol: 'doc_text',
+            first: false }) {
+            Text((this.installed?.versionCode ?? '') + ' · API ' + (this.installed?.apiLevel ?? ''))
+              .id('installed_app_build').fontSize(13).fontColor(palette(this.paletteId).muted).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private localDataGroup() {
+    Column() {
+      UiGroupHead({ title: '本地数据', viewId: 'app_about_local' })
+      UiGroup({ viewId: 'app_about_cache' }) {
+        UiRow({ controlId: 'open_cache_cleanup', title: '缓存与历史数据',
+          description: '查看并清理本机的图片、历史与临时缓存。', symbol: 'externaldrive', first: true,
+          onTap: this.onOpenCache })
+      }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
@@ -121,47 +146,43 @@ export struct AppAboutPage {
     }.width('100%')
   }
 
+  @Builder
+  private updateGroup() {
+    Column({ space: 8 }) {
+      UiGroupHead({ title: '更新', viewId: 'app_about_update' })
+      UiPrimaryButton({ label: this.checking ? '检查中…' : '检查鸿蒙更新', viewId: 'app_about_check',
+        isEnabled: !!this.installed && !!this.connection && !this.checking,
+        onTap: () => { void this.checkUpdates(); } }).id('check_harmonyos_update').width('100%')
+      if (!this.connection) {
+        Text('连接主机后可读取发布清单。').fontSize(12).fontColor(palette(this.paletteId).muted)
+      }
+      if (this.status) {
+        Text(this.status).id('harmonyos_update_status').fontSize(13)
+          .fontColor(palette(this.paletteId).ink).width('100%')
+      }
+      if (this.result?.state === 'available' && this.result.release) {
+        UiGroup({ viewId: 'app_about_release' }) {
+          Column({ space: 8 }) {
+            Text(this.result.release.notes).fontSize(13).fontColor(palette(this.paletteId).ink).width('100%')
+            Text(this.result.release.assetName).fontSize(11)
+              .fontColor(palette(this.paletteId).muted).width('100%')
+            this.updateActions()
+          }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        }
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
   build() {
     Scroll() {
-      Column({ space: 8 }) {
+      Column({ space: 14 }) {
         this.header()
-          if (this.installed) {
-            UiCard({ viewId: 'app_about_installed' }) {
-              this.installedCard()
-            }
-          }
-          UiSectionHead({ title: '本地数据', viewId: 'app_about_local' })
-          UiCard({ viewId: 'app_about_cache' }) {
-            Column({ space: 8 }) {
-              Text('查看并清理本机的图片、历史与临时缓存。').fontSize(12)
-                .fontColor(palette(this.paletteId).muted).width('100%')
-              UiChip({ label: '打开本地数据', viewId: 'app_about_open_cache', onTap: this.onOpenCache })
-                .id('open_cache_cleanup')
-            }.width('100%').alignItems(HorizontalAlign.Start)
-          }
-          UiSectionHead({ title: '更新', viewId: 'app_about_update' })
-          UiPrimaryButton({ label: this.checking ? '检查中…' : '检查鸿蒙更新', viewId: 'app_about_check',
-            isEnabled: !!this.installed && !!this.connection && !this.checking,
-            onTap: () => { void this.checkUpdates(); } }).id('check_harmonyos_update').width('100%')
-          if (!this.connection) {
-            Text('连接主机后可读取发布清单。').fontSize(12).fontColor(palette(this.paletteId).muted)
-          }
-          if (this.status) {
-            Text(this.status).id('harmonyos_update_status').fontSize(13)
-              .fontColor(palette(this.paletteId).ink).width('100%')
-          }
-          if (this.result?.state === 'available' && this.result.release) {
-            UiCard({ viewId: 'app_about_release' }) {
-              Column({ space: 6 }) {
-                Text(this.result.release.notes).fontSize(13).fontColor(palette(this.paletteId).ink).width('100%')
-                Text(this.result.release.assetName).fontSize(11)
-                  .fontColor(palette(this.paletteId).muted).width('100%')
-                this.updateActions()
-              }.width('100%').alignItems(HorizontalAlign.Start)
-            }
-          }
-        }.width('100%').constraintSize({ maxWidth: 680 }).padding({ left: 16, right: 16, top: 12, bottom: 24 })
-          .alignItems(HorizontalAlign.Start)
+        this.versionGroup()
+        this.localDataGroup()
+        this.updateGroup()
+      }.width('100%').constraintSize({ maxWidth: 680 })
+        .padding({ left: 16, right: 16, top: 12, bottom: 24 })
+        .alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top).id('app_about_page')
   }
 }

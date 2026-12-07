@@ -11,7 +11,7 @@ import { MarkdownView } from './MarkdownView';
 import { previewImageBytes } from '../services/ChatImages';
 import { BackgroundFileTransfer, FileTransferKind, FileTransferSupport, transferSupportLabel } from '../services/BackgroundFileTransfer';
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiChip, UiIconButton, UiPageHead, UiPrimaryButton } from './UiKit';
+import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton, UiRow } from './UiKit';
 
 const DELIVERY_IMAGE_BYTES = 8 * 1024 * 1024;
 
@@ -56,9 +56,12 @@ export struct HostFilesPage {
   private upload?: FileUpload;
   private backgroundTransfer?: BackgroundFileTransfer;
   private generation: number = 0;
+  // 打开文件页时带进来的工作目录（会话 cwd / 工作区目录），页头「DSH 工作区」段用它跳转。
+  private workspaceRoot: string = '';
 
   aboutToAppear(): void {
     this.active = true;
+    this.workspaceRoot = this.initialPath;
     if (this.initialFile) {
       const file: HostFileSelection = { path: this.initialFile.path, name: this.initialFile.name };
       void this.openFile(file);
@@ -417,80 +420,259 @@ export struct HostFilesPage {
     }
   }
 
+  // 收件箱：鸿蒙端把交付文件展示在会话卡片里，本页只在「交付文件」模式（initialFile）下
+  // 知道收件箱目标，入口打开该交付文件所在目录；普通浏览模式下禁用，不伪造新服务。
+  private inboxAvailable(): boolean {
+    return this.initialFile !== undefined;
+  }
+
+  private inboxDirectory(): string {
+    const path = this.initialFile?.path ?? '';
+    const index = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+    return index > 0 ? path.slice(0, index) : '';
+  }
+
+  private async openInbox(): Promise<void> {
+    if (!this.inboxAvailable() || this.loading) return;
+    this.generation++;
+    this.reader?.close();
+    this.selected = undefined;
+    this.preview = undefined;
+    this.clearPicture();
+    this.clearStage();
+    this.message = '';
+    await this.openDirectory(this.inboxDirectory(), []);
+  }
+
+  private comparable(path: string): string {
+    return this.directory?.separator === '\\' ? path.toLowerCase() : path;
+  }
+
+  private within(path: string, root: string): boolean {
+    const separator = this.directory?.separator ?? '/';
+    const normalized = root.endsWith('/') || root.endsWith('\\') ? root.slice(0, -1) : root;
+    const target = this.comparable(path);
+    const base = this.comparable(normalized);
+    return target === base || target.startsWith(base + separator);
+  }
+
+  private workspaceActive(): boolean {
+    const directory = this.directory;
+    if (!directory || this.workspaceRoot === '') return false;
+    return this.comparable(directory.path) === this.comparable(this.workspaceRoot);
+  }
+
+  // 「文件根目录 — <路径>」：优先显示当前目录所属的允许根，否则回退到当前路径。
+  private rootLabel(): string {
+    const directory = this.directory;
+    if (!directory) return '主机默认目录';
+    let best = '';
+    for (const root of directory.roots) {
+      if (!this.within(directory.path, root)) continue;
+      if (root.length > best.length) best = root;
+    }
+    return best || directory.path;
+  }
+
+  private dateText(ms: number): string {
+    const date = new Date(ms);
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return date.getFullYear() + '-' + month + '-' + day;
+  }
+
+  private entryDescription(entry: HostFileEntry): string {
+    if (entry.type === 'dir') {
+      return entry.mtimeMs === undefined ? '目录' : '目录 · ' + this.dateText(entry.mtimeMs);
+    }
+    return '文件 · ' + fileSizeText(entry.size);
+  }
+
   @Builder
-  private folder() {
-    if (this.directory) {
-      Text(this.directory.path).id('host_directory_path').fontSize(14).fontColor(palette(this.paletteId).muted)
-        .wordBreak(WordBreak.BREAK_ALL).width('100%')
-      if (this.uploadName) {
-        this.uploadPanel()
-      } else {
-        this.directoryList()
+  private header() {
+    Row({ space: 10 }) {
+      UiIconButton({ label: '←', viewId: 'host_files_back_icon', isEnabled: !this.exporting,
+        onTap: () => this.back() }).id('host_files_back')
+      Column() {
+        UiPageHead({ title: this.pickingDirectory ? '选择主机目录' : this.initialFile ? '交付文件' : '文件',
+          subtitle: this.pickingDirectory ? '逐级进入主机目录后选用' : '浏览主机文件、预览并下载到设备',
+          viewId: 'host_files' }) {
+          UiChip({ label: '收件箱', viewId: 'host_files_inbox_chip',
+            isEnabled: this.inboxAvailable() && !this.loading,
+            onTap: () => { void this.openInbox(); } }).id('host_files_inbox')
+        }
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%').alignItems(VerticalAlign.Center)
+  }
+
+  // 两段选择条：左「DSH 工作区」回到打开文件页时的工作目录，右「文件根目录 — 路径 ▾」展开可用目录。
+  @Builder
+  private scopeSegment(label: string, current: boolean, controlId: string, symbol: string, enabled: boolean,
+    onTap: () => void) {
+    Row({ space: 6 }) {
+      Text(label).fontSize(12).fontWeight(current ? 600 : 500)
+        .fontColor(current ? palette(this.paletteId).accentText : palette(this.paletteId).ink)
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+      if (symbol !== '') {
+        SymbolGlyph($r('sys.symbol.' + symbol)).fontSize(12)
+          .fontColor([current ? palette(this.paletteId).accentText : palette(this.paletteId).muted])
       }
+    }
+    .layoutWeight(1).height(38).padding({ left: 12, right: 12 })
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor(current ? palette(this.paletteId).accentSoft : Color.Transparent)
+    .id(controlId)
+    .enabled(enabled)
+    .opacity(enabled ? 1 : 0.45)
+    .onClick(onTap)
+  }
+
+  @Builder
+  private scopeBar() {
+    Row() {
+      if (!this.pickingDirectory) {
+        this.scopeSegment('DSH 工作区', this.workspaceActive(), 'host_files_scope_workspace', '',
+          this.workspaceRoot !== '' && !this.loading, () => {
+            this.rootsVisible = false;
+            void this.openDirectory(this.workspaceRoot, []);
+          })
+        Row().width(1).height(20).backgroundColor(palette(this.paletteId).line)
+      }
+      this.scopeSegment('文件根目录 — ' + this.rootLabel(), this.rootsVisible, 'host_files_roots',
+        this.rootsVisible ? 'chevron_up' : 'chevron_down', !this.loading,
+        () => this.rootsVisible = !this.rootsVisible)
+    }
+    .width('100%').height(38)
+    .borderRadius(10)
+    .backgroundColor(palette(this.paletteId).surface)
+    .border({ width: 1, color: palette(this.paletteId).line })
+    .clip(true)
+  }
+
+  // 路径行：‹ 返回上一级 + 当前路径（bg2 底、圆角 9、单行省略）+ 刷新。
+  @Builder
+  private pathRow() {
+    Row({ space: 8 }) {
+      UiIconButton({ symbol: 'chevron_left', viewId: 'host_files_up_icon',
+        isEnabled: !!this.parent() && !this.loading, onTap: () => this.up() }).id('host_files_up')
+      Row() {
+        Text(this.directory?.path ?? '主机默认目录').id('host_directory_path')
+          .fontSize(12.5).fontColor(palette(this.paletteId).muted).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+      }
+      .layoutWeight(1).height(34).padding({ left: 10, right: 10 })
+      .borderRadius(9).backgroundColor(palette(this.paletteId).bg2)
+      .alignItems(VerticalAlign.Center)
+      UiIconButton({ symbol: 'arrow_clockwise', viewId: 'host_files_refresh_icon', isEnabled: !this.loading,
+        onTap: () => { void this.openDirectory(this.directory?.path ?? '', this.parents); } })
+        .id('host_files_refresh')
+    }.width('100%').alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  private actionButton(label: string, controlId: string, enabled: boolean, onTap: () => void) {
+    Button(label).type(ButtonType.Normal).width('100%').height(44).borderRadius(12)
+      .fontSize(14).fontWeight(FontWeight.Medium)
+      .fontColor(palette(this.paletteId).accentText)
+      .backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
+      .enabled(enabled).opacity(enabled ? 1 : 0.45)
+      .id(controlId)
+      .onClick(onTap)
+  }
+
+  // 按钮行：两个同宽 44 高 / 圆角 12 的 chip。普通模式「工作区目录 / 上传」，
+  // 目录选用模式只保留「选用此目录」（这是工作区管理页发起的另一条流程）。
+  @Builder
+  private actionRow() {
+    if (this.pickingDirectory) {
+      UiPrimaryButton({ label: '选用此目录', viewId: 'host_files_choose_directory', isEnabled: !this.loading,
+        onTap: () => { if (this.directory) this.onChooseDirectory(this.directory.path); } })
+        .id('choose_workspace_directory').width('100%')
     } else {
-      this.status()
-      if (this.loading) {
-        Text('正在读取目录…').fontSize(14).fontColor(palette(this.paletteId).muted)
-      } else {
-        Button('重试').type(ButtonType.Normal).onClick(() => { void this.openDirectory('', []); })
-      }
+      Row({ space: 10 }) {
+        Column() {
+          this.actionButton('工作区目录', 'host_files_workspace',
+            this.workspaceRoot !== '' && !this.loading, () => {
+              this.rootsVisible = false;
+              void this.openDirectory(this.workspaceRoot, []);
+            })
+        }.layoutWeight(1)
+        Column() {
+          this.actionButton('上传', 'pick_host_upload', !this.loading && !this.uploadPicker,
+            () => { void this.pickUpload(); })
+        }.layoutWeight(1)
+      }.width('100%')
     }
   }
 
   @Builder
-  private directoryList() {
+  private folder() {
     if (this.directory) {
-      Row({ space: 8 }) {
-        if (this.parent()) {
-          UiChip({ label: '上一级', viewId: 'host_files_up_chip', isEnabled: !this.loading,
-            onTap: () => this.up() }).id('host_files_up')
+      this.scopeBar()
+      this.pathRow()
+      if (this.uploadName) {
+        this.uploadPanel()
+      } else {
+        this.actionRow()
+        this.status()
+        if (this.loading) {
+          Text('正在读取目录…').fontSize(13).fontColor(palette(this.paletteId).muted)
+        } else if (this.rootsVisible) {
+          this.rootList()
+        } else {
+          this.entryList()
         }
-        if (this.directory.roots.length) {
-          UiChip({ label: this.rootsVisible ? '目录内容' : '可用目录', viewId: 'host_files_roots_chip',
-            isEnabled: !this.loading, onTap: () => this.rootsVisible = !this.rootsVisible }).id('host_files_roots')
-        }
-        UiChip({ label: '刷新', viewId: 'host_files_refresh_chip', isEnabled: !this.loading,
-          onTap: () => { void this.openDirectory(this.directory?.path ?? '', this.parents); } })
-          .id('host_files_refresh')
-      }.width('100%')
-      if (!this.rootsVisible && this.pickingDirectory) {
-        UiPrimaryButton({ label: '选用此目录', viewId: 'host_files_choose_directory', isEnabled: !this.loading,
-          onTap: () => { if (this.directory) this.onChooseDirectory(this.directory.path); } })
-          .id('choose_workspace_directory').width('100%')
-      } else if (!this.rootsVisible) {
-        UiChip({ label: '选择上传文件', viewId: 'host_files_pick_upload',
-          isEnabled: !this.loading && !this.uploadPicker, onTap: () => { void this.pickUpload(); } })
-          .id('pick_host_upload')
       }
+    } else {
       this.status()
       if (this.loading) {
-        Text('正在读取目录…').fontSize(14).fontColor(palette(this.paletteId).muted)
-      } else if (this.rootsVisible) {
-        List({ space: 8 }) {
-          ForEach(this.directory.roots, (root: string) => {
-            ListItem() {
-              Button(root).type(ButtonType.Normal).width('100%').onClick(() => { void this.openDirectory(root, []); })
-            }
-          }, (root: string) => root)
-        }.layoutWeight(1).width('100%')
+        Text('正在读取目录…').fontSize(13).fontColor(palette(this.paletteId).muted)
       } else {
-        if (!this.directory.entries.some(entry => !this.pickingDirectory || entry.type === 'dir')) {
-          Text(this.pickingDirectory ? '没有子目录。' : '此目录为空。').fontSize(14).fontColor(palette(this.paletteId).muted)
-        }
-        List({ space: 8 }) {
-          ForEach(this.directory.entries.filter(entry => !this.pickingDirectory || entry.type === 'dir'), (entry: HostFileEntry) => {
+        Button('重试').type(ButtonType.Normal).height(44).borderRadius(12)
+          .onClick(() => { void this.openDirectory('', []); })
+      }
+    }
+  }
+
+  // 一个分组容器 + 若干行：目录/文件图标、名称、`目录 · 日期` 或 `文件 · 大小`、尾部 ›。
+  @Builder
+  private entryList() {
+    if (this.directory) {
+      if (!this.directory.entries.some(entry => !this.pickingDirectory || entry.type === 'dir')) {
+        Text(this.pickingDirectory ? '没有子目录。' : '此目录为空。').fontSize(13)
+          .fontColor(palette(this.paletteId).muted).width('100%')
+      }
+      List() {
+        ForEach(this.directory.entries.filter(entry => !this.pickingDirectory || entry.type === 'dir'),
+          (entry: HostFileEntry, index: number) => {
             ListItem() {
-              Row({ space: 12 }) {
-                Text(entry.name).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
-                  .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-                Text(entry.type === 'dir' ? '目录 ›' : fileSizeText(entry.size))
-                  .fontSize(13).fontColor(palette(this.paletteId).muted)
-              }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
-                .border({ width: 1, color: palette(this.paletteId).line })
-                .onClick(() => { void this.openEntry(entry); })
+              UiRow({ controlId: 'host_file_row_' + index, title: entry.name,
+                description: this.entryDescription(entry),
+                symbol: entry.type === 'dir' ? 'folder' : 'doc_text', first: index === 0,
+                onTap: () => { void this.openEntry(entry); } })
             }
           }, (entry: HostFileEntry) => entry.path + ':' + entry.type + ':' + entry.size + ':' + (entry.mtimeMs ?? ''))
-        }.layoutWeight(1).width('100%')
+      }
+      .width('100%').layoutWeight(1)
+      .borderRadius(16)
+      .backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
+      .clip(true)
+      .scrollBar(BarState.Off)
+    }
+  }
+
+  @Builder
+  private rootList() {
+    if (this.directory) {
+      UiGroupHead({ title: '可用目录', viewId: 'host_files_roots_head' })
+      UiGroup({ viewId: 'host_files_roots_group' }) {
+        ForEach(this.directory.roots, (root: string, index: number) => {
+          UiRow({ controlId: 'host_files_root_' + index, title: root, description: '主机允许浏览的目录',
+            symbol: 'externaldrive', first: index === 0,
+            onTap: () => { void this.openDirectory(root, []); } })
+        }, (root: string) => root)
       }
     }
   }
@@ -545,18 +727,6 @@ export struct HostFilesPage {
         }.width('100%').layoutWeight(1).align(Alignment.Top)
       }
     }
-  }
-
-  @Builder
-  private header() {
-    Row({ space: 10 }) {
-      UiIconButton({ label: '←', viewId: 'host_files_back_icon', isEnabled: !this.exporting,
-        onTap: () => this.back() }).id('host_files_back')
-      Column() {
-        UiPageHead({ title: this.pickingDirectory ? '选择主机目录' : this.initialFile ? '交付文件' : '主机文件',
-          subtitle: '浏览主机文件、预览并下载到设备', viewId: 'host_files' })
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-    }.width('100%').alignItems(VerticalAlign.Center)
   }
 
   build() {

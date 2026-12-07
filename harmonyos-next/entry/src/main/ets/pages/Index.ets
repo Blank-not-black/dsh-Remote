@@ -78,7 +78,6 @@ import { BranchMarker, BranchPoint, ForkReceiptReference, TurnBranches, TurnResu
 import { TurnResultBar } from '../components/TurnResultBar';
 import { TurnChangesPage } from '../components/TurnChangesPage';
 import { TurnChange, mergeTurnChanges, turnChange } from '../services/TurnChanges';
-import { HandoffCard } from '../components/HandoffCard';
 import { HandoffPointer, freshHandoff, handoffEligible, handoffKey, handoffPublication } from '../services/Handoff';
 import { DeliveredFile, DeliveryDirectory, DeliveryNotice, deliveryDirectory, deliveryNotice, deliveryTarget,
   distinctDeliveries } from '../services/Deliverables';
@@ -95,13 +94,13 @@ import { EMPTY_NOTICE, ONBOARDING_STEPS, OnboardingLive, OnboardingNotice, Onboa
   entryVisible, noticeSent, pauseProgress, restartCopy, skipAllProgress, startProgress, statusText,
   stepReady } from '../services/Onboarding';
 import { OnboardingStore } from '../services/OnboardingStore';
-import { CONTROL_HEIGHT, FONT, PALETTE_KEY, SPACE, findSkin, palette, validPalette } from '../services/Appearance';
+import { CONTROL_HEIGHT, FONT, PALETTE_KEY, SPACE, findSkin, palette, skinFinish, validPalette } from '../services/Appearance';
 
 import { AppearanceStore } from '../services/AppearanceStore';
 import { AppearancePage } from '../components/AppearancePage';
 import { SkinBackdrop } from '../components/SkinBackdrop';
 // 与 Web 端一一对应的基础件（docs/harmonyos-ui-parity.md 第 2 节）。
-import { UiChip, UiIconButton, UiPageHead, UiPill, UiSectionHead } from '../components/UiKit';
+import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPill, UiRow, UiSectionHead } from '../components/UiKit';
 
 interface Message extends SearchableMessage {
   user: boolean;
@@ -2463,6 +2462,14 @@ struct Index {
     return 'square_grid_2x2';
   }
 
+  // 有 nav 素材的皮肤（fish/penguin/bocchi 等）在底部 dock 用整套皮肤图标；
+  // 其余皮肤（default/dark/light/neutral/mono/miku）返回空串，回退到上面的 sys.symbol。
+  private primaryTabNavIcon(index: number): string {
+    const finish = skinFinish(this.paletteId);
+    if (!finish || !finish.nav) return '';
+    return index >= 0 && index < finish.nav.length ? finish.nav[index] : '';
+  }
+
   // 会话卡第三行：工作区名（与侧栏「最近」同一判据），没有则退回 cwd 末段。
   private sessionWorkspaceLabel(session: Session): string {
     const workspace = this.catalogWorkspaces.find((item: Workspace): boolean =>
@@ -3529,6 +3536,35 @@ struct Index {
     const context: MoreEntryContext = { connected: this.connected && this.gateway !== undefined,
       hostReady: this.activeHostId !== '', sending: this.sending || this.sendUncertain };
     return moreEntryEnabled(entry, context);
+  }
+
+  // 更多页行内图标：全部取本机 SDK sys.symbol 里真实存在的名字。
+  // 语义上想用的 desktopcomputer / chart_bar / clock_arrow_circlepath / bubble_left_and_bubble_right
+  // 在当前 SDK 里没有，改用 desktop / doc_text / clock / text_bubble_left_2；
+  // tests/harmonyos-nav3.test.js 会读 SDK 符号表逐个核对。
+  private moreEntrySymbol(key: string): string {
+    switch (key) {
+      case 'connection':
+        return 'desktop';
+      case 'usage':
+        return 'doc_text';
+      case 'workspace':
+        return 'folder_badge_plus';
+      case 'schedule':
+        return 'clock';
+      case 'plugins':
+        return 'square_grid_2x2';
+      case 'community':
+        return 'text_bubble_left_2';
+      case 'notifications':
+        return 'bell';
+      case 'about':
+        return 'info_circle';
+      case 'appearance':
+        return 'paintbrush';
+      default:
+        return '';
+    }
   }
 
   // 更多页沿用收敛前的页面与路由，只把入口收拢到一处。
@@ -5557,19 +5593,8 @@ struct Index {
           .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).padding({ left: 4, top: 8 })
       }
       // 会话列表：一张 panel 包住平铺行，行间 1px line。
+      // 跨设备接续指针仍由网关保存并在进出会话时读取/发布，但客户端暂不在首页展示接续卡。
       List({ space: 0 }) {
-        if (this.canOpenHandoff() && this.handoff && this.handoffSession(this.handoff)) {
-          ListItem() {
-            HandoffCard({ pointer: this.handoff, title: this.handoffTitle(), opening: this.handoffOpening,
-              onOpen: (pointer: HandoffPointer) => { void this.openHandoff(pointer); },
-              onDismiss: (pointer: HandoffPointer) => this.dismissHandoff(pointer) })
-          }
-        }
-        if (this.canOpenHandoff() && this.handoffNotice) {
-          ListItem() {
-            Text(this.handoffNotice).id('handoff_notice').fontSize(14).fontColor(palette(this.paletteId).muted)
-          }
-        }
         ForEach(this.catalogRows(), (row: CatalogRow) => {
           ListItem() {
             if (row.session) {
@@ -6284,11 +6309,23 @@ struct Index {
   private primaryTabBar() {
     Column() {
       Row() {
-        ForEach(PRIMARY_ENTRIES, (entry: PrimaryEntryDef) => {
+        ForEach(PRIMARY_ENTRIES, (entry: PrimaryEntryDef, index: number) => {
           Column({ space: 3 }) {
-            SymbolGlyph($r('sys.symbol.' + this.primaryTabSymbol(entry.key))).fontSize(24)
-              .fontColor([this.primaryTab === entry.key ? palette(this.paletteId).navAccent :
-                palette(this.paletteId).navInk])
+            // 皮肤自带 nav 素材时用整套角色图标（图片本身带颜色，仅用透明度/缩放强调选中）；
+            // 没有 nav 素材的皮肤沿用 24sp 的 sys.symbol 图标。
+            if (this.primaryTabNavIcon(index) !== '') {
+              Image($rawfile('skins/' + this.primaryTabNavIcon(index)))
+                .width(24)
+                .height(24)
+                .objectFit(ImageFit.Contain)
+                .opacity(this.primaryTab === entry.key ? 1 : 0.72)
+                .scale({ x: this.primaryTab === entry.key ? 1.06 : 1, y: this.primaryTab === entry.key ? 1.06 : 1 })
+                .animation({ duration: 180, curve: Curve.EaseOut })
+            } else {
+              SymbolGlyph($r('sys.symbol.' + this.primaryTabSymbol(entry.key))).fontSize(24)
+                .fontColor([this.primaryTab === entry.key ? palette(this.paletteId).navAccent :
+                  palette(this.paletteId).navInk])
+            }
             Text(entry.label).fontSize(11)
               .fontWeight(this.primaryTab === entry.key ? FontWeight.Medium : FontWeight.Normal)
               .fontColor(this.primaryTab === entry.key ? palette(this.paletteId).navAccent :
@@ -6346,51 +6383,41 @@ struct Index {
     }
   }
 
+  // 更多页（Android 新版）：页头 +「分组标题 + 一张圆角容器 + 行内图标」，不再每行一张独立卡片。
   @Builder
   private moreEntry() {
     Scroll() {
       Column({ space: 14 }) {
-        Row({ space: 10 }) {
-          Column({ space: 4 }) {
-            Text('更多').fontSize(30).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
-            Text(this.address).fontSize(13).fontColor(palette(this.paletteId).muted)
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-          Button('主机').id('more_host_settings').type(ButtonType.Normal).borderRadius(12)
-            .onClick(() => { void this.disconnect(); })
-        }.width('100%')
+        UiPageHead({ title: '更多', subtitle: this.address, viewId: 'more' }) {
+          Column() {
+            UiIconButton({ symbol: 'square_stack_3d', viewId: 'more_host',
+              onTap: () => { void this.disconnect(); } })
+          }
+          // 沿用该按钮既有 control id（会话首页 brand 副标题的 host_settings 同时保留，
+          // 两处都叫 host_settings 会触发 ArkTS 重复 id 警告）。
+          .id('more_host_settings')
+          .accessibilityText('主机')
+        }
         ForEach(MORE_GROUPS, (group: MoreGroupDef) => {
           Column({ space: 6 }) {
-            Text(group.label).fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
-            ForEach(group.entries, (entry: MoreEntryDef) => {
-              Row({ space: 10 }) {
-                Column({ space: 3 }) {
-                  Text(entry.label).fontSize(16)
-                    .fontColor(this.moreEntryUsable(entry) ? palette(this.paletteId).ink : palette(this.paletteId).muted)
-                  Text(entry.description).fontSize(12).fontColor(palette(this.paletteId).muted).maxLines(2)
-                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-                Text('›').fontSize(22).fontColor(palette(this.paletteId).muted)
-              }.width('100%').padding(14).borderRadius(12).backgroundColor(palette(this.paletteId).card)
-                .border({ width: 1, color: palette(this.paletteId).line })
-                .id(entry.controlId)
-                .enabled(this.moreEntryUsable(entry))
-                .accessibilityText(entry.label)
-                .onClick(() => this.openMoreEntry(entry.key))
-            }, (entry: MoreEntryDef) => entry.key)
+            UiGroupHead({ title: group.label, viewId: 'more_' + group.key })
+            UiGroup({ viewId: 'more_' + group.key }) {
+              ForEach(group.entries, (entry: MoreEntryDef, index: number) => {
+                UiRow({ controlId: entry.controlId, title: entry.label, description: entry.description,
+                  symbol: this.moreEntrySymbol(entry.key), first: index === 0,
+                  isEnabled: this.moreEntryUsable(entry), onTap: () => this.openMoreEntry(entry.key) })
+              }, (entry: MoreEntryDef) => entry.key)
+              // 「外观与皮肤」保持独立入口数据（不进 MORE_GROUPS，既有分组断言不变），
+              // 视觉上作为「设置」组的最后一行。
+              if (group.key === 'settings') {
+                UiRow({ controlId: APPEARANCE_ENTRY.controlId, title: APPEARANCE_ENTRY.label,
+                  description: APPEARANCE_ENTRY.description, symbol: this.moreEntrySymbol(APPEARANCE_ENTRY.key),
+                  first: false, isEnabled: this.moreEntryUsable(APPEARANCE_ENTRY),
+                  onTap: () => this.openMoreEntry('appearance') })
+              }
+            }
           }.width('100%').alignItems(HorizontalAlign.Start)
         }, (group: MoreGroupDef) => group.key)
-        Row({ space: 10 }) {
-          Column({ space: 3 }) {
-            Text(APPEARANCE_ENTRY.label).fontSize(16).fontColor(palette(this.paletteId).ink)
-            Text(APPEARANCE_ENTRY.description).fontSize(12).fontColor(palette(this.paletteId).muted).maxLines(2)
-          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-          Text('›').fontSize(22).fontColor(palette(this.paletteId).muted)
-        }.width('100%').padding(14).borderRadius(12).backgroundColor(palette(this.paletteId).card)
-          .border({ width: 1, color: palette(this.paletteId).line })
-          .id(APPEARANCE_ENTRY.controlId)
-          .accessibilityText(APPEARANCE_ENTRY.label)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
-          .onClick(() => this.openMoreEntry('appearance'))
       }.width('100%').constraintSize({ maxWidth: 720 }).padding(18).alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top).id('more_entry_page')
   }
@@ -6816,33 +6843,21 @@ struct Index {
     }.id('side_panel_groups').width('100%').alignItems(HorizontalAlign.Start)
   }
 
-  // 设置：沿用收敛前的主页入口分组（SIDEBAR_GROUPS），点行收起抽屉后走既有路由。
+  // 设置：沿用收敛前的主页入口分组（SIDEBAR_GROUPS），三组各一张 UiGroup，
+  // 行结构与更多页一致（UiRow：标题 + hint + ›）；点行收起抽屉后走既有路由。
   @Builder
   private sidebarSettingsPanel() {
-    Column({ space: 12 }) {
+    Column({ space: 14 }) {
       ForEach(SIDEBAR_GROUPS, (group: SidebarGroupDef) => {
-        Column({ space: 4 }) {
-          Text(group.label).fontSize(12).fontWeight(FontWeight.Medium)
-            .fontColor(palette(this.paletteId).muted).width('100%')
-          ForEach(group.entries, (entry: SidebarEntryDef) => {
-            Row({ space: 10 }) {
-              Column({ space: 2 }) {
-                Text(this.sidebarEntryLabel(entry)).fontSize(15)
-                  .fontColor(this.sidebarEntryUsable(entry) ? palette(this.paletteId).ink :
-                    palette(this.paletteId).muted)
-                Text(this.sidebarEntryHint(entry)).fontSize(11).fontColor(palette(this.paletteId).muted)
-                  .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-              }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-              Text('›').fontSize(20).fontColor(palette(this.paletteId).muted)
-            }.width('100%').padding({ left: 10, right: 10, top: 8, bottom: 8 }).borderRadius(12)
-              .backgroundColor(palette(this.paletteId).card)
-              .border({ width: 1, color: palette(this.paletteId).line })
-              .id(entry.controlId)
-              .enabled(this.sidebarEntryUsable(entry))
-              .accessibilityText(this.sidebarEntryLabel(entry))
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
-              .onClick(() => this.openSidebarEntry(entry.key))
-          }, (entry: SidebarEntryDef) => entry.key)
+        Column({ space: 6 }) {
+          UiGroupHead({ title: group.label, viewId: 'side_' + group.key })
+          UiGroup({ viewId: 'side_' + group.key }) {
+            ForEach(group.entries, (entry: SidebarEntryDef, index: number) => {
+              UiRow({ controlId: entry.controlId, title: this.sidebarEntryLabel(entry),
+                description: this.sidebarEntryHint(entry), first: index === 0,
+                isEnabled: this.sidebarEntryUsable(entry), onTap: () => this.openSidebarEntry(entry.key) })
+            }, (entry: SidebarEntryDef) => entry.key)
+          }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }, (group: SidebarGroupDef) => group.key)
     }.id('side_panel_settings').width('100%').alignItems(HorizontalAlign.Start)

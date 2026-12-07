@@ -5,7 +5,7 @@ import { ContextCategory, ContextChange, ContextInsight, ContextProjection, Cost
   contextCategoryLabel, contextChangeLabel, insightsMoney, insightsPercent, insightsShare, insightsTime,
   insightsTokens, progressPercent } from '../services/Insights';
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiChip, UiIconButton, UiPageHead } from './UiKit';
+import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead } from './UiKit';
 
 const MAX_VISIBLE_CHANGES = 20;
 const MAX_VISIBLE_WINDOWS = 8;
@@ -207,69 +207,80 @@ export struct InsightsPage {
 
   @Builder
   private occupancyCard() {
-    Column({ space: 8 }) {
-      Row({ space: 8 }) {
-        Text('上下文占用').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
-          .layoutWeight(1)
-        Text('dsh-context').fontSize(11).fontColor(palette(this.paletteId).muted)
-      }.width('100%')
-      Row({ space: 8 }) {
-        Text(insightsTokens(this.contextInsight?.occupied)).id('insights_occupancy').fontSize(26)
-          .fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).accentText)
-        if (this.contextInsight?.window) {
-          Text('/ ' + insightsTokens(this.contextInsight?.window) + ' tokens').fontSize(13)
-            .fontColor(palette(this.paletteId).muted).layoutWeight(1)
-        } else {
-          Text('tokens').fontSize(13).fontColor(palette(this.paletteId).muted).layoutWeight(1)
-        }
-      }.width('100%')
-      Progress({ value: progressPercent(this.contextInsight?.percent), total: 100, type: ProgressType.Linear })
-        .color(palette(this.paletteId).accent).width('100%').accessibilityLevel('no')
-      if (this.contextInsight?.percent !== undefined) {
-        Text('窗口占用 ' + insightsPercent(this.contextInsight?.percent)).id('insights_occupancy_percent')
-          .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
+    Column() {
+      UiGroupHead({ title: '上下文占用', viewId: 'insights_occupancy_head' })
+      UiGroup({ viewId: 'insights_occupancy_group' }) {
+        Column({ space: 8 }) {
+          Row({ space: 8 }) {
+            Text('dsh-context · ' + (this.contextInsight?.source ?? '')).fontSize(11)
+              .fontColor(palette(this.paletteId).muted).width('100%').maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }.width('100%')
+          Row({ space: 8 }) {
+            Text(insightsTokens(this.contextInsight?.occupied)).id('insights_occupancy').fontSize(26)
+              .fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).accentText)
+            if (this.contextInsight?.window) {
+              Text('/ ' + insightsTokens(this.contextInsight?.window) + ' tokens').fontSize(13)
+                .fontColor(palette(this.paletteId).muted).layoutWeight(1)
+            } else {
+              Text('tokens').fontSize(13).fontColor(palette(this.paletteId).muted).layoutWeight(1)
+            }
+          }.width('100%')
+          Progress({ value: progressPercent(this.contextInsight?.percent), total: 100, type: ProgressType.Linear })
+            .color(palette(this.paletteId).accent).width('100%').accessibilityLevel('no')
+          if (this.contextInsight?.percent !== undefined) {
+            Text('窗口占用 ' + insightsPercent(this.contextInsight?.percent)).id('insights_occupancy_percent')
+              .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
+          }
+          this.metric('当前模型', (this.contextInsight?.timeline.model || '—') +
+            (this.contextInsight?.timeline.provider ? ' · ' + this.contextInsight?.timeline.provider : ''), '')
+          Text('占用优先使用 DSH 官方投影；组成 Token 由主机插件估算。').fontSize(12)
+            .fontColor(palette(this.paletteId).muted).width('100%')
+          if (this.contextInsight?.timeline.partial) {
+            Text('部分组成字段缺失，仅显示主机提供的数据。').id('insights_partial').fontSize(12)
+              .fontColor(palette(this.paletteId).muted).width('100%')
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+          .padding({ left: 14, right: 14, top: 12, bottom: 12 })
       }
-      this.metric('当前模型', (this.contextInsight?.timeline.model || '—') +
-        (this.contextInsight?.timeline.provider ? ' · ' + this.contextInsight?.timeline.provider : ''), '')
-      Text('占用优先使用 DSH 官方投影；组成 Token 由主机插件估算。').fontSize(12)
-        .fontColor(palette(this.paletteId).muted).width('100%')
-      if (this.contextInsight?.timeline.partial) {
-        Text('部分组成字段缺失，仅显示主机提供的数据。').id('insights_partial').fontSize(12)
-          .fontColor(palette(this.paletteId).muted).width('100%')
-      }
-    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
-      .border({ width: 1, color: palette(this.paletteId).line })
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder
   private compositionCard() {
-    Column({ space: 7 }) {
-      Text('当前组成').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
-      ForEach(this.contextInsight?.timeline.categories ?? [], (row: ContextCategory) => {
-        Row({ space: 8 }) {
-          Text(contextCategoryLabel(row.key)).fontSize(13).fontColor(palette(this.paletteId).ink).width(76)
-          Progress({ value: insightsShare(row.tokens, this.contextInsight?.timeline.total ?? 0), total: 100,
-            type: ProgressType.Linear }).color(palette(this.paletteId).accent).layoutWeight(1).accessibilityLevel('no')
-          Text(insightsTokens(row.tokens)).fontSize(13).fontColor(palette(this.paletteId).ink).width(70)
-            .textAlign(TextAlign.End)
-        }.width('100%')
-      }, (row: ContextCategory) => row.key)
-    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
-      .border({ width: 1, color: palette(this.paletteId).line })
+    Column() {
+      UiGroupHead({ title: '当前组成', viewId: 'insights_composition_head' })
+      UiGroup({ viewId: 'insights_composition_group' }) {
+        Column({ space: 7 }) {
+          ForEach(this.contextInsight?.timeline.categories ?? [], (row: ContextCategory) => {
+            Row({ space: 8 }) {
+              Text(contextCategoryLabel(row.key)).fontSize(13).fontColor(palette(this.paletteId).ink).width(76)
+              Progress({ value: insightsShare(row.tokens, this.contextInsight?.timeline.total ?? 0), total: 100,
+                type: ProgressType.Linear }).color(palette(this.paletteId).accent).layoutWeight(1)
+                .accessibilityLevel('no')
+              Text(insightsTokens(row.tokens)).fontSize(13).fontColor(palette(this.paletteId).ink).width(70)
+                .textAlign(TextAlign.End)
+            }.width('100%')
+          }, (row: ContextCategory) => row.key)
+        }.width('100%').alignItems(HorizontalAlign.Start)
+          .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder
   private countsCard() {
     if (this.contextInsight?.timeline.counts) {
-      Column({ space: 6 }) {
-        Text('累计变化').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
-        Row({ space: 10 }) {
-          this.countMetric('压缩', insightsTokens(this.contextInsight?.timeline.counts?.compactions))
-          this.countMetric('裁剪', insightsTokens(this.contextInsight?.timeline.counts?.prunes))
-          this.countMetric('注入', insightsTokens(this.contextInsight?.timeline.counts?.injects))
-        }.width('100%')
-      }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
-      .border({ width: 1, color: palette(this.paletteId).line })
+      Column() {
+        UiGroupHead({ title: '累计变化', viewId: 'insights_counts_head' })
+        UiGroup({ viewId: 'insights_counts_group' }) {
+          Row({ space: 10 }) {
+            this.countMetric('压缩', insightsTokens(this.contextInsight?.timeline.counts?.compactions))
+            this.countMetric('裁剪', insightsTokens(this.contextInsight?.timeline.counts?.prunes))
+            this.countMetric('注入', insightsTokens(this.contextInsight?.timeline.counts?.injects))
+          }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
     }
   }
 
@@ -283,35 +294,41 @@ export struct InsightsPage {
 
   @Builder
   private changesCard() {
-    Column({ space: 6 }) {
-      Text('最近上下文变化').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
-        .width('100%')
-      if (this.contextInsight && !this.contextInsight.eventsComplete) {
-        Text('变化记录暂不可用，点击刷新重试。').id('insights_changes_unavailable').fontSize(13)
-          .fontColor(palette(this.paletteId).muted).width('100%')
-      } else if (!this.contextInsight || !this.contextInsight.events.length) {
-        Text('尚无压缩、裁剪或注入记录。').id('insights_changes_empty').fontSize(13)
-          .fontColor(palette(this.paletteId).muted).width('100%')
-      } else {
-        ForEach(this.visibleChanges(), (row: ContextChange, index: number) => {
-          Row({ space: 8 }) {
-            Text(contextChangeLabel(row.kind)).fontSize(13).fontColor(palette(this.paletteId).ink).width(70)
-            Text(row.name || '—').fontSize(13).fontColor(palette(this.paletteId).muted).layoutWeight(1)
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            if (row.tokens !== undefined) {
-              Text(insightsTokens(row.tokens)).fontSize(12).fontColor(palette(this.paletteId).muted)
-            }
-            Text(insightsTime(row.time)).fontSize(11).fontColor(palette(this.paletteId).muted)
-          }.id('insights_change_' + index).width('100%')
-        }, (row: ContextChange, index: number) => row.kind + ':' + index)
+    Column() {
+      UiGroupHead({ title: '最近上下文变化', viewId: 'insights_changes_head' })
+      UiGroup({ viewId: 'insights_changes_group' }) {
+        Column({ space: 0 }) {
+          if (this.contextInsight && !this.contextInsight.eventsComplete) {
+            Text('变化记录暂不可用，点击刷新重试。').id('insights_changes_unavailable').fontSize(13)
+              .fontColor(palette(this.paletteId).muted).width('100%')
+              .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+          } else if (!this.contextInsight || !this.contextInsight.events.length) {
+            Text('尚无压缩、裁剪或注入记录。').id('insights_changes_empty').fontSize(13)
+              .fontColor(palette(this.paletteId).muted).width('100%')
+              .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+          } else {
+            ForEach(this.visibleChanges(), (row: ContextChange, index: number) => {
+              Row({ space: 8 }) {
+                Text(contextChangeLabel(row.kind)).fontSize(13).fontColor(palette(this.paletteId).ink).width(70)
+                Text(row.name || '—').fontSize(13).fontColor(palette(this.paletteId).muted).layoutWeight(1)
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                if (row.tokens !== undefined) {
+                  Text(insightsTokens(row.tokens)).fontSize(12).fontColor(palette(this.paletteId).muted)
+                }
+                Text(insightsTime(row.time)).fontSize(11).fontColor(palette(this.paletteId).muted)
+              }.id('insights_change_' + index).width('100%')
+                .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+                .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
+            }, (row: ContextChange, index: number) => row.kind + ':' + index)
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
       }
-    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
-      .border({ width: 1, color: palette(this.paletteId).line })
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder
   private contextView() {
-    Column({ space: 12 }) {
+    Column({ space: 14 }) {
       this.notice('insights_context_status', this.contextStatus(),
         this.contextState === 'unavailable' || this.contextState === 'denied')
       if (!this.sessionId) {
@@ -334,48 +351,53 @@ export struct InsightsPage {
   @Builder
   private costSummary() {
     if (this.costData) {
-      Column({ space: 9 }) {
-        Row({ space: 8 }) {
-          Text('摘要').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-          Text(this.costData.currency).fontSize(11).fontColor(palette(this.paletteId).muted)
-        }.width('100%')
-        if (this.sessionId) {
-          this.metric('当前会话 API 费用', insightsMoney(this.costData.session?.own?.apiCost),
-            this.costData.session?.found === false ? '插件账本尚无此会话记录' : '')
-          if (this.costData.session?.own?.cost !== undefined &&
-            this.costData.session.own.cost !== this.costData.session.own.apiCost) {
-            this.metric('含套餐等值估算', insightsMoney(this.costData.session.own.cost), '非实付')
-          }
-          if ((this.costData.session?.subagentCount ?? 0) > 0) {
-            this.metric('子代理 API 费用（单列）', insightsMoney(this.costData.session?.subagents?.apiCost), '')
-          }
+      Column() {
+        UiGroupHead({ title: '摘要 · ' + this.costData.currency, viewId: 'insights_cost_summary_head' })
+        UiGroup({ viewId: 'insights_cost_summary' }) {
+          Column({ space: 9 }) {
+            if (this.sessionId) {
+              this.metric('当前会话 API 费用', insightsMoney(this.costData.session?.own?.apiCost),
+                this.costData.session?.found === false ? '插件账本尚无此会话记录' : '')
+              if (this.costData.session?.own?.cost !== undefined &&
+                this.costData.session.own.cost !== this.costData.session.own.apiCost) {
+                this.metric('含套餐等值估算', insightsMoney(this.costData.session.own.cost), '非实付')
+              }
+              if ((this.costData.session?.subagentCount ?? 0) > 0) {
+                this.metric('子代理 API 费用（单列）', insightsMoney(this.costData.session?.subagents?.apiCost), '')
+              }
+            }
+            this.metric('今日 API 费用', insightsMoney(this.costData.today?.apiCost),
+              this.costData.day ? '主机记账日 · ' + this.costData.day :
+                (this.costData.today ? '' : '主机未开启查询或暂无数据'))
+            if (this.costData.today?.tokens) {
+              this.metric('今日 Token（全部渠道）', insightsTokens(this.costData.today.totalTokens),
+                this.todayTokenNote());
+            } else if (this.costData.today?.totalTokens !== undefined) {
+              this.metric('今日 Token（全部渠道）', insightsTokens(this.costData.today.totalTokens), '')
+            }
+            Text('费用由主机插件账本按用量估算，以供应商账单为准；套餐等值金额不计入 API 费用，子代理费用单独列出。')
+              .fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
+          }.width('100%').alignItems(HorizontalAlign.Start)
+            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
         }
-        this.metric('今日 API 费用', insightsMoney(this.costData.today?.apiCost),
-          this.costData.day ? '主机记账日 · ' + this.costData.day :
-            (this.costData.today ? '' : '主机未开启查询或暂无数据'))
-        if (this.costData.today?.tokens) {
-          this.metric('今日 Token（全部渠道）', insightsTokens(this.costData.today.totalTokens),
-            this.todayTokenNote());
-        } else if (this.costData.today?.totalTokens !== undefined) {
-          this.metric('今日 Token（全部渠道）', insightsTokens(this.costData.today.totalTokens), '')
-        }
-        Text('费用由主机插件账本按用量估算，以供应商账单为准；套餐等值金额不计入 API 费用，子代理费用单独列出。')
-          .fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
-      }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
-      .border({ width: 1, color: palette(this.paletteId).line })
+      }.width('100%').alignItems(HorizontalAlign.Start)
     }
   }
 
   @Builder
   private balanceCard(balance: CostBalance) {
-    Column({ space: 6 }) {
-      Text('账户余额').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
-      this.metric('账户余额', balance.status === 'ok' ?
-        insightsMoney(balance.total, balance.currency || 'USD', 2) : '—',
-        balance.status === 'ok' ? '供应商查询于 · ' + insightsTime(balance.fetchedAt) :
-          this.statusLabel(balance.status))
-    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
-      .border({ width: 1, color: palette(this.paletteId).line })
+    Column() {
+      UiGroupHead({ title: '账户余额', viewId: 'insights_balance_head' })
+      UiGroup({ viewId: 'insights_balance_group' }) {
+        Column({ space: 6 }) {
+          this.metric('账户余额', balance.status === 'ok' ?
+            insightsMoney(balance.total, balance.currency || 'USD', 2) : '—',
+            balance.status === 'ok' ? '供应商查询于 · ' + insightsTime(balance.fetchedAt) :
+              this.statusLabel(balance.status))
+        }.width('100%').alignItems(HorizontalAlign.Start)
+          .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   private todayTokenNote(): string {
@@ -410,52 +432,60 @@ export struct InsightsPage {
   @Builder
   private plansCard() {
     if (this.costData) {
-      Column({ space: 8 }) {
-        Text('套餐额度 · 已用').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
-          .width('100%')
-        if (!this.costData.plans.length) {
-          Text('主机未启用可展示的套餐额度。').id('insights_plans_empty').fontSize(13)
-            .fontColor(palette(this.paletteId).muted).width('100%')
-        }
-        ForEach(this.costData.plans, (plan: CostPlan, index: number) => {
-          Column({ space: 5 }) {
-            Row({ space: 8 }) {
-              Text(plan.name).fontSize(14).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-              Text(this.statusLabel(plan.status)).fontSize(12).fontColor(palette(this.paletteId).muted)
-            }.width('100%')
-            if (plan.status !== 'ok') {
-              Text(this.statusLabel(plan.status)).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
-            } else if (!plan.windows.length) {
-              Text('暂无有效数据。').fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
-            } else {
-              ForEach(plan.windows.slice(0, MAX_VISIBLE_WINDOWS), (row: CostPlanWindow, rowIndex: number) => {
-                this.planRow(row)
-              }, (row: CostPlanWindow, rowIndex: number) => plan.name + ':' + rowIndex)
-            }
-            if (plan.fetchedAt !== undefined) {
-              Text('供应商查询于 · ' + insightsTime(plan.fetchedAt)).fontSize(11)
+      Column() {
+        UiGroupHead({ title: '套餐额度 · 已用', viewId: 'insights_plans_head' })
+        UiGroup({ viewId: 'insights_plans_group' }) {
+          Column({ space: 8 }) {
+            if (!this.costData.plans.length) {
+              Text('主机未启用可展示的套餐额度。').id('insights_plans_empty').fontSize(13)
                 .fontColor(palette(this.paletteId).muted).width('100%')
             }
-          }.width('100%').padding({ bottom: 6 })
-        }, (plan: CostPlan, index: number) => plan.name + ':' + index)
-      }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
-      .border({ width: 1, color: palette(this.paletteId).line })
+            ForEach(this.costData.plans, (plan: CostPlan, index: number) => {
+              Column({ space: 5 }) {
+                Row({ space: 8 }) {
+                  Text(plan.name).fontSize(14).fontColor(palette(this.paletteId).ink).layoutWeight(1)
+                  Text(this.statusLabel(plan.status)).fontSize(12).fontColor(palette(this.paletteId).muted)
+                }.width('100%')
+                if (plan.status !== 'ok') {
+                  Text(this.statusLabel(plan.status)).fontSize(12).fontColor(palette(this.paletteId).muted)
+                    .width('100%')
+                } else if (!plan.windows.length) {
+                  Text('暂无有效数据。').fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
+                } else {
+                  ForEach(plan.windows.slice(0, MAX_VISIBLE_WINDOWS), (row: CostPlanWindow, rowIndex: number) => {
+                    this.planRow(row)
+                  }, (row: CostPlanWindow, rowIndex: number) => plan.name + ':' + rowIndex)
+                }
+                if (plan.fetchedAt !== undefined) {
+                  Text('供应商查询于 · ' + insightsTime(plan.fetchedAt)).fontSize(11)
+                    .fontColor(palette(this.paletteId).muted).width('100%')
+                }
+              }.width('100%')
+                .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+                .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
+            }, (plan: CostPlan, index: number) => plan.name + ':' + index)
+          }.width('100%').alignItems(HorizontalAlign.Start)
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
     }
   }
 
   @Builder
   private customBalancesCard() {
     if (this.costData && this.costData.customBalances.length) {
-      Column({ space: 6 }) {
-        Text('自定义渠道余额').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
-          .width('100%')
-        ForEach(this.costData.customBalances, (row: CostCustomBalance, index: number) => {
-          this.metric(row.name, row.remaining !== undefined ?
-            (row.currency || '—') + ' ' + row.remaining.toFixed(2) : '—',
-            this.statusLabel(row.status) + (row.fetchedAt !== undefined ? ' · ' + insightsTime(row.fetchedAt) : ''))
-        }, (row: CostCustomBalance, index: number) => row.name + ':' + index)
-      }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
-      .border({ width: 1, color: palette(this.paletteId).line })
+      Column() {
+        UiGroupHead({ title: '自定义渠道余额', viewId: 'insights_custom_head' })
+        UiGroup({ viewId: 'insights_custom_group' }) {
+          Column({ space: 8 }) {
+            ForEach(this.costData.customBalances, (row: CostCustomBalance, index: number) => {
+              this.metric(row.name, row.remaining !== undefined ?
+                (row.currency || '—') + ' ' + row.remaining.toFixed(2) : '—',
+                this.statusLabel(row.status) + (row.fetchedAt !== undefined ? ' · ' + insightsTime(row.fetchedAt) : ''))
+            }, (row: CostCustomBalance, index: number) => row.name + ':' + index)
+          }.width('100%').alignItems(HorizontalAlign.Start)
+            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
     }
   }
 
@@ -485,55 +515,61 @@ export struct InsightsPage {
           }
         }.width('100%').padding({ top: 4, bottom: 4 })
       }, (account: CostAccount, accountIndex: number) => account.name + ':' + accountIndex)
-    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
-      .border({ width: 1, color: palette(this.paletteId).line })
+    }.width('100%')
+      .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      .border({ width: { top: 1 }, color: palette(this.paletteId).line })
   }
 
   @Builder
   private gatewayQuotasCard() {
     if (this.costData && this.costData.gatewayQuotas.length) {
-      Column({ space: 6 }) {
-        Text('网关账户额度 · 已用').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
-          .width('100%')
-        ForEach(this.costData.gatewayQuotas, (source: CostGateway, index: number) => {
-          this.gatewayQuotaCard(source)
-        }, (source: CostGateway, index: number) => source.name + ':' + index)
-      }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
-      .border({ width: 1, color: palette(this.paletteId).line })
+      Column() {
+        UiGroupHead({ title: '网关账户额度 · 已用', viewId: 'insights_quotas_head' })
+        UiGroup({ viewId: 'insights_quotas_group' }) {
+          ForEach(this.costData.gatewayQuotas, (source: CostGateway, index: number) => {
+            this.gatewayQuotaCard(source)
+          }, (source: CostGateway, index: number) => source.name + ':' + index)
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
     }
   }
 
   @Builder
   private historyCard() {
     if (this.costData && this.costData.history.length) {
-      Column({ space: 5 }) {
-        Text('近 7 日账本').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
-          .width('100%')
-        Row({ space: 6 }) {
-          Text('日期').fontSize(12).fontColor(palette(this.paletteId).muted).layoutWeight(1)
-          Text('Token').fontSize(12).fontColor(palette(this.paletteId).muted).width(78).textAlign(TextAlign.End)
-          Text('API').fontSize(12).fontColor(palette(this.paletteId).muted).width(86).textAlign(TextAlign.End)
-          Text('Plan').fontSize(12).fontColor(palette(this.paletteId).muted).width(86).textAlign(TextAlign.End)
-        }.width('100%')
-        ForEach(this.costData.history, (row: CostHistoryRow) => {
-          Row({ space: 6 }) {
-            Text(row.date).fontSize(13).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-            Text(insightsTokens(row.totalTokens)).fontSize(13).fontColor(palette(this.paletteId).ink).width(78)
-              .textAlign(TextAlign.End)
-            Text(insightsMoney(row.apiCost)).fontSize(13).fontColor(palette(this.paletteId).ink).width(86)
-              .textAlign(TextAlign.End)
-            Text(insightsMoney(row.planEquivalent)).fontSize(13).fontColor(palette(this.paletteId).ink).width(86)
-              .textAlign(TextAlign.End)
-          }.id('insights_history_' + row.date).width('100%')
-        }, (row: CostHistoryRow) => row.date)
-      }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface)
-      .border({ width: 1, color: palette(this.paletteId).line })
+      Column() {
+        UiGroupHead({ title: '近 7 日账本', viewId: 'insights_history_head' })
+        UiGroup({ viewId: 'insights_history_group' }) {
+          Column({ space: 0 }) {
+            Row({ space: 6 }) {
+              Text('日期').fontSize(12).fontColor(palette(this.paletteId).muted).layoutWeight(1)
+              Text('Token').fontSize(12).fontColor(palette(this.paletteId).muted).width(78)
+                .textAlign(TextAlign.End)
+              Text('API').fontSize(12).fontColor(palette(this.paletteId).muted).width(86).textAlign(TextAlign.End)
+              Text('Plan').fontSize(12).fontColor(palette(this.paletteId).muted).width(86).textAlign(TextAlign.End)
+            }.width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 })
+            ForEach(this.costData.history, (row: CostHistoryRow, index: number) => {
+              Row({ space: 6 }) {
+                Text(row.date).fontSize(13).fontColor(palette(this.paletteId).ink).layoutWeight(1)
+                Text(insightsTokens(row.totalTokens)).fontSize(13).fontColor(palette(this.paletteId).ink).width(78)
+                  .textAlign(TextAlign.End)
+                Text(insightsMoney(row.apiCost)).fontSize(13).fontColor(palette(this.paletteId).ink).width(86)
+                  .textAlign(TextAlign.End)
+                Text(insightsMoney(row.planEquivalent)).fontSize(13).fontColor(palette(this.paletteId).ink).width(86)
+                  .textAlign(TextAlign.End)
+              }.id('insights_history_' + row.date).width('100%')
+                .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+                .border({ width: { top: 1 }, color: palette(this.paletteId).line })
+            }, (row: CostHistoryRow) => row.date)
+          }.width('100%').alignItems(HorizontalAlign.Start)
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
     }
   }
 
   @Builder
   private costView() {
-    Column({ space: 12 }) {
+    Column({ space: 14 }) {
       this.notice('insights_cost_status', this.costStatus(),
         this.costState === 'unavailable' || this.costState === 'denied')
       if (this.costData && !this.costEmpty()) {

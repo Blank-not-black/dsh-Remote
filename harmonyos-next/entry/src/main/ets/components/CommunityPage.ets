@@ -9,7 +9,7 @@ import { CommunityJournal } from '../services/CommunityJournal';
 import { copyDeviceText } from '../services/Clipboard';
 import { LengthMetrics } from '@kit.ArkUI';
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiCard, UiChip, UiIconButton, UiPageHead, UiPrimaryButton, UiSectionHead } from './UiKit';
+import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton, UiRow } from './UiKit';
 
 @Component
 export struct CommunityPage {
@@ -244,32 +244,27 @@ export struct CommunityPage {
       Text(this.loading ? '正在读取公告…' : '目前没有公告').fontSize(13)
         .fontColor(palette(this.paletteId).muted)
     }
-    ForEach(this.items, (item: Announcement, index: number) => {
+    if (this.items.length) {
       Column() {
-        UiCard({ viewId: 'announcement_card_' + index }) {
-          Column({ space: 5 }) {
-            Row({ space: 8 }) {
-              Text(item.title).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
-                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        UiGroupHead({ title: '公告', viewId: 'announcement_head' })
+        UiGroup({ viewId: 'announcement_group' }) {
+          ForEach(this.items, (item: Announcement, index: number) => {
+            UiRow({ controlId: 'announcement_' + index, title: item.title,
+              description: (item.publishedAt ? new Date(item.publishedAt).toLocaleDateString() + ' · ' : '') +
+                (item.summary ?? ''),
+              symbol: 'bell', first: index === 0, onTap: () => this.open(item) }) {
               if (!this.seen.includes(item.id)) {
                 Text('未读').fontSize(11).fontColor(palette(this.paletteId).accentText)
                   .padding({ left: 6, right: 6, top: 1, bottom: 1 })
                   .borderRadius(6).backgroundColor(palette(this.paletteId).accentSoft)
+              } else {
+                Text('›').fontSize(19).fontColor(palette(this.paletteId).muted)
               }
-              Text('›').fontSize(20).fontColor(palette(this.paletteId).muted)
-            }.width('100%').alignItems(VerticalAlign.Center)
-            if (item.publishedAt) {
-              Text(new Date(item.publishedAt).toLocaleDateString()).fontSize(11)
-                .fontColor(palette(this.paletteId).muted).width('100%')
             }
-            if (item.summary) {
-              Text(item.summary).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-                .fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
-            }
-          }.width('100%').alignItems(HorizontalAlign.Start)
+          }, (item: Announcement) => item.id + ':' + this.boardRevision)
         }
-      }.id('announcement_' + index).width('100%').onClick(() => this.open(item))
-    }, (item: Announcement) => item.id + ':' + this.boardRevision)
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }
   }
 
   @Builder
@@ -278,24 +273,29 @@ export struct CommunityPage {
       .fontColor(palette(this.paletteId).ink).width('100%').wordBreak(WordBreak.BREAK_WORD)
     if (item.sections.length) {
       Text(item.summary).fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
-      ForEach(item.sections, (section: AnnouncementSection, index: number) => {
-        Column({ space: 8 }) {
-          Row({ space: 10 }) {
-            Text(section.title).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-            Text(this.expandedSections.includes(index) ? '˅' : '›').fontSize(20)
-              .fontColor(palette(this.paletteId).muted)
-          }.id('announcement_section_' + index).width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 })
-            .borderRadius(palette(this.paletteId).radius)
-            .backgroundColor(palette(this.paletteId).surface)
-            .border({ width: 1, color: palette(this.paletteId).line })
-            .accessibilityDescription(this.expandedSections.includes(index) ? '收起' : '展开')
-            .onClick(() => this.toggleSection(index))
-          if (this.expandedSections.includes(index)) {
-            Text(section.content).fontSize(13).fontColor(palette(this.paletteId).ink).width('100%')
-              .padding({ left: 2, right: 2 })
-          }
-        }.width('100%').alignItems(HorizontalAlign.Start)
-      }, (_section: AnnouncementSection, index: number) => index.toString())
+      Column() {
+        UiGroupHead({ title: '公告内容', viewId: 'announcement_sections_head' })
+        UiGroup({ viewId: 'announcement_sections_group' }) {
+          ForEach(item.sections, (section: AnnouncementSection, index: number) => {
+            Column({ space: 6 }) {
+              Row({ space: 10 }) {
+                Text(section.title).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
+                  .layoutWeight(1)
+                Text(this.expandedSections.includes(index) ? '˅' : '›').fontSize(19)
+                  .fontColor(palette(this.paletteId).muted)
+              }.id('announcement_section_' + index).width('100%')
+                .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+                .accessibilityDescription(this.expandedSections.includes(index) ? '收起' : '展开')
+                .onClick(() => this.toggleSection(index))
+              if (this.expandedSections.includes(index)) {
+                Text(section.content).fontSize(13).fontColor(palette(this.paletteId).ink).width('100%')
+                  .padding({ left: 14, right: 14, bottom: 12 })
+              }
+            }.width('100%').alignItems(HorizontalAlign.Start)
+              .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
+          }, (_section: AnnouncementSection, index: number) => index.toString())
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
     } else {
       Text(item.content).id('announcement_body').fontSize(13)
         .fontColor(palette(this.paletteId).ink).width('100%')
@@ -322,51 +322,53 @@ export struct CommunityPage {
 
   @Builder
   private poll(item: Announcement, poll: CommunityPoll) {
-    Column({ space: 12 }) {
-      Text(poll.question).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
-      ForEach(poll.questions, (question: CommunityQuestion, index: number) => {
-        Column({ space: 8 }) {
-          if (poll.questions.length !== 1 || question.question !== poll.question) {
-            Text(question.question).fontSize(13).fontColor(palette(this.paletteId).ink)
-          }
-          if (question.type === 'text') {
-            TextArea({ text: this.answers.find(row => row.questionId === question.id)?.text ?? '',
-              placeholder: question.placeholder || '输入回答' })
-              .id('community_text_' + index).enabled(!this.busy).width('100%')
-              .constraintSize({ minHeight: 60, maxHeight: 180 })
-              .fontSize(15).fontColor(palette(this.paletteId).ink)
-              .placeholderColor(palette(this.paletteId).muted)
-              .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-              .borderRadius(16).backgroundColor(palette(this.paletteId).surface)
-              .border({ width: 1, color: palette(this.paletteId).line })
-              .onChange(value => this.answer(question, undefined, value))
-            Text((question.min ? '必填 · ' : '选填 · ') + '最多 ' + question.max + ' 字符')
-              .fontSize(11).fontColor(palette(this.paletteId).muted)
-          } else {
-            Text(question.type === 'single' ? (question.min ? '请选择一项' : '可选择一项') :
-              '可选 ' + question.min + '–' + question.max + ' 项').fontSize(11)
-              .fontColor(palette(this.paletteId).muted)
-            ForEach(question.options, (option: CommunityOption, optionIndex: number) => {
-              Column({ space: 4 }) {
-                UiChip({ label: option.label, viewId: 'community_option_' + index + '_' + optionIndex,
-                  current: this.answers.find(row => row.questionId === question.id)?.optionIds?.includes(option.id) === true,
-                  isEnabled: !this.busy, onTap: () => this.answer(question, option.id) })
-                  .id('community_option_' + index + '_' + optionIndex)
-                  .accessibilitySelected(this.answers.find(row => row.questionId === question.id)?.optionIds?.includes(option.id) === true)
-                if (option.description) {
-                  Text(option.description).fontSize(11).fontColor(palette(this.paletteId).muted)
-                }
-              }.width('100%').alignItems(HorizontalAlign.Start)
-            }, (option: CommunityOption) => option.id)
-          }
-        }.width('100%').alignItems(HorizontalAlign.Start)
-      }, (question: CommunityQuestion) => question.id)
-      UiPrimaryButton({ label: this.busy ? '提交中…' : '提交投票', viewId: 'community_submit_vote',
-        isEnabled: !this.busy, onTap: () => { void this.submitVote(item); } }).id('submit_community_vote').width('100%')
-    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).alignItems(HorizontalAlign.Start)
-      .backgroundColor(palette(this.paletteId).surface)
-      .borderRadius(palette(this.paletteId).radius)
-      .border({ width: 1, color: palette(this.paletteId).line })
+    Column() {
+      UiGroupHead({ title: '投票', viewId: 'community_poll_head' })
+      UiGroup({ viewId: 'community_poll_group' }) {
+        Column({ space: 12 }) {
+          Text(poll.question).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
+          ForEach(poll.questions, (question: CommunityQuestion, index: number) => {
+            Column({ space: 8 }) {
+              if (poll.questions.length !== 1 || question.question !== poll.question) {
+                Text(question.question).fontSize(13).fontColor(palette(this.paletteId).ink)
+              }
+              if (question.type === 'text') {
+                TextArea({ text: this.answers.find(row => row.questionId === question.id)?.text ?? '',
+                  placeholder: question.placeholder || '输入回答' })
+                  .id('community_text_' + index).enabled(!this.busy).width('100%')
+                  .constraintSize({ minHeight: 60, maxHeight: 180 })
+                  .fontSize(15).fontColor(palette(this.paletteId).ink)
+                  .placeholderColor(palette(this.paletteId).muted)
+                  .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+                  .borderRadius(16).backgroundColor(palette(this.paletteId).surface)
+                  .border({ width: 1, color: palette(this.paletteId).line })
+                  .onChange(value => this.answer(question, undefined, value))
+                Text((question.min ? '必填 · ' : '选填 · ') + '最多 ' + question.max + ' 字符')
+                  .fontSize(11).fontColor(palette(this.paletteId).muted)
+              } else {
+                Text(question.type === 'single' ? (question.min ? '请选择一项' : '可选择一项') :
+                  '可选 ' + question.min + '–' + question.max + ' 项').fontSize(11)
+                  .fontColor(palette(this.paletteId).muted)
+                ForEach(question.options, (option: CommunityOption, optionIndex: number) => {
+                  Column({ space: 4 }) {
+                    UiChip({ label: option.label, viewId: 'community_option_' + index + '_' + optionIndex,
+                      current: this.answers.find(row => row.questionId === question.id)?.optionIds?.includes(option.id) === true,
+                      isEnabled: !this.busy, onTap: () => this.answer(question, option.id) })
+                      .id('community_option_' + index + '_' + optionIndex)
+                      .accessibilitySelected(this.answers.find(row => row.questionId === question.id)?.optionIds?.includes(option.id) === true)
+                    if (option.description) {
+                      Text(option.description).fontSize(11).fontColor(palette(this.paletteId).muted)
+                    }
+                  }.width('100%').alignItems(HorizontalAlign.Start)
+                }, (option: CommunityOption) => option.id)
+              }
+            }.width('100%').alignItems(HorizontalAlign.Start)
+          }, (question: CommunityQuestion) => question.id)
+          UiPrimaryButton({ label: this.busy ? '提交中…' : '提交投票', viewId: 'community_submit_vote',
+            isEnabled: !this.busy, onTap: () => { void this.submitVote(item); } }).id('submit_community_vote').width('100%')
+        }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 }).alignItems(HorizontalAlign.Start)
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder

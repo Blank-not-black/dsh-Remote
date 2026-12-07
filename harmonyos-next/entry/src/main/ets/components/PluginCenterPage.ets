@@ -9,7 +9,7 @@ import { PLUGIN_BATCH_LIMIT, PLUGIN_BATCH_NAME, PluginAction, PluginBatchOffer, 
   validPluginPlan } from '../services/Plugins';
 import { MarkdownView } from './MarkdownView';
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiChip, UiIconButton, UiPageHead, UiPrimaryButton } from './UiKit';
+import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton } from './UiKit';
 
 type PluginTab = 'installed' | 'market' | 'jobs';
 
@@ -561,7 +561,7 @@ export struct PluginCenterPage {
   }
 
   @Builder
-  private installedCard(item: PluginItem) {
+  private installedRow(item: PluginItem, index: number) {
     Column({ space: 6 }) {
       Text(pluginText(item.displayName) || item.name).fontSize(15).fontWeight(600)
         .fontColor(palette(this.paletteId).ink).width('100%')
@@ -588,8 +588,9 @@ export struct PluginCenterPage {
             .onClick(() => { void this.begin('remove', item.name); })
         }
       }.width('100%')
-    }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface).alignItems(HorizontalAlign.Start)
-      .border({ width: 1, color: palette(this.paletteId).line })
+    }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
+      .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -604,19 +605,31 @@ export struct PluginCenterPage {
     if (this.state && !this.filteredItems().length) {
       Text('没有匹配的已安装插件。').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
     }
-    ForEach(this.filteredItems(), (item: PluginItem) => {
-      this.installedCard(item)
-    }, (item: PluginItem) => item.name + ':' + String(item.enabled) + ':' + item.version + ':' + this.runtimeLabel(item))
+    if (this.filteredItems().length) {
+      Column() {
+        UiGroupHead({ title: '已安装', viewId: 'plugin_installed_head' })
+        UiGroup({ viewId: 'plugin_installed_group' }) {
+          ForEach(this.filteredItems(), (item: PluginItem, index: number) => {
+            this.installedRow(item, index)
+          }, (item: PluginItem) => item.name + ':' + String(item.enabled) + ':' + item.version + ':' +
+            this.runtimeLabel(item))
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }
     if (Array.isArray(this.state?.runtime) && this.state?.runtime?.length) {
       Button(this.showRuntime ? '收起运行状态' : '查看全部运行状态').id('plugin_runtime').type(ButtonType.Normal)
         .onClick(() => this.showRuntime = !this.showRuntime)
       if (this.showRuntime) {
-        ForEach(this.state?.runtime ?? [], (row: RuntimePlugin) => {
-          if (row?.name) {
-            Text(pluginText(row.name) + ' · ' + pluginPhaseLabel(row.phase))
-              .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%').wordBreak(WordBreak.BREAK_ALL)
-          }
-        }, (row: RuntimePlugin) => (row?.id ?? '') + ':' + row?.name + ':' + row?.phase)
+        UiGroup({ viewId: 'plugin_runtime_group' }) {
+          ForEach(this.state?.runtime ?? [], (row: RuntimePlugin, index: number) => {
+            if (row?.name) {
+              Text(pluginText(row.name) + ' · ' + pluginPhaseLabel(row.phase))
+                .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%').wordBreak(WordBreak.BREAK_ALL)
+                .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+                .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
+            }
+          }, (row: RuntimePlugin) => (row?.id ?? '') + ':' + row?.name + ':' + row?.phase)
+        }
       }
     }
   }
@@ -720,26 +733,34 @@ export struct PluginCenterPage {
     if (!this.indexes.length && !this.searching) {
       Button('重读市场索引').type(ButtonType.Normal).onClick(() => { void this.loadMarketIndexes(); })
     }
-    ForEach(this.marketItems, (row: PluginMarketItem) => {
-      Column({ space: 6 }) {
-        Text(pluginLocalized(row.title) || row.name).fontSize(17).fontColor(palette(this.paletteId).ink).width('100%')
-        Text(row.name + (row.version ? ' · ' + row.version : '')).fontSize(13)
-          .fontColor(palette(this.paletteId).muted).width('100%').wordBreak(WordBreak.BREAK_ALL)
-        if (pluginLocalized(row.description)) {
-          Text(pluginLocalized(row.description)).fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
+    if (this.marketItems.length) {
+      Column() {
+        UiGroupHead({ title: '市场结果', viewId: 'plugin_market_head' })
+        UiGroup({ viewId: 'plugin_market_group' }) {
+          ForEach(this.marketItems, (row: PluginMarketItem, index: number) => {
+            Column({ space: 6 }) {
+              Text(pluginLocalized(row.title) || row.name).fontSize(17).fontColor(palette(this.paletteId).ink).width('100%')
+              Text(row.name + (row.version ? ' · ' + row.version : '')).fontSize(13)
+                .fontColor(palette(this.paletteId).muted).width('100%').wordBreak(WordBreak.BREAK_ALL)
+              if (pluginLocalized(row.description)) {
+                Text(pluginLocalized(row.description)).fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
+              }
+              if (row.compatibility?.compatible === false) {
+                Text('需要其他 DSH 版本').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
+              }
+              Button('查看版本').id('plugin_market_item_' + row.name).type(ButtonType.Normal).height(32).fontSize(13).borderRadius(9)
+                  .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
+                  .border({ width: 1, color: palette(this.paletteId).line }).onClick(() => {
+                void this.openDetails(row.name, pluginVersion(row.version) ? row.version ?? 'latest' : 'latest',
+                  row.installSupported === true && row.compatibility?.compatible !== false && pluginVersion(row.version));
+              })
+            }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
+              .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
+              .alignItems(HorizontalAlign.Start)
+          }, (row: PluginMarketItem) => row.name + ':' + row.version)
         }
-        if (row.compatibility?.compatible === false) {
-          Text('需要其他 DSH 版本').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
-        }
-        Button('查看版本').id('plugin_market_item_' + row.name).type(ButtonType.Normal).height(32).fontSize(13).borderRadius(9)
-            .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
-            .border({ width: 1, color: palette(this.paletteId).line }).onClick(() => {
-          void this.openDetails(row.name, pluginVersion(row.version) ? row.version ?? 'latest' : 'latest',
-            row.installSupported === true && row.compatibility?.compatible !== false && pluginVersion(row.version));
-        })
-      }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface).alignItems(HorizontalAlign.Start)
-      .border({ width: 1, color: palette(this.paletteId).line })
-    }, (row: PluginMarketItem) => row.name + ':' + row.version)
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }
     if (this.marketOffset !== undefined) {
       Button('加载更多').id('plugin_market_more').type(ButtonType.Normal).enabled(!this.searching)
         .onClick(() => { void this.searchMarket(true); })
@@ -773,40 +794,49 @@ export struct PluginCenterPage {
     if (!this.state?.operations.length) {
       Text('主机暂无插件操作记录。').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
     }
-    ForEach(this.state?.operations ?? [], (job: PluginJob) => {
-      Column({ space: 6 }) {
-        Text(job.name === PLUGIN_BATCH_NAME ? pluginActionLabel(job.action) :
-          pluginActionLabel(job.action) + ' ' + job.name + (job.version ? ' · ' + job.version : ''))
-          .fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
-        Text(pluginPhaseLabel(job.phase)).id('plugin_job_' + job.id)
-          .fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
-        if (pluginText(job.message)) Text(pluginText(job.message, 1000)).fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
-        ForEach(pluginTargetResults(job), (row: PluginTargetResult) => {
-          Text(row.name + ' · ' + row.fromVersion + ' → ' + row.version + ' · ' + pluginPhaseLabel(row.phase) +
-            (pluginText(row.message) ? ' · ' + pluginText(row.message) : ''))
-            .id('plugin_batch_result_' + row.name).fontSize(13).fontColor(palette(this.paletteId).muted)
-            .width('100%').wordBreak(WordBreak.BREAK_ALL)
-        }, (row: PluginTargetResult) => row.name + ':' + row.phase + ':' + row.message)
-        if (pluginText(job.log)) {
-          Button(this.expandedJob === job.id ? '收起日志' : '展开日志').type(ButtonType.Normal).height(32).fontSize(13).borderRadius(9)
-            .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
-            .border({ width: 1, color: palette(this.paletteId).line })
-            .onClick(() => this.expandedJob = this.expandedJob === job.id ? '' : job.id)
-          if (this.expandedJob === job.id) {
-            Text(pluginText(job.log, 4000)).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
-              .wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
-          }
+    if ((this.state?.operations.length ?? 0) > 0) {
+      Column() {
+        UiGroupHead({ title: '任务记录', viewId: 'plugin_jobs_head' })
+        UiGroup({ viewId: 'plugin_jobs_group' }) {
+          ForEach(this.state?.operations ?? [], (job: PluginJob, index: number) => {
+            Column({ space: 6 }) {
+              Text(job.name === PLUGIN_BATCH_NAME ? pluginActionLabel(job.action) :
+                pluginActionLabel(job.action) + ' ' + job.name + (job.version ? ' · ' + job.version : ''))
+                .fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
+              Text(pluginPhaseLabel(job.phase)).id('plugin_job_' + job.id)
+                .fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
+              if (pluginText(job.message)) Text(pluginText(job.message, 1000)).fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
+              ForEach(pluginTargetResults(job), (row: PluginTargetResult) => {
+                Text(row.name + ' · ' + row.fromVersion + ' → ' + row.version + ' · ' + pluginPhaseLabel(row.phase) +
+                  (pluginText(row.message) ? ' · ' + pluginText(row.message) : ''))
+                  .id('plugin_batch_result_' + row.name).fontSize(13).fontColor(palette(this.paletteId).muted)
+                  .width('100%').wordBreak(WordBreak.BREAK_ALL)
+              }, (row: PluginTargetResult) => row.name + ':' + row.phase + ':' + row.message)
+              if (pluginText(job.log)) {
+                Button(this.expandedJob === job.id ? '收起日志' : '展开日志').type(ButtonType.Normal).height(32).fontSize(13).borderRadius(9)
+                  .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
+                  .border({ width: 1, color: palette(this.paletteId).line })
+                  .onClick(() => this.expandedJob = this.expandedJob === job.id ? '' : job.id)
+                if (this.expandedJob === job.id) {
+                  Text(pluginText(job.log, 4000)).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
+                    .wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
+                }
+              }
+              if (job.canRestore && this.state?.capabilities?.restore === true) {
+                Button('恢复更新前状态').id('plugin_restore_' + job.id).type(ButtonType.Normal).height(32).fontSize(13).borderRadius(9)
+                  .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
+                  .border({ width: 1, color: palette(this.paletteId).line })
+                  .enabled(this.canManage()).onClick(() => { void this.begin('restore', job.name, undefined, job.id); })
+              }
+            }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
+              .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
+              .alignItems(HorizontalAlign.Start)
+          }, (job: PluginJob) => job.id + ':' + job.phase + ':' + job.canRestore + ':' + job.message + ':' +
+            job.log?.length + ':' +
+            pluginTargetResults(job).map(row => row.name + ':' + row.phase + ':' + row.message).join('|'))
         }
-        if (job.canRestore && this.state?.capabilities?.restore === true) {
-          Button('恢复更新前状态').id('plugin_restore_' + job.id).type(ButtonType.Normal).height(32).fontSize(13).borderRadius(9)
-            .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
-            .border({ width: 1, color: palette(this.paletteId).line })
-            .enabled(this.canManage()).onClick(() => { void this.begin('restore', job.name, undefined, job.id); })
-        }
-      }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 }).borderRadius(palette(this.paletteId).radius).backgroundColor(palette(this.paletteId).surface).alignItems(HorizontalAlign.Start)
-      .border({ width: 1, color: palette(this.paletteId).line })
-    }, (job: PluginJob) => job.id + ':' + job.phase + ':' + job.canRestore + ':' + job.message + ':' + job.log?.length +
-      ':' + pluginTargetResults(job).map(row => row.name + ':' + row.phase + ':' + row.message).join('|'))
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }
   }
 
   @Builder

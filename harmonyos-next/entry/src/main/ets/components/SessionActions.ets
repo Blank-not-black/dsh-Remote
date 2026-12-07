@@ -1,5 +1,5 @@
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiIconButton, UiPageHead } from './UiKit';
+import { UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiRow } from './UiKit';
 export enum SessionAction {
   None,
   Rename,
@@ -74,21 +74,28 @@ export struct SessionActions {
           }
           Button('返回会话核对').id('verify_session_action').onClick(() => this.onVerified())
         } else if (this.action === SessionAction.None) {
-          if (this.archived) {
-            Button('恢复会话').id('action_restore').type(ButtonType.Normal).width('100%')
-              .onClick(() => this.choose(SessionAction.Restore))
-          } else {
-            Button('重命名').id('action_rename').type(ButtonType.Normal).width('100%')
-              .onClick(() => this.choose(SessionAction.Rename))
-            Button('停止本轮').id('action_stop').type(ButtonType.Normal).width('100%')
-              .onClick(() => this.choose(SessionAction.Stop))
-            if (this.canPin) {
-              Button(this.pinned ? '取消置顶' : '置顶').id('action_pin').type(ButtonType.Normal).width('100%')
-                .onClick(() => this.choose(this.pinned ? SessionAction.Unpin : SessionAction.Pin))
+          Column() {
+            UiGroupHead({ title: '会话操作', viewId: 'session_actions_group_head' })
+            UiGroup({ viewId: 'session_actions_group' }) {
+              if (this.archived) {
+                UiRow({ controlId: 'action_restore', title: '恢复会话', description: '移回日常会话列表',
+                  symbol: 'arrow_clockwise', first: true, onTap: () => this.choose(SessionAction.Restore) })
+              } else {
+                UiRow({ controlId: 'action_rename', title: '重命名', description: '修改会话标题',
+                  symbol: 'square_and_pencil', first: true, onTap: () => this.choose(SessionAction.Rename) })
+                UiRow({ controlId: 'action_stop', title: '停止本轮', description: '请求主机停止当前运行',
+                  symbol: 'xmark', first: false, onTap: () => this.choose(SessionAction.Stop) })
+                if (this.canPin) {
+                  UiRow({ controlId: 'action_pin', title: this.pinned ? '取消置顶' : '置顶',
+                    description: this.pinned ? '取消主机上的置顶标记' : '在主机上置顶此会话',
+                    symbol: 'bolt', first: false,
+                    onTap: () => this.choose(this.pinned ? SessionAction.Unpin : SessionAction.Pin) })
+                }
+                UiRow({ controlId: 'action_archive', title: '归档会话', description: '可在「已归档」中查看或恢复',
+                  symbol: 'archivebox', first: false, onTap: () => this.choose(SessionAction.Archive) })
+              }
             }
-            Button('归档会话').id('action_archive').type(ButtonType.Normal).width('100%')
-              .onClick(() => this.choose(SessionAction.Archive))
-          }
+          }.width('100%').alignItems(HorizontalAlign.Start)
         } else {
           if (this.action === SessionAction.Rename) {
             TextInput({ text: this.newTitle, placeholder: '输入新的会话名称' })

@@ -301,6 +301,155 @@ export struct UiPill {
   }
 }
 
+// 分组标题（Android 新版「分组 + 行」的组名）：13sp/500 muted，在容器上方留 6。
+@Component
+export struct UiGroupHead {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
+  @Prop title: string = '';
+  @Prop viewId: string = '';
+
+  build() {
+    Text(this.title)
+      .fontSize(13)
+      .fontWeight(FontWeight.Medium)
+      .fontColor(palette(this.paletteId).muted)
+      .maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .margin({ left: 2, right: 2, bottom: 6 })
+      .id(viewId('ui_group_head', this.viewId))
+  }
+}
+
+// 分组容器（Android 新版：一张 surface + line + 圆角 16 的卡，内部若干 UiRow）。
+// 行间分隔线由 UiRow 自己画（首行用 first: true 跳过），容器 clip 让按压态与圆角对齐。
+@Component
+export struct UiGroup {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
+  @Prop viewId: string = '';
+  @BuilderParam content: () => void = this.defaultContent;
+
+  @Builder
+  private defaultContent() {
+    Row().width(0).height(0)
+  }
+
+  build() {
+    Column() {
+      this.content()
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .borderRadius(16)
+    .backgroundColor(palette(this.paletteId).surface)
+    .border({ width: 1, color: palette(this.paletteId).line })
+    .clip(true)
+    .id(viewId('ui_group', this.viewId))
+  }
+}
+
+// 设置/更多页的行（Android 新版 `.setting-row`）：
+// 36×36 圆角图标块（accentSoft + accentText 的 SymbolGlyph，或 rawfile 图片）
+// + 15sp/600 标题 + 可选 12sp muted 描述（最多两行）+ 尾部 ›（可替换）；
+// 行高约 56–60，按压 panel2，禁用时文字 textDisabled 且不可点。
+@Component
+export struct UiRow {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
+  @Prop controlId: string = '';
+  @Prop title: string = '';
+  @Prop description: string = '';
+  @Prop symbol: string = '';
+  @Prop rawfile: string = '';
+  @Prop first: boolean = true;
+  @Prop isEnabled: boolean = true;
+  @State private pressed: boolean = false;
+  onTap: () => void = () => {};
+  @BuilderParam trailing: () => void = this.defaultTrailing;
+
+  @Builder
+  private defaultTrailing() {
+    Text('›')
+      .fontSize(19)
+      .fontColor(this.isEnabled ? palette(this.paletteId).muted : palette(this.paletteId).textDisabled)
+      .maxLines(1)
+  }
+
+  private iconColor(): ResourceColor {
+    return this.isEnabled ? palette(this.paletteId).accentText : palette(this.paletteId).textDisabled;
+  }
+
+  private titleColor(): ResourceColor {
+    return this.isEnabled ? palette(this.paletteId).ink : palette(this.paletteId).textDisabled;
+  }
+
+  private descriptionColor(): ResourceColor {
+    return this.isEnabled ? palette(this.paletteId).muted : palette(this.paletteId).textDisabled;
+  }
+
+  build() {
+    Row({ space: 12 }) {
+      if (this.symbol !== '' || this.rawfile !== '') {
+        Column() {
+          if (this.rawfile !== '') {
+            Image($rawfile(this.rawfile))
+              .width(20)
+              .height(20)
+              .objectFit(ImageFit.Contain)
+          } else {
+            SymbolGlyph($r('sys.symbol.' + this.symbol))
+              .fontSize(20)
+              .fontColor([this.iconColor()])
+          }
+        }
+        .width(36)
+        .height(36)
+        .borderRadius(10)
+        .backgroundColor(palette(this.paletteId).accentSoft)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .opacity(this.isEnabled ? 1 : 0.6)
+      }
+      Column({ space: 2 }) {
+        Text(this.title)
+          .fontSize(15)
+          .fontWeight(600)
+          .fontColor(this.titleColor())
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+        if (this.description !== '') {
+          Text(this.description)
+            .fontSize(12)
+            .fontColor(this.descriptionColor())
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      this.trailing()
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 56 })
+    .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor(this.pressed && this.isEnabled ? palette(this.paletteId).panel2 : Color.Transparent)
+    .border({ width: { top: this.first ? 0 : 1 }, color: palette(this.paletteId).line })
+    .id(this.controlId)
+    .enabled(this.isEnabled)
+    .accessibilityText(this.title)
+    .clickEffect({ level: ClickEffectLevel.LIGHT })
+    .onTouch((event: TouchEvent) => {
+      if (!this.isEnabled) return;
+      if (event.type === TouchType.Down) this.pressed = true;
+      else if (event.type === TouchType.Up || event.type === TouchType.Cancel) this.pressed = false;
+    })
+    .onClick(() => {
+      if (this.isEnabled) this.onTap();
+    })
+  }
+}
+
 // 编译自检：本文件尚未被页面引用时，也保证所有组件参与 ArkTS 编译与类型检查。
 // 页面重排阶段直接复用上面的组件；本示例不属于页面，不接入 Index.ets。
 @Component
@@ -323,6 +472,13 @@ export struct UiKitGallery {
       }
       UiPrimaryButton({ label: '新建会话', viewId: 'gallery_primary' })
       UiPill({ status: 'on', label: '已连接', viewId: 'gallery_pill' })
+      UiGroupHead({ title: '设置', viewId: 'gallery_group_head' })
+      UiGroup({ viewId: 'gallery_group' }) {
+        UiRow({ controlId: 'gallery_row', title: '通知与后台', description: '通知授权、离线推送与峰谷提醒',
+          symbol: 'bell', first: true })
+        UiRow({ controlId: 'gallery_row_2', title: '外观与皮肤', description: '14 套皮肤与磨砂',
+          symbol: 'paintbrush', first: false })
+      }
     }
     .width('100%')
     .padding(14)

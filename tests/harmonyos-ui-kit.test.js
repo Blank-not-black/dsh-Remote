@@ -260,17 +260,62 @@ test('UiPill maps on/off/unknown to success/warning/muted at 44 high', () => {
   assert.match(pill, /\.clip\(true\)/)
 })
 
+test('UiGroupHead, UiGroup and UiRow mirror the Android grouped settings list', () => {
+  const head = structSource('UiGroupHead', 'UiGroup {')
+  assert.match(head, /\.fontSize\(13\)/)
+  assert.match(head, /FontWeight\.Medium/)
+  assert.match(head, /palette\(this\.paletteId\)\.muted/)
+  assert.match(head, /\.margin\(\{ left: 2, right: 2, bottom: 6 \}\)/)
+  assert.match(head, /\.id\(viewId\('ui_group_head', this\.viewId\)\)/)
+
+  const group = structSource('UiGroup', 'UiRow')
+  assert.match(group, /@BuilderParam content: \(\) => void = this\.defaultContent/)
+  assert.match(group, /\.borderRadius\(16\)/)
+  assert.match(group, /palette\(this\.paletteId\)\.surface/)
+  assert.match(group, /\.border\(\{ width: 1, color: palette\(this\.paletteId\)\.line \}\)/)
+  assert.match(group, /\.clip\(true\)/)
+  assert.match(group, /\.id\(viewId\('ui_group', this\.viewId\)\)/)
+
+  const row = structSource('UiRow', 'UiKitGallery')
+  // 36×36 图标块 + 15/600 标题 + 12 muted 描述（最多两行）。
+  assert.match(row, /@Prop controlId: string = ''/)
+  assert.match(row, /@Prop first: boolean = true/)
+  assert.match(row, /@Prop isEnabled: boolean = true/)
+  assert.match(row, /onTap: \(\) => void = \(\) => \{\};/)
+  assert.match(row, /@BuilderParam trailing: \(\) => void = this\.defaultTrailing/)
+  assert.match(row, /\.width\(36\)/)
+  assert.match(row, /\.height\(36\)/)
+  assert.match(row, /\.borderRadius\(10\)/)
+  assert.match(row, /SymbolGlyph\(\$r\('sys\.symbol\.' \+ this\.symbol\)\)/)
+  assert.match(row, /Image\(\$rawfile\(this\.rawfile\)\)/)
+  assert.match(row, /palette\(this\.paletteId\)\.accentSoft/)
+  assert.match(row, /palette\(this\.paletteId\)\.accentText/)
+  assert.match(row, /palette\(this\.paletteId\)\.textDisabled/)
+  assert.match(row, /\.fontSize\(15\)/)
+  assert.match(row, /\.fontWeight\(600\)/)
+  assert.match(row, /\.fontSize\(12\)/)
+  assert.match(row, /\.maxLines\(2\)/)
+  assert.match(row, /palette\(this\.paletteId\)\.panel2/)
+  assert.match(row, /\.constraintSize\(\{ minHeight: 56 \}\)/)
+  assert.match(row, /\.padding\(\{ left: 14, right: 14, top: 12, bottom: 12 \}\)/)
+  assert.match(row, /\.border\(\{ width: \{ top: this\.first \? 0 : 1 \}, color: palette\(this\.paletteId\)\.line \}\)/)
+  assert.match(row, /\.id\(this\.controlId\)/)
+  assert.match(row, /\.onClick\(\(\) => \{[\s\S]{0,80}?this\.onTap\(\);/)
+  assert.match(row, /Text\('›'\)/)
+})
+
 test('UiKit self-check gallery exercises every component for compilation', () => {
   const gallery = structSource('UiKitGallery')
   for (const name of ['UiPageHead', 'UiIconButton', 'UiSectionHead', 'UiChip', 'UiCard', 'UiStatCard',
-    'UiPrimaryButton', 'UiPill']) {
+    'UiPrimaryButton', 'UiPill', 'UiGroupHead', 'UiGroup', 'UiRow']) {
     assert.match(gallery, new RegExp(`\\b${name}\\(`), `${name} must be instantiated in the gallery`)
   }
   assert.match(gallery, /\.id\('ui_kit_gallery'\)/)
   // 页面重排阶段直接引用基础件；UiKitGallery 仍只在组件文件内做编译自检。
   const page = read('pages/Index.ets')
   assert.match(page, /from '\.\.\/components\/UiKit'/, 'Index.ets must import the base kit')
-  for (const name of ['UiChip', 'UiIconButton', 'UiSectionHead', 'UiPageHead', 'UiPill']) {
+  for (const name of ['UiChip', 'UiIconButton', 'UiSectionHead', 'UiPageHead', 'UiPill', 'UiGroupHead',
+    'UiGroup', 'UiRow']) {
     assert.match(page, new RegExp(`\\b${name}\\(`), `${name} must be wired into the session/home UI`)
   }
   assert.doesNotMatch(page, /UiKitGallery/, 'the self-check gallery stays out of the page')

@@ -3,7 +3,7 @@ import { Gateway, GatewayError } from '../services/Gateway';
 import { MAX_SUBAGENT_DEPTH, SubagentCatalog, SubagentEntry, SubagentPathEntry, SubagentStop,
   subagentCanStop, subagentStopped } from '../services/Subagents';
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiChip, UiIconButton, UiPageHead } from './UiKit';
+import { UiChip, UiGroupHead, UiIconButton, UiPageHead } from './UiKit';
 
 function statusLabel(entry: SubagentEntry): string {
   if (entry.completed) return '已完成';
@@ -201,7 +201,7 @@ export struct SubagentsPage {
   }
 
   @Builder
-  private entryRow(row: SubagentEntry) {
+  private entryRow(row: SubagentEntry, index: number) {
     Column({ space: 7 }) {
       Text(row.label).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
       if (row.issue) {
@@ -234,7 +234,9 @@ export struct SubagentsPage {
           }
         }
       }
-    }.width('100%').padding(12).borderRadius(12).backgroundColor(palette(this.paletteId).bubble).alignItems(HorizontalAlign.Start)
+    }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
+      .alignItems(HorizontalAlign.Start)
   }
 
   build() {
@@ -272,11 +274,18 @@ export struct SubagentsPage {
       if (this.catalog && !this.catalog?.entries.length) {
         Text('暂无子任务。').id('subagent_empty').fontSize(15).fontColor(palette(this.paletteId).muted)
       }
-      List({ space: 8 }) {
-        ForEach(this.catalog?.entries ?? [], (row: SubagentEntry) => {
-          ListItem() { this.entryRow(row) }
+      if ((this.catalog?.entries.length ?? 0) > 0) {
+        UiGroupHead({ title: '子任务', viewId: 'subagents_head' })
+      }
+      List() {
+        ForEach(this.catalog?.entries ?? [], (row: SubagentEntry, index: number) => {
+          ListItem() { this.entryRow(row, index) }
         }, (row: SubagentEntry) => JSON.stringify(row))
       }.width('100%').layoutWeight(1)
+        .borderRadius(16)
+        .backgroundColor(palette(this.paletteId).surface)
+        .border({ width: 1, color: palette(this.paletteId).line })
+        .clip(true)
     }.width('100%').height('100%').padding(18).alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: 760 })
   }
 }

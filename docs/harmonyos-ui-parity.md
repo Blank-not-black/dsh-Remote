@@ -57,6 +57,7 @@
 | `.sheet`（底部面板） | 底部贴边、`bg-2` 底、顶部 1px line、圆角 20 20 0 0、padding 8 12、`box-shadow 0 -10px 34px`、最大 72vh、`sheet-handle` 38×4 圆角 | 底部面板（选择器/确认/预览）：圆角上 20、bg2、阴影、顶部把手 38×4 |
 | `.modal` / `.modal-card` | 遮罩 `overlay` + `blur(3px)`、卡片 max 460、max-height 82vh、圆角与面板一致 | 居中弹窗：overlay 66% + 轻模糊、卡片 max 460/82vh |
 | `.setting-row` | padding 13×14、行间 1px line、右侧 › 20px muted、标题 15/600 + 描述 12 muted | 设置行（通知/关于/缓存）：同样行高与分隔 |
+| 分组容器（Android 新版「更多」/设置面板） | 组名 12–13/500 muted；容器 surface 底 + 1px line + 圆角 16；行 56–60、内边距 12×14、图标块 36×36 圆角 10（accentSoft 底 + 图标）、行间 1px line、按压 panel2 | 鸿蒙：`UiGroupHead` + `UiGroup` + `UiRow`（更多页、侧栏设置面板，以及关于/本地数据/连接状态/用量/洞察/模型提供方/插件中心/公告/会话搜索等整页；表单与输入框仍按 §2.1 保持独立，不塞进行内） |
 | `.server-row` | `bg-2` 底 + line、radius 10、padding 9 8 9 11；当前项 `info-soft` 底 + `info-line` 描边；名称 13、地址 11.5 muted | 已保存主机行（连接页/分组面板） |
 | `.menu-chip` / `.session-deck-tab` | 圆角 999（chip）或 10（tab）、高 34–36、12–12.5sp、panel 底 + line；选中 `accent-soft` 底 + `accent-line` 描边 + 700 | 输入区上方的模式/权限 chip、排序切换 |
 
@@ -80,7 +81,7 @@ navInk/navAccent/navSelection/line。需补齐 Web 端同义的派生值（全�
 
 同时新增常量：`SPACE`（4/8/12/14/16 常用间距）、`TYPE`（11/12/13/15/21/30 档位）、`CONTROL.height = { mini: 32, input: 44, icon: 34 }`。
 
-**已落地**：`services/Appearance.ets` 已补齐上表令牌（`bg2`/`panel2`/`accentSoft`/`accentLine`/`textDisabled`/`codeBg`/`overlay`/`shadow`/`radius` 及 success/warning/error/info 的 `Soft`/`Line`），并导出 `APP_RADIUS_DEFAULT`、`CONTROL_HEIGHT`、`SPACE`、`FONT`；`components/UiKit.ets` 提供 `UiChip`（`.mini-btn`）、`UiPrimaryButton`（`.btn.primary`）、`UiIconButton`（`.icon-btn`）、`UiCard`（`.session-card`/`.card`）、`UiSectionHead`（`.section-head`）、`UiStatCard`（`.stat`）、`UiPageHead`（`.mobile-page-head`）、`UiPill`（`.conn-badge`）。实际派生公式：暗色皮肤 `bg2` = canvas→surface 55% 混色、亮色 = canvas 压暗 3%，`panel2` = surface 向反差色混 12%，`textDisabled` = muted 60% + surface 40%，语义色暗色 `#4BCF7E/#FF9E64/#FF8F6B/#7DCFFF`、亮色 `#237A46/#965A0B/#B7423F/#2563C0`（soft/line 12%/40%）。页面重排直接引用组件与令牌，不再写尺寸/颜色字面量。
+**已落地**：`services/Appearance.ets` 已补齐上表令牌（`bg2`/`panel2`/`accentSoft`/`accentLine`/`textDisabled`/`codeBg`/`overlay`/`shadow`/`radius` 及 success/warning/error/info 的 `Soft`/`Line`），并导出 `APP_RADIUS_DEFAULT`、`CONTROL_HEIGHT`、`SPACE`、`FONT`；`components/UiKit.ets` 提供 `UiChip`（`.mini-btn`）、`UiPrimaryButton`（`.btn.primary`）、`UiIconButton`（`.icon-btn`）、`UiCard`（`.session-card`/`.card`）、`UiSectionHead`（`.section-head`）、`UiStatCard`（`.stat`）、`UiPageHead`（`.mobile-page-head`）、`UiPill`（`.conn-badge`），以及 Android 新版「分组容器 + 行」的 `UiGroupHead`/`UiGroup`/`UiRow`（更多页、侧栏「设置」面板与整页设置/文件页已改用）；底部 dock 对有 `skinFinish(id).nav` 素材的皮肤用 `$rawfile('skins/<name>')` 的 24×24 角色图标，其余皮肤回退 `SymbolGlyph`。实际派生公式：暗色皮肤 `bg2` = canvas→surface 55% 混色、亮色 = canvas 压暗 3%，`panel2` = surface 向反差色混 12%，`textDisabled` = muted 60% + surface 40%，语义色暗色 `#4BCF7E/#FF9E64/#FF8F6B/#7DCFFF`、亮色 `#237A46/#965A0B/#B7423F/#2563C0`（soft/line 12%/40%）。页面重排直接引用组件与令牌，不再写尺寸/颜色字面量。
 
 ## 4. 分屏差距清单（按优先级）
 
@@ -93,7 +94,7 @@ navInk/navAccent/navSelection/line。需补齐 Web 端同义的派生值（全�
 - [ ] 工作区行：整宽下拉（38 高、圆角 12、13sp、panel+line）+ 38×38「…」按钮。
 - [ ] 分区头：`最近会话` 12–13/500 muted + 右侧 `按时间 ▾`（34 高、圆角 10、12sp）。
 - [ ] 会话列表：**平铺行 + 1px `line` 分隔**（不是卡片）：标题 15/600 单行；第二行工作区 12 muted + 右侧相对时间 12 muted；有运行态时第三行「运行中」12 muted；右侧 `›`；按压 `panel2`、当前项 `accentSoft`。
-- [ ] 底部导航：浮起 dock（左右 8–12 内缩、圆角 20–24、panel 半透明 + 阴影 + 顶部 1px line），3 项图标 24、文字 11，选中 `accentText`。
+- [ ] 底部导航：浮起 dock（左右 8–12 内缩、圆角 20–24、panel 半透明 + 阴影 + 顶部 1px line），3 项图标 24、文字 11，选中 `accentText`；有 `skinFinish().nav` 素材的皮肤直接用皮肤角色图标（选中态只做 opacity/scale 强调，不重着色）。
 - [ ] 次要操作统一进侧栏/「…」菜单，不再堆在首页。
 
 ### 4.2 对话页（workflow-v8 新版）
@@ -112,9 +113,21 @@ navInk/navAccent/navSelection/line。需补齐 Web 端同义的派生值（全�
 > 以 `D:/dsh-remote/ui-new-02-more.png` 为准：更多页是「分组标题 + 一张圆角容器里若干行」，行内左侧 36–40 的圆角图标块（`accentSoft` 底 + 图标）、标题 15/600、描述 12 muted、右侧 `›`，行间 1px `line`；不是每行一张独立卡片。
 
 - [x] 侧栏：rail 64 + 面板，已对齐；rail 实色、面板磨砂。
-- [ ] 更多页：`UiPageHead`（标题 24–26/700）；分组标题 `连接与工作`/`偏好与维护`（12–13/500 muted）；每组一张 `surface`+`line`+radius 16 的容器，内部行带 36–40 图标块、标题 15/600、描述 12 muted、`›`、行间 line。
-- [ ] 设置/关于/缓存等整页：页头 24/700 + 返回 `UiIconButton`；分组标题 `UiSectionHead`；行高 48–56、行内图标块 + 标题/描述、行间 line；不要再给每行单独大卡片。
+- [x] 更多页：`UiPageHead`（24/700 + 地址副标题，右侧 34×34 主机图标按钮）；分组标题 `UiGroupHead`（取 `MORE_GROUPS`：主机/扩展/设置）；每组一张 `UiGroup`（surface + line + radius 16），行 `UiRow`：图标块 36×36 圆角 10（`accentSoft` 底 + `accentText` 的 `sys.symbol`）、标题 15/600、描述 12 muted、`›`、行间 line、按压 `panel2`；「外观与皮肤」作为设置组最后一行。
+- [x] 设置/关于/缓存等整页：页头 `UiPageHead`（24/700 + 返回 `UiIconButton` + 右侧动作 chip）；内容按 `UiGroupHead` + `UiGroup` + `UiRow` 分组，行内图标块 + 标题/描述 + `›`，行间 1px line；表单/输入框仍按 §2.1（44 高、圆角 12、surface+line）保留。已覆盖：`AppAboutPage`、`CacheCleanupPage`、`ConnectionStatusPage`、`UsageStatsPage`、`InsightsPage`、`ModelProvidersPage`、`PluginCenterPage`、`CommunityPage`、`SessionSearchPage`、`AppearancePage`；会话操作面板与回合改动列表也改用同一套行，不再每行一张大卡片。
+- [x] 侧栏「设置」面板：三组 `UiGroupHead` + `UiGroup` + `UiRow`（title/hint/id 沿用 `SIDEBAR_GROUPS`，点击走 `openSidebarEntry`，可用性沿用 `sidebarEntryUsable`），替换原先的每行一卡。
 - [ ] 弹层（选择器/确认/预览）统一：底部 sheet 上圆角 20、`bg2`、把手 38×4、阴影；居中弹窗 overlay 66% + 轻模糊、卡片 max 460/82vh。
+
+### 4.4 文件页（新版）
+
+> 对照 Android 新版文件页（`public/index.html` 的 `#view-files`：`文件` 页头 + `收件箱`、工作区选择、路径行、`新建工作区` / `上传`、文件列表）。
+
+- [x] 页头：`文件` 24/700 + 右侧「收件箱」chip（`UiPageHead` + `UiChip`）；交付文件模式标题为「交付文件」，目录选用模式为「选择主机目录」。
+- [x] 两段选择条：左「DSH 工作区」（回到打开文件页时的工作目录）｜右「文件根目录 — <路径> ▾」（展开主机允许的目录）；选中段 accentSoft + accentText，容器 surface + line + 圆角 10。
+- [x] 路径行：`‹` 返回 icon + 当前路径（bg2 底、圆角 9、单行省略）+ 刷新 icon。
+- [x] 按钮行：两个同宽、44 高、圆角 12 的 chip（工作区目录 / 上传）；工作区管理页发起的目录选用模式保留「选用此目录」（44 高主按钮）。
+- [x] 文件列表：一张分组容器，目录用 `folder`、文件用 `doc_text` 图标块，标题为名称，描述为 `目录 · 日期` 或 `文件 · 大小`，尾部 `›`，行间 1px line；点击行为（进入目录 / 预览）与原实现一致。目录可能上千项，列表仍用 `List` 承载以获得虚拟化，surface + line + 圆角 16 + clip 的视觉令牌与 `UiGroup` 完全一致。
+- 已知差异：`收件箱` 需要跨会话的交付文件列表，鸿蒙端交付文件在会话卡片中展示；本页收件箱入口只在「交付文件」模式可用（打开该交付文件所在目录），普通浏览模式禁用，不伪造新服务。`新建工作区` 在工作区管理页完成（登记工作区 + 目录浏览），文件页没有创建回调，因此按钮为「工作区目录」跳转。
 
 ## 5. 非目标 / 后续
 - 底部导航的波浪 SVG 底（`.nav-wave`）先不做；用半透明底 + 顶部描边近似。

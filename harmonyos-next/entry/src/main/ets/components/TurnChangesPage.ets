@@ -2,7 +2,7 @@ import { Connection } from '../services/ConnectionStore';
 import { Gateway, GatewayError } from '../services/Gateway';
 import { ChangeDiff, ChangeFile, ChangeLine, ChangeSummary, TurnChange, changeFileStatus } from '../services/TurnChanges';
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiChip, UiIconButton, UiPageHead } from './UiKit';
+import { UiChip, UiGroupHead, UiIconButton, UiPageHead, UiRow } from './UiKit';
 
 @Component
 export struct TurnChangesPage {
@@ -147,15 +147,20 @@ export struct TurnChangesPage {
 
   @Builder
   private catalog() {
-    List({ space: 8 }) {
-      ForEach(this.changes, (item: TurnChange) => {
+    UiGroupHead({ title: '回合', viewId: 'change_catalog_head' })
+    List() {
+      ForEach(this.changes, (item: TurnChange, index: number) => {
         ListItem() {
-          Button('第 ' + item.turn + ' 回合').id('change_turn_' + item.turn).type(ButtonType.Normal)
-            .width('100%').fontColor(palette(this.paletteId).ink).backgroundColor(palette(this.paletteId).surface)
-            .onClick(() => { void this.loadSummary(item); })
+          UiRow({ controlId: 'change_turn_' + item.turn, title: '第 ' + item.turn + ' 回合',
+            description: '查看该回合的改动文件', symbol: 'clock', first: index === 0,
+            onTap: () => { void this.loadSummary(item); } })
         }
       }, (item: TurnChange): string => String(item.seq))
     }.width('100%').layoutWeight(1)
+      .borderRadius(16)
+      .backgroundColor(palette(this.paletteId).surface)
+      .border({ width: 1, color: palette(this.paletteId).line })
+      .clip(true)
   }
 
   @Builder
@@ -168,21 +173,22 @@ export struct TurnChangesPage {
       } else if (!this.summary.total) {
         Text('主机快照中没有改动。').fontSize(15).fontColor(palette(this.paletteId).muted)
       }
-      List({ space: 8 }) {
-        ForEach(this.summary.files, (file: ChangeFile) => {
+      UiGroupHead({ title: '改动文件', viewId: 'change_files_head' })
+      List() {
+        ForEach(this.summary.files, (file: ChangeFile, index: number) => {
           ListItem() {
-            Button({ type: ButtonType.Normal, stateEffect: true }) {
-              Column({ space: 4 }) {
-                Text(file.label).fontSize(16).fontColor(palette(this.paletteId).ink).width('100%')
-                  .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).wordBreak(WordBreak.BREAK_ALL)
-                Text(file.binary ? '二进制文件' : file.oversized ? '文件过大' : '+' + file.added + ' / −' + file.deleted)
-                  .fontSize(14).fontColor(palette(this.paletteId).muted)
-              }.width('100%').alignItems(HorizontalAlign.Start).padding(12)
-            }.id('change_file_' + file.index).width('100%').backgroundColor(palette(this.paletteId).surface).borderRadius(palette(this.paletteId).radius).border({ width: 1, color: palette(this.paletteId).line })
-              .onClick(() => { void this.loadFile(file); })
+            UiRow({ controlId: 'change_file_' + file.index, title: file.label,
+              description: file.binary ? '二进制文件' : file.oversized ? '文件过大' :
+                '+' + file.added + ' / −' + file.deleted,
+              symbol: 'doc_text', first: index === 0,
+              onTap: () => { void this.loadFile(file); } })
           }
         }, (file: ChangeFile): string => String(file.index) + ':' + file.path)
       }.width('100%').layoutWeight(1)
+        .borderRadius(16)
+        .backgroundColor(palette(this.paletteId).surface)
+        .border({ width: 1, color: palette(this.paletteId).line })
+        .clip(true)
     }
   }
 

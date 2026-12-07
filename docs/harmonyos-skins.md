@@ -13,8 +13,10 @@
 - 皮肤选择入口在「更多 → 外观与皮肤」，点选立即生效并写入本机 preferences，重启后恢复。
 - 背景层统一由 `SkinBackdrop` 绘制：皮肤水洗渐变 + 立绘/线稿，不拦截点击。
 - 底部 Tab、宽屏左侧入口栏、聊天顶部栏、输入区使用原生 `backgroundBlurStyle` 做磨砂。
-- 会话页的按钮墙收进两栏抽屉侧栏（左侧图标栏 + 右侧内容面板，对齐 Android `group-drawer`），主页面只留新建、
-  待处理、brand/刷新/主机与排序；「设置」面板复用原三组 13 项。
+- 有导航素材的皮肤（fish/penguin/penguin-night/bocchi/nijika/ryo/kita 与 penguin-logistics）底部 dock 直接使用
+  `resources/rawfile/skins/` 的整套角色图标；其余皮肤回退系统 `SymbolGlyph`。
+- 会话页的按钮墙收进两栏抽屉侧栏（左侧图标栏 + 右侧内容面板，对齐 Android `group-drawer`），主页面只留 brand、
+  新建、待处理与排序；「设置」面板复用原三组 13 项，改成与更多页一致的「分组容器 + 行」。
 - 入口切换、会话卡片与聊天消息使用原生轻量动画，不引入第三方库，不做循环/闪烁动画。
 
 ## 2. 14 套皮肤
@@ -65,7 +67,7 @@
 | `navInk` / `navAccent` / `navSelection` | 导航未选中文字、选中文字、选中底色 | 跟随皮肤；企鹅系用米色/黄色强调 |
 | `line` | 分隔线、卡片描边 | 来自 `skinFinish(id).line` |
 
-`palette()` 另补齐了 `bg2`/`panel2`/`accentSoft`/`accentLine`/`textDisabled`/`codeBg`/`overlay`/`shadow`/`radius` 与按皮肤明暗派生的语义色（success/warning/error/info 及 soft/line），基础组件见 `components/UiKit.ets`（`UiChip`/`UiPrimaryButton`/`UiIconButton`/`UiCard`/`UiSectionHead`/`UiStatCard`/`UiPageHead`/`UiPill`，统一按 `palette(paletteId)` 取色）；既有页面仍沿用上表的 `$r` 语义色。
+`palette()` 另补齐了 `bg2`/`panel2`/`accentSoft`/`accentLine`/`textDisabled`/`codeBg`/`overlay`/`shadow`/`radius` 与按皮肤明暗派生的语义色（success/warning/error/info 及 soft/line），基础组件见 `components/UiKit.ets`（`UiChip`/`UiPrimaryButton`/`UiIconButton`/`UiCard`/`UiSectionHead`/`UiStatCard`/`UiPageHead`/`UiPill`/`UiGroupHead`/`UiGroup`/`UiRow`，统一按 `palette(paletteId)` 取色）；既有页面仍沿用上表的 `$r` 语义色。
 
 `palette('')` 或未知 id 回退到原生资源回退表（`$r('app.color.*')`），用于首帧尚未读到偏好、
 或偏好被清理的场景；`validPalette(id)` 会把空、未知、超长（>64）值归一为 `'default'`。
@@ -104,7 +106,7 @@ API 11+；工程兼容版本为 `6.1.0(23)`，目标 `26.0.1`，无需降级判�
 
 | 组件 | 底色 | BlurStyle | 描边/分隔 |
 | --- | --- | --- | --- |
-| 底部 Tab（`primaryTabBar`） | `navGlass` | `COMPONENT_THICK` | `line` Divider，选中字色 `navAccent`、未选中 `navInk` |
+| 底部 Tab（`primaryTabBar`） | `navGlass` | `COMPONENT_THICK` | `line` Divider，选中字色 `navAccent`、未选中 `navInk`；有 nav 素材的皮肤用 24×24 角色图标（选中态 opacity/scale 强调） |
 | 宽屏左侧入口栏（`primaryRail`） | `navGlass` | `COMPONENT_THICK` | 选中底 `navSelection`，右侧 `line` 分隔 |
 | 聊天顶部栏（`conversation` 头部 Row） | `navGlass` | `COMPONENT_REGULAR` | 1px `line`，圆角 16 |
 | 聊天输入区（含 @/图片/附件/语音/发送按钮） | `glass` | `COMPONENT_REGULAR` | 1px `line`，圆角 18；TextArea 用 `surface` 底 + `ink` 字 + `muted` 占位 |
@@ -115,7 +117,7 @@ API 11+；工程兼容版本为 `6.1.0(23)`，目标 `26.0.1`，无需降级判�
 | 助手消息 | `article` | — | 1px `line`；用户气泡保持 `bubble` |
 | 交付卡 / 失败卡 / 推理过程卡 | `card` | — | 1px `line` |
 | 实时回复卡 | `article` | — | 1px `line` |
-| 文件、更多页入口行 | `card` | — | 1px `line` |
+| 文件入口行、更多页分组容器 | `card`（分组容器 `surface`） | — | 1px `line` |
 
 密集页不做整页模糊，避免低端机滚动掉帧；模糊只落在固定高度的导航/输入/候选层。
 
@@ -186,7 +188,7 @@ API 11+；工程兼容版本为 `6.1.0(23)`，目标 `26.0.1`，无需降级判�
 | 操作 | `side_panel_operations` | `pendingRequests` 前 5 条（标题 + 类型/会话）+ 总数 +「查看全部待办」 | `openPending()` | Web 还显示回执摘要；鸿蒙只有待处理 |
 | 插件 | `side_panel_plugins` | 说明 + 「打开插件中心」 | `openMoreEntry('plugins')`，可用性同更多页 | Web 面板里列插件状态；鸿蒙跳整页 |
 | 分组 | `side_panel_groups` | 当前连接方式 + `profiles` 列表（备注/地址 + 当前标记）+「连接与健康」 | 点主机 `connectHost(profile)`；按钮 `openMoreEntry('connection')` | Web 按 server group 聚合；鸿蒙按本机已存主机 |
-| 设置 | `side_panel_settings` | `SIDEBAR_GROUPS` 三组 13 项（复用 `sidebarEntryUsable/Label/Hint` 与 `openSidebarEntry`） | 各既有整页路由 | 与 Web 设置项列表同构，条目按鸿蒙能力裁剪 |
+| 设置 | `side_panel_settings` | `SIDEBAR_GROUPS` 三组 13 项（`UiGroupHead` + `UiGroup` + `UiRow`，复用 `sidebarEntryUsable/Label/Hint` 与 `openSidebarEntry`） | 各既有整页路由 | 与 Web 设置项列表同构，条目按鸿蒙能力裁剪 |
 | 版本 | `side_panel_version` | 客户端版本（`bundleManager`）、网关版本（首次打开读 `/health`，旧网关不返回时显示「未知」）、主机地址 +「关于」 | `openMoreEntry('about')` | Web 有「检查更新」；鸿蒙放在关于页 |
 
 **未实现**：Web 的「编辑」面板（勾选图标栏要显示的功能、恢复默认、持久化到 `groupDrawerHiddenShortcutsV1`）本轮没有做，
@@ -206,8 +208,9 @@ preferences 存储、edit 面板与对应的 rail 过滤。
 - 开合都由 `this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseOut })` 驱动整体位移与遮罩透明度；
   关闭后延时 220ms 卸载抽屉，滑动期间保留当前面板（不会先突然变窄再滑出）。
 - 遮罩是 45% 黑；图标栏与面板各自消费空白处点击（`.onClick(() => { })`），点图标间隙或面板空白不会误关抽屉。
-- 行：label 15–16sp `ink` + hint 11–12sp `muted`，`card` 底 + 1px `line` 描边；当前不可用的行置灰禁用
-  （发送中禁用搜索/会话行，未连接禁用新建/文件，插件按 `moreEntryEnabled` 判据）。
+- 行：`UiRow`（label 15/600 `ink` + hint 12sp `muted`、右侧 ›、行间 1px `line`，分组容器 `surface`，按压 `panel2`）；
+  设置面板行不带图标块，更多页行带 36×36 `accentSoft` 图标块。当前不可用的行置灰禁用（发送中禁用搜索/会话行，
+  未连接禁用新建/文件，插件按 `moreEntryEnabled` 判据）。
 
 **与 Android `group-drawer` 的对应关系**：
 
@@ -227,12 +230,13 @@ preferences 存储、edit 面板与对应的 rail 过滤。
 侧栏打开的整页路由（搜索、洞察、通知设置、关于等）与从会话页原有按钮打开完全一致，关闭后回到会话入口；
 宽屏（≥600vp）仍显示左侧入口栏，抽屉在该断点下同样可用，两者叠加时的观感未在真机确认。
 
-**页面保留的高频操作**（按 2026-12 的新版 workflow-v8 层次）：顶栏只有 brand 按钮（`open_app_sidebar`：品牌点 +
-`DSH Remote` + 主机副标题 + 侧栏图标）+ 插件快捷图标（`open_plugin_shortcuts`）+ 连接状态胶囊（`conn_badge`）；
-标题行是 `会话 / 已归档` 24sp/700 与实心「+ 新会话」（`open_create`）；下面是整宽工作区下拉（`workspace_selector`）+
-「…」（`workspace_more`）、`最近会话` 分区头与排序控件（`sort_sessions_time` / `sort_sessions_workspace`）、平铺会话行
-（1px 分隔、标题 15/600、工作区 + 相对时间）与浮起的底部 dock（会话/文件/更多）。刷新/主机/搜索/归档/文件/洞察/
-模型/连接/发送设置/清缓存/外观/通知/关于都收进侧栏；会话行、统计条等旧元素不再保留。
+**页面保留的高频操作**（按 2026-12 新版 workflow-v8）：第一行 brand 按钮（`open_app_sidebar`：品牌点 +
+`DSH Remote` + 主机副标题 + 侧栏图标）+ 插件快捷（`open_plugin_shortcuts`）+ 连接胶囊（`conn_badge`）；
+第二行 `会话 / 已归档` 24sp/700 与实心 `+ 新会话`（`open_create`）；第三行工作区下拉（`workspace_selector`）+
+「…」（`workspace_more`）；第四行 `最近会话 / 已归档` 分区头与 `按时间 / 按工作区` 排序小控件；底部是浮起的
+dock（会话/文件/更多，进入会话后隐藏）。刷新/主机/搜索/归档/文件/洞察/模型/连接/发送设置/清缓存/外观/通知/
+关于都收进侧栏；会话行、统计条等旧元素不再保留。主机断开入口在更多页头部的 34×34 图标按钮
+（`more_host_settings`）。
 
 ## 7. 动效清单
 
@@ -244,7 +248,7 @@ preferences 存储、edit 面板与对应的 rail 过滤。
 | 皮肤切换 | `applyAppearance()` 在 `animateTo` 中更新 `AppStorage`，颜色/磨砂/背景随状态平滑过渡；外观页卡片另有 200ms 的底色/描边隐式动画 | 220ms / EaseOut |
 | 会话卡片出现 | `ListItem` 内卡片 `.transition(OPACITY + translate y:6, animation 220ms)` | 220ms / EaseOut |
 | 聊天消息到达 | 消息行 `.transition(OPACITY)`；实时回复卡淡入 | 200–220ms / EaseOut |
-| 按压反馈 | Tab/入口栏 Text 与会话卡片、更多页外观入口使用系统 `clickEffect({ level: ClickEffectLevel.LIGHT })`（卡片 scale 0.98/0.99） | 系统弹簧 |
+| 按压反馈 | Tab/入口栏 Text 与会话卡片使用系统 `clickEffect({ level: ClickEffectLevel.LIGHT })`（卡片 scale 0.98/0.99）；`UiRow` 按压时底色切 `panel2` | 系统弹簧 |
 | 外观页选中行 | `.animation({ duration: 200, curve: Curve.EaseOut })` 平滑底色/描边/字色 | 200ms / EaseOut |
 | 会话侧栏开合 | `openSidebar()` / `closeSidebar()` 用 `animateTo` 驱动整体（图标栏 + 面板）`translate({ x })` 与遮罩透明度；关闭后 220ms 卸载 | 200ms / EaseOut |
 | 侧栏面板切换 | 面板挂载时 `.transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Curve.EaseOut }))` | 160ms / EaseOut |
@@ -280,7 +284,8 @@ CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿�
 3. **动效**：Web 主要是 CSS transition；鸿蒙用 `animateTo` + `TransitionEffect`，时长更短
    （180–240ms）、无循环动画。
 4. **素材**：Web 皮肤包含收藏、表情/贴纸、页面装饰和多种立绘；鸿蒙只取一张主立绘/线稿 +
-   渐变色，导航图标（`*-chat/files/more`）尚未接入底部 Tab。
+   渐变色；底部 dock 对 `skinFinish().nav` 有素材的 8 套皮肤使用 `*-chat/files/more` 角色图标
+   （图片自带颜色，选中态只做 opacity/scale 强调），其余皮肤回退系统 `SymbolGlyph`。
 5. **选择入口**：Web 是主题选择器（`theme.js`，按 IP 展开预览）；鸿蒙是「更多 → 外观与皮肤」
    整页列表（`AppearancePage`），带色板缩略图与选中标记。
 6. **系统深色模式**：鸿蒙皮肤是显式选择，不跟随系统深浅；`palette('')` 的原生回退才是系统色。
@@ -294,14 +299,16 @@ CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿�
   `BUILD SUCCESSFUL`（ArkTS 严格类型）。
 - `node --test tests/harmonyos-appearance.test.js`：14 套 id 唯一、`skinFinish` 全覆盖、
   `palette('')` 原生回退、`validPalette()` 归一、`PALETTE_KEY` 稳定、背景层/磨砂/动效/外观页
-  与更多入口的源码级断言、两栏侧栏的磨砂/遮罩/开合动效与图标栏源码断言、零新增依赖。
+  与更多入口的源码级断言、两栏侧栏的磨砂/遮罩/开合动效与图标栏源码断言、底部 dock 的
+  `skinFinish().nav` 素材存在性与回退分支、零新增依赖。
 - `node --test tests/harmonyos-nav3.test.js tests/harmonyos-markdown.test.js
   tests/harmonyos-genui.test.js`：既有导航/渲染断言保持通过（GenUI 的 import 断言同步加入了
   本地 `../services/Appearance`，仍是零第三方依赖）；nav3 另覆盖 `SIDEBAR_RAIL` 顺序/controlId/符号真实性
-  （读本机 SDK 的 symbol 表）、图标栏与九面板源码结构、面板标题与收起/关闭语义，以及 `SIDEBAR_GROUPS` 的
-  分组/controlId 映射与 `openSidebarEntry` 的逐条分发。
+  （读本机 SDK 的 symbol 表）、图标栏与九面板源码结构、面板标题与收起/关闭语义，`SIDEBAR_GROUPS` 的
+  分组/controlId 映射与 `openSidebarEntry` 的逐条分发，以及更多页/设置面板的 `UiGroupHead`+`UiGroup`+`UiRow`
+  结构、行内图标映射与 SDK 符号核对。
 - `tests/harmonyos-chat-images.test.js`、`tests/harmonyos-chat-files.test.js` 及全部
-  `tests/harmonyos-*.test.js`（316 项）通过。
+  `tests/harmonyos-*.test.js`（329 项）通过。
 
 未验证（需真机/模拟器）：
 
@@ -314,11 +321,12 @@ CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿�
 - 两栏抽屉侧栏的真机观感与手感：整体滑入/遮罩淡出的实际帧率、64vp 图标栏 + ≤340vp 面板在窄屏与横屏的手势条
   避让、图标栏 10 个 40×40 热区与面板内滚动的跟手程度；本机只做了源码级断言与 hvigor 构建，未在模拟器/真机点击验证。
 - uitest 自动点击/截图未在本机执行；仅保证以下稳定 id 存在：
-  `open_appearance`（更多页入口）、`appearance_page`（外观页根）、
+  `open_appearance`（更多页入口，由 `UiRow.controlId` 透传）、`appearance_page`（外观页根）、
   `appearance_skin_<id>`（每套皮肤）、`primary_tab_<sessions|files|more>`（底部 Tab 保持不变）、
+  `more_host_settings`（更多页主机图标按钮）、`MORE_GROUPS` 里全部行 `controlId`、
   `open_app_sidebar`（会话页 brand 触发按钮）、`side_rail_<close|new|search|recent|files|operations|plugins|groups|settings|version>`
   （图标栏十项）、`collapse_sidebar_panel`（收起面板）、`side_panel_<key>`（九个面板），
-  以及 `SIDEBAR_GROUPS` 里的全部 `controlId`。
+  以及 `SIDEBAR_GROUPS` 里的全部 `controlId`（设置面板行）。
 
 ## 11. 回归注意
 
@@ -330,6 +338,10 @@ CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿�
   本机 SDK `sys.symbol` 的真实名称（`tests/harmonyos-nav3.test.js` 会核对）。
 - 设置面板条目只改 `services/PrimaryNav.ets` 的 `SIDEBAR_GROUPS`；`Index.ets` 的 `openSidebarEntry` 需要为新 key
   补一个分发分支，`sidebarControlIds()` 随数据自动更新。
+- 更多页/设置面板的行结构只经 `UiGroupHead`/`UiGroup`/`UiRow`；更多页行图标映射在 `Index.ets` 的
+  `moreEntrySymbol`，新增 `MORE_GROUPS` key 要补 case，symbol 必须是本机 SDK 真实名称（nav3 会核对）。
+- 底部 dock 的皮肤导航图标由 `skinFinish(id).nav` 驱动（顺序同 `PRIMARY_ENTRIES`）；新增 nav 素材时把
+  `*-chat/files/more` 放进 `resources/rawfile/skins/` 并在 `FINISHES` 补 `nav`。媒体文件增删后先删
+  `entry/build/default/intermediates` 再全量构建，避免资源 ID 错位。
 - 颜色不要写死 hex；语义色仍走 `$r('app.color.*')`。
-- `docs/modules/11-harmonyos-app.md` 只同步了侧栏描述一句，本特性的完整说明以本文件为准。
-
+- `docs/modules/11-harmonyos-app.md` 同步了侧栏、分组行与接续展示说明，本特性的完整说明以本文件为准。

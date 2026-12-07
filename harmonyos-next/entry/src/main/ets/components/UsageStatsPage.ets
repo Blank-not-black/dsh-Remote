@@ -3,9 +3,9 @@ import { Gateway, GatewayError } from '../services/Gateway';
 import { UsageBucket, UsageDay, UsageDetail, UsageHour, UsageModel, UsageSummary,
   costEstimate, tokenCount } from '../services/UsageStats';
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiCard, UiChip, UiIconButton, UiPageHead, UiSectionHead } from './UiKit';
+import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiRow } from './UiKit';
 
-// 用量统计：页头 + 范围 chip + 合计卡 + 每日卡 + 明细卡（对齐 Web `.mini-btn` / `.session-card` / `.section-head`）。
+// 用量统计：页头 + 范围 chip + 合计分组 + 每日用量分组 + 明细分组（对齐 Android 新版「分组标题 + 容器 + 行」）。
 @Component
 export struct UsageStatsPage {
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
@@ -107,22 +107,25 @@ export struct UsageStatsPage {
   @Builder
   private totals(bucket: () => UsageBucket | undefined) {
     if (bucket()) {
-      UiCard({ viewId: 'usage_totals' }) {
-        Column({ space: 10 }) {
-          Text('Token 总量').fontSize(11).fontColor(palette(this.paletteId).muted).width('100%')
-          Text(tokenCount(bucket()?.tokens ?? 0)).id('usage_total_tokens').fontSize(30)
-            .fontWeight(700).fontColor(palette(this.paletteId).accentText).width('100%')
-          this.metric('输入', tokenCount(bucket()?.input ?? 0))
-          this.metric('输出', tokenCount(bucket()?.output ?? 0))
-          this.metric('缓存读取', tokenCount(bucket()?.cacheRead ?? 0))
-          this.metric('缓存写入', tokenCount(bucket()?.cacheWrite ?? 0))
-          if (bucket()) {
-            this.metric('网关估算费用', costEstimate(bucket() as UsageBucket))
-            Text('估算覆盖网关已计价的模型。').fontSize(11)
-              .fontColor(palette(this.paletteId).textDisabled).width('100%')
-          }
-        }.width('100%').alignItems(HorizontalAlign.Start)
-      }
+      Column() {
+        UiGroupHead({ title: 'Token 用量', viewId: 'usage_totals' })
+        UiGroup({ viewId: 'usage_totals_group' }) {
+          Column({ space: 10 }) {
+            Text('Token 总量').fontSize(11).fontColor(palette(this.paletteId).muted).width('100%')
+            Text(tokenCount(bucket()?.tokens ?? 0)).id('usage_total_tokens').fontSize(30)
+              .fontWeight(700).fontColor(palette(this.paletteId).accentText).width('100%')
+            this.metric('输入', tokenCount(bucket()?.input ?? 0))
+            this.metric('输出', tokenCount(bucket()?.output ?? 0))
+            this.metric('缓存读取', tokenCount(bucket()?.cacheRead ?? 0))
+            this.metric('缓存写入', tokenCount(bucket()?.cacheWrite ?? 0))
+            if (bucket()) {
+              this.metric('网关估算费用', costEstimate(bucket() as UsageBucket))
+              Text('估算覆盖网关已计价的模型。').fontSize(11)
+                .fontColor(palette(this.paletteId).textDisabled).width('100%')
+            }
+          }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
     }
   }
 
@@ -148,6 +151,7 @@ export struct UsageStatsPage {
     }.width('100%')
   }
 
+  // 每日用量：一张容器里的行，行内保留原来的比例条。
   @Builder
   private overview() {
     this.rangePicker()
@@ -158,25 +162,29 @@ export struct UsageStatsPage {
           .fontColor(palette(this.paletteId).muted).width('100%')
       } else {
         this.totals(() => this.summary?.total)
-        UiSectionHead({ title: '每日用量', viewId: 'usage_days' })
-        Column({ space: 8 }) {
-          ForEach(this.summary.days, (day: UsageDay) => {
-            Column() {
-              UiCard({ viewId: 'usage_day_card_' + day.date }) {
-                Column({ space: 6 }) {
-                  Row({ space: 8 }) {
-                    Text(day.date).fontSize(13).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-                    Text(tokenCount(day.total.tokens)).fontSize(13).fontWeight(600)
-                      .fontColor(palette(this.paletteId).ink)
-                    Text('›').fontSize(20).fontColor(palette(this.paletteId).muted)
-                  }.width('100%')
-                  Progress({ value: day.total.tokens, total: this.summary?.maxDailyTokens || 1, type: ProgressType.Linear })
-                    .color(palette(this.paletteId).accent).width('100%').accessibilityLevel('no')
-                }.width('100%').alignItems(HorizontalAlign.Start)
+        Column() {
+          UiGroupHead({ title: '每日用量', viewId: 'usage_days' })
+          UiGroup({ viewId: 'usage_days_group' }) {
+            ForEach(this.summary.days, (day: UsageDay, index: number) => {
+              Column({ space: 5 }) {
+                Row({ space: 8 }) {
+                  Text(day.date).fontSize(14).fontColor(palette(this.paletteId).ink).layoutWeight(1)
+                  Text(tokenCount(day.total.tokens)).fontSize(13).fontWeight(600)
+                    .fontColor(palette(this.paletteId).ink)
+                  Text('›').fontSize(19).fontColor(palette(this.paletteId).muted)
+                }.width('100%').alignItems(VerticalAlign.Center)
+                Progress({ value: day.total.tokens, total: this.summary?.maxDailyTokens || 1, type: ProgressType.Linear })
+                  .color(palette(this.paletteId).accent).width('100%').accessibilityLevel('no')
               }
-            }.id('usage_day_' + day.date).width('100%').onClick(() => this.openDay(day))
-          }, (day: UsageDay) => day.date + ':' + day.total.tokens)
-        }.width('100%')
+              .id('usage_day_' + day.date)
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+              .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
+              .onClick(() => this.openDay(day))
+            }, (day: UsageDay) => day.date + ':' + day.total.tokens)
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
       }
     }
   }
@@ -186,40 +194,38 @@ export struct UsageStatsPage {
     if (this.selected) {
       this.totals(() => this.selected?.total)
       if (this.selected.peak && this.selected.off) {
-        Column({ space: 4 }) {
-          UiSectionHead({ title: '峰谷用量', viewId: 'usage_peak' })
-          UiCard({ viewId: 'usage_peak_card' }) {
+        Column() {
+          UiGroupHead({ title: '峰谷用量', viewId: 'usage_peak' })
+          UiGroup({ viewId: 'usage_peak_card' }) {
             Column({ space: 8 }) {
               this.metric('峰时 Token', tokenCount(this.selected.peak.tokens))
               this.metric('谷时 Token', tokenCount(this.selected.off.tokens))
             }.width('100%').alignItems(HorizontalAlign.Start)
+              .padding({ left: 14, right: 14, top: 12, bottom: 12 })
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }
       if (this.selected.models.length) {
-        Column({ space: 4 }) {
-          UiSectionHead({ title: '按模型', viewId: 'usage_models' })
-          ForEach(this.selected.models, (row: UsageModel) => {
-            UiCard({ viewId: 'usage_model_' + row.name }) {
-              Column({ space: 4 }) {
-                Text(row.name).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
-                  .wordBreak(WordBreak.BREAK_ALL)
-                this.metric('Token', tokenCount(row.total.tokens))
-                this.metric('估算费用', costEstimate(row.total))
-              }.width('100%').alignItems(HorizontalAlign.Start)
-            }
-          }, (row: UsageModel) => row.name)
+        Column() {
+          UiGroupHead({ title: '按模型', viewId: 'usage_models' })
+          UiGroup({ viewId: 'usage_models_group' }) {
+            ForEach(this.selected.models, (row: UsageModel, index: number) => {
+              UiRow({ controlId: 'usage_model_row_' + row.name, title: row.name,
+                description: 'Token ' + tokenCount(row.total.tokens) + ' · 估算 ' + costEstimate(row.total),
+                symbol: 'list_bullet', first: index === 0 })
+            }, (row: UsageModel) => row.name)
+          }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }
-      UiSectionHead({ title: '有用量的小时', viewId: 'usage_hours' })
-      this.notice()
-      if (this.detail?.hours.length === 0) {
-        Text('该日暂无小时记录。').id('usage_day_empty').fontSize(13)
-          .fontColor(palette(this.paletteId).muted).width('100%')
-      }
-      if ((this.detail?.hours.length ?? 0) > 0) {
-        UiCard({ viewId: 'usage_hour_card' }) {
-          Column({ space: 0 }) {
+      Column() {
+        UiGroupHead({ title: '有用量的小时', viewId: 'usage_hours' })
+        this.notice()
+        if (this.detail?.hours.length === 0) {
+          Text('该日暂无小时记录。').id('usage_day_empty').fontSize(13)
+            .fontColor(palette(this.paletteId).muted).width('100%')
+        }
+        if ((this.detail?.hours.length ?? 0) > 0) {
+          UiGroup({ viewId: 'usage_hour_card' }) {
             ForEach(this.detail?.hours ?? [], (row: UsageHour, index: number) => {
               Row({ space: 8 }) {
                 Text(String(row.hour).padStart(2, '0') + ':00').fontSize(13)
@@ -229,13 +235,12 @@ export struct UsageStatsPage {
                 Text(tokenCount(row.total.tokens) + ' Token').fontSize(13)
                   .fontColor(palette(this.paletteId).ink)
               }.id('usage_hour_' + row.hour).width('100%')
-                .padding({ top: 9, bottom: 9 })
-                .border({ width: { bottom: index === (this.detail?.hours.length ?? 0) - 1 ? 0 : 1 },
-                  color: palette(this.paletteId).line })
+                .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+                .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
             }, (row: UsageHour) => String(row.hour))
-          }.width('100%').alignItems(HorizontalAlign.Start)
+          }
         }
-      }
+      }.width('100%').alignItems(HorizontalAlign.Start)
     }
   }
 
@@ -259,7 +264,7 @@ export struct UsageStatsPage {
     Column({ space: 10 }) {
       this.header()
       Scroll(this.scroller) {
-        Column({ space: 10 }) {
+        Column({ space: 14 }) {
           if (this.selected) this.dayDetails()
           else this.overview()
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ bottom: 24 })
