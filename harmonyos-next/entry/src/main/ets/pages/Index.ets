@@ -4928,13 +4928,14 @@ struct Index {
     }
   }
 
-  // 连接页（workflow-v8）的页内控件：主操作实心 46/14、次操作描边 40/12、危险操作 errorSoft。
+  // 连接页（workflow-v8）的页内控件：主操作实心 46/14、次操作描边 40/12、幽灵操作透明 46。
   // 动态文案与启用态用闭包传入，避免 @Builder 按值传参不建立渲染依赖（见 harmonyos/AGENTS.md）。
+  // 主操作永远和幽灵/次级按钮并排放进操作行，靠 layoutWeight(1) 吃掉剩余宽度。
   @Builder
   private setupPrimary(label: () => string, controlId: string, isEnabled: () => boolean, action: () => void) {
     Button(label())
       .type(ButtonType.Normal)
-      .width('100%')
+      .layoutWeight(1)
       .height(46)
       .borderRadius(APP_RADIUS_DEFAULT)
       .fontSize(FONT.title)
@@ -4947,27 +4948,30 @@ struct Index {
       .onClick(action)
   }
 
+  // 次级操作：背景色 + 1px 描边 + 圆角 + clip 都放在外层容器，内层 Button 透明无边框——
+  // 若让内层 Button 自己带描边，外层圆角会把 1px 边框裁成断框（真机验收发现）。
+  // 内层 Button 保持固有宽度（左右 padding 撑开点击区），这样并排行里的次级按钮不会被拉伸。
   @Builder
   private setupSecondary(label: () => string, controlId: string, isEnabled: () => boolean, action: () => void) {
-    // ArkUI 的 Button 同时设 border 时 borderRadius 会失效，外层裁切节点保证 12 圆角生效。
     Column() {
       Button(label())
         .type(ButtonType.Normal)
-        .height(40)
+        .height('100%')
         .padding({ left: SPACE.lg, right: SPACE.lg })
-        .borderRadius(12)
+        .backgroundColor(Color.Transparent)
         .fontSize(FONT.body)
         .fontWeight(FontWeight.Medium)
         .fontColor(palette(this.paletteId).accentText)
-        .backgroundColor(palette(this.paletteId).surface)
-        .border({ width: 1, color: palette(this.paletteId).line })
         .enabled(isEnabled())
-        .opacity(isEnabled() ? 1 : 0.45)
         .id(controlId)
         .onClick(action)
     }
+    .height(40)
+    .backgroundColor(palette(this.paletteId).surface)
+    .border({ width: 1, color: palette(this.paletteId).line })
     .borderRadius(12)
     .clip(true)
+    .opacity(isEnabled() ? 1 : 0.45)
   }
 
   @Builder
@@ -4975,21 +4979,39 @@ struct Index {
     Column() {
       Button(label())
         .type(ButtonType.Normal)
-        .height(40)
+        .height('100%')
         .padding({ left: SPACE.lg, right: SPACE.lg })
-        .borderRadius(12)
+        .backgroundColor(Color.Transparent)
         .fontSize(FONT.body)
         .fontWeight(FontWeight.Medium)
         .fontColor(palette(this.paletteId).error)
-        .backgroundColor(palette(this.paletteId).errorSoft)
-        .border({ width: 1, color: palette(this.paletteId).errorLine })
         .enabled(isEnabled())
-        .opacity(isEnabled() ? 1 : 0.45)
         .id(controlId)
         .onClick(action)
     }
+    .height(40)
+    .backgroundColor(palette(this.paletteId).errorSoft)
+    .border({ width: 1, color: palette(this.paletteId).errorLine })
     .borderRadius(12)
     .clip(true)
+    .opacity(isEnabled() ? 1 : 0.45)
+  }
+
+  // 幽灵次操作（连接页「检测」、复核页「取消」）：透明底、无边框、accentText，与主操作同高 46。
+  @Builder
+  private setupGhost(label: () => string, controlId: string, isEnabled: () => boolean, action: () => void) {
+    Button(label())
+      .type(ButtonType.Normal)
+      .height(46)
+      .padding({ left: SPACE.lg, right: SPACE.lg })
+      .backgroundColor(Color.Transparent)
+      .fontSize(FONT.title)
+      .fontWeight(FontWeight.Medium)
+      .fontColor(palette(this.paletteId).accentText)
+      .enabled(isEnabled())
+      .opacity(isEnabled() ? 1 : 0.45)
+      .id(controlId)
+      .onClick(action)
   }
 
   // 输入框（§2.1）：label 12 muted；bg2 底 + 1px line + 圆角 12 + 44 高 + 15 ink，聚焦换 accentLine。
@@ -5282,10 +5304,11 @@ struct Index {
         .alignItems(HorizontalAlign.Start)
         .padding(SPACE.lg)
       }
-      this.setupPrimary(() => this.connecting ? '正在连接…' : '连接主机', 'connect_gateway',
-        () => !this.connecting && !this.readingHosts, () => { void this.connect(); })
+      // v8 底部操作行：主操作吃满剩余宽度，幽灵「检测」固定在右侧。
       Row({ space: SPACE.sm }) {
-        this.setupSecondary(() => '检测', 'probe_typed_connection',
+        this.setupPrimary(() => this.connecting ? '正在连接…' : '连接主机', 'connect_gateway',
+          () => !this.connecting && !this.readingHosts, () => { void this.connect(); })
+        this.setupGhost(() => '检测', 'probe_typed_connection',
           () => !this.connecting && !this.readingHosts && !!this.address.trim(),
           () => this.probeTypedConnection())
       }
@@ -5354,10 +5377,10 @@ struct Index {
         .alignItems(HorizontalAlign.Start)
         .padding(SPACE.lg)
       }
-      this.setupPrimary(() => '确认并连接', 'confirm_pairing',
-        () => !this.connecting && !this.readingHosts, () => { void this.confirmPairing(); })
       Row({ space: SPACE.sm }) {
-        this.setupSecondary(() => '取消', 'cancel_pairing_review', () => true, () => this.cancelPairing())
+        this.setupGhost(() => '取消', 'cancel_pairing_review', () => true, () => this.cancelPairing())
+        this.setupPrimary(() => '确认并连接', 'confirm_pairing',
+          () => !this.connecting && !this.readingHosts, () => { void this.confirmPairing(); })
       }
       .width('100%')
       Text('只连接你信任的主机；连接后可在「更多 → 连接与健康」断开。')
@@ -5400,12 +5423,12 @@ struct Index {
       }
       this.setupField('访问令牌', 'relay_gateway_token', '输入对应主机的访问令牌', 'relay_token',
         () => this.relayToken, true, false, () => true, (value: string) => { this.relayToken = value; })
-      this.setupPrimary(() => '确认并连接', 'confirm_relay_pairing',
-        () => !this.connecting && !this.readingHosts && this.relayToken.trim().length > 0,
-        () => { void this.confirmRelayPairing(); })
       Row({ space: SPACE.sm }) {
-        this.setupSecondary(() => '取消', 'cancel_relay_pairing_review', () => true,
+        this.setupGhost(() => '取消', 'cancel_relay_pairing_review', () => true,
           () => this.cancelRelayPairing())
+        this.setupPrimary(() => '确认并连接', 'confirm_relay_pairing',
+          () => !this.connecting && !this.readingHosts && this.relayToken.trim().length > 0,
+          () => { void this.confirmRelayPairing(); })
       }
       .width('100%')
       Text('指纹不一致时不要连接；加密中转只转发密文，令牌仍只保存在本机。')
