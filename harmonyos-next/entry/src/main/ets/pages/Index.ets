@@ -6083,6 +6083,9 @@ struct Index {
     return !!plan && !plan.pending && !this.activePlanChange() && !this.isActiveReadOnly() && !this.activeSlash();
   }
 
+  // 注意：ArkUI 的 Button 同时设 border 与 borderRadius 会丢圆角，外层 Column 再 clip 又会把
+  // 内层描边在四角裁断（docs/harmonyos-ui-parity.md §4.5）。这里按正确写法把背景/描边/圆角/裁切
+  // 全放在外层容器，内层 Button 透明无边框，只负责点击与文案。
   @Builder
   private planModeChip() {
     Column() {
@@ -6098,25 +6101,27 @@ struct Index {
         }.alignItems(VerticalAlign.Center)
       }
       .type(ButtonType.Normal)
-      .height(32)
+      .height('100%')
       .padding({ left: 10, right: 10 })
-      .borderRadius(10)
-      .backgroundColor(this.planModeActivated() ?
-        palette(this.paletteId).accentSoft : palette(this.paletteId).bg2)
-      .border({ width: 1, color: this.planModeActivated() ?
-        palette(this.paletteId).accentLine : palette(this.paletteId).line })
+      .backgroundColor(Color.Transparent)
       .enabled(this.planModeToggleable())
-      .opacity(this.planModeToggleable() ? 1 : 0.45)
       .id('toggle_plan_mode')
       .accessibilityText(this.planModeActivated() ? '退出计划模式' : '开启计划模式')
       .accessibilitySelected(this.planModeActivated())
       .onClick(() => { void this.togglePlanMode(); })
     }
+    .height(32)
+    .backgroundColor(this.planModeActivated() ?
+      palette(this.paletteId).accentSoft : palette(this.paletteId).bg2)
+    .border({ width: 1, color: this.planModeActivated() ?
+      palette(this.paletteId).accentLine : palette(this.paletteId).line })
     .borderRadius(10)
     .clip(true)
+    .opacity(this.planModeToggleable() ? 1 : 0.45)
   }
 
   // 异常态才出现的一行：两个恢复小 chip + 一行 11sp 错误；调用处先判空，空闲时连 6vp 行距也不占。
+  // 小 chip 同样把背景/描边/圆角/裁切放在外层 Column，内层 Button 透明无边框。
   @Builder
   private planModeActions() {
     Column({ space: 6 }) {
@@ -6125,28 +6130,34 @@ struct Index {
           Text('切换结果待核对，可刷新主机状态').fontSize(11).fontColor(palette(this.paletteId).muted)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
           Column() {
-            Button('刷新模式').type(ButtonType.Normal).height(30).fontSize(12)
+            Button('刷新模式').type(ButtonType.Normal).height('100%').fontSize(12)
               .fontColor(palette(this.paletteId).accentText)
-              .backgroundColor(palette(this.paletteId).bg2)
+              .backgroundColor(Color.Transparent)
               .padding({ left: 10, right: 10 })
-              .border({ width: 1, color: palette(this.paletteId).line })
-              .borderRadius(9)
               .id('refresh_plan_mode')
               .onClick(() => { void this.refreshSessions(false); })
-          }.borderRadius(9).clip(true)
+          }
+          .height(30)
+          .backgroundColor(palette(this.paletteId).bg2)
+          .border({ width: 1, color: palette(this.paletteId).line })
+          .borderRadius(9)
+          .clip(true)
           Column() {
-            Button('已核对，恢复切换').type(ButtonType.Normal).height(30).fontSize(12)
+            Button('已核对，恢复切换').type(ButtonType.Normal).height('100%').fontSize(12)
               .fontColor(palette(this.paletteId).accentText)
-              .backgroundColor(palette(this.paletteId).bg2)
+              .backgroundColor(Color.Transparent)
               .padding({ left: 10, right: 10 })
-              .border({ width: 1, color: palette(this.paletteId).line })
-              .borderRadius(9)
               .id('unlock_plan_mode')
               .onClick(() => {
                 const change = this.activePlanChange();
                 if (change?.phase === 'unknown') this.removePlanChange(change);
               })
-          }.borderRadius(9).clip(true)
+          }
+          .height(30)
+          .backgroundColor(palette(this.paletteId).bg2)
+          .border({ width: 1, color: palette(this.paletteId).line })
+          .borderRadius(9)
+          .clip(true)
         }.width('100%').alignItems(VerticalAlign.Center)
       }
       if (this.planError) {
