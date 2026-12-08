@@ -19,7 +19,7 @@ const component = read('components/SessionQueuePage.ets')
 const errorClass = gatewaySource.slice(gatewaySource.indexOf('export class GatewayError'),
   gatewaySource.indexOf('export class Gateway {')).replace('export ', '')
 const rejection = component.slice(component.indexOf('function queueRejection('), component.indexOf('@Component'))
-const pageMethods = component.slice(component.indexOf('  private canWrite('), component.indexOf('  @Builder'))
+const pageMethods = component.slice(component.indexOf('  private queueSummary('), component.indexOf('  @Builder'))
 const { Page, GatewayError } = Function('return ' + stripTypeScriptTypes(`(function () {
   ${read('services/SessionQueue.ets').replace(/\bexport /g, '')}
   ${errorClass}
@@ -187,4 +187,53 @@ test('HarmonyOS submits one single-row steer while saving and ignores results af
   assert.equal(gateway.calls.length, 1)
   assert.deepEqual(risks.map(entry => entry.risk?.pending), [true, true])
   assert.equal(page.feedback, '')
+})
+
+test('HarmonyOS groups queue rows only by placements the Host reported and keeps the header honest', async () => {
+  const mixed = { items: [row('a', 'queued'), row('b', 'steering'), row('c', 'context')], seq: 5, running: true }
+  const { page } = queuePage(queueGateway(mixed), { view: mixed })
+  const sections = page.queueSections()
+  assert.deepEqual(sections.map(section => section.key), ['queued', 'steering', 'context'])
+  assert.deepEqual(sections.map(section => section.title), ['待发送', '已插队', '主机上下文 · 只读'])
+  assert.deepEqual(sections.map(section => section.rows.length), [1, 1, 1])
+  assert.equal(page.queueSummary(), '3 条消息 · 可插队')
+  assert.equal(page.queueLong(row('a', 'queued', [text('x'.repeat(120))])), false)
+  assert.equal(page.queueLong(row('a', 'queued', [text('x'.repeat(121))])), true)
+  assert.equal(page.queueLong(row('a', 'queued', [text('1\n2\n3')])), false)
+  assert.equal(page.queueLong(row('a', 'queued', [text('1\n2\n3\n4')])), true)
+  const key = page.queueItemKey(first, 2)
+  page.expanded = 'one'
+  assert.notEqual(page.queueItemKey(first, 2), key, 'the row key must change when its body is expanded')
+
+  // 只有一列时不得凭空造出第二组；副标题仍要说清主机为什么不能插队。
+  const waiting = { items: [row('a'), row('b')], seq: 2, running: false }
+  const { page: single } = queuePage(queueGateway(waiting), { view: waiting, running: false })
+  assert.deepEqual(single.queueSections().map(section => section.key), ['queued'])
+  assert.equal(single.queueSummary(), '2 条排队 · 主机未运行，暂不可插队')
+  assert.equal(single.queueSummary().includes('已插队'), false)
+
+  const empty = { items: [], seq: 1, running: false }
+  const { page: blank } = queuePage(queueGateway(empty), { view: empty, running: false })
+  assert.deepEqual(blank.queueSections(), [])
+  assert.equal(blank.queueSummary(), '暂无待发送消息')
+  const readOnly = queuePage(queueGateway(empty), { view: empty, running: false, writable: false }).page
+  assert.equal(readOnly.queueSummary(), '暂无待发送消息 · 当前设备只读')
+})
+
+test('HarmonyOS queue page keeps the old control ids on the new header, group and panel layout', () => {
+  for (const id of ['close_queue', 'refresh_queue', 'queue_read_only', 'queue_saving', 'queue_uncertain',
+    'queue_feedback', 'queue_empty', 'release_queue_write', 'queue_steer_confirmation', 'queue_draft',
+    'queue_remove_confirmation', 'queue_cancel_form', 'queue_confirm_form']) {
+    assert.match(component, new RegExp(`'${id}'`), `${id} must stay addressable`)
+  }
+  for (const prefix of ['steer_queue_', 'edit_queue_', 'remove_queue_']) {
+    assert.match(component, new RegExp(`id\\('${prefix}' \\+ row\\.id\\)|'${prefix}' \\+ row\\.id`),
+      `${prefix}<row id> must stay addressable`)
+  }
+  // v8 语言：页头 + 分组容器 + 行 + 主按钮 + 图标按钮，颜色只走皮肤令牌。
+  for (const widget of ['UiPageHead', 'UiGroupHead', 'UiGroup', 'UiChip', 'UiIconButton', 'UiPrimaryButton']) {
+    assert.match(component, new RegExp(`\\b${widget}\\(`), `${widget} must be used by the queue page`)
+  }
+  assert.match(component, /palette\(this\.paletteId\)/)
+  assert.doesNotMatch(component, /#[0-9A-Fa-f]{6,8}\b/, 'queue page must not hardcode colours')
 })

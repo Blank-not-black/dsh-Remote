@@ -2,8 +2,8 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { Gateway, GatewayError } from '../services/Gateway';
 import { QueueAction, QueueFeed, QueuePlacement, QueueRisk, QueueRow, QueueView, queueAttachments, queueCanSteer,
   queueEditable, queueIsOlder, queueMutation, queueRowKey, queueText, queueWriteVisible } from '../services/SessionQueue';
-import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiChip, UiIconButton, UiPageHead } from './UiKit';
+import { FONT, PALETTE_KEY, SPACE, palette } from '../services/Appearance';
+import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton } from './UiKit';
 
 function placementLabel(placement: QueuePlacement): string {
   switch (placement) {
@@ -11,6 +11,22 @@ function placementLabel(placement: QueuePlacement): string {
     case 'steering': return '已插队，等待注入';
     case 'context': return '待注入的主机上下文';
   }
+}
+
+// 行内 36×36 图标块用的系统符号：待发送=时钟、已插队=闪电、主机上下文=文档（与 UiRow 同一套图标块语言）。
+function placementSymbol(placement: QueuePlacement): string {
+  switch (placement) {
+    case 'queued': return 'clock';
+    case 'steering': return 'bolt';
+    case 'context': return 'doc_text';
+  }
+}
+
+// 分组只按主机实际返回的 placement 归类，不凭空造分组（空分组见 queueSections()）。
+interface QueueSection {
+  key: string;
+  title: string;
+  rows: QueueRow[];
 }
 
 function queueRejection(error: GatewayError): string {
@@ -91,6 +107,63 @@ export struct SessionQueuePage {
       this.eventVersion++;
     }
     if (reset && !initial) void this.reload(false);
+  }
+
+  // 页头副标题：条数 + 主机状态（可插队 / 未运行 / 只读），状态与正文不重复。
+  private queueSummary(): string {
+    const items = this.view?.items ?? [];
+    const total = items.length;
+    const queued = items.filter(row => row.placement === 'queued').length;
+    let count = '暂无待发送消息';
+    if (total > 0) {
+      count = total + ' 条消息';
+      if (queued === total) count = total + ' 条排队';
+      else if (queued === 0) count = total + ' 条待注入上下文';
+    }
+    if (this.archived) return count + ' · 已归档，只读';
+    if (this.writable === false) return count + ' · 当前设备只读';
+    if (this.loading) return count + ' · 正在读取主机队列';
+    if (this.writable === undefined) return count + ' · 暂无法核对编辑权限';
+    if (total === 0) return count;
+    if (this.running === true || this.view?.running === true) return count + ' · 可插队';
+    return count + ' · 主机未运行，暂不可插队';
+  }
+
+  // 只归并视图里真实存在的 placement；只有一列时页面画一张容器（见 groups()）。
+  private queueSections(): QueueSection[] {
+    const items = this.view?.items ?? [];
+    const sections: QueueSection[] = [];
+    const queued = items.filter(row => row.placement === 'queued');
+    const steering = items.filter(row => row.placement === 'steering');
+    const context = items.filter(row => row.placement === 'context');
+    if (queued.length) sections.push({ key: 'queued', title: '待发送', rows: queued });
+    if (steering.length) sections.push({ key: 'steering', title: '已插队', rows: steering });
+    if (context.length) sections.push({ key: 'context', title: '主机上下文 · 只读', rows: context });
+    return sections;
+  }
+
+  // 正文超过三行（或明显超长）才给「展开正文」，沿用既有 expanded 状态。
+  private queueLong(row: QueueRow): boolean {
+    const text = queueText(row);
+    return text.length > 120 || text.split('\n').length > 3;
+  }
+
+  // ForEach 的 key 必须带上展开态、序号与影响行内动作/启用态的状态：key 不变时行（含其中的
+  // UiChip）不会重建，序号决定首行是否画分隔线。
+  private queueItemKey(row: QueueRow, index: number): string {
+    const flags = (this.expanded === row.id ? 'x' : '-') + (this.canWrite() ? 'w' : 'r') +
+      (this.steerReady(row) ? 's' : '-') + (this.editor || this.pendingRemoval || this.pendingSteer ? 'f' : '-') +
+      (this.writable === undefined ? '?' : this.writable ? 'T' : 'F');
+    return queueRowKey(row) + '#' + index + '#' + flags;
+  }
+
+  // 分组节点的 key 带上组内每一行的 key：组内行/状态变化时整组重建，避免保留旧子树。
+  private sectionKey(section: QueueSection): string {
+    let signature = section.key;
+    section.rows.forEach((row: QueueRow, index: number) => {
+      signature += '|' + this.queueItemKey(row, index);
+    });
+    return signature;
   }
 
   private canWrite(): boolean {
@@ -234,127 +307,317 @@ export struct SessionQueuePage {
     if (current()) this.checked = false;
   }
 
+  // 行内「移除」：UiChip 的字色固定 accentText，没有 tone 参数；这里按 .mini-btn 的同一套尺寸
+  // 自绘一个 error 字的次级 chip（只在本页用，不改共享 UiKit）。
   @Builder
-  private row(row: QueueRow) {
-    Column({ space: 7 }) {
-      Text(placementLabel(row.placement)).fontSize(13).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).muted)
-      Text(queueText(row) || (queueAttachments(row).length ? '' : '主机未公开正文。'))
-        .fontSize(16).fontColor(palette(this.paletteId).ink).maxLines(this.expanded === row.id ? 10000 : 4)
-        .textOverflow({ overflow: TextOverflow.Ellipsis }).copyOption(CopyOptions.LocalDevice)
-      if (queueText(row).length > 120 || queueText(row).split('\n').length > 4) {
-        Button(this.expanded === row.id ? '收起正文' : '展开正文').type(ButtonType.Normal).onClick(() => {
-          this.expanded = this.expanded === row.id ? '' : row.id;
-        })
-      }
-      ForEach(queueAttachments(row), (name: string) => {
-        Text('附件 ' + name).fontSize(14).fontColor(palette(this.paletteId).muted)
-      })
-      if (row.placement !== 'context' && !this.archived && this.writable === true && !this.editor && !this.pendingRemoval &&
-        !this.pendingSteer) {
-        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {
-          if (row.placement === 'queued') {
-            Button('插队').type(ButtonType.Normal).id('steer_queue_' + row.id)
-              .enabled(this.canWrite() && this.steerReady(row))
-              .onClick(() => this.beginSteer(row))
-            if (!this.steerReady(row)) {
-              Text('主机不在运行，暂不能插队。').fontSize(13).fontColor(palette(this.paletteId).muted)
-            }
-          }
-          if (queueEditable(row)) {
-            Button('编辑').type(ButtonType.Normal).id('edit_queue_' + row.id).enabled(this.canWrite())
-              .onClick(() => this.beginEdit(row))
-          }
-          Button('移除').type(ButtonType.Normal).id('remove_queue_' + row.id).enabled(this.canWrite()).onClick(() => {
-            this.cancelForm();
-            this.pendingRemoval = row;
-          })
-        }.width('100%')
-      }
-    }.width('100%').padding(12).borderRadius(12).backgroundColor(palette(this.paletteId).bubble).alignItems(HorizontalAlign.Start)
+  private dangerChip(label: string, controlId: string, enabled: boolean, action: () => void) {
+    Column() {
+      Button(label)
+        .type(ButtonType.Normal)
+        .height(32)
+        .padding({ left: 12, right: 12 })
+        .borderRadius(9)
+        .fontSize(FONT.button)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(palette(this.paletteId).error)
+        .backgroundColor(palette(this.paletteId).surface)
+        .border({ width: 1, color: palette(this.paletteId).errorLine })
+        .enabled(enabled)
+        .opacity(enabled ? 1 : 0.45)
+        .id(controlId)
+        .onClick(() => action())
+    }
+    .borderRadius(9)
+    .clip(true)
   }
 
+  // 队列行（Android 新版分组行语言）：36×36 图标块 + 12 muted 位置标签 + 15 ink 正文（最多三行）
+  // + 12 muted 附件 + 行内动作；行高 ≥56、行间 1px line、按压 panel2。
+  @Builder
+  private queueRow(row: QueueRow, first: boolean) {
+    Row({ space: SPACE.md }) {
+      Column() {
+        SymbolGlyph($r('sys.symbol.' + placementSymbol(row.placement)))
+          .fontSize(20)
+          .fontColor([palette(this.paletteId).accentText])
+      }
+      .width(36)
+      .height(36)
+      .borderRadius(10)
+      .backgroundColor(palette(this.paletteId).accentSoft)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+      Column({ space: 6 }) {
+        Text(placementLabel(row.placement))
+          .fontSize(FONT.meta)
+          .fontColor(palette(this.paletteId).muted)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+        Text(queueText(row) || (queueAttachments(row).length ? '' : '主机未公开正文。'))
+          .fontSize(FONT.title)
+          .fontColor(palette(this.paletteId).ink)
+          .maxLines(this.expanded === row.id ? 10000 : 3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .copyOption(CopyOptions.LocalDevice)
+          .width('100%')
+        if (this.queueLong(row)) {
+          Row() {
+            UiChip({ label: this.expanded === row.id ? '收起正文' : '展开正文',
+              viewId: 'queue_expand_' + row.id,
+              onTap: () => { this.expanded = this.expanded === row.id ? '' : row.id; } })
+              .id('expand_queue_' + row.id)
+          }.width('100%')
+        }
+        ForEach(queueAttachments(row), (name: string) => {
+          Text('附件 ' + name)
+            .fontSize(FONT.meta)
+            .fontColor(palette(this.paletteId).muted)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        })
+        if (row.placement !== 'context' && !this.archived && this.writable === true && !this.editor &&
+          !this.pendingRemoval && !this.pendingSteer) {
+          Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(SPACE.sm), cross: LengthMetrics.vp(6) } }) {
+            if (row.placement === 'queued') {
+              UiChip({ label: '插队', viewId: 'queue_steer_' + row.id, current: true,
+                isEnabled: this.canWrite() && this.steerReady(row),
+                onTap: () => this.beginSteer(row) })
+                .id('steer_queue_' + row.id)
+              if (!this.steerReady(row)) {
+                Text('主机不在运行，暂不能插队。')
+                  .fontSize(FONT.meta)
+                  .fontColor(palette(this.paletteId).muted)
+                  .width('100%')
+              }
+            }
+            if (queueEditable(row)) {
+              UiChip({ label: '编辑', viewId: 'queue_edit_' + row.id, isEnabled: this.canWrite(),
+                onTap: () => this.beginEdit(row) })
+                .id('edit_queue_' + row.id)
+            }
+            this.dangerChip('移除', 'remove_queue_' + row.id, this.canWrite(), () => {
+              this.cancelForm();
+              this.pendingRemoval = row;
+            })
+          }.width('100%')
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 56 })
+    .padding({ left: SPACE.lg, right: SPACE.lg, top: SPACE.md, bottom: SPACE.md })
+    .alignItems(VerticalAlign.Top)
+    .border({ width: { top: first ? 0 : 1 }, color: palette(this.paletteId).line })
+    .stateStyles({
+      normal: {
+        .backgroundColor(Color.Transparent)
+      },
+      pressed: {
+        .backgroundColor(palette(this.paletteId).panel2)
+      }
+    })
+    .clickEffect({ level: ClickEffectLevel.LIGHT })
+    .onClick(() => {
+      if (this.queueLong(row)) this.expanded = this.expanded === row.id ? '' : row.id;
+    })
+  }
+
+  // 操作结果不确定时的提醒块；文案与展示条件沿用原实现，只换成 bg2 面板样式。
+  @Builder
+  private riskNotice() {
+    Column({ space: 6 }) {
+      Text(this.risk?.pending ? '正在等待主机回执…' :
+        this.risk?.accepted ? '主机已接受操作，请刷新核对队列。' : '操作结果待确认，请刷新核对队列。')
+        .id('queue_uncertain')
+        .fontSize(FONT.body)
+        .fontColor(palette(this.paletteId).error)
+        .width('100%')
+      if (this.risk?.operationId) {
+        Text('操作编号 ' + this.risk?.operationId)
+          .fontSize(FONT.caption)
+          .fontColor(palette(this.paletteId).muted)
+          .width('100%')
+      }
+      if (this.checked && !this.risk?.pending) {
+        UiChip({ label: '已核对，恢复操作', viewId: 'queue_release', onTap: () => this.release() })
+          .id('release_queue_write')
+      }
+    }
+    .width('100%')
+    .padding(SPACE.md)
+    .borderRadius(palette(this.paletteId).radius)
+    .backgroundColor(palette(this.paletteId).bg2)
+    .border({ width: 1, color: palette(this.paletteId).errorLine })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  // 列表：空态居中；多列分组用 UiGroupHead + UiGroup + 行 + 行间 1px line，
+  // 只有一列时按规范只画一张容器（不额外造分组标题）。
+  @Builder
+  private groups() {
+    if (this.view) {
+      if (!this.view.items.length) {
+        Column({ space: SPACE.sm }) {
+          Text('队列为空，暂无待发送的消息。')
+            .id('queue_empty')
+            .fontSize(FONT.meta)
+            .fontColor(palette(this.paletteId).muted)
+            .textAlign(TextAlign.Center)
+            .width('100%')
+          UiChip({ label: '返回对话', viewId: 'queue_empty_back', onTap: () => this.back() })
+            .id('queue_empty_back')
+        }
+        .width('100%')
+        .padding({ top: 56, bottom: SPACE.md })
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+      } else if (this.queueSections().length > 1) {
+        ForEach(this.queueSections(), (section: QueueSection) => {
+          Column() {
+            UiGroupHead({ title: section.title, viewId: 'queue_group_head_' + section.key })
+            UiGroup({ viewId: 'queue_group_' + section.key }) {
+              ForEach(section.rows, (row: QueueRow, index: number) => {
+                this.queueRow(row, index === 0)
+              }, (row: QueueRow, index: number) => this.queueItemKey(row, index))
+            }
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+        }, (section: QueueSection) => this.sectionKey(section))
+      } else {
+        UiGroup({ viewId: 'queue_group' }) {
+          ForEach(this.view.items, (row: QueueRow, index: number) => {
+            this.queueRow(row, index === 0)
+          }, (row: QueueRow, index: number) => this.queueItemKey(row, index))
+        }
+      }
+    } else if (!this.feedback) {
+      Text(this.loading ? '正在读取队列…' : '暂未收到主机队列。')
+        .fontSize(FONT.body)
+        .fontColor(palette(this.paletteId).muted)
+        .width('100%')
+    }
+  }
+
+  // 确认/编辑面板：底部面板样式（bg2 + 1px line + 圆角 18），主按钮满宽，取消是次级 chip。
   @Builder
   private form() {
-    Column({ space: 9 }) {
+    Column({ space: SPACE.md }) {
       if (this.pendingSteer) {
-        Text('将这条排队消息插队？').id('queue_steer_confirmation').fontSize(17).fontColor(palette(this.paletteId).ink)
-        Text('插队会把它移到当前轮次的下一个注入点，不会中断当前步骤。').fontSize(13).fontColor(palette(this.paletteId).muted)
-        Text(queueText(this.pendingSteer!) || queueAttachments(this.pendingSteer!).join('、')).maxLines(3)
-          .textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(14).fontColor(palette(this.paletteId).muted)
+        Text('将这条排队消息插队？')
+          .id('queue_steer_confirmation')
+          .fontSize(FONT.title)
+          .fontWeight(600)
+          .fontColor(palette(this.paletteId).ink)
+          .width('100%')
+        Text('插队会把它移到当前轮次的下一个注入点，不会中断当前步骤。')
+          .fontSize(FONT.meta)
+          .fontColor(palette(this.paletteId).muted)
+          .width('100%')
+        Text(queueText(this.pendingSteer!) || queueAttachments(this.pendingSteer!).join('、'))
+          .maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontSize(FONT.body)
+          .fontColor(palette(this.paletteId).muted)
+          .width('100%')
       } else if (this.editor) {
-        Text('编辑待发送消息').fontSize(17).fontColor(palette(this.paletteId).ink)
-        TextArea({ text: this.draft, placeholder: '消息正文' }).id('queue_draft')
-          .constraintSize({ minHeight: 104, maxHeight: 180 }).enabled(!this.saving).onChange(value => this.draft = value)
+        Text('编辑待发送消息')
+          .fontSize(FONT.title)
+          .fontWeight(600)
+          .fontColor(palette(this.paletteId).ink)
+          .width('100%')
+        TextArea({ text: this.draft, placeholder: '消息正文' })
+          .id('queue_draft')
+          .constraintSize({ minHeight: 104, maxHeight: 180 })
+          .width('100%')
+          .fontSize(FONT.title)
+          .fontColor(palette(this.paletteId).ink)
+          .placeholderColor(palette(this.paletteId).muted)
+          .backgroundColor(palette(this.paletteId).surface)
+          .borderRadius(12)
+          .border({ width: 1, color: palette(this.paletteId).line })
+          .enabled(!this.saving)
+          .onChange(value => this.draft = value)
       } else {
-        Text('从主机队列移除这条消息？').id('queue_remove_confirmation').fontSize(17).fontColor(palette(this.paletteId).ink)
-        Text(queueText(this.pendingRemoval!) || queueAttachments(this.pendingRemoval!).join('、')).maxLines(3)
-          .textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(14).fontColor(palette(this.paletteId).muted)
+        Text('从主机队列移除这条消息？')
+          .id('queue_remove_confirmation')
+          .fontSize(FONT.title)
+          .fontWeight(600)
+          .fontColor(palette(this.paletteId).ink)
+          .width('100%')
+        Text(queueText(this.pendingRemoval!) || queueAttachments(this.pendingRemoval!).join('、'))
+          .maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontSize(FONT.body)
+          .fontColor(palette(this.paletteId).muted)
+          .width('100%')
       }
-      Row({ space: 10 }) {
-        Button('取消').id('queue_cancel_form').type(ButtonType.Normal).enabled(!this.saving).onClick(() => this.cancelForm())
-        Button(this.pendingSteer ? '确认插队' : this.editor ? '保存修改' : '确认移除').id('queue_confirm_form')
-          .enabled(this.canWrite() && (this.pendingSteer ? this.steerReady(this.pendingSteer) :
-            (!this.editor || (!!this.draft.trim() && this.draft !== queueText(this.editor)))))
-          .onClick(() => {
-            const steer = this.pendingSteer;
-            const editor = this.editor;
-            const removal = this.pendingRemoval;
-            if (steer) void this.submit(steer, 'steer');
-            else if (editor) void this.submit(editor, 'edit');
-            else if (removal) void this.submit(removal, 'remove');
-          })
+      UiPrimaryButton({ label: this.pendingSteer ? '确认插队' : this.editor ? '保存修改' : '确认移除',
+        viewId: 'queue_confirm',
+        isEnabled: this.canWrite() && (this.pendingSteer ? this.steerReady(this.pendingSteer) :
+          (!this.editor || (!!this.draft.trim() && this.draft !== queueText(this.editor)))),
+        onTap: () => {
+          const steer = this.pendingSteer;
+          const editor = this.editor;
+          const removal = this.pendingRemoval;
+          if (steer) void this.submit(steer, 'steer');
+          else if (editor) void this.submit(editor, 'edit');
+          else if (removal) void this.submit(removal, 'remove');
+        } })
+        .id('queue_confirm_form')
+        .width('100%')
+      Row() {
+        UiChip({ label: '取消', viewId: 'queue_cancel', isEnabled: !this.saving,
+          onTap: () => this.cancelForm() })
+          .id('queue_cancel_form')
       }
-    }.width('100%').alignItems(HorizontalAlign.Start)
+      .width('100%')
+      .justifyContent(FlexAlign.Center)
+    }
+    .width('100%')
+    .padding(SPACE.xl)
+    .borderRadius(18)
+    .backgroundColor(palette(this.paletteId).bg2)
+    .border({ width: 1, color: palette(this.paletteId).line })
+    .alignItems(HorizontalAlign.Start)
   }
 
   build() {
-    Column({ space: 13 }) {
+    Column({ space: SPACE.md }) {
       Row({ space: 10 }) {
         UiIconButton({ label: '←', viewId: 'queue_back', isEnabled: !this.saving,
           onTap: () => this.back() }).id('close_queue')
         Column() {
-          UiPageHead({ title: '主机队列', subtitle: '查看、编辑与插队待发送消息', viewId: 'session_queue' }) {
-            UiChip({ label: this.loading ? '刷新中…' : '刷新', viewId: 'queue_refresh',
-              isEnabled: !this.loading && !this.saving, onTap: () => { void this.reload(); } }).id('refresh_queue')
+          UiPageHead({ title: '队列', subtitle: this.queueSummary(), viewId: 'session_queue' }) {
+            UiIconButton({ symbol: 'arrow_clockwise', viewId: 'queue_refresh',
+              isEnabled: !this.loading && !this.saving, onTap: () => { void this.reload(); } })
+              .id('refresh_queue')
+              .accessibilityText(this.loading ? '正在刷新队列' : '刷新队列')
           }
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       }.width('100%').alignItems(VerticalAlign.Center)
       if (this.archived || this.writable === false) {
-        Text('队列只读').id('queue_read_only').fontSize(14).fontColor(palette(this.paletteId).muted)
+        Text('队列只读').id('queue_read_only').fontSize(FONT.body).fontColor(palette(this.paletteId).muted)
       } else if (!this.loading && this.view && this.writable === undefined) {
-        Text('暂时无法核对队列编辑权限。').fontSize(14).fontColor(palette(this.paletteId).muted)
+        Text('暂时无法核对队列编辑权限。').fontSize(FONT.body).fontColor(palette(this.paletteId).muted)
       }
       if (this.saving) {
-        Text('正在核对主机队列…').id('queue_saving').fontSize(14).fontColor(palette(this.paletteId).muted)
+        Text('正在核对主机队列…').id('queue_saving').fontSize(FONT.body).fontColor(palette(this.paletteId).muted)
       }
-      if (this.risk && !this.saving) {
-        Text(this.risk?.pending ? '正在等待主机回执…' :
-          this.risk?.accepted ? '主机已接受操作，请刷新核对队列。' : '操作结果待确认，请刷新核对队列。')
-          .id('queue_uncertain').fontSize(14).fontColor(palette(this.paletteId).error)
-        if (this.risk?.operationId) Text('操作编号 ' + this.risk?.operationId).fontSize(12).fontColor(palette(this.paletteId).muted)
-        if (this.checked && !this.risk?.pending) {
-          Button('已核对，恢复操作').id('release_queue_write').type(ButtonType.Normal).onClick(() => this.release())
-        }
-      }
+      if (this.risk && !this.saving) this.riskNotice()
       if (this.feedback) {
-        Text(this.feedback).id('queue_feedback').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
+        Text(this.feedback).id('queue_feedback').fontSize(FONT.body).fontColor(palette(this.paletteId).muted).width('100%')
       }
-      if (this.editor || this.pendingRemoval || this.pendingSteer) this.form()
       Scroll() {
-        Column({ space: 8 }) {
-          if (this.view) {
-            if (!this.view.items.length) {
-              Text('队列为空。').id('queue_empty').fontSize(15).fontColor(palette(this.paletteId).muted)
-            } else {
-              ForEach(this.view.items, (row: QueueRow) => {
-                this.row(row)
-              }, (row: QueueRow) => queueRowKey(row))
-            }
-          } else if (!this.feedback) {
-            Text(this.loading ? '正在读取队列…' : '暂未收到主机队列。').fontSize(15).fontColor(palette(this.paletteId).muted)
-          }
+        Column({ space: SPACE.lg }) {
+          this.groups()
         }.width('100%').alignItems(HorizontalAlign.Start)
-      }.width('100%').layoutWeight(1)
+      }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
+      if (this.editor || this.pendingRemoval || this.pendingSteer) this.form()
     }.width('100%').height('100%').padding(18).constraintSize({ maxWidth: 760 }).alignItems(HorizontalAlign.Start)
   }
 }
