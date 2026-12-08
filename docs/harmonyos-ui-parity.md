@@ -89,24 +89,24 @@ navInk/navAccent/navSelection/line。需补齐 Web 端同义的派生值（全�
 
 > 以 2026-12-06 实际运行的新版移动 UI 截图（`D:/dsh-remote/ui-new-01-home.png`）为准；0.7.4 的「三统计卡 + 大卡片列表」是老版，不要照搬。
 
-- [ ] 顶栏：品牌点 8px + `DSH Remote` 13–14/650 + 副标题「默认」11 muted + 19px 侧栏图标；右侧仅 44×44 无边框插件图标 + 绿色「已连接」`UiPill`。没有刷新/主机按钮。
-- [ ] 标题行：`会话` 24–26/700 + 右侧 `+ 新会话` 实心按钮（圆角 14、约 40 高、14/650）。
-- [ ] 工作区行：整宽下拉（38 高、圆角 12、13sp、panel+line）+ 38×38「…」按钮。
-- [ ] 分区头：`最近会话` 12–13/500 muted + 右侧 `按时间 ▾`（34 高、圆角 10、12sp）。
-- [ ] 会话列表：**平铺行 + 1px `line` 分隔**（不是卡片）：标题 15/600 单行；第二行工作区 12 muted + 右侧相对时间 12 muted；有运行态时第三行「运行中」12 muted；右侧 `›`；按压 `panel2`、当前项 `accentSoft`。
-- [ ] 底部导航：浮起 dock（左右 8–12 内缩、圆角 20–24、panel 半透明 + 阴影 + 顶部 1px line），3 项图标 24、文字 11，选中 `accentText`；有 `skinFinish().nav` 素材的皮肤直接用皮肤角色图标（选中态只做 opacity/scale 强调，不重着色）。
-- [ ] 次要操作统一进侧栏/「…」菜单，不再堆在首页。
+- [x] 顶栏：品牌点 8px + `DSH Remote` 13–14/650 + 副标题「默认」11 muted + 19px 侧栏图标；右侧仅 44×44 无边框插件图标 + 绿色「已连接」`UiPill`。没有刷新/主机按钮。
+- [x] 标题行：`会话` 24–26/700 + 右侧 `+ 新会话` 实心按钮（圆角 14、约 40 高、14/650）。
+- [x] 工作区行：整宽下拉（38 高、圆角 12、13sp、panel+line）+ 38×38「…」按钮。
+- [x] 分区头：`最近会话` 12–13/500 muted + 右侧 `按时间 ▾`（34 高、圆角 10、12sp）。
+- [x] 会话列表：**平铺行 + 1px `line` 分隔**（不是卡片）：标题 15/600 单行；第二行工作区 12 muted + 右侧相对时间 12 muted；有运行态时第三行「运行中」12 muted；右侧 `›`；按压 `panel2`、当前项 `accentSoft`。
+- [x] 底部导航：浮起 dock（左右 8–12 内缩、圆角 20–24、panel 半透明 + 阴影 + 顶部 1px line），3 项图标 24、文字 11，选中 `accentText`；有 `skinFinish().nav` 素材的皮肤直接用皮肤角色图标（选中态只做 opacity/scale 强调，不重着色）。
+- [x] 次要操作统一进侧栏/「…」菜单，不再堆在首页。
 
 ### 4.2 对话页（workflow-v8 新版）
 
 > 以 `D:/dsh-remote/ui-new-04-chat.png` 为准。
 
-- [ ] 顶部浮动条：左右 8–12 内缩、圆角 16–20、panel 半透明 + 阴影；`‹` 返回 icon-btn + 标题 15/600 单行 +「子代理」chip +「…」按钮（操作/刷新收进菜单）。
-- [ ] 工作区行：`📁 工作区 ›` 12 muted + 右侧「最新记录已同步 N 条」11 muted。
-- [ ] 助手消息：白色 panel 卡片（radius 14、padding 12×14、1px line），卡下 meta（复制/分享 + 「已知用量 … tok · 时间」11 muted）。
-- [ ] 用户消息：accent 气泡（radius 16、padding 10×14、onAccent、最大 90%），上方左侧「我」11 muted。
-- [ ] 工具调用：折叠行/小卡（13sp、codeBg 或 panel 底、左侧 `› ✦`），不是大卡片。
-- [ ] 输入区：浮动卡（左右/底部 8、radius 24、panel + 阴影 + 1px line）：状态行「● 运行中…」12sp + 「停止本轮」danger 胶囊（32 高）；textarea 无边框 15sp；底部 `指令/模型/脑力` chips（32 高、圆角 10）+ 主「排队发送」+ 次「插队发送」。
+- [x] 顶部浮动条：左右 8–12 内缩、圆角 16–20、panel 半透明 + 阴影；`‹` 返回 icon-btn + 标题 15/600 单行 +「子代理」chip +「…」按钮（操作/刷新收进菜单）。
+- [x] 工作区行：`📁 工作区 ›` 12 muted + 右侧「最新记录已同步 N 条」11 muted。
+- [x] 助手消息：白色 panel 卡片（radius 14、padding 12×14、1px line）。卡下 meta 目前是**回合级** `TurnResultBar`（复制/分叉/`~6.0M tok`/结束时间，icon-only 紧凑行）；逐条消息的「复制/分享 + 单条用量」还没做（缺逐消息用量数据）。
+- [x] 用户消息：accent 气泡（radius 16、padding 10×14、onAccent、最大 90%），上方左侧「我」11 muted。
+- [ ] 工具调用：折叠行/小卡（13sp、codeBg 或 panel 底、左侧 `› ✦`），不是大卡片。现状只有**进行中**的推理/工具会折叠展示，历史回放的工具行仍是展开的文本块。
+- [x] 输入区：浮动卡（左右/底部 8、radius 24、panel + 阴影 + 1px line）：状态行「● 运行中…」12sp + 「停止本轮」danger 胶囊（32 高）；textarea 无边框 15sp；底部 `指令/模型/脑力` chips（32 高、圆角 10）+ 主「排队发送」+ 次「插队发送」。
 
 ### 4.3 侧栏 / 更多 / 设置
 
@@ -129,12 +129,31 @@ navInk/navAccent/navSelection/line。需补齐 Web 端同义的派生值（全�
 - [x] 文件列表：一张分组容器，目录用 `folder`、文件用 `doc_text` 图标块，标题为名称，描述为 `目录 · 日期` 或 `文件 · 大小`，尾部 `›`，行间 1px line；点击行为（进入目录 / 预览）与原实现一致。目录可能上千项，列表仍用 `List` 承载以获得虚拟化，surface + line + 圆角 16 + clip 的视觉令牌与 `UiGroup` 完全一致。
 - 已知差异：`收件箱` 需要跨会话的交付文件列表，鸿蒙端交付文件在会话卡片中展示；本页收件箱入口只在「交付文件」模式可用（打开该交付文件所在目录），普通浏览模式禁用，不伪造新服务。`新建工作区` 在工作区管理页完成（登记工作区 + 目录浏览），文件页没有创建回调，因此按钮为「工作区目录」跳转。
 
+### 4.5 首次连接页（`setup()`，Web 端没有同屏对照）
+
+> Web/Android 由网关同源下发页面，没有「填地址 + 令牌」的首屏；这一屏按 v8 的**语言**重排，而不是逐像素复刻。机位：`pages/Index.ets` 的 `setup()` / `savedHostCard()` / `pairingReview()` / `relayPairingReview()`。
+
+- [x] 页头：`UiPageHead`（`连接主机` 24/700 + 13 muted 副标题），右上 34×34 `UiIconButton`（`info_circle`，id `open_app_about_setup`）；不再用 34/700 大标题。
+- [x] 分组：`UiGroupHead` 小节（已保存主机 / 局域网发现 / 配对 / 手动连接）+ 一张 surface 容器（radius 16、1px `line`）；组间 18。
+- [x] 输入框：label 12 muted + `bg2` 底 + 1px `line` + radius 12 + 44 高 + 15 ink + placeholder muted，聚焦换 `accentLine`（`setupField`，`@State setupFocus` 记录聚焦字段）。
+- [x] 按钮三档：主操作实心 `accent` + `onAccent`、46 高、radius 14、`layoutWeight(1)`；次操作 `surface` + 1px `line` + `accentText`、40 高、radius 12（`setupSecondary`）；幽灵按钮（透明、无边框、`accentText`、46 高，`setupGhost`）；危险操作 `errorSoft` + `errorLine` + `error`（`setupDanger`）。**不再出现系统默认蓝色圆角按钮**。
+- [x] 操作行并排：`连接主机`（吃满剩余宽度）+ `检测`（幽灵）；复核页 `取消`（幽灵）+ `确认并连接`（主按钮）。
+- [x] 已保存主机：每台一张 surface 容器，标题 15/600（备注或地址）、右侧「加密中转 / 另有 N 个备用地址」12 muted，底部 `连接 / 检测 / 移除`，移除展开为 `取消 + 确认移除`。
+- [x] 局域网发现：搜索一行 + 状态文字（错误 `error`）+ 主机行（名称 15/600、地址 12、延迟 11）+ `填入地址`，行间 1px line；说明 12 muted 最多两行。
+- [x] 配对：三个入口一行（`扫码配对 / 粘贴配对链接 / 导入加密中转配对文件`），粘贴框沿用 `showPairingInput` 展开。
+- [x] 复核页：`UiPageHead` + surface 信息容器（地址/指纹 `monospace`）+ 主次按钮 + 底部 12 muted 安全提示。
+- 已知差异：配对三入口在 390vp 下「导入加密中转配对文件」换到第二行；`第一次用？一步一步带你上手` 仍是 `OnboardingEntry` 的旧卡片样式（与首页共用，未在本轮改）。
+- **渲染坑（务必保留）**：ArkUI 的 `Button` 同时设 `border` 与 `borderRadius` 时圆角会失效，外层 `Column` 加 `clip(true)` 又会把内层 1px 描边在四角裁断（表现为"上边线 + 左右短线"的断框）。正确写法是把 `backgroundColor + border + borderRadius + clip` 全放在外层容器，内层 `Button` 透明、无边框；`setupSecondary`/`setupDanger` 已按此实现。
+
 ## 5. 非目标 / 后续
+
 - 底部导航的波浪 SVG 底（`.nav-wave`）先不做；用半透明底 + 顶部描边近似。
 - 皮肤立绘/贴纸/装饰细节维持现状（只取配色与一张立绘）。
 - 动效维持 180–240ms EaseOut；不逐项复刻 Web 的 CSS 过渡。
 - Android 的「工作台条」「会话叠卡片（session-deck）」未在鸿蒙端实现，不在本轮范围。
 
 ## 6. 验收
-- 逐屏截图对照（默认深空 + 蓝色大肥鱼各一组）：顶栏、统计条、会话卡、底部 Tab、对话气泡、工具卡、输入区、侧栏、更多页、设置页。
+
+- 逐屏截图对照（默认深空 + 蓝色大肥鱼各一组）：顶栏、统计条、会话卡、底部 Tab、对话气泡、工具卡、输入区、侧栏、更多页、设置页、**首次连接页**。
+- 对比度：`node --test tests/harmonyos-contrast.test.js` 覆盖 14 套皮肤的文字令牌（WCAG 4.5 / 禁用态 2.0）；真机仍需确认磨砂与立绘叠加后的观感。
 - 构建 `hvigorw assembleHap` 通过；`node --test tests/harmonyos-*.test.js` 全绿；全量 `npm run check` 在集成分支跑。
