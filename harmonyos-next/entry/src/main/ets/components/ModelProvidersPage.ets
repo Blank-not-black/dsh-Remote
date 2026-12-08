@@ -420,14 +420,22 @@ export struct ModelProvidersPage {
           palette(this.paletteId).accent : palette(this.paletteId).muted)
         Text(this.row(provider)?.displayName ?? provider).fontSize(15).fontWeight(600)
           .fontColor(palette(this.paletteId).ink).layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Button('编辑').id('edit_provider_' + provider).type(ButtonType.Normal).height(32).borderRadius(9).fontSize(13)
-          .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
-          .border({ width: 1, color: palette(this.paletteId).line })
-          .enabled(this.writable && !this.saving && (this.row(provider)?.available ?? false))
-          .onClick(() => {
-            const row = this.row(provider);
-            if (row) this.openEditor(row);
-          })
+        // 背景/描边/圆角/裁切放外层，内层 Button 透明无边框（docs/harmonyos-ui-parity.md §4.5）。
+        Column() {
+          Button('编辑').id('edit_provider_' + provider).type(ButtonType.Normal).height('100%').fontSize(13)
+            .fontColor(palette(this.paletteId).accentText)
+            .backgroundColor(Color.Transparent)
+            .enabled(this.writable && !this.saving && (this.row(provider)?.available ?? false))
+            .onClick(() => {
+              const row = this.row(provider);
+              if (row) this.openEditor(row);
+            })
+        }
+        .height(32)
+        .backgroundColor(palette(this.paletteId).surface)
+        .border({ width: 1, color: palette(this.paletteId).line })
+        .borderRadius(9)
+        .clip(true)
       }.width('100%')
       Text(provider).id('provider_route_' + provider).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
       Row({ space: 8 }) {

@@ -571,14 +571,24 @@ export struct HostFilesPage {
 
   @Builder
   private actionButton(label: string, controlId: string, enabled: boolean, onTap: () => void) {
-    Button(label).type(ButtonType.Normal).width('100%').height(44).borderRadius(12)
-      .fontSize(14).fontWeight(FontWeight.Medium)
-      .fontColor(palette(this.paletteId).accentText)
-      .backgroundColor(palette(this.paletteId).surface)
-      .border({ width: 1, color: palette(this.paletteId).line })
-      .enabled(enabled).opacity(enabled ? 1 : 0.45)
-      .id(controlId)
-      .onClick(onTap)
+    // 背景/描边/圆角/裁切放外层，内层 Button 透明无边框（docs/harmonyos-ui-parity.md §4.5），
+    // 否则外层 clip(true) 会把 1px 描边在圆角处裁成「上边线 + 左右短线」的断框。
+    Column() {
+      Button(label).type(ButtonType.Normal).width('100%').height('100%')
+        .fontSize(14).fontWeight(FontWeight.Medium)
+        .fontColor(palette(this.paletteId).accentText)
+        .backgroundColor(Color.Transparent)
+        .enabled(enabled)
+        .id(controlId)
+        .onClick(onTap)
+    }
+    .width('100%')
+    .height(44)
+    .backgroundColor(palette(this.paletteId).surface)
+    .border({ width: 1, color: palette(this.paletteId).line })
+    .borderRadius(12)
+    .clip(true)
+    .opacity(enabled ? 1 : 0.45)
   }
 
   // 按钮行：两个同宽 44 高 / 圆角 12 的 chip。普通模式「工作区目录 / 上传」，
