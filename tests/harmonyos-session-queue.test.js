@@ -237,3 +237,29 @@ test('HarmonyOS queue page keeps the old control ids on the new header, group an
   assert.match(component, /palette\(this\.paletteId\)/)
   assert.doesNotMatch(component, /#[0-9A-Fa-f]{6,8}\b/, 'queue page must not hardcode colours')
 })
+
+// 真机验收坑（docs/harmonyos-ui-parity.md §4.5）：Button 同时设 border+borderRadius、外层再 clip(true)
+// 时 1px 描边会被圆角裁断。描边/底色/圆角/裁切必须在同一个外层容器上，内层 Button 透明无边框。
+test('HarmonyOS queue page paints the danger chip border on the outer container only', () => {
+  const start = component.indexOf('private dangerChip(')
+  assert.ok(start > 0, 'the queue page keeps its own danger chip builder')
+  const builder = component.slice(start, component.indexOf('@Builder', start))
+  const lines = builder.split(/\r?\n/)
+  const buttonLine = lines.findIndex(line => line.trim() === 'Button(label)')
+  assert.ok(buttonLine > 0, 'the danger chip keeps a single Button(label)')
+  // Column 自己的闭合行是唯一的「缩进 + }」行，它把内层 Button 链与外层容器属性分开。
+  const closeLine = lines.findIndex((line, index) => index > buttonLine && line.trim() === '}')
+  assert.ok(closeLine > buttonLine, 'the danger chip is a Column shell around one Button')
+  const button = lines.slice(buttonLine, closeLine).join('\n')
+  const shell = lines.slice(closeLine).join('\n')
+  assert.doesNotMatch(button, /\.border\(|\.borderRadius\(|\.clip\(/,
+    'the inner Button must not carry the border/radius that the outer clip would shave')
+  assert.match(button, /\.height\('100%'\)/)
+  assert.match(button, /\.backgroundColor\(Color\.Transparent\)/)
+  assert.match(button, /\.enabled\(enabled\)/)
+  assert.match(shell, /\.backgroundColor\(palette\(this\.paletteId\)\.surface\)/)
+  assert.match(shell, /\.border\(\{ width: 1, color: palette\(this\.paletteId\)\.errorLine \}\)/)
+  assert.match(shell, /\.borderRadius\(9\)/)
+  assert.match(shell, /\.clip\(true\)/)
+  assert.match(shell, /\.opacity\(enabled \? 1 : 0\.45\)/)
+})
