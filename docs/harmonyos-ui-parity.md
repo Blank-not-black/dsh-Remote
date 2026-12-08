@@ -61,6 +61,8 @@
 | `.server-row` | `bg-2` 底 + line、radius 10、padding 9 8 9 11；当前项 `info-soft` 底 + `info-line` 描边；名称 13、地址 11.5 muted | 已保存主机行（连接页/分组面板） |
 | `.menu-chip` / `.session-deck-tab` | 圆角 999（chip）或 10（tab）、高 34–36、12–12.5sp、panel 底 + line；选中 `accent-soft` 底 + `accent-line` 描边 + 700 | 输入区上方的模式/权限 chip、排序切换 |
 
+**带 1px 描边的控件统一写法**：背景色 + `border` + `borderRadius` + `clip(true)` 全部放在**外层容器**，内层 `Button` 透明、无边框无圆角。ArkUI 里 `Button` 同时设 `border` 与 `borderRadius` 时描边会画成直角，外面再套 `clip(true)` 还会在四角裁断描边（详见 §4.5 末尾）。`UiChip` / `UiIconButton` / `UiPill` / 连接页次级按钮 / 输入卡 chips / 队列页行内 chip 已按此实现；全仓 `Button` 链上同时出现 `.border` 与 `.borderRadius` 的命中数为 0。
+
 ## 3. 皮肤派生规则（`Appearance.ets` 需要补的令牌）
 
 现有 `palette()` 只有 canvas/surface/ink/muted/accent/accentText/onAccent/bubble/card/article/glass/navGlass/
@@ -106,6 +108,7 @@ navInk/navAccent/navSelection/line。需补齐 Web 端同义的派生值（全�
 - [x] 助手消息：白色 panel 卡片（radius 14、padding 12×14、1px line）。卡下 meta 目前是**回合级** `TurnResultBar`（复制/分叉/`~6.0M tok`/结束时间，icon-only 紧凑行）；逐条消息的「复制/分享 + 单条用量」还没做（缺逐消息用量数据）。
 - [x] 用户消息：accent 气泡（radius 16、padding 10×14、onAccent、最大 90%），上方左侧「我」11 muted。
 - [ ] 工具调用：折叠行/小卡（13sp、codeBg 或 panel 底、左侧 `› ✦`），不是大卡片。现状只有**进行中**的推理/工具会折叠展示，历史回放的工具行仍是展开的文本块。
+- [x] 提问卡 / 计划审批卡（`components/QuestionForm.ets`、`components/PlanQuestion.ets`）：`surface` + 1px `line` + 皮肤 `radius` 的卡片，头部 28×28 `accentSoft` 图标块 + 15/600 标题 + 状态 chip（待处理 / 提交中 / 只读 / 已选择）；问题与选项用行式（`bg2` + line + radius 12、最小 48 高、左侧 18 圆环/对勾、选中 `accentLine` + `accentSoft`、标题 15/600、描述 12 muted）；提交流程用满宽 `UiPrimaryButton`（`busy` 时「提交中…」）；计划正文用 32 高 chip 展开到 `codeBg` 容器（`MarkdownView` 不变）；`planReadOnly` 只影响计划卡，归档会话仍可回答普通提问。
 - [x] 输入区：浮动卡（左右/底部 8、radius 24、panel + 阴影 + 1px line）：状态行「● 运行中…」12sp + 「停止本轮」danger 胶囊（32 高）；textarea 无边框 15sp；底部 `指令/模型/脑力` chips（32 高、圆角 10）+ 主「排队发送」+ 次「插队发送」。
 - [x] 计划模式收进输入区：状态行右侧 11 muted 单行说明；chip 行尾部一枚 32 高 chip（未开启 `bg2`+`line`+muted「计划」；开启 `accentSoft`+`accentLine`+`accentText`「计划模式」+ 6px 圆点；切换中/禁用降透明度）。切换待核对时把 `refresh_plan_mode` / `unlock_plan_mode` 压成同一行两个 30 高小 chip，错误只留一行 11sp `error`；无计划、无错误时输入卡不增高。`指令/模型/脑力` 三个 chip 装进横向 Scroll，计划 chip 与两个发送键固定右侧，窄屏不被裁切。
 - [x] 「+」附件入口改成底部 sheet：全屏 `overlay` 遮罩（点击关闭）+ 贴底容器（上圆角 20、`bg2`、1px `line`、阴影、底部安全区 padding、200ms 上滑/淡入），容器顶部 38×4 把手 + 「添加」13/600 muted + 关闭 icon，下面是四行 `UiRow`（`pick_chat_image` / `pick_chat_file` / `open_references` / `open_voice_draft`，24px symbol、行高 56、行间 1px line）；点行先收 sheet 再走原动作，草稿保留。
@@ -118,7 +121,8 @@ navInk/navAccent/navSelection/line。需补齐 Web 端同义的派生值（全�
 - [x] 更多页：`UiPageHead`（24/700 + 地址副标题，右侧 34×34 主机图标按钮）；分组标题 `UiGroupHead`（取 `MORE_GROUPS`：主机/扩展/设置）；每组一张 `UiGroup`（surface + line + radius 16），行 `UiRow`：图标块 36×36 圆角 10（`accentSoft` 底 + `accentText` 的 `sys.symbol`）、标题 15/600、描述 12 muted、`›`、行间 line、按压 `panel2`；「外观与皮肤」作为设置组最后一行。
 - [x] 设置/关于/缓存等整页：页头 `UiPageHead`（24/700 + 返回 `UiIconButton` + 右侧动作 chip）；内容按 `UiGroupHead` + `UiGroup` + `UiRow` 分组，行内图标块 + 标题/描述 + `›`，行间 1px line；表单/输入框仍按 §2.1（44 高、圆角 12、surface+line）保留。已覆盖：`AppAboutPage`、`CacheCleanupPage`、`ConnectionStatusPage`、`UsageStatsPage`、`InsightsPage`、`ModelProvidersPage`、`PluginCenterPage`、`CommunityPage`、`SessionSearchPage`、`AppearancePage`；会话操作面板与回合改动列表也改用同一套行，不再每行一张大卡片。
 - [x] 侧栏「设置」面板：三组 `UiGroupHead` + `UiGroup` + `UiRow`（title/hint/id 沿用 `SIDEBAR_GROUPS`，点击走 `openSidebarEntry`，可用性沿用 `sidebarEntryUsable`），替换原先的每行一卡。
-- [ ] 弹层（选择器/确认/预览）统一：底部 sheet 上圆角 20、`bg2`、把手 38×4、阴影；居中弹窗 overlay 66% + 轻模糊、卡片 max 460/82vh。
+- [x] 会话队列页（`components/SessionQueuePage.ets`）：`UiPageHead`（`队列` + 「暂无待发送消息 / N 条」副标题 + 34×34 刷新 icon）+ `UiGroupHead`/`UiGroup` 分组（按 placement：待发送 / 已插队 / 主机上下文 · 只读，只给有行的组出组头），行为 36×36 图标块（clock / bolt / doc_text）+ 12 muted 位置标签 + 15 ink 正文（3 行，超长「展开正文」chip）+ 12 muted 附件 + 行内 `插队`（意味着强调）/`编辑`/`移除`（error 字）chip；空态居中 12 muted + `返回对话`；插队确认、编辑、移除确认放列表下方底部面板（`bg2` + 1px line + radius 18）。逻辑与 id 全保留。
+- [ ] 弹层（选择器/确认/预览）统一：底部 sheet 上圆角 20、`bg2`、把手 38×4、阴影；居中弹窗 overlay 66% + 轻模糊、卡片 max 460/82vh。已做对话页「+」附件 sheet；其余选择器/确认/预览仍是各自的老写法。
 
 ### 4.4 文件页（新版）
 
