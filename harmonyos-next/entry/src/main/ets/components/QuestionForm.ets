@@ -73,21 +73,19 @@ export struct QuestionForm {
   }
 
   private statusLabel(): string {
-    if (this.planReadOnly) return '只读';
     return this.busy ? '提交中' : '待处理';
   }
 
   private statusColor(): ResourceColor {
-    return this.planReadOnly ? palette(this.paletteId).muted : palette(this.paletteId).accentText;
+    return palette(this.paletteId).accentText;
   }
 
   private statusBackground(): ResourceColor {
-    return this.planReadOnly ? palette(this.paletteId).bg2 : palette(this.paletteId).accentSoft;
+    return palette(this.paletteId).accentSoft;
   }
 
   private cardBorder(): ResourceColor {
-    if (this.planReadOnly || this.busy) return palette(this.paletteId).line;
-    return palette(this.paletteId).accentLine;
+    return this.busy ? palette(this.paletteId).line : palette(this.paletteId).accentLine;
   }
 
   // 原来每个选项都是同一个 UiChip id（ui_chip_question_option，重复）；沿用该前缀并补上问题 id 与
@@ -201,17 +199,10 @@ export struct QuestionForm {
   @Builder
   private submitArea() {
     Column({ space: SPACE.xs }) {
-      if (this.planReadOnly) {
-        Text('该会话已归档，恢复会话后可答复。')
-          .fontSize(FONT.meta)
-          .fontColor(palette(this.paletteId).muted)
-          .width('100%')
-      } else {
-        UiPrimaryButton({ label: this.busy ? '提交中…' : '提交回答', viewId: 'submit_question',
-          isEnabled: !this.busy && this.submitReady(), onTap: () => this.onSubmit(this.result()) })
-          .id('submit_question')
-          .width('100%')
-      }
+      UiPrimaryButton({ label: this.busy ? '提交中…' : '提交回答', viewId: 'submit_question',
+        isEnabled: !this.busy && this.submitReady(), onTap: () => this.onSubmit(this.result()) })
+        .id('submit_question')
+        .width('100%')
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
