@@ -2135,7 +2135,7 @@ struct Index {
       this.showWorkspaceManager || this.showSchedule || this.showPlugins || this.showCommunity ||
       this.showModelProviders || this.showInsights || this.showSearch || this.showCreate || this.showModels ||
       this.showGoals || this.showQueue || this.showNotificationSettings || this.showPending ||
-      this.showSessionActions || this.showPlanHistory || this.showSubagents || this.showVoice ||
+      this.showSessionActions || this.showPlanHistory || this.showSubagents ||
       this.statusConnection !== undefined || this.pairing !== undefined || this.relayReview !== undefined ||
       this.reviewTurn !== undefined || this.forkChoice !== undefined;
   }
@@ -7009,35 +7009,133 @@ struct Index {
     }.width('100%').height('100%').padding(18).backgroundColor(palette(this.paletteId).canvas).id('chat_image_viewer')
   }
 
+  // 语音输入改成贴底 sheet（与「+」附件 sheet 同一层、同一套 v8 语言）：不再顶替整页，
+  // 内容自适应、最高 62%。遮罩与容器是两个独立的 @Builder 根节点，各自挂在页面最外层 Stack 上并带
+  // 200ms 过渡；根容器 id 仍是 voice_draft_page。
   @Builder
-  private voiceDraftPage() {
-    Column({ space: 16 }) {
-      Row({ space: 12 }) {
-        Button('返回').type(ButtonType.Normal).id('close_voice_draft').onClick(() => this.closeVoice())
-        Text('语音输入').fontSize(22).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-      }.width('100%')
-      Text(this.voiceView.message).id('voice_status').width('100%').fontSize(15)
-        .fontColor(this.voiceView.phase === 'error' ? $r('app.color.danger') : palette(this.paletteId).muted)
-      if (this.voiceView.phase === 'review') {
-        TextArea({ text: this.voiceView.text, placeholder: '编辑识别结果' }).id('voice_transcript').width('100%')
-          .constraintSize({ minHeight: 100, maxHeight: 240 }).onChange(text => {
-            if (this.showVoice && this.voiceView.phase === 'review') {
-              this.voiceView = { phase: 'review', text: text, message: this.voiceView.message };
+  private voiceSheetMask() {
+    Column()
+      .width('100%')
+      .height('100%')
+      .backgroundColor(palette(this.paletteId).overlay)
+      .hitTestBehavior(HitTestMode.Block)
+      .accessibilityText('关闭语音输入')
+      .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut }))
+      .onClick(() => this.closeVoice())
+  }
+
+  @Builder
+  private voiceSheet() {
+    Column() {
+      Row()
+        .width(38)
+        .height(4)
+        .borderRadius(2)
+        .backgroundColor(palette(this.paletteId).line)
+        .margin({ top: 8, bottom: 2 })
+      Row({ space: 8 }) {
+        Text('语音输入').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
+          .layoutWeight(1).maxLines(1)
+        UiIconButton({ symbol: 'xmark', viewId: 'voice_close', onTap: () => this.closeVoice() })
+          .id('close_voice_draft')
+      }.width('100%').padding({ left: 16, right: 10, bottom: 2 }).alignItems(VerticalAlign.Center)
+      // 键盘：页面默认采用上抬避让（KeyboardAvoidMode.OFFSET），贴底 sheet 会连遮罩一起被抬到键盘上方；
+      // 内容再套一层 Scroll + 高度上限兜底。这里刻意不给容器加 expandSafeArea(KEYBOARD)——它的语义是
+      // 「不避让键盘」，加了反而会让编辑框钻到键盘下面（docs/harmonyos-ui-parity.md §2.1/§4.5）。
+      Scroll() {
+        Column({ space: 12 }) {
+          Row({ space: 7 }) {
+            Row()
+              .width(7)
+              .height(7)
+              .borderRadius(4)
+              .backgroundColor(this.voiceStatusTone())
+            Text(this.voiceView.message !== '' ? this.voiceView.message : '点开始录音，说完后停止，可编辑再插入草稿。')
+              .id('voice_status')
+              .fontSize(this.voiceView.message !== '' ? 12 : 13)
+              .fontColor(this.voiceView.phase === 'error' ? palette(this.paletteId).error : palette(this.paletteId).muted)
+              .maxLines(3)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          }.width('100%').alignItems(VerticalAlign.Center)
+          // 阶段内容与原整页分支一一对应：starting/finishing 只留状态文案（主按钮隐藏），
+          // recording 显示实时文本 + 停止，review 显示可编辑转写 + 取消/插入，idle/error 显示开始。
+          if (this.voiceView.phase === 'review') {
+            TextArea({ text: this.voiceView.text, placeholder: '编辑识别结果' }).id('voice_transcript')
+              .width('100%')
+              .fontSize(15)
+              .fontColor(palette(this.paletteId).ink)
+              .placeholderColor(palette(this.paletteId).muted)
+              .backgroundColor(palette(this.paletteId).bg2)
+              .border({ width: 1, color: palette(this.paletteId).line })
+              .borderRadius(12)
+              .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+              .constraintSize({ minHeight: 88, maxHeight: 140 })
+              .onChange(text => {
+                if (this.showVoice && this.voiceView.phase === 'review') {
+                  this.voiceView = { phase: 'review', text: text, message: this.voiceView.message };
+                }
+              })
+            Row({ space: 8 }) {
+              UiChip({ label: '取消', viewId: 'voice_discard', onTap: () => this.closeVoice() })
+                .id('discard_voice_draft')
+              this.setupPrimary(() => '插入草稿', 'insert_voice_draft', () => !!this.voiceView.text.trim(),
+                () => this.insertVoiceDraft())
+            }.width('100%').alignItems(VerticalAlign.Center)
+          } else if (this.voiceView.phase === 'recording') {
+            Text(this.voiceView.text).id('voice_live_text').width('100%').fontSize(15)
+              .fontColor(palette(this.paletteId).ink)
+              .maxLines(3)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Column() {
+              Button('停止录音').type(ButtonType.Normal).width('100%').height('100%').padding(0)
+                .backgroundColor(Color.Transparent).fontSize(FONT.title).fontWeight(600)
+                .fontColor(palette(this.paletteId).error)
+                .id('stop_voice_recording')
+                .onClick(() => this.voice?.stop())
             }
-          })
-        Button('插入草稿').id('insert_voice_draft').backgroundColor(palette(this.paletteId).accent)
-          .enabled(!!this.voiceView.text.trim()).onClick(() => this.insertVoiceDraft())
-      } else if (this.voiceView.phase === 'recording' || this.voiceView.phase === 'finishing') {
-        Text(this.voiceView.text).id('voice_live_text').width('100%').fontSize(16)
-          .fontColor(palette(this.paletteId).ink)
-        if (this.voiceView.phase === 'recording') {
-          Button('停止录音').id('stop_voice_recording').onClick(() => this.voice?.stop())
-        }
-      } else if (this.voiceView.phase === 'idle' || this.voiceView.phase === 'error') {
-        Button('开始录音').id('start_voice_recording').onClick(() => { void this.voice?.start(); })
+            .width('100%')
+            .height(46)
+            .backgroundColor(palette(this.paletteId).errorSoft)
+            .border({ width: 1, color: palette(this.paletteId).errorLine })
+            .borderRadius(APP_RADIUS_DEFAULT)
+            .clip(true)
+          } else if (this.voiceView.phase === 'idle' || this.voiceView.phase === 'error') {
+            Row() {
+              this.setupPrimary(() => '开始录音', 'start_voice_recording', () => true,
+                () => { void this.voice?.start(); })
+            }.width('100%')
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16 })
       }
-    }.width('100%').constraintSize({ maxWidth: 640 }).padding(20)
-      .alignItems(HorizontalAlign.Start).id('voice_draft_page')
+      .width('100%')
+      .constraintSize({ maxHeight: 300 })
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+      .margin({ top: 4 })
+    }
+    .width('100%')
+    .constraintSize({ maxHeight: '62%' })
+    .backgroundColor(palette(this.paletteId).bg2)
+    .borderRadius({ topLeft: 20, topRight: 20 })
+    .border({ width: { left: 1, right: 1, top: 1 }, color: palette(this.paletteId).line })
+    // clip 只裁子节点（首行按压态不会溢出顶部圆角），自身阴影照常绘制。
+    .clip(true)
+    .shadow({ radius: 18, color: palette(this.paletteId).shadow, offsetX: 0, offsetY: -4 })
+    // 底部安全区：sheet 贴底时给手势条/导航条留出余量。
+    .padding({ bottom: 20 })
+    .transition(TransitionEffect.translate({ y: 320 }).combine(TransitionEffect.OPACITY)
+      .animation({ duration: 200, curve: Curve.EaseOut }))
+    .id('voice_draft_page')
+  }
+
+  // 语音状态点：错误/录音用危险色，准备/收尾用强调色，其余 muted。
+  private voiceStatusTone(): ResourceColor {
+    if (this.voiceView.phase === 'error' || this.voiceView.phase === 'recording') return palette(this.paletteId).error;
+    if (this.voiceView.phase === 'starting' || this.voiceView.phase === 'finishing') {
+      return palette(this.paletteId).accentText;
+    }
+    return palette(this.paletteId).muted;
   }
 
   // 会话页左侧抽屉：半透明遮罩 +「左图标栏 + 右内容面板」两栏抽屉，结构对齐 Android/Web 的 #group-drawer。
@@ -7497,10 +7595,6 @@ struct Index {
         Scroll() {
           this.setup()
         }.width('100%').height('100%').align(Alignment.Top)
-      } else if (this.showVoice) {
-        Scroll() {
-          this.voiceDraftPage()
-        }.width('100%').height('100%').align(Alignment.Top)
       } else if (this.showSearch && this.gateway) {
         SessionSearchPage({ connection: this.gateway.connection, memory: this.searchMemory, catalog: this.searchCatalog(),
           workspaces: this.catalogWorkspaces, archivedIds: this.archivedIds,
@@ -7596,9 +7690,11 @@ struct Index {
         quietArtwork: this.backdropQuiet() })
       this.mainPage()
       if (this.sidebarOpen) this.sidebarPanel()
-      // 「+」的底部 sheet 与侧栏同层：遮罩盖住整页（含输入卡），容器贴底上滑。
+      // 「+」与语音输入的底部 sheet 与侧栏同层：遮罩盖住整页（含输入卡），容器贴底上滑。
       if (this.showComposerSheet) this.composerSheetMask()
       if (this.showComposerSheet) this.composerSheet()
+      if (this.showVoice) this.voiceSheetMask()
+      if (this.showVoice) this.voiceSheet()
       if (this.imageTitle) this.imageViewer()
     }.width('100%').height('100%')
       .onSizeChange((_previous: SizeOptions, current: SizeOptions) => {

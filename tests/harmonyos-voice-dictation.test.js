@@ -241,3 +241,91 @@ test('HarmonyOS composer sheet only renders the voice row when the capability pr
     assert.ok(line > 0 && line < guardLine, `${id} must stay outside the capability guard`)
   }
 })
+
+function section(startMarker, endMarker) {
+  const start = page.indexOf(startMarker)
+  assert.ok(start >= 0, `${startMarker} must exist`)
+  const end = endMarker === undefined ? -1 : page.indexOf(endMarker, start)
+  assert.ok(endMarker === undefined || end > start, `${endMarker} must follow ${startMarker}`)
+  return page.slice(start, end === -1 ? undefined : end)
+}
+
+test('HarmonyOS voice input is a bottom sheet, not a full page route', () => {
+  // mainPage 不再用 showVoice 顶替整页；语音只作为贴底 sheet 叠加在对话页上。
+  assert.doesNotMatch(section('  private mainPage()', '  build()'), /showVoice/,
+    'mainPage must not switch to a full-page voice branch')
+  assert.doesNotMatch(page, /voiceDraftPage/, 'the old full-page voice builder is gone')
+  assert.doesNotMatch(section('  private fullScreenRoute()', '  private async loadPluginTicket('), /showVoice/,
+    'the voice sheet is not a full-screen route (backdrop stays on the chat page)')
+  // build() 把遮罩与容器挂到最外层 Stack，与「+」附件 sheet 同层（顺序：先遮罩后容器）。
+  const build = section('  build()')
+  assert.match(build, /if \(this\.showVoice\) this\.voiceSheetMask\(\)/)
+  assert.match(build, /if \(this\.showVoice\) this\.voiceSheet\(\)/)
+  assert.ok(build.indexOf('this.voiceSheetMask()') < build.indexOf('this.voiceSheet()'),
+    'the mask mounts before the sheet')
+  // 系统/硬件返回键仍能关掉语音。
+  assert.match(section('  onBackPress(): boolean {', '  private '), /if \(this\.showVoice\) \{[\s\S]{0,80}?this\.closeVoice\(\)/)
+})
+
+test('HarmonyOS voice sheet mask and container follow the composer sheet language', () => {
+  const mask = section('  private voiceSheetMask()', '  private voiceSheet()')
+  assert.match(mask, /\.backgroundColor\(palette\(this\.paletteId\)\.overlay\)/)
+  assert.match(mask, /\.hitTestBehavior\(HitTestMode\.Block\)/)
+  assert.match(mask, /\.onClick\(\(\) => this\.closeVoice\(\)\)/)
+  assert.match(mask, /TransitionEffect\.OPACITY[^;]*duration: 200/)
+
+  const sheet = section('  private voiceSheet()', '  private voiceStatusTone()')
+  // 贴底、自适应、最高 62%：根容器不能是整页高（旧 voiceDraftPage 就是被 Scroll height 100% 撑满的）。
+  assert.match(sheet, /\.width\('100%'\)\s*\n\s*\.constraintSize\(\{ maxHeight: '62%' \}\)/)
+  const lines = sheet.split(/\r?\n/)
+  const rootId = lines.findIndex(line => line.includes(".id('voice_draft_page')"))
+  assert.ok(rootId > 0, 'voice_draft_page stays on the sheet root')
+  assert.doesNotMatch(lines.slice(rootId - 16, rootId).join('\n'), /\.height\('100%'\)/,
+    'the sheet root must not be full height')
+  assert.match(sheet, /\.borderRadius\(\{ topLeft: 20, topRight: 20 \}\)/)
+  assert.match(sheet, /\.backgroundColor\(palette\(this\.paletteId\)\.bg2\)/)
+  assert.match(sheet, /\.border\(\{ width: \{ left: 1, right: 1, top: 1 \}, color: palette\(this\.paletteId\)\.line \}\)/)
+  assert.match(sheet, /\.shadow\(/)
+  assert.match(sheet, /\.clip\(true\)/)
+  assert.match(sheet, /\.padding\(\{ bottom: 20 \}\)/)
+  assert.match(sheet, /TransitionEffect\.translate\(\{ y: 320 \}\)[\s\S]{0,120}?duration: 200/)
+  // 顶部把手 + 标题行 + 关闭 icon。
+  assert.match(sheet, /\.width\(38\)[\s\S]{0,80}?\.height\(4\)/)
+  assert.match(sheet, /Text\('语音输入'\)\.fontSize\(15\)\.fontWeight\(600\)/)
+  assert.match(sheet, /UiIconButton\(\{ symbol: 'xmark'/)
+  // 状态行：7px 圆点 + voice_status；评审阶段内容再套 Scroll（键盘兜底），并给最大高度。
+  assert.match(sheet, /\.width\(7\)[\s\S]{0,80}?\.height\(7\)[\s\S]{0,40}?\.borderRadius\(4\)/)
+  assert.match(sheet, /\.id\('voice_status'\)/)
+  assert.match(sheet, /Scroll\(\)\s*\{/)
+  assert.match(sheet, /\.constraintSize\(\{ maxHeight: 300 \}\)/)
+  assert.doesNotMatch(sheet, /\.expandSafeArea\(/, 'expandSafeArea(KEYBOARD) would disable keyboard avoidance')
+})
+
+test('HarmonyOS voice sheet keeps every existing id and the phase-specific actions', () => {
+  const sheet = section('  private voiceSheet()', '  private voiceStatusTone()')
+  for (const id of ['voice_draft_page', 'close_voice_draft', 'voice_status', 'voice_transcript',
+    'voice_live_text', 'start_voice_recording', 'stop_voice_recording', 'insert_voice_draft',
+    'discard_voice_draft']) {
+    // 开始/插入经 setupPrimary 的 controlId 落到 .id()，其余直接写 .id()；两种都算保留。
+    assert.ok(sheet.includes(id), `${id} must stay on the voice sheet`)
+  }
+  assert.match(sheet, /this\.voice\?\.start\(\)/)
+  assert.match(sheet, /this\.voice\?\.stop\(\)/)
+  assert.match(sheet, /this\.insertVoiceDraft\(\)/)
+  assert.match(sheet, /\(\) => !!this\.voiceView\.text\.trim\(\)/)
+  assert.match(sheet, /TextArea\(\{ text: this\.voiceView\.text, placeholder: '编辑识别结果' \}\)\.id\('voice_transcript'\)/)
+  assert.match(sheet, /\.constraintSize\(\{ minHeight: 88, maxHeight: 140 \}\)/)
+  assert.match(sheet, /fontSize\(15\)[\s\S]{0,220}?TextOverflow\.Ellipsis/)
+  // starting/finishing 只有状态文案：开始/停止/插入分别挂在 idle-error / recording / review 分支里。
+  const review = sheet.indexOf("this.voiceView.phase === 'review'")
+  const recording = sheet.indexOf("this.voiceView.phase === 'recording'")
+  const idle = sheet.indexOf("this.voiceView.phase === 'idle' || this.voiceView.phase === 'error'")
+  assert.ok(review > 0 && recording > review && idle > recording,
+    'the phase branches keep the documented order: review, recording, idle/error')
+  const insert = sheet.indexOf("'insert_voice_draft'")
+  const stop = sheet.indexOf("'stop_voice_recording'")
+  const start = sheet.indexOf("'start_voice_recording'")
+  assert.ok(insert > review && insert < recording, 'the insert button only renders in review')
+  assert.ok(stop > recording && stop < idle, 'the stop button only renders while recording')
+  assert.ok(start > idle, 'the start button only renders in idle/error')
+})
