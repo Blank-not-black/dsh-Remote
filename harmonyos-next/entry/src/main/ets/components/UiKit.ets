@@ -17,6 +17,9 @@ function viewId(prefix: string, id: string): string {
 
 // .mini-btn：高 32、圆角 9、左右 12、13sp；surface 底 + line 描边 + accentText 字。
 // 选中（current）改用 accentSoft 底 + accentLine 描边。
+// 1px 描边必须画在外层容器：内层 Button 同时设 border + borderRadius 时，外层 clip(true) 会在
+// 四个圆角处把描边裁成「上边线 + 左右短线」的断框（真机验收发现的 ArkUI 渲染坑，见
+// docs/harmonyos-ui-parity.md §4.5）；左右 padding 留在内层，保证整枚 chip 都是点击区。
 @Component
 export struct UiChip {
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
@@ -27,25 +30,25 @@ export struct UiChip {
   onTap: () => void = () => {};
 
   build() {
-    // ArkUI 的 Button 在同时设置 border 时会丢掉 borderRadius；外层裁切节点保证圆角生效。
     Column() {
       Button(this.label)
         .type(ButtonType.Normal)
-        .height(32)
+        .height('100%')
         .padding({ left: 12, right: 12 })
-        .borderRadius(9)
+        .backgroundColor(Color.Transparent)
         .fontSize(13)
         .fontWeight(FontWeight.Medium)
         .fontColor(palette(this.paletteId).accentText)
-        .backgroundColor(this.current ? palette(this.paletteId).accentSoft : palette(this.paletteId).surface)
-        .border({ width: 1, color: this.current ? palette(this.paletteId).accentLine : palette(this.paletteId).line })
         .enabled(this.isEnabled)
-        .opacity(this.isEnabled ? 1 : 0.45)
         .id(viewId('ui_chip', this.viewId))
         .onClick(() => this.onTap())
     }
+    .height(32)
+    .backgroundColor(this.current ? palette(this.paletteId).accentSoft : palette(this.paletteId).surface)
+    .border({ width: 1, color: this.current ? palette(this.paletteId).accentLine : palette(this.paletteId).line })
     .borderRadius(9)
     .clip(true)
+    .opacity(this.isEnabled ? 1 : 0.45)
   }
 }
 
@@ -76,6 +79,7 @@ export struct UiPrimaryButton {
 }
 
 // .icon-btn：34×34、圆角 10、surface 底 + line 描边、accentText 图标/文字。
+// 描边、底色、圆角与裁切同样放在外层容器，内层 Button 透明无边框（同上，避免圆角处断框）。
 @Component
 export struct UiIconButton {
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
@@ -99,19 +103,21 @@ export struct UiIconButton {
         }
       }
       .type(ButtonType.Normal)
-      .width(34)
-      .height(34)
+      .width('100%')
+      .height('100%')
       .padding(0)
-      .borderRadius(10)
-      .backgroundColor(palette(this.paletteId).surface)
-      .border({ width: 1, color: palette(this.paletteId).line })
+      .backgroundColor(Color.Transparent)
       .enabled(this.isEnabled)
-      .opacity(this.isEnabled ? 1 : 0.45)
       .id(viewId('ui_icon', this.viewId))
       .onClick(() => this.onTap())
     }
+    .width(34)
+    .height(34)
+    .backgroundColor(palette(this.paletteId).surface)
+    .border({ width: 1, color: palette(this.paletteId).line })
     .borderRadius(10)
     .clip(true)
+    .opacity(this.isEnabled ? 1 : 0.45)
   }
 }
 
@@ -246,6 +252,7 @@ export struct UiPageHead {
 }
 
 // .conn-badge：连接状态胶囊，高 44、圆角 999、12.5sp；on=success、off=warning、其余 muted。
+// 底色/描边/胶囊圆角/裁切放外层，内层 Button 透明无边框（同 UiChip，避免圆角处断框）。
 @Component
 export struct UiPill {
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
@@ -289,14 +296,15 @@ export struct UiPill {
         }
       }
       .type(ButtonType.Normal)
-      .height(44)
+      .height('100%')
       .padding({ left: 14, right: 14 })
-      .borderRadius(999)
-      .backgroundColor(this.toneSoft())
-      .border({ width: 1, color: this.toneLine() })
+      .backgroundColor(Color.Transparent)
       .id(viewId('ui_pill', this.viewId))
       .onClick(() => this.onTap())
     }
+    .height(44)
+    .backgroundColor(this.toneSoft())
+    .border({ width: 1, color: this.toneLine() })
     .borderRadius(999)
     .clip(true)
   }
