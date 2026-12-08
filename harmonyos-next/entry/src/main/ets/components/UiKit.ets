@@ -352,6 +352,7 @@ export struct UiGroup {
 // 36×36 圆角图标块（accentSoft + accentText 的 SymbolGlyph，或 rawfile 图片）
 // + 15sp/600 标题 + 可选 12sp muted 描述（最多两行）+ 尾部 ›（可替换）；
 // 行高约 56–60，按压 panel2，禁用时文字 textDisabled 且不可点。
+// symbolSize 默认沿用设置页的 20，底部 sheet 等入口行可放大到 24。
 @Component
 export struct UiRow {
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
@@ -359,6 +360,7 @@ export struct UiRow {
   @Prop title: string = '';
   @Prop description: string = '';
   @Prop symbol: string = '';
+  @Prop symbolSize: number = 20;
   @Prop rawfile: string = '';
   @Prop first: boolean = true;
   @Prop isEnabled: boolean = true;
@@ -397,7 +399,7 @@ export struct UiRow {
               .objectFit(ImageFit.Contain)
           } else {
             SymbolGlyph($r('sys.symbol.' + this.symbol))
-              .fontSize(20)
+              .fontSize(this.symbolSize)
               .fontColor([this.iconColor()])
           }
         }
