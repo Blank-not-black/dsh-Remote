@@ -87,7 +87,7 @@ import { ContinuationProjection, ContinuationReceipt, TurnFailure, continuationP
 import { ReferenceSuggestions } from '../components/ReferenceSuggestions';
 import { ComposerReference, ReferenceCatalog, ReferenceEdit, ReferenceSelection, editedCaret, insertReference,
   openReference, referenceAt, sameReference } from '../services/ComposerReferences';
-import { VoiceDictation, VoiceView, insertDictation } from '../services/VoiceDictation';
+import { VoiceDictation, VoiceView, insertDictation, voiceDictationSupported } from '../services/VoiceDictation';
 import { OnboardingCard, OnboardingEntry, OnboardingRestartRow } from '../components/Onboarding';
 import { EMPTY_NOTICE, ONBOARDING_STEPS, OnboardingLive, OnboardingNotice, OnboardingProgress,
   OnboardingRestartCopy, acceptNotice, advanceProgress, backProgress, defaultProgress, entryDetail, entryTitle,
@@ -4466,6 +4466,10 @@ struct Index {
   }
 
   private openVoice(): void {
+    if (!voiceDictationSupported()) {
+      this.voiceView = { phase: 'error', text: '', message: '此设备无法使用系统语音识别。' };
+      return;
+    }
     const session = this.active;
     if (!session || !this.visible || this.isActiveReadOnly() || this.sending || this.sendUncertain) return;
     this.voiceTarget = { sessionId: session.sessionId, generation: this.conversationGeneration,
@@ -5839,10 +5843,12 @@ struct Index {
             if (this.referenceEdit) this.closeReferences(true);
             else this.loadReferences(openReference(this.draft, this.referenceSelection));
           }) })
-        UiRow({ controlId: 'open_voice_draft', title: '语音输入', description: '本机语音转文字',
-          symbol: 'mic', symbolSize: 24, first: false,
-          isEnabled: !this.choosingImages && !this.sending && !this.sendUncertain,
-          onTap: () => this.runComposerSheetAction(() => this.openVoice()) })
+        if (voiceDictationSupported()) {
+          UiRow({ controlId: 'open_voice_draft', title: '语音输入', description: '本机语音转文字',
+            symbol: 'mic', symbolSize: 24, first: false,
+            isEnabled: !this.choosingImages && !this.sending && !this.sendUncertain,
+            onTap: () => this.runComposerSheetAction(() => this.openVoice()) })
+        }
       }.width('100%')
     }
     .width('100%')
