@@ -368,7 +368,9 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
         validateOperation(policy.route, buffered)
       }
       const pathname = new URL(req.url, 'http://relay.invalid').pathname
-      if (sponsorFile || !mode && (pathname === '/fs' || pathname.startsWith('/fs/'))) {
+      // An image preflight carries no body; counting it as a file transfer would
+      // burn the two global slots and reject parallel image cards with 429.
+      if (sponsorFile || !mode && !policy?.preflight && (pathname === '/fs' || pathname.startsWith('/fs/'))) {
         if (fileTransfers >= fileTransferLimit) throw fault('FILE_TRANSFER_BUSY', 429)
         fileTransfers++; fileSlot = true
       }

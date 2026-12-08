@@ -21,6 +21,68 @@
     const alt=escape(attachment.name||label)
     return '<button type="button" class="chat-image is-loading" data-chat-image data-chat-image-attachment="'+ref.attachmentId+'" data-chat-image-ref="'+escape(JSON.stringify(ref))+'" data-chat-image-session="'+escape(sessionId)+'" data-chat-image-alt="'+alt+'" aria-label="'+alt+'"><span class="chat-image-status">'+escape(label)+'</span></button>'
   }
+  // A slow or flaky image must not look dead: show how far the body got, and let
+  // the reader retry the same placeholder once it failed. Transient failures are
+  // retried automatically twice; a hard failure (or a decode error) stays tappable.
+  const RETRY_DELAYS=[800,2000], RETRYABLE={408:1,425:1,429:1}
+  const cacheKeys=new WeakMap()
+  function statusNode(button){return button?.querySelector?.('.chat-image-status')||null}
+  function baseLabel(button){
+    if(button?.dataset?.chatImageLabel)return button.dataset.chatImageLabel
+    const value=String(statusNode(button)?.textContent||'').trim()||(english()?'Image':'图片')
+    if(button?.dataset)button.dataset.chatImageLabel=value
+    return value
+  }
+  function setProgress(button,ratio){
+    if(!button?.dataset)return
+    if(ratio===null||ratio===undefined||!Number.isFinite(Number(ratio))){
+      button.dataset.chatImageIndeterminate='1'
+      button.removeAttribute?.('data-chat-image-progress')
+      return
+    }
+    delete button.dataset.chatImageIndeterminate
+    const percent=Math.max(0,Math.min(100,Math.round(Number(ratio)*100)))
+    button.dataset.chatImageProgress=String(percent)
+    button.style?.setProperty?.('--chat-image-progress',percent+'%')
+    const node=statusNode(button)
+    if(node)node.textContent=baseLabel(button)+' '+percent+'%'
+  }
+  function clearProgress(button){
+    if(!button?.dataset)return
+    delete button.dataset.chatImageProgress
+    delete button.dataset.chatImageIndeterminate
+    button.removeAttribute?.('data-chat-image-progress')
+    button.style?.removeProperty?.('--chat-image-progress')
+  }
+  async function readImageBlob(response,report){
+    const reader=response?.body?.getReader?.()
+    if(!reader||typeof root.Blob!=='function'){
+      const blob=await response.blob()
+      report(1)
+      return blob
+    }
+    const total=Number(response.headers?.get?.('content-length'))||0
+    const chunks=[];let received=0
+    for(;;){
+      const {done,value}=await reader.read()
+      if(done)break
+      if(!value?.length)continue
+      chunks.push(value);received+=value.length
+      report(total?Math.min(1,received/total):null)
+    }
+    report(1)
+    const type=String(response.headers?.get?.('content-type')||'').split(';')[0]||'image/png'
+    return new root.Blob(chunks,{type})
+  }
+  // A blob may be undecodable (interrupted download persisted by an older build).
+  // Drop that cached entry so the next attempt fetches it again instead of failing
+  // forever on the same bytes.
+  function forgetCachedImage(button){
+    const entry=cacheKeys.get(button)
+    if(!entry)return
+    cacheKeys.delete(button)
+    try{root.DshImageCache?.drop?.(entry.scope,entry.id)}catch{}
+  }
   function labels(){
     if(!lightbox)return
     lightbox.setAttribute('aria-label',english()?'Image preview':'图片预览')
@@ -153,6 +215,11 @@
     if(attachmentId?!attachmentResolver:(!path||!resolver))return
     const identity=capture?.(),version=generation
     const valid=()=>version===generation&&button.isConnected!==false&&(!identity||identity.valid())
+    if(button.classList.contains('is-error')){button.classList.remove('is-error');button.removeAttribute?.('title');delete button.dataset.chatImageAttempts}
+    button.dataset.chatImageLoading='1'
+    button.classList.add('is-loading');button.classList.remove('is-loaded','is-error')
+    baseLabel(button)
+    setProgress(button,attachmentId?null:0)
     try{
       let url
       if(root.DshImageCache&&identity?.scope){
@@ -161,6 +228,7 @@
         if(!valid())return
         const target=typeof request==='string'?{url:request}:request||{}
         const id=attachmentId?JSON.stringify(['attachment',button.dataset.chatImageSession,attachmentId]):JSON.stringify(['path',target.url])
+        cacheKeys.set(button,{scope:identity.scope,id})
         const value=await root.DshImageCache.load(identity.scope,id,async cached=>{
           if(!valid())throw Error('stale image')
           if(attachmentId){
@@ -177,7 +245,8 @@
             const response=await (root.fetch||fetch)(target.url,{headers,signal,cache:'no-cache'})
             if(response.status===304&&cached)return cached
             if(!response.ok)throw Object.assign(Error('HTTP '+response.status),{status:response.status})
-            return {blob:await response.blob(),etag:response.headers?.get('etag'),lastModified:response.headers?.get('last-modified')}
+            const blob=await readImageBlob(response,ratio=>{if(valid())setProgress(button,ratio)})
+            return {blob,etag:response.headers?.get?.('etag'),lastModified:response.headers?.get?.('last-modified')}
           }
           return root.DshNetwork?.readWithDeadline?root.DshNetwork.readWithDeadline(read,45000):read(root.AbortSignal?.timeout?.(45000))
         },{revalidate:!attachmentId,valid})
@@ -186,36 +255,65 @@
         objectUrls.set(button,url)
       }else if(attachmentId){
         const result=await attachmentResolver(attachment,button.dataset.chatImageSession)
-        if(result?.attachment?.attachmentId!==attachment.attachmentId||!/^image\/(?:png|jpeg|webp|gif)$/.test(result.attachment.mediaType)||typeof result.data!=='string'||!result.data||result.data.length>16*1024*1024||!/^[A-Za-z0-9+/]*={0,2}$/.test(result.data))throw new Error('invalid image attachment')
+        if(result?.attachment?.attachmentId!==attachment.attachmentId||!/^image\/(?:png|jpeg|webp|gif)$/.test(result.attachment.mediaType)||typeof result.data!=='string'||!result.data||result.data.length>16*1024*1024||!/^[A-Za-z0-9+/]*={0,2}$/.test(result.data))throw Object.assign(Error('invalid image attachment'),{status:422})
         url='data:'+result.attachment.mediaType+';base64,'+result.data
       }else{
-      const source=await resolver(path)
-      const request=typeof source==='string'?{url:source}:source||{}
-      const response=await (root.fetch||fetch)(request.url,{headers:request.headers||{}})
-      if(!response.ok)throw new Error('HTTP '+response.status)
-      const blob=await response.blob()
-      if(!blob||!blob.size)throw new Error('empty image')
-      url=root.URL?.createObjectURL?root.URL.createObjectURL(blob):''
-      if(!url)throw new Error('no blob url')
-      objectUrls.set(button,url)
+        const source=await resolver(path)
+        const request=typeof source==='string'?{url:source}:source||{}
+        const response=await (root.fetch||fetch)(request.url,{headers:request.headers||{}})
+        if(!response.ok)throw Object.assign(Error('HTTP '+response.status),{status:response.status})
+        const blob=await readImageBlob(response,ratio=>{if(valid())setProgress(button,ratio)})
+        if(!blob||!blob.size)throw new Error('empty image')
+        url=root.URL?.createObjectURL?root.URL.createObjectURL(blob):''
+        if(!url)throw new Error('no blob url')
+        objectUrls.set(button,url)
       }
       if(!valid()){release(button);return}
+      clearProgress(button)
       const node=root.document.createElement('img')
       node.src=url;node.alt=button.dataset.chatImageAlt||'';node.draggable=false;node.loading='lazy'
-      node.addEventListener('error',()=>pathImageFailed(button))
+      node.addEventListener('error',()=>{forgetCachedImage(button);pathImageFailed(button,Error('image decode failed'))})
       node.addEventListener('load',()=>{button.classList.remove('is-loading');button.classList.add('is-loaded')})
       button.replaceChildren(node)
       button.dataset.chatImageLoaded='1'
-    }catch(error){if(valid())pathImageFailed(button)}
+      delete button.dataset.chatImageLoading
+    }catch(error){
+      if(!valid())return
+      release(button)
+      clearProgress(button)
+      const status=Number(error?.status)||0
+      const transient=!status||RETRYABLE[status]===1||status>=500
+      const attempts=Number(button.dataset.chatImageAttempts||0)
+      if(transient&&attempts<RETRY_DELAYS.length){
+        button.dataset.chatImageAttempts=String(attempts+1)
+        const wait=RETRY_DELAYS[attempts]
+        await new Promise(done=>{const timer=root.setTimeout||(typeof setTimeout==='function'?setTimeout:null);if(!timer){done();return}timer(done,wait)})
+        if(!valid())return
+        return loadPathImage(button)
+      }
+      pathImageFailed(button,error)
+    }
   }
   function release(button){const url=objectUrls.get(button);if(url)root.URL?.revokeObjectURL?.(url);objectUrls.delete(button)}
   function reset(){generation++;close();closeSaveMenu();for(const button of objectUrls.keys())release(button)}
-  function pathImageFailed(button){
+  async function retryImage(button){
+    if(!button||button.dataset.chatImageLoaded||button.dataset.chatImageLoading)return
+    delete button.dataset.chatImageAttempts
+    button.classList.remove('is-error')
+    button.removeAttribute?.('title')
+    await loadPathImage(button)
+  }
+  function pathImageFailed(button,error){
     release(button)
+    clearProgress(button)
     button.classList.remove('is-loading')
     button.classList.add('is-error')
+    delete button.dataset.chatImageLoading
+    delete button.dataset.chatImageLoaded
+    const detail=String(error?.message||'').trim()
+    if(detail&&button.setAttribute)button.setAttribute('title',detail.slice(0,200))
     const status=button.querySelector?.('.chat-image-status')
-    if(status)status.textContent=english()?'Image unavailable':'图片无法加载'
+    if(status)status.textContent=english()?'Image failed · tap to retry':'图片加载失败 · 点击重试'
   }
   function elements(){
     if(lightbox)return lightbox
@@ -280,11 +378,13 @@
       if(Date.now()<suppressClickUntil)return
       const trigger=event.target?.closest?.('[data-chat-image]')
       if(!trigger)return
+      // A failed placeholder is a retry button, not a preview.
+      if(trigger.classList.contains('is-error')){event.preventDefault?.();event.stopPropagation?.();void retryImage(trigger);return}
       const img=trigger.querySelector?.('img')
       if(img?.src)open(img.src,img.alt||'',descriptorFor(trigger))
     })
     return lightbox
   }
-  root.DshImagePreview={open,close,isOpen,zoom:toggleZoom,mount:elements,configure,hydrate,attachmentHtml,reset,closeSaveMenu}
+  root.DshImagePreview={open,close,isOpen,zoom:toggleZoom,mount:elements,configure,hydrate,attachmentHtml,reset,closeSaveMenu,retry:retryImage}
   root.document?.addEventListener('DOMContentLoaded',()=>{elements();hydrate(root.document)})
 })(typeof window==='undefined'?globalThis:window)
