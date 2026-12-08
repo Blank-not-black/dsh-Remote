@@ -107,6 +107,8 @@ navInk/navAccent/navSelection/line。需补齐 Web 端同义的派生值（全�
 - [x] 用户消息：accent 气泡（radius 16、padding 10×14、onAccent、最大 90%），上方左侧「我」11 muted。
 - [ ] 工具调用：折叠行/小卡（13sp、codeBg 或 panel 底、左侧 `› ✦`），不是大卡片。现状只有**进行中**的推理/工具会折叠展示，历史回放的工具行仍是展开的文本块。
 - [x] 输入区：浮动卡（左右/底部 8、radius 24、panel + 阴影 + 1px line）：状态行「● 运行中…」12sp + 「停止本轮」danger 胶囊（32 高）；textarea 无边框 15sp；底部 `指令/模型/脑力` chips（32 高、圆角 10）+ 主「排队发送」+ 次「插队发送」。
+- [x] 计划模式收进输入区：状态行右侧 11 muted 单行说明；chip 行尾部一枚 32 高 chip（未开启 `bg2`+`line`+muted「计划」；开启 `accentSoft`+`accentLine`+`accentText`「计划模式」+ 6px 圆点；切换中/禁用降透明度）。切换待核对时把 `refresh_plan_mode` / `unlock_plan_mode` 压成同一行两个 30 高小 chip，错误只留一行 11sp `error`；无计划、无错误时输入卡不增高。`指令/模型/脑力` 三个 chip 装进横向 Scroll，计划 chip 与两个发送键固定右侧，窄屏不被裁切。
+- [x] 「+」附件入口改成底部 sheet：全屏 `overlay` 遮罩（点击关闭）+ 贴底容器（上圆角 20、`bg2`、1px `line`、阴影、底部安全区 padding、200ms 上滑/淡入），容器顶部 38×4 把手 + 「添加」13/600 muted + 关闭 icon，下面是四行 `UiRow`（`pick_chat_image` / `pick_chat_file` / `open_references` / `open_voice_draft`，24px symbol、行高 56、行间 1px line）；点行先收 sheet 再走原动作，草稿保留。
 
 ### 4.3 侧栏 / 更多 / 设置
 
