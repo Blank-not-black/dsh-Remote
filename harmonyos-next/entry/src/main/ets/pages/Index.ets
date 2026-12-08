@@ -5488,24 +5488,36 @@ struct Index {
               .onClick(() => { if (!this.createBusy) this.selectedWorkspace = item.workspaceId; })
           }, (item: Workspace): string => item.workspaceId)
           UiSectionHead({ title: '对话类型', viewId: 'create_preset' })
-          Button('跟随主机默认').type(ButtonType.Normal).borderRadius(10).width('100%').height(44)
-            .fontSize(13).fontColor(this.selectedPreset === '' ? palette(this.paletteId).accentText :
-              palette(this.paletteId).ink)
-            .backgroundColor(this.selectedPreset === '' ? palette(this.paletteId).accentSoft :
-              palette(this.paletteId).surface)
-            .border({ width: 1, color: this.selectedPreset === '' ? palette(this.paletteId).accentLine :
-              palette(this.paletteId).line })
-            .enabled(!this.createBusy).onClick(() => { this.selectedPreset = ''; })
+          Column() {
+            Button('跟随主机默认').type(ButtonType.Normal).width('100%').height('100%')
+              .fontSize(13)
+              .fontColor(this.selectedPreset === '' ? palette(this.paletteId).accentText : palette(this.paletteId).ink)
+              .backgroundColor(Color.Transparent)
+              .enabled(!this.createBusy).onClick(() => { this.selectedPreset = ''; })
+          }
+          .width('100%').height(44)
+          .backgroundColor(this.selectedPreset === '' ? palette(this.paletteId).accentSoft :
+            palette(this.paletteId).surface)
+          .border({ width: 1, color: this.selectedPreset === '' ? palette(this.paletteId).accentLine :
+            palette(this.paletteId).line })
+          .borderRadius(10)
+          .clip(true)
           ForEach(this.presets, (item: AgentPreset) => {
-            Button((item.name || item.id) + (item.isDefault ? '（主机默认）' : '') + (item.broken ? ' · 暂不可用' : ''))
-              .type(ButtonType.Normal).borderRadius(10).width('100%').height(44).fontSize(13)
-              .fontColor(this.selectedPreset === item.id ? palette(this.paletteId).accentText :
-                palette(this.paletteId).ink)
-              .backgroundColor(this.selectedPreset === item.id ? palette(this.paletteId).accentSoft :
-                palette(this.paletteId).surface)
-              .border({ width: 1, color: this.selectedPreset === item.id ?
-                palette(this.paletteId).accentLine : palette(this.paletteId).line })
-              .enabled(!this.createBusy && !item.broken).onClick(() => { this.selectedPreset = item.id; })
+            Column() {
+              Button((item.name || item.id) + (item.isDefault ? '（主机默认）' : '') + (item.broken ? ' · 暂不可用' : ''))
+                .type(ButtonType.Normal).width('100%').height('100%').fontSize(13)
+                .fontColor(this.selectedPreset === item.id ? palette(this.paletteId).accentText :
+                  palette(this.paletteId).ink)
+                .backgroundColor(Color.Transparent)
+                .enabled(!this.createBusy && !item.broken).onClick(() => { this.selectedPreset = item.id; })
+            }
+            .width('100%').height(44)
+            .backgroundColor(this.selectedPreset === item.id ? palette(this.paletteId).accentSoft :
+              palette(this.paletteId).surface)
+            .border({ width: 1, color: this.selectedPreset === item.id ?
+              palette(this.paletteId).accentLine : palette(this.paletteId).line })
+            .borderRadius(10)
+            .clip(true)
           }, (item: AgentPreset): string => item.id)
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
@@ -5837,6 +5849,8 @@ struct Index {
     .backgroundColor(palette(this.paletteId).bg2)
     .borderRadius({ topLeft: 20, topRight: 20 })
     .border({ width: { left: 1, right: 1, top: 1 }, color: palette(this.paletteId).line })
+    // clip 只裁子节点（首行按压态不会溢出顶部圆角），自身阴影照常绘制。
+    .clip(true)
     .shadow({ radius: 18, color: palette(this.paletteId).shadow, offsetX: 0, offsetY: -4 })
     // 底部安全区：sheet 贴底时给手势条/导航条留出余量。
     .padding({ bottom: 20 })
@@ -5958,14 +5972,19 @@ struct Index {
         .border({ width: 1, color: palette(this.paletteId).line })
         .id('workspace_selector')
         .bindMenu(this.workspaceMenu)
-        Button() {
-          Text('…').fontSize(20).fontColor(palette(this.paletteId).muted)
-        }.type(ButtonType.Normal).width(38).height(38).padding(0)
+        Column() {
+          Button() {
+            Text('…').fontSize(20).fontColor(palette(this.paletteId).muted)
+          }.type(ButtonType.Normal).width('100%').height('100%').padding(0)
+          .backgroundColor(Color.Transparent)
+          .id('workspace_more').accessibilityText('管理工作区')
+          .onClick(() => this.openWorkspaceManager())
+        }
+        .width(38).height(38)
         .backgroundColor(palette(this.paletteId).bg2)
         .border({ width: 1, color: palette(this.paletteId).line })
         .borderRadius(12)
-        .id('workspace_more').accessibilityText('管理工作区')
-        .onClick(() => this.openWorkspaceManager())
+        .clip(true)
       }.width('100%')
       // 分区头 + 排序：右侧是 34 高的小控件，点按在「按时间/按工作区」间切换。
       Row({ space: 6 }) {
@@ -6379,14 +6398,19 @@ struct Index {
         .width('100%').wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
       if (failure.facts) Text(failure.facts).fontSize(12).fontColor(palette(this.paletteId).muted)
       if (this.continuationAvailable(failure.seq)) {
-        Button('继续生成').id('continue_turn_' + failure.seq).type(ButtonType.Normal)
-          .height(32).fontSize(13)
-          .backgroundColor(palette(this.paletteId).accentSoft)
-          .fontColor(palette(this.paletteId).accentText)
-          .border({ width: 1, color: palette(this.paletteId).accentLine })
-          .borderRadius(9)
-          .enabled(!this.sending && !this.sendUncertain && !this.activeSlash())
-          .onClick(() => { void this.continueTurn(failure.seq); })
+        Column() {
+          Button('继续生成').id('continue_turn_' + failure.seq).type(ButtonType.Normal)
+            .height('100%').fontSize(13)
+            .fontColor(palette(this.paletteId).accentText)
+            .backgroundColor(Color.Transparent)
+            .enabled(!this.sending && !this.sendUncertain && !this.activeSlash())
+            .onClick(() => { void this.continueTurn(failure.seq); })
+        }
+        .height(32)
+        .backgroundColor(palette(this.paletteId).accentSoft)
+        .border({ width: 1, color: palette(this.paletteId).accentLine })
+        .borderRadius(9)
+        .clip(true)
       }
     }.width('91%').constraintSize({ maxWidth: 580 })
       .padding({ left: 11, right: 11, top: 8, bottom: 8 }).borderRadius(10)
@@ -6649,12 +6673,20 @@ struct Index {
               Blank()
             }
             if (this.activeRunning() && !this.isActiveRecord()) {
-              Button('停止本轮').type(ButtonType.Normal).height(32).fontSize(12)
-                .fontColor(palette(this.paletteId).error)
-                .backgroundColor(palette(this.paletteId).errorSoft)
-                .border({ width: 1, color: palette(this.paletteId).errorLine }).borderRadius(999)
-                .enabled(!this.sessionActionBusy)
-                .onClick(() => { void this.submitSessionAction(SessionAction.Stop, ''); })
+              // 背景/描边/圆角/裁切放外层，内层 Button 透明无边框（docs/harmonyos-ui-parity.md §4.5），
+              // 否则 1px 描边会在圆角处被裁断成「上边线 + 左右短线」的断框。
+              Column() {
+                Button('停止本轮').type(ButtonType.Normal).height('100%').fontSize(12)
+                  .fontColor(palette(this.paletteId).error)
+                  .backgroundColor(Color.Transparent)
+                  .enabled(!this.sessionActionBusy)
+                  .onClick(() => { void this.submitSessionAction(SessionAction.Stop, ''); })
+              }
+              .height(32)
+              .backgroundColor(palette(this.paletteId).errorSoft)
+              .border({ width: 1, color: palette(this.paletteId).errorLine })
+              .borderRadius(999)
+              .clip(true)
             }
             Button() {
               Text('+').fontSize(20).fontColor(palette(this.paletteId).accentText)
@@ -6677,30 +6709,51 @@ struct Index {
           Row({ space: 6 }) {
             Scroll() {
               Row({ space: 6 }) {
-                Button('指令').type(ButtonType.Normal).id('open_slash_commands').height(32).fontSize(12)
-                  .fontColor(palette(this.paletteId).muted).backgroundColor(palette(this.paletteId).bg2)
-                  .padding({ left: 8, right: 8 })
-                  .border({ width: 1, color: palette(this.paletteId).line })
-                  .borderRadius(10)
-                  .enabled(!this.draftImages.length && !this.draftFiles.length && (!this.draft.trim() || slashPrefix(this.draft) !== undefined))
-                  .onClick(() => {
-                    this.closeReferences();
-                    this.slashPanel = !this.slashPanel;
-                    if (this.slashPanel) void this.loadSlashCatalog();
-                  })
-                Button('模型').type(ButtonType.Normal).id('open_models').height(32).fontSize(12)
-                  .fontColor(palette(this.paletteId).muted).backgroundColor(palette(this.paletteId).bg2)
-                  .padding({ left: 8, right: 8 })
-                  .border({ width: 1, color: palette(this.paletteId).line })
-                  .borderRadius(10)
-                  .enabled(!this.sending).onClick(() => { this.showModels = true; })
-                if (this.contextUsageLabel() !== '') {
-                  Button(this.contextUsageLabel()).type(ButtonType.Normal).height(32).fontSize(12)
-                    .fontColor(palette(this.paletteId).muted).backgroundColor(palette(this.paletteId).bg2)
+                Column() {
+                  Button('指令').type(ButtonType.Normal).height('100%').fontSize(12)
+                    .fontColor(palette(this.paletteId).muted)
+                    .backgroundColor(Color.Transparent)
                     .padding({ left: 8, right: 8 })
-                    .border({ width: 1, color: palette(this.paletteId).line })
-                    .borderRadius(10)
-                    .onClick(() => this.openSessionInsights())
+                    .enabled(!this.draftImages.length && !this.draftFiles.length && (!this.draft.trim() || slashPrefix(this.draft) !== undefined))
+                    .id('open_slash_commands')
+                    .onClick(() => {
+                      this.closeReferences();
+                      this.slashPanel = !this.slashPanel;
+                      if (this.slashPanel) void this.loadSlashCatalog();
+                    })
+                }
+                .height(32)
+                .backgroundColor(palette(this.paletteId).bg2)
+                .border({ width: 1, color: palette(this.paletteId).line })
+                .borderRadius(10)
+                .clip(true)
+                Column() {
+                  Button('模型').type(ButtonType.Normal).height('100%').fontSize(12)
+                    .fontColor(palette(this.paletteId).muted)
+                    .backgroundColor(Color.Transparent)
+                    .padding({ left: 8, right: 8 })
+                    .enabled(!this.sending)
+                    .id('open_models')
+                    .onClick(() => { this.showModels = true; })
+                }
+                .height(32)
+                .backgroundColor(palette(this.paletteId).bg2)
+                .border({ width: 1, color: palette(this.paletteId).line })
+                .borderRadius(10)
+                .clip(true)
+                if (this.contextUsageLabel() !== '') {
+                  Column() {
+                    Button(this.contextUsageLabel()).type(ButtonType.Normal).height('100%').fontSize(12)
+                      .fontColor(palette(this.paletteId).muted)
+                      .backgroundColor(Color.Transparent)
+                      .padding({ left: 8, right: 8 })
+                      .onClick(() => this.openSessionInsights())
+                  }
+                  .height(32)
+                  .backgroundColor(palette(this.paletteId).bg2)
+                  .border({ width: 1, color: palette(this.paletteId).line })
+                  .borderRadius(10)
+                  .clip(true)
                 }
               }
             }
@@ -6711,14 +6764,20 @@ struct Index {
             .layoutWeight(1)
             if (this.planModeVisible()) this.planModeChip()
             if (this.shortcutAvailable()) {
-              Button('插队发送').type(ButtonType.Normal).id('send_prompt_steer').height(36).fontSize(12)
-                .fontColor(palette(this.paletteId).accentText)
-                .backgroundColor(palette(this.paletteId).surface)
-                .padding({ left: 8, right: 8 })
-                .border({ width: 1, color: palette(this.paletteId).line })
-                .borderRadius(12)
-                .enabled(this.canSendDraft())
-                .onClick(() => this.sendFromComposer('steer'))
+              Column() {
+                Button('插队发送').type(ButtonType.Normal).height('100%').fontSize(12)
+                  .fontColor(palette(this.paletteId).accentText)
+                  .backgroundColor(Color.Transparent)
+                  .padding({ left: 8, right: 8 })
+                  .enabled(this.canSendDraft())
+                  .id('send_prompt_steer')
+                  .onClick(() => this.sendFromComposer('steer'))
+              }
+              .height(36)
+              .backgroundColor(palette(this.paletteId).surface)
+              .border({ width: 1, color: palette(this.paletteId).line })
+              .borderRadius(12)
+              .clip(true)
             }
             Button(this.sendButtonLabel()).id('send_prompt').backgroundColor(palette(this.paletteId).accent)
               .fontColor(palette(this.paletteId).onAccent).fontSize(13)
@@ -7122,13 +7181,19 @@ struct Index {
           void this.openCreate();
         })
       if (!this.connected) {
-        Button('去连接主机').id('side_new_connect').type(ButtonType.Normal).width('100%')
-          .backgroundColor(palette(this.paletteId).card).fontColor(palette(this.paletteId).ink)
-          .border({ width: 1, color: palette(this.paletteId).line }).borderRadius(12)
-          .onClick(() => {
-            this.closeSidebar();
-            this.openMoreEntry('connection');
-          })
+        Column() {
+          Button('去连接主机').id('side_new_connect').type(ButtonType.Normal).width('100%')
+            .backgroundColor(Color.Transparent).fontColor(palette(this.paletteId).ink)
+            .onClick(() => {
+              this.closeSidebar();
+              this.openMoreEntry('connection');
+            })
+        }
+        .width('100%')
+        .backgroundColor(palette(this.paletteId).card)
+        .border({ width: 1, color: palette(this.paletteId).line })
+        .borderRadius(12)
+        .clip(true)
       }
     }.id('side_panel_new').width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -7178,21 +7243,34 @@ struct Index {
         })
       }, (session: Session) => session.sessionId)
       Row({ space: 6 }) {
-        Button('刷新会话').id('refresh_session_catalog').type(ButtonType.Normal).layoutWeight(1)
-          .height(36).fontSize(13).borderRadius(10)
-          .backgroundColor(palette(this.paletteId).surface)
-          .fontColor(palette(this.paletteId).accentText)
-          .border({ width: 1, color: palette(this.paletteId).line })
-          .onClick(() => {
-            this.handoffNotice = '';
-            void this.refreshSessions();
-            void this.refreshHandoff();
-          })
-        Button('查看全部').id('side_recent_all').type(ButtonType.Normal).layoutWeight(1)
-          .height(36).fontSize(13).borderRadius(10)
-          .backgroundColor(palette(this.paletteId).card).fontColor(palette(this.paletteId).ink)
-          .border({ width: 1, color: palette(this.paletteId).line })
-          .onClick(() => this.closeSidebar())
+        Column() {
+          Button('刷新会话').id('refresh_session_catalog').type(ButtonType.Normal).width('100%')
+            .height('100%').fontSize(13)
+            .backgroundColor(Color.Transparent)
+            .fontColor(palette(this.paletteId).accentText)
+            .onClick(() => {
+              this.handoffNotice = '';
+              void this.refreshSessions();
+              void this.refreshHandoff();
+            })
+        }
+        .layoutWeight(1).height(36)
+        .backgroundColor(palette(this.paletteId).surface)
+        .border({ width: 1, color: palette(this.paletteId).line })
+        .borderRadius(10)
+        .clip(true)
+        Column() {
+          Button('查看全部').id('side_recent_all').type(ButtonType.Normal).width('100%')
+            .height('100%').fontSize(13)
+            .backgroundColor(Color.Transparent)
+            .fontColor(palette(this.paletteId).ink)
+            .onClick(() => this.closeSidebar())
+        }
+        .layoutWeight(1).height(36)
+        .backgroundColor(palette(this.paletteId).card)
+        .border({ width: 1, color: palette(this.paletteId).line })
+        .borderRadius(10)
+        .clip(true)
       }.width('100%')
     }.id('side_panel_recent').width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -7311,13 +7389,19 @@ struct Index {
           void this.connectHost(profile);
         })
       }, (profile: HostProfile) => profile.id)
-      Button('连接与健康').id('side_groups_manage').type(ButtonType.Normal).width('100%')
-        .backgroundColor(palette(this.paletteId).card).fontColor(palette(this.paletteId).ink)
-        .border({ width: 1, color: palette(this.paletteId).line }).borderRadius(12)
-        .onClick(() => {
-          this.closeSidebar();
-          this.openMoreEntry('connection');
-        })
+      Column() {
+        Button('连接与健康').id('side_groups_manage').type(ButtonType.Normal).width('100%')
+          .backgroundColor(Color.Transparent).fontColor(palette(this.paletteId).ink)
+          .onClick(() => {
+            this.closeSidebar();
+            this.openMoreEntry('connection');
+          })
+      }
+      .width('100%')
+      .backgroundColor(palette(this.paletteId).card)
+      .border({ width: 1, color: palette(this.paletteId).line })
+      .borderRadius(12)
+      .clip(true)
     }.id('side_panel_groups').width('100%').alignItems(HorizontalAlign.Start)
   }
 
@@ -7362,13 +7446,19 @@ struct Index {
       }.width('100%').padding(12).borderRadius(12).alignItems(HorizontalAlign.Start)
         .backgroundColor(palette(this.paletteId).card)
         .border({ width: 1, color: palette(this.paletteId).line })
-      Button('关于').id('side_version_about').type(ButtonType.Normal).width('100%')
-        .backgroundColor(palette(this.paletteId).card).fontColor(palette(this.paletteId).ink)
-        .border({ width: 1, color: palette(this.paletteId).line }).borderRadius(12)
-        .onClick(() => {
-          this.closeSidebar();
-          this.openMoreEntry('about');
-        })
+      Column() {
+        Button('关于').id('side_version_about').type(ButtonType.Normal).width('100%')
+          .backgroundColor(Color.Transparent).fontColor(palette(this.paletteId).ink)
+          .onClick(() => {
+            this.closeSidebar();
+            this.openMoreEntry('about');
+          })
+      }
+      .width('100%')
+      .backgroundColor(palette(this.paletteId).card)
+      .border({ width: 1, color: palette(this.paletteId).line })
+      .borderRadius(12)
+      .clip(true)
     }.id('side_panel_version').width('100%').alignItems(HorizontalAlign.Start)
   }
 
