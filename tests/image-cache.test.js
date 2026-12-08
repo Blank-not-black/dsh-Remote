@@ -89,6 +89,20 @@ test('stalled IDB opens and reads have deadlines instead of blocking image rende
     if(readStalls)assert.equal(aborted,true)
   }
 })
+test('one undecodable cached image can be dropped so the next load fetches it again',async()=>{
+  const db=database(),cache=client(db)
+  await cache.load('a','broken',image);await cache.load('a','good',image)
+  assert.equal((await cache.stats()).count,2)
+  assert.equal(await cache.drop('a','broken'),true)
+  assert.equal((await cache.stats()).count,1)
+  let calls=0
+  const again=await cache.load('a','broken',async()=>{calls++;return image()})
+  assert.equal(again.blob.size,10);assert.equal(calls,1)
+  assert.equal((await cache.stats()).count,2)
+  assert.equal(await cache.drop('a','missing'),true)
+  assert.equal(await cache.drop('', 'x'),false)
+})
+
 test('clearing in another tab invalidates outstanding downloads without removing other scopes',async()=>{
   const db=database(),a=client(db),b=client(db)
   await a.load('b','kept',image)

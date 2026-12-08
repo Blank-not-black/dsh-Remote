@@ -128,6 +128,15 @@ async function fixture(t, hostCount = 2, extra = {}) {
         req.pipe(upstream)
         return
       }
+      // The real gateway answers the /fs/file preflight before authentication.
+      if (req.method === 'OPTIONS' && req.url.split('?', 1)[0] === '/fs/file') {
+        res.writeHead(204, {
+          'access-control-allow-origin': String(req.headers.origin || '*'),
+          'access-control-allow-headers': 'authorization, content-type, x-dsh-remote-client',
+          'access-control-allow-methods': 'GET, HEAD',
+        })
+        return res.end()
+      }
       if (req.headers.authorization !== 'Bearer ' + token) { res.writeHead(401); return res.end('unauthorized') }
       if (req.url === '/fs/file?path=image.png') { res.writeHead(200, { 'content-type': 'image/png' }); return res.end(Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(20)])) }
       if (req.url === '/fs/file?path=fake.png') { res.writeHead(200, { 'content-type': 'image/png' }); return res.end('this is a text file') }
@@ -655,6 +664,26 @@ test('sponsor broker blocks file transfers while allowing chat images and normal
   assert.equal(JSON.parse(blocked.body).monthly.period, 'month')
   assert.equal(alerts.filter(alert => alert.code === 'MONTHLY_QUOTA_EXCEEDED').length, 1)
   assert.equal((await request(f.port, b.domain, '/private', { token: b.token })).status, 200)
+})
+
+test('basic relay forwards the image read preflight and still rejects non-image ones', async t => {
+  const f = await fixture(t, 2, { basicHost: 'alpha' }), [a] = f.hosts
+  const preflight = route => request(f.port, a.domain, route, { method: 'OPTIONS', headers: {
+    origin: 'https://localhost',
+    'access-control-request-method': 'GET',
+    'access-control-request-headers': 'authorization,x-dsh-remote-client',
+  } })
+  const allowed = await preflight('/fs/file?path=' + encodeURIComponent('C:\\shots\\screen.png'))
+  assert.equal(allowed.status, 204)
+  assert.equal(allowed.headers['access-control-allow-origin'], 'https://localhost')
+  for (const route of [
+    '/fs/file?path=' + encodeURIComponent('C:\\secret\\notes.txt'),
+    '/fs/file?path=image.png&path=other.png',
+    '/fs/preview?path=' + encodeURIComponent('C:\\shots\\screen.png'),
+  ]) assert.equal((await preflight(route)).status, 403, route)
+  // A preflight never authorizes the body: the GET still goes through the image guard.
+  assert.equal((await request(f.port, a.domain, '/fs/file?path=image.png', { token: a.token })).status, 200)
+  assert.equal((await request(f.port, a.domain, '/fs/file?path=fake.png', { token: a.token })).status, 403)
 })
 
 test('sponsor HTTP permits normal clients, validates operations, and blocks renamed file routes before forwarding', async t => {
