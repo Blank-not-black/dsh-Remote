@@ -243,7 +243,9 @@ test('UiPageHead is a 24/700 title with optional actions and subtitle', () => {
   assert.match(pageHead, /\.maxLines\(1\)/)
   assert.match(pageHead, /this\.actions\(\)/)
   assert.match(pageHead, /this\.subtitle !== ''/)
-  assert.match(pageHead, /\.fontSize\(12\)/)
+  // 副标题默认 12 muted；连接页按新版 UI 覆盖成 13，其余页面保持默认。
+  assert.match(pageHead, /@Prop subtitleSize: number = 12/)
+  assert.match(pageHead, /\.fontSize\(this\.subtitleSize\)/)
   assert.match(pageHead, /palette\(this\.paletteId\)\.ink/)
   assert.match(pageHead, /\.id\(viewId\('ui_page_head', this\.viewId\)\)/)
 })

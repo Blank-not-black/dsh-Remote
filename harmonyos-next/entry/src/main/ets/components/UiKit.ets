@@ -202,12 +202,13 @@ export struct UiStatCard {
   }
 }
 
-// .mobile-page-head：标题 24/700 单行 + 右侧操作（actions）+ 可选副标题 12 muted。
+// .mobile-page-head：标题 24/700 单行 + 右侧操作（actions）+ 可选副标题（默认 12 muted，可按页覆盖）。
 @Component
 export struct UiPageHead {
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop title: string = '';
   @Prop subtitle: string = '';
+  @Prop subtitleSize: number = 12;
   @Prop viewId: string = '';
   @BuilderParam actions: () => void = this.defaultActions;
 
@@ -232,7 +233,7 @@ export struct UiPageHead {
       .alignItems(VerticalAlign.Center)
       if (this.subtitle !== '') {
         Text(this.subtitle)
-          .fontSize(12)
+          .fontSize(this.subtitleSize)
           .fontColor(palette(this.paletteId).muted)
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })

@@ -94,7 +94,8 @@ import { EMPTY_NOTICE, ONBOARDING_STEPS, OnboardingLive, OnboardingNotice, Onboa
   entryVisible, noticeSent, pauseProgress, restartCopy, skipAllProgress, startProgress, statusText,
   stepReady } from '../services/Onboarding';
 import { OnboardingStore } from '../services/OnboardingStore';
-import { CONTROL_HEIGHT, FONT, PALETTE_KEY, SPACE, findSkin, palette, skinFinish, validPalette } from '../services/Appearance';
+import { APP_RADIUS_DEFAULT, CONTROL_HEIGHT, FONT, PALETTE_KEY, SPACE, findSkin, palette, skinFinish,
+  validPalette } from '../services/Appearance';
 
 import { AppearanceStore } from '../services/AppearanceStore';
 import { AppearancePage } from '../components/AppearancePage';
@@ -276,6 +277,8 @@ struct Index {
   @State private relayReview?: RelayPairingReview = undefined;
   @State private relayToken: string = '';
   @State private removeHostId: string = '';
+  // 连接页输入框的聚焦字段（只用于描边换 accentLine，不参与业务判断）。
+  @State private setupFocus: string = '';
   private credentialHostId: string = '';
   @StorageLink(PAIRING_LINK_KEY) @Watch('receivePairing') private pairingLink: string = '';
   @StorageLink(PENDING_NOTICE_KEY) @Watch('receivePendingNotice') private pendingNotice: string = '';
@@ -4917,196 +4920,504 @@ struct Index {
   @Builder
   private alert() {
     if (this.errorText) {
-      Text(this.errorText).fontSize(14).fontColor($r('app.color.danger')).width('100%')
-        .padding({ left: 12, right: 12, top: 10, bottom: 10 }).backgroundColor(palette(this.paletteId).surface).borderRadius(12)
+      Text(this.errorText).fontSize(FONT.body).fontColor(palette(this.paletteId).error).width('100%')
+        .padding({ left: SPACE.md, right: SPACE.md, top: 10, bottom: 10 })
+        .backgroundColor(palette(this.paletteId).errorSoft)
+        .border({ width: 1, color: palette(this.paletteId).errorLine })
+        .borderRadius(12)
     }
   }
 
+  // 连接页（workflow-v8）的页内控件：主操作实心 46/14、次操作描边 40/12、危险操作 errorSoft。
+  // 动态文案与启用态用闭包传入，避免 @Builder 按值传参不建立渲染依赖（见 harmonyos/AGENTS.md）。
   @Builder
-  private savedHostCard(host: HostProfile) {
-    Column({ space: 8 }) {
-      if (host.note) {
-        Text(host.note).fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
-          .width('100%').wordBreak(WordBreak.BREAK_WORD)
-      }
-      Text(host.addresses[0]).fontSize(15).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
-        .width('100%').wordBreak(WordBreak.BREAK_ALL)
-      if (host.relayPairing !== undefined) {
-        Text('加密中转').fontSize(13).fontColor(palette(this.paletteId).muted)
-      } else if (host.addresses.length > 1) {
-        Text('另有 ' + (host.addresses.length - 1) + ' 个备用地址')
-          .fontSize(13).fontColor(palette(this.paletteId).muted)
-      }
-      if (this.removeHostId === host.id) {
-        Text('移除后需重新配对或填写访问令牌。').fontSize(13).fontColor(palette(this.paletteId).muted)
-        Row({ space: 8 }) {
-          Button('取消').type(ButtonType.Normal).enabled(!this.connecting).onClick(() => this.removeHostId = '')
-          Button('确认移除').id('confirm_remove_saved_' + host.id).type(ButtonType.Normal).enabled(!this.connecting)
-            .onClick(() => { void this.removeHost(host.id); })
-        }
-      } else {
-        Row({ space: 8 }) {
-          Button(host.token ? '连接' : '填写令牌').id('connect_saved_' + host.id).type(ButtonType.Normal)
-            .enabled(!this.connecting).onClick(() => { void this.connectHost(host); })
-          Button('检测').id('probe_saved_' + host.id).type(ButtonType.Normal).enabled(!this.connecting)
-            .onClick(() => this.openConnectionStatus(host))
-          Button('移除').id('remove_saved_' + host.id).type(ButtonType.Normal).enabled(!this.connecting)
-            .onClick(() => this.removeHostId = host.id)
-        }
-      }
-    }.id('saved_host_' + host.id).width('100%').alignItems(HorizontalAlign.Start)
+  private setupPrimary(label: () => string, controlId: string, isEnabled: () => boolean, action: () => void) {
+    Button(label())
+      .type(ButtonType.Normal)
+      .width('100%')
+      .height(46)
+      .borderRadius(APP_RADIUS_DEFAULT)
+      .fontSize(FONT.title)
+      .fontWeight(600)
+      .fontColor(palette(this.paletteId).onAccent)
+      .backgroundColor(palette(this.paletteId).accent)
+      .enabled(isEnabled())
+      .opacity(isEnabled() ? 1 : 0.45)
+      .id(controlId)
+      .onClick(action)
   }
 
+  @Builder
+  private setupSecondary(label: () => string, controlId: string, isEnabled: () => boolean, action: () => void) {
+    // ArkUI 的 Button 同时设 border 时 borderRadius 会失效，外层裁切节点保证 12 圆角生效。
+    Column() {
+      Button(label())
+        .type(ButtonType.Normal)
+        .height(40)
+        .padding({ left: SPACE.lg, right: SPACE.lg })
+        .borderRadius(12)
+        .fontSize(FONT.body)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(palette(this.paletteId).accentText)
+        .backgroundColor(palette(this.paletteId).surface)
+        .border({ width: 1, color: palette(this.paletteId).line })
+        .enabled(isEnabled())
+        .opacity(isEnabled() ? 1 : 0.45)
+        .id(controlId)
+        .onClick(action)
+    }
+    .borderRadius(12)
+    .clip(true)
+  }
+
+  @Builder
+  private setupDanger(label: () => string, controlId: string, isEnabled: () => boolean, action: () => void) {
+    Column() {
+      Button(label())
+        .type(ButtonType.Normal)
+        .height(40)
+        .padding({ left: SPACE.lg, right: SPACE.lg })
+        .borderRadius(12)
+        .fontSize(FONT.body)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(palette(this.paletteId).error)
+        .backgroundColor(palette(this.paletteId).errorSoft)
+        .border({ width: 1, color: palette(this.paletteId).errorLine })
+        .enabled(isEnabled())
+        .opacity(isEnabled() ? 1 : 0.45)
+        .id(controlId)
+        .onClick(action)
+    }
+    .borderRadius(12)
+    .clip(true)
+  }
+
+  // 输入框（§2.1）：label 12 muted；bg2 底 + 1px line + 圆角 12 + 44 高 + 15 ink，聚焦换 accentLine。
+  @Builder
+  private setupField(label: string, controlId: string, placeholder: string, focusKey: string,
+    value: () => string, secret: boolean, passwordIcon: boolean, editable: () => boolean,
+    onChange: (next: string) => void) {
+    Column({ space: 6 }) {
+      Text(label)
+        .fontSize(FONT.meta)
+        .fontColor(palette(this.paletteId).muted)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      TextInput({ text: value(), placeholder: placeholder })
+        .id(controlId)
+        .type(secret ? InputType.Password : InputType.Normal)
+        .showPasswordIcon(passwordIcon)
+        .enableAutoFill(false)
+        .maxLength(16384)
+        .height(CONTROL_HEIGHT.input)
+        .padding({ left: SPACE.md, right: SPACE.md })
+        .fontSize(FONT.title)
+        .fontColor(palette(this.paletteId).ink)
+        .placeholderColor(palette(this.paletteId).muted)
+        .backgroundColor(palette(this.paletteId).bg2)
+        .borderRadius(12)
+        .border({ width: 1, color: this.setupFocus === focusKey ?
+          palette(this.paletteId).accentLine : palette(this.paletteId).line })
+        .enabled(editable())
+        .onFocus(() => { this.setupFocus = focusKey; })
+        .onBlur(() => { if (this.setupFocus === focusKey) this.setupFocus = ''; })
+        .onChange(onChange)
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  // 已保存主机：一台一张 surface 容器（圆角 16 + 1px line），标题 15/600、右侧状态 12 muted，
+  // 底部按钮行（连接 / 检测 / 移除）；「移除」展开为危险确认，保留全部既有 id。
+  @Builder
+  private savedHostCard(host: HostProfile) {
+    Column({ space: 10 }) {
+      Row({ space: SPACE.sm }) {
+        Column({ space: 2 }) {
+          Text(host.note ? host.note : host.addresses[0])
+            .fontSize(FONT.title)
+            .fontWeight(600)
+            .fontColor(palette(this.paletteId).ink)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+          if (host.note && host.addresses.length > 0) {
+            Text(host.addresses[0])
+              .fontSize(FONT.meta)
+              .fontColor(palette(this.paletteId).muted)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+        if (host.relayPairing !== undefined) {
+          Text('加密中转').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).maxLines(1)
+        } else if (host.addresses.length > 1) {
+          Text('另有 ' + (host.addresses.length - 1) + ' 个备用地址')
+            .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).maxLines(1)
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      if (this.removeHostId === host.id) {
+        Text('移除后需重新配对或填写访问令牌。')
+          .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Row({ space: SPACE.sm }) {
+          this.setupSecondary(() => '取消', 'cancel_remove_saved_' + host.id, () => !this.connecting,
+            () => { this.removeHostId = ''; })
+          this.setupDanger(() => '确认移除', 'confirm_remove_saved_' + host.id, () => !this.connecting,
+            () => { void this.removeHost(host.id); })
+        }
+        .width('100%')
+      } else {
+        Row({ space: SPACE.sm }) {
+          this.setupSecondary(() => host.token ? '连接' : '填写令牌', 'connect_saved_' + host.id,
+            () => !this.connecting, () => { void this.connectHost(host); })
+          this.setupSecondary(() => '检测', 'probe_saved_' + host.id, () => !this.connecting,
+            () => this.openConnectionStatus(host))
+          this.setupSecondary(() => '移除', 'remove_saved_' + host.id, () => !this.connecting,
+            () => { this.removeHostId = host.id; })
+        }
+        .width('100%')
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding(SPACE.lg)
+    .borderRadius(16)
+    .backgroundColor(palette(this.paletteId).surface)
+    .border({ width: 1, color: palette(this.paletteId).line })
+    .id('saved_host_' + host.id)
+  }
+
+  @Builder
+  private savedHostsSection() {
+    Column({ space: SPACE.sm }) {
+      UiGroupHead({ title: '已保存主机', viewId: 'setup_saved' })
+      ForEach(this.savedHostGroups(), (group: SavedHostGroup) => {
+        Column({ space: SPACE.sm }) {
+          if (group.name !== '默认') {
+            Text(group.name)
+              .fontSize(FONT.meta)
+              .fontColor(palette(this.paletteId).muted)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+              .margin({ left: 2, right: 2 })
+          }
+          ForEach(group.hosts, (host: HostProfile) => {
+            this.savedHostCard(host)
+          }, (host: HostProfile) => host.id + ':' + host.addresses.join('|') + ':' + String(!!host.token))
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+      }, (group: SavedHostGroup) => group.name + ':' + group.hosts.map(host => host.id).join('|'))
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  // 局域网发现：搜索一行 + 状态文字 + 主机行（名称/地址/延迟 + 填入地址），行间 1px 分隔。
+  @Builder
+  private lanHostRow(host: LanDiscoveryHost, index: number) {
+    Row({ space: SPACE.sm }) {
+      Column({ space: 2 }) {
+        Text(host.name)
+          .fontSize(FONT.title)
+          .fontWeight(600)
+          .fontColor(palette(this.paletteId).ink)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+        Text(host.server)
+          .fontSize(FONT.meta)
+          .fontColor(palette(this.paletteId).muted)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+        Text(this.lanLatency(host))
+          .fontSize(FONT.caption)
+          .fontColor(palette(this.paletteId).muted)
+          .maxLines(1)
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      this.setupSecondary(() => '填入地址', 'fill_lan_host_' + host.id, () => !this.connecting,
+        () => this.pickLanHost(host))
+    }
+    .width('100%')
+    .padding({ top: index === 0 ? 0 : 10 })
+    .alignItems(VerticalAlign.Center)
+    .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
+  }
+
+  @Builder
+  private lanSection() {
+    Column({ space: SPACE.sm }) {
+      UiGroupHead({ title: '局域网发现', viewId: 'setup_lan' })
+      UiGroup({ viewId: 'setup_lan_group' }) {
+        Column({ space: 10 }) {
+          Row({ space: SPACE.sm }) {
+            this.setupSecondary(() => this.lanView.phase === 'searching' ? '正在搜索…' :
+              (this.lanView.phase === 'done' || this.lanView.phase === 'error' ? '重新搜索' : '搜索同一 Wi-Fi 下的电脑'),
+              'search_lan_hosts', () => !this.connecting && !this.readingHosts &&
+                (!this.lanVisible || this.lanView.phase === 'done' || this.lanView.phase === 'error'),
+              () => this.startLanSearch())
+            if (this.lanVisible) {
+              this.setupSecondary(() => '停止搜索', 'stop_lan_search', () => true, () => this.stopLanSearch())
+            }
+          }
+          .width('100%')
+          if (this.lanVisible) {
+            Text(this.lanStatus())
+              .id('lan_search_status')
+              .fontSize(FONT.body)
+              .fontColor(this.lanView.error !== '' ? palette(this.paletteId).error : palette(this.paletteId).muted)
+              .maxLines(3)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+            ForEach(this.lanView.hosts, (host: LanDiscoveryHost, index: number) => {
+              this.lanHostRow(host, index)
+            }, (host: LanDiscoveryHost) => host.id)
+          }
+          if (this.lanNotice !== '') {
+            Text(this.lanNotice)
+              .id('lan_search_notice')
+              .fontSize(FONT.meta)
+              .fontColor(palette(this.paletteId).accentText)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+          }
+          Text('搜索约 6 秒，只使用当前 Wi-Fi 的 IPv4 子网广播；不会自动连接，也可继续扫码或手动填写。')
+            .fontSize(FONT.meta)
+            .fontColor(palette(this.paletteId).muted)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(SPACE.lg)
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  // 配对：三个入口做成一行 chip（扫码 / 粘贴链接 / 导入文件），粘贴框沿用 showPairingInput 的展开逻辑。
+  @Builder
+  private pairingSection() {
+    Column({ space: SPACE.sm }) {
+      UiGroupHead({ title: '配对', viewId: 'setup_pairing' })
+      UiGroup({ viewId: 'setup_pairing_group' }) {
+        Column({ space: 10 }) {
+          Flex({ wrap: FlexWrap.Wrap }) {
+            Row() {
+              this.setupSecondary(() => this.scanning ? '正在扫码…' : '扫码配对', 'scan_pairing',
+                () => this.canImportPairing(), () => { void this.scanPairing(); })
+            }.margin({ right: SPACE.sm, bottom: SPACE.sm })
+            Row() {
+              this.setupSecondary(() => '粘贴配对链接', 'open_pairing_input', () => !this.connecting, () => {
+                this.showPairingInput = !this.showPairingInput;
+                if (!this.showPairingInput) this.pairingInput = '';
+              })
+            }.margin({ right: SPACE.sm, bottom: SPACE.sm })
+            Row() {
+              this.setupSecondary(() => this.selectingRelay ? '正在读取配对文件…' : '导入加密中转配对文件',
+                'import_relay_pairing', () => this.canImportPairing(), () => { void this.chooseRelayPairing(); })
+            }.margin({ right: SPACE.sm, bottom: SPACE.sm })
+          }
+          .width('100%')
+          if (this.showPairingInput) {
+            this.setupField('配对链接', 'pairing_link_input', '粘贴主机管理页提供的配对链接', 'pairing',
+              () => this.pairingInput, true, false, () => !this.connecting,
+              (value: string) => { this.pairingInput = value; })
+            Row({ space: SPACE.sm }) {
+              this.setupSecondary(() => '查看配对信息', 'review_pairing_input',
+                () => !this.connecting && this.pairingInput.length > 0,
+                () => this.reviewPairing(this.pairingInput))
+            }
+            .width('100%')
+          }
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(SPACE.lg)
+      }
+      Text('配对链接由主机管理页生成；复核地址后再连接。')
+        .fontSize(FONT.meta)
+        .fontColor(palette(this.paletteId).muted)
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  // 手动连接：地址/令牌表单 + 实心「连接主机」+ 次级「检测」。
+  @Builder
+  private manualSection() {
+    Column({ space: SPACE.sm }) {
+      UiGroupHead({ title: '手动连接', viewId: 'setup_manual' })
+      UiGroup({ viewId: 'setup_manual_group' }) {
+        Column({ space: 10 }) {
+          this.setupField('网关地址', 'gateway_address', 'http://电脑地址:8787', 'address',
+            () => this.address, false, true, () => !this.connecting,
+            (value: string) => { this.address = value; })
+          this.setupField('访问令牌', 'gateway_token', '从主机管理页复制', 'token',
+            () => this.token, true, true, () => !this.connecting,
+            (value: string) => { this.token = value; })
+          Text('局域网可用 HTTP，公网请使用 HTTPS。')
+            .fontSize(FONT.meta)
+            .fontColor(palette(this.paletteId).muted)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(SPACE.lg)
+      }
+      this.setupPrimary(() => this.connecting ? '正在连接…' : '连接主机', 'connect_gateway',
+        () => !this.connecting && !this.readingHosts, () => { void this.connect(); })
+      Row({ space: SPACE.sm }) {
+        this.setupSecondary(() => '检测', 'probe_typed_connection',
+          () => !this.connecting && !this.readingHosts && !!this.address.trim(),
+          () => this.probeTypedConnection())
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  // 首次连接 / 设置连接页（workflow-v8）：页头 + 四段分组（已保存主机 / 局域网发现 / 配对 / 手动连接）。
   @Builder
   private setup() {
     Column({ space: 18 }) {
-      Column({ space: 8 }) {
-        Row({ space: 8 }) {
-          Text('DSH Remote').fontSize(34).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-          Button('关于').id('open_app_about_setup').type(ButtonType.Normal).enabled(!this.connecting)
-            .onClick(() => this.showAbout = true)
-        }.width('100%')
-        Text('连接运行 DSH 的电脑，查看会话并继续对话。').fontSize(16).fontColor(palette(this.paletteId).muted)
-      }.alignItems(HorizontalAlign.Start).width('100%')
+      UiPageHead({ title: '连接主机', subtitle: '连接运行 DSH 的电脑，查看会话并继续对话。',
+        subtitleSize: 13, viewId: 'setup' }) {
+        Column() {
+          UiIconButton({ symbol: 'info_circle', viewId: 'setup_about', isEnabled: !this.connecting,
+            onTap: () => { this.showAbout = true; } })
+        }
+        .id('open_app_about_setup')
+        .accessibilityText('关于')
+      }
       this.onboardingPanel()
       this.alert()
       if (this.profiles.length > 0) {
-        Column({ space: 12 }) {
-          Text('已保存主机').fontSize(18).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
-          ForEach(this.savedHostGroups(), (group: SavedHostGroup) => {
-            Column({ space: 12 }) {
-              if (group.name !== '默认') {
-                Text(group.name).fontSize(14).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).muted)
-                  .width('100%').wordBreak(WordBreak.BREAK_WORD)
-              }
-              ForEach(group.hosts, (host: HostProfile) => {
-                this.savedHostCard(host)
-              }, (host: HostProfile) => host.id + ':' + host.addresses.join('|') + ':' + String(!!host.token))
-            }.width('100%').alignItems(HorizontalAlign.Start)
-          }, (group: SavedHostGroup) => group.name + ':' + group.hosts.map(host => host.id).join('|'))
-        }.alignItems(HorizontalAlign.Start).width('100%').padding(18).backgroundColor(palette(this.paletteId).surface).borderRadius(20)
+        this.savedHostsSection()
       }
-      Row({ space: 8 }) {
-        Button(this.scanning ? '正在扫码…' : '扫码配对').id('scan_pairing').enabled(this.canImportPairing())
-          .onClick(() => { void this.scanPairing(); })
-        Button('粘贴配对链接').type(ButtonType.Normal).enabled(!this.connecting)
-          .onClick(() => {
-            this.showPairingInput = !this.showPairingInput;
-            if (!this.showPairingInput) this.pairingInput = '';
-          })
-      }.width('100%')
-      Button(this.selectingRelay ? '正在读取配对文件…' : '导入加密中转配对文件').id('import_relay_pairing')
-        .type(ButtonType.Normal).enabled(this.canImportPairing())
-        .onClick(() => { void this.chooseRelayPairing(); })
-      Column({ space: 10 }) {
-        Row({ space: 8 }) {
-          Button(this.lanView.phase === 'searching' ? '正在搜索…' :
-            (this.lanView.phase === 'done' || this.lanView.phase === 'error' ? '重新搜索' : '搜索同一 Wi-Fi 下的电脑'))
-            .id('search_lan_hosts').type(ButtonType.Normal).layoutWeight(1)
-            .enabled(!this.connecting && !this.readingHosts &&
-              (!this.lanVisible || this.lanView.phase === 'done' || this.lanView.phase === 'error'))
-            .onClick(() => this.startLanSearch())
-          if (this.lanVisible) {
-            Button('停止搜索').id('stop_lan_search').type(ButtonType.Normal)
-              .onClick(() => this.stopLanSearch())
-          }
-        }.width('100%')
-        if (this.lanVisible) {
-          Text(this.lanStatus()).id('lan_search_status').width('100%').fontSize(14)
-            .fontColor(this.lanView.error !== '' ? $r('app.color.danger') : palette(this.paletteId).muted)
-          ForEach(this.lanView.hosts, (host: LanDiscoveryHost) => {
-            Row({ space: 10 }) {
-              Column({ space: 4 }) {
-                Text(host.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
-                  .width('100%').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-                Text(host.server).fontSize(14).fontColor(palette(this.paletteId).muted)
-                  .width('100%').wordBreak(WordBreak.BREAK_ALL)
-                Text(this.lanLatency(host)).fontSize(12).fontColor(palette(this.paletteId).muted)
-              }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-              Button('填入地址').id('fill_lan_host_' + host.id).type(ButtonType.Normal)
-                .enabled(!this.connecting).onClick(() => this.pickLanHost(host))
-            }.width('100%').padding(12).backgroundColor(palette(this.paletteId).canvas).borderRadius(12)
-          }, (host: LanDiscoveryHost) => host.id)
-        }
-        if (this.lanNotice) {
-          Text(this.lanNotice).id('lan_search_notice').width('100%').fontSize(13).fontColor(palette(this.paletteId).ink)
-        }
-        Text('搜索约 6 秒，只使用当前 Wi-Fi 的 IPv4 子网广播；不会自动连接，也可继续扫码或手动填写。')
-          .fontSize(12).fontColor(palette(this.paletteId).muted)
-      }.alignItems(HorizontalAlign.Start).width('100%').padding(14)
-        .backgroundColor(palette(this.paletteId).surface).borderRadius(16)
-      if (this.showPairingInput) {
-        Column({ space: 10 }) {
-          TextInput({ text: this.pairingInput, placeholder: '粘贴主机管理页提供的配对链接' }).type(InputType.Password)
-            .showPasswordIcon(false).enableAutoFill(false).maxLength(16384)
-            .onChange(value => this.pairingInput = value).enabled(!this.connecting)
-          Button('查看配对信息').enabled(!this.connecting && this.pairingInput.length > 0)
-            .onClick(() => this.reviewPairing(this.pairingInput))
-        }.alignItems(HorizontalAlign.Start).width('100%')
-      }
-      Column({ space: 12 }) {
-        Text('网关地址').fontSize(14).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
-        TextInput({ text: this.address, placeholder: 'http://电脑地址:8787' })
-          .id('gateway_address').onChange(value => this.address = value).enabled(!this.connecting)
-        Text('访问令牌').fontSize(14).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
-        TextInput({ text: this.token, placeholder: '从主机管理页复制' }).type(InputType.Password)
-          .id('gateway_token').enableAutoFill(false).onChange(value => this.token = value).enabled(!this.connecting)
-        Text('局域网可用 HTTP，公网请使用 HTTPS。').fontSize(13).fontColor(palette(this.paletteId).muted)
-        Row({ space: 8 }) {
-          Button(this.connecting ? '正在连接…' : '连接主机').id('connect_gateway').layoutWeight(1)
-            .backgroundColor(palette(this.paletteId).accent).enabled(!this.connecting && !this.readingHosts)
-            .onClick(() => { void this.connect(); })
-          Button('检测').id('probe_typed_connection').type(ButtonType.Normal)
-            .enabled(!this.connecting && !this.readingHosts && !!this.address.trim())
-            .onClick(() => this.probeTypedConnection())
-        }.width('100%')
-      }.alignItems(HorizontalAlign.Start).width('100%').padding(18).backgroundColor(palette(this.paletteId).surface).borderRadius(20)
-    }.width('100%').constraintSize({ maxWidth: 560 }).padding({ left: 22, right: 22, top: 46, bottom: 22 })
+      this.lanSection()
+      this.pairingSection()
+      this.manualSection()
+    }
+    .width('100%')
+    .constraintSize({ maxWidth: 560 })
+    .padding({ left: SPACE.xl, right: SPACE.xl, top: SPACE.md, bottom: 24 })
+    .alignItems(HorizontalAlign.Start)
   }
 
+  // 配对复核（v8）：标题 24/700，地址进 surface 容器（等宽字体），主次按钮 + 底部安全提示。
   @Builder
   private pairingReview() {
-    Column({ space: 16 }) {
-      Text('配对主机').id('pairing_review').fontSize(28).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
-      Text('确认这些地址来自你的 DSH Remote 主机管理页。连接时优先尝试第一个地址。')
-        .fontSize(15).fontColor(palette(this.paletteId).muted)
-      ForEach(this.pairing?.addresses ?? [], (address: string) => {
-        Text(address).width('100%').fontSize(15).fontColor(palette(this.paletteId).ink).wordBreak(WordBreak.BREAK_ALL)
-      }, (address: string) => address)
-      if (this.pairing?.addresses.some(address => address.startsWith('http://'))) {
-        Text('局域网可用 HTTP，公网请使用 HTTPS。').fontSize(13).fontColor(palette(this.paletteId).muted)
-      }
+    Column({ space: SPACE.xl }) {
+      UiPageHead({ title: '配对主机', subtitle: '确认这些地址来自你的 DSH Remote 主机管理页；连接时优先尝试第一个地址。',
+        subtitleSize: 13, viewId: 'pairing_review_page' })
+        .id('pairing_review')
       this.alert()
-      Row({ space: 10 }) {
-        Button('取消').type(ButtonType.Normal).onClick(() => this.cancelPairing())
-        Button('确认并连接').id('confirm_pairing').backgroundColor(palette(this.paletteId).accent)
-          .enabled(!this.connecting && !this.readingHosts).onClick(() => { void this.confirmPairing(); })
-      }.width('100%')
-    }.alignItems(HorizontalAlign.Start).width('100%').constraintSize({ maxWidth: 560 }).padding(22)
+      UiGroup({ viewId: 'pairing_review_addresses' }) {
+        Column({ space: 10 }) {
+          Text('地址（按优先级）').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).maxLines(1)
+          ForEach(this.pairing?.addresses ?? [], (address: string, index: number) => {
+            Text(address)
+              .fontSize(FONT.body)
+              .fontColor(palette(this.paletteId).ink)
+              .fontFamily('monospace')
+              .wordBreak(WordBreak.BREAK_ALL)
+              .width('100%')
+              .padding({ top: index === 0 ? 0 : SPACE.sm })
+              .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
+          }, (address: string) => address)
+          if (this.pairing?.addresses.some(address => address.startsWith('http://'))) {
+            Text('局域网可用 HTTP，公网请使用 HTTPS。')
+              .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(SPACE.lg)
+      }
+      this.setupPrimary(() => '确认并连接', 'confirm_pairing',
+        () => !this.connecting && !this.readingHosts, () => { void this.confirmPairing(); })
+      Row({ space: SPACE.sm }) {
+        this.setupSecondary(() => '取消', 'cancel_pairing_review', () => true, () => this.cancelPairing())
+      }
+      .width('100%')
+      Text('只连接你信任的主机；连接后可在「更多 → 连接与健康」断开。')
+        .fontSize(FONT.meta)
+        .fontColor(palette(this.paletteId).muted)
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+    .constraintSize({ maxWidth: 560 })
+    .padding({ left: SPACE.xl, right: SPACE.xl, top: SPACE.md, bottom: 24 })
+    .alignItems(HorizontalAlign.Start)
   }
 
+  // 加密中转复核（v8）：地址/指纹/到期时间进 surface 容器，令牌走 setupField，主次按钮同上。
   @Builder
   private relayPairingReview() {
-    Column({ space: 14 }) {
-      Text('加密中转配对').id('relay_pairing_review').fontSize(28).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
-      Text('请核对主机管理页上的中转地址和证书指纹。').fontSize(15).fontColor(palette(this.paletteId).muted)
-      Text(this.relayReview?.origin ?? '').width('100%').fontSize(16).fontColor(palette(this.paletteId).ink)
-        .wordBreak(WordBreak.BREAK_ALL)
-      Text('证书 SHA-256 指纹').fontSize(14).fontColor(palette(this.paletteId).muted)
-      Text(this.relayReview?.fingerprint ?? '').width('100%').fontSize(14).fontColor(palette(this.paletteId).ink)
-        .wordBreak(WordBreak.BREAK_ALL)
-      Text('到期时间 ' + new Date(this.relayReview?.expiresAt ?? 0).toLocaleString())
-        .fontSize(14).fontColor(palette(this.paletteId).muted)
-      TextInput({ text: this.relayToken, placeholder: '输入对应主机的访问令牌' }).type(InputType.Password)
-        .id('relay_gateway_token').enableAutoFill(false).showPasswordIcon(false).onChange(value => this.relayToken = value)
+    Column({ space: SPACE.xl }) {
+      UiPageHead({ title: '加密中转配对', subtitle: '请核对主机管理页上的中转地址和证书指纹。',
+        subtitleSize: 13, viewId: 'relay_pairing_review_page' })
+        .id('relay_pairing_review')
       this.alert()
-      Row({ space: 10 }) {
-        Button('取消').type(ButtonType.Normal).onClick(() => this.cancelRelayPairing())
-        Button('确认并连接').id('confirm_relay_pairing').backgroundColor(palette(this.paletteId).accent)
-          .enabled(!this.connecting && !this.readingHosts && this.relayToken.trim().length > 0)
-          .onClick(() => { void this.confirmRelayPairing(); })
-      }.width('100%')
-    }.alignItems(HorizontalAlign.Start).width('100%').constraintSize({ maxWidth: 560 }).padding(22)
+      UiGroup({ viewId: 'relay_pairing_review_info' }) {
+        Column({ space: 8 }) {
+          Text('中转地址').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).maxLines(1)
+          Text(this.relayReview?.origin ?? '')
+            .fontSize(FONT.body).fontColor(palette(this.paletteId).ink).fontFamily('monospace')
+            .wordBreak(WordBreak.BREAK_ALL).width('100%')
+          Text('证书 SHA-256 指纹').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).maxLines(1)
+            .padding({ top: 4 })
+          Text(this.relayReview?.fingerprint ?? '')
+            .fontSize(FONT.meta).fontColor(palette(this.paletteId).ink).fontFamily('monospace')
+            .wordBreak(WordBreak.BREAK_ALL).width('100%')
+          Text('到期时间 ' + new Date(this.relayReview?.expiresAt ?? 0).toLocaleString())
+            .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).maxLines(1)
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(SPACE.lg)
+      }
+      this.setupField('访问令牌', 'relay_gateway_token', '输入对应主机的访问令牌', 'relay_token',
+        () => this.relayToken, true, false, () => true, (value: string) => { this.relayToken = value; })
+      this.setupPrimary(() => '确认并连接', 'confirm_relay_pairing',
+        () => !this.connecting && !this.readingHosts && this.relayToken.trim().length > 0,
+        () => { void this.confirmRelayPairing(); })
+      Row({ space: SPACE.sm }) {
+        this.setupSecondary(() => '取消', 'cancel_relay_pairing_review', () => true,
+          () => this.cancelRelayPairing())
+      }
+      .width('100%')
+      Text('指纹不一致时不要连接；加密中转只转发密文，令牌仍只保存在本机。')
+        .fontSize(FONT.meta)
+        .fontColor(palette(this.paletteId).muted)
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+    .constraintSize({ maxWidth: 560 })
+    .padding({ left: SPACE.xl, right: SPACE.xl, top: SPACE.md, bottom: 24 })
+    .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
