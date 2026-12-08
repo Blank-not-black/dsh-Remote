@@ -219,6 +219,74 @@ export function isDarkColor(hex: string): boolean {
   return luminance(hex) < 0.42;
 }
 
+// —— WCAG 对比度与可读性收敛（纯函数：只依赖传入的 hex，新增皮肤自动受同一套规则保护）——
+// 两个不透明 #RRGGBB 的相对亮度比（1..21）。
+export function contrastRatio(first: string, second: string): number {
+  const a = luminance(first);
+  const b = luminance(second);
+  const light = Math.max(a, b);
+  const dark = Math.min(a, b);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+// 把 ArkUI 的 #AARRGGBB 按 alpha 合成到不透明底色上，得到实际看到的 #RRGGBB。
+export function compositeHex(hex: string, background: string): string {
+  const alpha = hex.length === 9 ? channel(hex, 1) / 255 : 1;
+  const offset = hex.length === 9 ? 2 : 0;
+  return '#' + hex2(channel(hex, 1 + offset) * alpha + channel(background, 1) * (1 - alpha))
+    + hex2(channel(hex, 3 + offset) * alpha + channel(background, 3) * (1 - alpha))
+    + hex2(channel(hex, 5 + offset) * alpha + channel(background, 5) * (1 - alpha));
+}
+
+// 保持色相，按 1% 小步幅向黑/白收敛，直到在 bgHex 上达到 minRatio；已达标则原样返回。
+// 方向由底色亮度决定：浅底向黑收敛、深底向白收敛，只做「刚好够」的最小改动。
+export function ensureContrast(hex: string, bgHex: string, minRatio: number): string {
+  if (contrastRatio(hex, bgHex) >= minRatio) return hex;
+  const target = luminance(bgHex) >= 0.18 ? '#000000' : '#FFFFFF';
+  for (let step = 1; step <= 100; step++) {
+    const candidate = mixHex(hex, target, step / 100);
+    if (contrastRatio(candidate, bgHex) >= minRatio) return candidate;
+  }
+  return target;
+}
+
+// 同一个文字令牌会落在多个底色上（页面 / 卡片 / 按压态 / chip / 胶囊），
+// 逐底色收敛到全部达标；同侧底色方向一致，通常一两轮即稳定。
+function ensureContrastOn(hex: string, backgrounds: string[], minRatio: number): string {
+  let text = hex;
+  for (let pass = 0; pass < 4; pass++) {
+    let next = text;
+    for (const background of backgrounds) next = ensureContrast(next, background, minRatio);
+    if (next === text) return text;
+    text = next;
+  }
+  return text;
+}
+
+// accent 是品牌色（色相不动）。前景优先用皮肤自己的 onAccent；不达标时按实测在
+// onAccent 与 ink 之间取更优者，两者都不够才把 onAccent 向黑/白收敛。
+function onAccentFor(skin: Skin): string {
+  if (contrastRatio(skin.onAccent, skin.accent) >= 4.5) return skin.onAccent;
+  if (contrastRatio(skin.ink, skin.accent) >= 4.5) return skin.ink;
+  return ensureContrast(skin.onAccent, skin.accent, 4.5);
+}
+
+// 语义色在 UI 里当文字用（状态胶囊、停止本轮按钮、GenUI callout），底色是
+// surface/canvas/bg2 以及由它自己 12% 派生的 soft 底；soft 会随笔调整而变，
+// 所以按「调整后的颜色」迭代到稳定。
+function semanticText(base: string, skin: Skin, bg2: string, panel2: string): string {
+  let color = base;
+  for (let pass = 0; pass < 3; pass++) {
+    const softOnCanvas = compositeHex(withAlpha(color, '1F'), skin.canvas);
+    const softOnSurface = compositeHex(withAlpha(color, '1F'), skin.surface);
+    const next = ensureContrastOn(color,
+      [skin.canvas, skin.surface, bg2, panel2, softOnCanvas, softOnSurface], 4.5);
+    if (next === color) return color;
+    color = next;
+  }
+  return color;
+}
+
 // 语义色：ResourceColor 不能参与运算，所以按皮肤明暗取固定基准 hex，再派生 soft/line。
 function semanticFor(dark: boolean): string[] {
   return dark ? SEMANTIC_DARK : SEMANTIC_LIGHT;
@@ -255,28 +323,49 @@ for (const skin of SKINS) {
   const endfield = skin.id === 'penguin' || skin.id === 'penguin-night';
   const dark = isDarkColor(skin.canvas);
   const semantic = semanticFor(dark);
+  const bg2 = dark ? mixHex(skin.canvas, skin.surface, 0.55) : mixHex(skin.canvas, '#000000', 0.03);
+  const panel2 = mixHex(skin.surface, dark ? '#FFFFFF' : '#000000', 0.12);
+  const card = '#E8' + skin.surface.slice(1);
+  const accentSoft = withAlpha(skin.accent, '1F');
+  const navGlass = endfield ? '#ED24292E' : '#E6' + skin.surface.slice(1);
+  const navBackdrop = compositeHex(navGlass, skin.canvas);
+  // 文字类令牌按真实底色收敛（不写死任何皮肤的值）：ink/muted 覆盖页面、卡片与按压表面，
+  // accentText 还会落在 accentSoft chip / 未读 badge 上，nav 文字落在合成后的 navGlass 上。
+  const ink = ensureContrastOn(skin.ink,
+    [skin.canvas, skin.surface, bg2, panel2, compositeHex(card, skin.canvas)], 4.5);
+  const muted = ensureContrastOn(skin.muted, [skin.canvas, skin.surface, bg2, panel2], 4.5);
+  const accentText = ensureContrastOn(skin.accentText,
+    [skin.canvas, skin.surface, compositeHex(accentSoft, skin.canvas)], 4.5);
+  const onAccent = onAccentFor(skin);
+  const navInk = ensureContrast(endfield ? '#C8CDD2' : muted, navBackdrop, 4.5);
+  const navAccent = ensureContrast(endfield ? '#F2C230' : accentText, navBackdrop, 4.5);
+  const success = semanticText(semantic[0], skin, bg2, panel2);
+  const warning = semanticText(semantic[1], skin, bg2, panel2);
+  const error = semanticText(semantic[2], skin, bg2, panel2);
+  const info = semanticText(semantic[3], skin, bg2, panel2);
   PALETTES.set(skin.id, {
-    canvas: skin.canvas, surface: skin.surface, ink: skin.ink, muted: skin.muted,
-    accent: skin.accent, accentText: skin.accentText, onAccent: skin.onAccent,
-    bubble: '#26' + skin.accent.slice(1), card: '#E8' + skin.surface.slice(1),
+    canvas: skin.canvas, surface: skin.surface, ink: ink, muted: muted,
+    accent: skin.accent, accentText: accentText, onAccent: onAccent,
+    bubble: '#26' + skin.accent.slice(1), card: card,
     article: '#EB' + skin.surface.slice(1), glass: '#DA' + skin.surface.slice(1),
-    navGlass: endfield ? '#ED24292E' : '#E6' + skin.surface.slice(1),
-    navInk: endfield ? '#C8CDD2' : skin.muted, navAccent: endfield ? '#F2C230' : skin.accentText,
+    navGlass: navGlass,
+    navInk: navInk, navAccent: navAccent,
     navSelection: endfield ? '#20FFFFFF' : '#22' + skin.accent.slice(1), line: finish?.line ?? skin.surface,
     // bg2：暗色皮肤取 canvas→surface 的中间色（Web #11161E 的近似），亮色皮肤把 canvas 压暗 3%。
-    bg2: dark ? mixHex(skin.canvas, skin.surface, 0.55) : mixHex(skin.canvas, '#000000', 0.03),
+    bg2: bg2,
     // panel2：按压态/次级表面，surface 向明暗反差方向混 12%。
-    panel2: mixHex(skin.surface, dark ? '#FFFFFF' : '#000000', 0.12),
-    accentSoft: withAlpha(skin.accent, '1F'), accentLine: withAlpha(skin.accent, '66'),
-    // textDisabled：muted 与 surface 的中间色（约 60% muted 权重）。
-    textDisabled: mixHex(skin.muted, skin.surface, 0.4),
+    panel2: panel2,
+    accentSoft: accentSoft, accentLine: withAlpha(skin.accent, '66'),
+    // textDisabled：muted 与 surface 的中间色（约 60% muted 权重），只要求「可辨」。
+    textDisabled: ensureContrast(mixHex(muted, skin.surface, 0.4), skin.surface, 2.0),
     codeBg: dark ? '#47000000' : '#0F000000',
     overlay: '#A805070E', shadow: '#66000000',
-    success: semantic[0], successSoft: withAlpha(semantic[0], '1F'), successLine: withAlpha(semantic[0], '66'),
-    warning: semantic[1], warningSoft: withAlpha(semantic[1], '1F'), warningLine: withAlpha(semantic[1], '66'),
-    error: semantic[2], errorSoft: withAlpha(semantic[2], '1F'), errorLine: withAlpha(semantic[2], '66'),
-    info: semantic[3], infoSoft: withAlpha(semantic[3], '1F'), infoLine: withAlpha(semantic[3], '66'),
-    radius: finish?.radius ?? APP_RADIUS_DEFAULT });
+    success: success, successSoft: withAlpha(success, '1F'), successLine: withAlpha(success, '66'),
+    warning: warning, warningSoft: withAlpha(warning, '1F'), warningLine: withAlpha(warning, '66'),
+    error: error, errorSoft: withAlpha(error, '1F'), errorLine: withAlpha(error, '66'),
+    info: info, infoSoft: withAlpha(info, '1F'), infoLine: withAlpha(info, '66'),
+    radius: finish?.radius ?? APP_RADIUS_DEFAULT
+  });
 }
 
 
