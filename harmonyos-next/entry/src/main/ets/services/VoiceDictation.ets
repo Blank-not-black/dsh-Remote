@@ -15,6 +15,10 @@ export interface VoiceDraft {
   caret: number;
 }
 
+export function voiceDictationSupported(): boolean {
+  return canIUse('SystemCapability.AI.SpeechRecognizer');
+}
+
 export function insertDictation(draft: string, text: string, caret: number): VoiceDraft {
   let position = Number.isInteger(caret) && caret >= 0 && caret <= draft.length ? caret : draft.length;
   const left = draft.charCodeAt(position - 1);
@@ -58,7 +62,7 @@ export class VoiceDictation {
       this.show('error', '', '语音服务正在释放，请稍后重试。');
       return;
     }
-    if (!canIUse('SystemCapability.AI.SpeechRecognizer')) {
+    if (!voiceDictationSupported()) {
       this.show('error', '', '此设备无法使用系统离线语音识别。');
       return;
     }

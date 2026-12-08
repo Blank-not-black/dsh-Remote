@@ -15,13 +15,14 @@ const makeVoice = Function('abilityAccessCtrl', 'audio', 'speechRecognizer', 'ca
   'return ' + stripTypeScriptTypes(`(function () {
     ${controller}
     class Page { ${pageMethods} }
-    return { VoiceDictation, insertDictation, Page };
+    return { VoiceDictation, insertDictation, voiceDictationSupported, Page };
   })()`))
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
 function device({ supported = true, grant = Promise.resolve({ authResults: [0] }), start = Promise.resolve(),
   initialize } = {}) {
   const calls = []
+  const probes = []
   const frames = []
   let listener
   let audioData
@@ -61,17 +62,37 @@ function device({ supported = true, grant = Promise.resolve({ authResults: [0] }
     if (initialize) await initialize
     return engine
   } }
-  const { VoiceDictation, insertDictation, Page } = makeVoice(permission, audio, speech, () => supported,
+  const { VoiceDictation, insertDictation, voiceDictationSupported, Page } = makeVoice(permission, audio, speech,
+    capability => { probes.push(capability); return supported },
     (callback, delay) => { timers.set(++nextTimer, { callback, delay }); return nextTimer },
     id => timers.delete(id))
   const views = []
   const dictation = new VoiceDictation({}, view => views.push(view))
-  return { dictation, insertDictation, Page, calls, frames, views, timers,
+  return { dictation, insertDictation, voiceDictationSupported, Page, calls, probes, frames, views, timers,
     startListener() { listener.onStart(session, ''); return flush() },
     data(bytes) { audioData?.(Uint8Array.from(bytes).buffer) },
     result(text, isFinal, isLast, id = session) { listener.onResult(id, { result: text, isFinal, isLast }) },
     complete() { listener.onComplete(session, '') } }
 }
+
+test('HarmonyOS voice capability probe reports support and keeps unsupported start inert', async () => {
+  const capable = device()
+  assert.equal(capable.voiceDictationSupported(), true)
+  assert.deepEqual(capable.probes, ['SystemCapability.AI.SpeechRecognizer'])
+  const incapable = device({ supported: false })
+  assert.equal(incapable.voiceDictationSupported(), false)
+  assert.equal(incapable.probes.length, 1)
+  const page = new incapable.Page()
+  page.openVoice()
+  assert.deepEqual(page.voiceView, { phase: 'error', text: '', message: '此设备无法使用系统语音识别。' })
+  assert.equal(page.showVoice, undefined)
+  assert.equal(incapable.probes.length, 2)
+  await incapable.dictation.start()
+  assert.equal(incapable.views.at(-1).message, '此设备无法使用系统离线语音识别。')
+  assert.equal(incapable.probes.length, 3)
+  // 能力缺失时连权限申请都不发生，更不会创建引擎或麦克风。
+  assert.deepEqual(incapable.calls, [])
+})
 
 test('HarmonyOS voice is permission gated and releases resources during startup cancellation', async () => {
   const unavailable = device({ supported: false })
@@ -198,4 +219,25 @@ test('HarmonyOS voice inserts only reviewed text without erasing a draft or swit
   assert.equal(p.showVoice, false)
   assert.equal(p.draft, '前文本后')
   assert.deepEqual(p.referenceSelection, { start: 3, end: 3 })
+})
+
+test('HarmonyOS composer sheet only renders the voice row when the capability probe passes', () => {
+  assert.match(page, /voiceDictationSupported[^\n]*from '\.\.\/services\/VoiceDictation'/)
+  const start = page.indexOf('  private composerSheet()')
+  assert.ok(start > 0, 'the composer sheet builder must exist')
+  const sheet = page.slice(start, page.indexOf('// 对话页「更多操作」菜单', start))
+  const lines = sheet.split(/\r?\n/)
+  const guardLine = lines.findIndex(line => line.trim() === 'if (voiceDictationSupported()) {')
+  assert.ok(guardLine > 0, 'the voice row must be guarded by voiceDictationSupported()')
+  const rowLine = lines.findIndex(line => line.includes("controlId: 'open_voice_draft'"))
+  assert.ok(rowLine > guardLine, 'the voice row comes after the capability guard')
+  // `if` 的收尾是同行缩进下的第一个单独 `}`；语音行必须落在它之前。
+  const indent = lines[guardLine].match(/^\s*/)[0].length
+  const closeLine = lines.findIndex((line, index) =>
+    index > rowLine && line.trim() === '}' && line.match(/^\s*/)[0].length === indent)
+  assert.ok(closeLine > rowLine, 'the voice row stays inside the capability guard')
+  for (const id of ['pick_chat_image', 'pick_chat_file', 'open_references']) {
+    const line = lines.findIndex(value => value.includes(`controlId: '${id}'`))
+    assert.ok(line > 0 && line < guardLine, `${id} must stay outside the capability guard`)
+  }
 })

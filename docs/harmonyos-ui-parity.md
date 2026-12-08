@@ -111,7 +111,7 @@ navInk/navAccent/navSelection/line。需补齐 Web 端同义的派生值（全�
 - [x] 提问卡 / 计划审批卡（`components/QuestionForm.ets`、`components/PlanQuestion.ets`）：`surface` + 1px `line` + 皮肤 `radius` 的卡片，头部 28×28 `accentSoft` 图标块 + 15/600 标题 + 状态 chip（待处理 / 提交中 / 只读 / 已选择）；问题与选项用行式（`bg2` + line + radius 12、最小 48 高、左侧 18 圆环/对勾、选中 `accentLine` + `accentSoft`、标题 15/600、描述 12 muted）；提交流程用满宽 `UiPrimaryButton`（`busy` 时「提交中…」）；计划正文用 32 高 chip 展开到 `codeBg` 容器（`MarkdownView` 不变）；`planReadOnly` 只影响计划卡，归档会话仍可回答普通提问。
 - [x] 输入区：浮动卡（左右/底部 8、radius 24、panel + 阴影 + 1px line）：状态行「● 运行中…」12sp + 「停止本轮」danger 胶囊（32 高）；textarea 无边框 15sp；底部 `指令/模型/脑力` chips（32 高、圆角 10）+ 主「排队发送」+ 次「插队发送」。
 - [x] 计划模式收进输入区：状态行右侧 11 muted 单行说明；chip 行尾部一枚 32 高 chip（未开启 `bg2`+`line`+muted「计划」；开启 `accentSoft`+`accentLine`+`accentText`「计划模式」+ 6px 圆点；切换中/禁用降透明度）。切换待核对时把 `refresh_plan_mode` / `unlock_plan_mode` 压成同一行两个 30 高小 chip，错误只留一行 11sp `error`；无计划、无错误时输入卡不增高。`指令/模型/脑力` 三个 chip 装进横向 Scroll，计划 chip 与两个发送键固定右侧，窄屏不被裁切。
-- [x] 「+」附件入口改成底部 sheet：全屏 `overlay` 遮罩（点击关闭）+ 贴底容器（上圆角 20、`bg2`、1px `line`、阴影、底部安全区 padding、200ms 上滑/淡入），容器顶部 38×4 把手 + 「添加」13/600 muted + 关闭 icon，下面是四行 `UiRow`（`pick_chat_image` / `pick_chat_file` / `open_references` / `open_voice_draft`，24px symbol、行高 56、行间 1px line）；点行先收 sheet 再走原动作，草稿保留。
+- [x] 「+」附件入口改成底部 sheet：全屏 `overlay` 遮罩（点击关闭）+ 贴底容器（上圆角 20、`bg2`、1px `line`、阴影、底部安全区 padding、200ms 上滑/淡入），容器顶部 38×4 把手 + 「添加」13/600 muted + 关闭 icon，下面是 `UiRow`（`pick_chat_image` / `pick_chat_file` / `open_references` 常显，语音输入 `open_voice_draft` 按设备能力显隐——无 `SystemCapability.AI.SpeechRecognizer` 时不出现；24px symbol、行高 56、行间 1px line）；点行先收 sheet 再走原动作，草稿保留。
 
 ### 4.3 侧栏 / 更多 / 设置
 
