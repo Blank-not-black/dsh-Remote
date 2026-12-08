@@ -574,10 +574,19 @@ export struct PluginCenterPage {
         .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       Flex({ wrap: FlexWrap.Wrap }) {
         if (pluginName(item.name)) {
-          Button('详情').id('plugin_details_' + item.name).type(ButtonType.Normal).height(32).fontSize(13).borderRadius(9)
-            .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
-            .border({ width: 1, color: palette(this.paletteId).line }).margin(3)
-            .onClick(() => { void this.openDetails(item.name, 'latest'); })
+          // 背景/描边/圆角/裁切放外层，内层 Button 透明无边框（docs/harmonyos-ui-parity.md §4.5）。
+          Column() {
+            Button('详情').id('plugin_details_' + item.name).type(ButtonType.Normal).height('100%').fontSize(13)
+              .fontColor(palette(this.paletteId).accentText)
+              .backgroundColor(Color.Transparent)
+              .onClick(() => { void this.openDetails(item.name, 'latest'); })
+          }
+          .height(32)
+          .backgroundColor(palette(this.paletteId).surface)
+          .border({ width: 1, color: palette(this.paletteId).line })
+          .borderRadius(9)
+          .clip(true)
+          .margin(3)
         }
         if (item.managed && !item.name.startsWith('@deepseek-ai/') && item.name !== 'dsh-remote-plugin') {
           Button(item.enabled ? '停用' : '启用').id('plugin_toggle_' + item.name).type(ButtonType.Normal)
@@ -748,12 +757,21 @@ export struct PluginCenterPage {
               if (row.compatibility?.compatible === false) {
                 Text('需要其他 DSH 版本').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
               }
-              Button('查看版本').id('plugin_market_item_' + row.name).type(ButtonType.Normal).height(32).fontSize(13).borderRadius(9)
-                  .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
-                  .border({ width: 1, color: palette(this.paletteId).line }).onClick(() => {
-                void this.openDetails(row.name, pluginVersion(row.version) ? row.version ?? 'latest' : 'latest',
-                  row.installSupported === true && row.compatibility?.compatible !== false && pluginVersion(row.version));
-              })
+              // 背景/描边/圆角/裁切放外层，内层 Button 透明无边框（docs/harmonyos-ui-parity.md §4.5）。
+              Column() {
+                Button('查看版本').id('plugin_market_item_' + row.name).type(ButtonType.Normal).height('100%').fontSize(13)
+                  .fontColor(palette(this.paletteId).accentText)
+                  .backgroundColor(Color.Transparent)
+                  .onClick(() => {
+                    void this.openDetails(row.name, pluginVersion(row.version) ? row.version ?? 'latest' : 'latest',
+                      row.installSupported === true && row.compatibility?.compatible !== false && pluginVersion(row.version));
+                  })
+              }
+              .height(32)
+              .backgroundColor(palette(this.paletteId).surface)
+              .border({ width: 1, color: palette(this.paletteId).line })
+              .borderRadius(9)
+              .clip(true)
             }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
               .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
               .alignItems(HorizontalAlign.Start)
@@ -813,20 +831,36 @@ export struct PluginCenterPage {
                   .width('100%').wordBreak(WordBreak.BREAK_ALL)
               }, (row: PluginTargetResult) => row.name + ':' + row.phase + ':' + row.message)
               if (pluginText(job.log)) {
-                Button(this.expandedJob === job.id ? '收起日志' : '展开日志').type(ButtonType.Normal).height(32).fontSize(13).borderRadius(9)
-                  .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
-                  .border({ width: 1, color: palette(this.paletteId).line })
-                  .onClick(() => this.expandedJob = this.expandedJob === job.id ? '' : job.id)
+                // 背景/描边/圆角/裁切放外层，内层 Button 透明无边框（docs/harmonyos-ui-parity.md §4.5）。
+                Column() {
+                  Button(this.expandedJob === job.id ? '收起日志' : '展开日志').type(ButtonType.Normal).height('100%').fontSize(13)
+                    .fontColor(palette(this.paletteId).accentText)
+                    .backgroundColor(Color.Transparent)
+                    .onClick(() => this.expandedJob = this.expandedJob === job.id ? '' : job.id)
+                }
+                .height(32)
+                .backgroundColor(palette(this.paletteId).surface)
+                .border({ width: 1, color: palette(this.paletteId).line })
+                .borderRadius(9)
+                .clip(true)
                 if (this.expandedJob === job.id) {
                   Text(pluginText(job.log, 4000)).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
                     .wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
                 }
               }
               if (job.canRestore && this.state?.capabilities?.restore === true) {
-                Button('恢复更新前状态').id('plugin_restore_' + job.id).type(ButtonType.Normal).height(32).fontSize(13).borderRadius(9)
-                  .backgroundColor(palette(this.paletteId).surface).fontColor(palette(this.paletteId).accentText)
-                  .border({ width: 1, color: palette(this.paletteId).line })
-                  .enabled(this.canManage()).onClick(() => { void this.begin('restore', job.name, undefined, job.id); })
+                // 背景/描边/圆角/裁切放外层，内层 Button 透明无边框（docs/harmonyos-ui-parity.md §4.5）。
+                Column() {
+                  Button('恢复更新前状态').id('plugin_restore_' + job.id).type(ButtonType.Normal).height('100%').fontSize(13)
+                    .fontColor(palette(this.paletteId).accentText)
+                    .backgroundColor(Color.Transparent)
+                    .enabled(this.canManage()).onClick(() => { void this.begin('restore', job.name, undefined, job.id); })
+                }
+                .height(32)
+                .backgroundColor(palette(this.paletteId).surface)
+                .border({ width: 1, color: palette(this.paletteId).line })
+                .borderRadius(9)
+                .clip(true)
               }
             }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
               .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
