@@ -64,7 +64,6 @@ test('every skin palette exposes the Web-derived slots with skin-derived values'
   assert.equal(appearance.APP_RADIUS_DEFAULT, 14)
   let darkCode = 0
   let lightCode = 0
-  const seenSemantic = { dark: new Set(), light: new Set() }
   for (const skin of appearance.SKINS) {
     const value = appearance.palette(skin.id)
     for (const slot of NEW_SLOTS) assert.ok(value[slot], `${skin.id}.${slot} must be set`)
@@ -99,16 +98,23 @@ test('every skin palette exposes the Web-derived slots with skin-derived values'
     const semantic = skin.dark ? SEMANTIC_DARK : SEMANTIC_LIGHT
     const names = ['success', 'warning', 'error', 'info']
     names.forEach((name, index) => {
-      assert.equal(value[name], semantic[index], `${skin.id}.${name}`)
-      assert.equal(value[name + 'Soft'], '#1F' + semantic[index].slice(1), `${skin.id}.${name}Soft is 12%`)
-      assert.equal(value[name + 'Line'], '#66' + semantic[index].slice(1), `${skin.id}.${name}Line is 40%`)
+      const text = String(value[name])
+      const base = semantic[index]
+      assert.match(text, /^#[0-9A-F]{6}$/, `${skin.id}.${name}`)
+      // 语义色以明暗两档基准为起点，再按各自底色向黑（浅色皮肤）/ 白（深色皮肤）收敛，
+      // 只做最小改动，不换色相方向。
+      for (let offset = 1; offset <= 5; offset += 2) {
+        const actual = parseInt(text.slice(offset, offset + 2), 16)
+        const start = parseInt(base.slice(offset, offset + 2), 16)
+        if (skin.dark) assert.ok(actual >= start, `${skin.id}.${name} only converges toward white`)
+        else assert.ok(actual <= start, `${skin.id}.${name} only converges toward black`)
+      }
+      assert.equal(value[name + 'Soft'], '#1F' + text.slice(1), `${skin.id}.${name}Soft is 12% of the derived text colour`)
+      assert.equal(value[name + 'Line'], '#66' + text.slice(1), `${skin.id}.${name}Line is 40% of the derived text colour`)
     })
-    seenSemantic[skin.dark ? 'dark' : 'light'].add(value.success)
   }
   assert.equal(darkCode, 5, 'default/dark/mono/penguin-logistics/penguin-night are dark')
   assert.equal(lightCode, 9, 'the other nine skins are light')
-  assert.deepEqual([...seenSemantic.dark], [SEMANTIC_DARK[0]])
-  assert.deepEqual([...seenSemantic.light], [SEMANTIC_LIGHT[0]])
 })
 
 test('palette() native fallback carries every derived slot without touching $r for maths', async () => {

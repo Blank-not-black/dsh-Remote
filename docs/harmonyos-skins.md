@@ -67,7 +67,7 @@
 | `navInk` / `navAccent` / `navSelection` | 导航未选中文字、选中文字、选中底色 | 跟随皮肤；企鹅系用米色/黄色强调 |
 | `line` | 分隔线、卡片描边 | 来自 `skinFinish(id).line` |
 
-`palette()` 另补齐了 `bg2`/`panel2`/`accentSoft`/`accentLine`/`textDisabled`/`codeBg`/`overlay`/`shadow`/`radius` 与按皮肤明暗派生的语义色（success/warning/error/info 及 soft/line），基础组件见 `components/UiKit.ets`（`UiChip`/`UiPrimaryButton`/`UiIconButton`/`UiCard`/`UiSectionHead`/`UiStatCard`/`UiPageHead`/`UiPill`/`UiGroupHead`/`UiGroup`/`UiRow`，统一按 `palette(paletteId)` 取色）；既有页面仍沿用上表的 `$r` 语义色。
+`palette()` 另补齐了 `bg2`/`panel2`/`accentSoft`/`accentLine`/`textDisabled`/`codeBg`/`overlay`/`shadow`/`radius` 与按皮肤明暗派生的语义色（success/warning/error/info 及 soft/line），基础组件见 `components/UiKit.ets`（`UiChip`/`UiPrimaryButton`/`UiIconButton`/`UiCard`/`UiSectionHead`/`UiStatCard`/`UiPageHead`/`UiPill`/`UiGroupHead`/`UiGroup`/`UiRow`，统一按 `palette(paletteId)` 取色）；既有页面仍沿用上表的 `$r` 语义色。文字类令牌（`ink`/`muted`/`accentText`/`onAccent`/`navInk`/`navAccent` 与四个语义色）在派生时按真实底色做 WCAG 对比度收敛（`ensureContrast`，下限 4.5，禁用态 2.0），`accent` 填充色与色相不动。
 
 `palette('')` 或未知 id 回退到原生资源回退表（`$r('app.color.*')`），用于首帧尚未读到偏好、
 或偏好被清理的场景；`validPalette(id)` 会把空、未知、超长（>64）值归一为 `'default'`。
@@ -307,15 +307,18 @@ CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿�
   （读本机 SDK 的 symbol 表）、图标栏与九面板源码结构、面板标题与收起/关闭语义，`SIDEBAR_GROUPS` 的
   分组/controlId 映射与 `openSidebarEntry` 的逐条分发，以及更多页/设置面板的 `UiGroupHead`+`UiGroup`+`UiRow`
   结构、行内图标映射与 SDK 符号核对。
+- `node --test tests/harmonyos-contrast.test.js`：遍历 14 套皮肤，按 WCAG 相对亮度校验正文/次要文字/
+  accent 前景/导航文字/语义色/禁用态在真实底色上的对比度；`card`/`glass`/soft 这类 `#AARRGGBB`
+  先叠到底色再量，阈值 4.5（禁用态 2.0）。
 - `tests/harmonyos-chat-images.test.js`、`tests/harmonyos-chat-files.test.js` 及全部
-  `tests/harmonyos-*.test.js`（329 项）通过。
+  `tests/harmonyos-*.test.js`（345 项）通过。
 
 未验证（需真机/模拟器）：
 
 - 原生 `backgroundBlurStyle` 的实际观感与性能（低端机/横屏/手势条）；磨砂层在纯色卡片上的
   层次是否足够。
-- 浅色/深色皮肤下 `card`/`article`/`glass` 半透明底上的文字对比度（尤其 `bocchi` 粉底白卡、
-  `miku` 青底与 `mono` 黑底）；WCAG 对比度未实测。
+- 浅色/深色皮肤下文字对比度的**数值**已由 `tests/harmonyos-contrast.test.js` 覆盖（含 `bocchi` 粉底、
+  `miku` 青底与 `mono` 黑底），仍需真机确认模糊玻璃与立绘叠加后的实际观感。
 - 立绘在不同屏幕比例、宽屏分栏与安全区下的裁切位置（当前用百分比定位）。
 - 切换皮肤时整页重绘的开销（14 套 × 全页组件）与低端机掉帧风险。
 - 两栏抽屉侧栏的真机观感与手感：整体滑入/遮罩淡出的实际帧率、64vp 图标栏 + ≤340vp 面板在窄屏与横屏的手势条
