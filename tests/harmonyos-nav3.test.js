@@ -162,7 +162,7 @@ test('Index.ets renders three entries for phone and wide layouts and routes file
   // 3 张分组容器（局域网/配对/手动连接），两个配对复核各 1 张信息容器。
   assert.equal(count(page, 'UiGroupHead('), 6, '更多/设置 + 连接页四段分组各一个分组标题')
   assert.equal(count(page, 'UiGroup({'), 7, '更多/设置 + 连接页三张分组容器 + 两张复核信息容器')
-  assert.equal(count(page, 'UiRow({'), 3, '更多页动态行 + 外观行 + 设置面板动态行')
+  assert.equal(count(page, 'UiRow({'), 7, '更多页动态行 + 外观行 + 设置面板动态行 + 「+」底部 sheet 四行')
   for (const legacy of ['open_usage', 'open_plugins', 'open_community', 'open_app_about',
     'open_workspace_manager', 'open_host_schedule', 'open_notification_settings']) {
     assert.equal(count(page, `.id('${legacy}')`), 0, `${legacy} moved into 更多; ids stay in PrimaryNav.ets`)

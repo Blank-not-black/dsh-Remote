@@ -418,6 +418,8 @@ struct Index {
   @State private sessionActionReceipt: string = '';
   @State private sessionActionFeedback: string = '';
   @State private sessionNotice: string = '';
+  // 输入卡「+」的附件入口：v8 底部 sheet（遮罩 + 四行），挂在 build() 最外层 Stack 上。
+  @State private showComposerSheet: boolean = false;
   @State private planRecords: PlanRecord[] = [];
   @State private showPlanHistory: boolean = false;
   @State private selectedPlanSeq: number = -1;
@@ -5753,25 +5755,93 @@ struct Index {
     }
   }
 
-  // 输入卡「+」菜单：保留原有四个附件/引用入口的 id 与动作。
-  @Builder
-  private composerMenu() {
-    Menu() {
-      MenuItem({ content: '图片' }).id('pick_chat_image')
-        .enabled(!this.choosingImages && !this.sending && !this.sendUncertain && this.draftImages.length < MAX_DRAFT_IMAGES)
-        .onClick(() => { void this.chooseImages(); })
-      MenuItem({ content: '附件' }).id('pick_chat_file')
-        .enabled(!this.choosingImages && !this.sending && !this.sendUncertain && this.draftFiles.length < MAX_DRAFT_FILES)
-        .onClick(() => { void this.chooseFiles(); })
-      MenuItem({ content: '引用文件或会话' }).id('open_references')
-        .enabled(this.canReference()).onClick(() => {
-          if (this.referenceEdit) this.closeReferences(true);
-          else this.loadReferences(openReference(this.draft, this.referenceSelection));
-        })
-      MenuItem({ content: '语音输入' }).id('open_voice_draft')
-        .enabled(!this.choosingImages && !this.sending && !this.sendUncertain)
-        .onClick(() => this.openVoice())
+  // 输入卡「+」的开合：sheet 打开时先收起输入法，草稿/引用/选中态一概不动。
+  private openComposerSheet(): void {
+    if (this.showComposerSheet) return;
+    try {
+      this.composerInput.stopEditing();
+    } catch (_error) {
     }
+    this.showComposerSheet = true;
+  }
+
+  private closeComposerSheet(): void {
+    if (!this.showComposerSheet) return;
+    this.showComposerSheet = false;
+  }
+
+  // sheet 行点击：先收起 sheet（不阻塞动画）再执行原动作，原动作的异步调用方式保持不变。
+  private runComposerSheetAction(action: () => void): void {
+    this.showComposerSheet = false;
+    action();
+  }
+
+  // 输入卡「+」的 v8 底部 sheet：全屏遮罩 + 上滑容器（把手/标题/四行入口），id 与动作沿用原菜单。
+  // 遮罩与容器是两个独立的 @Builder 根节点，各自挂在页面最外层 Stack 上并带 transition（200ms）。
+  @Builder
+  private composerSheetMask() {
+    Column()
+      .width('100%')
+      .height('100%')
+      .backgroundColor(palette(this.paletteId).overlay)
+      .hitTestBehavior(HitTestMode.Block)
+      .accessibilityText('关闭添加菜单')
+      .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut }))
+      .onClick(() => this.closeComposerSheet())
+  }
+
+  @Builder
+  private composerSheet() {
+    Column() {
+      Row()
+        .width(38)
+        .height(4)
+        .borderRadius(2)
+        .backgroundColor(palette(this.paletteId).line)
+        .margin({ top: 8, bottom: 2 })
+      Row({ space: 8 }) {
+        Text('添加').fontSize(13).fontWeight(600).fontColor(palette(this.paletteId).muted)
+          .layoutWeight(1).maxLines(1)
+        Button() {
+          SymbolGlyph($r('sys.symbol.xmark')).fontSize(16).fontColor([palette(this.paletteId).muted])
+        }
+        .type(ButtonType.Normal).width(34).height(34).padding(0).backgroundColor(Color.Transparent)
+        .id('close_composer_sheet').accessibilityText('关闭添加菜单')
+        .onClick(() => this.closeComposerSheet())
+      }.width('100%').padding({ left: 16, right: 10, bottom: 2 }).alignItems(VerticalAlign.Center)
+      Column() {
+        UiRow({ controlId: 'pick_chat_image', title: '图片',
+          description: '从相册选择，最多 ' + MAX_DRAFT_IMAGES + ' 张', symbol: 'picture', symbolSize: 24,
+          first: true,
+          isEnabled: !this.choosingImages && !this.sending && !this.sendUncertain &&
+            this.draftImages.length < MAX_DRAFT_IMAGES,
+          onTap: () => this.runComposerSheetAction(() => { void this.chooseImages(); }) })
+        UiRow({ controlId: 'pick_chat_file', title: '附件', description: '主机文件或本机文件',
+          symbol: 'doc_text', symbolSize: 24, first: false,
+          isEnabled: !this.choosingImages && !this.sending && !this.sendUncertain &&
+            this.draftFiles.length < MAX_DRAFT_FILES,
+          onTap: () => this.runComposerSheetAction(() => { void this.chooseFiles(); }) })
+        UiRow({ controlId: 'open_references', title: '引用文件或会话', description: '把文件/会话内容带进指令',
+          symbol: 'quote', symbolSize: 24, first: false, isEnabled: this.canReference(),
+          onTap: () => this.runComposerSheetAction(() => {
+            if (this.referenceEdit) this.closeReferences(true);
+            else this.loadReferences(openReference(this.draft, this.referenceSelection));
+          }) })
+        UiRow({ controlId: 'open_voice_draft', title: '语音输入', description: '本机语音转文字',
+          symbol: 'mic', symbolSize: 24, first: false,
+          isEnabled: !this.choosingImages && !this.sending && !this.sendUncertain,
+          onTap: () => this.runComposerSheetAction(() => this.openVoice()) })
+      }.width('100%')
+    }
+    .width('100%')
+    .backgroundColor(palette(this.paletteId).bg2)
+    .borderRadius({ topLeft: 20, topRight: 20 })
+    .border({ width: { left: 1, right: 1, top: 1 }, color: palette(this.paletteId).line })
+    .shadow({ radius: 18, color: palette(this.paletteId).shadow, offsetX: 0, offsetY: -4 })
+    // 底部安全区：sheet 贴底时给手势条/导航条留出余量。
+    .padding({ bottom: 20 })
+    .transition(TransitionEffect.translate({ y: 320 }).combine(TransitionEffect.OPACITY)
+      .animation({ duration: 200, curve: Curve.EaseOut }))
   }
 
   // 对话页「更多操作」菜单：原 chip 行的入口全部收进来，id 与动作不变。
@@ -5998,52 +6068,93 @@ struct Index {
       .padding({ left: this.wideLayout ? 14 : 12, right: this.wideLayout ? 14 : 12, top: 8, bottom: 4 })
   }
 
+  // 计划模式收进输入卡：chip 只在主机报过计划状态（或正在切换）时出现，状态说明用同一行的 11sp 单行
+  // 文本，「刷新模式 / 已核对，恢复切换」压成两个 30 高小 chip；无计划、无错误时输入卡不增加高度。
+  private planModeVisible(): boolean {
+    return this.activePlan() !== undefined || this.activePlanChange() !== undefined;
+  }
+
+  private planModeActivated(): boolean {
+    return this.activePlan()?.active === true;
+  }
+
+  private planModeToggleable(): boolean {
+    const plan = this.activePlan();
+    return !!plan && !plan.pending && !this.activePlanChange() && !this.isActiveReadOnly() && !this.activeSlash();
+  }
+
   @Builder
-  private planModeControl() {
-    if (this.activePlan() || this.activePlanChange() || this.planError) {
-      Column({ space: 6 }) {
-        Row({ space: 8 }) {
-          Text('计划模式').fontSize(13).fontWeight(600).fontColor(palette(this.paletteId).accentText)
-            .layoutWeight(1).maxLines(1)
-          if (this.activePlan() && !this.isActiveReadOnly()) {
-            Button(this.activePlan()?.active ? '退出计划模式' : '开启计划模式')
-              .id('toggle_plan_mode').height(32).fontSize(13)
-              .backgroundColor(palette(this.paletteId).accentSoft)
-              .fontColor(palette(this.paletteId).accentText)
-              .border({ width: 1, color: palette(this.paletteId).accentLine }).type(ButtonType.Normal).borderRadius(9)
-              .enabled(!this.activePlan()?.pending && !this.activePlanChange())
-              .onClick(() => { void this.togglePlanMode(); })
+  private planModeChip() {
+    Column() {
+      Button() {
+        Row({ space: 6 }) {
+          if (this.planModeActivated()) {
+            Row().width(6).height(6).borderRadius(3).backgroundColor(palette(this.paletteId).accentText)
           }
-        }.width('100%')
-        Text(this.planModeLabel()).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
-        if (this.activePlanChange()?.phase === 'unknown') {
-          Text('切换结果待核对。刷新模式可重新读取主机状态。')
-            .fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
-          Row({ space: 8 }) {
-            Button('刷新模式').id('refresh_plan_mode').type(ButtonType.Normal).height(32).fontSize(13)
-              .backgroundColor(palette(this.paletteId).surface)
+          Text(this.planModeActivated() ? '计划模式' : '计划').fontSize(12).fontWeight(FontWeight.Medium)
+            .fontColor(this.planModeActivated() ?
+              palette(this.paletteId).accentText : palette(this.paletteId).muted)
+            .maxLines(1)
+        }.alignItems(VerticalAlign.Center)
+      }
+      .type(ButtonType.Normal)
+      .height(32)
+      .padding({ left: 10, right: 10 })
+      .borderRadius(10)
+      .backgroundColor(this.planModeActivated() ?
+        palette(this.paletteId).accentSoft : palette(this.paletteId).bg2)
+      .border({ width: 1, color: this.planModeActivated() ?
+        palette(this.paletteId).accentLine : palette(this.paletteId).line })
+      .enabled(this.planModeToggleable())
+      .opacity(this.planModeToggleable() ? 1 : 0.45)
+      .id('toggle_plan_mode')
+      .accessibilityText(this.planModeActivated() ? '退出计划模式' : '开启计划模式')
+      .accessibilitySelected(this.planModeActivated())
+      .onClick(() => { void this.togglePlanMode(); })
+    }
+    .borderRadius(10)
+    .clip(true)
+  }
+
+  // 异常态才出现的一行：两个恢复小 chip + 一行 11sp 错误；调用处先判空，空闲时连 6vp 行距也不占。
+  @Builder
+  private planModeActions() {
+    Column({ space: 6 }) {
+      if (this.activePlanChange()?.phase === 'unknown') {
+        Row({ space: 8 }) {
+          Text('切换结果待核对，可刷新主机状态').fontSize(11).fontColor(palette(this.paletteId).muted)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          Column() {
+            Button('刷新模式').type(ButtonType.Normal).height(30).fontSize(12)
               .fontColor(palette(this.paletteId).accentText)
+              .backgroundColor(palette(this.paletteId).bg2)
+              .padding({ left: 10, right: 10 })
               .border({ width: 1, color: palette(this.paletteId).line })
               .borderRadius(9)
+              .id('refresh_plan_mode')
               .onClick(() => { void this.refreshSessions(false); })
-            Button('已核对，恢复切换').id('unlock_plan_mode').type(ButtonType.Normal).height(32).fontSize(13)
-              .backgroundColor(palette(this.paletteId).surface)
+          }.borderRadius(9).clip(true)
+          Column() {
+            Button('已核对，恢复切换').type(ButtonType.Normal).height(30).fontSize(12)
               .fontColor(palette(this.paletteId).accentText)
-              .border({ width: 1, color: palette(this.paletteId).line }).borderRadius(9).onClick(() => {
+              .backgroundColor(palette(this.paletteId).bg2)
+              .padding({ left: 10, right: 10 })
+              .border({ width: 1, color: palette(this.paletteId).line })
+              .borderRadius(9)
+              .id('unlock_plan_mode')
+              .onClick(() => {
                 const change = this.activePlanChange();
                 if (change?.phase === 'unknown') this.removePlanChange(change);
               })
-          }.width('100%')
-        }
-        if (this.planError) {
-          Text(this.planError).fontSize(12).fontColor(palette(this.paletteId).error).width('100%')
-        }
-      }.width('100%').padding({ left: 11, right: 11, top: 8, bottom: 8 })
-        .borderRadius(10).backgroundColor(palette(this.paletteId).surface)
-        .border({ width: { left: 3, top: 1, right: 1, bottom: 1 },
-          color: { left: palette(this.paletteId).accentText, top: palette(this.paletteId).line,
-            right: palette(this.paletteId).line, bottom: palette(this.paletteId).line } })
-    }
+          }.borderRadius(9).clip(true)
+        }.width('100%').alignItems(VerticalAlign.Center)
+      }
+      if (this.planError) {
+        Text(this.planError).fontSize(11).fontColor(palette(this.paletteId).error)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          .id('plan_mode_error')
+      }
+    }.width('100%')
   }
 
   private planModeLabel(): string {
@@ -6357,7 +6468,7 @@ struct Index {
         Text(this.searchHistoryStatus).id('search_history_status').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
       }
       if (!this.wideLayout) this.onboardingPanel()
-      if (!this.isActiveRecord()) this.planModeControl()
+      // 计划模式不再独占输入卡上方：状态收进输入卡的状态行与 chip 行（见输入卡）。
       // 次要操作收进单个「更多操作」菜单，旧 id 全部保留在菜单项上。
       Row() {
         Blank()
@@ -6517,7 +6628,15 @@ struct Index {
               .backgroundColor(this.activeRunning() ? palette(this.paletteId).accentText :
                 palette(this.paletteId).textDisabled)
             Text(this.activeRunning() ? '运行中…' : (this.sending ? '发送中…' : '就绪')).fontSize(12)
-              .fontColor(palette(this.paletteId).muted).maxLines(1).layoutWeight(1)
+              .fontColor(palette(this.paletteId).muted).maxLines(1)
+            // 计划模式的状态说明压成状态行右侧的 11sp 单行文本（超长省略），不再占独立两行。
+            if (this.planModeVisible()) {
+              Text(this.planModeLabel()).fontSize(11).fontColor(palette(this.paletteId).muted)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                .id('plan_mode_status')
+            } else {
+              Blank()
+            }
             if (this.activeRunning() && !this.isActiveRecord()) {
               Button('停止本轮').type(ButtonType.Normal).height(32).fontSize(12)
                 .fontColor(palette(this.paletteId).error)
@@ -6529,7 +6648,8 @@ struct Index {
             Button() {
               Text('+').fontSize(20).fontColor(palette(this.paletteId).accentText)
             }.type(ButtonType.Normal).width(34).height(34).padding(0).backgroundColor(Color.Transparent)
-            .id('open_composer_menu').accessibilityText('添加附件或引用').bindMenu(this.composerMenu)
+            .id('open_composer_menu').accessibilityText('添加附件或引用')
+            .onClick(() => this.openComposerSheet())
           }.width('100%').alignItems(VerticalAlign.Center)
           TextArea({ text: this.draft, controller: this.composerInput, placeholder: '给 DSH 发消息…' }).id('composer').width('100%')
             .constraintSize({ minHeight: 44, maxHeight: 120 }).onChange(value => this.changeDraft(value))
@@ -6541,33 +6661,44 @@ struct Index {
             .borderRadius(14)
             .border({ width: 0, color: Color.Transparent })
             .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+          // 指令/模型/脑力 + 计划 chip 收在同一行：前三个 chip 放进横向 Scroll（窄屏可滑），
+          // 计划 chip 与两个发送键固定在右侧，任何宽度下都不会被挤掉或裁掉。
           Row({ space: 6 }) {
-            Button('指令').type(ButtonType.Normal).id('open_slash_commands').height(32).fontSize(12)
-              .fontColor(palette(this.paletteId).muted).backgroundColor(palette(this.paletteId).bg2)
-              .padding({ left: 8, right: 8 })
-              .border({ width: 1, color: palette(this.paletteId).line })
-              .borderRadius(10)
-              .enabled(!this.draftImages.length && !this.draftFiles.length && (!this.draft.trim() || slashPrefix(this.draft) !== undefined))
-              .onClick(() => {
-                this.closeReferences();
-                this.slashPanel = !this.slashPanel;
-                if (this.slashPanel) void this.loadSlashCatalog();
-              })
-            Button('模型').type(ButtonType.Normal).id('open_models').height(32).fontSize(12)
-              .fontColor(palette(this.paletteId).muted).backgroundColor(palette(this.paletteId).bg2)
-              .padding({ left: 8, right: 8 })
-              .border({ width: 1, color: palette(this.paletteId).line })
-              .borderRadius(10)
-              .enabled(!this.sending).onClick(() => { this.showModels = true; })
-            if (this.contextUsageLabel() !== '') {
-              Button(this.contextUsageLabel()).type(ButtonType.Normal).height(32).fontSize(12)
-                .fontColor(palette(this.paletteId).muted).backgroundColor(palette(this.paletteId).bg2)
-                .padding({ left: 8, right: 8 })
-                .border({ width: 1, color: palette(this.paletteId).line })
-                .borderRadius(10)
-                .onClick(() => this.openSessionInsights())
+            Scroll() {
+              Row({ space: 6 }) {
+                Button('指令').type(ButtonType.Normal).id('open_slash_commands').height(32).fontSize(12)
+                  .fontColor(palette(this.paletteId).muted).backgroundColor(palette(this.paletteId).bg2)
+                  .padding({ left: 8, right: 8 })
+                  .border({ width: 1, color: palette(this.paletteId).line })
+                  .borderRadius(10)
+                  .enabled(!this.draftImages.length && !this.draftFiles.length && (!this.draft.trim() || slashPrefix(this.draft) !== undefined))
+                  .onClick(() => {
+                    this.closeReferences();
+                    this.slashPanel = !this.slashPanel;
+                    if (this.slashPanel) void this.loadSlashCatalog();
+                  })
+                Button('模型').type(ButtonType.Normal).id('open_models').height(32).fontSize(12)
+                  .fontColor(palette(this.paletteId).muted).backgroundColor(palette(this.paletteId).bg2)
+                  .padding({ left: 8, right: 8 })
+                  .border({ width: 1, color: palette(this.paletteId).line })
+                  .borderRadius(10)
+                  .enabled(!this.sending).onClick(() => { this.showModels = true; })
+                if (this.contextUsageLabel() !== '') {
+                  Button(this.contextUsageLabel()).type(ButtonType.Normal).height(32).fontSize(12)
+                    .fontColor(palette(this.paletteId).muted).backgroundColor(palette(this.paletteId).bg2)
+                    .padding({ left: 8, right: 8 })
+                    .border({ width: 1, color: palette(this.paletteId).line })
+                    .borderRadius(10)
+                    .onClick(() => this.openSessionInsights())
+                }
+              }
             }
-            Blank()
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .edgeEffect(EdgeEffect.None)
+            .height(32)
+            .layoutWeight(1)
+            if (this.planModeVisible()) this.planModeChip()
             if (this.shortcutAvailable()) {
               Button('插队发送').type(ButtonType.Normal).id('send_prompt_steer').height(36).fontSize(12)
                 .fontColor(palette(this.paletteId).accentText)
@@ -6593,6 +6724,8 @@ struct Index {
                 .onActionEnd(() => this.releaseSendShortcut())
                 .onActionCancel(() => { this.heldSendMode = undefined; }))
           }.width('100%').alignItems(VerticalAlign.Center)
+          // 只有切换待核对或计划命令报错时才多出一行（空闲时不占高度）。
+          if (this.activePlanChange()?.phase === 'unknown' || this.planError) this.planModeActions()
         }.width('100%').padding({ left: 12, right: 12, top: 10, bottom: 10 })
           .backgroundColor(palette(this.paletteId).glass)
           .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, { colorMode: this.blurMode() })
@@ -7349,12 +7482,16 @@ struct Index {
   }
 
   build() {
-    Stack() {
+    // alignContent 取 Bottom：整页内容都是 100%×100%，只有「+」的底部 sheet 依赖贴底对齐。
+    Stack({ alignContent: Alignment.Bottom }) {
       // 皮肤背景铺在全部内容之下；立绘强度按当前页面密度切换，且不拦截点击。
       SkinBackdrop({ skinId: this.paletteId, showArtwork: this.backdropArtwork(),
         quietArtwork: this.backdropQuiet() })
       this.mainPage()
       if (this.sidebarOpen) this.sidebarPanel()
+      // 「+」的底部 sheet 与侧栏同层：遮罩盖住整页（含输入卡），容器贴底上滑。
+      if (this.showComposerSheet) this.composerSheetMask()
+      if (this.showComposerSheet) this.composerSheet()
       if (this.imageTitle) this.imageViewer()
     }.width('100%').height('100%')
       .onSizeChange((_previous: SizeOptions, current: SizeOptions) => {
