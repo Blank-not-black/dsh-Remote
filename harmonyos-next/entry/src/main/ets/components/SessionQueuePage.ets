@@ -309,26 +309,29 @@ export struct SessionQueuePage {
 
   // 行内「移除」：UiChip 的字色固定 accentText，没有 tone 参数；这里按 .mini-btn 的同一套尺寸
   // 自绘一个 error 字的次级 chip（只在本页用，不改共享 UiKit）。
+  // 1px 描边必须画在外层容器：内层 Button 同时设 border + borderRadius 时，外层 clip(true)
+  // 会把描边在四个圆角处裁断成「上边线 + 左右短线」的断框（真机验收发现，写法同 Index.ets 的 setupDanger）。
   @Builder
   private dangerChip(label: string, controlId: string, enabled: boolean, action: () => void) {
     Column() {
       Button(label)
         .type(ButtonType.Normal)
-        .height(32)
+        .height('100%')
         .padding({ left: 12, right: 12 })
-        .borderRadius(9)
+        .backgroundColor(Color.Transparent)
         .fontSize(FONT.button)
         .fontWeight(FontWeight.Medium)
         .fontColor(palette(this.paletteId).error)
-        .backgroundColor(palette(this.paletteId).surface)
-        .border({ width: 1, color: palette(this.paletteId).errorLine })
         .enabled(enabled)
-        .opacity(enabled ? 1 : 0.45)
         .id(controlId)
         .onClick(() => action())
     }
+    .height(32)
+    .backgroundColor(palette(this.paletteId).surface)
+    .border({ width: 1, color: palette(this.paletteId).errorLine })
     .borderRadius(9)
     .clip(true)
+    .opacity(enabled ? 1 : 0.45)
   }
 
   // 队列行（Android 新版分组行语言）：36×36 图标块 + 12 muted 位置标签 + 15 ink 正文（最多三行）

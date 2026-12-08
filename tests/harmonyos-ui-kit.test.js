@@ -26,6 +26,54 @@ function structSource(name, nextName) {
   return uiKit.slice(start, end)
 }
 
+// 把「外壳 Column + 内层 Button」切开：Column() { 的花括号配平行是外壳的落点。
+// 内层只取 Button 自己那串属性（有内容块时跳过内容：内容里的装饰圆点等可以带 borderRadius），
+// 外壳是闭合行之后挂在 Column 上的属性。
+// 真机验收坑（docs/harmonyos-ui-parity.md §4.5）：Button 同时设 border+borderRadius、外层再
+// clip(true) 时 1px 描边会被圆角裁断；描边/底色/圆角/裁切必须只在外壳上。
+function columnShell(source, name) {
+  const lines = source.split('\n')
+  const start = lines.findIndex(line => line.trim() === 'Column() {')
+  assert.ok(start >= 0, `${name} must wrap its Button in a Column shell`)
+  let depth = 0
+  let close = -1
+  for (let index = start; index < lines.length && close < 0; index++) {
+    for (const char of lines[index]) {
+      if (char === '{') depth++
+      else if (char === '}') {
+        depth--
+        if (depth === 0) {
+          close = index
+          break
+        }
+      }
+    }
+  }
+  assert.ok(close > start, `${name} Column shell must close`)
+  const button = lines.findIndex((line, index) => index > start && index < close && line.trim().startsWith('Button('))
+  assert.ok(button > start, `${name} shell must wrap a Button`)
+  let chain = button
+  if (lines[button].trim().endsWith('{')) {
+    let inner = 0
+    let contentClose = -1
+    for (let index = button; index < close && contentClose < 0; index++) {
+      for (const char of lines[index]) {
+        if (char === '{') inner++
+        else if (char === '}') {
+          inner--
+          if (inner === 0) {
+            contentClose = index
+            break
+          }
+        }
+      }
+    }
+    assert.ok(contentClose >= button, `${name} Button content block must close`)
+    chain = contentClose + 1
+  }
+  return { chain: lines.slice(chain, close).join('\n'), shell: lines.slice(close).join('\n') }
+}
+
 const SEMANTIC_DARK = ['#4BCF7E', '#FF9E64', '#FF8F6B', '#7DCFFF']
 const SEMANTIC_LIGHT = ['#237A46', '#965A0B', '#B7423F', '#2563C0']
 const NEW_SLOTS = ['bg2', 'panel2', 'accentSoft', 'accentLine', 'textDisabled', 'codeBg', 'overlay', 'shadow',
@@ -266,6 +314,29 @@ test('UiPill maps on/off/unknown to success/warning/muted at 44 high', () => {
   assert.match(pill, /palette\(this\.paletteId\)\.muted/)
   assert.match(pill, /\.id\(viewId\('ui_pill', this\.viewId\)\)/)
   assert.match(pill, /\.clip\(true\)/)
+})
+
+test('UiChip, UiIconButton and UiPill paint their 1px stroke on the outer shell only', () => {
+  // 断框修复（docs/harmonyos-ui-parity.md §4.5）：描边/底色/圆角/裁切在外壳，内层 Button 透明无边框。
+  const cases = [
+    { name: 'UiChip', next: 'UiPrimaryButton', id: 'ui_chip' },
+    { name: 'UiIconButton', next: 'UiCard', id: 'ui_icon' },
+    { name: 'UiPill', next: 'UiKitGallery', id: 'ui_pill' },
+  ]
+  for (const item of cases) {
+    const { chain, shell } = columnShell(structSource(item.name, item.next), item.name)
+    assert.doesNotMatch(chain, /\.border\(|\.borderRadius\(|\.clip\(/,
+      `${item.name}: the inner Button must not carry border/radius/clip that the shell clip would shave`)
+    assert.match(chain, /\.backgroundColor\(Color\.Transparent\)/, `${item.name}: the inner Button stays transparent`)
+    assert.match(chain, /\.height\('100%'\)/, `${item.name}: the inner Button fills the shell height`)
+    assert.match(chain, /\.onClick\(\(\) => this\.onTap\(\)\)/, `${item.name}: the tap handler stays on the Button`)
+    assert.match(chain, new RegExp(`\\.id\\(viewId\\('${item.id}', this\\.viewId\\)\\)`),
+      `${item.name}: the stable viewId id stays on the Button`)
+    assert.match(shell, /\.border\(\{ width: 1, color:/, `${item.name}: the shell paints the 1px stroke`)
+    assert.match(shell, /\.backgroundColor\(/, `${item.name}: the shell owns the fill`)
+    assert.match(shell, /\.borderRadius\(/, `${item.name}: the shell owns the radius`)
+    assert.match(shell, /\.clip\(true\)/, `${item.name}: the shell clips to its own radius`)
+  }
 })
 
 test('UiGroupHead, UiGroup and UiRow mirror the Android grouped settings list', () => {
