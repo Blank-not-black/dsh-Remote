@@ -10,7 +10,7 @@ import { HostDirectory, HostFileEntry, HostFileLink, HostFileSelection, HostPrev
 import { MarkdownView } from './MarkdownView';
 import { previewImageBytes } from '../services/ChatImages';
 import { BackgroundFileTransfer, FileTransferKind, FileTransferSupport, transferSupportLabel } from '../services/BackgroundFileTransfer';
-import { PALETTE_KEY, palette } from '../services/Appearance';
+import { FONT, PALETTE_KEY, SPACE, palette } from '../services/Appearance';
 import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton, UiRow } from './UiKit';
 
 const DELIVERY_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -306,30 +306,42 @@ export struct HostFilesPage {
 
   @Builder
   private uploadPanel() {
-    Text(this.uploadName).fontSize(18).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
-      .wordBreak(WordBreak.BREAK_WORD)
-    if (this.uploadBusy && !this.uploadCleaning) {
-      this.transferSupport()
-      Text(this.uploadPhase === 'preparing' ? '正在准备并校验…' :
-        this.uploadPhase === 'finishing' ? '主机正在核对并保存…' :
-          fileSizeText(this.uploadOffset) + ' / ' + fileSizeText(this.uploadTotal))
-        .fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
-      if (this.uploadPhase !== 'finishing') {
-        Progress({ value: this.uploadTotal ? 100 * this.uploadOffset / this.uploadTotal : 0, total: 100,
-          type: ProgressType.Linear }).width('100%')
+    // 上传面板（v8 面板）：bg2 底 + 1px line + 圆角 18 + 内边距 16；标题 15/600；
+    // 确认上传是 44 高主按钮，取消上传 / 重试清理是 32 高次级 chip（禁用降透明度），主次关系与
+    // 页内 44 高的 actionButton 一致。
+    Column({ space: SPACE.md }) {
+      Text(this.uploadName).fontSize(FONT.title).fontWeight(600).fontColor(palette(this.paletteId).ink)
+        .width('100%').wordBreak(WordBreak.BREAK_WORD)
+      if (this.uploadBusy && !this.uploadCleaning) {
+        this.transferSupport()
+        Text(this.uploadPhase === 'preparing' ? '正在准备并校验…' :
+          this.uploadPhase === 'finishing' ? '主机正在核对并保存…' :
+            fileSizeText(this.uploadOffset) + ' / ' + fileSizeText(this.uploadTotal))
+          .fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
+        if (this.uploadPhase !== 'finishing') {
+          Progress({ value: this.uploadTotal ? 100 * this.uploadOffset / this.uploadTotal : 0, total: 100,
+            type: ProgressType.Linear }).width('100%')
+        }
       }
+      this.status()
+      Row({ space: SPACE.sm }) {
+        if (!this.uploadDiscardOnly) {
+          UiPrimaryButton({ label: this.uploadStarted ? '继续上传' : '上传到此目录', viewId: 'host_file_upload_primary',
+            isEnabled: !this.uploadBusy, onTap: () => { void this.sendUpload(); } })
+            .id('confirm_host_upload').layoutWeight(1)
+        }
+        UiChip({ label: this.uploadCleaning ? '正在清理…' : this.uploadDiscardOnly ? '重试清理' : '取消上传',
+          viewId: 'host_file_upload_cancel',
+          isEnabled: !this.uploadCleaning && !(this.uploadBusy && this.uploadPhase === 'finishing'),
+          onTap: () => { void this.discardUpload(); } }).id('cancel_host_upload')
+      }.width('100%').alignItems(VerticalAlign.Center)
     }
-    this.status()
-    Row({ space: 8 }) {
-      if (!this.uploadDiscardOnly) {
-        Button(this.uploadStarted ? '继续上传' : '上传到此目录').id('confirm_host_upload')
-          .backgroundColor(palette(this.paletteId).accent).enabled(!this.uploadBusy).onClick(() => { void this.sendUpload(); })
-      }
-      Button(this.uploadCleaning ? '正在清理…' : this.uploadDiscardOnly ? '重试清理' : '取消上传')
-        .id('cancel_host_upload').type(ButtonType.Normal)
-        .enabled(!this.uploadCleaning && !(this.uploadBusy && this.uploadPhase === 'finishing'))
-        .onClick(() => { void this.discardUpload(); })
-    }.width('100%')
+    .width('100%')
+    .padding(SPACE.xl)
+    .borderRadius(18)
+    .backgroundColor(palette(this.paletteId).bg2)
+    .border({ width: 1, color: palette(this.paletteId).line })
+    .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -639,8 +651,7 @@ export struct HostFilesPage {
       if (this.loading) {
         Text('正在读取目录…').fontSize(13).fontColor(palette(this.paletteId).muted)
       } else {
-        Button('重试').type(ButtonType.Normal).height(44).borderRadius(12)
-          .onClick(() => { void this.openDirectory('', []); })
+        UiChip({ label: '重试', viewId: 'host_files_retry', onTap: () => { void this.openDirectory('', []); } })
       }
     }
   }

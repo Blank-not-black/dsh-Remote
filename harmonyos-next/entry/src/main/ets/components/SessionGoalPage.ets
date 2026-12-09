@@ -1,8 +1,8 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { GOAL_TEXT_LIMIT, GoalAction, GoalMutation, GoalPhase, GoalProjection, GoalWrite,
   canChangeGoal, goalOutcomeMatches } from '../services/SessionGoals';
-import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiChip, UiIconButton, UiPageHead } from './UiKit';
+import { CONTROL_HEIGHT, FONT, PALETTE_KEY, SPACE, palette } from '../services/Appearance';
+import { UiChip, UiIconButton, UiPageHead, UiPrimaryButton } from './UiKit';
 
 function phaseLabel(phase: GoalPhase): string {
   switch (phase) {
@@ -65,69 +65,115 @@ export struct SessionGoalPage {
     }
   }
 
+  // 行内危险 chip（清除）：UiChip 的字色固定 accentText、没有 tone 参数，这里按 .mini-btn 的
+  // 同一套尺寸自绘 errorSoft 底 + errorLine 描边 + error 字，只在本页用，不改共享 UiKit。
+  // 1px 描边必须画在外层容器：内层 Button 同时设 border + borderRadius 时，外层 clip(true)
+  // 会在四个圆角处把描边裁断（docs/harmonyos-ui-parity.md §4.5）。
+  @Builder
+  private dangerChip(label: () => string, controlId: string, isEnabled: () => boolean, action: () => void) {
+    Column() {
+      Button(label())
+        .type(ButtonType.Normal)
+        .height('100%')
+        .padding({ left: SPACE.md, right: SPACE.md })
+        .backgroundColor(Color.Transparent)
+        .fontSize(FONT.button)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(palette(this.paletteId).error)
+        .enabled(isEnabled())
+        .id(controlId)
+        .onClick(action)
+    }
+    .height(CONTROL_HEIGHT.mini)
+    .backgroundColor(palette(this.paletteId).errorSoft)
+    .border({ width: 1, color: palette(this.paletteId).errorLine })
+    .borderRadius(9)
+    .clip(true)
+    .opacity(isEnabled() ? 1 : 0.45)
+  }
+
   @Builder
   private editForm() {
-    Column({ space: 8 }) {
-      Text(this.editor?.action === 'create' ? '目标内容' : '修改目标内容').fontSize(15).fontWeight(600)
-        .fontColor(palette(this.paletteId).ink)
+    Column({ space: SPACE.md }) {
+      Text(this.editor?.action === 'create' ? '目标内容' : '修改目标内容').fontSize(FONT.title).fontWeight(600)
+        .fontColor(palette(this.paletteId).ink).width('100%')
       TextArea({ text: this.draft, placeholder: '输入目标' }).id('goal_objective')
         .maxLength(GOAL_TEXT_LIMIT).constraintSize({ minHeight: 120, maxHeight: 210 })
+        .fontSize(FONT.title).fontColor(palette(this.paletteId).ink)
+        .placeholderColor(palette(this.paletteId).muted)
+        .padding({ left: SPACE.lg, right: SPACE.lg, top: SPACE.md, bottom: SPACE.md })
+        .backgroundColor(palette(this.paletteId).bg2)
+        .border({ width: 1, color: palette(this.paletteId).line })
+        .borderRadius(12)
         .enabled(!this.pending && !this.readOnly).onChange(value => this.draft = value)
-      Row({ space: 8 }) {
-        Button('取消').type(ButtonType.Normal).onClick(() => { this.editor = undefined; this.draft = ''; })
-        Button(this.editor?.action === 'create' ? '创建目标' : '保存目标').id('submit_goal')
-          .backgroundColor(palette(this.paletteId).accent)
-          .enabled(!this.readOnly && !this.pending && !this.refreshing && this.editorInput() !== undefined &&
-            canChangeGoal(this.projection, this.editorInput()!))
-          .onClick(() => {
+      Row({ space: SPACE.sm }) {
+        UiChip({ label: '取消', viewId: 'goal_edit_cancel', onTap: () => { this.editor = undefined; this.draft = ''; } })
+        UiPrimaryButton({ label: this.editor?.action === 'create' ? '创建目标' : '保存目标', viewId: 'goal_submit',
+          isEnabled: !this.readOnly && !this.pending && !this.refreshing && this.editorInput() !== undefined &&
+            canChangeGoal(this.projection, this.editorInput()!),
+          onTap: () => {
             const input = this.editorInput();
             if (input) this.onSubmit(input);
-          })
-      }.width('100%')
-    }.width('100%').alignItems(HorizontalAlign.Start)
+          } }).id('submit_goal').layoutWeight(1)
+      }.width('100%').alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .padding(SPACE.xl)
+    .borderRadius(18)
+    .backgroundColor(palette(this.paletteId).bg2)
+    .border({ width: 1, color: palette(this.paletteId).line })
+    .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
   private confirmForm() {
-    Column({ space: 8 }) {
+    Column({ space: SPACE.md }) {
       Text(this.confirmation?.action === 'clear' ? '清除当前目标？' : '将当前目标标为完成？')
-        .id('goal_confirmation').fontSize(16).fontColor(palette(this.paletteId).ink)
-      Row({ space: 8 }) {
-        Button('取消').type(ButtonType.Normal).id('cancel_goal_action').onClick(() => this.confirmation = undefined)
-        Button(this.confirmation?.action === 'clear' ? '确认清除' : '确认完成').id('confirm_goal_action')
-          .enabled(!this.readOnly && !this.pending && !this.refreshing)
-          .onClick(() => {
+        .id('goal_confirmation').fontSize(FONT.title).fontWeight(600)
+        .fontColor(palette(this.paletteId).ink).width('100%')
+      Row({ space: SPACE.sm }) {
+        UiChip({ label: '取消', viewId: 'goal_confirm_cancel',
+          onTap: () => this.confirmation = undefined }).id('cancel_goal_action')
+        UiPrimaryButton({ label: this.confirmation?.action === 'clear' ? '确认清除' : '确认完成', viewId: 'goal_confirm',
+          isEnabled: !this.readOnly && !this.pending && !this.refreshing,
+          onTap: () => {
             const mutation = this.confirmation;
             this.confirmation = undefined;
             if (mutation) this.onSubmit(mutation);
-          })
-      }.width('100%')
-    }.width('100%').alignItems(HorizontalAlign.Start)
+          } }).id('confirm_goal_action').layoutWeight(1)
+      }.width('100%').alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .padding(SPACE.xl)
+    .borderRadius(18)
+    .backgroundColor(palette(this.paletteId).bg2)
+    .border({ width: 1, color: palette(this.paletteId).line })
+    .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
   private actions() {
-    Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+    Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(SPACE.sm), cross: LengthMetrics.vp(SPACE.sm) } }) {
       if (!this.projection?.goal) {
-        Button('新建目标').id('create_goal').enabled(!this.pending && !this.refreshing)
-          .onClick(() => this.beginEditor('create'))
+        UiPrimaryButton({ label: '新建目标', viewId: 'goal_create', isEnabled: !this.pending && !this.refreshing,
+          onTap: () => this.beginEditor('create') }).id('create_goal')
       } else {
         if (this.projection?.goal?.phase === 'active') {
-          Button('暂停').id('pause_goal').type(ButtonType.Normal).enabled(!this.pending && !this.refreshing)
-            .onClick(() => this.change('pause'))
+          UiChip({ label: '暂停', viewId: 'goal_pause', isEnabled: !this.pending && !this.refreshing,
+            onTap: () => this.change('pause') }).id('pause_goal')
         }
         if (this.projection?.goal?.phase === 'paused' || this.projection?.goal?.phase === 'blocked') {
-          Button('恢复').id('resume_goal').type(ButtonType.Normal).enabled(!this.pending && !this.refreshing)
-            .onClick(() => this.change('resume'))
+          UiChip({ label: '恢复', viewId: 'goal_resume', isEnabled: !this.pending && !this.refreshing,
+            onTap: () => this.change('resume') }).id('resume_goal')
         }
         if (this.projection?.goal?.phase !== 'complete') {
-          Button('修改').id('edit_goal').type(ButtonType.Normal).enabled(!this.pending && !this.refreshing)
-            .onClick(() => this.beginEditor('edit'))
-          Button('标为完成').id('complete_goal').type(ButtonType.Normal).enabled(!this.pending && !this.refreshing)
-            .onClick(() => this.change('complete'))
+          UiChip({ label: '修改', viewId: 'goal_edit', isEnabled: !this.pending && !this.refreshing,
+            onTap: () => this.beginEditor('edit') }).id('edit_goal')
+          UiChip({ label: '标为完成', viewId: 'goal_complete', isEnabled: !this.pending && !this.refreshing,
+            onTap: () => this.change('complete') }).id('complete_goal')
         }
-        Button('清除').id('clear_goal').type(ButtonType.Normal).enabled(!this.pending && !this.refreshing)
-          .onClick(() => this.change('clear'))
+        this.dangerChip(() => '清除', 'clear_goal', () => !this.pending && !this.refreshing,
+          () => this.change('clear'))
       }
     }.width('100%')
   }
@@ -166,7 +212,8 @@ export struct SessionGoalPage {
               Text('操作结果待确认。请先刷新并核对主机目标。').id('goal_uncertain')
                 .fontSize(14).fontColor(palette(this.paletteId).error)
               if (this.pending?.refreshed) {
-                Button('已核对，恢复操作').id('release_goal').type(ButtonType.Normal).onClick(() => this.onRelease())
+                UiChip({ label: '已核对，恢复操作', viewId: 'goal_release', onTap: () => this.onRelease() })
+                  .id('release_goal')
               }
             } else {
               Text('正在确认主机目标…').id('goal_pending').fontSize(14).fontColor(palette(this.paletteId).muted)

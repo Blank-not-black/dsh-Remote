@@ -21,8 +21,8 @@ import {
   readProviderCatalog,
   withSavedDraft
 } from '../services/ModelProviderSettings';
-import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead } from './UiKit';
+import { CONTROL_HEIGHT, FONT, PALETTE_KEY, SPACE, palette } from '../services/Appearance';
+import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton } from './UiKit';
 
 @Component
 export struct ModelProvidersPage {
@@ -412,6 +412,63 @@ export struct ModelProvidersPage {
     return this.currentRow()?.applies === 'restart' ? '保存后需重启 DSH 才生效' : '保存后立即生效';
   }
 
+  // 行内危险 chip（删除模型/清除档位/清除密钥）：UiChip 的字色固定 accentText、没有 tone 参数，
+  // 这里按 .mini-btn 的同一套尺寸自绘 errorSoft 底 + errorLine 描边 + error 字，只在本页用，不改共享 UiKit。
+  // 1px 描边必须画在外层容器：内层 Button 同时设 border + borderRadius 时，外层 clip(true)
+  // 会在四个圆角处把描边裁断（docs/harmonyos-ui-parity.md §4.5）。
+  @Builder
+  private dangerChip(label: () => string, controlId: string, isEnabled: () => boolean, action: () => void) {
+    Column() {
+      Button(label())
+        .type(ButtonType.Normal)
+        .height('100%')
+        .padding({ left: SPACE.md, right: SPACE.md })
+        .backgroundColor(Color.Transparent)
+        .fontSize(FONT.button)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(palette(this.paletteId).error)
+        .enabled(isEnabled())
+        .id(controlId)
+        .onClick(action)
+    }
+    .height(CONTROL_HEIGHT.mini)
+    .backgroundColor(palette(this.paletteId).errorSoft)
+    .border({ width: 1, color: palette(this.paletteId).errorLine })
+    .borderRadius(9)
+    .clip(true)
+    .opacity(isEnabled() ? 1 : 0.45)
+  }
+
+  // 表单输入框（§2.1）：label 12 muted；44 高、bg2 底 + 1px line + 圆角 12（与 Web 的 .text-input /
+  // .model-input 一致：bg2 面板上的输入框也只靠 1px 描边区分）。动态值一律走闭包，避免 @Builder
+  // 按值传参不建立渲染依赖。
+  @Builder
+  private formInput(label: string, controlId: string, placeholder: () => string, value: () => string,
+    secret: boolean, editable: () => boolean, maxLength: number, onChange: (next: string) => void) {
+    Column({ space: 6 }) {
+      Text(label)
+        .fontSize(FONT.meta)
+        .fontColor(palette(this.paletteId).muted)
+        .width('100%')
+      TextInput({ text: value(), placeholder: placeholder() })
+        .id(controlId)
+        .type(secret ? InputType.Password : InputType.Normal)
+        .height(CONTROL_HEIGHT.input)
+        .fontSize(FONT.title)
+        .fontColor(palette(this.paletteId).ink)
+        .placeholderColor(palette(this.paletteId).muted)
+        .padding({ left: SPACE.lg, right: SPACE.lg })
+        .backgroundColor(palette(this.paletteId).bg2)
+        .border({ width: 1, color: palette(this.paletteId).line })
+        .borderRadius(12)
+        .enabled(editable())
+        .maxLength(maxLength)
+        .onChange((next: string) => onChange(next))
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
   @Builder
   private providerRow(provider: string, index: number) {
     Column({ space: 5 }) {
@@ -420,22 +477,14 @@ export struct ModelProvidersPage {
           palette(this.paletteId).accent : palette(this.paletteId).muted)
         Text(this.row(provider)?.displayName ?? provider).fontSize(15).fontWeight(600)
           .fontColor(palette(this.paletteId).ink).layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        // 背景/描边/圆角/裁切放外层，内层 Button 透明无边框（docs/harmonyos-ui-parity.md §4.5）。
-        Column() {
-          Button('编辑').id('edit_provider_' + provider).type(ButtonType.Normal).height('100%').fontSize(13)
-            .fontColor(palette(this.paletteId).accentText)
-            .backgroundColor(Color.Transparent)
-            .enabled(this.writable && !this.saving && (this.row(provider)?.available ?? false))
-            .onClick(() => {
-              const row = this.row(provider);
-              if (row) this.openEditor(row);
-            })
-        }
-        .height(32)
-        .backgroundColor(palette(this.paletteId).surface)
-        .border({ width: 1, color: palette(this.paletteId).line })
-        .borderRadius(9)
-        .clip(true)
+        // 行内动作：编辑 = 32 高次级 chip（背景/描边/圆角/裁切在外层容器，内层 Button 透明无边框，
+        // 见 docs/harmonyos-ui-parity.md §4.5）。
+        UiChip({ label: '编辑', viewId: 'provider_edit_' + provider,
+          isEnabled: this.writable && !this.saving && (this.row(provider)?.available ?? false),
+          onTap: () => {
+            const row = this.row(provider);
+            if (row) this.openEditor(row);
+          } }).id('edit_provider_' + provider)
       }.width('100%')
       Text(provider).id('provider_route_' + provider).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
       Row({ space: 8 }) {
@@ -500,66 +549,100 @@ export struct ModelProvidersPage {
   private modelCard(modelIndex: number) {
     Column({ space: 7 }) {
       Row({ space: 8 }) {
-        Text('模型 ID').fontSize(13).fontColor(palette(this.paletteId).muted).width(64)
+        Text('模型 ID').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width(64)
         TextInput({ text: this.editModels[modelIndex]?.id ?? '', placeholder: '例如 my-model' })
           .id('model_id_' + modelIndex).layoutWeight(1).enabled(!this.saving).maxLength(200)
+          .height(CONTROL_HEIGHT.input).fontSize(FONT.title)
+          .fontColor(palette(this.paletteId).ink)
+          .placeholderColor(palette(this.paletteId).muted)
+          .padding({ left: SPACE.md, right: SPACE.md })
+          .backgroundColor(palette(this.paletteId).bg2)
+          .border({ width: 1, color: palette(this.paletteId).line })
+          .borderRadius(12)
           .onChange(value => this.setModelId(modelIndex, value))
-        Button('删除').id('remove_model_' + modelIndex).type(ButtonType.Normal).height(30).fontSize(13)
-          .enabled(!this.saving).onClick(() => this.removeModel(modelIndex))
+        this.dangerChip(() => '删除', 'remove_model_' + modelIndex, () => !this.saving,
+          () => this.removeModel(modelIndex))
       }.width('100%')
       Row({ space: 8 }) {
-        Text('名称').fontSize(13).fontColor(palette(this.paletteId).muted).width(64)
+        Text('名称').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width(64)
         TextInput({ text: this.editModels[modelIndex]?.name ?? '', placeholder: '名称（可选）' })
           .id('model_name_' + modelIndex).layoutWeight(1).enabled(!this.saving).maxLength(200)
+          .height(CONTROL_HEIGHT.input).fontSize(FONT.title)
+          .fontColor(palette(this.paletteId).ink)
+          .placeholderColor(palette(this.paletteId).muted)
+          .padding({ left: SPACE.md, right: SPACE.md })
+          .backgroundColor(palette(this.paletteId).bg2)
+          .border({ width: 1, color: palette(this.paletteId).line })
+          .borderRadius(12)
           .onChange(value => this.setModelName(modelIndex, value))
       }.width('100%')
       Row({ space: 8 }) {
-        Text('思考档位').fontSize(13).fontColor(palette(this.paletteId).muted).layoutWeight(1)
-        Button('添加档位').id('add_effort_' + modelIndex).type(ButtonType.Normal).height(30).fontSize(13)
-          .enabled(!this.saving && (this.editModels[modelIndex]?.efforts.length ?? 0) < MODEL_REASONING_LIMIT)
-          .onClick(() => this.addEffort(modelIndex))
-        Button('清除档位').id('clear_efforts_' + modelIndex).type(ButtonType.Normal).height(30).fontSize(13)
-          .enabled(!this.saving && (this.editModels[modelIndex]?.efforts.length ?? 0) > 0)
-          .onClick(() => this.clearEfforts(modelIndex))
-      }.width('100%')
+        Text('思考档位').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).layoutWeight(1)
+        UiChip({ label: '添加档位', viewId: 'add_effort_' + modelIndex,
+          isEnabled: !this.saving && (this.editModels[modelIndex]?.efforts.length ?? 0) < MODEL_REASONING_LIMIT,
+          onTap: () => this.addEffort(modelIndex) }).id('add_effort_' + modelIndex)
+        this.dangerChip(() => '清除档位', 'clear_efforts_' + modelIndex,
+          () => !this.saving && (this.editModels[modelIndex]?.efforts.length ?? 0) > 0,
+          () => this.clearEfforts(modelIndex))
+      }.width('100%').alignItems(VerticalAlign.Center)
       ForEach(this.editModels[modelIndex]?.efforts ?? [], (effort: ProviderModelEffort, effortIndex: number) => {
         Column({ space: 5 }) {
           Row({ space: 8 }) {
             TextInput({ text: effort.id, placeholder: '档位值' })
               .id('effort_id_' + modelIndex + '_' + effortIndex).layoutWeight(1).enabled(!this.saving).maxLength(64)
+              .height(CONTROL_HEIGHT.input).fontSize(FONT.body)
+              .fontColor(palette(this.paletteId).ink)
+              .placeholderColor(palette(this.paletteId).muted)
+              .padding({ left: SPACE.md, right: SPACE.md })
+              .backgroundColor(palette(this.paletteId).bg2)
+              .border({ width: 1, color: palette(this.paletteId).line })
+              .borderRadius(12)
               .onChange(value => this.setEffortField(modelIndex, effortIndex, 'id', value))
             TextInput({ text: effort.name, placeholder: '显示名称' })
               .id('effort_name_' + modelIndex + '_' + effortIndex).layoutWeight(1).enabled(!this.saving).maxLength(200)
+              .height(CONTROL_HEIGHT.input).fontSize(FONT.body)
+              .fontColor(palette(this.paletteId).ink)
+              .placeholderColor(palette(this.paletteId).muted)
+              .padding({ left: SPACE.md, right: SPACE.md })
+              .backgroundColor(palette(this.paletteId).bg2)
+              .border({ width: 1, color: palette(this.paletteId).line })
+              .borderRadius(12)
               .onChange(value => this.setEffortField(modelIndex, effortIndex, 'name', value))
-            Button('删除').id('remove_effort_' + modelIndex + '_' + effortIndex).type(ButtonType.Normal)
-              .height(30).fontSize(13).enabled(!this.saving)
-              .onClick(() => this.removeEffort(modelIndex, effortIndex))
+            this.dangerChip(() => '删除', 'remove_effort_' + modelIndex + '_' + effortIndex,
+              () => !this.saving, () => this.removeEffort(modelIndex, effortIndex))
           }.width('100%')
           TextInput({ text: effort.description, placeholder: '说明（可选）' })
             .id('effort_description_' + modelIndex + '_' + effortIndex).width('100%').enabled(!this.saving).maxLength(200)
+            .height(CONTROL_HEIGHT.input).fontSize(FONT.body)
+            .fontColor(palette(this.paletteId).ink)
+            .placeholderColor(palette(this.paletteId).muted)
+            .padding({ left: SPACE.md, right: SPACE.md })
+            .backgroundColor(palette(this.paletteId).bg2)
+            .border({ width: 1, color: palette(this.paletteId).line })
+            .borderRadius(12)
             .onChange(value => this.setEffortField(modelIndex, effortIndex, 'description', value))
-        }.width('100%').padding(8).borderRadius(9).backgroundColor(palette(this.paletteId).canvas)
+        }.width('100%').padding({ top: SPACE.xs, bottom: SPACE.xs })
       }, (effort: ProviderModelEffort, effortIndex: number) => String(effortIndex))
       if ((this.editModels[modelIndex]?.efforts.length ?? 0) > 0) {
-        Text('默认档位').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
+        Text('默认档位').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
         Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
-          Button('使用提供方默认').id('default_effort_none_' + modelIndex).type(ButtonType.Normal).height(30).fontSize(12)
-            .backgroundColor((this.editModels[modelIndex]?.defaultEffort ?? '') === '' ?
-              palette(this.paletteId).bubble : palette(this.paletteId).canvas)
+          UiChip({ label: '使用提供方默认', viewId: 'default_effort_none_' + modelIndex,
+            current: (this.editModels[modelIndex]?.defaultEffort ?? '') === '',
+            isEnabled: !this.saving, onTap: () => this.setDefaultEffort(modelIndex, '') })
+            .id('default_effort_none_' + modelIndex)
             .accessibilitySelected((this.editModels[modelIndex]?.defaultEffort ?? '') === '')
-            .enabled(!this.saving).onClick(() => this.setDefaultEffort(modelIndex, ''))
           ForEach(this.editModels[modelIndex]?.efforts ?? [], (effort: ProviderModelEffort, effortIndex: number) => {
-            Button((effort.name || effort.id || '档位 ' + (effortIndex + 1)))
-              .id('default_effort_' + modelIndex + '_' + effortIndex).type(ButtonType.Normal).height(30).fontSize(12)
-              .backgroundColor((this.editModels[modelIndex]?.defaultEffort ?? '') === effort.id ?
-                palette(this.paletteId).bubble : palette(this.paletteId).canvas)
+            UiChip({ label: (effort.name || effort.id || '档位 ' + (effortIndex + 1)),
+              viewId: 'default_effort_' + modelIndex + '_' + effortIndex,
+              current: (this.editModels[modelIndex]?.defaultEffort ?? '') === effort.id,
+              isEnabled: !this.saving && !!effort.id,
+              onTap: () => this.setDefaultEffort(modelIndex, effort.id) })
+              .id('default_effort_' + modelIndex + '_' + effortIndex)
               .accessibilitySelected((this.editModels[modelIndex]?.defaultEffort ?? '') === effort.id)
-              .enabled(!this.saving && !!effort.id)
-              .onClick(() => this.setDefaultEffort(modelIndex, effort.id))
           }, (effort: ProviderModelEffort, effortIndex: number) => String(effortIndex) + ':' + effort.id)
         }.width('100%')
       } else {
-        Text('未配置档位，使用提供方默认行为。').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
+        Text('未配置档位，使用提供方默认行为。').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
       }
     }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
       .border({ width: { top: modelIndex === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
@@ -572,9 +655,10 @@ export struct ModelProvidersPage {
       UiGroupHead({ title: '发现的模型', viewId: 'model_discovery_head' })
       UiGroup({ viewId: 'model_discovery_group' }) {
         Row({ space: 8 }) {
-          Text('勾选后加入模型目录').fontSize(12).fontColor(palette(this.paletteId).muted).layoutWeight(1)
-          Button('加入选中模型').id('add_selected_candidates').type(ButtonType.Normal).height(30).fontSize(13)
-            .enabled(!this.saving && this.selectedCandidates.length > 0).onClick(() => this.addSelected())
+          Text('勾选后加入模型目录').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).layoutWeight(1)
+          UiChip({ label: '加入选中模型', viewId: 'add_selected_candidates_chip',
+            isEnabled: !this.saving && this.selectedCandidates.length > 0,
+            onTap: () => this.addSelected() }).id('add_selected_candidates')
         }.width('100%').padding({ left: 14, right: 14, top: 10, bottom: 10 })
         ForEach(this.discovered, (candidate: DiscoveredModelWire, index: number) => {
           Row({ space: 8 }) {
@@ -597,55 +681,54 @@ export struct ModelProvidersPage {
   @Builder
   private editor() {
     if (this.currentRow()) {
-      Column({ space: 10 }) {
-        Row({ space: 8 }) {
-          Text(this.currentRow()?.displayName ?? '').fontSize(19).fontWeight(700)
-            .fontColor(palette(this.paletteId).ink).layoutWeight(1).maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.currentRow()?.provider ?? '').fontSize(12).fontColor(palette(this.paletteId).muted)
-        }.width('100%')
-        Text('编辑模型提供方').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
-        Text('API 密钥').fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
-        TextInput({ text: this.keyDraft, placeholder: this.keyPlaceholder() })
-          .id('provider_api_key').type(InputType.Password).width('100%').height(44).enabled(!this.saving)
-          .fontSize(15).padding({ left: 14, right: 14 }).borderRadius(12)
-          .backgroundColor(palette(this.paletteId).surface)
-          .border({ width: 1, color: palette(this.paletteId).line })
-          .placeholderColor(palette(this.paletteId).muted)
-          .maxLength(4096).onChange(value => this.keyDraft = value)
-        Text('密钥只写入主机，不会回显已保存值。').fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
-        if ((this.currentRow()?.keyConfigured ?? false) && (this.currentRow()?.keyWritable ?? false)) {
-          Button(this.clearKey ? '撤销清除密钥' : '清除已保存的密钥').id('provider_clear_key')
-            .type(ButtonType.Normal).height(32).fontSize(13).enabled(!this.saving)
-            .onClick(() => { this.clearKey = !this.clearKey; })
+      Column({ space: SPACE.md }) {
+        // 编辑面板（v8 面板）：bg2 底 + 1px line + 圆角 18 + 内边距 16；标题 15/600、说明 12 muted；
+        // 输入框 44 高、bg2 底 + 1px line + 圆角 12（与 Web .text-input 一致）。
+        Column({ space: 10 }) {
+          Row({ space: SPACE.sm }) {
+            Text(this.currentRow()?.displayName ?? '').fontSize(FONT.title).fontWeight(600)
+              .fontColor(palette(this.paletteId).ink).layoutWeight(1).maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.currentRow()?.provider ?? '').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+          }.width('100%')
+          Text('编辑模型提供方').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
+          this.formInput('API 密钥', 'provider_api_key', () => this.keyPlaceholder(), () => this.keyDraft, true,
+            () => !this.saving, 4096, (next: string) => { this.keyDraft = next; })
+          Text('密钥只写入主机，不会回显已保存值。').fontSize(FONT.meta)
+            .fontColor(palette(this.paletteId).muted).width('100%')
+          if ((this.currentRow()?.keyConfigured ?? false) && (this.currentRow()?.keyWritable ?? false)) {
+            Row() {
+              if (this.clearKey) {
+                UiChip({ label: '撤销清除密钥', viewId: 'provider_clear_key_chip', isEnabled: !this.saving,
+                  onTap: () => { this.clearKey = !this.clearKey; } }).id('provider_clear_key')
+              } else {
+                this.dangerChip(() => '清除已保存的密钥', 'provider_clear_key', () => !this.saving,
+                  () => { this.clearKey = !this.clearKey; })
+              }
+            }.width('100%')
+          }
+          this.formInput('API 地址', 'provider_base_url', () => '提供方默认', () => this.editBaseURL, false,
+            () => !this.saving, 2048, (next: string) => { this.editBaseURL = next; })
+          if (this.currentRow()?.editApi) {
+            this.formInput('协议', 'provider_api', () => '提供方协议', () => this.editApi, false,
+              () => !this.saving, 64, (next: string) => { this.editApi = next; })
+          }
         }
-        Text('API 地址').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
-        TextInput({ text: this.editBaseURL, placeholder: '提供方默认' }).id('provider_base_url')
-          .width('100%').height(44).fontSize(15).padding({ left: 14, right: 14 }).borderRadius(12)
-          .backgroundColor(palette(this.paletteId).surface)
-          .border({ width: 1, color: palette(this.paletteId).line })
-          .placeholderColor(palette(this.paletteId).muted)
-          .enabled(!this.saving).maxLength(2048)
-          .onChange(value => this.editBaseURL = value)
-        if (this.currentRow()?.editApi) {
-          Text('协议').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
-          TextInput({ text: this.editApi, placeholder: '提供方协议' }).id('provider_api')
-            .width('100%').height(44).fontSize(15).padding({ left: 14, right: 14 }).borderRadius(12)
-            .backgroundColor(palette(this.paletteId).surface)
-            .border({ width: 1, color: palette(this.paletteId).line })
-            .placeholderColor(palette(this.paletteId).muted)
-            .enabled(!this.saving).maxLength(64)
-            .onChange(value => this.editApi = value)
-        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(SPACE.xl)
+        .borderRadius(18)
+        .backgroundColor(palette(this.paletteId).bg2)
+        .border({ width: 1, color: palette(this.paletteId).line })
         UiGroupHead({ title: '模型目录', viewId: 'model_editor_dir' })
-        Row({ space: 8 }) {
-          Button(this.discovering ? '获取中…' : '获取可用模型').id('provider_discover')
-            .type(ButtonType.Normal).height(32).fontSize(13)
-            .enabled(!this.saving && !this.discovering).onClick(() => { void this.discover(); })
-          Button('添加模型').id('provider_add_model').type(ButtonType.Normal).height(32).fontSize(13)
-            .enabled(!this.saving).onClick(() => this.addModel())
+        Row({ space: SPACE.sm }) {
+          UiChip({ label: this.discovering ? '获取中…' : '获取可用模型', viewId: 'provider_discover_chip',
+            isEnabled: !this.saving && !this.discovering, onTap: () => { void this.discover(); } })
+            .id('provider_discover')
+          UiChip({ label: '添加模型', viewId: 'provider_add_model_chip', isEnabled: !this.saving,
+            onTap: () => this.addModel() }).id('provider_add_model')
         }.width('100%')
-        Text('模型选择器使用以下模型；不修改则使用提供方默认目录。').fontSize(12)
+        Text('模型选择器使用以下模型；不修改则使用提供方默认目录。').fontSize(FONT.meta)
           .fontColor(palette(this.paletteId).muted).width('100%')
         if (this.editModels.length) {
           UiGroup({ viewId: 'model_editor_models' }) {
@@ -655,7 +738,8 @@ export struct ModelProvidersPage {
           }
         }
         if (!this.editModels.length) {
-          Text('暂无自定义模型，当前使用提供方默认目录。').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
+          Text('暂无自定义模型，当前使用提供方默认目录。').fontSize(FONT.body)
+            .fontColor(palette(this.paletteId).muted).width('100%')
         }
         if (this.discovered.length) this.discoveryPanel()
         if (this.message) {
@@ -663,14 +747,14 @@ export struct ModelProvidersPage {
             .fontColor(this.messageOk ? palette(this.paletteId).muted : palette(this.paletteId).error).width('100%')
             .wordBreak(WordBreak.BREAK_WORD)
         }
-        Text(this.effectText()).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
-        Row({ space: 10 }) {
-          Button('取消').id('cancel_provider_edit').type(ButtonType.Normal).layoutWeight(1)
-            .enabled(!this.saving).onClick(() => this.cancelEdit())
-          Button(this.saving ? '保存中…' : '保存').id('save_provider').layoutWeight(1)
-            .backgroundColor(palette(this.paletteId).accent).enabled(!this.saving && this.writable)
-            .onClick(() => { void this.save(); })
-        }.width('100%')
+        Text(this.effectText()).fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
+        Row({ space: SPACE.sm }) {
+          UiChip({ label: '取消', viewId: 'cancel_provider_edit_chip', isEnabled: !this.saving,
+            onTap: () => this.cancelEdit() }).id('cancel_provider_edit')
+          UiPrimaryButton({ label: this.saving ? '保存中…' : '保存', viewId: 'save_provider_primary',
+            isEnabled: !this.saving && this.writable, onTap: () => { void this.save(); } })
+            .id('save_provider').layoutWeight(1)
+        }.width('100%').alignItems(VerticalAlign.Center)
       }.width('100%').alignItems(HorizontalAlign.Start)
     }
   }

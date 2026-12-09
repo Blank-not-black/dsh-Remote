@@ -2,8 +2,8 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { Gateway, GatewayError } from '../services/Gateway';
 import { MAX_SUBAGENT_DEPTH, SubagentCatalog, SubagentEntry, SubagentPathEntry, SubagentStop,
   subagentCanStop, subagentStopped } from '../services/Subagents';
-import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiChip, UiGroupHead, UiIconButton, UiPageHead } from './UiKit';
+import { CONTROL_HEIGHT, FONT, PALETTE_KEY, SPACE, palette } from '../services/Appearance';
+import { UiChip, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton } from './UiKit';
 
 function statusLabel(entry: SubagentEntry): string {
   if (entry.completed) return '已完成';
@@ -200,6 +200,33 @@ export struct SubagentsPage {
     this.checked = this.checked.filter(id => id !== row.id);
   }
 
+  // 行内危险 chip（中断任务）：UiChip 的字色固定 accentText、没有 tone 参数，这里按 .mini-btn 的
+  // 同一套尺寸自绘 errorSoft 底 + errorLine 描边 + error 字，只在本页用，不改共享 UiKit。
+  // 1px 描边必须画在外层容器：内层 Button 同时设 border + borderRadius 时，外层 clip(true)
+  // 会在四个圆角处把描边裁断（docs/harmonyos-ui-parity.md §4.5）。
+  @Builder
+  private dangerChip(label: () => string, controlId: string, isEnabled: () => boolean, action: () => void) {
+    Column() {
+      Button(label())
+        .type(ButtonType.Normal)
+        .height('100%')
+        .padding({ left: SPACE.md, right: SPACE.md })
+        .backgroundColor(Color.Transparent)
+        .fontSize(FONT.button)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(palette(this.paletteId).error)
+        .enabled(isEnabled())
+        .id(controlId)
+        .onClick(action)
+    }
+    .height(CONTROL_HEIGHT.mini)
+    .backgroundColor(palette(this.paletteId).errorSoft)
+    .border({ width: 1, color: palette(this.paletteId).errorLine })
+    .borderRadius(9)
+    .clip(true)
+    .opacity(isEnabled() ? 1 : 0.45)
+  }
+
   @Builder
   private entryRow(row: SubagentEntry, index: number) {
     Column({ space: 7 }) {
@@ -212,16 +239,19 @@ export struct SubagentsPage {
         if (row.durationMs !== undefined) {
           Text('运行时长 ' + Math.floor(row.durationMs / 1000) + ' 秒').fontSize(13).fontColor(palette(this.paletteId).muted)
         }
-        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(7) } }) {
-          Button('查看记录').type(ButtonType.Normal).id('open_subagent_' + row.id).enabled(!this.loading && !this.stopping)
-            .onClick(() => this.onOpen(row, this.path))
+        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(SPACE.sm), cross: LengthMetrics.vp(6) } }) {
+          UiChip({ label: '查看记录', viewId: 'open_subagent_' + row.id,
+            isEnabled: !this.loading && !this.stopping, onTap: () => this.onOpen(row, this.path) })
+            .id('open_subagent_' + row.id)
           if (row.expandable && this.path.length + this.parentIds.length < MAX_SUBAGENT_DEPTH) {
-            Button('下一级').id('expand_subagent_' + row.id).type(ButtonType.Normal).enabled(!this.loading && !this.stopping)
-              .onClick(() => this.navigate([...this.path, { id: row.id, title: row.label, mode: row.mode }]))
+            UiChip({ label: '下一级', viewId: 'expand_subagent_' + row.id,
+              isEnabled: !this.loading && !this.stopping,
+              onTap: () => this.navigate([...this.path, { id: row.id, title: row.label, mode: row.mode }]) })
+              .id('expand_subagent_' + row.id)
           }
           if (this.allowed(row.id) && subagentCanStop(this.catalog, row.id)) {
-            Button('中断任务').id('stop_subagent_' + row.id).type(ButtonType.Normal).enabled(this.canStop(row.id))
-              .onClick(() => this.confirmation = row)
+            this.dangerChip(() => '中断任务', 'stop_subagent_' + row.id, () => this.canStop(row.id),
+              () => this.confirmation = row)
           }
         }.width('100%')
         if (this.lock(row.id) && !this.stopping) {
@@ -229,8 +259,9 @@ export struct SubagentsPage {
             this.lock(row.id)?.phase === 'sending' ? '正在提交中断请求…' : '中断结果待确认，请刷新核对。')
             .id('subagent_stop_pending_' + row.id).fontSize(14).fontColor(palette(this.paletteId).muted)
           if (this.checked.includes(row.id)) {
-            Button('已核对，恢复操作').id('release_subagent_' + row.id).type(ButtonType.Normal)
-              .enabled(!this.loading && !this.stopping).onClick(() => this.release(row))
+            UiChip({ label: '已核对，恢复操作', viewId: 'release_subagent_' + row.id,
+              isEnabled: !this.loading && !this.stopping, onTap: () => this.release(row) })
+              .id('release_subagent_' + row.id)
           }
         }
       }
@@ -260,13 +291,26 @@ export struct SubagentsPage {
           .fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
       }
       if (this.confirmation) {
-        Text('中断「' + this.confirmation?.label + '」？').id('subagent_stop_confirmation')
-          .fontSize(16).fontColor(palette(this.paletteId).ink)
-        Row({ space: 8 }) {
-          Button('取消').id('cancel_subagent_stop').type(ButtonType.Normal).onClick(() => this.confirmation = undefined)
-          Button('确认中断').id('confirm_subagent_stop').enabled(!this.loading && !this.stopping)
-            .onClick(() => { if (this.confirmation) void this.interrupt(this.confirmation); })
+        // 中断确认面板（v8 面板）：bg2 底 + 1px line + 圆角 18 + 内边距 16；
+        // 标题 15/600，底部主按钮吃满剩余宽度、取消是次级 chip。
+        Column({ space: SPACE.md }) {
+          Text('中断「' + this.confirmation?.label + '」？').id('subagent_stop_confirmation')
+            .fontSize(FONT.title).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
+          Row({ space: SPACE.sm }) {
+            UiChip({ label: '取消', viewId: 'subagent_stop_cancel',
+              onTap: () => this.confirmation = undefined }).id('cancel_subagent_stop')
+            UiPrimaryButton({ label: '确认中断', viewId: 'subagent_stop_confirm',
+              isEnabled: !this.loading && !this.stopping,
+              onTap: () => { if (this.confirmation) void this.interrupt(this.confirmation); } })
+              .id('confirm_subagent_stop').layoutWeight(1)
+          }.width('100%').alignItems(VerticalAlign.Center)
         }
+        .width('100%')
+        .padding(SPACE.xl)
+        .borderRadius(18)
+        .backgroundColor(palette(this.paletteId).bg2)
+        .border({ width: 1, color: palette(this.paletteId).line })
+        .alignItems(HorizontalAlign.Start)
       }
       if (this.catalog?.limited) {
         Text('这里只显示主机返回的前 300 项。').fontSize(13).fontColor(palette(this.paletteId).muted)

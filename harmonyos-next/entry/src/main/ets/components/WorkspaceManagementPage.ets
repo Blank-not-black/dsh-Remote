@@ -1,9 +1,10 @@
+import { LengthMetrics } from '@kit.ArkUI';
 import { Connection } from '../services/ConnectionStore';
 import { Session, Workspace } from '../services/Gateway';
 import { WorkspaceIntent, WorkspaceWrite } from '../services/WorkspaceChanges';
 import { HostFilesPage } from './HostFilesPage';
-import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiChip, UiGroupHead, UiIconButton, UiPageHead } from './UiKit';
+import { CONTROL_HEIGHT, FONT, PALETTE_KEY, SPACE, palette } from '../services/Appearance';
+import { UiChip, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton } from './UiKit';
 
 type WorkspaceForm = '' | 'create' | 'rename' | 'remove';
 
@@ -87,6 +88,33 @@ export struct WorkspaceManagementPage {
       workspaceId: workspaceId, sessionId: sessionId, direction: direction });
   }
 
+  // 行内危险 chip（移除登记）：UiChip 的字色固定 accentText、没有 tone 参数，这里按 .mini-btn 的
+  // 同一套尺寸自绘 errorSoft 底 + errorLine 描边 + error 字，只在本页用，不改共享 UiKit。
+  // 1px 描边必须画在外层容器：内层 Button 同时设 border + borderRadius 时，外层 clip(true)
+  // 会在四个圆角处把描边裁断（docs/harmonyos-ui-parity.md §4.5）。
+  @Builder
+  private dangerChip(label: () => string, controlId: string, isEnabled: () => boolean, action: () => void) {
+    Column() {
+      Button(label())
+        .type(ButtonType.Normal)
+        .height('100%')
+        .padding({ left: SPACE.md, right: SPACE.md })
+        .backgroundColor(Color.Transparent)
+        .fontSize(FONT.button)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(palette(this.paletteId).error)
+        .enabled(isEnabled())
+        .id(controlId)
+        .onClick(action)
+    }
+    .height(CONTROL_HEIGHT.mini)
+    .backgroundColor(palette(this.paletteId).errorSoft)
+    .border({ width: 1, color: palette(this.paletteId).errorLine })
+    .borderRadius(9)
+    .clip(true)
+    .opacity(isEnabled() ? 1 : 0.45)
+  }
+
   @Builder
   private controls() {
     Row({ space: 10 }) {
@@ -101,56 +129,72 @@ export struct WorkspaceManagementPage {
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
     }.width('100%').alignItems(VerticalAlign.Center)
     if (this.feedback || this.pending) {
-      Column({ space: 8 }) {
+      Column({ space: SPACE.sm }) {
         if (this.feedback) {
           Text(this.feedback).id('workspace_feedback').fontSize(14).fontColor(palette(this.paletteId).ink)
         }
         if (this.pending?.phase === 'unknown') {
-          Text('请先刷新核对，再进行下一项变更。').fontSize(14).fontColor(palette(this.paletteId).muted)
+          Text('请先刷新核对，再进行下一项变更。').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
           if (this.pending?.receiptId) {
-            Text('回执 ' + this.pending?.receiptId).fontSize(12).fontColor(palette(this.paletteId).muted).copyOption(CopyOptions.LocalDevice)
+            Text('回执 ' + this.pending?.receiptId).fontSize(FONT.caption).fontColor(palette(this.paletteId).muted).copyOption(CopyOptions.LocalDevice)
           }
           if (this.pending?.checked) {
-            Button('以当前列表为准').id('release_workspace_write').type(ButtonType.Normal)
-              .enabled(!this.busy).onClick(() => this.onRelease())
+            UiChip({ label: '以当前列表为准', viewId: 'workspace_release', isEnabled: !this.busy,
+              onTap: () => this.onRelease() }).id('release_workspace_write')
           }
         }
-      }.width('100%').alignItems(HorizontalAlign.Start).padding(12).backgroundColor(palette(this.paletteId).bubble).borderRadius(12)
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(SPACE.lg)
+        .backgroundColor(palette(this.paletteId).bg2).borderRadius(16)
+        .border({ width: 1, color: palette(this.paletteId).line })
     }
   }
 
   @Builder
   private editor() {
-    Column({ space: 10 }) {
+    Column({ space: SPACE.md }) {
       Text(this.form === 'create' ? '登记工作区' : this.form === 'rename' ? '修改名称' : '移除工作区登记')
-        .fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
+        .fontSize(FONT.title).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
       if (this.form === 'remove') {
-        Text(this.label(this.target)).fontSize(15).fontColor(palette(this.paletteId).ink)
+        Text(this.label(this.target)).fontSize(FONT.title).fontColor(palette(this.paletteId).ink).width('100%')
         Text('会话、主机目录和文件会保留。移除后，该工作区会从主机的工作区列表消失。')
-          .fontSize(14).fontColor(palette(this.paletteId).muted)
+          .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
       } else {
         TextInput({ text: this.value, placeholder: this.form === 'create' ? '主机上的绝对目录路径' : '工作区名称' })
           .id('workspace_editor_input').maxLength(this.form === 'create' ? 4096 : 160)
+          .height(CONTROL_HEIGHT.input).fontSize(FONT.title)
+          .fontColor(palette(this.paletteId).ink)
+          .placeholderColor(palette(this.paletteId).muted)
+          .padding({ left: SPACE.lg, right: SPACE.lg })
+          .backgroundColor(palette(this.paletteId).bg2)
+          .border({ width: 1, color: palette(this.paletteId).line })
+          .borderRadius(12)
           .enabled(this.canWrite()).onChange(value => this.value = value)
         if (this.form === 'create') {
-          Button('浏览主机目录').id('browse_workspace_directory').type(ButtonType.Normal)
-            .enabled(this.canWrite()).onClick(() => this.choosingDirectory = true)
+          Row() {
+            UiChip({ label: '浏览主机目录', viewId: 'workspace_browse', isEnabled: this.canWrite(),
+              onTap: () => this.choosingDirectory = true }).id('browse_workspace_directory')
+          }.width('100%')
         }
       }
-      Row({ space: 8 }) {
-        Button('取消').type(ButtonType.Normal).enabled(!this.busy).onClick(() => this.closeForm())
-        Button(this.form === 'remove' ? '确认移除' : this.form === 'rename' ? '保存名称' : '登记')
-          .id('submit_workspace_editor').backgroundColor(palette(this.paletteId).accent)
-          .enabled(this.canWrite() && (this.form === 'remove' || this.value.trim().length > 0))
-          .onClick(() => { void this.submitForm(); })
-      }
-    }.width('100%').padding(14).alignItems(HorizontalAlign.Start).backgroundColor(palette(this.paletteId).surface).borderRadius(palette(this.paletteId).radius).border({ width: 1, color: palette(this.paletteId).line })
+      Row({ space: SPACE.sm }) {
+        UiChip({ label: '取消', viewId: 'workspace_editor_cancel', isEnabled: !this.busy,
+          onTap: () => this.closeForm() })
+        UiPrimaryButton({ label: this.form === 'remove' ? '确认移除' : this.form === 'rename' ? '保存名称' : '登记',
+          viewId: 'workspace_editor_submit',
+          isEnabled: this.canWrite() && (this.form === 'remove' || this.value.trim().length > 0),
+          onTap: () => { void this.submitForm(); } }).id('submit_workspace_editor').layoutWeight(1)
+      }.width('100%').alignItems(VerticalAlign.Center)
+    }.width('100%').padding(SPACE.xl).alignItems(HorizontalAlign.Start)
+      .backgroundColor(palette(this.paletteId).bg2).borderRadius(18)
+      .border({ width: 1, color: palette(this.paletteId).line })
   }
 
   @Builder
   private workspaceRows() {
-    Button('登记工作区').id('add_workspace').backgroundColor(palette(this.paletteId).accent)
-      .enabled(this.canWrite()).onClick(() => this.edit('create'))
+    Row() {
+      UiPrimaryButton({ label: '登记工作区', viewId: 'workspace_create', isEnabled: this.canWrite(),
+        onTap: () => this.edit('create') }).id('add_workspace')
+    }.width('100%')
     if (!this.items.length) {
       Text(this.busy ? '正在读取工作区…' : '主机暂无工作区。').fontSize(15).fontColor(palette(this.paletteId).muted)
     }
@@ -165,17 +209,19 @@ export struct WorkspaceManagementPage {
             if (item.path && item.path !== this.label(item)) {
               Text(item.path).fontSize(13).fontColor(palette(this.paletteId).muted).copyOption(CopyOptions.LocalDevice)
             }
-            Flex({ wrap: FlexWrap.Wrap }) {
-              Button('会话顺序').id('workspace_sessions_' + item.workspaceId).type(ButtonType.Normal)
-                .enabled(!this.busy).onClick(() => this.selectedId = item.workspaceId)
-              Button('改名').id('rename_workspace_' + item.workspaceId).type(ButtonType.Normal)
-                .enabled(this.canWrite()).onClick(() => this.edit('rename', item))
-              Button('上移').id('workspace_up_' + item.workspaceId).type(ButtonType.Normal)
-                .enabled(this.canWrite() && index > 0).onClick(() => this.move(item.workspaceId, -1))
-              Button('下移').id('workspace_down_' + item.workspaceId).type(ButtonType.Normal)
-                .enabled(this.canWrite() && index + 1 < this.items.length).onClick(() => this.move(item.workspaceId, 1))
-              Button('移除登记').id('remove_workspace_' + item.workspaceId).type(ButtonType.Normal)
-                .enabled(this.canWrite()).onClick(() => this.edit('remove', item))
+            Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(SPACE.sm), cross: LengthMetrics.vp(SPACE.sm) } }) {
+              UiChip({ label: '会话顺序', viewId: 'workspace_sessions_' + item.workspaceId, isEnabled: !this.busy,
+                onTap: () => this.selectedId = item.workspaceId }).id('workspace_sessions_' + item.workspaceId)
+              UiChip({ label: '改名', viewId: 'workspace_rename_' + item.workspaceId, isEnabled: this.canWrite(),
+                onTap: () => this.edit('rename', item) }).id('rename_workspace_' + item.workspaceId)
+              UiChip({ label: '上移', viewId: 'workspace_up_' + item.workspaceId,
+                isEnabled: this.canWrite() && index > 0,
+                onTap: () => this.move(item.workspaceId, -1) }).id('workspace_up_' + item.workspaceId)
+              UiChip({ label: '下移', viewId: 'workspace_down_' + item.workspaceId,
+                isEnabled: this.canWrite() && index + 1 < this.items.length,
+                onTap: () => this.move(item.workspaceId, 1) }).id('workspace_down_' + item.workspaceId)
+              this.dangerChip(() => '移除登记', 'remove_workspace_' + item.workspaceId, () => this.canWrite(),
+                () => this.edit('remove', item))
             }.width('100%')
           }.width('100%').alignItems(HorizontalAlign.Start)
             .padding({ left: 14, right: 14, top: 12, bottom: 12 })
@@ -206,11 +252,12 @@ export struct WorkspaceManagementPage {
           Row({ space: 8 }) {
             Text(this.sessionLabel(id)).fontSize(16).fontColor(palette(this.paletteId).ink).layoutWeight(1)
               .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-            Button('上移').id('workspace_session_up_' + id).type(ButtonType.Normal)
-              .enabled(this.canWrite() && index > 0).onClick(() => this.move(this.selectedId, -1, id))
-            Button('下移').id('workspace_session_down_' + id).type(ButtonType.Normal)
-              .enabled(this.canWrite() && index + 1 < (this.selected()?.sessionIds?.length ?? 0))
-              .onClick(() => this.move(this.selectedId, 1, id))
+            UiChip({ label: '上移', viewId: 'workspace_session_up_' + id,
+              isEnabled: this.canWrite() && index > 0,
+              onTap: () => this.move(this.selectedId, -1, id) }).id('workspace_session_up_' + id)
+            UiChip({ label: '下移', viewId: 'workspace_session_down_' + id,
+              isEnabled: this.canWrite() && index + 1 < (this.selected()?.sessionIds?.length ?? 0),
+              onTap: () => this.move(this.selectedId, 1, id) }).id('workspace_session_down_' + id)
           }.width('100%')
             .padding({ left: 14, right: 14, top: 10, bottom: 10 })
             .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
