@@ -74,8 +74,11 @@ import { HistoryCacheStore } from '../services/HistoryCacheStore';
 import { FileDownload, StagedFile, clearHostTransferCache, removeStaged, saveToDevice } from '../services/FileDownload';
 import { BackgroundFileTransfer, FileTransferSupport, transferSupportLabel } from '../services/BackgroundFileTransfer';
 import { sessionZipName } from '../services/SessionZipFormat';
-import { BranchMarker, BranchPoint, ForkReceiptReference, TurnBranches, TurnResult } from '../services/TurnBranches';
+import { BranchMarker, BranchPoint, ForkReceiptReference, TurnBranches, TurnResult, TurnUsage } from '../services/TurnBranches';
 import { TurnResultBar } from '../components/TurnResultBar';
+import { MessageMetaBar } from '../components/MessageMetaBar';
+import { ToolCallRow } from '../components/ToolCallRow';
+import { ToolBlockView, ToolCallBlock, ToolResults, parseToolContent, toolStamp, toolViews } from '../services/ToolBlocks';
 import { TurnChangesPage } from '../components/TurnChangesPage';
 import { TurnChange, mergeTurnChanges, turnChange } from '../services/TurnChanges';
 import { HandoffPointer, freshHandoff, handoffEligible, handoffKey, handoffPublication } from '../services/Handoff';
@@ -108,6 +111,14 @@ interface Message extends SearchableMessage {
   images: ConversationImage[];
   files: ConversationFile[];
   turn?: number;
+  // 历史事件里真实存在的时间（SessionEvent.time）与单条用量（assistant/message.data.usage）。
+  time?: number | string;
+  usage?: TurnUsage;
+  // 工具调用块（assistant/message.content 里的 tool-call）及其折叠视图。
+  toolCalls: ToolCallBlock[];
+  tools: ToolBlockView[];
+  // 生成 tools 时的结果签名：结果晚到时页面只重建签名变化的消息。
+  toolStamp?: string;
 }
 
 interface ChatRow {
@@ -115,6 +126,8 @@ interface ChatRow {
   message?: Message;
   delivery?: boolean;
   failure?: TurnFailure;
+  // 只给消息行：工具结果的签名参与 ForEach key，结果晚到时只重建这一行。
+  toolKey?: string;
 }
 
 interface ContinuationRun {
@@ -206,7 +219,7 @@ interface PlanChange {
   phase: PlanChangePhase;
 }
 
-function toMessage(event: SessionEvent): Message | undefined {
+function toMessage(event: SessionEvent, toolResults?: ToolResults): Message | undefined {
   if (!event || !Number.isSafeInteger(event.seq) || !event.data) {
     return undefined;
   }
@@ -220,6 +233,7 @@ function toMessage(event: SessionEvent): Message | undefined {
     return undefined;
   }
   const content = data.message?.content ?? data.content;
+  const blocks: Object[] = Array.isArray(content) ? content as Object[] : [];
   const text = Array.isArray(content) ? content.filter(block => block?.type === 'text' && typeof block.text === 'string')
     .map(block => block.text).join('\n\n') : (typeof data.text === 'string' ? data.text : '');
   const images: ConversationImage[] = [];
@@ -233,8 +247,27 @@ function toMessage(event: SessionEvent): Message | undefined {
       if (file) files.push(file);
     }
   }
-  return text.trim() || images.length || files.length ? { seq: event.seq, user: user, text: text, images: images, files: files,
-    turn: Number.isSafeInteger(data.turn) ? data.turn : undefined } : undefined;
+  // 历史工具调用：assistant/message.content 里的 tool-call 块按出现顺序折叠；
+  // 输出来自 tool/result 事件（或部分主机内联的 tool-result 块）。
+  const parsed = parseToolContent(blocks);
+  if (!user && toolResults !== undefined) {
+    for (const inline of parsed.results) {
+      toolResults.addInline(inline);
+    }
+  }
+  const toolRows = user ? [] : toolViews(parsed.calls, toolResults);
+  return text.trim() || images.length || files.length || toolRows.length ? { seq: event.seq, user: user, text: text,
+    images: images, files: files, turn: Number.isSafeInteger(data.turn) ? data.turn : undefined,
+    time: event.time, usage: user ? undefined : data.usage, toolCalls: user ? [] : parsed.calls,
+    tools: toolRows, toolStamp: user ? '' : toolStamp(parsed.calls, toolResults) } : undefined;
+}
+
+/**
+ * 与旧行为一致：只有带正文/图片/附件的助手消息才算「可见回复」。
+ * 新增的工具折叠行不改变分支点与复制回轮的选取（TurnBranches 的 visibleAssistant/hasText 语义不变）。
+ */
+function visibleAssistantMessage(message?: Message): boolean {
+  return !!message && (!!message.text.trim() || message.images.length > 0 || message.files.length > 0);
 }
 
 function sessionTitle(session: Session): string {
@@ -345,6 +378,10 @@ struct Index {
   @State private runningStates: RunningState[] = [];
   @State private active: Session | undefined = undefined;
   @State private messages: Message[] = [];
+  // 历史工具折叠行的展开状态：按「消息 seq + 工具块序号」记字符串（ArkTS 对 Set 支持有限）。
+  @State private toolRowsOpen: string[] = [];
+  // 历史 tool/result 事件按 callId 归档（只做展示配对，不进缓存/分页）。
+  private toolResults: ToolResults = new ToolResults();
   @State private draft: string = '';
   @State private slashRows: SlashEntry[] = [];
   @State private referenceEdit?: ReferenceEdit = undefined;
@@ -2242,6 +2279,9 @@ struct Index {
     this.showPlanHistory = false;
     this.selectedPlanSeq = -1;
     this.messages = [];
+    // 工具折叠行按会话隔离：切走时清空结果配对与展开状态，避免串会话。
+    this.toolResults.clear();
+    this.toolRowsOpen = [];
     this.oldestSeq = undefined;
     this.hasOlder = false;
     this.draft = '';
@@ -2766,6 +2806,27 @@ struct Index {
   private toggleTurnUsage(seq: number): void {
     this.expandedTurnUsage = this.expandedTurnUsage.includes(seq) ? this.expandedTurnUsage.filter(item => item !== seq) :
       [...this.expandedTurnUsage, seq];
+  }
+
+  // 历史工具折叠行：展开状态按「消息 seq + 工具块序号」记录；切换会话时随 messages 一起清空。
+  private toolRowKey(seq: number, index: number): string {
+    return seq + ':' + index;
+  }
+
+  private toolRowExpanded(seq: number, index: number): boolean {
+    return this.toolRowsOpen.includes(this.toolRowKey(seq, index));
+  }
+
+  private toggleToolRow(seq: number, index: number): void {
+    const key = this.toolRowKey(seq, index);
+    this.toolRowsOpen = this.toolRowsOpen.includes(key) ? this.toolRowsOpen.filter(item => item !== key) :
+      [...this.toolRowsOpen, key];
+  }
+
+  /** 工具结果签名 → ForEach key：结果晚到时只重建有变化的消息行，避免整列表重排。 */
+  private toolSignature(message: Message): string {
+    if (message.toolCalls.length === 0) return '';
+    return toolStamp(message.toolCalls, this.toolResults);
   }
 
   private turnResultText(seq: number): string {
@@ -3807,6 +3868,12 @@ struct Index {
       !this.showFiles && !this.showModels && !this.showModelProviders && !this.showGoals && !this.showQueue && this.scroller.isAtEnd();
     const rows = new Map<number, Message>();
     this.messages.forEach(message => rows.set(message.seq, message));
+    const toolRevision = this.toolResults.revision();
+    // 先归档本页的 tool/result：结果事件排在 assistant/message 之后，先收一遍才能同页配对。
+    for (const entry of page.events) {
+      const event = entry?.event;
+      if (event?.type === 'tool/result') this.toolResults.add(event);
+    }
     let floor: number | undefined = undefined;
     let ceiling: number | undefined = undefined;
     const markers: BranchMarker[] = [];
@@ -3818,7 +3885,7 @@ struct Index {
       floor = floor === undefined ? event.seq : Math.min(floor, event.seq);
       ceiling = ceiling === undefined ? event.seq : Math.max(ceiling, event.seq);
       this.planLog.add(event);
-      const message = toMessage(event);
+      const message = toMessage(event, this.toolResults);
       if (message) rows.set(message.seq, message);
       const failure = turnFailure(event.type, event.seq, event.data?.reason);
       if (failure) this.failures.set(event.seq, failure);
@@ -3837,7 +3904,7 @@ struct Index {
         (event.type === 'user/message' && (!source?.kind || source.kind === 'user')))) {
         const turn = event.data?.turn;
         markers.push({ seq: event.seq, type: event.type, turn: Number.isSafeInteger(turn) ? turn : undefined,
-          visibleAssistant: event.type === 'assistant/message' && !!message,
+          visibleAssistant: event.type === 'assistant/message' && visibleAssistantMessage(message),
           hasText: event.type === 'assistant/message' && !!message?.text.trim(), usage: event.data?.usage, time: event.time });
       }
     }
@@ -3845,7 +3912,19 @@ struct Index {
     const results = this.turnBranches.results();
     this.turnResults = new Map(results.map(result => [result.atSeq, result]));
     this.messages = Array.from(rows.values()).sort((left, right) => left.seq - right.seq);
-    const chatRows = this.messages.map((message): ChatRow => ({ seq: message.seq, message: message }));
+    // 旧页里的消息可能在新的一页才等到工具结果：只重建结果签名变化的那几条消息。
+    if (this.toolResults.revision() !== toolRevision) {
+      this.messages = this.messages.map((message): Message => {
+        if (message.toolCalls.length === 0) return message;
+        const stamp = toolStamp(message.toolCalls, this.toolResults);
+        if (message.toolStamp === stamp) return message;
+        return { seq: message.seq, user: message.user, text: message.text, images: message.images, files: message.files,
+          turn: message.turn, time: message.time, usage: message.usage, toolCalls: message.toolCalls,
+          tools: toolViews(message.toolCalls, this.toolResults), toolStamp: stamp };
+      });
+    }
+    const chatRows = this.messages.map((message): ChatRow => ({ seq: message.seq, message: message,
+      toolKey: this.toolSignature(message) }));
     if (receivedDelivery) {
       const notices = distinctDeliveries(Array.from(this.deliveryLog.values()));
       this.deliveryCards = new Map(notices.map(notice => [notice.seq, notice]));
@@ -3861,7 +3940,10 @@ struct Index {
     if (this.turnChanges.length) {
       const latestReplies = new Map<number, number>();
       for (const message of this.messages) {
-        if (!message.user && message.turn !== undefined) latestReplies.set(message.turn, message.seq);
+        // 「查看改动」仍挂在回合最后一条可见回复上，工具折叠行不改变这个落点。
+        if (!message.user && visibleAssistantMessage(message) && message.turn !== undefined) {
+          latestReplies.set(message.turn, message.seq);
+        }
       }
       const byReply = new Map<number, number>();
       for (const change of this.turnChanges) {
@@ -6359,6 +6441,14 @@ struct Index {
                 .wordBreak(WordBreak.BREAK_WORD)
             }
           } else if (message.text) MarkdownView({ source: message.text, viewId: 'message_' + message.seq })
+          // 历史工具调用：每个 tool-call 块一行折叠小卡，默认收起；展开内容在 ToolCallRow 内滚动。
+          if (!message.user && message.tools.length > 0) {
+            ForEach(message.tools, (tool: ToolBlockView, index: number) => {
+              ToolCallRow({ tool: tool, viewKey: message.seq + '_' + index,
+                expanded: this.toolRowExpanded(message.seq, index),
+                onToggle: () => this.toggleToolRow(message.seq, index) })
+            }, (tool: ToolBlockView, index: number) => index + ':' + tool.key)
+          }
           ForEach(message.images, (item: ConversationImage, index: number) => {
             Button('图片 · ' + item.name).type(ButtonType.Normal).borderRadius(8).fontSize(13)
               .fontColor(message.user ? palette(this.paletteId).onAccent : palette(this.paletteId).accentText)
@@ -6392,6 +6482,11 @@ struct Index {
               palette(this.paletteId).line })
       }.alignItems(message.user ? HorizontalAlign.End : HorizontalAlign.Start)
         .constraintSize({ maxWidth: '96%' })
+        // 逐条助手消息的紧凑 meta（复制本条 / 单条用量 / 单条时间），样式对齐回合结束条。
+        if (!message.user) {
+          MessageMetaBar({ viewKey: String(message.seq), text: message.text, time: message.time,
+            usage: message.usage })
+        }
     }.width('100%').justifyContent(message.user ? FlexAlign.End : FlexAlign.Start)
       .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut }))
   }
@@ -6598,7 +6693,7 @@ struct Index {
               }.width('100%').alignItems(HorizontalAlign.Start)
             }
           }
-        }, (row: ChatRow) => (this.active?.sessionId ?? '') + ':' + row.seq)
+        }, (row: ChatRow) => (this.active?.sessionId ?? '') + ':' + row.seq + '#' + (row.toolKey ?? ''))
         if (this.liveReasoning) {
           ListItem() {
             Column({ space: 6 }) {
