@@ -1,5 +1,5 @@
-import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiRow } from './UiKit';
+import { CONTROL_HEIGHT, FONT, PALETTE_KEY, SPACE, palette } from '../services/Appearance';
+import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton, UiRow } from './UiKit';
 export enum SessionAction {
   None,
   Rename,
@@ -69,10 +69,21 @@ export struct SessionActions {
           Text(this.feedback).fontSize(14).fontColor(palette(this.paletteId).error).width('100%')
         }
         if (this.uncertain) {
-          if (this.receiptId) {
-            Text('操作编号 ' + this.receiptId).fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
+          // 结果区：回执编号 + 主操作，套 v8 面板（bg2 + 1px line + 圆角 18 + 内边距 16）。
+          Column({ space: SPACE.sm }) {
+            if (this.receiptId) {
+              Text('操作编号 ' + this.receiptId).fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+                .width('100%')
+            }
+            UiPrimaryButton({ label: '返回会话核对', viewId: 'session_action_verified', isEnabled: !this.busy,
+              onTap: () => this.onVerified() }).id('verify_session_action').width('100%')
           }
-          Button('返回会话核对').id('verify_session_action').onClick(() => this.onVerified())
+          .width('100%')
+          .padding(SPACE.xl)
+          .borderRadius(18)
+          .backgroundColor(palette(this.paletteId).bg2)
+          .border({ width: 1, color: palette(this.paletteId).line })
+          .alignItems(HorizontalAlign.Start)
         } else if (this.action === SessionAction.None) {
           Column() {
             UiGroupHead({ title: '会话操作', viewId: 'session_actions_group_head' })
@@ -97,19 +108,40 @@ export struct SessionActions {
             }
           }.width('100%').alignItems(HorizontalAlign.Start)
         } else {
-          if (this.action === SessionAction.Rename) {
-            TextInput({ text: this.newTitle, placeholder: '输入新的会话名称' })
-              .id('action_title').maxLength(160).enabled(!this.busy).onChange(value => this.newTitle = value)
-          } else {
-            Text(this.confirmation()).fontSize(15).fontColor(palette(this.paletteId).ink).width('100%')
+          // 确认/编辑面板（v8 面板）：bg2 底 + 1px line + 圆角 18 + 内边距 16；
+          // 底部主按钮吃满剩余宽度、取消是次级 chip。
+          Column({ space: SPACE.md }) {
+            if (this.action === SessionAction.Rename) {
+              TextInput({ text: this.newTitle, placeholder: '输入新的会话名称' })
+                .id('action_title').maxLength(160).enabled(!this.busy)
+                .height(CONTROL_HEIGHT.input).fontSize(FONT.title)
+                .fontColor(palette(this.paletteId).ink)
+                .placeholderColor(palette(this.paletteId).muted)
+                .padding({ left: SPACE.lg, right: SPACE.lg })
+                .backgroundColor(palette(this.paletteId).bg2)
+                .border({ width: 1, color: palette(this.paletteId).line })
+                .borderRadius(12)
+                .onChange(value => this.newTitle = value)
+            } else {
+              Text(this.confirmation()).fontSize(FONT.title).fontWeight(600)
+                .fontColor(palette(this.paletteId).ink).width('100%')
+            }
+            Row({ space: SPACE.sm }) {
+              UiChip({ label: '取消', viewId: 'session_action_cancel', isEnabled: !this.busy,
+                onTap: () => this.choose(SessionAction.None) })
+              UiPrimaryButton({ label: this.busy ? '正在提交…' : this.actionLabel(), viewId: 'session_action_confirm',
+                isEnabled: !this.busy && (this.action !== SessionAction.Rename || !!this.newTitle.trim()),
+                onTap: () => this.onSubmit(this.action, this.newTitle.trim()) })
+                .id('confirm_session_action')
+                .layoutWeight(1)
+            }.width('100%').alignItems(VerticalAlign.Center)
           }
-          Row({ space: 8 }) {
-            Button('取消').type(ButtonType.Normal).enabled(!this.busy).onClick(() => this.choose(SessionAction.None))
-            Button(this.busy ? '正在提交…' : this.actionLabel()).id('confirm_session_action')
-              .backgroundColor(palette(this.paletteId).accent)
-              .enabled(!this.busy && (this.action !== SessionAction.Rename || !!this.newTitle.trim()))
-              .onClick(() => this.onSubmit(this.action, this.newTitle.trim()))
-          }.width('100%')
+          .width('100%')
+          .padding(SPACE.xl)
+          .borderRadius(18)
+          .backgroundColor(palette(this.paletteId).bg2)
+          .border({ width: 1, color: palette(this.paletteId).line })
+          .alignItems(HorizontalAlign.Start)
         }
       }.width('100%').constraintSize({ maxWidth: 560 }).alignItems(HorizontalAlign.Start).padding(20)
     }.width('100%').height('100%').align(Alignment.Top)
