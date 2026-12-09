@@ -229,3 +229,41 @@ test('HarmonyOS requires a fresh matching legacy lock before removing it', async
   await page.recoverLock()
   assert.equal(writes, 1)
 })
+
+// 外观换成 UiChip / UiPrimaryButton / 分段 Tab 与 v8 面板；id、文案、可用性判据与回调保持不变
+// （docs/harmonyos-ui-parity.md §2 / §2.1）。
+test('HarmonyOS plugin center keeps every control id on the v8 chips and panels', () => {
+  for (const id of ['plugin_back', 'plugin_refresh', 'plugin_filter', 'plugin_batch_open', 'plugin_runtime',
+    'plugin_lock_open', 'plugin_lock_cancel', 'plugin_lock_confirm', 'plugin_batch_cancel', 'plugin_batch_rescan',
+    'plugin_batch_preview', 'plugin_batch_skipped', 'plugin_batch_progress', 'plugin_batch_error',
+    'plugin_batch_selection', 'plugin_policy_consent', 'plugin_market_search', 'plugin_market_more',
+    'plugin_market_status', 'plugin_market_query', 'plugin_exact_name', 'plugin_exact_version',
+    'plugin_exact_lookup', 'plugin_retry_ticket', 'plugin_begin_version', 'plugin_readme', 'plugin_readme_body',
+    'plugin_detail_version', 'plugin_cancel', 'plugin_confirm', 'plugin_preflighting',
+    'plugin_pending', 'plugin_status', 'plugin_profile', 'plugin_center_page', 'plugin_installed_group',
+    'plugin_jobs_group', 'plugin_market_group']) {
+    assert.ok(page.includes("'" + id + "'"), `plugin center must keep ${id}`)
+  }
+  for (const prefix of ['plugin_details_', 'plugin_toggle_', 'plugin_remove_', 'plugin_market_item_',
+    'plugin_restore_', 'plugin_job_log_', 'plugin_batch_pick_', 'plugin_batch_plan_', 'plugin_batch_result_',
+    'plugin_job_', 'plugin_tab_']) {
+    assert.ok(page.includes("'" + prefix + "' +"), `plugin center must keep ${prefix}<key>`)
+  }
+  // 次级操作是 UiChip、唯一强调动作是 UiPrimaryButton；Tab 是分段 chip 组（选中 accentSoft + 700）。
+  assert.match(page, /UiChip\(\{ label: '详情'/)
+  assert.match(page, /UiPrimaryButton\(\{ label: '确认提交'/)
+  assert.match(page, /UiPrimaryButton\(\{ label: '预检所选'/)
+  assert.match(page, /fontWeight\(this\.tab === tab \? FontWeight\.Bold : FontWeight\.Normal\)/)
+  assert.match(page, /backgroundColor\(this\.tab === tab \? palette\(this\.paletteId\)\.accentSoft : Color\.Transparent\)/)
+  assert.match(page, /\.backgroundColor\(palette\(this\.paletteId\)\.bg2\)[\s\S]{0,200}?\.borderRadius\(10\)/,
+    'the tab group is a bg2 segmented container with radius 10')
+  // 危险操作（卸载）是 errorSoft 底 + errorLine 描边 + error 字，不是系统默认按钮。
+  assert.match(page, /private dangerChip\(label: string, controlId: string, enabled: \(\) => boolean, action: \(\) => void\)/)
+  assert.match(page, /\.backgroundColor\(palette\(this\.paletteId\)\.errorSoft\)/)
+  assert.match(page, /\.border\(\{ width: 1, color: palette\(this\.paletteId\)\.errorLine \}\)/)
+  // 面板统一 bg2/surface + 1px line + 圆角 18 + 16 内边距。
+  assert.ok((page.match(/\.borderRadius\(18\)/g) ?? []).length >= 4, 'every panel keeps radius 18')
+  assert.ok((page.match(/\.padding\(SPACE\.xl\)/g) ?? []).length >= 4, 'every panel keeps 16 inner padding')
+  // 页面里不再有系统默认样式的裸按钮：Button( 只剩自绘 chip / 分段外壳（卸载、Tab、市场索引）。
+  assert.equal((page.match(/\bButton\(/g) ?? []).length, 3, 'only the three v8 shells draw a bare Button')
+})

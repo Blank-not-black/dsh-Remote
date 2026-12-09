@@ -7,6 +7,7 @@ const { join } = require('node:path')
 const test = require('node:test')
 
 const source = readFileSync(join(__dirname, '../harmonyos-next/entry/src/main/ets/services/HostSchedule.ets'), 'utf8')
+const page = readFileSync(join(__dirname, '../harmonyos-next/entry/src/main/ets/components/HostSchedulePage.ets'), 'utf8')
 const loadSchedule = () => import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(source)))
 
 test('HarmonyOS forwards all Schedule rule types with local wall times or explicit offsets', async () => {
@@ -62,4 +63,42 @@ test('HarmonyOS resumes schedule receipt references without storing editable con
   assert.equal(deliveryStatus('pending'), '仍在会话收件箱')
   assert.equal(deliveryStatus('completed'), '执行完成')
   assert.equal(deliveryStatus('delivered'), '执行状态未证实')
+})
+
+// 外观换成 UiChip / UiPrimaryButton / v8 面板；id、文案、可用性判据与回调保持不变
+// （docs/harmonyos-ui-parity.md §2 / §2.1）。
+test('HarmonyOS schedule page keeps every control id on the v8 chips and panels', () => {
+  for (const id of ['host_schedule', 'schedule_back', 'refresh_schedule', 'schedule_feedback', 'schedule_pending',
+    'schedule_read_only', 'release_schedule', 'create_schedule', 'schedule_prev', 'schedule_next',
+    'schedule_history_more', 'schedule_detail_rule', 'schedule_detail_prompt', 'schedule_detail_history',
+    'schedule_detail_edit', 'cancel_schedule_action', 'confirm_schedule_action', 'schedule_list_head']) {
+    assert.ok(page.includes("'" + id + "'"), `schedule page must keep ${id}`)
+  }
+  for (const prefix of ['schedule_detail_', 'schedule_history_', 'edit_schedule_', 'run_schedule_',
+    'toggle_schedule_', 'delete_schedule_', 'check_delivery_', 'open_delivery_', 'schedule_execution_']) {
+    assert.ok(page.includes("'" + prefix + "' +"), `schedule page must keep ${prefix}<key>`)
+  }
+  // 次级操作是 UiChip；立即运行与新建任务是仅有的两个唯一强调动作（实心 accent 主按钮）。
+  assert.match(page, /UiChip\(\{ label: '详情'/)
+  assert.match(page, /UiPrimaryButton\(\{ label: '立即运行'/)
+  assert.match(page, /UiPrimaryButton\(\{ label: '新建任务'/)
+  // 删除是 errorSoft 底 + errorLine 描边 + error 字，且 1px 描边只画在外层容器（内层 Button 透明无边框）。
+  const chipStart = page.indexOf('private dangerChip(')
+  assert.ok(chipStart > 0, 'the schedule page keeps its own danger chip builder')
+  const chip = page.slice(chipStart, page.indexOf('@Builder', chipStart))
+  assert.match(chip, /\.backgroundColor\(palette\(this\.paletteId\)\.errorSoft\)/)
+  assert.match(chip, /\.border\(\{ width: 1, color: palette\(this\.paletteId\)\.errorLine \}\)/)
+  assert.match(chip, /\.borderRadius\(9\)/)
+  assert.match(chip, /\.clip\(true\)/)
+  const body = chip.slice(chip.indexOf('Button(label)'), chip.indexOf('    .height(32)'))
+  assert.doesNotMatch(body, /\.border\(|\.borderRadius\(|\.clip\(/,
+    'the inner Button must not carry the border/radius that the outer clip would shave')
+  assert.match(body, /\.backgroundColor\(Color\.Transparent\)/)
+  // 面板统一 bg2/surface + 1px line + 圆角 18 + 16 内边距；确认面板的删除主操作也是 errorSoft 语义色。
+  assert.ok((page.match(/\.borderRadius\(18\)/g) ?? []).length >= 2, 'details and confirm panels keep radius 18')
+  assert.ok((page.match(/\.padding\(SPACE\.xl\)/g) ?? []).length >= 2, 'panels keep 16 inner padding')
+  assert.match(page, /private dangerPrimary\(label: string, controlId: string, enabled: \(\) => boolean, action: \(\) => void\)/)
+  // 页面里不再有系统默认样式的裸按钮：Button( 只剩自绘的 chip / 危险主操作外壳。
+  assert.equal((page.match(/\bButton\(/g) ?? []).length, 2, 'only the two v8 shells draw a bare Button')
+  assert.doesNotMatch(page, /#[0-9A-Fa-f]{6,8}\b/, 'the schedule page must not hardcode colours')
 })
