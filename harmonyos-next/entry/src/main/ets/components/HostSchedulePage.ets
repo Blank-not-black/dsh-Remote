@@ -536,18 +536,26 @@ export struct HostSchedulePage {
     if (this.tasks.length) {
       UiGroupHead({ title: '自动化任务', viewId: 'schedule_list_head' })
     }
-    List() {
-      ForEach(this.tasks, (task: ScheduleTask, index: number) => {
-        ListItem() {
+    // 卡片按内容高度撑开（任务少时不留大片空白），内容超过剩余高度时在卡片内滚动。
+    // 圆角/描边/裁切放在内容容器上：外层 Scroll 只当滚动视口，若把视觉放在 Scroll 上、
+    // 再给它 layoutWeight(1)，卡片会被撑到整页高（模拟器验收发现）。
+    Scroll() {
+      Column() {
+        ForEach(this.tasks, (task: ScheduleTask, index: number) => {
           this.taskRow(task, index)
-        }
-      }, (task: ScheduleTask) => task.id + ':' + (task.updatedAt ?? '') + ':' + task.status + ':' +
-        task.scheduledAt + ':' + task.executionActive)
-    }.width('100%').layoutWeight(1)
+        }, (task: ScheduleTask) => task.id + ':' + (task.updatedAt ?? '') + ':' + task.status + ':' +
+          task.scheduledAt + ':' + task.executionActive)
+      }
+      .width('100%')
       .borderRadius(16)
       .backgroundColor(palette(this.paletteId).surface)
       .border({ width: 1, color: palette(this.paletteId).line })
       .clip(true)
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .align(Alignment.Top)
+    .scrollBar(BarState.Off)
     if (this.total > PAGE_SIZE) {
       Row({ space: SPACE.sm }) {
         UiChip({ label: '上一页', viewId: 'schedule_prev',
@@ -575,10 +583,11 @@ export struct HostSchedulePage {
     } else if (this.deliveries.length === 0 && !this.historyError) {
       Text('暂无已保存的投递记录。').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
     }
-    Column() {
-      List() {
-        ForEach(this.deliveries, (row: DeliveryRow, index: number) => {
-          ListItem() {
+    // 与任务列表同一条规则：卡片按内容高度撑开，外层 Scroll 只当滚动视口。
+    if (this.deliveries.length) {
+      Scroll() {
+        Column() {
+          ForEach(this.deliveries, (row: DeliveryRow, index: number) => {
             Column({ space: SPACE.sm }) {
               Text(deliveryStatus(row.state)).id('schedule_execution_' + row.record.messageId)
                 .fontSize(FONT.title).fontWeight(600).fontColor(palette(this.paletteId).ink)
@@ -602,15 +611,19 @@ export struct HostSchedulePage {
               .padding({ left: 14, right: 14, top: 12, bottom: 12 })
               .constraintSize({ minHeight: 56 })
               .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
-          }
-        }, (row: DeliveryRow) => row.record.messageId + ':' + row.state)
-      }.width('100%').layoutWeight(1)
+          }, (row: DeliveryRow) => row.record.messageId + ':' + row.state)
+        }
+        .width('100%')
+        .borderRadius(16)
+        .backgroundColor(palette(this.paletteId).surface)
+        .border({ width: 1, color: palette(this.paletteId).line })
+        .clip(true)
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
     }
-    .width('100%').layoutWeight(1)
-    .borderRadius(16)
-    .backgroundColor(palette(this.paletteId).surface)
-    .border({ width: 1, color: palette(this.paletteId).line })
-    .clip(true)
     if (this.earlier) {
       Row() {
         UiChip({ label: '加载更早记录', viewId: 'schedule_history_more', isEnabled: !this.historyBusy,

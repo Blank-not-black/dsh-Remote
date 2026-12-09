@@ -102,3 +102,19 @@ test('HarmonyOS schedule page keeps every control id on the v8 chips and panels'
   assert.equal((page.match(/\bButton\(/g) ?? []).length, 2, 'only the two v8 shells draw a bare Button')
   assert.doesNotMatch(page, /#[0-9A-Fa-f]{6,8}\b/, 'the schedule page must not hardcode colours')
 })
+
+// 模拟器验收坑：列表直接 layoutWeight(1) 会把卡片撑到整页高，只有一两条任务时下方留大片空白。
+// 卡片必须在内容容器上（圆角 16 + surface + 1px line + clip），外层 Scroll 只当滚动视口。
+test('HarmonyOS schedule cards hug their content and scroll inside instead of stretching', () => {
+  const span = (from, to) => page.slice(page.indexOf('private ' + from + '('), page.indexOf('private ' + to + '('));
+  const catalog = span('catalog', 'history');
+  const history = span('history', 'confirm');
+  for (const [name, source] of [['catalog', catalog], ['history', history]]) {
+    assert.match(source, /Scroll\(\) \{/, `${name} wraps rows in a scroll viewport`)
+    assert.doesNotMatch(source, /\bList\(/, `${name} must not use a List that fills the page`)
+    assert.equal((source.match(/\.layoutWeight\(1\)/g) ?? []).length, 1, `${name} only sizes the scroll viewport`)
+    assert.match(source, /\.borderRadius\(16\)\s*\n\s*\.backgroundColor\(palette\(this\.paletteId\)\.surface\)/,
+      `${name} keeps the shared group tokens on the content container`)
+    assert.match(source, /\.align\(Alignment\.Top\)/)
+  }
+})
