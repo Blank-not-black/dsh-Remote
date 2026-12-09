@@ -105,9 +105,9 @@ navInk/navAccent/navSelection/line。需补齐 Web 端同义的派生值（全�
 
 - [x] 顶部浮动条：左右 8–12 内缩、圆角 16–20、panel 半透明 + 阴影；`‹` 返回 icon-btn + 标题 15/600 单行 +「子代理」chip +「…」按钮（操作/刷新收进菜单）。
 - [x] 工作区行：`📁 工作区 ›` 12 muted + 右侧「最新记录已同步 N 条」11 muted。
-- [x] 助手消息：白色 panel 卡片（radius 14、padding 12×14、1px line）。卡下 meta 目前是**回合级** `TurnResultBar`（复制/分叉/`~6.0M tok`/结束时间，icon-only 紧凑行）；逐条消息的「复制/分享 + 单条用量」还没做（缺逐消息用量数据）。
+- [x] 助手消息：白色 panel 卡片（radius 14、padding 12×14、1px line）。卡下 meta 是**逐条** `MessageMetaBar`（icon-only 复制本条 + 单条 `~N tok` + `HH:mm`，无边框透明底、28 高，样式对齐回合条）叠加原来的回合级 `TurnResultBar`（复制全部/分叉/回合用量/结束时间）；单条用量取 `assistant/message.data.usage`、时间取事件 `time`，主机没报就不显示，不补造。
 - [x] 用户消息：accent 气泡（radius 16、padding 10×14、onAccent、最大 90%），上方左侧「我」11 muted。
-- [ ] 工具调用：折叠行/小卡（13sp、codeBg 或 panel 底、左侧 `› ✦`），不是大卡片。现状只有**进行中**的推理/工具会折叠展示，历史回放的工具行仍是展开的文本块。
+- [x] 工具调用：历史消息里的每个 `tool-call` 块渲染成**折叠行/小卡**（`› ✦` 12–13 muted + 工具名 13/600 ink + 右侧 11 muted 状态/行数，`codeBg` + radius 10，默认收起），不再是展开的大段文本；展开后参数/输出用 `bg2` + 1px `line` + radius 10、12sp 等宽、最高 260 内部滚动。输出按 `data.message.source.callId` 与 `tool/result` 事件配对（也认内联 `tool-result` 块），失败标「失败」、结果未到标「未返回」；进行中的推理/流式内容仍按原实时展示，不强制折叠。
 - [x] 提问卡 / 计划审批卡（`components/QuestionForm.ets`、`components/PlanQuestion.ets`）：`surface` + 1px `line` + 皮肤 `radius` 的卡片，头部 28×28 `accentSoft` 图标块 + 15/600 标题 + 状态 chip（待处理 / 提交中 / 只读 / 已选择）；问题与选项用行式（`bg2` + line + radius 12、最小 48 高、左侧 18 圆环/对勾、选中 `accentLine` + `accentSoft`、标题 15/600、描述 12 muted）；提交流程用满宽 `UiPrimaryButton`（`busy` 时「提交中…」）；计划正文用 32 高 chip 展开到 `codeBg` 容器（`MarkdownView` 不变）；`planReadOnly` 只影响计划卡，归档会话仍可回答普通提问。
 - [x] 输入区：浮动卡（左右/底部 8、radius 24、panel + 阴影 + 1px line）：状态行「● 运行中…」12sp + 「停止本轮」danger 胶囊（32 高）；textarea 无边框 15sp；底部 `指令/模型/脑力` chips（32 高、圆角 10）+ 主「排队发送」+ 次「插队发送」。
 - [x] 计划模式收进输入区：状态行右侧 11 muted 单行说明；chip 行尾部一枚 32 高 chip（未开启 `bg2`+`line`+muted「计划」；开启 `accentSoft`+`accentLine`+`accentText`「计划模式」+ 6px 圆点；切换中/禁用降透明度）。切换待核对时把 `refresh_plan_mode` / `unlock_plan_mode` 压成同一行两个 30 高小 chip，错误只留一行 11sp `error`；无计划、无错误时输入卡不增高。`指令/模型/脑力` 三个 chip 装进横向 Scroll，计划 chip 与两个发送键固定右侧，窄屏不被裁切。
