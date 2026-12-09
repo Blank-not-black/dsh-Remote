@@ -205,7 +205,12 @@ test('Index.ets projects history tool rows and keeps streaming reasoning untouch
   // 渲染：工具行只出现在助手卡片里，meta 只出现在助手消息下。
   assert.match(page, /if \(!message\.user && message\.tools\.length > 0\) \{/)
   assert.match(page, /ToolCallRow\(\{ tool: tool, viewKey: message\.seq \+ '_' \+ index,/)
-  assert.match(page, /MessageMetaBar\(\{ viewKey: String\(message\.seq\), text: message\.text, time: message\.time,/)
+  assert.match(page, /Column\(\) \{\s*MessageMetaBar\(\{ viewKey: String\(message\.seq\), text: message\.text, time: message\.time,/)
+  // 布局：助手卡片固定 96% 宽（用户气泡仍 'auto' + 90% 上限），卡下 meta 与卡片同一 96% 基准，
+  // 卡片内 width('100%') 的工具行/时间不会再溢出到圆角外。
+  assert.match(page, /\.width\(message\.user \? 'auto' : '96%'\)/)
+  assert.match(page, /\.constraintSize\(\{ maxWidth: message\.user \? '90%' : '96%' \}\)/)
+  assert.match(page, /\.width\('96%'\)\.alignItems\(HorizontalAlign\.Start\)/)
   // 展开状态：string[]，键 = 消息 seq + 块序号；切换会话清空，避免串会话。
   assert.match(page, /@State private toolRowsOpen: string\[\] = \[\];/)
   assert.match(page, /private toolRowKey\(seq: number, index: number\): string \{\s*return seq \+ ':' \+ index;/)

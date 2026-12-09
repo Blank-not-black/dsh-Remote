@@ -6578,6 +6578,9 @@ struct Index {
               .onClick(() => this.openTurnChanges(this.changesByReply.get(message.seq) ?? 0))
           }
         }.alignItems(HorizontalAlign.Start)
+          // 助手卡片给确定宽度：卡片内 ToolCallRow、卡下 MessageMetaBar 的 width('100%') 才有确定基准。
+          // 否则在「宽度由内容决定」的容器里百分比会按父级 max 约束解析，右侧状态/时间会溢出卡片。
+          .width(message.user ? 'auto' : '96%')
           .constraintSize({ maxWidth: message.user ? '90%' : '96%' })
           .padding(message.user ?
             { left: 14, right: 14, top: 10, bottom: 10 } :
@@ -6590,9 +6593,12 @@ struct Index {
       }.alignItems(message.user ? HorizontalAlign.End : HorizontalAlign.Start)
         .constraintSize({ maxWidth: '96%' })
         // 逐条助手消息的紧凑 meta（复制本条 / 单条用量 / 单条时间），样式对齐回合结束条。
+        // 与卡片同用 96% 基准，卡下这一行小字的时间右对齐不会跑到卡片圆角外。
         if (!message.user) {
-          MessageMetaBar({ viewKey: String(message.seq), text: message.text, time: message.time,
-            usage: message.usage })
+          Column() {
+            MessageMetaBar({ viewKey: String(message.seq), text: message.text, time: message.time,
+              usage: message.usage })
+          }.width('96%').alignItems(HorizontalAlign.Start)
         }
     }.width('100%').justifyContent(message.user ? FlexAlign.End : FlexAlign.Start)
       .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut }))
