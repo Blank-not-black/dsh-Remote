@@ -257,48 +257,31 @@ test('HarmonyOS voice input is a bottom sheet, not a full page route', () => {
   assert.doesNotMatch(page, /voiceDraftPage/, 'the old full-page voice builder is gone')
   assert.doesNotMatch(section('  private fullScreenRoute()', '  private async loadPluginTicket('), /showVoice/,
     'the voice sheet is not a full-screen route (backdrop stays on the chat page)')
-  // build() 把遮罩与容器挂到最外层 Stack，与「+」附件 sheet 同层（顺序：先遮罩后容器）。
+  // build() 把 UiSheet 挂到最外层 Stack；遮罩与容器由组件内部一起绘制，不再有独立的 mask builder。
   const build = section('  build()')
-  assert.match(build, /if \(this\.showVoice\) this\.voiceSheetMask\(\)/)
   assert.match(build, /if \(this\.showVoice\) this\.voiceSheet\(\)/)
-  assert.ok(build.indexOf('this.voiceSheetMask()') < build.indexOf('this.voiceSheet()'),
-    'the mask mounts before the sheet')
+  assert.doesNotMatch(build, /voiceSheetMask/, 'the mask now lives inside UiSheet')
+  assert.doesNotMatch(page, /private voiceSheetMask\(\)/, 'the standalone voice mask builder is gone')
   // 系统/硬件返回键仍能关掉语音。
   assert.match(section('  onBackPress(): boolean {', '  private '), /if \(this\.showVoice\) \{[\s\S]{0,80}?this\.closeVoice\(\)/)
 })
 
-test('HarmonyOS voice sheet mask and container follow the composer sheet language', () => {
-  const mask = section('  private voiceSheetMask()', '  private voiceSheet()')
-  assert.match(mask, /\.backgroundColor\(palette\(this\.paletteId\)\.overlay\)/)
-  assert.match(mask, /\.hitTestBehavior\(HitTestMode\.Block\)/)
-  assert.match(mask, /\.onClick\(\(\) => this\.closeVoice\(\)\)/)
-  assert.match(mask, /TransitionEffect\.OPACITY[^;]*duration: 200/)
-
+test('HarmonyOS voice sheet reuses the shared UiSheet skeleton and keeps its height policy', () => {
   const sheet = section('  private voiceSheet()', '  private voiceStatusTone()')
-  // 贴底、自适应、最高 62%：根容器不能是整页高（旧 voiceDraftPage 就是被 Scroll height 100% 撑满的）。
-  assert.match(sheet, /\.width\('100%'\)\s*\n\s*\.constraintSize\(\{ maxHeight: '62%' \}\)/)
-  const lines = sheet.split(/\r?\n/)
-  const rootId = lines.findIndex(line => line.includes(".id('voice_draft_page')"))
-  assert.ok(rootId > 0, 'voice_draft_page stays on the sheet root')
-  assert.doesNotMatch(lines.slice(rootId - 16, rootId).join('\n'), /\.height\('100%'\)/,
-    'the sheet root must not be full height')
-  assert.match(sheet, /\.borderRadius\(\{ topLeft: 20, topRight: 20 \}\)/)
-  assert.match(sheet, /\.backgroundColor\(palette\(this\.paletteId\)\.bg2\)/)
-  assert.match(sheet, /\.border\(\{ width: \{ left: 1, right: 1, top: 1 \}, color: palette\(this\.paletteId\)\.line \}\)/)
-  assert.match(sheet, /\.shadow\(/)
-  assert.match(sheet, /\.clip\(true\)/)
-  assert.match(sheet, /\.padding\(\{ bottom: 20 \}\)/)
-  assert.match(sheet, /TransitionEffect\.translate\(\{ y: 320 \}\)[\s\S]{0,120}?duration: 200/)
-  // 顶部把手 + 标题行 + 关闭 icon。
-  assert.match(sheet, /\.width\(38\)[\s\S]{0,80}?\.height\(4\)/)
-  assert.match(sheet, /Text\('语音输入'\)\.fontSize\(15\)\.fontWeight\(600\)/)
-  assert.match(sheet, /UiIconButton\(\{ symbol: 'xmark'/)
-  // 状态行：7px 圆点 + voice_status；评审阶段内容再套 Scroll（键盘兜底），并给最大高度。
-  assert.match(sheet, /\.width\(7\)[\s\S]{0,80}?\.height\(7\)[\s\S]{0,40}?\.borderRadius\(4\)/)
-  assert.match(sheet, /\.id\('voice_status'\)/)
+  // 遮罩/贴底容器/把手/标题/关闭/过渡/底部安全区由 UiSheet 提供；这里只核对迁移参数。
+  assert.match(sheet, /UiSheet\(\{ viewId: 'voice_draft_page', title: '语音输入', heightMode: 'max62',/)
+  assert.match(sheet, /closeControlId: 'close_voice_draft'/)
+  assert.match(sheet, /maskLabel: '关闭语音输入'/)
+  assert.match(sheet, /onClose: \(\) => this\.closeVoice\(\)/)
+  // 内容自适应：评审阶段内容套 Scroll（键盘兜底）并给最大高度；不给容器加 expandSafeArea(KEYBOARD)。
+  assert.doesNotMatch(sheet.slice(0, sheet.indexOf('Scroll()')), /\.height\('100%'\)/,
+    'the sheet container stays content-sized')
   assert.match(sheet, /Scroll\(\)\s*\{/)
   assert.match(sheet, /\.constraintSize\(\{ maxHeight: 300 \}\)/)
   assert.doesNotMatch(sheet, /\.expandSafeArea\(/, 'expandSafeArea(KEYBOARD) would disable keyboard avoidance')
+  // 状态行：7px 圆点 + voice_status。
+  assert.match(sheet, /\.width\(7\)[\s\S]{0,80}?\.height\(7\)[\s\S]{0,40}?\.borderRadius\(4\)/)
+  assert.match(sheet, /\.id\('voice_status'\)/)
 })
 
 test('HarmonyOS voice sheet keeps every existing id and the phase-specific actions', () => {

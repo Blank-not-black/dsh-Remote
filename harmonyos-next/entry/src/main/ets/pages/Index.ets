@@ -101,7 +101,8 @@ import { AppearanceStore } from '../services/AppearanceStore';
 import { AppearancePage } from '../components/AppearancePage';
 import { SkinBackdrop } from '../components/SkinBackdrop';
 // 与 Web 端一一对应的基础件（docs/harmonyos-ui-parity.md 第 2 节）。
-import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPill, UiRow, UiSectionHead } from '../components/UiKit';
+import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPill, UiRow, UiSectionHead,
+  UiSheet } from '../components/UiKit';
 
 interface Message extends SearchableMessage {
   user: boolean;
@@ -5449,184 +5450,251 @@ struct Index {
     .alignItems(HorizontalAlign.Start)
   }
 
+  // 新建会话（v8）：不再占整页，改成贴底 sheet——标题「新会话」、内容自适应、上限 62%。
+  // 工作区/对话类型选择、错误提示、未知回执与表单内 id 全部沿用；底部「创建会话」主操作吃满剩余宽度，
+  // 次操作「取消」是 32 高 chip；遮罩、把手、关闭 icon 与底部安全区由 UiSheet 统一处理。
   @Builder
-  private createForm() {
-    Column({ space: 14 }) {
-      Row({ space: 8 }) {
-        UiIconButton({ symbol: 'arrow_left', viewId: 'close_create', isEnabled: !this.createBusy,
-          onTap: () => this.closeCreate() }).id('close_create')
-        Column() {
-          UiPageHead({ title: '新建会话', viewId: 'create' })
-        }.layoutWeight(1)
-      }.width('100%').alignItems(VerticalAlign.Center)
-      this.alert()
-      if (this.createUnknown) {
-        Text('请核对主机的会话列表后再试。').fontSize(14).fontColor(palette(this.paletteId).muted)
-        if (this.createReceiptId) Text('操作编号 ' + this.createReceiptId).fontSize(13).fontColor(palette(this.paletteId).muted)
-        Button('已核对，恢复创建').enabled(!this.createBusy).onClick(() => {
-          this.createUnknown = false;
-          this.createReceiptId = '';
-          this.errorText = '';
-        })
-      }
-      Scroll() {
-        Column({ space: 10 }) {
-          UiSectionHead({ title: '工作区', viewId: 'create_workspace' })
-          if (this.workspaces.length === 0) {
-            Text(this.createBusy ? '正在读取工作区…' : '主机暂无可选工作区').fontSize(14).fontColor(palette(this.paletteId).muted)
-            if (!this.createBusy && !this.createUnknown) {
-              Button('管理工作区').id('create_manage_workspaces').type(ButtonType.Normal).onClick(() => this.openWorkspaceManager())
+  private createSheet() {
+    UiSheet({ viewId: 'create_sheet', title: '新会话', heightMode: 'max62',
+      closeControlId: 'close_create', closeEnabled: !this.createBusy,
+      maskLabel: '关闭新建会话', closeLabel: '关闭新建会话', onClose: () => this.closeCreate() }) {
+      Column({ space: 10 }) {
+        this.alert()
+        if (this.createUnknown) {
+          Column({ space: 6 }) {
+            Text('请核对主机的会话列表后再试。')
+              .fontSize(FONT.body).fontColor(palette(this.paletteId).muted).width('100%')
+            if (this.createReceiptId) {
+              Text('操作编号 ' + this.createReceiptId)
+                .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
             }
+            UiChip({ label: '已核对，恢复创建', viewId: 'create_release', isEnabled: !this.createBusy,
+              onTap: () => {
+                this.createUnknown = false;
+                this.createReceiptId = '';
+                this.errorText = '';
+              } })
           }
-          ForEach(this.workspaces, (item: Workspace) => {
-            Column({ space: 4 }) {
-              Text(item.title || item.path || '未命名工作区').fontSize(16).fontColor(palette(this.paletteId).ink)
-              if (item.title && item.path) Text(item.path).fontSize(13).fontColor(palette(this.paletteId).muted)
-            }.width('100%').alignItems(HorizontalAlign.Start)
-              .padding({ left: 13, right: 13, top: 12, bottom: 12 })
-              .borderRadius(palette(this.paletteId).radius)
-              .backgroundColor(this.selectedWorkspace === item.workspaceId ?
-                palette(this.paletteId).accentSoft : palette(this.paletteId).surface)
-              .border({ width: 1, color: this.selectedWorkspace === item.workspaceId ?
-                palette(this.paletteId).accentLine : palette(this.paletteId).line })
-              .onClick(() => { if (!this.createBusy) this.selectedWorkspace = item.workspaceId; })
-          }, (item: Workspace): string => item.workspaceId)
-          UiSectionHead({ title: '对话类型', viewId: 'create_preset' })
-          Column() {
-            Button('跟随主机默认').type(ButtonType.Normal).width('100%').height('100%')
-              .fontSize(13)
-              .fontColor(this.selectedPreset === '' ? palette(this.paletteId).accentText : palette(this.paletteId).ink)
-              .backgroundColor(Color.Transparent)
-              .enabled(!this.createBusy).onClick(() => { this.selectedPreset = ''; })
-          }
-          .width('100%').height(44)
-          .backgroundColor(this.selectedPreset === '' ? palette(this.paletteId).accentSoft :
-            palette(this.paletteId).surface)
-          .border({ width: 1, color: this.selectedPreset === '' ? palette(this.paletteId).accentLine :
-            palette(this.paletteId).line })
-          .borderRadius(10)
-          .clip(true)
-          ForEach(this.presets, (item: AgentPreset) => {
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .padding(10)
+          .borderRadius(12)
+          .backgroundColor(palette(this.paletteId).bg2)
+          .border({ width: 1, color: palette(this.paletteId).line })
+        }
+        Scroll() {
+          Column({ space: 10 }) {
+            UiSectionHead({ title: '工作区', viewId: 'create_workspace' })
+            if (this.workspaces.length === 0) {
+              Text(this.createBusy ? '正在读取工作区…' : '主机暂无可选工作区')
+                .fontSize(FONT.body).fontColor(palette(this.paletteId).muted)
+              if (!this.createBusy && !this.createUnknown) {
+                UiChip({ label: '管理工作区', viewId: 'create_manage', isEnabled: !this.createBusy,
+                  onTap: () => this.openWorkspaceManager() }).id('create_manage_workspaces')
+              }
+            }
+            ForEach(this.workspaces, (item: Workspace) => {
+              Column({ space: 4 }) {
+                Text(item.title || item.path || '未命名工作区').fontSize(16).fontColor(palette(this.paletteId).ink)
+                if (item.title && item.path) Text(item.path).fontSize(13).fontColor(palette(this.paletteId).muted)
+              }.width('100%').alignItems(HorizontalAlign.Start)
+                .padding({ left: 13, right: 13, top: 12, bottom: 12 })
+                .borderRadius(palette(this.paletteId).radius)
+                .backgroundColor(this.selectedWorkspace === item.workspaceId ?
+                  palette(this.paletteId).accentSoft : palette(this.paletteId).surface)
+                .border({ width: 1, color: this.selectedWorkspace === item.workspaceId ?
+                  palette(this.paletteId).accentLine : palette(this.paletteId).line })
+                .onClick(() => { if (!this.createBusy) this.selectedWorkspace = item.workspaceId; })
+            }, (item: Workspace): string => item.workspaceId)
+            UiSectionHead({ title: '对话类型', viewId: 'create_preset' })
             Column() {
-              Button((item.name || item.id) + (item.isDefault ? '（主机默认）' : '') + (item.broken ? ' · 暂不可用' : ''))
-                .type(ButtonType.Normal).width('100%').height('100%').fontSize(13)
-                .fontColor(this.selectedPreset === item.id ? palette(this.paletteId).accentText :
-                  palette(this.paletteId).ink)
+              Button('跟随主机默认').type(ButtonType.Normal).width('100%').height('100%')
+                .fontSize(13)
+                .fontColor(this.selectedPreset === '' ? palette(this.paletteId).accentText : palette(this.paletteId).ink)
                 .backgroundColor(Color.Transparent)
-                .enabled(!this.createBusy && !item.broken).onClick(() => { this.selectedPreset = item.id; })
+                .enabled(!this.createBusy).onClick(() => { this.selectedPreset = ''; })
             }
             .width('100%').height(44)
-            .backgroundColor(this.selectedPreset === item.id ? palette(this.paletteId).accentSoft :
+            .backgroundColor(this.selectedPreset === '' ? palette(this.paletteId).accentSoft :
               palette(this.paletteId).surface)
-            .border({ width: 1, color: this.selectedPreset === item.id ?
-              palette(this.paletteId).accentLine : palette(this.paletteId).line })
+            .border({ width: 1, color: this.selectedPreset === '' ? palette(this.paletteId).accentLine :
+              palette(this.paletteId).line })
             .borderRadius(10)
             .clip(true)
-          }, (item: AgentPreset): string => item.id)
-        }.width('100%').alignItems(HorizontalAlign.Start)
-      }.width('100%').layoutWeight(1).align(Alignment.Top)
-      Button(this.createBusy ? '处理中…' : '创建会话').id('create_session').width('100%')
-        .backgroundColor(palette(this.paletteId).accent).enabled(!!this.selectedWorkspace && !this.createBusy && !this.createUnknown)
-        .onClick(() => { void this.createSession(); })
-    }.width('100%').height('100%').constraintSize({ maxWidth: 720 }).padding(18)
+            ForEach(this.presets, (item: AgentPreset) => {
+              Column() {
+                Button((item.name || item.id) + (item.isDefault ? '（主机默认）' : '') + (item.broken ? ' · 暂不可用' : ''))
+                  .type(ButtonType.Normal).width('100%').height('100%').fontSize(13)
+                  .fontColor(this.selectedPreset === item.id ? palette(this.paletteId).accentText :
+                    palette(this.paletteId).ink)
+                  .backgroundColor(Color.Transparent)
+                  .enabled(!this.createBusy && !item.broken).onClick(() => { this.selectedPreset = item.id; })
+              }
+              .width('100%').height(44)
+              .backgroundColor(this.selectedPreset === item.id ? palette(this.paletteId).accentSoft :
+                palette(this.paletteId).surface)
+              .border({ width: 1, color: this.selectedPreset === item.id ?
+                palette(this.paletteId).accentLine : palette(this.paletteId).line })
+              .borderRadius(10)
+              .clip(true)
+            }, (item: AgentPreset): string => item.id)
+          }.width('100%').alignItems(HorizontalAlign.Start)
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: 280 })
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off)
+        Row({ space: SPACE.sm }) {
+          UiChip({ label: '取消', viewId: 'create_cancel', isEnabled: !this.createBusy,
+            onTap: () => this.closeCreate() }).id('cancel_create')
+          this.setupPrimary(() => this.createBusy ? '处理中…' : '创建会话', 'create_session',
+            () => !!this.selectedWorkspace && !this.createBusy && !this.createUnknown,
+            () => { void this.createSession(); })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding({ left: SPACE.xl, right: SPACE.xl })
+    }
   }
 
   @Builder
   private notificationSettings() {
     Scroll() {
       this.notificationSettingsContent()
-    }.width('100%').height('100%').constraintSize({ maxWidth: 660 })
+    }.width('100%').height('100%').align(Alignment.Top).constraintSize({ maxWidth: 660 })
   }
 
+  // 通知与后台（v8）：UiPageHead + UiGroupHead / UiGroup / UiRow 分组，行内状态用 12 muted 描述，
+  // 右侧开关/授权/检测/刷新/系统设置改为 32 高 UiChip。开关与授权判据、全部既有 id 不变。
   @Builder
   private notificationSettingsContent() {
-    Column({ space: 16 }) {
-      Row({ space: 12 }) {
-        Button('返回').id('close_notification_settings').type(ButtonType.Normal).borderRadius(12)
-          .enabled(!this.notificationBusy).onClick(() => { this.showNotificationSettings = false; })
-        Text('通知提醒').fontSize(24).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
-      }.width('100%')
-      Text('应用在前台时可接收审批、提问和任务结果通知。点击通知可打开请求或会话。')
-        .fontSize(16).fontColor(palette(this.paletteId).muted).width('100%')
-      Text('重新打开应用后，可以补收网关仍保留的任务结果。')
-        .fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
-      Row({ space: 10 }) {
-        Text('审批、提问与任务结果').fontSize(15).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-        Button(this.messageNotices ? '关闭' : '开启').id('message_notices_toggle').type(ButtonType.Normal)
-          .enabled(this.messageNoticesReady && !this.messageNoticesSaving)
-          .onClick(() => { void this.changeMessageNotices(); })
-      }.width('100%')
-      Text(this.notificationAllowed === undefined ? '正在读取或暂时无法读取权限' :
-        this.notificationAllowed ? '系统已允许通知' : '系统尚未允许通知')
-        .fontSize(15).fontColor(palette(this.paletteId).ink).width('100%')
-      if (this.notificationFeedback) {
-        Text(this.notificationFeedback).fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
+    Column({ space: 18 }) {
+      UiPageHead({ title: '通知提醒',
+        subtitle: '应用在前台时可接收审批、提问和任务结果通知；重新打开应用后可以补收网关仍保留的任务结果。',
+        subtitleSize: 13, viewId: 'notification_settings' }) {
+        UiIconButton({ symbol: 'arrow_left', viewId: 'notification_close', isEnabled: !this.notificationBusy,
+          onTap: () => { this.showNotificationSettings = false; } }).id('close_notification_settings')
       }
-      if (this.notificationAllowed !== true) {
-        Button('开启通知').id('request_notifications').enabled(!this.notificationBusy)
-          .onClick(() => { void this.changeNotificationPermission(false); })
-      }
-      Button('系统通知设置').id('system_notification_settings').type(ButtonType.Normal)
-        .enabled(!this.notificationBusy).onClick(() => { void this.changeNotificationPermission(true); })
-      Row({ space: 10 }) {
-        Text('离线推送诊断').fontSize(15).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-        Button(this.checkingPushReadiness ? '检测中…' : '检测').id('check_push_readiness').type(ButtonType.Normal)
-          .enabled(this.notificationAllowed === true && !this.checkingPushReadiness)
-          .onClick(() => { void this.checkPushReadiness(); })
-      }.width('100%')
-      if (this.pushReadiness && this.notificationAllowed === true) {
-        Text(pushReadinessText(this.pushReadiness)).id('push_readiness_status').fontSize(14)
-          .fontColor(palette(this.paletteId).muted).width('100%')
-      }
-      if (this.connected) {
-        Row({ space: 10 }) {
-          Text('离线审批与提问').fontSize(15).fontColor(palette(this.paletteId).ink).layoutWeight(1)
-          if (this.offlinePush?.configured) {
-            Button(this.offlinePush.expiresAt > Date.now() ? '关闭' : '开启')
-              .id('offline_push_toggle').type(ButtonType.Normal).enabled(!this.offlinePushBusy)
-              .onClick(() => { void this.changeOfflinePush(); })
-          } else if (this.gateway?.securePushTransport) {
-            Button('刷新').id('refresh_offline_push').type(ButtonType.Normal)
-              .onClick(() => { void this.refreshOfflinePush(); })
-          }
-        }.width('100%')
-        if (!this.gateway?.securePushTransport) {
-          Text('离线推送需要 HTTPS 或加密中转。').fontSize(14).fontColor(palette(this.paletteId).muted)
-        } else if (this.offlinePush?.configured === false) {
-          Text('此功能需要主机配置推送服务和独立设备密钥。').fontSize(14).fontColor(palette(this.paletteId).muted)
-        } else if (this.offlinePush?.expiresAt && this.offlinePush.expiresAt > Date.now()) {
-          Text('当前主机已注册离线通知。').id('offline_push_registered').fontSize(14).fontColor(palette(this.paletteId).muted)
+      this.alert()
+      UiGroupHead({ title: '通知', viewId: 'notification_notice' })
+      UiGroup({ viewId: 'notification_notice_group' }) {
+        UiRow({ controlId: 'notification_messages', title: '审批、提问与任务结果',
+          description: '应用在前台时接收通知，点通知可打开请求或会话。', symbol: 'bell', first: true,
+          onTap: () => {} }) {
+          UiChip({ label: this.messageNotices ? '关闭' : '开启', viewId: 'notification_messages_toggle',
+            isEnabled: this.messageNoticesReady && !this.messageNoticesSaving,
+            onTap: () => { void this.changeMessageNotices(); } }).id('message_notices_toggle')
         }
-        if (this.offlinePushFeedback) {
-          Text(this.offlinePushFeedback).id('offline_push_feedback').fontSize(14).fontColor(palette(this.paletteId).muted)
+        UiRow({ controlId: 'notification_permission', title: '系统通知权限',
+          description: this.notificationAllowed === undefined ? '正在读取或暂时无法读取权限' :
+            (this.notificationAllowed ? '系统已允许通知' : '系统尚未允许通知'),
+          symbol: 'info_circle', first: false, onTap: () => {} }) {
+          if (this.notificationAllowed !== true) {
+            UiChip({ label: '开启通知', viewId: 'notification_request', isEnabled: !this.notificationBusy,
+              onTap: () => { void this.changeNotificationPermission(false); } }).id('request_notifications')
+          }
+        }
+        if (this.notificationFeedback) {
+          Text(this.notificationFeedback)
+            .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+            .width('100%').padding({ left: 14, right: 14, bottom: 10 })
+        }
+        UiRow({ controlId: 'notification_system', title: '系统通知设置',
+          description: '在系统设置里允许通知、选择横幅与声音。', symbol: 'slider_horizontal_2', first: false,
+          onTap: () => {} }) {
+          UiChip({ label: '系统设置', viewId: 'notification_system_chip', isEnabled: !this.notificationBusy,
+            onTap: () => { void this.changeNotificationPermission(true); } }).id('system_notification_settings')
         }
       }
       if (this.connected) {
-        Divider().color(palette(this.paletteId).line)
-        Row({ space: 12 }) {
-          Text('峰谷提醒').fontSize(20).fontWeight(FontWeight.Medium)
-            .fontColor(palette(this.paletteId).ink).layoutWeight(1)
-          Button(this.peakReminder.enabled ? '关闭' : '开启').id('peak_reminder_toggle').type(ButtonType.Normal)
-            .enabled(this.peakReminder.ready).onClick(() => this.peakReminders?.setEnabled(!this.peakReminder.enabled))
-        }.width('100%')
-        Text('使用当前主机 dsh-cost-meter 的峰谷规则。').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
-        Text(this.peakReminder.status).id('peak_reminder_status').fontSize(15).fontColor(palette(this.paletteId).ink).width('100%')
-        if (this.peakReminder.enabled) {
-          if (this.peakReminder.phase) {
-            Text(this.peakReminder.phase).id('peak_reminder_phase').fontSize(14)
-              .fontColor(palette(this.paletteId).ink).width('100%')
+        UiGroupHead({ title: '离线推送', viewId: 'notification_push' })
+        UiGroup({ viewId: 'notification_push_group' }) {
+          UiRow({ controlId: 'notification_push_readiness', title: '离线推送诊断',
+            description: '检查本机推送能力与主机推送配置。', symbol: 'magnifyingglass', first: true,
+            onTap: () => {} }) {
+            UiChip({ label: this.checkingPushReadiness ? '检测中…' : '检测', viewId: 'notification_check_push',
+              isEnabled: this.notificationAllowed === true && !this.checkingPushReadiness,
+              onTap: () => { void this.checkPushReadiness(); } }).id('check_push_readiness')
           }
-          if (this.peakReminder.next) {
-            Text(this.peakReminder.next).id('peak_reminder_next').fontSize(14)
-              .fontColor(palette(this.paletteId).muted).width('100%')
+          if (this.pushReadiness && this.notificationAllowed === true) {
+            Text(pushReadinessText(this.pushReadiness))
+              .id('push_readiness_status').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+              .width('100%').padding({ left: 14, right: 14, bottom: 10 })
           }
-          Button('刷新规则').id('peak_reminder_refresh').type(ButtonType.Normal)
-            .onClick(() => this.peakReminders?.refresh())
+          UiRow({ controlId: 'notification_offline', title: '离线审批与提问',
+            description: '退到后台后仍可接收审批与提问提醒。', symbol: 'square_stack_3d', first: false,
+            onTap: () => {} }) {
+            if (this.offlinePush?.configured) {
+              UiChip({ label: this.offlinePush.expiresAt > Date.now() ? '关闭' : '开启',
+                viewId: 'notification_offline_toggle', isEnabled: !this.offlinePushBusy,
+                onTap: () => { void this.changeOfflinePush(); } }).id('offline_push_toggle')
+            } else if (this.gateway?.securePushTransport) {
+              UiChip({ label: '刷新', viewId: 'notification_offline_refresh',
+                onTap: () => { void this.refreshOfflinePush(); } }).id('refresh_offline_push')
+            }
+          }
+          if (!this.gateway?.securePushTransport) {
+            Text('离线推送需要 HTTPS 或加密中转。')
+              .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+              .width('100%').padding({ left: 14, right: 14, bottom: 10 })
+          } else if (this.offlinePush?.configured === false) {
+            Text('此功能需要主机配置推送服务和独立设备密钥。')
+              .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+              .width('100%').padding({ left: 14, right: 14, bottom: 10 })
+          } else if (this.offlinePush?.expiresAt && this.offlinePush.expiresAt > Date.now()) {
+            Text('当前主机已注册离线通知。')
+              .id('offline_push_registered').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+              .width('100%').padding({ left: 14, right: 14, bottom: 10 })
+          }
+          if (this.offlinePushFeedback) {
+            Text(this.offlinePushFeedback)
+              .id('offline_push_feedback').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+              .width('100%').padding({ left: 14, right: 14, bottom: 10 })
+          }
+        }
+        UiGroupHead({ title: '峰谷提醒', viewId: 'notification_peak' })
+        UiGroup({ viewId: 'notification_peak_group' }) {
+          UiRow({ controlId: 'notification_peak', title: '峰谷提醒',
+            description: '使用当前主机 dsh-cost-meter 的峰谷规则。', symbol: 'clock', first: true,
+            onTap: () => {} }) {
+            UiChip({ label: this.peakReminder.enabled ? '关闭' : '开启', viewId: 'notification_peak_toggle',
+              isEnabled: this.peakReminder.ready,
+              onTap: () => this.peakReminders?.setEnabled(!this.peakReminder.enabled) }).id('peak_reminder_toggle')
+          }
+          Text(this.peakReminder.status)
+            .id('peak_reminder_status').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+            .width('100%').padding({ left: 14, right: 14, bottom: this.peakReminder.enabled ? 4 : 10 })
+          if (this.peakReminder.enabled) {
+            if (this.peakReminder.phase) {
+              Text(this.peakReminder.phase)
+                .id('peak_reminder_phase').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+                .width('100%').padding({ left: 14, right: 14, bottom: 4 })
+            }
+            if (this.peakReminder.next) {
+              Text(this.peakReminder.next)
+                .id('peak_reminder_next').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+                .width('100%').padding({ left: 14, right: 14, bottom: 4 })
+            }
+            Column() {
+              UiChip({ label: '刷新规则', viewId: 'notification_peak_refresh',
+                onTap: () => this.peakReminders?.refresh() }).id('peak_reminder_refresh')
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.End)
+            .padding({ left: 14, right: 14, bottom: 10 })
+          }
         }
       }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(18)
+    }.width('100%').alignItems(HorizontalAlign.Start)
+      .padding({ left: SPACE.xl, right: SPACE.xl, top: SPACE.md, bottom: 24 })
   }
 
+  // 待处理请求（v8 页面）：UiPageHead（「待处理请求」+「N 条」副标题 + 返回 icon）+ 每条一张卡片
+  // （surface + 1px line + radius 16：请求类型 chip、会话名 15/600、摘要 13 ink、12 muted 等待说明、
+  // 底部「处理/查看」主 chip + 「会话」次 chip）；详情沿用同一套卡片与 chip。跳转行为与 id 不变。
   @Builder
   private pendingForm() {
     Column({ space: 14 }) {
@@ -5634,7 +5702,9 @@ struct Index {
         UiIconButton({ symbol: 'arrow_left', viewId: 'close_pending', isEnabled: !this.pendingBusy,
           onTap: () => this.closePending() }).id('close_pending')
         Column() {
-          UiPageHead({ title: '待处理', subtitle: this.pendingFeedback, viewId: 'pending' })
+          UiPageHead({ title: '待处理请求',
+            subtitle: this.pendingFeedback !== '' ? this.pendingFeedback : this.visiblePending().length + ' 条',
+            viewId: 'pending' })
         }.layoutWeight(1)
       }.width('100%').alignItems(VerticalAlign.Center)
       this.alert()
@@ -5642,22 +5712,59 @@ struct Index {
         Column({ space: 12 }) {
           if (!this.selectedPending) {
             if (this.visiblePending().length === 0) {
-              Text('当前没有待处理请求').fontSize(16).fontColor(palette(this.paletteId).muted)
+              Text('当前没有待处理请求').fontSize(FONT.title).fontColor(palette(this.paletteId).muted)
             }
             ForEach(this.visiblePending(), (request: PendingRequest) => {
-              Column({ space: 4 }) {
-                Text(request.title).fontSize(FONT.title).fontWeight(600).fontColor(palette(this.paletteId).ink)
-                Text(this.pendingSessionTitle(request.sessionId)).fontSize(FONT.meta)
-                  .fontColor(palette(this.paletteId).muted).maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-              }.width('100%').padding({ left: 13, right: 13, top: 12, bottom: 12 })
-                .borderRadius(palette(this.paletteId).radius).alignItems(HorizontalAlign.Start)
-                .backgroundColor(palette(this.paletteId).surface)
-                .border({ width: 1, color: palette(this.paletteId).line }).onClick(() => {
-                  this.selectedPending = request.key;
-                  this.pendingFeedback = '';
-                  this.errorText = '';
-                })
+              Column({ space: 8 }) {
+                Row({ space: 8 }) {
+                  Row() {
+                    Text(this.pendingKindLabel(request.kind)).fontSize(11.5).fontWeight(FontWeight.Medium)
+                      .fontColor(palette(this.paletteId).accentText)
+                  }
+                  .height(24)
+                  .padding({ left: 10, right: 10 })
+                  .borderRadius(999)
+                  .backgroundColor(palette(this.paletteId).accentSoft)
+                  .border({ width: 1, color: palette(this.paletteId).accentLine })
+                  Text(this.pendingSessionTitle(request.sessionId)).fontSize(15).fontWeight(600)
+                    .fontColor(palette(this.paletteId).ink).layoutWeight(1).maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }.width('100%').alignItems(VerticalAlign.Center)
+                Text(this.pendingSummary(request)).fontSize(FONT.body).fontColor(palette(this.paletteId).ink)
+                  .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+                Text(this.pendingMeta(request)).fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+                  .maxLines(1).width('100%')
+                Row({ space: SPACE.sm }) {
+                  UiChip({ label: '会话', viewId: 'pending_session_' + request.rpcId,
+                    isEnabled: this.findListedSession(request.sessionId) !== undefined && !this.pendingBusy,
+                    onTap: () => {
+                      const session = this.findListedSession(request.sessionId);
+                      if (session) {
+                        this.showPending = false;
+                        this.openSession(session);
+                      }
+                    } }).id('pending_session_' + request.rpcId)
+                  Blank()
+                  UiChip({ label: request.kind === 'approval' ? '处理' : '查看',
+                    viewId: 'pending_open_' + request.rpcId, isEnabled: !this.pendingBusy, current: true,
+                    onTap: () => {
+                      this.selectedPending = request.key;
+                      this.pendingFeedback = '';
+                      this.errorText = '';
+                    } }).id('pending_open_' + request.rpcId)
+                }.width('100%').alignItems(VerticalAlign.Center)
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .padding({ left: 13, right: 13, top: 12, bottom: 12 })
+              .borderRadius(16)
+              .backgroundColor(palette(this.paletteId).surface)
+              .border({ width: 1, color: palette(this.paletteId).line })
+              .onClick(() => {
+                this.selectedPending = request.key;
+                this.pendingFeedback = '';
+                this.errorText = '';
+              })
             }, (request: PendingRequest): string => request.key + ':' + request.rpcId)
           } else {
             ForEach(this.pendingRequests.filter(item => item.key === this.selectedPending), (request: PendingRequest) => {
@@ -5665,13 +5772,18 @@ struct Index {
                 Text(request.title).fontSize(20).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
                 Text(this.pendingSessionTitle(request.sessionId)).fontSize(13).fontColor(palette(this.paletteId).muted)
                 if (request.kind === 'approval') {
-                  Text(request.detail || '主机没有提供更多审批详情。').fontSize(15).fontColor(palette(this.paletteId).ink)
+                  Text(request.detail || '主机没有提供更多审批详情。').fontSize(FONT.title)
+                    .fontColor(palette(this.paletteId).ink)
                     .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE).width('100%')
-                    .padding(12).backgroundColor(palette(this.paletteId).surface).borderRadius(12)
-                  Row({ space: 8 }) {
-                    Button('拒绝').id('reject_approval').enabled(!this.pendingBusy).onClick(() => this.decide(request, false))
-                    Button('允许一次').id('allow_approval').backgroundColor(palette(this.paletteId).accent)
-                      .enabled(!this.pendingBusy).onClick(() => this.decide(request, true))
+                    .padding(12)
+                    .backgroundColor(palette(this.paletteId).bg2)
+                    .border({ width: 1, color: palette(this.paletteId).line })
+                    .borderRadius(12)
+                  Row({ space: SPACE.sm }) {
+                    UiChip({ label: '拒绝', viewId: 'pending_reject', isEnabled: !this.pendingBusy,
+                      onTap: () => this.decide(request, false) }).id('reject_approval')
+                    UiChip({ label: '允许一次', viewId: 'pending_allow', isEnabled: !this.pendingBusy,
+                      current: true, onTap: () => this.decide(request, true) }).id('allow_approval')
                   }
                 } else {
                   QuestionForm({
@@ -5686,6 +5798,21 @@ struct Index {
         }.width('100%').padding({ bottom: 20 }).alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
     }.width('100%').height('100%').constraintSize({ maxWidth: 720 }).padding(18)
+  }
+
+  // 待处理卡片的纯展示字段：摘要 / 等待说明（PendingRequest 没有时间字段，不臆造时间）。
+  // 类型 chip 复用上面的 pendingKindLabel(kind)，与侧栏「待处理与回执」的文案一致。
+  private pendingSummary(request: PendingRequest): string {
+    if (request.kind === 'approval') {
+      const line = request.detail.split('\n').find(value => value.trim() !== '') ?? '';
+      return line !== '' ? line : request.title;
+    }
+    const question = request.questions.length > 0 ? request.questions[0].question : '';
+    return question !== '' ? question : request.title;
+  }
+
+  private pendingMeta(request: PendingRequest): string {
+    return request.kind === 'approval' ? '等待允许或拒绝' : '等待回答';
   }
 
   private pendingSessionTitle(sessionId: string): string {
@@ -5792,39 +5919,13 @@ struct Index {
     action();
   }
 
-  // 输入卡「+」的 v8 底部 sheet：全屏遮罩 + 上滑容器（把手/标题/四行入口），id 与动作沿用原菜单。
-  // 遮罩与容器是两个独立的 @Builder 根节点，各自挂在页面最外层 Stack 上并带 transition（200ms）。
-  @Builder
-  private composerSheetMask() {
-    Column()
-      .width('100%')
-      .height('100%')
-      .backgroundColor(palette(this.paletteId).overlay)
-      .hitTestBehavior(HitTestMode.Block)
-      .accessibilityText('关闭添加菜单')
-      .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut }))
-      .onClick(() => this.closeComposerSheet())
-  }
-
+  // 输入卡「+」的 v8 底部 sheet：遮罩 + 贴底容器 + 把手 + 标题 + 关闭由 UiSheet 统一提供，
+  // 内容仍是四行入口；id（close_composer_sheet 等）、动作与开合逻辑沿用原菜单。
   @Builder
   private composerSheet() {
-    Column() {
-      Row()
-        .width(38)
-        .height(4)
-        .borderRadius(2)
-        .backgroundColor(palette(this.paletteId).line)
-        .margin({ top: 8, bottom: 2 })
-      Row({ space: 8 }) {
-        Text('添加').fontSize(13).fontWeight(600).fontColor(palette(this.paletteId).muted)
-          .layoutWeight(1).maxLines(1)
-        Button() {
-          SymbolGlyph($r('sys.symbol.xmark')).fontSize(16).fontColor([palette(this.paletteId).muted])
-        }
-        .type(ButtonType.Normal).width(34).height(34).padding(0).backgroundColor(Color.Transparent)
-        .id('close_composer_sheet').accessibilityText('关闭添加菜单')
-        .onClick(() => this.closeComposerSheet())
-      }.width('100%').padding({ left: 16, right: 10, bottom: 2 }).alignItems(VerticalAlign.Center)
+    UiSheet({ viewId: 'composer_sheet', title: '添加', heightMode: 'auto',
+      closeControlId: 'close_composer_sheet', maskLabel: '关闭添加菜单', closeLabel: '关闭添加菜单',
+      onClose: () => this.closeComposerSheet() }) {
       Column() {
         UiRow({ controlId: 'pick_chat_image', title: '图片',
           description: '从相册选择，最多 ' + MAX_DRAFT_IMAGES + ' 张', symbol: 'picture', symbolSize: 24,
@@ -5851,17 +5952,6 @@ struct Index {
         }
       }.width('100%')
     }
-    .width('100%')
-    .backgroundColor(palette(this.paletteId).bg2)
-    .borderRadius({ topLeft: 20, topRight: 20 })
-    .border({ width: { left: 1, right: 1, top: 1 }, color: palette(this.paletteId).line })
-    // clip 只裁子节点（首行按压态不会溢出顶部圆角），自身阴影照常绘制。
-    .clip(true)
-    .shadow({ radius: 18, color: palette(this.paletteId).shadow, offsetX: 0, offsetY: -4 })
-    // 底部安全区：sheet 贴底时给手势条/导航条留出余量。
-    .padding({ bottom: 20 })
-    .transition(TransitionEffect.translate({ y: 320 }).combine(TransitionEffect.OPACITY)
-      .animation({ duration: 200, curve: Curve.EaseOut }))
   }
 
   // 对话页「更多操作」菜单：原 chip 行的入口全部收进来，id 与动作不变。
@@ -6239,38 +6329,49 @@ struct Index {
       .alignItems(HorizontalAlign.Start).id('slash_suggestions')
   }
 
+  // 会话 ZIP 导出提示（v8）：一张 bg2 + 1px line + radius 12 的卡片，动作全部是 32 高 chip。
   @Builder
   private zipExportStatus() {
-    Column({ space: 6 }) {
+    Column({ space: 8 }) {
       if (this.sessionZip?.staged) {
-        Text('会话 ZIP 已下载').id('zip_export_ready').fontSize(14).fontColor(palette(this.paletteId).ink)
-        Row({ space: 8 }) {
-          Button(this.savingZip ? '正在保存…' : '保存 ZIP').id('save_session_zip').enabled(!this.savingZip)
-            .onClick(() => { void this.saveSessionZip(); })
-          Button('放弃').type(ButtonType.Normal).id('discard_session_zip').enabled(!this.savingZip)
-            .onClick(() => this.clearSessionZip())
+        Text('会话 ZIP 已下载').id('zip_export_ready').fontSize(FONT.body)
+          .fontColor(palette(this.paletteId).ink)
+        Row({ space: SPACE.sm }) {
+          UiChip({ label: this.savingZip ? '正在保存…' : '保存 ZIP', viewId: 'zip_save',
+            isEnabled: !this.savingZip, current: true,
+            onTap: () => { void this.saveSessionZip(); } }).id('save_session_zip')
+          UiChip({ label: '放弃', viewId: 'zip_discard', isEnabled: !this.savingZip,
+            onTap: () => this.clearSessionZip() }).id('discard_session_zip')
         }
       } else if (this.sessionZip?.error) {
-        Text(this.sessionZip?.error).id('zip_export_error').fontSize(14).fontColor($r('app.color.danger'))
-        Row({ space: 8 }) {
-          Button('重试下载').type(ButtonType.Normal).id('retry_session_zip')
-            .onClick(() => { if (this.sessionZip) void this.downloadSessionZip(this.sessionZip.sessionId); })
-          Button('关闭').type(ButtonType.Normal).id('discard_session_zip').onClick(() => this.clearSessionZip())
+        Text(this.sessionZip?.error).id('zip_export_error').fontSize(FONT.body)
+          .fontColor(palette(this.paletteId).error).maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Row({ space: SPACE.sm }) {
+          UiChip({ label: '重试下载', viewId: 'zip_retry',
+            onTap: () => { if (this.sessionZip) void this.downloadSessionZip(this.sessionZip.sessionId); } })
+            .id('retry_session_zip')
+          UiChip({ label: '关闭', viewId: 'zip_close', onTap: () => this.clearSessionZip() })
+            .id('discard_session_zip')
         }
       } else {
         Text('正在下载会话 ZIP · ' + ((this.sessionZip?.received ?? 0) / 1048576).toFixed(1) + ' MiB')
-          .id('zip_export_progress').fontSize(14).fontColor(palette(this.paletteId).muted)
+          .id('zip_export_progress').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
         if (this.zipBackgroundSupport !== 'idle') {
           Text(transferSupportLabel(this.zipBackgroundSupport)).id('zip_export_background')
-            .fontSize(13).fontColor(palette(this.paletteId).muted)
+            .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
         }
         if (this.sessionZip?.total) {
           Progress({ value: this.sessionZip?.received ?? 0, total: this.sessionZip?.total }).width('100%')
+            .color(palette(this.paletteId).accent)
         }
-        Button('取消下载').type(ButtonType.Normal).id('cancel_session_zip').onClick(() => this.cancelZipDownload())
+        Row({ space: SPACE.sm }) {
+          UiChip({ label: '取消下载', viewId: 'zip_cancel',
+            onTap: () => this.cancelZipDownload() }).id('cancel_session_zip')
+        }
       }
     }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(12)
-      .backgroundColor(palette(this.paletteId).card)
+      .backgroundColor(palette(this.paletteId).bg2)
       .border({ width: 1, color: palette(this.paletteId).line })
   }
 
@@ -6294,26 +6395,32 @@ struct Index {
     }.width('100%').height('100%').padding(20).alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: 640 })
   }
 
+  // 分支回执核对（v8）：一张 bg2 + 1px line + radius 12 的提示卡，动作为 32 高 chip。
   @Builder
   private forkStatus() {
-    Column({ space: 6 }) {
-      if (this.activeFork()?.phase === 'unknown') {
+    if (this.activeFork()?.phase === 'unknown') {
+      Column({ space: 8 }) {
         Text('分支结果待确认。查询回执后可核对会话列表。').id('fork_uncertain')
-          .fontSize(14).fontColor($r('app.color.danger'))
+          .fontSize(FONT.body).fontColor(palette(this.paletteId).error).width('100%')
         if (this.activeFork()?.receiptId) {
-          Text('操作编号 ' + this.activeFork()?.receiptId).fontSize(12).fontColor(palette(this.paletteId).muted)
+          Text('操作编号 ' + this.activeFork()?.receiptId).fontSize(FONT.meta)
+            .fontColor(palette(this.paletteId).muted).width('100%')
         }
-        Row({ space: 8 }) {
-          Button('查询分支回执').id('verify_fork_receipt').type(ButtonType.Normal).onClick(() => { void this.verifyFork(); })
+        Row({ space: SPACE.sm }) {
+          UiChip({ label: '查询分支回执', viewId: 'fork_verify',
+            onTap: () => { void this.verifyFork(); } }).id('verify_fork_receipt')
           if (this.activeFork()?.checked) {
-            Button('已核对，恢复操作').id('release_fork_receipt').type(ButtonType.Normal).onClick(() => this.releaseFork())
+            UiChip({ label: '已核对，恢复操作', viewId: 'fork_release',
+              onTap: () => this.releaseFork() }).id('release_fork_receipt')
           }
         }.width('100%')
-      } else {
-        Text(this.activeFork()?.phase === 'checking' ? '正在核对分支…' : '正在创建分支…').id('fork_running')
-          .fontSize(14).fontColor(palette(this.paletteId).muted)
-      }
-    }.width('100%').alignItems(HorizontalAlign.Start)
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(12)
+        .backgroundColor(palette(this.paletteId).bg2)
+        .border({ width: 1, color: palette(this.paletteId).line })
+    } else {
+      Text(this.activeFork()?.phase === 'checking' ? '正在核对分支…' : '正在创建分支…').id('fork_running')
+        .fontSize(FONT.body).fontColor(palette(this.paletteId).muted)
+    }
   }
 
   @Builder
@@ -6427,24 +6534,29 @@ struct Index {
       .alignItems(HorizontalAlign.Start)
   }
 
+  // 继续生成回执（v8）：未知态用一张 bg2 + 1px line + radius 12 的提示卡，动作为 32 高 chip。
   @Builder
   private continuationStatus() {
     if (this.activeContinuation()?.phase === 'unknown') {
-      Column({ space: 5 }) {
-        Text('继续生成的结果待确认。').id('continuation_unknown').fontSize(14).fontColor($r('app.color.danger'))
+      Column({ space: 8 }) {
+        Text('继续生成的结果待确认。').id('continuation_unknown').fontSize(FONT.body)
+          .fontColor(palette(this.paletteId).error).width('100%')
         if (this.activeContinuation()?.receiptId) {
           Text('操作编号 ' + this.activeContinuation()?.receiptId).id('continuation_id')
-            .fontSize(12).fontColor(palette(this.paletteId).muted)
-          Button('核对结果').id('check_continuation').type(ButtonType.Normal).fontSize(13)
-            .onClick(() => { void this.verifyContinuation(); })
+            .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
+          UiChip({ label: '核对结果', viewId: 'continuation_check',
+            onTap: () => { void this.verifyContinuation(); } }).id('check_continuation')
         }
         if (this.canDismissContinuation(this.activeContinuation())) {
-          Button('关闭提示').id('dismiss_continuation').type(ButtonType.Normal).fontSize(13)
-            .onClick(() => this.dismissContinuation())
+          UiChip({ label: '关闭提示', viewId: 'continuation_dismiss',
+            onTap: () => this.dismissContinuation() }).id('dismiss_continuation')
         }
-      }.width('100%').alignItems(HorizontalAlign.Start)
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(12)
+        .backgroundColor(palette(this.paletteId).bg2)
+        .border({ width: 1, color: palette(this.paletteId).line })
     } else if (this.activeContinuation()?.phase === 'submitting' || this.activeContinuation()?.phase === 'checking') {
-      Text('正在核对继续生成的回执…').id('continuation_working').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
+      Text('正在核对继续生成的回执…').id('continuation_working').fontSize(FONT.body)
+        .fontColor(palette(this.paletteId).muted).width('100%')
     }
   }
 
@@ -6527,30 +6639,37 @@ struct Index {
       if (this.sessionZip && this.sessionZip.sessionId === this.active?.sessionId) this.zipExportStatus()
       if (this.activeSlash()?.phase === 'running') {
         Text('主机正在处理 /' + (this.activeSlash()?.name ?? '')).id('slash_running')
-          .fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
+          .fontSize(FONT.body).fontColor(palette(this.paletteId).muted).width('100%')
       } else if (this.activeSlash()?.phase === 'unknown') {
-        Column({ space: 5 }) {
+        Column({ space: 8 }) {
           Text('/' + (this.activeSlash()?.name ?? '') + ' 的结果待确认。').id('slash_uncertain')
-            .fontSize(14).fontColor($r('app.color.danger'))
+            .fontSize(FONT.body).fontColor(palette(this.paletteId).error).width('100%')
           if (this.activeSlash()?.operationId) {
-            Text('操作编号 ' + this.activeSlash()?.operationId).fontSize(12).fontColor(palette(this.paletteId).muted)
+            Text('操作编号 ' + this.activeSlash()?.operationId).fontSize(FONT.meta)
+              .fontColor(palette(this.paletteId).muted).width('100%')
           }
-          Button('已核对命令，恢复发送').id('acknowledge_slash').type(ButtonType.Normal).fontSize(13)
-            .onClick(() => { if (this.active) this.setSlashRun(this.active.sessionId); })
-        }.width('100%').alignItems(HorizontalAlign.Start)
+          UiChip({ label: '已核对命令，恢复发送', viewId: 'slash_acknowledge',
+            onTap: () => { if (this.active) this.setSlashRun(this.active.sessionId); } })
+            .id('acknowledge_slash')
+        }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(12)
+          .backgroundColor(palette(this.paletteId).bg2)
+          .border({ width: 1, color: palette(this.paletteId).line })
       }
       if (this.sendUncertain) {
-        Column({ space: 5 }) {
+        Column({ space: 8 }) {
           if (this.receiptId) {
-            Text('操作编号 ' + this.receiptId).fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
+            Text('操作编号 ' + this.receiptId).fontSize(FONT.meta)
+              .fontColor(palette(this.paletteId).muted).width('100%')
           }
-          Button('已核对，恢复编辑').id('acknowledge_prompt').fontSize(13).onClick(() => {
+          UiChip({ label: '已核对，恢复编辑', viewId: 'prompt_acknowledge', onTap: () => {
             this.sendUncertain = false;
             this.receiptId = '';
             this.errorText = '';
             this.openTaskNotice();
-          })
-        }.width('100%').alignItems(HorizontalAlign.Start)
+          } }).id('acknowledge_prompt')
+        }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(12)
+          .backgroundColor(palette(this.paletteId).bg2)
+          .border({ width: 1, color: palette(this.paletteId).line })
       }
       this.continuationStatus()
       List({ space: 10, scroller: this.scroller }) {
@@ -6989,56 +7108,56 @@ struct Index {
     }.width('100%').height('100%').justifyContent(FlexAlign.Center)
   }
 
+  // 图片查看器（v8）：canvas 底 + 顶部浮动条（‹ 返回 icon + 文件名 15/600 单行 + 关闭 icon）。
+  // 保留 chat_image_viewer / close_chat_image / chat_image_pixels / chat_image_status 与关闭行为。
   @Builder
   private imageViewer() {
-    Column({ space: 16 }) {
-      Row({ space: 12 }) {
-        Button('关闭').type(ButtonType.Normal).borderRadius(12).id('close_chat_image')
-          .onClick(() => this.closeImage(true))
-        Text(this.imageTitle).fontSize(20).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
-          .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-      }.width('100%')
-      if (this.imagePixel) {
-        Image(this.imagePixel).id('chat_image_pixels').objectFit(ImageFit.Contain).width('100%').layoutWeight(1)
-          .accessibilityText(this.imageTitle)
-      } else {
-        Text(this.imageError || '正在读取图片…').id('chat_image_status').width('100%').layoutWeight(1)
-          .fontSize(16).fontColor(this.imageError ? $r('app.color.danger') : palette(this.paletteId).muted)
-          .textAlign(TextAlign.Center)
+    Stack({ alignContent: Alignment.Top }) {
+      Column() {
+        if (this.imagePixel) {
+          Image(this.imagePixel).id('chat_image_pixels').objectFit(ImageFit.Contain)
+            .width('100%').layoutWeight(1)
+            .accessibilityText(this.imageTitle)
+        } else {
+          Text(this.imageError || '正在读取图片…').id('chat_image_status').width('100%')
+            .layoutWeight(1)
+            .fontSize(FONT.title)
+            .fontColor(this.imageError ? palette(this.paletteId).error : palette(this.paletteId).muted)
+            .textAlign(TextAlign.Center)
+        }
       }
-    }.width('100%').height('100%').padding(18).backgroundColor(palette(this.paletteId).canvas).id('chat_image_viewer')
-  }
-
-  // 语音输入改成贴底 sheet（与「+」附件 sheet 同一层、同一套 v8 语言）：不再顶替整页，
-  // 内容自适应、最高 62%。遮罩与容器是两个独立的 @Builder 根节点，各自挂在页面最外层 Stack 上并带
-  // 200ms 过渡；根容器 id 仍是 voice_draft_page。
-  @Builder
-  private voiceSheetMask() {
-    Column()
       .width('100%')
       .height('100%')
-      .backgroundColor(palette(this.paletteId).overlay)
-      .hitTestBehavior(HitTestMode.Block)
-      .accessibilityText('关闭语音输入')
-      .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut }))
-      .onClick(() => this.closeVoice())
+      .padding({ left: SPACE.md, right: SPACE.md, top: 64, bottom: 24 })
+      Row({ space: SPACE.sm }) {
+        UiIconButton({ symbol: 'arrow_left', viewId: 'chat_image_back',
+          onTap: () => this.closeImage(true) }).id('back_chat_image')
+        Text(this.imageTitle).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
+          .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        UiIconButton({ symbol: 'xmark', viewId: 'chat_image_close',
+          onTap: () => this.closeImage(true) }).id('close_chat_image')
+      }
+      .width('100%')
+      .padding(6)
+      .backgroundColor(palette(this.paletteId).bg2)
+      .borderRadius(18)
+      .border({ width: 1, color: palette(this.paletteId).line })
+      .shadow({ radius: 14, color: palette(this.paletteId).shadow, offsetX: 0, offsetY: 3 })
+      .margin({ left: SPACE.sm, right: SPACE.sm, top: SPACE.sm })
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(palette(this.paletteId).canvas)
+    .id('chat_image_viewer')
   }
 
+  // 语音输入改成贴底 sheet（与「+」附件 sheet 共用 UiSheet 的遮罩/容器/把手/标题/关闭）：
+  // 不再顶替整页，内容自适应、最高 62%。根容器 id 仍是 voice_draft_page，200ms 上滑/淡入不变。
   @Builder
   private voiceSheet() {
-    Column() {
-      Row()
-        .width(38)
-        .height(4)
-        .borderRadius(2)
-        .backgroundColor(palette(this.paletteId).line)
-        .margin({ top: 8, bottom: 2 })
-      Row({ space: 8 }) {
-        Text('语音输入').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
-          .layoutWeight(1).maxLines(1)
-        UiIconButton({ symbol: 'xmark', viewId: 'voice_close', onTap: () => this.closeVoice() })
-          .id('close_voice_draft')
-      }.width('100%').padding({ left: 16, right: 10, bottom: 2 }).alignItems(VerticalAlign.Center)
+    UiSheet({ viewId: 'voice_draft_page', title: '语音输入', heightMode: 'max62',
+      closeControlId: 'close_voice_draft', maskLabel: '关闭语音输入', closeLabel: '关闭语音输入',
+      onClose: () => this.closeVoice() }) {
       // 键盘：页面默认采用上抬避让（KeyboardAvoidMode.OFFSET），贴底 sheet 会连遮罩一起被抬到键盘上方；
       // 内容再套一层 Scroll + 高度上限兜底。这里刻意不给容器加 expandSafeArea(KEYBOARD)——它的语义是
       // 「不避让键盘」，加了反而会让编辑框钻到键盘下面（docs/harmonyos-ui-parity.md §2.1/§4.5）。
@@ -7114,19 +7233,6 @@ struct Index {
       .scrollBar(BarState.Off)
       .margin({ top: 4 })
     }
-    .width('100%')
-    .constraintSize({ maxHeight: '62%' })
-    .backgroundColor(palette(this.paletteId).bg2)
-    .borderRadius({ topLeft: 20, topRight: 20 })
-    .border({ width: { left: 1, right: 1, top: 1 }, color: palette(this.paletteId).line })
-    // clip 只裁子节点（首行按压态不会溢出顶部圆角），自身阴影照常绘制。
-    .clip(true)
-    .shadow({ radius: 18, color: palette(this.paletteId).shadow, offsetX: 0, offsetY: -4 })
-    // 底部安全区：sheet 贴底时给手势条/导航条留出余量。
-    .padding({ bottom: 20 })
-    .transition(TransitionEffect.translate({ y: 320 }).combine(TransitionEffect.OPACITY)
-      .animation({ duration: 200, curve: Curve.EaseOut }))
-    .id('voice_draft_page')
   }
 
   // 语音状态点：错误/录音用危险色，准备/收尾用强调色，其余 muted。
@@ -7640,8 +7746,6 @@ struct Index {
           onExit: () => this.closeSubagents(), onOpen: (entry: SubagentEntry, path: SubagentPathEntry[]) => this.openSubagentRecord(entry, path),
           onStop: (gateway: Gateway, parentId: string, childId: string, state?: SubagentStop) =>
             this.setSubagentStop(gateway, parentId, childId, state) })
-      } else if (this.showCreate) {
-        this.createForm()
       } else if (this.showModels && this.gateway && this.active) {
         SessionModelsPage({ gateway: this.gateway, sessionId: this.active.sessionId, readOnly: this.isActiveArchived(),
           backSignal: this.modelsBack, onExit: () => { this.showModels = false; this.openTaskNotice(); } })
@@ -7683,18 +7787,17 @@ struct Index {
   }
 
   build() {
-    // alignContent 取 Bottom：整页内容都是 100%×100%，只有「+」的底部 sheet 依赖贴底对齐。
+    // alignContent 取 Bottom：整页内容都是 100%×100%，底部 sheet（UiSheet 自带贴底容器）依赖它贴底。
     Stack({ alignContent: Alignment.Bottom }) {
       // 皮肤背景铺在全部内容之下；立绘强度按当前页面密度切换，且不拦截点击。
       SkinBackdrop({ skinId: this.paletteId, showArtwork: this.backdropArtwork(),
         quietArtwork: this.backdropQuiet() })
       this.mainPage()
       if (this.sidebarOpen) this.sidebarPanel()
-      // 「+」与语音输入的底部 sheet 与侧栏同层：遮罩盖住整页（含输入卡），容器贴底上滑。
-      if (this.showComposerSheet) this.composerSheetMask()
+      // 「+」、语音输入与新建会话的底部 sheet 与侧栏同层：UiSheet 负责整页遮罩 + 贴底容器 + 过渡。
       if (this.showComposerSheet) this.composerSheet()
-      if (this.showVoice) this.voiceSheetMask()
       if (this.showVoice) this.voiceSheet()
+      if (this.showCreate) this.createSheet()
       if (this.imageTitle) this.imageViewer()
     }.width('100%').height('100%')
       .onSizeChange((_previous: SizeOptions, current: SizeOptions) => {

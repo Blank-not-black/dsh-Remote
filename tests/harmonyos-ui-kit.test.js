@@ -355,7 +355,7 @@ test('UiGroupHead, UiGroup and UiRow mirror the Android grouped settings list', 
   assert.match(group, /\.clip\(true\)/)
   assert.match(group, /\.id\(viewId\('ui_group', this\.viewId\)\)/)
 
-  const row = structSource('UiRow', 'UiKitGallery')
+  const row = structSource('UiRow', 'UiSheet')
   // 36×36 图标块 + 15/600 标题 + 12 muted 描述（最多两行）。
   assert.match(row, /@Prop controlId: string = ''/)
   assert.match(row, /@Prop first: boolean = true/)
@@ -386,7 +386,7 @@ test('UiGroupHead, UiGroup and UiRow mirror the Android grouped settings list', 
 test('UiKit self-check gallery exercises every component for compilation', () => {
   const gallery = structSource('UiKitGallery')
   for (const name of ['UiPageHead', 'UiIconButton', 'UiSectionHead', 'UiChip', 'UiCard', 'UiStatCard',
-    'UiPrimaryButton', 'UiPill', 'UiGroupHead', 'UiGroup', 'UiRow']) {
+    'UiPrimaryButton', 'UiPill', 'UiGroupHead', 'UiGroup', 'UiRow', 'UiSheet']) {
     assert.match(gallery, new RegExp(`\\b${name}\\(`), `${name} must be instantiated in the gallery`)
   }
   assert.match(gallery, /\.id\('ui_kit_gallery'\)/)

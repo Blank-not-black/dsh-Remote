@@ -461,6 +461,88 @@ export struct UiRow {
   }
 }
 
+// v8 底部 sheet（docs/harmonyos-ui-parity.md §2.1）：全屏 overlay 遮罩 + 贴底容器
+// （上圆角 20、bg2 底、顶部 1px line、阴影、底部安全区）+ 38×4 把手 + 标题行
+// （15/600 ink + 34×34 关闭 icon）。内容由调用方用 BuilderParam 提供。
+// 高度自适应：heightMode 'max62' 上限 62%，'auto' 沿用 .sheet 的 72vh 上限；容器不写 height('100%')。
+// 显示/隐藏：调用方按条件挂载即可（isOpen 默认 true，也支持显式收起）；遮罩与容器各带 200ms 过渡。
+// 键盘避让沿用页面默认上抬，刻意不加 expandSafeArea(KEYBOARD)——它的语义是「不避让键盘」。
+@Component
+export struct UiSheet {
+  @StorageProp(PALETTE_KEY) private paletteId: string = '';
+  @Prop viewId: string = '';
+  @Prop title: string = '';
+  @Prop isOpen: boolean = true;
+  @Prop heightMode: string = 'auto';
+  @Prop closeControlId: string = '';
+  @Prop closeEnabled: boolean = true;
+  @Prop maskLabel: string = '关闭';
+  @Prop closeLabel: string = '关闭';
+  onClose: () => void = () => {};
+  @BuilderParam content: () => void = this.defaultContent;
+
+  @Builder
+  private defaultContent() {
+    Row().width(0).height(0)
+  }
+
+  build() {
+    if (this.isOpen) {
+      Stack({ alignContent: Alignment.Bottom }) {
+        // 遮罩：整页 overlay，拦截点击并关闭。与容器分开两个根节点，各自带 200ms 过渡。
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(palette(this.paletteId).overlay)
+          .hitTestBehavior(HitTestMode.Block)
+          .accessibilityText(this.maskLabel)
+          .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut }))
+          .onClick(() => this.onClose())
+        Column() {
+          Row()
+            .width(38)
+            .height(4)
+            .borderRadius(2)
+            .backgroundColor(palette(this.paletteId).line)
+            .margin({ top: 8, bottom: 2 })
+          Row({ space: 8 }) {
+            Text(this.title)
+              .fontSize(15)
+              .fontWeight(600)
+              .fontColor(palette(this.paletteId).ink)
+              .layoutWeight(1)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            UiIconButton({ symbol: 'xmark', viewId: this.viewId + '_close', isEnabled: this.closeEnabled,
+              onTap: () => this.onClose() })
+              .id(this.closeControlId !== '' ? this.closeControlId : this.viewId + '_close')
+              .accessibilityText(this.closeLabel)
+          }
+          .width('100%')
+          .padding({ left: 16, right: 10, bottom: 2 })
+          .alignItems(VerticalAlign.Center)
+          this.content()
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: this.heightMode === 'max62' ? '62%' : '72%' })
+        .backgroundColor(palette(this.paletteId).bg2)
+        .borderRadius({ topLeft: 20, topRight: 20 })
+        .border({ width: { left: 1, right: 1, top: 1 }, color: palette(this.paletteId).line })
+        // clip 只裁子节点（首行按压态不会溢出顶部圆角），自身阴影照常绘制。
+        .clip(true)
+        .shadow({ radius: 18, color: palette(this.paletteId).shadow, offsetX: 0, offsetY: -4 })
+        // 底部安全区：sheet 贴底时给手势条/导航条留出余量。
+        .padding({ bottom: 20 })
+        .transition(TransitionEffect.translate({ y: 320 }).combine(TransitionEffect.OPACITY)
+          .animation({ duration: 200, curve: Curve.EaseOut }))
+        .id(this.viewId)
+      }
+      .width('100%')
+      .height('100%')
+    }
+  }
+}
+
 // 编译自检：本文件尚未被页面引用时，也保证所有组件参与 ArkTS 编译与类型检查。
 // 页面重排阶段直接复用上面的组件；本示例不属于页面，不接入 Index.ets。
 @Component
@@ -489,6 +571,12 @@ export struct UiKitGallery {
           symbol: 'bell', first: true })
         UiRow({ controlId: 'gallery_row_2', title: '外观与皮肤', description: '14 套皮肤与磨砂',
           symbol: 'paintbrush', first: false })
+      }
+      UiSheet({ viewId: 'gallery_sheet', title: '底部面板', heightMode: 'max62',
+        closeControlId: 'gallery_sheet_close', maskLabel: '关闭面板', closeLabel: '关闭面板',
+        onClose: () => { this.filter = 'all'; } }) {
+        Text('sheet 内容').fontSize(13).fontColor(palette(this.paletteId).ink)
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
       }
     }
     .width('100%')
