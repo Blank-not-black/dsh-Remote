@@ -202,16 +202,23 @@ test('Index.ets projects history tool rows and keeps streaming reasoning untouch
   assert.match(page, /if \(event\?\.type === 'tool\/result'\) this\.toolResults\.add\(event\);/)
   assert.match(page, /toolViews\(message\.toolCalls, this\.toolResults\)/)
   assert.match(page, /parseToolContent\(blocks\)/)
-  // 渲染：工具行只出现在助手卡片里，meta 只出现在助手消息下。
+  // 渲染：工具行只出现在助手卡片里，meta 也在同一张卡片内（内容 Column 末尾）。
   assert.match(page, /if \(!message\.user && message\.tools\.length > 0\) \{/)
   assert.match(page, /ToolCallRow\(\{ tool: tool, viewKey: message\.seq \+ '_' \+ index,/)
-  assert.match(page, /Column\(\) \{\s*MessageMetaBar\(\{ viewKey: String\(message\.seq\), text: message\.text, time: message\.time,/)
-  // 布局：确定宽度只在最外层 Column 给一次——助手 96%、用户 auto；卡片与卡下 meta 都用 100%，
-  // 不再出现卡片/meta 各自 96% 导致基准不一致而溢出卡片。
+  const chat = page.slice(page.indexOf('private chatMessage('), page.indexOf('private failureCard('))
+  const cardStart = chat.indexOf('Column({ space: 6 }) {')
+  const cardEnd = chat.indexOf(".width(message.user ? 'auto' : '100%')")
+  const metaAt = chat.indexOf('MessageMetaBar({')
+  assert.ok(cardStart >= 0 && cardEnd > cardStart && metaAt > cardStart && metaAt < cardEnd,
+    'MessageMetaBar must live inside the assistant card content Column')
+  assert.match(chat, /if \(!message\.user\) \{\s*MessageMetaBar\(\{ viewKey: String\(message\.seq\)/)
+  // 不再有卡片外那层 width('100%') 的 meta 包装：meta 直接在卡片内容里。
+  assert.doesNotMatch(chat, /Column\(\) \{\s*MessageMetaBar/)
+  // 布局：确定宽度只在最外层 Column 给一次——助手 96%、用户 auto；卡片 100%，
+  // 卡内 meta 也取 100%（卡内容宽），不再出现卡片/meta 各自按不同基准解析而溢出卡片。
   assert.match(page, /\.width\(message\.user \? 'auto' : '96%'\)/)
   assert.match(page, /\.width\(message\.user \? 'auto' : '100%'\)/)
   assert.match(page, /\.constraintSize\(\{ maxWidth: message\.user \? '90%' : '100%' \}\)/)
-  assert.match(page, /Column\(\) \{\s*MessageMetaBar\([\s\S]{0,240}?\.width\('100%'\)\.alignItems\(HorizontalAlign\.Start\)/)
   assert.equal((page.match(/\.width\(message\.user \? 'auto' : '96%'\)/g) || []).length, 1,
     'assistant definite width must be set once, on the outer Column')
   assert.equal((page.match(/\.width\(message\.user \? 'auto' : '100%'\)/g) || []).length, 1,

@@ -6577,9 +6577,15 @@ struct Index {
               .backgroundColor(message.user ? palette(this.paletteId).accentLine : palette(this.paletteId).accentSoft)
               .onClick(() => this.openTurnChanges(this.changesByReply.get(message.seq) ?? 0))
           }
+          // 逐条助手消息的紧凑 meta（复制本条 / 单条用量 / 单条时间）：放在卡片内容末尾，
+          // 卡片已是确定宽度，meta 取 100% 就是卡片内容宽，时间右对齐不会越出卡片圆角。
+          if (!message.user) {
+            MessageMetaBar({ viewKey: String(message.seq), text: message.text, time: message.time,
+              usage: message.usage })
+          }
         }.alignItems(HorizontalAlign.Start)
-          // 卡片吃满外层列：助手消息的确定宽度只在最外层 Column 给一次（96%），
-          // 卡片内的 ToolCallRow 与卡下 MessageMetaBar 都按同一个确定基准取 100%。
+          // 卡片吃满外层列：助手消息的确定宽度只在最外层 Column 给一次（96%）；
+          // 卡片内的 ToolCallRow 与卡片末尾的 MessageMetaBar 都按卡片内容宽取 100%。
           // 用户气泡保持内容宽度（auto），不因这里的 100% 被撑成满宽。
           .width(message.user ? 'auto' : '100%')
           .constraintSize({ maxWidth: message.user ? '90%' : '100%' })
@@ -6595,14 +6601,6 @@ struct Index {
         // 唯一的确定宽度：助手 96%（外层 Row 是满宽，因此 96% 有确定基准），用户 auto。
         .width(message.user ? 'auto' : '96%')
         .constraintSize({ maxWidth: '96%' })
-        // 逐条助手消息的紧凑 meta（复制本条 / 单条用量 / 单条时间），样式对齐回合结束条。
-        // meta 与外层列同宽、卡片也是 100%，所以时间右对齐严格落在卡片宽度内。
-        if (!message.user) {
-          Column() {
-            MessageMetaBar({ viewKey: String(message.seq), text: message.text, time: message.time,
-              usage: message.usage })
-          }.width('100%').alignItems(HorizontalAlign.Start)
-        }
     }.width('100%').justifyContent(message.user ? FlexAlign.End : FlexAlign.Start)
       .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut }))
   }
