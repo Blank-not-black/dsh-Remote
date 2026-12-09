@@ -232,3 +232,76 @@ test('zip export, fork receipt, continuation and slash prompts are cards with ch
   assert.doesNotMatch(prompts, /\bButton\(/)
   assert.doesNotMatch(prompts, /\$r\('app\.color\.danger'\)/, 'the prompt colours come from palette() too')
 })
+
+test('the fork confirmation is a UiSheet instead of a full page', () => {
+  const fork = section(page, '  private forkConfirmation()', '  private forkStatus()')
+  // 贴底 sheet：标题、auto 上限 62%、关闭 id 与收起回调；内容不再占整页。
+  assert.match(fork, /UiSheet\(\{ viewId: 'fork_confirmation', title: '从此处分支', heightMode: 'max62',/)
+  assert.match(fork, /closeControlId: 'close_fork_confirmation'/)
+  assert.match(fork, /onClose: \(\) => this\.closeForkChoice\(\)/)
+  assert.doesNotMatch(fork, /\.height\('100%'\)/, 'the sheet stays content-sized with a 62% cap')
+  assert.doesNotMatch(fork, /\bButton\(/, 'fork actions are UiChip / UiPrimaryButton, not bare buttons')
+  // 会话名 13 ink、要点 12 muted；摘要保留原来的 5 行上限。
+  assert.match(fork, /this\.pendingSessionTitle\(this\.active\.sessionId\)[\s\S]{0,80}?\.fontSize\(13\)/)
+  assert.match(fork, /新会话包含截至所选回合的历史[\s\S]{0,120}?\.fontSize\(12\)/)
+  assert.match(fork, /maxLines\(5\)/)
+  // 既有 id、回调与文案不变。
+  for (const id of ['fork_confirmation', 'cancel_fork', 'confirm_fork', 'close_fork_confirmation']) {
+    assert.ok(fork.includes(id), `${id} must stay on the fork confirmation`)
+  }
+  assert.match(fork, /UiChip\(\{ label: '取消'/)
+  assert.match(fork, /UiPrimaryButton\(\{ label: '创建分支'/)
+  assert.match(fork, /this\.submitFork\(\)/)
+  assert.match(fork, /this\.closeForkChoice\(\)/)
+  // 不再占用 mainPage 的整页路由，与其它 sheet 一样由 build() 同层挂载。
+  const route = section(page, '  private mainPage()', '  build()')
+  assert.doesNotMatch(route, /forkConfirmation|forkChoice/)
+  assert.match(section(page, '  build()'), /if \(this\.forkChoice\) this\.forkConfirmation\(\)/)
+})
+
+test('slash suggestions are a v8 floating list capped at six rows', () => {
+  const slash = section(page, '  private slashSuggestions()', '  private zipExportStatus()')
+  // 浮层：surface + 1px line + 圆角 14 + 阴影（不再用列表式裸按钮/整块磨砂面板）。
+  assert.match(slash, /\.borderRadius\(14\)\.backgroundColor\(palette\(this\.paletteId\)\.surface\)/)
+  assert.match(slash, /\.border\(\{ width: 1, color: palette\(this\.paletteId\)\.line \}\)/)
+  assert.match(slash, /\.shadow\(\{ radius: 14, color: palette\(this\.paletteId\)\.shadow/)
+  assert.doesNotMatch(slash, /backgroundBlurStyle/, 'the popover is an opaque v8 layer, not the old glass list')
+  assert.match(slash, /\.id\('slash_suggestions'\)/)
+  // 行高原 44–48、命令 13/600 ink、描述 11 muted 单行、按压 panel2。
+  assert.match(slash, /\.height\(46\)/)
+  assert.match(slash, /Text\(item\.name\)[\s\S]{0,80}?\.fontSize\(13\)\.fontWeight\(600\)/)
+  assert.match(slash, /fontColor\(palette\(this\.paletteId\)\.muted\)\.maxLines\(1\)/)
+  assert.match(slash, /palette\(this\.paletteId\)\.panel2/)
+  // 最多 6 条 + 底部「N 条匹配」。
+  assert.match(slash, /\.slice\(0, 6\)/)
+  assert.match(slash, /this\.visibleSlashRows\(\)\.length \+ ' 条匹配'/)
+  // 既有 id 与回填行为不变；重试不再用系统默认按钮。
+  assert.match(slash, /'slash_option_' \+ item\.name/)
+  assert.match(slash, /this\.draft = '\/' \+ item\.name \+ ' '/)
+  assert.match(slash, /this\.slashPanel = false;/)
+  assert.match(slash, /UiChip\(\{ label: '重试'/)
+  assert.doesNotMatch(slash, /Button\('重试读取主机命令'\)/)
+})
+
+test('the remaining bare prompts and attachment rows use v8 containers', () => {
+  // 较早消息：32 高 chip，不再用玻璃底系统按钮。
+  assert.match(page, /UiChip\(\{ label: '较早消息'/)
+  assert.match(page, /isEnabled: !this\.loading/)
+  assert.doesNotMatch(page, /Button\('较早消息'\)/)
+
+  // 已选图片/附件：bg2 + 1px line + radius 12 的行内卡片，移除动作是 32 高危险 chip
+  // （errorSoft 底 + errorLine 描边 + error 字），id 全部保留。
+  const draft = section(page, '          ForEach(this.draftImages', '          Row({ space: 6 }) {')
+  assert.match(draft, /\.backgroundColor\(palette\(this\.paletteId\)\.bg2\)/)
+  assert.match(draft, /\.border\(\{ width: 1, color: palette\(this\.paletteId\)\.line \}\)/)
+  assert.match(draft, /\.borderRadius\(12\)/)
+  assert.match(draft, /palette\(this\.paletteId\)\.errorSoft/)
+  assert.match(draft, /palette\(this\.paletteId\)\.errorLine/)
+  assert.match(draft, /\.height\(32\)/)
+  for (const id of ['draft_image_', 'remove_draft_image_', 'draft_file_', 'remove_draft_file_']) {
+    assert.ok(draft.includes(id), `${id} must stay on the attachment row`)
+  }
+
+  // 文件页空态主操作用 46 高 accent 主按钮（setupPrimary），不再用系统默认按钮。
+  assert.match(page, /this\.setupPrimary\(\(\) => '返回会话', 'files_entry_back',/)
+})
