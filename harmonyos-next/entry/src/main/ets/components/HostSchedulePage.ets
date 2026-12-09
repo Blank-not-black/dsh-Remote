@@ -1,9 +1,10 @@
+import { LengthMetrics } from '@kit.ArkUI';
 import { Gateway, GatewayError } from '../services/Gateway';
 import { ScheduleChoice, ScheduleDelivery, ScheduleEdit, ScheduleOutcome, SchedulePatch, ScheduleReference,
   ScheduleTask, deliveryStatus, scheduleDraft, scheduleRules, scheduleStatus, scheduleTargets } from '../services/HostSchedule';
 import { ScheduleEditor } from './ScheduleEditor';
-import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiChip, UiGroupHead, UiIconButton, UiPageHead } from './UiKit';
+import { FONT, PALETTE_KEY, SPACE, palette } from '../services/Appearance';
+import { UiChip, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton } from './UiKit';
 
 const PAGE_SIZE: number = 15;
 type ScheduleAction = 'run' | 'toggle' | 'delete';
@@ -399,36 +400,95 @@ export struct HostSchedulePage {
     return task.kind === 'after' || task.kind === 'every' ? value + ' 秒' : value;
   }
 
+  // 行内危险 chip（删除）：errorSoft 底 + errorLine 描边 + error 字，32 高、圆角 9；不做红色实心块。
+  // 1px 描边必须画在外层容器：内层 Button 同时设 border + borderRadius 时，外层 clip(true) 会在
+  // 四个圆角处把描边裁成断框（docs/harmonyos-ui-parity.md §4.5）。
+  @Builder
+  private dangerChip(label: string, controlId: string, enabled: () => boolean, action: () => void) {
+    Column() {
+      Button(label)
+        .type(ButtonType.Normal)
+        .height('100%')
+        .padding({ left: SPACE.md, right: SPACE.md })
+        .backgroundColor(Color.Transparent)
+        .fontSize(FONT.button)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(palette(this.paletteId).error)
+        .enabled(enabled())
+        .id(controlId)
+        .onClick(action)
+    }
+    .height(32)
+    .backgroundColor(palette(this.paletteId).errorSoft)
+    .border({ width: 1, color: palette(this.paletteId).errorLine })
+    .borderRadius(9)
+    .clip(true)
+    .opacity(enabled() ? 1 : 0.45)
+  }
+
+  // 面板里的危险主操作（确认删除）：与 UiPrimaryButton 同尺寸，但用 errorSoft/errorLine/error 语义色。
+  @Builder
+  private dangerPrimary(label: string, controlId: string, enabled: () => boolean, action: () => void) {
+    Column() {
+      Button(label)
+        .type(ButtonType.Normal)
+        .width('100%')
+        .height('100%')
+        .padding({ left: SPACE.lg, right: SPACE.lg })
+        .backgroundColor(Color.Transparent)
+        .fontSize(FONT.title)
+        .fontWeight(600)
+        .fontColor(palette(this.paletteId).error)
+        .enabled(enabled())
+        .id(controlId)
+        .onClick(action)
+    }
+    .layoutWeight(1)
+    .height(44)
+    .backgroundColor(palette(this.paletteId).errorSoft)
+    .border({ width: 1, color: palette(this.paletteId).errorLine })
+    .borderRadius(12)
+    .clip(true)
+    .opacity(enabled() ? 1 : 0.45)
+  }
+
   @Builder
   private taskRow(task: ScheduleTask, index: number) {
     Column({ space: 8 }) {
       Text(task.title).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
       Text(scheduleStatus(task.status) + ' · ' + (scheduleRules.find(row => row.value === task.kind)?.label ?? task.kind ?? ''))
-        .fontSize(14).fontColor(palette(this.paletteId).muted)
+        .fontSize(FONT.body).fontColor(palette(this.paletteId).muted)
       if (task.status === 'active' && task.scheduledAt) {
-        Text('下次触发 ' + this.time(task.scheduledAt) + '（本机时间）').fontSize(13).fontColor(palette(this.paletteId).muted)
+        Text('下次触发 ' + this.time(task.scheduledAt) + '（本机时间）').fontSize(FONT.meta)
+          .fontColor(palette(this.paletteId).muted)
       }
-      Text(this.target(task)).fontSize(13).fontColor(palette(this.paletteId).muted).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+      Text(this.target(task)).fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
       if (task.prompt) {
-        Text(task.prompt).fontSize(14).fontColor(palette(this.paletteId).ink).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(task.prompt).fontSize(FONT.body).fontColor(palette(this.paletteId).ink).maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
-      Flex({ wrap: FlexWrap.Wrap }) {
-        Button('详情').id('schedule_detail_' + task.id).type(ButtonType.Normal).enabled(!this.busy)
-          .onClick(() => { void this.openDetails(task.id); })
-        Button('投递历史').id('schedule_history_' + task.id).type(ButtonType.Normal).enabled(!this.busy)
-          .onClick(() => { void this.readHistory(task, true); })
-        Button('编辑').id('edit_schedule_' + task.id).type(ButtonType.Normal).enabled(this.canWrite())
-          .onClick(() => { void this.openEditor(task); })
-        Button('立即运行').id('run_schedule_' + task.id).type(ButtonType.Normal)
-          .enabled(this.canWrite() && task.executionActive !== true).onClick(() => this.action(task, 'run'))
+      Flex({ wrap: FlexWrap.Wrap,
+        space: { main: LengthMetrics.vp(SPACE.sm), cross: LengthMetrics.vp(SPACE.sm) } }) {
+        UiChip({ label: '详情', viewId: 'schedule_detail_' + task.id, isEnabled: !this.busy,
+          onTap: () => { void this.openDetails(task.id); } }).id('schedule_detail_' + task.id)
+        UiChip({ label: '投递历史', viewId: 'schedule_history_' + task.id, isEnabled: !this.busy,
+          onTap: () => { void this.readHistory(task, true); } }).id('schedule_history_' + task.id)
+        UiChip({ label: '编辑', viewId: 'edit_schedule_' + task.id, isEnabled: this.canWrite(),
+          onTap: () => { void this.openEditor(task); } }).id('edit_schedule_' + task.id)
+        // 立即运行是这一行里唯一的强调动作：实心 accent 主按钮（44 高、圆角 12、onAccent 字）。
+        UiPrimaryButton({ label: '立即运行', viewId: 'run_schedule_' + task.id,
+          isEnabled: this.canWrite() && task.executionActive !== true,
+          onTap: () => this.action(task, 'run') }).id('run_schedule_' + task.id)
         if (task.status === 'active' || task.status === 'paused') {
-          Button(task.status === 'active' ? '暂停' : '恢复').id('toggle_schedule_' + task.id).type(ButtonType.Normal)
-            .enabled(this.canWrite()).onClick(() => this.action(task, 'toggle'))
+          UiChip({ label: task.status === 'active' ? '暂停' : '恢复', viewId: 'toggle_schedule_' + task.id,
+            isEnabled: this.canWrite(), onTap: () => this.action(task, 'toggle') }).id('toggle_schedule_' + task.id)
         }
-        Button('删除').id('delete_schedule_' + task.id).type(ButtonType.Normal).enabled(this.canWrite())
-          .onClick(() => this.action(task, 'delete'))
+        this.dangerChip('删除', 'delete_schedule_' + task.id, () => this.canWrite(),
+          () => this.action(task, 'delete'))
       }.width('100%')
     }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      .constraintSize({ minHeight: 56 })
       .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
       .alignItems(HorizontalAlign.Start)
   }
@@ -436,31 +496,35 @@ export struct HostSchedulePage {
   @Builder
   private details(task: ScheduleTask) {
     Scroll() {
-      Column({ space: 14 }) {
-        Text(task.title).fontSize(21).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
+      Column({ space: SPACE.md }) {
+        Text(task.title).fontSize(FONT.title).fontWeight(600).fontColor(palette(this.paletteId).ink)
         Text(scheduleStatus(task.status) + ' · ' + (scheduleRules.find(row => row.value === task.kind)?.label ?? task.kind ?? ''))
-          .fontSize(15).fontColor(palette(this.paletteId).muted)
-        Text(this.rule(task)).id('schedule_detail_rule').fontSize(15).fontColor(palette(this.paletteId).ink)
+          .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+        Text(this.rule(task)).id('schedule_detail_rule').fontSize(FONT.body).fontColor(palette(this.paletteId).ink)
         if (task.weekdays?.length) {
-          Text('星期 ' + task.weekdays?.join('、')).fontSize(15).fontColor(palette(this.paletteId).muted)
+          Text('星期 ' + task.weekdays?.join('、')).fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
         }
         if (task.timeZone) {
-          Text(task.timeZone).fontSize(15).fontColor(palette(this.paletteId).muted)
+          Text(task.timeZone).fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
         }
         if (task.status === 'active' && task.scheduledAt) {
-          Text('下次触发 ' + this.time(task.scheduledAt) + '（本机时间）').fontSize(14).fontColor(palette(this.paletteId).muted)
+          Text('下次触发 ' + this.time(task.scheduledAt) + '（本机时间）').fontSize(FONT.meta)
+            .fontColor(palette(this.paletteId).muted)
         }
-        Text(this.target(task)).fontSize(15).fontColor(palette(this.paletteId).muted)
-        Text('任务内容').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
-        Text(task.prompt ?? '').id('schedule_detail_prompt').fontSize(16).fontColor(palette(this.paletteId).ink)
+        Text(this.target(task)).fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+        Text('任务内容').fontSize(FONT.title).fontWeight(600).fontColor(palette(this.paletteId).ink)
+        Text(task.prompt ?? '').id('schedule_detail_prompt').fontSize(FONT.title).fontColor(palette(this.paletteId).ink)
           .copyOption(CopyOptions.LocalDevice)
-        Row({ space: 8 }) {
-          Button('投递历史').id('schedule_detail_history').type(ButtonType.Normal).enabled(!this.busy)
-            .onClick(() => { void this.readHistory(task, true); })
-          Button('编辑').id('schedule_detail_edit').type(ButtonType.Normal).enabled(this.canWrite())
-            .onClick(() => { void this.openEditor(task); })
+        Row({ space: SPACE.sm }) {
+          UiChip({ label: '投递历史', viewId: 'schedule_detail_history', isEnabled: !this.busy,
+            onTap: () => { void this.readHistory(task, true); } }).id('schedule_detail_history')
+          UiChip({ label: '编辑', viewId: 'schedule_detail_edit', isEnabled: this.canWrite(),
+            onTap: () => { void this.openEditor(task); } }).id('schedule_detail_edit')
         }.width('100%')
-      }.width('100%').padding(14).alignItems(HorizontalAlign.Start).backgroundColor(palette(this.paletteId).surface).borderRadius(palette(this.paletteId).radius).border({ width: 1, color: palette(this.paletteId).line })
+      }.width('100%').padding(SPACE.xl).alignItems(HorizontalAlign.Start)
+        .backgroundColor(palette(this.paletteId).surface)
+        .borderRadius(18)
+        .border({ width: 1, color: palette(this.paletteId).line })
     }.width('100%').layoutWeight(1).align(Alignment.Top)
   }
 
@@ -485,66 +549,104 @@ export struct HostSchedulePage {
       .border({ width: 1, color: palette(this.paletteId).line })
       .clip(true)
     if (this.total > PAGE_SIZE) {
-      Row({ space: 8 }) {
-        Button('上一页').id('schedule_prev').type(ButtonType.Normal).enabled(!this.loading && !this.busy && this.pageOffset > 0)
-          .onClick(() => { void this.loadList(this.pageOffset - PAGE_SIZE); })
-        Text(String(this.pageOffset / PAGE_SIZE + 1) + ' / ' + Math.ceil(this.total / PAGE_SIZE)).fontColor(palette(this.paletteId).muted)
-        Button('下一页').id('schedule_next').type(ButtonType.Normal)
-          .enabled(!this.loading && !this.busy && this.pageOffset + PAGE_SIZE < this.total)
-          .onClick(() => { void this.loadList(this.pageOffset + PAGE_SIZE); })
-      }.width('100%')
+      Row({ space: SPACE.sm }) {
+        UiChip({ label: '上一页', viewId: 'schedule_prev',
+          isEnabled: !this.loading && !this.busy && this.pageOffset > 0,
+          onTap: () => { void this.loadList(this.pageOffset - PAGE_SIZE); } }).id('schedule_prev')
+        Text(String(this.pageOffset / PAGE_SIZE + 1) + ' / ' + Math.ceil(this.total / PAGE_SIZE))
+          .fontSize(FONT.body).fontColor(palette(this.paletteId).muted)
+        UiChip({ label: '下一页', viewId: 'schedule_next',
+          isEnabled: !this.loading && !this.busy && this.pageOffset + PAGE_SIZE < this.total,
+          onTap: () => { void this.loadList(this.pageOffset + PAGE_SIZE); } }).id('schedule_next')
+      }.width('100%').alignItems(VerticalAlign.Center)
     }
   }
 
   @Builder
   private history() {
-    Text(this.historyTask?.title ?? '').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
-    Text('投递表示消息已写入会话收件箱。').fontSize(14).fontColor(palette(this.paletteId).muted)
+    Text(this.historyTask?.title ?? '').fontSize(FONT.title).fontWeight(600).fontColor(palette(this.paletteId).ink)
+    Text('投递表示消息已写入会话收件箱。').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
     if (this.historyError || this.historyPartial) {
-      Text(this.historyError || '更早的记录已清理或不可用。').fontSize(14).fontColor(palette(this.paletteId).muted)
+      Text(this.historyError || '更早的记录已清理或不可用。').fontSize(FONT.meta)
+        .fontColor(palette(this.paletteId).muted)
     }
     if (this.historyBusy) {
-      Text('正在读取投递记录…').fontSize(14).fontColor(palette(this.paletteId).muted)
+      Text('正在读取投递记录…').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
     } else if (this.deliveries.length === 0 && !this.historyError) {
-      Text('暂无已保存的投递记录。').fontSize(14).fontColor(palette(this.paletteId).muted)
+      Text('暂无已保存的投递记录。').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
     }
-    List({ space: 8 }) {
-      ForEach(this.deliveries, (row: DeliveryRow) => {
-        ListItem() {
-          Column({ space: 8 }) {
-            Text(deliveryStatus(row.state)).id('schedule_execution_' + row.record.messageId)
-              .fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
-            Text('计划 ' + this.time(row.record.scheduledAt) + '\n投递 ' + this.time(row.record.deliveredAt))
-              .fontSize(13).fontColor(palette(this.paletteId).muted)
-            if (typeof row.record.prompt === 'string') {
-              Text(row.record.prompt).fontSize(14).fontColor(palette(this.paletteId).ink).copyOption(CopyOptions.LocalDevice)
-            }
-            Row({ space: 8 }) {
-              Button('核对执行').id('check_delivery_' + row.record.messageId).type(ButtonType.Normal)
-                .enabled(!!row.record.targetSessionId && row.state !== 'checking').onClick(() => { void this.checkDelivery(row); })
-              Button('打开会话').id('open_delivery_' + row.record.messageId).type(ButtonType.Normal)
-                .enabled(!!row.record.targetSessionId && !this.busy).onClick(() => this.onOpenSession(row.record.targetSessionId ?? ''))
-            }.width('100%')
-          }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
-        }
-      }, (row: DeliveryRow) => row.record.messageId + ':' + row.state)
-    }.width('100%').layoutWeight(1)
+    Column() {
+      List() {
+        ForEach(this.deliveries, (row: DeliveryRow, index: number) => {
+          ListItem() {
+            Column({ space: SPACE.sm }) {
+              Text(deliveryStatus(row.state)).id('schedule_execution_' + row.record.messageId)
+                .fontSize(FONT.title).fontWeight(600).fontColor(palette(this.paletteId).ink)
+              Text('计划 ' + this.time(row.record.scheduledAt) + '\n投递 ' + this.time(row.record.deliveredAt))
+                .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+              if (typeof row.record.prompt === 'string') {
+                Text(row.record.prompt).fontSize(FONT.body).fontColor(palette(this.paletteId).ink)
+                  .copyOption(CopyOptions.LocalDevice)
+              }
+              Row({ space: SPACE.sm }) {
+                UiChip({ label: '核对执行', viewId: 'check_delivery_' + row.record.messageId,
+                  isEnabled: !!row.record.targetSessionId && row.state !== 'checking',
+                  onTap: () => { void this.checkDelivery(row); } })
+                  .id('check_delivery_' + row.record.messageId)
+                UiChip({ label: '打开会话', viewId: 'open_delivery_' + row.record.messageId,
+                  isEnabled: !!row.record.targetSessionId && !this.busy,
+                  onTap: () => this.onOpenSession(row.record.targetSessionId ?? '') })
+                  .id('open_delivery_' + row.record.messageId)
+              }.width('100%')
+            }.width('100%').alignItems(HorizontalAlign.Start)
+              .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+              .constraintSize({ minHeight: 56 })
+              .border({ width: { top: index === 0 ? 0 : 1 }, color: palette(this.paletteId).line })
+          }
+        }, (row: DeliveryRow) => row.record.messageId + ':' + row.state)
+      }.width('100%').layoutWeight(1)
+    }
+    .width('100%').layoutWeight(1)
+    .borderRadius(16)
+    .backgroundColor(palette(this.paletteId).surface)
+    .border({ width: 1, color: palette(this.paletteId).line })
+    .clip(true)
     if (this.earlier) {
-      Button('加载更早记录').id('schedule_history_more').type(ButtonType.Normal).enabled(!this.historyBusy)
-        .onClick(() => { if (this.historyTask) void this.readHistory(this.historyTask, false); })
+      Row() {
+        UiChip({ label: '加载更早记录', viewId: 'schedule_history_more', isEnabled: !this.historyBusy,
+          onTap: () => { if (this.historyTask) void this.readHistory(this.historyTask, false); } })
+          .id('schedule_history_more')
+      }.width('100%')
     }
   }
 
+  // 确认面板：bg2 底 + 1px line + 圆角 18，标题 15/600、说明 12 muted；
+  // 底部一行是主操作（投递 accent 实心 / 删除 errorSoft）吃满剩余宽度 + 取消 chip。
   @Builder
   private confirm() {
-    Text(this.confirmation?.task.title ?? '').fontSize(19).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink)
-    Text(this.confirmation?.action === 'delete' ? '删除任务及其保存的投递记录。已投递的会话消息会保留。' :
-      '请求主机立即向任务目标投递一次。').fontSize(15).fontColor(palette(this.paletteId).muted)
-    Row({ space: 8 }) {
-      Button('取消').id('cancel_schedule_action').type(ButtonType.Normal).onClick(() => this.confirmation = undefined)
-      Button(this.confirmation?.action === 'delete' ? '确认删除' : '确认投递').id('confirm_schedule_action')
-        .backgroundColor(palette(this.paletteId).accent).enabled(this.canWrite()).onClick(() => this.confirmAction())
+    Column({ space: SPACE.md }) {
+      Text(this.confirmation?.task.title ?? '').fontSize(FONT.title).fontWeight(600)
+        .fontColor(palette(this.paletteId).ink).width('100%')
+      Text(this.confirmation?.action === 'delete' ? '删除任务及其保存的投递记录。已投递的会话消息会保留。' :
+        '请求主机立即向任务目标投递一次。').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+        .width('100%')
+      Row({ space: SPACE.sm }) {
+        if (this.confirmation?.action === 'delete') {
+          this.dangerPrimary('确认删除', 'confirm_schedule_action', () => this.canWrite(),
+            () => this.confirmAction())
+        } else {
+          UiPrimaryButton({ label: '确认投递', viewId: 'confirm_schedule_action',
+            isEnabled: this.canWrite(), onTap: () => this.confirmAction() })
+            .layoutWeight(1).id('confirm_schedule_action')
+        }
+        UiChip({ label: '取消', viewId: 'cancel_schedule_action',
+          onTap: () => this.confirmation = undefined }).id('cancel_schedule_action')
+      }.width('100%').alignItems(VerticalAlign.Center)
     }
+    .width('100%').alignItems(HorizontalAlign.Start).padding(SPACE.xl)
+    .backgroundColor(palette(this.paletteId).bg2)
+    .border({ width: 1, color: palette(this.paletteId).line })
+    .borderRadius(18)
   }
 
   build() {
@@ -568,8 +670,11 @@ export struct HostSchedulePage {
       if (this.reference) {
         Text('有一次提交待核对。').id('schedule_pending').fontSize(14).fontColor(palette(this.paletteId).muted)
         if (this.allowRelease) {
-          Button('已核对主机状态').id('release_schedule').type(ButtonType.Normal).enabled(!this.loading && !this.busy)
-            .onClick(() => { void this.release(); })
+          Row() {
+            UiChip({ label: '已核对主机状态', viewId: 'release_schedule',
+              isEnabled: !this.loading && !this.busy, onTap: () => { void this.release(); } })
+              .id('release_schedule')
+          }.width('100%')
         }
       } else if (this.loaded && (!this.checkpointReady || this.writable !== true)) {
         Text(!this.checkpointReady ? '设备暂时无法保存操作回执，仅可查看。' :
@@ -589,8 +694,8 @@ export struct HostSchedulePage {
         this.details(this.detailsTask)
       } else {
         Text('由 DSH 主机调度。关闭应用后，运行中的主机会继续调度。').fontSize(14).fontColor(palette(this.paletteId).muted)
-        Button('新建任务').id('create_schedule').backgroundColor(palette(this.paletteId).accent).enabled(this.canWrite())
-          .onClick(() => { void this.openEditor(); })
+        UiPrimaryButton({ label: '新建任务', viewId: 'create_schedule', isEnabled: this.canWrite(),
+          onTap: () => { void this.openEditor(); } }).width('100%').id('create_schedule')
         this.catalog()
       }
     }.id('host_schedule').width('100%').height('100%').constraintSize({ maxWidth: 760 })
