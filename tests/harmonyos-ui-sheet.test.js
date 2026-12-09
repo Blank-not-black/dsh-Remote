@@ -270,6 +270,9 @@ test('slash suggestions are a v8 floating list capped at six rows', () => {
   // 行高原 44–48、命令 13/600 ink、描述 11 muted 单行、按压 panel2。
   assert.match(slash, /\.height\(46\)/)
   assert.match(slash, /Text\(item\.name\)[\s\S]{0,80}?\.fontSize\(13\)\.fontWeight\(600\)/)
+  // 命令名不参与弹性挤压（最小 96vp）；长参数/签名由 hint 自己 layoutWeight + 省略号收口。
+  assert.match(slash, /Text\(item\.name\)[\s\S]{0,300}?\.constraintSize\(\{ minWidth: 96 \}\)/)
+  assert.match(slash, /Text\(item\.hint\)[\s\S]{0,120}?\.layoutWeight\(1\)\.maxLines\(1\)/)
   assert.match(slash, /fontColor\(palette\(this\.paletteId\)\.muted\)\.maxLines\(1\)/)
   assert.match(slash, /palette\(this\.paletteId\)\.panel2/)
   // 最多 6 条 + 底部「N 条匹配」。

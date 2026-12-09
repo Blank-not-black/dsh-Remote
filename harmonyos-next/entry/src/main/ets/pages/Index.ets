@@ -6407,11 +6407,13 @@ struct Index {
                   .width(14).textAlign(TextAlign.Center)
                 Column({ space: 1 }) {
                   Row({ space: 6 }) {
+                    // 命令名优先：不参与弹性挤压，至少 96vp；长签名交给 hint 截断。
                     Text(item.name).fontSize(13).fontWeight(600).fontColor(palette(this.paletteId).ink)
-                      .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                      .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .constraintSize({ minWidth: 96 })
                     if (item.hint !== '') {
                       Text(item.hint).fontSize(11).fontColor(palette(this.paletteId).muted)
-                        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                     }
                   }.width('100%')
                   if (item.description || item.skill) {
