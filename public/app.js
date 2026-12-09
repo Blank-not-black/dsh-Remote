@@ -2410,11 +2410,18 @@ function updatePendingBadge() {
 }
 
 /* ---------------- 工作台与归档会话 ---------------- */
+const wbPathKeyCache = new Map()
 function wbPathKey(p) {
-  let value = String(p || '').replace(/\\/g, '/').replace(/\/+/g, '/')
+  const raw = String(p || '')
+  const cached = wbPathKeyCache.get(raw)
+  if (cached !== undefined) return cached
+  let value = raw.replace(/\\/g, '/').replace(/\/+/g, '/')
   if (value.length > 1) value = value.replace(/\/+$/, '')
   const windows = /^[A-Za-z]:\//.test(value) || /Windows/i.test(navigator.platform || navigator.userAgent || '')
-  return windows ? value.toLowerCase() : value
+  const result = windows ? value.toLowerCase() : value
+  if (wbPathKeyCache.size >= 4000) wbPathKeyCache.clear()
+  wbPathKeyCache.set(raw, result)
+  return result
 }
 function wbBaseName(p) {
   const value = String(p || '').replace(/[\\/]+$/, '')
@@ -2817,7 +2824,12 @@ function renderSessions() {
   }
   const divider = archived.length ? `<button class="archived-toggle" type="button" data-archived-toggle>${esc(showArchived ? t('wb.archivedShown') : t('wb.archivedHidden'))}</button>` : ''
   const rows = renderItems(main) + divider + (showArchived ? renderItems(archived) : '')
-  const renderList = () => { list.innerHTML = rows || `<div class="empty">${esc(t('home.empty'))}</div>` }
+  const renderList = () => {
+    const html = rows || `<div class="empty">${esc(t('home.empty'))}</div>`
+    if (list.__renderedHtml === html) return
+    list.__renderedHtml = html
+    list.innerHTML = html
+  }
   if (window.DshMotion?.relayout) window.DshMotion.relayout(list, '.session-swipe', renderList)
   else renderList()
   window.DshMotion?.bindLongPressReorder(list, '.session-workspace-group', {
