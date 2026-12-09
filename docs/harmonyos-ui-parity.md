@@ -123,7 +123,10 @@ navInk/navAccent/navSelection/line。需补齐 Web 端同义的派生值（全�
 - [x] 设置/关于/缓存等整页：页头 `UiPageHead`（24/700 + 返回 `UiIconButton` + 右侧动作 chip）；内容按 `UiGroupHead` + `UiGroup` + `UiRow` 分组，行内图标块 + 标题/描述 + `›`，行间 1px line；表单/输入框仍按 §2.1（44 高、圆角 12、surface+line）保留。已覆盖：`AppAboutPage`、`CacheCleanupPage`、`ConnectionStatusPage`、`UsageStatsPage`、`InsightsPage`、`ModelProvidersPage`、`PluginCenterPage`、`CommunityPage`、`SessionSearchPage`、`AppearancePage`；会话操作面板与回合改动列表也改用同一套行，不再每行一张大卡片。
 - [x] 侧栏「设置」面板：三组 `UiGroupHead` + `UiGroup` + `UiRow`（title/hint/id 沿用 `SIDEBAR_GROUPS`，点击走 `openSidebarEntry`，可用性沿用 `sidebarEntryUsable`），替换原先的每行一卡。
 - [x] 会话队列页（`components/SessionQueuePage.ets`）：`UiPageHead`（`队列` + 「暂无待发送消息 / N 条」副标题 + 34×34 刷新 icon）+ `UiGroupHead`/`UiGroup` 分组（按 placement：待发送 / 已插队 / 主机上下文 · 只读，只给有行的组出组头），行为 36×36 图标块（clock / bolt / doc_text）+ 12 muted 位置标签 + 15 ink 正文（3 行，超长「展开正文」chip）+ 12 muted 附件 + 行内 `插队`（意味着强调）/`编辑`/`移除`（error 字）chip；空态居中 12 muted + `返回对话`；插队确认、编辑、移除确认放列表下方底部面板（`bg2` + 1px line + radius 18）。逻辑与 id 全保留。
-- [ ] 弹层（选择器/确认/预览）统一：底部 sheet 上圆角 20、`bg2`、把手 38×4、阴影；居中弹窗 overlay 66% + 轻模糊、卡片 max 460/82vh。已做对话页「+」附件 sheet 与语音输入 sheet；其余选择器/确认/预览仍是各自的老写法。
+- [x] 页内动作按钮 v8 化（页面壳不动，只换控件）：插件中心（分段 tab、详情/停用/启用/卸载、批量更新、运行状态、市场搜索/加载更多、8 个面板）、自动化（新建任务、详情/投递历史/编辑/立即运行/暂停/恢复/删除、翻页、确认面板）、模型提供方（编辑、删除、档位增删、获取/添加模型、保存面板）、目标页（新建/暂停/恢复/修改/完成/清除 + 确认面板）、工作区管理（登记/改名/上移下移/移除登记 + 会话排序）、子代理（查看记录/下一级/中断 + 确认面板）、会话操作（核对/确认）、文件页（取消上传/重试清理/重试）。统一为：主操作 44–46 高 `accent` 填充；次级 32 高 `surface`/`bg2` + 1px line + radius 9 + `accentText`；危险 `errorSoft` + `errorLine` + `error` 字；面板 `bg2`/`surface` + 1px line + radius 16–18。id、文案、可用性判据、回调全部不变。
+- [x] 通用底部 sheet `UiSheet`（`components/UiKit.ets`）：overlay 遮罩 + 贴底容器（上圆角 20、`bg2`、顶部 1px line、阴影、把手 38×4、标题 15/600、34×34 关闭、200ms 上滑/淡入），`heightMode: auto|max62`，内容自适应、不占整页。已用于「+」附件、语音输入与**新建会话**（原整页表单改成 sheet，工作区/预设列表在 sheet 内滚动，底部「取消」chip + 满宽主按钮）。
+- [x] 其余整页/裸弹窗：待处理请求（`UiPageHead` + 每请求一张卡片：类型 chip、会话名 15/600、摘要 13、底部处理/会话 chip）、通知与后台（`UiPageHead` + 通知/离线推送/峰谷提醒三组 `UiGroup`/`UiRow`，行尾 32 高 chip）、图片查看器（canvas 底 + 顶部浮动条：返回 icon + 文件名 + 关闭 icon）、ZIP/分支回执/续接/斜杠确认等提示块（`bg2` + 1px line + radius 12 卡片 + 32 高动作 chip）。`forkConfirmation()`（「从此处分支」整页）与斜杠建议列表仍未改。
+- [ ] 弹层（选择器/确认/预览）统一：`UiSheet` 已覆盖附件/语音/新建会话；其余居中确认弹窗仍是各自的老写法（`forkConfirmation`、斜杠建议、部分删除确认）。
 
 ### 4.4 文件页（新版）
 
