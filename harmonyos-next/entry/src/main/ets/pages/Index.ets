@@ -104,8 +104,8 @@ import { AppearanceStore } from '../services/AppearanceStore';
 import { AppearancePage } from '../components/AppearancePage';
 import { SkinBackdrop } from '../components/SkinBackdrop';
 // 与 Web 端一一对应的基础件（docs/harmonyos-ui-parity.md 第 2 节）。
-import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPill, UiRow, UiSectionHead,
-  UiSheet } from '../components/UiKit';
+import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPill, UiPrimaryButton, UiRow,
+  UiSectionHead, UiSheet } from '../components/UiKit';
 
 interface Message extends SearchableMessage {
   user: boolean;
@@ -391,6 +391,8 @@ struct Index {
   @State private slashLoading: boolean = false;
   @State private slashUnavailable: boolean = false;
   @State private slashPanel: boolean = false;
+  // 斜杠建议行的按压态（panel2）：纯视觉状态，不参与业务判断。
+  @State private slashPressed: string = '';
   @State private slashRuns: SlashRun[] = [];
   @State private sessionZip?: SessionZip = undefined;
   @State private savingZip: boolean = false;
@@ -6375,39 +6377,79 @@ struct Index {
     return plan.active ? '计划模式已开启' : '计划模式未开启';
   }
 
+  // 斜杠命令建议（v8 浮层）：surface + 1px line + 圆角 14 + 阴影，行高 46；最多 6 条，
+  // 底部一行「N 条匹配」。命令名 13/600 ink、提示与描述 11 muted 单行，按压 panel2。
+  // id（slash_option_<name>）、点击回填与输入时按前缀筛选的键盘行为不变。
   @Builder
   private slashSuggestions() {
-    Column({ space: 6 }) {
+    Column() {
       if (this.slashLoading) {
-        Text('正在读取主机命令…').fontSize(14).fontColor(palette(this.paletteId).muted)
+        Row() {
+          Text('正在读取主机命令…').fontSize(12).fontColor(palette(this.paletteId).muted)
+        }.width('100%').height(46).padding({ left: 12, right: 12 }).alignItems(VerticalAlign.Center)
       } else if (this.slashUnavailable) {
-        Button('重试读取主机命令').type(ButtonType.Normal).onClick(() => { void this.loadSlashCatalog(); })
+        Row({ space: 8 }) {
+          Text('暂时无法读取主机命令').fontSize(12).fontColor(palette(this.paletteId).muted)
+            .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          UiChip({ label: '重试', viewId: 'slash_retry', onTap: () => { void this.loadSlashCatalog(); } })
+            .id('slash_retry')
+        }.width('100%').height(46).padding({ left: 12, right: 12 }).alignItems(VerticalAlign.Center)
       } else if (this.visibleSlashRows().length === 0) {
-        Text('没有匹配的命令或技能').fontSize(14).fontColor(palette(this.paletteId).muted)
+        Row() {
+          Text('没有匹配的命令或技能').fontSize(12).fontColor(palette(this.paletteId).muted)
+        }.width('100%').height(46).padding({ left: 12, right: 12 }).alignItems(VerticalAlign.Center)
       } else {
-        Scroll() {
-          Column({ space: 6 }) {
-            ForEach(this.visibleSlashRows(), (item: SlashEntry) => {
-              Button({ type: ButtonType.Normal }) {
-                Column({ space: 2 }) {
-                  Text('/' + item.name + (item.hint ? ' ' + item.hint : '')).fontSize(15).maxLines(2)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor(palette(this.paletteId).ink)
+        Column({ space: 2 }) {
+          ForEach(this.visibleSlashRows().slice(0, 6), (item: SlashEntry) => {
+            Button({ type: ButtonType.Normal, stateEffect: false }) {
+              Row({ space: 8 }) {
+                Text('/').fontSize(13).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).muted)
+                  .width(14).textAlign(TextAlign.Center)
+                Column({ space: 1 }) {
+                  Row({ space: 6 }) {
+                    Text(item.name).fontSize(13).fontWeight(600).fontColor(palette(this.paletteId).ink)
+                      .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                    if (item.hint !== '') {
+                      Text(item.hint).fontSize(11).fontColor(palette(this.paletteId).muted)
+                        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                  }.width('100%')
                   if (item.description || item.skill) {
-                    Text((item.skill ? '技能 · ' : '') + item.description).fontSize(13)
-                      .fontColor(palette(this.paletteId).muted).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text((item.skill ? '技能 · ' : '') + item.description).fontSize(11)
+                      .fontColor(palette(this.paletteId).muted).maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
                   }
-                }.alignItems(HorizontalAlign.Start).width('100%').padding(6)
-              }.id('slash_option_' + item.name).width('100%').borderRadius(10).onClick(() => {
-                this.draft = '/' + item.name + ' ';
-                this.slashPanel = false;
-              })
-            }, (item: SlashEntry) => item.name)
-          }.width('100%')
-        }.width('100%').constraintSize({ maxHeight: 170 })
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              }.width('100%').height('100%').padding({ left: 12, right: 12 })
+                .alignItems(VerticalAlign.Center)
+                .backgroundColor(this.slashPressed === item.name ? palette(this.paletteId).panel2 : Color.Transparent)
+                .borderRadius(10)
+            }
+            .id('slash_option_' + item.name)
+            .width('100%')
+            .height(46)
+            .padding(0)
+            .backgroundColor(Color.Transparent)
+            .onTouch((event: TouchEvent) => {
+              if (event.type === TouchType.Down) this.slashPressed = item.name;
+              else if (event.type === TouchType.Up || event.type === TouchType.Cancel) this.slashPressed = '';
+            })
+            .onClick(() => {
+              this.slashPressed = '';
+              this.draft = '/' + item.name + ' ';
+              this.slashPanel = false;
+            })
+          }, (item: SlashEntry) => item.name)
+        }.width('100%')
+        Row() {
+          Text(this.visibleSlashRows().length + ' 条匹配').fontSize(11)
+            .fontColor(palette(this.paletteId).muted).maxLines(1)
+        }.width('100%').padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .border({ width: { top: 1 }, color: palette(this.paletteId).line })
       }
-    }.width('100%').padding(8).borderRadius(12).backgroundColor(palette(this.paletteId).glass)
-      .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, { colorMode: this.blurMode() })
+    }.width('100%').padding(6).borderRadius(14).backgroundColor(palette(this.paletteId).surface)
       .border({ width: 1, color: palette(this.paletteId).line })
+      .shadow({ radius: 14, color: palette(this.paletteId).shadow, offsetX: 0, offsetY: 4 })
       .alignItems(HorizontalAlign.Start).id('slash_suggestions')
   }
 
@@ -6457,24 +6499,38 @@ struct Index {
       .border({ width: 1, color: palette(this.paletteId).line })
   }
 
+  // 分支确认（v8）：从整页改成贴底 sheet——标题「从此处分支」、高度自适应（上限 62%）。
+  // 说明 13 ink（当前会话/行为）、要点 12 muted；底部「取消」chip + 满宽主按钮。
+  // 保留 confirm_fork / cancel_fork / close_fork_confirmation 等 id 与回调；回执核对仍在 forkStatus()。
   @Builder
   private forkConfirmation() {
-    Column({ space: 14 }) {
-      Text('从此处分支').fontSize(24).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
-      if (this.active) {
-        Text(this.pendingSessionTitle(this.active.sessionId)).fontSize(16).fontColor(palette(this.paletteId).muted)
-      }
-      if (this.forkChoice?.summary) {
-        Text(this.forkChoice?.summary).maxLines(5).textOverflow({ overflow: TextOverflow.Ellipsis })
-          .fontSize(16).fontColor(palette(this.paletteId).ink).padding(12).backgroundColor(palette(this.paletteId).bubble).width('100%')
-      }
-      Text('新会话包含截至所选回合的历史。创建后可在分支中继续对话。')
-        .fontSize(15).fontColor(palette(this.paletteId).muted).width('100%')
-      Row({ space: 10 }) {
-        Button('取消').id('cancel_fork').type(ButtonType.Normal).onClick(() => this.closeForkChoice())
-        Button('创建分支').id('confirm_fork').backgroundColor(palette(this.paletteId).accent).onClick(() => { void this.submitFork(); })
-      }
-    }.width('100%').height('100%').padding(20).alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: 640 })
+    UiSheet({ viewId: 'fork_confirmation', title: '从此处分支', heightMode: 'max62',
+      closeControlId: 'close_fork_confirmation', maskLabel: '关闭分支确认', closeLabel: '关闭分支确认',
+      onClose: () => this.closeForkChoice() }) {
+      Column({ space: 10 }) {
+        if (this.active) {
+          Text(this.pendingSessionTitle(this.active.sessionId)).fontSize(13)
+            .fontColor(palette(this.paletteId).ink).width('100%').maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        if (this.forkChoice?.summary) {
+          Text(this.forkChoice?.summary).fontSize(12).fontColor(palette(this.paletteId).muted)
+            .maxLines(5).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+            .padding(10).borderRadius(12)
+            .backgroundColor(palette(this.paletteId).bg2)
+            .border({ width: 1, color: palette(this.paletteId).line })
+        }
+        Text('新会话包含截至所选回合的历史。创建后可在分支中继续对话。')
+          .fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
+        Row({ space: SPACE.sm }) {
+          UiChip({ label: '取消', viewId: 'cancel_fork', onTap: () => this.closeForkChoice() })
+            .id('cancel_fork')
+          UiPrimaryButton({ label: '创建分支', viewId: 'confirm_fork',
+            onTap: () => { void this.submitFork(); } }).id('confirm_fork').layoutWeight(1)
+        }.width('100%').alignItems(VerticalAlign.Center)
+      }.width('100%').alignItems(HorizontalAlign.Start)
+        .padding({ left: SPACE.xl, right: SPACE.xl, bottom: SPACE.sm })
+    }
   }
 
   // 分支回执核对（v8）：一张 bg2 + 1px line + radius 12 的提示卡，动作为 32 高 chip。
@@ -6791,7 +6847,10 @@ struct Index {
         }
         if (this.hasOlder) {
           ListItem() {
-            Button('较早消息').backgroundColor(palette(this.paletteId).glass).fontColor(palette(this.paletteId).ink).fontSize(13).enabled(!this.loading).onClick(() => { void this.refreshHistory(true); })
+            Row() {
+              UiChip({ label: '较早消息', viewId: 'older_messages', isEnabled: !this.loading,
+                onTap: () => { void this.refreshHistory(true); } }).id('older_messages')
+            }.width('100%').justifyContent(FlexAlign.Center)
           }
         }
         if (this.chatRows.length === 0 && !this.liveAnswer && !this.liveReasoning) {
@@ -6867,23 +6926,59 @@ struct Index {
               onSelect: row => this.chooseReference(row), onClose: () => this.closeReferences(true),
               onRetry: () => { if (this.referenceEdit) this.loadReferences(this.referenceEdit, true); } })
           }
+          // 已选附件（v8 行内卡片）：bg2 + 1px line + radius 12；文件名 13 ink 点击预览，
+          // 「移除」是 32 高危险 chip（errorSoft/errorLine/error 字，背景/描边/圆角/裁切在外层容器）。
           ForEach(this.draftImages, (item: DraftImage) => {
             Row({ space: 8 }) {
-              Button(item.name).type(ButtonType.Normal).layoutWeight(1).id('draft_image_' + item.id)
+              Button() {
+                Text(item.name).fontSize(13).fontColor(palette(this.paletteId).ink)
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+              }.type(ButtonType.Normal).layoutWeight(1).height(36).padding({ left: 10, right: 10 })
+                .backgroundColor(Color.Transparent)
+                .id('draft_image_' + item.id)
                 .onClick(() => { void this.openImage({ name: item.name, mediaType: item.mediaType, data: item.data }); })
-              Button('移除').type(ButtonType.Normal).id('remove_draft_image_' + item.id)
-                .accessibilityText('移除 ' + item.name).enabled(!this.choosingImages && !this.sending && !this.sendUncertain)
-                .onClick(() => this.draftImages = this.draftImages.filter(picture => picture.id !== item.id))
-            }.width('100%')
+              Column() {
+                Button('移除').type(ButtonType.Normal).height('100%').fontSize(12)
+                  .fontColor(palette(this.paletteId).error)
+                  .backgroundColor(Color.Transparent)
+                  .enabled(!this.choosingImages && !this.sending && !this.sendUncertain)
+                  .id('remove_draft_image_' + item.id)
+                  .accessibilityText('移除 ' + item.name)
+                  .onClick(() => this.draftImages = this.draftImages.filter(picture => picture.id !== item.id))
+              }
+              .height(32)
+              .backgroundColor(palette(this.paletteId).errorSoft)
+              .border({ width: 1, color: palette(this.paletteId).errorLine })
+              .borderRadius(9)
+              .clip(true)
+            }.width('100%').padding({ left: 6, right: 6, top: 4, bottom: 4 })
+              .backgroundColor(palette(this.paletteId).bg2)
+              .border({ width: 1, color: palette(this.paletteId).line })
+              .borderRadius(12)
           }, (item: DraftImage) => item.id)
           ForEach(this.draftFiles, (item: DraftFile) => {
             Row({ space: 8 }) {
               Text(item.name).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .fontSize(13).fontColor(palette(this.paletteId).ink)
                 .id('draft_file_' + item.id)
-              Button('移除').type(ButtonType.Normal).id('remove_draft_file_' + item.id)
-                .accessibilityText('移除 ' + item.name).enabled(!this.choosingImages && !this.sending && !this.sendUncertain)
-                .onClick(() => this.draftFiles = this.draftFiles.filter(file => file.id !== item.id))
-            }.width('100%')
+              Column() {
+                Button('移除').type(ButtonType.Normal).height('100%').fontSize(12)
+                  .fontColor(palette(this.paletteId).error)
+                  .backgroundColor(Color.Transparent)
+                  .enabled(!this.choosingImages && !this.sending && !this.sendUncertain)
+                  .id('remove_draft_file_' + item.id)
+                  .accessibilityText('移除 ' + item.name)
+                  .onClick(() => this.draftFiles = this.draftFiles.filter(file => file.id !== item.id))
+              }
+              .height(32)
+              .backgroundColor(palette(this.paletteId).errorSoft)
+              .border({ width: 1, color: palette(this.paletteId).errorLine })
+              .borderRadius(9)
+              .clip(true)
+            }.width('100%').padding({ left: 12, right: 6, top: 4, bottom: 4 })
+              .backgroundColor(palette(this.paletteId).bg2)
+              .border({ width: 1, color: palette(this.paletteId).line })
+              .borderRadius(12)
           }, (item: DraftFile) => item.id)
           Row({ space: 6 }) {
             Row().width(7).height(7).borderRadius(4)
@@ -7141,8 +7236,10 @@ struct Index {
     } else {
       Column({ space: 12 }) {
         Text('连接主机后可浏览文件').fontSize(16).fontColor(palette(this.paletteId).muted)
-        Button('返回会话').id('files_entry_back').type(ButtonType.Normal).borderRadius(12)
-          .onClick(() => this.selectPrimaryTab('sessions'))
+        Row() {
+          this.setupPrimary(() => '返回会话', 'files_entry_back', () => true,
+            () => this.selectPrimaryTab('sessions'))
+        }.width(220)
       }.width('100%').height('100%').justifyContent(FlexAlign.Center).id('files_entry_empty')
     }
   }
@@ -7486,6 +7583,7 @@ struct Index {
         '尚未连接主机，先完成连接设置再新建会话。')
         .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       Button('新建会话').id('side_new_create').type(ButtonType.Normal).width('100%')
+        .height(44).fontSize(15)
         .backgroundColor(palette(this.paletteId).accent).fontColor(palette(this.paletteId).onAccent)
         .borderRadius(12).enabled(this.connected)
         .onClick(() => {
@@ -7495,6 +7593,7 @@ struct Index {
       if (!this.connected) {
         Column() {
           Button('去连接主机').id('side_new_connect').type(ButtonType.Normal).width('100%')
+            .height(44).fontSize(14)
             .backgroundColor(Color.Transparent).fontColor(palette(this.paletteId).ink)
             .onClick(() => {
               this.closeSidebar();
@@ -7517,6 +7616,7 @@ struct Index {
       Text('按标题、正文与工作区查找会话，命中后可回到会话并定位到对应消息。')
         .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       Button('打开会话搜索').id('side_search_open').type(ButtonType.Normal).width('100%')
+        .height(44).fontSize(15)
         .backgroundColor(palette(this.paletteId).accent).fontColor(palette(this.paletteId).onAccent)
         .borderRadius(12).enabled(!this.sending && !this.sendUncertain)
         .onClick(() => {
@@ -7604,6 +7704,7 @@ struct Index {
         .backgroundColor(palette(this.paletteId).card)
         .border({ width: 1, color: palette(this.paletteId).line })
       Button('打开文件页').id('side_files_open').type(ButtonType.Normal).width('100%')
+        .height(44).fontSize(15)
         .backgroundColor(palette(this.paletteId).accent).fontColor(palette(this.paletteId).onAccent)
         .borderRadius(12).enabled(this.connected)
         .onClick(() => {
@@ -7633,6 +7734,7 @@ struct Index {
         .border({ width: 1, color: palette(this.paletteId).line })
       }, (request: PendingRequest) => request.key + ':' + request.rpcId)
       Button('查看全部待办').id('side_operations_all').type(ButtonType.Normal).width('100%')
+        .height(44).fontSize(15)
         .backgroundColor(palette(this.paletteId).accent).fontColor(palette(this.paletteId).onAccent)
         .borderRadius(12)
         .onClick(() => {
@@ -7649,6 +7751,7 @@ struct Index {
       Text('插件安装在主机侧，本机负责查看清单、市场与启停。')
         .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       Button('打开插件中心').id('side_plugins_open').type(ButtonType.Normal).width('100%')
+        .height(44).fontSize(15)
         .backgroundColor(palette(this.paletteId).accent).fontColor(palette(this.paletteId).onAccent)
         .borderRadius(12).enabled(this.pluginsEntryUsable())
         .onClick(() => {
@@ -7703,6 +7806,7 @@ struct Index {
       }, (profile: HostProfile) => profile.id)
       Column() {
         Button('连接与健康').id('side_groups_manage').type(ButtonType.Normal).width('100%')
+          .height(44).fontSize(14)
           .backgroundColor(Color.Transparent).fontColor(palette(this.paletteId).ink)
           .onClick(() => {
             this.closeSidebar();
@@ -7760,6 +7864,7 @@ struct Index {
         .border({ width: 1, color: palette(this.paletteId).line })
       Column() {
         Button('关于').id('side_version_about').type(ButtonType.Normal).width('100%')
+          .height(44).fontSize(14)
           .backgroundColor(Color.Transparent).fontColor(palette(this.paletteId).ink)
           .onClick(() => {
             this.closeSidebar();
@@ -7836,8 +7941,6 @@ struct Index {
       } else if (this.reviewTurn !== undefined && this.gateway && this.active) {
         TurnChangesPage({ connection: this.gateway.connection, sessionId: this.active.sessionId, changes: this.turnChanges,
           initialTurn: this.reviewTurn, backSignal: this.reviewBack, onExit: () => this.closeTurnChanges() })
-      } else if (this.forkChoice) {
-        this.forkConfirmation()
       } else if (this.showSubagents && this.gateway && this.active) {
         SubagentsPage({ gateway: this.gateway, root: this.subagentRoot(this.active),
           parentIds: this.subagentAncestorIds(),
@@ -7900,6 +8003,8 @@ struct Index {
       if (this.showComposerSheet) this.composerSheet()
       if (this.showVoice) this.voiceSheet()
       if (this.showCreate) this.createSheet()
+      // 分支确认也走 UiSheet：不再占整页，浮在对话之上。
+      if (this.forkChoice) this.forkConfirmation()
       if (this.imageTitle) this.imageViewer()
     }.width('100%').height('100%')
       .onSizeChange((_previous: SizeOptions, current: SizeOptions) => {
