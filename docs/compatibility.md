@@ -13,7 +13,7 @@ Remote 按探测到的接口与 `/health` 能力选择路径，不仅凭 DSH 版
 | DSH 0.1.5 历史/事件 | cursorless 思考快照、重试/结束、通用附件显示、V3 历史与统计游标 |
 | DSH 0.2 队列/任务变更 | 归档回执、Inbox queue、job roster、持久投影中的子代理兼容路径 |
 | DSH 0.2.2 | 历史与定时投递状态优先读 `session/events`，方法缺失时回退 `session/page`。图片仅从所请求会话的历史中确认引用后读取。独立分支可不带父会话字段。 |
-| DSH 0.2.3-alpha.3 | 从 Host 的 `webserver/entry-url` 取得同源签名入口并兑换上游 Cookie。Desktop 浏览器交接使用 Host 鉴权并要求 owner。插件中心优先读取 Host 的 `profileContext`。 |
+| DSH 0.2.3 | 从 Host 的 `webserver/entry-url` 取得同源签名入口并兑换上游 Cookie。Desktop 浏览器交接使用 Host 鉴权并要求 owner。插件中心优先读取 Host 的 `profileContext`；0.9.2 起改善附件上传与 Plan 回执。 |
 
 未知/失败的 flavor 探测保留 `unknown` 并重试；不能因为登录 Cookie 尚未就绪就永久认定 legacy。新接口失败只对已有、明确的适配表尝试回退，不发明 RPC。
 
@@ -40,8 +40,8 @@ Remote 按探测到的接口与 `/health` 能力选择路径，不仅凭 DSH 版
 
 ## 历史证据
 
-[DSH 0.2.1-rc.5 本地兼容验收](dsh-rc5-compatibility.md)记录升级后临时 profile 的 RPC/实时通道、五个插件发布包、220 个冷会话及 Desktop 更新测试，并区分本机安装的 Remote 0.8.4-rc.2 与公开发布状态。
+DSH 0.2.1-rc.5（Remote 0.8.4-rc.2 时期）的本地兼容验收曾覆盖升级后临时 profile 的 RPC/实时通道、五个插件发布包、220 个冷会话及 Desktop 更新测试，并区分本机安装与公开发布状态。0.9.0 前的专项记录已整理移出仓库，这类结论只适用于当时组合。
 
-[2026-11-01 三端与兼容性检查](maintenance-2026-11-01.md)记录本轮真实环境、已发布插件包隔离验证和 Linux 限制。任务看板 schema 7 与团队原生路由缺失诊断属于本轮开发变更，尚未发布；当前线上版本不能据此宣称已具备。
+2026-11-01 的三端与兼容性检查覆盖真实环境、已发布插件包隔离验证和 Linux 限制。任务看板 schema 与团队原生路由以当前源码为准，线上版本不能据此宣称已具备。
 
-[DSH 0.1.5 适配报告](dsh-0.1.5-compatibility.md)和[历史索引](archive/README.md)保留当时的版本、测试、构建与实装结果。此前文档核对仅涉及源码；新的 profile、发布包和 Linux 结果以各次独立验收记录为准，Android/HarmonyOS 真机状态没有由旧报告自动确认。
+[历史索引](archive/README.md)保留当时的版本、测试、构建与实装结果。此前文档核对仅涉及源码；新的 profile、发布包和 Linux 结果以各次独立验收记录为准，Android/HarmonyOS 真机状态没有由旧报告自动确认。

@@ -85,7 +85,7 @@
 
 **C2 “缓存优先”并没有优先。** `boot()` 的顺序是：`await loadLocalVersion()` → `await selectFastestServer()` → `await maybeWarnAppBehindGateway()` → `openStreams()` → `refreshAll()`；会话缓存直到 `refreshSessions()` 开头才恢复（[public/app.js:2261](../public/app.js#L2261)、[public/app.js:3295](../public/app.js#L3295)）。也就是说，有缓存时首屏仍要等版本请求和测速；多主机或弱网冷启动时，首页可能空等数秒。历史缓存的顺序反而是对的：`openSession` 先 `restoreCachedHistory()` 再请求（[public/app.js:3001](../public/app.js#L3001)）。
 
-**C3 缓存没有跨连接总量控制。** 历史缓存按 scope 各自累积，每个 scope 最多 10 条 × 750K 字符；图片另算 200MB；旧 scope 不主动回收。多个连接长期使用后，localStorage 配额可能被历史缓存占满，而公告已读、填写标记等小数据也需要同一配额。`docs/next-version-cache-cleanup.md` 中的“跨连接总量控制/自动回收”仍未落地。
+**C3 缓存没有跨连接总量控制。** 历史缓存按 scope 各自累积，每个 scope 最多 10 条 × 750K 字符；图片另算 200MB；旧 scope 不主动回收。多个连接长期使用后，localStorage 配额可能被历史缓存占满，而公告已读、填写标记等小数据也需要同一配额。`docs/` 中的“跨连接总量控制/自动回收”仍未落地。
 
 **C4 旧缓存迁移仍在主线程解析。** `migrateLegacy` 扫描最多 100 个 localStorage 键；只有大于 250KB 才用 Worker（[public/history.js:268](../public/history.js#L268)）。低端 Android WebView 升级后首次启动，可能在主线程 `JSON.parse` 中等键值并卡顿。
 
@@ -477,10 +477,7 @@ npm run check
 
 ### C. 相关文档
 
-- [下一版本：旧缓存迁移与容量管理](next-version-cache-cleanup.md)
 - [缓存升级与 Android 中转设备补齐](completion-cache-and-devices.md)
-- [弱网流式精简](streaming-weak-network.md)
-- [网络切换与历史恢复](network-switch-history-recovery.md)
 - [开发指南](development.md)
 - [AGENTS.md](../AGENTS.md)
 

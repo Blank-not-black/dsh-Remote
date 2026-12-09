@@ -40,4 +40,4 @@ Remote 没有改动 DSH 的迁移包、用户原始日志或把 `fallback` 改�
 
 `android/app/src/main/java/com/dshremote/app/{MainActivity,RemotePollService,PeakReminderService,PeakReminderPolicy}.java`，`packages/plugin/peak-reminders.mjs`，`packages/plugin/index.mjs`、`packages/plugin/package.json`、`scripts/sync-standalone.mjs`，`gateway.js`，`public/{app,history}.js`、`public/index.html`、`public/desktop/desktop.js`，及同步生成的插件副本。
 
-测试追加/调整：`tests/{android-background,peak-reminders,mobile-select-peak-reminder,history-ui,dsh-021-compat,insights-bridge,installed-dsh,plugin-center}.test.js`、`tests/fixtures/insights-data.cjs`。文档更新本文件、`usage.md`、`modules/07-android-app.md`。公告与团队清单见 [announcement-forms-and-teams.md](announcement-forms-and-teams.md)，之前的结果栏与分支清单见 [turn-results.md](turn-results.md)。
+测试追加/调整：`tests/{android-background,peak-reminders,mobile-select-peak-reminder,history-ui,dsh-021-compat,insights-bridge,installed-dsh,plugin-center}.test.js`、`tests/fixtures/insights-data.cjs`。文档更新本文件、`usage.md`、`modules/07-android-app.md`。公告与团队清单见 [announcement-forms-and-teams.md](announcement-forms-and-teams.md)。

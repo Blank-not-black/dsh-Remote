@@ -2,27 +2,23 @@
 
 [现行文档首页](../README.md)
 
-以下记录保留当时的版本、环境和证据。出现“本次”“已安装”“未提交”“当前”等字样时，指记录所属那次工作，不代表今天的状态。旧产物/本机路径可能已经不存在，测试数量不能复用为当前门禁结果。
+2026-12 起，`docs/` 根目录只保留现行指南。0.9.0 之前的一次性记录（0.6.x～0.8.x 的 RC 验收、缺陷诊断、UI 与插件提案、旧版 DSH 适配报告、截图库）已从工作区移除，需要时可通过 git 历史检索（`git log --diff-filter=D -- docs/`）。长篇幅、仍有查考价值的记录继续留在本目录。
 
-## 历史验收
+保留的记录只代表撰写当时的版本、环境和证据。出现“本次”“已安装”“未提交”“当前”等字样时，指记录所属那次工作，不代表今天的状态。旧产物与本机路径可能已经不存在，测试数量不能复用为当前门禁结果。
+
+## 模块历史
 
 | 资料 | 范围 |
 | --- | --- |
-| [DSH 0.1.5](../dsh-0.1.5-compatibility.md) | 0.6.25-rc.1 适配与构建 |
-| [Windows 跨盘](../windows-drive-access-rc2.md) | 0.6.25-rc.2 |
-| [功能测试清理与更新进度](../apk-progress-rc3.md) | 0.6.25-rc.3，Android ASR 移除 |
-| [空会话与 GenUI 评估](../empty-session-rc4-and-genui.md) | RC.4，当时 GenUI 尚未实现 |
-| [GenUI 首轮实现](../genui-rc5.md) | 0.6.25-rc.5，只读预览最初范围 |
-| [鸿蒙开发历史](harmonyos-development-history.md) | 原长篇模块文档的历史技术细节和验收记录 |
+| [鸿蒙开发历史](harmonyos-development-history.md) | 截至 2026-10-09 的 ArkTS/ArkUI 改造、页面与服务演进、验收与踩坑 |
+| [模块历史变更](module-changes.md) | 协议、网关、手机、桌面、Android 与测试模块的旧日期记录 |
+| [插件中心历史](plugin-center-history.md) | 插件中心的旧测试与实装日志 |
+| [会话洞察历史](plugin-insights-history.md) | 会话洞察的旧测试与实装日志 |
 
-## 设计与调研
+## 仍在引用的设计资料
 
 | 资料 | 使用方式 |
 | --- | --- |
-| [四端 UI 蓝图](../ui-product-blueprint.md) | 设计意图；实现以当前源码和使用指南为准 |
-| [鸿蒙设计调研](../harmonyos-design-reference.md) | 2026-09-17 调研快照，设备/API 可用性重新确认 |
-| [插件适配调查](../plugin-ui-adaptation-survey.md) | 2026-10-07 市场快照；首批洞察已实现，后续候选未因此自动落地 |
+| [鸿蒙设计调研](../harmonyos-design-reference.md) | 2026-09 的鸿蒙 7 设计/动效调研快照，是 `harmonyos/` 的设计基准；设备与 API 可用性需重新确认 |
 
-插件中心与洞察页中的旧测试/实装日志已独立归档为[插件中心历史](plugin-center-history.md)和[洞察历史](plugin-insights-history.md)。现行使用、API 与限制仍在原专题页。
-
-[模块历史变更](module-changes.md)保留协议、网关、手机、桌面、Android 和测试模块的旧日期记录。
+设计方案不等于已经实现的功能。当前行为以源码、[模块文档](../modules/README.md)和[使用指南](../usage.md)为准。

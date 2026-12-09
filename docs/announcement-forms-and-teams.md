@@ -1,5 +1,7 @@
 # 公告表单与智能体团队适配
 
+> 实施记录说明：本文是功能落地时的记录，其中的版本号、测试数量与 `dist/` 路径属于当时快照。当前可用行为以[使用指南](usage.md)和[模块文档](modules/README.md)为准；文中的结论不自动代表 0.9.x。
+
 本次为未提交的本地改动，基于 `0.8.0-rc.3`。没有改动中央公告、正式 APK、更新清单或线上安装。
 
 后续补充的 Android 峰谷通知、后台状态和新 issue 处理，以及包含全部改动的最新 APK，见[峰谷通知与 issue #18](peak-reminders-and-issue18.md)。本文件下方 APK 为公告/团队阶段的中间测试包。
@@ -78,4 +80,4 @@
 - 团队：`public/teams.js`、`public/extensions.js`、`public/desktop/desktop.js`、`public/desktop/desktop.html`、`packages/plugin/teams.mjs`、`packages/plugin/index.mjs`、`packages/plugin/package.json`。
 - 同步与检查：`package.json`、`scripts/sync-plugin.mjs`、`scripts/sync-standalone.mjs`、`public/network.js`。插件 `public/` 对应副本及 `gateway.cjs` 由同步脚本生成。
 - 测试：`tests/announcement-forms.test.js`、`tests/teams.test.js`、`tests/teams-published.test.js`、`tests/fixtures/teams-data.cjs`、`tests/fixtures/insights-upstream.mjs`、`tests/insights-bridge.test.js`、`tests/extensions-ui.test.js`、`tests/network-regression.test.js`、`tests/network-policy.test.js`、`tests/poll-summary.test.js`。
-- 文档：本文件和 `docs/usage.md`。先前回合的会话结果栏、分支显示等未提交改动保留，另见 `docs/turn-results.md`。所有改动均未暂存、未提交。
+- 文档：本文件和 `docs/usage.md`。先前的会话结果栏、分支显示等改动已在后续版本并入，不再单独保留记录。所有改动均未暂存、未提交。

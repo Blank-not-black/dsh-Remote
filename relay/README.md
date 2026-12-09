@@ -107,4 +107,4 @@ npm run check
 
 21 项中转/设置测试使用临时 HOME/USERPROFILE/目录、模拟网关和内置 Node 测试组件，覆盖摘要存储、并发兑换、密钥绑定、签名重放拒绝、租户隔离、原网关鉴权、HTTP/WS、限速、撤销/到期、重连、TLS 验证、停止、日额度持久化/跨日重置、磁盘失败闭锁、HTTP/WS 超额、单文件网关开通/恢复、管理权限、切主机竞态、不自动重试和旧试用接管（同一密钥、原地址、旧客户端正常退出）。TLS fixture 及其公开私钥仅用于测试，不能部署。
 
-本功能源码：`registry.cjs`、`wire.cjs`、`broker.cjs`、`quota.cjs`、`client.cjs`、`host.cjs`、`options.cjs`、`admin.cjs`、`run-client.ps1`；服务/Nginx 示例与文档；`tests/relay.test.js`、`tests/relay-settings.test.js` 与两个测试 PEM。设置 UI 为根 `public/relay-settings.js` 和 `.css`，由手机/桌面/管理页共用；网关与插件增加设置 API，`scripts/embed-relay.mjs` 将主机客户端嵌入网关，`sync-plugin` 自动生成和同步。没有把真实邀请、私钥或用户数据打包。rc.2 本地产物见 [候选版说明](../docs/rc-0.8.0.md)，未提交或公开发布。
+本功能源码：`registry.cjs`、`wire.cjs`、`broker.cjs`、`quota.cjs`、`client.cjs`、`host.cjs`、`options.cjs`、`admin.cjs`、`run-client.ps1`；服务/Nginx 示例与文档；`tests/relay.test.js`、`tests/relay-settings.test.js` 与两个测试 PEM。设置 UI 为根 `public/relay-settings.js` 和 `.css`，由手机/桌面/管理页共用；网关与插件增加设置 API，`scripts/embed-relay.mjs` 将主机客户端嵌入网关，`sync-plugin` 自动生成和同步。没有把真实邀请、私钥或用户数据打包。

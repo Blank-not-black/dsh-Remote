@@ -26,7 +26,7 @@ DSH 负责运行智能体，Remote 负责把会话和操作入口带到手机。
 
 需要操作说明或把问题交给自己的 AI？从[操作与排障知识库](docs/wiki/README.md)开始；[AI 阅读索引](llms.txt)按症状、错误码和验证依据导航，插件包附带离线副本。
 
-截至 **2026-11-20**，已发布正式版 **[0.8.8](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.8.8)**。后续版本从 [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest) 查看，npm 标签以实际查询为准。当前支持按需审批中文摘要、主机插件一键更新及 Android 试验性端到端加密中转；浏览器和鸿蒙暂不支持新加密配对入口，基础赞助档不含文件传输。
+截至 **2026-12-07**，已发布正式版 **[0.9.2](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.2)**，当前开发版本为 `0.9.3-rc.3`。后续版本从 [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest) 查看，npm 标签以实际查询为准。0.9 系列补齐可选云中转的开通、续费与流量包，按套餐的服务端额度与主机离线告警，聊天内数学公式渲染、网关侧可断点续传的 SSE 事件流接口（客户端后续接入）、DSH 0.2.3 适配，以及 Android 未送达审批与提问通知的重试。浏览器和鸿蒙暂不支持加密中转配对；基础赞助档按服务月计流量。
 
 ## 让 DSH 帮你找、装、连
 
@@ -47,13 +47,14 @@ https://github.com/Blank-not-black/dsh-Remote 的 llms.txt 和 docs/discovery.md
 
 | 能力 | 内容 |
 | --- | --- |
-| 会话控制 | 历史与实时消息、模型/思考档位、审批、提问、目标、队列、子代理与回合分支 |
+| 会话控制 | 历史与实时消息、模型/思考档位、审批、提问、目标、队列、子代理与回合分支；聊天支持行内与独立数学公式 |
 | 新手引导与排查 | 手机端八步练习、AI 只读排查、操作日志与反馈 |
 | 文件与图片 | 主机目录、预览、下载、分块续传、图片附件 |
 | 主机状态 | 网关、DSH、双事件流、设备、Token 与费用估算 |
 | 插件管理 | 当前主机已安装/发现插件、详情、配置启停与操作记录 |
 | 会话洞察 | 可选 dsh-context 上下文与 dsh-cost-meter 费用/额度摘要 |
-| 弱网与恢复 | 独立长轮询、WS 退避重连、历史缓存、gzip/ETag、受限异常恢复 |
+| 云中转 | 可选的公网入口：开通、续费与流量包，按套餐额度与主机持续离线告警 |
+| 弱网与恢复 | 独立长轮询、网关侧可断点续传的 SSE 事件流接口、WS 退避重连、历史缓存、gzip/ETag、受限异常恢复 |
 | 多网络与主题 | 多地址配对、服务器分组、局域网/Tailscale、十二套 Web 主题（含孤独摇滚四人、企鹅女管角色皮肤），默认蓝色大肥鱼 |
 
 手机底部导航为 **会话、文件、更多**；会话首页汇总工作区、最近会话与待处理事项。“更多”集中主机连接、插件、回执和设置。桌面 WebUI 沿用三入口，并提供宽屏会话布局。详细操作与跨端差异见[使用指南](docs/usage.md)。
@@ -84,14 +85,16 @@ dsh plugin --profile web list --depth 0
 
 ## 截图
 
-下图为 2026-10-22 的 **rc.9 手机 WebUI**，使用隔离测试主机与示例数据，展示默认鱼皮肤和调整后的“更多”页。它们不是 Android 真机截图。旧版 Android 模拟器、桌面与管理页截图及来源保留在[截图库](docs/screenshots/README.md)。
+下图为 2026-12-07 的 **0.9.3-rc.1** 手机与桌面 WebUI，由仓库内隔离测试栈生成（临时 HOME、仅回环监听的网关、示例数据）。它们是 Chromium 浏览器截图，不是 Android 或鸿蒙真机截图；来源、尺寸与校验值见[截图记录](docs/screenshots/README.md)。
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/mobile-home-0.8.0-rc.9-web.jpg" alt="rc.9 手机 WebUI 首页，隔离示例数据" width="280"><br><sub>会话首页</sub></td>
-    <td align="center"><img src="docs/screenshots/mobile-more-0.8.0-rc.9-web.jpg" alt="rc.9 更多页，新手引导融入偏好列表" width="280"><br><sub>更多与新手引导</sub></td>
+    <td align="center"><img src="docs/screenshots/mobile-home-0.9.3.png" alt="0.9.3 手机首页，待处理审批与提问，示例数据" width="280"><br><sub>会话首页：审批与提问</sub></td>
+    <td align="center"><img src="docs/screenshots/mobile-chat-0.9.3.png" alt="0.9.3 手机会话页，审批卡与消息流，示例数据" width="280"><br><sub>会话页：审批、回复与发送</sub></td>
   </tr>
 </table>
+
+![0.9.3 桌面工作台，示例数据](docs/screenshots/desktop-chat-0.9.3.png)
 
 ## 下载与平台状态
 
@@ -104,9 +107,9 @@ dsh plugin --profile web list --depth 0
 | Linux x64 | `dsh-remote-linux-x64`，免 Node 网关，需执行权限 |
 | 浏览器 | 连接网关，使用手机/桌面 WebUI |
 | HarmonyOS | ArkTS/ArkUI 源码，需[自行构建与签名](docs/harmonyos-self-build.md)，当前发布流程不提供 HAP |
-| macOS Apple Silicon | 0.8.8 Release 提供 `dsh-remote-macos-arm64`，ad-hoc 签名、未做 Apple 公证。Intel 使用插件或源码，见[安装指南](docs/getting-started.md#独立网关) |
+| macOS Apple Silicon | Release 提供 `dsh-remote-macos-arm64`，ad-hoc 签名、未做 Apple 公证。Intel 使用插件或源码，见[安装指南](docs/getting-started.md#独立网关) |
 
-本页发布信息按 **2026-11-20 的 0.8.8** 核对；旧截图与历史报告保留原版本标识。HarmonyOS manifest 仍为 **0.6.26**，不套用 Android/Web 版本号。Android 真机配对、切网、熄屏与覆盖升级，以及 macOS 真机验收仍需分别验证；已发布不等于这些验收均已完成。
+本页发布信息按 **2026-12-07 的 0.9.2** 核对；0.9.0 之前的旧验收记录已随文档清理移出仓库。HarmonyOS manifest 仍为 **0.6.26**，不套用 Android/Web 版本号。Android 真机配对、切网、熄屏与覆盖升级，以及 macOS 真机验收仍需分别验证；已发布不等于这些验收均已完成。
 
 Windows Desktop 启动/重启属实验能力，需要经过验证的实例与启动配置；网关必须在线。管理页可选择「登录后自动运行网关」（默认关闭，仅 Windows），使未打开 DSH 时仍能连接已配置的中转；不注册系统服务，需完成 Windows 登录。后台、恢复与文件授权边界见[配置参考](docs/configuration.md)。
 
@@ -115,10 +118,10 @@ Windows Desktop 启动/重启属实验能力，需要经过验证的实例与启
 | 内容 | 入口 |
 | --- | --- |
 | 用户文档 | [安装](docs/getting-started.md)、[使用](docs/usage.md)、[配置](docs/configuration.md)、[排障](docs/troubleshooting.md) |
-| 功能专题 | [新手引导](docs/onboarding-guided-practice.md)、[AI 排查](docs/plugin-doctor.md)、[插件中心](docs/plugin-center.md)、[会话洞察](docs/plugin-insights.md)、[回合分支](docs/turn-results.md) |
+| 功能专题 | [新手引导](docs/onboarding-guided-practice.md)、[AI 排查](docs/plugin-doctor.md)、[插件中心](docs/plugin-center.md)、[会话洞察](docs/plugin-insights.md) |
 | 开发与接口 | [开发指南](docs/development.md)、[模块索引](docs/modules/README.md)、[兼容性](docs/compatibility.md) |
 | 构建与发布 | [发布指南](docs/release.md)、[鸿蒙自构建](docs/harmonyos-self-build.md) |
-| 历史与设计 | [历史索引](docs/archive/README.md)、[文档核对记录](docs/documentation-audit.md) |
+| 历史与设计 | [历史索引](docs/archive/README.md) |
 
 网关零运行时依赖，WebUI 零构建纯 JS；整个仓库保留已有 Capacitor/AndroidX 与本地 vendored 资源。开发不新增依赖，遵守 [AGENTS.md](AGENTS.md)，改根 `public/` 或网关后同步插件副本。
 
