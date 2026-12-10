@@ -34,7 +34,7 @@ dsh plugin --profile web add dsh-remote-plugin@latest
 
 连接凭证使用 Token 鉴权。建议只在可信局域网或 Tailscale 中开放网关端口，不要把端口和令牌直接公开到公网。
 
-截至 2026-12-07，已发布正式版 [0.9.2](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.2)，当前开发版本 `0.9.3-rc.3`。版本与平台资产以公开发布页为准。HarmonyOS 需自行构建签名，当前主发布流程不构建 HAP；Windows Desktop 控制属于需验证实例的实验能力。Android 新加密配对入口为试验能力，浏览器和鸿蒙暂不支持；基础赞助档不含文件传输。
+截至 2026-12-07，已发布正式版 [0.9.2](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.2)，当前开发版本 `0.9.3-rc.4`。版本与平台资产以公开发布页为准。HarmonyOS 需自行构建签名，当前主发布流程不构建 HAP；Windows Desktop 控制属于需验证实例的实验能力。Android 新加密配对入口为试验能力，浏览器和鸿蒙暂不支持；基础赞助档不含文件传输。
 
 [正式版下载](https://github.com/Blank-not-black/dsh-Remote/releases/latest)
 
