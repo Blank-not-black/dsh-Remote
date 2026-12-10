@@ -123,6 +123,13 @@
     gsap.killTweensOf(existing)
     render()
     const next = [...container.querySelectorAll(selector)]
+    // A cold render (empty container -> thousands of rows) passes the pre-render
+    // check above, so cap by the rendered count as well; otherwise the first paint
+    // of a huge list still builds a tween for every row.
+    if (isMotionCapped(next.length)) {
+      gsap.killTweensOf(next)
+      return true
+    }
     if (reduced || document.body?.classList?.contains('workflow-v8')) {
       clear(next)
       return true
