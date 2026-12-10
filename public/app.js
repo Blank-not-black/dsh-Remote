@@ -2410,17 +2410,19 @@ function updatePendingBadge() {
 }
 
 /* ---------------- 工作台与归档会话 ---------------- */
-const wbPathKeyCache = new Map()
 function wbPathKey(p) {
+  // 缓存挂在函数自身上：tests/workspace-membership.test.js 只截取本函数体
+  // 到 vm 里执行，声明在函数外会拿不到。
+  const cache = wbPathKey.cache || (wbPathKey.cache = new Map())
   const raw = String(p || '')
-  const cached = wbPathKeyCache.get(raw)
+  const cached = cache.get(raw)
   if (cached !== undefined) return cached
   let value = raw.replace(/\\/g, '/').replace(/\/+/g, '/')
   if (value.length > 1) value = value.replace(/\/+$/, '')
   const windows = /^[A-Za-z]:\//.test(value) || /Windows/i.test(navigator.platform || navigator.userAgent || '')
   const result = windows ? value.toLowerCase() : value
-  if (wbPathKeyCache.size >= 4000) wbPathKeyCache.clear()
-  wbPathKeyCache.set(raw, result)
+  if (cache.size >= 4000) cache.clear()
+  cache.set(raw, result)
   return result
 }
 function wbBaseName(p) {
@@ -8530,18 +8532,33 @@ function applyPairUrl(url, options = {}) {
 
 /** 按需加载 jsQR：仅扫码时解析 257KB，避免拖慢启动 */
 let jsqrLoading = null
+/** 与其他脚本保持一致：沿用页面构建戳做缓存键，避免升级后读到旧缓存 */
+function jsqrAssetUrl() {
+  const build = document.querySelector('meta[name="dsh-remote-build"]')?.content || ''
+  return 'jsqr.min.js' + (/^[a-f0-9]{64}$/.test(build) ? '?dsr-build=' + build : '')
+}
 function ensureJsQR() {
   if (window.jsQR) return Promise.resolve(window.jsQR)
   if (!jsqrLoading) {
     jsqrLoading = new Promise((resolve, reject) => {
       const script = document.createElement('script')
-      script.src = 'jsqr.min.js'
-      script.onload = () => resolve(window.jsQR)
-      script.onerror = () => {
+      let timer = 0
+      // 加载失败/超时/脚本没挂上 jsQR 都视为一次可重试的失败，
+      // 否则 jsqrLoading 会把 undefined 永久缓存下去。
+      const fail = () => {
+        clearTimeout(timer)
         jsqrLoading = null
         script.remove()
         reject(new Error(t('scan.decodeUnsupported')))
       }
+      timer = setTimeout(fail, 10000)
+      script.src = jsqrAssetUrl()
+      script.onload = () => {
+        if (!window.jsQR) return fail()
+        clearTimeout(timer)
+        resolve(window.jsQR)
+      }
+      script.onerror = fail
       document.head.appendChild(script)
     })
   }

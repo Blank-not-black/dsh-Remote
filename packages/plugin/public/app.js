@@ -1986,7 +1986,7 @@ function onHostFrame(full) {
   if (['host/session-added', 'host/session-removed', 'host/workspace-changed', 'host/workspace-removed', 'host/workspace-order-changed', 'host/archived-sessions-changed'].includes(f.type)) return scheduleRefresh()
   if (f.type === 'host/session-activity') {
     const session = state.byId.get(f.sessionId)
-    if (session) { session.updatedAt = Number(f.updatedAt) || Date.now(); renderSessions(); renderOverview() }
+    if (session) { session.updatedAt = Number(f.updatedAt) || Date.now(); scheduleListRender() }
     scheduleSessionSync(f.sessionId)
     return
   }
@@ -2140,7 +2140,7 @@ function onSessionEvent(sessionId, event, meta = {}) {
       if (state.current === sessionId) { updateCancelBtn(); renderSessionSub(); updateSessionStatus() }
     }
     noteSessionTurnTime(sessionId, event)
-    renderSessions()
+    scheduleListRender()
     if (event.type === 'turn/start') state.runtimeErrors?.delete(sessionId)
     if (event.type === 'turn/end' && !meta.replay) scheduleSessionSync(sessionId)
   }
@@ -2411,10 +2411,19 @@ function updatePendingBadge() {
 
 /* ---------------- 工作台与归档会话 ---------------- */
 function wbPathKey(p) {
-  let value = String(p || '').replace(/\\/g, '/').replace(/\/+/g, '/')
+  // 缓存挂在函数自身上：tests/workspace-membership.test.js 只截取本函数体
+  // 到 vm 里执行，声明在函数外会拿不到。
+  const cache = wbPathKey.cache || (wbPathKey.cache = new Map())
+  const raw = String(p || '')
+  const cached = cache.get(raw)
+  if (cached !== undefined) return cached
+  let value = raw.replace(/\\/g, '/').replace(/\/+/g, '/')
   if (value.length > 1) value = value.replace(/\/+$/, '')
   const windows = /^[A-Za-z]:\//.test(value) || /Windows/i.test(navigator.platform || navigator.userAgent || '')
-  return windows ? value.toLowerCase() : value
+  const result = windows ? value.toLowerCase() : value
+  if (cache.size >= 4000) cache.clear()
+  cache.set(raw, result)
+  return result
 }
 function wbBaseName(p) {
   const value = String(p || '').replace(/[\\/]+$/, '')
@@ -2749,6 +2758,18 @@ function sortedSessions() {
   }
   return items.sort((a, b) => pinRank(a) - pinRank(b) || sessionSortTime(b) - sessionSortTime(a))
 }
+let listRenderTimer = 0
+// 事件流里每个 turn/tool/reasoning 帧都会改状态；合并成 120ms 一次的尾随渲染，
+// 避免列表与总览在隐藏时反复重建。
+function scheduleListRender() {
+  if (listRenderTimer) return
+  listRenderTimer = setTimeout(() => {
+    listRenderTimer = 0
+    renderSessions()
+    renderOverview()
+  }, 120)
+}
+
 function renderSessions() {
   const list = $('session-list')
   const allItems = sortedSessions()
@@ -2817,7 +2838,12 @@ function renderSessions() {
   }
   const divider = archived.length ? `<button class="archived-toggle" type="button" data-archived-toggle>${esc(showArchived ? t('wb.archivedShown') : t('wb.archivedHidden'))}</button>` : ''
   const rows = renderItems(main) + divider + (showArchived ? renderItems(archived) : '')
-  const renderList = () => { list.innerHTML = rows || `<div class="empty">${esc(t('home.empty'))}</div>` }
+  const renderList = () => {
+    const html = rows || `<div class="empty">${esc(t('home.empty'))}</div>`
+    if (list.__renderedHtml === html) return
+    list.__renderedHtml = html
+    list.innerHTML = html
+  }
   if (window.DshMotion?.relayout) window.DshMotion.relayout(list, '.session-swipe', renderList)
   else renderList()
   window.DshMotion?.bindLongPressReorder(list, '.session-workspace-group', {
@@ -8504,8 +8530,44 @@ function applyPairUrl(url, options = {}) {
   }
 }
 
+/** 按需加载 jsQR：仅扫码时解析 257KB，避免拖慢启动 */
+let jsqrLoading = null
+/** 与其他脚本保持一致：沿用页面构建戳做缓存键，避免升级后读到旧缓存 */
+function jsqrAssetUrl() {
+  const build = document.querySelector('meta[name="dsh-remote-build"]')?.content || ''
+  return 'jsqr.min.js' + (/^[a-f0-9]{64}$/.test(build) ? '?dsr-build=' + build : '')
+}
+function ensureJsQR() {
+  if (window.jsQR) return Promise.resolve(window.jsQR)
+  if (!jsqrLoading) {
+    jsqrLoading = new Promise((resolve, reject) => {
+      const script = document.createElement('script')
+      let timer = 0
+      // 加载失败/超时/脚本没挂上 jsQR 都视为一次可重试的失败，
+      // 否则 jsqrLoading 会把 undefined 永久缓存下去。
+      const fail = () => {
+        clearTimeout(timer)
+        jsqrLoading = null
+        script.remove()
+        reject(new Error(t('scan.decodeUnsupported')))
+      }
+      timer = setTimeout(fail, 10000)
+      script.src = jsqrAssetUrl()
+      script.onload = () => {
+        if (!window.jsQR) return fail()
+        clearTimeout(timer)
+        resolve(window.jsQR)
+      }
+      script.onerror = fail
+      document.head.appendChild(script)
+    })
+  }
+  return jsqrLoading
+}
+
 /** 拍照/相册得到的 dataUrl → 画到 canvas → jsQR 纯本地解码(不依赖任何谷歌服务) */
 async function decodeQrDataUrl(dataUrl) {
+  await ensureJsQR()
   const img = new Image()
   await new Promise((resolve, reject) => {
     img.onload = resolve
@@ -8654,7 +8716,9 @@ async function scanPairLive() {
   if (!navigator.mediaDevices?.getUserMedia) return undefined
   const video = $('scan-live-video')
   const modal = $('modal-scan-live')
-  if (!video || !modal || !window.jsQR) return undefined
+  if (!video || !modal) return undefined
+  await ensureJsQR().catch(() => null)
+  if (!window.jsQR) return undefined
   const camera = CAP.Plugins?.Camera
   const perm = await camera?.requestPermissions?.({ permissions: ['camera'] })
   if (perm && perm.camera !== 'granted') throw new Error(t('scan.permissionDenied'))
