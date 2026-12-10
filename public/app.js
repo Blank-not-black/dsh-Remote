@@ -98,6 +98,7 @@ const state = {
   localVersion: '',
   updateInfo: null,
   warnedGatewayVersions: new Set(),
+  versionWarningMode: '',  // 'app-behind' | 'gateway-behind'，决定版本提醒弹窗的文案与按钮
   announcement: null,
   announcementItems: [],
   announcementIndex: 0,
@@ -1032,7 +1033,7 @@ async function selectFastestServer({ silent = false, reconnect = true } = {}) {
       else if (chosen) toast(t('speed.manualUsing', { url: chosen, ms: Number.isFinite(ms) ? ms : '—' }), 'ok')
       else toast(t('speed.allDown'), 'err')
     }
-    await maybeWarnAppBehindGateway()
+    await maybeWarnVersionMismatch()
     return chosen
   } finally {
     if (request === selectFastestServer.request) state.selectingServer = false
@@ -6530,8 +6531,18 @@ function isComparableVersion(value) {
   return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(String(value || '').trim())
 }
 
+function versionRelation(appVersion, gatewayVersion) {
+  if (!isComparableVersion(appVersion) || !isComparableVersion(gatewayVersion)) return ''
+  const gap = cmpVersion(gatewayVersion, appVersion)
+  return gap > 0 ? 'app-behind' : gap < 0 ? 'gateway-behind' : ''
+}
+
 function isAppBehindGateway(appVersion, gatewayVersion) {
-  return isComparableVersion(appVersion) && isComparableVersion(gatewayVersion) && cmpVersion(gatewayVersion, appVersion) > 0
+  return versionRelation(appVersion, gatewayVersion) === 'app-behind'
+}
+
+function isGatewayBehindApp(appVersion, gatewayVersion) {
+  return versionRelation(appVersion, gatewayVersion) === 'gateway-behind'
 }
 
 function isAppVersionWarningOpen() {
@@ -6539,7 +6550,7 @@ function isAppVersionWarningOpen() {
   return !!modal && !modal.classList.contains('hidden')
 }
 
-async function maybeWarnAppBehindGateway({ probe = false } = {}) {
+async function maybeWarnVersionMismatch({ probe = false } = {}) {
   if (!CAP?.isNativePlatform?.() || !state.localVersion) return false
   const base = String(state.server || '').replace(/\/+$/, '')
   if (!base) return false
@@ -6549,26 +6560,45 @@ async function maybeWarnAppBehindGateway({ probe = false } = {}) {
     health = state.gatewayHealth[base]
   }
   const gatewayVersion = String(health?.version || '').trim()
-  if (!isAppBehindGateway(state.localVersion, gatewayVersion)) return false
-  const warningKey = `${state.localVersion}\u0000${gatewayVersion}`
+  const mode = versionRelation(state.localVersion, gatewayVersion)
+  if (!mode) return false
+  const warningKey = `${mode}\u0000${state.localVersion}\u0000${gatewayVersion}`
   if (state.warnedGatewayVersions.has(warningKey)) return false
   const anotherModal = [...document.querySelectorAll('.modal')]
     .some(modal => modal.id !== 'modal-app-version-warning' && !modal.classList.contains('hidden'))
   if (anotherModal) return false
   state.warnedGatewayVersions.add(warningKey)
+  state.versionWarningMode = mode
+  const gatewayBehind = mode === 'gateway-behind'
   $('app-version-current').textContent = 'v' + state.localVersion
   $('app-version-gateway').textContent = 'v' + gatewayVersion
+  // 文案按提醒方向切换；元素自带的 data-i18n 只作为默认值，切换前移除避免语言变更覆盖。
+  const setText = (id, key) => {
+    const node = $(id)
+    if (!node) return
+    node.removeAttribute('data-i18n')
+    node.textContent = t(key)
+  }
+  setText('app-version-warning-title', gatewayBehind ? 'update.gatewayBehindTitle' : 'update.gatewayAheadTitle')
+  setText('app-version-warning-body', gatewayBehind ? 'update.gatewayBehindBody' : 'update.gatewayAheadBody')
+  setText('app-version-warning-hint', gatewayBehind ? 'update.gatewayBehindHint' : 'update.gatewayAheadHint')
+  setText('app-version-update', gatewayBehind ? 'update.gatewayBehindAction' : 'update.checkNow')
   $('modal-app-version-warning').classList.remove('hidden')
   setTimeout(() => $('app-version-update')?.focus(), 50)
   return true
 }
 
 function closeAppVersionWarning(checkNow = false) {
+  const mode = state.versionWarningMode
+  state.versionWarningMode = ''
   $('modal-app-version-warning').classList.add('hidden')
-  if (checkNow) {
-    openUpdateSettings()
-  } else {
+  if (!checkNow) {
     scheduleStartupNotices(150)
+  } else if (mode === 'gateway-behind') {
+    // App 更新不了网关：引导到插件中心，由用户在主机侧升级 DSH Remote 插件。
+    showView('view-plugins')
+  } else {
+    openUpdateSettings()
   }
 }
 
@@ -9850,7 +9880,7 @@ async function boot() {
     if (!doctorSessionHandoff) void selectFastestServer({ silent: true })
     // The version read is only for update prompts and announcements. Do not
     // hold streams or session refresh behind it; 1.5s is enforced inside.
-    void versionReady.then(() => maybeWarnAppBehindGateway({ probe: true })).catch(() => {})
+    void versionReady.then(() => maybeWarnVersionMismatch({ probe: true })).catch(() => {})
     await Promise.all([refreshAll(),refreshHostDescription()])
     loadDshControl()
   }
