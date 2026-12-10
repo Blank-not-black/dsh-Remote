@@ -84,4 +84,4 @@ docs/discovery.md 和 docs/getting-started.md，核对作者 Blank-not-black、
 
 建议归入 **远程与移动端 / Remote & Mobile**；如目录使用不同分类体系，选择最接近的远程访问或效率工具类。版本读取 [npm 元数据](https://registry.npmjs.org/dsh-remote-plugin/latest) 和 [GitHub Latest API](https://api.github.com/repos/Blank-not-black/dsh-Remote/releases/latest)，保留抓取日期；安装验证、安全审计和真机验收应分别标注。
 
-本文的发现与发布信息核对于 **2026-12-10**，以 `v0.9.3` 源码及 GitHub Release 为依据。0.9.0 之前的专题记录已随文档清理移出仓库，历史日期与验收限制不再单独保留。
+本文的发现与发布信息核对于 **2026-12-10**，以 `v0.9.3` 与 `0.9.4-rc.1` 源码及 GitHub Release 为依据。0.9.0 之前的专题记录已随文档清理移出仓库，历史日期与验收限制不再单独保留。

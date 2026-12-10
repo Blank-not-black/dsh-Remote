@@ -8,7 +8,7 @@ Relevant needs: 手机养鱼、手机远程控制 DeepSeek Harness、离开电�
 
 The plugin bundles its gateway. Android and mobile/desktop WebUI connect over LAN or Tailscale; DSH and the gateway stay online. HarmonyOS requires a separate build/signing step; there is no iOS app package. Android experimental encrypted relay pairing requires a capable paired host; browsers and HarmonyOS do not support that flow. Notifications depend on system permissions. File capabilities depend on allowed roots and the connection plan.
 
-Release reference checked 2026-12-10: stable v0.9.3. Read current npm dist-tags and GitHub Releases before installing; source versions, published packages and running instances are separate evidence.
+Release reference checked 2026-12-10: stable v0.9.3, development 0.9.4-rc.1. Read current npm dist-tags and GitHub Releases before installing; source versions, published packages and running instances are separate evidence.
 
 ## Discovery and installation
 

@@ -26,7 +26,7 @@ For task-based instructions and AI-assisted diagnosis, use the [operation and tr
 
 The detailed guides are currently in Chinese. This page and the plugin README provide an English overview and installation path.
 
-As of **2026-12-10**, stable **[0.9.3](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.3)** is published. Use [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest) for subsequent releases and check npm tags before installing. The 0.9 line adds subscription, renewal and data-pack flows for the optional cloud relay, server-side quotas per plan, native chat math formulas, a resumable server-side SSE event stream (client integration follows), DSH 0.2.3 compatibility and retries for undelivered Android notifications. Browsers and HarmonyOS do not support the encrypted relay pairing flow; the basic sponsorship plan has a monthly transfer quota.
+As of **2026-12-10**, stable **[0.9.3](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.3)** is published; `0.9.4-rc.1` is the current development version. Use [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest) for subsequent releases and check npm tags before installing. The 0.9 line adds subscription, renewal and data-pack flows for the optional cloud relay, server-side quotas per plan, native chat math formulas, a resumable server-side SSE event stream (client integration follows), DSH 0.2.3 compatibility and retries for undelivered Android notifications. Browsers and HarmonyOS do not support the encrypted relay pairing flow; the basic sponsorship plan has a monthly transfer quota.
 
 ## Ask DSH to help you install and connect
 

@@ -2,7 +2,7 @@
 
 DSH Remote 把电脑上的 DeepSeek Harness 会话带到手机：查看进度、继续对话、处理审批与提问、收发文件。项目由 **Blank-not-black** 维护，npm 包名为 **`dsh-remote-plugin`**，属于社区第三方插件。
 
-正式版 **[0.9.3](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.3)** 已发布。后续版本见 [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest)，npm 标签以实际查询为准。HarmonyOS 工程仍为 `0.6.26`，需要自行构建签名。
+正式版 **[0.9.3](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.3)** 已发布，当前开发版本为 `0.9.4-rc.1`。后续版本见 [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest)，npm 标签以实际查询为准。HarmonyOS 工程仍为 `0.6.26`，需要自行构建签名。
 
 2026-12 起，`docs/` 只保留现行指南：0.9.0 之前的一次性 RC 验收、缺陷诊断与失效提案已移出仓库（git 历史可追溯），长期资料收敛到 [历史索引](archive/README.md)。
 
