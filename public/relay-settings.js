@@ -73,6 +73,11 @@
     form.append(submit)
     const actions=el('div','relay-actions'),toggle=el('button'),refresh=el('button'),takeover=el('button');toggle.type=refresh.type=takeover.type='button';actions.append(takeover,toggle,refresh)
     const hint=el('p','relay-muted'),notice=el('p','relay-notice');notice.setAttribute('role','status')
+    const e2eeUnavailable=el('section','relay-e2ee-unavailable'),e2eeUnavailableTitle=el('h3'),e2eeUnavailableText=el('p','relay-muted')
+    e2eeUnavailable.setAttribute('role','status')
+    e2eeUnavailableTitle.textContent=text('端到端加密中转需要流量包','End-to-end encryption requires a data pack')
+    e2eeUnavailableText.textContent=text('基础档不含端到端加密入口。开通或续费时选择流量包后，可在主机本地管理页启用加密，并为手机重新配对。','The basic plan does not include the encrypted entry. Choose a data pack when opening or renewing, then enable encryption in the host local admin page and pair the phone again.')
+    e2eeUnavailable.append(e2eeUnavailableTitle,e2eeUnavailableText);e2eeUnavailable.hidden=true
     const activation = el('section', 'relay-activation')
     const importButton = el('button', 'relay-primary', text('导入中转激活文件', 'Import relay activation file'))
     const importFile = el('input')
@@ -114,7 +119,7 @@
     if(service)hostPanel.append(plan,binding,quota,address,bindOptions)
     else hostPanel.append(address,plan,quota,binding,bindOptions)
     if(service){adminLabel.className='relay-operation-auth';hostPanel.append(adminLabel)}
-    hostPanel.append(actions,hint,notice)
+    hostPanel.append(actions,e2eeUnavailable,hint,notice)
     if(service)target.append(registration,hostPanel)
     const deviceTarget=el('div','relay-device-panel')
     if(deviceManagement)target.append(deviceTarget)
@@ -157,6 +162,8 @@
     }
     function render() {
       const e2eeAllowed = !!value && value?.e2ee?.allowed !== false
+      // Make a missing data pack explicit instead of silently hiding the E2EE entry.
+      e2eeUnavailable.hidden = e2eeOff || !value || value?.e2ee?.allowed !== false
       if (deviceManagement) {
         deviceTarget.hidden = !e2eeAllowed
         if (e2eeAllowed && !devices) devices=root.DshRelayDevices?.mount(deviceTarget,{connection,path:path+'/e2ee',credentials})
@@ -230,7 +237,7 @@
       toggle.hidden=!value?.configured;toggle.disabled=busy||service&&readError;toggle.textContent=text(value?.enabled?'停用中转':'开启中转',value?.enabled?'Disable relay':'Enable relay')
       refresh.textContent=text('刷新状态','Refresh');refresh.disabled=busy||loading
       takeover.hidden=!value?.legacyAvailable;takeover.disabled=busy;takeover.textContent=text('接管已有试用连接','Take over existing trial')
-      hint.textContent=e2eeOff?text('此版本已停用端到端加密；请使用局域网地址或原有公网中转令牌。','End-to-end encryption is disabled in this version. Use a LAN address or the original relay token.'):!e2eeAllowed?text('基础档不含端到端加密。需要加密入口时，请开通或续费时选择流量包。','The basic plan does not include end-to-end encryption. Choose a data pack when opening or renewing to use it.'):value?.quotaPending?text('等待云端确认流量额度…','Waiting for cloud quota…'):service?(value?.enabled?text('停用会断开此公网入口。','Disabling disconnects this public route.'):''):!value?.e2ee?.configured?text('流量包支持端到端加密，默认关闭。可在主机本地管理页启用加密入口后再配对。','The data pack supports end-to-end encryption, off by default. Enable the encrypted host entry locally before pairing.'):text('Android 可从局域网扫码配对。配对文件可在设备管理中手动创建。','Pair Android over the LAN using a connection code. Manual pairing files are available in device management.')
+      hint.textContent=e2eeOff?text('此版本已停用端到端加密；请使用局域网地址或原有公网中转令牌。','End-to-end encryption is disabled in this version. Use a LAN address or the original relay token.'):value?.quotaPending?text('等待云端确认流量额度…','Waiting for cloud quota…'):service?(value?.enabled?text('停用会断开此公网入口。','Disabling disconnects this public route.'):''):!value?.e2ee?.configured?text('流量包支持端到端加密，默认关闭。可在主机本地管理页启用加密入口后再配对。','The data pack supports end-to-end encryption, off by default. Enable the encrypted host entry locally before pairing.'):text('Android 可从局域网扫码配对。配对文件可在设备管理中手动创建。','Pair Android over the LAN using a connection code. Manual pairing files are available in device management.')
     }
     function renderActivation() {
       const request = value?.activationRequest
