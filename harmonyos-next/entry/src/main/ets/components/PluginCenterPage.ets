@@ -676,7 +676,7 @@ export struct PluginCenterPage {
     if (this.filteredItems().length) {
       Column() {
         UiGroupHead({ title: '已安装', viewId: 'plugin_installed_head' })
-        UiGroup({ viewId: 'plugin_installed_group' }) {
+        UiGroup({ viewId: 'plugin_installed_group', translucent: true }) {
           ForEach(this.filteredItems(), (item: PluginItem, index: number) => {
             this.installedRow(item, index)
           }, (item: PluginItem) => item.name + ':' + String(item.enabled) + ':' + item.version + ':' +
@@ -690,7 +690,7 @@ export struct PluginCenterPage {
           onTap: () => this.showRuntime = !this.showRuntime }).id('plugin_runtime')
       }.width('100%')
       if (this.showRuntime) {
-        UiGroup({ viewId: 'plugin_runtime_group' }) {
+        UiGroup({ viewId: 'plugin_runtime_group', translucent: true }) {
           ForEach(this.state?.runtime ?? [], (row: RuntimePlugin, index: number) => {
             if (row?.name) {
               Text(pluginText(row.name) + ' · ' + pluginPhaseLabel(row.phase))
@@ -872,7 +872,7 @@ export struct PluginCenterPage {
     if (this.marketItems.length) {
       Column() {
         UiGroupHead({ title: '市场结果', viewId: 'plugin_market_head' })
-        UiGroup({ viewId: 'plugin_market_group' }) {
+        UiGroup({ viewId: 'plugin_market_group', translucent: true }) {
           ForEach(this.marketItems, (row: PluginMarketItem, index: number) => {
             Column({ space: 6 }) {
               Text(pluginLocalized(row.title) || row.name).fontSize(FONT.title).fontWeight(600)
@@ -968,7 +968,7 @@ export struct PluginCenterPage {
     if ((this.state?.operations.length ?? 0) > 0) {
       Column() {
         UiGroupHead({ title: '任务记录', viewId: 'plugin_jobs_head' })
-        UiGroup({ viewId: 'plugin_jobs_group' }) {
+        UiGroup({ viewId: 'plugin_jobs_group', translucent: true }) {
           ForEach(this.state?.operations ?? [], (job: PluginJob, index: number) => {
             Column({ space: 6 }) {
               Text(job.name === PLUGIN_BATCH_NAME ? pluginActionLabel(job.action) :

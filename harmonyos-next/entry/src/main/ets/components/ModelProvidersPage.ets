@@ -531,7 +531,7 @@ export struct ModelProvidersPage {
     if (this.rows.length) {
       Column() {
         UiGroupHead({ title: '提供方', viewId: 'model_providers_head' })
-        UiGroup({ viewId: 'model_providers_group' }) {
+        UiGroup({ viewId: 'model_providers_group', translucent: true }) {
           ForEach(this.rows, (row: ModelProviderRow, index: number) => {
             this.providerRow(row.provider, index)
           }, (row: ModelProviderRow) => row.provider + ':' + String(row.configured) + ':' + String(row.keyConfigured) +
@@ -653,7 +653,7 @@ export struct ModelProvidersPage {
   private discoveryPanel() {
     Column() {
       UiGroupHead({ title: '发现的模型', viewId: 'model_discovery_head' })
-      UiGroup({ viewId: 'model_discovery_group' }) {
+      UiGroup({ viewId: 'model_discovery_group', translucent: true }) {
         Row({ space: 8 }) {
           Text('勾选后加入模型目录').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).layoutWeight(1)
           UiChip({ label: '加入选中模型', viewId: 'add_selected_candidates_chip',
@@ -731,7 +731,7 @@ export struct ModelProvidersPage {
         Text('模型选择器使用以下模型；不修改则使用提供方默认目录。').fontSize(FONT.meta)
           .fontColor(palette(this.paletteId).muted).width('100%')
         if (this.editModels.length) {
-          UiGroup({ viewId: 'model_editor_models' }) {
+          UiGroup({ viewId: 'model_editor_models', translucent: true }) {
             ForEach(this.editModels, (model: ProviderModel, index: number) => {
               this.modelCard(index)
             }, (model: ProviderModel, index: number) => String(index))

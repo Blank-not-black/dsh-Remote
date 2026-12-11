@@ -336,7 +336,7 @@ export struct ConnectionStatusPage {
   private details() {
     Column() {
       UiGroupHead({ title: '连接', viewId: 'connection_details_section' })
-      UiGroup({ viewId: 'connection_details' }) {
+      UiGroup({ viewId: 'connection_details', translucent: true }) {
         this.detailRow('连接方式', () => this.connection.relayPairing === undefined ? '直连' : '加密中转',
           'connection_transport', 'layout_left_right', true)
         this.detailRow('网关', () => this.status ? gatewayLabel(this.status.gateway) : '正在检测…',
@@ -357,7 +357,7 @@ export struct ConnectionStatusPage {
   private events() {
     Column() {
       UiGroupHead({ title: '事件通道', viewId: 'connection_events' })
-      UiGroup({ viewId: 'connection_event_status' }) {
+      UiGroup({ viewId: 'connection_event_status', translucent: true }) {
         this.detailRow('应用对话事件', () => eventStatusLabel(this.mux), 'connection_app_mux',
           'dot_radiowaves_left_and_right', true)
         this.detailRow('应用主机事件', () => eventStatusLabel(this.host), 'connection_app_host',
@@ -374,7 +374,7 @@ export struct ConnectionStatusPage {
   private diagnosticsPanel() {
     Column() {
       UiGroupHead({ title: '排查材料', viewId: 'connection_diagnostics' })
-      UiGroup({ viewId: 'connection_diagnostics_card' }) {
+      UiGroup({ viewId: 'connection_diagnostics_card', translucent: true }) {
         Column({ space: 10 }) {
           Text('反馈或交给 AI 排查用的脱敏摘要：只含版本、连接阶段、耗时、错误类别与统计，不含访问令牌、地址、对话正文或文件路径。')
             .fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')

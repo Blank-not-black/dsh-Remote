@@ -109,7 +109,7 @@ export struct UsageStatsPage {
     if (bucket()) {
       Column() {
         UiGroupHead({ title: 'Token 用量', viewId: 'usage_totals' })
-        UiGroup({ viewId: 'usage_totals_group' }) {
+        UiGroup({ viewId: 'usage_totals_group', translucent: true }) {
           Column({ space: 10 }) {
             Text('Token 总量').fontSize(11).fontColor(palette(this.paletteId).muted).width('100%')
             Text(tokenCount(bucket()?.tokens ?? 0)).id('usage_total_tokens').fontSize(30)
@@ -164,7 +164,7 @@ export struct UsageStatsPage {
         this.totals(() => this.summary?.total)
         Column() {
           UiGroupHead({ title: '每日用量', viewId: 'usage_days' })
-          UiGroup({ viewId: 'usage_days_group' }) {
+          UiGroup({ viewId: 'usage_days_group', translucent: true }) {
             ForEach(this.summary.days, (day: UsageDay, index: number) => {
               Column({ space: 5 }) {
                 Row({ space: 8 }) {
@@ -196,7 +196,7 @@ export struct UsageStatsPage {
       if (this.selected.peak && this.selected.off) {
         Column() {
           UiGroupHead({ title: '峰谷用量', viewId: 'usage_peak' })
-          UiGroup({ viewId: 'usage_peak_card' }) {
+          UiGroup({ viewId: 'usage_peak_card', translucent: true }) {
             Column({ space: 8 }) {
               this.metric('峰时 Token', tokenCount(this.selected.peak.tokens))
               this.metric('谷时 Token', tokenCount(this.selected.off.tokens))
@@ -208,7 +208,7 @@ export struct UsageStatsPage {
       if (this.selected.models.length) {
         Column() {
           UiGroupHead({ title: '按模型', viewId: 'usage_models' })
-          UiGroup({ viewId: 'usage_models_group' }) {
+          UiGroup({ viewId: 'usage_models_group', translucent: true }) {
             ForEach(this.selected.models, (row: UsageModel, index: number) => {
               UiRow({ controlId: 'usage_model_row_' + row.name, title: row.name,
                 description: 'Token ' + tokenCount(row.total.tokens) + ' · 估算 ' + costEstimate(row.total),
@@ -225,7 +225,7 @@ export struct UsageStatsPage {
             .fontColor(palette(this.paletteId).muted).width('100%')
         }
         if ((this.detail?.hours.length ?? 0) > 0) {
-          UiGroup({ viewId: 'usage_hour_card' }) {
+          UiGroup({ viewId: 'usage_hour_card', translucent: true }) {
             ForEach(this.detail?.hours ?? [], (row: UsageHour, index: number) => {
               Row({ space: 8 }) {
                 Text(String(row.hour).padStart(2, '0') + ':00').fontSize(13)

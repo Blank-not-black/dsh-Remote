@@ -100,7 +100,7 @@ export struct AppAboutPage {
   private versionGroup() {
     Column() {
       UiGroupHead({ title: '版本', viewId: 'app_about_version_head' })
-      UiGroup({ viewId: 'app_about_version_group' }) {
+      UiGroup({ viewId: 'app_about_version_group', translucent: true }) {
         if (this.installed) {
           UiRow({ controlId: 'app_about_installed_version', title: '鸿蒙客户端', symbol: 'info_circle',
             first: true }) {
@@ -123,7 +123,7 @@ export struct AppAboutPage {
   private localDataGroup() {
     Column() {
       UiGroupHead({ title: '本地数据', viewId: 'app_about_local' })
-      UiGroup({ viewId: 'app_about_cache' }) {
+      UiGroup({ viewId: 'app_about_cache', translucent: true }) {
         UiRow({ controlId: 'open_cache_cleanup', title: '缓存与历史数据',
           description: '查看并清理本机的图片、历史与临时缓存。', symbol: 'externaldrive', first: true,
           onTap: this.onOpenCache })
@@ -161,7 +161,7 @@ export struct AppAboutPage {
           .fontColor(palette(this.paletteId).ink).width('100%')
       }
       if (this.result?.state === 'available' && this.result.release) {
-        UiGroup({ viewId: 'app_about_release' }) {
+        UiGroup({ viewId: 'app_about_release', translucent: true }) {
           Column({ space: 8 }) {
             Text(this.result.release.notes).fontSize(13).fontColor(palette(this.paletteId).ink).width('100%')
             Text(this.result.release.assetName).fontSize(11)

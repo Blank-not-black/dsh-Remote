@@ -157,7 +157,7 @@ export struct CacheCleanupPage {
     if (this.snapshot) {
       Column() {
         UiGroupHead({ title: '本机缓存', viewId: 'cache_total' })
-        UiGroup({ viewId: 'cache_total_group' }) {
+        UiGroup({ viewId: 'cache_total_group', translucent: true }) {
           Row({ space: 8 }) {
             Column({ space: 2 }) {
               Text('合计').fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
@@ -191,7 +191,7 @@ export struct CacheCleanupPage {
     if (this.snapshot) {
       Column({ space: 10 }) {
         UiGroupHead({ title: '清理', viewId: 'cache_actions' })
-        UiGroup({ viewId: 'cache_actions_group' }) {
+        UiGroup({ viewId: 'cache_actions_group', translucent: true }) {
           this.clearRow('清理图片缓存', 'cache_clear_images',
             this.interactive() && this.entriesOf('images') > 0, 'images', 'camera', true)
           if (this.category('history')) {

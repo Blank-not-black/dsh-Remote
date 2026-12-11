@@ -117,9 +117,27 @@ API 11+；工程兼容版本为 `6.1.0(23)`，目标 `26.0.1`，无需降级判�
 | 助手消息 | `article` | — | 1px `line`；用户气泡保持 `bubble` |
 | 交付卡 / 失败卡 / 推理过程卡 | `card` | — | 1px `line` |
 | 实时回复卡 | `article` | — | 1px `line` |
-| 文件入口行、更多页分组容器 | `card`（分组容器 `surface`） | — | 1px `line` |
+| 文件入口行 | `card` | — | 1px `line` |
+| 更多页 / 设置整页分组容器（`UiGroup` + `translucent: true`） | `glass` | `COMPONENT_REGULAR` | 1px `line`、圆角 16；开启后皮肤水洗/立绘透出 |
+| 会话首页会话列表、文件页文件列表（自绘 `List`） | `glass` | `COMPONENT_REGULAR` | 同上（圆角 16 + `clip`，保留 `List` 虚拟化） |
 
-密集页不做整页模糊，避免低端机滚动掉帧；模糊只落在固定高度的导航/输入/候选层。
+密集页不做整页模糊，避免低端机滚动掉帧；模糊只落在固定高度的导航/输入/候选层、分组容器与两个列表容器。
+
+**分组容器磨砂（可选）**：`UiGroup` 新增 `@Prop translucent: boolean = false`，开启时底层从实色 `surface`
+换成 `glass`（`#DA<surface>`，约 85.5% 纸面色）并叠 `backgroundBlurStyle(COMPONENT_REGULAR,
+{ colorMode })`；`colorMode` 由组件自己按 `findSkin(paletteId).dark` 推导（未读到偏好时 `SYSTEM`），
+不在页面里重复传。圆角 16、1px `line`、`clip`、内部 `UiRow` 均不变，默认关闭保证既有页面零变化。
+当前开启：更多页三组、关于/缓存/连接状态/用量/见解/模型提供方/插件中心/社区/外观与皮肤整页、
+会话首页会话列表、文件页文件列表；刻意保持实色：对话页助手消息卡（长文可读性优先）、输入卡/顶栏/dock
+（本来已磨砂）、`UiSheet` 内容（已是 `bg2` 半透明）、首次连接/通知设置/会话队列等表单密集页与会话搜索
+结果列表。回退入口集中写在 `components/UiKit.ets` 的 `UiGroup` 注释里（删掉调用处的
+`translucent: true` 即回实色；两个自绘列表把底色调回 `surface` 并去掉 blur 属性）。
+
+文字可读性：磨砂底最坏情况按「纯黑立绘像素 × 43% 不透明度叠在 `wash`/`paper` 上，再覆盖 85.5% 的
+`glass`」估算，14 套皮肤的 `ink` 对比度最低 10.43:1、`muted` 最低 5.11:1（WCAG 正文下限 4.5:1），
+因此没有额外加深遮罩；`tests/harmonyos-contrast.test.js` 用同一公式守住这条线。该结果只覆盖立绘真会
+出现的页面；更多页/整页子路由的 `showArtwork` 仍为 false（只透出水洗渐变），这是 `Index.ets`
+`backdropArtwork()` 的既有策略，本轮未改。文件与环境见 `docs/modules/11-harmonyos-app.md`。
 
 磨砂材质的明暗跟随皮肤：`Index.ets` 的 `blurMode()` 按 `SKINS.dark` 选择
 `ThemeColorMode.DARK` / `LIGHT`（尚未读到偏好时用 `SYSTEM`），作为

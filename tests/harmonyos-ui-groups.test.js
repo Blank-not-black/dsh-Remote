@@ -52,6 +52,62 @@ test('settings pages dropped the per-row UiCard pattern', () => {
   }
 })
 
+// 磨砂只在「分组容器 + 行」的整页上开启（docs/harmonyos-skins.md §5）：UiGroup 默认实色，
+// 这些页面逐个传 translucent: true；会话搜索结果不是 UiGroup，保持实色。
+const FROSTED_PAGES = ['AppAboutPage', 'CacheCleanupPage', 'ConnectionStatusPage', 'UsageStatsPage', 'InsightsPage',
+  'ModelProvidersPage', 'PluginCenterPage', 'CommunityPage', 'AppearancePage']
+
+test('every grouped settings page opts into the frosted UiGroup', () => {
+  for (const name of FROSTED_PAGES) {
+    const page = read(name)
+    const groups = count(page, 'UiGroup({')
+    assert.ok(groups > 0, `${name} must have UiGroup containers`)
+    assert.equal(count(page, 'translucent: true'), groups,
+      `${name}: every UiGroup must opt into frost (one translucent: true per container)`)
+    // 只换底色/磨砂，圆角、描边与既有 id 不动。
+    assert.match(page, /UiGroup\(\{ viewId: '[^']+', translucent: true \}\)/)
+  }
+  // 会话搜索页是 List 自绘（大量检索结果），本轮不铺磨砂。
+  assert.doesNotMatch(read('SessionSearchPage'), /\bUiGroup\(\{/)
+  assert.doesNotMatch(read('SessionSearchPage'), /translucent: true/)
+})
+
+test('the more page and the session/file list containers are frosted too', () => {
+  const page = readPage('Index.ets')
+  const more = page.slice(page.indexOf('private moreEntry()'), page.indexOf('private sessionBrowser()'))
+  assert.match(more, /UiGroup\(\{ viewId: 'more_' \+ group\.key, translucent: true \}\)/,
+    '更多页三组都走 UiGroup 的磨砂开关')
+  // 会话首页会话列表是 List 自绘，直接复用 UiGroup 的 85% glass + 皮肤磨砂。
+  const sessionList = page.slice(page.indexOf('private sessionList()'), page.indexOf('private conversation()'))
+  assert.match(sessionList, /List\(\{ space: 0 \}\)/)
+  assert.match(sessionList, /\.backgroundColor\(palette\(this\.paletteId\)\.glass\)\s*\n\s*\.backgroundBlurStyle\(BlurStyle\.COMPONENT_REGULAR, \{ colorMode: this\.blurMode\(\) \}\)/,
+    '会话列表容器玻璃底 + 皮肤明暗磨砂')
+  assert.match(sessionList, /\.borderRadius\(16\)/)
+  assert.match(sessionList, /\.border\(\{ width: 1, color: palette\(this\.paletteId\)\.line \}\)/)
+
+  // 文件页文件列表同样是 List 自绘：保留虚拟化，视觉令牌与磨砂 UiGroup 一致。
+  const files = read('HostFilesPage')
+  assert.match(files, /private blurMode\(\): ThemeColorMode[\s\S]{0,120}?findSkin\(this\.paletteId\)/)
+  const list = files.slice(files.indexOf('private entryList()'))
+  assert.match(list, /\.backgroundColor\(palette\(this\.paletteId\)\.glass\)\s*\n\s*\.backgroundBlurStyle\(BlurStyle\.COMPONENT_REGULAR, \{ colorMode: this\.blurMode\(\) \}\)/,
+    '文件列表容器玻璃底 + 皮肤明暗磨砂')
+  assert.match(list, /List\(\) \{/)
+  assert.match(list, /\.borderRadius\(16\)/)
+  assert.match(list, /\.clip\(true\)/)
+})
+
+test('long-form chat and the already-frosted chrome keep their own treatments', () => {
+  // 对话页助手消息卡仍是实色 surface（长文可读性优先），不为磨砂改造；
+  // 顶栏/输入卡已有的 navGlass/glass 磨砂也不重复叠。
+  const page = readPage('Index.ets')
+  const chat = page.slice(page.indexOf('private chatMessage('), page.indexOf('private failureCard('))
+  assert.doesNotMatch(chat, /translucent: true/)
+  assert.doesNotMatch(chat, /backgroundBlurStyle/)
+  assert.match(chat, /\.backgroundColor\(message\.user \? palette\(this\.paletteId\)\.accent : palette\(this\.paletteId\)\.surface\)/)
+  const conversation = page.slice(page.indexOf('private conversation()'), page.indexOf('private primaryShell()'))
+  assert.doesNotMatch(conversation, /translucent: true/)
+})
+
 test('the files page follows the new Android layout and keeps its ids', () => {
   const page = read('HostFilesPage')
   // 页头：文件 24/700（UiPageHead）+ 收件箱 chip。
@@ -72,9 +128,9 @@ test('the files page follows the new Android layout and keeps its ids', () => {
   assert.match(page, /description: this\.entryDescription\(entry\)/)
   assert.match(page, /'目录' :[\s\S]{0,120}?this\.dateText\(entry\.mtimeMs\)/) // 目录 · 日期
   assert.match(page, /'文件 · ' \+ fileSizeText\(entry\.size\)/)
-  // 文件列表仍用 List 虚拟化，但视觉令牌与 UiGroup 一致（surface + line + radius 16 + clip）。
+  // 文件列表仍用 List 虚拟化，但视觉令牌与磨砂 UiGroup 一致（glass + line + radius 16 + clip）。
   assert.match(page, /List\(\) \{\s*\n\s*ForEach\(this\.directory\.entries/)
-  assert.match(page, /\.borderRadius\(16\)[\s\S]{0,160}?\.backgroundColor\(palette\(this\.paletteId\)\.surface\)/)
+  assert.match(page, /\.borderRadius\(16\)[\s\S]{0,200}?\.backgroundColor\(palette\(this\.paletteId\)\.glass\)/)
   assert.match(page, /\.clip\(true\)/)
   // 上传/下载/预览/权限逻辑保留：确认与取消上传、下载、图片预览、Markdown 预览都在。
   for (const id of ['confirm_host_upload', 'cancel_host_upload', 'host_file_download', 'cancel_host_download',

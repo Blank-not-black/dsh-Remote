@@ -192,7 +192,7 @@ test('the 更多 page renders grouped containers with inline icons and a single 
   assert.doesNotMatch(more, /Button\('主机'\)/, '页头文字按钮换成 34×34 图标按钮')
   assert.doesNotMatch(more, /backgroundColor\(palette\(this\.paletteId\)\.card\)/, '不再每行一张卡')
   assert.match(more, /ForEach\(MORE_GROUPS[\s\S]*?UiGroupHead\(\{ title: group\.label/)
-  assert.match(more, /UiGroup\(\{ viewId: 'more_' \+ group\.key \}\)/)
+  assert.match(more, /UiGroup\(\{ viewId: 'more_' \+ group\.key, translucent: true \}\)/)
   assert.match(more, /ForEach\(group\.entries, \(entry: MoreEntryDef, index: number\)/)
   assert.match(more, /symbol: this\.moreEntrySymbol\(entry\.key\)/)
   assert.match(more, /first: index === 0/)

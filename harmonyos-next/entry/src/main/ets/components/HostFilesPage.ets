@@ -10,7 +10,7 @@ import { HostDirectory, HostFileEntry, HostFileLink, HostFileSelection, HostPrev
 import { MarkdownView } from './MarkdownView';
 import { previewImageBytes } from '../services/ChatImages';
 import { BackgroundFileTransfer, FileTransferKind, FileTransferSupport, transferSupportLabel } from '../services/BackgroundFileTransfer';
-import { FONT, PALETTE_KEY, SPACE, palette } from '../services/Appearance';
+import { FONT, PALETTE_KEY, SPACE, findSkin, palette } from '../services/Appearance';
 import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton, UiRow } from './UiKit';
 
 const DELIVERY_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -68,6 +68,13 @@ export struct HostFilesPage {
     } else {
       void this.openDirectory(this.initialPath, [], !!this.initialPath);
     }
+  }
+
+  // 文件列表容器是自绘 List（仍要虚拟化），磨砂明暗与 UiGroup/Index 的 blurMode() 同一口径。
+  private blurMode(): ThemeColorMode {
+    const skin = findSkin(this.paletteId);
+    if (!skin) return ThemeColorMode.SYSTEM;
+    return skin.dark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT;
   }
 
   aboutToDisappear(): void {
@@ -664,6 +671,8 @@ export struct HostFilesPage {
         Text(this.pickingDirectory ? '没有子目录。' : '此目录为空。').fontSize(13)
           .fontColor(palette(this.paletteId).muted).width('100%')
       }
+      // 文件列表仍用 List 承载（目录可能上千项，保留虚拟化），但视觉令牌与磨砂 UiGroup 一致：
+      // 85% glass + 皮肤明暗磨砂 + line + 圆角 16 + clip，让皮肤背景透出来。
       List() {
         ForEach(this.directory.entries.filter(entry => !this.pickingDirectory || entry.type === 'dir'),
           (entry: HostFileEntry, index: number) => {
@@ -677,7 +686,8 @@ export struct HostFilesPage {
       }
       .width('100%').layoutWeight(1)
       .borderRadius(16)
-      .backgroundColor(palette(this.paletteId).surface)
+      .backgroundColor(palette(this.paletteId).glass)
+      .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, { colorMode: this.blurMode() })
       .border({ width: 1, color: palette(this.paletteId).line })
       .clip(true)
       .scrollBar(BarState.Off)
