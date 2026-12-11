@@ -85,6 +85,23 @@ test('palette() falls back to the native resource palette for empty or unknown i
   assert.equal(theme.colors.fontPrimary, 'app.color.ink')
 })
 
+test('muted text is mixed 5% toward ink for the frosted panels', async () => {
+  const appearance = await loadAppearance()
+  assert.equal(appearance.MUTED_INK_MIX, 0.05)
+  for (const skin of appearance.SKINS) {
+    const value = appearance.palette(skin.id)
+    assert.notEqual(value.muted, skin.muted, `${skin.id} muted must shift toward ink`)
+    for (const offset of [1, 3, 5]) {
+      const before = parseInt(skin.muted.slice(offset, offset + 2), 16)
+      const after = parseInt(String(value.muted).slice(offset, offset + 2), 16)
+      const ink = parseInt(String(value.ink).slice(offset, offset + 2), 16)
+      assert.ok(Math.abs(after - before) <= 16, `${skin.id} muted shift stays a small global nudge`)
+      if (ink > before) assert.ok(after >= before, `${skin.id} muted moves toward ink`)
+      if (ink < before) assert.ok(after <= before, `${skin.id} muted moves toward ink`)
+    }
+  }
+})
+
 test('validPalette() only accepts a registered skin id and normalises everything else', async () => {
   const appearance = await loadAppearance()
   assert.equal(appearance.validPalette(''), 'default')
@@ -139,16 +156,21 @@ test('the entry shell renders SkinBackdrop below content and never blocks taps',
   assert.match(page, /return 'panel'/)
   // 立绘强度/尺寸一律取 Appearance 的集中常量，便于真机微调。
   assert.match(backdrop, /import \{ ARTWORK_OPACITY, ARTWORK_SIZE, palette, skinFinish \} from '\.\.\/services\/Appearance'/)
+  assert.match(backdrop, /import type \{ ArtworkSize \} from '\.\.\/services\/Appearance'/)
   assert.match(backdrop, /@Prop artworkLevel: string = 'panel'/)
   assert.match(backdrop, /private lineArtOpacity\(\): number/)
   assert.match(backdrop, /private wallpaperOpacity\(\): number/)
+  assert.match(backdrop, /private artworkSize\(\): ArtworkSize/)
+  assert.match(backdrop, /return ARTWORK_SIZE\.full/)
+  assert.match(backdrop, /return ARTWORK_SIZE\.quiet/)
+  assert.match(backdrop, /return ARTWORK_SIZE\.panel/)
   assert.match(backdrop, /return ARTWORK_OPACITY\.full\.lineArt/)
   assert.match(backdrop, /return ARTWORK_OPACITY\.quiet\.lineArt/)
   assert.match(backdrop, /return ARTWORK_OPACITY\.panel\.lineArt/)
   assert.match(backdrop, /return ARTWORK_OPACITY\.full\.wallpaper/)
   assert.match(backdrop, /return ARTWORK_OPACITY\.quiet\.wallpaper/)
   assert.match(backdrop, /return ARTWORK_OPACITY\.panel\.wallpaper/)
-  assert.match(backdrop, /\.width\(ARTWORK_SIZE\.wallpaperWidth\)\.height\(ARTWORK_SIZE\.wallpaperHeight\)/)
+  assert.match(backdrop, /\.width\(this\.artworkSize\(\)\.wallpaperWidth\)\.height\(this\.artworkSize\(\)\.wallpaperHeight\)/)
   assert.match(backdrop, /hitTestBehavior\(HitTestMode\.None\)/)
   assert.match(backdrop, /backgroundColor\(palette\(this\.skinId\)\.canvas\)/)
   assert.match(backdrop, /\.backgroundBlurStyle|linearGradient/)

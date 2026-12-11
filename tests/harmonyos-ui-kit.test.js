@@ -197,12 +197,16 @@ test('the geometry and type constants match the Web baseline', async () => {
     { caption: 11, meta: 12, body: 13, title: 15, button: 13, page: 24, stat: 21 })
   assert.equal(appearance.APP_RADIUS_DEFAULT, 14)
   // 面板磨砂/立绘的可调常量（真机观感微调只改 Appearance，不改组件）。
-  assert.equal(appearance.PANEL_BLUR_RADIUS, 26)
+  assert.equal(appearance.PANEL_BLUR_RADIUS, 14)
+  assert.equal(appearance.MUTED_INK_MIX, 0.05)
   assert.deepEqual(appearance.ARTWORK_OPACITY.full, { wallpaper: 0.43, lineArt: 0.22 })
-  assert.deepEqual(appearance.ARTWORK_OPACITY.panel, { wallpaper: 0.48, lineArt: 0.5 })
+  assert.deepEqual(appearance.ARTWORK_OPACITY.panel, { wallpaper: 0.55, lineArt: 0.5 })
   assert.deepEqual(appearance.ARTWORK_OPACITY.quiet, { wallpaper: 0.12, lineArt: 0.1 })
-  assert.deepEqual(appearance.ARTWORK_SIZE,
-    { lineArtWidth: '74%', lineArtHeight: '57%', wallpaperWidth: '62%', wallpaperHeight: '60%' })
+  assert.deepEqual(appearance.ARTWORK_SIZE.full,
+    { lineArtWidth: '74%', lineArtHeight: '57%', wallpaperWidth: '54%', wallpaperHeight: '55%' })
+  assert.deepEqual(appearance.ARTWORK_SIZE.panel,
+    { lineArtWidth: '78%', lineArtHeight: '60%', wallpaperWidth: '72%', wallpaperHeight: '66%' })
+  assert.deepEqual(appearance.ARTWORK_SIZE.quiet, appearance.ARTWORK_SIZE.full)
 })
 
 test('UiKit only depends on Appearance and the system ArkUI built-ins', () => {
