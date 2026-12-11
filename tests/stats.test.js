@@ -78,6 +78,57 @@ test('addUsage 忽略非法 usage, 未知模型费用为 0 但 token 照记', ()
   assert.equal(b.cost, 0)
 })
 
+test('deepseek-v4.1-flash(当前默认模型名)按 deepseek-v4-flash 同价计费', () => {
+  const flash = stats.pricesFor('deepseek-v4-flash')
+  assert.ok(flash)
+  assert.equal(stats.pricesFor('deepseek-v4.1-flash'), flash)
+  assert.equal(stats.pricesFor('deepseek-v4.1-flash-expires-on-0910'), flash)
+  // 未定价的第三方/实验模型与原型键都不能命中价格表
+  assert.equal(stats.pricesFor('deepseek-flash'), null)
+  assert.equal(stats.pricesFor('kimi-k3'), null)
+  assert.equal(stats.pricesFor('constructor'), null)
+  assert.equal(stats.pricesFor('toString'), null)
+
+  const usage = { input: 1e6, cacheRead: 1e6, cacheWrite: 1e6, output: 1e6 }
+  const aliasBucket = stats.emptyBucket()
+  stats.addUsage(aliasBucket, 'deepseek-v4.1-flash', 'peak', usage)
+  const baseBucket = stats.emptyBucket()
+  stats.addUsage(baseBucket, 'deepseek-v4-flash', 'peak', usage)
+  assert.ok(aliasBucket.cost > 0)
+  assert.equal(aliasBucket.cost, baseBucket.cost)
+  // token 四桶一致, 仅费用来自同价档位
+  assert.deepEqual({ ...aliasBucket, cost: 0 }, { ...baseBucket, cost: 0 })
+})
+
+test('StatsStore 用 deepseek-v4.1-flash 计入非零费用, 未知模型费用 0 且计数', () => {
+  const dir = path.join(os.tmpdir(), 'dsh-remote-stats-test-' + crypto.randomBytes(6).toString('hex'))
+  const store = new stats.StatsStore(dir)
+  const t = bjTime(2026, 12, 11, 10, 0) // 工作日高峰
+  const event = (seq, model) => ({
+    type: 'assistant/message', seq, time: t,
+    data: {
+      usage: { inputTokens: 1e6, cacheReadTokens: 1e6, cacheWriteTokens: 1e6, outputTokens: 1e6 },
+      message: { source: { model } },
+    },
+  })
+  try {
+    assert.equal(store.processEvent('s1', event(0, 'deepseek-v4.1-flash')).processed, true)
+    const bucket = store._loadDay('2026-12-11').hours[10]['deepseek-v4.1-flash']
+    // flash 高峰: 输入 3 + 缓存读 0.10 + 缓存写 3 + 输出 9
+    assert.equal(bucket.cost, 3 + 0.1 + 3 + 9)
+    assert.equal(store.unknownModels.size, 0)
+
+    assert.equal(store.processEvent('s2', event(0, 'deepseek-flash')).processed, true)
+    const unknown = store._loadDay('2026-12-11').hours[10]['deepseek-flash']
+    assert.equal(unknown.cost, 0)
+    assert.equal(unknown.input, 1e6)
+    assert.equal(store.unknownModels.get('deepseek-flash'), 1)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+
 test('summarizeDay 按北京小时归入 peak/off', () => {
   const day = {
     date: '2026-01-01',

@@ -60,6 +60,15 @@ const BUCKET_PRICE_KEY = {
   cacheWrite: 'inputMiss',
   output: 'output',
 }
+// 模型名别名 -> 价格表主键。只收录能确定与已有条目同档同价的名字:
+//   - DSH 当前默认模型名是 deepseek-v4.1-flash, 价格按 deepseek-v4-flash 计;
+//   - deepseek-v4.1-flash-expires-on-0910 是同一档位的日期后缀变体。
+// 第三方/实验模型(deepseek-flash、deepseek-v4-flash-vision-exp、kimi-k3、glm-5.3、
+// kimi-k3.1-pro 等)价格未知, 不在此猜价, 统计照记 token、费用为 0。
+const MODEL_PRICE_ALIASES = {
+  'deepseek-v4.1-flash': 'deepseek-v4-flash',
+  'deepseek-v4.1-flash-expires-on-0910': 'deepseek-v4-flash',
+}
 
 const BJ_OFFSET_MS = 8 * 3600 * 1000
 // 定价生效日(北京时间): 2026-08-17 零点更新, 此前的 token 不计入费用统计
@@ -101,9 +110,12 @@ function periodOfDateHour(date, hour) {
   return isWeekendDate(date) ? 'off' : periodOfHour(hour)
 }
 
-/** 时段单价; 未知模型返回全 0(统计照记, 费用为 0)。 */
+/** 时段单价; 未定价/未知模型返回 null(统计照记 token, 费用为 0)。 */
 function pricesFor(model) {
-  return PRICES[model] || null
+  if (typeof model !== 'string' || !model) return null
+  // hasOwn 同时防住 constructor/toString 之类原型键被当模型名。
+  const key = Object.hasOwn(MODEL_PRICE_ALIASES, model) ? MODEL_PRICE_ALIASES[model] : model
+  return Object.hasOwn(PRICES, key) ? PRICES[key] : null
 }
 
 function emptyBucket() {
@@ -207,8 +219,15 @@ class StatsStore {
     this.cursorsFile = path.join(this.dir, CURSORS_FILE)
     this.spawn = typeof options.spawn === 'function' ? options.spawn : spawn
     this.cursors = null
+    // 未定价模型 -> usage 事件数。便于发现价格表缺项; 进程内累计, 不落盘。
+    this.unknownModels = new Map()
     this.queue = Promise.resolve()
     fs.mkdirSync(this.daysDir, { recursive: true })
+  }
+
+  /** 记录未定价模型(统计照记 token, 费用为 0)。 */
+  _noteUnknownModel(model) {
+    if (!pricesFor(model)) this.unknownModels.set(model, (this.unknownModels.get(model) || 0) + 1)
   }
 
   _dayFile(date) { return path.join(this.daysDir, `${date}.json`) }
@@ -286,6 +305,7 @@ class StatsStore {
     if (seq <= lastSeq) return { processed: false, gap: false, skip: true }
 
     const model = eventModel(event) || fallbackModel || 'unknown'
+    this._noteUnknownModel(model)
     const { date, hour, period } = eventKey(time)
     if (date < PRICING_START_DATE) {
       // 定价生效日前的事件不计费，但必须推进游标；否则生效日后的第一条事件会被误判为 gap。
@@ -484,6 +504,7 @@ class StatsStore {
         const key = usageIdentity(event)
         if (counted.get(key)) { counted.set(key, counted.get(key) - 1); return }
         const model = eventModel(event) || currentModel || 'unknown'
+        this._noteUnknownModel(model)
         const { date, hour, period } = eventKey(event.time)
         if (date < PRICING_START_DATE) return
         // Stage detached buckets: a failed read must not mutate cached totals.
@@ -587,6 +608,8 @@ module.exports = {
   PRICING_START_DATE,
   PEAK_HOURS,
   PRICES,
+  MODEL_PRICE_ALIASES,
+  pricesFor,
   beijingHour,
   beijingDate,
   periodOfHour,
