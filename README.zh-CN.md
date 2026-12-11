@@ -26,7 +26,7 @@ DSH 负责运行智能体，Remote 负责把会话和操作入口带到手机。
 
 需要操作说明或把问题交给自己的 AI？从[操作与排障知识库](docs/wiki/README.md)开始；[AI 阅读索引](llms.txt)按症状、错误码和验证依据导航，插件包附带离线副本。
 
-截至 **2026-12-10**，已发布正式版 **[0.9.3](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.3)**，当前开发版本为 `0.9.4-rc.2`。后续版本从 [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest) 查看，npm 标签以实际查询为准。0.9 系列补齐可选云中转的开通、续费与流量包，按套餐的服务端额度与主机离线告警，聊天内数学公式渲染、网关侧可断点续传的 SSE 事件流接口（客户端后续接入）、DSH 0.2.3 适配，以及 Android 未送达审批与提问通知的重试。浏览器和鸿蒙暂不支持加密中转配对；基础赞助档按服务月计流量。
+截至 **2026-12-10**，已发布正式版 **[0.9.3](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.3)**，当前开发版本为 `0.9.4-rc.3`。后续版本从 [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest) 查看，npm 标签以实际查询为准。0.9 系列补齐可选云中转的开通、续费与流量包，按套餐的服务端额度与主机离线告警，聊天内数学公式渲染、网关侧可断点续传的 SSE 事件流接口（客户端后续接入）、DSH 0.2.3 适配，以及 Android 未送达审批与提问通知的重试。浏览器和鸿蒙暂不支持加密中转配对；基础赞助档按服务月计流量。
 
 ## 让 DSH 帮你找、装、连
 

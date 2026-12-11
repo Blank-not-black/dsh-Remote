@@ -31,7 +31,7 @@
 
 APK 常用路径：`android/app/build/outputs/apk/debug/app-debug.apk`、`apk/dsh-remote.apk`、`packages/plugin/apk/dsh-remote.apk`。三者内容哈希应一致。APK 不放进 `public/`，避免被再次打入 App assets。
 
-Android versionName 将 RC 连字符转换为点；versionCode 独立保存在根 `package.json` 的 `androidVersionCode` 中，不按语义版本分槽，当前基线以该字段为准（0.9.3 为 `8091`，0.9.4-rc.1 为 `8092`，0.9.4-rc.2 为 `8093`）。`release.mjs` 在目标版本变化时将计数加一，同版本重试/重建保持原值；构建、CI 和插件同步不额外消耗计数。Gradle 调用 `scripts/android-version.mjs` 校验版本与计数，缺失、非整数、非正数或超过 2100000000 均失败。禁止通过手动降低计数发布旧包。
+Android versionName 将 RC 连字符转换为点；versionCode 独立保存在根 `package.json` 的 `androidVersionCode` 中，不按语义版本分槽，当前基线以该字段为准（0.9.3 为 `8091`，0.9.4-rc.1 为 `8092`，0.9.4-rc.2 为 `8093`，0.9.4-rc.3 为 `8094`）。`release.mjs` 在目标版本变化时将计数加一，同版本重试/重建保持原值；构建、CI 和插件同步不额外消耗计数。Gradle 调用 `scripts/android-version.mjs` 校验版本与计数，缺失、非整数、非正数或超过 2100000000 均失败。禁止通过手动降低计数发布旧包。
 
 独立构建并交付安装的本地 RC 同样占用版本码，不能只记录 GitHub/npm 已发布版本。即使开发源码仍保留上一正式版本号，也须把已使用的最大版本码回写开发分支，为下一次版本切换预留递增基线；不要据此更改旧 APK 或其更新哈希。每次独立 RC 交付后都要重新确认并回写基线。
 
