@@ -89,7 +89,7 @@ export struct AppearancePage {
         Scroll() {
           Column({ space: 14 }) {
             UiGroupHead({ title: '皮肤 · ' + SKINS.length + ' 套', viewId: 'appearance_skins' })
-            UiGroup({ viewId: 'appearance_skins' }) {
+            UiGroup({ viewId: 'appearance_skins', translucent: true }) {
               ForEach(SKINS, (skin: Skin, index: number) => {
                 this.skinRow(skin, index)
               }, (skin: Skin) => skin.id)

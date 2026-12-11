@@ -6195,7 +6195,8 @@ struct Index {
         Text(this.showArchived ? '暂无已归档会话' : '这个主机目前没有日常会话')
           .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).padding({ left: 4, top: 8 })
       }
-      // 会话列表：一张 panel 包住平铺行，行间 1px line。
+      // 会话列表：一张 85% glass + 磨砂的分组容器包住平铺行（与 UiGroup 的 translucent 同口径，
+      // 让皮肤立绘/渐变透出来），行间 1px line；磨砂明暗跟随皮肤。
       // 跨设备接续指针仍由网关保存并在进出会话时读取/发布，但客户端暂不在首页展示接续卡。
       List({ space: 0 }) {
         ForEach(this.catalogRows(), (row: CatalogRow) => {
@@ -6255,7 +6256,8 @@ struct Index {
           }
         }, (row: CatalogRow) => row.key + ':' + row.label + ':' + String(row.pinned))
       }.width('100%').layoutWeight(1)
-        .backgroundColor(palette(this.paletteId).surface)
+        .backgroundColor(palette(this.paletteId).glass)
+        .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, { colorMode: this.blurMode() })
         .borderRadius(16)
         .border({ width: 1, color: palette(this.paletteId).line })
         .divider({ strokeWidth: 1, color: palette(this.paletteId).line, startMargin: 14, endMargin: 14 })
@@ -7264,7 +7266,7 @@ struct Index {
         ForEach(MORE_GROUPS, (group: MoreGroupDef) => {
           Column({ space: 6 }) {
             UiGroupHead({ title: group.label, viewId: 'more_' + group.key })
-            UiGroup({ viewId: 'more_' + group.key }) {
+            UiGroup({ viewId: 'more_' + group.key, translucent: true }) {
               ForEach(group.entries, (entry: MoreEntryDef, index: number) => {
                 UiRow({ controlId: entry.controlId, title: entry.label, description: entry.description,
                   symbol: this.moreEntrySymbol(entry.key), first: index === 0,

@@ -209,7 +209,7 @@ export struct InsightsPage {
   private occupancyCard() {
     Column() {
       UiGroupHead({ title: '上下文占用', viewId: 'insights_occupancy_head' })
-      UiGroup({ viewId: 'insights_occupancy_group' }) {
+      UiGroup({ viewId: 'insights_occupancy_group', translucent: true }) {
         Column({ space: 8 }) {
           Row({ space: 8 }) {
             Text('dsh-context · ' + (this.contextInsight?.source ?? '')).fontSize(11)
@@ -250,7 +250,7 @@ export struct InsightsPage {
   private compositionCard() {
     Column() {
       UiGroupHead({ title: '当前组成', viewId: 'insights_composition_head' })
-      UiGroup({ viewId: 'insights_composition_group' }) {
+      UiGroup({ viewId: 'insights_composition_group', translucent: true }) {
         Column({ space: 7 }) {
           ForEach(this.contextInsight?.timeline.categories ?? [], (row: ContextCategory) => {
             Row({ space: 8 }) {
@@ -273,7 +273,7 @@ export struct InsightsPage {
     if (this.contextInsight?.timeline.counts) {
       Column() {
         UiGroupHead({ title: '累计变化', viewId: 'insights_counts_head' })
-        UiGroup({ viewId: 'insights_counts_group' }) {
+        UiGroup({ viewId: 'insights_counts_group', translucent: true }) {
           Row({ space: 10 }) {
             this.countMetric('压缩', insightsTokens(this.contextInsight?.timeline.counts?.compactions))
             this.countMetric('裁剪', insightsTokens(this.contextInsight?.timeline.counts?.prunes))
@@ -296,7 +296,7 @@ export struct InsightsPage {
   private changesCard() {
     Column() {
       UiGroupHead({ title: '最近上下文变化', viewId: 'insights_changes_head' })
-      UiGroup({ viewId: 'insights_changes_group' }) {
+      UiGroup({ viewId: 'insights_changes_group', translucent: true }) {
         Column({ space: 0 }) {
           if (this.contextInsight && !this.contextInsight.eventsComplete) {
             Text('变化记录暂不可用，点击刷新重试。').id('insights_changes_unavailable').fontSize(13)
@@ -353,7 +353,7 @@ export struct InsightsPage {
     if (this.costData) {
       Column() {
         UiGroupHead({ title: '摘要 · ' + this.costData.currency, viewId: 'insights_cost_summary_head' })
-        UiGroup({ viewId: 'insights_cost_summary' }) {
+        UiGroup({ viewId: 'insights_cost_summary', translucent: true }) {
           Column({ space: 9 }) {
             if (this.sessionId) {
               this.metric('当前会话 API 费用', insightsMoney(this.costData.session?.own?.apiCost),
@@ -388,7 +388,7 @@ export struct InsightsPage {
   private balanceCard(balance: CostBalance) {
     Column() {
       UiGroupHead({ title: '账户余额', viewId: 'insights_balance_head' })
-      UiGroup({ viewId: 'insights_balance_group' }) {
+      UiGroup({ viewId: 'insights_balance_group', translucent: true }) {
         Column({ space: 6 }) {
           this.metric('账户余额', balance.status === 'ok' ?
             insightsMoney(balance.total, balance.currency || 'USD', 2) : '—',
@@ -434,7 +434,7 @@ export struct InsightsPage {
     if (this.costData) {
       Column() {
         UiGroupHead({ title: '套餐额度 · 已用', viewId: 'insights_plans_head' })
-        UiGroup({ viewId: 'insights_plans_group' }) {
+        UiGroup({ viewId: 'insights_plans_group', translucent: true }) {
           Column({ space: 8 }) {
             if (!this.costData.plans.length) {
               Text('主机未启用可展示的套餐额度。').id('insights_plans_empty').fontSize(13)
@@ -475,7 +475,7 @@ export struct InsightsPage {
     if (this.costData && this.costData.customBalances.length) {
       Column() {
         UiGroupHead({ title: '自定义渠道余额', viewId: 'insights_custom_head' })
-        UiGroup({ viewId: 'insights_custom_group' }) {
+        UiGroup({ viewId: 'insights_custom_group', translucent: true }) {
           Column({ space: 8 }) {
             ForEach(this.costData.customBalances, (row: CostCustomBalance, index: number) => {
               this.metric(row.name, row.remaining !== undefined ?
@@ -525,7 +525,7 @@ export struct InsightsPage {
     if (this.costData && this.costData.gatewayQuotas.length) {
       Column() {
         UiGroupHead({ title: '网关账户额度 · 已用', viewId: 'insights_quotas_head' })
-        UiGroup({ viewId: 'insights_quotas_group' }) {
+        UiGroup({ viewId: 'insights_quotas_group', translucent: true }) {
           ForEach(this.costData.gatewayQuotas, (source: CostGateway, index: number) => {
             this.gatewayQuotaCard(source)
           }, (source: CostGateway, index: number) => source.name + ':' + index)
@@ -539,7 +539,7 @@ export struct InsightsPage {
     if (this.costData && this.costData.history.length) {
       Column() {
         UiGroupHead({ title: '近 7 日账本', viewId: 'insights_history_head' })
-        UiGroup({ viewId: 'insights_history_group' }) {
+        UiGroup({ viewId: 'insights_history_group', translucent: true }) {
           Column({ space: 0 }) {
             Row({ space: 6 }) {
               Text('日期').fontSize(12).fontColor(palette(this.paletteId).muted).layoutWeight(1)

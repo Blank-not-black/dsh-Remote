@@ -57,7 +57,7 @@
 | `.sheet`（底部面板） | 底部贴边、`bg-2` 底、顶部 1px line、圆角 20 20 0 0、padding 8 12、`box-shadow 0 -10px 34px`、最大 72vh、`sheet-handle` 38×4 圆角 | 底部面板（选择器/确认/预览）：圆角上 20、bg2、阴影、顶部把手 38×4 |
 | `.modal` / `.modal-card` | 遮罩 `overlay` + `blur(3px)`、卡片 max 460、max-height 82vh、圆角与面板一致 | 居中弹窗：overlay 66% + 轻模糊、卡片 max 460/82vh |
 | `.setting-row` | padding 13×14、行间 1px line、右侧 › 20px muted、标题 15/600 + 描述 12 muted | 设置行（通知/关于/缓存）：同样行高与分隔 |
-| 分组容器（Android 新版「更多」/设置面板） | 组名 12–13/500 muted；容器 surface 底 + 1px line + 圆角 16；行 56–60、内边距 12×14、图标块 36×36 圆角 10（accentSoft 底 + 图标）、行间 1px line、按压 panel2 | 鸿蒙：`UiGroupHead` + `UiGroup` + `UiRow`（更多页、侧栏设置面板，以及关于/本地数据/连接状态/用量/洞察/模型提供方/插件中心/公告/会话搜索等整页；表单与输入框仍按 §2.1 保持独立，不塞进行内） |
+| 分组容器（Android 新版「更多」/设置面板） | 组名 12–13/500 muted；容器 surface 底 + 1px line + 圆角 16；行 56–60、内边距 12×14、图标块 36×36 圆角 10（accentSoft 底 + 图标）、行间 1px line、按压 panel2 | 鸿蒙：`UiGroupHead` + `UiGroup` + `UiRow`（更多页、侧栏设置面板，以及关于/本地数据/连接状态/用量/洞察/模型提供方/插件中心/公告/会话搜索等整页；表单与输入框仍按 §2.1 保持独立，不塞进行内）。`UiGroup` 可选 `translucent: true`：底色换 `glass` + `COMPONENT_REGULAR` 磨砂（`colorMode` 跟皮肤明暗），圆角/描边/行不变，默认关 |
 | `.server-row` | `bg-2` 底 + line、radius 10、padding 9 8 9 11；当前项 `info-soft` 底 + `info-line` 描边；名称 13、地址 11.5 muted | 已保存主机行（连接页/分组面板） |
 | `.menu-chip` / `.session-deck-tab` | 圆角 999（chip）或 10（tab）、高 34–36、12–12.5sp、panel 底 + line；选中 `accent-soft` 底 + `accent-line` 描边 + 700 | 输入区上方的模式/权限 chip、排序切换 |
 
@@ -95,7 +95,7 @@ navInk/navAccent/navSelection/line。需补齐 Web 端同义的派生值（全�
 - [x] 标题行：`会话` 24–26/700 + 右侧 `+ 新会话` 实心按钮（圆角 14、约 40 高、14/650）。
 - [x] 工作区行：整宽下拉（38 高、圆角 12、13sp、panel+line）+ 38×38「…」按钮。
 - [x] 分区头：`最近会话` 12–13/500 muted + 右侧 `按时间 ▾`（34 高、圆角 10、12sp）。
-- [x] 会话列表：**平铺行 + 1px `line` 分隔**（不是卡片）：标题 15/600 单行；第二行工作区 12 muted + 右侧相对时间 12 muted；有运行态时第三行「运行中」12 muted；右侧 `›`；按压 `panel2`、当前项 `accentSoft`。
+- [x] 会话列表：**平铺行 + 1px `line` 分隔**（不是卡片）：标题 15/600 单行；第二行工作区 12 muted + 右侧相对时间 12 muted；有运行态时第三行「运行中」12 muted；右侧 `›`；按压 `panel2`、当前项 `accentSoft`。列表容器是 `List` 自绘，但视觉与磨砂 `UiGroup` 同口径：`glass` + `COMPONENT_REGULAR` + 圆角 16 + `clip`，皮肤水洗/立绘可透出。
 - [x] 底部导航：浮起 dock（左右 8–12 内缩、圆角 20–24、panel 半透明 + 阴影 + 顶部 1px line），3 项图标 24、文字 11，选中 `accentText`；有 `skinFinish().nav` 素材的皮肤直接用皮肤角色图标（选中态只做 opacity/scale 强调，不重着色）。
 - [x] 次要操作统一进侧栏/「…」菜单，不再堆在首页。
 
@@ -119,8 +119,8 @@ navInk/navAccent/navSelection/line。需补齐 Web 端同义的派生值（全�
 > 以 `D:/dsh-remote/ui-new-02-more.png` 为准：更多页是「分组标题 + 一张圆角容器里若干行」，行内左侧 36–40 的圆角图标块（`accentSoft` 底 + 图标）、标题 15/600、描述 12 muted、右侧 `›`，行间 1px `line`；不是每行一张独立卡片。
 
 - [x] 侧栏：rail 64 + 面板，已对齐；rail 实色、面板磨砂。
-- [x] 更多页：`UiPageHead`（24/700 + 地址副标题，右侧 34×34 主机图标按钮）；分组标题 `UiGroupHead`（取 `MORE_GROUPS`：主机/扩展/设置）；每组一张 `UiGroup`（surface + line + radius 16），行 `UiRow`：图标块 36×36 圆角 10（`accentSoft` 底 + `accentText` 的 `sys.symbol`）、标题 15/600、描述 12 muted、`›`、行间 line、按压 `panel2`；「外观与皮肤」作为设置组最后一行。
-- [x] 设置/关于/缓存等整页：页头 `UiPageHead`（24/700 + 返回 `UiIconButton` + 右侧动作 chip）；内容按 `UiGroupHead` + `UiGroup` + `UiRow` 分组，行内图标块 + 标题/描述 + `›`，行间 1px line；表单/输入框仍按 §2.1（44 高、圆角 12、surface+line）保留。已覆盖：`AppAboutPage`、`CacheCleanupPage`、`ConnectionStatusPage`、`UsageStatsPage`、`InsightsPage`、`ModelProvidersPage`、`PluginCenterPage`、`CommunityPage`、`SessionSearchPage`、`AppearancePage`；会话操作面板与回合改动列表也改用同一套行，不再每行一张大卡片。
+- [x] 更多页：`UiPageHead`（24/700 + 地址副标题，右侧 34×34 主机图标按钮）；分组标题 `UiGroupHead`（取 `MORE_GROUPS`：主机/扩展/设置）；每组一张 `UiGroup`（surface + line + radius 16；三组均 `translucent: true`，改用 `glass` + 皮肤明暗磨砂，见 [harmonyos-skins.md](harmonyos-skins.md) §5），行 `UiRow`：图标块 36×36 圆角 10（`accentSoft` 底 + `accentText` 的 `sys.symbol`）、标题 15/600、描述 12 muted、`›`、行间 line、按压 `panel2`；「外观与皮肤」作为设置组最后一行。
+- [x] 设置/关于/缓存等整页：页头 `UiPageHead`（24/700 + 返回 `UiIconButton` + 右侧动作 chip）；内容按 `UiGroupHead` + `UiGroup` + `UiRow` 分组，行内图标块 + 标题/描述 + `›`，行间 1px line；这些整页的 `UiGroup` 统一 `translucent: true`（玻璃明暗由组件按皮肤推导）；表单/输入框仍按 §2.1（44 高、圆角 12、surface+line）保留。已覆盖：`AppAboutPage`、`CacheCleanupPage`、`ConnectionStatusPage`、`UsageStatsPage`、`InsightsPage`、`ModelProvidersPage`、`PluginCenterPage`、`CommunityPage`、`SessionSearchPage`、`AppearancePage`；会话搜索页结果列表不是 `UiGroup`（`List` 自绘、密集检索结果），保持实色；会话操作面板与回合改动列表也改用同一套行，不再每行一张大卡片。
 - [x] 侧栏「设置」面板：三组 `UiGroupHead` + `UiGroup` + `UiRow`（title/hint/id 沿用 `SIDEBAR_GROUPS`，点击走 `openSidebarEntry`，可用性沿用 `sidebarEntryUsable`），替换原先的每行一卡。
 - [x] 会话队列页（`components/SessionQueuePage.ets`）：`UiPageHead`（`队列` + 「暂无待发送消息 / N 条」副标题 + 34×34 刷新 icon）+ `UiGroupHead`/`UiGroup` 分组（按 placement：待发送 / 已插队 / 主机上下文 · 只读，只给有行的组出组头），行为 36×36 图标块（clock / bolt / doc_text）+ 12 muted 位置标签 + 15 ink 正文（3 行，超长「展开正文」chip）+ 12 muted 附件 + 行内 `插队`（意味着强调）/`编辑`/`移除`（error 字）chip；空态居中 12 muted + `返回对话`；插队确认、编辑、移除确认放列表下方底部面板（`bg2` + 1px line + radius 18）。逻辑与 id 全保留。
 - [x] 页内动作按钮 v8 化（页面壳不动，只换控件）：插件中心（分段 tab、详情/停用/启用/卸载、批量更新、运行状态、市场搜索/加载更多、8 个面板）、自动化（新建任务、详情/投递历史/编辑/立即运行/暂停/恢复/删除、翻页、确认面板）、模型提供方（编辑、删除、档位增删、获取/添加模型、保存面板）、目标页（新建/暂停/恢复/修改/完成/清除 + 确认面板）、工作区管理（登记/改名/上移下移/移除登记 + 会话排序）、子代理（查看记录/下一级/中断 + 确认面板）、会话操作（核对/确认）、文件页（取消上传/重试清理/重试）。统一为：主操作 44–46 高 `accent` 填充；次级 32 高 `surface`/`bg2` + 1px line + radius 9 + `accentText`；危险 `errorSoft` + `errorLine` + `error` 字；面板 `bg2`/`surface` + 1px line + radius 16–18。id、文案、可用性判据、回调全部不变。
@@ -137,7 +137,7 @@ navInk/navAccent/navSelection/line。需补齐 Web 端同义的派生值（全�
 - [x] 两段选择条：左「DSH 工作区」（回到打开文件页时的工作目录）｜右「文件根目录 — <路径> ▾」（展开主机允许的目录）；选中段 accentSoft + accentText，容器 surface + line + 圆角 10。
 - [x] 路径行：`‹` 返回 icon + 当前路径（bg2 底、圆角 9、单行省略）+ 刷新 icon。
 - [x] 按钮行：两个同宽、44 高、圆角 12 的 chip（工作区目录 / 上传）；工作区管理页发起的目录选用模式保留「选用此目录」（44 高主按钮）。
-- [x] 文件列表：一张分组容器，目录用 `folder`、文件用 `doc_text` 图标块，标题为名称，描述为 `目录 · 日期` 或 `文件 · 大小`，尾部 `›`，行间 1px line；点击行为（进入目录 / 预览）与原实现一致。目录可能上千项，列表仍用 `List` 承载以获得虚拟化，surface + line + 圆角 16 + clip 的视觉令牌与 `UiGroup` 完全一致。
+- [x] 文件列表：一张分组容器，目录用 `folder`、文件用 `doc_text` 图标块，标题为名称，描述为 `目录 · 日期` 或 `文件 · 大小`，尾部 `›`，行间 1px line；点击行为（进入目录 / 预览）与原实现一致。目录可能上千项，列表仍用 `List` 承载以获得虚拟化，glass + line + 圆角 16 + clip 的视觉令牌与磨砂 `UiGroup` 完全一致（`backgroundBlurStyle` 的 `colorMode` 由页面自己的 `blurMode()` 按皮肤推导）。
 - 已知差异：`收件箱` 需要跨会话的交付文件列表，鸿蒙端交付文件在会话卡片中展示；本页收件箱入口只在「交付文件」模式可用（打开该交付文件所在目录），普通浏览模式禁用，不伪造新服务。`新建工作区` 在工作区管理页完成（登记工作区 + 目录浏览），文件页没有创建回调，因此按钮为「工作区目录」跳转。
 
 ### 4.5 首次连接页（`setup()`，Web 端没有同屏对照）

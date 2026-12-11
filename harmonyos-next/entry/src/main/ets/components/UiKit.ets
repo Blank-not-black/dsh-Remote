@@ -1,4 +1,4 @@
-import { PALETTE_KEY, palette } from '../services/Appearance';
+import { PALETTE_KEY, findSkin, palette } from '../services/Appearance';
 
 // 与 Web 端一一对应的基础件（docs/harmonyos-ui-parity.md 第 2 节）。
 // 约定：
@@ -331,15 +331,34 @@ export struct UiGroupHead {
 
 // 分组容器（Android 新版：一张 surface + line + 圆角 16 的卡，内部若干 UiRow）。
 // 行间分隔线由 UiRow 自己画（首行用 first: true 跳过），容器 clip 让按压态与圆角对齐。
+// translucent = true 只是把底色从实色 surface 换成 85% 的 glass 并叠系统磨砂，圆角/描边/裁切/行
+// 全部不变；默认 false，既有调用方零改动。玻璃明暗必须跟皮肤（否则深色皮肤会配到系统亮色玻璃，
+// 变成浅灰底 + 浅色字），判断与 Index.ets 的 blurMode() 相同：从 skin.dark 取，没读到偏好交给系统。
+// 【磨砂回退开关】想整体回到实色：删掉下列页面调用处的 `translucent: true` 即可（顺序无关）——
+//   更多页三组（Index.moreEntry）；AppAboutPage、CacheCleanupPage、ConnectionStatusPage、
+//   UsageStatsPage、InsightsPage、ModelProvidersPage、PluginCenterPage、CommunityPage、
+//   AppearancePage 的 UiGroup；会话首页会话列表、文件页文件列表（两处自绘 List）直接复用
+//   glass + backgroundBlurStyle，回退时把该行底色调回 surface 并去掉 blur 属性。
+// 刻意保持实色：对话页助手消息卡（长文可读性优先）、输入卡/顶栏/dock（本来就已磨砂）、
+// UiSheet 内容（已是 bg2 半透明）、连接首屏/通知设置/会话队列等表单密集页；会话搜索页的
+// 结果列表不是 UiGroup（`List` 自绘，且属密集检索结果），本轮也保持实色。
 @Component
 export struct UiGroup {
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop viewId: string = '';
+  @Prop translucent: boolean = false;
   @BuilderParam content: () => void = this.defaultContent;
 
   @Builder
   private defaultContent() {
     Row().width(0).height(0)
+  }
+
+  // 与 Index.ets 的 blurMode() 保持同一口径：按皮肤明暗给系统磨砂选 colorMode。
+  private blurMode(): ThemeColorMode {
+    const skin = findSkin(this.paletteId);
+    if (!skin) return ThemeColorMode.SYSTEM;
+    return skin.dark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT;
   }
 
   build() {
@@ -349,7 +368,9 @@ export struct UiGroup {
     .width('100%')
     .alignItems(HorizontalAlign.Start)
     .borderRadius(16)
-    .backgroundColor(palette(this.paletteId).surface)
+    .backgroundColor(this.translucent ? palette(this.paletteId).glass : palette(this.paletteId).surface)
+    .backgroundBlurStyle(this.translucent ? BlurStyle.COMPONENT_REGULAR : BlurStyle.NONE,
+      { colorMode: this.blurMode() })
     .border({ width: 1, color: palette(this.paletteId).line })
     .clip(true)
     .id(viewId('ui_group', this.viewId))

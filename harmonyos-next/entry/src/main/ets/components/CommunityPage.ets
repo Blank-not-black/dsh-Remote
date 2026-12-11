@@ -247,7 +247,7 @@ export struct CommunityPage {
     if (this.items.length) {
       Column() {
         UiGroupHead({ title: '公告', viewId: 'announcement_head' })
-        UiGroup({ viewId: 'announcement_group' }) {
+        UiGroup({ viewId: 'announcement_group', translucent: true }) {
           ForEach(this.items, (item: Announcement, index: number) => {
             UiRow({ controlId: 'announcement_' + index, title: item.title,
               description: (item.publishedAt ? new Date(item.publishedAt).toLocaleDateString() + ' · ' : '') +
@@ -275,7 +275,7 @@ export struct CommunityPage {
       Text(item.summary).fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       Column() {
         UiGroupHead({ title: '公告内容', viewId: 'announcement_sections_head' })
-        UiGroup({ viewId: 'announcement_sections_group' }) {
+        UiGroup({ viewId: 'announcement_sections_group', translucent: true }) {
           ForEach(item.sections, (section: AnnouncementSection, index: number) => {
             Column({ space: 6 }) {
               Row({ space: 10 }) {
@@ -324,7 +324,7 @@ export struct CommunityPage {
   private poll(item: Announcement, poll: CommunityPoll) {
     Column() {
       UiGroupHead({ title: '投票', viewId: 'community_poll_head' })
-      UiGroup({ viewId: 'community_poll_group' }) {
+      UiGroup({ viewId: 'community_poll_group', translucent: true }) {
         Column({ space: 12 }) {
           Text(poll.question).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink).width('100%')
           ForEach(poll.questions, (question: CommunityQuestion, index: number) => {

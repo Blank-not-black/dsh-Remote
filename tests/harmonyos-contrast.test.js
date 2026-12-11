@@ -79,6 +79,9 @@ function contrast(a, b) {
 const RULES = [
   { token: 'ink', on: ['canvas', 'surface', 'bg2', 'panel2', 'card'], min: 4.5 },
   { token: 'muted', on: ['canvas', 'surface', 'bg2', 'panel2'], min: 4.5 },
+  // 磨砂分组容器把实色 surface 换成 #DA<surface> 的 glass；页面底色上最坏按 canvas 合成量。
+  { token: 'ink', on: ['glass@canvas'], min: 4.5 },
+  { token: 'muted', on: ['glass@canvas'], min: 4.5 },
   { token: 'onAccent', on: ['accent'], min: 4.5 },
   { token: 'accentText', on: ['canvas', 'surface', 'accentSoft@canvas'], min: 4.5 },
   { token: 'navInk', on: ['navGlass@canvas'], min: 4.5 },
@@ -149,4 +152,25 @@ test('every skin keeps its text tokens above the WCAG readability floor', async 
       assertLegible(skin.id, rows)
     })
   }
+})
+
+test('frosted glass stays legible over the darkest wallpaper pixel', async () => {
+  const appearance = await loadAppearance()
+  // 立绘在 SkinBackdrop 里最多按 43% 不透明叠在水洗渐变（wash/paper）上；取纯黑像素作为最坏背景，
+  // 再覆盖 #DA 的 glass = 85.5% surface，就是磨砂分组容器实际能遇到的最暗底。
+  const artAlpha = '#6E000000'
+  let minInk = Infinity
+  let minMuted = Infinity
+  for (const skin of appearance.SKINS) {
+    const finish = appearance.skinFinish(skin.id)
+    assert.ok(finish, `${skin.id} must have a skin finish`)
+    const value = appearance.palette(skin.id)
+    for (const under of [finish.wash, finish.paper]) {
+      const bg = composite(value.glass, composite(artAlpha, under))
+      minInk = Math.min(minInk, contrast(String(value.ink), bg))
+      minMuted = Math.min(minMuted, contrast(String(value.muted), bg))
+    }
+  }
+  assert.ok(minInk >= 4.5, `ink over frosted artwork must stay >= 4.5, got ${minInk.toFixed(2)}`)
+  assert.ok(minMuted >= 4.5, `muted over frosted artwork must stay >= 4.5, got ${minMuted.toFixed(2)}`)
 })

@@ -199,7 +199,7 @@ test('the geometry and type constants match the Web baseline', async () => {
 
 test('UiKit only depends on Appearance and the system ArkUI built-ins', () => {
   const imports = uiKit.split('\n').filter(line => line.trimStart().startsWith('import '))
-  assert.deepEqual(imports, ["import { PALETTE_KEY, palette } from '../services/Appearance';"])
+  assert.deepEqual(imports, ["import { PALETTE_KEY, findSkin, palette } from '../services/Appearance';"])
   assert.doesNotMatch(uiKit, /from '@[a-z]+\//i, 'no kit imports')
   assert.doesNotMatch(uiKit, /from '(?!\.\.\/services\/Appearance')[^']+'/, 'no other local imports')
   assert.doesNotMatch(uiKit, /\b(ohpm|har\b|@ibestservices|ibest)/i, 'no third-party UI kit')
@@ -381,6 +381,37 @@ test('UiGroupHead, UiGroup and UiRow mirror the Android grouped settings list', 
   assert.match(row, /\.id\(this\.controlId\)/)
   assert.match(row, /\.onClick\(\(\) => \{[\s\S]{0,80}?this\.onTap\(\);/)
   assert.match(row, /Text\('›'\)/)
+})
+
+test('UiGroup exposes an opt-in glass variant without changing its geometry', () => {
+  const group = structSource('UiGroup', 'UiRow')
+  // 默认关：既有调用方不传参数时仍是实色 surface（向后兼容）。
+  assert.match(group, /@Prop translucent: boolean = false/)
+  assert.match(group, /this\.translucent \? palette\(this\.paletteId\)\.glass : palette\(this\.paletteId\)\.surface/)
+  // 开启后叠系统磨砂；未开启用 BlurStyle.NONE，避免默认调用方凭空多一层材质。
+  assert.match(group,
+    /backgroundBlurStyle\(this\.translucent \? BlurStyle\.COMPONENT_REGULAR : BlurStyle\.NONE,/,
+    'enabled groups use COMPONENT_REGULAR, disabled groups stay blur-free')
+  assert.match(group, /colorMode: this\.blurMode\(\)/)
+  // 自定义组件自己从皮肤取明暗（与 Index.blurMode() 同口径），深色皮肤不会配到系统亮色玻璃。
+  assert.match(group, /private blurMode\(\): ThemeColorMode/)
+  assert.match(group, /const skin = findSkin\(this\.paletteId\)/)
+  assert.match(group, /if \(!skin\) return ThemeColorMode\.SYSTEM/)
+  assert.match(group, /return skin\.dark \? ThemeColorMode\.DARK : ThemeColorMode\.LIGHT/)
+  // 圆角 / 1px line / clip / 内部行不变。
+  assert.match(group, /\.borderRadius\(16\)/)
+  assert.match(group, /\.border\(\{ width: 1, color: palette\(this\.paletteId\)\.line \}\)/)
+  assert.match(group, /\.clip\(true\)/)
+  assert.match(group, /this\.content\(\)/)
+})
+
+test('the frosted containers keep a single documented rollback surface', () => {
+  // 回退开关是 UiGroup 里的集中注释清单：删掉调用处的 translucent: true 即恢复实色。
+  const group = structSource('UiGroup', 'UiRow')
+  assert.match(group, /磨砂回退开关/)
+  assert.match(group, /更多页三组/)
+  assert.match(group, /AppAboutPage/)
+  assert.match(group, /SessionSearchPage|文件页文件列表/)
 })
 
 test('UiKit self-check gallery exercises every component for compilation', () => {
