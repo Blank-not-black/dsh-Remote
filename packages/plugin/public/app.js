@@ -2912,6 +2912,24 @@ function restoreComposerDraft(sessionId) {
   if (typeof autosize === 'function') autosize(input)
 }
 
+// 打开会话时先把历史请求发出去，与本地缓存恢复并行；缓存命中后直接展示，
+// 网络结果回来后只做一次对账渲染。
+function prefetchSessionHistory(id) {
+  const network = window.DshNetwork?.profile() || { historyPageSize: 60, readTimeout: 45000 }
+  const payload = { sessionId: id, maxMessages: network.historyPageSize }
+  const child = state.subagentSessions?.[id] || state.byId.get(id)
+  if (child?.origin === 'subagent' && child.parentSessionId) Object.assign(payload, { parentSessionId: child.parentSessionId, subagentMode: child.subagentMode || 'unknown' })
+  const controller = new AbortController()
+  const promise = window.DshNetwork.readWithDeadline(
+    signal => rpc('session.history', payload, network.readTimeout, signal),
+    network.readTimeout,
+    controller.signal
+  )
+  // 调用方可能先取消或换会话；预取本身不应产生未处理的 rejection。
+  promise.catch(() => {})
+  return { promise, controller, network, payload }
+}
+
 async function openSession(id) {
   globalThis.DshDiagnostics?.record('session.open',{phase:'start',sessionId:id,server:state.server})
   if (state.current && state.current !== id) {
@@ -2930,6 +2948,11 @@ async function openSession(id) {
   setSessionRecovery('loading')
   state.history = emptyHistory()
   const openingHistory=state.history, openingConnection=captureConnection()
+  // Start the network read before the local cache restore so the two overlap;
+  // loadHistory() reuses this request instead of issuing a second one.
+  const historyPrefetch = prefetchSessionHistory(id)
+  let historyPrefetchCancelled = false
+  openingHistory.loadController = historyPrefetch.controller
   document.body.classList.add('in-session')
   showView('view-session')
   if (typeof restoreComposerDraft === 'function') restoreComposerDraft(id)
@@ -2947,14 +2970,16 @@ async function openSession(id) {
   getConversationView().reset()
   try { const restored=await restoreCachedHistory();globalThis.DshDiagnostics?.record('history.cache',{phase:restored?'hit':'miss',sessionId:id}) } catch(error) {
     globalThis.DshDiagnostics?.record('history.cache',{phase:'failed',sessionId:id,...globalThis.DshDiagnostics.errorFacts(error)})
-    if(state.current!==id||state.history!==openingHistory||!openingConnection.valid())return
-    // A broken local cache must not prevent fetching the authoritative history.
+    if(state.current!==id||state.history!==openingHistory||!openingConnection.valid()){historyPrefetch.controller.abort();return}
+    // A broken local cache must not prevent fetching the authoritative history;
+    // the cancelled prefetch must be replaced by a fresh authoritative read.
     cancelHistoryLoad()
+    historyPrefetchCancelled = true
     Object.assign(openingHistory,emptyHistory())
     getConversationView().reset()
   }
-  if(state.current!==id||state.history!==openingHistory||!openingConnection.valid())return
-  await loadHistory(true)
+  if(state.current!==id||state.history!==openingHistory||!openingConnection.valid()){historyPrefetch.controller.abort();return}
+  await loadHistory(true, historyPrefetchCancelled ? null : historyPrefetch)
   renderSessionCards()
   refreshSessions()
 }
@@ -3367,12 +3392,12 @@ function recoverSessionHistory() {
   cancelHistoryLoad()
   scheduleSessionSync()
 }
-async function loadHistory(reset = true) {
+async function loadHistory(reset = true, prefetched = null) {
   const connection=captureConnection(),id=state.current,history=state.history
-  if(!id||history.loading||(!reset&&Date.now()<(history.retryAfter||0)))return
+  if(!id||history.loading||(!reset&&Date.now()<(history.retryAfter||0))){prefetched?.controller?.abort();return}
   const diagnostic=globalThis.DshDiagnostics?.start('history.load',{sessionId:id,server:state.server,reset,cached:!!history.cached,count:history.visible.length})
   const reasoningVersion=history.reasoningVersion||0,hadContent=history.visible.length>0
-  const controller=new AbortController()
+  const controller=prefetched?.controller || new AbortController()
   history.loadController=controller
   const valid=()=>connection.valid()&&state.current===id&&state.history===history&&history.loadController===controller
   history.loading=true
@@ -3393,14 +3418,19 @@ async function loadHistory(reset = true) {
   }
   try {
     if(reset){if(hadContent)historySource('syncing');else setSessionRecovery('loading')}
-    const network=window.DshNetwork?.profile() || {historyPageSize:60,readTimeout:45000}
-    const payload={sessionId:id,maxMessages:network.historyPageSize}
-    const child=state.subagentSessions?.[id] || state.byId.get(id)
-    if(child?.origin==='subagent' && child.parentSessionId) Object.assign(payload,{parentSessionId:child.parentSessionId,subagentMode:child.subagentMode || 'unknown'})
+    const network=prefetched?.network || window.DshNetwork?.profile() || {historyPageSize:60,readTimeout:45000}
+    const payload=prefetched?.payload || {sessionId:id,maxMessages:network.historyPageSize}
+    if(!prefetched){
+      const child=state.subagentSessions?.[id] || state.byId.get(id)
+      if(child?.origin==='subagent' && child.parentSessionId) Object.assign(payload,{parentSessionId:child.parentSessionId,subagentMode:child.subagentMode || 'unknown'})
+    }
     if(!reset&&Number.isFinite(history.minSeq))payload.beforeSeq=history.minSeq
     getConversationView().more.disabled=true
     getConversationView().more.textContent=getConversationView().options.loadingLabel()
-    v=await window.DshNetwork.readWithDeadline(signal=>rpc('session.history',payload,network.readTimeout,signal),network.readTimeout,controller.signal);globalThis.DshDiagnostics?.record('history.load',{phase:'response',traceId:diagnostic?.traceId,sessionId:id,rawCount:Array.isArray(v?.events)?v.events.length:0})
+    v=prefetched
+      ? await prefetched.promise
+      : await window.DshNetwork.readWithDeadline(signal=>rpc('session.history',payload,network.readTimeout,signal),network.readTimeout,controller.signal)
+    globalThis.DshDiagnostics?.record('history.load',{phase:'response',traceId:diagnostic?.traceId,sessionId:id,rawCount:Array.isArray(v?.events)?v.events.length:0})
     if(!valid())return
     let liveReasoning, rawSeqs, floor
     liveReasoning=(history.reasoningVersion||0)!==reasoningVersion?new Map(history.partialReasoning):null
