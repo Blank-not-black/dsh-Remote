@@ -127,6 +127,7 @@ navInk/navAccent/navSelection/line。需补齐 Web 端同义的派生值（全�
 - [x] 通用底部 sheet `UiSheet`（`components/UiKit.ets`）：overlay 遮罩 + 贴底容器（上圆角 20、`bg2`、顶部 1px line、阴影、把手 38×4、标题 15/600、34×34 关闭、200ms 上滑/淡入），`heightMode: auto|max62`，内容自适应、不占整页。已用于「+」附件、语音输入与**新建会话**（原整页表单改成 sheet，工作区/预设列表在 sheet 内滚动，底部「取消」chip + 满宽主按钮）。
 - [x] 其余整页/裸弹窗：待处理请求（`UiPageHead` + 每请求一张卡片：类型 chip、会话名 15/600、摘要 13、底部处理/会话 chip）、通知与后台（`UiPageHead` + 通知/离线推送/峰谷提醒三组 `UiGroup`/`UiRow`，行尾 32 高 chip）、图片查看器（canvas 底 + 顶部浮动条：返回 icon + 文件名 + 关闭 icon）、ZIP/分支回执/续接/斜杠确认等提示块（`bg2` + 1px line + radius 12 卡片 + 32 高动作 chip）。
 - [x] 「从此处分支」改 `UiSheet` sheet（标题、5 行摘要卡片、取消 chip + 满宽主按钮，`max62`）；斜杠命令建议改成 v8 浮层（`surface` + 1px line + radius 14 + 阴影，46 高行：`/` 前缀 + 命令名 13/600 + 描述 11 muted，最多 6 条 + 「N 条匹配」，按压 `panel2`）；已选图片/附件行改行内卡片 + 危险移除 chip；「较早消息」改 32 高 chip；文件页空态「返回会话」改 46 高主按钮。
+- [x] 外观与皮肤页的可展开预览：每行左侧立绘缩略图改 44×56 竖向 `ImageFit.Contain`（`panel2` 底 + 圆角 10，不再 42×42 `Cover` 裁切长条立绘），无立绘皮肤用名称首字占位；行尾 `›/✓` 之前一枚 32 高「预览」chip（`appearance_preview_<id>`，`onClick` 不冒泡所以不触发行切换）打开 `UiSheet`（`appearance_preview`，`heightMode: 'max62'`）：大图 280 高 `Contain` + `panel2`/圆角 14/1px line，无立绘皮肤用 4 色块 + 名称占位；信息行深色/浅色 tag + 4 个 17 圆点色板 + 皮肤 id（11 muted）；底部「取消」chip（`appearance_preview_close`）+ 满宽主按钮（`appearance_use_<id>`，当前选中时变「当前使用中」并禁用）。开合只改 `previewId`，点行仍直接切换皮肤。
 - [ ] 弹层（选择器/确认/预览）统一：`UiSheet` 已覆盖附件/语音/新建会话/分支确认；其余居中确认弹窗仍是各自的老写法（部分删除确认在 `SessionActions`、清缓存确认在 `CacheCleanupPage`）。
 
 ### 4.4 文件页（新版）
