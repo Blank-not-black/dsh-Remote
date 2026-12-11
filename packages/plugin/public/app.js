@@ -3439,6 +3439,17 @@ async function loadHistory(reset = true) {
   finally { if(history.loadController===controller){history.loading=false;history.loadController=null} }
 }
 
+let historyRenderTimer = 0
+// 回放/流式事件可能连续到达；合并成一次尾随渲染，避免每条事件都整段重绘历史。
+function scheduleHistoryRender(delay = 80) {
+  if (historyRenderTimer) return
+  historyRenderTimer = setTimeout(() => {
+    historyRenderTimer = 0
+    if (!state.current) return
+    renderHistory(false, 'fixed')
+  }, delay)
+}
+
 function insertLiveEvent(event) {
   const h = state.history
   const approvalChanged = collectApprovalEvent(state.current, event)
@@ -3456,7 +3467,7 @@ function insertLiveEvent(event) {
   h.seqs.add(seq)
   window.DshHistory.insertSorted(h.visible, { seq, event })
   trimVisible()
-  renderHistory(false, 'fixed')
+  scheduleHistoryRender()
   scheduleHistoryCacheSave()
 }
 
