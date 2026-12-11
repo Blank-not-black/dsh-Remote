@@ -24,6 +24,10 @@ const { spawn } = require('node:child_process')
 const readline = require('node:readline')
 const zlib = require('node:zlib')
 
+// DSH v4 的会话日志是"多个独立 zstd frame 顺序拼接"(一个 header 帧 + 每个持久批次一帧)。
+// 流式解压器只解第一帧, 之后会报 ZSTD_error_prefix_unknown, 所以必须按帧魔数逐帧解压。
+const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
+
 function logGeneration(file) {
   const match = /^session(?:\.v([1-9]\d*))?\.jsonl(?:\.zstd)?$/.exec(path.basename(file))
   return match && Number.isSafeInteger(Number(match[1] || 0)) ? Number(match[1] || 0) : null
@@ -264,9 +268,13 @@ class StatsStore {
 
   /**
    * 处理单个 session 事件(已过滤为 assistant/message 且 usage 有效)。
+   * DSH v4 的 seq 是整场会话事件的全局计数器: 实时投递只发 assistant/message,
+   * 它前后还有 tool/call、step/*、job/* 等事件占号, 所以相邻两条 usage 的 seq 通常不连续
+   * (冷启动游标为空时, 首条 usage 的 seq 往往已经很大)。
+   * 因此 seq > 游标一律接受, 只有 seq <= 游标才代表重复; 连续 seq 的 gap 判定只适用于
+   * 旧格式(v0-v3)日志, 不再用于实时事件。
    * - seq <= cursor: 重复, 跳过
-   * - seq === cursor+1: 正常聚合
-   * - seq > cursor+1: gap, 不聚合, 等待扫描补漏
+   * - seq > cursor: 正常聚合并推进游标
    */
   processEvent(sessionId, event, fallbackModel) {
     const seq = typeof event.seq === 'number' ? event.seq : -1
@@ -276,7 +284,6 @@ class StatsStore {
     const cur = this._cursor(sessionId)
     const lastSeq = cur ? cur.lastSeq : -1
     if (seq <= lastSeq) return { processed: false, gap: false, skip: true }
-    if (seq > lastSeq + 1) return { processed: false, gap: true, skip: true }
 
     const model = eventModel(event) || fallbackModel || 'unknown'
     const { date, hour, period } = eventKey(time)
@@ -300,50 +307,138 @@ class StatsStore {
   }
 
   /**
-   * 扫描一个 zstd 会话文件, 从游标后顺序处理。返回处理的事件数。
-   * 用系统 zstd 命令解压(项目约束: 不新增 npm 运行时依赖; Windows 无 zstd 时跳过)。
+   * 扫描一个会话文件, 从游标后顺序处理。返回处理的事件数。
+   * .zstd 优先用 Node 内置 zstd 逐帧解压(兼容 DSH v4 多帧拼接), 无原生 zstd 时回退系统 zstd -dc;
+   * 非 zstd 文件直接按行读(项目约束: 不新增 npm 运行时依赖)。
    */
   scanFile(file, onProgress) {
     return this._enqueue(() => this._scanFile(file, onProgress))
   }
 
-  async _readLog(file, visit) {
-    let input, source, child, childResult
-    if (!file.endsWith('.zstd')) input = fs.createReadStream(file)
-    else if (this.spawn === spawn && typeof zlib.createZstdDecompress === 'function') {
-      source = fs.createReadStream(file)
-      input = zlib.createZstdDecompress()
-      source.on('error', error => input.destroy(error))
-      source.pipe(input)
-    } else {
-      child = this.spawn('zstd', ['-dc', file], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
-      input = child.stdout
-      childResult = new Promise(resolve => {
-        child.once('close', code => resolve({ code }))
-        child.once('error', error => resolve({ error }))
-      })
-      child.on('error', error => input.destroy(error))
+  /** 返回 buffer 中全部 zstd 帧魔数候选起点(压缩数据里也可能偶然命中, 由解码失败+合并下一候选排除)。 */
+  _frameStarts(buf) {
+    const starts = []
+    let index = buf.indexOf(ZSTD_MAGIC)
+    while (index !== -1) {
+      starts.push(index)
+      index = buf.indexOf(ZSTD_MAGIC, index + 1)
     }
-    const rl = readline.createInterface({ input })
-    let lines = 0
+    return starts
+  }
+
+  /**
+   * 解析一行 JSONL 并交给 visit; JSON 坏行只计数并跳过, 不让整个文件失败。
+   * 每处理 500 行让出一次事件循环, 避免大文件长时间阻塞网关。
+   */
+  async _visitLine(line, visit, stats) {
+    if (!line.trim()) return
+    let event
     try {
-      for await (const line of rl) {
-        if (!line.trim()) continue
-        const event = JSON.parse(line)
-        if (Number.isSafeInteger(event.seq)) visit(event)
-        if (++lines % 500 === 0) await new Promise(resolve => setImmediate(resolve))
-      }
-      if (childResult) {
-        const result = await childResult
-        if (result.error) throw result.error
-        if (result.code !== 0) throw new Error('zstd-decompression-failed')
-      }
+      event = JSON.parse(line)
+    } catch {
+      stats.parseErrors += 1
+      return
+    }
+    if (Number.isSafeInteger(event.seq)) visit(event)
+    if (++stats.lines % 500 === 0) await new Promise(resolve => setImmediate(resolve))
+  }
+
+  /** 逐行消费一个可读流(非 zstd 文件与 zstd CLI 回退路径共用)。 */
+  async _readLines(input, visit, stats) {
+    const rl = readline.createInterface({ input })
+    try {
+      for await (const line of rl) await this._visitLine(line, visit, stats)
     } finally {
       rl.close()
       input.destroy()
-      source?.destroy()
-      child?.kill?.()
     }
+  }
+
+  /**
+   * 消费一段已解压字节, 返回未完成的尾行 Buffer。
+   * 帧边界可能切在行中间(甚至 UTF-8 多字节字符中间), 所以按字节保留尾行, 与下一帧拼接后再解析。
+   */
+  async _consumeDecoded(chunk, carry, visit, stats) {
+    const data = carry.length ? Buffer.concat([carry, chunk]) : chunk
+    const lastBreak = data.lastIndexOf(0x0a)
+    if (lastBreak === -1) return data
+    for (const line of data.subarray(0, lastBreak + 1).toString('utf8').split('\n')) {
+      await this._visitLine(line, visit, stats)
+    }
+    return data.subarray(lastBreak + 1)
+  }
+
+  /**
+   * 原生多帧 zstd 读取: 读入压缩文件后按魔数扫描帧起点, 对每个候选帧区间解压。
+   * 区间边界若是压缩数据里偶然出现的魔数, 解压会失败, 此时把边界合并到再下一个候选重试。
+   * 一次只持有一帧的解压结果, 不把整份解压文本堆进内存。
+   */
+  async _readZstdFrames(file, visit, stats) {
+    const buf = await fs.promises.readFile(file)
+    const starts = this._frameStarts(buf)
+    if (!starts.length) throw new Error('zstd-frame-not-found')
+    let carry = Buffer.alloc(0)
+    let cursor = 0
+    while (cursor < starts.length) {
+      let decoded = null
+      let consumedTo = starts.length
+      for (let next = cursor + 1; next <= starts.length; next++) {
+        const end = next < starts.length ? starts[next] : buf.length
+        try {
+          const out = zlib.zstdDecompressSync(buf.subarray(starts[cursor], end))
+          // DSH 不会写空帧; 解出 0 字节说明是从误匹配的魔数起解的假帧。
+          if (!out.length) continue
+          decoded = out
+          consumedTo = next
+          break
+        } catch {}
+      }
+      if (decoded === null) {
+        // 无法从该候选解出帧: 大概率是压缩数据里误匹配的魔数/损坏的尾部, 跳过继续。
+        stats.decodeErrors += 1
+        cursor += 1
+        continue
+      }
+      carry = await this._consumeDecoded(decoded, carry, visit, stats)
+      cursor = consumedTo
+      if (cursor % 64 === 0) await new Promise(resolve => setImmediate(resolve))
+    }
+    // 文件末尾没有换行时, 最后一行仍要参与解析。
+    if (carry.length) await this._visitLine(carry.toString('utf8'), visit, stats)
+  }
+
+  /**
+   * 逐行读取会话日志, 返回 { lines, parseErrors, decodeErrors }。
+   * - .zstd: 优先原生逐帧解压(DSH v4 多帧拼接); 无原生 zstd 时回退 zstd -dc。
+   * - 非 zstd: 直接按行读。
+   */
+  async _readLog(file, visit) {
+    const stats = { lines: 0, parseErrors: 0, decodeErrors: 0 }
+    if (!file.endsWith('.zstd')) {
+      await this._readLines(fs.createReadStream(file), visit, stats)
+      return stats
+    }
+    // 注入的 spawn 走 CLI 路径(便于测试); 真实运行时优先原生 zstd。
+    if (this.spawn === spawn && typeof zlib.zstdDecompressSync === 'function') {
+      await this._readZstdFrames(file, visit, stats)
+      return stats
+    }
+    const child = this.spawn('zstd', ['-dc', file], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    const childResult = new Promise(resolve => {
+      child.once('close', code => resolve({ code }))
+      child.once('error', error => resolve({ error }))
+    })
+    child.on('error', error => child.stdout.destroy(error))
+    try {
+      await this._readLines(child.stdout, visit, stats)
+      const result = await childResult
+      if (result.error) throw result.error
+      if (result.code !== 0) throw new Error('zstd-decompression-failed')
+    } finally {
+      child.stdout.destroy()
+      child.kill?.()
+    }
+    return stats
   }
 
   async _scanFile(file, onProgress) {
@@ -356,6 +451,12 @@ class StatsStore {
     let currentModel = ''
     const dirtyDays = new Map()
     const counted = new Map()
+    const readStats = { lines: 0, parseErrors: 0, decodeErrors: 0 }
+    const mergeReadStats = stats => {
+      readStats.lines += stats.lines
+      readStats.parseErrors += stats.parseErrors
+      readStats.decodeErrors += stats.decodeErrors
+    }
     try {
       if (migrated) {
         // Read the preserved predecessor before advancing to a renumbered log.
@@ -363,16 +464,18 @@ class StatsStore {
         const names = await fs.promises.readdir(path.dirname(file))
         const previous = names.find(name => logGeneration(name) === (cur.generation ?? 0))
         if (!previous) throw new Error('stats-migration-source-missing')
-        await this._readLog(path.join(path.dirname(file), previous), event => {
+        mergeReadStats(await this._readLog(path.join(path.dirname(file), previous), event => {
           if (event.seq <= cur.lastSeq && event.type === 'assistant/message' && normalizeUsage(event)) {
             const key = usageIdentity(event)
             counted.set(key, (counted.get(key) || 0) + 1)
           }
-        })
+        }))
       }
-      await this._readLog(file, event => {
+      mergeReadStats(await this._readLog(file, event => {
         if (event.type === 'request/header' && event.data?.config?.model) currentModel = event.data.config.model
         if (event.type === 'request/context' && event.data?.model) currentModel = event.data.model
+        // DSH v4 的 seq 是整场会话事件的全局计数器, usage 事件只占其中稀疏的一部分;
+        // 游标只表示"已处理到哪个 seq", 不能依赖 seq 连续, 因此只跳过 <= 游标的重复事件。
         if (event.seq <= lastSeq) return
         lastSeq = event.seq
         if (event.type !== 'assistant/message') return
@@ -389,12 +492,12 @@ class StatsStore {
         const hourBucket = day.hours[hour] || (day.hours[hour] = {})
         addUsage(hourBucket[model] || (hourBucket[model] = emptyBucket()), model, period, usage)
         processed++
-      })
+      }))
       if ([...counted.values()].some(count => count > 0)) throw new Error('stats-migration-usage-mismatch')
       for (const day of dirtyDays.values()) this._saveDay(day)
       if (lastSeq >= 0) this._setCursor(sessionId, lastSeq, generation)
       if (onProgress) onProgress({ sessionId, processed })
-      return { sessionId, processed }
+      return { sessionId, processed, parseErrors: readStats.parseErrors, decodeErrors: readStats.decodeErrors }
     } catch (error) {
       return { sessionId, processed: 0, error: error.code || error.message }
     }
