@@ -193,6 +193,79 @@ test('the appearance page exposes stable uitest ids and its own skin backdrop', 
   assert.match(page, /AppearancePage\(\{/)
 })
 
+test('every skin row keeps its tap target and adds an expandable preview entry', () => {
+  const rows = appearancePage.slice(appearancePage.indexOf('private skinThumb('),
+    appearancePage.indexOf('private previewStage()'))
+  // 缩略图改成 44×56 竖向 Contain（panel2 底 + 圆角 10），不再用 42×42 Cover 裁掉长条立绘。
+  assert.match(rows, /\.width\(44\)[\s\S]{0,40}?\.height\(56\)/)
+  assert.match(rows, /objectFit\(ImageFit\.Contain\)/)
+  assert.match(rows, /backgroundColor\(palette\(this\.paletteId\)\.panel2\)/)
+  assert.match(rows, /borderRadius\(10\)/)
+  assert.match(rows, /this\.skinArt\(skin\) !== ''/, '无立绘的皮肤走占位分支，行左缘仍对齐')
+  assert.doesNotMatch(appearancePage, /ImageFit\.Cover/, '外观页不再用 Cover 裁切立绘')
+
+  // 每行在 ›/✓ 之前有一个 32 高的「预览」chip，id 为 appearance_preview_<skin.id>。
+  assert.match(rows, /UiChip\(\{ label: '预览', viewId: 'preview_' \+ skin\.id, onTap: \(\) => \{ this\.previewId = skin\.id; \} \}\)/)
+  assert.match(rows, /\.id\('appearance_preview_' \+ skin\.id\)/)
+  const chip = rows.slice(rows.indexOf("UiChip({ label: '预览'"), rows.indexOf(".id('appearance_preview_'"))
+  assert.doesNotMatch(chip, /onSelect/, '预览入口只改 previewId，不动当前皮肤')
+  assert.ok(rows.indexOf("appearance_preview_' + skin.id") < rows.indexOf("'✓' : '›'"),
+    '预览 chip 在 ›/✓ 之前')
+
+  // 行本身仍是整行可点、直接切换皮肤；id 与选中态不变。
+  assert.match(rows, /\.id\('appearance_skin_' \+ skin\.id\)/)
+  assert.match(rows, /\.onClick\(\(\) => this\.onSelect\(skin\.id\)\)/)
+  assert.match(rows, /\.accessibilitySelected\(this\.paletteId === skin\.id\)/)
+})
+
+test('the skin preview sheet is a UiSheet with an uncropped stage and one use action', () => {
+  assert.match(appearancePage, /@State private previewId: string = ''/)
+  // 按 previewId 条件挂载，与其它 sheet 一样不占整页路由。
+  assert.match(appearancePage, /if \(this\.previewId !== ''\) this\.previewSheet\(\)/)
+  assert.match(appearancePage, /private previewSkin\(\): Skin \{[\s\S]{0,160}?findSkin\(this\.previewId\)/)
+  assert.match(appearancePage, /private previewArt\(\): string \{[\s\S]{0,80}?this\.skinArt\(this\.previewSkin\(\)\)/)
+
+  const stage = appearancePage.slice(appearancePage.indexOf('private previewStage()'),
+    appearancePage.indexOf('private previewSheet()'))
+  const sheet = appearancePage.slice(appearancePage.indexOf('private previewSheet()'),
+    appearancePage.indexOf('  build()'))
+  assert.match(sheet,
+    /UiSheet\(\{ viewId: 'appearance_preview', title: this\.previewSkin\(\)\.label \+ ' · 预览', heightMode: 'max62',/)
+  assert.match(sheet, /closeControlId: 'appearance_preview_sheet_close'/)
+  assert.match(sheet, /maskLabel: '关闭皮肤预览', closeLabel: '关闭皮肤预览'/)
+  // 遮罩/关闭与「取消」都只重置 previewId；只有「使用此皮肤」才回调 onSelect。
+  assert.match(sheet, /onClose: \(\) => \{ this\.previewId = ''; \}/)
+  assert.equal((sheet.match(/onSelect\(/g) ?? []).length, 1, '打开/关闭预览不改当前皮肤')
+  assert.doesNotMatch(sheet, /\.height\('100%'\)/, 'sheet 内容自适应，不写整页高')
+
+  // 大图：宽 100%、高 280、Contain；容器 panel2 + 圆角 14 + 1px line，不裁切立绘。
+  assert.match(stage, /Image\(\$rawfile\('skins\/' \+ this\.previewArt\(\)\)\)[\s\S]{0,120}?\.width\('100%'\)/)
+  assert.match(stage, /Image\(\$rawfile\('skins\/' \+ this\.previewArt\(\)\)\)[\s\S]{0,160}?\.height\(280\)/)
+  assert.match(stage, /Image\(\$rawfile\('skins\/' \+ this\.previewArt\(\)\)\)[\s\S]{0,220}?\.objectFit\(ImageFit\.Contain\)/)
+  assert.match(stage, /\.backgroundColor\(palette\(this\.paletteId\)\.panel2\)/)
+  assert.match(stage, /\.borderRadius\(14\)/)
+  assert.match(stage, /\.border\(\{ width: 1, color: palette\(this\.paletteId\)\.line \}\)/)
+  // 没有立绘素材的皮肤用配色 + 名称占位。
+  assert.match(stage, /这套皮肤没有立绘素材，以配色预览/)
+
+  // 信息行：深色/浅色 tag、4 个 16–18 色板、皮肤 id（11 muted）。
+  assert.match(stage, /this\.previewSkin\(\)\.dark \? '深色' : '浅色'/)
+  assert.match(stage, /\.width\(17\)[\s\S]{0,40}?\.height\(17\)/)
+  assert.match(stage, /Text\(this\.previewSkin\(\)\.id\)[\s\S]{0,120}?\.fontSize\(11\)[\s\S]{0,80}?\.fontColor\(palette\(this\.paletteId\)\.muted\)/)
+  assert.ok((stage.match(/this\.swatches\(this\.previewSkin\(\)\)/g) ?? []).length >= 2,
+    '占位与信息行都读同一份色板')
+
+  // 底部按钮行：32 高「取消」chip（id appearance_preview_close）+ 满宽主按钮（id appearance_use_<id>）。
+  assert.match(sheet, /UiChip\(\{ label: '取消', viewId: 'preview_cancel', onTap: \(\) => \{ this\.previewId = ''; \} \}\)[\s\S]{0,40}?\.id\('appearance_preview_close'\)/)
+  assert.match(sheet, /label: this\.paletteId === this\.previewSkin\(\)\.id \? '当前使用中' : '使用此皮肤'/)
+  assert.match(sheet, /isEnabled: this\.paletteId !== this\.previewSkin\(\)\.id/)
+  assert.match(sheet, /\.id\('appearance_use_' \+ this\.previewSkin\(\)\.id\)[\s\S]{0,40}?\.layoutWeight\(1\)/)
+  assert.match(sheet, /this\.onSelect\(id\);[\s\S]{0,80}?this\.previewId = '';/)
+  for (const source of [stage, sheet]) {
+    assert.doesNotMatch(source, /#[0-9A-Fa-f]{6,8}\b/, '预览面板的颜色全部来自 palette()')
+  }
+})
+
 test('the 更多 page routes the appearance entry without reshuffling the existing groups', () => {
   assert.match(nav, /controlId: 'open_appearance'/)
   assert.match(nav, /key: 'appearance'/)

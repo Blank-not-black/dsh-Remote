@@ -265,6 +265,14 @@ dock（会话/文件/更多，进入会话后隐藏）。刷新/主机/搜索/�
   `AppStorage.setOrCreate(PALETTE_KEY, validPalette(id))`；所有页面的 `@StorageProp` 随即刷新。
 - 切换：`AppearancePage` 点击行 → `onSelect` → `Index.applyAppearance(id)` → `animateTo` 更新
   `AppStorage` 并异步 `persistAppearance(id)`；写入失败只影响下次启动默认值，不回滚本次切换。
+- 可展开预览：`AppearancePage` 每行左侧是 44×56 竖向 `ImageFit.Contain` 缩略图（`panel2` 底 +
+  圆角 10），不再用 42×42 `Cover` 把长条立绘裁成中间一条；没有立绘的 5 套皮肤用名称首字占位。
+  行尾 `›/✓` 之前有 32 高「预览」chip（`appearance_preview_<id>`），点它把 `previewId` 写成本行
+  id、以 `UiSheet`（`appearance_preview`，`max62`）打开贴底预览：280 高 `Contain` 大图（无立绘时
+  4 色块 + 名称占位）、深色/浅色 tag + 4 个色点 + 皮肤 id，底部「取消」chip（`appearance_preview_close`）
+  与满宽主按钮（`appearance_use_<id>`；当前已选时变「当前使用中」并禁用，回调 `onSelect(id)` 后关闭）。
+  打开/关闭与取消只改 `previewId`，不改变当前皮肤；行点击仍直接切换。ArkUI 的 `onClick` 不冒泡，
+  行内 chip 的点击由 chip 自己消费，不会连带触发行切换。
 - 首次启动（偏好尚未加载）`paletteId` 为 `''`，`palette('')` 使用原生资源色；`SkinBackdrop`
   同时以原生 canvas 打底，因此不会出现黑屏或透明窗口。
 
@@ -300,7 +308,8 @@ CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿�
 - `node --test tests/harmonyos-appearance.test.js`：14 套 id 唯一、`skinFinish` 全覆盖、
   `palette('')` 原生回退、`validPalette()` 归一、`PALETTE_KEY` 稳定、背景层/磨砂/动效/外观页
   与更多入口的源码级断言、两栏侧栏的磨砂/遮罩/开合动效与图标栏源码断言、底部 dock 的
-  `skinFinish().nav` 素材存在性与回退分支、零新增依赖。
+  `skinFinish().nav` 素材存在性与回退分支、外观页缩略图（44×56 `Contain`）与可展开预览
+  （`UiSheet` + `max62` + 280 高 `Contain` 大图 + 预览/使用/取消 id + 行点击仍切换）、零新增依赖。
 - `node --test tests/harmonyos-nav3.test.js tests/harmonyos-markdown.test.js
   tests/harmonyos-genui.test.js`：既有导航/渲染断言保持通过（GenUI 的 import 断言同步加入了
   本地 `../services/Appearance`，仍是零第三方依赖）；nav3 另覆盖 `SIDEBAR_RAIL` 顺序/controlId/符号真实性
@@ -325,7 +334,11 @@ CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿�
   避让、图标栏 10 个 40×40 热区与面板内滚动的跟手程度；本机只做了源码级断言与 hvigor 构建，未在模拟器/真机点击验证。
 - uitest 自动点击/截图未在本机执行；仅保证以下稳定 id 存在：
   `open_appearance`（更多页入口，由 `UiRow.controlId` 透传）、`appearance_page`（外观页根）、
-  `appearance_skin_<id>`（每套皮肤）、`primary_tab_<sessions|files|more>`（底部 Tab 保持不变）、
+  `appearance_skin_<id>`（每套皮肤）、`appearance_preview_<id>`（每行预览 chip）、
+  `appearance_preview`（预览 sheet 根）、`appearance_preview_sheet_close`（预览 sheet 右上关闭）、
+  `appearance_preview_close`（预览 sheet 底部「取消」）、`appearance_use_<id>`（预览 sheet 的
+  「使用此皮肤」/「当前使用中」）、`appearance_current`、`close_appearance`、
+  `primary_tab_<sessions|files|more>`（底部 Tab 保持不变）、
   `more_host_settings`（更多页主机图标按钮）、`MORE_GROUPS` 里全部行 `controlId`、
   `open_app_sidebar`（会话页 brand 触发按钮）、`side_rail_<close|new|search|recent|files|operations|plugins|groups|settings|version>`
   （图标栏十项）、`collapse_sidebar_panel`（收起面板）、`side_panel_<key>`（九个面板），
@@ -335,6 +348,9 @@ CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿�
 
 - 新增皮肤：只改 `Appearance.ets` 的 `SKINS` 与 `FINISHES`，并同步本文件第 2 节；`AppearancePage`
   自动列出，无需改 UI。
+- 外观页的缩略图与预览 sheet 都按 `skinArt()` 取立绘：有素材走 `ImageFit.Contain`（不裁切），没有
+  素材时缩略图用名称首字、预览舞台用色块占位；预览开合只改 `@State previewId`，不要在那里调
+  `onSelect`，也不给 sheet 内容写 `height('100%')`（高度由 `UiSheet` 的 `max62` 约束）。
 - 新增页面若使用 `SkinBackdrop`，记住 `hitTestBehavior(HitTestMode.None)` 且放在内容层之下。
 - 侧栏图标只改 `services/PrimaryNav.ets` 的 `SIDEBAR_RAIL`；新增 key 需要在 `Index.ets` 的 `openSidebarPanel` /
   `sidebarPanelBody` 补一个面板分支与 `side_panel_<key>` id，`sidebarRailControlIds()` 随数据自动更新。symbol 必须是
