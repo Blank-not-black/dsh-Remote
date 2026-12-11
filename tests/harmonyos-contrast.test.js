@@ -161,9 +161,10 @@ test('panel glass stays legible over the darkest wallpaper pixel', async () => {
   const appearance = await loadAppearance()
   // 立绘按 ARTWORK_OPACITY.panel.wallpaper 叠在水洗渐变（wash/paper）上；取纯黑像素作为最坏背景，
   // 再覆盖 #C4 的 panelGlass = 76.9% surface，就是磨砂分组/列表容器实际能遇到的最暗底。
-  // 该值已按同一公式收敛：0.85 时 muted 只有 3.73，0.48 是 14 套皮肤仍 ≥4.5 的最大一档。
+  // muted 已向 ink 混 MUTED_INK_MIX（5%）再收敛；0.55 是该组合下仍 ≥4.5 的最大一档。
   const wallpaper = appearance.ARTWORK_OPACITY.panel.wallpaper
-  assert.equal(wallpaper, 0.48, 'panel wallpaper opacity is tuned to the contrast floor')
+  assert.equal(wallpaper, 0.55, 'panel wallpaper opacity is tuned to the contrast floor')
+  assert.equal(appearance.MUTED_INK_MIX, 0.05)
   const artAlpha = '#' + Math.round(wallpaper * 255).toString(16).padStart(2, '0').toUpperCase() + '000000'
   let minInk = Infinity
   let minMuted = Infinity

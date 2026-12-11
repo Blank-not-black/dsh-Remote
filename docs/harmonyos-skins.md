@@ -91,13 +91,14 @@
 
 | 场景 | artworkLevel | 立绘 / 线稿不透明度 | 说明 |
 | --- | --- | --- | --- |
-| 未连接（配对/引导/首屏） | `quiet` | 0.12 / 0.10 | 只保留皮肤氛围 |
-| 会话对话页 | `full` | 0.43 / 0.22 | 重点页面，完整展示 |
-| 会话首页、文件、更多、设置整页与子路由 | `panel` | 0.48 / 0.50 | 人物尽量可见；立绘宽度 62%、高度 60%（`ARTWORK_SIZE`） |
+| 未连接（配对/引导/首屏） | `quiet` | 0.12 / 0.10 | 只保留皮肤氛围；54%×55% |
+| 会话对话页 | `full` | 0.43 / 0.22 | 重点页面，完整展示；54%×55% |
+| 会话首页、文件、更多、设置整页与子路由 | `panel` | 0.55 / 0.50 | 人物尽量可见；立绘 72%×66%、线稿 78%×60%（`ARTWORK_SIZE`） |
 
 `panel.wallpaper` 曾按需求试到 0.85：在「纯黑立绘 85% 叠水洗 + 76.9% panelGlass」的最坏情况下 `muted` 只有
-3.73，低于 WCAG 4.5，因此回落到 0.48（14 套皮肤最坏 4.53，已是仍达标的最大一档）。若下一轮还要更亮，需要
-同步加深 `panelGlass` 或给文字加局部遮罩，不能只提 wallpaper。
+3.73，低于 WCAG 4.5。最终把 `muted` 全局向 `ink` 混 5%（`MUTED_INK_MIX`，每通道最多 4/255）后，0.55 的
+最坏值升到 4.56；再往上 0.58 只剩 4.48，因此停在 **0.55**。若下一轮还要更亮，需要继续加深 `panelGlass`、
+给文字加局部遮罩或再调 muted，不能只提 wallpaper。
 
 `AppearancePage` 根容器也调用 `SkinBackdrop({ skinId: this.paletteId, artworkLevel: 'panel' })`，因此选中
 哪套皮肤，外观页背景立即跟着变；页面关闭后由全局背景层接管。
@@ -106,7 +107,7 @@
 
 固定高度 chrome（底部 Tab、宽屏入口栏、聊天顶栏、输入卡、斜杠候选、侧栏内容面板）使用 ArkUI 原生
 `backgroundBlurStyle`（`BlurStyle.COMPONENT_THICK` / `COMPONENT_REGULAR`，API 11+）；可滚动的分组容器
-与列表容器**不用**它，改用 `.backdropBlur(PANEL_BLUR_RADIUS)`（26vp，只模糊背景、不叠材料色）。
+与列表容器**不用**它，改用 `.backdropBlur(PANEL_BLUR_RADIUS)`（14vp，只模糊背景、不叠材料色）。
 真机实测：`backgroundBlurStyle` 画的是接近不透明的材料层，会盖住 `backgroundColor` 的半透明色，
 面板会变成实色、透不出立绘——本轮因此把面板全部换成 `backdropBlur`；chrome 保持原样（固定高度上观感与
 可读性可接受，若要统一玻璃观感可下一轮替换为 `backdropBlur(22)`，半径同样集中成常量）。所有磨砂层仍叠加
@@ -126,14 +127,14 @@
 | 交付卡 / 失败卡 / 推理过程卡 | `card` | — | 1px `line` |
 | 实时回复卡 | `article` | — | 1px `line` |
 | 文件入口行 | `card` | — | 1px `line` |
-| 更多页 / 设置整页分组容器（`UiGroup` + `translucent: true`） | `panelGlass` | `backdropBlur(26)` | 1px `line`、圆角 16；立绘/水洗真正透出 |
-| 会话首页会话列表、文件页文件列表（自绘 `List`） | `panelGlass` | `backdropBlur(26)` | 同上（圆角 16 + `clip`，保留 `List` 虚拟化） |
+| 更多页 / 设置整页分组容器（`UiGroup` + `translucent: true`） | `panelGlass` | `backdropBlur(14)` | 1px `line`、圆角 16；立绘/水洗真正透出 |
+| 会话首页会话列表、文件页文件列表（自绘 `List`） | `panelGlass` | `backdropBlur(14)` | 同上（圆角 16 + `clip`，保留 `List` 虚拟化） |
 
 密集页不做整页模糊，避免低端机滚动掉帧；模糊只落在固定高度的导航/输入/候选层、分组容器与两个列表容器。
 
 **分组容器磨砂（可选）**：`UiGroup` 新增 `@Prop translucent: boolean = false`，开启时底层从实色 `surface`
 换成 `panelGlass`（`#C4<surface>`，约 76.9% 纸面色；输入卡/顶栏/dock 仍用 85.5% 的 `glass`）并叠加
-`.backdropBlur(PANEL_BLUR_RADIUS)`（26vp，`Appearance.ets` 集中常量；**不再**用 `backgroundBlurStyle`）。
+`.backdropBlur(PANEL_BLUR_RADIUS)`（14vp，`Appearance.ets` 集中常量；**不再**用 `backgroundBlurStyle`）。
 圆角 16、1px `line`、`clip`、内部 `UiRow` 均不变（行分隔线/描边仍是实色 `line`，不随玻璃变透），
 默认关闭保证既有页面零变化。
 当前开启：更多页三组、关于/缓存/连接状态/用量/见解/模型提供方/插件中心/社区/外观与皮肤整页、
@@ -143,11 +144,12 @@
 `UiGroup` 注释里（删掉调用处的 `translucent: true` 即回实色；两个自绘列表把底色调回 `surface` 并去掉
 `backdropBlur`）。
 
-文字可读性：磨砂底最坏情况按「纯黑立绘像素 × `ARTWORK_OPACITY.panel.wallpaper`（0.48）叠在
-`wash`/`paper` 上，再覆盖 76.9% 的 `panelGlass`」估算，14 套皮肤的 `ink` 对比度最低 **9.27:1**、
-`muted` 最低 **4.53:1**（ryo，WCAG 正文下限 4.5:1）。`tests/harmonyos-contrast.test.js` 用同一公式守住
-4.5；`panelGlass` 再透一档 `#B3` 会让 `muted` 掉到 4.28、`#BD` 只有 4.49，因此保持 `#C4`。没有额外加深
-遮罩。文件与环境见 `docs/modules/11-harmonyos-app.md`。
+文字可读性：磨砂底最坏情况按「纯黑立绘像素 × `ARTWORK_OPACITY.panel.wallpaper`（0.55）叠在
+`wash`/`paper` 上，再覆盖 76.9% 的 `panelGlass`」估算，14 套皮肤的 `ink` 对比度最低 **8.95:1**、
+`muted` 最低 **4.56:1**（ryo，WCAG 正文下限 4.5:1）。`muted` 在派生时先按真实底色收敛、再向 `ink` 混
+5%（全局每通道最多 4/255；14 套最坏值从 4.37 提到 4.56，普通底色上的 `muted` 下限也从 4.54 提到 4.71）。
+`tests/harmonyos-contrast.test.js` 用同一公式守住 4.5；`panelGlass` 再透一档 `#B3` 会让 `muted` 掉到 4.28、
+`#BD` 只有 4.49，因此保持 `#C4`。没有额外加深遮罩。文件与环境见 `docs/modules/11-harmonyos-app.md`。
 
 chrome 的 `backgroundBlurStyle` 明暗仍跟随皮肤：`Index.ets` 的 `blurMode()` 按 `SKINS.dark` 选择
 `ThemeColorMode.DARK` / `LIGHT`（尚未读到偏好时用 `SYSTEM`），作为
@@ -348,7 +350,7 @@ CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿�
 - `node --test tests/harmonyos-contrast.test.js`：遍历 14 套皮肤，按 WCAG 相对亮度校验正文/次要文字/
   accent 前景/导航文字/语义色/禁用态在真实底色上的对比度；`card`/`glass`/`panelGlass`/soft 这类 `#AARRGGBB`
   先叠到底色再量，阈值 4.5（禁用态 2.0）；磨砂容器另按「纯黑立绘 43% 叠水洗 + `panelGlass`」最坏情况
-  守 4.5（实测 `muted` 最低 4.53）。
+  守 4.5（实测 `muted` 最低 4.56）。
 - `tests/harmonyos-chat-images.test.js`、`tests/harmonyos-chat-files.test.js` 及全部
   `tests/harmonyos-*.test.js`（345 项）通过。
 

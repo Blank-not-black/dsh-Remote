@@ -1,10 +1,11 @@
 import { ARTWORK_OPACITY, ARTWORK_SIZE, palette, skinFinish } from '../services/Appearance';
+import type { ArtworkSize } from '../services/Appearance';
 
 // 皮肤背景层：底色 + 渐变水洗 + 立绘/线稿。永远铺在内容之下，且不参与点击命中。
 // artworkLevel 控制立绘强度（连接后所有页面都绘制立绘，只调不透明度；数值集中在 Appearance 的
-// ARTWORK_OPACITY，便于真机微调）：
+// ARTWORK_OPACITY / ARTWORK_SIZE，便于真机微调）：
 //   full  = 线稿 0.22 / 立绘 0.43，会话对话页；
-//   panel = 线稿 0.50 / 立绘 0.48，其余页面（会话首页、文件、更多、设置整页与子路由），人物尽量可见；
+//   panel = 线稿 0.50 / 立绘 0.55，其余页面（会话首页、文件、更多、设置整页与子路由），人物尽量可见；
 //   quiet = 线稿 0.10 / 立绘 0.12，启动/未连接/配对首屏，只保留氛围。
 @Component
 export struct SkinBackdrop {
@@ -24,6 +25,12 @@ export struct SkinBackdrop {
     return ARTWORK_OPACITY.panel.wallpaper;
   }
 
+  private artworkSize(): ArtworkSize {
+    if (this.artworkLevel === 'full') return ARTWORK_SIZE.full;
+    if (this.artworkLevel === 'quiet') return ARTWORK_SIZE.quiet;
+    return ARTWORK_SIZE.panel;
+  }
+
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       // 先铺不透明底色：空皮肤 id 时回退原生 canvas，避免首帧透出黑色或桌面。
@@ -37,13 +44,13 @@ export struct SkinBackdrop {
         })
         if (this.showArtwork && skinFinish(this.skinId)?.lineArt) {
           Image($rawfile('skins/' + skinFinish(this.skinId)?.lineArt))
-            .width(ARTWORK_SIZE.lineArtWidth).height(ARTWORK_SIZE.lineArtHeight)
+            .width(this.artworkSize().lineArtWidth).height(this.artworkSize().lineArtHeight)
             .position({ x: '26%', y: 0 }).objectFit(ImageFit.Contain)
             .opacity(this.lineArtOpacity())
         }
         if (this.showArtwork && skinFinish(this.skinId)?.wallpaper) {
           Image($rawfile('skins/' + skinFinish(this.skinId)?.wallpaper))
-            .width(ARTWORK_SIZE.wallpaperWidth).height(ARTWORK_SIZE.wallpaperHeight)
+            .width(this.artworkSize().wallpaperWidth).height(this.artworkSize().wallpaperHeight)
             .objectFit(ImageFit.Contain).margin({ right: 8, bottom: 38 })
             .opacity(this.wallpaperOpacity())
         }

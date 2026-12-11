@@ -39,7 +39,11 @@ export const FONT: FontScale = { caption: 11, meta: 12, body: 13, title: 15, but
 // —— 背景立绘与面板磨砂的可调常量（真机观感微调优先改这里，组件里不再散落数字）——
 // 面板/列表的模糊半径：只模糊背景、不叠材料色，配合 panelGlass 才能透出立绘。
 // `backgroundBlurStyle` 在真机画的是接近不透明的材料层，会盖住半透明底色，面板请用 backdropBlur。
-export const PANEL_BLUR_RADIUS = 26;
+// 26 时人物只剩色块，14 保留磨砂感但能认出轮廓/发色/服装；再轻会更像半透明而非磨砂。
+export const PANEL_BLUR_RADIUS = 14;
+
+// 次要文字向 ink 混入的比例：给面板玻璃留对比度余量（14 套皮肤统一），见 harmonyos-skins §5。
+export const MUTED_INK_MIX = 0.05;
 
 export interface ArtworkOpacity {
   wallpaper: number;
@@ -54,11 +58,11 @@ export interface ArtworkOpacityLevels {
 
 // 立绘/线稿不透明度：full 对话页完整展示；panel 其余页面尽量让人物可见（上限由 harmonyos-contrast 的
 // 最坏情况约束）；quiet 启动/未连接首屏只保留氛围。改完必须复跑对比度测试。
-// panel.wallpaper 曾试到 0.85：按「纯黑立绘 85% 叠水洗 + 76.9% panelGlass」muted 只剩 3.73，
-// 0.48 是 14 套皮肤最坏情况仍 ≥4.5 的最大一档（实测 4.53）。
+// panel.wallpaper 曾试到 0.85：按「纯黑立绘 85% 叠水洗 + 76.9% panelGlass」muted 只剩 3.73；
+// 0.55 + muted 向 ink 混 5% 后最坏 4.56，再往上到 0.58 只剩 4.48，故停在 0.55。
 export const ARTWORK_OPACITY: ArtworkOpacityLevels = {
   full: { wallpaper: 0.43, lineArt: 0.22 },
-  panel: { wallpaper: 0.48, lineArt: 0.5 },
+  panel: { wallpaper: 0.55, lineArt: 0.5 },
   quiet: { wallpaper: 0.12, lineArt: 0.1 },
 };
 
@@ -69,9 +73,17 @@ export interface ArtworkSize {
   wallpaperHeight: string;
 }
 
-// 立绘尺寸（百分比字符串）：panel 页面把人物放大，保证落在玻璃/内容之间仍可见。
-export const ARTWORK_SIZE: ArtworkSize = {
-  lineArtWidth: '74%', lineArtHeight: '57%', wallpaperWidth: '62%', wallpaperHeight: '60%'
+export interface ArtworkSizeLevels {
+  full: ArtworkSize;
+  panel: ArtworkSize;
+  quiet: ArtworkSize;
+}
+
+// 立绘尺寸（百分比字符串）：panel 页面把人物放大，保证落在玻璃/内容之间仍可见；full/quiet 维持原尺寸。
+export const ARTWORK_SIZE: ArtworkSizeLevels = {
+  full: { lineArtWidth: '74%', lineArtHeight: '57%', wallpaperWidth: '54%', wallpaperHeight: '55%' },
+  panel: { lineArtWidth: '78%', lineArtHeight: '60%', wallpaperWidth: '72%', wallpaperHeight: '66%' },
+  quiet: { lineArtWidth: '74%', lineArtHeight: '57%', wallpaperWidth: '54%', wallpaperHeight: '55%' }
 };
 
 export interface Skin {
@@ -372,9 +384,12 @@ for (const skin of SKINS) {
   const navBackdrop = compositeHex(navGlass, skin.canvas);
   // 文字类令牌按真实底色收敛（不写死任何皮肤的值）：ink/muted 覆盖页面、卡片与按压表面，
   // accentText 还会落在 accentSoft chip / 未读 badge 上，nav 文字落在合成后的 navGlass 上。
+  // muted 先按真实底色收敛，再向 ink 混 MUTED_INK_MIX（5%）：磨砂面板上 12sp 小字需要这点对比度余量，
+  // 全局变化很小（每通道最多 4/255），详见 docs/harmonyos-skins.md §5。
   const ink = ensureContrastOn(skin.ink,
     [skin.canvas, skin.surface, bg2, panel2, compositeHex(card, skin.canvas)], 4.5);
-  const muted = ensureContrastOn(skin.muted, [skin.canvas, skin.surface, bg2, panel2], 4.5);
+  const mutedBase = ensureContrastOn(skin.muted, [skin.canvas, skin.surface, bg2, panel2], 4.5);
+  const muted = mixHex(mutedBase, ink, MUTED_INK_MIX);
   const accentText = ensureContrastOn(skin.accentText,
     [skin.canvas, skin.surface, compositeHex(accentSoft, skin.canvas)], 4.5);
   const onAccent = onAccentFor(skin);
