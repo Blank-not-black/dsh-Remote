@@ -2,7 +2,7 @@
 
 [文档首页](README.md) · [配置参考](configuration.md)
 
-本文按 `0.9.4-rc.1` 开发源码更新；已发布正式版为 `0.9.3`，两者差异以 Release 说明为准。
+本文按 `0.9.4-rc.2` 开发源码更新；已发布正式版为 `0.9.3`，两者差异以 Release 说明为准。
 
 ## 云服务器中转
 
@@ -29,7 +29,7 @@
 | 通知与后台 | Android 系统桥/前台服务；浏览器受平台限制 | 浏览器通知能力 | 系统通知/长时任务，侧载权限有限制 |
 | 功能测试页 | 移除空入口；通知测试在高级通知选项 | 无 Android ASR 桥 | 保留系统 ASR 诊断 |
 
-当前源码版本为 `0.9.4-rc.1`（开发版），最近正式版为 `0.9.3`；源码支持和本地构建不代替公开发布或真机验收。HarmonyOS manifest 仍为 `0.6.26`；Release CI 已配置 Android 与 Windows/Linux/macOS arm64 网关，macOS 使用 ad-hoc 签名和启动冒烟，未做 Apple 公证；不构建 HAP。
+当前源码版本为 `0.9.4-rc.2`（开发版），最近正式版为 `0.9.3`；源码支持和本地构建不代替公开发布或真机验收。HarmonyOS manifest 仍为 `0.6.26`；Release CI 已配置 Android 与 Windows/Linux/macOS arm64 网关，macOS 使用 ad-hoc 签名和启动冒烟，未做 Apple 公证；不构建 HAP。
 
 ## 新手引导
 
