@@ -77,11 +77,11 @@ test('the more page and the session/file list containers are frosted too', () =>
   const more = page.slice(page.indexOf('private moreEntry()'), page.indexOf('private sessionBrowser()'))
   assert.match(more, /UiGroup\(\{ viewId: 'more_' \+ group\.key, translucent: true \}\)/,
     '更多页三组都走 UiGroup 的磨砂开关')
-  // 会话首页会话列表是 List 自绘，直接复用 UiGroup 的 85% glass + 皮肤磨砂。
+  // 会话首页会话列表是 List 自绘，直接复用 UiGroup 的 77% panelGlass + 皮肤磨砂。
   const sessionList = page.slice(page.indexOf('private sessionList()'), page.indexOf('private conversation()'))
   assert.match(sessionList, /List\(\{ space: 0 \}\)/)
-  assert.match(sessionList, /\.backgroundColor\(palette\(this\.paletteId\)\.glass\)\s*\n\s*\.backgroundBlurStyle\(BlurStyle\.COMPONENT_REGULAR, \{ colorMode: this\.blurMode\(\) \}\)/,
-    '会话列表容器玻璃底 + 皮肤明暗磨砂')
+  assert.match(sessionList, /\.backgroundColor\(palette\(this\.paletteId\)\.panelGlass\)\s*\n\s*\.backgroundBlurStyle\(BlurStyle\.COMPONENT_REGULAR, \{ colorMode: this\.blurMode\(\) \}\)/,
+    '会话列表容器面板玻璃底 + 皮肤明暗磨砂')
   assert.match(sessionList, /\.borderRadius\(16\)/)
   assert.match(sessionList, /\.border\(\{ width: 1, color: palette\(this\.paletteId\)\.line \}\)/)
 
@@ -89,11 +89,13 @@ test('the more page and the session/file list containers are frosted too', () =>
   const files = read('HostFilesPage')
   assert.match(files, /private blurMode\(\): ThemeColorMode[\s\S]{0,120}?findSkin\(this\.paletteId\)/)
   const list = files.slice(files.indexOf('private entryList()'))
-  assert.match(list, /\.backgroundColor\(palette\(this\.paletteId\)\.glass\)\s*\n\s*\.backgroundBlurStyle\(BlurStyle\.COMPONENT_REGULAR, \{ colorMode: this\.blurMode\(\) \}\)/,
-    '文件列表容器玻璃底 + 皮肤明暗磨砂')
+  assert.match(list, /\.backgroundColor\(palette\(this\.paletteId\)\.panelGlass\)\s*\n\s*\.backgroundBlurStyle\(BlurStyle\.COMPONENT_REGULAR, \{ colorMode: this\.blurMode\(\) \}\)/,
+    '文件列表容器面板玻璃底 + 皮肤明暗磨砂')
   assert.match(list, /List\(\) \{/)
   assert.match(list, /\.borderRadius\(16\)/)
   assert.match(list, /\.clip\(true\)/)
+  // 行分隔线与描边仍用不透明 line，不因更透而淡化。
+  assert.match(list, /\.border\(\{ width: 1, color: palette\(this\.paletteId\)\.line \}\)/)
 })
 
 test('long-form chat and the already-frosted chrome keep their own treatments', () => {
@@ -128,9 +130,9 @@ test('the files page follows the new Android layout and keeps its ids', () => {
   assert.match(page, /description: this\.entryDescription\(entry\)/)
   assert.match(page, /'目录' :[\s\S]{0,120}?this\.dateText\(entry\.mtimeMs\)/) // 目录 · 日期
   assert.match(page, /'文件 · ' \+ fileSizeText\(entry\.size\)/)
-  // 文件列表仍用 List 虚拟化，但视觉令牌与磨砂 UiGroup 一致（glass + line + radius 16 + clip）。
+  // 文件列表仍用 List 虚拟化，但视觉令牌与磨砂 UiGroup 一致（panelGlass + line + radius 16 + clip）。
   assert.match(page, /List\(\) \{\s*\n\s*ForEach\(this\.directory\.entries/)
-  assert.match(page, /\.borderRadius\(16\)[\s\S]{0,200}?\.backgroundColor\(palette\(this\.paletteId\)\.glass\)/)
+  assert.match(page, /\.borderRadius\(16\)[\s\S]{0,200}?\.backgroundColor\(palette\(this\.paletteId\)\.panelGlass\)/)
   assert.match(page, /\.clip\(true\)/)
   // 上传/下载/预览/权限逻辑保留：确认与取消上传、下载、图片预览、Markdown 预览都在。
   for (const id of ['confirm_host_upload', 'cancel_host_upload', 'host_file_download', 'cancel_host_download',

@@ -672,7 +672,7 @@ export struct HostFilesPage {
           .fontColor(palette(this.paletteId).muted).width('100%')
       }
       // 文件列表仍用 List 承载（目录可能上千项，保留虚拟化），但视觉令牌与磨砂 UiGroup 一致：
-      // 85% glass + 皮肤明暗磨砂 + line + 圆角 16 + clip，让皮肤背景透出来。
+      // 77% panelGlass + 皮肤明暗磨砂 + line + 圆角 16 + clip，让皮肤立绘/背景透出来。
       List() {
         ForEach(this.directory.entries.filter(entry => !this.pickingDirectory || entry.type === 'dir'),
           (entry: HostFileEntry, index: number) => {
@@ -686,7 +686,7 @@ export struct HostFilesPage {
       }
       .width('100%').layoutWeight(1)
       .borderRadius(16)
-      .backgroundColor(palette(this.paletteId).glass)
+      .backgroundColor(palette(this.paletteId).panelGlass)
       .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, { colorMode: this.blurMode() })
       .border({ width: 1, color: palette(this.paletteId).line })
       .clip(true)

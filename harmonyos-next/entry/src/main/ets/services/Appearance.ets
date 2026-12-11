@@ -145,6 +145,8 @@ interface Palette {
   card: ResourceColor;
   article: ResourceColor;
   glass: ResourceColor;
+  // 更透的面板玻璃：分组容器/列表容器专用，让底下的皮肤立绘透出来（#C4 ≈ 76.9% surface）。
+  panelGlass: ResourceColor;
   navGlass: ResourceColor;
   navInk: ResourceColor;
   navAccent: ResourceColor;
@@ -296,7 +298,8 @@ function nativePalette(): Palette {
   return { canvas: $r('app.color.canvas'), surface: $r('app.color.surface'), ink: $r('app.color.ink'),
     muted: $r('app.color.muted'), accent: $r('app.color.accent'), accentText: $r('app.color.accent'),
     onAccent: '#FFFFFF', bubble: $r('app.color.bubble'), card: $r('app.color.surface'),
-    article: '#00000000', glass: $r('app.color.surface'), navGlass: $r('app.color.surface'),
+    article: '#00000000', glass: $r('app.color.surface'), panelGlass: '#C4161B22',
+    navGlass: $r('app.color.surface'),
     navInk: $r('app.color.muted'), navAccent: $r('app.color.accent'), navSelection: $r('app.color.bubble'),
     line: $r('app.color.bubble'),
     // 首帧/偏好缺失时的回退：能取资源色的用 $r，不能运算的派生值用固定值（默认皮肤口径）。
@@ -348,6 +351,9 @@ for (const skin of SKINS) {
     accent: skin.accent, accentText: accentText, onAccent: onAccent,
     bubble: '#26' + skin.accent.slice(1), card: card,
     article: '#EB' + skin.surface.slice(1), glass: '#DA' + skin.surface.slice(1),
+    // 面板玻璃比 glass 更透：#B3 会让 ryo 这类浅色皮肤的 muted 在立绘最暗处掉到 4.28，#BD 只有 4.49；
+    // #C4（76.9%）是最坏情况仍 ≥4.5 的最小一档（实测 muted 4.62 / ink 9.46），只给分组容器与列表容器。
+    panelGlass: '#C4' + skin.surface.slice(1),
     navGlass: navGlass,
     navInk: navInk, navAccent: navAccent,
     navSelection: endfield ? '#20FFFFFF' : '#22' + skin.accent.slice(1), line: finish?.line ?? skin.surface,

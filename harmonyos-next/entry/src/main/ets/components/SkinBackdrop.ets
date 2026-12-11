@@ -1,11 +1,27 @@
 import { palette, skinFinish } from '../services/Appearance';
 
 // 皮肤背景层：底色 + 渐变水洗 + 立绘/线稿。永远铺在内容之下，且不参与点击命中。
+// artworkLevel 控制立绘强度（连接后所有页面都绘制立绘，只调不透明度）：
+//   full  = 线稿 0.22 / 立绘 0.43，会话对话页；
+//   panel = 线稿 0.16 / 立绘 0.28，其余页面（会话首页、文件、更多、设置整页与子路由），人物能透出来但不抢文字；
+//   quiet = 线稿 0.10 / 立绘 0.12，启动/未连接/配对首屏，只保留氛围。
 @Component
 export struct SkinBackdrop {
   @Prop skinId: string = '';
-  @Prop showArtwork: boolean = false;
-  @Prop quietArtwork: boolean = false;
+  @Prop showArtwork: boolean = true;
+  @Prop artworkLevel: string = 'panel';
+
+  private lineArtOpacity(): number {
+    if (this.artworkLevel === 'full') return 0.22;
+    if (this.artworkLevel === 'quiet') return 0.10;
+    return 0.16;
+  }
+
+  private wallpaperOpacity(): number {
+    if (this.artworkLevel === 'full') return 0.43;
+    if (this.artworkLevel === 'quiet') return 0.12;
+    return 0.28;
+  }
 
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
@@ -21,12 +37,12 @@ export struct SkinBackdrop {
         if (this.showArtwork && skinFinish(this.skinId)?.lineArt) {
           Image($rawfile('skins/' + skinFinish(this.skinId)?.lineArt)).width('74%').height('57%')
             .position({ x: '26%', y: 0 }).objectFit(ImageFit.Contain)
-            .opacity(this.quietArtwork ? 0.10 : 0.22)
+            .opacity(this.lineArtOpacity())
         }
         if (this.showArtwork && skinFinish(this.skinId)?.wallpaper) {
           Image($rawfile('skins/' + skinFinish(this.skinId)?.wallpaper)).width('54%').height('55%')
             .objectFit(ImageFit.Contain).margin({ right: 8, bottom: 38 })
-            .opacity(this.quietArtwork ? 0.12 : 0.43)
+            .opacity(this.wallpaperOpacity())
         }
       }
     }.width('100%').height('100%').clip(true).hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')

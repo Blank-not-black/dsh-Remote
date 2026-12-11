@@ -240,7 +240,7 @@ export struct AppearancePage {
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      SkinBackdrop({ skinId: this.paletteId, showArtwork: true, quietArtwork: true })
+      SkinBackdrop({ skinId: this.paletteId, artworkLevel: 'panel' })
       Column({ space: 12 }) {
         this.header()
         Text('切换后立即生效并保存在本机。背景、导航、会话卡片与输入区会跟随皮肤变化。')

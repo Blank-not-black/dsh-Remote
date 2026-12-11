@@ -2158,16 +2158,16 @@ struct Index {
     this.openTaskNotice();
   }
 
-  // 背景层按页面密度决定立绘强度：会话页/聊天页展示立绘，列表与文件、更多等密集页只保留渐变。
+  // 连接后所有页面都绘制立绘；强度由 backdropLevel() 控制（保留方法作为总开关）。
   private backdropArtwork(): boolean {
-    if (!this.connected) return true;
-    if (this.primaryTab !== 'sessions') return false;
-    return !this.fullScreenRoute();
+    return true;
   }
 
-  private backdropQuiet(): boolean {
-    if (!this.connected) return false;
-    return this.primaryTab !== 'sessions' || !this.active || this.fullScreenRoute();
+  // 立绘明暗三档：启动/未连接 quiet；会话对话页 full；会话首页、文件、更多、设置整页与子路由 panel。
+  private backdropLevel(): string {
+    if (!this.connected) return 'quiet';
+    if (this.primaryTab === 'sessions' && this.active && !this.fullScreenRoute()) return 'full';
+    return 'panel';
   }
 
   private fullScreenRoute(): boolean {
@@ -6195,7 +6195,7 @@ struct Index {
         Text(this.showArchived ? '暂无已归档会话' : '这个主机目前没有日常会话')
           .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).padding({ left: 4, top: 8 })
       }
-      // 会话列表：一张 85% glass + 磨砂的分组容器包住平铺行（与 UiGroup 的 translucent 同口径，
+      // 会话列表：一张 77% panelGlass + 磨砂的分组容器包住平铺行（与 UiGroup 的 translucent 同口径，
       // 让皮肤立绘/渐变透出来），行间 1px line；磨砂明暗跟随皮肤。
       // 跨设备接续指针仍由网关保存并在进出会话时读取/发布，但客户端暂不在首页展示接续卡。
       List({ space: 0 }) {
@@ -6256,7 +6256,7 @@ struct Index {
           }
         }, (row: CatalogRow) => row.key + ':' + row.label + ':' + String(row.pinned))
       }.width('100%').layoutWeight(1)
-        .backgroundColor(palette(this.paletteId).glass)
+        .backgroundColor(palette(this.paletteId).panelGlass)
         .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, { colorMode: this.blurMode() })
         .borderRadius(16)
         .border({ width: 1, color: palette(this.paletteId).line })
@@ -8000,7 +8000,7 @@ struct Index {
     Stack({ alignContent: Alignment.Bottom }) {
       // 皮肤背景铺在全部内容之下；立绘强度按当前页面密度切换，且不拦截点击。
       SkinBackdrop({ skinId: this.paletteId, showArtwork: this.backdropArtwork(),
-        quietArtwork: this.backdropQuiet() })
+        artworkLevel: this.backdropLevel() })
       this.mainPage()
       if (this.sidebarOpen) this.sidebarPanel()
       // 「+」、语音输入与新建会话的底部 sheet 与侧栏同层：UiSheet 负责整页遮罩 + 贴底容器 + 过渡。
