@@ -215,7 +215,7 @@ preferences 存储、edit 面板与对应的 rail 过滤。
 
 **设置面板与 id 约定**：原先只在会话页出现的按钮沿用旧 controlId（`open_session_search`、`open_pending`、
 `toggle_archived`、`open_host_files`、`open_insights`、`open_model_providers`、`open_connection_status`、
-`open_send_preferences`、`clear_history_cache` 等），既有 onboarding/uitest 断言仍能命中；「更多」页已经用掉的
+`open_send_preferences`、`clear_history_cache` 等），既有 uitest 断言仍能命中；「更多」页已经用掉的
 `open_appearance` / `open_notification_settings` / `open_app_about` / `open_host_schedule` 不再复用，侧栏条目改用
 `side_` 前缀，避免同一棵树里 id 重复。图标栏与面板各自用 `side_rail_*` / `side_panel_*`，与设置面板的行 id 不重叠。
 

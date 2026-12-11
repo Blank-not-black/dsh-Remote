@@ -154,7 +154,7 @@ navInk/navAccent/navSelection/line。需补齐 Web 端同义的派生值（全�
 - [x] 局域网发现：搜索一行 + 状态文字（错误 `error`）+ 主机行（名称 15/600、地址 12、延迟 11）+ `填入地址`，行间 1px line；说明 12 muted 最多两行。
 - [x] 配对：三个入口一行（`扫码配对 / 粘贴配对链接 / 导入加密中转配对文件`），粘贴框沿用 `showPairingInput` 展开。
 - [x] 复核页：`UiPageHead` + surface 信息容器（地址/指纹 `monospace`）+ 主次按钮 + 底部 12 muted 安全提示。
-- 已知差异：配对三入口在 390vp 下「导入加密中转配对文件」换到第二行；`第一次用？一步一步带你上手` 仍是 `OnboardingEntry` 的旧卡片样式（与首页共用，未在本轮改）。
+- 已知差异：配对三入口在 390vp 下「导入加密中转配对文件」换到第二行。
 - **渲染坑（务必保留）**：ArkUI 的 `Button` 同时设 `border` 与 `borderRadius` 时圆角会失效，外层 `Column` 加 `clip(true)` 又会把内层 1px 描边在四角裁断（表现为"上边线 + 左右短线"的断框）。正确写法是把 `backgroundColor + border + borderRadius + clip` 全放在外层容器，内层 `Button` 透明、无边框；`setupSecondary`/`setupDanger` 已按此实现。
 
 ## 5. 非目标 / 后续

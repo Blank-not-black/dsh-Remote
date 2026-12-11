@@ -166,7 +166,7 @@ export function sidebarRailByKey(key: SidebarRailKey): SidebarRailDef | undefine
 
 // 「设置」面板的内容：把原先堆在会话首页的两排按钮按 Android/Web 版的组织方式收进
 // 「会话 / 数据 / 设置」三组。
-// 与原会话首页按钮同名同 id 的条目沿用旧 controlId，既有 onboarding / uitest 断言仍可命中；
+// 与原会话首页按钮同名同 id 的条目沿用旧 controlId，既有 uitest 断言仍可命中；
 // 其余条目改用 side_ 前缀，避免和更多页（MORE_GROUPS / APPEARANCE_ENTRY）在同一棵树里撞 id。
 export type SidebarEntryKey = 'session_search' | 'pending' | 'archived' | 'host_files' |
   'insights' | 'model_providers' | 'schedule' |

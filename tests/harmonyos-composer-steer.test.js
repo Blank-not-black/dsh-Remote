@@ -48,7 +48,6 @@ function setup() {
     activeRunning: () => false, isActiveReadOnly: () => false, activeSlash: () => undefined,
     activeContinuation: () => undefined, sendHoldConsumed: false,
     closeReferences() {},
-    recordOnboardingAccepted() {},
     openTaskNotice() {}, refreshHistory() {}, scroller: { scrollEdge() {} },
   })
   return { page, gateway, requests }
