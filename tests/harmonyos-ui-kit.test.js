@@ -196,11 +196,18 @@ test('the geometry and type constants match the Web baseline', async () => {
   assert.deepEqual(appearance.FONT,
     { caption: 11, meta: 12, body: 13, title: 15, button: 13, page: 24, stat: 21 })
   assert.equal(appearance.APP_RADIUS_DEFAULT, 14)
+  // 面板磨砂/立绘的可调常量（真机观感微调只改 Appearance，不改组件）。
+  assert.equal(appearance.PANEL_BLUR_RADIUS, 26)
+  assert.deepEqual(appearance.ARTWORK_OPACITY.full, { wallpaper: 0.43, lineArt: 0.22 })
+  assert.deepEqual(appearance.ARTWORK_OPACITY.panel, { wallpaper: 0.48, lineArt: 0.5 })
+  assert.deepEqual(appearance.ARTWORK_OPACITY.quiet, { wallpaper: 0.12, lineArt: 0.1 })
+  assert.deepEqual(appearance.ARTWORK_SIZE,
+    { lineArtWidth: '74%', lineArtHeight: '57%', wallpaperWidth: '62%', wallpaperHeight: '60%' })
 })
 
 test('UiKit only depends on Appearance and the system ArkUI built-ins', () => {
   const imports = uiKit.split('\n').filter(line => line.trimStart().startsWith('import '))
-  assert.deepEqual(imports, ["import { PALETTE_KEY, findSkin, palette } from '../services/Appearance';"])
+  assert.deepEqual(imports, ["import { PALETTE_KEY, PANEL_BLUR_RADIUS, palette } from '../services/Appearance';"])
   assert.doesNotMatch(uiKit, /from '@[a-z]+\//i, 'no kit imports')
   assert.doesNotMatch(uiKit, /from '(?!\.\.\/services\/Appearance')[^']+'/, 'no other local imports')
   assert.doesNotMatch(uiKit, /\b(ohpm|har\b|@ibestservices|ibest)/i, 'no third-party UI kit')
@@ -391,16 +398,10 @@ test('UiGroup exposes an opt-in glass variant without changing its geometry', ()
   // 分组容器/列表容器用更透的 panelGlass（#C4），输入卡/顶栏/dock 的 glass 保持不变。
   assert.match(group, /this\.translucent \? palette\(this\.paletteId\)\.panelGlass : palette\(this\.paletteId\)\.surface/)
   assert.doesNotMatch(group, /\.glass/, 'UiGroup must not fall back to the 85.5% chrome glass')
-  // 开启后叠系统磨砂；未开启用 BlurStyle.NONE，避免默认调用方凭空多一层材质。
-  assert.match(group,
-    /backgroundBlurStyle\(this\.translucent \? BlurStyle\.COMPONENT_REGULAR : BlurStyle\.NONE,/,
-    'enabled groups use COMPONENT_REGULAR, disabled groups stay blur-free')
-  assert.match(group, /colorMode: this\.blurMode\(\)/)
-  // 自定义组件自己从皮肤取明暗（与 Index.blurMode() 同口径），深色皮肤不会配到系统亮色玻璃。
-  assert.match(group, /private blurMode\(\): ThemeColorMode/)
-  assert.match(group, /const skin = findSkin\(this\.paletteId\)/)
-  assert.match(group, /if \(!skin\) return ThemeColorMode\.SYSTEM/)
-  assert.match(group, /return skin\.dark \? ThemeColorMode\.DARK : ThemeColorMode\.LIGHT/)
+  // 真机 backgroundBlurStyle 是近不透明材料层，面板必须用 backdropBlur；未开启时半径为 0。
+  assert.match(group, /backdropBlur\(this\.translucent \? PANEL_BLUR_RADIUS : 0\)/)
+  assert.doesNotMatch(group, /\.backgroundBlurStyle\(/, 'the material layer would hide the translucent background')
+  assert.doesNotMatch(group, /blurMode|findSkin|ThemeColorMode/, 'backdropBlur needs no colour mode')
   // 圆角 / 1px line / clip / 内部行不变。
   assert.match(group, /\.borderRadius\(16\)/)
   assert.match(group, /\.border\(\{ width: 1, color: palette\(this\.paletteId\)\.line \}\)/)
