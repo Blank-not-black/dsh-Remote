@@ -62,7 +62,8 @@
 | `bubble` | 用户气泡、选中态、浅色徽标底 | `#26<accent>`（约 15% 强调色） |
 | `card` | 会话卡片、设置卡片、信息卡 | `#E8<surface>`（约 91% 纸面色） |
 | `article` | 助手消息正文卡 | `#EB<surface>` |
-| `glass` | 输入区等可交互磨砂层 | `#DA<surface>` |
+| `glass` | 输入区/顶栏/dock 等可交互磨砂层 | `#DA<surface>`（85.5% 纸面色） |
+| `panelGlass` | 分组容器与会话/文件列表容器（`UiGroup.translucent`） | `#C4<surface>`（76.9% 纸面色，比 `glass` 更透） |
 | `navGlass` | 底部 Tab / 宽屏入口栏 / 聊天顶部栏 | 默认 `#E6<surface>`；企鹅系两套为 `#ED24292E` 深色导航玻璃 |
 | `navInk` / `navAccent` / `navSelection` | 导航未选中文字、选中文字、选中底色 | 跟随皮肤；企鹅系用米色/黄色强调 |
 | `line` | 分隔线、卡片描边 | 来自 `skinFinish(id).line` |
@@ -85,18 +86,16 @@
 根容器 `hitTestBehavior(HitTestMode.None)` + `accessibilityLevel('no-hide-descendants')`，
 永远接在 `pages/Index.ets` 的 `build()` 最底层，不拦截点击、不进无障碍焦点。
 
-`Index.ets` 用 `backdropArtwork()` / `backdropQuiet()` 按页面密度切换：
+`Index.ets` 连接后用 `backdropArtwork()`（恒 true，所有页面都绘制立绘）与 `backdropLevel()` 控制强度：
 
-| 场景 | showArtwork | quietArtwork | 说明 |
+| 场景 | artworkLevel | 立绘 / 线稿不透明度 | 说明 |
 | --- | --- | --- | --- |
-| 未连接（配对/引导） | true | false | 首屏展示皮肤氛围 |
-| 会话列表（手机/宽屏左栏） | true | true | 立绘降到 0.10/0.12，避免干扰文字 |
-| 聊天页 | true | false | 重点页面，立绘完整展示 |
-| 文件入口、更多页、整页子路由 | false | true | 只保留渐变，密集文字不叠立绘 |
-| 外观页 | false（全局层关闭） | true | 由 `AppearancePage` 自己绘制所选皮肤背景 |
+| 未连接（配对/引导/首屏） | `quiet` | 0.12 / 0.10 | 只保留皮肤氛围 |
+| 会话对话页 | `full` | 0.43 / 0.22 | 重点页面，完整展示 |
+| 会话首页、文件、更多、设置整页与子路由 | `panel` | 0.28 / 0.16 | 人物能透出来，但不抢密集文字 |
 
-`AppearancePage` 根容器也调用 `SkinBackdrop({ skinId: this.paletteId, ... })`，因此选中哪套皮肤，
-外观页背景立即跟着变；页面关闭后由全局背景层接管。
+`AppearancePage` 根容器也调用 `SkinBackdrop({ skinId: this.paletteId, artworkLevel: 'panel' })`，因此选中
+哪套皮肤，外观页背景立即跟着变；页面关闭后由全局背景层接管。
 
 ## 5. 半透明 + 磨砂落点
 
@@ -118,26 +117,27 @@ API 11+；工程兼容版本为 `6.1.0(23)`，目标 `26.0.1`，无需降级判�
 | 交付卡 / 失败卡 / 推理过程卡 | `card` | — | 1px `line` |
 | 实时回复卡 | `article` | — | 1px `line` |
 | 文件入口行 | `card` | — | 1px `line` |
-| 更多页 / 设置整页分组容器（`UiGroup` + `translucent: true`） | `glass` | `COMPONENT_REGULAR` | 1px `line`、圆角 16；开启后皮肤水洗/立绘透出 |
-| 会话首页会话列表、文件页文件列表（自绘 `List`） | `glass` | `COMPONENT_REGULAR` | 同上（圆角 16 + `clip`，保留 `List` 虚拟化） |
+| 更多页 / 设置整页分组容器（`UiGroup` + `translucent: true`） | `panelGlass` | `COMPONENT_REGULAR` | 1px `line`、圆角 16；开启后皮肤水洗/立绘透出 |
+| 会话首页会话列表、文件页文件列表（自绘 `List`） | `panelGlass` | `COMPONENT_REGULAR` | 同上（圆角 16 + `clip`，保留 `List` 虚拟化） |
 
 密集页不做整页模糊，避免低端机滚动掉帧；模糊只落在固定高度的导航/输入/候选层、分组容器与两个列表容器。
 
 **分组容器磨砂（可选）**：`UiGroup` 新增 `@Prop translucent: boolean = false`，开启时底层从实色 `surface`
-换成 `glass`（`#DA<surface>`，约 85.5% 纸面色）并叠 `backgroundBlurStyle(COMPONENT_REGULAR,
-{ colorMode })`；`colorMode` 由组件自己按 `findSkin(paletteId).dark` 推导（未读到偏好时 `SYSTEM`），
-不在页面里重复传。圆角 16、1px `line`、`clip`、内部 `UiRow` 均不变，默认关闭保证既有页面零变化。
+换成 `panelGlass`（`#C4<surface>`，约 76.9% 纸面色；输入卡/顶栏/dock 仍用 85.5% 的 `glass`）并叠
+`backgroundBlurStyle(COMPONENT_REGULAR, { colorMode })`；`colorMode` 由组件自己按 `findSkin(paletteId).dark`
+推导（未读到偏好时 `SYSTEM`），不在页面里重复传。圆角 16、1px `line`、`clip`、内部 `UiRow` 均不变
+（行分隔线/描边仍是实色 `line`，不随玻璃变透），默认关闭保证既有页面零变化。
 当前开启：更多页三组、关于/缓存/连接状态/用量/见解/模型提供方/插件中心/社区/外观与皮肤整页、
 会话首页会话列表、文件页文件列表；刻意保持实色：对话页助手消息卡（长文可读性优先）、输入卡/顶栏/dock
 （本来已磨砂）、`UiSheet` 内容（已是 `bg2` 半透明）、首次连接/通知设置/会话队列等表单密集页与会话搜索
 结果列表。回退入口集中写在 `components/UiKit.ets` 的 `UiGroup` 注释里（删掉调用处的
 `translucent: true` 即回实色；两个自绘列表把底色调回 `surface` 并去掉 blur 属性）。
 
-文字可读性：磨砂底最坏情况按「纯黑立绘像素 × 43% 不透明度叠在 `wash`/`paper` 上，再覆盖 85.5% 的
-`glass`」估算，14 套皮肤的 `ink` 对比度最低 10.43:1、`muted` 最低 5.11:1（WCAG 正文下限 4.5:1），
-因此没有额外加深遮罩；`tests/harmonyos-contrast.test.js` 用同一公式守住这条线。该结果只覆盖立绘真会
-出现的页面；更多页/整页子路由的 `showArtwork` 仍为 false（只透出水洗渐变），这是 `Index.ets`
-`backdropArtwork()` 的既有策略，本轮未改。文件与环境见 `docs/modules/11-harmonyos-app.md`。
+文字可读性：磨砂底最坏情况按「纯黑立绘像素 × 43% 不透明度叠在 `wash`/`paper` 上，再覆盖 76.9% 的
+`panelGlass`」估算，14 套皮肤的 `ink` 对比度最低 **9.46:1**、`muted` 最低 **4.62:1**（ryo，WCAG 正文下限
+4.5:1）。这已是最坏假设（连接后其它页面的立绘只到 28%，会话对话页才到 43%）；再透一档 `#B3` 会让
+`muted` 掉到 4.28、`#BD` 只有 4.49，因此取 `#C4`。`tests/harmonyos-contrast.test.js` 用同一公式守住
+4.5（并记录 `muted ≥4.6`），没有额外加深遮罩。文件与环境见 `docs/modules/11-harmonyos-app.md`。
 
 磨砂材质的明暗跟随皮肤：`Index.ets` 的 `blurMode()` 按 `SKINS.dark` 选择
 `ThemeColorMode.DARK` / `LIGHT`（尚未读到偏好时用 `SYSTEM`），作为
@@ -326,8 +326,9 @@ CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿�
   分组/controlId 映射与 `openSidebarEntry` 的逐条分发，以及更多页/设置面板的 `UiGroupHead`+`UiGroup`+`UiRow`
   结构、行内图标映射与 SDK 符号核对。
 - `node --test tests/harmonyos-contrast.test.js`：遍历 14 套皮肤，按 WCAG 相对亮度校验正文/次要文字/
-  accent 前景/导航文字/语义色/禁用态在真实底色上的对比度；`card`/`glass`/soft 这类 `#AARRGGBB`
-  先叠到底色再量，阈值 4.5（禁用态 2.0）。
+  accent 前景/导航文字/语义色/禁用态在真实底色上的对比度；`card`/`glass`/`panelGlass`/soft 这类 `#AARRGGBB`
+  先叠到底色再量，阈值 4.5（禁用态 2.0）；磨砂容器另按「纯黑立绘 43% 叠水洗 + `panelGlass`」最坏情况
+  守 4.5（实测 `muted` 最低 4.62）。
 - `tests/harmonyos-chat-images.test.js`、`tests/harmonyos-chat-files.test.js` 及全部
   `tests/harmonyos-*.test.js`（345 项）通过。
 

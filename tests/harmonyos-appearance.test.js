@@ -56,7 +56,7 @@ test('PALETTE_KEY stays stable and every skin palette exposes all semantic slots
   const appearance = await loadAppearance()
   assert.equal(appearance.PALETTE_KEY, 'dsh_remote_palette')
   const slots = ['canvas', 'surface', 'ink', 'muted', 'accent', 'accentText', 'onAccent', 'bubble',
-    'card', 'article', 'glass', 'navGlass', 'navInk', 'navAccent', 'navSelection', 'line']
+    'card', 'article', 'glass', 'panelGlass', 'navGlass', 'navInk', 'navAccent', 'navSelection', 'line']
   for (const skin of appearance.SKINS) {
     const value = appearance.palette(skin.id)
     for (const slot of slots) assert.ok(value[slot], `${skin.id}.${slot} must be set`)
@@ -64,6 +64,9 @@ test('PALETTE_KEY stays stable and every skin palette exposes all semantic slots
     assert.equal(value.accent, skin.accent)
     assert.match(String(value.bubble), /^#26[0-9A-Fa-f]{6}$/, 'bubble keeps a 15% accent wash')
     assert.match(String(value.card), /^#E8[0-9A-Fa-f]{6}$/)
+    assert.match(String(value.glass), /^#DA[0-9A-Fa-f]{6}$/, 'input/header/dock glass keeps 85.5%')
+    assert.match(String(value.panelGlass), /^#C4[0-9A-Fa-f]{6}$/, 'panel glass is the more transparent 76.9%')
+    assert.equal(value.panelGlass, '#C4' + skin.surface.slice(1))
     assert.match(String(value.line), /^#[0-9A-Fa-f]{6}$/)
   }
 })
@@ -75,6 +78,7 @@ test('palette() falls back to the native resource palette for empty or unknown i
   assert.equal(fallback.surface, 'app.color.surface')
   assert.equal(fallback.ink, 'app.color.ink')
   assert.equal(fallback.navGlass, 'app.color.surface')
+  assert.equal(fallback.panelGlass, '#C4161B22', 'native fallback mirrors the default-skin panel glass')
   assert.deepEqual(appearance.palette('unknown-skin'), fallback)
   const theme = appearance.appearanceTheme('')
   assert.equal(theme.colors.backgroundPrimary, 'app.color.canvas')
@@ -125,13 +129,27 @@ test('the ability sets the skin as the system default theme before the first fra
   assert.match(ability, /stage\.loadContent\('pages\/Index'\)/)
 })
 test('the entry shell renders SkinBackdrop below content and never blocks taps', () => {
+  // 连接后所有页面都画立绘：showArtwork 恒 true，明暗交给 artworkLevel 三档。
   assert.match(page, /SkinBackdrop\(\{ skinId: this\.paletteId, showArtwork: this\.backdropArtwork\(\),/)
-  assert.match(page, /private backdropArtwork\(\): boolean/)
-  assert.match(page, /private backdropQuiet\(\): boolean/)
+  assert.match(page, /artworkLevel: this\.backdropLevel\(\)/)
+  assert.match(page, /private backdropArtwork\(\): boolean \{\s*return true;/)
+  assert.match(page, /private backdropLevel\(\): string/)
+  assert.match(page, /if \(!this\.connected\) return 'quiet'/)
+  assert.match(page, /return 'full'/)
+  assert.match(page, /return 'panel'/)
+  assert.match(backdrop, /@Prop artworkLevel: string = 'panel'/)
+  assert.match(backdrop, /private lineArtOpacity\(\): number/)
+  assert.match(backdrop, /private wallpaperOpacity\(\): number/)
+  assert.match(backdrop, /if \(this\.artworkLevel === 'full'\) return 0\.22/)
+  assert.match(backdrop, /if \(this\.artworkLevel === 'quiet'\) return 0\.10/)
+  assert.match(backdrop, /if \(this\.artworkLevel === 'full'\) return 0\.43/)
+  assert.match(backdrop, /if \(this\.artworkLevel === 'quiet'\) return 0\.12/)
   assert.match(backdrop, /hitTestBehavior\(HitTestMode\.None\)/)
   assert.match(backdrop, /backgroundColor\(palette\(this\.skinId\)\.canvas\)/)
   assert.match(backdrop, /\.backgroundBlurStyle|linearGradient/)
   assert.match(backdrop, /no-hide-descendants/)
+  // 外观页自己画背景，用同一 panel 档而不是旧的 quiet。
+  assert.match(appearancePage, /SkinBackdrop\(\{ skinId: this\.paletteId, artworkLevel: 'panel' \}\)/)
 })
 
 test('the tab bar, wide rail, chat header and composer use frosted translucent surfaces', () => {

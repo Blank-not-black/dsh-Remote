@@ -77,6 +77,7 @@ function columnShell(source, name) {
 const SEMANTIC_DARK = ['#4BCF7E', '#FF9E64', '#FF8F6B', '#7DCFFF']
 const SEMANTIC_LIGHT = ['#237A46', '#965A0B', '#B7423F', '#2563C0']
 const NEW_SLOTS = ['bg2', 'panel2', 'accentSoft', 'accentLine', 'textDisabled', 'codeBg', 'overlay', 'shadow',
+  'panelGlass',
   'success', 'successSoft', 'successLine', 'warning', 'warningSoft', 'warningLine',
   'error', 'errorSoft', 'errorLine', 'info', 'infoSoft', 'infoLine']
 
@@ -387,7 +388,9 @@ test('UiGroup exposes an opt-in glass variant without changing its geometry', ()
   const group = structSource('UiGroup', 'UiRow')
   // 默认关：既有调用方不传参数时仍是实色 surface（向后兼容）。
   assert.match(group, /@Prop translucent: boolean = false/)
-  assert.match(group, /this\.translucent \? palette\(this\.paletteId\)\.glass : palette\(this\.paletteId\)\.surface/)
+  // 分组容器/列表容器用更透的 panelGlass（#C4），输入卡/顶栏/dock 的 glass 保持不变。
+  assert.match(group, /this\.translucent \? palette\(this\.paletteId\)\.panelGlass : palette\(this\.paletteId\)\.surface/)
+  assert.doesNotMatch(group, /\.glass/, 'UiGroup must not fall back to the 85.5% chrome glass')
   // 开启后叠系统磨砂；未开启用 BlurStyle.NONE，避免默认调用方凭空多一层材质。
   assert.match(group,
     /backgroundBlurStyle\(this\.translucent \? BlurStyle\.COMPONENT_REGULAR : BlurStyle\.NONE,/,
