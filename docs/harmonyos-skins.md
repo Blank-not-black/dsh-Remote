@@ -81,7 +81,8 @@
 
 1. 不透明底色 `palette(skinId).canvas`（空 id 时即原生 canvas，避免首帧透黑）；
 2. 皮肤水洗渐变（`wash → paper`，142°，`skinFinish` 缺失时跳过）；
-3. 线稿（`lineArt`，右上）与主立绘（`wallpaper`，右下），透明度 0.22 / 0.43；安静模式 0.10 / 0.12。
+3. 线稿（`lineArt`，右上）与主立绘（`wallpaper`，右下），不透明度按 `artworkLevel` 分三档；数值集中在
+   `Appearance.ets` 的 `ARTWORK_OPACITY` / `ARTWORK_SIZE`（真机微调只改这里）。
 
 根容器 `hitTestBehavior(HitTestMode.None)` + `accessibilityLevel('no-hide-descendants')`，
 永远接在 `pages/Index.ets` 的 `build()` 最底层，不拦截点击、不进无障碍焦点。
@@ -92,18 +93,26 @@
 | --- | --- | --- | --- |
 | 未连接（配对/引导/首屏） | `quiet` | 0.12 / 0.10 | 只保留皮肤氛围 |
 | 会话对话页 | `full` | 0.43 / 0.22 | 重点页面，完整展示 |
-| 会话首页、文件、更多、设置整页与子路由 | `panel` | 0.28 / 0.16 | 人物能透出来，但不抢密集文字 |
+| 会话首页、文件、更多、设置整页与子路由 | `panel` | 0.48 / 0.50 | 人物尽量可见；立绘宽度 62%、高度 60%（`ARTWORK_SIZE`） |
+
+`panel.wallpaper` 曾按需求试到 0.85：在「纯黑立绘 85% 叠水洗 + 76.9% panelGlass」的最坏情况下 `muted` 只有
+3.73，低于 WCAG 4.5，因此回落到 0.48（14 套皮肤最坏 4.53，已是仍达标的最大一档）。若下一轮还要更亮，需要
+同步加深 `panelGlass` 或给文字加局部遮罩，不能只提 wallpaper。
 
 `AppearancePage` 根容器也调用 `SkinBackdrop({ skinId: this.paletteId, artworkLevel: 'panel' })`，因此选中
 哪套皮肤，外观页背景立即跟着变；页面关闭后由全局背景层接管。
 
 ## 5. 半透明 + 磨砂落点
 
-使用 ArkUI 原生 `backgroundBlurStyle`（`BlurStyle.COMPONENT_THICK` / `COMPONENT_REGULAR`，
-API 11+；工程兼容版本为 `6.1.0(23)`，目标 `26.0.1`，无需降级判断）。磨砂层均叠加同级
+固定高度 chrome（底部 Tab、宽屏入口栏、聊天顶栏、输入卡、斜杠候选、侧栏内容面板）使用 ArkUI 原生
+`backgroundBlurStyle`（`BlurStyle.COMPONENT_THICK` / `COMPONENT_REGULAR`，API 11+）；可滚动的分组容器
+与列表容器**不用**它，改用 `.backdropBlur(PANEL_BLUR_RADIUS)`（26vp，只模糊背景、不叠材料色）。
+真机实测：`backgroundBlurStyle` 画的是接近不透明的材料层，会盖住 `backgroundColor` 的半透明色，
+面板会变成实色、透不出立绘——本轮因此把面板全部换成 `backdropBlur`；chrome 保持原样（固定高度上观感与
+可读性可接受，若要统一玻璃观感可下一轮替换为 `backdropBlur(22)`，半径同样集中成常量）。所有磨砂层仍叠加
 半透明底色与 1px `line` 描边，浅色/深色皮肤都保留边界。
 
-| 组件 | 底色 | BlurStyle | 描边/分隔 |
+| 组件 | 底色 | 模糊 | 描边/分隔 |
 | --- | --- | --- | --- |
 | 底部 Tab（`primaryTabBar`） | `navGlass` | `COMPONENT_THICK` | `line` Divider，选中字色 `navAccent`、未选中 `navInk`；有 nav 素材的皮肤用 24×24 角色图标（选中态 opacity/scale 强调） |
 | 宽屏左侧入口栏（`primaryRail`） | `navGlass` | `COMPONENT_THICK` | 选中底 `navSelection`，右侧 `line` 分隔 |
@@ -117,32 +126,34 @@ API 11+；工程兼容版本为 `6.1.0(23)`，目标 `26.0.1`，无需降级判�
 | 交付卡 / 失败卡 / 推理过程卡 | `card` | — | 1px `line` |
 | 实时回复卡 | `article` | — | 1px `line` |
 | 文件入口行 | `card` | — | 1px `line` |
-| 更多页 / 设置整页分组容器（`UiGroup` + `translucent: true`） | `panelGlass` | `COMPONENT_REGULAR` | 1px `line`、圆角 16；开启后皮肤水洗/立绘透出 |
-| 会话首页会话列表、文件页文件列表（自绘 `List`） | `panelGlass` | `COMPONENT_REGULAR` | 同上（圆角 16 + `clip`，保留 `List` 虚拟化） |
+| 更多页 / 设置整页分组容器（`UiGroup` + `translucent: true`） | `panelGlass` | `backdropBlur(26)` | 1px `line`、圆角 16；立绘/水洗真正透出 |
+| 会话首页会话列表、文件页文件列表（自绘 `List`） | `panelGlass` | `backdropBlur(26)` | 同上（圆角 16 + `clip`，保留 `List` 虚拟化） |
 
 密集页不做整页模糊，避免低端机滚动掉帧；模糊只落在固定高度的导航/输入/候选层、分组容器与两个列表容器。
 
 **分组容器磨砂（可选）**：`UiGroup` 新增 `@Prop translucent: boolean = false`，开启时底层从实色 `surface`
-换成 `panelGlass`（`#C4<surface>`，约 76.9% 纸面色；输入卡/顶栏/dock 仍用 85.5% 的 `glass`）并叠
-`backgroundBlurStyle(COMPONENT_REGULAR, { colorMode })`；`colorMode` 由组件自己按 `findSkin(paletteId).dark`
-推导（未读到偏好时 `SYSTEM`），不在页面里重复传。圆角 16、1px `line`、`clip`、内部 `UiRow` 均不变
-（行分隔线/描边仍是实色 `line`，不随玻璃变透），默认关闭保证既有页面零变化。
+换成 `panelGlass`（`#C4<surface>`，约 76.9% 纸面色；输入卡/顶栏/dock 仍用 85.5% 的 `glass`）并叠加
+`.backdropBlur(PANEL_BLUR_RADIUS)`（26vp，`Appearance.ets` 集中常量；**不再**用 `backgroundBlurStyle`）。
+圆角 16、1px `line`、`clip`、内部 `UiRow` 均不变（行分隔线/描边仍是实色 `line`，不随玻璃变透），
+默认关闭保证既有页面零变化。
 当前开启：更多页三组、关于/缓存/连接状态/用量/见解/模型提供方/插件中心/社区/外观与皮肤整页、
 会话首页会话列表、文件页文件列表；刻意保持实色：对话页助手消息卡（长文可读性优先）、输入卡/顶栏/dock
-（本来已磨砂）、`UiSheet` 内容（已是 `bg2` 半透明）、首次连接/通知设置/会话队列等表单密集页与会话搜索
-结果列表。回退入口集中写在 `components/UiKit.ets` 的 `UiGroup` 注释里（删掉调用处的
-`translucent: true` 即回实色；两个自绘列表把底色调回 `surface` 并去掉 blur 属性）。
+（固定高度 chrome，仍用原 `backgroundBlurStyle` + `glass`）、`UiSheet` 内容（已是 `bg2` 半透明）、
+首次连接/通知设置/会话队列等表单密集页与会话搜索结果列表。回退入口集中写在 `components/UiKit.ets` 的
+`UiGroup` 注释里（删掉调用处的 `translucent: true` 即回实色；两个自绘列表把底色调回 `surface` 并去掉
+`backdropBlur`）。
 
-文字可读性：磨砂底最坏情况按「纯黑立绘像素 × 43% 不透明度叠在 `wash`/`paper` 上，再覆盖 76.9% 的
-`panelGlass`」估算，14 套皮肤的 `ink` 对比度最低 **9.46:1**、`muted` 最低 **4.62:1**（ryo，WCAG 正文下限
-4.5:1）。这已是最坏假设（连接后其它页面的立绘只到 28%，会话对话页才到 43%）；再透一档 `#B3` 会让
-`muted` 掉到 4.28、`#BD` 只有 4.49，因此取 `#C4`。`tests/harmonyos-contrast.test.js` 用同一公式守住
-4.5（并记录 `muted ≥4.6`），没有额外加深遮罩。文件与环境见 `docs/modules/11-harmonyos-app.md`。
+文字可读性：磨砂底最坏情况按「纯黑立绘像素 × `ARTWORK_OPACITY.panel.wallpaper`（0.48）叠在
+`wash`/`paper` 上，再覆盖 76.9% 的 `panelGlass`」估算，14 套皮肤的 `ink` 对比度最低 **9.27:1**、
+`muted` 最低 **4.53:1**（ryo，WCAG 正文下限 4.5:1）。`tests/harmonyos-contrast.test.js` 用同一公式守住
+4.5；`panelGlass` 再透一档 `#B3` 会让 `muted` 掉到 4.28、`#BD` 只有 4.49，因此保持 `#C4`。没有额外加深
+遮罩。文件与环境见 `docs/modules/11-harmonyos-app.md`。
 
-磨砂材质的明暗跟随皮肤：`Index.ets` 的 `blurMode()` 按 `SKINS.dark` 选择
+chrome 的 `backgroundBlurStyle` 明暗仍跟随皮肤：`Index.ets` 的 `blurMode()` 按 `SKINS.dark` 选择
 `ThemeColorMode.DARK` / `LIGHT`（尚未读到偏好时用 `SYSTEM`），作为
 `backgroundBlurStyle(style, { colorMode: this.blurMode() })` 的第二个参数；否则深色皮肤会配到
-系统亮色玻璃、底部 Tab 变成浅灰底，文字对比度明显不足。
+系统亮色玻璃、底部 Tab 变成浅灰底，文字对比度明显不足。`backdropBlur` 只做背景模糊、没有材料色，
+因此面板不再需要 colorMode。
 
 系统控件主题：`entryability/EntryAbility.ets` 在 `loadContent('pages/Index')` 之前用
 `ThemeControl.setDefaultTheme(appearanceTheme(id))` 把皮肤主色设为应用默认主题，未显式设色的系统按钮/
@@ -328,7 +339,7 @@ CSS 变量驱动（WebView 渲染，`backdrop-filter: blur(10–12px)`）。鸿�
 - `node --test tests/harmonyos-contrast.test.js`：遍历 14 套皮肤，按 WCAG 相对亮度校验正文/次要文字/
   accent 前景/导航文字/语义色/禁用态在真实底色上的对比度；`card`/`glass`/`panelGlass`/soft 这类 `#AARRGGBB`
   先叠到底色再量，阈值 4.5（禁用态 2.0）；磨砂容器另按「纯黑立绘 43% 叠水洗 + `panelGlass`」最坏情况
-  守 4.5（实测 `muted` 最低 4.62）。
+  守 4.5（实测 `muted` 最低 4.53）。
 - `tests/harmonyos-chat-images.test.js`、`tests/harmonyos-chat-files.test.js` 及全部
   `tests/harmonyos-*.test.js`（345 项）通过。
 

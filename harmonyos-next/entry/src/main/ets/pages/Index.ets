@@ -97,8 +97,8 @@ import { EMPTY_NOTICE, ONBOARDING_STEPS, OnboardingLive, OnboardingNotice, Onboa
   entryVisible, noticeSent, pauseProgress, restartCopy, skipAllProgress, startProgress, statusText,
   stepReady } from '../services/Onboarding';
 import { OnboardingStore } from '../services/OnboardingStore';
-import { APP_RADIUS_DEFAULT, CONTROL_HEIGHT, FONT, PALETTE_KEY, SPACE, findSkin, palette, skinFinish,
-  validPalette } from '../services/Appearance';
+import { APP_RADIUS_DEFAULT, CONTROL_HEIGHT, FONT, PANEL_BLUR_RADIUS, PALETTE_KEY, SPACE, findSkin, palette,
+  skinFinish, validPalette } from '../services/Appearance';
 
 import { AppearanceStore } from '../services/AppearanceStore';
 import { AppearancePage } from '../components/AppearancePage';
@@ -6195,8 +6195,9 @@ struct Index {
         Text(this.showArchived ? '暂无已归档会话' : '这个主机目前没有日常会话')
           .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).padding({ left: 4, top: 8 })
       }
-      // 会话列表：一张 77% panelGlass + 磨砂的分组容器包住平铺行（与 UiGroup 的 translucent 同口径，
-      // 让皮肤立绘/渐变透出来），行间 1px line；磨砂明暗跟随皮肤。
+      // 会话列表：一张 77% panelGlass + backdropBlur 的分组容器包住平铺行（与 UiGroup 的 translucent
+      // 同口径；真机的 backgroundBlurStyle 是近不透明材料层，会盖住玻璃和立绘，故列表用 backdropBlur），
+      // 行间 1px line；模糊半径集中在 Appearance.PANEL_BLUR_RADIUS。
       // 跨设备接续指针仍由网关保存并在进出会话时读取/发布，但客户端暂不在首页展示接续卡。
       List({ space: 0 }) {
         ForEach(this.catalogRows(), (row: CatalogRow) => {
@@ -6257,7 +6258,7 @@ struct Index {
         }, (row: CatalogRow) => row.key + ':' + row.label + ':' + String(row.pinned))
       }.width('100%').layoutWeight(1)
         .backgroundColor(palette(this.paletteId).panelGlass)
-        .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, { colorMode: this.blurMode() })
+        .backdropBlur(PANEL_BLUR_RADIUS)
         .borderRadius(16)
         .border({ width: 1, color: palette(this.paletteId).line })
         .divider({ strokeWidth: 1, color: palette(this.paletteId).line, startMargin: 14, endMargin: 14 })

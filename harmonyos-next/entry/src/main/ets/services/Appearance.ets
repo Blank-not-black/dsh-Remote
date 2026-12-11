@@ -36,6 +36,44 @@ export interface FontScale {
 
 export const FONT: FontScale = { caption: 11, meta: 12, body: 13, title: 15, button: 13, page: 24, stat: 21 };
 
+// —— 背景立绘与面板磨砂的可调常量（真机观感微调优先改这里，组件里不再散落数字）——
+// 面板/列表的模糊半径：只模糊背景、不叠材料色，配合 panelGlass 才能透出立绘。
+// `backgroundBlurStyle` 在真机画的是接近不透明的材料层，会盖住半透明底色，面板请用 backdropBlur。
+export const PANEL_BLUR_RADIUS = 26;
+
+export interface ArtworkOpacity {
+  wallpaper: number;
+  lineArt: number;
+}
+
+export interface ArtworkOpacityLevels {
+  full: ArtworkOpacity;
+  panel: ArtworkOpacity;
+  quiet: ArtworkOpacity;
+}
+
+// 立绘/线稿不透明度：full 对话页完整展示；panel 其余页面尽量让人物可见（上限由 harmonyos-contrast 的
+// 最坏情况约束）；quiet 启动/未连接首屏只保留氛围。改完必须复跑对比度测试。
+// panel.wallpaper 曾试到 0.85：按「纯黑立绘 85% 叠水洗 + 76.9% panelGlass」muted 只剩 3.73，
+// 0.48 是 14 套皮肤最坏情况仍 ≥4.5 的最大一档（实测 4.53）。
+export const ARTWORK_OPACITY: ArtworkOpacityLevels = {
+  full: { wallpaper: 0.43, lineArt: 0.22 },
+  panel: { wallpaper: 0.48, lineArt: 0.5 },
+  quiet: { wallpaper: 0.12, lineArt: 0.1 },
+};
+
+export interface ArtworkSize {
+  lineArtWidth: string;
+  lineArtHeight: string;
+  wallpaperWidth: string;
+  wallpaperHeight: string;
+}
+
+// 立绘尺寸（百分比字符串）：panel 页面把人物放大，保证落在玻璃/内容之间仍可见。
+export const ARTWORK_SIZE: ArtworkSize = {
+  lineArtWidth: '74%', lineArtHeight: '57%', wallpaperWidth: '62%', wallpaperHeight: '60%'
+};
+
 export interface Skin {
   id: string;
   label: string;

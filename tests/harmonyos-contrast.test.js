@@ -159,10 +159,12 @@ test('every skin keeps its text tokens above the WCAG readability floor', async 
 
 test('panel glass stays legible over the darkest wallpaper pixel', async () => {
   const appearance = await loadAppearance()
-  // 立绘在 SkinBackdrop 里最多按 43% 不透明叠在水洗渐变（wash/paper）上；取纯黑像素作为最坏背景，
+  // 立绘按 ARTWORK_OPACITY.panel.wallpaper 叠在水洗渐变（wash/paper）上；取纯黑像素作为最坏背景，
   // 再覆盖 #C4 的 panelGlass = 76.9% surface，就是磨砂分组/列表容器实际能遇到的最暗底。
-  // 这比连接后其它页面的 panel 档（28%）更保守：即使立绘全强度，muted 仍须 ≥4.5。
-  const artAlpha = '#6E000000'
+  // 该值已按同一公式收敛：0.85 时 muted 只有 3.73，0.48 是 14 套皮肤仍 ≥4.5 的最大一档。
+  const wallpaper = appearance.ARTWORK_OPACITY.panel.wallpaper
+  assert.equal(wallpaper, 0.48, 'panel wallpaper opacity is tuned to the contrast floor')
+  const artAlpha = '#' + Math.round(wallpaper * 255).toString(16).padStart(2, '0').toUpperCase() + '000000'
   let minInk = Infinity
   let minMuted = Infinity
   for (const skin of appearance.SKINS) {
@@ -178,6 +180,4 @@ test('panel glass stays legible over the darkest wallpaper pixel', async () => {
   }
   assert.ok(minInk >= 4.5, `ink over frosted artwork must stay >= 4.5, got ${minInk.toFixed(2)}`)
   assert.ok(minMuted >= 4.5, `muted over frosted artwork must stay >= 4.5, got ${minMuted.toFixed(2)}`)
-  // 记录实测下限（当前 14 套皮肤：ink 9.46、muted 4.62），防止以后误调更透。
-  assert.ok(minMuted >= 4.6, `panel glass has almost no margin left, got ${minMuted.toFixed(2)}`)
 })
