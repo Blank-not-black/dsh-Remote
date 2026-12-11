@@ -141,7 +141,7 @@ test('the files page follows the new Android layout and keeps its ids', () => {
   }
 })
 
-test('the files entry keeps the existing host file page mount and onboarding target', () => {
+test('the files entry keeps the existing host file page mount', () => {
   const page = readPage('Index.ets')
   assert.equal(count(page, 'HostFilesPage({'), 1, 'files entry owns the single HostFilesPage mount')
   assert.match(page, /HostFilesPage\(\{ connection: this\.gateway\.connection, initialPath: this\.filesPath,/)

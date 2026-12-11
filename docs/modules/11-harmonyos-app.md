@@ -72,7 +72,6 @@
 | `services/BackgroundFileTransfer.ets` | 为上传、下载和会话 ZIP 申请系统长时任务，更新真实进度并释放所属任务 |
 | `services/AssistantPreview.ets` | 会话内的实时文本、思考块和旧版增量去重 |
 | `services/Markdown.ets`、`services/DshUiPreview.ets` | Markdown 分块和行内样式解析、链接筛选、富内容渲染预算，以及 dsh-ui/HTML 围栏的白名单清洗和只读预览模型 |
-| `components/Onboarding.ets`、`services/Onboarding.ets`、`services/OnboardingStore.ets` | 8 步新手引导卡片与设置行入口、单步/整体跳过、暂停与恢复、完成判定和本机进度 |
 
 对话中的 `dsh-ui` 与 `html`/`htm` 围栏有两条原生只读预览路径。默认路径是 `dsh-ui` 围栏（`richContent` 开启、已闭合、完整 info 为 `dsh-ui`/`json dsh-ui`/`dsh-ui json`）交给 `services/GenUi.ets` + `components/GenUiView.ets`：文本、卡片、网格、列表、键值、指标、进度、徽标、提示块与代码；图表、表格、`tabs`、`image`、`compare` 等未支持组件显示「暂不支持」并保留原文块（最多 2000 字符），整段 JSON 非法/超预算时整段回退源码，未闭合围栏保持源码；与 Web 一致，已闭合围栏即使消息仍在流式输出也渲染预览。另一条是既有 `MarkdownCode`/`DshUiPreviewView` 路径：HTML/HTM 围栏（标题、段落、列表、表格、引用、代码块和简单强调/颜色）以及 `richContent: false`（插件 README）或围栏未闭合时的 `dsh-ui` 围栏；预览数据由纯逻辑模块 `services/DshUiPreview.ets` 生成，旧预览会把 `dsh-ui` 的 table/diff/file-tree/tabs 等渲染成文本块。两条路径都不执行脚本、不加载图片或外部资源、不打开链接；`script`/`style`/`iframe` 等标签、事件属性、URL 属性与 HTML 样式属性一律丢弃。围栏未闭合、JSON 无效或超过 200000 字符、12000 个 HTML token、300 个块、240 个 GenUI 节点、60 行表格等上限时回退源码。预览卡片保留「源码」切换与「复制」，复制内容始终是原始围栏文本，不经过预览模型。重写工程不使用 ArkWeb；`harmonyos/` 旧版仍按源码展示。本轮只完成 hvigor 构建和 Node 解析/清洗器测试，原生预览的模拟器/真机观感尚未验收。
 
@@ -84,11 +83,9 @@
 
 整页设置类界面统一采用 Android 新版「分组标题 + 一张圆角容器 + 行」：`UiPageHead`（24/700 标题 + 返回 `UiIconButton` + 右侧动作 chip）下按 `UiGroupHead`（13/500 muted）+ `UiGroup`（surface + 1px line + 圆角 16，内部 clip；可选 `translucent: true` 换成更透的 panelGlass + 皮肤明暗磨砂）分组，行用 `UiRow`（36×36 圆角图标块、15/600 标题、12 muted 描述、右侧 `›`、行间 1px line、按压 panel2）。已覆盖关于、本地数据（缓存）、连接状态、用量统计、见解、模型提供方、插件中心、社区公告、会话搜索与外观皮肤；文件页把文件列表换成同一套行（目录 `folder` / 文件 `doc_text` 图标，描述为「目录 · 日期」或「文件 · 大小」）；首次连接页按同一套语言重排（`连接主机` 页头 + 已保存主机/局域网发现/配对/手动连接四段，`bg2` 输入框与聚焦 `accentLine`，主/次/幽灵/危险四档按钮）；会话队列页按 placement 分组成 `待发送 / 已插队 / 主机上下文 · 只读`，行内是 36×36 图标块 + 位置标签 + 正文（3 行，超长「展开正文」）+ 附件 + `插队/编辑/移除` chip，插队确认与编辑放列表下方底部面板；对话里的提问卡与计划审批卡用同一套卡片语言（28×28 图标块 + 状态 chip、选项行式单选/多选、满宽主按钮、计划正文 chip 展开到 `codeBg` 容器）。表单、输入框、确认面板仍按 §2.1 的 44 高 / 圆角 12 / surface+line 保留，不塞进行内；颜色全部取自 `palette()`，圆角优先用皮肤 `radius` 或分组固定 16。**带 1px 描边的控件一律把背景、描边、圆角和裁切放在外层容器、内层按钮透明**（ArkUI 的 `Button` 同时设 `border` 与 `borderRadius` 会画成直角，外层 `clip` 还会裁断描边）；`UiChip`/`UiIconButton`/`UiPill`、连接页次级按钮、输入卡 chips、队列页行内 chip 均已按此实现，全仓扫描「`Button` 链上同时出现 `.border` 与 `.borderRadius`」命中为 0。
 
-引导按 `public/onboarding.js` 与 `docs/onboarding-guided-practice.md` 的 8 步重写：连接、会话、第一条消息、回复与审批、图片与文件、分支、只读诊断、反馈。首次打开且尚无会话时，主机选择页和会话列表顶部显示入口；已有会话的用户不显示这个入口，只在会话列表末尾保留「新手引导」普通设置行，完成或整体跳过后仍然保留，可重新走一遍。卡片可以收起为一行、稍后继续、先跳过这步、上一步和跳过整个引导；会话页的卡片限高并可滚动，页面标题与输入区保持可用。前三步必须由真实状态确认：「连接」要求当前主机已连接，「会话」要求会话打开且历史成功加载，「第一条消息」只认主机对普通消息的 accepted 回执（点击发送、结果未确认、拒绝和斜杠命令都不算）；后五步只看说明即可继续。第 3 步不再提供示例草稿填入，第 7 步因鸿蒙端没有 AI 排查面板，改为打开只读的「连接状态」。引导只打开已有页面或定位输入框，不会自动发送消息、调用模型、选择文件、创建分支或代填反馈；打开子页面时教学卡隐藏，返回后保持原进度。
+鸿蒙端不再内置新手引导，首次使用提示由连接页的说明文字承担。
 
 页内动作控件同样按 v8 收口：主操作 44–46 高 `accent` 填充；次级 32 高 `surface`/`bg2` + 1px line + 圆角 9 + `accentText`；危险操作用 `errorSoft` + `errorLine` + `error` 字（不做红色实心块）；确认/编辑面板统一 `bg2`/`surface` + 1px line + 圆角 16–18，底部「主按钮吃满 + 取消 chip」。已覆盖插件中心（分段 tab、详情/停用/卸载、批量更新、运行状态、市场索引）、自动化（任务行、投递历史、翻页、确认）、模型提供方、目标页、工作区管理、子代理、会话操作与文件页。弹层侧新增通用 `UiSheet`（遮罩 + 贴底容器 + 把手 + 标题 + 关闭，`heightMode` 取 auto/62%），「+」附件、语音输入、新建会话与「从此处分支」都改用它；待处理请求、通知与后台改成 `UiPageHead` + 分组/卡片；图片查看器加浮动顶栏；ZIP、分支回执、续接与斜杠确认等提示块统一为一行卡片；斜杠命令建议改成 v8 浮层（`surface` + 1px line + 圆角 14 + 阴影，46 高行、最多 6 条 + 「N 条匹配」，按压 `panel2`）。对话页的历史工具调用按 `tool-call` 块渲染为默认收起的折叠行（`› ✦` + 工具名 + 状态/行数，展开在 `codeBg` 容器内滚动），每条已完成的助手消息卡内底部加 `MessageMetaBar`（复制本条 / 单条用量 / 时间，字段缺失时不显示、不伪造）。
-
-进度保存在设备私有 Preferences 的 `remote_onboarding` / `progress`，内容只有 schema、步骤和状态，不保存令牌、地址、会话 ID、消息或草稿。已接受的消息只在当前连接和当前会话内有效，换主机或换会话即作废；接受后刷新会恢复到「看懂回复」这一步，不会邀请重复发送。清空应用数据会一并清除该进度。
 
 在通知设置中开启「离线审批与提问」后，客户端经 HTTPS 直连或加密中转向当前主机登记设备推送令牌。注册有效期为七天，应用回到前台或重连后会尝试续期。可在同一设置关闭，也可由主机管理员撤销独立设备密钥。晚到的续期无法恢复已关闭的注册。系统推送展示固定文案，点击后进入 App，再从主机读取待处理请求。
 
@@ -443,10 +440,6 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 - 「本地数据」清理图片缓存、传输暂存，并识别 `<filesDir>/history-cache` 的历史缓存；图片缓存按主机隔离，移除主机时自动清理该主机目录并保留其它主机的缓存；旧版扁平缓存一次性迁入迁移时所在的主机（内容寻址，需要时自动重新向主机取图）。`CacheUsage` 预留 `registerHistoryCacheProbe`，后续可把其他缓存类别接入。
 
 - `harmonyos-next` 的 DSH UI 只读子集（`services/GenUi.ets`、`components/GenUiView.ets`）已作为已闭合 `dsh-ui` 围栏（`dsh-ui`/`json dsh-ui`/`dsh-ui json`）的默认渲染器接入 `MarkdownView`：聊天消息、历史计划、计划审批正文（`PlanQuestion`）与主机文件预览自动生效，插件 README 传 `richContent: false`，GenUI 与旧 dsh-ui/HTML 只读预览一起关闭（对应 Web）；未闭合围栏保持源码，已闭合围栏流式期间同样渲染，预览器可在预览/源码之间切换。只覆盖文本/卡片/网格/列表/键值/指标/进度等安全子集；图表、表格、`tabs`、图片与动作回传仍未移植，未知组件回退原文，见 [HarmonyOS GenUI](../genui-harmonyos.md)。旧的 dsh-ui 只读预览（`DshUiPreview.ets`，会把 table/tabs/diff 等渲染成文本块）仍用于 HTML（`richContent` 开启时）；未闭合围栏与 `richContent: false` 回退源码，其真机观感尚未验收。
-
-- 新手引导本轮只做了 `hvigorw assembleHap` 构建与 `tests/harmonyos-onboarding.test.js` 的纯状态机测试，未在无窗口模拟器或真机走查卡片布局、收起和滚动；完成判定依赖的 `connected`/历史加载/发送回执路径是既有代码，未单独做端到端联调。
-
-- 引导第 7 步的只读诊断入口打开「连接状态」：页面已提供脱敏排查材料的预览与复制（版本、构建指纹、网关/凭据/通道/缓存/通知状态与操作时间线），但不会自动创建 AI 排查会话——「AI 排查问题」仍由 Web/Android 端发起，鸿蒙端只提供可粘贴的材料。第 3 步的示例草稿填入未移植，避免改写用户草稿。后续如接入 AI 排查会话或示例草稿，需要同步更新步骤说明与测试。
 
 - 长按插队与队列单条插队的语义已按 Web 0.8 对齐（繁忙时运行状态或排队条目、单条确认、不自动降级、长按/轻点单一提交），但本轮只用 Node 单元测试和 `hvigorw assembleHap` 验证，未做无窗口模拟器/真机交互验收。
 
