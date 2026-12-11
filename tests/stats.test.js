@@ -7,6 +7,7 @@ const os = require('node:os')
 const path = require('node:path')
 const fs = require('node:fs')
 const crypto = require('node:crypto')
+const zlib = require('node:zlib')
 const { EventEmitter } = require('node:events')
 const { Readable } = require('node:stream')
 
@@ -93,7 +94,7 @@ test('summarizeDay 按北京小时归入 peak/off', () => {
   assert.equal(s.total.input, 150)
 })
 
-test('StatsStore 幂等: 同 seq 重复不重复计费, gap 不处理', () => {
+test('StatsStore 幂等: 同 seq 重复不重复计费, 稀疏 seq 全部聚合', () => {
   const dir = path.join(os.tmpdir(), 'dsh-remote-stats-test-' + crypto.randomBytes(6).toString('hex'))
   const store = new stats.StatsStore(dir)
   const ev = (seq, time, model = 'deepseek-v4-pro') => ({
@@ -110,17 +111,25 @@ test('StatsStore 幂等: 同 seq 重复不重复计费, gap 不处理', () => {
   assert.equal(r1.processed, true)
   const r2 = store.processEvent('s1', ev(0, t))
   assert.equal(r2.skip, true)
-  const r3 = store.processEvent('s1', ev(2, t)) // gap: seq=2 > cursor+1(1)
-  assert.equal(r3.gap, true)
+  // usage 事件之间隔着 tool/step 等事件占用的 seq, 相邻两条 usage 的 seq 不连续, 必须全部聚合。
+  const r4 = store.processEvent('s1', ev(4, t))
+  assert.equal(r4.processed, true)
+  assert.equal(r4.gap, false)
+  const r7 = store.processEvent('s1', ev(7, t))
+  assert.equal(r7.processed, true)
+  assert.equal(r7.gap, false)
+  // 已处理过的 seq 与游标之前的旧 seq 都只当重复。
+  assert.equal(store.processEvent('s1', ev(7, t)).skip, true)
+  assert.equal(store.processEvent('s1', ev(5, t)).skip, true)
 
   const day = store._loadDay('2026-08-17')
   const bucket = day.hours[10]['deepseek-v4-pro']
-  assert.equal(bucket.input, 1000)
-  assert.equal(bucket.output, 100)
-  assert.equal(bucket.cacheRead, 10)
-  assert.equal(bucket.cacheWrite, 5)
-  // pro peak: input 1000/1e6*9=0.009, output 100/1e6*27=0.0027, cacheRead 10/1e6*0.30=0.000003, cacheWrite 5/1e6*9=0.000045
-  const expectedCost = 1000 / 1e6 * 9 + 100 / 1e6 * 27 + 10 / 1e6 * 0.30 + 5 / 1e6 * 9
+  assert.equal(bucket.input, 3000)
+  assert.equal(bucket.output, 300)
+  assert.equal(bucket.cacheRead, 30)
+  assert.equal(bucket.cacheWrite, 15)
+  // pro peak: input 3000/1e6*9 + output 300/1e6*27 + cacheRead 30/1e6*0.30 + cacheWrite 15/1e6*9
+  const expectedCost = 3000 / 1e6 * 9 + 300 / 1e6 * 27 + 30 / 1e6 * 0.30 + 15 / 1e6 * 9
   assert.ok(Math.abs(bucket.cost - expectedCost) < 1e-12)
   fs.rmSync(dir, { recursive: true, force: true })
 })
@@ -211,3 +220,72 @@ test('StatsStore summary/detail 日期窗口与 24 小时结构', () => {
   assert.ok(summary[0].date >= stats.PRICING_START_DATE)
   fs.rmSync(dir, { recursive: true, force: true })
 })
+
+test('StatsStore 读取多帧 zstd: 逐帧解压、跨帧行拼接、坏行只跳过',
+  { skip: typeof zlib.zstdCompressSync !== 'function' }, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-remote-stats-multiframe-'))
+    const file = path.join(dir, 'project', 'session-multi', 'session.v4.jsonl.zstd')
+    const t = bjTime(2026, 8, 17, 10, 0)
+    const line = obj => JSON.stringify(obj) + '\n'
+    const usage = (seq, input, output) => line({
+      type: 'assistant/message', seq, time: t,
+      data: { usage: { inputTokens: input, outputTokens: output } },
+    })
+    const splitEvent = usage(4, 1000, 100)
+    const cut = Math.floor(splitEvent.length / 2)
+    // DSH v4 实际形态: 首帧只有 header, 之后每个持久批次一帧; 这里再故意把一行切成两帧。
+    const chunks = [
+      line({ type: 'session', id: 'session-multi', version: 4 }),
+      line({ type: 'request/header', seq: 0, time: t, data: { config: { model: 'deepseek-v4-flash' } } }),
+      splitEvent.slice(0, cut),
+      splitEvent.slice(cut),
+      usage(7, 500, 50),
+      '{"broken":\n',
+    ]
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, Buffer.concat(chunks.map(chunk => zlib.zstdCompressSync(Buffer.from(chunk)))))
+      const store = new stats.StatsStore(path.join(dir, 'store'))
+      const result = await store.scanFile(file)
+      assert.equal(result.error, undefined)
+      assert.equal(result.processed, 2)
+      assert.equal(result.parseErrors, 1)
+      assert.equal(result.decodeErrors, 0)
+      // 跨帧拼回来的 assistant/message 用 request/header 的模型兜底
+      const bucket = store._loadDay('2026-08-17').hours[10]['deepseek-v4-flash']
+      assert.equal(bucket.input, 1500)
+      assert.equal(bucket.output, 150)
+      assert.equal(store._cursor('session-multi').lastSeq, 7)
+      // 重复扫描不重复计数
+      assert.equal((await store.scanFile(file)).processed, 0)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+test('StatsStore 跳过误匹配/损坏的 zstd 帧起点, 已完整帧照常读取',
+  { skip: typeof zlib.zstdCompressSync !== 'function' }, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-remote-stats-magic-'))
+    const file = path.join(dir, 'project', 'session-magic', 'session.v4.jsonl.zstd')
+    const event = JSON.stringify({
+      type: 'assistant/message', seq: 3, time: bjTime(2026, 8, 17, 10, 0),
+      data: { usage: { inputTokens: 42 }, message: { source: { model: 'deepseek-v4-flash' } } },
+    }) + '\n'
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      const good = zlib.zstdCompressSync(Buffer.from(event))
+      // 第二帧帧头损坏: 该候选帧解压失败要跳过, 不能拖累前面已完整的帧, 也不能整文件失败。
+      const broken = Buffer.from(good)
+      broken[4] = 0xff
+      fs.writeFileSync(file, Buffer.concat([good, broken]))
+      const store = new stats.StatsStore(path.join(dir, 'store'))
+      const result = await store.scanFile(file)
+      assert.equal(result.error, undefined)
+      assert.equal(result.processed, 1)
+      assert.ok(result.decodeErrors >= 1)
+      assert.equal(store._loadDay('2026-08-17').hours[10]['deepseek-v4-flash'].input, 42)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
