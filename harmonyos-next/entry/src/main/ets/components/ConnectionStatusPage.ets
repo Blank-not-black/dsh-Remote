@@ -14,6 +14,8 @@ import { buildDiagnosticsReport, buildFingerprint, categorizeError, deviceDiagno
 import type { DiagnosticsCacheInput, DiagnosticsEventsInput, DiagnosticsGatewayInput, DiagnosticsHostInput,
   DiagnosticsInput, DiagnosticsNotificationsInput } from '../services/Diagnostics';
 import { PALETTE_KEY, palette } from '../services/Appearance';
+import { networkModeDescription, networkModeLabel, networkPolicy, networkPolicyHint,
+  readNetworkMode } from '../services/NetworkPolicy';
 import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPill, UiPrimaryButton, UiRow } from './UiKit';
 
 @Component
@@ -23,9 +25,11 @@ export struct ConnectionStatusPage {
   @Prop connected: boolean = false;
   @Prop @Watch('onMuxMode') mux: ClientEventStatus = 'idle';
   @Prop @Watch('onHostMode') host: ClientEventStatus = 'idle';
+  @Prop networkMode: string = 'auto';
   onExit: () => void = () => {};
   onConnect: () => void = () => {};
   onResync: () => Promise<boolean> = async () => false;
+  onNetworkModeChange: (mode: string) => void = () => {};
   @State private status?: GatewayStatus = undefined;
   @State private credential: CredentialStatus = 'unknown';
   @State private probing: boolean = false;
@@ -180,7 +184,7 @@ export struct ConnectionStatusPage {
     this.credentialRejected = false;
     let reader: Gateway | undefined;
     try {
-      reader = new Gateway(this.connection);
+      reader = new Gateway(this.connection, networkPolicy(readNetworkMode(this.networkMode)));
       this.reader = reader;
       const result = await reader.connectionStatus();
       if (!this.open || this.reader !== reader) return;
@@ -370,6 +374,35 @@ export struct ConnectionStatusPage {
   }
 
   @Builder
+  private network() {
+    Column() {
+      UiGroupHead({ title: '弱网与恢复', viewId: 'connection_network' })
+      UiGroup({ viewId: 'connection_network_card', translucent: true }) {
+        Column({ space: 10 }) {
+          Text('只调整本机请求参数：历史分页、读超时、WebSocket 握手与轮询等待。不改变网关协议，也不发送应用层心跳。')
+            .fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
+          Flex({ wrap: FlexWrap.Wrap }) {
+            UiChip({ label: '自动', viewId: 'connection_mode_auto',
+              isEnabled: readNetworkMode(this.networkMode) !== 'auto',
+              onTap: () => this.onNetworkModeChange('auto') }).id('network_mode_auto').margin(4)
+            UiChip({ label: '弱网', viewId: 'connection_mode_weak',
+              isEnabled: readNetworkMode(this.networkMode) !== 'weak',
+              onTap: () => this.onNetworkModeChange('weak') }).id('network_mode_weak').margin(4)
+            UiChip({ label: '标准', viewId: 'connection_mode_normal',
+              isEnabled: readNetworkMode(this.networkMode) !== 'normal',
+              onTap: () => this.onNetworkModeChange('normal') }).id('network_mode_normal').margin(4)
+          }.width('100%')
+          Text('当前：' + networkModeLabel(readNetworkMode(this.networkMode)) + ' · ' +
+            networkModeDescription(readNetworkMode(this.networkMode)))
+            .id('network_mode_description').fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
+          Text(networkPolicyHint(networkPolicy(readNetworkMode(this.networkMode))))
+            .id('network_policy_hint').fontSize(11.5).fontColor(palette(this.paletteId).textDisabled).width('100%')
+        }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
   private diagnosticsPanel() {
     Column() {
       UiGroupHead({ title: '排查材料', viewId: 'connection_diagnostics' })
@@ -460,6 +493,7 @@ export struct ConnectionStatusPage {
         this.header()
         this.details()
         this.events()
+        this.network()
         this.diagnosticsPanel()
         this.primaryActions()
       }.width('100%').constraintSize({ maxWidth: 640 }).alignItems(HorizontalAlign.Start)

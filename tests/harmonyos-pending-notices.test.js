@@ -9,15 +9,20 @@ const test = require('node:test')
 const project = join(__dirname, '../harmonyos-next/entry/src/main/ets')
 const service = join(project, 'services/PendingNoticeTarget.ets')
 const load = () => import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(readFileSync(service, 'utf8'))))
+const loadPolicy = () => import('data:text/javascript,' + encodeURIComponent(
+  stripTypeScriptTypes(readFileSync(join(project, 'services/NetworkPolicy.ets'), 'utf8'))))
 
 const nextTurn = () => new Promise(resolve => setImmediate(resolve))
 
-function muxRetryHarness(pollResult) {
+async function muxRetryHarness(pollResult) {
   const retries = Promise.withResolvers()
   const secondSocket = Promise.withResolvers()
   const polls = [], batches = []
   let attempts = 0
   class Gateway {
+    constructor() {}
+    adoptEventCapabilities() {}
+    setPolicy() {}
     async eventSocket() {
       if (++attempts === 1) throw new Error('Fixture WebSocket failure')
       return secondSocket.promise
@@ -25,10 +30,17 @@ function muxRetryHarness(pollResult) {
     async poll(...args) { polls.push(args); return pollResult }
     close() { secondSocket.resolve(undefined) }
   }
+  // EventFeed 会从 NetworkPolicy 引入纯策略函数；在 Function 作用域里逐个展开同名常量/函数。
+  const policy = await loadPolicy()
+  const shim = Object.entries(policy)
+    .filter(([, value]) => typeof value === 'function' || typeof value === 'string')
+    .map(([name]) => `const ${name} = __policy.${name};`).join('\n')
   const source = readFileSync(join(project, 'services/EventFeed.ets'), 'utf8')
-    .replace(/^import .*;\r?$/gm, '').replace(/\bexport /g, '')
-  const EventFeed = Function('Gateway', stripTypeScriptTypes(source) + '\nreturn EventFeed')(Gateway)
-  const feed = new EventFeed({ connection: {}, wsReplayReady: true }, 'mux', batch => batches.push(batch), () => {})
+    .replace(/^import\b[\s\S]*?;\r?\n/gm, '').replace(/\bexport /g, '')
+  const EventFeed = Function('Gateway', '__policy',
+    shim + '\n' + stripTypeScriptTypes(source) + '\nreturn EventFeed')(Gateway, policy)
+  const feed = new EventFeed({ connection: {}, wsReplayReady: true, supportsEventStream: false }, 'mux',
+    batch => batches.push(batch), () => {})
   feed.pause = () => retries.promise
   const finished = feed.run()
   return { feed, retries, polls, batches, finished, attempts: () => attempts }
@@ -36,11 +48,11 @@ function muxRetryHarness(pollResult) {
 
 test('HarmonyOS restores pending requests during the first mux reconnect delay', async () => {
   const frame = requestFrame('visible-during-retry')
-  const h = muxRetryHarness(Promise.resolve({ latestSeq: 12, baseline: [frame], events: [] }))
+  const h = await muxRetryHarness(Promise.resolve({ latestSeq: 12, pending: [frame], baseline: [], events: [] }))
   await nextTurn()
   try {
     assert.equal(h.attempts(), 1)
-    assert.deepEqual(h.polls, [['mux', 0, '', 0]])
+    assert.deepEqual(h.polls, [['mux', 0, '', 0, true]])
     assert.deepEqual(h.batches, [{ frames: [], baseline: [frame], reset: true,
       pendingSnapshot: true, pendingOnly: true, resync: false }])
     assert.equal(h.feed.since, 0, 'the pending snapshot must not advance the stream cursor')
@@ -53,14 +65,14 @@ test('HarmonyOS restores pending requests during the first mux reconnect delay',
 
 test('HarmonyOS ignores a pending-only response after the next mux attempt has started', async () => {
   const delayed = Promise.withResolvers()
-  const h = muxRetryHarness(delayed.promise)
+  const h = await muxRetryHarness(delayed.promise)
   await nextTurn()
   h.retries.resolve()
   await nextTurn()
   try {
     assert.equal(h.attempts(), 2)
-    assert.deepEqual(h.polls, [['mux', 0, '', 0]])
-    delayed.resolve({ latestSeq: 12, baseline: [requestFrame('late')], events: [] })
+    assert.deepEqual(h.polls, [['mux', 0, '', 0, true]])
+    delayed.resolve({ latestSeq: 12, pending: [requestFrame('late')], baseline: [], events: [] })
     await nextTurn()
     assert.deepEqual(h.batches, [])
   } finally {

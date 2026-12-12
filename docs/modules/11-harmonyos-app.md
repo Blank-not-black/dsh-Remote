@@ -42,8 +42,8 @@
 | `components/HostFilesPage.ets` | 主机文件页（新版分组布局：页头 + 工作区/文件根目录两段选择条 + 路径行 + 工作区目录/上传按钮行 + 一张分组容器里的文件行）、主机目录、文本与 Markdown 预览、上传与下载进度以及文件选择和保存 |
 | `services/ConnectionStore.ets`、`services/LegacyHosts.ets` | 地址规范化、配对链接、多主机与加密配对保存、旧版主机与连接偏好迁移 |
 | `services/LanDiscovery.ets`、`services/LanDiscoveryProtocol.ets` | 当前 Wi-Fi 的 IPv4 子网广播搜索、回复校验、去重与 6 秒超时；支持手动填入地址或通过 `services/LanPairing.ets` 兑换设备凭据 |
-| `services/Gateway.ets` | 网关健康检查、Bearer RPC、操作回执、`/api/respond`、WebSocket 握手凭证和长轮询请求 |
-| `components/ConnectionStatusPage.ets`、`services/GatewayStatus.ets` | 连接检测、网关到 DSH 的状态、设备凭据、双通道状态、本机摘要，以及脱敏排查材料的预览与复制 |
+| `services/Gateway.ets` | 网关健康检查、Bearer RPC、操作回执、`/api/respond`、WebSocket 握手凭证、长轮询请求，以及直连 SSE 事件流（`requestInStream`）与弱网档位参数 |
+| `components/ConnectionStatusPage.ets`、`services/GatewayStatus.ets` | 连接检测、网关到 DSH 的状态、设备凭据、双通道状态、弱网模式选择、本机摘要，以及脱敏排查材料的预览与复制 |
 | `services/Diagnostics.ets` | 排查材料采集与脱敏：白名单字段、错误只留类别、关键错误独立配额、容量与保留上限，文本与 JSON 同源；不含地址、令牌、对话正文和原始错误文案 |
 | `components/UsageStatsPage.ets`、`services/UsageStats.ets` | 最近 7、30、90 日 Token、单日模型与小时明细、网关费用估算 |
 | `components/InsightsPage.ets`、`services/Insights.ets` | 当前会话与主机维度的上下文占用/变化和费用/额度摘要、明细、空态及不可用提示 |
@@ -53,7 +53,8 @@
 | `services/RelayHttp.ets`、`services/RelayResponseReader.ets` | 加密通道内的网关 HTTP 请求、二进制响应和分帧校验 |
 | `services/RelayBytes.ets` | 有界接收队列，收到系统关闭事件后先处理已排队的末尾数据 |
 | `services/RelayWebSocket.ets`、`services/RelaySocketFrames.ets` | 在加密通道内校验 WebSocket 升级、拼接消息分片和处理掩码控制帧 |
-| `services/EventFeed.ets` | 直连与加密中转的 mux / host 双通道 WebSocket、重放、重连和长轮询回退 |
+| `services/EventFeed.ets` | 直连与加密中转的 mux / host 双通道 WebSocket、重放、重连和长轮询回退；弱网档位参数、退后台挂起/回前台恢复、SSE 降级恢复与首轮重连 `pending=1` 补查 |
+| `services/NetworkPolicy.ets`、`services/NetworkPolicyStore.ets` | 弱网模式纯逻辑（自动/弱网/标准、参数、退避上限、SSE 帧解析、游标/代际判定，无 `@kit` 依赖）与 preferences 持久化 |
 | `services/HostEventResume.ets`、`services/TaskCheckpointStore.ets` | 验证 host 事件位置，保存当前主机的任务恢复点并补收任务状态 |
 | `services/Interactions.ets` | 待处理帧的申请、撤销和基线恢复 |
 | `services/RemoteNotices.ets`、`services/PendingNoticeTarget.ets` | 系统通知授权、发布与撤销，以及点击后定位当前主机的请求或会话 |
@@ -79,6 +80,12 @@
 对话中的 `dsh-ui` 与 `html`/`htm` 围栏有两条原生只读预览路径。默认路径是 `dsh-ui` 围栏（`richContent` 开启、已闭合、完整 info 为 `dsh-ui`/`json dsh-ui`/`dsh-ui json`）交给 `services/GenUi.ets` + `components/GenUiView.ets`：文本、卡片、网格、列表、键值、指标、进度、徽标、提示块与代码；图表、表格、`tabs`、`image`、`compare` 等未支持组件显示「暂不支持」并保留原文块（最多 2000 字符），整段 JSON 非法/超预算时整段回退源码，未闭合围栏保持源码；与 Web 一致，已闭合围栏即使消息仍在流式输出也渲染预览。另一条是既有 `MarkdownCode`/`DshUiPreviewView` 路径：HTML/HTM 围栏（标题、段落、列表、表格、引用、代码块和简单强调/颜色）以及 `richContent: false`（插件 README）或围栏未闭合时的 `dsh-ui` 围栏；预览数据由纯逻辑模块 `services/DshUiPreview.ets` 生成，旧预览会把 `dsh-ui` 的 table/diff/file-tree/tabs 等渲染成文本块。两条路径都不执行脚本、不加载图片或外部资源、不打开链接；`script`/`style`/`iframe` 等标签、事件属性、URL 属性与 HTML 样式属性一律丢弃。围栏未闭合、JSON 无效或超过 200000 字符、12000 个 HTML token、300 个块、240 个 GenUI 节点、60 行表格等上限时回退源码。预览卡片保留「源码」切换与「复制」，复制内容始终是原始围栏文本，不经过预览模型。重写工程不使用 ArkWeb；`harmonyos/` 旧版仍按源码展示。本轮只完成 hvigor 构建和 Node 解析/清洗器测试，原生预览的模拟器/真机观感尚未验收。
 
 网关具备操作回执时，发送正文和新建会话仅各提交一次，后续按同一操作编号查询。旧网关使用既有 RPC。新建所用工作区与可选 Agent 类型来自主机，也可以跟随主机默认类型。提交结果不明确时需要用户核对会话。前台长轮询在网络恢复或网关实例切换后重新同步历史，并从基线恢复待处理列表。审批可以查看主机给出的原因和参数，再选择允许一次或拒绝。审批与提问都通过 `/api/respond` 向对应请求提交，主机撤销后移除该项。
+
+弱网与实时连接恢复（第三轮）：连接状态页新增「弱网与恢复」分组，三档 `networkMode`（自动/弱网/标准，稳定 id `network_mode_auto` / `network_mode_weak` / `network_mode_normal`，值 `auto` / `weak` / `normal`）写入 preferences（`remote_network`），启动时恢复到 AppStorage。模式只改本机参数：历史分页 40→20 条、`session.history` 读超时 15s→45s、默认 JSON 读超时 15s→25s、直连建连 6s→10s、WS 握手 8s→12s（加密中转 26s→35s）、长轮询等待 25s→20s（读超时余量 7s→25s）、`/health` 探测 8s→15s（中转 26s→40s）、WS 退避上限 15s→30s、轮询退避上限 15s→30s；弱网档还允许在 WS 与长轮询之间用 SSE 恢复。端点、请求形状、鉴权与游标语义不变。自动档在出现一次失败后按弱网参数运行，连接成功或回前台恢复后回落到标准档。
+
+实时通道：`EventFeed` 每次连接尝试、退后台挂起（`suspend`）、回前台恢复（`resume`）和停止都会递增 generation；WebSocket 消息、长轮询页、SSE 帧与 `pending=1` 补查的回调都在应用前校验 generation 与 stopped/suspended，旧连接迟到帧不会写入新连接。`onPageHide` 改为挂起：只关闭读连接与在途请求，保留 `since/epoch` 与基线；`onPageShow` 若仍是同一网关则 `resume`（立即结束退避重试，保留游标），否则重建两条 feed。WS 连续失败 3 次后的恢复窗口（30s）先按网关 `/health` 的 `eventsStream` 能力尝试直连 SSE（`/api/events.stream?kind=&since=&epoch=&pending=1`，`requestInStream` + 纯帧解析），流结束再用长轮询走完剩余窗口，30s 后照旧重试 WS；`reset`/`truncated`/序号回退/epoch 变化与长轮询共用同一套重同步判定，SSE 与轮询之间切换不重置游标。mux 在首轮重连空窗（WS 失败或断开后的第一次退避）用 `pending=1` 补查仍待处理的审批与提问，`pending` 快照只更新待处理列表、不推进游标；网关未返回 `pending` 字段时回退到 `baseline`。mux/host 各自持有独立 feed、游标与失败计数，一个通道失败不改变另一个。
+
+SSE 接入决定：**接入，仅直连且按 `/health` 的 `eventsStream` 能力门控**。依据主线 `gateway.js` 的 `/api/events.stream` 契约（Bearer 鉴权、`:connected` 与约 15–25s 的 `:hb` 注释行、`event: batch` 与 poll 同形 payload、`since`/`epoch` 重放与 `reset`/`truncated` 规则、SSE 与 WS/poll 共用游标）；本分支基线网关尚未下发该能力，因此对旧网关完全退回现有 WS/长轮询，不改变行为，与主线网关合并后自动启用。加密中转不接 SSE：`RelayHttp` 当前是「短请求 + `Connection: close` + 有界响应」，长驻事件流需要新的长连接语义、上限与取消路径；本轮保留既有 relay WS/轮询实现，并在 `supportsEventStream` 中显式排除中转，后续接入的检测点是 relay 侧可复用的长流读取与网关在 relay 上的 SSE 透传。客户端不发送应用层心跳：WebSocket 的 RFC6455 ping 只由传输层按 `pingInterval` 配置发送控制帧，SSE 的 `:hb` 是服务端下发的注释行、客户端只忽略它，两者都不携带 DSH 协议消息。
 
 重写工程按 0.8 的三入口组织：会话、文件、更多。手机底部是浮起的三项 dock（圆角、半透明、选中色），宽屏显示左侧入口栏并保留既有会话分栏（约 600vp 断点）。会话首页按新版 workflow-v8 重排：品牌顶栏（品牌点 + `DSH Remote` + 主机副标题 + 侧栏图标、插件快捷、连接胶囊）、标题行「会话」与「+ 新会话」、整宽工作区下拉 + 「…」、`最近会话` 分区与排序控件、平铺会话行（1px 分隔：标题 15/600、工作区 + 相对时间、运行态）以及浮起 dock；进入会话后隐藏 dock。搜索、归档、文件、洞察、模型与提供方、连接与健康、发送设置、清缓存、外观、通知和关于收进两栏抽屉侧栏（左侧 `SIDEBAR_RAIL` 图标栏 + 右侧按图标切换的内容面板，对齐 Android `group-drawer`；「设置」面板按 `SIDEBAR_GROUPS` 渲染；只属于会话入口，不改变三入口结构）。对话页为浮动圆角顶栏（返回 + 标题 + 「…」）、工作区面包屑、用户气泡 + 助手面板卡 + 工具折叠行、浮动输入卡（状态行 + 停止本轮 + 指令/模型/脑力 chips + 计划 chip + 排队/插队发送）。计划模式的状态说明压在状态行右侧一行 11sp muted 文本上，chip 行尾部是 32 高的「计划/计划模式」chip（`toggle_plan_mode`）；切换待核对时「刷新模式 / 已核对，恢复切换」缩成同一行两个 30 高小 chip，命令报错只留一行 11sp error，无计划状态时输入卡不增高。「+」不再弹系统菜单，而是自绘底部 sheet（`overlay` 遮罩 + 上圆角 20 的 `bg2` 容器 + 38×4 把手 + 「添加」标题 + 图片/附件/引用/语音四行 `UiRow`，行 id 仍是 `pick_chat_image` / `pick_chat_file` / `open_references` / `open_voice_draft`，点行先收 sheet 再走原动作），200ms 上滑/淡入，草稿在收放间保留。文件入口直接进入主机文件页，会话内交付卡片仍从同一入口打开对应文件；更多页聚合连接与健康、用量、工作区、自动化、插件中心、社区与公告、通知与后台、关于。既有页面仍以整页路由打开（例如插件中心、用量统计、通知设置），关闭后回到发起它的入口，入口选择不因打开子页而丢失。文件入口内部的逐级返回由主机文件页处理，返回到根目录或切换到其他入口时回到会话；离开文件入口会补投被它挡住的待处理与任务提醒。打开会话（含点击通知提醒、关闭子代理、归档）一律回到会话入口。三入口标签、更多页入口与侧栏图标/分组集中定义在 `services/PrimaryNav.ets`，新增入口需要同时更新该文件与 `pages/Index.ets` 的 `openMoreEntry` / `openSidebarPanel` / `openSidebarEntry`。
 
@@ -443,6 +450,10 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 
 `tests/harmonyos-background-polling.test.js` 在 Node 中擦除类型后执行 `services/BackgroundPollingPolicy.ets`，覆盖四档白名单、检查点损坏/作用域不匹配回退、epoch 变化/truncated/reset 不可续用、新增待处理去重与 512 上限、前台宽限与推送/通知开关对提醒的抑制、最近检查时间只接受安全整数，并用源码断言核对 `module.json5` 的 `workScheduler` 扩展、四个档位 id、`markBackgroundVisibility` 调用点、`stopWork(work, false)` 和网关既有 `pending=1` 参数；不执行真实 WorkScheduler、文件 IO 与 ArkUI 渲染。
 
+`tests/harmonyos-network-recovery.test.js` 用 `stripTypeScriptTypes` 直接执行 `services/NetworkPolicy.ets` 并移除 import 后实例化 `services/EventFeed.ets`（假网关），覆盖：模式白名单与持久化值归一（非法值回退自动档）、三档参数随模式变化且不携带协议字段、SSE 帧解析（注释/心跳、多行 `data:`、`event: batch`、错误帧、跨包分片、CRLF 拆分、空行边界、超长缓冲、未完成帧不丢弃于半包）、`reset`/`truncated`/序号回退/epoch 变化的游标重同步、`generation` 丢弃迟到页、mux/host 独立恢复与各自游标、退后台挂起不动游标与回前台恢复、mux 首轮重连 `pending=1` 补查（另由 `harmonyos-pending-notices.test.js` 断言补查批次与迟到快照被丢弃）、弱网退避上限，以及源码约束：无应用层心跳 `send`、SSE 使用 `requestInStream` 且仅在直连能力下发时启用、`pending=1` 用于重连补查、`onPageHide` 不再 `stopFeeds`。该测试不验证 ArkUI 渲染、真实 SSE 网关、真机弱网/断网或网关重启。
+
+本轮三项改动（弱网档位、恢复与 generation、SSE 降级 + `pending=1`）均已通过 `hvigorw assembleHap --mode module -p module=entry@default -p product=default --no-daemon`（BUILD SUCCESSFUL，产物 `entry/build/default/outputs/default/entry-default-unsigned.hap`，未签名）。真机/模拟器的弱网（高延迟/丢包/断网/网关重启）与 SSE 实网联调尚未验收：本分支 `gateway.js` 基线没有 `/api/events.stream`，SSE 只验证了解析器、游标和源码接线，不能宣称端到端可用。
+
 本轮三项改动均已通过 `hvigorw assembleHap --mode module -p module=entry@default -p product=default --no-daemon`（BUILD SUCCESSFUL，产物未签名）；真机/模拟器的真实下载与系统保存、WorkScheduler 实际唤醒与后台通知、真实基础档/完整档中转上传仍未验收。2026-10-02/03 及更早构建与实机记录见历史。后续需要重测手机/平板布局、A→B→A、改令牌、重试确认、后台、通知、相机/ASR权限、大文件与深色。
 
 ## 9. 修改前检查清单
@@ -471,6 +482,7 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 
 - 设置文件打开入口（`settings.openDocument`，请求主机打开配置文件）未移植。
 - 鸿蒙更新下载的真实 GitHub Release 资产、系统文件选择器保存、HAP 覆盖安装与签名校验未联调；当前只有 mock HTTP 测试与未签名 HAP 构建检查，完整安装仍受系统侧载/签名授权约束。HAP 下载未接 `dataTransfer` 长时任务，退到后台可能被系统中断（页面显示失败，可重试）。
+- 弱网档位、退后台/回前台恢复与 generation 语义只做到「Node 策略/feed 测试 + HAP 构建」：真机的高延迟、丢包、隧道切换、系统冻结与网关重启未实测；SSE 降级恢复在本分支只验证帧解析、游标与源码接线（基线网关无 `/api/events.stream`），未与真实 SSE 网关联调，加密中转也未接入 SSE。自动档「失败后转弱网、成功后回落」的切换时机与感知尚未经过真机体验评估。
 - 系统 WorkScheduler 后台检查只做到「编译 + Node 策略测试」：真实唤醒间隔、省电/低电量跳过、应用被强制停止后的行为、后台通知的实际展示与点击冷启动，均需真机或模拟器逐项验收。系统不保证准点，若事件缓冲在两次检查之间被截断，任务结果提醒会按 `reset/truncated` 规则静默，而审批/提问仍由 `pending=1` 快照保证。
 - 侧载代理提醒、后台长时任务和新 API 设备兼容需逐机验证。
 - 上传容量与错误文案本轮只按主线契约做 Node 单元测试和 HAP 构建：未接入真实基础档/完整档中转、真实 DSH 主机和真机验证 5,000,000 边界、0 字节 finish 的线上 `Content-Length`、加密中转外层头以及上传路径的 403/413/429 错误体映射；文件页 2 GiB 回退按 `gateway.js` 的 `FS_MAX_UPLOAD` 默认值理解，主机自定义 `DSH_REMOTE_FS_MAX_UPLOAD` 时以健康字段为准。

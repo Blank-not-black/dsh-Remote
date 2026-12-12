@@ -12,8 +12,12 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8')
 const service = read('services/GatewayStatus.ets').replace(/\bexport /g, '')
 const component = read('components/ConnectionStatusPage.ets')
 const methods = component.slice(component.indexOf('  aboutToAppear()'), component.indexOf('  private async copy('))
+// 连接状态页的探测现在按弱网档位取超时；纯策略模块同步展开进探针作用域。
+const networkPolicy = read('services/NetworkPolicy.ets').replace(/\bexport /g, '')
 const { verifiedGateway, readGatewayStatus, connectionSummary, Probe } = Function('return ' + stripTypeScriptTypes(`(function () {
   ${service}
+  ${networkPolicy}
+  class GatewayError extends Error {}
   function Gateway(connection) { return connection.reader }
   class Probe { ${methods} }
   return { verifiedGateway, readGatewayStatus, connectionSummary, Probe };

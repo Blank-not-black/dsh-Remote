@@ -15,7 +15,7 @@
 export type DiagnosticCategory = 'timeout' | 'authentication' | 'network' | 'protocol' | 'unknown';
 export type DiagnosticPhase = 'start' | 'complete' | 'failed';
 export type DiagnosticChannel = 'mux' | 'host';
-export type DiagnosticMode = 'connecting' | 'socket' | 'poll' | 'retrying' | 'idle';
+export type DiagnosticMode = 'connecting' | 'socket' | 'stream' | 'poll' | 'retrying' | 'idle';
 export type DiagnosticKey = 'gateway.health' | 'gateway.credential' | 'events.mode' |
   'cache.scan' | 'notifications.permission' | 'notifications.push';
 export type GatewayCredential = 'accepted' | 'host-read-only' | 'rejected' | 'unknown';
@@ -223,6 +223,7 @@ function asMode(value: string): DiagnosticMode | undefined {
   switch (value) {
     case 'connecting': return 'connecting';
     case 'socket': return 'socket';
+    case 'stream': return 'stream';
     case 'poll': return 'poll';
     case 'retrying': return 'retrying';
     case 'idle': return 'idle';
@@ -601,6 +602,7 @@ function formatBytes(bytes: number): string {
 
 function modeText(mode: DiagnosticMode): string {
   if (mode === 'socket') return 'WebSocket';
+  if (mode === 'stream') return 'SSE 恢复流';
   if (mode === 'poll') return '长轮询';
   if (mode === 'retrying') return '重试中';
   if (mode === 'connecting') return '连接中';

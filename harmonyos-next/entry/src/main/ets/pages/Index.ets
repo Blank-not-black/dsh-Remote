@@ -104,6 +104,9 @@ import { APP_RADIUS_DEFAULT, CONTROL_HEIGHT, FONT, PANEL_BLUR_RADIUS, PALETTE_KE
 import { AppearanceStore } from '../services/AppearanceStore';
 import { AppearancePage } from '../components/AppearancePage';
 import { SkinBackdrop } from '../components/SkinBackdrop';
+import { NETWORK_MODE_DEFAULT, NETWORK_MODE_KEY, NetworkPolicy, networkPolicy, readNetworkMode }
+  from '../services/NetworkPolicy';
+import { NetworkPolicyStore } from '../services/NetworkPolicyStore';
 // 与 Web 端一一对应的基础件（docs/harmonyos-ui-parity.md 第 2 节）。
 import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPill, UiPrimaryButton, UiRow,
   UiSectionHead, UiSheet } from '../components/UiKit';
@@ -528,6 +531,9 @@ struct Index {
 
   private store?: ConnectionStore;
   private appearanceStore?: AppearanceStore;
+  @StorageProp(NETWORK_MODE_KEY) @Watch('onNetworkModeChanged') private networkMode: string = NETWORK_MODE_DEFAULT;
+  private networkPolicyStore?: NetworkPolicyStore;
+  private feedGateway?: Gateway;
   private lanDiscovery?: LanDiscovery;
   private lanPairingAttempt?: LanPairing;
   private notices?: RemoteNotices;
@@ -625,6 +631,7 @@ struct Index {
     void clearHostTransferCache(context.cacheDir);
     this.store = new ConnectionStore(context);
     this.appearanceStore = new AppearanceStore(context);
+    this.networkPolicyStore = new NetworkPolicyStore(context);
     this.historyCache = new HistoryCacheStore(context);
     this.lanDiscovery = new LanDiscovery(view => this.applyLanDiscovery(view));
     this.voice = new VoiceDictation(context, view => {
@@ -636,6 +643,7 @@ struct Index {
     this.peakReminders = new PeakReminders(new PeakReminderDevice(context), view => this.peakReminder = view);
     this.taskCheckpoint = new TaskCheckpointStore(context);
     void this.restoreAppearance();
+    void this.restoreNetworkMode();
     void this.restoreSessionSort();
     void this.restoreSendPreference();
     void this.refreshBackgroundPolling();
@@ -680,7 +688,7 @@ struct Index {
     if (this.gateway && this.connected) {
       if (this.visible && (this.showNotificationSettings || this.offlinePush?.expiresAt)) void this.refreshOfflinePush(true);
       if (this.showSchedule) this.scheduleRefresh++;
-      this.startFeeds(this.gateway);
+      this.resumeFeeds();
       void this.refreshSessions();
       if (!this.active) void this.refreshHandoff();
       if (this.active) void this.refreshHistory(false);
@@ -702,7 +710,7 @@ struct Index {
     this.closeReferences();
     this.conversationGeneration++;
     if (this.pendingNoticeBaseline) void this.recordPendingNoticeCheckpoint(true);
-    this.stopFeeds();
+    this.suspendFeeds();
     this.checkpointTasks();
   }
 
@@ -991,7 +999,8 @@ struct Index {
           lastError = new GatewayError('此地址需要加密中转。请选择已配对的主机，或重新导入配对文件。', true);
           continue;
         }
-        const candidate = new Gateway({ address: address, token: host.token, relayPairing: host.relayPairing });
+        const candidate = new Gateway({ address: address, token: host.token, relayPairing: host.relayPairing },
+          this.currentPolicy());
         this.gateway = candidate;
         try {
           await candidate.check();
@@ -4311,13 +4320,75 @@ struct Index {
     if (changed) this.updatePreview();
   }
 
+  private currentPolicy(): NetworkPolicy {
+    return networkPolicy(readNetworkMode(this.networkMode));
+  }
+
+  /** 弱网档位落盘；界面只改 AppStorage，由 @Watch 统一应用到网关与实时通道。 */
+  private applyNetworkMode(mode: string): void {
+    const next = readNetworkMode(mode);
+    if (next === readNetworkMode(this.networkMode)) return;
+    AppStorage.setOrCreate(NETWORK_MODE_KEY, next);
+    void this.persistNetworkMode(next);
+  }
+
+  private async persistNetworkMode(mode: string): Promise<void> {
+    try {
+      await this.networkPolicyStore?.save(mode);
+    } catch (_error) {
+      // 偏好写入失败只影响下次启动的默认档位，不打断本次切换。
+    }
+  }
+
+  private async restoreNetworkMode(): Promise<void> {
+    const store = this.networkPolicyStore;
+    if (!store) return;
+    const mode = readNetworkMode(await store.load());
+    // 即使与当前默认值相同也写一次 AppStorage，保证 @StorageProp/@Watch 的键客观存在。
+    AppStorage.setOrCreate(NETWORK_MODE_KEY, mode);
+  }
+
+  /** 档位变化后只更新已连接网关的超时与分页；实时通道按新档位重建，保留既有待处理状态。 */
+  private onNetworkModeChanged(): void {
+    this.gateway?.setPolicy(this.currentPolicy());
+    if (this.visible && this.gateway && this.connected) this.startFeeds(this.gateway);
+  }
+
   private startFeeds(gateway: Gateway): void {
     this.stopFeeds();
     this.onFeedMode('mux', 'connecting');
-    const mux = new EventFeed(gateway, 'mux', batch => this.applyMux(batch), mode => this.onFeedMode('mux', mode));
-    const host = new EventFeed(gateway, 'host', batch => this.applyHost(batch), mode => this.onFeedMode('host', mode), this.hostEventResume);
+    const mode = readNetworkMode(this.networkMode);
+    const mux = new EventFeed(gateway, 'mux', batch => this.applyMux(batch), mode => this.onFeedMode('mux', mode),
+      undefined, mode);
+    const host = new EventFeed(gateway, 'host', batch => this.applyHost(batch), mode => this.onFeedMode('host', mode),
+      this.hostEventResume, mode);
     this.feeds = [mux, host];
+    this.feedGateway = gateway;
     this.feeds.forEach(feed => { void feed.run(); });
+  }
+
+  /**
+   * 退后台只挂起实时通道：停掉传输并取消在途请求，但保留 since/epoch 游标与基线。
+   * 挂起期间不建立新连接，后台检查由 WorkScheduler 独立承担。
+   */
+  private suspendFeeds(): void {
+    this.eventGeneration++;
+    this.feeds.forEach(feed => feed.suspend());
+    this.refreshingEvents = false;
+    this.needsHistory = false;
+    this.needsSessions = false;
+    this.needsRegistry = false;
+  }
+
+  /** 回前台主动恢复：同一网关下复用挂起的 feed（保留游标），否则按新连接重建。 */
+  private resumeFeeds(): void {
+    const gateway = this.gateway;
+    if (!gateway) return;
+    if (this.feedGateway === gateway && this.feeds.length > 0) {
+      this.feeds.forEach(feed => feed.resume());
+      return;
+    }
+    this.startFeeds(gateway);
   }
 
   private stopFeeds(): void {
@@ -4326,6 +4397,7 @@ struct Index {
     this.eventGeneration++;
     this.feeds.forEach(feed => feed.stop());
     this.feeds = [];
+    this.feedGateway = undefined;
     this.muxMode = 'connecting';
     this.hostMode = 'connecting';
     this.refreshingEvents = false;
@@ -4338,6 +4410,7 @@ struct Index {
     if (channel === 'mux') this.muxMode = mode;
     else this.hostMode = mode;
     if (this.muxMode === 'socket' && this.hostMode === 'socket') this.syncText = '实时同步';
+    else if (this.muxMode === 'stream' || this.hostMode === 'stream') this.syncText = 'SSE 断点续传';
     else if (this.muxMode === 'poll' || this.hostMode === 'poll') this.syncText = '长轮询同步';
     else if (this.muxMode === 'socket' || this.hostMode === 'socket') this.syncText = '部分实时连接已就绪';
     else if (this.muxMode === 'retrying' || this.hostMode === 'retrying') this.syncText = '连接中断，正在重试';
@@ -8018,6 +8091,8 @@ struct Index {
           connected: this.connected && !this.statusProfileId,
           mux: this.connected && !this.statusProfileId ? this.muxMode : 'idle',
           host: this.connected && !this.statusProfileId ? this.hostMode : 'idle',
+          networkMode: this.networkMode,
+          onNetworkModeChange: (mode: string) => this.applyNetworkMode(mode),
           onExit: () => this.closeConnectionStatus(), onConnect: () => this.reconnectFromStatus(),
           onResync: () => this.resyncFromStatus() })
       } else if (this.showCacheCleanup) {
