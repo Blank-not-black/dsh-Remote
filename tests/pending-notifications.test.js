@@ -186,6 +186,11 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
    check(!PollBatch.identityChanged("http://host/","token","http://host","token"),"trailing slash is same identity");
    check(PollBatch.identityChanged("http://host","token","http://host","other"),"credential change detected");
    check(PollBatch.identityChanged("http://host","token","http://other","token"),"host change detected");
+   // The background message summary is keyed by this hash; a trailing slash must
+   // not orphan it, while host or credential changes must.
+   check(PendingNotifications.identity("http://host/","token").equals(PendingNotifications.identity("http://host","token")),"summary owner ignores trailing slash");
+   check(!PendingNotifications.identity("http://host","token").equals(PendingNotifications.identity("http://host","other")),"summary owner separates credentials");
+   check(!PendingNotifications.identity("http://host","token").equals(PendingNotifications.identity("http://other","token")),"summary owner separates hosts");
 
    // --- host/credential switch clears the old identity only, keeps tombstones ---
    Context ids=new Context();
