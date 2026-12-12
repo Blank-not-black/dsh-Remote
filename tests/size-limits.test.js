@@ -4,7 +4,7 @@ const { createRealisticStack } = require('./fixtures/realistic-stack.cjs')
 const source = fs.readFileSync(path.join(__dirname, '../gateway.js'), 'utf8')
 test('poll events preserve full long strings and arrays while evicting whole records by bytes', () => {
   const buffers = { mux: [], host: [] }, broadcast = []
-  const c = vm.createContext({ Buffer, EVENT_STREAM_EPOCH: 'test', EVENT_BUFFER_MAX: 1000, EVENT_BUFFER_MAX_BYTES: 65536, eventBuffers: buffers, eventNextSeq: { mux: 1, host: 1 }, eventCollectorState: { mux: {} }, offerHarmonyPush() {}, rememberCollectorReplay() {}, broadcastCollectorFrame: (kind, raw) => broadcast.push(JSON.parse(raw)), flushEventPollWaiters() {} })
+  const c = vm.createContext({ Buffer, EVENT_STREAM_EPOCH: 'test', EVENT_BUFFER_MAX: 1000, EVENT_BUFFER_MAX_BYTES: 65536, eventBuffers: buffers, eventNextSeq: { mux: 1, host: 1 }, eventCollectorState: { mux: {} }, offerHarmonyPush() {}, rememberCollectorReplay() {}, broadcastCollectorFrame: (kind, raw) => broadcast.push(JSON.parse(raw)), fanOutEventStream() {}, flushEventPollWaiters() {} })
   const start = source.indexOf('function pushEvent('), end = source.indexOf('\nfunction eventPollPayload(', start)
   vm.runInContext(source.slice(start, end), c)
   const frame = { payload: { type: 'session/event', sessionId: 'S', text: '中'.repeat(20000), items: Array.from({ length: 220 }, (_, i) => i) } }

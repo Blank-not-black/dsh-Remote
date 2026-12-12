@@ -640,8 +640,8 @@ test('目录外的 junction 指向安装目录内时拒绝，复制目标的父�
 // 执行真实启动/状态/自愈控制流；仅替换 OS 边界，避免为失败候选启动真实常驻进程。
 function runtimeHarness(plan, { initialHealth, report, outcome = () => 'ready' } = {}) {
   const source = fs.readFileSync(PLUGIN, 'utf8')
-  const spawned = [], stopped = [], logs = []
-  const state = { health: initialHealth || { running: false }, report }
+  const spawned = [], stopped = [], logs = [], swaps = []
+  const state = { health: initialHealth || { running: false }, report, swapStatus: 200 }
   const upstream = 'http://127.0.0.1:3080', version = '0.8.0'
   let nextPid = 1000
   const context = vm.createContext({
@@ -649,7 +649,13 @@ function runtimeHarness(plan, { initialHealth, report, outcome = () => 'ready' }
     dirname: path.dirname, basename: path.basename, join: path.join, realpathSync: fs.realpathSync,
     resolveGatewayRuntime: async () => plan,
     gatewayRunning: async () => state.health,
-    proxyGateway: async () => ({ status: 200, json: { ok: true, gatewayRuntime: state.report } }),
+    proxyGateway: async (target, method, body) => {
+      if (target === '/admin/api/upstream') {
+        swaps.push({ method, url: JSON.parse(body).url })
+        return { status: state.swapStatus, json: { ok: state.swapStatus === 200 } }
+      }
+      return { status: 200, json: { ok: true, gatewayRuntime: state.report } }
+    },
     gatewayAutostart: () => true, refreshDshUpstreamCookie: async () => {},
     logGateway: line => logs.push(line), insideInstallDirWarning: () => 'DSH 更新可能失败',
     upstreamUrlForListener: () => upstream, dshListen: {}, version,
@@ -674,7 +680,7 @@ function runtimeHarness(plan, { initialHealth, report, outcome = () => 'ready' }
   const paths = source.slice(source.indexOf('function normalizeNodeVersion('), source.indexOf('function desktopBundledNodePath('))
   const controls = source.slice(source.indexOf('function gatewayRuntimeSummary('), source.indexOf('// ---------- 统计事件投递'))
   vm.runInContext(paths + controls, context)
-  return { spawned, stopped, logs, state,
+  return { spawned, stopped, logs, swaps, state,
     start: () => vm.runInContext('startGateway()', context),
     ensure: () => vm.runInContext('ensureGateway()', context),
     status: () => vm.runInContext('gatewayRuntimeForStatus()', context),
@@ -729,6 +735,20 @@ test('同版本遗留宿主网关显示实际解释器，并经认证关闭路�
   assert.deepEqual(h.stopped, [health.pid])
   assert.deepEqual(h.spawned, [external])
   assert.equal((await h.status()).executable, external)
+})
+
+test('上游热切换暂未确认时保留网关，随后可原地重试', async t => {
+  const { external, plan } = await fallbackPlan(t)
+  const health = { running: true, pid: 2000, version: '0.8.0', upstream: 'http://127.0.0.1:3079' }
+  const h = runtimeHarness(plan, { initialHealth: health, report: { pid: health.pid, executable: external, version: RUNTIME_VERSION } })
+  h.state.swapStatus = 504
+  assert.equal(await h.ensure(), false)
+  assert.deepEqual(h.stopped, [])
+  assert.deepEqual(h.spawned, [])
+  h.state.swapStatus = 200
+  assert.equal(await h.ensure(), true)
+  assert.deepEqual(h.swaps, Array.from({ length: 2 }, () => ({ method: 'POST', url: 'http://127.0.0.1:3080' })))
+  assert.deepEqual(h.stopped, [])
 })
 
 test('不支持运行时查询的旧网关显示待确认，不能拿计划路径冒充；换 PID 后不复用旧状态', async t => {

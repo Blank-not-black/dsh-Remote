@@ -181,9 +181,9 @@ body.doctor-open { overflow: hidden; }
 .doctor-overlay .doctor-btn:disabled { opacity: .45; cursor: default; }
 .doctor-overlay :is(button, textarea, summary):focus-visible { outline: 2px solid var(--dsr-accent, #58a6ff); outline-offset: 2px; }
 @media (max-width: 620px) {
-  .doctor-overlay { align-items: flex-end; padding: 0; }
+  .doctor-overlay { align-items: flex-end; padding: var(--dsr-safe-top, 0px) 0 0; }
   .doctor-overlay .doctor-card {
-    max-height: 100dvh;
+    max-height: calc(100dvh - var(--dsr-safe-top, 0px));
     padding: 18px max(16px, var(--dsr-safe-r, 0px)) calc(18px + var(--dsr-safe-b, 0px)) max(16px, var(--dsr-safe-l, 0px));
     border-radius: 20px 20px 0 0;
   }

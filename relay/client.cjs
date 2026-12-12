@@ -86,8 +86,9 @@ class RelayClient extends EventEmitter {
       const challenge = await line(socket)
       if (challenge.type !== 'challenge' || !/^[A-Za-z0-9_-]{43}$/.test(challenge.nonce || '')) throw fault('INVALID_CHALLENGE')
       const capability = role === 'control' && this.e2ee ? { routeTokenHash: this.e2ee.routeTokenHash, policy: this.e2ee.policy, ...(this.e2ee.allowPlain === true ? { allowPlain: true } : {}), ...(this.e2ee.devices ? { devices: this.e2ee.devices } : {}) } : undefined
-      const signature = crypto.sign(null, signingText(challenge.nonce, this.grantId, role, session, capability), this.privateKey).toString('base64url')
-      send(socket, { grantId: this.grantId, role, session, signature, ...(capability ? { e2ee: capability } : {}) })
+      const fileLane = !!capability && this.e2ee.fileLane === true && challenge.fileLane === true
+      const signature = crypto.sign(null, signingText(challenge.nonce, this.grantId, role, session, capability, fileLane), this.privateKey).toString('base64url')
+      send(socket, { grantId: this.grantId, role, session, signature, ...(capability ? { e2ee: capability, ...(fileLane ? { fileLane: true } : {}) } : {}) })
       const accepted = await line(socket)
       if (accepted.type === 'rejected') {
         const error = fault(accepted.code || 'CONNECTION_NOT_ACCEPTED', accepted.code === 'AUTHORIZATION_INACTIVE' ? 403 : 409)
@@ -162,13 +163,13 @@ class RelayClient extends EventEmitter {
       this.refill(context)
       if (start.transport === 'relay-plain-v1') {
         if (!this.e2ee?.allowPlain || typeof this.e2ee.acceptPlain !== 'function') throw fault('PLAIN_RELAY_NOT_SUPPORTED')
-        this.e2ee.acceptPlain(remote)
+        this.e2ee.acceptPlain(remote, start.fileTraffic === true)
         await new Promise(resolve => remote.once('close', resolve))
         return
       }
       if (start.transport === 'e2ee-v1') {
         if (!this.e2ee) throw fault('E2EE_NOT_CONFIGURED')
-        this.e2ee.accept(remote)
+        this.e2ee.accept(remote, start.fileTraffic === true)
         await new Promise(resolve => remote.once('close', resolve))
         return
       }

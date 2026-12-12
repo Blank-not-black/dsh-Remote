@@ -46,6 +46,7 @@ const fakeInterruptCalls = []
 let fakeWorkspaceRoots = []
 const fakeDshHttpCookies = []
 const fakeDshWsCookies = []
+const fakeChatUploads = []
 let fakeAnnouncements = {
   items: [{
     id: 'central-initial',
@@ -166,6 +167,20 @@ function attachWsAutoPong(socket, outgoingMasked) {
 function startFakeUpstream(listenPort = 0) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
+      if (req.url.startsWith('/api/session/uploadFileBinary?') && req.method === 'POST') {
+        const query = new URL(req.url, 'http://fixture').searchParams
+        const digest = crypto.createHash('sha256')
+        let bytes = 0
+        req.on('data', chunk => { bytes += chunk.length; digest.update(chunk) })
+        req.on('end', () => {
+          const attachmentId = digest.digest('hex')
+          const name = query.get('name')
+          fakeChatUploads.push({ sessionId: query.get('sessionId'), name, bytes, attachmentId, cookie: req.headers.cookie, auth: req.headers.authorization })
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ ok: true, value: { receiptId: 'host-receipt', file: { attachmentId, name, bytes } } }))
+        })
+        return
+      }
       if (req.url === '/remote/api/probe-headers') {
         res.writeHead(200, { 'content-type': 'application/json', 'transfer-encoding': 'chunked', connection: 'x-private-hop', 'x-private-hop': 'hidden', trailer: 'x-test-trailer', te: 'trailers' })
         res.end(JSON.stringify(req.headers))
@@ -906,6 +921,65 @@ test('相同续传分片并发写入返回 409，不能截断正在写入的分�
     pending.end(); assert.equal(await reply, 200)
     assert.equal(fs.readFileSync(part, 'utf8'), 'first')
   } finally { pending.destroy() }
+})
+
+test('Capacitor 跨域上传允许旧客户端的续传请求头，其他来源仍需授权', async () => {
+  const name = 'cors-upload.bin'
+  const session = 'cors-upload'
+  const url = fsUrl('/fs/upload', { path: tmpRoot, name, session })
+  const origin = 'https://localhost'
+  const requested = ['authorization', 'upload-offset', 'upload-length', 'x-dsh-remote-client', 'x-dsh-remote-client-id']
+  const preflight = origin => fetch(url, { method: 'OPTIONS', headers: {
+    origin, 'access-control-request-method': 'POST', 'access-control-request-headers': requested.join(','),
+  } })
+  const allowed = await preflight(origin)
+  assert.equal(allowed.status, 204)
+  assert.equal(allowed.headers.get('access-control-allow-origin'), origin)
+  const allowedHeaders = allowed.headers.get('access-control-allow-headers').split(/,\s*/)
+  for (const name of requested) assert.ok(allowedHeaders.includes(name), name)
+  assert.equal((await preflight('https://untrusted.invalid')).headers.get('access-control-allow-origin'), null)
+
+  const bytes = Buffer.from('跨域上传')
+  const sha256 = crypto.createHash('sha256').update(bytes).digest('hex')
+  const result = await fetch(url + `&finish=1&sha256=${sha256}`, {
+    method: 'POST', headers: authHeaders({ origin, 'upload-offset': '0', 'upload-length': String(bytes.length) }), body: bytes,
+  })
+  assert.equal(result.status, 201)
+  assert.equal(result.headers.get('access-control-allow-origin'), origin)
+  assert.equal((await result.json()).sha256, sha256)
+  assert.deepEqual(fs.readFileSync(path.join(tmpRoot, name)), bytes)
+})
+
+test('对话附件以原始字节流交给 DSH，以会话绑定回执发送，恰好 30 MB 时拒绝', async () => {
+  const bytes = Buffer.alloc(29_999_999, 0x41)
+  const params = { chatSessionId: 'conversation-file', fileName: '对话 报告.pdf', uploadId: '7'.repeat(32), size: bytes.length }
+  const urlAt = (offset, extra) => fsUrl('/fs/upload', { ...params, offset, ...extra })
+  const url = urlAt(0)
+  const origin = 'https://localhost'
+  const headers = authHeaders({ origin, 'content-type': 'application/octet-stream', cookie: 'browser=ignored' })
+  assert.equal((await fetch(url, { method: 'POST', body: 'denied' })).status, 401)
+  assert.equal((await fetch(url + '&path=ignored', { method: 'POST', body: bytes.subarray(0, 1), headers })).status, 400)
+  assert.equal((await fetch(urlAt(0, { size: 30_000_000 }), { method: 'POST', body: bytes.subarray(0, 1), headers })).status, 413)
+  assert.equal((await fragmentedRequest(url, 'POST', { ...headers, 'transfer-encoding': 'chunked' }, ['abc'])).status, 411)
+  const unbounded = fsUrl('/api/session/uploadFileBinary', { sessionId: 'conversation-file', name: '报告.pdf' })
+  assert.equal((await fetch(unbounded, { method: 'POST', body: bytes.subarray(0, 1), headers })).status, 404)
+  const before = fakeChatUploads.length
+  for (let offset = 0; offset < bytes.length;) {
+    const end = Math.min(offset + 4 * 1024 * 1024, bytes.length)
+    const accepted = await fetch(urlAt(offset), { method: 'POST', body: bytes.subarray(offset, end), headers })
+    assert.equal(accepted.status, 200)
+    assert.equal(accepted.headers.get('access-control-allow-origin'), origin)
+    const reply = await accepted.json()
+    if (end < bytes.length) {
+      assert.equal(reply.offset, end)
+      assert.equal(fakeChatUploads.length, before)
+    } else assert.equal(reply.value.receiptId, 'host-receipt')
+    offset = end
+  }
+  assert.equal(fakeChatUploads.length, before + 1)
+  const attachmentId = crypto.createHash('sha256').update(bytes).digest('hex')
+  assert.deepEqual(fakeChatUploads.at(-1), { sessionId: 'conversation-file', name: '对话 报告.pdf', bytes: bytes.length, attachmentId, cookie: DSH_COOKIE, auth: undefined })
+  assert.deepEqual(fs.readdirSync(path.join(tmpRoot, '.dsh-remote', 'chat-uploads', String(port))), [])
 })
 
 test('分块续传 + SHA-256：正常提交成功，错误校验失败', async () => {
@@ -1821,18 +1895,17 @@ test('事件采集：启动时 upstream 不可达，恢复后自动重连', asyn
   startChild()
   await waitForHealth(base)
 
-  const failed = await waitForCollectors((events) =>
-    events.mux.lastError || events.host.lastError
-  )
+  const failed = await (await fetch(base + '/health?probe=fresh')).json()
+  assert.equal(failed.upstreamReachable, false)
   assert.equal(failed.events.mux.connected, false)
   assert.equal(failed.events.host.connected, false)
+  assert.equal(failed.events.mux.reconnects + failed.events.host.reconnects, 0, 'wait for HTTP before attempting events')
 
   await startFakeUpstream(unavailablePort)
   const recovered = await waitForCollectors((events) =>
     events.mux.connected && events.host.connected
   )
-  assert.ok(recovered.events.mux.reconnects >= 1)
-  assert.ok(recovered.events.host.reconnects >= 1)
+  assert.equal(recovered.upstreamOk, true)
 })
 
 test('中央公告首次不可达时回退内置公告', async () => {

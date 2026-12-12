@@ -42,6 +42,21 @@
     return previous > 0 && now - previous < threshold
   }
 
+  const MOTION_MAX_ITEMS = 60
+  const isMotionCapped = length => length > MOTION_MAX_ITEMS
+  // Cheap inline-style reset for huge lists: clearing through gsap would read
+  // computed styles for every node, which is slow on a big DOM.
+  const resetMotionStyle = nodes => {
+    for (const node of nodes) {
+      const style = node.style
+      if (!style.opacity && !style.visibility && !style.transform && !style.willChange) continue
+      style.opacity = ''
+      style.visibility = ''
+      style.transform = ''
+      style.willChange = ''
+    }
+  }
+
   function view(view) {
     if (!view || startedRecently(view)) return
     const children = [...view.children].filter(child => !child.classList.contains('hidden')).slice(0, 8)
@@ -70,6 +85,12 @@
       delete container.dataset.motionListSignature
       return
     }
+    if (isMotionCapped(items.length)) {
+      gsap.killTweensOf(items)
+      resetMotionStyle(items)
+      delete container.dataset.motionListSignature
+      return
+    }
     const signature = motionSignature(items)
     if (container.dataset.motionListSignature === signature) return
     container.dataset.motionListSignature = signature
@@ -93,10 +114,22 @@
   function relayout(container, selector, render) {
     if (!container || typeof render !== 'function') return false
     const existing = [...container.querySelectorAll(selector)]
+    if (isMotionCapped(existing.length)) {
+      gsap.killTweensOf(existing)
+      render()
+      return true
+    }
     const before = new Map(existing.map(node => [motionKey(node), node.getBoundingClientRect()]))
     gsap.killTweensOf(existing)
     render()
     const next = [...container.querySelectorAll(selector)]
+    // A cold render (empty container -> thousands of rows) passes the pre-render
+    // check above, so cap by the rendered count as well; otherwise the first paint
+    // of a huge list still builds a tween for every row.
+    if (isMotionCapped(next.length)) {
+      gsap.killTweensOf(next)
+      return true
+    }
     if (reduced || document.body?.classList?.contains('workflow-v8')) {
       clear(next)
       return true

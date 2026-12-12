@@ -12,6 +12,7 @@ import './embed-announcement-forms.mjs'
 import './embed-diagnostics.mjs'
 import './embed-lan.mjs'
 import './prepare-diagnostics-build.mjs'
+import { verifyWebAssets } from './verify-web-assets.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const src = join(root, 'public')
@@ -24,6 +25,7 @@ files.push('e2ee-transport.js')
 files.push('relay-autopair.js')
 files.push('relay-devices.js')
 files.push('activity.js', 'turn-results.js', 'announcement-forms.js', 'teams.js')
+files.push('reasoning-translation.js')
 files.push('chat-copy.js')
 files.push('task-board.js')
 files.push('image-preview.js', 'image-cache.js')
@@ -55,6 +57,7 @@ for (const name of await readdir(dst)) {
 }
 for (const name of files) await copyFile(join(src, name), join(dst, name))
 for (const name of dirs) await cp(join(src, name), join(dst, name), { recursive: true })
+await verifyWebAssets(src, dst)
 
 // 插件内自带网关: gateway.js(CJS) -> packages/plugin/gateway.cjs
 await copyFile(join(root, 'gateway.js'), join(root, 'packages', 'plugin', 'gateway.cjs'))

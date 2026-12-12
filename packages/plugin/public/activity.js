@@ -20,10 +20,28 @@
     const content=lazy?lazyBody(key,render):`<div class="activity-body">${render()}</div>`
     return `<details class="chat-activity activity-${kind}${live?' is-live':''}${error?' is-error':''}" data-activity-key="${esc(key)}"><summary>${icon(kind)}<span class="activity-copy"><span class="activity-title">${esc(title)}</span>${hint?`<span class="activity-hint">${esc(hint)}</span>`:''}</span><span class="activity-state">${live?'<i aria-hidden="true"></i>':''}${esc(state)}</span><span class="activity-chevron" aria-hidden="true"></span></summary>${content}</details>`
   }
+  // The displayed reasoning text is the translation source. Keep it addressable
+  // by activity key so the optional translation layer never re-reads the DOM.
+  const reasoningSources=new Map()
+  function rememberReasoningSource(key,source){
+    if(key==null)return
+    const id=String(key)
+    reasoningSources.delete(id)
+    reasoningSources.set(id,source)
+    if(reasoningSources.size>600)reasoningSources.delete(reasoningSources.keys().next().value)
+  }
+  function reasoningSource(key){return reasoningSources.get(String(key))}
   function reasoning(value={}){
     const source=String(value.text??'')
+    const display=cut(source,12000)
+    rememberReasoningSource(value.key,display)
     const hint=brief(source.split('\n').filter(line=>line.trim()).at(-1)||'')
-    return shell('reasoning',value.key,text(value.live?'思考中':'思考过程',value.live?'Thinking':'Reasoning'),hint,value.live?text('进行中','Live'):'',`<div class="activity-reasoning-text">${esc(cut(source,12000))}</div>`,!!value.live)
+    // Draw the current translation view together with the row: a re-render must
+    // never paint the original first and swap in the translation a moment later.
+    const translation=value.live||value.key==null?null:root.DshReasoningTranslation?.rowView?.(value.key,display)||null
+    const toolbar=translation?root.DshReasoningTranslation?.toolbarHtml?.(value.key,translation)||'':''
+    const body=translation&&translation.ready&&translation.view!=='original'?translation.text:display
+    return shell('reasoning',value.key,text(value.live?'思考中':'思考过程',value.live?'Thinking':'Reasoning'),hint,value.live?text('进行中','Live'):'',`${toolbar}<div class="activity-reasoning-text">${esc(body)}</div>`,!!value.live)
   }
   const errorOf=data=>!!(data?.error||data?.ok===false||data?.isError===true)
   function tool(value={}){
@@ -230,6 +248,66 @@
     }
     return out.flatMap(entry=>summaries.has(entry)?[summaries.get(entry),entry]:[entry])
   }
+  function groupKey(group) {
+    // Tool events can arrive before the synthetic reasoning row while it is open.
+    const first = group.items.find(item => item.kind === 'reasoning') || group.items[0]
+    return 'activity-group:' + (first.key || first.seq)
+  }
+
+  function updateReasoning(current, next) {
+    const body = current.querySelector('.activity-reasoning-text')
+    const textNode = body.firstChild
+    const text = next.querySelector('.activity-reasoning-text').textContent
+    if (textNode?.nodeType === 3 && textNode === body.lastChild) {
+      // Keep the selected part of a streamed text node intact, including on append.
+      const previous = textNode.data
+      let prefix = 0
+      while (prefix < previous.length && prefix < text.length && previous[prefix] === text[prefix]) prefix++
+      if (prefix !== previous.length || prefix !== text.length) textNode.replaceData(prefix, previous.length - prefix, text.slice(prefix))
+    } else {
+      body.textContent = text
+    }
+    current.className = next.className
+    const summary = current.firstElementChild
+    const heading = next.firstElementChild
+    if (summary.innerHTML !== heading.innerHTML) summary.innerHTML = heading.innerHTML
+  }
+
+  function updateGroup(current, next, previous, group) {
+    current.className = next.className
+    const turn = next.getAttribute('data-activity-turn')
+    if (turn === null) current.removeAttribute('data-activity-turn')
+    else current.setAttribute('data-activity-turn', turn)
+    const summary = current.firstElementChild
+    const heading = next.firstElementChild
+    if (summary.innerHTML !== heading.innerHTML) summary.innerHTML = heading.innerHTML
+
+    const body = current.lastElementChild
+    // An unopened body will read the latest render function from the lazy registry.
+    if (body.hasAttribute('data-activity-lazy')) return
+    hydrate(next)
+    const before = [...body.children]
+    const after = [...next.lastElementChild.children]
+    const items = new Map(previous.items.map((item, index) => [item.key || item.seq, { item, node: before[index] }]))
+    const desired = after.map((node, index) => {
+      const item = group.items[index]
+      const old = items.get(item?.key || item?.seq)
+      if (!old?.node || old.node.dataset.activityKey !== node.dataset.activityKey) return node
+      if (item.kind === 'reasoning') {
+        updateReasoning(old.node, node)
+        return old.node
+      }
+      return JSON.stringify(old.item) === JSON.stringify(item) ? old.node : node
+    })
+    const keep = new Set(desired)
+    for (const node of before) if (!keep.has(node)) node.remove()
+    let cursor = body.firstElementChild
+    for (const node of desired) {
+      if (node === cursor) cursor = cursor.nextElementSibling
+      else body.insertBefore(node, cursor)
+    }
+  }
+
   function groupHtml(group, renderEntry){
     const {items,running}=group
     const tools=items.filter(item=>item.kind!=='reasoning')
@@ -237,7 +315,7 @@
     const failed=tools.some(item=>item.tool?.error||item.entry?.view?.toolActivity?.error||errorOf(item.entry?.event?.data))
     const counts=[thoughts?text('思考','Reasoning'):'',tools.length?text(`${tools.length} 次工具调用`,`${tools.length} tool ${tools.length===1?'call':'calls'}`):''].filter(Boolean)
     const title=running?text(items.at(-1).kind==='reasoning'?'思考中':'正在使用工具',items.at(-1).kind==='reasoning'?'Thinking':'Using tools'):counts.join(' · ')
-    const key='activity-group:'+(items[0].key||items[0].seq)
+    const key=groupKey(group)
     const body=()=>items.map(item=>item.kind==='reasoning'?reasoning(item):item.kind==='embedded-tool'?tool(item.tool):renderEntry(item.entry)).join('')
     const owner=group.summaryTurn==null?'':` data-activity-turn="${esc(group.summaryTurn)}"`
     return `<details class="chat-activity-group${failed?' is-error':''}${running?' is-running':''}" data-activity-key="${esc(key)}"${owner}><summary><span class="activity-chevron" aria-hidden="true"></span>${icon(thoughts?'reasoning':'tool')}<span class="activity-group-title">${esc(title)}</span></summary>${lazyBody(key,body,'activity-group-body')}</details>`
@@ -364,7 +442,7 @@
     return [...blocks].filter(([,value])=>value).map(([index,value])=>reasoning({text:value,key:`attempt:${event.seq}:${index}`})).join('')+failureHtml(failure(event),true)
   }
   const streamNotice=()=>`<div class="activity-note" role="status">${esc(text('弱网精简已隐藏实时思考，完成后可查看；可在网络设置中关闭精简。','Live reasoning is hidden in weak-network mode. View it after completion or disable trimming in network settings.'))}</div>`
-  const api={hasVisibleText,prepare,tool,toolEvent,isToolEvent,reasoning,reasoningKey,group,groupHtml,turnHtml,failure,failureHtml,groupFailures,failureGroupHtml,attemptHtml,streamNotice,withContinuation,hydrate,renderLazy}
+  const api={hasVisibleText,prepare,tool,toolEvent,isToolEvent,reasoning,reasoningSource,reasoningKey,group,groupKey,groupHtml,updateGroup,turnHtml,failure,failureHtml,groupFailures,failureGroupHtml,attemptHtml,streamNotice,withContinuation,hydrate,renderLazy}
   if(typeof module!=='undefined'&&module.exports)module.exports=api
   else root.DshActivity=api
 })(typeof window==='undefined'?globalThis:window)

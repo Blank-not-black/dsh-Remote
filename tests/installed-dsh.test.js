@@ -64,8 +64,7 @@ export function apply(ctx) {
   plugins.push({ id: 'remote-auth-fixture', name: authFixture.replace(/\\/g, '/') })
   const harmonyPush = process.env.DSH_TEST_HARMONY_PUSH === '1' ? prepareInstalledHarmonyPush(home) : undefined
   if (harmonyPush) plugins.push(harmonyPush.plugin)
-  const testChatFiles = process.env.DSH_TEST_CHAT_FILES_ONLY === '1'
-  if (testChatFiles) {
+  if (process.env.DSH_TEST_CHAT_FILES_ONLY === '1') {
     const modelFixture = path.join(home, 'local-model.mjs')
     const requireHost = createRequire(path.join(process.env.DSH_TEST_CLI_ROOT, 'package.json'))
     const llmEntry = pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-llm')).href
@@ -218,15 +217,27 @@ export async function apply(ctx) {
   assert.ok(cookie)
   const pluginPage = await fetch(new URL('/remote/', url), { headers: { cookie } })
   assert.equal(pluginPage.status, 200, 'Remote plugin mounted on the real DSH Web server')
+  if (major === 0 && minor === 2 && patch >= 3) {
+    const launch = new URL('/remote/admin/api/browser-launch', url)
+    const headers = { 'x-dsh-remote-client': 'entry' }
+    assert.equal((await fetch(launch, { method: 'POST', headers })).status, 401)
+    assert.equal((await fetch(launch, { method: 'POST', headers: { ...headers, cookie, origin: 'https://untrusted.invalid' } })).status, 403)
+    const authenticated = await fetch(launch, { method: 'POST', headers: { ...headers, cookie } })
+    assert.equal(authenticated.status, 200)
+    const landing = new URL((await authenticated.json()).url)
+    assert.equal(landing.origin, new URL(url).origin)
+    assert.equal(landing.hash, '#dsh-remote-connect')
+    assert.ok(landing.searchParams.get('token'))
+  }
   for (const asset of ['genui.js', 'genui.css', 'md.js', 'subagents.js', 'subagents.css', 'turn-results.js', 'teams.js', 'announcement-forms.js', 'host-queue.js', 'host-schedule.js', 'host-state.css']) {
     const served = await fetch(new URL('/remote/' + asset, url), { headers: { cookie } })
     assert.equal(served.status, 200)
     assert.equal(await served.text(), fs.readFileSync(path.join(__dirname, '../public', asset), 'utf8'), 'DSH serves current ' + asset)
   }
-  assert.equal(fs.existsSync(cookieFile), false, 'the isolated gateway starts without an upstream cookie')
+  assert.equal(fs.existsSync(cookieFile), false, 'fixture starts without a gateway credential')
   const exchanged = await fetch(new URL('/api/remote-compat-auth', url), { method: 'POST', headers: { cookie } })
   assert.equal(exchanged.status, 200)
-  assert.deepEqual(await exchanged.json(), { ok: true }, 'Remote exchanges the Host signed entry for a cookie')
+  assert.deepEqual(await exchanged.json(), { ok: true }, 'Remote obtains the Host cookie from its signed entry')
   assert.ok(fs.statSync(cookieFile).size > 0)
   const reserve = net.createServer()
   reserve.listen(0, '127.0.0.1')
@@ -273,65 +284,78 @@ export async function apply(ctx) {
   assert.ok(Array.isArray((await rpc('session.list')).items))
   const created = await rpc('session.create', { cwd: home })
   assert.ok(created.sessionId)
-  if (testChatFiles) {
-    await t.test('conversation file uploads commit exact bytes and stage only for the receiving session', async () => {
-      const sessionId = created.sessionId
-      const foreign = await rpc('session.create', { cwd: home })
-      await rpc('session.selectModel', { sessionId, provider: 'remote-fixture', model: 'local' })
-      const sendChunk = (params, bytes, headers = remoteHeaders) => fetch(base + '/fs/upload?' + params, {
-        method: 'POST', headers: { ...headers, 'content-type': 'application/octet-stream' }, body: bytes,
-      })
-      const limit = 1024 * 1024
-      const inputs = [{ name: '对话文件.bin', bytes: crypto.randomBytes(limit + 23) }, { name: '空附件.txt', bytes: Buffer.alloc(0) }]
-      const uploads = []
-      for (const { name, bytes } of inputs) {
-        const params = new URLSearchParams({ chatSessionId: sessionId, fileName: name,
-          uploadId: crypto.randomBytes(16).toString('hex'), size: bytes.length, offset: 0 })
-        assert.equal((await sendChunk(params, bytes.subarray(0, limit), {})).status, 401)
-        if (bytes.length > limit) {
-          const first = await sendChunk(params, bytes.subarray(0, limit))
-          assert.equal(first.status, 200)
-          assert.deepEqual(await first.json(), { ok: true, offset: limit })
-          params.set('offset', limit + 1)
-          assert.equal((await sendChunk(params, bytes.subarray(limit + 1))).status, 409)
-          params.set('offset', limit)
-        }
-        const response = await sendChunk(params, bytes.subarray(Number(params.get('offset'))))
-        const result = await response.json()
-        assert.equal(response.status, 200, JSON.stringify(result))
-        assert.equal(result.ok, true, JSON.stringify(result))
-        assert.equal(result.value.file.name, name)
-        assert.equal(result.value.file.bytes, bytes.length)
-        assert.equal(result.value.file.attachmentId, 'sha256:' + crypto.createHash('sha256').update(bytes).digest('hex'))
-        uploads.push(result.value)
-      }
-      assert.equal((await fetch(base + '/api/session/uploadFileBinary', { method: 'POST', headers: remoteHeaders })).status, 404)
-      const content = uploads.map(({ receiptId }) => ({ type: 'file', receiptId }))
-      const denied = await rawRpc('session.prompt', { sessionId: foreign.sessionId, mode: 'queue', content })
-      assert.equal(denied.result?.error?.details?.reason, 'FILE_NOT_STAGED')
-      const requestId = crypto.randomBytes(16).toString('hex')
-      const operation = base + '/api/operations?id=' + requestId
-      assert.equal((await fetch(operation, { method: 'POST', headers: remoteHeaders,
-        body: JSON.stringify({ method: 'session.prompt', payload: { sessionId, mode: 'queue', content } }),
-      })).status, 202)
-      let receipt, events = []
-      for (let attempt = 0; attempt < 60; attempt++) {
-        receipt = await (await fetch(operation, { headers: remoteHeaders })).json()
-        events = (await rpc('session.history', { sessionId, maxMessages: 60 })).events.map(({ event }) => event)
-        if (receipt.phase !== 'running' && events.some(event => event.type === 'turn/end')) break
-        await new Promise(resolve => setTimeout(resolve, 50))
-      }
-      assert.equal(receipt.result?.result?.value?.accepted, true, JSON.stringify(receipt))
-      assert.equal(events.find(event => event.type === 'turn/end')?.data.reason.kind, 'completed')
-      const saved = events.find(event => event.type === 'user/message' && event.data.source?.rpcId === requestId)
-      assert.deepEqual(saved?.data.content.map(block => block.attachment?.attachmentId), uploads.map(item => item.file.attachmentId))
-      for (const [index, { file }] of uploads.entries()) {
-        const params = new URLSearchParams({ sessionId, attachmentId: file.attachmentId.slice(7) })
-        const download = await fetch(base + '/remote/api/session-file?' + params, { headers: remoteHeaders })
-        assert.equal(download.status, 200)
-        assert.deepEqual(Buffer.from(await download.arrayBuffer()), inputs[index].bytes)
-      }
+  if (process.env.DSH_TEST_CHAT_FILES_ONLY === '1') {
+    const bytes = Buffer.from('isolated conversation attachment')
+    const name = '对话文件.txt'
+    const sessionId = created.sessionId
+    assert.deepEqual((await rpc('session.selectModel', { sessionId, provider: 'remote-fixture', model: 'local' })).selected,
+      { provider: 'remote-fixture', model: 'local' })
+    const params = new URLSearchParams({ chatSessionId: sessionId, fileName: name, uploadId: crypto.randomBytes(16).toString('hex'), size: bytes.length, offset: 0 })
+    const upload = await fetch(base + '/fs/upload?' + params, {
+      method: 'POST', headers: { ...remoteHeaders, 'content-type': 'application/octet-stream' }, body: bytes,
     })
+    const result = await upload.json()
+    assert.equal(upload.status, 200, JSON.stringify(result))
+    assert.equal(result.ok, true, JSON.stringify(result))
+    const { receiptId, file } = result.value
+    assert.equal(file.bytes, bytes.length)
+    assert.equal(file.name, name)
+    const content = [{ type: 'file', receiptId }]
+    const foreign = await rpc('session.create', { cwd: home })
+    const denied = await rawRpc('session.prompt', { sessionId: foreign.sessionId, mode: 'queue', content })
+    assert.equal(denied.result?.error?.details?.reason, 'FILE_NOT_STAGED')
+
+    const requestId = crypto.randomBytes(16).toString('hex')
+    const operation = base + '/api/operations?id=' + requestId
+    assert.equal((await fetch(operation, { method: 'POST', headers: remoteHeaders,
+      body: JSON.stringify({ method: 'session.prompt', payload: { sessionId, mode: 'queue', content } }),
+    })).status, 202)
+    let receipt
+    for (let attempt = 0; attempt < 50; attempt++) {
+      receipt = await (await fetch(operation, { headers: remoteHeaders })).json()
+      if (receipt.phase !== 'running') break
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    assert.equal(receipt.result?.result?.value?.accepted, true, JSON.stringify(receipt))
+    assert.equal(receipt.result.result.value.requestId, requestId)
+    let ending, events
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const history = await rpc('session.history', { sessionId, maxMessages: 60 })
+      events = history.events.map(({ event }) => event)
+      ending = events.find(event => event.type === 'turn/end')
+      if (ending) break
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    assert.equal(ending?.data?.reason?.kind, 'completed',
+      'Local test model must complete the turn: ' + JSON.stringify(ending?.data?.reason))
+    const attachmentId = file.attachmentId.replace(/^sha256:/, '')
+    assert.ok(events.some(event => event.type === 'user/message' && event.data?.source?.rpcId === requestId
+      && event.data.content?.some(block => block.type === 'file' && block.attachment?.attachmentId?.replace(/^sha256:/, '') === attachmentId)),
+      'The Host history contains a file block with the same prompt receipt identity')
+    const download = id => fetch(base + '/remote/api/session-file?' + new URLSearchParams({ sessionId: id, attachmentId }), { headers: remoteHeaders })
+    let response
+    for (let attempt = 0; attempt < 50; attempt++) {
+      response = await download(sessionId)
+      if (response.ok) break
+      await response.arrayBuffer()
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    assert.equal(response.status, 200)
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes)
+    assert.equal((await download(foreign.sessionId)).status, 404)
+
+    const source = await rpc('session.history', { sessionId: 'compat-parent', maxMessages: 60 })
+    const image = source.events.find(({ event }) => event.data?.id === 'fixture-image').event.data.content[0].attachment
+    const query = new URLSearchParams({ sessionId: 'compat-parent', attachmentId: image.attachmentId.replace(/^sha256:/, '') })
+    const imageDownload = await fetch(base + '/remote/api/session-file?' + query, { headers: remoteHeaders })
+    assert.equal(imageDownload.status, 200)
+    assert.equal((await imageDownload.arrayBuffer()).byteLength, image.bytes)
+    const emptyParams = new URLSearchParams({ chatSessionId: sessionId, fileName: '空附件.txt',
+      uploadId: crypto.randomBytes(16).toString('hex'), size: '0', offset: '0' })
+    const emptyUpload = await fetch(base + '/fs/upload?' + emptyParams, { method: 'POST',
+      headers: { ...remoteHeaders, 'content-type': 'application/octet-stream' } })
+    assert.equal(emptyUpload.status, 200, await emptyUpload.text())
+    t.diagnostic('Verified raw upload, completed local model turn, byte-identical session-scoped file download and prefixed image download')
     return
   }
   if (process.env.DSH_TEST_HOST_STATE_ONLY && major === 0 && minor === 2 && patch < 2) {

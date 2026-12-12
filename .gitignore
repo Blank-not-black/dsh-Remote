@@ -20,6 +20,17 @@ SHA256SUMS-rc.txt
 packages/plugin/*.tgz
 harmonyos/local.properties
 
+# Local scratch output and tool state (never part of the project)
+tmp/
+.acl-repair/
+.agent-teams/
+.codegraph/
+.threadlight/
+.codex-attachments/
+.pnpm-store/
+/*.crt
+/*.key
+
 # Relay runtime credentials and ledgers. Public loopback TLS fixtures stay visible.
 relay/state/
 relay/invites/

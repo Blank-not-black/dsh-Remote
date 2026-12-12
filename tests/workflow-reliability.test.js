@@ -141,8 +141,8 @@ test('the protocol probe requires a successful dotted list before leaving modern
   let dotted = { status: 404, raw: '' }
   const context = vm.createContext({
     URL, AbortSignal, crypto, UPSTREAM: new URL('http://isolated'),
-    UPSTREAM_REQUEST_TIMEOUT_MS: 1000, UPSTREAM_API_FLAVOR_RECHECK_MS: 0,
-    upstreamApiFlavor: 'modern', upstreamApiFlavorProbe: null, upstreamApiFlavorCheckedAt: 0, upstreamApiFlavorChangedAt: 0,
+    UPSTREAM_REQUEST_TIMEOUT_MS: 1000, UPSTREAM_API_FLAVOR_RECHECK_MS: 0, UPSTREAM_FLAVOR_PROBE_MS: 8000,
+    upstreamApiFlavor: 'modern', upstreamApiAuthRejected: false, upstreamApiFlavorProbe: null, upstreamApiFlavorCheckedAt: 0, upstreamApiFlavorChangedAt: 0,
     callUpstreamRemote: async () => slash,
     forwardLegacyRpc: async () => dotted,
     parseRpcJson: raw => raw ? JSON.parse(raw) : null,
@@ -151,13 +151,14 @@ test('the protocol probe requires a successful dotted list before leaving modern
     scheduleCompatibleCollectorRestart() {},
   })
   vm.runInContext(source.slice(start, end), context)
-  assert.equal(await context.detectUpstreamApiFlavor(), 'modern')
+  assert.equal(await context.detectUpstreamApiFlavor(true), 'modern')
   slash = { status: 200, body: null }
-  assert.equal(await context.detectUpstreamApiFlavor(), 'modern')
+  assert.equal(await context.detectUpstreamApiFlavor(true), 'modern')
   dotted = { status: 200, raw: JSON.stringify(list) }
-  assert.equal(await context.detectUpstreamApiFlavor(), 'legacy')
+  assert.equal(await context.detectUpstreamApiFlavor(), 'modern', 'a normal RPC uses the confirmed protocol')
+  assert.equal(await context.detectUpstreamApiFlavor(true), 'legacy')
   slash = { status: 200, body: list }
-  assert.equal(await context.detectUpstreamApiFlavor(), 'modern')
+  assert.equal(await context.detectUpstreamApiFlavor(true), 'modern')
   assert.deepEqual(switches, ['legacy', 'modern'])
 })
 test('session creation receipts can be read after dropping the submit response',async t=>{
@@ -195,7 +196,7 @@ test('new epoch resets even when the restarted process sequence already passed t
 test('host lifecycle delivery IDs match WS and poll and do not confuse a reused upstream RPC ID with an event',()=>{
   const buffers={mux:[],host:[]},broadcasts=[]
   const context=vm.createContext({Buffer,EVENT_BUFFER_MAX_BYTES:8*1024*1024,EVENT_STREAM_EPOCH:'process-epoch',EVENT_BUFFER_MAX:1000,eventBuffers:buffers,eventNextSeq:{mux:1,host:1},eventCollectorState:{host:{}},
-    truncateEventValue:value=>JSON.parse(JSON.stringify(value)),offerHarmonyPush(){},rememberCollectorReplay(){},broadcastCollectorFrame:(kind,raw)=>broadcasts.push(JSON.parse(raw)),flushEventPollWaiters(){}})
+    truncateEventValue:value=>JSON.parse(JSON.stringify(value)),offerHarmonyPush(){},rememberCollectorReplay(){},broadcastCollectorFrame:(kind,raw)=>broadcasts.push(JSON.parse(raw)),fanOutEventStream(){},flushEventPollWaiters(){}})
   const start=source.indexOf('function pushEvent('),end=source.indexOf('\nfunction eventPollPayload(',start)
   vm.runInContext(source.slice(start,end),context)
   context.pushEvent('host',{rpcId:'shared-stream',remoteEventId:'untrusted',payload:{type:'host/session-status',sessionId:'S',running:true}})

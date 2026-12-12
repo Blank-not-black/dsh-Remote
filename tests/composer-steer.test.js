@@ -22,8 +22,8 @@ function setup() {
     return elements.get(id)
   }
   const state = {server:'A', current:'s1', byId:new Map([['s1',{running:true}]]), queues:{}, pendingPrompts:new Set(),sessionActivity:new Set(),composerImages:[]}
-  const context = vm.createContext({state,$,window:{},LS:{get:(k,d)=>settings.get(k)??d}, t:k=>k,
-    captureConnection:()=>{const server=state.server;return {server,valid:()=>state.server===server}},
+  const context = vm.createContext({state,$,window:{},connectionGeneration:0,LS:{get:(k,d)=>settings.get(k)??d}, t:k=>k,
+    captureConnection:()=>{const server=state.server,generation=context.connectionGeneration;return {server,valid:()=>context.connectionGeneration===generation}},
     location:{href:'https://app.example/',host:'app.example'},URL,
     setTimeout(fn,ms){const id=++timerId;timers.set(id,{fn,ms});return id}, clearTimeout:id=>timers.delete(id),
     toast:(...x)=>notices.push(x),setSessionRecovery(){},noteSessionTurnTime(){},renderSessions(){},autosize(){},authFailure(){},
@@ -31,6 +31,11 @@ function setup() {
     rpc:async(method,payload)=>{calls.push({method,payload});return {accepted:true}},
     safeRpc:async(method,payload)=>{calls.push({method,payload});return {accepted:true}},
     bytesToBase64:bytes=>Buffer.from(bytes).toString('base64'),
+  })
+  let server = state.server
+  Object.defineProperty(state, 'server', {
+    get: () => server,
+    set: next => { if (server !== next) { server = next; context.connectionGeneration++ } },
   })
   const helperCode=source.slice(source.indexOf('function operationPendingHost('),source.indexOf('async function safeRpc(',source.indexOf('function operationPendingHost(')))
   vm.runInContext(helperCode+code+';this.api={composerSendMode,sendMessage,sendSessionContent,submitSteer,bindComposerSend,renderComposerSend};',context)
@@ -114,7 +119,7 @@ test('插队不执行斜杠命令；附件准备期间切换服务器不发送�
   assert.equal(h.calls.length,0)
   const d=deferred(),file={type:'image/png',name:'x.png',arrayBuffer:()=>d.promise}
   const send=h.sendSessionContent('image',[{file}],'steer');await tick()
-  h.state.server='B';d.resolve(new ArrayBuffer(1));assert.equal(await send,false)
+  h.state.server='B';h.state.server='A';d.resolve(new ArrayBuffer(1));assert.equal(await send,false)
   assert.equal(h.calls.length,0)
 })
 

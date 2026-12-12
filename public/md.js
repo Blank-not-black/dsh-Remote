@@ -3,6 +3,7 @@
  * 安全: 先 HTML 转义再转标记; 链接仅允许 http/https, 其余保留为纯文本。
  * 支持: 代码块 / 行内代码 / #~### 标题 / **粗体** / *斜体* / - 无序列表 /
  *       1. 有序列表 / > 引用 / GFM 表格 / [text](url) 链接 / 换行。
+ *       常用 LaTeX 行内与独立公式，使用原生 MathML。
  * 同时支持浏览器全局 window.mdToHtml 与 Node CommonJS module.exports。
  */
 (function (root, factory) {
@@ -26,6 +27,206 @@
   function decodeEntities(s) {
     const entities = { '&amp;': '&', '&quot;': '"', '&#39;': "'", '&lt;': '<', '&gt;': '>' }
     return String(s).replace(/&(?:amp|quot|lt|gt|#39);/g, entity => entities[entity])
+  }
+
+
+  const maxMathLength = 4096
+  const mathSymbols = new Map(Object.entries({
+    alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', theta: 'θ', lambda: 'λ',
+    mu: 'μ', pi: 'π', rho: 'ρ', sigma: 'σ', phi: 'φ', omega: 'ω',
+    Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Pi: 'Π', Sigma: 'Σ', Phi: 'Φ', Omega: 'Ω',
+    times: '×', cdot: '⋅', div: '÷', pm: '±', le: '≤', leq: '≤', ge: '≥', geq: '≥',
+    ne: '≠', neq: '≠', approx: '≈', to: '→', in: '∈', notin: '∉', infty: '∞',
+    partial: '∂', sum: '∑', prod: '∏', int: '∫', ldots: '…', cdots: '⋯'
+  }))
+  const mathSpaces = new Map([['\\,', '0.167em'], ['\\:', '0.222em'], ['\\;', '0.278em'],
+    ['\\ ', '0.333em'], ['\\quad', '1em'], ['\\qquad', '2em']])
+  const mathFences = new Map([['\\{', '{'], ['\\}', '}'], ['\\langle', '⟨'], ['\\rangle', '⟩'],
+    ['\\lvert', '|'], ['\\rvert', '|'], ['\\vert', '|'], ['\\|', '‖']])
+  const mathSets = new Map(Object.entries({ C: 'ℂ', H: 'ℍ', N: 'ℕ', P: 'ℙ', Q: 'ℚ', R: 'ℝ', Z: 'ℤ' }))
+
+  // A bounded TeX subset. Only fixed MathML elements and escaped token text become markup.
+  function mathMarkup(source) {
+    if (source.length > maxMathLength || !source.trim()) return null
+    const tokens = decodeEntities(source).match(/\\(?:[A-Za-z]+|[\s\S])|\s+|[\s\S]/gu)
+    const invalid = new Error('Unsupported math expression')
+    let i = 0
+    const element = (tag, text) => '<' + tag + '>' + text + '</' + tag + '>'
+    const peek = () => {
+      while (tokens[i] && /^\s/.test(tokens[i])) i++
+      return tokens[i]
+    }
+    const take = () => { const token = peek(); i++; return token }
+
+    function fence() {
+      const token = take()
+      if (token === '.') return ''
+      const symbol = mathFences.get(token) || token
+      if (!symbol || !'()[]{}|‖⟨⟩'.includes(symbol)) throw invalid
+      return '<mo stretchy="true">' + symbol + '</mo>'
+    }
+
+    function atom(depth, single) {
+      if (depth >= 32) throw invalid
+      const token = take()
+      if (!token) throw invalid
+      if (token === '{') return element('mrow', row(depth + 1, '}'))
+      if (token === '\\frac' || token === '\\dfrac' || token === '\\tfrac') {
+        const style = token === '\\frac' ? '' : ' displaystyle="' + (token === '\\dfrac') + '"'
+        return '<mfrac' + style + '>' + atom(depth + 1, true) + atom(depth + 1, true) + '</mfrac>'
+      }
+      if (token === '\\sqrt') {
+        if (peek() !== '[') return element('msqrt', atom(depth + 1, true))
+        take()
+        const index = row(depth + 1, ']')
+        return element('mroot', atom(depth + 1, true) + element('mrow', index))
+      }
+      if (token === '\\left') {
+        const left = fence()
+        return element('mrow', left + row(depth + 1, '\\right') + fence())
+      }
+      if (token === '\\mathbb') {
+        const grouped = peek() === '{'
+        if (grouped) take()
+        const symbol = mathSets.get(take())
+        if (!symbol || (grouped && take() !== '}')) throw invalid
+        return element('mi', symbol)
+      }
+      if (/^\\(?:sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan|log|ln|exp|lim|min|max)$/.test(token)) {
+        return '<mi mathvariant="normal">' + token.slice(1) + '</mi>'
+      }
+      const symbol = mathSymbols.get(token.slice(1))
+      if (token.startsWith('\\') && symbol) return element(/^\p{L}$/u.test(symbol) ? 'mi' : 'mo', symbol)
+      const space = mathSpaces.get(token)
+      if (space) return '<mspace width="' + space + '"></mspace>'
+      if (/^\d$/.test(token)) {
+        let number = token
+        if (!single) {
+          while (/^\d$/.test(tokens[i] || '') || (tokens[i] === '.' && /^\d$/.test(tokens[i + 1] || '') && !number.includes('.'))) {
+            number += tokens[i++]
+          }
+        }
+        return element('mn', number)
+      }
+      if (/^\p{L}$/u.test(token)) return element('mi', token)
+      if (/^[+\-=<>*.,:;!?/()[\]|&%]$/.test(token)) return element('mo', escapeHtml(token === '-' ? '−' : token))
+      if (/^\\[{}$%&_#]$/.test(token)) return element('mo', escapeHtml(token[1]))
+      if (token === '\\|') return element('mo', '‖')
+      throw invalid
+    }
+
+    function row(depth, end) {
+      let html = ''
+      while (peek() && peek() !== end) {
+        const base = atom(depth, false)
+        let sub = '', sup = ''
+        while (peek() === '_' || peek() === '^') {
+          const marker = take()
+          if (marker === '_' && !sub) sub = atom(depth + 1, true)
+          else if (marker === '^' && !sup) sup = atom(depth + 1, true)
+          else throw invalid
+        }
+        const tag = sub ? (sup ? 'msubsup' : 'msub') : 'msup'
+        html += sub || sup ? element(tag, base + sub + sup) : base
+      }
+      if (end && take() !== end) throw invalid
+      return html
+    }
+
+    try { return element('mrow', row(0)) } catch (error) {
+      if (error !== invalid) throw error
+      return null
+    }
+  }
+
+  let browserMath
+  function supportsMath() {
+    if (typeof document === 'undefined') return true
+    if (browserMath !== undefined) return browserMath
+    if (!document.body) return false
+    const namespace = 'http://www.w3.org/1998/Math/MathML'
+    const math = document.createElementNS(namespace, 'math')
+    const space = document.createElementNS(namespace, 'mspace')
+    space.setAttribute('width', '23px')
+    math.setAttribute('style', 'position:absolute;visibility:hidden')
+    math.appendChild(space)
+    document.body.appendChild(math)
+    browserMath = space.getBoundingClientRect().width > 0
+    math.remove()
+    return browserMath
+  }
+
+  const displayPlaceholder = /^\u0000DISPLAY\d+\u0000$/
+  function protectMath(text) {
+    const snippets = []
+    if (!/[$\\\u0000]/.test(text)) return { text, snippets }
+    // A NUL in the input is never an internal placeholder.
+    const lines = text.replace(/\u0000/g, '&#0;').split('\n')
+    const blocks = new Map()
+    let start = -1, close
+    for (let i = 0; i < lines.length; i++) {
+      const marker = lines[i].trim()
+      if (start >= 0 && marker === close) {
+        blocks.set(start, i)
+        start = -1
+      } else if (marker === '$$' || marker === '\\[') {
+        start = i
+        close = marker === '$$' ? '$$' : '\\]'
+      }
+    }
+
+    function save(source, original, display) {
+      const markup = mathMarkup(source)
+      const math = markup && supportsMath() ? '<math' + (display ? ' display="block"' : '') + '>' + markup + '</math>' : null
+      const html = math || original
+      snippets.push(display ? '<div class="md-math-block">' + html + '</div>' : html)
+      return '\u0000' + (display ? 'DISPLAY' : 'MATH') + (snippets.length - 1) + '\u0000'
+    }
+
+    function protectInline(line) {
+      // Inline code and link/image destinations take precedence over math delimiters.
+      const inlineTokens = /`[^`]+`|!?\[[^[\]\n]*\]\([^) \n]*(?: [^)\n]*)?\)|\\[()]|\\[\s\S]|\$+/g
+      let out = '', cursor = 0, opener
+      for (const match of line.matchAll(inlineTokens)) {
+        const marker = match[0]
+        const at = match.index
+        if (opener && ((marker === '\\)' && opener.marker === '\\(')
+          || (marker === '$' && opener.marker === '$' && !/\s/.test(line[at - 1]) && !/\d/.test(line[at + 1] || '')))) {
+          const end = at + marker.length
+          out += line.slice(cursor, opener.at) + save(line.slice(opener.at + opener.marker.length, at), line.slice(opener.at, end), false)
+          cursor = end
+          opener = null
+        } else if (marker === '\\(' || (marker === '$' && at + 1 < line.length && !/\s/.test(line[at + 1]))) {
+          opener = { marker, at }
+        } else if (!marker.startsWith('\\') || marker === '\\)') {
+          opener = null
+        }
+      }
+      return out + line.slice(cursor)
+    }
+
+    const protectedLines = []
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]
+      const block = line.match(/^([ \t]*)(\$\$(?!\$)|\\\[)(.*)$/)
+      if (block) {
+        const end = blocks.get(i)
+        const delimiter = block[2] === '$$' ? '$$' : '\\]'
+        const after = block[3].trimEnd()
+        if (end !== undefined) {
+          const original = lines.slice(i, end + 1).join('\n').trim()
+          protectedLines.push(block[1] + save(lines.slice(i + 1, end).join('\n'), original.replace(/\n/g, '<br>'), true))
+          i = end
+          continue
+        }
+        if (after.endsWith(delimiter)) {
+          protectedLines.push(block[1] + save(after.slice(0, -delimiter.length), line.trim(), true))
+          continue
+        }
+      }
+      protectedLines.push(protectInline(line))
+    }
+    return { text: protectedLines.join('\n'), snippets }
   }
 
   let imageLabel = '图片'
@@ -216,7 +417,7 @@
           content.push(current.slice(marker.offset))
         } else {
           // Unindented continuation text is allowed until a new block starts.
-          if (listMarker(current) || /^(?:#{1,3}\s|&gt;)/.test(current) || tableAt(lines, i)) break
+          if (listMarker(current) || /^(?:#{1,3}\s|&gt;)/.test(current) || displayPlaceholder.test(current.trim()) || tableAt(lines, i)) break
           content.push(current)
         }
         i++
@@ -242,6 +443,7 @@
       var line = lines[i]
       var t = line.trim()
       if (!t) { i++; continue }
+      if (displayPlaceholder.test(t)) { html += t; i++; continue }
       var h = line.match(/^(#{1,3})\s+(.*)$/)
       if (h) {
         var level = h[1].length
@@ -271,7 +473,7 @@
       while (i < lines.length) {
         var cur = lines[i]
         var ct = cur.trim()
-        if (!ct) break
+        if (!ct || displayPlaceholder.test(ct)) break
         if (/^(#{1,3})\s+/.test(cur) || /^&gt;\s?/.test(cur) || (depth < 32 && listMarker(cur))) break
         para.push(inline(cur, fileLinks, imageHosts))
         i++
@@ -336,14 +538,17 @@
         // A language header belongs to the fence, not to the copied source.
         out += codeHtml(code, options, part.info.split(/\s+/)[0])
       } else {
-        var escaped = escapeHtml(part.text)
-        out += renderLines(escaped.split('\n').map(function (line) {
+        const protectedMath = protectMath(escapeHtml(part.text))
+        const html = renderLines(protectedMath.text.split('\n').map(function (line) {
           return line.replace(/^[ \t]+/, function (indent) {
             var spaces = ''
             for (var j = 0; j < indent.length; j++) spaces += indent[j] === '\t' ? ' '.repeat(4 - spaces.length % 4) : ' '
             return spaces
           })
         }), options?.fileLinks === true, options?.imageHosts)
+        // Placeholders only expand in text, never inside generated attributes.
+        out += protectedMath.snippets.length ? html.replace(/<[^>]*>|\u0000(?:MATH|DISPLAY)(\d+)\u0000/g,
+          (match, index) => index === undefined ? match : protectedMath.snippets[Number(index)]) : html
       }
     }
     return out

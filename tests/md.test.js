@@ -120,3 +120,69 @@ test('mdToHtml: list markers support indentation and nested content stays escape
   assert.ok(!html.includes('href="javascript:'))
   assert.ok(mdToHtml('- parent\n\t- child').includes('<ul><li>child</li></ul>'))
 })
+
+
+test('renders the mobile parabola example as inline and display MathML', () => {
+  const source = String.raw`已知抛物线 $C:\ y^2=2px\ (p>0)$，焦点 $F\left(\dfrac p2,0\right)$。
+$$\frac{1}{|AF|}+\frac{1}{|BF|}=\frac{2}{p}.$$
+直线 $l:\ x=my+\frac p2,\qquad m\in\mathbb R$。`
+  const html = mdToHtml(source)
+  assert.match(html, /<math><mrow>.*<msup><mi>y<\/mi><mn>2<\/mn><\/msup>/)
+  assert.match(html, /<mfrac displaystyle="true"><mi>p<\/mi><mn>2<\/mn><\/mfrac>/)
+  assert.match(html, /<div class="md-math-block"><math display="block">/)
+  assert.match(html, /<mfrac><mrow><mn>1<\/mn><\/mrow><mrow><mo>\|<\/mo><mi>A<\/mi><mi>F<\/mi><mo>\|<\/mo>/)
+  assert.match(html, /<mo>∈<\/mo><mi>ℝ<\/mi>/)
+  assert.doesNotMatch(html, /\$|\\frac/)
+  const plugin = boundedRenderer({ browser: true, filename: require.resolve('../packages/plugin/public/md.js') })
+  assert.strictEqual(plugin(source), html)
+})
+
+test('math delimiters work in Markdown paragraphs, tables and multiline display blocks', () => {
+  const source = [
+    String.raw`**大小 \(x_{i}^{2}<\sqrt[3]{8}\)**`,
+    '',
+    '| symbol | value |',
+    '| --- | --- |',
+    '| $x$ | $|x|$ |',
+    '',
+    String.raw`\[`, String.raw`\frac{a}{b}`, String.raw`\]`,
+    '$$', String.raw`a^2+b^2=c^2`, '$$',
+    '# after'
+  ].join('\n')
+  const html = mdToHtml(source)
+  assert.match(html, /<strong>大小 <math>.*<msubsup>.*<mo>&lt;<\/mo><mroot>/)
+  assert.match(html, /<td><math>.*<mo>\|<\/mo><mi>x<\/mi><mo>\|<\/mo>.*<\/td>/)
+  assert.strictEqual((html.match(/<math display="block">/g) || []).length, 2)
+  assert.match(html, /<h1>after<\/h1>/)
+  assert.strictEqual(mdToHtml(source.replace(/\n/g, '\r\n')), html)
+})
+
+test('keeps code, prices, URLs and unsupported or unfinished formulas readable', () => {
+  const source = [
+    'Price $5 and $10. Inline `$x$`',
+    String.raw`Escaped \$x and $y$.`,
+    '[link](https://example.com/$x$/file)',
+    '```', '$x$', '```',
+    String.raw`$\unknown{<script>x</script>}$ and $\frac{x$`,
+    '$$', String.raw`\frac{1}{`
+  ].join('\n')
+  const html = mdToHtml(source)
+  assert.match(html, /Price \$5 and \$10\. Inline <code>\$x\$<\/code>/)
+  assert.match(html, /Escaped \\\$x and <math>/)
+  assert.match(html, /href="https:\/\/example\.com\/\$x\$\/file"/)
+  assert.match(html, /<pre><code>\$x\$<\/code><\/pre>/)
+  assert.ok(html.includes(String.raw`$\unknown{&lt;script&gt;x&lt;/script&gt;}$ and $\frac{x$`))
+  assert.ok(html.includes(String.raw`$$<br>\frac{1}{`))
+  assert.doesNotMatch(html, /<script>/)
+  assert.strictEqual((html.match(/<math>/g) || []).length, 1)
+})
+
+test('deep and oversized formulas keep their source and the next block', () => {
+  const render = boundedRenderer()
+  for (const formula of ['{'.repeat(40) + 'x' + '}'.repeat(40), 'x'.repeat(4200)]) {
+    const html = render('$$' + formula + '$$\n# after')
+    assert.ok(html.includes(formula))
+    assert.doesNotMatch(html, /<math/)
+    assert.match(html, /<h1>after<\/h1>/)
+  }
+})

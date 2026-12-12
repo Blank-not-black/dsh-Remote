@@ -108,6 +108,11 @@
     pending.set(key,job)
     try{return await job}finally{if(pending.get(key)===job)pending.delete(key)}
   }
+  // Drop one cached image (e.g. an undecodable blob) so the next load fetches it again.
+  async function drop(scope,id){
+    if(!scope||!id)return false
+    return transaction('readwrite',(store,result)=>{store.delete(keyOf(scope,id));result(true)},false)
+  }
   async function clear(scope){
     if(scope===undefined){epoch++;pending.clear();scopeEpoch.clear()}
     else{scopeEpoch.set(scope,(scopeEpoch.get(scope)||0)+1);for(const key of pending.keys())if(JSON.parse(key)[0]===scope)pending.delete(key)}
@@ -137,5 +142,5 @@
       }
     },{available:false,count:0,bytes:0,limitBytes:LIMIT})
   }
-  root.DshImageCache={load,clear,stats,limitBytes:LIMIT,itemLimitBytes:ITEM_LIMIT}
+  root.DshImageCache={load,clear,drop,stats,limitBytes:LIMIT,itemLimitBytes:ITEM_LIMIT}
 })(typeof window==='undefined'?globalThis:window)

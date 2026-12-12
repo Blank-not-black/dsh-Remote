@@ -63,7 +63,7 @@ function fixture(lang = 'zh', fetchImpl) {
     listeners: {},
   }
   const URL = { createObjectURL: () => 'blob:image' }
-  const c = vm.createContext({ window: { document, I18N: { lang }, requestAnimationFrame: fn => fn(), fetch: fetchImpl, URL }, document, I18N: { lang }, requestAnimationFrame: fn => fn(), fetch: fetchImpl, URL, console, JSON })
+  const c = vm.createContext({ window: { document, I18N: { lang }, requestAnimationFrame: fn => fn(), fetch: fetchImpl, URL, setTimeout, clearTimeout }, document, I18N: { lang }, requestAnimationFrame: fn => fn(), fetch: fetchImpl, URL, setTimeout, clearTimeout, console, JSON })
   c.window.document = document
   vm.runInContext(read('public/image-preview.js'), c)
   const api = c.window.DshImagePreview
@@ -156,7 +156,67 @@ test('a failed local image request shows a readable error instead of a download 
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(button.classList.contains('is-error'), true)
   assert.equal(button.classList.contains('is-loading'), false)
-  assert.equal(status.textContent, '图片无法加载')
+  assert.match(status.textContent, /失败/)
+  assert.match(status.textContent, /点击重试/)
+  assert.equal(button.getAttribute('title'), 'HTTP 404')
+})
+
+test('a transient image failure retries by itself before reporting an error', async () => {
+  let calls = 0
+  const h = fixture('zh', async () => {
+    calls++
+    if (calls === 1) throw new TypeError('Failed to fetch')
+    return { ok: true, blob: async () => ({ size: 4, type: 'image/png' }) }
+  })
+  const { button } = pathButton()
+  h.api.configure({ resolvePath: () => 'http://host/fs/file?path=x' })
+  h.api.hydrate({ querySelectorAll: () => [button] })
+  // The first automatic retry waits 800ms by design.
+  await new Promise(resolve => setTimeout(resolve, 1300))
+  assert.equal(button.dataset.chatImageLoaded, '1')
+  assert.equal(calls, 2)
+  assert.equal(button.classList.contains('is-error'), false)
+})
+
+test('a failed image placeholder loads again when tapped', async () => {
+  let calls = 0
+  const h = fixture('zh', async () => {
+    calls++
+    return calls === 1 ? { ok: false, status: 404 } : { ok: true, blob: async () => ({ size: 4, type: 'image/png' }) }
+  })
+  const { button } = pathButton()
+  button.matches = '[data-chat-image]'
+  h.api.configure({ resolvePath: () => 'http://host/fs/file?path=x' })
+  h.api.hydrate({ querySelectorAll: () => [button] })
+  await until(() => button.classList.contains('is-error'))
+  assert.equal(button.dataset.chatImageLoading, undefined)
+  h.document.fire('click', { target: button })
+  await until(() => button.dataset.chatImageLoaded === '1')
+  assert.equal(calls, 2)
+  assert.equal(button.classList.contains('is-error'), false)
+  assert.equal(button.children[0].src, 'blob:image')
+})
+
+test('a streamed image reports download progress before it paints', async () => {
+  let releaseSecondRead
+  const h = fixture('zh', async () => {
+    const remaining = [new Uint8Array([1, 2, 3, 4])]
+    const reader = { read: async () => {
+      if (remaining.length) return { done: false, value: remaining.shift() }
+      await new Promise(resolve => { releaseSecondRead = resolve })
+      return { done: true }
+    } }
+    return { ok: true, status: 200, body: { getReader: () => reader }, headers: { get: key => key === 'content-length' ? '8' : key === 'content-type' ? 'image/png' : null } }
+  })
+  h.window.Blob = Blob
+  const { button, status } = pathButton()
+  h.api.configure({ resolvePath: () => 'http://host/fs/file?path=x' })
+  h.api.hydrate({ querySelectorAll: () => [button] })
+  await until(() => button.dataset.chatImageProgress === '50')
+  assert.match(status.textContent, /50%/)
+  releaseSecondRead()
+  await until(() => button.dataset.chatImageLoaded === '1')
+  assert.equal(button.dataset.chatImageProgress, undefined)
 })
 
 test('hydration is a no-op until the host supplies a path resolver', () => {
@@ -216,7 +276,8 @@ test('attachment images reject mismatched identities and unsupported content typ
     Object.assign(button.dataset, { chatImageAttachment: 'a'.repeat(64), chatImageSession: 'S' })
     h.api.configure({ resolveAttachment: async () => ({ attachment: ref, data: 'AAAA' }) })
     h.api.hydrate({ querySelectorAll: selector => selector.includes('attachment') ? [button] : [] })
-    await new Promise(resolve => setImmediate(resolve)); assert.equal(status.textContent, '图片无法加载'); assert.equal(button.classList.contains('is-error'), true)
+    await new Promise(resolve => setImmediate(resolve)); assert.match(status.textContent, /点击重试/); assert.equal(button.classList.contains('is-error'), true)
+    assert.equal(button.getAttribute('title'), 'invalid image attachment')
   }
 })
 

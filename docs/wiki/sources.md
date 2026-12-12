@@ -12,7 +12,7 @@
 | 历史、错误归属、发送回执 | `public/history.js`、`public/app.js`、`public/desktop/desktop.js`、`public/operations.js` | `tests/history-ui.test.js`、`tests/history-load-recovery.test.js`、`tests/receipt-errors.test.js` |
 | 插件清单与事务 | `packages/plugin/plugin-center.mjs`、`plugin-transaction.mjs`、`market.mjs`，`public/plugin-center.js` | `tests/plugin-center.test.js`、`tests/plugin-center-ui.test.js`、`tests/plugin-transaction.test.js`、`docs/plugin-center.md` |
 | 文件与上传 | `gateway.js`、`public/app.js`、`public/chat-files.js` | `tests/windows-files.test.js`、`tests/windows-gateway.test.js`、`tests/upload-ui.test.js` |
-| 模型、权限、审批、子代理 | `public/permission-presets.js`、`approval-records.js`、`subagents.js`，网关协议适配 | `tests/permission-presets-ui.test.js`、`tests/approval-records-ui.test.js`、`docs/subagent-viewing.md` |
+| 模型、权限、审批、子代理 | `public/permission-presets.js`、`approval-records.js`、`subagents.js`，网关协议适配 | `tests/permission-presets-ui.test.js`、`tests/approval-records-ui.test.js`、`docs/usage.md` |
 | Android 后台与峰谷 | `android/app/src/main/java/com/dshremote/app/`，`packages/plugin/peak-reminders.mjs` | `tests/android-background.test.js`、`tests/peak-reminders.test.js`、`docs/peak-reminders-and-issue18.md` |
 | 诊断入口与本地日志 | `public/doctor.js`、`diagnostics.js`，`packages/plugin/doctor-target.mjs`、`doctor-skill.mjs` | `tests/doctor.test.js`、`tests/doctor-entry.test.js`、`tests/client-diagnostics.test.js` |
 | 版本、构建与分发 | `scripts/android-version.mjs`、`scripts/release.mjs`、`scripts/sync-plugin.mjs` | `tests/android-version.test.js`、`tests/release.test.js`、`docs/release.md` |

@@ -22,6 +22,11 @@
     if(entries[low]?.seq===entry.seq)entries[low]=entry
     else entries.splice(low,0,entry)
   }
+  function activityGroupKey(entry) {
+    const group = entry?.view?.activityGroup
+    return group && globalThis.DshActivity?.groupKey?.(group)
+  }
+
   class HistoryView {
     constructor(box, options) {
       this.box=box; this.options=options; this.entries=[]; this.start=0; this.end=0; this.nodes=new Map(); this.disclosures=new Map(); this.reading=false; this.suppress=false; this.frame=0; this.pendingOlder=false
@@ -60,7 +65,7 @@
         if(node.hidden)continue
         const row=node.getBoundingClientRect()
         if(row.bottom<bounds.top+1)continue
-        const anchor={seq:Number(node.dataset.historySeq),top:row.top,scrollTop:box.scrollTop}
+        const anchor={seq:Number(node.dataset.historySeq),node,top:row.top,scrollTop:box.scrollTop}
         // Within a tall group, use the visible tool/reasoning heading as the anchor.
         for(const summary of node.querySelectorAll('details[data-activity-key] > summary')){
           const rect=summary.getBoundingClientRect()
@@ -90,24 +95,37 @@
       // Real position wins over the intent flag: never snap a reader back to the tail just
       // because a layout scroll cleared `reading` while new content arrived.
       const wasAtBottom=this.atBottom
-      const anchor=this.anchor(), oldStart=this.entries[this.start]?.seq, oldEnd=this.entries[Math.max(this.start,this.end-1)]?.seq
+      const anchor=this.anchor(), oldStart=this.entries[this.start], oldEnd=this.entries[Math.max(this.start,this.end-1)]
+      const anchoredEntry=anchor && this.entries.find(entry=>entry.seq===anchor.seq)
+      const positionOf = old => {
+        if (!old) return -1
+        const key = activityGroupKey(old)
+        return key ? entries.findIndex(entry => activityGroupKey(entry) === key) : entries.findIndex(entry => entry.seq === old.seq)
+      }
       this.entries=entries.slice(); this.hasMore=hasMore; this.loading=loading
       if(reset || !this.end){this.end=entries.length;this.start=Math.max(0,this.end-WINDOW_SIZE);this.reading=false}
       else if(!this.reading && this.end>=this.previousLength){
         this.end=entries.length;this.start=Math.max(0,this.end-WINDOW_SIZE)
         // Appending to a full window must not evict its visible anchor.
         if(!wasAtBottom&&anchor){
-          const position=entries.findIndex(entry=>entry.seq===anchor.seq)
+          const position=positionOf(anchoredEntry)
           if(position>=0&&position<this.start){
-            this.start=Math.max(0,entries.findIndex(entry=>entry.seq===oldStart))
+            this.start=Math.max(0,positionOf(oldStart))
             this.reading=true
           }
         }
       }
       else {
-        let start=entries.findIndex(e=>e.seq===oldStart),end=entries.findIndex(e=>e.seq===oldEnd)
-        if(start<0)start=anchor?entries.findIndex(e=>e.seq===anchor.seq):0
-        this.start=Math.max(0,start-(this.pendingOlder?WINDOW_STEP:0));this.end=Math.min(entries.length,Math.max(this.start+1,end+1,this.start+Math.min(WINDOW_SIZE,oldWidth)))
+        let start=positionOf(oldStart),end=positionOf(oldEnd)
+        if(start<0)start=positionOf(anchoredEntry)
+        this.start=Math.max(0,start-(this.pendingOlder?WINDOW_STEP:0))
+        // A completed turn can add a summary ahead of the open live row. Keep the
+        // row in the window when both it and the viewport anchor still fit.
+        const startToKeepEnd = end + 1 - WINDOW_SIZE
+        if (!this.pendingOlder && startToKeepEnd > this.start && activityGroupKey(oldEnd) && positionOf(anchoredEntry) >= startToKeepEnd) {
+          this.start = startToKeepEnd
+        }
+        this.end=Math.min(entries.length,Math.max(this.start+1,end+1,this.start+Math.min(WINDOW_SIZE,oldWidth)))
       }
       this.previousLength=entries.length
       this.emptyLabel=emptyLabel
@@ -153,6 +171,8 @@
       let changed=rangeKey!==this.lastRange || this.live.innerHTML!==this.liveHtml
       this.lastRange=rangeKey
       this.renderErrors=0
+      const previousGroups = new Map()
+      for (const cached of this.nodes.values()) if (cached.groupKey) previousGroups.set(cached.groupKey, cached)
       for(const entry of slice) {
         // Hidden events render an empty string; keeping their node would leave dead gaps.
         let key=null,cached=this.nodes.get(entry.seq),html,failed=false
@@ -161,7 +181,28 @@
         if(key!=null&&cached?.key===key){desired.push(cached.node);continue}
         try{html=this.options.html(entry);if(key==null)key=signature(entry)}catch(error){failed=true;this.renderErrors++;key='render-error';globalThis.DshDiagnostics?.record('history.row',{phase:'failed',...globalThis.DshDiagnostics.errorFacts(error),category:'render'})}
         if(!html&&!failed){if(this.nodes.delete(entry.seq))changed=true;continue}
-        if(!cached || cached.key!==key){changed=true;const node=document.createElement('div');node.className='history-entry';node.dataset.historySeq=String(entry.seq);if(failed)node.textContent=this.options.errorLabel?.()||'This message could not be displayed. Retry loading history.';else{node.innerHTML=html;this.restoreDisclosures(node)}cached={key,node};this.nodes.set(entry.seq,cached)}
+        if (!cached || cached.key !== key) {
+          changed = true
+          let node = document.createElement('div')
+          node.className = 'history-entry'
+          const group = entry.view?.activityGroup
+          const groupKey = !failed && activityGroupKey(entry)
+          if (failed) node.textContent = this.options.errorLabel?.() || 'This message could not be displayed. Retry loading history.'
+          else {
+            node.innerHTML = html
+            const previous = groupKey && previousGroups.get(groupKey)
+            if (previous) {
+              // The live row can receive a durable sequence when the final message arrives.
+              globalThis.DshActivity.updateGroup(previous.node.firstElementChild, node.firstElementChild, previous.group, group)
+              node = previous.node
+              previousGroups.delete(groupKey)
+            }
+            this.restoreDisclosures(node)
+          }
+          node.dataset.historySeq = String(entry.seq)
+          cached = { key, node, groupKey, group }
+          this.nodes.set(entry.seq, cached)
+        }
         desired.push(cached.node)
       }
       this.more.hidden=this.start===0&&!this.hasMore
@@ -180,7 +221,7 @@
       if(this.live.parentNode!==box)box.append(this.live)
       if(bottom)box.scrollTop=box.scrollHeight
       else if(anchor){
-        const current=this.nodes.get(anchor.seq)?.node
+        const current=anchor.node?.parentNode===box ? anchor.node : this.nodes.get(anchor.seq)?.node
         let summary
         if(anchor.activity){
           for(const heading of (current||box).querySelectorAll('details[data-activity-key] > summary')){
@@ -230,6 +271,12 @@
     }
     reset() {cancelAnimationFrame(this.frame);cancelAnimationFrame(this.releaseFrame);this.frame=0;this.entries=[];this.start=this.end=this.previousLength=0;this.lastRange='';this.nodes.clear();this.disclosures.clear();this.reading=false;this.pendingOlder=false;this.suppress=false;this.intentUntil=0;this.pendingLive='';this.pending=null;this.paused=false;this.lastScrollTop=0;this.box.replaceChildren()}
   }
+  const HISTORY_BYTES = 32 * 1024 * 1024
+  const FALLBACK_HISTORY_BYTES = 2_500_000
+  const HISTORY_ENTRIES = 80
+  const historyRowKey = /^historyCacheV2:[a-f0-9]{64}:session:/
+  const storedBytes = (text) => typeof TextEncoder === 'function' ? new TextEncoder().encode(text).length : text.length * 2
+
   let cacheEpoch=0
   let database
   function openDatabase() {
@@ -239,8 +286,14 @@
       let request,settled=false
       const done=db=>{if(settled){db?.close();return}settled=true;clearTimeout(timer);resolve(db)}
       const timer=setTimeout(()=>done(null),1500)
-      try{request=indexedDB.open('dshRemoteHistoryV1',1)}catch{done(null);return}
-      request.onupgradeneeded=()=>{const store=request.result.createObjectStore('history',{keyPath:'key'});store.createIndex('scopeTime',['scope','updatedAt'])}
+      try{request=indexedDB.open('dshRemoteHistoryV1',2)}catch{done(null);return}
+      request.onupgradeneeded = event => {
+        const store = event.oldVersion === 0
+          ? request.result.createObjectStore('history', { keyPath: 'key' })
+          : request.transaction.objectStore('history')
+        if (event.oldVersion === 0) store.createIndex('scopeTime', ['scope', 'updatedAt'])
+        store.createIndex('updatedAt', 'updatedAt')
+      }
       request.onsuccess=()=>{request.result.onversionchange=()=>{request.result.close();database=null};done(request.result)}
       request.onerror=request.onblocked=()=>done(null)
     })
@@ -303,6 +356,34 @@
     // One-time compatibility with the old per-connection JSON cache.
     try{const value=await legacy?.(id);if(value){void cacheSave(scope,id,value);return compactCachedValue(value)}return null}catch{return null}
   }
+  function pruneHistory(store) {
+    const request = store.index('updatedAt').openCursor(null, 'prev')
+    let bytes = 0, count = 0, full = false
+    request.onsuccess = () => {
+      const cursor = request.result
+      if (!cursor) return
+      const size = cursor.value.cacheBytes ?? storedBytes(JSON.stringify(cursor.value))
+      full ||= ++count > HISTORY_ENTRIES || bytes + size > HISTORY_BYTES
+      if (full) cursor.delete()
+      else bytes += size
+      cursor.continue()
+    }
+  }
+  function pruneHistoryFallback(activeKey, activeValue) {
+    if (!historyRowKey.test(activeKey)) return
+    const rows = Object.keys(localStorage).filter(key => key !== activeKey && historyRowKey.test(key)).map(key => {
+      const value = localStorage.getItem(key)
+      let updatedAt = 0
+      try { updatedAt = Number(JSON.parse(value)?.updatedAt) || 0 } catch {}
+      return { key, updatedAt, bytes: (value?.length || 0) * 2 }
+    }).sort((a, b) => b.updatedAt - a.updatedAt)
+    let bytes = activeValue.length * 2, count = 1, full = false
+    for (const row of rows) {
+      full ||= ++count > HISTORY_ENTRIES || bytes + row.bytes > FALLBACK_HISTORY_BYTES
+      if (full) localStorage.removeItem(row.key)
+      else bytes += row.bytes
+    }
+  }
   async function cacheSave(scope,id,value,maxEvents=Infinity) {
     const epoch=cacheEpoch,key=cacheKey(scope,id),kept=[];let size=0
     const events=compactCacheEvents(value.events||[])
@@ -312,17 +393,20 @@
     const data={...value,events:kept,traceTurns:2,minSeq:kept.length<events.length?kept[0].seq:value.minSeq??kept[0].seq,hasMore:value.hasMore||kept.length<events.length,key,scope,id,updatedAt:Date.now()},db=await openDatabase()
     if(epoch!==cacheEpoch)return false
     if(db)try{const saved=await new Promise(resolve=>{
-      const tx=db.transaction('history','readwrite'),store=tx.objectStore('history');store.put(data)
+      const tx=db.transaction('history','readwrite'),store=tx.objectStore('history')
+      store.put({ ...data, cacheBytes: storedBytes(JSON.stringify(data)) })
       let settled=false
       const done=value=>{if(settled)return;settled=true;clearTimeout(timer);resolve(value)}
       const timer=setTimeout(()=>{done(false);try{tx.abort()}catch{}},1500)
       let count=0;const request=store.index('scopeTime').openKeyCursor(IDBKeyRange.bound([scope,0],[scope,Number.MAX_SAFE_INTEGER]),'prev')
-      request.onsuccess=()=>{const cursor=request.result;if(!cursor)return;if(++count>10)store.delete(cursor.primaryKey);cursor.continue()}
+      request.onsuccess=()=>{const cursor=request.result;if(!cursor){pruneHistory(store);return}if(++count>10)store.delete(cursor.primaryKey);cursor.continue()}
       tx.oncomplete=()=>done(true);tx.onabort=tx.onerror=()=>{globalThis.DshDiagnostics?.storageFailure(scope,tx.error||{name:'UnknownError'},'indexeddb');done(false)}
     });if(saved)return true}catch(error){globalThis.DshDiagnostics?.storageFailure(scope,error,'indexeddb')}
     if(epoch!==cacheEpoch)return false
     try{
       const indexKey=scope+':cache-index',index=JSON.parse(localStorage.getItem(indexKey)||'[]').filter(item=>item!==key),serialized=JSON.stringify(data)
+      if (serialized.length * 2 > FALLBACK_HISTORY_BYTES) return false
+      pruneHistoryFallback(key, serialized)
       let diagnosed=false
       while(true){try{localStorage.setItem(key,serialized);break}catch(error){if(!diagnosed){diagnosed=true;globalThis.DshDiagnostics?.storageFailure(scope,error)}if(!index.length)throw error;localStorage.removeItem(index.pop())}}
       index.unshift(key)
@@ -341,7 +425,7 @@
     })
   }
   async function cacheStats() {
-    const rows=new Map(),bytes=value=>{const text=JSON.stringify(value);return typeof TextEncoder==='function'?new TextEncoder().encode(text).length:text.length*2}
+    const rows=new Map(),bytes=value=>value.cacheBytes ?? storedBytes(JSON.stringify(value))
     const available=await cacheInspect('readonly',(store,result)=>{
       const request=store.openCursor()
       request.onsuccess=()=>{const cursor=request.result;if(!cursor){result(true);return}rows.set(cursor.primaryKey,bytes(cursor.value));cursor.continue()}

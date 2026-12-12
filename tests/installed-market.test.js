@@ -15,9 +15,12 @@ for (const withIndex of [false, true]) test('installed DSH: official market ' + 
   const env = { ...process.env, HOME: home, USERPROFILE: home, DSH_HOME: path.join(home, '.dsh'), DSH_REMOTE_FS_ROOT: home, TOKEN: 'market-probe-only', DSH_REMOTE_TOKEN: 'market-probe-only', DSH_REMOTE_AUTOSTART: '0' }
   for (const key of Object.keys(env)) if (/proxy|api[_-]?key|secret/i.test(key)) delete env[key]
   const fixture = path.join(home, 'probe.mjs'), patch = path.join(home, 'patch.json')
+  // A self-contained 1×1 PNG keeps the durable-image assertions independent of docs screenshots.
+  const fixturePng = path.join(home, 'fixture.png')
+  fs.writeFileSync(fixturePng, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'))
   fs.writeFileSync(fixture, `import {writeFileSync,readFileSync} from 'node:fs';import {createMarketAdapter} from ${JSON.stringify(pathToFileURL(path.join(__dirname, '../packages/plugin/market.mjs')).href)};export const inject=['webServer','pluginMarket','sessions','attachments'];export function apply(ctx){const service=ctx.get('pluginMarket');Promise.resolve(service.listIndexes()).then(async indexes=>{
     const adapter=createMarketAdapter(ctx),query={text:'费用',sort:{kind:'relevance'},offset:0,limit:1};const first=${withIndex}?await adapter.search('',query):null;const second=first?.available?await adapter.search('',{...query,offset:1,fetchedAt:first.fetchedAt}):null;
-    const image=await ctx.get('attachments').saveImage({data:readFileSync(${JSON.stringify(path.join(__dirname, '../docs/screenshots/plugin-panel-latest.png'))}),mediaType:'image/png',name:'fixture.png'});
+    const image=await ctx.get('attachments').saveImage({data:readFileSync(${JSON.stringify(fixturePng)}),mediaType:'image/png',name:'fixture.png'});
     const session=ctx.sessions.create('preview-image-fixture',{meta:{cwd:${JSON.stringify(home)}}});session.append('user/message',{id:'fixture-user',role:'user',source:{kind:'user'},content:[{type:'image',attachment:image}]},{surfaceOp:'append'});
     ctx.sessions.create('preview-image-other',{meta:{cwd:${JSON.stringify(home)}}});
     writeFileSync(${JSON.stringify(output)},JSON.stringify({type:typeof service,methods:['listIndexes','search','setIndexes'].filter(name=>typeof service[name]==='function'),indexes,services:Object.keys(ctx.reflect.props).sort(),image,first,second}));

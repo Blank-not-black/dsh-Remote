@@ -18,7 +18,7 @@ const { Registry, signingText } = require('../relay/registry.cjs')
 const { createBroker } = require('../relay/broker.cjs')
 const { RelayClient, enroll, gatewayAddress } = require('../relay/client.cjs')
 const { line, send, link } = require('../relay/wire.cjs')
-const { DailyQuota, DAILY_BYTES, dayAt, resetAt } = require('../relay/quota.cjs')
+const { DailyQuota, MonthlyQuota, DAILY_BYTES, dayAt, resetAt } = require('../relay/quota.cjs')
 const { RelayHost } = require('../relay/host.cjs')
 const { E2eeEndpoint } = require('../relay/e2ee-endpoint.cjs')
 const { generateIdentity, HOSTNAME } = require('../relay/e2ee-identity.cjs')
@@ -128,6 +128,15 @@ async function fixture(t, hostCount = 2, extra = {}) {
         req.pipe(upstream)
         return
       }
+      // The real gateway answers the /fs/file preflight before authentication.
+      if (req.method === 'OPTIONS' && req.url.split('?', 1)[0] === '/fs/file') {
+        res.writeHead(204, {
+          'access-control-allow-origin': String(req.headers.origin || '*'),
+          'access-control-allow-headers': 'authorization, content-type, x-dsh-remote-client',
+          'access-control-allow-methods': 'GET, HEAD',
+        })
+        return res.end()
+      }
       if (req.headers.authorization !== 'Bearer ' + token) { res.writeHead(401); return res.end('unauthorized') }
       if (req.url === '/fs/file?path=image.png') { res.writeHead(200, { 'content-type': 'image/png' }); return res.end(Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(20)])) }
       if (req.url === '/fs/file?path=fake.png') { res.writeHead(200, { 'content-type': 'image/png' }); return res.end('this is a text file') }
@@ -184,9 +193,12 @@ async function fixture(t, hostCount = 2, extra = {}) {
       devicePair=devices.create({label:name,expiresAt:config.expiresAt,publicUrl:config.publicUrl}).pairing
     }
     let use
-    const endpoint = identity ? new E2eeEndpoint({ identity, target: { host: '127.0.0.1', port: gatewayPort }, policy: basic ? 'sponsor-basic' : 'standard', expiresAt: config.expiresAt, devices, allowFiles: () => use?.fileTransfer === true }) : null
+    const endpoint = identity ? new E2eeEndpoint({ identity, target: { host: '127.0.0.1', port: gatewayPort }, policy: basic ? 'sponsor-basic' : 'standard', expiresAt: config.expiresAt, devices,
+      allowFiles: () => use?.fileTransfer === true, allowSmallUploads: () => use?.remainingBytes > 0,
+      requireFileLane: () => extra.fileLane && use?.basicReserveBytes > 0 }) : null
     if (endpoint) cleanupTasks.push(() => endpoint.close())
-    const e2ee = endpoint ? { routeTokenHash: crypto.createHash('sha256').update(identity.routeToken).digest('hex'), policy: endpoint.policy, accept: socket => endpoint.accept(socket), ...(extra.allowPlain ? { allowPlain: true, acceptPlain: socket => endpoint.acceptPlain(socket) } : {}) } : undefined
+    const e2ee = endpoint ? { routeTokenHash: crypto.createHash('sha256').update(identity.routeToken).digest('hex'), policy: endpoint.policy, fileLane: extra.fileLane, accept: (socket, file) => endpoint.accept(socket, file),
+      ...(extra.allowPlain ? { allowPlain: true, acceptPlain: (socket, file) => endpoint.acceptPlain(socket, file) } : {}) } : undefined
     if(devices)e2ee.devices=devices.routes()
     const client = new RelayClient({ ...config, privateKey: pair.privateKey, gateway: `http://127.0.0.1:${gatewayPort}`, ca: cert, reconnectMs: 30, poolSize: 3, e2ee })
     client.on('usage', usage => { use = usage })
@@ -350,7 +362,7 @@ test('relay E2EE: opaque traffic honors monthly quota, revocation, and tenant is
   await assert.rejects(connect(b), { status: 403 })
 })
 
-for (const encrypted of [false, true]) test(`approved pack enables uploads and downloads over ${encrypted ? 'end-to-end encryption' : 'direct HTTPS'}`, async t => {
+for (const encrypted of [false, true]) test(`basic chat uploads and full pack transfers over ${encrypted ? 'end-to-end encryption' : 'direct HTTPS'}`, async t => {
   const f = await fixture(t, 1, { e2ee: encrypted, basicHost: 'alpha' })
   const [host] = f.hosts
   const id = host.issued.grant.id
@@ -359,6 +371,34 @@ for (const encrypted of [false, true]) test(`approved pack enables uploads and d
     : request(f.port, host.domain, route, { token: host.token, ...options })
 
   assert.equal((await open('/fs/file?path=report.txt')).status, 403)
+  assert.equal((await open('/fs/list?path=docs')).status, 200)
+  const chatUpload = size => '/fs/upload?' + new URLSearchParams({ chatSessionId: 'fixture', fileName: 'report.txt', uploadId: 'f'.repeat(32), size, offset: 0 })
+  const data = 'conversation file'
+  const uploadOptions = { method: 'POST', data, headers: { 'content-type': 'application/octet-stream', 'content-length': String(Buffer.byteLength(data)) } }
+  await until(() => host.usage?.remainingBytes > 0)
+  const denied = await open(chatUpload(5_000_001), uploadOptions)
+  assert.equal(denied.status, 413)
+  assert.equal(JSON.parse(denied.body).error, 'BASIC_CHAT_UPLOAD_TOO_LARGE')
+  assert.equal((await open(chatUpload(5_000_000) + '&size=1', uploadOptions)).status, 403)
+  assert.equal((await open(chatUpload(1), uploadOptions)).status, 403)
+  assert.equal((await open(chatUpload(5_000_000) + '&path=docs', uploadOptions)).status, 403)
+  assert.equal((await open('/api/session/uploadFileBinary', uploadOptions)).status, 403)
+  assert.equal((await open(chatUpload(5_000_000), { ...uploadOptions, token: 'invalid' })).status, 401)
+  const preflight = { method: 'OPTIONS', headers: { origin: 'https://localhost', 'access-control-request-method': 'POST' } }
+  assert.equal((await open(chatUpload(5_000_000), preflight)).status, 200)
+  const basicChat = await open(chatUpload(5_000_000), uploadOptions)
+  assert.equal(basicChat.status, 200)
+  assert.equal(JSON.parse(basicChat.body).bytes, Buffer.byteLength(data))
+  assert.ok(f.broker.monthlyQuota.view(id).usedBytes >= Buffer.byteLength(data))
+  const target = 'path=docs&name=report.txt&session=fixture-upload'
+  assert.equal((await open('/fs/upload-probe?' + target)).status, 200)
+  assert.equal((await open('/fs/upload-control?' + target + '&action=cancel', { method: 'POST' })).status, 200)
+  const workspaceUpload = size => '/fs/upload?' + target + '&offset=0&size=' + size
+  assert.equal((await open(workspaceUpload(5_000_000), uploadOptions)).status, 200)
+  assert.equal((await open(workspaceUpload(5_000_001), uploadOptions)).status, 413)
+  assert.equal((await open(workspaceUpload(1), uploadOptions)).status, 403, 'body cannot exceed the declared remaining size')
+  assert.equal((await open('/fs/upload?' + target, uploadOptions)).status, 403, 'no raw upload with an unspecified total')
+  assert.equal((await open('/fs/mkdir?path=docs&name=new', { method: 'POST' })).status, 403)
   f.registry.change(state => {
     const grant = state.grants.find(item => item.id === id)
     grant.sponsorPeriods = [{ startsAt: grant.periodStartsAt, expiresAt: grant.expiresAt, anchorDay: 23, packIds: ['order:0:0'] }]
@@ -370,17 +410,58 @@ for (const encrypted of [false, true]) test(`approved pack enables uploads and d
   const uploaded = await open('/fs/upload?path=docs', { method: 'POST', data: 'test-content' })
   assert.equal(uploaded.status, 200)
   assert.equal(JSON.parse(uploaded.body).bytes, 12)
+  const chatFile = await open(chatUpload(5_000_001), uploadOptions)
+  assert.equal(chatFile.status, 200)
+  assert.equal(JSON.parse(chatFile.body).bytes, Buffer.byteLength(uploadOptions.data))
   const monthly = f.broker.monthlyQuota
   const view = monthly.view(id)
   assert.equal(monthly.consume(id, view.remainingBytes), true)
   if (encrypted) {
     // Pack fallback must also cover the encrypted tunnel, not just direct HTTPS.
     assert.equal((await open('/health')).status, 200)
+    await until(() => host.usage?.exhausted)
+    assert.equal((await open(chatUpload(5_000_000), uploadOptions)).status, 403)
   } else {
+    const before = monthly.view(id).fallbackUsedBytes
+    assert.equal((await open(chatUpload(5_000_000), uploadOptions)).status, 429)
+    assert.equal(monthly.view(id).fallbackUsedBytes, before)
     assert.equal((await open('/fs/file?path=report.txt')).status, 403)
     assert.equal((await open('/health')).status, 200)
   }
   assert.ok(monthly.view(id).fallbackUsedBytes > 0)
+})
+
+for (const encrypted of [false, true]) test('basic reserve protects interactive traffic over ' + (encrypted ? 'E2EE' : 'HTTPS'), async t => {
+  const f = await fixture(t, 1, { basicHost: 'alpha', e2ee: encrypted, fileLane: true, quotaOptions: { limit: 500_000 } })
+  const [host] = f.hosts, id = host.issued.grant.id
+  const quota = f.broker.monthlyQuota
+  const open = async (route, options = {}, fileTraffic = false) => encrypted
+    ? inner(await connectRelay(paired(f, host), { ca: cert, lookup: localLookup, fileTraffic }), host, route, options)
+    : request(f.port, host.domain, route, { token: host.token, ...options })
+  const upload = '/fs/upload?path=docs&name=reserve.txt&session=fixture&offset=0&size=1'
+  const options = { method: 'POST', data: 'x', headers: { origin: 'https://localhost', 'content-length': '1', 'content-type': 'application/octet-stream' } }
+  const fresh = quota.view(id)
+  assert.equal(fresh.basicReserveBytes, 100_000)
+  assert.ok(fresh.fileRemainingBytes <= 400_000)
+  if (encrypted) {
+    await until(() => host.usage?.basicReserveBytes === 100_000)
+    assert.equal((await open(upload, options)).status, 403)
+  }
+  assert.equal((await open(upload, options, true)).status, 200)
+  const share = quota.view(id).fileRemainingBytes
+  assert.equal(quota.consume(id, share), true, 'ordinary requests may spend the entire shared portion')
+  if (encrypted) {
+    await assert.rejects(open(upload, options, true), { code: 'FILE_QUOTA_EXCEEDED', status: 429 })
+  } else {
+    const denied = await open(upload, options)
+    assert.equal(denied.status, 429)
+    assert.equal(JSON.parse(denied.body).error, 'FILE_QUOTA_EXCEEDED')
+    assert.equal(denied.headers['access-control-allow-origin'], 'https://localhost')
+  }
+  assert.equal(quota.view(id).remainingBytes, 100_000)
+  assert.equal((await open('/health')).status, 200)
+  assert.equal((await open('/fs/list')).status, 200)
+  assert.ok(quota.view(id).remainingBytes > 0)
 })
 
 test('offline E2EE host answers with a retryable HOST_OFFLINE', async t => {
@@ -583,6 +664,26 @@ test('sponsor broker blocks file transfers while allowing chat images and normal
   assert.equal(JSON.parse(blocked.body).monthly.period, 'month')
   assert.equal(alerts.filter(alert => alert.code === 'MONTHLY_QUOTA_EXCEEDED').length, 1)
   assert.equal((await request(f.port, b.domain, '/private', { token: b.token })).status, 200)
+})
+
+test('basic relay forwards the image read preflight and still rejects non-image ones', async t => {
+  const f = await fixture(t, 2, { basicHost: 'alpha' }), [a] = f.hosts
+  const preflight = route => request(f.port, a.domain, route, { method: 'OPTIONS', headers: {
+    origin: 'https://localhost',
+    'access-control-request-method': 'GET',
+    'access-control-request-headers': 'authorization,x-dsh-remote-client',
+  } })
+  const allowed = await preflight('/fs/file?path=' + encodeURIComponent('C:\\shots\\screen.png'))
+  assert.equal(allowed.status, 204)
+  assert.equal(allowed.headers['access-control-allow-origin'], 'https://localhost')
+  for (const route of [
+    '/fs/file?path=' + encodeURIComponent('C:\\secret\\notes.txt'),
+    '/fs/file?path=image.png&path=other.png',
+    '/fs/preview?path=' + encodeURIComponent('C:\\shots\\screen.png'),
+  ]) assert.equal((await preflight(route)).status, 403, route)
+  // A preflight never authorizes the body: the GET still goes through the image guard.
+  assert.equal((await request(f.port, a.domain, '/fs/file?path=image.png', { token: a.token })).status, 200)
+  assert.equal((await request(f.port, a.domain, '/fs/file?path=fake.png', { token: a.token })).status, 403)
 })
 
 test('sponsor HTTP permits normal clients, validates operations, and blocks renamed file routes before forwarding', async t => {
@@ -866,6 +967,22 @@ test('relay client CLI stop actually terminates its control connection and proce
   await until(() => f.broker.stats().every(s => !s.online))
 })
 
+test('basic file reservation survives restart without drawing down the reserved gigabyte', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-file-reserve-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const file = path.join(root, 'monthly-quota.json'), id = 'a'.repeat(16)
+  const grant = { plan: 'sponsor-basic', periodStartsAt: 1, expiresAt: 100_000, packIds: [] }
+  const registry = { get: () => grant }
+  const before = new MonthlyQuota(file, registry)
+  assert.equal(before.consume(id, 4_000_000_000, false, grant, true), true)
+  assert.equal(before.consume(id, 1, false, grant, true), false)
+  const after = new MonthlyQuota(file, registry)
+  assert.equal(after.view(id).remainingBytes, 1_000_000_000)
+  assert.equal(after.view(id).fileRemainingBytes, 0)
+  assert.equal(after.consume(id, 1_000_000_000), true)
+  assert.equal(after.view(id).exhausted, true)
+})
+
 test('relay daily quota: decimal 5GB, Beijing midnight, durable reservations and no restart reset', t => {
   assert.equal(DAILY_BYTES, 5_000_000_000)
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-relay-quota-'))
@@ -966,9 +1083,10 @@ for (const encrypted of [false, true, 'default']) test('relay gateway settings: 
   if (encrypted === 'default') {
     const pub=path.join(home,'public');fs.mkdirSync(pub)
     const resource=path.join(pub,'cache.js');fs.writeFileSync(resource,'const a=1;')
-    const stat=fs.statSync(resource),first=await fetch(base+'/cache.js',{headers:{'accept-encoding':'identity'}}),old=first.headers.get('etag')
+    const url=base+'/cache.js?dsr-build='+'a'.repeat(64)
+    const stat=fs.statSync(resource),first=await fetch(url,{headers:{'accept-encoding':'identity'}}),old=first.headers.get('etag')
     await first.text();fs.writeFileSync(resource,'const a=2;');fs.utimesSync(resource,stat.atime,stat.mtime)
-    const changed=await fetch(base+'/cache.js',{headers:{'accept-encoding':'identity','if-none-match':old,'if-modified-since':stat.mtime.toUTCString()}})
+    const changed=await fetch(url,{headers:{'accept-encoding':'identity','if-none-match':old,'if-modified-since':stat.mtime.toUTCString()}})
     assert.equal(changed.status,200);assert.equal(await changed.text(),'const a=2;');assert.notEqual(changed.headers.get('etag'),old)
   }
   assert.equal((await api('/relay',undefined,'invalid')).status,401)
@@ -1184,7 +1302,10 @@ test('three-role sponsor flow issues, binds, meters and revokes one gateway thro
   assert.equal((await api('applications/' + draft.id, draft.token, { amount: '1', screenshot, email: 'three-role@example.test' })).status, 200)
   assert.equal((await api('admin/applications/' + draft.id + '/approve', admin, { verified: true, receipt: 'wx-three-role-0001' })).status, 200)
   const { code } = (await api('applications/' + draft.id + '/claim', draft.token)).data
-  const gateway = http.createServer((req, res) => { res.writeHead(req.headers.authorization === 'Bearer ' + access ? 200 : 401, { 'content-type': 'application/json' }); res.end('{"ok":true}') })
+  const gateway = http.createServer((req, res) => {
+    res.writeHead(req.headers.authorization === 'Bearer ' + access ? 200 : 401, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: true, chatFileUploadMaxBytes: host.uploadLimit(req) }))
+  })
   const port = await listen(gateway)
   const host = new RelayHost({ root: path.join(f.root, 'host'), gateway: 'http://127.0.0.1:' + port, origin: 'https://localhost:' + f.port, ca: cert, e2eeEnabled: false })
   f.cleanupTasks.push(async () => { host.stop(); await close(gateway) })
@@ -1195,14 +1316,18 @@ test('three-role sponsor flow issues, binds, meters and revokes one gateway thro
   const domain = new URL(state.publicUrl).hostname
   // The local fixture certificate identifies localhost; Host still routes the random tenant.
   const tenant = route => request(f.port, domain, route, { token: access, servername: 'localhost', agent: false })
-  assert.equal((await tenant('/health')).status, 200)
-  assert.equal((await tenant('/fs/list')).status, 403)
-  assert.equal((await tenant('/fs/list')).status, 403)
+  const health = await tenant('/health')
+  assert.equal(health.status, 200)
+  assert.equal(JSON.parse(health.body).chatFileUploadMaxBytes, 5_000_000)
+  const local = await fetch('http://127.0.0.1:' + port + '/health', { headers: { authorization: 'Bearer ' + access } })
+  assert.equal((await local.json()).chatFileUploadMaxBytes, null)
+  assert.equal((await tenant('/fs/preview')).status, 403)
+  assert.equal((await tenant('/fs/preview')).status, 403)
   assert.equal((await tenant('/health')).status, 200)
   const { applications: [reviewed], alerts } = (await api('admin/applications', admin)).data
   assert.deepEqual(alerts.map(alert => alert.event), ['SPONSOR_RELAY_POLICY_REJECTIONS', 'SPONSOR_RELAY_REQUEST_SURGE'])
   assert.ok(alerts.every(alert => alert.grantId === reviewed.grantId && alert.count === 2))
-  assert.doesNotMatch(JSON.stringify(alerts), /\/fs\/list|three-role-access-token/)
+  assert.doesNotMatch(JSON.stringify(alerts), /\/fs\/preview|three-role-access-token/)
   assert.equal((await api('admin/applications', draft.token)).status, 401)
   assert.equal((await api('config')).data.alerts, undefined)
   assert.equal(reviewed.usage.period, 'month'); assert.equal(reviewed.usage.online, true); assert.equal(reviewed.usage.limitBytes, 5e9)
@@ -1240,8 +1365,10 @@ test('early tester authorization refreshes an already-bound host without re-enro
 test('sponsor diagnostics distinguish relayed 503, broker capacity, client rejection, and missing host link', async t => {
   const admin = 'isolated-diagnostics-test-admin-secret', report = []
   const holds = new Set()
-  const f = await fixture(t, 2, { basicE2ee: true, sponsor: { adminToken: admin },
-    trafficAlerts: { now: () => 1000, highFailures: 2, report: alert => report.push(alert) } })
+  let alertClock = 1000
+  const operationsToken = 'F'.repeat(43)
+  const f = await fixture(t, 2, { basicE2ee: true, sponsor: { adminToken: admin, operationsToken },
+    trafficAlerts: { now: () => alertClock, highFailures: 2, report: alert => report.push(alert) } })
   const [alpha, beta] = f.hosts
   for (const host of f.hosts) {
     host.gateway.removeAllListeners('request')
@@ -1257,7 +1384,7 @@ test('sponsor diagnostics distinguish relayed 503, broker capacity, client rejec
   }
   const tenant = (route, options = {}, host = alpha) => request(f.port, host.domain, route, { token: host.token, agent: false, ...options })
   const readAdmin = token => request(f.port, 'localhost', '/sponsor/api/admin/applications', { token })
-  assert.equal((await tenant('/fs/list')).status, 403)
+  assert.equal((await tenant('/fs/preview')).status, 403)
   for (let attempt = 0; attempt < 3; attempt++) {
     const response = await tenant('/health')
     assert.equal(response.status, 503)
@@ -1294,6 +1421,28 @@ test('sponsor diagnostics distinguish relayed 503, broker capacity, client rejec
   assert.deepEqual(alerts.map(({ code, source, count }) => [code, source, count]), [['UPSTREAM_HTTP_503', 'host', 2]])
   assert.deepEqual(alerts, report)
   assert.doesNotMatch(JSON.stringify({ alerts, diagnostics }), /host-private-error-detail|\/fs\/list|private-gateway-token|alpha\.relay\.test/)
+  for (let i = 0; i < 5; i++) {
+    alertClock += 60_000
+    assert.equal((await tenant('/health')).status, 503)
+  }
+  assert.equal(report.length, 2)
+  assert.equal(report[1].grantId, alpha.issued.grant.id)
+  const response = await request(f.port, 'localhost', '/sponsor/api/operations', { token: operationsToken })
+  assert.equal(response.status, 200)
+  assert.deepEqual(JSON.parse(response.body).alerts[0], {
+    event: 'SPONSOR_RELAY_HOST_OFFLINE', at: report[1].at, code: 'HOST_CONTROL_DISCONNECTED',
+    count: 6, source: 'unknown', durationSeconds: 300
+  })
+  alpha.client.start()
+  await until(() => f.broker.stats().some(row => row.grantId === alpha.issued.grant.id && row.online))
+  alpha.client.stop()
+  await until(() => f.broker.stats().some(row => row.grantId === alpha.issued.grant.id && !row.online))
+  for (let i = 0; i <= 5; i++) {
+    alertClock += 60_000
+    assert.equal((await tenant('/health')).status, 503)
+  }
+  assert.equal(report.length, 3)
+  assert.equal(report[2].event, 'SPONSOR_RELAY_HOST_OFFLINE')
   assert.equal((await readAdmin('wrong')).status, 401)
   assert.equal(JSON.parse((await request(f.port, 'localhost', '/sponsor/api/config')).body).diagnostics, undefined)
 })

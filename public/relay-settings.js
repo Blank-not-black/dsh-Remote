@@ -73,6 +73,11 @@
     form.append(submit)
     const actions=el('div','relay-actions'),toggle=el('button'),refresh=el('button'),takeover=el('button');toggle.type=refresh.type=takeover.type='button';actions.append(takeover,toggle,refresh)
     const hint=el('p','relay-muted'),notice=el('p','relay-notice');notice.setAttribute('role','status')
+    const e2eeUnavailable=el('section','relay-e2ee-unavailable'),e2eeUnavailableTitle=el('h3'),e2eeUnavailableText=el('p','relay-muted')
+    e2eeUnavailable.setAttribute('role','status')
+    e2eeUnavailableTitle.textContent=text('端到端加密中转需要流量包','End-to-end encryption requires a data pack')
+    e2eeUnavailableText.textContent=text('基础档不含端到端加密入口。开通或续费时选择流量包后，可在主机本地管理页启用加密，并为手机重新配对。','The basic plan does not include the encrypted entry. Choose a data pack when opening or renewing, then enable encryption in the host local admin page and pair the phone again.')
+    e2eeUnavailable.append(e2eeUnavailableTitle,e2eeUnavailableText);e2eeUnavailable.hidden=true
     const activation = el('section', 'relay-activation')
     const importButton = el('button', 'relay-primary', text('导入中转激活文件', 'Import relay activation file'))
     const importFile = el('input')
@@ -114,7 +119,7 @@
     if(service)hostPanel.append(plan,binding,quota,address,bindOptions)
     else hostPanel.append(address,plan,quota,binding,bindOptions)
     if(service){adminLabel.className='relay-operation-auth';hostPanel.append(adminLabel)}
-    hostPanel.append(actions,hint,notice)
+    hostPanel.append(actions,e2eeUnavailable,hint,notice)
     if(service)target.append(registration,hostPanel)
     const deviceTarget=el('div','relay-device-panel')
     if(deviceManagement)target.append(deviceTarget)
@@ -157,6 +162,8 @@
     }
     function render() {
       const e2eeAllowed = !!value && value?.e2ee?.allowed !== false
+      // Make a missing data pack explicit instead of silently hiding the E2EE entry.
+      e2eeUnavailable.hidden = e2eeOff || !value || value?.e2ee?.allowed !== false
       if (deviceManagement) {
         deviceTarget.hidden = !e2eeAllowed
         if (e2eeAllowed && !devices) devices=root.DshRelayDevices?.mount(deviceTarget,{connection,path:path+'/e2ee',credentials})
@@ -201,7 +208,7 @@
       plan.hidden = !planType
       const hasPacks=Number(daily?.fallbackLimitBytes)>0 || Number(value?.monthlyLimitBytes)>5e9
       const fileEnabled=value?.fileTransfer===true && hasPacks
-      plan.textContent=planType==='early-test'?text('特殊先行测试用户','Special early tester'):plan.hidden?'':fileEnabled?text('流量包已生效 · 支持文件传输','Data pack active · File transfer enabled'):text('基础中转 · 一个服务月 5GB · 单网关绑定 · 支持对话图片，不含文件传输。','Basic relay · 5GB per service month · One gateway · Chat images supported; file transfer excluded.')
+      plan.textContent=planType==='early-test'?text('特殊先行测试用户','Special early tester'):plan.hidden?'':fileEnabled?text('流量包已生效 · 支持文件传输','Data pack active · File transfer enabled'):text('基础中转 · 一个服务月 5 GB · 单网关绑定 · 支持图片预览、对话和文件页上传，单个文件最多 5 MB。','Basic relay · 5 GB per service month · One gateway · Image previews and uploads up to 5 MB per file in chat or Files.')
       quota.hidden=!daily
       if(daily?.unavailable){usage.textContent=text('无法确认流量额度，云端暂停传输。','Quota unavailable; cloud transfer is paused.');meter.hidden=true;reset.textContent=''}
       else if(daily){
@@ -209,7 +216,12 @@
         const gb=bytes=>(Math.max(0,Number(bytes)||0)/1e9).toFixed(2)
         const monthly=daily.period==='month'
         usage.textContent=text(`${monthly?'本月':'今日'}已用 ${gb(daily.usedBytes)} / ${gb(daily.limitBytes)} GB · 剩余 ${gb(daily.remainingBytes)} GB`,`${monthly?'This month':'Today'} ${gb(daily.usedBytes)} / ${gb(daily.limitBytes)} GB · ${gb(daily.remainingBytes)} GB left`)
-        reset.textContent=monthly?(fileEnabled?text('对话、图片和文件共用本期额度。','Chat, images and files share this service month quota.'):hasPacks&&daily.exhausted?text('文件流量额度已用完。直接 HTTPS 连接可继续使用剩余的文本和图片兜底额度。','File quota reached. Direct HTTPS can use any remaining allowance for chat and images.'):text('上传与下载及对话图片合计；额度覆盖本次开通的服务月。','Uploads, downloads and chat images share this service month quota.')):text('上传与下载合计；北京时间每天 00:00 重置。','Uploads + downloads; resets daily at 00:00 Beijing time.')
+        if (monthly && daily.basicReserveBytes > 0) {
+          const fileLeft = gb(daily.fileRemainingBytes)
+          const reserve = gb(daily.basicReserveBytes)
+          reset.textContent = text('文件上传剩余 ' + fileLeft + ' GB · 预留 ' + reserve + ' GB 供对话、审批和图片预览',
+            'File uploads ' + fileLeft + ' GB left · ' + reserve + ' GB reserved for chat, approvals and image previews')
+        } else reset.textContent=monthly?(fileEnabled?text('对话、图片和文件共用本期额度。','Chat, images and files share this service month quota.'):hasPacks&&daily.exhausted?text('文件流量额度已用完。直接 HTTPS 连接可继续使用剩余的文本和图片兜底额度。','File quota reached. Direct HTTPS can use any remaining allowance for chat and images.'):text('上传与下载及对话图片合计；额度覆盖本次开通的服务月。','Uploads, downloads and chat images share this service month quota.')):text('上传与下载合计；北京时间每天 00:00 重置。','Uploads + downloads; resets daily at 00:00 Beijing time.')
       }
       const expires=value?.expiresAt?new Date(value.expiresAt).toLocaleString():''
       binding.textContent=value?.configured?text(`已绑定此主机${expires?' · 有效期至 '+expires:''}`,`Bound to this host${expires?' · Until '+expires:''}`):''
@@ -225,7 +237,7 @@
       toggle.hidden=!value?.configured;toggle.disabled=busy||service&&readError;toggle.textContent=text(value?.enabled?'停用中转':'开启中转',value?.enabled?'Disable relay':'Enable relay')
       refresh.textContent=text('刷新状态','Refresh');refresh.disabled=busy||loading
       takeover.hidden=!value?.legacyAvailable;takeover.disabled=busy;takeover.textContent=text('接管已有试用连接','Take over existing trial')
-      hint.textContent=e2eeOff?text('此版本已停用端到端加密；请使用局域网地址或原有公网中转令牌。','End-to-end encryption is disabled in this version. Use a LAN address or the original relay token.'):!e2eeAllowed?text('基础档不含端到端加密。需要加密入口时，请开通或续费时选择流量包。','The basic plan does not include end-to-end encryption. Choose a data pack when opening or renewing to use it.'):value?.quotaPending?text('等待云端确认流量额度…','Waiting for cloud quota…'):service?(value?.enabled?text('停用会断开此公网入口。','Disabling disconnects this public route.'):''):!value?.e2ee?.configured?text('流量包支持端到端加密，默认关闭。可在主机本地管理页启用加密入口后再配对。','The data pack supports end-to-end encryption, off by default. Enable the encrypted host entry locally before pairing.'):text('Android 可从局域网扫码配对。配对文件可在设备管理中手动创建。','Pair Android over the LAN using a connection code. Manual pairing files are available in device management.')
+      hint.textContent=e2eeOff?text('此版本已停用端到端加密；请使用局域网地址或原有公网中转令牌。','End-to-end encryption is disabled in this version. Use a LAN address or the original relay token.'):value?.quotaPending?text('等待云端确认流量额度…','Waiting for cloud quota…'):service?(value?.enabled?text('停用会断开此公网入口。','Disabling disconnects this public route.'):''):!value?.e2ee?.configured?text('流量包支持端到端加密，默认关闭。可在主机本地管理页启用加密入口后再配对。','The data pack supports end-to-end encryption, off by default. Enable the encrypted host entry locally before pairing.'):text('Android 可从局域网扫码配对。配对文件可在设备管理中手动创建。','Pair Android over the LAN using a connection code. Manual pairing files are available in device management.')
     }
     function renderActivation() {
       const request = value?.activationRequest

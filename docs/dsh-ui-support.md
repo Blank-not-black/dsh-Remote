@@ -43,5 +43,5 @@ the interface; exceeding them returns an explicit fallback or the source fence.
 
 See [copyable examples](genui-sample.md). `tests/genui.test.js` covers rendering,
 escaping, unsupported transformations and budgets. Browser layout and Android
-WebView behavior still require their own checks; old RC validation is preserved
-in the [historical record](genui-rc5.md).
+WebView behavior still require their own checks; old RC validation records were
+moved out of the repository with the pre-0.9.0 documentation cleanup.

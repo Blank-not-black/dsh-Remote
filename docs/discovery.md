@@ -17,7 +17,7 @@
 | 项目性质 / Status | DeepSeek Harness 社区第三方插件 / third-party community project |
 | 主分类 / Category | 手机远程控制台、远程与移动端 / mobile remote console, remote access |
 | 功能标签 / Tags | 会话管理、远程审批、用户提问、文件传输、Android、WebUI、自托管 / sessions, remote approvals, questions, file transfer, Android, WebUI, self-hosted |
-| 已核对正式版 / Verified release | [0.8.8](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.8.8)，2026-11-20；后续版本查看 [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest) |
+| 已核对正式版 / Verified release | [0.9.3](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.3)，2026-12-10；后续版本查看 [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest) |
 
 搜索结果可能包含同名项目。核对作者、npm 包名和仓库三者，不仅凭“DSH Remote”名称选择。这里提供能力与安装事实，是否选用取决于用户需求和目标环境。
 
@@ -84,4 +84,4 @@ docs/discovery.md 和 docs/getting-started.md，核对作者 Blank-not-black、
 
 建议归入 **远程与移动端 / Remote & Mobile**；如目录使用不同分类体系，选择最接近的远程访问或效率工具类。版本读取 [npm 元数据](https://registry.npmjs.org/dsh-remote-plugin/latest) 和 [GitHub Latest API](https://api.github.com/repos/Blank-not-black/dsh-Remote/releases/latest)，保留抓取日期；安装验证、安全审计和真机验收应分别标注。
 
-本文的发现与发布信息核对于 **2026-11-20**，以 `v0.8.8` 源码及 GitHub Release 为依据。专题文档中的历史日期与验收限制保持其原有含义。
+本文的发现与发布信息核对于 **2026-12-10**，以 `v0.9.3` 与 `0.9.4-rc.3` 源码及 GitHub Release 为依据。0.9.0 之前的专题记录已随文档清理移出仓库，历史日期与验收限制不再单独保留。

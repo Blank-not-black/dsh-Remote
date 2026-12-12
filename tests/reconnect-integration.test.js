@@ -17,76 +17,72 @@ test('Both frontends repeatedly reconnect using fresh gateway tickets, beyond th
   assert.equal(tickets.size,8)
  }
 })
-test('Explicit fresh probe reports an upstream outage rather than the prior healthy cache',async t=>{
+test('Explicit fresh probe reports an upstream outage despite an earlier healthy liveness snapshot',async t=>{
  const stack=await createRealisticStack();t.after(()=>stack.stop())
- const source=fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8')
- const state={server:stack.base,token:stack.token,gatewayHealth:{},streamMode:'ws',streamsOk:{mux:true},pollSeq:{},errCount:0}
- const c=vm.createContext({state,fetch,AbortSignal,navigator:{onLine:true},reconnectInfo:null,activeConnectionIssue:()=>null,captureConnection:()=>({server:stack.base,valid:()=>true}),updateConn(){}})
- for(const [start,end] of [['let connectionHealthProbe = null','async function selectFastestServer'],['function mobileConnectionStatus()','function updateConn()']]){
-  vm.runInContext(source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start))),c)
- }
- assert.equal(c.mobileConnectionStatus(),'conn.checking')
- const healthy=await c.refreshConnectionHealth();assert.equal(healthy.upstreamOk,true)
- state.streamMode='poll';assert.equal(c.mobileConnectionStatus(),'conn.checking')
- state.pollSeq.muxReady=true;assert.equal(c.mobileConnectionStatus(),'conn.poll')
+ const {ConnectionMonitor}=require('../public/network.js')
+ const monitor=new ConnectionMonitor({
+  capture:()=>({token:stack.token,valid:()=>true}),online:()=>true,
+  healthUrl:(_,probe)=>stack.base+'/health?probe='+probe,changed(){}
+ })
+ const links={mux:{state:'ws'},host:{state:'ws'}},snapshot=()=>monitor.snapshot({configured:true,online:true,channels:links})
+ assert.equal(snapshot().primary,'checking')
+ assert.equal((await monitor.check()).upstreamOk,true)
+ assert.equal(snapshot().primary,'online')
  await stack.dsh.close()
- const failed=await c.refreshConnectionHealth();assert.equal(failed.upstreamOk,false);assert.equal(failed.upstreamReachable,false);assert.equal(failed.readiness.ok,false)
- assert.equal(c.mobileConnectionStatus(),'conn.dshOffline','gateway polling cannot mask a DSH outage')
- state.streamMode='ws';assert.equal(c.mobileConnectionStatus(),'conn.dshOffline','an open client socket cannot mask a DSH outage')
- assert.ok(failed.upstreamCheckedAt>=healthy.upstreamCheckedAt)
+ const failed=await monitor.check()
+ assert.equal(failed.upstreamOk,false)
+ assert.equal(failed.upstreamReachable,false)
+ assert.equal(failed.readiness.ok,false)
+ assert.equal(snapshot().primary,'dshOffline')
+ links.mux={state:'poll'}
+ assert.equal(snapshot().primary,'dshOffline','gateway polling cannot mask a DSH outage')
  await stack.dsh.restart()
- await c.refreshConnectionHealth()
- state.streamMode='poll'
- assert.equal(c.mobileConnectionStatus(),'conn.poll')
+ await monitor.check()
+ assert.equal(snapshot().primary,'poll')
 })
 
-test('Mobile checks gateway liveness after a failed readiness probe and keeps the message receipt capability', async t => {
+test('gateway liveness remains available when the subsequent fresh probe fails', async t => {
   const stack = await createRealisticStack()
   t.after(() => stack.stop())
-  const source = fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8')
-  const state = { server: stack.base, token: stack.token, gatewayHealth: {}, streamMode: 'ws', streamsOk: { mux: true } }
+  const network = fs.readFileSync(path.join(__dirname, '../public/network.js'), 'utf8')
   const probes = []
   let reachable = true
   const c = vm.createContext({
-    state, AbortSignal, navigator: { onLine: true }, activeConnectionIssue: () => null,
-    captureConnection: () => ({ server: stack.base, valid: () => true }), updateConn() {},
+    module: { exports: {} }, AbortController, setTimeout, clearTimeout,
     fetch: (url, options) => {
       const probe = new URL(url).searchParams.get('probe')
       probes.push(probe)
-      // Simulate a proxy timeout for the request that waits for the DSH upstream.
       return probe === 'fresh' || !reachable ? new Response(null, { status: 504 }) : fetch(url, options)
     }
   })
-  for (const [start, end] of [['function activeGatewayCapability', 'async function selectFastestServer'], ['function mobileConnectionStatus()', 'function updateConn()']]) {
-    vm.runInContext(source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start))), c)
-  }
-
-  await c.refreshConnectionHealth()
-  assert.deepEqual(probes, ['fresh', 'live'])
-  assert.equal(c.mobileConnectionStatus(), 'conn.on')
-  assert.equal(c.activeGatewayCapability('operations'), true)
-
+  vm.runInContext(network, c)
+  const monitor = new c.module.exports.ConnectionMonitor({
+    capture: () => ({ token: stack.token, valid: () => true }), online: () => true,
+    healthUrl: (_, probe) => stack.base + '/health?probe=' + probe, changed() {}
+  })
+  await monitor.check()
+  assert.deepEqual(probes, ['live', 'fresh'])
+  assert.equal(monitor.current().gateway.state, 'ok')
+  assert.ok(monitor.current().health.capabilities.operations)
   reachable = false
-  await c.refreshConnectionHealth()
-  assert.equal(c.mobileConnectionStatus(), 'conn.gatewayOffline')
-  assert.equal(c.activeGatewayHealth(), null)
-  assert.equal(c.activeGatewayCapability('operations'), true, 'transient probe failure must not make a retry bypass receipt tracking')
-
+  await monitor.check()
+  assert.equal(monitor.current().gateway.state, 'ok', 'one failed probe cannot erase recent proof')
+  assert.ok(monitor.current().health.capabilities.operations, 'transient failures preserve receipt support')
   reachable = true
-  await c.refreshConnectionHealth()
-  assert.equal(c.mobileConnectionStatus(), 'conn.on')
+  await monitor.check()
+  assert.equal(monitor.current().gateway.state, 'ok')
 })
 
-test('An authenticated continuity probe reaches only the named mux socket', async t => {
+test('An authenticated continuity probe reaches only the named socket and channel', async t => {
   const stack = await createRealisticStack()
   t.after(() => stack.stop())
   const stream = crypto.randomBytes(16).toString('hex'), otherStream = crypto.randomBytes(16).toString('hex')
   const nonce = crypto.randomBytes(16).toString('hex')
   const headers = { authorization: 'Bearer ' + stack.token }
-  async function connect(id) {
+  async function connect(id, kind = 'mux') {
     const res = await fetch(stack.base + '/api/ws-ticket', { method: 'POST', headers })
     const { ticket } = await res.json()
-    const ws = new WebSocket(stack.base.replace(/^http/, 'ws') + '/api/events.mux?' + new URLSearchParams({ stream: id, ticket }))
+    const ws = new WebSocket(stack.base.replace(/^http/, 'ws') + '/api/events.' + kind + '?' + new URLSearchParams({ stream: id, ticket }))
     t.after(() => ws.close())
     await new Promise((resolve, reject) => {
       ws.addEventListener('open', resolve, { once: true })
@@ -94,19 +90,28 @@ test('An authenticated continuity probe reaches only the named mux socket', asyn
     })
     return ws
   }
-  const [target, other] = await Promise.all([connect(stream), connect(otherStream)])
-  const received = [], otherFrames = []
+  const [target, other, host] = await Promise.all([connect(stream), connect(otherStream), connect(stream, 'host')])
+  const received = [], otherFrames = [], hostFrames = []
   const record = frames => ({ data }) => {
     const frame = JSON.parse(data)
     if (frame.type === 'relay/ws-probe') frames.push(frame.nonce)
   }
   target.addEventListener('message', record(received))
   other.addEventListener('message', record(otherFrames))
-  const probe = (id, auth) => fetch(stack.base + '/api/events.poll?' + new URLSearchParams({ kind: 'mux', stream: id, wsProbe: nonce }), { headers: auth })
+  host.addEventListener('message', record(hostFrames))
+  const probe = (id, auth, kind = 'mux') => fetch(stack.base + '/api/events.poll?' + new URLSearchParams({ kind, stream: id, wsProbe: nonce }), { headers: auth })
   assert.equal((await probe(stream, {})).status, 401)
   assert.equal((await probe(crypto.randomBytes(16).toString('hex'), headers)).status, 404)
   assert.equal((await probe(stream, headers)).status, 204)
   for (let i = 0; i < 40 && !received.length; i++) await new Promise(resolve => setTimeout(resolve, 25))
   assert.deepEqual(received, [nonce])
   assert.deepEqual(otherFrames, [])
+  assert.deepEqual(hostFrames, [])
+  assert.equal((await probe(stream, headers, 'host')).status, 204)
+  for (let i = 0; i < 40 && !hostFrames.length; i++) await new Promise(resolve => setTimeout(resolve, 25))
+  assert.deepEqual(hostFrames, [nonce])
+  assert.deepEqual(received, [nonce])
+  const short = stack.base + '/api/events.poll?kind=host&check=1&wait=0'
+  assert.equal((await fetch(short)).status, 401)
+  assert.deepEqual(await (await fetch(short, { headers })).json(), { ok: true, kind: 'host', check: true })
 })

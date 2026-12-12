@@ -33,3 +33,6 @@
 .relay-bind-options summary{padding:10px 0;cursor:pointer;color:var(--dsr-accent-strong,var(--accent));min-height:24px}
 .relay-operation-auth{display:grid;gap:6px;margin:8px 0;font-size:13px}
 .relay-operation-auth input{min-height:44px;max-width:100%;box-sizing:border-box;padding:8px 10px;background:transparent;color:inherit;border:1px solid var(--dsr-line);border-radius:9px;font:inherit}
+.relay-e2ee-unavailable{margin:14px 0;padding:14px;border:1px solid var(--dsr-warning-line,#d9875850);border-radius:12px;background:#d987580e}
+.relay-e2ee-unavailable h3{margin:0 0 8px;font-size:15px}
+.relay-e2ee-unavailable p{font-size:13px;line-height:1.6;margin:0}

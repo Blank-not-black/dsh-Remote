@@ -26,7 +26,7 @@ For task-based instructions and AI-assisted diagnosis, use the [operation and tr
 
 The detailed guides are currently in Chinese. This page and the plugin README provide an English overview and installation path.
 
-As of **2026-11-20**, stable **[0.8.8](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.8.8)** is published. Use [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest) for subsequent releases and check npm tags before installing. The project supports on-demand Chinese approval summaries, batch host-plugin updates and experimental end-to-end encrypted relay pairing on Android. Browsers and HarmonyOS do not support the new encrypted pairing flow; the basic sponsorship plan excludes file transfer.
+As of **2026-12-10**, stable **[0.9.3](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.3)** is published; `0.9.4-rc.3` is the current development version. Use [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest) for subsequent releases and check npm tags before installing. The 0.9 line adds subscription, renewal and data-pack flows for the optional cloud relay, server-side quotas per plan, native chat math formulas, a resumable server-side SSE event stream (client integration follows), DSH 0.2.3 compatibility and retries for undelivered Android notifications. Browsers and HarmonyOS do not support the encrypted relay pairing flow; the basic sponsorship plan has a monthly transfer quota.
 
 ## Ask DSH to help you install and connect
 
@@ -45,13 +45,14 @@ The bilingual [AI selection and directory reference](docs/discovery.md) maps use
 
 | Area | Features |
 | --- | --- |
-| Sessions | History and realtime messages, model/reasoning selection, approvals, questions, goals, queues, subagents and turn branches |
+| Sessions | History and realtime messages, model/reasoning selection, approvals, questions, goals, queues, subagents and turn branches; chat renders inline and block math |
 | Learning and diagnosis | Eight-step mobile guide, read-only AI diagnosis, local operation logs and feedback |
 | Files and images | Host browsing, previews, downloads, resumable chunks and image attachments |
 | Host status | Gateway/DSH status, mux/host channels, devices, tokens and cost estimates |
 | Plugins | Installed/discovered plugins, details, configuration toggles and operation records |
 | Session insights | Optional dsh-context summaries and dsh-cost-meter costs/quotas |
-| Weak networks and recovery | Independent long polling, WS backoff, local history, gzip/ETag and bounded crash recovery |
+| Cloud relay | Optional public entry with subscription, renewal and data packs; plan quotas and sustained host-offline alerts |
+| Weak networks and recovery | Independent long polling, resumable SSE event stream on the gateway, WS backoff, local history, gzip/ETag and bounded crash recovery |
 | Connections and themes | Multiple pairing addresses, groups, LAN/Tailscale and twelve Web themes; Blue Fat Fish is the default |
 
 Mobile navigation is **Sessions, Files, More**. The session home shows workspaces, recent sessions and items needing attention. More groups host connections, plugins, receipts and preferences. Desktop uses the same three entry points with a wider conversation layout. See [platform differences](docs/usage.md).
@@ -82,14 +83,16 @@ For standalone gateways, multiple addresses, pinned versions and Git-source inst
 
 ## Screenshots
 
-Captured on 2026-10-22: **rc.9 mobile WebUI** with an isolated test host and sample data, showing the default fish skin and the updated More page. These are browser captures, not Android device captures. Older emulator, desktop and admin images remain in the [screenshot archive with provenance](docs/screenshots/README.md).
+Captured on 2026-12-07 from the **0.9.3-rc.1** WebUI with the repository's isolated test stack (temporary HOME, loopback-only gateway, sample data). These are Chromium captures, not Android or HarmonyOS device captures; provenance, sizes and checksums are in the [screenshot record](docs/screenshots/README.md).
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/mobile-home-0.8.0-rc.9-web.jpg" alt="rc.9 mobile WebUI home with isolated sample data" width="280"></td>
-    <td align="center"><img src="docs/screenshots/mobile-more-0.8.0-rc.9-web.jpg" alt="rc.9 More page with Getting started in the preference list" width="280"></td>
+    <td align="center"><img src="docs/screenshots/mobile-home-0.9.3.png" alt="0.9.3 mobile home with pending approval and question, sample data" width="280"><br><sub>Session home: approvals and questions</sub></td>
+    <td align="center"><img src="docs/screenshots/mobile-chat-0.9.3.png" alt="0.9.3 mobile session view with approval card, sample data" width="280"><br><sub>Session: approve, reply, send</sub></td>
   </tr>
 </table>
+
+![0.9.3 desktop workspace with sample data](docs/screenshots/desktop-chat-0.9.3.png)
 
 ## Downloads and platform status
 
@@ -102,9 +105,9 @@ Captured on 2026-10-22: **rc.9 mobile WebUI** with an isolated test host and sam
 | Linux x64 | `dsh-remote-linux-x64`, grant executable permission |
 | Browser | Connect to the gateway for mobile/desktop WebUI |
 | HarmonyOS | ArkTS/ArkUI source; [build and sign yourself](docs/harmonyos-self-build.md); current release CI does not build HAPs |
-| macOS Apple Silicon | Release 0.8.8 includes `dsh-remote-macos-arm64`, ad-hoc signed without Apple notarization. Intel uses the plugin or source; see [installation](docs/getting-started.md#独立网关) |
+| macOS Apple Silicon | Release builds include `dsh-remote-macos-arm64`, ad-hoc signed without Apple notarization. Intel uses the plugin or source; see [installation](docs/getting-started.md#独立网关) |
 
-Release information on this page was checked against **0.8.8 on 2026-11-20**. Older screenshots and reports retain their original version labels. HarmonyOS still declares **0.6.26**, independently of Android/Web. Physical Android pairing, network changes, screen-off behavior and upgrade acceptance, plus macOS device acceptance, remain separate validation work.
+Release information on this page was checked against **0.9.2 on 2026-12-07**. Older reports retained their original version labels before the pre-0.9.0 documentation cleanup. HarmonyOS still declares **0.6.26**, independently of Android/Web. Physical Android pairing, network changes, screen-off behavior and upgrade acceptance, plus macOS device acceptance, remain separate validation work.
 
 Windows Desktop start/restart is experimental and requires a verified instance and trusted launch configuration. The gateway must stay online. An optional Windows login-start task for the gateway is available in the admin page and is off by default; it does not install a system service. See [configuration and limits](docs/configuration.md).
 

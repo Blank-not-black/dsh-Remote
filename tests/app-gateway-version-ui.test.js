@@ -10,12 +10,16 @@ const ROOT = path.join(__dirname, '..')
 const app = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8')
 const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8')
 
+const logicStart = app.indexOf('function parseVersion')
+const logicEnd = app.indexOf('function openUpdateSettings', logicStart)
+
 test('App 与网关版本比较支持正式版和 rc 语义', () => {
-  const start = app.indexOf('function parseVersion')
-  const end = app.indexOf('function isAppVersionWarningOpen', start)
   const context = {}
   vm.createContext(context)
-  vm.runInContext(`${app.slice(start, end)}\nthis.behind = isAppBehindGateway`, context)
+  vm.runInContext(`${app.slice(logicStart, logicEnd)}
+this.behind = isAppBehindGateway
+this.ahead = isGatewayBehindApp
+this.relation = versionRelation`, context)
 
   assert.equal(context.behind('0.6.12', '0.6.13'), true)
   assert.equal(context.behind('0.6.13-rc.1', '0.6.13'), true)
@@ -23,25 +27,96 @@ test('App 与网关版本比较支持正式版和 rc 语义', () => {
   assert.equal(context.behind('0.6.13', '0.6.13'), false)
   assert.equal(context.behind('', '0.6.13'), false)
   assert.equal(context.behind('unknown', '0.6.13'), false)
+
+  assert.equal(context.ahead('0.9.2', '0.9.0'), true)
+  assert.equal(context.ahead('0.9.3', '0.9.3-rc.2'), true)
+  assert.equal(context.ahead('0.9.2', '0.9.2'), false)
+  assert.equal(context.ahead('0.9.2', '0.9.3'), false)
+  assert.equal(context.ahead('', '0.9.0'), false)
+  assert.equal(context.relation('0.9.2', '0.9.2'), '')
+  assert.equal(context.relation('0.9.2', '0.9.3'), 'app-behind')
+  assert.equal(context.relation('0.9.2', '0.9.0'), 'gateway-behind')
 })
 
 test('仅 App 环境读取当前网关 health 版本并按版本对去重提醒', () => {
   assert.match(app, /if \(!CAP\?\.isNativePlatform\?\.\(\) \|\| !state\.localVersion\) return false/)
   assert.match(app, /const gatewayVersion = String\(health\?\.version \|\| ''\)\.trim\(\)/)
   assert.match(app, /state\.warnedGatewayVersions\.has\(warningKey\)/)
-  assert.match(app, /void versionReady\.then\(\(\) => maybeWarnAppBehindGateway\(\{ probe: true \}\)\)/)
-  assert.match(app, /await maybeWarnAppBehindGateway\(\)/)
+  assert.match(app, /void versionReady\.then\(\(\) => maybeWarnVersionMismatch\(\{ probe: true \}\)\)/)
+  assert.match(app, /await maybeWarnVersionMismatch\(\)/)
   assert.doesNotMatch(app, /await loadLocalVersion\(\)/)
 })
 
-test('版本落后弹窗展示 App 和网关版本并提供稍后与更新入口', () => {
+test('版本落后弹窗展示 App 和网关版本、双向文案与各自入口', async () => {
   assert.match(html, /id="modal-app-version-warning"[^>]*role="dialog"/)
+  assert.match(html, /id="app-version-warning-title"/)
+  assert.match(html, /id="app-version-warning-body"/)
+  assert.match(html, /id="app-version-warning-hint"/)
   assert.match(html, /id="app-version-current"/)
   assert.match(html, /id="app-version-gateway"/)
   assert.match(html, /id="app-version-later"/)
   assert.match(html, /id="app-version-update"/)
+  assert.equal((html.match(/'update\.gatewayBehindTitle'/g) || []).length, 2, '中英文案都要有')
+  assert.equal((html.match(/'update\.gatewayBehindAction'/g) || []).length, 2, '中英文案都要有')
   assert.match(app, /showSettingsPage\('about'\)/)
   assert.match(app, /void checkUpdate\(false\)/)
+  assert.match(app, /showView\('view-plugins'\)/)
+
+  const calls = []
+  const el = () => ({ textContent: '', removeAttribute() {}, focus() {} })
+  const elements = {
+    'app-version-current': el(), 'app-version-gateway': el(),
+    'app-version-warning-title': el(), 'app-version-warning-body': el(),
+    'app-version-warning-hint': el(), 'app-version-update': el(),
+  }
+  const modal = { classList: { hidden: true, add() { this.hidden = true }, remove() { this.hidden = false }, contains() { return this.hidden } } }
+  elements['modal-app-version-warning'] = modal
+  const show = async (appVersion, gatewayVersion) => {
+    const state = {
+      localVersion: appVersion,
+      server: 'https://gateway.test',
+      gatewayHealth: { 'https://gateway.test': { version: gatewayVersion } },
+      warnedGatewayVersions: new Set(),
+      versionWarningMode: '',
+    }
+    const context = vm.createContext({
+      state, $: id => elements[id],
+      CAP: { isNativePlatform: () => true },
+      document: { querySelectorAll: () => [] },
+      t: key => key,
+      setTimeout: fn => fn(),
+      pingServer: async () => {},
+      showView: view => calls.push(['view', view]),
+      openUpdateSettings: () => calls.push(['update']),
+      scheduleStartupNotices: () => calls.push(['notices']),
+    })
+    vm.runInContext(`${app.slice(logicStart, logicEnd)}
+this.warn = maybeWarnVersionMismatch
+this.close = closeAppVersionWarning`, context)
+    const shown = await context.warn()
+    return { state, modal, shown, close: context.close }
+  }
+
+  const behindGateway = await show('0.9.2', '0.9.0')
+  assert.equal(behindGateway.shown, true)
+  assert.equal(behindGateway.modal.classList.hidden, false)
+  assert.equal(behindGateway.state.versionWarningMode, 'gateway-behind')
+  assert.equal(elements['app-version-warning-title'].textContent, 'update.gatewayBehindTitle')
+  assert.equal(elements['app-version-warning-body'].textContent, 'update.gatewayBehindBody')
+  assert.equal(elements['app-version-warning-hint'].textContent, 'update.gatewayBehindHint')
+  assert.equal(elements['app-version-update'].textContent, 'update.gatewayBehindAction')
+  assert.equal(elements['app-version-gateway'].textContent, 'v0.9.0')
+  behindGateway.close(true)
+  assert.deepEqual(calls, [['view', 'view-plugins']])
+
+  calls.length = 0
+  const behindApp = await show('0.9.2', '0.9.3')
+  assert.equal(behindApp.shown, true)
+  assert.equal(behindApp.state.versionWarningMode, 'app-behind')
+  assert.equal(elements['app-version-warning-title'].textContent, 'update.gatewayAheadTitle')
+  assert.equal(elements['app-version-update'].textContent, 'update.checkNow')
+  behindApp.close(true)
+  assert.deepEqual(calls, [['update']])
 })
 
 test('启动公告和自动更新检查不会覆盖版本落后提醒', () => {

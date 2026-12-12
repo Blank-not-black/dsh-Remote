@@ -363,7 +363,7 @@ a.mini-btn { text-decoration: none; display: inline-flex; align-items: center; }
 }
 .sc-badge.goal-active { background: var(--dsr-info-soft); color: var(--dsr-info); border-color: var(--dsr-info-line); }
 .sc-arrow { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: var(--dsr-muted); }
-.session-swipe { position: relative; overflow: hidden; border-radius: var(--dsr-radius); background: var(--dsr-error); touch-action: pan-y; }
+.session-swipe { position: relative; overflow: hidden; border-radius: var(--dsr-radius); background: var(--dsr-error); touch-action: pan-y; content-visibility: auto; contain-intrinsic-size: auto 76px; }
 .session-swipe .session-card { position: relative; z-index: 1; transform: translateX(var(--swipe-x, 0)); transition: transform .18s ease; }
 .session-swipe.revealed .session-card { transform: translateX(-92px); }
 .session-swipe .wb-session { position: relative; z-index: 1; transform: translateX(var(--swipe-x, 0)); transition: transform .18s ease; }
@@ -504,6 +504,8 @@ body.in-session .view {
 .session-pending .pc-title { line-height:1.45; overflow-wrap:anywhere; word-break:break-word; }
 .session-pending .pc-desc { line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; }
 .session-pending .goal-actions { justify-content:flex-end; }
+.md-math-block { max-width: 100%; overflow-x: auto; margin: 8px 0; }
+.md-math-block math { width: max-content; min-width: 100%; }
 .md-table-wrap { max-width: 100%; overflow-x: auto; margin: 8px 0; }
 .md-table-wrap table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: .94em; }
 .md-table-wrap th, .md-table-wrap td { padding: 6px 9px; border: 1px solid var(--dsr-line); text-align: left; white-space: nowrap; }
