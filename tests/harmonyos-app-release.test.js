@@ -7,13 +7,15 @@ const os = require('node:os')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const { stripTypeScriptTypes } = require('node:module')
+const { createHash, randomUUID } = require('node:crypto')
 
 const repo = path.join(__dirname, '..')
 const servicePath = path.join(repo, 'harmonyos-next/entry/src/main/ets/services')
 const source = fs.readFileSync(path.join(servicePath, 'AppRelease.ets'), 'utf8')
-const { harmonyReleaseStatus, PROJECT_RELEASES } = Function('return ' + stripTypeScriptTypes(`(function () {
+const { harmonyReleaseStatus, releaseStatusText, downloadableHarmonyRelease, harmonyDownloadUrl, PROJECT_RELEASES } =
+  Function('return ' + stripTypeScriptTypes(`(function () {
   ${source.replace(/\bexport /g, '')}
-  return { harmonyReleaseStatus, PROJECT_RELEASES };
+  return { harmonyReleaseStatus, releaseStatusText, downloadableHarmonyRelease, harmonyDownloadUrl, PROJECT_RELEASES };
 })()`))()
 const app = { bundleName: 'com.dshremote.app', version: '0.6.26', versionCode: 6269, apiLevel: 26 }
 const entry = { version: '0.6.27', versionCode: 6271, bundleName: app.bundleName, minApi: 23,
@@ -29,6 +31,7 @@ test('HarmonyOS update requires independent metadata and compares the installed 
   assert.equal(result.release.version, entry.version)
   assert.equal(result.release.notes, entry.notes)
   assert.equal(result.release.releaseUrl, PROJECT_RELEASES + '/tag/harmonyos-v0.6.27')
+  assert.equal(result.release.downloadUrl, entry.hapUrl)
   assert.equal(result.release.sha256, 'a'.repeat(64))
   assert.equal(harmonyReleaseStatus({ harmonyos: entry }, { ...app, versionCode: 6271 }).state, 'current')
   assert.equal(harmonyReleaseStatus({ harmonyos: entry }, { ...app, versionCode: 6280 }).state, 'current')
@@ -57,6 +60,34 @@ test('HarmonyOS rejects incompatible, wrong-bundle and unverified release offers
     'available')
 })
 
+test('HarmonyOS derives a release download address only from a matching tag and safe asset', () => {
+  assert.equal(harmonyDownloadUrl(PROJECT_RELEASES + '/tag/v0.6.27', '0.6.27', 'dsh-remote.hap'),
+    PROJECT_RELEASES + '/download/v0.6.27/dsh-remote.hap')
+  assert.equal(harmonyDownloadUrl(PROJECT_RELEASES + '/tag/harmonyos-v0.6.27', '0.6.27', 'dsh-remote-harmonyos.hap'),
+    entry.hapUrl)
+  assert.equal(harmonyDownloadUrl(PROJECT_RELEASES + '/tag/v0.6.28', '0.6.27', 'dsh-remote.hap'), undefined)
+  assert.equal(harmonyDownloadUrl(PROJECT_RELEASES + '/tag/v0.6.27', '0.6.27', 'entry-default-unsigned.hap'), undefined)
+  assert.equal(harmonyDownloadUrl('https://example.test/tag/v0.6.27', '0.6.27', 'dsh-remote.hap'), undefined)
+  assert.equal(harmonyDownloadUrl(PROJECT_RELEASES + '/tag/v0.6.27', '0.6.27', '../dsh-remote.hap'), undefined)
+})
+
+test('HarmonyOS only offers in-app download for an applicable release with a checksum', () => {
+  const available = harmonyReleaseStatus({ harmonyos: entry }, app)
+  assert.equal(downloadableHarmonyRelease(available).version, '0.6.27')
+  assert.equal(downloadableHarmonyRelease(harmonyReleaseStatus({}, app)), undefined)
+  assert.equal(downloadableHarmonyRelease(harmonyReleaseStatus({ harmonyos: { ...entry, minApi: 27 } }, app)), undefined)
+  assert.equal(downloadableHarmonyRelease(harmonyReleaseStatus({ harmonyos: { ...entry, bundleName: 'com.example.x' } }, app)),
+    undefined)
+  assert.equal(downloadableHarmonyRelease(harmonyReleaseStatus({ harmonyos: entry }, { ...app, versionCode: 6271 })), undefined)
+  const preview = { ...entry, version: '0.6.28-rc.2', versionCode: 6282,
+    hapUrl: PROJECT_RELEASES + '/download/v0.6.28-rc.2/dsh-remote-harmonyos.hap' }
+  assert.equal(downloadableHarmonyRelease(harmonyReleaseStatus({ harmonyos: preview }, app)), undefined)
+  const unsigned = harmonyReleaseStatus({ harmonyos: { ...entry, sha256: '' } }, app)
+  assert.equal(unsigned.state, 'available')
+  assert.equal(downloadableHarmonyRelease(unsigned), undefined)
+  assert.match(releaseStatusText(unsigned), /未提供校验值/)
+})
+
 test('HarmonyOS release reads use the existing public endpoint and reject malformed top-level responses', async () => {
   const gateway = fs.readFileSync(path.join(servicePath, 'Gateway.ets'), 'utf8')
   const method = gateway.slice(gateway.indexOf('  async appReleaseCatalog('), gateway.indexOf('  async submitCommunity('))
@@ -70,6 +101,206 @@ test('HarmonyOS release reads use the existing public endpoint and reject malfor
   assert.deepEqual(await client.appReleaseCatalog('0.6.27-rc.1'), { harmonyos: entry })
   client.request = async () => []
   await assert.rejects(client.appReleaseCatalog('0.6.27-rc.1'), /无法读取的发布信息/)
+})
+
+function updateDownloadFixture(replies) {
+  const downloadSource = fs.readFileSync(path.join(servicePath, 'AppUpdateDownload.ets'), 'utf8')
+    .replace(/^import .*;\r?\n/gm, '').replace(/\bexport /g, '')
+  const requests = []
+  let startedResolve
+  const started = new Promise(resolve => { startedResolve = resolve })
+  let destroyed = 0
+  const http = {
+    RequestMethod: { GET: 'GET' },
+    createHttp() {
+      const callbacks = new Map()
+      return {
+        on: (name, callback) => callbacks.set(name, callback),
+        off: name => callbacks.delete(name),
+        destroy: () => { destroyed += 1 },
+        async requestInStream(url, options) {
+          requests.push({ url, options })
+          if (startedResolve) { startedResolve(); startedResolve = undefined }
+          const reply = replies.shift()
+          assert.ok(reply, 'Unexpected HTTP request')
+          callbacks.get('headersReceive')(reply.headers ?? {})
+          for (const chunk of reply.chunks ?? []) callbacks.get('dataReceive')(Uint8Array.from(chunk).buffer)
+          if (reply.errorCode) throw Object.assign(new Error('Native HTTP error'), { code: reply.errorCode })
+          if (reply.hang) return new Promise(() => {})
+          callbacks.get('dataEnd')()
+          return reply.status
+        }
+      }
+    }
+  }
+  const fileIo = {
+    OpenMode: { CREATE: 1, READ_WRITE: 2, TRUNC: 4 },
+    open: location => ({ fd: fs.openSync(location, 'w') }),
+    writeSync: (fd, bytes) => fs.writeSync(fd, Buffer.from(bytes).subarray(0, Math.min(bytes.byteLength, 3))),
+    fsync: fs.fsyncSync,
+    stat: fs.fstatSync,
+    close: file => fs.closeSync(file.fd)
+  }
+  const cryptoFramework = {
+    createMd() {
+      const hash = createHash('sha256')
+      return { updateSync: ({ data }) => hash.update(data), digestSync: () => ({ data: hash.digest() }) }
+    }
+  }
+  const AppUpdateDownload = Function('util', 'fileIo', 'cryptoFramework', 'http', 'PROJECT_RELEASES', 'removeStaged',
+    stripTypeScriptTypes(downloadSource) + '\nreturn AppUpdateDownload;')(
+    { generateRandomUUID: randomUUID }, fileIo, cryptoFramework, http, PROJECT_RELEASES, fs.promises.unlink)
+  return { download: new AppUpdateDownload(), requests, started, destroyed: () => destroyed }
+}
+
+function releaseFor(data, patch = {}) {
+  return harmonyReleaseStatus({ harmonyos: { ...entry, sha256: createHash('sha256').update(data).digest('hex'), ...patch } },
+    app).release
+}
+
+function tempCache(t) {
+  const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'harmony-update-download-'))
+  t.after(() => fs.rmSync(cache, { recursive: true, force: true }))
+  return cache
+}
+
+test('HarmonyOS verifies update bytes after an approved GitHub asset redirect', async t => {
+  const cache = tempCache(t)
+  const data = Buffer.from('fixture HAP bytes across packets')
+  const asset = 'https://release-assets.githubusercontent.com/fixture/download?opaque=ok'
+  const reply = { status: 200, headers: { 'Content-Length': data.length }, chunks: [data.subarray(0, 6), data.subarray(6)] }
+  const fixture = updateDownloadFixture([{ errorCode: 2300047, headers: { Location: asset } }, reply])
+  const progress = []
+  const staged = await fixture.download.stage(releaseFor(data), cache, (received, total) => progress.push([received, total]))
+  assert.deepEqual(fixture.requests.map(request => request.url), [entry.hapUrl, asset])
+  for (const request of fixture.requests) {
+    assert.equal(request.options.maxRedirects, 0)
+    assert.equal(request.options.usingCache, false)
+    assert.equal(request.options.connectTimeout, 8000)
+    assert.ok(request.options.readTimeout > 0)
+    assert.equal(request.options.header.Authorization, undefined)
+    assert.equal(request.options.header.Cookie, undefined)
+    assert.equal(request.options.header['Accept-Encoding'], 'identity')
+  }
+  assert.equal(staged.size, data.length)
+  assert.deepEqual(fs.readFileSync(staged.path), data)
+  assert.deepEqual(progress.at(-1), [data.length, data.length])
+})
+
+test('HarmonyOS reports received bytes when the update has no declared length', async t => {
+  const cache = tempCache(t)
+  const data = Buffer.from('fixture HAP without content length')
+  const progress = []
+  const fixture = updateDownloadFixture([{ status: 200, chunks: [data.subarray(0, 4), data.subarray(4)] }])
+  const staged = await fixture.download.stage(releaseFor(data), cache, (received, total) => progress.push([received, total]))
+  assert.equal(staged.size, data.length)
+  assert.deepEqual(fs.readFileSync(staged.path), data)
+  assert.deepEqual(progress[0], [0, -1])
+  assert.deepEqual(progress.at(-1), [data.length, -1])
+})
+
+test('HarmonyOS refuses interrupted, failed, timed out and incomplete update downloads', async t => {
+  const cache = tempCache(t)
+  const data = Buffer.from('fixture HAP payload')
+  const release = releaseFor(data)
+  const cases = [
+    [{ errorCode: 2300007 }, /无法从项目发布页下载安装包/],
+    [{ errorCode: 2300028 }, /更新下载超时/],
+    [{ status: 500, headers: { 'Content-Length': 0 } }, /暂时无法提供/],
+    [{ status: 200, headers: { 'Content-Length': 0 } }, /下载不完整/],
+    [{ status: 200, headers: { 'Content-Length': 10 }, chunks: [data.subarray(0, 4)] }, /下载不完整/],
+    [{ status: 200, headers: { 'Content-Length': 128 * 1024 * 1024 + 1 } }, /超过 128 MiB/],
+  ]
+  for (const [reply, expected] of cases) {
+    const fixture = updateDownloadFixture([reply])
+    await assert.rejects(fixture.download.stage(release, cache), expected)
+    assert.deepEqual(fs.readdirSync(cache), [])
+  }
+  const timedOut = updateDownloadFixture([{ hang: true }])
+  await assert.rejects(timedOut.download.stage(release, cache, undefined, 60), /更新下载超时/)
+  assert.deepEqual(fs.readdirSync(cache), [])
+})
+
+test('HarmonyOS refuses an update whose checksum does not match and cleans its cache', async t => {
+  const cache = tempCache(t)
+  const release = releaseFor(Buffer.from('expected HAP bytes'))
+  const invalid = updateDownloadFixture([{ status: 200, headers: { 'Content-Length': '4' }, chunks: [Buffer.from('fake')] }])
+  await assert.rejects(invalid.download.stage(release, cache), /SHA-256 校验失败/)
+  assert.deepEqual(fs.readdirSync(cache), [])
+})
+
+test('HarmonyOS enforces the redirect allow-list and request budget', async t => {
+  const cache = tempCache(t)
+  const data = Buffer.from('fixture HAP payload')
+  const release = releaseFor(data)
+  for (const location of [
+    'https://unrelated.example.test/payload.hap',
+    'http://release-assets.githubusercontent.com/payload.hap',
+    'https://user:pass@release-assets.githubusercontent.com/payload.hap',
+    'https://github.com/Blank-not-black/dsh-Remote/releases/download/v0.6.27/x.hap',
+  ]) {
+    const fixture = updateDownloadFixture([{ status: 302, headers: { Location: location } }])
+    await assert.rejects(fixture.download.stage(release, cache), /跳转地址不受信任/)
+    assert.equal(fixture.requests.length, 1)
+    assert.deepEqual(fs.readdirSync(cache), [])
+  }
+  const redirects = Array.from({ length: 4 }, (_, index) => ({ status: 302,
+    headers: { Location: 'https://objects.githubusercontent.com/fixture/' + index } }))
+  const tooMany = updateDownloadFixture(redirects)
+  await assert.rejects(tooMany.download.stage(release, cache), /跳转次数过多/)
+  assert.equal(tooMany.requests.length, 4)
+  assert.deepEqual(fs.readdirSync(cache), [])
+})
+
+test('HarmonyOS refuses a release without a checksum before any request', async t => {
+  const cache = tempCache(t)
+  const release = harmonyReleaseStatus({ harmonyos: { ...entry, sha256: '' } }, app).release
+  assert.equal(downloadableHarmonyRelease(harmonyReleaseStatus({ harmonyos: { ...entry, sha256: '' } }, app)), undefined)
+  const fixture = updateDownloadFixture([])
+  await assert.rejects(fixture.download.stage(release, cache), /未提供校验值/)
+  assert.equal(fixture.requests.length, 0)
+  assert.deepEqual(fs.readdirSync(cache), [])
+})
+
+test('HarmonyOS refuses a forged release download address before any request', async t => {
+  const cache = tempCache(t)
+  const release = releaseFor(Buffer.from('fixture HAP payload'))
+  for (const downloadUrl of [
+    'https://evil.example.test/dsh-remote.hap',
+    PROJECT_RELEASES + '/download/v9.9.9/dsh-remote.hap',
+    PROJECT_RELEASES + '/download/harmonyos-v0.6.27/dsh-remote.apk',
+    PROJECT_RELEASES + '/download/harmonyos-v0.6.27/entry-default-unsigned.hap',
+  ]) {
+    const fixture = updateDownloadFixture([])
+    await assert.rejects(fixture.download.stage({ ...release, downloadUrl }, cache), /安装包地址无效/)
+    assert.equal(fixture.requests.length, 0)
+    assert.deepEqual(fs.readdirSync(cache), [])
+  }
+})
+
+test('HarmonyOS cancels an in-flight update, aborts the request and removes the staged file', async t => {
+  const cache = tempCache(t)
+  const fixture = updateDownloadFixture([{ hang: true }])
+  const pending = fixture.download.stage(releaseFor(Buffer.from('fixture HAP payload')), cache, undefined, 5000)
+  await fixture.started
+  fixture.download.cancel()
+  await assert.rejects(pending, /已取消更新下载/)
+  assert.ok(fixture.destroyed() >= 1)
+  assert.deepEqual(fs.readdirSync(cache), [])
+})
+
+test('HarmonyOS about page keeps stable update controls and never installs a HAP silently', () => {
+  const about = fs.readFileSync(path.join(repo, 'harmonyos-next/entry/src/main/ets/components/AppAboutPage.ets'), 'utf8')
+  for (const id of ['download_harmonyos_update', 'cancel_harmonyos_download', 'retry_harmonyos_download',
+    'harmonyos_download_progress', 'harmonyos_update_status', 'check_harmonyos_update']) {
+    assert.match(about, new RegExp(`\\.id\\('${id}'\\)`), id)
+  }
+  assert.match(about, /saveToDevice\(/)
+  assert.doesNotMatch(about, /installBundle|bundleManager\.install|installer\./)
+  const profile = fs.readFileSync(path.join(repo, 'harmonyos-next/build-profile.json5'), 'utf8')
+  assert.match(profile, /"signingConfigs":\s*\[\s*\]/)
+  const ohPackage = fs.readFileSync(path.join(repo, 'harmonyos-next/entry/oh-package.json5'), 'utf8')
+  assert.match(ohPackage, /"dependencies":\s*\{\s*\}/)
 })
 
 test('Android release producers preserve separately published HarmonyOS metadata', t => {
