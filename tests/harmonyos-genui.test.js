@@ -454,6 +454,19 @@ test('HarmonyOS GenUI only accepts strictly validated inline PNG/JPEG/GIF/WebP b
   assert.equal(largest.image.height, 1024)
 })
 
+test('HarmonyOS GenUI shares cell, chart and decoded pixel budgets across tabs', async () => {
+  const { parseGenUi } = await load()
+  const table = { type: 'table', columns: Array(10).fill('A'), rows: Array(200).fill([]) }
+  const image = { type: 'image', src: pngData(1024, 1024) }
+  const chart = { type: 'chart', kind: 'bars', data: Array(100).fill({ label: 'X', value: 1 }) }
+  for (const [node, count] of [[table, 1], [image, 4], [chart, 24]]) {
+    const items = Array(count).fill(node)
+    assert.equal(parseGenUi(JSON.stringify({ items })).ok, true)
+    items.push({ type: 'tabs', tabs: [{ label: 'More', items: [node] }] })
+    assert.equal(parseGenUi(JSON.stringify({ items })).ok, false)
+  }
+})
+
 test('HarmonyOS GenUI budgets nodes, depth, lists and long text instead of rendering unbounded data', async () => {
   const { parseGenUi, GENUI_MAX_LIST, GENUI_MAX_PAIRS, GENUI_MAX_TEXT } = await load()
   const tooMany = parseGenUi(JSON.stringify({

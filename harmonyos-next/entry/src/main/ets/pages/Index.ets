@@ -7607,6 +7607,19 @@ struct Index {
   }
 
   @Builder
+  private sessionMoreButton() {
+    Row({ space: 4 }) {
+      Text('更多操作').fontSize(12).fontColor(palette(this.paletteId).muted)
+      Text('▾').fontSize(11).fontColor(palette(this.paletteId).muted)
+    }
+    .height(32).padding({ left: 10, right: 10 }).borderRadius(10)
+    .backgroundColor(palette(this.paletteId).surface)
+    .border({ width: 1, color: palette(this.paletteId).line })
+    .id('open_session_more').accessibilityText('更多会话操作')
+    .bindMenu(this.sessionActionsMenu)
+  }
+
+  @Builder
   private conversation() {
     Column({ space: 10 }) {
       // 浮动顶栏：‹ + 会话标题 +（子代理）+「…」；刷新/操作收进「…」与侧栏。
@@ -7625,6 +7638,7 @@ struct Index {
             .backgroundColor(palette(this.paletteId).bg2)
             .border({ width: 1, color: palette(this.paletteId).line })
         }
+        if (this.metrics().compactHeight) this.sessionMoreButton()
         if (!this.isActiveRecord()) {
           Button() {
             Text('…').fontSize(20).fontColor(palette(this.paletteId).accentText)
@@ -7640,19 +7654,21 @@ struct Index {
         .borderRadius(18)
         .border({ width: 1, color: palette(this.paletteId).line })
         .shadow({ radius: 14, color: palette(this.paletteId).shadow, offsetX: 0, offsetY: 3 })
-      // 工作区行：📁 工作区 › + 右侧同步条数。
-      Row({ space: 6 }) {
-        SymbolGlyph($r('sys.symbol.folder')).fontSize(14).fontColor([palette(this.paletteId).muted])
-        Text(this.active && this.sessionWorkspaceLabel(this.active) !== '' ?
-          this.sessionWorkspaceLabel(this.active) : '工作区').fontSize(FONT.meta)
-          .fontColor(palette(this.paletteId).muted).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text('›').fontSize(14).fontColor(palette(this.paletteId).muted)
-        Blank()
-        if (!this.isActiveRecord() && this.messages.length > 0) {
-          Text('最新记录已同步 ' + this.messages.length + ' 条').fontSize(FONT.caption)
-            .fontColor(palette(this.paletteId).muted).maxLines(1)
-        }
-      }.width('100%').padding({ left: 6, right: 6 })
+      if (!this.metrics().compactHeight) {
+        // 工作区行：📁 工作区 › + 右侧同步条数。
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.folder')).fontSize(14).fontColor([palette(this.paletteId).muted])
+          Text(this.active && this.sessionWorkspaceLabel(this.active) !== '' ?
+            this.sessionWorkspaceLabel(this.active) : '工作区').fontSize(FONT.meta)
+            .fontColor(palette(this.paletteId).muted).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text('›').fontSize(14).fontColor(palette(this.paletteId).muted)
+          Blank()
+          if (!this.isActiveRecord() && this.messages.length > 0) {
+            Text('最新记录已同步 ' + this.messages.length + ' 条').fontSize(FONT.caption)
+              .fontColor(palette(this.paletteId).muted).maxLines(1)
+          }
+        }.width('100%').padding({ left: 6, right: 6 })
+      }
       if (this.isActiveRecord()) {
         Text(this.active?.origin === 'subagent' ? '子任务记录 · 只读' : '只读记录').id('readonly_conversation')
           .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
@@ -7667,19 +7683,12 @@ struct Index {
         Text(this.searchHistoryStatus).id('search_history_status').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
       }
       // 计划模式不再独占输入卡上方：状态收进输入卡的状态行与 chip 行（见输入卡）。
-      // 次要操作收进单个「更多操作」菜单，旧 id 全部保留在菜单项上。
-      Row() {
-        Blank()
-        Row({ space: 4 }) {
-          Text('更多操作').fontSize(12).fontColor(palette(this.paletteId).muted)
-          Text('▾').fontSize(11).fontColor(palette(this.paletteId).muted)
-        }
-        .height(32).padding({ left: 10, right: 10 }).borderRadius(10)
-        .backgroundColor(palette(this.paletteId).surface)
-        .border({ width: 1, color: palette(this.paletteId).line })
-        .id('open_session_more').accessibilityText('更多会话操作')
-        .bindMenu(this.sessionActionsMenu)
-      }.width('100%')
+      if (!this.metrics().compactHeight) {
+        Row() {
+          Blank()
+          this.sessionMoreButton()
+        }.width('100%')
+      }
       this.alert()
       if (this.sessionZip && this.sessionZip.sessionId === this.active?.sessionId) this.zipExportStatus()
       if (this.activeSlash()?.phase === 'running') {

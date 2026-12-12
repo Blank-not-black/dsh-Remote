@@ -31,7 +31,7 @@
 | `components/TurnChangesPage.ets`、`services/TurnChanges.ets` | 回合改动清单、按需读取主机快照、统一差异和行号 |
 | `services/Deliverables.ets` | 识别会话中的主机交付文件、历史工作目录和路径校验 |
 | `components/MarkdownView.ets`、`components/DshUiPreviewView.ets` | ArkUI 对话排版、可横滑的表格与代码块、HTML/旧 dsh-ui 只读预览（`richContent` 关闭时回退源码）、块级剪贴板反馈 |
-| `components/GenUiView.ets`、`services/GenUi.ets` | DSH UI（`dsh-ui` 围栏）只读子集：文本、卡片、网格、列表、键值、指标与进度，未支持组件和非法规格回退原文；已闭合的 `dsh-ui`/`json dsh-ui`/`dsh-ui json` 围栏默认走该渲染器（未闭合围栏保持源码；`richContent: false` 时与旧预览一起关闭，可切回源码），见 [HarmonyOS GenUI](../genui-harmonyos.md) |
+| `components/GenUiView.ets`、`services/GenUi.ets` | DSH UI（`dsh-ui` 围栏）只读子集：文本、卡片、网格、列表、键值、指标、进度、表格、标签页、图表与内嵌图片，未支持组件和非法规格回退原文；已闭合的 `dsh-ui`/`json dsh-ui`/`dsh-ui json` 围栏默认走该渲染器（未闭合围栏保持源码；`richContent: false` 时与旧预览一起关闭，可切回源码），见 [HarmonyOS GenUI](../genui-harmonyos.md) |
 | `components/UiKit.ets` | Web/Android 同款基础件：Chip/主按钮/图标按钮/卡片/分区标题/统计卡/页头/状态胶囊；尺寸与颜色令牌来自 `Appearance.ets`，逐项对照见 [UI 对齐规范](../harmonyos-ui-parity.md) |
 | `components/ReferenceSuggestions.ets`、`services/ComposerReferences.ets` | 文件与会话候选、光标处的引用替换、路径引号和主机会话标记校验 |
 | `services/VoiceDictation.ets` | 普通话离线转写、麦克风权限与释放、将确认后的转写插入草稿 |
@@ -77,9 +77,9 @@
 | `services/UploadContract.ets` | 上传契约纯逻辑：健康容量解析与默认值、聊天/文件页上限判定、分片规划、上传查询与请求头、错误码文案（无 `@kit` 依赖，可由 Node 测试直接加载） |
 | `services/BackgroundFileTransfer.ets` | 为上传、下载和会话 ZIP 申请系统长时任务，更新真实进度并释放所属任务 |
 | `services/AssistantPreview.ets` | 会话内的实时文本、思考块和旧版增量去重 |
-| `services/Markdown.ets`、`services/DshUiPreview.ets` | Markdown 分块和行内样式解析、链接筛选、富内容渲染预算，以及 dsh-ui/HTML 围栏的白名单清洗和只读预览模型 |
+| `services/Markdown.ets`、`services/DshUiPreview.ets` | Markdown 分块、公式和行内样式解析、链接筛选、富内容渲染预算，以及 dsh-ui/HTML 围栏的白名单清洗和只读预览模型 |
 
-对话中的 `dsh-ui` 与 `html`/`htm` 围栏有两条原生只读预览路径。默认路径是 `dsh-ui` 围栏（`richContent` 开启、已闭合、完整 info 为 `dsh-ui`/`json dsh-ui`/`dsh-ui json`）交给 `services/GenUi.ets` + `components/GenUiView.ets`：文本、卡片、网格、列表、键值、指标、进度、徽标、提示块与代码；图表、表格、`tabs`、`image`、`compare` 等未支持组件显示「暂不支持」并保留原文块（最多 2000 字符），整段 JSON 非法/超预算时整段回退源码，未闭合围栏保持源码；与 Web 一致，已闭合围栏即使消息仍在流式输出也渲染预览。另一条是既有 `MarkdownCode`/`DshUiPreviewView` 路径：HTML/HTM 围栏（标题、段落、列表、表格、引用、代码块和简单强调/颜色）以及 `richContent: false`（插件 README）或围栏未闭合时的 `dsh-ui` 围栏；预览数据由纯逻辑模块 `services/DshUiPreview.ets` 生成，旧预览会把 `dsh-ui` 的 table/diff/file-tree/tabs 等渲染成文本块。两条路径都不执行脚本、不加载图片或外部资源、不打开链接；`script`/`style`/`iframe` 等标签、事件属性、URL 属性与 HTML 样式属性一律丢弃。围栏未闭合、JSON 无效或超过 200000 字符、12000 个 HTML token、300 个块、240 个 GenUI 节点、60 行表格等上限时回退源码。预览卡片保留「源码」切换与「复制」，复制内容始终是原始围栏文本，不经过预览模型。重写工程不使用 ArkWeb；`harmonyos/` 旧版仍按源码展示。本轮只完成 hvigor 构建和 Node 解析/清洗器测试，原生预览的模拟器/真机观感尚未验收。
+对话中的 `dsh-ui` 与 `html`/`htm` 围栏有两条原生只读预览路径。默认路径是 `dsh-ui` 围栏（`richContent` 开启、已闭合、完整 info 为 `dsh-ui`/`json dsh-ui`/`dsh-ui json`）交给 `services/GenUi.ets` + `components/GenUiView.ets`：文本、卡片、网格、列表、键值、指标、进度、徽标、提示块、代码、表格、标签页、柱状图、折线图、环形图和经过校验的内嵌位图。`compare`、外链图片等未支持组件显示「暂不支持」并保留原文块（最多 2000 字符），整段 JSON 非法/超预算时整段回退源码，未闭合围栏保持源码；与 Web 一致，已闭合围栏即使消息仍在流式输出也渲染预览。另一条是既有 `MarkdownCode`/`DshUiPreviewView` 路径：HTML/HTM 围栏（标题、段落、列表、表格、引用、代码块和简单强调/颜色）以及 `richContent: false`（插件 README）或围栏未闭合时的 `dsh-ui` 围栏；预览数据由纯逻辑模块 `services/DshUiPreview.ets` 生成，旧预览会把 `dsh-ui` 的 table/diff/file-tree/tabs 等渲染成文本块。两条路径都不执行脚本、不请求外部资源、不打开链接。GenUI 图片只接受有大小和像素限制的内嵌 PNG、JPEG、GIF 或 WebP 数据，HTML 不加载图片；`script`/`style`/`iframe` 等标签、事件属性、URL 属性与 HTML 样式属性一律丢弃。围栏未闭合、JSON 无效或超过 200000 字符、12000 个 HTML token、300 个块、240 个 GenUI 节点、单张 GenUI 表格 200 行或 2000 个单元格、旧预览表格 60 行等上限时回退源码。预览卡片保留「源码」切换与「复制」，复制内容始终是原始围栏文本，不经过预览模型。重写工程不使用 ArkWeb；`harmonyos/` 旧版仍按源码展示。完整的真机观感仍需验收。
 
 网关具备操作回执时，发送正文和新建会话仅各提交一次，后续按同一操作编号查询。旧网关使用既有 RPC。新建所用工作区与可选 Agent 类型来自主机，也可以跟随主机默认类型。提交结果不明确时需要用户核对会话。前台长轮询在网络恢复或网关实例切换后重新同步历史，并从基线恢复待处理列表。审批可以查看主机给出的原因和参数，再选择允许一次或拒绝。审批与提问都通过 `/api/respond` 向对应请求提交，主机撤销后移除该项。
 
@@ -91,7 +91,9 @@
 
 SSE 接入决定：**接入，仅直连且按 `/health` 的 `eventsStream` 能力门控**。依据主线 `gateway.js` 的 `/api/events.stream` 契约（Bearer 鉴权、`:connected` 与约 15–25s 的 `:hb` 注释行、`event: batch` 与 poll 同形 payload、`since`/`epoch` 重放与 `reset`/`truncated` 规则、SSE 与 WS/poll 共用游标）；本分支基线网关尚未下发该能力，因此对旧网关完全退回现有 WS/长轮询，不改变行为，与主线网关合并后自动启用。加密中转不接 SSE：`RelayHttp` 当前是「短请求 + `Connection: close` + 有界响应」，长驻事件流需要新的长连接语义、上限与取消路径；本轮保留既有 relay WS/轮询实现，并在 `supportsEventStream` 中显式排除中转，后续接入的检测点是 relay 侧可复用的长流读取与网关在 relay 上的 SSE 透传。客户端不发送应用层心跳：WebSocket 的 RFC6455 ping 只由传输层按 `pingInterval` 配置发送控制帧，SSE 的 `:hb` 是服务端下发的注释行、客户端只忽略它，两者都不携带 DSH 协议消息。
 
-重写工程按 0.8 的三入口组织：会话、文件、更多。手机底部是浮起的三项 dock（圆角、半透明、选中色），宽屏显示左侧入口栏并保留既有会话分栏（约 600vp 断点）。会话首页按新版 workflow-v8 重排：品牌顶栏（品牌点 + `DSH Remote` + 主机副标题 + 侧栏图标、插件快捷、连接胶囊）、标题行「会话」与「+ 新会话」、整宽工作区下拉 + 「…」、`最近会话` 分区与排序控件、平铺会话行（1px 分隔：标题 15/600、工作区 + 相对时间、运行态）以及浮起 dock；进入会话后隐藏 dock。搜索、归档、文件、洞察、模型与提供方、连接与健康、发送设置、清缓存、外观、通知和关于收进两栏抽屉侧栏（左侧 `SIDEBAR_RAIL` 图标栏 + 右侧按图标切换的内容面板，对齐 Android `group-drawer`；「设置」面板按 `SIDEBAR_GROUPS` 渲染；只属于会话入口，不改变三入口结构）。对话页为浮动圆角顶栏（返回 + 标题 + 「…」）、工作区面包屑、用户气泡 + 助手面板卡 + 工具折叠行、浮动输入卡（状态行 + 停止本轮 + 指令/模型/脑力 chips + 计划 chip + 排队/插队发送）。计划模式的状态说明压在状态行右侧一行 11sp muted 文本上，chip 行尾部是 32 高的「计划/计划模式」chip（`toggle_plan_mode`）；切换待核对时「刷新模式 / 已核对，恢复切换」缩成同一行两个 30 高小 chip，命令报错只留一行 11sp error，无计划状态时输入卡不增高。「+」不再弹系统菜单，而是自绘底部 sheet（`overlay` 遮罩 + 上圆角 20 的 `bg2` 容器 + 38×4 把手 + 「添加」标题 + 图片/附件/引用/语音四行 `UiRow`，行 id 仍是 `pick_chat_image` / `pick_chat_file` / `open_references` / `open_voice_draft`，点行先收 sheet 再走原动作），200ms 上滑/淡入，草稿在收放间保留。文件入口直接进入主机文件页，会话内交付卡片仍从同一入口打开对应文件；更多页聚合连接与健康、用量、工作区、自动化、插件中心、社区与公告、通知与后台、关于。既有页面仍以整页路由打开（例如插件中心、用量统计、通知设置），关闭后回到发起它的入口，入口选择不因打开子页而丢失。文件入口内部的逐级返回由主机文件页处理，返回到根目录或切换到其他入口时回到会话；离开文件入口会补投被它挡住的待处理与任务提醒。打开会话（含点击通知提醒、关闭子代理、归档）一律回到会话入口。三入口标签、更多页入口与侧栏图标/分组集中定义在 `services/PrimaryNav.ets`，新增入口需要同时更新该文件与 `pages/Index.ets` 的 `openMoreEntry` / `openSidebarPanel` / `openSidebarEntry`。
+重写工程按 0.8 的三入口组织：会话、文件、更多。手机底部是浮起的三项 dock（圆角、半透明、选中色），宽度达到 600vp 时显示左侧入口栏和会话双栏。宽度达到 840vp 且高度至少 600vp 时放宽平板内容区。高度不足 480vp 时「更多操作」移入标题栏，收起工作区摘要，缩短输入框和皮肤预览高度。文件名随字体缩放允许显示 2 至 4 行。会话首页按新版 workflow-v8 重排：品牌顶栏（品牌点 + `DSH Remote` + 主机副标题 + 侧栏图标、插件快捷、连接胶囊）、标题行「会话」与「+ 新会话」、整宽工作区下拉 + 「…」、`最近会话` 分区与排序控件、平铺会话行（1px 分隔：标题 15/600、工作区 + 相对时间、运行态）以及浮起 dock；进入会话后隐藏 dock。搜索、归档、文件、洞察、模型与提供方、连接与健康、发送设置、清缓存、外观、通知和关于收进两栏抽屉侧栏（左侧 `SIDEBAR_RAIL` 图标栏 + 右侧按图标切换的内容面板，对齐 Android `group-drawer`；「设置」面板按 `SIDEBAR_GROUPS` 渲染；只属于会话入口，不改变三入口结构）。对话页为浮动圆角顶栏（返回 + 标题 + 「…」）、工作区面包屑、用户气泡 + 助手面板卡 + 工具折叠行、浮动输入卡（状态行 + 停止本轮 + 指令/模型/脑力 chips + 计划 chip + 排队/插队发送）。计划模式的状态说明压在状态行右侧一行 11sp muted 文本上，chip 行尾部是 32 高的「计划/计划模式」chip（`toggle_plan_mode`）；切换待核对时「刷新模式 / 已核对，恢复切换」缩成同一行两个 30 高小 chip，命令报错只留一行 11sp error，无计划状态时输入卡不增高。「+」不再弹系统菜单，而是自绘底部 sheet（`overlay` 遮罩 + 上圆角 20 的 `bg2` 容器 + 38×4 把手 + 「添加」标题 + 图片/附件/引用/语音四行 `UiRow`，行 id 仍是 `pick_chat_image` / `pick_chat_file` / `open_references` / `open_voice_draft`，点行先收 sheet 再走原动作），200ms 上滑/淡入，草稿在收放间保留。文件入口直接进入主机文件页，会话内交付卡片仍从同一入口打开对应文件；更多页聚合连接与健康、用量、工作区、自动化、插件中心、社区与公告、通知与后台、关于。既有页面仍以整页路由打开（例如插件中心、用量统计、通知设置），关闭后回到发起它的入口，入口选择不因打开子页而丢失。文件入口内部的逐级返回由主机文件页处理，返回到根目录或切换到其他入口时回到会话；离开文件入口会补投被它挡住的待处理与任务提醒。打开会话（含点击通知提醒、关闭子代理、归档）一律回到会话入口。三入口标签、更多页入口与侧栏图标/分组集中定义在 `services/PrimaryNav.ets`，新增入口需要同时更新该文件与 `pages/Index.ets` 的 `openMoreEntry` / `openSidebarPanel` / `openSidebarEntry`。
+
+第四轮在隔离手机模拟器验证了会话首屏、公式、历史思考译文与原文切换、14 套皮肤切换及重启恢复。横屏分栏使用临时指定横屏的测试包验证，正式工程仍跟随系统方向。真机旋转、键盘避让、平板与系统大字号的实际观感还需验收。
 
 界面支持 14 套皮肤（含 Web/Android 同名的角色皮肤），入口在「更多 → 外观与皮肤」，点选立即生效并写入本机 preferences，重启后恢复。外观页每行左侧是 44×56 竖向 `ImageFit.Contain` 的立绘缩略图（`panel2` 底 + 圆角 10，不再用 42×42 `Cover` 裁掉长条立绘；无立绘的皮肤用名称首字占位），行尾 `›/✓` 之前有 32 高「预览」chip：以 `UiSheet`（`heightMode: 'max62'`）打开贴底预览面板，含 280 高 `Contain` 大图（无立绘时色板 + 名称占位）、深色/浅色 tag、4 个色板与皮肤 id，以及「取消」chip 与满宽「使用此皮肤」主按钮（当前已选时变「当前使用中」并禁用）；打开/关闭只改 `@State previewId`，不改变当前皮肤，点行仍直接切换。皮肤由 `services/Appearance.ets` 的调色板令牌驱动：所有组件颜色经 `@StorageProp(PALETTE_KEY)` + `palette(paletteId)` 取值，语义色仍走资源；`SkinBackdrop` 在最底层绘制水洗渐变与立绘/线稿且不拦截点击，连接后所有页面都画立绘（`artworkLevel` 三档：会话对话页 full 0.43/0.22、54%×55%，会话首页/文件/更多/设置整页 panel 0.55/0.50、72%×66%，未连接首屏 quiet 0.12/0.10；数值集中在 `Appearance.ARTWORK_OPACITY`/`ARTWORK_SIZE`，真机微调只改这里）；底部 dock、侧栏面板、聊天顶栏与输入卡使用系统 `backgroundBlurStyle` 原生磨砂，更多页/设置整页的分组容器 `UiGroup` 与会话首页/文件页两个自绘 `List` 改用 `.backdropBlur(14)`（只模糊背景、不叠材料色，否则真机会盖住半透明底、透不出立绘）+ 更透的 `panelGlass` `#C4<surface>`（默认关闭；开启明细与回退开关集中在 `components/UiKit.ets` 的 `UiGroup` 注释、以及 `docs/harmonyos-skins.md` §5），面板不再需要按皮肤选 `colorMode`，chrome 的磨砂明暗仍跟随皮肤深浅；入口切换、卡片与消息使用 180–240ms 的轻量动效。`entryability/EntryAbility.ets` 在首帧前把皮肤主色设为系统默认主题，使未显式设色的系统按钮也跟随皮肤。文字类令牌（`ink`/`muted`/`accentText`/`onAccent`/`navInk`/`navAccent` 与四个语义色）在 `palette()` 派生时按真实底色（canvas/surface/bg2/panel2、合成后的 card/accentSoft/navGlass、语义色自身 12% soft 底）用 `ensureContrast` 做 WCAG 对比度收敛（正文 4.5、禁用态 2.0），`accent` 填充色与色相不动，`tests/harmonyos-contrast.test.js` 覆盖 14 套皮肤；`muted` 先按底色收敛、再向 `ink` 混 5%（每通道最多 4/255），面板磨砂按「纯黑立绘 55% 叠水洗 + 76.9% panelGlass」最坏情况守 4.5（实测最低 8.95 / 4.56；不混时只有 4.37，0.85 立绘时 3.73）。逐项对照与差距见 [HarmonyOS UI 对齐规范](../harmonyos-ui-parity.md)，素材与范围见 [HarmonyOS 皮肤](../harmonyos-skins.md)。
 
@@ -135,7 +137,7 @@ HarmonyOS 7 无窗口模拟器验证了前台系统通知、断网缓存、冷�
 
 已在 HarmonyOS 7 26.0.1 的无窗口模拟器安装并启动开发 HAP。采用预填测试地址、令牌和文本的同源联调包，通过隔离运行的仓库网关和模拟 DSH 上游验证鉴权、会话列表、历史、发送和无需手动刷新的延迟回复。另验证了指定工作区及 Agent 类型创建、审批允许一次、单选和多选回答，以及待处理请求重连恢复和主机撤销。
 
-回复生成期间显示流式文本，思考过程可单独展开。支持新版网关的可替换预览快照和旧 DSH 的增量帧。已在无窗口模拟器联调验证预览增长、思考展开、正式回复接管、迟到预览丢弃、旧版增量去重和失败尝试清理。网关的新版增量转换另有协议回归测试。
+回复生成期间显示流式文本，思考过程可单独展开。历史消息中的思考也可单独展开，只有思考的消息保留折叠行。首次展开后通过 `cotTranslation.limits` 查询主机翻译插件，优先复用同会话的 `plugin:translator/request` 与 `plugin:translator/result` 记录。仅对已落入历史且展开的思考请求缺失的译文。主机经 `cotTranslation.translate` 翻译，运行中的流式思考始终显示原文。可切换原文和译文，失败后可重试缺失片段。主机缺少插件时保留原文。翻译索引只在内存中保存，切换会话时清除。支持新版网关的可替换预览快照和旧 DSH 的增量帧。已在无窗口模拟器联调验证预览增长、思考展开、正式回复接管、迟到预览丢弃、旧版增量去重和失败尝试清理。网关的新版增量转换另有协议回归测试。
 
 历史回放的工具调用不再展开成大段文本：每个 `tool-call` 块（`assistant/message` 的 `message.content`）渲染为默认收起的折叠行，摘要是一行「chevron + ✦ + 工具名 13/600 + 右侧 11sp 状态/行数」，展开后参数与输出放在 `bg2` + 1px `line` + radius 10 的容器里（12sp 等宽，最高 260 内部滚动）。输出按 `data.message.source.callId` 与 `tool/result` 事件配对（也接受内联 `tool-result` 块）；失败标「失败」、结果未到标「未返回」，不把历史缺结果当成运行中。展开状态按「消息 seq + 块序号」记在页面状态，切换会话时清空；进行中的推理/流式回复仍按原实时展示。助手消息外层列固定 96% 宽并左对齐（确定宽度只设这一层，卡片取 100%；用户气泡仍按 auto 内容宽度、90% 上限右对齐），保证卡片内工具行的 `width('100%')` 有确定基准。每条已完成的助手消息在**卡片内容末尾**有一行逐条 meta（卡片内取 100%，时间右对齐不会越出卡片圆角）：复制本条（`copy_message_<seq>`，1.5s「已复制」反馈）、主机记录的单条 `HH:mm` 与 `~N tok`（取自 `assistant/message` 的 `time` 与 `data.usage`，缺失则不显示），回合级的复制全部/分叉/用量/结束时间仍由 `TurnResultBar` 提供。
 
@@ -175,7 +177,7 @@ HarmonyOS 7 无窗口模拟器验证了前台系统通知、断网缓存、冷�
 
 会话中的「模型」显示当前配置和主机发布的可选模型。推理档位兼容主机目录中的新版描述和旧版字符串列表。应用配置时沿用 `session.selectModel` 回执，确认结果不完整时重新读取当前配置。模型页中的候选选择只在应用配置时提交，归档会话只供查看。
 
-会话列表的「模型与提供方」读取 `llm.providers`、`settings.describe` 和只返回配置状态的 `credentials.describe`，列出主机声明的可配置提供方、是否已配置、密钥是否已保存以及自定义模型数量。`settings.describe.writable` 为真时可编辑提供方的 API 地址、协议和模型目录（含每个模型的思考档位），也可经 `llm.discoverModels` 获取候选模型后勾选加入；候选不会自动写入。API 密钥输入框为密码框，提交时只经 `credentials.set` 写入，清除用 `credentials.unset`，已保存的密钥不回显。保存只提交实际变化的字段，`settings.mutate` 携带 `expectedRevision`；主机确认后回读提供方目录并提示「模型配置已保存」。设置已写入但密钥写入失败、回读失败或主机报告版本冲突时保留草稿并提示。主机未提供设置/凭据接口或 `writable` 为假时明确提示只读或不支持，不提供提供方新增、删除或启停。
+会话列表的「模型与提供方」读取 `llm.providers`、`settings.describe` 和只返回配置状态的 `credentials.describe`，列出主机声明的可配置提供方、是否已配置、密钥是否已保存以及自定义模型数量。`settings.describe.writable` 为真时可编辑提供方的 API 地址、协议和模型目录（含每个模型的思考档位），也可经 `llm.discoverModels` 获取候选模型后勾选加入；候选不会自动写入。API 密钥输入框为密码框，提交时只经 `credentials.set` 写入，清除用 `credentials.unset`，已保存的密钥不回显。保存只提交实际变化的字段，`settings.mutate` 携带 `expectedRevision`；主机确认后回读提供方目录并提示「模型配置已保存」。设置已写入但密钥写入失败、回读失败或主机报告版本冲突时保留草稿并提示。主机未提供设置/凭据接口或 `writable` 为假时明确提示只读或不支持，不提供提供方新增、删除或启停。主机报告可写且存在配置文档时，可点击「在主机打开配置文件」调用 `settings.openDocument`。此操作不会保存手机上的草稿。
 
 表单校验、字段差异写回计划、密钥只写、保存草稿、模型发现筛选与回读快照由 `tests/harmonyos-model-provider.test.js` 在 Node 中覆盖；本轮未运行模拟器，ArkUI 交互、真实主机保存和设置文件回读仍需模拟器/真机验收。
 
@@ -213,7 +215,7 @@ HarmonyOS 7 无窗口模拟器验证了前台系统通知、断网缓存、冷�
 
 无窗口模拟器通过实际隔离网关验证了健康检查与摘要复制。通过联调代理分别验证了 DSH 返回 HTTP 503、上游不可达、只读设备、令牌被拒、非网关地址和加密中转要求。单独断开 mux 后，界面显示该路长轮询而 host 仍走 WebSocket。重新同步后双通道恢复，历史重新读取，草稿仍在。未填写令牌时只检测公开状态，已保存的主机可从状态页连接。
 
-对话历史和流式回复使用 ArkUI 渲染常用 Markdown，包括标题、引用、任务列表、表格、行内样式和围栏代码。HTML、图片标记及不支持的链接以原文显示。普通 HTTP/HTTPS 链接由用户点击后交给系统打开。已完成消息的围栏块可单独复制纯文本，复制 `md` / `markdown` 块会保留内部嵌套围栏和换行。流式预览在正式消息到达后启用块级复制。超出富内容渲染预算时保留完整的可选择原文。
+对话历史和流式回复使用 ArkUI 渲染常用 Markdown，包括标题、引用、任务列表、表格、行内样式和围栏代码。行内 `$…$`、`\(…\)` 和独立行 `$$…$$`、`\[…\]` 支持常用数学符号、分数、根式和上下标。ArkUI 用 Unicode 文本显示，独立公式可横滑。无法解析或超出预算的公式保留原文，代码块与行内代码不转换。HTML、图片标记及不支持的链接以原文显示。普通 HTTP/HTTPS 链接由用户点击后交给系统打开。已完成消息的围栏块可单独复制纯文本，复制 `md` / `markdown` 块会保留内部嵌套围栏和换行。流式预览在正式消息到达后启用块级复制。超出富内容渲染预算时保留完整的可选择原文。
 
 无窗口模拟器已验证历史排版、横滑表格、流式预览增长和正式回复替换，通过隔离包的系统粘贴按钮逐块核对剪贴板原文。解析回归覆盖 CRLF、嵌套围栏、转义管道、链接筛选和渲染预算回退。
 
@@ -431,7 +433,7 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 - 系统 ArkUI/SDK，零新增第三方运行时依赖；允许现有官方测试 devDependencies。
 - API key 不进入日志或反馈，配对 token 保持设备 preferences 与请求使用边界。
 - 本机签名配置/证书不入库，`signingConfigs` 保持空。
-- `dsh-ui` 围栏默认走 `harmonyos-next` 的只读子集（已闭合时；文本/卡片/网格/列表/键值/指标/进度，见 [HarmonyOS GenUI](../genui-harmonyos.md)），聊天流已启用；未闭合围栏保持源码，已闭合围栏流式期间同样渲染（与 Web 一致）；插件 README 传 `richContent: false`，GenUI 与旧 dsh-ui/HTML 只读预览一起关闭（对应 Web）；HTML 预览与旧的 dsh-ui 预览（`DshUiPreview.ets`）在其它调用点仍走 `MarkdownView`。不宣称 Web GenUI 的图表、表格与交互动作已移植。上下文与费用洞察已移植（见 §1）；本地历史缓存为鸿蒙端自实现，不复制 Web 的 DOM/IndexedDB 实现。
+- `dsh-ui` 围栏默认走 `harmonyos-next` 的只读子集（已闭合时；文本/卡片/网格/列表/键值/指标/进度/表格/标签页/图表/内嵌位图，见 [HarmonyOS GenUI](../genui-harmonyos.md)），聊天流已启用；未闭合围栏保持源码，已闭合围栏流式期间同样渲染（与 Web 一致）；插件 README 传 `richContent: false`，GenUI 与旧 dsh-ui/HTML 只读预览一起关闭（对应 Web）；HTML 预览与旧的 dsh-ui 预览（`DshUiPreview.ets`）在其它调用点仍走 `MarkdownView`。标签切换只改变本地显示，不回传动作。上下文与费用洞察已移植（见 §1）；本地历史缓存为鸿蒙端自实现，不复制 Web 的 DOM/IndexedDB 实现。
 - 删除会话入口仍受上游能力约束，不能把归档当永久删除。
 - 操作回执只保存操作编号、方法、会话 id、本机 `intent` 指纹、状态与错误摘要，不保存消息正文、附件或令牌；结果不明时只按同一编号 GET 查询，不自动重发，也不把「结束跟踪」当作重试授权。
 - 鸿蒙更新只经项目发布页的 GitHub 资产下载并校验，校验通过后交给系统文件选择器；不代签、不静默安装、不绕过系统侧载/安装授权。
@@ -491,13 +493,12 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 
 - 缓存不保存会话列表、投影（计划/目标/接续）与图片二进制；离线打开会话时这些信息仍缺省，等待主机恢复。
 
-- `harmonyos-next` 的 DSH UI 只读子集（`services/GenUi.ets`、`components/GenUiView.ets`）已作为已闭合 `dsh-ui` 围栏（`dsh-ui`/`json dsh-ui`/`dsh-ui json`）的默认渲染器接入 `MarkdownView`：聊天消息、历史计划、计划审批正文（`PlanQuestion`）与主机文件预览自动生效，插件 README 传 `richContent: false`，GenUI 与旧 dsh-ui/HTML 只读预览一起关闭（对应 Web）；未闭合围栏保持源码，已闭合围栏流式期间同样渲染，预览器可在预览/源码之间切换。只覆盖文本/卡片/网格/列表/键值/指标/进度等安全子集；图表、表格、`tabs`、图片与动作回传仍未移植，未知组件回退原文，见 [HarmonyOS GenUI](../genui-harmonyos.md)。旧的 dsh-ui 只读预览（`DshUiPreview.ets`，会把 table/tabs/diff 等渲染成文本块）仍用于 HTML（`richContent` 开启时）；未闭合围栏与 `richContent: false` 回退源码，其真机观感尚未验收。
+- `harmonyos-next` 的 DSH UI 只读子集（`services/GenUi.ets`、`components/GenUiView.ets`）已作为已闭合 `dsh-ui` 围栏（`dsh-ui`/`json dsh-ui`/`dsh-ui json`）的默认渲染器接入 `MarkdownView`：聊天消息、历史计划、计划审批正文（`PlanQuestion`）与主机文件预览自动生效，插件 README 传 `richContent: false`，GenUI 与旧 dsh-ui/HTML 只读预览一起关闭（对应 Web）；未闭合围栏保持源码，已闭合围栏流式期间同样渲染，预览器可在预览/源码之间切换。支持只读表格、标签页、图表和内嵌位图。未接入外链资源和动作回传，未知组件回退原文，见 [HarmonyOS GenUI](../genui-harmonyos.md)。旧的 dsh-ui 只读预览（`DshUiPreview.ets`，会把 table/tabs/diff 等渲染成文本块）仍用于 HTML（`richContent` 开启时）；未闭合围栏与 `richContent: false` 回退源码，其真机观感尚未验收。
 
 - 长按插队与队列单条插队的语义已按 Web 0.8 对齐（繁忙时运行状态或排队条目、单条确认、不自动降级、长按/轻点单一提交），但本轮只用 Node 单元测试和 `hvigorw assembleHap` 验证，未做无窗口模拟器/真机交互验收。
 
 - 模型提供方的显示名称仍由主机 `llm.providers` 声明；新增自定义提供方、删除或启停提供方不在 Remote 契约与 Web/Android 模型设置中，鸿蒙端不提供，也不自造 RPC。
 
-- 设置文件打开入口（`settings.openDocument`，请求主机打开配置文件）未移植。
 - 鸿蒙更新下载的真实 GitHub Release 资产、系统文件选择器保存、HAP 覆盖安装与签名校验未联调；当前只有 mock HTTP 测试与未签名 HAP 构建检查，完整安装仍受系统侧载/签名授权约束。HAP 下载未接 `dataTransfer` 长时任务，退到后台可能被系统中断（页面显示失败，可重试）。
 - 弱网档位、退后台/回前台恢复与 generation 语义只做到「Node 策略/feed 测试 + HAP 构建」：真机的高延迟、丢包、隧道切换、系统冻结与网关重启未实测；SSE 降级恢复在本分支只验证帧解析、游标与源码接线（基线网关无 `/api/events.stream`），未与真实 SSE 网关联调，加密中转也未接入 SSE。自动档「失败后转弱网、成功后回落」的切换时机与感知尚未经过真机体验评估。
 - 系统 WorkScheduler 后台检查只做到「编译 + Node 策略测试」：真实唤醒间隔、省电/低电量跳过、应用被强制停止后的行为、后台通知的实际展示与点击冷启动，均需真机或模拟器逐项验收。系统不保证准点，若事件缓冲在两次检查之间被截断，任务结果提醒会按 `reset/truncated` 规则静默，而审批/提问仍由 `pending=1` 快照保证。

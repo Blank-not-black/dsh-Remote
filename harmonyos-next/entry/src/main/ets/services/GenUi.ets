@@ -247,7 +247,12 @@ interface RawNode {
   code?: Object;
 }
 
+// All nested cards and tabs share the same render budget. Otherwise many small
+// specs could multiply the per-table limits or retain hundreds of PixelMaps.
 interface Counter {
+  cells: number;
+  points: number;
+  pixels: number;
   count: number;
   overflow: boolean;
 }
@@ -965,10 +970,28 @@ function parseNode(raw: RawNode, depth: number, counter: Counter): GenUiNode {
     node.variant = readText(raw.variant).toLowerCase() === 'ring' ? 'ring' : 'linear';
     return node;
   }
-  if (type === 'table') return parseTable(raw);
+  if (type === 'table') {
+    const table = parseTable(raw);
+    counter.cells += table.headers.length * table.rows.length;
+    for (const row of table.rows) {
+      for (const cell of row.cells) counter.points += cell.spark.length;
+    }
+    if (counter.cells > GENUI_MAX_TABLE_CELLS || counter.points > 2400) counter.overflow = true;
+    return table;
+  }
   if (type === 'tabs') return parseTabs(raw, depth, counter);
-  if (type === 'chart') return parseChart(raw);
-  if (type === 'image') return parseImage(raw);
+  if (type === 'chart') {
+    const chart = parseChart(raw);
+    for (const series of chart.series) counter.points += series.points.length;
+    if (counter.points > 2400) counter.overflow = true;
+    return chart;
+  }
+  if (type === 'image') {
+    const picture = parseImage(raw);
+    counter.pixels += picture.image.width * picture.image.height;
+    if (counter.pixels > 4 * GENUI_MAX_IMAGE_PIXELS) counter.overflow = true;
+    return picture;
+  }
   if (type === 'divider') return newNode('divider');
   if (type === 'spacer') return newNode('spacer');
   if (type === 'code' || type === 'json') {
@@ -991,7 +1014,7 @@ export function parseGenUi(source: string): GenUiDocument {
   } catch {
     return failedDocument(text, 'JSON 解析失败');
   }
-  const counter: Counter = { count: 0, overflow: false };
+  const counter: Counter = { count: 0, overflow: false, cells: 0, points: 0, pixels: 0 };
   let nodes: GenUiNode[] = [];
   let title = '';
   if (Array.isArray(parsed)) {

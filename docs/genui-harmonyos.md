@@ -93,13 +93,15 @@
    与缺少逗号/非法 base64 的输入直接标为未支持并保留原文，不读取路径。
 3. **图片解码前先验字节**：严格 base64（长度、补位、字符集）、魔数与声明 MIME 必须一致、解析
    PNG IHDR / JPEG SOF / GIF 逻辑屏幕 / WebP VP8X/VP8/VP8L 尺寸；拒绝 >96 KiB、边长 >1024 或
-   像素 >1,048,576 的图片。渲染器再用 `@kit.ImageKit` 解码为 `PixelMap`，并按同一上限缩放；
+   像素 >1,048,576 的图片。渲染器再用 `@kit.ImageKit` 校对实际尺寸，确认与文件头一致后解码为 `PixelMap`；
    组件销毁时 `release()`，不把位图写入磁盘或缓存。
 4. **动作只走白名单本地回调**：唯一动作是「复制原文」，调用系统粘贴板
    （`services/Clipboard.ets`）；`tabs` 切换只改本地 `@State`，不产出任何模型/RPC 请求；
    `button`/`form` 一律未支持。
 5. **预算**：200000 字符、240 组件、12 层、列表 100、键值 60、单字段 4000 字符、网格 ≤4 列；
-   表格 200 行/30 列/2000 单元格、标签页 30、图表 6×100；超限整段回退原文，长数据不会拖垮排版。
+   单张表格 200 行、30 列，标签页 30 个，单张图表 6 个系列、每系列 100 个数据点。
+   同一围栏内的所有组件和标签页合计最多 2000 个数据单元格、2400 个图表及迷你图数据点、
+   4,194,304 个图片像素。合计超限时整段回退源码。
 6. **主题与依赖**：颜色只取 `Appearance` 皮肤令牌（图表系列也优先主题色，模型给的
    `#rgb`/`#rrggbb` 仅作可选内容色）；新增文件只 import 本工程 `services/` 与系统
    `@kit.ArkTS`/`@kit.ImageKit`，`oh-package.json5` 的 `dependencies` 保持 `{}`。
@@ -164,7 +166,7 @@ GenUiImage    { mediaType, data, width, height, bytes, fingerprint }
   `PluginCenterPage` 传 `richContent: false`；流式回复（`liveAnswer`）的围栏闭合后同样渲染预览。
 - 紧凑场景（列表摘要、通知详情）不使用 `MarkdownView`，因此不受影响；将来若复用需显式传
   `richContent: false`（GenUI 与旧预览一起关闭），只关 GenUI 时传 `genUiPreview: false`。
-- `tests/harmonyos-genui.test.js`：18 项，覆盖语言识别、安全子集与别名、非法/超预算回退、
+- `tests/harmonyos-genui.test.js`：19 项，覆盖语言识别、安全子集与别名、非法/超预算回退、
   未支持组件保留原文、预算截断、恶意字符串保持惰性文本、零第三方依赖、默认渲染器与源码切换、
   三种围栏语言（含首词是 `json` 的写法）、未闭合围栏回退/流式已闭合渲染、插件 README 传
   `richContent: false` 时 GenUI 与旧预览同时关闭、其它调用点默认开启、真实样例，以及本轮新增的
@@ -205,8 +207,7 @@ GenUiImage    { mediaType, data, width, height, bytes, fingerprint }
   图表无 tooltip/数据表；标签页无键盘导航；图片只支持内嵌位图，不支持会话附件与 `compare`。
   对外不得宣称「Web GenUI 已完整移植」。
 - 需要真机验收的项目：390vp 下表格横滚与图表可读性、Tabs 切换、深色主题、内嵌图片缩放与
-  释放、超长文本滚动、剪贴板「复制原文」、流式回复末尾的围栏闭合切换。本轮只做 Node 解析/
-  静态渲染边界测试，未用模拟器或真机。
+  释放、超长文本滚动、剪贴板「复制原文」、流式回复末尾的围栏闭合切换。模拟器检查范围见下文。
 
 ## 10. 工作量与后续
 
@@ -222,9 +223,9 @@ GenUiImage    { mediaType, data, width, height, bytes, fingerprint }
 
 ## 11. 验证
 
-- 本轮专项：`node --test tests/harmonyos-genui.test.js`，18 项全部通过（仅 `stripTypeScriptTypes`
+- 本轮专项：`node --test tests/harmonyos-genui.test.js`，19 项全部通过（仅 `stripTypeScriptTypes`
   实验性告警）。覆盖新增表格/标签页/图表/图片的正向解析、预算与恶意输入拒绝、渲染器静态安全边界。
-- 按任务边界本轮**未执行** HAP 构建、全量 `npm run check`、模拟器或真机渲染；HAP 构建与最终验收由
-  主代理执行。ArkUI 真机行为不能由静态构建结果代替。
+- 第四轮集成后通过 `npm run check` 与 DevEco 未签名 HAP 构建。HarmonyOS 手机模拟器使用本地测试会话，
+  验证表格数据、切换标签页后正文更新及柱状图分类标签显示。未做真机验收。
 - 未验证：表格横滚在 390vp 下的列宽、图表标签在极窄屏的截断、Tabs 选中态在深色皮肤的对比度、
   内嵌图片解码失败的占位、组件快速销毁时的 `PixelMap.release()` 竞态、流式回复末尾的围栏闭合切换。

@@ -472,7 +472,9 @@ struct GenUiBlock {
         const metadata = await source.getImageInfo();
         const width = metadata.size.width;
         const height = metadata.size.height;
-        if (!this.safeImageSize(width, height)) throw new Error('image dimensions');
+        if (width !== info.width || height !== info.height || !this.safeImageSize(width, height)) {
+          throw new Error('image dimensions');
+        }
         const scale = Math.min(1, GENUI_MAX_IMAGE_SIDE / Math.max(width, height));
         const pixel = await source.createPixelMap({
           desiredSize: {
