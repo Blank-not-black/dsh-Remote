@@ -251,6 +251,17 @@ test('duplicate, missing and malformed seqs are ignored instead of corrupting th
   assert.equal(historyTailSeq([]), -1)
 })
 
+test('initial history and each older page publish without a prior deferred request', async () => {
+  const { HistoryNotifyScheduler } = await historyWindow()
+  let notifications = 0
+  const scheduler = new HistoryNotifyScheduler(() => { notifications++ })
+  scheduler.flushNow()
+  assert.equal(notifications, 1)
+  scheduler.flushNow()
+  assert.equal(notifications, 2)
+  assert.equal(scheduler.waiting, false)
+})
+
 test('one coalesced notification per frame across refresh bursts', async () => {
   const { HistoryNotifyScheduler } = await historyWindow()
   let notifications = 0

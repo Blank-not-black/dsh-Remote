@@ -423,8 +423,9 @@ export class HistoryNotifyScheduler {
     }, this.delayMs);
   }
 
-  /** Run the pending notification immediately (cancelling the timer). */
+  /** Publish a fresh page immediately, coalescing any scheduled notification. */
   flushNow(): void {
+    this.pending = true;
     if (this.timer !== -1) {
       clearTimeout(this.timer);
       this.timer = -1;
