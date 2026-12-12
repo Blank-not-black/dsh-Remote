@@ -1,6 +1,8 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
+import { HISTORY_CACHE_DIR } from './CacheUsageFormat';
+import type { CacheUsageTotals } from './CacheUsageFormat';
 import type { Connection } from './ConnectionStore';
 import type { HistoryEntry, HistoryPage, SessionEvent } from './Gateway';
 import type { HistoryCacheEntry, HistoryCacheEvent, HistoryCacheIndex, HistoryCacheRawEvent,
@@ -10,11 +12,6 @@ import { HISTORY_CACHE_INDEX_FILE, HISTORY_CACHE_INDEX_LIMIT, HISTORY_CACHE_MAX_
   readHistoryCacheIndex, readHistoryCacheRecord, serializeHistoryCacheIndex, trimHistory, utf8Length } from './HistoryCache';
 
 const WRITE_DELAY_MS: number = 1200;
-
-export interface HistoryCacheClearResult {
-  sessions: number;
-  bytes: number;
-}
 
 /**
  * File-backed cache for the most recent conversation events of one connection.
@@ -37,9 +34,14 @@ export class HistoryCacheStore {
   private indexDirty: boolean = false;
   private timer: number = -1;
   private ready: boolean = false;
+  private clearRevision: number = 0;
 
   constructor(context: common.UIAbilityContext) {
-    this.directory = context.filesDir + '/history-cache';
+    this.directory = context.filesDir + '/' + HISTORY_CACHE_DIR;
+  }
+
+  get revision(): number {
+    return this.clearRevision;
   }
 
   /** Bind the cache namespace to a connection identity (`address + token`). */
@@ -164,9 +166,10 @@ export class HistoryCacheStore {
     }
   }
 
-  /** Manual clear entry (settings / future cache-cleanup feature). */
-  clear(): HistoryCacheClearResult {
-    const stats = this.stats();
+  /** Drop every host's saved history and cancel writes queued before this clear. */
+  clear(): CacheUsageTotals {
+    this.clearRevision++;
+    const pendingFiles = this.pendingFiles();
     if (this.timer !== -1) {
       clearTimeout(this.timer);
       this.timer = -1;
@@ -175,26 +178,38 @@ export class HistoryCacheStore {
     this.pending.clear();
     this.entries = [];
     this.indexDirty = false;
-    try {
-      this.ensureDirectory();
-      const names = fileIo.listFileSync(this.directory);
-      for (const name of names) {
-        if (name.endsWith('.json') || name.endsWith('.pending')) this.removeFile(name);
-      }
-    } catch (error) {
-      // The next load will treat the directory as empty.
-    }
-    return stats;
+    return this.measureFiles(pendingFiles, true);
   }
 
-  stats(): HistoryCacheClearResult {
-    let sessions = 0;
+  usage(): CacheUsageTotals {
+    return this.measureFiles(this.pendingFiles(), false);
+  }
+
+  private pendingFiles(): Set<string> {
+    const files: Set<string> = new Set<string>();
+    this.pending.forEach((record: HistoryCacheRecord) => {
+      const file = historyCacheFile(record.scope, record.sessionId);
+      if (file) files.add(file);
+    });
+    return files;
+  }
+
+  private measureFiles(pendingFiles: Set<string>, remove: boolean): CacheUsageTotals {
     let bytes = 0;
-    for (const entry of this.currentEntries()) {
-      sessions += 1;
-      bytes += entry.bytes;
+    let entries = 0;
+    if (fileIo.accessSync(this.directory)) {
+      for (const name of fileIo.listFileSync(this.directory)) {
+        if (!name.endsWith('.json') && !name.endsWith('.pending')) continue;
+        const path = this.directory + '/' + name;
+        const stat = fileIo.statSync(path);
+        if (!stat.isFile()) continue;
+        if (remove) fileIo.unlinkSync(path);
+        bytes += stat.size;
+        entries++;
+        pendingFiles.delete(name);
+      }
     }
-    return { sessions: sessions, bytes: bytes };
+    return { entries: entries + pendingFiles.size, bytes: bytes };
   }
 
   private key(sessionId: string): string {

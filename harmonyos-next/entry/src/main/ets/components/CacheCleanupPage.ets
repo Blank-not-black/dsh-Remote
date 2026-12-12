@@ -3,6 +3,7 @@ import { CacheCategoryUsage, CacheUsageSnapshot, cacheClearText, formatCacheSize
 import type { CacheKind } from '../services/CacheUsageFormat';
 import { CacheClearKind, CacheClearResult, clearAll, clearHistory, clearImages, clearTemp,
   scanCacheUsage } from '../services/CacheUsage';
+import type { HistoryCacheStore } from '../services/HistoryCacheStore';
 import { PALETTE_KEY, palette } from '../services/Appearance';
 import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiRow } from './UiKit';
 
@@ -11,6 +12,7 @@ import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiRow } from '.
 export struct CacheCleanupPage {
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
   onExit: () => void = () => {};
+  historyCache?: HistoryCacheStore;
   @State private snapshot?: CacheUsageSnapshot = undefined;
   @State private loading: boolean = false;
   @State private busy: boolean = false;
@@ -18,7 +20,6 @@ export struct CacheCleanupPage {
   @State private feedback: string = '';
   @State private confirming: string = '';
   private cacheDir: string = '';
-  private filesDir: string = '';
   private generation: number = 0;
   private open: boolean = false;
 
@@ -27,7 +28,6 @@ export struct CacheCleanupPage {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       this.cacheDir = context.cacheDir;
-      this.filesDir = context.filesDir;
     } catch (_error) {
       this.problem = '无法访问本机缓存目录。';
       return;
@@ -50,7 +50,7 @@ export struct CacheCleanupPage {
     this.loading = true;
     this.problem = '';
     try {
-      const snapshot = await scanCacheUsage(this.cacheDir, this.filesDir);
+      const snapshot = await scanCacheUsage(this.cacheDir, this.historyCache);
       if (id !== this.generation || !this.open) return;
       this.snapshot = snapshot;
       if (snapshot.problems.length) this.problem = snapshot.problems.join(' ');
@@ -84,9 +84,9 @@ export struct CacheCleanupPage {
     try {
       let result: CacheClearResult;
       if (kind === 'images') result = await clearImages(this.cacheDir);
-      else if (kind === 'history') result = await clearHistory(this.filesDir);
+      else if (kind === 'history') result = clearHistory(this.historyCache);
       else if (kind === 'temp') result = await clearTemp(this.cacheDir);
-      else result = await clearAll(this.cacheDir, this.filesDir);
+      else result = await clearAll(this.cacheDir, this.historyCache);
       if (!this.open) return;
       this.feedback = cacheClearText(result.entries, result.bytes);
       this.getUIContext().getPromptAction().showToast({ message: this.feedback });

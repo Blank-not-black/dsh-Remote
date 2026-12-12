@@ -67,7 +67,7 @@ import { ConversationFile, DraftFile, MAX_DRAFT_FILES, conversationFile } from '
 import { readDraftFile, uploadDraftFile } from '../services/ChatFileUpload';
 import { clearHostImageCache, previewChatImage, previewImageBytes, readDraftImage,
   readHostCachedImage, rememberHostChatImage } from '../services/ChatImages';
-import { hostCacheKey } from '../services/CacheUsageFormat';
+import { cacheClearText, hostCacheKey } from '../services/CacheUsageFormat';
 import { SlashEntry, slashCanBecomeMessage, slashName, slashPrefix } from '../services/SlashCommands';
 import { SessionExport, clearSessionZipCache } from '../services/SessionExport';
 import { HistoryCacheStore } from '../services/HistoryCacheStore';
@@ -1314,11 +1314,14 @@ struct Index {
       this.cacheClearTimer = -1;
     }
     this.cacheClearArmed = false;
-    const cleared = this.historyCache?.clear();
-    const sessions = cleared === undefined ? 0 : cleared.sessions;
-    this.getUIContext().getPromptAction().showToast({
-      message: sessions > 0 ? '已清除 ' + sessions + ' 个会话的本地历史缓存' : '本地没有历史缓存'
-    });
+    let message: string;
+    try {
+      const cleared = this.historyCache?.clear();
+      message = cacheClearText(cleared?.entries ?? 0, cleared?.bytes ?? 0);
+    } catch {
+      message = '历史缓存未全部清理，请稍后重试。';
+    }
+    this.getUIContext().getPromptAction().showToast({ message: message });
   }
 
   private receivePairing(): void {
@@ -3980,6 +3983,8 @@ struct Index {
       return;
     }
     const generation = ++this.historyGeneration;
+    const historyCache = this.historyCache;
+    const cacheRevision = historyCache?.revision;
     const previewRevision = this.previewRevision;
     const initial = this.oldestSeq === undefined;
     this.loading = true;
@@ -3992,7 +3997,9 @@ struct Index {
             this.cacheFirstPaint = false;
             this.hasOlder = page.hasMore === true && this.oldestSeq !== undefined;
           }
-          this.historyCache?.remember(session.sessionId, page.events, page.hasMore === true);
+          if (historyCache && historyCache === this.historyCache && cacheRevision === historyCache.revision) {
+            historyCache.remember(session.sessionId, page.events, page.hasMore === true);
+          }
         }
         let committed = false;
         if (!older) {
@@ -7710,7 +7717,7 @@ struct Index {
           onExit: () => this.closeConnectionStatus(), onConnect: () => this.reconnectFromStatus(),
           onResync: () => this.resyncFromStatus() })
       } else if (this.showCacheCleanup) {
-        CacheCleanupPage({ onExit: () => this.closeCacheCleanup() })
+        CacheCleanupPage({ onExit: () => this.closeCacheCleanup(), historyCache: this.historyCache })
       } else if (this.showAbout) {
         AppAboutPage({ connection: this.connected ? this.gateway?.connection : undefined,
           onExit: () => this.closeAbout(), onOpenCache: () => this.openCacheCleanup() })
