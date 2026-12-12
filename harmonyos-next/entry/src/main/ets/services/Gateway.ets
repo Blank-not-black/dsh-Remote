@@ -48,6 +48,7 @@ import { ANNOUNCEMENT_BYTES, Announcement, AnnouncementFeed, FeedbackOutcome, Fe
 import { ReleaseCatalog } from './AppRelease';
 import { OperationOutcome, operationOutcome, validOperationId, validOperationMethod } from './OperationReceipts';
 import type { ContextDetailWire, ContextPressureWire, ContextTimelineWire, CostInsightsWire } from './Insights';
+import { NetworkPolicy, SseDecoder, networkPolicy } from './NetworkPolicy';
 
 export interface Session extends CatalogSession, HandoffSession {
   title?: string;
@@ -211,6 +212,8 @@ interface ArchiveReply {
 interface HealthCapabilities {
   operations?: number | boolean;
   wsReplayReady?: number | boolean;
+  eventsStream?: number | boolean;
+  eventEpoch?: number | boolean;
   fileInbox?: number | boolean;
   sessionContinuation?: number | boolean;
   chatFileUploadMaxBytes?: number | boolean;
@@ -466,6 +469,7 @@ interface Headers {
   'Content-Type': string;
   'X-Dsh-Remote-Client': string;
   'Accept-Encoding'?: string;
+  Accept?: string;
   Authorization?: string;
   Range?: string;
   'If-Range'?: string;
@@ -564,6 +568,13 @@ export interface EventSocketTarget {
 
 export type EventChannel = 'mux' | 'host';
 
+/** SSE 事件流的三个回调；`batch` 收到 `event: batch` 的原始 JSON，由 EventFeed 校验。 */
+export interface EventStreamSink {
+  open: () => void;
+  batch: (raw: string) => void;
+  closed: (failed: boolean) => void;
+}
+
 export interface HarmonyPushRegistration {
   configured: boolean;
   expiresAt: number;
@@ -597,23 +608,45 @@ export class Gateway {
   private readonly requests: Set<http.HttpRequest> = new Set();
   private readonly streamCancels: Set<() => void> = new Set();
   private readonly relay?: RelayHttp;
+  private policy: NetworkPolicy;
   private receipts: boolean = false;
   private continuation: boolean = false;
   private replayReady: boolean = false;
+  private eventStreamReady: boolean = false;
   private fileInboxAvailable: boolean = false;
   private chatMaxBytes: number = chatUploadMaxBytes();
   private fileMaxBytes: number = filePageUploadMaxBytes();
   private closed: boolean = false;
 
-  constructor(connection: Connection) {
+  constructor(connection: Connection, policy: NetworkPolicy = networkPolicy('normal')) {
     this.connection = connection;
+    this.policy = policy;
     if (connection.relayPairing !== undefined) {
       this.relay = new RelayHttp(connection.address, connection.relayPairing);
     }
   }
 
+  /** 切换弱网档位后更新超时与分页；已建立的连接不受影响。 */
+  setPolicy(policy: NetworkPolicy): void {
+    this.policy = policy;
+  }
+
   get wsReplayReady(): boolean {
     return this.replayReady;
+  }
+
+  /**
+   * `/api/events.stream` 只在直连且网关公布 `eventsStream` 能力时可用。
+   * 加密中转暂不承载长连接 SSE（需要为 RelayHttp 增加长驻流语义）。
+   */
+  get supportsEventStream(): boolean {
+    return this.eventStreamReady && this.relay === undefined;
+  }
+
+  /** EventFeed 的独立读连接继承主连接的实时能力，避免重复探测 `/health`。 */
+  adoptEventCapabilities(source: Gateway): void {
+    this.replayReady = source.wsReplayReady;
+    this.eventStreamReady = source.eventStreamReady;
   }
 
   get supportsFileInbox(): boolean {
@@ -647,10 +680,10 @@ export class Gateway {
   }
 
   private async request<T>(route: string, method: http.RequestMethod, body?: Object,
-    readTimeout: number = 15000, authenticated: boolean = true, maxBytes?: number): Promise<T> {
+    readTimeout?: number, authenticated: boolean = true, maxBytes?: number): Promise<T> {
     const options: http.HttpRequestOptions = { method: method,
       extraData: body === undefined ? undefined : JSON.stringify(body), expectDataType: http.HttpDataType.STRING,
-      readTimeout: readTimeout };
+      readTimeout: readTimeout ?? this.policy.httpReadTimeout };
     if (maxBytes !== undefined) options.maxLimit = maxBytes;
     const response = await this.exchange(route, options, authenticated);
     return this.decode<T>(response);
@@ -670,6 +703,7 @@ export class Gateway {
     if (this.closed) {
       throw new GatewayError('连接已关闭。');
     }
+    if (options.readTimeout === undefined) options.readTimeout = this.policy.httpReadTimeout;
     const explicitType = options.header ? responseHeader(options.header, 'content-type') : '';
     const contentType = explicitType || (options.extraData instanceof ArrayBuffer ? 'application/octet-stream' : 'application/json');
     let headers: Headers = range ? { 'Content-Type': contentType, 'X-Dsh-Remote-Client': 'app',
@@ -720,7 +754,7 @@ export class Gateway {
     const request = http.createHttp();
     this.requests.add(request);
     options.header = headers;
-    options.connectTimeout = 6000;
+    options.connectTimeout = this.policy.connectTimeout;
     options.maxRedirects = 0;
     options.usingCache = false;
     try {
@@ -1157,6 +1191,8 @@ export class Gateway {
     this.continuation = continuation === true || continuation === 1;
     const replayReady = health.capabilities?.wsReplayReady;
     this.replayReady = replayReady === true || replayReady === 1;
+    const eventsStream = health.capabilities?.eventsStream;
+    this.eventStreamReady = eventsStream === true || eventsStream === 1;
     const fileInbox = health.capabilities?.fileInbox;
     this.fileInboxAvailable = fileInbox === true || fileInbox === 1;
     this.chatMaxBytes = chatUploadMaxBytes(health.capabilities?.chatFileUploadMaxBytes);
@@ -1166,7 +1202,7 @@ export class Gateway {
   async connectionStatus(): Promise<GatewayStatus> {
     try {
       const reply = await this.request<Health>('/health?probe=fresh', http.RequestMethod.GET, undefined,
-        this.relay ? 26000 : 8000, false, 65536);
+        this.relay ? this.policy.relayProbeTimeout : this.policy.probeTimeout, false, 65536);
       return readGatewayStatus(reply);
     } catch (error) {
       if (error instanceof GatewayError && error.status === 426) return failedGateway('relay-required');
@@ -1462,12 +1498,13 @@ export class Gateway {
   }
 
   async history(session: Session, beforeSeq?: number): Promise<HistoryPage> {
-    const query: HistoryQuery = { sessionId: session.sessionId, maxMessages: 40, beforeSeq: beforeSeq };
+    const query: HistoryQuery = { sessionId: session.sessionId, maxMessages: this.policy.historyPageSize,
+      beforeSeq: beforeSeq };
     if (session.origin === 'subagent' && session.parentSessionId) {
       query.parentSessionId = session.parentSessionId;
       query.subagentMode = session.subagentMode || 'unknown';
     }
-    const page = await this.rpc<HistoryPage>('session.history', query);
+    const page = await this.rpc<HistoryPage>('session.history', query, this.policy.historyReadTimeout);
     if (!Array.isArray(page?.events)) {
       throw new GatewayError('网关返回了无法读取的会话历史。');
     }
@@ -1578,7 +1615,76 @@ export class Gateway {
   poll(kind: EventChannel, since: number, epoch: string, wait: number, pending: boolean = false): Promise<PollPage> {
     const route = '/api/events.poll?kind=' + kind + '&wait=' + wait + '&since=' + since + '&epoch=' +
       encodeURIComponent(epoch) + (pending ? '&pending=1' : '');
-    return this.request<PollPage>(route, http.RequestMethod.GET, undefined, wait + 7000);
+    return this.request<PollPage>(route, http.RequestMethod.GET, undefined,
+      Math.max(5000, Math.max(0, wait) + this.policy.pollReadSlack));
+  }
+
+  /**
+   * SSE 断点续传（`/api/events.stream`）。同一份 poll payload 作为 `event: batch` 帧下发，
+   * 因此与长轮询共用 `since/epoch` 游标；服务端 15–25s 的 `:hb` 注释行只是传输层心跳。
+   * 返回取消函数；`closed(failed)` 在服务端结束、出错或取消后恰好触发一次。
+   * 仅直连可用，加密中转走原有 WS/长轮询（见 `supportsEventStream`）。
+   */
+  startEventStream(kind: EventChannel, since: number, epoch: string, pending: boolean,
+    sink: EventStreamSink): () => void {
+    if (!this.supportsEventStream) {
+      sink.closed(true);
+      return (): void => {};
+    }
+    let done = false;
+    const request = http.createHttp();
+    const decoder = new SseDecoder();
+    const finish = (failed: boolean): void => {
+      if (done) return;
+      done = true;
+      this.streamCancels.delete(cancel);
+      request.off('headersReceive');
+      request.off('dataReceive');
+      request.off('dataEnd');
+      request.destroy();
+      sink.closed(failed);
+    };
+    const cancel = (): void => finish(false);
+    this.streamCancels.add(cancel);
+    request.on('headersReceive', (values): void => {
+      if (done) return;
+      const type = responseHeader(values, 'content-type').toLowerCase();
+      if (type.indexOf('text/event-stream') < 0) {
+        finish(true);
+        return;
+      }
+      sink.open();
+    });
+    request.on('dataReceive', (bytes): void => {
+      if (done) return;
+      try {
+        // stream: true 让跨包的多字节 UTF-8 字符留到下一包再解码。
+        const text = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(bytes), { stream: true });
+        for (const frame of decoder.push(text)) {
+          if (done) return;
+          if (frame.event === 'error') {
+            finish(true);
+            return;
+          }
+          if (frame.event !== 'batch' || !frame.data) continue;
+          sink.batch(frame.data);
+        }
+      } catch {
+        finish(true);
+      }
+    });
+    request.on('dataEnd', () => finish(true));
+    const headers: Headers = { 'Content-Type': 'application/json', 'X-Dsh-Remote-Client': 'app',
+      Accept: 'text/event-stream', 'Accept-Encoding': 'identity', Authorization: 'Bearer ' + this.connection.token };
+    const query = '/api/events.stream?kind=' + kind + '&since=' + Math.max(0, Math.floor(since)) + '&epoch=' +
+      encodeURIComponent(epoch) + (pending ? '&pending=1' : '');
+    void request.requestInStream(this.connection.address + query, { method: http.RequestMethod.GET,
+      header: headers, connectTimeout: this.policy.connectTimeout, readTimeout: this.policy.streamReadTimeout,
+      maxRedirects: 0, usingCache: false, maxLimit: 8 * 1024 * 1024 }).then((): void => {
+      // 流结束（含服务端主动关闭/代理断开）都按失败上报；调用方按游标重连。
+      finish(true);
+    }).catch(() => finish(true));
+    return cancel;
   }
 
   async eventSocket(kind: EventChannel, ready: boolean, resume?: HostEventPosition): Promise<EventSocketTarget> {
@@ -1589,7 +1695,8 @@ export class Gateway {
       route += '&taskEpoch=' + encodeURIComponent(resume.epoch) + '&taskSince=' + resume.seq;
     }
     try {
-      const result = await this.request<SocketTicket>('/api/ws-ticket', http.RequestMethod.POST, undefined, 5000);
+      const result = await this.request<SocketTicket>('/api/ws-ticket', http.RequestMethod.POST, undefined,
+        this.policy.handshakeTimeout);
       if (typeof result?.ticket !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(result.ticket)) {
         throw new GatewayError('无法读取实时连接凭证。');
       }

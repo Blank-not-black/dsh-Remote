@@ -2,7 +2,7 @@ type EndpointStatus = 'online' | 'offline' | 'unknown';
 type UpstreamStatus = 'ready' | 'degraded' | 'unreachable' | 'probing' | 'unknown';
 export type GatewayReachability = 'online' | 'offline' | 'unexpected' | 'relay-required';
 export type CredentialStatus = 'accepted' | 'host-read-only' | 'rejected' | 'unknown';
-export type ClientEventStatus = 'connecting' | 'socket' | 'poll' | 'retrying' | 'idle';
+export type ClientEventStatus = 'connecting' | 'socket' | 'stream' | 'poll' | 'retrying' | 'idle';
 
 interface CollectorHealth {
   connected?: boolean;
@@ -99,6 +99,7 @@ export function credentialLabel(status: CredentialStatus): string {
 export function eventStatusLabel(status: ClientEventStatus): string {
   switch (status) {
     case 'socket': return 'WebSocket';
+    case 'stream': return 'SSE 恢复流';
     case 'poll': return '长轮询';
     case 'retrying': return '重试中';
     case 'connecting': return '连接中';
