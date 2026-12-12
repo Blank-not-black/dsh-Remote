@@ -27,6 +27,7 @@
 | `components/SubagentsPage.ets`、`services/Subagents.ets` | 逐级读取子任务目录，查看状态和历史，并核对子任务中断结果 |
 | `components/TurnResultBar.ets`、`services/TurnBranches.ets` | 从历史分页生成结束回合的结果栏、用量和分支边界，校验分支操作编号 |
 | `services/Continuation.ets` | 失败轮次原因、主机恢复资格与继续生成回执 |
+| `services/OperationReceipts.ets`、`components/OperationReceiptsPage.ets` | 发送/新建会话操作回执的纯逻辑（编号/方法/状态校验、24h 与 100 条裁剪、按主机恢复合并、HTTP 状态映射）与整页列表/详情；结果不明时只查询或结束跟踪，不重发 |
 | `components/TurnChangesPage.ets`、`services/TurnChanges.ets` | 回合改动清单、按需读取主机快照、统一差异和行号 |
 | `services/Deliverables.ets` | 识别会话中的主机交付文件、历史工作目录和路径校验 |
 | `components/MarkdownView.ets`、`components/DshUiPreviewView.ets` | ArkUI 对话排版、可横滑的表格与代码块、HTML/旧 dsh-ui 只读预览（`richContent` 关闭时回退源码）、块级剪贴板反馈 |
@@ -40,9 +41,9 @@
 | `components/CacheCleanupPage.ets`、`services/CacheUsage.ets`、`services/CacheUsageFormat.ets` | 本机缓存占用、刷新、确认清理与结果反馈；大小格式化、缓存分类和修剪计划为纯逻辑 |
 | `services/ChatImageFormat.ets`、`services/ChatImages.ets` | 会话图引用、草稿图格式检查、系统文件读取与 PixelMap 预览、按主机隔离的有界图片缓存（内容寻址、旧扁平缓存一次性迁移、移除主机时清理） |
 | `components/HostFilesPage.ets` | 主机文件页（新版分组布局：页头 + 工作区/文件根目录两段选择条 + 路径行 + 工作区目录/上传按钮行 + 一张分组容器里的文件行）、主机目录、文本与 Markdown 预览、上传与下载进度以及文件选择和保存 |
-| `services/ConnectionStore.ets`、`services/LegacyHosts.ets` | 地址规范化、配对链接、多主机与加密配对保存、旧版主机与连接偏好迁移 |
+| `services/ConnectionStore.ets`、`services/LegacyHosts.ets` | 地址规范化、配对链接、多主机与加密配对保存、旧版主机与连接偏好迁移，以及按主机保存操作/分支/继续生成/自动化回执 |
 | `services/LanDiscovery.ets`、`services/LanDiscoveryProtocol.ets` | 当前 Wi-Fi 的 IPv4 子网广播搜索、回复校验、去重与 6 秒超时；支持手动填入地址或通过 `services/LanPairing.ets` 兑换设备凭据 |
-| `services/Gateway.ets` | 网关健康检查、Bearer RPC、操作回执、`/api/respond`、WebSocket 握手凭证和长轮询请求 |
+| `services/Gateway.ets` | 网关健康检查、Bearer RPC、操作回执（`write` 单次 POST + `operationResult` 只读 GET）、`/api/respond`、WebSocket 握手凭证和长轮询请求 |
 | `components/ConnectionStatusPage.ets`、`services/GatewayStatus.ets` | 连接检测、网关到 DSH 的状态、设备凭据、双通道状态、本机摘要，以及脱敏排查材料的预览与复制 |
 | `services/Diagnostics.ets` | 排查材料采集与脱敏：白名单字段、错误只留类别、关键错误独立配额、容量与保留上限，文本与 JSON 同源；不含地址、令牌、对话正文和原始错误文案 |
 | `components/UsageStatsPage.ets`、`services/UsageStats.ets` | 最近 7、30、90 日 Token、单日模型与小时明细、网关费用估算 |
@@ -79,6 +80,8 @@
 对话中的 `dsh-ui` 与 `html`/`htm` 围栏有两条原生只读预览路径。默认路径是 `dsh-ui` 围栏（`richContent` 开启、已闭合、完整 info 为 `dsh-ui`/`json dsh-ui`/`dsh-ui json`）交给 `services/GenUi.ets` + `components/GenUiView.ets`：文本、卡片、网格、列表、键值、指标、进度、徽标、提示块与代码；图表、表格、`tabs`、`image`、`compare` 等未支持组件显示「暂不支持」并保留原文块（最多 2000 字符），整段 JSON 非法/超预算时整段回退源码，未闭合围栏保持源码；与 Web 一致，已闭合围栏即使消息仍在流式输出也渲染预览。另一条是既有 `MarkdownCode`/`DshUiPreviewView` 路径：HTML/HTM 围栏（标题、段落、列表、表格、引用、代码块和简单强调/颜色）以及 `richContent: false`（插件 README）或围栏未闭合时的 `dsh-ui` 围栏；预览数据由纯逻辑模块 `services/DshUiPreview.ets` 生成，旧预览会把 `dsh-ui` 的 table/diff/file-tree/tabs 等渲染成文本块。两条路径都不执行脚本、不加载图片或外部资源、不打开链接；`script`/`style`/`iframe` 等标签、事件属性、URL 属性与 HTML 样式属性一律丢弃。围栏未闭合、JSON 无效或超过 200000 字符、12000 个 HTML token、300 个块、240 个 GenUI 节点、60 行表格等上限时回退源码。预览卡片保留「源码」切换与「复制」，复制内容始终是原始围栏文本，不经过预览模型。重写工程不使用 ArkWeb；`harmonyos/` 旧版仍按源码展示。本轮只完成 hvigor 构建和 Node 解析/清洗器测试，原生预览的模拟器/真机观感尚未验收。
 
 网关具备操作回执时，发送正文和新建会话仅各提交一次，后续按同一操作编号查询。旧网关使用既有 RPC。新建所用工作区与可选 Agent 类型来自主机，也可以跟随主机默认类型。提交结果不明确时需要用户核对会话。前台长轮询在网络恢复或网关实例切换后重新同步历史，并从基线恢复待处理列表。审批可以查看主机给出的原因和参数，再选择允许一次或拒绝。审批与提问都通过 `/api/respond` 向对应请求提交，主机撤销后移除该项。
+
+操作回执的持久化与恢复由 `services/OperationReceipts.ets`（纯逻辑，无 `@kit` 依赖）与 `components/OperationReceiptsPage.ets`（整页列表/详情）补齐。普通发送 `session.prompt` 与新建会话 `session.create` 在 `Gateway.write` 交付操作编号时、唯一一次 POST 之前，先把「待确认」记录写入本机；`ConnectionStore` 以 `remote_operation_receipts` 按主机 id 分桶保存（每条含操作编号、方法、会话、本机 `intent` 指纹、状态、发起/更新时间和最近错误），最多 100 条、24 小时后裁剪。状态映射：网关 `running` 为处理中，`complete` 且结果 `ok` 为已完成，`rejected` 或 4xx 为失败/已拒绝，GET 返回 404 `{error:'operation-not-found'}`、5xx、网络失败或回执编号/方法不匹配为结果不明（`unknown`）。连接成功与回到前台时最多自动查询 3 条未确认记录，且只 GET `/api/operations?id=`；已完成/失败不再查询。切换主机只读写当前主机的桶，移除主机时删除对应记录。入口在「更多 → 操作回执」（`open_operation_receipts`，与 `APPEARANCE_ENTRY` 一样单列、不改 `MORE_GROUPS` 分组）和侧栏「待处理与回执」面板；发送/新建结果不明的提示块新增「查看回执」，打开后只按原编号查询或「已核对，结束跟踪」。页面与提示文案都明确「操作可能已生效，请先核对会话」「不会自动重发」，没有任何重发入口。网关未声明 `capabilities.operations` 时仍保留本地「结果不明」记录，但禁用查询并说明原因。分支、继续生成与主机自动化继续使用既有 `TurnBranches` / `Continuation` / `HostSchedule` 的回执存储与查询，不复制协议。
 
 重写工程按 0.8 的三入口组织：会话、文件、更多。手机底部是浮起的三项 dock（圆角、半透明、选中色），宽屏显示左侧入口栏并保留既有会话分栏（约 600vp 断点）。会话首页按新版 workflow-v8 重排：品牌顶栏（品牌点 + `DSH Remote` + 主机副标题 + 侧栏图标、插件快捷、连接胶囊）、标题行「会话」与「+ 新会话」、整宽工作区下拉 + 「…」、`最近会话` 分区与排序控件、平铺会话行（1px 分隔：标题 15/600、工作区 + 相对时间、运行态）以及浮起 dock；进入会话后隐藏 dock。搜索、归档、文件、洞察、模型与提供方、连接与健康、发送设置、清缓存、外观、通知和关于收进两栏抽屉侧栏（左侧 `SIDEBAR_RAIL` 图标栏 + 右侧按图标切换的内容面板，对齐 Android `group-drawer`；「设置」面板按 `SIDEBAR_GROUPS` 渲染；只属于会话入口，不改变三入口结构）。对话页为浮动圆角顶栏（返回 + 标题 + 「…」）、工作区面包屑、用户气泡 + 助手面板卡 + 工具折叠行、浮动输入卡（状态行 + 停止本轮 + 指令/模型/脑力 chips + 计划 chip + 排队/插队发送）。计划模式的状态说明压在状态行右侧一行 11sp muted 文本上，chip 行尾部是 32 高的「计划/计划模式」chip（`toggle_plan_mode`）；切换待核对时「刷新模式 / 已核对，恢复切换」缩成同一行两个 30 高小 chip，命令报错只留一行 11sp error，无计划状态时输入卡不增高。「+」不再弹系统菜单，而是自绘底部 sheet（`overlay` 遮罩 + 上圆角 20 的 `bg2` 容器 + 38×4 把手 + 「添加」标题 + 图片/附件/引用/语音四行 `UiRow`，行 id 仍是 `pick_chat_image` / `pick_chat_file` / `open_references` / `open_voice_draft`，点行先收 sheet 再走原动作），200ms 上滑/淡入，草稿在收放间保留。文件入口直接进入主机文件页，会话内交付卡片仍从同一入口打开对应文件；更多页聚合连接与健康、用量、工作区、自动化、插件中心、社区与公告、通知与后台、关于。既有页面仍以整页路由打开（例如插件中心、用量统计、通知设置），关闭后回到发起它的入口，入口选择不因打开子页而丢失。文件入口内部的逐级返回由主机文件页处理，返回到根目录或切换到其他入口时回到会话；离开文件入口会补投被它挡住的待处理与任务提醒。打开会话（含点击通知提醒、关闭子代理、归档）一律回到会话入口。三入口标签、更多页入口与侧栏图标/分组集中定义在 `services/PrimaryNav.ets`，新增入口需要同时更新该文件与 `pages/Index.ets` 的 `openMoreEntry` / `openSidebarPanel` / `openSidebarEntry`。
 
@@ -420,6 +423,7 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 - 本机签名配置/证书不入库，`signingConfigs` 保持空。
 - `dsh-ui` 围栏默认走 `harmonyos-next` 的只读子集（已闭合时；文本/卡片/网格/列表/键值/指标/进度，见 [HarmonyOS GenUI](../genui-harmonyos.md)），聊天流已启用；未闭合围栏保持源码，已闭合围栏流式期间同样渲染（与 Web 一致）；插件 README 传 `richContent: false`，GenUI 与旧 dsh-ui/HTML 只读预览一起关闭（对应 Web）；HTML 预览与旧的 dsh-ui 预览（`DshUiPreview.ets`）在其它调用点仍走 `MarkdownView`。不宣称 Web GenUI 的图表、表格与交互动作已移植。上下文与费用洞察已移植（见 §1）；本地历史缓存为鸿蒙端自实现，不复制 Web 的 DOM/IndexedDB 实现。
 - 删除会话入口仍受上游能力约束，不能把归档当永久删除。
+- 操作回执只保存操作编号、方法、会话 id、本机 `intent` 指纹、状态与错误摘要，不保存消息正文、附件或令牌；结果不明时只按同一编号 GET 查询，不自动重发，也不把「结束跟踪」当作重试授权。
 - 鸿蒙更新只经项目发布页的 GitHub 资产下载并校验，校验通过后交给系统文件选择器；不代签、不静默安装、不绕过系统侧载/安装授权。
 - 根 release 不构建 HAP，不自动同步该工程版本。
 
@@ -443,6 +447,8 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 
 `tests/harmonyos-background-polling.test.js` 在 Node 中擦除类型后执行 `services/BackgroundPollingPolicy.ets`，覆盖四档白名单、检查点损坏/作用域不匹配回退、epoch 变化/truncated/reset 不可续用、新增待处理去重与 512 上限、前台宽限与推送/通知开关对提醒的抑制、最近检查时间只接受安全整数，并用源码断言核对 `module.json5` 的 `workScheduler` 扩展、四个档位 id、`markBackgroundVisibility` 调用点、`stopWork(work, false)` 和网关既有 `pending=1` 参数；不执行真实 WorkScheduler、文件 IO 与 ArkUI 渲染。
 
+`tests/harmonyos-operation-receipts.test.js` 用 `stripTypeScriptTypes` 在 Node 中执行 `services/OperationReceipts.ets`（该文件不含 `@kit` 依赖），覆盖操作编号/方法/阶段/时间戳校验、非法与过期行丢弃、24 小时与 100 条裁剪、按主机与会话隔离、A→B 不串用、恢复合并取较新状态、完成后不再查询、只挑选最多 3 条未确认记录、`404 {error:'operation-not-found'}` 映射结果不明，以及 `complete`/`rejected`/`running`/编号或方法不匹配/4xx/5xx 的状态映射；并用源码断言核对 `Gateway.operationResult` 只发 GET、`Gateway.write` 只 POST 一次且先交付编号、发送与新建会话发起处写入回执、`ConnectionStore` 的按主机持久化入口、`Index.ets` 启动/回前台/重连恢复与移除主机清理，以及回执页没有任何 `.send`/`.create` 重发路径。本轮 `node --test tests/harmonyos-*.test.js` 426 项全绿、`npm run check` 0 fail，HAP 构建通过（BUILD SUCCESSFUL，未签名产物 `entry-default-unsigned.hap`）；真实网关的 404/401/5xx 响应体、进程重启/回前台的真实恢复、切换与移除主机的真机流程、回执页的模拟器/真机观感仍未验收。
+
 本轮三项改动均已通过 `hvigorw assembleHap --mode module -p module=entry@default -p product=default --no-daemon`（BUILD SUCCESSFUL，产物未签名）；真机/模拟器的真实下载与系统保存、WorkScheduler 实际唤醒与后台通知、真实基础档/完整档中转上传仍未验收。2026-10-02/03 及更早构建与实机记录见历史。后续需要重测手机/平板布局、A→B→A、改令牌、重试确认、后台、通知、相机/ASR权限、大文件与深色。
 
 ## 9. 修改前检查清单
@@ -453,7 +459,11 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 
 - 文件页「新建工作区」不在本页：工作区登记由 `WorkspaceManagementPage`（登记表单 + 「浏览主机目录」进入文件页选用目录）承担，文件页没有创建回调；本页第一个按钮为「工作区目录」，跳回打开文件页时的工作目录。
 
-- 0.8.0-rc.1 网关兼容：源码轮询增加 epoch 与 baseline 处理，跨进程序号重置不会仅靠数值大小猜测。本轮未构建 HAP、未做 ArkUI/真机验收；操作回执客户端仍属于 Web/Android RC 范围，鸿蒙不宣称已移植。
+- 0.8.0-rc.1 网关兼容：源码轮询增加 epoch 与 baseline 处理，跨进程序号重置不会仅靠数值大小猜测。操作回执客户端已补齐普通发送与新建会话的本机持久化、恢复和统一列表（见 §1），分支/继续生成/自动化仍复用各自既有回执；真实网关回执与真机恢复尚未验收。
+
+- 操作回执统一列表目前只落 `session.prompt` 与 `session.create`；分支、继续生成和主机自动化的回执仍由对应页面展示和查询（复用既有存储），没有汇入同一列表，也没有迁移它们的历史记录。
+
+- 结果不明的回执只按原操作编号查询，每次连接/回前台最多自动查询 3 条，不会查询全部历史记录，也不会自动重发。真实网关的 404 `operation-not-found`、401/403、5xx 与编号/方法不匹配的实际响应体，应用进程重启/回前台恢复、A→B 切换和移除主机的真机流程均未联调；回执页只做 Node 测试与 HAP 构建，列表/详情/深色与操作编号复制的模拟器/真机观感待验收。
 
 - 三入口只落在重写工程 `harmonyos-next/`；旧工程 `harmonyos/` 仍是会话、文件、主页、插件、设置五入口，本次未改，`docs/usage.md` 的 HarmonyOS 列仍按旧工程描述。重写工程的三入口未在真机或模拟器上验收，底部 Tab 在深色、横屏与手势条的显示，以及宽屏入口栏与分栏的联动仍需实测。
 

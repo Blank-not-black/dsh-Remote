@@ -127,7 +127,8 @@ function removalFixture({ offline = false, alias = false } = {}) {
     store: {
       async save(value) { steps.push(['save', value.profiles.map(row => row.id)]) },
       async saveForkReceipts() {}, async saveContinuationReceipts() {}, async savePluginTicket() {},
-      async savePendingNoticeCheckpoint() {}, async saveScheduleReference() {}, async saveHandoffDismissal() {},
+      async saveOperationReceipts() {}, async savePendingNoticeCheckpoint() {}, async saveScheduleReference() {},
+      async saveHandoffDismissal() {},
     },
     forkSave: Promise.resolve(), getUIContext: () => ({ getHostContext: () => undefined }),
   })

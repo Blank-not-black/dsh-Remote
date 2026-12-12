@@ -46,6 +46,7 @@ import { CredentialStateWire, DiscoveredModelWire, DiscoverRequest, ModelProvide
 import { ANNOUNCEMENT_BYTES, Announcement, AnnouncementFeed, FeedbackOutcome, FeedbackReply, FeedbackSubmission,
   WireAnnouncement, feedbackOutcome, readAnnouncements } from './Community';
 import { ReleaseCatalog } from './AppRelease';
+import { OperationOutcome, operationOutcome, validOperationId, validOperationMethod } from './OperationReceipts';
 import type { ContextDetailWire, ContextPressureWire, ContextTimelineWire, CostInsightsWire } from './Insights';
 
 export interface Session extends CatalogSession, HandoffSession {
@@ -1401,8 +1402,25 @@ export class Gateway {
     return {};
   }
 
-  async workspaceRegistry(): Promise<WorkspaceRegistry> {
-    const value = await this.rpc<WorkspaceList>('workspace.list', new Object());
+  /**
+   * 用发起时生成的操作编号只读查询结果（GET `/api/operations?id=`）。
+   * 404 + `operation-not-found` 由纯逻辑映射为「结果不明」，绝不据此重建或重发操作；
+   * 网络失败由调用方决定是否保留原状态。
+   */
+  async operationResult(id: string, method: string): Promise<OperationOutcome> {
+    if (!this.receipts) throw new GatewayError('当前网关不支持查询操作回执。', true, 0, 'operations/unsupported');
+    if (!validOperationId(id) || !validOperationMethod(method)) throw new GatewayError('操作编号或方法无效。', true);
+    const response = await this.exchange('/api/operations?id=' + encodeURIComponent(id),
+      { method: http.RequestMethod.GET, expectDataType: http.HttpDataType.STRING, readTimeout: 5000, maxLimit: 65536 },
+      true, undefined, true);
+    const status = response.responseCode;
+    if (status === 401 || status === 403) {
+      throw new GatewayError('网关拒绝了回执查询，请核对令牌或设备权限。', true, status);
+    }
+    return operationOutcome(id, method, status, typeof response.result === 'string' ? response.result : '');
+  }
+
+  async workspaceRegistry(): Promise<WorkspaceRegistry> {    const value = await this.rpc<WorkspaceList>('workspace.list', new Object());
     const items = Array.isArray(value?.items) ? value.items.filter(item =>
       typeof item?.workspaceId === 'string' && !!item.workspaceId).map((item: Workspace): Workspace => {
       return { workspaceId: item.workspaceId, title: typeof item.title === 'string' ? item.title : undefined,
@@ -1424,7 +1442,7 @@ export class Gateway {
     });
   }
 
-  async create(workspaceId: string, presetId: string, onReceipt: (id: string) => void): Promise<Session> {
+  async create(workspaceId: string, presetId: string, onReceipt: (id: string) => void | Promise<void>): Promise<Session> {
     const request: CreateRequest = { workspaceId: workspaceId };
     if (presetId) request.agentPreset = presetId;
     const created = await this.write<Session>('session.create', request, onReceipt);
@@ -1591,7 +1609,7 @@ export class Gateway {
     return new RelayWebSocket(this.relay, target.route, target.headers);
   }
 
-  async send(sessionId: string, text: string, pictures: DraftImage[], onReceipt: (id: string) => void,
+  async send(sessionId: string, text: string, pictures: DraftImage[], onReceipt: (id: string) => void | Promise<void>,
     mode: PromptMode = 'queue', fileReceipts: string[] = []): Promise<void> {
     const content = pictures.map((item): ContentBlock =>
       ({ type: 'image', data: item.data, mediaType: item.mediaType, name: item.name }));

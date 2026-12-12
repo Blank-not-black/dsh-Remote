@@ -184,7 +184,9 @@ test('Index.ets renders three entries for phone and wide layouts and routes file
   // 通知与后台页（v8 重排）再按通知 / 后台检查 / 离线推送 / 峰谷提醒加 4 组与 7 行。
   assert.equal(count(page, 'UiGroupHead('), 10, '更多/设置 + 连接页四段 + 通知页四组')
   assert.equal(count(page, 'UiGroup({'), 11, '更多/设置 + 连接页三张 + 两张复核信息容器 + 通知页四张')
-  assert.equal(count(page, 'UiRow({'), 14, '更多页动态行 + 外观行 + 设置面板动态行 +「+」sheet 四行 + 通知页七行')
+  // 多出的一行是「操作回执」：与 APPEARANCE_ENTRY 相同，单列在「主机」组末尾。
+  assert.equal(count(page, 'UiRow({'), 15,
+    '更多页动态行 + 操作回执行 + 外观行 + 设置面板动态行 +「+」sheet 四行 + 通知页七行')
   for (const legacy of ['open_usage', 'open_plugins', 'open_community', 'open_app_about',
     'open_workspace_manager', 'open_host_schedule', 'open_notification_settings']) {
     assert.equal(count(page, `.id('${legacy}')`), 0, `${legacy} moved into 更多; ids stay in PrimaryNav.ets`)

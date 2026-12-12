@@ -9,6 +9,7 @@ import { ForkReceiptReference, readForkReceipts } from './TurnBranches';
 import { ScheduleReference, scheduleReference } from './HostSchedule';
 import { validHandoffClientId } from './Handoff';
 import { PendingNoticeCheckpoint, readPendingNoticeCheckpoint } from './PendingNoticeTarget';
+import { OperationReceipt, readOperationReceipts, trimOperationReceipts } from './OperationReceipts';
 import { readLegacyHosts } from './LegacyHosts';
 
 export interface Connection {
@@ -266,6 +267,22 @@ export class ConnectionStore {
   async saveContinuationReceipts(hostId: string, rows: ContinuationReceipt[]): Promise<void> {
     const storage = await preferences.getPreferences(this.context, 'remote_continuation_receipts');
     if (rows.length) await storage.put(hostId, JSON.stringify(rows.slice(-64)));
+    else await storage.delete(hostId);
+    await storage.flush();
+  }
+
+  // 操作回执按主机分桶：发送/新建会话发起时先落一条待确认记录，重启或重连后
+  // 只按同一编号查询；切换主机不会读到另一台主机的记录。
+  async loadOperationReceipts(hostId: string): Promise<OperationReceipt[]> {
+    const storage = await preferences.getPreferences(this.context, 'remote_operation_receipts');
+    const value = await storage.get(hostId, '');
+    return typeof value === 'string' && value ? readOperationReceipts(value, hostId) : [];
+  }
+
+  async saveOperationReceipts(hostId: string, rows: OperationReceipt[]): Promise<void> {
+    const storage = await preferences.getPreferences(this.context, 'remote_operation_receipts');
+    const trimmed = trimOperationReceipts(rows);
+    if (trimmed.length) await storage.put(hostId, JSON.stringify(trimmed));
     else await storage.delete(hostId);
     await storage.flush();
   }
