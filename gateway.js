@@ -2500,11 +2500,21 @@ function activeHarmonyPushRegistration(id, now = Date.now()) {
   return row?.expiresAt > now && liveHarmonyPushDevice(id, row.tag) ? row : undefined
 }
 
+function replaceHarmonyPushRegistry(next) {
+  const previous = harmonyPushRegistrations
+  harmonyPushRegistrations = next
+  for (const row of previous.values()) {
+    if (next.get(row.id) !== row) cancelHarmonyPush(row)
+  }
+}
+
 function pruneHarmonyPushRegistrations() {
   if (!harmonyPushRegistrations.size) return
   const next = new Map([...harmonyPushRegistrations].filter(([id]) => activeHarmonyPushRegistration(id)))
   if (next.size === harmonyPushRegistrations.size) return
-  harmonyPushRegistrations = next
+  // Revocation/rotation/disable already took effect: clear the invalid rows and
+  // cancel their work immediately, even if persisting the cleanup later fails.
+  replaceHarmonyPushRegistry(next)
   if (!writeHarmonyPushRegistry(next)) {
     console.warn('[harmony-push] could not persist registry cleanup')
   }
@@ -2564,7 +2574,9 @@ async function serveHarmonyPush(req, res, url) {
     current.expiresAt = expiresAt
     next.set(auth.id, current)
   }
-  harmonyPushRegistrations = next
+  // One write also drops unrelated expired rows: cancel every superseded row,
+  // not only the requesting device. Only durable replacements reach this point.
+  replaceHarmonyPushRegistry(next)
   return reply(200, { configured, expiresAt })
 }
 
@@ -2582,7 +2594,15 @@ function harmonyPushBearer(now = Math.floor(Date.now() / 1000)) {
 }
 
 const harmonyPushTasks = []
-let harmonyPushInFlight = 0
+const harmonyPushInFlight = new Set()
+
+function cancelHarmonyPush(row) {
+  if (!row) return
+  for (let i = harmonyPushTasks.length - 1; i >= 0; i--) {
+    if (harmonyPushTasks[i].row === row) harmonyPushTasks.splice(i, 1)
+  }
+  for (const entry of harmonyPushInFlight) if (entry.row === row) entry.controller.abort()
+}
 
 function offerHarmonyPush(kind, full) {
   if (!harmonyPushConfig || !harmonyPushRegistrations.size || kind !== 'mux') return
@@ -2608,19 +2628,28 @@ function offerHarmonyPush(kind, full) {
 }
 
 function drainHarmonyPush() {
-  while (harmonyPushInFlight < 4 && harmonyPushTasks.length) {
+  while (harmonyPushInFlight.size < 4 && harmonyPushTasks.length) {
     const job = harmonyPushTasks.shift()
     if (job.deadline <= Date.now() || activeHarmonyPushRegistration(job.row.id) !== job.row ||
         !collectorReplay.mux.has(job.key)) continue
-    harmonyPushInFlight++
-    void sendHarmonyPush(job).finally(() => {
-      harmonyPushInFlight--
+    const entry = { row: job.row, controller: new AbortController() }
+    harmonyPushInFlight.add(entry)
+    void sendHarmonyPush(job, entry.controller).finally(() => {
+      harmonyPushInFlight.delete(entry)
       drainHarmonyPush()
     })
   }
 }
 
-async function sendHarmonyPush({ row, identity, approval }) {
+async function sendHarmonyPush({ row, identity, approval }, controller) {
+  // A superseded registration aborts this controller so stale sends neither
+  // occupy the four delivery slots nor reach a replaced device token.
+  let timedOut = false
+  const timeout = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, 8000)
+  timeout.unref?.()
   try {
     const device = liveHarmonyPushDevice(row.id, row.tag)
     if (!device) return
@@ -2635,7 +2664,7 @@ async function sendHarmonyPush({ row, identity, approval }) {
       category
     }
     const response = await fetch('https://push-api.cloud.huawei.com/v3/' + projectId + '/messages:send', {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+      method: 'POST', redirect: 'error', signal: controller.signal,
       headers: { authorization: 'Bearer ' + harmonyPushBearer(), 'content-type': 'application/json', 'push-type': '0' },
       body: JSON.stringify({ payload: { notification }, target: { token: [row.token] }, pushOptions: { ttl: 120, testMessage } })
     })
@@ -2645,7 +2674,10 @@ async function sendHarmonyPush({ row, identity, approval }) {
       console.warn('[harmony-push] delivery rejected: ' + code)
     }
   } catch {
-    console.warn('[harmony-push] delivery unavailable')
+    // Expected cancellation is silent; timeouts and provider failures stay visible.
+    if (timedOut || !controller.signal.aborted) console.warn('[harmony-push] delivery unavailable')
+  } finally {
+    clearTimeout(timeout)
   }
 }
 
