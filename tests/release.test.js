@@ -90,7 +90,10 @@ test('repository release metadata can upgrade local 0.8.4 RC11 without relabelin
 test('release rejects development branches and detached HEAD before changing files', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-release-branch-'))
   const env = { ...process.env, HOME: root, USERPROFILE: root, DSH_HOME: root, DSH_REMOTE_FS_ROOT: root, TOKEN: 'release-test-token' }
-  for (const key of Object.keys(env)) if (/^(?:https?|all|no)_proxy$/i.test(key)) delete env[key]
+  // This fixture owns its throwaway repo: never let inherited GIT_* vars retarget
+  // Git at the real checkout or inject host config. System config is not needed.
+  for (const key of Object.keys(env)) if (/^GIT_/i.test(key) || /^(?:https?|all|no)_proxy$/i.test(key)) delete env[key]
+  env.GIT_CONFIG_NOSYSTEM = '1'
   const git = (...args) => {
     const result = spawnSync('git', args, { cwd: root, env, encoding: 'utf8', windowsHide: true })
     assert.equal(result.status, 0, result.stderr)
