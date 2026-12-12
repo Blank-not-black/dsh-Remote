@@ -174,11 +174,14 @@
       known: false,
       limitsAt: 0,
       limitsPromise: null,
+      // Token of the newest Host capability probe on this connection.
+      limitsToken: null,
       maxTextChars: 4000,
       preferences: null,
       records: createRecordIndex(),
       rows: new Map(),
-      pending: new Set(),
+      // Row key -> the token of the newest in-flight request for that row.
+      pending: new Map(),
       scope: null,
       bound: false,
     }
@@ -235,8 +238,14 @@
       state.enabled = false
       state.known = false
       state.limitsAt = 0
+      // A probe (and any row activity) belongs to the connection it was issued
+      // on. Retire both so a late reply cannot publish the old Host's
+      // capabilities or translations for the new Host's identical Session id.
+      state.limitsToken = null
+      state.limitsPromise = null
       state.preferences = null
       state.maxTextChars = 4000
+      state.records.clear()
       resetScope()
     }
 
@@ -456,91 +465,140 @@
       const ttl = state.enabled ? LIMITS_TTL_MS : 60 * 1000
       if (!force && state.known && Date.now() - state.limitsAt < ttl) return state.enabled
       if (state.limitsPromise) return state.limitsPromise
-      state.limitsPromise = (async () => {
+      const token = {}
+      const connection = state.connection
+      state.limitsToken = token
+      const promise = (async () => {
+        // Yield once so `state.limitsPromise` is assigned before even a
+        // synchronous rpc failure can retire it.
+        await Promise.resolve()
         let next = false
+        let stale = false
         try {
           const value = await options.rpc('cotTranslation.limits', {}, LIMITS_TIMEOUT_MS)
-          const preferences = value?.preferences
-          if (!preferences || typeof preferences.provider !== 'string' || typeof preferences.targetLanguage !== 'string') {
-            throw new Error('invalid translation snapshot')
-          }
-          const limit = Number(value?.maxTextChars)
-          const nextLimit = Number.isSafeInteger(limit) && limit >= 2 ? limit : 4000
-          const previous = state.preferences
-          const changed = !previous || previous.provider !== preferences.provider || previous.targetLanguage !== preferences.targetLanguage
-          const resized = nextLimit !== state.maxTextChars
-          state.maxTextChars = nextLimit
-          state.preferences = { provider: preferences.provider, targetLanguage: preferences.targetLanguage }
-          // Re-plan mounted rows for a new request limit or target language:
-          // their cached fragments and translations no longer apply.
-          if (changed || resized) {
-            abortScope()
-            for (const row of state.rows.values()) {
-              row.fragments = splitReasoning(row.source, false, nextLimit)
-              row.values.clear()
-              row.pending = false
-              row.failed = false
-              row.requested = false
-              seedRow(row)
+          stale = state.limitsToken !== token || state.connection !== connection || connectionKey() !== connection
+          if (!stale) {
+            const preferences = value?.preferences
+            if (!preferences || typeof preferences.provider !== 'string' || typeof preferences.targetLanguage !== 'string') {
+              throw new Error('invalid translation snapshot')
             }
+            const limit = Number(value?.maxTextChars)
+            const nextLimit = Number.isSafeInteger(limit) && limit >= 2 ? limit : 4000
+            const previous = state.preferences
+            const changed = !previous || previous.provider !== preferences.provider || previous.targetLanguage !== preferences.targetLanguage
+            const resized = nextLimit !== state.maxTextChars
+            state.maxTextChars = nextLimit
+            state.preferences = { provider: preferences.provider, targetLanguage: preferences.targetLanguage }
+            // Re-plan mounted rows for a new request limit or target language:
+            // their cached fragments and translations no longer apply.
+            if (changed || resized) {
+              abortScope()
+              for (const row of state.rows.values()) {
+                row.fragments = splitReasoning(row.source, false, nextLimit)
+                row.values.clear()
+                row.pending = false
+                row.failed = false
+                row.requested = false
+                seedRow(row)
+              }
+            }
+            next = true
           }
-          next = true
         } catch {
+          stale = state.limitsToken !== token || state.connection !== connection || connectionKey() !== connection
           next = false
+        }
+        // Only the probe that still owns the slot may publish its result or
+        // retire the shared promise; a reset already replaced both.
+        if (state.limitsToken !== token) return false
+        state.limitsToken = null
+        state.limitsPromise = null
+        if (stale) {
+          // The connection moved on before this reply arrived: drop the old
+          // Host's rows/records instead of letting them drive the new Host.
+          trackConnection()
+          trackSession()
+          return false
         }
         // A Host that withdrew the optional bundle removes the controls again.
         if (!next && state.enabled) clearDecorations()
         state.enabled = next
         state.known = true
         state.limitsAt = Date.now()
-        state.limitsPromise = null
         if (next) syncRows()
         return next
       })()
-      return state.limitsPromise
+      state.limitsPromise = promise
+      return promise
     }
 
     async function translateRow(key) {
       const session = trackSession()
+      const connection = connectionKey()
       const row = state.rows.get(key)
       if (!row || !session || row.pending || state.pending.has(key)) return
-      state.pending.add(key)
+      // A row key can outlive a Session, connection or preference change while a
+      // request is still in flight. Only the newest request for the key may
+      // finish the row, else a late reply would clear a newer request's pending
+      // state and let the same paid fragment be requested twice.
+      const token = {}
+      state.pending.set(key, token)
+      const current = () => state.pending.get(key) === token && !state.scope?.signal.aborted
       try {
         if (!(await ensureLimits(false))) return
-        if (state.session !== session) return
-        const missing = row.fragments.filter(fragment => fragment.complete && fragment.text.trim() !== '' && !row.values.has(fragment.text))
+        if (!current() || state.session !== session) return
+        // Repeated paragraphs in one message share one paid request; display
+        // still expands every occurrence from the same translated source.
+        const missing = []
+        const seen = new Set()
+        for (const fragment of row.fragments) {
+          if (!fragment.complete || fragment.text.trim() === '' || row.values.has(fragment.text) || seen.has(fragment.text)) continue
+          seen.add(fragment.text)
+          missing.push(fragment)
+        }
         if (!missing.length) return
         const scope = ensureScope(session)
         const language = targetLanguage()
+        const provider = state.preferences?.provider
+        if (!current() || scope.signal.aborted || currentSession() !== session || connectionKey() !== connection) return
         row.pending = true
         row.failed = false
         row.requested = true
         updateRow(key)
         for (const fragment of missing) {
-          if (scope.signal.aborted || currentSession() !== session) return
+          // A request that was superseded while awaiting must not touch the row
+          // or the record cache with a reply for an older connection/language.
+          if (!current() || scope.signal.aborted || currentSession() !== session || state.session !== session ||
+            connectionKey() !== connection || targetLanguage() !== language) return
+          if (row.values.has(fragment.text)) continue
           const payload = { text: fragment.text, targetLanguage: language, sessionId: session }
-          if (state.preferences?.provider) payload.provider = state.preferences.provider
+          if (provider) payload.provider = provider
           const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function'
             ? AbortSignal.any([scope.signal, AbortSignal.timeout(TRANSLATE_TIMEOUT_MS + 15000)])
             : scope.signal
           const translated = await options.rpc('cotTranslation.translate', payload, TRANSLATE_TIMEOUT_MS + 15000, signal)
-          if (scope.signal.aborted || currentSession() !== session) return
+          if (!current() || scope.signal.aborted || currentSession() !== session || state.session !== session ||
+            connectionKey() !== connection || targetLanguage() !== language) return
           if (typeof translated !== 'string' || !translated) continue
           row.values.set(fragment.text, translated)
-          state.records.remember(fragment.text, translated, { targetLanguage: language, provider: state.preferences?.provider })
+          state.records.remember(fragment.text, translated, { targetLanguage: language, provider })
           updateRow(key)
         }
       } catch (error) {
-        if (currentSession() !== session) return
+        // Aborts caused by a Session/connection/preference switch are not a
+        // failure of the row the user is now looking at.
+        if (!current() || currentSession() !== session) return
         if (error?.message === 'AUTH') return
         row.failed = true
         // A rejected request usually means the Host preferences moved on.
         if (error?.rpcRejected) state.known = false
       } finally {
-        state.pending.delete(key)
-        if (row.pending) {
-          row.pending = false
-          updateRow(key)
+        if (state.pending.get(key) === token) {
+          state.pending.delete(key)
+          if (row.pending) {
+            row.pending = false
+            updateRow(key)
+          }
         }
       }
     }
@@ -626,7 +684,7 @@
         trackSession()
         syncRows()
       },
-      /** Forget Host preferences after a connection or session change. */
+      /** Forget Host preferences, saved records and probes after a connection or session change. */
       reset() {
         state.connection = connectionKey()
         resetConnection()
