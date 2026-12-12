@@ -45,16 +45,20 @@ export struct SkinBackdrop {
         if (this.showArtwork && skinFinish(this.skinId)?.lineArt) {
           Image($rawfile('skins/' + skinFinish(this.skinId)?.lineArt))
             .width(this.artworkSize().lineArtWidth).height(this.artworkSize().lineArtHeight)
+            .constraintSize({ maxWidth: 560, maxHeight: 520 })
             .position({ x: '26%', y: 0 }).objectFit(ImageFit.Contain)
             .opacity(this.lineArtOpacity())
         }
         if (this.showArtwork && skinFinish(this.skinId)?.wallpaper) {
           Image($rawfile('skins/' + skinFinish(this.skinId)?.wallpaper))
             .width(this.artworkSize().wallpaperWidth).height(this.artworkSize().wallpaperHeight)
+            .constraintSize({ maxWidth: 640, maxHeight: 720 })
             .objectFit(ImageFit.Contain).margin({ right: 8, bottom: 38 })
             .opacity(this.wallpaperOpacity())
         }
       }
     }.width('100%').height('100%').clip(true).hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
+      // 背景层可以铺到状态栏/手势条下面（视觉无缝），正文仍由页面默认安全区避让。
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 }

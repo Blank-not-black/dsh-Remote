@@ -1,4 +1,7 @@
+import { common } from '@kit.AbilityKit';
 import { PALETTE_KEY, SKINS, SPACE, Skin, findSkin, palette, skinFinish } from '../services/Appearance';
+import { computeLayoutMetrics, normalizeFontScale } from '../services/AdaptiveLayout';
+import type { LayoutMetrics } from '../services/AdaptiveLayout';
 import { SkinBackdrop } from './SkinBackdrop';
 import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton, UiSheet } from './UiKit';
 
@@ -9,8 +12,27 @@ import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton
 export struct AppearancePage {
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @State private previewId: string = '';
+  // 预览 sheet 的舞台/滚动上限按窗口高度与字体缩放收口，矮屏横屏不会把底部按钮裁掉。
+  @State private viewportWidth: number = 0;
+  @State private viewportHeight: number = 0;
+  @State private fontScale: number = 1;
   onExit: () => void = () => {};
   onSelect: (id: string) => void = () => {};
+
+  private metrics(): LayoutMetrics {
+    return computeLayoutMetrics(this.viewportWidth, this.viewportHeight, this.fontScale);
+  }
+
+  private readFontScale(): number {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    return normalizeFontScale(context?.config.fontSizeScale);
+  }
+
+  private syncViewport(width?: number, height?: number): void {
+    if (typeof width === 'number' && Number.isFinite(width) && width > 0) this.viewportWidth = width;
+    if (typeof height === 'number' && Number.isFinite(height) && height > 0) this.viewportHeight = height;
+    this.fontScale = this.readFontScale();
+  }
 
   private skinArt(skin: Skin): string {
     const finish = skinFinish(skin.id);
@@ -129,6 +151,7 @@ export struct AppearancePage {
         Image($rawfile('skins/' + this.previewArt()))
           .width('100%')
           .height(280)
+          .constraintSize({ maxHeight: this.metrics().previewStageHeight })
           .objectFit(ImageFit.Contain)
           .accessibilityText(this.previewSkin().label + ' 立绘预览')
       } else {
@@ -153,6 +176,7 @@ export struct AppearancePage {
         }
         .width('100%')
         .height(280)
+        .constraintSize({ maxHeight: this.metrics().previewStageHeight })
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
       }
@@ -213,7 +237,7 @@ export struct AppearancePage {
           }.width('100%').alignItems(HorizontalAlign.Start)
         }
         .width('100%')
-        .constraintSize({ maxHeight: 336 })
+        .constraintSize({ maxHeight: this.metrics().previewScrollLimit })
         .align(Alignment.Top)
         .scrollBar(BarState.Off)
         // 次操作「取消」是 32 高 chip，主操作是满宽主按钮；当前已选中时变「当前使用中」并禁用。
@@ -257,9 +281,13 @@ export struct AppearancePage {
               .fontSize(11).fontColor(palette(this.paletteId).textDisabled).width('100%')
           }.width('100%').padding({ bottom: 24 }).alignItems(HorizontalAlign.Start)
         }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
-      }.width('100%').height('100%').padding(16).constraintSize({ maxWidth: 720 }).alignItems(HorizontalAlign.Start)
+      }.width('100%').height('100%').padding(this.metrics().pagePadding)
+        .constraintSize({ maxWidth: this.metrics().contentMaxWidth }).alignItems(HorizontalAlign.Start)
       // 预览面板与页面同层（覆盖整页），由 previewId 控制挂载；关掉后不留空容器。
       if (this.previewId !== '') this.previewSheet()
     }.width('100%').height('100%').id('appearance_page')
+      .onSizeChange((_previous: SizeOptions, current: SizeOptions) => {
+        this.syncViewport(Number(current.width), Number(current.height));
+      })
   }
 }

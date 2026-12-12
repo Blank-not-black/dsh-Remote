@@ -375,6 +375,7 @@ export struct UiGroup {
 // + 15sp/600 标题 + 可选 12sp muted 描述（最多两行）+ 尾部 ›（可替换）；
 // 行高约 56–60，按压 panel2，禁用时文字 textDisabled 且不可点。
 // symbolSize 默认沿用设置页的 20，底部 sheet 等入口行可放大到 24。
+// titleLines/titleBreakAll 默认保持单行省略；文件页用它把长文件名/路径放宽到 2–4 行并按字符断行。
 @Component
 export struct UiRow {
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
@@ -386,6 +387,8 @@ export struct UiRow {
   @Prop rawfile: string = '';
   @Prop first: boolean = true;
   @Prop isEnabled: boolean = true;
+  @Prop titleLines: number = 1;
+  @Prop titleBreakAll: boolean = false;
   @State private pressed: boolean = false;
   onTap: () => void = () => {};
   @BuilderParam trailing: () => void = this.defaultTrailing;
@@ -438,8 +441,9 @@ export struct UiRow {
           .fontSize(15)
           .fontWeight(600)
           .fontColor(this.titleColor())
-          .maxLines(1)
+          .maxLines(this.titleLines)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .wordBreak(this.titleBreakAll ? WordBreak.BREAK_ALL : WordBreak.BREAK_WORD)
           .width('100%')
         if (this.description !== '') {
           Text(this.description)

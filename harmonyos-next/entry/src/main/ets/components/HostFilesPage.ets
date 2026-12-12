@@ -11,6 +11,8 @@ import { MarkdownView } from './MarkdownView';
 import { previewImageBytes } from '../services/ChatImages';
 import { BackgroundFileTransfer, FileTransferKind, FileTransferSupport, transferSupportLabel } from '../services/BackgroundFileTransfer';
 import { FONT, PANEL_BLUR_RADIUS, PALETTE_KEY, SPACE, palette } from '../services/Appearance';
+import { computeLayoutMetrics, fileTitleLines, normalizeFontScale } from '../services/AdaptiveLayout';
+import type { LayoutMetrics } from '../services/AdaptiveLayout';
 import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton, UiRow } from './UiKit';
 
 const DELIVERY_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -57,11 +59,31 @@ export struct HostFilesPage {
   private upload?: FileUpload;
   private backgroundTransfer?: BackgroundFileTransfer;
   private generation: number = 0;
+  // 多设备/字体放大：文件页自身也跟随窗口尺寸收窄内边距与内容上限。
+  @State private viewportWidth: number = 0;
+  @State private viewportHeight: number = 0;
+  @State private fontScale: number = 1;
   // 打开文件页时带进来的工作目录（会话 cwd / 工作区目录），页头「DSH 工作区」段用它跳转。
   private workspaceRoot: string = '';
 
+  private metrics(): LayoutMetrics {
+    return computeLayoutMetrics(this.viewportWidth, this.viewportHeight, this.fontScale);
+  }
+
+  private readFontScale(): number {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    return normalizeFontScale(context?.config.fontSizeScale);
+  }
+
+  private syncViewport(width?: number, height?: number): void {
+    if (typeof width === 'number' && Number.isFinite(width) && width > 0) this.viewportWidth = width;
+    if (typeof height === 'number' && Number.isFinite(height) && height > 0) this.viewportHeight = height;
+    this.fontScale = this.readFontScale();
+  }
+
   aboutToAppear(): void {
     this.active = true;
+    this.syncViewport();
     this.workspaceRoot = this.initialPath;
     if (this.initialFile) {
       const file: HostFileSelection = { path: this.initialFile.path, name: this.initialFile.name };
@@ -312,7 +334,8 @@ export struct HostFilesPage {
     // 页内 44 高的 actionButton 一致。
     Column({ space: SPACE.md }) {
       Text(this.uploadName).fontSize(FONT.title).fontWeight(600).fontColor(palette(this.paletteId).ink)
-        .width('100%').wordBreak(WordBreak.BREAK_WORD)
+        .width('100%').wordBreak(WordBreak.BREAK_WORD).maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
       if (this.uploadBusy && !this.uploadCleaning) {
         this.transferSupport()
         Text(this.uploadPhase === 'preparing' ? '正在准备并校验…' :
@@ -650,39 +673,62 @@ export struct HostFilesPage {
       if (this.loading) {
         Text('正在读取目录…').fontSize(13).fontColor(palette(this.paletteId).muted)
       } else {
-        UiChip({ label: '重试', viewId: 'host_files_retry', onTap: () => { void this.openDirectory('', []); } })
+        Column({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.folder')).fontSize(26)
+            .fontColor([palette(this.paletteId).muted])
+          Text('无法读取主机目录').fontSize(15).fontWeight(600)
+            .fontColor(palette(this.paletteId).ink).textAlign(TextAlign.Center).maxLines(2)
+          UiChip({ label: '重试', viewId: 'host_files_retry', onTap: () => { void this.openDirectory('', []); } })
+        }
+        .width('100%').layoutWeight(1).padding(24)
+        .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
       }
     }
   }
 
   // 一个分组容器 + 若干行：目录/文件图标、名称、`目录 · 日期` 或 `文件 · 大小`、尾部 ›。
+  // 长文件名在文件名行放宽到 2–4 行（随系统字体缩放），空目录给居中空态而不是一条左对齐小字。
   @Builder
   private entryList() {
     if (this.directory) {
       if (!this.directory.entries.some(entry => !this.pickingDirectory || entry.type === 'dir')) {
-        Text(this.pickingDirectory ? '没有子目录。' : '此目录为空。').fontSize(13)
-          .fontColor(palette(this.paletteId).muted).width('100%')
+        Column({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.folder')).fontSize(26)
+            .fontColor([palette(this.paletteId).muted])
+          Text(this.pickingDirectory ? '没有子目录。' : '此目录为空。').fontSize(14)
+            .fontColor(palette(this.paletteId).muted).textAlign(TextAlign.Center).maxLines(2)
+          Text(this.pickingDirectory ? '可以返回上一级选择当前目录。' : '可上传文件，或返回上一级目录。')
+            .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+            .textAlign(TextAlign.Center).maxLines(3)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: 320 })
+        }
+        .width('100%').layoutWeight(1).padding(24)
+        .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+        .id('host_files_empty')
+      } else {
+        // 文件列表仍用 List 承载（目录可能上千项，保留虚拟化），但视觉令牌与磨砂 UiGroup 一致：
+        // 77% panelGlass + backdropBlur（只模糊背景，透出立绘）+ line + 圆角 16 + clip。
+        List() {
+          ForEach(this.directory.entries.filter(entry => !this.pickingDirectory || entry.type === 'dir'),
+            (entry: HostFileEntry, index: number) => {
+              ListItem() {
+                UiRow({ controlId: 'host_file_row_' + index, title: entry.name,
+                  description: this.entryDescription(entry),
+                  symbol: entry.type === 'dir' ? 'folder' : 'doc_text', first: index === 0,
+                  titleLines: fileTitleLines(this.fontScale), titleBreakAll: true,
+                  onTap: () => { void this.openEntry(entry); } })
+              }
+            }, (entry: HostFileEntry) => entry.path + ':' + entry.type + ':' + entry.size + ':' + (entry.mtimeMs ?? ''))
+        }
+        .width('100%').layoutWeight(1)
+        .borderRadius(16)
+        .backgroundColor(palette(this.paletteId).panelGlass)
+        .backdropBlur(PANEL_BLUR_RADIUS)
+        .border({ width: 1, color: palette(this.paletteId).line })
+        .clip(true)
+        .scrollBar(BarState.Off)
       }
-      // 文件列表仍用 List 承载（目录可能上千项，保留虚拟化），但视觉令牌与磨砂 UiGroup 一致：
-      // 77% panelGlass + backdropBlur（只模糊背景，透出立绘）+ line + 圆角 16 + clip。
-      List() {
-        ForEach(this.directory.entries.filter(entry => !this.pickingDirectory || entry.type === 'dir'),
-          (entry: HostFileEntry, index: number) => {
-            ListItem() {
-              UiRow({ controlId: 'host_file_row_' + index, title: entry.name,
-                description: this.entryDescription(entry),
-                symbol: entry.type === 'dir' ? 'folder' : 'doc_text', first: index === 0,
-                onTap: () => { void this.openEntry(entry); } })
-            }
-          }, (entry: HostFileEntry) => entry.path + ':' + entry.type + ':' + entry.size + ':' + (entry.mtimeMs ?? ''))
-      }
-      .width('100%').layoutWeight(1)
-      .borderRadius(16)
-      .backgroundColor(palette(this.paletteId).panelGlass)
-      .backdropBlur(PANEL_BLUR_RADIUS)
-      .border({ width: 1, color: palette(this.paletteId).line })
-      .clip(true)
-      .scrollBar(BarState.Off)
     }
   }
 
@@ -693,7 +739,7 @@ export struct HostFilesPage {
       UiGroup({ viewId: 'host_files_roots_group' }) {
         ForEach(this.directory.roots, (root: string, index: number) => {
           UiRow({ controlId: 'host_files_root_' + index, title: root, description: '主机允许浏览的目录',
-            symbol: 'externaldrive', first: index === 0,
+            symbol: 'externaldrive', first: index === 0, titleLines: 2, titleBreakAll: true,
             onTap: () => { void this.openDirectory(root, []); } })
         }, (root: string) => root)
       }
@@ -704,7 +750,9 @@ export struct HostFilesPage {
   private file() {
     if (this.selected) {
       Text(this.selected.name).fontSize(19).fontWeight(700).fontColor(palette(this.paletteId).ink)
-        .id('host_file_name').wordBreak(WordBreak.BREAK_WORD).width('100%')
+        .id('host_file_name').wordBreak(WordBreak.BREAK_WORD).maxLines(3)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .copyOption(CopyOptions.LocalDevice).width('100%')
       if (this.initialFile) {
         Row({ space: 8 }) {
           Text('主机上的当前版本').fontSize(13).fontColor(palette(this.paletteId).muted)
@@ -765,7 +813,11 @@ export struct HostFilesPage {
       } else {
         this.folder()
       }
-    }.width('100%').height('100%').constraintSize({ maxWidth: 760 }).alignItems(HorizontalAlign.Start)
-      .padding({ left: 16, right: 16, top: 12, bottom: 8 })
+    }.width('100%').height('100%').constraintSize({ maxWidth: this.metrics().contentMaxWidth })
+      .alignItems(HorizontalAlign.Start)
+      .padding({ left: this.metrics().pagePadding, right: this.metrics().pagePadding, top: 12, bottom: 8 })
+      .onSizeChange((_previous: SizeOptions, current: SizeOptions) => {
+        this.syncViewport(Number(current.width), Number(current.height));
+      })
   }
 }
