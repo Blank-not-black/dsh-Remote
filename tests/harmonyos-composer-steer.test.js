@@ -29,6 +29,7 @@ const { GatewayError, Gateway, Page } = Function('return ' + stripTypeScriptType
   ${uploadContract}
   ${errorClass}
   const slashName = text => text.startsWith('/') ? text.slice(1) : ''
+  const operationIntent = () => 'fixtureoperation'
   const Edge = { Bottom: 'bottom' }
   const TouchType = { Down: 'down', Move: 'move', Up: 'up', Cancel: 'cancel' }
   const http = { RequestMethod: { POST: 'POST' }, HttpDataType: { STRING: 'STRING' } }
@@ -49,6 +50,8 @@ function setup() {
     draft: 'fixture draft', draftImages: [], draftFiles: [], queueFeed: { sessions: [] }, sendPreference: 'off',
     activeRunning: () => false, isActiveReadOnly: () => false, activeSlash: () => undefined,
     activeContinuation: () => undefined, sendHoldConsumed: false,
+    // 操作回执的落盘由 tests/harmonyos-operation-receipts.test.js 单独覆盖；这里只验证发送路径。
+    recordOperationStart: async () => {}, settleOperationReceipt: () => {},
     closeReferences() {},
     openTaskNotice() {}, refreshHistory() {}, scroller: { scrollEdge() {} },
   })

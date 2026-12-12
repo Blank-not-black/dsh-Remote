@@ -50,7 +50,7 @@ import { EventBatch, EventFeed, EventMode } from '../services/EventFeed';
 import { PlanHistory, PlanRecord, planOutcomeLabel } from '../services/PlanHistory';
 import { PlanObservation, PlanProjection, isObservedTarget, observedPlan, validSequence } from '../services/PlanMode';
 import { SessionSort, arrangeSessions, sessionIds, sessionTime } from '../services/SessionCatalog';
-import { MORE_GROUPS, APPEARANCE_ENTRY, PRIMARY_ENTRIES, SIDEBAR_GROUPS, SIDEBAR_RAIL,
+import { MORE_GROUPS, APPEARANCE_ENTRY, OPERATION_RECEIPTS_ENTRY, PRIMARY_ENTRIES, SIDEBAR_GROUPS, SIDEBAR_RAIL,
   MoreEntryContext, MoreEntryDef, MoreEntryKey, MoreGroupDef, PrimaryEntry, PrimaryEntryDef, SidebarEntryDef,
   SidebarEntryKey, SidebarGroupDef, SidebarRailDef, SidebarRailKey, moreEntryByKey, moreEntryEnabled }
   from '../services/PrimaryNav';
@@ -94,6 +94,10 @@ import { DeliveredFile, DeliveryDirectory, DeliveryNotice, deliveryDirectory, de
 import type { HostFileLink } from '../services/HostFiles';
 import { ContinuationProjection, ContinuationReceipt, TurnFailure, continuationProjection, mergeContinuation,
   turnFailure } from '../services/Continuation';
+import { OPERATION_RESTORE_LIMIT, OperationOutcome, OperationReceipt, applyOperationOutcome,
+  beginOperationReceipt, forgetOperationReceipt, mergeOperationReceipts, operationIntent,
+  restorableOperationReceipts, validOperationId } from '../services/OperationReceipts';
+import { OperationReceiptsPage } from '../components/OperationReceiptsPage';
 import { ReferenceSuggestions } from '../components/ReferenceSuggestions';
 import { ComposerReference, ReferenceCatalog, ReferenceEdit, ReferenceSelection, editedCaret, insertReference,
   openReference, referenceAt, sameReference } from '../services/ComposerReferences';
@@ -472,6 +476,14 @@ struct Index {
   @State private sessionActionReceipt: string = '';
   @State private sessionActionFeedback: string = '';
   @State private sessionNotice: string = '';
+  // 操作回执：发送与新建会话的操作编号按主机保存；结果不明时只查询，不重发。
+  @State private showOperationReceipts: boolean = false;
+  @State private operationReceipts: OperationReceipt[] = [];
+  @State private operationReceiptFocus: string = '';
+  @State private operationReceiptsBack: number = 0;
+  private operationReceiptHostId: string = '';
+  private operationReceiptWrites: Promise<void> = Promise.resolve();
+  private operationReceiptRestoreGeneration: number = 0;
   // 输入卡「+」的附件入口：v8 底部 sheet（遮罩 + 四行），挂在 build() 最外层 Stack 上。
   @State private showComposerSheet: boolean = false;
   @State private planRecords: PlanRecord[] = [];
@@ -682,6 +694,7 @@ struct Index {
       if (this.showSchedule) this.scheduleRefresh++;
       this.startFeeds(this.gateway);
       void this.refreshSessions();
+      if (this.activeHostId) void this.restoreOperationReceipts(this.gateway, this.activeHostId);
       if (!this.active) void this.refreshHandoff();
       if (this.active) void this.refreshHistory(false);
       this.openTaskNotice();
@@ -771,6 +784,10 @@ struct Index {
     }
     if (this.showCommunity) {
       this.communityBack++;
+      return true;
+    }
+    if (this.showOperationReceipts) {
+      this.operationReceiptsBack++;
       return true;
     }
     if (this.reviewTurn !== undefined) {
@@ -1030,9 +1047,11 @@ struct Index {
       if (generation !== this.connectionGeneration) return;
       const continuationLoad = this.store?.loadContinuationReceipts(saved.id).catch(() => undefined);
       const pendingLoad = this.store?.loadPendingNoticeCheckpoint(saved.id).catch(() => undefined);
+      const operationLoad = this.store?.loadOperationReceipts(saved.id).catch(() => []);
       const forkReceipts = await this.store?.loadForkReceipts(saved.id).catch(() => []);
       const continuations = await continuationLoad;
       const pendingSnapshot = await pendingLoad;
+      const operationRows = await operationLoad;
       if (generation !== this.connectionGeneration) return;
       this.pendingNoticeSnapshot = pendingSnapshot;
       this.forkRuns = (forkReceipts ?? []).map((receipt): ForkRun => ({ sourceId: receipt.sourceId,
@@ -1040,6 +1059,10 @@ struct Index {
       this.continuationRuns = (continuations ?? []).map((row): ContinuationRun => ({ sessionId: row.sessionId,
         ending: row.ending, receiptId: row.receiptId, phase: row.accepted ? 'accepted' : 'unknown' }));
       this.continuationReady = continuations !== undefined;
+      // 恢复只查未确认记录，不重发；记录按主机分桶，切换主机不会串用。
+      this.operationReceiptHostId = saved.id;
+      this.operationReceipts = operationRows ?? [];
+      void this.restoreOperationReceipts(gateway, saved.id);
       await this.loadScheduleCheckpoint(gateway, saved.id);
       if (generation !== this.connectionGeneration) return;
       this.taskRestoreHostId = '';
@@ -1120,6 +1143,12 @@ struct Index {
     this.forkRuns = [];
     this.continuationRuns = [];
     this.continuationReady = false;
+    this.operationReceiptRestoreGeneration++;
+    this.operationReceiptHostId = '';
+    this.operationReceipts = [];
+    this.operationReceiptFocus = '';
+    this.showOperationReceipts = false;
+    this.operationReceiptsBack = 0;
     this.archivedIds = [];
     this.archivesKnown = false;
     this.pinnedIds = undefined;
@@ -1323,6 +1352,15 @@ struct Index {
       });
       await this.continuationSave;
       await this.store?.saveContinuationReceipts(id, []).catch(() => {});
+      // 移除主机时清掉它名下的操作回执；正在查看的列表回到会话入口。
+      await this.operationReceiptWrites;
+      await this.store?.saveOperationReceipts(id, []).catch(() => {});
+      this.operationReceiptRestoreGeneration++;
+      if (this.operationReceiptHostId === id) {
+        this.operationReceiptHostId = '';
+        this.operationReceipts = [];
+        this.showOperationReceipts = false;
+      }
       await this.store?.savePluginTicket(id).catch(() => {});
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
       if (context) {
@@ -1403,7 +1441,7 @@ struct Index {
     if (!this.connected || this.statusConnection || !this.visible || !this.pendingReady || this.pendingBusy ||
       this.showGoals || this.showQueue || this.forkChoice ||
       this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule || this.showUsage ||
-      this.showInsights || this.showPlugins || this.showCommunity || this.showAbout ||
+      this.showInsights || this.showPlugins || this.showCommunity || this.showOperationReceipts || this.showAbout ||
       this.reviewTurn !== undefined ||
       this.imageTitle || this.choosingImages || this.savingChatFile) return;
     this.noticeTarget = undefined;
@@ -1434,7 +1472,8 @@ struct Index {
     if (!this.connected || this.statusConnection || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels ||
       this.showModelProviders ||
       this.showGoals || this.showQueue || this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule ||
-      this.showUsage || this.showInsights || this.showPlugins || this.showCommunity || this.showAbout ||
+      this.showUsage || this.showInsights || this.showPlugins || this.showCommunity || this.showOperationReceipts ||
+      this.showAbout ||
       this.reviewTurn !== undefined ||
       this.forkChoice || this.notificationBusy ||
       this.imageTitle || this.choosingImages || this.savingChatFile || this.sending || this.sendUncertain || this.createBusy ||
@@ -2045,7 +2084,7 @@ struct Index {
   private canOpenHandoff(): boolean {
     return this.visible && this.connected && !this.showArchived && !this.active && !this.showSearch && !this.showCreate &&
       !this.showPending && !this.showFiles && !this.showWorkspaceManager && !this.showSchedule && !this.showUsage && !this.showPlugins &&
-      !this.showInsights && !this.showModelProviders &&
+      !this.showInsights && !this.showModelProviders && !this.showOperationReceipts &&
       !this.showCommunity && !this.showAbout && !this.showNotificationSettings && !this.pairing && !this.relayReview;
   }
 
@@ -2365,6 +2404,7 @@ struct Index {
   private fullScreenRoute(): boolean {
     return this.showAppearance || this.showAbout || this.showCacheCleanup || this.showUsage ||
       this.showWorkspaceManager || this.showSchedule || this.showPlugins || this.showCommunity ||
+      this.showOperationReceipts ||
       this.showModelProviders || this.showInsights || this.showSearch || this.showCreate || this.showModels ||
       this.showGoals || this.showQueue || this.showNotificationSettings || this.showPending ||
       this.showSessionActions || this.showPlanHistory || this.showSubagents ||
@@ -2825,7 +2865,8 @@ struct Index {
   }
 
   private unconfirmedSendText(): string {
-    return this.sendingMode === 'steer' ? '插队结果待确认，请先核对会话和队列。' : '发送结果待确认。请刷新并核对对话记录。';
+    return this.sendingMode === 'steer' ? '插队结果待确认：操作可能已生效，请先核对会话和队列。不会自动重发。' :
+      '发送结果待确认：操作可能已生效，请先核对会话。不会自动重发。';
   }
 
   private listedSessions(): Session[] {
@@ -2972,6 +3013,101 @@ struct Index {
     if (!run || !this.canDismissContinuation(run)) return;
     this.setContinuationRun(run.sessionId);
     void this.saveContinuations().catch(() => {});
+  }
+
+  /**
+   * 操作回执按主机分桶：发起时先写「待确认」，拿到结果后写完成/失败/不明。
+   * 结果不明时只按同一操作编号查询，绝不重发原消息或重复创建会话。
+   */
+  private operationWrite(hostId: string,
+    update: (rows: OperationReceipt[]) => OperationReceipt[]): Promise<void> {
+    const store = this.store;
+    if (!store || !hostId) return Promise.resolve();
+    if (hostId === this.operationReceiptHostId) {
+      const rows = update(this.operationReceipts);
+      this.operationReceipts = rows;
+      const write = this.operationReceiptWrites.then(() => store.saveOperationReceipts(hostId, rows));
+      this.operationReceiptWrites = write.catch(() => {});
+      return write.catch(() => {});
+    }
+    // 期间切到了别的主机：只改原主机的桶，不动当前可见列表。
+    const write = this.operationReceiptWrites.then(async () => {
+      const rows = await store.loadOperationReceipts(hostId);
+      await store.saveOperationReceipts(hostId, update(rows));
+    });
+    this.operationReceiptWrites = write.catch(() => {});
+    return write.catch(() => {});
+  }
+
+  /** 发起写入前调用（Gateway.write 会等待它返回再 POST），确保编号先落盘。 */
+  private recordOperationStart(hostId: string, sessionId: string, method: string, intent: string,
+    id: string): Promise<void> {
+    const record = beginOperationReceipt(hostId, sessionId, method, intent, id, Date.now());
+    if (!record) return Promise.resolve();
+    return this.operationWrite(hostId, (rows: OperationReceipt[]): OperationReceipt[] =>
+      mergeOperationReceipts(rows, [record], Date.now()));
+  }
+
+  private settleOperationReceipt(hostId: string, id: string, outcome: OperationOutcome): void {
+    if (!validOperationId(id)) return;
+    void this.operationWrite(hostId, (rows: OperationReceipt[]): OperationReceipt[] =>
+      applyOperationOutcome(rows, id, outcome, Date.now()));
+  }
+
+  private dismissOperationReceipt(row: OperationReceipt): void {
+    // 只允许对「结果不明」结束跟踪；已完成/失败保留到 24h 或 100 条裁剪。
+    if (row.phase !== 'unknown') return;
+    void this.operationWrite(row.hostId, (rows: OperationReceipt[]): OperationReceipt[] =>
+      forgetOperationReceipt(rows, row.id));
+  }
+
+  private openOperationReceipts(focusId: string = ''): void {
+    if (!this.gateway || !this.connected || !this.activeHostId) return;
+    this.operationReceiptFocus = validOperationId(focusId) ? focusId : '';
+    this.showOperationReceipts = true;
+  }
+
+  private closeOperationReceipts(): void {
+    this.showOperationReceipts = false;
+    this.operationReceiptFocus = '';
+    this.openTaskNotice();
+  }
+
+  /** 启动/重连/回到前台：只查询未确认记录，绝不重发。 */
+  private async restoreOperationReceipts(gateway: Gateway, hostId: string): Promise<void> {
+    const generation = ++this.operationReceiptRestoreGeneration;
+    if (!gateway.supportsOperations) return;
+    const due = restorableOperationReceipts(
+      this.operationReceipts.filter((row: OperationReceipt): boolean => row.hostId === hostId), OPERATION_RESTORE_LIMIT);
+    for (const row of due) {
+      if (this.gateway !== gateway || this.activeHostId !== hostId ||
+        generation !== this.operationReceiptRestoreGeneration) return;
+      try {
+        const outcome = await gateway.operationResult(row.id, row.method);
+        if (this.gateway !== gateway || generation !== this.operationReceiptRestoreGeneration) return;
+        this.settleOperationReceipt(hostId, row.id, outcome);
+        if (outcome.phase === 'completed' && row.method === 'session.create') void this.refreshSessions();
+      } catch (error) {
+        if (this.gateway !== gateway || generation !== this.operationReceiptRestoreGeneration) return;
+        // 查询失败只更新错误摘要，保留原状态；不触发任何重发。
+        this.settleOperationReceipt(hostId, row.id, { phase: row.phase,
+          detail: error instanceof GatewayError ? error.message : '暂时无法查询操作回执。' });
+      }
+    }
+  }
+
+  /** 页面里的手动查询：只按原操作编号 GET，不重发。 */
+  private async queryOperationReceipt(row: OperationReceipt): Promise<OperationOutcome> {
+    const gateway = this.gateway;
+    if (!gateway || !gateway.supportsOperations) {
+      throw new GatewayError('当前网关不支持查询操作回执。', true, 0, 'operations/unsupported');
+    }
+    if (row.hostId !== this.activeHostId) {
+      throw new GatewayError('这笔操作属于其他主机，请切换到对应主机后再查询。', true);
+    }
+    const outcome = await gateway.operationResult(row.id, row.method);
+    this.settleOperationReceipt(row.hostId, row.id, outcome);
+    return outcome;
   }
 
   private setForkRun(sourceId: string, next?: ForkRun): Promise<void> {
@@ -3824,6 +3960,8 @@ struct Index {
         return 'info_circle';
       case 'appearance':
         return 'paintbrush';
+      case 'operations':
+        return 'doc_text';
       default:
         return '';
     }
@@ -3855,6 +3993,9 @@ struct Index {
         return;
       case 'appearance':
         this.openAppearance();
+        return;
+      case 'operations':
+        this.openOperationReceipts();
         return;
       case 'about':
         this.showAbout = true;
@@ -3910,13 +4051,21 @@ struct Index {
     const gateway = this.gateway;
     if (!gateway || !this.selectedWorkspace || this.createBusy || this.createUnknown) return;
     const generation = this.createGeneration;
+    const hostId = this.activeHostId;
+    let operationId = '';
     this.createBusy = true;
     this.errorText = '';
     this.createReceiptId = '';
     try {
-      const session = await gateway.create(this.selectedWorkspace, this.selectedPreset, (id: string): void => {
+      const session = await gateway.create(this.selectedWorkspace, this.selectedPreset, async (id: string): Promise<void> => {
+        operationId = id;
+        // 与发送一致：先把操作编号落盘，Gateway.write 再 POST 一次；结果不明只查询。
+        await this.recordOperationStart(hostId, '', 'session.create',
+          operationIntent('session.create', '', JSON.stringify({ workspaceId: this.selectedWorkspace,
+            preset: this.selectedPreset })), id);
         if (this.gateway === gateway && generation === this.createGeneration) this.createReceiptId = id;
       });
+      if (operationId) this.settleOperationReceipt(hostId, operationId, { phase: 'completed' });
       if (this.gateway !== gateway || generation !== this.createGeneration) return;
       this.createReceiptId = '';
       this.showCreate = false;
@@ -3924,9 +4073,16 @@ struct Index {
       this.openSession(session);
       void this.refreshSessions();
     } catch (error) {
+      const rejected = error instanceof GatewayError && error.rejected;
+      const failure = error instanceof GatewayError ? error.message : '';
+      if (operationId) {
+        this.settleOperationReceipt(hostId, operationId, rejected ?
+          { phase: 'failed', detail: failure || '主机拒绝了这次新建。' } :
+          { phase: 'unknown', detail: failure || '暂时无法确认新建会话的结果。' });
+      }
       if (this.gateway !== gateway || generation !== this.createGeneration) return;
-      this.createUnknown = !(error instanceof GatewayError && error.rejected);
-      this.errorText = this.createUnknown ? '创建结果待确认。请返回并核对会话列表。' :
+      this.createUnknown = !rejected;
+      this.errorText = this.createUnknown ? '操作可能已生效，请先核对会话列表；不会自动重发。' :
         (error instanceof GatewayError ? error.message : '无法创建会话。');
       if (!this.createUnknown) this.createReceiptId = '';
     } finally {
@@ -4512,14 +4668,23 @@ struct Index {
     this.errorText = '';
     this.receiptId = '';
     const current = (): boolean => this.gateway === gateway && this.active === session;
+    const hostId = this.activeHostId;
     let submitting = false;
+    let operationId = '';
     try {
       const fileReceipts = files.length ? await this.stageChatFiles(gateway, session.sessionId, files, current) : [];
       if (!current()) return;
       submitting = true;
-      await gateway.send(session.sessionId, text, pictures, (id: string) => {
+      await gateway.send(session.sessionId, text, pictures, async (id: string): Promise<void> => {
+        operationId = id;
+        // Gateway.write 会等这里返回再 POST：先把操作编号落到本机，结果不明时才能只查不重发。
+        await this.recordOperationStart(hostId, session.sessionId, 'session.prompt',
+          operationIntent('session.prompt', session.sessionId, JSON.stringify({ mode: mode, text: text,
+            images: pictures.length, files: files.map((file: DraftFile): string => file.name),
+            receipts: fileReceipts })), id);
         if (this.gateway === gateway && this.active === session) this.receiptId = id;
       }, mode, fileReceipts);
+      if (operationId) this.settleOperationReceipt(hostId, operationId, { phase: 'completed' });
       if (this.gateway === gateway && this.active === session) {
         if (this.draft === draft) this.draft = '';
         if (this.draftImages === pictures) this.draftImages = [];
@@ -4530,8 +4695,15 @@ struct Index {
         if (this.gateway === gateway && this.active === session) this.scroller.scrollEdge(Edge.Bottom);
       }
     } catch (error) {
+      const rejected = error instanceof GatewayError && error.rejected;
+      const failure = error instanceof GatewayError ? error.message : '';
+      if (operationId) {
+        this.settleOperationReceipt(hostId, operationId, rejected ?
+          { phase: 'failed', detail: failure || '主机拒绝了这次发送。' } :
+          { phase: 'unknown', detail: failure || '暂时无法确认发送结果。' });
+      }
       if (this.gateway === gateway && this.active === session) {
-        this.sendUncertain = submitting && !(error instanceof GatewayError && error.rejected);
+        this.sendUncertain = submitting && !rejected;
         if (this.sendUncertain) {
           this.errorText = this.unconfirmedSendText();
         } else {
@@ -5608,18 +5780,27 @@ struct Index {
         this.alert()
         if (this.createUnknown) {
           Column({ space: 6 }) {
-            Text('请核对主机的会话列表后再试。')
+            Text('操作可能已生效，请先核对会话列表；不会自动重发。')
               .fontSize(FONT.body).fontColor(palette(this.paletteId).muted).width('100%')
             if (this.createReceiptId) {
               Text('操作编号 ' + this.createReceiptId)
                 .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
             }
-            UiChip({ label: '已核对，恢复创建', viewId: 'create_release', isEnabled: !this.createBusy,
-              onTap: () => {
-                this.createUnknown = false;
-                this.createReceiptId = '';
-                this.errorText = '';
-              } })
+            Row({ space: 8 }) {
+              // 只打开回执页按原编号查询，不会再次提交创建。
+              UiChip({ label: '查看回执', viewId: 'create_view_receipt', isEnabled: !this.createBusy,
+                onTap: () => {
+                  const focus = this.createReceiptId;
+                  this.closeCreate();
+                  this.openOperationReceipts(focus);
+                } }).id('create_view_receipt')
+              UiChip({ label: '已核对，恢复创建', viewId: 'create_release', isEnabled: !this.createBusy,
+                onTap: () => {
+                  this.createUnknown = false;
+                  this.createReceiptId = '';
+                  this.errorText = '';
+                } }).id('create_release')
+            }.width('100%').alignItems(VerticalAlign.Center)
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
@@ -6933,12 +7114,18 @@ struct Index {
             Text('操作编号 ' + this.receiptId).fontSize(FONT.meta)
               .fontColor(palette(this.paletteId).muted).width('100%')
           }
-          UiChip({ label: '已核对，恢复编辑', viewId: 'prompt_acknowledge', onTap: () => {
-            this.sendUncertain = false;
-            this.receiptId = '';
-            this.errorText = '';
-            this.openTaskNotice();
-          } }).id('acknowledge_prompt')
+          Row({ space: 8 }) {
+            // 只打开回执页按原编号查询，不重发；发送中的草稿仍保留在原会话。
+            UiChip({ label: '查看回执', viewId: 'prompt_view_receipt', onTap: () => {
+              this.openOperationReceipts(this.receiptId);
+            } }).id('prompt_view_receipt')
+            UiChip({ label: '已核对，恢复编辑', viewId: 'prompt_acknowledge', onTap: () => {
+              this.sendUncertain = false;
+              this.receiptId = '';
+              this.errorText = '';
+              this.openTaskNotice();
+            } }).id('acknowledge_prompt')
+          }.width('100%').alignItems(VerticalAlign.Center)
         }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(12)
           .backgroundColor(palette(this.paletteId).bg2)
           .border({ width: 1, color: palette(this.paletteId).line })
@@ -7391,6 +7578,15 @@ struct Index {
                   symbol: this.moreEntrySymbol(entry.key), first: index === 0,
                   isEnabled: this.moreEntryUsable(entry), onTap: () => this.openMoreEntry(entry.key) })
               }, (entry: MoreEntryDef) => entry.key)
+              // 「操作回执」与「外观与皮肤」一样单列（不进 MORE_GROUPS，既有分组断言不变），
+              // 视觉上作为「主机」组的最后一行。
+              if (group.key === 'host') {
+                UiRow({ controlId: OPERATION_RECEIPTS_ENTRY.controlId, title: OPERATION_RECEIPTS_ENTRY.label,
+                  description: OPERATION_RECEIPTS_ENTRY.description,
+                  symbol: this.moreEntrySymbol(OPERATION_RECEIPTS_ENTRY.key), first: false,
+                  isEnabled: this.moreEntryUsable(OPERATION_RECEIPTS_ENTRY),
+                  onTap: () => this.openMoreEntry('operations') })
+              }
               // 「外观与皮肤」保持独立入口数据（不进 MORE_GROUPS，既有分组断言不变），
               // 视觉上作为「设置」组的最后一行。
               if (group.key === 'settings') {
@@ -7864,6 +8060,12 @@ struct Index {
           this.closeSidebar();
           this.openPending();
         })
+      // 发送/新建会话的操作编号与「结果不明」在这里可查；只读，不会重发。
+      UiChip({ label: '操作回执', viewId: 'side_operations_receipts', isEnabled: this.connected,
+        onTap: () => {
+          this.closeSidebar();
+          this.openOperationReceipts();
+        } }).id('side_operations_receipts')
     }.id('side_panel_operations').width('100%').alignItems(HorizontalAlign.Start)
   }
 
@@ -8062,6 +8264,12 @@ struct Index {
       } else if (this.showCommunity && this.gateway) {
         CommunityPage({ connection: this.gateway.connection, hostId: this.activeHostId,
           backSignal: this.communityBack, onExit: () => this.closeCommunity() })
+      } else if (this.showOperationReceipts && this.gateway) {
+        OperationReceiptsPage({ gateway: this.gateway, hostId: this.activeHostId, records: this.operationReceipts,
+          focusId: this.operationReceiptFocus, backSignal: this.operationReceiptsBack,
+          onExit: () => this.closeOperationReceipts(),
+          onQuery: (row: OperationReceipt) => this.queryOperationReceipt(row),
+          onDismiss: (row: OperationReceipt) => this.dismissOperationReceipt(row) })
       } else if (this.reviewTurn !== undefined && this.gateway && this.active) {
         TurnChangesPage({ connection: this.gateway.connection, sessionId: this.active.sessionId, changes: this.turnChanges,
           initialTurn: this.reviewTurn, backSignal: this.reviewBack, onExit: () => this.closeTurnChanges() })

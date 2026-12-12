@@ -17,7 +17,7 @@ export const PRIMARY_ENTRIES: PrimaryEntryDef[] = [
 ];
 
 export type MoreEntryKey = 'connection' | 'usage' | 'workspace' | 'schedule' | 'plugins' | 'community' |
-  'notifications' | 'appearance' | 'about';
+  'notifications' | 'appearance' | 'about' | 'operations';
 
 export interface MoreEntryDef {
   key: MoreEntryKey;
@@ -82,6 +82,13 @@ export const APPEARANCE_ENTRY: MoreEntryDef = {
   description: '14 套皮肤、半透明磨砂与切换动效，点选立即生效', needsHost: false, allowBusy: true,
 };
 
+// 操作回执入口同样单列（追加进 MORE_GROUPS 会改变分组断言），
+// 在更多页「主机」组末尾按同一套 UiRow / 分发约定渲染。
+export const OPERATION_RECEIPTS_ENTRY: MoreEntryDef = {
+  key: 'operations', controlId: 'open_operation_receipts', label: '操作回执',
+  description: '发送消息与新建会话的结果，结果不明时手动查询原操作编号', needsHost: true, allowBusy: true,
+};
+
 export interface MoreEntryContext {
   connected: boolean;
   hostReady: boolean;
@@ -97,6 +104,7 @@ export function moreEntryEnabled(entry: MoreEntryDef, context: MoreEntryContext)
 
 export function moreEntryByKey(key: MoreEntryKey): MoreEntryDef | undefined {
   if (key === APPEARANCE_ENTRY.key) return APPEARANCE_ENTRY;
+  if (key === OPERATION_RECEIPTS_ENTRY.key) return OPERATION_RECEIPTS_ENTRY;
   for (const group of MORE_GROUPS) {
     for (const entry of group.entries) {
       if (entry.key === key) return entry;
@@ -111,6 +119,7 @@ export function moreControlIds(): string[] {
     for (const entry of group.entries) ids.push(entry.controlId);
   }
   ids.push(APPEARANCE_ENTRY.controlId);
+  ids.push(OPERATION_RECEIPTS_ENTRY.controlId);
   return ids;
 }
 
