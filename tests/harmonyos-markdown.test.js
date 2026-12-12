@@ -73,3 +73,41 @@ test('HarmonyOS Markdown rich rendering budgets retain the entire source', async
     assert.equal(blocks[0].text, source)
   }
 })
+
+test('HarmonyOS formats common equations in text, tables and independent blocks', async () => {
+  const { parseMarkdown } = await load()
+  const input = [
+    '已知 $y^2=2px$，**大小 \\(x_{i}^{2}<\\sqrt[3]{8}\\)**。',
+    '$$\\frac{1}{|AF|}+\\frac{1}{|BF|}=\\frac{2}{p}$$',
+    '| 变量 | 取值 |', '| --- | --- |', '| $m\\in\\mathbb R$ | $|x|$ |',
+    '\\[', '\\sum_{i=1}^n \\frac{a+b}{c}', '\\]', '# after'
+  ]
+  const blocks = parseMarkdown(input.join('\n'))
+  const rendered = rows => rows.map(({ kind, parts, rows }) => ({ kind, parts, rows }))
+  assert.deepEqual(rendered(parseMarkdown(input.join('\r\n'))), rendered(blocks))
+  assert.deepEqual(blocks.map(block => block.kind), ['paragraph', 'math', 'table', 'math', 'heading'])
+  assert.deepEqual(blocks[0].parts.filter(p => p.math).map(p => p.text), ['y²=2px', 'xᵢ²<∛8'])
+  assert.equal(blocks[0].parts.find(p => p.bold && p.math).bold, true)
+  assert.equal(blocks[1].parts[0].text, '1⁄(|AF|)+1⁄(|BF|)=2⁄p')
+  assert.equal(blocks[1].text, input[1])
+  assert.deepEqual(blocks[2].rows[1].map(cell => cell.parts[0].text), ['m∈ℝ', '|x|'])
+  assert.equal(blocks[3].parts[0].text, '∑ᵢ₌₁ⁿ(a+b)⁄c')
+})
+
+test('HarmonyOS preserves code, prices, links, incomplete and unsupported formula source', async () => {
+  const { inlineParts, parseMarkdown } = await load()
+  const parts = inlineParts('Price $5 and $10. ' + '`$x$`' + ' \\$x and $y$ [link](https://example.com/$x$/file)')
+  assert.deepEqual(parts.filter(p => p.math).map(p => p.text), ['y'])
+  assert.equal(inlineParts('$5 [buy](https://example.com/$x$)').find(p => p.href).text, 'buy')
+  assert.equal(parts.find(p => p.code).text, '$x$')
+  assert.equal(parts.find(p => p.href).href, 'https://example.com/$x$/file')
+  assert.equal(parseMarkdown('```md\n$x^2$\n```')[0].text, '$x^2$')
+  for (const raw of ['$\\unknown{x_i}$', '$\\frac{x$', '$\\constructor$', '$x^2^3$', '\\(x', '$\\frac{1}{']) {
+    assert.equal(inlineParts(raw).map(part => part.text).join(''), raw)
+  }
+  for (const raw of ['x'.repeat(4200), '{'.repeat(40) + 'x' + '}'.repeat(40), '\\sqrt'.repeat(100) + '1']) {
+    const blocks = parseMarkdown('$$' + raw + '$$\n# after')
+    assert.equal(blocks[0].parts[0].text, '$$' + raw + '$$')
+    assert.equal(blocks[1].kind, 'heading')
+  }
+})

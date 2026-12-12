@@ -310,3 +310,53 @@ test('HarmonyOS filters discovery results and only adds selected unknown models'
   const bare = discoverRequest(row, { baseURL: ' ', api: '', models: [], keyDraft: '', clearKey: false })
   assert.deepEqual(bare, { settingsNs: 'llm-pi-ai', provider: 'acme-gateway' })
 })
+
+test('HarmonyOS opens the host settings document only on request and checks the reply', async () => {
+  const root = join(__dirname, '../harmonyos-next/entry/src/main/ets')
+  const page = readFileSync(join(root, 'components/ModelProvidersPage.ets'), 'utf8')
+  const gateway = readFileSync(join(root, 'services/Gateway.ets'), 'utf8')
+  const method = (source, start) => {
+    const at = source.indexOf(start)
+    assert.ok(at >= 0)
+    return source.slice(at, source.indexOf('\n  }', at) + 4)
+  }
+  const Reader = Function('return ' + stripTypeScriptTypes('class Reader {' +
+    method(gateway, 'async openSettingsDocument(') + '}'))()
+  const Page = Function('return ' + stripTypeScriptTypes('class Page {' +
+    method(page, 'private current(') + method(page, 'private say(') +
+    method(page, 'private async openSettingsDocument(') + '}'))()
+  const reader = new Reader()
+  const ui = Object.assign(new Page(), { reader, generation: 1, writable: true, hasDocument: true })
+  let calls = 0
+  let resolve
+  reader.rpc = async (name, body) => {
+    assert.equal(name, 'settings.openDocument')
+    assert.deepEqual(body, {})
+    calls++
+    return new Promise(done => { resolve = done })
+  }
+  for (const [key, disabled] of [['hasDocument', false], ['writable', false], ['loading', true],
+    ['saving', true], ['editorProvider', 'active'], ['disposed', true]]) {
+    const before = ui[key]
+    ui[key] = disabled
+    await ui.openSettingsDocument()
+    ui[key] = before
+  }
+  assert.equal(calls, 0)
+  const first = ui.openSettingsDocument()
+  await ui.openSettingsDocument()
+  assert.equal(calls, 1)
+  resolve({ opened: true })
+  await first
+  assert.equal(ui.messageOk, true)
+  const failed = ui.openSettingsDocument()
+  resolve({ opened: 'yes' })
+  await failed
+  assert.equal(ui.messageOk, false)
+  const stale = ui.openSettingsDocument()
+  ui.generation++
+  ui.message = 'other host'
+  resolve({ opened: true })
+  await stale
+  assert.equal(ui.message, 'other host')
+})

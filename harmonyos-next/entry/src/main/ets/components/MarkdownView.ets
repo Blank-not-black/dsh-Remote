@@ -182,6 +182,8 @@ export struct MarkdownView {
             .fontStyle(part.italic ? FontStyle.Italic : FontStyle.Normal)
             .decoration({ type: TextDecorationType.Underline })
             .onClick(() => { if (part.href) void this.openLink(part.href); })
+        } else if (part.math) {
+          Span(part.text).fontFamily('serif').fontWeight(part.bold ? FontWeight.Bold : weight)
         } else if (part.code) {
           Span(part.text).fontFamily('monospace').textBackgroundStyle({ color: palette(this.paletteId).accentSoft, radius: 4 })
         } else {
@@ -190,7 +192,7 @@ export struct MarkdownView {
             .decoration({ type: part.strike ? TextDecorationType.LineThrough : TextDecorationType.None })
         }
       }, (part: InlinePart, index: number) => index + ':' + part.text + ':' + (part.href ?? '') + ':' +
-        String(part.bold) + String(part.italic) + String(part.strike) + String(part.code))
+        String(part.bold) + String(part.italic) + String(part.strike) + String(part.code) + String(part.math))
     }.fontSize(size).fontWeight(weight).fontColor(palette(this.paletteId).ink).textAlign(alignment).width('100%')
       .wordBreak(WordBreak.BREAK_WORD).lineHeight(size + 7).copyOption(CopyOptions.LocalDevice)
       .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
@@ -232,6 +234,12 @@ export struct MarkdownView {
                 closed: item.closed === true, previewEnabled: this.richContent, copyEnabled: !this.streaming,
                 copyId: this.viewId + '_copy_' + index })
             }
+          } else if (item.kind === 'math') {
+            Scroll() {
+              Text(item.parts[0].text).fontSize(18).fontFamily('serif').fontColor(palette(this.paletteId).ink)
+                .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
+                .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+            }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%')
           } else if (item.kind === 'table') {
             this.table(item.rows ?? [])
           } else if (item.kind === 'rule') {

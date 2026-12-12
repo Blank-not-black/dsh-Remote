@@ -31,6 +31,7 @@ export struct ModelProvidersPage {
   @Prop @Watch('back') backSignal: number = 0;
   onExit: () => void = () => {};
   @State private rows: ModelProviderRow[] = [];
+  @State private hasDocument: boolean = false;
   @State private writable: boolean = false;
   @State private loading: boolean = false;
   @State private saving: boolean = false;
@@ -70,6 +71,7 @@ export struct ModelProvidersPage {
     this.loading = false;
     this.rows = [];
     this.writable = false;
+    this.hasDocument = false;
     this.editorProvider = '';
     this.discovered = [];
     this.selectedCandidates = [];
@@ -134,6 +136,7 @@ export struct ModelProvidersPage {
     if (!gateway || this.loading || this.saving) return;
     const generation = ++this.generation;
     this.loading = true;
+    this.hasDocument = false;
     if (!keepMessage) this.message = '';
     try {
       const providers = await gateway.modelProviders();
@@ -146,11 +149,31 @@ export struct ModelProvidersPage {
       const catalog = readProviderCatalog(providers, described, credentials);
       this.rows = catalog.rows;
       this.writable = catalog.writable;
+      this.hasDocument = catalog.hasDocument;
       if (!this.rows.some(row => row.provider === this.editorProvider)) this.editorProvider = '';
     } catch (error) {
       if (this.current(gateway, generation)) this.say(this.errorText(error));
     } finally {
       if (this.current(gateway, generation)) this.loading = false;
+    }
+  }
+
+  private async openSettingsDocument(): Promise<void> {
+    const gateway = this.reader;
+    if (!gateway || this.disposed || !this.hasDocument || !this.writable || this.editorProvider ||
+      this.loading || this.saving) return;
+    const generation = this.generation;
+    this.saving = true;
+    this.say('正在请求主机打开配置文件…', true);
+    try {
+      const opened = await gateway.openSettingsDocument();
+      if (this.current(gateway, generation)) {
+        this.say(opened ? '已在主机打开配置文件。' : '主机未确认打开，请在电脑上查看。', opened);
+      }
+    } catch {
+      if (this.current(gateway, generation)) this.say('无法打开配置文件，请检查主机连接和设置权限。');
+    } finally {
+      if (this.current(gateway, generation)) this.saving = false;
     }
   }
 
@@ -527,6 +550,10 @@ export struct ModelProvidersPage {
       Text(this.message).id('model_providers_message').fontSize(14)
         .fontColor(this.messageOk ? palette(this.paletteId).muted : palette(this.paletteId).error).width('100%')
         .wordBreak(WordBreak.BREAK_WORD)
+    }
+    if (this.hasDocument && this.writable) {
+      UiChip({ label: '在主机打开配置文件', viewId: 'open_model_settings_document',
+        isEnabled: !this.loading && !this.saving, onTap: () => { void this.openSettingsDocument(); } })
     }
     if (this.rows.length) {
       Column() {

@@ -178,6 +178,10 @@ interface ModelProviderDirectoryReply {
   providers?: ModelProviderEntryWire[];
 }
 
+interface SettingsDocumentReply {
+  opened?: boolean;
+}
+
 interface CredentialsDescriptionReply {
   credentials?: Record<string, CredentialStateWire>;
 }
@@ -1775,6 +1779,11 @@ export class Gateway {
     const reply = await this.rpc<SettingsDescriptionWire>('settings.describe', new Object());
     if (!reply || !Array.isArray(reply.namespaces)) throw new GatewayError('当前主机未提供模型设置接口。');
     return reply;
+  }
+
+  async openSettingsDocument(): Promise<boolean> {
+    const result = await this.rpc<SettingsDocumentReply>('settings.openDocument', new Object());
+    return result?.opened === true;
   }
 
   async credentialStates(refs: string[]): Promise<Record<string, CredentialStateWire>> {

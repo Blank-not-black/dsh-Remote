@@ -4,6 +4,7 @@ export interface InlinePart {
   italic?: boolean;
   strike?: boolean;
   code?: boolean;
+  math?: boolean;
   href?: string;
 }
 
@@ -12,13 +13,14 @@ export interface MarkdownCell {
   align: 'left' | 'center' | 'right';
 }
 
-type MarkdownKind = 'paragraph' | 'plain' | 'heading' | 'quote' | 'list' | 'rule' | 'code' | 'table';
+type MarkdownKind = 'paragraph' | 'plain' | 'heading' | 'quote' | 'list' | 'rule' | 'code' | 'table' | 'math';
 
 export interface MarkdownBlock {
   kind: MarkdownKind;
   text: string;
   parts: InlinePart[];
   level?: number;
+  lineCount?: number;
   marker?: string;
   language?: string;
   info?: string;
@@ -54,17 +56,147 @@ export function isWebLink(target: string): boolean {
   return !!authority && !authority[1].includes('@') && !/[\s<>\\\x00-\x1f\x7f]/.test(target);
 }
 
+// Plain ArkUI text only. Unsupported syntax stays verbatim, including delimiters.
+const MATH_LIMIT = 4096;
+const INLINE_FORMULA = /(?<![\\$])\$(?![\s$])(?:\\[^\r\n]|(?!\]\()[^$\x60\\\r\n])+(?<!\s)\$(?![\d$])|\\\((?:\\(?!\))[^\r\n]|[^\x60\\\r\n])+\\\)/;
+const INLINE_TOKEN = /\\([\\`*_~[\]()!|])|(?<!`)(`+)([^\r\n]*?)\2(?!`)|(!?)\[([^\]\r\n]{1,2048})\]\(([^()\s]+)\)|(\*\*\*|___|\*\*|__|~~|\*|_)(\S(?:[^\r\n]*?\S)?)\7/;
+const MATH_SYMBOLS: Record<string, string> = {
+  'alpha': 'α', 'beta': 'β', 'gamma': 'γ', 'delta': 'δ', 'epsilon': 'ε', 'theta': 'θ', 'lambda': 'λ', 'mu': 'μ',
+  'pi': 'π', 'rho': 'ρ', 'sigma': 'σ', 'phi': 'φ', 'omega': 'ω', 'Gamma': 'Γ', 'Delta': 'Δ', 'Theta': 'Θ',
+  'Lambda': 'Λ', 'Pi': 'Π', 'Sigma': 'Σ', 'Phi': 'Φ', 'Omega': 'Ω', 'times': '×', 'cdot': '⋅', 'div': '÷',
+  'pm': '±', 'le': '≤', 'leq': '≤', 'ge': '≥', 'geq': '≥', 'ne': '≠', 'neq': '≠', 'approx': '≈', 'to': '→',
+  'in': '∈', 'notin': '∉', 'infty': '∞', 'partial': '∂', 'sum': '∑', 'prod': '∏', 'int': '∫', 'ldots': '…',
+  'cdots': '⋯', 'langle': '⟨', 'rangle': '⟩', 'quad': ' ', 'qquad': '  ', 'sin': 'sin', 'cos': 'cos',
+  'tan': 'tan', 'log': 'log', 'ln': 'ln', 'lim': 'lim', 'exp': 'exp', 'max': 'max', 'min': 'min'
+};
+
+function scriptText(text: string, upper: boolean): string {
+  const ordinary = upper ? '0123456789+−=()in' : '0123456789+−=()aehijklmnoprstuvx';
+  const raised = upper ? '⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁱⁿ' : '₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ';
+  let out = '';
+  for (const ch of text) {
+    const index = ordinary.indexOf(ch);
+    if (index < 0) return (upper ? '^' : '_') + '(' + text + ')';
+    out += raised.charAt(index);
+  }
+  return out;
+}
+
+function groupedMath(text: string): string {
+  return text.length === 1 || /^\d+(\.\d+)?$/.test(text) ? text : '(' + text + ')';
+}
+
+class FormulaReader {
+  private tokens: string[];
+  private index: number = 0;
+
+  constructor(source: string) {
+    this.tokens = source.match(/\\(?:[a-zA-Z]+|.)|[^\s]/g) ?? [];
+  }
+
+  private atom(depth: number): string {
+    if (depth > 24 || this.index >= this.tokens.length) throw new Error('math limit');
+    const token = this.tokens[this.index++];
+    if (token === '{') return this.read(depth + 1, '}');
+    if (token === '\\frac' || token === '\\dfrac' || token === '\\tfrac') {
+      return groupedMath(this.atom(depth + 1)) + '⁄' + groupedMath(this.atom(depth + 1));
+    }
+    if (token === '\\sqrt') {
+      let root = '√';
+      if (this.tokens[this.index] === '[') {
+        this.index++;
+        const order = this.read(depth + 1, ']');
+        root = order === '3' ? '∛' : order === '4' ? '∜' : scriptText(order, true) + root;
+      }
+      return root + groupedMath(this.atom(depth + 1));
+    }
+    if (token === '\\mathbb') {
+      const set = this.atom(depth + 1);
+      const at = 'CHNPQRZ'.indexOf(set);
+      if (set.length !== 1 || at < 0) throw new Error('set');
+      return 'ℂℍℕℙℚℝℤ'.charAt(at);
+    }
+    if (token === '\\left' || token === '\\right') {
+      const symbol = this.atom(depth + 1);
+      if (symbol === '.') return '';
+      if (!'()[]{}|‖⟨⟩'.includes(symbol)) throw new Error('delimiter');
+      return symbol;
+    }
+    if (token.startsWith('\\')) {
+      const key = token.slice(1);
+      if (key.length === 1 && '{}$%&_#'.includes(key)) return key;
+      if (key === '|') return '‖';
+      if (key.length === 1 && ',:; '.includes(key)) return ' ';
+      const symbol = MATH_SYMBOLS[key];
+      if (typeof symbol !== 'string') throw new Error('command');
+      return symbol;
+    }
+    if (/^[a-zA-Z0-9+\-=<>*.,:;!?/()[\]|&%α-ωΑ-Ω]$/.test(token)) return token === '-' ? '−' : token;
+    throw new Error('token');
+  }
+
+  read(depth: number = 0, end: string = ''): string {
+    let text = '';
+    while (this.index < this.tokens.length && this.tokens[this.index] !== end) {
+      const base = this.atom(depth);
+      let lower = '';
+      let upper = '';
+      while (this.tokens[this.index] === '_' || this.tokens[this.index] === '^') {
+        const marker = this.tokens[this.index++];
+        if (marker === '_' && !lower) lower = scriptText(this.atom(depth + 1), false);
+        else if (marker === '^' && !upper) upper = scriptText(this.atom(depth + 1), true);
+        else throw new Error('duplicate script');
+      }
+      text += (lower || upper ? groupedMath(base) : base) + lower + upper;
+    }
+    if (!text || (end && this.tokens[this.index++] !== end)) throw new Error('incomplete');
+    return text;
+  }
+}
+
+function formulaText(source: string): string {
+  if (!source.trim() || source.length > MATH_LIMIT) return '';
+  try {
+    return new FormulaReader(source).read();
+  } catch {
+    return '';
+  }
+}
+
+function displayFormula(lines: string[], start: number): MarkdownBlock | undefined {
+  const line = lines[start].trim();
+  const close = line.startsWith('$$') ? '$$' : '\\]';
+  let end = start;
+  if (line.length === 2) {
+    let length = 0;
+    for (end++; end < lines.length && lines[end].trim() !== close; end++) {
+      length += lines[end].length + 1;
+      if (length > MAX_INLINE || fence(lines[end])) return undefined;
+    }
+    if (end >= lines.length) return undefined;
+  } else if (line.length < 5 || !line.endsWith(close)) {
+    return undefined;
+  }
+  const raw = lines.slice(start, end + 1).join('\n').trim();
+  const math = formulaText(raw.slice(2, -2));
+  return { kind: 'math', text: raw, parts: [{ text: math || raw }], lineCount: end - start + 1 };
+}
+
 export function inlineParts(text: string, depth: number = 0): InlinePart[] {
   if (!text || text.length > MAX_INLINE || depth > 2) return [{ text: text }];
-  const token = /\\([\\`*_~[\]()!|])|(?<!`)(`+)([^\r\n]*?)\2(?!`)|(!?)\[([^\]\r\n]{1,2048})\]\(([^()\s]+)\)|(\*\*\*|___|\*\*|__|~~|\*|_)(\S(?:[^\r\n]*?\S)?)\7/g;
+  const token = new RegExp(INLINE_FORMULA.source + '|' + INLINE_TOKEN.source, 'g');
   const parts: InlinePart[] = [];
   let offset = 0;
   let match = token.exec(text);
   while (match) {
     if (parts.length >= MAX_INLINE_PARTS) return [{ text: text }];
     if (match.index > offset) parts.push({ text: text.slice(offset, match.index) });
-    if (match[1]) {
-      parts.push({ text: match[1] });
+    if (match[0].startsWith('$') || (match[0].startsWith('\\(') && !match[1])) {
+      const delimiter: number = match[0].charAt(0) === '$' ? 1 : 2;
+      const math = formulaText(match[0].slice(delimiter, match[0].length - delimiter));
+      parts.push({ text: math || match[0], math: !!math });
+    } else if (match[1]) {
+      parts.push({ text: match[1] === '(' ? match[0] : match[1] });
     } else if (match[2]) {
       const code = match[3];
       const padded = code.startsWith(' ') && code.endsWith(' ') && !!code.trim();
@@ -103,10 +235,19 @@ export function inlineParts(text: string, depth: number = 0): InlinePart[] {
 
 function pipeCells(line: string): string[] {
   const raw = line.trim();
+  if (raw.length > MAX_INLINE) return [];
   const cells: string[] = [];
   let start = 0;
   let codeTicks = 0;
+  const formula = new RegExp(INLINE_FORMULA.source, 'y');
   for (let index = 0; index < raw.length; index++) {
+    if (!codeTicks && (raw[index] === '$' || raw[index] === '\\')) {
+      formula.lastIndex = index;
+      if (formula.test(raw)) {
+        index = formula.lastIndex - 1;
+        continue;
+      }
+    }
     if (raw[index] === '\\' && !codeTicks) {
       index++;
     } else if (raw[index] === '`') {
@@ -147,8 +288,10 @@ function block(kind: MarkdownKind, text: string, level?: number, marker?: string
   return { kind: kind, text: text, parts: kind === 'plain' ? [] : inlineParts(text), level: level, marker: marker };
 }
 
+const DISPLAY_MATH = /^\s*(?:\$\$(?!\$)|\\\[)/;
+
 function startsBlock(line: string): boolean {
-  return !line.trim() || !!fence(line) || HEADING.test(line) || QUOTE.test(line) || RULE.test(line) || ITEM.test(line);
+  return !line.trim() || DISPLAY_MATH.test(line) || !!fence(line) || HEADING.test(line) || QUOTE.test(line) || RULE.test(line) || ITEM.test(line);
 }
 
 export function parseMarkdown(source: string): MarkdownBlock[] {
@@ -168,7 +311,11 @@ export function parseMarkdown(source: string): MarkdownBlock[] {
     const heading = line.match(HEADING);
     const quote = line.match(QUOTE);
     const item = line.match(ITEM);
-    if (open) {
+    const formula = DISPLAY_MATH.test(line) ? displayFormula(lines, index - 1) : undefined;
+    if (formula) {
+      blocks.push(formula);
+      index += (formula.lineCount ?? 1) - 1;
+    } else if (open) {
       const close = new RegExp('^ {0,3}' + open[2][0] + '{' + open[2].length + ',}[ \\t]*$');
       const indent = new RegExp('^ {0,' + open[1].length + '}');
       const body: string[] = [];
