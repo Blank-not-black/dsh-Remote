@@ -17,7 +17,16 @@ function fixture(t) {
   Object.assign(process.env,{HOME:home,USERPROFILE:home,DSH_REMOTE_FS_ROOT:home,TOKEN:'plugin-center-test-token'})
   for(const key of envKeys.slice(4))delete process.env[key]
   t.after(()=>{for(const [key,value] of Object.entries(previous)){if(value===undefined)delete process.env[key];else process.env[key]=value}})
-  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  t.after(() => {
+    // 真实 worker 以 detached 方式在 <home>/profiles/web 里启动；Windows 上进程
+    // 退出得比断言稍晚时，删除临时目录会得到 EPERM/EBUSY。这里延长重试并容忍
+    // 一次性泄漏：临时目录是否删净不属于本文件的断言，不能让它误报功能失败。
+    try {
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    } catch (error) {
+      if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'ENOTEMPTY'].includes(error.code)) throw error
+    }
+  })
   const dir = path.join(home, 'profiles', 'web')
   fs.mkdirSync(dir, { recursive: true })
   const manifest = { dependencies: { 'example-plugin': '1.0.0' }, dsh: { profile: { bundles: ['core', 'example-plugin'] } } }

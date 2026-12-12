@@ -66,6 +66,7 @@
 | `services/SlashCommands.ets` | 按会话合并主机命令和技能，匹配输入前缀，识别必须由主机执行的命令 |
 | `services/SessionExport.ets`、`services/SessionZipFormat.ets` | 分块暂存会话 ZIP、校验目录和记录边界、生成系统保存文件名 |
 | `services/HistoryCache.ets`、`services/HistoryCacheStore.ets` | 按连接身份与会话缓存的本地历史尾部：缓存优先渲染、按 seq 合并去重、schema 与容量/LRU 裁剪、移除主机和手动清理 |
+| `services/HistoryWindow.ets` | 长历史窗口化纯逻辑：稳定行模型与行键、可视窗口、增量 insert/update/delete 变更集、有上限的行对象 LRU 缓存、按帧合并的通知调度器（无 `@kit` 依赖，Node 测试直接加载） |
 | `services/SessionCatalog.ets` | 主机置顶集合、最近活动排序和工作区归组 |
 | `components/WorkspaceManagementPage.ets`、`services/WorkspaceChanges.ets` | 工作区登记、改名、移除登记、工作区和区内会话排序 |
 | `components/HandoffCard.ets`、`services/Handoff.ets` | 跨设备接续卡片、指针校验和本机忽略 |
@@ -138,7 +139,9 @@ HarmonyOS 7 无窗口模拟器验证了前台系统通知、断网缓存、冷�
 
 历史回放的工具调用不再展开成大段文本：每个 `tool-call` 块（`assistant/message` 的 `message.content`）渲染为默认收起的折叠行，摘要是一行「chevron + ✦ + 工具名 13/600 + 右侧 11sp 状态/行数」，展开后参数与输出放在 `bg2` + 1px `line` + radius 10 的容器里（12sp 等宽，最高 260 内部滚动）。输出按 `data.message.source.callId` 与 `tool/result` 事件配对（也接受内联 `tool-result` 块）；失败标「失败」、结果未到标「未返回」，不把历史缺结果当成运行中。展开状态按「消息 seq + 块序号」记在页面状态，切换会话时清空；进行中的推理/流式回复仍按原实时展示。助手消息外层列固定 96% 宽并左对齐（确定宽度只设这一层，卡片取 100%；用户气泡仍按 auto 内容宽度、90% 上限右对齐），保证卡片内工具行的 `width('100%')` 有确定基准。每条已完成的助手消息在**卡片内容末尾**有一行逐条 meta（卡片内取 100%，时间右对齐不会越出卡片圆角）：复制本条（`copy_message_<seq>`，1.5s「已复制」反馈）、主机记录的单条 `HH:mm` 与 `~N tok`（取自 `assistant/message` 的 `time` 与 `data.usage`，缺失则不显示），回合级的复制全部/分叉/用量/结束时间仍由 `TurnResultBar` 提供。
 
-会话历史带本地缓存：打开会话时同步读取上次缓存并先渲染，再请求主机历史；主机分页按 `seq` 合并去重，同序号以主机为准，主机返回比缓存更旧的数据时只追加、不回退已显示的尾部。缓存按「地址 + 令牌」的 SHA-256 指纹与会话 id 隔离（schema=1），只保留渲染所需的最少事件字段（用户/助手消息、回合起止、工作目录变更，以及最近两个回合的工具调用与计划），更早回合的思考/工具轨迹会裁剪。单会话上限 160 条事件 / 192 KiB，整机 16 个会话 / 4 MiB，按最近使用时间 LRU 回收并在 30 天未用后过期；连接令牌只参与指纹，不写入文件名、索引或记录。移除已保存主机时删除其全部缓存；会话列表的设置行新增「清缓存」入口（点两次确认），只清历史缓存，不动主机、令牌、偏好和公告回执。窗口化渲染本次未实现，历史仍整体进入列表。缓存读写失败静默降级，不影响会话。
+会话历史带本地缓存：打开会话时同步读取上次缓存并先渲染，再请求主机历史；主机分页按 `seq` 合并去重，同序号以主机为准，主机返回比缓存更旧的数据时只追加、不回退已显示的尾部。缓存按「地址 + 令牌」的 SHA-256 指纹与会话 id 隔离（schema=1），只保留渲染所需的最少事件字段（用户/助手消息、回合起止、工作目录变更，以及最近两个回合的工具调用与计划），更早回合的思考/工具轨迹会裁剪。单会话上限 160 条事件 / 192 KiB，整机 16 个会话 / 4 MiB，按最近使用时间 LRU 回收并在 30 天未用后过期；连接令牌只参与指纹，不写入文件名、索引或记录。移除已保存主机时删除其全部缓存；会话列表的设置行新增「清缓存」入口（点两次确认），只清历史缓存，不动主机、令牌、偏好和公告回执。缓存读写失败静默降级，不影响会话。
+
+长会话历史改用 ArkUI 系统虚拟化渲染：`List` + `LazyForEach` + 页面内自实现的 `ChatRowDataSource`（实现 `IDataSource` 的 `totalCount`/`getData`/监听注册与注销），只构建可视窗口附近的行，滑出窗口的行由 `LazyForEach` 回收。数据源只保留紧凑行索引（消息、回合结束、交付）和一份有上限的行对象 LRU 缓存（窗口行数 + 两侧 overscan 的 3 倍，最少 24、最多 240 行），滚动到新位置时 `retainWindow` 释放窗口外的 `ChatRow`；消息正文仍只有 `messages` 一份数组，数据源只存引用。行键 =「会话 + 行类型 + seq + 内容版本（stamp）」：`LazyForEach` 只在键变化时重建该行，未变化的行沿用原组件实例。每次历史刷新先与上次行索引做增量 diff，再合并为一次 `onDatasetChange` 批量通知：纯插入走 ADD、纯删除走 DELETE、只有内容版本变化走 CHANGE（同时下发新键）、同位置增删混合或单次超过 400 行走 RELOAD；因此晚到的工具结果只刷新受影响的消息行，搜索命中只刷新新旧命中两行。流式预览（`liveAnswer`/`liveReasoning`）不进历史数据源，仍是 `LazyForEach` 之后的两条尾部列表项：token 只写 `@State`、只重建这两项，历史行与数据源收不到通知，思考展开也只重建思考项，视觉与旧版一致。高频 host/mux 刷新经 16ms 合并窗口汇总，一帧最多发一次数据源通知；首屏、向上翻页与搜索定位用立即提交。缓存恢复与主机历史仍并行：打开会话先同步读缓存并立即提交行索引（不等主机），主机分页随后合并；向上加载更早历史时用「锚点行 + 插入行数」在数据源更新后把同一行重新对齐到列表顶部（子行偏移最多差一行），位置不跳。14 套皮肤、三入口、磨砂与立绘相关渲染未改；行渲染沿用原有 `chatMessage`/`deliveryCard`/`TurnResultBar`/`failureCard` 构建器。
 
 会话编辑器中的「语音输入」使用系统离线语音服务识别普通话。语音输入不再顶替整页，而是与「+」附件 sheet 同层、同一套视觉语言的贴底 sheet：全屏 `overlay` 遮罩 + 顶部圆角 20 的 `bg2` 容器（38×4 把手、15/600「语音输入」标题、34×34 关闭 icon），内容自适应、最高 62%，200ms 上滑/淡入；sheet 根容器上的 `voice_draft_page` 与 `voice_status` / `voice_transcript` / `voice_live_text` / `start_voice_recording` / `stop_voice_recording` / `insert_voice_draft` 等 id 全部保留，另加取消 chip `discard_voice_draft`。点「开始录音」才申请麦克风权限，停止后可编辑识别结果，点「插入草稿」才写入原会话，发送仍需点发送按钮。录音和未确认的转写只在内存中暂存。返回、切换会话或退到后台会结束录音并丢弃未确认的内容。设备不支持 `SystemCapability.AI.SpeechRecognizer` 时「+」sheet 里的语音输入行不显示，直接调用 `openVoice()` 也只提示不使用面板。
 
@@ -446,6 +449,8 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 
 `tests/harmonyos-history-cache.test.js` 同样在 Node 中擦除类型后执行 `services/HistoryCache.ets`，覆盖缓存键指纹、SHA-256 向量、事件投影/裁剪、按 seq 合并去重、单会话/总量裁剪与索引 LRU/过期；不执行真实文件 IO，也不验证 ArkUI 渲染和真机弱网。缓存优先渲染仍需在模拟器或真机上以「先产生缓存 → 断网冷启动 → 恢复网络校正」验收。
 
+`tests/harmonyos-history-window.test.js` 在 Node 中擦除类型后执行 `services/HistoryWindow.ets`（无 `@kit` 依赖），用 100/1000/5000 条合成历史覆盖：行键（稳定身份 + 内容版本）与同 seq 不同行类型、可视窗口在首/中/尾与越界输入下的钳制、向上/向下分页的插入区间与锚点行换算、insert/update/delete 变更集（含混合增删与超过 400 行的 reload 回退）、行对象缓存上限/LRU/窗口释放、重复 seq 与缺失/非法 seq 的健壮性、16ms 合并窗口内多次请求只回调一次、流式预览不进入历史数据源（断言 `updatePreview` 不触发数据源通知、尾部预览项仍在 `LazyForEach` 之后）、以及 `Index.ets` 使用 `LazyForEach` + 自研 `IDataSource` 且不再 `ForEach(this.chatRows)` 的源码断言；`oh-package.json5` 依赖仍为 `{}`、缓存作用域函数未改也有断言。文末附带 Node 纯逻辑基准（`node --test` 输出 `[history-window-benchmark]`），一次本机运行（Node 24，`--expose-gc`，100/1000/5000 条合成消息对应 112/1104/5504 行）测得：行索引构建约 0.03/0.17/1.0 ms，历史行不变时的 diff 约 0.006/0.013/0.045 ms，单行内容变化的 diff 约 0.006/0.012/0.041 ms，行索引堆内存约 100/214/233 B/行（5504 行约 1.28 MB）；**这些是 Node 纯逻辑数字，不是设备滑动 FPS、渲染耗时或真机内存**。`LazyForEach` 的 CHANGE/RELOAD 实际刷新、滚动锚点观感、窗口释放对真机内存的影响、长会话滑动手感仍需模拟器/真机验收。
+
 `tests/harmonyos-cache-cleanup.test.js` 在 Node 中擦除类型后验证缓存大小格式化、临时文件分类、图片缓存文件名和修剪计划；`tests/harmonyos-image-cache-host.test.js` 另外覆盖主机键派生、按主机目录隔离、旧扁平缓存迁移计划（冲突/非法名/幂等）和按主机修剪；`tests/harmonyos-diagnostics.test.js` 覆盖排查材料的脱敏（地址、令牌、正文、原始错误都不出现）、容量与关键错误保留、文本/JSON 同源和源码约束。本轮 `hvigorw assembleHap` 构建通过，未安装到模拟器或真机做文件系统与渲染验收。
 
 `tests/harmonyos-app-release.test.js` 除既有发布清单、版本码、候选版规则与 Android 更新数据保留测试外，还覆盖：允许的 GitHub 资产域重定向后的字节与 SHA-256、无 Content-Length 时的已接收字节进度、网络中断/HTTP 错误/超时/空响应/大小不符/哈希不符的拒绝与暂存清理、重定向白名单与 4 次上限、缺失 sha256 时不发请求、取消时中断请求并清理，以及关于页下载/取消/重试/进度控件 id 与不调用静默安装接口。该测试使用 mock HTTP/文件 IO/crypto，不验证真实网络、真实 GitHub Release 资产、系统文件选择器保存、HAP 安装与签名。
@@ -461,6 +466,8 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 本轮三项改动（弱网档位、恢复与 generation、SSE 降级 + `pending=1`）均已通过 `hvigorw assembleHap --mode module -p module=entry@default -p product=default --no-daemon`（BUILD SUCCESSFUL，产物 `entry/build/default/outputs/default/entry-default-unsigned.hap`，未签名）。真机/模拟器的弱网（高延迟/丢包/断网/网关重启）与 SSE 实网联调尚未验收：本分支 `gateway.js` 基线没有 `/api/events.stream`，SSE 只验证了解析器、游标和源码接线，不能宣称端到端可用。
 
 本轮三项改动均已通过 `hvigorw assembleHap --mode module -p module=entry@default -p product=default --no-daemon`（BUILD SUCCESSFUL，产物未签名）；真机/模拟器的真实下载与系统保存、WorkScheduler 实际唤醒与后台通知、真实基础档/完整档中转上传仍未验收。2026-10-02/03 及更早构建与实机记录见历史。后续需要重测手机/平板布局、A→B→A、改令牌、重试确认、后台、通知、相机/ASR权限、大文件与深色。
+
+长历史窗口化改动同样通过上述 `hvigorw assembleHap`（BUILD SUCCESSFUL，产物 `entry/build/default/outputs/default/entry-default-unsigned.hap`，未签名），仓库全量 `npm run check` 为 1952 项测试 / 1932 通过 / 20 跳过（含新增 `tests/harmonyos-history-window.test.js` 12 项）；构建与 Node 测试都不能替代真机滑动、分页锚点与流式刷新的观感验收。
 
 ## 9. 修改前检查清单
 
@@ -480,7 +487,7 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 
 - 会话洞察与本地历史缓存已移植到重写工程（`services/Insights.ets`、`services/HistoryCache.ets`）；真实主机上的 `dsh-context`/`dsh-cost-meter` 联调、弱网首帧与低端机文件写入耗时仍待验收。
 
-- 历史缓存的窗口化渲染未实现：缓存与主机分页都整体进入 `chatRows`；缓存也只覆盖最近尾部（160 条事件/会话），更早历史仍按需向主机读取。
+- 长历史窗口化已接入 `LazyForEach` + 自研 `IDataSource`（`services/HistoryWindow.ets`），但只验证了 Node 纯逻辑与 `hvigorw assembleHap` 构建；`LazyForEach` 的 CHANGE/RELOAD 实际刷新、向上分页锚点观感、滑动 FPS、真机内存与低端机长会话表现均未验收。行索引仍保留全部历史行的紧凑记录（约 95–233 B/行，见 §8 基准），只释放窗口外的行对象；缓存仍只覆盖最近尾部（160 条事件/会话），更早历史按需向主机读取。
 
 - 缓存不保存会话列表、投影（计划/目标/接续）与图片二进制；离线打开会话时这些信息仍缺省，等待主机恢复。
 
