@@ -8,9 +8,11 @@
  * - 无法识别的组件、条件显示和数据转换保留原文，交给渲染器回退；
  * - 结构非法、超出预算时整段回退原文。
  *
- * 组件范围与 public/genui.js 的只读子集对齐，但首版只覆盖文本、卡片、列表和
- * 简单状态（stat/progress/badge/callout）；图表、表格、图片、标签页等按
- * 「暂不支持」保留原文，见 docs/genui-harmonyos.md。
+ * 组件范围与 public/genui.js 的只读子集对齐：文本、卡片、列表、状态、表格、
+ * 标签页、基础图表（bars/line/donut）与内嵌位图。图片只接受严格校验的
+ * `data:image/(png|jpeg|gif|webp);base64,...`，不读取远程 URL、文件或脚本。
+ * 表格排序、行详情、图片 compare、HTML 预览与动作回传仍不支持，见
+ * docs/genui-harmonyos.md。
  */
 
 /** 单个代码块上限，与 Web 端 md.js 的围栏富内容阈值一致。 */
@@ -29,14 +31,70 @@ export const GENUI_MAX_TEXT = 4000;
 export const GENUI_MAX_SOURCE = 2000;
 /** 网格列数上限。 */
 export const GENUI_MAX_COLUMNS = 4;
+/** 表格行、列与单元格总预算（Web 为 200 行/30 列；单元格另设总上限）。 */
+export const GENUI_MAX_TABLE_ROWS = 200;
+export const GENUI_MAX_TABLE_COLUMNS = 30;
+export const GENUI_MAX_TABLE_CELLS = 2000;
+/** 标签页最大数量（与 Web 一致）。 */
+export const GENUI_MAX_TABS = 30;
+/** 图表系列与每个系列的分类上限（与 Web 一致）。 */
+export const GENUI_MAX_CHART_SERIES = 6;
+export const GENUI_MAX_CHART_POINTS = 100;
+/** 单个表格单元格文本上限。 */
+export const GENUI_MAX_CELL_TEXT = 500;
+/** 内嵌图片：解码前字节数、边长与像素总量上限。 */
+export const GENUI_MAX_IMAGE_BYTES = 96 * 1024;
+export const GENUI_MAX_IMAGE_SIDE = 1024;
+export const GENUI_MAX_IMAGE_PIXELS = 1024 * 1024;
 
 export interface GenUiPair {
   key: string;
   value: string;
 }
 
+export interface GenUiCell {
+  /** text / num / delta / bar / badge / spark / ring / index */
+  type: string;
+  text: string;
+  value: number;
+  hasValue: boolean;
+  /** bar/ring 的百分比（0-100）。 */
+  percent: number;
+  /** spark 单元格解析出的数值。 */
+  spark: number[];
+}
+
+export interface GenUiTableRow {
+  cells: GenUiCell[];
+}
+
+export interface GenUiChartPoint {
+  label: string;
+  value: number;
+  /** 严格校验过的 #rgb/#rrggbb，缺省时由渲染器取主题色。 */
+  color: string;
+}
+
+export interface GenUiChartSeries {
+  label: string;
+  color: string;
+  points: GenUiChartPoint[];
+}
+
+export interface GenUiImage {
+  mediaType: string;
+  /** 严格校验的 base64 负载，不含 data: 前缀。 */
+  data: string;
+  width: number;
+  height: number;
+  bytes: number;
+  /** 内容指纹，仅用于 ArkUI ForEach 的稳定 key。 */
+  fingerprint: string;
+}
+
 export interface GenUiNode {
-  /** text / card / row / col / grid / list / item / keyvalue / stat / badge / progress / callout / code / divider / spacer / unsupported */
+  /** text / card / row / col / grid / list / item / keyvalue / stat / badge / progress /
+   * callout / code / divider / spacer / table / tabs / chart / image / unsupported */
   kind: string;
   title: string;
   text: string;
@@ -60,6 +118,19 @@ export interface GenUiNode {
   reason: string;
   items: GenUiNode[];
   pairs: GenUiPair[];
+  /** table：列标题、数据行与合计行。 */
+  headers: string[];
+  rows: GenUiTableRow[];
+  totalRow: GenUiCell[];
+  total: boolean;
+  wrap: boolean;
+  /** chart：bars / line / donut 与数据系列。 */
+  chartKind: string;
+  series: GenUiChartSeries[];
+  horizontal: boolean;
+  stacked: boolean;
+  /** image：只在严格校验通过后填充。 */
+  image: GenUiImage;
 }
 
 export interface GenUiDocument {
@@ -73,10 +144,16 @@ export interface GenUiDocument {
   source: string;
 }
 
+function emptyImage(): GenUiImage {
+  return { mediaType: '', data: '', width: 0, height: 0, bytes: 0, fingerprint: '' };
+}
+
 export const GENUI_EMPTY_NODE: GenUiNode = {
   kind: 'spacer', title: '', text: '', label: '', value: '', delta: '', subtitle: '',
   level: 0, columns: 2, percent: 0, target: 0, hasPercent: false, hasTarget: false,
-  variant: '', reason: '', items: [], pairs: []
+  variant: '', reason: '', items: [], pairs: [], headers: [], rows: [], totalRow: [],
+  total: false, wrap: false, chartKind: '', series: [], horizontal: false, stacked: false,
+  image: emptyImage()
 };
 
 export function emptyGenUiDocument(): GenUiDocument {
@@ -108,6 +185,24 @@ interface RawPair {
   value?: Object;
 }
 
+interface RawChartPoint {
+  label?: Object;
+  value?: Object;
+  color?: Object;
+}
+
+interface RawChartSeries {
+  label?: Object;
+  color?: Object;
+  data?: Object;
+}
+
+interface RawTab {
+  label?: Object;
+  items?: Object;
+  content?: Object;
+}
+
 interface RawNode {
   type?: Object;
   title?: Object;
@@ -127,6 +222,22 @@ interface RawNode {
   subtitle?: Object;
   cols?: Object;
   columns?: Object;
+  headers?: Object;
+  rows?: Object;
+  data?: Object;
+  types?: Object;
+  total?: Object;
+  wrap?: Object;
+  details?: Object;
+  tabs?: Object;
+  kind?: Object;
+  series?: Object;
+  palette?: Object;
+  horizontal?: Object;
+  stacked?: Object;
+  src?: Object;
+  alt?: Object;
+  caption?: Object;
   when?: Object;
   filter?: Object;
   sortField?: Object;
@@ -141,11 +252,19 @@ interface Counter {
   overflow: boolean;
 }
 
+interface InlineImageResult {
+  ok: boolean;
+  reason: string;
+  image: GenUiImage;
+}
+
 function newNode(kind: string): GenUiNode {
   return {
     kind: kind, title: '', text: '', label: '', value: '', delta: '', subtitle: '',
     level: 0, columns: 2, percent: 0, target: 0, hasPercent: false, hasTarget: false,
-    variant: '', reason: '', items: [], pairs: []
+    variant: '', reason: '', items: [], pairs: [], headers: [], rows: [], totalRow: [],
+    total: false, wrap: false, chartKind: '', series: [], horizontal: false, stacked: false,
+    image: emptyImage()
   };
 }
 
@@ -172,11 +291,31 @@ function readText(value: Object | undefined): string {
   return '';
 }
 
+function readFlag(value: Object | undefined): boolean {
+  return typeof value === 'boolean' ? value : false;
+}
+
+/** 与 Web 的 numeric() 对齐：支持货币前缀、千分位、% 与 k/m/b/万/亿。 */
 function readNumber(value: Object | undefined, fallback: number): number {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && Math.abs(value) <= 1e12 ? value : fallback;
+  }
   if (typeof value === 'string') {
-    const parsed = Number(value.trim().replace(/[,，\s%]/g, ''));
-    if (Number.isFinite(parsed)) return parsed;
+    let text = value.trim().replace(/^[¥$€£]/, '').replace(/%$/, '');
+    if (!text) return fallback;
+    let factor = 1;
+    const unit = text.slice(-1).toLowerCase();
+    if ('kmb万亿'.includes(unit)) {
+      if (unit === 'k') factor = 1e3;
+      else if (unit === 'm') factor = 1e6;
+      else if (unit === 'b') factor = 1e9;
+      else if (unit === '万') factor = 1e4;
+      else factor = 1e8;
+      text = text.slice(0, -1);
+    }
+    if (!text.trim()) return fallback;
+    const parsed = Number(text.replace(/[,，\s]/g, '')) * factor;
+    return Number.isFinite(parsed) && Math.abs(parsed) <= 1e12 ? parsed : fallback;
   }
   return fallback;
 }
@@ -211,6 +350,465 @@ function unsupportedNode(raw: Object | undefined, reason: string): GenUiNode {
 function clampColumns(value: number): number {
   const rounds = Math.floor(value);
   return Math.max(1, Math.min(GENUI_MAX_COLUMNS, Number.isFinite(rounds) ? rounds : 2));
+}
+
+function tableText(value: Object | undefined): string {
+  const text = readText(value);
+  if (text) return clip(text, GENUI_MAX_CELL_TEXT);
+  if (isRecord(value) || Array.isArray(value)) return clip(sourceText(value), 200);
+  return '';
+}
+
+function safeColor(value: Object | undefined): string {
+  const text = readText(value).trim();
+  return /^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/i.test(text) ? text : '';
+}
+
+function parseSpark(text: string): number[] {
+  const parts = text.split(/[\s,;]+/);
+  const values: number[] = [];
+  for (const part of parts) {
+    if (!part) continue;
+    const value = Number(part);
+    if (!Number.isFinite(value) || Math.abs(value) > 1e12) return [];
+    values.push(value);
+    if (values.length > GENUI_MAX_CHART_POINTS) return [];
+  }
+  return values.length >= 2 ? values : [];
+}
+
+function makeTableCell(type: string, text: string, rawValue: Object | undefined, rowIndex: number): GenUiCell {
+  const cell: GenUiCell = {
+    type: type, text: clip(text, GENUI_MAX_CELL_TEXT), value: 0, hasValue: false, percent: 0, spark: []
+  };
+  if (type === 'index') {
+    cell.text = String(rowIndex + 1);
+    return cell;
+  }
+  const numeric = readNumber(rawValue, NaN);
+  cell.hasValue = Number.isFinite(numeric);
+  if (cell.hasValue) {
+    cell.value = numeric;
+    cell.percent = Math.max(0, Math.min(100, numeric));
+  }
+  if (type === 'spark') {
+    cell.spark = parseSpark(cell.text);
+    cell.hasValue = false;
+  }
+  return cell;
+}
+
+function tableTotalRow(headers: string[], types: string[], rows: GenUiTableRow[]): GenUiCell[] {
+  const out: GenUiCell[] = [];
+  for (let column = 0; column < headers.length; column++) {
+    if (column === 0) {
+      out.push(makeTableCell('text', '合计 / Total', undefined, 0));
+      continue;
+    }
+    const type = types[column];
+    if (type === 'index' || type === 'spark' || type === 'ring' || type === 'bar') {
+      out.push(makeTableCell('text', '', undefined, 0));
+      continue;
+    }
+    let sum = 0;
+    let ok = rows.length > 0;
+    for (const row of rows) {
+      const cell = row.cells[column];
+      if (!cell.hasValue) {
+        ok = false;
+        break;
+      }
+      sum += cell.value;
+      if (!Number.isFinite(sum) || Math.abs(sum) > 1e12) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) {
+      const text = String(Number(sum.toPrecision(12)));
+      out.push(makeTableCell('num', text, sum, 0));
+    } else {
+      out.push(makeTableCell('text', '', undefined, 0));
+    }
+  }
+  return out;
+}
+
+function parseTable(raw: RawNode): GenUiNode {
+  const columnsValue = present(raw.columns) ? raw.columns : raw.headers;
+  const rowsValue = present(raw.rows) ? raw.rows : raw.data;
+  const columnValues = asArray(columnsValue);
+  const rowValues = asArray(rowsValue);
+  if (!columnValues.length) return unsupportedNode(raw, 'table shape/types');
+  if (columnValues.length > GENUI_MAX_TABLE_COLUMNS || rowValues.length > GENUI_MAX_TABLE_ROWS ||
+    rowValues.length * columnValues.length > GENUI_MAX_TABLE_CELLS) {
+    return unsupportedNode(raw, 'table size limit');
+  }
+  const headers: string[] = [];
+  for (const value of columnValues) headers.push(clip(tableText(value), 120));
+  const allowedTypes = ['text', 'num', 'delta', 'bar', 'badge', 'spark', 'ring', 'index'];
+  const typeValues = asArray(raw.types);
+  const types: string[] = [];
+  for (const value of typeValues) {
+    if (typeof value !== 'string' || !allowedTypes.includes(value)) {
+      return unsupportedNode(raw, 'table shape/types');
+    }
+  }
+  for (let column = 0; column < headers.length; column++) {
+    const value = typeValues[column];
+    types.push(typeof value === 'string' ? value : 'text');
+  }
+  if (asArray(raw.details).length) return unsupportedNode(raw, 'table details');
+  const rows: GenUiTableRow[] = [];
+  for (let rowIndex = 0; rowIndex < rowValues.length; rowIndex++) {
+    const rowValue = rowValues[rowIndex];
+    if (!Array.isArray(rowValue)) return unsupportedNode(raw, 'table shape/types');
+    const values = rowValue as Object[];
+    const cells: GenUiCell[] = [];
+    for (let column = 0; column < headers.length; column++) {
+      const rawCell = column < values.length ? values[column] : undefined;
+      cells.push(makeTableCell(types[column], tableText(rawCell), rawCell, rowIndex));
+    }
+    rows.push({ cells: cells });
+  }
+  const node = newNode('table');
+  node.title = clip(readText(raw.title), 240);
+  node.headers = headers;
+  node.rows = rows;
+  node.total = readFlag(raw.total);
+  node.wrap = readFlag(raw.wrap);
+  node.totalRow = node.total ? tableTotalRow(headers, types, rows) : [];
+  return node;
+}
+
+function parseTabs(raw: RawNode, depth: number, counter: Counter): GenUiNode {
+  const tabsValue = asArray(raw.tabs);
+  if (!tabsValue.length) return unsupportedNode(raw, 'tabs 没有标签页');
+  if (tabsValue.length > GENUI_MAX_TABS) return unsupportedNode(raw, 'tabs size limit');
+  const node = newNode('tabs');
+  node.title = clip(readText(raw.title), 240);
+  for (let index = 0; index < tabsValue.length; index++) {
+    if (counter.overflow) break;
+    counter.count += 1;
+    if (counter.count > GENUI_MAX_NODES) {
+      counter.overflow = true;
+      break;
+    }
+    const value = tabsValue[index];
+    const tab = newNode('tab');
+    if (isRecord(value)) {
+      const entry = value as RawTab;
+      tab.label = clip(readText(entry.label), 120);
+      const content = present(entry.items) ? entry.items : entry.content;
+      tab.items = parseItems(content, depth, counter);
+    }
+    node.items.push(tab);
+  }
+  if (counter.overflow) return unsupportedNode(raw, '组件数量或层级超出上限');
+  if (!node.items.length) return unsupportedNode(raw, 'tabs 没有标签页');
+  return node;
+}
+
+function parseChart(raw: RawNode): GenUiNode {
+  const kind = readText(raw.kind).trim().toLowerCase() || 'bars';
+  if (kind !== 'bars' && kind !== 'line' && kind !== 'donut') {
+    return unsupportedNode(raw, 'chart options');
+  }
+  if (readFlag(raw.stacked) && kind !== 'bars') return unsupportedNode(raw, 'chart options');
+  const seriesValues = asArray(raw.series);
+  const count = seriesValues.length ? seriesValues.length : 1;
+  if (count > GENUI_MAX_CHART_SERIES) return unsupportedNode(raw, 'chart series');
+  if (kind === 'donut' && count !== 1) return unsupportedNode(raw, 'chart series');
+  const paletteValues = asArray(raw.palette);
+  const paletteColors: string[] = [];
+  for (const value of paletteValues) paletteColors.push(safeColor(value));
+  const series: GenUiChartSeries[] = [];
+  let referenceLabels: string[] = [];
+  for (let index = 0; index < count; index++) {
+    let item: RawChartSeries = {};
+    let dataValue: Object | undefined = raw.data;
+    if (seriesValues.length) {
+      if (!isRecord(seriesValues[index])) return unsupportedNode(raw, 'chart series');
+      item = seriesValues[index] as RawChartSeries;
+      dataValue = item.data;
+    }
+    const pointsValue = asArray(dataValue);
+    if (!pointsValue.length || pointsValue.length > GENUI_MAX_CHART_POINTS) {
+      return unsupportedNode(raw, 'chart data');
+    }
+    const points: GenUiChartPoint[] = [];
+    const labels: string[] = [];
+    for (let pointIndex = 0; pointIndex < pointsValue.length; pointIndex++) {
+      if (!isRecord(pointsValue[pointIndex])) return unsupportedNode(raw, 'chart data');
+      const point = pointsValue[pointIndex] as RawChartPoint;
+      if (typeof point.value !== 'number' || !Number.isFinite(point.value) ||
+        Math.abs(point.value) > 1e12) {
+        return unsupportedNode(raw, 'chart data');
+      }
+      const label = clip(readText(point.label), 80);
+      const color = safeColor(point.color) || paletteColors[pointIndex] || '';
+      points.push({ label: label, value: point.value as number, color: color });
+      labels.push(label);
+    }
+    if (index === 0) {
+      referenceLabels = labels;
+    } else if (labels.length !== referenceLabels.length) {
+      return unsupportedNode(raw, 'unaligned series');
+    } else {
+      for (let pointIndex = 0; pointIndex < labels.length; pointIndex++) {
+        if (labels[pointIndex] !== referenceLabels[pointIndex]) {
+          return unsupportedNode(raw, 'unaligned series');
+        }
+      }
+    }
+    const label = seriesValues.length
+      ? clip(readText(item.label), 120)
+      : clip(readText(raw.title), 120);
+    const color = (seriesValues.length ? safeColor(item.color) : '') || paletteColors[index] || '';
+    series.push({ label: label, color: color, points: points });
+  }
+  if (kind === 'donut') {
+    let total = 0;
+    for (const point of series[0].points) {
+      if (point.value < 0) {
+        return unsupportedNode(raw, 'donut requires non-negative values and positive total');
+      }
+      total += point.value;
+    }
+    if (!(total > 0) || !Number.isFinite(total)) {
+      return unsupportedNode(raw, 'donut requires non-negative values and positive total');
+    }
+  }
+  const node = newNode('chart');
+  node.title = clip(readText(raw.title), 240);
+  node.chartKind = kind;
+  node.horizontal = kind === 'bars' && readFlag(raw.horizontal);
+  node.stacked = kind === 'bars' && readFlag(raw.stacked);
+  node.series = series;
+  return node;
+}
+
+/* ------------------------------------------------------------------------- */
+/* 内嵌位图：严格 data URI、base64、魔数、尺寸与像素预算                     */
+/* ------------------------------------------------------------------------- */
+
+function base64Value(code: number): number {
+  if (code >= 65 && code <= 90) return code - 65;
+  if (code >= 97 && code <= 122) return code - 71;
+  if (code >= 48 && code <= 57) return code + 4;
+  if (code === 43) return 62;
+  if (code === 47) return 63;
+  return -1;
+}
+
+/** 严格 base64 解码：拒绝空白、非法字符、非规范补位与不可达补位。 */
+function decodeBase64(text: string): Uint8Array | undefined {
+  if (!text.length || text.length % 4 !== 0) return undefined;
+  const padding = text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0;
+  const size = text.length / 4 * 3 - padding;
+  if (size <= 0) return undefined;
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (let index = 0; index < text.length; index += 4) {
+    const c0 = text.charCodeAt(index);
+    const c1 = text.charCodeAt(index + 1);
+    const c2 = text.charCodeAt(index + 2);
+    const c3 = text.charCodeAt(index + 3);
+    const last = index + 4 === text.length;
+    if (!last && (c2 === 61 || c3 === 61)) return undefined;
+    const a = base64Value(c0);
+    const b = base64Value(c1);
+    const c = c2 === 61 ? 0 : base64Value(c2);
+    const d = c3 === 61 ? 0 : base64Value(c3);
+    if (a < 0 || b < 0 || c < 0 || d < 0) return undefined;
+    if (c2 === 61) {
+      if (c3 !== 61 || (b & 0x0f) !== 0) return undefined;
+    } else if (c3 === 61 && (c & 0x03) !== 0) {
+      return undefined;
+    }
+    bytes[offset++] = (a << 2) | (b >> 4);
+    if (offset < size) bytes[offset++] = ((b & 0x0f) << 4) | (c >> 2);
+    if (offset < size) bytes[offset++] = ((c & 0x03) << 6) | d;
+  }
+  return offset === size ? bytes : undefined;
+}
+
+function readU16BE(bytes: Uint8Array, offset: number): number {
+  if (offset < 0 || offset + 2 > bytes.length) return -1;
+  return bytes[offset] * 256 + bytes[offset + 1];
+}
+
+function readU16LE(bytes: Uint8Array, offset: number): number {
+  if (offset < 0 || offset + 2 > bytes.length) return -1;
+  return bytes[offset + 1] * 256 + bytes[offset];
+}
+
+function readU24LE(bytes: Uint8Array, offset: number): number {
+  if (offset < 0 || offset + 3 > bytes.length) return -1;
+  return bytes[offset] + bytes[offset + 1] * 256 + bytes[offset + 2] * 65536;
+}
+
+function readU32BE(bytes: Uint8Array, offset: number): number {
+  if (offset < 0 || offset + 4 > bytes.length) return -1;
+  return bytes[offset] * 16777216 + bytes[offset + 1] * 65536 + bytes[offset + 2] * 256 + bytes[offset + 3];
+}
+
+function readU32LE(bytes: Uint8Array, offset: number): number {
+  if (offset < 0 || offset + 4 > bytes.length) return -1;
+  return bytes[offset + 3] * 16777216 + bytes[offset + 2] * 65536 + bytes[offset + 1] * 256 + bytes[offset];
+}
+
+function imageMime(bytes: Uint8Array): string {
+  if (bytes.length >= 8 && bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71 &&
+    bytes[4] === 13 && bytes[5] === 10 && bytes[6] === 26 && bytes[7] === 10) {
+    return 'image/png';
+  }
+  if (bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return 'image/jpeg';
+  if (bytes.length >= 6 && bytes[0] === 71 && bytes[1] === 73 && bytes[2] === 70 && bytes[3] === 56 &&
+    (bytes[4] === 55 || bytes[4] === 57) && bytes[5] === 97) return 'image/gif';
+  if (bytes.length >= 12 && bytes[0] === 82 && bytes[1] === 73 && bytes[2] === 70 && bytes[3] === 70 &&
+    bytes[8] === 87 && bytes[9] === 69 && bytes[10] === 66 && bytes[11] === 80) return 'image/webp';
+  return '';
+}
+
+function pngDimensions(bytes: Uint8Array): number[] {
+  if (bytes.length < 45 || bytes[12] !== 73 || bytes[13] !== 72 || bytes[14] !== 68 || bytes[15] !== 82) {
+    return [];
+  }
+  if (readU32BE(bytes, 8) !== 13) return [];
+  const end = bytes.length - 12;
+  if (readU32BE(bytes, end) !== 0 || bytes[end + 4] !== 73 || bytes[end + 5] !== 69 ||
+    bytes[end + 6] !== 78 || bytes[end + 7] !== 68) {
+    return [];
+  }
+  const width = readU32BE(bytes, 16);
+  const height = readU32BE(bytes, 20);
+  return width > 0 && height > 0 ? [width, height] : [];
+}
+
+function jpegDimensions(bytes: Uint8Array): number[] {
+  if (bytes.length < 4 || bytes[bytes.length - 2] !== 255 || bytes[bytes.length - 1] !== 217) {
+    return [];
+  }
+  let offset = 2;
+  while (offset + 4 <= bytes.length) {
+    if (bytes[offset] !== 255) {
+      offset += 1;
+      continue;
+    }
+    while (offset < bytes.length && bytes[offset] === 255) offset += 1;
+    if (offset >= bytes.length) break;
+    const marker = bytes[offset];
+    offset += 1;
+    if (marker === 216 || marker === 217 || marker === 1 || (marker >= 208 && marker <= 215)) continue;
+    if (offset + 2 > bytes.length) break;
+    const length = readU16BE(bytes, offset);
+    if (length < 2 || offset + length > bytes.length) break;
+    if (marker >= 192 && marker <= 207 && marker !== 196 && marker !== 200 && marker !== 204) {
+      if (length < 7) break;
+      const height = readU16BE(bytes, offset + 3);
+      const width = readU16BE(bytes, offset + 5);
+      return width > 0 && height > 0 ? [width, height] : [];
+    }
+    offset += length;
+  }
+  return [];
+}
+
+function gifDimensions(bytes: Uint8Array): number[] {
+  if (bytes.length < 11 || bytes[3] !== 56 || (bytes[4] !== 55 && bytes[4] !== 57) || bytes[5] !== 97) {
+    return [];
+  }
+  if (bytes[bytes.length - 1] !== 59) return [];
+  const width = readU16LE(bytes, 6);
+  const height = readU16LE(bytes, 8);
+  return width > 0 && height > 0 ? [width, height] : [];
+}
+
+function webpDimensions(bytes: Uint8Array): number[] {
+  if (bytes.length < 30) return [];
+  const riffSize = readU32LE(bytes, 4);
+  if (riffSize < 4 || riffSize + 8 > bytes.length) return [];
+  const chunkSize = readU32LE(bytes, 16);
+  if (chunkSize <= 0 || 20 + chunkSize > bytes.length) return [];
+  const chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
+  if (chunk === 'VP8X') {
+    const width = readU24LE(bytes, 24);
+    const height = readU24LE(bytes, 27);
+    return width >= 0 && height >= 0 ? [width + 1, height + 1] : [];
+  }
+  if (chunk === 'VP8 ') {
+    if (bytes[23] !== 157 || bytes[24] !== 1 || bytes[25] !== 42) return [];
+    const width = readU16LE(bytes, 26);
+    const height = readU16LE(bytes, 28);
+    return width > 0 && height > 0 ? [width & 0x3fff, height & 0x3fff] : [];
+  }
+  if (chunk === 'VP8L') {
+    if (bytes[20] !== 47) return [];
+    const bits = readU32LE(bytes, 21);
+    if (bits < 0) return [];
+    const width = (bits & 0x3fff) + 1;
+    const height = ((bits >> 14) & 0x3fff) + 1;
+    return [width, height];
+  }
+  return [];
+}
+
+function imageDimensions(bytes: Uint8Array, mime: string): number[] {
+  if (mime === 'image/png') return pngDimensions(bytes);
+  if (mime === 'image/jpeg') return jpegDimensions(bytes);
+  if (mime === 'image/gif') return gifDimensions(bytes);
+  if (mime === 'image/webp') return webpDimensions(bytes);
+  return [];
+}
+
+function imageFingerprint(bytes: Uint8Array): string {
+  let hash = 0;
+  for (let index = 0; index < bytes.length; index++) {
+    hash = (hash * 31 + bytes[index]) | 0;
+  }
+  return String(hash) + ':' + String(bytes.length);
+}
+
+function inlineImage(src: string): InlineImageResult {
+  const fail = (reason: string): InlineImageResult => ({ ok: false, reason: reason, image: emptyImage() });
+  if (!src || !src.startsWith('data:')) return fail('image src');
+  const comma = src.indexOf(',');
+  if (comma < 0) return fail('image data');
+  const meta = src.slice(5, comma);
+  if (!/^image\/(?:png|jpeg|gif|webp);base64$/.test(meta)) return fail('image src');
+  const declared = meta.slice(0, meta.length - 7);
+  const payload = src.slice(comma + 1);
+  const maxEncoded = Math.ceil(GENUI_MAX_IMAGE_BYTES / 3) * 4;
+  if (!payload.length) return fail('image data');
+  if (payload.length > maxEncoded) return fail('image size');
+  const bytes = decodeBase64(payload);
+  if (!bytes || bytes.length > GENUI_MAX_IMAGE_BYTES) return fail('image data');
+  const detected = imageMime(bytes);
+  if (!detected || detected !== declared) return fail('image data');
+  const dimensions = imageDimensions(bytes, detected);
+  if (dimensions.length !== 2) return fail('image dimensions');
+  const width = dimensions[0];
+  const height = dimensions[1];
+  if (width <= 0 || height <= 0 || width > GENUI_MAX_IMAGE_SIDE || height > GENUI_MAX_IMAGE_SIDE ||
+    width * height > GENUI_MAX_IMAGE_PIXELS) return fail('image dimensions');
+  return {
+    ok: true, reason: '',
+    image: {
+      mediaType: detected, data: payload, width: width, height: height, bytes: bytes.length,
+      fingerprint: imageFingerprint(bytes)
+    }
+  };
+}
+
+function parseImage(raw: RawNode): GenUiNode {
+  const result = inlineImage(readText(raw.src).trim());
+  if (!result.ok) return unsupportedNode(raw, result.reason);
+  const node = newNode('image');
+  node.image = result.image;
+  node.label = clip(readText(raw.alt), 240);
+  node.subtitle = clip(readText(raw.caption), 400);
+  return node;
 }
 
 function parseItems(value: Object | undefined, depth: number, counter: Counter): GenUiNode[] {
@@ -367,6 +965,10 @@ function parseNode(raw: RawNode, depth: number, counter: Counter): GenUiNode {
     node.variant = readText(raw.variant).toLowerCase() === 'ring' ? 'ring' : 'linear';
     return node;
   }
+  if (type === 'table') return parseTable(raw);
+  if (type === 'tabs') return parseTabs(raw, depth, counter);
+  if (type === 'chart') return parseChart(raw);
+  if (type === 'image') return parseImage(raw);
   if (type === 'divider') return newNode('divider');
   if (type === 'spacer') return newNode('spacer');
   if (type === 'code' || type === 'json') {
@@ -375,7 +977,7 @@ function parseNode(raw: RawNode, depth: number, counter: Counter): GenUiNode {
     node.text = clip(typeof content === 'string' ? content : jsonText(content), GENUI_MAX_TEXT);
     return node;
   }
-  // chart/table/tabs/image/button 等首版未覆盖：保留原文，不执行任何动作。
+  // button/compare/diff/file-tree/accordion 等未覆盖：保留原文，不执行任何动作。
   return unsupportedNode(raw, type ? type : '未知组件');
 }
 
