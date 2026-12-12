@@ -25,6 +25,7 @@ export struct HostFilesPage {
   @Prop pickingDirectory: boolean = false;
   @Prop foreground: boolean = true;
   onExit: () => void = () => {};
+  onInbox?: () => void;
   onChooseDirectory: (path: string) => void = () => {};
   @State private directory?: HostDirectory = undefined;
   @State private parents: string[] = [];
@@ -432,20 +433,15 @@ export struct HostFilesPage {
     }
   }
 
-  // 收件箱：鸿蒙端把交付文件展示在会话卡片里，本页只在「交付文件」模式（initialFile）下
-  // 知道收件箱目标，入口打开该交付文件所在目录；普通浏览模式下禁用，不伪造新服务。
-  private inboxAvailable(): boolean {
-    return this.initialFile !== undefined;
-  }
-
-  private inboxDirectory(): string {
+  private deliveryDirectory(): string {
     const path = this.initialFile?.path ?? '';
     const index = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+    if (index === 0 || (index === 2 && /^[A-Za-z]:/.test(path))) return path.slice(0, index + 1);
     return index > 0 ? path.slice(0, index) : '';
   }
 
-  private async openInbox(): Promise<void> {
-    if (!this.inboxAvailable() || this.loading) return;
+  private async openDeliveryDirectory(): Promise<void> {
+    if (!this.initialFile || this.loading || this.downloading || this.exporting) return;
     this.generation++;
     this.reader?.close();
     this.selected = undefined;
@@ -453,7 +449,7 @@ export struct HostFilesPage {
     this.clearPicture();
     this.clearStage();
     this.message = '';
-    await this.openDirectory(this.inboxDirectory(), []);
+    await this.openDirectory(this.deliveryDirectory(), []);
   }
 
   private comparable(path: string): string {
@@ -507,11 +503,14 @@ export struct HostFilesPage {
         onTap: () => this.back() }).id('host_files_back')
       Column() {
         UiPageHead({ title: this.pickingDirectory ? '选择主机目录' : this.initialFile ? '交付文件' : '文件',
-          subtitle: this.pickingDirectory ? '逐级进入主机目录后选用' : '浏览主机文件、预览并下载到设备',
+          subtitle: this.pickingDirectory ? '逐级进入主机目录后选用' :
+            this.onInbox ? '浏览主机文件、预览并下载到设备' : '当前连接未提供文件收件箱',
           viewId: 'host_files' }) {
-          UiChip({ label: '收件箱', viewId: 'host_files_inbox_chip',
-            isEnabled: this.inboxAvailable() && !this.loading,
-            onTap: () => { void this.openInbox(); } }).id('host_files_inbox')
+          if (!this.pickingDirectory) {
+            UiChip({ label: '收件箱', viewId: 'host_files_inbox_chip',
+              isEnabled: !!this.onInbox && !this.downloading && !this.exporting && !this.uploadName && !this.uploadPicker,
+              onTap: () => this.onInbox?.() }).id('host_files_inbox')
+          }
         }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
     }.width('100%').alignItems(VerticalAlign.Center)
@@ -707,7 +706,12 @@ export struct HostFilesPage {
       Text(this.selected.name).fontSize(19).fontWeight(700).fontColor(palette(this.paletteId).ink)
         .id('host_file_name').wordBreak(WordBreak.BREAK_WORD).width('100%')
       if (this.initialFile) {
-        Text('主机上的当前版本').fontSize(13).fontColor(palette(this.paletteId).muted)
+        Row({ space: 8 }) {
+          Text('主机上的当前版本').fontSize(13).fontColor(palette(this.paletteId).muted)
+          UiChip({ label: '打开交付目录', viewId: 'host_file_delivery_directory',
+            isEnabled: !this.loading && !this.downloading && !this.exporting,
+            onTap: () => { void this.openDeliveryDirectory(); } })
+        }.width('100%')
       }
       if (this.selected.size !== undefined || this.preview || this.staged || this.pictureSize !== undefined) {
         Text(fileSizeText(this.selected.size ?? this.preview?.size ?? this.staged?.size ?? this.pictureSize ?? 0))

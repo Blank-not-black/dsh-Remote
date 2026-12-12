@@ -14,7 +14,7 @@ export interface RelayHttpRequest {
 
 const DEFAULT_LIMIT = 5 * 1024 * 1024;
 const MAX_REQUESTS = 16;
-const OUTBOUND_HEADERS = ['Authorization', 'Content-Type', 'X-Dsh-Remote-Client', 'Range', 'If-Range'];
+const OUTBOUND_HEADERS = ['Authorization', 'Content-Type', 'X-Dsh-Remote-Client', 'Range', 'If-Range', 'X-Dsh-Remote-Inbox-Key'];
 
 export class RelayHttp {
   private readonly origin: string;

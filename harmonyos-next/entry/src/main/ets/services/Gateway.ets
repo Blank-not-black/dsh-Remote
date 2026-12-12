@@ -17,6 +17,8 @@ import type { HostEventPosition } from './HostEventResume';
 import { DraftImage, ImageBlock, ImageReference, MAX_VIEW_IMAGE_BYTES, imageBytes, imageReference } from './ChatImageFormat';
 import { ConversationFile, DraftFile, MAX_CHAT_FILE_BYTES } from './ChatFileFormat';
 import { MAX_EXPORT_BYTES } from './SessionZipFormat';
+import { InboxAction, InboxList, InboxTransfer, MAX_INBOX_BYTES, inboxGatewayMessage, matchesInboxDownload,
+  validInboxKey, validInboxTicket, validInboxTransfer } from './FileInbox';
 import { GoalMutation, GoalRef, GoalWire, readGoalRef } from './SessionGoals';
 import { QueueMutation, QueueView, readQueue } from './SessionQueue';
 import { SearchReply, readSearchReply, searchQueryError } from './SessionSearch';
@@ -206,6 +208,7 @@ interface ArchiveReply {
 interface HealthCapabilities {
   operations?: number | boolean;
   wsReplayReady?: number | boolean;
+  fileInbox?: number | boolean;
   sessionContinuation?: number | boolean;
 }
 
@@ -460,6 +463,11 @@ interface Headers {
   Authorization?: string;
   Range?: string;
   'If-Range'?: string;
+  'X-Dsh-Remote-Inbox-Key'?: string;
+}
+
+interface GatewayFailure {
+  error?: string;
 }
 
 interface GatewayResponse {
@@ -590,6 +598,7 @@ export class Gateway {
   private receipts: boolean = false;
   private continuation: boolean = false;
   private replayReady: boolean = false;
+  private fileInboxAvailable: boolean = false;
   private closed: boolean = false;
 
   constructor(connection: Connection) {
@@ -601,6 +610,10 @@ export class Gateway {
 
   get wsReplayReady(): boolean {
     return this.replayReady;
+  }
+
+  get supportsFileInbox(): boolean {
+    return this.fileInboxAvailable;
   }
 
   get supportsOperations(): boolean {
@@ -648,6 +661,10 @@ export class Gateway {
     const headers: Headers = range ? { 'Content-Type': contentType, 'X-Dsh-Remote-Client': 'app',
       Range: 'bytes=' + range.start + '-' + range.end, 'If-Range': range.snapshot.etag } :
       { 'Content-Type': contentType, 'X-Dsh-Remote-Client': 'app' };
+    if (route === '/api/file-inbox' && options.header) {
+      const key = responseHeader(options.header, 'x-dsh-remote-inbox-key');
+      if (validInboxKey(key)) headers['X-Dsh-Remote-Inbox-Key'] = key;
+    }
     if (authenticated) {
       headers.Authorization = 'Bearer ' + this.connection.token;
     }
@@ -887,6 +904,48 @@ export class Gateway {
     return received;
   }
 
+  async fileInbox<T>(key: string, action?: InboxAction): Promise<T> {
+    if (!validInboxKey(key)) throw new GatewayError('收件设备凭据无效。');
+    const response = await this.exchange('/api/file-inbox', { method: action ? http.RequestMethod.POST : http.RequestMethod.GET,
+      extraData: action ? JSON.stringify(action) : undefined, header: { 'X-Dsh-Remote-Inbox-Key': key },
+      expectDataType: http.HttpDataType.STRING, maxLimit: 1024 * 1024, readTimeout: 12000 }, true, undefined, true);
+    const status = response.responseCode;
+    if (status < 200 || status >= 300) {
+      let code: string | undefined;
+      try {
+        code = this.decode<GatewayFailure>(response)?.error;
+      } catch {
+        // Older gateways can return a non-JSON error page.
+      }
+      throw new GatewayError(inboxGatewayMessage(status, code) || '网关无法处理收件箱请求。', status < 500, status, code);
+    }
+    return this.decode<T>(response);
+  }
+
+  async inboxTransfers(key: string): Promise<InboxTransfer[]> {
+    const result = await this.fileInbox<InboxList>(key);
+    if (!Array.isArray(result?.transfers)) throw new GatewayError('无法读取收件箱。');
+    return result.transfers.filter(row => validInboxTransfer(row));
+  }
+
+  async downloadInboxFile(file: InboxTransfer, write: (bytes: ArrayBuffer) => void): Promise<number> {
+    if (!validInboxTicket(file)) throw new GatewayError('收件箱下载凭据无效。');
+    const route = '/fs/inbox-file?id=' + encodeURIComponent(file.id) + '&ticket=' + encodeURIComponent(file.ticket ?? '');
+    let received = 0;
+    await this.streamFile(route, 125000, MAX_INBOX_BYTES, '收件箱文件', headers => {
+      if (!matchesInboxDownload(file.size, responseHeader(headers, 'content-type'),
+        responseHeader(headers, 'content-encoding'), responseHeader(headers, 'content-length'))) {
+        throw new GatewayError('主机返回的文件格式或大小与投递记录不一致。');
+      }
+    }, packet => {
+      if (packet.byteLength > file.size - received) throw new GatewayError('下载内容超过主机声明的文件大小。');
+      write(packet);
+      received += packet.byteLength;
+    });
+    if (received !== file.size) throw new GatewayError('收件箱文件下载不完整。');
+    return received;
+  }
+
   private async streamFile(route: string, deadline: number, limit: number, label: string,
     receiveHeaders: (values: Object) => void, write: (bytes: ArrayBuffer) => void): Promise<void> {
     if (this.closed) throw new GatewayError('已取消下载。');
@@ -910,6 +969,7 @@ export class Gateway {
       let done = false;
       let ended = false;
       let gotHeaders = false;
+      let headerError: GatewayError | undefined;
       let status: number | undefined;
       let timer = -1;
       const finish = (error?: GatewayError): void => {
@@ -928,6 +988,7 @@ export class Gateway {
       const settle = (): void => {
         if (status === undefined) return;
         if (status !== 200) finish(new GatewayError('主机拒绝下载' + label + '。', true, status));
+        else if (headerError) finish(headerError);
         else if (ended) finish(gotHeaders ? undefined : new GatewayError(label + '响应缺少文件信息。'));
       };
       this.streamCancels.add(cancel);
@@ -937,11 +998,12 @@ export class Gateway {
           receiveHeaders(values);
           gotHeaders = true;
         } catch (error) {
-          finish(error instanceof GatewayError ? error : new GatewayError(label + '文件信息无效。'));
+          headerError = error instanceof GatewayError ? error : new GatewayError(label + '文件信息无效。');
+          settle();
         }
       });
       request.on('dataReceive', bytes => {
-        if (done) return;
+        if (done || headerError) return;
         try {
           write(bytes);
         } catch (error) {
@@ -1034,6 +1096,8 @@ export class Gateway {
     this.continuation = continuation === true || continuation === 1;
     const replayReady = health.capabilities?.wsReplayReady;
     this.replayReady = replayReady === true || replayReady === 1;
+    const fileInbox = health.capabilities?.fileInbox;
+    this.fileInboxAvailable = fileInbox === true || fileInbox === 1;
   }
 
   async connectionStatus(): Promise<GatewayStatus> {
