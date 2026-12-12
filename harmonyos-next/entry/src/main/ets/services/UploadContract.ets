@@ -152,7 +152,7 @@ export function uploadErrorText(status: number, code: string = '', message: stri
   const name = code || message;
   if (status === 401 || status === 403) {
     if (name === 'FILE_TRANSFER_NOT_ALLOWED') return '当前中转套餐不允许文件传输，请改用完整档中转或直连。';
-    if (name === 'FILE_QUOTA_ROUTE_REQUIRED') return '主机要求文件传输走独立文件通道，请重新连接后再试。';
+    if (name === 'FILE_QUOTA_ROUTE_REQUIRED') return '主机要求文件传输走独立文件通道，请改用直连或完整档中转。';
     return NOT_ALLOWED;
   }
   if (status === 413) {
