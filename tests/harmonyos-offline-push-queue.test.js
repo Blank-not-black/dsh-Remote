@@ -102,6 +102,31 @@ test('revocation discards queued pushes while a same-token renewal keeps them', 
   }
 })
 
+test('replacing a push token cancels in-flight and queued sends so a fresh alert is not blocked', { timeout: 12000 }, async t => {
+  const { stack, first, api, contents, until, unblock } = await createPushQueue(t)
+  const route = '/api/harmony-push'
+  const announce = id => stack.dsh.broadcast('mux', { type: 'approval/requested', approvalId: id,
+    sessionId: 'secret-session', reason: 'secret reason', arguments: 'secret command' }, id)
+  assert.equal((await api(route, first, 'PUT', { token: 'stale_push_token' })).status, 200)
+  for (let i = 0; i < 4; i++) announce('stale-in-flight-' + i)
+  await until(() => contents().length === 4)
+  announce('stale-queued')
+  await until(async () => {
+    const body = await (await api('/api/events.poll?kind=mux&since=0', first)).json()
+    return body.events.some(row => row.event.rpcId === 'stale-queued')
+  })
+  assert.equal((await api(route, first, 'PUT', { token: 'fresh_push_token' })).status, 200)
+  announce('fresh-approval')
+  await until(() => contents().some(row => row.target.token[0] === 'fresh_push_token'))
+  const rows = contents()
+  assert.equal(rows.length, 5, 'the superseded queued send must be dropped, not delivered')
+  for (const row of rows.slice(0, 4)) assert.deepEqual(row.target.token, ['stale_push_token'])
+  assert.deepEqual(rows[4].target.token, ['fresh_push_token'])
+  unblock()
+  await pause(150)
+  assert.equal(contents().length, 5, 'cancelled sends must not reach the provider later')
+})
+
 test('modern DSH cancellation and logical stream end discard queued pushes; the replacement can deliver', { timeout: 12000 }, async t => {
   const { stack, first, api, contents, until, unblock } = await createPushQueue(t, { modernEvents: true })
   await until(() => stack.dsh.state.eventClientCount === 1)
