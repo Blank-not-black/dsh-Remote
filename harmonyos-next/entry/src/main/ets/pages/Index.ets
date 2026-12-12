@@ -55,10 +55,14 @@ import { MORE_GROUPS, APPEARANCE_ENTRY, PRIMARY_ENTRIES, SIDEBAR_GROUPS, SIDEBAR
   SidebarEntryKey, SidebarGroupDef, SidebarRailDef, SidebarRailKey, moreEntryByKey, moreEntryEnabled }
   from '../services/PrimaryNav';
 import { PENDING_NOTICE_KEY, TASK_NOTICE_KEY, PendingNoticeCheckpoint, PendingNoticeTarget, TaskNoticeTarget,
-  parsePendingNotice, parseTaskNotice, pendingNoticeCheckpoint, recoverPendingNotices,
+  parsePendingNotice, parseTaskNotice, pendingNoticeCheckpoint, pendingNoticeIdentity, recoverPendingNotices,
   requestForPendingNotice } from '../services/PendingNoticeTarget';
 import { RemoteNotices } from '../services/RemoteNotices';
 import { PushReadiness, PushReadinessCheck, pushReadinessText, readPushDevice } from '../services/PushReadiness';
+import { applyBackgroundPolling, backgroundScope, cancelBackgroundNotices, configureBackgroundPolling,
+  markBackgroundVisibility, seedBackgroundPending } from '../services/BackgroundPolling';
+import { BACKGROUND_TIER_CAVEAT, backgroundCheckLabel, backgroundMinutesLabel,
+  backgroundTierHint } from '../services/BackgroundPollingPolicy';
 import { PeakReminderDevice } from '../services/PeakReminderDevice';
 import { PeakReminders, PeakReminderView } from '../services/PeakReminders';
 import { TaskReminders, TaskResult } from '../services/TaskReminders';
@@ -447,6 +451,15 @@ struct Index {
   @State private messageNoticesSaving: boolean = false;
   @State private pushReadiness?: PushReadiness = undefined;
   @State private checkingPushReadiness: boolean = false;
+  // 后台检查：档位、系统登记状态与最近一次成功时间都按「地址 + 令牌」作用域显示。
+  @State private backgroundPollMinutes: number = 0;
+  @State private backgroundPollReady: boolean = false;
+  @State private backgroundPollBusy: boolean = false;
+  @State private backgroundPollRegistered: boolean = false;
+  @State private backgroundPollUnsupported: boolean = false;
+  @State private backgroundPollLastSuccess: number = 0;
+  @State private backgroundPollFeedback: string = '';
+  private backgroundPollSeedSignature: string = '';
   @State private offlinePush?: HarmonyPushRegistration = undefined;
   @State private offlinePushBusy: boolean = false;
   @State private offlinePushFeedback: string = '';
@@ -625,6 +638,7 @@ struct Index {
     void this.restoreAppearance();
     void this.restoreSessionSort();
     void this.restoreSendPreference();
+    void this.refreshBackgroundPolling();
     this.readAppVersion();
     this.receivePairing();
     this.receivePendingNotice();
@@ -659,6 +673,9 @@ struct Index {
   onPageShow(): void {
     this.visible = true;
     this.peakReminders?.setForeground(true);
+    const backgroundContext = this.backgroundContext();
+    if (backgroundContext) markBackgroundVisibility(backgroundContext, true);
+    void this.refreshBackgroundPolling();
     if (this.showNotificationSettings && !this.notificationBusy) void this.refreshNotificationPermission();
     if (this.gateway && this.connected) {
       if (this.visible && (this.showNotificationSettings || this.offlinePush?.expiresAt)) void this.refreshOfflinePush(true);
@@ -674,6 +691,9 @@ struct Index {
   onPageHide(): void {
     if (this.visible && !this.choosingImages && !this.imageTitle && !this.showFiles) this.publishActiveHandoff();
     this.visible = false;
+    const backgroundContext = this.backgroundContext();
+    if (backgroundContext) markBackgroundVisibility(backgroundContext, false);
+    this.seedBackgroundScope();
     this.stopLanSearch();
     this.clearLanReview();
     this.closeVoice();
@@ -951,6 +971,7 @@ struct Index {
 
   private async connectHost(host: HostProfile, preferred: string = host.lastAddress ?? ''): Promise<void> {
     if (this.connecting) return;
+    const previousHostId = this.activeHostId;
     this.stopLanSearch();
     if (!host.token) {
       this.requestSavedCredential(host);
@@ -1033,6 +1054,10 @@ struct Index {
       this.notices?.setPendingPushIdentity(gateway.securePushTransport ? gateway.connection.token : '');
       void this.refreshOfflinePush(true);
       this.peakReminders?.selectHost(saved.id, gateway);
+      // A different host must not inherit the previous host's background notices;
+      // the poller re-registers against the new credentials right away.
+      if (previousHostId && previousHostId !== saved.id) void cancelBackgroundNotices();
+      void this.refreshBackgroundPolling();
       this.openTaskNotice();
       const registry = this.refreshWorkspaceRegistry();
       void this.initializeHandoff(gateway, saved.id, registry);
@@ -1165,6 +1190,10 @@ struct Index {
     this.activeHostId = '';
     this.noticeTarget = undefined;
     this.taskNoticeTarget = undefined;
+    // No active host means the system job can no longer use a credential:
+    // stop it and drop background notices, keeping the saved tier for next time.
+    this.backgroundPollSeedSignature = '';
+    void this.refreshBackgroundPolling();
     this.connecting = true;
     try {
       await this.saveHosts();
@@ -1536,6 +1565,9 @@ struct Index {
       await store.saveMessageNotices(enabled);
       this.messageNotices = enabled;
       this.notices?.setEnabled(enabled);
+      // Turning the reminder toggle off also drops a background notice that is
+      // already in the notification centre; the poller keeps updating its record.
+      if (!enabled) void cancelBackgroundNotices();
     } catch {
       this.notificationFeedback = '设备未能保存通知设置。';
     } finally {
@@ -1576,6 +1608,99 @@ struct Index {
       this.notificationBusy = false;
       this.openTaskNotice();
     }
+  }
+
+  /* 后台检查（WorkScheduler）：档位只允许 0/20/30/60；系统登记失败只提示、不抛错。 */
+
+  private backgroundContext(): common.Context | undefined {
+    try {
+      return this.getUIContext().getHostContext() as common.Context | undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private backgroundPollHost(): HostProfile | undefined {
+    if (!this.activeHostId) return undefined;
+    return this.profiles.find((profile: HostProfile): boolean => profile.id === this.activeHostId &&
+      !!profile.token && profile.addresses.length > 0);
+  }
+
+  private backgroundPollScope(): string {
+    const host = this.backgroundPollHost();
+    return host ? backgroundScope(host.lastAddress ?? host.addresses[0] ?? '', host.token) : '';
+  }
+
+  private async refreshBackgroundPolling(): Promise<void> {
+    const context = this.backgroundContext();
+    if (!context) return;
+    try {
+      const status = await applyBackgroundPolling(context);
+      if (!this.backgroundPollBusy) {
+        this.backgroundPollMinutes = status.minutes;
+        this.backgroundPollRegistered = status.registered;
+        this.backgroundPollUnsupported = status.unsupported;
+        this.backgroundPollLastSuccess = status.lastSuccess;
+        this.backgroundPollFeedback = status.feedback;
+      }
+    } catch {
+      this.backgroundPollFeedback = '无法读取后台检查设置。';
+    } finally {
+      this.backgroundPollReady = true;
+    }
+  }
+
+  private async selectBackgroundPoll(minutes: number): Promise<void> {
+    const context = this.backgroundContext();
+    if (!context || !this.backgroundPollReady || this.backgroundPollBusy) return;
+    if (minutes === this.backgroundPollMinutes) return;
+    this.backgroundPollBusy = true;
+    this.backgroundPollFeedback = '';
+    try {
+      const status = await configureBackgroundPolling(context, minutes);
+      this.backgroundPollMinutes = status.minutes;
+      this.backgroundPollRegistered = status.registered;
+      this.backgroundPollUnsupported = status.unsupported;
+      this.backgroundPollLastSuccess = status.lastSuccess;
+      this.backgroundPollFeedback = status.feedback;
+      if (minutes > 0) this.seedBackgroundScope();
+    } catch {
+      this.backgroundPollFeedback = '设备未能保存后台检查设置。';
+    } finally {
+      this.backgroundPollBusy = false;
+    }
+  }
+
+  /**
+   * Publishes the currently outstanding requests to the background scope so the
+   * foreground and the background poller share one dedupe set. Writes only when
+   * the identity set changed.
+   */
+  private seedBackgroundScope(): void {
+    const context = this.backgroundContext();
+    const scope = this.backgroundPollScope();
+    if (!context || !scope || this.backgroundPollMinutes <= 0) return;
+    const identities = this.pendingRequests.map((item: PendingRequest): string => pendingNoticeIdentity(item)).sort();
+    const signature = scope + '|' + identities.join(',');
+    if (signature === this.backgroundPollSeedSignature) return;
+    this.backgroundPollSeedSignature = signature;
+    try {
+      seedBackgroundPending(context, scope, this.pendingRequests);
+    } catch {
+      this.backgroundPollSeedSignature = '';
+    }
+  }
+
+  private backgroundPollOptionId(minutes: number): string {
+    return minutes === 0 ? 'background_poll_off' : 'background_poll_' + minutes;
+  }
+
+  private backgroundPollOptionLabel(minutes: number): string {
+    return minutes === 0 ? '关闭' : minutes + ' 分钟';
+  }
+
+  private backgroundPollChecked(): string {
+    return backgroundCheckLabel(this.backgroundPollLastSuccess, Date.now());
   }
 
   private applyLanDiscovery(view: LanDiscoveryView): void {
@@ -4273,6 +4398,7 @@ struct Index {
       frame?.payload?.type === 'session/subscribed' ||
         (frame?.payload?.type === 'session/event' && !!frame.payload.event && !isAssistantChunk(frame.payload.event.type))));
     this.queueEventReads(reloadHistory, reloadSessions);
+    if (this.backgroundPollMinutes > 0) this.seedBackgroundScope();
   }
 
   private applyHost(batch: EventBatch): void {
@@ -5627,6 +5753,58 @@ struct Index {
           onTap: () => {} }) {
           UiChip({ label: '系统设置', viewId: 'notification_system_chip', isEnabled: !this.notificationBusy,
             onTap: () => { void this.changeNotificationPermission(true); } }).id('system_notification_settings')
+        }
+      }
+      UiGroupHead({ title: '后台检查', viewId: 'notification_background' })
+      UiGroup({ viewId: 'notification_background_group' }) {
+        UiRow({ controlId: 'background_poll', title: '后台检查',
+          description: backgroundTierHint(this.backgroundPollMinutes, this.connected,
+            this.notificationAllowed === true),
+          symbol: 'clock', first: true, onTap: () => {} }) {
+          UiChip({ label: backgroundMinutesLabel(this.backgroundPollMinutes),
+            viewId: 'notification_background_current', isEnabled: false,
+            onTap: () => {} }).id('background_poll_current')
+        }
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+          UiChip({ label: this.backgroundPollOptionLabel(0), viewId: this.backgroundPollOptionId(0),
+            current: this.backgroundPollMinutes === 0,
+            isEnabled: this.backgroundPollReady && !this.backgroundPollBusy,
+            onTap: () => { void this.selectBackgroundPoll(0); } }).id('background_poll_off')
+            .margin({ right: 8, bottom: 8 })
+          UiChip({ label: this.backgroundPollOptionLabel(20), viewId: this.backgroundPollOptionId(20),
+            current: this.backgroundPollMinutes === 20,
+            isEnabled: this.backgroundPollReady && !this.backgroundPollBusy,
+            onTap: () => { void this.selectBackgroundPoll(20); } }).id('background_poll_20')
+            .margin({ right: 8, bottom: 8 })
+          UiChip({ label: this.backgroundPollOptionLabel(30), viewId: this.backgroundPollOptionId(30),
+            current: this.backgroundPollMinutes === 30,
+            isEnabled: this.backgroundPollReady && !this.backgroundPollBusy,
+            onTap: () => { void this.selectBackgroundPoll(30); } }).id('background_poll_30')
+            .margin({ right: 8, bottom: 8 })
+          UiChip({ label: this.backgroundPollOptionLabel(60), viewId: this.backgroundPollOptionId(60),
+            current: this.backgroundPollMinutes === 60,
+            isEnabled: this.backgroundPollReady && !this.backgroundPollBusy,
+            onTap: () => { void this.selectBackgroundPoll(60); } }).id('background_poll_60')
+            .margin({ right: 8, bottom: 8 })
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, bottom: 4 })
+        Text('上次后台检查：' + this.backgroundPollChecked())
+          .id('background_poll_checked').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+          .width('100%').padding({ left: 14, right: 14, bottom: 4 })
+        if (this.backgroundPollMinutes > 0 && !this.backgroundPollRegistered &&
+          !this.backgroundPollUnsupported && this.connected) {
+          Text('系统尚未确认后台任务登记。')
+            .id('background_poll_unregistered').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+            .width('100%').padding({ left: 14, right: 14, bottom: 4 })
+        }
+        Text(BACKGROUND_TIER_CAVEAT)
+          .id('background_poll_limit').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+          .width('100%').padding({ left: 14, right: 14, bottom: 10 })
+        if (this.backgroundPollFeedback) {
+          Text(this.backgroundPollFeedback)
+            .id('background_poll_feedback').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+            .width('100%').padding({ left: 14, right: 14, bottom: 10 })
         }
       }
       if (this.connected) {

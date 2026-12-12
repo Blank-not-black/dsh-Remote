@@ -42,6 +42,14 @@
           }
         ]
       }
+    ],
+    "extensionAbilities": [
+      {
+        "name": "BackgroundPollingAbility",
+        "srcEntry": "./ets/entryability/BackgroundPollingAbility.ets",
+        "type": "workScheduler",
+        "exported": false
+      }
     ]
   }
 }

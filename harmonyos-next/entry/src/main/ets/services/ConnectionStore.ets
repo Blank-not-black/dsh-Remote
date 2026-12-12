@@ -88,9 +88,11 @@ export function newHost(pairing: Pairing): HostProfile {
 }
 
 export class ConnectionStore {
-  private readonly context: common.UIAbilityContext;
+  // Only Preferences (a Context capability) is used here, so the UI ability and
+  // the WorkScheduler extension can share one host-reading implementation.
+  private readonly context: common.Context;
 
-  constructor(context: common.UIAbilityContext) {
+  constructor(context: common.Context) {
     this.context = context;
   }
 

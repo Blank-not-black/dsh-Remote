@@ -181,10 +181,10 @@ test('Index.ets renders three entries for phone and wide layouts and routes file
   assert.equal(count(page, 'controlId: entry.controlId'), 2, '更多/设置行都经 UiRow 透传 control id')
   // 更多页与设置面板每组一个分组标题/容器；连接页（未连接时的首页）另有 4 个分组标题、
   // 3 张分组容器（局域网/配对/手动连接），两个配对复核各 1 张信息容器；
-  // 通知与后台页（v8 重排）再按通知 / 离线推送 / 峰谷提醒加 3 组与 6 行。
-  assert.equal(count(page, 'UiGroupHead('), 9, '更多/设置 + 连接页四段 + 通知页三组')
-  assert.equal(count(page, 'UiGroup({'), 10, '更多/设置 + 连接页三张 + 两张复核信息容器 + 通知页三张')
-  assert.equal(count(page, 'UiRow({'), 13, '更多页动态行 + 外观行 + 设置面板动态行 +「+」sheet 四行 + 通知页六行')
+  // 通知与后台页（v8 重排）再按通知 / 后台检查 / 离线推送 / 峰谷提醒加 4 组与 7 行。
+  assert.equal(count(page, 'UiGroupHead('), 10, '更多/设置 + 连接页四段 + 通知页四组')
+  assert.equal(count(page, 'UiGroup({'), 11, '更多/设置 + 连接页三张 + 两张复核信息容器 + 通知页四张')
+  assert.equal(count(page, 'UiRow({'), 14, '更多页动态行 + 外观行 + 设置面板动态行 +「+」sheet 四行 + 通知页七行')
   for (const legacy of ['open_usage', 'open_plugins', 'open_community', 'open_app_about',
     'open_workspace_manager', 'open_host_schedule', 'open_notification_settings']) {
     assert.equal(count(page, `.id('${legacy}')`), 0, `${legacy} moved into 更多; ids stay in PrimaryNav.ets`)

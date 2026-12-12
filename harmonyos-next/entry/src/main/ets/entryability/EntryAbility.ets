@@ -3,12 +3,26 @@ import { ThemeControl, window } from '@kit.ArkUI';
 import { PAIRING_LINK_KEY } from '../services/ConnectionStore';
 import { PALETTE_KEY, appearanceTheme } from '../services/Appearance';
 import { AppearanceStore } from '../services/AppearanceStore';
+import { markBackgroundVisibility } from '../services/BackgroundPolling';
 import { PENDING_NOTICE_ACTION, PENDING_NOTICE_KEY, PENDING_NOTICE_PARAM, TASK_NOTICE_ACTION, TASK_NOTICE_KEY,
   parsePendingNotice, parseTaskNotice } from '../services/PendingNoticeTarget';
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want): void {
     this.receiveLink(want);
+  }
+
+  /**
+   * Window-level foreground/background marks. `pages/Index.ets` also marks page
+   * show/hide; both write the same visibility file, so the background extension
+   * sees the freshest state whichever callback fires last.
+   */
+  onForeground(): void {
+    markBackgroundVisibility(this.context, true);
+  }
+
+  onBackground(): void {
+    markBackgroundVisibility(this.context, false);
   }
 
   onNewWant(want: Want): void {

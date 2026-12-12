@@ -323,6 +323,7 @@ export interface PollPage {
   reset?: boolean;
   truncated?: boolean;
   baseline?: LiveFrame[];
+  pending?: LiveFrame[];
   events: PollEvent[];
 }
 
@@ -1551,8 +1552,14 @@ export class Gateway {
       .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
   }
 
-  poll(kind: EventChannel, since: number, epoch: string, wait: number): Promise<PollPage> {
-    const route = '/api/events.poll?kind=' + kind + '&wait=' + wait + '&since=' + since + '&epoch=' + encodeURIComponent(epoch);
+  /**
+   * Incremental event poll. `pending = true` adds the gateway's narrow replay of
+   * still-pending approval/question requests (`pending=1`); older gateways ignore
+   * the unknown query parameter, so the response shape stays backward compatible.
+   */
+  poll(kind: EventChannel, since: number, epoch: string, wait: number, pending: boolean = false): Promise<PollPage> {
+    const route = '/api/events.poll?kind=' + kind + '&wait=' + wait + '&since=' + since + '&epoch=' +
+      encodeURIComponent(epoch) + (pending ? '&pending=1' : '');
     return this.request<PollPage>(route, http.RequestMethod.GET, undefined, wait + 7000);
   }
 

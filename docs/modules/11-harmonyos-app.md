@@ -57,6 +57,7 @@
 | `services/HostEventResume.ets`、`services/TaskCheckpointStore.ets` | 验证 host 事件位置，保存当前主机的任务恢复点并补收任务状态 |
 | `services/Interactions.ets` | 待处理帧的申请、撤销和基线恢复 |
 | `services/RemoteNotices.ets`、`services/PendingNoticeTarget.ets` | 系统通知授权、发布与撤销，以及点击后定位当前主机的请求或会话 |
+| `services/BackgroundPolling.ets`、`services/BackgroundPollingPolicy.ets`、`entryability/BackgroundPollingAbility.ets` | 系统 WorkScheduler 后台检查：关闭/20/30/60 分钟四档、按「地址 + 令牌」作用域保存游标、仍待处理请求与最近成功时间、前台宽限与 Push Kit 去重、通用通知与清理；纯逻辑部分由 Node 测试执行 |
 | `services/TaskReminders.ets` | 按主机运行状态记录任务周期并合并结果事件 |
 | `services/PlanHistory.ets` | 从会话记录合并历史计划及主机结果 |
 | `services/PlanMode.ets` | 合并主机的计划模式状态，并核对同一次斜杠命令的回执 |
@@ -232,6 +233,16 @@ HarmonyOS 7 无窗口模拟器已通过直连网关验证了纯附件消息、�
 冷启动联调终止了隔离应用进程，并在此期间结束主机任务。应用重开第一次连接失败，随后重试同一主机仍能补收一次通知。点击通知打开了原会话。另验证了冷启动的长轮询回退、缺失事件时重新同步、后续任务仍能提醒，以及显式断开后清除恢复点。
 
 无窗口模拟器已验证空闲和重放保持静默、连接前已开始的任务可提醒、同一轮的结果更新、点击跳转，以及待处理审批通知仍能正常打开。联调确认通知跳转未提交主机操作。
+
+「通知提醒」页新增「后台检查」分组，只有关闭 / 20 / 30 / 60 分钟四档（`background_poll_off`、`background_poll_20/30/60`），当前档位用选中态 chip 表示，并显示「上次后台检查：…」或「还没有记录」。设置写入本机 Preferences，重启、回到前台或重新连接后按当前主机重新应用。档位、系统登记状态（`obtainAllWorks`）、设备是否支持 `SystemCapability.ResourceSchedule.WorkScheduler`、以及最近成功时间都来自同一状态读取，页面同时说明系统后台调度不保证准点、省电或应用被停止时会跳过，不把「已登记」当成「常驻」。
+
+后台检查由系统 WorkScheduler 的持久化重复任务（`BACKGROUND_POLL_ID = 7125`，扩展 `BackgroundPollingAbility`，`module.json5` 中 `type: workScheduler`、`exported: false`）驱动。每次唤醒只执行一次 `wait = 0` 的 mux/host 轮询（mux 带网关既有的 `pending=1` 取得仍待处理审批/提问快照），完成后调用 `stopWork(work, false)` 释放任务；系统约两分钟上限触发的 `onWorkStop` 会取消在途请求。后台不建立长连接、不发应用层心跳、不伪装常驻。
+
+通知默认不含正文：新增审批或提问只显示通用标题与「打开 DSH Remote 查看请求」，点击目标携带主机、会话、审批/提问标识，可打开对应请求；任务结束、目标完成或执行错误只显示结果类型。以下情况不发布提醒：应用在前台或离开前台不足两分钟（宽限期内不打扰）、消息通知开关关闭、系统未允许通知、同一请求已经由前台或 Push Kit 提醒过；Push Kit 注册仍在有效期内时抑制审批/提问提醒（任务结果不在推送覆盖范围）。待处理清空或推送接管后撤销后台提醒。
+
+去重按「地址 + 令牌」的 SHA-256 作用域隔离。前台在待处理集合变化与退到后台时，把当前仍待处理的请求身份写入该作用域；后台运行用 `pending=1` 快照与之比较，同一请求在持续待处理期间只提醒一次，处理消失后再次出现按新增处理，身份上限 512。后台运行同时刷新前台冷启动补收检查点，避免重新打开应用时再次提醒同一请求。切换主机、修改令牌或删除并重新配对后作用域不同，A 主机的游标、待处理集合和最近检查时间不会被 B 主机沿用；切换主机时会撤销上一主机的后台通知。关闭功能、断开连接、没有可用主机或系统不支持时停止系统任务并撤销后台通知，档位偏好保留以便恢复。
+
+设备不支持 WorkScheduler 或 `startWork` 抛错时页面给出明确提示（不影响前台使用，不崩溃），间隔偏好仍会保存但不假装已在后台运行。本轮只完成 Node 回归测试与 `hvigorw assembleHap` 构建，真机/无窗口模拟器上的实际唤醒频率、省电策略、后台通知展示与点击跳转尚未验收。
 
 主机发来的计划审阅会显示在待处理列表和所属会话。可展开 Markdown 正文，按主机指定的选项批准或附上意见继续完善。审阅决定通过同一请求的 `/api/respond` 提交。计划审阅和普通提问同批到达时，可以组合为一份回答。主机撤销请求后，处理按钮会随之移除。会话中的「历史计划」根据已加载的记录显示正文和主机结果，仅供查看。
 
@@ -430,7 +441,9 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 
 `tests/harmonyos-file-upload-contract.test.js` 用 `stripTypeScriptTypes` 在 Node 中加载 `services/UploadContract.ets`（该文件不含 `@kit` 依赖），覆盖健康字段解析（正整数、缺失回退、0/负数/浮点/字符串拒绝、基础档 5,000,000、直连 29,999,999、文件页 2 GiB 回退）、聊天与文件页预检的 5,000,000/5,000,001 边界、4 MiB/1 MiB 分片规划与 offsets、空文件与 `partialSize === size` 只发 finish、聊天上传五项 query 与 32 位 hex uploadId、`finish=1&sha256` 唯一性、0 字节帧的 octet-stream 头与 `Content-Length: 0`、403/413/429/503 错误码文案与未知状态保留；同时静态核对 `Gateway.ets` 解析两个健康字段、`uploadChunk`/`uploadChatFileChunk` 即使空分片也显式带二进制头，以及 `FileUpload`/`ChatFileUpload`/`Index.ets` 的预检接线。测试不替代真实中转与真机联调。
 
-最新关于页更新下载改动已通过 `hvigorw assembleHap --mode module -p module=entry@default -p product=default --no-daemon`（BUILD SUCCESSFUL，产物未签名）；真机/模拟器的真实下载、系统保存、覆盖安装与签名校验仍未验收。2026-10-02/03 及更早构建与实机记录见历史。后续需要重测手机/平板布局、A→B→A、改令牌、重试确认、后台、通知、相机/ASR权限、大文件与深色。
+`tests/harmonyos-background-polling.test.js` 在 Node 中擦除类型后执行 `services/BackgroundPollingPolicy.ets`，覆盖四档白名单、检查点损坏/作用域不匹配回退、epoch 变化/truncated/reset 不可续用、新增待处理去重与 512 上限、前台宽限与推送/通知开关对提醒的抑制、最近检查时间只接受安全整数，并用源码断言核对 `module.json5` 的 `workScheduler` 扩展、四个档位 id、`markBackgroundVisibility` 调用点、`stopWork(work, false)` 和网关既有 `pending=1` 参数；不执行真实 WorkScheduler、文件 IO 与 ArkUI 渲染。
+
+本轮三项改动均已通过 `hvigorw assembleHap --mode module -p module=entry@default -p product=default --no-daemon`（BUILD SUCCESSFUL，产物未签名）；真机/模拟器的真实下载与系统保存、WorkScheduler 实际唤醒与后台通知、真实基础档/完整档中转上传仍未验收。2026-10-02/03 及更早构建与实机记录见历史。后续需要重测手机/平板布局、A→B→A、改令牌、重试确认、后台、通知、相机/ASR权限、大文件与深色。
 
 ## 9. 修改前检查清单
 
@@ -458,6 +471,7 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 
 - 设置文件打开入口（`settings.openDocument`，请求主机打开配置文件）未移植。
 - 鸿蒙更新下载的真实 GitHub Release 资产、系统文件选择器保存、HAP 覆盖安装与签名校验未联调；当前只有 mock HTTP 测试与未签名 HAP 构建检查，完整安装仍受系统侧载/签名授权约束。HAP 下载未接 `dataTransfer` 长时任务，退到后台可能被系统中断（页面显示失败，可重试）。
+- 系统 WorkScheduler 后台检查只做到「编译 + Node 策略测试」：真实唤醒间隔、省电/低电量跳过、应用被强制停止后的行为、后台通知的实际展示与点击冷启动，均需真机或模拟器逐项验收。系统不保证准点，若事件缓冲在两次检查之间被截断，任务结果提醒会按 `reset/truncated` 规则静默，而审批/提问仍由 `pending=1` 快照保证。
 - 侧载代理提醒、后台长时任务和新 API 设备兼容需逐机验证。
 - 上传容量与错误文案本轮只按主线契约做 Node 单元测试和 HAP 构建：未接入真实基础档/完整档中转、真实 DSH 主机和真机验证 5,000,000 边界、0 字节 finish 的线上 `Content-Length`、加密中转外层头以及上传路径的 403/413/429 错误体映射；文件页 2 GiB 回退按 `gateway.js` 的 `FS_MAX_UPLOAD` 默认值理解，主机自定义 `DSH_REMOTE_FS_MAX_UPLOAD` 时以健康字段为准。
 - 工程版本与根项目分离，未来 HAP 发布策略需另行定义。
