@@ -10,6 +10,7 @@ import type { Connection } from '../services/ConnectionStore';
 import { LanDiscovery } from '../services/LanDiscovery';
 import type { LanDiscoveryView } from '../services/LanDiscovery';
 import type { LanDiscoveryHost } from '../services/LanDiscoveryProtocol';
+import { LanPairing, LanPairingError } from '../services/LanPairing';
 import { ConnectionStatusPage } from '../components/ConnectionStatusPage';
 import { UsageStatsPage } from '../components/UsageStatsPage';
 import { InsightsPage } from '../components/InsightsPage';
@@ -299,7 +300,11 @@ struct Index {
   @State private showPairingInput: boolean = false;
   @State private lanView: LanDiscoveryView = { phase: 'idle', error: '', hosts: [] };
   @State private lanVisible: boolean = false;
-  @State private lanNotice: string = '';
+  @State private lanHost?: LanDiscoveryHost = undefined;
+  @State private lanCode: string = '';
+  @State private lanPairingBusy: boolean = false;
+  @State private lanPairingError: string = '';
+  @State private lanReviewHost?: LanDiscoveryHost = undefined;
   @State private scanning: boolean = false;
   @State private selectingRelay: boolean = false;
   @State private relayReview?: RelayPairingReview = undefined;
@@ -508,6 +513,7 @@ struct Index {
   private store?: ConnectionStore;
   private appearanceStore?: AppearanceStore;
   private lanDiscovery?: LanDiscovery;
+  private lanPairingAttempt?: LanPairing;
   private notices?: RemoteNotices;
   private readonly pushReadinessCheck: PushReadinessCheck = new PushReadinessCheck();
   private pendingNoticeSnapshot?: PendingNoticeCheckpoint;
@@ -626,7 +632,8 @@ struct Index {
   aboutToDisappear(): void {
     this.closeVoice();
     this.pairingRevision++;
-    this.lanDiscovery?.stop();
+    this.stopLanSearch();
+    this.clearLanReview();
     this.peakReminders?.release();
     this.connectionGeneration++;
     this.handoffGeneration++;
@@ -665,6 +672,7 @@ struct Index {
     if (this.visible && !this.choosingImages && !this.imageTitle && !this.showFiles) this.publishActiveHandoff();
     this.visible = false;
     this.stopLanSearch();
+    this.clearLanReview();
     this.closeVoice();
     this.peakReminders?.setForeground(false);
     this.heldSendMode = undefined;
@@ -704,6 +712,10 @@ struct Index {
     }
     if (this.pairing) {
       this.cancelPairing();
+      return true;
+    }
+    if (this.lanVisible || this.lanHost) {
+      this.stopLanSearch();
       return true;
     }
     if (this.statusConnection) {
@@ -919,6 +931,7 @@ struct Index {
 
   private async connect(): Promise<void> {
     if (this.connecting || this.readingHosts) return;
+    this.stopLanSearch();
     this.errorText = '';
     try {
       const connection = createConnection(this.address, this.token);
@@ -1169,6 +1182,7 @@ struct Index {
       this.errorText = '此地址需要加密中转。请选择已配对的主机，或重新导入配对文件。';
       return;
     }
+    this.stopLanSearch();
     this.statusProfileId = host.id;
     this.statusConnection = { address: address, token: host.token, relayPairing: host.relayPairing };
   }
@@ -1182,6 +1196,7 @@ struct Index {
         this.errorText = '此地址需要加密中转。请选择已配对的主机，或重新导入配对文件。';
         return;
       }
+      this.stopLanSearch();
       this.statusProfileId = '';
       this.statusConnection = connection;
     } catch (error) {
@@ -1557,25 +1572,76 @@ struct Index {
   }
 
   private startLanSearch(): void {
-    if (this.connecting || this.readingHosts) return;
+    if (!this.visible || !this.canImportPairing()) return;
+    this.stopLanSearch();
     this.errorText = '';
-    this.lanNotice = '';
     this.lanVisible = true;
     this.lanDiscovery?.start();
   }
 
   private stopLanSearch(): void {
-    this.lanDiscovery?.stop();
-    if (!this.lanVisible && this.lanView.phase === 'idle') return;
+    const attempt = this.lanPairingAttempt;
+    this.lanPairingAttempt = undefined;
+    attempt?.cancel();
+    this.lanPairingBusy = false;
+    this.lanCode = '';
+    this.lanHost = undefined;
+    this.lanPairingError = '';
     this.lanVisible = false;
-    this.lanNotice = '';
-    this.lanView = { phase: 'idle', error: '', hosts: [] };
+    this.lanDiscovery?.stop();
   }
 
-  private pickLanHost(host: LanDiscoveryHost): void {
-    this.address = host.server;
+  private pickLanHost(id: string): void {
+    if (!this.visible || !this.lanVisible || !this.canImportPairing()) return;
+    const host = this.lanView.hosts.find(candidate => candidate.id === id);
+    if (!host) return;
+    this.stopLanSearch();
     this.errorText = '';
-    this.lanNotice = '已填入「' + host.name + '」的地址；请确认访问令牌后点「连接主机」。';
+    this.lanHost = host;
+  }
+
+  private fillLanAddress(): void {
+    const host = this.lanHost;
+    if (!host || this.lanPairingBusy) return;
+    if (this.address !== host.server) this.token = '';
+    this.address = host.server;
+    this.stopLanSearch();
+  }
+
+  private async pairLanHost(): Promise<void> {
+    const host = this.lanHost;
+    const code = this.lanCode;
+    if (!host || !code.trim() || !this.visible || !this.canImportPairing() || this.lanPairingAttempt) return;
+    const attempt = new LanPairing();
+    this.lanPairingAttempt = attempt;
+    this.lanPairingBusy = true;
+    this.lanPairingError = '';
+    this.lanCode = '';
+    try {
+      const pairing = await attempt.pair(host, code);
+      if (this.lanPairingAttempt !== attempt || !this.visible || !this.canImportPairing()) return;
+      this.stopLanSearch();
+      this.errorText = '';
+      this.pairingInput = '';
+      this.showPairingInput = false;
+      this.lanReviewHost = host;
+      this.pairing = pairing;
+    } catch (error) {
+      if (this.lanPairingAttempt === attempt) {
+        this.lanPairingError = error instanceof LanPairingError ? error.message : '局域网配对失败，请检查网络后重试。';
+      }
+    } finally {
+      if (this.lanPairingAttempt === attempt) {
+        this.lanPairingAttempt = undefined;
+        this.lanPairingBusy = false;
+      }
+    }
+  }
+
+  private clearLanReview(): void {
+    if (!this.lanReviewHost) return;
+    this.lanReviewHost = undefined;
+    this.pairing = undefined;
   }
 
   private lanStatus(): string {
@@ -1598,7 +1664,9 @@ struct Index {
 
   private reviewPairing(link: string): void {
     try {
-      this.pairing = parsePairingLink(link);
+      const pairing = parsePairingLink(link);
+      this.lanReviewHost = undefined;
+      this.pairing = pairing;
       this.stopLanSearch();
       this.pairingRevision++;
       this.closeVoice();
@@ -1644,6 +1712,11 @@ struct Index {
   private async confirmPairing(): Promise<void> {
     const pairing = this.pairing;
     if (!pairing || this.connecting || this.readingHosts) return;
+    if (this.lanReviewHost) {
+      await this.connectHost(this.profileFor(pairing, true), pairing.addresses[0]);
+      if (this.pairing === pairing && this.connected) this.clearLanReview();
+      return;
+    }
     this.pairing = undefined;
     this.token = '';
     this.address = '';
@@ -1652,6 +1725,8 @@ struct Index {
   }
 
   private cancelPairing(): void {
+    if (this.lanReviewHost && this.connecting) return;
+    this.lanReviewHost = undefined;
     this.pairing = undefined;
     this.errorText = '';
   }
@@ -4923,7 +4998,7 @@ struct Index {
   @Builder
   private setupField(label: string, controlId: string, placeholder: string, focusKey: string,
     value: () => string, secret: boolean, passwordIcon: boolean, editable: () => boolean,
-    onChange: (next: string) => void) {
+    onChange: (next: string) => void, maxLength: number = 16384) {
     Column({ space: 6 }) {
       Text(label)
         .fontSize(FONT.meta)
@@ -4935,7 +5010,7 @@ struct Index {
         .type(secret ? InputType.Password : InputType.Normal)
         .showPasswordIcon(passwordIcon)
         .enableAutoFill(false)
-        .maxLength(16384)
+        .maxLength(maxLength)
         .height(CONTROL_HEIGHT.input)
         .padding({ left: SPACE.md, right: SPACE.md })
         .fontSize(FONT.title)
@@ -5047,7 +5122,7 @@ struct Index {
     .alignItems(HorizontalAlign.Start)
   }
 
-  // 局域网发现：搜索一行 + 状态文字 + 主机行（名称/地址/延迟 + 填入地址），行间 1px 分隔。
+  // 局域网发现：主机行展示名称、地址及延迟，选择后进入配对码表单。
   @Builder
   private lanHostRow(host: LanDiscoveryHost, index: number) {
     Row({ space: SPACE.sm }) {
@@ -5072,8 +5147,8 @@ struct Index {
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
-      this.setupSecondary(() => '填入地址', 'fill_lan_host_' + host.id, () => !this.connecting,
-        () => this.pickLanHost(host))
+      this.setupSecondary(() => '输入配对码', 'select_lan_host_' + host.id, () => this.canImportPairing(),
+        () => this.pickLanHost(host.id))
     }
     .width('100%')
     .padding({ top: index === 0 ? 0 : 10 })
@@ -5090,8 +5165,7 @@ struct Index {
           Row({ space: SPACE.sm }) {
             this.setupSecondary(() => this.lanView.phase === 'searching' ? '正在搜索…' :
               (this.lanView.phase === 'done' || this.lanView.phase === 'error' ? '重新搜索' : '搜索同一 Wi-Fi 下的电脑'),
-              'search_lan_hosts', () => !this.connecting && !this.readingHosts &&
-                (!this.lanVisible || this.lanView.phase === 'done' || this.lanView.phase === 'error'),
+              'search_lan_hosts', () => this.canImportPairing() && !this.lanPairingBusy && this.lanView.phase !== 'searching',
               () => this.startLanSearch())
             if (this.lanVisible) {
               this.setupSecondary(() => '停止搜索', 'stop_lan_search', () => true, () => this.stopLanSearch())
@@ -5110,14 +5184,8 @@ struct Index {
               this.lanHostRow(host, index)
             }, (host: LanDiscoveryHost) => host.id)
           }
-          if (this.lanNotice !== '') {
-            Text(this.lanNotice)
-              .id('lan_search_notice')
-              .fontSize(FONT.meta)
-              .fontColor(palette(this.paletteId).accentText)
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width('100%')
+          if (this.lanHost) {
+            this.lanCodeForm()
           }
           Text('搜索约 6 秒，只使用当前 Wi-Fi 的 IPv4 子网广播；不会自动连接，也可继续扫码或手动填写。')
             .fontSize(FONT.meta)
@@ -5130,6 +5198,34 @@ struct Index {
         .alignItems(HorizontalAlign.Start)
         .padding(SPACE.lg)
       }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private lanCodeForm() {
+    Column({ space: SPACE.sm }) {
+      Text(this.lanHost?.name ?? '')
+        .fontSize(FONT.title).fontWeight(600).fontColor(palette(this.paletteId).ink)
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+      Text(this.lanHost?.server ?? '')
+        .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
+      this.setupField('电脑上显示的 20 位配对码', 'lan_pairing_code', 'XXXX-XXXX-XXXX-XXXX-XXXX', 'lanCode',
+        () => this.lanCode, true, false, () => !this.lanPairingBusy,
+        (value: string) => { if (!this.lanPairingBusy) this.lanCode = value; }, 24)
+      if (this.lanPairingError) {
+        Text(this.lanPairingError)
+          .id('lan_pairing_error').fontSize(FONT.meta).fontColor(palette(this.paletteId).error).width('100%')
+      }
+      Row({ space: SPACE.sm }) {
+        this.setupGhost(() => '取消', 'cancel_lan_pairing', () => true, () => this.stopLanSearch())
+        this.setupPrimary(() => this.lanPairingBusy ? '正在验证…' : '验证配对码', 'verify_lan_pairing',
+          () => !this.lanPairingBusy && this.canImportPairing() && !!this.lanCode.trim(),
+          () => { void this.pairLanHost(); })
+      }
+      .width('100%')
+      this.setupSecondary(() => '填入地址', 'fill_lan_host', () => !this.lanPairingBusy, () => this.fillLanAddress())
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
@@ -5231,7 +5327,7 @@ struct Index {
         subtitleSize: 13, viewId: 'setup' }) {
         Column() {
           UiIconButton({ symbol: 'info_circle', viewId: 'setup_about', isEnabled: !this.connecting,
-            onTap: () => { this.showAbout = true; } })
+            onTap: () => { this.stopLanSearch(); this.showAbout = true; } })
         }
         .id('open_app_about_setup')
         .accessibilityText('关于')
@@ -5254,13 +5350,20 @@ struct Index {
   @Builder
   private pairingReview() {
     Column({ space: SPACE.xl }) {
-      UiPageHead({ title: '配对主机', subtitle: '确认这些地址来自你的 DSH Remote 主机管理页；连接时优先尝试第一个地址。',
+      UiPageHead({ title: '配对主机', subtitle: this.lanReviewHost ? '配对码已验证，请确认电脑和网关地址。' :
+        '确认这些地址来自你的 DSH Remote 主机管理页；连接时优先尝试第一个地址。',
         subtitleSize: 13, viewId: 'pairing_review_page' })
         .id('pairing_review')
       this.alert()
       UiGroup({ viewId: 'pairing_review_addresses' }) {
         Column({ space: 10 }) {
-          Text('地址（按优先级）').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).maxLines(1)
+          if (this.lanReviewHost) {
+            Text(this.lanReviewHost.name)
+              .fontSize(FONT.title).fontWeight(600).fontColor(palette(this.paletteId).ink)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          }
+          Text(this.lanReviewHost ? '网关地址' : '地址（按优先级）')
+            .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).maxLines(1)
           ForEach(this.pairing?.addresses ?? [], (address: string, index: number) => {
             Text(address)
               .fontSize(FONT.body)
@@ -5282,8 +5385,8 @@ struct Index {
         .padding(SPACE.lg)
       }
       Row({ space: SPACE.sm }) {
-        this.setupGhost(() => '取消', 'cancel_pairing_review', () => true, () => this.cancelPairing())
-        this.setupPrimary(() => '确认并连接', 'confirm_pairing',
+        this.setupGhost(() => '取消', 'cancel_pairing_review', () => !this.connecting, () => this.cancelPairing())
+        this.setupPrimary(() => this.connecting ? '正在连接…' : '确认并连接', 'confirm_pairing',
           () => !this.connecting && !this.readingHosts, () => { void this.confirmPairing(); })
       }
       .width('100%')
