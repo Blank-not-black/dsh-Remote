@@ -2,7 +2,6 @@
 
 const assert = require('node:assert/strict')
 const { spawn } = require('node:child_process')
-const { once } = require('node:events')
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const http = require('node:http')
@@ -15,6 +14,91 @@ const GATEWAY = path.join(ROOT, 'gateway.js')
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 const DEFAULT_TOKEN = 'realistic-user-flow-test-token'
 const TEST_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl9sAAAAASUVORK5CYII='
+const HEALTH_TIMEOUT_MS = 7000
+const HEALTH_PROBE_TIMEOUT_MS = 500
+const PORT_ATTEMPTS = 3
+const CHILD_STOP_TIMEOUT_MS = 2000
+const SERVER_CLOSE_TIMEOUT_MS = 2000
+
+function delay(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+function childExited(child) {
+  return !child || child.exitCode !== null || child.signalCode !== null
+}
+
+function waitForChildExit(child, timeoutMs) {
+  if (childExited(child)) return Promise.resolve(true)
+  return new Promise(resolve => {
+    let settled = false
+    const done = value => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      child.removeListener('exit', onExit)
+      resolve(value)
+    }
+    const onExit = () => done(true)
+    const timer = setTimeout(() => done(childExited(child)), timeoutMs)
+    child.once('exit', onExit)
+  })
+}
+
+function waitForChildStreams(child, timeoutMs) {
+  const streams = [child?.stdout, child?.stderr].filter(stream => stream && !stream.destroyed && !stream.closed)
+  if (!streams.length) return Promise.resolve()
+  return new Promise(resolve => {
+    let remaining = streams.length
+    let settled = false
+    const done = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(done, timeoutMs)
+    for (const stream of streams) stream.once('close', () => { if (--remaining === 0) done() })
+  })
+}
+
+// Always reap the child and drop its pipes so a failed startup cannot keep the
+// test runner alive. Windows maps both signals to TerminateProcess.
+async function terminateChild(child) {
+  if (!child) return
+  if (!childExited(child)) {
+    try { child.kill('SIGTERM') } catch {}
+    if (!(await waitForChildExit(child, CHILD_STOP_TIMEOUT_MS))) {
+      try { child.kill('SIGKILL') } catch {}
+      await waitForChildExit(child, CHILD_STOP_TIMEOUT_MS)
+    }
+  }
+  // Let the final buffered stderr lines drain into logs() before dropping pipes.
+  await waitForChildStreams(child, 200)
+  try { child.stdout?.destroy() } catch {}
+  try { child.stderr?.destroy() } catch {}
+}
+
+// Bounded close: destroy tracked sockets first, then wait for close() without
+// letting a stuck keep-alive connection hang the whole test process.
+function closeServer(server, sockets = []) {
+  return new Promise(resolve => {
+    if (!server) return resolve()
+    let settled = false
+    const done = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(done, SERVER_CLOSE_TIMEOUT_MS)
+    for (const socket of sockets) {
+      try { socket.destroy() } catch {}
+    }
+    try { server.closeAllConnections?.() } catch {}
+    try { server.close(done) } catch { done() }
+  })
+}
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -266,10 +350,16 @@ async function createDshServer(port, tmpRoot, records, options = {}) {
     socket.write(encodeWsJson({ rpcId: `${kind}-baseline`, payload }))
   })
 
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(port, '127.0.0.1', resolve)
-  })
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(port, '127.0.0.1', resolve)
+    })
+  } catch (err) {
+    for (const group of Object.values(sockets)) for (const socket of group) socket.destroy()
+    await closeServer(server)
+    throw err
+  }
   const boundPort = server.address().port
   return {
     port: boundPort,
@@ -300,8 +390,15 @@ async function createDshServer(port, tmpRoot, records, options = {}) {
       await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(boundPort,'127.0.0.1',resolve)})
     },
     async close() {
-      for (const group of Object.values(sockets)) for (const socket of group) socket.destroy()
-      await new Promise(resolve => server.close(resolve))
+      const all = []
+      for (const group of Object.values(sockets)) {
+        for (const socket of group) all.push(socket)
+        group.clear()
+      }
+      for (const socket of all) {
+        try { socket.destroy() } catch {}
+      }
+      await closeServer(server)
     },
   }
 }
@@ -320,12 +417,21 @@ async function createFeedbackCollector(port, records) {
   await new Promise((resolve, reject) => {
     server.once('error', reject)
     server.listen(port, '127.0.0.1', resolve)
+  }).catch(async err => {
+    await closeServer(server)
+    throw err
   })
-  return { port: server.address().port, close: () => new Promise(resolve => server.close(resolve)) }
+  return { port: server.address().port, close: () => closeServer(server) }
 }
 
 async function createMobileUiProxy(port, gatewayPort, dsh, records) {
   const indexHtml = fs.readFileSync(path.join(ROOT, 'public', 'index.html'))
+  const proxySockets = new Set()
+  const track = socket => {
+    proxySockets.add(socket)
+    socket.once('close', () => proxySockets.delete(socket))
+    return socket
+  }
   const server = http.createServer((req, res) => {
     if (req.url === '/__test__/records' && req.method === 'GET') return json(res, 200, records)
     if (req.url === '/__test__/approval' && req.method === 'POST') {
@@ -348,113 +454,232 @@ async function createMobileUiProxy(port, gatewayPort, dsh, records) {
       upstreamRes.pipe(res)
     })
     upstream.on('error', err => json(res, 502, { error: err.message }))
+    upstream.once('socket', track)
     req.pipe(upstream)
   })
+  server.on('connection', track)
   server.on('upgrade', (req, socket, head) => {
-    const upstream = net.connect(gatewayPort, '127.0.0.1', () => {
+    const upstream = track(net.connect(gatewayPort, '127.0.0.1', () => {
       let raw = `${req.method} ${req.url} HTTP/${req.httpVersion}\r\n`
       for (let i = 0; i < req.rawHeaders.length; i += 2) raw += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`
       upstream.write(raw + '\r\n')
       if (head.length) upstream.write(head)
       socket.pipe(upstream).pipe(socket)
-    })
+    }))
     upstream.on('error', () => socket.destroy())
     socket.on('error', () => upstream.destroy())
   })
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(port, '127.0.0.1', resolve)
-  })
-  return { port: server.address().port, close: () => new Promise(resolve => server.close(resolve)) }
-}
-
-async function waitFor(check, timeoutMs, failure) {
-  const deadline = Date.now() + timeoutMs
-  let lastError
-  while (Date.now() < deadline) {
-    try {
-      const value = await check()
-      if (value) return value
-    } catch (err) { lastError = err }
-    await new Promise(resolve => setTimeout(resolve, 50))
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(port, '127.0.0.1', resolve)
+    })
+  } catch (err) {
+    await closeServer(server, proxySockets)
+    throw err
   }
-  throw new Error(`${failure}${lastError ? `: ${lastError.message}` : ''}`)
+  return { port: server.address().port, close: () => closeServer(server, proxySockets) }
 }
 
 async function createRealisticStack(options = {}) {
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-remote-realistic-'))
   const token = options.token || DEFAULT_TOKEN
-  const gatewayPort = await getFreePort()
   const records = { requests: [], prompts: [], responses: [], feedback: [] }
-  fs.mkdirSync(path.join(tmpRoot, 'project-one'), { recursive: true })
-  fs.mkdirSync(path.join(tmpRoot, 'nested', 'a-very-long-workspace-path', 'project-two'), { recursive: true })
-  fs.writeFileSync(path.join(tmpRoot, 'sample.txt'), '真实文件下载内容')
-  fs.writeFileSync(path.join(tmpRoot, 'sample.md'), '# 真实预览\n\n**Markdown** 内容')
-  const announcementsFile = path.join(tmpRoot, 'announcements.json')
-  fs.writeFileSync(announcementsFile, JSON.stringify({ items: [{
-    id: 'test-next-update', title: '下一步更新投票', content: '请选择优先方向。',
-    poll: { id: 'test-roadmap-poll', question: '你更希望优先改进什么？', options: [
-      { id: 'stability', label: '连接稳定性' }, { id: 'files', label: '文件能力' },
-    ] },
-  }] }))
-  const dsh = await createDshServer(0, tmpRoot, records, options)
-  const feedback = options.publicFeedback || options.feedbackUrl ? null : await createFeedbackCollector(0, records)
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-remote-realistic-'))
+  let dsh = null
+  let feedback = null
+  let mobileProxy = null
+  let gateway = null
+  let gatewayPort = 0
   let logs = ''
-  const env = {
-    ...process.env,
-    HOME: tmpRoot,
-    USERPROFILE: tmpRoot,
-    DSH_HOME: tmpRoot,
-    PORT: String(gatewayPort),
-    HOST: '127.0.0.1',
-    TOKEN: token,
-    TOKEN_FILE: path.join(tmpRoot, 'token'),
-    DSH_REMOTE_DEVICE_KEYS: path.join(tmpRoot, 'device-keys.json'),
-    DSH_REMOTE_HARMONY_PUSH_CONFIG: '',
-    DSH_UPSTREAM: `http://127.0.0.1:${dsh.port}`,
-    DSH_REMOTE_FS_ROOT: tmpRoot,
-    DSH_REMOTE_NOTES: path.join(tmpRoot, 'notes.json'),
-    DSH_REMOTE_WORKBENCH: path.join(tmpRoot, 'workbench.json'),
-    DSH_REMOTE_HANDOFF: path.join(tmpRoot, 'handoff.json'),
-    DSH_REMOTE_ANNOUNCEMENTS_FILE: announcementsFile,
-    DSH_REMOTE_ANNOUNCEMENTS_URL: '',
-    DSH_REMOTE_DSH_SERVICE: 'invalid realistic test service',
-    GATEWAY_WS_UPGRADE_TIMEOUT_MS: '1000',
-    GATEWAY_UPSTREAM_TIMEOUT_MS: '1000',
-    GATEWAY_WS_PING_MS: '1000',
-    GATEWAY_WS_PONG_TIMEOUT_MS: '3000',
-    UPDATE_CHECK_URL: 'http://127.0.0.1:1/update',
-    UPDATE_INTERVAL_MS: '3600000',
-    UPDATE_PROXY: '',
-    HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', NO_PROXY: '*',
-    ...options.gatewayEnvironment?.(tmpRoot),
-  }
-  delete env.NODE_USE_ENV_PROXY
-  if (options.feedbackUrl) env.DSH_REMOTE_FEEDBACK_URL = options.feedbackUrl
-  else if (feedback) env.DSH_REMOTE_FEEDBACK_URL = `http://127.0.0.1:${feedback.port}/submit`
-  else delete env.DSH_REMOTE_FEEDBACK_URL
-  delete env.http_proxy
-  delete env.https_proxy
-  delete env.all_proxy
-  const capture = chunk => { logs = (logs + chunk.toString()).slice(-12000) }
-  const launchGateway = () => {
-    const child=spawn(process.execPath,[...(options.gatewayNodeArgs ?? []), GATEWAY],{cwd:ROOT,env,windowsHide:true,stdio:['ignore','pipe','pipe']})
-    child.stdout.on('data',capture);child.stderr.on('data',capture)
-    return child
-  }
-  let gateway=launchGateway()
-  const waitForGateway = () => waitFor(async () => {
-    // A replacement uses the same origin: do not retain sockets to the old PID.
-    const res = await fetch(`http://127.0.0.1:${gatewayPort}/health`, { headers: { connection: 'close' }, signal: AbortSignal.timeout(500) })
-    if (!res.ok) return false
-    const health = await res.json()
-    return health.pid === gateway.pid && health.upstreamOk
-      && (options.waitForEvents === false || health.events?.mux?.connected && health.events?.host?.connected)
-  }, 7000, `gateway failed to become healthy\n${logs}`)
-  await waitForGateway()
-  const mobileProxy = await createMobileUiProxy(0, gatewayPort, dsh, records)
-
+  let lastHealth = 'none'
+  let spawnError = null
+  let startGateway = null
   let stopped = false
+  let stopping = null
+
+  // Diagnostics must stay bounded and must never echo the fixture token or the
+  // complete child log (the log is intentionally captured for stack.logs()).
+  const redact = value => {
+    let text = String(value ?? '')
+    if (token) text = text.split(token).join('[token]')
+    text = text.replace(/(Bearer\s+)[^\s,;]+/gi, '$1[token]')
+    text = text.replace(/([?&]token=)[^&\s]+/gi, '$1[token]')
+    text = text.replace(/(["']?(?:token|TOKEN|authorization)["']?\s*[:=]\s*["']?)[^\s,"'}]+/g, '$1[token]')
+    return text
+  }
+  const bounded = (value, max = 400) => {
+    const text = redact(value).replace(/\s+/g, ' ').trim()
+    return text.length > max ? '…' + text.slice(-max) : text
+  }
+  // A cleanup failure must be visible without replacing the original setup error.
+  const attachCleanupFailure = (error, cleanupError) => {
+    try {
+      error.cleanupError = cleanupError
+      error.message = `${error.message}\ncleanup failed: ${bounded(cleanupError?.message || cleanupError, 300)}`
+    } catch {}
+    return error
+  }
+
+  const stop = () => {
+    if (stopping) return stopping
+    stopped = true
+    stopping = (async () => {
+      await terminateChild(gateway)
+      gateway = null
+      const closers = []
+      if (dsh) closers.push(Promise.resolve().then(() => dsh.close()).catch(() => {}))
+      if (feedback) closers.push(Promise.resolve().then(() => feedback.close()).catch(() => {}))
+      if (mobileProxy) closers.push(Promise.resolve().then(() => mobileProxy.close()).catch(() => {}))
+      await Promise.all(closers)
+      // Windows can briefly hold files (AV/indexer); retry and surface real failures.
+      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    })()
+    return stopping
+  }
+
+  try {
+    fs.mkdirSync(path.join(tmpRoot, 'project-one'), { recursive: true })
+    fs.mkdirSync(path.join(tmpRoot, 'nested', 'a-very-long-workspace-path', 'project-two'), { recursive: true })
+    fs.writeFileSync(path.join(tmpRoot, 'sample.txt'), '真实文件下载内容')
+    fs.writeFileSync(path.join(tmpRoot, 'sample.md'), '# 真实预览\n\n**Markdown** 内容')
+    const announcementsFile = path.join(tmpRoot, 'announcements.json')
+    fs.writeFileSync(announcementsFile, JSON.stringify({ items: [{
+      id: 'test-next-update', title: '下一步更新投票', content: '请选择优先方向。',
+      poll: { id: 'test-roadmap-poll', question: '你更希望优先改进什么？', options: [
+        { id: 'stability', label: '连接稳定性' }, { id: 'files', label: '文件能力' },
+      ] },
+    }] }))
+    dsh = await createDshServer(0, tmpRoot, records, options)
+    feedback = options.publicFeedback || options.feedbackUrl ? null : await createFeedbackCollector(0, records)
+    gatewayPort = await getFreePort()
+    const env = {
+      ...process.env,
+      HOME: tmpRoot,
+      USERPROFILE: tmpRoot,
+      DSH_HOME: tmpRoot,
+      HOST: '127.0.0.1',
+      TOKEN: token,
+      TOKEN_FILE: path.join(tmpRoot, 'token'),
+      DSH_REMOTE_DEVICE_KEYS: path.join(tmpRoot, 'device-keys.json'),
+      DSH_REMOTE_HARMONY_PUSH_CONFIG: '',
+      DSH_UPSTREAM: `http://127.0.0.1:${dsh.port}`,
+      DSH_REMOTE_FS_ROOT: tmpRoot,
+      DSH_REMOTE_NOTES: path.join(tmpRoot, 'notes.json'),
+      DSH_REMOTE_WORKBENCH: path.join(tmpRoot, 'workbench.json'),
+      DSH_REMOTE_HANDOFF: path.join(tmpRoot, 'handoff.json'),
+      DSH_REMOTE_ANNOUNCEMENTS_FILE: announcementsFile,
+      DSH_REMOTE_ANNOUNCEMENTS_URL: '',
+      DSH_REMOTE_DSH_SERVICE: 'invalid realistic test service',
+      GATEWAY_WS_UPGRADE_TIMEOUT_MS: '1000',
+      GATEWAY_UPSTREAM_TIMEOUT_MS: '1000',
+      GATEWAY_WS_PING_MS: '1000',
+      GATEWAY_WS_PONG_TIMEOUT_MS: '3000',
+      UPDATE_CHECK_URL: 'http://127.0.0.1:1/update',
+      UPDATE_INTERVAL_MS: '3600000',
+      UPDATE_PROXY: '',
+      HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', NO_PROXY: '*',
+      ...options.gatewayEnvironment?.(tmpRoot),
+    }
+    delete env.NODE_USE_ENV_PROXY
+    if (options.feedbackUrl) env.DSH_REMOTE_FEEDBACK_URL = options.feedbackUrl
+    else if (feedback) env.DSH_REMOTE_FEEDBACK_URL = `http://127.0.0.1:${feedback.port}/submit`
+    else delete env.DSH_REMOTE_FEEDBACK_URL
+    delete env.http_proxy
+    delete env.https_proxy
+    delete env.all_proxy
+    const capture = chunk => { logs = (logs + chunk.toString()).slice(-12000) }
+    const launchGateway = () => {
+      lastHealth = 'none'
+      spawnError = null
+      const child = spawn(process.execPath, [...(options.gatewayNodeArgs ?? []), GATEWAY], {
+        cwd: ROOT, env: { ...env, PORT: String(gatewayPort) }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+      })
+      child.stdout.on('data', capture)
+      child.stderr.on('data', capture)
+      child.once('error', error => { spawnError = error })
+      return child
+    }
+    // Only the gateway's documented EADDRINUSE exit code (78) triggers a retry.
+    const isPortConflict = child => child?.exitCode === 78
+    const gatewayFailure = (child, reason) => {
+      const exitCode = child && Number.isInteger(child.exitCode) ? child.exitCode : null
+      const signal = child?.signalCode || null
+      const lines = ['gateway failed to become healthy', `port=${gatewayPort}`]
+      if (child?.pid) lines.push(`pid=${child.pid}`)
+      lines.push(`exitCode=${exitCode === null ? 'running' : exitCode}`)
+      if (signal) lines.push(`signal=${signal}`)
+      if (reason) lines.push(`reason=${reason}`)
+      lines.push(`lastHealth=${bounded(lastHealth, 300) || 'none'}`)
+      if (spawnError) lines.push(`spawnError=${bounded(spawnError.code || spawnError.message, 160)}`)
+      const error = new Error(lines.join('\n'))
+      error.exitCode = exitCode
+      error.port = gatewayPort
+      return error
+    }
+    const waitForGatewayAttempt = async child => {
+      const startedAt = Date.now()
+      while (Date.now() - startedAt < HEALTH_TIMEOUT_MS) {
+        if (spawnError) return { reason: 'spawn-error' }
+        if (childExited(child)) {
+          await waitForChildStreams(child, 100)
+          return { reason: isPortConflict(child) ? 'port-conflict' : 'exited' }
+        }
+        const remaining = HEALTH_TIMEOUT_MS - (Date.now() - startedAt)
+        try {
+          const res = await fetch(`http://127.0.0.1:${gatewayPort}/health`, {
+            headers: { connection: 'close' },
+            signal: AbortSignal.timeout(Math.max(50, Math.min(HEALTH_PROBE_TIMEOUT_MS, remaining))),
+          })
+          if (!res.ok) lastHealth = `http-${res.status}`
+          else {
+            const health = await res.json().catch(() => null)
+            if (!health) lastHealth = 'invalid-json'
+            else {
+              lastHealth = `ok=${!!health.ok} pid=${health.pid} upstreamOk=${!!health.upstreamOk} mux=${!!health.events?.mux?.connected} host=${!!health.events?.host?.connected}`
+              if (health.pid === child.pid && health.upstreamOk
+                && (options.waitForEvents === false || (health.events?.mux?.connected && health.events?.host?.connected))) {
+                return { ok: true }
+              }
+            }
+          }
+        } catch (err) {
+          lastHealth = `probe-error ${err?.name || 'Error'}: ${String(err?.message || err).slice(0, 160)}`
+        }
+        if (childExited(child)) continue
+        await delay(Math.min(50, Math.max(1, HEALTH_TIMEOUT_MS - (Date.now() - startedAt))))
+      }
+      if (childExited(child)) {
+        await waitForChildStreams(child, 100)
+        return { reason: isPortConflict(child) ? 'port-conflict' : 'exited' }
+      }
+      return { reason: 'timeout' }
+    }
+    startGateway = async ({ allowPortRetry }) => {
+      const attempts = allowPortRetry ? PORT_ATTEMPTS : 1
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        gateway = launchGateway()
+        const result = await waitForGatewayAttempt(gateway)
+        if (result.ok) return gateway
+        if (result.reason === 'port-conflict' && attempt < attempts) {
+          // A stale free-port probe is the one failure worth retrying: clean up
+          // the failed child, pick a fresh port, and keep the same services.
+          await terminateChild(gateway)
+          gateway = null
+          gatewayPort = await getFreePort()
+          continue
+        }
+        throw gatewayFailure(gateway, result.reason)
+      }
+      throw gatewayFailure(gateway, 'timeout')
+    }
+
+    await startGateway({ allowPortRetry: true })
+    mobileProxy = await createMobileUiProxy(0, gatewayPort, dsh, records)
+  } catch (error) {
+    try { await stop() } catch (cleanupError) { attachCleanupFailure(error, cleanupError) }
+    throw error
+  }
+
   return {
     base: `http://127.0.0.1:${gatewayPort}`,
     mobileBase: `http://127.0.0.1:${mobileProxy.port}`,
@@ -464,23 +689,20 @@ async function createRealisticStack(options = {}) {
     dsh,
     logs: () => logs,
     async restartGateway() {
-      if(stopped)throw Error('Test stack is stopped')
-      const previous=gateway
-      if(previous.exitCode===null)previous.kill('SIGTERM')
-      if(previous.exitCode===null)await once(previous,'exit')
-      gateway=launchGateway()
-      await waitForGateway()
-      return gateway.pid
+      if (stopped) throw new Error('Test stack is stopped')
+      await terminateChild(gateway)
+      gateway = null
+      try {
+        // A replacement owns the same origin; never drift to a new port.
+        await startGateway({ allowPortRetry: false })
+        return gateway.pid
+      } catch (error) {
+        try { await stop() } catch (cleanupError) { attachCleanupFailure(error, cleanupError) }
+        throw error
+      }
     },
     async stop() {
-      if (stopped) return
-      stopped = true
-      if (gateway.exitCode === null) gateway.kill('SIGTERM')
-      await Promise.race([once(gateway, 'exit').catch(() => {}), new Promise(resolve => setTimeout(resolve, 2000))])
-      await dsh.close()
-      await feedback?.close()
-      await mobileProxy.close()
-      fs.rmSync(tmpRoot, { recursive: true, force: true })
+      await stop()
     },
   }
 }
@@ -495,12 +717,12 @@ if (require.main === module) {
       if (closing) return
       closing = true
       await stack.stop()
-      process.exit(0)
+      process.exitCode = 0
     }
     process.on('SIGINT', close)
     process.on('SIGTERM', close)
   }).catch((err) => {
     console.error(err)
-    process.exit(1)
+    process.exitCode = 1
   })
 }
