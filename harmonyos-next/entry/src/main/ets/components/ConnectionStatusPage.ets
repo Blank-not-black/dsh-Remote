@@ -6,6 +6,7 @@ import { Gateway, GatewayError } from '../services/Gateway';
 import { ClientEventStatus, CredentialStatus, GatewayStatus, collectorLabel, connectionSummary,
   credentialLabel, eventStatusLabel, failedGateway, gatewayLabel, upstreamLabel } from '../services/GatewayStatus';
 import { copyDeviceText } from '../services/Clipboard';
+import type { HistoryCacheStore } from '../services/HistoryCacheStore';
 import { scanCacheUsage } from '../services/CacheUsage';
 import { PushReadiness, readPushDevice } from '../services/PushReadiness';
 import type { DiagnosticCategory, DiagnosticChannel, DiagnosticEntry } from '../services/Diagnostics';
@@ -40,7 +41,7 @@ export struct ConnectionStatusPage {
   private versionText: string = '';
   private fingerprint: string = '';
   private cacheDir: string = '';
-  private filesDir: string = '';
+  historyCache?: HistoryCacheStore;
   private cacheBytes: number = 0;
   private cacheEntries: number = 0;
   private cacheAvailable: boolean = false;
@@ -86,11 +87,9 @@ export struct ConnectionStatusPage {
       if (context) {
         const ability = context as common.UIAbilityContext;
         this.cacheDir = ability.cacheDir;
-        this.filesDir = ability.filesDir;
       }
     } catch (_error) {
       this.cacheDir = '';
-      this.filesDir = '';
     }
     await this.collectCache();
     await this.collectNotifications();
@@ -98,10 +97,10 @@ export struct ConnectionStatusPage {
   }
 
   private async collectCache(): Promise<void> {
-    if (!this.cacheDir || !this.filesDir) return;
+    if (!this.cacheDir) return;
     const started = Date.now();
     try {
-      const snapshot = await scanCacheUsage(this.cacheDir, this.filesDir);
+      const snapshot = await scanCacheUsage(this.cacheDir, this.historyCache);
       this.cacheBytes = snapshot.bytes;
       this.cacheEntries = snapshot.entries;
       this.cacheAvailable = true;

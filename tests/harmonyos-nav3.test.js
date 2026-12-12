@@ -30,6 +30,27 @@ const createSidebarPage = Function('return ' + stripTypeScriptTypes(`class Sideb
   ${sidebarMethods}
 }`))
 
+test('inbox back keeps the current directory and delivery target, leaving Files resets the inbox', () => {
+  const back = page.slice(page.indexOf('  onBackPress(): boolean {'), page.indexOf('\n  }', page.indexOf('  onBackPress(): boolean {')) + 4)
+  const Back = Function('return ' + stripTypeScriptTypes('class Back { ' + back + ' }'))()
+  const target = { path: '/work/a.txt' }
+  const ui = navPage({ primaryTab: 'files', filesPath: '/work', deliveredFile: target,
+    showFiles: true, showFileInbox: true, filesBack: 3 })
+  assert.equal(Back.prototype.onBackPress.call(ui), true)
+  assert.equal(ui.showFileInbox, false)
+  assert.equal(ui.filesBack, 3)
+  assert.equal(ui.filesPath, '/work')
+  assert.equal(ui.deliveredFile, target)
+  assert.deepEqual(ui.calls, [])
+  assert.equal(Back.prototype.onBackPress.call(ui), true)
+  assert.equal(ui.filesBack, 4)
+  ui.showFileInbox = true
+  ui.selectPrimaryTab('more')
+  assert.equal(ui.showFileInbox, false)
+  ui.selectPrimaryTab('files')
+  assert.equal(ui.showFileInbox, false)
+})
+
 function entry(key) {
   const found = nav.moreEntryByKey(key)
   assert.ok(found, `missing more entry ${key}`)

@@ -658,12 +658,13 @@ export class Gateway {
     }
     const explicitType = options.header ? responseHeader(options.header, 'content-type') : '';
     const contentType = explicitType || (options.extraData instanceof ArrayBuffer ? 'application/octet-stream' : 'application/json');
-    const headers: Headers = range ? { 'Content-Type': contentType, 'X-Dsh-Remote-Client': 'app',
+    let headers: Headers = range ? { 'Content-Type': contentType, 'X-Dsh-Remote-Client': 'app',
       Range: 'bytes=' + range.start + '-' + range.end, 'If-Range': range.snapshot.etag } :
       { 'Content-Type': contentType, 'X-Dsh-Remote-Client': 'app' };
     if (route === '/api/file-inbox' && options.header) {
       const key = responseHeader(options.header, 'x-dsh-remote-inbox-key');
-      if (validInboxKey(key)) headers['X-Dsh-Remote-Inbox-Key'] = key;
+      if (!validInboxKey(key)) throw new GatewayError('收件设备凭据无效。');
+      headers = { 'Content-Type': contentType, 'X-Dsh-Remote-Client': 'app', 'X-Dsh-Remote-Inbox-Key': key };
     }
     if (authenticated) {
       headers.Authorization = 'Bearer ' + this.connection.token;

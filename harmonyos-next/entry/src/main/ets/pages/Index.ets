@@ -39,6 +39,7 @@ import { QueueFeed, QueueObservation, QueueRisk, queueBusy, queueIsOlder, readQu
 import { GoalMutation, GoalObservation, GoalProjection, GoalRef, GoalWire, GoalWrite, canChangeGoal,
   goalOutcomeMatches, newerGoal, readGoal } from '../services/SessionGoals';
 import { MarkdownView } from '../components/MarkdownView';
+import { FileInboxPage } from '../components/FileInboxPage';
 import { HostFilesPage } from '../components/HostFilesPage';
 import { WorkspaceManagementPage } from '../components/WorkspaceManagementPage';
 import { WorkspaceIntent, WorkspaceWrite, planWorkspace, workspaceConfirmed } from '../services/WorkspaceChanges';
@@ -463,6 +464,7 @@ struct Index {
   @State private showPlanHistory: boolean = false;
   @State private selectedPlanSeq: number = -1;
   @State private showFiles: boolean = false;
+  @State private showFileInbox: boolean = false;
   // 0.8 三入口：会话 / 文件 / 更多。showFiles 保留为「文件入口处于前台」的既有判据。
   @State private primaryTab: PrimaryEntry = 'sessions';
   // 会话页左侧抽屉侧栏：sidebarOpen 控制挂载，shift/shade 供 animateTo 驱动滑入与遮罩淡入。
@@ -763,6 +765,10 @@ struct Index {
       return true;
     }
     if (this.showFiles) {
+      if (this.showFileInbox) {
+        this.showFileInbox = false;
+        return true;
+      }
       // 文件入口：先交给主机文件页逐级返回，已在根目录时它会回调 closeFiles 回到会话。
       if (this.gateway) this.filesBack++;
       else this.selectPrimaryTab('sessions');
@@ -1064,6 +1070,7 @@ struct Index {
     this.handoff = undefined;
     this.handoffOpening = false;
     this.handoffNotice = '';
+    this.showFileInbox = false;
     this.showFiles = false;
     this.primaryTab = 'sessions';
     this.filesPath = '';
@@ -2284,6 +2291,7 @@ struct Index {
     this.handoffNotice = '';
     // 打开会话、关闭子代理或归档都回到会话入口，避免停留在文件/更多入口。
     this.primaryTab = 'sessions';
+    this.showFileInbox = false;
     this.showFiles = false;
     if (this.active && (!this.sending || this.uploadingChatFiles) &&
       (this.draft.trim() || this.draftImages.length || this.draftFiles.length || this.sendUncertain)) {
@@ -3384,6 +3392,7 @@ struct Index {
   private closeFiles(): void {
     const restore = this.deliveredFile !== undefined;
     const session = this.active;
+    this.showFileInbox = false;
     this.showFiles = false;
     this.primaryTab = 'sessions';
     this.filesPath = '';
@@ -3398,6 +3407,7 @@ struct Index {
     if (this.primaryTab === entry) return;
     const leavingFiles = this.primaryTab === 'files';
     this.primaryTab = entry;
+    this.showFileInbox = false;
     this.showFiles = entry === 'files';
     this.filesPath = '';
     this.deliveredFile = undefined;
@@ -7154,8 +7164,17 @@ struct Index {
   @Builder
   private filesEntry() {
     if (this.gateway) {
-      HostFilesPage({ connection: this.gateway.connection, initialPath: this.filesPath, initialFile: this.deliveredFile,
-        backSignal: this.filesBack, foreground: this.visible, onExit: () => this.closeFiles() })
+      // 保留原目录、预览和返回栈，收件箱退出后无需重新加载主机文件。
+      Stack() {
+        HostFilesPage({ connection: this.gateway.connection, initialPath: this.filesPath, initialFile: this.deliveredFile,
+          backSignal: this.filesBack, foreground: this.visible && !this.showFileInbox, onExit: () => this.closeFiles(),
+          onInbox: this.gateway.supportsFileInbox ? () => { this.showFileInbox = true; } : undefined })
+          .visibility(this.showFileInbox ? Visibility.Hidden : Visibility.Visible)
+        if (this.showFileInbox) {
+          FileInboxPage({ connection: this.gateway.connection, foreground: this.visible,
+            onExit: () => { this.showFileInbox = false; } })
+        }
+      }.width('100%').height('100%')
     } else {
       Column({ space: 12 }) {
         Text('连接主机后可浏览文件').fontSize(16).fontColor(palette(this.paletteId).muted)
@@ -7814,7 +7833,8 @@ struct Index {
           this.pairingReview()
         }.width('100%').height('100%').align(Alignment.Top)
       } else if (this.statusConnection) {
-        ConnectionStatusPage({ connection: this.statusConnection, connected: this.connected && !this.statusProfileId,
+        ConnectionStatusPage({ connection: this.statusConnection, historyCache: this.historyCache,
+          connected: this.connected && !this.statusProfileId,
           mux: this.connected && !this.statusProfileId ? this.muxMode : 'idle',
           host: this.connected && !this.statusProfileId ? this.hostMode : 'idle',
           onExit: () => this.closeConnectionStatus(), onConnect: () => this.reconnectFromStatus(),

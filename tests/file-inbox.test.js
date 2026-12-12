@@ -51,6 +51,38 @@ test('actual gateway: consent, device binding, immutable snapshot, receipts and 
   assert.equal((await s.api('/api/file-inbox', { action: 'accept', id: send.id }, receiver)).status, 409)
 })
 
+test('HarmonyOS receiver can retry a saved-file receipt after restart without downloading twice', async t => {
+  const s = await setup(t), receiver = key(), inbox = '/api/file-inbox'
+  const register = () => s.api(inbox, { action: 'register-device', name: 'DSH Remote 鸿蒙' }, receiver)
+  const device = await register()
+  assert.equal(device.status, 200)
+  const id = crypto.randomUUID(), sessionId = 'delivery'
+  const send = await s.api('/admin/api/file-inbox', { action: 'send', id, sessionId, deviceId: device.body.id,
+    workspaceRoot: s.tmpRoot, path: path.join(s.tmpRoot, 'sample.txt') })
+  assert.equal(send.status, 200)
+  const accepted = await s.api(inbox, { action: 'accept', id }, receiver)
+  const receipt = { action: 'receipt', id, phase: 'complete' }
+  assert.equal((await s.api(inbox, receipt, receiver)).status, 409)
+  const url = '/fs/inbox-file?id=' + id + '&ticket=' + accepted.body.ticket
+  const download = () => fetch(s.base + url, { headers: { authorization: 'Bearer ' + s.token } })
+  const response = await download()
+  assert.equal(response.status, 200)
+  const bytes = Buffer.from(await response.arrayBuffer())
+  assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), send.body.sha256)
+  fs.writeFileSync(path.join(s.tmpRoot, 'saved.txt'), bytes)
+  await s.restartGateway()
+  assert.equal((await register()).body.id, device.body.id)
+  assert.equal((await s.api(inbox, null, receiver)).body.transfers[0].phase, 'downloading')
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const reply = await s.api(inbox, receipt, receiver)
+    assert.equal(reply.status, 200)
+    assert.equal(reply.body.phase, 'complete')
+  }
+  assert.equal((await download()).status, 403)
+  const status = await s.api('/admin/api/file-inbox', { action: 'status', id, sessionId })
+  assert.equal(status.body.phase, 'complete')
+})
+
 test('actual gateway: upgrade merges both old address inboxes without losing pending deliveries or authorizing another receiver', async t => {
   const s = await setup(t), lanKey = key(), relayKey = key(), deviceKey = key(), otherKey = key()
   const register = (receiverKey, name, legacyKey) => s.api('/api/file-inbox', { action: legacyKey ? 'register-device' : 'register', name, legacyKey }, receiverKey)
