@@ -66,6 +66,7 @@ import { TaskCheckpointStore } from '../services/TaskCheckpointStore';
 import { HostEventResume } from '../services/HostEventResume';
 import { ConversationImage, DraftImage, MAX_DRAFT_IMAGES, MAX_DRAFT_IMAGE_BYTES, conversationImage } from '../services/ChatImageFormat';
 import { ConversationFile, DraftFile, MAX_DRAFT_FILES, conversationFile } from '../services/ChatFileFormat';
+import { CHAT_FILE_UPLOAD_MAX_BYTES } from '../services/UploadContract';
 import { readDraftFile, uploadDraftFile } from '../services/ChatFileUpload';
 import { clearHostImageCache, previewChatImage, previewImageBytes, readDraftImage,
   readHostCachedImage, rememberHostChatImage } from '../services/ChatImages';
@@ -4436,7 +4437,8 @@ struct Index {
     try {
       for (const file of files) {
         if (!current()) throw new GatewayError('会话已切换。', true);
-        const receipt = file.receiptId ?? await uploadDraftFile(uploader, sessionId, file, current);
+        const receipt = file.receiptId ?? await uploadDraftFile(uploader, sessionId, file, current,
+          gateway.chatFileUploadMaxBytes);
         file.receiptId = receipt;
         receipts.push(receipt);
       }
@@ -4837,7 +4839,8 @@ struct Index {
         if (generation !== this.imagePickerGeneration) return;
         if (selected.some(item => item.uri === uri)) continue;
         try {
-          selected.push(await readDraftFile(uri));
+          selected.push(await readDraftFile(uri,
+            this.gateway?.chatFileUploadMaxBytes ?? CHAT_FILE_UPLOAD_MAX_BYTES));
         } catch (error) {
           if (generation === this.imagePickerGeneration) {
             this.errorText = error instanceof GatewayError ? error.message : '有一个文件无法添加。';

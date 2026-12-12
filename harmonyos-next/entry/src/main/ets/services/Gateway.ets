@@ -16,6 +16,8 @@ import { ScheduleEdit, ScheduleHistory, ScheduleOutcome, SchedulePage, ScheduleP
 import type { HostEventPosition } from './HostEventResume';
 import { DraftImage, ImageBlock, ImageReference, MAX_VIEW_IMAGE_BYTES, imageBytes, imageReference } from './ChatImageFormat';
 import { ConversationFile, DraftFile, MAX_CHAT_FILE_BYTES } from './ChatFileFormat';
+import { chatUploadMaxBytes, filePageUploadMaxBytes, chatUploadQuery, uploadChunkHeaders, uploadChunkQuery,
+  uploadCancelQuery, uploadErrorText, uploadProbeQuery, UploadCapacity } from './UploadContract';
 import { MAX_EXPORT_BYTES } from './SessionZipFormat';
 import { InboxAction, InboxList, InboxTransfer, MAX_INBOX_BYTES, inboxGatewayMessage, matchesInboxDownload,
   validInboxKey, validInboxTicket, validInboxTransfer } from './FileInbox';
@@ -210,6 +212,8 @@ interface HealthCapabilities {
   wsReplayReady?: number | boolean;
   fileInbox?: number | boolean;
   sessionContinuation?: number | boolean;
+  chatFileUploadMaxBytes?: number | boolean;
+  filePageUploadMaxBytes?: number | boolean;
 }
 
 interface Health extends WireGatewayHealth {
@@ -468,6 +472,7 @@ interface Headers {
 
 interface GatewayFailure {
   error?: string;
+  message?: string;
 }
 
 interface GatewayResponse {
@@ -529,11 +534,6 @@ interface CommandsReply {
 
 interface SkillsReply {
   skills?: SlashEntryWire[];
-}
-
-function uploadQuery(target: UploadTarget): string {
-  return '?path=' + encodeURIComponent(target.path) + '&name=' + encodeURIComponent(target.name) +
-    '&session=' + encodeURIComponent(target.session) + '&size=' + target.size;
 }
 
 function responseHeader(header: Object, name: string): string {
@@ -599,6 +599,8 @@ export class Gateway {
   private continuation: boolean = false;
   private replayReady: boolean = false;
   private fileInboxAvailable: boolean = false;
+  private chatMaxBytes: number = chatUploadMaxBytes();
+  private fileMaxBytes: number = filePageUploadMaxBytes();
   private closed: boolean = false;
 
   constructor(connection: Connection) {
@@ -622,6 +624,16 @@ export class Gateway {
 
   get supportsContinuation(): boolean {
     return this.receipts && this.continuation;
+  }
+
+  /** From `/health` capabilities; defaults to the direct/full-connection limit until checked. */
+  get chatFileUploadMaxBytes(): number {
+    return this.chatMaxBytes;
+  }
+
+  /** From `/health` capabilities; defaults to the gateway's 2 GiB file-page limit until checked. */
+  get filePageUploadMaxBytes(): number {
+    return this.fileMaxBytes;
   }
 
   close(): void {
@@ -818,31 +830,35 @@ export class Gateway {
   }
 
   uploadProbe(target: UploadTarget): Promise<UploadProbe> {
-    return this.request<UploadProbe>('/fs/upload-probe' + uploadQuery(target), http.RequestMethod.GET);
+    return this.uploadExchange('/fs/upload-probe' + uploadProbeQuery(target.path, target.name, target.session, target.size),
+      { method: http.RequestMethod.GET, expectDataType: http.HttpDataType.STRING, readTimeout: 20000,
+        maxLimit: 65536 }).then(response => this.decode<UploadProbe>(response));
   }
 
   async uploadChunk(target: UploadTarget, offset: number, bytes: ArrayBuffer, sha256: string = ''): Promise<UploadReceipt> {
-    const finish = sha256 ? '&finish=1&sha256=' + encodeURIComponent(sha256) : '';
-    const response = await this.exchange('/fs/upload' + uploadQuery(target) + '&offset=' + offset + finish,
-      { method: http.RequestMethod.POST, extraData: bytes.byteLength ? bytes : undefined, expectDataType: http.HttpDataType.STRING,
-        readTimeout: sha256 ? 120000 : 45000, maxLimit: 65536 });
+    // Every frame (including a zero-byte finish) keeps the binary content type and a body, so the
+    // direct transport still sends Content-Length: 0 and RelayHttp writes the same length itself.
+    const response = await this.uploadExchange('/fs/upload' + uploadChunkQuery(target.path, target.name, target.session,
+      target.size, offset, sha256), { method: http.RequestMethod.POST, extraData: bytes,
+      header: uploadChunkHeaders(bytes.byteLength), expectDataType: http.HttpDataType.STRING,
+      readTimeout: sha256 ? 120000 : 45000, maxLimit: 65536 });
     if (response.responseCode !== (sha256 ? 201 : 200)) throw new GatewayError('主机未确认上传进度。');
     return this.decode<UploadReceipt>(response);
   }
 
   async cancelUpload(target: UploadTarget): Promise<void> {
-    const result = await this.request<UploadCancellation>('/fs/upload-control' + uploadQuery(target) + '&action=cancel',
-      http.RequestMethod.POST);
+    const result = await this.uploadExchange('/fs/upload-control' + uploadCancelQuery(target.path, target.name,
+      target.session, target.size), { method: http.RequestMethod.POST, expectDataType: http.HttpDataType.STRING,
+      readTimeout: 20000, maxLimit: 65536 }).then(response => this.decode<UploadCancellation>(response));
     if (result?.cancelled !== true) throw new GatewayError('主机暂未确认清理上传分片。');
   }
 
   async uploadChatFileChunk(sessionId: string, file: DraftFile, uploadId: string, offset: number,
     bytes: ArrayBuffer, checksum: string): Promise<string> {
-    const route = '/fs/upload?chatSessionId=' + encodeURIComponent(sessionId) + '&fileName=' + encodeURIComponent(file.name) +
-      '&uploadId=' + uploadId + '&size=' + file.size + '&offset=' + offset;
-    const response = await this.exchange(route, { method: http.RequestMethod.POST, extraData: bytes.byteLength ? bytes : undefined,
-      header: { 'Content-Type': 'application/octet-stream' },
-      expectDataType: http.HttpDataType.STRING, readTimeout: 120000, maxLimit: 16384 });
+    const route = '/fs/upload' + chatUploadQuery(sessionId, file.name, uploadId, file.size, offset);
+    const response = await this.uploadExchange(route, { method: http.RequestMethod.POST, extraData: bytes,
+      header: uploadChunkHeaders(bytes.byteLength), expectDataType: http.HttpDataType.STRING,
+      readTimeout: 120000, maxLimit: 16384 });
     const reply = this.decode<ChatUploadReply>(response);
     const end = offset + bytes.byteLength;
     if (reply?.ok === true) {
@@ -852,6 +868,30 @@ export class Gateway {
         value.file?.bytes === file.size && value.file.attachmentId === 'sha256:' + checksum) return value.receiptId;
     }
     throw new GatewayError('主机未确认收到完整附件。', true);
+  }
+
+  /**
+   * Reads the JSON failure body of an upload/file-transfer request so callers can show an
+   * actionable sentence instead of only the HTTP status. Binary responses never reach here:
+   * every caller sets `expectDataType: STRING` with a small `maxLimit`.
+   */
+  private async uploadExchange(route: string, options: http.HttpRequestOptions): Promise<GatewayResponse> {
+    const response = await this.exchange(route, options, true, undefined, true);
+    const status = response.responseCode;
+    if (status >= 200 && status < 300) return response;
+    let failure: GatewayFailure = {};
+    if (typeof response.result === 'string') {
+      try {
+        const value = JSON.parse(response.result) as GatewayFailure;
+        if (value && typeof value === 'object') failure = value;
+      } catch (_error) {
+        // Older gateways and relay edges can answer with a non-JSON error page.
+      }
+    }
+    const code = typeof failure.error === 'string' ? failure.error : '';
+    const message = typeof failure.message === 'string' ? failure.message : '';
+    throw new GatewayError(uploadErrorText(status, code, message), status >= 400 && status < 500, status,
+      code ? code : undefined, message ? message : undefined);
   }
 
   async downloadSessionZip(sessionId: string, started: (total?: number) => void,
@@ -1091,6 +1131,24 @@ export class Gateway {
     if (!verifiedGateway(health)) {
       throw new GatewayError('此地址没有返回 DSH Remote 网关状态。');
     }
+    this.applyHealth(health);
+  }
+
+  /**
+   * Reads `/health` again before a file-page upload so a changed basic/full allowance is noticed
+   * up front. Errors are mapped from the JSON body (`FILE_QUOTA_EXCEEDED` and similar) instead of
+   * surfacing a bare HTTP status.
+   */
+  async uploadCapacity(): Promise<UploadCapacity> {
+    const response = await this.uploadExchange('/health', { method: http.RequestMethod.GET,
+      expectDataType: http.HttpDataType.STRING, readTimeout: 12000, maxLimit: 65536 });
+    const health = this.decode<Health>(response);
+    if (!verifiedGateway(health)) throw new GatewayError('此地址没有返回 DSH Remote 网关状态。');
+    this.applyHealth(health);
+    return { chatFileUploadMaxBytes: this.chatMaxBytes, filePageUploadMaxBytes: this.fileMaxBytes };
+  }
+
+  private applyHealth(health: Health): void {
     const operations = health.capabilities?.operations;
     this.receipts = operations === true || operations === 1;
     const continuation = health.capabilities?.sessionContinuation;
@@ -1099,6 +1157,8 @@ export class Gateway {
     this.replayReady = replayReady === true || replayReady === 1;
     const fileInbox = health.capabilities?.fileInbox;
     this.fileInboxAvailable = fileInbox === true || fileInbox === 1;
+    this.chatMaxBytes = chatUploadMaxBytes(health.capabilities?.chatFileUploadMaxBytes);
+    this.fileMaxBytes = filePageUploadMaxBytes(health.capabilities?.filePageUploadMaxBytes);
   }
 
   async connectionStatus(): Promise<GatewayStatus> {

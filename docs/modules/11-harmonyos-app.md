@@ -69,7 +69,8 @@
 | `services/ModelCatalog.ets` | 读取主机公布的模型和推理档位，核对确认的配置 |
 | `services/HostFiles.ets`、`services/FileDownload.ets` | 远端路径边界和分段校验、暂存与设备文件选择器 |
 | `components/FileInboxPage.ets`、`services/FileInbox.ets` | 登记接收设备、列出投递、核对接收票据、保存文件与补交回执 |
-| `services/FileUpload.ets` | 设备文件暂存、上传偏移恢复、SHA-256 校验和取消清理 |
+| `services/FileUpload.ets` | 设备文件暂存、健康容量预检、上传偏移恢复、SHA-256 校验和取消清理 |
+| `services/UploadContract.ets` | 上传契约纯逻辑：健康容量解析与默认值、聊天/文件页上限判定、分片规划、上传查询与请求头、错误码文案（无 `@kit` 依赖，可由 Node 测试直接加载） |
 | `services/BackgroundFileTransfer.ets` | 为上传、下载和会话 ZIP 申请系统长时任务，更新真实进度并释放所属任务 |
 | `services/AssistantPreview.ets` | 会话内的实时文本、思考块和旧版增量去重 |
 | `services/Markdown.ets`、`services/DshUiPreview.ets` | Markdown 分块和行内样式解析、链接筛选、富内容渲染预算，以及 dsh-ui/HTML 围栏的白名单清洗和只读预览模型 |
@@ -206,7 +207,7 @@ HarmonyOS 7 无窗口模拟器验证了前台系统通知、断网缓存、冷�
 
 历史消息支持旧版内联图片和新版附件引用。点开内联图片在设备上解码，点开附件引用才通过当前会话的 `session.attachment` 查询。预览限制图片字节数和像素尺寸，检查图片类型与附件记录；Markdown 的图片标记仍以文本显示。
 
-在聊天输入区点「附件」可以从系统文件选择器添加普通文件。每条草稿最多 3 个普通附件，每个小于 30 MB，支持纯附件以及和文字、图片一起发送。发送时应用分片上传文件，确认 DSH 返回的大小和 SHA-256 后，再用该会话的回执提交同一条消息。上传失败会保留草稿。
+在聊天输入区点「附件」可以从系统文件选择器添加普通文件。每条草稿最多 3 个普通附件，支持纯附件以及和文字、图片一起发送。附件上限取当前网关 `/health` 的 `capabilities.chatFileUploadMaxBytes`：字段缺失或不是正整数时回退到直连语义的 29,999,999，基础中转返回 5,000,000；因此基础档允许 5,000,000 字节、拒绝 5,000,001 字节，直连/完整档允许到 29,999,999 字节，主机侧的 30,000,000 硬上限仍由服务端把关。添加草稿时按界面持有的上限预检，发送前再按已连接网关的实际健康值复核，超限直接给出「基础中转的对话附件每个最多 5 MB。」等文案，不等上传中被 413 拒绝。发送时应用分片上传文件（1 MiB 帧），确认 DSH 返回的大小和 SHA-256 后，再用该会话的回执提交同一条消息。上传失败会保留草稿。
 
 聊天中的普通附件显示文件名，纯附件消息也会显示。选择保存后，应用经当前会话的鉴权接口下载附件，支持直连和加密中转。单个附件最大 64 MiB，字节数和 SHA-256 校验成功后才打开系统保存界面。
 
@@ -316,9 +317,11 @@ HarmonyOS 7 无窗口模拟器已通过直连网关验证了纯附件消息、�
 
 无窗口模拟器已通过隔离 Windows 网关验证工作目录、允许根、Markdown 预览、取消下载、远端文件中途变更、系统保存和空文件。联调包逐字节核对了保存到设备上的多段测试文件。路径回归覆盖 Windows 盘符和 UNC 共享根以及 POSIX 路径边界。
 
-上传从当前目录打开系统文件选择器。用户确认文件及目标目录后，应用暂存所选文件并计算 SHA-256，通过网关的分片接口上传。中断后可在同一文件页继续，客户端先查询网关保留的偏移。主机校验哈希后保存文件。同名冲突会提示用户，取消上传时清理暂存分片。
+上传从当前目录打开系统文件选择器。用户确认文件及目标目录后，应用先读取当前网关 `/health` 的 `capabilities.filePageUploadMaxBytes` 做容量预检（缺失或非法值回退 2 GiB，基础中转返回 5,000,000；因此基础档允许 5,000,000 字节、拒绝 5,000,001 字节），再暂存所选文件并计算 SHA-256，通过网关的分片接口上传。数据帧按 4 MiB 规划；空文件和 `partialSize === size` 的续传只发 0 字节 finish。所有 `/fs/upload` 二进制帧（含 0 字节 finish / 空文件）都显式携带 `Content-Type: application/octet-stream`，直连由系统网络栈按 `extraData` 写出 `Content-Length`（0 也写出），加密中转由 `RelayHttp` 按请求体长度写出。中断后可在同一文件页继续，客户端先查询网关保留的偏移。主机校验哈希后保存文件。同名冲突会提示用户，取消上传时清理暂存分片。
 
-无窗口模拟器已验证由系统选择文件、确认前零上传请求、丢失首段回执后从主机偏移续传、最终 SHA-256 与字节一致、同名冲突保留现有文件，以及取消后清理主机分片。
+上传路径的失败会尽量读取网关/中转的 JSON 错误体（`error`/`message`）并转成可操作文案：403 区分 `FILE_TRANSFER_NOT_ALLOWED`、`FILE_QUOTA_ROUTE_REQUIRED` 与普通权限拒绝；413 区分 `BASIC_UPLOAD_TOO_LARGE`、`BASIC_CHAT_UPLOAD_TOO_LARGE`、`chat-file-too-large`、`invalid-chat-file-chunk`、`body-too-large`；429 区分 `FILE_QUOTA_EXCEEDED`、`FILE_TRANSFER_BUSY`、`HOST_BUSY`；503 的 `HOST_BUSY` 提示主机繁忙，其余 503 与网络错误保留原有提示；未知状态保留「网关返回 HTTP N。」，不会误报成功或静默重试。下载失败仍沿用原有的按状态与文件标签提示。
+
+无窗口模拟器已验证由系统选择文件、确认前零上传请求、丢失首段回执后从主机偏移续传、最终 SHA-256 与字节一致、同名冲突保留现有文件，以及取消后清理主机分片。本轮上传容量与空分片头的改动只用 Node 契约测试和 `hvigorw assembleHap` 验证：未连接真实基础档/完整档中转或真实直连网关做上传联调，5,000,000/5,000,001 边界、0 字节 finish 的线上 `Content-Length`、403/413/429 实际错误体均待联调确认。
 
 在连接页选择「导入加密中转配对文件」，从系统文件选择器打开主机本地管理页导出的设备配对 JSON，核对中转地址、证书指纹和到期时间，再填写该主机的访问令牌。确认后通过双层 TLS 执行网关健康检查和会话鉴权，连接成功后保存主机。会话请求、实时事件和标准档文件传输都走加密传输。移除主机会删除保存的凭据，应用继续要求该中转地址重新配对。
 
@@ -425,6 +428,8 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 
 `tests/harmonyos-app-release.test.js` 除既有发布清单、版本码、候选版规则与 Android 更新数据保留测试外，还覆盖：允许的 GitHub 资产域重定向后的字节与 SHA-256、无 Content-Length 时的已接收字节进度、网络中断/HTTP 错误/超时/空响应/大小不符/哈希不符的拒绝与暂存清理、重定向白名单与 4 次上限、缺失 sha256 时不发请求、取消时中断请求并清理，以及关于页下载/取消/重试/进度控件 id 与不调用静默安装接口。该测试使用 mock HTTP/文件 IO/crypto，不验证真实网络、真实 GitHub Release 资产、系统文件选择器保存、HAP 安装与签名。
 
+`tests/harmonyos-file-upload-contract.test.js` 用 `stripTypeScriptTypes` 在 Node 中加载 `services/UploadContract.ets`（该文件不含 `@kit` 依赖），覆盖健康字段解析（正整数、缺失回退、0/负数/浮点/字符串拒绝、基础档 5,000,000、直连 29,999,999、文件页 2 GiB 回退）、聊天与文件页预检的 5,000,000/5,000,001 边界、4 MiB/1 MiB 分片规划与 offsets、空文件与 `partialSize === size` 只发 finish、聊天上传五项 query 与 32 位 hex uploadId、`finish=1&sha256` 唯一性、0 字节帧的 octet-stream 头与 `Content-Length: 0`、403/413/429/503 错误码文案与未知状态保留；同时静态核对 `Gateway.ets` 解析两个健康字段、`uploadChunk`/`uploadChatFileChunk` 即使空分片也显式带二进制头，以及 `FileUpload`/`ChatFileUpload`/`Index.ets` 的预检接线。测试不替代真实中转与真机联调。
+
 最新关于页更新下载改动已通过 `hvigorw assembleHap --mode module -p module=entry@default -p product=default --no-daemon`（BUILD SUCCESSFUL，产物未签名）；真机/模拟器的真实下载、系统保存、覆盖安装与签名校验仍未验收。2026-10-02/03 及更早构建与实机记录见历史。后续需要重测手机/平板布局、A→B→A、改令牌、重试确认、后台、通知、相机/ASR权限、大文件与深色。
 
 ## 9. 修改前检查清单
@@ -454,5 +459,6 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 - 设置文件打开入口（`settings.openDocument`，请求主机打开配置文件）未移植。
 - 鸿蒙更新下载的真实 GitHub Release 资产、系统文件选择器保存、HAP 覆盖安装与签名校验未联调；当前只有 mock HTTP 测试与未签名 HAP 构建检查，完整安装仍受系统侧载/签名授权约束。HAP 下载未接 `dataTransfer` 长时任务，退到后台可能被系统中断（页面显示失败，可重试）。
 - 侧载代理提醒、后台长时任务和新 API 设备兼容需逐机验证。
+- 上传容量与错误文案本轮只按主线契约做 Node 单元测试和 HAP 构建：未接入真实基础档/完整档中转、真实 DSH 主机和真机验证 5,000,000 边界、0 字节 finish 的线上 `Content-Length`、加密中转外层头以及上传路径的 403/413/429 错误体映射；文件页 2 GiB 回退按 `gateway.js` 的 `FS_MAX_UPLOAD` 默认值理解，主机自定义 `DSH_REMOTE_FS_MAX_UPLOAD` 时以健康字段为准。
 - 工程版本与根项目分离，未来 HAP 发布策略需另行定义。
 

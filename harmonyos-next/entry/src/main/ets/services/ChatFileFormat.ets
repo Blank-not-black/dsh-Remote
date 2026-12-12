@@ -7,7 +7,6 @@ export interface ConversationFile {
 }
 
 export const MAX_CHAT_FILE_BYTES = 64 * 1024 * 1024;
-export const CHAT_FILE_UPLOAD_LIMIT = 30_000_000;
 export const MAX_DRAFT_FILES = 3;
 
 export interface DraftFile {
