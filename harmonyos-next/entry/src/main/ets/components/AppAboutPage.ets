@@ -2,10 +2,19 @@ import { bundleManager, common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import type { Connection } from '../services/ConnectionStore';
 import { Gateway } from '../services/Gateway';
-import { InstalledApp, PROJECT_RELEASES, ReleaseStatus, harmonyReleaseStatus, releaseStatusText } from '../services/AppRelease';
+import { InstalledApp, PROJECT_RELEASES, ReleaseStatus, downloadableHarmonyRelease, harmonyReleaseStatus,
+  releaseStatusText } from '../services/AppRelease';
+import { AppUpdateDownload } from '../services/AppUpdateDownload';
+import { StagedFile, removeStaged, saveToDevice } from '../services/FileDownload';
 import { copyDeviceText } from '../services/Clipboard';
 import { PALETTE_KEY, palette } from '../services/Appearance';
 import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton, UiRow } from './UiKit';
+
+function downloadSizeText(bytes: number): string {
+  if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MiB';
+  if (bytes >= 1024) return (bytes / 1024).toFixed(1) + ' KiB';
+  return bytes + ' B';
+}
 
 // 关于页：页头 + 版本分组 + 本地数据分组 + 更新分组，版式对齐 Android 新版「分组标题 + 一张容器 + 行」。
 @Component
@@ -16,9 +25,14 @@ export struct AppAboutPage {
   onOpenCache: () => void = () => {};
   @State private installed?: InstalledApp = undefined;
   @State private checking: boolean = false;
+  @State private downloading: boolean = false;
+  @State private downloadFailed: boolean = false;
+  @State private received: number = 0;
+  @State private total: number = -1;
   @State private result?: ReleaseStatus = undefined;
   @State private status: string = '';
   private reader?: Gateway;
+  private download?: AppUpdateDownload;
   private open: boolean = false;
 
   aboutToAppear(): void {
@@ -36,6 +50,8 @@ export struct AppAboutPage {
     this.open = false;
     this.reader?.close();
     this.reader = undefined;
+    this.download?.cancel();
+    this.download = undefined;
   }
 
   private async checkUpdates(): Promise<void> {
@@ -62,6 +78,62 @@ export struct AppAboutPage {
         this.checking = false;
       }
     }
+  }
+
+  private async downloadUpdate(): Promise<void> {
+    const result = this.result;
+    if (!result) return;
+    const release = downloadableHarmonyRelease(result);
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    if (!this.open || !release || !context || this.checking || this.downloading) return;
+    const request = new AppUpdateDownload();
+    this.download = request;
+    this.downloading = true;
+    this.downloadFailed = false;
+    this.received = 0;
+    this.total = -1;
+    this.status = '正在下载并校验安装包…';
+    let staged: StagedFile | undefined;
+    try {
+      staged = await request.stage(release, context.cacheDir, (received: number, total: number) => {
+        if (!this.open || this.download !== request) return;
+        this.received = received;
+        this.total = total;
+      });
+      if (!this.open || this.download !== request) return;
+      this.status = '安装包校验通过，正在打开系统保存界面…';
+      const saved = await saveToDevice(context, staged, release.assetName,
+        () => this.open && this.download === request);
+      if (!this.open || this.download !== request) return;
+      this.status = saved
+        ? '安装包已校验并保存为 ' + release.assetName + '。请在系统中完成安装；应用无法代签或静默安装 HAP。'
+        : '已取消保存安装包。';
+    } catch (error) {
+      if (!this.open || this.download !== request) return;
+      const message = error instanceof Error ? error.message : '无法下载或保存安装包。';
+      this.status = message;
+      this.downloadFailed = message !== '已取消更新下载。';
+    } finally {
+      if (staged) await removeStaged(staged.path);
+      if (this.download === request) {
+        this.download = undefined;
+        this.downloading = false;
+      }
+    }
+  }
+
+  private cancelDownload(): void {
+    if (!this.download) return;
+    this.status = '正在取消更新下载…';
+    this.download.cancel();
+  }
+
+  private progressText(): string {
+    if (this.total > 0) {
+      const percent = Math.min(100, Math.floor(this.received * 100 / this.total));
+      return percent + '% · ' + downloadSizeText(this.received) + ' / ' + downloadSizeText(this.total);
+    }
+    return '已接收 ' + downloadSizeText(this.received);
   }
 
   private async openRelease(address: string): Promise<void> {
@@ -151,7 +223,7 @@ export struct AppAboutPage {
     Column({ space: 8 }) {
       UiGroupHead({ title: '更新', viewId: 'app_about_update' })
       UiPrimaryButton({ label: this.checking ? '检查中…' : '检查鸿蒙更新', viewId: 'app_about_check',
-        isEnabled: !!this.installed && !!this.connection && !this.checking,
+        isEnabled: !!this.installed && !!this.connection && !this.checking && !this.downloading,
         onTap: () => { void this.checkUpdates(); } }).id('check_harmonyos_update').width('100%')
       if (!this.connection) {
         Text('连接主机后可读取发布清单。').fontSize(12).fontColor(palette(this.paletteId).muted)
@@ -160,12 +232,37 @@ export struct AppAboutPage {
         Text(this.status).id('harmonyos_update_status').fontSize(13)
           .fontColor(palette(this.paletteId).ink).width('100%')
       }
+      if (this.result?.state === 'unlisted' || (this.result?.release && this.result.state !== 'available')) {
+        this.updateActions()
+      }
       if (this.result?.state === 'available' && this.result.release) {
         UiGroup({ viewId: 'app_about_release', translucent: true }) {
           Column({ space: 8 }) {
             Text(this.result.release.notes).fontSize(13).fontColor(palette(this.paletteId).ink).width('100%')
             Text(this.result.release.assetName).fontSize(11)
               .fontColor(palette(this.paletteId).muted).width('100%')
+            if (this.downloading) {
+              Progress({ value: this.total > 0 ? 100 * this.received / this.total : 0, total: 100,
+                type: ProgressType.Linear }).width('100%').height(6)
+                .color(palette(this.paletteId).accent)
+              Text(this.progressText()).id('harmonyos_download_progress').fontSize(12)
+                .fontColor(palette(this.paletteId).muted).width('100%')
+              UiChip({ label: '取消下载', viewId: 'app_about_cancel_download',
+                onTap: () => this.cancelDownload() }).id('cancel_harmonyos_download')
+            } else if (this.result.release.sha256) {
+              if (this.downloadFailed) {
+                UiPrimaryButton({ label: '重试下载并校验', viewId: 'app_about_retry_download',
+                  onTap: () => { void this.downloadUpdate(); } })
+                  .id('retry_harmonyos_download').width('100%')
+              } else {
+                UiPrimaryButton({ label: '下载并校验 HAP', viewId: 'app_about_download_update',
+                  onTap: () => { void this.downloadUpdate(); } })
+                  .id('download_harmonyos_update').width('100%')
+              }
+              Text('完成后经系统文件选择器保存；应用不会代签或静默安装 HAP，安装需在系统中确认。')
+                .id('harmonyos_install_notice').fontSize(11)
+                .fontColor(palette(this.paletteId).muted).width('100%')
+            }
             this.updateActions()
           }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 14, right: 14, top: 12, bottom: 12 })
         }

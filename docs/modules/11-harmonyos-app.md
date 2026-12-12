@@ -36,7 +36,7 @@
 | `services/VoiceDictation.ets` | 普通话离线转写、麦克风权限与释放、将确认后的转写插入草稿 |
 | `services/PushReadiness.ets` | 在系统允许通知后按需检查设备能力、应用签名身份和 Push Kit 开通状态 |
 | `components/CommunityPage.ets`、`services/Community.ets`、`services/CommunityJournal.ets` | 当前主机公告、往期和已读状态、投票与问卷、反馈及提交状态 |
-| `components/AppAboutPage.ets`、`services/AppRelease.ets` | 本机版本和系统 API、独立的鸿蒙发布清单、兼容性检查与对应版本的发布页 |
+| `components/AppAboutPage.ets`、`services/AppRelease.ets`、`services/AppUpdateDownload.ets` | 本机版本和系统 API、独立的鸿蒙发布清单、兼容性检查与对应版本的发布页；应用内下载 HAP 时显示进度/取消/重试，校验大小与 SHA-256 后交给系统文件选择器保存 |
 | `components/CacheCleanupPage.ets`、`services/CacheUsage.ets`、`services/CacheUsageFormat.ets` | 本机缓存占用、刷新、确认清理与结果反馈；大小格式化、缓存分类和修剪计划为纯逻辑 |
 | `services/ChatImageFormat.ets`、`services/ChatImages.ets` | 会话图引用、草稿图格式检查、系统文件读取与 PixelMap 预览、按主机隔离的有界图片缓存（内容寻址、旧扁平缓存一次性迁移、移除主机时清理） |
 | `components/HostFilesPage.ets` | 主机文件页（新版分组布局：页头 + 工作区/文件根目录两段选择条 + 路径行 + 工作区目录/上传按钮行 + 一张分组容器里的文件行）、主机目录、文本与 Markdown 预览、上传与下载进度以及文件选择和保存 |
@@ -138,9 +138,11 @@ HarmonyOS 7 无窗口模拟器验证了前台系统通知、断网缓存、冷�
 
 无窗口模拟器使用回环网关和隔离收集器验证了公告正文展开、混合问卷、应用重启后的下架公告和回执恢复、旧单选投票、反馈限流保留原文，以及默认不附加网关诊断。测试包用夹具按钮填入测试文本，收集器记录用于核对实际请求。
 
-主机选择页和会话列表都可打开「关于」，查看已安装的鸿蒙版本、版本码和系统 API。已连接时可手动读取网关公开的发布清单。客户端匹配独立的鸿蒙条目、包名、版本码与系统 API，正式版继续使用正式发布渠道。符合条件时打开该版本的项目发布页，侧载签名由系统验证。清单仅提供 Android 信息时，页面提示暂无鸿蒙安装包。
+主机选择页和会话列表都可打开「关于」，查看已安装的鸿蒙版本、版本码和系统 API。已连接时可手动读取网关公开的发布清单。客户端匹配独立的鸿蒙条目、包名、版本码、系统 API 与正式版/候选版规则：包名不符、版本未升高、系统 API 不足或当前正式版不升候选版时只展示状态和该版本的发布页，不提供应用内下载。清单仅提供 Android 信息（旧网关没有 `harmonyos` 条目）时提示暂无鸿蒙安装包并保留项目发布页，不报错；清单缺少 `sha256` 时同样不提供应用内下载，提示从发布页手动下载。
 
-无窗口模拟器验证了离线版本显示，以及 Android 清单、包名不匹配、发布地址无效、设备 API 不足、当前版本与兼容更新等分支。请求使用模拟器实装的版本号，公开清单读取不附带 Bearer 凭据。验证使用回环清单夹具，未下载发布资产。
+清单提供合法 `sha256` 且状态为可升级时，页面显示「下载并校验 HAP」。应用只接受由发布页地址推导出的项目下载地址（`.../releases/download/<tag>/<asset>.hap`，tag 必须与版本一致，资产必须是非 unsigned 的 HAP），并且只跟随三个 GitHub 资产域（`release-assets.githubusercontent.com`、`objects.githubusercontent.com`、`github-releases.githubusercontent.com`）的 https 重定向，最多 4 次；拒绝 http、凭据、其它域和超限跳转，请求不携带 Authorization/Cookie。下载显示进度（有 Content-Length 时显示百分比与已接收/总字节，没有时只显示已接收字节），支持取消与失败后重试；上限 128 MiB、总超时 120 秒、连接超时 8 秒。下载完成先核对实际字节、Content-Length 与 SHA-256，任一不符都判为失败并清理暂存；校验通过才打开系统文件选择器保存，保存成功提示文件名与「请在系统中完成安装」。客户端不代签、不静默安装 HAP，也不绕过系统侧载/安装授权。
+
+无窗口模拟器验证了离线版本显示，以及 Android 清单、包名不匹配、发布地址无效、设备 API 不足、当前版本与兼容更新等分支。请求使用模拟器实装的版本号，公开清单读取不附带 Bearer 凭据。本轮下载路径改用 Node mock HTTP/文件 IO/crypto 覆盖，未使用真实 GitHub Release 资产，也未在真机或模拟器上验收真实下载、系统保存界面、HAP 安装与签名校验。
 
 支持手动填写、使用系统扫码界面或粘贴配对链接添加网关。也可以在同一页面搜索同一 Wi-Fi 下开放配对的电脑，可输入电脑显示的配对码，也可沿用手动地址和令牌。系统打开 `dshremote://pair` 时，客户端列出二维码中的网关地址，用户确认后才连接。首个地址优先，健康检查失败时尝试同一配对的备用地址。客户端通过无凭据的健康检查选定返回 DSH Remote 状态的地址，再发送访问令牌。主机列表保留已认证的地址和令牌，同一地址使用不同令牌时分别保存。断开保留主机，移除主机会清除保存的凭据。
 
@@ -404,6 +406,7 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 - 本机签名配置/证书不入库，`signingConfigs` 保持空。
 - `dsh-ui` 围栏默认走 `harmonyos-next` 的只读子集（已闭合时；文本/卡片/网格/列表/键值/指标/进度，见 [HarmonyOS GenUI](../genui-harmonyos.md)），聊天流已启用；未闭合围栏保持源码，已闭合围栏流式期间同样渲染（与 Web 一致）；插件 README 传 `richContent: false`，GenUI 与旧 dsh-ui/HTML 只读预览一起关闭（对应 Web）；HTML 预览与旧的 dsh-ui 预览（`DshUiPreview.ets`）在其它调用点仍走 `MarkdownView`。不宣称 Web GenUI 的图表、表格与交互动作已移植。上下文与费用洞察已移植（见 §1）；本地历史缓存为鸿蒙端自实现，不复制 Web 的 DOM/IndexedDB 实现。
 - 删除会话入口仍受上游能力约束，不能把归档当永久删除。
+- 鸿蒙更新只经项目发布页的 GitHub 资产下载并校验，校验通过后交给系统文件选择器；不代签、不静默安装、不绕过系统侧载/安装授权。
 - 根 release 不构建 HAP，不自动同步该工程版本。
 
 ## 8. 测试与验收
@@ -420,7 +423,9 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 
 `tests/harmonyos-cache-cleanup.test.js` 在 Node 中擦除类型后验证缓存大小格式化、临时文件分类、图片缓存文件名和修剪计划；`tests/harmonyos-image-cache-host.test.js` 另外覆盖主机键派生、按主机目录隔离、旧扁平缓存迁移计划（冲突/非法名/幂等）和按主机修剪；`tests/harmonyos-diagnostics.test.js` 覆盖排查材料的脱敏（地址、令牌、正文、原始错误都不出现）、容量与关键错误保留、文本/JSON 同源和源码约束。本轮 `hvigorw assembleHap` 构建通过，未安装到模拟器或真机做文件系统与渲染验收。
 
-最新关于页源码改动没有在本轮构建/真机验证；2026-10-02/03 及更早构建与实机记录见历史。后续需要重测手机/平板布局、A→B→A、改令牌、重试确认、后台、通知、相机/ASR权限、大文件与深色。
+`tests/harmonyos-app-release.test.js` 除既有发布清单、版本码、候选版规则与 Android 更新数据保留测试外，还覆盖：允许的 GitHub 资产域重定向后的字节与 SHA-256、无 Content-Length 时的已接收字节进度、网络中断/HTTP 错误/超时/空响应/大小不符/哈希不符的拒绝与暂存清理、重定向白名单与 4 次上限、缺失 sha256 时不发请求、取消时中断请求并清理，以及关于页下载/取消/重试/进度控件 id 与不调用静默安装接口。该测试使用 mock HTTP/文件 IO/crypto，不验证真实网络、真实 GitHub Release 资产、系统文件选择器保存、HAP 安装与签名。
+
+最新关于页更新下载改动已通过 `hvigorw assembleHap --mode module -p module=entry@default -p product=default --no-daemon`（BUILD SUCCESSFUL，产物未签名）；真机/模拟器的真实下载、系统保存、覆盖安装与签名校验仍未验收。2026-10-02/03 及更早构建与实机记录见历史。后续需要重测手机/平板布局、A→B→A、改令牌、重试确认、后台、通知、相机/ASR权限、大文件与深色。
 
 ## 9. 修改前检查清单
 
@@ -447,6 +452,7 @@ AppStorage 原语与页面状态驱动渲染。连接变化递增 `connectionGen
 - 模型提供方的显示名称仍由主机 `llm.providers` 声明；新增自定义提供方、删除或启停提供方不在 Remote 契约与 Web/Android 模型设置中，鸿蒙端不提供，也不自造 RPC。
 
 - 设置文件打开入口（`settings.openDocument`，请求主机打开配置文件）未移植。
+- 鸿蒙更新下载的真实 GitHub Release 资产、系统文件选择器保存、HAP 覆盖安装与签名校验未联调；当前只有 mock HTTP 测试与未签名 HAP 构建检查，完整安装仍受系统侧载/签名授权约束。HAP 下载未接 `dataTransfer` 长时任务，退到后台可能被系统中断（页面显示失败，可重试）。
 - 侧载代理提醒、后台长时任务和新 API 设备兼容需逐机验证。
 - 工程版本与根项目分离，未来 HAP 发布策略需另行定义。
 
