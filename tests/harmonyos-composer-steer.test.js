@@ -18,6 +18,7 @@ function section(source, start, end) {
 const gatewaySource = read('services/Gateway.ets')
 const pageSource = read('pages/Index.ets')
 const queueSource = read('services/SessionQueue.ets').replace(/\bexport /g, '')
+const uploadContract = read('services/UploadContract.ets').replace(/\bexport /g, '')
 const errorClass = section(gatewaySource, 'export class GatewayError', 'export class Gateway {').replace('export ', '')
 const gatewayMethods = section(gatewaySource, '  async send(', '  async attachment(') +
   section(gatewaySource, '  async uploadChatFileChunk(', '  async downloadSessionZip(')
@@ -25,6 +26,7 @@ const pageMethods = section(pageSource, '  private shortcutAvailable(', '  priva
   section(pageSource, '  private async send(', '  private activeSlash(')
 const { GatewayError, Gateway, Page } = Function('return ' + stripTypeScriptTypes(`(function () {
   ${queueSource}
+  ${uploadContract}
   ${errorClass}
   const slashName = text => text.startsWith('/') ? text.slice(1) : ''
   const Edge = { Bottom: 'bottom' }
@@ -130,16 +132,19 @@ test('HarmonyOS keeps ordinary attachments after upload failure and sends file r
   assert.deepEqual(page.draftFiles, [])
 })
 
-test('HarmonyOS submits an empty attachment with binary content type and no ArrayBuffer body', async () => {
+test('HarmonyOS submits an empty attachment with binary content type, a zero-length body and Content-Length', async () => {
   const gateway = new Gateway()
   const hash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
   gateway.exchange = async (route, options) => {
     assert.match(route, /\/fs\/upload\?chatSessionId=s&fileName=empty.txt&uploadId=\w+&size=0&offset=0/)
     assert.equal(options.header['Content-Type'], 'application/octet-stream')
-    assert.equal(options.extraData, undefined)
-    return { ok: true, value: { receiptId: 'empty-receipt', file: { attachmentId: 'sha256:' + hash, bytes: 0 } } }
+    assert.equal(options.header['Content-Length'], '0')
+    assert.ok(options.extraData instanceof ArrayBuffer)
+    assert.equal(options.extraData.byteLength, 0)
+    return { responseCode: 200, header: {},
+      result: JSON.stringify({ ok: true, value: { receiptId: 'empty-receipt', file: { attachmentId: 'sha256:' + hash, bytes: 0 } } }) }
   }
-  gateway.decode = value => value
+  gateway.decode = response => JSON.parse(response.result)
   assert.equal(await gateway.uploadChatFileChunk('s', { name: 'empty.txt', size: 0 }, 'test', 0, new ArrayBuffer(0), hash),
     'empty-receipt')
 })

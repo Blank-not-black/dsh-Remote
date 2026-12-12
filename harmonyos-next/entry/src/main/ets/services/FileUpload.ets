@@ -4,6 +4,7 @@ import { util } from '@kit.ArkTS';
 import { Connection } from './ConnectionStore';
 import { Gateway, GatewayError, UploadTarget } from './Gateway';
 import { removeStaged } from './FileDownload';
+import { FILE_UPLOAD_CHUNK_BYTES, filePageRejection, planUploadChunks } from './UploadContract';
 
 interface UploadSource {
   path: string;
@@ -14,7 +15,6 @@ interface UploadSource {
 export type UploadPhase = 'preparing' | 'uploading' | 'finishing';
 type UploadProgress = (phase: UploadPhase, offset: number, total: number) => void;
 const STAGE_BYTES = 1024 * 1024;
-const UPLOAD_BYTES = 4 * 1024 * 1024;
 
 export class FileUpload {
   readonly name: string;
@@ -26,6 +26,7 @@ export class FileUpload {
   private staged?: UploadSource;
   private target?: UploadTarget;
   private gateway?: Gateway;
+  private maxBytes: number = 0;
   private runPromise?: Promise<void>;
   private stopRequest?: () => void;
   private cancelled: boolean = false;
@@ -110,6 +111,8 @@ export class FileUpload {
       if (!before.isFile() || !Number.isSafeInteger(before.size) || before.size < 0) {
         throw new GatewayError('无法读取所选文件的大小。');
       }
+      const rejection = filePageRejection(before.size, this.maxBytes);
+      if (rejection) throw new GatewayError(rejection, true, 413);
       this.active();
       output = await fileIo.open(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
       const md = cryptoFramework.createMd('SHA256');
@@ -150,9 +153,14 @@ export class FileUpload {
   }
 
   private async perform(gateway: Gateway, report: UploadProgress): Promise<void> {
+    // Read the host's current upload allowance before copying anything into the cache.
+    this.maxBytes = (await this.whileActive(gateway.uploadCapacity())).filePageUploadMaxBytes;
+    this.active();
     const source = this.staged ?? await this.stage(report);
     this.staged = source;
     this.active();
+    const oversized = filePageRejection(source.size, this.maxBytes);
+    if (oversized) throw new GatewayError(oversized, true, 413);
     const target: UploadTarget = { path: this.directory, name: this.name, size: source.size, session: this.session };
     this.target = target;
     const probe = await this.whileActive(gateway.uploadProbe(target));
@@ -168,15 +176,16 @@ export class FileUpload {
     report('uploading', offset, target.size);
     const local = await fileIo.open(source.path, fileIo.OpenMode.READ_ONLY);
     try {
-      while (offset < target.size) {
+      // Empty files and already-received files produce no data frame; only the finish is sent.
+      for (const planned of planUploadChunks(target.size, FILE_UPLOAD_CHUNK_BYTES, offset)) {
         this.active();
-        const data = new ArrayBuffer(Math.min(UPLOAD_BYTES, target.size - offset));
-        const read = await fileIo.read(local.fd, data, { offset: offset });
+        const data = new ArrayBuffer(planned.length);
+        const read = await fileIo.read(local.fd, data, { offset: planned.offset });
         if (read !== data.byteLength) throw new GatewayError('设备暂存文件不完整。');
         this.active();
         this.remoteStarted = true;
-        const receipt = await this.whileActive(gateway.uploadChunk(target, offset, data));
-        const next = offset + data.byteLength;
+        const receipt = await this.whileActive(gateway.uploadChunk(target, planned.offset, data));
+        const next = planned.offset + planned.length;
         if (receipt?.ok !== true || receipt.partial !== true || receipt.session !== target.session ||
           receipt.offset !== next || receipt.size !== next) throw new GatewayError('主机未确认本次上传分段。');
         offset = next;
