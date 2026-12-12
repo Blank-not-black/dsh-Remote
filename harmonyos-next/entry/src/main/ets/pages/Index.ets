@@ -78,6 +78,11 @@ import { cacheClearText, hostCacheKey } from '../services/CacheUsageFormat';
 import { SlashEntry, slashCanBecomeMessage, slashName, slashPrefix } from '../services/SlashCommands';
 import { SessionExport, clearSessionZipCache } from '../services/SessionExport';
 import { HistoryCacheStore } from '../services/HistoryCacheStore';
+import { HISTORY_WINDOW_OVERSCAN, HistoryNotifyScheduler, HistoryRowCache, HistoryRowChanges, HistoryRowRef,
+  HistoryRowSeed, ROW_KIND_DELIVERY, ROW_KIND_ENDING, ROW_KIND_MESSAGE,
+  buildHistoryRows, diffHistoryRows, findHistoryRowIndex, hasHistoryChanges,
+  historyRowCacheKey, historyRowIdentity, historyRowKey, historyTailSeq, historyWindowRange, insertedRowsBefore,
+  retainedRowLimit } from '../services/HistoryWindow';
 import { FileDownload, StagedFile, clearHostTransferCache, removeStaged, saveToDevice } from '../services/FileDownload';
 import { BackgroundFileTransfer, FileTransferSupport, transferSupportLabel } from '../services/BackgroundFileTransfer';
 import { sessionZipName } from '../services/SessionZipFormat';
@@ -124,12 +129,159 @@ interface Message extends SearchableMessage {
 }
 
 interface ChatRow {
+  // LazyForEach 行键：会话 + 行类型 + seq + 内容版本（stamp）。键变化才重建该行，
+  // 未变化的行沿用原组件实例；CHANGE 通知同时下发新键。
+  key: string;
   seq: number;
+  kind: string;
   message?: Message;
   delivery?: boolean;
   failure?: TurnFailure;
-  // 只给消息行：工具结果的签名参与 ForEach key，结果晚到时只重建这一行。
-  toolKey?: string;
+}
+
+/**
+ * LazyForEach 的历史行数据源。
+ *
+ * 数据源只持有紧凑的行索引（`HistoryRowRef`）与一份有上限的行对象缓存；
+ * 消息正文仍只有页面里那一份 `messages` 数组。每次刷新先做增量 diff，再合并成
+ * 一次 `onDatasetChange` 批量通知：流式 token 或工具结果只刷新受影响的行，
+ * 长会话不会整表重建。窗口外的行对象由 `retainWindow` 释放。
+ */
+class ChatRowDataSource implements IDataSource {
+  private rows: HistoryRowRef[] = [];
+  private readonly cache: HistoryRowCache<ChatRow> = new HistoryRowCache<ChatRow>(retainedRowLimit(0));
+  private readonly listeners: DataChangeListener[] = [];
+  private sessionId: string = '';
+  private provider?: (row: HistoryRowRef) => ChatRow = undefined;
+
+  bind(provider: (row: HistoryRowRef) => ChatRow): void {
+    this.provider = provider;
+  }
+
+  totalCount(): number {
+    return this.rows.length;
+  }
+
+  getData(index: number): ChatRow {
+    const row = this.rows[index];
+    if (row === undefined) return this.placeholder();
+    const cacheKey = historyRowCacheKey(row);
+    const cached = this.cache.get(cacheKey);
+    if (cached !== undefined) return cached;
+    const materialized = this.provider === undefined ? this.placeholder(row) : this.provider(row);
+    materialized.key = historyRowKey(this.sessionId, row);
+    this.cache.set(cacheKey, materialized);
+    return materialized;
+  }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (this.listeners.indexOf(listener) < 0) this.listeners.push(listener);
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const index = this.listeners.indexOf(listener);
+    if (index >= 0) this.listeners.splice(index, 1);
+  }
+
+  refAt(index: number): HistoryRowRef | undefined {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= this.rows.length) return undefined;
+    return this.rows[index];
+  }
+
+  indexOfIdentity(identity: string): number {
+    if (!identity) return -1;
+    for (let index = 0; index < this.rows.length; index++) {
+      if (historyRowIdentity(this.sessionId, this.rows[index]) === identity) return index;
+    }
+    return -1;
+  }
+
+  indexOfRow(seq: number, kind: string): number {
+    return findHistoryRowIndex(this.rows, seq, kind);
+  }
+
+  /** 只保留可视窗口附近的行对象；旧窗口随之释放。 */
+  retainWindow(firstData: number, visible: number): void {
+    const range = historyWindowRange(this.rows.length, firstData, visible, HISTORY_WINDOW_OVERSCAN);
+    const keys: string[] = [];
+    for (let index = range.start; index < range.start + range.count && index < this.rows.length; index++) {
+      keys.push(historyRowCacheKey(this.rows[index]));
+    }
+    this.cache.retain(keys);
+    this.cache.setLimit(retainedRowLimit(visible));
+  }
+
+  /** 会话切换或离开会话：清空行与缓存并整表刷新。 */
+  reset(sessionId: string): void {
+    this.sessionId = sessionId;
+    this.rows = [];
+    this.cache.clear();
+    this.emitReload();
+  }
+
+  /** 提交新的行索引，返回实际执行的增量变更（用于滚动锚点校正）。 */
+  apply(sessionId: string, rows: HistoryRowRef[]): HistoryRowChanges {
+    const next = Array.isArray(rows) ? rows : [];
+    if (this.sessionId !== sessionId) {
+      this.sessionId = sessionId;
+      this.rows = next;
+      this.cache.clear();
+      this.emitReload();
+      return { inserted: [{ start: 0, count: next.length }], removed: [], changed: [], reload: true };
+    }
+    const changes = diffHistoryRows(this.rows, next);
+    if (!hasHistoryChanges(changes)) {
+      this.rows = next;
+      return changes;
+    }
+    for (const index of changes.changed) {
+      const row = next[index];
+      if (row !== undefined) this.cache.release(historyRowCacheKey(row));
+    }
+    if (changes.reload) this.cache.clear();
+    this.rows = next;
+    this.emit(changes, next);
+    return changes;
+  }
+
+  private emit(changes: HistoryRowChanges, rows: HistoryRowRef[]): void {
+    if (this.listeners.length === 0) return;
+    if (changes.reload) {
+      this.emitReload();
+      return;
+    }
+    const operations: DataOperation[] = [];
+    for (let index = changes.removed.length - 1; index >= 0; index--) {
+      const range = changes.removed[index];
+      operations.push({ type: DataOperationType.DELETE, index: range.start, count: range.count });
+    }
+    for (const range of changes.inserted) {
+      const keys: string[] = [];
+      for (let index = range.start; index < range.start + range.count && index < rows.length; index++) {
+        keys.push(historyRowKey(this.sessionId, rows[index]));
+      }
+      operations.push({ type: DataOperationType.ADD, index: range.start, count: range.count, key: keys });
+    }
+    for (const index of changes.changed) {
+      if (index >= 0 && index < rows.length) {
+        // 新键随 CHANGE 一起下发：stamp 变了的行才会重建，其余行保留组件实例。
+        operations.push({ type: DataOperationType.CHANGE, index: index,
+          key: historyRowKey(this.sessionId, rows[index]) });
+      }
+    }
+    if (operations.length === 0) return;
+    for (const listener of this.listeners) listener.onDatasetChange(operations);
+  }
+
+  private emitReload(): void {
+    if (this.listeners.length === 0) return;
+    const operations: DataOperation[] = [{ type: DataOperationType.RELOAD }];
+    for (const listener of this.listeners) listener.onDatasetChange(operations);
+  }
+
+  private placeholder(row?: HistoryRowRef): ChatRow {
+    return { key: '', seq: row === undefined ? -1 : row.seq, kind: row === undefined ? '' : row.kind };
+  }
 }
 
 interface ContinuationRun {
@@ -331,12 +483,21 @@ struct Index {
   @State private confirmedBranches: Session[] = [];
   @State private turnResults: Map<number, TurnResult> = new Map();
   @State private expandedTurnUsage: number[] = [];
-  @State private chatRows: ChatRow[] = [];
+  // 虚拟化列表的行数（只用于「对话」分区头与空态；行本身在 ChatRowDataSource 里）。
+  @State private chatRowCount: number = 0;
   @State private turnChanges: TurnChange[] = [];
   @State private changesByReply: Map<number, number> = new Map();
   @State private reviewTurn?: number = undefined;
   @State private reviewBack: number = 0;
   private chatFirstVisible: number = 0;
+  // 长历史窗口化：行索引 + 有上限的行对象缓存 + 按帧合并的通知调度器。
+  // 行索引是唯一权威；消息正文仍只有 this.messages 一份，数据源不再复制历史。
+  private readonly chatSource: ChatRowDataSource = new ChatRowDataSource();
+  private readonly chatRowSync: HistoryNotifyScheduler = new HistoryNotifyScheduler();
+  private chatSpine: HistoryRowRef[] = [];
+  private chatSpineSession: string = '';
+  // getData 用的消息镜像（普通字段，避免在行构建时订阅 @State messages 造成全量重建）。
+  private chatMessages: Message[] = [];
   // 会话卡的按压态（panel2）；只是视觉状态，不参与业务判断。
   @State private pressedCatalog: string = '';
   // 会话首页的工作区过滤（仅目录呈现，不改 RPC 与会话排序）。
@@ -623,6 +784,8 @@ struct Index {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     void clearSessionZipCache(context.cacheDir);
     void clearHostTransferCache(context.cacheDir);
+    this.chatSource.bind((row: HistoryRowRef): ChatRow => this.materializeChatRow(row));
+    this.chatRowSync.bind((): void => this.flushChatRows());
     this.store = new ConnectionStore(context);
     this.appearanceStore = new AppearanceStore(context);
     this.historyCache = new HistoryCacheStore(context);
@@ -647,6 +810,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.chatRowSync.cancel();
     this.closeVoice();
     this.pairingRevision++;
     this.stopLanSearch();
@@ -2448,7 +2612,12 @@ struct Index {
     this.continuation = undefined;
     this.failures.clear();
     this.expandedTurnUsage = [];
-    this.chatRows = [];
+    this.chatRowSync.cancel();
+    this.chatSource.reset('');
+    this.chatRowCount = 0;
+    this.chatSpine = [];
+    this.chatSpineSession = '';
+    this.chatMessages = [];
     this.deliveryCards = new Map();
     this.deliveryLog.clear();
     this.deliveryDirectories.clear();
@@ -3017,7 +3186,7 @@ struct Index {
       [...this.toolRowsOpen, key];
   }
 
-  /** 工具结果签名 → ForEach key：结果晚到时只重建有变化的消息行，避免整列表重排。 */
+  /** 工具结果签名 → 行内容签名（stamp）：结果晚到时只对该行发 CHANGE，键保持稳定。 */
   private toolSignature(message: Message): string {
     if (message.toolCalls.length === 0) return '';
     return toolStamp(message.toolCalls, this.toolResults);
@@ -4052,12 +4221,146 @@ struct Index {
     });
   }
 
+  /* ----------------------------------------------------------------------- */
+  /* 长历史窗口化：行索引、增量通知与尾部流式行                                */
+  /* ----------------------------------------------------------------------- */
+
+  /** List 里数据行之前固定项的数量（「对话」分区头 + 较早消息按钮）。 */
+  private chatListPrefix(): number {
+    let prefix = this.chatRowCount > 0 ? 1 : 0;
+    if (this.hasOlder) prefix += 1;
+    return prefix;
+  }
+
+  /** 按 seq 二分查找消息（数据源 getData 只拿引用，不复制消息）。 */
+  private messageBySeq(seq: number): Message | undefined {
+    const messages = this.chatMessages;
+    let low = 0;
+    let high = messages.length - 1;
+    while (low <= high) {
+      const middle = (low + high) >> 1;
+      const value = messages[middle];
+      if (value.seq === seq) return value;
+      if (value.seq < seq) low = middle + 1;
+      else high = middle - 1;
+    }
+    return undefined;
+  }
+
+  /**
+   * 消息行的内容签名：工具结果、搜索命中与「查看改动」都可独立刷新该行。
+   * 键值不含签名，所以刷新走 CHANGE，不会重建组件实例。
+   */
+  private messageRowStamp(message: Message): string {
+    const tool = this.toolSignature(message);
+    if (message.seq === this.searchHitSeq) return tool + '|hit';
+    if (this.changesByReply.has(message.seq)) return tool + '|changes';
+    return tool;
+  }
+
+  private chatRowEndings(): number[] {
+    const endings: number[] = [];
+    for (const seq of this.turnResults.keys()) endings.push(seq);
+    for (const seq of this.failures.keys()) {
+      if (!this.turnResults.has(seq)) endings.push(seq);
+    }
+    return endings;
+  }
+
+  /**
+   * 由当前状态重建历史行索引，只在历史刷新时调用。
+   * 流式预览不在数据源里：它作为 LazyForEach 之后的两条尾部列表项渲染，
+   * 文本增长只会刷新这两项，历史数据源不收到通知。
+   */
+  private refreshChatSpine(): HistoryRowRef[] {
+    const seeds: HistoryRowSeed[] = [];
+    for (const message of this.chatMessages) {
+      seeds.push({ seq: message.seq, stamp: this.messageRowStamp(message) });
+    }
+    const rows = buildHistoryRows({ messages: seeds, endings: this.chatRowEndings(),
+      deliveries: Array.from(this.deliveryCards.keys()) });
+    this.chatSpine = rows;
+    this.chatSpineSession = this.active?.sessionId ?? '';
+    return rows;
+  }
+
+  /**
+   * 合并窗口内的多次刷新为一次数据源通知（host/mux 高频刷新、流式 token）。
+   * 首屏与向上翻页用 immediate，保证滚动锚点在行就位后再校正。
+   */
+  private queueChatRows(immediate: boolean = false): void {
+    if (immediate) {
+      this.chatRowSync.flushNow();
+      return;
+    }
+    this.chatRowSync.request();
+  }
+
+  private flushChatRows(): void {
+    const sessionId = this.active?.sessionId ?? '';
+    if (!sessionId) {
+      this.chatSource.reset('');
+      if (this.chatRowCount !== 0) this.chatRowCount = 0;
+      return;
+    }
+    const rows = this.chatSpineSession === sessionId ? this.chatSpine : [];
+    const prefix = this.chatListPrefix();
+    const firstVisible = this.chatFirstVisible;
+    const anchorRef = rows.length > 0 ? this.chatSource.refAt(firstVisible > prefix ? firstVisible - prefix : 0) :
+      undefined;
+    const anchorIdentity = anchorRef === undefined ? '' : historyRowIdentity(sessionId, anchorRef);
+    const changes = this.chatSource.apply(sessionId, rows);
+    if (this.chatRowCount !== rows.length) this.chatRowCount = rows.length;
+    if (!anchorIdentity || changes.reload || changes.inserted.length === 0 || changes.removed.length > 0) return;
+    const anchorIndex = this.chatSource.indexOfIdentity(anchorIdentity);
+    if (anchorIndex < 0) return;
+    const shifted = insertedRowsBefore(changes, anchorIndex);
+    if (shifted <= 0) return;
+    // 向上加载更早历史：行插在锚点之前，把同一行重新对齐到顶部，内容不跳。
+    const target = this.chatListPrefix() + anchorIndex;
+    const session = this.active;
+    setTimeout((): void => {
+      if (this.active === session && this.reviewTurn === undefined) {
+        this.scroller.scrollToIndex(target, false, ScrollAlign.START);
+      }
+    }, 20);
+  }
+
+  /** 数据源 getData 的实体化：只做行包装，正文/结果从页面现有数据取引用。 */
+  private materializeChatRow(row: HistoryRowRef): ChatRow {
+    if (row.kind === ROW_KIND_MESSAGE) {
+      return { key: '', seq: row.seq, kind: row.kind, message: this.messageBySeq(row.seq) };
+    }
+    if (row.kind === ROW_KIND_ENDING) {
+      return { key: '', seq: row.seq, kind: row.kind, failure: this.failures.get(row.seq) };
+    }
+    if (row.kind === ROW_KIND_DELIVERY) {
+      return { key: '', seq: row.seq, kind: row.kind, delivery: true };
+    }
+    return { key: '', seq: row.seq, kind: row.kind };
+  }
+
+  /** 搜索命中标记：仅刷新新旧命中两行（其余历史行不受影响）。 */
+  private showSearchHit(seq: number): void {
+    const previous = this.searchHitSeq;
+    if (previous === seq) return;
+    this.searchHitSeq = seq;
+    for (const value of [previous, seq]) {
+      if (value < 0) continue;
+      const index = findHistoryRowIndex(this.chatSpine, value, ROW_KIND_MESSAGE);
+      if (index < 0) continue;
+      const message = this.messageBySeq(value);
+      if (message !== undefined) this.chatSpine[index].stamp = this.messageRowStamp(message);
+    }
+    this.queueChatRows(true);
+  }
+
   private applyHistory(page: HistoryPage, older: boolean, initial: boolean): void {
     if (!older && page.projections) {
       this.continuation = mergeContinuation(this.continuation,
         continuationProjection(page.projections.asOfSeq, page.projections.values?.conversationContinuation));
     }
-    const previousTail = this.chatRows[this.chatRows.length - 1]?.seq ?? -1;
+    const previousTail = historyTailSeq(this.chatSpine);
     const follow = !older && this.reviewTurn === undefined && !this.forkChoice &&
       !this.searchHistorySnippet && !this.showSearch && !this.showSubagents && !this.showPending &&
       !this.showSessionActions && !this.showPlanHistory &&
@@ -4119,19 +4422,12 @@ struct Index {
           tools: toolViews(message.toolCalls, this.toolResults), toolStamp: stamp };
       });
     }
-    const chatRows = this.messages.map((message): ChatRow => ({ seq: message.seq, message: message,
-      toolKey: this.toolSignature(message) }));
+    // getData 只拿引用：消息正文仍只有这一份 this.messages，不再为每行复制历史。
+    this.chatMessages = this.messages;
     if (receivedDelivery) {
       const notices = distinctDeliveries(Array.from(this.deliveryLog.values()));
       this.deliveryCards = new Map(notices.map(notice => [notice.seq, notice]));
     }
-    const deliveryRows = Array.from(this.deliveryCards.keys()).map((seq): ChatRow => ({ seq: seq, delivery: true }));
-    const endings = results.map((result): ChatRow => ({ seq: result.atSeq, failure: this.failures.get(result.atSeq) }));
-    for (const failure of this.failures.values()) {
-      if (!this.turnResults.has(failure.seq)) endings.push({ seq: failure.seq, failure: failure });
-    }
-    this.chatRows = chatRows.concat(endings).concat(deliveryRows)
-      .sort((left, right) => left.seq - right.seq);
     if (changes.length) this.turnChanges = mergeTurnChanges(this.turnChanges, changes);
     if (this.turnChanges.length) {
       const latestReplies = new Map<number, number>();
@@ -4157,7 +4453,10 @@ struct Index {
       this.oldestSeq = floor === undefined ? previous : previous === undefined ? floor : Math.min(previous, floor);
       this.hasOlder = page.hasMore === true && floor !== undefined && (!older || previous === undefined || floor < previous);
     }
-    const nextTail = this.chatRows[this.chatRows.length - 1]?.seq ?? -1;
+    // 行索引重建后交给合并调度器：首屏/向上翻页立即提交，其余按帧合并。
+    this.refreshChatSpine();
+    this.queueChatRows(initial || older);
+    const nextTail = historyTailSeq(this.chatSpine);
     if (this.reviewTurn === undefined && !this.forkChoice && !this.searchHistorySnippet && !this.showSearch && !this.showSubagents &&
       (initial || (follow && nextTail > previousTail))) {
       const session = this.active;
@@ -4246,12 +4545,12 @@ struct Index {
       for (let page = 0; page <= SEARCH_OLDER_PAGES; page++) {
         const seq = searchSnippetSeq(this.messages, snippet);
         if (seq !== undefined) {
-          this.searchHitSeq = seq;
+          this.showSearchHit(seq);
           this.searchHistoryStatus = '';
           setTimeout((): void => {
             if (this.active !== session || this.searchHitSeq !== seq || this.showSearch) return;
-            const index = this.chatRows.findIndex(row => row.message?.seq === seq);
-            if (index >= 0) this.scroller.scrollToIndex(index + Number(this.hasOlder), false, ScrollAlign.CENTER);
+            const index = this.chatSource.indexOfRow(seq, ROW_KIND_MESSAGE);
+            if (index >= 0) this.scroller.scrollToIndex(index + this.chatListPrefix(), false, ScrollAlign.CENTER);
           }, 35);
           return;
         }
@@ -4276,6 +4575,7 @@ struct Index {
       !this.showPending && !this.showPlanHistory && !this.showFiles && this.scroller.isAtEnd();
     this.liveAnswer = this.preview.answer();
     this.liveReasoning = this.preview.reasoning();
+    // 流式文本只写尾部预览状态：历史行走 LazyForEach 数据源，不因 token 收到任何通知。
     if (follow && (this.liveAnswer || this.liveReasoning)) {
       const sessionId = this.active?.sessionId;
       setTimeout((): void => {
@@ -6833,6 +7133,30 @@ struct Index {
     }
   }
 
+  /**
+   * LazyForEach 的历史行渲染（消息 / 回合结束 / 交付）。构建方式与原来完全一致，
+   * 只换掉外层全量 ForEach；流式预览仍由列表尾部的两条独立 ListItem 承担。
+   */
+  @Builder
+  private chatRowItem(row: ChatRow) {
+    if (row.message) {
+      this.chatMessage(row.message)
+    } else if (row.delivery) {
+      this.deliveryCard(row.seq)
+    } else {
+      Column({ space: 8 }) {
+        if (row.failure) this.failureCard(row.failure)
+        if (this.turnResults.has(row.seq)) {
+          TurnResultBar({ result: this.turnResults.get(row.seq), copyText: this.turnResultText(row.seq),
+            expanded: this.expandedTurnUsage.includes(row.seq),
+            forkAvailable: this.canFork() && this.turnResults.get(row.seq)?.assistantSeq !== undefined,
+            forkEnabled: !this.sending && !this.sendUncertain && !this.activeFork(),
+            onFork: () => this.chooseFork(row.seq), onToggle: () => this.toggleTurnUsage(row.seq) })
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }
+  }
+
   @Builder
   private conversation() {
     Column({ space: 10 }) {
@@ -6945,7 +7269,7 @@ struct Index {
       }
       this.continuationStatus()
       List({ space: 10, scroller: this.scroller }) {
-        if (this.chatRows.length > 0 || this.liveAnswer || this.liveReasoning) {
+        if (this.chatRowCount > 0 || this.liveAnswer || this.liveReasoning) {
           ListItem() {
             Row({ space: 6 }) {
               Row().width(6).height(6).borderRadius(3)
@@ -6967,32 +7291,19 @@ struct Index {
             }.width('100%').justifyContent(FlexAlign.Center)
           }
         }
-        if (this.chatRows.length === 0 && !this.liveAnswer && !this.liveReasoning) {
+        if (this.chatRowCount === 0 && !this.liveAnswer && !this.liveReasoning) {
           ListItem() {
             Text(this.loading ? '正在载入会话…' : '这段会话暂无消息')
               .fontSize(15).fontColor(palette(this.paletteId).muted).padding(14)
           }
         }
-        ForEach(this.chatRows, (row: ChatRow) => {
+        // 长历史虚拟化：LazyForEach + 自实现 IDataSource，只构建可视窗口附近的行。
+        LazyForEach(this.chatSource, (row: ChatRow) => {
           ListItem() {
-            if (row.message) {
-              this.chatMessage(row.message)
-            } else if (row.delivery) {
-              this.deliveryCard(row.seq)
-            } else {
-              Column({ space: 8 }) {
-                if (row.failure) this.failureCard(row.failure)
-                if (this.turnResults.has(row.seq)) {
-                  TurnResultBar({ result: this.turnResults.get(row.seq), copyText: this.turnResultText(row.seq),
-                    expanded: this.expandedTurnUsage.includes(row.seq),
-                    forkAvailable: this.canFork() && this.turnResults.get(row.seq)?.assistantSeq !== undefined,
-                    forkEnabled: !this.sending && !this.sendUncertain && !this.activeFork(),
-                    onFork: () => this.chooseFork(row.seq), onToggle: () => this.toggleTurnUsage(row.seq) })
-                }
-              }.width('100%').alignItems(HorizontalAlign.Start)
-            }
+            this.chatRowItem(row)
           }
-        }, (row: ChatRow) => (this.active?.sessionId ?? '') + ':' + row.seq + '#' + (row.toolKey ?? ''))
+        }, (row: ChatRow) => row.key)
+        // 流式预览保持在列表尾部：只写 @State，不通知历史数据源，历史行不会重建。
         if (this.liveReasoning) {
           ListItem() {
             Column({ space: 6 }) {
@@ -7030,7 +7341,13 @@ struct Index {
               .transition(TransitionEffect.OPACITY.animation({ duration: 220, curve: Curve.EaseOut }))
           }
         }
-      }.width('100%').layoutWeight(1).onScrollIndex(first => { if (first >= 0) this.chatFirstVisible = first; })
+      }.width('100%').layoutWeight(1).onScrollIndex((first: number, last: number) => {
+        if (first >= 0) this.chatFirstVisible = first;
+        // 滚动后只保留窗口附近的行对象，旧窗口释放（历史正文不复制）。
+        if (first >= 0 && last >= first) {
+          this.chatSource.retainWindow(first - this.chatListPrefix(), last - first + 1);
+        }
+      })
       if (!this.isActiveReadOnly()) {
         // 浮动输入卡：状态行（运行中 + 停止本轮）、无边框 textarea、指令/模型/脑力 chips、排队/插队发送。
         Column({ space: 6 }) {

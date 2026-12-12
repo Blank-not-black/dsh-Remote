@@ -232,8 +232,9 @@ test('Index.ets projects history tool rows and keeps streaming reasoning untouch
   assert.match(page, /private toolRowKey\(seq: number, index: number\): string \{\s*return seq \+ ':' \+ index;/)
   assert.match(page, /this\.toolRowsOpen\.includes\(key\) \? this\.toolRowsOpen\.filter\(item => item !== key\) :/)
   assert.match(page, /this\.toolResults\.clear\(\);\s*this\.toolRowsOpen = \[\];/)
-  // 工具结果签名进 ForEach key，结果晚到只重建受影响消息行。
-  assert.match(page, /row\.seq \+ '#' \+ \(row\.toolKey \?\? ''\)/)
+  // 工具结果签名进入行内容签名（stamp）：结果晚到只发该行的 CHANGE，键保持稳定。
+  assert.match(page, /private messageRowStamp\(message: Message\): string \{/)
+  assert.match(page, /const tool = this\.toolSignature\(message\);/)
   assert.match(page, /private toolSignature\(message: Message\): string \{/)
   // 分支/复制回轮语义不因工具行改变；流式思考仍走原实时展示。
   assert.match(page, /visibleAssistant: event\.type === 'assistant\/message' && visibleAssistantMessage\(message\)/)
