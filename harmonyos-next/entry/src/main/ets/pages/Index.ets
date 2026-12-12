@@ -111,6 +111,8 @@ import { ComposerReference, ReferenceCatalog, ReferenceEdit, ReferenceSelection,
 import { VoiceDictation, VoiceView, insertDictation, voiceDictationSupported } from '../services/VoiceDictation';
 import { APP_RADIUS_DEFAULT, CONTROL_HEIGHT, FONT, PANEL_BLUR_RADIUS, PALETTE_KEY, SPACE, findSkin, palette,
   skinFinish, validPalette } from '../services/Appearance';
+import { computeLayoutMetrics, normalizeFontScale } from '../services/AdaptiveLayout';
+import type { LayoutMetrics } from '../services/AdaptiveLayout';
 
 import { AppearanceStore } from '../services/AppearanceStore';
 import { AppearancePage } from '../components/AppearancePage';
@@ -367,7 +369,7 @@ interface CatalogRow {
 }
 
 type PlanChangePhase = 'sending' | 'awaiting' | 'unknown';
-const WIDE_LAYOUT_WIDTH = 600;
+// 断点、字体缩放与各页内容上限集中在 services/AdaptiveLayout.ets，页面只消费 metrics()。
 // 会话页抽屉 = 左侧图标栏 + 右侧内容面板（对齐 Android/Web 的 group-drawer-rail + group-drawer-panel）。
 // 图标栏固定 64vp；内容面板最多 340vp，窄屏由 layoutWeight 自动收窄。滑出位移取两者之和，
 // 保证抽屉在任何断点都能完全移出屏幕。
@@ -557,6 +559,10 @@ struct Index {
   @State private sessionSort: SessionSort = 'time';
   @State private sortError: string = '';
   @State private wideLayout: boolean = false;
+  // 多设备/字体放大：窗口尺寸与系统字体缩放统一由 syncViewport() 写入，metrics() 派生布局。
+  @State private viewportWidth: number = 0;
+  @State private viewportHeight: number = 0;
+  @State private fontScale: number = 1;
   @State private showArchived: boolean = false;
   @State private runningStates: RunningState[] = [];
   @State private active: Session | undefined = undefined;
@@ -815,6 +821,9 @@ struct Index {
 
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    // 平板/横屏的断点必须在窗口布局完成后注册；这里先读一次字体缩放，真正的尺寸由
+    // build() 的 onAreaChange/onSizeChange 写入。
+    this.syncViewport();
     void clearSessionZipCache(context.cacheDir);
     void clearHostTransferCache(context.cacheDir);
     this.chatSource.bind((row: HistoryRowRef): ChatRow => this.materializeChatRow(row));
@@ -877,6 +886,8 @@ struct Index {
 
   onPageShow(): void {
     this.visible = true;
+    // 回到前台时重新读系统字体缩放（运行中改字号不一定触发窗口尺寸变化）。
+    this.syncViewport();
     this.peakReminders?.setForeground(true);
     const backgroundContext = this.backgroundContext();
     if (backgroundContext) markBackgroundVisibility(backgroundContext, true);
@@ -2596,6 +2607,40 @@ struct Index {
     if (!this.connected) return 'quiet';
     if (this.primaryTab === 'sessions' && this.active && !this.fullScreenRoute()) return 'full';
     return 'panel';
+  }
+
+  // —— 视口 / 字体缩放 ——
+  // 首帧 onSizeChange 不一定先于 build 完成（平板断点踩过的坑），所以 onAreaChange 与
+  // onSizeChange 都汇入这里，只更新 @State，不直接改布局常量。
+  private readFontScale(): number {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    return normalizeFontScale(context?.config.fontSizeScale);
+  }
+
+  private syncViewport(width?: number, height?: number): void {
+    if (typeof width === 'number' && Number.isFinite(width) && width > 0) this.viewportWidth = width;
+    if (typeof height === 'number' && Number.isFinite(height) && height > 0) this.viewportHeight = height;
+    this.fontScale = this.readFontScale();
+    const split = this.metrics().split;
+    if (split !== this.wideLayout) this.wideLayout = split;
+  }
+
+  private metrics(): LayoutMetrics {
+    return computeLayoutMetrics(this.viewportWidth, this.viewportHeight, this.fontScale);
+  }
+
+  private compactWidth(): boolean {
+    return this.metrics().compactWidth;
+  }
+
+  private catalogPaneWidth(): string {
+    return this.metrics().catalogWidth;
+  }
+
+  // 会话首页空态：会话列表不渲染一张空玻璃容器，而是居中的图标 + 标题 + 说明。
+  private catalogIsEmpty(): boolean {
+    return !this.listedSessions().some(session => session.origin !== 'subagent' &&
+      this.archivedIds.includes(session.sessionId) === this.showArchived);
   }
 
   private fullScreenRoute(): boolean {
@@ -6317,7 +6362,7 @@ struct Index {
   private notificationSettings() {
     Scroll() {
       this.notificationSettingsContent()
-    }.width('100%').height('100%').align(Alignment.Top).constraintSize({ maxWidth: 660 })
+    }.width('100%').height('100%').align(Alignment.Top).constraintSize({ maxWidth: this.metrics().formMaxWidth })
   }
 
   // 通知与后台（v8）：UiPageHead + UiGroupHead / UiGroup / UiRow 分组，行内状态用 12 muted 描述，
@@ -6805,6 +6850,17 @@ struct Index {
     }
   }
 
+  // 标题行主按钮文案：窄屏/大字体只保留「+」，按钮仍有 40 高触控区与无障碍文案。
+  @Builder
+  private newSessionLabel() {
+    Row({ space: 4 }) {
+      Text('+').fontSize(16).fontWeight(600).fontColor(palette(this.paletteId).onAccent)
+      if (!this.compactWidth()) {
+        Text('新会话').fontSize(14).fontWeight(650).fontColor(palette(this.paletteId).onAccent)
+      }
+    }
+  }
+
   @Builder
   private sessionList() {
     Column({ space: SPACE.md }) {
@@ -6824,7 +6880,7 @@ struct Index {
                 if (this.sidebarPanelKey !== 'groups') this.openSidebarPanel('groups');
                 this.openSidebar();
               })
-          }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: 150 })
+          }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: this.metrics().brandMaxWidth })
           SymbolGlyph($r('sys.symbol.layout_left_right')).fontSize(19)
             .fontColor([palette(this.paletteId).muted])
         }
@@ -6851,13 +6907,13 @@ struct Index {
           .fontColor(palette(this.paletteId).ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
         Button({ type: ButtonType.Normal }) {
-          Row({ space: 4 }) {
-            Text('+').fontSize(16).fontWeight(600).fontColor(palette(this.paletteId).onAccent)
-            Text('新会话').fontSize(14).fontWeight(650).fontColor(palette(this.paletteId).onAccent)
-          }
-        }.height(40).padding({ left: 12, right: 14 }).borderRadius(14)
+          this.newSessionLabel()
+        }.height(40)
+        .padding({ left: 12, right: 12 })
+        .borderRadius(14)
         .backgroundColor(palette(this.paletteId).accent)
         .id('open_create')
+        .accessibilityText('新建会话')
         .onClick(() => { void this.openCreate(); })
       }.width('100%').alignItems(VerticalAlign.Center)
       // 工作区行：整行下拉 + 右侧「…」。
@@ -6910,15 +6966,14 @@ struct Index {
         Text(this.sortError).width('100%').fontSize(12).fontColor(palette(this.paletteId).error)
       }
       if (!this.wideLayout || !this.active) this.alert()
-      if (!this.listedSessions().some(session => session.origin !== 'subagent' &&
-        this.archivedIds.includes(session.sessionId) === this.showArchived)) {
-        Text(this.showArchived ? '暂无已归档会话' : '这个主机目前没有日常会话')
-          .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).padding({ left: 4, top: 8 })
+      if (this.catalogIsEmpty()) {
+        this.catalogEmpty()
       }
       // 会话列表：一张 77% panelGlass + backdropBlur 的分组容器包住平铺行（与 UiGroup 的 translucent
       // 同口径；真机的 backgroundBlurStyle 是近不透明材料层，会盖住玻璃和立绘，故列表用 backdropBlur），
       // 行间 1px line；模糊半径集中在 Appearance.PANEL_BLUR_RADIUS。
       // 跨设备接续指针仍由网关保存并在进出会话时读取/发布，但客户端暂不在首页展示接续卡。
+      // 空态时不渲染列表（Visibility.None 不占位），由上面的 catalogEmpty 居中占满剩余高度。
       List({ space: 0 }) {
         ForEach(this.catalogRows(), (row: CatalogRow) => {
           ListItem() {
@@ -6983,8 +7038,32 @@ struct Index {
         .border({ width: 1, color: palette(this.paletteId).line })
         .divider({ strokeWidth: 1, color: palette(this.paletteId).line, startMargin: 14, endMargin: 14 })
         .clip(true)
-    }.width('100%').height('100%').constraintSize({ maxWidth: 720 })
-      .padding({ left: this.wideLayout ? 14 : 12, right: this.wideLayout ? 14 : 12, top: 8, bottom: 4 })
+        .visibility(this.catalogIsEmpty() ? Visibility.None : Visibility.Visible)
+    }.width('100%').height('100%').constraintSize({ maxWidth: this.metrics().contentMaxWidth })
+      .padding({ left: this.metrics().gutter, right: this.metrics().gutter, top: 8, bottom: 4 })
+  }
+
+  // 会话首页空态：图标 + 标题 + 说明居中；替换原先「空列表上方只留一行字」的观感。
+  @Builder
+  private catalogEmpty() {
+    Column({ space: 8 }) {
+      SymbolGlyph($r('sys.symbol.text_bubble_left_2')).fontSize(28)
+        .fontColor([palette(this.paletteId).muted])
+      Text(this.showArchived ? '暂无已归档会话' : '这个主机目前没有日常会话')
+        .fontSize(FONT.title).fontWeight(600).fontColor(palette(this.paletteId).ink)
+        .textAlign(TextAlign.Center).maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      Text(this.showArchived ? '在会话操作里归档的会话会出现在这里。' : '连接主机上的 DSH 后，新会话会出现在这里。')
+        .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+        .textAlign(TextAlign.Center).maxLines(3)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({ left: 24, right: 24, top: 24, bottom: 24 })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .id('session_catalog_empty')
   }
 
   // 计划模式收进输入卡：chip 只在主机报过计划状态（或正在切换）时出现，状态说明用同一行的 11sp 单行
@@ -7669,8 +7748,17 @@ struct Index {
         }
         if (this.chatRowCount === 0 && !this.liveAnswer && !this.liveReasoning) {
           ListItem() {
-            Text(this.loading ? '正在载入会话…' : '这段会话暂无消息')
-              .fontSize(15).fontColor(palette(this.paletteId).muted).padding(14)
+            Column({ space: 8 }) {
+              SymbolGlyph($r('sys.symbol.text_bubble_left_2')).fontSize(26)
+                .fontColor([palette(this.paletteId).muted])
+              Text(this.loading ? '正在载入会话…' : '这段会话暂无消息')
+                .fontSize(15).fontColor(palette(this.paletteId).muted)
+                .textAlign(TextAlign.Center).maxLines(2)
+            }
+            .width('100%')
+            .padding({ left: 24, right: 24, top: 40, bottom: 24 })
+            .justifyContent(FlexAlign.Center)
+            .alignItems(HorizontalAlign.Center)
           }
         }
         // 长历史虚拟化：LazyForEach + 自实现 IDataSource，只构建可视窗口附近的行。
@@ -7824,7 +7912,7 @@ struct Index {
             .onClick(() => this.openComposerSheet())
           }.width('100%').alignItems(VerticalAlign.Center)
           TextArea({ text: this.draft, controller: this.composerInput, placeholder: '给 DSH 发消息…' }).id('composer').width('100%')
-            .constraintSize({ minHeight: 44, maxHeight: 120 }).onChange(value => this.changeDraft(value))
+            .constraintSize({ minHeight: 44, maxHeight: this.metrics().composerMaxHeight }).onChange(value => this.changeDraft(value))
             .onTextSelectionChange((start, end) => this.changeComposerSelection(start, end))
             .fontSize(15)
             .backgroundColor(Color.Transparent)
@@ -7932,7 +8020,7 @@ struct Index {
           .border({ width: 1, color: palette(this.paletteId).line })
           .shadow({ radius: 18, color: palette(this.paletteId).shadow, offsetX: 0, offsetY: 4 })
       }
-    }.width('100%').height('100%').constraintSize({ maxWidth: 760 })
+    }.width('100%').height('100%').constraintSize({ maxWidth: this.metrics().contentMaxWidth })
       .padding({ left: 8, right: 8, top: 6, bottom: 8 })
   }
 
@@ -7998,14 +8086,14 @@ struct Index {
                 palette(this.paletteId).navInk)
               .maxLines(1)
           }
-          .layoutWeight(1).height(60).justifyContent(FlexAlign.Center)
+          .layoutWeight(1).height(this.metrics().dockHeight).justifyContent(FlexAlign.Center)
           .id('primary_tab_' + entry.key)
           .accessibilityText(entry.accessibility)
           .accessibilitySelected(this.primaryTab === entry.key)
           .clickEffect({ level: ClickEffectLevel.LIGHT })
           .onClick(() => this.switchPrimaryTab(entry.key))
         }, (entry: PrimaryEntryDef) => entry.key)
-      }.width('100%').height(60).alignItems(VerticalAlign.Center)
+      }.width('100%').height(this.metrics().dockHeight).alignItems(VerticalAlign.Center)
         .backgroundColor(palette(this.paletteId).navGlass)
         .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: this.blurMode() })
         .borderRadius(22)
@@ -8030,9 +8118,32 @@ struct Index {
           .clickEffect({ level: ClickEffectLevel.LIGHT })
           .onClick(() => this.switchPrimaryTab(entry.key))
       }, (entry: PrimaryEntryDef) => entry.key)
-    }.width(84).height('100%').padding({ top: 12, bottom: 12, left: 8, right: 8 })
+    }.width(this.metrics().railWidth).height('100%').padding({ top: 12, bottom: 12, left: 8, right: 8 })
       .backgroundColor(palette(this.paletteId).navGlass)
       .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: this.blurMode() })
+  }
+
+  // 文件入口未连接时的空态：图标 + 说明 + 可收缩的主按钮（窄屏/大字体不再固定 220 宽）。
+  @Builder
+  private filesEntryEmpty() {
+    Column({ space: 12 }) {
+      SymbolGlyph($r('sys.symbol.folder')).fontSize(30)
+        .fontColor([palette(this.paletteId).muted])
+      Text('连接主机后可浏览文件').fontSize(16).fontWeight(600)
+        .fontColor(palette(this.paletteId).ink).textAlign(TextAlign.Center).maxLines(2)
+      Text('在「更多 → 连接与健康」完成连接后，这里会显示主机目录。')
+        .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+        .textAlign(TextAlign.Center).maxLines(3)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .constraintSize({ maxWidth: 260 })
+      Row() {
+        this.setupPrimary(() => '返回会话', 'files_entry_back', () => true,
+          () => this.selectPrimaryTab('sessions'))
+      }.width('100%').constraintSize({ maxWidth: 260 })
+    }
+    .width('100%').height('100%').padding({ left: 24, right: 24 })
+    .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+    .id('files_entry_empty')
   }
 
   @Builder
@@ -8050,13 +8161,7 @@ struct Index {
         }
       }.width('100%').height('100%')
     } else {
-      Column({ space: 12 }) {
-        Text('连接主机后可浏览文件').fontSize(16).fontColor(palette(this.paletteId).muted)
-        Row() {
-          this.setupPrimary(() => '返回会话', 'files_entry_back', () => true,
-            () => this.selectPrimaryTab('sessions'))
-        }.width(220)
-      }.width('100%').height('100%').justifyContent(FlexAlign.Center).id('files_entry_empty')
+      this.filesEntryEmpty()
     }
   }
 
@@ -8104,7 +8209,8 @@ struct Index {
             }
           }.width('100%').alignItems(HorizontalAlign.Start)
         }, (group: MoreGroupDef) => group.key)
-      }.width('100%').constraintSize({ maxWidth: 720 }).padding(18).alignItems(HorizontalAlign.Start)
+      }.width('100%').constraintSize({ maxWidth: this.metrics().contentMaxWidth })
+        .padding(this.metrics().pagePadding).alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top).id('more_entry_page')
   }
 
@@ -8114,8 +8220,10 @@ struct Index {
       if (this.wideLayout || !this.active) {
         Column() {
           this.sessionList()
-        }.width(this.wideLayout ? '42%' : '100%').height('100%')
-          .constraintSize({ maxWidth: this.wideLayout ? 380 : 720 }).id('session_catalog_pane')
+        }.width(this.catalogPaneWidth()).height('100%')
+          .constraintSize({ minWidth: this.metrics().catalogMinWidth,
+            maxWidth: this.wideLayout ? this.metrics().catalogMaxWidth : this.metrics().contentMaxWidth })
+          .id('session_catalog_pane')
       }
       if (this.wideLayout) {
         Divider().vertical(true).height('100%').color(palette(this.paletteId).line)
@@ -8125,7 +8233,19 @@ struct Index {
           if (this.active) {
             this.conversation()
           } else {
-            Text('选择一个会话').fontSize(18).fontColor(palette(this.paletteId).muted)
+            Column({ space: 8 }) {
+              SymbolGlyph($r('sys.symbol.text_bubble_left_2')).fontSize(28)
+                .fontColor([palette(this.paletteId).muted])
+              Text('选择一个会话').fontSize(18).fontWeight(600)
+                .fontColor(palette(this.paletteId).ink).textAlign(TextAlign.Center).maxLines(2)
+              Text('从左侧列表打开会话后，可在这里继续对话。')
+                .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+                .textAlign(TextAlign.Center).maxLines(3)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: 320 })
+            }
+            .padding({ left: 24, right: 24 })
+            .alignItems(HorizontalAlign.Center)
           }
         }.height('100%').layoutWeight(1).justifyContent(FlexAlign.Center).id('session_detail_pane')
       }
@@ -8847,9 +8967,13 @@ struct Index {
       if (this.forkChoice) this.forkConfirmation()
       if (this.imageTitle) this.imageViewer()
     }.width('100%').height('100%')
+      // onAreaChange 负责首帧（平板/横屏在布局完成后才拿到真实尺寸），onSizeChange 负责后续旋转、
+      // 分屏与窗口拉伸；两者都只更新 @State，断点判断集中在 AdaptiveLayout。
+      .onAreaChange((_previous: Area, current: Area) => {
+        this.syncViewport(Number(current.width), Number(current.height));
+      })
       .onSizeChange((_previous: SizeOptions, current: SizeOptions) => {
-        const wide = Number(current.width) >= WIDE_LAYOUT_WIDTH;
-        if (wide !== this.wideLayout) this.wideLayout = wide;
+        this.syncViewport(Number(current.width), Number(current.height));
       })
   }
 }
