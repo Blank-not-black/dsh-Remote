@@ -17,6 +17,16 @@ test('native receiver restores enabled settings at foreground entry and hands of
  assert.match(service,/pending=1/, 'incremental polls request the narrow pending replay')
 })
 
+test('background message summary is discarded with the receiver and after a host or credential switch',()=>{
+  const service=fs.readFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app/RemotePollService.java'),'utf8')
+  assert.match(service,/KEY_SUMMARY_IDENTITY/,'summary owner is persisted')
+  assert.match(service,/synchronized \(summaryLock\) \{[\s\S]{0,160}?if \(stopped\) return[\s\S]{0,600}?notify\(EVENT_NOTIFICATION_ID/,'summary posts and teardown share one short lock')
+  assert.match(service,/private void clearEventNotification\(\)\s*\{[\s\S]{0,340}?cancel\(EVENT_NOTIFICATION_ID\)[\s\S]{0,220}?remove\(KEY_SUMMARY_IDENTITY\)/,'clearing cancels the fixed notification and drops its owner')
+  assert.match(service,/public void onDestroy\(\)[\s\S]{0,700}?clearEventNotification\(\);/,'stopping the receiver clears its summary')
+  assert.match(service,/String summaryOwner = prefs\.getString\(KEY_SUMMARY_IDENTITY, ""\);[\s\S]{0,220}?clearEventNotification\(\)/,'a previous identity summary is cleared before polling the new host')
+  assert.match(service,/showEventNotification\(newCount, summaryIdentity\)/,'new messages still post the aggregate summary')
+})
+
 test('overlapping Android foreground events request exactly one recovery and preserve poll cursors', () => {
   const document = { hidden: false }, timers = new Map()
   const state = { token: 'fixture', pollSeq: { mux: 7, host: 13, muxEpoch: 'previous' } }

@@ -50,6 +50,8 @@ public class RemotePollService extends Service {
   private static final String KEY_SEQ_MUX = "seq_mux";
   private static final String KEY_SEQ_HOST = "seq_host";
   private static final String KEY_NOTIFY_TASK_DONE = "notify_task_done";
+  // Hashed host+credential that owns the aggregate "new messages" notification.
+  private static final String KEY_SUMMARY_IDENTITY = "summary_identity";
 
   private static final String CHANNEL_ID = "dsh_remote_background";
   private static final int NOTIFICATION_ID = 1001;
@@ -81,6 +83,7 @@ public class RemotePollService extends Service {
     }
   }
 
+  private final Object summaryLock = new Object();
   private HandlerThread thread;
   private Handler handler;
   private ExecutorService pollExecutor;
@@ -138,6 +141,10 @@ public class RemotePollService extends Service {
     startingAt = 0;
     SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
     if ("running".equals(prefs.getString("service_state", ""))) prefs.edit().putString("service_state", "stopped").apply();
+    // The aggregate "new messages" notification is owned by this receiver. Drop
+    // it with the service; the summary lock waits out a poll that is already
+    // posting it, so it cannot be re-created after this cleanup.
+    clearEventNotification();
     if (handler != null) handler.removeCallbacksAndMessages(null);
     if (pollExecutor != null) pollExecutor.shutdownNow();
     if (connectivityManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -215,13 +222,30 @@ public class RemotePollService extends Service {
     return builder.build();
   }
 
-  private void showEventNotification(int count) {
-    Notification notification = buildNotification(
-        getString(R.string.bg_events_title, count),
-        getString(R.string.bg_events_text),
-        true);
-    NotificationManager nm = getSystemService(NotificationManager.class);
-    if (nm != null) nm.notify(EVENT_NOTIFICATION_ID, notification);
+  private void showEventNotification(int count, String identity) {
+    synchronized (summaryLock) {
+      if (stopped) return;
+      Notification notification = buildNotification(
+          getString(R.string.bg_events_title, count),
+          getString(R.string.bg_events_text),
+          true);
+      NotificationManager nm = getSystemService(NotificationManager.class);
+      if (nm != null) {
+        // Remember which host/credential owns this aggregate notification so a
+        // switch can drop it instead of leaving an unremovable stale summary.
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_SUMMARY_IDENTITY, identity).apply();
+        nm.notify(EVENT_NOTIFICATION_ID, notification);
+      }
+    }
+  }
+
+  /** The aggregate "new messages" notification belongs to a live poll identity. */
+  private void clearEventNotification() {
+    synchronized (summaryLock) {
+      NotificationManager nm = getSystemService(NotificationManager.class);
+      if (nm != null) nm.cancel(EVENT_NOTIFICATION_ID);
+      getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(KEY_SUMMARY_IDENTITY).apply();
+    }
   }
 
   private String resolveSessionLabel(JSONObject full) {
@@ -271,13 +295,20 @@ public class RemotePollService extends Service {
       stopSelf();
       return false;
     }
+    // A summary left by the previous host/credential (including one posted by a
+    // previous service instance) must not outlive a switch or a cleared config.
+    String summaryIdentity = PendingNotifications.identity(base, token);
+    synchronized (summaryLock) {
+      String summaryOwner = prefs.getString(KEY_SUMMARY_IDENTITY, "");
+      if (!summaryOwner.isEmpty() && !summaryOwner.equals(summaryIdentity)) clearEventNotification();
+    }
     // Any restart, interval change or disable bumps generation; a response that
     // belongs to an older round must not post reminders or move the cursor.
     final int pollGeneration = generation;
     List<Future<Integer>> futures = new ArrayList<>();
     for (String kind : KINDS) {
       int since = prefs.getInt(seqKey(kind), 0);
-      futures.add(pollExecutor.submit(() -> pollKind(base, token, clientId, kind, since, pollGeneration)));
+      futures.add(pollExecutor.submit(() -> pollKind(base, token, clientId, kind, since, pollGeneration, summaryIdentity)));
     }
     boolean authFailed = false;
     boolean healthy = true;
@@ -310,7 +341,8 @@ public class RemotePollService extends Service {
     return healthy;
   }
 
-  private int pollKind(String base, String token, String clientId, String kind, int since, int pollGeneration) {
+  private int pollKind(String base, String token, String clientId, String kind, int since, int pollGeneration,
+      String summaryIdentity) {
     HttpURLConnection conn = null;
     try {
       String epoch = getSharedPreferences(PREFS, MODE_PRIVATE).getString("epoch_" + kind, "");
@@ -373,7 +405,7 @@ public class RemotePollService extends Service {
         }
         PendingNotifications.handleBatch(this, base, token, batch, prefs.getBoolean("notify_pending", false));
         if (newCount > 0 && !seed) {
-          showEventNotification(newCount);
+          showEventNotification(newCount, summaryIdentity);
         }
 
         int nextSeq = latestSeq;

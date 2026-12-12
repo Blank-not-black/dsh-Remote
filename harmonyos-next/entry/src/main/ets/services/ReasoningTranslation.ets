@@ -9,6 +9,10 @@
 
 /** activity.js 最多渲染这么多 UTF-16 单元，翻译更多只会浪费请求。 */
 export const REASONING_SOURCE_LIMIT: number = 12000;
+/** 所有翻译索引都是纯内存缓存，长会话必须按硬上限淘汰，不能随历史增长。 */
+export const REASONING_PENDING_LIMIT: number = 512;
+export const REASONING_SOURCE_RECORD_LIMIT: number = 512;
+export const REASONING_LANGUAGE_RECORD_LIMIT: number = 512;
 const MAX_ROWS: number = 300;
 const DEFAULT_MAX_TEXT_CHARS: number = 4000;
 const LIMITS_TTL_MS: number = 5 * 60 * 1000;
@@ -179,12 +183,23 @@ function eventData(event: ReasoningTranslationEvent): ReasoningTranslationEventD
 /**
  * 按精确原文索引 `plugin:translator/*` 记录。同一原文后到的结果获胜；按语言
  * 另存一份，切换 Host 目标语言后可以复用旧译文而不再计费。
+ *
+ * request/result 只保留尚未配对的半边，配对成功后立即删除；四个 Map 都按
+ * 插入顺序淘汰最旧项，长会话的内存占用不会随历史页无限增长。
  */
 export class ReasoningTranslationIndex {
   private readonly requests: Map<number, TranslatorRequest> = new Map<number, TranslatorRequest>();
   private readonly results: Map<number, string> = new Map<number, string>();
   private readonly bySource: Map<string, TranslatorRecord> = new Map<string, TranslatorRecord>();
   private readonly byLanguage: Map<string, TranslatorRecord> = new Map<string, TranslatorRecord>();
+
+  private trimOldest<K, V>(map: Map<K, V>, limit: number): void {
+    while (map.size > limit) {
+      const oldest = Array.from(map.keys())[0];
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
 
   private store(request: TranslatorRequest, text: string, seq: number): void {
     if (!request || typeof request.text !== 'string' || !request.text) return;
@@ -196,10 +211,16 @@ export class ReasoningTranslationIndex {
       seq: seq,
     };
     const previous = this.bySource.get(request.text);
-    if (previous === undefined || previous.seq <= seq) this.bySource.set(request.text, record);
+    if (previous === undefined || previous.seq <= seq) {
+      this.bySource.set(request.text, record);
+      this.trimOldest(this.bySource, REASONING_SOURCE_RECORD_LIMIT);
+    }
     const languageKey = request.text + '\u0000' + normalizeLanguage(record.targetLanguage);
     const prior = this.byLanguage.get(languageKey);
-    if (prior === undefined || prior.seq <= seq) this.byLanguage.set(languageKey, record);
+    if (prior === undefined || prior.seq <= seq) {
+      this.byLanguage.set(languageKey, record);
+      this.trimOldest(this.byLanguage, REASONING_LANGUAGE_RECORD_LIMIT);
+    }
   }
 
   private resolve(seq: number): void {
@@ -207,6 +228,9 @@ export class ReasoningTranslationIndex {
     const result = this.results.get(seq);
     if (request === undefined || result === undefined) return;
     this.store(request, result, seq);
+    // 已进入 bySource/byLanguage 的译文不再需要原始半边。
+    this.requests.delete(seq);
+    this.results.delete(seq);
   }
 
   /** 应用一条已提交的 Session 事件；非翻译记录返回 false。 */
@@ -221,6 +245,7 @@ export class ReasoningTranslationIndex {
         provider: safeText(data.provider) };
       this.requests.set(seq, request);
       this.resolve(seq);
+      this.trimOldest(this.requests, REASONING_PENDING_LIMIT);
       return true;
     }
     if (event.type === 'plugin:translator/result') {
@@ -229,6 +254,7 @@ export class ReasoningTranslationIndex {
       if (!validSeq(seq)) return false;
       this.results.set(seq, data.text);
       this.resolve(seq);
+      this.trimOldest(this.results, REASONING_PENDING_LIMIT);
       return true;
     }
     return false;
@@ -241,7 +267,10 @@ export class ReasoningTranslationIndex {
     this.store(request, translated, Number.MAX_SAFE_INTEGER);
   }
 
-  /** language 为空时接受最新记录；否则按语言（忽略地区后缀）筛选。 */
+  /**
+   * language 为空时接受最新记录；否则按语言（忽略地区后缀）筛选。思考行总是
+   * 传入当前目标语言，避免 auto/偏好切换后误用另一种语言的旧译文。
+   */
   lookup(text: string, language?: string): string | undefined {
     const wanted = normalizeLanguage(language);
     const hit = wanted ? this.byLanguage.get(text + '\u0000' + wanted) : this.bySource.get(text);
@@ -257,6 +286,18 @@ export class ReasoningTranslationIndex {
 
   get size(): number {
     return this.bySource.size;
+  }
+
+  get languageCount(): number {
+    return this.byLanguage.size;
+  }
+
+  get requestCount(): number {
+    return this.requests.size;
+  }
+
+  get resultCount(): number {
+    return this.results.size;
   }
 }
 
@@ -279,6 +320,7 @@ export class ReasoningTranslation {
   private limitsPromise?: Promise<boolean> = undefined;
   private maxTextChars: number = DEFAULT_MAX_TEXT_CHARS;
   private preferences?: ReasoningTranslationPreferences = undefined;
+  private rowLanguage: string = '';
   private requestGeneration: number = 0;
 
   constructor(loadLimits: () => Promise<ReasoningTranslationSnapshot>,
@@ -358,6 +400,7 @@ export class ReasoningTranslation {
     if (!this.enabled || !sessionId || sessionId !== this.session) return undefined;
     const text = typeof source === 'string' ? source : '';
     if (!text) return undefined;
+    this.syncLanguage(false);
     const row = this.ensureRow(key, text);
     const composed = composeFragments(row.fragments, (fragment: string): string | undefined => row.values.get(fragment));
     return {
@@ -376,6 +419,7 @@ export class ReasoningTranslation {
     if (!sessionId || sessionId !== this.session) return;
     const text = typeof source === 'string' ? source : '';
     if (!text) return;
+    this.syncLanguage(true);
     const row = this.ensureRow(key, text);
     if (row.pending) return;
     if (!(await this.ensureLimits(false))) return;
@@ -389,6 +433,7 @@ export class ReasoningTranslation {
     if (!sessionId || sessionId !== this.session) return;
     const text = typeof source === 'string' ? source : '';
     if (!text) return;
+    this.syncLanguage(true);
     const row = this.ensureRow(key, text);
     row.failed = false;
     this.onChange();
@@ -424,9 +469,26 @@ export class ReasoningTranslation {
     return preference;
   }
 
-  private lookupLanguage(): string {
-    const preference = this.preferences === undefined ? '' : this.preferences.targetLanguage;
-    return !preference || preference === 'auto' ? '' : preference;
+  /**
+   * 目标语言为 auto 时跟随界面语言。界面语言在 Host 偏好不变的情况下也会
+   * 变化，此时旧译文与在途请求必须一起失效，不能把上一语言的译文留在行里。
+   */
+  private syncLanguage(notify: boolean): void {
+    const language = this.targetLanguage();
+    if (language === this.rowLanguage) return;
+    this.rowLanguage = language;
+    if (this.rows.size === 0 && this.pending.size === 0) return;
+    this.requestGeneration++;
+    this.pending.clear();
+    for (const row of this.rows.values()) {
+      row.fragments = splitReasoning(row.source, false, this.maxTextChars);
+      row.values.clear();
+      row.pending = false;
+      row.failed = false;
+      row.requested = false;
+      this.seedRow(row);
+    }
+    if (notify) this.notify();
   }
 
   private ensureRow(key: string, source: string): ReasoningRow {
@@ -457,7 +519,9 @@ export class ReasoningTranslation {
   }
 
   private seedRow(row: ReasoningRow): void {
-    const language = this.lookupLanguage();
+    // 只用实际目标语言（auto 时即界面语言）复用；偏好从日语切回中文时不能
+    // 让语言无关的最新记录把日语译文塞进中文行。
+    const language = this.targetLanguage();
     for (const fragment of row.fragments) {
       if (!fragment.complete || fragment.text.trim() === '' || row.values.has(fragment.text)) continue;
       const hit = this.records.lookup(fragment.text, language);
@@ -508,6 +572,7 @@ export class ReasoningTranslation {
         // 缓存片段、已有译文和在途请求都基于旧限制/语言，全部重算。
         this.requestGeneration++;
         this.pending.clear();
+        this.rowLanguage = this.targetLanguage();
         for (const row of this.rows.values()) {
           row.fragments = splitReasoning(row.source, false, nextLimit);
           row.values.clear();
@@ -533,6 +598,8 @@ export class ReasoningTranslation {
   }
 
   private async translateRow(key: string, row: ReasoningRow): Promise<void> {
+    // ensureLimits 期间界面语言也可能变化；请求语言必须与当前行缓存一致。
+    this.syncLanguage(true);
     const session = this.session;
     const token = this.requestGeneration;
     if (!session || row.pending || this.pending.has(key)) return;
