@@ -49,6 +49,7 @@ import { ReleaseCatalog } from './AppRelease';
 import { OperationOutcome, operationOutcome, validOperationId, validOperationMethod } from './OperationReceipts';
 import type { ContextDetailWire, ContextPressureWire, ContextTimelineWire, CostInsightsWire } from './Insights';
 import { NetworkPolicy, SseDecoder, networkPolicy } from './NetworkPolicy';
+import type { ReasoningTranslateRequest, ReasoningTranslationSnapshot } from './ReasoningTranslation';
 
 export interface Session extends CatalogSession, HandoffSession {
   title?: string;
@@ -1499,6 +1500,26 @@ export class Gateway {
       throw new GatewayError('网关未能确认处理结果。');
     }
     return reply.accepted;
+  }
+
+  /**
+   * Official cot-translation plugin: `cotTranslation.limits` is an optional
+   * bundle. A Host without it rejects this call, which the UI treats as
+   * "translation unavailable" and keeps rendering only the original reasoning.
+   */
+  async reasoningTranslationLimits(): Promise<ReasoningTranslationSnapshot> {
+    return this.rpc<ReasoningTranslationSnapshot>('cotTranslation.limits', new Object(), 20000);
+  }
+
+  /** Official `cotTranslation.translate`; never talks to a translation provider directly. */
+  async translateReasoning(request: ReasoningTranslateRequest): Promise<string> {
+    if (typeof request?.text !== 'string' || !request.text || typeof request.targetLanguage !== 'string' ||
+      !request.targetLanguage || typeof request.sessionId !== 'string' || !request.sessionId) {
+      throw new GatewayError('思考翻译请求无效。', true, 0, 'cotTranslation/invalid-request');
+    }
+    const value = await this.rpc<string>('cotTranslation.translate', request, 120000);
+    if (typeof value !== 'string' || !value) throw new GatewayError('主机返回了无法读取的译文。');
+    return value;
   }
 
   async history(session: Session, beforeSeq?: number): Promise<HistoryPage> {

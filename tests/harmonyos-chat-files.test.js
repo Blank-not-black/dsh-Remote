@@ -11,7 +11,7 @@ const read = name => readFileSync(join(ets, name), 'utf8')
 const page = read('pages/Index.ets')
 const projection = page.slice(page.indexOf('function toMessage('), page.indexOf('function sessionTitle('))
 const source = [read('services/ChatImageFormat.ets'), read('services/ChatFileFormat.ets'),
-  read('services/ToolBlocks.ets'), 'export ' + projection].join('\n')
+  read('services/ToolBlocks.ets'), read('services/ReasoningTranslation.ets'), 'export ' + projection].join('\n')
 const load = () => import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(source)))
 const id = 'a'.repeat(64)
 

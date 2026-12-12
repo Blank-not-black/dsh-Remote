@@ -46,6 +46,8 @@ import { WorkspaceIntent, WorkspaceWrite, planWorkspace, workspaceConfirmed } fr
 import { HostSchedulePage } from '../components/HostSchedulePage';
 import { ScheduleChoice, ScheduleReference } from '../services/HostSchedule';
 import { AssistantPreview, isAssistantChunk } from '../services/AssistantPreview';
+import { ReasoningTranslation, REASONING_SOURCE_LIMIT, ReasoningTranslateRequest,
+  ReasoningTranslationEvent, ReasoningTranslationSnapshot, ReasoningTranslationView } from '../services/ReasoningTranslation';
 import { EventBatch, EventFeed, EventMode } from '../services/EventFeed';
 import { PlanHistory, PlanRecord, planOutcomeLabel } from '../services/PlanHistory';
 import { PlanObservation, PlanProjection, isObservedTarget, observedPlan, validSequence } from '../services/PlanMode';
@@ -133,6 +135,9 @@ interface Message extends SearchableMessage {
   tools: ToolBlockView[];
   // 生成 tools 时的结果签名：结果晚到时页面只重建签名变化的消息。
   toolStamp?: string;
+  // 历史 assistant/message 里的 reasoning/thinking 块（按出现顺序以空行连接）。
+  // 只用于折叠展示与思考翻译，不进入 visibleAssistantMessage 的正文判定。
+  reasoning: string;
 }
 
 interface ChatRow {
@@ -397,6 +402,10 @@ function toMessage(event: SessionEvent, toolResults?: ToolResults): Message | un
   const blocks: Object[] = Array.isArray(content) ? content as Object[] : [];
   const text = Array.isArray(content) ? content.filter(block => block?.type === 'text' && typeof block.text === 'string')
     .map(block => block.text).join('\n\n') : (typeof data.text === 'string' ? data.text : '');
+  // 思考块与 Web 端相同：保留原文空白，多个 reasoning/thinking 块以空行连接。
+  const reasoning = user || !Array.isArray(content) ? '' : content.filter(block =>
+    (block?.type === 'reasoning' || block?.type === 'thinking') && typeof block.text === 'string' && block.text)
+    .map(block => block.text).join('\n\n').slice(0, REASONING_SOURCE_LIMIT);
   const images: ConversationImage[] = [];
   const files: ConversationFile[] = [];
   if (Array.isArray(content)) {
@@ -417,8 +426,8 @@ function toMessage(event: SessionEvent, toolResults?: ToolResults): Message | un
     }
   }
   const toolRows = user ? [] : toolViews(parsed.calls, toolResults);
-  return text.trim() || images.length || files.length || toolRows.length ? { seq: event.seq, user: user, text: text,
-    images: images, files: files, turn: Number.isSafeInteger(data.turn) ? data.turn : undefined,
+  return text.trim() || reasoning.trim() || images.length || files.length || toolRows.length ? { seq: event.seq, user: user, text: text,
+    reasoning: reasoning, images: images, files: files, turn: Number.isSafeInteger(data.turn) ? data.turn : undefined,
     time: event.time, usage: user ? undefined : data.usage, toolCalls: user ? [] : parsed.calls,
     tools: toolRows, toolStamp: user ? '' : toolStamp(parsed.calls, toolResults) } : undefined;
 }
@@ -596,6 +605,11 @@ struct Index {
   @State private liveAnswer: string = '';
   @State private liveReasoning: string = '';
   @State private reasoningExpanded: boolean = false;
+  // 历史思考行按消息 seq 记录展开状态；切换会话时与译文状态一起清空。
+  @State private reasoningRowsOpen: string[] = [];
+  // 译文异步更新时只递增本页版本号：思考行就地重绘，LazyForEach 行键不变，
+  // 因此已展开的 Scroll 位置和用户选择的原文/译文视图都不会被重置。
+  @State private reasoningTranslationVersion: number = 0;
   @State private showCreate: boolean = false;
   @State private createBusy: boolean = false;
   @State private createUnknown: boolean = false;
@@ -793,6 +807,7 @@ struct Index {
   private imageReader?: Gateway;
   private readonly preview: AssistantPreview = new AssistantPreview();
   private readonly planLog: PlanHistory = new PlanHistory();
+  private reasoningTranslation?: ReasoningTranslation;
   private historyCache?: HistoryCacheStore;
   private cacheFirstPaint: boolean = false;
   private cacheClearArmed: boolean = false;
@@ -808,6 +823,11 @@ struct Index {
     this.appearanceStore = new AppearanceStore(context);
     this.networkPolicyStore = new NetworkPolicyStore(context);
     this.historyCache = new HistoryCacheStore(context);
+    this.reasoningTranslation = new ReasoningTranslation(
+      (): Promise<ReasoningTranslationSnapshot> => this.loadReasoningTranslationLimits(),
+      (request: ReasoningTranslateRequest): Promise<string> => this.translateReasoning(request),
+      (): string => 'zh',
+      (): void => { this.reasoningTranslationVersion++; });
     this.lanDiscovery = new LanDiscovery(view => this.applyLanDiscovery(view));
     this.voice = new VoiceDictation(context, view => {
       if (this.showVoice) this.voiceView = view;
@@ -831,6 +851,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.chatRowSync.cancel();
+    this.reasoningTranslation?.reset();
     this.closeVoice();
     this.pairingRevision++;
     this.stopLanSearch();
@@ -1273,6 +1294,9 @@ struct Index {
 
   private resetConnection(): void {
     this.closeVoice();
+    this.reasoningTranslation?.reset();
+    this.reasoningRowsOpen = [];
+    this.reasoningTranslationVersion++;
     this.pairingRevision++;
     this.connectionGeneration++;
     this.stopFeeds();
@@ -2696,6 +2720,9 @@ struct Index {
     // 工具折叠行按会话隔离：切走时清空结果配对与展开状态，避免串会话。
     this.toolResults.clear();
     this.toolRowsOpen = [];
+    this.reasoningRowsOpen = [];
+    this.reasoningTranslation?.setSession('');
+    this.reasoningTranslationVersion++;
     this.oldestSeq = undefined;
     this.hasOlder = false;
     this.draft = '';
@@ -2719,6 +2746,7 @@ struct Index {
     if (this.active?.sessionId !== session.sessionId) {
       this.backToSessions();
       this.active = session;
+      this.reasoningTranslation?.setSession(session.sessionId);
       const draft = this.sessionDrafts.get(session.sessionId);
       this.draft = draft?.text ?? '';
       this.draftImages = draft?.images ?? [];
@@ -4417,7 +4445,7 @@ struct Index {
    * 键值不含签名，所以刷新走 CHANGE，不会重建组件实例。
    */
   private messageRowStamp(message: Message): string {
-    const tool = this.toolSignature(message);
+    const tool = this.toolSignature(message) + '|reasoning:' + message.reasoning.length;
     if (message.seq === this.searchHitSeq) return tool + '|hit';
     if (this.changesByReply.has(message.seq)) return tool + '|changes';
     return tool;
@@ -4526,6 +4554,7 @@ struct Index {
         continuationProjection(page.projections.asOfSeq, page.projections.values?.conversationContinuation));
     }
     const previousTail = historyTailSeq(this.chatSpine);
+    const translationEvents: ReasoningTranslationEvent[] = [];
     const follow = !older && this.reviewTurn === undefined && !this.forkChoice &&
       !this.searchHistorySnippet && !this.showSearch && !this.showSubagents && !this.showPending &&
       !this.showSessionActions && !this.showPlanHistory &&
@@ -4548,6 +4577,9 @@ struct Index {
       if (!event || !Number.isSafeInteger(event.seq)) continue;
       floor = floor === undefined ? event.seq : Math.min(floor, event.seq);
       ceiling = ceiling === undefined ? event.seq : Math.max(ceiling, event.seq);
+      if (event.type === 'plugin:translator/request' || event.type === 'plugin:translator/result') {
+        translationEvents.push({ type: event.type, seq: event.seq, data: event.data });
+      }
       this.planLog.add(event);
       const message = toMessage(event, this.toolResults);
       if (message) rows.set(message.seq, message);
@@ -4572,6 +4604,7 @@ struct Index {
           hasText: event.type === 'assistant/message' && !!message?.text.trim(), usage: event.data?.usage, time: event.time });
       }
     }
+    if (translationEvents.length) this.reasoningTranslation?.observe(this.active?.sessionId ?? '', translationEvents);
     this.turnBranches.add(markers, floor, ceiling, older ? this.oldestSeq : undefined);
     const results = this.turnBranches.results();
     this.turnResults = new Map(results.map(result => [result.atSeq, result]));
@@ -4582,9 +4615,9 @@ struct Index {
         if (message.toolCalls.length === 0) return message;
         const stamp = toolStamp(message.toolCalls, this.toolResults);
         if (message.toolStamp === stamp) return message;
-        return { seq: message.seq, user: message.user, text: message.text, images: message.images, files: message.files,
-          turn: message.turn, time: message.time, usage: message.usage, toolCalls: message.toolCalls,
-          tools: toolViews(message.toolCalls, this.toolResults), toolStamp: stamp };
+        return { seq: message.seq, user: message.user, text: message.text, reasoning: message.reasoning,
+          images: message.images, files: message.files, turn: message.turn, time: message.time, usage: message.usage,
+          toolCalls: message.toolCalls, tools: toolViews(message.toolCalls, this.toolResults), toolStamp: stamp };
       });
     }
     // getData 只拿引用：消息正文仍只有这一份 this.messages，不再为每行复制历史。
@@ -4740,6 +4773,7 @@ struct Index {
       !this.showPending && !this.showPlanHistory && !this.showFiles && this.scroller.isAtEnd();
     this.liveAnswer = this.preview.answer();
     this.liveReasoning = this.preview.reasoning();
+    if (!this.liveReasoning) this.reasoningExpanded = false;
     // 流式文本只写尾部预览状态：历史行走 LazyForEach 数据源，不因 token 收到任何通知。
     if (follow && (this.liveAnswer || this.liveReasoning)) {
       const sessionId = this.active?.sessionId;
@@ -4770,6 +4804,8 @@ struct Index {
       if (!payload || payload.sessionId !== sessionId) continue;
       if (payload.type === 'session/reasoning') changed = this.preview.replace(payload) || changed;
       if (payload.type === 'session/event' && payload.event && (!payload.replay || batch.reset)) {
+        this.reasoningTranslation?.observe(sessionId, [{ type: payload.event.type,
+          seq: payload.event.seq, data: payload.event.data }]);
         changed = this.preview.applyLegacy(payload.event.type, payload.event.seq, payload.event.data) || changed;
       }
     }
@@ -4778,6 +4814,23 @@ struct Index {
 
   private currentPolicy(): NetworkPolicy {
     return networkPolicy(readNetworkMode(this.networkMode));
+  }
+
+  // 思考翻译只经当前网关的官方 cotTranslation 端点；请求发出后若切换会话或主机，
+  // 控制器会按自己的 generation 丢弃结果，这里也拒绝为旧会话再发请求。
+  private async loadReasoningTranslationLimits(): Promise<ReasoningTranslationSnapshot> {
+    const gateway = this.gateway;
+    if (!gateway || !this.connected) throw new Error('未连接主机。');
+    return gateway.reasoningTranslationLimits();
+  }
+
+  private async translateReasoning(request: ReasoningTranslateRequest): Promise<string> {
+    const gateway = this.gateway;
+    const session = this.active;
+    if (!gateway || !this.connected || !session || session.sessionId !== request.sessionId) {
+      throw new Error('会话已切换。');
+    }
+    return gateway.translateReasoning(request);
   }
 
   /** 弱网档位落盘；界面只改 AppStorage，由 @Watch 统一应用到网关与实时通道。 */
@@ -7253,6 +7306,68 @@ struct Index {
       .border({ width: 1, color: palette(this.paletteId).line })
   }
 
+  private currentReasoning(key: string, source: string): ReasoningTranslationView | undefined {
+    // ArkUI tracks this state read so an arriving translation updates the same Scroll.
+    if (!this.reasoningTranslationVersion && !this.reasoningTranslation?.enabledNow) return undefined;
+    return this.reasoningTranslation?.viewFor(this.active?.sessionId ?? '', key, source);
+  }
+
+  private reasoningText(key: string, source: string): string {
+    const view = this.currentReasoning(key, source);
+    return view && view.view === 'translated' ? view.text : source;
+  }
+
+  private expandReasoning(key: string, source: string): void {
+    if (this.active && source) void this.reasoningTranslation?.expand(this.active.sessionId, key, source);
+  }
+
+  private toggleHistoryReasoning(key: string, source: string): void {
+    if (this.reasoningRowsOpen.includes(key)) {
+      this.reasoningRowsOpen = this.reasoningRowsOpen.filter(item => item !== key);
+    } else {
+      this.reasoningRowsOpen = this.reasoningRowsOpen.concat([key]);
+      this.expandReasoning(key, source);
+    }
+  }
+
+  @Builder
+  private reasoningBody(key: string, source: string) {
+    if (this.currentReasoning(key, source)) {
+      Row({ space: 6 }) {
+        if (this.currentReasoning(key, source)?.ready) {
+          UiChip({ label: this.currentReasoning(key, source)?.view === 'original' ? '看译文' : '看原文',
+            viewId: 'translation_toggle_' + key, onTap: () => { this.reasoningTranslation?.toggle(key); } })
+        }
+        if (this.currentReasoning(key, source)?.pending) {
+          Text('翻译中…').fontSize(12).fontColor(palette(this.paletteId).muted)
+        } else if (this.currentReasoning(key, source)?.failed) {
+          UiChip({ label: '重试翻译', viewId: 'translation_retry_' + key,
+            onTap: () => { void this.reasoningTranslation?.retry(this.active?.sessionId ?? '', key, source); } })
+        }
+      }.width('100%')
+    }
+    Scroll() {
+      Text(this.reasoningText(key, source)).id(key + '_reasoning_text').fontSize(12)
+        .fontColor(palette(this.paletteId).ink).width('100%').wordBreak(WordBreak.BREAK_WORD)
+    }.width('100%').constraintSize({ maxHeight: 180 }).scrollBar(BarState.Auto)
+    .padding(8).borderRadius(8).backgroundColor(palette(this.paletteId).codeBg)
+  }
+
+  @Builder
+  private historyReasoning(key: string, source: string) {
+    Row({ space: 6 }) {
+      Text(this.reasoningRowsOpen.includes(key) ? '⌄' : '›').fontSize(14).fontColor(palette(this.paletteId).muted)
+      Text('✦ 思考过程').fontSize(13).fontColor(palette(this.paletteId).muted).layoutWeight(1)
+      Text(this.reasoningRowsOpen.includes(key) ? '收起' : '展开').fontSize(12)
+        .fontColor(palette(this.paletteId).accentText)
+    }.width('100%').height(40).padding({ left: 12, right: 12 })
+    .backgroundColor(palette(this.paletteId).codeBg).borderRadius(10)
+    .id('toggle_reasoning_' + key).onClick(() => { this.toggleHistoryReasoning(key, source); })
+    if (this.reasoningRowsOpen.includes(key)) {
+      this.reasoningBody(key, source)
+    }
+  }
+
   @Builder
   private chatMessage(message: Message) {
     Row() {
@@ -7267,6 +7382,7 @@ struct Index {
             .fontColor(message.user ? palette(this.paletteId).onAccent : palette(this.paletteId).accentText)
         }
         Column({ space: 6 }) {
+          if (message.reasoning) this.historyReasoning(String(message.seq), message.reasoning)
           if (message.user) {
             if (message.text) {
               Text(message.text).fontSize(15).fontColor(palette(this.paletteId).onAccent)

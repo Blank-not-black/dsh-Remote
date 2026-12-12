@@ -14,7 +14,7 @@ const loadService = name =>
 // 与 harmonyos-chat-files.test.js 同法：把 toMessage 及其类型擦除后的依赖拼成一个模块。
 const projection = page.slice(page.indexOf('function toMessage('), page.indexOf('function sessionTitle('))
 const loadProjection = () => import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes([
-  read('services/ChatImageFormat.ets'), read('services/ChatFileFormat.ets'), read('services/ToolBlocks.ets'),
+  read('services/ChatImageFormat.ets'), read('services/ChatFileFormat.ets'), read('services/ToolBlocks.ets'), read('services/ReasoningTranslation.ets'),
   'export ' + projection,
 ].join('\n'))))
 
@@ -117,8 +117,12 @@ test('HarmonyOS projects tool-only assistant messages and keeps block order', as
     { type: 'tool-call', id: 'call_c', name: 'pwsh', arguments: '{}' }]), results)
   assert.equal(toolOnly.text, '')
   assert.equal(toolOnly.toolCalls.length, 1)
-  // 只有推理、没有工具/正文的消息仍然不渲染；用户消息不产生工具行。
-  assert.equal(toMessage(assistantEvent(30, [{ type: 'reasoning', text: '只有思考' }]), results), undefined)
+  // 只有思考的消息有独立折叠行，仍不把思考当正文或工具调用。
+  assert.equal(toolOnly.reasoning, '想一下')
+  const thought = toMessage(assistantEvent(30, [{ type: 'reasoning', text: '只有思考' }]), results)
+  assert.equal(thought.reasoning, '只有思考')
+  assert.equal(thought.text, '')
+  assert.deepEqual(thought.toolCalls, [])
   const user = toMessage({ seq: 3, type: 'user/message', data: { message: { content } } })
   assert.deepEqual(user.tools, [])
   assert.equal(user.toolCalls.length, 0)
@@ -234,7 +238,7 @@ test('Index.ets projects history tool rows and keeps streaming reasoning untouch
   assert.match(page, /this\.toolResults\.clear\(\);\s*this\.toolRowsOpen = \[\];/)
   // 工具结果签名进入行内容签名（stamp）：结果晚到只发该行的 CHANGE，键保持稳定。
   assert.match(page, /private messageRowStamp\(message: Message\): string \{/)
-  assert.match(page, /const tool = this\.toolSignature\(message\);/)
+  assert.match(page, /const tool = this\.toolSignature\(message\) \+ '\|reasoning:' \+ message\.reasoning\.length;/)
   assert.match(page, /private toolSignature\(message: Message\): string \{/)
   // 分支/复制回轮语义不因工具行改变；流式思考仍走原实时展示。
   assert.match(page, /visibleAssistant: event\.type === 'assistant\/message' && visibleAssistantMessage\(message\)/)
