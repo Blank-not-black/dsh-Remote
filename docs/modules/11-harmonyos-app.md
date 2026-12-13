@@ -343,7 +343,7 @@ HarmonyOS 7 无窗口模拟器已通过直连网关验证了纯附件消息、�
 
 无窗口模拟器已通过隔离 Windows 网关验证工作目录、允许根、Markdown 预览、取消下载、远端文件中途变更、系统保存和空文件。联调包逐字节核对了保存到设备上的多段测试文件。路径回归覆盖 Windows 盘符和 UNC 共享根以及 POSIX 路径边界。
 
-上传从当前目录打开系统文件选择器。用户确认文件及目标目录后，应用先读取当前网关 `/health` 的 `capabilities.filePageUploadMaxBytes` 做容量预检（缺失或非法值回退 2 GiB，基础中转返回 5,000,000；因此基础档允许 5,000,000 字节、拒绝 5,000,001 字节），再暂存所选文件并计算 SHA-256，通过网关的分片接口上传。数据帧按 4 MiB 规划；空文件和 `partialSize === size` 的续传只发 0 字节 finish。所有 `/fs/upload` 二进制帧（含 0 字节 finish / 空文件）都显式携带 `Content-Type: application/octet-stream`，直连由系统网络栈按 `extraData` 写出 `Content-Length`（0 也写出），加密中转由 `RelayHttp` 按请求体长度写出。中断后可在同一文件页继续，客户端先查询网关保留的偏移。主机校验哈希后保存文件。同名冲突会提示用户，取消上传时清理暂存分片。
+上传从当前目录打开系统文件选择器。选定文件后即固定上传目标（目录与返回路径），在系统选择器打开、待确认和上传期间锁定目录切换、返回与刷新，避免「上传到此目录」与页头路径不一致；选择器取消或页面切换也会解除锁定，取消上传后恢复浏览，上传完成后回到目标目录并沿用其返回路径。用户确认后，应用先读取当前网关 `/health` 的 `capabilities.filePageUploadMaxBytes` 做容量预检（缺失或非法值回退 2 GiB，基础中转返回 5,000,000；因此基础档允许 5,000,000 字节、拒绝 5,000,001 字节），再暂存所选文件并计算 SHA-256，通过网关的分片接口上传。数据帧按 4 MiB 规划；空文件和 `partialSize === size` 的续传只发 0 字节 finish。所有 `/fs/upload` 二进制帧（含 0 字节 finish / 空文件）都显式携带 `Content-Type: application/octet-stream`，直连由系统网络栈按 `extraData` 写出 `Content-Length`（0 也写出），加密中转由 `RelayHttp` 按请求体长度写出。中断后可在同一文件页继续，客户端先查询网关保留的偏移。主机校验哈希后保存文件。同名冲突会提示用户，取消上传时清理暂存分片。
 
 上传路径的失败会尽量读取网关/中转的 JSON 错误体（`error`/`message`）并转成可操作文案：403 区分 `FILE_TRANSFER_NOT_ALLOWED`、`FILE_QUOTA_ROUTE_REQUIRED` 与普通权限拒绝；413 区分 `BASIC_UPLOAD_TOO_LARGE`、`BASIC_CHAT_UPLOAD_TOO_LARGE`、`chat-file-too-large`、`invalid-chat-file-chunk`、`body-too-large`；429 区分 `FILE_QUOTA_EXCEEDED`、`FILE_TRANSFER_BUSY`、`HOST_BUSY`；503 的 `HOST_BUSY` 提示主机繁忙，其余 503 与网络错误保留原有提示；未知状态保留「网关返回 HTTP N。」，不会误报成功或静默重试。下载失败仍沿用原有的按状态与文件标签提示。
 
