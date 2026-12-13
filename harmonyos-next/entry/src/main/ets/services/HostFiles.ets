@@ -34,6 +34,26 @@ export interface FileSnapshot {
   etag: string;
 }
 
+export interface HostFileScope {
+  path: string;
+  parents: string[];
+}
+
+// 选文件时固定上传目标：目录和面包屑都取选择那一刻的值，之后不再跟随页面导航。
+export function uploadScope(directory: string, parents: string[]): HostFileScope {
+  return { path: directory, parents: parents.slice() };
+}
+
+// 选择器打开或上传目标仍在时锁住目录导航，避免「上传到此目录」与当前显示的路径不一致。
+export function uploadLocksNavigation(picking: boolean, pending: boolean): boolean {
+  return picking || pending;
+}
+
+// 上传完成回到目标目录时用目标自己的面包屑，而不是页面当前所在目录的 parents。
+export function uploadRefreshScope(scope: HostFileScope): HostFileScope {
+  return { path: scope.path, parents: scope.parents.slice() };
+}
+
 interface PathParts {
   normalized: string;
   anchor: string;
