@@ -39,6 +39,11 @@
   const maxMathOutput = 262144
   const maxMathExpand = 100
   const maxMathSize = 20
+  const mathDimension = /(-?(?:\d+(?:\.\d+)?|\.\d+))(em|ex|pt|px|mu)\b/gi
+  // Only rendered layout styles: MathML width/height can include KaTeX's
+  // internal 400em SVG glyph boxes, which are vector viewBox units, not layout.
+  const mathSizeAttribute = /(?:^|\s)style="([^"]{0,8192})"/gi
+  const mathUnitScale = { em: 1, ex: 2, pt: 10, px: 16, mu: 18 }
   const forbiddenMathCommand = /^\\(?:href|url|includegraphics|htmlClass|htmlId|htmlStyle|htmlData|class|style|cssId|input|include|write|openout|read|directlua|special)(?![A-Za-z])/
 
   function katexLib() {
@@ -119,11 +124,27 @@
       '<span class="md-math-action" aria-hidden="true">' + strings.action + '</span>' + source + '</label>'
   }
 
+  // KaTeX 0.19.1 clamps positive sizes but passes negative ones through.
+  // Check rendered layout styles (never the annotation or SVG glyph boxes) and
+  // compare absolute lengths with maxMathSize, converted to em. Values are
+  // bounded by their quotes, so this stays linear at the maximum output size.
+  function hasExtremeMathSize(html) {
+    for (const attribute of html.matchAll(mathSizeAttribute)) {
+      for (const dimension of attribute[1].matchAll(mathDimension)) {
+        const scale = mathUnitScale[dimension[2].toLowerCase()]
+        if (scale && Math.abs(Number(dimension[1])) / scale > maxMathSize) return true
+      }
+    }
+    return false
+  }
+
   // The source is already HTML-escaped; decode only the entities produced by
   // escapeHtml before handing it to KaTeX. The escaped original is what the
   // fallback shows, so injected markup stays inert text.
   function renderMath(source, original, display, lang) {
-    const verdict = inspectMathSource(source)
+    // protectMath runs on escaped markdown text; KaTeX needs the original TeX.
+    const tex = decodeEntities(source)
+    const verdict = inspectMathSource(tex)
     if (verdict === 'plain' || verdict === 'unbalanced') return original
     if (verdict !== 'ok') return display
       ? '<div class="md-math-block md-math-block-fallback">' + mathFallback(original, true, 'syntax', lang) + '</div>'
@@ -134,7 +155,7 @@
       : mathFallback(original, false, 'unavailable', lang)
     let html
     try {
-      html = katex.renderToString(source, {
+      html = katex.renderToString(tex, {
         displayMode: display,
         throwOnError: true,
         trust: false,
@@ -153,7 +174,7 @@
         ? '<div class="md-math-block md-math-block-fallback">' + mathFallback(original, true, 'syntax', lang) + '</div>'
         : mathFallback(original, false, 'syntax', lang)
     }
-    if (typeof html !== 'string' || !html || html.length > maxMathOutput) return display
+    if (typeof html !== 'string' || !html || html.length > maxMathOutput || hasExtremeMathSize(html)) return display
       ? '<div class="md-math-block md-math-block-fallback">' + mathFallback(original, true, 'syntax', lang) + '</div>'
       : mathFallback(original, false, 'syntax', lang)
     return display ? '<div class="md-math-block">' + html + '</div>' : '<span class="md-math">' + html + '</span>'
@@ -165,17 +186,29 @@
     if (!/[$\\\u0000]/.test(text)) return { text, snippets }
     // A NUL in the input is never an internal placeholder.
     const lines = text.replace(/\u0000/g, '&#0;').split('\n')
+    const displayOpen = /^([ \t]*)(\$\$(?!\$)|\\\[)(.*)$/
     const blocks = new Map()
-    let start = -1, close
+    let start = -1, close = ''
     for (let i = 0; i < lines.length; i++) {
-      const marker = lines[i].trim()
-      if (start >= 0 && marker === close) {
-        blocks.set(start, i)
-        start = -1
-      } else if (marker === '$$' || marker === '\\[') {
-        start = i
-        close = marker === '$$' ? '$$' : '\\]'
+      const line = lines[i]
+      if (start >= 0) {
+        const sameLine = line.match(displayOpen)
+        const selfContained = sameLine && sameLine[3].includes(sameLine[2] === '$$' ? '$$' : '\\]')
+        if (!selfContained && line.trimEnd().endsWith(close)) {
+          blocks.set(start, i)
+          start = -1
+          close = ''
+        }
+        continue
       }
+      const match = line.match(displayOpen)
+      if (!match) continue
+      const delimiter = match[2] === '$$' ? '$$' : '\\]'
+      // A complete same-line display is handled by the main loop; only start
+      // a multi-line block when this line has no closer of its own.
+      if (match[3].includes(delimiter)) continue
+      start = i
+      close = delimiter
     }
 
     const lang = mathLanguage()
@@ -201,10 +234,17 @@
         // this keeps "$ 5 and $ 10" as an amount while allowing issue #85's
         // spaced aligned/cases environments.
         const spacedOpener = spaced && nextDollar > at + 1 && mathBodyHasCommand(line.slice(at + 1, nextDollar))
+        const body = opener ? line.slice(opener.at + opener.marker.length, at) : ''
+        const next = line[at + 1] || ''
+        // A closing $ may be preceded by whitespace when the body clearly
+        // contains TeX (e.g. $\frac{1}{2} $). Keep "$5 and $" prose as an
+        // amount because it has no command.
+        const trailingClose = !opener?.spaced && /\s+$/.test(body) && mathBodyHasCommand(body) && !/\d/.test(next)
         if (opener && ((marker === '\\)' && opener.marker === '\\(')
           || (marker === '$' && opener.marker === '$'
-            && ((!opener.spaced && !/\s/.test(line[at - 1]) && !/\d/.test(line[at + 1] || ''))
-              || (opener.spaced && mathBodyHasCommand(line.slice(opener.at + 1, at)) && !/\d/.test(line[at + 1] || '')))))) {
+            && ((!opener.spaced && !/\s/.test(line[at - 1]) && !/\d/.test(next))
+              || trailingClose
+              || (opener.spaced && mathBodyHasCommand(body) && !/\d/.test(next)))))) {
           const end = at + marker.length
           out += line.slice(cursor, opener.at) + save(line.slice(opener.at + opener.marker.length, at), line.slice(opener.at, end), false)
           cursor = end
@@ -221,14 +261,17 @@
     const protectedLines = []
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
-      const block = line.match(/^([ \t]*)(\$\$(?!\$)|\\\[)(.*)$/)
+      const block = line.match(displayOpen)
       if (block) {
         const end = blocks.get(i)
         const delimiter = block[2] === '$$' ? '$$' : '\\]'
         const after = block[3].trimEnd()
         if (end !== undefined) {
+          const closing = lines[end].trimEnd()
+          const last = closing.slice(0, closing.length - delimiter.length)
+          const source = [block[3], ...lines.slice(i + 1, end), last].join('\n').trim()
           const original = lines.slice(i, end + 1).join('\n').trim()
-          protectedLines.push(block[1] + save(lines.slice(i + 1, end).join('\n'), original.replace(/\n/g, '<br>'), true))
+          protectedLines.push(block[1] + save(source, original.replace(/\n/g, '<br>'), true))
           i = end
           continue
         }
