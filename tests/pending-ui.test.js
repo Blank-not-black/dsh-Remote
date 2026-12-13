@@ -31,6 +31,45 @@ test('a question resolved on another device closes only that question dialog',()
  ctx.onMuxFrame({payload:{type:'question/resolved',questionRpcId:'old'}});assert.equal(hidden.length,0);assert.equal(ctx.state.questions.length,1)
  ctx.onMuxFrame({payload:{type:'question/resolved',questionRpcId:'new'}});assert.deepEqual(hidden,['modal-question']);assert.equal(ctx.state.questionModal,null)
 })
+test('an exact notification request opens only its own question and stale requests never fall back',async()=>{
+ const source=fs.readFileSync('public/app.js','utf8').replaceAll('\r\n','\n'),calls=[]
+ const qA={rpcId:'Q-A',sessionId:'S',questions:[{id:'a',question:'A'}]}
+ const qB={rpcId:'Q-B',sessionId:'S',questions:[{id:'b',question:'B'}]}
+ const a1={approvalId:'A-1',sessionId:'S'}
+ let pendingRaw='',valid=true
+ const state={server:'host-A',token:'token-A',servers:[],groupActive:{},byId:new Map([['S',{}]]),current:'',questions:[qA,qB],approvals:[a1]}
+ const bridge={getPendingNavigation:()=>pendingRaw,matchesPendingNavigation:()=>true,acknowledgePendingNavigation:()=>{pendingRaw=''}}
+ const ctx=vm.createContext({state,window:{NativeBackground:bridge},pendingNavigationBusy:false,pendingNavigationReady:true,JSON,bgBase:()=>state.server,serverToken:s=>s.token,captureConnection:()=>({valid:()=>valid}),LS:{set(){}},saveServers(){},syncBgConfig(){},renderServers(){},openStreams(){},refreshSessions:async()=>{},openSession:async id=>{calls.push('open:'+id);state.current=id},openQuestionModal:q=>calls.push('question:'+q.rpcId),toast:msg=>calls.push('toast:'+msg),t:key=>key,showView(){}})
+ vm.runInContext(section(source,'async function openPendingNavigation('),ctx)
+ const click=async extra=>{calls.length=0;state.current='';pendingRaw=JSON.stringify({identity:'identity-A',sessionId:'S',...(extra||{})});await ctx.openPendingNavigation();return calls.slice()}
+ assert.deepEqual(await click({request:'question:Q-B'}),['open:S','question:Q-B'])
+ assert.deepEqual(await click({request:'question:Q-DONE'}),['open:S','toast:notify.requestNotFound'])
+ assert.deepEqual(await click({request:'approval:A-1'}),['open:S'])
+ assert.deepEqual(await click({request:'approval:gone'}),['open:S','toast:notify.requestNotFound'])
+ assert.deepEqual(await click({request:'unknown:Q-B'}),['open:S'],'unknown request kinds stay on the session')
+ assert.deepEqual(await click({task:true}),['open:S'],'task notifications never open a question')
+ assert.deepEqual(await click({requestOverflow:true}),['open:S'],'an overlong request id degrades to the session only')
+ assert.deepEqual(await click(),['open:S','question:Q-A'],'legacy notification without a request id keeps opening the session question')
+})
+test('a host or session switch while openSession is pending suppresses request routing and stale feedback',async()=>{
+ const source=fs.readFileSync('public/app.js','utf8').replaceAll('\r\n','\n'),calls=[]
+ const qB={rpcId:'Q-B',sessionId:'S',questions:[{id:'b',question:'B'}]}
+ let release,valid=true,pendingRaw=''
+ const state={server:'host-A',token:'token-A',servers:[],groupActive:{},byId:new Map([['S',{}],['OTHER',{}]]),current:'',questions:[qB],approvals:[]}
+ const bridge={getPendingNavigation:()=>pendingRaw,matchesPendingNavigation:()=>true,acknowledgePendingNavigation:()=>{pendingRaw=''}}
+ const ctx=vm.createContext({state,window:{NativeBackground:bridge},pendingNavigationBusy:false,pendingNavigationReady:true,JSON,bgBase:()=>state.server,serverToken:s=>s.token,captureConnection:()=>({valid:()=>valid}),LS:{set(){}},saveServers(){},syncBgConfig(){},renderServers(){},openStreams(){},refreshSessions:async()=>{},openSession:async id=>{calls.push('open:'+id);await new Promise(r=>release=r)},openQuestionModal:q=>calls.push('question:'+q.rpcId),toast:msg=>calls.push('toast:'+msg),t:key=>key,showView(){}})
+ vm.runInContext(section(source,'async function openPendingNavigation('),ctx)
+ const start=async extra=>{calls.length=0;state.current='';release=null;pendingRaw=JSON.stringify({identity:'identity-A',sessionId:'S',...(extra||{})});const pending=ctx.openPendingNavigation();for(let i=0;i<20&&!release;i++)await Promise.resolve();assert.ok(release,'openSession should be pending');return {pending}}
+ const finish=async pending=>{const resume=release;release=null;resume();await pending}
+ const hostSwitch=await start({request:'question:Q-B'});valid=false;state.current='S';await finish(hostSwitch.pending)
+ assert.deepEqual(calls,['open:S'],'a host switch with the same session id must not open a question')
+ valid=true;const sessionSwitch=await start({request:'question:Q-DONE'});state.current='OTHER';await finish(sessionSwitch.pending)
+ assert.deepEqual(calls,['open:S'],'a different session must not receive stale feedback')
+})
+test('unknown notification feedback is localized in both languages',()=>{
+ const html=fs.readFileSync('public/index.html','utf8')
+ assert.equal((html.match(/'notify\.requestNotFound'/g)||[]).length,2)
+})
 test('notification clicks select their own host and session, while stale async navigation cannot switch the user back',async()=>{
  const source=fs.readFileSync('public/app.js','utf8').replaceAll('\r\n','\n'),raw=JSON.stringify({identity:'identity-B',sessionId:'B'}),calls=[]
  let release,valid=true,pendingRaw=raw

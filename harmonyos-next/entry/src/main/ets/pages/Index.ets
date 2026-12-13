@@ -488,6 +488,8 @@ struct Index {
   @State private removeHostId: string = '';
   // 连接页输入框的聚焦字段（只用于描边换 accentLine，不参与业务判断）。
   @State private setupFocus: string = '';
+  // 当前被点开显示的密码字段 key；只影响渲染，不参与鉴权，也不落盘。
+  @State private revealedField: string = '';
   private credentialHostId: string = '';
   @StorageLink(PAIRING_LINK_KEY) @Watch('receivePairing') private pairingLink: string = '';
   @StorageLink(PENDING_NOTICE_KEY) @Watch('receivePendingNotice') private pendingNotice: string = '';
@@ -914,6 +916,8 @@ struct Index {
     this.stopLanSearch();
     this.clearLanReview();
     this.closeVoice();
+    // 切后台/离开页面时收回令牌明文，回来仍从遮盖态开始。
+    this.revealedField = '';
     this.peakReminders?.setForeground(false);
     this.heldSendMode = undefined;
     this.closeReferences();
@@ -1163,6 +1167,8 @@ struct Index {
     this.credentialHostId = host.id;
     this.address = host.lastAddress ?? host.addresses[0] ?? '';
     this.token = '';
+    // 换成另一台主机的令牌目标：上一台的明文状态不能带过来。
+    this.revealedField = '';
     this.errorText = '请填写此主机的访问令牌。';
   }
 
@@ -1410,6 +1416,8 @@ struct Index {
     this.backToSessions();
     this.sessionDrafts.clear();
     this.removeHostId = '';
+    // 重连/断开都会让连接页重新出现：收回密码框的显示状态，回到默认隐藏。
+    this.revealedField = '';
   }
 
   private saveHosts(): Promise<void> | undefined {
@@ -1553,6 +1561,7 @@ struct Index {
         this.credentialHostId = '';
         this.address = '';
         this.token = '';
+        this.revealedField = '';
       }
       const revoke = this.revokeSavedHostPush(host).catch(() => false);
       await this.forkSave.then(async () => {
@@ -1986,6 +1995,8 @@ struct Index {
   private fillLanAddress(): void {
     const host = this.lanHost;
     if (!host || this.lanPairingBusy) return;
+    // 填局域网主机等于换连接目标，先收回手动令牌的明文。
+    this.revealedField = '';
     if (this.address !== host.server) this.token = '';
     this.address = host.server;
     this.stopLanSearch();
@@ -2103,6 +2114,8 @@ struct Index {
     this.pairing = undefined;
     this.token = '';
     this.address = '';
+    // 配对连接的是另一台主机，手动表单的明文状态一并收回。
+    this.revealedField = '';
     await this.connectHost(this.profileFor(pairing, true), pairing.addresses[0]);
     if (!this.connected && !this.pairing) this.pairing = pairing;
   }
@@ -5784,9 +5797,13 @@ struct Index {
   }
 
   // 输入框（§2.1）：label 12 muted；bg2 底 + 1px line + 圆角 12 + 44 高 + 15 ink，聚焦换 accentLine。
+  // 密码框不再用 TextInput 自带眼睛：系统 ohos_show_password/ohos_hide_password 是固定 #000000 的 SVG，
+  // 无 dark 变体，落在深色 bg2（default 皮肤 #12171D）上只有 1.17:1，几乎不可见。这里改用系统 Symbol
+  // eye/eye_slash 并以当前皮肤 muted 上色（全部皮肤对 bg2 ≥4.82:1）；默认仍由 InputType.Password
+  // 遮住，按钮可点击/读屏切换，聚焦描边与键盘焦点保持不变。
   @Builder
   private setupField(label: string, controlId: string, placeholder: string, focusKey: string,
-    value: () => string, secret: boolean, passwordIcon: boolean, editable: () => boolean,
+    value: () => string, secret: boolean, revealable: boolean, editable: () => boolean,
     onChange: (next: string) => void, maxLength: number = 16384) {
     Column({ space: 6 }) {
       Text(label)
@@ -5794,25 +5811,55 @@ struct Index {
         .fontColor(palette(this.paletteId).muted)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-      TextInput({ text: value(), placeholder: placeholder })
-        .id(controlId)
-        .type(secret ? InputType.Password : InputType.Normal)
-        .showPasswordIcon(passwordIcon)
-        .enableAutoFill(false)
-        .maxLength(maxLength)
-        .height(CONTROL_HEIGHT.input)
-        .padding({ left: SPACE.md, right: SPACE.md })
-        .fontSize(FONT.title)
-        .fontColor(palette(this.paletteId).ink)
-        .placeholderColor(palette(this.paletteId).muted)
-        .backgroundColor(palette(this.paletteId).bg2)
-        .borderRadius(12)
-        .border({ width: 1, color: this.setupFocus === focusKey ?
-          palette(this.paletteId).accentLine : palette(this.paletteId).line })
-        .enabled(editable())
-        .onFocus(() => { this.setupFocus = focusKey; })
-        .onBlur(() => { if (this.setupFocus === focusKey) this.setupFocus = ''; })
-        .onChange(onChange)
+      Stack({ alignContent: Alignment.End }) {
+        TextInput({ text: value(), placeholder: placeholder })
+          .id(controlId)
+          .type(secret && this.revealedField !== focusKey ? InputType.Password : InputType.Normal)
+          .showPasswordIcon(false)
+          .enableAutoFill(false)
+          .maxLength(maxLength)
+          .width('100%')
+          .height(CONTROL_HEIGHT.input)
+          .padding({ left: SPACE.md, right: secret && revealable ? CONTROL_HEIGHT.input : SPACE.md })
+          .fontSize(FONT.title)
+          .fontColor(palette(this.paletteId).ink)
+          .placeholderColor(palette(this.paletteId).muted)
+          .backgroundColor(palette(this.paletteId).bg2)
+          .borderRadius(12)
+          .border({ width: 1, color: this.setupFocus === focusKey ?
+            palette(this.paletteId).accentLine : palette(this.paletteId).line })
+          .enabled(editable())
+          .onFocus(() => { this.setupFocus = focusKey; })
+          .onBlur(() => { if (this.setupFocus === focusKey) this.setupFocus = ''; })
+          .onChange(onChange)
+        if (secret && revealable) {
+          Button() {
+            if (this.revealedField === focusKey) {
+              SymbolGlyph($r('sys.symbol.eye_slash'))
+                .fontSize(20)
+                .fontColor([palette(this.paletteId).muted])
+            } else {
+              SymbolGlyph($r('sys.symbol.eye'))
+                .fontSize(20)
+                .fontColor([palette(this.paletteId).muted])
+            }
+          }
+          .type(ButtonType.Normal)
+          .width(CONTROL_HEIGHT.input)
+          .height(CONTROL_HEIGHT.input)
+          .padding(0)
+          .backgroundColor(Color.Transparent)
+          .enabled(editable())
+          .opacity(editable() ? 1 : 0.45)
+          .accessibilityText((this.revealedField === focusKey ? '隐藏' : '显示') + label)
+          .onClick(() => {
+            this.revealedField = this.revealedField === focusKey ? '' : focusKey;
+            this.setupFocus = focusKey;
+            this.getUIContext().getFocusController().requestFocus(controlId);
+          })
+        }
+      }
+      .width('100%')
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
@@ -6133,6 +6180,8 @@ struct Index {
     .constraintSize({ maxWidth: 560 })
     .padding({ left: SPACE.xl, right: SPACE.xl, top: SPACE.md, bottom: 24 })
     .alignItems(HorizontalAlign.Start)
+    // 从「关于 / 配对复核 / 连接状态」等页面回到连接表单时，令牌回到默认遮盖。
+    .onAppear(() => { this.revealedField = ''; })
   }
 
   // 配对复核（v8）：标题 24/700，地址进 surface 容器（等宽字体），主次按钮 + 底部安全提示。

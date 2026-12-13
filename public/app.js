@@ -7586,9 +7586,31 @@ async function openPendingNavigation() {
     if (!connection.valid()) return
     if (state.byId.has(target.sessionId)) {
       await openSession(target.sessionId)
-      // A question notification should land on the answer form, not just the chat.
-      const question = state.questions.find(q => q.sessionId === target.sessionId)
-      if (question && state.current === target.sessionId) openQuestionModal(question)
+      // A host switch or another session opened while awaiting must not surface
+      // a request or feedback from the notification's stale context.
+      if (!connection.valid() || state.current !== target.sessionId) return
+      const request = typeof target.request === 'string' ? target.request : ''
+      const separator = request.indexOf(':')
+      const kind = separator > 0 ? request.slice(0, separator) : ''
+      const requestId = separator > 0 ? request.slice(separator + 1) : ''
+      if (!request) {
+        // New task notifications and overlong request ids deliberately degrade to
+        // the session only; older notifications without a marker keep the legacy
+        // session-question behavior.
+        if (target.task === true || target.requestOverflow === true) return
+        const question = state.questions.find(q => q.sessionId === target.sessionId)
+        if (question) openQuestionModal(question)
+      } else if (kind === 'question' && requestId) {
+        // Exact request identity: a stale notification must never open a newer
+        // question in the same session.
+        const question = state.questions.find(q => q.sessionId === target.sessionId && q.rpcId === requestId)
+        if (question) openQuestionModal(question)
+        else toast(t('notify.requestNotFound'))
+      } else if (kind === 'approval' && requestId) {
+        // Approvals expose their action card in the session; never substitute a
+        // question when the approval request is already gone.
+        if (!state.approvals.some(a => a.sessionId === target.sessionId && a.approvalId === requestId)) toast(t('notify.requestNotFound'))
+      }
     } else {
       showView('view-activity')
       toast(t('notify.sessionMissing'), 'err')

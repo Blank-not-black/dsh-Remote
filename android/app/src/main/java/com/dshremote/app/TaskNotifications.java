@@ -146,7 +146,7 @@ final class TaskNotifications {
         .setData(android.net.Uri.parse("dshremote://result/" + tag))
         .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
         .putExtra("pending_base", base).putExtra("pending_identity", PendingNotifications.identity(base, token))
-        .putExtra("pending_session", sid);
+        .putExtra("pending_session", sid).putExtra("pending_task", true);
     if (!sid.isEmpty()) open.setAction(PendingNotifications.ACTION_OPEN);
     PendingIntent target = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     int title = result == TaskReminderPolicy.ERROR ? R.string.task_result_error
