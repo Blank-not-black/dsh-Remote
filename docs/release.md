@@ -19,6 +19,27 @@
 
 普通开发与文档任务不执行 release、standalone 推送或镜像同步。发布前枚举 `git add -A` 将包含的完整范围，并取得用户对该范围的明确接受；不要混入本机材料、凭证或不属于本次发布的改动。
 
+## 内置 KaTeX
+
+内置 KaTeX 的版本、上游出处和逐文件 SHA-256 记录在 `public/vendor/katex/upstream.json`，`README.md` 由脚本生成。默认只读核对内置资源、清单与插件镜像；`--from` 仅用于比较维护者解压的独立目录：
+
+```sh
+node scripts/katex-vendor.mjs
+node scripts/katex-vendor.mjs --from <package/dist> [--version x.y.z] [--license <LICENSE>]
+```
+
+可与实际 DSH 前端对照：`node scripts/check-dsh-katex.mjs <公开前端 dist/assets 或 vendor*.js>`。退出码 0 同版、1 异版、2 不确定；异版只记录，不必为追随 DSH 混合包而降级内置 KaTeX。
+
+更新只接受本地官方 `katex-x.y.z.tgz`，必须显式给出版本和独立从官方 registry 获取的期望 SHA-512 SRI（如 npm `dist.integrity`）；不能用本地 tgz 自算摘要回填冒充可信来源。脚本先核验 tgz 字节与 SRI（严格 base64/64 字节），再用系统 `tar -xOf` 只读固定条目，核对 `package.json` 名称/版本、JS 版本、CSS 字体引用、字体签名和 `package/LICENSE`；SHA-1/SHA-256 从同一 tgz 自动计算。不会联网、把归档整体解压到磁盘或执行来源 JS：
+
+```sh
+node scripts/katex-vendor.mjs --tgz katex-x.y.z.tgz --version x.y.z --integrity sha512-... --write
+npm run sync-plugin
+node --test tests/katex-vendor.test.js
+```
+
+写入先落暂存目录并整体替换；校验失败、父路径链接/junction、JS 与 `package.json` 版本不一致时都不替换旧文件。该同步脚本按目录合并覆盖；若上游删除了字体，按核对报告清理镜像中的旧文件。发布前仍执行 `npm run check`。
+
 ## RC 准备与版本流
 
 版本格式为 `x.y.z` 或 `x.y.z-rc.N`，N 为正整数。先 RC 构建与真实设备验收，再正式发布。

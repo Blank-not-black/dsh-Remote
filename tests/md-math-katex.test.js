@@ -8,6 +8,7 @@ const mdToHtml = require('../public/md.js')
 const boundedMarkdown = require('./fixtures/bounded-markdown.cjs')
 
 const katexFile = path.resolve(__dirname, '../public/vendor/katex/katex.min.js')
+const katexVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../public/vendor/katex/upstream.json'), 'utf8')).version
 
 // The vendored file is loaded as-is. It is part of the app, so these tests
 // fail instead of skipping if it is missing, broken, or substituted.
@@ -33,10 +34,10 @@ const render = katex
   ? boundedMarkdown({ browser: true, globals: { katex } })
   : () => { throw new Error('bundled public/vendor/katex/katex.min.js is missing or unloadable') }
 
-test('the bundled KaTeX 0.19.1 library is present and loadable', () => {
+test(`the bundled KaTeX ${katexVersion} library is present and loadable`, () => {
   assert.ok(fs.existsSync(katexFile), 'missing ' + katexFile)
   assert.ok(katex, 'bundled KaTeX did not expose renderToString')
-  assert.equal(katex.version, '0.19.1')
+  assert.equal(katex.version, katexVersion)
   assert.equal(typeof katex.renderToString, 'function')
 })
 
@@ -168,8 +169,8 @@ test('real KaTeX bounds macro expansion, clamps sizes and isolates cross-express
   const recursive = render(String.raw`$\def\loop{\loop}\loop$`)
   assert.match(recursive, /data-math-fallback="syntax"/)
 
-  // KaTeX 0.19.1 clamps oversized explicit dimensions to maxSize instead of
-  // throwing. Verify the rendered box is bounded, not the 500em request.
+  // The bundled KaTeX clamps oversized explicit dimensions to maxSize instead
+  // of throwing. Verify the rendered box is bounded, not the 500em request.
   const huge = render(String.raw`$\rule{500em}{500em}$`)
   assert.match(huge, /<span class="md-math"><span class="katex">/)
   assert.match(huge, /width="20em" height="20em"/)
