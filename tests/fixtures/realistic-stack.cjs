@@ -8,6 +8,7 @@ const http = require('node:http')
 const net = require('node:net')
 const os = require('node:os')
 const path = require('node:path')
+const { childExited, waitForChildStreams, terminateChild } = require('./child-lifecycle.cjs')
 
 const ROOT = path.join(__dirname, '..', '..')
 const GATEWAY = path.join(ROOT, 'gateway.js')
@@ -17,66 +18,10 @@ const TEST_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 const HEALTH_TIMEOUT_MS = 7000
 const HEALTH_PROBE_TIMEOUT_MS = 500
 const PORT_ATTEMPTS = 3
-const CHILD_STOP_TIMEOUT_MS = 2000
 const SERVER_CLOSE_TIMEOUT_MS = 2000
 
 function delay(ms) {
   return new Promise(resolve => setTimeout(resolve, ms))
-}
-
-function childExited(child) {
-  return !child || child.exitCode !== null || child.signalCode !== null
-}
-
-function waitForChildExit(child, timeoutMs) {
-  if (childExited(child)) return Promise.resolve(true)
-  return new Promise(resolve => {
-    let settled = false
-    const done = value => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      child.removeListener('exit', onExit)
-      resolve(value)
-    }
-    const onExit = () => done(true)
-    const timer = setTimeout(() => done(childExited(child)), timeoutMs)
-    child.once('exit', onExit)
-  })
-}
-
-function waitForChildStreams(child, timeoutMs) {
-  const streams = [child?.stdout, child?.stderr].filter(stream => stream && !stream.destroyed && !stream.closed)
-  if (!streams.length) return Promise.resolve()
-  return new Promise(resolve => {
-    let remaining = streams.length
-    let settled = false
-    const done = () => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve()
-    }
-    const timer = setTimeout(done, timeoutMs)
-    for (const stream of streams) stream.once('close', () => { if (--remaining === 0) done() })
-  })
-}
-
-// Always reap the child and drop its pipes so a failed startup cannot keep the
-// test runner alive. Windows maps both signals to TerminateProcess.
-async function terminateChild(child) {
-  if (!child) return
-  if (!childExited(child)) {
-    try { child.kill('SIGTERM') } catch {}
-    if (!(await waitForChildExit(child, CHILD_STOP_TIMEOUT_MS))) {
-      try { child.kill('SIGKILL') } catch {}
-      await waitForChildExit(child, CHILD_STOP_TIMEOUT_MS)
-    }
-  }
-  // Let the final buffered stderr lines drain into logs() before dropping pipes.
-  await waitForChildStreams(child, 200)
-  try { child.stdout?.destroy() } catch {}
-  try { child.stderr?.destroy() } catch {}
 }
 
 // Bounded close: destroy tracked sockets first, then wait for close() without
