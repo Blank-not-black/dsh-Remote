@@ -7,8 +7,8 @@ const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { spawn } = require('node:child_process')
 const { once } = require('node:events')
-const vm = require('node:vm')
 const modulePromise = import('../packages/plugin/plugin-center.mjs')
+const { source: atomicJsonWrite, writeJsonAtomic, runAtomicManifestCli } = require('./fixtures/atomic-json-write.cjs')
 const id = '12345678-1234-1234-1234-123456789abc'
 
 function fixture(t) {
@@ -39,24 +39,6 @@ function fixture(t) {
   return { home, dir, manifest, profile }
 }
 
-// Test-only CLI writers must publish JSON the same way the manager reads it:
-// a reader polling inventory() must never observe a truncated profile file.
-const atomicJsonWrite = `function writeJsonAtomic(file, value) {
-  const stat = fs.existsSync(file) ? fs.statSync(file) : null
-  const tmp = file + '.' + process.pid + '.tmp'
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(value), { mode: stat ? stat.mode & 0o777 : 0o600 })
-    for (let attempt = 0; ; attempt++) {
-      try { fs.renameSync(tmp, file); return }
-      catch (error) {
-        if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= 20) throw error
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
-      }
-    }
-  } finally {
-    try { fs.unlinkSync(tmp) } catch (error) { if (error.code !== 'ENOENT') throw error }
-  }
-}`
 const selfUpdateCli = `const fs = require('node:fs'), p = require('node:path');${atomicJsonWrite}const remote = p.join(process.cwd(), 'node_modules/dsh-remote-plugin'), manifest = JSON.parse(fs.readFileSync('package.json'));manifest.dependencies['dsh-remote-plugin'] = '1.0.1';writeJsonAtomic('package.json', manifest);const pkg = JSON.parse(fs.readFileSync(p.join(remote, 'package.json')));fs.renameSync(remote, remote + '-old');fs.mkdirSync(remote);pkg.version = '1.0.1';writeJsonAtomic(p.join(remote, 'package.json'), pkg);fs.writeFileSync(p.join(remote, 'plugin-center.mjs'), 'export const upgraded=true;');`
 
 function remoteSelfUpdateFixture(t) {
@@ -310,7 +292,7 @@ test('update preserves disabled bundles and verifies installed package version',
     assert.ok(args.includes('example-plugin@2.0.0'))
     const p = path.join(dir, 'package.json'), data = JSON.parse(fs.readFileSync(p))
     data.dependencies['example-plugin'] = '2.0.0'; data.dsh.profile.bundles.push('example-plugin')
-    fs.writeFileSync(p, JSON.stringify(data))
+    writeJsonAtomic(p, data)
     const installed = path.join(dir, 'node_modules', 'example-plugin', 'package.json')
     const pkg = JSON.parse(fs.readFileSync(installed)); pkg.version = '2.0.0'; fs.writeFileSync(installed, JSON.stringify(pkg))
   })
@@ -518,42 +500,7 @@ test('Remote self-update requires confirmation, backs up the old package and sur
 test('self-update mock CLI publishes the profile manifest atomically', t => {
   const { dir } = remoteSelfUpdateFixture(t)
   const manifestPath = path.join(dir, 'package.json')
-  const scoped = file => {
-    const resolved = path.resolve(dir, file)
-    if (!resolved.startsWith(dir + path.sep)) throw new Error('path escapes fixture: ' + file)
-    return resolved
-  }
-  let observations = 0, failure = null
-  const observe = () => {
-    observations++
-    try { JSON.parse(fs.readFileSync(manifestPath, 'utf8')) } catch (error) { failure ||= error }
-  }
-  const fakeFs = {
-    existsSync: file => fs.existsSync(scoped(file)),
-    statSync: file => fs.statSync(scoped(file)),
-    readFileSync: (file, options) => fs.readFileSync(scoped(file), options),
-    writeFileSync: (file, data, options) => {
-      const target = scoped(file)
-      if (target !== manifestPath) { fs.writeFileSync(target, data, options); observe(); return }
-      // A truncating writer exposes the first half to inventory(); a tmp+rename
-      // writer only ever exposes the untouched official manifest here.
-      const body = String(data)
-      fs.writeFileSync(target, body.slice(0, body.length >> 1), options)
-      observe()
-      fs.writeFileSync(target, body.slice(body.length >> 1), typeof options === 'object' && options ? { ...options, flag: 'a' } : { flag: 'a' })
-    },
-    renameSync: (from, to) => fs.renameSync(scoped(from), scoped(to)),
-    mkdirSync: (file, options) => fs.mkdirSync(scoped(file), options),
-    unlinkSync: file => fs.unlinkSync(scoped(file)),
-  }
-  const sandbox = {
-    require: name => name === 'node:fs' ? fakeFs : name === 'node:path' ? { join: path.join } : require(name),
-    process: { cwd: () => dir, pid: 4242 },
-    Int32Array, SharedArrayBuffer, Atomics,
-  }
-  vm.runInNewContext(selfUpdateCli, sandbox, { filename: 'self-update-cli.cjs' })
-  assert.ok(observations > 0)
-  assert.equal(failure, null, failure && failure.message)
+  runAtomicManifestCli({ dir, script: selfUpdateCli, name: 'self-update-cli', argv: ['node', 'self-update-cli.cjs'] })
   assert.equal(JSON.parse(fs.readFileSync(manifestPath, 'utf8')).dependencies['dsh-remote-plugin'], '1.0.1')
   assert.deepEqual(fs.readdirSync(dir).filter(name => /^package\.json\..*\.tmp$/.test(name)), [])
 })

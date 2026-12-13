@@ -1,6 +1,7 @@
 'use strict'
 const { test } = require('node:test'), assert = require('node:assert/strict')
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os')
+const { source: atomicJsonWrite, writeJsonAtomic, runAtomicManifestCli } = require('./fixtures/atomic-json-write.cjs')
 const { syncBuiltinESMExports } = require('node:module')
 const modulePromise = import('../packages/plugin/plugin-transaction.mjs'), centerPromise = import('../packages/plugin/plugin-center.mjs')
 const id = 'transaction-test-1234567890'
@@ -81,7 +82,7 @@ async function fixture(t, workspace = 'minimumReleaseAge: 1440\n') {
 }
 function install(dir, version = '2.0.0') {
   const file = path.join(dir, 'package.json'), manifest = JSON.parse(fs.readFileSync(file))
-  manifest.dependencies['example-plugin'] = version; fs.writeFileSync(file, JSON.stringify(manifest))
+  manifest.dependencies['example-plugin'] = version; writeJsonAtomic(file, manifest)
   fs.writeFileSync(path.join(dir, 'pnpm-lock.yaml'), lock(manifest.dependencies))
   const pkg = path.join(dir, 'node_modules', 'example-plugin', 'package.json'), data = JSON.parse(fs.readFileSync(pkg)); data.version = version; fs.writeFileSync(pkg, JSON.stringify(data))
   fs.writeFileSync(path.join(dir, 'node_modules', 'example-plugin', 'code.js'), 'new code')
@@ -91,7 +92,7 @@ function installBatchTarget(dir, args) {
   const file = path.join(dir, 'package.json'), manifest = JSON.parse(fs.readFileSync(file))
   manifest.dependencies[name] = version
   if (!manifest.dsh.profile.bundles.includes(name)) manifest.dsh.profile.bundles.push(name)
-  fs.writeFileSync(file, JSON.stringify(manifest)); fs.writeFileSync(path.join(dir, 'pnpm-lock.yaml'), lock(manifest.dependencies))
+  writeJsonAtomic(file, manifest); fs.writeFileSync(path.join(dir, 'pnpm-lock.yaml'), lock(manifest.dependencies))
   const pkg = path.join(dir, 'node_modules', name, 'package.json'), data = JSON.parse(fs.readFileSync(pkg))
   data.version = version; fs.writeFileSync(pkg, JSON.stringify(data))
 }
@@ -100,6 +101,27 @@ async function batch(h, targets = [{ name: 'dsh-remote-plugin', version: '0.8.1'
   const plan = (await h.center.preflight(body)).plan
   return { body: { ...body, preflightKey: plan.key }, plan }
 }
+function installerCli() {
+  return `const fs = require('node:fs'), path = require('node:path');\n${atomicJsonWrite}\n${lock.toString()}\n${installBatchTarget.toString()}\nif (!process.argv.includes('--ignore-scripts')) process.exit(2);\ninstallBatchTarget(process.cwd(), process.argv.slice(2));\n`
+}
+test('installer mock CLI publishes the profile manifest atomically', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-installer-cli-')), dir = path.join(home, 'profiles', 'web')
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(dir, 'node_modules', 'example-plugin'), { recursive: true })
+  fs.mkdirSync(path.join(dir, 'node_modules', 'dsh-remote-plugin'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ dependencies: { 'example-plugin': '1.0.0', 'dsh-remote-plugin': '0.8.0' }, dsh: { profile: { bundles: ['example-plugin', 'dsh-remote-plugin'] } } }))
+  for (const [name, version] of [['example-plugin', '1.0.0'], ['dsh-remote-plugin', '0.8.0']]) {
+    fs.writeFileSync(path.join(dir, 'node_modules', name, 'package.json'), JSON.stringify({ name, version }))
+  }
+  const manifestPath = path.join(dir, 'package.json')
+  runAtomicManifestCli({
+    dir, script: installerCli(), name: 'installer-cli',
+    argv: ['node', 'cli.cjs', 'add', 'dsh-remote-plugin@0.8.1', '--ignore-scripts'],
+  })
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+  assert.equal(manifest.dependencies['dsh-remote-plugin'], '0.8.1')
+  assert.ok(manifest.dsh.profile.bundles.includes('dsh-remote-plugin'))
+})
 
 test('batch preflight includes every exact target in release-age consent and binds the entire list', async t => {
   const h = await fixture(t)
@@ -182,7 +204,7 @@ test('batch stops on partial failure and guarded restore undoes all earlier succ
 
 test('accepted batch finishes in a real detached worker after the manager is recreated', async t => {
   const h = await fixture(t, 'minimumReleaseAge: 0\n'), { createPluginCenter } = await centerPromise
-  fs.writeFileSync(h.profile.cli, `const fs = require('node:fs'), path = require('node:path');\n${lock.toString()}\n${installBatchTarget.toString()}\nif (!process.argv.includes('--ignore-scripts')) process.exit(2);\ninstallBatchTarget(process.cwd(), process.argv.slice(2));\n`)
+  fs.writeFileSync(h.profile.cli, installerCli())
   let center = createPluginCenter({}, { profile: h.profile, details: async () => ({ bundle: true }) })
   const { body } = await batch({ ...h, center })
   await center.handle('POST', '/operations', body)
