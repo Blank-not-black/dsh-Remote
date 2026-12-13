@@ -3,13 +3,14 @@
  * 安全: 先 HTML 转义再转标记; 链接仅允许 http/https, 其余保留为纯文本。
  * 支持: 代码块 / 行内代码 / #~### 标题 / **粗体** / *斜体* / - 无序列表 /
  *       1. 有序列表 / > 引用 / GFM 表格 / [text](url) 链接 / 换行。
- *       常用 LaTeX 行内与独立公式，使用原生 MathML。
+ *       常用 LaTeX 行内与独立公式，优先使用同源内置 KaTeX 渲染 HTML+MathML；
+ *       KaTeX 缺失或公式不支持时保留可展开的原文，不执行公式内命令。
  * 同时支持浏览器全局 window.mdToHtml 与 Node CommonJS module.exports。
  */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./genui.js'), require('./chat-files.js'), () => require('./chat-copy.js'))
-  else root.mdToHtml = factory(root.DshGenUi, root.DshChatFiles, () => root.DshChatCopy)
-})(typeof self !== 'undefined' ? self : this, function (genui, files, chatCopy) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./genui.js'), require('./chat-files.js'), () => require('./chat-copy.js'), root)
+  else root.mdToHtml = factory(root.DshGenUi, root.DshChatFiles, () => root.DshChatCopy, root)
+})(typeof self !== 'undefined' ? self : this, function (genui, files, chatCopy, host) {
   'use strict'
 
   function escapeHtml(s) {
@@ -30,130 +31,132 @@
   }
 
 
+  // KaTeX is the only formula engine. It is vendored with the app, never loaded
+  // from a CDN, and is resolved at render time so script order stays flexible.
   const maxMathLength = 4096
-  const mathSymbols = new Map(Object.entries({
-    alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', theta: 'θ', lambda: 'λ',
-    mu: 'μ', pi: 'π', rho: 'ρ', sigma: 'σ', phi: 'φ', omega: 'ω',
-    Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Pi: 'Π', Sigma: 'Σ', Phi: 'Φ', Omega: 'Ω',
-    times: '×', cdot: '⋅', div: '÷', pm: '±', le: '≤', leq: '≤', ge: '≥', geq: '≥',
-    ne: '≠', neq: '≠', approx: '≈', to: '→', in: '∈', notin: '∉', infty: '∞',
-    partial: '∂', sum: '∑', prod: '∏', int: '∫', ldots: '…', cdots: '⋯'
-  }))
-  const mathSpaces = new Map([['\\,', '0.167em'], ['\\:', '0.222em'], ['\\;', '0.278em'],
-    ['\\ ', '0.333em'], ['\\quad', '1em'], ['\\qquad', '2em']])
-  const mathFences = new Map([['\\{', '{'], ['\\}', '}'], ['\\langle', '⟨'], ['\\rangle', '⟩'],
-    ['\\lvert', '|'], ['\\rvert', '|'], ['\\vert', '|'], ['\\|', '‖']])
-  const mathSets = new Map(Object.entries({ C: 'ℂ', H: 'ℍ', N: 'ℕ', P: 'ℙ', Q: 'ℚ', R: 'ℝ', Z: 'ℤ' }))
+  const maxMathCommands = 256
+  const maxMathNesting = 32
+  const maxMathOutput = 262144
+  const maxMathExpand = 100
+  const maxMathSize = 20
+  const forbiddenMathCommand = /^\\(?:href|url|includegraphics|htmlClass|htmlId|htmlStyle|htmlData|class|style|cssId|input|include|write|openout|read|directlua|special)(?![A-Za-z])/
 
-  // A bounded TeX subset. Only fixed MathML elements and escaped token text become markup.
-  function mathMarkup(source) {
-    if (source.length > maxMathLength || !source.trim()) return null
-    const tokens = decodeEntities(source).match(/\\(?:[A-Za-z]+|[\s\S])|\s+|[\s\S]/gu)
-    const invalid = new Error('Unsupported math expression')
-    let i = 0
-    const element = (tag, text) => '<' + tag + '>' + text + '</' + tag + '>'
-    const peek = () => {
-      while (tokens[i] && /^\s/.test(tokens[i])) i++
-      return tokens[i]
-    }
-    const take = () => { const token = peek(); i++; return token }
-
-    function fence() {
-      const token = take()
-      if (token === '.') return ''
-      const symbol = mathFences.get(token) || token
-      if (!symbol || !'()[]{}|‖⟨⟩'.includes(symbol)) throw invalid
-      return '<mo stretchy="true">' + symbol + '</mo>'
-    }
-
-    function atom(depth, single) {
-      if (depth >= 32) throw invalid
-      const token = take()
-      if (!token) throw invalid
-      if (token === '{') return element('mrow', row(depth + 1, '}'))
-      if (token === '\\frac' || token === '\\dfrac' || token === '\\tfrac') {
-        const style = token === '\\frac' ? '' : ' displaystyle="' + (token === '\\dfrac') + '"'
-        return '<mfrac' + style + '>' + atom(depth + 1, true) + atom(depth + 1, true) + '</mfrac>'
-      }
-      if (token === '\\sqrt') {
-        if (peek() !== '[') return element('msqrt', atom(depth + 1, true))
-        take()
-        const index = row(depth + 1, ']')
-        return element('mroot', atom(depth + 1, true) + element('mrow', index))
-      }
-      if (token === '\\left') {
-        const left = fence()
-        return element('mrow', left + row(depth + 1, '\\right') + fence())
-      }
-      if (token === '\\mathbb') {
-        const grouped = peek() === '{'
-        if (grouped) take()
-        const symbol = mathSets.get(take())
-        if (!symbol || (grouped && take() !== '}')) throw invalid
-        return element('mi', symbol)
-      }
-      if (/^\\(?:sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan|log|ln|exp|lim|min|max)$/.test(token)) {
-        return '<mi mathvariant="normal">' + token.slice(1) + '</mi>'
-      }
-      const symbol = mathSymbols.get(token.slice(1))
-      if (token.startsWith('\\') && symbol) return element(/^\p{L}$/u.test(symbol) ? 'mi' : 'mo', symbol)
-      const space = mathSpaces.get(token)
-      if (space) return '<mspace width="' + space + '"></mspace>'
-      if (/^\d$/.test(token)) {
-        let number = token
-        if (!single) {
-          while (/^\d$/.test(tokens[i] || '') || (tokens[i] === '.' && /^\d$/.test(tokens[i + 1] || '') && !number.includes('.'))) {
-            number += tokens[i++]
-          }
-        }
-        return element('mn', number)
-      }
-      if (/^\p{L}$/u.test(token)) return element('mi', token)
-      if (/^[+\-=<>*.,:;!?/()[\]|&%]$/.test(token)) return element('mo', escapeHtml(token === '-' ? '−' : token))
-      if (/^\\[{}$%&_#]$/.test(token)) return element('mo', escapeHtml(token[1]))
-      if (token === '\\|') return element('mo', '‖')
-      throw invalid
-    }
-
-    function row(depth, end) {
-      let html = ''
-      while (peek() && peek() !== end) {
-        const base = atom(depth, false)
-        let sub = '', sup = ''
-        while (peek() === '_' || peek() === '^') {
-          const marker = take()
-          if (marker === '_' && !sub) sub = atom(depth + 1, true)
-          else if (marker === '^' && !sup) sup = atom(depth + 1, true)
-          else throw invalid
-        }
-        const tag = sub ? (sup ? 'msubsup' : 'msub') : 'msup'
-        html += sub || sup ? element(tag, base + sub + sup) : base
-      }
-      if (end && take() !== end) throw invalid
-      return html
-    }
-
-    try { return element('mrow', row(0)) } catch (error) {
-      if (error !== invalid) throw error
-      return null
-    }
+  function katexLib() {
+    if (host && host.katex && typeof host.katex.renderToString === 'function') return host.katex
+    try {
+      if (typeof globalThis !== 'undefined' && globalThis.katex && typeof globalThis.katex.renderToString === 'function') return globalThis.katex
+    } catch (_) {}
+    return null
   }
 
-  let browserMath
-  function supportsMath() {
-    if (typeof document === 'undefined') return true
-    if (browserMath !== undefined) return browserMath
-    if (!document.body) return false
-    const namespace = 'http://www.w3.org/1998/Math/MathML'
-    const math = document.createElementNS(namespace, 'math')
-    const space = document.createElementNS(namespace, 'mspace')
-    space.setAttribute('width', '23px')
-    math.setAttribute('style', 'position:absolute;visibility:hidden')
-    math.appendChild(space)
-    document.body.appendChild(math)
-    browserMath = space.getBoundingClientRect().width > 0
-    math.remove()
-    return browserMath
+  // Cheap structural checks run before KaTeX: they reject unbalanced streaming
+  // input without a fallback hint, and bound depth, command count and length so
+  // a pathological expression cannot consume the parser or renderer budget.
+  function inspectMathSource(source) {
+    if (!source.trim()) return 'plain'
+    if (source.length > maxMathLength) return 'limit'
+    let depth = 0
+    let commands = 0
+    for (let i = 0; i < source.length; i++) {
+      const ch = source[i]
+      if (ch === '\\') {
+        const next = source[i + 1]
+        if (next === undefined) return 'unbalanced'
+        if (/[A-Za-z]/.test(next)) {
+          let end = i + 1
+          while (end < source.length && /[A-Za-z]/.test(source[end])) end++
+          const name = source.slice(i, end)
+          if (forbiddenMathCommand.test(name)) return 'forbidden'
+          if (++commands > maxMathCommands) return 'limit'
+          i = end - 1
+        } else {
+          i++
+        }
+        continue
+      }
+      if (ch === '{') {
+        if (++depth > maxMathNesting) return 'limit'
+      } else if (ch === '}' && --depth < 0) {
+        return 'unbalanced'
+      }
+    }
+    return depth === 0 ? 'ok' : 'unbalanced'
+  }
+
+  const mathFallbackStrings = {
+    zh: { syntax: '公式语法暂不支持', unavailable: '公式渲染组件未加载', action: '查看原文' },
+    en: { syntax: 'Formula syntax not supported', unavailable: 'Formula renderer not loaded', action: 'View source' }
+  }
+
+  function mathLanguage() {
+    try {
+      if (typeof document !== 'undefined' && document.documentElement && document.documentElement.lang) {
+        return /^en(?:[-_]|$)/i.test(document.documentElement.lang) ? 'en' : 'zh'
+      }
+    } catch (_) {}
+    try {
+      if (host && host.I18N && host.I18N.lang === 'en') return 'en'
+    } catch (_) {}
+    return 'zh'
+  }
+
+  // Native details/summary and a native checkbox keep expansion keyboard
+  // operable without inline script. The inline variant stays phrasing content
+  // so it cannot close a paragraph or list item in the HTML parser.
+  function mathFallback(original, display, kind, lang) {
+    const strings = mathFallbackStrings[lang] || mathFallbackStrings.zh
+    const hint = strings[kind] || strings.syntax
+    const source = '<code class="md-math-source" translate="no">' + original + '</code>'
+    if (display) {
+      return '<details class="md-math-fallback" data-math-fallback="' + kind + '"><summary>' +
+        '<span class="md-math-hint">' + hint + '</span><span class="md-math-action">' + strings.action + '</span>' +
+        '</summary>' + source + '</details>'
+    }
+    const aria = escapeHtml(hint + (lang === 'en' ? '. ' : '，') + strings.action)
+    return '<label class="md-math-fallback md-math-fallback-inline" data-math-fallback="' + kind + '">' +
+      '<input type="checkbox" class="md-math-toggle" aria-label="' + aria + '">' +
+      '<span class="md-math-hint" aria-hidden="true">' + hint + '</span>' +
+      '<span class="md-math-action" aria-hidden="true">' + strings.action + '</span>' + source + '</label>'
+  }
+
+  // The source is already HTML-escaped; decode only the entities produced by
+  // escapeHtml before handing it to KaTeX. The escaped original is what the
+  // fallback shows, so injected markup stays inert text.
+  function renderMath(source, original, display, lang) {
+    const verdict = inspectMathSource(source)
+    if (verdict === 'plain' || verdict === 'unbalanced') return original
+    if (verdict !== 'ok') return display
+      ? '<div class="md-math-block md-math-block-fallback">' + mathFallback(original, true, 'syntax', lang) + '</div>'
+      : mathFallback(original, false, 'syntax', lang)
+    const katex = katexLib()
+    if (!katex) return display
+      ? '<div class="md-math-block md-math-block-fallback">' + mathFallback(original, true, 'unavailable', lang) + '</div>'
+      : mathFallback(original, false, 'unavailable', lang)
+    let html
+    try {
+      html = katex.renderToString(source, {
+        displayMode: display,
+        throwOnError: true,
+        trust: false,
+        strict: 'ignore',
+        output: 'htmlAndMathml',
+        maxExpand: maxMathExpand,
+        maxSize: maxMathSize,
+        globalGroup: false,
+        // A fresh table per expression makes \def/\gdef local and stops macros
+        // (including __proto__ tricks) from leaking into later messages.
+        macros: Object.create(null)
+      })
+    } catch (_) {
+      // Never surface parser errors: they can quote the injected source.
+      return display
+        ? '<div class="md-math-block md-math-block-fallback">' + mathFallback(original, true, 'syntax', lang) + '</div>'
+        : mathFallback(original, false, 'syntax', lang)
+    }
+    if (typeof html !== 'string' || !html || html.length > maxMathOutput) return display
+      ? '<div class="md-math-block md-math-block-fallback">' + mathFallback(original, true, 'syntax', lang) + '</div>'
+      : mathFallback(original, false, 'syntax', lang)
+    return display ? '<div class="md-math-block">' + html + '</div>' : '<span class="md-math">' + html + '</span>'
   }
 
   const displayPlaceholder = /^\u0000DISPLAY\d+\u0000$/
@@ -175,12 +178,14 @@
       }
     }
 
+    const lang = mathLanguage()
     function save(source, original, display) {
-      const markup = mathMarkup(source)
-      const math = markup && supportsMath() ? '<math' + (display ? ' display="block"' : '') + '>' + markup + '</math>' : null
-      const html = math || original
-      snippets.push(display ? '<div class="md-math-block">' + html + '</div>' : html)
+      snippets.push(renderMath(source, original, display, lang))
       return '\u0000' + (display ? 'DISPLAY' : 'MATH') + (snippets.length - 1) + '\u0000'
+    }
+
+    function mathBodyHasCommand(body) {
+      return /\\[A-Za-z]+|\\[{}[\]]|\\\\/.test(body)
     }
 
     function protectInline(line) {
@@ -190,14 +195,22 @@
       for (const match of line.matchAll(inlineTokens)) {
         const marker = match[0]
         const at = match.index
+        const spaced = marker === '$' && at + 1 < line.length && /\s/.test(line[at + 1])
+        const nextDollar = spaced ? line.indexOf('$', at + 1) : -1
+        // A spaced $...$ is accepted only when its body contains TeX syntax;
+        // this keeps "$ 5 and $ 10" as an amount while allowing issue #85's
+        // spaced aligned/cases environments.
+        const spacedOpener = spaced && nextDollar > at + 1 && mathBodyHasCommand(line.slice(at + 1, nextDollar))
         if (opener && ((marker === '\\)' && opener.marker === '\\(')
-          || (marker === '$' && opener.marker === '$' && !/\s/.test(line[at - 1]) && !/\d/.test(line[at + 1] || '')))) {
+          || (marker === '$' && opener.marker === '$'
+            && ((!opener.spaced && !/\s/.test(line[at - 1]) && !/\d/.test(line[at + 1] || ''))
+              || (opener.spaced && mathBodyHasCommand(line.slice(opener.at + 1, at)) && !/\d/.test(line[at + 1] || '')))))) {
           const end = at + marker.length
           out += line.slice(cursor, opener.at) + save(line.slice(opener.at + opener.marker.length, at), line.slice(opener.at, end), false)
           cursor = end
           opener = null
-        } else if (marker === '\\(' || (marker === '$' && at + 1 < line.length && !/\s/.test(line[at + 1]))) {
-          opener = { marker, at }
+        } else if (marker === '\\(' || (marker === '$' && at + 1 < line.length && (!/\s/.test(line[at + 1]) || spacedOpener))) {
+          opener = { marker, at, spaced: marker === '$' && /\s/.test(line[at + 1]) }
         } else if (!marker.startsWith('\\') || marker === '\\)') {
           opener = null
         }
