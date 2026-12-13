@@ -71,14 +71,17 @@ test('mobile and desktop styles handle KaTeX inline, display and readable fallba
   for (const relative of ['public/styles.css', 'public/desktop/desktop.css']) {
     const css = clean(read(relative))
     assert.match(css, /\.md-math-block\s*\{[^}]*overflow-x:\s*auto/, relative)
-    assert.match(css, /\.md-math-block \.katex-display > \.katex\s*\{[^}]*width:\s*max-content[^}]*margin:\s*0 auto/, relative)
+    assert.match(css, /\.md-math-block \.katex-display > \.katex\s*\{[^}]*width:\s*max-content[^}]*min-width:\s*100%[^}]*margin:\s*0 auto[^}]*text-align:\s*center/, relative)
     assert.match(css, /(?:\.msg|\.ds-msg) \.katex[^{]*\{[^}]*color:\s*inherit[^}]*line-height:\s*1\.2/, relative)
     assert.match(css, /\.md-math-fallback-inline\s*\{[^}]*display:\s*inline/, relative)
     assert.match(css, /\.md-math-toggle:checked ~ \.md-math-source\s*\{[^}]*display:\s*inline/, relative)
     assert.match(css, /\.md-math-block-fallback\s*\{[^}]*overflow:\s*visible/, relative)
+    assert.match(css, /\.md-math-block-fallback > \.md-math-fallback:not\(\[open\]\) > \.md-math-source\s*\{[^}]*display:\s*none/, relative)
+    assert.match(css, /\.md-math-block-fallback > \.md-math-fallback\[open\] > \.md-math-source\s*\{[^}]*display:\s*block/, relative)
     assert.match(css, /\.md-math-source\s*\{[^}]*white-space:\s*pre-wrap[^}]*overflow-wrap:\s*anywhere/, relative)
     assert.doesNotMatch(css, /\.md-math-block math\b/, relative)
   }
+  assert.match(clean(read('public/desktop/desktop.css')), /\.ds-msg:has\(\.katex-display\)\s*\{\s*width:\s*100%;?\s*\}/)
 })
 
 test('usage docs describe local KaTeX, copyable examples and the supported subset', () => {

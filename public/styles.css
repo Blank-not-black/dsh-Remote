@@ -509,7 +509,7 @@ body.in-session .view {
   overscroll-behavior-inline: contain; -webkit-overflow-scrolling: touch;
 }
 .md-math-block .katex-display { margin: 0; text-align: left; }
-.md-math-block .katex-display > .katex { display: block; width: max-content; max-width: none; min-width: 0; margin: 0 auto; text-align: left; white-space: nowrap; }
+.md-math-block .katex-display > .katex { display: block; width: max-content; max-width: none; min-width: 100%; margin: 0 auto; text-align: center; white-space: nowrap; }
 .msg .katex, .md .katex, .ds-msg .katex { color: inherit; font-size: 1.05em; line-height: 1.2; }
 .md-math-block .katex { color: inherit; font-size: 1.12em; }
 .md-math-block-fallback { overflow: visible; }
@@ -522,6 +522,8 @@ body.in-session .view {
 .md-math-hint { color: var(--dsr-text); font-weight: 600; }
 .md-math-action { margin-left: 6px; color: var(--dsr-accent-strong); white-space: nowrap; }
 .md-math-block-fallback > .md-math-fallback > .md-math-source { display: block; margin: 0; padding: 8px 10px; background: var(--dsr-code-bg); color: var(--dsr-text); font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.md-math-block-fallback > .md-math-fallback:not([open]) > .md-math-source { display: none; }
+.md-math-block-fallback > .md-math-fallback[open] > .md-math-source { display: block; }
 .md-math-fallback-inline { display: inline; font-size: .92em; }
 .md-math-fallback-inline > .md-math-hint { text-decoration: underline dotted; text-underline-offset: 2px; }
 .md-math-fallback-inline > .md-math-action { margin-left: 4px; cursor: pointer; }
