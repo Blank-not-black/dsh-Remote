@@ -1074,6 +1074,23 @@ test('静态文件与 update.json：根页面、version.json、update.json 可�
   assert.equal(withLocalBody.version, rawUpdate.version)
 })
 
+test('KaTeX 静态资源：JS/CSS/字体按实际文件返回且 MIME 正确', async () => {
+  const fixtures = [
+    ['vendor/katex/katex.min.js', 'text/javascript; charset=utf-8'],
+    ['vendor/katex/katex.min.css', 'text/css; charset=utf-8'],
+    ['vendor/katex/fonts/KaTeX_Main-Regular.woff2', 'font/woff2'],
+    ['vendor/katex/fonts/KaTeX_Main-Regular.woff', 'font/woff'],
+    ['vendor/katex/fonts/KaTeX_Main-Regular.ttf', 'font/ttf'],
+  ]
+  for (const [relative, type] of fixtures) {
+    const response = await fetch(`${base}/${relative}`, { headers: { 'accept-encoding': 'identity' } })
+    assert.equal(response.status, 200, relative)
+    assert.equal(response.headers.get('content-type'), type, relative)
+    const served = Buffer.from(await response.arrayBuffer())
+    assert.deepEqual(served, fs.readFileSync(path.join(ROOT, 'public', relative)), relative)
+  }
+})
+
 test('中央公告：定时刷新、失败时使用上次成功缓存、投票按中央选项校验', async () => {
   let res = await fetch(`${base}/announcements.json`)
   assert.equal(res.status, 200)
