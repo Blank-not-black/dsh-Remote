@@ -27,9 +27,9 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
   public <T> T getSystemService(Class<T> t){return t.cast(manager);} public String getString(int id){return "text-"+id;}
  }`,
  'android/content/Intent.java':`package android.content; import android.net.Uri;import java.util.*;
- public class Intent { public static int FLAG_ACTIVITY_SINGLE_TOP=1,FLAG_ACTIVITY_CLEAR_TOP=2; public Map<String,String> extras=new HashMap<>();
+ public class Intent { public static int FLAG_ACTIVITY_SINGLE_TOP=1,FLAG_ACTIVITY_CLEAR_TOP=2; public Map<String,Object> extras=new HashMap<>();
   public Intent(Context c,Class<?> type){} public Intent setAction(String s){return this;}public Intent setData(Uri u){return this;}
-  public Intent setFlags(int f){return this;}public Intent putExtra(String k,String v){extras.put(k,v);return this;}
+  public Intent setFlags(int f){return this;}public Intent putExtra(String k,String v){extras.put(k,v);return this;}public Intent putExtra(String k,boolean v){extras.put(k,v);return this;}
  }`,
  'android/app/PendingIntent.java':`package android.app; import android.content.*;
  public class PendingIntent {public static int FLAG_UPDATE_CURRENT=1,FLAG_IMMUTABLE=2;public Intent intent;
@@ -76,7 +76,7 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
    c.manager.enabled=false;PendingNotifications.handle(c,"http://host","token",q,true);c.manager.enabled=true;
    PendingNotifications.handle(c,"http://host/","token",q,true);check(c.manager.posts==1,"enabled after denied");
    PendingNotifications.handle(c,"http://host","token",q,true);check(c.manager.posts==1,"foreground and poll replay");
-   Notification n=c.manager.active.values().iterator().next();check(n.target.intent.extras.get("pending_session").equals("S"),"session route");check(!n.target.intent.extras.containsValue("token"),"no token in Intent");
+   Notification n=c.manager.active.values().iterator().next();check(n.target.intent.extras.get("pending_session").equals("S"),"session route");check("question:Q".equals(n.target.intent.extras.get("pending_request")),"question request route");check(!n.target.intent.extras.containsValue("token"),"no token in Intent");
    PendingNotifications.handle(c,"http://host","other-token",q,true);check(c.manager.posts==2,"credential isolation");
    PendingNotifications.handle(c,"http://other","token",q,true);check(c.manager.posts==3,"host isolation");
    PendingNotifications.handle(c,"http://host","token",event("question/resolved","Q"),false);check(c.manager.active.size()==2,"resolved clears only owner");
@@ -85,6 +85,7 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
    PendingNotifications.handle(c,"http://host","token",event("question/requested","early"),true);check(c.manager.posts==3,"resolution before replay");
    c.manager.deny=true;PendingNotifications.handle(c,"http://host","token",event("approval/requested","A"),true);c.manager.deny=false;
    PendingNotifications.handle(c,"http://host","token",event("approval/requested","A"),true);check(c.manager.posts==4,"retry failed post");
+    Notification approval=c.manager.active.get(PendingNotifications.identity("http://host","token")+":a:A");check(approval!=null,"approval notification active");check("approval:A".equals(approval.target.intent.extras.get("pending_request")),"approval request route");
    PendingNotifications.clear(c);check(c.manager.active.isEmpty(),"disable clears notifications");
    for(int i=0;i<1100;i++)PendingNotifications.handle(c,"http://host","token",event("question/resolved","old"+i),false);
    check(c.getSharedPreferences("dsh_remote_attention",0).getAll().size()<=1025,"bounded tombstones");
@@ -98,7 +99,7 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
    tasks.manager.deny=false;TaskNotifications.handle(tasks,"http://host","token",end,true,false);check(tasks.manager.posts==1,"retry denied task post");
    TaskNotifications.handle(tasks,"http://host","token",end,true,false);check(tasks.manager.posts==1,"duplicate terminal");
    check(tasks.manager.channels.get(TaskNotifications.CHANNEL).importance==NotificationManager.IMPORTANCE_HIGH,"audible result channel");
-   Notification task=tasks.manager.active.values().iterator().next();check(task.target.intent.extras.get("pending_session").equals("S"),"task session route");check(!task.target.intent.extras.containsValue("token"),"no task token in Intent");
+   Notification task=tasks.manager.active.values().iterator().next();check(task.target.intent.extras.get("pending_session").equals("S"),"task session route");check(Boolean.TRUE.equals(task.target.intent.extras.get("pending_task")),"task session-only marker");check(!task.target.intent.extras.containsValue("token"),"no task token in Intent");
    TaskNotifications.handle(tasks,"http://host","token",event("host/agent-error","error"),true,false);check(tasks.manager.active.size()==1,"failure upgrades same turn");
    TaskNotifications.handle(tasks,"http://host","token",start,true,false);TaskNotifications.handle(tasks,"http://host","token",end,true,false);check(tasks.manager.active.size()==2,"next turn separate");
    TaskNotifications.handle(tasks,"http://host","token",event("goal/cleared","clear"),true,false);check(tasks.manager.active.size()==2,"clearing a goal is not completion");
@@ -234,5 +235,13 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
  const taskSources=['TaskReminderPolicy.java','TaskNotifications.java','PollBatch.java'].map(name=>path.join(dir,'com/dshremote/app',name))
  const build=spawnSync('javac',['-encoding','UTF-8','-d',dir,...Object.keys(sources).map(name=>path.join(dir,name)),actual,...taskSources],{encoding:'utf8',windowsHide:true})
  assert.equal(build.status,0,build.stderr)
+ const strict=spawnSync('javac',['-encoding','UTF-8','-Xlint:all','-Werror','-cp',dir,'-d',path.join(dir,'strict'),actual,taskSources[1]],{encoding:'utf8',windowsHide:true})
+ assert.equal(strict.status,0,strict.stderr)
  const run=spawnSync('java',['-cp',dir,'com.dshremote.app.PendingTest'],{encoding:'utf8',windowsHide:true});assert.equal(run.status,0,run.stderr);assert.match(run.stdout,/policy checks passed/)
+ const activity=fs.readFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app/MainActivity.java'),'utf8')
+ assert.match(activity,/getStringExtra\("pending_request"\)/,'notification entry reads the exact request')
+ assert.match(activity,/value\.put\("request",/,'notification entry forwards the exact request')
+ assert.match(activity,/value\.put\("requestOverflow", true\)/,'an overlong request degrades to a marker')
+ assert.match(activity,/getBooleanExtra\("pending_task", false\)/,'notification entry reads the task marker')
+ assert.match(activity,/value\.put\("task", true\)/,'notification entry forwards the task marker')
 })

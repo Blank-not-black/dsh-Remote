@@ -132,6 +132,12 @@ public class MainActivity extends BridgeActivity {
       value.put("base", intent.getStringExtra("pending_base"));
       value.put("identity", intent.getStringExtra("pending_identity"));
       value.put("sessionId", intent.getStringExtra("pending_session"));
+      String request = intent.getStringExtra("pending_request");
+      if (request != null && !request.isEmpty()) {
+        if (request.length() <= 1024) value.put("request", request);
+        else value.put("requestOverflow", true);
+      }
+      if (intent.getBooleanExtra("pending_task", false)) value.put("task", true);
       pendingNavigation = value.toString();
       if (bridge != null) main.post(() -> bridge.getWebView().evaluateJavascript("window.dispatchEvent(new Event('dsh-pending-navigation'))", null));
     } catch (Exception ignored) {}
