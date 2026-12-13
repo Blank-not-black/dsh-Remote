@@ -1,4 +1,5 @@
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { lstat, open, readdir, readFile, stat } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -7,8 +8,10 @@ const LOCAL_DIR = join(ROOT, 'public', 'vendor', 'katex')
 const MAX_FILE_BYTES = 8 * 1024 * 1024
 const MAX_TOTAL_BYTES = 24 * 1024 * 1024
 const MAX_FILES = 16
+const MAX_ASAR_HEADER_BYTES = 8 * 1024 * 1024
 const EVIDENCE_WINDOW = 900
 const BINDING_WINDOW = 1200
+const ASAR_PARTS = ['dsh', 'node_modules', '@deepseek-ai', 'dsh-web-frontend', 'dist', 'assets']
 
 const SEMVER = String.raw`(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?`
 // KaTeX's export object starts with version immediately followed by render.
@@ -64,14 +67,131 @@ export function extractKatexVersions(source) {
   return [...versions]
 }
 
+function asarUnknown(message) {
+  const error = new Error(message)
+  error.code = 'KATEX_ASAR_UNKNOWN'
+  return error
+}
+
+async function readExact(handle, buffer, position) {
+  let offset = 0
+  while (offset < buffer.length) {
+    const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, position + offset)
+    if (!bytesRead) throw asarUnknown('app.asar 读取不完整')
+    offset += bytesRead
+  }
+}
+
+function filesIn(node) {
+  if (!node || typeof node !== 'object' || Array.isArray(node)) return null
+  const files = node.files
+  return files && typeof files === 'object' && !Array.isArray(files) ? files : null
+}
+
+function targetDirectory(header) {
+  let node = { files: header?.files }
+  for (const part of ASAR_PARTS) {
+    if (!node || typeof node !== 'object' || Array.isArray(node) || node.unpacked === true || Object.hasOwn(node, 'link')) {
+      throw asarUnknown('app.asar 目标路径含链接或结构不明确')
+    }
+    const files = filesIn(node)
+    if (!files || !Object.hasOwn(files, part)) throw asarUnknown('app.asar 缺少公开前端目标路径')
+    node = files[part]
+  }
+  if (!node || typeof node !== 'object' || Array.isArray(node) || node.unpacked === true ||
+    Object.hasOwn(node, 'link') || !filesIn(node)) {
+    throw asarUnknown('app.asar 公开前端目标目录结构不明确')
+  }
+  return filesIn(node)
+}
+
+async function readAsar(input) {
+  const info = await lstat(input)
+  if (!info.isFile()) throw asarUnknown('app.asar 必须是普通文件，拒绝链接或其他类型')
+  if (info.size < 16) throw asarUnknown('app.asar 头不完整')
+
+  const handle = await open(input, 'r')
+  try {
+    const prefix = Buffer.alloc(16)
+    await readExact(handle, prefix, 0)
+    if (prefix.readUInt32LE(0) !== 4) throw asarUnknown('app.asar 头部结构不明确')
+    const dataStart = 8 + prefix.readUInt32LE(4)
+    const jsonSize = prefix.readUInt32LE(12)
+    if (jsonSize < 2 || jsonSize > MAX_ASAR_HEADER_BYTES) throw asarUnknown('app.asar 头大小超出限制')
+    const headerEnd = 16 + jsonSize
+    const padding = dataStart - headerEnd
+    if (padding < 0 || padding > 3 || dataStart > info.size) throw asarUnknown('app.asar 头部长度或偏移非法')
+    if (padding) {
+      const bytes = Buffer.alloc(padding)
+      await readExact(handle, bytes, headerEnd)
+      if (bytes.some(Boolean)) throw asarUnknown('app.asar 头部填充非法')
+    }
+
+    const bytes = Buffer.alloc(jsonSize)
+    await readExact(handle, bytes, 16)
+    let header
+    try {
+      header = JSON.parse(bytes.toString('utf8'))
+    } catch {
+      throw asarUnknown('app.asar 头 JSON 无效')
+    }
+
+    const files = targetDirectory(header)
+    const targets = Object.entries(files).filter(([name]) => /^vendor.*\.js$/i.test(name))
+    if (!targets.length) throw asarUnknown('app.asar 目标目录未找到 vendor*.js')
+    if (targets.length > MAX_FILES) throw asarUnknown(`app.asar 目标文件超过 ${MAX_FILES} 个`)
+
+    let total = 0
+    const sources = []
+    for (const [name, entry] of targets) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.hasOwn(entry, 'files')) {
+        throw asarUnknown('app.asar 目标条目结构不明确: ' + name)
+      }
+      if (Object.hasOwn(entry, 'link')) throw asarUnknown('app.asar 目标条目是链接: ' + name)
+      if (entry.unpacked === true) throw asarUnknown('app.asar 目标条目为 unpacked: ' + name)
+      if (!Number.isSafeInteger(entry.size) || entry.size < 0 || entry.size > MAX_FILE_BYTES) {
+        throw asarUnknown('app.asar 目标条目大小非法或超限: ' + name)
+      }
+      if (typeof entry.offset !== 'string' || !/^(?:0|[1-9]\d*)$/.test(entry.offset)) {
+        throw asarUnknown('app.asar 目标条目偏移格式非法: ' + name)
+      }
+      const offset = Number(entry.offset)
+      const start = dataStart + offset
+      const end = start + entry.size
+      if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+        start < dataStart || end > info.size) {
+        throw asarUnknown('app.asar 目标条目偏移越界: ' + name)
+      }
+      total += entry.size
+      if (total > MAX_TOTAL_BYTES) throw asarUnknown(`app.asar 目标文件合计超过 ${MAX_TOTAL_BYTES} 字节`)
+      const content = Buffer.alloc(entry.size)
+      await readExact(handle, content, start)
+      const integrity = entry.integrity
+      if (!integrity || integrity.algorithm !== 'SHA256' || typeof integrity.hash !== 'string' ||
+        !/^[0-9a-f]{64}$/i.test(integrity.hash)) {
+        throw asarUnknown('app.asar 目标条目完整性信息不明确: ' + name)
+      }
+      const digest = createHash('sha256').update(content).digest('hex')
+      if (digest !== integrity.hash.toLowerCase()) throw asarUnknown('app.asar 目标条目完整性校验失败: ' + name)
+      sources.push({ file: name, source: content.toString('utf8') })
+    }
+    return sources
+  } finally {
+    await handle.close()
+  }
+}
+
 function allowedFile(file) {
   return /^(?:vendor.*\.js|katex\.min\.js)$/i.test(basename(file))
 }
 
+async function inputSources(input) {
+  if (basename(input).toLowerCase() === 'app.asar') return readAsar(input)
+  if (/\.asar(?:[\\/]|$)/i.test(input)) throw new Error('只接受 app.asar 文件本身；不支持 asar 内路径')
+  return readCandidates(await candidateFiles(input))
+}
+
 async function candidateFiles(input) {
-  if (/(^|[\\/])[^\\/]+\.asar(?:[\\/]|$)/i.test(input)) {
-    throw new Error('不支持 asar 内路径；请使用公开发行包解出的 dist/assets 或 vendor*.js')
-  }
   const info = await stat(input)
   if (info.isFile()) {
     if (!allowedFile(input)) throw new Error('只接受 dist/assets、vendor*.js 或 KaTeX 目录: ' + input)
@@ -123,7 +243,15 @@ async function localKatex() {
 export async function checkKatex(input) {
   const targetPath = resolve(input)
   const current = await localKatex()
-  const sources = await readCandidates(await candidateFiles(targetPath))
+  let sources
+  try {
+    sources = await inputSources(targetPath)
+  } catch (error) {
+    if (error.code === 'KATEX_ASAR_UNKNOWN') {
+      return { current, target: null, status: 'unknown', reason: error.message, versions: [], files: [] }
+    }
+    throw error
+  }
   const matches = []
   for (const { file, source } of sources) {
     for (const version of extractKatexVersions(source)) matches.push({ version, file })
@@ -148,7 +276,7 @@ function displayFiles(files) {
 async function runCli() {
   const input = process.argv[2]
   if (!input || process.argv.length > 3) {
-    console.error('用法: node scripts/check-dsh-katex.mjs <dist/assets|vendor*.js|katex-dir>')
+    console.error('用法: node scripts/check-dsh-katex.mjs <dist/assets|vendor*.js|katex-dir|app.asar>')
     process.exitCode = 2
     return
   }
