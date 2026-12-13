@@ -99,7 +99,7 @@ const state = {
   streamsOk: { mux: false, host: false },
   streamMode: 'ws', // 'ws' | 'poll'
   pollSeq: { mux: 0, host: 0 },
-  fs: { path: null, initial: null, loaded: false, roots: [], rootIndex: 0 },
+  fs: { path: null, initial: null, loaded: false, loading: false, roots: [], rootIndex: 0 },
   models: { loaded: false, loading: false, groups: [], current: null, failures: [] },
   workspaces: [],
   wb: { bound: false, path: '', title: '', expanded: false, projects: null, open: null, apiMissing: false },
@@ -133,8 +133,10 @@ for (const key of ['server', 'token']) {
       state.approvals = []; state.questions = []; state.questionModal = null
       state.queues = {}; state.compactions = {}; state.compactionTerminals = {}; state.compactionSeqs = {}; state.compactionBootAt = Date.now(); state.pendingCommands = {}; state.sessionTurnTimes = {}
       state.sessionActivity = new Set()
-      state.fs.path = null; state.fs.initial = null; state.fs.loaded = false; state.fs.roots = []; state.fs.rootIndex = 0
+      if (typeof clearFsServerViewDesktop === 'function') clearFsServerViewDesktop()
+      else { state.fs.path = null; state.fs.initial = null; state.fs.loaded = false; state.fs.roots = []; state.fs.rootIndex = 0 }
       state.workspaces = []; state.archivedIds = []; state.pinnedIds = []; state.wb = { bound: false, path: '', projects: null }
+      if (typeof scheduleFsReloadForServerDesktop === 'function') scheduleFsReloadForServerDesktop()
       window.DshPluginCenter?.close()
       window.DshInsights?.close()
       window.DshExtensions?.close()
@@ -3828,14 +3830,25 @@ function fsPathInside(candidate, root) {
   const prefix = rootKey.endsWith(boundary.separator) ? rootKey : rootKey + boundary.separator
   return childKey.startsWith(prefix)
 }
-function resetFsForServerDesktop() {
+/** 主机身份变化时旧路径/列表立即失效；只清状态不清 DOM 会让旧行继续可点。 */
+function clearFsServerViewDesktop() {
+  filesRequest++
   state.fs.path = null
   state.fs.initial = null
   state.fs.loaded = false
+  state.fs.loading = false
   state.fs.roots = []
   state.fs.rootIndex = 0
+  const path = $('fs-path')
+  if (path) path.textContent = ''
+  const list = $('fs-list')
+  if (list) list.innerHTML = ''
   const select = $('fs-root')
   if (select) select.classList.add('hidden')
+}
+
+function resetFsForServerDesktop() {
+  clearFsServerViewDesktop()
 }
 async function openWorkspaceModal() {
   const connection = captureConnection()
@@ -3910,6 +3923,7 @@ async function loadFs(dir, silent) {
     $('fs-list').innerHTML = `<div class="ds-empty">${t('ds.toastAuth')}</div>`
     return
   }
+  state.fs.loading = true
   const target = dir ?? state.fs.path ?? ''
   if (!silent) {
     $('fs-list').innerHTML = `<div class="ds-empty">${t('ds.loading')}</div>`
@@ -3938,6 +3952,7 @@ async function loadFs(dir, silent) {
         <span class="ds-fs-size">${e.type === 'dir' ? '' : fmtSize(e.size)}</span>
       </div>`).join('') || `<div class="ds-empty">${t('ds.fsEmpty')}</div>`
     $('fs-list').querySelectorAll('[data-fs-path]').forEach(row => row.addEventListener('click', () => {
+      if (!state.fs.path) return
       if (row.dataset.fsDir === '1') loadFs(row.dataset.fsPath)
       else window.open(fsApiUrl('/file', { path: row.dataset.fsPath, token: state.token }), '_blank')
     }))
@@ -3945,7 +3960,18 @@ async function loadFs(dir, silent) {
     if (!valid()) return
     $('fs-path').textContent = target || '~'
     $('fs-list').innerHTML = `<div class="ds-empty">${esc(e.message || t('ds.toastConnFailed'))}</div>`
+  } finally {
+    if (request === filesRequest) state.fs.loading = false
   }
+}
+
+/** 身份切换后若仍停在文件页，用已就绪的新连接加载一次；隐藏页面交给 showView 懒加载。 */
+function scheduleFsReloadForServerDesktop() {
+  const generation = connectionGeneration
+  queueMicrotask(() => {
+    if (generation !== connectionGeneration || state.fs.loaded || state.fs.loading || state.view !== 'view-files') return
+    loadFs(null, true)
+  })
 }
 
 function renderFsRootsDesktop() {

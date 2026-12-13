@@ -7,6 +7,7 @@ const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { spawn } = require('node:child_process')
 const { once } = require('node:events')
+const vm = require('node:vm')
 const modulePromise = import('../packages/plugin/plugin-center.mjs')
 const id = '12345678-1234-1234-1234-123456789abc'
 
@@ -36,6 +37,42 @@ function fixture(t) {
   fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'example-plugin', version: '1.0.0', dsh: { bundle: { patch: './patch.yml' } } }))
   const profile = { dir, name: 'web', home, cli: path.join(home, 'cli.cjs') }
   return { home, dir, manifest, profile }
+}
+
+// Test-only CLI writers must publish JSON the same way the manager reads it:
+// a reader polling inventory() must never observe a truncated profile file.
+const atomicJsonWrite = `function writeJsonAtomic(file, value) {
+  const stat = fs.existsSync(file) ? fs.statSync(file) : null
+  const tmp = file + '.' + process.pid + '.tmp'
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value), { mode: stat ? stat.mode & 0o777 : 0o600 })
+    for (let attempt = 0; ; attempt++) {
+      try { fs.renameSync(tmp, file); return }
+      catch (error) {
+        if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= 20) throw error
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+      }
+    }
+  } finally {
+    try { fs.unlinkSync(tmp) } catch (error) { if (error.code !== 'ENOENT') throw error }
+  }
+}`
+const selfUpdateCli = `const fs = require('node:fs'), p = require('node:path');${atomicJsonWrite}const remote = p.join(process.cwd(), 'node_modules/dsh-remote-plugin'), manifest = JSON.parse(fs.readFileSync('package.json'));manifest.dependencies['dsh-remote-plugin'] = '1.0.1';writeJsonAtomic('package.json', manifest);const pkg = JSON.parse(fs.readFileSync(p.join(remote, 'package.json')));fs.renameSync(remote, remote + '-old');fs.mkdirSync(remote);pkg.version = '1.0.1';writeJsonAtomic(p.join(remote, 'package.json'), pkg);fs.writeFileSync(p.join(remote, 'plugin-center.mjs'), 'export const upgraded=true;');`
+
+function remoteSelfUpdateFixture(t) {
+  const { profile, dir, manifest } = fixture(t)
+  manifest.dependencies['dsh-remote-plugin'] = '1.0.0'
+  manifest.dsh.profile.bundles.push('dsh-remote-plugin')
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(manifest))
+  const remote = path.join(dir, 'node_modules/dsh-remote-plugin')
+  fs.mkdirSync(remote, { recursive: true })
+  fs.writeFileSync(path.join(remote, 'package.json'), JSON.stringify({ name: 'dsh-remote-plugin', type: 'module', version: '1.0.0', dsh: { bundle: { patch: './patch.yml' } } }))
+  const worker = path.join(remote, 'plugin-center.mjs')
+  fs.copyFileSync(path.join(__dirname, '../packages/plugin/plugin-center.mjs'), worker)
+  fs.copyFileSync(path.join(__dirname, '../packages/plugin/plugin-transaction.mjs'), path.join(remote, 'plugin-transaction.mjs'))
+  fs.copyFileSync(path.join(__dirname, '../packages/plugin/market.mjs'), path.join(remote, 'market.mjs'))
+  fs.writeFileSync(profile.cli, selfUpdateCli)
+  return { profile, dir, worker }
 }
 
 test('Windows EPERM is checked against OS processes; denied or failed queries keep ownership unknown', async () => {
@@ -387,7 +424,7 @@ test('detached worker launched through a directory alias still runs its entrypoi
 test('crashed worker recovery waits for its live CLI child and preserves partial changes', async t => {
   const { createPluginCenter } = await modulePromise
   const { profile, dir } = fixture(t)
-  fs.writeFileSync(profile.cli, `const fs = require('node:fs'); const p = 'package.json'; const data = JSON.parse(fs.readFileSync(p)); data.description = 'partially changed'; fs.writeFileSync(p, JSON.stringify(data)); setInterval(() => {}, 1000)`)
+  fs.writeFileSync(profile.cli, `const fs = require('node:fs');${atomicJsonWrite}const p = 'package.json'; const data = JSON.parse(fs.readFileSync(p)); data.description = 'partially changed'; writeJsonAtomic(p, data); setInterval(() => {}, 1000)`)
   let worker, cliPid
   t.after(async () => {
     if (worker?.exitCode === null && worker?.signalCode === null) { const done = once(worker, 'exit'); worker.kill(); await done }
@@ -456,25 +493,69 @@ test('legacy locks are recoverable only with the matching lock, revision and exp
 })
 
 test('Remote self-update requires confirmation, backs up the old package and survives worker replacement', async t => {
- const {createPluginCenter}=await modulePromise,{profile,dir,manifest}=fixture(t)
- manifest.dependencies['dsh-remote-plugin']='1.0.0';manifest.dsh.profile.bundles.push('dsh-remote-plugin');fs.writeFileSync(path.join(dir,'package.json'),JSON.stringify(manifest))
- const remote=path.join(dir,'node_modules/dsh-remote-plugin');fs.mkdirSync(remote,{recursive:true})
- fs.writeFileSync(path.join(remote,'package.json'),JSON.stringify({name:'dsh-remote-plugin',type:'module',version:'1.0.0',dsh:{bundle:{patch:'./patch.yml'}}}))
- const worker=path.join(remote,'plugin-center.mjs');fs.copyFileSync(path.join(__dirname,'../packages/plugin/plugin-center.mjs'),worker)
- fs.copyFileSync(path.join(__dirname,'../packages/plugin/plugin-transaction.mjs'),path.join(remote,'plugin-transaction.mjs'))
-  fs.copyFileSync(path.join(__dirname,'../packages/plugin/market.mjs'),path.join(remote,'market.mjs'))
- fs.writeFileSync(profile.cli,`const fs=require('node:fs'),p=require('node:path');const remote=p.join(process.cwd(),'node_modules/dsh-remote-plugin'),m=JSON.parse(fs.readFileSync('package.json'));m.dependencies['dsh-remote-plugin']='1.0.1';fs.writeFileSync('package.json',JSON.stringify(m));const pkg=JSON.parse(fs.readFileSync(p.join(remote,'package.json')));fs.renameSync(remote,remote+'-old');fs.mkdirSync(remote);pkg.version='1.0.1';fs.writeFileSync(p.join(remote,'package.json'),JSON.stringify(pkg));fs.writeFileSync(p.join(remote,'plugin-center.mjs'),'export const upgraded=true;');`)
- const loaded=await import(pathToFileURL(worker))
- const center=loaded.createPluginCenter({}, {profile,details:async()=>({bundle:true})})
- const body={id,action:'update',name:'dsh-remote-plugin',version:'1.0.1',revision:(await center.inventory()).revision}
- await assert.rejects(center.submit(body),/确认/)
- for(const action of ['remove','disable','enable'])await assert.rejects(center.submit({...body,action,confirmSelfUpdate:true}),/核心/)
- await center.submit({...body,confirmSelfUpdate:true})
- let state
- for(let i=0;i<100;i++){state=await center.inventory();if(state.operations[0]?.phase==='complete'||state.operations[0]?.phase==='failed')break;await new Promise(resolve=>setTimeout(resolve,50))}
- assert.ok(fs.existsSync(path.join(dir,'.remote-plugin-center','worker-'+id+'.mjs')))
- state=await createPluginCenter({}, {profile}).inventory();assert.equal(state.operations[0].phase,'complete',state.operations[0].message+'\n'+state.operations[0].log);assert.equal(state.items.find(r=>r.name==='dsh-remote-plugin').version,'1.0.1')
- assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'.remote-plugin-center','backup-'+id,'remote-plugin/package.json'))).version,'1.0.0');assert.match(fs.readFileSync(worker,'utf8'),/upgraded=true/)
+  const { createPluginCenter } = await modulePromise
+  const { profile, dir, worker } = remoteSelfUpdateFixture(t)
+  const loaded = await import(pathToFileURL(worker))
+  const center = loaded.createPluginCenter({}, { profile, details: async () => ({ bundle: true }) })
+  const body = { id, action: 'update', name: 'dsh-remote-plugin', version: '1.0.1', revision: (await center.inventory()).revision }
+  await assert.rejects(center.submit(body), /确认/)
+  for (const action of ['remove', 'disable', 'enable']) await assert.rejects(center.submit({ ...body, action, confirmSelfUpdate: true }), /核心/)
+  await center.submit({ ...body, confirmSelfUpdate: true })
+  let state
+  for (let i = 0; i < 100; i++) {
+    state = await center.inventory()
+    if (state.operations[0]?.phase === 'complete' || state.operations[0]?.phase === 'failed') break
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  assert.ok(fs.existsSync(path.join(dir, '.remote-plugin-center', 'worker-' + id + '.mjs')))
+  state = await createPluginCenter({}, { profile }).inventory()
+  assert.equal(state.operations[0].phase, 'complete', state.operations[0].message + '\n' + state.operations[0].log)
+  assert.equal(state.items.find(r => r.name === 'dsh-remote-plugin').version, '1.0.1')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, '.remote-plugin-center', 'backup-' + id, 'remote-plugin/package.json'))).version, '1.0.0')
+  assert.match(fs.readFileSync(worker, 'utf8'), /upgraded=true/)
+})
+
+test('self-update mock CLI publishes the profile manifest atomically', t => {
+  const { dir } = remoteSelfUpdateFixture(t)
+  const manifestPath = path.join(dir, 'package.json')
+  const scoped = file => {
+    const resolved = path.resolve(dir, file)
+    if (!resolved.startsWith(dir + path.sep)) throw new Error('path escapes fixture: ' + file)
+    return resolved
+  }
+  let observations = 0, failure = null
+  const observe = () => {
+    observations++
+    try { JSON.parse(fs.readFileSync(manifestPath, 'utf8')) } catch (error) { failure ||= error }
+  }
+  const fakeFs = {
+    existsSync: file => fs.existsSync(scoped(file)),
+    statSync: file => fs.statSync(scoped(file)),
+    readFileSync: (file, options) => fs.readFileSync(scoped(file), options),
+    writeFileSync: (file, data, options) => {
+      const target = scoped(file)
+      if (target !== manifestPath) { fs.writeFileSync(target, data, options); observe(); return }
+      // A truncating writer exposes the first half to inventory(); a tmp+rename
+      // writer only ever exposes the untouched official manifest here.
+      const body = String(data)
+      fs.writeFileSync(target, body.slice(0, body.length >> 1), options)
+      observe()
+      fs.writeFileSync(target, body.slice(body.length >> 1), typeof options === 'object' && options ? { ...options, flag: 'a' } : { flag: 'a' })
+    },
+    renameSync: (from, to) => fs.renameSync(scoped(from), scoped(to)),
+    mkdirSync: (file, options) => fs.mkdirSync(scoped(file), options),
+    unlinkSync: file => fs.unlinkSync(scoped(file)),
+  }
+  const sandbox = {
+    require: name => name === 'node:fs' ? fakeFs : name === 'node:path' ? { join: path.join } : require(name),
+    process: { cwd: () => dir, pid: 4242 },
+    Int32Array, SharedArrayBuffer, Atomics,
+  }
+  vm.runInNewContext(selfUpdateCli, sandbox, { filename: 'self-update-cli.cjs' })
+  assert.ok(observations > 0)
+  assert.equal(failure, null, failure && failure.message)
+  assert.equal(JSON.parse(fs.readFileSync(manifestPath, 'utf8')).dependencies['dsh-remote-plugin'], '1.0.1')
+  assert.deepEqual(fs.readdirSync(dir).filter(name => /^package\.json\..*\.tmp$/.test(name)), [])
 })
 
 test('Remote rename EPERM preserves the backup, does not retry, and explains the required host recovery',async t=>{

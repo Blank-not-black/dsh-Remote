@@ -122,7 +122,7 @@ const state = {
   streamMode: 'ws', // 'ws' | 'poll'
   pollSeq: { mux: 0, host: 0 },
   refreshTimer: null,
-  fs: { path: null, initial: null, loaded: false, upload: null, workspaceId: LS.get('fsWorkspaceIdV1', ''), roots: [], rootIndex: 0, preview: null },
+  fs: { path: null, initial: null, loaded: false, loading: false, upload: null, workspaceId: LS.get('fsWorkspaceIdV1', ''), roots: [], rootIndex: 0, preview: null },
   composerImages: [], // 当前草稿中的图片附件：只在发送成功后释放
   models: { loaded: false, loading: false, groups: [], current: null, failures: [] },
   modelSettings: { status: 'idle', error: '', writable: false, hasDocument: false, providers: [], namespaces: [], credentials: {} },
@@ -137,7 +137,7 @@ const state = {
 }
 
 // Increment on every identity transition, including A -> B -> A and token edits.
-let connectionGeneration = 0, sessionsRequest = 0, filesRequest = 0, workbenchRequest = 0
+let connectionGeneration = 0, sessionsRequest = 0, filesRequest = 0, workbenchRequest = 0, fsPreviewGeneration = 0
 for (const key of ['server', 'token']) {
   let value = state[key]
   Object.defineProperty(state, key, {
@@ -162,8 +162,10 @@ for (const key of ['server', 'token']) {
       state.approvals = []; state.questions = []; state.questionModal = null
       state.queues = {}; state.jobs = {}; state.compactions = {}; state.compactionTerminals = {}; state.compactionSeqs = {}; state.compactionBootAt = Date.now(); state.pendingCommands = {}; state.sessionTurnTimes = {}
       state.sessionActivity = new Set(); state.pendingPrompts = new Set()
-      state.fs.path = null; state.fs.initial = null; state.fs.loaded = false; state.fs.roots = []; state.fs.rootIndex = 0
+      if (typeof clearFsServerView === 'function') clearFsServerView()
+      else { state.fs.path = null; state.fs.initial = null; state.fs.loaded = false; state.fs.roots = []; state.fs.rootIndex = 0 }
       state.fs.preparing = null
+      if (typeof scheduleFsReloadForServer === 'function') scheduleFsReloadForServer()
       state.wb = null; state.wbProjects = []; state.wbArchived = []; state.wbPinned = []; state.workspaceFilter = ''; state.fs.workspaceId = ''; clearTimeout(scheduleHistoryCacheSave._t)
       window.DshPluginCenter?.close()
       window.DshInsights?.close()
@@ -5782,21 +5784,36 @@ function fsPathInside(candidate, root) {
   return childKey.startsWith(prefix)
 }
 
-function resetFsForServer() {
+/** 主机身份变化时旧路径/列表/预览/上传立即失效；只清状态不清 DOM 会让旧行和旧任务继续可操作。 */
+function clearFsServerView() {
   const upload = state.fs.upload
   if (upload) {
     upload.cancelled = true
     upload.controller?.abort()
     try { upload.xhr?.abort() } catch {}
+    state.fs.upload = null
+    if (typeof hideFsProgress === 'function') hideFsProgress()
+    if (typeof setFsButtons === 'function') setFsButtons(false)
   }
+  filesRequest++
+  fsPreviewGeneration++
   state.fs.path = null
   state.fs.initial = null
   state.fs.loaded = false
-  state.fs.upload = null
+  state.fs.loading = false
   state.fs.preview = null
   state.fs.roots = []
   state.fs.rootIndex = 0
   state.fs.workspaceId = ''
+  const path = $('fs-path')
+  if (path) path.textContent = ''
+  const list = $('fs-list')
+  if (list) list.innerHTML = ''
+  $('modal-file-preview')?.classList.add('hidden')
+}
+
+function resetFsForServer() {
+  clearFsServerView()
   LS.del('fsWorkspaceIdV1')
 }
 
@@ -6005,6 +6022,7 @@ async function loadFs(dir, { silent = false, resetRoot = false } = {}) {
     return
   }
   if (resetRoot) { state.fs.initial = null; state.fs.path = null }
+  state.fs.loading = true
   const target = dir ?? state.fs.path ?? ''
   if (!silent) {
     $('fs-list').innerHTML = '<div class="empty">' + t('fs.loading') + '</div>'
@@ -6034,7 +6052,23 @@ async function loadFs(dir, { silent = false, resetRoot = false } = {}) {
     $('fs-path').textContent = target || '~'
     $('fs-list').innerHTML = `<div class="empty">${esc(t('fs.loadFailed', { msg: e.message || t('fs.networkError') }))}</div>`
     if (!silent) toast(t('fs.loadFailedToast', { msg: e.message }), 'err')
+  } finally {
+    if (request === filesRequest) state.fs.loading = false
   }
+}
+
+/**
+ * 身份切换后若用户仍停在文件页，用已就绪的新连接加载一次；
+ * 隐藏页面交给 showView 的懒加载，避免切主机时双请求。
+ */
+function scheduleFsReloadForServer() {
+  const generation = connectionGeneration
+  queueMicrotask(() => {
+    if (generation !== connectionGeneration || state.fs.loaded || state.fs.loading) return
+    const view = $('view-files')
+    if (!view || view.classList.contains('hidden') !== false) return
+    void loadFs(null, { silent: true, resetRoot: true })
+  })
 }
 
 function renderFs(data) {
@@ -6067,7 +6101,7 @@ function fsIconSvg(isDir) {
 }
 
 function fsOpenEntry(name, type, size = 0) {
-  if (!name) return
+  if (!name || !state.fs.path) return
   const p = fsJoin(state.fs.path, name)
   if (type === 'dir') return loadFs(p)
   if (fsCanPreview(name, size)) return openFsPreview(p, name)
@@ -6105,9 +6139,8 @@ function downloadFsPath(p, name) {
   a.remove()
 }
 
-let fsPreviewGeneration = 0
 async function openFsPreview(pathValue, name) {
-  const generation = ++fsPreviewGeneration
+  const connection = captureConnection(), generation = ++fsPreviewGeneration
   state.fs.preview = { path: pathValue, name, extension: fsPreviewExtension(name), content: '' }
   $('file-preview-title').textContent = name
   $('file-preview-path').textContent = pathValue
@@ -6119,9 +6152,10 @@ async function openFsPreview(pathValue, name) {
   $('modal-file-preview').classList.remove('hidden')
   try {
     const res = await fetch(fsApiUrl('/preview', { path: pathValue }), { headers: fsHeaders() })
+    if (!connection.valid() || generation !== fsPreviewGeneration) return
     if (res.status === 401) { closeFsPreview(); fsAuthError(401); return }
     const data = await res.json().catch(() => ({}))
-    if (generation !== fsPreviewGeneration) return
+    if (!connection.valid() || generation !== fsPreviewGeneration) return
     if (!res.ok) {
       const message = data.error === 'preview-too-large' ? t('fs.previewTooLarge')
         : (data.error === 'preview-unsupported' || data.error === 'preview-binary') ? t('fs.previewUnsupported')
@@ -6138,7 +6172,7 @@ async function openFsPreview(pathValue, name) {
     if (htmlPreview) $('file-preview-rendered').innerHTML = window.DshGenUi.html(data.content || '')
     showFsPreviewMode(markdown || htmlPreview ? 'rendered' : 'source')
   } catch (e) {
-    if (generation !== fsPreviewGeneration) return
+    if (!connection.valid() || generation !== fsPreviewGeneration) return
     $('file-preview-loading').textContent = e.message || t('fs.previewFailed', { msg: t('fs.networkError') })
   }
 }

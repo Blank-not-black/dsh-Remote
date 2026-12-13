@@ -5,8 +5,8 @@ import { Connection } from '../services/ConnectionStore';
 import { Gateway, GatewayError } from '../services/Gateway';
 import { FileDownload, StagedFile, removeStaged, saveToDevice } from '../services/FileDownload';
 import { FileUpload, UploadPhase } from '../services/FileUpload';
-import { HostDirectory, HostFileEntry, HostFileLink, HostFileSelection, HostPreview, boundedParent,
-  fileSizeText } from '../services/HostFiles';
+import { HostDirectory, HostFileEntry, HostFileLink, HostFileScope, HostFileSelection, HostPreview, boundedParent,
+  fileSizeText, uploadLocksNavigation, uploadRefreshScope, uploadScope } from '../services/HostFiles';
 import { MarkdownView } from './MarkdownView';
 import { previewImageBytes } from '../services/ChatImages';
 import { BackgroundFileTransfer, FileTransferKind, FileTransferSupport, transferSupportLabel } from '../services/BackgroundFileTransfer';
@@ -57,6 +57,7 @@ export struct HostFilesPage {
   private reader?: Gateway;
   private transfer?: FileDownload;
   private upload?: FileUpload;
+  private uploadScope?: HostFileScope = undefined;
   private backgroundTransfer?: BackgroundFileTransfer;
   private generation: number = 0;
   // 多设备/字体放大：文件页自身也跟随窗口尺寸收窄内边距与内容上限。
@@ -102,6 +103,7 @@ export struct HostFilesPage {
     this.backgroundTransfer?.finish();
     this.backgroundTransfer = undefined;
     if (!this.uploadCleaning) void this.upload?.discard().catch(() => {});
+    this.uploadScope = undefined;
     const staged = this.staged;
     if (staged && !this.exporting) void removeStaged(staged.path);
   }
@@ -134,11 +136,21 @@ export struct HostFilesPage {
     return this.active && generation === this.generation;
   }
 
+  // 系统选择器和已选上传目标存在期间，目录导航必须停在当前目录，
+  // 否则页头路径、「上传到此目录」和实际上传目标会互相矛盾。
+  // 用 @State uploadName 而不是私有 upload 对象，取消/完成待上传后局部刷新也能解锁。
+  private navigationLocked(): boolean {
+    return uploadLocksNavigation(this.uploadPicker, this.uploadName !== '');
+  }
+
   private error(error: Object): string {
     return error instanceof GatewayError ? error.message : '文件操作失败，请重试。';
   }
 
   private async openDirectory(path: string, parents: string[], fallback: boolean = false): Promise<void> {
+    // 所有目录跳转都从里走：选择器打开或待上传/上传中一律拒绝，避免 rootList 等入口绕过；
+    // 上传完成时先清空 uploadName，再主动刷新目标目录，因此不会挡这次刷新。
+    if (this.navigationLocked()) return;
     const generation = ++this.generation;
     const reader = this.replaceReader();
     this.loading = true;
@@ -166,7 +178,7 @@ export struct HostFilesPage {
   }
 
   private async openEntry(entry: HostFileEntry): Promise<void> {
-    if (this.loading) return;
+    if (this.loading || this.navigationLocked()) return;
     if (entry.type === 'dir') {
       await this.openDirectory(entry.path, this.directory ? [...this.parents, this.directory.path] : []);
       return;
@@ -248,6 +260,8 @@ export struct HostFilesPage {
     const directory = this.directory;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
     if (!directory || !context || this.loading || this.uploadPicker || this.upload) return;
+    // 目标在打开选择器前就固定，等待系统界面期间即使页面状态变化也不跟着漂移。
+    const target = uploadScope(directory.path, this.parents);
     const generation = this.generation;
     this.uploadPicker = true;
     this.message = '';
@@ -261,21 +275,27 @@ export struct HostFilesPage {
         this.message = '所选文件名不受主机支持。';
         return;
       }
-      this.upload = new FileUpload(this.connection, directory.path, name, uris[0], context.cacheDir);
+      this.upload = new FileUpload(this.connection, target.path, name, uris[0], context.cacheDir);
+      this.uploadScope = target;
       this.uploadName = name;
       this.uploadStarted = false;
       this.uploadDiscardOnly = false;
     } catch {
-      if (this.current(generation)) this.message = '未能读取所选文件。';
+      if (this.current(generation)) {
+        this.uploadScope = undefined;
+        this.message = '未能读取所选文件。';
+      }
     } finally {
-      if (this.current(generation)) this.uploadPicker = false;
+      // 选择器确认、取消或页面已切换时都要解锁，不能把上传按钮永久卡在禁用状态。
+      if (this.active) this.uploadPicker = false;
     }
   }
 
   private async sendUpload(): Promise<void> {
     const upload = this.upload;
+    const scope = this.uploadScope;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
-    if (!upload || !context || this.uploadBusy || this.uploadCleaning || this.uploadDiscardOnly) return;
+    if (!upload || !scope || !context || this.uploadBusy || this.uploadCleaning || this.uploadDiscardOnly) return;
     this.uploadStarted = true;
     this.uploadBusy = true;
     this.uploadPhase = 'preparing';
@@ -292,9 +312,11 @@ export struct HostFilesPage {
       });
       this.finishBackgroundTransfer(background, true);
       if (this.active && this.upload === upload && !this.uploadCleaning) {
+        const route = uploadRefreshScope(scope);
         this.upload = undefined;
         this.uploadName = '';
-        const refresh = this.openDirectory(upload.directory, this.parents);
+        this.uploadScope = undefined;
+        const refresh = this.openDirectory(route.path, route.parents);
         this.message = '已上传并核对文件。';
         await refresh;
       }
@@ -318,6 +340,7 @@ export struct HostFilesPage {
       if (this.active && this.upload === upload) {
         this.upload = undefined;
         this.uploadName = '';
+        this.uploadScope = undefined;
         this.message = this.uploadStarted ? '已清理上传暂存。' : '';
       }
     } catch {
@@ -566,14 +589,14 @@ export struct HostFilesPage {
     Row() {
       if (!this.pickingDirectory) {
         this.scopeSegment('DSH 工作区', this.workspaceActive(), 'host_files_scope_workspace', '',
-          this.workspaceRoot !== '' && !this.loading, () => {
+          this.workspaceRoot !== '' && !this.loading && !this.navigationLocked(), () => {
             this.rootsVisible = false;
             void this.openDirectory(this.workspaceRoot, []);
           })
         Row().width(1).height(20).backgroundColor(palette(this.paletteId).line)
       }
       this.scopeSegment('文件根目录 — ' + this.rootLabel(), this.rootsVisible, 'host_files_roots',
-        this.rootsVisible ? 'chevron_up' : 'chevron_down', !this.loading,
+        this.rootsVisible ? 'chevron_up' : 'chevron_down', !this.loading && !this.navigationLocked(),
         () => this.rootsVisible = !this.rootsVisible)
     }
     .width('100%').height(38)
@@ -588,7 +611,8 @@ export struct HostFilesPage {
   private pathRow() {
     Row({ space: 8 }) {
       UiIconButton({ symbol: 'chevron_left', viewId: 'host_files_up_icon',
-        isEnabled: !!this.parent() && !this.loading, onTap: () => this.up() }).id('host_files_up')
+        isEnabled: !!this.parent() && !this.loading && !this.navigationLocked(), onTap: () => this.up() })
+        .id('host_files_up')
       Row() {
         Text(this.directory?.path ?? '主机默认目录').id('host_directory_path')
           .fontSize(12.5).fontColor(palette(this.paletteId).muted).maxLines(1)
@@ -597,7 +621,8 @@ export struct HostFilesPage {
       .layoutWeight(1).height(34).padding({ left: 10, right: 10 })
       .borderRadius(9).backgroundColor(palette(this.paletteId).bg2)
       .alignItems(VerticalAlign.Center)
-      UiIconButton({ symbol: 'arrow_clockwise', viewId: 'host_files_refresh_icon', isEnabled: !this.loading,
+      UiIconButton({ symbol: 'arrow_clockwise', viewId: 'host_files_refresh_icon',
+        isEnabled: !this.loading && !this.navigationLocked(),
         onTap: () => { void this.openDirectory(this.directory?.path ?? '', this.parents); } })
         .id('host_files_refresh')
     }.width('100%').alignItems(VerticalAlign.Center)
@@ -637,13 +662,13 @@ export struct HostFilesPage {
       Row({ space: 10 }) {
         Column() {
           this.actionButton('工作区目录', 'host_files_workspace',
-            this.workspaceRoot !== '' && !this.loading, () => {
+            this.workspaceRoot !== '' && !this.loading && !this.navigationLocked(), () => {
               this.rootsVisible = false;
               void this.openDirectory(this.workspaceRoot, []);
             })
         }.layoutWeight(1)
         Column() {
-          this.actionButton('上传', 'pick_host_upload', !this.loading && !this.uploadPicker,
+          this.actionButton('上传', 'pick_host_upload', !this.loading && !this.navigationLocked(),
             () => { void this.pickUpload(); })
         }.layoutWeight(1)
       }.width('100%')
