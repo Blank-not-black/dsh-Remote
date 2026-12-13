@@ -405,12 +405,39 @@ test('detached worker launched through a directory alias still runs its entrypoi
 
 test('crashed worker recovery waits for its live CLI child and preserves partial changes', async t => {
   const { createPluginCenter } = await modulePromise
+  const { terminateChild } = require('./fixtures/child-lifecycle.cjs')
   const { profile, dir } = fixture(t)
   fs.writeFileSync(profile.cli, `const fs = require('node:fs');${atomicJsonWrite}const p = 'package.json'; const data = JSON.parse(fs.readFileSync(p)); data.description = 'partially changed'; writeJsonAtomic(p, data); setInterval(() => {}, 1000)`)
-  let worker, cliPid
+  const storage = path.join(dir, '.remote-plugin-center')
+  const lockPath = path.join(storage, 'lock.json')
+  const jobPath = path.join(storage, 'job-' + id + '.json')
+  const manifestPath = path.join(dir, 'package.json')
+  let worker, cliPid, cleanupCliPid, sawManifestChange = false, cliKilled = false
+  const readLock = () => {
+    try { return JSON.parse(fs.readFileSync(lockPath, 'utf8')) } catch { return null }
+  }
+  // 只有隔离临时目录中、job id 与 worker pid 均匹配且非自身/worker 的
+  // cliPid 才归本测试，才允许进入唯一的待清理槽位。
+  const ownedCliPid = owner => {
+    if (!worker || !owner || owner.id !== id || owner.workerPid !== worker.pid) return null
+    const pid = owner.cliPid
+    if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid || pid === worker.pid) return null
+    return pid
+  }
+  const rememberCleanupPid = () => {
+    if (cleanupCliPid || cliKilled) return
+    const pid = ownedCliPid(readLock())
+    if (pid) cleanupCliPid = pid
+  }
+  const stopOwnedCli = () => {
+    if (!cleanupCliPid) return
+    try { process.kill(cleanupCliPid) } catch (error) { if (error.code !== 'ESRCH' && error.code !== 'EPERM') throw error }
+  }
   t.after(async () => {
-    if (worker?.exitCode === null && worker?.signalCode === null) { const done = once(worker, 'exit'); worker.kill(); await done }
-    if (cliPid) { try { process.kill(cliPid) } catch {} }
+    rememberCleanupPid()
+    await terminateChild(worker)
+    rememberCleanupPid()
+    stopOwnedCli()
   })
   const env = { ...process.env, HOME: profile.home, USERPROFILE: profile.home, DSH_HOME: profile.home, DSH_REMOTE_FS_ROOT: profile.home, TOKEN: 'plugin-worker-test-token' }
   for (const key of Object.keys(env)) if (/proxy/i.test(key)) delete env[key]
@@ -419,13 +446,33 @@ test('crashed worker recovery waits for its live CLI child and preserves partial
     await once(worker, 'spawn'); return worker.pid
   } })
   await center.submit({ id, action: 'update', name: 'example-plugin', version: '2.0.0', revision: (await center.inventory()).revision })
-  const lockPath = path.join(dir, '.remote-plugin-center', 'lock.json')
+  const startedAt = Date.now()
   for (let i = 0; i < 100; i++) {
     const owner = JSON.parse(fs.readFileSync(lockPath))
-    if (owner.cliPid && JSON.parse(fs.readFileSync(path.join(dir, 'package.json'))).description === 'partially changed') { cliPid = owner.cliPid; break }
+    const changed = JSON.parse(fs.readFileSync(manifestPath)).description === 'partially changed'
+    const owned = ownedCliPid(owner)
+    if (owned) cleanupCliPid = owned
+    if (changed) sawManifestChange = true
+    if (owner?.cliPid && changed) { cliPid = owner.cliPid; break }
     await new Promise(r => setTimeout(r, 30))
   }
-  assert.ok(cliPid)
+  let failure
+  if (!cliPid) {
+    // 仅超时分支读取 job 与构造白名单诊断，避免正常路径额外读取和输出。
+    const phases = ['queued', 'running', 'complete', 'failed', 'interrupted']
+    const stages = ['queued', 'backup', 'profile-lock', 'restore', 'snapshot', 'cli', 'verify', 'complete']
+    let jobState = 'unreadable'
+    try {
+      const job = JSON.parse(fs.readFileSync(jobPath))
+      jobState = (phases.includes(job.phase) ? job.phase : 'other') + '/' + (stages.includes(job.stage) ? job.stage : 'other')
+    } catch {}
+    const workerState = !worker ? 'not-spawned'
+      : worker.exitCode !== null ? 'exited(' + worker.exitCode + ')'
+        : worker.signalCode !== null ? 'signaled(' + worker.signalCode + ')'
+          : 'running'
+    failure = `等待 ${Date.now() - startedAt}ms；worker=${workerState}；cliPid=${cleanupCliPid ? '已记录' : '未记录'}；清单=${sawManifestChange ? '已更新' : '未变化'}；job=${jobState}`
+  }
+  assert.ok(cliPid, failure)
   // Some Windows runners terminate descendants with their parent. A known live
   // process recorded as CLI owner exercises the same conservative liveness gate.
   const owner = JSON.parse(fs.readFileSync(lockPath))
@@ -434,6 +481,7 @@ test('crashed worker recovery waits for its live CLI child and preserves partial
   const reopened = createPluginCenter({}, { profile })
   assert.equal((await reopened.inventory()).busy, true, 'a live package-manager process must keep its lock')
   try { process.kill(cliPid) } catch (error) { if (error.code !== 'ESRCH') throw error }
+  cliKilled = true; cleanupCliPid = null
   fs.writeFileSync(lockPath, JSON.stringify({ ...owner, cliPid }))
   let state
   for (let i = 0; i < 100; i++) {
