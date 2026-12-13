@@ -131,3 +131,44 @@ test('native chat-image saves anchor on the gateway origin and send bare attachm
  assert.ok(prefixed)
  assert.equal(new URL(prefixed[0]).searchParams.get('attachmentId'),'b'.repeat(64))
 })
+
+test('session-file accepts one optional sha256 prefix for files and images without widening scope or references', async t=>{
+ const {serveSessionFile}=await import('../packages/plugin/session-file.mjs')
+ const bytes=Buffer.from('contract-fixture')
+ const refs={
+  bareFile:{attachmentId:id,name:'bare.txt',bytes:bytes.length},
+  prefixedFile:{attachmentId:'sha256:'+'b'.repeat(64),name:'prefixed.txt',bytes:bytes.length},
+  bareImage:{attachmentId:'c'.repeat(64),mediaType:'image/png',bytes:bytes.length},
+  prefixedImage:{attachmentId:'sha256:'+'d'.repeat(64),mediaType:'image/jpeg',bytes:bytes.length},
+  doublePrefixed:{attachmentId:'sha256:sha256:'+'e'.repeat(64),name:'double.txt',bytes:bytes.length},
+ }
+ const events={
+  S:[{type:'user/message',data:{content:[{type:'file',attachment:refs.bareFile}]}}],
+  P:[{type:'user/message',data:{content:[{type:'file',attachment:refs.prefixedFile}]}}],
+  I:[{type:'assistant/message',data:{message:{content:[{type:'image',attachment:refs.bareImage}]}}}],
+  J:[{type:'assistant/message',data:{message:{content:[{type:'image',attachment:refs.prefixedImage}]}}}],
+  D:[{type:'user/message',data:{content:[{type:'file',attachment:refs.doublePrefixed}]}}],
+ }
+ const reads=[]
+ const ctx={get:name=>name==='sessionController'?{inspect:async sessionId=>({events:events[sessionId]||[]})}:{
+  async *readFileStream(found){assert.ok(found===refs.bareFile||found===refs.prefixedFile);reads.push(['file',found]);yield bytes},
+  async readImage(found){assert.ok(found===refs.bareImage||found===refs.prefixedImage);reads.push(['image',found]);return {data:bytes}},
+ }}
+ const server=http.createServer((req,res)=>void serveSessionFile(ctx,req,res,new URL(req.url,'http://host')))
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)))
+ const base='http://127.0.0.1:'+server.address().port+'/?sessionId='
+ const download=(sessionId,attachmentId,init)=>fetch(base+sessionId+'&attachmentId='+attachmentId,init)
+ for(const [sessionId,ref] of [['S',refs.bareFile],['P',refs.prefixedFile],['I',refs.bareImage],['J',refs.prefixedImage]]){
+  const response=await download(sessionId,ref.attachmentId.replace(/^sha256:/,''))
+  assert.equal(response.status,200);assert.deepEqual(Buffer.from(await response.arrayBuffer()),bytes)
+ }
+ assert.deepEqual(reads,[['file',refs.bareFile],['file',refs.prefixedFile],['image',refs.bareImage],['image',refs.prefixedImage]])
+ assert.equal((await download('P',refs.prefixedFile.attachmentId.replace(/^sha256:/,''),{method:'HEAD'})).status,200)
+ assert.equal(reads.length,4)
+ for(const [sessionId,attachmentId] of [['S',refs.prefixedFile.attachmentId.replace(/^sha256:/,'')],['P','f'.repeat(64)],['I',refs.bareFile.attachmentId],['X',refs.bareFile.attachmentId],['D','e'.repeat(64)]]){
+  const response=await download(sessionId,attachmentId);assert.equal(response.status,404);await response.arrayBuffer()
+ }
+ for(const bad of ['sha256:'+id,id.toUpperCase(),'a'.repeat(65),'not-an-id']){
+  const response=await download('S',bad);assert.equal(response.status,400);await response.arrayBuffer()
+ }
+})
