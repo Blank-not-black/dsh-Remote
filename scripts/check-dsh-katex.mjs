@@ -11,22 +11,28 @@ const MAX_FILES = 16
 const MAX_ASAR_HEADER_BYTES = 8 * 1024 * 1024
 const EVIDENCE_WINDOW = 900
 const BINDING_WINDOW = 1200
-const ASAR_PARTS = ['dsh', 'node_modules', '@deepseek-ai', 'dsh-web-frontend', 'dist', 'assets']
+// Desktop <= 0.2.2-rc.5 ships KaTeX in the web-frontend vendor bundle.
+const ASAR_VENDOR_PARTS = ['dsh', 'node_modules', '@deepseek-ai', 'dsh-web-frontend', 'dist', 'assets']
+// Desktop >= 0.3.0-rc.1 bundles KaTeX into the UI primitives client entry.
+const ASAR_CLIENT_PARTS = ['dsh', 'node_modules', '@deepseek-ai', 'dsh-client-ui-primitives', 'lib']
+const ASAR_CLIENT_FILE = 'client.js'
 
 const SEMVER = String.raw`(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?`
 // KaTeX's export object starts with version immediately followed by render.
 const LITERAL_REPORT = new RegExp(String.raw`\bversion\s*:\s*(["'])(${SEMVER})\1\s*,\s*render\s*:`, 'g')
 const REFERENCE_REPORT = new RegExp(String.raw`\bversion\s*:\s*([A-Za-z_$][\w$]*)\s*,\s*render\s*:`, 'g')
+// Minified bundles keep the export object as shorthand properties.
+const SHORTHAND_REPORT = /\bversion\s*,\s*render\s*[,:]/g
 const KATEX_FEATURES = [
-  ['renderToString', /\brenderToString\s*:/],
-  ['ParseError', /\bParseError\s*:/],
-  ['SETTINGS_SCHEMA', /\bSETTINGS_SCHEMA\s*:/],
-  ['__parse', /\b__parse\s*:/],
-  ['__renderToDomTree', /\b__renderToDomTree\s*:/],
-  ['__renderToHTMLTree', /\b__renderToHTMLTree\s*:/],
-  ['__defineSymbol', /\b__defineSymbol\s*:/],
-  ['__defineFunction', /\b__defineFunction\s*:/],
-  ['__setFontMetrics', /\b__setFontMetrics\s*:/]
+  ['renderToString', /\brenderToString\s*[,}:]/],
+  ['ParseError', /\bParseError\s*[,}:]/],
+  ['SETTINGS_SCHEMA', /\bSETTINGS_SCHEMA\s*[,}:]/],
+  ['__parse', /\b__parse\s*[,}:]/],
+  ['__renderToDomTree', /\b__renderToDomTree\s*[,}:]/],
+  ['__renderToHTMLTree', /\b__renderToHTMLTree\s*[,}:]/],
+  ['__defineSymbol', /\b__defineSymbol\s*[,}:]/],
+  ['__defineFunction', /\b__defineFunction\s*[,}:]/],
+  ['__setFontMetrics', /\b__setFontMetrics\s*[,}:]/]
 ]
 
 function isPropertyStart(source, index) {
@@ -45,7 +51,7 @@ function hasRendererEvidence(source, index) {
 
 function boundVersion(source, index, identifier) {
   const escaped = identifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const assignment = new RegExp(String.raw`(?:^|[,;{])\s*(?:(?:const|let|var)\s+)?${escaped}\s*=\s*(["'])(${SEMVER})\1`, 'gm')
+  const assignment = new RegExp(String.raw`(?:^|[,;{])\s*(?:(?:const|let|var)\s+)?${escaped}\s*=\s*(["'\x60])(${SEMVER})\1`, 'gm')
   const window = source.slice(Math.max(0, index - BINDING_WINDOW), index)
   let found = null
   for (const match of window.matchAll(assignment)) found = match
@@ -62,6 +68,13 @@ export function extractKatexVersions(source) {
   for (const match of source.matchAll(REFERENCE_REPORT)) {
     if (!isPropertyStart(source, match.index) || !hasRendererEvidence(source, match.index)) continue
     const version = boundVersion(source, match.index, match[1])
+    if (version) versions.add(version)
+  }
+  for (const match of source.matchAll(SHORTHAND_REPORT)) {
+    // `{version,render,...}` still needs a nearby semver binding and renderer evidence;
+    // the stylesheet's `.katex-version:after{content:"x.y.z"}` never qualifies.
+    if (!isPropertyStart(source, match.index) || !hasRendererEvidence(source, match.index)) continue
+    const version = boundVersion(source, match.index, 'version')
     if (version) versions.add(version)
   }
   return [...versions]
@@ -88,14 +101,15 @@ function filesIn(node) {
   return files && typeof files === 'object' && !Array.isArray(files) ? files : null
 }
 
-function targetDirectory(header) {
+function targetFiles(header, parts) {
   let node = { files: header?.files }
-  for (const part of ASAR_PARTS) {
+  for (const part of parts) {
     if (!node || typeof node !== 'object' || Array.isArray(node) || node.unpacked === true || Object.hasOwn(node, 'link')) {
       throw asarUnknown('app.asar 目标路径含链接或结构不明确')
     }
     const files = filesIn(node)
-    if (!files || !Object.hasOwn(files, part)) throw asarUnknown('app.asar 缺少公开前端目标路径')
+    if (!files) throw asarUnknown('app.asar 目标路径结构不明确')
+    if (!Object.hasOwn(files, part)) return null
     node = files[part]
   }
   if (!node || typeof node !== 'object' || Array.isArray(node) || node.unpacked === true ||
@@ -103,6 +117,26 @@ function targetDirectory(header) {
     throw asarUnknown('app.asar 公开前端目标目录结构不明确')
   }
   return filesIn(node)
+}
+
+function asarTargets(header) {
+  const layouts = [
+    { parts: ASAR_VENDOR_PARTS, match: name => /^vendor.*\.js$/i.test(name) },
+    { parts: ASAR_CLIENT_PARTS, match: name => name === ASAR_CLIENT_FILE }
+  ]
+  const targets = []
+  for (const layout of layouts) {
+    const files = targetFiles(header, layout.parts)
+    if (!files) continue
+    for (const [name, entry] of Object.entries(files)) {
+      if (layout.match(name)) targets.push({ file: name, entry })
+    }
+  }
+  if (!targets.length) {
+    throw asarUnknown('app.asar 目标路径未找到 vendor*.js 或 @deepseek-ai/dsh-client-ui-primitives/lib/client.js')
+  }
+  if (targets.length > MAX_FILES) throw asarUnknown(`app.asar 目标文件超过 ${MAX_FILES} 个`)
+  return targets
 }
 
 async function readAsar(input) {
@@ -136,14 +170,11 @@ async function readAsar(input) {
       throw asarUnknown('app.asar 头 JSON 无效')
     }
 
-    const files = targetDirectory(header)
-    const targets = Object.entries(files).filter(([name]) => /^vendor.*\.js$/i.test(name))
-    if (!targets.length) throw asarUnknown('app.asar 目标目录未找到 vendor*.js')
-    if (targets.length > MAX_FILES) throw asarUnknown(`app.asar 目标文件超过 ${MAX_FILES} 个`)
+    const targets = asarTargets(header)
 
     let total = 0
     const sources = []
-    for (const [name, entry] of targets) {
+    for (const { file: name, entry } of targets) {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.hasOwn(entry, 'files')) {
         throw asarUnknown('app.asar 目标条目结构不明确: ' + name)
       }
@@ -182,7 +213,7 @@ async function readAsar(input) {
 }
 
 function allowedFile(file) {
-  return /^(?:vendor.*\.js|katex\.min\.js)$/i.test(basename(file))
+  return /^(?:vendor.*\.js|client\.js|katex\.min\.js)$/i.test(basename(file))
 }
 
 async function inputSources(input) {
@@ -194,7 +225,7 @@ async function inputSources(input) {
 async function candidateFiles(input) {
   const info = await stat(input)
   if (info.isFile()) {
-    if (!allowedFile(input)) throw new Error('只接受 dist/assets、vendor*.js 或 KaTeX 目录: ' + input)
+    if (!allowedFile(input)) throw new Error('只接受 dist/assets、vendor*.js、client.js 或 KaTeX 目录: ' + input)
     return [input]
   }
   if (!info.isDirectory()) throw new Error('不是文件或目录: ' + input)
@@ -206,13 +237,13 @@ async function candidateFiles(input) {
     .sort()
   if (bundles.length) return bundles
 
-  for (const relative of ['katex.min.js', join('dist', 'katex.min.js')]) {
+  for (const relative of ['katex.min.js', join('dist', 'katex.min.js'), 'client.js', join('lib', 'client.js')]) {
     const file = join(input, relative)
     try {
       if ((await stat(file)).isFile()) return [file]
     } catch { /* Try the next conventional location. */ }
   }
-  throw new Error('目录中未找到 vendor*.js 或 katex.min.js: ' + input)
+  throw new Error('目录中未找到 vendor*.js、katex.min.js 或 client.js: ' + input)
 }
 
 async function readCandidates(files) {
@@ -276,7 +307,7 @@ function displayFiles(files) {
 async function runCli() {
   const input = process.argv[2]
   if (!input || process.argv.length > 3) {
-    console.error('用法: node scripts/check-dsh-katex.mjs <dist/assets|vendor*.js|katex-dir|app.asar>')
+    console.error('用法: node scripts/check-dsh-katex.mjs <dist/assets|vendor*.js|client.js|app.asar>')
     process.exitCode = 2
     return
   }
