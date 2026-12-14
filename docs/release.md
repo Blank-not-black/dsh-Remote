@@ -31,11 +31,13 @@ node scripts/katex-vendor.mjs --from <package/dist> [--version x.y.z] [--license
 可与实际 DSH 前端对照；已安装 Desktop 可直接传公开的 `app.asar`，无需手工解包：
 
 ```sh
-node scripts/check-dsh-katex.mjs <公开前端 dist/assets 或 vendor*.js>
+node scripts/check-dsh-katex.mjs <公开前端 dist/assets、vendor*.js 或 client.js>
 node scripts/check-dsh-katex.mjs "<安装目录>/resources/app.asar"
 ```
 
-`app.asar` 模式只读固定 `@deepseek-ai/dsh-web-frontend/dist/assets/vendor*.js`。差异只报告、未知不猜、不自动降级；退出码 0 同版、1 异版、2 不确定，不必为追随 DSH 混合包而降级内置 KaTeX。
+`app.asar` 模式同时支持两代公开布局：旧版（如 Desktop 0.2.2-rc.5）的 `@deepseek-ai/dsh-web-frontend/dist/assets/vendor*.js`，和 Desktop 0.3.0-rc.1 起把 KaTeX 打进客户端包的 `@deepseek-ai/dsh-client-ui-primitives/lib/client.js`。目标文件按 asar 头部偏移在内存只读读取，核验条目 SHA-256 后只做文本扫描，不执行目标 JS；两代布局的 JS 证据合并判定，版本冲突按未知处理。
+
+版本只取 JS 导出对象：`version` 字面量或常量绑定，且附近有 `render`、`renderToString`、`ParseError`、`SETTINGS_SCHEMA` 等渲染面证据。内嵌 CSS 的 `.katex-version:after{content:"x.y.z"}` 只是样式标记，不作为 JS 版本；只有 CSS 版本时返回未知。差异只报告、未知不猜、不自动降级；退出码 0 同版、1 异版、2 不确定，不必为追随 DSH 混合包而降级内置 KaTeX。
 
 更新只接受本地官方 `katex-x.y.z.tgz`，必须显式给出版本和独立从官方 registry 获取的期望 SHA-512 SRI（如 npm `dist.integrity`）；不能用本地 tgz 自算摘要回填冒充可信来源。脚本先核验 tgz 字节与 SRI（严格 base64/64 字节），再用系统 `tar -xOf` 只读固定条目，核对 `package.json` 名称/版本、JS 版本、CSS 字体引用、字体签名和 `package/LICENSE`；SHA-1/SHA-256 从同一 tgz 自动计算。不会联网、把归档整体解压到磁盘或执行来源 JS：
 
