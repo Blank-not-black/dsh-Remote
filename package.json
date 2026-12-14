@@ -1,7 +1,7 @@
 {
   "name": "dsh-remote",
-  "version": "0.9.4-rc.5",
-  "androidVersionCode": 8096,
+  "version": "0.9.4-rc.6",
+  "androidVersionCode": 8097,
   "private": true,
   "dsh": {
     "bundle": {
@@ -16,7 +16,7 @@
     }
   },
   "description": "DSH Remote：DeepSeek Harness 手机远程控制台，查看会话、接审批、回答提问、继续对话与收发文件；内置网关，支持 Android 与手机/桌面 WebUI。",
-  "updateNotes": "适配 DSH 0.3.0：主机把模型目录迁到 models/catalog 后，手机与桌面仍能正常打开模型列表、显示当前模型与思考档位，旧版 DSH 继续兼容，权限或业务错误不再被误报为版本不支持。新增随包内置 KaTeX：手机、桌面 Web 和 Android 离线渲染行内与独立公式，不依赖 CDN，无法解析时保留原文。切换文件或附件时忽略上一项的迟到响应，避免预览内容串到当前文件；思考翻译复用已有译文并合并重复请求，减少重复翻译与闪烁。统计兼容新版 DSH 会话事件和历史回填，升级后旧数据继续可用。Android 后台轮询补发仍待处理的审批与提问，点击通知按主机、会话和请求定位。鸿蒙端适配多轮会话与工具调用。",
+  "updateNotes": "修复基础档中转预览对话图片时跨域响应头丢失的问题，普通公网中转需配套更新服务端。适配 DSH 0.3 的模型列表和当前选择。手机、桌面 Web 和 Android 支持离线 KaTeX 公式，长公式可横滑，无法解析时可查看原文。改善文件切换时的预览、思考翻译去重和新版会话统计。Android 补发仍待处理的审批与提问，点击通知可定位对应请求。",
   "bin": "gateway.js",
   "pkg": {
     "assets": [
