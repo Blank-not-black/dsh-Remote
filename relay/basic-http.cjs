@@ -1,7 +1,7 @@
 'use strict'
 const { Transform } = require('node:stream')
 const { fault } = require('./registry.cjs')
-const { basicPolicy, rejectOverrides } = require('./basic-policy.cjs')
+const { basicPolicy, imagePreflight, rejectOverrides } = require('./basic-policy.cjs')
 
 const MIB = 1024 * 1024
 const REQUEST_LIMIT = 16 * MIB
@@ -68,23 +68,9 @@ const WEB_ASSETS = new Set(`
   setup.css skills.css slash-suggestions.css styles.css subagents.css theme-picker.css
   theme-vars.css workflow.css vendor/gsap/gsap.min.js vendor/gsap/NOTICE.md
   vendor/morphicons/LICENSE vendor/morphicons/README.md
+  vendor/katex/katex.min.css vendor/katex/katex.min.js
 `.trim().split(/\s+/))
 const UPDATE_ASSETS = new Set(['dsh-remote.apk', 'dsh-remote-harmonyos.hap', 'dsh-remote-harmonyos-unsigned.hap'])
-
-// App shells run on https://localhost, so reading an image with the Authorization
-// header is cross-origin: the browser sends an OPTIONS preflight before the GET.
-// basicPolicy rejects every /fs/* route, which silently killed image previews on
-// basic relay even though the GET itself is allowed. Mirror only the preflight of
-// an image read; the GET still passes basicPolicy and imageResponse afterwards.
-function imagePreflight(req) {
-  if (req.method !== 'OPTIONS' || req.url.split('?', 1)[0] !== '/fs/file') return false
-  const method = String(req.headers['access-control-request-method'] || '').toUpperCase()
-  if (method !== 'GET' && method !== 'HEAD') return false
-  if (/(^|,)\s*range\s*(,|$)/i.test(String(req.headers['access-control-request-headers'] || ''))) return false
-  const url = new URL(req.url, 'http://relay.invalid')
-  if (url.searchParams.getAll('path').length !== 1) return false
-  return /\.(?:png|jpe?g|gif|webp)$/i.test(url.searchParams.get('path') || '')
-}
 
 function basicHttp(req) {
   rejectOverrides(req)
@@ -103,7 +89,8 @@ function basicHttp(req) {
   const asset = route.replace(/^\/(?:remote(?:\/|$))?/, '')
   const skin = /^skins\/[a-z0-9-]+\/[a-zA-Z0-9_.-]+\.(?:png|svg|css|js|html|webp|json|md)$/.test(asset)
   const iconScript = /^vendor\/morphicons\/[A-Za-z0-9_.-]+\.js$/.test(asset)
-  const page = ['', 'admin', 'admin/', 'desktop', 'desktop/'].includes(asset) || WEB_ASSETS.has(asset) || skin || iconScript
+  const mathFont = /^vendor\/katex\/fonts\/KaTeX_[A-Za-z0-9]+-[A-Za-z]+\.(?:woff2?|ttf)$/.test(asset)
+  const page = ['', 'admin', 'admin/', 'desktop', 'desktop/'].includes(asset) || WEB_ASSETS.has(asset) || skin || iconScript || mathFont
   const update = UPDATE_ASSETS.has(asset)
   const handoff = route === '/handoff' && ['PUT', 'DELETE'].includes(req.method)
   const api = read || write || preflight

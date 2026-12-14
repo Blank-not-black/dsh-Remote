@@ -784,7 +784,7 @@ module.exports = { track, contains }
 const http = require('node:http')
 const https = require('node:https')
 const { headersOf } = require('./http-headers.cjs')
-const { basicPolicy, basicBody, basicUploadRequest, fileUploadRequest, imageResponse, relayFileRequest, rejectOverrides } = require('./basic-policy.cjs')
+const { basicPolicy, basicBody, basicUploadRequest, fileUploadRequest, imagePreflight, imageResponse, relayFileRequest, rejectOverrides } = require('./basic-policy.cjs')
 const { link } = require('./wire.cjs')
 const { fault } = require('./registry.cjs')
 const { FileRate } = require('./file-rate.cjs')
@@ -841,6 +841,10 @@ class E2eeEndpoint {
       return 'file'
     }
     if (fileTraffic) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
+    if (!upgrade && imagePreflight(req)) {
+      rejectOverrides(req)
+      return 'preflight'
+    }
     const mode = basicPolicy(req)
     if (upgrade && (mode || req.method !== 'GET' || !/^\/api\/events\.(?:mux|host)(?:\?|$)/.test(req.url))) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
     return mode
@@ -873,7 +877,7 @@ class E2eeEndpoint {
         if (this.files >= 2) throw fault('FILE_TRANSFER_BUSY', 429)
         this.files++; file = true
       }
-      if (this.policy === 'sponsor-basic' && !file && (mode || req.method === 'POST' && req.url.startsWith('/api/'))) {
+      if (this.policy === 'sponsor-basic' && !file && mode !== 'preflight' && (mode || req.method === 'POST' && req.url.startsWith('/api/'))) {
         if (this.buffered >= 4) throw fault('HOST_BUSY', 503)
         this.buffered++; buffered = true
       }
@@ -891,7 +895,16 @@ class E2eeEndpoint {
           // This is an authenticated public read. A metadata write failure must not interrupt it.
           try { this.devices.rememberPublicAccess(req.socket.deviceId) } catch {}
         }
-        if (mode && !file) { void imageResponse(response, res, mode); return }
+        if (mode === 'preflight') {
+          // Only the gateway's preflight headers may cross this exception.
+          const headers = headersOf(response.headers)
+          delete headers['content-length']
+          res.writeHead(response.statusCode, headers)
+          res.end()
+          response.destroy()
+          return
+        }
+        if (mode === 'image' || mode === 'attachment') { void imageResponse(response, res, mode); return }
         res.writeHead(response.statusCode, headersOf(response.headers))
         response.on('error', () => res.destroy())
         if (file) {
@@ -1036,6 +1049,19 @@ function basicUploadRequest(req) {
     && Number(length) <= size - offset && (!chat || Number(length) > 0 || size === 0)
 }
 
+// Both relay transports validate the read itself separately after preflight.
+function imagePreflight(req) {
+  if (req.method !== 'OPTIONS' || req.headers.range || req.headers['transfer-encoding'] ||
+      Number(req.headers['content-length'] || 0) !== 0) return false
+  const route = req.url.split('?', 1)[0]
+  const method = String(req.headers['access-control-request-method'] || '').toUpperCase()
+  if (/(^|,)\s*range\s*(,|$)/i.test(String(req.headers['access-control-request-headers'] || ''))) return false
+  if (route === '/api/session.attachment') return method === 'POST'
+  if (route !== '/fs/file' || !['GET', 'HEAD'].includes(method)) return false
+  const query = new URL(req.url, 'http://relay.invalid').searchParams
+  return query.getAll('path').length === 1 && /\.(?:png|jpe?g|gif|webp)$/i.test(query.get('path'))
+}
+
 function basicPolicy(req) {
   const url = new URL(req.url, 'http://relay.invalid')
   let route
@@ -1049,6 +1075,15 @@ function basicPolicy(req) {
   return null
 }
 async function imageResponse(response, res, mode) {
+  // Filtering the body rebuilds the headers. Keep the gateway's CORS decision
+  // for success, 304 and local validation errors without forwarding cookies.
+  const origin = res.req.headers.origin
+  res.setHeader('vary', 'Origin')
+  if (origin && response.headers['access-control-allow-origin'] === origin) {
+    res.setHeader('access-control-allow-origin', origin)
+    const expose = response.headers['access-control-expose-headers']
+    if (expose) res.setHeader('access-control-expose-headers', expose)
+  }
   const deny = () => {
     response.destroy()
     if (res.headersSent) return res.destroy()
@@ -1093,7 +1128,7 @@ async function basicBody(req) {
   if (url.pathname === '/api/operations' && /^(?:session[./](?:attachment|export)|files?[./])/.test(String(value?.method))) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
   return raw
 }
-module.exports = { BASIC_UPLOAD_BYTES, basicPolicy, imageResponse, basicBody, basicUploadRequest, fileUploadRequest, relayFileRequest, rejectOverrides }
+module.exports = { BASIC_UPLOAD_BYTES, basicPolicy, imagePreflight, imageResponse, basicBody, basicUploadRequest, fileUploadRequest, relayFileRequest, rejectOverrides }
 },
 "./host.cjs": function(require, module, exports) {
 'use strict'
