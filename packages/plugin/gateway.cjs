@@ -4495,13 +4495,21 @@ function scheduledExecution(records, messageId, running) {
 }
 
 // A generated route a Host does not mount answers 404/405/501 or returns no RPC
-// envelope at all. Any RPC result — permission, validation or provider failure —
-// is the Host's real answer and must never be replayed on another route, so a
-// business error is never mistaken for "this version is too old".
+// envelope at all. A Host that mounts the gateway but not this generated method
+// answers `gateway/method-unavailable` (the code readModernSessionPage checks)
+// or the older `method-unavailable`/`unsupported-method` codes. Any other RPC
+// result — permission, validation or provider failure — is the Host's real
+// answer and must never be replayed on another route, so a business error is
+// never mistaken for "this version is too old".
+const UNMOUNTED_METHOD_ERROR_CODES = new Set([
+  'gateway/method-unavailable', 'method-unavailable', 'unsupported-method', 'unsupported_endpoint', 'unsupported-endpoint',
+])
 function modernRouteMissing(response) {
-  if (response?.body?.result) return false
-  const status = Number(response?.status)
+  if (!response) return true
+  const status = Number(response.status)
   if (status === 401 || status === 403) return false
+  if (status >= 500 && status !== 501) return false
+  if (response.body?.result) return UNMOUNTED_METHOD_ERROR_CODES.has(String(response.body.result.error?.code || '').toLowerCase())
   if ([404, 405, 501].includes(status)) return true
   return status >= 200 && status < 300
 }
@@ -4603,7 +4611,9 @@ async function translateModernRpc(method, payload, rpcId, strictReceipt = false,
     transform = catalog => {
       const summary = modernState.sessions.get(payload.sessionId)
       const projected = summary?.projections?.values?.modelSelection
-      // 0.2 published a recorded but unused selection as `next`; 0.3 calls it `pending`.
+      // 0.2 and 0.3 publish the effective selection as `next` (0.3 folds its
+      // internal `pending` into `next`); `pending` stays accepted as a fallback
+      // for a Host that publishes the raw state instead of the view.
       const current = projected?.next || projected?.pending || projected?.lastUsed || catalog?.default
       return {
         current,

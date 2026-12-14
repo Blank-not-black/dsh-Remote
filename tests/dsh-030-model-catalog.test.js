@@ -146,6 +146,9 @@ test('a permission rejection and an auth rejection are surfaced as-is without a 
   for (const [denied, code] of [
     [{ status: 403, body: { result: { ok: false, error: { code: 'gateway/forbidden', message: 'denied' } } } }, 'gateway/forbidden'],
     [{ status: 401, body: null }, 'upstream-incompatible'],
+    // Auth precedes the unmounted-method check: a rejection never moves the read
+    // to another route, even when its code looks like a missing method.
+    [{ status: 403, body: { result: { ok: false, error: { code: 'gateway/method-unavailable', message: 'denied' } } } }, 'gateway/method-unavailable'],
   ]) {
     const { context, modernState } = bridge()
     seedSession(modernState, {})
@@ -156,6 +159,33 @@ test('a permission rejection and an auth rejection are surfaced as-is without a 
     assert.equal(reply.__dshRemoteLegacyFallback, undefined)
     assert.equal(reply.result.error.code, code)
   }
+})
+
+test('a 404 that names the method as unmounted still falls back to session/modelCatalog', async () => {
+  const { context, modernState } = bridge()
+  seedSession(modernState, { lastUsed: { provider: 'prov-a', model: 'model-a' } })
+  const host = upstream({
+    'models/catalog': { status: 404, body: { result: { ok: false, error: { code: 'gateway/method-unavailable', message: 'models/catalog is not mounted' } } } },
+    'session/modelCatalog': { status: 200, body: { result: { ok: true, value: CATALOG } } },
+  })
+  context.callUpstreamRemote = host.call
+  const reply = await context.translateModernRpc('session.models', { sessionId: 'session-1' }, 'unmounted')
+  assert.deepEqual(host.requests.map(row => row.endpoint), ['models/catalog', 'session/modelCatalog'])
+  assert.equal(reply.result.ok, true)
+  assert.deepEqual(JSON.parse(JSON.stringify(reply.result.value.groups)), CATALOG.groups)
+  assert.deepEqual(JSON.parse(JSON.stringify(reply.result.value.current)), { provider: 'prov-a', model: 'model-a' })
+})
+
+test('a 404 RPC business error never retries another catalog route', async () => {
+  const { context, modernState } = bridge()
+  seedSession(modernState, {})
+  const host = upstream({ 'models/catalog': { status: 404, body: { result: { ok: false, error: { code: 'session/not-found', message: 'no such session' } } } } })
+  context.callUpstreamRemote = host.call
+  const reply = await context.translateModernRpc('session.models', { sessionId: 'session-1' }, 'business-404')
+  assert.deepEqual(host.requests.map(row => row.endpoint), ['models/catalog'])
+  assert.equal(reply.__dshRemoteLegacyFallback, undefined)
+  assert.equal(reply.result.error.code, 'session/not-found')
+  assert.equal(reply.result.error.message, 'no such session')
 })
 
 test('an old catalog error is published unchanged, never as an unsupported version', async () => {
