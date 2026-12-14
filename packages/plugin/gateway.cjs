@@ -4494,6 +4494,26 @@ function scheduledExecution(records, messageId, running) {
   return running && stepped ? 'running' : 'unverified'
 }
 
+// A generated route a Host does not mount answers 404/405/501 or returns no RPC
+// envelope at all. A Host that mounts the gateway but not this generated method
+// answers `gateway/method-unavailable` (the code readModernSessionPage checks)
+// or the older `method-unavailable`/`unsupported-method` codes. Any other RPC
+// result — permission, validation or provider failure — is the Host's real
+// answer and must never be replayed on another route, so a business error is
+// never mistaken for "this version is too old".
+const UNMOUNTED_METHOD_ERROR_CODES = new Set([
+  'gateway/method-unavailable', 'method-unavailable', 'unsupported-method', 'unsupported_endpoint', 'unsupported-endpoint',
+])
+function modernRouteMissing(response) {
+  if (!response) return true
+  const status = Number(response.status)
+  if (status === 401 || status === 403) return false
+  if (status >= 500 && status !== 501) return false
+  if (response.body?.result) return UNMOUNTED_METHOD_ERROR_CODES.has(String(response.body.result.error?.code || '').toLowerCase())
+  if ([404, 405, 501].includes(status)) return true
+  return status >= 200 && status < 300
+}
+
 async function translateModernRpc(method, payload, rpcId, strictReceipt = false, readSignal) {
   const migrationFailure = response => method === 'session.history' && /cannot safely transform unclassified message source|migration-required|source v0 artifact remains unchanged/i.test(JSON.stringify(response.body?.result?.error || {}))
   const migrationReply = () => legacyEnvelope(rpcId, modernError('The source session format cannot be migrated by DSH. Update DSH and open the original session there before retrying; Remote will not rewrite its log.', 'session/migration-required', { sessionId: payload.sessionId }))
@@ -4578,12 +4598,23 @@ async function translateModernRpc(method, payload, rpcId, strictReceipt = false,
     endpoint = 'session/prompt'
     args = { request: { sessionId, requestId: rpcId, mode: 'queue', content: [] } }
   } else if (method === 'session.models') {
-    endpoint = 'session/modelCatalog'
+    // DSH 0.3 moved the Host model catalog to models/catalog and dropped the
+    // session-scoped alias; older Hosts only mount session/modelCatalog.
+    endpoint = 'models/catalog'
     args = {}
+    // The effective selection stays Session-scoped, so a Session the gateway has
+    // not listed yet (created in another tab or by a caller) needs one refresh.
+    // A failed refresh must not hide a catalog the Host can still answer.
+    if (typeof payload.sessionId === 'string' && payload.sessionId && !modernState.sessions.has(payload.sessionId)) {
+      try { await refreshModernSessions(readSignal) } catch {}
+    }
     transform = catalog => {
       const summary = modernState.sessions.get(payload.sessionId)
       const projected = summary?.projections?.values?.modelSelection
-      const current = projected?.next || projected?.lastUsed || catalog?.default
+      // 0.2 and 0.3 publish the effective selection as `next` (0.3 folds its
+      // internal `pending` into `next`); `pending` stays accepted as a fallback
+      // for a Host that publishes the raw state instead of the view.
+      const current = projected?.next || projected?.pending || projected?.lastUsed || catalog?.default
       return {
         current,
         routable: !!current && (!Array.isArray(catalog?.routableProviders) || catalog.routableProviders.includes(current.provider)),
@@ -4767,6 +4798,13 @@ async function translateModernRpc(method, payload, rpcId, strictReceipt = false,
   const operationSignal = method === 'cotTranslation.translate' ? AbortSignal.timeout(120000) : undefined
   let response = method === 'session.history' ? await readModernSessionPage(args.request, rpcId, readSignal) : await callUpstreamRemote(endpoint, args, rpcId, operationSignal)
   let receiptStage = 'modern-request'
+  if (method === 'session.models' && modernRouteMissing(response)) {
+    // DSH 0.2 and earlier only served the catalog on session/modelCatalog. Retry
+    // that route once; a business or permission error from either route is final.
+    const legacyCatalog = await callUpstreamRemote('session/modelCatalog', args, rpcId)
+    if (!modernRouteMissing(legacyCatalog)) response = legacyCatalog
+    else recordCompatibility('models-catalog-route-missing', { method, status: response.status, detail: 'session/modelCatalog ' + (Number(legacyCatalog.status) || 0) })
+  }
   if (method.startsWith('schedule.')) {
     if (response.status === 403 || modernResponseNeedsLegacyFallback(response)) return legacyEnvelope(rpcId, hostStateError(response, 'schedule/unsupported'))
     if (method === 'schedule.list' && response.body?.result?.error?.code === 'gateway/input-invalid') {

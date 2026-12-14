@@ -31,11 +31,13 @@ node scripts/katex-vendor.mjs --from <package/dist> [--version x.y.z] [--license
 可与实际 DSH 前端对照；已安装 Desktop 可直接传公开的 `app.asar`，无需手工解包：
 
 ```sh
-node scripts/check-dsh-katex.mjs <公开前端 dist/assets 或 vendor*.js>
+node scripts/check-dsh-katex.mjs <公开前端 dist/assets、vendor*.js 或 client.js>
 node scripts/check-dsh-katex.mjs "<安装目录>/resources/app.asar"
 ```
 
-`app.asar` 模式只读固定 `@deepseek-ai/dsh-web-frontend/dist/assets/vendor*.js`。差异只报告、未知不猜、不自动降级；退出码 0 同版、1 异版、2 不确定，不必为追随 DSH 混合包而降级内置 KaTeX。
+`app.asar` 模式同时支持两代公开布局：旧版（如 Desktop 0.2.2-rc.5）的 `@deepseek-ai/dsh-web-frontend/dist/assets/vendor*.js`，和 Desktop 0.3.0-rc.1 起把 KaTeX 打进客户端包的 `@deepseek-ai/dsh-client-ui-primitives/lib/client.js`。目标文件按 asar 头部偏移在内存只读读取，核验条目 SHA-256 后只做文本扫描，不执行目标 JS；两代布局的 JS 证据合并判定，版本冲突按未知处理。
+
+版本只取 JS 导出对象：`version` 字面量或常量绑定，且附近有 `render`、`renderToString`、`ParseError`、`SETTINGS_SCHEMA` 等渲染面证据。内嵌 CSS 的 `.katex-version:after{content:"x.y.z"}` 只是样式标记，不作为 JS 版本；只有 CSS 版本时返回未知。差异只报告、未知不猜、不自动降级；退出码 0 同版、1 异版、2 不确定，不必为追随 DSH 混合包而降级内置 KaTeX。
 
 更新只接受本地官方 `katex-x.y.z.tgz`，必须显式给出版本和独立从官方 registry 获取的期望 SHA-512 SRI（如 npm `dist.integrity`）；不能用本地 tgz 自算摘要回填冒充可信来源。脚本先核验 tgz 字节与 SRI（严格 base64/64 字节），再用系统 `tar -xOf` 只读固定条目，核对 `package.json` 名称/版本、JS 版本、CSS 字体引用、字体签名和 `package/LICENSE`；SHA-1/SHA-256 从同一 tgz 自动计算。不会联网、把归档整体解压到磁盘或执行来源 JS：
 
@@ -59,7 +61,7 @@ node --test tests/katex-vendor.test.js
 
 APK 常用路径：`android/app/build/outputs/apk/debug/app-debug.apk`、`apk/dsh-remote.apk`、`packages/plugin/apk/dsh-remote.apk`。三者内容哈希应一致。APK 不放进 `public/`，避免被再次打入 App assets。
 
-Android versionName 将 RC 连字符转换为点；versionCode 独立保存在根 `package.json` 的 `androidVersionCode` 中，不按语义版本分槽，当前基线以该字段为准（0.9.3 为 `8091`，0.9.4-rc.1 为 `8092`，0.9.4-rc.2 为 `8093`，0.9.4-rc.3 为 `8094`，0.9.4-rc.4 为 `8095`）。`release.mjs` 在目标版本变化时将计数加一，同版本重试/重建保持原值；构建、CI 和插件同步不额外消耗计数。Gradle 调用 `scripts/android-version.mjs` 校验版本与计数，缺失、非整数、非正数或超过 2100000000 均失败。禁止通过手动降低计数发布旧包。
+Android versionName 将 RC 连字符转换为点；versionCode 独立保存在根 `package.json` 的 `androidVersionCode` 中，不按语义版本分槽，当前基线以该字段为准（0.9.3 为 `8091`，0.9.4-rc.1 为 `8092`，0.9.4-rc.2 为 `8093`，0.9.4-rc.3 为 `8094`，0.9.4-rc.4 为 `8095`，0.9.4-rc.5 为 `8096`）。`release.mjs` 在目标版本变化时将计数加一，同版本重试/重建保持原值；构建、CI 和插件同步不额外消耗计数。Gradle 调用 `scripts/android-version.mjs` 校验版本与计数，缺失、非整数、非正数或超过 2100000000 均失败。禁止通过手动降低计数发布旧包。
 
 独立构建并交付安装的本地 RC 同样占用版本码，不能只记录 GitHub/npm 已发布版本。即使开发源码仍保留上一正式版本号，也须把已使用的最大版本码回写开发分支，为下一次版本切换预留递增基线；不要据此更改旧 APK 或其更新哈希。每次独立 RC 交付后都要重新确认并回写基线。
 
