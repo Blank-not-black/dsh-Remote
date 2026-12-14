@@ -22,15 +22,29 @@ function loadHarmonyService(name) {
 
 test('installed DSH: isolated Web boot and Remote RPC compatibility', { skip: !process.env.DSH_TEST_CLI_ROOT, timeout: 90000 }, async t => {
   const installedVersion = JSON.parse(fs.readFileSync(path.join(process.env.DSH_TEST_CLI_ROOT, 'package.json'))).version
-  const [major, minor, patch] = installedVersion.split('.').map(part => Number.parseInt(part, 10))
-  const hasJobRoster = major > 0 || minor >= 2
-  const hasCurrentDescriptor = major === 0 && minor === 2 && patch >= 1
-  const hasIndependentFork = major > 0 || minor > 2 || (minor === 2 && patch >= 2)
+  // Capability gates compare the numeric release track only: 0.2.1-rc.2 and
+  // 0.3.0-rc.1 keep the fixtures of their line, while any later major/minor
+  // still satisfies every boundary introduced before it. Comparing raw
+  // `minor === 2` breaks on 0.3.0-rc.1 and silently drops the durable fixtures.
+  const installedRelease = /^(\d+)\.(\d+)\.(\d+)/.exec(installedVersion)
+  assert.ok(installedRelease, 'Unsupported installed DSH version: ' + installedVersion)
+  const releaseRank = installedRelease.slice(1).map(part => Number(part))
+  const releasedAtLeast = ([major, minor, patch]) => releaseRank[0] !== major ? releaseRank[0] > major
+    : releaseRank[1] !== minor ? releaseRank[1] > minor : releaseRank[2] >= patch
+  const hasJobRoster = releasedAtLeast([0, 2, 0])
+  const hasCurrentDescriptor = releasedAtLeast([0, 2, 1])
+  const hasIndependentFork = releasedAtLeast([0, 2, 2])
+  // DSH 0.3 moved the model catalog from the session-scoped route to a global one.
+  const nativeModelCatalog = releasedAtLeast([0, 3, 0])
+    ? { route: '/api/models/catalog', method: 'models/catalog' }
+    : { route: '/api/session/modelCatalog', method: 'session/modelCatalog' }
   t.diagnostic('Isolated installed DSH ' + installedVersion)
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-remote-installed-'))
   const cookieFile = path.join(home, 'upstream.cookie')
   const env = { ...process.env, HOME: home, USERPROFILE: home, DSH_HOME: path.join(home, '.dsh'), DSH_REMOTE_FS_ROOT: home, DSH_REMOTE_TOKEN: 'installed-dsh-test-token', DSH_REMOTE_AUTOSTART: '0', DSH_REMOTE_DSH_COOKIE_FILE: cookieFile, DSH_TELEMETRY_DISABLED: '1' }
   for (const key of Object.keys(env)) if (/proxy|api[_-]?key|secret/i.test(key)) delete env[key]
+  // A DSH Desktop shell exports its real profile and session; the isolated Host must not inherit them.
+  for (const key of ['DSH_PROFILE', 'DSH_PROFILE_DIR', 'DSH_INSTALL_DIR', 'DSH_SESSION_ID', 'DSH_SHELL', 'DSH_NODE_EXECUTABLE']) delete env[key]
   const children = []
   t.after(async () => {
     for (const child of children.reverse()) {
@@ -42,7 +56,7 @@ test('installed DSH: isolated Web boot and Remote RPC compatibility', { skip: !p
   const liveQueueSessionId = crypto.randomUUID()
   const liveSteerSessionId = crypto.randomUUID()
   const liveContinuationSessionId = crypto.randomUUID()
-  const testCombinedFeatures = process.env.DSH_TEST_HOST_STATE_ONLY === '1' && /^0\.2\.(?:[2-9]|\d{2,})(?:[.-]|$)/.test(installedVersion)
+  const testCombinedFeatures = process.env.DSH_TEST_HOST_STATE_ONLY === '1' && hasIndependentFork
   const diffWorkspace = path.join(home, 'reference-workspace')
   if (testCombinedFeatures) {
     fs.mkdirSync(diffWorkspace)
@@ -99,7 +113,23 @@ import { join } from 'node:path'
 
 export const inject = ['sessions', 'attachments']
 export async function apply(ctx) {
-  const parent = ctx.sessions.create('compat-parent', { meta: { cwd: ${JSON.stringify(home)} } })
+  // DSH 0.3 splits session data (sessionData) from the store (sessions): build
+  // the data, prepare the store-owned Session, then enter and announce it.
+  // 0.2.x keeps the single synchronous ctx.sessions.create entry point, and
+  // sessionData only mounts after this fixture, so wait for it explicitly.
+  const storeSplit = typeof ctx.sessions.create !== 'function'
+  const sessionDataContext = storeSplit
+    ? await new Promise(resolve => ctx.inject(['sessionData'], injected => resolve(injected)))
+    : null
+  async function createSession(id, meta) {
+    if (!storeSplit) return ctx.sessions.create(id, { meta })
+    const data = await sessionDataContext.sessionData.create(id, meta)
+    const session = ctx.sessions.prepare(data, { mode: 'create' })
+    ctx.effect(() => ctx.sessions.enter(session))
+    ctx.sessions.announce(session)
+    return session
+  }
+  const parent = await createSession('compat-parent', { cwd: ${JSON.stringify(home)} })
   parent.append('turn/start', { turn: 0 })
   parent.append('user/message', { id: 'fixture-user', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Fixture question' }] }, { surfaceOp: 'append' })
   parent.append('assistant/message', { turn: 0, step: 0, stream: [], usage: { inputTokens: 3, outputTokens: 5 }, message: { id: 'fixture-result', role: 'assistant', source: { kind: 'model', provider: 'fixture', model: 'fixture' }, content: [{ type: 'text', text: 'Fixture result' }] } }, { surfaceOp: 'append' })
@@ -110,10 +140,10 @@ export async function apply(ctx) {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==', 'base64')
   const attachment = await ctx.get('attachments').saveImage({ data: png, mediaType: 'image/png' })
   parent.append('user/message', { id: 'fixture-image', role: 'user', source: { kind: 'user' }, content: [{ type: 'image', attachment }] }, { surfaceOp: 'append' })
-  const child = ctx.sessions.create('compat-child', { meta: { cwd: ${JSON.stringify(home)}, parentSession: parent.id, origin: 'subagent' } })
+  const child = await createSession('compat-child', { cwd: ${JSON.stringify(home)}, parentSession: parent.id, origin: 'subagent' })
   child.append('subagent/descriptor', { version: 3, mode: 'one-shot', provider: 'compat-fixture', label: 'Fixture child' })
   parent.append('subagent/catalog', { version: 0, childId: child.id, childCreatedAt: child.header.createdAt, mode: 'one-shot', label: 'Fixture child' })
-  const grandchild = ctx.sessions.create('compat-grandchild', { meta: { cwd: ${JSON.stringify(home)}, parentSession: child.id, origin: 'subagent' } })
+  const grandchild = await createSession('compat-grandchild', { cwd: ${JSON.stringify(home)}, parentSession: child.id, origin: 'subagent' })
   grandchild.append('subagent/descriptor', { version: 3, mode: 'one-shot', provider: 'compat-fixture', label: 'Fixture grandchild' })
   child.append('subagent/catalog', { version: 0, childId: grandchild.id, childCreatedAt: grandchild.header.createdAt, mode: 'one-shot', label: 'Fixture grandchild' })
   if (${hasIndependentFork}) {
@@ -126,7 +156,7 @@ export async function apply(ctx) {
     session.append('assistant/attempt', { turn: 0, step: 0, stream: [{ type: 'reasoning-chunks', time0: Date.now(), index: 0, dt: [0], texts: ['Fixture preserved reasoning'] }, { type: 'chunk', time: Date.now(), chunk: { type: 'finish', reason: { kind: 'error', failure: { code: 'TIMEOUT', message: 'Fixture provider timeout', status: 504 } } } }] })
     session.append('turn/end', { turn: 0, reason: { kind: 'error', error: { code: 'TIMEOUT', message: 'Fixture provider timeout', status: 504 } } })
   }
-  appendFailure(ctx.sessions.create('compat-provider-failure', { meta: { cwd: ${JSON.stringify(home)} } }))
+  appendFailure(await createSession('compat-provider-failure', { cwd: ${JSON.stringify(home)} }))
   let releaseSteer
   ctx.on('agent/pre-step', async ({ agent }, next) => {
     if (agent.session.id === ${JSON.stringify(liveContinuationSessionId)}) throw new Error('Compatibility fixture stops before model execution')
@@ -139,7 +169,7 @@ export async function apply(ctx) {
     }
     return next()
   })
-  const queued = ctx.sessions.create('compat-queue-state', { meta: { cwd: ${JSON.stringify(home)} } })
+  const queued = await createSession('compat-queue-state', { cwd: ${JSON.stringify(home)} })
   const message = (id, source, content) => ({ id, role: 'user', source, content })
   queued.append('agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [message('fixture-queued', { kind: 'user' }, [{ type: 'text', text: 'Queued fixture' }])] })
   queued.append('agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [message('fixture-steered', { kind: 'user' }, [{ type: 'text', text: 'Steered fixture' }]), message('fixture-context', { kind: 'system' }, [{ type: 'text', text: 'Context fixture' }])] })
@@ -217,7 +247,7 @@ export async function apply(ctx) {
   assert.ok(cookie)
   const pluginPage = await fetch(new URL('/remote/', url), { headers: { cookie } })
   assert.equal(pluginPage.status, 200, 'Remote plugin mounted on the real DSH Web server')
-  if (major === 0 && minor === 2 && patch >= 3) {
+  if (releasedAtLeast([0, 2, 3])) {
     const launch = new URL('/remote/admin/api/browser-launch', url)
     const headers = { 'x-dsh-remote-client': 'entry' }
     assert.equal((await fetch(launch, { method: 'POST', headers })).status, 401)
@@ -358,7 +388,7 @@ export async function apply(ctx) {
     t.diagnostic('Verified raw upload, completed local model turn, byte-identical session-scoped file download and prefixed image download')
     return
   }
-  if (process.env.DSH_TEST_HOST_STATE_ONLY && major === 0 && minor === 2 && patch < 2) {
+  if (process.env.DSH_TEST_HOST_STATE_ONLY && !hasIndependentFork) {
     const response = await fetch(base + '/api/schedule.list', { method: 'POST', headers: { authorization: `Bearer ${env.DSH_REMOTE_TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'old-schedule-list', method: 'schedule.list', payload: {} }) })
     assert.equal((await response.json()).result?.error?.code, 'schedule/unsupported')
     assert.deepEqual((await rpc('session.queueState', { sessionId: created.sessionId })).items, [])
@@ -496,7 +526,7 @@ export async function apply(ctx) {
       assert.equal(release.status, 200)
     }
   })
-  await t.test('Host queue snapshot and cross-client Schedule CRUD', { skip: !/^0\.2\.(?:[2-9]|\d{2,})(?:[.-]|$)/.test(installedVersion) }, async () => {
+  await t.test('Host queue snapshot and cross-client Schedule CRUD', { skip: !hasIndependentFork }, async () => {
     const native = async (method, args) => {
       const response = await fetch(new URL('/api/' + method, url), { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'native-' + method, method, payload: { args } }) })
       const body = await response.json()
@@ -619,7 +649,7 @@ export async function apply(ctx) {
   const history = await rpc('session.history', { sessionId: created.sessionId, maxMessages: 60 })
   assert.ok(Array.isArray(history.events))
   const models = await rpc('session.models', { sessionId: created.sessionId })
-  const nativeCatalogResponse = await fetch(new URL('/api/session/modelCatalog', url), { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'native-model-catalog', method: 'session/modelCatalog', payload: { args: {} } }) })
+  const nativeCatalogResponse = await fetch(new URL(nativeModelCatalog.route, url), { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'native-model-catalog', method: nativeModelCatalog.method, payload: { args: {} } }) })
   const nativeCatalog = await nativeCatalogResponse.json()
   assert.equal(nativeCatalog.result?.ok, true)
   assert.ok(Array.isArray(models.groups))

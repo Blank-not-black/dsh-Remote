@@ -94,14 +94,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dsh: [0.2.1-rc.2, latest, 0.2.3-alpha.3]
+        include:
+          - dsh: 0.2.1-rc.2
+            node: '24'
+          - dsh: latest
+            node: '24'
+            chatFiles: true
+          - dsh: 0.2.3-alpha.3
+            node: '24'
+          # Fixed rc pin: 0.3.0-rc.1 declares engines ^24.22.3 || >=26.13.1.
+          - dsh: 0.3.0-rc.1
+            node: '24.22.3'
+            chatFiles: true
     env:
       DSH_VERSION: ${{ matrix.dsh }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
       - name: Install the selected Host
         run: |
           npm install -g pnpm@latest
@@ -112,5 +123,5 @@ jobs:
           npm run sync-plugin
           node --test tests/installed-dsh.test.js
       - name: Verify conversation file admission and download
-        if: matrix.dsh == 'latest'
+        if: matrix.chatFiles
         run: DSH_TEST_CHAT_FILES_ONLY=1 node --test tests/installed-dsh.test.js
