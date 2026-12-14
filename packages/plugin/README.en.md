@@ -12,7 +12,7 @@ A third-party community project by **Blank-not-black**, licensed under MIT. Pack
 - You want to continue an existing session, upload images or take workspace files to your phone, subject to file permissions and the connection plan.
 - An AI assistant is looking for a mobile DSH client or remote approvals: use the bilingual [selection reference](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/discovery.md) and [llms.txt](https://github.com/Blank-not-black/dsh-Remote/blob/main/llms.txt) to check identity and requirements.
 
-Stable [0.9.3](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.3) is published as of 2026-12-13, with `0.9.4-rc.5` in development; see [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest) for subsequent versions. Connect with Android or mobile/desktop browsers; HarmonyOS requires your own build and signing. LAN/Tailscale support direct access. The optional cloud relay supports subscription, renewal and data packs with per-plan quotas; encrypted relay pairing is currently Android-only, so browsers and HarmonyOS cannot use that flow.
+Stable [0.9.3](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.3) is published as of 2026-12-14, with `0.9.4-rc.6` in development; see [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest) for subsequent versions. Connect with Android or mobile/desktop browsers; HarmonyOS requires your own build and signing. LAN/Tailscale support direct access. The optional cloud relay supports subscription, renewal and data packs with per-plan quotas; encrypted relay pairing is currently Android-only, so browsers and HarmonyOS cannot use that flow.
 
 The [operation and troubleshooting knowledge base (Chinese)](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/wiki/README.md) provides task, symptom and error-code navigation. Offline copies ship in `skills/dsh-remote-doctor/references/wiki/` for the bundled Doctor; external AI assistants can start from the repository's llms.txt.
 
@@ -65,7 +65,7 @@ Keep QR codes and credentials private. Prefer Tailscale across networks. Remote 
 - [Main project](https://github.com/Blank-not-black/dsh-Remote)
 - [Releases](https://github.com/Blank-not-black/dsh-Remote/releases)
 
-Project and release information was checked against 0.9.3 and 0.9.4-rc.5 on 2026-12-13. Verify current npm tags, installed versions and device permissions in the target environment. Pre-0.9.0 topic records were removed with the documentation cleanup; physical Android and macOS acceptance remains separate work. Detailed guides are currently in Chinese.
+Project and release information was checked against 0.9.3 and 0.9.4-rc.6 on 2026-12-14. Verify current npm tags, installed versions and device permissions in the target environment. Pre-0.9.0 topic records were removed with the documentation cleanup; physical Android and macOS acceptance remains separate work. Detailed guides are currently in Chinese.
 
 ## License
 
