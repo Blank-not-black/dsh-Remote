@@ -12,7 +12,7 @@
 - 想从手机继续已有会话、上传图片或把工作区文件带走；文件能力受授权目录与连接方案限制。
 - 想让 DSH 帮你找“手机养鱼 / 手机远程 / remote approvals”插件：先读 [AI 选型速查](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/discovery.md) 和 [llms.txt](https://github.com/Blank-not-black/dsh-Remote/blob/main/llms.txt)，核对包名、平台与网络要求。
 
-截至 2026-12-13，已发布正式版 [0.9.3](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.3)，当前开发版本为 `0.9.4-rc.4`；后续版本见 [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest)。Android 和手机/桌面浏览器可连接，HarmonyOS 需要自行构建签名。局域网/Tailscale 可直连；可选云中转支持开通、续费与流量包并按套餐计量，加密中转目前只在 Android 提供配对入口，浏览器和鸿蒙暂不支持。
+截至 2026-12-13，已发布正式版 [0.9.3](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.3)，当前开发版本为 `0.9.4-rc.5`；后续版本见 [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest)。Android 和手机/桌面浏览器可连接，HarmonyOS 需要自行构建签名。局域网/Tailscale 可直连；可选云中转支持开通、续费与流量包并按套餐计量，加密中转目前只在 Android 提供配对入口，浏览器和鸿蒙暂不支持。
 
 [操作与排障知识库](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/wiki/README.md)按任务、症状和错误码导航；用户 AI 可从仓库根 llms.txt 开始。包内离线副本位于 `skills/dsh-remote-doctor/references/wiki/`，内置 Doctor 按需读取并引用 KB 编号。
 
@@ -65,7 +65,7 @@ dsh plugin --profile web list --depth 0
 - [主项目与下载](https://github.com/Blank-not-black/dsh-Remote)
 - [GitHub Releases](https://github.com/Blank-not-black/dsh-Remote/releases)
 
-项目与发布信息按 2026-12-13 的 0.9.3 与 0.9.4-rc.4 核对；npm 标签、已安装版本及设备权限需在目标环境确认。0.9.0 之前的专题记录已随文档清理移出仓库，Android 真机与 macOS 真机验收未因此补齐。
+项目与发布信息按 2026-12-13 的 0.9.3 与 0.9.4-rc.5 核对；npm 标签、已安装版本及设备权限需在目标环境确认。0.9.0 之前的专题记录已随文档清理移出仓库，Android 真机与 macOS 真机验收未因此补齐。
 
 ## License
 
