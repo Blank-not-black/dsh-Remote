@@ -484,7 +484,7 @@ export struct UiRow {
 // （15/600 ink + 34×34 关闭 icon）。内容由调用方用 BuilderParam 提供。
 // 高度自适应：heightMode 'max62' 上限 62%，'auto' 沿用 .sheet 的 72vh 上限；容器不写 height('100%')。
 // 显示/隐藏：调用方按条件挂载即可（isOpen 默认 true，也支持显式收起）；遮罩与容器各带 200ms 过渡。
-// 键盘避让沿用页面默认上抬，刻意不加 expandSafeArea(KEYBOARD)——它的语义是「不避让键盘」。
+// 浮层沿用所在页面的键盘避让模式，避免 expandSafeArea(KEYBOARD) 让内容伸入键盘区域。
 @Component
 export struct UiSheet {
   @StorageProp(PALETTE_KEY) private paletteId: string = '';

@@ -2,6 +2,7 @@ import { DiagnosticPanel } from '../components/DiagnosticPanel';
 import { diagnosticTask, DiagnosticStep, endpointKind } from '../services/Diagnostics';
 import { diagnosticJournal } from '../services/DiagnosticJournal';
 import { bundleManager, common } from '@kit.AbilityKit';
+import { KeyboardAvoidMode } from '@kit.ArkUI';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { picker } from '@kit.CoreFileKit';
@@ -778,6 +779,7 @@ struct Index {
   private cancelledSendTouch: boolean = false;
   private continuationSave: Promise<void> = Promise.resolve();
   private readonly composerInput: TextAreaController = new TextAreaController();
+  private previousKeyboardMode?: KeyboardAvoidMode;
   private voice?: VoiceDictation;
   private voiceTarget?: VoiceTarget;
   @State private showVoice: boolean = false;
@@ -5475,6 +5477,21 @@ struct Index {
       !this.activeSlash() && !this.draft.trimStart().startsWith('/');
   }
 
+  // OFFSET 只保证光标可见，输入框下方的发送和计划操作仍会被挡住。
+  // 在输入框获得焦点前启用 RESIZE，让消息列表随可用高度收缩。离开对话时还原窗口设置。
+  private enterComposerLayout(): void {
+    if (this.previousKeyboardMode !== undefined) return;
+    const ui = this.getUIContext();
+    this.previousKeyboardMode = ui.getKeyboardAvoidMode();
+    ui.setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+  }
+
+  private leaveComposerLayout(): void {
+    if (this.previousKeyboardMode === undefined) return;
+    this.getUIContext().setKeyboardAvoidMode(this.previousKeyboardMode);
+    this.previousKeyboardMode = undefined;
+  }
+
   private changeComposerSelection(start: number, end: number): void {
     if (this.referenceCaretTimer !== -1) return;
     this.referenceSelection = { start: start, end: end };
@@ -7990,6 +8007,8 @@ struct Index {
           }.width('100%').alignItems(VerticalAlign.Center)
           TextArea({ text: this.draft, controller: this.composerInput, placeholder: '给 DSH 发消息…' }).id('composer').width('100%')
             .constraintSize({ minHeight: 44, maxHeight: this.metrics().composerMaxHeight }).onChange(value => this.changeDraft(value))
+            .onAppear(() => this.enterComposerLayout())
+            .onDisAppear(() => this.leaveComposerLayout())
             .onTextSelectionChange((start, end) => this.changeComposerSelection(start, end))
             .fontSize(15)
             .backgroundColor(Color.Transparent)
@@ -8379,7 +8398,7 @@ struct Index {
     UiSheet({ viewId: 'voice_draft_page', title: '语音输入', heightMode: 'max62',
       closeControlId: 'close_voice_draft', maskLabel: '关闭语音输入', closeLabel: '关闭语音输入',
       onClose: () => this.closeVoice() }) {
-      // 键盘：页面默认采用上抬避让（KeyboardAvoidMode.OFFSET），贴底 sheet 会连遮罩一起被抬到键盘上方；
+      // 对话输入区存在时页面随键盘缩小，贴底 sheet 也要服从可用高度。
       // 内容再套一层 Scroll + 高度上限兜底。这里刻意不给容器加 expandSafeArea(KEYBOARD)——它的语义是
       // 「不避让键盘」，加了反而会让编辑框钻到键盘下面（docs/harmonyos-ui-parity.md §2.1/§4.5）。
       Scroll() {
