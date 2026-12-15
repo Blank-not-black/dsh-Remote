@@ -2,6 +2,7 @@
 // Opt-in host service integration; temporary profile only, no model invocation.
 const { test } = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), { spawn } = require('node:child_process'), { once } = require('node:events')
 const { createRealisticStack } = require('./fixtures/realistic-stack.cjs')
+const { pathToFileURL } = require('node:url')
 test('installed DSH registers and executes all three file tools with its real filesystem and working-directory services', { skip: !process.env.DSH_TEST_CLI_ROOT, timeout: 45000 }, async t => {
   const s = await createRealisticStack(), home = path.join(s.tmpRoot, 'dsh-fixture'), output = path.join(home, 'result.json')
   fs.mkdirSync(home); fs.writeFileSync(path.join(home, 'report.txt'), 'DSH real tool delivery')
@@ -13,7 +14,10 @@ test('installed DSH registers and executes all three file tools with its real fi
   fs.writeFileSync(fixture, `import {writeFileSync} from 'node:fs';export const inject=['tools','fs','workingDirectory','sessions'];export function apply(ctx){
     const run=async()=>{for(let i=0;i<100;i++){if(ctx.tools.get('remote_send_file'))break;await new Promise(r=>setTimeout(r,50))}
       const names=['remote_devices','remote_send_file','remote_file_status'],defs=names.map(name=>ctx.tools.get(name));if(defs.some(d=>!d))throw Error('Tool registration unavailable');
-      const session=ctx.sessions.create('remote-file-fixture',{meta:{cwd:${JSON.stringify(home)}}}),exec={agent:{session,ctx},callId:'real-host-call',signal:new AbortController().signal};
+      const { sessionFactory } = await import(${JSON.stringify(pathToFileURL(path.join(__dirname, 'fixtures/installed-session.mjs')).href)})
+      const createSession = await sessionFactory(ctx)
+      const session = await createSession('remote-file-fixture', {cwd:${JSON.stringify(home)}})
+      const exec={agent:{session,ctx},callId:'real-host-call',signal:new AbortController().signal};
       const devices=await defs[0].execute({},exec),sent=await defs[1].execute({path:'report.txt',device_id:${JSON.stringify(receiver.id)}},exec),receipt=JSON.parse(sent.details),status=await defs[2].execute({transfer_id:receipt.id},exec);
       writeFileSync(${JSON.stringify(output)},JSON.stringify({names,devices,sent,status}));};run().catch(error=>writeFileSync(${JSON.stringify(output)},JSON.stringify({error:String(error),stack:error.stack})));}`)
   fs.writeFileSync(patch, JSON.stringify([{ insert: [{ id: 'remote-file-plugin', name: path.join(__dirname, '../packages/plugin/index.mjs').replaceAll('\\', '/') }, { id: 'remote-file-probe', name: fixture.replaceAll('\\', '/') }] }]))

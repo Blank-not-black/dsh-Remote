@@ -113,22 +113,8 @@ import { join } from 'node:path'
 
 export const inject = ['sessions', 'attachments']
 export async function apply(ctx) {
-  // DSH 0.3 splits session data (sessionData) from the store (sessions): build
-  // the data, prepare the store-owned Session, then enter and announce it.
-  // 0.2.x keeps the single synchronous ctx.sessions.create entry point, and
-  // sessionData only mounts after this fixture, so wait for it explicitly.
-  const storeSplit = typeof ctx.sessions.create !== 'function'
-  const sessionDataContext = storeSplit
-    ? await new Promise(resolve => ctx.inject(['sessionData'], injected => resolve(injected)))
-    : null
-  async function createSession(id, meta) {
-    if (!storeSplit) return ctx.sessions.create(id, { meta })
-    const data = await sessionDataContext.sessionData.create(id, meta)
-    const session = ctx.sessions.prepare(data, { mode: 'create' })
-    ctx.effect(() => ctx.sessions.enter(session))
-    ctx.sessions.announce(session)
-    return session
-  }
+  const { sessionFactory } = await import(${JSON.stringify(pathToFileURL(path.join(__dirname, 'fixtures/installed-session.mjs')).href)})
+  const createSession = await sessionFactory(ctx)
   const parent = await createSession('compat-parent', { cwd: ${JSON.stringify(home)} })
   parent.append('turn/start', { turn: 0 })
   parent.append('user/message', { id: 'fixture-user', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Fixture question' }] }, { surfaceOp: 'append' })
