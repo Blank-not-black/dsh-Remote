@@ -43,6 +43,12 @@ if (!dry) {
 const writeJson = (file, data) => writeFileSync(file, JSON.stringify(data, null, 2) + '\n')
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'))
 
+// Fail before changing release metadata if this tag needs a missing or modified preview.
+if (!dry) {
+  const { harmonyPreview } = await import('./harmonyos-preview.mjs')
+  harmonyPreview(root, 'v' + version)
+}
+
 // 1) 版本号
 const rootPkg = readJson(join(root, 'package.json'))
 const old = rootPkg.version

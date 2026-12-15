@@ -83,7 +83,7 @@ npm run release <version>
 
 CI 先等待 Windows 文件专项门禁；随后 Node 22/JDK 21 环境执行安装、插件同步一致性、Android 构建、本地 publish 和 Windows/Linux 二进制构建，并上传本次构建的公共资产。macOS 任务复用 `macos-build.yml`：在 Apple Silicon runner 上先执行全量 `npm run check`，再下载相同 APK 与版本元数据、构建 arm64 网关，完成 ad-hoc 签名、验签和隔离启动/静态资源/关闭冒烟。所有平台成功后，发布任务汇总资产、同步插件，再执行独立插件仓库同步、SHA256SUMS、GitHub Release 和 npm 发布；macOS 失败会阻止发布。本地全量门禁仍不能省略，CI 不替代用户真机与完整 DSH 集成验收。独立仓库同步位于 Release 上传之前，失败可能阻塞后续步骤；npm 在资产上传后执行，npm 失败不撤销已上传资产。
 
-主发布工作流资产为 `dsh-remote.apk`、`dsh-remote-linux-x64`、`dsh-remote-win-x64.exe`、`dsh-remote-macos-arm64` 和 `SHA256SUMS.txt`。macOS 目前仅 Apple Silicon，产物未做 Apple 公证；首次运行见[安装指南](getting-started.md#独立网关)。`macos-preview.yml` 保留手动预览入口，复用相同的 macOS 构建与验证步骤，发布到独立预览 tag。Intel Mac 可使用 npm 插件或 Node.js 源码方式；HAP 不在此流程内。工作流修改需要提交、推送后才在线生效。
+主发布工作流资产为 `dsh-remote.apk`、`dsh-remote-linux-x64`、`dsh-remote-win-x64.exe`、`dsh-remote-macos-arm64` 和 `SHA256SUMS.txt`。macOS 目前仅 Apple Silicon，产物未做 Apple 公证；首次运行见[安装指南](getting-started.md#独立网关)。`macos-preview.yml` 保留手动预览入口，复用相同的 macOS 构建与验证步骤，发布到独立预览 tag。Intel Mac 可使用 npm 插件或 Node.js 源码方式；鸿蒙预览附件见下节。工作流修改需要提交、推送后才在线生效。
 
 RC 标记为 prerelease，npm 用 `next`；稳定版用 `latest`。若精确 npm 版本已存在，CI 跳过发布，这不自动证明 dist-tag 正确。
 
@@ -92,6 +92,15 @@ RC 标记为 prerelease，npm 用 `next`；稳定版用 `latest`。若精确 npm
 用户指定移除过时的 npm `next` 时，将 `RETIRED_NEXT_VERSION` 设为待移除的精确版本。CI 发布成功后再次确保目标版本绑定到所选通道，仅在 `latest` 发布且当前 `next` 仍指向该精确版本时移除 `next`；若已指向其他版本则保留。完成后清除这次临时退休版本变量，保留用户明确要求的 `RELEASE_CHANNEL` 状态。此操作不撤销历史 npm 包版本。
 
 `public/build.json` 的构建标识以源码内容计算，文本统一为 LF、路径统一为 `/` 后排序，保证 Windows 本机构建与 Linux CI 的插件同步检查一致。
+
+## v0.9.4 鸿蒙开发预览附件
+
+仅主项目正式标签 `v0.9.4` 附带 `dsh-remote-harmonyos-0.6.27-rc.1-unsigned.hap`。附件来自本地 DevEco release 构建，独立版本 `0.6.27-rc.1`（6270）。CI 只核验和分发这份未签名 HAP。普通真机不能直接安装，开发者可参考[自构建与签名](harmonyos-self-build.md)。
+
+1. 用 `scripts/check-harmonyos-hap.ps1 -AllowUnsigned` 核对签名状态为 `unsigned`、包名、版本和 API。已验收产物的 SHA-256 固定在 `scripts/harmonyos-preview.mjs`。重构建的文件即使同版也需重新核验。
+2. 在发布工作树把已核验文件放到 `release-assets/v0.9.4/dsh-remote-harmonyos-0.6.27-rc.1-unsigned.hap`。将此文件列入发布前的完整变更清单，获准后随正式发布提交进标签。不要带入开发者证书、APP 或其他构建目录。
+3. 本地正式发布在改版本前检查附件，CI 在独立仓库同步前复核。缺文件或摘要不符均停止。核对 GitHub 与 Gitee 的附件、Release 说明和 `SHA256SUMS.txt`。其他标签不带此附件。
+4. 不将预览包写入 `public/update.json` 的 `harmonyos` 对象，也不打入 npm 插件。发布签名版按鸿蒙独立版本和分发渠道另行处理。
 
 ## 发布后独立核验
 

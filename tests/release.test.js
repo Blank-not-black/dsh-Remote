@@ -26,6 +26,26 @@ test('standalone and npm distributions include every relative module imported by
   assert.ok(visited.size > 1, 'the check traverses plugin module imports')
 })
 
+test('the unsigned HarmonyOS preview is confined to v0.9.4 and must match the verified build', async t => {
+  const { harmonyPreview } = await import('../scripts/harmonyos-preview.mjs')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-preview-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  for (const tag of ['v0.9.4-rc.7', 'v0.9.5', 'harmonyos-v0.6.27-rc.1']) {
+    assert.equal(harmonyPreview(root, tag), null)
+  }
+  assert.throws(() => harmonyPreview(root, 'v0.9.4'), /未签名鸿蒙预览包/)
+  const file = path.join(root, 'release-assets/v0.9.4/dsh-remote-harmonyos-0.6.27-rc.1-unsigned.hap')
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, 'other build')
+  assert.throws(() => harmonyPreview(root, 'v0.9.4'), /SHA-256/)
+  const repo = path.join(__dirname, '..')
+  if (fs.existsSync(path.join(repo, path.relative(root, file)))) {
+    const preview = harmonyPreview(repo, 'v0.9.4')
+    assert.equal(preview.name, path.basename(file))
+    assert.match(preview.note, /普通真机无法直接安装/)
+  }
+})
+
 test('RC dry run synchronizes versions while CI-only release preserves existing APK metadata', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-release-'))
   try {
@@ -70,7 +90,7 @@ test('repository release metadata can upgrade local 0.8.4 RC11 without relabelin
   for (const key of Object.keys(env)) if (/^(?:https?|all|no)_proxy$/i.test(key)) delete env[key]
   try {
     for (const dir of ['scripts', 'public', 'packages/plugin']) fs.mkdirSync(path.join(root, dir), { recursive: true })
-    for (const file of ['release.mjs', 'android-version.mjs']) fs.copyFileSync(path.join(source, 'scripts', file), path.join(root, 'scripts', file))
+    for (const file of ['release.mjs', 'android-version.mjs', 'harmonyos-preview.mjs']) fs.copyFileSync(path.join(source, 'scripts', file), path.join(root, 'scripts', file))
     for (const file of ['package.json', 'package-lock.json', 'packages/plugin/package.json', 'public/update.json']) fs.copyFileSync(path.join(source, file), path.join(root, file))
     const update = fs.readFileSync(path.join(root, 'public/update.json'), 'utf8')
     const result = spawnSync(process.execPath, ['scripts/release.mjs', '0.8.4', '--dry-run', '--no-build'], { cwd: root, env, encoding: 'utf8', windowsHide: true })
@@ -100,7 +120,7 @@ test('release rejects development branches and detached HEAD before changing fil
   }
   try {
     fs.mkdirSync(path.join(root, 'scripts'))
-    for (const file of ['release.mjs', 'android-version.mjs']) {
+    for (const file of ['release.mjs', 'android-version.mjs', 'harmonyos-preview.mjs']) {
       fs.copyFileSync(path.join(__dirname, '../scripts', file), path.join(root, 'scripts', file))
     }
     // Exhaustion stops an accepted main release before it can write or build.
@@ -121,6 +141,10 @@ test('release rejects development branches and detached HEAD before changing fil
     assert.notEqual(detached.status, 0)
     assert.match(detached.stderr, /发布只能从 main/)
     git('switch', 'main')
+    const missing = spawnSync(process.execPath, ['scripts/release.mjs', '0.9.4', '--no-build'], { cwd: root, env, encoding: 'utf8', windowsHide: true })
+    assert.notEqual(missing.status, 0)
+    assert.match(missing.stderr, /未签名鸿蒙预览包/)
+    assert.equal(fs.readFileSync(path.join(root, 'package.json'), 'utf8'), before)
     const main = spawnSync(process.execPath, ['scripts/release.mjs', '0.8.1', '--no-build'], { cwd: root, env, encoding: 'utf8', windowsHide: true })
     assert.notEqual(main.status, 0)
     assert.match(main.stderr, /androidVersionCode/)

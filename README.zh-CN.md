@@ -106,10 +106,10 @@ dsh plugin --profile web list --depth 0
 | Windows x64 | `dsh-remote-win-x64.exe`，免 Node 网关 |
 | Linux x64 | `dsh-remote-linux-x64`，免 Node 网关，需执行权限 |
 | 浏览器 | 连接网关，使用手机/桌面 WebUI |
-| HarmonyOS | ArkTS/ArkUI 源码，需[自行构建与签名](docs/harmonyos-self-build.md)，当前发布流程不提供 HAP |
+| HarmonyOS | 0.9.4 计划附带重写版未签名 HAP，供开发模拟器体验。普通真机需[自行构建与签名](docs/harmonyos-self-build.md) |
 | macOS Apple Silicon | Release 提供 `dsh-remote-macos-arm64`，ad-hoc 签名、未做 Apple 公证。Intel 使用插件或源码，见[安装指南](docs/getting-started.md#独立网关) |
 
-本页发布信息按 **2026-12-14 的 0.9.3 与 0.9.4-rc.7** 核对；0.9.0 之前的旧验收记录已随文档清理移出仓库。HarmonyOS manifest 仍为 **0.6.26**，不套用 Android/Web 版本号。Android 真机配对、切网、熄屏与覆盖升级，以及 macOS 真机验收仍需分别验证；已发布不等于这些验收均已完成。
+本页发布信息按 **2026-12-14 的 0.9.3 与 0.9.4-rc.7** 核对；0.9.0 之前的旧验收记录已随文档清理移出仓库。鸿蒙重写版为 **0.6.27-rc.1**，旧工程为 **0.6.26**，版本独立于 Android/Web。Android 真机配对、切网、熄屏与覆盖升级，以及 macOS 真机验收仍需分别验证；已发布不等于这些验收均已完成。
 
 Windows Desktop 启动/重启属实验能力，需要经过验证的实例与启动配置；网关必须在线。管理页可选择「登录后自动运行网关」（默认关闭，仅 Windows），使未打开 DSH 时仍能连接已配置的中转；不注册系统服务，需完成 Windows 登录。后台、恢复与文件授权边界见[配置参考](docs/configuration.md)。
 

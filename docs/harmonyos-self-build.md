@@ -8,6 +8,10 @@
 
 根 `npm run release` 与当前 GitHub release workflow 只处理现有发布产物。鸿蒙版本来自工程 manifest，侧载产物为 HAP。用 DevEco 构建后，可运行仓库的 HAP 检查脚本。
 
+### 0.9.4 附带的开发预览包
+
+`dsh-remote-harmonyos-0.6.27-rc.1-unsigned.hap` 来自 `harmonyos-next/`，适用于开发模拟器。包名与旧版相同，建议用空白模拟器体验，避免覆盖已有数据。普通真机需要匹配应用身份与设备的签名。预览附件不参与应用内更新。详见[发布流程](release.md)。
+
 ## 准备环境
 
 1. 安装支持工程目标 SDK 的 DevEco Studio 与官方 SDK/Node/Hvigor 工具链。
@@ -67,7 +71,7 @@ Windows 上可用 PowerShell 7 执行仓库的 HAP 检查脚本。它输出包�
 
 发布并验收签名 HAP 后，可以在 `public/update.json` 写入独立的 `harmonyos` 对象。使用 HAP manifest 中的 `version`、`versionCode` 和 `bundleName`，并填入兼容系统 API `minApi`。将 `hapUrl` 指向项目 GitHub Release 上同版本的 HAP 资产。标签可用 `v<version>` 或 `harmonyos-v<version>`。可附加 `sha256` 和 `notes`。
 
-Android 发布脚本会保留已有的 `harmonyos` 对象。客户端只打开对应项目发布页，下载和覆盖安装由用户完成。按正常静态资源同步流程分发清单，公开发布和签名仍需单独授权。
+Android 发布脚本会保留已有的 `harmonyos` 对象。重写版仅在清单适用且有 SHA-256 时提供下载，校验后由系统文件选择器保存。未签名附件会被拒绝，覆盖安装仍需用户完成。按正常静态资源同步流程分发清单，公开发布和签名仍需单独授权。
 
 ### 覆盖旧版
 

@@ -49,6 +49,7 @@ test('HarmonyOS rejects incompatible, wrong-bundle and unverified release offers
   for (const assetPath of [
     '/download/harmonyos-v0.6.27/dsh-remote.apk',
     '/download/harmonyos-v0.6.27/entry-default-unsigned.hap',
+    '/download/harmonyos-v0.6.27/dsh-remote-harmonyos-0.6.27-rc.1-unsigned.hap',
     '/download/harmonyos-v0.6.28/dsh-remote.hap',
     '/download/harmonyos-v0.6.27/%2e%2e.hap',
     '/download/harmonyos-v0.6.27/dsh-remote.hap?redirect=elsewhere',

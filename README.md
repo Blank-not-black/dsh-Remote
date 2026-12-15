@@ -104,10 +104,10 @@ Captured on 2026-12-07 from the **0.9.3-rc.1** WebUI with the repository's isola
 | Windows x64 | `dsh-remote-win-x64.exe`, no separate Node installation |
 | Linux x64 | `dsh-remote-linux-x64`, grant executable permission |
 | Browser | Connect to the gateway for mobile/desktop WebUI |
-| HarmonyOS | ArkTS/ArkUI source; [build and sign yourself](docs/harmonyos-self-build.md); current release CI does not build HAPs |
+| HarmonyOS | An unsigned HAP of the rewrite is planned for 0.9.4 for use in a development emulator. For physical devices, [build and sign the app](docs/harmonyos-self-build.md). |
 | macOS Apple Silicon | Release builds include `dsh-remote-macos-arm64`, ad-hoc signed without Apple notarization. Intel uses the plugin or source; see [installation](docs/getting-started.md#独立网关) |
 
-Release information on this page was checked against **0.9.3 and 0.9.4-rc.7 on 2026-12-14**. Older reports retained their original version labels before the pre-0.9.0 documentation cleanup. HarmonyOS still declares **0.6.26**, independently of Android/Web. Physical Android pairing, network changes, screen-off behavior and upgrade acceptance, plus macOS device acceptance, remain separate validation work.
+Release information on this page was checked against **0.9.3 and 0.9.4-rc.7 on 2026-12-14**. Older reports retained their original version labels before the pre-0.9.0 documentation cleanup. The HarmonyOS rewrite is **0.6.27-rc.1**. The previous project remains at **0.6.26**. Both use independent versioning. Physical Android pairing, network changes, screen-off behavior and upgrade acceptance, plus macOS device acceptance, remain separate validation work.
 
 Windows Desktop start/restart is experimental and requires a verified instance and trusted launch configuration. The gateway must stay online. An optional Windows login-start task for the gateway is available in the admin page and is off by default; it does not install a system service. See [configuration and limits](docs/configuration.md).
 
