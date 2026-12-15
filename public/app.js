@@ -970,7 +970,7 @@ function dshReachable() {
   return connectionSnapshot().links.dsh.state === 'ok'
 }
 
-async function selectFastestServer({ silent = false, reconnect = true } = {}) {
+async function selectFastestServer({ silent = false, reconnect = true, pairedUrls } = {}) {
   const request = selectFastestServer.request = (selectFastestServer.request || 0) + 1
   const connection = captureConnection(), group = state.activeGroup
   const policy = JSON.stringify([state.autoSelect[group], state.groupActive[group], state.servers])
@@ -978,7 +978,9 @@ async function selectFastestServer({ silent = false, reconnect = true } = {}) {
   state.selectingServer = true
   try {
     if (!silent) toast(t('speed.testing'))
-    const candidates = serverCandidates()
+    // A new pairing must not switch to an unrelated saved host or the browser origin.
+    const candidates = serverCandidates().filter(server => !pairedUrls ||
+      (pairedUrls.includes(server.url) && serverToken(server) === connection.token))
     let chosen = ''
     let chosenToken = state.token
     let best = null
@@ -988,9 +990,10 @@ async function selectFastestServer({ silent = false, reconnect = true } = {}) {
       const measured = await Promise.all(candidates.map(async server => [server, await pingServer(server.url, server.token)]))
       if (!valid()) return null
       for (const [server, latency] of measured) state.serverLatency[serverKey(server)] = latency
-      best = candidates
-        .filter(server => Number.isFinite(state.serverLatency[serverKey(server)]))
-        .sort((a, b) => state.serverLatency[serverKey(a)] - state.serverLatency[serverKey(b)])[0] || null
+      const reachable = candidates.filter(server => Number.isFinite(state.serverLatency[serverKey(server)]))
+      // Respect the address explicitly placed first by the host during pairing.
+      best = (pairedUrls && reachable.find(server => server.url === pairedUrls[0])) ||
+        reachable.sort((a, b) => state.serverLatency[serverKey(a)] - state.serverLatency[serverKey(b)])[0] || null
       const sameOrigin = !CAP?.isNativePlatform?.() && best?.url === location.origin
       chosen = best ? (sameOrigin && best.origin ? '' : best.url) : (state.server || '')
       chosenToken = best ? serverToken(best) : state.token
@@ -8692,13 +8695,13 @@ function applyPairUrl(url, options = {}) {
     LS.set('token', tok)
     for (let i = servers.length - 1; i >= 0; i--) {
       const server = servers[i]
-      if (!state.servers.some(s => s.url === server && normalizedServerToken(s.token) === tok)) {
+      if (!state.servers.some(s => s.group === state.activeGroup && s.url === server && normalizedServerToken(s.token) === tok)) {
         state.servers.unshift({ id: newServerId(), url: server, note: '', group: state.activeGroup, token: tok })
       }
     }
     // Pairing carries one credential for every address it lists.
     syncGroupToken(state.activeGroup, tok)
-    const first = state.servers.find(s => s.url === servers[0] && normalizedServerToken(s.token) === tok)
+    const first = state.servers.find(s => s.group === state.activeGroup && s.url === servers[0] && normalizedServerToken(s.token) === tok)
     if (!first) return false
     if (previousServer !== first.url || previousToken !== tok) resetFsForServer()
     state.server = first.url
@@ -8709,6 +8712,10 @@ function applyPairUrl(url, options = {}) {
     renderServers()
     $('token-desc').textContent = t('token.savedScan')
     syncBgConfig()
+    // A live scan, gallery scan or deep link can arrive after boot/resume selection already ran.
+    if (servers.length > 1 && state.autoSelect?.[state.activeGroup] !== false) {
+      void selectFastestServer({ silent: true, pairedUrls: servers })
+    }
     const setupId = u.searchParams.get('relaySetup')
     if (!globalThis.DSH_REMOTE_E2EE_DISABLED && /^[a-f0-9]{32}$/.test(setupId || '') && window.NativeE2ee?.configure) {
       relaySetup = { id: setupId, token: tok, servers }
@@ -9023,15 +9030,20 @@ async function scanPair(source) {
 function bindNativeLinks() {
   if (!CAP?.isNativePlatform?.()) return
   try {
-    CAP.Plugins?.App?.addListener?.('appUrlOpen', (data) => {
-      if (data?.url && applyPairUrl(data.url, { confirmExisting: true })) {
-        toast(t('scan.pairedLink'), 'ok')
-        openStreams()
-        refreshAll()
-      }
+    const connect = data => {
+      if (!data?.url || !applyPairUrl(data.url, { confirmExisting: true })) return
+      toast(t('scan.pairedLink'), 'ok')
+      openStreams()
+      void refreshAll()
+    }
+    let receivedLink = false
+    CAP.Plugins?.App?.addListener?.('appUrlOpen', data => {
+      receivedLink = true
+      connect(data)
     })
-    CAP.Plugins?.App?.getLaunchUrl?.().then((data) => {
-      if (data?.url) applyPairUrl(data.url, { confirmExisting: true })
+    const startup = captureConnection()
+    CAP.Plugins?.App?.getLaunchUrl?.().then(data => {
+      if (!receivedLink && startup.valid()) connect(data)
     }).catch(() => {})
   } catch {}
 }
