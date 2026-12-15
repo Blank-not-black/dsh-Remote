@@ -7,7 +7,7 @@
 // `capabilities.chatFileUploadMaxBytes` / `capabilities.filePageUploadMaxBytes`;
 // `relay/basic-policy.cjs` BASIC_UPLOAD_BYTES and `basicUploadRequest`.
 
-/** `relay/basic-policy.cjs` BASIC_UPLOAD_BYTES: the monthly basic relay caps every upload at 5 MB. */
+/** `relay/basic-policy.cjs` BASIC_UPLOAD_BYTES: chat attachment limit and legacy file limit. */
 export const BASIC_UPLOAD_BYTES = 5_000_000;
 /** `gateway.js` CHAT_FILE_LIMIT: the host rejects `size >= CHAT_FILE_LIMIT` for chat attachments. */
 export const CHAT_FILE_LIMIT_BYTES = 30_000_000;
@@ -71,6 +71,7 @@ export function chatFileRejection(size: number, limit: number): string {
 export function filePageRejection(size: number, limit: number): string {
   if (!Number.isSafeInteger(size) || size < 0) return '无法读取所选文件的大小。';
   if (size <= limit) return '';
+  if (limit === 10_000_000) return '基础中转的文件页上传每个最多 10 MB。';
   if (limit === BASIC_UPLOAD_BYTES) return '基础中转的文件页上传每个最多 5 MB。';
   return '文件超过主机允许的上传大小（最多 ' + limitText(limit) + '）。';
 }
@@ -156,7 +157,7 @@ export function uploadErrorText(status: number, code: string = '', message: stri
     return NOT_ALLOWED;
   }
   if (status === 413) {
-    if (name === 'BASIC_UPLOAD_TOO_LARGE') return '基础中转的文件页上传每个最多 5 MB。';
+    if (name === 'BASIC_UPLOAD_TOO_LARGE') return '超出基础中转的文件大小限制。新版文件页每个最多 10 MB，旧版最多 5 MB。';
     if (name === 'BASIC_CHAT_UPLOAD_TOO_LARGE') return '基础中转的对话附件每个最多 5 MB。';
     if (name === 'chat-file-too-large') return '每个聊天附件须小于 30 MB。';
     if (name === 'invalid-chat-file-chunk') return '主机拒绝了不符合分片规则的附件片段，请重试。';

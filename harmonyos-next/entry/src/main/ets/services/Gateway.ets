@@ -846,7 +846,7 @@ export class Gateway {
   }
 
   async fileSnapshot(path: string): Promise<FileSnapshot> {
-    const response = await this.exchange('/fs/file?path=' + encodeURIComponent(path),
+    const response = await this.exchange('/fs/file?path=' + encodeURIComponent(path) + '&download=1',
       { method: http.RequestMethod.HEAD, readTimeout: 12000 });
     const length = responseHeader(response.header, 'content-length');
     const size = Number(length);
@@ -858,7 +858,7 @@ export class Gateway {
   }
 
   async fileRange(path: string, snapshot: FileSnapshot, start: number, end: number): Promise<ArrayBuffer> {
-    const response = await this.exchange('/fs/file?path=' + encodeURIComponent(path),
+    const response = await this.exchange('/fs/file?path=' + encodeURIComponent(path) + '&download=1',
       { method: http.RequestMethod.GET, expectDataType: http.HttpDataType.ARRAY_BUFFER, readTimeout: 30000,
         maxLimit: Math.max(65536, end - start + 1) }, true, { start: start, end: end, snapshot: snapshot });
     const range = responseHeader(response.header, 'content-range');

@@ -121,6 +121,8 @@ modern 模式建立 `session/follow` 时跳过 `origin === 'subagent'` 的会话
 
 ### 文件安全
 
+基础档显式下载按完整文件大小限制，网关在计算 Range 之前检查文件大小。公网 broker 和加密端点分别检查响应长度及分段总长。超过 10 MB 返回 413，文件额度耗尽返回 429。文件数据使用与上传相同的预留额度规则。部署时需同时更新 broker 的 basic-policy.cjs、broker.cjs 和门户说明，以及网关内嵌的中转代码。
+
 `fsResolve()` 先做词法根目录检查，再对已存在路径做 realpath 检查；拒绝 `..`、绝对路径逃逸和符号链接逃逸。上传先写临时 part，完成后校验 SHA-256，再原子落位。
 
 允许根判断使用 `path.relative()` 语义，Windows 下按大小写不敏感处理，因此支持盘符根、普通盘符目录和 UNC share，同时仍拒绝跨盘符/跨 share。`/fs/list` 把规范化完整条目路径和允许根返回给客户端；Windows 默认包含当前用户目录与启动时可用的非 C 盘根；默认模式拒绝通过 workspace/junction 扩大到 C 盘其他区域。显式配置模式仍兼容已校验的 DSH 工作区。

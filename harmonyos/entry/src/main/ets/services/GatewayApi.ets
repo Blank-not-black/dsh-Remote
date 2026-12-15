@@ -171,7 +171,7 @@ export class GatewayApi {
         readTimeout: 60000,
         expectDataType: http.HttpDataType.ARRAY_BUFFER
       }
-      const resp = await req.request(GatewayApi.normalized(base) + '/fs/file?path=' + encodeURIComponent(path), options)
+      const resp = await req.request(GatewayApi.normalized(base) + '/fs/file?path=' + encodeURIComponent(path) + '&download=1', options)
       if (resp.responseCode === 401) {
         throw new Error('AUTH')
       }

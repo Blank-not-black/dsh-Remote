@@ -205,6 +205,8 @@ generated Remote 的 `api-session/activity(sessionId, updatedAt)` 统一转换�
 
 ## 6. 版本与能力
 
+基础月度中转的 `/health.capabilities` 分别提供 `chatFileUploadMaxBytes`（5,000,000）、`filePageUploadMaxBytes` 和 `filePageDownloadMaxBytes`（各 10,000,000）。下载字段为 null 或缺失时，客户端不推断基础档限制。文件页下载用 `GET|HEAD /fs/file?path=…&download=1`，图片预览继续使用原请求。续传带 Range、If-Range，客户端核对 ETag 和 Content-Range。
+
 `/health` 的 `protocol.version` 和 `capabilities` 是能力协商入口。新增能力应：
 
 1. 增加能力字段并保持旧端回退；
