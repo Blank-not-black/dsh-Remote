@@ -109,7 +109,7 @@ test(`插件自启：${listenHost} 上游认证、HTTP 和 WS 使用回环地址
 
   let route = null
   const disposers = []
-  const dshCookie = 'dsh-browser-plugin-test=authenticated'
+  let dshCookie = 'dsh-browser-plugin-test=authenticated'
   const authBases = []
   let loginAttempts = 0
   const lateAuth = listenHost === '::'
@@ -228,6 +228,8 @@ test(`插件自启：${listenHost} 上游认证、HTTP 和 WS 使用回环地址
   const dshBase = `http://${connectHost === '::1' ? '[::1]' : connectHost}:${ctx.webServer.port}`
   const gatewayBase = `http://127.0.0.1:${gatewayPort}`
 
+  // Drive the actual watchdog in the isolated copy without waiting a minute.
+  fs.appendFileSync(path.join(pluginDir, 'index.mjs'), '\nexport { checkGatewayWatchdog }\n')
   const plugin = await import(pathToFileURL(path.join(pluginDir, 'index.mjs')).href + `?autostart=${Date.now()}`)
   plugin.apply(ctx)
 
@@ -262,6 +264,22 @@ test(`插件自启：${listenHost} 上游认证、HTTP 和 WS 使用回环地址
   assert.equal(fs.readFileSync(cookieFile, 'utf8').trim(), dshCookie)
   // Windows reports synthesized POSIX mode bits; chmod does not set its ACL.
   if (process.platform !== 'win32') assert.equal(fs.statSync(cookieFile).mode & 0o777, 0o600)
+  if (lateAuth) {
+    const fresh = async () => (await fetch(gatewayBase + '/health?probe=fresh')).json()
+    const before = loginAttempts
+    await plugin.checkGatewayWatchdog(ctx)
+    assert.equal(loginAttempts, before, 'a healthy host needs no exchange')
+    dshCookie = 'dsh-browser-plugin-test=renewed'
+    assert.equal((await fresh()).upstreamStatus, 401)
+    await plugin.checkGatewayWatchdog({ ...ctx })
+    assert.equal(loginAttempts, before, 'ignore stale plugin contexts')
+    await plugin.checkGatewayWatchdog(ctx)
+    assert.equal(loginAttempts, before + 1)
+    assert.equal(fs.readFileSync(cookieFile, 'utf8').trim(), dshCookie)
+    const recovered = await fresh()
+    assert.equal(recovered.upstreamOk, true)
+    assert.equal(recovered.pid, health.pid, 'renew authentication without restarting the gateway')
+  }
   await waitFor(() => {
     try {
       return fs.readFileSync(path.join(configDir, 'gateway.enabled'), 'utf8').trim() === 'on'
