@@ -5831,6 +5831,7 @@ function fsPreviewExtension(name) {
   return dot >= 0 ? lower.slice(dot) : ''
 }
 function fsCanPreview(name, size) {
+  if (activeGatewayHealth({ allowStale: true })?.capabilities?.filePageDownloadMaxBytes) return false
   return Number(size) <= 1024 * 1024 && FS_PREVIEW_EXTENSIONS.has(fsPreviewExtension(name))
 }
 function openWorkspaceFiles(workspaceId) {
@@ -6105,6 +6106,8 @@ function fsOpenEntry(name, type, size = 0) {
   const p = fsJoin(state.fs.path, name)
   if (type === 'dir') return loadFs(p)
   if (fsCanPreview(name, size)) return openFsPreview(p, name)
+  const limit = activeGatewayHealth({ allowStale: true })?.capabilities?.filePageDownloadMaxBytes
+  if (limit && size > limit) return toast(t('fs.basicUploadLimit'), 'err')
   downloadFsFile(name)
 }
 
@@ -6114,11 +6117,13 @@ function downloadFsFile(name) {
 }
 
 function downloadFsPath(p, name) {
-  const url = fsApiUrl('/file', { path: p })
+  const url = fsApiUrl('/file', { path: p, download: '1' })
   if (CAP?.isNativePlatform?.()) {
     if (window.NativeFile?.downloadToDownloads) {
       try {
-        window.NativeFile.downloadToDownloads(url, name, state.token)
+        const id = window.NativeFile.downloadToDownloads(url, name, state.token)
+        if (!id) return
+        if (window.NativeFile.getFileDownloadStatus) watchFsDownload(id, captureConnection())
         toast(t('fs.downloadStarted'), 'ok')
       } catch (e) {
         toast(t('fs.downloadFailed', { msg: e?.message || '' }), 'err')
@@ -6137,6 +6142,19 @@ function downloadFsPath(p, name) {
   document.body.appendChild(a)
   a.click()
   a.remove()
+}
+
+function watchFsDownload(id, connection) {
+  const tick = () => {
+    if (!connection.valid()) return
+    try {
+      const result = JSON.parse(window.NativeFile.getFileDownloadStatus(id))
+      if (result.phase === 'error') toast(t('fs.downloadFailed', { msg: result.error || '' }), 'err')
+      else if (result.phase === 'complete') toast(t('fs.downloadComplete'), 'ok')
+      else if (['downloading', 'paused'].includes(result.phase)) setTimeout(tick, 2000)
+    } catch {}
+  }
+  setTimeout(tick, 1500)
 }
 
 async function openFsPreview(pathValue, name) {
@@ -6221,6 +6239,7 @@ function pauseFsUpload() {
     return
   }
   up.pauseRequested = true
+  up.wakeRetry?.()
   try { up.xhr?.abort() } catch {}
 }
 
@@ -6275,7 +6294,7 @@ async function uploadFsFile(file) {
     try { file = await window.DshChatFiles?.compressImage(original, limit) }
     finally { if (state.fs.preparing === batch) state.fs.preparing = null }
     if (!connection.valid() || path !== state.fs.path || state.fs.upload?.active) return
-    if (!file) { toast(limit === 5_000_000 ? t('fs.basicUploadLimit') : t('fs.uploadSizeLimit', { size: fmtSize(limit) }), 'err'); return }
+    if (!file) { toast(limit === 10_000_000 ? t('fs.basicUploadLimit') : t('fs.uploadSizeLimit', { size: fmtSize(limit) }), 'err'); return }
     toast(window.DshChatFiles.compressedLabel(original, file), 'ok')
   }
 
@@ -6304,6 +6323,41 @@ async function uploadFsFile(file) {
 }
 
 async function runFsUpload(up) {
+  if (!up?.file || up.active || up.cancelled) return
+  for (let attempt = 0; attempt <= 3; attempt++) {
+    if (!await tryFsUpload(up, attempt)) return
+    if (!up.connection.valid() || up.cancelled || state.fs.upload !== up) return
+    up.active = true
+    setFsProgressText(t('fs.reconnecting', { count: attempt + 1 }))
+    await new Promise(resolve => {
+      const signal = up.controller.signal
+      const wake = () => {
+        clearTimeout(timer)
+        window.removeEventListener?.('online', wake)
+        window.removeEventListener?.('dshremote:resume', wake)
+        signal.removeEventListener('abort', wake)
+        up.wakeRetry = null
+        resolve()
+      }
+      const timer = setTimeout(wake, 1000 * 2 ** attempt)
+      up.wakeRetry = wake
+      window.addEventListener?.('online', wake)
+      window.addEventListener?.('dshremote:resume', wake)
+      signal.addEventListener('abort', wake, { once: true })
+    })
+    up.active = false
+    if (!up.connection.valid() || up.cancelled || state.fs.upload !== up) return
+    if (up.pauseRequested) {
+      up.paused = true
+      setFsButtons(true, true)
+      setFsProgressText(t('fs.pausedPct', { pct: Math.round(up.offset / Math.max(1, up.size) * 100) }))
+      return
+    }
+    // Each retry re-probes and hashes the acknowledged prefix before sending more data.
+  }
+}
+
+async function tryFsUpload(up, attempt) {
   if (!up || !up.file || up.active) return
   const connection = up.connection ||= captureConnection()
   const valid = () => connection.valid() && state.fs.upload === up && !up.cancelled
@@ -6315,12 +6369,14 @@ async function runFsUpload(up) {
   up.pauseRequested = false
   setFsButtons(true, false)
 
+  const transient = message => Object.assign(new Error(message), { retryable: true })
+  const retryStatus = status => [408, 502, 503, 504].includes(status)
   const uploadChunk = (params, blob) => new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     up.xhr = xhr
     xhr.open('POST', fsApiUrl('/upload', params))
     xhr.timeout = window.DshNetwork?.profile().weak ? 180000 : 90000
-    xhr.ontimeout = () => { if (up.xhr === xhr) up.xhr = null; reject(new Error('上传等待超时，可查询进度后继续')) }
+    xhr.ontimeout = () => { if (up.xhr === xhr) up.xhr = null; reject(transient('上传等待超时，可查询进度后继续')) }
     xhr.setRequestHeader('authorization', 'Bearer ' + state.token)
     xhr.setRequestHeader('x-dsh-remote-client', CAP?.isNativePlatform?.() ? 'app' : 'web')
     if (CLIENT_ID) xhr.setRequestHeader('x-dsh-remote-client-id', CLIENT_ID)
@@ -6335,10 +6391,11 @@ async function runFsUpload(up) {
       if (up.xhr === xhr) up.xhr = null
       let json = {}
       try { json = JSON.parse(xhr.responseText || '{}') } catch {}
+      if (retryStatus(xhr.status)) return reject(transient('HTTP ' + xhr.status))
       resolve({ status: xhr.status, json })
     }
-    xhr.onerror = () => { if (up.xhr === xhr) up.xhr = null; reject(new Error(t('fs.networkError'))) }
-    xhr.upload.onerror = () => { if (up.xhr === xhr) up.xhr = null; reject(new Error(t('fs.networkInterrupt'))) }
+    xhr.onerror = () => { if (up.xhr === xhr) up.xhr = null; reject(transient(t('fs.networkError'))) }
+    xhr.upload.onerror = () => { if (up.xhr === xhr) up.xhr = null; reject(transient(t('fs.networkInterrupt'))) }
     xhr.onabort = () => {
       if (up.xhr === xhr) up.xhr = null
       const err = new Error(t(up.cancelled ? 'fs.cancelledErr' : 'fs.pausedErr'))
@@ -6351,6 +6408,7 @@ async function runFsUpload(up) {
   const probe = async () => {
     const read = async signal => {
       const res = await fetch(fsApiUrl('/upload-probe', { path: up.path, name: up.name, session: up.session, size: String(up.size) }), { headers: fsHeaders(), signal })
+      if (retryStatus(res.status)) throw transient('HTTP ' + res.status)
       const json = await res.json()
       return { status: res.status, json }
     }
@@ -6479,7 +6537,8 @@ async function runFsUpload(up) {
   } catch (e) {
     up.active = false
     if (!valid() || e?.code === 'CANCELLED') return
-    if (e?.code === 'PAUSED') {
+    if (attempt < 3 && !up.pauseRequested && (e?.retryable || e?.name === 'TimeoutError' || e?.name === 'TypeError' && /fetch|network/i.test(e.message))) return true
+    if (up.pauseRequested || e?.code === 'PAUSED') {
       up.paused = true
       setFsButtons(true, true)
       setFsProgressText(t('fs.pausedPct', { pct: Math.round(up.offset / Math.max(1, up.size) * 100) }))
@@ -7418,8 +7477,17 @@ function updateDownloadProgress(value) {
   $('update-download-detail').textContent = `${total > 0 ? `${Math.min(100, received * 100 / total).toFixed(0)}% · ` : ''}${format(received)}${total > 0 ? ` / ${format(total)}` : ''} · ${format(phase === 'downloading' || phase === 'official' ? updateDownloadSample.speed : 0)}/s`
 }
 
+function refreshCachedInstaller() {
+  const button = $('btn-install-cached')
+  if (!button) return
+  let available = false
+  try { available = !!window.NativeUpdate?.hasVerifiedUpdate?.() } catch {}
+  button.classList.toggle('hidden', !available || updateDownloadBusy)
+}
+
 function finishUpdateDownload() {
   updateDownloadBusy = false
+  refreshCachedInstaller()
   clearInterval(updateDownloadTimer)
   updateDownloadTimer = null
   $('btn-download-update').disabled = false
@@ -7472,6 +7540,7 @@ async function downloadUpdate(force = false) {
   if (!official && !base) { toast(t('update.needServer'), 'err'); return }
   const connection = captureConnection()
   updateDownloadBusy = true
+  refreshCachedInstaller()
   updateDownloadSample = null
   $('btn-download-update').disabled = true
   const forceButton=$('btn-force-download-update');if(forceButton)forceButton.disabled=true
@@ -9811,6 +9880,12 @@ function bindUi() {
   $('btn-dsh-restart')?.addEventListener('click', () => controlDsh('restart'))
   $('btn-check-update').addEventListener('click', () => checkUpdate(false))
   $('btn-download-update').addEventListener('click', () => void downloadUpdate())
+  $('btn-install-cached').addEventListener('click', () => {
+    if (!updateDownloadBusy) window.NativeUpdate?.installVerifiedUpdate?.()
+  })
+  window.addEventListener('dshremote:resume', refreshCachedInstaller)
+  window.addEventListener('dshremote:update-ready', refreshCachedInstaller)
+  refreshCachedInstaller()
   $('btn-force-download-update').addEventListener('click', () => void downloadUpdate(true))
   $('btn-update-expand').addEventListener('click', toggleUpdateExpand)
   $('app-version-later').addEventListener('click', () => closeAppVersionWarning(false))
