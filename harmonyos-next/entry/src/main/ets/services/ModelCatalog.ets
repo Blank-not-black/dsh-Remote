@@ -31,6 +31,7 @@ interface WireGroup {
 export interface WireModelCatalog {
   current?: ModelSelection;
   groups?: WireGroup[];
+  failures?: Object[];
 }
 
 export interface ModelChoice {
@@ -49,6 +50,7 @@ export interface ModelGroup {
 export interface ModelCatalog {
   current?: ModelSelection;
   groups: ModelGroup[];
+  failedProviders?: number;
 }
 
 function isId(value?: string): boolean {
@@ -109,7 +111,10 @@ export function readModelCatalog(value?: WireModelCatalog): ModelCatalog {
       });
     }
   }
-  return { current: readModelSelection(value?.current), groups: Array.from(groups.values()) };
+  const failures = value?.failures;
+  // Only the count is useful here. Provider messages may include private configuration.
+  return { current: readModelSelection(value?.current), groups: Array.from(groups.values()),
+    failedProviders: Array.isArray(failures) ? failures.length : 0 };
 }
 
 export function findModel(catalog: ModelCatalog, provider: string, id: string): ModelChoice | undefined {

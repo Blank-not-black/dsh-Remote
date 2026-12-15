@@ -304,6 +304,47 @@ test('HarmonyOS about page keeps stable update controls and never installs a HAP
   assert.match(ohPackage, /"dependencies":\s*\{\s*\}/)
 })
 
+test('HarmonyOS uses the Android launcher mark in the app and launch window', () => {
+  const root = path.join(repo, 'harmonyos-next')
+  const appIcon = fs.readFileSync(path.join(root, 'AppScope/resources/base/media/remote_icon.svg'), 'utf8')
+  const entryIcon = fs.readFileSync(path.join(root, 'entry/src/main/resources/base/media/remote_icon.svg'), 'utf8')
+  assert.equal(entryIcon, appIcon)
+  const mark = svg => Array.from(svg.matchAll(/<path d="([^"]+)"/g), m => m[1])
+  const brand = mark(fs.readFileSync(path.join(repo, 'public/plugin-icon.svg'), 'utf8'))
+  assert.equal(brand.length, 2)
+  for (const stroke of brand) assert.ok(mark(appIcon).includes(stroke))
+  assert.match(appIcon, /<rect width="24" height="24" fill=/)
+  assert.match(fs.readFileSync(path.join(root, 'AppScope/app.json5'), 'utf8'), /"icon":\s*"\$media:remote_icon"/)
+  const entry = fs.readFileSync(path.join(root, 'entry/src/main/module.json5'), 'utf8')
+  for (const name of ['icon', 'startWindowIcon']) assert.ok(entry.includes('"' + name + '": "$media:remote_icon"'))
+})
+
+test('HarmonyOS AppGallery builds keep sideload updates exclusive to the default product', () => {
+  const profile = JSON.parse(fs.readFileSync(path.join(repo, 'harmonyos-next/build-profile.json5'), 'utf8'))
+  const store = profile.app.products.find(p => p.name === 'appgallery')
+  assert.equal(store.compatibleSdkVersion, '6.1.0(23)')
+  const manifest = JSON.parse(fs.readFileSync(path.join(repo, 'harmonyos-next/AppScope/app.json5'), 'utf8')).app
+  assert.equal(profile.app.products.find(p => p.name === 'default').versionName, undefined)
+  assert.match(store.versionName, /^\d+(?:\.\d+){2,3}$/)
+  assert.equal(store.versionName, manifest.versionName.replace(/-rc\.(\d+)$/, '.$1'))
+  assert.equal(store.versionCode ?? manifest.versionCode, manifest.versionCode)
+  assert.deepEqual(profile.app.signingConfigs, [])
+  const target = profile.modules.find(m => m.name === 'entry').targets.find(t => t.name === 'default')
+  assert.ok(['default', 'appgallery'].every(name => target.applyToProducts.includes(name)))
+  const about = fs.readFileSync(path.join(servicePath, '../components/AppAboutPage.ets'), 'utf8')
+  const fn = about.match(/function usesGatewayUpdates\(product: string\): boolean \{[^}]+\}/)[0]
+  const enabled = Function(stripTypeScriptTypes(fn) + '\nreturn usesGatewayUpdates')()
+  assert.equal(enabled('default'), true)
+  assert.equal(enabled('appgallery'), false)
+  assert.equal(enabled('unknown'), false)
+  assert.match(about, /if \(usesGatewayUpdates\(PRODUCT_NAME\)\) \{\s*this\.updateGroup\(\)\s*\} else \{[^]*harmonyos_store_update_notice/)
+  for (const name of ['checkUpdates', 'downloadUpdate']) {
+    const start = about.indexOf('private async ' + name + '(')
+    const method = about.slice(start, about.indexOf('\n  }', start))
+    assert.match(method, /if \(!usesGatewayUpdates\(PRODUCT_NAME\).*\) return;/)
+  }
+})
+
 test('Android release producers preserve separately published HarmonyOS metadata', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-harmony-release-catalog-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
@@ -336,5 +377,40 @@ test('Android release producers preserve separately published HarmonyOS metadata
     assert.equal(catalog.version, '0.9.2')
     assert.equal(catalog.apkUrl, 'dsh-remote.apk')
     assert.deepEqual(catalog.harmonyos, entry)
+  }
+})
+
+test('gateway releases and Android-only manifests never prompt HarmonyOS on launch or reconnect', async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(repo, 'harmonyos-next/AppScope/app.json5'), 'utf8')).app
+  const about = fs.readFileSync(path.join(servicePath, '../components/AppAboutPage.ets'), 'utf8')
+  const index = fs.readFileSync(path.join(servicePath, '../pages/Index.ets'), 'utf8')
+  const setup = about.slice(about.indexOf('  aboutToAppear()'), about.indexOf('  aboutToDisappear()'))
+  const check = about.slice(about.indexOf('  private async checkUpdates()'), about.indexOf('\n  }', about.indexOf('  private async checkUpdates()')) + 4)
+  const gate = about.match(/function usesGatewayUpdates\(product: string\): boolean \{[^}]+\}/)[0]
+  const code = stripTypeScriptTypes(gate + '\nclass About {\n' + setup + '\n' + check + '\n}')
+  const make = Function('PRODUCT_NAME', 'bundleManager', 'deviceInfo', 'Gateway', 'harmonyReleaseStatus',
+    'releaseStatusText', code + '\nreturn new About()')
+  const bundle = { BundleFlag: {}, getBundleInfoForSelfSync: () => ({ name: manifest.bundleName,
+    versionCode: manifest.versionCode, versionName: manifest.versionName }) }
+  assert.doesNotMatch(index, /appReleaseCatalog\(|harmonyReleaseStatus\(|\.checkUpdates\(/)
+  assert.equal((about.match(/this\.checkUpdates\(\)/g) || []).length, 1)
+  assert.match(about, /onTap: \(\) => \{ void this\.checkUpdates\(\); \}/)
+  for (const product of ['default', 'appgallery']) {
+    for (const version of ['0.9.3', '0.9.4-rc.8', '0.9.4', '0.9.4']) {
+      let reads = 0
+      class Reader {
+        async appReleaseCatalog() { reads++; return { version, apkUrl: 'dsh-remote.apk', versionCode: 8099 } }
+        close() {}
+      }
+      const page = make(product, bundle, { sdkApiVersion: 26 }, Reader, harmonyReleaseStatus, releaseStatusText)
+      page.connection = { version }
+      page.aboutToAppear()
+      page.aboutToAppear()
+      assert.equal(reads, 0)
+      assert.equal(page.result, undefined)
+      await page.checkUpdates()
+      assert.equal(reads, product === 'default' ? 1 : 0)
+      assert.equal(page.result?.state, product === 'default' ? 'unlisted' : undefined)
+    }
   }
 })

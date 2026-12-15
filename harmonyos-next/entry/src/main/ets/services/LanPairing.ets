@@ -1,3 +1,4 @@
+import { DiagnosticStep, DiagnosticErrorLike, endpointKind } from './Diagnostics';
 import { util } from '@kit.ArkTS';
 import { http } from '@kit.NetworkKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
@@ -91,12 +92,16 @@ export class LanPairing {
     if (this.stopped) throw new LanPairingError('配对已取消。');
     const request = http.createHttp();
     this.active = request;
+    const step = new DiagnosticStep(body.step === 'hello' ? 'pair.hello' : 'pair.finish', endpointKind(server, false));
+    let received = false;
     try {
       const reply = await request.request(server + '/api/lan-pair', {
         method: http.RequestMethod.POST, header: { 'Content-Type': 'application/json', 'X-Dsh-Remote-Client': 'app' },
         extraData: JSON.stringify(body), expectDataType: http.HttpDataType.STRING,
         connectTimeout: 5000, readTimeout: 8000, maxLimit: 8192, maxRedirects: 0, usingProxy: false, usingCache: false
       });
+      received = true;
+      step.finish(reply.responseCode);
       if (this.stopped) throw new LanPairingError('配对已取消。');
       if (reply.responseCode === 410) throw new LanPairingError('配对已过期或关闭，请在电脑端重新开启后搜索。');
       if (reply.responseCode === 401) throw new LanPairingError('配对码与主机不匹配，请核对电脑和配对码。');
@@ -106,6 +111,9 @@ export class LanPairing {
         throw new LanPairingError('主机拒绝局域网配对。');
       }
       return JSON.parse(reply.result) as T;
+    } catch (error) {
+      if (!received) step.fail(error as DiagnosticErrorLike, 'network');
+      throw error as Error;
     } finally {
       if (this.active === request) {
         this.active = undefined;

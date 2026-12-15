@@ -63,6 +63,6 @@ module.exports = function harmonyLanClient(request) {
   const http = { RequestMethod: { POST: 'POST' }, HttpDataType: { STRING: 'string' },
     createHttp: () => ({ request, destroy() {} }) }
   const sdk = Function('http', 'util', 'cryptoFramework', stripTypeScriptTypes(
-    read('LanDiscoveryProtocol.ets') + '\n' + read('LanPairing.ets')) + '\nreturn new LanPairing()')
+    read('Diagnostics.ets') + '\n' + read('LanDiscoveryProtocol.ets') + '\n' + read('LanPairing.ets')) + '\nreturn new LanPairing()')
   return sdk(http, util, cryptoFramework)
 }

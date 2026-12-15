@@ -7,6 +7,13 @@
         "compatibleSdkVersion": "6.1.0(23)",
         "targetSdkVersion": "26.0.1",
         "runtimeOS": "HarmonyOS"
+      },
+      {
+        "name": "appgallery",
+        "versionName": "0.6.27.2",
+        "compatibleSdkVersion": "6.1.0(23)",
+        "targetSdkVersion": "26.0.1",
+        "runtimeOS": "HarmonyOS"
       }
     ],
     "buildModeSet": [
@@ -26,7 +33,8 @@
         {
           "name": "default",
           "applyToProducts": [
-            "default"
+            "default",
+            "appgallery"
           ]
         }
       ]

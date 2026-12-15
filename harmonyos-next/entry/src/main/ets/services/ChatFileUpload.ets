@@ -1,3 +1,4 @@
+import { diagnosticTask } from './Diagnostics';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { util } from '@kit.ArkTS';
@@ -26,6 +27,11 @@ async function checkFile(fd: number, draft: DraftFile): Promise<void> {
 
 export async function uploadDraftFile(gateway: Gateway, sessionId: string, draft: DraftFile,
   current: () => boolean, limit: number = CHAT_FILE_UPLOAD_MAX_BYTES): Promise<string> {
+  return diagnosticTask('upload.chat', () => sendDraft(gateway, sessionId, draft, current, limit));
+}
+
+async function sendDraft(gateway: Gateway, sessionId: string, draft: DraftFile,
+  current: () => boolean, limit: number): Promise<string> {
   const rejection = chatFileRejection(draft.size, limit);
   if (rejection) throw new GatewayError(rejection, true, 413);
   const file = await fileIo.open(draft.uri, fileIo.OpenMode.READ_ONLY);

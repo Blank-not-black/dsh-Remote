@@ -1,3 +1,4 @@
+import { DiagnosticErrorLike, DiagnosticStep } from './Diagnostics';
 import { fileIo } from '@kit.CoreFileKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { util } from '@kit.ArkTS';
@@ -153,6 +154,20 @@ export class FileUpload {
   }
 
   private async perform(gateway: Gateway, report: UploadProgress): Promise<void> {
+    let step = new DiagnosticStep('upload.stage');
+    try {
+      await this.runStages(gateway, report, (next: DiagnosticStep) => {
+        step.finish();
+        step = next;
+      });
+      step.finish();
+    } catch (error) {
+      step.fail(error as DiagnosticErrorLike);
+      throw error as Error;
+    }
+  }
+
+  private async runStages(gateway: Gateway, report: UploadProgress, advance: (step: DiagnosticStep) => void): Promise<void> {
     // Read the host's current upload allowance before copying anything into the cache.
     this.maxBytes = (await this.whileActive(gateway.uploadCapacity())).filePageUploadMaxBytes;
     this.active();
@@ -163,6 +178,7 @@ export class FileUpload {
     if (oversized) throw new GatewayError(oversized, true, 413);
     const target: UploadTarget = { path: this.directory, name: this.name, size: source.size, session: this.session };
     this.target = target;
+    advance(new DiagnosticStep('upload.probe'));
     const probe = await this.whileActive(gateway.uploadProbe(target));
     this.active();
     if (probe?.targetExists === true) {
@@ -172,6 +188,7 @@ export class FileUpload {
       probe.partialSize > target.size || (probe.partExists !== true && probe.partialSize !== 0)) {
       throw new GatewayError('主机返回了无效的上传进度。');
     }
+    advance(new DiagnosticStep('upload.chunk'));
     let offset = probe.partialSize;
     report('uploading', offset, target.size);
     const local = await fileIo.open(source.path, fileIo.OpenMode.READ_ONLY);
@@ -192,6 +209,7 @@ export class FileUpload {
         report('uploading', offset, target.size);
       }
       this.active();
+      advance(new DiagnosticStep('upload.finish'));
       this.finalizing = true;
       report('finishing', offset, target.size);
       this.remoteStarted = true;

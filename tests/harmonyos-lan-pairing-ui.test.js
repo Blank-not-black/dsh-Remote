@@ -7,9 +7,11 @@ const path = require('node:path')
 const { stripTypeScriptTypes } = require('node:module')
 
 const page = fs.readFileSync(path.join(__dirname, '../harmonyos-next/entry/src/main/ets/pages/Index.ets'), 'utf8')
+const diagnostics = fs.readFileSync(path.join(__dirname, '../harmonyos-next/entry/src/main/ets/services/Diagnostics.ets'), 'utf8')
+  .replace(/\bexport /g, '')
 const methods = page.slice(page.indexOf('  private applyLanDiscovery('), page.indexOf('  private async confirmRelayPairing('))
 const create = Function('LanPairing', 'LanPairingError', 'parsePairingLink',
-  'return ' + stripTypeScriptTypes('class LanPairingPage { ' + methods + ' }'))
+  stripTypeScriptTypes(diagnostics) + '\nreturn ' + stripTypeScriptTypes('class LanPairingPage { ' + methods + ' }'))
 
 const desk = { id: 'desk', instanceId: '4'.repeat(32), name: 'Desk', server: 'http://192.168.0.2:8787' }
 const laptop = { id: 'laptop', instanceId: 'a'.repeat(32), name: 'Laptop', server: 'http://192.168.0.3:8787' }
