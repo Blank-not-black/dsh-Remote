@@ -401,19 +401,19 @@ test('二维码配对会携带并导入全部主机 IP，同时兼容旧单地�
   const admin = fs.readFileSync(path.join(ROOT, 'public', 'admin.js'), 'utf8')
   const app = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8')
 
-  const helperStart = admin.indexOf('function normalizedHostIPs')
-  const helperEnd = admin.indexOf('function renderHostIPs', helperStart)
+  const setup = fs.readFileSync(path.join(ROOT, 'public', 'setup.js'), 'utf8')
+  const helperStart = admin.indexOf('const { validManualHost,')
+  const helperEnd = admin.indexOf('const setup = window.DshSetup', helperStart)
   const pairStart = admin.indexOf('function pairTarget')
   const pairEnd = admin.indexOf('function renderQr', pairStart)
   const adminContext = {
     URLSearchParams,
     location: { hostname: 'test-host' },
-    store: { get() { return null }, set() {} },
-    gatewayPort: 8787,
-    HOST_IP_SELECTION_KEY: 'dshAdminEnabledHostIPsV1',
-    MANUAL_HOST_IP_KEY: 'dshAdminManualHostIPsV1',
+    localStorage: { getItem() { return null }, setItem() {} },
   }
+  adminContext.window = adminContext
   vm.createContext(adminContext)
+  vm.runInContext(setup, adminContext)
   vm.runInContext(`${admin.slice(helperStart, helperEnd)}\n${admin.slice(pairStart, pairEnd)}\nthis.pairTarget = pairTarget`, adminContext)
 
   const target = adminContext.pairTarget({
@@ -427,7 +427,13 @@ test('二维码配对会携带并导入全部主机 IP，同时兼容旧单地�
   ])
   assert.equal(target.base, 'http://192.168.1.10:9876')
 
-  adminContext.store.get = key => key === 'dshAdminEnabledHostIPsV1'
+  const linkLocal = adminContext.pairTarget({ lanIPs: ['169.254.1.2', '10.0.0.10', '10.0.0.10'] }, 'qr-token')
+  assert.deepEqual(new URL(linkLocal.url).searchParams.getAll('server'), [
+    'http://10.0.0.10:8787', 'http://169.254.1.2:8787',
+  ])
+  assert.equal(linkLocal.base, 'http://10.0.0.10:8787')
+
+  adminContext.localStorage.getItem = key => key === 'dshAdminEnabledHostIPsV1'
     ? JSON.stringify({ 'test-host|0.0.0.0': ['100.64.0.2'] })
     : null
   const selected = adminContext.pairTarget({
@@ -437,7 +443,7 @@ test('二维码配对会携带并导入全部主机 IP，同时兼容旧单地�
   assert.deepEqual(new URL(selected.url).searchParams.getAll('server'), ['http://100.64.0.2:9876'])
   assert.equal(selected.base, 'http://100.64.0.2:9876')
 
-  adminContext.store.get = key => key === 'dshAdminManualHostIPsV1'
+  adminContext.localStorage.getItem = key => key === 'dshAdminManualHostIPsV1'
     ? JSON.stringify({ 'docker-host': ['100.105.242.110', 'dsh-host.tailnet.test'] })
     : null
   const dockerTarget = adminContext.pairTarget({
