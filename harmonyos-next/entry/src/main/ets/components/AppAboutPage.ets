@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from 'BuildProfile';
 import { bundleManager, common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import type { Connection } from '../services/ConnectionStore';
@@ -9,6 +10,11 @@ import { StagedFile, removeStaged, saveToDevice } from '../services/FileDownload
 import { copyDeviceText } from '../services/Clipboard';
 import { PALETTE_KEY, palette } from '../services/Appearance';
 import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton, UiRow } from './UiKit';
+
+// Only the self-built product may query the gateway for sideload packages.
+function usesGatewayUpdates(product: string): boolean {
+  return product === 'default';
+}
 
 function downloadSizeText(bytes: number): string {
   if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MiB';
@@ -57,7 +63,7 @@ export struct AppAboutPage {
   private async checkUpdates(): Promise<void> {
     const connection = this.connection;
     const app = this.installed;
-    if (!this.open || this.checking || !connection || !app) return;
+    if (!usesGatewayUpdates(PRODUCT_NAME) || !this.open || this.checking || !connection || !app) return;
     this.result = undefined;
     this.status = '';
     this.checking = true;
@@ -82,7 +88,7 @@ export struct AppAboutPage {
 
   private async downloadUpdate(): Promise<void> {
     const result = this.result;
-    if (!result) return;
+    if (!usesGatewayUpdates(PRODUCT_NAME) || !result) return;
     const release = downloadableHarmonyRelease(result);
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
     if (!this.open || !release || !context || this.checking || this.downloading) return;
@@ -276,7 +282,16 @@ export struct AppAboutPage {
         this.header()
         this.versionGroup()
         this.localDataGroup()
-        this.updateGroup()
+        if (usesGatewayUpdates(PRODUCT_NAME)) {
+          this.updateGroup()
+        } else {
+          Column({ space: 8 }) {
+            UiGroupHead({ title: '更新', viewId: 'app_about_store_update' })
+            Text('请在安装本应用的华为应用市场或测试渠道中检查更新。')
+              .id('harmonyos_store_update_notice').fontSize(13)
+              .fontColor(palette(this.paletteId).muted).width('100%')
+          }.width('100%').alignItems(HorizontalAlign.Start)
+        }
       }.width('100%').constraintSize({ maxWidth: 680 })
         .padding({ left: 16, right: 16, top: 12, bottom: 24 })
         .alignItems(HorizontalAlign.Start)

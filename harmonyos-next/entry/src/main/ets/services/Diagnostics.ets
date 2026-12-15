@@ -12,13 +12,18 @@
  *   普通记录最多 120 条，普通记录无法挤掉关键错误。
  */
 
-export type DiagnosticCategory = 'timeout' | 'authentication' | 'network' | 'protocol' | 'unknown';
+export type DiagnosticCategory = 'timeout' | 'authentication' | 'network' | 'protocol' | 'permission' | 'unknown';
 export type DiagnosticPhase = 'start' | 'complete' | 'failed';
 export type DiagnosticChannel = 'mux' | 'host';
 export type DiagnosticMode = 'connecting' | 'socket' | 'stream' | 'poll' | 'retrying' | 'idle';
-export type DiagnosticKey = 'gateway.health' | 'gateway.credential' | 'events.mode' |
+export type DiagnosticKey = 'lan.wifi' | 'lan.bind' | 'lan.broadcast' | 'lan.reply' |
+  'pair.scan' | 'pair.parse' | 'pair.hello' | 'pair.finish' | 'pair.verify' | 'pair.relay' |
+  'connect.health' | 'connect.sessions' | 'http.direct' | 'http.relay' | 'http.other' |
+  'upload.stage' | 'upload.probe' | 'upload.chunk' | 'upload.finish' | 'upload.chat' |
+  'download.snapshot' | 'download.range' | 'download.stream' | 'download.verify' | 'download.save' |
+  'gateway.health' | 'gateway.credential' | 'events.mode' |
   'cache.scan' | 'notifications.permission' | 'notifications.push';
-export type GatewayCredential = 'accepted' | 'host-read-only' | 'rejected' | 'unknown';
+export type GatewayCredential = 'accepted' | 'host-read-only' | 'restricted' | 'rejected' | 'unknown';
 export type PushReadinessReport = 'ready' | 'unsupported' | 'identity' | 'activation' | 'network' | 'region' |
   'unavailable' | 'timeout' | 'unchecked';
 
@@ -50,6 +55,8 @@ export interface DiagnosticRecord {
   category?: DiagnosticCategory;
   channel?: DiagnosticChannel;
   mode?: DiagnosticMode;
+  code?: number;
+  endpoint?: EndpointKind;
 }
 
 /** 记录入口：字段都可能被调用方或测试塞入任意值，落库前按白名单重建。 */
@@ -62,13 +69,15 @@ export interface DiagnosticEntry {
   category?: string;
   channel?: string;
   mode?: string;
+  code?: number;
+  endpoint?: EndpointKind;
 }
 
 /** 只用于分类错误的结构，分类后不保留任何原文。 */
 export interface DiagnosticErrorLike {
   name?: string;
   message?: string;
-  code?: string;
+  code?: string | number;
   status?: number;
   rejected?: boolean;
 }
@@ -165,6 +174,7 @@ export interface DiagnosticsReport {
 export interface DiagnosticsInput {
   now?: number;
   clientVersion?: string;
+  clientVersionCode?: number;
   buildFingerprint?: string;
   host?: DiagnosticsHostInput;
   gateway?: DiagnosticsGatewayInput;
@@ -196,6 +206,31 @@ function listed(values: string[], value: string): boolean {
 
 function asKey(value: string): DiagnosticKey | undefined {
   switch (value) {
+    case 'lan.wifi': return 'lan.wifi';
+    case 'lan.bind': return 'lan.bind';
+    case 'lan.broadcast': return 'lan.broadcast';
+    case 'lan.reply': return 'lan.reply';
+    case 'pair.scan': return 'pair.scan';
+    case 'pair.parse': return 'pair.parse';
+    case 'pair.hello': return 'pair.hello';
+    case 'pair.finish': return 'pair.finish';
+    case 'pair.verify': return 'pair.verify';
+    case 'pair.relay': return 'pair.relay';
+    case 'connect.health': return 'connect.health';
+    case 'connect.sessions': return 'connect.sessions';
+    case 'http.direct': return 'http.direct';
+    case 'http.other': return 'http.other';
+    case 'http.relay': return 'http.relay';
+    case 'upload.stage': return 'upload.stage';
+    case 'upload.probe': return 'upload.probe';
+    case 'upload.chunk': return 'upload.chunk';
+    case 'upload.finish': return 'upload.finish';
+    case 'upload.chat': return 'upload.chat';
+    case 'download.snapshot': return 'download.snapshot';
+    case 'download.range': return 'download.range';
+    case 'download.stream': return 'download.stream';
+    case 'download.verify': return 'download.verify';
+    case 'download.save': return 'download.save';
     case 'gateway.health': return 'gateway.health';
     case 'gateway.credential': return 'gateway.credential';
     case 'events.mode': return 'events.mode';
@@ -237,6 +272,7 @@ function asCategory(value: string): DiagnosticCategory | undefined {
     case 'authentication': return 'authentication';
     case 'network': return 'network';
     case 'protocol': return 'protocol';
+    case 'permission': return 'permission';
     case 'unknown': return 'unknown';
     default: return undefined;
   }
@@ -245,6 +281,7 @@ function asCategory(value: string): DiagnosticCategory | undefined {
 function asCredential(value?: string): GatewayCredential {
   if (value === 'accepted') return 'accepted';
   if (value === 'host-read-only') return 'host-read-only';
+  if (value === 'restricted') return 'restricted';
   if (value === 'rejected') return 'rejected';
   return 'unknown';
 }
@@ -273,10 +310,44 @@ function safeDuration(value?: number): number | undefined {
   return Math.min(Math.round(value), 3600000);
 }
 
+// HTTP statuses, documented system networking and scanner errors only.
+function safeCode(value?: number): number | undefined {
+  if (typeof value !== 'number' || !Number.isInteger(value)) return undefined;
+  if (value >= 100 && value <= 599) return value;
+  if ([1000500001, 1000500002, 2100001, 2100002, 2100003, 2300002, 2301009,
+    2301206, 2301207, 2301208, 2301209, 2301210, 2301211, 2301212, 2301213, 2303188, 2303198,
+    2300001, 2300003, 2300005, 2300006, 2300007, 2300018, 2300023, 2300028,
+    2300035, 2300047, 2300052, 2300055, 2300056, 2300060, 2300077, 2300999].includes(value)) return value;
+  return undefined;
+}
+
 function safeVersion(value?: string): string {
   if (typeof value !== 'string' ||
     !/^\d{1,8}\.\d{1,8}\.\d{1,8}(?:[-+][A-Za-z0-9.-]{1,48})?$/.test(value)) return 'unknown';
   return value;
+}
+
+// Only the local bundle may use the store convention 0.6.27.1 (6270).
+function localVersion(value?: string, build?: number): string {
+  if (typeof value !== 'string') return 'unknown';
+  const store = /^0\.(\d{1,2})\.(\d{1,2})\.([1-9])$/.exec(value);
+  if (store && build === Number(store[1]) * 1000 + Number(store[2]) * 10 + Number(store[3]) - 1) return value;
+  return /^\d{1,3}\.\d{1,3}\.\d{1,3}(?:-rc\.\d{1,3})?$/.test(value) ? value : 'unknown';
+}
+
+export type EndpointKind = 'link-local' | 'private' | 'relay' | 'other';
+
+export function endpointKind(origin: string, relay: boolean): EndpointKind {
+  // Classification only. Never use this to decide whether to send credentials.
+  if (relay || /^https:\/\/(?:[a-z0-9-]+\.)?relay-pilot\.blankalwaysgoeson\.site(?=[:/]|$)/i.test(origin)) return 'relay';
+  const match = /^https?:\/\/(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?=[:/]|$)/i.exec(origin);
+  if (!match || match.slice(1).some(part => Number(part) > 255)) return 'other';
+  const first = Number(match[1]);
+  const second = Number(match[2]);
+  if (first === 169 && second === 254) return 'link-local';
+  if (first === 10 || (first === 192 && second === 168) ||
+    (first === 172 && second >= 16 && second <= 31)) return 'private';
+  return 'other';
 }
 
 function safeFingerprint(value?: string): string {
@@ -296,9 +367,14 @@ function safeCount(value?: number): number {
 export function categorizeError(error?: DiagnosticErrorLike): DiagnosticCategory {
   if (!error) return 'unknown';
   const status = typeof error.status === 'number' && Number.isSafeInteger(error.status) ? error.status : 0;
+  if (status === 403 && error.rejected !== true) return 'permission';
+  if (error.code === 201) return 'permission';
   if (status === 401 || status === 403 || status === 426 || error.rejected === true) return 'authentication';
   if (status === 408 || status === 504) return 'timeout';
   if (status === 502 || status === 503) return 'network';
+  if (error.code === 2300028) return 'timeout';
+  if (typeof error.code === 'number' && error.code >= 2100000 && error.code < 2400000 &&
+    safeCode(error.code) !== undefined) return 'network';
   const name = typeof error.name === 'string' ? error.name : '';
   const code = typeof error.code === 'string' ? error.code : '';
   const message = typeof error.message === 'string' ? error.message : '';
@@ -336,6 +412,10 @@ function recordFromEntry(entry: DiagnosticEntry, at: number): DiagnosticRecord |
   const phase = entry.phase === undefined ? 'complete' : asPhase(typeof entry.phase === 'string' ? entry.phase : '');
   if (phase === undefined) return undefined;
   const record: DiagnosticRecord = { at: at, key: key, phase: phase };
+  if (entry.endpoint === 'link-local' || entry.endpoint === 'private' ||
+    entry.endpoint === 'relay' || entry.endpoint === 'other') record.endpoint = entry.endpoint;
+  const code = safeCode(entry.code);
+  if (code !== undefined) record.code = code;
   const method = safeMethod(entry.method);
   if (method !== undefined) record.method = method;
   if (typeof entry.ok === 'boolean') record.ok = entry.ok;
@@ -355,6 +435,8 @@ function sanitizedReportRecord(raw: DiagnosticRecord): DiagnosticRecord | undefi
   if (typeof raw.at !== 'number' || !Number.isFinite(raw.at) || raw.at <= 0) return undefined;
   // 逐字段复制到记录入口，外部对象上的额外字段不会进入报告。
   const entry: DiagnosticEntry = { key: raw.key, phase: raw.phase };
+  if (raw.endpoint !== undefined) entry.endpoint = raw.endpoint;
+  if (raw.code !== undefined) entry.code = raw.code;
   if (raw.method !== undefined) entry.method = raw.method;
   if (raw.ok !== undefined) entry.ok = raw.ok;
   if (raw.durationMs !== undefined) entry.durationMs = raw.durationMs;
@@ -386,6 +468,15 @@ export class DiagnosticsLog {
   private normal: DiagnosticRecord[] = [];
   private critical: DiagnosticRecord[] = [];
   private droppedCount: number = 0;
+  private changed?: (critical: boolean) => void;
+
+  restore(rows: DiagnosticRecord[], changed: (critical: boolean) => void): void {
+    const prepared = prepareRecords(rows.concat(this.rows()), this.clock());
+    this.normal = prepared.records.filter(row => !isCritical(row));
+    this.critical = prepared.records.filter(row => isCritical(row));
+    this.droppedCount += prepared.dropped;
+    this.changed = changed;
+  }
 
   constructor(options?: DiagnosticsOptions) {
     const settings: DiagnosticsOptions = options ?? {};
@@ -427,6 +518,7 @@ export class DiagnosticsLog {
         this.droppedCount += 1;
       }
     }
+    this.changed?.(isCritical(row));
   }
 
   /** 报告用快照：按时间升序返回，返回的是副本，调用方改动不会影响记录器。 */
@@ -468,6 +560,8 @@ export class DiagnosticsLog {
 
 function copyRecord(record: DiagnosticRecord): DiagnosticRecord {
   const copy: DiagnosticRecord = { at: record.at, key: record.key, phase: record.phase };
+  if (record.endpoint !== undefined) copy.endpoint = record.endpoint;
+  if (record.code !== undefined) copy.code = record.code;
   if (record.method !== undefined) copy.method = record.method;
   if (record.ok !== undefined) copy.ok = record.ok;
   if (record.durationMs !== undefined) copy.durationMs = record.durationMs;
@@ -612,6 +706,7 @@ function modeText(mode: DiagnosticMode): string {
 function credentialText(credential: GatewayCredential): string {
   if (credential === 'accepted') return '访问令牌有效';
   if (credential === 'host-read-only') return '令牌有效（主机只读）';
+  if (credential === 'restricted') return '检测受限，令牌状态未确认';
   if (credential === 'rejected') return '访问令牌被拒绝';
   return '未确认';
 }
@@ -632,7 +727,7 @@ function pushText(state: PushReadinessReport): string {
 
 function uncoveredText(key: string): string {
   switch (key) {
-    case 'rpc.timeline': return '核心 RPC 的逐次调用与耗时（本轮不侵入 Gateway）';
+    case 'rpc.timeline': return '核心 RPC 的逐次调用与耗时（仅记录传输阶段）';
     case 'error.text': return '原始错误文案与堆栈';
     case 'host.address': return '主机地址与备注';
     case 'connection.token': return '访问令牌与 Cookie';
@@ -646,6 +741,8 @@ function uncoveredText(key: string): string {
 
 function recordText(record: DiagnosticRecord): string {
   let line = clockTime(record.at) + ' ' + record.key + ' phase=' + record.phase;
+  if (record.endpoint !== undefined) line += ' endpoint=' + record.endpoint;
+  if (record.code !== undefined) line += ' code=' + record.code;
   if (record.method !== undefined) line += ' method=' + record.method;
   if (record.ok !== undefined) line += ' ok=' + (record.ok ? 'true' : 'false');
   if (record.category !== undefined) line += ' category=' + record.category;
@@ -718,7 +815,7 @@ export function buildDiagnosticsReport(input?: DiagnosticsInput): DiagnosticsRes
   const data: DiagnosticsReport = {
     schemaVersion: DIAGNOSTIC_SCHEMA_VERSION,
     capturedAt: now,
-    clientVersion: safeVersion(settings.clientVersion),
+    clientVersion: localVersion(settings.clientVersion, settings.clientVersionCode),
     buildFingerprint: safeFingerprint(settings.buildFingerprint),
     host: readHost(settings.host),
     gateway: readGateway(settings.gateway),
@@ -746,4 +843,97 @@ export function buildDiagnosticsReport(input?: DiagnosticsInput): DiagnosticsRes
   }
   const text = diagnosticsReportText(data);
   return { data: data, text: text, json: json };
+}
+
+/** Capture timing and numeric codes at the boundary, before transport errors are mapped to UI messages. */
+export class DiagnosticStep {
+  private readonly key: DiagnosticKey;
+  private readonly started: number = Date.now();
+  private readonly endpoint?: EndpointKind;
+
+  constructor(key: DiagnosticKey, endpoint?: EndpointKind) {
+    this.endpoint = endpoint;
+    this.key = key;
+  }
+
+  finish(status?: number): void {
+    if (status !== undefined && (status < 200 || status >= 300)) {
+      this.fail({ status: status });
+      return;
+    }
+    deviceDiagnostics.record({ key: this.key, endpoint: this.endpoint, phase: 'complete', ok: true, code: status,
+      durationMs: Date.now() - this.started });
+  }
+
+  fail(error?: DiagnosticErrorLike, fallback: DiagnosticCategory = 'unknown'): void {
+    const code = typeof error?.code === 'number' ? error.code : undefined;
+    if (this.key === 'pair.scan' && code === 1000500002) {
+      deviceDiagnostics.record({ key: this.key, phase: 'complete', ok: false, code: code,
+        durationMs: Date.now() - this.started });
+      return;
+    }
+    const category = categorizeError(error);
+    deviceDiagnostics.record({ key: this.key, endpoint: this.endpoint, phase: 'failed', ok: false,
+      category: category === 'unknown' ? fallback : category, code: safeCode(error?.status) ?? code,
+      durationMs: Date.now() - this.started });
+  }
+}
+
+export async function diagnosticTask<T>(key: DiagnosticKey, action: () => Promise<T>): Promise<T> {
+  const step = new DiagnosticStep(key);
+  try {
+    const result = await action();
+    step.finish();
+    return result;
+  } catch (error) {
+    step.fail(error as DiagnosticErrorLike);
+    throw error as Error;
+  }
+}
+
+export interface DiagnosticEnvironment {
+  appVersion: string;
+  versionCode: number;
+  apiLevel: number;
+  systemVersion: string;
+  model: string;
+}
+
+export interface DiagnosticSubmission {
+  type: string;
+  appVersion: string;
+  message: string;
+}
+
+interface DiagnosticMessage {
+  schema: string;
+  device: DiagnosticEnvironment;
+  records: DiagnosticRecord[];
+  omitted: number;
+}
+
+/** Collector v2 persists ordinary message verbatim and receipts its UTF-8 SHA-256.
+ * Its clientDiagnostics schema is Web-specific and discards HarmonyOS events. */
+export function diagnosticSubmission(environment: DiagnosticEnvironment, rows: DiagnosticRecord[],
+  now: number = Date.now()): DiagnosticSubmission {
+  const clean = prepareRecords(rows, now);
+  const device: DiagnosticEnvironment = {
+    appVersion: localVersion(environment.appVersion, environment.versionCode),
+    versionCode: Number.isInteger(environment.versionCode) && environment.versionCode > 0 &&
+      environment.versionCode <= 2147483647 ? environment.versionCode : 0,
+    apiLevel: Number.isInteger(environment.apiLevel) && environment.apiLevel > 0 &&
+      environment.apiLevel < 1000 ? environment.apiLevel : 0,
+    systemVersion: typeof environment.systemVersion === 'string' &&
+      /^\d{1,3}(?:\.\d{1,4}){1,2}$/.test(environment.systemVersion) ? environment.systemVersion : 'unknown',
+    model: typeof environment.model === 'string' && /^[A-Z0-9]{2,8}-[A-Z]{1,5}\d{1,3}[A-Z]?$/.test(environment.model) ?
+      environment.model : 'unknown'
+  };
+  const report: DiagnosticMessage = { schema: 'dsh.harmony.diagnostics.v1', device: device,
+    records: clean.records, omitted: clean.dropped };
+  let message = JSON.stringify(report);
+  while (message.length > 20000 && dropOneRecord(report.records)) {
+    report.omitted++;
+    message = JSON.stringify(report);
+  }
+  return { type: 'bug', appVersion: device.appVersion, message: message };
 }

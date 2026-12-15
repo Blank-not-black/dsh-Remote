@@ -17,6 +17,7 @@ export struct SessionModelsPage {
   @State private model: string = '';
   @State private effort: string = '';
   @State private loading: boolean = false;
+  @State private catalogReady: boolean = false;
   @State private saving: boolean = false;
   @State private message: string = '';
   @State private receipt: string = '';
@@ -58,7 +59,7 @@ export struct SessionModelsPage {
 
   private canSave(): boolean {
     const selected = this.selected();
-    return !this.readOnly && !this.loading && !this.saving && !this.unresolved && !!selected &&
+    return this.catalogReady && !this.readOnly && !this.loading && !this.saving && !this.unresolved && !!selected &&
       !matchesModel(this.catalog.current, { provider: this.provider, model: this.model, reasoningEffort: this.effort },
         selected.defaultEffort);
   }
@@ -67,12 +68,22 @@ export struct SessionModelsPage {
     const gateway = this.gateway;
     if (!gateway || this.loading || this.saving) return;
     this.loading = true;
+    this.catalogReady = false;
+    this.checked = false;
     this.message = '';
     try {
       await this.readCatalog(gateway);
     } catch (error) {
       if (!this.disposed) {
-        this.message = error instanceof GatewayError ? error.message : '无法读取主机模型目录。';
+        this.catalog = { groups: [] };
+        this.updateDraft();
+        // A 404 alone does not establish that the route is missing. Host compatibility
+        // belongs to the gateway. Do not probe another RPC or retry a pending write.
+        if (error instanceof GatewayError && error.status === 404) {
+          this.message = '无法读取模型目录（HTTP 404）。请核对会话是否仍可用。若电脑使用 DSH 0.3 和旧版网关，请更新网关后刷新。';
+        } else {
+          this.message = error instanceof GatewayError ? error.message : '无法读取主机模型目录，请稍后刷新。';
+        }
       }
     } finally {
       if (!this.disposed) this.loading = false;
@@ -83,6 +94,7 @@ export struct SessionModelsPage {
     const catalog = await gateway.models(this.sessionId);
     if (this.disposed) return;
     this.catalog = catalog;
+    this.catalogReady = true;
     this.updateDraft(catalog.current);
     const requested = this.unresolved;
     if (!requested) return;
@@ -114,7 +126,7 @@ export struct SessionModelsPage {
       });
       if (this.disposed) return;
       if (matchesModel(current, requested, selected?.defaultEffort)) {
-        this.catalog = { groups: this.catalog.groups, current: current };
+        this.catalog = { groups: this.catalog.groups, current: current, failedProviders: this.catalog.failedProviders };
         this.updateDraft(current);
         this.confirmed();
         return;
@@ -159,12 +171,19 @@ export struct SessionModelsPage {
       }.width('100%').alignItems(VerticalAlign.Center)
       Scroll() {
         Column({ space: 13 }) {
-          Text('当前配置').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
-          Text(this.currentLabel()).id('current_model').fontSize(17).fontColor(palette(this.paletteId).ink).width('100%')
           if (this.loading) {
             Text('正在读取模型目录…').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
-          } else if (!this.catalog.groups.length) {
-            Text('主机暂无可选模型').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
+          } else if (this.catalogReady) {
+            if (this.catalog.current || !this.catalog.failedProviders) {
+              Text('当前配置').fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
+              Text(this.currentLabel()).id('current_model').fontSize(17).fontColor(palette(this.paletteId).ink).width('100%')
+            }
+            if (this.catalog.failedProviders) {
+              Text(this.catalog.failedProviders + ' 个模型提供方暂不可用，请检查主机配置后刷新。')
+                .id('model_providers_unavailable').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
+            } else if (!this.catalog.groups.length) {
+              Text('主机暂无可选模型').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')
+            }
           }
           if (this.readOnly) {
             Text('已归档会话可查看模型配置').fontSize(14).fontColor(palette(this.paletteId).muted).width('100%')

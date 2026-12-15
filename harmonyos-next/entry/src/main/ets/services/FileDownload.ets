@@ -1,3 +1,4 @@
+import { DiagnosticErrorLike, DiagnosticStep, diagnosticTask } from './Diagnostics';
 import { common } from '@kit.AbilityKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
@@ -67,10 +68,13 @@ export class FileDownload {
     const local = cacheDir + '/host-file-' + util.generateRandomUUID();
     let file: fileIo.File | undefined;
     let completed = false;
+    let step = new DiagnosticStep('download.snapshot');
     try {
       this.checkActive();
       const snapshot = await this.read(this.reader.fileSnapshot(remotePath));
       this.checkActive();
+      step.finish();
+      step = new DiagnosticStep('download.range');
       file = await fileIo.open(local, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
       let written = 0;
       progress(written, snapshot.size);
@@ -90,6 +94,8 @@ export class FileDownload {
         written += offset;
         progress(written, snapshot.size);
       }
+      step.finish();
+      step = new DiagnosticStep('download.verify');
       await fileIo.fsync(file.fd);
       if ((await fileIo.stat(file.fd)).size !== snapshot.size) throw new GatewayError('下载文件大小与主机记录不一致。');
       this.checkActive();
@@ -97,7 +103,11 @@ export class FileDownload {
       file = undefined;
       this.checkActive();
       completed = true;
+      step.finish();
       return { path: local, size: snapshot.size };
+    } catch (error) {
+      step.fail(error as DiagnosticErrorLike);
+      throw error as Error;
     } finally {
       this.reader.close();
       if (file) {
@@ -122,6 +132,7 @@ export class FileDownload {
 
   private async stageVerified(cacheDir: string, expectedHash: string, label: string,
     download: (write: (packet: ArrayBuffer) => void) => Promise<number>): Promise<StagedFile> {
+    let step = new DiagnosticStep('download.stream');
     const path = cacheDir + '/host-file-' + util.generateRandomUUID();
     let file: fileIo.File | undefined;
     let completed = false;
@@ -145,6 +156,8 @@ export class FileDownload {
         }
         if (data.byteLength) digest.updateSync({ data: data });
       });
+      step.finish();
+      step = new DiagnosticStep('download.verify');
       const checksum = Array.from(digest.digestSync().data, byte => byte.toString(16).padStart(2, '0')).join('');
       await fileIo.fsync(opened.fd);
       if ((await fileIo.stat(opened.fd)).size !== size || checksum !== expectedHash) {
@@ -154,7 +167,11 @@ export class FileDownload {
       file = undefined;
       this.checkActive();
       completed = true;
+      step.finish();
       return { path: path, size: size };
+    } catch (error) {
+      step.fail(error as DiagnosticErrorLike);
+      throw error as Error;
     } finally {
       this.reader.close();
       if (file) {
@@ -176,7 +193,11 @@ export async function saveToDevice(context: common.UIAbilityContext, staged: Sta
   const documentPicker = new picker.DocumentViewPicker(context);
   const uris = await documentPicker.save(options);
   if (!isCurrent() || !uris.length || !uris[0]) return false;
-  const local = await fileIo.open(uris[0], fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+  return diagnosticTask('download.save', () => persistFile(uris[0], staged));
+}
+
+async function persistFile(destination: string, staged: StagedFile): Promise<boolean> {
+  const local = await fileIo.open(destination, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
   try {
     await fileIo.copyFile(staged.path, local.fd);
     await fileIo.fsync(local.fd);
