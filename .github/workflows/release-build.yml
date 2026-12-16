@@ -1,288 +1,65 @@
-name: release-build
-
-# 云端构建发版资产: Android APK + Linux/Win/macOS arm64 单文件网关。
-# 所有平台构建、macOS 全量检查和签名产物冒烟通过后才发布。
-# - push tag v*: 自动触发(发版只需打 tag, 不再本地传大文件)
-# - workflow_dispatch: 手动触发(使用当前 package.json 版本对应的 vX.Y.Z release)
+name: Publish verified 0.9.4 to npm only
 on:
   workflow_dispatch:
-  push:
-    tags: ['v*']
-
 permissions:
-  contents: write
-
-# 同一个 ref 只保留一个发布任务在跑: 一次 tag push 可能触发多个 release-build(v0.7.1 就出现过双跑),
-# 并发运行会争抢 npm 发布与 Release 资产上传; 这里只串行化不取消进行中的发布, 避免上传到一半被中断。
-concurrency:
-  group: release-build-${{ github.ref }}
-  cancel-in-progress: false
-
+  contents: read
+  actions: read
+concurrency: npm-recovery-094
 jobs:
-  windows-files:
-    uses: ./.github/workflows/windows-files.yml
-
-  build:
-    needs: windows-files
+  npm-only:
+    if: github.ref == 'refs/heads/codex/npm-094-recovery' && github.repository == 'Blank-not-black/dsh-Remote'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # changelog 需要完整 tag 历史
-
-      - name: Setup Node 22
-        uses: actions/setup-node@v4
+          ref: '2e846e475e2a935fcdcd9f5bc57490ea69fa650b'
+          persist-credentials: false
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
-
-      - name: Setup JDK 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          # Legacy SDK "tools" is no longer available in the package index.
-          packages: platform-tools
-
-      - name: Accept SDK licenses
-        run: yes | sdkmanager --licenses >/dev/null 2>&1 || true
-
-      - name: Install dependencies
-        run: npm ci
-
-      # 必须在任何构建步骤之前验证：Build Android APK 会先跑 prepare-version.mjs
-      # 改写 public/update.json（新时间戳/无 sha），publish 又会写入 sha/时间戳；
-      # 只有构建前能检查“仓库提交的同步产物与 public/ 一致”。
-      - name: Verify plugin sync consistency
-        run: |
-          npm run sync-plugin
-          cmp public/app.js packages/plugin/public/app.js
-          cmp public/index.html packages/plugin/public/index.html
-          git diff --exit-code -- packages/plugin ':!packages/plugin/public/app.js' ':!packages/plugin/public/index.html'
-
-      # 缓存 Gradle 依赖: kotlin-compiler-embeddable(约 57MB) 由 Maven Central 302 到 GitHub Releases,
-      # 命中缓存后不再重复下载, 规避 runner 到 github.com 偶发连接超时导致的 APK 构建失败。
-      - name: Cache Gradle dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: "gradle-${{ runner.os }}-${{ hashFiles('android/*.gradle', 'android/**/*.gradle', 'android/variables.gradle', 'android/gradle/wrapper/gradle-wrapper.properties', 'package-lock.json') }}"
-          restore-keys: |
-            gradle-${{ runner.os }}-
-      - name: Build Android APK
-        run: npm run build-app
-
-      - name: Copy APK and write update.json
-        run: npm run publish
-
-      - name: Build single-file binaries
-        run: npm run build-bin
-
-      - name: Normalize binary names
-        run: |
-          cp dist/dsh-remote-linux dist/dsh-remote-linux-x64
-          cp dist/dsh-remote-win.exe dist/dsh-remote-win-x64.exe
-          ls -la dist
-
-      - name: Smoke the Linux x64 release binary
-        run: node scripts/smoke-gateway.mjs "$PWD/dist/dsh-remote-linux-x64"
-
-      - name: Upload common release assets
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-common
-          path: |
-            apk/dsh-remote.apk
-            dist/dsh-remote-linux-x64
-            dist/dsh-remote-win-x64.exe
-            public/version.json
-            public/update.json
-            public/build.json
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 3
-
-  macos-build:
-    needs: build
-    uses: ./.github/workflows/macos-build.yml
-    with:
-      release-assets-artifact: release-common
-
-  release:
-    needs: [build, macos-build]
-    runs-on: ubuntu-latest
-    # Allows an explicitly selected RC to use the formal/latest channel.
-    env:
-      RELEASE_CHANNEL: ${{ vars.RELEASE_CHANNEL }}
-      RETIRED_NEXT_VERSION: ${{ vars.RETIRED_NEXT_VERSION }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Setup Node 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Download common release assets
-        uses: actions/download-artifact@v4
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
         with:
           name: release-common
           path: .
-
-      - name: Download verified macOS binary
-        uses: actions/download-artifact@v4
-        with:
-          name: macos-binary
-          path: dist
-
-      # Artifact download does not retain Unix executable bits.
-      - name: Restore binary permissions and sync plugin assets
-        run: |
-          chmod +x dist/dsh-remote-linux-x64 dist/dsh-remote-macos-arm64
-          npm run sync-plugin
-
-      - name: Determine release tag
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="v$(node -p "require('./package.json').version")"
-          else
-            TAG="${{ github.ref_name }}"
-          fi
-
-          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
-          echo "Release tag: ${TAG}"
-
-      - name: Verify optional HarmonyOS preview
-        id: harmony
-        run: |
-          node --input-type=module <<'NODE'
-          import { appendFileSync } from 'node:fs'
-          import { harmonyPreview } from './scripts/harmonyos-preview.mjs'
-          const preview = harmonyPreview(process.cwd(), process.env.RELEASE_TAG)
-          appendFileSync(process.env.GITHUB_OUTPUT, 'path=' + (preview?.path || '') + '\n')
-          NODE
-
-      - name: Sync standalone repo
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        env:
-          DSH_RELEASE_DEPLOY_KEY: ${{ secrets.DSH_RELEASE_DEPLOY_KEY }}
-        run: npm run sync-standalone
-
-      - name: Generate SHA256SUMS
-        env:
-          PREVIEW_HAP: ${{ steps.harmony.outputs.path }}
-        run: |
-          (
-            cd apk && sha256sum dsh-remote.apk
-            cd ../dist && sha256sum dsh-remote-linux-x64 dsh-remote-win-x64.exe dsh-remote-macos-arm64
-          ) > SHA256SUMS.txt
-          if [ -n "$PREVIEW_HAP" ]; then
-            (cd "$(dirname "$PREVIEW_HAP")" && sha256sum "$(basename "$PREVIEW_HAP")") >> SHA256SUMS.txt
-          fi
-          cat SHA256SUMS.txt
-
-      - name: Write release notes
-        run: |
-          node --input-type=module <<'NODE'
-            import fs from 'node:fs'
-            import { execFileSync } from 'node:child_process'
-            import { harmonyPreview } from './scripts/harmonyos-preview.mjs'
-            const preview = harmonyPreview(process.cwd(), process.env.RELEASE_TAG)
-            const p = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-            let prev = '';
-            try { prev = execFileSync('git', ['describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*', 'HEAD^'], { encoding: 'utf8' }).trim(); } catch {}
-            let log = '';
-            if (prev && prev !== 'v' + p.version) {
-              try { log = execFileSync('git', ['log', '--no-merges', '--pretty=format:- %s', prev + '..HEAD'], { encoding: 'utf8' }).trim(); } catch {}
-            }
-            log = (log || '').split('\n').filter(l => l && !/^- release: v/.test(l)).join('\n');
-            const sums = fs.readFileSync('SHA256SUMS.txt', 'utf8').trim();
-            const body = '# DSH Remote v' + p.version + '\n\n' + (p.updateNotes || '') +
-              (preview ? '\n\n' + preview.note : '') +
-              '\n\n## 本次更新\n' + (log || '- 重新构建/发布 v' + p.version) +
-              '\n\n## SHA-256 校验\n\`\`\`\n' + sums + '\n\`\`\`\n\n## 资产\n' +
-              '- \`dsh-remote.apk\` Android App\n' +
-              '- \`dsh-remote-linux-x64\` / \`dsh-remote-win-x64.exe\` 免 Node 单文件网关\n' +
-              '- \`dsh-remote-macos-arm64\` Apple Silicon 免 Node 单文件网关（ad-hoc 签名，未做 Apple 公证；首次运行见安装指南）\n' +
-              '- npm 插件安装无需下载独立网关；网关不包含 DSH 本身\n' +
-              '- [macOS 首次运行与独立网关说明](https://github.com/Blank-not-black/dsh-Remote/blob/' + process.env.RELEASE_TAG + '/docs/getting-started.md#独立网关)\n' +
-              '- \`SHA256SUMS.txt\` 全部资产校验和\n';
-            fs.writeFileSync('RELEASE_NOTES.md', body);
-          NODE
-
-      - name: Upload assets to GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          draft: false
-          prerelease: ${{ contains(env.RELEASE_TAG, '-rc.') && env.RELEASE_CHANNEL != 'latest' }}
-          body_path: RELEASE_NOTES.md
-          fail_on_unmatched_files: true
-          files: |
-            apk/dsh-remote.apk
-            dist/dsh-remote-linux-x64
-            dist/dsh-remote-win-x64.exe
-            dist/dsh-remote-macos-arm64
-            ${{ steps.harmony.outputs.path }}
-            SHA256SUMS.txt
-
-      # A registry credential failure must not block downloadable release assets.
-      - name: Publish npm
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        working-directory: packages/plugin
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          PKG_VER=$(node -p "require('./package.json').version")
-          NPM_TAG=latest
-          # RC versions default to the `next` tag; RELEASE_CHANNEL=latest promotes this
-          # build (even with an -rc.N suffix) to the formal latest tag.
-          if [[ "$PKG_VER" == *-* && "$RELEASE_CHANNEL" != "latest" ]]; then NPM_TAG=next; fi
-          if npm view "dsh-remote-plugin@$PKG_VER" version >/dev/null 2>&1; then
-            echo "npm 已发布 ${PKG_VER}, skip"
-          else
-            # 两个 tag 触发的发布任务可能同时到达 npm; 若另一任务刚发布完,
-            # 把 duplicate version 视为成功, 但其他发布错误仍然失败。
-            if npm publish --tag "$NPM_TAG" --access public --//registry.npmjs.org/:_authToken="$NPM_TOKEN"; then
-              :
-            elif npm view "dsh-remote-plugin@$PKG_VER" version >/dev/null 2>&1; then
-              echo "npm 并发任务已发布 ${PKG_VER}, 视为成功"
-            else
-              exit 1
-            fi
-          fi
-
-      # Only retire the explicitly selected stale preview; a newer preview is preserved.
-      - name: Reconcile npm distribution tags
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        working-directory: packages/plugin
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          run-id: 49687183690
+          github-token: ${{ github.token }}
+      - name: Recreate and verify original release package
         run: |
           set -euo pipefail
-          PKG_VER=$(node -p "require('./package.json').version")
-          NPM_TAG=latest
-          if [[ "$PKG_VER" == *-* && "$RELEASE_CHANNEL" != "latest" ]]; then NPM_TAG=next; fi
-          npm dist-tag add "dsh-remote-plugin@$PKG_VER" "$NPM_TAG" --//registry.npmjs.org/:_authToken="$NPM_TOKEN"
-          if [[ "$NPM_TAG" == "latest" && -n "$RETIRED_NEXT_VERSION" ]]; then
-            npm view dsh-remote-plugin dist-tags --json > "$RUNNER_TEMP/npm-tags-before.json"
-            NEXT_VER=$(node -p "JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')).next || ''" "$RUNNER_TEMP/npm-tags-before.json")
-            if [[ "$NEXT_VER" == "$RETIRED_NEXT_VERSION" ]]; then
-              npm dist-tag rm dsh-remote-plugin next --//registry.npmjs.org/:_authToken="$NPM_TOKEN"
-            elif [[ -n "$NEXT_VER" ]]; then
-              echo "next now points to a different version; preserving it: $NEXT_VER"
+          echo '878f866875cd19a426991fd7911750f65c7261c1e7f4a8e0e47cbdcb136a0578  apk/dsh-remote.apk' | sha256sum --check -
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run sync-plugin
+          cd packages/plugin
+          npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          echo 'a3191b2c0d0e8bce6bead3e7b5460fad378204e6  dsh-remote-plugin-0.9.4.tgz' | sha1sum --check -
+          test "sha512-$(openssl dgst -sha512 -binary dsh-remote-plugin-0.9.4.tgz | openssl base64 -A)" = 'sha512-wea6htbPOoLKpauJmtiFZt6i0BtXzToD5lX/neChjZ9m1vRWOKYfOMztt/ReHPKKX+hpK6ltdnyaBSmMXY3i8w=='
+          npm view dsh-remote-plugin dist-tags --json --prefer-online
+          current="$(npm view dsh-remote-plugin dist-tags.latest --prefer-online)"
+          case "$current" in 0.9.3|0.9.4) ;; *) echo "Unexpected latest; stopping"; exit 1;; esac
+      - name: Publish verified tarball to latest
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$NODE_AUTH_TOKEN"
+          if actual="$(npm view dsh-remote-plugin@0.9.4 dist.integrity --prefer-online 2>/dev/null)"; then
+            test "$actual" = 'sha512-wea6htbPOoLKpauJmtiFZt6i0BtXzToD5lX/neChjZ9m1vRWOKYfOMztt/ReHPKKX+hpK6ltdnyaBSmMXY3i8w=='
+            if [ "$(npm view dsh-remote-plugin dist-tags.latest --prefer-online)" = '0.9.3' ]; then
+              npm dist-tag add dsh-remote-plugin@0.9.4 latest
             fi
+          else
+            npm publish "$RUNNER_TEMP/dsh-remote-plugin-0.9.4.tgz" --tag latest --access public --ignore-scripts --loglevel=warn
           fi
-          npm view dsh-remote-plugin dist-tags --json
+      - name: Verify public npm latest
+        run: |
+          set -euo pipefail
+          for n in 1 2 3 4 5 6; do
+            if [ "$(npm view dsh-remote-plugin@latest dist.integrity --prefer-online)" = 'sha512-wea6htbPOoLKpauJmtiFZt6i0BtXzToD5lX/neChjZ9m1vRWOKYfOMztt/ReHPKKX+hpK6ltdnyaBSmMXY3i8w==' ]; then
+              npm view dsh-remote-plugin@0.9.4 version dist.shasum dist-tags --json --prefer-online
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
