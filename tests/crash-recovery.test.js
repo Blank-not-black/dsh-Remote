@@ -3,10 +3,27 @@ const {test}=require('node:test'),assert=require('node:assert/strict'),fs=requir
 const root=path.resolve(__dirname,'..'),source=fs.readFileSync(path.join(root,'gateway.js'),'utf8')
 const pause=ms=>new Promise(r=>setTimeout(r,ms))
 async function freePort(){const server=net.createServer();server.listen(0,'127.0.0.1');await once(server,'listening');const port=server.address().port;await new Promise(r=>server.close(r));return port}
+// Readiness must prove the responder is one of this fixture's supervised workers. A
+// bare 200/503 JSON body is not enough: a port we just released can be taken by
+// another parallel test (or by our own collector) and would previously satisfy wait().
+function isSupervisorHealth(body,supervisorPids){
+ return body?.service==='dsh-remote'&&Number.isInteger(body.pid)&&body.pid>0
+  &&body.runtime?.recovery?.supervised===true&&Number.isInteger(body.runtime.recovery.supervisorPid)
+  &&supervisorPids.includes(body.runtime.recovery.supervisorPid)
+}
+test('Gateway readiness rejects foreign /health JSON instead of adopting it as this supervisor',()=>{
+ assert.equal(isSupervisorHealth({ok:false},[4242]),false,'the feedback collector answers {"ok":false} on a reused port')
+ assert.equal(isSupervisorHealth({service:'dsh-remote',pid:7,runtime:{}},[4242]),false)
+ assert.equal(isSupervisorHealth({service:'dsh-remote',pid:7,runtime:{recovery:{supervised:true,supervisorPid:99}}},[4242]),false,'another test gateway must not satisfy readiness')
+ assert.equal(isSupervisorHealth({service:'dsh-remote',pid:7,runtime:{recovery:{supervised:true,supervisorPid:4242}}},[4242]),true)
+})
 async function fixture(t,{enabled=true,preload=false,lease}={}){
- const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'dsh-crash-test-')),port=await freePort(),token='isolated-crash-token',payloads=[]
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'dsh-crash-test-')),token='isolated-crash-token',payloads=[]
  let accept=false
+ // Start the collector before taking the gateway port: listen(0) could otherwise be
+ // handed the port freePort() just released, leaving the gateway unable to bind.
  const collector=http.createServer((req,res)=>{let raw='';req.on('data',c=>raw+=c);req.on('end',()=>{payloads.push(JSON.parse(raw));res.writeHead(accept?200:503,{'content-type':'application/json'});res.end(JSON.stringify({ok:accept}))})});collector.listen(0,'127.0.0.1');await once(collector,'listening')
+ const port=await freePort()
  const env={...process.env,HOME:tmp,USERPROFILE:tmp,TOKEN:token,TOKEN_FILE:path.join(tmp,'token'),DSH_REMOTE_FS_ROOT:tmp,PORT:String(port),HOST:'127.0.0.1',DSH_UPSTREAM:'http://127.0.0.1:1',DSH_REMOTE_AUTO_RESTART:enabled?'1':'0',DSH_REMOTE_DSH_CONTROL_MODE:'disabled',DSH_REMOTE_FEEDBACK_URL:'http://127.0.0.1:'+collector.address().port+'/submit',DSH_REMOTE_ANNOUNCEMENTS_URL:'',UPDATE_CHECK_URL:'http://127.0.0.1:1'}
  for(const key of ['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','http_proxy','https_proxy','all_proxy','no_proxy','NODE_OPTIONS','NODE_CHANNEL_FD','NODE_CHANNEL_SERIALIZATION_MODE','DSH_REMOTE_SUPERVISED','DSH_REMOTE_SUPERVISOR_PID','DSH_REMOTE_CRASH_LOG_FILE'])delete env[key]
  if(preload){const helper=path.join(tmp,'preload.cjs');fs.writeFileSync(helper,`const fs=require('node:fs');if(process.env.DSH_REMOTE_SUPERVISED==='1'&&!fs.existsSync(${JSON.stringify(path.join(tmp,'once'))})){setTimeout(()=>{fs.writeFileSync(${JSON.stringify(path.join(tmp,'once'))},'1');${typeof preload==='string'?preload:"throw new TypeError('secret-token /private/conversation/password')"}},800)}`);env.NODE_OPTIONS='--require='+JSON.stringify(helper)}
@@ -18,7 +35,7 @@ async function fixture(t,{enabled=true,preload=false,lease}={}){
  }
  const child=start()
  const base='http://127.0.0.1:'+port,headers={authorization:'Bearer '+token,'content-type':'application/json'}
- const health=async()=>{try{return await (await fetch(base+'/health',{signal:AbortSignal.timeout(500)})).json()}catch{return null}}
+ const health=async()=>{try{const body=await (await fetch(base+'/health',{signal:AbortSignal.timeout(500)})).json();return isSupervisorHealth(body,children.map(c=>c.pid))?body:null}catch{return null}}
  const wait=async predicate=>{for(let i=0;i<150;i++){const h=await health();if(h&&await predicate(h))return h;if(children.every(c=>exited.has(c)))throw Error('Supervisor exited before gateway recovered: '+logs);await pause(100)}throw Error('Gateway wait timed out: '+logs)}
  t.after(async()=>{
   try{await fetch(base+'/admin/api/shutdown',{method:'POST',headers,signal:AbortSignal.timeout(1000)})}catch{}

@@ -3,6 +3,7 @@ const { fault } = require('./registry.cjs')
 const IMAGE = /^image\/(?:png|jpeg|gif|webp)$/
 const IMAGE_MAX = 12 * 1024 * 1024
 const BASIC_UPLOAD_BYTES = 5_000_000
+const BASIC_FILE_BYTES = 10_000_000
 const ROUTING_OVERRIDES = ['x-http-method', 'x-http-method-override', 'x-method-override', 'x-original-url', 'x-rewrite-url', 'x-forwarded-uri', 'x-forwarded-prefix']
 function rejectOverrides(req) {
   if (ROUTING_OVERRIDES.some(name => Object.hasOwn(req.headers, name))) throw fault('RELAY_ROUTING_OVERRIDE_NOT_ALLOWED', 403)
@@ -22,8 +23,38 @@ function exactQuery(query, required, optional = []) {
     && [...query.keys()].every(name => required.includes(name) || optional.includes(name) && query.getAll(name).length === 1)
 }
 
-function fileUploadRequest(req) {
-  return req.method === 'POST' && req.url.split('?', 1)[0] === '/fs/upload'
+function fileTrafficRequest(req) {
+  return req.method === 'POST' && req.url.split('?', 1)[0] === '/fs/upload' ||
+    req.method !== 'OPTIONS' && basicDownloadRequest(req)
+}
+function basicDownloadRequest(req) {
+  if (req.url.split('?', 1)[0] !== '/fs/file') return false
+  const method = req.method === 'OPTIONS' ? req.headers['access-control-request-method'] : req.method
+  if (!['GET', 'HEAD'].includes(method) || req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0) !== 0) return false
+  const query = new URL(req.url, 'http://relay.invalid').searchParams
+  return exactQuery(query, ['path', 'download'], ['token']) && !!query.get('path') && query.get('download') === '1'
+}
+// Enforce the whole file size even when Android resumes a partial download.
+function guardBasicDownload(req, response, res) {
+  if (req.method === 'OPTIONS' || response.statusCode >= 400 || response.statusCode === 304) return true
+  const h = response.headers
+  const length = Number(h['content-length'])
+  const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(h['content-range'] || '')
+  const valid = !h['content-encoding'] && !h['transfer-encoding'] && Number.isSafeInteger(length) && length >= 0 && length <= BASIC_FILE_BYTES &&
+    (response.statusCode === 200 && !h['content-range'] ||
+      response.statusCode === 206 && req.headers.range && range && Number(range[3]) <= BASIC_FILE_BYTES &&
+      Number(range[2]) < Number(range[3]) && Number(range[2]) - Number(range[1]) + 1 === length && length > 0)
+  if (valid) {
+    h['content-type'] = 'application/octet-stream'
+    h['x-content-type-options'] = 'nosniff'
+    if (!/^attachment\b/i.test(h['content-disposition'] || '')) h['content-disposition'] = 'attachment'
+    return true
+  }
+  if (req.headers.origin && h['access-control-allow-origin'] === req.headers.origin) res.setHeader('access-control-allow-origin', req.headers.origin)
+  res.writeHead(413, { 'content-type': 'application/json', 'cache-control': 'no-store', vary: 'Origin' })
+  res.end(JSON.stringify({ error: 'BASIC_DOWNLOAD_TOO_LARGE', limit: BASIC_FILE_BYTES }))
+  response.destroy()
+  return false
 }
 function basicUploadRequest(req) {
   const route = req.url.split('?', 1)[0]
@@ -33,6 +64,7 @@ function basicUploadRequest(req) {
   if (req.headers['transfer-encoding']) return false
   const empty = length === undefined || length === '0'
   if (route === '/fs/list') return method === 'GET' && empty
+  if (route === '/fs/file') return basicDownloadRequest(req)
   if (!['/fs/upload', '/fs/upload-probe', '/fs/upload-control'].includes(route)) return false
   const query = new URL(req.url, 'http://relay.invalid').searchParams
   const fileTarget = ['path', 'name', 'session']
@@ -52,11 +84,24 @@ function basicUploadRequest(req) {
   const size = Number(query.get('size')), offset = Number(query.get('offset'))
   if (!/^\d+$/.test(query.get('size')) || !/^\d+$/.test(query.get('offset'))
       || !Number.isSafeInteger(size) || !Number.isSafeInteger(offset) || offset > size) return false
-  if (size > BASIC_UPLOAD_BYTES) throw fault(chat ? 'BASIC_CHAT_UPLOAD_TOO_LARGE' : 'BASIC_UPLOAD_TOO_LARGE', 413)
+  if (size > (chat ? BASIC_UPLOAD_BYTES : BASIC_FILE_BYTES)) throw fault(chat ? 'BASIC_CHAT_UPLOAD_TOO_LARGE' : 'BASIC_UPLOAD_TOO_LARGE', 413)
   if (preflight) return empty
   const type = req.headers['content-type']
   return (type === 'application/octet-stream' || !chat && type === undefined) && /^\d+$/.test(length || '')
     && Number(length) <= size - offset && (!chat || Number(length) > 0 || size === 0)
+}
+
+// Both relay transports validate the read itself separately after preflight.
+function imagePreflight(req) {
+  if (req.method !== 'OPTIONS' || req.headers.range || req.headers['transfer-encoding'] ||
+      Number(req.headers['content-length'] || 0) !== 0) return false
+  const route = req.url.split('?', 1)[0]
+  const method = String(req.headers['access-control-request-method'] || '').toUpperCase()
+  if (/(^|,)\s*range\s*(,|$)/i.test(String(req.headers['access-control-request-headers'] || ''))) return false
+  if (route === '/api/session.attachment') return method === 'POST'
+  if (route !== '/fs/file' || !['GET', 'HEAD'].includes(method)) return false
+  const query = new URL(req.url, 'http://relay.invalid').searchParams
+  return !query.has('download') && query.getAll('path').length === 1 && /\.(?:png|jpe?g|gif|webp)$/i.test(query.get('path'))
 }
 
 function basicPolicy(req) {
@@ -64,7 +109,7 @@ function basicPolicy(req) {
   let route
   try { route = decodeURIComponent(url.pathname).replace(/\/+$/, '') } catch { throw fault('INVALID_PATH') }
   if (/[\\%]/.test(route)) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
-  if (route === '/fs/file' && ['GET', 'HEAD'].includes(req.method)
+  if (route === '/fs/file' && !url.searchParams.has('download') && ['GET', 'HEAD'].includes(req.method)
       && url.searchParams.getAll('path').length === 1 && /\.(?:png|jpe?g|gif|webp)$/i.test(url.searchParams.get('path')) && !req.headers.range) return 'image'
   if (route === '/fs' || route.startsWith('/fs/') || /^\/(?:remote\/)?(?:admin\/)?api\/(?:session-file|file-inbox)(?:\/|$)/.test(route)
       || /^\/api\/(?:session[./](?:export|uploadFile(?:Binary)?)|fileUploads[./]upload|attachments?(?:[./]|$)|files?(?:[./]|$))/i.test(route)) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
@@ -72,6 +117,15 @@ function basicPolicy(req) {
   return null
 }
 async function imageResponse(response, res, mode) {
+  // Filtering the body rebuilds the headers. Keep the gateway's CORS decision
+  // for success, 304 and local validation errors without forwarding cookies.
+  const origin = res.req.headers.origin
+  res.setHeader('vary', 'Origin')
+  if (origin && response.headers['access-control-allow-origin'] === origin) {
+    res.setHeader('access-control-allow-origin', origin)
+    const expose = response.headers['access-control-expose-headers']
+    if (expose) res.setHeader('access-control-expose-headers', expose)
+  }
   const deny = () => {
     response.destroy()
     if (res.headersSent) return res.destroy()
@@ -116,4 +170,4 @@ async function basicBody(req) {
   if (url.pathname === '/api/operations' && /^(?:session[./](?:attachment|export)|files?[./])/.test(String(value?.method))) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
   return raw
 }
-module.exports = { BASIC_UPLOAD_BYTES, basicPolicy, imageResponse, basicBody, basicUploadRequest, fileUploadRequest, relayFileRequest, rejectOverrides }
+module.exports = { BASIC_UPLOAD_BYTES, BASIC_FILE_BYTES, basicPolicy, imagePreflight, imageResponse, basicBody, basicUploadRequest, fileTrafficRequest, basicDownloadRequest, guardBasicDownload, relayFileRequest, rejectOverrides }

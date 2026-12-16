@@ -3,10 +3,48 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
+const os = require('node:os')
 const path = require('node:path')
 const vm = require('node:vm')
 const crypto = require('node:crypto')
+const { setTimeout: pause } = require('node:timers/promises')
+const { createRealisticStack } = require('./fixtures/realistic-stack.cjs')
 const source = fs.readFileSync(path.join(__dirname, '../gateway.js'), 'utf8')
+
+test('DSH 0.2: events recover after the upstream RPC becomes ready without a client call', { timeout: 15000 }, async t => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-remote-late-upstream-'))
+  const readyFile = path.join(temp, 'ready')
+  const preload = path.join(temp, 'upstream-readiness.cjs')
+  let stack
+  t.after(async () => {
+    try { await stack?.stop() } finally { fs.rmSync(temp, { recursive: true, force: true }) }
+  })
+  fs.writeFileSync(preload, `
+    const fs = require('node:fs')
+    const actualFetch = globalThis.fetch
+    globalThis.fetch = (url, options) => String(url).endsWith('/api/session/list') && !fs.existsSync(${JSON.stringify(readyFile)})
+      ? Promise.resolve(new Response(null, { status: 401 }))
+      : actualFetch(url, options)
+  `)
+  stack = await createRealisticStack({ modernEvents: true, waitForEvents: false, gatewayNodeArgs: ['--require', preload] })
+  const diagnostics = async () => (await fetch(stack.base + '/diagnostics', {
+    headers: { authorization: 'Bearer ' + stack.token }, signal: AbortSignal.timeout(1500),
+  })).json()
+  const started = Date.now() + 3000
+  while (!(await diagnostics()).upstream.checkedAt && Date.now() < started) await pause(50)
+  const before = await diagnostics()
+  assert.ok(before.upstream.checkedAt)
+  assert.equal(before.upstream.apiFlavor, 'unknown')
+  fs.writeFileSync(readyFile, '')
+
+  const deadline = Date.now() + 8000
+  do {
+    const current = await diagnostics()
+    if (current.upstream.collectorFlavor === 'modern' && current.events.host.connected && current.events.mux.connected) return
+    await pause(75)
+  } while (Date.now() < deadline)
+  assert.fail('Modern event streams did not recover after the upstream became ready')
+})
 
 function bridge() {
   const frames = []

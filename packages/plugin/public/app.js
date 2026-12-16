@@ -98,6 +98,7 @@ const state = {
   localVersion: '',
   updateInfo: null,
   warnedGatewayVersions: new Set(),
+  versionWarningMode: '',  // 'app-behind' | 'gateway-behind'，决定版本提醒弹窗的文案与按钮
   announcement: null,
   announcementItems: [],
   announcementIndex: 0,
@@ -1032,7 +1033,7 @@ async function selectFastestServer({ silent = false, reconnect = true } = {}) {
       else if (chosen) toast(t('speed.manualUsing', { url: chosen, ms: Number.isFinite(ms) ? ms : '—' }), 'ok')
       else toast(t('speed.allDown'), 'err')
     }
-    await maybeWarnAppBehindGateway()
+    await maybeWarnVersionMismatch()
     return chosen
   } finally {
     if (request === selectFastestServer.request) state.selectingServer = false
@@ -1986,7 +1987,7 @@ function onHostFrame(full) {
   if (['host/session-added', 'host/session-removed', 'host/workspace-changed', 'host/workspace-removed', 'host/workspace-order-changed', 'host/archived-sessions-changed'].includes(f.type)) return scheduleRefresh()
   if (f.type === 'host/session-activity') {
     const session = state.byId.get(f.sessionId)
-    if (session) { session.updatedAt = Number(f.updatedAt) || Date.now(); renderSessions(); renderOverview() }
+    if (session) { session.updatedAt = Number(f.updatedAt) || Date.now(); scheduleListRender() }
     scheduleSessionSync(f.sessionId)
     return
   }
@@ -2140,7 +2141,7 @@ function onSessionEvent(sessionId, event, meta = {}) {
       if (state.current === sessionId) { updateCancelBtn(); renderSessionSub(); updateSessionStatus() }
     }
     noteSessionTurnTime(sessionId, event)
-    renderSessions()
+    scheduleListRender()
     if (event.type === 'turn/start') state.runtimeErrors?.delete(sessionId)
     if (event.type === 'turn/end' && !meta.replay) scheduleSessionSync(sessionId)
   }
@@ -2411,10 +2412,19 @@ function updatePendingBadge() {
 
 /* ---------------- 工作台与归档会话 ---------------- */
 function wbPathKey(p) {
-  let value = String(p || '').replace(/\\/g, '/').replace(/\/+/g, '/')
+  // 缓存挂在函数自身上：tests/workspace-membership.test.js 只截取本函数体
+  // 到 vm 里执行，声明在函数外会拿不到。
+  const cache = wbPathKey.cache || (wbPathKey.cache = new Map())
+  const raw = String(p || '')
+  const cached = cache.get(raw)
+  if (cached !== undefined) return cached
+  let value = raw.replace(/\\/g, '/').replace(/\/+/g, '/')
   if (value.length > 1) value = value.replace(/\/+$/, '')
   const windows = /^[A-Za-z]:\//.test(value) || /Windows/i.test(navigator.platform || navigator.userAgent || '')
-  return windows ? value.toLowerCase() : value
+  const result = windows ? value.toLowerCase() : value
+  if (cache.size >= 4000) cache.clear()
+  cache.set(raw, result)
+  return result
 }
 function wbBaseName(p) {
   const value = String(p || '').replace(/[\\/]+$/, '')
@@ -2749,6 +2759,18 @@ function sortedSessions() {
   }
   return items.sort((a, b) => pinRank(a) - pinRank(b) || sessionSortTime(b) - sessionSortTime(a))
 }
+let listRenderTimer = 0
+// 事件流里每个 turn/tool/reasoning 帧都会改状态；合并成 120ms 一次的尾随渲染，
+// 避免列表与总览在隐藏时反复重建。
+function scheduleListRender() {
+  if (listRenderTimer) return
+  listRenderTimer = setTimeout(() => {
+    listRenderTimer = 0
+    renderSessions()
+    renderOverview()
+  }, 120)
+}
+
 function renderSessions() {
   const list = $('session-list')
   const allItems = sortedSessions()
@@ -2817,7 +2839,12 @@ function renderSessions() {
   }
   const divider = archived.length ? `<button class="archived-toggle" type="button" data-archived-toggle>${esc(showArchived ? t('wb.archivedShown') : t('wb.archivedHidden'))}</button>` : ''
   const rows = renderItems(main) + divider + (showArchived ? renderItems(archived) : '')
-  const renderList = () => { list.innerHTML = rows || `<div class="empty">${esc(t('home.empty'))}</div>` }
+  const renderList = () => {
+    const html = rows || `<div class="empty">${esc(t('home.empty'))}</div>`
+    if (list.__renderedHtml === html) return
+    list.__renderedHtml = html
+    list.innerHTML = html
+  }
   if (window.DshMotion?.relayout) window.DshMotion.relayout(list, '.session-swipe', renderList)
   else renderList()
   window.DshMotion?.bindLongPressReorder(list, '.session-workspace-group', {
@@ -2885,6 +2912,24 @@ function restoreComposerDraft(sessionId) {
   if (typeof autosize === 'function') autosize(input)
 }
 
+// 打开会话时先把历史请求发出去，与本地缓存恢复并行；缓存命中后直接展示，
+// 网络结果回来后只做一次对账渲染。
+function prefetchSessionHistory(id) {
+  const network = window.DshNetwork?.profile() || { historyPageSize: 60, readTimeout: 45000 }
+  const payload = { sessionId: id, maxMessages: network.historyPageSize }
+  const child = state.subagentSessions?.[id] || state.byId.get(id)
+  if (child?.origin === 'subagent' && child.parentSessionId) Object.assign(payload, { parentSessionId: child.parentSessionId, subagentMode: child.subagentMode || 'unknown' })
+  const controller = new AbortController()
+  const promise = window.DshNetwork.readWithDeadline(
+    signal => rpc('session.history', payload, network.readTimeout, signal),
+    network.readTimeout,
+    controller.signal
+  )
+  // 调用方可能先取消或换会话；预取本身不应产生未处理的 rejection。
+  promise.catch(() => {})
+  return { promise, controller, network, payload }
+}
+
 async function openSession(id) {
   globalThis.DshDiagnostics?.record('session.open',{phase:'start',sessionId:id,server:state.server})
   if (state.current && state.current !== id) {
@@ -2903,6 +2948,11 @@ async function openSession(id) {
   setSessionRecovery('loading')
   state.history = emptyHistory()
   const openingHistory=state.history, openingConnection=captureConnection()
+  // Start the network read before the local cache restore so the two overlap;
+  // loadHistory() reuses this request instead of issuing a second one.
+  const historyPrefetch = prefetchSessionHistory(id)
+  let historyPrefetchCancelled = false
+  openingHistory.loadController = historyPrefetch.controller
   document.body.classList.add('in-session')
   showView('view-session')
   if (typeof restoreComposerDraft === 'function') restoreComposerDraft(id)
@@ -2920,14 +2970,16 @@ async function openSession(id) {
   getConversationView().reset()
   try { const restored=await restoreCachedHistory();globalThis.DshDiagnostics?.record('history.cache',{phase:restored?'hit':'miss',sessionId:id}) } catch(error) {
     globalThis.DshDiagnostics?.record('history.cache',{phase:'failed',sessionId:id,...globalThis.DshDiagnostics.errorFacts(error)})
-    if(state.current!==id||state.history!==openingHistory||!openingConnection.valid())return
-    // A broken local cache must not prevent fetching the authoritative history.
+    if(state.current!==id||state.history!==openingHistory||!openingConnection.valid()){historyPrefetch.controller.abort();return}
+    // A broken local cache must not prevent fetching the authoritative history;
+    // the cancelled prefetch must be replaced by a fresh authoritative read.
     cancelHistoryLoad()
+    historyPrefetchCancelled = true
     Object.assign(openingHistory,emptyHistory())
     getConversationView().reset()
   }
-  if(state.current!==id||state.history!==openingHistory||!openingConnection.valid())return
-  await loadHistory(true)
+  if(state.current!==id||state.history!==openingHistory||!openingConnection.valid()){historyPrefetch.controller.abort();return}
+  await loadHistory(true, historyPrefetchCancelled ? null : historyPrefetch)
   renderSessionCards()
   refreshSessions()
 }
@@ -3340,12 +3392,12 @@ function recoverSessionHistory() {
   cancelHistoryLoad()
   scheduleSessionSync()
 }
-async function loadHistory(reset = true) {
+async function loadHistory(reset = true, prefetched = null) {
   const connection=captureConnection(),id=state.current,history=state.history
-  if(!id||history.loading||(!reset&&Date.now()<(history.retryAfter||0)))return
+  if(!id||history.loading||(!reset&&Date.now()<(history.retryAfter||0))){prefetched?.controller?.abort();return}
   const diagnostic=globalThis.DshDiagnostics?.start('history.load',{sessionId:id,server:state.server,reset,cached:!!history.cached,count:history.visible.length})
   const reasoningVersion=history.reasoningVersion||0,hadContent=history.visible.length>0
-  const controller=new AbortController()
+  const controller=prefetched?.controller || new AbortController()
   history.loadController=controller
   const valid=()=>connection.valid()&&state.current===id&&state.history===history&&history.loadController===controller
   history.loading=true
@@ -3366,14 +3418,19 @@ async function loadHistory(reset = true) {
   }
   try {
     if(reset){if(hadContent)historySource('syncing');else setSessionRecovery('loading')}
-    const network=window.DshNetwork?.profile() || {historyPageSize:60,readTimeout:45000}
-    const payload={sessionId:id,maxMessages:network.historyPageSize}
-    const child=state.subagentSessions?.[id] || state.byId.get(id)
-    if(child?.origin==='subagent' && child.parentSessionId) Object.assign(payload,{parentSessionId:child.parentSessionId,subagentMode:child.subagentMode || 'unknown'})
+    const network=prefetched?.network || window.DshNetwork?.profile() || {historyPageSize:60,readTimeout:45000}
+    const payload=prefetched?.payload || {sessionId:id,maxMessages:network.historyPageSize}
+    if(!prefetched){
+      const child=state.subagentSessions?.[id] || state.byId.get(id)
+      if(child?.origin==='subagent' && child.parentSessionId) Object.assign(payload,{parentSessionId:child.parentSessionId,subagentMode:child.subagentMode || 'unknown'})
+    }
     if(!reset&&Number.isFinite(history.minSeq))payload.beforeSeq=history.minSeq
     getConversationView().more.disabled=true
     getConversationView().more.textContent=getConversationView().options.loadingLabel()
-    v=await window.DshNetwork.readWithDeadline(signal=>rpc('session.history',payload,network.readTimeout,signal),network.readTimeout,controller.signal);globalThis.DshDiagnostics?.record('history.load',{phase:'response',traceId:diagnostic?.traceId,sessionId:id,rawCount:Array.isArray(v?.events)?v.events.length:0})
+    v=prefetched
+      ? await prefetched.promise
+      : await window.DshNetwork.readWithDeadline(signal=>rpc('session.history',payload,network.readTimeout,signal),network.readTimeout,controller.signal)
+    globalThis.DshDiagnostics?.record('history.load',{phase:'response',traceId:diagnostic?.traceId,sessionId:id,rawCount:Array.isArray(v?.events)?v.events.length:0})
     if(!valid())return
     let liveReasoning, rawSeqs, floor
     liveReasoning=(history.reasoningVersion||0)!==reasoningVersion?new Map(history.partialReasoning):null
@@ -3412,6 +3469,17 @@ async function loadHistory(reset = true) {
   finally { if(history.loadController===controller){history.loading=false;history.loadController=null} }
 }
 
+let historyRenderTimer = 0
+// 回放/流式事件可能连续到达；合并成一次尾随渲染，避免每条事件都整段重绘历史。
+function scheduleHistoryRender(delay = 80) {
+  if (historyRenderTimer) return
+  historyRenderTimer = setTimeout(() => {
+    historyRenderTimer = 0
+    if (!state.current) return
+    renderHistory(false, 'fixed')
+  }, delay)
+}
+
 function insertLiveEvent(event) {
   const h = state.history
   const approvalChanged = collectApprovalEvent(state.current, event)
@@ -3429,7 +3497,7 @@ function insertLiveEvent(event) {
   h.seqs.add(seq)
   window.DshHistory.insertSorted(h.visible, { seq, event })
   trimVisible()
-  renderHistory(false, 'fixed')
+  scheduleHistoryRender()
   scheduleHistoryCacheSave()
 }
 
@@ -6504,8 +6572,18 @@ function isComparableVersion(value) {
   return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(String(value || '').trim())
 }
 
+function versionRelation(appVersion, gatewayVersion) {
+  if (!isComparableVersion(appVersion) || !isComparableVersion(gatewayVersion)) return ''
+  const gap = cmpVersion(gatewayVersion, appVersion)
+  return gap > 0 ? 'app-behind' : gap < 0 ? 'gateway-behind' : ''
+}
+
 function isAppBehindGateway(appVersion, gatewayVersion) {
-  return isComparableVersion(appVersion) && isComparableVersion(gatewayVersion) && cmpVersion(gatewayVersion, appVersion) > 0
+  return versionRelation(appVersion, gatewayVersion) === 'app-behind'
+}
+
+function isGatewayBehindApp(appVersion, gatewayVersion) {
+  return versionRelation(appVersion, gatewayVersion) === 'gateway-behind'
 }
 
 function isAppVersionWarningOpen() {
@@ -6513,7 +6591,7 @@ function isAppVersionWarningOpen() {
   return !!modal && !modal.classList.contains('hidden')
 }
 
-async function maybeWarnAppBehindGateway({ probe = false } = {}) {
+async function maybeWarnVersionMismatch({ probe = false } = {}) {
   if (!CAP?.isNativePlatform?.() || !state.localVersion) return false
   const base = String(state.server || '').replace(/\/+$/, '')
   if (!base) return false
@@ -6523,26 +6601,45 @@ async function maybeWarnAppBehindGateway({ probe = false } = {}) {
     health = state.gatewayHealth[base]
   }
   const gatewayVersion = String(health?.version || '').trim()
-  if (!isAppBehindGateway(state.localVersion, gatewayVersion)) return false
-  const warningKey = `${state.localVersion}\u0000${gatewayVersion}`
+  const mode = versionRelation(state.localVersion, gatewayVersion)
+  if (!mode) return false
+  const warningKey = `${mode}\u0000${state.localVersion}\u0000${gatewayVersion}`
   if (state.warnedGatewayVersions.has(warningKey)) return false
   const anotherModal = [...document.querySelectorAll('.modal')]
     .some(modal => modal.id !== 'modal-app-version-warning' && !modal.classList.contains('hidden'))
   if (anotherModal) return false
   state.warnedGatewayVersions.add(warningKey)
+  state.versionWarningMode = mode
+  const gatewayBehind = mode === 'gateway-behind'
   $('app-version-current').textContent = 'v' + state.localVersion
   $('app-version-gateway').textContent = 'v' + gatewayVersion
+  // 文案按提醒方向切换；元素自带的 data-i18n 只作为默认值，切换前移除避免语言变更覆盖。
+  const setText = (id, key) => {
+    const node = $(id)
+    if (!node) return
+    node.removeAttribute('data-i18n')
+    node.textContent = t(key)
+  }
+  setText('app-version-warning-title', gatewayBehind ? 'update.gatewayBehindTitle' : 'update.gatewayAheadTitle')
+  setText('app-version-warning-body', gatewayBehind ? 'update.gatewayBehindBody' : 'update.gatewayAheadBody')
+  setText('app-version-warning-hint', gatewayBehind ? 'update.gatewayBehindHint' : 'update.gatewayAheadHint')
+  setText('app-version-update', gatewayBehind ? 'update.gatewayBehindAction' : 'update.checkNow')
   $('modal-app-version-warning').classList.remove('hidden')
   setTimeout(() => $('app-version-update')?.focus(), 50)
   return true
 }
 
 function closeAppVersionWarning(checkNow = false) {
+  const mode = state.versionWarningMode
+  state.versionWarningMode = ''
   $('modal-app-version-warning').classList.add('hidden')
-  if (checkNow) {
-    openUpdateSettings()
-  } else {
+  if (!checkNow) {
     scheduleStartupNotices(150)
+  } else if (mode === 'gateway-behind') {
+    // App 更新不了网关：引导到插件中心，由用户在主机侧升级 DSH Remote 插件。
+    showView('view-plugins')
+  } else {
+    openUpdateSettings()
   }
 }
 
@@ -8504,8 +8601,44 @@ function applyPairUrl(url, options = {}) {
   }
 }
 
+/** 按需加载 jsQR：仅扫码时解析 257KB，避免拖慢启动 */
+let jsqrLoading = null
+/** 与其他脚本保持一致：沿用页面构建戳做缓存键，避免升级后读到旧缓存 */
+function jsqrAssetUrl() {
+  const build = document.querySelector('meta[name="dsh-remote-build"]')?.content || ''
+  return 'jsqr.min.js' + (/^[a-f0-9]{64}$/.test(build) ? '?dsr-build=' + build : '')
+}
+function ensureJsQR() {
+  if (window.jsQR) return Promise.resolve(window.jsQR)
+  if (!jsqrLoading) {
+    jsqrLoading = new Promise((resolve, reject) => {
+      const script = document.createElement('script')
+      let timer = 0
+      // 加载失败/超时/脚本没挂上 jsQR 都视为一次可重试的失败，
+      // 否则 jsqrLoading 会把 undefined 永久缓存下去。
+      const fail = () => {
+        clearTimeout(timer)
+        jsqrLoading = null
+        script.remove()
+        reject(new Error(t('scan.decodeUnsupported')))
+      }
+      timer = setTimeout(fail, 10000)
+      script.src = jsqrAssetUrl()
+      script.onload = () => {
+        if (!window.jsQR) return fail()
+        clearTimeout(timer)
+        resolve(window.jsQR)
+      }
+      script.onerror = fail
+      document.head.appendChild(script)
+    })
+  }
+  return jsqrLoading
+}
+
 /** 拍照/相册得到的 dataUrl → 画到 canvas → jsQR 纯本地解码(不依赖任何谷歌服务) */
 async function decodeQrDataUrl(dataUrl) {
+  await ensureJsQR()
   const img = new Image()
   await new Promise((resolve, reject) => {
     img.onload = resolve
@@ -8654,7 +8787,9 @@ async function scanPairLive() {
   if (!navigator.mediaDevices?.getUserMedia) return undefined
   const video = $('scan-live-video')
   const modal = $('modal-scan-live')
-  if (!video || !modal || !window.jsQR) return undefined
+  if (!video || !modal) return undefined
+  await ensureJsQR().catch(() => null)
+  if (!window.jsQR) return undefined
   const camera = CAP.Plugins?.Camera
   const perm = await camera?.requestPermissions?.({ permissions: ['camera'] })
   if (perm && perm.camera !== 'granted') throw new Error(t('scan.permissionDenied'))
@@ -9786,7 +9921,7 @@ async function boot() {
     if (!doctorSessionHandoff) void selectFastestServer({ silent: true })
     // The version read is only for update prompts and announcements. Do not
     // hold streams or session refresh behind it; 1.5s is enforced inside.
-    void versionReady.then(() => maybeWarnAppBehindGateway({ probe: true })).catch(() => {})
+    void versionReady.then(() => maybeWarnVersionMismatch({ probe: true })).catch(() => {})
     await Promise.all([refreshAll(),refreshHostDescription()])
     loadDshControl()
   }

@@ -59,6 +59,33 @@ test('LAN discovery is opt-in, nonce-bound, bounded and never advertises credent
   service.close(); assert.equal(service.status().enabled, false)
 })
 
+test('HarmonyOS pairs with the gateway using the discovered instance and opens the issued credential', async t => {
+  const { service, discoveryPort, issued } = await fixture(t)
+  const { code } = await service.open()
+  const { instanceId } = await discover(discoveryPort)
+  const host = { instanceId, server: 'http://192.168.0.2:8787' }
+  const calls = []
+  const client = require('./fixtures/harmonyos-lan.cjs')((url, options) => {
+    assert.equal(url, host.server + '/api/lan-pair')
+    assert.equal(options.method, 'POST')
+    assert.equal(options.maxRedirects, 0)
+    assert.equal(options.header.Authorization, undefined)
+    assert.ok(!options.extraData.includes(code.replaceAll('-', '')))
+    const input = JSON.parse(options.extraData)
+    calls.push(input.step)
+    return { responseCode: 200, result: JSON.stringify(service.pair('127.0.0.1', input)) }
+  })
+  const wrong = (code[0] === 'A' ? 'B' : 'A') + code.slice(1)
+  await assert.rejects(client.pair(host, wrong), /不匹配/)
+  assert.deepEqual(calls, ['hello'])
+  assert.equal(issued.length, 0)
+  const paired = await client.pair(host, code.toLowerCase())
+  assert.deepEqual(calls, ['hello', 'hello', 'finish'])
+  assert.equal(issued.length, 1)
+  assert.deepEqual(paired, { addresses: [host.server], token: issued[0].token })
+  assert.equal(service.status().enabled, false)
+})
+
 test('pairing authenticates both peers, encrypts a device token, consumes the code and rejects replay', async t => {
   const { service, discoveryPort, issued } = await fixture(t)
   const { code } = await service.open(), found = await discover(discoveryPort)

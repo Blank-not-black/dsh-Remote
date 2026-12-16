@@ -2,7 +2,7 @@
 
 DSH Remote 把电脑上的 DeepSeek Harness 会话带到手机：查看进度、继续对话、处理审批与提问、收发文件。项目由 **Blank-not-black** 维护，npm 包名为 **`dsh-remote-plugin`**，属于社区第三方插件。
 
-正式版 **[0.9.3](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.3)** 已发布。后续版本见 [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest)，npm 标签以实际查询为准。HarmonyOS 工程仍为 `0.6.26`，需要自行构建签名。
+[0.9.4 发布页](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.4) 提供 Android、独立网关和鸿蒙 0.6.27-rc.2 未签名开发预览包。普通鸿蒙真机请参考[自构建与签名指南](harmonyos-self-build.md)。后续版本见 [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest)。
 
 2026-12 起，`docs/` 只保留现行指南：0.9.0 之前的一次性 RC 验收、缺陷诊断与失效提案已移出仓库（git 历史可追溯），长期资料收敛到 [历史索引](archive/README.md)。
 
@@ -29,6 +29,11 @@ DSH Remote 把电脑上的 DeepSeek Harness 会话带到手机：查看进度、
 | 查看插件适配诊断、多渠道额度、团队检查与任务看板 | [插件适配与任务看板](plugin-adaptation-2026-10-23.md) |
 | 找到手机连接入口、了解首次提示与 Better Sidebar 共存 | [更多菜单与连接引导](remote-entry.md) |
 | 查看结构化图表、表格与 HTML 安全预览 | [DSH UI 支持范围](dsh-ui-support.md)、[示例](genui-sample.md) |
+| 评估 HarmonyOS 上的 DSH UI 只读预览 | [HarmonyOS GenUI](genui-harmonyos.md) |
+| 了解 HarmonyOS 图片缓存的主机隔离、迁移与清理 | [HarmonyOS 图片缓存](harmonyos-image-cache.md) |
+| 查看 HarmonyOS 的 14 套皮肤、磨砂与动效 | [HarmonyOS 皮肤](harmonyos-skins.md) |
+| 对照 Android/Web 新版 UI 的组件与间距规范 | [HarmonyOS UI 对齐规范](harmonyos-ui-parity.md) |
+| 采集并复制 HarmonyOS 的脱敏排查材料 | [HarmonyOS 排查材料](harmonyos-diagnostics.md) |
 | 查看当前界面与截图来源 | [0.9.3 截图与来源](screenshots/README.md) |
 | 自行构建和签名 HarmonyOS 客户端 | [HarmonyOS 自构建](harmonyos-self-build.md) |
 

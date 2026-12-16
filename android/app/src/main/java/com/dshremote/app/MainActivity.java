@@ -35,6 +35,10 @@ public class MainActivity extends BridgeActivity {
   private final CloudRelayRegistration cloudRelayRegistration = new CloudRelayRegistration(this, this::checkCloudRelayMessages);
   private boolean cloudRelayPortalOpened;
   private boolean cloudRelayForeground;
+  private final UpdateBridge updateBridge = new UpdateBridge();
+  private static final java.util.concurrent.atomic.AtomicBoolean updating = new java.util.concurrent.atomic.AtomicBoolean();
+  private static final int UPDATE_READY = 90407;
+  private static volatile String downloadStatus = "{\"phase\":\"idle\"}";
   private int lastCloudRelayUnread;
   private final AtomicReference<String> pendingRelayActivation = new AtomicReference<>();
   private final ActivityResultLauncher<Intent> cloudRelayPortal = registerForActivityResult(
@@ -132,6 +136,12 @@ public class MainActivity extends BridgeActivity {
       value.put("base", intent.getStringExtra("pending_base"));
       value.put("identity", intent.getStringExtra("pending_identity"));
       value.put("sessionId", intent.getStringExtra("pending_session"));
+      String request = intent.getStringExtra("pending_request");
+      if (request != null && !request.isEmpty()) {
+        if (request.length() <= 1024) value.put("request", request);
+        else value.put("requestOverflow", true);
+      }
+      if (intent.getBooleanExtra("pending_task", false)) value.put("task", true);
       pendingNavigation = value.toString();
       if (bridge != null) main.post(() -> bridge.getWebView().evaluateJavascript("window.dispatchEvent(new Event('dsh-pending-navigation'))", null));
     } catch (Exception ignored) {}
@@ -185,7 +195,6 @@ public class MainActivity extends BridgeActivity {
     // JS 桥: 下载 APK 并打开系统安装器(不依赖 Capacitor 插件路由)
     // 同一桥再以 NativeFile 暴露: 文件页下载到系统 Downloads(Android 10+ 无需存储权限)
     try {
-      UpdateBridge updateBridge = new UpdateBridge();
       bridge.getWebView().addJavascriptInterface(updateBridge, "NativeUpdate");
       bridge.getWebView().addJavascriptInterface(updateBridge, "NativeFile");
       BackgroundBridge backgroundBridge = new BackgroundBridge();
@@ -210,6 +219,7 @@ public class MainActivity extends BridgeActivity {
   public void onResume() {
     super.onResume();
     cloudRelayForeground = true;
+    main.post(updateBridge::showPendingUpdate);
     if (cloudRelayPortalOpened) {
       cloudRelayPortalOpened = false;
       cloudRelayRegistration.invalidate();
@@ -271,9 +281,7 @@ public class MainActivity extends BridgeActivity {
     @JavascriptInterface
     public String getDiagnosticExportStatus() { return diagnosticExportStatus; }
 
-    private volatile String downloadStatus = "{\"phase\":\"idle\"}";
     private volatile String officialReleaseStatus = "{\"phase\":\"idle\"}";
-    private boolean downloading;
 
     @JavascriptInterface
     public String getDownloadStatus() { return downloadStatus; }
@@ -318,7 +326,7 @@ public class MainActivity extends BridgeActivity {
 
     private synchronized void finishDownload(String phase, long received, long total, String code, String error) {
       updateStatus(phase, received, total, code, error);
-      downloading = false;
+      updating.set(false);
     }
     /** 把系统栏真实 inset(dp) 交给前端, 处理刘海/状态栏/手势条 */
     @JavascriptInterface
@@ -417,11 +425,113 @@ public class MainActivity extends BridgeActivity {
       return downloadUpdate(url, expectedHash, false);
     }
 
+    private SharedPreferences updates() {
+      return getSharedPreferences("verified-apk", MODE_PRIVATE);
+    }
+
+    private File cachedApk() { return new File(getCacheDir(), "verified-update.apk"); }
+
+    private long currentInstall() {
+      try { return getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime; }
+      catch (Exception unavailable) { return -1; }
+    }
+
+    @JavascriptInterface
+    public boolean hasVerifiedUpdate() {
+      SharedPreferences saved = updates();
+      long installed = currentInstall();
+      return !updating.get() && installed > 0 && installed == saved.getLong("installed", 0)
+          && saved.getString("sha256", "").matches("(?i)[a-f0-9]{64}")
+          && cachedApk().length() >= 1024 && cachedApk().length() == saved.getLong("size", 0);
+    }
+
+    private void refreshUpdateButton() {
+      if (!isDestroyed() && getBridge() != null)
+        getBridge().getWebView().evaluateJavascript("window.dispatchEvent(new Event('dshremote:update-ready'))", null);
+    }
+
+    private void notifyReady() {
+      try {
+        android.app.NotificationManager manager = getSystemService(android.app.NotificationManager.class);
+        String channel = "verified-updates";
+        if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(
+            new android.app.NotificationChannel(channel, "应用更新", android.app.NotificationManager.IMPORTANCE_DEFAULT));
+        Intent open = new Intent(MainActivity.this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        android.app.PendingIntent click = android.app.PendingIntent.getActivity(MainActivity.this, UPDATE_READY, open,
+            android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+        android.app.Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+            ? new android.app.Notification.Builder(MainActivity.this, channel) : new android.app.Notification.Builder(MainActivity.this);
+        manager.notify(UPDATE_READY, builder.setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("DSH Remote 更新已下载").setContentText("点击返回应用安装，无需重新下载")
+            .setContentIntent(click).setAutoCancel(true).build());
+      } catch (Exception ignored) { /* The in-app prompt also works without notification permission. */ }
+    }
+
+    private void showPendingUpdate() {
+      if (!cloudRelayForeground || isFinishing() || isDestroyed() || !hasVerifiedUpdate() || !updates().getBoolean("prompt", false)) return;
+      updates().edit().putBoolean("prompt", false).apply();
+      getSystemService(android.app.NotificationManager.class).cancel(UPDATE_READY);
+      new android.app.AlertDialog.Builder(MainActivity.this)
+          .setTitle("更新已下载").setMessage("安装包已校验。现在安装，或稍后在“版本与更新”中继续。")
+          .setPositiveButton("安装", (dialog, which) -> installVerifiedUpdate())
+          .setNegativeButton("稍后", null).show();
+    }
+
+    @JavascriptInterface
+    public void installVerifiedUpdate() {
+      if (!hasVerifiedUpdate() || !updating.compareAndSet(false, true)) return;
+      String expected = updates().getString("sha256", "");
+      new Thread(() -> {
+        File apk = cachedApk();
+        try (InputStream input = new java.io.FileInputStream(apk)) {
+          java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+          byte[] buffer = new byte[65536];
+          int count;
+          while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count);
+          StringBuilder actual = new StringBuilder();
+          for (byte b : digest.digest()) actual.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
+          if (!actual.toString().equalsIgnoreCase(expected)) throw new java.io.IOException("APK checksum mismatch");
+          main.post(this::openVerifiedInstaller);
+        } catch (Exception invalid) {
+          updates().edit().clear().apply();
+          apk.delete();
+          finishDownload("error", 0, 0, "verify", "");
+          main.post(() -> {
+            refreshUpdateButton();
+            Toast.makeText(MainActivity.this, "安装包已失效，请重新下载", Toast.LENGTH_LONG).show();
+          });
+        }
+      }, "DSH-apk-recheck").start();
+    }
+
+    private void openVerifiedInstaller() {
+      File apk = cachedApk();
+      long size = apk.length();
+      if (!cloudRelayForeground || isFinishing() || isDestroyed()) {
+        updates().edit().putBoolean("prompt", true).apply();
+        finishDownload("complete", size, size, "", "");
+        notifyReady();
+        return;
+      }
+      try {
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        Uri uri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".fileprovider", apk);
+        intent.setDataAndType(uri, "application/vnd.android.package-archive");
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivity(intent);
+        updates().edit().putBoolean("prompt", false).apply();
+        finishDownload("installer", size, size, "", "");
+      } catch (Exception error) {
+        finishDownload("error", size, size, "installer", "");
+        Toast.makeText(MainActivity.this, "无法打开安装器，可在版本与更新中重试", Toast.LENGTH_LONG).show();
+      }
+      refreshUpdateButton();
+    }
+
     private synchronized boolean downloadUpdate(String url, String expectedHash, boolean official) {
       if (url == null || !url.matches("(?i)^https?://.+")
           || expectedHash == null || !expectedHash.matches("(?i)[a-f0-9]{64}")
-          || downloading) return false;
-      downloading = true;
+          || !updating.compareAndSet(false, true)) return false;
       progress("downloading", 0, 0);
       new Thread(() -> {
         File apk = null;
@@ -429,9 +539,7 @@ public class MainActivity extends BridgeActivity {
         long received = 0, total = 0;
         String failure = "storage", detail = "";
         try {
-          File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-          if (dir == null) throw new IllegalStateException("download dir unavailable");
-          apk = new File(dir, "dsh-remote-update.apk");
+          apk = new File(getCacheDir(), "verified-update.part");
 
           failure = "unavailable";
           String transportUrl = official ? url : E2eeBridge.rewrite(MainActivity.this, url);
@@ -478,21 +586,12 @@ public class MainActivity extends BridgeActivity {
           for (byte b : digest.digest()) actual.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
           if (!actual.toString().equalsIgnoreCase(expectedHash)) throw new IllegalStateException("APK checksum mismatch");
 
-          failure = "installer";
-          Intent intent = new Intent(Intent.ACTION_VIEW);
-          Uri uri = FileProvider.getUriForFile(
-              MainActivity.this, getPackageName() + ".fileprovider", apk);
-          intent.setDataAndType(uri, "application/vnd.android.package-archive");
-          intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-          long size = received;
-          main.post(() -> {
-            try {
-              startActivity(intent);
-              finishDownload("installer", size, size, "", "");
-            } catch (Exception error) {
-              finishDownload("error", size, size, "installer", "");
-            }
-          });
+          failure = "storage";
+          if (!apk.renameTo(cachedApk())) throw new java.io.IOException("APK cache unavailable");
+          if (!updates().edit().putString("sha256", expectedHash).putLong("size", received)
+              .putLong("installed", currentInstall()).putBoolean("prompt", true).commit())
+            throw new java.io.IOException("APK state unavailable");
+          main.post(this::openVerifiedInstaller);
         } catch (Exception error) {
           if (apk != null) apk.delete();
           finishDownload("error", received, total, failure, detail);

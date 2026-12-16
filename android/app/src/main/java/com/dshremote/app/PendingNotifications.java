@@ -62,7 +62,9 @@ final class PendingNotifications {
     Intent open = new Intent(context, MainActivity.class).setAction(ACTION_OPEN)
         .setData(android.net.Uri.parse("dshremote://attention/" + identity(tag, "")))
         .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        .putExtra("pending_base", base).putExtra("pending_identity", host).putExtra("pending_session", payload.optString("sessionId"));
+        .putExtra("pending_base", base).putExtra("pending_identity", host)
+        .putExtra("pending_session", payload.optString("sessionId"))
+        .putExtra("pending_request", (approval ? "approval:" : "question:") + id);
     PendingIntent intent = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     String title = context.getString(approval ? R.string.attention_approval : R.string.attention_question);
     String body = payload.optString("toolName");

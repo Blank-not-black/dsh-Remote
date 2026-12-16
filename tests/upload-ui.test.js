@@ -27,8 +27,25 @@ function fixture({ bytes = 'abcdef', probe, upload, confirm = () => true } = {})
   })
   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname, '../public/sha256.js'), 'utf8'), context)
   vm.runInContext(source.slice(source.indexOf('async function cancelFsUpload()'), source.indexOf('\nfunction fsUp()')), context)
+  context.setTimeout = fn => setTimeout(fn, 1)
   return { context, up, calls, notices, run: () => context.runFsUpload(up), invalidate: () => { valid = false; context.state.fs.upload = null } }
 }
+test('断线后重新探测偏移、重建哈希，暂停和配额错误不会被重试覆盖', async () => {
+  let probes = 0
+  const h = fixture({ probe: () => ({ ok:true, partialSize: probes++ ? 2 : 0 }),
+    upload: (p, _, n) => n === 1 ? { status:503 } : { status:201, json:{ sha256:p.sha256 } } })
+  await h.run()
+  assert.deepEqual(h.calls.map(c => c.offset), ['0','2'])
+  assert.equal(h.calls[1].sha256, crypto.createHash('sha256').update('abcdef').digest('hex'))
+  const quota = fixture({ upload: () => ({ status:429, json:{error:'FILE_QUOTA_EXCEEDED'} }) })
+  await quota.run()
+  assert.equal(quota.calls.length, 1)
+  const pause = fixture({ upload: () => ({ status:502 }) })
+  pause.context.setFsProgressText = () => { pause.up.pauseRequested = true }
+  await pause.run()
+  assert.equal(pause.calls.length, 1)
+  assert.equal(pause.up.paused, true)
+})
 test('上传请求用查询参数传递续传信息，可通过旧网关的跨域预检', async () => {
   const h = fixture({ upload(params, blob, _, headers) {
     assert.equal(params.offset, '0')

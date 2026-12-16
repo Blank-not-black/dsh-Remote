@@ -12,9 +12,11 @@ const version = pkg.version || '0.0.0'
 
 const updatePath = join(root, 'public', 'update.json')
 let history = []
+let harmonyos
 if (existsSync(updatePath)) {
   try {
     const old = JSON.parse(readFileSync(updatePath, 'utf8'))
+    harmonyos = old.harmonyos
     if (Array.isArray(old.history)) {
       history = old.history.filter(h => h && typeof h.version === 'string' && typeof h.notes === 'string')
     }
@@ -32,7 +34,8 @@ writeFileSync(join(root, 'public', 'update.json'), JSON.stringify({
   apkUrl: 'dsh-remote.apk',
   releasedAt: new Date().toISOString(),
   notes: pkg.updateNotes || '',
-  history
+  history,
+  harmonyos
 }, null, 2) + '\n')
 
 console.log(`prepare-version: public/version.json + update.json -> v${version}`)

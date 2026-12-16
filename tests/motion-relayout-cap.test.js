@@ -1,0 +1,85 @@
+'use strict'
+
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const vm = require('node:vm')
+
+const source = fs.readFileSync(path.join(__dirname, '..', 'public', 'motion.js'), 'utf8')
+
+function environment() {
+  const calls = { fromTo: 0, to: 0, set: 0, killTweens: 0 }
+  const gsap = {
+    killTweensOf() { calls.killTweens++ },
+    set() { calls.set++ },
+    to() { calls.to++ },
+    fromTo() { calls.fromTo++; return [] },
+    globalTimeline: { getChildren: () => [] },
+  }
+  const classList = { contains: () => false, toggle() {} }
+  const window = {
+    gsap,
+    performance: { now: () => 1000 },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    requestAnimationFrame: callback => callback(),
+    cancelAnimationFrame() {},
+  }
+  const document = {
+    body: { classList },
+    documentElement: { classList },
+    querySelectorAll: () => [],
+    addEventListener() {},
+  }
+  class MutationObserverStub {
+    observe() {}
+    disconnect() {}
+    takeRecords() { return [] }
+  }
+  const context = { window, document, performance: window.performance, setTimeout, clearTimeout, MutationObserver: MutationObserverStub }
+  vm.createContext(context)
+  vm.runInContext(source, context)
+  return { calls, motion: window.DshMotion }
+}
+
+function row(id) {
+  return {
+    dataset: { motionKey: id },
+    style: {},
+    textContent: id,
+    classList: { contains: () => false },
+    getBoundingClientRect: () => ({ left: 0, top: 0 }),
+  }
+}
+
+test('冷渲染超过 60 行时 relayout 不再为每一行建动画', () => {
+  const { calls, motion } = environment()
+  let nodes = []
+  const container = { querySelectorAll: () => nodes, dataset: {} }
+
+  motion.relayout(container, '.row', () => {
+    nodes = Array.from({ length: 2000 }, (_, index) => row('r' + index))
+  })
+
+  assert.equal(nodes.length, 2000)
+  assert.equal(calls.fromTo, 0, '2000 行不应创建进入动画')
+  assert.equal(calls.set, 0, '不应为 2000 行写入 GSAP 位移')
+})
+
+test('61 行超过上限同样跳过动画，60 行以内仍然动画', () => {
+  const { calls, motion } = environment()
+  let nodes = []
+  const container = { querySelectorAll: () => nodes, dataset: {} }
+
+  motion.relayout(container, '.row', () => {
+    nodes = Array.from({ length: 61 }, (_, index) => row('r' + index))
+  })
+  assert.equal(calls.fromTo, 0)
+
+  let small = []
+  const smallContainer = { querySelectorAll: () => small, dataset: {} }
+  motion.relayout(smallContainer, '.row', () => {
+    small = Array.from({ length: 60 }, (_, index) => row('s' + index))
+  })
+  assert.equal(calls.fromTo, 1, '60 行以内保留进入动画')
+})

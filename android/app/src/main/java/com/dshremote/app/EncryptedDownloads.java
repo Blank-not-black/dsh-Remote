@@ -68,22 +68,38 @@ final class EncryptedDownloads {
     return raw;
   }
   private static void transfer(Context c,String id,String url,String name,String token) {
-    HttpURLConnection request=null;Uri destination=null;boolean complete=false;long received=0;
+    Uri destination=null;boolean complete=false;long received=0;
     try {
-      request=E2eeBridge.open(c,url);request.setInstanceFollowRedirects(false);request.setConnectTimeout(15000);request.setReadTimeout(45000);
-      if(token!=null&&!token.isEmpty())request.setRequestProperty("Authorization","Bearer "+token);
-      int code=request.getResponseCode();if(code!=200)throw new IOException(code==401||code==403?"下载鉴权失败或设备已失效":"下载失败（"+code+"），请重新连接后重试");
-      long total=request.getContentLengthLong();
       ContentValues values=new ContentValues();values.put(MediaStore.Downloads.DISPLAY_NAME,name);values.put(MediaStore.Downloads.MIME_TYPE,"application/octet-stream");
       values.put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/dsh-remote");values.put(MediaStore.Downloads.IS_PENDING,1);
       destination=c.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values);if(destination==null)throw new IOException("无法创建下载文件");
       if(!pending(c).edit().putString(id,destination.toString()).commit())throw new IOException("无法保存下载状态");
-      try(InputStream in=request.getInputStream();OutputStream out=c.getContentResolver().openOutputStream(destination,"w")) {
+      try(OutputStream out=c.getContentResolver().openOutputStream(destination,"w")) {
         if(out==null)throw new IOException("无法打开下载文件");
-        byte[] buffer=new byte[32768];int n;long last=0;
-        while((n=in.read(buffer))!=-1){out.write(buffer,0,n);received+=n;if(System.currentTimeMillis()-last>500){update(c,id,name,"downloading",received,"");last=System.currentTimeMillis();}}
+        received = ResumableDownload.copy(new ResumableDownload.Source() {
+          long last;
+          public HttpURLConnection open() throws Exception {
+            HttpURLConnection request = E2eeBridge.open(c, url);
+            if (url.equals(request.getURL().toString())) {
+              release(request);
+              throw new IllegalStateException("Encrypted transport unavailable");
+            }
+            if (token != null && !token.isEmpty()) request.setRequestProperty("Authorization", "Bearer " + token);
+            return request;
+          }
+          public void release(HttpURLConnection request) {
+            request.disconnect();
+            E2eeBridge.release(request);
+          }
+          public void progress(long bytes) {
+            long now = System.currentTimeMillis();
+            if (now - last > 500) {
+              update(c,id,name,"downloading",bytes,"");
+              last = now;
+            }
+          }
+        }, out);
       }
-      if(total>=0&&received!=total)throw new IOException("文件未完整接收，请重新下载");
       values.clear();values.put(MediaStore.Downloads.IS_PENDING,0);
       if(c.getContentResolver().update(destination,values,null,null)!=1)throw new IOException("无法完成下载文件");
       complete=true;update(c,id,name,"complete",received,"");
@@ -91,7 +107,7 @@ final class EncryptedDownloads {
     finally{
       if(!complete&&destination!=null)try{c.getContentResolver().delete(destination,null,null);}catch(Exception ignored){}
       pending(c).edit().remove(id).apply();
-      if(request!=null){request.disconnect();E2eeBridge.release(request);}active.remove(id);slots.release();
+      active.remove(id);slots.release();
     }
   }
 }

@@ -150,15 +150,14 @@ $('btn-login-startup-repair').addEventListener('click', () => changeLoginStartup
 $('btn-login-startup-refresh').addEventListener('click', loadLoginStartup)
 let doctorExpanded = store.get('dshAdminDoctorCollapsed') !== '1'
 let doctorChecks = []
-const HOST_IP_SELECTION_KEY = 'dshAdminEnabledHostIPsV1'
-const MANUAL_HOST_IP_KEY = 'dshAdminManualHostIPsV1'
+const { validManualHost, normalizedHostIPs, manualHostIPs, saveManualHostIPs, enabledHostIPs, saveEnabledHostIPs, pairingUrl } = window.DshSetup
 const setup = window.DshSetup?.mount($('admin-setup'), {
   base: pluginMode ? '/remote/' : '/',
   canStart: pluginMode,
   inConsole: true,
   start: () => pluginMode ? $('btn-gateway').click() : $('doctor-card').scrollIntoView({ behavior: 'smooth' }),
   console: () => { window.DshConsole?.select('diagnostics'); $('doctor-card').scrollIntoView({ behavior: 'smooth' }) },
-  deviceKey: () => $('btn-device-key-add').click(), hosts: st => enabledHostIPs(st),
+  deviceKey: () => $('btn-device-key-add').click(),
 })
 window.addEventListener('dsh-remote-setup', event => setup?.show(event.detail?.step))
 document.addEventListener('dsh-remote-section', event => {
@@ -170,73 +169,6 @@ document.addEventListener('dsh-remote-section', event => {
     setup?.conceal?.()
   }
 })
-
-function normalizedHostIPs(st) {
-  const detected = Array.isArray(st?.lanIPs) ? st.lanIPs : []
-  return [...new Set([...detected, ...manualHostIPs(st)].map(validManualHost).filter(Boolean))]
-}
-
-function validManualHost(value) {
-  const host = String(value || '').trim()
-  if (!host || host.length > 253 || host === '0.0.0.0' || host === '127.0.0.1') return ''
-  if (!/^[A-Za-z0-9.-]+$/.test(host) || host.startsWith('.') || host.endsWith('.') || host.includes('..')) return ''
-  if (/^\d+(?:\.\d+){3}$/.test(host) && host.split('.').some(part => Number(part) > 255)) return ''
-  const labels = host.split('.')
-  if (labels.some(label => !label || label.length > 63 || label.startsWith('-') || label.endsWith('-'))) return ''
-  return host
-}
-
-function hostIPScope(st) {
-  return [st?.hostname || location.hostname || 'host', st?.host || ''].join('|')
-}
-
-function manualHostIPScope(st) {
-  return st?.hostname || location.hostname || 'host'
-}
-
-function hostIPPreferences() {
-  try {
-    const value = JSON.parse(store.get(HOST_IP_SELECTION_KEY) || '{}')
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
-  } catch {
-    return {}
-  }
-}
-
-function manualHostPreferences() {
-  try {
-    const value = JSON.parse(store.get(MANUAL_HOST_IP_KEY) || '{}')
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
-  } catch {
-    return {}
-  }
-}
-
-function manualHostIPs(st) {
-  const values = manualHostPreferences()[manualHostIPScope(st)]
-  return Array.isArray(values) ? [...new Set(values.map(validManualHost).filter(Boolean))] : []
-}
-
-function saveManualHostIPs(st, values) {
-  const prefs = manualHostPreferences()
-  prefs[manualHostIPScope(st)] = [...new Set(values.map(validManualHost).filter(Boolean))]
-  store.set(MANUAL_HOST_IP_KEY, JSON.stringify(prefs))
-}
-
-function enabledHostIPs(st) {
-  const all = normalizedHostIPs(st)
-  if (!all.length) return []
-  const saved = hostIPPreferences()[hostIPScope(st)]
-  if (!Array.isArray(saved)) return all
-  const selected = all.filter(ip => saved.includes(ip))
-  return selected.length ? selected : all
-}
-
-function saveEnabledHostIPs(st, selected) {
-  const prefs = hostIPPreferences()
-  prefs[hostIPScope(st)] = normalizedHostIPs(st).filter(ip => selected.includes(ip))
-  store.set(HOST_IP_SELECTION_KEY, JSON.stringify(prefs))
-}
 
 function addManualHostIP() {
   if (!lastState) return
@@ -653,10 +585,8 @@ function pairTarget(st, accessToken) {
     if (fallback) hosts.push(fallback)
   }
   const bases = hosts.map(host => `http://${host}:${port}`)
-  const query = new URLSearchParams({ token: String(accessToken || '') })
-  for (const base of bases) query.append('server', base)
   return {
-    url: `dshremote://pair?${query.toString()}`,
+    url: pairingUrl(accessToken, bases),
     base: bases[0] || '',
     bases
   }

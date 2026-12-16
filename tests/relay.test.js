@@ -128,17 +128,35 @@ async function fixture(t, hostCount = 2, extra = {}) {
         req.pipe(upstream)
         return
       }
-      // The real gateway answers the /fs/file preflight before authentication.
-      if (req.method === 'OPTIONS' && req.url.split('?', 1)[0] === '/fs/file') {
+      // Model the gateway's origin decision before image validation in the relay.
+      if (['http://localhost', 'https://localhost', 'capacitor://localhost'].includes(req.headers.origin)) {
+        res.setHeader('access-control-allow-origin', req.headers.origin)
+        res.setHeader('access-control-expose-headers', 'etag, last-modified')
+        res.setHeader('vary', 'Origin')
+      }
+      if (req.method === 'OPTIONS' && ['/fs/file', '/api/session.attachment'].includes(req.url.split('?', 1)[0])) {
         res.writeHead(204, {
-          'access-control-allow-origin': String(req.headers.origin || '*'),
           'access-control-allow-headers': 'authorization, content-type, x-dsh-remote-client',
-          'access-control-allow-methods': 'GET, HEAD',
+          'access-control-allow-methods': 'GET, HEAD, POST',
         })
         return res.end()
       }
       if (req.headers.authorization !== 'Bearer ' + token) { res.writeHead(401); return res.end('unauthorized') }
-      if (req.url === '/fs/file?path=image.png') { res.writeHead(200, { 'content-type': 'image/png' }); return res.end(Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(20)])) }
+      if (req.url.startsWith('/fs/file?download=1&path=')) {
+        const huge = req.url.endsWith('huge')
+        const range = req.headers.range
+        res.writeHead(range ? 206 : 200, {
+          'content-length': range ? 2 : huge ? 10_000_001 : 4,
+          ...(range ? { 'content-range': 'bytes 2-3/' + (huge ? 10_000_001 : 4) } : {})
+        })
+        return res.end(range ? 'cd' : 'abcd')
+      }
+      if (req.url === '/fs/file?path=image.png') {
+        res.setHeader('set-cookie', 'fixture=must-not-forward')
+        if (req.headers['if-none-match'] === '"cached"') { res.writeHead(304); return res.end() }
+        res.writeHead(200, { 'content-type': 'image/png' })
+        return res.end(Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(20)]))
+      }
       if (req.url === '/fs/file?path=fake.png') { res.writeHead(200, { 'content-type': 'image/png' }); return res.end('this is a text file') }
       if (req.url === '/fs/download') { res.writeHead(200); return res.end(Buffer.alloc(128 * 1024, 3)) }
       if (req.url === '/slow' || req.url === '/fs/slow') { res.writeHead(200); res.write('first'); const timer = setTimeout(() => res.end('last'), 1500); res.once('close', () => clearTimeout(timer)); return }
@@ -266,7 +284,7 @@ function inner(channel, host, route = '/private', { data, method = data ? 'POST'
       headers: { authorization: 'Bearer ' + token, ...(device ? {'x-dsh-relay-device':device.deviceId+'.'+device.deviceSecret}:{}), ...(upgrade ? { connection: 'Upgrade', upgrade: 'websocket',
         'sec-websocket-key': crypto.randomBytes(16).toString('base64'), 'sec-websocket-version': '13' } : {}), ...headers } }, res => {
       const chunks = []; res.on('data', chunk => chunks.push(chunk)); res.on('error', reject)
-      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks) }))
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }))
     })
     req.on('error', reject); req.on('upgrade', (res, socket, head) => resolve({ status: res.statusCode, socket, head }))
     req.end(data)
@@ -362,6 +380,41 @@ test('relay E2EE: opaque traffic honors monthly quota, revocation, and tenant is
   await assert.rejects(connect(b), { status: 403 })
 })
 
+for (const encrypted of [false, true]) test(`bounded file downloads over ${encrypted ? 'end-to-end encryption' : 'direct HTTPS'}`, async t => {
+  const f = await fixture(t, 1, { e2ee: encrypted, basicHost: 'alpha' })
+  const [host] = f.hosts
+  await until(() => host.usage?.remainingBytes > 0)
+  const open = (route, options = {}) => encrypted
+    ? connectRelay(paired(f, host), { ca: cert, lookup: localLookup }).then(socket => inner(socket, host, route, options))
+    : request(f.port, host.domain, route, { token: host.token, ...options })
+
+  const download = '/fs/file?download=1&path='
+  const cors = { origin: 'https://localhost' }
+  const range = { headers: { ...cors, range: 'bytes=2-' } }
+  const small = await open(download + 'ok', { headers: cors })
+  assert.equal(small.status, 200)
+  assert.equal(small.headers['access-control-allow-origin'], cors.origin)
+  assert.equal(small.headers['content-disposition'], 'attachment')
+  assert.equal(small.headers['x-content-type-options'], 'nosniff')
+  assert.equal(String(small.body), 'abcd')
+  const resumed = await open(download + 'ok', range)
+  assert.equal(resumed.status, 206)
+  assert.equal(resumed.headers['content-range'], 'bytes 2-3/4')
+  assert.equal(String(resumed.body), 'cd')
+  assert.equal((await open(download + 'ok', { method:'HEAD' })).headers['content-length'], '4')
+  const huge = await open(download + 'huge', range)
+  assert.equal(huge.status, 413)
+  assert.equal(huge.headers['access-control-allow-origin'], cors.origin)
+  assert.equal(JSON.parse(huge.body).error, 'BASIC_DOWNLOAD_TOO_LARGE')
+  assert.equal((await open(download + 'huge')).status, 413)
+  assert.equal((await open(download + 'ok&path=huge')).status, 403)
+  assert.equal((await open(download + 'ok&download=1')).status, 403)
+  assert.equal((await open(download + 'ok', {token:'invalid'})).status, 401)
+  const preflight = await open(download + 'ok', {method:'OPTIONS', headers:{...cors, 'access-control-request-method':'GET'}})
+  assert.equal(preflight.status, 204)
+  assert.equal(preflight.headers['access-control-allow-origin'], cors.origin)
+})
+
 for (const encrypted of [false, true]) test(`basic chat uploads and full pack transfers over ${encrypted ? 'end-to-end encryption' : 'direct HTTPS'}`, async t => {
   const f = await fixture(t, 1, { e2ee: encrypted, basicHost: 'alpha' })
   const [host] = f.hosts
@@ -395,7 +448,8 @@ for (const encrypted of [false, true]) test(`basic chat uploads and full pack tr
   assert.equal((await open('/fs/upload-control?' + target + '&action=cancel', { method: 'POST' })).status, 200)
   const workspaceUpload = size => '/fs/upload?' + target + '&offset=0&size=' + size
   assert.equal((await open(workspaceUpload(5_000_000), uploadOptions)).status, 200)
-  assert.equal((await open(workspaceUpload(5_000_001), uploadOptions)).status, 413)
+  assert.equal((await open(workspaceUpload(10_000_000), uploadOptions)).status, 200)
+  assert.equal((await open(workspaceUpload(10_000_001), uploadOptions)).status, 413)
   assert.equal((await open(workspaceUpload(1), uploadOptions)).status, 403, 'body cannot exceed the declared remaining size')
   assert.equal((await open('/fs/upload?' + target, uploadOptions)).status, 403, 'no raw upload with an unspecified total')
   assert.equal((await open('/fs/mkdir?path=docs&name=new', { method: 'POST' })).status, 403)
@@ -448,11 +502,16 @@ for (const encrypted of [false, true]) test('basic reserve protects interactive 
     assert.equal((await open(upload, options)).status, 403)
   }
   assert.equal((await open(upload, options, true)).status, 200)
+  const download = '/fs/file?download=1&path=ok'
+  if (encrypted) assert.equal((await open(download)).status, 403)
+  assert.equal((await open(download, {}, true)).status, 200)
   const share = quota.view(id).fileRemainingBytes
   assert.equal(quota.consume(id, share), true, 'ordinary requests may spend the entire shared portion')
   if (encrypted) {
+    await assert.rejects(open(download, {}, true), { code: 'FILE_QUOTA_EXCEEDED', status: 429 })
     await assert.rejects(open(upload, options, true), { code: 'FILE_QUOTA_EXCEEDED', status: 429 })
   } else {
+    assert.equal((await open(download)).status, 429)
     const denied = await open(upload, options)
     assert.equal(denied.status, 429)
     assert.equal(JSON.parse(denied.body).error, 'FILE_QUOTA_EXCEEDED')
@@ -664,6 +723,71 @@ test('sponsor broker blocks file transfers while allowing chat images and normal
   assert.equal(JSON.parse(blocked.body).monthly.period, 'month')
   assert.equal(alerts.filter(alert => alert.code === 'MONTHLY_QUOTA_EXCEEDED').length, 1)
   assert.equal((await request(f.port, b.domain, '/private', { token: b.token })).status, 200)
+})
+
+for (const transport of ['broker', 'E2EE', 'HTTPS-only']) test('basic image CORS survives validation over ' + transport, async t => {
+  const plain = transport === 'HTTPS-only'
+  const f = await fixture(t, 1, transport === 'broker' ? { basicHost: 'alpha' } : { e2ee: true, basicE2ee: true, allowPlain: plain })
+  const [a] = f.hosts
+  const connect = { ca: cert, lookup: localLookup, ...(plain ? { mode: 'legacy', acknowledgeDisclosure: true } : {}) }
+  const send = async (route, options) => transport === 'broker'
+    ? request(f.port, a.domain, route, { token: a.token, ...options })
+    : inner(await connectRelay(paired(f, a), connect), a, route, options)
+  const path = '/fs/file?path=image.png'
+  const attachment = '/api/session.attachment'
+  const data = JSON.stringify({ type: 'client-request', method: 'session.attachment', payload: { attachmentId: 'chat-image' } })
+  for (const origin of ['http://localhost', 'https://localhost', 'capacitor://localhost']) {
+    for (const [route, method] of [[path, 'GET'], [attachment, 'POST']]) {
+      const preflight = await send(route, { method: 'OPTIONS', headers: {
+        origin, 'access-control-request-method': method, 'access-control-request-headers': 'authorization,content-type',
+      } })
+      assert.equal(preflight.status, 204, route)
+      assert.equal(preflight.headers['access-control-allow-origin'], origin)
+      const result = await send(route, { method, headers: { origin }, data: method === 'POST' ? data : undefined })
+      assert.equal(result.status, 200)
+      assert.equal(result.headers['access-control-allow-origin'], origin, route)
+      assert.match(result.headers.vary, /Origin/i)
+      assert.match(result.headers['access-control-expose-headers'], /etag/i)
+      assert.equal(result.headers['set-cookie'], undefined)
+      assert.ok(result.body.length)
+    }
+  }
+  const origin = 'http://localhost'
+  const head = await send(path, { method: 'HEAD', headers: { origin } })
+  assert.equal(head.status, 200)
+  assert.equal(head.headers['access-control-allow-origin'], origin)
+  assert.equal(head.body.length, 0)
+  const nonImage = await send(attachment, { method: 'POST', headers: { origin }, data: data.replace('chat-image', 'not-image') })
+  assert.equal(nonImage.status, 403)
+  assert.equal(nonImage.headers['access-control-allow-origin'], origin)
+  assert.equal(JSON.parse(nonImage.body).error, 'FILE_TRANSFER_NOT_ALLOWED')
+  for (const [url, status, headers] of [[path, 304, { 'if-none-match': '"cached"' }], ['/fs/file?path=fake.png', 403, {}]]) {
+    const r = await send(url, { headers: { ...headers, origin } })
+    assert.equal(r.status, status)
+    assert.equal(r.headers['access-control-allow-origin'], origin)
+    assert.equal(r.headers['set-cookie'], undefined)
+    assert.ok(!r.body.toString().includes('this is a text file'))
+  }
+  const denied = await send(path, { headers: { origin: 'https://untrusted.invalid' } })
+  assert.equal(denied.headers['access-control-allow-origin'], undefined)
+  const range = await send(path, { method: 'OPTIONS', headers: {
+    origin, 'access-control-request-method': 'GET', 'access-control-request-headers': 'range',
+  } })
+  assert.equal(range.status, 403)
+})
+
+test('basic relay serves packaged KaTeX scripts, styles and fonts only on read routes', async t => {
+  const f = await fixture(t, 1, { basicHost: 'alpha' }), [a] = f.hosts
+  const get = (asset, method = 'GET') => request(f.port, a.domain, asset, { token: a.token, method })
+  for (const asset of ['/vendor/katex/katex.min.js?v=1', '/remote/vendor/katex/katex.min.css',
+    '/vendor/katex/fonts/KaTeX_Main-Regular.woff2', '/remote/vendor/katex/fonts/KaTeX_Size4-Regular.woff',
+    '/vendor/katex/fonts/KaTeX_Math-Italic.ttf']) {
+    assert.equal((await get(asset)).status, 200, asset)
+  }
+  for (const asset of ['/vendor/katex/other.js', '/vendor/katex/fonts/KaTeX_Main-Regular.js', '/vendor/katex/fonts/../private.ttf']) {
+    assert.equal((await get(asset)).status, 403, asset)
+  }
+  assert.equal((await get('/vendor/katex/katex.min.js', 'POST')).status, 403)
 })
 
 test('basic relay forwards the image read preflight and still rejects non-image ones', async t => {
@@ -1304,7 +1428,7 @@ test('three-role sponsor flow issues, binds, meters and revokes one gateway thro
   const { code } = (await api('applications/' + draft.id + '/claim', draft.token)).data
   const gateway = http.createServer((req, res) => {
     res.writeHead(req.headers.authorization === 'Bearer ' + access ? 200 : 401, { 'content-type': 'application/json' })
-    res.end(JSON.stringify({ ok: true, chatFileUploadMaxBytes: host.uploadLimit(req) }))
+    res.end(JSON.stringify({ ok: true, chatFileUploadMaxBytes: host.uploadLimit(req), filePageDownloadMaxBytes: host.uploadLimit(req, true) }))
   })
   const port = await listen(gateway)
   const host = new RelayHost({ root: path.join(f.root, 'host'), gateway: 'http://127.0.0.1:' + port, origin: 'https://localhost:' + f.port, ca: cert, e2eeEnabled: false })
@@ -1319,6 +1443,7 @@ test('three-role sponsor flow issues, binds, meters and revokes one gateway thro
   const health = await tenant('/health')
   assert.equal(health.status, 200)
   assert.equal(JSON.parse(health.body).chatFileUploadMaxBytes, 5_000_000)
+  assert.equal(JSON.parse(health.body).filePageDownloadMaxBytes, 10_000_000)
   const local = await fetch('http://127.0.0.1:' + port + '/health', { headers: { authorization: 'Bearer ' + access } })
   assert.equal((await local.json()).chatFileUploadMaxBytes, null)
   assert.equal((await tenant('/fs/preview')).status, 403)

@@ -225,6 +225,23 @@ test('插件运行时：真实挂载 /remote 并执行管理与命令链路', as
     }
   }
 
+  await t.test('KaTeX 静态资源按完整文件返回且字体 MIME 正确', async () => {
+    const fixtures = [
+      ['vendor/katex/katex.min.js', 'text/javascript; charset=utf-8'],
+      ['vendor/katex/katex.min.css', 'text/css; charset=utf-8'],
+      ['vendor/katex/fonts/KaTeX_Main-Regular.woff2', 'font/woff2'],
+      ['vendor/katex/fonts/KaTeX_Main-Regular.woff', 'font/woff'],
+      ['vendor/katex/fonts/KaTeX_Main-Regular.ttf', 'font/ttf'],
+    ]
+    for (const [relative, type] of fixtures) {
+      const response = await fetch(`${base}/remote/${relative}`)
+      assert.equal(response.status, 200, relative)
+      assert.equal(response.headers.get('content-type'), type, relative)
+      const served = Buffer.from(await response.arrayBuffer())
+      assert.deepEqual(served, fs.readFileSync(path.join(ROOT, 'packages/plugin/public', relative)), relative)
+    }
+  })
+
   const malformed = await fetch(`${base}/remote/%E0%A4%A`)
   assert.equal(malformed.status, 404)
 

@@ -24,8 +24,11 @@
 | 插件运行与自启 | `plugin-runtime.test.js`、`plugin-autostart.test.js` |
 | 会话/思考/工作区/文件 UI | `session-list-ui.test.js`、`reasoning-ui.test.js`、`workspace-*` |
 | 管理/公告/更新/设备 | `doctor-ui.test.js`、`device-keys*`、`announcement-poll-ui.test.js`、`app-gateway-version-ui.test.js` |
-| 模型配置 | `model-settings.test.js` |
+| 模型配置 | `model-settings.test.js`、`harmonyos-model-provider.test.js` |
 | Markdown、统计、转写、通知 | `md.test.js`、`stats.test.js`、`transcribe-core.test.js`、`mobile-select-peak-reminder.test.js`、`asr-test-ui.test.js` |
+| 后台轮询增量补齐、去重与身份切换 | `pending-notifications.test.js`、`android-background.test.js`、`gateway.test.js` |
+| HarmonyOS 图片缓存隔离、排查材料与 GenUI | `harmonyos-image-cache-host.test.js`、`harmonyos-diagnostics.test.js`、`harmonyos-genui.test.js`、`harmonyos-chat-images.test.js` |
+| HarmonyOS 皮肤、磨砂与动效 | `harmonyos-appearance.test.js` |
 
 ## 3. 当前功能
 
@@ -54,6 +57,8 @@ Windows 文件测试分为两层：`windows-files.test.js` 用 `path.win32` 和�
 新增重点回归：connection-isolation/desktop-async-regressions 验证迟到读写与 finally 归属；health-latency 验证后台快照；weak-network 验证 gzip、ETag 与独立长轮询；crash-recovery/history-ui/refresh-efficiency 验证恢复、缓存与增量行为；dsh-020-compat 验证 Inbox/job roster 和归档回执；harmonyos-context 验证 ArkTS 控制器方法而非 ArkUI 真机派发。
 
 真实安装测试按环境显式启用：DSH_TEST_CLI_ROOT，洞察另需 DSH_TEST_INSIGHTS_ROOT，Desktop 需同一安装的 DSH_TEST_DESKTOP_EXE 与 DSH_TEST_DESKTOP_CLI。默认跳过不是对应能力已实测。compat workflow 测已发布 npm 插件的安装挂载，release workflow 只复用 Windows 文件门禁，不替代全量本地测试。
+
+2026-12-15 使用 Windows Desktop 内置的 DSH 0.3.0-rc.2 和 Node 24.22.3，在临时配置下验证 Remote 0.9.4-rc.7。完整宿主、文件投递、市场和会话观察测试共 6 项通过，单独运行会话附件测试 1 项通过。市场使用本地索引，附件使用本地模型夹具。跨会话图片拒绝须经 Remote 网关验证，DSH 的图片描述符读取接口本身不保证这项限制。
 
 ## 5. 制作目的
 

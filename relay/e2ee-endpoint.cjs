@@ -2,7 +2,7 @@
 const http = require('node:http')
 const https = require('node:https')
 const { headersOf } = require('./http-headers.cjs')
-const { basicPolicy, basicBody, basicUploadRequest, fileUploadRequest, imageResponse, relayFileRequest, rejectOverrides } = require('./basic-policy.cjs')
+const { basicPolicy, basicBody, basicUploadRequest, fileTrafficRequest, basicDownloadRequest, guardBasicDownload, imagePreflight, imageResponse, relayFileRequest, rejectOverrides } = require('./basic-policy.cjs')
 const { link } = require('./wire.cjs')
 const { fault } = require('./registry.cjs')
 const { FileRate } = require('./file-rate.cjs')
@@ -53,12 +53,16 @@ class E2eeEndpoint {
     if (this.policy !== 'sponsor-basic') return null
     if (!upgrade && ((this.allowFiles() && relayFileRequest(req)) || (this.allowSmallUploads() && basicUploadRequest(req)))) {
       rejectOverrides(req)
-      const upload = fileUploadRequest(req)
-      if (fileTraffic && !upload) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
-      if (upload && !fileTraffic && !this.allowFiles() && this.requireFileLane()) throw fault('FILE_QUOTA_ROUTE_REQUIRED', 403)
-      return 'file'
+      const transfer = fileTrafficRequest(req)
+      if (fileTraffic && !transfer) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
+      if (transfer && !fileTraffic && !this.allowFiles() && this.requireFileLane()) throw fault('FILE_QUOTA_ROUTE_REQUIRED', 403)
+      return !this.allowFiles() && basicDownloadRequest(req) ? 'limited-download' : 'file'
     }
     if (fileTraffic) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
+    if (!upgrade && imagePreflight(req)) {
+      rejectOverrides(req)
+      return 'preflight'
+    }
     const mode = basicPolicy(req)
     if (upgrade && (mode || req.method !== 'GET' || !/^\/api\/events\.(?:mux|host)(?:\?|$)/.test(req.url))) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
     return mode
@@ -87,11 +91,11 @@ class E2eeEndpoint {
     try {
       const mode = this.check(req, false, fileTraffic)
       const pathname = new URL(req.url, 'http://relay.invalid').pathname
-      if (mode === 'file' || !mode && (pathname === '/fs' || pathname.startsWith('/fs/'))) {
+      if (mode === 'file' || mode === 'limited-download' || !mode && (pathname === '/fs' || pathname.startsWith('/fs/'))) {
         if (this.files >= 2) throw fault('FILE_TRANSFER_BUSY', 429)
         this.files++; file = true
       }
-      if (this.policy === 'sponsor-basic' && !file && (mode || req.method === 'POST' && req.url.startsWith('/api/'))) {
+      if (this.policy === 'sponsor-basic' && !file && mode !== 'preflight' && (mode || req.method === 'POST' && req.url.startsWith('/api/'))) {
         if (this.buffered >= 4) throw fault('HOST_BUSY', 503)
         this.buffered++; buffered = true
       }
@@ -109,7 +113,17 @@ class E2eeEndpoint {
           // This is an authenticated public read. A metadata write failure must not interrupt it.
           try { this.devices.rememberPublicAccess(req.socket.deviceId) } catch {}
         }
-        if (mode && !file) { void imageResponse(response, res, mode); return }
+        if (mode === 'limited-download' && !guardBasicDownload(req, response, res)) return
+        if (mode === 'preflight') {
+          // Only the gateway's preflight headers may cross this exception.
+          const headers = headersOf(response.headers)
+          delete headers['content-length']
+          res.writeHead(response.statusCode, headers)
+          res.end()
+          response.destroy()
+          return
+        }
+        if (mode === 'image' || mode === 'attachment') { void imageResponse(response, res, mode); return }
         res.writeHead(response.statusCode, headersOf(response.headers))
         response.on('error', () => res.destroy())
         if (file) {

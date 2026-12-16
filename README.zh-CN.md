@@ -26,7 +26,7 @@ DSH 负责运行智能体，Remote 负责把会话和操作入口带到手机。
 
 需要操作说明或把问题交给自己的 AI？从[操作与排障知识库](docs/wiki/README.md)开始；[AI 阅读索引](llms.txt)按症状、错误码和验证依据导航，插件包附带离线副本。
 
-截至 **2026-12-10**，已发布正式版 **[0.9.3](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.3)**。后续版本从 [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest) 查看，npm 标签以实际查询为准。0.9 系列补齐可选云中转的开通、续费与流量包，按套餐的服务端额度与主机离线告警，聊天内数学公式渲染、网关侧可断点续传的 SSE 事件流接口（客户端后续接入）、DSH 0.2.3 适配，以及 Android 未送达审批与提问通知的重试。浏览器和鸿蒙暂不支持加密中转配对；基础赞助档按服务月计流量。
+[0.9.4](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.4) 支持一次扫码导入多个地址、离线 KaTeX 公式和 DSH 0.3 模型选择。Android 可继续安装已下载的更新包。配套升级网关和中转后，基础档可在共享额度内上传和下载单个不超过 10 MB 的文件。最新下载见 [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest)。
 
 ## 让 DSH 帮你找、装、连
 
@@ -106,10 +106,10 @@ dsh plugin --profile web list --depth 0
 | Windows x64 | `dsh-remote-win-x64.exe`，免 Node 网关 |
 | Linux x64 | `dsh-remote-linux-x64`，免 Node 网关，需执行权限 |
 | 浏览器 | 连接网关，使用手机/桌面 WebUI |
-| HarmonyOS | ArkTS/ArkUI 源码，需[自行构建与签名](docs/harmonyos-self-build.md)，当前发布流程不提供 HAP |
+| HarmonyOS | 0.9.4 附带重写版未签名 HAP，供开发模拟器体验。普通真机需[自行构建与签名](docs/harmonyos-self-build.md) |
 | macOS Apple Silicon | Release 提供 `dsh-remote-macos-arm64`，ad-hoc 签名、未做 Apple 公证。Intel 使用插件或源码，见[安装指南](docs/getting-started.md#独立网关) |
 
-本页发布信息按 **2026-12-07 的 0.9.2** 核对；0.9.0 之前的旧验收记录已随文档清理移出仓库。HarmonyOS manifest 仍为 **0.6.26**，不套用 Android/Web 版本号。Android 真机配对、切网、熄屏与覆盖升级，以及 macOS 真机验收仍需分别验证；已发布不等于这些验收均已完成。
+鸿蒙重写版为 **0.6.27-rc.2**（6271），旧工程为 **0.6.26**，版本独立于 Android 和 Web。预览版修复了输入法遮挡发送按钮的问题，已在 HarmonyOS 7 模拟器上验证。华为邀请测试通过独立渠道更新。
 
 Windows Desktop 启动/重启属实验能力，需要经过验证的实例与启动配置；网关必须在线。管理页可选择「登录后自动运行网关」（默认关闭，仅 Windows），使未打开 DSH 时仍能连接已配置的中转；不注册系统服务，需完成 Windows 登录。后台、恢复与文件授权边界见[配置参考](docs/configuration.md)。
 

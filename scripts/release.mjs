@@ -43,6 +43,12 @@ if (!dry) {
 const writeJson = (file, data) => writeFileSync(file, JSON.stringify(data, null, 2) + '\n')
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'))
 
+// Fail before changing release metadata if this tag needs a missing or modified preview.
+if (!dry) {
+  const { harmonyPreview } = await import('./harmonyos-preview.mjs')
+  harmonyPreview(root, 'v' + version)
+}
+
 // 1) 版本号
 const rootPkg = readJson(join(root, 'package.json'))
 const old = rootPkg.version
@@ -63,9 +69,11 @@ writeJson(join(root, 'package-lock.json'), lock)
 writeJson(join(root, 'public', 'version.json'), { version })
 const updatePath = join(root, 'public', 'update.json')
 let history = []
+let harmonyos
 if (existsSync(updatePath)) {
   try {
     const old = readJson(updatePath)
+    harmonyos = old.harmonyos
     if (Array.isArray(old.history)) {
       history = old.history.filter(h => h && typeof h.version === 'string' && typeof h.notes === 'string')
     }
@@ -81,7 +89,8 @@ if (!noBuild) writeJson(join(root, 'public', 'update.json'), {
   version,
   apkUrl: 'dsh-remote.apk',
   notes: rootPkg.updateNotes || '',
-  history
+  history,
+  harmonyos
 })
 console.log(`版本 ${old} -> ${version}`)
 if (dry) {
@@ -102,10 +111,11 @@ if (!noBuild) {
 
 // 2) commit + push + tag
 const run = (args) => execFileSync('git', args, { cwd: root, stdio: 'inherit' })
-// 发布必须提交全部源码改动（gateway.js / public / 测试 / CI / README 等），
-// 同时 packages/plugin 全量带上 sync-plugin 同步出的产物（含历史遗留的前端同步文件）。
-// .gitignore 已排除本地构建目录（.gradle-home/.npm-cache 等），git add -A 不会误提交。
-run(['add', '-A'])
+// Keep the historical mirrors out of Git, as in the release workflow. The
+// synchronized copies still ship in the APK, npm package and standalone repo.
+const mirrors = ['packages/plugin/public/app.js', 'packages/plugin/public/index.html']
+run(['diff', '--cached', '--exit-code', '--name-only', '--', ...mirrors])
+run(['add', '-A', '--', '.', ...mirrors.map(file => ':!' + file)])
 run(['commit', '-m', `release: v${version}`])
 run(['push', 'origin', 'main'])
 run(['tag', '-f', `v${version}`])

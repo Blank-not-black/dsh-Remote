@@ -401,19 +401,19 @@ test('二维码配对会携带并导入全部主机 IP，同时兼容旧单地�
   const admin = fs.readFileSync(path.join(ROOT, 'public', 'admin.js'), 'utf8')
   const app = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8')
 
-  const helperStart = admin.indexOf('function normalizedHostIPs')
-  const helperEnd = admin.indexOf('function renderHostIPs', helperStart)
+  const setup = fs.readFileSync(path.join(ROOT, 'public', 'setup.js'), 'utf8')
+  const helperStart = admin.indexOf('const { validManualHost,')
+  const helperEnd = admin.indexOf('const setup = window.DshSetup', helperStart)
   const pairStart = admin.indexOf('function pairTarget')
   const pairEnd = admin.indexOf('function renderQr', pairStart)
   const adminContext = {
     URLSearchParams,
     location: { hostname: 'test-host' },
-    store: { get() { return null }, set() {} },
-    gatewayPort: 8787,
-    HOST_IP_SELECTION_KEY: 'dshAdminEnabledHostIPsV1',
-    MANUAL_HOST_IP_KEY: 'dshAdminManualHostIPsV1',
+    localStorage: { getItem() { return null }, setItem() {} },
   }
+  adminContext.window = adminContext
   vm.createContext(adminContext)
+  vm.runInContext(setup, adminContext)
   vm.runInContext(`${admin.slice(helperStart, helperEnd)}\n${admin.slice(pairStart, pairEnd)}\nthis.pairTarget = pairTarget`, adminContext)
 
   const target = adminContext.pairTarget({
@@ -427,7 +427,13 @@ test('二维码配对会携带并导入全部主机 IP，同时兼容旧单地�
   ])
   assert.equal(target.base, 'http://192.168.1.10:9876')
 
-  adminContext.store.get = key => key === 'dshAdminEnabledHostIPsV1'
+  const linkLocal = adminContext.pairTarget({ lanIPs: ['169.254.1.2', '10.0.0.10', '10.0.0.10'] }, 'qr-token')
+  assert.deepEqual(new URL(linkLocal.url).searchParams.getAll('server'), [
+    'http://10.0.0.10:8787', 'http://169.254.1.2:8787',
+  ])
+  assert.equal(linkLocal.base, 'http://10.0.0.10:8787')
+
+  adminContext.localStorage.getItem = key => key === 'dshAdminEnabledHostIPsV1'
     ? JSON.stringify({ 'test-host|0.0.0.0': ['100.64.0.2'] })
     : null
   const selected = adminContext.pairTarget({
@@ -437,7 +443,7 @@ test('二维码配对会携带并导入全部主机 IP，同时兼容旧单地�
   assert.deepEqual(new URL(selected.url).searchParams.getAll('server'), ['http://100.64.0.2:9876'])
   assert.equal(selected.base, 'http://100.64.0.2:9876')
 
-  adminContext.store.get = key => key === 'dshAdminManualHostIPsV1'
+  adminContext.localStorage.getItem = key => key === 'dshAdminManualHostIPsV1'
     ? JSON.stringify({ 'docker-host': ['100.105.242.110', 'dsh-host.tailnet.test'] })
     : null
   const dockerTarget = adminContext.pairTarget({
@@ -460,7 +466,7 @@ test('二维码配对会携带并导入全部主机 IP，同时兼容旧单地�
     state: { token: '', server: '', servers: [], activeGroup: '默认', groupActive: {} },
     LS: { set() {} },
     normalizedServerToken: token => typeof token === 'string' ? token.trim() : '',
-    syncGroupToken() {},
+    syncGroupToken() {}, selectFastestServer() {},
     newServerId: () => `qr-${++nextId}`,
     saveServers: () => { saved = appContext.state.servers.map(server => server.url) },
     resetFsForServer: () => { fsResetCount++ },
@@ -578,4 +584,76 @@ test('总览使用统一的连接状态，并在 host.describe 失败后重试',
     assert.match(source, /hostDescribeFailures\+\+[\s\S]{0,100}scheduleHostDescribeRetry/)
     assert.match(source, /state\.streamsOk\.mux && state\.streamsOk\.host[^\n]*refreshHostDescription/)
   }
+})
+
+function androidPairFixture({ auto = true, preferred = Infinity, launch } = {}) {
+  const js = fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8').replaceAll('\r\n', '\n')
+  const extract = start => {
+    const pos = js.indexOf(start)
+    const end = js.indexOf('\n}', pos)
+    assert.ok(pos !== -1 && end > pos, start)
+    return js.slice(pos, end + 2)
+  }
+  const first = 'http://192.168.1.20:8787', spare = 'http://192.168.1.84:8787'
+  const link = new URL('dshremote://pair?token=qr')
+  for (const url of [first, spare, spare]) link.searchParams.append('server', url)
+  const state = {
+    server: '', token: '', activeGroup: 'A', autoSelect: { A: auto }, groupActive: {}, serverLatency: {},
+    servers: [{ id: 'other', url: 'http://old.test', group: 'A', token: 'qr' },
+      { id: 'different', url: spare, group: 'B', token: 'qr' }],
+  }
+  const requests = [], opened = [], listeners = {}
+  let id = 0
+  const App = { addListener(name, cb) { listeners[name] = cb }, getLaunchUrl: async () => launch && { url: link.href } }
+  const ctx = vm.createContext({
+    URL, state, window: { confirm: () => true }, CAP: { isNativePlatform: () => true, Plugins: { App } },
+    LS: { set() {} }, $: () => ({}), newServerId: () => 'added-' + (++id), connectionGeneration: 0,
+    hostDescribeFailures: 0, hostDescribeRetryTimer: null, renderServers() {}, saveServers() {},
+    resetFsForServer() {}, syncBgConfig() {}, toast() {}, t: k => k, maybeWarnVersionMismatch: async () => {},
+    openStreams() { opened.push(state.server) }, refreshAll() {},
+    pingServer: async (url, token) => { requests.push([url, token]); return url === first ? preferred : 1 },
+  })
+  const group = js.slice(js.indexOf('function groupServers('), js.indexOf('function currentServerEntry('))
+  vm.runInContext([group, ...['captureConnection', 'serverCandidates', 'applyPairUrl', 'bindNativeLinks']
+    .map(name => extract('function ' + name + '(')), extract('async function selectFastestServer(')].join('\n'), ctx)
+  ctx.bindNativeLinks()
+  return { first, spare, link: link.href, state, opened, requests, incoming: listeners.appUrlOpen, ctx }
+}
+
+test('Android pairing probes only imported addresses and immediately reconnects to a working backup', async () => {
+  const f = androidPairFixture()
+  f.incoming({ url: f.link })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(f.requests, [[f.first, 'qr'], [f.spare, 'qr']])
+  assert.equal(f.state.server, f.spare)
+  assert.equal(f.opened.at(-1), f.spare)
+  const entry = f.state.servers.find(item => item.id === f.state.groupActive.A)
+  assert.equal(entry.group, 'A')
+  assert.equal(entry.url, f.spare)
+})
+
+test('Android launch links connect immediately, keeping a healthy preferred address over a faster backup', async () => {
+  const f = androidPairFixture({ preferred: 90, launch: true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(f.state.server, f.first)
+  assert.deepEqual(f.opened, [f.first])
+  assert.equal(f.requests.length, 2)
+})
+
+test('Android pairing respects manual selection, cancelled changes and a newer choice', async () => {
+  const manual = androidPairFixture({ auto: false })
+  manual.incoming({ url: manual.link })
+  assert.deepEqual(manual.opened, [manual.first])
+  assert.deepEqual(manual.requests, [])
+  const cancelled = androidPairFixture()
+  cancelled.ctx.window.confirm = () => false
+  cancelled.incoming({ url: cancelled.link.replace('token=qr', 'token=other') })
+  assert.deepEqual(cancelled.opened, [])
+  assert.deepEqual(cancelled.requests, [])
+  const changed = androidPairFixture({ launch: true })
+  changed.incoming({ url: changed.link })
+  changed.state.server = 'http://new-choice.test'
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(changed.state.server, 'http://new-choice.test')
+  assert.equal(changed.requests.length, 2)
 })

@@ -363,7 +363,7 @@ a.mini-btn { text-decoration: none; display: inline-flex; align-items: center; }
 }
 .sc-badge.goal-active { background: var(--dsr-info-soft); color: var(--dsr-info); border-color: var(--dsr-info-line); }
 .sc-arrow { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: var(--dsr-muted); }
-.session-swipe { position: relative; overflow: hidden; border-radius: var(--dsr-radius); background: var(--dsr-error); touch-action: pan-y; }
+.session-swipe { position: relative; overflow: hidden; border-radius: var(--dsr-radius); background: var(--dsr-error); touch-action: pan-y; content-visibility: auto; contain-intrinsic-size: auto 76px; }
 .session-swipe .session-card { position: relative; z-index: 1; transform: translateX(var(--swipe-x, 0)); transition: transform .18s ease; }
 .session-swipe.revealed .session-card { transform: translateX(-92px); }
 .session-swipe .wb-session { position: relative; z-index: 1; transform: translateX(var(--swipe-x, 0)); transition: transform .18s ease; }
@@ -504,8 +504,34 @@ body.in-session .view {
 .session-pending .pc-title { line-height:1.45; overflow-wrap:anywhere; word-break:break-word; }
 .session-pending .pc-desc { line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; }
 .session-pending .goal-actions { justify-content:flex-end; }
-.md-math-block { max-width: 100%; overflow-x: auto; margin: 8px 0; }
-.md-math-block math { width: max-content; min-width: 100%; }
+.md-math-block {
+  max-width: 100%; overflow-x: auto; margin: 8px 0;
+  overscroll-behavior-inline: contain; -webkit-overflow-scrolling: touch;
+}
+.md-math-block .katex-display { margin: 0; text-align: left; }
+.md-math-block .katex-display > .katex { display: block; width: max-content; max-width: none; min-width: 100%; margin: 0 auto; text-align: center; white-space: nowrap; }
+.msg .katex, .md .katex, .ds-msg .katex { color: inherit; font-size: 1.05em; line-height: 1.2; }
+.md-math-block .katex { color: inherit; font-size: 1.12em; }
+.md-math-block-fallback { overflow: visible; }
+.md-math-fallback { box-sizing: border-box; max-width: 100%; color: var(--dsr-muted); font-size: 12px; }
+.md-math-block-fallback > .md-math-fallback { margin: 0; border: 1px solid var(--dsr-line); border-radius: 10px; background: var(--dsr-bg-2); }
+.md-math-fallback > summary { padding: 7px 10px; cursor: pointer; }
+.md-math-fallback > summary::marker { color: var(--dsr-accent-strong); }
+.md-math-fallback > summary:focus-visible { outline: 2px solid var(--dsr-accent-strong); outline-offset: 2px; border-radius: 9px; }
+.md-math-fallback[open] > summary { border-bottom: 1px solid var(--dsr-line); }
+.md-math-hint { color: var(--dsr-text); font-weight: 600; }
+.md-math-action { margin-left: 6px; color: var(--dsr-accent-strong); white-space: nowrap; }
+.md-math-block-fallback > .md-math-fallback > .md-math-source { display: block; margin: 0; padding: 8px 10px; background: var(--dsr-code-bg); color: var(--dsr-text); font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.md-math-block-fallback > .md-math-fallback:not([open]) > .md-math-source { display: none; }
+.md-math-block-fallback > .md-math-fallback[open] > .md-math-source { display: block; }
+.md-math-fallback-inline { display: inline; font-size: .92em; }
+.md-math-fallback-inline > .md-math-hint { text-decoration: underline dotted; text-underline-offset: 2px; }
+.md-math-fallback-inline > .md-math-action { margin-left: 4px; cursor: pointer; }
+.md-math-fallback-inline > .md-math-source { display: none; margin-left: 4px; padding: 1px 4px; border-radius: 4px; background: var(--dsr-code-bg); color: var(--dsr-text); font: .95em/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.md-math-toggle { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none; }
+.md-math-toggle:checked ~ .md-math-source { display: inline; }
+.md-math-toggle:focus-visible ~ .md-math-hint { outline: 2px solid var(--dsr-accent-strong); outline-offset: 2px; border-radius: 3px; }
+.md-math-boxed { display: inline-block; padding: 0 .25em; border: 1px solid var(--dsr-line); border-radius: 4px; }
 .md-table-wrap { max-width: 100%; overflow-x: auto; margin: 8px 0; }
 .md-table-wrap table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: .94em; }
 .md-table-wrap th, .md-table-wrap td { padding: 6px 9px; border: 1px solid var(--dsr-line); text-align: left; white-space: nowrap; }

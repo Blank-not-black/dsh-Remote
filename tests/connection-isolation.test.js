@@ -33,6 +33,33 @@ function fixture(file) {
   if (!file.includes('desktop')) vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/sha256.js'), 'utf8') + '\n' + section(source, 'const CACHE = {', '\nconst state'), context)
   return { context, source, store, $ }
 }
+function fakeDom() {
+  const elements = new Map()
+  const $ = id => {
+    if (!elements.has(id)) {
+      const classes = new Set(['hidden'])
+      elements.set(id, {
+        textContent: '', innerHTML: '', dataset: {},
+        classList: {
+          add: name => classes.add(name),
+          remove: name => classes.delete(name),
+          contains: name => classes.has(name),
+          toggle(name, force) { if (force === undefined ? !classes.has(name) : force) classes.add(name); else classes.delete(name) },
+        },
+        querySelectorAll: () => [],
+      })
+    }
+    return elements.get(id)
+  }
+  return { $, elements }
+}
+function loadOptional(context, source, start) {
+  const at = source.indexOf(start)
+  if (at < 0) return false
+  vm.runInContext(source.slice(at, source.indexOf('\n}', at) + 2), context)
+  return true
+}
+const settle = () => new Promise(resolve => setTimeout(resolve, 25))
 for (const file of sources) {
   test(file + ': automatic handoff cancels the old read and exits the invalidated chat', () => {
     const { context: c } = fixture(file), tasks=[],views=[]
@@ -194,4 +221,242 @@ test('verified LAN and encrypted relay share cached sessions without sharing acr
   fingerprint = 'a'.repeat(64)
   assert.notEqual(vm.runInContext('CACHE.history', c), shared)
   assert.equal(c.readCachedSessions().length, 0)
+})
+
+for (const file of sources) {
+  test(file + ': switching host clears the old files page and reloads it once with the new credentials', async () => {
+    const { context: c, source } = fixture(file)
+    const dom = fakeDom(), desktop = file.includes('desktop')
+    c.$ = dom.$
+    c.queueMicrotask = queueMicrotask
+    loadOptional(c, source, desktop ? 'function clearFsServerViewDesktop()' : 'function clearFsServerView()')
+    loadOptional(c, source, desktop ? 'function scheduleFsReloadForServerDesktop()' : 'function scheduleFsReloadForServer()')
+    vm.runInContext(section(source, 'async function loadFs('), c)
+    const calls = []
+    c.fsApiUrl = (sub, params = {}) => { calls.push({ sub, params }); return 'http://gateway/fs' + sub }
+    c.fsHeaders = () => ({ authorization: 'Bearer ' + c.state.token })
+    c.fetch = async (url, options = {}) => {
+      calls[calls.length - 1].headers = options.headers
+      return { ok: true, status: 200, json: async () => ({ path: '/B/home', roots: ['/B'], entries: [{ name: 'B-file', type: 'file', size: 1, path: '/B/home/B-file' }] }) }
+    }
+    c.renderFs = data => { c.$('fs-path').textContent = data.path; c.$('fs-list').innerHTML = data.entries.map(entry => entry.name).join(',') }
+    c.renderWorkspaceNavigation = () => {}
+    c.desktopFsIconSvg = () => ''; c.fmtSize = size => String(size)
+    c.state.fs.path = '/A/private'; c.state.fs.initial = '/A/private'; c.state.fs.loaded = true; c.state.fs.roots = ['/A']
+    if (!desktop) c.state.fs.preview = { path: '/A/private/secret.txt', name: 'secret.txt' }
+    dom.$('view-files').classList.remove('hidden')
+    if (desktop) c.state.view = 'view-files'
+    dom.$('fs-path').textContent = '/A/private'
+    dom.$('fs-list').innerHTML = 'A-secret.txt'
+    dom.$('modal-file-preview').classList.remove('hidden')
+
+    c.state.server = 'http://B'
+    c.state.token = 'token-b'
+
+    assert.equal(c.state.fs.path, null)
+    assert.equal(c.state.fs.loaded, false)
+    assert.equal(dom.$('fs-path').textContent.includes('/A'), false)
+    assert.equal(dom.$('fs-list').innerHTML.includes('A-secret'), false)
+    if (!desktop) {
+      assert.equal(c.state.fs.preview, null)
+      assert.equal(dom.$('modal-file-preview').classList.contains('hidden'), true)
+    }
+    await settle()
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].params.path, undefined)
+    assert.equal(calls[0].headers.authorization, 'Bearer token-b')
+    assert.equal(c.state.fs.path, '/B/home')
+    assert.match(dom.$('fs-list').innerHTML, /B-file/)
+
+    c.state.server = 'http://B'
+    await settle()
+    assert.equal(calls.length, 1)
+  })
+
+  test(file + ': a files load already started for the new host is not requested twice', async () => {
+    const { context: c, source } = fixture(file)
+    const dom = fakeDom(), desktop = file.includes('desktop')
+    c.$ = dom.$
+    c.queueMicrotask = queueMicrotask
+    loadOptional(c, source, desktop ? 'function clearFsServerViewDesktop()' : 'function clearFsServerView()')
+    loadOptional(c, source, desktop ? 'function scheduleFsReloadForServerDesktop()' : 'function scheduleFsReloadForServer()')
+    vm.runInContext(section(source, 'async function loadFs('), c)
+    const calls = []
+    c.fsApiUrl = (sub, params = {}) => { calls.push({ sub, params }); return 'http://gateway/fs' + sub }
+    c.fsHeaders = () => ({ authorization: 'Bearer ' + c.state.token })
+    let finishBody
+    const body = new Promise(resolve => { finishBody = resolve })
+    c.fetch = async (url, options = {}) => {
+      calls[calls.length - 1].headers = options.headers
+      return { ok: true, status: 200, json: () => body }
+    }
+    c.renderFs = data => { c.$('fs-path').textContent = data.path; c.$('fs-list').innerHTML = data.entries.map(entry => entry.name).join(',') }
+    c.renderWorkspaceNavigation = () => {}
+    c.renderFsRootsDesktop = () => {}
+    c.desktopFsIconSvg = () => ''; c.fmtSize = size => String(size)
+    c.state.fs.path = '/A/private'; c.state.fs.loaded = true
+    dom.$('view-files').classList.remove('hidden')
+    if (desktop) c.state.view = 'view-files'
+
+    c.state.server = 'http://B'
+    c.state.token = 'token-b'
+    const pending = c.loadFs(null, desktop ? true : { silent: true })
+    await settle()
+    assert.equal(calls.length, 1)
+    finishBody({ path: '/B/home', roots: ['/B'], entries: [{ name: 'B-file', type: 'file', size: 1, path: '/B/home/B-file' }] })
+    await pending
+    await settle()
+    assert.equal(calls.length, 1)
+    assert.equal(c.state.fs.path, '/B/home')
+    assert.match(dom.$('fs-list').innerHTML, /B-file/)
+  })
+
+  test(file + ': switching groups through the fastest-server path invalidates old rows before using the new host', async () => {
+    const { context: c, source } = fixture(file)
+    const dom = fakeDom(), desktop = file.includes('desktop')
+    c.$ = dom.$
+    c.queueMicrotask = queueMicrotask
+    loadOptional(c, source, desktop ? 'function clearFsServerViewDesktop()' : 'function clearFsServerView()')
+    vm.runInContext(section(source, desktop ? 'function resetFsForServerDesktop()' : 'function resetFsForServer()'), c)
+    vm.runInContext(section(source, 'function switchGroup('), c)
+    vm.runInContext(section(source, 'async function selectFastestServer('), c)
+    loadOptional(c, source, desktop ? 'function scheduleFsReloadForServerDesktop()' : 'function scheduleFsReloadForServer()')
+    vm.runInContext(section(source, 'async function loadFs('), c)
+    const calls = []
+    c.fsApiUrl = (sub, params = {}) => { calls.push({ sub, params }); return 'http://gateway/fs' + sub }
+    c.fsHeaders = () => ({ authorization: 'Bearer ' + c.state.token })
+    c.fetch = async (url, options = {}) => {
+      calls[calls.length - 1].headers = options.headers
+      return { ok: true, status: 200, json: async () => ({ path: '/B/home', roots: ['/B'], entries: [{ name: 'B-file', type: 'file', size: 1, path: '/B/home/B-file' }] }) }
+    }
+    c.renderFs = data => { c.$('fs-path').textContent = data.path; c.$('fs-list').innerHTML = data.entries.map(entry => entry.name).join(',') }
+    c.renderWorkspaceNavigation = () => {}
+    c.desktopFsIconSvg = () => ''; c.fmtSize = size => String(size)
+    Object.assign(c, {
+      saveServers() {}, renderServers() {}, syncBgConfig() {}, openStreams() {}, refreshAll: async () => {}, toast() {},
+      maybeWarnVersionMismatch: async () => {}, hostDescribeRetryTimer: null, hostDescribeFailures: 0,
+      serverCandidates: () => c.state.servers.filter(server => server.group === c.state.activeGroup),
+      activeServers: () => c.state.servers.filter(server => server.group === c.state.activeGroup),
+      serverToken: server => server.token,
+      serverKey: server => server.url + '|' + server.token,
+    })
+    let finishPing, pingStarted
+    const ping = new Promise(resolve => { finishPing = resolve })
+    const started = new Promise(resolve => { pingStarted = resolve })
+    c.pingServer = () => { pingStarted(); return ping }
+    c.state.servers = [
+      { id: 'a', url: 'http://A', group: 'A', token: 'token-a' },
+      { id: 'b', url: 'http://B', group: 'B', token: 'token-b' },
+    ]
+    c.state.groups = ['A', 'B']; c.state.activeGroup = 'A'
+    c.state.groupActive = { A: 'a', B: 'b' }; c.state.autoSelect = { A: false, B: false }
+    c.state.serverLatency = {}; c.state.server = 'http://A'; c.state.token = 'token-a'
+    c.state.fs.path = '/A/private'; c.state.fs.initial = '/A/private'; c.state.fs.loaded = true; c.state.fs.roots = ['/A']
+    dom.$('view-files').classList.remove('hidden')
+    if (desktop) c.state.view = 'view-files'
+    dom.$('fs-path').textContent = '/A/private'
+    dom.$('fs-list').innerHTML = 'A-secret.txt'
+
+    c.switchGroup('B')
+    await started
+    assert.equal(c.state.server, 'http://A')
+    finishPing(5)
+    await settle()
+    await settle()
+
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].params.path, undefined)
+    assert.equal(calls[0].headers.authorization, 'Bearer token-b')
+    assert.equal(c.state.server, 'http://B')
+    assert.equal(c.state.fs.path, '/B/home')
+    assert.equal(dom.$('fs-list').innerHTML.includes('A-secret'), false)
+    assert.match(dom.$('fs-list').innerHTML, /B-file/)
+  })
+}
+
+test('public/app.js: a token-only identity change cancels the old upload and clears its UI; the same identity keeps it', () => {
+  const { context: c, source } = fixture('public/app.js')
+  const dom = fakeDom()
+  c.$ = dom.$
+  loadOptional(c, source, 'function clearFsServerView()')
+  const aborts = [], ui = []
+  const upload = { active: true, cancelled: false, controller: { abort: () => aborts.push('controller') }, xhr: { abort: () => aborts.push('xhr') } }
+  c.state.fs.upload = upload
+  c.hideFsProgress = () => ui.push('hide')
+  c.setFsButtons = show => ui.push(show)
+
+  c.state.token = 'token-b'
+
+  assert.equal(upload.cancelled, true)
+  assert.deepEqual(aborts, ['controller', 'xhr'])
+  assert.equal(c.state.fs.upload, null)
+  assert.deepEqual(ui, ['hide', false])
+
+  const next = { active: true, controller: { abort: () => aborts.push('next') }, xhr: { abort: () => aborts.push('next') } }
+  c.state.fs.upload = next
+  c.state.token = 'token-b'
+  assert.equal(next.cancelled, undefined)
+  assert.equal(c.state.fs.upload, next)
+  assert.deepEqual(ui, ['hide', false])
+})
+
+for (const file of sources) {
+  test(file + ': a hidden files page and a connection without a token never request a directory', async () => {
+    const { context: c, source } = fixture(file)
+    const dom = fakeDom(), desktop = file.includes('desktop')
+    c.$ = dom.$
+    c.queueMicrotask = queueMicrotask
+    loadOptional(c, source, desktop ? 'function clearFsServerViewDesktop()' : 'function clearFsServerView()')
+    vm.runInContext(section(source, desktop ? 'function resetFsForServerDesktop()' : 'function resetFsForServer()'), c)
+    loadOptional(c, source, desktop ? 'function scheduleFsReloadForServerDesktop()' : 'function scheduleFsReloadForServer()')
+    vm.runInContext(section(source, 'async function loadFs('), c)
+    let requests = 0
+    c.fsApiUrl = () => { requests++; return 'http://gateway/fs/list' }
+    c.fsHeaders = () => ({})
+    c.fetch = async () => { requests++; return { ok: true, status: 200, json: async () => ({ path: '/B', entries: [] }) } }
+    c.renderFs = () => {}
+    c.renderWorkspaceNavigation = () => {}
+    c.renderFsRootsDesktop = () => {}
+    c.desktopFsIconSvg = () => ''; c.fmtSize = size => String(size)
+    c.state.fs.path = '/A/private'; c.state.fs.loaded = true
+
+    c.state.server = 'http://B'; c.state.token = 'token-b'
+    await settle()
+    assert.equal(requests, 0)
+
+    dom.$('view-files').classList.remove('hidden')
+    if (desktop) c.state.view = 'view-files'
+    c.state.fs.path = '/A/private'; c.state.fs.loaded = true
+    c.state.token = ''
+    await settle()
+    assert.equal(requests, 0)
+  })
+}
+
+test('public/app.js: a file preview opened on the old host cannot render after the switch', async () => {
+  const { context: c, source } = fixture('public/app.js')
+  const dom = fakeDom()
+  c.$ = dom.$
+  c.queueMicrotask = queueMicrotask
+  loadOptional(c, source, 'function clearFsServerView()')
+  if (!/let connectionGeneration[^\n]*fsPreviewGeneration/.test(source)) vm.runInContext('var fsPreviewGeneration = 0', c)
+  vm.runInContext(section(source, 'async function openFsPreview('), c)
+  c.fsPreviewExtension = () => '.txt'
+  c.fsApiUrl = () => 'http://gateway/fs/preview'
+  c.fsHeaders = () => ({ authorization: 'Bearer ' + c.state.token })
+  let finishBody
+  const body = new Promise(resolve => { finishBody = resolve })
+  c.fetch = async () => ({ ok: true, status: 200, json: () => body })
+  c.window.mdToHtml = () => ''
+  const opened = c.openFsPreview('/A/secret.txt', 'secret.txt')
+  assert.equal(dom.$('modal-file-preview').classList.contains('hidden'), false)
+
+  c.state.token = 'token-b'
+  assert.equal(dom.$('modal-file-preview').classList.contains('hidden'), true)
+  finishBody({ content: 'A secret', extension: '.txt', path: '/A/secret.txt', name: 'secret.txt' })
+  await opened
+
+  assert.equal(dom.$('modal-file-preview').classList.contains('hidden'), true)
+  assert.equal(c.state.fs.preview, null)
+  assert.equal(dom.$('file-preview-source').textContent, '')
 })

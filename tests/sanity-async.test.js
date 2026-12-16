@@ -58,7 +58,7 @@ for(const file of files){
       serverCandidates: () => h.state.servers, serverKey: ({ id }) => id, serverToken: ({ token }) => token,
       pingServer: async (base, token) => { measured.push([base, token]); return token === accepted.token ? 25 : Infinity },
       renderServers() {}, saveServers() {}, syncBgConfig() {}, resetFsForServer() {}, resetFsForServerDesktop() {},
-      maybeWarnAppBehindGateway: async () => {}, hostDescribeFailures: 0, hostDescribeRetryTimer: null,
+      maybeWarnVersionMismatch: async () => {}, hostDescribeFailures: 0, hostDescribeRetryTimer: null,
     })
     vm.runInContext(section(h.source, 'async function selectFastestServer('), h.c)
     await h.c.selectFastestServer({ silent: true, reconnect: false })
@@ -69,7 +69,7 @@ for(const file of files){
   })
   test(file+': a newer speed test runs while an older group test is pending',async()=>{
     const h=fixture(file),jobs=[],renders=[]
-    h.c.serverCandidates=()=>[];h.c.serverToken=()=>h.state.token;h.c.serverKey=s=>s.url;h.c.renderServers=()=>renders.push(h.state.activeGroup);h.c.maybeWarnAppBehindGateway=async()=>{}
+    h.c.serverCandidates=()=>[];h.c.serverToken=()=>h.state.token;h.c.serverKey=s=>s.url;h.c.renderServers=()=>renders.push(h.state.activeGroup);h.c.maybeWarnVersionMismatch=async()=>{}
     // Pause the empty measurements without requiring any network or mutating the chosen host.
     h.c.Promise={all:()=>{const job=deferred();jobs.push(job);return job.promise}}
     vm.runInContext(section(h.source,'async function selectFastestServer('),h.c)

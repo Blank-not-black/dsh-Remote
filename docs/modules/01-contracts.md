@@ -36,7 +36,7 @@ dshremote://pair?token=<token>&server=<url-1>&server=<url-2>...
 
 - `token` 是访问凭证，必须 URL 编码。
 - `server` 可以重复；每个值是一个 `http://` 或 `https://` 网关地址。
-- 管理页合并 `lanIPs`、`DSH_REMOTE_ADVERTISE_HOSTS` 暴露的地址和按主机保存的手动地址，去重后写入全部已启用地址；没有可用地址时使用 `host`/页面主机回退。
+- 管理页和插件快捷配对共用地址选择逻辑，合并 `lanIPs`、`DSH_REMOTE_ADVERTISE_HOSTS` 暴露的地址和按主机保存的手动地址，去重后写入全部已启用地址；默认将 IPv4 链路本地地址（169.254.0.0/16）排在其他候选之后，同组保留原顺序。快捷配对手选地址时将其放在首位，其余已启用地址仍保留。管理页没有可用地址时使用 `host`/页面主机回退。
 - App 使用 `URLSearchParams.getAll('server')` 读取全部地址，去重后保存到服务器列表；二维码中的 token 会绑定到每个导入地址。
 - 第一个地址作为本次扫码后的当前连接，其他地址作为备用地址。
 - 旧二维码只有一个 `server` 参数，必须继续可用。
@@ -48,6 +48,10 @@ dshremote://pair?token=<token>&server=<url-1>&server=<url-2>...
 
 网关收集 `host/session-status`、`host/agent-error` 时，为帧顶层覆盖生成 `remoteEventId: <EVENT_STREAM_EPOCH>:host:<collector seq>`，同一帧在 WS 和 `/api/events.poll` 的 `event` 内保持一致；不使用上游 rpcId 推断投递身份。字段只作有界客户端去重，不参与鉴权；网关重启 epoch 更换。旧客户端忽略额外字段，新 Android 遇到旧网关无此字段时仅用 host 周期状态判定。只有 host 状态可建立运行周期，mux 会话日志的开始/结束不能再建立第二个周期。通知被系统拒绝时不记录已成功处理回执。
 
+协商 `replayReady=1` 的 host WebSocket 在 `remote/events-ready` 中提供当前 `epoch` 与 `latestSeq`。客户端可通过 `taskEpoch` 和 `taskSince` 请求该位置之后的任务状态。游标属于网关当前进程且缓冲区覆盖完整区间时，就绪标记附带 `taskResume: { since, events }`，最多包含 128 条按 `seq` 排列的运行状态、错误类型和会话移除记录。错误正文不进入补收数据。游标过期、缓冲缺口或超限时保留新的就绪位置，省略 `taskResume`。历史不足时客户端重新读取会话状态。
+
+鸿蒙端将该游标与对应的任务状态一起保存。重开应用时只恢复同一已保存主机的一小时内记录。必须先验证网关返回的事件代次和区间，再用新快照补齐当前运行中的会话。
+
 
 ### Android 局域网配对 v1（0.8.2-rc.1）
 
@@ -58,6 +62,7 @@ dshremote://pair?token=<token>&server=<url-1>&server=<url-2>...
 - finish 为 `{step:'finish',challengeId,proof:<clientProof>}`；挑战绑定来源 IP，30 秒有效且一次使用（失败亦消耗）。每来源最多 12 次 hello、最多 32 个待处理挑战、最多 128 个来源；10 次错误 proof 关闭整个窗口。输入长度有界，不把错误内容或密钥写入日志。
 - AES-256-GCM 密钥为 HMAC-SHA256(codeKey, UTF-8(`key\n` + transcript + `\n`) || ECDH sharedSecret)，12-byte 随机 IV，AAD 为 transcript，16-byte tag。结果 `{iv,ciphertext,tag}` 均为标准 Base64，明文仅 `{token,deviceId}`。成功创建可撤销的独立设备密钥后关闭配对窗口。不交付管理令牌、不自动启用独立设备密钥模式，不自动重试不确定的凭据兑换。
 - Android `NativeLan`：`search()`、`getState()`、`pair(hostId,code)`、`takePairResult()`、`cancel()`。hostId 必须来自当前搜索结果；成功凭据通过 take 一次消费，不进入发现状态。关闭/退后台递增 generation，晚到响应不能切换当前连接。
+- 鸿蒙重写版只实现发现段：当前 Wi-Fi 的 IPv4 子网广播上述查询，校验源地址同子网、报文长度与 nonce，列表显示名称、地址和延迟；选择结果只填入地址，仍需用户核对令牌或继续扫码，不调用 `/api/lan-pair`，也不交付任何凭据。
 
 
 手机端和桌面端共享 localStorage 的 `servers-v2`：
@@ -85,16 +90,33 @@ dshremote://pair?token=<token>&server=<url-1>&server=<url-2>...
 | 路径 | 作用 | 约束 |
 | --- | --- | --- |
 | `/health` | 网关存活、上游和 mux/host 就绪状态 | `ok` 是网关响应成功；实时可用还需看 `events.mux/host` |
+| `GET /api/host-state-access` | 本设备的访问令牌和主机状态写权限 | Bearer token；`writable: false` 表示令牌有效且主机状态权限为只读 |
 | `/diagnostics` | 兼容性诊断快照 | Bearer token；只含协议/版本、接口失败摘要和实时链路状态，禁止含 token、Cookie、对话或文件路径 |
 | `/api/*` | DSH HTTP RPC 代理 | Bearer token；不得凭空发明 DSH RPC |
 | `/api/ws-ticket` | 短时 WS 凭证 | 新客户端优先使用；旧网关保留 token 回退 |
 | `/api/events.mux`、`/api/events.host` | 实时事件双通道 | downlink-only；客户端不发送应用层 ping |
 | `/api/events.poll` | WS 受阻时的增量轮询 | `kind` 为 `mux`/`host`，使用 `since` 序号；可选 `pending=1` 返回仍待处理请求 |
+| `/api/harmony-push` | 当前鸿蒙设备的离线推送注册 | HTTPS 或加密中转，使用独立设备 Bearer 密钥。GET 读状态，PUT 提交 `{token}`，DELETE 撤销。续期 PUT 附带上次读取的 `renewFrom`，仅在匹配当前有效注册过期时间时写入。成功返回 `{configured, expiresAt}`，未注册时过期时间为 0 |
+| `/update.json?local=<版本>` | 公开发布清单 | 根级字段服务 Android，选填的 `harmonyos` 条目独立版本化 |
 | `/fs/*` | 文件列表、预览、上传、下载 | Bearer token、根目录与符号链接隔离 |
 | `/handoff` | 跨端接续指针（单条记录） | Bearer token；GET/PUT/DELETE；7 天过期；只传指针不传消息内容 |
 | `/admin/api/*` | 管理状态、设备密钥、网关控制 | 主令牌；设备令牌只可访问指定控制路由 |
 | `/remote/*` | DSH 插件内嵌入口 | 由插件注册 prefix 路由 |
-| `/stats/*` | Token 统计 | 数据来自网关统计核心，包含 token 量与已知模型的费用估算 |
+| `GET /stats/summary?days=N` | Token 汇总 | Bearer token。返回按北京时间划分的 `days`，包含日期、总量、峰谷和按模型聚合，费用使用网关的已知价格估算 |
+| `GET /stats/detail?date=YYYY-MM-DD` | 单日小时明细 | Bearer token。返回 24 个北京时间小时及主机给出的峰谷分类，客户端会核对返回日期 |
+| `POST /stats/ingest` | Plugin 用量事件入队 | Bearer token。网关按会话与事件序号去重处理 |
+| `GET /remote/api/insights/peak-reminders` | 主机峰谷时间表 | Bearer token。投影 `dsh-cost-meter` 公开的切换时刻、通知时刻、规则有效期和当前峰谷时间线，提醒方向由主机控制 |
+| `GET /remote/api/plugins/state` | 主机插件信息 | 返回 profile、配置版本、读写权限、插件清单与最近任务 |
+| `GET /remote/api/plugins/market/indexes`、`GET /remote/api/plugins/market` | 主机配置的市场 | 分页继续使用返回的 `nextOffset` 和 `fetchedAt` |
+| `GET /remote/api/plugins/details`、`GET /remote/api/plugins/readme` | 包版本详情及包级说明 | 安装或更新使用主机确认的精确版本 |
+| `POST /remote/api/plugins/preflight`、`POST /remote/api/plugins/operations` | 插件预检与操作 | 预检绑定操作和精确版本。任务使用同一编号重复提交同一意图时只创建一次 |
+| `POST /remote/api/plugins/recover` | 解除旧任务锁 | 在主机确认相关进程已退出后，提交锁编号、当前配置版本和 `confirmNoRunningProcess: true` |
+
+鸿蒙连接状态页先发送无令牌的 `GET /health?probe=fresh`。确认网关身份后，使用已有令牌读取 `GET /api/host-state-access`，并把上游探测结果、网关事件采集和本机事件传输状态分别显示。
+
+当插件状态的 `capabilities.updateAll` 与 `preflight` 均为真时，批量预检和提交均使用 `action: 'update-all'`、`name: 'all-plugins'` 和同一组 `targets: [{ name, version }]`。批量任务回执中的所有目标须与本地确认的版本一致。包含 Remote 本体时，还需在确认后提交 `confirmSelfUpdate: true`。
+
+网关通过 `/health` 的 `capabilities.wsReplayReady` 声明支持 WebSocket 重放边界。客户端在 `/api/events.mux` 或 `/api/events.host` 的握手请求中加 `replayReady=1` 后，网关发送缓存重放，再发 `{"type":"remote/events-ready","kind":"mux"}`（host 连接的 `kind` 为 `host`），然后继续发送实时帧。该帧用于确认基线已发送。旧网关和未请求该标记的客户端继续使用原有事件格式。
 
 插件内嵌 `/remote/admin/api/*` 已处于 DSH 登录边界内，前端不得发送 Remote Bearer 头覆盖反向代理的 Basic `Authorization`。独立网关 `/admin/api/*` 仍使用 Remote Bearer token。
 
@@ -111,7 +133,39 @@ DSH RPC 通用请求形态：
 }
 ```
 
-`session.prompt` 必须使用 `{ sessionId, mode: "queue", content: [{ type: "text", text }] }`；带图片时在 `content` 中加入图片块。斜杠命令走插件 `ctx.commands.execute`，不走 DSH API proxy 白名单。
+`session.prompt` 必须使用 `{ sessionId, mode: "queue", content: [{ type: "text", text }] }`；带图片时在 `content` 中加入 `{ type: "image", mediaType, data, name }`，其中 `data` 是原始图片字节的 Base64。只发送图片时可省略文字块。历史图片既可内联，也可由 `attachment` 引用；`session.attachment` 按会话和引用读取。
+
+`session.search` 接收 `{query}`，返回 `{items: [{sessionId, snippet}], hasMore}`。正文由主机搜索，客户端根据当前目录的工作区和归档状态筛选结果。搜索条目没有历史序号，鸿蒙端只在会话历史中找到了相同片段时标记命中。查询最多 500 个字符，正文搜索不可用时可单独展示本地标题或会话 ID 匹配。
+
+`session.fork` 接收 `{sessionId, atSeq}` 并返回新会话的 `sessionId`。鸿蒙端使用已加载历史中的 `turn/end` 序号作为包含该事件的边界，经 `/api/operations` 提交后只以同一 ID 和方法的回执核对结果。分支操作无需发送消息。
+
+鸿蒙端从会话历史的 `turn/end` 读取结束时间，从该回合每条 `assistant/message.data.usage` 汇总用量。使用已报告的 `totalTokens`，或将未缓存输入、输出及两类缓存计数相加。思考 token 属于输出用量。回合起点缺失或部分调用未报告用量时，合计标为已知用量。原始回复文本可写入当前设备剪贴板。
+
+`workspace/changes` 只公告所属回合。针对同一会话和回合，以该事件的最大序号为准。Bearer 鉴权的 `GET /api/changes.summary?sessionId=&seq=` 返回文件列表及完整计数，`GET /api/changes.diff?sessionId=&seq=&index=` 返回该列表原始下标对应的文件对比。客户端校验摘要的回合和对比的文件路径。主机快照不可用时，保留历史入口和不可用提示。
+
+`deliverables/presented` 记录 `{turn, callId, files: [{path, description?}]}`。鸿蒙端按事件位置显示交付路径，同一个调用的相同路径去重。相对路径以交付时已知的主机工作目录解析。读取当前文件使用网关已有的 `/fs/preview` 和 `/fs/file`，沿用鉴权、允许根与文件版本校验。
+
+工作区和区内会话的顺序以 `workspace.list` 的 `items` 和各工作区的 `sessionIds` 为准。
+
+| RPC | 请求字段 | 主机行为 |
+| --- | --- | --- |
+| `workspace.create` | `{path}` | 登记主机上已存在的目录，返回 `{workspace, created}`。网关支持回执时可通过 `/api/operations` 提交 |
+| `workspace.rename` | `{workspaceId, title}` | 修改登记名称 |
+| `workspace.delete` | `{workspaceId}` | 移除登记，保留会话与主机目录 |
+| `workspace.insertBefore` | `{workspaceId, beforeWorkspaceId?}` | 将工作区移到锚点之前，省略锚点时移至末尾 |
+| `workspace.insertSessionBefore` | `{workspaceId, sessionId, beforeSessionId?}` | 调整已登记会话的区内顺序，省略锚点时移至末尾。会话继续使用原工作目录 |
+
+鸿蒙端在写入后重新读取工作区清单以确认状态。结果未确认时，刷新只读取清单和已存在的登记回执。
+
+主机自动化由 `schedule.list({limit, offset})`、`schedule.view({id})` 和 `schedule.history({id, limit, before?})` 提供列表、任务版本和投递记录。`schedule.create` 接收名称、任务内容、触发规则和投递目标。`schedule.edit` 接收 `{id, action, expectedUpdatedAt, patch?}`，仅更新 patch 提供的属性，删除使用 `action: 'delete'`。`schedule.run({id})` 请求投递一次。设备写入权限来自 `/api/host-state-access`。支持操作回执的网关可通过 `/api/operations` 提交这三类写入，鸿蒙端按主机保存最近一项待核对的回执编号和关联任务标识。
+
+投递历史中的 `messageId` 与 `targetSessionId` 用于向 `session.deliveryStatus` 提交 `{sessionId, messageId}`。执行状态由网关按对应会话的队列和轮次证据判断。客户端收到了投递回执但没有匹配的执行证据时，显示执行状态未证实。
+
+目标读取使用 `session.list` 的 `projections.values.goal` 或 mux 的 `session/projection` 帧（`key: "goal"`）。客户端兼容扁平对象、`{goal: …}` 包装、显式空值和旧版 `cleared` 状态。目标阶段为 `active`、`paused`、`blocked`、`complete`。新建用 `goal.create` RPC 和 `{sessionId, objective}`。修改、暂停、恢复、完成和清除分别用 `goal.edit`、`goal.pause`、`goal.resume`、`goal.complete` 和 `goal.clear`，均需传 `{sessionId, ref: {id, revision}}`，修改还需传 `objective`。网关声明支持操作回执时，这五种操作可走 `/api/operations`。鸿蒙端从目标投影核对效果，结果不明时刷新读取，无自动重发。
+
+斜杠命令走插件的 `ctx.commands.execute`。客户端按会话读取 `GET /remote/api/command?sessionId=...`，技能可通过 `skills.list` 读取。执行使用 `POST /remote/api/command` 和 `{sessionId, line, async: true}`。当回复包含 `accepted:true` 时，客户端用 `GET /remote/api/command-status?sessionId=...` 核对同一操作的终态。收到模糊结果或不同操作的回执时不自动重发。
+
+`/export` 的成功回执表示主机已准备归档。客户端以 `HEAD` 探测 `/api/session.export?sessionId=...&includeDescendants=true`，再以 `GET` 读取 ZIP。鸿蒙用 Bearer 请求头鉴权，通过当前主机的连接方式传输，失败后的下载重试无需再次提交命令。
 
 网关通过点号 RPC 与 generated slash RPC 双向适配 DSH 版本。在点号 RPC 返回 404/405/501 时，网关只对已知的无副作用或客户端既有 RPC 尝试对应的 slash RPC；成功后切换实时采集器。`/feedback` 只有 `includeDiagnostics: true` 时才把当前脱敏诊断快照交给收集器，客户端默认不勾选。
 
@@ -124,9 +178,9 @@ generated Remote 的 `api-session/activity(sessionId, updatedAt)` 统一转换�
 网关单条记录式端点，Bearer 鉴权，用于设备间接续提示（"在 xx 设备上打开过"卡片）。只传指针不传消息内容，消息仍走实时通道。
 
 - **PUT**（写方离开会话时调用）：请求体 `{ sessionId, title, device, clientId, at }`——`sessionId` 目标会话 id；`title` 会话显示名；`device` 写方设备名（`deviceInfo.marketName`）；`clientId` 写方客户端 id（`StorageService.getOrCreateClientId`）；`at` 毫秒 epoch。网关整条覆盖存储，7 天过期。
-- **GET**（接收方打开会话列表时调用）：返回记录或 `{}`；客户端必须**按 `clientId` 排除自己写入的记录**，`at` 超过 7 天视为过期忽略。
+- **GET**（接收方打开会话列表时调用）：返回 `{ok: true, handoff: 记录或 null}`。客户端必须**按 `clientId` 排除自己写入的记录**，`at` 超过 7 天视为过期忽略。
 - **DELETE**：清除记录。
-- 消费方：HarmonyOS `models/HandoffState.ets`（解析）+ `components/HandoffCard.ets`（展示）；网关实现见 02-gateway.md §4。
+- 鸿蒙重写端从会话列表核对接续指针，发布数据只包含上述五个字段。重写端的「忽略」按设备和主机保存该条记录的标识。网关实现见 02-gateway.md §4。
 - 兼容约束：字段只增不改语义；旧网关无此端点时客户端必须静默降级（不展示卡片、不报错）。
 
 模型配置沿用 DSH 已声明的设置/凭据服务：`llm.providers` 和 `settings.describe` 读取提供方与设置元数据，`credentials.describe` 只读取“是否已配置”等非秘密状态，`credentials.set/unset` 写入或清除密钥，`settings.mutate` 保存 API 地址、协议和模型目录，`llm.discoverModels` 获取候选模型，`settings.openDocument` 请求 DSH 打开配置文件。客户端不得把 API key 写入 localStorage、URL、二维码、反馈或日志。
@@ -151,6 +205,8 @@ generated Remote 的 `api-session/activity(sessionId, updatedAt)` 统一转换�
 
 ## 6. 版本与能力
 
+基础月度中转的 `/health.capabilities` 分别提供 `chatFileUploadMaxBytes`（5,000,000）、`filePageUploadMaxBytes` 和 `filePageDownloadMaxBytes`（各 10,000,000）。下载字段为 null 或缺失时，客户端不推断基础档限制。文件页下载用 `GET|HEAD /fs/file?path=…&download=1`，图片预览继续使用原请求。续传带 Range、If-Range，客户端核对 ETag 和 Content-Range。
+
 `/health` 的 `protocol.version` 和 `capabilities` 是能力协商入口。新增能力应：
 
 1. 增加能力字段并保持旧端回退；
@@ -159,7 +215,19 @@ generated Remote 的 `api-session/activity(sessionId, updatedAt)` 统一转换�
 
 ### 当前事件、异步与缓存契约
 
-DSH 0.2 Inbox 的 next-turn / next-step 转换为客户端 queued / context 条目，保留消息 id 与 content；替换和空列表都是有效状态。普通会话订阅 job/list roster，替换/清空后更新重放基线；子代理查询从持久投影兼容，不能继续假定旧 subagent.list 必定存在。归档成功回执先更新网关已提交状态，不等待 workspace 流才报告归档。
+新版 DSH 生成中的输出经 mux 的 `session/reasoning` 帧传递。已有 `partialReasoning` 继续承载思考块，可选 `partialText` 承载文本块，字段均为可替换快照。每个块含 `turn/step/index/text`，空数组清除对应预览。`session.history` 的响应也可带这两个字段。预览没有持久化消息序号，正式消息以 `assistant/message` 和历史接口为准。旧上游仍可发送 `assistant/chunk` 和 `reasoning-chunks`。
+
+DSH 0.2 Inbox 的 `next-turn` 转换为 `queued`，`next-step` 中的用户消息转换为 `steering`，其他上下文转换为 `context`。队列保留消息 id 与 content，替换和空列表都是有效状态。普通会话订阅 job/list roster，替换/清空后更新重放基线；子代理查询从持久投影兼容，不能继续假定旧 subagent.list 必定存在。归档成功回执先更新网关已提交状态，不等待 workspace 流才报告归档。
+
+鸿蒙端用 `subagent.list {parentSessionId}` 逐级读取目录。读取子代理历史和图片附件时，`sessionId` 为子会话，另带直接父会话的 `parentSessionId` 和 `subagentMode`。仅对目录中仍为 `running` 的 `continuable` 条目提交 `subagent.interrupt {parentSessionId, childSessionId, mode: "continuable"}`。客户端以同一父会话的目录状态核对停止效果。
+
+鸿蒙端通过 `session.queueState` 读取 `{items, seq, running}`，通过 mux 的 `session/queue` 帧同步替换队列。当设备的 `GET /api/host-state-access` 返回 `writable: true` 且会话未归档时，应用可在重新读取快照后提交 `session.updateQueue`。写入传 `{sessionId, itemId, action: {kind}}`。纯文本 `edit` 还传 `action.content` 和 `expectedContent`。仅主机运行中且条目为 `queued` 时提交 `steer`，`context` 不参与写入；单条插队先由用户确认，只提交一次写入，被拒绝或结果不明时保留条目并提示，不改走 `session.prompt` 排队发送。支持回执的网关使用 `/api/operations`，结果不明确时刷新读取状态。
+
+鸿蒙输入框通过 `session.prompt` 提交当前草稿，发送模式为 `queue` 或 `steer`。输入框的插队入口使用当前会话运行状态与 `queued` 条目共同判断；斜杠命令沿用原入口。点击与长按使用同一个提交入口，长按后的尾部点击被忽略。支持回执的网关使用同一个操作编号查询结果，旧网关使用一次 RPC。插队确认需要 `accepted: true`。主机拒绝或回执缺失时客户端保留草稿，不自动降级为排队发送，用户可以核对会话与队列。
+
+鸿蒙输入框独立读取 `fileReferences.list` 和 `sessionReferenceResolver.candidates`，参数均为 `{ sessionId, query }`。文件候选保留主机路径，目录以斜杠结尾，路径中的空格用 `@"…"` 语法保留。会话候选保留主机的规范 `@[label](dsh-session:…)`，客户端会核对 URI 与该候选的会话标识。引用作为普通消息正文的一部分提交，由主机解释。
+
+鸿蒙端仅在网关声明 `sessionContinuation` 和操作回执能力、`conversationContinuation` 与当前会话某条失败的 `turn/end` 序号一致时显示继续生成。资格来自最新历史投影和 mux 的同名 `session/projection`。客户端在 `/api/operations` 提交 `session.continue` 和 `{ sessionId, ending }`。网关再次读取主机投影，通过后用同一操作编号调用主机的空内容提示。鸿蒙必须收到方法、编号和接受状态都匹配的回执。重启后的核对仅读取原回执。
 
 连接上下文包括规范化地址、令牌与 generation；会话操作另捕获 sessionId/请求序号。请求开始、回执、body 读取及 finally 均检查归属，A→B→A 也不能放行第一次 A 的旧结果。history.js 按连接身份分区缓存与分页，切换时不复用旧会话的队列、模型、审批或文件路径。
 

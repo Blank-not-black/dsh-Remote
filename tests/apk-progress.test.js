@@ -29,6 +29,19 @@ function harness(extra = {}) {
   return { context, nodes, tick: n => { time = n } }
 }
 
+test('安装入口可在离线恢复后使用，缓存失效时隐藏', () => {
+  let available = true
+  const { context:c, nodes } = harness({window:{NativeUpdate:{hasVerifiedUpdate:()=>available}}})
+  c.refreshCachedInstaller()
+  const button = nodes.get('btn-install-cached')
+  button.classList.toggle = (name, value) => { button[name] = value }
+  c.refreshCachedInstaller()
+  assert.equal(button.hidden, false)
+  available = false
+  c.refreshCachedInstaller()
+  assert.equal(button.hidden, true)
+})
+
 test('APK progress displays percentage and measured speed, handles unknown size and stalls', () => {
   const { context: c, nodes, tick } = harness()
   c.updateDownloadProgress({ received: 0, total: 4096 })

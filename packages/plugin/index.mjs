@@ -87,6 +87,9 @@ const MIME = {
   '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
 }
 
 let version = '0.0.0'
@@ -1855,19 +1858,23 @@ export function apply(ctx) {
     timer.unref?.()
     return () => { active = false; clearTimeout(timer) }
   }, 'dsh-remote: refresh upstream authentication')
-  // 手机端没有可打开的插件页。周期看守只补"网关不在了"这一种情况，不重复做
-  // 版本/解释器迁移：那种判断一旦不收敛会变成每分钟一次的自动重启。
+  // Desktop 换端口时，启动阶段可能来不及兑换新的 Cookie。只为当前宿主重试
+  // 认证，避免对仍在运行的网关重复执行版本迁移或重启。
   ctx.effect(() => {
     const timer = setInterval(() => {
-      void (async () => {
-        try {
-          if (!gatewayAutostart()) return
-          const health = await gatewayRunning()
-          if (!health.running) await ensureGateway()
-        } catch {}
-      })()
+      void checkGatewayWatchdog(ctx).catch(() => {})
     }, 60_000)
     timer.unref?.()
     return () => clearInterval(timer)
   }, 'dsh-remote: gateway watchdog')
+}
+
+async function checkGatewayWatchdog(ctx) {
+  if (ctx !== dshHostContext || !gatewayAutostart()) return
+  const health = await gatewayRunning()
+  if (ctx !== dshHostContext || !gatewayAutostart()) return
+  if (!health.running) return ensureGateway()
+  if (health.upstreamStatus !== 401 || health.upstream !== upstreamUrlForListener(ctx.webServer)) return
+  // The signed entry comes from the host context, never from the health response.
+  if (await refreshDshUpstreamCookie(ctx)) logGateway('已重新兑换 DSH 上游认证')
 }

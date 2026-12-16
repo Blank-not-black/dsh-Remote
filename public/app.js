@@ -98,6 +98,7 @@ const state = {
   localVersion: '',
   updateInfo: null,
   warnedGatewayVersions: new Set(),
+  versionWarningMode: '',  // 'app-behind' | 'gateway-behind'，决定版本提醒弹窗的文案与按钮
   announcement: null,
   announcementItems: [],
   announcementIndex: 0,
@@ -121,7 +122,7 @@ const state = {
   streamMode: 'ws', // 'ws' | 'poll'
   pollSeq: { mux: 0, host: 0 },
   refreshTimer: null,
-  fs: { path: null, initial: null, loaded: false, upload: null, workspaceId: LS.get('fsWorkspaceIdV1', ''), roots: [], rootIndex: 0, preview: null },
+  fs: { path: null, initial: null, loaded: false, loading: false, upload: null, workspaceId: LS.get('fsWorkspaceIdV1', ''), roots: [], rootIndex: 0, preview: null },
   composerImages: [], // 当前草稿中的图片附件：只在发送成功后释放
   models: { loaded: false, loading: false, groups: [], current: null, failures: [] },
   modelSettings: { status: 'idle', error: '', writable: false, hasDocument: false, providers: [], namespaces: [], credentials: {} },
@@ -136,7 +137,7 @@ const state = {
 }
 
 // Increment on every identity transition, including A -> B -> A and token edits.
-let connectionGeneration = 0, sessionsRequest = 0, filesRequest = 0, workbenchRequest = 0
+let connectionGeneration = 0, sessionsRequest = 0, filesRequest = 0, workbenchRequest = 0, fsPreviewGeneration = 0
 for (const key of ['server', 'token']) {
   let value = state[key]
   Object.defineProperty(state, key, {
@@ -161,8 +162,10 @@ for (const key of ['server', 'token']) {
       state.approvals = []; state.questions = []; state.questionModal = null
       state.queues = {}; state.jobs = {}; state.compactions = {}; state.compactionTerminals = {}; state.compactionSeqs = {}; state.compactionBootAt = Date.now(); state.pendingCommands = {}; state.sessionTurnTimes = {}
       state.sessionActivity = new Set(); state.pendingPrompts = new Set()
-      state.fs.path = null; state.fs.initial = null; state.fs.loaded = false; state.fs.roots = []; state.fs.rootIndex = 0
+      if (typeof clearFsServerView === 'function') clearFsServerView()
+      else { state.fs.path = null; state.fs.initial = null; state.fs.loaded = false; state.fs.roots = []; state.fs.rootIndex = 0 }
       state.fs.preparing = null
+      if (typeof scheduleFsReloadForServer === 'function') scheduleFsReloadForServer()
       state.wb = null; state.wbProjects = []; state.wbArchived = []; state.wbPinned = []; state.workspaceFilter = ''; state.fs.workspaceId = ''; clearTimeout(scheduleHistoryCacheSave._t)
       window.DshPluginCenter?.close()
       window.DshInsights?.close()
@@ -967,7 +970,7 @@ function dshReachable() {
   return connectionSnapshot().links.dsh.state === 'ok'
 }
 
-async function selectFastestServer({ silent = false, reconnect = true } = {}) {
+async function selectFastestServer({ silent = false, reconnect = true, pairedUrls } = {}) {
   const request = selectFastestServer.request = (selectFastestServer.request || 0) + 1
   const connection = captureConnection(), group = state.activeGroup
   const policy = JSON.stringify([state.autoSelect[group], state.groupActive[group], state.servers])
@@ -975,7 +978,9 @@ async function selectFastestServer({ silent = false, reconnect = true } = {}) {
   state.selectingServer = true
   try {
     if (!silent) toast(t('speed.testing'))
-    const candidates = serverCandidates()
+    // A new pairing must not switch to an unrelated saved host or the browser origin.
+    const candidates = serverCandidates().filter(server => !pairedUrls ||
+      (pairedUrls.includes(server.url) && serverToken(server) === connection.token))
     let chosen = ''
     let chosenToken = state.token
     let best = null
@@ -985,9 +990,10 @@ async function selectFastestServer({ silent = false, reconnect = true } = {}) {
       const measured = await Promise.all(candidates.map(async server => [server, await pingServer(server.url, server.token)]))
       if (!valid()) return null
       for (const [server, latency] of measured) state.serverLatency[serverKey(server)] = latency
-      best = candidates
-        .filter(server => Number.isFinite(state.serverLatency[serverKey(server)]))
-        .sort((a, b) => state.serverLatency[serverKey(a)] - state.serverLatency[serverKey(b)])[0] || null
+      const reachable = candidates.filter(server => Number.isFinite(state.serverLatency[serverKey(server)]))
+      // Respect the address explicitly placed first by the host during pairing.
+      best = (pairedUrls && reachable.find(server => server.url === pairedUrls[0])) ||
+        reachable.sort((a, b) => state.serverLatency[serverKey(a)] - state.serverLatency[serverKey(b)])[0] || null
       const sameOrigin = !CAP?.isNativePlatform?.() && best?.url === location.origin
       chosen = best ? (sameOrigin && best.origin ? '' : best.url) : (state.server || '')
       chosenToken = best ? serverToken(best) : state.token
@@ -1032,7 +1038,7 @@ async function selectFastestServer({ silent = false, reconnect = true } = {}) {
       else if (chosen) toast(t('speed.manualUsing', { url: chosen, ms: Number.isFinite(ms) ? ms : '—' }), 'ok')
       else toast(t('speed.allDown'), 'err')
     }
-    await maybeWarnAppBehindGateway()
+    await maybeWarnVersionMismatch()
     return chosen
   } finally {
     if (request === selectFastestServer.request) state.selectingServer = false
@@ -1986,7 +1992,7 @@ function onHostFrame(full) {
   if (['host/session-added', 'host/session-removed', 'host/workspace-changed', 'host/workspace-removed', 'host/workspace-order-changed', 'host/archived-sessions-changed'].includes(f.type)) return scheduleRefresh()
   if (f.type === 'host/session-activity') {
     const session = state.byId.get(f.sessionId)
-    if (session) { session.updatedAt = Number(f.updatedAt) || Date.now(); renderSessions(); renderOverview() }
+    if (session) { session.updatedAt = Number(f.updatedAt) || Date.now(); scheduleListRender() }
     scheduleSessionSync(f.sessionId)
     return
   }
@@ -2140,7 +2146,7 @@ function onSessionEvent(sessionId, event, meta = {}) {
       if (state.current === sessionId) { updateCancelBtn(); renderSessionSub(); updateSessionStatus() }
     }
     noteSessionTurnTime(sessionId, event)
-    renderSessions()
+    scheduleListRender()
     if (event.type === 'turn/start') state.runtimeErrors?.delete(sessionId)
     if (event.type === 'turn/end' && !meta.replay) scheduleSessionSync(sessionId)
   }
@@ -2411,10 +2417,19 @@ function updatePendingBadge() {
 
 /* ---------------- 工作台与归档会话 ---------------- */
 function wbPathKey(p) {
-  let value = String(p || '').replace(/\\/g, '/').replace(/\/+/g, '/')
+  // 缓存挂在函数自身上：tests/workspace-membership.test.js 只截取本函数体
+  // 到 vm 里执行，声明在函数外会拿不到。
+  const cache = wbPathKey.cache || (wbPathKey.cache = new Map())
+  const raw = String(p || '')
+  const cached = cache.get(raw)
+  if (cached !== undefined) return cached
+  let value = raw.replace(/\\/g, '/').replace(/\/+/g, '/')
   if (value.length > 1) value = value.replace(/\/+$/, '')
   const windows = /^[A-Za-z]:\//.test(value) || /Windows/i.test(navigator.platform || navigator.userAgent || '')
-  return windows ? value.toLowerCase() : value
+  const result = windows ? value.toLowerCase() : value
+  if (cache.size >= 4000) cache.clear()
+  cache.set(raw, result)
+  return result
 }
 function wbBaseName(p) {
   const value = String(p || '').replace(/[\\/]+$/, '')
@@ -2749,6 +2764,18 @@ function sortedSessions() {
   }
   return items.sort((a, b) => pinRank(a) - pinRank(b) || sessionSortTime(b) - sessionSortTime(a))
 }
+let listRenderTimer = 0
+// 事件流里每个 turn/tool/reasoning 帧都会改状态；合并成 120ms 一次的尾随渲染，
+// 避免列表与总览在隐藏时反复重建。
+function scheduleListRender() {
+  if (listRenderTimer) return
+  listRenderTimer = setTimeout(() => {
+    listRenderTimer = 0
+    renderSessions()
+    renderOverview()
+  }, 120)
+}
+
 function renderSessions() {
   const list = $('session-list')
   const allItems = sortedSessions()
@@ -2817,7 +2844,12 @@ function renderSessions() {
   }
   const divider = archived.length ? `<button class="archived-toggle" type="button" data-archived-toggle>${esc(showArchived ? t('wb.archivedShown') : t('wb.archivedHidden'))}</button>` : ''
   const rows = renderItems(main) + divider + (showArchived ? renderItems(archived) : '')
-  const renderList = () => { list.innerHTML = rows || `<div class="empty">${esc(t('home.empty'))}</div>` }
+  const renderList = () => {
+    const html = rows || `<div class="empty">${esc(t('home.empty'))}</div>`
+    if (list.__renderedHtml === html) return
+    list.__renderedHtml = html
+    list.innerHTML = html
+  }
   if (window.DshMotion?.relayout) window.DshMotion.relayout(list, '.session-swipe', renderList)
   else renderList()
   window.DshMotion?.bindLongPressReorder(list, '.session-workspace-group', {
@@ -2885,6 +2917,24 @@ function restoreComposerDraft(sessionId) {
   if (typeof autosize === 'function') autosize(input)
 }
 
+// 打开会话时先把历史请求发出去，与本地缓存恢复并行；缓存命中后直接展示，
+// 网络结果回来后只做一次对账渲染。
+function prefetchSessionHistory(id) {
+  const network = window.DshNetwork?.profile() || { historyPageSize: 60, readTimeout: 45000 }
+  const payload = { sessionId: id, maxMessages: network.historyPageSize }
+  const child = state.subagentSessions?.[id] || state.byId.get(id)
+  if (child?.origin === 'subagent' && child.parentSessionId) Object.assign(payload, { parentSessionId: child.parentSessionId, subagentMode: child.subagentMode || 'unknown' })
+  const controller = new AbortController()
+  const promise = window.DshNetwork.readWithDeadline(
+    signal => rpc('session.history', payload, network.readTimeout, signal),
+    network.readTimeout,
+    controller.signal
+  )
+  // 调用方可能先取消或换会话；预取本身不应产生未处理的 rejection。
+  promise.catch(() => {})
+  return { promise, controller, network, payload }
+}
+
 async function openSession(id) {
   globalThis.DshDiagnostics?.record('session.open',{phase:'start',sessionId:id,server:state.server})
   if (state.current && state.current !== id) {
@@ -2903,6 +2953,11 @@ async function openSession(id) {
   setSessionRecovery('loading')
   state.history = emptyHistory()
   const openingHistory=state.history, openingConnection=captureConnection()
+  // Start the network read before the local cache restore so the two overlap;
+  // loadHistory() reuses this request instead of issuing a second one.
+  const historyPrefetch = prefetchSessionHistory(id)
+  let historyPrefetchCancelled = false
+  openingHistory.loadController = historyPrefetch.controller
   document.body.classList.add('in-session')
   showView('view-session')
   if (typeof restoreComposerDraft === 'function') restoreComposerDraft(id)
@@ -2920,14 +2975,16 @@ async function openSession(id) {
   getConversationView().reset()
   try { const restored=await restoreCachedHistory();globalThis.DshDiagnostics?.record('history.cache',{phase:restored?'hit':'miss',sessionId:id}) } catch(error) {
     globalThis.DshDiagnostics?.record('history.cache',{phase:'failed',sessionId:id,...globalThis.DshDiagnostics.errorFacts(error)})
-    if(state.current!==id||state.history!==openingHistory||!openingConnection.valid())return
-    // A broken local cache must not prevent fetching the authoritative history.
+    if(state.current!==id||state.history!==openingHistory||!openingConnection.valid()){historyPrefetch.controller.abort();return}
+    // A broken local cache must not prevent fetching the authoritative history;
+    // the cancelled prefetch must be replaced by a fresh authoritative read.
     cancelHistoryLoad()
+    historyPrefetchCancelled = true
     Object.assign(openingHistory,emptyHistory())
     getConversationView().reset()
   }
-  if(state.current!==id||state.history!==openingHistory||!openingConnection.valid())return
-  await loadHistory(true)
+  if(state.current!==id||state.history!==openingHistory||!openingConnection.valid()){historyPrefetch.controller.abort();return}
+  await loadHistory(true, historyPrefetchCancelled ? null : historyPrefetch)
   renderSessionCards()
   refreshSessions()
 }
@@ -3340,12 +3397,12 @@ function recoverSessionHistory() {
   cancelHistoryLoad()
   scheduleSessionSync()
 }
-async function loadHistory(reset = true) {
+async function loadHistory(reset = true, prefetched = null) {
   const connection=captureConnection(),id=state.current,history=state.history
-  if(!id||history.loading||(!reset&&Date.now()<(history.retryAfter||0)))return
+  if(!id||history.loading||(!reset&&Date.now()<(history.retryAfter||0))){prefetched?.controller?.abort();return}
   const diagnostic=globalThis.DshDiagnostics?.start('history.load',{sessionId:id,server:state.server,reset,cached:!!history.cached,count:history.visible.length})
   const reasoningVersion=history.reasoningVersion||0,hadContent=history.visible.length>0
-  const controller=new AbortController()
+  const controller=prefetched?.controller || new AbortController()
   history.loadController=controller
   const valid=()=>connection.valid()&&state.current===id&&state.history===history&&history.loadController===controller
   history.loading=true
@@ -3366,14 +3423,19 @@ async function loadHistory(reset = true) {
   }
   try {
     if(reset){if(hadContent)historySource('syncing');else setSessionRecovery('loading')}
-    const network=window.DshNetwork?.profile() || {historyPageSize:60,readTimeout:45000}
-    const payload={sessionId:id,maxMessages:network.historyPageSize}
-    const child=state.subagentSessions?.[id] || state.byId.get(id)
-    if(child?.origin==='subagent' && child.parentSessionId) Object.assign(payload,{parentSessionId:child.parentSessionId,subagentMode:child.subagentMode || 'unknown'})
+    const network=prefetched?.network || window.DshNetwork?.profile() || {historyPageSize:60,readTimeout:45000}
+    const payload=prefetched?.payload || {sessionId:id,maxMessages:network.historyPageSize}
+    if(!prefetched){
+      const child=state.subagentSessions?.[id] || state.byId.get(id)
+      if(child?.origin==='subagent' && child.parentSessionId) Object.assign(payload,{parentSessionId:child.parentSessionId,subagentMode:child.subagentMode || 'unknown'})
+    }
     if(!reset&&Number.isFinite(history.minSeq))payload.beforeSeq=history.minSeq
     getConversationView().more.disabled=true
     getConversationView().more.textContent=getConversationView().options.loadingLabel()
-    v=await window.DshNetwork.readWithDeadline(signal=>rpc('session.history',payload,network.readTimeout,signal),network.readTimeout,controller.signal);globalThis.DshDiagnostics?.record('history.load',{phase:'response',traceId:diagnostic?.traceId,sessionId:id,rawCount:Array.isArray(v?.events)?v.events.length:0})
+    v=prefetched
+      ? await prefetched.promise
+      : await window.DshNetwork.readWithDeadline(signal=>rpc('session.history',payload,network.readTimeout,signal),network.readTimeout,controller.signal)
+    globalThis.DshDiagnostics?.record('history.load',{phase:'response',traceId:diagnostic?.traceId,sessionId:id,rawCount:Array.isArray(v?.events)?v.events.length:0})
     if(!valid())return
     let liveReasoning, rawSeqs, floor
     liveReasoning=(history.reasoningVersion||0)!==reasoningVersion?new Map(history.partialReasoning):null
@@ -3412,6 +3474,17 @@ async function loadHistory(reset = true) {
   finally { if(history.loadController===controller){history.loading=false;history.loadController=null} }
 }
 
+let historyRenderTimer = 0
+// 回放/流式事件可能连续到达；合并成一次尾随渲染，避免每条事件都整段重绘历史。
+function scheduleHistoryRender(delay = 80) {
+  if (historyRenderTimer) return
+  historyRenderTimer = setTimeout(() => {
+    historyRenderTimer = 0
+    if (!state.current) return
+    renderHistory(false, 'fixed')
+  }, delay)
+}
+
 function insertLiveEvent(event) {
   const h = state.history
   const approvalChanged = collectApprovalEvent(state.current, event)
@@ -3429,7 +3502,7 @@ function insertLiveEvent(event) {
   h.seqs.add(seq)
   window.DshHistory.insertSorted(h.visible, { seq, event })
   trimVisible()
-  renderHistory(false, 'fixed')
+  scheduleHistoryRender()
   scheduleHistoryCacheSave()
 }
 
@@ -5714,21 +5787,36 @@ function fsPathInside(candidate, root) {
   return childKey.startsWith(prefix)
 }
 
-function resetFsForServer() {
+/** 主机身份变化时旧路径/列表/预览/上传立即失效；只清状态不清 DOM 会让旧行和旧任务继续可操作。 */
+function clearFsServerView() {
   const upload = state.fs.upload
   if (upload) {
     upload.cancelled = true
     upload.controller?.abort()
     try { upload.xhr?.abort() } catch {}
+    state.fs.upload = null
+    if (typeof hideFsProgress === 'function') hideFsProgress()
+    if (typeof setFsButtons === 'function') setFsButtons(false)
   }
+  filesRequest++
+  fsPreviewGeneration++
   state.fs.path = null
   state.fs.initial = null
   state.fs.loaded = false
-  state.fs.upload = null
+  state.fs.loading = false
   state.fs.preview = null
   state.fs.roots = []
   state.fs.rootIndex = 0
   state.fs.workspaceId = ''
+  const path = $('fs-path')
+  if (path) path.textContent = ''
+  const list = $('fs-list')
+  if (list) list.innerHTML = ''
+  $('modal-file-preview')?.classList.add('hidden')
+}
+
+function resetFsForServer() {
+  clearFsServerView()
   LS.del('fsWorkspaceIdV1')
 }
 
@@ -5746,6 +5834,7 @@ function fsPreviewExtension(name) {
   return dot >= 0 ? lower.slice(dot) : ''
 }
 function fsCanPreview(name, size) {
+  if (activeGatewayHealth({ allowStale: true })?.capabilities?.filePageDownloadMaxBytes) return false
   return Number(size) <= 1024 * 1024 && FS_PREVIEW_EXTENSIONS.has(fsPreviewExtension(name))
 }
 function openWorkspaceFiles(workspaceId) {
@@ -5937,6 +6026,7 @@ async function loadFs(dir, { silent = false, resetRoot = false } = {}) {
     return
   }
   if (resetRoot) { state.fs.initial = null; state.fs.path = null }
+  state.fs.loading = true
   const target = dir ?? state.fs.path ?? ''
   if (!silent) {
     $('fs-list').innerHTML = '<div class="empty">' + t('fs.loading') + '</div>'
@@ -5966,7 +6056,23 @@ async function loadFs(dir, { silent = false, resetRoot = false } = {}) {
     $('fs-path').textContent = target || '~'
     $('fs-list').innerHTML = `<div class="empty">${esc(t('fs.loadFailed', { msg: e.message || t('fs.networkError') }))}</div>`
     if (!silent) toast(t('fs.loadFailedToast', { msg: e.message }), 'err')
+  } finally {
+    if (request === filesRequest) state.fs.loading = false
   }
+}
+
+/**
+ * 身份切换后若用户仍停在文件页，用已就绪的新连接加载一次；
+ * 隐藏页面交给 showView 的懒加载，避免切主机时双请求。
+ */
+function scheduleFsReloadForServer() {
+  const generation = connectionGeneration
+  queueMicrotask(() => {
+    if (generation !== connectionGeneration || state.fs.loaded || state.fs.loading) return
+    const view = $('view-files')
+    if (!view || view.classList.contains('hidden') !== false) return
+    void loadFs(null, { silent: true, resetRoot: true })
+  })
 }
 
 function renderFs(data) {
@@ -5999,10 +6105,12 @@ function fsIconSvg(isDir) {
 }
 
 function fsOpenEntry(name, type, size = 0) {
-  if (!name) return
+  if (!name || !state.fs.path) return
   const p = fsJoin(state.fs.path, name)
   if (type === 'dir') return loadFs(p)
   if (fsCanPreview(name, size)) return openFsPreview(p, name)
+  const limit = activeGatewayHealth({ allowStale: true })?.capabilities?.filePageDownloadMaxBytes
+  if (limit && size > limit) return toast(t('fs.basicUploadLimit'), 'err')
   downloadFsFile(name)
 }
 
@@ -6012,11 +6120,13 @@ function downloadFsFile(name) {
 }
 
 function downloadFsPath(p, name) {
-  const url = fsApiUrl('/file', { path: p })
+  const url = fsApiUrl('/file', { path: p, download: '1' })
   if (CAP?.isNativePlatform?.()) {
     if (window.NativeFile?.downloadToDownloads) {
       try {
-        window.NativeFile.downloadToDownloads(url, name, state.token)
+        const id = window.NativeFile.downloadToDownloads(url, name, state.token)
+        if (!id) return
+        if (window.NativeFile.getFileDownloadStatus) watchFsDownload(id, captureConnection())
         toast(t('fs.downloadStarted'), 'ok')
       } catch (e) {
         toast(t('fs.downloadFailed', { msg: e?.message || '' }), 'err')
@@ -6037,9 +6147,21 @@ function downloadFsPath(p, name) {
   a.remove()
 }
 
-let fsPreviewGeneration = 0
+function watchFsDownload(id, connection) {
+  const tick = () => {
+    if (!connection.valid()) return
+    try {
+      const result = JSON.parse(window.NativeFile.getFileDownloadStatus(id))
+      if (result.phase === 'error') toast(t('fs.downloadFailed', { msg: result.error || '' }), 'err')
+      else if (result.phase === 'complete') toast(t('fs.downloadComplete'), 'ok')
+      else if (['downloading', 'paused'].includes(result.phase)) setTimeout(tick, 2000)
+    } catch {}
+  }
+  setTimeout(tick, 1500)
+}
+
 async function openFsPreview(pathValue, name) {
-  const generation = ++fsPreviewGeneration
+  const connection = captureConnection(), generation = ++fsPreviewGeneration
   state.fs.preview = { path: pathValue, name, extension: fsPreviewExtension(name), content: '' }
   $('file-preview-title').textContent = name
   $('file-preview-path').textContent = pathValue
@@ -6051,9 +6173,10 @@ async function openFsPreview(pathValue, name) {
   $('modal-file-preview').classList.remove('hidden')
   try {
     const res = await fetch(fsApiUrl('/preview', { path: pathValue }), { headers: fsHeaders() })
+    if (!connection.valid() || generation !== fsPreviewGeneration) return
     if (res.status === 401) { closeFsPreview(); fsAuthError(401); return }
     const data = await res.json().catch(() => ({}))
-    if (generation !== fsPreviewGeneration) return
+    if (!connection.valid() || generation !== fsPreviewGeneration) return
     if (!res.ok) {
       const message = data.error === 'preview-too-large' ? t('fs.previewTooLarge')
         : (data.error === 'preview-unsupported' || data.error === 'preview-binary') ? t('fs.previewUnsupported')
@@ -6070,7 +6193,7 @@ async function openFsPreview(pathValue, name) {
     if (htmlPreview) $('file-preview-rendered').innerHTML = window.DshGenUi.html(data.content || '')
     showFsPreviewMode(markdown || htmlPreview ? 'rendered' : 'source')
   } catch (e) {
-    if (generation !== fsPreviewGeneration) return
+    if (!connection.valid() || generation !== fsPreviewGeneration) return
     $('file-preview-loading').textContent = e.message || t('fs.previewFailed', { msg: t('fs.networkError') })
   }
 }
@@ -6119,6 +6242,7 @@ function pauseFsUpload() {
     return
   }
   up.pauseRequested = true
+  up.wakeRetry?.()
   try { up.xhr?.abort() } catch {}
 }
 
@@ -6173,7 +6297,7 @@ async function uploadFsFile(file) {
     try { file = await window.DshChatFiles?.compressImage(original, limit) }
     finally { if (state.fs.preparing === batch) state.fs.preparing = null }
     if (!connection.valid() || path !== state.fs.path || state.fs.upload?.active) return
-    if (!file) { toast(limit === 5_000_000 ? t('fs.basicUploadLimit') : t('fs.uploadSizeLimit', { size: fmtSize(limit) }), 'err'); return }
+    if (!file) { toast(limit === 10_000_000 ? t('fs.basicUploadLimit') : t('fs.uploadSizeLimit', { size: fmtSize(limit) }), 'err'); return }
     toast(window.DshChatFiles.compressedLabel(original, file), 'ok')
   }
 
@@ -6202,6 +6326,41 @@ async function uploadFsFile(file) {
 }
 
 async function runFsUpload(up) {
+  if (!up?.file || up.active || up.cancelled) return
+  for (let attempt = 0; attempt <= 3; attempt++) {
+    if (!await tryFsUpload(up, attempt)) return
+    if (!up.connection.valid() || up.cancelled || state.fs.upload !== up) return
+    up.active = true
+    setFsProgressText(t('fs.reconnecting', { count: attempt + 1 }))
+    await new Promise(resolve => {
+      const signal = up.controller.signal
+      const wake = () => {
+        clearTimeout(timer)
+        window.removeEventListener?.('online', wake)
+        window.removeEventListener?.('dshremote:resume', wake)
+        signal.removeEventListener('abort', wake)
+        up.wakeRetry = null
+        resolve()
+      }
+      const timer = setTimeout(wake, 1000 * 2 ** attempt)
+      up.wakeRetry = wake
+      window.addEventListener?.('online', wake)
+      window.addEventListener?.('dshremote:resume', wake)
+      signal.addEventListener('abort', wake, { once: true })
+    })
+    up.active = false
+    if (!up.connection.valid() || up.cancelled || state.fs.upload !== up) return
+    if (up.pauseRequested) {
+      up.paused = true
+      setFsButtons(true, true)
+      setFsProgressText(t('fs.pausedPct', { pct: Math.round(up.offset / Math.max(1, up.size) * 100) }))
+      return
+    }
+    // Each retry re-probes and hashes the acknowledged prefix before sending more data.
+  }
+}
+
+async function tryFsUpload(up, attempt) {
   if (!up || !up.file || up.active) return
   const connection = up.connection ||= captureConnection()
   const valid = () => connection.valid() && state.fs.upload === up && !up.cancelled
@@ -6213,12 +6372,14 @@ async function runFsUpload(up) {
   up.pauseRequested = false
   setFsButtons(true, false)
 
+  const transient = message => Object.assign(new Error(message), { retryable: true })
+  const retryStatus = status => [408, 502, 503, 504].includes(status)
   const uploadChunk = (params, blob) => new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     up.xhr = xhr
     xhr.open('POST', fsApiUrl('/upload', params))
     xhr.timeout = window.DshNetwork?.profile().weak ? 180000 : 90000
-    xhr.ontimeout = () => { if (up.xhr === xhr) up.xhr = null; reject(new Error('上传等待超时，可查询进度后继续')) }
+    xhr.ontimeout = () => { if (up.xhr === xhr) up.xhr = null; reject(transient('上传等待超时，可查询进度后继续')) }
     xhr.setRequestHeader('authorization', 'Bearer ' + state.token)
     xhr.setRequestHeader('x-dsh-remote-client', CAP?.isNativePlatform?.() ? 'app' : 'web')
     if (CLIENT_ID) xhr.setRequestHeader('x-dsh-remote-client-id', CLIENT_ID)
@@ -6233,10 +6394,11 @@ async function runFsUpload(up) {
       if (up.xhr === xhr) up.xhr = null
       let json = {}
       try { json = JSON.parse(xhr.responseText || '{}') } catch {}
+      if (retryStatus(xhr.status)) return reject(transient('HTTP ' + xhr.status))
       resolve({ status: xhr.status, json })
     }
-    xhr.onerror = () => { if (up.xhr === xhr) up.xhr = null; reject(new Error(t('fs.networkError'))) }
-    xhr.upload.onerror = () => { if (up.xhr === xhr) up.xhr = null; reject(new Error(t('fs.networkInterrupt'))) }
+    xhr.onerror = () => { if (up.xhr === xhr) up.xhr = null; reject(transient(t('fs.networkError'))) }
+    xhr.upload.onerror = () => { if (up.xhr === xhr) up.xhr = null; reject(transient(t('fs.networkInterrupt'))) }
     xhr.onabort = () => {
       if (up.xhr === xhr) up.xhr = null
       const err = new Error(t(up.cancelled ? 'fs.cancelledErr' : 'fs.pausedErr'))
@@ -6249,6 +6411,7 @@ async function runFsUpload(up) {
   const probe = async () => {
     const read = async signal => {
       const res = await fetch(fsApiUrl('/upload-probe', { path: up.path, name: up.name, session: up.session, size: String(up.size) }), { headers: fsHeaders(), signal })
+      if (retryStatus(res.status)) throw transient('HTTP ' + res.status)
       const json = await res.json()
       return { status: res.status, json }
     }
@@ -6377,7 +6540,8 @@ async function runFsUpload(up) {
   } catch (e) {
     up.active = false
     if (!valid() || e?.code === 'CANCELLED') return
-    if (e?.code === 'PAUSED') {
+    if (attempt < 3 && !up.pauseRequested && (e?.retryable || e?.name === 'TimeoutError' || e?.name === 'TypeError' && /fetch|network/i.test(e.message))) return true
+    if (up.pauseRequested || e?.code === 'PAUSED') {
       up.paused = true
       setFsButtons(true, true)
       setFsProgressText(t('fs.pausedPct', { pct: Math.round(up.offset / Math.max(1, up.size) * 100) }))
@@ -6504,8 +6668,18 @@ function isComparableVersion(value) {
   return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(String(value || '').trim())
 }
 
+function versionRelation(appVersion, gatewayVersion) {
+  if (!isComparableVersion(appVersion) || !isComparableVersion(gatewayVersion)) return ''
+  const gap = cmpVersion(gatewayVersion, appVersion)
+  return gap > 0 ? 'app-behind' : gap < 0 ? 'gateway-behind' : ''
+}
+
 function isAppBehindGateway(appVersion, gatewayVersion) {
-  return isComparableVersion(appVersion) && isComparableVersion(gatewayVersion) && cmpVersion(gatewayVersion, appVersion) > 0
+  return versionRelation(appVersion, gatewayVersion) === 'app-behind'
+}
+
+function isGatewayBehindApp(appVersion, gatewayVersion) {
+  return versionRelation(appVersion, gatewayVersion) === 'gateway-behind'
 }
 
 function isAppVersionWarningOpen() {
@@ -6513,7 +6687,7 @@ function isAppVersionWarningOpen() {
   return !!modal && !modal.classList.contains('hidden')
 }
 
-async function maybeWarnAppBehindGateway({ probe = false } = {}) {
+async function maybeWarnVersionMismatch({ probe = false } = {}) {
   if (!CAP?.isNativePlatform?.() || !state.localVersion) return false
   const base = String(state.server || '').replace(/\/+$/, '')
   if (!base) return false
@@ -6523,26 +6697,45 @@ async function maybeWarnAppBehindGateway({ probe = false } = {}) {
     health = state.gatewayHealth[base]
   }
   const gatewayVersion = String(health?.version || '').trim()
-  if (!isAppBehindGateway(state.localVersion, gatewayVersion)) return false
-  const warningKey = `${state.localVersion}\u0000${gatewayVersion}`
+  const mode = versionRelation(state.localVersion, gatewayVersion)
+  if (!mode) return false
+  const warningKey = `${mode}\u0000${state.localVersion}\u0000${gatewayVersion}`
   if (state.warnedGatewayVersions.has(warningKey)) return false
   const anotherModal = [...document.querySelectorAll('.modal')]
     .some(modal => modal.id !== 'modal-app-version-warning' && !modal.classList.contains('hidden'))
   if (anotherModal) return false
   state.warnedGatewayVersions.add(warningKey)
+  state.versionWarningMode = mode
+  const gatewayBehind = mode === 'gateway-behind'
   $('app-version-current').textContent = 'v' + state.localVersion
   $('app-version-gateway').textContent = 'v' + gatewayVersion
+  // 文案按提醒方向切换；元素自带的 data-i18n 只作为默认值，切换前移除避免语言变更覆盖。
+  const setText = (id, key) => {
+    const node = $(id)
+    if (!node) return
+    node.removeAttribute('data-i18n')
+    node.textContent = t(key)
+  }
+  setText('app-version-warning-title', gatewayBehind ? 'update.gatewayBehindTitle' : 'update.gatewayAheadTitle')
+  setText('app-version-warning-body', gatewayBehind ? 'update.gatewayBehindBody' : 'update.gatewayAheadBody')
+  setText('app-version-warning-hint', gatewayBehind ? 'update.gatewayBehindHint' : 'update.gatewayAheadHint')
+  setText('app-version-update', gatewayBehind ? 'update.gatewayBehindAction' : 'update.checkNow')
   $('modal-app-version-warning').classList.remove('hidden')
   setTimeout(() => $('app-version-update')?.focus(), 50)
   return true
 }
 
 function closeAppVersionWarning(checkNow = false) {
+  const mode = state.versionWarningMode
+  state.versionWarningMode = ''
   $('modal-app-version-warning').classList.add('hidden')
-  if (checkNow) {
-    openUpdateSettings()
-  } else {
+  if (!checkNow) {
     scheduleStartupNotices(150)
+  } else if (mode === 'gateway-behind') {
+    // App 更新不了网关：引导到插件中心，由用户在主机侧升级 DSH Remote 插件。
+    showView('view-plugins')
+  } else {
+    openUpdateSettings()
   }
 }
 
@@ -7287,8 +7480,17 @@ function updateDownloadProgress(value) {
   $('update-download-detail').textContent = `${total > 0 ? `${Math.min(100, received * 100 / total).toFixed(0)}% · ` : ''}${format(received)}${total > 0 ? ` / ${format(total)}` : ''} · ${format(phase === 'downloading' || phase === 'official' ? updateDownloadSample.speed : 0)}/s`
 }
 
+function refreshCachedInstaller() {
+  const button = $('btn-install-cached')
+  if (!button) return
+  let available = false
+  try { available = !!window.NativeUpdate?.hasVerifiedUpdate?.() } catch {}
+  button.classList.toggle('hidden', !available || updateDownloadBusy)
+}
+
 function finishUpdateDownload() {
   updateDownloadBusy = false
+  refreshCachedInstaller()
   clearInterval(updateDownloadTimer)
   updateDownloadTimer = null
   $('btn-download-update').disabled = false
@@ -7341,6 +7543,7 @@ async function downloadUpdate(force = false) {
   if (!official && !base) { toast(t('update.needServer'), 'err'); return }
   const connection = captureConnection()
   updateDownloadBusy = true
+  refreshCachedInstaller()
   updateDownloadSample = null
   $('btn-download-update').disabled = true
   const forceButton=$('btn-force-download-update');if(forceButton)forceButton.disabled=true
@@ -7455,9 +7658,31 @@ async function openPendingNavigation() {
     if (!connection.valid()) return
     if (state.byId.has(target.sessionId)) {
       await openSession(target.sessionId)
-      // A question notification should land on the answer form, not just the chat.
-      const question = state.questions.find(q => q.sessionId === target.sessionId)
-      if (question && state.current === target.sessionId) openQuestionModal(question)
+      // A host switch or another session opened while awaiting must not surface
+      // a request or feedback from the notification's stale context.
+      if (!connection.valid() || state.current !== target.sessionId) return
+      const request = typeof target.request === 'string' ? target.request : ''
+      const separator = request.indexOf(':')
+      const kind = separator > 0 ? request.slice(0, separator) : ''
+      const requestId = separator > 0 ? request.slice(separator + 1) : ''
+      if (!request) {
+        // New task notifications and overlong request ids deliberately degrade to
+        // the session only; older notifications without a marker keep the legacy
+        // session-question behavior.
+        if (target.task === true || target.requestOverflow === true) return
+        const question = state.questions.find(q => q.sessionId === target.sessionId)
+        if (question) openQuestionModal(question)
+      } else if (kind === 'question' && requestId) {
+        // Exact request identity: a stale notification must never open a newer
+        // question in the same session.
+        const question = state.questions.find(q => q.sessionId === target.sessionId && q.rpcId === requestId)
+        if (question) openQuestionModal(question)
+        else toast(t('notify.requestNotFound'))
+      } else if (kind === 'approval' && requestId) {
+        // Approvals expose their action card in the session; never substitute a
+        // question when the approval request is already gone.
+        if (!state.approvals.some(a => a.sessionId === target.sessionId && a.approvalId === requestId)) toast(t('notify.requestNotFound'))
+      }
     } else {
       showView('view-activity')
       toast(t('notify.sessionMissing'), 'err')
@@ -8470,13 +8695,13 @@ function applyPairUrl(url, options = {}) {
     LS.set('token', tok)
     for (let i = servers.length - 1; i >= 0; i--) {
       const server = servers[i]
-      if (!state.servers.some(s => s.url === server && normalizedServerToken(s.token) === tok)) {
+      if (!state.servers.some(s => s.group === state.activeGroup && s.url === server && normalizedServerToken(s.token) === tok)) {
         state.servers.unshift({ id: newServerId(), url: server, note: '', group: state.activeGroup, token: tok })
       }
     }
     // Pairing carries one credential for every address it lists.
     syncGroupToken(state.activeGroup, tok)
-    const first = state.servers.find(s => s.url === servers[0] && normalizedServerToken(s.token) === tok)
+    const first = state.servers.find(s => s.group === state.activeGroup && s.url === servers[0] && normalizedServerToken(s.token) === tok)
     if (!first) return false
     if (previousServer !== first.url || previousToken !== tok) resetFsForServer()
     state.server = first.url
@@ -8487,6 +8712,10 @@ function applyPairUrl(url, options = {}) {
     renderServers()
     $('token-desc').textContent = t('token.savedScan')
     syncBgConfig()
+    // A live scan, gallery scan or deep link can arrive after boot/resume selection already ran.
+    if (servers.length > 1 && state.autoSelect?.[state.activeGroup] !== false) {
+      void selectFastestServer({ silent: true, pairedUrls: servers })
+    }
     const setupId = u.searchParams.get('relaySetup')
     if (!globalThis.DSH_REMOTE_E2EE_DISABLED && /^[a-f0-9]{32}$/.test(setupId || '') && window.NativeE2ee?.configure) {
       relaySetup = { id: setupId, token: tok, servers }
@@ -8504,8 +8733,44 @@ function applyPairUrl(url, options = {}) {
   }
 }
 
+/** 按需加载 jsQR：仅扫码时解析 257KB，避免拖慢启动 */
+let jsqrLoading = null
+/** 与其他脚本保持一致：沿用页面构建戳做缓存键，避免升级后读到旧缓存 */
+function jsqrAssetUrl() {
+  const build = document.querySelector('meta[name="dsh-remote-build"]')?.content || ''
+  return 'jsqr.min.js' + (/^[a-f0-9]{64}$/.test(build) ? '?dsr-build=' + build : '')
+}
+function ensureJsQR() {
+  if (window.jsQR) return Promise.resolve(window.jsQR)
+  if (!jsqrLoading) {
+    jsqrLoading = new Promise((resolve, reject) => {
+      const script = document.createElement('script')
+      let timer = 0
+      // 加载失败/超时/脚本没挂上 jsQR 都视为一次可重试的失败，
+      // 否则 jsqrLoading 会把 undefined 永久缓存下去。
+      const fail = () => {
+        clearTimeout(timer)
+        jsqrLoading = null
+        script.remove()
+        reject(new Error(t('scan.decodeUnsupported')))
+      }
+      timer = setTimeout(fail, 10000)
+      script.src = jsqrAssetUrl()
+      script.onload = () => {
+        if (!window.jsQR) return fail()
+        clearTimeout(timer)
+        resolve(window.jsQR)
+      }
+      script.onerror = fail
+      document.head.appendChild(script)
+    })
+  }
+  return jsqrLoading
+}
+
 /** 拍照/相册得到的 dataUrl → 画到 canvas → jsQR 纯本地解码(不依赖任何谷歌服务) */
 async function decodeQrDataUrl(dataUrl) {
+  await ensureJsQR()
   const img = new Image()
   await new Promise((resolve, reject) => {
     img.onload = resolve
@@ -8654,7 +8919,9 @@ async function scanPairLive() {
   if (!navigator.mediaDevices?.getUserMedia) return undefined
   const video = $('scan-live-video')
   const modal = $('modal-scan-live')
-  if (!video || !modal || !window.jsQR) return undefined
+  if (!video || !modal) return undefined
+  await ensureJsQR().catch(() => null)
+  if (!window.jsQR) return undefined
   const camera = CAP.Plugins?.Camera
   const perm = await camera?.requestPermissions?.({ permissions: ['camera'] })
   if (perm && perm.camera !== 'granted') throw new Error(t('scan.permissionDenied'))
@@ -8763,15 +9030,20 @@ async function scanPair(source) {
 function bindNativeLinks() {
   if (!CAP?.isNativePlatform?.()) return
   try {
-    CAP.Plugins?.App?.addListener?.('appUrlOpen', (data) => {
-      if (data?.url && applyPairUrl(data.url, { confirmExisting: true })) {
-        toast(t('scan.pairedLink'), 'ok')
-        openStreams()
-        refreshAll()
-      }
+    const connect = data => {
+      if (!data?.url || !applyPairUrl(data.url, { confirmExisting: true })) return
+      toast(t('scan.pairedLink'), 'ok')
+      openStreams()
+      void refreshAll()
+    }
+    let receivedLink = false
+    CAP.Plugins?.App?.addListener?.('appUrlOpen', data => {
+      receivedLink = true
+      connect(data)
     })
-    CAP.Plugins?.App?.getLaunchUrl?.().then((data) => {
-      if (data?.url) applyPairUrl(data.url, { confirmExisting: true })
+    const startup = captureConnection()
+    CAP.Plugins?.App?.getLaunchUrl?.().then(data => {
+      if (!receivedLink && startup.valid()) connect(data)
     }).catch(() => {})
   } catch {}
 }
@@ -9620,6 +9892,12 @@ function bindUi() {
   $('btn-dsh-restart')?.addEventListener('click', () => controlDsh('restart'))
   $('btn-check-update').addEventListener('click', () => checkUpdate(false))
   $('btn-download-update').addEventListener('click', () => void downloadUpdate())
+  $('btn-install-cached').addEventListener('click', () => {
+    if (!updateDownloadBusy) window.NativeUpdate?.installVerifiedUpdate?.()
+  })
+  window.addEventListener('dshremote:resume', refreshCachedInstaller)
+  window.addEventListener('dshremote:update-ready', refreshCachedInstaller)
+  refreshCachedInstaller()
   $('btn-force-download-update').addEventListener('click', () => void downloadUpdate(true))
   $('btn-update-expand').addEventListener('click', toggleUpdateExpand)
   $('app-version-later').addEventListener('click', () => closeAppVersionWarning(false))
@@ -9786,7 +10064,7 @@ async function boot() {
     if (!doctorSessionHandoff) void selectFastestServer({ silent: true })
     // The version read is only for update prompts and announcements. Do not
     // hold streams or session refresh behind it; 1.5s is enforced inside.
-    void versionReady.then(() => maybeWarnAppBehindGateway({ probe: true })).catch(() => {})
+    void versionReady.then(() => maybeWarnVersionMismatch({ probe: true })).catch(() => {})
     await Promise.all([refreshAll(),refreshHostDescription()])
     loadDshControl()
   }

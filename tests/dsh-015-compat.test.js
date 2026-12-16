@@ -13,9 +13,22 @@ const gateway = fs.readFileSync(path.join(__dirname, '../gateway.js'), 'utf8')
 function streamBridge() {
   const frames = []
   const modernState = { assistantStreams: new Map(), sessionCursors: new Map() }
-  const context = vm.createContext({ modernState, legacyPush: (_, frame) => frames.push(frame) })
+  let now = 1000, nextTimer = 0
+  const timers = new Map()
+  const context = vm.createContext({ modernState, legacyPush: (_, frame) => frames.push(frame),
+    Date: { now: () => now }, setTimeout(callback, delay) {
+      const id = ++nextTimer
+      timers.set(id, { at: now + delay, callback })
+      return id
+    }, clearTimeout: id => timers.delete(id) })
   vm.runInContext(gateway.slice(gateway.indexOf('function modernReasoningValue'), gateway.indexOf('function resolveModernPendingEvent')), context)
-  return { frames, modernState, feed: (value) => context.applyModernSessionFrame('session', value) }
+  return { frames, modernState, feed: (value) => context.applyModernSessionFrame('session', value), advance(ms) {
+    now += ms
+    for (const [id, timer] of timers) if (timer.at <= now) {
+      timers.delete(id)
+      timer.callback()
+    }
+  } }
 }
 
 test('DSH 0.1.5 cursorless stream: snapshot, duplicate, retry, end and durable cursor', () => {
@@ -36,6 +49,37 @@ test('DSH 0.1.5 cursorless stream: snapshot, duplicate, retry, end and durable c
   assert.equal(frames.at(-1).partialReasoning.length, 0)
   feed({ type: 'event', event: { type: 'assistant/message', seq: 19, data: {} } })
   assert.equal(modernState.sessionCursors.get('session'), 19)
+})
+
+test('modern assistant text preview coalesces deltas without changing the durable cursor or reasoning blocks', () => {
+  const { feed, frames, modernState, advance } = streamBridge()
+  feed({ type: 'snapshot', cursor: 18, records: [], assistantStream: { revision: 3, activeAttempt: {
+    attemptId: 'a', turn: 1, step: 2, nextIndex: 2, stream: [
+      { type: 'reasoning-chunks', index: 0, texts: ['思考'] },
+      { type: 'chunk', chunk: { type: 'text-delta', index: 1, text: 'Hello' } },
+    ],
+  } } })
+  const send = (revision, index, chunk) => feed({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a', revision, index, chunk } })
+  assert.equal(frames[0].partialText[0].text, 'Hello')
+  send(4, 2, { type: 'text-delta', index: 1, text: ', world' })
+  const count = frames.length
+  send(5, 3, { type: 'text-delta', index: 1, text: '!' })
+  send(5, 3, { type: 'text-delta', index: 1, text: 'duplicate' })
+  assert.equal(frames.length, count)
+  advance(80)
+  assert.equal(frames.length, count + 1)
+  assert.equal(frames.at(-1).partialText[0].text, 'Hello, world!')
+  assert.equal(frames.at(-1).partialReasoning[0].text, '思考')
+  assert.equal(modernState.sessionCursors.get('session'), 18)
+  send(6, 4, { type: 'text-delta', index: 2, text: 'x'.repeat(18000) })
+  advance(80)
+  assert.equal(frames.at(-1).partialText.reduce((sum, item) => sum + item.text.length, 0), 12000)
+  send(7, 5, { type: 'text-delta', index: 3, text: 'cancel pending publish' })
+  feed({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'a', revision: 8, index: 6 } })
+  const ended = frames.length
+  advance(80)
+  assert.equal(frames.length, ended)
+  assert.equal(frames.at(-1).partialText.length, 0)
 })
 
 test('both clients replace modern reasoning baselines and clear failed attempts', () => {

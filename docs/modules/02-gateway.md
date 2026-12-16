@@ -35,6 +35,8 @@
 - `/api/*` HTTP 代理到 DSH；`/api/*` WebSocket 透传到 DSH。
 - 透明转发模型配置所需的 DSH RPC；包括模型级思考档位元数据和 `session.selectModel.reasoningEffort`，网关不解析、不持久化 API key。
 - mux/host 各维护一条上游事件采集连接，内存缓存并广播给多个客户端。
+- 支持在 WebSocket 重放结束时向请求 `replayReady=1` 的客户端发送就绪标记。该标记紧随缓存重放，早于实时帧。
+- host 就绪标记携带进程 epoch 和事件位置。通过校验的任务游标可补收缓冲中的任务状态。消息仅保留识别运行周期所需字段。
 - WS 失败时提供 `/api/events.poll` 增量轮询，支持恢复后重回 WS。
 - 文件列表、文本预览、Range 下载、分块上传、SHA-256 校验和工作区根目录访问。
 - 网关/DSH 状态、设备、请求数、更新、公告、反馈、工作台和 DSH 生命周期控制。
@@ -53,9 +55,13 @@
 
 ### 实时事件
 
+鸿蒙离线提醒由 `DSH_REMOTE_HARMONY_PUSH_CONFIG` 显式启用。网关按独立设备密钥保存七天注册，设备撤销、密钥轮换或关闭独立密钥模式后，后续帧及仍在本地排队的提醒不再投递到旧注册。续期以当前注册有效期为写入条件，晚到的续期无法恢复已撤销的注册。同一推送令牌续期时保留已排队的提醒。已提交给华为的提醒仍可能送达。网关监听新的待审批和待回答事件，跳过历史重放及仍处于待处理状态的重复帧。送给 Push Kit v3 的内容只有固定的标题和提示、设备推送令牌，以及通知路由和不透明去重字段。发送端配置及设备注册文件受文件传输路径保护。参见[鸿蒙联调步骤](../harmonyos-self-build.md#离线审批推送联调)。
+
 0.8.2-rc.2 的 host 运行状态与错误帧携带网关生成的 `remoteEventId`，与 collector epoch/序号绑定；WS 广播与 poll 缓冲使用同一份值，用于 Android 前后台去重。上游相同 rpcId 的不同事件仍有不同投递身份，详见 [跨模块契约](01-contracts.md)。
 
 `startEventCollector('mux'|'host')` 在网关启动时连接 DSH。连接阶段的 `error`、`close`、超时和构造异常通过幂等收口统一安排退避重连，避免旧连接事件影响新连接。
+
+新版 `/api/remote.mux` 的 `$events` 逻辑流主动结束或报错时，网关会清除该流的客户端标识，撤回待处理的审批与提问，并重新建立上游连接。尚未发给 Push Kit 的提醒随待处理请求撤回。隔离联调用真实网关连接模拟 DSH 和模拟 Push Kit，验证了单条审批取消、逻辑流结束和重连后继续发送新提醒。
 
 斜杠 RPC 的 modern collector 启动时仅打开 `$events`、`session/control`、`workspace/follow` 三条全局逻辑流，不按会话列表全量打开 `session/follow`。针对 [issue #21](https://github.com/Blank-not-black/dsh-Remote/issues/21)，成功读取历史后才登记该会话的短期观察需求，且只有宿主已经激活的普通会话（`agentAvailable` 或 `running` 为 true）才订阅日志和 `job/list`；冷历史及子会话保持只读，Remote 不通过 follow 恢复冷 Agent。需求最多保留最近 8 个会话，90 秒未续期后由 15 秒维护任务取消订阅；现有客户端每 15 秒同步当前历史，无需新增客户端协议。取消使用上游 `cancel`，重新观察分配新 stream id，丢弃旧连接和旧订阅的晚到帧，并清理旧 cursor、推理和任务重放。审批与问题仍由全局事件流投递，不受会话观察上限影响。
 
@@ -85,6 +91,8 @@ Windows CLI 中的插件会将经过 profile 检查的 Node 路径、原始启�
 
 为兼容新版 Remote 的按需 Session 读取，`api-session/activity` 会变换为旧客户端可消费的 `host/session-activity`，两端据此更新会话时间和排序。RemoteError/legacy 错误只以 RPC 名、状态和稳定错误码计入诊断，不转发可能携带用户输入的服务端错误文本。
 
+新版 DSH 的 assistant stream 预览按会话和 attempt 保存在内存。`session/reasoning` 和历史响应包含相同快照，文本预览总长上限为 12000 个 UTF-16 单元，连续文本增量在约 80 毫秒内合并。结束、重试或发现增量断档时立即清空旧快照，预览更新不推进持久化会话游标。
+
 **DSH 0.2.0-rc.2（Remote 0.7.1-rc.1）**：control baseline 与 session snapshot 中的 `inbox` 投影，以及后续投影更新，统一转换为 `session/queue`。`next-turn` 对应 `queued`，`next-step` 对应 `context`，保留消息 id、内容与来源；空投影会清空客户端队列。被按需观察的活动普通会话另外订阅 `job/list`，将完整 `rows.jobs` 转为 `session/jobs`，空列表同样下发。旧版 control 的 queue/jobs 帧继续支持；旧上游不提供 job namespace 时仅忽略该可选流的“方法不可用”错误，其他错误仍展示。
 
 新加入的 WS 客户端重放最新队列和任务列表，包括清空状态；会话删除会取消两个流并移除对应缓存。`workspace/archiveSession` 成功回执中的 `archivedSessionIds` 先更新本地工作区缓存，避免紧接着的 `workspace.list` 因另一连接上的 follow 帧尚未抵达而返回旧归档状态。该适配已用隔离的真实 DSH 0.2.0-rc.2 验证，不调用收费模型，也不接触用户会话。
@@ -101,7 +109,7 @@ DSH 0.2 移除 `subagents/list` 后，`subagent.list` 会在该接口明确不�
 
 ### 上游 API flavor 探测
 
-探测（`session/list` probe）失败时保持 `unknown` 等待下轮重探，**不固化**为 `legacy`——否则网关先于 DSH Cookie 就绪启动（插件自启场景常见）会把 collector 永久钉在旧双流端点，表现为 events 长期 degraded。仅在探测**成功**且确认不支持 slash RPC 时才标记 legacy。
+启动时的 `session/list` 探测失败会保留 `unknown`。网关在后台每五秒重试一次，直到确认 DSH 的事件协议，因此等到认证或控制器就绪后也能在手机离线时恢复采集。只有探测到旧接口的有效响应，才会标记为 `legacy`。
 
 ### modern mux 会话过滤
 
@@ -112,6 +120,8 @@ modern 模式建立 `session/follow` 时跳过 `origin === 'subagent'` 的会话
 单条记录端点（GET/PUT/DELETE，Bearer 鉴权）：记录含 `sessionId/title/device/clientId/at`，7 天过期。设备离开会话时 PUT，另一设备打开会话列表时 GET 并按 `clientId` 排除自己写入的记录，展示"在 xx 设备上打开过"卡片；只传指针不传消息内容。HarmonyOS 消费方为 `HandoffState`/`HandoffCard`。
 
 ### 文件安全
+
+基础档显式下载按完整文件大小限制，网关在计算 Range 之前检查文件大小。公网 broker 和加密端点分别检查响应长度及分段总长。超过 10 MB 返回 413，文件额度耗尽返回 429。文件数据使用与上传相同的预留额度规则。部署时需同时更新 broker 的 basic-policy.cjs、broker.cjs 和门户说明，以及网关内嵌的中转代码。
 
 `fsResolve()` 先做词法根目录检查，再对已存在路径做 realpath 检查；拒绝 `..`、绝对路径逃逸和符号链接逃逸。上传先写临时 part，完成后校验 SHA-256，再原子落位。
 

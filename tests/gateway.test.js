@@ -1074,6 +1074,23 @@ test('静态文件与 update.json：根页面、version.json、update.json 可�
   assert.equal(withLocalBody.version, rawUpdate.version)
 })
 
+test('KaTeX 静态资源：JS/CSS/字体按实际文件返回且 MIME 正确', async () => {
+  const fixtures = [
+    ['vendor/katex/katex.min.js', 'text/javascript; charset=utf-8'],
+    ['vendor/katex/katex.min.css', 'text/css; charset=utf-8'],
+    ['vendor/katex/fonts/KaTeX_Main-Regular.woff2', 'font/woff2'],
+    ['vendor/katex/fonts/KaTeX_Main-Regular.woff', 'font/woff'],
+    ['vendor/katex/fonts/KaTeX_Main-Regular.ttf', 'font/ttf'],
+  ]
+  for (const [relative, type] of fixtures) {
+    const response = await fetch(`${base}/${relative}`, { headers: { 'accept-encoding': 'identity' } })
+    assert.equal(response.status, 200, relative)
+    assert.equal(response.headers.get('content-type'), type, relative)
+    const served = Buffer.from(await response.arrayBuffer())
+    assert.deepEqual(served, fs.readFileSync(path.join(ROOT, 'public', relative)), relative)
+  }
+})
+
 test('中央公告：定时刷新、失败时使用上次成功缓存、投票按中央选项校验', async () => {
   let res = await fetch(`${base}/announcements.json`)
   assert.equal(res.status, 200)
@@ -1628,7 +1645,7 @@ test('WebSocket 透传：VPN 友好的 Ping/Pong 使静默连接保持在线', a
     assert.equal(ticketRes.status, 200)
     const ticket = (await ticketRes.json()).ticket
     assert.ok(ticket)
-    ws = new WebSocket(`ws://127.0.0.1:${heartbeatPort}/api/events.mux?ticket=${encodeURIComponent(ticket)}`)
+    ws = new WebSocket(`ws://127.0.0.1:${heartbeatPort}/api/events.mux?ticket=${encodeURIComponent(ticket)}&replayReady=1`)
     ws.addEventListener('message', (event) => messages.push(String(event.data)))
     await new Promise((resolve, reject) => {
       ws.addEventListener('open', resolve, { once: true })
@@ -1637,7 +1654,10 @@ test('WebSocket 透传：VPN 友好的 Ping/Pong 使静默连接保持在线', a
     await new Promise((resolve) => setTimeout(resolve, 800))
     assert.equal(ws.readyState, WebSocket.OPEN, '静默但有 Pong 的连接不应被 idle 清理')
     assert.equal(fakeUpgradeCount, upstreamBefore, '客户端 WebSocket 不应再为每个设备创建独立上游连接')
-    assert.ok(messages.some((data) => data.includes('approval/requested')), '新客户端应收到 collector 重放的待处理请求')
+    const frames = messages.map(JSON.parse)
+    const replayIndex = frames.findIndex(frame => frame.payload?.type === 'approval/requested')
+    const readyIndex = frames.findIndex(frame => frame.type === 'remote/events-ready' && frame.kind === 'mux')
+    assert.ok(replayIndex >= 0 && readyIndex > replayIndex, '协商就绪标记必须排在待处理请求重放之后')
   } finally {
     try { ws?.close() } catch {}
     if (heartbeatChild.exitCode === null) heartbeatChild.kill('SIGTERM')
