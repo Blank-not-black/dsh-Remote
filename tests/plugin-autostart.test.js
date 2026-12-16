@@ -276,7 +276,19 @@ test(`插件自启：${listenHost} 上游认证、HTTP 和 WS 使用回环地址
     await plugin.checkGatewayWatchdog(ctx)
     assert.equal(loginAttempts, before + 1)
     assert.equal(fs.readFileSync(cookieFile, 'utf8').trim(), dshCookie)
-    const recovered = await fresh()
+    let recovered = await fresh()
+    // The cookie watcher can replace the in-flight probe. Observe its first
+    // settled snapshot, including a failed one, without forcing another probe.
+    if (recovered.upstreamChecking) {
+      const signal = AbortSignal.timeout(3000)
+      do {
+        assert.equal(recovered.pid, health.pid)
+        await new Promise(resolve => setTimeout(resolve, 50))
+        recovered = await (await fetch(gatewayBase + '/health?probe=live', { signal })).json()
+      } while (recovered.upstreamChecking)
+    }
+    assert.equal(loginAttempts, before + 1, 'only one renewal is allowed')
+    assert.equal(recovered.upstreamStatus, 200)
     assert.equal(recovered.upstreamOk, true)
     assert.equal(recovered.pid, health.pid, 'renew authentication without restarting the gateway')
   }
