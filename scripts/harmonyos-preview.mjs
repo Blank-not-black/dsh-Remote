@@ -9,7 +9,7 @@ export function harmonyPreview(root, tag) {
   const name = 'dsh-remote-harmonyos-0.6.27-rc.2-unsigned.hap'
   const path = 'release-assets/' + tag + '/' + name
   const file = join(root, path)
-  const sha256 = 'aeda916af6dae36811abb107c66ec84eb8d2129649dd065f51bc8210b313527f'
+  const sha256 = '6123b94680a99b1e6c9bc69eb5e882372232ad6b57718c7a3f3ac4ac54b5e756'
   if (!lstatSync(file, { throwIfNoEntry: false })?.isFile() ||
       createHash('sha256').update(readFileSync(file)).digest('hex') !== sha256) {
     throw new Error('缺少已核验的未签名鸿蒙预览包或 SHA-256 不匹配，请检查 ' + path)

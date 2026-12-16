@@ -126,4 +126,3 @@ macOS 的 `macos-files.yml` 在 Apple Silicon / Node 22 上执行全量检查；
 - 当前 UI 大部分使用静态源码测试，未来若引入浏览器自动化，需要先评估依赖、运行环境和与零新增依赖约束的兼容性。
 
 历史变更见[模块历史记录](../archive/module-changes.md)。
-

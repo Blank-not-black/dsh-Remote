@@ -90,6 +90,9 @@ jobs:
           cp dist/dsh-remote-win.exe dist/dsh-remote-win-x64.exe
           ls -la dist
 
+      - name: Smoke the Linux x64 release binary
+        run: node scripts/smoke-gateway.mjs "$PWD/dist/dsh-remote-linux-x64"
+
       - name: Upload common release assets
         uses: actions/upload-artifact@v4
         with:
