@@ -264,12 +264,37 @@ test('operations shows quota and active device counts from a real broker connect
   connection.destroy()
   const used = await read()
   assert.ok(used.quota.usedBytes > 0)
-  assert.ok(used.traffic.samples.at(-1).bytes > 0)
+  assert.equal(used.traffic.samples.reduce((sum, sample) => sum + sample.bytes, 0), used.quota.usedBytes)
+  assert.ok(used.traffic.samples.every(sample => sample.dailyBytes === 0))
 
   host.client.stop()
   await until(() => f.broker.stats().every(row => !row.online))
   const offline = await read()
   assert.deepEqual(offline.hosts, { active: 1, bound: 1, online: 0, paired: 0, devices: 0, pairingUnknown: 1 })
+})
+
+test('operations separates daily and sponsor traffic without mixing quotas or exposing tenants', async t => {
+  const operationsToken = 'D'.repeat(43)
+  const sponsor = { adminToken: 'isolated-broker-sponsor-admin-123456789', operationsToken }
+  const f = await fixture(t, 2, { basicHost: 'alpha', sponsor })
+  const [basic, daily] = f.hosts
+  const read = async () => {
+    const res = await request(f.port, 'localhost', '/sponsor/api/operations', { token: operationsToken })
+    assert.equal(res.status, 200)
+    const body = res.body.toString()
+    for (const host of f.hosts) assert.ok(!body.includes(host.issued.grant.id))
+    const { traffic, quota } = JSON.parse(body)
+    const sum = key => traffic.samples.reduce((total, sample) => total + sample[key], 0)
+    return { basic: sum('bytes'), daily: sum('dailyBytes'), quota: quota.usedBytes }
+  }
+  assert.equal((await request(f.port, daily.domain, '/health', daily)).status, 200)
+  const dailyUsed = f.broker.quota.view(daily.issued.grant.id).usedBytes
+  assert.ok(dailyUsed > 0)
+  assert.deepEqual(await read(), { basic: 0, daily: dailyUsed, quota: 0 })
+  assert.equal((await request(f.port, basic.domain, '/health', basic)).status, 200)
+  const basicUsed = f.broker.monthlyQuota.view(basic.issued.grant.id).usedBytes
+  assert.ok(basicUsed > 0)
+  assert.deepEqual(await read(), { basic: basicUsed, daily: dailyUsed, quota: basicUsed })
 })
 
 function paired(f, host) {

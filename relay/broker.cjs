@@ -185,7 +185,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       const grant = registry.get(r.id)
       if (!live(grant) || r.periodStartsAt !== grant.periodStartsAt) throw fault('AUTHORIZATION_INACTIVE', 403)
       const allowed = basic ? monthlyQuota.consume(r.id, bytes, fallback, grant, fileTraffic) : quota.consume(r.id, bytes)
-      if (basic && allowed) monitor.bytes(r, bytes)
+      if (allowed) monitor.bytes(r, bytes, basic)
       if (basic && !allowed && fileTraffic) throw fault('FILE_QUOTA_EXCEEDED', 429)
       if (basic && !allowed) monitor.reject(r, 'MONTHLY_QUOTA_EXCEEDED')
       return allowed

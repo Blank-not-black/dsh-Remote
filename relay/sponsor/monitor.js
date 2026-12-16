@@ -34,12 +34,39 @@ function drawTraffic() {
   const context = canvas.getContext('2d')
   if (!context) return
   context.scale(scale, scale)
-  const max = Math.max(1, ...samples.map(sample => sample.bytes)), stride = width / 60
-  context.fillStyle = getComputedStyle(canvas).getPropertyValue('--accent')
+  const max = Math.max(1, ...samples.map(sample => sample.total)), stride = width / 60
+  const style = getComputedStyle(canvas)
+  const basic = style.getPropertyValue('--accent'), daily = style.getPropertyValue('--daily')
   samples.forEach((sample, index) => {
-    const bar = sample.bytes / max * height
-    context.fillRect((60 - samples.length + index) * stride, height - bar, Math.max(1, stride - 1), bar)
+    if (!sample.total) return
+    const x = (60 - samples.length + index) * stride, w = Math.max(1, stride - 1)
+    const bar = Math.max(2, sample.total / max * height)
+    const base = bar * sample.bytes / sample.total
+    context.fillStyle = basic
+    context.fillRect(x, height - base, w, base)
+    context.fillStyle = daily
+    context.fillRect(x, height - bar, w, bar - base)
   })
+}
+
+function showTraffic(traffic, at) {
+  samples = (traffic?.samples || []).map(s => ({ ...s, total: s.bytes + (s.dailyBytes ?? 0) }))
+  const complete = samples.length > 0 && samples.every(s => Number.isFinite(s.dailyBytes))
+  const total = samples.reduce((sum, s) => sum + s.total, 0)
+  const basic = samples.reduce((sum, s) => sum + s.bytes, 0)
+  const peak = Math.max(0, ...samples.map(s => s.total))
+  put('traffic-scope', complete ? '全站合计' : '仅基础档')
+  put('traffic-total', samples.length ? bytes(total) : '—')
+  put('traffic-basic', samples.length ? bytes(basic) : '—')
+  put('traffic-daily', complete ? bytes(total - basic) : '—')
+  $('traffic-chart').hidden = !total
+  put('traffic-summary', total ? '峰值 ' + bytes(peak) + '/分钟，本分钟 ' + bytes(samples.at(-1).total)
+    : samples.length ? '采样时段内没有记账流量。' : '暂无流量采样。')
+  if (!samples.length) return put('traffic-status', '')
+  const start = Math.max(traffic.since, samples[0].at)
+  put('traffic-status', '北京时间 ' + time(start) + ' 至 ' + time(at) +
+    (traffic.lastByteAt != null ? '\n最近记账 ' + time(traffic.lastByteAt) : '') +
+    (complete ? '\n仅统计双向转发流量，服务重启后重新采样。' : '\n当前服务未提供按日流量。'))
 }
 
 function showSnapshot({ at, orders, hosts, quota, traffic, alerts, alertChannel }) {
@@ -55,10 +82,7 @@ function showSnapshot({ at, orders, hosts, quota, traffic, alerts, alertChannel 
   put('quota-alerts', quota.nearLimit + ' / ' + quota.exhausted)
   put('quota-status', '各主机当前服务期合计剩余 ' + bytes(quota.remainingBytes) + '。接近上限指已用达 80% 且未用满。' +
     (quota.unavailable ? quota.unavailable + ' 台主机的额度暂不可读。' : ''))
-  samples = traffic?.samples || []
-  const total = samples.reduce((sum, sample) => sum + sample.bytes, 0)
-  const peak = Math.max(0, ...samples.map(sample => sample.bytes))
-  put('traffic-total', samples.length ? '合计 ' + bytes(total) + '，峰值 ' + bytes(peak) + '/分钟，本分钟 ' + bytes(samples.at(-1).bytes) : '暂无流量采样。')
+  showTraffic(traffic, at)
   put('alert-channel-status', { hermes: '已配置 Hermes 提醒。', email: '已配置邮件提醒。' }[alertChannel] || '尚未配置外部提醒。')
   $('operational-alerts').replaceChildren(...alerts.map(alert => {
     const item = document.createElement('li')
