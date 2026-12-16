@@ -208,7 +208,9 @@ final class E2eeProxy implements Closeable {
   private static boolean fileTraffic(String method, String requestTarget) {
     int query = requestTarget.indexOf('?');
     String path = query < 0 ? requestTarget : requestTarget.substring(0, query);
-    return "POST".equals(method) && "/fs/upload".equals(path);
+    if ("POST".equals(method)) return "/fs/upload".equals(path);
+    return ("GET".equals(method) || "HEAD".equals(method)) && "/fs/file".equals(path)
+        && query >= 0 && java.util.Arrays.asList(requestTarget.substring(query + 1).split("&")).contains("download=1");
   }
 
   private void tunnel(Socket local, E2eeHttpDiagnostics.Trace trace) {

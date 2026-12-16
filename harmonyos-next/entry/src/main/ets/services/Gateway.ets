@@ -1,3 +1,4 @@
+import { DiagnosticErrorLike, DiagnosticStep, endpointKind } from './Diagnostics';
 import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { RelayHttp } from './RelayHttp';
@@ -722,9 +723,16 @@ export class Gateway {
     if (authenticated) {
       headers.Authorization = 'Bearer ' + this.connection.token;
     }
+    const endpoint = endpointKind(this.connection.address, !!this.relay);
+    const step = new DiagnosticStep(endpoint === 'relay' ? 'http.relay' :
+      endpoint === 'other' ? 'http.other' : 'http.direct', endpoint);
     try {
-      const response = await this.exchangeTransport(route, options, headers);
+      const response = await this.exchangeTransport(route, options, headers).catch((error: Error) => {
+        step.fail(error as DiagnosticErrorLike, 'network');
+        throw error;
+      });
       const status = response.responseCode;
+      step.finish(status);
       if (readErrorResponse) return response;
       if (status === 401 || status === 403) {
         throw new GatewayError('网关拒绝了访问，请核对令牌或设备权限。', true, status);
@@ -846,7 +854,7 @@ export class Gateway {
   }
 
   async fileSnapshot(path: string): Promise<FileSnapshot> {
-    const response = await this.exchange('/fs/file?path=' + encodeURIComponent(path),
+    const response = await this.exchange('/fs/file?path=' + encodeURIComponent(path) + '&download=1',
       { method: http.RequestMethod.HEAD, readTimeout: 12000 });
     const length = responseHeader(response.header, 'content-length');
     const size = Number(length);
@@ -858,7 +866,7 @@ export class Gateway {
   }
 
   async fileRange(path: string, snapshot: FileSnapshot, start: number, end: number): Promise<ArrayBuffer> {
-    const response = await this.exchange('/fs/file?path=' + encodeURIComponent(path),
+    const response = await this.exchange('/fs/file?path=' + encodeURIComponent(path) + '&download=1',
       { method: http.RequestMethod.GET, expectDataType: http.HttpDataType.ARRAY_BUFFER, readTimeout: 30000,
         maxLimit: Math.max(65536, end - start + 1) }, true, { start: start, end: end, snapshot: snapshot });
     const range = responseHeader(response.header, 'content-range');
@@ -1224,7 +1232,9 @@ export class Gateway {
         true, 4096);
       return access?.writable === true ? 'accepted' : access?.writable === false ? 'host-read-only' : 'unknown';
     } catch (error) {
-      return error instanceof GatewayError && [401, 403].includes(error.status) ? 'rejected' : 'unknown';
+      // Basic relay can forbid this probe independently of session authentication.
+      if (error instanceof GatewayError && error.status === 403) return 'restricted';
+      return error instanceof GatewayError && error.status === 401 ? 'rejected' : 'unknown';
     }
   }
 

@@ -84,7 +84,7 @@ export struct ScheduleEditor {
           }
         })
       if (this.draft.kind === 'rrule') {
-        TextArea({ text: this.draft.time, placeholder: this.timeHint() }).id('schedule_time')
+        TextArea({ text: this.draft.time, placeholder: this.timeHint() }).id('schedule_rrule_time')
           .height(100).enabled(!this.locked).onChange(value => this.draft.time = value)
       } else {
         TextInput({ text: this.draft.time, placeholder: this.timeHint() }).id('schedule_time')

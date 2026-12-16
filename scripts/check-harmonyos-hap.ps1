@@ -67,10 +67,19 @@ function Read-SigningInfo([string]$File) {
         !$validFrom -or !$validUntil -or [long]$validFrom -gt $now -or [long]$validUntil -le $now) {
       throw '签名 Profile 的类型、包名或有效期无效。'
     }
-    $leaf = [regex]::Match((Get-Content -LiteralPath $chain -Raw),
-      '(?s)-----BEGIN CERTIFICATE-----\s*([A-Za-z0-9+/=\s]+?)\s*-----END CERTIFICATE-----')
-    if (!$leaf.Success) { throw '无法识别签名的叶证书。' }
-    $der = [Convert]::FromBase64String($leaf.Groups[1].Value)
+    # The SDK can export a root-first chain. A shared CA must never identify the app.
+    $certificates = [Security.Cryptography.X509Certificates.X509Certificate2Collection]::new()
+    try {
+      $certificates.ImportFromPem([IO.File]::ReadAllText($chain))
+      $leaves = @($certificates | Where-Object {
+        $constraints = $_.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' }
+        !$constraints.CertificateAuthority
+      })
+      if ($leaves.Count -ne 1) { throw '签名证书链必须包含唯一的非 CA 证书。' }
+      $der = $leaves[0].RawData
+    } finally {
+      foreach ($cert in $certificates) { $cert.Dispose() }
+    }
     return @{
       state = 'verified'
       type = $content.type

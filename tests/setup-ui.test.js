@@ -78,10 +78,10 @@ test('下载码不含凭据，连接码由用户主动显示，并随地址和�
   await h.find('button', '显示连接二维码').click()
   const pair = new URL(h.codes.at(-1))
   assert.equal(pair.protocol, 'dshremote:'); assert.equal(pair.searchParams.get('token'), 'private-token')
-  assert.equal(pair.searchParams.get('server'), 'http://192.168.1.8:8787')
+  assert.deepEqual(pair.searchParams.getAll('server'), ['http://192.168.1.8:8787', 'http://100.64.1.8:8787'])
   const select = h.all().find(el => el.tagName === 'select'); select.value = 'http://100.64.1.8:8787'
   select.listeners.change[0]()
-  assert.equal(new URL(h.codes.at(-1)).searchParams.get('server'), select.value)
+  assert.deepEqual(new URL(h.codes.at(-1)).searchParams.getAll('server'), [select.value, 'http://192.168.1.8:8787'])
   h.setup.update({ ...healthy, token: 'rotated' })
   assert.equal(new URL(h.codes.at(-1)).searchParams.get('token'), 'rotated')
   const generated = h.codes.length
@@ -154,4 +154,69 @@ test('分步引导保留手动步骤，继续配对不伪造连接结果，离�
   await h.find('button','显示连接二维码').click()
   h.setup.conceal()
   assert.ok(h.all().filter(el=>el.className==='setup-qr').every(el=>el.hidden))
+})
+
+test('快捷配对导入所有已启用地址，链路本地排后，切换首选和地址变更时重建连接码', async () => {
+  const h = harness(), saved = new Map()
+  h.window.localStorage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) }
+  const state = { ...healthy, hostname: 'pc', token: 'fixture+&=', lanIPs: [
+    '169.254.1.2', '172.31.1.1', '192.168.1.20', '192.168.1.84', '192.168.1.20', '127.0.0.1', '0.0.0.0'
+  ] }
+  h.setup.update(state); await flush()
+  await h.find('button', '显示连接二维码').click()
+  const servers = () => new URL(h.codes.at(-1)).searchParams.getAll('server')
+  const addresses = ['172.31.1.1', '192.168.1.20', '192.168.1.84', '169.254.1.2'].map(ip => 'http://' + ip + ':8787')
+  assert.deepEqual(servers(), addresses)
+  assert.match(h.root.textContent, /包含 4 个地址/)
+  assert.deepEqual(new URL(h.codes.at(-1)).searchParams.getAll('token'), [state.token])
+  assert.ok(!h.root.textContent.includes(state.token))
+  const select = h.all().find(el => el.tagName === 'select')
+  select.value = addresses[2]; select.listeners.change[0]()
+  assert.deepEqual(servers(), [addresses[2], addresses[0], addresses[1], addresses[3]])
+  h.window.DshSetup.saveManualHostIPs(state, ['home.test'])
+  h.window.DshSetup.saveEnabledHostIPs(state, ['192.168.1.84', 'home.test'])
+  h.setup.update(state)
+  assert.deepEqual(servers(), [addresses[2], 'http://home.test:8787'])
+  h.window.DshSetup.saveEnabledHostIPs(state, ['192.168.1.20'])
+  h.setup.update(state)
+  assert.equal(select.value, addresses[1])
+  assert.deepEqual(servers(), [addresses[1]])
+  await h.find('button', '先用手机版网页').click()
+  assert.equal(h.codes.at(-1), addresses[1] + '/')
+  assert.ok(![...saved.values()].join('').includes(state.token))
+})
+
+test('只有链路本地地址也能连接，发现常规地址后更新默认值并保留备用地址', async () => {
+  const h = harness()
+  h.setup.update({ ...healthy, lanIPs: ['169.254.1.2'] }); await flush()
+  await h.find('button', '显示连接二维码').click()
+  assert.deepEqual(new URL(h.codes.at(-1)).searchParams.getAll('server'), ['http://169.254.1.2:8787'])
+  h.setup.update({ ...healthy, lanIPs: ['169.254.1.2', '10.1.2.3'] })
+  assert.deepEqual(new URL(h.codes.at(-1)).searchParams.getAll('server'),
+    ['http://10.1.2.3:8787', 'http://169.254.1.2:8787'])
+})
+
+test('快捷连接码用随包编码器生成后，扫码可还原四个地址和一份凭据', async () => {
+  const h = harness()
+  const qr = require('../public/qrcode.min.js')(0, 'M')
+  h.window.qrcode = () => qr
+  h.setup.update({ ...healthy, token: 'test+encoded/&=', lanIPs: ['169.254.1.2', '172.31.1.1', '192.168.1.20', '192.168.1.84'] })
+  await flush()
+  await h.find('button', '显示连接二维码').click()
+  const n = qr.getModuleCount(), scale = 5, width = (n + 8) * scale
+  const rgba = new Uint8ClampedArray(width * width * 4).fill(255)
+  for (let y = 0; y < n * scale; y++) {
+    for (let x = 0; x < n * scale; x++) {
+      if (!qr.isDark(Math.floor(y / scale), Math.floor(x / scale))) continue
+      const pixel = ((y + 4 * scale) * width + x + 4 * scale) * 4
+      rgba.fill(0, pixel, pixel + 3)
+    }
+  }
+  const decoded = require('../public/jsqr.min.js')(rgba, width, width)
+  assert.ok(decoded)
+  const link = new URL(decoded.data)
+  assert.equal(link.protocol, 'dshremote:')
+  assert.deepEqual(link.searchParams.getAll('token'), ['test+encoded/&='])
+  assert.deepEqual(link.searchParams.getAll('server'), ['http://172.31.1.1:8787', 'http://192.168.1.20:8787',
+    'http://192.168.1.84:8787', 'http://169.254.1.2:8787'])
 })

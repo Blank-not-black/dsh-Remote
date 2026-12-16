@@ -9,7 +9,7 @@ const { FileRate } = require('./file-rate.cjs')
 const { Registry, fault, live, isEarlyTest, signingText } = require('./registry.cjs')
 const { line, send, link } = require('./wire.cjs')
 const { DailyQuota, MonthlyQuota, meteredSocket } = require('./quota.cjs')
-const { basicPolicy, imageResponse, basicBody, basicUploadRequest, fileUploadRequest, relayFileRequest } = require('./basic-policy.cjs')
+const { basicPolicy, imageResponse, basicBody, basicUploadRequest, fileTrafficRequest, basicDownloadRequest, guardBasicDownload, relayFileRequest } = require('./basic-policy.cjs')
 const { basicHttp, rejectOverrides, validateOperation, validateResponse, ByteLimit } = require('./basic-http.cjs')
 const { createTrafficMonitor } = require('./traffic-alert.cjs')
 const { createOperationsNotifier, hermesAlertDelivery } = require('./operations.cjs')
@@ -352,10 +352,12 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       basic = registry.get(r.id)?.plan === 'sponsor-basic'
       if (r.e2ee) throw fault('E2EE_TRANSPORT_REQUIRED', 426)
       if (basic) monitor.request(r)
-      const sponsorFile = basic && relayFileRequest(req) && (usage(r).fileTransfer === true || basicUploadRequest(req))
+      const full = basic && usage(r).fileTransfer === true
+      const sponsorFile = basic && relayFileRequest(req) && (full || basicUploadRequest(req))
+      const limitedDownload = sponsorFile && !full && basicDownloadRequest(req)
       if (sponsorFile) rejectOverrides(req)
       const fallback = basic && !sponsorFile
-      const fileTraffic = sponsorFile && fileUploadRequest(req) && usage(r).basicReserveBytes > 0
+      const fileTraffic = sponsorFile && fileTrafficRequest(req) && usage(r).basicReserveBytes > 0
       const policy = fallback ? basicHttp(req) : null
       const mode = policy?.image
       let buffered = null
@@ -397,6 +399,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       request.on('response', response => {
         if (res.destroyed) { response.destroy(); return }
         if (basic) monitor.upstreamStatus(response.statusCode)
+        if (limitedDownload && !guardBasicDownload(req, response, res)) return
         if (mode) {
           const bytes = Math.min(policy.responseBytes, Number(response.headers['content-length'] ?? policy.responseBytes))
           try { releaseImageBuffer = reserveSponsorBuffer(bytes) } catch (error) {
@@ -453,6 +456,9 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
         res.writeHead(429, { 'content-type': 'application/json', 'cache-control': 'no-store', 'retry-after': String(Math.max(1, Math.ceil((view.resetsAt-Date.now())/1000))),
           ...(error.code === 'FILE_QUOTA_EXCEEDED' ? fileQuotaCors(req) : {}) })
         return res.end(JSON.stringify({ error: error.code, daily: view, ...(view.period === 'month' ? { monthly: view } : {}) }))
+      }
+      if (error.status === 413) {
+        for (const [key, value] of Object.entries(fileQuotaCors(req))) res.setHeader(key, value)
       }
       reply(res, error.status || 503, error.code || 'RELAY_UNAVAILABLE')
     }

@@ -389,7 +389,3 @@ test('the skin work keeps zero new runtime dependencies', () => {
     assert.match(source, /"dependencies":\s*\{\s*\}/, `${file} dependencies must stay empty`)
   }
 })
-
-
-
-

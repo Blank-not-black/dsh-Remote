@@ -1,4 +1,8 @@
+import { DiagnosticPanel } from '../components/DiagnosticPanel';
+import { diagnosticTask, DiagnosticStep, endpointKind } from '../services/Diagnostics';
+import { diagnosticJournal } from '../services/DiagnosticJournal';
 import { bundleManager, common } from '@kit.AbilityKit';
+import { KeyboardAvoidMode } from '@kit.ArkUI';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { picker } from '@kit.CoreFileKit';
@@ -775,6 +779,7 @@ struct Index {
   private cancelledSendTouch: boolean = false;
   private continuationSave: Promise<void> = Promise.resolve();
   private readonly composerInput: TextAreaController = new TextAreaController();
+  private previousKeyboardMode?: KeyboardAvoidMode;
   private voice?: VoiceDictation;
   private voiceTarget?: VoiceTarget;
   @State private showVoice: boolean = false;
@@ -826,6 +831,7 @@ struct Index {
     // 平板/横屏的断点必须在窗口布局完成后注册；这里先读一次字体缩放，真正的尺寸由
     // build() 的 onAreaChange/onSizeChange 写入。
     this.syncViewport();
+    diagnosticJournal.open(context.cacheDir);
     void clearSessionZipCache(context.cacheDir);
     void clearHostTransferCache(context.cacheDir);
     this.chatSource.bind((row: HistoryRowRef): ChatRow => this.materializeChatRow(row));
@@ -908,6 +914,7 @@ struct Index {
   }
 
   onPageHide(): void {
+    diagnosticJournal.flush();
     if (this.visible && !this.choosingImages && !this.imageTitle && !this.showFiles) this.publishActiveHandoff();
     this.visible = false;
     const backgroundContext = this.backgroundContext();
@@ -1222,7 +1229,7 @@ struct Index {
           this.currentPolicy());
         this.gateway = candidate;
         try {
-          await candidate.check();
+          await diagnosticTask('connect.health', () => candidate.check());
           gateway = candidate;
           break;
         } catch (error) {
@@ -1233,7 +1240,8 @@ struct Index {
       }
       if (generation !== this.connectionGeneration) return;
       if (!gateway) throw lastError ?? new GatewayError('无法连接主机，请检查网关地址。');
-      const sessions = await gateway.sessions();
+      const authenticated = gateway;
+      const sessions = await diagnosticTask('connect.sessions', () => authenticated.sessions());
       if (generation !== this.connectionGeneration) return;
       const saved: HostProfile = { id: host.id, addresses: host.addresses, token: host.token,
         lastAddress: gateway.connection.address, relayPairing: host.relayPairing, note: host.note, group: host.group };
@@ -2012,7 +2020,7 @@ struct Index {
     this.lanPairingError = '';
     this.lanCode = '';
     try {
-      const pairing = await attempt.pair(host, code);
+      const pairing = await diagnosticTask('pair.verify', () => attempt.pair(host, code));
       if (this.lanPairingAttempt !== attempt || !this.visible || !this.canImportPairing()) return;
       this.stopLanSearch();
       this.errorText = '';
@@ -2057,8 +2065,10 @@ struct Index {
   }
 
   private reviewPairing(link: string): void {
+    const step = new DiagnosticStep('pair.parse');
     try {
       const pairing = parsePairingLink(link);
+      step.finish();
       this.lanReviewHost = undefined;
       this.pairing = pairing;
       this.stopLanSearch();
@@ -2071,6 +2081,7 @@ struct Index {
       this.showPairingInput = false;
       this.errorText = '';
     } catch {
+      step.fail(undefined, 'protocol');
       this.errorText = '配对链接无效，请从主机管理页重新获取。';
     }
   }
@@ -2086,14 +2097,17 @@ struct Index {
     if (!context) return;
     const revision = this.pairingRevision;
     this.scanning = true;
+    const scan = new DiagnosticStep('pair.scan');
     this.stopLanSearch();
     this.errorText = '';
     try {
       const result = await scanBarcode.startScanForResult(context, {
         scanTypes: [scanCore.ScanType.QR_CODE], enableAlbum: true, enableMultiMode: false
       });
+      scan.finish();
       if (revision === this.pairingRevision) this.reviewPairing(result.originalValue);
     } catch (error) {
+      scan.fail({ code: (error as BusinessError | undefined)?.code });
       if (revision === this.pairingRevision && (error as BusinessError | undefined)?.code !== 1000500002) {
         this.errorText = '无法打开或读取二维码，请使用配对链接。';
         this.showPairingInput = true;
@@ -2139,7 +2153,7 @@ struct Index {
     try {
       const files = await new picker.DocumentViewPicker(context).select(options);
       if (!files.length || revision !== this.pairingRevision) return;
-      const review = await readRelayPairingFile(files[0]);
+      const review = await diagnosticTask('pair.relay', () => readRelayPairingFile(files[0]));
       if (revision === this.pairingRevision) this.relayReview = review;
     } catch {
       if (revision === this.pairingRevision) this.errorText = '无法导入加密中转配对。请核对文件来源和有效期。';
@@ -5463,6 +5477,21 @@ struct Index {
       !this.activeSlash() && !this.draft.trimStart().startsWith('/');
   }
 
+  // OFFSET 只保证光标可见，输入框下方的发送和计划操作仍会被挡住。
+  // 在输入框获得焦点前启用 RESIZE，让消息列表随可用高度收缩。离开对话时还原窗口设置。
+  private enterComposerLayout(): void {
+    if (this.previousKeyboardMode !== undefined) return;
+    const ui = this.getUIContext();
+    this.previousKeyboardMode = ui.getKeyboardAvoidMode();
+    ui.setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+  }
+
+  private leaveComposerLayout(): void {
+    if (this.previousKeyboardMode === undefined) return;
+    this.getUIContext().setKeyboardAvoidMode(this.previousKeyboardMode);
+    this.previousKeyboardMode = undefined;
+  }
+
   private changeComposerSelection(start: number, end: number): void {
     if (this.referenceCaretTimer !== -1) return;
     this.referenceSelection = { start: start, end: end };
@@ -6175,6 +6204,7 @@ struct Index {
       this.lanSection()
       this.pairingSection()
       this.manualSection()
+      DiagnosticPanel()
     }
     .width('100%')
     .constraintSize({ maxWidth: 560 })
@@ -6228,6 +6258,11 @@ struct Index {
           () => !this.connecting && !this.readingHosts, () => { void this.confirmPairing(); })
       }
       .width('100%')
+      if (this.pairing?.addresses.some(origin => endpointKind(origin, false) === 'link-local')) {
+        Text('配对地址包含 IPv4 链路本地地址，手机可能无法访问。请检查电脑端「手机访问的电脑地址」，选择与手机同一 Wi-Fi 的网卡地址。')
+          .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
+      }
+      DiagnosticPanel()
       Text('只连接你信任的主机；连接后可在「更多 → 连接与健康」断开。')
         .fontSize(FONT.meta)
         .fontColor(palette(this.paletteId).muted)
@@ -6276,6 +6311,7 @@ struct Index {
           () => { void this.confirmRelayPairing(); })
       }
       .width('100%')
+      DiagnosticPanel()
       Text('指纹不一致时不要连接；加密中转只转发密文，令牌仍只保存在本机。')
         .fontSize(FONT.meta)
         .fontColor(palette(this.paletteId).muted)
@@ -7326,7 +7362,7 @@ struct Index {
             onTap: () => { if (this.sessionZip) void this.downloadSessionZip(this.sessionZip.sessionId); } })
             .id('retry_session_zip')
           UiChip({ label: '关闭', viewId: 'zip_close', onTap: () => this.clearSessionZip() })
-            .id('discard_session_zip')
+            .id('close_session_zip_error')
         }
       } else {
         Text('正在下载会话 ZIP · ' + ((this.sessionZip?.received ?? 0) / 1048576).toFixed(1) + ' MiB')
@@ -7971,6 +8007,8 @@ struct Index {
           }.width('100%').alignItems(VerticalAlign.Center)
           TextArea({ text: this.draft, controller: this.composerInput, placeholder: '给 DSH 发消息…' }).id('composer').width('100%')
             .constraintSize({ minHeight: 44, maxHeight: this.metrics().composerMaxHeight }).onChange(value => this.changeDraft(value))
+            .onAppear(() => this.enterComposerLayout())
+            .onDisAppear(() => this.leaveComposerLayout())
             .onTextSelectionChange((start, end) => this.changeComposerSelection(start, end))
             .fontSize(15)
             .backgroundColor(Color.Transparent)
@@ -8360,7 +8398,7 @@ struct Index {
     UiSheet({ viewId: 'voice_draft_page', title: '语音输入', heightMode: 'max62',
       closeControlId: 'close_voice_draft', maskLabel: '关闭语音输入', closeLabel: '关闭语音输入',
       onClose: () => this.closeVoice() }) {
-      // 键盘：页面默认采用上抬避让（KeyboardAvoidMode.OFFSET），贴底 sheet 会连遮罩一起被抬到键盘上方；
+      // 对话输入区存在时页面随键盘缩小，贴底 sheet 也要服从可用高度。
       // 内容再套一层 Scroll + 高度上限兜底。这里刻意不给容器加 expandSafeArea(KEYBOARD)——它的语义是
       // 「不避让键盘」，加了反而会让编辑框钻到键盘下面（docs/harmonyos-ui-parity.md §2.1/§4.5）。
       Scroll() {
@@ -9035,12 +9073,3 @@ struct Index {
       })
   }
 }
-
-
-
-
-
-
-
-
-

@@ -655,7 +655,7 @@ struct GenUiBlock {
             .stroke(segment.color).strokeWidth(2).width(CHART_WIDTH).height(CHART_HEIGHT)
         }, (segment: GenUiLineSegment, index: number) => 'ls' + index + ':' + segment.x1 + ':' + segment.y1)
         ForEach(this.lineDots(), (dot: GenUiDot, index: number) => {
-          Circle().width(5).height(5).fill(dot.color)
+          Column().width(5).height(5).borderRadius(2.5).backgroundColor(dot.color)
             .position({ x: dot.x - 2.5, y: dot.y - 2.5 })
         }, (dot: GenUiDot, index: number) => 'ld' + index + ':' + dot.x + ':' + dot.y)
       }.width(CHART_WIDTH).height(CHART_HEIGHT)

@@ -1,7 +1,7 @@
 type EndpointStatus = 'online' | 'offline' | 'unknown';
 type UpstreamStatus = 'ready' | 'degraded' | 'unreachable' | 'probing' | 'unknown';
 export type GatewayReachability = 'online' | 'offline' | 'unexpected' | 'relay-required';
-export type CredentialStatus = 'accepted' | 'host-read-only' | 'rejected' | 'unknown';
+export type CredentialStatus = 'accepted' | 'host-read-only' | 'restricted' | 'rejected' | 'unknown';
 export type ClientEventStatus = 'connecting' | 'socket' | 'stream' | 'poll' | 'retrying' | 'idle';
 
 interface CollectorHealth {
@@ -91,6 +91,7 @@ export function credentialLabel(status: CredentialStatus): string {
   switch (status) {
     case 'accepted': return '访问令牌有效';
     case 'host-read-only': return '令牌有效，主机状态权限为只读';
+    case 'restricted': return '权限检测受限，令牌状态未确认，可尝试连接';
     case 'rejected': return '网关拒绝了访问令牌';
     case 'unknown': return '暂未确认令牌状态';
   }

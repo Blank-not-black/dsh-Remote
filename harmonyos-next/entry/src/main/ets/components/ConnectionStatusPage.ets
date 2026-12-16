@@ -1,3 +1,4 @@
+import { DiagnosticPanel } from './DiagnosticPanel';
 import { bundleManager, common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { notificationManager } from '@kit.NotificationKit';
@@ -42,6 +43,7 @@ export struct ConnectionStatusPage {
   private open: boolean = false;
   private reporting: boolean = false;
   private configured: boolean = false;
+  private versionCode: number = 0;
   private versionText: string = '';
   private fingerprint: string = '';
   private cacheDir: string = '';
@@ -52,6 +54,7 @@ export struct ConnectionStatusPage {
   private notificationAllowed: boolean | undefined = undefined;
   private pushReadiness: string = 'unchecked';
   private probeStarted: number = 0;
+  private healthElapsed: number = 0;
   private probeState: string = '';
   private probeCategory: DiagnosticCategory = 'unknown';
   private credentialChecked: boolean = false;
@@ -76,6 +79,7 @@ export struct ConnectionStatusPage {
   private readInstalledApp(): void {
     try {
       const bundle = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      this.versionCode = bundle.versionCode;
       this.versionText = bundle.versionName;
       this.fingerprint = buildFingerprint([bundle.name, bundle.versionName, String(bundle.versionCode),
         String(deviceInfo.sdkApiVersion)]);
@@ -177,6 +181,7 @@ export struct ConnectionStatusPage {
     this.status = undefined;
     this.credential = 'unknown';
     this.probeStarted = Date.now();
+    this.healthElapsed = 0;
     this.probeState = 'running';
     this.probeCategory = 'unknown';
     this.credentialChecked = false;
@@ -188,6 +193,7 @@ export struct ConnectionStatusPage {
       this.reader = reader;
       const result = await reader.connectionStatus();
       if (!this.open || this.reader !== reader) return;
+      this.healthElapsed = Math.max(0, Date.now() - this.probeStarted);
       this.status = result;
       const online = result.gateway === 'online';
       this.probeState = online ? 'online' : 'failed';
@@ -254,14 +260,18 @@ export struct ConnectionStatusPage {
     const duration = Math.max(0, Date.now() - this.probeStarted);
     const healthy = this.probeState === 'online';
     const entry: DiagnosticEntry = { key: 'gateway.health', phase: healthy ? 'complete' : 'failed',
-      ok: healthy, durationMs: duration };
+      ok: healthy, durationMs: this.credentialChecked ? this.healthElapsed : duration };
     if (!healthy) entry.category = this.probeCategory;
     deviceDiagnostics.record(entry);
     if (this.credentialChecked) {
       const credentialEntry: DiagnosticEntry = { key: 'gateway.credential',
-        phase: this.credentialRejected ? 'failed' : 'complete', ok: this.credentialOk,
-        durationMs: duration, method: 'gateway.credential' };
+        phase: !this.credentialOk ? 'failed' : 'complete', ok: this.credentialOk,
+        durationMs: Math.max(0, duration - this.healthElapsed), method: 'gateway.credential' };
       if (this.credentialRejected) credentialEntry.category = 'authentication';
+      if (this.credential === 'restricted') {
+        credentialEntry.category = 'permission';
+        credentialEntry.code = 403;
+      }
       deviceDiagnostics.record(credentialEntry);
     }
   }
@@ -293,7 +303,8 @@ export struct ConnectionStatusPage {
     const notifications: DiagnosticsNotificationsInput = { pushReadiness: this.pushReadiness };
     if (this.notificationAllowed !== undefined) notifications.allowed = this.notificationAllowed;
     const host: DiagnosticsHostInput = { configured: this.configured };
-    return { clientVersion: this.versionText, buildFingerprint: this.fingerprint, host: host, gateway: gateway,
+    return { clientVersion: this.versionText, clientVersionCode: this.versionCode,
+      buildFingerprint: this.fingerprint, host: host, gateway: gateway,
       events: events, cache: cache, notifications: notifications, records: deviceDiagnostics.rows(),
       dropped: deviceDiagnostics.dropped };
   }
@@ -495,6 +506,7 @@ export struct ConnectionStatusPage {
         this.events()
         this.network()
         this.diagnosticsPanel()
+        DiagnosticPanel({ onClear: () => { this.preview = ''; this.diagnosticsMessage = ''; } })
         this.primaryActions()
       }.width('100%').constraintSize({ maxWidth: 640 }).alignItems(HorizontalAlign.Start)
         .padding({ left: 16, right: 16, top: 12, bottom: 24 })

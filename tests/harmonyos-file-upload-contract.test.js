@@ -31,6 +31,7 @@ test('HarmonyOS health upload limits accept only positive integers and keep main
     assert.equal(filePageUploadMaxBytes(value), PAGE_MAX, 'stale/invalid field keeps the 2 GiB fallback: ' + String(value))
   }
   assert.equal(filePageUploadMaxBytes(BASIC), BASIC)
+  assert.equal(filePageUploadMaxBytes(10_000_000), 10_000_000)
   assert.equal(filePageUploadMaxBytes(PAGE_MAX), PAGE_MAX)
 })
 
@@ -46,6 +47,8 @@ test('HarmonyOS chat and file-page preflight enforce the basic 5 MB boundary and
   const pageBasic = filePageRejection(BASIC + 1, BASIC)
   assert.match(pageBasic, /基础中转/)
   assert.match(pageBasic, /5 MB/)
+  assert.equal(filePageRejection(10_000_000, 10_000_000), '')
+  assert.match(filePageRejection(10_000_001, 10_000_000), /10 MB/)
   assert.equal(chatFileRejection(CHAT_MAX, CHAT_MAX), '')
   assert.match(chatFileRejection(30_000_000, CHAT_MAX), /30 MB/)
   assert.equal(chatFileRejection(30_000_000, BASIC), chatBasic)

@@ -7,9 +7,11 @@ const path = require('node:path')
 const { stripTypeScriptTypes } = require('node:module')
 
 const page = fs.readFileSync(path.join(__dirname, '../harmonyos-next/entry/src/main/ets/pages/Index.ets'), 'utf8')
+const diagnostics = fs.readFileSync(path.join(__dirname, '../harmonyos-next/entry/src/main/ets/services/Diagnostics.ets'), 'utf8')
+  .replace(/\bexport /g, '')
 const methods = page.slice(page.indexOf('  private reviewPairing('), page.indexOf('  private async confirmRelayPairing('))
 const create = Function('scanBarcode', 'scanCore', 'parsePairingLink', 'picker', 'readRelayPairingFile',
-  'return ' + stripTypeScriptTypes('class PairingPage { ' + methods + ' }'))
+  stripTypeScriptTypes(diagnostics) + '\nreturn ' + stripTypeScriptTypes('class PairingPage { ' + methods + ' }'))
 
 function fixture() {
   const scan = Promise.withResolvers()

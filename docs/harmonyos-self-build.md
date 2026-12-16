@@ -4,9 +4,13 @@
 
 ## 工程与产物边界
 
-鸿蒙重写候选工程位于 `harmonyos-next/`，bundle 为 `com.dshremote.app`。当前开发版为 `0.6.27-rc.1`（`versionCode:6270`），目标 SDK `26.0.1`，兼容 SDK `6.1.0(23)`。旧版工程位于 `harmonyos/`，版本为 `0.6.26`（`versionCode:6269`），使用同一 bundle。
+鸿蒙重写候选工程位于 `harmonyos-next/`，bundle 为 `com.dshremote.app`。当前开发版为 `0.6.27-rc.2`（`versionCode:6271`），目标 SDK `26.0.1`，兼容 SDK `6.1.0(23)`。旧版工程位于 `harmonyos/`，版本为 `0.6.26`（`versionCode:6269`），使用同一 bundle。
 
 根 `npm run release` 与当前 GitHub release workflow 只处理现有发布产物。鸿蒙版本来自工程 manifest，侧载产物为 HAP。用 DevEco 构建后，可运行仓库的 HAP 检查脚本。
+
+### 0.9.4 附带的开发预览包
+
+`dsh-remote-harmonyos-0.6.27-rc.2-unsigned.hap` 来自 `harmonyos-next/`，适用于开发模拟器。包名与旧版相同，建议用空白模拟器体验，避免覆盖已有数据。普通真机需要匹配应用身份与设备的签名。预览附件不参与应用内更新。详见[发布流程](release.md)。
 
 ## 准备环境
 
@@ -32,6 +36,16 @@ cd /d "<仓库根目录>\harmonyos-next"
 本机 `local.properties` 的 `sdk.dir` 与实际工具链匹配。预期输出目录为 `entry/build/default/outputs/default/`，无签名配置时常见产物 `entry-default-unsigned.hap`。以本次构建实际文件为准。
 
 增删媒体资源后先确认工程内绝对路径，再清理 `entry/build/default/intermediates` 并重建，避免增量资源索引与代码资源 ID 不一致。不要递归删除工程外路径。
+
+## 商店渠道
+
+`harmonyos-next/` 的 `appgallery` 与 `default` 使用同一入口模块和版本码。华为后台仅接受数字和点组成的版本名称，因此仅在 `appgallery` 产品中覆盖 `versionName`。例如 `0.6.27-rc.1` 对应 `0.6.27.1`，两者的版本码均为 `6270`。本轮候选为 0.6.27-rc.2，商店版为 0.6.27.2，版本码 6271。网关版本独立，不参与鸿蒙更新判断。升级时同时更新这两处名称，避免覆盖公共预览的文件。关于页提示用户通过原安装渠道更新，避免从网关下载独立 HAP。使用上面的工具链环境，在工程目录运行
+
+```bat
+"%DEVECO%\tools\hvigor\bin\hvigorw.bat" assembleHap assembleApp --mode project -p product=appgallery -p buildMode=release --no-daemon
+```
+
+检查 `build/outputs/appgallery/` 和 `entry/build/appgallery/outputs/default/`。无本地签名配置时产物仍未签名。用匹配包名的发布证书和发布 Profile 签名。上传前用 SDK 的 `verify-app` 核验 APP 外层签名、证书链与 Profile，核对内嵌 entry 模块的包名、版本码和 release 状态。独立 HAP 按下文单独核验。核对指纹时应使用非 CA 叶证书，证书链可能以根证书开头。保管好密钥库、密码和原始 CSR，勿放入发布附件。
 
 ## 签名与安装
 
@@ -67,7 +81,7 @@ Windows 上可用 PowerShell 7 执行仓库的 HAP 检查脚本。它输出包�
 
 发布并验收签名 HAP 后，可以在 `public/update.json` 写入独立的 `harmonyos` 对象。使用 HAP manifest 中的 `version`、`versionCode` 和 `bundleName`，并填入兼容系统 API `minApi`。将 `hapUrl` 指向项目 GitHub Release 上同版本的 HAP 资产。标签可用 `v<version>` 或 `harmonyos-v<version>`。可附加 `sha256` 和 `notes`。
 
-Android 发布脚本会保留已有的 `harmonyos` 对象。客户端只打开对应项目发布页，下载和覆盖安装由用户完成。按正常静态资源同步流程分发清单，公开发布和签名仍需单独授权。
+Android 发布脚本会保留已有的 `harmonyos` 对象。重写版仅在清单适用且有 SHA-256 时提供下载，校验后由系统文件选择器保存。未签名附件会被拒绝，覆盖安装仍需用户完成。按正常静态资源同步流程分发清单，公开发布和签名仍需单独授权。
 
 ### 覆盖旧版
 
@@ -91,6 +105,8 @@ Push Kit 由项目管理员开通并根据签名方式更新 Profile。签名包
 - 系统深浅切换、ASR 麦克风授权与释放、侧载后台限制。
 
 构建、验签和模拟器覆盖的结果按实际测试版本记录。发布验收还需记录目标真机系统版本、安装渠道和实际功能结果。
+
+0.6.27-rc.2（6271）已在 HarmonyOS 7 模拟器上验证小艺输入法基本模式，使用 1320 × 2848 竖屏及中文 26 键布局。自构建包和商店渠道未签名包均通过多行输入、键盘避让和隔离主机回包测试。计划模式切换结果待核对时，发送、刷新和恢复切换按钮均保持可见。商店渠道另验证了收起再弹出键盘时保留草稿。正式签名覆盖安装、实体设备及其他输入法仍需单独验证。
 
 本地 review 候选 `dshremote-harmonyos-0.6.27-rc.1-debug.hap` 从工作树源码直接构建，使用项目调试签名。该 HAP 已通过验签、无窗口模拟器安装和启动。通过系统测试工具向 ArkUI 输入框录入中文，点击发送前隔离主机收到零次请求，点击后只收到一次且会话显示回包。小艺软键盘的输入流程仍需人工验收。
 

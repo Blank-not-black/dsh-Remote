@@ -58,6 +58,8 @@ Windows 文件测试分为两层：`windows-files.test.js` 用 `path.win32` 和�
 
 真实安装测试按环境显式启用：DSH_TEST_CLI_ROOT，洞察另需 DSH_TEST_INSIGHTS_ROOT，Desktop 需同一安装的 DSH_TEST_DESKTOP_EXE 与 DSH_TEST_DESKTOP_CLI。默认跳过不是对应能力已实测。compat workflow 测已发布 npm 插件的安装挂载，release workflow 只复用 Windows 文件门禁，不替代全量本地测试。
 
+2026-12-15 使用 Windows Desktop 内置的 DSH 0.3.0-rc.2 和 Node 24.22.3，在临时配置下验证 Remote 0.9.4-rc.7。完整宿主、文件投递、市场和会话观察测试共 6 项通过，单独运行会话附件测试 1 项通过。市场使用本地索引，附件使用本地模型夹具。跨会话图片拒绝须经 Remote 网关验证，DSH 的图片描述符读取接口本身不保证这项限制。
+
 ## 5. 制作目的
 
 - 捕捉重启、降级、恢复、旧版本兼容和安全边界问题。
@@ -124,4 +126,3 @@ macOS 的 `macos-files.yml` 在 Apple Silicon / Node 22 上执行全量检查；
 - 当前 UI 大部分使用静态源码测试，未来若引入浏览器自动化，需要先评估依赖、运行环境和与零新增依赖约束的兼容性。
 
 历史变更见[模块历史记录](../archive/module-changes.md)。
-

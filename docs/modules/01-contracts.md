@@ -36,7 +36,7 @@ dshremote://pair?token=<token>&server=<url-1>&server=<url-2>...
 
 - `token` 是访问凭证，必须 URL 编码。
 - `server` 可以重复；每个值是一个 `http://` 或 `https://` 网关地址。
-- 管理页合并 `lanIPs`、`DSH_REMOTE_ADVERTISE_HOSTS` 暴露的地址和按主机保存的手动地址，去重后写入全部已启用地址；没有可用地址时使用 `host`/页面主机回退。
+- 管理页和插件快捷配对共用地址选择逻辑，合并 `lanIPs`、`DSH_REMOTE_ADVERTISE_HOSTS` 暴露的地址和按主机保存的手动地址，去重后写入全部已启用地址；默认将 IPv4 链路本地地址（169.254.0.0/16）排在其他候选之后，同组保留原顺序。快捷配对手选地址时将其放在首位，其余已启用地址仍保留。管理页没有可用地址时使用 `host`/页面主机回退。
 - App 使用 `URLSearchParams.getAll('server')` 读取全部地址，去重后保存到服务器列表；二维码中的 token 会绑定到每个导入地址。
 - 第一个地址作为本次扫码后的当前连接，其他地址作为备用地址。
 - 旧二维码只有一个 `server` 参数，必须继续可用。
@@ -204,6 +204,8 @@ generated Remote 的 `api-session/activity(sessionId, updatedAt)` 统一转换�
 `reasoning.efforts[].id` 是传给 DSH 的选择值，`name` 和 `description` 只负责显示；Remote 不假定第三方 API 使用哪一个 HTTP 字段。实际请求参数由 DSH 提供方适配器解释并序列化，不支持该值的适配器应返回错误或忽略该选择。旧模型没有该元数据时，客户端继续使用 `low/high/max` 兼容档位。
 
 ## 6. 版本与能力
+
+基础月度中转的 `/health.capabilities` 分别提供 `chatFileUploadMaxBytes`（5,000,000）、`filePageUploadMaxBytes` 和 `filePageDownloadMaxBytes`（各 10,000,000）。下载字段为 null 或缺失时，客户端不推断基础档限制。文件页下载用 `GET|HEAD /fs/file?path=…&download=1`，图片预览继续使用原请求。续传带 Range、If-Range，客户端核对 ETag 和 Content-Range。
 
 `/health` 的 `protocol.version` 和 `capabilities` 是能力协商入口。新增能力应：
 

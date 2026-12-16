@@ -251,3 +251,29 @@ test('the adaptive work keeps zero new runtime dependencies and no hardcoded col
   // 新增的纯服务不依赖 ArkUI，才能被 Node 直接执行。
   assert.doesNotMatch(adaptive, /^import /m, 'AdaptiveLayout must stay dependency-free')
 })
+
+test('chat reserves the entire composer, including actions below the caret, and restores window avoidance', () => {
+  const input = page.slice(page.indexOf("}).id('composer').width("), page.indexOf('.onTextSelectionChange((start, end)'))
+  assert.match(input, /\.onAppear\(\(\) => this\.enterComposerLayout\(\)\)/)
+  assert.match(input, /\.onDisAppear\(\(\) => this\.leaveComposerLayout\(\)\)/)
+  const methods = page.slice(page.indexOf('  private enterComposerLayout()'), page.indexOf('  private changeComposerSelection('))
+  const create = Function('KeyboardAvoidMode', 'ui', stripTypeScriptTypes(
+    'class Chat { getUIContext() { return ui } \n' + methods + '\n}') + '\nreturn new Chat()')
+  for (const previous of [0, 1, 2, 3]) {
+    let current = previous
+    const writes = []
+    const chat = create({ RESIZE: 1 }, {
+      getKeyboardAvoidMode: () => current,
+      setKeyboardAvoidMode: value => { writes.push(value); current = value },
+    })
+    chat.enterComposerLayout()
+    chat.enterComposerLayout()
+    assert.equal(current, 1)
+    chat.leaveComposerLayout()
+    chat.leaveComposerLayout()
+    assert.deepEqual(writes, [1, previous])
+    chat.enterComposerLayout()
+    chat.leaveComposerLayout()
+    assert.equal(current, previous)
+  }
+})

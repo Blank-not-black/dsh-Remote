@@ -21,8 +21,11 @@ for (const withIndex of [false, true]) test('installed DSH: official market ' + 
   fs.writeFileSync(fixture, `import {writeFileSync,readFileSync} from 'node:fs';import {createMarketAdapter} from ${JSON.stringify(pathToFileURL(path.join(__dirname, '../packages/plugin/market.mjs')).href)};export const inject=['webServer','pluginMarket','sessions','attachments'];export function apply(ctx){const service=ctx.get('pluginMarket');Promise.resolve(service.listIndexes()).then(async indexes=>{
     const adapter=createMarketAdapter(ctx),query={text:'费用',sort:{kind:'relevance'},offset:0,limit:1};const first=${withIndex}?await adapter.search('',query):null;const second=first?.available?await adapter.search('',{...query,offset:1,fetchedAt:first.fetchedAt}):null;
     const image=await ctx.get('attachments').saveImage({data:readFileSync(${JSON.stringify(fixturePng)}),mediaType:'image/png',name:'fixture.png'});
-    const session=ctx.sessions.create('preview-image-fixture',{meta:{cwd:${JSON.stringify(home)}}});session.append('user/message',{id:'fixture-user',role:'user',source:{kind:'user'},content:[{type:'image',attachment:image}]},{surfaceOp:'append'});
-    ctx.sessions.create('preview-image-other',{meta:{cwd:${JSON.stringify(home)}}});
+    const { sessionFactory } = await import(${JSON.stringify(pathToFileURL(path.join(__dirname, 'fixtures/installed-session.mjs')).href)})
+    const createSession = await sessionFactory(ctx)
+    const session = await createSession('preview-image-fixture', {cwd:${JSON.stringify(home)}})
+    session.append('user/message',{id:'fixture-user',role:'user',source:{kind:'user'},content:[{type:'image',attachment:image}]},{surfaceOp:'append'});
+    await createSession('preview-image-other', {cwd:${JSON.stringify(home)}})
     writeFileSync(${JSON.stringify(output)},JSON.stringify({type:typeof service,methods:['listIndexes','search','setIndexes'].filter(name=>typeof service[name]==='function'),indexes,services:Object.keys(ctx.reflect.props).sort(),image,first,second}));
   }).catch(error=>writeFileSync(${JSON.stringify(output)},JSON.stringify({error:String(error)})))}`)
   fs.writeFileSync(patch, JSON.stringify([{ insert: [
@@ -31,7 +34,11 @@ for (const withIndex of [false, true]) test('installed DSH: official market ' + 
     { id: 'remote-market-probe', name: fixture.replaceAll('\\', '/') },
   ] }]))
   const child = spawn(process.execPath, [path.join(process.env.DSH_TEST_CLI_ROOT, 'lib/bin.js'), '--profile', 'web', '--patch', patch, '--host', '127.0.0.1', '--port', '0', '--no-open'], { cwd: home, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+  let gateway
   t.after(async () => {
+    if (gateway && gateway.exitCode === null && gateway.signalCode === null) {
+      const closed = once(gateway, 'close'); gateway.kill(); await closed
+    }
     if (child.exitCode === null && child.signalCode === null) {
       const closed = once(child, 'close'); child.kill(); await closed
     }
@@ -52,13 +59,38 @@ for (const withIndex of [false, true]) test('installed DSH: official market ' + 
   while (!(url = logs.match(/http:\/\/127\.0\.0\.1:\d+[^\s\x1b]*/)?.[0]) && Date.now() < deadline && child.exitCode === null) await new Promise(resolve => setTimeout(resolve, 100))
   assert.ok(url)
   const login = await fetch(url, { redirect: 'manual' }), cookie = login.headers.get('set-cookie')?.split(';')[0]
+  // DSH 0.3 reads the descriptor from its store. Remote enforces the session
+  // boundary by checking history, so verify that boundary via the actual gateway.
+  assert.ok(cookie)
+  const cookieFile = path.join(home, 'host.cookie')
+  fs.writeFileSync(cookieFile, cookie, { mode: 0o600 })
+  const reserve = http.createServer()
+  await new Promise(resolve => reserve.listen(0, '127.0.0.1', resolve))
+  const port = reserve.address().port
+  await new Promise(resolve => reserve.close(resolve))
+  const base = 'http://127.0.0.1:' + port
+  gateway = spawn(process.execPath, [path.join(__dirname, '../gateway.js')], {
+    cwd: home, windowsHide: true, stdio: 'ignore',
+    env: { ...env, HOST: '127.0.0.1', PORT: String(port), DSH_UPSTREAM: new URL(url).origin,
+      DSH_REMOTE_DSH_COOKIE_FILE: cookieFile, UPDATE_CHECK_URL: 'http://127.0.0.1:1/update.json' },
+  })
+  for (let i = 0; i < 100; i++) {
+    try { if ((await fetch(base + '/health')).ok) break } catch {}
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
   const read = async sessionId => {
-    const response = await fetch(new URL('/api/session/attachment', url), { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'image-probe', method: 'session/attachment', payload: { args: { request: { sessionId, attachmentId: result.image.attachmentId } } } }) })
+    const response = await fetch(base + '/api/session.attachment', {
+      method: 'POST', headers: { authorization: 'Bearer ' + env.TOKEN, 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId: 'image-probe', method: 'session.attachment',
+        payload: { sessionId, attachment: result.image } }),
+    })
     return response.json()
   }
   const attachment = await read('preview-image-fixture')
   assert.equal(attachment.result?.ok, true, JSON.stringify(attachment)); assert.equal(attachment.result.value.attachment.attachmentId, result.image.attachmentId)
   assert.equal(Buffer.from(attachment.result.value.data, 'base64').length, result.image.bytes)
-  assert.equal((await read('preview-image-other')).result?.ok, false)
+  const other = await read('preview-image-other')
+  assert.equal(other.result?.ok, false)
+  assert.equal(other.result.error.code, 'session/attachment-not-in-history')
   t.diagnostic('Real durable user image read succeeded; the same image was refused in another session. No model was invoked.')
 })

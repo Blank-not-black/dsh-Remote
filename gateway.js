@@ -784,7 +784,7 @@ module.exports = { track, contains }
 const http = require('node:http')
 const https = require('node:https')
 const { headersOf } = require('./http-headers.cjs')
-const { basicPolicy, basicBody, basicUploadRequest, fileUploadRequest, imagePreflight, imageResponse, relayFileRequest, rejectOverrides } = require('./basic-policy.cjs')
+const { basicPolicy, basicBody, basicUploadRequest, fileTrafficRequest, basicDownloadRequest, guardBasicDownload, imagePreflight, imageResponse, relayFileRequest, rejectOverrides } = require('./basic-policy.cjs')
 const { link } = require('./wire.cjs')
 const { fault } = require('./registry.cjs')
 const { FileRate } = require('./file-rate.cjs')
@@ -835,10 +835,10 @@ class E2eeEndpoint {
     if (this.policy !== 'sponsor-basic') return null
     if (!upgrade && ((this.allowFiles() && relayFileRequest(req)) || (this.allowSmallUploads() && basicUploadRequest(req)))) {
       rejectOverrides(req)
-      const upload = fileUploadRequest(req)
-      if (fileTraffic && !upload) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
-      if (upload && !fileTraffic && !this.allowFiles() && this.requireFileLane()) throw fault('FILE_QUOTA_ROUTE_REQUIRED', 403)
-      return 'file'
+      const transfer = fileTrafficRequest(req)
+      if (fileTraffic && !transfer) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
+      if (transfer && !fileTraffic && !this.allowFiles() && this.requireFileLane()) throw fault('FILE_QUOTA_ROUTE_REQUIRED', 403)
+      return !this.allowFiles() && basicDownloadRequest(req) ? 'limited-download' : 'file'
     }
     if (fileTraffic) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
     if (!upgrade && imagePreflight(req)) {
@@ -873,7 +873,7 @@ class E2eeEndpoint {
     try {
       const mode = this.check(req, false, fileTraffic)
       const pathname = new URL(req.url, 'http://relay.invalid').pathname
-      if (mode === 'file' || !mode && (pathname === '/fs' || pathname.startsWith('/fs/'))) {
+      if (mode === 'file' || mode === 'limited-download' || !mode && (pathname === '/fs' || pathname.startsWith('/fs/'))) {
         if (this.files >= 2) throw fault('FILE_TRANSFER_BUSY', 429)
         this.files++; file = true
       }
@@ -895,6 +895,7 @@ class E2eeEndpoint {
           // This is an authenticated public read. A metadata write failure must not interrupt it.
           try { this.devices.rememberPublicAccess(req.socket.deviceId) } catch {}
         }
+        if (mode === 'limited-download' && !guardBasicDownload(req, response, res)) return
         if (mode === 'preflight') {
           // Only the gateway's preflight headers may cross this exception.
           const headers = headersOf(response.headers)
@@ -993,6 +994,7 @@ const { fault } = require('./registry.cjs')
 const IMAGE = /^image\/(?:png|jpeg|gif|webp)$/
 const IMAGE_MAX = 12 * 1024 * 1024
 const BASIC_UPLOAD_BYTES = 5_000_000
+const BASIC_FILE_BYTES = 10_000_000
 const ROUTING_OVERRIDES = ['x-http-method', 'x-http-method-override', 'x-method-override', 'x-original-url', 'x-rewrite-url', 'x-forwarded-uri', 'x-forwarded-prefix']
 function rejectOverrides(req) {
   if (ROUTING_OVERRIDES.some(name => Object.hasOwn(req.headers, name))) throw fault('RELAY_ROUTING_OVERRIDE_NOT_ALLOWED', 403)
@@ -1012,8 +1014,38 @@ function exactQuery(query, required, optional = []) {
     && [...query.keys()].every(name => required.includes(name) || optional.includes(name) && query.getAll(name).length === 1)
 }
 
-function fileUploadRequest(req) {
-  return req.method === 'POST' && req.url.split('?', 1)[0] === '/fs/upload'
+function fileTrafficRequest(req) {
+  return req.method === 'POST' && req.url.split('?', 1)[0] === '/fs/upload' ||
+    req.method !== 'OPTIONS' && basicDownloadRequest(req)
+}
+function basicDownloadRequest(req) {
+  if (req.url.split('?', 1)[0] !== '/fs/file') return false
+  const method = req.method === 'OPTIONS' ? req.headers['access-control-request-method'] : req.method
+  if (!['GET', 'HEAD'].includes(method) || req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0) !== 0) return false
+  const query = new URL(req.url, 'http://relay.invalid').searchParams
+  return exactQuery(query, ['path', 'download'], ['token']) && !!query.get('path') && query.get('download') === '1'
+}
+// Enforce the whole file size even when Android resumes a partial download.
+function guardBasicDownload(req, response, res) {
+  if (req.method === 'OPTIONS' || response.statusCode >= 400 || response.statusCode === 304) return true
+  const h = response.headers
+  const length = Number(h['content-length'])
+  const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(h['content-range'] || '')
+  const valid = !h['content-encoding'] && !h['transfer-encoding'] && Number.isSafeInteger(length) && length >= 0 && length <= BASIC_FILE_BYTES &&
+    (response.statusCode === 200 && !h['content-range'] ||
+      response.statusCode === 206 && req.headers.range && range && Number(range[3]) <= BASIC_FILE_BYTES &&
+      Number(range[2]) < Number(range[3]) && Number(range[2]) - Number(range[1]) + 1 === length && length > 0)
+  if (valid) {
+    h['content-type'] = 'application/octet-stream'
+    h['x-content-type-options'] = 'nosniff'
+    if (!/^attachment\b/i.test(h['content-disposition'] || '')) h['content-disposition'] = 'attachment'
+    return true
+  }
+  if (req.headers.origin && h['access-control-allow-origin'] === req.headers.origin) res.setHeader('access-control-allow-origin', req.headers.origin)
+  res.writeHead(413, { 'content-type': 'application/json', 'cache-control': 'no-store', vary: 'Origin' })
+  res.end(JSON.stringify({ error: 'BASIC_DOWNLOAD_TOO_LARGE', limit: BASIC_FILE_BYTES }))
+  response.destroy()
+  return false
 }
 function basicUploadRequest(req) {
   const route = req.url.split('?', 1)[0]
@@ -1023,6 +1055,7 @@ function basicUploadRequest(req) {
   if (req.headers['transfer-encoding']) return false
   const empty = length === undefined || length === '0'
   if (route === '/fs/list') return method === 'GET' && empty
+  if (route === '/fs/file') return basicDownloadRequest(req)
   if (!['/fs/upload', '/fs/upload-probe', '/fs/upload-control'].includes(route)) return false
   const query = new URL(req.url, 'http://relay.invalid').searchParams
   const fileTarget = ['path', 'name', 'session']
@@ -1042,7 +1075,7 @@ function basicUploadRequest(req) {
   const size = Number(query.get('size')), offset = Number(query.get('offset'))
   if (!/^\d+$/.test(query.get('size')) || !/^\d+$/.test(query.get('offset'))
       || !Number.isSafeInteger(size) || !Number.isSafeInteger(offset) || offset > size) return false
-  if (size > BASIC_UPLOAD_BYTES) throw fault(chat ? 'BASIC_CHAT_UPLOAD_TOO_LARGE' : 'BASIC_UPLOAD_TOO_LARGE', 413)
+  if (size > (chat ? BASIC_UPLOAD_BYTES : BASIC_FILE_BYTES)) throw fault(chat ? 'BASIC_CHAT_UPLOAD_TOO_LARGE' : 'BASIC_UPLOAD_TOO_LARGE', 413)
   if (preflight) return empty
   const type = req.headers['content-type']
   return (type === 'application/octet-stream' || !chat && type === undefined) && /^\d+$/.test(length || '')
@@ -1059,7 +1092,7 @@ function imagePreflight(req) {
   if (route === '/api/session.attachment') return method === 'POST'
   if (route !== '/fs/file' || !['GET', 'HEAD'].includes(method)) return false
   const query = new URL(req.url, 'http://relay.invalid').searchParams
-  return query.getAll('path').length === 1 && /\.(?:png|jpe?g|gif|webp)$/i.test(query.get('path'))
+  return !query.has('download') && query.getAll('path').length === 1 && /\.(?:png|jpe?g|gif|webp)$/i.test(query.get('path'))
 }
 
 function basicPolicy(req) {
@@ -1067,7 +1100,7 @@ function basicPolicy(req) {
   let route
   try { route = decodeURIComponent(url.pathname).replace(/\/+$/, '') } catch { throw fault('INVALID_PATH') }
   if (/[\\%]/.test(route)) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
-  if (route === '/fs/file' && ['GET', 'HEAD'].includes(req.method)
+  if (route === '/fs/file' && !url.searchParams.has('download') && ['GET', 'HEAD'].includes(req.method)
       && url.searchParams.getAll('path').length === 1 && /\.(?:png|jpe?g|gif|webp)$/i.test(url.searchParams.get('path')) && !req.headers.range) return 'image'
   if (route === '/fs' || route.startsWith('/fs/') || /^\/(?:remote\/)?(?:admin\/)?api\/(?:session-file|file-inbox)(?:\/|$)/.test(route)
       || /^\/api\/(?:session[./](?:export|uploadFile(?:Binary)?)|fileUploads[./]upload|attachments?(?:[./]|$)|files?(?:[./]|$))/i.test(route)) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
@@ -1128,7 +1161,7 @@ async function basicBody(req) {
   if (url.pathname === '/api/operations' && /^(?:session[./](?:attachment|export)|files?[./])/.test(String(value?.method))) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
   return raw
 }
-module.exports = { BASIC_UPLOAD_BYTES, basicPolicy, imagePreflight, imageResponse, basicBody, basicUploadRequest, fileUploadRequest, relayFileRequest, rejectOverrides }
+module.exports = { BASIC_UPLOAD_BYTES, BASIC_FILE_BYTES, basicPolicy, imagePreflight, imageResponse, basicBody, basicUploadRequest, fileTrafficRequest, basicDownloadRequest, guardBasicDownload, relayFileRequest, rejectOverrides }
 },
 "./host.cjs": function(require, module, exports) {
 'use strict'
@@ -1141,7 +1174,7 @@ const { loadIdentity, HOSTNAME } = require('./e2ee-identity.cjs')
 const { createPairing } = require('./e2ee-channel.cjs')
 const { E2eeEndpoint } = require('./e2ee-endpoint.cjs')
 const { DeviceStore } = require('./e2ee-devices.cjs')
-const { BASIC_UPLOAD_BYTES } = require('./basic-policy.cjs')
+const { BASIC_UPLOAD_BYTES, BASIC_FILE_BYTES } = require('./basic-policy.cjs')
 const DEFAULT_ORIGIN = 'https://relay-pilot.blankalwaysgoeson.site'
 
 // Runs inside the gateway process: no launcher, scheduled task or runtime install.
@@ -1178,9 +1211,9 @@ class RelayHost {
   fullFileAccess() {
     return this.daily?.fileTransfer === true && this.daily.resetsAt > Date.now()
   }
-  uploadLimit(req) {
+  uploadLimit(req, filePage = false) {
     return this.isRelayRequest(req) && this.config?.quotaPeriod === 'month' && !this.fullFileAccess()
-      ? BASIC_UPLOAD_BYTES : null
+      ? (filePage ? BASIC_FILE_BYTES : BASIC_UPLOAD_BYTES) : null
   }
   status() {
     const config = this.config
@@ -2140,7 +2173,7 @@ const FS_WORKSPACE_CACHE_MS = durationEnv('DSH_REMOTE_FS_WORKSPACE_CACHE_MS', 15
 const configuredFsUpload = Number(process.env.DSH_REMOTE_FS_MAX_UPLOAD)
 const FS_MAX_UPLOAD = Number.isSafeInteger(configuredFsUpload) && configuredFsUpload > 0 ? configuredFsUpload : 2 * 1024 * 1024 * 1024
 function filePageUploadLimit(req) {
-  return Math.min(FS_MAX_UPLOAD, relayHost.uploadLimit(req) ?? FS_MAX_UPLOAD)
+  return Math.min(FS_MAX_UPLOAD, relayHost.uploadLimit(req, true) ?? FS_MAX_UPLOAD)
 }
 const FS_UPLOAD_TTL_MS = durationEnv('DSH_REMOTE_FS_UPLOAD_TTL_MS', 24 * 60 * 60 * 1000, 60_000, 7 * 24 * 60 * 60 * 1000)
 let FS_ROOT_REALS = null
@@ -7421,6 +7454,10 @@ async function fsFile(req, res, url) {
   }
   if (!st.isFile()) return fsJson(res, 400, { error: 'not-a-file' })
 
+  if (url.searchParams.get('download') === '1') {
+    const limit = relayHost.uploadLimit(req, true)
+    if (limit !== null && st.size > limit) return fsJson(res, 413, { error: 'BASIC_DOWNLOAD_TOO_LARGE', limit })
+  }
   const etag = fsEntityTag(st)
   const lastModified = st.mtime.toUTCString()
   if (!req.headers.range && req.headers['if-none-match'] === etag) {
@@ -8217,7 +8254,7 @@ async function serveFs(req, res, url) {
     if (!fsAuthorized(req, url, res)) return
     // Keep conversation uploads on the file route already gated by both relay transports.
     if (url.searchParams.has('chatSessionId')) return proxyChatUpload(req, res, url)
-    const relayLimit = relayHost.uploadLimit(req)
+    const relayLimit = relayHost.uploadLimit(req, true)
     if (relayLimit !== null) {
       const size = url.searchParams.get('size'), offset = url.searchParams.get('offset')
       if (!url.searchParams.get('session') || !/^\d+$/.test(size || '') || !/^\d+$/.test(offset || '') || Number(offset) > Number(size)) {
@@ -9405,7 +9442,7 @@ async function serveHealth(req, res, url) {
     protocol: { version: PROTOCOL_VERSION },
     capabilities: { ...CAPABILITIES, dshLifecycle: control.supported ? 2 : 0,
       chatFileUploadMaxBytes: relayHost.uploadLimit(req) ?? CHAT_FILE_LIMIT - 1,
-      filePageUploadMaxBytes: filePageUploadLimit(req) },
+      filePageUploadMaxBytes: filePageUploadLimit(req), filePageDownloadMaxBytes: relayHost.uploadLimit(req, true) },
     dshControl: control,
     pid: process.pid,
     upstream: UPSTREAM.origin,

@@ -449,6 +449,3 @@ export function appearanceTheme(id: string): CustomTheme {
   };
   return { colors: colors };
 }
-
-
-
