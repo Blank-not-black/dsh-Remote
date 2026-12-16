@@ -56,7 +56,7 @@ Windows 文件测试分为两层：`windows-files.test.js` 用 `path.win32` 和�
 
 新增重点回归：connection-isolation/desktop-async-regressions 验证迟到读写与 finally 归属；health-latency 验证后台快照；weak-network 验证 gzip、ETag 与独立长轮询；crash-recovery/history-ui/refresh-efficiency 验证恢复、缓存与增量行为；dsh-020-compat 验证 Inbox/job roster 和归档回执；harmonyos-context 验证 ArkTS 控制器方法而非 ArkUI 真机派发。
 
-真实安装测试按环境显式启用：DSH_TEST_CLI_ROOT，洞察另需 DSH_TEST_INSIGHTS_ROOT，Desktop 需同一安装的 DSH_TEST_DESKTOP_EXE 与 DSH_TEST_DESKTOP_CLI。默认跳过不是对应能力已实测。compat workflow 测已发布 npm 插件的安装挂载，release workflow 只复用 Windows 文件门禁，不替代全量本地测试。
+真实安装测试按环境显式启用：DSH_TEST_CLI_ROOT，洞察另需 DSH_TEST_INSIGHTS_ROOT，Desktop 需同一安装的 DSH_TEST_DESKTOP_EXE 与 DSH_TEST_DESKTOP_CLI。默认跳过不是对应能力已实测。compat 工作流在临时 Web 配置安装 npm 插件，通过 DSH 的回环启动链接建立会话，核对 `/remote/version.json` 与插件列表中的版本一致。启动链接和 Cookie 不写入 CI 输出。release 工作流另有平台门禁，仍需本地全量验证。
 
 2026-12-15 使用 Windows Desktop 内置的 DSH 0.3.0-rc.2 和 Node 24.22.3，在临时配置下验证 Remote 0.9.4-rc.7。完整宿主、文件投递、市场和会话观察测试共 6 项通过，单独运行会话附件测试 1 项通过。市场使用本地索引，附件使用本地模型夹具。跨会话图片拒绝须经 Remote 网关验证，DSH 的图片描述符读取接口本身不保证这项限制。
 

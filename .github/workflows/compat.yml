@@ -71,23 +71,18 @@ jobs:
           dsh plugin --profile web list --depth 0 2>&1 | tee "$RUNNER_TEMP/plugin-list.txt"
           grep -q 'dsh-remote-plugin' "$RUNNER_TEMP/plugin-list.txt"
 
-      - name: Boot web and curl plugin mount
+      - name: Verify the published plugin through a local DSH Web session
+        env:
+          DSH_TELEMETRY_DISABLED: '1'
+          DSH_REMOTE_AUTOSTART: '0'
         run: |
-          set -euxo pipefail
-          PORT=3199
-          dsh --profile web --port "$PORT" > "$RUNNER_TEMP/dsh-web.log" 2>&1 &
-          PID=$!
-          trap 'kill $PID 2>/dev/null || true' EXIT
-          for i in $(seq 1 60); do
-            if curl -fsS "http://127.0.0.1:${PORT}/remote/version.json" > /tmp/remote-version.json 2>/dev/null; then
-              echo "plugin mount OK: $(cat /tmp/remote-version.json)"
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "dsh web did not expose /remote within timeout" >&2
-          cat "$RUNNER_TEMP/dsh-web.log" >&2 || true
-          exit 1
+          set -euo pipefail
+          umask 077
+          log=$(mktemp "$RUNNER_TEMP/dsh-web.XXXXXX")
+          dsh --profile web --host 127.0.0.1 --port 0 --no-open > "$log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; rm -f "$log"' EXIT
+          node scripts/check-published-plugin.mjs "$log" "$RUNNER_TEMP/plugin-list.txt"
 
   installed-host:
     runs-on: ubuntu-latest
