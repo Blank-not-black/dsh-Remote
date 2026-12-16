@@ -111,10 +111,11 @@ if (!noBuild) {
 
 // 2) commit + push + tag
 const run = (args) => execFileSync('git', args, { cwd: root, stdio: 'inherit' })
-// 发布必须提交全部源码改动（gateway.js / public / 测试 / CI / README 等），
-// 同时 packages/plugin 全量带上 sync-plugin 同步出的产物（含历史遗留的前端同步文件）。
-// .gitignore 已排除本地构建目录（.gradle-home/.npm-cache 等），git add -A 不会误提交。
-run(['add', '-A'])
+// Keep the historical mirrors out of Git, as in the release workflow. The
+// synchronized copies still ship in the APK, npm package and standalone repo.
+const mirrors = ['packages/plugin/public/app.js', 'packages/plugin/public/index.html']
+run(['diff', '--cached', '--exit-code', '--name-only', '--', ...mirrors])
+run(['add', '-A', '--', '.', ...mirrors.map(file => ':!' + file)])
 run(['commit', '-m', `release: v${version}`])
 run(['push', 'origin', 'main'])
 run(['tag', '-f', `v${version}`])

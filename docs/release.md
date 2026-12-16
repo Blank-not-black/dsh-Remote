@@ -61,7 +61,7 @@ node --test tests/katex-vendor.test.js
 
 APK 常用路径：`android/app/build/outputs/apk/debug/app-debug.apk`、`apk/dsh-remote.apk`、`packages/plugin/apk/dsh-remote.apk`。三者内容哈希应一致。APK 不放进 `public/`，避免被再次打入 App assets。
 
-Android versionName 将 RC 连字符转换为点；versionCode 独立保存在根 `package.json` 的 `androidVersionCode` 中，不按语义版本分槽，当前基线以该字段为准（0.9.3 为 `8091`，0.9.4-rc.1 为 `8092`，0.9.4-rc.2 为 `8093`，0.9.4-rc.3 为 `8094`，0.9.4-rc.4 为 `8095`，0.9.4-rc.5 为 `8096`，0.9.4-rc.6 为 `8097`，0.9.4-rc.7 为 `8098`，0.9.4-rc.8 为 `8099`，0.9.4-rc.9 为 `8100`）。`release.mjs` 在目标版本变化时将计数加一，同版本重试/重建保持原值；构建、CI 和插件同步不额外消耗计数。Gradle 调用 `scripts/android-version.mjs` 校验版本与计数，缺失、非整数、非正数或超过 2100000000 均失败。禁止通过手动降低计数发布旧包。
+Android versionName 将 RC 连字符转换为点；versionCode 独立保存在根 `package.json` 的 `androidVersionCode` 中，不按语义版本分槽，当前基线以该字段为准（0.9.3 为 `8091`，0.9.4-rc.1 为 `8092`，0.9.4-rc.2 为 `8093`，0.9.4-rc.3 为 `8094`，0.9.4-rc.4 为 `8095`，0.9.4-rc.5 为 `8096`，0.9.4-rc.6 为 `8097`，0.9.4-rc.7 为 `8098`，0.9.4-rc.8 为 `8099`，0.9.4-rc.9 为 `8100`，0.9.4 为 `8101`）。`release.mjs` 在目标版本变化时将计数加一，同版本重试/重建保持原值；构建、CI 和插件同步不额外消耗计数。Gradle 调用 `scripts/android-version.mjs` 校验版本与计数，缺失、非整数、非正数或超过 2100000000 均失败。禁止通过手动降低计数发布旧包。
 
 独立构建并交付安装的本地 RC 同样占用版本码，不能只记录 GitHub/npm 已发布版本。即使开发源码仍保留上一正式版本号，也须把已使用的最大版本码回写开发分支，为下一次版本切换预留递增基线；不要据此更改旧 APK 或其更新哈希。每次独立 RC 交付后都要重新确认并回写基线。
 
@@ -79,7 +79,7 @@ Android versionName 将 RC 连字符转换为点；versionCode 独立保存在�
 npm run release <version>
 ```
 
-脚本提交当前工作区的全部非忽略变更，推送 `origin main`，使用 `tag -f` 与强制推送 tag；没有自动替用户选择分支或判断全部改动是否应发布。已有 tag 的替换也需要符合用户接受的发布范围。
+与 CI 一致，`packages/plugin/public/app.js` 和 `packages/plugin/public/index.html` 只同步到分发包，若已暂存则停止发布。脚本提交其余非忽略变更，推送 `origin main`，使用 `tag -f` 与强制推送 tag；没有自动替用户选择分支或判断全部改动是否应发布。已有 tag 的替换也需要符合用户接受的发布范围。
 
 CI 先等待 Windows 文件专项门禁；随后 Node 22/JDK 21 环境执行安装、插件同步一致性、Android 构建、本地 publish 和 Windows/Linux 二进制构建，并上传本次构建的公共资产。macOS 任务复用 `macos-build.yml`：在 Apple Silicon runner 上先执行全量 `npm run check`，再下载相同 APK 与版本元数据、构建 arm64 网关，完成 ad-hoc 签名、验签和隔离启动/静态资源/关闭冒烟。所有平台成功后，发布任务汇总资产、同步插件，再执行独立插件仓库同步、SHA256SUMS、GitHub Release 和 npm 发布；macOS 失败会阻止发布。本地全量门禁仍不能省略，CI 不替代用户真机与完整 DSH 集成验收。独立仓库同步位于 Release 上传之前，失败可能阻塞后续步骤；npm 在资产上传后执行，npm 失败不撤销已上传资产。
 
@@ -95,10 +95,10 @@ RC 标记为 prerelease，npm 用 `next`；稳定版用 `latest`。若精确 npm
 
 ## v0.9.4 鸿蒙开发预览附件
 
-仅主项目正式标签 `v0.9.4` 附带 `dsh-remote-harmonyos-0.6.27-rc.1-unsigned.hap`。附件来自本地 DevEco release 构建，独立版本 `0.6.27-rc.1`（6270）。CI 只核验和分发这份未签名 HAP。普通真机不能直接安装，开发者可参考[自构建与签名](harmonyos-self-build.md)。
+仅主项目正式标签 `v0.9.4` 附带 `dsh-remote-harmonyos-0.6.27-rc.2-unsigned.hap`。附件来自本地 DevEco release 构建，独立版本 `0.6.27-rc.2`（6271）。CI 只核验和分发这份未签名 HAP。普通真机不能直接安装，开发者可参考[自构建与签名](harmonyos-self-build.md)。
 
 1. 用 `scripts/check-harmonyos-hap.ps1 -AllowUnsigned` 核对签名状态为 `unsigned`、包名、版本和 API。已验收产物的 SHA-256 固定在 `scripts/harmonyos-preview.mjs`。重构建的文件即使同版也需重新核验。
-2. 在发布工作树把已核验文件放到 `release-assets/v0.9.4/dsh-remote-harmonyos-0.6.27-rc.1-unsigned.hap`。将此文件列入发布前的完整变更清单，获准后随正式发布提交进标签。不要带入开发者证书、APP 或其他构建目录。
+2. 在发布工作树把已核验文件放到 `release-assets/v0.9.4/dsh-remote-harmonyos-0.6.27-rc.2-unsigned.hap`。将此文件列入发布前的完整变更清单，获准后随正式发布提交进标签。不要带入开发者证书、APP 或其他构建目录。
 3. 本地正式发布在改版本前检查附件，CI 在独立仓库同步前复核。缺文件或摘要不符均停止。核对 GitHub 与 Gitee 的附件、Release 说明和 `SHA256SUMS.txt`。其他标签不带此附件。
 4. 不将预览包写入 `public/update.json` 的 `harmonyos` 对象，也不打入 npm 插件。发布签名版按鸿蒙独立版本和分发渠道另行处理。
 

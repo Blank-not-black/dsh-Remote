@@ -10,7 +10,7 @@
 
 ### 0.9.4 附带的开发预览包
 
-`dsh-remote-harmonyos-0.6.27-rc.1-unsigned.hap` 来自 `harmonyos-next/`，适用于开发模拟器。包名与旧版相同，建议用空白模拟器体验，避免覆盖已有数据。普通真机需要匹配应用身份与设备的签名。预览附件不参与应用内更新。详见[发布流程](release.md)。
+`dsh-remote-harmonyos-0.6.27-rc.2-unsigned.hap` 来自 `harmonyos-next/`，适用于开发模拟器。包名与旧版相同，建议用空白模拟器体验，避免覆盖已有数据。普通真机需要匹配应用身份与设备的签名。预览附件不参与应用内更新。详见[发布流程](release.md)。
 
 ## 准备环境
 
