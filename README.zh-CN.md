@@ -111,7 +111,7 @@ dsh plugin --profile web list --depth 0
 
 鸿蒙重写版为 **0.6.27-rc.2**（6271），旧工程为 **0.6.26**，版本独立于 Android 和 Web。预览版修复了输入法遮挡发送按钮的问题，已在 HarmonyOS 7 模拟器上验证。华为邀请测试通过独立渠道更新。
 
-Windows Desktop 启动/重启属实验能力，需要经过验证的实例与启动配置；网关必须在线。管理页可选择「登录后自动运行网关」（默认关闭，仅 Windows），使未打开 DSH 时仍能连接已配置的中转；不注册系统服务，需完成 Windows 登录。后台、恢复与文件授权边界见[配置参考](docs/configuration.md)。
+Windows Desktop 启动/重启属实验能力，需要经过验证的实例与启动配置；网关必须在线。管理页可选择「登录后自动运行网关」（默认关闭，支持 Windows 和使用用户级 systemd 的 Linux），使未打开 DSH 时仍能连接已配置的中转。后台、恢复与文件授权边界见[配置参考](docs/configuration.md)。
 
 ## 文档与开发
 

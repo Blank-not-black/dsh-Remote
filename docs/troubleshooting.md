@@ -53,7 +53,7 @@ Linux 另可用 `ss -ltnp` 查看监听归属。自定义端口、上游和账�
 
 插件网关可能由 transient systemd 单元或 detached 进程启动，固定 `systemctl --user restart dsh-remote-gateway.service` 不是通用方法。优先使用插件面板的启停操作，或按实际方式重启 DSH。手动处理前核对 PID、路径和监听归属，禁止用 `pkill -f` 批量结束。
 
-Windows Desktop 重启会关闭并重开应用，可能中断任务；控制仅适用于能验证当前实例身份的配置。若需要未打开 DSH 时通过公网启动，可先在管理页选择「登录后自动运行网关」，并配置中转和有效 DSH 启动信息；默认不会开启，Windows 登录前不会运行。自启异常可刷新状态、修复缺失文件，并检查 `~/.dsh-remote/autostart/startup-error.log`。正常退出、网络故障与真正崩溃分开处理。崩溃恢复记录可用于排查，不能承诺电脑关机后仍能自愈。
+Windows Desktop 重启会关闭并重开应用，可能中断任务；控制仅适用于能验证当前实例身份的配置。若需要未打开 DSH 时通过公网启动，可先在管理页选择「登录后自动运行网关」，并配置中转和有效 DSH 启动信息；默认不会开启，Windows 登录前不会运行。自启异常可刷新状态、修复缺失文件。Windows 可检查 `~/.dsh-remote/autostart/startup-error.log`。Linux 可用 `systemctl --user is-enabled dsh-remote-login.service` 检查持久登记，下次用户管理器启动后用 `systemctl --user status dsh-remote-login.service` 查看运行状态。正常退出、网络故障与真正崩溃分开处理。崩溃恢复记录可用于排查，不能承诺电脑关机后仍能自愈。
 
 本地 tgz 安装遇到旧 lock 引用或 `EPERM`，核对 profile 和占用进程；使用 pnpm 安装本地替换包前需按主机流程先 remove 旧插件再 add。不要对正在运行的真实安装目录盲目替换。当天发布包被 `minimumReleaseAge` 阻止时，核对实际 profile 的 `pnpm-workspace.yaml`。
 

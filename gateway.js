@@ -41,6 +41,46 @@ const zlib = require('node:zlib')
 const { pipeline } = require('node:stream')
 const { pipeline: pipelineAsync, finished } = require('node:stream/promises')
 
+// BEGIN LINUX LOGIN VALIDATION
+function validateLinuxLogin(config, dir, home, packaged, runtime, entry) {
+  const { bundle, executable, args, env } = config
+  const target = path.join(bundle, packaged ? 'gateway.exe' : 'gateway.cjs')
+  if (config.version !== 1 || !path.isAbsolute(home) || dir !== path.join(home, '.dsh-remote', 'autostart') ||
+      path.dirname(bundle) !== dir || !/^bundle-[a-f0-9]{16}$/.test(path.basename(bundle)) ||
+      !fs.lstatSync(bundle).isDirectory() || !fs.lstatSync(target).isFile() ||
+      !path.isAbsolute(executable) || !fs.statSync(executable).isFile() ||
+      (runtime && fs.realpathSync(executable) !== fs.realpathSync(runtime)) || (entry && target !== entry) ||
+      !Array.isArray(args) || args.at(-1) !== '--supervise' ||
+      (packaged ? executable !== target || args.length !== 1 :
+        args.length !== 2 || args[0] !== target || !fs.statSync(path.join(bundle, 'public', 'admin.html')).isFile()))
+    throw Error('invalid login entry')
+  if (!env || typeof env !== 'object' || Array.isArray(env) ||
+      Object.entries(env).some(([key, value]) => typeof value !== 'string' || value.includes('\0') ||
+        /^(NODE_OPTIONS|NODE_CHANNEL_FD|NODE_CHANNEL_SERIALIZATION_MODE|DSH_REMOTE_SUPERVIS.*)$/.test(key)) ||
+      env.HOME !== home || env.USERPROFILE !== home || !path.isAbsolute(env.XDG_CONFIG_HOME) ||
+      !env.HOST?.trim() || /\s/.test(env.HOST) || !/^[1-9]\d{0,4}$/.test(env.PORT) || Number(env.PORT) > 65535 ||
+      !['http:', 'https:'].includes(new URL(env.DSH_UPSTREAM).protocol))
+    throw Error('invalid login environment')
+}
+// END LINUX LOGIN VALIDATION
+
+// The login supervisor must restore its private environment before reading
+// any gateway settings. Workers inherit it and never reload a newer bundle.
+const linuxLogin = process.platform === 'linux' && process.argv.includes('--login-config')
+if (linuxLogin) {
+  const bundle = path.dirname(process.pkg ? process.execPath : __filename)
+  try {
+    if (!process.argv.includes('--supervise')) throw Error('invalid login arguments')
+    const config = JSON.parse(fs.readFileSync(path.join(bundle, '..', 'launch.json'), 'utf8'))
+    validateLinuxLogin(config, path.dirname(bundle), config.env.HOME, !!process.pkg, process.execPath, process.pkg ? process.execPath : __filename)
+    Object.assign(process.env, config.env)
+    process.argv.splice(process.argv.indexOf('--login-config'), 1)
+  } catch {
+    console.error('[autostart] cannot restore launch configuration')
+    process.exit(78)
+  }
+}
+
 // BEGIN GENERATED RELAY HOST
 const embeddedRelayHost = (() => {
 const factories = {
@@ -1526,14 +1566,15 @@ for(const stream of [process.stdout,process.stderr]) {
   })
 }
 // BEGIN LOGIN AUTOSTART
-// A per-user Windows login entry. No registration happens until the admin opts in.
+// A per-user login entry. No registration happens until the admin opts in.
 function createLoginAutostart(options) {
   const { home, platform, executable, script, packaged, electron, sourceDir, env, port, host, upstream, run } = options
   // The upstream can change while the gateway stays alive (DSH restarts on a new port),
   // so allow the caller to pass a getter and always persist the current origin.
   const upstreamOrigin = () => String(typeof upstream === 'function' ? upstream() : upstream)
   const dir = path.join(home, '.dsh-remote', 'autostart')
-  const launcher = path.join(dir, 'launch.ps1'), configFile = path.join(dir, 'launch.json')
+  const linux = platform === 'linux'
+  const launcher = path.join(dir, linux ? 'launch.sh' : 'launch.ps1'), configFile = path.join(dir, 'launch.json')
   const name = 'DSHRemoteGateway'
   const quote = value => "'" + String(value).replace(/'/g, "''") + "'"
   const command = `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "${launcher}"`
@@ -1552,21 +1593,92 @@ function createLoginAutostart(options) {
     try { fs.writeFileSync(temp, value, { mode: 0o600 }); fs.renameSync(temp, file) }
     finally { try { fs.unlinkSync(temp) } catch {} }
   }
+  // Install the persistent dependency offline. Never start a second gateway
+  // or stop the current one, and leave the plugin's transient unit alone.
+  const configHome = path.isAbsolute(env.XDG_CONFIG_HOME || '') ? env.XDG_CONFIG_HOME : path.join(home, '.config')
+  const unitDir = path.join(configHome, 'systemd', 'user')
+  const unitName = 'dsh-remote-login.service'
+  const unit = path.join(unitDir, unitName)
+  const wants = path.join(unitDir, 'default.target.wants', unitName)
+  // ':' disables systemd variable substitution. Escape specifiers and C quotes.
+  const unitText = `[Unit]
+Description=DSH Remote login gateway
+
+[Service]
+Type=exec
+UMask=0077
+ExecStart=:/bin/sh ${JSON.stringify(launcher).replaceAll('%', '%%')}
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=default.target
+`
+  const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'"
+  function linuxLauncher(config) {
+    return `#!/bin/sh
+set -eu
+umask 077
+unset NODE_OPTIONS NODE_CHANNEL_FD NODE_CHANNEL_SERIALIZATION_MODE DSH_REMOTE_SUPERVISED DSH_REMOTE_SUPERVISOR_PID
+cd ${shellQuote(dir)}
+${config.env.ELECTRON_RUN_AS_NODE === '1' ? 'export ELECTRON_RUN_AS_NODE=1' : 'unset ELECTRON_RUN_AS_NODE'}
+exec ${[config.executable, ...config.args].map(shellQuote).join(' ')} --login-config
+`
+  }
+  const stat = file => fs.lstatSync(file, { throwIfNoEntry: false })
+  function linuxRegistration() {
+    if (stat(path.dirname(wants))?.isSymbolicLink() || stat(dir)?.isSymbolicLink()) return 'conflict'
+    const service = stat(unit), link = stat(wants)
+    if (service && !service.isFile()) return 'conflict'
+    const content = service && fs.readFileSync(unit, 'utf8')
+    const legacy = content === unitText.replace('StandardError=null\n', 'StandardError=null\nSuccessExitStatus=78\n')
+    if (service && content !== unitText && !legacy) return 'conflict'
+    if (link && (!link.isSymbolicLink() || path.resolve(path.dirname(wants), fs.readlinkSync(wants)) !== unit)) return 'conflict'
+    if (legacy) return link ? 'legacy' : 'legacy-off'
+    return !link ? 'off' : service ? 'on' : 'missing'
+  }
+  function setLinux(enabled) {
+    const state = linuxRegistration()
+    if (state === 'conflict') throw Object.assign(Error('发现其他启动配置'), { code: 'STARTUP_CONFLICT', status: 409 })
+    if (!enabled) {
+      if (state !== 'off' && state !== 'legacy-off') fs.unlinkSync(wants)
+      if (stat(unit)) fs.unlinkSync(unit)
+      return
+    }
+    fs.mkdirSync(path.dirname(wants), { recursive: true })
+    if (state.startsWith('legacy')) atomic(unit, unitText)
+    else if (!stat(unit)) fs.writeFileSync(unit, unitText, { flag: 'wx', mode: 0o600 })
+    if (state === 'off' || state === 'legacy-off') fs.symlinkSync('../' + unitName, wants)
+  }
   async function status() {
-    if (platform !== 'win32') return { supported: false, enabled: false, code: 'WINDOWS_ONLY', scope: 'login' }
-    const registered = await registry('get')
-    if (!registered) return { supported: true, enabled: false, scope: 'login' }
-    if (registered !== command) return { supported: true, enabled: false, code: 'STARTUP_CONFLICT', scope: 'login' }
+    let state
+    if (linux) {
+      if (!(options.systemdAvailable ?? (fs.existsSync('/run/systemd/system') && fs.existsSync('/usr/bin/systemctl'))))
+        return { supported: false, enabled: false, code: 'SYSTEMD_UNAVAILABLE', scope: 'login' }
+      state = linuxRegistration()
+      if (state === 'legacy-off') state = 'off'
+      if (state === 'missing' || state === 'legacy') return { supported: true, enabled: true, code: 'STARTUP_FILES_MISSING', scope: 'login' }
+    } else if (platform === 'win32') {
+      const registered = await registry('get')
+      state = !registered ? 'off' : registered === command ? 'on' : 'conflict'
+    } else return { supported: false, enabled: false, code: 'UNSUPPORTED_PLATFORM', scope: 'login' }
+    if (state === 'off') return { supported: true, enabled: false, scope: 'login' }
+    if (state === 'conflict') return { supported: true, enabled: false, code: 'STARTUP_CONFLICT', scope: 'login' }
     try {
       const config = JSON.parse(fs.readFileSync(configFile, 'utf8'))
+      if (linux) {
+        validateLinuxLogin(config, dir, home, config.args?.length === 1)
+        if (fs.readFileSync(launcher, 'utf8') !== linuxLauncher(config)) throw Error('missing')
+      }
       if (![launcher, config.executable, ...config.args.filter(arg => arg !== '--supervise')].every(file => fs.existsSync(file))) throw Error('missing')
       return { supported: true, enabled: true, scope: 'login', port: Number(config.env.PORT) }
     } catch { return { supported: true, enabled: true, code: 'STARTUP_FILES_MISSING', scope: 'login' } }
   }
   function prepare() {
-    if (command.length > 260 || /["\r\n]/.test(launcher)) throw Object.assign(Error('登录启动路径过长或含不支持的字符'), { code: 'STARTUP_PATH_INVALID' })
+    if (!linux && (command.length > 260 || /["\r\n]/.test(launcher))) throw Object.assign(Error('登录启动路径过长或含不支持的字符'), { code: 'STARTUP_PATH_INVALID' })
     if (!fs.existsSync(executable)) throw Object.assign(Error('网关运行时不存在'), { code: 'STARTUP_RUNTIME_MISSING' })
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    if (linux) fs.chmodSync(dir, 0o700)
     // Keep an independent bundle: pnpm may remove the old plugin during upgrades.
     let previous = null
     try { previous = JSON.parse(fs.readFileSync(configFile, 'utf8')) } catch {}
@@ -1577,6 +1689,9 @@ function createLoginAutostart(options) {
     }
     const fingerprint = digest.digest('hex')
     let bundle = previous?.fingerprint === fingerprint ? previous.bundle : null
+    if (linux && bundle) {
+      try { validateLinuxLogin(previous, dir, home, packaged) } catch { bundle = null }
+    }
     if (!bundle || path.dirname(bundle) !== dir || !fs.existsSync(path.join(bundle, packaged ? 'gateway.exe' : 'gateway.cjs'))
         || (!packaged && !fs.existsSync(path.join(bundle, 'public', 'admin.html')))) {
       bundle = path.join(dir, 'bundle-' + crypto.randomBytes(8).toString('hex'))
@@ -1595,11 +1710,15 @@ function createLoginAutostart(options) {
       if ((key.startsWith('DSH_REMOTE_') || /^(HOME|USERPROFILE|DSH_HOME|TOKEN|TOKEN_FILE|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|http_proxy|https_proxy|all_proxy|no_proxy|UPDATE_CHECK_URL|UPDATE_PROXY)$/.test(key)) && !/^DSH_REMOTE_SUPERVIS/.test(key)) savedEnv[key] = value
     }
     Object.assign(savedEnv, { HOME: home, USERPROFILE: home, PORT: String(port), HOST: host, DSH_UPSTREAM: upstreamOrigin() })
+    if (linux) savedEnv.XDG_CONFIG_HOME = configHome
     if (electron && !packaged) savedEnv.ELECTRON_RUN_AS_NODE = '1'
     const config = { version: 1, fingerprint, bundle, executable: packaged ? path.join(bundle, 'gateway.exe') : executable,
       args: packaged ? ['--supervise'] : [path.join(bundle, 'gateway.cjs'), '--supervise'], env: savedEnv }
     // No credentials or user-controlled shell expressions in the registry command.
-    atomic(launcher, `\ufeff$ErrorActionPreference = 'Stop'\ntry {\n  $c = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'launch.json') -Raw -Encoding UTF8 | ConvertFrom-Json\n  foreach ($p in $c.env.PSObject.Properties) { [Environment]::SetEnvironmentVariable($p.Name, [string]$p.Value, 'Process') }\n  Remove-Item Env:NODE_OPTIONS,Env:NODE_CHANNEL_FD,Env:NODE_CHANNEL_SERIALIZATION_MODE,Env:DSH_REMOTE_SUPERVISED,Env:DSH_REMOTE_SUPERVISOR_PID -ErrorAction SilentlyContinue\n  Set-Location -LiteralPath $PSScriptRoot\n  [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n  $PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'\n  $ErrorActionPreference = 'Continue'\n  & $c.executable @($c.args) *>> (Join-Path $PSScriptRoot 'gateway.log')\n  exit $LASTEXITCODE\n} catch {\n  Add-Content -LiteralPath (Join-Path $PSScriptRoot 'startup-error.log') -Value ((Get-Date -Format o) + ' STARTUP_FAILED')\n  exit 1\n}\n`)
+    if (linux) {
+      validateLinuxLogin(config, dir, home, packaged)
+      atomic(launcher, linuxLauncher(config))
+    } else atomic(launcher, `\ufeff$ErrorActionPreference = 'Stop'\ntry {\n  $c = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'launch.json') -Raw -Encoding UTF8 | ConvertFrom-Json\n  foreach ($p in $c.env.PSObject.Properties) { [Environment]::SetEnvironmentVariable($p.Name, [string]$p.Value, 'Process') }\n  Remove-Item Env:NODE_OPTIONS,Env:NODE_CHANNEL_FD,Env:NODE_CHANNEL_SERIALIZATION_MODE,Env:DSH_REMOTE_SUPERVISED,Env:DSH_REMOTE_SUPERVISOR_PID -ErrorAction SilentlyContinue\n  Set-Location -LiteralPath $PSScriptRoot\n  [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n  $PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'\n  $ErrorActionPreference = 'Continue'\n  & $c.executable @($c.args) *>> (Join-Path $PSScriptRoot 'gateway.log')\n  exit $LASTEXITCODE\n} catch {\n  Add-Content -LiteralPath (Join-Path $PSScriptRoot 'startup-error.log') -Value ((Get-Date -Format o) + ' STARTUP_FAILED')\n  exit 1\n}\n`)
     atomic(configFile, JSON.stringify(config, null, 2) + '\n')
     // Keep the previous bundle for rollback and never delete a running bundle.
     for (const entry of fs.readdirSync(dir)) {
@@ -1624,9 +1743,12 @@ function createLoginAutostart(options) {
     busy = true
     try {
       const before = await status()
-      if (!before.supported) throw Object.assign(Error('当前仅支持 Windows 登录自启'), { code: before.code, status: 409 })
+      if (!before.supported) throw Object.assign(Error('登录自启需要 Windows 或使用 systemd 的 Linux'), { code: before.code, status: 409 })
       if (before.code === 'STARTUP_CONFLICT') throw Object.assign(Error('发现其他启动配置，请先在本机检查'), { code: before.code, status: 409 })
-      if (enabled) { prepare(); await registry('set', command) } else await registry('remove')
+      if (enabled) prepare()
+      if (linux) setLinux(enabled)
+      else if (enabled) await registry('set', command)
+      else await registry('remove')
       const after = await status()
       if (after.enabled !== enabled || after.code) throw Object.assign(Error('登录自启设置校验失败'), { code: 'STARTUP_VERIFY_FAILED' })
       return after
@@ -1634,9 +1756,9 @@ function createLoginAutostart(options) {
   }
   // Refresh only an existing opt-in, e.g. after plugin updates or a port change.
   async function refresh() {
-    if (platform !== 'win32' || busy || !fs.existsSync(configFile)) return
+    if ((!linux && platform !== 'win32') || busy || !fs.existsSync(configFile)) return
     busy = true
-    try { if ((await registry('get')) === command) prepare() } finally { busy = false }
+    try { if (linux ? linuxRegistration() === 'on' : (await registry('get')) === command) prepare() } finally { busy = false }
   }
   return { status, change, refresh }
 }
@@ -1763,7 +1885,16 @@ async function runGatewaySupervisor() {
     finally{try{fs.unlinkSync(temporary)}catch{}}
     if(recovered){console.error('[recovery] reclaimed stale supervisor lease');recordCrash('gateway','lease-recovered',{code:recovered})}
   } catch(error){
-    const conflict=error.code==='EADDRINUSE'||error.code==='SUPERVISOR_ALREADY_RUNNING'
+    let conflict=error.code==='SUPERVISOR_ALREADY_RUNNING'||(!linuxLogin && error.code==='EADDRINUSE')
+    if(linuxLogin && !lock && error.code==='EADDRINUSE'){
+      // An occupied endpoint alone does not identify its owner. Fail closed
+      // on missing, stale or unreadable leases and identity lookup errors.
+      try{
+        const owner=JSON.parse(fs.readFileSync(lease,'utf8'))
+        conflict=await legacyGatewaySupervisorAlive(owner,fs.statSync(lease).mtimeMs)
+      }catch{}
+    }
+    if(linuxLogin && conflict){lock?.close();process.exit(0);return}
     recordCrash('gateway',conflict?'lease-conflict':'lease-failed',{exitCode:78,code:conflict?'SUPERVISOR_ALREADY_RUNNING':CRASH_CODES.has(error.code)?error.code:'INTERNAL_ERROR'})
     console.error(conflict?'[recovery] supervisor already running':'[recovery] cannot acquire supervisor lease ('+(CRASH_CODES.has(error.code)?error.code:'INTERNAL_ERROR')+')')
     lock?.close();process.exit(78);return
