@@ -124,6 +124,45 @@ test('wrong proof, wrong peer, expired challenge, rate limit and write failure n
   assert.throws(() => failing.service.pair('127.0.0.1', attempt.finish), { code: 'DEVICE_KEY_WRITE_FAILED' })
 })
 
+test('private rediscovery answers only a fresh proof and never opens public pairing', async t => {
+  const id = 'a'.repeat(32)
+  let now = Date.now()
+  const { service, discoveryPort, issued } = await fixture(t, { hostId: () => id, clock: () => now })
+  t.after(() => service.shutdown())
+  assert.equal(await service.enableRoutes(), true)
+  assert.equal(service.status().enabled, false)
+  const socket = dgram.createSocket('udp4')
+  await new Promise(resolve => socket.bind(0, '127.0.0.1', resolve))
+  t.after(() => socket.close())
+  async function query(input, wait = 140) {
+    const message = Buffer.from(JSON.stringify({ version: 1, padding: ' '.repeat(180), ...input }))
+    return new Promise(resolve => {
+      const end = response => { clearTimeout(timer); socket.off('message', receive); resolve(response) }
+      const receive = data => end(JSON.parse(data.toString()))
+      const timer = setTimeout(() => end(null), wait)
+      socket.once('message', receive)
+      socket.send(message, discoveryPort, '127.0.0.1')
+    })
+  }
+  const request = nonce => ({ type: 'dsh-remote-rediscover', nonce,
+    proof: crypto.createHmac('sha256', id).update('dsh-rediscover-v1\n' + nonce).digest('hex') })
+  const nonce = 'c'.repeat(32)
+  assert.equal(await query({ type: 'dsh-remote-discover', nonce }), null)
+  assert.equal(await query({ ...request(nonce), proof: 'b'.repeat(64) }), null)
+  assert.deepEqual(await query(request(nonce), 1500), { type: 'dsh-remote-route', nonce, port: 8787, version: 1 })
+  now += 600
+  assert.equal(await query(request(nonce)), null)
+  assert.equal(issued.length, 0)
+  await service.open()
+  assert.equal((await discover(discoveryPort)).name, 'Test computer')
+  service.close()
+  assert.equal(service.status().enabled, false)
+  assert.equal(await query({ type: 'dsh-remote-discover', nonce }), null)
+  assert.equal((await query(request('d'.repeat(32)), 1500)).port, 8787)
+  const local = await fixture(t, { host: '127.0.0.1', hostId: () => id })
+  assert.equal(await local.service.enableRoutes(), false)
+})
+
 test('discovery requires independent keys and an externally reachable listener', async t => {
   const disabled = await fixture(t, { deviceMode: () => false })
   await assert.rejects(disabled.service.open(), { code: 'DEVICE_KEYS_REQUIRED' })

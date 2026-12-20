@@ -26,7 +26,7 @@ For task-based instructions and AI-assisted diagnosis, use the [operation and tr
 
 The detailed guides are currently in Chinese. This page and the plugin README provide an English overview and installation path.
 
-[Version 0.9.4](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.4) adds multi-address pairing, offline KaTeX rendering, and model selection for DSH 0.3. Android can resume installation of an update it has already downloaded. With an updated gateway and relay, the basic plan supports uploads and downloads of up to 10 MB per file within the shared quota. See [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest) for current downloads.
+**Version 0.9.5** adds a computer use panel on mobile. See which app the agent is using, review permissions and request a screenshot of the authorized window over LAN or relay. Live preview is off by default and requires a direct LAN connection. Pinch to zoom and drag to pan images. [Latest downloads](https://github.com/Blank-not-black/dsh-Remote/releases/latest).
 
 ## Ask DSH to help you install and connect
 

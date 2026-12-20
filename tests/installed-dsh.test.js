@@ -126,6 +126,17 @@ export async function apply(ctx) {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==', 'base64')
   const attachment = await ctx.get('attachments').saveImage({ data: png, mediaType: 'image/png' })
   parent.append('user/message', { id: 'fixture-image', role: 'user', source: { kind: 'user' }, content: [{ type: 'image', attachment }] }, { surfaceOp: 'append' })
+  if (${releasedAtLeast([0, 3, 0])}) {
+    const cua = await createSession('compat-cua', { cwd: ${JSON.stringify(home)} })
+    cua.append('turn/start', { turn: 0 })
+    cua.append('tool/call', { turn: 0, step: 0, name: 'cua_run_code', callId: 'fixture-cua', arguments: { description: 'Fixture window' } })
+    cua.append('tool/result', { turn: 0, step: 0, message: {
+      id: 'cua-image', role: 'tool', source: { kind: 'tool', callId: 'fixture-cua' },
+      toolCallId: 'fixture-cua', content: [{ type: 'image', attachment }], isError: false,
+    } }, { surfaceOp: 'append' })
+    cua.append('turn/end', { turn: 0, reason: { kind: 'completed' } })
+    await ctx.sessions.flush(cua)
+  }
   const child = await createSession('compat-child', { cwd: ${JSON.stringify(home)}, parentSession: parent.id, origin: 'subagent' })
   child.append('subagent/descriptor', { version: 3, mode: 'one-shot', provider: 'compat-fixture', label: 'Fixture child' })
   parent.append('subagent/catalog', { version: 0, childId: child.id, childCreatedAt: child.header.createdAt, mode: 'one-shot', label: 'Fixture child' })
@@ -244,6 +255,13 @@ export async function apply(ctx) {
     assert.equal(landing.origin, new URL(url).origin)
     assert.equal(landing.hash, '#dsh-remote-connect')
     assert.ok(landing.searchParams.get('token'))
+    const phoneSettings = new URL('/remote/admin/api/phone-settings', url)
+    const phoneHeaders = { 'x-dsh-remote-client': 'settings', 'content-type': 'application/json' }
+    // Exercise actual Host authentication without touching any gateway.
+    const settings = headers => fetch(phoneSettings, { method: 'POST', headers, body: '{"action":"unknown"}' })
+    assert.equal((await settings(phoneHeaders)).status, 401)
+    assert.equal((await settings({ ...phoneHeaders, cookie, origin: 'https://untrusted.invalid' })).status, 403)
+    assert.equal((await settings({ ...phoneHeaders, cookie })).status, 400)
   }
   for (const asset of ['genui.js', 'genui.css', 'md.js', 'subagents.js', 'subagents.css', 'turn-results.js', 'teams.js', 'announcement-forms.js', 'host-queue.js', 'host-schedule.js', 'host-state.css']) {
     const served = await fetch(new URL('/remote/' + asset, url), { headers: { cookie } })
@@ -640,6 +658,30 @@ export async function apply(ctx) {
   assert.equal(nativeCatalog.result?.ok, true)
   assert.ok(Array.isArray(models.groups))
   assert.deepEqual(models.groups, nativeCatalog.result.value.groups, 'Remote preserves the native catalog, including an unconfigured empty profile')
+  if (releasedAtLeast([0, 3, 0])) {
+    // RC3 limits tools in the chat preset. Carry the host's choices and
+    // descriptions through without inferring them from the installed plugins.
+    const presets = await rpc('agentPresets.list')
+    const native = await fetch(new URL('/api/agentPresets/list', url), { method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId: 'native-presets', method: 'agentPresets/list', payload: { args: {} } }) })
+    const response = await native.json()
+    assert.equal(response.result?.ok, true)
+    assert.ok(Array.isArray(presets.presets))
+    assert.deepEqual(presets.presets, response.result.value.presets)
+    const available = presets.presets.filter(row => !row.broken)
+    const chat = available.find(row => row.id === 'chat')
+    if (chat) {
+      const session = await rpc('session.create', { cwd: home, agentPreset: chat.id })
+      assert.ok(session.sessionId)
+      const history = await rpc('session.history', { sessionId: session.sessionId, maxMessages: 5 })
+      assert.ok(Array.isArray(history.events))
+      t.diagnostic('Verified explicit chat creation and history without invoking tools or a model')
+    }
+    const permissions = await rpc('permissionPresets.catalog')
+    assert.ok(Array.isArray(permissions.options) && Array.isArray(permissions.defaultOptions))
+    t.diagnostic('Host agent preset catalog matches Remote (' + available.length + ' available), permission catalog readable')
+  }
   const teamsWorkspace = (await rpc('workspace.create', { path: home })).workspace
   assert.ok(teamsWorkspace.workspaceId)
   for (const [key, route] of [['DSH_TEST_COST_ROOT', '/remote/api/insights/cost'], ['DSH_TEST_COST_ROOT', '/remote/api/insights/peak-reminders'], ['DSH_TEST_SKILLS_ROOT', '/remote/api/skills/list'], ['DSH_TEST_TASKBOARD_ROOT', '/remote/api/task-board?workspaceId=' + encodeURIComponent(teamsWorkspace.workspaceId)]]) {
@@ -831,6 +873,17 @@ export async function apply(ctx) {
       assert.equal(wrongSession.result?.error?.code, 'session/attachment-not-in-history')
       assert.equal((await imageRequest(headers, 'compat-parent', '/api/session/attachment')).status, 404)
     }
+    if (releasedAtLeast([0,3,0])) await t.test('CUA fixture: actual Host history and scoped screenshot through Remote', async () => {
+      const history = await rpc('session.history',{sessionId:'compat-cua', maxMessages:60})
+      const card = require('../public/cua.js').latest(history.events)
+      assert.equal(card?.description, 'Fixture window')
+      assert.equal(card?.image?.attachmentId, attachment.attachmentId)
+      assert.equal(card.ended,true)
+      assert.ok((await (await imageRequest(remoteHeaders,'compat-cua')).json()).result?.value?.data)
+      const preview = await fetch(base+'/remote/api/cua-preview?sessionId=compat-cua&live=1',{headers:remoteHeaders})
+      assert.equal(preview.status,200)
+      assert.deepEqual(await preview.json(),{available:false,active:false})
+    })
     await verifyImages(remoteHeaders)
     assert.equal((await imageRequest({ 'content-type': 'application/json' }, 'compat-parent')).status, 401)
     const admin = (action, body) => fetch(base + '/admin/api/device-keys/' + action, {
@@ -840,6 +893,14 @@ export async function apply(ctx) {
     assert.ok(device.entry?.token)
     assert.equal((await admin('mode', { enabled: true })).status, 200)
     await verifyImages({ ...remoteHeaders, authorization: 'Bearer ' + device.entry.token })
+    const readOnly = await fetch(base + '/remote/api/cua-preview?sessionId=compat-cua&live=1',
+      {headers:{ ...remoteHeaders, authorization: 'Bearer ' + device.entry.token }})
+    assert.equal(readOnly.status,403)
+    const single = base+'/remote/api/cua-snapshot?sessionId=compat-cua'
+    assert.equal((await fetch(single,{method:'POST',headers:{...remoteHeaders,authorization:'Bearer '+device.entry.token}})).status,403)
+    const idle = await fetch(single,{method:'POST',headers:{...remoteHeaders,'x-forwarded-for':'203.0.113.11'}})
+    assert.equal(idle.status,200)
+    assert.deepEqual(await idle.json(),{code:'unavailable'})
     t.diagnostic('Verified session-scoped historical images in real DSH with master and device credentials')
   }
   if (harmonyPush) await t.test('real DSH approval and question produce generic mock pushes and accept responses through Remote', async () => {

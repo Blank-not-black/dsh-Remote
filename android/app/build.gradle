@@ -8,7 +8,19 @@ def dshAndroidVersion = new groovy.json.JsonSlurper().parseText(providers.exec {
     commandLine 'node', 'scripts/android-version.mjs', dshPkg.version, dshPkg.androidVersionCode.toString()
 }.standardOutput.asText.get())
 
+// Package only the applicant view. The API stays on the fixed HTTPS origin.
+def relayAssets = layout.buildDirectory.dir('generated/relayAssets')
+def bundleRelayApplicant = tasks.register('bundleRelayApplicant', Sync) {
+    from('../../relay/sponsor') {
+        include 'index.html', 'style.css', 'portal.js'
+        into 'relay-service'
+    }
+    into relayAssets
+}
+preBuild.dependsOn(bundleRelayApplicant)
+
 android {
+    sourceSets.main.assets.srcDir relayAssets
     namespace = "com.dshremote.app"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {

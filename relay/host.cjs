@@ -2,7 +2,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
-const { RelayClient, enroll } = require('./client.cjs')
+const { RelayClient, enroll, postRelay } = require('./client.cjs')
 const { fault } = require('./registry.cjs')
 const { loadIdentity, HOSTNAME } = require('./e2ee-identity.cjs')
 const { createPairing } = require('./e2ee-channel.cjs')
@@ -181,6 +181,25 @@ class RelayHost {
       }
       return this.deviceStatus()
     } finally {this.busy=false}
+  }
+  async billingAccess() {
+    const config = this.config
+    if (!config || !fs.existsSync(this.keyFile)) throw fault('HOST_NOT_CONFIGURED', 409)
+    if (this.busy || this.billingBusy) throw fault('RELAY_OPERATION_BUSY', 409)
+    if (config.tunnelOrigin !== this.origin) throw fault('RELAY_SERVER_MISMATCH', 409)
+    const { grantId } = config
+    if (!/^[a-f0-9]{16}$/.test(grantId)) throw fault('HOST_NOT_CONFIGURED', 409)
+    this.billingBusy = true
+    try {
+      const { nonce } = await postRelay(this.origin, '/sponsor/api/host/challenge', { grantId }, this.ca)
+      if (typeof nonce !== 'string' || !/^[a-zA-Z0-9_-]{43}$/.test(nonce)) throw fault('INVALID_SERVER_RESPONSE', 502)
+      const proof = Buffer.from(JSON.stringify(['dsh-host-billing-v1', grantId, nonce]))
+      const signature = crypto.sign(null, proof, fs.readFileSync(this.keyFile)).toString('base64url')
+      const result = await postRelay(this.origin, '/sponsor/api/host/access', { grantId, nonce, signature }, this.ca)
+      if (this.config?.grantId !== grantId || this.config?.fingerprint !== config.fingerprint || this.busy) throw fault('RELAY_OPERATION_BUSY', 409)
+      if (!/^R[A-F0-9]{16}$/.test(result?.id) || !/^hr1\.[A-Za-z0-9_-]{43}$/.test(result?.token)) throw fault('INVALID_SERVER_RESPONSE', 502)
+      return { id: result.id, token: result.token }
+    } finally { this.billingBusy = false }
   }
   async change(action, key, activationId) {
     if (this.busy) throw fault('RELAY_OPERATION_BUSY', 409)

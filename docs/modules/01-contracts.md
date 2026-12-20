@@ -36,11 +36,32 @@ dshremote://pair?token=<token>&server=<url-1>&server=<url-2>...
 
 - `token` 是访问凭证，必须 URL 编码。
 - `server` 可以重复；每个值是一个 `http://` 或 `https://` 网关地址。
-- 管理页和插件快捷配对共用地址选择逻辑，合并 `lanIPs`、`DSH_REMOTE_ADVERTISE_HOSTS` 暴露的地址和按主机保存的手动地址，去重后写入全部已启用地址；默认将 IPv4 链路本地地址（169.254.0.0/16）排在其他候选之后，同组保留原顺序。快捷配对手选地址时将其放在首位，其余已启用地址仍保留。管理页没有可用地址时使用 `host`/页面主机回退。
+- 管理页和插件快捷配对共用地址选择逻辑，合并 `lanIPs`、`DSH_REMOTE_ADVERTISE_HOSTS` 暴露的地址和按主机保存的手动地址，去重后写入全部已启用地址。IPv4 链路本地地址（169.254.0.0/16）排在其他候选之后，同组保留原顺序。下载和网页版选址不影响连接码。
 - App 使用 `URLSearchParams.getAll('server')` 读取全部地址，去重后保存到服务器列表；二维码中的 token 会绑定到每个导入地址。
 - 第一个地址作为本次扫码后的当前连接，其他地址作为备用地址。
 - 旧二维码只有一个 `server` 参数，必须继续可用。
 - 不能把 token 放入普通日志、公告、测试记录或公开截图。
+
+### 设置页扫码回执（0.9.5-rc.7）
+
+网关声明 `capabilities.pairingSession = 1` 时，设置页在配对码里带上可选的 `pairSession`（16 字节随机数，32 位小写十六进制）。手机在已认证的 `host.describe` 请求外层回传它。网关在转发前删除该字段，管理页最多两分钟可看到回执。它只用于匹配这次扫码，不参与鉴权。旧码和旧客户端仍可连接。
+
+独立设备密钥模式下，管理端用主令牌调用 `POST /admin/api/device-keys/reserve`，传入 `{session,id?}`。同一会话的重绘复用密钥，不延长两分钟期限。网关在内存中最多保留 12 份预留。探测地址不会激活密钥，首次实际认证成功才持久化。客户端可用回执或本次预留密钥对应的在线设备确认配对完成。共享模式无需预留。
+
+### 已配对主机的地址刷新
+
+可选参数 `hostId` 是网关持久保存的随机 32 位小写十六进制标识，`localName` 是局域网主机名提示。重复的 `exclude` 记录禁用的 IPv4 地址。只有管理状态和配对探测会提供标识，公开存活检查只声明 `capabilities.pairingAddresses = 1`。
+
+客户端请求 `GET /health?probe=addresses`，使用 `Authorization: DSH-Addresses <nonce>.<proof>`。nonce 为 16 个随机字节的十六进制编码。双方用当前访问令牌作为 HMAC-SHA256 密钥，对下列数组的 JSON.stringify UTF-8 字节计算小写十六进制摘要。
+
+- 请求签名使用 `["dsh-addresses-v1","request",nonce]`。独立设备密钥模式只接受有效的设备密钥。进程内拒绝最近 2048 个已验证 nonce 重放。
+- 响应包含 `result = [hostId,port,ips,localName,peer]` 和 `proof`。响应签名使用 `["dsh-addresses-v1","reply",nonce,result]`。`peer` 是接收连接的本机 IP，中转请求留空。
+
+Android 先尝试当前地址，失效时可查找已配对主机，并尝试已有备用地址和 `.local` 主机名。新发现的私网、共享地址段和链路本地 IPv4 必须通过同一主机、签名、端口、地址列表和接收 IP 校验。探测不跟随重定向，也不附带 Bearer 凭据。切换主机、改令牌、删除地址或进入后台都会使迟到的结果失效。关闭自动选址时不会自动切换。
+
+从 0.9.5-rc.7 起，已知 `hostId` 的 Android 可在当前 Wi-Fi 下向 UDP 8788 广播 256–512 字节的 `{type:'dsh-remote-rediscover',version:1,nonce,proof,padding}`。nonce 为 32 位小写十六进制随机串。proof 以 hostId 文本的 UTF-8 字节作密钥，对 `dsh-rediscover-v1\n` 拼接 nonce 计算 HMAC-SHA256，编码为小写十六进制。网关对同一子网的本地 IPv4 请求验签、限频并去重，只返回 `{type:'dsh-remote-route',version:1,nonce,port}`。来源 IP 仅作候选，必须通过上述地址签名校验才能使用。
+
+非回环网关默认尝试开启此监听，设置 `DSH_REMOTE_REDISCOVERY=0` 后重启可关闭。该监听和下文的限时配对共用 UDP 端口。未开放限时配对时不会响应普通的搜索电脑请求。
 
 ## 4. 服务器列表与持久化
 
@@ -55,12 +76,12 @@ dshremote://pair?token=<token>&server=<url-1>&server=<url-2>...
 
 ### Android 局域网配对 v1（0.8.2-rc.1）
 
-- 默认关闭，仅主令牌可 `GET/POST /admin/api/lan`；POST `{enabled:true}` 要求独立设备密钥模式和非回环监听，返回 10 分钟有效的随机 80-bit 十六进制配对码，GET 不回读配对码。`{enabled:false}` 关闭发现并销毁挑战；重启亦失效。插件 `/remote/admin/api/lan` 经已有认证管理代理转发，不向普通手机设备开放管理能力。
+- 默认关闭，仅主令牌可 `GET/POST /admin/api/lan`；POST `{enabled:true}` 要求独立设备密钥模式和非回环监听，返回 10 分钟有效的随机 80-bit 十六进制配对码，GET 不回读配对码。`{enabled:false}` 关闭限时配对并销毁挑战；重启亦失效。插件 `/remote/admin/api/lan` 经已有认证管理代理转发，不向普通手机设备开放管理能力。
 - UDP 8788：请求 `{type:'dsh-remote-discover',version:1,nonce:<32 hex>,padding:...}`，总长 256–512 字节。回复 `{type:'dsh-remote-host',version:1,nonce,instanceId,name,port}`，不包含 code/token，回复不长于请求。Android 只搜索当前 Wi-Fi IPv4 子网，从回复包源地址构造 URL；发现结果仍是不可信候选，必须验证配对码。
 - `POST /api/lan-pair` 不要求已有 Token，只接受真实 socket 来源为私网/回环、合法 Origin 与 JSON，忽略转发头。hello 为 `{step:'hello',instanceId,nonce,clientPublic}`，clientPublic/serverPublic 均为 P-256 DER SPKI 的标准 Base64。回复 `{challengeId,serverPublic,serverProof}`。
 - transcript 是 `dsh-lan-v1`、instanceId、challengeId、nonce、clientPublic、serverPublic 以 LF 拼接，无尾 LF。配对码去空白/分隔横线后大写，其 SHA-256 为 codeKey。serverProof/clientProof 分别为 HMAC-SHA256(codeKey, `server\n`/`client\n` + transcript)，小写 hex。Android 在发送 clientProof 前验证 serverProof。
 - finish 为 `{step:'finish',challengeId,proof:<clientProof>}`；挑战绑定来源 IP，30 秒有效且一次使用（失败亦消耗）。每来源最多 12 次 hello、最多 32 个待处理挑战、最多 128 个来源；10 次错误 proof 关闭整个窗口。输入长度有界，不把错误内容或密钥写入日志。
-- AES-256-GCM 密钥为 HMAC-SHA256(codeKey, UTF-8(`key\n` + transcript + `\n`) || ECDH sharedSecret)，12-byte 随机 IV，AAD 为 transcript，16-byte tag。结果 `{iv,ciphertext,tag}` 均为标准 Base64，明文仅 `{token,deviceId}`。成功创建可撤销的独立设备密钥后关闭配对窗口。不交付管理令牌、不自动启用独立设备密钥模式，不自动重试不确定的凭据兑换。
+- AES-256-GCM 密钥为 HMAC-SHA256(codeKey, UTF-8(`key\n` + transcript + `\n`) || ECDH sharedSecret)，12-byte 随机 IV，AAD 为 transcript，16-byte tag。结果 `{iv,ciphertext,tag}` 均为标准 Base64，明文为 `{token,deviceId}`，新版可附带持久标识 `hostId` 供已配对主机刷新地址。成功创建可撤销的独立设备密钥后关闭配对窗口。不交付管理令牌、不自动启用独立设备密钥模式，不自动重试不确定的凭据兑换。
 - Android `NativeLan`：`search()`、`getState()`、`pair(hostId,code)`、`takePairResult()`、`cancel()`。hostId 必须来自当前搜索结果；成功凭据通过 take 一次消费，不进入发现状态。关闭/退后台递增 generation，晚到响应不能切换当前连接。
 - 鸿蒙重写版只实现发现段：当前 Wi-Fi 的 IPv4 子网广播上述查询，校验源地址同子网、报文长度与 nonce，列表显示名称、地址和延迟；选择结果只填入地址，仍需用户核对令牌或继续扫码，不调用 `/api/lan-pair`，也不交付任何凭据。
 
@@ -272,6 +293,13 @@ Web 轮询使用 mux/host 独立长请求（wait=25000）与 since 游标；4 �
 - 客户端：`/relay` 状态新增 `quotaPeriod: day|month`、`monthlyLimitBytes: number|null`、`fileTransfer: boolean`；旧响应缺字段仍兼容。文件限制由云端执行，界面说明不是授权依据。
 - 任务看板：原生 `taskBoard.snapshot()` 接受 schema 6/7，投影仍返回 Remote `schema:1`；不透传新增 provider 配置或电源控制，schema 8 等未知值返回 unsupported。
 - 团队：原生状态路由 404 返回 `available:false,code:endpoint-missing`，不把 404 当成卸载证据；原生 401/403 映射 host-denied。工作区成员边界不变。
+
+### 0.9.5 电脑操作预览
+
+- 手机由本轮 `tool/call` 与同一调用的 `tool/result` 关联截图。普通图片和其他工具的图片不能填充卡片。截图沿用 `session.attachment` 的会话归属校验。授权走 `user-questions/request`，响应使用原始选项，界面翻译不参与协议。
+- `GET /remote/api/cua-preview?sessionId=…` 只在网关验证过的直接私网连接上可用。网关重写桌面标记，拒绝公网、中转、转发头、只读凭据和主机地址不一致的请求。基础中转允许静态资源 `cua.js` 和单次截图，不开放实时接口。
+- `POST /remote/api/cua-snapshot?sessionId=…` 仅接受一个会话 ID。网关区分直连与公网，拒绝只读设备和附加的实时参数。插件复核原会话、窗口和授权，按次返回 PNG，不写入会话。直连冷却 1 秒，公网 5 秒。宿主接口不兼容、授权失效或超过 10 分钟时不可用。
+- 仅 `live=1` 申请或续期 1.6 秒的实时预览。每次最多取一帧，窗口选择由桌面端 DSH 的 appCast 完成。仅本机经宿主认证的渲染端通过 `POST /remote/admin/api/cua-source` 交换任务与 JPEG。手机不可传入窗口句柄、输入事件或程序。宿主没有窗口预览能力时保留截图路径。实时帧不写入会话、磁盘和图片缓存。
 
 ## 11. 未决事项
 

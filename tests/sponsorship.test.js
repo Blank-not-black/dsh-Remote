@@ -368,7 +368,7 @@ test('portal serves verified applications and authenticated review, never exposi
     readUsage: () => ({ online: true, usedBytes: 123, limitBytes: 5e9, remainingBytes: 5e9 - 123, resetsAt: Date.now() + 60000, apiKey: 'PRIVATE_USAGE_SECRET' })
   })
   const page = await raw('')
-  assert.match(await page.text(), /接收邮箱/); assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
+  assert.match(await page.text(), /联系邮箱[\s\S]+保存邮箱并查看付款码[\s\S]+微信付款后，申请仍未提交/); assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
   const draft = await begin()
   verifyEmail(store, draft)
   assert.equal((await call('api/applications/' + draft.id, null)).status, 403)
@@ -458,6 +458,8 @@ test('renewal HTTP endpoint requires the previous query credential and hides the
   const { status, body: draft } = await f.call(original.route + '/renew', original.token, {})
   assert.equal(status, 201)
   const route = 'api/applications/' + draft.id
+  assert.equal((await f.call(route + '/qr', draft.token)).body.error, 'CONTACT_REQUIRED')
+  assert.equal((await f.call(route + '/contact', draft.token, { email: 'person@example.test' })).status, 200)
   assert.equal((await f.raw(route + '/qr', draft.token)).status, 200)
   f.advance(1)
   assert.equal((await f.raw(route + '/qr', draft.token)).status, 409)
@@ -481,11 +483,61 @@ test('applications and the payment flow work at night with sending disabled', as
   const f = await httpFixture(t, { start: at('23:05'), sendMail: undefined })
   const d = await f.draft()
   assert.equal((await f.call('api/config')).body.mailEnabled, false)
+  assert.equal((await f.call('api/config')).body.contactBeforePayment, true)
+  assert.equal((await f.call(d.route + '/contact', d.token, { email: 'night@example.test' })).status, 200)
   assert.equal((await f.raw(d.route + '/qr', d.token)).status, 200)
   assert.equal((await f.send(d)).status, 503)
   assert.equal((await f.call(d.route, d.token, { ...input(), email: 'night@example.test' })).status, 200)
   assert.equal((await f.call(d.route, d.token)).body.emailVerified, false)
   assert.equal((await f.call(d.route + '/claim', d.token)).status, 409)
+})
+test('saving contact requires an editable private draft, survives restart and does not verify, submit or send', async t => {
+  const f = await httpFixture(t, { serviceOrders: true }), a = await f.draft(), other = await f.draft()
+  const contact = a.route + '/contact', qr = a.route + '/qr', email = 'first@example.test'
+  assert.equal((await f.call(contact, other.token, { email })).status, 403)
+  for (const invalid of ['', 'nope', 'a@x', 'a@b.x\r\n', ['first@example.test']]) {
+    assert.equal((await f.call(contact, a.token, { email: invalid })).body.error, 'INVALID_EMAIL')
+  }
+  assert.equal((await f.call(qr, a.token)).body.error, 'CONTACT_REQUIRED')
+  const saved = await f.call(contact, a.token, { email: 'First@example.test', emailVerified: true, status: 'submitted' })
+  assert.deepEqual(saved.body, { id: a.id, status: 'draft', contactSaved: true })
+  assert.equal(saved.headers.get('access-control-allow-origin'), null)
+  assert.equal((await f.raw(qr, other.token)).status, 403)
+  assert.equal((await f.raw(qr, a.token)).status, 200)
+  const reopened = new Sponsorship({ file: f.file, adminToken: ADMIN, serviceOrders: true, now: f.now })
+  const draft = reopened.status(a.id, a.token)
+  assert.equal(draft.status, 'draft')
+  assert.equal(draft.email, email)
+  assert.equal(draft.emailVerified, false)
+  assert.equal(draft.contactSaved, true)
+  assert.equal(draft.reservedUntil, a.reservedUntil)
+  const row = (await f.call('api/admin/applications', ADMIN)).body.applications.find(item => item.id === a.id)
+  assert.equal(row.email, email)
+  assert.equal(row.unsubmitted, true)
+  assert.equal(f.sent.length, 0)
+  assert.equal((await f.call(a.route, a.token, input('5'))).body.status, 'submitted')
+  assert.equal((await f.call(contact, a.token, { email: 'other@example.test' })).status, 409)
+  assert.equal((await f.call(other.route + '/contact', other.token, { email })).body.error, 'EMAIL_ALREADY_ACTIVE')
+  f.advance(2 * DAY)
+  assert.equal((await f.call(other.route + '/contact', other.token, { email: 'other@example.test' })).status, 409)
+})
+test('changing a saved address invalidates old verification links and test mail cannot replace payment consent', async t => {
+  const f = await httpFixture(t), d = await f.draft()
+  const save = email => f.call(d.route + '/contact', d.token, { email })
+  await save('old@example.test')
+  await f.send(d, 'old@example.test')
+  const code = new URL(f.sent[0].text.match(/https:\/\/\S+/)[0]).hash.split('.')[1]
+  assert.equal((await save('new@example.test')).status, 200)
+  assert.equal((await f.verify(d, code)).status, 410)
+  f.advance(MINUTE)
+  verifyEmail(f.store, d, 'new@example.test')
+  await save('new@example.test')
+  assert.equal((await f.call(d.route, d.token)).body.emailVerified, true)
+  await save('changed@example.test')
+  assert.equal((await f.call(d.route, d.token)).body.emailVerified, false)
+  f.advance(MINUTE)
+  assert.equal((await f.send(d, 'test@example.test')).status, 202)
+  assert.equal((await f.call(d.route + '/qr', d.token)).body.error, 'CONTACT_REQUIRED')
 })
 test('optional test email is request-limited and only a deliberate POST confirms receipt', async t => {
   const f = await httpFixture(t, { start: at('23:05') }), d = await f.draft()
@@ -503,6 +555,76 @@ test('optional test email is request-limited and only a deliberate POST confirms
   assert.equal((await f.verify(d, code)).status, 410)
   assert.equal((await f.call(d.route, d.token)).body.emailVerified, true)
 })
+test('reviewers can reach an unsubmitted order without an email or previous message; only its holder can reply', async t => {
+  const f = await httpFixture(t, { serviceOrders: true }), first = await f.draft(), second = await f.draft()
+  const admin = 'api/admin/applications', thread = admin + '/' + first.id + '/messages'
+  assert.equal((await f.call(admin, first.token)).status, 401)
+  const rows = (await f.call(admin, ADMIN)).body.applications
+  const item = rows.find(row => row.id === first.id)
+  assert.deepEqual(item, { id: first.id, status: 'draft', unsubmitted: true, createdAt: f.now(),
+    reservedUntil: first.reservedUntil, unreadMessages: 0 })
+  const reminder = { text: '如果已付款请勿重复付款。', requestId: 'operator_draft_001' }
+  assert.equal((await f.call(thread, first.token, reminder)).status, 401)
+  assert.equal((await f.call(thread, ADMIN, reminder)).body.canNotify, false)
+  assert.equal((await f.call(thread, ADMIN, reminder)).body.messages.length, 1)
+  assert.equal((await f.call(first.route + '/messages', second.token)).status, 403)
+  assert.equal((await f.call(first.route + '/messages', second.token, reminder)).status, 403)
+  const status = (await f.call(first.route, first.token)).body
+  assert.equal(status.unreadMessages, 1)
+  assert.equal(status.lastOperatorMessageAt, f.now())
+  assert.equal((await f.call(second.route, second.token)).body.lastOperatorMessageAt, 0)
+  assert.ok(!JSON.stringify(status).includes(reminder.text))
+  assert.equal((await f.call(first.route + '/messages', first.token, { text: '如何补交？', requestId: 'applicant_draft_01' })).body.messages.length, 2)
+  assert.equal((await f.call(thread, ADMIN)).body.unread, 1)
+  assert.equal((await f.call(first.route, first.token, input('5'))).body.error, 'INVALID_EMAIL')
+  assert.equal((await f.call(first.route, first.token, { ...input('5'), email: 'payer@example.test' })).body.status, 'submitted')
+  assert.equal((await f.call(first.route + '/messages', first.token)).body.messages[0].text, reminder.text)
+  assert.equal(f.sent.length, 0)
+})
+
+test('expired drafts keep a private contact stub without extending payment, contact data or reservations', async t => {
+  const f = await httpFixture(t, { serviceOrders: true, maxUsers: 3 })
+  const a = await f.draft(), silent = await f.draft(), pending = await f.draft()
+  verifyEmail(f.store, a, 'unsubmitted@example.test')
+  assert.equal((await f.call(a.route + '/contact', a.token, { email: 'unsubmitted@example.test' })).status, 200)
+  f.store.submit(pending.id, pending.token, { ...input('5'), email: 'pending@example.test' })
+  f.advance(2 * DAY)
+  assert.equal(f.store.capacity().remaining, 2)
+  await f.draft()
+  const contact = f.registry.read().sponsorship.applications.find(row => row.id === a.id)
+  assert.deepEqual(Object.keys(contact).sort(), ['createdAt', 'id', 'reservedUntil', 'status', 'tokenHash'])
+  const list = (await f.call('api/admin/applications', ADMIN)).body.applications
+  assert.equal(list.find(row => row.id === a.id).status, 'expired')
+  assert.equal(list.find(row => row.id === a.id).unsubmitted, true)
+  assert.equal((await f.raw(a.route + '/qr', a.token)).status, 409)
+  assert.equal((await f.call(a.route, a.token, { ...input('5'), email: 'new@example.test' })).status, 409)
+  assert.equal((await f.call('api/admin/applications/' + a.id + '/approve', ADMIN, approval('receipt-not-allowed'))).status, 409)
+  const thread = 'api/admin/applications/' + a.id + '/messages'
+  assert.equal((await f.call(thread, ADMIN, { text: '请保留付款记录。', requestId: 'operator_expired_01' })).body.canNotify, false)
+  assert.equal((await f.call(a.route + '/messages', silent.token)).status, 403)
+  assert.equal((await f.call(a.route + '/messages', a.token, { text: '收到', requestId: 'applicant_expired_01' })).body.messages.length, 2)
+  f.advance(6 * DAY)
+  await f.draft()
+  assert.equal((await f.call(silent.route, silent.token)).status, 404)
+  assert.equal((await f.call(a.route + '/messages', a.token)).body.messages.length, 2)
+  assert.equal((await f.call(pending.route, pending.token)).body.status, 'submitted')
+  assert.deepEqual(f.store.proof(pending.id).bytes, PNG)
+  assert.equal(f.sent.length, 0)
+})
+
+test('silent contact stubs are bounded and cannot prevent a new reservation', t => {
+  const f = fixture(t, { maxUsers: 1 }), old = f.store.draft()
+  f.advance(2 * DAY)
+  f.registry.change(state => {
+    const rows = state.sponsorship.applications
+    for (let i = 0; i < 2000; i++) rows.push({ ...rows[0], createdAt: rows[0].createdAt + i + 1, id: 'R' + String(i).padStart(16, '0') })
+  })
+  const next = f.store.draft()
+  assert.equal(f.store.status(next.id, next.token).status, 'draft')
+  assert.throws(() => f.store.status(old.id, old.token), /NOT_FOUND/)
+  assert.equal(f.store.list().filter(row => row.status === 'expired').length, 2000)
+})
+
 test('private thread separates roles and applications and records unread and idempotent replies', async t => {
   const f = await httpFixture(t), a = await f.draft(), b = await f.draft()
   const operator = 'api/admin/applications/' + a.id + '/messages'
@@ -753,6 +875,165 @@ test('only an active service can add packs and a paid add-on can be reviewed aft
   assert.equal((await f.call('api/applications/' + added.body.id + '/claim', added.body.token)).status, 409)
 })
 
+test('Desktop settings use the real loopback applicant routes for checkout, inbox, activation and renewal', async t => {
+  const { createDesktopSponsor } = await import('../packages/plugin/desktop-sponsor.mjs')
+  const f = await httpFixture(t, { serviceOrders: true, start: beijing('2026-11-09T15:00:00') })
+  let activated = false
+  const open = () => createDesktopSponsor({
+    directory: path.join(f.root, 'desktop'),
+    request: (url, options) => f.raw(new URL(url).pathname.slice('/sponsor/'.length),
+      options.headers.authorization?.slice('Bearer '.length), options.body ? JSON.parse(options.body) : undefined),
+    proxyGateway: async (route, method, body) => {
+      assert.equal(route, '/admin/api/relay')
+      assert.equal(method, 'POST')
+      const { action, activation } = JSON.parse(body)
+      assert.equal(action, 'activate-file')
+      assert.equal(activation.type, 'dsh-remote-relay-activation')
+      assert.match(activation.code, /^dsra_/)
+      activated = true
+      return { status: 200 }
+    },
+  })
+  let api = open()
+  const { application } = await api('begin', {})
+  assert.equal(application.status, 'draft')
+  assert.equal(application.amountCents, 500)
+  const id = application.id
+  api = open()
+  assert.equal(api.summary().id, id)
+  await assert.rejects(api('payment', { id }), { code: 'INVALID_EMAIL' })
+  const pay = await api('payment', { id, email: 'desktop@example.test' })
+  assert.equal(pay.image, proof)
+  assert.equal(pay.contactSaved, true)
+  const saved = (await open()('status', {})).application
+  assert.equal(saved.email, 'desktop@example.test')
+  assert.equal(saved.contactSaved, true)
+  assert.equal(saved.status, 'draft')
+  await api('send', { id, text: '申请进度在哪里查看？', requestId: 'desktop-fixture-message' })
+  f.store.messages(id, ADMIN, 'operator', { text: '请在手机连接里查看。', requestId: 'operator-fixture-message' })
+  assert.equal((await api('status', {})).application.unread, 1)
+  const received = await api('messages', { id })
+  assert.equal(received.messages[1].sender, 'operator')
+  await api('read', { id, seenThrough: received.messages[1].number })
+  assert.equal((await api('status', {})).application.unread, 0)
+  const submit = await api('submit', { id, email: 'desktop@example.test', screenshot: proof })
+  assert.equal(submit.application.status, 'submitted')
+  f.store.approve(id, serviceReview(f, 'desktop-fixture-review', 500))
+  assert.equal((await api('status', {})).application.renewable, true)
+  assert.deepEqual(await api('activate', { id }), {})
+  assert.equal(activated, true)
+  const renewal = await api('renew', { id })
+  assert.equal(renewal.application.status, 'draft')
+  assert.equal(renewal.application.inbox, id)
+  assert.equal((await open()('messages', { id: renewal.application.id, original: true })).messages.length, 2)
+  assert.equal(f.sent.length, 0)
+})
+
+test('host billing requires a fresh signature, isolates applications and never delegates identity or delivery', async t => {
+  const f = await httpFixture(t, { serviceOrders: true, start: beijing('2026-11-09T15:00:00') })
+  const create = async (label, email) => {
+    const app = (await f.call('api/applications', null, { packs: [0] })).body
+    const route = 'api/applications/' + app.id
+    assert.equal((await f.call(route, app.token, { ...input('5'), email })).status, 200)
+    assert.equal((await f.call('api/admin/applications/' + app.id + '/approve', ADMIN, serviceReview(f, label, 500))).status, 200)
+    const { code } = (await f.call(route + '/claim', app.token)).body
+    const keys = crypto.generateKeyPairSync('ed25519')
+    const { grantId } = f.store.registry.enroll(code, keys.publicKey.export({ type: 'spki', format: 'pem' }))
+    return { ...app, grantId, route, keys }
+  }
+  const a = await create('billing-a-receipt', 'a@example.test')
+  const b = await create('billing-b-receipt', 'b@example.test')
+  const proof = async (source, key = source.keys.privateKey) => {
+    const { grantId } = source
+    const { nonce } = (await f.call('api/host/challenge', null, { grantId })).body
+    const bytes = Buffer.from(JSON.stringify(['dsh-host-billing-v1', grantId, nonce]))
+    return { grantId, nonce, signature: crypto.sign(null, bytes, key).toString('base64url') }
+  }
+  const access = data => f.call('api/host/access', null, data)
+  assert.equal((await access(await proof(a, b.keys.privateKey))).status, 403)
+  const stale = await proof(a)
+  f.advance(MINUTE)
+  assert.equal((await access(stale)).status, 403)
+  const signed = await proof(a), result = await access(signed)
+  assert.equal(result.body.id, a.id)
+  assert.match(result.body.token, /^hr1\.[A-Za-z0-9_-]{43}$/)
+  assert.equal((await access(signed)).status, 403)
+  const token = result.body.token
+  assert.equal((await f.call(b.route, token)).status, 403)
+  const summary = (await f.call(a.route, token)).body
+  assert.equal(summary.renewable, true)
+  assert.doesNotMatch(JSON.stringify(summary), /email|messages|note|token|@|activation|sealedCode/i)
+  for (const suffix of ['claim', 'activation', 'messages', 'activation-inbox', 'email', 'verify', 'contact']) {
+    assert.equal((await f.call(a.route + '/' + suffix, token, {})).status, 403)
+    assert.equal((await f.call(a.route + '/' + suffix, token)).status, 403)
+  }
+  const order = (await f.call(a.route + '/renew', token, { packs: [1, 0] })).body
+  assert.equal(order.token, token)
+  const route = 'api/applications/' + order.id
+  assert.equal((await f.call(route, token)).body.order.amountCents, 1500)
+  const other = (await access(await proof(a))).body.token
+  assert.equal((await f.call(a.route + '/renew', other, { packs: [] })).body.id, order.id)
+  const recovered = (await f.call(a.route + '/renew', a.token, { packs: [] })).body
+  assert.equal(recovered.id, order.id)
+  assert.notEqual(recovered.token, token)
+  assert.equal((await f.call(route, recovered.token)).status, 200)
+  const payment = { ...input('15'), email: 'renew@example.test' }
+  assert.equal((await f.call(route + '/qr', token)).body.error, 'CONTACT_REQUIRED')
+  const saved = await f.call(route + '/contact', token, { email: payment.email })
+  assert.deepEqual(saved.body, { id: order.id, status: 'draft', contactSaved: true })
+  assert.doesNotMatch(JSON.stringify((await f.call(route, other)).body), /@|email|token/i)
+  assert.equal((await f.raw(route + '/qr', other)).status, 200)
+  assert.equal((await f.call(route, other, payment)).status, 200)
+  assert.doesNotMatch(JSON.stringify((await f.call(route, token, payment)).body), /@|email|note|token/)
+  assert.equal((await f.call('api/admin/applications/' + order.id + '/approve', ADMIN, serviceReview(f, 'billing-approval', 1500))).status, 200)
+  assert.equal((await f.call(route + '/claim', token)).status, 403)
+  assert.equal((await f.call(a.route, a.token)).body.email, 'a@example.test')
+  f.advance(30 * MINUTE)
+  assert.equal((await f.call(a.route, token)).body.error, 'HOST_SESSION_EXPIRED')
+  const fresh = (await access(await proof(a))).body
+  assert.equal(fresh.id, order.id)
+  f.registry.revoke(a.grantId)
+  assert.equal((await f.call(route, fresh.token)).status, 403)
+  assert.equal((await access(await proof(a))).status, 403)
+})
+
+test('DSH settings renew an approved service and recover the same add-on through the local applicant API', async t => {
+  const { createDesktopSponsor } = await import('../packages/plugin/desktop-sponsor.mjs')
+  const f = await httpFixture(t, { serviceOrders: true, start: beijing('2026-11-09T15:00:00') })
+  const open = () => createDesktopSponsor({ directory: path.join(f.root, 'desktop'),
+    request: (target, init) => f.raw(new URL(target).pathname.slice('/sponsor/'.length),
+      init.headers.authorization?.slice('Bearer '.length), init.body && JSON.parse(init.body)) })
+  const api = open()
+  async function submitAndApprove(app) {
+    const { id, amountCents } = app
+    const receipt = { id, email: 'desktop@example.test', screenshot: proof }
+    assert.equal((await api('submit', receipt)).application.status, 'submitted')
+    const review = await f.call('api/admin/applications/' + id + '/approve', ADMIN, serviceReview(f, 'local-' + id, amountCents))
+    assert.equal(review.status, 200)
+    return (await open()('status', {})).application
+  }
+  const initial = await submitAndApprove((await api('begin', { packs: [0] })).application)
+  assert.equal(initial.renewalPeriods, 2)
+  assert.equal(initial.addPacks, 2)
+  const { id } = initial
+  const renewal = (await api('renew', { id, packs: [2, 1] })).application
+  assert.equal(renewal.amountCents, 2500)
+  assert.ok((await api('payment', { id: renewal.id, amountCents: 2500, email: 'desktop@example.test' })).remaining > 0)
+  assert.equal((await api('parent', { id: renewal.id })).application.renewalPending, true)
+  assert.equal((await api('renew', { id, recover: true })).application.id, renewal.id)
+  const renewed = await submitAndApprove(renewal)
+  assert.equal(renewed.renewalPeriods, 0)
+  assert.ok(renewed.expiresAt > initial.expiresAt)
+  assert.equal(renewed.inbox, id)
+  const addon = (await api('addon', { id: renewed.id, packs: [1] })).application
+  assert.equal(addon.kind, 'packs')
+  assert.equal(addon.amountCents, 500)
+  assert.equal((await api('parent', { id: addon.id })).application.addonPending, true)
+  assert.equal((await f.call('api/admin/config', ADMIN, { accepting: false })).status, 200)
+  assert.equal((await open()('addon', { id: renewed.id, recover: true })).application.id, addon.id)
+  assert.equal(f.sent.length, 0)
+})
+
 test('the new checkout can submit proof and recover its review and activation over HTTP', async t => {
   const f = await httpFixture(t, { serviceOrders: true, start: beijing('2026-11-09T15:00:00') })
   assert.match(await (await f.raw('')).text(), /确认套餐|加购流量包/)
@@ -760,6 +1041,8 @@ test('the new checkout can submit proof and recover its review and activation ov
   assert.equal(status, 201)
   assert.equal(draft.order.amountCents, 1000)
   const route = 'api/applications/' + draft.id, admin = 'api/admin/applications/' + draft.id
+  assert.equal((await f.call(route + '/qr', draft.token)).body.error, 'CONTACT_REQUIRED')
+  assert.equal((await f.call(route + '/contact', draft.token, { email: 'checkout@example.test' })).status, 200)
   assert.equal((await f.raw(route + '/qr', draft.token)).status, 200)
   assert.equal((await f.call(route, draft.token, { ...input('10'), email: 'checkout@example.test' })).status, 200)
   assert.equal((await f.call(route, draft.token)).body.status, 'submitted')
@@ -775,6 +1058,9 @@ test('the new checkout can submit proof and recover its review and activation ov
   const added = await f.call(route + '/add-packs', draft.token, { packs: [1] })
   assert.equal(added.status, 201)
   const addonRoute = 'api/applications/' + added.body.id, addonAdmin = 'api/admin/applications/' + added.body.id
+  assert.equal((await f.call(addonRoute + '/qr', added.body.token)).body.error, 'CONTACT_REQUIRED')
+  assert.equal((await f.call(addonRoute + '/contact', added.body.token, { email: 'checkout@example.test' })).status, 200)
+  assert.equal((await f.raw(addonRoute + '/qr', added.body.token)).status, 200)
   assert.equal((await f.call(addonRoute, added.body.token, input('5'))).status, 200)
   assert.equal((await f.call('api/admin/config', ADMIN, { accepting: false })).status, 200)
   assert.equal((await f.call(route, draft.token)).body.orderOptions.addonPending, true)

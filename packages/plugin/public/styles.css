@@ -1304,6 +1304,9 @@ button.overview-attention-item, button.overview-session-item { cursor:pointer; }
 #question-body .q-item { min-width:0; }
 #question-body .q-text { font-weight:400; }
 #question-body .q-text p { margin:6px 0; }
+#question-body .cua-question { border-inline-start:3px solid currentColor; padding-inline-start:10px; overflow-wrap:anywhere; }
+#question-body .cua-question > div { margin-top:6px; white-space:pre-wrap; font-weight:400; }
+#question-body bdi { overflow-wrap:anywhere; }
 #question-body .q-option { min-height:44px; cursor:pointer; }
 #question-body .q-option > span { min-width:0; overflow-wrap:anywhere; }
 #question-body pre { white-space:pre-wrap; overflow-wrap:anywhere; }
@@ -1502,6 +1505,42 @@ body.in-session.has-composer-images .history { padding-bottom:calc(var(--compose
 .history-latest { position:absolute; right:22px; bottom:20px; z-index:8; min-height:44px; padding:8px 12px; border:1px solid var(--dsr-accent-line); border-radius:999px; color:var(--dsr-accent-strong); background:var(--dsr-bg-2); box-shadow:0 4px 16px var(--dsr-shadow); font:inherit; cursor:pointer; }
 
 #history { overflow-anchor:none; }
+#cua-ball[hidden], #cua-card [hidden] { display:none; }
+#cua-ball {
+  position:absolute; z-index:9; right:22px; bottom:min(calc(100% - 48px),calc(var(--composer-height,96px) + 16px));
+  display:grid; place-items:center; width:46px; height:46px; padding:0; border-radius:50%;
+  background:var(--dsr-panel); color:var(--dsr-accent-strong); border:1px solid var(--dsr-accent-line);
+  box-shadow:0 4px 18px var(--dsr-shadow); cursor:pointer;
+}
+#btn-history-latest:not(.hidden) ~ #cua-ball { bottom:min(calc(100% - 48px),calc(var(--composer-height,96px) + 69px)); }
+#cua-ball i { position:absolute; right:0; top:1px; width:12px; height:12px; border:2px solid var(--dsr-panel); border-radius:50%; background:var(--dsr-muted); }
+#cua-ball.active i { background:var(--dsr-success); }
+#cua-ball.attention i { background:var(--dsr-warning); }
+#cua-card [data-answer] { width:100%; margin-bottom:10px; background:var(--dsr-accent); color:var(--dsr-on-accent); }
+#cua-card {
+  width:min(440px,calc(100vw - 24px)); max-height:calc(100dvh - 40px - var(--dsr-safe-top) - var(--dsr-safe-b));
+  padding:16px; margin:auto; color:var(--dsr-text); background:var(--dsr-panel);
+  border:1px solid var(--dsr-line); border-radius:20px; box-shadow:0 16px 60px var(--dsr-shadow);
+  overflow:auto; overscroll-behavior:contain;
+}
+#cua-card::backdrop { background:rgba(7,12,23,.42); }
+#cua-card header, #cua-card .cua-actions { display:flex; gap:8px; align-items:center; justify-content:space-between; }
+#cua-card [data-app] { margin-top:12px; font-size:15px; font-weight:600; color:var(--dsr-accent-strong); overflow-wrap:anywhere; }
+#cua-card .cua-actions { flex-wrap:wrap; }
+#cua-card .cua-actions button { flex:1 0 auto; }
+#cua-card header { position:static; background:none; padding:0; border:0; }
+#cua-card strong { font-size:17px; }
+#cua-card small { display:block; font-size:12px; color:var(--dsr-muted); overflow-wrap:anywhere; }
+#cua-card p { margin:12px 0; line-height:1.5; font-size:14px; overflow-wrap:anywhere; }
+#cua-card [data-note] { margin:9px 0 14px; }
+#cua-card .cua-frame { display:grid; min-height:116px; max-height:48dvh; background:var(--dsr-bg); border-radius:12px; overflow:hidden; touch-action:none; grid-template-columns:minmax(0,1fr); }
+#cua-card .cua-frame span { margin:auto; text-align:center; color:var(--dsr-muted); font-size:13px; padding:12px; }
+#cua-card img { width:auto; max-width:100%; max-height:46dvh; place-self:center; object-fit:contain; cursor:zoom-in; touch-action:none; user-select:none; }
+#cua-card button { cursor:pointer; font:inherit; font-size:14px; min-height:44px; padding:6px 10px; border-radius:12px; border:1px solid var(--dsr-line); background:var(--dsr-panel-2); color:var(--dsr-text); flex:1; }
+#cua-card [data-close] { font-size:24px; flex:0 0 44px; background:none; border:none; color:var(--dsr-muted); }
+#cua-card [data-live] { color:var(--dsr-accent-strong); background:var(--dsr-accent-soft); border-color:var(--dsr-accent-line); }
+#cua-card [data-stop] { color:var(--dsr-error); background:var(--dsr-error-soft); border-color:var(--dsr-error-line); }
+#cua-card button:disabled { opacity:.6; }
 #history-wrap>.history-latest { bottom:calc(var(--composer-height, 96px) + 16px); }
 .session-title { min-height:44px; }
 

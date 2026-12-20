@@ -22,10 +22,17 @@
 
   <section id="confirm-email" class="card" hidden><h2>确认收信</h2><p>如果这是你为中转申请请求的测试邮件，请确认已收到。</p><button id="confirm-email-button" type="button">确认已收到邮件</button><p id="confirm-email-status" role="status"></p></section>
 
+  <section id="storage-warning" class="card" hidden>
+    <p id="storage-error" class="payment-instruction" role="alert"></p>
+    <button id="backup-now" type="button" hidden>查看并备份查询凭证</button>
+    <button id="backup-done" type="button" class="secondary" hidden>已私下备份，继续办理</button>
+  </section>
+
   <section id="first-application" class="card service-start" hidden>
     <div class="package-body">
       <h2>首次开通</h2>
-      <p id="pilot-package">赞助 ¥1 及以上，人工核验后开通一个月。先领取编号，再付款。</p>
+      <p id="app-onboarding" hidden>获取编号后，本机 App 会保存申请。请先填写邮箱，微信付款后回到这里上传付款截图并提交审核。已办理过请先查看原申请，避免重复付款。</p>
+      <p id="pilot-package">赞助 ¥1 及以上，人工核验后开通一个月。先领取编号、保存邮箱，再付款。</p>
       <div id="order-package" hidden>
         <div class="package-facts">
           <div><strong>5 GB</strong><span>每期基础流量</span></div>
@@ -84,12 +91,17 @@
   </section>
 
   <section id="progress" class="card" tabindex="-1" hidden>
+    <p id="bound-help" class="field-help" hidden>已通过主机匹配中转服务。本次授权仅用于续费和加购，30 分钟后失效。返回主机即可重新进入，继续办理未完成的订单。</p>
     <h2>申请进度</h2><p id="status" class="application-status" role="status"></p>
+    <p id="app-saved" class="field-help" hidden>申请凭证已保存在本机 App。下次从「云中转」继续办理、续费或查看回复。换机或清除数据前请先备份凭证。</p>
     <p id="service-expiry" hidden></p>
+    <p id="expiry-reminder" class="payment-instruction" hidden></p>
+    <button id="finish-draft" type="button" hidden>已付款，继续提交截图</button>
+    <button id="contact-operator" type="button" class="secondary" hidden>联系运营</button>
     <button id="refresh" class="secondary" type="button">刷新进度</button><button id="restart" type="button" hidden>开始新的申请</button>
     <button id="return-application" type="button" class="secondary" hidden>返回原申请</button>
     <button id="download-activation" type="button" hidden>下载中转激活文件</button>
-    <p id="download-activation-app" hidden>需要激活文件时，可在浏览器打开办理页并用原查询凭证恢复申请。收到文件后，在 App 的「设置 → 云中转」导入。</p>
+    <button id="download-activation-app" type="button" hidden>领取激活文件并在 App 中配置</button>
     <button id="claim" type="button" hidden>领取中转密钥（手动配置）</button>
     <div id="claim-panel" hidden><label>中转开通密钥<input id="claim-code" readonly autocomplete="off"></label><button id="copy-claim" class="secondary" type="button">复制密钥</button></div>
     <p id="claim-help" hidden>在电脑的 Remote 管理页绑定此密钥，再按「添加手机」的指引扫码配对。请私下保存密钥。</p>
@@ -115,23 +127,36 @@
 
   <section id="add-packs" class="card" tabindex="-1" hidden>
     <h2>为本期加购流量包</h2><p id="add-packs-detail"></p>
-    <label>流量包数量<select id="addon-count"><option value="1">1 个流量包 · ¥5</option><option value="2">2 个流量包 · ¥10</option></select></label>
+    <label>流量包数量<select id="addon-count"><option value="1">1 包 · 5 GB</option><option value="2">2 包 · 10 GB</option></select></label>
+    <p id="addon-total" role="status"></p>
     <button id="begin-addon" type="button">获取加购编号</button>
   </section>
 
   <section id="verification" class="card" tabindex="-1" hidden>
-    <h2 id="verification-title">1. 填写接收邮箱</h2><p>申请进度也可直接在本页查询。想检查能否收信，可试发一封邮件并点击其中的确认链接。</p><p id="draft-reservation"></p>
-    <form id="email-form"><label>接收邮箱<input id="email" type="email" maxlength="254" autocomplete="email" required></label><button id="send-code" type="submit" class="secondary" disabled>发送测试邮件</button></form>
+    <h2 id="verification-title">1. 填写联系邮箱</h2>
+    <p id="verify-help">查看付款码前，邮箱会保存到本单，供运营核对和联系。无需验证邮箱。</p>
+    <p id="draft-reservation" class="field-help"></p>
+    <form id="email-form">
+      <label>联系邮箱<input id="email" type="email" maxlength="254" autocomplete="email" required></label>
+      <button id="show-payment" type="submit">保存邮箱并查看付款码</button>
+      <button id="skip-payment" type="button" class="secondary">已付款，直接补交截图</button>
+      <button id="send-code" type="button" class="secondary" disabled>发送测试邮件</button>
+    </form>
     <p id="verification-hint" class="field-help" role="status"></p>
   </section>
 
-  <section id="payment" class="card payment-card" hidden>
+  <section id="payment" class="card payment-card" tabindex="-1" hidden>
     <div><h2 id="payment-title">2. 在微信付款并备注编号</h2><div class="number"><strong id="application-id"></strong><button id="copy-id" class="secondary" type="button">复制编号</button></div><p id="reservation"></p><p id="payment-order-help" class="payment-instruction" hidden></p><p>可长按保存或截取二维码，用微信扫一扫从相册选取。付款时备注申请编号，保存付款成功截图，再回本页提交。</p></div>
     <img id="qr" class="qr" alt="微信付款二维码" width="240" height="240">
+    <div class="payment-next">
+      <strong>微信付款后，申请仍未提交。请上传截图并点「提交人工审核」。</strong>
+      <button id="to-proof" type="button">已付款，去上传截图</button>
+    </div>
   </section>
 
-  <section id="submission" class="card" hidden>
-    <h2 id="submission-title">3. 提交开通申请</h2><p id="verified-email"></p>
+  <section id="submission" class="card" tabindex="-1" hidden>
+    <h2 id="submission-title">3. 提交开通申请</h2>
+    <p class="payment-instruction">已付款请勿重复支付。看到「已提交，等待人工审核」才算提交成功。</p><p id="verified-email"></p>
     <form id="application-form">
       <label><span id="amount-label">赞助金额（元）</span><input id="amount" name="amount" type="number" min="1" step="0.01" placeholder="请填写实际赞助金额，至少 1 元" inputmode="decimal" required></label>
       <label>付款成功截图<input id="proof" name="screenshot" type="file" accept="image/png,image/jpeg,image/webp" required></label>
@@ -153,7 +178,7 @@
     </div>
   </details></section>
   <p id="message" class="notice" role="status" aria-live="polite"></p>
-  <footer class="service-footer"><p>请先获取申请编号，再按报价付款。申请已提交后，请勿重复付款。</p><p id="contact" hidden></p></footer>
+  <footer class="service-footer"><p>请先保存本单邮箱，再按报价付款。付款后请回到这里提交截图，切勿重复付款。</p><p id="contact" hidden></p></footer>
 </main>
 </body>
 </html>

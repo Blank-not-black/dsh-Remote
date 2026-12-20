@@ -9,7 +9,7 @@ for(const file of ['public/app.js','public/desktop/desktop.js']){
   const button={dataset:{sessionQuestion:'rpc-long'},addEventListener:(event,fn)=>button[event]=fn},els=new Map()
   const $=id=>{if(!els.has(id))els.set(id,{innerHTML:'',scrollTop:12,classList:{toggle(){},remove(){},add(){}},querySelectorAll:selector=>selector==='[data-session-question]'?[button]:[]});return els.get(id)}
   const ctx=vm.createContext({state:{current:'S',approvals:[],questions:[question]},$,window:{mdToHtml:md},esc:s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),t:key=>key,fitQuestionViewport(){}})
-  for(const fn of ['function questionSummary(','function questionMarkup(','function openQuestionModal(',desktop?'function renderSessionPendingDesktop(':'function renderSessionPending('])vm.runInContext(section(source,fn),ctx)
+  for(const fn of ['function cuaQuestion(','function questionSummary(','function questionMarkup(','function openQuestionModal(',desktop?'function renderSessionPendingDesktop(':'function renderSessionPending('])vm.runInContext(section(source,fn),ctx)
   ctx[desktop?'renderSessionPendingDesktop':'renderSessionPending']()
   const card=$('session-pending').innerHTML
   assert.match(card,/<button type="button"[^>]+data-session-question/);assert.ok(card.length<1000);assert.doesNotMatch(card,/onerror/)
@@ -81,3 +81,53 @@ test('notification clicks select their own host and session, while stale async n
  valid=true;await ctx.openPendingNavigation();assert.deepEqual(calls,['streams','ack'])
  pendingRaw=raw;const next=ctx.openPendingNavigation();release();await next;assert.deepEqual(calls,['streams','ack','ack','B'])
 })
+
+for (const file of ['public/app.js', 'public/desktop/desktop.js']) {
+ test(file + ': CUA scopes, safe details, exact single answers and ordinary lookalikes', async () => {
+  const source = fs.readFileSync(file, 'utf8').replaceAll('\r\n','\n')
+  let selected = [], response
+  const body = { classList:{remove(){},add(){}}, querySelectorAll:()=>selected.map(value=>({value})), querySelector:()=>({value:'custom'}) }
+  const ctx = vm.createContext({
+    state:{questions:[]}, renderPending(){}, window:{DshCua:require('../public/cua.js'),I18N:{lang:'zh'},mdToHtml:md}, $:()=>body, fitQuestionViewport(){},
+    esc:s=>String(s).replaceAll('<','&lt;'), t:key=>key, toast(){}, captureConnection:()=>({valid:()=>true}),
+    respond:async (_, payload)=>{ response = payload; return false }
+  })
+  for (const fn of ['function cuaQuestion(', 'function questionMarkup(', 'function openQuestionModal(', 'async function submitQuestion('])
+    vm.runInContext(section(source,fn),ctx)
+  const show = item => {
+    ctx.openQuestionModal({questions:[item]})
+    return body.innerHTML
+  }
+  const intent = {kind:'approval', subject:{name:'<img>'}, approve:'Allow', reject:'Deny', remember:{approve:'Always',reject:'Never'}}
+  const item = {id:'cua-app-access', multiSelect:true, detail:'<script>\n'+'x'.repeat(4000)+'end', intent,
+    options:['Never','Deny','Allow','Always'].map(label=>({label}))}
+  const html = show(item)
+  assert.match(html,/访问此应用.*&lt;img>/)
+  assert.match(html,/&lt;script>\nx{4000}end/)
+  assert.match(html,/本会话允许/)
+  assert.match(html,/始终拒绝.*Never/)
+  assert.match(html,/始终允许.*Always/)
+  assert.equal(html.match(/type="radio"/g).length,4)
+  assert.doesNotMatch(html,/textarea|checkbox|<script|<img/)
+  for (selected of [[],['Always','Never'],['fake']]) {
+    await ctx.submitQuestion()
+    assert.equal(response,undefined)
+  }
+  selected = ['Never']
+  await ctx.submitQuestion()
+  assert.equal(JSON.stringify(response.answer.answers),JSON.stringify([{id:item.id,selected}]))
+  ctx.window.I18N.lang = 'en'
+  const system = show({...item,id:'cua-system-input',intent:{...intent,remember:null,subject:null},options:item.options.slice(1,3)})
+  assert.match(system,/system-wide mouse and keyboard/)
+  assert.match(system,/Allow for this session/)
+  assert.doesNotMatch(system,/textarea|remember/)
+  const first = {id:'cua-first-use',detail:'Read this',options:[{label:'OK'}]}
+  assert.match(show(first),/Read this[\s\S]*I understand/)
+  assert.doesNotMatch(show(first),/textarea/)
+  for (const fake of [{...first,detail:''},{...first,options:item.options},{...item,intent:null},
+      {...item,intent:{...intent,kind:'other'}},{...item,intent:{...intent,reject:'unknown'}}]) {
+    assert.match(show(fake),/textarea/)
+    assert.doesNotMatch(body.innerHTML,/cua-question/)
+  }
+ })
+}

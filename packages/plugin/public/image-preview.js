@@ -83,24 +83,100 @@
     cacheKeys.delete(button)
     try{root.DshImageCache?.drop?.(entry.scope,entry.id)}catch{}
   }
-  function labels(){
+  // Transform the fitted bitmap rather than the page. Keep the image point
+  // under the midpoint fixed even if both fingers move in the same direction.
+  function bindZoom(view, picture, changed = () => {}) {
+    const points = new Map()
+    let scale = 1, x = 0, y = 0, base, dragged = false, blockUntil = 0
+    function measure() {
+      const rect = picture.getBoundingClientRect?.()
+      const w = rect?.width / scale || picture.naturalWidth
+      const h = rect?.height / scale || picture.naturalHeight
+      const cx = rect ? rect.left + rect.width/2 - x : view.clientWidth/2
+      const cy = rect ? rect.top + rect.height/2 - y : view.clientHeight/2
+      const style = root.getComputedStyle?.(view)
+      const pad = side => parseFloat(style?.[side]) || 0
+      return { w,h,cx,cy, vw:view.clientWidth-pad('paddingLeft')-pad('paddingRight'),
+        vh:view.clientHeight-pad('paddingTop')-pad('paddingBottom') }
+    }
+    function paint(size, next, dx, dy) {
+      const limit = (value, bound) => Math.max(-bound, Math.min(bound, value))
+      scale = next
+      x = next === 1 ? 0 : limit(dx, Math.max(0, (size.w*scale-size.vw)/2))
+      y = next === 1 ? 0 : limit(dy, Math.max(0, (size.h*scale-size.vh)/2))
+      picture.style.transform = scale === 1 ? '' : 'translate3d('+x+'px,'+y+'px,0) scale('+scale+')'
+      changed(scale)
+    }
+    function reset() {
+      points.clear()
+      base = null
+      paint({},1,0,0)
+    }
+    function zoomFrom(origin, focus, next) {
+      const ratio = next/origin.scale
+      paint(origin, next, focus.x-origin.cx-(origin.focus.x-origin.cx-origin.x)*ratio,
+        focus.y-origin.cy-(origin.focus.y-origin.cy-origin.y)*ratio)
+    }
+    function toggle(event) {
+      if (event && (Date.now() < blockUntil || Date.now() < suppressClickUntil)) return
+      if (scale > 1) return reset()
+      const size = measure()
+      const focus = {x:event?.clientX ?? size.cx, y:event?.clientY ?? size.cy}
+      zoomFrom({...size,focus,x,y,scale},focus,2)
+    }
+    function focus() {
+      const [a,b] = points.values()
+      return b ? {x:(a.x+b.x)/2, y:(a.y+b.y)/2, distance:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))} : a
+    }
+    function rebase() {
+      base = points.size ? {...measure(), focus:focus(), x,y,scale} : null
+    }
+    view.addEventListener('pointerdown', e => {
+      if ((e.button != null && e.button !== 0) || !picture.naturalWidth || points.size >= 2) return
+      if (!points.size) dragged = false
+      points.set(e.pointerId,{x:e.clientX,y:e.clientY})
+      if (points.size === 2) { cancelPress(); dragged = true }
+      try { e.target.setPointerCapture?.(e.pointerId) } catch {}
+      rebase()
+    })
+    view.addEventListener('pointermove', e => {
+      if (!points.has(e.pointerId)) return
+      points.set(e.pointerId,{x:e.clientX,y:e.clientY})
+      const center = focus()
+      if (!dragged && Math.hypot(center.x-base.focus.x,center.y-base.focus.y) < 6) return
+      dragged = true
+      cancelPress()
+      const ratio = points.size === 2 ? center.distance/base.focus.distance : 1
+      zoomFrom(base,center,Math.max(1,Math.min(8,base.scale*ratio)))
+    })
+    function end(e) {
+      if (!points.delete(e.pointerId)) return
+      if (dragged) blockUntil = Date.now()+360
+      rebase()
+    }
+    for (const type of ['pointerup','pointercancel','lostpointercapture']) view.addEventListener(type,end)
+    view.addEventListener('click', e => {
+      if (Date.now() < blockUntil) { e.preventDefault(); e.stopImmediatePropagation() }
+    },true)
+    picture.addEventListener('dblclick', e => { e.preventDefault(); toggle(e) })
+    view.addEventListener('wheel', e => {
+      if (scale <= 1) return
+      e.preventDefault()
+      paint(measure(),scale,x-e.deltaX,y-e.deltaY)
+    },{passive:false})
+    root.addEventListener?.('resize',reset)
+    return {reset,toggle}
+  }
+  let zoom
+  function labels(scale=1){
     if(!lightbox)return
+    lightbox.classList.toggle('is-zoomed',scale>1)
     lightbox.setAttribute('aria-label',english()?'Image preview':'图片预览')
     if(closeButton)closeButton.setAttribute('aria-label',english()?'Close':'关闭')
-    if(hint)hint.textContent=isZoomed()?(english()?'Double-tap to fit · tap outside to close':'双击还原 · 点空白处关闭'):(english()?'Double-tap to zoom · tap outside to close':'双击放大 · 点空白处关闭')
+    if(hint)hint.textContent=scale>1 ? Math.round(scale*100)+'% · '+(english()?'Drag to pan · double-tap to fit':'拖动查看 · 双击还原') :
+      (english()?'Pinch or double-tap to zoom · tap outside to close':'双指缩放或双击放大 · 点空白处关闭')
   }
-  function isZoomed(){return !!lightbox?.classList.contains('is-zoomed')}
-  function setZoom(on){
-    if(!lightbox)return
-    lightbox.classList.toggle('is-zoomed',!!on)
-    if(image){
-      if(on&&image.naturalWidth){image.style.width=image.naturalWidth*2+'px';image.style.height=image.naturalHeight*2+'px'}
-      else{image.style.width='';image.style.height=''}
-    }
-    if(on&&stage)root.requestAnimationFrame?.(()=>{stage.scrollLeft=(stage.scrollWidth-stage.clientWidth)/2;stage.scrollTop=(stage.scrollHeight-stage.clientHeight)/2})
-    labels()
-  }
-  function toggleZoom(){setZoom(!isZoomed())}
+  function toggleZoom(){zoom?.toggle()}
   function isOpen(){return !!lightbox&&!lightbox.classList.contains('hidden')}
   function open(src,alt='',ref=null){
     if(!src||!elements())return
@@ -110,13 +186,13 @@
     image.alt=alt||(english()?'Image':'图片')
     lightbox.classList.remove('hidden')
     root.document.body?.classList.add('image-preview-open')
-    setZoom(false)
+    zoom.reset()
     root.requestAnimationFrame?.(()=>lightbox.focus?.({preventScroll:true}))
   }
   function close(){
     if(!lightbox||lightbox.classList.contains('hidden'))return
     closeSaveMenu()
-    setZoom(false)
+    zoom.reset()
     lightbox.classList.add('hidden')
     root.document.body?.classList.remove('image-preview-open')
     image.removeAttribute?.('src')
@@ -326,7 +402,7 @@
     closeButton?.addEventListener('click',close)
     lightbox.addEventListener('click',event=>{const target=event.target;if(target===lightbox||target===stage)close()})
     stage?.addEventListener('click',event=>{if(event.target===stage)close()})
-    image?.addEventListener('dblclick',event=>{event.preventDefault?.();toggleZoom()})
+    zoom=bindZoom(stage,image,labels)
     root.document.addEventListener('keydown',event=>{if(event.key==='Escape'&&isOpen()){event.preventDefault?.();if(closeSaveMenu())return;close()}})
     // A long press opens a two-action sheet; the preview click below is suppressed after it.
     saveMenu=root.document.getElementById('image-save-menu')
@@ -385,6 +461,6 @@
     })
     return lightbox
   }
-  root.DshImagePreview={open,close,isOpen,zoom:toggleZoom,mount:elements,configure,hydrate,attachmentHtml,reset,closeSaveMenu,retry:retryImage}
+  root.DshImagePreview={open,close,isOpen,zoom:toggleZoom,bindZoom,mount:elements,configure,hydrate,attachmentHtml,reset,closeSaveMenu,retry:retryImage}
   root.document?.addEventListener('DOMContentLoaded',()=>{elements();hydrate(root.document)})
 })(typeof window==='undefined'?globalThis:window)

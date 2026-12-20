@@ -5,7 +5,8 @@ const fs = require('node:fs'), path = require('node:path'), vm = require('node:v
 const { setImmediate: next } = require('node:timers/promises')
 const source = fs.readFileSync(path.join(__dirname, '../relay/sponsor/portal.js'), 'utf8')
 const credential = { id: 'R1122334455667788', token: 'a'.repeat(43), reservedUntil: Date.now() + 60000 }
-const newMarkup = new Set(['restore-entry', 'initial-count', 'initial-packs-2', 'initial-packs-3', 'service-expiry'])
+const newMarkup = new Set(['show-payment', 'skip-payment', 'to-proof', 'restore-entry', 'initial-count', 'initial-packs-2', 'initial-packs-3', 'service-expiry',
+  'app-onboarding', 'app-saved', 'storage-warning', 'backup-now', 'backup-done', 'finish-draft', 'contact-operator', 'expiry-reminder'])
 class Element {
   constructor() { this.value = ''; this.textContent = ''; this.children = []; this.events = {}; this.disabled = false; this.hidden = false }
   append(...nodes) { for (const node of nodes) node.parentElement = this; this.children.push(...nodes) }
@@ -35,9 +36,10 @@ function harness(admin, fetch, saved, clientDate = Date, hash = '', persistent =
   }
   const get = id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id) }
   get('filter').value = 'all'
+  get('payment').hidden = get('inbox-panel').hidden = !admin
   for (const name of ['review', 'revoke', 'delivery']) get(name + '-message').parentElement = get(name === 'revoke' ? 'revoke-panel' : name)
   const listeners = new Map()
-  const window = { addEventListener(type, handler) { listeners.set(type, handler) } }
+  const window = { innerHeight: 640, addEventListener(type, handler) { listeners.set(type, handler) } }
   const storageFor = area => ({ getItem: key => area.get(key), setItem: (key, value) => area.set(key, value), removeItem: key => area.delete(key) })
   vm.runInNewContext(source, { document: { getElementById: id => legacyMarkup && newMarkup.has(id) ? null : get(id), createElement: () => new Element(), body: { hasAttribute: () => admin, append: node => downloads.push(node) } },
     window, fetch, crypto: globalThis.crypto, navigator: { clipboard: { writeText: async () => {} } },
@@ -50,6 +52,16 @@ function harness(admin, fetch, saved, clientDate = Date, hash = '', persistent =
 }
 const response = (body, status = 200) => ({ ok: status < 400, json: async () => body, blob: async () => new Blob(['isolated-test-proof']) })
 const settle = async () => { await next(); await next() }
+
+async function showPayment(h, email = 'test-buyer@example.test') {
+  h.get('email').value = email
+  h.fire('email', 'input')
+  h.fire('email-form', 'submit')
+  await settle()
+}
+function savedDraft(id = credential.id, email = 'test-buyer@example.test') {
+  return { id, email, status: 'draft', contactSaved: true }
+}
 
 test('approved applicants can download a short-lived activation file and still claim the manual key', async () => {
   const file = { type: 'dsh-remote-relay-activation', version: 1, code: 'dsra_' + 'a'.repeat(16) + '.' + 'b'.repeat(43), expiresAt: Date.now() + 60000 }
@@ -71,6 +83,61 @@ test('approved applicants can download a short-lived activation file and still c
   assert.equal(h.downloads.at(-1).clicked, true)
   assert.deepEqual(JSON.parse(await h.blobs.at(-1).text()), file)
   assert.equal(JSON.stringify([...h.storage]).includes(file.code), false)
+})
+
+test('bound Android renewal uses only the in-memory host session and never changes a saved private application', async () => {
+  const key = 'dsh-relay-sponsor-application-v1', original = JSON.stringify(credential), saved = new Map([[key, original]])
+  const id = 'R' + 'B'.repeat(16), token = 'hr1.' + 'c'.repeat(43), orderId = 'R' + 'C'.repeat(16)
+  const calls = []
+  const h = harness(false, async (url, options) => {
+    calls.push(url)
+    if (url.endsWith('/config')) return response({ open: true, serviceOrders: true, priceCents: 500, activationFiles: true })
+    assert.equal(options.headers.authorization, 'Bearer ' + token)
+    if (url.endsWith('/renew')) return response({ id: orderId, token })
+    if (url.endsWith(orderId)) return response({ id: orderId, status: 'submitted', renewal: true, serverTime: Date.now() })
+    assert.ok(url.endsWith(id))
+    return response({ id, status: 'approved', renewable: true, serverTime: Date.now(), orderOptions: { renewalPeriods: 2, addPacks: 1 } })
+  }, null, Date, '#bound', saved)
+  await settle()
+  assert.equal(calls.length, 0)
+  h.emit('message', { data: 'dsh-host-billing:' + credential.id + '.' + credential.token })
+  await settle()
+  assert.equal(calls.length, 0)
+  h.emit('message', { data: 'dsh-host-billing:' + id + '.' + token })
+  await settle()
+  assert.equal(h.get('renewal').focused, true)
+  for (const selector of ['claim', 'download-activation-app', 'inbox', 'contact-operator', 'recovery-card', 'open-recovery', 'app-saved'])
+    assert.equal(h.get(selector).hidden, true, selector)
+  h.fire('renew'); await settle()
+  assert.match(h.get('status').textContent, /已提交/)
+  assert.equal(h.get('return-application').hidden, false)
+  h.fire('return-application'); await settle()
+  assert.equal(h.get('renewal').hidden, false)
+  assert.equal(saved.get(key), original)
+  assert.equal(saved.size, 1)
+  assert.ok(!String(h.get('recovery-code').value).includes(token))
+})
+
+test('Android renewal and current-month data pack shortcuts focus the selected plan and use server pricing', async () => {
+  for (const [hash, target] of [['#renew', 'renewal'], ['#add-packs', 'add-packs']]) {
+    const saved = new Map([['dsh-relay-sponsor-application-v1', JSON.stringify(credential)]])
+    const h = harness(false, async (url, options) => {
+      assert.equal(options.method, 'GET')
+      if (url.endsWith('/config')) return response({ open: true, priceCents: 600, serviceOrders: true, packSales: true })
+      assert.equal(url, '/sponsor/api/applications/' + credential.id)
+      return response({ id: credential.id, status: 'approved', renewable: true, serverTime: Date.now(),
+        orderOptions: { renewalPeriods: 2, addPacks: 2 } })
+    }, null, Date, hash, saved)
+    await settle()
+    assert.equal(h.get(target).focused, true)
+    h.get('renewal-count').value = '2'
+    h.get('renewal-packs-1').value = '1'
+    h.fire('renewal-count', 'change')
+    assert.match(h.get('renewal-total').textContent, /¥18.*10 GB.*5 GB/)
+    h.get('addon-count').value = '2'
+    h.fire('addon-count', 'change')
+    assert.match(h.get('addon-total').textContent, /10 GB.*¥12/)
+  }
 })
 
 test('Android management links without a saved credential open recovery before offering renewal', async () => {
@@ -161,6 +228,91 @@ test('an Android checkout saves its numbered application and automatic setup tic
   h.fire('begin'); await settle()
   assert.deepEqual(JSON.parse(persistent.get('dsh-relay-sponsor-application-v1')), { id: credential.id, token: credential.token, automaticTicket: ticket })
   assert.equal(h.storage.size, 0)
+})
+
+test('admin finds silent draft numbers and can edit a conditional reminder before explicitly sending it', async () => {
+  const now = Date.now(), requests = []
+  const h = harness(true, async (url, request) => {
+    requests.push({ url, request })
+    if (url.endsWith('/admin/config')) return response({})
+    if (url.endsWith('/messages')) return response({ messages: [], unread: 0, canNotify: false })
+    return response({ applications: [
+      { id: credential.id, unsubmitted: true, status: 'expired', createdAt: now - 86400000 },
+      { id: 'R9988776655443322', unsubmitted: true, status: 'draft', createdAt: now, reservedUntil: now + 60000, email: 'draft@example.test' },
+      { id: 'RAABBCCDD11223344', status: 'expired', approvedAt: now - 86400000, email: 'old@example.test' }
+    ], capacity: { remaining: 1, maxUsers: 85 } })
+  })
+  h.get('admin-token').value = 'isolated-admin-test-secret'
+  h.fire('admin-form', 'submit'); await settle()
+  h.get('filter').value = 'unsubmitted'; h.fire('filter', 'change')
+  assert.equal(h.get('applications').children.length, 2)
+  h.get('search').value = 'draft@example.test'; h.fire('search', 'input')
+  assert.equal(h.get('applications').children.length, 1)
+  assert.match(h.get('applications').children[0].children[1].textContent, /本单联系邮箱 draft@example.test（未验证）/)
+  h.get('search').value = credential.id.toLowerCase(); h.fire('search', 'input')
+  assert.equal(h.get('applications').children.length, 1)
+  const card = h.get('applications').children[0].children
+  assert.match(card[1].textContent, /未提交.*编号已过期/)
+  assert.doesNotMatch(card[1].textContent, /undefined|已付款|已到账/)
+  assert.equal(card.some(node => /审核|通过通知/.test(node.textContent)), false)
+  card.find(node => node.textContent === '拟写补交提醒').events.click(); await settle()
+  assert.match(h.get('message-text').value, /如果你已付款.*请勿重复付款.*过期/)
+  assert.ok(requests.every(item => item.request.method === 'GET'))
+  assert.equal(h.get('notify-reply').hidden, true)
+  h.get('message-text').value = '请保留付款记录。'
+  h.fire('message-form', 'submit'); await settle()
+  const posts = requests.filter(item => item.request.method === 'POST')
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].url, '/sponsor/api/admin/applications/' + credential.id + '/messages')
+  assert.equal(JSON.parse(posts[0].request.body).text, '请保留付款记录。')
+  h.fire('logout')
+  assert.equal(h.get('inbox-title').textContent, '')
+})
+
+test('an open operator conversation follows visible replies and ignores old reads during a switch or logout', async () => {
+  const first = credential.id, second = 'R9988776655443322'
+  let visible = true, release, pending = false, reads = 0
+  const replies = []
+  const h = harness(true, async (url, request) => {
+    if (url.endsWith('/admin/config')) return response({})
+    if (!url.endsWith('/messages')) return response({ applications: [first, second].map(id => ({ id, status: 'draft',
+      unsubmitted: true, reservedUntil: Date.now() + 60000 })), capacity: { remaining: 2, maxUsers: 10 } })
+    if (request.method === 'POST') { replies.push(JSON.parse(request.body)); return response({}) }
+    reads++
+    const label = url.includes(first) ? 'A' : 'B'
+    if (pending) await new Promise(resolve => { release = resolve })
+    const messages = Array.from({ length: reads }, (_, index) =>
+      ({ number: index + 1, sender: 'applicant', text: label + index, at: Date.now() }))
+    return response({ messages, unread: 1 })
+  })
+  h.get('inbox-panel').getBoundingClientRect = () => ({ top: -20, bottom: visible ? 80 : -1 })
+  h.get('admin-token').value = 'test-operator'
+  h.fire('admin-form', 'submit'); await settle()
+  const open = index => h.get('applications').children[index].children.find(node => node.textContent === '发送站内消息').events.click()
+  open(0); await settle()
+  h.get('message-text').value = 'draft reply'
+  visible = false
+  h.tick(5000); await settle()
+  assert.equal(reads, 1)
+  visible = true
+  h.tick(5000); await settle()
+  assert.equal(h.get('messages').children.length, 2)
+  assert.equal(h.get('message-text').value, 'draft reply')
+  assert.deepEqual(replies, [{ seenThrough: 1 }, { seenThrough: 2 }])
+  pending = true
+  h.tick(5000); await settle()
+  pending = false
+  open(1); await settle()
+  release(); await settle()
+  assert.equal(h.get('messages').children[0].children[1].textContent, 'B0')
+  pending = true
+  h.tick(5000); await settle()
+  assert.equal(reads, 5)
+  h.fire('logout'); release(); await settle()
+  h.tick(5000); await settle()
+  assert.equal(reads, 5)
+  assert.equal(h.get('messages').children.length, 0)
+  assert.equal(replies.length, 3)
 })
 
 test('logging out during an admin read discards late private data and errors; failed login remains visible', async () => {
@@ -301,6 +453,47 @@ test('operator delivery uses the selected application and does not send mail', a
   assert.equal(h.calls.some(call => call.url.endsWith('/notify') || call.url.endsWith('/delivered')), false)
 })
 
+test('App activation stays on the saved application and uses the native port only after a click', async () => {
+  const sent = [], requests = []
+  const saved = new Map([['dsh-relay-sponsor-application-v1', JSON.stringify(credential)]])
+  const h = harness(false, async (url, options) => {
+    if (url.endsWith('/config')) return response({ open: true, activationFiles: true })
+    if (url.endsWith('/activation')) {
+      requests.push(options)
+      return response({ type: 'dsh-remote-relay-activation' })
+    }
+    return response({ id: credential.id, status: 'approved', serverTime: Date.now() })
+  }, null, Date, '#manage', saved)
+  await settle()
+  assert.equal(h.get('download-activation').hidden, true)
+  assert.equal(h.get('download-activation-app').hidden, false)
+  h.emit('message', { data: 'dsh-relay-activation-port', ports: [{ postMessage: value => sent.push(JSON.parse(value)) }] })
+  assert.equal(requests.length, 0)
+  h.fire('download-activation-app'); await settle()
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].headers.authorization, 'Bearer ' + credential.token)
+  assert.deepEqual(sent, [{ type: 'dsh-remote-relay-activation' }])
+})
+
+test('a pending renewal is recovered with no valid selection for a replacement order', async () => {
+  const posts = []
+  const h = harness(false, async (url, options) => {
+    if (url.endsWith('/config')) return response({ open: false, serviceOrders: true })
+    if (url.endsWith('/renew')) {
+      posts.push(JSON.parse(options.body))
+      return response({ id: 'R9988776655443322', token: 'b'.repeat(43) })
+    }
+    if (url.endsWith(credential.id)) return response({ id: credential.id, status: 'approved', renewable: true,
+      orderOptions: { renewalPending: true, renewalPeriods: 0 }, serverTime: Date.now() })
+    return response({ id: 'R9988776655443322', status: 'submitted', renewal: true, serverTime: Date.now() })
+  }, credential)
+  await settle()
+  assert.equal(h.get('renew').textContent, '查看续费订单')
+  h.fire('renew'); await settle()
+  assert.deepEqual(posts, [{ packs: [] }])
+  assert.match(h.get('status').textContent, /已提交/)
+})
+
 test('Android inbox claims an activation only on click and hands it to the native channel', async () => {
   const deliveryId = 'd'.repeat(32), now = Date.now(), requests = [], transfer = []
   const activation = { type: 'dsh-remote-relay-activation', version: 1, code: 'dsra_' + 'a'.repeat(16) + '.' + 'b'.repeat(43), expiresAt: now + 60000 }
@@ -378,11 +571,15 @@ test('an available application shows payment and opens its private inbox without
     calls.push({ url, options })
     if (url.endsWith('/config')) return response({ open: true, remaining: 5, mailEnabled: false })
     if (url.endsWith('/messages')) return response({ messages: [{ number: 1, sender: 'operator', at: Date.now(), text: '<b>站内回复</b>' }], unread: options.method === 'GET' ? 1 : 0 })
-    return response({ ...credential, status: 'draft', emailVerified: false, serverTime: Date.now(), unreadMessages: 1 })
+    return response({ ...credential, ...savedDraft(), emailVerified: false, serverTime: Date.now(), unreadMessages: 1 })
   }, credential)
   await settle()
   assert.equal(h.get('send-code').disabled, true)
   assert.equal(h.get('submission').hidden, false)
+  assert.equal(h.get('payment').hidden, true)
+  assert.equal(h.get('email').value, 'test-buyer@example.test')
+  assert.ok(!calls.some(call => call.url.endsWith('/qr')))
+  await showPayment(h)
   assert.equal(h.get('payment').hidden, false)
   assert.equal(h.get('qr').src, 'blob:isolated-test-image')
   assert.match(h.get('open-inbox').textContent, /1 条新消息/)
@@ -392,6 +589,180 @@ test('an available application shows payment and opens its private inbox without
   assert.ok(calls.some(call => call.url.endsWith('/messages') && call.options.method === 'POST' && call.options.body.includes('seenThrough')))
 })
 
+const legacyConfig = { enabled: true, open: true, remaining: 2, serviceOrders: true, mailEnabled: false }
+test('the packaged portal on an older broker saves the draft locally, then reopens and submits without paying again', async () => {
+  const saved = new Map(), calls = [], email = 'legacy-buyer@example.test'
+  const draft = { id: credential.id, status: 'draft', email: '', serverTime: Date.now(), reservedUntil: Date.now() + 60000 }
+  const fetch = async (url, options) => {
+    calls.push({ url, options })
+    if (url.endsWith('/config')) return response(legacyConfig)
+    if (url.endsWith('/applications')) return response(credential, 201)
+    if (options.method === 'POST') draft.status = 'submitted'
+    return response({ ...draft })
+  }
+  const first = harness(false, fetch, null, Date, '', saved)
+  await settle()
+  first.fire('begin'); await settle()
+  assert.match(first.get('verify-help').textContent, /本机 App.*提交截图时才发送/)
+  await showPayment(first, 'invalid')
+  assert.ok(!calls.some(item => item.url.endsWith('/qr')))
+  await showPayment(first, email)
+  assert.equal(first.get('payment').hidden, false)
+  first.tick(5000); await settle()
+  assert.equal(first.get('payment').hidden, false)
+  first.emit('pagehide')
+  assert.match(JSON.stringify([...saved]), /legacy-buyer@example.test/)
+  assert.ok(!JSON.stringify(calls).includes(email))
+  const reopened = harness(false, fetch, null, Date, '', saved)
+  await settle()
+  assert.equal(reopened.get('payment').hidden, true)
+  assert.equal(reopened.get('email').value, email)
+  reopened.fire('finish-draft')
+  reopened.get('proof').files = [{ size: 100, data: 'data:image/png;base64,dGVzdA==' }]
+  reopened.get('amount').value = '5'
+  reopened.fire('application-form', 'submit'); await settle()
+  assert.match(reopened.get('status').textContent, /已提交，等待人工审核/)
+  assert.equal(JSON.parse(calls.at(-1).options.body).email, email)
+  assert.ok(!JSON.stringify([...saved]).includes(email))
+  assert.equal(calls.filter(item => item.url.endsWith('/qr')).length, 1)
+  assert.ok(!calls.some(item => item.url.endsWith('/contact') || item.url.endsWith('/email')))
+})
+
+test('legacy browser checkout isolates cached email by application and cannot downgrade on a config outage', async () => {
+  let offline = false
+  const calls = [], other = 'R9988776655443322'
+  const h = harness(false, async url => {
+    calls.push(url)
+    if (url.endsWith('/config')) {
+      if (offline) throw Error('offline')
+      return response(legacyConfig)
+    }
+    return response({ ...credential, id: url.endsWith(other) ? other : credential.id, status: 'draft', serverTime: Date.now() })
+  }, credential)
+  await settle()
+  assert.match(h.get('verify-help').textContent, /浏览器标签页/)
+  await showPayment(h)
+  assert.equal(h.get('payment').hidden, false)
+  assert.match(JSON.stringify([...h.storage]), /test-buyer@example.test/)
+  h.get('restore-code').value = other + '.' + 'b'.repeat(43)
+  h.fire('restore-form', 'submit'); await settle()
+  assert.equal(h.get('email').value, '')
+  offline = true
+  h.tick(5000); await settle()
+  await showPayment(h, 'other@example.test')
+  assert.equal(h.get('payment').hidden, true)
+  assert.match(h.get('message').textContent, /暂时无法确认付款方式/)
+  assert.equal(calls.filter(url => url.endsWith('/qr')).length, 1)
+  assert.ok(!JSON.stringify([...h.storage]).includes('other@example.test'))
+})
+
+test('legacy contact storage failure blocks the QR without blocking direct submission', async () => {
+  const calls = [], saved = new Map([['dsh-relay-sponsor-application-v1', JSON.stringify(credential)]])
+  saved.set = () => { throw Error('quota') }
+  const h = harness(false, async url => {
+    calls.push(url)
+    return response(url.endsWith('/config') ? legacyConfig : { ...credential, status: 'draft', serverTime: Date.now() })
+  }, null, Date, '', saved)
+  await settle()
+  await showPayment(h)
+  assert.match(h.get('message').textContent, /本机无法保存联系邮箱/)
+  assert.ok(!calls.some(url => url.endsWith('/qr')))
+  h.fire('skip-payment')
+  assert.equal(h.get('submission').focused, true)
+})
+
+test('a failed contact save on a capable broker never falls through to payment and a paid draft can still submit', async () => {
+  for (const code of ['NOT_FOUND', 'EMAIL_ALREADY_ACTIVE', 'SPONSOR_STORAGE_UNAVAILABLE', 'offline']) {
+    const calls = [], draft = { ...credential, status: 'draft', contactSaved: false, serverTime: Date.now() }
+    const h = harness(false, async (url, options) => {
+      calls.push(url)
+      if (url.endsWith('/config')) return response({ ...legacyConfig, contactBeforePayment: true })
+      if (url.endsWith('/contact')) {
+        if (code === 'offline') throw Error('offline')
+        return response({ error: code }, code === 'NOT_FOUND' ? 404 : 409)
+      }
+      if (options.method === 'POST') draft.status = 'submitted'
+      return response({ ...draft })
+    }, credential)
+    await settle()
+    await showPayment(h)
+    assert.equal(h.get('payment').hidden, true)
+    assert.ok(h.get('message').textContent)
+    h.fire('skip-payment')
+    assert.equal(h.get('submission').focused, true)
+    h.get('amount').value = '5'
+    h.get('proof').files = [{ size: 100, data: 'data:image/png;base64,dGVzdA==' }]
+    h.fire('application-form', 'submit'); await settle()
+    assert.match(h.get('status').textContent, /已提交，等待人工审核/)
+    assert.equal(calls.filter(url => url.endsWith('/contact')).length, 1)
+    assert.ok(!calls.some(url => url.endsWith('/qr') || url.endsWith('/email')))
+  }
+})
+
+test('editing contact while fetching the QR discards the old image and App re-entry never reopens payment', async () => {
+  const saved = new Map([['dsh-relay-sponsor-application-v1', JSON.stringify(credential)]])
+  const calls = []
+  let release
+  const fetch = async (url, options) => {
+    calls.push(url)
+    if (url.endsWith('/config')) return response({ open: true, contactBeforePayment: true })
+    if (url.endsWith('/contact')) return response({ id: credential.id, status: 'draft', contactSaved: true })
+    if (url.endsWith('/qr')) return new Promise(resolve => { release = () => resolve(response({})) })
+    return response({ ...credential, ...savedDraft(), serverTime: Date.now() })
+  }
+  const h = harness(false, fetch, null, Date, '', saved)
+  await settle()
+  await showPayment(h)
+  h.get('email').value = 'other@example.test'
+  h.fire('email', 'input')
+  release(); await settle()
+  assert.equal(h.get('payment').hidden, true)
+  assert.equal(h.blobs.length, 0)
+  h.emit('pagehide')
+  const reopened = harness(false, fetch, null, Date, '', saved)
+  await settle()
+  assert.equal(reopened.get('email').value, 'test-buyer@example.test')
+  assert.match(reopened.get('status').textContent, /尚未提交.*请勿重复付款/)
+  reopened.fire('finish-draft')
+  assert.equal(reopened.get('submission').focused, true)
+  assert.equal(calls.filter(url => url.endsWith('/qr')).length, 1)
+  assert.doesNotMatch(JSON.stringify([...saved]), /@/)
+})
+
+for (const legacy of [true, false]) test('bound checkout keeps contact private on ' + (legacy ? 'legacy' : 'current') + ' broker', async () => {
+  const storage = new Map(), calls = [], id = 'R' + 'C'.repeat(16), token = 'hr1.' + 'b'.repeat(43)
+  const now = Date.now(), draft = { id, status: 'draft', serverTime: now, reservedUntil: now + 60000, contactSaved: false,
+    order: { kind: 'packs', amountCents: 500, periods: [{ startsAt: now, expiresAt: now + 86400000, packs: 1 }] } }
+  if (legacy) delete draft.contactSaved
+  const h = harness(false, async (url, options) => {
+    calls.push({ url, options })
+    if (url.endsWith('/config')) return response(legacy ? legacyConfig : { ...legacyConfig, contactBeforePayment: true, mailEnabled: true })
+    if (url.endsWith('/add-packs')) return response({ id, token }, 201)
+    if (url.endsWith(credential.id)) return response({ id: credential.id, status: 'approved', orderOptions: { addPacks: 1 } })
+    if (url.endsWith('/contact')) draft.contactSaved = true
+    return response({ ...draft })
+  }, null, Date, '#bound', storage)
+  h.emit('message', { data: 'dsh-host-billing:' + credential.id + '.' + token })
+  await settle()
+  h.fire('begin-addon'); await settle()
+  assert.equal(h.get('email').value, '')
+  assert.equal(h.get('send-code').hidden, true)
+  await showPayment(h)
+  assert.equal(h.get('payment').hidden, false)
+  const saved = calls.find(item => item.url.endsWith('/contact'))
+  if (legacy) {
+    assert.equal(saved, undefined)
+    assert.match(h.get('verify-help').textContent, /当前页面.*提交截图时才发送/)
+    assert.ok(!JSON.stringify(calls).includes('test-buyer@example.test'))
+  } else {
+    assert.equal(saved.url, '/sponsor/api/applications/' + id + '/contact')
+    assert.equal(saved.options.headers.authorization, 'Bearer ' + token)
+  }
+  assert.equal(h.get('email').value, 'test-buyer@example.test')
+  assert.equal(storage.size, 0)
+  assert.ok(!calls.some(item => item.url.endsWith('/email')))
+})
+
 test('an expired qualification can recover a distinct renewal credential when no new slots remain', async () => {
   const calls = [], now = Date.now(), next = { id: 'R9988776655443322', token: 'b'.repeat(43), reservedUntil: now + 60000 }
   const h = harness(false, async (url, options) => {
@@ -399,7 +770,7 @@ test('an expired qualification can recover a distinct renewal credential when no
     if (url.endsWith('/config')) return response({ open: true, remaining: 0 })
     if (url.endsWith('/renew')) return response(next, 201)
     if (url.endsWith('/' + credential.id)) return response({ id: credential.id, status: 'expired', approvedAt: now - 86400000, renewable: true, renewalDeadline: now + 60000, serverTime: now })
-    return response({ id: next.id, status: 'draft', email: 'renewal@example.test', renewal: true, renewalDeadline: now + 60000, serverTime: now })
+    return response({ ...savedDraft(next.id, 'renewal@example.test'), renewal: true, renewalDeadline: now + 60000, reservedUntil: now + 60000, serverTime: now })
   }, credential)
   await settle()
   assert.equal(h.get('renew').hidden, false)
@@ -407,6 +778,8 @@ test('an expired qualification can recover a distinct renewal credential when no
   assert.match(h.get('renewal-detail').textContent, /原到期日加 30 天/)
   h.fire('renew'); await settle()
   assert.equal(calls.find(call => call.url.endsWith('/renew')).options.headers.authorization, 'Bearer ' + credential.token)
+  assert.ok(!calls.some(call => call.url.endsWith('/qr')))
+  await showPayment(h, 'renewal@example.test')
   assert.equal(calls.find(call => call.url.endsWith('/' + next.id + '/qr')).options.headers.authorization, 'Bearer ' + next.token)
   assert.deepEqual(JSON.parse(h.storage.get('dsh-relay-sponsor-application-v1')),
     { id: next.id, token: next.token, parent: { id: credential.id, token: credential.token } })
@@ -475,6 +848,103 @@ test('Android inbox keeps the original recipient after renewal and acknowledges 
   assert.deepEqual(JSON.parse(inboxCalls[1].options.body), { seenThrough: 1 })
 })
 
+test('Android opens only the current draft conversation on an order notification and can continue submission', async () => {
+  const calls = [], now = Date.now(), order = { id: 'R9988776655443322', token: 'b'.repeat(43) }
+  const saved = new Map([['dsh-relay-sponsor-application-v1', JSON.stringify({ ...order, parent: credential, inbox: credential })]])
+  const h = harness(false, async (url, options) => {
+    calls.push({ url, options })
+    if (url.endsWith('/config')) return response({ open: true, remaining: 1 })
+    if (url.endsWith('/messages')) return response({ messages: [{ number: 1, sender: 'operator', at: now, text: '请勿重复付款。' }], unread: 1 })
+    if (url.endsWith(credential.id)) return response({ id: credential.id, status: 'approved', expiresAt: now + 2 * 86400000, serverTime: now })
+    return response({ id: order.id, status: 'draft', renewal: true, reservedUntil: now + 60000, serverTime: now, unreadMessages: 1 })
+  }, null, Date, '#order-inbox', saved)
+  await settle()
+  assert.match(h.get('inbox-thread').textContent, new RegExp(order.id))
+  assert.match(h.get('status').textContent, /尚未提交.*请勿重复付款/)
+  assert.match(h.get('expiry-reminder').textContent, /2 天内.*已有续费申请/)
+  assert.equal(h.get('app-saved').hidden, false)
+  assert.doesNotMatch(h.get('draft-reservation').textContent, /保存.*凭证/)
+  const messages = calls.filter(call => call.url.endsWith('/messages'))
+  assert.deepEqual(messages.map(item => item.options.method), ['GET', 'POST'])
+  assert.ok(messages.every(item => item.url.includes(order.id) && item.options.headers.authorization === 'Bearer ' + order.token))
+  assert.ok(calls.every(item => !item.url.includes(order.token) && !item.url.includes(credential.token)))
+  h.fire('finish-draft')
+  assert.equal(h.get('email').focused, true)
+  h.get('email').value = 'payer@example.test'; h.fire('finish-draft')
+  assert.equal(h.get('submission').focused, true)
+  assert.equal(calls.filter(call => call.options.method === 'POST').length, 1)
+})
+
+test('App storage failure keeps the credential recoverable, warns before payment and never blocks contact', async () => {
+  for (const fail of [() => { throw Error('quota') }, () => {}]) {
+    const now = Date.now(), calls = [], saved = new Map()
+    saved.set = fail
+    const h = harness(false, async (url, options) => {
+      calls.push({ url, options })
+      if (url.endsWith('/config')) return response({ open: true, remaining: 1 })
+      if (url.endsWith('/applications')) return response(credential, 201)
+      if (url.endsWith('/messages')) return response({ messages: [], unread: 0 })
+      return response({ ...savedDraft(), serverTime: now, reservedUntil: now + 60000 })
+    }, null, Date, '', saved)
+    await settle()
+    h.fire('begin'); await settle()
+    assert.equal(h.get('storage-warning').hidden, false)
+    assert.equal(h.get('app-saved').hidden, true)
+    assert.equal(h.get('submission').hidden, false)
+    assert.ok(!calls.some(item => item.url.endsWith('/qr')))
+    h.fire('contact-operator'); await settle()
+    assert.match(h.get('inbox-thread').textContent, new RegExp(credential.id))
+    h.fire('backup-now')
+    assert.equal(h.get('recovery-code').value, credential.id + '.' + credential.token)
+    await showPayment(h)
+    assert.ok(!calls.some(item => item.url.endsWith('/contact') || item.url.endsWith('/qr')))
+    h.fire('backup-done'); await settle()
+    assert.equal(h.get('payment').hidden, true)
+    await showPayment(h)
+    assert.equal(h.get('payment').hidden, false)
+    assert.equal(h.get('storage-warning').hidden, false)
+    assert.equal(h.get('backup-done').hidden, true)
+    assert.equal(saved.size, 0)
+  }
+})
+
+test('when an old child draft was cleared the App still offers its authorized parent for renewal', async () => {
+  const now = Date.now(), child = { id: 'R9988776655443322', token: 'b'.repeat(43), parent: credential }
+  const saved = new Map([['dsh-relay-sponsor-application-v1', JSON.stringify(child)]])
+  const h = harness(false, async url => {
+    if (url.endsWith('/config')) return response({ open: true, remaining: 2 })
+    if (url.endsWith(child.id)) return response({ error: 'NOT_FOUND' }, 404)
+    return response({ id: credential.id, status: 'approved', expiresAt: now + 86400000, serverTime: now, renewable: true })
+  }, null, Date, '#manage', saved)
+  await settle()
+  assert.equal(h.get('restart').hidden, true)
+  assert.match(h.get('status').textContent, /切勿重复付款/)
+  assert.equal(h.get('return-application').hidden, false)
+  h.fire('return-application'); await settle()
+  assert.equal(h.get('renew').hidden, false)
+  assert.equal(h.get('expiry-reminder').hidden, false)
+  assert.match(h.get('expiry-reminder').textContent, /24 小时内到期/)
+  assert.equal(JSON.parse(saved.get('dsh-relay-sponsor-application-v1')).id, credential.id)
+})
+
+test('an unavailable child never clears the original inbox or its pending reply during polling', async () => {
+  const child = { id: 'R9988776655443322', token: 'b'.repeat(43), parent: credential }
+  const saved = new Map([['dsh-relay-sponsor-application-v1', JSON.stringify(child)]])
+  const h = harness(false, async url => {
+    if (url.endsWith('/config')) return response({ open: true })
+    if (url.endsWith(child.id)) return response({ error: 'NOT_FOUND' }, 404)
+    if (url.endsWith(credential.id + '/messages')) return response({ messages: [{ number: 1, sender: 'operator', at: Date.now(), text: '原申请' }] })
+    return response({ id: credential.id, status: 'approved' })
+  }, null, Date, '#inbox', saved)
+  await settle()
+  h.get('message-text').value = '未发出的回复'
+  h.tick(5000); await settle()
+  assert.equal(h.get('inbox-panel').hidden, false)
+  assert.equal(h.get('open-inbox').hidden, true)
+  assert.equal(h.get('messages').children[0].children[1].textContent, '原申请')
+  assert.equal(h.get('message-text').value, '未发出的回复')
+})
+
 test('first application uses the existing draft flow and foregrounds the next step', async () => {
   const now = Date.now(), methods = []
   const h = harness(false, async (url, options) => {
@@ -489,7 +959,7 @@ test('first application uses the existing draft flow and foregrounds the next st
   assert.equal(h.get('first-application').hidden, true)
   assert.match(h.get('submission-title').textContent, /提交开通申请/)
   assert.equal(h.get('verification').focused, true)
-  assert.deepEqual(methods, ['GET', 'POST', 'GET', 'GET'])
+  assert.deepEqual(methods, ['GET', 'POST', 'GET'])
 })
 
 test('new checkout locks the server quote, submits a proof and delivers the activation key after approval', async () => {
@@ -501,6 +971,10 @@ test('new checkout locks the server quote, submits a proof and delivers the acti
     if (url.endsWith('/config')) return response({ open: true, remaining: 100, maxUsers: 100, serviceOrders: true, priceCents: 500 })
     if (url.endsWith('/applications')) return response(credential, 201)
     if (url.endsWith('/claim')) return response({ code: 'isolated-activation-key' })
+    if (url.endsWith('/contact')) {
+      Object.assign(current, savedDraft())
+      return response({ id: credential.id, status: 'draft', contactSaved: true })
+    }
     if (options.method === 'POST') current.status = 'submitted'
     return response(current)
   })
@@ -518,9 +992,22 @@ test('new checkout locks the server quote, submits a proof and delivers the acti
   assert.equal(h.get('amount').readOnly, true)
   assert.equal(h.get('order-quote').focused, true)
   assert.equal(h.get('step-pay')['aria-current'], 'step')
+  assert.equal(h.get('payment').hidden, true)
+  await showPayment(h, 'invalid')
+  assert.match(h.get('message').textContent, /有效的接收邮箱/)
+  assert.ok(!calls.some(call => call.url.endsWith('/contact') || call.url.endsWith('/qr')))
+  await showPayment(h)
+  const saved = calls.find(call => call.url.endsWith('/contact'))
+  assert.deepEqual(JSON.parse(saved.options.body), { email: 'test-buyer@example.test' })
+  assert.equal(saved.options.headers.authorization, 'Bearer ' + credential.token)
   assert.equal(h.get('payment').hidden, false)
+  assert.match(h.get('status').textContent, /尚未提交.*本单联系邮箱已保存/)
+  h.fire('to-proof')
+  assert.equal(h.get('payment').hidden, true)
+  assert.equal(h.get('submission').focused, true)
+  h.tick(5000); await settle()
+  assert.equal(calls.filter(call => call.url.endsWith('/qr')).length, 1)
 
-  h.get('email').value = 'test-buyer@example.test'
   h.get('amount').value = '5'
   h.get('proof').files = [{ size: 100, data: 'data:image/png;base64,dGVzdA==' }]
   h.fire('application-form', 'submit'); await settle()
@@ -593,8 +1080,9 @@ test('a locked checkout hides the payment code when its local deadline elapses',
   const now = Date.now()
   const order = { kind: 'open', amountCents: 500, periods: [{ startsAt: now, expiresAt: now + 86400000, packs: 0 }] }
   const h = harness(false, async url => response(url.endsWith('/config') ? { open: true, serviceOrders: true } :
-    { id: credential.id, status: 'draft', serverTime: now, reservedUntil: now + 300, order }), credential)
+    { ...savedDraft(), serverTime: now, reservedUntil: now + 300, order }), credential)
   await settle()
+  await showPayment(h)
   assert.equal(h.get('payment').hidden, false)
   h.tick(300)
   assert.equal(h.get('payment').hidden, true)

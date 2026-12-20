@@ -31,6 +31,7 @@ test('Windows 默认范围不能被工作区、跨盘路径或 junction 的 C �
     TOKEN_FILE: 'C:\\Users\\Alice\\.dsh-remote\\token',
     DSH_CONTROL_DIR: 'D:\\custom-state\\lifecycle-8787',
     DEVICE_KEYS_FILE: 'C:\\Users\\Alice\\.dsh-remote\\device-keys.json',
+    PAIRING_ID_FILE: 'C:\\Users\\Alice\\.dsh-remote\\pairing-host-id',
     HARMONY_PUSH_CONFIG: 'D:\\push-config.json',
     HARMONY_PUSH_DIR: 'D:\\custom-state\\device-keys.json.harmony-push',
     HARMONY_PUSH_REGISTRY: 'D:\\custom-state\\device-keys.json.harmony-push\\devices.json',
@@ -48,6 +49,7 @@ test('Windows 默认范围不能被工作区、跨盘路径或 junction 的 C �
   vm.runInContext(source.slice(source.indexOf('function fsInsideReal'), source.indexOf('const FS_MIME')), context)
   assert.equal(context.fsProtectedPath('D:\\custom-state\\lifecycle-8787\\receipt.json'), true)
   assert.equal(context.fsProtectedPath('D:\\push-config.json'), true)
+  assert.equal(context.fsProtectedPath(context.PAIRING_ID_FILE), true)
   assert.equal(context.fsProtectedPath('D:\\custom-state\\device-keys.json.harmony-push\\pending.tmp'), true)
   assert.equal(context.fsProtectedPath('\\\\?\\D:\\custom-device-notes.json'), true)
   assert.equal(context.fsProtectedPath('D:\\custom-device-notes.json.backup'), false)

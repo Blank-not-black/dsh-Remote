@@ -156,7 +156,7 @@
     onPaired?.(origin, c)
     notify(text('电脑已确认配对，公网会话读取已验证。局域网连接保留。', 'The computer confirmed pairing and the session list was read over the relay. The LAN connection is kept.'), false, 'ready')
   }
-  async function offer({ connection, onPaired, onStatus = () => {}, force = false, activationId = '' }) {
+  async function offer({ connection, onPaired, onStatus = () => {}, force = false, activationId = '', relayHint = '', hasRelay = () => false }) {
     const manual = force === true
     let key = ''
     const notify = (message, error, phase = error ? 'error' : 'working') => {
@@ -167,7 +167,7 @@
       if (manual) { record('skipped', { reason: 'native-unavailable' }); notify(reason('E2EE_NATIVE_UNAVAILABLE')) }
       return { ok: false, code: 'E2EE_NATIVE_UNAVAILABLE' }
     }
-    if (!activationId && bridge.supported?.() === false) {
+    if (!activationId && !relayHint && !manual && bridge.supported?.() === false) {
       if (manual) { record('skipped', { reason: 'tls13-unavailable' }); notify(reason('E2EE_TLS_UNAVAILABLE')) }
       return { ok: false, code: 'E2EE_TLS_UNAVAILABLE' }
     }
@@ -187,7 +187,7 @@
       return { ok: false, code: 'E2EE_CONNECTION_INVALID' }
     }
     key = contextKey(c)
-    const attempt = JSON.stringify([key, c.setupId || '', activationId])
+    const attempt = JSON.stringify([key, c.setupId || '', activationId, relayHint])
     if (!force && attempts.has(attempt)) return { ok: false, code: 'E2EE_ALREADY_ATTEMPTED' }
     attempts.add(attempt); busy = true
     const started = Date.now()
@@ -201,14 +201,20 @@
       if (!host.enabled) throw fail('E2EE_HOST_NOT_ENCRYPTED')
       const publicUrl = new URL(host.publicUrl)
       const origin = publicUrl.origin
-      const plain = !!activationId && host.e2ee?.enabled === false
+      if (relayHint && origin !== relayHint) throw fail('E2EE_HOST_MISMATCH')
+      const plain = host.e2ee?.enabled === false && (!!activationId || host.configured === true)
       const pin = plain ? host.fingerprint : host.e2ee?.fingerprint
       if (publicUrl.protocol !== 'https:' || publicUrl.href !== origin + '/' || !/^[a-f0-9]{64}$/.test(pin || '')) throw fail('E2EE_HOST_INVALID')
       let old = {}
       try { old = JSON.parse(bridge.info(origin) || '{}') } catch { throw fail('E2EE_STORAGE_UNAVAILABLE') }
       if (plain) {
         if (old.configured || old.required || old.error) throw fail('E2EE_PAIRING_CHANGED')
+        if (!manual && !activationId && hasRelay(origin)) {
+          notify(text('已保存公网中转地址。', 'Public relay address already saved.'), false, 'ready')
+          return { ok: true, mode: 'saved' }
+        }
         if (!root.confirm(text('通过普通 HTTPS 连接这台主机？中转方在技术上可读取转发内容和访问令牌。\n主机：','Connect to this host over HTTPS? The relay can technically read forwarded content and your access token.\nHost: ') + origin) || !c.valid()) {
+          notify(text('已保留局域网连接。可在云中转中重新配对。', 'LAN kept. Retry pairing in Cloud relay.'), false, 'idle')
           return { ok: false, code: 'E2EE_CANCELLED' }
         }
         if (host.phase !== 'online' && !await waitOnline(c, endpoint)) throw fail('E2EE_RELAY_OFFLINE')

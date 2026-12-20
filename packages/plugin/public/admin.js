@@ -150,7 +150,7 @@ $('btn-login-startup-repair').addEventListener('click', () => changeLoginStartup
 $('btn-login-startup-refresh').addEventListener('click', loadLoginStartup)
 let doctorExpanded = store.get('dshAdminDoctorCollapsed') !== '1'
 let doctorChecks = []
-const { validManualHost, normalizedHostIPs, manualHostIPs, saveManualHostIPs, enabledHostIPs, saveEnabledHostIPs, pairingUrl } = window.DshSetup
+const { validManualHost, normalizedHostIPs, manualHostIPs, saveManualHostIPs, enabledHostIPs, saveEnabledHostIPs, pairingBases, pairingUrl } = window.DshSetup
 const setup = window.DshSetup?.mount($('admin-setup'), {
   base: pluginMode ? '/remote/' : '/',
   canStart: pluginMode,
@@ -158,12 +158,13 @@ const setup = window.DshSetup?.mount($('admin-setup'), {
   start: () => pluginMode ? $('btn-gateway').click() : $('doctor-card').scrollIntoView({ behavior: 'smooth' }),
   console: () => { window.DshConsole?.select('diagnostics'); $('doctor-card').scrollIntoView({ behavior: 'smooth' }) },
   deviceKey: () => $('btn-device-key-add').click(),
+  onShowCode: clearAdminQr,
+  onAddressesChanged: () => { if (lastState) render(lastState) },
 })
 window.addEventListener('dsh-remote-setup', event => setup?.show(event.detail?.step))
 document.addEventListener('dsh-remote-section', event => {
   if (event.detail.section !== 'devices') {
-    qrShown = false; qrToken = ''; qrLabel = ''
-    $('pair-box').classList.add('hidden')
+    clearAdminQr()
     revealedDeviceKeys.clear()
     if (lastState) renderDeviceKeys(lastState,lastState.mode === 'gateway')
     setup?.conceal?.()
@@ -441,8 +442,7 @@ async function readState(job) {
     if (stateLoadJob !== job || token !== job.token) return
     setup?.update(null)
     window.DshConsole?.update(null)
-    qrShown = false; qrToken = ''; qrLabel = ''
-    $('pair-box').classList.add('hidden')
+    clearAdminQr()
     revealedDeviceKeys.clear()
     if (lastState) renderDeviceKeys(lastState,lastState.mode === 'gateway')
     if (e.message === 'AUTH') {
@@ -555,14 +555,18 @@ function render(st) {
     $('device-empty').textContent = t('noDevices')
     $('device-empty').classList.toggle('hidden', st.devices.length > 0)
     const deviceHtml = st.devices.map(d => {
-      const kindText = t(d.kind === 'app' ? 'device.kind.app' : d.kind === 'admin' ? 'device.kind.admin' : d.kind === 'web' ? 'device.kind.web' : 'device.kind.unknown')
-      const noteHtml = d.note ? `<b>${d.note.replace(/[<>&"]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]))}</b>` : '<span class="muted">—</span>'
+      const web = d.kind === 'web' || (d.kind === 'browser' && d.clientId && (d.channels?.mux || d.channels?.host))
+      const kindText = t(d.kind === 'app' ? 'device.kind.app' : d.kind === 'admin' ? 'device.kind.admin' : web ? 'device.kind.web' : 'device.kind.unknown')
+      const icon = d.kind === 'app' ? 'M6 2h12v20H6zM10 19h4'
+        : web ? (/Android|iPhone|iPad|HarmonyOS|Mobile/i.test(d.ua) ? 'M6 2h12v20H6zM6 6h12M10 19h4M10 12h4M12 10v4' : 'M3 4h18v13H3zM3 8h18M12 17v3M8 21h8') : ''
+      const kindIcon = icon ? '<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" style="vertical-align:-3px;margin-right:4px" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' + icon + '"/></svg>' : ''
+      const noteHtml = d.note || d.model ? '<b>' + esc(d.note || d.model) + '</b>' : '<span class="muted">—</span>'
       const ch = `${d.channels.mux ? 'mux' : ''}${d.channels.mux && d.channels.host ? ' · ' : ''}${d.channels.host ? 'host' : ''}${!d.channels.mux && !d.channels.host ? '—' : ''}`
       return `
     <tr data-remote-key="${esc(d.id || d.ip)}">
       <td data-label="${t('th.status')}"><span class="dot ${d.online ? 'on' : 'off'}"></span>${t(d.online ? 'device.online' : 'device.offline')}</td>
-      <td data-label="${t('th.name')}">${noteHtml}<button class="mini-btn" data-note-ip="${d.ip}" data-note="${d.note.replace(/"/g, '&quot;')}" style="margin-left:6px;padding:1px 7px">${t('device.note')}</button></td>
-      <td data-label="${t('th.type')}"><span class="badge ${d.kind}">${kindText}</span></td>
+      <td data-label="${t('th.name')}">${noteHtml}<button class="mini-btn" data-note-ip="${esc(d.ip)}" data-device-id="${esc(d.id)}" data-note="${esc(d.note)}" style="margin-left:6px;padding:1px 7px">${t('device.note')}</button></td>
+      <td data-label="${t('th.type')}"><span class="badge ${esc(d.kind)}">${kindIcon}${kindText}</span></td>
       <td data-label="${t('th.ip')}" class="mono nowrap">${d.ip}</td>
       <td data-label="${t('th.channels')}" class="mono nowrap">${ch}</td>
       <td data-label="${t('th.requests')}">${d.requests}</td>
@@ -578,15 +582,9 @@ function render(st) {
 }
 
 function pairTarget(st, accessToken) {
-  const port = st.port || 8787
-  const hosts = enabledHostIPs(st).slice()
-  if (!hosts.length) {
-    const fallback = st.host && st.host !== '0.0.0.0' ? String(st.host).trim() : location.hostname
-    if (fallback) hosts.push(fallback)
-  }
-  const bases = hosts.map(host => `http://${host}:${port}`)
+  const bases = pairingBases({ ...st, port: st.port ?? 8787 }, enabledHostIPs(st))
   return {
-    url: pairingUrl(accessToken, bases),
+    url: bases.length ? pairingUrl(accessToken, bases, st) : '',
     base: bases[0] || '',
     bases
   }
@@ -596,12 +594,12 @@ function pairQrSvg(url) {
   const qr = window.qrcode(0, 'M')
   qr.addData(url)
   qr.make()
-  return qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true })
+  return qr.createSvgTag({ cellSize: 4, margin: 16, scalable: true })
 }
 
 async function phonePairingCode(setupId) {
   const st = lastState, currentToken = token
-  if (st?.mode !== 'gateway' || st.gatewayAuthError || !enabledHostIPs(st).length) return ''
+  if (st?.mode !== 'gateway' || st.gatewayAuthError || !pairingBases(st, enabledHostIPs(st)).length) return ''
   let access = shownToken
   if (st.deviceKeys?.enabled) {
     const note = I18N.lang === 'en' ? 'Android phone' : 'Android 手机'
@@ -615,29 +613,38 @@ async function phonePairingCode(setupId) {
 
 function renderQr(st) {
   const box = $('pair-box')
-  const accessToken = qrToken || shownToken
-  if (!qrShown || !accessToken || st.mode !== 'gateway') {
-    box.classList.add('hidden')
-    return
-  }
+  if (!qrShown) return
+  const device = st.deviceKeys?.enabled && st.deviceKeys.entries?.find(entry => entry.token === qrToken)
+  const accessToken = st.deviceKeys?.enabled ? device?.token : qrToken ? '' : shownToken
+  if (!accessToken || st.mode !== 'gateway' || st.gatewayAuthError) return clearAdminQr()
   try {
     const pt = pairTarget(st, accessToken)
-    $('pair-qr').innerHTML = pairQrSvg(pt.url)
-    $('pair-hint').textContent = `${qrLabel ? qrLabel + ' · ' : ''}${t('pair.hint', { base: pt.base })}`
+    $('pair-qr').innerHTML = pt.url ? pairQrSvg(pt.url) : ''
+    $('pair-hint').textContent = pt.url ? `${qrLabel ? qrLabel + ' · ' : ''}${t('pair.hint', { count: pt.bases.length })}` : t('pair.noAddress')
     box.classList.remove('hidden')
   } catch (e) {
     $('pair-qr').textContent = t('pair.failed')
+    $('pair-hint').textContent = ''
     box.classList.remove('hidden')
   }
 }
 
-async function setNote(ip, current) {
+function clearAdminQr() {
+  qrShown = false
+  qrToken = ''
+  qrLabel = ''
+  $('pair-box').classList.add('hidden')
+  $('pair-qr').textContent = ''
+  $('pair-hint').textContent = ''
+}
+
+async function setNote(ip, current, id) {
   const name = prompt(t('prompt.note', { ip }), current || '')
   if (name === null) return
   const res = await fetch(`${API}/note`, {
     method: 'POST',
     headers: adminHeaders({ 'content-type': 'application/json' }), credentials: 'same-origin',
-    body: JSON.stringify({ ip, name })
+    body: JSON.stringify({ ip, name, id })
   })
   if (res.ok) {
     toast(t('toast.noteSaved'), 'ok')
@@ -696,21 +703,24 @@ async function setDeviceKeyMode(enabled) {
     toggle.checked = !enabled
     return
   }
-  qrShown = false
-  qrToken = ''
-  qrLabel = ''
+  clearAdminQr()
   toast(t(enabled ? 'deviceKeys.enabled' : 'deviceKeys.disabled'), 'ok')
   await loadState()
 }
 
 async function createDeviceKey() {
+  if (deviceKeyBusy) return
+  const currentToken = token
   const note = prompt(t('deviceKeys.notePrompt'), '')
   if (note === null) return
   const out = await deviceKeyMutation('create', { note })
   if (!out) return
   toast(t('deviceKeys.created'), 'ok')
+  // A poll started before creation can only return the previous key list.
+  // Wait for it before requesting the list used to validate this new code.
+  if (stateLoadJob) await stateLoadJob.promise
   await loadState()
-  if (out.entry) showDeviceKeyQr(out.entry)
+  if (out.entry && token === currentToken && (!window.DshConsole || window.DshConsole.current() === 'devices')) showDeviceKeyQr(out.entry)
 }
 
 async function editDeviceKeyNote(entry) {
@@ -732,6 +742,7 @@ async function toggleDeviceKeyAccess(entry) {
 function showDeviceKeyQr(entry) {
   if (!entry?.token) return
   window.DshConsole?.select('devices')
+  setup?.conceal?.()
   qrToken = entry.token
   qrLabel = entry.note || ''
   qrShown = true
@@ -753,9 +764,7 @@ async function rotateDeviceKey(entry) {
   if (!entry || !confirm(t('deviceKeys.rotateConfirm'))) return
   const out = await deviceKeyMutation('rotate', { id: entry.id })
   if (!out) return
-  qrShown = false
-  qrToken = ''
-  qrLabel = ''
+  clearAdminQr()
   toast(t('deviceKeys.rotated'), 'ok')
   await loadState()
 }
@@ -764,11 +773,7 @@ async function revokeDeviceKey(entry) {
   if (!entry || !confirm(t('deviceKeys.revokeConfirm'))) return
   const out = await deviceKeyMutation('revoke', { id: entry.id })
   if (!out) return
-  if (qrToken === entry.token) {
-    qrShown = false
-    qrToken = ''
-    qrLabel = ''
-  }
+  if (qrToken === entry.token) clearAdminQr()
   toast(t('deviceKeys.revoked'), 'ok')
   await loadState()
 }
@@ -804,6 +809,7 @@ function logout() {
   $('device-key-rows').innerHTML = ''
   window.DshConsole?.update(null)
   window.DshConsole?.conceal()
+  clearAdminQr()
   setup?.conceal?.()
 }
 
@@ -829,7 +835,7 @@ $('device-rows').addEventListener('click', event => {
   const kickButton=event.target.closest('[data-kick]')
   if(kickButton)return kick(kickButton.dataset.kick)
   const noteButton=event.target.closest('[data-note-ip]')
-  if(noteButton)setNote(noteButton.dataset.noteIp,noteButton.dataset.note)
+  if(noteButton)setNote(noteButton.dataset.noteIp,noteButton.dataset.note,noteButton.dataset.deviceId)
 })
 // 插件内嵌: 收起面板按钮 → postMessage 给父窗口(同源)关闭右侧抽屉
 $('btn-close-drawer').addEventListener('click', () => {
@@ -866,8 +872,10 @@ $('doctor-steps').addEventListener('click', (event) => {
     window.DshConsole?.select('devices')
     const firstKey = lastState.deviceKeys?.enabled && lastState.deviceKeys.entries?.[0]
     if (firstKey) showDeviceKeyQr(firstKey)
+    else if (lastState.deviceKeys?.enabled) setup?.show(2)
     else {
-      qrToken = shownToken
+      setup?.conceal?.()
+      qrToken = ''
       qrLabel = ''
       qrShown = true
       renderQr(lastState)
@@ -885,9 +893,9 @@ $('btn-copy').addEventListener('click', async () => {
 })
 
 $('btn-qr').addEventListener('click', () => {
-  qrToken = shownToken
-  qrLabel = ''
-  qrShown = !qrShown
+  if (qrShown) return clearAdminQr()
+  setup?.conceal?.()
+  qrShown = true
   renderQr(lastState || { mode: '', token: shownToken })
 })
 

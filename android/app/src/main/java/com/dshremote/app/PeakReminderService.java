@@ -139,6 +139,7 @@ public class PeakReminderService extends Service {
     String base = p.getString("base", ""), token = p.getString("token", "");
     HttpURLConnection c = null;
     try {
+      if (!PairedRoute.verify(this, base, token, p)) throw new Exception("unverified");
       URL url = new URL(base.replaceAll("/+$", "") + "/remote/api/insights/peak-reminders");
       if (!"http".equals(url.getProtocol()) && !"https".equals(url.getProtocol())) throw new Exception("scheme");
       c = E2eeBridge.open(this, url.toString()); connection = c;

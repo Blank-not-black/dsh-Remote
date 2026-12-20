@@ -43,6 +43,29 @@ test('LAN bootstrap confirms once, creates an independent device, waits for the 
   assert.equal(log.includes('isolated-fixture-token'),false)
   assert.equal(log.includes('c'.repeat(43)),false)
 })
+test('key-only HTTPS needs consent and matching verified host, does not downgrade encryption or repeat saved offers', async () => {
+  const origin = 'https://public.example.test'
+  const run = async (input, options = {}) => {
+    const h = setup({ plain: true, ...input })
+    const request = h.root.fetch
+    h.root.fetch = async (url, opts) => url.startsWith('http://') ?
+      { ok: true, json: async () => ({ ...h.host(), configured: true, activationId: undefined }) } : request(url, opts)
+    const result = await h.offer(options)
+    return { ...h, result }
+  }
+  const paired = await run({}, { relayHint: origin })
+  assert.equal(paired.result.mode, 'https')
+  assert.equal(paired.calls[0][0], 'confirm')
+  assert.equal(paired.saved[0][0], origin)
+  assert.equal((await run({})).result.mode, 'https')
+  assert.equal((await run({}, { hasRelay: () => true })).calls.length, 0)
+  const cancelled = await run({ confirm: false })
+  assert.equal(cancelled.calls.length, 1)
+  assert.equal(cancelled.saved.length, 0)
+  assert.equal((await run({}, { relayHint: 'https://wrong.example.test' })).calls.length, 0)
+  assert.equal((await run({ old: { required: true } })).result.code, 'E2EE_PAIRING_CHANGED')
+  assert.equal((await run({ failure: 'session' })).saved.length, 0)
+})
 test('an explicit HTTPS activation verifies the host and sessions without changing an encrypted pairing', async () => {
   const h = setup({ plain: true })
   const request = { activationId: 'd'.repeat(32) }

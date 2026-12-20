@@ -41,6 +41,9 @@ button[aria-busy="true"]::after{content:"（正在处理…）"}
 .quote-periods small{grid-row:2;grid-column:1/-1}
 .payment-card{display:grid;grid-template-columns:minmax(0,1fr) minmax(140px,220px);gap:18px;align-items:center}
 .payment-instruction{border-left:3px solid var(--accent);padding:5px 12px;color:var(--ink);font-weight:600}
+.payment-next{grid-column:1/-1;padding:14px;background:var(--checkout-bg);border-radius:12px}
+.payment-next button{display:block;margin:10px 0 0}
+#verified-email{overflow-wrap:anywhere}
 .payment-card .qr{margin:0 auto;border:1px solid var(--line);background:#fff;padding:7px}
 .relay-service .compact-card{padding-top:16px;padding-bottom:16px}
 .service-footer{margin-top:18px}
@@ -50,6 +53,12 @@ button[aria-busy="true"]::after{content:"（正在处理…）"}
 [data-app-mode] .relay-service{padding:12px 16px 32px}
 [data-app-mode] .relay-service header{display:none}
 [data-app-mode] .card{border-radius:12px;box-shadow:none}
+[data-app-mode] :is(#renewal,#add-packs,#order-quote,#verification){scroll-margin-block-start:12px}
+[data-app-mode] :is(#renewal,#add-packs,#order-quote,#verification):focus:not(:focus-visible){outline:none}
+[data-app-mode] :is(#renewal-order,#add-packs) label{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:14px}
+[data-app-mode] :is(#renewal-order,#add-packs) select{width:auto;max-width:55%;font-size:14px;margin:0}
+[data-app-mode] :is(#renewal-total,#addon-total){padding:12px;border-radius:10px;font-weight:600;background:var(--bg);color:var(--ink)}
+[data-app-mode] :is(#renew,#begin-addon,#submit,#show-payment,#to-proof,#skip-payment){width:100%;margin-right:0}
 [data-manage-only] .relay-service header :is(.service-summary,.service-steps){display:none}
 
 .operations{max-width:820px}

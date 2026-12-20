@@ -5,6 +5,10 @@
   const text = (zh, en) => root.I18N?.lang === 'en' ? en : zh
   const el = (tag, cls, value) => { const node=document.createElement(tag);if(cls)node.className=cls;if(value)node.textContent=value;return node }
   const messages = {
+    HOST_APPLICATION_UNAVAILABLE:['此主机没有可关联的自助申请。试用或人工开通的资格请联系运营核对。','No self-service application is linked to this host. Contact support for manual or trial access.'],
+    HOST_PROOF_INVALID:['主机绑定已变化，请刷新中转状态。','The host binding changed. Refresh the relay status.'],
+    HOST_BILLING_UNAVAILABLE:['暂时无法通过主机办理。请检查网关版本和网络，或恢复原申请。','Host billing unavailable. Check the gateway and connection, or restore the original application.'],
+    HOST_SESSION_EXPIRED:['本次授权已过期，请重新通过主机办理。','Reopen host billing to refresh this session.'],
     INVALID_AUTHORIZATION:['中转密钥无效或已到期，请核对运营者发给你的密钥。','The relay key is invalid or expired.'],
     HOST_ALREADY_BOUND:['此密钥已绑定其他主机，请申请新的密钥。','This key is already bound to another host.'],
     RELAY_ADMIN_REQUIRED:['开通或停用需要此主机的管理令牌。','The host admin token is required.'],
@@ -29,6 +33,94 @@
     approved:['审核通过','Approved'],renewable:['已有资格 · 可办理续费','Existing service · Renewal available'],
     expired:['登记或资格已到期','Application or eligibility expired'],rejected:['审核未通过','Not approved'],revoked:['资格已撤销','Eligibility revoked']
   }
+  const day = 86400000
+  function relayReminders(bridge, refresh) {
+    const home = document.querySelector('#view-home .session-home-status')
+    if (!home || typeof bridge?.cloudRelayReminder !== 'function' || !bridge.openCloudRelayManagement) return
+    const panel = el('section', 'relay-reminders')
+    panel.hidden = true
+    panel.setAttribute('aria-live', 'polite')
+    home.prepend(panel)
+    const storageKey = 'dsh-relay-dismissed-v1'
+    let dismissed = [], shown = ''
+    try {
+      const saved = JSON.parse(root.localStorage.getItem(storageKey))
+      if (Array.isArray(saved)) dismissed = saved.filter(key => typeof key === 'string').slice(-64)
+    } catch {}
+    const manage = () => bridge.openCloudRelayManagement()
+    const inbox = () => bridge.openCloudRelayInbox()
+    const orderInbox = () => bridge.openCloudRelayOrderInbox()
+    function render(snapshot, host) {
+      const rows = []
+      function add(key, title, action, open) {
+        if (!dismissed.includes(key)) rows.push({key, title, action, open})
+      }
+      function expiry(scope, until, now, hostOnly) {
+        if (!scope || !Number.isSafeInteger(until) || until <= 0) return
+        const remaining = until - now
+        const stage = [0, 1, 3, 7].find(days => remaining <= days * day)
+        if (stage === undefined) return
+        const name = hostOnly ? text('此主机的云中转', 'Host relay') : text('云中转', 'Cloud relay')
+        const title = name + (stage === 0 ? text('已到期', ' has expired')
+          : stage === 1 ? text('将在 24 小时内到期', ' expires within 24 hours')
+          : text(`将在 ${stage} 天内到期`, ` expires within ${stage} days`))
+        const action = hostOnly ? text('恢复申请并查询', 'Recover application')
+          : snapshot.status === 'renewable' ? text('去续费', 'Renew') : text('查看续费条件', 'Check renewal options')
+        add(`expiry:${scope}:${until}:${stage}`, title, action, manage)
+      }
+      if (snapshot) {
+        const {orderScope, inboxScope, orderUnread, unread} = snapshot
+        if (orderUnread > 0 && bridge.openCloudRelayOrderInbox) {
+          add(`message:${orderScope}:${snapshot.orderLatest}:${orderUnread}`,
+            text(`当前申请有 ${orderUnread} 条未读消息`, `${orderUnread} unread application messages`), text('查看并回复', 'Read and reply'), orderInbox)
+        }
+        if (unread > 0 && bridge.openCloudRelayInbox) {
+          add(`message:${inboxScope}:${snapshot.inboxLatest}:${unread}`,
+            text(`云中转有 ${unread} 条未读消息`, `${unread} unread relay messages`), text('查看并回复', 'Read and reply'), inbox)
+        }
+        if (snapshot.status === 'draft') {
+          add('draft:' + orderScope, text('云中转申请还未提交。若已付款，请补交凭证，勿重复付款。',
+            'Relay application not submitted. If you paid, send proof without paying again.'), text('继续办理', 'Continue'), manage)
+        }
+        if (snapshot.expiredDraft) {
+          const contact = orderScope !== inboxScope && bridge.openCloudRelayOrderInbox ? orderInbox : inbox
+          add('expired-draft:' + orderScope, text('云中转申请编号已过期。若已付款，请保留付款记录并联系运营，勿重复付款。',
+            'Relay application expired. If you paid, keep your receipt and contact support without paying again.'),
+            text('联系运营', 'Contact support'), bridge.openCloudRelayInbox ? contact : manage)
+        }
+        if (!snapshot.renewalPending && snapshot.status !== 'revoked') {
+          expiry(inboxScope, snapshot.expiresAt, Date.now() + snapshot.clockOffset, false)
+        }
+      } else if (host?.configured && host.server === new URL(root.DshSponsor.applicationUrl).origin && /^[a-f0-9]{16,64}$/.test(host.fingerprint)) {
+        expiry('host-' + host.fingerprint, host.expiresAt, Date.now(), true)
+      }
+      const next = JSON.stringify(rows)
+      if (shown === next) return
+      shown = next
+      panel.hidden = !rows.length
+      panel.replaceChildren(...rows.map(({key, title, action, open}) => {
+        const row = el('div', 'relay-reminder')
+        const launch = el('button'), dismiss = el('button', 'relay-dismiss', '×')
+        launch.type = dismiss.type = 'button'
+        launch.append(el('span', '', title), el('strong', '', action))
+        launch.addEventListener('click', () => {
+          // A resumed WebView may still show the previous registration until
+          // the next tick. Revalidate the rendered action before navigation.
+          refresh()
+          if (shown === next) open()
+        })
+        dismiss.setAttribute('aria-label', text('关闭提醒', 'Dismiss reminder') + ' · ' + title)
+        dismiss.addEventListener('click', () => {
+          dismissed = [...dismissed, key].slice(-64)
+          try { root.localStorage.setItem(storageKey, JSON.stringify(dismissed)) } catch {}
+          refresh()
+        })
+        row.append(launch, dismiss)
+        return row
+      }))
+    }
+    return {render, destroy: () => panel.remove()}
+  }
   function mount(target, { connection, path = '/relay', credentials, phonePairingCode, syncActivation, deviceManagement = true, service = false } = {}) {
     if (!target || target.dataset.relayMounted) return
     if (e2eeOff) { deviceManagement = false; phonePairingCode = null }
@@ -43,9 +135,17 @@
     registrationLink.target='_blank';registrationLink.rel='noopener noreferrer';registrationRefresh.type='button'
     registrationInbox.type='button';registrationInbox.hidden=true
     registrationRecover.target='_blank';registrationRecover.rel='noopener noreferrer';registrationRecover.hidden=true
-    registrationActions.append(registrationLink,registrationRecover,registrationInbox,registrationRefresh);registration.append(registrationTitle,registrationActions,registrationStatus,registrationHint)
+    const orderInbox=el('button')
+    orderInbox.type='button';orderInbox.hidden=true
+    const addPacks=el('button')
+    addPacks.type='button';addPacks.hidden=true
+    const hostBilling=el('button','mini-btn'),billingNotice=el('p','relay-muted')
+    hostBilling.type='button';hostBilling.hidden=true;billingNotice.hidden=true
+    billingNotice.setAttribute('role','status')
+    registrationActions.append(hostBilling,registrationLink,addPacks,registrationRecover,registrationInbox,orderInbox,registrationRefresh);registration.append(registrationTitle,registrationActions,billingNotice,registrationStatus,registrationHint)
     let hostConnected=false
     const bridge=root.NativeBackground
+    const reminders=service?relayReminders(bridge,()=>{syncIdentity();renderRegistration()}):null
     const automaticKey='dsh-relay-automatic-checkout-v1'
     const automaticSupported=service&&typeof bridge?.openCloudRelayAutomaticCheckout==='function'&&
       typeof bridge.cloudRelayAutomaticActivation==='function'&&typeof bridge.refreshCloudRelayAutomaticActivation==='function'&&!!root.crypto?.subtle
@@ -53,12 +153,19 @@
     if(automaticSupported){try{automaticCheckout=JSON.parse(root.localStorage.getItem(automaticKey))}catch{}}
     const checkRegistration=typeof bridge?.cloudRelayRegistration==='function'&&typeof bridge?.refreshCloudRelayRegistration==='function'
     const checkInbox=typeof bridge?.cloudRelayUnreadMessages==='function'&&typeof bridge?.openCloudRelayInbox==='function'
+    orderInbox.addEventListener('click',()=>bridge.openCloudRelayOrderInbox())
+    addPacks.addEventListener('click',()=>bridge?.openCloudRelayAddPacks?.())
+    hostBilling.addEventListener('click',()=>{if(!hostBilling.hidden&&!busy)void change('host-billing')})
     registrationRefresh.addEventListener('click',()=>bridge.refreshCloudRelayRegistration())
     registrationInbox.addEventListener('click',()=>bridge.openCloudRelayInbox())
     registrationLink.addEventListener('click',event=>{
       if(registrationLink.dataset.automatic==='true'){
         event.preventDefault()
         void openAutomaticCheckout()
+      }else if(registrationLink.dataset.order==='renew'&&typeof bridge?.openCloudRelayRenewal==='function'){
+        event.preventDefault();bridge.openCloudRelayRenewal()
+      }else if(registrationLink.dataset.order==='packs'&&typeof bridge?.openCloudRelayAddPacks==='function'){
+        event.preventDefault();bridge.openCloudRelayAddPacks()
       }else if(root.DshSponsor?.openPortal(registrationLink.dataset.manage==='true'))event.preventDefault()
     })
     registrationRecover.addEventListener('click',event=>{if(root.DshSponsor?.openPortal(true))event.preventDefault()})
@@ -152,9 +259,10 @@
     let identity='',value=null,lastRead=0,busy=false,loading=false,controller=null,destroyed=false,readError=false,failures=0
     let importReading=false, awaitingActivation='', syncedActivation='', syncing=false, activationMessage='', inboxActivation=null, automaticBinding=false
     function context() { const ctx=connection();return { ...ctx, endpoint:ctx.url(path) } }
-    function current(ctx) { return !destroyed && ctx.valid() && identity===JSON.stringify([ctx.endpoint,ctx.headers?.authorization||'']) }
+    function connectionKey(ctx) { return JSON.stringify([ctx.endpoint,ctx.headers?.authorization||'',ctx.pairingHostId||'',ctx.connected!==false]) }
+    function current(ctx) { return !destroyed && ctx.valid() && identity===connectionKey(ctx) }
     function syncIdentity() {
-      const ctx=context(),next=JSON.stringify([ctx.endpoint,ctx.headers?.authorization||''])
+      const ctx=context(),next=connectionKey(ctx)
       hostConnected=ctx.connected!==false
       if(next!==identity){identity=next;controller?.abort();controller=null;keyInput.value='';adminInput.value='';bindOptions.open=false;value=null;notice.textContent='';lastRead=0;loading=false;busy=false;readError=false;failures=0;closeCode()
         importReading=false;awaitingActivation='';syncedActivation='';syncing=false;automaticBinding=false;activationMessage='';importFile.value='';render()}
@@ -325,19 +433,21 @@
         manualActivation(text(...(messages[error.code] || messages.INVALID_ACTIVATION_FILE)))
       }
     }
-    async function hostFingerprint(ctx) {
+    async function hostFingerprint(ctx, paired) {
       const authorization=ctx.headers?.authorization
-      if(!authorization)return ''
-      const digest=await root.crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([ctx.endpoint,authorization])))
+      if(!authorization||paired&&!/^[a-f0-9]{32}$/.test(ctx.pairingHostId||''))return ''
+      const identity=paired?['paired',ctx.pairingHostId,authorization]:[ctx.endpoint,authorization]
+      const digest=await root.crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(identity)))
       return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('')
     }
     async function openAutomaticCheckout() {
       const ctx=syncIdentity()
       try {
-        const host=await hostFingerprint(ctx)
+        const paired=/^[a-f0-9]{32}$/.test(ctx.pairingHostId||'')
+        const host=await hostFingerprint(ctx,paired)
         if(!host||!current(ctx)||value?.canPairLocally!==true||value.configured!==false)return
         const ticket=root.crypto.randomUUID().replaceAll('-','')
-        const selection={ticket,host}
+        const selection={ticket,host,paired}
         root.localStorage.setItem(automaticKey,JSON.stringify(selection))
         automaticCheckout=selection;nextAutomaticCheck=0
         bridge.openCloudRelayAutomaticCheckout(ticket)
@@ -348,14 +458,31 @@
       if(!selection||checkingAutomatic||document.hidden||Date.now()<nextAutomaticCheck||busy||loading)return
       const state=bridge.cloudRelayRegistration()
       if(state!=='submitted'&&state!=='approved'&&state!=='renewable')return
+      // The current shell already polls the saved application. Wait for its
+      // matching approval instead of repeatedly requesting files during review.
+      const ready=()=>!bridge.cloudRelayCheckoutReady||bridge.cloudRelayCheckoutReady(selection.ticket)
+      if(!ready())return
       nextAutomaticCheck=Date.now()+12000;checkingAutomatic=true
       try {
         const ctx=syncIdentity()
-        if(ctx.connected===false||await hostFingerprint(ctx)!==selection.host||!current(ctx)||automaticCheckout!==selection)return
+        // Legacy selections require the exact endpoint and authorization. A
+        // paired checkout never falls back to an unverified endpoint.
+        if(ctx.connected===false||!selection.host||await hostFingerprint(ctx,selection.paired)!==selection.host||!current(ctx)||automaticCheckout!==selection)return
+        if(!selection.paired&&/^[a-f0-9]{32}$/.test(ctx.pairingHostId||'')){
+          const host=await hostFingerprint(ctx,true)
+          if(!host||!current(ctx)||automaticCheckout!==selection)return
+          selection.paired=true;selection.host=host
+          root.localStorage.setItem(automaticKey,JSON.stringify(selection))
+        }
         await load(true)
-        if(!current(ctx)||readError||value?.activationImport!==true||value.canPairLocally!==true||value.configured!==false||value.legacyAvailable)return
+        syncIdentity()
+        if(!current(ctx)||!ready()||automaticCheckout!==selection||readError||value?.activationImport!==true||value.canPairLocally!==true||value.configured!==false||value.legacyAvailable)return
         const raw=bridge.cloudRelayAutomaticActivation(selection.ticket)
-        if(!raw){bridge.refreshCloudRelayAutomaticActivation(selection.ticket);return}
+        if(!raw){
+          if(bridge.cloudRelayCheckoutReady)nextAutomaticCheck=Date.now()+30000
+          bridge.refreshCloudRelayAutomaticActivation(selection.ticket)
+          return
+        }
         const data=parseActivation(raw)
         root.localStorage.removeItem(automaticKey)
         automaticCheckout=null;automaticBinding=true
@@ -367,21 +494,41 @@
     function renderRegistration() {
       const raw=checkRegistration?bridge.cloudRelayRegistration():'unavailable'
       const state=Object.hasOwn(registrationLabels,raw)?raw:'unavailable'
+      let snapshot=null
+      if(bridge?.cloudRelayReminder){
+        try{snapshot=JSON.parse(bridge.cloudRelayReminder())}catch{}
+      }
+      reminders?.render(snapshot,state==='none'&&hostConnected&&!readError?value:null)
       const verifiedUnbound=hostConnected&&!readError&&value?.configured===false&&!value.legacyAvailable&&value.phase!=='quota-exceeded'
       const canStart=(state==='none'||!bridge)&&(verifiedUnbound||!hostConnected)
       const automatic=automaticSupported&&canStart&&verifiedUnbound&&value.activationImport===true&&value.canPairLocally===true
-      const canRestart=verifiedUnbound&&['expired','rejected','revoked'].includes(state)
+      const canRestart=verifiedUnbound&&!snapshot?.expiredDraft&&['expired','rejected','revoked'].includes(state)
       const manageRegistration=!(canStart||canRestart)
       const expiry=['idle','loading','none','unavailable','revoked'].includes(state)?0:bridge?.cloudRelayRegistrationExpiresAt?.()
       const expires=Number.isSafeInteger(expiry)&&expiry>0&&expiry<=8640000000000000
         ?new Date(expiry).toLocaleString(text('zh-CN','en-GB'),{timeZone:'Asia/Shanghai',hour12:false}):''
-      const canAddPacks=state==='approved'&&bridge?.cloudRelayRegistrationCanAddPacks?.()===true
+      const canAddPacks=['approved','renewable'].includes(state)&&bridge?.cloudRelayRegistrationCanAddPacks?.()===true
+      const renewing=state==='renewable'||snapshot?.renewalPending&&['draft','submitted'].includes(state)
+      hostBilling.hidden=!(hostConnected&&!readError&&value?.configured&&typeof bridge?.openCloudRelayHostBilling==='function')
+      hostBilling.disabled=busy
+      hostBilling.textContent=text('通过主机续费或加购','Renew or add data through host')
+      hostBilling.className='mini-btn'+(state==='none'?' relay-primary':'')
+      registrationLink.className='mini-btn'+(state==='none'&&!hostBilling.hidden?'':' relay-primary')
+      if(hostBilling.hidden)billingNotice.hidden=true
+      registrationLink.dataset.order=renewing?'renew':canAddPacks?'packs':''
+      addPacks.hidden=!(canAddPacks&&renewing&&typeof bridge?.openCloudRelayAddPacks==='function')
+      addPacks.textContent=snapshot?.addonPending?text('查看加购订单','View pack order'):text('加购本期流量','Add data packs')
       registrationTitle.textContent=text('云中转套餐','Cloud relay plans')
       const label=text(...registrationLabels[state])
       if(registrationStatus.textContent!==label)registrationStatus.textContent=label
-      registrationHint.textContent=state==='none'?text('在别处登记过？用原查询凭证恢复后，这台 App 就能收到该编号的运营消息。','Applied elsewhere? Recover your application to receive messages for its number in this app.'):state==='unavailable'?text('可用原查询凭证核对，确认前请勿重复付款。','Verify with your recovery code before paying again.'):''
-      if(automatic)registrationHint.textContent=text('申请编号自动保存。审核通过后，App 会尝试配置当前选定的局域网主机。','The application is saved here. After approval, the app will try to configure the selected host over the LAN.')
+      registrationHint.textContent=state==='none'?text('在 App 办理会自动保存查询凭证。换设备或清除应用数据后，可用原凭证恢复。','This app saves your lookup credentials. Keep a private backup to recover after changing devices or clearing app data.'):state==='unavailable'?text('请稍后刷新或在办理页核对，确认前请勿重复付款。','Refresh or check in the portal before paying again.'):''
+      if(automatic)registrationHint.textContent=text('查询凭证自动保存在本机。审核通过后，App 会尝试配置当前选定的局域网主机。','The application is saved here. After approval, the app will try to configure the selected host over the LAN.')
       else if(expires)registrationHint.textContent=text('服务有效期至 '+expires+'（北京时间）','Service expiry: '+expires+' (Beijing time)')
+      if(state==='draft')registrationHint.textContent=text('请完成资料提交。若已付款，请补交付款凭证，勿重复付款。','Complete your application. If you paid, submit proof without paying again.')+(expires?' '+registrationHint.textContent:'')
+      if(state==='none'&&value?.configured)registrationHint.textContent=hostBilling.hidden
+        ?text('此主机已绑定，可用原申请查询凭证恢复办理。','Restore the application to manage this service.')
+        :text('可通过已绑定主机自动关联服务，无需查询凭证。查看原申请的私人留言仍需恢复凭证。','Renew directly through this host. Private messages require the original login.')
+      if(snapshot?.expiredDraft)registrationHint.textContent=text('原申请编号已过期。若已付款，请保留付款记录，打开原申请留言核对，勿重复付款。','Application expired. If you paid, keep your receipt and message support before paying again.')+(expires?' '+registrationHint.textContent:'')
       registrationLink.dataset.automatic=String(automatic)
       registrationLink.dataset.manage=String(manageRegistration)
       if(root.DshSponsor){
@@ -389,10 +536,12 @@
         registrationLink.href=portal+(manageRegistration?'#manage':'')
         registrationRecover.href=portal+'#manage'
       }
-      registrationLink.textContent=state==='draft'?text('继续办理','Continue application')
+      registrationLink.textContent=renewing&&snapshot?.renewalPending?text('查看续费订单','View renewal order')
+        :state==='draft'?text('继续办理','Continue application')
         :state==='submitted'?text('查看审核进度','Check review status')
+        :snapshot?.expiredDraft?text('查看原申请','View original application')
         :state==='renewable'?text('续费','Renew')
-        :canAddPacks?text('购买流量包','Buy data packs')
+        :canAddPacks?snapshot?.addonPending?text('查看加购订单','View pack order'):text('购买流量包','Buy data packs')
         :state==='approved'?text('查看云中转资格','View relay service')
         :manageRegistration?text('查询已有申请','Find an existing application')
         :automatic?text('开通并自动配置此主机','Apply and set up this host automatically')
@@ -405,18 +554,25 @@
       const unread=checkInbox?bridge.cloudRelayUnreadMessages():-1
       registrationInbox.hidden=!checkInbox||unread<0&&['idle','none','loading'].includes(state)
       registrationInbox.textContent=unread>0?text(`站内消息 · ${unread} 条未读`,`Inbox · ${unread} unread`):text('站内消息','Inbox')
+      orderInbox.hidden=!bridge?.openCloudRelayOrderInbox||!snapshot||snapshot.orderScope===snapshot.inboxScope
+      orderInbox.textContent=snapshot?.orderUnread>0?text(`当前申请 · ${snapshot.orderUnread} 条未读`,`Application · ${snapshot.orderUnread} unread`):text('给当前申请留言','Message about this application')
       if(state==='idle'&&!document.hidden&&target.getClientRects().length)bridge.refreshCloudRelayRegistration()
     }
     async function load(force=false) {
       const ctx=syncIdentity()
       if(ctx.connected===false){notice.textContent=text('请先连接主机，再查看中转状态。','Connect to your host to read relay status.');return}
-      if(busy||loading||!force&&(document.hidden||!target.getClientRects().length||Date.now()-lastRead<Math.min(60000,5000*2**Math.min(failures,4))))return
+      const visible=target.getClientRects().length>0
+      // A host without a saved application can still be near expiry. Reuse the
+      // settings read, with a much slower cadence outside the settings screen.
+      const hostExpiryCheck=reminders&&checkRegistration&&ctx.connected===true&&bridge.cloudRelayRegistration()==='none'
+      const interval=visible?Math.min(60000,5000*2**Math.min(failures,4)):15*60*1000
+      if(busy||loading||!force&&(document.hidden||!visible&&!hostExpiryCheck||lastRead&&Date.now()-lastRead<interval))return
       loading=true;lastRead=Date.now();const abort=new AbortController();controller=abort
       const timeout=Math.max(15000,root.DshNetwork?.profile().readTimeout||30000)
       const timer=setTimeout(()=>abort.abort(),timeout)
       render()
       try {
-        const response=await root.fetch(ctx.endpoint,{headers:ctx.headers,credentials,cache:'no-store',signal:abort.signal})
+        const response=await root.fetch(ctx.endpoint,{headers:ctx.headers,credentials,cache:'no-store',redirect:'error',signal:abort.signal})
         let data
         try{data=await response.json()}catch{throw Object.assign(Error('INVALID_RESPONSE'),{code:'INVALID_RESPONSE',status:response.status})}
         if(!current(ctx))return
@@ -436,6 +592,7 @@
       const ctx=syncIdentity();if(busy)return
       if (captured && (!current(captured) || captured.endpoint !== ctx.endpoint)) return
       const activationAction = ['activate-file', 'approve-activation', 'reject-activation'].includes(action)
+      if(action==='host-billing'){billingNotice.hidden=false;billingNotice.textContent=text('正在核对主机绑定…','Checking host binding…')}
       const key=keyInput.value.trim(),admin=adminInput.value.trim()
       if(action==='enroll'&&!/^dsrp_[a-f0-9]{16}\.[A-Za-z0-9_-]{43}$/.test(key)){notice.textContent=text('请填写完整的个人中转密钥。','Enter the complete personal relay key.');return}
       busy=true;controller?.abort();loading=false;notice.textContent='';render()
@@ -446,6 +603,12 @@
         const response=await root.fetch(ctx.endpoint,{method:'POST',headers:{...ctx.headers,...(admin?{authorization:'Bearer '+admin}:{}),'content-type':'application/json'},credentials,redirect:'error',body:JSON.stringify({action,...parameters,...(action==='enroll'?{key}:{})}),signal:abort.signal})
         const data=await response.json();if(!current(ctx))return
         if(!response.ok)throw Object.assign(Error(data.error),{code:data.error})
+        if(action==='host-billing'){
+          if(!/^R[A-F0-9]{16}$/.test(data?.id)||!/^hr1\.[A-Za-z0-9_-]{43}$/.test(data?.token))throw Error('HOST_BILLING_UNAVAILABLE')
+          billingNotice.hidden=true
+          bridge.openCloudRelayHostBilling(data.id+'.'+data.token)
+          return true
+        }
         value={...data,canManageDevices:data.canManageDevices ?? value?.canManageDevices};notice.textContent=text(action==='disable'?'中转已停用。':'设置已保存，正在确认云端连接。',action==='disable'?'Relay disabled.':'Saved. Confirming the cloud connection.')
         if (activationAction) {
           const request = data.activationRequest
@@ -465,7 +628,8 @@
         return true
       }catch(error){if(current(ctx)){
         const detail = messages[error.code]?text(...messages[error.code]):text('暂时无法确认操作结果。请刷新状态后再决定是否重试。','Result unconfirmed. Refresh status before deciding whether to retry.')
-        if(activationAction)manualActivation(detail);else notice.textContent=detail
+        if(action==='host-billing')billingNotice.textContent=messages[error.code]?detail:text(...messages.HOST_BILLING_UNAVAILABLE)
+        else if(activationAction)manualActivation(detail);else notice.textContent=detail
       }}
       finally{clearTimeout(timer);if(current(ctx)){busy=false;lastRead=0;render()}}
     }
@@ -519,7 +683,7 @@
     })
     function tick(){if(destroyed)return;syncIdentity();render();void load(automaticBinding&&!!awaitingActivation&&Date.now()-lastRead>=5000);void checkAutomaticCheckout()}
     const timer=setInterval(tick,1000);tick()
-    return { receiveActivation, refresh:()=>load(true),destroy:()=>{destroyed=true;inboxActivation=null;clearInterval(timer);controller?.abort();closeCode();devices?.destroy();keyInput.value='';adminInput.value=''} }
+    return { receiveActivation, refresh:()=>load(true),destroy:()=>{destroyed=true;inboxActivation=null;reminders?.destroy();clearInterval(timer);controller?.abort();closeCode();devices?.destroy();keyInput.value='';adminInput.value=''} }
   }
   function relayPlan(status) {
     if (status?.quotaPeriod === 'month' || status?.daily?.period === 'month') return 'basic'

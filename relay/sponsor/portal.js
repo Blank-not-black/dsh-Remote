@@ -46,6 +46,9 @@
   let running = false, pageGeneration = 0
   const errors = { PILOT_FULL: '当前名额已满，请勿付款。', APPLICATIONS_PAUSED: '当前暂停新申请，请勿付款。', TRY_LATER: '操作较频繁，请稍后再试。', APPLICATION_EXPIRED: '编号预留已到期。已付款请保留截图联系运营者，切勿重复付款。', APPLICATION_NOT_EDITABLE: '申请已提交或编号已到期，请刷新进度确认，切勿重复付款。', EMAIL_ALREADY_ACTIVE: '此邮箱已有待审核或有效资格，暂不能预付下个月。', RECEIPT_ALREADY_USED: '这笔到账已用于其他申请，不能重复开通。', VERIFIED_RECEIPT_REQUIRED: '请核实到账并填写收款端交易编号。', INVALID_SCREENSHOT: '请选择不超过 2MiB 的 PNG、JPG 或 WebP 付款截图。', MINIMUM_ONE_YUAN: '赞助金额至少为1元。', INVALID_AMOUNT: '请填写正确的赞助金额，最多两位小数。', INVALID_EMAIL: '请填写有效的接收邮箱。', UNAUTHORIZED: '审核密钥无效。', APPLICATION_UNAUTHORIZED: '申请查询凭证无效，请保留付款信息联系运营者。', DELIVERY_INACTIVE: '该开通信息已到期、撤销或被后续申请替换。', DELIVERY_KEY_UNAVAILABLE: '无法解密交付密钥，请检查服务端审核密钥是否被更换。', REVIEW_NOTE_REQUIRED: '请填写未通过原因及后续处理方式。' }
   Object.assign(errors, {
+    CONTACT_REQUIRED: '请先保存本次订单的联系邮箱。如无保存按钮，请更新办理页。已付款可直接补交截图。',
+    HOST_SESSION_EXPIRED: '本次主机授权已过期。请返回云中转重新进入，已有订单仍可找回。已付款请勿重复付款。',
+    PRIVATE_ORDER_PENDING: '私人申请中已存在待办订单，请从原申请继续，切勿重复付款。',
     CLOSED: '当前暂停新申请。已有编号可继续办理。',
     MAIL_UNAVAILABLE: '邮件暂时未发出。可继续在申请页查询和留言。',
     EMAIL_VERIFICATION_COOLDOWN: '请在上次试发 60 秒后重试。',
@@ -71,11 +74,11 @@
   async function api(route, { token, data, blob } = {}) {
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 25000)
     try {
-      const response = await fetch('/sponsor/api/' + route, { method: data === undefined ? 'GET' : 'POST', headers: { ...(token ? { authorization: 'Bearer ' + token } : {}), ...(data === undefined ? {} : { 'content-type': 'application/json' }) }, ...(data === undefined ? {} : { body: JSON.stringify(data) }), credentials: 'omit', cache: 'no-store', signal: controller.signal })
+      const response = await fetch('/sponsor/api/' + route, { method: data === undefined ? 'GET' : 'POST', headers: { ...(token ? { authorization: 'Bearer ' + token } : {}), ...(data === undefined ? {} : { 'content-type': 'application/json' }) }, ...(data === undefined ? {} : { body: JSON.stringify(data) }), credentials: 'omit', cache: 'no-store', redirect: 'error', signal: controller.signal })
       if (blob && response.ok) return await response.blob()
       const result = await response.json()
       if (!response.ok) {
-        throw Error(errors[result.error] || '操作未完成：' + result.error)
+        throw Object.assign(Error(errors[result.error] || '操作未完成：' + result.error), { code: result.error })
       }
       return result
     } finally { clearTimeout(timer) }
@@ -89,9 +92,10 @@
     finally { button.disabled = false; button.removeAttribute('aria-busy'); running = false }
   }
   function inbox(getContext, role, applyActivation) {
-    let pending = null, displayed = 0
+    let pending = null, displayed = 0, revision = 0
     const panel = $('inbox-panel'), field = $('message-text'), form = $('message-form')
     function clear() {
+      revision++
       pending = null; displayed = 0; field.value = ''; $('messages').replaceChildren()
     }
     function show(data, ctx) {
@@ -118,12 +122,16 @@
       displayed = data.messages.at(-1)?.number || 0
       if (role === 'operator') $('notify-reply').hidden = !data.canNotify
     }
-    async function refresh() {
+    async function refresh(visible = () => true) {
       const ctx = getContext()
-      if (!ctx || panel.hidden) return
+      if (!ctx || panel.hidden || document.hidden || !visible()) return
+      const request = ++revision
       const data = await api(ctx.route + '/messages', { token: ctx.token })
-      if (!ctx.valid()) return
-      show(data, ctx)
+      if (request !== revision || !ctx.valid() || panel.hidden || document.hidden || !visible()) return
+      // Operator messages are append-only. Preserve selection in unchanged text.
+      if (role === 'operator' && displayed && displayed === data.messages.at(-1)?.number) {
+        $('notify-reply').hidden = !data.canNotify
+      } else show(data, ctx)
       if (data.unread && displayed) await api(ctx.route + '/messages', { token: ctx.token, data: { seenThrough: displayed } })
     }
     form.addEventListener('submit', event => {
@@ -136,6 +144,7 @@
           pending = { text, requestId, route: ctx.route }
         }
         const { requestId } = pending
+        revision++
         const data = await api(ctx.route + '/messages', { token: ctx.token, data: { text, requestId } })
         if (!ctx.valid()) return
         if (field.value.trim() === text) field.value = ''
@@ -150,14 +159,34 @@
     if (paymentTemplate?.content) $('review-form').prepend(paymentTemplate.content.cloneNode(true))
     const reviewNotice = $('review-message') || $('message'), revokeNotice = $('revoke-message') || $('message'), deliveryNotice = $('delivery-message') || $('message')
     let token = '', selected = '', proofUrl = '', generation = 0, rows = [], settings = null, thread = ''
+    let threadTimer, threadVersion = 0
     const adminInbox = inbox(() => {
       if (!thread || !token) return null
       const id = thread, current = generation
       return { route: 'admin/applications/' + id, token, valid: () => thread === id && generation === current }
     }, 'operator')
+    function followThread() {
+      clearTimeout(threadTimer)
+      const version = ++threadVersion
+      const visible = () => {
+        if (version !== threadVersion || !token || !thread || running || $('inbox').hidden) return false
+        const rect = $('inbox-panel').getBoundingClientRect()
+        return rect.bottom > 0 && rect.top < window.innerHeight
+      }
+      const poll = async () => {
+        if (version !== threadVersion) return
+        let delay = 5000
+        try { await adminInbox.refresh(visible) }
+        catch { delay = 15000 }
+        if (version === threadVersion) threadTimer = setTimeout(poll, delay)
+      }
+      threadTimer = setTimeout(poll, 5000)
+    }
     function clear() {
+      clearTimeout(threadTimer); threadVersion++
       generation++; pageGeneration++; token = ''; selected = ''; rows = []; settings = null; thread = ''
       $('inbox').hidden = true; adminInbox.clear(); $('admin-token').value = ''; $('applications').replaceChildren()
+      $('inbox-title').textContent = ''; $('notify-reply').hidden = true
       $('review').hidden = $('delivery').hidden = true; $('delivery-text').value = ''; $('delivery-email').textContent = ''; $('delivery-subject').value = ''; $('review-info').textContent = ''; $('review-title').textContent = ''; $('receipt').value = ''; $('verified').checked = false
       $('review-proof').removeAttribute('src'); if (proofUrl) URL.revokeObjectURL(proofUrl); proofUrl = ''; message('')
       $('admin-capacity').textContent = ''; $('reject-note').value = ''; reviewNotice.textContent = ''; revokeNotice.textContent = ''; deliveryNotice.textContent = ''
@@ -211,26 +240,54 @@
     function renderRows(version = generation) {
       $('applications').replaceChildren()
       const filter = $('filter').value, query = $('search').value.trim().toLowerCase()
-      for (const row of rows.filter(row => (filter === 'all' || filter === 'unread' && row.unreadMessages > 0 || filter === 'unsent' && row.status === 'approved' && !row.deliveredAt || row.status === filter) && (!query || (row.id + ' ' + row.email).toLowerCase().includes(query)))) {
+      for (const row of rows) {
+        if (query && !(row.id + ' ' + (row.email || '')).toLowerCase().includes(query)) continue
+        if (filter !== 'all' && filter !== row.status && !(filter === 'unsubmitted' && row.unsubmitted) &&
+            !(filter === 'unread' && row.unreadMessages > 0) && !(filter === 'unsent' && row.status === 'approved' && !row.deliveredAt)) continue
         const card = document.createElement('article'); card.className = 'card'
         const heading = document.createElement('h2'); heading.textContent = row.id
-        const info = document.createElement('p'); info.textContent = row.email + (row.amountCents ? ' · ¥' + (row.amountCents / 100).toFixed(2) : '') + ' · ' + ({ draft: '尚未提交', submitted: '待审核', approved: row.deliveredAt ? '已标记发送' : '已通过，待发送', rejected: '未通过', expired: '已到期', revoked: '已撤销' }[row.status] || row.status) + (row.expiresAt ? '\n有效期至 ' + when(row.expiresAt) + (row.bound ? ' · 已绑定网关' : ' · 未绑定网关') : '') + (row.note ? '\n处理说明：' + row.note : '')
-        info.textContent += row.emailVerified ? ' · 邮箱已验证' : ' · 邮箱未验证'
+        const info = document.createElement('p')
+        if (row.unsubmitted) {
+          info.textContent = '未提交 · ' + (row.status === 'expired' ? '编号已过期' : '预留至 ' + when(row.reservedUntil)) +
+            '\n获取编号时间 ' + when(row.createdAt) + '。是否到账请在收款端核实。'
+          if (row.email) info.textContent += '\n本单联系邮箱 ' + row.email + (row.emailVerified ? '（已确认收信）' : '（未验证）')
+        } else {
+          const label = { draft: '尚未提交', submitted: '待审核', approved: row.deliveredAt ? '已标记发送' : '已通过，待发送',
+            rejected: '未通过', expired: '已到期', revoked: '已撤销' }[row.status] || row.status
+          info.textContent = (row.email || '未填写邮箱') + (row.amountCents ? ' · ¥' + (row.amountCents / 100).toFixed(2) : '') + ' · ' + label
+          info.textContent += row.emailVerified ? ' · 邮箱已验证' : ' · 邮箱未验证'
+          if (row.expiresAt) info.textContent += '\n有效期至 ' + when(row.expiresAt) + (row.bound ? ' · 已绑定网关' : ' · 未绑定网关')
+          if (row.note) info.textContent += '\n处理说明：' + row.note
+        }
         if (row.order) info.textContent += '\n' + orderNames[row.order.kind] + '订单 · ' + yuan(row.order.amountCents)
         if (row.renewalOf) info.textContent += '\n续费原申请 ' + row.renewalOf + ' · 付款截止 ' + when(row.renewalDeadline) + (row.paidAt ? ' · 实际到账 ' + when(row.paidAt) : '')
         if (row.usage) info.textContent += row.usage.unavailable ? '\n云端流量账本暂不可读，传输暂停。' : '\n' + (row.usage.online ? '网关在线' : '网关离线') + ' · 本服务月已用 ' + (Number(row.usage.usedBytes) / 1e9).toFixed(2) + ' / ' + (Number(row.usage.limitBytes) / 1e9).toFixed(2) + ' GB'
         card.append(heading, info)
         const reply = document.createElement('button')
         reply.textContent = row.unreadMessages ? '用户有新留言（' + row.unreadMessages + '）' : '发送站内消息'
-        reply.addEventListener('click', () => void run(reply, async () => {
+        const openThread = (button, template = '') => void run(button, async () => {
           thread = row.id; adminInbox.clear(); $('inbox').hidden = false
+          followThread()
+          $('notify-reply').hidden = true
           $('inbox-title').textContent = '站内消息 · ' + thread
           await adminInbox.refresh()
           if (version !== generation) return
           row.unreadMessages = 0; reply.textContent = '发送站内消息'
           $('inbox').scrollIntoView({ behavior: 'smooth', block: 'start' })
-        }))
+          if (template) { $('message-text').value = template; $('message-text').focus() }
+        })
+        reply.addEventListener('click', () => openThread(reply))
         card.append(reply)
+        if (row.unsubmitted) {
+          const remind = document.createElement('button')
+          remind.className = 'secondary'
+          remind.textContent = '拟写补交提醒'
+          remind.addEventListener('click', () => openThread(remind,
+            '如果你已付款，请勿重复付款。' + (row.status === 'expired' ? '编号已过期，请保留付款记录，在这里留言核对。'
+              : '请在编号有效期内填写邮箱、上传付款截图并提交审核。若已过期，请保留付款记录并在这里留言。') +
+            '请勿发送查询凭证或密钥。'))
+          card.append(remind)
+        }
         if (['submitted', 'approved'].includes(row.status)) {
           const button = document.createElement('button'); button.textContent = row.status === 'submitted' ? '查看付款并审核' : '查看通过通知'
           button.addEventListener('click', () => void run(button, async () => {
@@ -356,14 +413,18 @@
   }
   const storageKey = 'dsh-relay-sponsor-application-v1'
   const appMode = location.search === '?app=1'
+  const hostMode = appMode && location.hash === '#bound'
   let activationPort = null
-  if (appMode) window.addEventListener('message', event => {
+  if (appMode && !hostMode) window.addEventListener('message', event => {
     if (event.data !== 'dsh-relay-activation-port' || event.ports?.length !== 1) return
     activationPort?.close()
     activationPort = event.ports[0]
   })
-  const inboxEntry = location.hash === '#inbox'
-  const manageEntry = location.hash === '#manage'
+  const orderInboxEntry = appMode && location.hash === '#order-inbox'
+  const inboxEntry = location.hash === '#inbox' || orderInboxEntry
+  const renewalEntry = appMode && location.hash === '#renew'
+  const packsEntry = appMode && location.hash === '#add-packs'
+  const manageEntry = location.hash === '#manage' || renewalEntry || packsEntry || hostMode
   const automaticCheckout = appMode ? /^#activate-([a-f0-9]{32})$/.exec(location.hash)?.[1] : null
   let openInboxOnLoad = inboxEntry
   let focusManagement = manageEntry
@@ -372,10 +433,19 @@
   if (appMode) document.body.setAttribute?.('data-app-mode', '')
   if (inboxEntry) document.body.setAttribute?.('data-manage-only', '')
   const storage = () => appMode ? localStorage : sessionStorage
-  let application = null, parentApplication = null, serviceApplication = null
+  let application = null, parentApplication = null, serviceApplication = null, serviceOptions = null
   let status = null, config = null, serviceOrders = false, automaticTicket = null
   let boundInbox = null, messageApplication = null
-  let qrUrl = '', qrTimer, cooldown = 0, pollTimer, cooldownTimer, stopped = false
+  let storageFailed = false, backedUp = false
+  let qrUrl = '', qrTimer, qrRevision = 0, cooldown = 0, pollTimer, cooldownTimer, stopped = false
+  // Older open pages may still have the test-mail button as the only submit action.
+  const showPayment = $('show-payment') || document.createElement('button')
+  if (!$('show-payment')) {
+    showPayment.type = 'submit'
+    showPayment.textContent = '保存邮箱并查看付款码'
+    $('email-form').append(showPayment)
+  }
+  $('send-code').type = 'button'
   const applicantInbox = inbox(() => {
     const current = messageApplication || application, version = pageGeneration
     if (!current) return null
@@ -398,30 +468,75 @@
       message('已确认收信，可以返回原申请页。', $('confirm-email-status'))
     }, $('confirm-email-status')))
   }
+  // Android bundles the portal, which can be newer than the broker. Only a
+  // successful legacy config and draft may opt into local-only contact storage.
+  const contactKey = storageKey + '-contact'
+  const legacyCheckout = value => config?.enabled === true && typeof config.open === 'boolean' &&
+    !('contactBeforePayment' in config) && value?.status === 'draft' && !('contactSaved' in value)
+  function localContact(id, discard = false) {
+    if (hostMode) return ''
+    try {
+      const saved = JSON.parse(storage().getItem(contactKey))
+      if (saved?.id !== id) return ''
+      if (discard) storage().removeItem(contactKey)
+      else if (typeof saved.email === 'string' && saved.email.length <= 254) return saved.email
+    } catch {}
+    return ''
+  }
+  function saveLocalContact(id, email) {
+    if (hostMode) return
+    try {
+      storage().setItem(contactKey, JSON.stringify({ id, email }))
+      if (localContact(id) === email) return
+    } catch {}
+    throw Error('本机无法保存联系邮箱，请检查存储权限后重试。已付款可直接补交。')
+  }
   function credential(value) {
-    return /^R[A-F0-9]{16}$/.test(value?.id || '') && /^[A-Za-z0-9_-]{43}$/.test(value?.token || '')
+    return typeof value?.id === 'string' && /^R[A-F0-9]{16}$/.test(value.id) &&
+      typeof value.token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value.token)
       ? { id: value.id, token: value.token } : null
   }
   try {
-    const saved = JSON.parse(storage().getItem(storageKey))
+    const raw = hostMode ? null : storage().getItem(storageKey)
+    const saved = raw == null ? null : JSON.parse(raw)
     application = credential(saved)
+    if (raw != null && !application) storageFailed = true
     if (application) {
       parentApplication = credential(saved.parent)
       if (appMode) boundInbox = credential(saved.inbox) || parentApplication || application
       if (appMode && /^[a-f0-9]{32}$/.test(saved.automaticTicket || '')) automaticTicket = saved.automaticTicket
     }
-  } catch {}
+  } catch { storageFailed = true }
   if (openInboxOnLoad && !application && !restoreEntry) $('recovery').open = true
   function save() {
-    try { storage().setItem(storageKey, JSON.stringify({ ...application, ...(parentApplication ? { parent: parentApplication } : {}),
-      ...(boundInbox && boundInbox.id !== application.id ? { inbox: boundInbox } : {}), ...(automaticTicket ? { automaticTicket } : {}) })) }
-    catch { message('无法保存申请进度，请先复制并私下保管查询凭证，再关闭页面。') }
+    if (hostMode) return
+    const serialized = JSON.stringify({ ...application, ...(parentApplication ? { parent: parentApplication } : {}),
+      ...(boundInbox && boundInbox.id !== application.id ? { inbox: boundInbox } : {}), ...(automaticTicket ? { automaticTicket } : {}) })
+    backedUp = false
+    try {
+      storage().setItem(storageKey, serialized)
+      storageFailed = storage().getItem(storageKey) !== serialized
+    } catch { storageFailed = true }
+    if (storageFailed && !$('storage-warning')) message('无法保存申请进度，请先私下备份查询凭证。')
   }
   function recovery() {
+    if (hostMode) return
     $('recovery-label').hidden = $('copy-recovery').hidden = !application
     $('recovery-code').value = application ? application.id + '.' + application.token : ''
   }
+  function resetView(keepThread = false) {
+    clearQr(); clearClaim()
+    if (!keepThread) { closeMessages(); $('inbox').hidden = true }
+    status = serviceApplication = serviceOptions = null
+    $('proof').value = $('amount').value = $('email').value = ''
+    $('notify-email').checked = false
+    for (const id of ['verification', 'submission', 'order-quote', 'add-packs', 'renewal', 'progress',
+      'claim', 'download-activation', 'download-activation-app', 'service-expiry', 'finish-draft', 'contact-operator', 'expiry-reminder']) {
+      if ($(id)) $(id).hidden = true
+    }
+  }
   function clearQr() {
+    qrRevision++
     clearTimeout(qrTimer)
     if (qrUrl) URL.revokeObjectURL(qrUrl)
     qrUrl = ''; $('qr').removeAttribute('src'); $('payment').hidden = true
@@ -448,7 +563,11 @@
   function showRenewalEstimate() {
     const packs = renewalPacks()
     for (let i = 1; i <= 3; i++) $('renewal-pack-label-' + i).hidden = !offersPacks() || i > packs.length
-    $('renewal-total').textContent = '预计应付 ' + estimate(packs) + '。以生成的续费订单为准。'
+    $('renewal-total').textContent = '预计应付 ' + estimate(packs) + ' · 各期 ' + packs.map(n => (n + 1) * 5 + ' GB').join(' / ') + '。以生成的续费订单为准。'
+  }
+  function showAddonEstimate() {
+    const count = Number($('addon-count').value) || 1
+    if ($('addon-total')) $('addon-total').textContent = '本期增加 ' + count * 5 + ' GB · 预计应付 ' + yuan(unitPrice() * count)
   }
   function limitChoices(id, count) {
     const select = $(id)
@@ -464,6 +583,16 @@
   }
   function controls() {
     const ordered = serviceOrders || !!status?.order
+    if ($('app-onboarding')) $('app-onboarding').hidden = !appMode || storageFailed
+    if ($('app-saved')) $('app-saved').hidden = !appMode || !application || storageFailed
+    if ($('storage-warning')) {
+      $('storage-warning').hidden = !storageFailed
+      $('storage-error').textContent = application ? '本机无法自动保存当前申请。关闭前请私下备份查询凭证，切勿发给他人。已付款仍可在此提交或留言。'
+        : '无法读取本机申请记录。如果已付款，请恢复原申请或联系运营，切勿重复付款。'
+      $('backup-now').hidden = !application
+      $('backup-done').hidden = backedUp || status?.status !== 'draft'
+    }
+    $('open-recovery').textContent = appMode && !storageFailed ? '备份查询凭证（可选）' : '保存查询凭证'
     for (const id of ['order-package', 'order-estimate', 'order-rules', 'begin-help', 'service-steps']) $(id).hidden = !ordered
     $('initial-pack-selection').hidden = $('pack-rules').hidden = !offersPacks()
     if (initialCount && config) {
@@ -473,7 +602,7 @@
     }
     $('pilot-package').hidden = $('pilot-rules').hidden = ordered
     $('begin').textContent = ordered ? '确认套餐并获取付款编号' : '获取开通编号'
-    $('service-summary').textContent = ordered ? '获取订单后通过微信付款，审核后即可连接你的主机。' : '首次开通、查询进度与续费，都在这里。'
+    $('service-summary').textContent = ordered ? '先保存邮箱，微信付款后回到本页提交截图，等待人工审核。' : '首次开通、查询进度与续费，都在这里。'
     $('existing-help').textContent = ordered ? '用原申请的查询凭证恢复进度或续费。' + prepaidTermLimit : '用原申请的查询凭证恢复进度。到期后 7 天内付款，审核后从原到期日延长 30 天。'
     const step = !application ? 'step-select' : status?.status === 'draft' ? 'step-pay' : 'step-review'
     for (const id of ['step-select', 'step-pay', 'step-review']) {
@@ -493,19 +622,26 @@
     }
     $('capacity').textContent = !config ? '暂时无法确认申请名额，请勿付款。'
       : !config.open ? '当前暂停新申请。已有编号的申请可继续办理。'
-      : config.remaining ? (ordered ? '剩余可申请名额 ' + config.remaining + ' / ' + config.maxUsers : '可全天申请，请先获取编号再付款。') : '当前名额已满，请勿付款。'
+      : config.remaining ? (ordered ? '剩余可申请名额 ' + config.remaining + ' / ' + config.maxUsers : '可全天申请。请先获取编号并保存邮箱，再付款。') : '当前名额已满，请勿付款。'
     $('begin').hidden = hideStart || config?.open === false
     $('begin').disabled = hideStart || !config?.open || !config.remaining
     showEstimate()
     updateCountdown()
+    if (hostMode) {
+      for (const id of ['app-saved', 'existing-application', 'recovery-card', 'open-recovery', 'claim', 'download-activation',
+        'download-activation-app', 'inbox', 'contact-operator', 'restart', 'send-code', 'verification-hint']) $(id).hidden = true
+      $('bound-help').hidden = false
+      $('email').autocomplete = 'off'
+      if (parentApplication) $('renewal').hidden = $('add-packs').hidden = true
+    }
   }
   function showOrder(value, draft) {
     const order = value.order, kind = order?.kind
     $('order-quote').hidden = $('payment-order-help').hidden = !order
     $('return-application').hidden = !parentApplication
-    $('verification-title').textContent = order ? '填写联系邮箱' : '1. 填写接收邮箱'
-    $('payment-title').textContent = order ? '在微信付款并备注编号' : '2. 在微信付款并备注编号'
-    $('submission-title').textContent = order ? '提交' + orderNames[kind] + '凭证' : value.renewal ? '3. 提交续费申请' : '3. 提交开通申请'
+    $('verification-title').textContent = '1. 填写联系邮箱'
+    $('payment-title').textContent = '2. 在微信付款并备注编号'
+    $('submission-title').textContent = order ? '3. 提交' + orderNames[kind] + '凭证' : value.renewal ? '3. 提交续费申请' : '3. 提交开通申请'
     $('amount-label').textContent = order ? '订单金额（元）' : '赞助金额（元）'
     $('amount').readOnly = !!order
     if (!order) return
@@ -525,7 +661,8 @@
     $('renewal').hidden = !value.renewable && !(draft && value.renewal && !ordered)
     $('renew').hidden = !value.renewable
     $('renewal-order').hidden = !options?.renewalPeriods || !!pending
-    $('renew').textContent = pending ? '查看续费订单' : '获取或恢复续费编号'
+    serviceOptions = options
+    $('renew').textContent = pending ? '查看续费订单' : ordered ? '生成续费订单' : '获取或恢复续费编号'
     const selectable = options?.renewalPeriods && !pending
     if (selectable) { limitChoices('renewal-count', options.renewalPeriods); showRenewalEstimate() }
     $('renewal-detail').textContent = ordered ? prepaidTermLimit + (selectable ? '本次最多可续 ' + options.renewalPeriods + ' 个服务月。' : '') +
@@ -535,53 +672,99 @@
     $('add-packs').hidden = !(options?.addPacks || options?.addonPending)
     $('addon-count').disabled = !!options?.addonPending
     if (options?.addPacks) limitChoices('addon-count', options.addPacks)
+    if ($('addon-total')) $('addon-total').hidden = !!options?.addonPending || !options?.addPacks
+    showAddonEstimate()
     $('add-packs-detail').textContent = options?.addonPending ? '本期已有加购订单，可查看审核进度。' : '每个包增加 5 GB。当前服务期开始后 72 小时内可加购。'
-    $('begin-addon').textContent = options?.addonPending ? '查看加购订单' : '获取加购编号'
+    $('begin-addon').textContent = options?.addonPending ? '查看加购订单' : '生成加购订单'
   }
   function showStatus(value, original) {
-    if (status?.id !== value.id || status?.email !== value.email) $('email').value = value.email || ''
+    const draft = value.status === 'draft', legacy = legacyCheckout(value)
+    const cached = localContact(value.id, !draft || value.contactSaved === true)
+    if (qrUrl && (legacy !== legacyCheckout(status) || status?.email !== value.email)) clearQr()
+    if (status?.id !== value.id || status.email !== value.email && $('email').value === (status.email || '')) {
+      $('email').value = hostMode ? '' : cached || value.email || ''
+    }
     status = value
-    const draft = value.status === 'draft'
+    showPayment.textContent = legacy && hostMode ? '确认邮箱并查看付款码' : '保存邮箱并查看付款码'
+    $('verify-help').textContent = legacy
+      ? (hostMode ? '本次主机授权不会读取原申请邮箱。邮箱只保留在当前页面，退出后需重新填写，提交截图时才发送给运营。'
+        : '邮箱仅保存在' + (appMode ? '本机 App' : '当前浏览器标签页') + '，提交截图时才发送给运营。' +
+          (config.mailEnabled ? '主动试发测试邮件也会发送邮箱。' : ''))
+      : (hostMode ? '主机不会读取原申请邮箱。' : '') + '查看付款码前，邮箱会保存到本单，供运营核对和联系。无需验证邮箱。'
     const pending = draft || value.status === 'submitted'
     const ownService = serviceExpiry(value) || value.renewable || value.orderOptions
     const useOriginal = !ownService && !!original
     serviceApplication = useOriginal ? parentApplication : application
     $('verification').hidden = $('submission').hidden = !draft
-    if (!draft || value.renewal && value.serverTime > value.renewalDeadline) clearQr()
+    showPayment.hidden = !draft || !!(value.renewal && value.serverTime > value.renewalDeadline)
+    if (qrUrl && (showPayment.hidden || !legacy && !value.contactSaved ||
+        !hostMode && (legacy ? cached : value.email) !== $('email').value.trim().toLowerCase())) clearQr()
     showOrder(value, draft)
     showOrderChoices(useOriginal && !pending ? original : value, draft)
     $('verification-hint').textContent = value.emailVerified ? '这个邮箱已确认收信。'
       : value.verifySent ? '测试邮件已提交发送。收到后可点击邮件里的确认链接。'
       : config?.mailEnabled ? '试发为可选项。' : '邮件试发暂不可用，申请和留言可继续办理。'
     cooldown = performance.now() + Math.max(0, (value.cooldownUntil || 0) - (value.serverTime || 0))
-    $('draft-reservation').textContent = draft ? '编号预留至 ' + when(value.reservedUntil) + '。请先保存下方私密查询凭证。' : ''
+    $('draft-reservation').textContent = draft ? '编号预留至 ' + when(value.reservedUntil) +
+      (hostMode ? '。退出后可从原主机找回订单，需重新填写联系邮箱。'
+        : appMode && !storageFailed ? '。付款后请继续上传截图并提交。' : '。请私下备份查询凭证，关闭网页后凭此恢复。') : ''
     $('application-id').textContent = value.id
     $('verified-email').textContent = draft ? '接收邮箱：' + ($('email').value || '请在上方填写') : ''
     $('reservation').textContent = draft ? '该编号预留至 ' + when(value.reservedUntil) + (value.renewal ? '，付款截止以两者中较早的时间为准。' : '。请在此之前完成付款并提交。') : ''
-    $('progress').hidden = $('inbox').hidden = false
-    $('claim').hidden = value.status !== 'approved' || value.order?.kind === 'packs'
+    $('progress').hidden = false
+    $('inbox').hidden = hostMode
+    $('claim').hidden = hostMode || value.status !== 'approved' || value.order?.kind === 'packs'
     const activationAvailable = !$('claim').hidden && config?.activationFiles === true
     $('download-activation').hidden = !activationAvailable || appMode
-    $('download-activation-app').hidden = !activationAvailable || !appMode
+    $('download-activation-app').hidden = !activationAvailable || !appMode || value.order?.kind === 'renew'
     if ($('claim').hidden) clearClaim()
     $('inbox-binding').hidden = !boundInbox
     if (boundInbox) $('inbox-binding').textContent = 'App 联系编号 ' + boundInbox.id + '。运营可按此编号发送站内消息。'
     $('open-bound-inbox').hidden = !boundInbox || boundInbox.id === application?.id
     $('open-inbox').textContent = value.unreadMessages ? '查看留言（' + value.unreadMessages + ' 条新消息）' : '查看本单留言'
+    if ($('finish-draft')) $('finish-draft').hidden = !draft
+    if ($('contact-operator')) {
+      $('contact-operator').hidden = false
+      $('contact-operator').textContent = value.unreadMessages ? $('open-inbox').textContent :
+        value.status === 'expired' && !value.approvedAt ? '已付款，联系运营核对' : '联系运营 / 反馈问题'
+    }
     const expiresAt = serviceExpiry(value) || serviceExpiry(original)
     const currentService = useOriginal ? original : value
     const active = expiresAt > value.serverTime
     const expiry = $('service-expiry')
+    const reminder = $('expiry-reminder')
+    if (reminder) {
+      const days = Math.ceil((expiresAt - value.serverTime) / 86400000)
+      reminder.hidden = !expiresAt || !Number.isFinite(days) || days > 7 || !active && !currentService.renewable
+      reminder.textContent = (active ? (days === 1 ? '服务将在 24 小时内到期。' : '服务将在 ' + days + ' 天内到期。') : '原服务已到期。') +
+        (pending && value.renewal || currentService.orderOptions?.renewalPending ? '已有续费申请，请查看进度，切勿重复付款。'
+          : pending && useOriginal && currentService.renewable ? '可返回原申请查看续费选项。'
+          : currentService.renewable ? '可在下方续费原中转。' : '请留意续费开放时间。')
+    }
     if (expiry) {
       expiry.hidden = !expiresAt
       expiry.textContent = expiresAt ? (active ? '服务有效期至 ' : '原服务有效期至 ') + when(expiresAt) : ''
     }
     $('restart').hidden = inboxEntry || currentService.renewable || active || !['expired', 'rejected', 'revoked'].includes(value.status)
+    $('restart').textContent = value.status === 'expired' && !value.approvedAt ? '未付款，重新申请' : '开始新的申请'
     const overdue = value.renewal && value.serverTime > value.renewalDeadline
     const approved = value.order?.kind === 'renew' ? '续费通过。继续使用原主机和公网地址。' : value.order?.kind === 'packs'
       ? '流量包审核通过。归属服务期至 ' + when(value.expiresAt) : value.renewal ? '续费通过。请领取新密钥，在原网关重新激活。' : '审核通过。请在此页领取密钥。'
     const approvalDate = value.order?.kind !== 'packs' && value.expiresAt && (!expiry || !expiresAt) ? '有效期至 ' + when(value.expiresAt) : ''
-    $('status').textContent = value.id + '\n' + ({ draft: overdue ? '付款窗口已结束。已付款可继续提交；未付款请勿付款。' : '等待付款并提交申请。', submitted: '已提交，等待人工审核。可在本页查看回复，请勿重复付款。', approved: approved + approvalDate, rejected: '申请未通过：' + value.note, revoked: '使用资格已撤销：' + (value.note || '可在申请留言中联系运营方。'), expired: value.approvedAt ? '本订单对应的服务期已结束。' : '编号预留已到期。如果已经付款，请在原申请留言并保留付款记录。' }[value.status] || value.status)
+    $('status').textContent = value.id + '\n' + ({
+      draft: overdue ? '付款窗口已结束。已付款可继续提交，未付款请勿付款。' :
+        '申请尚未提交。若已付款，请勿重复付款，直接上传截图并提交审核。' +
+        (value.contactSaved ? '本单联系邮箱已保存。' : legacy && cached ? '本单邮箱仅保存在本机。' : '未付款请先填写邮箱，再查看付款码。'),
+      submitted: '已提交，等待人工审核。可在本页查看回复，请勿重复付款。',
+      approved: approved + approvalDate,
+      rejected: '申请未通过：' + value.note,
+      revoked: '使用资格已撤销：' + (value.note || '可在申请留言中联系运营方。'),
+      expired: value.approvedAt ? '本订单对应的服务期已结束。' : '编号预留已到期。如果已经付款，请保留付款记录并在本单留言，切勿重复付款。'
+    }[value.status] || value.status)
+    if (hostMode && !parentApplication) {
+      $('status').textContent = value.id + '\n' + (value.renewable || value.orderOptions?.addPacks || value.orderOptions?.addonPending
+        ? '可核对服务期、续费或查看已有订单。' : '当前没有可办理的续费或加购选项。')
+    }
     controls()
   }
   async function refresh(version = pageGeneration, value) {
@@ -590,26 +773,71 @@
     recovery()
     const route = 'applications/' + current.id, token = current.token
     const parent = parentApplication
-    const [result, original] = await Promise.all([value || api(route, { token }),
+    const [result, original] = await Promise.all([value || api(route, { token }).catch(error => {
+      if (error.code !== 'NOT_FOUND') throw error
+      return null
+    }),
       parent && parent.id !== current.id ? api('applications/' + parent.id, { token: parent.token }).catch(() => null) : null])
     if (version !== pageGeneration) return
-    value = result
-    showStatus(value, original)
-    if (value.status !== 'draft' || value.renewal && value.serverTime > value.renewalDeadline) return
-    const timeLeft = value.order ? value.reservedUntil - value.serverTime : Infinity
-    const expires = performance.now() + timeLeft
-    if (value.order) {
-      clearTimeout(qrTimer)
-      if (timeLeft <= 0) { clearQr(); return }
-      qrTimer = setTimeout(() => {
-        clearQr()
-        $('quote-deadline').textContent = '付款窗口已结束。如果已经付款，请在原申请留言并保留凭证。'
-      }, timeLeft)
+    if (!result) {
+      const otherThread = messageApplication && messageApplication.id !== current.id
+      localContact(current.id, true)
+      resetView(otherThread)
+      if (otherThread) $('open-inbox').hidden = true
+      $('progress').hidden = false
+      $('status').textContent = current.id + '\n找不到这份申请。若已付款，请保留编号和付款记录联系运营，切勿重复付款。'
+      $('return-application').hidden = !parent
+      $('restart').hidden = !!parent || inboxEntry
+      controls()
+      return
     }
-    if (qrUrl) return
+    if (result.id !== current.id) throw Error('无法确认本次申请，请刷新进度。')
+    $('open-inbox').hidden = false
+    showStatus(result, original)
+  }
+  // Restoring a draft or polling it must never prompt a second payment.
+  async function saveAndShowPayment() {
+    if (status?.status !== 'draft' || showPayment.hidden) return
+    const email = $('email').value.trim().toLowerCase()
+    if (!$('email').reportValidity() || email.length > 254 || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)) throw Error(errors.INVALID_EMAIL)
+    if (!config) throw Error('暂时无法确认付款方式，请刷新进度。已付款可直接补交。')
+    if (storageFailed && !backedUp) {
+      backup()
+      throw Error('无法自动保存进度。请先私下备份查询凭证并确认，已付款可直接补交。')
+    }
+    clearQr()
+    const revision = qrRevision, version = pageGeneration, current = application
+    const valid = () => revision === qrRevision && version === pageGeneration && current === application &&
+      !stopped && $('email').value.trim().toLowerCase() === email
+    const route = 'applications/' + current.id, token = current.token
+    const legacy = legacyCheckout(status)
+    if (legacy) saveLocalContact(current.id, email)
+    else {
+      const saved = await api(route + '/contact', { token, data: { email } }).catch(error => {
+        if (error.code === 'NOT_FOUND') throw Error('当前服务无法保存邮箱，请更新办理页或联系运营。已付款可直接补交。')
+        throw error
+      })
+      if (!valid()) return
+      if (saved.id !== current.id || saved.status !== 'draft' || saved.contactSaved !== true) throw Error(errors.CONTACT_REQUIRED)
+    }
+    const started = performance.now()
+    await refresh(version)
+    if (revision !== qrRevision || version !== pageGeneration || stopped || status?.status !== 'draft') return
+    if (!valid() || legacy !== legacyCheckout(status) || !legacy && !status.contactSaved ||
+        !hostMode && (legacy ? localContact(current.id) : status.email) !== email) throw Error(errors.CONTACT_REQUIRED)
+    const deadline = Math.min(status.reservedUntil, status.renewal && status.renewalDeadline || Infinity)
+    const expires = started + (deadline - status.serverTime)
+    if (!Number.isFinite(expires) || performance.now() >= expires) throw Error(errors.APPLICATION_EXPIRED)
     const image = await api(route + '/qr', { token, blob: true })
-    if (version !== pageGeneration || stopped || application !== current || status?.status !== 'draft' || performance.now() >= expires) return
+    if (!valid()) return
+    if (performance.now() >= expires) throw Error(errors.APPLICATION_EXPIRED)
+    qrTimer = setTimeout(() => {
+      clearQr()
+      showPayment.hidden = true
+      $('quote-deadline').textContent = '付款窗口已结束。已付款请及时补交，编号过期请保留凭证联系运营。'
+    }, expires - performance.now())
     qrUrl = URL.createObjectURL(image); $('qr').src = qrUrl; $('payment').hidden = false
+    focusStep('payment')
   }
   async function applicantAction(button, fn, notice) {
     if (button.disabled || running) return
@@ -636,20 +864,32 @@
       }
       controls()
       const openingInbox = openInboxOnLoad
-      if (openInboxOnLoad && boundInbox) {
-        await openMessages(true)
+      if (openInboxOnLoad && application && !document.hidden) {
+        try { await openMessages(!orderInboxEntry) }
+        catch (error) {
+          if (version !== pageGeneration || stopped) return
+          if (error.code !== 'NOT_FOUND') throw error
+          closeMessages()
+          message('找不到这份申请的站内消息。若已付款，请保留编号和付款记录联系运营。')
+        }
         if (version !== pageGeneration || stopped) return
         openInboxOnLoad = false
       }
       await refresh(version)
       if (version !== pageGeneration || stopped) return
       if (focusManagement && application) focusApplication()
-      if (openInboxOnLoad && application) {
-        await openMessages(true)
-        openInboxOnLoad = false
-      } else if (!openingInbox && !$('inbox-panel').hidden && (messageApplication || status?.unreadMessages)) await applicantInbox.refresh()
+      if (!openingInbox && !$('inbox-panel').hidden && (messageApplication || status?.unreadMessages)) await applicantInbox.refresh()
     } catch (error) {
-      if (version === pageGeneration) { clearQr(); if (first) message(error.message) }
+      if (version === pageGeneration) {
+        clearQr()
+        if (hostMode && ['HOST_SESSION_EXPIRED', 'APPLICATION_UNAUTHORIZED'].includes(error.code)) {
+          stopped = true
+          resetView()
+          application = parentApplication = null
+          controls()
+          message(errors.HOST_SESSION_EXPIRED)
+        } else if (first) message(error.message)
+      }
     } finally {
       clearTimeout(pollTimer)
       if (!stopped) pollTimer = setTimeout(poll, 5000)
@@ -659,18 +899,47 @@
     $('recovery').open = true
     $('restore-code').focus()
   }
+  function focusStep(id) {
+    const step = $(id)
+    step.focus()
+    if (appMode) step.scrollIntoView?.({ block: 'start' })
+  }
   function focusApplication() {
-    const id = focusManagement && !$('renewal').hidden && !$('renew').hidden ? 'renewal'
+    const id = focusManagement && status?.status === 'draft' ? status.order ? 'order-quote' : 'verification'
+      : focusManagement && packsEntry ? (!$('add-packs').hidden ? 'add-packs' : 'progress')
+      : focusManagement && !$('renewal').hidden && !$('renew').hidden ? 'renewal'
+      : focusManagement && renewalEntry ? 'progress'
       : focusManagement && !$('add-packs').hidden ? 'add-packs'
-      : focusManagement && status?.status === 'draft' ? (status.order ? 'order-quote' : 'verification') : 'progress'
+      : 'progress'
     focusManagement = false
-    $(id).focus()
+    focusStep(id)
   }
   $('lookup').addEventListener('click', openRecovery)
-  $('open-recovery').addEventListener('click', () => { $('recovery').open = true; $('recovery-code').focus() })
+  function backup() { $('recovery').open = true; $('recovery-code').focus() }
+  $('open-recovery').addEventListener('click', backup)
+  $('backup-now')?.addEventListener('click', backup)
+  $('backup-done')?.addEventListener('click', () => void applicantAction($('backup-done'), async () => {
+    backedUp = true
+    await refresh()
+    if (status?.status === 'draft') focusStep('verification')
+  }))
+  function finishDraft() {
+    if (status?.status !== 'draft') return
+    clearQr()
+    if (!$('email').value.trim() || !$('email').reportValidity()) {
+      $('email').focus()
+      message('请填写本单联系邮箱，再直接补交截图，无需再次付款。')
+    } else {
+      message('')
+      focusStep('submission')
+    }
+  }
+  for (const id of ['finish-draft', 'skip-payment', 'to-proof']) $(id)?.addEventListener('click', finishDraft)
+  $('contact-operator')?.addEventListener('click', () => void applicantAction($('contact-operator'), () => openMessages(false)))
   $('copy-recovery').addEventListener('click', () => void run($('copy-recovery'), async () => { await navigator.clipboard.writeText($('recovery-code').value); message('查询凭证已复制，请私下保存。它不能用来连接中转。') }))
   $('restore-form').addEventListener('submit', event => {
     event.preventDefault()
+    if (hostMode) return
     void applicantAction($('restore'), async () => {
       const code = $('restore-code').value.trim(), match = /^(R[A-F0-9]{16})\.([A-Za-z0-9_-]{43})$/.exec(code)
       $('restore-code').value = ''
@@ -678,7 +947,8 @@
       const restored = { id: match[1], token: match[2] }
       // Verify before replacing the existing application; wrong credentials cannot lose it.
       const value = await api('applications/' + restored.id, { token: restored.token })
-      clearQr(); clearClaim(); closeMessages()
+      if (value.id !== restored.id) throw Error(errors.APPLICATION_UNAUTHORIZED)
+      resetView()
       if (application?.id !== restored.id) {
         parentApplication = null
         automaticTicket = null
@@ -686,27 +956,36 @@
       }
       application = restored; save(); $('recovery').open = false
       await refresh(pageGeneration, value)
-      if (openInboxOnLoad) { openInboxOnLoad = false; await openMessages(true) }
+      if (openInboxOnLoad) { openInboxOnLoad = false; await openMessages(!orderInboxEntry) }
       else focusApplication()
     }, restoreEntry && inboxEntry && !application ? $('restore-message') : undefined)
   })
-  async function continueApplication(value, parent = null, ticket = null) {
-    clearQr(); clearClaim(); closeMessages()
-    application = credential(value)
+  async function continueApplication(value, parent = null, ticket = null, verified) {
+    const next = hostMode ? (value?.token === application?.token && /^R[A-F0-9]{16}$/.test(value?.id)
+      ? { id: value.id, token: value.token } : null) : credential(value)
+    if (!next) throw Error('无法确认申请编号，请勿付款。')
+    resetView()
+    application = next
     parentApplication = parent
     automaticTicket = ticket
-    if (appMode && !boundInbox) boundInbox = parent || application
+    if (appMode && !hostMode && !boundInbox) boundInbox = parent || application
     save()
-    await refresh()
-    if (status?.status === 'draft') $(status.order ? 'order-quote' : 'verification').focus()
+    await refresh(pageGeneration, verified)
+    if (storageFailed && $('backup-now')) $('backup-now').focus()
+    else if (status?.status === 'draft') focusStep(status.order ? 'order-quote' : 'verification')
   }
   for (const id of ['initial-count', ...initialPackIds]) $(id)?.addEventListener('change', showEstimate)
   for (const id of ['renewal-count', ...renewalPackIds]) $(id).addEventListener('change', showRenewalEstimate)
+  $('addon-count').addEventListener('change', showAddonEstimate)
   $('begin').addEventListener('click', () => void applicantAction($('begin'), async () =>
     continueApplication(await api('applications', { data: serviceOrders ? { packs: initialPacks() } : {} }), null, automaticCheckout)))
   function relatedOrder(action, packs) {
     const source = serviceApplication
-    return api('applications/' + source.id + '/' + action, { token: source.token, data: serviceOrders ? { packs } : {} })
+    const pending = action === 'renew' ? serviceOptions?.renewalPending : serviceOptions?.addonPending
+    // Pending orders are returned before a new selection is validated. An empty
+    // selection makes a stale "view" click harmless if the existing order expired.
+    const data = pending ? { packs: [] } : serviceOrders || serviceOptions ? { packs } : {}
+    return api('applications/' + source.id + '/' + action, { token: source.token, data })
       .then(value => continueApplication(value, source))
   }
   $('renew').addEventListener('click', () => void applicantAction($('renew'), () => relatedOrder('renew', renewalPacks())))
@@ -714,17 +993,26 @@
   $('return-application').addEventListener('click', () => void applicantAction($('return-application'), async () => {
     if (!parentApplication) return
     const source = parentApplication
-    await continueApplication(source)
+    const original = await api('applications/' + source.id, { token: source.token })
+    if (original.id !== source.id) throw Error(errors.APPLICATION_UNAUTHORIZED)
+    await continueApplication(source, null, null, original)
     $('progress').focus()
   }))
   $('email-form').addEventListener('submit', event => {
     event.preventDefault()
+    void applicantAction(showPayment, saveAndShowPayment)
+  })
+  $('send-code').addEventListener('click', () => {
+    if (hostMode || !$('email').reportValidity()) return
     void applicantAction($('send-code'), async () => {
       await api('applications/' + application.id + '/email', { token: application.token, data: { email: $('email').value.trim() } })
       await refresh()
     })
   })
-  $('email').addEventListener('input', () => { $('verified-email').textContent = '接收邮箱：' + $('email').value })
+  $('email').addEventListener('input', () => {
+    clearQr()
+    $('verified-email').textContent = '接收邮箱：' + $('email').value
+  })
   function closeMessages() {
     messageApplication = null; applicantInbox.clear(); $('inbox-panel').hidden = true
   }
@@ -746,6 +1034,14 @@
   function clearClaim() {
     $('claim-code').value = ''; $('claim-panel').hidden = $('claim-help').hidden = true
   }
+  $('download-activation-app').addEventListener('click', () => void applicantAction($('download-activation-app'), async () => {
+    if (!appMode || $('download-activation-app').hidden || !application) return
+    const current = application, version = pageGeneration, port = activationPort
+    if (!port) throw Error('App 暂时无法接收激活文件，请重新打开办理页。')
+    const file = await api('applications/' + current.id + '/activation', { token: current.token, data: {} })
+    if (version === pageGeneration && current === application && port === activationPort && !stopped)
+      port.postMessage(JSON.stringify(file))
+  }))
   $('download-activation').addEventListener('click', () => void applicantAction($('download-activation'), async () => {
     const current = application, version = pageGeneration
     const file = await api('applications/' + current.id + '/activation', { token: current.token, data: {} })
@@ -764,20 +1060,34 @@
   $('copy-id').addEventListener('click', () => void run($('copy-id'), async () => { await navigator.clipboard.writeText(application.id); message('已复制，请将编号填写在微信付款备注中。') }))
   $('refresh').addEventListener('click', () => void applicantAction($('refresh'), refresh))
   $('restart').addEventListener('click', () => {
+    if (hostMode) return
+    try {
+      if (application) localContact(application.id, true)
+      storage().removeItem(storageKey)
+      if (storage().getItem(storageKey) != null) throw Error()
+    } catch { message('无法清除本机的旧申请，已保留当前进度。'); return }
     application = null
-    try { storage().removeItem(storageKey) } catch {}
     if (manageEntry) history.replaceState(null, '', location.pathname + location.search)
     location.reload()
   })
   $('application-form').addEventListener('submit', event => {
     event.preventDefault()
     void applicantAction($('submit'), async () => {
+      if (status?.status !== 'draft') return
+      clearQr()
       if (!$('email').reportValidity()) throw Error(errors.INVALID_EMAIL)
+      const current = application, version = pageGeneration
       const file = $('proof').files[0]
       if (!file || file.size > 2 * 1024 * 1024) throw Error(errors.INVALID_SCREENSHOT)
       const data = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = () => reject(Error('截图读取失败')); reader.readAsDataURL(file) })
-      await api('applications/' + application.id, { token: application.token, data: { amount: status?.order ? (status.order.amountCents / 100).toFixed(2) : $('amount').value, screenshot: data, email: $('email').value.trim(), notifyEmail: $('notify-email').checked } })
-      $('proof').value = ''; await refresh(); $('progress').focus()
+      if (current !== application || version !== pageGeneration || stopped) return
+      const result = await api('applications/' + current.id, { token: current.token, data: { amount: status?.order ? (status.order.amountCents / 100).toFixed(2) : $('amount').value, screenshot: data, email: $('email').value.trim(), notifyEmail: $('notify-email').checked } })
+      if (current !== application || version !== pageGeneration || stopped) return
+      if (result.id !== current.id || result.status !== 'submitted') throw Error('提交结果待确认，请刷新进度，切勿重复付款。')
+      $('proof').value = ''
+      showStatus({ ...status, status: 'submitted' })
+      focusStep('progress')
+      // The submit response is authoritative even if the next poll is offline.
     })
   })
   window.addEventListener('pagehide', () => {
@@ -787,6 +1097,18 @@
   window.addEventListener('pageshow', event => { if (event.persisted) { stopped = false; void poll(true) } })
   recovery()
   controls()
+  if (hostMode) {
+    message('正在核对主机服务…')
+    window.addEventListener('message', event => {
+      if (stopped || application || typeof event.data !== 'string') return
+      const match = /^dsh-host-billing:(R[A-F0-9]{16})\.(hr1\.[A-Za-z0-9_-]{43})$/.exec(event.data)
+      if (!match) return
+      application = { id: match[1], token: match[2] }
+      message('')
+      void poll(true)
+    })
+    return
+  }
   if (manageEntry && !application) openRecovery()
   void poll(true)
 })()

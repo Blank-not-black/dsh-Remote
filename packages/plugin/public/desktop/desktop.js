@@ -3187,7 +3187,15 @@ function questionSummary(q) {
   return (q.questions || []).map(item => String(item.question || '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[*_`#>]/g, '')).join(' / ').replace(/\s+/g, ' ').trim().slice(0, 240)
 }
 
-function questionMarkup(item) {
+function cuaQuestion(item) {
+  return window.DshCua?.question(item, window.I18N?.lang)
+}
+
+function questionMarkup(item, cua = cuaQuestion(item)) {
+  if (cua) {
+    const lines = [item.header, item.question, cua.detail || item.detail].filter(Boolean)
+    return `<div class="cua-question">${cua.icon ? '<img alt="" width="24" height="24" src="' + cua.icon + '"> ' : ''}<strong>${cua.title}</strong>${cua.name ? ` <bdi>${esc(cua.name)}</bdi>` : ''}${lines.map(line => `<div dir="auto">${esc(line)}</div>`).join('')}</div>`
+  }
   const text = String(item.question || '')
   return (item.header ? `<strong>${esc(item.header)}</strong>` : '') + (window.mdToHtml ? window.mdToHtml(text, { richContent: false, fileLinks: true }) : esc(text))
 }
@@ -3200,13 +3208,16 @@ function openQuestionModal(q) {
     return
   }
   state.questionModal = q
-  $('question-body').innerHTML = q.questions.map((item, i) => `
+  $('question-body').innerHTML = q.questions.map((item, i) => {
+    const cua = cuaQuestion(item)
+    return `
     <div class="ds-q-item">
-      <div class="ds-q-text md">${questionMarkup(item)}</div>
+      <div class="ds-q-text md">${questionMarkup(item, cua)}</div>
       ${(item.options || []).map((o, j) => `
-        <label class="ds-q-option"><input type="${item.multiSelect ? 'checkbox' : 'radio'}" name="q${i}" value="${esc(o.label)}"><span>${esc(o.label)}${o.description ? `<div class="muted">${esc(o.description)}</div>` : ''}</span></label>`).join('')}
-      <textarea rows="2" placeholder="${t('ds.questionCustom')}" data-qcustom="${i}"></textarea>
-    </div>`).join('')
+        <label class="ds-q-option"><input type="${!cua && item.multiSelect ? 'checkbox' : 'radio'}" name="q${i}" value="${esc(o.label)}"><span>${cua ? `<strong>${cua.labels.get(o.label)}</strong> <bdi>${esc(o.label)}</bdi>` : esc(o.label)}${o.description ? `<div class="muted">${esc(o.description)}</div>` : ''}</span></label>`).join('')}
+      ${cua ? '' : `<textarea rows="2" placeholder="${t('ds.questionCustom')}" data-qcustom="${i}"></textarea>`}
+    </div>`
+  }).join('')
   $('modal-question').classList.remove('hidden')
   $('question-body').scrollTop = 0
 }
@@ -3214,15 +3225,21 @@ async function submitQuestion() {
   const connection = captureConnection()
   const q = state.questionModal
   if (!q) return
+  let invalidChoice = false
   const answers = q.questions.map((item, i) => {
     const sel = [...$('question-body').querySelectorAll(`input[name="q${i}"]:checked`)].map(x => x.value)
+    const cua = cuaQuestion(item)
+    if (cua) {
+      if (sel.length !== 1 || !cua.labels.has(sel[0])) invalidChoice = true
+      return { id: item.id, selected: sel }
+    }
     const custom = $('question-body').querySelector(`[data-qcustom="${i}"]`)?.value?.trim()
     const ans = { id: item.id, selected: sel }
     if (custom) ans.custom = custom
     if (!sel.length && !custom) return null
     return ans
   }).filter(Boolean)
-  if (!answers.length) return toast(t('ds.questionNeedAnswer'), 'err')
+  if (invalidChoice || !answers.length) return toast(t('ds.questionNeedAnswer'), 'err')
   let ok
   try {
     ok = await respond(q.rpcId, { sessionId: q.sessionId, answer: { answers } })

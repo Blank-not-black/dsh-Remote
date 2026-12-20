@@ -15,11 +15,15 @@
 
 ## 2. 代码结构
 
+DSH 的「设置 → 手机连接」由 `packages/plugin/client.js` 注册。`packages/plugin/phone-settings.mjs` 返回设备和网络摘要，复用随包配对协议生成二维码矩阵。`packages/plugin/desktop-sponsor.mjs` 在本机保存申请凭证并访问固定的申请人接口。详见[手机连接](../remote-entry.md)。
+
 - `admin.html`：状态卡、Doctor、设备表、统计、二维码区域、反馈/主题/登录 UI 和中英文本。
 - `admin.js`：API 模式判断、状态加载、Doctor、设备密钥、统计、二维码和操作绑定。
 - `API`：插件模式使用 `/remote/admin/api`，独立模式使用 `/admin/api`。
 
 ## 3. 当前功能
+
+支持设置扩展的 DSH 优先使用「设置 → 手机连接」。从 0.9.5-rc.4 起，密钥、限时配对、中转加密设备、端口、连接诊断和统计集中在「高级设置」。独立网关与旧宿主保留浏览器控制台。管理端 `GET /admin/api/usage` 只返回最近 7 天的每日合计，独立密钥模式下无需改动客户端 `/stats/*` 的鉴权规则。
 
 - 独立网关 token 登录和插件内嵌免重复登录。
 - DSH、网关、网络、防火墙、设备和实时链路 Doctor 检查。
@@ -34,7 +38,13 @@
 
 `buildDoctorChecks()` 将状态转成用户可执行的检查项；网络项只使用可连接的 LAN 地址，实时项同时要求 mux/host connected。`renderDoctor()` 只负责显示结论和下一步动作。
 
-`normalizedHostIPs()` 合并 `st.lanIPs` 与按主机身份隔离的手动地址，校验、去重并排除 loopback/0.0.0.0；`enabledHostIPs()` 从 `localStorage` 偏好中恢复启用集合，默认全部启用且至少保留一个地址。手动地址用于容器无法枚举宿主网卡的场景。`pairTarget()` 只把启用地址构造成多个 `http://host:port`，用 `URLSearchParams.append('server', base)` 生成配对 URL；保留 `base` 作为首地址供提示/复制按钮使用。
+`normalizedHostIPs()` 合并 `st.lanIPs` 与按主机隔离的手动地址，校验、去重并排除回环地址和 0.0.0.0。手动地址用于容器无法枚举宿主网卡的场景。`enabledHostIPs()` 默认启用全部地址，把链路本地地址排在最后。向导与控制台共用 `pairingBases()` 和 `pairingUrl()`。每个地址写入一个 `server` 参数，凭据只写一次。`pairTarget()` 保留首地址 `base` 供诊断复制。安装包和网页版的地址下拉框不影响配对。
+
+地址偏好按主机名及监听地址分组，保存于当前浏览器。旧版 `dshAdminEnabledHostIPsV1` 只记录当时的启用名单，无法区分用户主动关闭和后来新增的地址。迁移规则如下。
+
+- 旧名单中的地址都还存在时，保留原选择，将当前未选中的地址写入 `dshAdminExcludedHostIPsV2`。向导列出未启用地址，可点「启用全部当前地址」恢复。
+- 如果旧名单中已有地址消失，即使仍有部分地址重合，也默认启用当前全部地址。向导提示旧筛选已重置，用户可在「连接网络 → 主机 IP 地址」重新核对。此规则只适用于 V1 迁移。
+- V2 下新增接口默认启用，离线后重新出现的已关闭地址仍保持关闭。地址表限制手动关闭最后一项。如果网络变化后只剩已关闭地址，暂停生成连接码，直到用户启用地址或其他可用接口出现。
 
 插件模式的 `adminHeaders()` 不写 Remote Bearer `Authorization`，让浏览器保留 Caddy 等反向代理的 Basic 凭据；独立网关模式才写 Bearer。插件 API 返回 401 或非 JSON 登录页时显示认证层错误，不执行 Remote token 退出流程。
 
@@ -55,7 +65,7 @@ DSH 控制能力按当前后端与可信证据显示，disabled 不继续探测 
 
 管理状态至少包含：`mode`、`version`、`host`、`port`、`lanIPs`、`upstream`、`events.mux/host`、`deviceKeys`、`devices` 和能力声明。新增字段必须考虑 plugin fallback 的默认值。
 
-二维码只传递配对所需的 token 与 server，不把设备列表、上游地址、统计或诊断细节写入二维码。
+连接二维码包含一份 `token`、多个 `server` 和可选的重复 `exclude` 参数。后者记录已排除的 IPv4 地址，供手机刷新地址时继续过滤。收到合法的 32 位小写十六进制 `pairingHostId` 时才加入 `hostId`，并在主机名首段符合 DNS 标签格式时加入该段小写形式加 `.local` 的 `localName` 候选。设备列表、上游地址、统计或诊断细节均不写入二维码。
 
 ## 7. 边界与禁止事项
 
@@ -68,6 +78,7 @@ DSH 控制能力按当前后端与可信证据显示，disabled 不继续探测 
 ## 8. 测试与验收
 
 - `tests/doctor-ui.test.js`：Doctor 结构和安全动作。
+- `tests/setup-ui.test.js` 覆盖首次配对、二维码编解码、独立设备密钥、旧偏好迁移和网卡变化。
 - `tests/device-keys-ui.test.js`、`tests/device-keys.test.js`：设备密钥 UI/API/持久化。
 - `tests/network-regression.test.js`：二维码多 IP 生成、启用地址筛选、App 多 IP 导入和旧二维码兼容。
 - `tests/user-flows.test.js`：管理页设备状态、备注和踢下线。

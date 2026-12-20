@@ -25,6 +25,13 @@
 
 #settings-page-cloud-relay .relay-settings{margin:12px 0 0;border-radius:var(--dsr-radius,12px);padding:16px}
 #settings-page-cloud-relay :is(.relay-status,.relay-muted):empty{display:none}
+.relay-reminders{margin:0 0 12px;border:1px solid var(--dsr-accent-line);border-radius:var(--flow-control-radius);background:var(--dsr-accent-soft);color:var(--dsr-text)}
+.relay-reminder{display:grid;grid-template-columns:minmax(0,1fr) 44px;align-items:center}
+.relay-reminder+.relay-reminder{border-block-start:1px solid var(--dsr-divider)}
+.relay-reminder button{min-height:44px;border:0;background:transparent;color:inherit;cursor:pointer;font:inherit}
+.relay-reminder button:first-child{display:flex;align-items:center;gap:8px;justify-content:space-between;text-align:start;padding:9px 4px 9px 12px;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.relay-reminder strong{flex:none;max-width:42%;color:var(--dsr-accent-strong,var(--dsr-accent));font-weight:600}
+.relay-reminder .relay-dismiss{font-size:21px;color:var(--dsr-muted)}
 .relay-registration{border-block-end:1px solid var(--dsr-line);margin-block-end:16px;padding-block-end:12px}
 .relay-registration h3{font-size:15px;margin:0}
 .relay-registration .relay-actions{gap:8px}

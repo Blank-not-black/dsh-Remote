@@ -1214,6 +1214,9 @@ for (const encrypted of [false, true, 'default']) test('relay gateway settings: 
     assert.equal(changed.status,200);assert.equal(await changed.text(),'const a=2;');assert.notEqual(changed.headers.get('etag'),old)
   }
   assert.equal((await api('/relay',undefined,'invalid')).status,401)
+  assert.equal((await api('/relay',{action:'host-billing'},'invalid')).status,401)
+  assert.equal((await api('/relay',{action:'host-billing',grantId:'0123456789abcdef'})).status,403)
+  assert.equal((await api('/relay',{action:'host-billing'})).body.error,'HOST_NOT_CONFIGURED')
   assert.equal((await api('/relay',{action:'enroll',key:'invalid',server:'http://169.254.169.254'})).status,400)
   const initial = await api('/relay'); assert.equal(initial.body.canManage,true);assert.equal(initial.body.configured,false)
   assert.equal(initial.body.canPairLocally,true)
@@ -1408,6 +1411,42 @@ test('relay settings takes over the prior CLI trial with the same key and stops 
   assert.equal(fs.readFileSync(path.join(root,'integrated',saved),'utf8'),unusedKey)
   assert.equal(f.registry.get(issued.grant.id).publicKey,pair.publicKey)
   await assert.rejects(manager.change('import'),/HOST_ALREADY_CONFIGURED/)
+})
+
+test('bound gateway signs a billing proof without the original applicant token and shares only a restricted order session', async t => {
+  const admin = 'local-host-billing-admin-only-sandbox-token'
+  const now = Date.now()
+  const f = await fixture(t, 0, { sponsor: { adminToken: admin, serviceOrders: true, now: () => now } })
+  const api = async (route, token, data) => {
+    const res = await request(f.port, 'localhost', '/sponsor/api/' + route, {
+      token, method: data ? 'POST' : 'GET', ...(data && { data: JSON.stringify(data), headers: { 'content-type': 'application/json' } })
+    })
+    return JSON.parse(res.body)
+  }
+  const draft = await api('applications', null, { packs: [0] })
+  const route = 'applications/' + draft.id
+  const screenshot = 'data:image/png;base64,' + Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(20)]).toString('base64')
+  await api(route, draft.token, { amount: '5', screenshot, email: 'original@example.test' })
+  await api('admin/' + route + '/approve', admin, { paidAt: now, verifiedAmountCents: 500, verified: true, receipt: 'wx-signed-host-0001' })
+  const { code } = await api(route + '/claim', draft.token)
+  const root = path.join(f.root, 'host')
+  const options = { root, gateway: 'http://127.0.0.1:1', origin: 'https://localhost:' + f.port, ca: cert, e2eeEnabled: false }
+  const host = new RelayHost(options)
+  f.cleanupTasks.push(async () => host.stop())
+  await host.change('enroll', code)
+  host.stop()
+  const restarted = new RelayHost(options)
+  const first = await restarted.billingAccess()
+  assert.equal(first.id, draft.id)
+  assert.notEqual(first.token, draft.token)
+  assert.ok(!JSON.stringify(restarted.status()).includes(first.token))
+  assert.ok(!fs.readFileSync(path.join(root, 'connection.json'), 'utf8').includes(first.token))
+  const order = await api(route + '/add-packs', first.token, { packs: [1] })
+  assert.equal(order.token, first.token)
+  const second = await restarted.billingAccess()
+  assert.equal((await api(route, second.token)).orderOptions.addonPending, true)
+  assert.equal((await api(route + '/add-packs', second.token, { packs: [] })).id, order.id)
+  assert.equal((await api(route + '/claim', second.token)).error, 'APPLICATION_UNAUTHORIZED')
 })
 
 test('three-role sponsor flow issues, binds, meters and revokes one gateway through the broker', async t => {
@@ -1635,3 +1674,26 @@ test('RelayClient parks four work channels by default and honours DSH_REMOTE_REL
   }
 })
 
+
+test('Basic relay admits manual CUA snapshot POST but blocks preview and GET',async t=>{
+  const f=await fixture(t,1,{basicHost:'alpha'}), [a]=f.hosts
+  const url='/remote/api/cua-snapshot?sessionId=fixture'
+  const call=(route,method)=>request(f.port,a.domain,route,{method,token:a.token})
+  assert.equal((await call(url,'POST')).status,200)
+  assert.equal((await call(url,'GET')).status,403)
+  assert.equal((await call('/remote/api/cua-preview?sessionId=fixture&live=1','GET')).status,403)
+})
+
+for (const encrypted of [true,false]) test('CUA snapshot reaches the authenticated host over '+(encrypted?'E2EE':'HTTPS-only'),async t=>{
+  const f=await fixture(t,1,{e2ee:true,basicE2ee:true,allowPlain:!encrypted})
+  const [a]=f.hosts
+  const connect={ca:cert,lookup:localLookup,...(!encrypted?{mode:'legacy',acknowledgeDisclosure:true}:{})}
+  const route='/remote/api/cua-snapshot?sessionId=idle-test'
+  const send=async token=>inner(await connectRelay(paired(f,a),connect),a,route,{method:'POST',token,headers:{origin:'http://localhost'}})
+  assert.equal((await send('wrong-token')).status,401)
+  const res=await send(a.token)
+  assert.equal(res.status,200)
+  assert.equal(res.headers['access-control-allow-origin'],'http://localhost')
+  assert.equal(JSON.parse(res.body).path,route)
+  assert.equal(JSON.parse(res.body).method,'POST')
+})

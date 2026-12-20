@@ -2,7 +2,7 @@
 const { test } = require('node:test'), assert = require('node:assert/strict')
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm')
 const source = fs.readFileSync(path.join(__dirname, '../packages/plugin/client.js'), 'utf8')
-function fixture({ desktop = false, more = true, storage = new Map(), hash = '', blocked = false } = {}) {
+function fixture({ desktop = false, more = true, settings = false, storage = new Map(), hash = '', blocked = false } = {}) {
   const slots = new Map(), disposers = [], calls = [], opened = [], replaced = [], timers = []
   let plugin, state, store, queued = null
   const React = { useState: value => [typeof value === 'function' ? value() : value, () => {}],
@@ -21,17 +21,71 @@ function fixture({ desktop = false, more = true, storage = new Map(), hash = '',
   })
   vm.runInContext(source, c)
   const ctx = { effect: fn => { const cleanup = fn(); if (cleanup) disposers.push(cleanup) }, slots: {
-    inject: (name, fn) => name === 'sidebar.panellist.actions' && !more ? () => {} : fn(),
+    inject: (name, fn) => name === 'sidebar.panellist.actions' && !more || name.startsWith('settings.') && !settings ? () => {} : fn(),
     register: (options, component) => { const key = options.name; slots.set(key, { options, component }); return () => slots.delete(key) },
   } }
   plugin.apply(ctx)
   const actions = state ? Object.fromEntries(Object.entries(store.actions).map(([name, fn]) => [name, () => fn(state)])) : {}
   const props = name => ({ ...slots.get(name).options.inject(), actions, useStore: select => select(state), wide: true, onDismiss() {} })
   const render = name => slots.get(name).component(props(name))
-  return { c, calls, opened, replaced, slots, state, storage, timers, actions, props, render,
+  return { React, c, calls, opened, replaced, slots, state, storage, timers, actions, props, render,
     setFetch: fn => { queued = fn }, dispose: () => disposers.reverse().forEach(fn => fn()) }
 }
 const text = node => typeof node === 'string' ? node : (node?.children || []).flat(Infinity).map(text).join(' ')
+test('current Desktop has a native settings section and More reuses it without opening a browser', () => {
+  const f = fixture({ settings: true, desktop: true })
+  const options = f.slots.get('settings.section').options
+  assert.equal(options.label(), '手机连接')
+  assert.equal(f.slots.get('settings.section.icon').options.id, options.id)
+  assert.match(text(f.render('shell.overlay')), /设置 → 手机连接/)
+  assert.equal(f.calls.length, 0)
+  f.render('sidebar.panellist.actions').props.onClick()
+  assert.equal(f.state.panel, true)
+  assert.equal(f.opened.length, 0)
+  assert.equal(f.calls.length, 0)
+  f.actions.closePanel()
+  assert.equal(f.state.panel, false)
+  f.dispose()
+  assert.equal(f.slots.size, 0)
+})
+test('desktop phone settings keep uncommon actions one level down and diagnostics only prepare a draft', () => {
+  const f = fixture({ settings: true, desktop: true })
+  // Supply the outcome of polling directly. Only exercise the synchronous
+  // view and navigation, never start a network request or a real timer.
+  let view = { page: 'home', excluded: [], messages: [], form: {}, data: {
+    running: true, upstream: true, ips: ['192.168.10.1'], port: 8787, keys: [], devices: [],
+    relay: { configured: true, enabled: true, canManageDevices: true, encryptedAllowed: true, phase: 'reconnecting' },
+  } }
+  f.React.useRef = current => ({ current })
+  f.React.useState = () => [view, next => { view = next }]
+  f.React.useEffect = () => {}
+  const pane = () => f.render('settings.section')
+  const buttons = node => node?.tag === 'button' ? [node] : (node?.children || []).flat(Infinity).flatMap(buttons)
+  function click(label) {
+    const button = buttons(pane()).find(b => b.props['aria-label'] === label || text(b).includes(label))
+    assert.ok(button, label)
+    button.props.onClick()
+  }
+  assert.match(text(pane()), /重连中/)
+  assert.doesNotMatch(text(pane()), /浏览器打开|重置主机身份|轮换共享令牌|限时配对/)
+  view.data.relay.phase = 'authorization-inactive'
+  assert.match(text(pane()), /授权已失效/)
+  click('高级设置')
+  for (const name of ['访问密钥', '限时配对', '中转加密设备', '网关端口', '连接诊断', '运行统计']) assert.ok(text(pane()).includes(name))
+  click('连接诊断')
+  click('带上诊断去反馈')
+  assert.equal(view.page, 'feedback')
+  assert.match(view.feedback.message, /局域网地址/)
+  assert.doesNotMatch(view.feedback.message, /192\.168\.10\.1/)
+  for (const expected of ['doctor', 'advanced', 'home']) {
+    click('返回')
+    assert.equal(view.page, expected)
+  }
+  assert.equal(f.calls.length, 0)
+  assert.equal(f.opened.length, 0)
+  f.dispose()
+})
+
 test('More owns the entry; first-use notice explains its permanent path without requests or a session panel', () => {
   const f = fixture()
   assert.ok(f.slots.has('sidebar.panellist.actions'))

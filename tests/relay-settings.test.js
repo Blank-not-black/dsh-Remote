@@ -9,6 +9,9 @@ const source = fs.readFileSync(path.join(__dirname,'../public/relay-settings.js'
 class Element {
   constructor(tag) {this.tag=tag;this.children=[];this.dataset={};this.events={};this.classList={add(){}};this.hidden=false;this.value='';this.textContent=''}
   append(...nodes){this.children.push(...nodes)}
+  prepend(...nodes){this.children.unshift(...nodes)}
+  replaceChildren(...nodes){this.children=nodes}
+  remove(){}
   get firstChild(){return this.children[0]}
   setAttribute(name,value){this[name]=value}
   addEventListener(name,handler){this.events[name]=handler}
@@ -16,11 +19,12 @@ class Element {
 }
 function harness(fetch, options = {}) {
   const target=new Element('div'),timers=[]
+  if(options.hidden)target.getClientRects=()=>[]
   let host='a',generation=0
-  const connection=()=>{const captured=generation,current=host;return {url:route=>'https://'+current+'.test'+route,headers:{authorization:'Bearer '+current+'-mock'},valid:()=>captured===generation}}
+  const connection=()=>{const captured=generation,current=host;return {url:route=>'https://'+current+'.test'+route,headers:{authorization:'Bearer '+current+'-mock'},valid:()=>captured===generation,...options.route?.()}}
   const storage=options.storage||{setItem(){throw Error('Relay secrets must never enter browser storage')}}
   const root={fetch,crypto:globalThis.crypto,I18N:{lang:'zh'},navigator:{clipboard:{writeText:async()=>{}}},NativeBackground:options.bridge,localStorage:storage}
-  const context=vm.createContext({window:root,document:{createElement:tag=>new Element(tag),querySelector:()=>null,querySelectorAll:()=>[],hidden:false},URL,AbortController,Date:options.clock||Date,JSON,Error,Object,Number,String,TextEncoder,setInterval:fn=>{timers.push(fn);return 1},clearInterval(){},setTimeout,clearTimeout,localStorage:storage,sessionStorage:storage})
+  const context=vm.createContext({window:root,document:{createElement:tag=>new Element(tag),querySelector:selector=>selector==='#view-home .session-home-status'?options.home:null,querySelectorAll:()=>[],hidden:false},URL,AbortController,Date:options.clock||Date,JSON,Error,Object,Number,String,TextEncoder,setInterval:fn=>{timers.push(fn);return 1},clearInterval(){},setTimeout,clearTimeout,localStorage:storage,sessionStorage:storage})
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../public/sponsor-entry.js'),'utf8'),context)
   vm.runInContext(source,context)
   const component=root.DshRelaySettings.mount(target,{connection,...options})
@@ -29,6 +33,147 @@ function harness(fetch, options = {}) {
 }
 const response = (body,status=200)=>({ok:status>=200&&status<300,status,json:async()=>body})
 const initial={supported:true,configured:false,enabled:false,phase:'disabled',canManage:true}
+
+function reminderFixture(snapshot, options = {}) {
+  const home = new Element('div'), saved = options.saved || new Map(), opened = []
+  const storage = {getItem:key=>saved.get(key), setItem:(key,value)=>saved.set(key,value)}
+  const bridge = {
+    cloudRelayRegistration:()=>snapshot?.status||'none', refreshCloudRelayRegistration(){},
+    cloudRelayUnreadMessages:()=>snapshot?.unread??-1, cloudRelayReminder:()=>JSON.stringify(snapshot),
+    openCloudRelayInbox:()=>opened.push('inbox'), openCloudRelayOrderInbox:()=>opened.push('order-inbox'),
+    openCloudRelayManagement:()=>opened.push('manage')
+  }
+  const h = harness(options.fetch || (()=>assert.fail('No host needed')), {
+    service:true,home,storage,bridge,clock:options.clock,hidden:true,
+    route:()=>({connected:!!options.fetch})
+  })
+  const [panel] = home.children
+  return {...h, saved, opened, panel, change(value){snapshot=value; h.tick()},
+    titles:()=>panel.children.map(row=>row.firstChild.firstChild.textContent),
+    dismiss:i=>panel.children[i].children[1].events.click(),
+    open:i=>panel.children[i].firstChild.events.click()}
+}
+
+test('App home keeps draft and both inbox actions usable without a host, dismisses per order and latest operator message',()=>{
+  const draft={status:'draft',orderScope:'a'.repeat(32),inboxScope:'b'.repeat(32),orderUnread:2,unread:1,orderLatest:5,inboxLatest:2}
+  const h=reminderFixture(draft)
+  assert.match(h.titles()[0],/当前申请有 2 条/)
+  assert.match(h.titles()[1],/云中转有 1 条/)
+  assert.match(h.titles()[2],/还未提交.*若已付款.*勿重复付款/)
+  h.open(0);h.open(1);h.open(2)
+  assert.deepEqual(h.opened,['order-inbox','inbox','manage'])
+  h.nodes().find(node=>node.textContent==='当前申请 · 2 条未读').events.click()
+  assert.equal(h.opened.at(-1),'order-inbox')
+  h.dismiss(0);h.dismiss(0);h.dismiss(0)
+  h.tick();assert.equal(h.panel.hidden,true)
+  h.component.destroy()
+  const reopened=reminderFixture(draft,{saved:h.saved})
+  assert.equal(reopened.panel.hidden,true)
+  reopened.change({...draft,orderLatest:10})
+  assert.equal(reopened.titles().length,1)
+  reopened.change({...draft,orderScope:'c'.repeat(32),orderUnread:0})
+  assert.match(reopened.titles()[0],/未提交/)
+  reopened.change({...draft,status:'submitted'})
+  assert.equal(reopened.panel.hidden,true)
+  reopened.change(null)
+  assert.equal(reopened.panel.hidden,true)
+  reopened.component.destroy()
+})
+
+test('expired draft still offers contact for the original order after dismissal of the unsubmitted reminder',()=>{
+  const draft={status:'draft',orderScope:'a'.repeat(32),inboxScope:'a'.repeat(32)}
+  const h=reminderFixture(draft)
+  h.dismiss(0)
+  const expired={...draft,status:'expired',expiredDraft:true}
+  h.change(expired)
+  assert.match(h.titles()[0],/申请编号已过期.*若已付款.*保留付款记录.*勿重复付款/)
+  h.open(0)
+  assert.deepEqual(h.opened,['inbox'])
+  assert.ok(h.nodes().some(node=>node.textContent==='查看原申请'))
+  h.dismiss(0);h.tick()
+  assert.equal(h.panel.hidden,true)
+  h.change({...expired,orderScope:'c'.repeat(32)})
+  h.open(0)
+  assert.deepEqual(h.opened,['inbox','order-inbox'])
+  h.component.destroy()
+})
+
+test('expiry reminders follow server time, service changes, renewal submission and the 7/3/1 day thresholds',()=>{
+  const day=86400000,expiresAt=Date.now()+10*day
+  let now=expiresAt-9*day
+  class Clock extends Date {static now(){return now}}
+  const record={status:'renewable',orderScope:'a'.repeat(32),inboxScope:'a'.repeat(32),clockOffset:day,expiresAt}
+  const h=reminderFixture(record,{clock:Clock})
+  assert.equal(h.panel.hidden,true)
+  for(const [left,expected] of [[7,/7 天内/],[3,/3 天内/],[1,/24 小时内/],[0,/已到期/]]){
+    now=expiresAt-(left+1)*day
+    h.tick()
+    assert.match(h.titles()[0],expected)
+    h.open(0);assert.equal(h.opened.at(-1),'manage')
+    h.dismiss(0);h.tick();assert.equal(h.panel.hidden,true)
+  }
+  h.change({...record,expiresAt:expiresAt+day,status:'submitted',renewalPending:true})
+  assert.equal(h.panel.hidden,true)
+  h.change({...record,expiresAt:expiresAt+day})
+  assert.match(h.titles()[0],/24 小时内/)
+  h.change({...record,expiresAt:expiresAt+30*day})
+  assert.equal(h.panel.hidden,true)
+  h.change({...record,inboxScope:'b'.repeat(32)})
+  assert.match(h.titles()[0],/已到期/)
+  h.change(null)
+  assert.equal(h.panel.hidden,true)
+  h.component.destroy()
+})
+
+test('an official host expiry is checked sparingly outside settings without a local registration, never retained for another host',async()=>{
+  let now=Date.now(),reads=0
+  class Clock extends Date {static now(){return now}}
+  const host={...initial,configured:true,server:'https://relay-pilot.blankalwaysgoeson.site',expiresAt:now+86400000,fingerprint:'a'.repeat(64)}
+  const h=reminderFixture(null,{clock:Clock,fetch:async(url,options)=>{
+    assert.equal(options.redirect,'error')
+    reads++
+    return response(url.includes('a.test')?host:{...host,server:'https://other.test'})
+  }})
+  await next()
+  assert.match(h.titles()[0],/此主机的云中转/)
+  h.open(0);assert.deepEqual(h.opened,['manage'])
+  now+=14*60000;h.tick();await next();assert.equal(reads,1)
+  now+=60000;h.tick();await next();assert.equal(reads,2)
+  h.switchHost()
+  assert.equal(h.panel.hidden,true)
+  await next();assert.equal(h.panel.hidden,true)
+  assert.doesNotMatch(JSON.stringify([...h.saved]),/Bearer|a-mock|https:/)
+  h.component.destroy()
+})
+
+test('automatic activation follows a verified LAN host after an address change but rejects missing verification and changed authorization',async()=>{
+  const file=JSON.stringify({type:'dsh-remote-relay-activation',version:1,code:'dsra_'+'a'.repeat(16)+'.'+'b'.repeat(43),expiresAt:Date.now()+600000})
+  let now=Date.now(),state='none',ticket,pairingHostId='c'.repeat(32),authorization='Bearer same'
+  const saved=new Map(),posts=[]
+  class Clock extends Date {static now(){return now}}
+  const bridge={cloudRelayRegistration:()=>state,refreshCloudRelayRegistration(){},openCloudRelayAutomaticCheckout:value=>{ticket=value},
+    cloudRelayAutomaticActivation:value=>value===ticket?file:null,refreshCloudRelayAutomaticActivation(){}}
+  const h=harness(async(url,options)=>{
+    if(options.method==='POST')posts.push(url)
+    return response({...initial,activationImport:true,canPairLocally:true})
+  },{service:true,clock:Clock,bridge,route:()=>({headers:{authorization},pairingHostId}),
+    storage:{getItem:key=>saved.get(key),setItem:(key,value)=>saved.set(key,value),removeItem:key=>saved.delete(key)}})
+  await next()
+  h.nodes().find(node=>node.textContent==='开通并自动配置此主机').events.click({preventDefault(){}})
+  for(let i=0;i<80&&!ticket;i++)await delay(3)
+  assert.ok(ticket)
+  assert.doesNotMatch(JSON.stringify([...saved]),/Bearer|same|a\.test|c{32}/)
+  state='approved'
+  for(const [id,auth] of [['','same'],['d'.repeat(32),'same'],['c'.repeat(32),'different']]){
+    pairingHostId=id;authorization='Bearer '+auth;now+=13000;h.switchHost();await next()
+    h.tick();await delay(20)
+    assert.equal(posts.length,0)
+  }
+  authorization='Bearer same';now+=13000;h.switchHost('c')
+  for(let i=0;i<80&&!posts.length;i++){await delay(3);h.tick()}
+  assert.deepEqual(posts,['https://c.test/relay'])
+  h.component.destroy()
+})
 
 test('automatic checkout only submits the approved activation to the originally selected host', async () => {
   const activation={type:'dsh-remote-relay-activation',version:1,code:'dsra_'+'a'.repeat(16)+'.'+'b'.repeat(43),expiresAt:Date.now()+60000}
@@ -167,6 +312,32 @@ test('connection category uses the active route before the host relay plan', () 
   h.component.destroy()
 })
 
+test('App requests only a billing session for a bound gateway, never on mount, and drops a reply after switching hosts',async()=>{
+ const launched=[],posts=[]
+ const bridge={openCloudRelayHostBilling:session=>launched.push(session),cloudRelayRegistration:()=> 'none',refreshCloudRelayRegistration(){}}
+ const id='R'+'A'.repeat(16),token='hr1.'+'a'.repeat(43)
+ let release
+ const h=harness(async(url,options)=>{
+   if(options.method==='POST'){
+     posts.push(JSON.parse(options.body))
+     if(posts.length===2)await new Promise(resolve=>{release=resolve})
+     return response({id,token})
+   }
+   return response({...initial,configured:true,enabled:true,phase:'online'})
+ },{service:true,bridge})
+ await next();await next()
+ const button=()=>h.nodes().find(n=>!n.hidden&&n.textContent==='通过主机续费或加购')
+ assert.equal(posts.length,0)
+ button().events.click();await next()
+ assert.deepEqual(posts,[{action:'host-billing'}])
+ assert.deepEqual(launched,[id+'.'+token])
+ assert.ok(!h.nodes().some(n=>n.textContent.includes(token)))
+ button().events.click();await next()
+ h.switchHost();release();await next()
+ assert.equal(launched.length,1)
+ h.component.destroy()
+})
+
 test('App hub distinguishes verified host binding from this device’s application status',async()=>{
  let registration='idle',reads=0,host=initial,expiry=0,addPacks=false
  const opened=[]
@@ -200,6 +371,16 @@ test('App hub distinguishes verified host binding from this device’s applicati
  assert.ok(h.nodes().some(node=>/服务有效期至 2029\/1\/1.*北京时间/.test(node.textContent)))
  find('续费').events.click({preventDefault(){}})
  assert.deepEqual(opened,['plans','management','management'])
+ bridge.openCloudRelayRenewal=()=>opened.push('renew')
+ bridge.openCloudRelayAddPacks=()=>opened.push('packs')
+ addPacks=true;h.tick()
+ for(const label of ['续费','加购本期流量'])find(label).events.click({preventDefault(){}})
+ assert.deepEqual(opened.slice(-2),['renew','packs'])
+ bridge.cloudRelayReminder=()=>JSON.stringify({renewalPending:true,addonPending:true})
+ h.tick()
+ assert.ok(has('查看续费订单')&&has('查看加购订单'))
+ delete bridge.cloudRelayReminder
+ addPacks=false
  registration='approved';h.tick()
  assert.ok(has('查看云中转资格'))
  addPacks=true;h.tick()
