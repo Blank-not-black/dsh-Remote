@@ -1330,6 +1330,20 @@ window.__ModuleLoader__.load({
             canvas.width = Math.max(1, Math.round(width * scale))
             canvas.height = Math.max(1, Math.round(height * scale))
             canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height)
+            if (v.png) {
+              // Consume just this frame. Bound PNG size for the existing
+              // local control endpoint, even on a high entropy window.
+              due = Infinity
+              for (;;) {
+                const png = canvas.toDataURL('image/png')
+                if (png.length < 450000) { v.frame = png; v.phase = 'streaming'; break }
+                if (Math.max(canvas.width, canvas.height) <= 320) { failed(); break }
+                canvas.width = Math.max(1, Math.floor(canvas.width * 0.75))
+                canvas.height = Math.max(1, Math.floor(canvas.height * 0.75))
+                canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height)
+              }
+              return
+            }
             const jpeg = canvas.toDataURL('image/jpeg', 0.68)
             v.frame = jpeg.length < 450000 ? jpeg : canvas.toDataURL('image/jpeg', 0.44)
             v.phase = 'streaming'
@@ -1354,7 +1368,7 @@ window.__ModuleLoader__.load({
         function start(job) {
           const canvas = document.createElement('canvas')
           const indicator = document.createElement('button')
-          indicator.textContent = '手机正在预览 · 停止共享'
+          indicator.textContent = job.png ? '手机正在截图 · 停止共享' : '手机正在预览 · 停止共享'
           indicator.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483646;padding:9px 14px;color:white;background:#284da4;border:0;border-radius:20px;cursor:pointer;-webkit-app-region:no-drag'
           indicator.onclick = () => { stoppedKey = job.key; release() }
           document.body.append(indicator)

@@ -39,12 +39,12 @@ test('Direct preview requires a matching private socket and local gateway, inclu
   for(const url of ['http://127.0.0.1:8787','http://192.168.0.2:8787','https://[fd11::1]']) assert.ok(localCandidate(url))
   for(const url of ['http://192.168.1.1.example.org','https://example.org','https://8.8.8.8','http://172.32.0.1','https://[2001:db8::1]']) assert.equal(localCandidate(url),false)
 })
-async function fixture() {
+async function fixture(platform) {
   const {createCuaPreview} = await import('../packages/plugin/cua-preview.mjs')
   let time = 100
   const bus = new EventEmitter()
   bus.effect = action => bus.dispose = action()
-  const preview = createCuaPreview(bus, () => time)
+  const preview = createCuaPreview(bus, () => time, platform)
   const submit = (sessionId, windowId='abc') => bus.emit('cua/operation-submit',{sessionId,method:'click',target:{appName:'Fixture',windowId}})
   return {bus, preview, submit, advance:ms=>time+=ms}
 }
@@ -158,8 +158,8 @@ test('Local Desktop gets only the matching receiver and releases its Host subscr
   bus.dispose()
 })
 
-async function nativeFixture() {
-  const base=await fixture()
+async function nativeFixture(platform) {
+  const base=await fixture(platform)
   const {bus,preview}=base
   const calls=[]
   const grant={identity:{id:'editor'},lifetime:new AbortController()}
@@ -214,6 +214,61 @@ test('Idle capture discards late, foreign or unauthorized frames and does not qu
     }
     assert.equal((await pending).code,'unavailable',change)
     assert.equal(response.listenerCount('close'),0)
+    bus.dispose()
+  }
+})
+
+test('Windows frame mismatch takes a single verified PNG, never a live feed or a different HWND',async()=>{
+  for(const reason of ['ok','other-platform','denied','not-visible','other-app','parent','title','resize','replaced','revoke','changed','stop','cancel','ended']){
+    const {bus,capture,client,grant,preview,submitWindow}=await nativeFixture(reason==='other-platform'?'linux':'win32')
+    const get=bus.get
+    let runs=0,lists=0,closed=false,display
+    const output={
+      async closeIfIdle(){closed=true},
+      async resolveWindow(id){return reason==='parent'?'99':id},
+      async run(key,id,signal,callbacks){
+        runs++
+        assert.equal(id,'42')
+        display=callbacks
+        callbacks.ready({rx:'only-42'},{title:reason==='title'?'other':'Clock'})
+        if(!signal.aborted)await new Promise(resolve=>signal.addEventListener('abort',resolve))
+      }
+    }
+    bus.get=k=>k==='appCast'?{output}:get(k)
+    client.request=async(method,args)=>{
+      assert.equal(args.appHandle,'handle')
+      if(method==='screenshot')throw Object.assign(Error('failure'),{code:reason==='denied'?'APP_ACCESS_REVOKED':'WINDOW_CHANGED'})
+      assert.equal(method,'listWindows')
+      lists++
+      return [{windowId:'42',appName:reason==='other-app'?'Other':'Editor',title:'Clock',
+        isOnScreen:reason!=='not-visible',bounds:{x:0,y:0,width:reason==='changed'&&lists===2?740:760,height:400}}]
+    }
+    await preview.source({key:'probe'})
+    const res=new EventEmitter()
+    const pending=capture('A',res)
+    await new Promise(resolve=>setImmediate(resolve))
+    const job=await preview.source({key:'probe'})
+    if(job.key){
+      assert.equal(job.png,true)
+      assert.equal(job.states[0].media.rx,'only-42')
+      assert.equal((await capture()).code,'busy')
+      const frame='data:image/png;base64,iVBORw0KGgoAAA=='
+      await preview.source({...job,frame:'data:image/jpeg;base64,/9j/AA=='})
+      assert.equal((await preview.source({key:'probe'})).key,job.key)
+      display.resize(760,400)
+      if(reason==='resize')display.resize(820,400)
+      if(reason==='ended')display.ended()
+      if(reason==='replaced')submitWindow('99')
+      if(reason==='revoke')grant.lifetime.abort()
+      if(reason==='cancel')res.emit('close')
+      if(reason==='stop')await preview.source({...job,stopped:true})
+      await preview.source({...job,frame})
+    }
+    const result=await pending
+    assert.equal(result.frame,reason==='ok'?'data:image/png;base64,iVBORw0KGgoAAA==':undefined,reason)
+    assert.equal(runs,['other-platform','denied','not-visible','other-app','parent'].includes(reason)?0:1,reason)
+    if(runs)assert.equal(closed,true)
+    assert.deepEqual(await preview.source({key:'probe'}),{})
     bus.dispose()
   }
 })

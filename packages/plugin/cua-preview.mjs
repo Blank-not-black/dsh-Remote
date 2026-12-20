@@ -20,7 +20,7 @@ function selectedGrant(ctx, id, appId) {
 
 const IDLE_LIMIT = 10 * 60 * 1000
 
-export function createCuaPreview(ctx, now = Date.now) {
+export function createCuaPreview(ctx, now = Date.now, platform = process.platform) {
   const sessions = new Map()
   let demand, expiry, rendererSeen = -Infinity
   // Keep appCast subscription in the owning Host. A third-party renderer
@@ -105,6 +105,7 @@ export function createCuaPreview(ctx, now = Date.now) {
     if (!available || !state || state.endedAt != null || now() - state.at > 60000) return { available, active: false }
     const result = { available, active: true, app: state.app, method: state.method }
     if (!live) return result
+    if (taking) return { ...result, busy:true }
     const previous = current()
     if (previous && (previous.id !== id || previous.finish)) return { ...result, busy: true }
     if (!previous) {
@@ -127,7 +128,7 @@ export function createCuaPreview(ctx, now = Date.now) {
   // reuse a live lease, retain the JPEG or let a different tab drain it.
   async function snapshot(id, res) {
     const status = read(id, true, false)
-    if (!status.active || current() || res.destroyed) return { ...status, busy: true }
+    if (!status.active || taking || current() || res.destroyed) return { ...status, busy: true }
     return new Promise(resolve => {
       const slot = { id, key: randomUUID(), until: now()+6500, finish }
       function cancel() { if (demand === slot) drop() }
@@ -143,8 +144,70 @@ export function createCuaPreview(ctx, now = Date.now) {
       wake()
     })
   }
-  // Separate from the appCast lease: one click, one consent-checked native
-  // call, no image history. A shared cooldown also covers concurrent phones.
+  // Windows can report different frame and accessibility bounds for a
+  // bordered HWND. Only accept the same, stable, authorized window. Never
+  // resolve a transient to its parent or use the desktop as a source.
+  async function windowPng(id, state, client, signal, valid) {
+    const output = cast()?.output
+    if (!output?.resolveWindow || !output.run || !output.closeIfIdle ||
+        !/^[1-9]\d*$/.test(state.window) || now()-rendererSeen >= 18000) return
+    const check = async () => {
+      if (!valid() || signal.aborted) return
+      const rows = await client.request('listWindows', {appHandle:state.grant.handle}, signal)
+      const matches = rows.filter(row => row.windowId === state.window)
+      const w = matches[0]
+      if (matches.length !== 1 || w.cacheOnly || !w.isOnScreen || w.onCurrentSpace === false ||
+          w.appName !== state.app || typeof w.title !== 'string' || !w.bounds) return
+      const {x,y,width,height} = w.bounds
+      if (![x,y,width,height].every(Number.isFinite) || width <= 0 || height <= 0) return
+      return { title:w.title, geometry:[x,y,width,height].join(',') }
+    }
+    const before = await check()
+    if (!before || !valid() || signal.aborted) return
+    const controller = new AbortController()
+    let finish
+    const pending = new Promise(resolve => { finish = resolve })
+    const slot = { id, key:randomUUID(), png:true, controller, finish, until:now()+6500 }
+    const stop = () => {
+      if (demand === slot) drop()
+      controller.abort()
+      finish()
+    }
+    let run, adjusted = false
+    signal.addEventListener('abort', stop, {once:true})
+    try {
+      const resolved = await output.resolveWindow(state.window, controller.signal)
+      if (resolved !== state.window || !valid() || signal.aborted || current()) return
+      demand = slot
+      run = output.run(slot.key, state.window, controller.signal, {
+        ready(media, window) {
+          if (!valid() || signal.aborted || current() !== slot || window.title !== before.title ||
+              !media?.rx || slot.states) return stop()
+          slot.states = [{status:'streaming', window:{appName:state.app}, media:{rx:media.rx}}]
+          wake()
+        },
+        // WGC adjusts the initial surface once for invisible resize
+        // borders. The authorized HWND bounds must still match afterwards.
+        resize(width, height) {
+          if (adjusted || !Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+              width <= 0 || height <= 0) return stop()
+          adjusted = true
+        },
+        ended:stop
+      }).then(stop, stop)
+      const frame = await pending
+      if (!frame || !valid() || signal.aborted) return
+      const after = await check()
+      if (!after || after.title !== before.title || after.geometry !== before.geometry) return
+      return { windowId:state.window, mimeType:'image/png', data:frame.slice('data:image/png;base64,'.length) }
+    } finally {
+      signal.removeEventListener('abort', stop)
+      stop()
+      await run
+      await output.closeIfIdle()
+    }
+  }
+  // One click, one frame, shared cooldown. Both paths stay inside policy.run.
   let taking, nextShot = 0
   async function capture(id, res, direct) {
     const state = sessions.get(id)
@@ -169,9 +232,14 @@ export function createCuaPreview(ctx, now = Date.now) {
     res.once('close',cancel)
     const timer = setTimeout(cancel, 6500)
     try {
-      const result = await policy.run(client, target.handle, controller.signal, signal => {
+      const result = await policy.run(client, target.handle, controller.signal, async signal => {
         if (!valid() || signal.aborted) return
-        return client.request('screenshot', {appHandle:target.handle, windowId:state.window}, signal)
+        try {
+          return await client.request('screenshot', {appHandle:target.handle, windowId:state.window}, signal)
+        } catch (error) {
+          if (platform !== 'win32' || error?.code !== 'WINDOW_CHANGED') throw error
+          return windowPng(id, state, client, signal, valid)
+        }
       })
       if (!valid() || controller.signal.aborted || result?.windowId !== state.window ||
           result.mimeType !== 'image/png' || typeof result.data !== 'string' ||
@@ -196,9 +264,10 @@ export function createCuaPreview(ctx, now = Date.now) {
       return {}
     }
     if (slot && input.key === slot.key && ['waiting','starting','streaming','failed','connected','empty','error'].includes(input.phase)) slot.phase = input.phase
-    if (slot && input.key === slot.key && input.app === sessions.get(slot.id)?.app &&
+    if (slot && (!slot.png || slot.states) && input.key === slot.key && input.app === sessions.get(slot.id)?.app &&
         typeof input.frame === 'string' && input.frame.length < 450000 &&
-        /^data:image\/jpeg;base64,\/9j\/[a-z0-9+/]+=*$/i.test(input.frame)) {
+        (slot.png ? /^data:image\/png;base64,iVBORw0KGgo[a-zA-Z0-9+/]+=*$/
+          : /^data:image\/jpeg;base64,\/9j\/[a-z0-9+/]+=*$/i).test(input.frame)) {
       if (slot.finish) {
         demand = undefined
         slot.controller?.abort()
@@ -208,7 +277,7 @@ export function createCuaPreview(ctx, now = Date.now) {
       slot.frame = input.frame
       slot.time = now()
     }
-    if (!slot && !input.key && waiters.size < 3) {
+    if ((!slot || (slot.png && !slot.states)) && !input.key && waiters.size < 3) {
       await new Promise(resolve => {
         const finish = () => {
           clearTimeout(timeout)
@@ -223,7 +292,8 @@ export function createCuaPreview(ctx, now = Date.now) {
       rendererSeen = now()
       slot = current()
     }
-    return slot ? { key: slot.key, sessionId: slot.id, app: sessions.get(slot.id).app, ...(slot.states && {states:slot.states}) } : {}
+    if (slot?.png && !slot.states) return {}
+    return slot ? { key: slot.key, sessionId: slot.id, ...(slot.png && {png:true}), app: sessions.get(slot.id).app, ...(slot.states && {states:slot.states}) } : {}
   }
   return { read, source, snapshot, capture, capability }
 }
