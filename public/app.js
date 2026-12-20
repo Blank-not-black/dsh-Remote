@@ -138,6 +138,7 @@ const state = {
 
 // Increment on every identity transition, including A -> B -> A and token edits.
 let connectionGeneration = 0, sessionsRequest = 0, filesRequest = 0, workbenchRequest = 0, fsPreviewGeneration = 0
+let switchingPairedRoute = false, composerGeneration = 0
 for (const key of ['server', 'token']) {
   let value = state[key]
   Object.defineProperty(state, key, {
@@ -147,6 +148,16 @@ for (const key of ['server', 'token']) {
       if (next === value) return
       cancelHistoryLoad()
       value = next; connectionGeneration++
+      globalThis.DshCua?.reset()
+      // Same authenticated host and credential. Invalidate old requests and
+      // sockets, but leave the open conversation, editor and attachments intact.
+      if (key === 'server' && switchingPairedRoute) {
+        globalThis.DshCua?.sync()
+        resetRealtimeConnection()
+        clearTimeout(state.refreshTimer); state.refreshTimer = null
+        return
+      }
+      composerGeneration++
       window.DshSlashSuggestions?.close()
       window.DshImagePreview?.reset?.()
       clearTimeout(state.refreshTimer); state.refreshTimer = null
@@ -546,8 +557,13 @@ function saveAutoPairedRelay(origin, connection) {
     entry = {id:newServerId(),url:origin,note:I18N.lang==='en'?'Cloud relay':'公网中转',group:state.activeGroup,token}
     state.servers.push(entry)
   }
-  // A verified public address belongs to the same host group; keep one credential for the group.
-  syncGroupToken(entry.group || state.activeGroup, token)
+  // Only inherit the identity of the LAN route used to register this relay.
+  const owner = state.servers.find(s => s.group === state.activeGroup && s.url === state.server && serverToken(s) === token)
+  const inherited = owner?.pairing && owner !== entry &&
+    (owner.pairing.id !== entry.pairing?.id || entry.pairing?.source !== 'relay')
+  if (inherited) entry.pairing = { ...owner.pairing, source: 'relay' }
+  // Legacy QR: host.describe and first address refresh can finish in either order.
+  if (owner && owner !== entry && !owner.pairing && !entry.pairing) entry.relayOwner = owner.id
   // The pairing flow has already authenticated both addresses and checked the public certificate.
   let linked = false
   try {
@@ -559,12 +575,13 @@ function saveAutoPairedRelay(origin, connection) {
             (address.cacheRelayPin !== pair.fingerprint || address.cacheRelayOrigin !== origin)) {
           address.cacheRelayOrigin = origin
           address.cacheRelayPin = pair.fingerprint
+          delete address.allowPlainRelay
           linked = true
         }
       }
     }
   } catch {}
-  if (!added && !linked) return
+  if (!added && !linked && !inherited) return
   saveServers();renderServers();syncBgConfig()
   if (linked) restoreCachedSessionList()
   if (added) toast(I18N.lang==='en'?'Public access verified. LAN remains connected.':'公网已验证，局域网连接保留。','ok')
@@ -577,10 +594,14 @@ function relaySetupFor(connection) {
 function offerLocalRelayPairing(connection=captureConnection(), force=false, activationId='') {
   if (globalThis.DSH_REMOTE_E2EE_DISABLED === true) return
   if (!connection.token || !connection.valid()) return
+  const scan = state.scannedRelay
+  const hint = scan?.token === connection.token && scan.servers.includes(connection.server) ? scan.origin : ''
   return window.DshRelayAutoPair?.offer({
     connection:()=>({valid:connection.valid,url:path=>connection.server+path,headers:{authorization:'Bearer '+connection.token},setupId:relaySetupFor(connection)}),
+    relayHint: activationId || force ? '' : hint,
+    hasRelay: origin => state.servers.some(s => s.group === state.activeGroup && s.url === origin && serverToken(s) === connection.token),
     onPaired:saveAutoPairedRelay,force,activationId,
-    onStatus:(message,error)=>{if(force&&error&&connection.valid())toast(message,'err')},
+    onStatus:(message,error)=>{if((force||hint)&&error&&connection.valid())toast(message,'err')},
   })
 }
 let relayActivationSync = null
@@ -666,13 +687,20 @@ function bucketTokens(b) {
   return (b.input || 0) + (b.cacheRead || 0) + (b.cacheWrite || 0) + (b.output || 0)
 }
 
+function phoneModelLabel() {
+  try { return String(window.NativeBackground?.getDeviceLabel?.() || '').trim().slice(0, 64) }
+  catch { return '' }
+}
 async function rpc(method, payload = {}, timeoutMs = 45000, cancellation = null) {
   const diagnostic=globalThis.DshDiagnostics?.start('rpc',{method,sessionId:payload.sessionId,server:state.server})
   try {
   const opts = {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: 'Bearer ' + state.token, 'x-dsh-remote-client': CAP?.isNativePlatform?.() ? 'app' : 'web', ...clientIdHeaders() },
-    body: JSON.stringify({ type: 'client-request', rpcId: uuid(), method, payload })
+    body: JSON.stringify({ type: 'client-request', rpcId: uuid(), method, payload,
+      ...(method === 'host.describe' && CAP?.isNativePlatform?.() ? { deviceModel: phoneModelLabel() || undefined } : {}),
+      ...(method === 'host.describe' && state.pairAck?.until > Date.now() && state.pairAck.token === state.token &&
+        state.pairAck.servers.includes(state.server) ? { pairSession: state.pairAck.session } : {}) })
   }
   if (cancellation) opts.signal = cancellation
   else if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
@@ -768,9 +796,9 @@ function scheduleHostDescribeRetry() {
   }, delay)
 }
 
-async function refreshHostDescription({ notify = false } = {}) {
+async function refreshHostDescription({ notify = false, afterPair = false } = {}) {
   if (!state.token) return null
-  if (hostDescribePromise && hostDescribeConnection?.valid()) return hostDescribePromise
+  if (!afterPair && hostDescribePromise && hostDescribeConnection?.valid()) return hostDescribePromise
   const connection = captureConnection()
   hostDescribeConnection = connection
   const job = (async () => {
@@ -847,12 +875,16 @@ function syncGroupToken(group, token) {
     // A pairing/PIN link belongs to the old credential and must not survive a token change.
     delete server.cacheRelayPin
     delete server.cacheRelayOrigin
+    delete server.pairing
+    delete server.relayOwner
+    delete server.allowPlainRelay
     changed++
   }
   return changed
 }
 function currentServerEntry() {
-  return state.servers.find(s => s.url === state.server && serverToken(s) === state.token)
+  return state.servers.find(s => s.group === state.activeGroup && s.url === state.server && serverToken(s) === state.token)
+    || state.servers.find(s => s.url === state.server && serverToken(s) === state.token)
     || state.servers.find(s => s.url === state.server)
     || null
 }
@@ -905,6 +937,9 @@ function loadServers() {
   const legacyToken = normalizedServerToken(state.token || LS.get('token', ''))
   state.servers = data.servers.filter(s => s && typeof s.url === 'string')
     .map(s => ({ id: s.id || newServerId(), url: s.url.replace(/\/+$/, ''), note: s.note || '', group: s.group || '默认', token: s.token == null ? legacyToken : normalizedServerToken(s.token),
+      ...(s.allowPlainRelay === true ? { allowPlainRelay: true } : {}),
+      ...(typeof s.relayOwner === 'string' && s.relayOwner ? { relayOwner: s.relayOwner } : {}),
+      ...(s.pairing && /^[a-f0-9]{32}$/.test(s.pairing.id) && Array.isArray(s.pairing.excluded) ? { pairing: s.pairing } : {}),
       ...(typeof s.cacheRelayOrigin === 'string' && /^[a-f0-9]{64}$/.test(s.cacheRelayPin || '') ? { cacheRelayOrigin: s.cacheRelayOrigin, cacheRelayPin: s.cacheRelayPin } : {}) }))
   state.groups = Array.isArray(data.groups) && data.groups.length ? data.groups : ['默认']
   state.activeGroup = state.groups.includes(data.activeGroup) ? data.activeGroup : '默认'
@@ -936,7 +971,10 @@ function saveServers() {
 }
 
 function serverCandidates() {
-  const list = activeServers().map(s => ({ ...s, token: serverToken(s) }))
+  const group = activeServers()
+  const selected = group.find(s => s.id === state.groupActive[state.activeGroup])
+  const list = group.filter(s => !selected?.pairing || (serverToken(s) === serverToken(selected) &&
+    (s.pairing?.id === selected.pairing.id || (!CAP?.isNativePlatform?.() && !s.pairing)))).map(s => ({ ...s, token: serverToken(s) }))
   // 浏览器控制台: 当前页面(同源网关)也作为候选, 通常 0 跳内最快
   if (!CAP?.isNativePlatform?.() && location.origin && !list.some(s => s.url === location.origin)) {
     list.push({ id: 'origin', url: location.origin, token: state.token, origin: true })
@@ -944,8 +982,14 @@ function serverCandidates() {
   return list
 }
 
-function pingServer(base, token) {
+async function pingServer(base, token, pairing) {
   const u = String(base || '').replace(/\/+$/, '')
+  if (pairing?.id && pairedGuard) {
+    try { if ((await pairedGuard.check(u, token))?.id !== pairing.id) return Infinity } catch { return Infinity }
+  } else if (pairing?.id && pairing.source !== 'relay' && globalThis.crypto?.subtle) {
+    const identity = await DshNetwork.pairingAddresses(u, token, pairing.id)
+    if (!identity || (pairing.source === 'auto' && identity.peer !== new URL(u).hostname)) return Infinity
+  }
   return DshNetwork.probeGateway(u, {
     headers: token === undefined ? undefined : { authorization: token ? 'Bearer ' + token : '', 'x-dsh-remote-client': CAP?.isNativePlatform?.() ? 'app' : 'web', ...clientIdHeaders() },
     onHealth: health => {
@@ -987,12 +1031,30 @@ async function selectFastestServer({ silent = false, reconnect = true, pairedUrl
     let ms = Infinity
 
     if (state.autoSelect[state.activeGroup] !== false) {
-      const measured = await Promise.all(candidates.map(async server => [server, await pingServer(server.url, server.token)]))
+      const probe = async server => [server, await pingServer(server.url, server.token, server.pairing)]
+      let measured
+      if (silent && !pairedUrls && candidates.length && candidates.every(s => s.pairing) && CAP?.isNativePlatform?.()) {
+        // A working LAN route needs no metered relay traffic. Preserve a
+        // healthy current direct route, but don't wait for a dead adapter.
+        const direct = candidates.filter(s => s.pairing.source !== 'relay')
+          .sort((a, b) => Number(b.url === connection.server) - Number(a.url === connection.server))
+        measured = await DshNetwork.firstPairedRoute(direct.map(probe))
+        if (valid() && !measured.some(([, latency]) => Number.isFinite(latency))) {
+          measured.push(...await DshNetwork.firstPairedRoute(candidates.filter(s => s.pairing.source === 'relay').map(probe)))
+        }
+      } else {
+        const probes = candidates.map(probe)
+        measured = pairedUrls && probes.length > 1 && globalThis.DshNetwork?.firstPairedRoute
+          ? await DshNetwork.firstPairedRoute(probes) : await Promise.all(probes)
+      }
       if (!valid()) return null
       for (const [server, latency] of measured) state.serverLatency[serverKey(server)] = latency
-      const reachable = candidates.filter(server => Number.isFinite(state.serverLatency[serverKey(server)]))
+      const reachable = measured.filter(([, latency]) => Number.isFinite(latency)).map(([server]) => server)
       // Respect the address explicitly placed first by the host during pairing.
       best = (pairedUrls && reachable.find(server => server.url === pairedUrls[0])) ||
+        (silent && !pairedUrls && reachable.find(server => server.pairing && server.pairing.source !== 'relay' &&
+          server.url === connection.server && serverToken(server) === connection.token)) ||
+        (silent && !pairedUrls && reachable.find(server => server.pairing && server.pairing.source !== 'relay')) ||
         reachable.sort((a, b) => state.serverLatency[serverKey(a)] - state.serverLatency[serverKey(b)])[0] || null
       const sameOrigin = !CAP?.isNativePlatform?.() && best?.url === location.origin
       chosen = best ? (sameOrigin && best.origin ? '' : best.url) : (state.server || '')
@@ -1017,8 +1079,14 @@ async function selectFastestServer({ silent = false, reconnect = true, pairedUrl
       hostDescribeFailures = 0
       if (hostDescribeRetryTimer) clearTimeout(hostDescribeRetryTimer)
       hostDescribeRetryTimer = null
+      const sameHost = !!best?.pairing && chosenToken === connection.token && !!pairedGuard &&
+        state.servers.some(s => s.group === group && s.url === connection.server &&
+          serverToken(s) === chosenToken && s.pairing?.id === best.pairing.id)
       resetFsForServer()
-      state.server = chosen
+      if (sameHost) {
+        switchingPairedRoute = true
+        try { state.server = chosen } finally { switchingPairedRoute = false }
+      } else state.server = chosen
       state.token = chosenToken
       LS.set('token', state.token)
       if (state.autoSelect[state.activeGroup] !== false && best) {
@@ -1028,16 +1096,23 @@ async function selectFastestServer({ silent = false, reconnect = true, pairedUrl
       saveServers()
       syncBgConfig()
       renderServers()
+      if (best?.pairing) schedulePairedRefresh(true)
       if (!silent) {
         if (chosen) toast(t('speed.switched', { url: chosen, ms: Number.isFinite(ms) ? ms : 0 }), 'ok')
         else toast(t('speed.switchedOrigin'), 'ok')
       }
-      if (reconnect && state.token) { openStreams(); refreshAll() }
+      if (reconnect && state.token) {
+        openStreams(); refreshAll()
+        // A failed first address may never establish both event channels.
+        if (best?.pairing) void refreshHostDescription()
+        if (sameHost && state.current) recoverSessionHistory()
+      }
     } else if (!silent) {
       if (best) toast(t('speed.alreadyBest', { url: chosen || t('speed.origin'), ms: state.serverLatency[serverKey(best)] }), 'ok')
       else if (chosen) toast(t('speed.manualUsing', { url: chosen, ms: Number.isFinite(ms) ? ms : '—' }), 'ok')
       else toast(t('speed.allDown'), 'err')
     }
+    if (typeof schedulePairedRefresh === 'function' && valid() && !best) schedulePairedRefresh()
     await maybeWarnVersionMismatch()
     return chosen
   } finally {
@@ -1047,6 +1122,120 @@ async function selectFastestServer({ silent = false, reconnect = true, pairedUrl
 
 function serverTitle(s) {
   return s.note || s.url
+}
+
+// Do not persist trust across app launches. A successful address response must
+// match the current connection before the relay workflow can rely on its ID.
+let verifiedPairing = null
+let pairingRefresh = null, pairingTimer = null, lastPairingRefresh = 0
+function verifiedPairingId() {
+  return verifiedPairing?.connection.valid() && verifiedPairing.group === state.activeGroup &&
+    currentServerEntry()?.pairing?.id === verifiedPairing.id ? verifiedPairing.id : ''
+}
+function refreshableEntry() {
+  const entry = currentServerEntry()
+  if (!entry || entry.group !== state.activeGroup || serverToken(entry) !== state.token) return null
+  if (entry.pairing) return entry
+  // Older QRs and LAN pairing have no host ID. Bootstrap only from an
+  // existing direct connection after the new gateway advertises support.
+  if (state.autoSelect[entry.group] === false || !state.gatewayHealth?.[entry.url]?.capabilities?.pairingAddresses) return null
+  try {
+    const url = new URL(entry.url)
+    if (url.protocol === 'http:' && url.origin === entry.url && DshNetwork.privateIPv4(url.hostname)) return entry
+  } catch {}
+  return null
+}
+function schedulePairedRefresh(force = false) {
+  if (document.hidden || !state.token || navigator.onLine === false || !refreshableEntry()) return
+  if (force) {
+    pairingRefresh?.abort()
+    lastPairingRefresh = 0
+    verifiedPairing = null
+  }
+  if (!force && (pairingRefresh || pairingTimer || Date.now() - lastPairingRefresh < 60000)) return
+  clearTimeout(pairingTimer)
+  pairingTimer = setTimeout(() => {
+    pairingTimer = null
+    if (!document.hidden && navigator.onLine !== false) void refreshPairedAddresses()
+  }, 320)
+}
+async function refreshPairedAddresses(retry = false) {
+  const connection = captureConnection(), group = state.activeGroup
+  const entry = refreshableEntry()
+  if (!entry) return
+  const pairing = entry.pairing || { id: '', source: 'saved', excluded: [] }
+  const members = pairing.id ? groupServers(group).filter(s =>
+    s.pairing?.id === pairing.id && serverToken(s) === connection.token) : [entry]
+  const snapshot = JSON.stringify(members)
+  const task = new AbortController()
+  pairingRefresh?.abort()
+  pairingRefresh = task
+  lastPairingRefresh = Date.now()
+  const timeout = setTimeout(() => task.abort(), 10000)
+  try {
+    const book = await DshNetwork.refreshPairedHost({ ...pairing, hostId: pairing.id, current: entry.url,
+      token: connection.token, routes: members.map(s => s.url), signal: task.signal,
+      rediscover: !!pairing.id && state.autoSelect[group] !== false && !!CAP?.isNativePlatform?.() })
+    if (task.signal.aborted || !connection.valid() || group !== state.activeGroup || document.hidden ||
+        entry !== refreshableEntry() || !members.every(s => state.servers.includes(s)) || snapshot !== JSON.stringify(members)) return
+    if (!book) {
+      // Android can announce a new route before DHCP and DNS are ready. Retry
+      // once after the native broadcast cooldown, then use the normal cadence.
+      if (!retry && pairing.id && CAP?.isNativePlatform?.() && state.autoSelect[group] !== false && !pairingTimer) {
+        pairingTimer = setTimeout(() => {
+          pairingTimer = null
+          if (!document.hidden && navigator.onLine !== false && connection.valid() && group === state.activeGroup &&
+              entry === refreshableEntry() && state.autoSelect[group] !== false) {
+            if (!state.selectingServer) void selectFastestServer({ silent: true })
+            void refreshPairedAddresses(true)
+          }
+        }, 5000)
+      }
+      return
+    }
+    if (!pairing.id && (!book.currentVerified || book.peer !== new URL(entry.url).hostname ||
+        groupServers(group).some(s => s.pairing && s.pairing.id !== book.id))) return
+    if (book.currentVerified) verifiedPairing = { id: book.id, connection, group }
+    const next = { id: book.id, port: book.port, localName: book.localName, excluded: pairing.excluded }
+    const added = []
+    for (const url of book.found) {
+      if (groupServers(group).some(s => s.url === url && serverToken(s) === connection.token)) continue
+      const route = { id: newServerId(), url, note: '', group, token: connection.token, pairing: { ...next, source: 'auto' } }
+      const linked = members.find(s => s.cacheRelayPin && s.cacheRelayOrigin)
+      if (linked) { route.cacheRelayPin = linked.cacheRelayPin; route.cacheRelayOrigin = linked.cacheRelayOrigin }
+      state.servers.push(route)
+      added.push(route)
+    }
+    for (const member of members) {
+      member.pairing = { ...next, source: member.pairing?.source || pairing.source }
+    }
+    if (!pairing.id && book.currentVerified) {
+      for (const relay of groupServers(group)) {
+        if (relay.relayOwner !== entry.id || relay.pairing || serverToken(relay) !== connection.token) continue
+        relay.pairing = { ...next, source: 'relay' }
+        delete relay.relayOwner
+      }
+    }
+    // Retire only addresses learned by refresh. Manual, relay, scanned and
+    // currently selected entries stay available, even on a transient outage.
+    if (book.ips.length && book.currentVerified) {
+      state.servers = state.servers.filter(s => s === entry || !members.includes(s) || s.pairing.source !== 'auto' ||
+        s.id === state.groupActive[group] || book.ips.includes(new URL(s.url).hostname))
+    }
+    if (added.length || snapshot !== JSON.stringify(members.filter(s => state.servers.includes(s)))) {
+      saveServers()
+      renderServers()
+      if (!pairing.id) syncBgConfig()
+    }
+    if (state.autoSelect[group] !== false && (added.length || !book.currentVerified || entry.pairing.source === 'relay' && book.ips.length)) {
+      void selectFastestServer({ silent: true })
+    }
+  } catch (error) {
+    if (!task.signal.aborted) console.warn('Address refresh failed', error?.name)
+  } finally {
+    clearTimeout(timeout)
+    if (task === pairingRefresh) pairingRefresh = null
+  }
 }
 
 function renderGroupSelect() {
@@ -1577,6 +1766,9 @@ function editServer(id) {
   const changedActiveUrl = wasActive && state.server !== raw
   const previousToken = serverToken(s)
   if (s.url !== raw || serverToken(s) !== token) {
+    delete s.pairing
+    delete s.relayOwner
+    delete s.allowPlainRelay
     delete s.cacheRelayOrigin
     delete s.cacheRelayPin
   }
@@ -1610,6 +1802,14 @@ function removeServer(id) {
     void window.DshImageCache?.clear(scope)
     void window.DshHistory.cacheClear(scope)
     clearSessionCache(scope)
+  }
+  if (s.pairing) {
+    const host = new URL(s.url).hostname
+    for (const other of groupServers(s.group)) {
+      if (other.pairing?.id === s.pairing.id && serverToken(other) === token && !other.pairing.excluded.includes(host)) {
+        other.pairing.excluded = [...other.pairing.excluded, host]
+      }
+    }
   }
   state.servers = state.servers.filter(x => x.id !== id)
   const wasActive = state.server === s.url && state.token === serverToken(s)
@@ -1700,6 +1900,7 @@ function getConnectionMonitor() {
     onHealth: (connection, health) => {
       const key = String(connection.server || location.origin).replace(/\/+$/, '')
       state.gatewayHealth[key] = health
+      if (health?.capabilities?.pairingAddresses && connection.valid()) schedulePairedRefresh()
     },
     pollUrl: eventPollUrl, headers: connectionHeaders, changed: updateConn,
   })
@@ -1802,6 +2003,7 @@ function openStreams(fresh = false) {
 
 function markRealtimeBackgrounded() {
   if (realtimeWasHidden) return
+  if (state.servers?.length) invalidatePairedRoute()
   realtimeWasHidden = true
   if (recoveryPending) clearTimeout(recoveryPending)
   recoveryPending = null
@@ -1822,6 +2024,10 @@ function recoverRealtime() {
       getRealtimeStreams().resume()
     }
     lastRealtimeRecovery = Date.now()
+    if (state.servers?.length && currentServerEntry()?.pairing) {
+      schedulePairedRefresh(true)
+      if (state.autoSelect[state.activeGroup] !== false) void selectFastestServer({ silent: true })
+    }
     openStreams(true)
     recoverSessionHistory()
     updateConn()
@@ -1829,11 +2035,30 @@ function recoverRealtime() {
   updateConn()
 }
 
+function invalidatePairedRoute() {
+  pairedGuard?.invalidate()
+  pairingRefresh?.abort()
+  clearTimeout(pairingTimer); pairingTimer = null
+  verifiedPairing = null
+  selectFastestServer.request = (selectFastestServer.request || 0) + 1
+  state.selectingServer = false
+}
 window.addEventListener('offline', () => {
+  invalidatePairedRoute()
   resetRealtimeConnection()
   updateConn()
 })
-window.addEventListener('online', recoverRealtime)
+function onRouteChange() {
+  if (currentServerEntry()?.pairing) {
+    invalidatePairedRoute()
+    resetRealtimeConnection()
+    wsTicketPromise = null
+    wsTicketConnection = null
+  }
+  recoverRealtime()
+}
+window.addEventListener('online', onRouteChange)
+window.addEventListener('dshremote:route-change', onRouteChange)
 // Native shells may resume a frozen WebView before visibilitychange fires.
 window.addEventListener('dshremote:resume', recoverRealtime)
 // Only an actual interface type change starts a new route. Effective type is
@@ -1843,15 +2068,18 @@ navigator.connection?.addEventListener?.('change', () => {
   const type = navigator.connection.type
   if (!type || type === networkConnectionType) return
   networkConnectionType = type
+  if (currentServerEntry()?.pairing) return onRouteChange()
   resetRealtimeConnection()
   if (document.hidden || !state.token) return
   recoverRealtime()
+  schedulePairedRefresh(true)
   if (state.servers.length) void selectFastestServer({ silent: true })
 })
 
 setInterval(() => {
   if (!document.hidden && state.token && navigator.onLine !== false) {
     openStreams()
+    schedulePairedRefresh()
     sessionSyncTick()
   }
 }, window.DshNetwork.CHECK_INTERVAL_MS)
@@ -3061,6 +3289,7 @@ function bindNativeBack() {
       if (customSelectCurrent) { closeCustomSelect(); return }
       if (groupDrawerOpen()) { backGroupDrawer(); return }
       if (typeof window !== 'undefined' && window.DshImagePreview?.closeSaveMenu?.()) return
+      if ($('cua-card')?.open) { $('cua-card').close(); return }
       if (typeof window !== 'undefined' && window.DshImagePreview?.isOpen?.()) { window.DshImagePreview.close(); return }
       if (typeof window !== 'undefined' && window.DshExtensions?.closeShortcuts(true)) return
       if (typeof window !== 'undefined' && window.DshFileInbox?.close()) return
@@ -3174,6 +3403,7 @@ function updateSessionStatus() {
 }
 
 function updateCancelBtn() {
+  globalThis.DshCua?.sync()
   const s = state.byId.get(state.current)
   const running = s?.running || (state.queues[state.current] || []).some(i => i.placement !== 'context')
   $('btn-cancel').classList.toggle('hidden', !running)
@@ -3551,6 +3781,7 @@ function bindTurnResultActions() {
 }
 
 function renderHistory(reset=false,mode='auto') {
+  globalThis.DshCua?.sync()
   const filtered=filteredEntries(),toolNames=new Map()
   for(const entry of state.history.visible){const d=entry.event?.data;if(entry.event?.type==='tool/call'&&d?.callId&&d.name)toolNames.set(d.callId,d.name)}
   state.history.toolNames=toolNames
@@ -4460,7 +4691,7 @@ async function bcRpc(method, payload, options = {}) {
 
 function composerToolsHost() {
   return {
-    scope: () => ({ key: JSON.stringify([connectionGeneration, state.current]), sessionId: state.current || '', connection: captureConnection() }),
+    scope: () => ({ key: JSON.stringify([composerGeneration, state.current]), sessionId: state.current || '', connection: captureConnection() }),
     async listReferences(scope, query) {
       const sessionId = scope?.sessionId || state.current
       if (!sessionId) return null
@@ -4604,7 +4835,7 @@ function initComposerToolsUi() {
 }
 
 function syncComposerToolsScope() {
-  composerTools?.setScope?.({ key: JSON.stringify([connectionGeneration, state.current]), sessionId: state.current || '', connection: captureConnection() })
+  composerTools?.setScope?.({ key: JSON.stringify([composerGeneration, state.current]), sessionId: state.current || '', connection: captureConnection() })
 }
 
 function sessionSearchAdapter() {
@@ -5470,6 +5701,7 @@ function renderApprovalRecords() {
 }
 
 function renderPending() {
+  globalThis.DshCua?.sync()
   const list = $('pending-list')
   const items = [
     ...state.approvals.map(a => ({ kind: 'approval', a })),
@@ -5587,7 +5819,15 @@ function questionSummary(q) {
   return (q.questions || []).map(item => String(item.question || '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[*_`#>]/g, '')).join(' / ').replace(/\s+/g, ' ').trim().slice(0, 240)
 }
 
-function questionMarkup(item) {
+function cuaQuestion(item) {
+  return window.DshCua?.question(item, window.I18N?.lang)
+}
+
+function questionMarkup(item, cua = cuaQuestion(item)) {
+  if (cua) {
+    const lines = [item.header, item.question, cua.detail || item.detail].filter(Boolean)
+    return `<div class="cua-question">${cua.icon ? '<img alt="" width="24" height="24" src="' + cua.icon + '"> ' : ''}<strong>${cua.title}</strong>${cua.name ? ` <bdi>${esc(cua.name)}</bdi>` : ''}${lines.map(line => `<div dir="auto">${esc(line)}</div>`).join('')}</div>`
+  }
   const text = String(item.question || '')
   return (item.header ? `<strong>${esc(item.header)}</strong>` : '') + (window.mdToHtml ? window.mdToHtml(text, { richContent: false, fileLinks: true }) : esc(text))
 }
@@ -5609,13 +5849,16 @@ function openQuestionModal(q) {
     return
   }
   state.questionModal = q
-  $('question-body').innerHTML = q.questions.map((item, i) => `
+  $('question-body').innerHTML = q.questions.map((item, i) => {
+    const cua = cuaQuestion(item)
+    return `
     <div class="q-item">
-      <div class="q-text md">${questionMarkup(item)}</div>
+      <div class="q-text md">${questionMarkup(item, cua)}</div>
       ${(item.options || []).map((o, j) => `
-        <label class="q-option"><input type="${item.multiSelect ? 'checkbox' : 'radio'}" name="q${i}" value="${esc(o.label)}" data-q="${i}"><span>${esc(o.label)}${o.description ? `<div class="muted">${esc(o.description)}</div>` : ''}</span></label>`).join('')}
-      <textarea rows="2" placeholder="${t('question.customPlaceholder')}" data-qcustom="${i}"></textarea>
-    </div>`).join('')
+        <label class="q-option"><input type="${!cua && item.multiSelect ? 'checkbox' : 'radio'}" name="q${i}" value="${esc(o.label)}" data-q="${i}"><span>${cua ? `<strong>${cua.labels.get(o.label)}</strong> <bdi>${esc(o.label)}</bdi>` : esc(o.label)}${o.description ? `<div class="muted">${esc(o.description)}</div>` : ''}</span></label>`).join('')}
+      ${cua ? '' : `<textarea rows="2" placeholder="${t('question.customPlaceholder')}" data-qcustom="${i}"></textarea>`}
+    </div>`
+  }).join('')
   $('modal-question').classList.remove('hidden')
   $('question-body').scrollTop = 0
   fitQuestionViewport()
@@ -5625,15 +5868,21 @@ async function submitQuestion() {
   const connection = captureConnection()
   const q = state.questionModal
   if (!q) return
+  let invalidChoice = false
   const answers = q.questions.map((item, i) => {
     const sel = [...$('question-body').querySelectorAll(`input[data-q="${i}"]:checked`)].map(x => x.value)
+    const cua = cuaQuestion(item)
+    if (cua) {
+      if (sel.length !== 1 || !cua.labels.has(sel[0])) invalidChoice = true
+      return { id: item.id, selected: sel }
+    }
     const custom = $('question-body').querySelector(`[data-qcustom="${i}"]`)?.value?.trim()
     const ans = { id: item.id, selected: sel }
     if (custom) ans.custom = custom
     if (!sel.length && !custom) return null
     return ans
   }).filter(Boolean)
-  if (!answers.length) return toast(t('question.needAnswer'), 'err')
+  if (invalidChoice || !answers.length) return toast(t('question.needAnswer'), 'err')
   if (submitQuestion.busy) return
   submitQuestion.busy = true
   let ok
@@ -5994,6 +6243,8 @@ async function saveChatImage(ref) {
     const name = chatImageFilename(ref)
     if (CAP?.isNativePlatform?.()) {
       if (!window.NativeFile?.downloadToDownloads) { toast(t('fs.downloadUnsupported'), 'err'); return }
+      if (typeof pairedGuard !== 'undefined' && pairedGuard) await pairedGuard.check(connection.server, connection.token)
+      if (!connection.valid()) return
       window.NativeFile.downloadToDownloads(url, name, state.token)
       toast(t('fs.downloadStarted'), 'ok')
       return
@@ -6119,11 +6370,16 @@ function downloadFsFile(name) {
   downloadFsPath(p, name)
 }
 
-function downloadFsPath(p, name) {
+async function downloadFsPath(p, name) {
   const url = fsApiUrl('/file', { path: p, download: '1' })
   if (CAP?.isNativePlatform?.()) {
     if (window.NativeFile?.downloadToDownloads) {
       try {
+        if (typeof pairedGuard !== 'undefined' && pairedGuard) {
+          const connection = captureConnection()
+          await pairedGuard.check(connection.server, connection.token)
+          if (!connection.valid()) return
+        }
         const id = window.NativeFile.downloadToDownloads(url, name, state.token)
         if (!id) return
         if (window.NativeFile.getFileDownloadStatus) watchFsDownload(id, captureConnection())
@@ -6374,7 +6630,12 @@ async function tryFsUpload(up, attempt) {
 
   const transient = message => Object.assign(new Error(message), { retryable: true })
   const retryStatus = status => [408, 502, 503, 504].includes(status)
-  const uploadChunk = (params, blob) => new Promise((resolve, reject) => {
+  const uploadChunk = async (params, blob) => {
+    if (typeof pairedGuard !== 'undefined' && pairedGuard) await pairedGuard.check(connection.server, connection.token)
+    if (!valid()) throw new Error('CONNECTION_CHANGED')
+    return sendChunk(params, blob)
+  }
+  const sendChunk = (params, blob) => new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     up.xhr = xhr
     xhr.open('POST', fsApiUrl('/upload', params))
@@ -7616,6 +7877,11 @@ async function downloadUpdate(force = false) {
 
 /* ---------------- 通知 ---------------- */
 const CAP = window.Capacitor || null
+const pairedGuard = CAP?.isNativePlatform?.() ? window.DshNetwork?.guardPairedRequests?.((origin, token) =>
+  state.servers.find(s => {
+    if (!s.pairing || serverToken(s) !== token) return false
+    try { return new URL(s.url).origin === origin } catch { return false }
+  })) : null
 const pendingNotificationSeen = new Set()
 function notifyPendingRequest(full, title, body) {
   const bridge = window.NativeBackground
@@ -7805,7 +8071,10 @@ function saveBgConfig(enabled) {
   const base = bgBase()
   const intervalMin = parseFloat($('bg-interval')?.value || '0.5') || 0.5
   const notifyTaskDone = $('opt-task-done')?.checked !== false
-  const saved = b.saveBackgroundConfig(JSON.stringify({ enabled, intervalMin, base, token: state.token || '', clientId: CLIENT_ID || '', notifyTaskDone })) !== false
+  const route = state.servers?.find(s => s.url === base && s.token === state.token && s.group === state.activeGroup)
+  const pairingId = route?.pairing?.id || ''
+  const pairingPin = route?.pairing?.source === 'relay' && !route.allowPlainRelay ? route.cacheRelayPin : ''
+  const saved = b.saveBackgroundConfig(JSON.stringify({ enabled, intervalMin, base, pairingId, pairingPin, token: state.token || '', clientId: CLIENT_ID || '', notifyTaskDone })) !== false
   if (enabled) $('bg-auth-status')?.classList.add('hidden')
   return saved
 }
@@ -7929,7 +8198,10 @@ async function syncPeakReminders() {
   const b = bgBridge()
   if (!CAP?.isNativePlatform?.() || !b?.savePeakReminderConfig) return false
   const enabled = LS.get('peakRemind', '0') === '1', serial = ++peakReminderRead
-  const config = { enabled, base: bgBase(), token: state.token || '', clientId: CLIENT_ID || '' }
+  const route = state.servers?.find(s => s.url === bgBase() && s.token === state.token && s.group === state.activeGroup)
+  const pairingId = route?.pairing?.id || ''
+  const pairingPin = route?.pairing?.source === 'relay' && !route.allowPlainRelay ? route.cacheRelayPin : ''
+  const config = { enabled, base: bgBase(), pairingId, pairingPin, token: state.token || '', clientId: CLIENT_ID || '' }
   const status = $('peak-remind-status'), say = value => { if (status) status.textContent = value }
   const started = b.savePeakReminderConfig(JSON.stringify(config)) !== false
   if (!enabled) { say(''); return started }
@@ -8522,6 +8794,7 @@ function showView(id, pluginRoute = 'manage') {
   if (id === 'view-schedule') void hostSchedule?.refresh(true)
   // 离开会话页必须清掉 in-session, 否则其他页面顶栏被 body 样式隐藏
   document.body.classList.toggle('in-session', id === 'view-session')
+  globalThis.DshCua?.sync()
   window.DshFileInbox?.render()
   window.DshSessionDeck?.refresh()
   if (id === 'view-session') conversationView?.resume()
@@ -8563,7 +8836,16 @@ function showSettingsPage(name) {
   if (name === 'general' && typeof initTurnDiffSetting === 'function') initTurnDiffSetting()
 }
 
+function renderFirstPair() {
+  const panel = $('first-pair')
+  if (!panel) return
+  const show = !!CAP?.isNativePlatform?.() && !state.token && !state.servers.length
+  panel.hidden = !show
+  $('view-home').classList.toggle('first-connection', show)
+}
+
 function updateConn() {
+  renderFirstPair()
   state.composerFiles?.refresh()
   overviewDetector?.observe()
   const el = $('conn-badge')
@@ -8682,8 +8964,17 @@ function applyPairUrl(url, options = {}) {
       .map(value => value.trim().replace(/\/+$/, ''))
       .filter(value => /^https?:\/\//i.test(value)))]
     if (!tok || !servers.length) return false
-    const alreadyPaired = (state.servers || []).some(s => normalizedServerToken(s.token) === tok
-      && servers.includes(String(s.url || '').replace(/\/+$/, '')))
+    const hostId = u.searchParams.get('hostId') || ''
+    if (hostId && !/^[a-f0-9]{32}$/.test(hostId)) return false
+    if (servers.length > 64 || servers.some(url => {
+      const target = new URL(url)
+      return target.username || target.password || target.search || target.hash
+    })) return false
+    const excluded = [...new Set(u.searchParams.getAll('exclude').filter(ip => /^[0-9.]{7,15}$/.test(ip)))].slice(0, 64)
+    const localName = u.searchParams.get('localName') || ''
+    const alreadyPaired = servers.every(url => state.servers.some(s => normalizedServerToken(s.token) === tok &&
+      s.url === url && (!hostId || (s.pairing?.id === hostId && s.pairing.localName === localName &&
+        JSON.stringify(s.pairing.excluded) === JSON.stringify(excluded)))))
     if (options.confirmExisting && !alreadyPaired && (state.token || (state.servers || []).length)) {
       // 深链可被任意应用/网页触发: 已有配置时必须由用户确认，不能静默换服务器和令牌
       const confirmed = window.confirm(t('scan.pairConfirm', { servers: servers.join('\n') }))
@@ -8691,16 +8982,46 @@ function applyPairUrl(url, options = {}) {
     }
     const previousServer = state.server
     const previousToken = state.token
+    // Ephemeral hint, never a server candidate. Authenticate the LAN host first.
+    const relay = u.searchParams.get('relay') || ''
+    state.scannedRelay = relay ? { origin: relay, servers, token: tok } : null
+    if (hostId) {
+      const match = state.servers.find(s => s.pairing?.id === hostId && s.token === tok)
+      if (match) {
+        state.activeGroup = match.group
+        state.servers = state.servers.filter(s => {
+          if (s.group !== match.group || s.pairing?.id !== hostId || s.token !== tok) return true
+          s.pairing.excluded = excluded
+          return ['relay', 'saved'].includes(s.pairing.source) || !excluded.includes(new URL(s.url).hostname)
+        })
+      }
+      else if (state.servers.some(s => s.group === state.activeGroup && (s.token !== tok || (s.pairing && s.pairing.id !== hostId)))) {
+        let name = 'PC ' + hostId.slice(0, 6), index = 2
+        while (state.groups.includes(name)) name = 'PC ' + hostId.slice(0, 6) + '-' + index++
+        state.activeGroup = ensureGroup(name)
+      }
+    }
     state.token = tok
     LS.set('token', tok)
     for (let i = servers.length - 1; i >= 0; i--) {
       const server = servers[i]
-      if (!state.servers.some(s => s.group === state.activeGroup && s.url === server && normalizedServerToken(s.token) === tok)) {
-        state.servers.unshift({ id: newServerId(), url: server, note: '', group: state.activeGroup, token: tok })
+      let item = state.servers.find(s => s.group === state.activeGroup && s.url === server && normalizedServerToken(s.token) === tok)
+      if (!item) {
+        item = { id: newServerId(), url: server, note: '', group: state.activeGroup, token: tok }
+        state.servers.unshift(item)
+      }
+      if (hostId) {
+        item.pairing = { id: hostId, source: 'qr', port: Number(new URL(server).port || 80),
+          localName: /^[a-z0-9-]{1,63}\.local$/.test(localName) ? localName : '',
+          excluded }
       }
     }
-    // Pairing carries one credential for every address it lists.
-    syncGroupToken(state.activeGroup, tok)
+    // A scan must never replace the credentials of unrelated saved addresses.
+    state.lastPairCount = servers.length
+    // Echo the desktop's random correlation value only to this scan's LAN
+    // origins. Never persist it in the address book or send it to a relay.
+    const session = u.searchParams.get('pairSession')
+    state.pairAck = /^[a-f0-9]{32}$/.test(session || '') ? { session, token: tok, servers, until: Date.now() + 120000 } : null
     const first = state.servers.find(s => s.group === state.activeGroup && s.url === servers[0] && normalizedServerToken(s.token) === tok)
     if (!first) return false
     if (previousServer !== first.url || previousToken !== tok) resetFsForServer()
@@ -8712,6 +9033,7 @@ function applyPairUrl(url, options = {}) {
     renderServers()
     $('token-desc').textContent = t('token.savedScan')
     syncBgConfig()
+    if (hostId) schedulePairedRefresh(true)
     // A live scan, gallery scan or deep link can arrive after boot/resume selection already ran.
     if (servers.length > 1 && state.autoSelect?.[state.activeGroup] !== false) {
       void selectFastestServer({ silent: true, pairedUrls: servers })
@@ -8719,14 +9041,21 @@ function applyPairUrl(url, options = {}) {
     const setupId = u.searchParams.get('relaySetup')
     if (!globalThis.DSH_REMOTE_E2EE_DISABLED && /^[a-f0-9]{32}$/.test(setupId || '') && window.NativeE2ee?.configure) {
       relaySetup = { id: setupId, token: tok, servers }
-      showView('view-settings')
-      showSettingsPage('cloud-relay')
+      // First-time users can accept the same explicit security prompt on
+      // Home. Do not move them away from the conversations they just opened.
+      if (previousToken) {
+        showView('view-settings')
+        showSettingsPage('cloud-relay')
+      }
       requestAnimationFrame(() => {
-        $('relay-phone-pairing')?.scrollIntoView({ block: 'start' })
+        if (previousToken) $('relay-phone-pairing')?.scrollIntoView({ block: 'start' })
         const connection = captureConnection()
         if (relaySetupFor(connection) === setupId) void offerLocalRelayPairing(connection)
       })
     }
+    // Even a repeat scan of the same URL needs a new host.describe. An
+    // in-flight request can predate this scan and its pairing metadata.
+    if (hostId && typeof refreshHostDescription === 'function') void refreshHostDescription({ afterPair: true })
     return true
   } catch {
     return false
@@ -8983,7 +9312,7 @@ async function scanPair(source) {
       if (liveRaw !== undefined) {
         if (!liveRaw) return toast(t('scan.cancelled'), 'ok')
         if (applyPairUrl(liveRaw)) {
-          toast(t('scan.paired'), 'ok')
+          toast(t('scan.paired', { count: state.lastPairCount }), 'ok')
           openStreams()
           refreshAll()
         } else toast(t('scan.notPair'), 'err')
@@ -9014,7 +9343,7 @@ async function scanPair(source) {
     const raw = await decodeQrDataUrl(photo.dataUrl)
     if (!raw) { toast(t('scan.noQr'), 'err'); return }
     if (applyPairUrl(raw)) {
-      toast(t('scan.paired'), 'ok')
+      toast(t('scan.paired', { count: state.lastPairCount }), 'ok')
       openStreams()
       refreshAll()
     } else {
@@ -9032,7 +9361,7 @@ function bindNativeLinks() {
   try {
     const connect = data => {
       if (!data?.url || !applyPairUrl(data.url, { confirmExisting: true })) return
-      toast(t('scan.pairedLink'), 'ok')
+      toast(t('scan.pairedLink', { count: state.lastPairCount }), 'ok')
       openStreams()
       void refreshAll()
     }
@@ -9787,6 +10116,9 @@ function bindUi() {
   $('btn-model-settings-open')?.addEventListener('click', openModelConfigDocument)
   $('model-settings-list')?.addEventListener('click', handleModelSettingsClick)
   $('model-settings-list')?.addEventListener('input', handleModelSettingsInput)
+  $('first-pair-scan').addEventListener('click', () => scanPair('CAMERA'))
+  $('first-pair-album').addEventListener('click', () => scanPair('PHOTOS'))
+  $('first-pair-more').addEventListener('click', () => { showView('view-settings'); showSettingsPage('servers') })
   $('btn-scan-camera').addEventListener('click', () => scanPair('CAMERA'))
   $('btn-scan-gallery').addEventListener('click', () => scanPair('PHOTOS'))
   $('scan-live-cancel')?.addEventListener('click', () => closeLiveScan(''))
@@ -9800,10 +10132,11 @@ function bindUi() {
   window.DshLanDiscovery?.mount($('btn-lan-discover'), result => {
     const url = new URL('dshremote://pair')
     url.searchParams.set('server', result.server); url.searchParams.set('token', result.token)
+    if (result.hostId) url.searchParams.set('hostId', result.hostId)
     if (!applyPairUrl(url.href)) return toast(t('send.failed'), 'err')
     const server = state.servers.find(entry => entry.url === result.server && entry.token === result.token)
     if (server) { server.note = String(result.name || '').slice(0, 40); saveServers(); renderServers() }
-    openStreams(); toast(t('scan.paired'), 'ok')
+    openStreams(); toast(t('scan.paired', { count: state.lastPairCount }), 'ok')
   })
   $('btn-group-add').addEventListener('click', addGroup)
   $('group-select-btn').addEventListener('click', (e) => { e.stopPropagation(); toggleGroupMenu() })
@@ -10108,7 +10441,7 @@ function mountWorkflow() {
     },
     command: runSlashCommand, refresh: refreshAll, retry: () => { openStreams(true); startOverviewDetection(true); void refreshAll() },
     operations: () => { const connection=captureConnection(); return { url:apiUrl,headers:{authorization:'Bearer '+connection.token},valid:connection.valid } },
-    relay: () => { const connection=captureConnection(); return { url:()=>adminApiUrl('/admin/api/relay'),headers:{authorization:'Bearer '+connection.token,...clientIdHeaders()},valid:connection.valid,connected:!!connection.token,setupId:relaySetupFor(connection) } },
+    relay: () => { const connection=captureConnection(); return { url:()=>adminApiUrl('/admin/api/relay'),headers:{authorization:'Bearer '+connection.token,...clientIdHeaders()},valid:connection.valid,connected:!!connection.token,setupId:relaySetupFor(connection),pairingHostId:verifiedPairingId() } },
     syncRelayActivation: globalThis.DSH_REMOTE_E2EE_DISABLED !== true && CAP?.isNativePlatform?.() ? status => syncRelayActivation(status.activationId, true) : undefined,
     e2eeAutoPaired: globalThis.DSH_REMOTE_E2EE_DISABLED === true ? undefined : saveAutoPairedRelay,
     e2eeScan: globalThis.DSH_REMOTE_E2EE_DISABLED === true ? undefined : () => scanPair('CAMERA'),
@@ -10120,6 +10453,15 @@ function mountWorkflow() {
     },
     e2eeModeChange: globalThis.DSH_REMOTE_E2EE_DISABLED === true ? undefined : (origin, connection) => {
       if (!connection.valid() || new URL(apiUrl('/relay'),location.href).origin !== origin) return
+      const entry = currentServerEntry()
+      if (entry?.pairing?.source === 'relay' && entry.cacheRelayPin) {
+        try {
+          const info = JSON.parse(window.NativeE2ee.info(origin))
+          entry.allowPlainRelay = info.configured && !info.error && info.fingerprint === entry.cacheRelayPin && info.encrypted === false
+          saveServers()
+        } catch { return }
+      }
+      pairedGuard?.invalidate()
       resetRealtimeConnection(); state.wsTicket = null
       syncBgConfig(); void refreshAll(); openStreams()
     },
@@ -10275,6 +10617,29 @@ globalThis.DshSessionDeck?.mount({ context: () => ({ sessionId: state.current, i
 globalThis.DshApprovalSummary?.mount({ capture: captureConnection, items: () => state.approvals,
   url: (connection, path) => connection.server + path,
   headers: connection => ({ authorization: 'Bearer ' + connection.token, ...clientIdHeaders() }) })
+globalThis.DshCua?.mount({
+  session: () => state.current,
+  visible: () => document.body.classList.contains('in-session'),
+  entries: () => state.history?.visible || [],
+  running: () => !!state.byId.get(state.current)?.running,
+  connection: captureConnection,
+  direct: () => !state.servers.some(s => s.url === state.server && s.pairing?.source === 'relay') &&
+    globalThis.DshCua.localCandidate(state.server || location.href),
+  attachment: chatImageAttachment,
+  pending: () => state.questions.find(q => q.sessionId === state.current && q.questions?.some(cuaQuestion)),
+  answer: openQuestionModal,
+  cancel: cancelSession,
+  async preview(sessionId, live, signal) {
+    const single = live === 'shot'
+    const path = (single ? '/remote/api/cua-snapshot' : '/remote/api/cua-preview') +
+      '?sessionId=' + encodeURIComponent(sessionId) + (live === true ? '&live=1' : '')
+    const response = await fetch(apiUrl(path), { method: single ? 'POST' : 'GET', headers: connectionHeaders(captureConnection()),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(single ? 10000 : 4000)]), cache: 'no-store', redirect: 'error' })
+    if (!response.ok) throw Error('CUA preview unavailable')
+    return response.json()
+  },
+})
+
 globalThis.DshCacheUpgrade?.mount({
   scopes:()=>state.servers.flatMap(server=>connectionCacheReadKeys('history',server.url,serverToken(server))),
   safe:()=>!state.current&&!state.approvals.length&&!state.questions.length&&!composerSending

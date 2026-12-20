@@ -23,6 +23,7 @@ function fixture(file) {
     LS:{set:()=>calls.push('stored')},closeNewSessionModal:()=>calls.push('closed'),fsApiUrl:()=>state.server+'/fs/list',fsHeaders:()=>({}),
     wbJoin:(root,name)=>root+'/'+name,esc:x=>x,desktopFsIconSvg:()=>'',closeWorkbenchModal:()=>calls.push('closed'),refreshWorkbench:async()=>{},
   })
+  vm.runInContext(section(source,"function cuaQuestion("),c)
   return {c,source,state,$,calls,notices}
 }
 for(const file of files){

@@ -6,6 +6,12 @@
 >
 > 代码范围：`tests/*.test.js`、`tests/fixtures/realistic-stack.cjs`
 
+## RC7 配对、换网和付款验收
+
+- 隔离网关运行 `node --test tests/phone-pair-session.test.js tests/phone-settings.test.js tests/paired-addresses.test.js tests/paired-handoff.test.js tests/lan-pairing.test.js`。检查未扫码不占设备名额、重绘沿用密钥、无关设备重连不收码、全部启用地址一次导入、旧 IP 失效后验证新地址、授权中转和手动选址。
+- 在隔离环境运行 `node --test tests/sponsorship.test.js tests/sponsor-portal.test.js tests/sponsor-entry.test.js`。用临时订单验证未填邮箱不能取码、回到未提交订单可直接补交、主机授权不泄露个人邮箱和旧服务兼容。不要访问真实收款码或提交真实申请。
+- 真机单独记录 App 版本码、插件和运行中的网关版本。用测试配对验证一次扫码成功，网络往返单独记录从 Wi-Fi 到已授权中转、回到 Wi-Fi 后恢复直连。无线 ADB 断开或设备列表仍显示在线均不能证明已完成切换。
+
 ## 1. 模块定位
 
 测试模块负责证明功能、协议、安全、生命周期和跨端契约没有回归。它不是“把测试跑绿”这么简单，还要区分隔离模拟、真实本机生命周期、浏览器 UI 静态检查和 Android 真机验证。
@@ -21,6 +27,8 @@
 | DSH 重启和网关恢复 | `lifecycle.test.js` |
 | HTTP/WS/RPC 全链路 | `user-flows.test.js`、`realistic-stack.cjs` |
 | 跨端网络与 UI 契约 | `network-regression.test.js` |
+| 单码多地址、旧偏好迁移、签名探测及模拟换网 | `setup-ui.test.js`、`paired-addresses.test.js` |
+| 申请保存、未提交与过期申请、运营回复 | `sponsorship.test.js`、`sponsor-portal.test.js` |
 | 插件运行与自启 | `plugin-runtime.test.js`、`plugin-autostart.test.js` |
 | 会话/思考/工作区/文件 UI | `session-list-ui.test.js`、`reasoning-ui.test.js`、`workspace-*` |
 | 管理/公告/更新/设备 | `doctor-ui.test.js`、`device-keys*`、`announcement-poll-ui.test.js`、`app-gateway-version-ui.test.js` |
@@ -59,6 +67,14 @@ Windows 文件测试分为两层：`windows-files.test.js` 用 `path.win32` 和�
 真实安装测试按环境显式启用：DSH_TEST_CLI_ROOT，洞察另需 DSH_TEST_INSIGHTS_ROOT，Desktop 需同一安装的 DSH_TEST_DESKTOP_EXE 与 DSH_TEST_DESKTOP_CLI。默认跳过不是对应能力已实测。compat 工作流在临时 Web 配置安装 npm 插件，通过 DSH 的回环启动链接建立会话，核对 `/remote/version.json` 与插件列表中的版本一致。启动链接和 Cookie 不写入 CI 输出。release 工作流另有平台门禁，仍需本地全量验证。
 
 2026-12-15 使用 Windows Desktop 内置的 DSH 0.3.0-rc.2 和 Node 24.22.3，在临时配置下验证 Remote 0.9.4-rc.7。完整宿主、文件投递、市场和会话观察测试共 6 项通过，单独运行会话附件测试 1 项通过。市场使用本地索引，附件使用本地模型夹具。跨会话图片拒绝须经 Remote 网关验证，DSH 的图片描述符读取接口本身不保证这项限制。
+
+### DSH 0.3.0-rc.3 兼容验证
+
+2026-12-17 使用 Windows Desktop 0.3.0-rc.3 自带的 Node 24.22.3 和 Remote 0.9.5-rc.3。在临时用户目录运行宿主、文件投递、市场与会话观察，6 项通过。主机状态专项 6 项通过，覆盖搜索、计划审阅问答、变更对比、运行中引导、队列和定时任务。附件专项 1 项通过。用 dsh-context 0.95.0 和 dsh-cost-meter 1.9.114 复验上下文、费用、峰谷提醒和会话类型，9 项通过，含部分重复的宿主测试。原生目录与 Remote 返回的 5 种可用预设一致，指定 chat 创建和读取历史成功。
+
+Desktop 插件管理测试使用同一安装的 Electron 与 `resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js`。0.3 系列用兼容的 dsh-cost-meter 1.9.114 和 1.9.115 测试，旧夹具 1.8.12 和 1.9.46 不适用于 0.3。直连 npm 下载超时，使用按 npm 官方 SHA-512 核验的完整包和回环源复测，安装、禁用、单项及批量更新、启用、移除均通过。可用 `DSH_TEST_DESKTOP_REGISTRY=http://127.0.0.1:<端口>` 指定测试镜像，须提供包含发布时间的元数据和原始归档。仅临时测试副本更换下载地址，保留宿主版本检查和事务校验。
+
+参见[上游 RC3 发布说明](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.3)与[聊天模式升级指南](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.3/docs/upgrade-guide/v0.3.0-rc.2/chat-tools/guide.zh.md)。需要电脑操作时选标准模式，保留宿主授权。上述测试没有实际驱动桌面或调用付费模型。Remote 自带 KaTeX 0.19.1，宿主内置 0.18.7，按发布指南保留随包版本。
 
 ## 5. 制作目的
 

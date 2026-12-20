@@ -26,7 +26,7 @@ DSH 负责运行智能体，Remote 负责把会话和操作入口带到手机。
 
 需要操作说明或把问题交给自己的 AI？从[操作与排障知识库](docs/wiki/README.md)开始；[AI 阅读索引](llms.txt)按症状、错误码和验证依据导航，插件包附带离线副本。
 
-[0.9.4](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.4) 支持一次扫码导入多个地址、离线 KaTeX 公式和 DSH 0.3 模型选择。Android 可继续安装已下载的更新包。配套升级网关和中转后，基础档可在共享额度内上传和下载单个不超过 10 MB 的文件。最新下载见 [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest)。
+**0.9.5** 在手机会话中新增电脑操作悬浮球。点开可查看应用、确认授权，在直连或公网按需截取已授权窗口。实时预览默认关闭，仅限局域网直连。图片支持双指缩放和拖动。[下载最新版本](https://github.com/Blank-not-black/dsh-Remote/releases/latest)。
 
 ## 让 DSH 帮你找、装、连
 
@@ -111,7 +111,7 @@ dsh plugin --profile web list --depth 0
 
 鸿蒙重写版为 **0.6.27-rc.2**（6271），旧工程为 **0.6.26**，版本独立于 Android 和 Web。预览版修复了输入法遮挡发送按钮的问题，已在 HarmonyOS 7 模拟器上验证。华为邀请测试通过独立渠道更新。
 
-Windows Desktop 启动/重启属实验能力，需要经过验证的实例与启动配置；网关必须在线。管理页可选择「登录后自动运行网关」（默认关闭，仅 Windows），使未打开 DSH 时仍能连接已配置的中转；不注册系统服务，需完成 Windows 登录。后台、恢复与文件授权边界见[配置参考](docs/configuration.md)。
+Windows Desktop 启动/重启属实验能力，需要经过验证的实例与启动配置；网关必须在线。管理页可选择「登录后自动运行网关」（默认关闭，支持 Windows 和使用用户级 systemd 的 Linux），使未打开 DSH 时仍能连接已配置的中转。后台、恢复与文件授权边界见[配置参考](docs/configuration.md)。
 
 ## 文档与开发
 

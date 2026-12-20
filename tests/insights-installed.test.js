@@ -41,5 +41,8 @@ test('installed DSH: real dsh-context and cost-meter read through isolated Remot
   assert.equal(data.available, true); assert.equal(data.today.apiCost, 0); assert.equal(data.source, 'dsh-cost-meter')
   assert.doesNotMatch(text, /apiKey|accessKey|headers|baseUrl|config|keySource/)
   for (const file of ['insights.js', 'insights.css']) assert.equal((await fetch(base + '/' + file)).status, 200)
-  t.diagnostic('Real DSH 0.2.0-rc.2, dsh-context 0.64.0 and dsh-cost-meter 1.8.12; temporary HOME only, no model calls.')
+  const version = dir => JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version
+  const pluginVersion = name => version(path.join(process.env.DSH_TEST_INSIGHTS_ROOT, name, 'package'))
+  t.diagnostic('Isolated DSH ' + version(process.env.DSH_TEST_CLI_ROOT) + ', dsh-context ' + pluginVersion('dsh-context')
+    + ', dsh-cost-meter ' + pluginVersion('dsh-cost-meter') + '. No model calls.')
 })

@@ -181,6 +181,11 @@ function startFakeUpstream(listenPort = 0) {
         })
         return
       }
+      if (req.url.startsWith('/remote/api/cua-preview?') || req.url.startsWith('/remote/api/cua-snapshot?')) {
+        res.writeHead(200, {'content-type':'application/json'})
+        res.end(JSON.stringify({client:req.headers['x-dsh-remote-client']}))
+        return
+      }
       if (req.url === '/remote/api/probe-headers') {
         res.writeHead(200, { 'content-type': 'application/json', 'transfer-encoding': 'chunked', connection: 'x-private-hop', 'x-private-hop': 'hidden', trailer: 'x-test-trailer', te: 'trailers' })
         res.end(JSON.stringify(req.headers))
@@ -644,6 +649,40 @@ test('管理状态合并显式宿主地址并声明不可用的 DSH 生命周期
   assert.equal(state.capabilities.dshLifecycle, 0)
 })
 
+test('authenticated device labels follow a client ID, with distinct notes behind a shared IP', async () => {
+  const send = (id, model, extra = {}) => fetch(base + '/api/host.describe', {
+    method: 'POST', headers: authHeaders({ 'content-type': 'application/json', 'x-dsh-remote-client-id': id, 'x-dsh-remote-client': 'app', ...extra }),
+    body: JSON.stringify({ type: 'client-request', method: 'host.describe', rpcId: id, payload: {}, deviceModel: model }),
+  })
+  const devices = async () => (await (await fetch(base + '/admin/api/state', { headers: authHeaders() })).json()).devices
+  await send('test-phone-one', '  Xiaomi   23127PN0CC  ')
+  await send('test-phone-two', 'Samsung <Galaxy>')
+  const first = (await devices()).find(d => d.clientId === 'test-phone-one')
+  assert.equal(first.model, 'Xiaomi 23127PN0CC')
+  assert.equal((await send('test-phone-one', 'fake', { authorization: 'Bearer invalid', 'x-dsh-remote-client': 'web' })).status, 401)
+  const note = await fetch(base + '/admin/api/note', { method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ id: first.id, ip: first.ip, name: 'test note' }) })
+  assert.equal(note.status, 200)
+  const list = await devices()
+  const one = list.find(d => d.clientId === 'test-phone-one')
+  const two = list.find(d => d.clientId === 'test-phone-two')
+  assert.equal(one.kind, 'app')
+  assert.equal(one.model, first.model)
+  assert.equal(one.note, 'test note')
+  assert.equal(two.model, 'Samsung Galaxy')
+  assert.equal(two.note, '')
+})
+test('version status and feedback use admin authorization, no credentials in the status response', async () => {
+  for (const path of ['/updates', '/feedback']) {
+    assert.equal((await fetch(base + '/admin/api' + path, { method: 'POST', body: '{}' })).status, 401)
+  }
+  const result = await fetch(base + '/admin/api/updates', { headers: authHeaders() })
+  assert.equal(result.status, 200)
+  const body = await result.json()
+  assert.ok(body.version && body.latest)
+  assert.equal(body.token, undefined)
+  assert.equal((await fetch(base + '/admin/api/feedback', { method: 'POST', headers: authHeaders(), body: '{}' })).status, 400)
+})
 test('多文件根使用当前平台路径分隔符', async () => {
   const res = await fetch(fsUrl('/fs/list', { path: secondaryRoot }), { headers: authHeaders() })
   assert.equal(res.status, 200)
@@ -681,6 +720,20 @@ test('JSON 跨分片的中文与 emoji 字节完整，超限请求返回 413 后
     assert.equal((await res.json()).error, 'body-too-large', route)
   }
   assert.equal((await fetch(`${base}/health`)).status, 200)
+})
+
+test('CUA gateway rejects proxy and missing credentials before forwarding, strips spoofed source', async () => {
+  const url = base + '/remote/api/cua-preview?sessionId=fixture&live=1'
+  assert.equal((await fetch(url)).status, 401)
+  const headers = authHeaders({'x-dsh-remote-client':'cua-source'})
+  const response = await fetch(url,{headers})
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), {client:'cua-direct'})
+  for (const header of ['x-forwarded-for', 'via', 'x-forwarded-proto']) {
+    const denied = await fetch(url,{headers:{...headers,[header]:'127.0.0.1',origin:'https://localhost'}})
+    assert.equal(denied.status,403)
+    assert.equal((await denied.json()).error,'direct-only')
+  }
 })
 
 test('网关拒绝对象备注和静态 NUL 路径，代理过滤逐跳请求与响应头', async () => {
@@ -1941,3 +1994,14 @@ test('中央公告首次不可达时回退内置公告', async () => {
 // 说明：版本比较函数 cmpVersion/parseVersion 位于 public/app.js（浏览器端），
 // 不在 gateway.js 进程内；按任务约束不为它引入 vm/DOM 模拟，因此这里只覆盖
 // 网关侧的 /update.json 版本兼容输出（rc 后缀剥离逻辑）。
+
+test('CUA manual capture permits authorized public POST only; the gateway controls mode and window selection',async()=>{
+  const url=base+'/remote/api/cua-snapshot?sessionId=fixture'
+  const headers=authHeaders({'x-dsh-remote-client':'cua-direct','x-forwarded-for':'203.0.113.1'})
+  const post={headers,method:'POST'}
+  assert.equal((await fetch(url,{method:'POST'})).status,401)
+  assert.equal((await fetch(url,{headers})).status,403)
+  for(const q of ['&live=1','&sessionId=other','&windowId=5','&shot=1']) assert.equal((await fetch(url+q,post)).status,403)
+  assert.deepEqual(await (await fetch(url,post)).json(),{client:'cua-shot-public'})
+  assert.deepEqual(await (await fetch(url,{method:'POST',headers:authHeaders()})).json(),{client:'cua-shot-local'})
+})

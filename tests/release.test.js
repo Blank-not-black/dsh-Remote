@@ -10,6 +10,7 @@ test('standalone and npm distributions include every relative module imported by
   const match = source.match(/for \(const name of (\[[^\]]+\])\) \{\s*cpSync\(join\(src, name\)/)
   assert.ok(match, 'standalone module copy list is present')
   const shipped = new Set(JSON.parse(match[1].replaceAll("'", '"')))
+  assert.ok(shipped.has('README.en.md'), 'standalone README links to its English translation')
   const npmFiles = JSON.parse(fs.readFileSync(path.join(__dirname, '../packages/plugin/package.json'), 'utf8')).files
   const pending = ['index.mjs'], visited = new Set()
   while (pending.length) {

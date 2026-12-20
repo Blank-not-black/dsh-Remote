@@ -3,9 +3,11 @@
  *   - /remote/...         移动控制台 + 主机管理页静态资源
  *   - /remote/admin/api   管理控制台数据: 优先代理本地网关(完整设备监控/更新检查),
  *                         网关不可用时回退到插件模式主机状态
- * 浏览器侧入口由 client half 注册在 DSH「更多」菜单(见 client.js)。
+ * client half 注册「设置 → 手机连接」和「更多」兼容入口（见 client.js）。
  */
 import { registerFileDeliveryTools } from './file-delivery.mjs'
+import { createCuaPreview } from './cua-preview.mjs'
+import { createPhoneSettings } from './phone-settings.mjs'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, chmodSync, closeSync, copyFileSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
@@ -259,7 +261,8 @@ async function proxyGateway(path, method, body) {
         'x-dsh-remote-client': 'admin',
       },
       body: method === 'POST' ? body : undefined,
-      signal: AbortSignal.timeout(path === '/admin/api/relay' ? 18000 : path.startsWith('/admin/api/dsh') ? 15000 : 5000),
+      signal: AbortSignal.timeout(path === '/admin/api/feedback' ? 35000 : ['/admin/api/relay', '/admin/api/autostart'].includes(path) ? 20000
+        : path.startsWith('/admin/api/dsh') || path === '/admin/api/updates' ? 15000 : 5000),
     })
     const json = await res.json().catch(() => ({ ok: false, error: `gateway ${res.status}` }))
     return { status: res.status, json }
@@ -1275,8 +1278,106 @@ function serveBrowserLaunch(req, res, ctx, peer) {
   return sendJson(res, url ? 200 : 503, url ? { ok: true, url } : { ok: false, code: 'browser-auth-unavailable' })
 }
 
+async function configureGatewayPort(port) {
+  const oldPort = Number(readGatewayPort())
+  // 先在切换配置前读取旧端口上的健康状态；写入新端口后 gatewayRunning()
+  // 只会探测新端口，否则旧网关会变成孤儿进程继续占用旧端口。
+  const oldHealth = process.env.DSH_REMOTE_GATEWAY ? { running: false } : await gatewayRunning()
+  if (!process.env.DSH_REMOTE_GATEWAY_PORT && port !== oldPort && oldHealth.running && !await killGateway(oldHealth)) {
+    return { status: 409, body: { ok: false, error: '无法通过认证关闭旧网关，端口配置未修改' } }
+  }
+  try {
+    mkdirSync(`${homedir()}/.dsh-remote`, { recursive: true })
+    writeFileSync(gatewayPortFile(), String(port) + '\n')
+  } catch (e) {
+    return { status: 500, body: { ok: false, error: '写入端口配置失败: ' + (e?.message || String(e)) } }
+  }
+  const effectivePort = Number(readGatewayPort())
+  let running = (await gatewayRunning()).running
+  if (gatewayAutostart()) {
+    const startOut = await startGateway()
+    running = !!startOut.running || (await gatewayRunning()).running
+  }
+  return { status: 200, body: { ok: true, port: Number(port), effectivePort, running } }
+}
+
+const phoneSettings = createPhoneSettings({
+  proxyGateway, startGateway, stopGateway, gatewayRunning, pluginVersion: version,
+  portConfig: () => ({ port: Number(readGatewayPort()), locked: !!(process.env.DSH_REMOTE_GATEWAY || process.env.DSH_REMOTE_GATEWAY_PORT) }),
+  configureGatewayPort,
+})
+function directSettingsOwner(req) {
+  const peer = req.socket?.remoteAddress?.replace(/^::ffff:/i, '')
+  return (peer === '127.0.0.1' || peer === '::1') &&
+    !['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-real-ip'].some(k => k in req.headers)
+}
+async function servePhoneSettings(req, res, ctx, peer) {
+  res.setHeader('cache-control', 'no-store')
+  res.setHeader('referrer-policy', 'no-referrer')
+  if (req.method !== 'POST') return sendJson(res, 405, { ok: false, code: 'POST_REQUIRED' })
+  if (req.headers['x-dsh-remote-client'] !== 'settings' || req.headers['sec-fetch-site'] === 'cross-site'
+    || !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '') || req.url.includes('?'))
+    return sendJson(res, 403, { ok: false, code: 'FORBIDDEN' })
+  if (typeof ctx.connection?.authorizeIndex === 'function') {
+    if (!ctx.connection.authorizeIndex(req, res)) return
+  } else if (peer?.principal?.kind !== 'owner') {
+    return sendJson(res, peer ? 403 : 503, { ok: false, code: 'OWNER_REQUIRED' })
+  }
+  try {
+    const value = JSON.parse(await readBody(req, 3 * 1024 * 1024))
+    return sendJson(res, 200, { ok: true, ...await phoneSettings(value, { local: directSettingsOwner(req) }) })
+  } catch (error) {
+    if (error.status === 413) res.setHeader('connection', 'close')
+    const status = error instanceof SyntaxError ? 400 : error.status || 500
+    const code = error.status && /^[A-Z_]+$/.test(error.code || '') ? error.code : 'REQUEST_FAILED'
+    return sendJson(res, status, { ok: false, code })
+  }
+}
+
+const previews = new WeakMap()
+async function serveCuaSource(req, res, ctx, peer) {
+  res.setHeader('cache-control', 'no-store')
+  if (req.method !== 'POST' || !directSettingsOwner(req) || req.headers['x-dsh-remote-client'] !== 'cua-source'
+      || req.headers['sec-fetch-site'] === 'cross-site' || !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))
+    return sendJson(res, 403, {})
+  if (typeof ctx.connection?.authorizeIndex === 'function') {
+    if (!ctx.connection.authorizeIndex(req, res)) return
+  } else if (peer?.principal?.kind !== 'owner') return sendJson(res, 403, {})
+  try {
+    const input = JSON.parse(await readBody(req, 460000))
+    const result = await previews.get(ctx).source(input, res)
+    if (!res.destroyed) sendJson(res, 200, result)
+  } catch { if (!res.destroyed) sendJson(res, 400, {}) }
+}
+
 async function serveStatic(req, res, ctx) {
   const pathname = new URL(req.url ?? '/', 'http://x').pathname
+  if (pathname === MOUNT + '/admin/api/cua-source') return serveCuaSource(req, res, ctx)
+  if (pathname === MOUNT + '/api/cua-snapshot') {
+    res.setHeader('cache-control','no-store')
+    const client = req.headers['x-dsh-remote-client']
+    const params = new URL(req.url,'http://x').searchParams
+    if (req.method !== 'POST' || !remoteCommandAuthorized(req) || !directSettingsOwner(req) ||
+        !['cua-shot-local','cua-shot-public'].includes(client) || params.size !== 1 || !params.get('sessionId'))
+      return sendJson(res,403,{})
+    const value = await previews.get(ctx).capture(params.get('sessionId'),res,client === 'cua-shot-local')
+    if (!res.destroyed) sendJson(res,200,value)
+    return
+  }
+  if (pathname === MOUNT + '/api/cua-preview') {
+    res.setHeader('cache-control', 'no-store')
+    if (!remoteCommandAuthorized(req) || req.method !== 'GET' || !directSettingsOwner(req)
+        || req.headers['x-dsh-remote-client'] !== 'cua-direct') return sendJson(res, 403, {})
+    const params = new URL(req.url, 'http://x').searchParams
+    if (params.get('status') === '1') return sendJson(res, 200, await previews.get(ctx).capability())
+    if (params.get('shot') === '1') {
+      const result = await previews.get(ctx).snapshot(params.get('sessionId'), res)
+      if (!res.destroyed) sendJson(res, 200, result)
+      return
+    }
+    return sendJson(res, 200, previews.get(ctx).read(params.get('sessionId'), true, params.get('live') === '1'))
+  }
+  if (pathname === MOUNT + '/admin/api/phone-settings') return servePhoneSettings(req, res, ctx)
   if (pathname === `${MOUNT}/admin/api/browser-launch`) return serveBrowserLaunch(req, res, ctx)
   if (pathname === `${MOUNT}/api/doctor/target` || pathname === `${MOUNT}/admin/api/doctor-target`) {
     res.setHeader('cache-control','no-store')
@@ -1528,29 +1629,8 @@ async function serveStatic(req, res, ctx) {
         sendJson(res, 400, { ok: false, error: '端口必须是 1-65535 的整数' })
         return
       }
-      const oldPort = Number(readGatewayPort())
-      // 先在切换配置前读取旧端口上的健康状态；写入新端口后 gatewayRunning()
-      // 只会探测新端口，否则旧网关会变成孤儿进程继续占用旧端口。
-      const oldHealth = process.env.DSH_REMOTE_GATEWAY ? { running: false } : await gatewayRunning()
-      if (!process.env.DSH_REMOTE_GATEWAY_PORT && port !== oldPort && oldHealth.running && !await killGateway(oldHealth)) {
-        sendJson(res, 409, { ok: false, error: '无法通过认证关闭旧网关，端口配置未修改' })
-        return
-      }
-      try {
-        mkdirSync(`${homedir()}/.dsh-remote`, { recursive: true })
-        writeFileSync(gatewayPortFile(), String(port) + '\n')
-      } catch (e) {
-        sendJson(res, 500, { ok: false, error: '写入端口配置失败: ' + (e?.message || String(e)) })
-        return
-      }
-      const effectivePort = Number(readGatewayPort())
-      let running = (await gatewayRunning()).running
-      if (gatewayAutostart()) {
-        const startOut = await startGateway()
-        running = !!startOut.running || (await gatewayRunning()).running
-      }
-      sendJson(res, 200, { ok: true, port: Number(port), effectivePort, running })
-      return
+      const result = await configureGatewayPort(port)
+      return sendJson(res, result.status, result.body)
     }
     res.writeHead(405, { allow: 'GET, PUT' })
     res.end()
@@ -1822,11 +1902,20 @@ export function apply(ctx) {
   registerFileDeliveryTools(ctx, { gatewayBase, gatewayToken })
   watchDoctorWorkspaces(ctx)
   watchSessionFiles(ctx)
+  previews.set(ctx, createCuaPreview(ctx))
   if (typeof ctx.connection?.admit === 'function' && typeof ctx.connection.authorizeIndex !== 'function') {
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact', path: `${MOUNT}/admin/api/browser-launch`, auth: 'required',
       handler: (req, res, peer) => serveBrowserLaunch(req, res, ctx, peer),
     }), 'dsh-remote: authenticated browser launch')
+    ctx.effect(() => ctx.webServer.register({
+      kind: 'exact', path: MOUNT + '/admin/api/cua-source', auth: 'required',
+      handler: (req, res, peer) => serveCuaSource(req, res, ctx, peer),
+    }), 'dsh-remote: local desktop preview producer')
+    ctx.effect(() => ctx.webServer.register({
+      kind: 'exact', path: MOUNT + '/admin/api/phone-settings', auth: 'required',
+      handler: (req, res, peer) => servePhoneSettings(req, res, ctx, peer),
+    }), 'dsh-remote: owner phone settings')
   }
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',

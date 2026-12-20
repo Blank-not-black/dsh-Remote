@@ -39,7 +39,6 @@ public class MainActivity extends BridgeActivity {
   private static final java.util.concurrent.atomic.AtomicBoolean updating = new java.util.concurrent.atomic.AtomicBoolean();
   private static final int UPDATE_READY = 90407;
   private static volatile String downloadStatus = "{\"phase\":\"idle\"}";
-  private int lastCloudRelayUnread;
   private final AtomicReference<String> pendingRelayActivation = new AtomicReference<>();
   private final ActivityResultLauncher<Intent> cloudRelayPortal = registerForActivityResult(
       new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -80,6 +79,7 @@ public class MainActivity extends BridgeActivity {
   private final Handler main = new Handler(Looper.getMainLooper());
   private final Runnable pollCloudRelay = new Runnable() {
     @Override public void run() {
+      if (!cloudRelayForeground || cloudRelayPortalOpened || "none".equals(cloudRelayRegistration.status())) return;
       cloudRelayRegistration.refresh();
       main.postDelayed(this, 60000);
     }
@@ -87,15 +87,7 @@ public class MainActivity extends BridgeActivity {
 
   private void checkCloudRelayMessages() {
     if (!cloudRelayForeground) return;
-    if ("none".equals(cloudRelayRegistration.status())) {
-      lastCloudRelayUnread = 0;
-      main.removeCallbacks(pollCloudRelay);
-      return;
-    }
-    int unread = cloudRelayRegistration.unreadMessages();
-    if (unread < 0) return;
-    if (unread > lastCloudRelayUnread) Toast.makeText(this, R.string.cloud_relay_unread, Toast.LENGTH_LONG).show();
-    lastCloudRelayUnread = unread;
+    if ("none".equals(cloudRelayRegistration.status())) main.removeCallbacks(pollCloudRelay);
   }
   private volatile String overlapInsets = "{\"top\":0,\"bottom\":0,\"mode\":\"overlap\"}";
   private volatile String pendingNavigation = "";
@@ -199,7 +191,11 @@ public class MainActivity extends BridgeActivity {
       bridge.getWebView().addJavascriptInterface(updateBridge, "NativeFile");
       BackgroundBridge backgroundBridge = new BackgroundBridge();
       bridge.getWebView().addJavascriptInterface(backgroundBridge, "NativeBackground");
-      lanDiscovery = new LanDiscovery(this);
+      lanDiscovery = new LanDiscovery(this, () -> runOnUiThread(() -> {
+        if (!isFinishing() && !isDestroyed() && getBridge() != null) {
+          getBridge().getWebView().evaluateJavascript("window.dispatchEvent(new Event('dshremote:route-change'))", null);
+        }
+      }));
       bridge.getWebView().addJavascriptInterface(lanDiscovery, "NativeLan");
       bridge.getWebView().addJavascriptInterface(E2eeBridge.get(this), "NativeE2ee");
     } catch (Throwable ignored) {
@@ -607,6 +603,19 @@ public class MainActivity extends BridgeActivity {
   }
 
   private class BackgroundBridge {
+    // Only public product information. Never read a user-assigned name or a device identifier.
+    @JavascriptInterface
+    public String getDeviceLabel() {
+      String brand = Build.BRAND == null ? "" : Build.BRAND.trim();
+      if (brand.isEmpty() || Build.UNKNOWN.equalsIgnoreCase(brand)) {
+        brand = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.trim();
+      }
+      if (Build.UNKNOWN.equalsIgnoreCase(brand)) brand = "";
+      String model = Build.MODEL == null ? "" : Build.MODEL.trim();
+      if (Build.UNKNOWN.equalsIgnoreCase(model)) model = "";
+      return model.regionMatches(true, 0, brand, 0, brand.length()) ? model : (brand + " " + model).trim();
+    }
+
     @JavascriptInterface
     public void openCloudRelay() {
       openCloudRelayPortal(false, false);
@@ -616,12 +625,33 @@ public class MainActivity extends BridgeActivity {
     public void openCloudRelayManagement() { openCloudRelayPortal(true, false); }
 
     @JavascriptInterface
+    public void openCloudRelayRenewal() { openCloudRelayPortal(true, false, null, false, "renew"); }
+
+    @JavascriptInterface
+    public void openCloudRelayHostBilling(String session) {
+      if (session != null && session.matches("R[A-F0-9]{16}\\.hr1\\.[A-Za-z0-9_-]{43}"))
+        openCloudRelayPortal(true, false, null, false, "bound", session);
+    }
+
+    @JavascriptInterface
+    public void openCloudRelayAddPacks() { openCloudRelayPortal(true, false, null, false, "add-packs"); }
+
+    @JavascriptInterface
     public void openCloudRelayInbox() { openCloudRelayPortal(true, true); }
 
     @JavascriptInterface
+    public void openCloudRelayOrderInbox() { openCloudRelayPortal(true, false, null, true); }
+
+    @JavascriptInterface
+    public String cloudRelayReminder() { return cloudRelayRegistration.reminder(); }
+
+    @JavascriptInterface
     public void openCloudRelayAutomaticCheckout(String ticket) {
-      if (ticket != null && ticket.matches("[a-f0-9]{32}")) openCloudRelayPortal(false, false, ticket);
+      if (ticket != null && ticket.matches("[a-f0-9]{32}")) openCloudRelayPortal(false, false, ticket, false);
     }
+
+    @JavascriptInterface
+    public boolean cloudRelayCheckoutReady(String ticket) { return cloudRelayRegistration.ready(ticket); }
 
     @JavascriptInterface
     public String cloudRelayAutomaticActivation(String ticket) { return cloudRelayRegistration.activation(ticket); }
@@ -629,7 +659,7 @@ public class MainActivity extends BridgeActivity {
     @JavascriptInterface
     public void refreshCloudRelayAutomaticActivation(String ticket) {
       if (ticket != null && ticket.matches("[a-f0-9]{32}")) {
-        runOnUiThread(() -> { if (cloudRelayForeground) cloudRelayRegistration.refresh(ticket); });
+        runOnUiThread(() -> { if (cloudRelayForeground && !cloudRelayPortalOpened) cloudRelayRegistration.refresh(ticket); });
       }
     }
 
@@ -650,19 +680,31 @@ public class MainActivity extends BridgeActivity {
 
     @JavascriptInterface
     public void refreshCloudRelayRegistration() {
-      runOnUiThread(() -> { if (cloudRelayForeground) cloudRelayRegistration.refresh(); });
+      runOnUiThread(() -> { if (cloudRelayForeground && !cloudRelayPortalOpened) cloudRelayRegistration.refresh(); });
     }
 
     private void openCloudRelayPortal(boolean manage, boolean inbox) {
-      openCloudRelayPortal(manage, inbox, null);
+      openCloudRelayPortal(manage, inbox, null, false);
     }
 
-    private void openCloudRelayPortal(boolean manage, boolean inbox, String ticket) {
+    private void openCloudRelayPortal(boolean manage, boolean inbox, String ticket, boolean orderInbox) {
+      openCloudRelayPortal(manage, inbox, ticket, orderInbox, null);
+    }
+
+    private void openCloudRelayPortal(boolean manage, boolean inbox, String ticket, boolean orderInbox, String orderAction) {
+      openCloudRelayPortal(manage, inbox, ticket, orderInbox, orderAction, null);
+    }
+
+    private void openCloudRelayPortal(boolean manage, boolean inbox, String ticket, boolean orderInbox, String orderAction, String billing) {
       runOnUiThread(() -> {
+        if (!cloudRelayForeground || cloudRelayPortalOpened || isFinishing() || isDestroyed()) return;
         cloudRelayPortalOpened = true;
-        cloudRelayRegistration.dispose();
+        cloudRelayRegistration.invalidate();
         cloudRelayPortal.launch(new Intent(MainActivity.this, CloudRelayActivity.class)
             .putExtra(CloudRelayActivity.EXTRA_MANAGE, manage).putExtra(CloudRelayActivity.EXTRA_INBOX, inbox)
+            .putExtra(CloudRelayActivity.EXTRA_ORDER_INBOX, orderInbox)
+            .putExtra(CloudRelayActivity.EXTRA_ORDER_ACTION, orderAction)
+            .putExtra(CloudRelayActivity.EXTRA_BILLING, billing)
             .putExtra(CloudRelayActivity.EXTRA_AUTOMATIC_TICKET, ticket));
       });
     }
@@ -752,6 +794,8 @@ public class MainActivity extends BridgeActivity {
               .putFloat("interval_min", (float) intervalMin)
               .putString("base", base == null ? "" : base)
               .putString("token", token == null ? "" : token)
+              .putString("pairing_id", o.optString("pairingId", ""))
+              .putString("pairing_pin", o.optString("pairingPin", ""))
               .putString("client_id", clientId == null ? "" : clientId)
               .putBoolean("notify_task_done", notifyTaskDone);
           if (changed || enabled && !prefs.getBoolean("enabled", false)) editor.putBoolean("login_expired", false);
@@ -822,7 +866,9 @@ public class MainActivity extends BridgeActivity {
         synchronized (PeakReminderService.class) {
           String base = value.optString("base", ""), token = value.optString("token", "");
           boolean changed = !base.equals(p.getString("base", "")) || !token.equals(p.getString("token", ""));
-          SharedPreferences.Editor e = p.edit().putBoolean("enabled", enabled).putString("base", base).putString("token", token).putString("client_id",value.optString("clientId", ""));
+          SharedPreferences.Editor e = p.edit().putBoolean("enabled", enabled).putString("base", base).putString("token", token)
+              .putString("pairing_id", value.optString("pairingId", ""))
+              .putString("pairing_pin", value.optString("pairingPin", "")).putString("client_id",value.optString("clientId", ""));
           if (changed || !enabled) e.remove("schedule").remove("last_fired_at");
           e.apply();
           if (value.optJSONObject("policy") != null) PeakReminderService.storeSchedule(p,value.optJSONObject("policy"));

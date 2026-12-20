@@ -305,6 +305,8 @@ public class RemotePollService extends Service {
     // Any restart, interval change or disable bumps generation; a response that
     // belongs to an older round must not post reminders or move the cursor.
     final int pollGeneration = generation;
+    if (!PairedRoute.verify(this, base, token, prefs)
+        || pollGeneration != generation || stopped) return false;
     List<Future<Integer>> futures = new ArrayList<>();
     for (String kind : KINDS) {
       int since = prefs.getInt(seqKey(kind), 0);

@@ -2,6 +2,8 @@
 <resources>
     <string name="app_name">DSH Remote</string>
     <string name="cloud_relay_title">云中转服务</string>
+    <string name="cloud_relay_renew">续费云中转</string>
+    <string name="cloud_relay_addon">加购本期流量</string>
     <string name="cloud_relay_unavailable">暂时无法连接云中转服务，请稍后重试。</string>
     <string name="cloud_relay_retry">重试</string>
     <string name="cloud_relay_no_mail">没有可用的邮件应用</string>

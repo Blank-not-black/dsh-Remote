@@ -15,18 +15,24 @@ function gatewayAddress(value) {
   return { host: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port || 80) }
 }
 function enroll(origin, code, publicKey, ca) {
-  const url = new URL('/relay/v1/enroll', origin)
+  return postRelay(origin, '/relay/v1/enroll', { code, publicKey }, ca)
+}
+
+function postRelay(origin, route, input, ca) {
+  const url = new URL(route, origin)
   if (new URL(origin).origin !== String(origin).replace(/\/$/, '') || url.protocol !== 'https:' || url.username || url.password) return Promise.reject(fault('HTTPS_ORIGIN_REQUIRED'))
   return new Promise((resolve, reject) => {
-    const data = Buffer.from(JSON.stringify({ code, publicKey }))
-    const request = https.request(url, { method: 'POST', ca, headers: { 'content-type': 'application/json', 'content-length': data.length }, timeout: 12000 }, response => {
+    const data = Buffer.from(JSON.stringify(input))
+    const request = https.request(url, { method: 'POST', ca, headers: { 'content-type': 'application/json', 'content-length': data.length }, timeout: route.startsWith('/sponsor/') ? 8000 : 12000 }, response => {
       const chunks = []; let bytes = 0
-      response.on('data', chunk => { bytes += chunk.length; if (bytes > 8192) request.destroy(); else chunks.push(chunk) })
+      response.on('data', chunk => { bytes += chunk.length; if (bytes > 8192) request.destroy(fault('INVALID_SERVER_RESPONSE')); else chunks.push(chunk) })
+      response.on('error', () => reject(fault('ENROLLMENT_CONNECTION_FAILED', 503)))
       response.on('end', () => {
         if (response.statusCode !== 200) {
-          let code = 'ENROLLMENT_REJECTED'
+          let code = route.startsWith('/sponsor/') ? 'HOST_BILLING_UNAVAILABLE' : 'ENROLLMENT_REJECTED'
           try {
             const candidate = JSON.parse(Buffer.concat(chunks).toString('utf8')).error
+            if (['HOST_APPLICATION_UNAVAILABLE', 'HOST_PROOF_INVALID'].includes(candidate)) code = candidate
             if (['INVALID_AUTHORIZATION', 'ACTIVATION_FILE_EXPIRED', 'HOST_ALREADY_BOUND', 'REGISTRY_BUSY', 'TRY_LATER', 'INVALID_PUBLIC_KEY', 'INVALID_ENROLLMENT'].includes(candidate)) code = candidate
           } catch {}
           return reject(fault(code, response.statusCode))
@@ -251,4 +257,4 @@ async function main() {
   } else throw fault('USE_ENROLL_RUN_OR_STOP')
 }
 if (require.main === module) main().catch(error => { console.error(error.code || 'CLIENT_FAILED'); process.exitCode = 1 })
-module.exports = { RelayClient, enroll, gatewayAddress }
+module.exports = { RelayClient, enroll, postRelay, gatewayAddress }

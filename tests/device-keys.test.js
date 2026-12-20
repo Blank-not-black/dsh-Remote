@@ -90,6 +90,7 @@ test('独立设备密钥：开关、备注、轮换、退出和重启持久化',
         ...process.env,
         HOME: tmpRoot,
         USERPROFILE: tmpRoot,
+        DSH_HOME: path.join(tmpRoot, '.dsh'),
         PORT: String(gatewayPort),
         HOST: '127.0.0.1',
         DSH_UPSTREAM: `http://127.0.0.1:${upstreamPort}`,
@@ -139,6 +140,17 @@ test('独立设备密钥：开关、备注、轮换、退出和重启持久化',
   const first = body.deviceKeys.entries[0]
   assert.equal(first.note, '测试手机')
   assert.ok(first.token.length >= 24)
+
+  const usageUrl = base + '/admin/api/usage'
+  const usage = await fetch(usageUrl, { headers: auth(ADMIN_TOKEN) })
+  assert.equal(usage.status, 200)
+  assert.equal(usage.headers.get('cache-control'), 'no-store')
+  const { days } = await usage.json()
+  assert.ok(Array.isArray(days) && days.length <= 7)
+  for (const row of days) assert.deepEqual(Object.keys(row).sort(), ['date', 'total'])
+  assert.equal((await fetch(usageUrl, { headers: auth(first.token) })).status, 401)
+  assert.equal((await fetch(usageUrl, { headers: auth(ADMIN_TOKEN), method: 'POST' })).status, 405)
+  assert.equal((await fetch(base + '/stats/summary', { headers: auth(ADMIN_TOKEN) })).status, 401)
 
   res = await fetch(`${base}/api/echo`, { headers: auth(ADMIN_TOKEN, { 'x-dsh-remote-client': 'app' }) })
   assert.equal(res.status, 401, '独立密钥开启后共享管理令牌不能继续控制客户端 API')

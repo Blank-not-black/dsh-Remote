@@ -39,6 +39,205 @@
     const job=Promise.resolve().then(read).finally(()=>{if(sharedReads.get(key)===job)sharedReads.delete(key)})
     sharedReads.set(key,job);return job
   }
+  function privateIPv4(host) {
+    if (!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(host)) return false
+    const parts = host.split('.').map(Number)
+    if (parts.join('.') !== host || parts.some(n => n > 255)) return false
+    const [a, b] = parts
+    return a === 10 || a === 192 && b === 168 || a === 172 && b >= 16 && b <= 31 ||
+      a === 100 && b >= 64 && b <= 127 || a === 169 && b === 254
+  }
+
+  // This probe is also used for untrusted, newly discovered IPs. Never include
+  // the saved bearer token, cookies, or a redirect on these requests.
+  async function pairingAddresses(base, token, expectedId = '', signal) {
+    if (!token || !root.crypto?.subtle) return null
+    try {
+      const target = new URL(base)
+      if (!/^https?:$/.test(target.protocol) || target.username || target.password ||
+          target.pathname !== '/' || target.search || target.hash) return null
+      const crypto = root.crypto, encoder = new TextEncoder()
+      const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+      const nonce = hex(crypto.getRandomValues(new Uint8Array(16)))
+      const key = await crypto.subtle.importKey('raw', encoder.encode(token), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify'])
+      const encode = fields => encoder.encode(JSON.stringify(['dsh-addresses-v1', ...fields]))
+      const mac = await crypto.subtle.sign('HMAC', key, encode(['request', nonce]))
+      const data = await readWithDeadline(async abort => {
+        const response = await root.fetch(target.origin + '/health?probe=addresses', {
+          headers: { authorization: 'DSH-Addresses ' + nonce + '.' + hex(new Uint8Array(mac)) },
+          credentials: 'omit', cache: 'no-store', redirect: 'error', signal: abort,
+        })
+        if (!response.ok || Number(response.headers.get('content-length')) > 4096) return null
+        const body = await response.text()
+        return body.length > 4096 ? null : JSON.parse(body)
+      }, 2200, signal)
+      if (!Array.isArray(data?.result) || data.result.length !== 5 || !/^[a-f0-9]{64}$/.test(data.proof)) return null
+      const signature = Uint8Array.from(data.proof.match(/../g), pair => parseInt(pair, 16))
+      if (!await crypto.subtle.verify('HMAC', key, signature, encode(['reply', nonce, data.result]))) return null
+      const [id, port, ips, localName, peer] = data.result
+      if (!/^[a-f0-9]{32}$/.test(id) || (expectedId && id !== expectedId) ||
+          !Number.isInteger(port) || port < 1 || port > 65535 || !Array.isArray(ips) || ips.length > 64) return null
+      return { id, port, ips: [...new Set(ips.filter(privateIPv4))], peer,
+        localName: /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local$/.test(localName) ? localName : '' }
+    } catch { return null }
+  }
+
+  // A WebView can start session reads before the parallel speed test completes.
+  // Share one proof within a short lease on the same native network. Never let
+  // a pending response from a previous route authorize the new network.
+  function guardPairedRequests(find) {
+    const send = root.fetch.bind(root)
+    const pending = new Map()
+    let epoch = 0
+    function invalidate() { epoch++; pending.clear() }
+    function route() { return epoch + ':' + (root.NativeLan?.routeEpoch?.() || 0) }
+    async function check(origin, token) {
+      origin = new URL(origin, root.location.href).origin
+      const entry = find(origin, token)
+      if (!entry) return
+      const { id, source, excluded } = entry.pairing
+      const target = new URL(origin)
+      if (source === 'relay') {
+        if (target.protocol !== 'https:') throw new Error('INVALID_RELAY_ROUTE')
+        if (entry.cacheRelayPin) {
+          const pair = JSON.parse(root.NativeE2ee?.info?.(origin) || '{}')
+          if (!pair.configured || pair.error || pair.fingerprint !== entry.cacheRelayPin ||
+              (!pair.encrypted && entry.allowPlainRelay !== true))
+            throw new Error('RELAY_IDENTITY_CHANGED')
+        }
+      } else if (excluded.includes(target.hostname)) throw new Error('ROUTE_EXCLUDED')
+      const network = route()
+      let job = pending.get(origin)
+      if (!job || job.network !== network || job.id !== id || job.token !== token || job.expires <= Date.now()) {
+        job = { network, id, token, expires: Date.now() + 15000, proof: pairingAddresses(origin, token, id) }
+        pending.set(origin, job)
+        if (pending.size > 64) pending.delete(pending.keys().next().value)
+      }
+      const book = await job.proof
+      if (!book || route() !== network || find(origin, token) !== entry || entry.pairing?.id !== id ||
+          (source !== 'relay' && privateIPv4(target.hostname) && book.peer !== target.hostname)) {
+        if (job === pending.get(origin)) pending.delete(origin)
+        throw new TypeError('PAIRED_ROUTE_UNVERIFIED')
+      }
+      return book
+    }
+    root.fetch = async (input, init) => {
+      const request = typeof root.Request === 'function' && input instanceof root.Request
+      const headers = init?.headers || (request && input.headers)
+      if (headers) {
+        const auth = new root.Headers(headers).get('authorization')
+        if (auth?.startsWith('Bearer ')) {
+          const origin = new URL(request ? input.url : input, root.location.href).origin
+          if (await check(origin, auth.slice(7))) init = { ...init, redirect: 'error' }
+        }
+      }
+      return send(input, init)
+    }
+    return { check, invalidate }
+  }
+
+  // One brief, authenticated broadcast on the Wi-Fi interface. Only the
+  // private source address (never a host-supplied URL) becomes a candidate.
+  async function rediscoverPairedHost(hostId, token, excluded, signal) {
+    const bridge = root.NativeLan
+    if (!bridge?.rediscover || !root.crypto?.subtle || !/^[a-f0-9]{32}$/.test(hostId)) return null
+    try {
+      const encoder = new TextEncoder()
+      const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+      const nonce = hex(root.crypto.getRandomValues(new Uint8Array(16)))
+      const key = await root.crypto.subtle.importKey('raw', encoder.encode(hostId), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+      const proof = await root.crypto.subtle.sign('HMAC', key, encoder.encode('dsh-rediscover-v1\n' + nonce))
+      if (signal.aborted || !bridge.rediscover(nonce, hex(new Uint8Array(proof)))) return null
+      const checked = new Set()
+      for (let i = 0; i < 7; i++) {
+        await new Promise(resolve => setTimeout(resolve, 200))
+        if (signal.aborted) return null
+        const routes = JSON.parse(bridge.readRoutes(nonce))
+        const probes = []
+        for (const candidate of routes.slice(0, 6)) {
+          if (!/^http:\/\/[\d.]+:\d{1,5}$/.test(candidate)) continue
+          const { origin, hostname, port } = new URL(candidate)
+          if (checked.has(origin) || excluded.includes(hostname) || !privateIPv4(hostname)) continue
+          checked.add(origin)
+          probes.push(pairingAddresses(origin, token, hostId, signal).then(book =>
+            book?.peer === hostname && book.port === Number(port || 80) && book.ips.includes(hostname) ? book : null))
+        }
+        const book = (await Promise.all(probes)).find(Boolean)
+        if (book) return book
+      }
+    } catch { /* Discovery can be unavailable on this Wi-Fi. */ }
+    return null
+  }
+
+  // Ask the last route first, then try the other known routes and the local
+  // hostname. DNS is only a hint; each new address must prove the same identity.
+  async function refreshPairedHost({ current, routes, token, hostId, localName, port, excluded = [], rediscover = false, signal = new AbortController().signal }) {
+    const known = [...new Set([current, ...routes].filter(Boolean))]
+    const host = new URL(current).hostname
+    let result = excluded.includes(host) ? null : await pairingAddresses(current, token, hostId, signal)
+    if (result && privateIPv4(host) && result.peer !== host) result = null
+    const currentVerified = !!result
+    if (!result && !signal.aborted && hostId) {
+      const fallbacks = known.slice(1).filter(url => !excluded.includes(new URL(url).hostname))
+      if (/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local$/.test(localName) && Number.isInteger(port) && port > 0 && port <= 65535) {
+        fallbacks.unshift('http://' + localName + ':' + port)
+      }
+      if (rediscover) {
+        const discovered = await rediscoverPairedHost(hostId, token, excluded, signal)
+        if (signal.aborted) return null
+        if (discovered) {
+          // Already verified against this exact socket address. Do not wait on
+          // unreachable virtual adapters before moving to the new Wi-Fi route.
+          const origin = new URL('http://' + discovered.peer + ':' + discovered.port).origin
+          return { ...discovered, found: known.includes(origin) ? [] : [origin], currentVerified }
+        }
+      }
+      for (let i = 0; !result && !signal.aborted && i < fallbacks.length; i += 6) {
+        const reads = await Promise.all(fallbacks.slice(i, i + 6).map(url => pairingAddresses(url, token, hostId, signal)))
+        result = reads.find(Boolean)
+      }
+    }
+    if (!result || signal.aborted) return null
+    const offered = result.ips.filter(ip => !excluded.includes(ip))
+    const found = []
+    for (let i = 0; i < offered.length && !signal.aborted; i += 6) {
+      const verified = await Promise.all(offered.slice(i, i + 6).map(async ip => {
+        const url = new URL('http://' + ip + ':' + result.port).origin
+        if (known.includes(url)) return null
+        const proof = await pairingAddresses(url, token, result.id, signal)
+        return proof && proof.peer === ip && proof.port === result.port && proof.ips.includes(ip) ? url : null
+      }))
+      found.push(...verified.filter(Boolean))
+    }
+    return signal.aborted ? null : { ...result, found, currentVerified }
+  }
+
+  // A disconnected virtual NIC must not hold up pairing. Give a healthy first
+  // route a small head start, then use a verified backup without waiting for
+  // the timeout of every other address.
+  function firstPairedRoute(probes) {
+    if (!probes.length) return Promise.resolve([])
+    return new Promise(resolve => {
+      const finished = []
+      let timer, done = false, remaining = probes.length
+      const finish = () => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        resolve(finished.slice())
+      }
+      for (const [i, probe] of probes.entries()) {
+        Promise.resolve(probe).catch(() => null).then(pair => {
+          if (done) return
+          if (pair) finished.push(pair)
+          const reachable = Number.isFinite(pair?.[1])
+          if (!--remaining || (i === 0 && reachable)) finish()
+          else if (reachable && !timer) timer = setTimeout(finish, 180)
+        })
+      }
+    })
+  }
+
   // Public health covers reachability. Automatic selection also needs proof
   // that the gateway accepts this saved credential.
   async function probeGateway(base, { headers, onHealth } = {}) {
@@ -719,7 +918,7 @@
     if(streamTitle)streamTitle.textContent=english?'No streaming on weak networks':'弱网时关闭流式输出'
     if(streamDetail)streamDetail.textContent=english?'Show only finished messages and tool results on weak networks; live thinking and calls that have not returned stay hidden.':'弱网下只显示已完成的消息和工具结果，隐藏流式思考和尚未返回的工具调用；标准网络不受影响。'
   }
-  const api={profile,setMode,PollLoop,replayPollPage,ConnectionMonitor,RealtimeStreams,CHECK_INTERVAL_MS,connectionLabel,linkLabel,checkEventPoll,shareRead,readWithDeadline,probeGateway,observeLatency,resetLatency,preferences,streamTrimmed}
+  const api={profile,setMode,PollLoop,replayPollPage,ConnectionMonitor,RealtimeStreams,CHECK_INTERVAL_MS,connectionLabel,linkLabel,checkEventPoll,shareRead,readWithDeadline,probeGateway,pairingAddresses,guardPairedRequests,refreshPairedHost,firstPairedRoute,privateIPv4,observeLatency,resetLatency,preferences,streamTrimmed}
   if(typeof module!=='undefined'&&module.exports)module.exports=api
   else{root.DshNetwork=api;root.document.addEventListener('DOMContentLoaded',()=>{preferences();new MutationObserver(preferences).observe(root.document.documentElement,{attributes:true,attributeFilter:['lang']})})}
 })(typeof window==='undefined'?globalThis:window)

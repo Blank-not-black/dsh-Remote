@@ -27,7 +27,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Six-second, user-initiated Wi-Fi search. No subnet sweeping and no persistent discovery service. */
+/** One-shot Wi-Fi searches. Explicit pairing takes precedence over paired-host recovery. */
 final class LanDiscovery {
   private final Context context;
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -37,7 +37,40 @@ final class LanDiscovery {
   private Network wifi;
   private String phase = "idle", error = "", paired = "";
 
-  LanDiscovery(Context context) { this.context = context; }
+  private String routeNonce = "";
+  private final java.util.Set<String> routes = new java.util.LinkedHashSet<>();
+  private long nextLookup;
+  private volatile int routeEpoch;
+  @JavascriptInterface public int routeEpoch() { return routeEpoch; }
+  private ConnectivityManager manager;
+  private ConnectivityManager.NetworkCallback routeCallback;
+  LanDiscovery(Context context, Runnable changed) {
+    this.context = context;
+    // Wi-Fi to Wi-Fi and DHCP changes do not necessarily change WebView's
+    // connection.type. Report route changes without exposing any network data.
+    Runnable notifyRoute = () -> { routeEpoch++; changed.run(); };
+    manager = context.getSystemService(ConnectivityManager.class);
+    if (manager == null) return;
+    routeCallback = new ConnectivityManager.NetworkCallback() {
+      private Network current;
+      private java.util.List<LinkAddress> addresses;
+      @Override public void onAvailable(Network network) {
+        if (!network.equals(current)) { current = network; addresses = null; notifyRoute.run(); }
+      }
+      @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) {
+        if (!network.equals(current)) return;
+        java.util.List<LinkAddress> next = properties.getLinkAddresses();
+        boolean notify = addresses != null && !addresses.equals(next);
+        addresses = new java.util.ArrayList<>(next);
+        if (notify) notifyRoute.run();
+      }
+      @Override public void onLost(Network network) {
+        if (network.equals(current)) { current = null; addresses = null; notifyRoute.run(); }
+      }
+    };
+    try { manager.registerDefaultNetworkCallback(routeCallback); }
+    catch (RuntimeException ignored) { routeCallback = null; }
+  }
   @JavascriptInterface public synchronized String getState() {
     try {
       JSONArray entries = new JSONArray();
@@ -47,20 +80,43 @@ final class LanDiscovery {
   }
   @JavascriptInterface public synchronized String takePairResult() { String value = paired; paired = ""; return value; }
   @JavascriptInterface public synchronized void cancel() {
-    generation++; paired = ""; phase = "idle";
+    generation++; paired = ""; phase = "idle"; routeNonce = ""; routes.clear();
     if (socket != null) socket.close(); socket = null;
   }
-  synchronized void destroy() { cancel(); worker.shutdownNow(); }
+  synchronized void destroy() {
+    if (routeCallback != null) {
+      try { manager.unregisterNetworkCallback(routeCallback); } catch (RuntimeException ignored) {}
+      routeCallback = null;
+    }
+    cancel(); worker.shutdownNow();
+  }
   @JavascriptInterface public synchronized boolean search() {
     cancel(); hosts.clear(); error = ""; phase = "searching";
     final int current = generation;
-    worker.execute(() -> discover(current));
+    worker.execute(() -> discover(current, "", ""));
     return true;
   }
-  private synchronized void failure(int current, String code) {
-    if (generation == current) { phase = "error"; error = code; }
+  // The WebView sends a fresh challenge, never the bearer or host ID. A reply
+  // is only a candidate: HTTP authentication is mandatory before selection.
+  @JavascriptInterface public synchronized boolean rediscover(String nonce, String proof) {
+    long now = android.os.SystemClock.elapsedRealtime();
+    if (!"idle".equals(phase) || now < nextLookup || worker.isShutdown() || nonce == null || proof == null
+        || !nonce.matches("[a-f0-9]{32}") || !proof.matches("[a-f0-9]{64}")) return false;
+    cancel(); nextLookup = now + 5000;
+    routeNonce = nonce;
+    final int current = generation;
+    worker.execute(() -> discover(current, nonce, proof));
+    return true;
   }
-  private void discover(int current) {
+  @JavascriptInterface public synchronized String readRoutes(String nonce) {
+    if (nonce == null || !nonce.equals(routeNonce)) return "[]";
+    return new JSONArray(routes).toString();
+  }
+  private synchronized void failure(int current, String code) {
+    if (generation == current && routeNonce.isEmpty()) { phase = "error"; error = code; }
+  }
+  private void discover(int current, String challenge, String proof) {
+    boolean recovery = !challenge.isEmpty();
     DatagramSocket transport = null;
     try {
       ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
@@ -84,19 +140,22 @@ final class LanDiscovery {
         socket = transport; wifi = selected;
       }
       byte[] random = new byte[16]; new SecureRandom().nextBytes(random);
-      String nonce = LanPairCrypto.hex(random);
-      byte[] request = new JSONObject().put("type", "dsh-remote-discover").put("version", 1).put("nonce", nonce)
-          .put("padding", new String(new char[320]).replace('\0', ' ')).toString().getBytes(StandardCharsets.UTF_8);
+      String nonce = recovery ? challenge : LanPairCrypto.hex(random);
+      JSONObject query = new JSONObject().put("type", recovery ? "dsh-remote-rediscover" : "dsh-remote-discover")
+          .put("version", 1).put("nonce", nonce);
+      if (recovery) query.put("proof", proof);
+      byte[] request = query.put("padding", new String(new char[recovery ? 160 : 320]).replace('\0', ' '))
+          .toString().getBytes(StandardCharsets.UTF_8);
       byte[] ip = address.getAddress().getAddress(), broadcast = ip.clone();
       int prefix = address.getPrefixLength();
       for (int bit = prefix; bit < 32; bit++) broadcast[bit / 8] |= (byte)(1 << (7 - bit % 8));
       InetAddress target = InetAddress.getByAddress(broadcast);
-      long deadline = android.os.SystemClock.elapsedRealtime() + 6000, nextSend = 0;
+      long deadline = android.os.SystemClock.elapsedRealtime() + (recovery ? 1600 : 6000), nextSend = 0;
       while (android.os.SystemClock.elapsedRealtime() < deadline) {
         synchronized (this) { if (generation != current) return; }
         if (android.os.SystemClock.elapsedRealtime() >= nextSend) {
           transport.send(new DatagramPacket(request, request.length, target, 8788));
-          nextSend = android.os.SystemClock.elapsedRealtime() + 1500;
+          nextSend = android.os.SystemClock.elapsedRealtime() + (recovery ? 900 : 1500);
         }
         DatagramPacket packet = new DatagramPacket(new byte[513], 513);
         try { transport.receive(packet); } catch (SocketTimeoutException ignored) { continue; }
@@ -107,6 +166,16 @@ final class LanDiscovery {
         JSONObject reply;
         try { reply = new JSONObject(new String(packet.getData(), 0, packet.getLength(), StandardCharsets.UTF_8)); } catch (Exception ignored) { continue; }
         String instance = reply.optString("instanceId"); int port = reply.optInt("port");
+        if (recovery) {
+          if ("dsh-remote-route".equals(reply.optString("type")) && reply.optInt("version") == 1
+              && nonce.equals(reply.optString("nonce")) && port > 0 && port <= 65535) {
+            synchronized (this) {
+              if (generation == current && routes.size() < 6)
+                routes.add("http://" + packet.getAddress().getHostAddress() + ":" + port);
+            }
+          }
+          continue;
+        }
         if (!"dsh-remote-host".equals(reply.optString("type")) || reply.optInt("version") != 1
             || !nonce.equals(reply.optString("nonce")) || !instance.matches("[a-f0-9]{32}") || port < 1 || port > 65535) continue;
         String server = "http://" + packet.getAddress().getHostAddress() + ":" + port, id = instance + "@" + server;
@@ -116,7 +185,7 @@ final class LanDiscovery {
               .put("instanceId", instance).put("name", name).put("server", server));
         }
       }
-      synchronized (this) { if (generation == current) phase = "done"; }
+      synchronized (this) { if (!recovery && generation == current) phase = "done"; }
     } catch (SecurityException ignored) { failure(current, "NETWORK_PERMISSION_REQUIRED"); }
     catch (Exception ignored) { failure(current, "DISCOVERY_FAILED"); }
     finally {

@@ -13,10 +13,11 @@ Capacitor WebView 承载根 `public/`，系统层负责下载、安装、inset�
 | 文件 | 作用 |
 | --- | --- |
 | `android/app/src/main/java/com/dshremote/app/MainActivity.java` | WebView、UpdateBridge、BackgroundBridge |
+| 同目录 `CloudRelayActivity.java`、`CloudRelayRegistration.java` | 官方办理页、申请状态查询、站内消息、激活文件交接 |
 | 同目录 `RemotePollService.java` | 双通道事件轮询、后台通知、gzip 解码 |
 | 同目录 `PollBatch.java` | 游标/reset/seed 判定、baseline+事件+pending 合并与窄查询过滤的纯 JVM 策略 |
 | 同目录 `TaskNotifications.java`、`TaskReminderPolicy.java` | 前后台共享任务状态、独立结果渠道、按会话/轮次去重和通知跳转 |
-| 同目录 `LanDiscovery.java`、`LanPairCrypto.java` | 用户触发的 Wi-Fi 搜索、限时配对；纯系统/JDK 加密，generation 丢弃晚到结果 |
+| 同目录 `LanDiscovery.java`、`LanPairCrypto.java`、`PairedRoute.java` | Wi-Fi 搜索和限时配对、已配对主机地址找回、后台请求前的主机校验 |
 | 同目录 `PeakReminderService.java`、`PeakReminderPolicy.java` | 从主机更新峰谷通知时间表，后台发送、去重、限时补发和过期停用 |
 | `android/app/src/main/AndroidManifest.xml` | 网络、相机/通知、安装、服务和 deep link |
 | `android/app/build.gradle`、`android/variables.gradle` | 版本、SDK、现有依赖和侧载签名 |
@@ -33,7 +34,11 @@ Capacitor WebView 承载根 `public/`，系统层负责下载、安装、inset�
 
 MainActivity 注册三个 JS 对象：`NativeUpdate`、`NativeFile` 复用 UpdateBridge，`NativeBackground` 使用 BackgroundBridge，不再注册 NativeAsrTest。新版下载校验与安装复用同一文件；旧壳通过兼容方法处理，不能假定都有完整进度。
 
-0.8.2-rc.1 新增 `NativeLan`，仅在「连接 → 搜索电脑」启动约 6 秒 Wi-Fi IPv4 广播；不长期搜索、不逐个探测 IP，关闭/退后台销毁搜索。配对码是电脑主动开放时生成的一次性随机码；先验证电脑的 HMAC 证明，再以 ECDH/AES-GCM 解密设备凭据，独立密钥由现有服务器列表保存。网络访问增加系统 `ACCESS_NETWORK_STATE` 权限，没有新增第三方依赖。完整协议见 [跨模块契约](01-contracts.md)。
+0.8.2-rc.1 新增 `NativeLan`，限时配对在「连接 → 搜索电脑」启动约 6 秒 Wi-Fi IPv4 广播；不长期搜索、不逐个探测 IP，关闭/退后台销毁搜索。配对码是电脑主动开放时生成的一次性随机码；先验证电脑的 HMAC 证明，再以 ECDH/AES-GCM 解密设备凭据，独立密钥由现有服务器列表保存。网络访问增加系统 `ACCESS_NETWORK_STATE` 权限，没有新增第三方依赖。完整协议见 [跨模块契约](01-contracts.md)。
+
+0.9.5 在首次连接页直接提供「扫码连接电脑」。新版设置页的连接码携带一次扫码标识，App 连接后回传，电脑可自动收起对应的配对码。开启自动选址后，优先验证同主机的直连地址，直连失败才尝试已确认的公网中转。局域网恢复后可转回直连。手选地址和排除项仍然生效。
+
+已知主机标识时，`NativeLan.rediscover` 可在当前 Wi-Fi 下短时查找这台主机。候选必须通过带签名的地址探测，不能凭广播结果向新 IP 发送访问令牌。后台轮询及峰谷提醒通过 `PairedRoute` 校验配对地址。
 
 任务结果渠道为 `dsh_remote_task_results`，首次创建为高重要性；不会修改后台常驻渠道或覆盖用户系统设置。`TaskReminderPolicy` 追踪已观察运行与终态，清除目标不提醒、初始空闲和回放只建状态；成功投递后才写入已提醒标记，失败可重试。失败/目标完成可升级同一轮通知，多个会话及新轮次不会互相覆盖。任务结果沿用审批通知的凭据指纹与会话跳转，Intent 不含访问令牌。前台事件与双通道后台轮询共享有界持久化状态；旧网关没有 epoch 时用独立 seeded 标记，避免一直当成首次回放。服务时限与 Doze 限制不变。
 
@@ -47,6 +52,22 @@ RemotePollService 的 SharedPreferences 为 `dsh_remote_bg`；mux/host 独立轮
 
 `PeakReminderService` 每 5 分钟读取认证只读接口 `/remote/api/insights/peak-reminders`，每 30 秒检查有效缓存中的变化点，不再写死 9/12/14/18 点。旧通知 8801–8804 在启动时取消，当前通知使用独立渠道。接收器重启不重复发出已成功通知的变化点，断网时仅用有效期内缓存，晚到最多补发 30 分钟。具体接口、限制和验收见[峰谷通知与 issue #18](../peak-reminders-and-issue18.md)。鸿蒙端仍是自己的代理提醒实现。云端公告与投票不是该服务的职责。
 
+### 云中转申请和站内提醒
+
+0.9.5 办理页在显示付款码前校验联系邮箱，付款后用户仍需提交截图。服务端能力与旧服务的本地暂存范围见[付款前保存联系邮箱](../relay-sponsorship-pilot.md#付款前保存联系邮箱)。
+
+已登录且具有写权限的设备可通过当前主机发起短时续费授权。Android 在确认主机未切换后打开 `#bound`，使用定向 WebMessage 传递本次授权，办理页不写入普通申请存储，也不开放激活通道。授权不出现在 URL、扫码内容或网关状态中。通过主机办理时，图片和本次订单邮箱由专用页面直接提交到中转服务。
+
+Android 构建时由 `bundleRelayApplicant` 仅打包申请人的 HTML、CSS 和 JS。专用 WebView 在原 HTTPS 地址读取随包资源，沿用已有存储，申请接口仍访问固定服务域名。续费和加购入口分别定位到 `#renew` 与 `#add-packs`，未保存凭证时先恢复申请，有待提交订单时先核对原单。领取激活文件必须由用户点击，交接只使用当前页面的受限消息端口。
+
+「更多 → 云中转」可在未连接主机时开通、查看申请、继续办理、续费和给运营留言。办理页把查询凭证保存在 App 内官方 HTTPS 源的 WebView 本地存储中。原设备保留应用数据时会自动读取。换设备、清除数据或从其他浏览器申请时，使用原查询凭证恢复。仅凭连接主机不能恢复其申请身份。
+
+会话首页提供可关闭的提醒。未提交的申请引导补交资料，过期且未提交的编号引导联系原申请的运营人员。两者均不推断是否已经付款。当前申请和原服务的未读消息分别进入对应的收件箱。服务到期前 7 天、3 天、24 小时及到期后分档提醒，已提交续费时引导用户查看进度。关闭记录按编号摘要、消息更新时间或服务到期时间及档位在本机保留，最多 64 条。关闭提醒不会将消息标为已读。
+
+`MainActivity` 在前台每分钟查询一次，单次最多等待 12 秒，退后台销毁查询 WebView。从办理页返回后重新读取申请，未保存申请时停止轮询。主界面通过 `NativeBackground.cloudRelayReminder()` 获取经过筛选的状态摘要，查询凭证、邮箱和消息正文均留在办理页。未登记时，设置页外仅对已连接主机每 15 分钟至多查询一次中转状态，提醒仅适用于官方中转。自建服务不会引导到官方续费页。
+
+自动配置仍需申请通过审核。已验证身份的局域网主机换地址后，App 按配对主机标识与原授权的组合摘要核对。原来只记录地址的申请须先在原地址和原授权下匹配，再升级为已验证身份。没有主机管理权限时仍需在主机确认导入。
+
 ## 5. 制作目的
 
 复用 WebUI 业务，同时通过系统能力完成手机权限、安装及后台工作；浏览器不伪装具备 Android 桥。
@@ -59,7 +80,7 @@ RemotePollService 的 SharedPreferences 为 `dsh_remote_bg`；mux/host 独立轮
 | `NativeFile` | `downloadToDownloads(url,name,token)`、`exportDiagnostics(json)`、`getDiagnosticExportStatus()` |
 | `NativeBackground` | `saveBackgroundConfig(json)`、`getBackgroundConfig()`、`savePeakReminderConfig(json)`、`getPeakReminderConfig()`；旧 `startPeakReminder()` 仅恢复已有插件规则配置，`stopPeakReminder()` 停止提醒 |
 | `NativeBackground` 任务提醒 | `handleTaskEvent(base,token,json,replay)`、`testNotification(kind)`；配置读回包含系统通知、审批渠道及任务渠道是否启用 |
-| `NativeLan` | `search()`、`getState()`、`pair(hostId,code)`、`takePairResult()`、`cancel()` |
+| `NativeLan` | `search()`、`getState()`、`pair(hostId,code)`、`takePairResult()`、`rediscover(nonce,proof)`、`readRoutes(nonce)`、`cancel()` |
 
 后台配置包含启用、间隔、base、token、clientId 与任务完成通知设置。凭证只用于本地请求，不进入通知/日志。桥接存在性必须先检查；下载状态回调按生产实现处理，不以旧方法推断新壳能力。后台轮询请求 `GET /api/events.poll?kind=mux|host&since=N&wait=25000&pending=1&epoch=...`；响应在旧字段之外可带 `pending` 数组（仍待处理的审批/提问重放）。旧网关忽略该参数，客户端按“无 pending”降级。`handlePendingEvent(base,token,json,enabled)` 在已保存配置存在时只处理匹配的 base/token；`saveBackgroundConfig` 检测到主机/凭据变化会清理旧身份的通知与任务状态。
 
@@ -74,6 +95,8 @@ RemotePollService 的 SharedPreferences 为 `dsh_remote_bg`；mux/host 独立轮
 `tests/apk-progress.test.js` 验证下载与桥契约，`asr-test-ui.test.js` 验证 Android ASR 已移除，`mobile-select-peak-reminder.test.js`、`peak-reminders.test.js`、`android-background.test.js` 验证插件规则、手机开关、旧通知清理、发送边界与后台状态。构建见[开发指南](../development.md)，真机单独检查扫码、权限、通知、深链、安装/升级、后台与弱网。
 
 新增 `tests/lan-pairing.test.js` 的 loopback UDP、完整网关鉴权/撤销与实际 Node↔Java 加密互通，`lan-discovery-ui.test.js` 的搜索/取消/凭据消费，`pending-notifications.test.js` 的实际 Java 通知策略与 OS fakes。后者同时覆盖 `PollBatch` 的游标/合并/窄查询过滤、两轮增量只提醒一次、通知关闭后补发仍待处理请求、resolved 不复活，以及切换主机/凭据只清理旧身份的通知与任务状态并保留 `seen:` 墓碑。以上不代表真机 Wi-Fi、ROM 通知、息屏或覆盖安装已通过，须单独验收；浏览器与鸿蒙未新增发现入口。
+
+`tests/sponsor-entry.test.js`、`tests/relay-settings.test.js` 用合成数据覆盖查询范围、过期草稿、站内消息、续费提醒及自动配置。真机还需检查 WebView 存储跨重启保留、前后台切换、离线恢复和返回原收件箱。
 
 ## 9. 修改前检查清单
 

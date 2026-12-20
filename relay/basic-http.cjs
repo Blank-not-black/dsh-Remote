@@ -41,7 +41,7 @@ const READ_ROUTES = new Set(`
 const WRITE_ROUTES = new Set(`
   /api/operations /api/respond /api/ws-ticket /api/lan-pair
   /relay /relay/e2ee /relay/pair /feedback /workbench/bind /workbench/unbind
-  /remote/api/command /remote/api/approval-summary
+  /remote/api/command /remote/api/approval-summary /remote/api/cua-snapshot
   /remote/api/plugins/operations /remote/api/plugins/preflight /remote/api/plugins/recover
   /admin/api/dsh /admin/api/relay /admin/api/relay/e2ee /admin/api/relay/pair
   /admin/api/lan /admin/api/autostart /admin/api/token/rotate /admin/api/shutdown
@@ -54,7 +54,7 @@ const WRITE_ROUTES = new Set(`
 const WEB_ASSETS = new Set(`
   index.html admin.html plugin.html manifest.webmanifest icon.svg plugin-icon.svg donate.png
   announcements.json build.json update.json version.json harmonyos-update.json
-  activity.js admin.js announcement-forms.js app.js approval-records.js approval-summary.js
+  activity.js cua.js admin.js announcement-forms.js app.js approval-records.js approval-summary.js
   cache-upgrade.js chat-copy.js chat-files.js diagnostics.js doctor-entry.js doctor.js
   e2ee-transport.js extensions.js file-inbox.js genui.js history.js i18n.js
   image-cache.js image-preview.js insights.js jsqr.min.js lan-discovery.js link-check.js md.js

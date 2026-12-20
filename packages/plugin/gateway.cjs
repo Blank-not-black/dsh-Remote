@@ -41,6 +41,46 @@ const zlib = require('node:zlib')
 const { pipeline } = require('node:stream')
 const { pipeline: pipelineAsync, finished } = require('node:stream/promises')
 
+// BEGIN LINUX LOGIN VALIDATION
+function validateLinuxLogin(config, dir, home, packaged, runtime, entry) {
+  const { bundle, executable, args, env } = config
+  const target = path.join(bundle, packaged ? 'gateway.exe' : 'gateway.cjs')
+  if (config.version !== 1 || !path.isAbsolute(home) || dir !== path.join(home, '.dsh-remote', 'autostart') ||
+      path.dirname(bundle) !== dir || !/^bundle-[a-f0-9]{16}$/.test(path.basename(bundle)) ||
+      !fs.lstatSync(bundle).isDirectory() || !fs.lstatSync(target).isFile() ||
+      !path.isAbsolute(executable) || !fs.statSync(executable).isFile() ||
+      (runtime && fs.realpathSync(executable) !== fs.realpathSync(runtime)) || (entry && target !== entry) ||
+      !Array.isArray(args) || args.at(-1) !== '--supervise' ||
+      (packaged ? executable !== target || args.length !== 1 :
+        args.length !== 2 || args[0] !== target || !fs.statSync(path.join(bundle, 'public', 'admin.html')).isFile()))
+    throw Error('invalid login entry')
+  if (!env || typeof env !== 'object' || Array.isArray(env) ||
+      Object.entries(env).some(([key, value]) => typeof value !== 'string' || value.includes('\0') ||
+        /^(NODE_OPTIONS|NODE_CHANNEL_FD|NODE_CHANNEL_SERIALIZATION_MODE|DSH_REMOTE_SUPERVIS.*)$/.test(key)) ||
+      env.HOME !== home || env.USERPROFILE !== home || !path.isAbsolute(env.XDG_CONFIG_HOME) ||
+      !env.HOST?.trim() || /\s/.test(env.HOST) || !/^[1-9]\d{0,4}$/.test(env.PORT) || Number(env.PORT) > 65535 ||
+      !['http:', 'https:'].includes(new URL(env.DSH_UPSTREAM).protocol))
+    throw Error('invalid login environment')
+}
+// END LINUX LOGIN VALIDATION
+
+// The login supervisor must restore its private environment before reading
+// any gateway settings. Workers inherit it and never reload a newer bundle.
+const linuxLogin = process.platform === 'linux' && process.argv.includes('--login-config')
+if (linuxLogin) {
+  const bundle = path.dirname(process.pkg ? process.execPath : __filename)
+  try {
+    if (!process.argv.includes('--supervise')) throw Error('invalid login arguments')
+    const config = JSON.parse(fs.readFileSync(path.join(bundle, '..', 'launch.json'), 'utf8'))
+    validateLinuxLogin(config, path.dirname(bundle), config.env.HOME, !!process.pkg, process.execPath, process.pkg ? process.execPath : __filename)
+    Object.assign(process.env, config.env)
+    process.argv.splice(process.argv.indexOf('--login-config'), 1)
+  } catch {
+    console.error('[autostart] cannot restore launch configuration')
+    process.exit(78)
+  }
+}
+
 // BEGIN GENERATED RELAY HOST
 const embeddedRelayHost = (() => {
 const factories = {
@@ -272,18 +312,24 @@ function gatewayAddress(value) {
   return { host: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port || 80) }
 }
 function enroll(origin, code, publicKey, ca) {
-  const url = new URL('/relay/v1/enroll', origin)
+  return postRelay(origin, '/relay/v1/enroll', { code, publicKey }, ca)
+}
+
+function postRelay(origin, route, input, ca) {
+  const url = new URL(route, origin)
   if (new URL(origin).origin !== String(origin).replace(/\/$/, '') || url.protocol !== 'https:' || url.username || url.password) return Promise.reject(fault('HTTPS_ORIGIN_REQUIRED'))
   return new Promise((resolve, reject) => {
-    const data = Buffer.from(JSON.stringify({ code, publicKey }))
-    const request = https.request(url, { method: 'POST', ca, headers: { 'content-type': 'application/json', 'content-length': data.length }, timeout: 12000 }, response => {
+    const data = Buffer.from(JSON.stringify(input))
+    const request = https.request(url, { method: 'POST', ca, headers: { 'content-type': 'application/json', 'content-length': data.length }, timeout: route.startsWith('/sponsor/') ? 8000 : 12000 }, response => {
       const chunks = []; let bytes = 0
-      response.on('data', chunk => { bytes += chunk.length; if (bytes > 8192) request.destroy(); else chunks.push(chunk) })
+      response.on('data', chunk => { bytes += chunk.length; if (bytes > 8192) request.destroy(fault('INVALID_SERVER_RESPONSE')); else chunks.push(chunk) })
+      response.on('error', () => reject(fault('ENROLLMENT_CONNECTION_FAILED', 503)))
       response.on('end', () => {
         if (response.statusCode !== 200) {
-          let code = 'ENROLLMENT_REJECTED'
+          let code = route.startsWith('/sponsor/') ? 'HOST_BILLING_UNAVAILABLE' : 'ENROLLMENT_REJECTED'
           try {
             const candidate = JSON.parse(Buffer.concat(chunks).toString('utf8')).error
+            if (['HOST_APPLICATION_UNAVAILABLE', 'HOST_PROOF_INVALID'].includes(candidate)) code = candidate
             if (['INVALID_AUTHORIZATION', 'ACTIVATION_FILE_EXPIRED', 'HOST_ALREADY_BOUND', 'REGISTRY_BUSY', 'TRY_LATER', 'INVALID_PUBLIC_KEY', 'INVALID_ENROLLMENT'].includes(candidate)) code = candidate
           } catch {}
           return reject(fault(code, response.statusCode))
@@ -508,7 +554,7 @@ async function main() {
   } else throw fault('USE_ENROLL_RUN_OR_STOP')
 }
 if (require.main === module) main().catch(error => { console.error(error.code || 'CLIENT_FAILED'); process.exitCode = 1 })
-module.exports = { RelayClient, enroll, gatewayAddress }
+module.exports = { RelayClient, enroll, postRelay, gatewayAddress }
 },
 "./e2ee-channel.cjs": function(require, module, exports) {
 'use strict'
@@ -1168,7 +1214,7 @@ module.exports = { BASIC_UPLOAD_BYTES, BASIC_FILE_BYTES, basicPolicy, imagePrefl
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
-const { RelayClient, enroll } = require('./client.cjs')
+const { RelayClient, enroll, postRelay } = require('./client.cjs')
 const { fault } = require('./registry.cjs')
 const { loadIdentity, HOSTNAME } = require('./e2ee-identity.cjs')
 const { createPairing } = require('./e2ee-channel.cjs')
@@ -1348,6 +1394,25 @@ class RelayHost {
       return this.deviceStatus()
     } finally {this.busy=false}
   }
+  async billingAccess() {
+    const config = this.config
+    if (!config || !fs.existsSync(this.keyFile)) throw fault('HOST_NOT_CONFIGURED', 409)
+    if (this.busy || this.billingBusy) throw fault('RELAY_OPERATION_BUSY', 409)
+    if (config.tunnelOrigin !== this.origin) throw fault('RELAY_SERVER_MISMATCH', 409)
+    const { grantId } = config
+    if (!/^[a-f0-9]{16}$/.test(grantId)) throw fault('HOST_NOT_CONFIGURED', 409)
+    this.billingBusy = true
+    try {
+      const { nonce } = await postRelay(this.origin, '/sponsor/api/host/challenge', { grantId }, this.ca)
+      if (typeof nonce !== 'string' || !/^[a-zA-Z0-9_-]{43}$/.test(nonce)) throw fault('INVALID_SERVER_RESPONSE', 502)
+      const proof = Buffer.from(JSON.stringify(['dsh-host-billing-v1', grantId, nonce]))
+      const signature = crypto.sign(null, proof, fs.readFileSync(this.keyFile)).toString('base64url')
+      const result = await postRelay(this.origin, '/sponsor/api/host/access', { grantId, nonce, signature }, this.ca)
+      if (this.config?.grantId !== grantId || this.config?.fingerprint !== config.fingerprint || this.busy) throw fault('RELAY_OPERATION_BUSY', 409)
+      if (!/^R[A-F0-9]{16}$/.test(result?.id) || !/^hr1\.[A-Za-z0-9_-]{43}$/.test(result?.token)) throw fault('INVALID_SERVER_RESPONSE', 502)
+      return { id: result.id, token: result.token }
+    } finally { this.billingBusy = false }
+  }
   async change(action, key, activationId) {
     if (this.busy) throw fault('RELAY_OPERATION_BUSY', 409)
     this.busy = true
@@ -1526,14 +1591,15 @@ for(const stream of [process.stdout,process.stderr]) {
   })
 }
 // BEGIN LOGIN AUTOSTART
-// A per-user Windows login entry. No registration happens until the admin opts in.
+// A per-user login entry. No registration happens until the admin opts in.
 function createLoginAutostart(options) {
   const { home, platform, executable, script, packaged, electron, sourceDir, env, port, host, upstream, run } = options
   // The upstream can change while the gateway stays alive (DSH restarts on a new port),
   // so allow the caller to pass a getter and always persist the current origin.
   const upstreamOrigin = () => String(typeof upstream === 'function' ? upstream() : upstream)
   const dir = path.join(home, '.dsh-remote', 'autostart')
-  const launcher = path.join(dir, 'launch.ps1'), configFile = path.join(dir, 'launch.json')
+  const linux = platform === 'linux'
+  const launcher = path.join(dir, linux ? 'launch.sh' : 'launch.ps1'), configFile = path.join(dir, 'launch.json')
   const name = 'DSHRemoteGateway'
   const quote = value => "'" + String(value).replace(/'/g, "''") + "'"
   const command = `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "${launcher}"`
@@ -1552,21 +1618,92 @@ function createLoginAutostart(options) {
     try { fs.writeFileSync(temp, value, { mode: 0o600 }); fs.renameSync(temp, file) }
     finally { try { fs.unlinkSync(temp) } catch {} }
   }
+  // Install the persistent dependency offline. Never start a second gateway
+  // or stop the current one, and leave the plugin's transient unit alone.
+  const configHome = path.isAbsolute(env.XDG_CONFIG_HOME || '') ? env.XDG_CONFIG_HOME : path.join(home, '.config')
+  const unitDir = path.join(configHome, 'systemd', 'user')
+  const unitName = 'dsh-remote-login.service'
+  const unit = path.join(unitDir, unitName)
+  const wants = path.join(unitDir, 'default.target.wants', unitName)
+  // ':' disables systemd variable substitution. Escape specifiers and C quotes.
+  const unitText = `[Unit]
+Description=DSH Remote login gateway
+
+[Service]
+Type=exec
+UMask=0077
+ExecStart=:/bin/sh ${JSON.stringify(launcher).replaceAll('%', '%%')}
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=default.target
+`
+  const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'"
+  function linuxLauncher(config) {
+    return `#!/bin/sh
+set -eu
+umask 077
+unset NODE_OPTIONS NODE_CHANNEL_FD NODE_CHANNEL_SERIALIZATION_MODE DSH_REMOTE_SUPERVISED DSH_REMOTE_SUPERVISOR_PID
+cd ${shellQuote(dir)}
+${config.env.ELECTRON_RUN_AS_NODE === '1' ? 'export ELECTRON_RUN_AS_NODE=1' : 'unset ELECTRON_RUN_AS_NODE'}
+exec ${[config.executable, ...config.args].map(shellQuote).join(' ')} --login-config
+`
+  }
+  const stat = file => fs.lstatSync(file, { throwIfNoEntry: false })
+  function linuxRegistration() {
+    if (stat(path.dirname(wants))?.isSymbolicLink() || stat(dir)?.isSymbolicLink()) return 'conflict'
+    const service = stat(unit), link = stat(wants)
+    if (service && !service.isFile()) return 'conflict'
+    const content = service && fs.readFileSync(unit, 'utf8')
+    const legacy = content === unitText.replace('StandardError=null\n', 'StandardError=null\nSuccessExitStatus=78\n')
+    if (service && content !== unitText && !legacy) return 'conflict'
+    if (link && (!link.isSymbolicLink() || path.resolve(path.dirname(wants), fs.readlinkSync(wants)) !== unit)) return 'conflict'
+    if (legacy) return link ? 'legacy' : 'legacy-off'
+    return !link ? 'off' : service ? 'on' : 'missing'
+  }
+  function setLinux(enabled) {
+    const state = linuxRegistration()
+    if (state === 'conflict') throw Object.assign(Error('发现其他启动配置'), { code: 'STARTUP_CONFLICT', status: 409 })
+    if (!enabled) {
+      if (state !== 'off' && state !== 'legacy-off') fs.unlinkSync(wants)
+      if (stat(unit)) fs.unlinkSync(unit)
+      return
+    }
+    fs.mkdirSync(path.dirname(wants), { recursive: true })
+    if (state.startsWith('legacy')) atomic(unit, unitText)
+    else if (!stat(unit)) fs.writeFileSync(unit, unitText, { flag: 'wx', mode: 0o600 })
+    if (state === 'off' || state === 'legacy-off') fs.symlinkSync('../' + unitName, wants)
+  }
   async function status() {
-    if (platform !== 'win32') return { supported: false, enabled: false, code: 'WINDOWS_ONLY', scope: 'login' }
-    const registered = await registry('get')
-    if (!registered) return { supported: true, enabled: false, scope: 'login' }
-    if (registered !== command) return { supported: true, enabled: false, code: 'STARTUP_CONFLICT', scope: 'login' }
+    let state
+    if (linux) {
+      if (!(options.systemdAvailable ?? (fs.existsSync('/run/systemd/system') && fs.existsSync('/usr/bin/systemctl'))))
+        return { supported: false, enabled: false, code: 'SYSTEMD_UNAVAILABLE', scope: 'login' }
+      state = linuxRegistration()
+      if (state === 'legacy-off') state = 'off'
+      if (state === 'missing' || state === 'legacy') return { supported: true, enabled: true, code: 'STARTUP_FILES_MISSING', scope: 'login' }
+    } else if (platform === 'win32') {
+      const registered = await registry('get')
+      state = !registered ? 'off' : registered === command ? 'on' : 'conflict'
+    } else return { supported: false, enabled: false, code: 'UNSUPPORTED_PLATFORM', scope: 'login' }
+    if (state === 'off') return { supported: true, enabled: false, scope: 'login' }
+    if (state === 'conflict') return { supported: true, enabled: false, code: 'STARTUP_CONFLICT', scope: 'login' }
     try {
       const config = JSON.parse(fs.readFileSync(configFile, 'utf8'))
+      if (linux) {
+        validateLinuxLogin(config, dir, home, config.args?.length === 1)
+        if (fs.readFileSync(launcher, 'utf8') !== linuxLauncher(config)) throw Error('missing')
+      }
       if (![launcher, config.executable, ...config.args.filter(arg => arg !== '--supervise')].every(file => fs.existsSync(file))) throw Error('missing')
       return { supported: true, enabled: true, scope: 'login', port: Number(config.env.PORT) }
     } catch { return { supported: true, enabled: true, code: 'STARTUP_FILES_MISSING', scope: 'login' } }
   }
   function prepare() {
-    if (command.length > 260 || /["\r\n]/.test(launcher)) throw Object.assign(Error('登录启动路径过长或含不支持的字符'), { code: 'STARTUP_PATH_INVALID' })
+    if (!linux && (command.length > 260 || /["\r\n]/.test(launcher))) throw Object.assign(Error('登录启动路径过长或含不支持的字符'), { code: 'STARTUP_PATH_INVALID' })
     if (!fs.existsSync(executable)) throw Object.assign(Error('网关运行时不存在'), { code: 'STARTUP_RUNTIME_MISSING' })
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    if (linux) fs.chmodSync(dir, 0o700)
     // Keep an independent bundle: pnpm may remove the old plugin during upgrades.
     let previous = null
     try { previous = JSON.parse(fs.readFileSync(configFile, 'utf8')) } catch {}
@@ -1577,6 +1714,9 @@ function createLoginAutostart(options) {
     }
     const fingerprint = digest.digest('hex')
     let bundle = previous?.fingerprint === fingerprint ? previous.bundle : null
+    if (linux && bundle) {
+      try { validateLinuxLogin(previous, dir, home, packaged) } catch { bundle = null }
+    }
     if (!bundle || path.dirname(bundle) !== dir || !fs.existsSync(path.join(bundle, packaged ? 'gateway.exe' : 'gateway.cjs'))
         || (!packaged && !fs.existsSync(path.join(bundle, 'public', 'admin.html')))) {
       bundle = path.join(dir, 'bundle-' + crypto.randomBytes(8).toString('hex'))
@@ -1595,11 +1735,15 @@ function createLoginAutostart(options) {
       if ((key.startsWith('DSH_REMOTE_') || /^(HOME|USERPROFILE|DSH_HOME|TOKEN|TOKEN_FILE|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|http_proxy|https_proxy|all_proxy|no_proxy|UPDATE_CHECK_URL|UPDATE_PROXY)$/.test(key)) && !/^DSH_REMOTE_SUPERVIS/.test(key)) savedEnv[key] = value
     }
     Object.assign(savedEnv, { HOME: home, USERPROFILE: home, PORT: String(port), HOST: host, DSH_UPSTREAM: upstreamOrigin() })
+    if (linux) savedEnv.XDG_CONFIG_HOME = configHome
     if (electron && !packaged) savedEnv.ELECTRON_RUN_AS_NODE = '1'
     const config = { version: 1, fingerprint, bundle, executable: packaged ? path.join(bundle, 'gateway.exe') : executable,
       args: packaged ? ['--supervise'] : [path.join(bundle, 'gateway.cjs'), '--supervise'], env: savedEnv }
     // No credentials or user-controlled shell expressions in the registry command.
-    atomic(launcher, `\ufeff$ErrorActionPreference = 'Stop'\ntry {\n  $c = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'launch.json') -Raw -Encoding UTF8 | ConvertFrom-Json\n  foreach ($p in $c.env.PSObject.Properties) { [Environment]::SetEnvironmentVariable($p.Name, [string]$p.Value, 'Process') }\n  Remove-Item Env:NODE_OPTIONS,Env:NODE_CHANNEL_FD,Env:NODE_CHANNEL_SERIALIZATION_MODE,Env:DSH_REMOTE_SUPERVISED,Env:DSH_REMOTE_SUPERVISOR_PID -ErrorAction SilentlyContinue\n  Set-Location -LiteralPath $PSScriptRoot\n  [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n  $PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'\n  $ErrorActionPreference = 'Continue'\n  & $c.executable @($c.args) *>> (Join-Path $PSScriptRoot 'gateway.log')\n  exit $LASTEXITCODE\n} catch {\n  Add-Content -LiteralPath (Join-Path $PSScriptRoot 'startup-error.log') -Value ((Get-Date -Format o) + ' STARTUP_FAILED')\n  exit 1\n}\n`)
+    if (linux) {
+      validateLinuxLogin(config, dir, home, packaged)
+      atomic(launcher, linuxLauncher(config))
+    } else atomic(launcher, `\ufeff$ErrorActionPreference = 'Stop'\ntry {\n  $c = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'launch.json') -Raw -Encoding UTF8 | ConvertFrom-Json\n  foreach ($p in $c.env.PSObject.Properties) { [Environment]::SetEnvironmentVariable($p.Name, [string]$p.Value, 'Process') }\n  Remove-Item Env:NODE_OPTIONS,Env:NODE_CHANNEL_FD,Env:NODE_CHANNEL_SERIALIZATION_MODE,Env:DSH_REMOTE_SUPERVISED,Env:DSH_REMOTE_SUPERVISOR_PID -ErrorAction SilentlyContinue\n  Set-Location -LiteralPath $PSScriptRoot\n  [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n  $PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'\n  $ErrorActionPreference = 'Continue'\n  & $c.executable @($c.args) *>> (Join-Path $PSScriptRoot 'gateway.log')\n  exit $LASTEXITCODE\n} catch {\n  Add-Content -LiteralPath (Join-Path $PSScriptRoot 'startup-error.log') -Value ((Get-Date -Format o) + ' STARTUP_FAILED')\n  exit 1\n}\n`)
     atomic(configFile, JSON.stringify(config, null, 2) + '\n')
     // Keep the previous bundle for rollback and never delete a running bundle.
     for (const entry of fs.readdirSync(dir)) {
@@ -1624,9 +1768,12 @@ function createLoginAutostart(options) {
     busy = true
     try {
       const before = await status()
-      if (!before.supported) throw Object.assign(Error('当前仅支持 Windows 登录自启'), { code: before.code, status: 409 })
+      if (!before.supported) throw Object.assign(Error('登录自启需要 Windows 或使用 systemd 的 Linux'), { code: before.code, status: 409 })
       if (before.code === 'STARTUP_CONFLICT') throw Object.assign(Error('发现其他启动配置，请先在本机检查'), { code: before.code, status: 409 })
-      if (enabled) { prepare(); await registry('set', command) } else await registry('remove')
+      if (enabled) prepare()
+      if (linux) setLinux(enabled)
+      else if (enabled) await registry('set', command)
+      else await registry('remove')
       const after = await status()
       if (after.enabled !== enabled || after.code) throw Object.assign(Error('登录自启设置校验失败'), { code: 'STARTUP_VERIFY_FAILED' })
       return after
@@ -1634,9 +1781,9 @@ function createLoginAutostart(options) {
   }
   // Refresh only an existing opt-in, e.g. after plugin updates or a port change.
   async function refresh() {
-    if (platform !== 'win32' || busy || !fs.existsSync(configFile)) return
+    if ((!linux && platform !== 'win32') || busy || !fs.existsSync(configFile)) return
     busy = true
-    try { if ((await registry('get')) === command) prepare() } finally { busy = false }
+    try { if (linux ? linuxRegistration() === 'on' : (await registry('get')) === command) prepare() } finally { busy = false }
   }
   return { status, change, refresh }
 }
@@ -1763,7 +1910,16 @@ async function runGatewaySupervisor() {
     finally{try{fs.unlinkSync(temporary)}catch{}}
     if(recovered){console.error('[recovery] reclaimed stale supervisor lease');recordCrash('gateway','lease-recovered',{code:recovered})}
   } catch(error){
-    const conflict=error.code==='EADDRINUSE'||error.code==='SUPERVISOR_ALREADY_RUNNING'
+    let conflict=error.code==='SUPERVISOR_ALREADY_RUNNING'||(!linuxLogin && error.code==='EADDRINUSE')
+    if(linuxLogin && !lock && error.code==='EADDRINUSE'){
+      // An occupied endpoint alone does not identify its owner. Fail closed
+      // on missing, stale or unreadable leases and identity lookup errors.
+      try{
+        const owner=JSON.parse(fs.readFileSync(lease,'utf8'))
+        conflict=await legacyGatewaySupervisorAlive(owner,fs.statSync(lease).mtimeMs)
+      }catch{}
+    }
+    if(linuxLogin && conflict){lock?.close();process.exit(0);return}
     recordCrash('gateway',conflict?'lease-conflict':'lease-failed',{exitCode:78,code:conflict?'SUPERVISOR_ALREADY_RUNNING':CRASH_CODES.has(error.code)?error.code:'INTERNAL_ERROR'})
     console.error(conflict?'[recovery] supervisor already running':'[recovery] cannot acquire supervisor lease ('+(CRASH_CODES.has(error.code)?error.code:'INTERNAL_ERROR')+')')
     lock?.close();process.exit(78);return
@@ -1977,6 +2133,7 @@ const PAIRING_LOG_LIMIT_BYTES = 512 * 1024
 const DSH_CONTROL_DIR = path.join(path.dirname(TOKEN_FILE), 'lifecycle-' + PORT)
 const NOTES_FILE = process.env.DSH_REMOTE_NOTES || path.join(os.homedir(), '.dsh-remote', 'device-notes.json')
 const DEVICE_KEYS_FILE = process.env.DSH_REMOTE_DEVICE_KEYS || path.join(os.homedir(), '.dsh-remote', 'device-keys.json')
+const PAIRING_ID_FILE = path.join(os.homedir(), '.dsh-remote', 'pairing-host-id')
 const HARMONY_PUSH_CONFIG = process.env.DSH_REMOTE_HARMONY_PUSH_CONFIG || ''
 const HARMONY_PUSH_DIR = DEVICE_KEYS_FILE + '.harmony-push'
 const HARMONY_PUSH_REGISTRY = path.join(HARMONY_PUSH_DIR, 'devices.json')
@@ -2102,6 +2259,7 @@ const DSH_CONTROL_SUPPORT = dshControlSupport()
 const VERSION = gatewayVersion()
 const PROTOCOL_VERSION = 1
 const CAPABILITIES = Object.freeze({
+  pairingAddresses: 1,
   wsTicket: 1,
   wsReplayReady: 1,
   streamContinuity: 2,
@@ -2121,6 +2279,7 @@ const CAPABILITIES = Object.freeze({
   compatibilityAdapter: 2,
   diagnostics: 1,
   deviceKeys: 1,
+  pairingSession: 1,
   healthProbes: 1,
   resumableUploads: 2,
 })
@@ -2214,7 +2373,7 @@ const FS_PROTECTED_DIRS = [...new Set([
   path.resolve(DSH_CONTROL_DIR),
   path.resolve(HARMONY_PUSH_DIR),
 ].flatMap(value => [value, fsCanonicalPath(value)]))]
-const FS_PROTECTED_FILES = [...new Set([TOKEN_FILE, DEVICE_KEYS_FILE, NOTES_FILE, WORKBENCH_FILE,
+const FS_PROTECTED_FILES = [...new Set([TOKEN_FILE, DEVICE_KEYS_FILE, PAIRING_ID_FILE, NOTES_FILE, WORKBENCH_FILE,
   HANDOFF_FILE, DSH_UPSTREAM_COOKIE_FILE, DSH_LAUNCH_FILE, HARMONY_PUSH_CONFIG, HARMONY_PUSH_REGISTRY].filter(Boolean)
   .flatMap(value => [path.resolve(String(value)), fsCanonicalPath(String(value))]))]
 
@@ -2352,51 +2511,109 @@ function createLanPairing(options) {
   const active = () => !!secret && clock() < expiresAt && options.deviceMode()
   const status = () => ({ supported: true, enabled: active() && !!socket, expiresAt: active() ? expiresAt : 0,
     port: Number(options.discoveryPort || 8788), error })
+  // An already paired client can find its own host after DHCP changes. This
+  // does not enable public discovery, issue a credential or authenticate HTTP.
+  let listening = null, routesEnabled = false
+  const recent = new Map()
+  const canListen = () => !/^(127\.|localhost$|\[?::1\]?$)/i.test(options.host)
+  function sameSubnet(ip) {
+    if (ip.startsWith('127.')) return options.discoveryHost === '127.0.0.1'
+    const bytes = ip.split('.').map(Number)
+    try {
+      return Object.values(require('node:os').networkInterfaces()).flat().some(nic => {
+        if (nic?.family !== 'IPv4' || nic.internal || !localPeer(nic.address) || !nic.netmask) return false
+        if (options.host !== '0.0.0.0' && options.host !== '::' && options.host !== nic.address) return false
+        const mask = nic.netmask.split('.').map(Number)
+        return mask.some(Boolean) && nic.address.split('.').every((octet, i) => ((Number(octet) ^ bytes[i]) & mask[i]) === 0)
+      })
+    } catch { return false }
+  }
+  function replyRoute(query, peer, candidate) {
+    if (!routesEnabled || typeof query.proof !== 'string' || !/^[a-f0-9]{64}$/.test(query.proof)) return
+    const id = options.hostId()
+    if (!id) return
+    const proof = crypto.createHmac('sha256', id).update('dsh-rediscover-v1\n' + query.nonce).digest()
+    if (!crypto.timingSafeEqual(proof, Buffer.from(query.proof, 'hex'))) return
+    const now = clock()
+    for (const [nonce, item] of recent) {
+      if (now - item.at > 60000) recent.delete(nonce)
+      else if (item.ip === peer.address && now - item.at < 250) return
+    }
+    if (recent.has(query.nonce) || recent.size >= 512 || !sameSubnet(peer.address)) return
+    recent.set(query.nonce, { ip: peer.address, at: now })
+    const reply = Buffer.from(JSON.stringify({ type: 'dsh-remote-route', version: 1, nonce: query.nonce, port: options.port }))
+    candidate.send(reply, peer.port, peer.address, () => {})
+  }
   function close() {
     revision++
     secret = null; expiresAt = 0; challenges.clear(); peers.clear()
     clearTimeout(timer); timer = null
-    if (socket) { try { socket.close() } catch {} socket = null }
+    if (!routesEnabled && socket) { try { socket.close() } catch {} socket = null }
+  }
+  function shutdown() {
+    routesEnabled = false
+    recent.clear()
+    close()
+  }
+  async function listen() {
+    if (socket) return
+    if (listening) return listening
+    const candidate = dgram.createSocket('udp4')
+    listening = new Promise((resolve, reject) => {
+      candidate.once('error', reject)
+      candidate.bind(Number(options.discoveryPort || 8788), options.discoveryHost || '0.0.0.0', () => {
+        candidate.removeListener('error', reject); resolve()
+      })
+    }).then(() => {
+      if (!routesEnabled && !secret) { candidate.close(); return }
+      socket = candidate
+      socket.unref?.()
+      socket.on('error', () => {
+        if (socket !== candidate) return
+        shutdown(); error = 'DISCOVERY_SOCKET_FAILED'
+      })
+      socket.on('message', (message, peer) => {
+        if (socket !== candidate || message.length < 256 || message.length > 512 || !localPeer(peer.address) || !peer.port) return
+        let query
+        try { query = JSON.parse(message.toString('utf8')) } catch { return }
+        if (query?.version !== 1 || typeof query.nonce !== 'string' || !/^[a-f0-9]{32}$/.test(query.nonce)) return
+        if (query.type === 'dsh-remote-rediscover') return replyRoute(query, peer, candidate)
+        if (!active() || query.type !== 'dsh-remote-discover') return
+        const now = clock(), previous = peers.get(peer.address)
+        if (previous && now - previous.at < 500) return
+        if (peers.size >= 128 && !peers.has(peer.address)) return
+        peers.set(peer.address, { at: now, count: previous?.count || 0 })
+        const reply = Buffer.from(JSON.stringify({ type: 'dsh-remote-host', version: 1, nonce: query.nonce,
+          instanceId, name: String(options.name || 'DSH Remote').slice(0, 40), port: options.port }))
+        if (reply.length <= message.length) candidate.send(reply, peer.port, peer.address, () => {})
+      })
+    }).catch(() => {
+      try { candidate.close() } catch {}
+      error = 'DISCOVERY_PORT_UNAVAILABLE'
+      fail(503, error)
+    }).finally(() => { listening = null })
+    return listening
+  }
+  async function enableRoutes() {
+    if (!canListen() || !options.hostId?.()) return false
+    routesEnabled = true
+    await listen()
+    return !!socket
   }
   async function open() {
     close(); error = ''
     const openingRevision = revision
     if (!options.deviceMode()) fail(409, 'DEVICE_KEYS_REQUIRED')
-    if (options.host === '127.0.0.1' || options.host === '::1') fail(409, 'LAN_LISTENER_REQUIRED')
+    if (!canListen()) fail(409, 'LAN_LISTENER_REQUIRED')
     const code = crypto.randomBytes(10).toString('hex').toUpperCase()
     secret = crypto.createHash('sha256').update(code).digest(); failures = 0
     expiresAt = clock() + 10 * 60 * 1000
-    const candidate = dgram.createSocket('udp4')
-    try {
-      await new Promise((resolve, reject) => {
-        candidate.once('error', reject)
-        candidate.bind(Number(options.discoveryPort || 8788), options.discoveryHost || '0.0.0.0', () => {
-          candidate.removeListener('error', reject); resolve()
-        })
-      })
-    } catch {
-      try { candidate.close() } catch {}
-      if (revision === openingRevision) { close(); error = 'DISCOVERY_PORT_UNAVAILABLE' }
-      fail(503, 'DISCOVERY_PORT_UNAVAILABLE')
+    try { await listen() } catch (err) {
+      if (revision === openingRevision) close()
+      throw err
     }
-    if (revision !== openingRevision) { try { candidate.close() } catch {} fail(409, 'PAIRING_CLOSED') }
-    socket = candidate
-    socket.on('error', () => { close(); error = 'DISCOVERY_SOCKET_FAILED' })
-    socket.on('message', (message, peer) => {
-      if (!active() || !localPeer(peer.address) || message.length < 256 || message.length > 512) return
-      let query
-      try { query = JSON.parse(message.toString('utf8')) } catch { return }
-      if (query?.type !== 'dsh-remote-discover' || query.version !== 1 || !/^[a-f0-9]{32}$/.test(query.nonce)) return
-      const now = clock(), previous = peers.get(peer.address)
-      if (previous && now - previous.at < 500) return
-      if (peers.size >= 128 && !peers.has(peer.address)) return
-      peers.set(peer.address, { at: now, count: previous?.count || 0 })
-      const reply = Buffer.from(JSON.stringify({ type: 'dsh-remote-host', version: 1, nonce: query.nonce,
-        instanceId, name: String(options.name || 'DSH Remote').slice(0, 40), port: options.port }))
-      if (reply.length <= message.length) candidate.send(reply, peer.port, peer.address, () => {})
-    })
+    if (revision !== openingRevision || !socket) fail(409, 'PAIRING_CLOSED')
     timer = setTimeout(close, 10 * 60 * 1000); timer.unref?.()
-    socket.unref?.()
     return { ...status(), code: code.match(/.{4}/g).join('-') }
   }
   const proof = (role, transcript) => crypto.createHmac('sha256', secret).update(role + '\n' + transcript).digest('hex')
@@ -2442,12 +2659,13 @@ function createLanPairing(options) {
     const key = crypto.createHmac('sha256', secret).update('key\n' + challenge.transcript + '\n').update(challenge.shared).digest()
     const iv = crypto.randomBytes(12), cipher = crypto.createCipheriv('aes-256-gcm', key, iv)
     cipher.setAAD(Buffer.from(challenge.transcript))
-    const ciphertext = Buffer.concat([cipher.update(JSON.stringify({ token: entry.token, deviceId: entry.id })), cipher.final()])
+    const hostId = options.hostId?.() || undefined
+    const ciphertext = Buffer.concat([cipher.update(JSON.stringify({ token: entry.token, deviceId: entry.id, hostId })), cipher.final()])
     const result = { iv: iv.toString('base64'), ciphertext: ciphertext.toString('base64'), tag: cipher.getAuthTag().toString('base64') }
     close() // Successful pairing closes discovery and the one-time code.
     return result
   }
-  return { open, close, status, pair, localPeer }
+  return { open, close, status, pair, localPeer, enableRoutes, shutdown }
 }
 
 // END EMBEDDED LAN PAIRING
@@ -2772,13 +2990,32 @@ function scheduleDeviceKeysSave() {
   deviceKeysSaveTimer.unref?.()
 }
 
-function createDeviceKey(note = '', hostStateReadOnly = false) {
+// Reserve a token in memory while the desktop is displaying a QR. Merely
+// opening the panel or redrawing it must not create permanent device keys.
+const pairingReservations = new Map()
+function pendingPairKeys() {
+  const now = Date.now()
+  for (const [session, entry] of pairingReservations) {
+    if (entry.until <= now || !deviceKeyState.enabled) pairingReservations.delete(session)
+  }
+  return [...pairingReservations.values()]
+}
+function claimPairKey(token) {
+  if (!token || !pairingReservations.size || deviceKeyState.keys.length >= 100) return null
+  const entry = pendingPairKeys().find(item => safeTokenEqual(token, item.token))
+  if (!entry) return null
+  const record = createDeviceKey('新手机', false, entry)
+  if (record) pairingReservations.delete(entry.session)
+  return record
+}
+
+function createDeviceKey(note = '', hostStateReadOnly = false, reserved = null) {
   const now = Date.now()
   const record = {
-    id: crypto.randomUUID?.() || crypto.randomBytes(16).toString('hex'),
+    id: reserved?.id || crypto.randomUUID?.() || crypto.randomBytes(16).toString('hex'),
     note: String(note || '').trim().slice(0, 40) || '新设备',
     hostStateReadOnly,
-    token: newAccessToken(),
+    token: reserved?.token || newAccessToken(),
     createdAt: now,
     updatedAt: now,
     lastUsedAt: 0,
@@ -2798,7 +3035,7 @@ function deviceKeyViews() {
 }
 
 const lanPairing = createLanPairing({
-  host: HOST, port: PORT, name: os.hostname(),
+  host: HOST, port: PORT, name: os.hostname(), hostId: pairingHostIdentity,
   discoveryPort: Number(process.env.DSH_REMOTE_DISCOVERY_PORT) || 8788,
   deviceMode: () => deviceKeyState.enabled,
   issueDevice: () => deviceKeyState.enabled && deviceKeyState.keys.length < 100 ? createDeviceKey('局域网配对设备') : null,
@@ -2871,7 +3108,7 @@ function authorized(req, url, options = {}) {
     return true
   }
   if (deviceKeyState.enabled) {
-    const record = findDeviceKeyByToken(presented)
+    const record = findDeviceKeyByToken(presented) || claimPairKey(presented)
     if (record) {
       req.dshRemoteAuth = { type: 'device', id: record.id, hostStateReadOnly: record.hostStateReadOnly }
       rememberDeviceKeyUse(record, req)
@@ -2969,6 +3206,7 @@ function mergeDeviceRecords(target, legacy) {
   target.requests += legacy.requests || 0
   target.authFailures += legacy.authFailures || 0
   target.credentialId ||= legacy.credentialId || ''
+  target.model ||= legacy.model || ''
   if (!target.ua || (legacy.ua && legacy.ua.length > target.ua.length)) target.ua = legacy.ua
   for (const channel of new Set([...Object.keys(legacy.channelCounts || {}), ...Object.keys(target.channelCounts || {})])) {
     target.channelCounts[channel] = (target.channelCounts[channel] || 0) + (legacy.channelCounts?.[channel] || 0)
@@ -3041,12 +3279,30 @@ function touchDevice(req, extra = {}) {
   if (extra.failedAuth) d.authFailures++
   if (req.dshRemoteAuth?.type === 'device') d.credentialId = req.dshRemoteAuth.id
   const marked = req.headers['x-dsh-remote-client']
-  if (marked) d.kind = marked
+  if (!extra.failedAuth && ['app', 'web', 'admin'].includes(marked)) d.kind = marked
   const ua = requestUa
   if (ua && ua.length > d.ua.length) d.ua = ua
   return d
 }
 
+// Gateway-only metadata on an authenticated RPC envelope. Never pass it through
+// to DSH or use it for identifying/authorizing a device.
+function consumeDeviceModel(req, body, raw) {
+  if (body?.method !== 'host.describe' || (!Object.hasOwn(body, 'deviceModel') && !Object.hasOwn(body, 'pairSession'))) return raw
+  const d = req.dshRemoteDevice
+  if (d?.clientId && ['app', 'web'].includes(req.headers['x-dsh-remote-client']) &&
+      typeof body.pairSession === 'string' && /^[a-f0-9]{32}$/.test(body.pairSession)) {
+    d.pairSession = body.pairSession
+    d.pairSeen = Date.now()
+  }
+  delete body.pairSession
+  if (d?.clientId && req.headers['x-dsh-remote-client'] === 'app' && typeof body.deviceModel === 'string') {
+    const model = body.deviceModel.slice(0, 64).replace(/[^\p{L}\p{M}\p{N} ._+()/-]/gu, '').replace(/ +/g, ' ').trim()
+    if (model) d.model = model
+  }
+  delete body.deviceModel
+  return JSON.stringify(body)
+}
 function deviceViews() {
   return [...devices.values()]
     .map(d => ({
@@ -3054,7 +3310,9 @@ function deviceViews() {
       id: d.id,
       clientId: d.clientId || '',
       credentialId: d.credentialId || '',
-      note: deviceNotes[d.ip] || '',
+      note: (d.clientId && deviceNotes['client:' + d.clientId]) || deviceNotes[d.ip] || '',
+      model: d.model || '',
+      ...(d.pairSeen && Date.now() - d.pairSeen < 120000 ? { pairSession: d.pairSession } : {}),
       kind: d.kind,
       ua: d.ua,
       firstSeen: d.firstSeen,
@@ -3236,9 +3494,13 @@ function httpGetJson(url, cb) {
   request(undefined)
 }
 
+let checkingUpdates
 function checkForUpdates(verbose) {
-  httpGetJson(UPDATE_CHECK_URL, (err, data) => {
+  if (checkingUpdates) return checkingUpdates
+  checkingUpdates = new Promise(resolve => httpGetJson(UPDATE_CHECK_URL, (err, data) => {
     latestState.checkedAt = Date.now()
+    resolve()
+    if (!err && !/^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/i.test(data?.tag_name || data?.name || '')) err = Error('版本信息无效')
     if (err) {
       latestState.error = err.message || String(err)
       if (verbose) console.log('  检查更新失败(可忽略): ' + latestState.error)
@@ -3255,7 +3517,20 @@ function checkForUpdates(verbose) {
     } else if (verbose) {
       console.log(`  已是最新版本 v${VERSION}`)
     }
-  })
+  })).finally(() => { checkingUpdates = null })
+  return checkingUpdates
+}
+function updateView() {
+  return { ...latestState, newer: !!(latestState.version && cmpVersion(latestState.version, VERSION) > 0) }
+}
+function pairingRelayView() {
+  const relay = relayHost.status()
+  if (!relay.configured || !relay.enabled || relay.phase === 'expired') return null
+  try {
+    const url = new URL(relay.publicUrl)
+    if (url.protocol === 'https:' && url.href === url.origin + '/') return { publicUrl: url.origin, encrypted: !!relay.e2ee?.enabled }
+  } catch {}
+  return null
 }
 
 // ---------- CORS ----------
@@ -6456,7 +6731,7 @@ function feedbackDiagnosticSummary(client, gateway, crashes) {
   return JSON.stringify(summary)
 }
 
-function serveFeedback(req, res, url) {
+function serveFeedback(req, res, url, admin = false) {
   cors(res)
   if (req.method === 'OPTIONS') {
     res.writeHead(204)
@@ -6468,7 +6743,7 @@ function serveFeedback(req, res, url) {
     res.end(JSON.stringify({ error: 'method not allowed' }))
     return
   }
-  if (!authorized(req, url)) {
+  if (!(admin ? adminAuthorized(req, url) : authorized(req, url))) {
     authFailures++
     touchDevice(req, { failedAuth: true })
     res.writeHead(401, { 'content-type': 'application/json; charset=utf-8' })
@@ -6739,6 +7014,24 @@ function gatewayRuntimeIdentity() {
 
 async function serveAdminApi(req, res, url) {
   const sub = url.pathname.slice('/admin/api'.length) || '/'
+  if (sub === '/feedback') return serveFeedback(req, res, url, true)
+  // The admin token deliberately cannot authenticate on /stats/* in
+  // dedicated-key mode. Keep that isolation and expose only daily totals.
+  if (sub === '/usage') {
+    const reply = (status, body) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)) }
+    if (!adminAuthorized(req, url)) return reply(401, { error: 'unauthorized' })
+    if (req.method !== 'GET') return reply(405, { error: 'invalid-method' })
+    if (!statsStore) return reply(503, { error: 'stats-unavailable' })
+    const days = statsStore.summary(7).map(({ date, total }) => ({ date, total }))
+    return reply(200, { ok: true, days })
+  }
+  if (sub === '/updates') {
+    const reply = (status, body) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)) }
+    if (!adminAuthorized(req, url)) return reply(401, { error: 'unauthorized' })
+    if (!['GET', 'POST'].includes(req.method)) return reply(405, { error: 'invalid-method' })
+    if (req.method === 'POST' && Date.now() - latestState.checkedAt > 15000) await checkForUpdates(false)
+    return reply(200, { ok: true, version: VERSION, latest: updateView() })
+  }
   if (sub === '/lan') {
     const reply = (status, body) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)) }
     if (!adminAuthorized(req, url)) return reply(401, { error: 'unauthorized' })
@@ -6798,6 +7091,8 @@ async function serveAdminApi(req, res, url) {
         gatewayRuntime: gatewayRuntimeIdentity(),
         hostname: os.hostname(),
         lanIPs: lanAddresses(),
+        pairingHostId: pairingHostIdentity(),
+        pairingRelay: pairingRelayView(),
         startedAt: STARTED_AT,
         uptimeSec: Math.round((Date.now() - STARTED_AT) / 1000),
         host: HOST,
@@ -6806,14 +7101,7 @@ async function serveAdminApi(req, res, url) {
         capabilities: { ...CAPABILITIES, dshLifecycle: control.supported ? 2 : 0 },
         dshControl: control,
         upstream: { url: UPSTREAM.origin, reachable },
-        latest: {
-          version: latestState.version,
-          tag: latestState.tag,
-          url: latestState.url,
-          checkedAt: latestState.checkedAt,
-          error: latestState.error,
-          newer: !!(latestState.version && cmpVersion(latestState.version, VERSION) > 0)
-        },
+        latest: updateView(),
         token: TOKEN,
         tokenFromEnv: TOKEN_FROM_ENV,
         tokenMasked: TOKEN.slice(0, 4) + '…' + TOKEN.slice(-4),
@@ -6864,9 +7152,26 @@ async function serveAdminApi(req, res, url) {
         }
         pruneHarmonyPushRegistrations()
         wsTickets.clear()
+        pairingReservations.clear()
         lanPairing.close()
         const disconnected = kickRemoteClients()
         return send(200, { ok: true, disconnected, deviceKeys: deviceKeysPayload() })
+      }
+      if (sub === '/device-keys/reserve') {
+        const { session } = payload
+        if (typeof session !== 'string' || !/^[a-f0-9]{32}$/.test(session)) return send(400, { error: 'bad-request' })
+        if (!deviceKeyState.enabled) return send(409, { error: 'device-keys-required' })
+        pendingPairKeys()
+        let entry = pairingReservations.get(session)
+        if (!entry) {
+          if (payload.id) return send(409, { error: 'pairing-expired' })
+          if (pairingReservations.size >= 12 || deviceKeyState.keys.length >= 100)
+            return send(409, { error: 'too-many-device-keys' })
+          entry = { id: crypto.randomUUID(), token: newAccessToken(), session, until: Date.now() + 120000 }
+          pairingReservations.set(session, entry)
+        }
+        if (payload.id && entry.id !== payload.id) return send(409, { error: 'pairing-changed' })
+        return send(200, { ok: true, entry: { id: entry.id, token: entry.token, remaining: entry.until - Date.now() } })
       }
       if (sub === '/device-keys/create') {
         if (deviceKeyState.keys.length >= 100) return send(409, { error: 'too-many-device-keys', detail: '设备密钥数量已达到上限' })
@@ -6995,11 +7300,14 @@ async function serveAdminApi(req, res, url) {
     }
     withRequestBody(req, res, 4096, body => {
       try {
-        const { ip, name } = JSON.parse(body || '{}')
+        const { ip, name, id } = JSON.parse(body || '{}')
         if (typeof ip !== 'string' || typeof name !== 'string') throw new Error('bad')
+        const device = id && devices.get(id)
+        if (id && device?.ip !== ip) throw new Error('device changed')
+        const key = device?.clientId ? 'client:' + device.clientId : ip
         const note = name.trim().slice(0, 40)
-        if (note) deviceNotes[ip] = note
-        else delete deviceNotes[ip]
+        if (note) deviceNotes[key] = note
+        else delete deviceNotes[key]
         saveNotes(deviceNotes)
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
         res.end(JSON.stringify({ ok: true }))
@@ -7115,6 +7423,15 @@ async function serveRelaySettings(req, res, url) {
     let value
     try { value = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return reply(400, { error: 'INVALID_JSON' }) }
     if (!value || typeof value !== 'object' || Array.isArray(value)) return reply(400, { error: 'INVALID_RELAY_ACTION' })
+    if (value.action === 'host-billing') {
+      // The temporary session can pay for this service only. Keep it out of
+      // relay status, pairing data, logs and query-token requests.
+      if (Object.keys(value).length !== 1 || !/^Bearer\s+/i.test(req.headers.authorization || '') ||
+          req.dshRemoteAuth?.hostStateReadOnly) return reply(403, { error: 'RELAY_ADMIN_REQUIRED' })
+      const session = await relayHost.billingAccess()
+      if (!controlAuthorized(req, url) || req.dshRemoteAuth?.hostStateReadOnly) return reply(403, { error: 'RELAY_ADMIN_REQUIRED' })
+      return reply(200, session)
+    }
     if (['activate-file', 'approve-activation', 'reject-activation'].includes(value.action)) {
       const result = await changeRelayActivation(req, canManage, value)
       return reply(200, { ...result, canManage, canManageDevices: canManage && localRelayManagement(req), canPairLocally: true })
@@ -7125,8 +7442,22 @@ async function serveRelaySettings(req, res, url) {
     return reply(200, { ...result, canManage: true })
   } catch (error) {
     const known = new Set(['INVALID_AUTHORIZATION', 'HOST_ALREADY_BOUND', 'REGISTRY_BUSY', 'TRY_LATER', 'ENROLLMENT_CONNECTION_FAILED', 'ENROLLMENT_REJECTED', 'RELAY_OPERATION_BUSY', 'HOST_NOT_CONFIGURED', 'INVALID_RELAY_ACTION', 'RELAY_SERVER_MISMATCH', 'INVALID_SERVER_RESPONSE', 'HOST_ALREADY_CONFIGURED', 'LEGACY_RELAY_UNAVAILABLE', 'LOCAL_PAIRING_REQUIRED', 'INVALID_ACTIVATION_FILE', 'ACTIVATION_FILE_EXPIRED', 'RELAY_ACTIVATION_PENDING', 'RELAY_ACTIVATION_NOT_PENDING', 'RELAY_ADMIN_REQUIRED'])
+    for (const code of ['HOST_BILLING_UNAVAILABLE', 'HOST_APPLICATION_UNAVAILABLE', 'HOST_PROOF_INVALID']) known.add(code)
     return reply(error.status || 503, { error: known.has(error.code) ? error.code : 'RELAY_OPERATION_FAILED' })
   }
+}
+
+// A preview must stay on the directly connected interface. A private Host alone
+// cannot qualify a forwarded, brokered or public socket.
+function directCuaPreview(req) {
+  if (!localRelayPairing(req) || req.headers.via || req.headers['x-forwarded-proto']) return false
+  try {
+    const host = new URL('http://' + req.headers.host).hostname.replace(/^\[|\]$/g, '')
+    const local = String(req.socket.localAddress || '').replace(/^::ffff:/, '')
+    const peer = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '')
+    const loop = ip => ip === '::1' || ip === '127.0.0.1'
+    return (host === local || (host === 'localhost' && loop(local))) && loop(peer) === loop(local)
+  } catch { return false }
 }
 
 function localRelayPairing(req) {
@@ -8811,9 +9142,10 @@ async function serveOperations(req, res, url) {
 }
 
 async function proxyLegacyRpcWithModernFallback(req, res, url) {
-  const raw = await readApiRequest(req)
+  let raw = await readApiRequest(req)
   let body
   try { body = JSON.parse(raw || '{}') } catch { body = null }
+  raw = consumeDeviceModel(req, body, raw)
   if (decodeURIComponent(url.pathname) === '/api/session.attachment' && body?.method !== 'session.attachment') {
     cors(res)
     return sendHttpBody(res, 400, { 'content-type': 'application/json' }, JSON.stringify({ error: 'bad-request' }))
@@ -8881,6 +9213,7 @@ async function proxyModernApi(req, res, url) {
   try {
     raw = await readApiRequest(req)
     const body = JSON.parse(raw || '{}')
+    raw = consumeDeviceModel(req, body, raw)
     cors(res)
     if (url.pathname === '/api/respond') {
       const eventId = body.rpcId
@@ -9022,6 +9355,11 @@ async function proxyLegacyApi(req, res, url) {
     if (!connectionHeaders.includes(key)) headers[k] = v
   }
   headers.host = UPSTREAM.host
+  if (url.pathname === '/remote/api/cua-snapshot') {
+    headers['x-dsh-remote-client'] = directCuaPreview(req) ? 'cua-shot-local' : 'cua-shot-public'
+    for (const key of ['forwarded','x-forwarded-for','x-forwarded-host','x-real-ip']) delete headers[key]
+  }
+  if (url.pathname === '/remote/api/cua-preview' && directCuaPreview(req)) headers['x-dsh-remote-client'] = 'cua-direct'
   Object.assign(headers, dshUpstreamHeaders())
   // /remote/* 由 DSH 插件端点处理；插件侧用网关自身 token 鉴权。
   if (url.pathname.startsWith('/remote/')) headers.authorization = 'Bearer ' + TOKEN
@@ -9089,6 +9427,8 @@ function proxyApi(req, res, url) {
     || (url.pathname === '/remote/api/insights/cost' && req.method === 'GET')
     || (url.pathname === '/remote/api/insights/peak-reminders' && req.method === 'GET')
     || (url.pathname === '/remote/api/teams' && req.method === 'GET')
+    || (url.pathname === '/remote/api/cua-snapshot' && req.method === 'POST')
+    || (url.pathname === '/remote/api/cua-preview' && req.method === 'GET')
     || (url.pathname === '/remote/api/task-board' && req.method === 'GET')
     || (url.pathname === '/remote/api/approval-summary' && req.method === 'POST')
     || (url.pathname === '/remote/api/doctor/target' && req.method === 'GET')
@@ -9096,13 +9436,23 @@ function proxyApi(req, res, url) {
     || /^\/remote\/api\/plugins\/(state|details|readme|market(?:\/indexes)?|operations|preflight|recover)$/.test(url.pathname)
   const remoteAdminPath = url.pathname.startsWith('/remote/') && !remoteClientPath
   const ok = remoteAdminPath ? adminAuthorized(req, url) : remoteClientPath ? controlAuthorized(req, url) : authorized(req, url)
-  touchDevice(req, ok ? {} : { failedAuth: true })
+  const device = touchDevice(req, ok ? {} : { failedAuth: true })
+  if (ok) req.dshRemoteDevice = device
   if (!ok) {
     authFailures++
     cors(res)
     res.writeHead(401, { 'content-type': 'application/json; charset=utf-8' })
     res.end(JSON.stringify({ error: 'unauthorized' }))
     return
+  }
+  if (url.pathname === '/remote/api/cua-snapshot' && (req.method !== 'POST' || req.dshRemoteAuth?.hostStateReadOnly ||
+      url.searchParams.size !== 1 || !url.searchParams.get('sessionId') || url.searchParams.get('sessionId').length > 256)) {
+    cors(res)
+    return sendHttpBody(res, 403, {'content-type':'application/json','cache-control':'no-store'}, JSON.stringify({error:'snapshot-only'}))
+  }
+  if (url.pathname === '/remote/api/cua-preview' && (!directCuaPreview(req) || req.dshRemoteAuth?.hostStateReadOnly || req.method !== 'GET')) {
+    cors(res)
+    return sendHttpBody(res, 403, { 'content-type': 'application/json', 'cache-control': 'no-store' }, JSON.stringify({ error: 'direct-only' }))
   }
   if (url.pathname === '/api/host-state-access' && req.method === 'GET') {
     cors(res)
@@ -9405,7 +9755,58 @@ async function dshControlDescription(force = false) {
   return controlDescriptionState || { ...DSH_CONTROL_SUPPORT, canRestart: false, checking: true }
 }
 
+// An opaque installation ID, independent of the NIC and master credential.
+let pairingId = ''
+function pairingHostIdentity() {
+  if (pairingId) return pairingId
+  try {
+    fs.mkdirSync(path.dirname(PAIRING_ID_FILE), { recursive: true })
+    if (!fs.existsSync(PAIRING_ID_FILE)) {
+      try { fs.writeFileSync(PAIRING_ID_FILE, crypto.randomBytes(16).toString('hex'), { flag: 'wx', mode: 0o600 }) }
+      catch (err) { if (err.code !== 'EEXIST') throw err }
+    }
+    const id = fs.readFileSync(PAIRING_ID_FILE, 'utf8').trim()
+    if (/^[a-f0-9]{32}$/.test(id)) pairingId = id
+  } catch { /* Read-only hosts still support static pairing. */ }
+  return pairingId
+}
+
+// The old DHCP lease may now point to a different computer. Do not require
+// the phone to send its bearer token while verifying a candidate address.
+const pairingNonces = new Set()
+function servePairingAddresses(req, res) {
+  cors(res)
+  res.setHeader('cache-control', 'no-store')
+  const reply = (status, body) => {
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify(body))
+  }
+  if (req.headers.origin && !res.getHeader('access-control-allow-origin')) return reply(403, { error: 'ORIGIN_DENIED' })
+  if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return }
+  if (req.method !== 'GET') return reply(405, { error: 'GET_REQUIRED' })
+  const match = /^DSH-Addresses ([a-f0-9]{32})\.([a-f0-9]{64})$/.exec(req.headers.authorization || '')
+  if (!match) return reply(401, { error: 'UNAUTHORIZED' })
+  const [, nonce, proof] = match
+  const sign = (key, message) => crypto.createHmac('sha256', key).update(JSON.stringify(message)).digest('hex')
+  // A valid address proof only identifies the host. Commit an independent
+  // key on the first authenticated connection, never on a discovery probe.
+  const credentials = deviceKeyState.enabled ? [...deviceKeyState.keys, ...pendingPairKeys()].map(entry => entry.token) : [TOKEN]
+  const key = credentials.find(value => safeTokenEqual(proof, sign(value, ['dsh-addresses-v1', 'request', nonce])))
+  if (!key || pairingNonces.has(nonce)) return reply(401, { error: 'UNAUTHORIZED' })
+  pairingNonces.add(nonce)
+  if (pairingNonces.size > 2048) pairingNonces.delete(pairingNonces.values().next().value)
+  const hostId = pairingHostIdentity()
+  if (!hostId) return reply(503, { error: 'HOST_ID_UNAVAILABLE' })
+  const addresses = lanAddresses().filter(ip => net.isIPv4(ip) && !/^(?:127|0)\./.test(ip)).slice(0, 64)
+  const name = os.hostname().split('.')[0]
+  const localName = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(name) ? name.toLowerCase() + '.local' : ''
+  const peer = relayHost.isRelayRequest(req) ? '' : String(req.socket.localAddress || '').replace(/^::ffff:/, '')
+  const result = [hostId, PORT, addresses, localName, peer]
+  return reply(200, { result, proof: sign(key, ['dsh-addresses-v1', 'reply', nonce, result]) })
+}
+
 async function serveHealth(req, res, url) {
+  if (url.searchParams.get('probe') === 'addresses') return servePairingAddresses(req, res)
   restoreMissingTokenFile()
   const eventHealth = Object.fromEntries(Object.entries(eventCollectorState).map(([kind, state]) => [kind, {
     connected: state.connected,
@@ -9934,6 +10335,10 @@ server.on('clientError', (err, socket) => {
 })
 
 server.listen(PORT, HOST, () => {
+  // No host advertisement without a pairing window. An occupied UDP port
+  // must never prevent normal LAN or relay connections.
+  if (process.env.DSH_REMOTE_REDISCOVERY !== '0') void lanPairing.enableRoutes().catch(() => {})
+  server.once('close', () => lanPairing.shutdown())
   restoreDshControl()
   relayHost.startSaved()
   void loginAutostart.refresh().catch(() => { console.error('[autostart] refresh failed; reopen login startup settings') })

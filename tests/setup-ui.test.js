@@ -26,6 +26,8 @@ class Element {
   set innerHTML(value) { this.replaceChildren(); this.html = value }
   setAttribute(key, value) { this.attrs[key] = value }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn) }
+  get visible() { return !this.hidden && (!this.parent || this.parent.visible) }
+  focus() { this.focused = true }
   click() { if (!this.disabled) return Promise.all((this.listeners.click || []).map(fn => fn())) }
   get options() { return this.children }
   get value() { return this._value || (this.tagName === 'select' ? this.children[0]?.value || '' : '') }
@@ -75,13 +77,17 @@ test('下载码不含凭据，连接码由用户主动显示，并随地址和�
   await h.find('button', '用手机扫码下载').click()
   assert.equal(h.codes.at(-1), 'http://192.168.1.8:8787/dsh-remote.apk')
   assert.doesNotMatch(h.codes.at(-1), /token/)
-  await h.find('button', '显示连接二维码').click()
+  const select = h.all().find(el => el.tagName === 'select')
+  assert.equal(select.attrs['aria-label'], '仅用于下载安装包的地址')
+  select.value = 'http://100.64.1.8:8787'
+  select.listeners.change[0]()
+  assert.equal(h.codes.at(-1), select.value + '/dsh-remote.apk')
+  await h.find('button', '已有 App，显示连接二维码').click()
+  assert.equal(select.visible, false)
+  assert.equal(h.all().filter(el => el.className === 'setup-qr' && el.visible).length, 1)
   const pair = new URL(h.codes.at(-1))
   assert.equal(pair.protocol, 'dshremote:'); assert.equal(pair.searchParams.get('token'), 'private-token')
   assert.deepEqual(pair.searchParams.getAll('server'), ['http://192.168.1.8:8787', 'http://100.64.1.8:8787'])
-  const select = h.all().find(el => el.tagName === 'select'); select.value = 'http://100.64.1.8:8787'
-  select.listeners.change[0]()
-  assert.deepEqual(new URL(h.codes.at(-1)).searchParams.getAll('server'), [select.value, 'http://192.168.1.8:8787'])
   h.setup.update({ ...healthy, token: 'rotated' })
   assert.equal(new URL(h.codes.at(-1)).searchParams.get('token'), 'rotated')
   const generated = h.codes.length
@@ -146,23 +152,31 @@ test('分步引导保留手动步骤，继续配对不伪造连接结果，离�
   const h=harness();h.setup.update(healthy);await flush()
   const steps=h.all().filter(el=>el.tagName==='li')
   assert.deepEqual(steps.map(el=>el.hidden),[true,false,true])
-  await h.find('button','我已安装，继续配对').click()
+  await h.find('button','已有 App，显示连接二维码').click()
   assert.deepEqual(steps.map(el=>el.hidden),[true,true,false])
+  assert.equal(h.find('button','隐藏连接二维码').focused, true)
+  assert.equal(h.codes.length, 1)
   h.setup.update(healthy)
   assert.deepEqual(steps.map(el=>el.hidden),[true,true,false])
   assert.match(h.root.textContent,/等待手机连接/)
+  await h.find('button','返回下载').click()
+  h.setup.show(2)
+  assert.ok(h.all().filter(el=>el.className==='setup-qr').every(el=>el.hidden))
   await h.find('button','显示连接二维码').click()
   h.setup.conceal()
   assert.ok(h.all().filter(el=>el.className==='setup-qr').every(el=>el.hidden))
 })
 
-test('快捷配对导入所有已启用地址，链路本地排后，切换首选和地址变更时重建连接码', async () => {
+test('快捷配对导入所有已启用地址，链路本地排后，下载和网页地址不改变配对', async () => {
   const h = harness(), saved = new Map()
   h.window.localStorage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) }
   const state = { ...healthy, hostname: 'pc', token: 'fixture+&=', lanIPs: [
     '169.254.1.2', '172.31.1.1', '192.168.1.20', '192.168.1.84', '192.168.1.20', '127.0.0.1', '0.0.0.0'
   ] }
   h.setup.update(state); await flush()
+  h.setup.show(2)
+  assert.equal(h.find('button', '显示连接二维码').focused, true)
+  assert.equal(h.find('strong', '一次配对 · 已启用 4 个地址').visible, true)
   await h.find('button', '显示连接二维码').click()
   const servers = () => new URL(h.codes.at(-1)).searchParams.getAll('server')
   const addresses = ['172.31.1.1', '192.168.1.20', '192.168.1.84', '169.254.1.2'].map(ip => 'http://' + ip + ':8787')
@@ -171,8 +185,15 @@ test('快捷配对导入所有已启用地址，链路本地排后，切换首�
   assert.deepEqual(new URL(h.codes.at(-1)).searchParams.getAll('token'), [state.token])
   assert.ok(!h.root.textContent.includes(state.token))
   const select = h.all().find(el => el.tagName === 'select')
+  assert.equal(select.visible, false)
+  await h.find('button', '先用手机版网页').click()
+  assert.equal(select.visible, true)
+  assert.equal(select.attrs['aria-label'], '仅用于打开网页版的地址')
   select.value = addresses[2]; select.listeners.change[0]()
-  assert.deepEqual(servers(), [addresses[2], addresses[0], addresses[1], addresses[3]])
+  assert.equal(h.codes.at(-1), addresses[2] + '/')
+  await h.find('button', '显示连接二维码').click()
+  assert.equal(select.visible, false)
+  assert.deepEqual(servers(), addresses)
   h.window.DshSetup.saveManualHostIPs(state, ['home.test'])
   h.window.DshSetup.saveEnabledHostIPs(state, ['192.168.1.84', 'home.test'])
   h.setup.update(state)
@@ -189,6 +210,7 @@ test('快捷配对导入所有已启用地址，链路本地排后，切换首�
 test('只有链路本地地址也能连接，发现常规地址后更新默认值并保留备用地址', async () => {
   const h = harness()
   h.setup.update({ ...healthy, lanIPs: ['169.254.1.2'] }); await flush()
+  h.setup.show(2)
   await h.find('button', '显示连接二维码').click()
   assert.deepEqual(new URL(h.codes.at(-1)).searchParams.getAll('server'), ['http://169.254.1.2:8787'])
   h.setup.update({ ...healthy, lanIPs: ['169.254.1.2', '10.1.2.3'] })
@@ -200,8 +222,10 @@ test('快捷连接码用随包编码器生成后，扫码可还原四个地址�
   const h = harness()
   const qr = require('../public/qrcode.min.js')(0, 'M')
   h.window.qrcode = () => qr
-  h.setup.update({ ...healthy, token: 'test+encoded/&=', lanIPs: ['169.254.1.2', '172.31.1.1', '192.168.1.20', '192.168.1.84'] })
+  h.setup.update({ ...healthy, token: 'test+encoded/&=', hostname: 'PC-12.corp.example', pairingHostId: 'a'.repeat(32),
+    lanIPs: ['169.254.1.2', '172.31.1.1', '192.168.1.20', '192.168.1.84'] })
   await flush()
+  h.setup.show(2)
   await h.find('button', '显示连接二维码').click()
   const n = qr.getModuleCount(), scale = 5, width = (n + 8) * scale
   const rgba = new Uint8ClampedArray(width * width * 4).fill(255)
@@ -217,6 +241,144 @@ test('快捷连接码用随包编码器生成后，扫码可还原四个地址�
   const link = new URL(decoded.data)
   assert.equal(link.protocol, 'dshremote:')
   assert.deepEqual(link.searchParams.getAll('token'), ['test+encoded/&='])
+  assert.equal(link.searchParams.get('hostId'), 'a'.repeat(32))
+  assert.equal(link.searchParams.get('localName'), 'pc-12.local')
+  assert.doesNotMatch(link.href, /corp\.example/)
   assert.deepEqual(link.searchParams.getAll('server'), ['http://172.31.1.1:8787', 'http://192.168.1.20:8787',
     'http://192.168.1.84:8787', 'http://169.254.1.2:8787'])
+})
+
+test('V1 迁移保留旧选择，此后新接口自动加入，隐藏的地址可一键恢复', async () => {
+  const h = harness()
+  const st = { ...healthy, hostname: 'pc', pairingHostId: 'b'.repeat(32) }
+  const scope = 'pc|0.0.0.0'
+  const saved = new Map([['dshAdminEnabledHostIPsV1', JSON.stringify({ [scope]: [st.lanIPs[1]] })]])
+  h.window.localStorage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) }
+  h.setup.update({ ...st, lanIPs: [] }); await flush()
+  assert.equal(saved.has('dshAdminExcludedHostIPsV2'), false)
+  h.setup.update(st)
+  assert.deepEqual(JSON.parse(saved.get('dshAdminExcludedHostIPsV2'))[scope], [st.lanIPs[0]])
+  const all = h.find('button', '启用全部当前地址')
+  assert.equal(all.visible, true)
+  assert.match(h.root.textContent, /未启用的地址：192\.168\.1\.8/)
+  await h.find('button', '已有 App，显示连接二维码').click()
+  const query = () => new URL(h.codes.at(-1)).searchParams
+  assert.deepEqual(query().getAll('server'), ['http://100.64.1.8:8787'])
+  assert.deepEqual(query().getAll('exclude'), ['192.168.1.8'])
+  const changed = { ...st, lanIPs: [st.lanIPs[0], '10.1.2.3', '10.1.2.4'] }
+  h.setup.update(changed)
+  assert.deepEqual(query().getAll('server'), ['http://10.1.2.3:8787', 'http://10.1.2.4:8787'])
+  assert.equal(h.find('strong', '一次配对 · 已启用 2 个地址').visible, true)
+  await all.click()
+  assert.deepEqual(query().getAll('server'), changed.lanIPs.map(ip => 'http://' + ip + ':8787'))
+  assert.deepEqual(query().getAll('exclude'), [])
+  assert.equal(all.visible, false)
+  assert.ok(![...saved.values()].join('').includes(st.token))
+})
+
+test('V1 部分或全部旧地址已消失时提示重置并纳入新地址，后续遵守 V2 排除', async () => {
+  for (const previous of [['100.64.1.8', '192.168.0.2'], ['192.168.0.2']]) {
+    const h = harness(), st = { ...healthy, hostname: 'pc' }, scope = 'pc|0.0.0.0'
+    const saved = new Map([['dshAdminEnabledHostIPsV1', JSON.stringify({ [scope]: previous })]])
+    h.window.localStorage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) }
+    h.setup.update(st); await flush()
+    const notice = h.all().find(el => el.tagName === 'p' && el.textContent.includes('旧版筛选已重置'))
+    assert.equal(notice.visible, true)
+    assert.deepEqual(JSON.parse(saved.get('dshAdminExcludedHostIPsV2'))[scope], [])
+    await h.find('button', '已有 App，显示连接二维码').click()
+    assert.deepEqual(new URL(h.codes.at(-1)).searchParams.getAll('server'), st.lanIPs.map(ip => 'http://' + ip + ':8787'))
+    h.window.DshSetup.saveEnabledHostIPs(st, [st.lanIPs[0]])
+    h.setup.update({ ...st, lanIPs: [st.lanIPs[1], '192.168.2.5'] })
+    assert.equal(notice.visible, false)
+    assert.deepEqual(new URL(h.codes.at(-1)).searchParams.getAll('server'), ['http://192.168.2.5:8787'])
+    assert.deepEqual(new URL(h.codes.at(-1)).searchParams.getAll('exclude'), [st.lanIPs[1]])
+  }
+})
+
+test('关闭的接口暂时消失不丢失排除项；只剩关闭地址时不静默重启用或生成空码', async () => {
+  const h = harness(), saved = new Map()
+  h.window.localStorage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) }
+  const st = { ...healthy, hostname: 'pc' }
+  const api = h.window.DshSetup
+  api.saveEnabledHostIPs(st, [st.lanIPs[0]])
+  const other = { ...st, lanIPs: ['192.168.1.8', '10.1.2.3'] }
+  api.saveEnabledHostIPs(other, ['10.1.2.3'])
+  h.setup.update(st); await flush()
+  h.setup.show(2)
+  assert.equal(h.find('button', '显示连接二维码').disabled, true)
+  assert.equal(h.codes.length, 0)
+  h.setup.update({ ...other, lanIPs: [...other.lanIPs, st.lanIPs[1]] })
+  await h.find('button', '显示连接二维码').click()
+  const q = new URL(h.codes.at(-1)).searchParams
+  assert.deepEqual(q.getAll('exclude').sort(), [...st.lanIPs].sort())
+  assert.deepEqual(q.getAll('server'), ['http://10.1.2.3:8787'])
+  h.setup.update({ ...st, deviceKeys: { enabled: true } })
+  h.setup.update(healthy)
+  assert.ok(h.all().filter(el => el.className === 'setup-qr').every(el => el.hidden && !el.children.length))
+})
+
+test('二维码仅接受合法主机标识、首段主机名和已排除的 IPv4', () => {
+  const h = harness()
+  h.window.localStorage = { getItem: key => key === 'dshAdminExcludedHostIPsV2'
+    ? JSON.stringify({ 'pc|0.0.0.0': ['10.1.2.3', '10.1.2.3', 'bad.example', '192.168.5.256', '01.1.1.1', '0.0.0.0', '127.0.0.2'] }) : null }
+  const api = h.window.DshSetup
+  const query = st => new URL(api.pairingUrl('token', ['http://192.168.1.8:8787'], st)).searchParams
+  const invalid = query({ ...healthy, hostname: 'pc', pairingHostId: 'a'.repeat(32) + '&token=oops' })
+  assert.deepEqual(invalid.getAll('exclude'), ['10.1.2.3'])
+  assert.equal(invalid.has('hostId'), false)
+  assert.equal(invalid.has('localName'), false)
+  assert.deepEqual(invalid.getAll('token'), ['token'])
+  for (const hostname of ['_bad', '-bad', 'x'.repeat(64), 'bad-', '', null]) {
+    assert.equal(query({ ...healthy, hostname, pairingHostId: 'b'.repeat(32) }).has('localName'), false)
+  }
+})
+
+test('独立设备码与向导共用地址和主机标识，轮询更新地址，设备密钥失效后销毁二维码', () => {
+  const h = harness(), saved = new Map(), api = h.window.DshSetup
+  h.window.localStorage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) }
+  const st = { ...healthy, hostname: 'pc', pairingHostId: 'b'.repeat(32),
+    deviceKeys: { enabled: true, entries: [{ token: 'device-only' }] } }
+  api.saveEnabledHostIPs(st, [st.lanIPs[1]])
+  const admin = fs.readFileSync(path.join(__dirname, '../public/admin.js'), 'utf8')
+  const nodes = { 'pair-qr': {}, 'pair-box': { classList: { add() {}, remove() {} } }, 'pair-hint': {} }
+  const ctx = vm.createContext({ window: h.window, $: id => nodes[id], t: (key, data) => data?.count || key,
+    qrToken: 'device-only', qrLabel: '', qrShown: true, shownToken: 'shared' })
+  vm.runInContext(admin.slice(admin.indexOf('const { validManualHost,'), admin.indexOf('const setup = window.DshSetup')) +
+    admin.slice(admin.indexOf('function pairTarget'), admin.indexOf('async function setNote')), ctx)
+  ctx.renderQr(st)
+  assert.equal(h.codes.at(-1), api.pairingUrl('device-only', ['http://100.64.1.8:8787'], st))
+  assert.ok(!h.codes.at(-1).includes('shared'))
+  ctx.renderQr({ ...st, lanIPs: [...st.lanIPs, '10.1.2.3'] })
+  assert.equal(nodes['pair-hint'].textContent, '2')
+  assert.deepEqual(new URL(h.codes.at(-1)).searchParams.getAll('server'), ['http://100.64.1.8:8787', 'http://10.1.2.3:8787'])
+  ctx.renderQr({ ...st, lanIPs: [st.lanIPs[0]] })
+  assert.equal(nodes['pair-qr'].innerHTML, '')
+  assert.equal(nodes['pair-hint'].textContent, 'pair.noAddress')
+  ctx.renderQr({ ...st, deviceKeys: { enabled: true, entries: [] } })
+  assert.equal(ctx.qrShown, false)
+  assert.equal(ctx.qrToken, '')
+  assert.equal(h.codes.length, 2)
+})
+
+test('创建设备时先等待旧轮询结束再读取密钥，离开设备页后不自动展示', async () => {
+  const admin = fs.readFileSync(path.join(__dirname, '../public/admin.js'), 'utf8')
+  const source = admin.slice(admin.indexOf('async function createDeviceKey'), admin.indexOf('async function editDeviceKeyNote'))
+  for (const active of [true, false]) {
+    let finish, reads = 0, codes = 0
+    const ctx = vm.createContext({
+      token: 'fixture', deviceKeyBusy: false, prompt: () => 'phone', t: key => key, toast() {},
+      window: { DshConsole: { current: () => active ? 'devices' : 'overview' } },
+      stateLoadJob: { promise: new Promise(resolve => { finish = resolve }) },
+      deviceKeyMutation: async () => ({ entry: { token: 'device' } }),
+      loadState: async () => { reads++ }, showDeviceKeyQr: () => { codes++ }
+    })
+    vm.runInContext(source, ctx)
+    const pending = ctx.createDeviceKey()
+    await flush()
+    assert.equal(reads, 0)
+    finish()
+    await pending
+    assert.equal(reads, 1)
+    assert.equal(codes, active ? 1 : 0)
+  }
 })

@@ -1,6 +1,8 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
     <string name="cloud_relay_title">Cloud relay service</string>
+    <string name="cloud_relay_renew">Renew cloud relay</string>
+    <string name="cloud_relay_addon">Add data packs</string>
     <string name="cloud_relay_unavailable">Cloud relay is unavailable. Try again later.</string>
     <string name="cloud_relay_retry">Retry</string>
     <string name="cloud_relay_no_mail">No email app available</string>

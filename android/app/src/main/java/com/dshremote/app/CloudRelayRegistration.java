@@ -50,6 +50,13 @@ final class CloudRelayRegistration {
             return file;
           } catch { return null; }
         }
+        // Derive opaque reminder scopes inside the portal origin. Neither lookup
+        // credentials nor the server response itself cross into the main app.
+        async function scope(id) {
+          if (!window.crypto?.subtle || !id) return '';
+          const bytes = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode('relay-reminder:' + id));
+          return Array.from(new Uint8Array(bytes, 0, 16), byte => byte.toString(16).padStart(2, '0')).join('');
+        }
         const serviceExpiry = order => {
           if (!order || order.order?.kind === 'packs') return 0;
           const expiresAt = order.serviceExpiresAt ?? (order.status === 'approved' || order.renewable ? order.expiresAt : 0);
@@ -74,11 +81,25 @@ final class CloudRelayRegistration {
           const state = pending ? order.status : service?.renewable === true ? 'renewable'
             : serviceExpiry(service) > (service?.serverTime ?? Date.now()) ? 'approved' : order?.status;
           const status = ['draft', 'submitted', 'approved', 'renewable', 'expired', 'rejected', 'revoked'].includes(state) ? state : 'unavailable';
-          const count = messageThread?.unreadMessages;
+          const unread = item => Number.isSafeInteger(item?.unreadMessages) && item.unreadMessages >= 0
+            ? Math.min(item.unreadMessages, 50) : item ? 0 : -1;
+          const [orderScope, inboxScope] = await Promise.all([scope(record.id), scope(inbox.id)]);
+          if (localStorage.getItem('dsh-relay-sponsor-application-v1') !== raw) return {status: 'unavailable', unread: -1};
           const auto = await activation(record, order);
+          if (localStorage.getItem('dsh-relay-sponsor-application-v1') !== raw) return {status: 'unavailable', unread: -1};
           const expiresAt = serviceExpiry(service);
           const addon = !pending && !!(service?.orderOptions?.addPacks || service?.orderOptions?.addonPending);
-          return {status, unread: messageThread ? (Number.isSafeInteger(count) && count >= 0 ? Math.min(count, 50) : 0) : -1,
+          const reminder = orderScope && inboxScope ? {
+            orderScope, inboxScope, orderUnread: record.id === inbox.id ? -1 : unread(order),
+            orderLatest: order?.lastOperatorMessageAt, inboxLatest: messageThread?.lastOperatorMessageAt,
+            expiredDraft: order?.status === 'expired' && !order.approvedAt && !order.submittedAt && !order.expiresAt,
+            renewalPending: pending ? order.renewal === true : service?.orderOptions?.renewalPending === true,
+            addonPending: !pending && service?.orderOptions?.addonPending === true,
+            readyTicket: order?.status === 'approved' && /^[a-f0-9]{32}$/.test(record.automaticTicket || '')
+              ? record.automaticTicket : '',
+            serverTime: order?.serverTime ?? messageThread?.serverTime
+          } : null;
+          return {status, unread: unread(messageThread), ...(reminder ? {reminder} : {}),
             ...(expiresAt ? {expiresAt} : {}), ...(addon ? {addon: true} : {}),
             ...(auto ? {activation: auto} : {})};
         })().then(value => { window.dshRegistrationProbe = value; }, () => {
@@ -95,6 +116,10 @@ final class CloudRelayRegistration {
   private volatile int unreadMessages = -1;
   private volatile long expiresAt;
   private volatile boolean addonAvailable;
+  private volatile String reminder;
+  private volatile String readyTicket = "";
+  private long lastProbe;
+  private long lastAutomaticProbe;
   private record Activation(String ticket, String file) {}
   private volatile Activation automaticActivation;
 
@@ -107,6 +132,8 @@ final class CloudRelayRegistration {
   int unreadMessages() { return unreadMessages; }
   long expiresAt() { return expiresAt; }
   boolean addonAvailable() { return addonAvailable; }
+  String reminder() { return reminder; }
+  boolean ready(String ticket) { return !readyTicket.isEmpty() && readyTicket.equals(ticket); }
   String activation(String ticket) {
     Activation result = automaticActivation;
     return result != null && result.ticket().equals(ticket) ? result.file() : null;
@@ -119,12 +146,23 @@ final class CloudRelayRegistration {
     expiresAt = 0;
     addonAvailable = false;
     automaticActivation = null;
+    reminder = null;
+    readyTicket = "";
+    lastProbe = lastAutomaticProbe = 0;
   }
 
   void refresh() { refresh(null); }
 
   void refresh(String ticket) {
     if (probe != null) return;
+    // Collapse quick foreground transitions and overlapping JS requests. Opening
+    // the portal invalidates both timers, so returning always re-reads the record.
+    long now = android.os.SystemClock.elapsedRealtime();
+    if (ticket != null) {
+      if (!ready(ticket) || lastAutomaticProbe != 0 && now - lastAutomaticProbe < 30000) return;
+      lastAutomaticProbe = now;
+    } else if (lastProbe != 0 && now - lastProbe < 5000 && !"loading".equals(status)) return;
+    lastProbe = now;
     status = "loading";
     WebView view = new WebView(context);
     probe = view;
@@ -176,23 +214,49 @@ final class CloudRelayRegistration {
             String file = CloudRelayActivity.validateActivation(result.optJSONObject("activation").toString());
             if (file != null) automaticActivation = new Activation(ticket, file);
           }
-          long expiry = result.optLong("expiresAt", 0);
           finish(view, RESULTS.contains(state) ? state : "unavailable", unread >= 0 && unread <= 50 ? unread : -1,
-              expiry > 0 && expiry <= 8640000000000000L ? expiry : 0, result.optBoolean("addon"));
+              timestamp(result, "expiresAt"), result.optBoolean("addon"), result.optJSONObject("reminder"));
         } catch (JSONException error) { finish(view, "unavailable"); }
       }
     });
   }
 
   private void finish(WebView view, String result) {
-    finish(view, result, -1, 0, false);
+    finish(view, result, -1, 0, false, null);
   }
 
-  private void finish(WebView view, String result, int unread, long expiry, boolean addon) {
+  private static long timestamp(JSONObject value, String key) {
+    long time = value.optLong(key);
+    return time > 0 && time <= 8640000000000000L ? time : 0;
+  }
+
+  private static String reminderSnapshot(JSONObject data, String result, int unread, long expiry) {
+    if (data == null) return null;
+    String order = data.optString("orderScope"), inbox = data.optString("inboxScope");
+    if (!order.matches("[a-f0-9]{32}") || !inbox.matches("[a-f0-9]{32}")) return null;
+    int other = data.optInt("orderUnread", -1);
+    long serverTime = timestamp(data, "serverTime");
+    try {
+      return new JSONObject().put("orderScope", order).put("inboxScope", inbox)
+          .put("status", result).put("unread", unread).put("expiresAt", expiry)
+          .put("orderUnread", other >= 0 && other <= 50 ? other : -1)
+          .put("orderLatest", timestamp(data, "orderLatest")).put("inboxLatest", timestamp(data, "inboxLatest"))
+          .put("expiredDraft", data.optBoolean("expiredDraft"))
+          .put("renewalPending", data.optBoolean("renewalPending"))
+          .put("addonPending", data.optBoolean("addonPending"))
+          .put("clockOffset", serverTime == 0 ? 0 : serverTime - System.currentTimeMillis()).toString();
+    } catch (JSONException invalidSnapshot) { return null; }
+  }
+
+  private void finish(WebView view, String result, int unread, long expiry, boolean addon, JSONObject data) {
     if (probe != view) return;
     expiresAt = expiry;
     addonAvailable = addon;
     unreadMessages = unread;
+    String ticket = data == null ? "" : data.optString("readyTicket");
+    readyTicket = ticket.matches("[a-f0-9]{32}") ? ticket : "";
+    if (automaticActivation != null && !ready(automaticActivation.ticket())) automaticActivation = null;
+    reminder = reminderSnapshot(data, result, unread, expiry);
     status = result;
     dispose();
     onResult.run();

@@ -38,6 +38,19 @@ test('shared relay links enter the App settings hub; only its application action
  assert.match(activity,/@JavascriptInterface\s+public void openCloudRelay\(\)/)
 })
 
+test('Android opens its own applicant assets under the original credential origin and limits service requests',()=>{
+ const root=path.join(__dirname,'../android/app')
+ const build=fs.readFileSync(path.join(root,'build.gradle'),'utf8')
+ const activity=fs.readFileSync(path.join(root,'src/main/java/com/dshremote/app/CloudRelayActivity.java'),'utf8')
+ assert.match(build,/include 'index.html', 'style.css', 'portal.js'/)
+ assert.match(build,/preBuild\.dependsOn\(bundleRelayApplicant\)/)
+ assert.match(activity,/!PORTAL.getEncodedAuthority\(\).equals\(uri.getEncodedAuthority\(\)\)/)
+ assert.ok(activity.includes('!request.isForMainFrame() && uri.getEncodedPath().startsWith("/sponsor/api/")'))
+ assert.ok(activity.includes('isPortal(uri)) return applicantAsset("index.html"'))
+ assert.ok(activity.includes('getAssets().open("relay-service/" + file)'))
+ assert.ok(activity.includes('"renew".equals(orderAction) || "add-packs".equals(orderAction)'))
+ assert.match(activity,/script-src 'self'; style-src 'self'; connect-src 'self'/)
+})
 test('Android activation handoff is origin scoped and exposes only a read-once activation to the main page', () => {
  const root=path.join(__dirname,'../android/app/src/main/java/com/dshremote/app')
  const portal=fs.readFileSync(path.join(root,'CloudRelayActivity.java'),'utf8')
@@ -94,6 +107,49 @@ test('registration probe exports a bounded inbox count and verified renewal deta
  const main=fs.readFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app/MainActivity.java'),'utf8')
  assert.match(main,/onResume\(\)[\s\S]*main\.post\(pollCloudRelay\)/)
  assert.match(main,/onPause\(\)[\s\S]*main\.removeCallbacks\(pollCloudRelay\)/)
+})
+
+test('portal reminder scopes hide credentials, detect expired drafts and reject identity changes while fetching',async()=>{
+  const dir=path.join(__dirname,'../android/app/src/main/java/com/dshremote/app')
+  const java=fs.readFileSync(path.join(dir,'CloudRelayRegistration.java'),'utf8')
+  const source=/READ_STATUS = """([\s\S]*?)""";/.exec(java)[1]
+  const id='R1122334455667788', token='a'.repeat(43), email='secret@example.test'
+  const inbox={id:'R9988776655443322',token:'b'.repeat(43)}
+  async function probe(status,change=false,overrides={}){
+    let saved=JSON.stringify({id,token,inbox})
+    const window={crypto:globalThis.crypto}
+    vm.runInNewContext(source,{window,TextEncoder,localStorage:{getItem:()=>saved},fetch:async(url,options)=>{
+      const current=url.endsWith(id)
+      assert.equal(options.headers.authorization,'Bearer '+(current?token:inbox.token))
+      assert.equal(options.redirect,'error')
+      assert.equal(options.credentials,'omit')
+      assert.equal(options.cache,'no-store')
+      if(change)saved=null
+      const body=current?{id,status,unreadMessages:53,lastOperatorMessageAt:321,...overrides}:
+        {id:inbox.id,status:'approved',unreadMessages:2,lastOperatorMessageAt:123}
+      return {ok:true,json:async()=>({...body,email,note:'confidential'})}
+    }})
+    for(let i=0;i<100&&window.dshRegistrationProbe==='loading';i++)await new Promise(resolve=>setTimeout(resolve,3))
+    const output=JSON.stringify(window.dshRegistrationProbe)
+    for(const value of [id,token,inbox.id,inbox.token,email,'confidential'])assert.ok(!output.includes(value))
+    return JSON.parse(output)
+  }
+  const draft=await probe('draft')
+  assert.equal(draft.reminder.orderUnread,50)
+  assert.equal(draft.unread,2)
+  assert.equal(draft.reminder.orderLatest,321)
+  assert.equal(draft.reminder.inboxLatest,123)
+  assert.match(draft.reminder.orderScope,/^[a-f0-9]{32}$/)
+  assert.notEqual(draft.reminder.orderScope,draft.reminder.inboxScope)
+  const expired=await probe('expired')
+  assert.equal(expired.reminder.expiredDraft,true)
+  assert.equal(expired.reminder.orderScope,draft.reminder.orderScope)
+  assert.equal((await probe('expired',false,{approvedAt:5})).reminder.expiredDraft,false)
+  assert.equal((await probe('expired',false,{submittedAt:5})).reminder.expiredDraft,false)
+  assert.deepEqual(await probe('draft',true),{status:'unavailable',unread:-1})
+  const portal=fs.readFileSync(path.join(dir,'CloudRelayActivity.java'),'utf8')
+  assert.match(portal,/EXTRA_ORDER_INBOX, false\) \? "order-inbox"/)
+  assert.match(java,/handler\.postDelayed\(\(\) -> finish\(view, "unavailable"\), 12000\)/)
 })
 
 test('the App requests an activation only for its own approved automatic checkout and reuses it',async()=>{

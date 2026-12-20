@@ -604,6 +604,9 @@ button.ds-overview-attention-item, button.ds-overview-session-item { cursor:poin
 #modal-question .ds-modal-title, #modal-question .ds-modal-actions { flex:none; }
 #question-body { min-height:0; max-height:none; overscroll-behavior:contain; overflow-wrap:anywhere; }
 #question-body > * { flex:none; }
+#question-body .cua-question { border-inline-start:3px solid currentColor; padding-inline-start:10px; overflow-wrap:anywhere; }
+#question-body .cua-question > div { margin-top:6px; white-space:pre-wrap; font-weight:400; }
+#question-body bdi { overflow-wrap:anywhere; }
 #question-body .ds-q-option { min-height:36px; cursor:pointer; }
 #question-body .ds-q-option > span { min-width:0; }
 #question-body pre { white-space:pre-wrap; overflow-wrap:anywhere; }

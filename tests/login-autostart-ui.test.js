@@ -78,3 +78,13 @@ test('Late startup reads cannot overwrite a newer session or a newer refresh', a
   assert.equal(f.notices.length, 0)
   f.reply(3, { ok: true, supported: true, enabled: true })
 })
+
+test('A conflicting Linux service blocks both toggle and repair', async () => {
+  const f = fixture()
+  const load = f.context.loadLoginStartup()
+  f.reply(0, { ok: true, supported: true, enabled: false, code: 'STARTUP_CONFLICT' })
+  await load
+  assert.equal(f.$('login-startup-status').textContent, 'startup.conflict')
+  assert.equal(f.$('btn-login-startup').disabled, true)
+  assert.equal(f.$('btn-login-startup-repair').hidden, true)
+})

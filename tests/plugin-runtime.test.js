@@ -144,6 +144,12 @@ test('插件运行时：真实挂载 /remote 并执行管理与命令链路', as
   ] })
   assert.equal(commandCalls.length, 0)
   const launchEndpoint = base + '/remote/admin/api/browser-launch'
+  const settingsEndpoint = base + '/remote/admin/api/phone-settings'
+  const settingsHeaders = { 'x-dsh-remote-client': 'settings', 'content-type': 'application/json' }
+  const settings = (headers, body = { action: 'summary' }) => fetch(settingsEndpoint, { method: 'POST', headers, body: JSON.stringify(body) })
+  assert.equal((await fetch(settingsEndpoint)).status, 405)
+  assert.equal((await settings({})).status, 403)
+  assert.equal((await settings(settingsHeaders)).status, 503)
   const launchHeaders = { 'x-dsh-remote-client': 'entry' }
   assert.equal((await fetch(launchEndpoint)).status, 405)
   assert.equal((await fetch(launchEndpoint, { method: 'POST' })).status, 403)
@@ -154,6 +160,17 @@ test('插件运行时：真实挂载 /remote 并执行管理与命令链路', as
   }
   ctx.connection.authenticatedUrl = input => { const url = new URL(input); url.searchParams.set('token', 'fixture-launch'); return url.href }
   assert.equal((await fetch(launchEndpoint, { method: 'POST', headers: launchHeaders })).status, 401)
+  assert.equal((await settings(settingsHeaders)).status, 401)
+  const ownerHeaders = { ...settingsHeaders, cookie: 'browser-fixture' }
+  assert.equal((await settings({ ...ownerHeaders, 'x-forwarded-for': '127.0.0.1' }, { action: 'copyAccess', dedicated: false, confirm: true })).status, 403)
+  assert.equal((await settings({ ...ownerHeaders, 'sec-fetch-site': 'cross-site' }, { action: 'relayDevices' })).status, 403)
+  assert.equal((await settings(ownerHeaders, { action: 'token/rotate' })).status, 400)
+  const phone = await settings(ownerHeaders)
+  assert.equal(phone.status, 200)
+  assert.equal(phone.headers.get('cache-control'), 'no-store')
+  const overview = await phone.json()
+  assert.equal(overview.ok, true)
+  assert.doesNotMatch(JSON.stringify(overview), /"token"|Bearer |fixture-launch|plugin-runtime-test-token/)
   const launch = await fetch(launchEndpoint, { method: 'POST', headers: { ...launchHeaders, cookie: 'browser-fixture', host: 'untrusted.invalid' } })
   assert.equal(launch.status, 200)
   assert.equal(launch.headers.get('cache-control'), 'no-store')
