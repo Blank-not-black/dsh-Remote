@@ -6,6 +6,7 @@ log_format relay_pilot '$host [$time_local] "$request_method $uri $server_protoc
 # Per-client abuse limits. A single host keeps a handful of control/work tunnels open,
 # so these numbers leave room for several devices behind one NAT while capping floods.
 limit_conn_zone $binary_remote_addr zone=relay_perip:10m;
+limit_conn_zone $binary_remote_addr zone=relay_webui_perip:1m;
 limit_req_zone $binary_remote_addr zone=relay_upgrade:10m rate=30r/s;
 server {
     listen 80;
@@ -30,6 +31,25 @@ server {
     limit_conn relay_perip 40;
     add_header Referrer-Policy no-referrer always;
     add_header X-Content-Type-Options nosniff always;
+    # Only change the connection budget. The broker still checks the exact allowlist.
+    location ~ ^/(?:remote/)?(?:desktop/|skins/[a-z0-9-]+/|vendor/(?:katex/(?:fonts/)?|gsap/|morphicons/))?[A-Za-z0-9_.-]+\.(?:js|css|svg|png|webp|woff2?|ttf|webmanifest)$ {
+        limit_conn relay_webui_perip 112;
+        limit_conn_status 429;
+        limit_except GET { deny all; }
+        proxy_pass http://127.0.0.1:18180;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Upgrade "";
+        proxy_set_header Connection "";
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 180s;
+        proxy_send_timeout 180s;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_cache off;
+        proxy_next_upstream off;
+    }
     location / {
         proxy_pass http://127.0.0.1:18180;
         proxy_http_version 1.1;

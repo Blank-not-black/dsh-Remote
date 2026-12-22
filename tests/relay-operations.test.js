@@ -67,6 +67,46 @@ test('Hermes delivery signs the raw payload with a fresh timestamp and requires 
   assert.equal(hermesAlertDelivery({ url, secret: 'short' }), null)
 })
 
+test('policy counters stay per grant while real work timeouts still alert across grants', () => {
+  const monitor = createTrafficMonitor({ now: () => 0 })
+  const a = { id: 'a' }, b = { id: 'b' }
+  for (const grant of [a, b]) for (let i = 0; i < 6; i++) monitor.reject(grant, 'FILE_TRANSFER_NOT_ALLOWED')
+  assert.equal(monitor.diagnostics().failures[0].total, 12)
+  assert.deepEqual(monitor.list(), [])
+  for (let i = 0; i < 6; i++) monitor.reject(a, 'RELAY_ROUTE_NOT_ALLOWED')
+  for (let i = 0; i < 12; i++) monitor.reject(i % 2 ? a : b, 'HOST_BUSY', 'HOST_WORK_TIMEOUT')
+  assert.deepEqual(monitor.list().map(e => [e.event, e.grantId, e.code]), [
+    ['SPONSOR_RELAY_FAILURE_SURGE', undefined, 'HOST_WORK_TIMEOUT'],
+    ['SPONSOR_RELAY_POLICY_REJECTIONS', 'a', 'RELAY_ROUTE_NOT_ALLOWED'],
+  ])
+})
+
+test('final webhook failures expose only a bounded category and HTTP status', async t => {
+  for (const [reason, fail] of [
+    ['timeout', () => { throw Object.assign(Error('sensitive'), { name: 'TimeoutError' }) }],
+    ['dns', () => { throw Error('sensitive', { cause: { code: 'EAI_AGAIN' } }) }],
+    ['http', () => new Response('sensitive', { status: 503 })],
+    ['invalid-json', () => new Response('sensitive')],
+    ['unconfirmed', () => Response.json({ status: 'sensitive' })],
+  ]) {
+    const ids = new Set()
+    const deliver = hermesAlertDelivery({ url: 'https://example.test/sensitive', secret: 'x'.repeat(40),
+      fetcher: async (_, options) => { ids.add(options.headers['x-request-id']); return fail() } })
+    let reportFailure
+    const result = new Promise(resolve => { reportFailure = resolve })
+    const notifier = createOperationsNotifier({ deliver, reportFailure, batchMs: 1, retryMs: 1 })
+    t.after(() => notifier.close())
+    notifier.notify({ event: 'SPONSOR_RELAY_FAILURE_SURGE' })
+    const abort = new AbortController()
+    try {
+      assert.deepEqual(await Promise.race([result, delay(2000, null, { signal: abort.signal })]), {
+        event: 'SPONSOR_RELAY_OPERATOR_ALERT_FAILED', attempts: 3, reason, ...(reason === 'http' ? { status: 503 } : {}),
+      })
+      assert.equal(ids.size, 1)
+    } finally { abort.abort() }
+  }
+})
+
 test('traffic view fills idle minutes and keeps only the latest sixty windows', () => {
   let at = 60_000
   const monitor = createTrafficMonitor({ wallNow: () => at, now: () => at })

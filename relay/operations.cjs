@@ -57,6 +57,24 @@ const alertLabels = {
   SPONSOR_RELAY_QUOTA_ALERT: '流量额度告警'
 }
 const MAX_ATTEMPTS = 3
+// Hermes acknowledges only after the downstream mail handoff. Keep a bounded
+// wait and reuse the same delivery ID when the outcome is ambiguous.
+const HERMES_TIMEOUT_MS = 30_000
+class DeliveryError extends Error {
+  constructor(reason, message, status) {
+    super(message)
+    this.reason = reason
+    this.status = status
+  }
+}
+
+function failureDetails(error) {
+  if (error instanceof DeliveryError) return { reason: error.reason, ...(error.status ? { status: error.status } : {}) }
+  if (['TimeoutError', 'AbortError'].includes(error?.name) ||
+      ['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT'].includes(error?.cause?.code)) return { reason: 'timeout' }
+  if (['EAI_AGAIN', 'ENOTFOUND'].includes(error?.cause?.code)) return { reason: 'dns' }
+  return { reason: 'delivery-error' }
+}
 
 function createOperationsNotifier({ deliver, url, reportFailure, batchMs = 30_000, retryMs = 60_000 }) {
   const pending = new Map()
@@ -82,13 +100,14 @@ function createOperationsNotifier({ deliver, url, reportFailure, batchMs = 30_00
     try {
       await deliver(current.message)
       batch = null
-    } catch {
+    } catch (error) {
       if (++current.attempts < MAX_ATTEMPTS) {
         schedule(retryMs)
         return
       }
       batch = null
-      try { reportFailure?.({ event: 'SPONSOR_RELAY_OPERATOR_ALERT_FAILED' }) } catch {}
+      try { reportFailure?.({ event: 'SPONSOR_RELAY_OPERATOR_ALERT_FAILED', attempts: current.attempts,
+        ...failureDetails(error) }) } catch {}
     }
     if (pending.size) schedule(batchMs)
   }
@@ -120,16 +139,19 @@ function hermesAlertDelivery({ url, secret, fetcher = fetch, now = Date.now }) {
     const timestamp = String(Math.floor(now() / 1000))
     const signature = createHmac('sha256', secret).update(timestamp + '.').update(body).digest('hex')
     const response = await fetcher(target, {
-      method: 'POST', body, redirect: 'error', signal: AbortSignal.timeout(8000),
+      method: 'POST', body, redirect: 'error', signal: AbortSignal.timeout(HERMES_TIMEOUT_MS),
       headers: { 'content-type': 'application/json', 'x-request-id': idempotencyKey,
         'x-webhook-timestamp': timestamp, 'x-webhook-signature-v2': signature }
     })
     if (!response.ok) {
       await response.body?.cancel()
-      throw Error('Hermes rejected alert delivery')
+      throw new DeliveryError('http', 'Hermes rejected alert delivery', response.status)
     }
-    const result = await response.json()
-    if (!['delivered', 'duplicate'].includes(result.status)) throw Error('Hermes did not confirm alert delivery')
+    const result = await response.json().catch(error => {
+      if (error instanceof SyntaxError) throw new DeliveryError('invalid-json', 'Invalid Hermes response')
+      throw error
+    })
+    if (!['delivered', 'duplicate'].includes(result?.status)) throw new DeliveryError('unconfirmed', 'Hermes did not confirm alert delivery')
   }
 }
 

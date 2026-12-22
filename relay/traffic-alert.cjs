@@ -85,6 +85,9 @@ function createTrafficMonitor({ report, now = () => performance.now(), wallNow =
     const previous = failures.get(code)
     failures.set(code, { code, source, total: (previous?.total || 0) + 1, lastAt: wallNow() })
     if (code === 'HOST_CONTROL_DISCONNECTED') return observeHostOffline(runtime, code, source)
+    // Policy denials have a per-grant alert below. Separate clients polling
+    // unavailable features must not add up to a service outage.
+    if (source === 'client' && REASONS.get(code) === 'policy') return
     count(aggregate, code, highFailures, 'SPONSOR_RELAY_FAILURE_SURGE', code)
   }
   return {

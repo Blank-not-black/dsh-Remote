@@ -10,7 +10,7 @@ const { Registry, fault, live, isEarlyTest, signingText } = require('./registry.
 const { line, send, link } = require('./wire.cjs')
 const { DailyQuota, MonthlyQuota, meteredSocket } = require('./quota.cjs')
 const { basicPolicy, imageResponse, basicBody, basicUploadRequest, fileTrafficRequest, basicDownloadRequest, guardBasicDownload, relayFileRequest } = require('./basic-policy.cjs')
-const { basicHttp, rejectOverrides, validateOperation, validateResponse, ByteLimit } = require('./basic-http.cjs')
+const { basicHttp, basicInboxDownload, isWebAsset, rejectOverrides, validateOperation, validateResponse, ByteLimit } = require('./basic-http.cjs')
 const { createTrafficMonitor } = require('./traffic-alert.cjs')
 const { createOperationsNotifier, hermesAlertDelivery } = require('./operations.cjs')
 const { createSponsorPortal, resendMailer } = require('./sponsorship.cjs')
@@ -23,6 +23,9 @@ const IDLE_POOL_JITTER_MS = 0
 const MAX_PENDING_TUNNELS = 768
 const CHALLENGE_TIMEOUT_MS = 3000
 const TENANT_CHANNEL_LIMIT = 32
+const ASSET_ACTIVE_LIMIT = 8
+const ASSET_WAIT_LIMIT = 112
+const ASSET_WAIT_MS = 15000
 const UPGRADE_RATE = 100
 const UPGRADE_BURST = 700
 const TENANT_UPGRADE_RATE = 10
@@ -64,7 +67,8 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
   fileTransferLimit = FILE_TRANSFER_LIMIT, idlePoolMs = IDLE_POOL_MS, idlePoolJitterMs = IDLE_POOL_JITTER_MS, channelLimit = TENANT_CHANNEL_LIMIT,
   tenantUpgradeRate = TENANT_UPGRADE_RATE, tenantUpgradeBurst = TENANT_UPGRADE_BURST,
   upgradeRate = UPGRADE_RATE, upgradeBurst = UPGRADE_BURST, challengeTimeoutMs = CHALLENGE_TIMEOUT_MS,
-  maxPendingTunnels = MAX_PENDING_TUNNELS, quotaOptions, sponsor, trafficAlerts }) {
+  maxPendingTunnels = MAX_PENDING_TUNNELS, assetWaitLimit = ASSET_WAIT_LIMIT, assetWaitMs = ASSET_WAIT_MS,
+  quotaOptions, sponsor, trafficAlerts }) {
   const registry = new Registry(file)
   const config = registry.read()
   const quota = new DailyQuota(path.join(path.dirname(path.resolve(file)), 'daily-quota.json'), quotaOptions)
@@ -119,7 +123,9 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
     return () => { sponsorBufferedBytes -= bytes }
   }
   function runtime(id) {
-    if (!runtimes.has(id)) runtimes.set(id, { id, control: null, session: null, pool: [], sockets: new Set(), traffic: new Set(), waiting: [], active: 0, ws: 0, lastPongAt: 0, upgrades: rateBucket(tenantUpgradeRate, tenantUpgradeBurst), usage: { upstreamBytes: 0, downstreamBytes: 0, requests: 0 } })
+    if (!runtimes.has(id)) runtimes.set(id, { id, control: null, session: null, pool: [], sockets: new Set(), traffic: new Set(),
+      waiting: [], assets: [], assetActive: 0, active: 0, ws: 0, lastPongAt: 0,
+      upgrades: rateBucket(tenantUpgradeRate, tenantUpgradeBurst), usage: { upstreamBytes: 0, downstreamBytes: 0, requests: 0 } })
     return runtimes.get(id)
   }
   function track(socket, r) {
@@ -127,8 +133,11 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
     socket.on('error', () => {})
     socket.once('close', () => { allSockets.delete(socket); r?.sockets.delete(socket) })
   }
+  function rejectWaiters(r, error) {
+    for (const queue of [r.waiting, r.assets]) for (const item of queue.splice(0)) item.reject(error)
+  }
   function disconnect(r) {
-    for (const waiter of r.waiting.splice(0)) { clearTimeout(waiter.timer); waiter.reject(fault('AUTHORIZATION_INACTIVE', 403)) }
+    rejectWaiters(r, fault('AUTHORIZATION_INACTIVE', 403))
     for (const socket of [...r.sockets]) socket.destroy()
     r.control = null; r.session = null; r.pool = []; r.e2ee = null; r.fileLane = false; r.lastPongAt = 0
   }
@@ -159,7 +168,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
   function closeTraffic(r) {
     quotaChanged(r)
     for (const socket of [...r.traffic]) socket.destroy()
-    for (const waiter of r.waiting.splice(0)) { clearTimeout(waiter.timer); waiter.reject(fault(quotaError(r.id), 429)) }
+    rejectWaiters(r, fault(quotaError(r.id), 429))
   }
   function canTransfer(view, fallback) { return !view.unavailable && (!view.exhausted || fallback && view.fallbackRemainingBytes > 0) }
   function closeExhaustedTraffic(r) {
@@ -194,31 +203,61 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       throw error
     }
   }
+  function drainAssets(r) {
+    // Reserve the slot before resolving. Several work sockets may arrive
+    // together, before any awaiting HTTP handler gets its next turn.
+    const ceiling = Math.max(1, channelLimit - Math.min(4, Math.ceil(channelLimit / 4)))
+    while (r.control && !r.control.destroyed && !r.waiting.length && r.assets.length && r.pool.length &&
+           r.assetActive < ASSET_ACTIVE_LIMIT && r.active < ceiling) {
+      const socket = r.pool.shift()
+      if (socket.destroyed) continue
+      r.assetActive++; r.active++
+      r.assets.shift().resolve(socket)
+    }
+  }
   function give(r, socket) {
     if (socket.destroyed) return
     if (!valid(r) || !r.control || r.control.destroyed) return socket.destroy()
     const waiter = r.waiting.shift()
-    if (waiter) { clearTimeout(waiter.timer); waiter.resolve(socket) }
-    else if (r.pool.length < 8) r.pool.push(socket)
+    if (waiter) waiter.resolve(socket)
+    else if (r.pool.length < 8) { r.pool.push(socket); drainAssets(r) }
     else socket.destroy()
   }
-  async function take(r, fallback = false, channel = 'http', fileTraffic = false) {
+  async function take(r, fallback = false, channel = 'http', fileTraffic = false, client) {
     if (!valid(r)) {
       const grant = registry.get(r.id)
       if ((!r.control || r.control.destroyed) && live(grant) && grant.publicKey) {
-        throw observedFault('AUTHORIZATION_INACTIVE', 'HOST_CONTROL_DISCONNECTED', 403)
+        // A freshly restarted broker has no host fingerprint until the first
+        // signed control returns. The grant itself is still valid.
+        throw observedFault('HOST_OFFLINE', 'HOST_CONTROL_DISCONNECTED')
       }
       throw fault('AUTHORIZATION_INACTIVE', 403)
     }
     checkQuota(r, fallback, fileTraffic)
     if (!r.control || r.control.destroyed) throw observedFault('HOST_OFFLINE', 'HOST_CONTROL_DISCONNECTED')
-    if (channel === 'ws' ? r.ws >= channelLimit : r.active >= channelLimit) throw observedFault('HOST_BUSY', 'RELAY_TENANT_CONCURRENCY_LIMIT')
-    while (r.pool.length) { const socket = r.pool.shift(); if (!socket.destroyed) return socket }
-    if (r.waiting.length >= 8) throw observedFault('HOST_BUSY', 'HOST_WORK_QUEUE_FULL')
+    const asset = channel === 'asset'
+    if (!asset) {
+      if (channel === 'ws' ? r.ws >= channelLimit : r.active >= channelLimit) throw observedFault('HOST_BUSY', 'RELAY_TENANT_CONCURRENCY_LIMIT')
+      while (r.pool.length) { const socket = r.pool.shift(); if (!socket.destroyed) return socket }
+    }
+    const queue = asset ? r.assets : r.waiting
+    if (queue.length >= (asset ? assetWaitLimit : 8)) throw observedFault('HOST_BUSY', 'HOST_WORK_QUEUE_FULL')
     return new Promise((resolve, reject) => {
-      const item = { resolve, reject, timer: null }
-      item.timer = setTimeout(() => { r.waiting = r.waiting.filter(w => w !== item); reject(observedFault('HOST_BUSY', 'HOST_WORK_TIMEOUT')) }, 3000)
-      r.waiting.push(item)
+      const clean = () => { clearTimeout(timer); client?.off('close', cancel) }
+      const item = {
+        resolve(socket) { clean(); resolve(socket) },
+        reject(error) { clean(); reject(error) },
+      }
+      const remove = error => {
+        const index = queue.indexOf(item)
+        if (index >= 0) { queue.splice(index, 1); item.reject(error) }
+      }
+      const cancel = () => remove(fault('CLIENT_CLOSED', 499))
+      const timer = setTimeout(() => remove(observedFault('HOST_BUSY', 'HOST_WORK_TIMEOUT')), asset ? assetWaitMs : 3000)
+      queue.push(item)
+      client?.once('close', cancel)
+      if (client?.destroyed) cancel()
+      else if (asset) drainAssets(r)
     })
   }
   const acceptTunnel = async socket => {
@@ -246,11 +285,11 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
         // A duplicate connection never replaces a live host. A control that has missed two
         // heartbeats may be half-open after a network switch, so a fresh signed control takes
         // over instead of leaving the host unreachable for the whole pong timeout.
-        if (r.control && !r.control.destroyed) {
-          if (!r.lastPongAt || Date.now() - r.lastPongAt <= heartbeatMs * 2) throw fault('HOST_ALREADY_ONLINE', 409)
-          const stale = r.control
-          r.control = null; r.session = null; r.lastPongAt = 0
-          stale.destroy()
+        if (r.control) {
+          if (!r.control.destroyed && (!r.lastPongAt || Date.now() - r.lastPongAt <= heartbeatMs * 2)) throw fault('HOST_ALREADY_ONLINE', 409)
+          // The old close callback is session-guarded. Retire its parked work
+          // sockets here so the first request cannot go to the previous host.
+          disconnect(r)
         }
         r.control = socket; r.session = crypto.randomBytes(24).toString('base64url'); r.fingerprint = grant.publicKey
         r.periodStartsAt = grant.periodStartsAt
@@ -332,6 +371,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
     return request
   }
   async function proxy(req, res) {
+    const asset = isWebAsset(req)
     let work, request, r, basic, counted = false, fileSlot = false, upload, download, sponsorSlot = false
     let releaseRequestBuffer, releaseImageBuffer
     const releaseRequestBody = () => {
@@ -339,7 +379,11 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       releaseRequestBuffer = null
     }
     const release = () => {
-      if (counted) { counted = false; r.active-- }
+      if (counted) {
+        counted = false; r.active--
+        if (asset) r.assetActive--
+        drainAssets(r)
+      }
       if (fileSlot) { fileSlot = false; fileTransfers-- }
       if (sponsorSlot) { sponsorSlot = false; sponsorRequests-- }
       releaseRequestBody()
@@ -353,11 +397,13 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       if (r.e2ee) throw fault('E2EE_TRANSPORT_REQUIRED', 426)
       if (basic) monitor.request(r)
       const full = basic && usage(r).fileTransfer === true
-      const sponsorFile = basic && relayFileRequest(req) && (full || basicUploadRequest(req))
-      const limitedDownload = sponsorFile && !full && basicDownloadRequest(req)
+      const inboxDownload = basic && !full && basicInboxDownload(req)
+      const sponsorFile = basic && relayFileRequest(req) && (full || inboxDownload || basicUploadRequest(req))
+      const limitedDownload = sponsorFile && !full && (inboxDownload || basicDownloadRequest(req))
       if (sponsorFile) rejectOverrides(req)
       const fallback = basic && !sponsorFile
-      const fileTraffic = sponsorFile && fileTrafficRequest(req) && usage(r).basicReserveBytes > 0
+      const fileTraffic = sponsorFile && req.method !== 'OPTIONS' &&
+        (inboxDownload || fileTrafficRequest(req)) && usage(r).basicReserveBytes > 0
       const policy = fallback ? basicHttp(req) : null
       const mode = policy?.image
       let buffered = null
@@ -376,10 +422,18 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
         if (fileTransfers >= fileTransferLimit) throw fault('FILE_TRANSFER_BUSY', 429)
         fileTransfers++; fileSlot = true
       }
-      work = await take(r, fallback, 'http', fileTraffic)
+      work = await take(r, fallback, asset ? 'asset' : 'http', fileTraffic, res)
+      counted = asset
       if (req.destroyed && !req.complete || res.destroyed) { work.destroy(); release(); return }
-      if (r.active >= channelLimit) throw observedFault('HOST_BUSY', 'RELAY_TENANT_CONCURRENCY_LIMIT')
-      r.active++; counted = true; r.usage.requests++
+      if (asset) {
+        if (!valid(r)) throw fault('AUTHORIZATION_INACTIVE', 403)
+        if (work.destroyed) throw observedFault('HOST_OFFLINE', 'HOST_CONNECTION_LOST')
+        checkQuota(r, fallback, fileTraffic)
+      } else {
+        if (r.active >= channelLimit) throw observedFault('HOST_BUSY', 'RELAY_TENANT_CONCURRENCY_LIMIT')
+        r.active++; counted = true
+      }
+      r.usage.requests++
       res.once('close', release); res.once('finish', release)
       request = upstream(req, work, false, basic, fallback, fileTraffic)
       req.on('data', chunk => { r.usage.upstreamBytes += chunk.length })
@@ -450,7 +504,8 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       work.resume()
     } catch (error) {
       work?.destroy(); release()
-      if (basic && !req.aborted && !res.destroyed) monitor.reject(r, error.code, error.diagnosticCode)
+      if (res.destroyed) return
+      if (basic && !req.aborted) monitor.reject(r, error.code, error.diagnosticCode)
       if (error.code?.endsWith('QUOTA_EXCEEDED') && r) {
         const view = ledger(r.id).view(r.id)
         res.writeHead(429, { 'content-type': 'application/json', 'cache-control': 'no-store', 'retry-after': String(Math.max(1, Math.ceil((view.resetsAt-Date.now())/1000))),
@@ -460,6 +515,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       if (error.status === 413) {
         for (const [key, value] of Object.entries(fileQuotaCors(req))) res.setHeader(key, value)
       }
+      if (!res.headersSent && ['HOST_OFFLINE', 'HOST_BUSY'].includes(error.code)) res.setHeader('retry-after', '1')
       reply(res, error.status || 503, error.code || 'RELAY_UNAVAILABLE')
     }
   }
@@ -620,7 +676,9 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
   return { registry, front, tunnel,
     quota,
     monthlyQuota, portal,
-    stats: () => [...runtimes.values()].map(r => ({ grantId: r.id, online: Boolean(r.control && !r.control.destroyed), active: r.active, ws: r.ws, pooled: r.pool.filter(s => !s.destroyed).length, ...r.usage, daily: usage(r) })),
+    stats: () => [...runtimes.values()].map(r => ({ grantId: r.id, online: Boolean(r.control && !r.control.destroyed),
+      active: r.active, ws: r.ws, waiting: r.waiting.length, assetActive: r.assetActive, assetWaiting: r.assets.length,
+      pooled: r.pool.filter(s => !s.destroyed).length, ...r.usage, daily: usage(r) })),
     async close() {
       if (closing) return
       closing = true; clearInterval(sweep)

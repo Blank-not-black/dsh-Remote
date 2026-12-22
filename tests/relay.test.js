@@ -134,7 +134,7 @@ async function fixture(t, hostCount = 2, extra = {}) {
         res.setHeader('access-control-expose-headers', 'etag, last-modified')
         res.setHeader('vary', 'Origin')
       }
-      if (req.method === 'OPTIONS' && ['/fs/file', '/api/session.attachment'].includes(req.url.split('?', 1)[0])) {
+      if (req.method === 'OPTIONS' && ['/fs/file', '/api/session.attachment', '/api/host-state-access', '/api/session.queueState'].includes(req.url.split('?', 1)[0])) {
         res.writeHead(204, {
           'access-control-allow-headers': 'authorization, content-type, x-dsh-remote-client',
           'access-control-allow-methods': 'GET, HEAD, POST',
@@ -378,6 +378,95 @@ test('relay E2EE: opaque traffic honors monthly quota, revocation, and tenant is
   bws.socket.resume()
   const revoked = once(bws.socket, 'close'); f.registry.revoke(b.issued.grant.id); await revoked
   await assert.rejects(connect(b), { status: 403 })
+})
+
+test('basic HTTPS inbox works with an unchanged gateway and bounds ticket downloads', async t => {
+  const stack = await createRealisticStack({ token: 'isolated-alpha-test-token' })
+  t.after(() => stack.stop())
+  const f = await fixture(t, 1, { basicHost: 'alpha', fileBytesPerSecond: 256 * 1024 * 1024 })
+  const [host] = f.hosts
+  host.client.target = gatewayAddress(stack.base)
+  const origin = 'https://localhost', key = crypto.randomBytes(32).toString('hex')
+  const inbox = '/api/file-inbox', id = host.issued.grant.id, ledger = f.broker.monthlyQuota
+  const call = (route, options = {}) => request(f.port, host.domain, route, { token: stack.token, ...options })
+  const api = (body, receiver = key) => call(inbox, {
+    method: body ? 'POST' : 'GET', data: body && JSON.stringify(body),
+    headers: { origin, 'content-type': 'application/json', 'x-dsh-remote-inbox-key': receiver },
+  })
+  const preflight = async (route, method) => {
+    const res = await call(route, { method: 'OPTIONS', token: '', headers: { origin,
+      'access-control-request-method': method, 'access-control-request-headers': 'authorization,content-type,x-dsh-remote-inbox-key' } })
+    assert.equal(res.status, 204)
+    assert.equal(res.headers['access-control-allow-origin'], origin)
+    assert.match(res.headers['access-control-allow-headers'], /x-dsh-remote-inbox-key/)
+  }
+  for (const method of ['GET', 'POST']) await preflight(inbox, method)
+  const register = await api({ action: 'register-device', name: 'isolated receiver' })
+  assert.equal(register.status, 200, register.body.toString())
+  assert.equal(register.headers['access-control-allow-origin'], origin)
+  const deviceId = JSON.parse(register.body).id
+  const send = async size => {
+    const file = path.join(stack.tmpRoot, 'inbox-' + size + '.bin')
+    fs.writeFileSync(file, Buffer.alloc(size, 42))
+    const res = await fetch(stack.base + '/admin/api/file-inbox', { method: 'POST',
+      headers: { authorization: 'Bearer ' + stack.token, 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'send', id: crypto.randomUUID(), path: file,
+        workspaceRoot: stack.tmpRoot, deviceId, sessionId: 'isolated' }) })
+    assert.equal(res.status, 200)
+    return res.json()
+  }
+  const accept = async row => {
+    const res = await api({ action: 'accept', id: row.id })
+    assert.equal(res.status, 200)
+    return '/fs/inbox-file?id=' + row.id + '&ticket=' + JSON.parse(res.body).ticket
+  }
+  const row = await send(10_000_000)
+  assert.equal(JSON.parse((await api()).body).transfers[0].id, row.id)
+  assert.equal((await api({ action: 'accept', id: row.id }, 'a'.repeat(64))).status, 403)
+  assert.equal((await api({ action: 'register', name: 'other receiver' }, 'a'.repeat(64))).status, 200)
+  assert.equal((await api({ action: 'accept', id: row.id }, 'a'.repeat(64))).status, 404)
+  assert.equal((await api({ action: 'send' })).status, 403)
+  assert.equal((await call('/admin/api/file-inbox')).status, 403)
+  assert.equal((await call(inbox + '/file')).status, 403)
+  const url = await accept(row)
+  await preflight(url, 'GET')
+  for (const suffix of ['&id=' + row.id, '&path=x', '&ticket=x']) assert.equal((await call(url + suffix)).status, 403)
+  assert.equal((await call(url, { token: 'wrong' })).status, 401)
+  assert.equal((await call(url, { headers: { 'x-original-url': '/fs/list' } })).status, 403)
+  const before = ledger.view(id).fileRemainingBytes
+  const ok = await call(url, { headers: { origin } })
+  assert.equal(ok.status, 200)
+  assert.equal(ok.headers['access-control-allow-origin'], origin)
+  assert.equal(ok.body.length, 10_000_000)
+  assert.equal(crypto.createHash('sha256').update(ok.body).digest('hex'), row.sha256)
+  assert.ok(before - ledger.view(id).fileRemainingBytes >= ok.body.length)
+  assert.equal((await api({ action: 'receipt', id: row.id, phase: 'complete' })).status, 200)
+  const spent = await call(url, { headers: { origin } })
+  assert.equal(spent.status, 403)
+  assert.equal(spent.headers['access-control-allow-origin'], origin)
+  assert.equal(JSON.parse(spent.body).error, 'download-not-authorized')
+  const over = await send(10_000_001), large = await accept(over)
+  const denied = await call(large, { headers: { origin, range: 'bytes=10000000-' } })
+  assert.equal(denied.status, 413)
+  assert.equal(denied.headers['access-control-allow-origin'], origin)
+  assert.equal(JSON.parse(denied.body).limit, 10_000_000)
+  assert.equal((await call(large)).status, 413)
+  const small = await accept(await send(42))
+  assert.equal(ledger.consume(id, ledger.view(id).fileRemainingBytes), true)
+  const exhausted = await call(small, { headers: { origin } })
+  assert.equal(exhausted.status, 429)
+  assert.equal(exhausted.headers['access-control-allow-origin'], origin)
+  assert.equal(JSON.parse(exhausted.body).error, 'FILE_QUOTA_EXCEEDED')
+  assert.equal(ledger.view(id).remainingBytes, 1_000_000_000)
+  assert.equal((await api()).status, 200)
+  assert.equal((await call('/health')).status, 200)
+  f.registry.change(state => {
+    const grant = state.grants.find(g => g.id === id)
+    grant.sponsorPeriods = [{ startsAt: grant.periodStartsAt, expiresAt: grant.expiresAt, anchorDay: 23, packIds: ['order:0:0'] }]
+  })
+  const pack = await call(large)
+  assert.equal(pack.status, 200)
+  assert.equal(pack.body.length, 10_000_001)
 })
 
 for (const encrypted of [false, true]) test(`bounded file downloads over ${encrypted ? 'end-to-end encryption' : 'direct HTTPS'}`, async t => {
@@ -725,6 +814,42 @@ test('sponsor broker blocks file transfers while allowing chat images and normal
   assert.equal((await request(f.port, b.domain, '/private', { token: b.token })).status, 200)
 })
 
+for (const transport of ['broker', 'E2EE', 'HTTPS-only']) test('basic queue and permission reads preserve gateway authentication over ' + transport, async t => {
+  const plain = transport === 'HTTPS-only'
+  const f = await fixture(t, 1, transport === 'broker' ? { basicHost: 'alpha' } : { e2ee: true, basicE2ee: true, allowPlain: plain })
+  const [a] = f.hosts
+  const connect = { ca: cert, lookup: localLookup, ...(plain ? { mode: 'legacy', acknowledgeDisclosure: true } : {}) }
+  const send = async (route, options) => transport === 'broker'
+    ? request(f.port, a.domain, route, { token: a.token, ...options })
+    : inner(await connectRelay(paired(f, a), connect), a, route, options)
+  const origin = 'https://localhost'
+  const data = JSON.stringify({ type: 'client-request', method: 'session.queueState', payload: { sessionId: 'isolated' } })
+  for (const [route, method] of [['/api/host-state-access', 'GET'], ['/api/session.queueState', 'POST']]) {
+    const pre = await send(route, { method: 'OPTIONS', token: '', headers: { origin,
+      'access-control-request-method': method, 'access-control-request-headers': 'authorization,content-type' } })
+    assert.equal(pre.status, 204)
+    assert.equal(pre.headers['access-control-allow-origin'], origin)
+    assert.match(pre.headers['access-control-allow-headers'], /authorization/)
+    const options = { method, headers: { origin, 'content-type': 'application/json' }, data: method === 'GET' ? undefined : data }
+    const ok = await send(route, options)
+    assert.equal(ok.status, 200)
+    assert.equal(ok.headers['access-control-allow-origin'], origin)
+    assert.equal(JSON.parse(ok.body).path, route)
+    const denied = await send(route, { ...options, token: 'wrong' })
+    assert.equal(denied.status, 401)
+    assert.equal(denied.headers['access-control-allow-origin'], origin)
+    assert.equal(denied.body.toString(), 'unauthorized')
+  }
+  const wrong = await send('/api/session.queueState', { method: 'POST', data: data.replace('queueState', 'delete') })
+  assert.equal(wrong.status, 403)
+  assert.equal(JSON.parse(wrong.body).error, 'RPC_ROUTE_MISMATCH')
+  if (transport === 'broker') {
+    assert.equal((await send('/api/host-state-access', { method: 'POST', data: '{}' })).status, 403)
+    assert.equal((await send('/api/session.queueState', { method: 'GET' })).status, 403)
+    for (const path of ['/host-queue.js', '/host-state.css']) assert.equal((await send(path, {})).status, 200)
+  }
+})
+
 for (const transport of ['broker', 'E2EE', 'HTTPS-only']) test('basic image CORS survives validation over ' + transport, async t => {
   const plain = transport === 'HTTPS-only'
   const f = await fixture(t, 1, transport === 'broker' ? { basicHost: 'alpha' } : { e2ee: true, basicE2ee: true, allowPlain: plain })
@@ -774,6 +899,93 @@ for (const transport of ['broker', 'E2EE', 'HTTPS-only']) test('basic image CORS
     origin, 'access-control-request-method': 'GET', 'access-control-request-headers': 'range',
   } })
   assert.equal(range.status, 403)
+})
+
+function webResources(file) {
+  const html = fs.readFileSync(path.join(__dirname, '../public', file), 'utf8')
+  const base = new URL(file, 'https://web.invalid/')
+  return [...new Set(Array.from(html.matchAll(/\b(?:src|href)=["']([^"']+)["']/g), m => new URL(m[1], base))
+    .filter(url => url.origin === base.origin && /\.(?:js|css|svg|webmanifest|png|woff2?)$/.test(url.pathname))
+    .map(url => url.pathname + url.search))]
+}
+
+test('WebUI burst loads every packaged page resource without consuming the interactive queue', async t => {
+  const f = await fixture(t, 1, { basicHost: 'alpha' }), [a] = f.hosts
+  const assets = [...new Set(['index.html', 'desktop/desktop.html', 'plugin.html', 'admin.html'].flatMap(webResources))]
+  assert.ok(assets.length >= 90)
+  const results = await Promise.all(assets.map(url => request(f.port, a.domain, url, { token: a.token, agent: false })))
+  const failed = results.flatMap(({ status }, i) => status === 200 ? [] : [[assets[i].split('?')[0], status]])
+  const counts = results.reduce((c, r) => { c[r.status] = (c[r.status] || 0) + 1; return c }, {})
+  t.diagnostic(JSON.stringify(counts))
+  assert.deepEqual(failed, [])
+  assert.equal(new Set(a.received).size, assets.length)
+  const get = (url, method = 'GET') => request(f.port, a.domain, url, { token: a.token, method })
+  assert.equal((await get('/remote/session-cache.js?version=1', 'HEAD')).status, 200)
+  for (const url of ['/desktop/unknown.js', '/remote/new.js', '/secret.css', '/api/report.js', '/remote/../app.js']) {
+    assert.equal((await get(url)).status, 403, url)
+  }
+  assert.equal((await get('/host-schedule.js', 'POST')).status, 403)
+})
+
+test('WebUI saturation preserves chat and approval slots and reclaims cancelled requests', async t => {
+  const f = await fixture(t, 1, { basicHost: 'alpha', assetWaitLimit: 2 }), [a] = f.hosts
+  const stats = () => f.broker.stats()[0]
+  const get = url => request(f.port, a.domain, url, { token: a.token, agent: false })
+  const held = [], normal = a.gateway.listeners('request')[0]
+  a.gateway.removeListener('request', normal)
+  a.gateway.on('request', (req, res) => {
+    if (req.url.startsWith('/app.js?hold')) held.push(res)
+    else normal(req, res)
+  })
+  const active = []
+  for (let i = 0; i < 8; i++) {
+    active.push(get('/app.js?hold=' + i))
+    await until(() => held.length === i + 1)
+  }
+  const cancelled = https.get({ host: '127.0.0.1', port: f.port, ca: cert, path: '/app.js?cancel',
+    headers: { host: a.domain, authorization: 'Bearer ' + a.token } })
+  cancelled.on('error', () => {})
+  const waiting = get('/styles.css')
+  await until(() => stats().assetWaiting === 2)
+  const full = await get('/app.js?overflow')
+  assert.equal(full.status, 503)
+  assert.equal(full.headers['retry-after'], '1')
+  cancelled.destroy()
+  await until(() => stats().assetWaiting === 1)
+  const replacement = get('/session-cache.js')
+  await until(() => stats().assetWaiting === 2)
+  for (const route of ['/api/session.prompt', '/api/respond']) {
+    const data = JSON.stringify({ type: 'client-request', method: route.slice(5), payload: {} })
+    const reply = await request(f.port, a.domain, route, { token: a.token, method: 'POST', data,
+      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } })
+    assert.equal(reply.status, 200)
+  }
+  assert.equal(stats().assetActive, 8)
+  assert.deepEqual(a.received, ['/api/session.prompt', '/api/respond'])
+  for (const res of held) res.end('ok')
+  for (const res of await Promise.all([...active, waiting, replacement])) assert.equal(res.status, 200)
+  await until(() => !stats().active && !stats().assetWaiting && !stats().assetActive)
+  assert.ok(!a.received.includes('/app.js?cancel'))
+})
+
+test('WebUI waiters time out cleanly and yield the next work socket to interactive requests', async t => {
+  const f = await fixture(t, 1, { basicHost: 'alpha', assetWaitMs: 1200 }), [a] = f.hosts
+  const stats = () => f.broker.stats()[0]
+  const get = url => request(f.port, a.domain, url, { token: a.token })
+  await until(() => stats().pooled === 3)
+  a.client.poolSize = 0
+  for (let i = 0; i < 3; i++) assert.equal((await get('/health')).status, 200)
+  assert.equal((await get('/app.js?timeout')).status, 503)
+  assert.equal(stats().assetWaiting, 0)
+  const asset = get('/styles.css')
+  await until(() => stats().assetWaiting === 1)
+  const interactive = get('/health?priority')
+  await until(() => stats().waiting === 1)
+  a.client.poolSize = 1
+  a.client.refill(a.client.context)
+  assert.equal((await interactive).status, 200)
+  assert.equal((await asset).status, 200)
+  assert.deepEqual(a.received.slice(3), ['/health?priority', '/styles.css'])
 })
 
 test('basic relay serves packaged KaTeX scripts, styles and fonts only on read routes', async t => {
@@ -1025,23 +1237,35 @@ test('relay live host cannot be displaced by a duplicate connection', async t =>
 
 test('half-open control is replaced after two missed heartbeats', async t => {
   const f = await fixture(t); const a = f.hosts[0]
+  const fresh = http.createServer((req, res) => res.end('replacement'))
+  const freshPort = await listen(fresh)
+  t.after(() => close(fresh))
   // Keep the TCP session open but stop reading, so the broker sees no pongs.
   a.client.context.socket.pause()
-  const replacement = new RelayClient({ ...a.config, privateKey: a.pair.privateKey, gateway: `http://127.0.0.1:${a.gatewayPort}`, ca: cert, reconnectMs: 100 })
+  const replacement = new RelayClient({ ...a.config, privateKey: a.pair.privateKey, gateway: `http://127.0.0.1:${freshPort}`, ca: cert, reconnectMs: 100 })
   t.after(() => replacement.stop()); replacement.start()
   await pause(400)
   assert.equal(replacement.context, null, 'a responsive control still wins')
   await until(() => replacement.context !== null, 8000)
-  assert.equal((await request(f.port, a.domain, '/private', { token: a.token })).status, 200)
+  const first = await request(f.port, a.domain, '/private', { token: a.token })
+  assert.equal(first.status, 200)
+  assert.equal(first.body.toString(), 'replacement')
+  assert.equal(a.received.length, 0)
 })
 
 test('relay restarts reconnect without exchanging activation codes again', async t => {
   const f = await fixture(t); const a = f.hosts[0]
+  a.client.stop()
   await f.broker.close()
   const replacement = createBroker({ file: f.file, cert, key, frontTls: true, sweepMs: 30, heartbeatMs: 1000 })
   replacement.front.listen(f.port, '127.0.0.1'); replacement.tunnel.listen(f.tunnelPort, '127.0.0.1')
   await Promise.all([once(replacement.front, 'listening'), once(replacement.tunnel, 'listening')])
   f.replaceBroker(replacement)
+  const offline = await request(f.port, a.domain, '/private', { token: a.token })
+  assert.equal(offline.status, 503)
+  assert.equal(offline.headers['retry-after'], '1')
+  assert.equal(JSON.parse(offline.body).error, 'HOST_OFFLINE')
+  a.client.start()
   await until(() => replacement.stats().filter(s => s.online && s.pooled >= 2).length === 2)
   assert.equal((await request(f.port, a.domain, '/private', { token: a.token })).status, 200)
 })

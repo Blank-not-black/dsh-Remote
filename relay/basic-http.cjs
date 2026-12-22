@@ -12,7 +12,7 @@ const RPC = new Set(`
   agentPresets.list permissionPresets.catalog skills.list host.describe
   session.list session.history session.models session.search session.create session.delete
   session.selectModel session.rename session.fork session.prompt session.attachment
-  session.updateQueue session.cancel session.getModels session.getQueue session.getCompactionStatus
+  session.updateQueue session.cancel session.getModels session.getQueue session.queueState session.getCompactionStatus
   workspace.list workspace.create workspace.rename workspace.delete workspace.insertBefore
   workspace.insertSessionBefore workspace.archiveSession
   goal.create goal.edit goal.pause goal.resume goal.complete goal.clear
@@ -26,7 +26,7 @@ const OPERATIONS = new Set(`
 `.trim().split(/\s+/))
 const READ_ROUTES = new Set(`
   /health /diagnostics /crash-logs /handoff /relay /relay/e2ee /workbench
-  /api/operations /api/events.poll /stats/summary /stats/detail
+  /api/operations /api/events.poll /api/host-state-access /stats/summary /stats/detail
   /remote/api/host-description /remote/api/insights/cost /remote/api/insights/peak-reminders
   /remote/api/doctor/target /remote/api/command /remote/api/command-status /remote/api/teams /remote/api/task-board
   /remote/api/skills/list /remote/api/skills/read
@@ -55,6 +55,10 @@ const WEB_ASSETS = new Set(`
   index.html admin.html plugin.html manifest.webmanifest icon.svg plugin-icon.svg donate.png
   announcements.json build.json update.json version.json harmonyos-update.json
   activity.js cua.js admin.js announcement-forms.js app.js approval-records.js approval-summary.js
+  host-queue.js host-state.css
+  e2ee-config.js session-cache.js reasoning-translation.js host-schedule.js
+  composer-tools.js session-search.js session-management.js plan-review.js turn-diff.js
+  composer-tools.css session-search.css session-management.css plan-review.css turn-diff.css bc-integration.css
   cache-upgrade.js chat-copy.js chat-files.js diagnostics.js doctor-entry.js doctor.js
   e2ee-transport.js extensions.js file-inbox.js genui.js history.js i18n.js
   image-cache.js image-preview.js insights.js jsqr.min.js lan-discovery.js link-check.js md.js
@@ -72,6 +76,30 @@ const WEB_ASSETS = new Set(`
 `.trim().split(/\s+/))
 const UPDATE_ASSETS = new Set(['dsh-remote.apk', 'dsh-remote-harmonyos.hap', 'dsh-remote-harmonyos-unsigned.hap'])
 
+// The basic HTTPS broker can inspect these requests. Leave the embedded
+// encrypted endpoint and the full file-transfer plan unchanged.
+function basicInboxDownload(req) {
+  if (!req.url.startsWith('/fs/inbox-file?')) return false
+  const method = req.method === 'OPTIONS' ? req.headers['access-control-request-method'] : req.method
+  if (method !== 'GET' || req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0) !== 0) return false
+  const query = new URL(req.url, 'http://relay.invalid').searchParams
+  return query.size === 2 && /^[a-zA-Z0-9-]{16,80}$/.test(query.get('id') || '') &&
+    /^[a-f0-9]{48}$/.test(query.get('ticket') || '')
+}
+
+// Classify only shipped read routes. An arbitrary filename suffix must never
+// opt a request into the larger wait queue or grant file access.
+function isWebAsset(req) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false
+  const route = req.url.split('?', 1)[0]
+  if (!route.startsWith('/') || route.includes('//') || /(?:^|\/)\.{1,2}(?:\/|$)/.test(route)) return false
+  const asset = route.replace(/^\/(?:remote(?:\/|$))?/, '')
+  return ['', 'admin', 'admin/', 'desktop', 'desktop/'].includes(asset) || WEB_ASSETS.has(asset) ||
+    /^skins\/[a-z0-9-]+\/[a-zA-Z0-9_.-]+\.(?:png|svg|css|js|html|webp|json|md)$/.test(asset) ||
+    /^vendor\/morphicons\/[A-Za-z0-9_.-]+\.js$/.test(asset) ||
+    /^vendor\/katex\/fonts\/KaTeX_[A-Za-z0-9]+-[A-Za-z]+\.(?:woff2?|ttf)$/.test(asset)
+}
+
 function basicHttp(req) {
   rejectOverrides(req)
   // Decide on the exact path that will go on the wire. Do not authorize a
@@ -80,6 +108,16 @@ function basicHttp(req) {
   if (!/^\/[A-Za-z0-9_./-]*$/.test(route) || route.includes('//') || /(?:^|\/)\.{1,2}(?:\/|$)/.test(route)) {
     throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
   }
+  if (req.url === '/api/file-inbox') {
+    const preflight = req.method === 'OPTIONS'
+    const method = preflight ? req.headers['access-control-request-method'] : req.method
+    if (!['GET', 'POST'].includes(method) || (!preflight && !/^[a-f0-9]{64}$/.test(req.headers['x-dsh-remote-inbox-key'] || ''))) {
+      throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
+    }
+    const requestBytes = req.method === 'POST' ? 16384 : 0
+    if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0) > requestBytes) throw fault('BODY_TOO_LARGE', 413)
+    return { api: true, route, requestBytes, responseBytes: MIB }
+  }
   const preflight = imagePreflight(req)
   const mode = preflight ? null : basicPolicy(req)
   const image = mode === 'attachment' && req.method !== 'POST' ? null : mode
@@ -87,10 +125,7 @@ function basicHttp(req) {
   const write = WRITE_ROUTES.has(route) || route.startsWith('/api/') && RPC.has(route.slice(5))
   const readMethod = req.method === 'GET' || req.method === 'HEAD'
   const asset = route.replace(/^\/(?:remote(?:\/|$))?/, '')
-  const skin = /^skins\/[a-z0-9-]+\/[a-zA-Z0-9_.-]+\.(?:png|svg|css|js|html|webp|json|md)$/.test(asset)
-  const iconScript = /^vendor\/morphicons\/[A-Za-z0-9_.-]+\.js$/.test(asset)
-  const mathFont = /^vendor\/katex\/fonts\/KaTeX_[A-Za-z0-9]+-[A-Za-z]+\.(?:woff2?|ttf)$/.test(asset)
-  const page = ['', 'admin', 'admin/', 'desktop', 'desktop/'].includes(asset) || WEB_ASSETS.has(asset) || skin || iconScript || mathFont
+  const page = isWebAsset(req)
   const update = UPDATE_ASSETS.has(asset)
   const handoff = route === '/handoff' && ['PUT', 'DELETE'].includes(req.method)
   const api = read || write || preflight
@@ -106,6 +141,11 @@ function basicHttp(req) {
 }
 
 function validateOperation(route, body) {
+  if (route === '/api/file-inbox') {
+    const action = body && JSON.parse(body.toString('utf8'))?.action
+    if (!['register', 'register-device', 'accept', 'reject', 'receipt'].includes(action)) throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
+    return
+  }
   const method = route.slice('/api/'.length)
   if (route !== '/api/operations' && !(route.startsWith('/api/') && RPC.has(method))) return
   const envelope = body && JSON.parse(body.toString('utf8'))
@@ -140,4 +180,4 @@ class ByteLimit extends Transform {
   }
 }
 
-module.exports = { basicHttp, rejectOverrides, validateOperation, validateResponse, ByteLimit }
+module.exports = { basicHttp, basicInboxDownload, isWebAsset, rejectOverrides, validateOperation, validateResponse, ByteLimit }
