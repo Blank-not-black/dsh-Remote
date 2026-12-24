@@ -1,0 +1,18 @@
+[Unit]
+Description=DSH synthetic feedback snapshot rehearsal
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=dsh-fixture-pull
+RuntimeDirectory=dsh-feedback-drill
+RuntimeDirectoryPreserve=yes
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 -I -B /opt/dsh-feedback-drill/pull.py
+TimeoutStartSec=20
+MemoryMax=80M
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+NoNewPrivileges=yes

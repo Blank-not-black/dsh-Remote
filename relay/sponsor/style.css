@@ -68,5 +68,32 @@ button[aria-busy="true"]::after{content:"（正在处理…）"}
 .operations-metrics div{min-width:0;padding:12px 14px;border-radius:12px;background:var(--bg)}
 .operations-metrics dt{color:var(--muted);font-size:14px}
 .operations-metrics dd{margin:3px 0;font-size:clamp(17px,4vw,25px);font-weight:700;font-variant-numeric:tabular-nums}
-.operations #traffic-chart{display:block;width:100%;height:116px;border-radius:6px;background:var(--bg)}
+.operations{--daily:#078474}
+@media(prefers-color-scheme:dark){.operations{--daily:#52d6b5}}
+.operations .traffic-basic::before,.operations .traffic-daily::before{content:"";display:inline-block;width:10px;height:10px;margin-right:6px;border-radius:2px;background:var(--accent)}
+.operations .traffic-daily::before{background:var(--daily)}
+@media(max-width:580px){.operations .traffic-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.operations .traffic-metrics div:first-child{grid-column:1/-1}}
+.operations #traffic-chart{display:block;width:100%;height:116px;background:var(--bg)}
+.operations #traffic-status{font-size:14px;white-space:pre-line}
 .operations #operational-alerts{padding-inline-start:1.4rem;overflow-wrap:anywhere}
+#monitor-views{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;background:var(--card);padding:5px;border:1px solid var(--line);border-radius:14px;margin-top:12px}
+#monitor-views button{margin:0;padding:6px 2px;font-size:clamp(13px,3.7vw,16px)}
+#monitor-views button[aria-pressed=false]{background:transparent;color:var(--muted)}
+#monitor-views button[aria-pressed=false]:hover{background:var(--bg);color:var(--ink)}
+#feedback-panel{overflow-wrap:anywhere}
+#feedback-panel h2{margin-bottom:6px}
+#feedback-panel article{padding:18px 0;border-top:1px solid var(--line)}
+#feedback-panel article:last-child{padding-bottom:0}
+#feedback-panel h3{font-size:17px;line-height:1.5;margin:0 0 4px}
+#feedback-panel article p{white-space:pre-wrap;color:var(--ink);margin:6px 0 0}
+#feedback-status{font-size:14px;white-space:pre-line}
+#poll-picker{margin-bottom:0}
+#feedback-pages,.poll-option{display:flex;justify-content:space-between;align-items:center;gap:10px;font-variant-numeric:tabular-nums}
+#feedback-pages{margin-top:20px;font-size:14px}
+#feedback-pages button{padding:6px 12px;margin:0}
+.poll-option{margin-top:12px;font-size:15px}
+.poll-option strong{white-space:nowrap;font-size:14px}
+#feedback-body progress{display:block;appearance:none;border:0;border-radius:5px;overflow:hidden;background:var(--bg);width:100%;height:7px;margin:5px 0;accent-color:var(--accent)}
+#feedback-body progress::-webkit-progress-bar{background:var(--bg)}
+#feedback-body progress::-webkit-progress-value{background:var(--accent);border-radius:5px}
+#feedback-body progress::-moz-progress-bar{background:var(--accent);border-radius:5px}

@@ -21,6 +21,24 @@ Python 标准库服务，与客户端、网关共同完成普通反馈、可选�
 
 公开投票只返回最新已公布投票的选择题累计数，不公开反馈记录、IP、联系方式或填空答案。回归测试同时覆盖该隐私边界和升级兼容。
 
+## 监控页私有反馈
+
+仅适用于收集器与中转同机且所有只读监控人员均获准阅读反馈的场景。将本目录的 `monitor_feedback.py` 和配套 `public_polls.py` 独立安装到 `/opt/dsh-monitor-feedback/`，无需改动或重启公开收集器。核对两个 systemd 单元中的用户、组、数据路径后安装并启用 `dsh-monitor-feedback.timer`。它每 30 秒以收集器用户运行一次，原子更新 `/run/dsh-monitor-feedback/snapshot.json`（目录 0750，文件 0640，中转组只读）。不要将该目录映射到 Web 服务器。
+
+给中转进程设置 `DSH_RELAY_MONITOR_FEEDBACK=/run/dsh-monitor-feedback/snapshot.json` 并重启。仅 `GET /sponsor/api/operations/feedback` 使用这份快照，沿用只读监控密钥，禁止缓存。未配置、读取失败或快照超过两分钟时返回 503，不影响中转概况。公告、反馈源文件、快照上限分别为 512 KiB、32 MiB、8 MiB。停用时撤下环境变量和定时器，清理私有快照。
+
+快照不复制联系方式、IP、服务器信息或诊断附件等字段。用户自行写入正文的信息会原样显示。公开统计与看板共用验票规则，只有私有快照保留有效答卷的非空留言及普通反馈正文。
+
+## 跨机合成快照演练
+
+`drill/` 仅演练传输，不读取上面的真实快照。源机创建没有业务组权限的专用账户，限制公钥来源和执行命令，使用 `restrict` 和固定的 `python3 -I -B .../fixture.py`。脚本只接受 `fixture-v1`，生成一条带时间戳的固定测试反馈。不要向此账户开放收集器目录。
+
+目标机用单独的非登录账户 dsh-fixture-pull，在 /opt/dsh-feedback-drill 安装 pull.py 和本地 ssh_config。后者定义 source，固定用户名、目标、端口、专用密钥及核验过的 known_hosts，启用 StrictHostKeyChecking、IdentitiesOnly、BatchMode、ClearAllForwardings，关闭 ForwardAgent。密钥和部署地址不进仓库。
+
+使用配套同名单元临时启动 dsh-feedback-drill.timer，检查多次执行成功后停止定时器。输出仅保留 /run/dsh-feedback-drill/snapshot.json，目录 0700，文件 0600。接收端只认合成格式，拒绝超过 8 MiB、倒序、超时或非预期内容。旧快照不会因收到坏数据被替换。可用 `python -B ops/feedback-collector/drill/test_pull.py` 复测。
+
+正式迁移需要另行授权和独立的真实快照读取路径。演练文件不能作为生产输入。保持来源单一，按原生成时间检查新鲜度，并验证监控鉴权及超过两分钟时的 503 响应。
+
 ## 2026-10-30 部署记录
 
 已升级 `feedback-collector.service`；回滚备份位于服务器 `/home/ubuntu/feedback-collector/backups/feedback-v2-20261030T105506Z`。该目录包含旧代码、原反馈/公告快照及部署校验记录，仅服务账号可访问。回滚时只恢复代码，不用旧快照覆盖升级后收到的反馈。

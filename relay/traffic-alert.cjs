@@ -47,6 +47,7 @@ function createTrafficMonitor({ report, now = () => performance.now(), wallNow =
   const hostOutages = new WeakMap()
   const minuteBytes = new Map()
   const since = wallNow()
+  let lastByteAt = null
   function publish(event) {
     const entry = { ...event, at: wallNow() }
     recent.push(entry)
@@ -97,13 +98,28 @@ function createTrafficMonitor({ report, now = () => performance.now(), wallNow =
       const minute = Math.floor(wallNow() / WINDOW_MS)
       const start = Math.max(Math.floor(since / WINDOW_MS), minute - 59)
       const samples = []
-      for (let bucket = start; bucket <= minute; bucket++) samples.push({ at: bucket * WINDOW_MS, bytes: minuteBytes.get(bucket) || 0 })
-      return { since, samples }
+      for (let bucket = start; bucket <= minute; bucket++) {
+        const sample = minuteBytes.get(bucket)
+        // Keep bytes sponsor-only for existing operations clients.
+        samples.push({ at: bucket * WINDOW_MS, bytes: sample?.bytes ?? 0, dailyBytes: sample?.dailyBytes ?? 0 })
+      }
+      return { since, lastByteAt, samples }
     },
-    bytes(runtime, bytes) {
-      const minute = Math.floor(wallNow() / WINDOW_MS)
-      if (!minuteBytes.has(minute) && minuteBytes.size === 60) minuteBytes.delete(minuteBytes.keys().next().value)
-      minuteBytes.set(minute, (minuteBytes.get(minute) || 0) + bytes)
+    bytes(runtime, bytes, basic = true) {
+      if (!bytes) return
+      lastByteAt = wallNow()
+      const minute = Math.floor(lastByteAt / WINDOW_MS)
+      let sample = minuteBytes.get(minute)
+      if (!sample) {
+        if (minuteBytes.size === 60) minuteBytes.delete(minuteBytes.keys().next().value)
+        sample = { bytes: 0, dailyBytes: 0 }
+        minuteBytes.set(minute, sample)
+      }
+      if (!basic) {
+        sample.dailyBytes += bytes
+        return
+      }
+      sample.bytes += bytes
       observeTraffic(runtime, bytes, { report: publish, now, highBytes })
     },
     request: runtime => count(runtime, 'requests', highRequests, 'SPONSOR_RELAY_REQUEST_SURGE'),

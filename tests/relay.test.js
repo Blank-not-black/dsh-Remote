@@ -134,7 +134,8 @@ async function fixture(t, hostCount = 2, extra = {}) {
         res.setHeader('access-control-expose-headers', 'etag, last-modified')
         res.setHeader('vary', 'Origin')
       }
-      if (req.method === 'OPTIONS' && ['/fs/file', '/api/session.attachment', '/api/host-state-access', '/api/session.queueState'].includes(req.url.split('?', 1)[0])) {
+      if (req.method === 'OPTIONS' && (req.url.startsWith('/remote/api/extensions/') ||
+          ['/fs/file', '/api/session.attachment', '/api/host-state-access', '/api/session.queueState'].includes(req.url.split('?', 1)[0]))) {
         res.writeHead(204, {
           'access-control-allow-headers': 'authorization, content-type, x-dsh-remote-client',
           'access-control-allow-methods': 'GET, HEAD, POST',
@@ -814,9 +815,10 @@ test('sponsor broker blocks file transfers while allowing chat images and normal
   assert.equal((await request(f.port, b.domain, '/private', { token: b.token })).status, 200)
 })
 
-for (const transport of ['broker', 'E2EE', 'HTTPS-only']) test('basic queue and permission reads preserve gateway authentication over ' + transport, async t => {
+for (const transport of ['broker', 'E2EE', 'HTTPS-only']) test('basic queue, permission and extension routes preserve gateway authentication over ' + transport, async t => {
   const plain = transport === 'HTTPS-only'
-  const f = await fixture(t, 1, transport === 'broker' ? { basicHost: 'alpha' } : { e2ee: true, basicE2ee: true, allowPlain: plain })
+  // The fixture uses a fresh tunnel for each of 31 requests, unlike a pooled client.
+  const f = await fixture(t, 1, transport === 'broker' ? { basicHost: 'alpha' } : { e2ee: true, basicE2ee: true, allowPlain: plain, tenantUpgradeBurst: 32 })
   const [a] = f.hosts
   const connect = { ca: cert, lookup: localLookup, ...(plain ? { mode: 'legacy', acknowledgeDisclosure: true } : {}) }
   const send = async (route, options) => transport === 'broker'
@@ -824,7 +826,11 @@ for (const transport of ['broker', 'E2EE', 'HTTPS-only']) test('basic queue and 
     : inner(await connectRelay(paired(f, a), connect), a, route, options)
   const origin = 'https://localhost'
   const data = JSON.stringify({ type: 'client-request', method: 'session.queueState', payload: { sessionId: 'isolated' } })
-  for (const [route, method] of [['/api/host-state-access', 'GET'], ['/api/session.queueState', 'POST']]) {
+  const ext = '/remote/api/extensions/'
+  const routes = [['/api/host-state-access', 'GET'], ['/api/session.queueState', 'POST'],
+    ...['list','manifest','status','events','resource'].map(name => [ext + name + '?id=test','GET']),
+    ...['render','action','close'].map(name => [ext + name,'POST'])]
+  for (const [route, method] of routes) {
     const pre = await send(route, { method: 'OPTIONS', token: '', headers: { origin,
       'access-control-request-method': method, 'access-control-request-headers': 'authorization,content-type' } })
     assert.equal(pre.status, 204)
@@ -846,7 +852,10 @@ for (const transport of ['broker', 'E2EE', 'HTTPS-only']) test('basic queue and 
   if (transport === 'broker') {
     assert.equal((await send('/api/host-state-access', { method: 'POST', data: '{}' })).status, 403)
     assert.equal((await send('/api/session.queueState', { method: 'GET' })).status, 403)
-    for (const path of ['/host-queue.js', '/host-state.css']) assert.equal((await send(path, {})).status, 200)
+    for (const route of ['action','close','list/','unknown']) assert.equal((await send(ext + route, {})).status, 403)
+    assert.equal((await send(ext + 'list', { method:'POST', data:'{}' })).status, 403)
+    assert.equal((await send(ext + 'action', { method:'OPTIONS', headers:{ 'access-control-request-method':'GET' } })).status, 403)
+    for (const path of ['/extension-grants.js','/extension-grants.css','/remote-extensions.js','/remote-extensions.css','/host-queue.js', '/host-state.css']) assert.equal((await send(path, {})).status, 200)
   }
 })
 
@@ -1920,4 +1929,31 @@ for (const encrypted of [true,false]) test('CUA snapshot reaches the authenticat
   assert.equal(res.headers['access-control-allow-origin'],'http://localhost')
   assert.equal(JSON.parse(res.body).path,route)
   assert.equal(JSON.parse(res.body).method,'POST')
+})
+
+test('basic browser policy restricts methods, content sizes and response types',()=>{
+  const {basicHttp,validateResponse}=require('../relay/basic-http.cjs')
+  const policy=(url,method='POST',size=0)=>basicHttp({url,method,headers:{'content-type':'application/json','content-length':size}})
+  for(const route of ['/','/admin/','/desktop/desktop.html','/index.html','/'+'A'.repeat(32)+'/admin']) {
+    assert.equal(policy(route).requestBytes,2048)
+    assert.throws(()=>policy(route,'POST',2049))
+  }
+  for(const route of ['/app.js','/auth/session','/auth/logout/','/auth/unknown','/unknown','/auth/activity?extra=1']) assert.throws(()=>policy(route))
+  assert.throws(()=>policy('/auth/logout','GET'))
+  assert.throws(()=>policy('/auth/activity','POST',1))
+  const page=policy('/'+'A'.repeat(32),'GET')
+  assert.throws(()=>validateResponse({method:'GET'},{statusCode:200,headers:{'content-type':'application/octet-stream'}},page))
+})
+
+test('basic extension resources accept bounded raster images and JSON only', () => {
+  const { basicHttp, validateResponse } = require('../relay/basic-http.cjs')
+  const req = { method:'GET',url:'/remote/api/extensions/resource?resourceId=icon',headers:{} }
+  const policy = basicHttp(req)
+  const check = (type, size=80, rule=policy) => validateResponse(req,{statusCode:200, headers:{'content-type':type,'content-length':size}},rule)
+  check('image/png')
+  check('application/json')
+  assert.throws(() => check('image/png', 262145), { status:502 })
+  for (const type of ['image/svg+xml','text/html','application/octet-stream']) assert.throws(() => check(type), {status:502})
+  assert.throws(() => check('image/png',80,basicHttp({...req,url:'/remote/api/extensions/list'})), {status:502})
+  assert.throws(() => basicHttp({method:'POST',url:'/remote/api/extensions/render',headers:{'content-length':65537}}), { status:413 })
 })

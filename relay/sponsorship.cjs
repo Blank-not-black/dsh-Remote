@@ -657,7 +657,33 @@ function liveInboxActivation(grant, now) {
   return activation && live(grant, now) && activation.expiresAt > now && activation.codeHash === grant.codeHash ? activation : null
 }
 
-function createSponsorPortal({ file, adminToken, maxUsers, serviceOrders, packSales = serviceOrders === true || process.env.DSH_RELAY_SPONSOR_PACK_SALES === '1', qrFile = path.join(__dirname, '../public/donate.png'), now, accepting = true, trustProxy = false, contactEmail = '', readUsage, readAlerts, readDiagnostics, readHost, readQuota, readTraffic, operationsToken, onSubmitted, alertChannel = null, sendMail, publicOrigin }) {
+async function monitorFeedback(file, query, now) {
+  const view = query.get('view') || 'polls', page = Number(query.get('page') || 1)
+  if (!['polls', 'comments', 'feedback'].includes(view) || !Number.isSafeInteger(page) || page < 1) throw fault('INVALID_QUERY')
+  if (!file) throw fault('FEEDBACK_DISABLED', 503)
+  const handle = await fs.promises.open(file, 'r')
+  try {
+    const stat = await handle.stat()
+    if (!stat.isFile() || stat.size > 8 * 1024 * 1024) throw fault('FEEDBACK_UNAVAILABLE', 503)
+    const data = JSON.parse(await handle.readFile('utf8'))
+    if (data.schema !== 1 || !Number.isSafeInteger(data.at) || Math.abs(now - data.at) > 120000) throw fault('FEEDBACK_UNAVAILABLE', 503)
+    const polls = data.polls.map(({ announcementId, pollId, title, status, submissions, questions, comments }) =>
+      ({ announcementId, pollId, title, status, submissions, questions, commentCount: comments.length }))
+    const result = { at: data.at, polls, feedbackCount: data.feedback.length }
+    if (view === 'polls') return result
+    const rows = view === 'feedback' ? data.feedback : !query.has('poll') ? (data.polls[0]?.comments || []) : data.polls.find(p =>
+      p.announcementId === query.get('announcement') && p.pollId === query.get('poll'))?.comments
+    if (!rows) throw fault('POLL_NOT_FOUND', 404)
+    const size = 10, pages = Math.max(1, Math.ceil(rows.length / size)), current = Math.min(page, pages)
+    const entries = rows.slice((current - 1) * size, current * size).map(({ at, type, question, text }) =>
+      view === 'feedback' ? { at, type, text } : { at, question, text })
+    return { ...result, entries, page: current, pages }
+  } finally {
+    await handle.close()
+  }
+}
+
+function createSponsorPortal({ file, adminToken, maxUsers, serviceOrders, packSales = serviceOrders === true || process.env.DSH_RELAY_SPONSOR_PACK_SALES === '1', qrFile = path.join(__dirname, '../public/donate.png'), now, accepting = true, trustProxy = false, contactEmail = '', readUsage, readAlerts, readDiagnostics, readHost, readQuota, readTraffic, operationsToken, feedbackFile = process.env.DSH_RELAY_MONITOR_FEEDBACK, onSubmitted, alertChannel = null, sendMail, publicOrigin }) {
   serviceOrders ??= process.env.DSH_RELAY_SPONSOR_SERVICE_ORDERS === 'base'
   if (contactEmail) contactEmail = emailAddress(contactEmail)
   const origin = typeof sendMail === 'function' && publicOrigin ? new URL(publicOrigin) : null
@@ -792,11 +818,17 @@ function createSponsorPortal({ file, adminToken, maxUsers, serviceOrders, packSa
         } else send(res, 200, openBound(input))
         return true
       }
-      if (route === '/sponsor/api/operations' && operationsKey) {
+      if (operationsKey && (route === '/sponsor/api/operations' || route === '/sponsor/api/operations/feedback')) {
         if (req.method !== 'GET') throw fault('METHOD_NOT_ALLOWED', 405)
         if (req.headers.authorization !== 'Bearer ' + token || !crypto.timingSafeEqual(operationsKey, Buffer.from(digest(token), 'hex'))) throw fault('UNAUTHORIZED', 401)
+        if (route.endsWith('/feedback')) {
+          send(res, 200, await monitorFeedback(feedbackFile, url.searchParams, store.now()))
+          return true
+        }
         const state = store.registry.read()
-        send(res, 200, operationsSnapshot(state, store.now(), { readHost, readQuota, readTraffic, readAlerts, alertChannel }))
+        const snapshot = operationsSnapshot(state, store.now(), { readHost, readQuota, readTraffic, readAlerts, alertChannel })
+        if (feedbackFile) snapshot.feedbackEnabled = true
+        send(res, 200, snapshot)
         return true
       }
       if (route.startsWith('/sponsor/api/admin')) {

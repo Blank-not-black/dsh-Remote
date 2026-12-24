@@ -149,3 +149,22 @@ test('host offline alerts require sustained failures for one host and reset on r
   for (let i = 0; i <= 5; i++, at += minute) fail(alpha)
   assert.equal(monitor.list().length, 2)
 })
+
+test('daily traffic shares the chart window without triggering sponsor traffic alerts', () => {
+  let at = 0
+  const monitor = createTrafficMonitor({ wallNow: () => at, now: () => at, highBytes: 10 })
+  const daily = {}, basic = {}
+  assert.equal(monitor.traffic().lastByteAt, null)
+  for (let i = 0; i < 3; i++) {
+    at = i * 60_000
+    monitor.bytes(daily, 20, false)
+    monitor.bytes(basic, 5, true)
+  }
+  monitor.bytes(daily, 7, false)
+  assert.deepEqual(monitor.list(), [])
+  assert.deepEqual(monitor.traffic().samples.at(-1), { at, bytes: 5, dailyBytes: 27 })
+  const lastByteAt = at
+  at += 60 * 60_000
+  assert.equal(monitor.traffic().lastByteAt, lastByteAt)
+  assert.ok(monitor.traffic().samples.every(s => s.bytes === 0 && s.dailyBytes === 0))
+})

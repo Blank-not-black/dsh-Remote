@@ -7,6 +7,7 @@ const path = require('node:path')
 const http = require('node:http')
 const crypto = require('node:crypto')
 const { once } = require('node:events')
+const { spawnSync } = require('node:child_process')
 const { Registry } = require('../relay/registry.cjs')
 const { Sponsorship, createSponsorPortal, nextMonth, amountCents } = require('../relay/sponsorship.cjs')
 const { MonthlyQuota } = require('../relay/quota.cjs')
@@ -359,7 +360,7 @@ async function httpFixture(t, options = {}) {
   }
   const send = (d, email = 'person@example.test', headers) => call(d.route + '/email', d.token, { email }, headers)
   const verify = (d, code) => call(d.route + '/verify', null, { code })
-  return { ...f, store: portal.store, call, raw, draft, send, verify, sent }
+  return { ...f, store: portal.store, base, call, raw, draft, send, verify, sent }
 }
 
 test('portal serves verified applications and authenticated review, never exposing proofs or keys publicly', async t => {
@@ -446,6 +447,70 @@ test('operations endpoint separates monitor and review credentials and counts ea
   const approved = (await f.call('api/operations', operationsToken)).body
   assert.deepEqual(approved.orders, { pending: 0, oldestPendingAt: null, approved: 1 })
   assert.deepEqual(approved.hosts, { active: 1, bound: 0, online: 0, paired: 0, devices: 0, pairingUnknown: 0 })
+})
+
+const python = (process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python'])
+  .find(name => spawnSync(name, ['--version'], { windowsHide: true }).status === 0)
+test('private monitor projects valid ballots and paged feedback only after read-only authentication', { skip: !python }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-feedback-view-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const feedbackFile = path.join(dir, 'snapshot.json'), operationsToken = 'O'.repeat(43)
+  const f = await httpFixture(t, { feedbackFile, operationsToken })
+  const endpoint = 'api/operations/feedback'
+  const read = query => f.call(endpoint + query, operationsToken)
+  const origin = 'https://other.example.test'
+  const denied = await f.call(endpoint, null, undefined, { origin })
+  assert.equal(denied.status, 401)
+  assert.equal(denied.headers.get('access-control-allow-origin'), null)
+  const preflight = await fetch(f.base + '/sponsor/' + endpoint, {
+    method: 'OPTIONS', headers: { origin, 'access-control-request-method': 'GET', 'access-control-request-headers': 'authorization' }
+  })
+  assert.equal(preflight.status, 405)
+  assert.equal(preflight.headers.get('access-control-allow-origin'), null)
+  assert.equal((await preflight.json()).error, 'METHOD_NOT_ALLOWED')
+  assert.equal((await f.call(endpoint, ADMIN)).status, 401)
+  assert.equal((await f.call(endpoint, operationsToken, {})).status, 405)
+  assert.equal((await read('')).status, 503)
+  assert.equal((await f.call('api/operations', operationsToken)).body.feedbackEnabled, true)
+  const options = [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]
+  const old = { id: 'old', title: 'Old', expiresAt: '2020-01-01', poll: { id: 'classic', options } }
+  const poll = { id: 'survey', questions: [{ id: 'q', type: 'multiple', options },
+    { id: 'why', type: 'text', question: 'Why?', required: false }] }
+  const current = { id: 'current', publishedAt: '2021-01-01', title: 'New', poll }
+  fs.writeFileSync(path.join(dir, 'announcements.json'), JSON.stringify({ items: [old, current, { ...current, id: 'hidden', disabled: true }] }))
+  const ballot = (optionIds, text, announcementId = 'current') => ({ type: 'poll', message: 'POLL ' + JSON.stringify({
+    pollId: poll.id, announcementId, answers: [{ questionId: 'q', optionIds }, { questionId: 'why', text }]
+  }) })
+  const records = [
+    { type: 'poll', announcementId: 'old', pollId: 'classic', optionId: 'a' },
+    ballot(['a', 'b'], '<b>hello</b>'), ballot(['b'], '   '), ballot(['x'], 'PRIVATE_BAD'), ballot(['b'], 'PRIVATE_HIDDEN', 'hidden'),
+    ...Array.from({ length: 11 }, (_, i) => ({ type: 'suggestion', message: 'note-' + i }))
+  ].map(row => JSON.stringify({ ...row, ts: '2026-01-01T00:00:00Z', ip: 'PRIVATE_IP', contact: 'PRIVATE_CONTACT',
+    diagnostics: { text: 'PRIVATE_LOG' }, serverInfo: 'PRIVATE_SERVER' }))
+  fs.writeFileSync(path.join(dir, 'feedback.jsonl'), 'broken\n' + records.join('\n'))
+  const result = spawnSync(python, ['-B', path.resolve(__dirname, '../ops/feedback-collector/monitor_feedback.py'), dir, feedbackFile],
+    { windowsHide: true, encoding: 'utf8', env: { ...process.env, HOME: dir, USERPROFILE: dir, DSH_HOME: dir,
+      DSH_REMOTE_FS_ROOT: dir, HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', http_proxy: '', https_proxy: '', all_proxy: '' } })
+  assert.equal(result.status, 0, result.stderr)
+  assert.doesNotMatch(fs.readFileSync(feedbackFile, 'utf8'), /PRIVATE|diagnostics|contact|serverInfo|POLL /)
+  const summary = await f.call(endpoint, operationsToken, undefined, { origin })
+  assert.equal(summary.status, 200)
+  assert.equal(summary.headers.get('cache-control'), 'no-store')
+  assert.equal(summary.headers.get('access-control-allow-origin'), null)
+  assert.deepEqual(summary.body.polls.map(p => [p.pollId, p.submissions, p.commentCount]), [['survey', 2, 1], ['classic', 1, 0]])
+  assert.deepEqual(summary.body.polls[0].questions[0].options.map(o => o.count), [1, 2])
+  assert.equal(summary.body.polls[1].status, 'closed')
+  assert.doesNotMatch(JSON.stringify(summary.body), /hello|note-|comments/)
+  const comments = await read('?view=comments&announcement=current&poll=survey')
+  assert.deepEqual(comments.body.entries, [{ at: Date.parse('2026-01-01'), question: 'Why?', text: '<b>hello</b>' }])
+  assert.equal((await read('?view=comments&announcement=old&poll=classic')).body.entries.length, 0)
+  assert.equal((await read('?view=comments&poll=unknown')).status, 404)
+  assert.equal((await read('?view=feedback')).body.entries[0].text, 'note-10')
+  assert.deepEqual((await read('?view=feedback&page=2')).body.entries.map(e => e.text), ['note-0'])
+  assert.equal((await read('?view=feedback&page=-1')).status, 400)
+  f.advance(180000)
+  assert.equal((await read('')).status, 503)
+  assert.equal((await f.call('api/operations', operationsToken)).status, 200)
 })
 
 test('renewal HTTP endpoint requires the previous query credential and hides the QR after the deadline', async t => {

@@ -87,13 +87,15 @@ def _ballot(record, rules, legacy):
             by_id[answer['questionId']] = answer
         if set(by_id) - {q['id'] for q in rules}:
             return None
-        selections = {}
+        selections, texts = {}, {}
         for rule in rules:
             answer = by_id.get(rule['id'], {})
             if rule['type'] == 'text':
                 text = answer.get('text', '')
                 if not isinstance(text, str) or not rule['min'] <= len(text.strip()) <= rule['max']:
                     return None
+                if text.strip():
+                    texts[rule['id']] = text.strip()
             else:
                 opts = answer.get('optionIds', [])
                 if not isinstance(opts, list) or any(not isinstance(o, str) for o in opts) or len(set(opts)) != len(opts):
@@ -101,12 +103,16 @@ def _ballot(record, rules, legacy):
                 if not rule['min'] <= len(opts) <= rule['max'] or set(opts) - rule['options']:
                     return None
                 selections[rule['id']] = opts
-        return selections
-    except (ValueError, TypeError, KeyError, AttributeError):
+        return selections, texts
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return None
 
 
 def summarize(announcements, lines, now=None):
+    return _summarize(announcements, lines, now)
+
+
+def _summarize(announcements, lines, now, *, on_ballot=None):
     now = time.time() if now is None else now
     items = announcements if isinstance(announcements, list) else announcements.get('items')
     if not isinstance(items, list) or len(items) > 200:
@@ -118,7 +124,7 @@ def summarize(announcements, lines, now=None):
             view = definition[0]
             definitions[(view['announcementId'], view['pollId'])] = definition
     # The public display follows only the newest published poll, including when closed.
-    if definitions:
+    if definitions and on_ballot is None:
         latest = max(definitions, key=lambda k: _date(definitions[k][0].get('publishedAt')) or 0)
         definitions = {latest: definitions[latest]}
     for line in lines:
@@ -134,9 +140,12 @@ def summarize(announcements, lines, now=None):
             if not definition:
                 continue
             view, rules, legacy = definition
-            selections = _ballot(record, rules, legacy)
-            if selections is None:
+            ballot = _ballot(record, rules, legacy)
+            if ballot is None:
                 continue
+            selections, texts = ballot
+            if on_ballot is not None:
+                on_ballot(key, record.get('ts'), texts)
             view['submissions'] += 1
             for question in view['questions']:
                 chosen = selections.get(question['id'], [])
@@ -144,7 +153,7 @@ def summarize(announcements, lines, now=None):
                     question['total'] += 1
                     for option in question['options']:
                         option['count'] += option['id'] in chosen
-        except (ValueError, TypeError, KeyError, AttributeError):
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             continue
     polls = [d[0] for d in definitions.values()]
     polls.sort(key=lambda p: _date(p.get('publishedAt')) or 0, reverse=True)

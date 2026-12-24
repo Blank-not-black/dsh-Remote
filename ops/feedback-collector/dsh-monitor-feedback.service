@@ -1,0 +1,18 @@
+[Unit]
+Description=Private DSH monitor feedback snapshot
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=dshrelay
+RuntimeDirectory=dsh-monitor-feedback
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+UMask=0027
+ExecStart=/usr/bin/python3 -B /opt/dsh-monitor-feedback/monitor_feedback.py /home/ubuntu/feedback-collector/data /run/dsh-monitor-feedback/snapshot.json
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateNetwork=yes
+TimeoutStartSec=20

@@ -24,6 +24,10 @@ const OPERATIONS = new Set(`
   session.rename session.cancel workspace.create workspace.archiveSession
   goal.edit goal.pause goal.resume goal.complete goal.clear
 `.trim().split(/\s+/))
+const EXTENSION_ROUTES = new Map([
+  ...['list', 'manifest', 'events', 'status', 'resource'].map(name => ['/remote/api/extensions/' + name, 'GET']),
+  ...['render', 'action', 'close'].map(name => ['/remote/api/extensions/' + name, 'POST']),
+])
 const READ_ROUTES = new Set(`
   /health /diagnostics /crash-logs /handoff /relay /relay/e2ee /workbench
   /api/operations /api/events.poll /api/host-state-access /stats/summary /stats/detail
@@ -64,7 +68,7 @@ const WEB_ASSETS = new Set(`
   image-cache.js image-preview.js insights.js jsqr.min.js lan-discovery.js link-check.js md.js
   morphicons-init.js motion.js network.js onboarding.js operations.js permission-presets.js
   plugin-center.js plugin.js qrcode.min.js relay-autopair.js relay-devices.js relay-settings.js
-  remote-state.js remote-ui.js session-deck.js session-presets.js setup.js sha256.js skills.js
+  extension-grants.js extension-grants.css remote-extensions.js remote-extensions.css remote-state.js remote-ui.js session-deck.js session-presets.js setup.js sha256.js skills.js
   slash-suggestions.js sponsor-entry.js subagents.js task-board.js teams.js theme.js transcribe-core.js
   turn-results.js workflow.js desktop/desktop.js desktop/i18n.js
   desktop/desktop.css desktop/desktop.html doctor.css extensions.css file-inbox.css genui.css
@@ -108,6 +112,20 @@ function basicHttp(req) {
   if (!/^\/[A-Za-z0-9_./-]*$/.test(route) || route.includes('//') || /(?:^|\/)\.{1,2}(?:\/|$)/.test(route)) {
     throw fault('FILE_TRANSFER_NOT_ALLOWED', 403)
   }
+  // Browser sessions use same-origin requests only. Never grant a generic
+  // POST permission to a static asset or to an arbitrary custom path.
+  const login = ['/', '/index.html', '/desktop/desktop.html', '/admin', '/admin/', '/admin.html'].includes(route)
+  const custom = /^\/[A-Za-z0-9_-]{22,96}(?:\/admin)?$/.test(route)
+  const session = route === '/auth/session'
+  const limit = { '/auth/logout': 0, '/auth/activity': 0, '/auth/download': 8192, '/admin/api/credential': 1024 }[route]
+  if ((login && req.method === 'POST') || custom || session || limit !== undefined) {
+    const page = custom && ['GET', 'HEAD'].includes(req.method)
+    const bytes = session || page ? 0 : (limit ?? 2048)
+    if ((!page && (req.method !== (session ? 'GET' : 'POST') || req.url !== route)) ||
+        (bytes && req.headers['content-type'] !== 'application/json')) throw fault('RELAY_ROUTE_NOT_ALLOWED', 403)
+    if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0) > bytes) throw fault('BODY_TOO_LARGE', 413)
+    return { api: !page, route, requestBytes: bytes, responseBytes: page ? 32768 : 4096, loginPage: page }
+  }
   if (req.url === '/api/file-inbox') {
     const preflight = req.method === 'OPTIONS'
     const method = preflight ? req.headers['access-control-request-method'] : req.method
@@ -117,6 +135,17 @@ function basicHttp(req) {
     const requestBytes = req.method === 'POST' ? 16384 : 0
     if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0) > requestBytes) throw fault('BODY_TOO_LARGE', 413)
     return { api: true, route, requestBytes, responseBytes: MIB }
+  }
+  const extensionMethod = EXTENSION_ROUTES.get(route)
+  if (extensionMethod) {
+    const method = req.method === 'OPTIONS' ? req.headers['access-control-request-method'] : req.method
+    if (method !== extensionMethod) throw fault('RELAY_ROUTE_NOT_ALLOWED', 403)
+    const requestBytes = req.method === 'POST' ? 65536 : 0
+    if (Number(req.headers['content-length']) > requestBytes || (!requestBytes && req.headers['transfer-encoding'])) {
+      throw fault('BODY_TOO_LARGE', 413)
+    }
+    const resource = route === '/remote/api/extensions/resource'
+    return { api: true, route, requestBytes, responseBytes: resource ? 256 * 1024 : RESPONSE_LIMIT }
   }
   const preflight = imagePreflight(req)
   const mode = preflight ? null : basicPolicy(req)
@@ -160,8 +189,12 @@ function validateResponse(req, response, policy) {
   if (Number(response.headers['content-length']) > policy.responseBytes) {
     throw fault('RELAY_RESPONSE_TOO_LARGE', 502)
   }
+  if (policy.loginPage && response.statusCode === 200 && !/^text\/html(?:;|$)/i.test(response.headers['content-type'] || '')) {
+    throw fault('RELAY_RESPONSE_TYPE_NOT_ALLOWED', 502)
+  }
   if (policy.api && response.statusCode >= 200 && response.statusCode < 300) {
     const type = String(response.headers['content-type'] || '').split(';', 1)[0].trim().toLowerCase()
+    if (policy.route === '/remote/api/extensions/resource' && /^image\/(?:png|jpeg|gif|webp|avif)$/.test(type)) return
     if (type !== 'application/json' && !/^application\/[a-z0-9.+-]+\+json$/.test(type)) throw fault('RELAY_RESPONSE_TYPE_NOT_ALLOWED', 502)
   }
 }

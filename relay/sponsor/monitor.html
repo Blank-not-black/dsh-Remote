@@ -25,8 +25,26 @@
       <button id="monitor-refresh" type="button">刷新</button>
       <button id="monitor-logout" type="button" class="secondary">退出</button>
     </div>
+    <nav id="monitor-views" aria-label="监控栏目">
+      <button type="button" data-view="overview" aria-pressed="true">中转概况</button>
+      <button type="button" data-view="polls" aria-pressed="false">投票结果</button>
+      <button type="button" data-view="comments" aria-pressed="false">问卷留言</button>
+      <button type="button" data-view="feedback" aria-pressed="false">普通反馈</button>
+    </nav>
+    <section class="card" id="feedback-panel" hidden>
+      <h2 id="feedback-title"></h2>
+      <select id="poll-picker" aria-label="选择问卷" hidden></select>
+      <p id="feedback-status" role="status"></p>
+      <div id="feedback-body"></div>
+      <div id="feedback-pages" hidden>
+        <button type="button" id="feedback-prev">上一页</button>
+        <span id="feedback-page"></span>
+        <button type="button" id="feedback-next">下一页</button>
+      </div>
+    </section>
+    <div id="monitor-overview">
     <section class="card">
-      <h2>申请与主机</h2>
+      <h2>基础档申请与主机</h2>
       <dl class="operations-metrics">
         <div><dt>待审核订单</dt><dd id="pending-orders"></dd></div>
         <div><dt>已通过订单</dt><dd id="approved-orders"></dd></div>
@@ -39,15 +57,23 @@
       <p id="pairing-summary"></p>
     </section>
     <section class="card">
-      <h2>基础中转流量</h2>
+      <h2 id="traffic-title">近 60 分钟中转流量</h2>
+      <dl class="operations-metrics traffic-metrics">
+        <div><dt id="traffic-scope">全站合计</dt><dd id="traffic-total"></dd></div>
+        <div><dt class="traffic-basic">基础档</dt><dd id="traffic-basic"></dd></div>
+        <div><dt class="traffic-daily">按日计量</dt><dd id="traffic-daily"></dd></div>
+      </dl>
+      <p id="traffic-summary"></p>
+      <canvas id="traffic-chart" aria-hidden="true"></canvas>
+      <p id="traffic-status"></p>
+    </section>
+    <section class="card">
+      <h2>基础档服务期额度</h2>
       <dl class="operations-metrics">
         <div><dt>已用 / 总额度</dt><dd id="used-quota"></dd></div>
         <div><dt>接近上限 / 已用满</dt><dd id="quota-alerts"></dd></div>
       </dl>
       <p id="quota-status"></p>
-      <h3>近 60 分钟记账流量</h3>
-      <canvas id="traffic-chart" aria-hidden="true"></canvas>
-      <p id="traffic-total"></p>
     </section>
     <section class="card">
       <h2>近期异常</h2>
@@ -55,6 +81,7 @@
       <p id="alerts-none">暂无异常记录。</p>
       <ul id="operational-alerts"></ul>
     </section>
+    </div>
   </div>
 </main>
 </body>
