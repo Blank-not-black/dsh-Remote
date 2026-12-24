@@ -127,7 +127,10 @@ window.DshExtensions = (() => {
       const manage = node('button', shortcutText('插件管理', 'Manage plugins'), 'ext-shortcut-manage')
       manage.type = 'button'; manage.setAttribute('role', 'menuitem')
       manage.addEventListener('click', () => { if (valid()) { closeShortcuts(); open('manage') } })
-      menu.replaceChildren(title, list, manage)
+      const pages = node('button', shortcutText('自定义页面', 'Custom pages'), 'ext-shortcut-item')
+      pages.type = 'button'; pages.setAttribute('role', 'menuitem')
+      pages.addEventListener('click', () => { if (valid()) { closeShortcuts(); open('pages') } })
+      menu.replaceChildren(title, list, pages, manage)
       menu.classList.remove('hidden'); trigger.setAttribute('aria-expanded', 'true')
       message(connected() ? shortcutText('正在读取插件…', 'Loading plugins…') : shortcutText('请先连接 DSH 主机', 'Connect to a DSH host first'))
       manage.focus()
@@ -174,42 +177,178 @@ window.DshExtensions = (() => {
     document.addEventListener('keydown', event => { if (shortcuts?.trigger === trigger && event.key === 'Escape') { event.preventDefault(); closeShortcuts(true) } })
   }
   const stopViews=()=>{window.DshSkillsCenter?.close();window.DshInsights?.close();window.DshTeams?.close();window.DshTasks?.close()}
-  function close(){closeShortcuts();if(current){const old=current;current=null;stopViews();window.DshPluginCenter?.close();old.target.replaceChildren()}}
+  function close(){closeShortcuts();if(current){const old=current;current=null;try{old.remote?.close?.()}catch{}old.remote=null;stopViews();window.DshPluginCenter?.close();old.target.replaceChildren()}}
   function mount(config,target,initial='manage') {
     close()
-    const s={config,target,route:'manage',navigation:0};current=s
+    const home=initial==='pages'?'pages':'manage'
+    const s={config,target,route:home,navigation:0,catalogSerial:0,inventory:0};current=s
     const valid=()=>current===s&&config.valid()
     const root=node('section',null,'ext-page'),header=node('header',null,'ext-header'),back=node('button','← 返回插件列表'),hint=node('p',null,'ext-host'),content=node('div',null,'ext-content'),manager=node('div',null,'ext-manager'),view=node('div',null,'ext-view')
-    back.type='button';header.append(back,hint);content.append(manager,view);root.append(header,content);target.replaceChildren(root)
+    const pages=node('div',null,'ext-pages'),custom=node('div',null,'re-catalog-slot')
+    const adapted=node('section',null,'ext-adapted'),heading=node('div',null,'ext-pages-heading')
+    const reload=node('button',shortcutText('刷新列表','Reload'),'ext-button')
+    reload.type='button'
+    heading.append(node('h2',shortcutText('自定义页面','Custom pages')),reload)
+    pages.append(heading,adapted,custom)
+    pages.hidden=true
+    back.type='button';header.append(back,hint);content.append(home==='pages'?pages:manager,view);root.append(header,content);target.replaceChildren(root)
     try{hint.textContent='当前主机 · '+new URL(config.connection.server).host}catch{hint.textContent='当前连接的主机'}
-    async function navigate(route) {
+    const translate=(zh,en)=>window.I18N?.lang==='en'?en:zh
+    const remoteApi=()=>window.DshRemoteExtensions
+    function shortList(items,max=4){const shown=items.slice(0,max).join('、');return items.length>max?shown+' +'+(items.length-max):shown}
+    function renderAdapted(available) {
+      adapted.replaceChildren()
+      const items=catalog.filter(feature=>available[feature.id])
+      if(!items.length)return
+      const grid=node('div',null,'ext-adapted-grid')
+      for(const feature of items){
+        const link=node('button',null,'ext-adapted-link')
+        link.type='button'
+        const session=config.getSession?.()
+        link.disabled=!!feature.session && !(session?.sessionId || session?.id)
+        link.append(node('strong',translate(...shortcutNames[feature.id])),node('span',link.disabled?translate('请先打开会话','Open a session first'):'›'))
+        link.addEventListener('click',()=>{if(valid()&&!link.disabled)void navigate(feature.id)})
+        grid.append(link)
+      }
+      adapted.append(node('h3',translate('已适配插件','Adapted plugins')),grid)
+    }
+    function refreshPages(force=false){
+      if(!valid()||s.route!=='pages')return
+      if(force)invalidateCapabilities()
+      const serial=++s.inventory
+      void getCapabilities(config).then(available=>{
+        if(valid()&&serial===s.inventory)renderAdapted(available)
+      })
+      void loadCatalog(force)
+    }
+    reload.addEventListener('click',()=>refreshPages(true))
+    function renderCatalog(){
+      custom.hidden=false;custom.replaceChildren()
+      if(!valid()||!s.catalog)return
+      reload.disabled=s.catalog.status==='loading'
+      if(reload.disabled){custom.append(node('p',translate('正在读取页面…','Loading pages…'),'ext-empty'));return}
+      if(s.catalog.status==='hidden'){custom.append(node('p',translate('暂时无法读取扩展，请刷新重试。','Could not load extensions. Please retry.'),'re-catalog-note'));return}
+      if(s.catalog.status==='relay-limited'){custom.append(node('p',translate('当前中转不支持自定义扩展，请更新中转或使用直连。','This relay does not support custom extensions. Update the relay or connect directly.'),'re-catalog-note'));return}
+      if(s.catalog.status==='unsupported'){custom.append(node('p',translate('当前主机或网关不支持自定义扩展','Custom extensions are not supported by this host or gateway'),'re-catalog-note'));return}
+      const section=node('section',null,'re-catalog');section.setAttribute('aria-label',translate('自定义扩展','Custom extensions'))
+      const head=node('div',null,'re-catalog-head')
+      head.append(node('h3',translate('主机扩展','Host extensions'),'re-catalog-title'))
+      if(!s.catalog.items.length&&!s.catalog.unavailable)head.append(node('p',translate('当前设备暂无可用扩展，请在电脑端检查插件和设备授权。','No extensions available. Check the host plugins and device grants.'),'re-catalog-sub'))
+      const list=node('div',null,'re-catalog-list'),api=remoteApi()
+      for(const ext of s.catalog.items){
+        let check={ok:true,reason:''}
+        try{if(typeof api?.checkExtension==='function')check=api.checkExtension(ext)}catch{}
+        const card=node('article',null,'re-catalog-card'+(check.ok?'':' is-disabled'));card.setAttribute('data-extension-id',ext.extensionId)
+        const icon=node('span',Array.from(ext.name||'◆')[0]||'◆','re-catalog-icon');icon.setAttribute('aria-hidden','true')
+        const main=node('div',null,'re-catalog-main')
+        const nameRow=node('div',null,'re-catalog-name-row')
+        nameRow.append(node('h4',ext.name,'re-catalog-name'),node('span',check.ok?translate('可用','Available'):translate('不可用','Unavailable'),'re-chip'+(check.ok?'':' re-chip-warn')))
+        main.append(nameRow)
+        const meta=node('div',null,'re-catalog-meta')
+        if(ext.version)meta.append(node('span','v'+ext.version))
+        meta.append(node('span',translate('来源：','Source: ')+(ext.source||translate('未知来源','unknown source'))))
+        if(ext.protocols?.length)meta.append(node('span','Remote UI v'+ext.protocols.join('/')))
+        const details=node('details',null,'ext-page-details')
+        details.append(node('summary',translate('版本与权限','Version & permissions')),meta)
+        if(ext.description)main.append(node('p',ext.description,'re-catalog-desc'))
+        const badges=node('div',null,'re-catalog-badges')
+        badges.append(node('span',ext.permissions?.length?translate('权限：','Permissions: ')+shortList(ext.permissions):translate('权限：无需额外权限','Permissions: none extra'),'re-chip re-chip-perm'))
+        if(ext.required?.length)badges.append(node('span',translate('必需能力：','Requires: ')+shortList(ext.required),'re-chip'))
+        details.append(badges);main.append(details)
+        if(!check.ok){const reason=node('p',translate('不可用：','Unavailable: ')+(check.reason||ext.unavailableReason||translate('客户端不支持该扩展','Unsupported by this client')),'re-catalog-reason');reason.setAttribute('role','status');main.append(reason)}
+        const actions=node('div',null,'re-catalog-actions'),open=node('button',check.ok?translate('打开','Open'):translate('不可用','Unavailable'),'ext-button ext-button-primary re-catalog-open')
+        open.type='button';open.disabled=!check.ok;open.setAttribute('aria-label',(check.ok?translate('打开 ','Open '):translate('不可用 ','Unavailable '))+ext.name)
+        if(check.ok)open.addEventListener('click',()=>{if(valid())void navigate('custom',ext)})
+        actions.append(open);main.append(actions);card.append(icon,main);list.append(card)
+      }
+      section.append(head,list)
+      if(s.catalog.unavailable>0)section.append(node('p',translate('另有 '+s.catalog.unavailable+' 个自定义扩展当前在主机上不可用。',''+s.catalog.unavailable+' more custom extension(s) are currently unavailable on the host.'),'re-catalog-note'))
+      custom.append(section)
+    }
+    function loadCatalog(force=false){
+      const api=remoteApi()
+      if(!valid())return
+      if(!api||typeof api.listExtensions!=='function'){s.catalog={status:'unsupported'};renderCatalog();return}
+      if(s.catalogTask)return s.catalogTask
+      if(!force&&s.catalog&&s.catalog.status!=='idle')return
+      const serial=++s.catalogSerial
+      s.catalog={status:'loading',items:[],unavailable:0}
+      renderCatalog()
+      s.catalogTask=(async()=>{
+        let result
+        try{result=await api.listExtensions(config)}catch{result={state:'unavailable',extensions:[],unavailableCount:0}}
+        if(!valid()||current!==s||s.catalogSerial!==serial)return
+        s.catalogTask=null
+        if(result&&result.state==='ok'){
+          const items=[];let hiddenUnavailable=0
+          for(const ext of Array.isArray(result.extensions)?result.extensions:[]){
+            if(!ext||!Array.isArray(ext.entries)||!ext.entries.includes('plugins'))continue
+            if(ext.available===false){hiddenUnavailable++;continue}
+            items.push(ext)
+          }
+          s.catalog={status:'ready',items,unavailable:Number.isFinite(result.unavailableCount)?result.unavailableCount:hiddenUnavailable}
+        }else if(result&&['unsupported','relay-limited'].includes(result.state))s.catalog={status:result.state,items:[],unavailable:0}
+        else s.catalog={status:'hidden',items:[],unavailable:0}
+        renderCatalog()
+      })()
+      return s.catalogTask
+    }
+    function openCustomView(ext){
+      const api=remoteApi();let handle=null
+      if(!api||typeof api.mount!=='function'){view.replaceChildren(node('p',translate('当前主机或网关不支持自定义扩展。','Custom extensions are not supported by this host or gateway.'),'ext-empty'));return}
+      const context={}
+      try{
+        const sess=config.getSession?.(),sessionId=sess&&(sess.sessionId||sess.id)
+        if(typeof sessionId==='string'&&sessionId)context.sessionId=sessionId
+        const workspaceId=config.getWorkspaceId?.()
+        if(typeof workspaceId==='string'&&workspaceId)context.workspaceId=workspaceId
+      }catch{}
+      try{
+        handle=api.mount({config,target:view,extension:ext,extensionId:ext.extensionId,entry:'plugins',context,onRevoked:()=>{if(s.remote===handle)s.catalog=null},onClose:()=>{if(s.remote===handle)s.remote=null}})
+        s.remote=handle
+      }catch{s.remote=null;view.replaceChildren(node('p',translate('无法打开该扩展，请返回插件列表后重试。','Could not open this extension; go back and try again.'),'ext-empty'))}
+    }
+    async function navigate(route,arg) {
       if(!valid())return
       const navigation=++s.navigation
       if(route==='home')route='manage'
       if(route==='context'){config.openContext?.();return}
-      if(route!=='manage'){
+      if(route!==home&&route!=='custom'){
         const available=await getCapabilities(config)
         if(!valid()||navigation!==s.navigation)return
-        if(!available[route]){navigate('manage');return}
-        if(s.route==='manage'){s.scroller=scrollParent(root);s.scroll=s.scroller?.scrollTop||0;window.DshPluginCenter?.pause()}
+        if(!available[route]){navigate(home);return}
       }
-      stopViews();s.route=route;view.replaceChildren();header.hidden=route==='manage'&&!config.back;manager.hidden=route!=='manage';view.hidden=route==='manage';root.className='ext-page'+(route==='manage'?' is-manage':'')
-      back.textContent=route==='manage'?(window.I18N?.lang==='en'?'← Back to More':'← 返回更多'):(window.I18N?.lang==='en'?'← Back to plugins':'← 返回插件列表')
+      if(route==='custom'&&(!arg||typeof arg.extensionId!=='string'))route=home
+      if(s.route===home&&route!==home){
+        s.scroller=scrollParent(root);s.scroll=s.scroller?.scrollTop||0
+        if(s.mounted)window.DshPluginCenter?.pause()
+      }
+      if(s.route==='custom'){try{s.remote?.close?.()}catch{}s.remote=null}
+      stopViews();s.route=route;view.replaceChildren()
+      header.hidden=route===home&&!config.back
+      manager.hidden=route!=='manage';pages.hidden=route!=='pages';view.hidden=route===home
+      root.className='ext-page'+(route==='manage'?' is-manage':'')
+      back.textContent=route===home?translate('← 返回更多','← Back to More'):home==='pages'?translate('← 返回自定义页面','← Back to custom pages'):translate('← 返回插件列表','← Back to plugins')
+      if(route===home&&s.scroller)s.scroller.scrollTop=s.scroll
       if(route==='manage'){
         if(!s.mounted){s.mounted=true;await window.DshPluginCenter.mount({...config,onFeature:navigate},manager)}
-        else {if(s.scroller)s.scroller.scrollTop=s.scroll;void window.DshPluginCenter.resume()}
-      }else if(route==='skills')await window.DshSkillsCenter.mount(config,view,{dedicated:true})
+        else void window.DshPluginCenter.resume()
+      }else if(route==='pages'){
+        refreshPages()
+      }else if(route==='custom'){if(valid()&&navigation===s.navigation)openCustomView(arg)}
+      else if(route==='skills')await window.DshSkillsCenter.mount(config,view,{dedicated:true})
       else if(route==='teams')await window.DshTeams.mount(config,view)
       else if(route==='tasks')await window.DshTasks.mount(config,view)
       else window.DshInsights.mount({tab:'cost',hostOverview:true,allowedTabs:['cost'],connection:config.connection,url:config.url},view)
-      if(valid()&&route!=='manage')config.scrollTop?.()
+      if(valid()&&route!==home)config.scrollTop?.()
     }
-    back.addEventListener('click',()=>{if(valid()){if(s.route==='manage')config.back?.();else void navigate('manage')}})
+    s.back=()=>{if(!valid()||s.route===home)return false;void navigate(home);return true}
+    back.addEventListener('click',()=>{if(valid()&&!s.back())config.back?.()})
     void navigate(initial === 'home' ? 'manage' : initial)
   }
   function scrollParent(el) {
     for(let parent=el.parentElement;parent;parent=parent.parentElement)if(parent.scrollHeight>parent.clientHeight&&/auto|scroll/.test(getComputedStyle(parent).overflowY))return parent
     return document.scrollingElement
   }
-  return {mount,close,bindShortcuts,closeShortcuts,capabilitiesOf,featuresFor,diagnosticsFor,reportAvailability,getCapabilities,remember,invalidateCapabilities,catalog:catalog.map(row=>Object.freeze({...row}))}
+  return {mount,close,back:()=>current?.back?.()||false,bindShortcuts,closeShortcuts,capabilitiesOf,featuresFor,diagnosticsFor,reportAvailability,getCapabilities,remember,invalidateCapabilities,catalog:catalog.map(row=>Object.freeze({...row}))}
 })()

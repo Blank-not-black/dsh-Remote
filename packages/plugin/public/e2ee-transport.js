@@ -322,7 +322,7 @@
         scan.disabled = pairing?.phase === 'working'
         const state = JSON.parse(bridge.info(selectedOrigin))
         modeSwitch.checked = !!state.configured && state.encrypted !== false
-        modeSwitch.disabled = !!state.error || !state.configured || typeof bridge.setEncryption !== 'function'
+        modeSwitch.disabled = !!state.tunnel || !!state.error || !state.configured || typeof bridge.setEncryption !== 'function'
         modeStatus.dataset.security = !state.configured || state.error ? 'pending' : modeSwitch.checked ? 'encrypted' : 'legacy'
         modeStatus.textContent = selectedOrigin + ' · ' + (state.error ? text('无法读取安全状态，请重试；不会自动降级。','Security status unavailable. No automatic fallback.') : !state.configured
           ? text('默认关闭，待本地配对；当前连接尚不能标记为已加密。','Off by default; local pairing required. This connection is not yet verified as encrypted.')

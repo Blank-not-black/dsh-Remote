@@ -75,8 +75,8 @@
      await trackDownload(task,control,c)
     }
    }else{
-    if(c.token)url.searchParams.set('token',c.token)
-    const link=document.createElement('a');link.href=url.href;link.download=name;link.referrerPolicy='no-referrer'
+    const href=await root.DshNetwork.downloadHref(url,c.token,c.valid)
+    const link=document.createElement('a');link.href=href;link.download=name;link.referrerPolicy='no-referrer'
     document.body.append(link);link.click();link.remove()
     c.notice('已交给浏览器下载，请在下载目录查看','ok')
    }

@@ -166,7 +166,9 @@ test('Windows login launcher cold-starts independent gateway with DSH offline an
   gatewayPid = health.pid
   assert.equal(health.upstreamReachable, false)
   assert.equal((await fetch(base + '/admin')).status, 200)
-  assert.match(await (await fetch(base + '/admin')).text(), /isolated login gateway/)
+  const login = await fetch(base+'/admin',{method:'POST',headers:{origin:base,'content-type':'application/json'},body:JSON.stringify({token:'login-test-token'})})
+  assert.equal(login.status,204)
+  assert.match(await (await fetch(base + '/admin',{headers:{cookie:login.headers.get('set-cookie').split(';')[0]}})).text(), /isolated login gateway/)
   assert.equal((await fetch(base + '/admin/api/autostart')).status, 401)
   const headers = { authorization: 'Bearer login-test-token', 'content-type': 'application/json' }
   assert.equal((await fetch(base + '/admin/api/autostart', { method: 'POST', headers, body: '{"enabled":"yes"}' })).status, 400)
@@ -270,7 +272,9 @@ test('Linux login cold-starts the copied gateway once and disabling leaves it on
     await pause(100)
   }
   assert.ok(health?.pid)
-  assert.match(await (await fetch(base + '/admin')).text(), /isolated login gateway/)
+  const login = await fetch(base+'/admin',{method:'POST',headers:{origin:base,'content-type':'application/json'},body:JSON.stringify({token:'login-test-token'})})
+  assert.equal(login.status,204)
+  assert.match(await (await fetch(base + '/admin',{headers:{cookie:login.headers.get('set-cookie').split(';')[0]}})).text(), /isolated login gateway/)
   assert.equal((await start().done)[0], 0)
   const url = base + '/admin/api/autostart'
   assert.equal((await fetch(url)).status, 401)

@@ -20,6 +20,17 @@ test('Android release counter advances across rc.10, 0.10.x and 1.x without deci
   assert.equal(androidVersion('0.10.0', 8010).versionCode, 8010)
 })
 
+test('compound RC development builds preserve their complete version and advance once', async () => {
+  const { androidVersion, releaseAndroidVersion } = await modulePromise
+  const version = '0.10.1-rc.1-dev.6'
+  const next = releaseAndroidVersion({version:'0.10.1-rc.5',androidVersionCode:8119},version)
+  assert.deepEqual(next,{versionName:version,versionCode:8120})
+  assert.deepEqual(releaseAndroidVersion({version,androidVersionCode:8120},version),next)
+  for (const suffix of ['rc.1-dev.0','rc.01-dev.6','rc.1-dev.06','rc.1-dev','dev.1','rc.1-dev.6-extra']) {
+    assert.throws(()=>androidVersion('0.10.1-'+suffix,8120), /Invalid Android/)
+  }
+})
+
 test('invalid or exhausted counters fail before a release can generate Android metadata', async () => {
   const { androidVersion, releaseAndroidVersion } = await modulePromise
   for (const code of [undefined, null, '8009', 0, -1, 1.5, NaN, Infinity, 2100000001]) assert.throws(() => androidVersion('0.8.0', code), /androidVersionCode/)

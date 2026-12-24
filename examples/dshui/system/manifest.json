@@ -1,0 +1,20 @@
+{
+  "extensionId": "dshui:machine",
+  "name": "电脑速览",
+  "version": "1.0.0",
+  "description": "每 3 秒更新 CPU、内存和开机时长",
+  "dataSource": "system",
+  "protocols": [
+    1
+  ],
+  "entries": [
+    "plugins"
+  ],
+  "required": [
+    "layout.basic",
+    "display.text",
+    "display.progress",
+    "display.stat",
+    "state.patch"
+  ]
+}

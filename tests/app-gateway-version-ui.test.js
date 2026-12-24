@@ -21,6 +21,15 @@ this.behind = isAppBehindGateway
 this.ahead = isGatewayBehindApp
 this.relation = versionRelation`, context)
 
+  const order = ['0.10.1-rc.5','0.10.1-rc.1-dev.6','0.10.1-rc.1-dev.10','0.10.1-rc.2-dev.1','0.10.1']
+  const source = fs.readFileSync(path.join(ROOT,'gateway.js'),'utf8')
+  const gateway = vm.runInNewContext(source.slice(source.indexOf('function parseVersion('),source.indexOf('function httpGetJson(')) + ';cmpVersion')
+  for (const [index, version] of order.entries()) {
+    for (const [other, target] of order.entries()) {
+      assert.equal(context.behind(version,target), index < other)
+      assert.equal(Math.sign(gateway(version,target)), Math.sign(index-other))
+    }
+  }
   assert.equal(context.behind('0.6.12', '0.6.13'), true)
   assert.equal(context.behind('0.6.13-rc.1', '0.6.13'), true)
   assert.equal(context.behind('0.6.13', '0.6.13-rc.2'), false)

@@ -739,7 +739,7 @@ test('CUA gateway rejects proxy and missing credentials before forwarding, strip
 test('网关拒绝对象备注和静态 NUL 路径，代理过滤逐跳请求与响应头', async () => {
   const note = await fetch(`${base}/admin/api/note`, { method: 'POST', headers: authHeaders({ 'content-type': 'application/json' }), body: JSON.stringify({ ip: '127.0.0.1', name: { wrong: true } }) })
   assert.equal(note.status, 400)
-  const nul = await fetch(`${base}/bad%00name`)
+  const nul = await fetch(`${base}/bad%00name`, {headers:authHeaders()})
   assert.equal(nul.status, 400)
   assert.doesNotMatch(await nul.text(), /gateway\.js|dsh-remote|[A-Z]:\\/)
   const proxy = await fragmentedRequest(`${base}/remote/api/probe-headers`, 'POST', authHeaders({ te: 'trailers', trailer: 'x-trailer', 'transfer-encoding': 'chunked', connection: 'x-private-hop', 'x-private-hop': 'secret' }), ['probe'])
@@ -1136,7 +1136,7 @@ test('KaTeX 静态资源：JS/CSS/字体按实际文件返回且 MIME 正确', a
     ['vendor/katex/fonts/KaTeX_Main-Regular.ttf', 'font/ttf'],
   ]
   for (const [relative, type] of fixtures) {
-    const response = await fetch(`${base}/${relative}`, { headers: { 'accept-encoding': 'identity' } })
+    const response = await fetch(`${base}/${relative}`, { headers: authHeaders({ 'accept-encoding': 'identity' }) })
     assert.equal(response.status, 200, relative)
     assert.equal(response.headers.get('content-type'), type, relative)
     const served = Buffer.from(await response.arrayBuffer())
@@ -1215,16 +1215,16 @@ test('Capacitor 图片缓存可跨域读取校验头并发送条件请求，未�
 })
 
 test('界面资源：只凭 Last-Modified 不得返回 304，必须核对内容 ETag', async () => {
-  const first = await fetch(`${base}/app.js`)
+  const first = await fetch(`${base}/app.js`, {headers:authHeaders()})
   assert.equal(first.status, 200)
   const lastModified = first.headers.get('last-modified')
   assert.ok(lastModified)
-  const second = await fetch(`${base}/app.js`, { headers: { 'if-modified-since': lastModified } })
+  const second = await fetch(`${base}/app.js`, { headers: authHeaders({ 'if-modified-since': lastModified }) })
   assert.equal(second.status, 200)
   assert.match(await second.text(), /DSH|state|function/)
-  const exact = await fetch(`${base}/app.js`, {headers:{'if-none-match':first.headers.get('etag')}})
+  const exact = await fetch(`${base}/app.js`, {headers:authHeaders({'if-none-match':first.headers.get('etag')})})
   assert.equal(exact.status,304)
-  assert.equal((await fetch(`${base}/build.json`)).headers.get('cache-control'),'no-store')
+  assert.equal((await fetch(`${base}/build.json`,{headers:authHeaders()})).headers.get('cache-control'),'no-store')
 })
 
 test('工作台：鉴权、绑定根目录校验、持久化与解绑', async () => {

@@ -38,6 +38,21 @@ async function settings() {
   })
   return { service, source, calls }
 }
+test('Cloudflare QR contains only the temporary HTTPS origin and ephemeral credential', async () => {
+  const { createPhoneSettings } = await import('../packages/plugin/phone-settings.mjs')
+  const token = 'a'.repeat(43), url = 'https://test-only.trycloudflare.com'
+  const service = createPhoneSettings({ gatewayRunning: async () => ({ running: true }),
+    proxyGateway: async () => ({ status: 200, json: { url, token } }) })
+  for (const action of ['quickStart', 'quickStop', 'quickPair']) await assert.rejects(service({ action }), { code: 'FORBIDDEN' })
+  await assert.rejects(service({ action: 'quickStart' }, { local: true }), { code: 'CONFIRM_REQUIRED' })
+  const result = await service({ action: 'quickPair' }, { local: true })
+  assert.equal(result.token, undefined)
+  const link = decode(result.matrix)
+  assert.equal(link.protocol, 'dshremote:')
+  assert.deepEqual(link.searchParams.getAll('server'), [url])
+  assert.equal(link.searchParams.get('token'), token)
+  assert.deepEqual([...link.searchParams.keys()].sort(), ['server', 'token'])
+})
 test('phone summary returns one recent authenticated phone without credentials or QR instructions', async () => {
   const { service, source } = await settings()
   const view = await service({ action: 'summary' })
@@ -252,10 +267,17 @@ test('advanced settings use local-only, confirmed key actions with no automatic 
   await assert.rejects(local({ action: 'revokeKey', ...input, id: 'other' }), { code: 'KEY_REQUIRED' })
   assert.deepEqual(writes, [])
   assert.deepEqual(await local({ action: 'copyAccess', ...input }), { credential: 'test-device-token' })
+  const entry = src.deviceKeys.entries.find(k => k.id === 'key')
+  entry.expiresAt = Date.now() - 1
+  for (const action of ['rotateKey','copyAccess']) await assert.rejects(local({action,...input}),{code:'KEY_EXPIRED'})
+  delete entry.expiresAt
   const created = await local({ action: 'createKey', dedicated: true, name: ' 手机 ', readOnly: true })
   assert.equal(created.key.id, 'key')
   assert.doesNotMatch(JSON.stringify(created), /sensitive|token/)
   assert.deepEqual(writes.pop(), ['/admin/api/device-keys/create', { note: '手机', hostStateReadOnly: true }])
+  await local({action:'createKey',dedicated:true,name:'临时',days:7})
+  assert.deepEqual(writes.pop(), ['/admin/api/device-keys/create', {note:'临时',hostStateReadOnly:false,days:7}])
+  await assert.rejects(local({action:'createKey',dedicated:true,name:'临时',days:366}),{code:'INVALID_ACTION'})
   for (const [action, path, arg, out] of [
     ['keyAccess', 'host-state-access', { readOnly: true }, { readOnly: true }],
     ['keyNote', 'note', { name: ' 测试 ' }, { note: '测试' }],
@@ -503,4 +525,26 @@ test('desktop plan choices, prices, pending recovery and renewed service stay bo
   assert.equal(back.id, id)
   assert.equal(back.inbox, first.id)
   assert.equal(back.parent, first.id)
+})
+
+test('Cloudflare fixed route QR is encrypted-only and never starts an old unencrypted entry', async () => {
+  const { createPhoneSettings } = await import('../packages/plugin/phone-settings.mjs')
+  const url='https://phone.example.test'
+  const pairing = { relayUrl:url+'/dsh/v1/encrypted', certificate:require('../relay/e2ee-identity.cjs').generateIdentity().certificate,
+    fingerprint:'a'.repeat(64), routeToken:'b'.repeat(43), deviceId:'e'.repeat(32), deviceSecret:'c'.repeat(43), expiresAt:Date.now()+600000 }
+  const calls=[]
+  const service = createPhoneSettings({ gatewayRunning:async()=>({running:true}),proxyGateway: async (_,verb,body)=>{
+    calls.push(JSON.parse(body))
+    return {status:200,json:{url,pairing}}
+  } })
+  await service({action:'quickStart',fixed:true,confirm:true,url,port:18787},{local:true})
+  assert.equal(calls[0].action,'start-secure')
+  const result=await service({action:'quickPair',encrypted:true},{local:true})
+  const link=decode(result.matrix)
+  assert.deepEqual([...link.searchParams.keys()],['secure'])
+  const fields=JSON.parse(link.searchParams.get('secure'))
+  assert.equal(fields[0],url)
+  assert.equal(fields[5],pairing.deviceSecret)
+  assert.equal(JSON.stringify(result).includes(pairing.deviceSecret),false)
+  await assert.rejects(service({action:'quickForget',confirm:true}),{code:'FORBIDDEN'})
 })

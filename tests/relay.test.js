@@ -229,7 +229,7 @@ async function fixture(t, hostCount = 2, extra = {}) {
 }
 function websocket(port, host, route = '/events') {
   return new Promise((resolve, reject) => {
-    const req = https.request({ host: '127.0.0.1', port, ca: cert, path: route, headers: { host: host.domain, authorization: 'Bearer ' + host.token, upgrade: 'websocket', connection: 'Upgrade', 'sec-websocket-version': '13', 'sec-websocket-key': crypto.randomBytes(16).toString('base64') } })
+    const req = https.request({ host: '127.0.0.1', port, ca: cert, path: route, headers: { host: host.domain, ...(host.cookie ? {cookie:host.cookie, origin:'https://'+host.domain} : {authorization:'Bearer '+host.token}), upgrade: 'websocket', connection: 'Upgrade', 'sec-websocket-version': '13', 'sec-websocket-key': crypto.randomBytes(16).toString('base64') } })
     req.on('error', reject)
     req.on('response', res => { res.resume(); reject(new Error('Upgrade rejected: ' + res.statusCode)) })
     req.on('upgrade', (res, socket, head) => { socket.on('error', () => {}); socket.on('data', () => {}); resolve({ socket, head, res }) })
@@ -1441,9 +1441,10 @@ for (const encrypted of [false, true, 'default']) test('relay gateway settings: 
     const pub=path.join(home,'public');fs.mkdirSync(pub)
     const resource=path.join(pub,'cache.js');fs.writeFileSync(resource,'const a=1;')
     const url=base+'/cache.js?dsr-build='+'a'.repeat(64)
-    const stat=fs.statSync(resource),first=await fetch(url,{headers:{'accept-encoding':'identity'}}),old=first.headers.get('etag')
+    const headers={authorization:'Bearer '+env.TOKEN,'accept-encoding':'identity'}
+    const stat=fs.statSync(resource),first=await fetch(url,{headers}),old=first.headers.get('etag')
     await first.text();fs.writeFileSync(resource,'const a=2;');fs.utimesSync(resource,stat.atime,stat.mtime)
-    const changed=await fetch(url,{headers:{'accept-encoding':'identity','if-none-match':old,'if-modified-since':stat.mtime.toUTCString()}})
+    const changed=await fetch(url,{headers:{...headers,'if-none-match':old,'if-modified-since':stat.mtime.toUTCString()}})
     assert.equal(changed.status,200);assert.equal(await changed.text(),'const a=2;');assert.notEqual(changed.headers.get('etag'),old)
   }
   assert.equal((await api('/relay',undefined,'invalid')).status,401)
@@ -1929,6 +1930,53 @@ for (const encrypted of [true,false]) test('CUA snapshot reaches the authenticat
   assert.equal(res.headers['access-control-allow-origin'],'http://localhost')
   assert.equal(JSON.parse(res.body).path,route)
   assert.equal(JSON.parse(res.body).method,'POST')
+})
+
+for (const basic of [false,true]) test('browser and native connections coexist through '+(basic?'basic':'standard')+' relay',async t=>{
+  const f=await fixture(t,0)
+  const s=await createRealisticStack({gatewayEnvironment:()=>({
+    DSH_REMOTE_RELAY_ORIGIN:'https://localhost:'+f.port, DSH_REMOTE_RELAY_CA_FILE:path.join(__dirname,'fixtures/relay-test-cert.pem'),
+    DSH_REMOTE_RELAY_E2EE:'0', DSH_REMOTE_WEB_ENTRY:'', DSH_REMOTE_HTTPS:'0',
+  })})
+  f.cleanupTasks.push(()=>s.stop())
+  const domain='alpha.relay.test',origin='https://'+domain
+  const issued=f.registry.issue({domain,expiresAt:Date.now()+60000})
+  if(basic)f.registry.change(state=>Object.assign(state.grants.find(g=>g.id===issued.grant.id),{plan:'sponsor-basic',periodStartsAt:Date.now()}))
+  const activation=await fetch(s.base+'/relay',{method:'POST',headers:{authorization:'Bearer '+s.token,'content-type':'application/json'},body:JSON.stringify({action:'enroll',key:issued.code})})
+  assert.equal(activation.status,200)
+  await until(()=>f.broker.stats().some(row=>row.online&&row.pooled>=2))
+  const get=(route,opts)=>request(f.port,domain,route,opts)
+  const page=await get('/')
+  assert.equal(page.status,200)
+  assert.ok(page.body.includes('onsubmit'))
+  const login=async token=>{
+    const data=Buffer.from(JSON.stringify({token}))
+    return get('/',{method:'POST',headers:{origin,'content-type':'application/json','content-length':data.length,'sec-fetch-site':'same-origin'},data})
+  }
+  const opened=await login(s.token)
+  assert.equal(opened.status,204)
+  const cookie=opened.headers['set-cookie'][0].split(';')[0]
+  const home=await get('/',{headers:{cookie}})
+  const handle=home.body.toString().match(/const handle = "(web\.[\w-]+)"/)[1]
+  const session={token:handle,headers:{cookie,origin,'sec-fetch-site':'same-origin'}}
+  assert.equal((await get('/app.js',{headers:{cookie}})).status,200)
+  assert.equal((await get('/auth/session',session)).status,204)
+  assert.equal((await get('/auth/activity',{...session,method:'POST'})).status,204)
+  const grant=await get('/api/ws-ticket',{...session,method:'POST'})
+  const browser=await websocket(f.port,{domain,cookie},'/api/events.mux?ticket='+JSON.parse(grant.body).ticket)
+  const native=await websocket(f.port,{domain,token:s.token},'/api/events.host')
+  f.cleanupTasks.push(()=>{browser.socket.destroy();native.socket.destroy()})
+  assert.equal((await get('/auth/logout',{...session,method:'POST'})).status,204)
+  assert.equal((await get('/auth/session',session)).status,401)
+  await until(()=>browser.socket.destroyed)
+  assert.equal(native.socket.destroyed,false)
+  for(let i=0;i<5;i++)assert.equal((await login('invalid-fixture')).status,401)
+  assert.equal((await login(s.token)).status,429)
+  for(const route of ['/','/admin']){
+    const local=await fetch(s.base+route,{method:'POST',headers:{origin:s.base,'content-type':'application/json'},body:JSON.stringify({token:s.token})})
+    assert.equal(local.status,204)
+  }
+  assert.equal((await get('/api/host-state-access',{token:s.token})).status,200)
 })
 
 test('basic browser policy restricts methods, content sizes and response types',()=>{

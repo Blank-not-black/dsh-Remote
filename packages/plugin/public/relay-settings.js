@@ -182,8 +182,8 @@
     const hint=el('p','relay-muted'),notice=el('p','relay-notice');notice.setAttribute('role','status')
     const e2eeUnavailable=el('section','relay-e2ee-unavailable'),e2eeUnavailableTitle=el('h3'),e2eeUnavailableText=el('p','relay-muted')
     e2eeUnavailable.setAttribute('role','status')
-    e2eeUnavailableTitle.textContent=text('端到端加密中转需要流量包','End-to-end encryption requires a data pack')
-    e2eeUnavailableText.textContent=text('基础档不含端到端加密入口。开通或续费时选择流量包后，可在主机本地管理页启用加密，并为手机重新配对。','The basic plan does not include the encrypted entry. Choose a data pack when opening or renewing, then enable encryption in the host local admin page and pair the phone again.')
+    e2eeUnavailableTitle.textContent=text('当前主机未开放端到端加密','Encryption is unavailable on this host')
+    e2eeUnavailableText.textContent=text('请确认主机版本和本机加密策略，再为手机配对。','Check the host version and local encryption policy before pairing.')
     e2eeUnavailable.append(e2eeUnavailableTitle,e2eeUnavailableText);e2eeUnavailable.hidden=true
     const activation = el('section', 'relay-activation')
     const importButton = el('button', 'relay-primary', text('导入中转激活文件', 'Import relay activation file'))
@@ -345,7 +345,7 @@
       toggle.hidden=!value?.configured;toggle.disabled=busy||service&&readError;toggle.textContent=text(value?.enabled?'停用中转':'开启中转',value?.enabled?'Disable relay':'Enable relay')
       refresh.textContent=text('刷新状态','Refresh');refresh.disabled=busy||loading
       takeover.hidden=!value?.legacyAvailable;takeover.disabled=busy;takeover.textContent=text('接管已有试用连接','Take over existing trial')
-      hint.textContent=e2eeOff?text('此版本已停用端到端加密；请使用局域网地址或原有公网中转令牌。','End-to-end encryption is disabled in this version. Use a LAN address or the original relay token.'):value?.quotaPending?text('等待云端确认流量额度…','Waiting for cloud quota…'):service?(value?.enabled?text('停用会断开此公网入口。','Disabling disconnects this public route.'):''):!value?.e2ee?.configured?text('流量包支持端到端加密，默认关闭。可在主机本地管理页启用加密入口后再配对。','The data pack supports end-to-end encryption, off by default. Enable the encrypted host entry locally before pairing.'):text('Android 可从局域网扫码配对。配对文件可在设备管理中手动创建。','Pair Android over the LAN using a connection code. Manual pairing files are available in device management.')
+      hint.textContent=e2eeOff?text('此版本已停用端到端加密；请使用局域网地址或原有公网中转令牌。','End-to-end encryption is disabled in this version. Use a LAN address or the original relay token.'):value?.quotaPending?text('等待云端确认流量额度…','Waiting for cloud quota…'):service?(value?.enabled?text('停用会断开此公网入口。','Disabling disconnects this public route.'):''):!value?.e2ee?.configured?text('所有有效赞助资格均可选择端到端加密，默认关闭。可在主机本地管理页启用加密入口后再配对。','All active plans support end-to-end encryption, off by default. Enable the encrypted host entry locally before pairing.'):text('Android 可从局域网扫码配对。配对文件可在设备管理中手动创建。','Pair Android over the LAN using a connection code. Manual pairing files are available in device management.')
     }
     function renderActivation() {
       const request = value?.activationRequest

@@ -7,9 +7,11 @@ I18N.init(window.DESKTOP_STR)
 
 const $ = (id) => document.getElementById(id)
 const LS = {
-  get(k, d) { try { return localStorage.getItem(k) ?? d } catch { return d } },
-  set(k, v) { try { localStorage.setItem(k, v); return true } catch(error) { try { globalThis.DshDiagnostics?.storageFailure(k,error) } catch {} return false } },
-  del(k) { try { localStorage.removeItem(k) } catch {} }
+  // Browser sessions must never inherit another user's saved hosts or keys.
+  transient(k) { return globalThis.DshWebSession && ['token','server','servers','servers-v2','activeServer'].includes(k) },
+  get(k, d) { if (this.transient(k)) return d; try { return localStorage.getItem(k) ?? d } catch { return d } },
+  set(k, v) { if (this.transient(k)) return true; if (globalThis.DshWebSession && String(v).includes(globalThis.DshWebSession.handle)) return false; try { localStorage.setItem(k, v); return true } catch(error) { try { globalThis.DshDiagnostics?.storageFailure(k,error) } catch {} return false } },
+  del(k) { if (this.transient(k)) return; try { localStorage.removeItem(k) } catch {} }
 }
 const CLIENT_ID = (() => {
   try {
@@ -63,7 +65,7 @@ function emptyDesktopHistory() {
   return { seqs: new Set(), visible: [], hasMore: false, loading: false, minSeq: Infinity, partialReasoning: new Map(), loaded:false, cached:false, tailEvicted:false }
 }
 const state = {
-  token: LS.get('token', ''),
+  token: window.DshWebSession?.handle || LS.get('token', ''),
   wsTicket: { token: '', server: '', value: '', expiresAt: 0 },
   server: '',
   servers: [], // { id, url, note, group, token }; connection identity = URL + token
@@ -990,6 +992,7 @@ function dshReachable() {
 }
 
 async function selectFastestServer({ silent = false, reconnect = true } = {}) {
+  if (silent && globalThis.DshWebSession?.handle === state.token && state.token) return
   const request = selectFastestServer.request = (selectFastestServer.request || 0) + 1
   const connection = captureConnection(), group = state.activeGroup
   const policy = JSON.stringify([state.autoSelect[group], state.groupActive[group], state.servers])
@@ -2776,7 +2779,7 @@ async function downloadSessionExport(sessionId) {
   const url = new URL(apiUrl('/api/session.export'), location.href)
   url.searchParams.set('sessionId', sessionId)
   url.searchParams.set('includeDescendants', 'true')
-  if (state.token && (state.server || !(location.pathname === '/remote' || location.pathname.startsWith('/remote/')))) url.searchParams.set('token', state.token)
+
   const headers = state.token ? { authorization: 'Bearer ' + state.token, 'x-dsh-remote-client': 'web', ...clientIdHeaders() } : {}
   try {
     const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
@@ -2787,7 +2790,7 @@ async function downloadSessionExport(sessionId) {
     if (preflight.status === 401) { toast(t('ds.toastAuth'), 'err'); return }
     if (!preflight.ok) throw new Error('HTTP ' + preflight.status)
     const anchor = document.createElement('a')
-    anchor.href = url.href
+    anchor.href = await window.DshNetwork.downloadHref(url, connection.token, connection.valid)
     anchor.download = sessionLogFilename(sessionId)
     document.body.appendChild(anchor)
     anchor.click()
@@ -4685,6 +4688,7 @@ function showView(id, pluginRoute = 'manage') {
   window.DshMotion?.view($(id))
   const titles = { 'view-overview': 'ds.overview', 'view-sessions': 'ds.sessions', 'view-chat': 'ds.sessions', 'view-files': 'ds.files', 'view-settings': 'ds.settings', 'view-plugins': 'ds.plugins', 'view-schedule': 'hostSchedule.title' }
   if (id === 'view-chat') { const s = state.byId.get(state.current); $('ds-title').textContent = s ? titleOf(s) : t('ds.sessions') }
+  else if (id === 'view-plugins' && pluginRoute === 'pages') $('ds-title').textContent = window.I18N?.lang === 'en' ? 'Custom pages' : '自定义页面'
   else $('ds-title').textContent = t(titles[id])
   if (id === 'view-overview') {startOverviewDetection(true);renderOverviewDesktop()}
   else {overviewDetector?.pause();overviewPulse?.pause()}
@@ -4982,7 +4986,15 @@ function bindUi() {
   document.addEventListener('click', (e) => { if (!e.target.closest('#group-select')) closeGroupMenu() })
   $('server-input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addServer() } })
 
+  if (window.DshWebSession) {
+    $('desktop-token-input').closest('.ds-setting-row').hidden = true
+    $('desktop-token-input').closest('.ds-setting-row').style.display = 'none'
+    $('btn-copy-token').removeAttribute('data-i18n')
+    $('btn-copy-token').textContent = '退出登录'
+    $('token-desc').textContent = '浏览器会话'
+  }
   $('btn-copy-token').addEventListener('click', async () => {
+    if (window.DshWebSession) return window.DshWebSession.logout()
     try { await navigator.clipboard.writeText(state.token); toast(t('ds.toastCopied'), 'ok') }
     catch { toast(t('ds.toastOpFailed'), 'err') }
   })
@@ -5028,24 +5040,18 @@ async function saveAccessTokenDesktop() {
 }
 
 async function start() {
-  const urlToken = new URLSearchParams(location.search).get('token')?.trim() || ''
-  if (urlToken) {
-    state.token = urlToken
-    LS.set('token', urlToken)
-    history.replaceState(null, '', location.pathname)
+  const web = window.DshWebSession
+  if (web) state.token = web.handle
+  if (!web) loadServers()
+  if (web) {
+    state.server = ''
+    state.token = web.handle
+    doctorSessionHandoff = false
+  } else {
+    doctorSessionHandoff = window.DshDoctorEntry?.restoreSessionConnection?.({state,newId:newServerId,persist:()=>{LS.set('token',state.token);saveServers()}}) === true
   }
-  loadServers()
-  doctorSessionHandoff = window.DshDoctorEntry?.restoreSessionConnection?.({state,newId:newServerId,persist:()=>{LS.set('token',state.token);saveServers()}}) === true
   renderServers()
   showView(window.DshWorkflow?.isMounted() ? 'view-sessions' : 'view-overview')
-  if (urlToken) {
-    state.token = urlToken
-    const currentId = state.groupActive[state.activeGroup]
-    const current = state.servers.find(s => s.id === currentId) || state.servers.find(s => s.url === state.server)
-    if (current) current.token = urlToken
-    LS.set('token', urlToken)
-    saveServers()
-  }
   $('token-desc').textContent = state.token ? '● ' + state.token.slice(0, 12) + '…' : t('ds.toastAuth')
   bindUi()
   if (typeof initBcFeatures === 'function') initBcFeatures()
@@ -5078,7 +5084,7 @@ function mountWorkflowDesktop() {
     snapshot:()=>({token:!!state.token,host:currentServerEntry()?.note || state.server || location.host,
       connection:connectionSnapshot(), connectionIssue:activeConnectionIssue(), pending:state.approvals.length+state.questions.length,
       busy:!!state.byId.get(state.current)?.running,sending:sendMessage.pending?.has(state.history)}),
-    settings:name=>{showView('view-settings');showSettingsPage(name)},plugins:()=>showView('view-plugins'),
+    settings:name=>{showView('view-settings');showSettingsPage(name)},plugins:route=>showView('view-plugins',route),
     feedback:openFeedbackModal,
     doctor:openDoctor,
     browse:()=>{closeNewSessionModal();showView('view-files')},

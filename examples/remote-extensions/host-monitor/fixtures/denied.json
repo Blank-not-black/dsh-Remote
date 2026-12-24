@@ -1,0 +1,15 @@
+{
+  "name": "denied",
+  "title": "无权限（合成）",
+  "description": "模拟当前设备未获 monitor.read 授权：不显示任何指标与上次采样时间，只显示权限说明。",
+  "revision": 1,
+  "state": {
+    "remote": {
+      "view": { "data": false, "empty": false, "loading": false, "error": false, "denied": true },
+      "metrics": { "cpu": null, "memory": null },
+      "sampledAt": null,
+      "stale": false
+    },
+    "local": { "details": false }
+  }
+}

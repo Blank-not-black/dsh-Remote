@@ -25,7 +25,7 @@ test('Windows 默认开放用户目录和其他可用盘符，C 盘和未就绪�
 test('Windows 默认范围不能被工作区、跨盘路径或 junction 的 C 盘目标扩大', async () => {
   const source = fs.readFileSync(path.join(ROOT, 'gateway.js'), 'utf8')
   const context = {
-    path: path.win32, process: { platform: 'win32' },
+    path: path.win32, process: { platform: 'win32', env: {} },
     FS_DEFAULT_ROOT: 'C:\\Users\\Alice', FS_ROOTS: ['C:\\Users\\Alice', 'D:\\'],
     ROOT: 'C:\\Program Files\\dsh-remote',
     TOKEN_FILE: 'C:\\Users\\Alice\\.dsh-remote\\token',

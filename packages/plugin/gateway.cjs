@@ -1323,6 +1323,331 @@ async function basicBody(req) {
 }
 module.exports = { BASIC_UPLOAD_BYTES, BASIC_FILE_BYTES, basicPolicy, imagePreflight, imageResponse, basicBody, basicUploadRequest, fileTrafficRequest, basicDownloadRequest, guardBasicDownload, relayFileRequest, rejectOverrides }
 },
+"./tunnel-ws.cjs": function(require, module, exports) {
+'use strict'
+// Cloudflare supports a WebSocket upgrade. Only binary TLS records cross it.
+const { Duplex } = require('node:stream')
+const crypto = require('node:crypto')
+const tls = require('node:tls')
+const http = require('node:http')
+const { loadIdentity, rotateIdentity } = require('./e2ee-identity.cjs')
+const { DeviceStore } = require('./e2ee-devices.cjs')
+const path = require('node:path')
+const digest = value => crypto.createHash('sha256').update(value).digest('hex')
+const route = '/dsh/v1/encrypted'
+
+function frame(data, opcode = 2) {
+  const n = data.length
+  const header = Buffer.alloc(n < 126 ? 2 : n <= 65535 ? 4 : 10)
+  header[0] = 128 | opcode
+  header[1] = n < 126 ? n : n <= 65535 ? 126 : 127
+  if (n >= 126 && n <= 65535) header.writeUInt16BE(n, 2)
+  if (n > 65535) header.writeBigUInt64BE(BigInt(n), 2)
+  return Buffer.concat([header, data])
+}
+
+function websocket(socket, head) {
+  let pending = head, fragmented = false
+  const stream = new Duplex({
+    read() { socket.resume() },
+    write(bytes, _, done) { socket.write(frame(bytes), done) },
+    final(done) { socket.end(frame(Buffer.alloc(0), 8), done) },
+    destroy(err, done) { socket.destroy(); done(err) }
+  })
+  const read = chunk => {
+    pending = pending.length ? Buffer.concat([pending, chunk]) : chunk
+    while (pending.length >= 2) {
+      const opcode = pending[0] & 15, fin = pending[0] & 128
+      let size = pending[1] & 127, off = 2
+      if (pending[0] & 112 || !(pending[1] & 128) ||
+          (opcode >= 8 && (!fin || size > 125))) return stream.destroy()
+      if (size === 126) {
+        if (pending.length < 4) return
+        size = pending.readUInt16BE(2); off = 4
+      } else if (size === 127) {
+        if (pending.length < 10) return
+        if (pending.readUInt32BE(2)) return stream.destroy()
+        size = pending.readUInt32BE(6); off = 10
+      }
+      if (size > 65536) return stream.destroy()
+      if (pending.length < off + 4 + size) return
+      const payload = pending.subarray(off + 4, off + 4 + size)
+      for (let i = 0; i < size; i++) payload[i] ^= pending[off + (i & 3)]
+      pending = pending.subarray(off + 4 + size)
+      if (opcode === 8) return stream.destroy()
+      if (opcode === 9) { if (!socket.write(frame(payload, 10))) { socket.pause(); socket.once('drain', () => socket.resume()) }; continue }
+      if (opcode === 10) continue
+      if (opcode !== (fragmented ? 0 : 2)) return stream.destroy()
+      fragmented = !fin
+      if (!stream.push(payload)) socket.pause()
+    }
+  }
+  socket.on('data', read)
+  socket.on('error', () => stream.destroy())
+  socket.on('close', () => stream.destroy())
+  stream.on('error', () => socket.destroy())
+  if (head.length) read(Buffer.alloc(0))
+  return stream
+}
+
+function encryptedEntry(root, session, dispatch) {
+  const directory = path.join(root, session.fixed ? digest(session.url) : 'temporary')
+  const identity = session.fixed ? loadIdentity(directory) : rotateIdentity(directory)
+  const devices = new DeviceStore(directory, identity)
+  const active = id => {
+    const d = devices.active(id)
+    return d && (d.firstPublicAccessAt || Date.now() - d.createdAt < 120000)
+  }
+  function expireUnused() {
+    for (const d of devices.routes()) if (!active(d.id)) devices.revoke(d.id)
+  }
+  const inner = http.createServer()
+  for (const event of ['request', 'upgrade']) inner.on(event, (req, ...rest) => {
+    try {
+      const id = devices.authorize(req.headers['x-dsh-relay-device'])
+      if (id !== req.socket.deviceId || !active(id)) return req.socket.destroy()
+      devices.rememberPublicAccess(id)
+      delete req.headers['x-dsh-relay-device']
+      req.headers.authorization = 'Bearer ' + session.token
+      dispatch(session, event, req, ...rest)
+    } catch { req.socket.destroy() }
+  })
+  const context = tls.createSecureContext({ cert: identity.certificate, key: identity.privateKey,
+    minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3' })
+  return {
+    pair() {
+      expireUnused()
+      // Replace an unredeemed QR immediately, keeping paired devices intact.
+      for (const d of devices.list()) if (d.active && !d.firstPublicAccessAt) devices.revoke(d.id)
+      const { pairing } = devices.create({ label: 'Android', expiresAt: Date.now() + 90 * 86400000, publicUrl: session.url })
+      return { url: session.url, pairing: { ...pairing, relayUrl: session.url + route } }
+    },
+    forget() {
+      for (const d of devices.routes()) devices.revoke(d.id)
+      for (const socket of session.sockets) socket.destroy()
+      session.reached = false
+    },
+    handle(event, req, socket, head) {
+      if (event === 'request') {
+        socket.writeHead(404, { 'cache-control': 'no-store' })
+        return socket.end()
+      }
+      const key = req.headers['sec-websocket-key']
+      const token = /^DSHRelay ([\w-]{43})$/.exec(req.headers.authorization || '')?.[1]
+      const device = token && devices.routes().find(d => d.routeTokenHash === digest(token))
+      if (!device || !active(device.id) || req.url !== route || req.method !== 'GET' ||
+          req.headers.upgrade?.toLowerCase() !== 'websocket' || req.headers['sec-websocket-version'] !== '13' ||
+          !/^[\w+/]{22}==$/.test(key || '')) return socket.destroy()
+      const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n')
+      const stream = websocket(socket, head)
+      const secure = new tls.TLSSocket(stream, { isServer: true, secureContext: context })
+      const timer = setTimeout(() => socket.destroy(), 10000)
+      const expiry = setInterval(() => { if (!active(device.id)) socket.destroy() }, 5000)
+      socket.once('close', () => { clearTimeout(timer); clearInterval(expiry); secure.destroy() })
+      secure.on('error', () => socket.destroy())
+      secure.once('secure', () => {
+        clearTimeout(timer)
+        secure.deviceId = device.id
+        inner.emit('connection', secure)
+      })
+    }
+  }
+}
+module.exports = { encryptedEntry }
+},
+"./cloudflare.cjs": function(require, module, exports) {
+'use strict'
+// Optional, temporary Cloudflare Quick Tunnel. No shell, login or system install.
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const http = require('node:http')
+const crypto = require('node:crypto')
+const { spawn } = require('node:child_process')
+const { once } = require('node:events')
+const { pipeline } = require('node:stream/promises')
+
+// https://github.com/cloudflare/cloudflared/releases/tag/2026.12.2
+const version = '2026.12.2'
+const assets = {
+  'win32-x64': ['windows-amd64.exe', '6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264'],
+  'win32-ia32': ['windows-386.exe', '017709a6d7e6bebb1e6691a0e856002a78ba1431531a31495ce85a04c69305b1'],
+  'linux-x64': ['linux-amd64', '758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2'],
+  'linux-arm64': ['linux-arm64', '4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947'],
+  'linux-arm': ['linux-arm', 'e175a36a85d351d0eb2078bd1f7b7b1ce65330644ab85ce30849244f4eb60010'],
+}
+const failed = code => Object.assign(new Error(code), { reason: code })
+const limit = 100 * 1024 * 1024
+async function verify(file, checksum, signal) {
+  const stat = await fs.promises.lstat(file)
+  if (!stat.isFile() || stat.size > limit) throw failed('INTEGRITY')
+  const hash = crypto.createHash('sha256')
+  for await (const chunk of fs.createReadStream(file, { signal })) hash.update(chunk)
+  if (hash.digest('hex') !== checksum) throw failed('INTEGRITY')
+}
+
+async function executable(dir, signal, downloading) {
+  await fs.promises.mkdir(dir, { mode: 0o700, recursive: true })
+  const custom = process.env.DSH_REMOTE_CLOUDFLARED
+  if (custom) {
+    if (!path.isAbsolute(custom)) throw failed('BINARY')
+    return custom
+  }
+  const asset = assets[process.platform + '-' + process.arch]
+  if (!asset) {
+    for (const file of ['/opt/homebrew/bin/cloudflared', '/usr/local/bin/cloudflared', '/usr/bin/cloudflared']) {
+      if (fs.existsSync(file)) return file
+    }
+    throw failed('BINARY')
+  }
+  const [name, checksum] = asset
+  const file = path.join(dir, version + '-' + name)
+  if (!fs.existsSync(file)) {
+    downloading()
+    const tmp = file + '.' + crypto.randomBytes(12).toString('hex')
+    try {
+      const url = 'https://github.com/cloudflare/cloudflared/releases/download/' + version + '/cloudflared-' + name
+      const response = await fetch(url, { signal })
+      if (!response.ok || !response.url.startsWith('https://') || Number(response.headers.get('content-length')) > limit) {
+        await response.body?.cancel()
+        throw failed('DOWNLOAD')
+      }
+      await pipeline(response.body, async function * (source) {
+        let size = 0
+        for await (const chunk of source) {
+          size += chunk.length
+          if (size > limit) throw failed('DOWNLOAD')
+          yield chunk
+        }
+      }, fs.createWriteStream(tmp, { flags: 'wx', mode: 0o700 }), { signal })
+      await verify(tmp, checksum, signal)
+      await fs.promises.rename(tmp, file)
+    } finally {
+      await fs.promises.unlink(tmp).catch(() => {})
+    }
+  }
+  await verify(file, checksum, signal)
+  return file
+}
+
+function fixedOrigin(value) {
+  if (typeof value !== 'string' || value.length > 253 ||
+      !/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\/?$/i.test(value)) return ''
+  const url = new URL(value)
+  if (/(?:^|\.)(?:localhost|local|internal|trycloudflare\.com|lan|home|arpa)$/i.test(url.hostname)) return ''
+  return url.origin
+}
+
+class QuickTunnel {
+  constructor({ dispatch, revoke, launch = spawn, prepare = executable }) {
+    this.dispatch = dispatch
+    this.revoke = revoke
+    this.launch = launch
+    this.prepare = prepare
+    this.error = ''
+  }
+  status() {
+    const s = this.current
+    if (!s) return { phase: this.error ? 'failed' : 'off', error: this.error }
+    const ready = s.url && s.registered
+    return { phase: ready ? 'registered' : s.phase, url: ready ? s.url : '', reached: !!s.reached,
+      ...(s.fixed ? { fixed: true, port: s.port } : {}), ...(s.encrypted ? { encrypted: true } : {}) }
+  }
+  pairing() {
+    if (this.status().phase !== 'registered') return null
+    if (this.current.entry) return this.current.entry.pair()
+    return { url: this.current.url, token: this.current.token }
+  }
+  stop(error = '') {
+    const s = this.current
+    this.current = null
+    this.error = error
+    if (!s) return
+    s.abort.abort()
+    clearTimeout(s.timer)
+    s.listener?.close()
+    for (const socket of s.sockets) socket.destroy()
+    if (s.child?.pid && s.child.exitCode === null && !s.child.signalCode) s.child.kill('SIGKILL')
+    this.revoke(s.id)
+  }
+  start({ fixed = false, url, port = 18787, encrypted = false } = {}) {
+    if (this.current) return this.status()
+    const origin = fixed && fixedOrigin(url)
+    if (fixed && (!origin || !Number.isInteger(port) || port < 1024 || port > 65535)) throw failed('ADDRESS')
+    if ((fixed || encrypted) && process.env.DSH_REMOTE_RELAY_E2EE === '0') throw failed('POLICY')
+    this.error = ''
+    const s = this.current = { phase: 'starting', fixed, encrypted: fixed || encrypted, url: origin || '', port: fixed ? port : 0, sockets: new Set(), abort: new AbortController(),
+      token: crypto.randomBytes(32).toString('base64url'), id: crypto.randomBytes(16).toString('hex') }
+    s.timer = setTimeout(() => this.stop('TIMEOUT'), 180000)
+    this.run(s).catch(error => {
+      if (this.current === s) this.stop(error.reason || (s.phase === 'downloading' ? 'DOWNLOAD' : 'BINARY'))
+    })
+    return this.status()
+  }
+  async run(s) {
+    const dir = path.join(os.homedir(), '.dsh-remote', 'cloudflare')
+    if (s.encrypted) {
+      try { s.entry = require('./tunnel-ws.cjs').encryptedEntry(path.join(dir, 'devices'), s, this.dispatch) }
+      catch { throw failed('IDENTITY') }
+    }
+    const bin = s.fixed ? null : await this.prepare(dir, s.abort.signal, () => { s.phase = 'downloading' })
+    if (this.current !== s) return
+    s.phase = 'starting'
+    // Only the mobile entry point listens here. Never forward to the LAN management port.
+    const listener = s.listener = http.createServer()
+    listener.maxConnections = 64
+    listener.on('connection', socket => {
+      s.sockets.add(socket)
+      socket.once('close', () => s.sockets.delete(socket))
+    })
+    for (const event of ['request', 'upgrade']) listener.on(event, (req, ...rest) => {
+      if (this.current !== s || !s.registered || !s.url) return req.socket.destroy()
+      if (s.entry) return s.entry.handle(event, req, ...rest)
+      this.dispatch(s, event, req, ...rest)
+    })
+    listener.on('error', () => { if (this.current === s) this.stop('LISTENER') })
+    listener.listen({ port: s.port, host: '127.0.0.1', signal: s.abort.signal })
+    await once(listener, 'listening', { signal: s.abort.signal })
+    if (this.current !== s) return
+    if (s.fixed) {
+      s.registered = true
+      clearTimeout(s.timer)
+      return
+    }
+    const origin = 'http://127.0.0.1:' + listener.address().port
+    const env = { HOME: dir, USERPROFILE: dir, LOCALAPPDATA: dir, APPDATA: dir }
+    for (const key of ['SystemRoot','WINDIR','TEMP','TMP','TMPDIR','LANG']) if (process.env[key]) env[key] = process.env[key]
+    const child = s.child = this.launch(bin, ['tunnel', '--no-autoupdate', '--metrics', '127.0.0.1:0',
+      '--grace-period', '1s', '--protocol', 'http2', '--url', origin],
+      { cwd: dir, env, windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] })
+    child.once('error', () => { if (this.current === s) this.stop('BINARY') })
+    child.once('exit', () => { if (this.current === s) this.stop('DISCONNECTED') })
+    clearTimeout(s.timer)
+    s.timer = setTimeout(() => this.stop('TIMEOUT'), 60000)
+    for (const stream of [child.stdout, child.stderr]) {
+      let partial = ''
+      stream.setEncoding('utf8')
+      stream.on('data', chunk => {
+        if (this.current !== s) return
+        const lines = (partial + chunk).split(/[\r\n]/)
+        partial = lines.pop().slice(-2048)
+        for (const line of lines) {
+          const match = line.match(/\|\s+(https:\/\/[a-z0-9-]{1,63}\.trycloudflare\.com)\s+\|/i)
+          if (match && !s.url) s.url = match[1]
+          if (line.includes('Registered tunnel connection')) s.registered = true
+          if (/Unregistered tunnel connection|Retrying connection|Connection terminated|Serve tunnel error/i.test(line)) {
+            s.registered = false
+            s.phase = 'reconnecting'
+          }
+          if (s.registered && s.url) clearTimeout(s.timer)
+        }
+      })
+    }
+  }
+}
+module.exports = { QuickTunnel, executable }
+},
 "./host.cjs": function(require, module, exports) {
 'use strict'
 const fs = require('node:fs')
@@ -1359,11 +1684,9 @@ class RelayHost {
     finally { try { fs.unlinkSync(temp) } catch {} }
     this.config = config
   }
-  e2eeAllowed(daily = this.daily) {
-    if (!this.config) return false
-    // Basic monthly relay has no encrypted entry. Data packs opt in explicitly.
-    if (this.config.quotaPeriod !== 'month') return true
-    return daily?.fileTransfer === true || this.config.dataPack === true
+  e2eeAllowed() {
+    // Encryption is independent of file-transfer and quota entitlements.
+    return !!this.config && this.e2eeOverride !== false
   }
   regularQuotaAvailable() {
     return this.daily?.remainingBytes > 0 && this.daily.resetsAt > Date.now()
@@ -1454,14 +1777,6 @@ class RelayHost {
       if (this.config?.quotaPeriod === 'month' && typeof daily?.fileTransfer === 'boolean' && this.config.dataPack !== daily.fileTransfer) {
         try { this.save({ ...this.config, dataPack: daily.fileTransfer }) } catch {}
       }
-      if (this.e2eeEnabled && !this.e2eeAllowed()) {
-        this.e2eeEnabled = false
-        queueMicrotask(() => {
-          if (this.client === client && this.config?.enabled) {
-            try { this.start() } catch { this.phase = 'error'; this.error = 'LOCAL_STATE_INVALID' }
-          }
-        })
-      }
     })
     client.start()
   }
@@ -1475,7 +1790,6 @@ class RelayHost {
   async changeDevice(value) {
     if (this.busy) throw fault('RELAY_OPERATION_BUSY',409)
     if (!this.config) throw fault('HOST_NOT_CONFIGURED',409)
-    if (!this.e2eeAllowed() && ['enable-encryption','rotate-identity','create-device'].includes(value.action)) throw fault('E2EE_PLAN_REQUIRED',409)
     if (this.e2eeOverride === false && ['enable-encryption','rotate-identity'].includes(value.action)) throw fault('E2EE_DISABLED_BY_POLICY',409)
     this.busy = true
     try {
@@ -1586,7 +1900,7 @@ class RelayHost {
     } finally { this.busy = false }
   }
 }
-module.exports = { RelayHost, DEFAULT_ORIGIN }
+module.exports = { RelayHost, DEFAULT_ORIGIN, QuickTunnel: require('./cloudflare.cjs').QuickTunnel }
 }
 }
 const cache = Object.create(null)
@@ -2488,7 +2802,8 @@ const FS_PROTECTED_DIRS = [...new Set([
   path.resolve(HARMONY_PUSH_DIR),
 ].flatMap(value => [value, fsCanonicalPath(value)]))]
 const FS_PROTECTED_FILES = [...new Set([TOKEN_FILE, DEVICE_KEYS_FILE, PAIRING_ID_FILE, NOTES_FILE, WORKBENCH_FILE,
-  HANDOFF_FILE, DSH_UPSTREAM_COOKIE_FILE, DSH_LAUNCH_FILE, HARMONY_PUSH_CONFIG, HARMONY_PUSH_REGISTRY].filter(Boolean)
+  HANDOFF_FILE, DSH_UPSTREAM_COOKIE_FILE, DSH_LAUNCH_FILE, HARMONY_PUSH_CONFIG, HARMONY_PUSH_REGISTRY,
+  process.env.DSH_REMOTE_HTTPS_KEY, process.env.DSH_REMOTE_HTTPS_CERT].filter(Boolean)
   .flatMap(value => [path.resolve(String(value)), fsCanonicalPath(String(value))]))]
 
 function fsSamePath(left, right) {
@@ -2803,6 +3118,7 @@ function normalizeDeviceKey(value) {
     id,
     note: String(value.note || '').trim().slice(0, 40),
     hostStateReadOnly: value.hostStateReadOnly === true,
+    expiresAt: value.expiresAt == null ? 0 : Number.isSafeInteger(value.expiresAt) ? value.expiresAt : -1,
     token: accessToken,
     createdAt: Number(value.createdAt) || Date.now(),
     updatedAt: Number(value.updatedAt) || Number(value.createdAt) || Date.now(),
@@ -2861,7 +3177,7 @@ function harmonyPushCredential(device) {
 }
 
 function liveHarmonyPushDevice(id, tag) {
-  return deviceKeyState.enabled && deviceKeyState.keys.find(row => row.id === id && harmonyPushCredential(row) === tag)
+  return deviceKeyState.enabled && deviceKeyState.keys.find(row => row.id === id && deviceKeyLive(row) && harmonyPushCredential(row) === tag)
 }
 
 function loadHarmonyPushRegistry() {
@@ -3123,12 +3439,13 @@ function claimPairKey(token) {
   return record
 }
 
-function createDeviceKey(note = '', hostStateReadOnly = false, reserved = null) {
+function createDeviceKey(note = '', hostStateReadOnly = false, reserved = null, days = 0) {
   const now = Date.now()
   const record = {
     id: reserved?.id || crypto.randomUUID?.() || crypto.randomBytes(16).toString('hex'),
     note: String(note || '').trim().slice(0, 40) || '新设备',
     hostStateReadOnly,
+    expiresAt: days ? now + days * 86400000 : 0,
     token: reserved?.token || newAccessToken(),
     createdAt: now,
     updatedAt: now,
@@ -3171,8 +3488,11 @@ async function serveLanPair(req, res) {
   } catch (err) { return reply(err.status || 400, { error: err.code || 'PAIRING_FAILED' }) }
 }
 
+function deviceKeyLive(record) {
+  return record.expiresAt === 0 || record.expiresAt > Date.now()
+}
 function findDeviceKeyByToken(value) {
-  return deviceKeyState.keys.find(record => safeTokenEqual(value, record.token)) || null
+  return deviceKeyState.keys.find(record => deviceKeyLive(record) && safeTokenEqual(value, record.token)) || null
 }
 
 function authKind(req) {
@@ -3204,24 +3524,32 @@ function rotateToken() {
   }
   TOKEN = next
   lanPairing.close()
-  wsTickets.clear()
+  wsTickets.clear(); pruneWebSessions()
   return { ok: true, token: next }
 }
 
 function tokenOf(req, url) {
+  if (req.webSession) return webCredential(req.webSession)
   const auth = req.headers.authorization || ''
   const m = /^Bearer\s+(.+)$/i.exec(auth)
   if (m) return m[1]
-  return url.searchParams.get('token')
+  return req.socket.encrypted || req.headers['sec-fetch-site'] || req.headers.origin ? null : url.searchParams.get('token')
 }
 
 function authorized(req, url, options = {}) {
   const presented = tokenOf(req, url)
-  if (!deviceKeyState.enabled && safeTokenEqual(presented, TOKEN)) {
+  if (req.quickTunnel) {
+    if (req.quickTunnel !== quickTunnel.current) return false
+    if (safeTokenEqual(presented, req.quickTunnel.token)) {
+      req.dshRemoteAuth = { type: 'quick', id: req.quickTunnel.id }
+      req.quickTunnel.reached = true
+      return true
+    }
+  } else if (!deviceKeyState.enabled && safeTokenEqual(presented, TOKEN)) {
     req.dshRemoteAuth = { type: 'shared', id: 'shared' }
     return true
   }
-  if (deviceKeyState.enabled) {
+  if (!req.quickTunnel && deviceKeyState.enabled) {
     const record = findDeviceKeyByToken(presented) || claimPairKey(presented)
     if (record) {
       req.dshRemoteAuth = { type: 'device', id: record.id, hostStateReadOnly: record.hostStateReadOnly }
@@ -3232,7 +3560,14 @@ function authorized(req, url, options = {}) {
   if (options.consumeTicket) {
     const ticket = url.searchParams.get('ticket')
     const record = ticket && wsTickets.get(ticket)
+    if (record && (record.auth?.type === 'quick' ? record.auth.id !== req.quickTunnel?.id : req.quickTunnel)) return false
     if (record && record.expiresAt > Date.now()) {
+      if (record.auth?.type === 'device' && !deviceKeyState.keys.some(item => item.id === record.auth.id && deviceKeyLive(item))) return false
+      if (record.webKey) {
+        const row = webSession(req)
+        if (!row || record.webKey !== row.key || !sameWebOrigin(req, true)) return false
+        req.webSession = row
+      }
       req.dshRemoteAuth = record.auth || { type: 'shared', id: 'shared' }
       record.uses--
       if (record.uses <= 0) wsTickets.delete(ticket)
@@ -3244,6 +3579,8 @@ function authorized(req, url, options = {}) {
 }
 
 function adminAuthorized(req, url) {
+  if (req.webSession && !req.webSession.admin) return false
+  if (req.quickTunnel) return false
   const ok = safeTokenEqual(tokenOf(req, url), TOKEN)
   if (ok) req.dshRemoteAuth = { type: 'admin', id: 'admin' }
   return ok
@@ -3253,13 +3590,13 @@ function controlAuthorized(req, url) {
   return adminAuthorized(req, url) || authorized(req, url)
 }
 
-function issueWsTicket(auth) {
+function issueWsTicket(auth, webKey) {
   const now = Date.now()
   for (const [ticket, record] of wsTickets) {
     if (record.expiresAt <= now) wsTickets.delete(ticket)
   }
   const ticket = crypto.randomBytes(24).toString('base64url')
-  wsTickets.set(ticket, { expiresAt: now + WS_TICKET_TTL_MS, uses: 4, auth: auth || { type: 'shared', id: 'shared' } })
+  wsTickets.set(ticket, { expiresAt: now + WS_TICKET_TTL_MS, uses: 4, webKey, auth: auth || { type: 'shared', id: 'shared' } })
   return { ticket, expiresAt: now + WS_TICKET_TTL_MS }
 }
 
@@ -3472,6 +3809,7 @@ function kickCredential(credentialId) {
 }
 
 function kickRemoteClients() {
+  quickTunnel.stop()
   let n = 0
   for (const d of devices.values()) {
     if (d.kind === 'admin') continue
@@ -3486,11 +3824,11 @@ function kickRemoteClients() {
   return n
 }
 
-function deviceKeysPayload() {
+function deviceKeysPayload(mask = false) {
   return {
     supported: true,
     enabled: deviceKeyState.enabled,
-    entries: deviceKeyViews(),
+    entries: mask ? deviceKeyViews().map(({token, ...meta}) => meta) : deviceKeyViews(),
   }
 }
 
@@ -5577,6 +5915,7 @@ function serveEventStream(req, res, url) {
     res.end(JSON.stringify({ error: 'bad-kind', detail: 'kind 必须是 mux 或 host' }))
     return
   }
+  trackWebStream(req, res)
   if (eventStreamClients[kind].size >= EVENT_STREAM_MAX_CLIENTS) {
     cors(res)
     res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' })
@@ -5644,7 +5983,7 @@ function serveWsTicket(req, res, url) {
   }
   cors(res, req)
   res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-  res.end(JSON.stringify({ ok: true, ...issueWsTicket(req.dshRemoteAuth) }))
+  res.end(JSON.stringify({ ok: true, ...issueWsTicket(req.dshRemoteAuth, req.webSession?.key) }))
 }
 
 function serveEventPoll(req, res, url) {
@@ -7016,6 +7355,326 @@ async function readStaticAsset(file, stat, cacheable) {
   }
   return asset
 }
+// Browser authentication is separate from native Bearer authentication.
+// A public page handle selects the session; only an HttpOnly cookie can prove it.
+const webSessions = new Map()
+const webAttempts = new Map()
+const webEntry = process.env.DSH_REMOTE_WEB_ENTRY || ''
+const entryValid = !webEntry || /^[A-Za-z0-9_-]{22,96}$/.test(webEntry)
+if (!entryValid) console.error('[web] DSH_REMOTE_WEB_ENTRY 格式错误，已关闭浏览器登录。')
+const webHash = value => crypto.createHash('sha256').update(value).digest('hex')
+const webNonce = () => crypto.randomBytes(32).toString('base64url')
+const webPages = new Set(['/', '/index.html', '/desktop/desktop.html'])
+const adminPages = new Set(['/admin', '/admin/', '/admin.html'])
+const publicUpdates = new Set(['/update.json', '/version.json', '/harmonyos-update.json',
+  '/dsh-remote.apk', '/dsh-remote-harmonyos.hap', '/dsh-remote-harmonyos-unsigned.hap', '/announcements.json'])
+const webDownloads = new Set(['/fs/file', '/remote/api/session-file', '/api/session.export'])
+function webOrigin(req) {
+  const host = req.headers.host
+  if (!host || !/^[a-z0-9.:\[\]_-]+$/i.test(host)) return ''
+  try {
+    // A TLS terminator must preserve Host. Only the Secure cookie is accepted
+    // for an HTTPS origin, regardless of forwarding headers.
+    const secure = req.socket.encrypted || relayHost.isRelayRequest(req) ||
+      req.headers.origin === new URL('https://' + host).origin ||
+      (req.headers.cookie || '').split(/;\s*/).some(item => item.startsWith('__Host-dsr-' + PORT + '-'))
+    return new URL((secure ? 'https://' : 'http://') + host).origin
+  } catch { return '' }
+}
+function webCookieName(req, admin) {
+  return (webOrigin(req).startsWith('https:') ? '__Host-' : '') + 'dsr-' + PORT + (admin ? '-admin' : '-web')
+}
+function webCookie(req, admin, value) {
+  return webCookieName(req, admin) + '=' + value + '; Path=/; HttpOnly; SameSite=Strict' +
+    (webOrigin(req).startsWith('https:') ? '; Secure' : '') + (value ? '' : '; Max-Age=0')
+}
+const deviceStreams = new Map()
+function trackWebStream(req, stream) {
+  const row = req.webSession
+  if (row) {
+    row.streams.add(stream)
+    stream.once('close', () => row.streams.delete(stream))
+  }
+  const auth = req.dshRemoteAuth
+  if (auth?.type === 'device') {
+    deviceStreams.set(stream, auth.id)
+    stream.once('close', () => deviceStreams.delete(stream))
+  }
+}
+function closeWebSession(row) {
+  webSessions.delete(row.key)
+  for (const [ticket, item] of wsTickets) if (item.webKey === row.key) wsTickets.delete(ticket)
+  for (const socket of row.streams) socket.destroy()
+}
+function webCredential(row) {
+  if (!row || row.until <= Date.now() || row.idle <= Date.now()) return null
+  if (row.deviceMode !== deviceKeyState.enabled && !row.admin) return null
+  const record = row.device && deviceKeyState.keys.find(item => item.id === row.device && deviceKeyLive(item))
+  const credential = row.device ? record?.token : TOKEN
+  return credential && webHash(credential) === row.tag ? credential : null
+}
+function pruneWebSessions() {
+  for (const [stream, id] of deviceStreams) {
+    if (!deviceKeyState.enabled || !deviceKeyState.keys.some(key => key.id === id && deviceKeyLive(key))) stream.destroy()
+  }
+  for (const row of webSessions.values()) if (!webCredential(row)) closeWebSession(row)
+}
+function webSession(req, admin = false) {
+  const prefix = webCookieName(req, admin) + '='
+  const cookie = (req.headers.cookie || '').split(/;\s*/).find(part => part.startsWith(prefix))
+  if (!cookie) return null
+  const row = webSessions.get(webHash(cookie.slice(prefix.length)))
+  if (!row || row.admin !== admin || row.origin !== webOrigin(req)) return null
+  if (!webCredential(row)) { closeWebSession(row); return null }
+  return row
+}
+function sameWebOrigin(req, required = false) {
+  const origin = webOrigin(req)
+  return !!origin && (!req.headers['sec-fetch-site'] || req.headers['sec-fetch-site'] === 'same-origin') &&
+    (req.headers.origin ? req.headers.origin === origin : !required)
+}
+function webReply(res, status, body = '') {
+  res.writeHead(status, { 'cache-control': 'no-store', 'content-type': 'text/plain; charset=utf-8' })
+  res.end(body)
+}
+function webFailure(ip, now) {
+  let row = webAttempts.get(ip)
+  if (!row || now >= row.until) row = { count: 0, until: now + 300000 }
+  if (++row.count >= 5) row.until = now + 900000
+  if (webAttempts.size >= 4096 && !webAttempts.has(ip)) webAttempts.delete(webAttempts.keys().next().value)
+  webAttempts.set(ip, row)
+  authFailures++
+}
+async function webLogin(req, res, admin) {
+  if (!sameWebOrigin(req, true) || req.headers['content-type'] !== 'application/json') return webReply(res, 403)
+  // Relay sockets terminate on loopback. Never charge their failures to
+  // a local operator, or trust forwarded addresses to select the bucket.
+  const source = relayHost.isRelayRequest(req) ? 'relay' : localRelayManagement(req) ? 'local' : 'direct:' + ipOf(req)
+  const ip = source + (admin ? ':admin' : ':web')
+  const blocked = () => {
+    const row = webAttempts.get(ip)
+    if (!row || row.count < 5 || row.until <= Date.now()) return false
+    res.setHeader('retry-after', Math.ceil((row.until - Date.now()) / 1000))
+    webReply(res, 429)
+    return true
+  }
+  if (blocked()) return
+  let input
+  try { input = JSON.parse(await readBody(req, 2048)) }
+  catch { return webReply(res, 400) }
+  if (blocked()) return
+  const value = typeof input?.token === 'string' ? input.token.trim() : ''
+  const device = !admin && deviceKeyState.enabled
+  const record = device && findDeviceKeyByToken(value)
+  if (!value || (device ? !record : !safeTokenEqual(value, TOKEN))) {
+    webFailure(ip, Date.now())
+    return webReply(res, 401)
+  }
+  webAttempts.delete(ip)
+  const previous = webSession(req, admin)
+  if (previous) closeWebSession(previous)
+  pruneWebSessions()
+  if (webSessions.size >= 256) return webReply(res, 503)
+  const secret = webNonce(), key = webHash(secret)
+  webSessions.set(key, {
+    key, handle: 'web.' + webNonce(), tag: webHash(value), admin, device: record?.id,
+    origin: webOrigin(req), deviceMode: deviceKeyState.enabled, streams: new Set(), downloads: new Map(),
+    // Keep the existing receiver namespace across browser logins and upgrades.
+    inboxScope: webHash('file-inbox-device\0' + value),
+    until: Date.now() + 12 * 3600000, idle: Date.now() + 1800000,
+  })
+  res.setHeader('set-cookie', webCookie(req, admin, secret))
+  return webReply(res, 204)
+}
+function webLoginPage(req, res, admin, target) {
+  const nonce = webNonce()
+  const title = admin ? '登录管理控制台' : '连接到电脑'
+  res.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
+    'content-security-policy': "default-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; connect-src 'self'; script-src 'nonce-" + nonce + "'; style-src 'nonce-" + nonce + "'",
+  })
+  res.end(
+`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${title}</title><style nonce="${nonce}">
+*{box-sizing:border-box}body{margin:0;display:grid;min-height:100svh;place-items:center;padding:22px;
+background:#f2f6fa;color:#18283c;font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif}
+main{width:min(100%,390px);padding:30px;background:white;border:1px solid #dce5ee;border-radius:20px;box-shadow:0 16px 50px #1534550d}
+small{color:#2364bb;font-weight:700;letter-spacing:1px}h1{font-size:24px;margin:6px 0 24px}
+input,button{font:inherit;width:100%;border:1px solid #aebed0;border-radius:10px;padding:11px 13px;margin-top:6px}
+input{font-size:16px;background:transparent;color:inherit}button{border:none;background:#195fbd;color:white;margin-top:16px;cursor:pointer}
+button:disabled{opacity:.6}output{color:#c23224;display:block}aside{margin-top:22px;padding-top:16px;border-top:1px solid #dae2eb;font-size:13px;color:#53667c}
+strong{display:block;color:#a45606} @media(prefers-color-scheme:dark){body{background:#121922;color:#eff5ff}main{background:#1c2736;border-color:#364154}small{color:#8cbafa}aside{color:#bfcbda;border-color:#384555}strong,output{color:#ffbe70}}
+</style></head><body><main><small>DSH Remote</small><h1>${title}</h1>
+<form><label for="key">${admin ? '管理令牌' : '访问令牌'}</label><input id="key" type="password" required maxlength="1024" autocomplete="current-password">
+<button>登录</button><output role="alert"></output></form>
+<aside><strong>${webOrigin(req).startsWith('https:') ? 'HTTPS 仅加密传输' : '当前连接使用明文 HTTP'}</strong>
+仅在可信网络输入令牌。获得访问权限的人可能查看文件、对话或让 AI 操作电脑。请勿向公网开放网关，也不要向 AI、他人或截图提供令牌、二维码和私钥。</aside>
+</main><script nonce="${nonce}">
+const form=document.querySelector('form'),field=form.querySelector('input'),button=form.querySelector('button'),message=form.querySelector('output')
+form.onsubmit=async e=>{
+ e.preventDefault()
+ if(button.disabled)return
+ button.disabled=true;message.textContent=''
+ try{
+  const response=await fetch(location.pathname,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:field.value}),redirect:'error'})
+  field.value=''
+  if(response.status===204){location.replace(${JSON.stringify(target)});return}
+  message.textContent=response.status===429?'尝试次数过多，请在 '+response.headers.get('retry-after')+' 秒后重试。':response.status===403?'登录请求被拒绝。基础档中转请联系运营者更新服务，或使用已配对的 App。请勿开放公网端口。':response.status===401?'令牌无效或已过期。':'暂时无法登录，请检查网关。'
+ }catch{message.textContent='连接中断，请重试。'}finally{button.disabled=false}
+}
+</script></body></html>`)
+}
+function webBootstrap(row) {
+  // Only the per-login CSRF handle is exposed to JS. No long-term credential or cookie.
+  return `<script>
+  (() => {
+    const handle = ${JSON.stringify(row.handle)}
+    const end = () => location.replace(${JSON.stringify((webEntry ? '/' + webEntry : '') + (row.admin ? '/admin' : webEntry ? '' : '/'))})
+    const request = (path, method) => fetch(path, {method, headers:{authorization:'Bearer '+handle},cache:'no-store',redirect:'error'})
+    const check = async () => {
+      try { if ((await request('/auth/session','GET')).status === 401) end() } catch {}
+    }
+    let lastActivity = 0
+    function activity(event) {
+      if (!event.isTrusted || document.hidden || Date.now() - lastActivity < 15000) return
+      lastActivity = Date.now()
+      request('/auth/activity','POST').then(res => { if(res.status === 401) end() }).catch(() => { lastActivity = 0 })
+    }
+    for (const type of ['pointerdown','keydown','wheel','touchstart']) {
+      addEventListener(type, activity, {capture:true, passive:true})
+    }
+    window.DshWebSession = {handle, inboxScope: ${JSON.stringify(row.admin ? '' : row.inboxScope)}, async logout() {
+      try {
+        const response = await request('/auth/logout','POST')
+        if(response.ok || response.status === 401) return end()
+      } catch {}
+      alert('未能确认退出，请检查网络或清除此网站的 Cookie。')
+    }}
+    addEventListener('DOMContentLoaded', () => {
+      const slot = document.getElementById('token-desc') || document.getElementById('btn-logout')
+      const keys = ['token','server','servers','servers-v2','activeServer','dshAdminToken']
+      try {
+        if (!slot || !keys.some(k => localStorage.getItem(k))) return
+        const clear = document.createElement('button')
+        clear.className = 'mini-btn'
+        clear.textContent = '清除此浏览器的旧连接'
+        clear.onclick = () => {
+          if (!confirm('本次登录已隔离旧连接。清除本站旧版服务器地址和令牌后需要手动重新添加，其他设备不受影响。继续？')) return
+          for (const key of keys) localStorage.removeItem(key)
+          clear.remove()
+        }
+        slot.after(clear)
+      } catch {}
+    })
+    addEventListener('pageshow', check)
+    addEventListener('visibilitychange', () => { if(!document.hidden) check() })
+    setInterval(() => { if(!document.hidden) check() }, 30000)
+  })()
+  </script>`
+}
+function bindWebSession(req, url) {
+  const bearer = /^Bearer (web\.[\w-]{43})$/.exec(req.headers.authorization || '')
+  const ticket = url.searchParams.get('webDownload')
+  const download = !req.headers.authorization && req.method === 'GET' && webDownloads.has(url.pathname) &&
+    (ticket || req.headers['sec-fetch-site'] === 'same-origin')
+  if (!bearer && !download) return true
+  const write = !['HEAD','GET','OPTIONS'].includes(req.method)
+  if (!sameWebOrigin(req, write)) return false
+  const row = [webSession(req), ...(!download ? [webSession(req, true)] : [])]
+    .find(r => r && (download || safeTokenEqual(r.handle, bearer[1])))
+  if (!row) return false
+  if (download && ticket) {
+    const grant = row.downloads.get(ticket)
+    row.downloads.delete(ticket)
+    url.searchParams.delete('webDownload')
+    if (!grant || grant.until <= Date.now() || grant.target !== url.pathname + url.search) return false
+    req.url = grant.target
+  }
+  req.webSession = row
+  return true
+}
+async function webDownloadGrant(req, res, row) {
+  if (!row || row.admin || req.method !== 'POST' || req.headers['content-type'] !== 'application/json') return webReply(res, 403)
+  let target
+  try {
+    target = new URL(JSON.parse(await readBody(req, 8192)).target, row.origin)
+  } catch { return webReply(res, 400) }
+  if (target.origin !== row.origin || !webDownloads.has(target.pathname) || target.username || target.password ||
+      target.searchParams.has('webDownload') || target.searchParams.has('token')) return webReply(res, 400)
+  const now = Date.now()
+  for (const [key, grant] of row.downloads) if (grant.until <= now) row.downloads.delete(key)
+  if (row.downloads.size >= 32 || !webCredential(row)) return webReply(res, 429)
+  target.searchParams.sort()
+  const ticket = webNonce()
+  row.downloads.set(ticket, { target: target.pathname + target.search, until: now + 60000 })
+  target.searchParams.set('webDownload', ticket)
+  res.writeHead(200, {'cache-control':'no-store', 'content-type':'application/json'})
+  res.end(JSON.stringify({href:target.pathname + target.search}))
+}
+function webStatic(req, res, url) {
+  const path = url.pathname
+  if (publicUpdates.has(path)) return serveStatic(req, res, url)
+  const admin = adminPages.has(path)
+  const page = admin || webPages.has(path)
+  const entry = webEntry && path === '/' + webEntry
+  const adminEntry = webEntry && path === '/' + webEntry + '/admin'
+  const role = admin || !!adminEntry
+  const login = entryValid && (webEntry ? entry || adminEntry : page)
+  if (url.searchParams.has('token') && (login || !webEntry)) return webReply(res, 400, '请移除网址中的令牌并通过登录页连接。')
+  if (login && req.method === 'POST') return webLogin(req, res, role)
+  const row = webSession(req, role)
+  if (login && !row && ['GET','HEAD'].includes(req.method)) {
+    const target = role ? '/admin/' : path === '/desktop/desktop.html' ? path : url.searchParams.get('layout') === 'mobile' ? '/?layout=mobile' : '/'
+    return webLoginPage(req, res, role, target)
+  }
+  if (row && (entry || adminEntry)) {
+    res.writeHead(303, {location: role ? '/admin/' : '/', 'cache-control':'no-store'})
+    return res.end()
+  }
+  if (page && row) {
+    req.webPage = row
+    return serveStatic(req, res, url)
+  }
+  if (!page && (row || webSession(req, true) || (/^Bearer /i.test(req.headers.authorization || '') &&
+      (authorized(req, url) || adminAuthorized(req, url))))) return serveStatic(req, res, url)
+  return webReply(res, 404, 'Not Found')
+}
+function webSecurityHeaders(res) {
+  res.setHeader('referrer-policy', 'no-referrer')
+  res.setHeader('x-content-type-options', 'nosniff')
+  res.setHeader('x-frame-options', 'DENY')
+}
+function manualHttps() {
+  if (process.env.DSH_REMOTE_HTTPS !== '1') return
+  try {
+    const port = Number(process.env.DSH_REMOTE_HTTPS_PORT || 8443)
+    if (!Number.isInteger(port) || port < 1 || port > 65535 || port === PORT) throw Error()
+    const readPem = file => {
+      if (!file || !path.isAbsolute(file) || fs.statSync(file).size > 524288) throw Error()
+      return fs.readFileSync(file)
+    }
+    const cert = readPem(process.env.DSH_REMOTE_HTTPS_CERT)
+    const key = readPem(process.env.DSH_REMOTE_HTTPS_KEY)
+    const leaf = new crypto.X509Certificate(cert)
+    if ((!leaf.checkIP('127.0.0.1') && !leaf.checkHost('localhost')) || Date.parse(leaf.validFrom) > Date.now() || Date.parse(leaf.validTo) <= Date.now() ||
+        !leaf.checkPrivateKey(crypto.createPrivateKey({key, passphrase: ''}))) throw Error()
+    const secure = https.createServer({cert, key, minVersion: 'TLSv1.2'}, gatewayRequest)
+    secure.on('upgrade', gatewayUpgrade)
+    secure.requestTimeout = HTTP_REQUEST_TIMEOUT_MS
+    secure.headersTimeout = HTTP_HEADERS_TIMEOUT_MS
+    secure.keepAliveTimeout = HTTP_KEEPALIVE_TIMEOUT_MS
+    secure.on('error', () => console.error('[https] 本机 HTTPS 监听失败，请检查端口。'))
+    secure.listen(port, '127.0.0.1', () => {
+      const host = leaf.checkIP('127.0.0.1') ? '127.0.0.1' : 'localhost'
+      console.log('[https] 仅本机 https://' + host + ':' + port + ' · 证书到期 ' + leaf.validTo + ' · 请勿映射公网')
+    })
+    server.once('close', () => secure.close())
+  } catch {
+    console.error('[https] 未开启，请检查端口、本机证书名称、有效期、PEM 文件与私钥匹配情况。')
+  }
+}
+
+
 function serveStatic(req, res, url) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8' })
@@ -7088,13 +7747,19 @@ function serveStatic(req, res, url) {
       catch { if(!res.destroyed){res.writeHead(503,{'cache-control':'no-store'});res.end()}return }
       if(res.destroyed||res.writableEnded)return
     }
+    if (req.webPage) {
+      const page = asset.bytes.toString('utf8').replace(/<head[^>]*>/i, head => head + '<meta charset="utf-8">' + webBootstrap(req.webPage))
+      res.writeHead(200, { 'content-type': type, 'cache-control': 'private, no-store' })
+      res.end(req.method === 'HEAD' ? undefined : page)
+      return
+    }
     const body = asset?.bytes
     const digest = asset?.digest ?? st.size+'-'+st.mtimeMs
     const etag = `W/"${digest}-${zipped ? 'gzip' : 'identity'}"`
     cors(res)
     const ims = req.headers['if-modified-since']
     const matched = req.headers['if-none-match']
-    const cache = ['/harmonyos-update.json','/build.json'].includes(pathname) ? 'no-store' : versioned ? 'no-cache' : 'public, max-age=300'
+    const cache = ['/harmonyos-update.json','/build.json'].includes(pathname) ? 'no-store' : publicUpdates.has(pathname) ? 'public, max-age=300' : 'private, no-cache'
     const headers = { 'content-type': type, 'cache-control': cache, 'last-modified': lastModified, etag }
     if (text) addEncodingVary(headers, res.getHeader('vary'))
     if (cache !== 'no-store' && (matched ? String(matched).split(',').some(v => v.trim() === etag || v.trim() === '*') : !versioned && ims && new Date(ims).getTime() >= mtimeSec)) {
@@ -7128,6 +7793,34 @@ function gatewayRuntimeIdentity() {
 
 async function serveAdminApi(req, res, url) {
   const sub = url.pathname.slice('/admin/api'.length) || '/'
+  if (sub === '/cloudflare') {
+    const reply = (status, data) => {
+      res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+      res.end(JSON.stringify(data))
+    }
+    const peer = req.socket.remoteAddress?.replace(/^::ffff:/, '')
+    if (!['127.0.0.1', '::1'].includes(peer) || !directCuaPreview(req) || req.headers.origin ||
+        req.headers['x-dsh-remote-client'] !== 'admin' || url.search || !adminAuthorized(req, url)) return reply(403, { error: 'FORBIDDEN' })
+    if (req.method !== 'POST') return reply(405, { error: 'POST_REQUIRED' })
+    let input
+    try { input = JSON.parse(await readBody(req, 1024)) } catch { return reply(400, { error: 'INVALID_ACTION' }) }
+    if (input?.action === 'pair') {
+      let pair
+      try { pair = quickTunnel.pairing() } catch { return reply(409, { error: 'DEVICE_LIMIT' }) }
+      return pair ? reply(200, pair) : reply(409, { error: 'NOT_READY' })
+    }
+    if (['start','start-secure'].includes(input?.action) && input.confirm === true) {
+      const secure = input.action === 'start-secure'
+      if (!secure && (input.fixed || input.encrypted)) return reply(400, { error: 'INVALID_ACTION' })
+      if (quickTunnel.current && (secure || quickTunnel.current.encrypted)) return reply(409, { error: 'ALREADY_ACTIVE' })
+      try { quickTunnel.start({ fixed: input.fixed === true, url: input.url, port: input.port, encrypted: secure }) }
+      catch (e) { return reply(400, { error: e.reason === 'POLICY' ? 'POLICY' : 'ADDRESS' }) }
+    } else if (input?.action === 'forget' && input.confirm === true && quickTunnel.current?.entry) {
+      try { quickTunnel.current.entry.forget() } catch { quickTunnel.stop(); return reply(409, { error: 'REVOKE_FAILED' }) }
+    } else if (input?.action === 'stop') quickTunnel.stop()
+    else return reply(400, { error: 'INVALID_ACTION' })
+    return reply(200, quickTunnel.status())
+  }
   if (sub === '/feedback') return serveFeedback(req, res, url, true)
   // The admin token deliberately cannot authenticate on /stats/* in
   // dedicated-key mode. Keep that isolation and expose only daily totals.
@@ -7185,6 +7878,17 @@ async function serveAdminApi(req, res, url) {
   if (sub === '/relay/e2ee') return serveRelayDevices(req, res, url)
   if (sub === '/relay/pair') return serveRelayPair(req, res, url)
   if (sub === '/dsh') return serveDshControl(req, res, url)
+  res.setHeader('cache-control', 'no-store')
+  if (sub === '/credential') {
+    if (req.method !== 'POST' || req.headers['content-type'] !== 'application/json' || !adminAuthorized(req, url)) return webReply(res, 403)
+    let body
+    try { body = JSON.parse(await readBody(req, 1024)) } catch { return webReply(res, 400) }
+    if (body?.confirm !== true || typeof body.id !== 'string' || !adminAuthorized(req, url)) return webReply(res, 400)
+    const value = body.id === '' ? TOKEN : deviceKeyState.keys.find(item => item.id === body.id && deviceKeyLive(item))?.token
+    if (!value) return webReply(res, 404)
+    res.writeHead(200, { 'content-type': 'application/json' })
+    return res.end(JSON.stringify({token: value}))
+  }
   if (sub === '/state' && req.method === 'GET') {
     if (!adminAuthorized(req, url)) {
       authFailures++
@@ -7207,6 +7911,8 @@ async function serveAdminApi(req, res, url) {
         lanIPs: lanAddresses(),
         pairingHostId: pairingHostIdentity(),
         pairingRelay: pairingRelayView(),
+        ...(directCuaPreview(req) && /^(?:127\.0\.0\.1|::1)$/.test(req.socket.remoteAddress.replace(/^::ffff:/, ''))
+          ? { cloudflare: quickTunnel.status() } : {}),
         startedAt: STARTED_AT,
         uptimeSec: Math.round((Date.now() - STARTED_AT) / 1000),
         host: HOST,
@@ -7216,11 +7922,11 @@ async function serveAdminApi(req, res, url) {
         dshControl: control,
         upstream: { url: UPSTREAM.origin, reachable },
         latest: updateView(),
-        token: TOKEN,
+        token: req.webSession ? undefined : TOKEN,
         tokenFromEnv: TOKEN_FROM_ENV,
         tokenMasked: TOKEN.slice(0, 4) + '…' + TOKEN.slice(-4),
         tokenLength: TOKEN.length,
-        deviceKeys: deviceKeysPayload(),
+        deviceKeys: deviceKeysPayload(!!req.webSession),
         totalRequests,
         authFailures,
         deviceCount: devices.size,
@@ -7248,6 +7954,8 @@ async function serveAdminApi(req, res, url) {
       }
       const send = (status, value) => {
         res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+        if (req.webSession && value.deviceKeys) value.deviceKeys = deviceKeysPayload(true)
+        if (req.webSession && value.entry && sub !== '/device-keys/create' && sub !== '/device-keys/reserve') delete value.entry.token
         res.end(JSON.stringify(value))
       }
       if (!payload || typeof payload !== 'object' || Array.isArray(payload) || (payload.note !== undefined && typeof payload.note !== 'string')) {
@@ -7265,7 +7973,7 @@ async function serveAdminApi(req, res, url) {
           return send(500, { error: 'write-failed', detail: '无法保存独立设备密钥设置' })
         }
         pruneHarmonyPushRegistrations()
-        wsTickets.clear()
+        wsTickets.clear(); pruneWebSessions()
         pairingReservations.clear()
         lanPairing.close()
         const disconnected = kickRemoteClients()
@@ -7289,7 +7997,9 @@ async function serveAdminApi(req, res, url) {
       }
       if (sub === '/device-keys/create') {
         if (deviceKeyState.keys.length >= 100) return send(409, { error: 'too-many-device-keys', detail: '设备密钥数量已达到上限' })
-        const record = createDeviceKey(payload.note, payload.hostStateReadOnly === true)
+        const days = payload.days ?? 0
+        if (!Number.isInteger(days) || days < 0 || days > 365) return send(400, { error: 'invalid-days' })
+        const record = createDeviceKey(payload.note, payload.hostStateReadOnly === true, null, days)
         return record
           ? send(201, { ok: true, entry: { ...record }, deviceKeys: deviceKeysPayload() })
           : send(500, { error: 'write-failed', detail: '无法保存设备密钥' })
@@ -7319,6 +8029,7 @@ async function serveAdminApi(req, res, url) {
         return send(200, { ok: true, entry: { ...record } })
       }
       if (sub === '/device-keys/rotate') {
+        if (!deviceKeyLive(record)) return send(409, { error: 'device-key-expired', detail: '密钥已过期，请新建设备密钥。' })
         const previous = { token: record.token, updatedAt: record.updatedAt, lastUsedAt: record.lastUsedAt }
         record.token = newAccessToken()
         record.updatedAt = Date.now()
@@ -7328,7 +8039,7 @@ async function serveAdminApi(req, res, url) {
           return send(500, { error: 'write-failed', detail: '无法轮换设备令牌' })
         }
         pruneHarmonyPushRegistrations()
-        wsTickets.clear()
+        wsTickets.clear(); pruneWebSessions()
         const disconnected = kickCredential(record.id)
         return send(200, { ok: true, disconnected, entry: { ...record } })
       }
@@ -7339,7 +8050,7 @@ async function serveAdminApi(req, res, url) {
           return send(500, { error: 'write-failed', detail: '无法退出设备' })
         }
         pruneHarmonyPushRegistrations()
-        wsTickets.clear()
+        wsTickets.clear(); pruneWebSessions()
         const disconnected = kickCredential(record.id)
         return send(200, { ok: true, disconnected, id: record.id })
       }
@@ -7564,6 +8275,7 @@ async function serveRelaySettings(req, res, url) {
 // A preview must stay on the directly connected interface. A private Host alone
 // cannot qualify a forwarded, brokered or public socket.
 function directCuaPreview(req) {
+  if (req.quickTunnel) return false
   if (!localRelayPairing(req) || req.headers.via || req.headers['x-forwarded-proto']) return false
   try {
     const host = new URL('http://' + req.headers.host).hostname.replace(/^\[|\]$/g, '')
@@ -9450,6 +10162,36 @@ async function proxyLegacyRespond(req, res) {
   res.end(text)
 }
 
+// Remote UI v1 扩展端点: 仅以下精确路径作为客户端路径(设备密钥/共享令牌可访问),
+// 其余 /remote/ 管理路径仍只接受主令牌。方法不匹配由上游插件返回 405。
+const REMOTE_EXTENSION_PATHS = new Set([
+  '/remote/api/extensions/list',
+  '/remote/api/extensions/manifest',
+  '/remote/api/extensions/render',
+  '/remote/api/extensions/action',
+  '/remote/api/extensions/close',
+  '/remote/api/extensions/events',
+  '/remote/api/extensions/status',
+  '/remote/api/extensions/resource',
+])
+const REMOTE_EXTENSION_HEADER_PREFIX = 'x-dsh-remote-ext-'
+// 把网关已核验的凭据翻译成插件唯一可信的作用域与只读标记。客户端自带的
+// x-dsh-remote-ext-* 一律丢弃；未知/异常凭据不写入可信头, 也不转发扩展请求。
+function remoteExtensionScope(req) {
+  const auth = req.dshRemoteAuth
+  if (!auth || typeof auth !== 'object') return null
+  if (auth.type === 'device') {
+    // Internal ids are UUID/hex; stay within the runtime's scope grammar so a
+    // malformed credential can never produce a header the plugin rejects or
+    // interprets differently.
+    if (typeof auth.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(auth.id)) return null
+    return `device:${auth.id}`
+  }
+  if (auth.type === 'shared') return 'shared:shared'
+  if (auth.type === 'admin') return 'admin:admin'
+  return null
+}
+
 async function proxyLegacyApi(req, res, url) {
   const method = url.pathname.startsWith('/api/') ? decodeURIComponent(url.pathname.slice('/api/'.length)) : ''
   const sessionFile = url.pathname === '/remote/api/session-file' && ['GET', 'HEAD'].includes(req.method)
@@ -9466,6 +10208,9 @@ async function proxyLegacyApi(req, res, url) {
       'proxy-connection', 'te', 'trailer', 'proxy-authenticate', 'proxy-authorization', 'accept-encoding', 'origin', 'referer',
       'sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest', 'sec-fetch-user',
       'x-dsh-remote-client'].includes(key)) continue
+    // Extension trust headers are gateway-owned. Never forward client copies,
+    // regardless of case or which upstream route receives the request.
+    if (key.startsWith(REMOTE_EXTENSION_HEADER_PREFIX)) continue
     if (!connectionHeaders.includes(key)) headers[k] = v
   }
   headers.host = UPSTREAM.host
@@ -9473,10 +10218,22 @@ async function proxyLegacyApi(req, res, url) {
     headers['x-dsh-remote-client'] = directCuaPreview(req) ? 'cua-shot-local' : 'cua-shot-public'
     for (const key of ['forwarded','x-forwarded-for','x-forwarded-host','x-real-ip']) delete headers[key]
   }
+  if (url.pathname === '/remote/admin/api/extension-grants') headers['x-dsh-remote-client'] = 'extension-owner'
   if (url.pathname === '/remote/api/cua-preview' && directCuaPreview(req)) headers['x-dsh-remote-client'] = 'cua-direct'
   Object.assign(headers, dshUpstreamHeaders())
   // /remote/* 由 DSH 插件端点处理；插件侧用网关自身 token 鉴权。
   if (url.pathname.startsWith('/remote/')) headers.authorization = 'Bearer ' + TOKEN
+  // Only the exact listed extension routes get trusted metadata, and only after
+  // proxyApi authenticated the caller. Other upstream requests stay untouched.
+  if (REMOTE_EXTENSION_PATHS.has(url.pathname)) {
+    const scope = remoteExtensionScope(req)
+    if (!scope) {
+      cors(res)
+      return sendHttpBody(res, 401, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, JSON.stringify({ error: 'unauthorized' }))
+    }
+    headers[REMOTE_EXTENSION_HEADER_PREFIX + 'device'] = scope
+    headers[REMOTE_EXTENSION_HEADER_PREFIX + 'readonly'] = req.dshRemoteAuth.hostStateReadOnly === true ? '1' : '0'
+  }
 
   let responseDone = false
   const upstreamReq = UPSTREAM_TRANSPORT.request({
@@ -9502,7 +10259,10 @@ async function proxyLegacyApi(req, res, url) {
   })
 
   const requestTimeout = ['/api/session.export', '/remote/api/command', '/remote/api/plugins/preflight'].includes(url.pathname)
-    ? Math.max(UPSTREAM_REQUEST_TIMEOUT_MS, 130000) : UPSTREAM_REQUEST_TIMEOUT_MS
+    ? Math.max(UPSTREAM_REQUEST_TIMEOUT_MS, 130000)
+    : url.pathname === '/remote/api/extensions/events'
+      ? Math.max(UPSTREAM_REQUEST_TIMEOUT_MS, 30000)
+      : UPSTREAM_REQUEST_TIMEOUT_MS
   upstreamReq.setTimeout(requestTimeout, () => {
     upstreamReq.destroy(new Error('upstream request timeout'))
   })
@@ -9548,6 +10308,7 @@ function proxyApi(req, res, url) {
     || (url.pathname === '/remote/api/doctor/target' && req.method === 'GET')
     || /^\/remote\/api\/skills\/(list|read)$/.test(url.pathname)
     || /^\/remote\/api\/plugins\/(state|details|readme|market(?:\/indexes)?|operations|preflight|recover)$/.test(url.pathname)
+    || REMOTE_EXTENSION_PATHS.has(url.pathname)
   const remoteAdminPath = url.pathname.startsWith('/remote/') && !remoteClientPath
   const ok = remoteAdminPath ? adminAuthorized(req, url) : remoteClientPath ? controlAuthorized(req, url) : authorized(req, url)
   const device = touchDevice(req, ok ? {} : { failedAuth: true })
@@ -9558,6 +10319,13 @@ function proxyApi(req, res, url) {
     res.writeHead(401, { 'content-type': 'application/json; charset=utf-8' })
     res.end(JSON.stringify({ error: 'unauthorized' }))
     return
+  }
+  if (url.pathname === '/remote/admin/api/extension-grants' &&
+      (!localRelayManagement(req) || !sameWebOrigin(req) || req.method !== 'POST' || url.search ||
+       req.headers['x-dsh-remote-client'] !== 'admin' || req.headers['content-type'] !== 'application/json' ||
+       !/^Bearer /i.test(req.headers.authorization || '') ||
+       ['forwarded','via','x-real-ip','x-forwarded-for','x-forwarded-host','x-forwarded-proto'].some(k => k in req.headers))) {
+    return sendHttpBody(res, 403, {'content-type':'application/json','cache-control':'no-store'}, JSON.stringify({error:'LOCAL_MANAGEMENT_REQUIRED'}))
   }
   if (url.pathname === '/remote/api/cua-snapshot' && (req.method !== 'POST' || req.dshRemoteAuth?.hostStateReadOnly ||
       url.searchParams.size !== 1 || !url.searchParams.get('sessionId') || url.searchParams.get('sessionId').length > 256)) {
@@ -9766,7 +10534,7 @@ function createFileInbox({ root, resolveSource, validAuth, now = Date.now, maxFi
 const inboxAuthHash = token => crypto.createHash('sha256').update(String(token || '')).digest('hex')
 const fileInbox = createFileInbox({
   root: path.join(os.homedir(), '.dsh-remote', 'file-inbox'),
-  validAuth: hash => (deviceKeyState.enabled ? deviceKeyState.keys.map(d => d.token) : [TOKEN]).some(token => inboxAuthHash(token) === hash),
+  validAuth: hash => (deviceKeyState.enabled ? deviceKeyState.keys.filter(deviceKeyLive).map(d => d.token) : [TOKEN]).some(token => inboxAuthHash(token) === hash),
   resolveSource: async (input, workspaceRoot) => {
     if (!path.isAbsolute(input) || !path.isAbsolute(workspaceRoot)) throw Object.assign(Error('absolute-local-path-required'), { status: 400 })
     const resolved = await fsResolve(input)
@@ -9904,7 +10672,7 @@ function servePairingAddresses(req, res) {
   const sign = (key, message) => crypto.createHmac('sha256', key).update(JSON.stringify(message)).digest('hex')
   // A valid address proof only identifies the host. Commit an independent
   // key on the first authenticated connection, never on a discovery probe.
-  const credentials = deviceKeyState.enabled ? [...deviceKeyState.keys, ...pendingPairKeys()].map(entry => entry.token) : [TOKEN]
+  const credentials = deviceKeyState.enabled ? [...deviceKeyState.keys.filter(deviceKeyLive), ...pendingPairKeys()].map(entry => entry.token) : [TOKEN]
   const key = credentials.find(value => safeTokenEqual(proof, sign(value, ['dsh-addresses-v1', 'request', nonce])))
   if (!key || pairingNonces.has(nonce)) return reply(401, { error: 'UNAUTHORIZED' })
   pairingNonces.add(nonce)
@@ -9921,6 +10689,22 @@ function servePairingAddresses(req, res) {
 
 async function serveHealth(req, res, url) {
   if (url.searchParams.get('probe') === 'addresses') return servePairingAddresses(req, res)
+  // Local plugin supervision needs the PID. Remote probes only need liveness.
+  if ((!localRelayManagement(req) || req.headers.forwarded || req.headers['x-forwarded-for'] ||
+      req.headers['x-forwarded-host'] || req.headers['x-forwarded-proto']) &&
+      !authorized(req, url) && !adminAuthorized(req, url)) {
+    cors(res)
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+    // Released HarmonyOS clients negotiate these capabilities before sending
+    // a credential. Never expose runtime, upstream, process or event details.
+    const { operations, sessionContinuation, wsReplayReady, eventsStream, fileInbox } = CAPABILITIES
+    const capabilities = url.searchParams.has('probe') ? undefined : {
+      operations, sessionContinuation, wsReplayReady, eventsStream, fileInbox,
+      chatFileUploadMaxBytes: relayHost.uploadLimit(req) ?? CHAT_FILE_LIMIT - 1,
+      filePageUploadMaxBytes: filePageUploadLimit(req),
+    }
+    return res.end(JSON.stringify({ ok: true, service: 'dsh-remote', protocol: { version: PROTOCOL_VERSION }, capabilities }))
+  }
   restoreMissingTokenFile()
   const eventHealth = Object.fromEntries(Object.entries(eventCollectorState).map(([kind, state]) => [kind, {
     connected: state.connected,
@@ -9990,9 +10774,63 @@ function lanAddresses() {
   return out
 }
 
-const server = http.createServer(async (req, res) => {
+// Cloudflare terminates HTTPS. Give the App a separate short-lived capability,
+// never the shared admin key, LAN credentials, or a public management page.
+const quickTunnel = new embeddedRelayHost.QuickTunnel({
+  revoke(id) {
+    for (const [key, record] of wsTickets) if (record.auth?.type === 'quick' && record.auth.id === id) wsTickets.delete(key)
+  },
+  dispatch(session, event, req, response, head) {
+    let url
+    try { url = new URL(req.url, 'http://dsh-remote.local') } catch { return req.socket.destroy() }
+    req.quickTunnel = session
+    const route = url.pathname
+    if (event === 'upgrade') {
+      if (!['/api/events.mux', '/api/events.host'].includes(route)) return req.socket.destroy()
+      return server.emit(event, req, response, head)
+    }
+    cors(response, req)
+    response.setHeader('cache-control', 'private, no-store')
+    if (req.method === 'OPTIONS') { response.writeHead(204); return response.end() }
+    if (route === '/health' && req.method === 'GET') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      return response.end(JSON.stringify({ ok: true, service: 'dsh-remote', protocol: { version: PROTOCOL_VERSION },
+        ...(authorized(req, url) ? { version: VERSION, upstreamOk: healthProbeState.ok,
+          upstreamReachable: healthProbeState.reachable, upstreamCheckedAt: healthProbeState.checkedAt } : {}),
+        capabilities: { ...CAPABILITIES, dshLifecycle: 0, cloudRelay: 0, eventsStream: 0, pairingAddresses: 0,
+          deviceKeys: 0, pairingSession: 0, fileInbox: 0 } }))
+    }
+    if (!/^\/(?:api\/|remote\/api\/|stats\/|fs(?:\/|$)|feedback$|handoff$|workbench(?:\/|$))/.test(route) ||
+        ['/api/lan-pair', '/remote/api/cua-preview', '/api/events.stream', '/api/harmony-push', '/fs/inbox-file'].includes(route) ||
+        route.startsWith('/api/file-inbox') || route.startsWith('/remote/api/extensions/')) {
+      response.writeHead(404); return response.end()
+    }
+    if (!authorized(req, url)) { response.writeHead(401); return response.end() }
+    server.emit('request', req, response)
+  }
+})
+process.once('exit', () => quickTunnel.stop())
+for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => process.exit(0))
+const server = http.createServer(gatewayRequest)
+async function gatewayRequest(req, res) {
   try {
     const url = new URL(req.url, 'http://dsh-remote.local')
+    webSecurityHeaders(res)
+    if (!bindWebSession(req, url)) return webReply(res, 401)
+    if (url.pathname === '/auth/download') return await webDownloadGrant(req, res, req.webSession)
+    if (url.pathname === '/auth/activity' || url.pathname === '/auth/session' || url.pathname === '/auth/logout') {
+      const row = req.webSession
+      if (!row) return webReply(res, 401)
+      if (url.pathname === '/auth/activity' && req.method === 'POST') {
+        row.idle = Math.min(row.until, Date.now() + 1800000)
+        return webReply(res, 204)
+      }
+      if (url.pathname === '/auth/session' && req.method === 'GET') return webReply(res, 204)
+      if (url.pathname !== '/auth/logout' || req.method !== 'POST') return webReply(res, 405)
+      closeWebSession(row)
+      res.setHeader('set-cookie', webCookie(req, row.admin, ''))
+      return webReply(res, 204)
+    }
     if (url.pathname === '/api/lan-pair') return await serveLanPair(req, res)
     if (url.pathname === '/api/file-inbox' || url.pathname.startsWith('/api/file-inbox/') || url.pathname === '/fs/inbox-file' || url.pathname === '/admin/api/file-inbox') return await serveFileInbox(req, res, url)
     if (url.pathname === '/relay') return await serveRelaySettings(req, res, url)
@@ -10021,8 +10859,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/remote/')) return proxyApi(req, res, url)
     if (url.pathname.startsWith('/api/')) return proxyApi(req, res, url)
     if (url.pathname === '/health') return serveHealth(req, res, url)
-    touchDevice(req)
-    return serveStatic(req, res, url)
+    return await webStatic(req, res, url)
   } catch (err) {
     // 响应已发一半(客户端中断/上游竞态)时绝不能再次写头, 否则进程崩溃
     try {
@@ -10034,7 +10871,7 @@ const server = http.createServer(async (req, res) => {
       }
     } catch {}
   }
-})
+}
 // 长连接与 VPN 上传需要比 Node 默认值更宽松的请求窗口；WebSocket upgrade
 // 完成后不受 HTTP requestTimeout 影响，升级握手另由 WS_UPGRADE_TIMEOUT_MS 管理。
 server.requestTimeout = HTTP_REQUEST_TIMEOUT_MS
@@ -10314,8 +11151,10 @@ function writeUpgradeFailure(socket, statusCode, statusMessage) {
   socket.end(Buffer.concat([Buffer.from(headers), body]))
 }
 
-server.on('upgrade', (req, socket, head) => {
-  const url = new URL(req.url, 'http://dsh-remote.local')
+server.on('upgrade', gatewayUpgrade)
+function gatewayUpgrade(req, socket, head) {
+  let url
+  try { url = new URL(req.url, 'http://dsh-remote.local') } catch { return socket.destroy() }
   if (!url.pathname.startsWith('/api/')) {
     socket.destroy()
     return
@@ -10332,6 +11171,7 @@ server.on('upgrade', (req, socket, head) => {
     return
   }
 
+  trackWebStream(req, socket)
   if (channel) {
     d.sockets.add(socket)
     acceptCollectorClient(req, socket, head, channel, d)
@@ -10355,6 +11195,8 @@ server.on('upgrade', (req, socket, head) => {
       'proxy-connection', 'te', 'trailer', 'proxy-authenticate', 'proxy-authorization', 'accept-encoding', 'origin', 'referer',
       'sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest', 'sec-fetch-user',
       'x-dsh-remote-client'].includes(key)) continue
+    // Trust metadata is HTTP-only and gateway-owned; never relay client copies.
+    if (key.startsWith(REMOTE_EXTENSION_HEADER_PREFIX)) continue
     if (!connectionHeaders.includes(key)) headers[k] = v
   }
   headers.host = UPSTREAM.host
@@ -10442,13 +11284,18 @@ server.on('upgrade', (req, socket, head) => {
     }
   })
   upstreamReq.end()
-})
+}
 
 server.on('clientError', (err, socket) => {
   if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\n\r\n')
 })
 
 server.listen(PORT, HOST, () => {
+  manualHttps()
+  setInterval(() => {
+    pruneWebSessions()
+    for (const [ip, attempt] of webAttempts) if (attempt.until <= Date.now()) webAttempts.delete(ip)
+  }, 15000).unref()
   // No host advertisement without a pairing window. An occupied UDP port
   // must never prevent normal LAN or relay connections.
   if (process.env.DSH_REMOTE_REDISCOVERY !== '0') void lanPairing.enableRoutes().catch(() => {})
@@ -10471,13 +11318,13 @@ server.listen(PORT, HOST, () => {
   healthRefresh.unref?.()
   recordCrash('gateway','startup')
   const crashWatch=setInterval(()=>{void checkDesktopCrash()},5000);crashWatch.unref?.()
-  const clientToken = deviceKeyState.enabled ? deviceKeyState.keys[0]?.token : TOKEN
+  const entryHint = webEntry ? '/<自定义入口>' : '/'
   console.log('DSH Remote 网关 v' + VERSION + ' 已启动')
-  console.log('  本机:  http://127.0.0.1:' + PORT + '/?token=' + (clientToken || '请在管理页创建设备密钥'))
+  console.log('  本机:  http://127.0.0.1:' + PORT + entryHint)
   for (const ip of lanAddresses()) {
-    console.log('  手机(同一网络): http://' + ip + ':' + PORT + '/?token=' + (clientToken || '请在管理页创建设备密钥'))
+    console.log('  手机(同一网络): http://' + ip + ':' + PORT + entryHint)
   }
-  console.log('  管理页: http://127.0.0.1:' + PORT + '/admin')
+  console.log('  管理页: http://127.0.0.1:' + PORT + (webEntry ? '/<自定义入口>/admin' : '/admin'))
   if (HOST === '127.0.0.1') {
     console.log('  提示: 监听在 127.0.0.1, 手机请改用 Tailscale serve 或设置 HOST=0.0.0.0')
   }

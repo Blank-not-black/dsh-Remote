@@ -77,7 +77,7 @@
       // management tabs open the Remote conversation UI with a public ID only.
       if(!valid())return
       if (pluginMode) location.assign('/')
-      else { saveSessionHandoff(sessionId,savedToken);location.assign('/?sessionId=' + encodeURIComponent(sessionId)) }
+      else { if (!root.DshWebSession) saveSessionHandoff(sessionId,savedToken);location.assign('/?sessionId=' + encodeURIComponent(sessionId)) }
     }
     root.DshDoctor.open({connection:{valid},rpc,openSession,surface:'management',copy,toast,
       loadTarget:()=>loadTarget({pluginMode,connection:{valid},headers:pluginMode?{}:{authorization:'Bearer '+savedToken,'x-dsh-remote-client':'admin'}}),

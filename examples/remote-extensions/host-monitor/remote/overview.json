@@ -1,0 +1,81 @@
+{
+  "meta": { "id": "overview", "title": "主机监控（示例）", "entry": "plugins" },
+  "theme": { "accent": "$primary" },
+  "state": {
+    "remote": {
+      "view": { "data": true, "empty": false, "loading": false, "error": false, "denied": false },
+      "metrics": { "cpu": 32, "memory": 68 },
+      "sampledAt": "2026-01-01T00:00:00Z",
+      "stale": false
+    },
+    "local": { "details": false }
+  },
+  "components": {
+    "Metric": {
+      "props": ["label", "value", "hint"],
+      "body": {
+        "type": "Card",
+        "children": [
+          { "type": "Stat", "label": "{{props.label}}", "value": "{{props.value}}%", "hint": "{{props.hint}}" }
+        ]
+      }
+    }
+  },
+  "body": {
+    "type": "Column",
+    "style": { "padding": 16, "gap": 12 },
+    "children": [
+      { "type": "Text", "variant": "caption", "text": "只读示例：仅申请 monitor.read 权限，不读取会话、文件或模型内容。" },
+      {
+        "type": "Alert",
+        "visible": { "bind": "remote.view.error" },
+        "tone": "error",
+        "title": "采样超时或失败",
+        "text": "本次采样没有完成（示例中模拟 3 秒超时）。若下方仍显示数值，它们是上次成功采样的结果，可能已过期；请稍后重试刷新。"
+      },
+      {
+        "type": "Alert",
+        "visible": { "bind": "remote.view.denied" },
+        "tone": "warning",
+        "title": "没有读取权限",
+        "text": "当前设备未获 monitor.read 授权，无法显示主机占用率。请由电脑端用户确认设备授权后再试，不要改用其他凭据绕过。"
+      },
+      {
+        "type": "Empty",
+        "visible": { "bind": "remote.view.empty" },
+        "icon": "chart",
+        "title": "暂无采样数据",
+        "text": "还没有可显示的采样记录。点击“刷新”读取一次占用率；离线预览中的按钮只会生成模拟回执。"
+      },
+      { "type": "Loading", "visible": { "bind": "remote.view.loading" }, "text": "正在读取主机采样，请稍候…" },
+      {
+        "type": "Grid",
+        "visible": { "bind": "remote.view.data" },
+        "columns": { "compact": 1, "medium": 2, "expanded": 2 },
+        "children": [
+          { "type": "Metric", "props": { "label": "CPU", "value": { "bind": "remote.metrics.cpu" }, "hint": "处理器占用率（%）" } },
+          { "type": "Metric", "props": { "label": "内存", "value": { "bind": "remote.metrics.memory" }, "hint": "内存占用率（%）" } }
+        ]
+      },
+      { "type": "Text", "visible": { "bind": "remote.view.data" }, "variant": "caption", "text": "最近采样：{{remote.sampledAt}}" },
+      { "type": "Text", "visible": { "bind": "remote.stale" }, "variant": "caption", "tone": "warning", "text": "状态：数据可能已过期，请稍后重试刷新。" },
+      {
+        "type": "Row",
+        "style": { "gap": 8 },
+        "children": [
+          { "type": "Button", "text": "显示说明", "onClick": { "action": "showDetails" } },
+          { "type": "Button", "text": "刷新", "variant": "primary", "disabled": { "bind": "remote.view.loading" }, "onClick": { "action": "refresh" } }
+        ]
+      },
+      {
+        "type": "Text",
+        "visible": { "bind": "local.details" },
+        "text": "占用率来自最近一次采样：CPU 取当前累计占用率，内存按已用比例计算。示例只读取这两项占用率；真实宿主上的数值来自本机 os 采样，离线预览和夹具中的数字与时间均为合成值。"
+      }
+    ]
+  },
+  "actions": {
+    "showDetails": { "type": "set", "target": "local.details", "value": true },
+    "refresh": { "type": "call", "method": "sample", "params": {} }
+  }
+}

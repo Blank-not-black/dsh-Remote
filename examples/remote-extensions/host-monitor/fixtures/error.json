@@ -1,0 +1,15 @@
+{
+  "name": "error",
+  "title": "采样超时 / 失败降级（合成）",
+  "description": "模拟主机在 3 秒内未响应：保留上次成功采样（CPU 37%、内存 61%），显示超时告警并标记数据可能已过期。",
+  "revision": 5,
+  "state": {
+    "remote": {
+      "view": { "data": true, "empty": false, "loading": false, "error": true, "denied": false },
+      "metrics": { "cpu": 37, "memory": 61 },
+      "sampledAt": "2026-12-24T09:15:00+08:00",
+      "stale": true
+    },
+    "local": { "details": false }
+  }
+}

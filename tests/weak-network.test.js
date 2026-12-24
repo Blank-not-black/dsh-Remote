@@ -8,14 +8,14 @@ function request(url,headers={},method='GET',body){return new Promise((resolve,r
 })}
 test('Gateway gzip and ETag reduce actual transferred JS bytes and retain exact decoded content',async t=>{
  const s=await createRealisticStack();t.after(()=>s.stop())
- const identity=await request(s.base+'/app.js',{'accept-encoding':'identity'}),gz=await request(s.base+'/app.js',{'accept-encoding':'gzip'})
+ const identity=await request(s.base+'/app.js',{authorization:'Bearer '+s.token,'accept-encoding':'identity'}),gz=await request(s.base+'/app.js',{authorization:'Bearer '+s.token,'accept-encoding':'gzip'})
  assert.equal(gz.headers['content-encoding'],'gzip');assert.match(gz.headers.vary,/Accept-Encoding/);assert.match(gz.headers.vary,/Origin/)
  assert.ok(gz.body.length<identity.body.length*0.4);assert.deepEqual(zlib.gunzipSync(gz.body),identity.body)
  t.diagnostic(JSON.stringify({resource:'app.js',identityBytes:identity.body.length,gzipBytes:gz.body.length}))
- const cached=await request(s.base+'/app.js',{'accept-encoding':'gzip','if-none-match':gz.headers.etag});assert.equal(cached.status,304);assert.equal(cached.body.length,0)
- const otherVariant=await request(s.base+'/app.js',{'accept-encoding':'identity','if-none-match':gz.headers.etag});assert.equal(otherVariant.status,200)
- const noGzip=await request(s.base+'/app.js',{'accept-encoding':'gzip;q=0, *;q=1'});assert.equal(noGzip.headers['content-encoding'],undefined)
- const head=await request(s.base+'/app.js',{'accept-encoding':'gzip'},'HEAD');assert.equal(head.body.length,0);assert.equal(Number(head.headers['content-length']),identity.body.length)
+ const cached=await request(s.base+'/app.js',{authorization:'Bearer '+s.token,'accept-encoding':'gzip','if-none-match':gz.headers.etag});assert.equal(cached.status,304);assert.equal(cached.body.length,0)
+ const otherVariant=await request(s.base+'/app.js',{authorization:'Bearer '+s.token,'accept-encoding':'identity','if-none-match':gz.headers.etag});assert.equal(otherVariant.status,200)
+ const noGzip=await request(s.base+'/app.js',{authorization:'Bearer '+s.token,'accept-encoding':'gzip;q=0, *;q=1'});assert.equal(noGzip.headers['content-encoding'],undefined)
+ const head=await request(s.base+'/app.js',{authorization:'Bearer '+s.token,'accept-encoding':'gzip'},'HEAD');assert.equal(head.body.length,0);assert.equal(Number(head.headers['content-length']),identity.body.length)
  const small=await request(s.base+'/version.json',{'accept-encoding':'gzip'});assert.equal(small.headers['content-encoding'],undefined)
 })
 test('Gateway compresses authenticated large history without changing its contract or caching private data',async t=>{

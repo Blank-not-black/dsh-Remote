@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { releaseAndroidVersion } from './android-version.mjs'
+import { RELEASE_VERSION, releaseAndroidVersion } from './android-version.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const version = process.argv[2] || ''
@@ -20,8 +20,8 @@ const noBuild = process.argv.includes('--no-build')
 const runNpm = (args) => process.platform === 'win32'
   ? execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'npm.cmd', ...args], { cwd: root, stdio: 'inherit' })
   : execFileSync('npm', args, { cwd: root, stdio: 'inherit' })
-if (!/^\d+\.\d+\.\d+(?:-rc\.[1-9]\d*)?$/.test(version)) {
-  console.error('用法: npm run release <x.y.z 或 x.y.z-rc.N> [-- --dry-run] [--no-build]')
+if (!RELEASE_VERSION.test(version)) {
+  console.error('用法: npm run release <x.y.z、x.y.z-rc.N 或 x.y.z-rc.N-dev.M> [-- --dry-run] [--no-build]')
   process.exit(1)
 }
 

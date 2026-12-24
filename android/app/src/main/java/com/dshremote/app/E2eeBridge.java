@@ -204,6 +204,7 @@ public final class E2eeBridge {
     try { String key = origin(new URI(base)); JSONObject pair = pairs.optJSONObject(key);
       if (pairs.has(key) && pair == null) throw new Exception("E2EE_STATE_UNAVAILABLE");
       return new JSONObject().put("configured", pair != null && !pair.optBoolean("required", false)).put("required", pair != null)
+        .put("tunnel", pair != null && pair.optString("relayUrl").endsWith(E2eeTls.TUNNEL))
         .put("encrypted", encrypted(pair)).put("fingerprint", pair == null ? "" : pair.getString("fingerprint"))
         .put("deviceId", pair == null ? "" : pair.optString("deviceId")).put("expiresAt", pair == null ? 0 : pair.optLong("expiresAt"))
         .put("error", unreadable ? "E2EE_STORAGE_UNAVAILABLE" : pair != null && pair.optLong("expiresAt", Long.MAX_VALUE) <= System.currentTimeMillis() ? "E2EE_DEVICE_EXPIRED" : "").toString();
@@ -214,13 +215,15 @@ public final class E2eeBridge {
     try {
       if (unreadable || json == null || json.length() > 16384) throw new Exception("E2EE_STORAGE_UNAVAILABLE");
       JSONObject pair = new JSONObject(json); byte[] cert = certificate(pair); URI relay = new URI(pair.getString("relayUrl")); String key = origin(relay);
-      if (key.isEmpty() || !"https".equals(relay.getScheme()) || !"/relay/v1/e2ee".equals(relay.getRawPath()) || relay.getRawQuery() != null || relay.getRawFragment() != null
+      boolean tunnel = E2eeTls.TUNNEL.equals(relay.getRawPath());
+      if (tunnel && !"dsh-remote-native-tls13-v2".equals(pair.getString("protocol"))) throw new Exception("INVALID_E2EE_PAIRING");
+      if (key.isEmpty() || !"https".equals(relay.getScheme()) || (!tunnel && !"/relay/v1/e2ee".equals(relay.getRawPath())) || relay.getRawQuery() != null || relay.getRawFragment() != null
           || !pair.getString("routeToken").matches("[A-Za-z0-9_-]{43}")) throw new Exception("INVALID_E2EE_PAIRING");
       JSONObject old = pairs.optJSONObject(key);
       if (!(old == null ? "" : old.getString("fingerprint")).equals(expectedFingerprint)) throw new Exception("E2EE_PAIRING_CHANGED");
       if (old == null && pairs.length() >= 8) throw new Exception("E2EE_HOST_LIMIT");
-      pair.put("encrypted", encrypted(old));
-      if (!encrypted(old)) pair.put("disclosureVersion", DISCLOSURE_VERSION); else pair.remove("disclosureVersion");
+      pair.put("encrypted", tunnel || encrypted(old));
+      if (!tunnel && !encrypted(old)) pair.put("disclosureVersion", DISCLOSURE_VERSION); else pair.remove("disclosureVersion");
       JSONObject next = new JSONObject(pairs.toString()); next.put(key, pair);
       E2eeProxy proxy = proxy(pair, encrypted(pair));
       if (!preferences.edit().putString("pairs", next.toString()).commit()) { proxy.close(); throw new Exception("E2EE_STORAGE_UNAVAILABLE"); }
@@ -233,6 +236,7 @@ public final class E2eeBridge {
     try {
       String key = origin(new URI(base)); JSONObject pair = pairs.optJSONObject(key);
       if (unreadable || pair == null || pair.optBoolean("required", false) || !pair.getString("fingerprint").equals(expectedFingerprint)) throw new Exception("E2EE_PAIRING_CHANGED");
+      if (!enabled && E2eeTls.TUNNEL.equals(new URI(pair.getString("relayUrl")).getRawPath())) throw new Exception("TUNNEL_ENCRYPTION_REQUIRED");
       if (!enabled && !acknowledged || enabled && !supported()) throw new Exception("E2EE_MODE_REJECTED");
       byte[] cert = certificate(pair, enabled);
       JSONObject updated = new JSONObject(pair.toString()); updated.put("encrypted", enabled);

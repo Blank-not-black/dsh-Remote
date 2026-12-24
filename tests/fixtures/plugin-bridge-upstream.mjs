@@ -1,8 +1,11 @@
 import http from 'node:http'
 import { apply } from '../../packages/plugin/index.mjs'
+const extensionProfile = process.env.TEST_REMOTE_UI_PROFILE
 let route
 const ctx = { connection: {}, agents: {}, commands: {},
-  get(name) { return name === 'llm' ? { async *stream() {
+  get(name) {
+    if (extensionProfile && name === 'profileContext') return { name:'test', dir:extensionProfile, home:process.env.DSH_HOME }
+    return name === 'llm' ? { async *stream() {
     yield { type:'text-delta', index:0, text:'此操作涉及删除，需人工确认范围。' }
     yield { type:'finish', reason:{ kind:'stop' } }
   } } : undefined },
@@ -15,6 +18,10 @@ const summarySession = { id:'summary-session', log:[
 ], requestHeader:() => ({ config:{ provider:'fixture',model:'fixture' } }) }
 ctx.agents.get = id => id === summarySession.id ? { session:summarySession } : undefined
 apply(ctx)
+if (extensionProfile) {
+  const { register } = await import('../../examples/remote-extensions/host-monitor/remote/actions.js')
+  register()
+}
 http.createServer((req, res) => {
   if (req.url === '/') { res.end('ok'); return }
   if (req.headers.cookie !== 'bridge-test=session' || !route || !req.url.startsWith(route.path)) { res.writeHead(401); res.end(); return }

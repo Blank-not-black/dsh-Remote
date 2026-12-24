@@ -19,6 +19,15 @@ test('published plugin check logs into DSH and checks the installed version on t
   assert.deepEqual(calls, [[url, undefined], ['http://127.0.0.1:31293/remote/version.json', 'session=test-only']])
 })
 
+test('published plugin check matches the full compound prerelease', async () => {
+  const { verifyMount } = await load()
+  const version = '0.10.1-rc.1-dev.6'
+  const inspect = actual => verifyMount(url,'dsh-remote-plugin@'+version,
+    target => target.href === url ? login() : Response.json({version:actual}))
+  assert.equal(await inspect(version),version)
+  await assert.rejects(inspect('0.10.1-rc.1'))
+})
+
 test('published plugin check refuses non-local hosts, missing sessions and bad mount responses', async () => {
   const { verifyMount } = await load()
   await assert.rejects(verifyMount('http://outside.invalid:8080/', installed, () => assert.fail()), /loopback/)

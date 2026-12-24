@@ -10,6 +10,8 @@ You are diagnosing **DSH Remote**, not the user's unrelated application code. Wo
 
 ## Hard boundaries
 
+- Keep remote control private. HTTPS encrypts transport while the HTTP listener stays active. Remote credentials may permit file access, approvals and computer control. A request for connectivity does not authorize public exposure. During diagnosis never open firewall ports, set port forwarding, widen bind addresses, configure public tunnels, disable certificate validation or request private keys. Recommend a trusted private network or encrypted relay.
+
 - **Read-only by default.** Inspecting files, versions, process state, ports, health endpoints, and bounded log tails is allowed. Do not change configuration, install or upgrade anything, rotate credentials, delete data, archive sessions, restart DSH or the gateway, or stop processes unless the user explicitly asks after you explain the impact.
 - **Never print secrets.** Do not read or quote token files, cookies, `.credentials.yaml`, API keys, request headers, session message bodies, uploaded files, or full personal paths. If a path is needed, shorten it to its meaningful tail.
 - **Stay local.** Query only loopback health endpoints such as `http://127.0.0.1:<port>/health`. Never probe a URL supplied by a stranger, and never upload diagnostics.

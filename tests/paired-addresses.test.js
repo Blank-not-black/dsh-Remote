@@ -125,7 +125,7 @@ function appFixture() {
   const saved = new Map(), picks = []
   const state = { server: '', token: '', servers: [], groups: ['main'], activeGroup: 'main', autoSelect: { main: true }, groupActive: {} }
   const ctx = vm.createContext({
-    URL, AbortController, setTimeout, clearTimeout, state, connectionGeneration: 0, document: { hidden: false },
+    URL, URLSearchParams, AbortController, setTimeout, clearTimeout, state, connectionGeneration: 0, document: { hidden: false },
     LS: { get: k => saved.get(k), set: (k, v) => saved.set(k, v) }, $: () => ({}), t: k => k,
     resetFsForServer() {}, renderServers() {}, syncBgConfig() {}, selectFastestServer: params => picks.push(params),
     verifiedCachePeer() {}, cacheKeyFor() {}, clearSessionCache() {}, window: { DshHistory: { cacheClear() {} }, confirm: () => false },
@@ -234,4 +234,30 @@ test('refresh persists additions, respects manual mode, and discards stale respo
   assert.equal(state.servers.length, 3)
   assert.equal(state.server, 'http://10.0.0.5:8787')
   assert.equal(picks.length, 2)
+})
+
+test('secure tunnel QR needs a matching native pin, consent and a working loopback mapping', () => {
+  const { ctx, state } = appFixture()
+  const origin = 'https://phone.example.test', fingerprint = 'f'.repeat(64), secret = 's'.repeat(43)
+  const fields = [origin, 'a'.repeat(620), fingerprint, 'r'.repeat(43), 'a'.repeat(32), secret, Date.now()+60000]
+  const raw = 'dshremote://pair?secure=' + encodeURIComponent(JSON.stringify(fields))
+  assert.equal(ctx.applyPairUrl(raw), false)
+  let imports = 0
+  ctx.window.NativeE2ee = { supported: () => true, info: () => '{}', configure: data => {
+    imports++
+    assert.equal(JSON.parse(data).deviceSecret,secret)
+    return JSON.stringify({origin,fingerprint})
+  } }
+  ctx.window.DshE2eeTransport = { resolve: () => 'http://127.0.0.1:9090/e2ee-x/health' }
+  assert.equal(ctx.applyPairUrl(raw), false)
+  ctx.window.confirm = () => true
+  assert.equal(ctx.applyPairUrl(raw+'&server='+origin+'&token=plain'), false)
+  assert.equal(imports,0)
+  assert.ok(ctx.applyPairUrl(raw))
+  assert.equal(imports,1)
+  assert.equal(state.servers[0].url,origin)
+  assert.equal(JSON.stringify(state).includes(secret),false)
+  ctx.window.NativeE2ee.info = () => JSON.stringify({fingerprint:'0'.repeat(64)})
+  assert.equal(ctx.applyPairUrl(raw), false)
+  assert.equal(imports,1)
 })

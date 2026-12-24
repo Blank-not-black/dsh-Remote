@@ -26,6 +26,9 @@ import { serveSessionFile, watchSessionFiles } from './session-file.mjs'
 import { createSkillsAdapter } from './skills.mjs'
 import { registerDoctorSkill } from './doctor-skill.mjs'
 import { readDoctorTarget, watchDoctorWorkspaces } from './doctor-target.mjs'
+import { createRemoteExtensions, registerBuiltinExtensions, createExtensionPolicy, extensionAdministration } from './remote-extensions.mjs'
+import { createPagePackages } from './dshui-packages.mjs'
+import { manageGrants, readGrants } from './extension-grants.mjs'
 
 export const name = 'dsh-remote'
 export const inject = ['webServer', 'commands', 'agents', 'connection']
@@ -1334,7 +1337,92 @@ async function servePhoneSettings(req, res, ctx, peer) {
   }
 }
 
+async function serveExtensionGrants(req, res, ctx, peer) {
+  res.setHeader('cache-control', 'no-store')
+  const denied = () => sendJson(res,403,{ok:false,code:'LOCAL_OWNER_REQUIRED'})
+  if (!directSettingsOwner(req) || req.method !== 'POST' || req.url.includes('?') ||
+      req.headers['content-type'] !== 'application/json' || req.headers.via ||
+      req.headers['x-forwarded-proto']) return denied()
+  const client = req.headers['x-dsh-remote-client']
+  if (client === 'extension-owner') {
+    if (!remoteCommandAuthorized(req)) return denied()
+  } else {
+    const host = req.headers.host
+    if (client !== 'admin' || !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host) ||
+        req.headers.origin !== (req.socket.encrypted ? 'https://' : 'http://') + host ||
+        (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) return denied()
+    if (typeof ctx.connection?.authorizeIndex === 'function') {
+      if (!ctx.connection.authorizeIndex(req, res)) return
+    } else if (peer?.principal?.kind !== 'owner') return denied()
+  }
+  try {
+    const raw = await readBody(req, 700 * 1024)
+    const input = JSON.parse(raw)
+    const profile = detectProfile(ctx)
+    const runtime = remoteExtensions.get(ctx)
+    if (!profile || !runtime) return sendJson(res,503,{ok:false,code:'PROFILE_UNAVAILABLE'})
+    if (typeof input?.action === 'string' && input.action.startsWith('packages.')) {
+      const manager = pagePackages.get(runtime)
+      if (!manager) return sendJson(res,503,{ok:false,code:'PACKAGE_STORAGE'})
+      return sendJson(res,200,manager.manage(input))
+    }
+    if (Buffer.byteLength(raw) > 65536) return sendJson(res,413,{ok:false,code:'GRANT_LIMIT'})
+    const state = await proxyGateway('/admin/api/state','GET','')
+    if (state?.status !== 200 || !state.json.deviceKeys) return sendJson(res,503,{ok:false,code:'GATEWAY_UNAVAILABLE'})
+    return sendJson(res,200,manageGrants(profile.dir,extensionAdministration(runtime),state.json.deviceKeys,input))
+  } catch (error) {
+    const status = error instanceof SyntaxError ? 400 : error.status || 500
+    if (status === 413) res.setHeader('connection','close')
+    return sendJson(res,status,{ok:false,code:error.status && /^[A-Z_]+$/.test(error.code || '') ? error.code : 'REQUEST_FAILED'})
+  }
+}
+
 const previews = new WeakMap()
+// Remote UI 扩展运行时按宿主 ctx 持有；仅由网关主令牌鉴权后的精确端点调用。
+const remoteExtensions = new WeakMap()
+const pagePackages = new WeakMap()
+const REMOTE_EXTENSION_ENDPOINTS = new Set(['list', 'manifest', 'render', 'action', 'close', 'events', 'status', 'resource'])
+function initRemoteExtensions(ctx) {
+  if (remoteExtensions.has(ctx)) return remoteExtensions.get(ctx)
+  let runtime = null
+  try {
+    const profile = detectProfile(ctx)
+    const policy = createExtensionPolicy(() => profile ? readGrants(profile.dir) : [])
+    runtime = createRemoteExtensions({ owner: 'dsh-remote-plugin', ...policy,
+      publishPageData: (id, data) => pagePackages.get(runtime)?.publish(id, data) ?? false,
+    })
+    remoteExtensions.set(ctx, runtime)
+    try {
+      registerBuiltinExtensions(runtime)
+    } catch (error) {
+      // A reference extension must never take down the rest of the plugin.
+      logGateway('Remote UI 内置扩展注册失败: ' + (error?.message || error))
+    }
+    if (profile) {
+      try {
+        pagePackages.set(runtime, createPagePackages(profile.dir, extensionAdministration(runtime)))
+      } catch {
+        logGateway('自定义页面包存储无法读取，已停用导入。请检查当前配置目录的 dshui-packages.json。')
+      }
+    }
+  } catch (error) {
+    remoteExtensions.set(ctx, null)
+    logGateway('Remote UI 扩展运行时初始化失败: ' + (error?.message || error))
+    return null
+  }
+  if (typeof ctx.effect === 'function') {
+    try {
+      ctx.effect(() => () => {
+        if (remoteExtensions.get(ctx) === runtime) remoteExtensions.delete(ctx)
+        pagePackages.get(runtime)?.dispose()
+        try { runtime?.dispose?.() } catch {}
+      }, 'dsh-remote: remote ui extensions')
+    } catch (error) {
+      logGateway('Remote UI 扩展清理注册失败: ' + (error?.message || error))
+    }
+  }
+  return runtime
+}
 async function serveCuaSource(req, res, ctx, peer) {
   res.setHeader('cache-control', 'no-store')
   if (req.method !== 'POST' || !directSettingsOwner(req) || req.headers['x-dsh-remote-client'] !== 'cua-source'
@@ -1377,6 +1465,7 @@ async function serveStatic(req, res, ctx) {
     }
     return sendJson(res, 200, previews.get(ctx).read(params.get('sessionId'), true, params.get('live') === '1'))
   }
+  if (pathname === MOUNT + '/admin/api/extension-grants') return serveExtensionGrants(req, res, ctx)
   if (pathname === MOUNT + '/admin/api/phone-settings') return servePhoneSettings(req, res, ctx)
   if (pathname === `${MOUNT}/admin/api/browser-launch`) return serveBrowserLaunch(req, res, ctx)
   if (pathname === `${MOUNT}/api/doctor/target` || pathname === `${MOUNT}/admin/api/doctor-target`) {
@@ -1475,6 +1564,17 @@ async function serveStatic(req, res, ctx) {
       return sendJson(res, error.status || (error instanceof SyntaxError ? 400 : 500), { ok: false, message: error.message || 'Plugin operation failed' })
     }
   }
+  if (pathname.startsWith(`${MOUNT}/api/extensions/`)) {
+    res.setHeader('cache-control', 'no-store')
+    // Upstream only reaches us through the gateway with its master token; a
+    // direct DSH-host caller without that token must not reach extensions.
+    if (!remoteCommandAuthorized(req)) return sendJson(res, 401, { ok: false, code: 'unauthorized' })
+    const endpoint = pathname.slice(`${MOUNT}/api/extensions/`.length)
+    if (!REMOTE_EXTENSION_ENDPOINTS.has(endpoint)) return sendJson(res, 404, { ok: false, code: 'not-found' })
+    const runtime = remoteExtensions.get(ctx)
+    if (!runtime || typeof runtime.handle !== 'function') return sendJson(res, 503, { ok: false, code: 'extensions-unavailable' })
+    return await runtime.handle(req, res)
+  }
 
   // 无尾斜杠的入口重定向到带斜杠版本:
   // 否则相对资源 styles.css/app.js 会按 URL 规则解析到上级路径 /styles.css,
@@ -1512,6 +1612,21 @@ async function serveStatic(req, res, ctx) {
     return
   }
 
+  if (pathname.startsWith(MOUNT + '/admin/api/')) res.setHeader('cache-control', 'no-store')
+  if (pathname === MOUNT + '/admin/api/credential') {
+    if (req.method !== 'POST' || req.headers['x-dsh-remote-client'] !== 'admin' ||
+        req.headers['content-type'] !== 'application/json' || req.headers['sec-fetch-site'] === 'cross-site') return sendJson(res, 403, {})
+    let body
+    try { body = JSON.parse(await readBody(req, 1024)) } catch { return sendJson(res, 400, {}) }
+    if (body?.confirm !== true || typeof body.id !== 'string') return sendJson(res, 400, {})
+    const current = await proxyGateway('/admin/api/state', 'GET', '')
+    if (current?.status === 502 && !body.id && !(await gatewayRunning()).running && gatewayToken()) return sendJson(res, 200, { token: gatewayToken() })
+    if (current?.status !== 200) return sendJson(res, 409, {})
+    const item = current.json.deviceKeys?.entries?.find(k => k.id === body.id)
+    const value = !body.id ? gatewayToken() : item && (!item.expiresAt || item.expiresAt > Date.now()) && item.token
+    return value ? sendJson(res, 200, {token:value}) : sendJson(res, 404, {})
+  }
+
   // 管理控制台数据: 优先代理本地网关(设备监控/更新检查完整), 网关不可用回退插件状态
   if (pathname === `${MOUNT}/admin/api/state`) {
     void ensureGateway() // 自愈: 开关为 on 而网关没起来时, 后台拉起, 下个轮询即可见网关
@@ -1519,9 +1634,9 @@ async function serveStatic(req, res, ctx) {
     const localToken = gatewayToken()
     const proxied = await proxyGateway('/admin/api/state', 'GET', '')
     if (proxied?.status === 200 && proxied.json.ok === true) {
-      // 主机端 DSH 面板本身已登录本机用户, 管理页无需令牌门禁;
-      // 把真实网关令牌一并返回, 抽屉里直接显示并允许复制(供手机 App 使用)。
-      sendJson(res, proxied.status, { ...proxied.json, token: localToken, mode: 'gateway', via: 'gateway', gatewayInstalled, gatewayRuntime: await gatewayRuntimeForStatus(proxied.json.gatewayRuntime ?? null, health) })
+      const { token, deviceKeys, ...summary } = proxied.json
+      const keys = deviceKeys && { ...deviceKeys, entries: (deviceKeys.entries || []).map(({ token, ...meta }) => meta) }
+      sendJson(res, proxied.status, { ...summary, deviceKeys: keys, credentialAvailable: !!localToken, mode: 'gateway', via: 'gateway', gatewayInstalled, gatewayRuntime: await gatewayRuntimeForStatus(proxied.json.gatewayRuntime ?? null, health) })
       return
     }
     if (health.running && proxied?.status >= 500) {
@@ -1536,7 +1651,7 @@ async function serveStatic(req, res, ctx) {
       gatewayVersion: health.version || '',
       gatewayRuntime: await gatewayRuntimeForStatus(null, health),
       version,
-      token: health.running ? '' : localToken || '',
+      credentialAvailable: !health.running && !!localToken,
       gatewayInstalled,
       platform: process.platform,
       hostname: hostname(),
@@ -1600,7 +1715,10 @@ async function serveStatic(req, res, ctx) {
     const sub = gatewayAdminMutations.get(pathname)
     const proxied = await proxyGateway(`/admin/api${sub}`, 'POST', body)
     if (proxied !== null) {
-      sendJson(res, proxied.status, proxied.json)
+      const result = proxied.json
+      if (result.deviceKeys?.entries) result.deviceKeys.entries = result.deviceKeys.entries.map(({token, ...meta}) => meta)
+      if (result.entry && sub !== '/device-keys/create') delete result.entry.token
+      sendJson(res, proxied.status, result)
     } else {
       sendJson(res, 502, { ok: false, error: '本地网关不可用, 设备管理需在网关模式操作' })
     }
@@ -1903,6 +2021,7 @@ export function apply(ctx) {
   watchDoctorWorkspaces(ctx)
   watchSessionFiles(ctx)
   previews.set(ctx, createCuaPreview(ctx))
+  initRemoteExtensions(ctx)
   if (typeof ctx.connection?.admit === 'function' && typeof ctx.connection.authorizeIndex !== 'function') {
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact', path: `${MOUNT}/admin/api/browser-launch`, auth: 'required',
@@ -1912,6 +2031,10 @@ export function apply(ctx) {
       kind: 'exact', path: MOUNT + '/admin/api/cua-source', auth: 'required',
       handler: (req, res, peer) => serveCuaSource(req, res, ctx, peer),
     }), 'dsh-remote: local desktop preview producer')
+    ctx.effect(() => ctx.webServer.register({
+      kind: 'exact', path: MOUNT + '/admin/api/extension-grants', auth: 'required',
+      handler: (req, res, peer) => serveExtensionGrants(req, res, ctx, peer),
+    }), 'dsh-remote: local extension grants')
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact', path: MOUNT + '/admin/api/phone-settings', auth: 'required',
       handler: (req, res, peer) => servePhoneSettings(req, res, ctx, peer),

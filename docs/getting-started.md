@@ -107,7 +107,7 @@ node gateway.js --supervise
 ## 安装客户端
 
 - Android：下载 `dsh-remote.apk`，按系统提示允许该来源安装。升级需要一致签名；通知、相机与后台权限按实际使用授予。
-- 浏览器：打开网关地址并输入令牌，不需要安装 APK。
+- 浏览器：打开网关地址并在独立登录页输入令牌，不需要安装 APK。不要在网址中加入令牌。自定义入口、本机 HTTPS 和退出方式见[安全配置](configuration.md)。
 - HarmonyOS：参见[自构建与签名指南](harmonyos-self-build.md)。当前发布工作流不构建 HAP，未签名 HAP 不能直接作为可安装包。
 
 配对二维码包含凭证，不能公开截图。优先使用可信局域网或 Tailscale；不要把网关端口直接暴露给不受信任的网络。

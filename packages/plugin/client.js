@@ -191,6 +191,7 @@ window.__ModuleLoader__.load({
       phone: 'M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM11 18.5h2',
       wifi: 'M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0M8.5 16a6 6 0 0 1 7 0M12 20h.01',
       cloud: 'M6.5 18.5a5 5 0 0 1-.6-9.95A6.7 6.7 0 0 1 18.6 10a4.3 4.3 0 0 1-.3 8.5Z',
+      tunnel: 'M3 18h18M4 15a4 4 0 0 1 1-7 6 6 0 0 1 11 1 4 4 0 0 1 4 6M8 13h8m-3-3 3 3-3 3',
       message: 'M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3.5a2 2 0 0 1-1-1.5ZM8 9h8m-8 4h5',
       qr: 'M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3ZM14 14v3h3v4m4 0v-3m-3-4h3m-7 7h.1',
       plus: 'M5 12h14M12 5v14', next: 'm9 5 7 7-7 7', back: 'm15 5-7 7 7 7',
@@ -231,7 +232,7 @@ window.__ModuleLoader__.load({
       OWNER_REQUIRED: '当前宿主未提供身份验证，请检查 DSH 版本。', FORBIDDEN: '请在这台电脑的 DSH 中操作。',
       GATEWAY_UNAVAILABLE: '网关没有响应，请检查运行状态。', START_FAILED: '启动失败，请在高级设置中检查网关端口。',
       MODE_CHANGED: '密钥模式已变化，请刷新后重新配对。', NO_ADDRESS: '没有可用地址，请检查网络和已启用地址。',
-      LOCAL_ONLY: '网关只监听本机，请检查网关的监听地址。', KEY_REQUIRED: '设备密钥已失效，请刷新后重新选择。',
+      LOCAL_ONLY: '网关只监听本机，请检查网关的监听地址。', KEY_EXPIRED: '密钥已过期，请新建设备密钥后重新配对。', KEY_REQUIRED: '设备密钥已失效，请刷新后重新选择。',
       CREATE_FAILED: '无法创建设备密钥，请检查设备数量和写入权限。', QR_CAPACITY: '地址数量超过二维码容量，请减少启用的地址。',
       STORAGE_ERROR: '查询凭证无法安全读写，请检查主机目录权限，暂勿付款。', SERVICE_OFFLINE: '中转服务暂时无法访问，请稍后再试。',
       CLOSED: '目前暂停受理新申请。', INVALID_CODE: '请粘贴完整的查询凭证。', APPLICATION_UNAUTHORIZED: '查询凭证无效，请核对后重试。',
@@ -246,6 +247,10 @@ window.__ModuleLoader__.load({
       INVALID_EMAIL: '请填写有效的联系邮箱。', INVALID_SCREENSHOT: '请选择 2 MB 以内的 PNG、JPEG 或 WebP 付款截图。',
       RENEWAL_UNAVAILABLE: '当前还不能续费，请稍后刷新。', INVALID_AMOUNT: '请核对实际付款金额。', EMAIL_CONFLICT: '该邮箱已有申请，请恢复原申请。',
       ACTIVATION_FAILED: '主机绑定失败，请核对网关在线状态和现有绑定。', TRY_LATER: '操作较频繁，请稍后重试。',
+      ADDRESS: '请输入不带路径、端口和参数的 HTTPS 域名，本机端口范围 1024 至 65535。',
+      POLICY: '主机策略已禁用加密，请检查 DSH_REMOTE_RELAY_E2EE。', DEVICE_LIMIT: '无法创建配对，请检查设备数量和密钥目录。',
+      REVOKE_FAILED: '撤销失败，入口已关闭。请检查密钥目录权限。',
+      QUICK_UNAVAILABLE: '隧道不可用。请检查本机网关版本和监听地址，更新后重启网关再试。',
       TIMEOUT: '请求超时，请先刷新确认结果。', CLIPBOARD: '无法写入剪贴板，请检查权限。',
     }
     const appPhase = { draft: '申请未提交', submitted: '等待审核', approved: '审核通过', rejected: '未通过', revoked: '已撤销', expired: '已到期' }
@@ -321,6 +326,10 @@ window.__ModuleLoader__.load({
       const allIPs = orderIPs([...(data?.ips || []), ...manual])
       const addresses = allIPs.filter(ip => !excluded.includes(ip))
       const relay = data?.relay
+      const tunnel = data?.cloudflare
+      const quickPhase = { off: '固定域名或临时地址', starting: '正在建立隧道', downloading: '正在下载并校验工具',
+        registered: '已注册 · 等待手机连接', reconnecting: '正在重连', failed: '启动失败或已断开' }
+      const quickLabel = tunnel?.phase === 'registered' && tunnel.reached ? '手机已通过验证' : tunnel?.fixed && tunnel.phase === 'registered' ? '本机就绪 · 等待手机验证' : quickPhase[tunnel?.phase || 'off']
       const totalUnread = (application?.unread || 0) + (application?.inboxUnread || 0)
       function change(patch) {
         if (!visible.current) return
@@ -383,6 +392,9 @@ window.__ModuleLoader__.load({
           const ips = orderIPs([...(value.ips || []), ...extra])
           const disabled = value.running ? getExclusions({ ...value, ips }) : []
           const next = { data: value, excluded: disabled, manual: extra }
+          if (prev.quickCode && (value.cloudflare?.url !== prev.quickCode.url ||
+              (value.cloudflare?.reached && !prev.data?.cloudflare?.reached))) next.quickCode = null
+          if (value.cloudflare?.phase === 'failed') next.awaitQuick = false
           if (!value.running || !value.dedicated) next.lan = null
           if (prev.code && prev.code === scanned) {
             const paired = !scanned.download && prev.page === 'pair' && scanned.session && value.devices?.find(d =>
@@ -435,7 +447,7 @@ window.__ModuleLoader__.load({
         remember()
         props.actions.dismiss()
         const sync = () => {
-          if (document.hidden) { cancel('redraw'); change({ code: null, autoPair: false, payment: '', lan: null, confirm: null, activation: null }) }
+          if (document.hidden) { cancel('redraw'); change({ code: null, quickCode: null, awaitQuick: false, autoPair: false, payment: '', lan: null, confirm: null, activation: null }) }
           else refresh(true)
         }
         sync()
@@ -473,6 +485,19 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(timer)
       }, [state.lan?.expiresAt])
       React.useEffect(() => {
+        if (page !== 'quick' || !tunnel || ['off', 'failed'].includes(tunnel.phase)) return
+        const timer = setInterval(() => { if (!document.hidden) refresh() }, 2000)
+        return () => clearInterval(timer)
+      }, [page, tunnel?.phase])
+      React.useEffect(() => {
+        if (page === 'quick' && state.awaitQuick && tunnel?.phase === 'registered' && !busy && !document.hidden) showQuickCode()
+      }, [page, state.awaitQuick, tunnel?.phase, busy])
+      React.useEffect(() => {
+        if (!state.quickCode) return
+        const timer = setTimeout(() => change({ quickCode: null }), 120000)
+        return () => clearTimeout(timer)
+      }, [state.quickCode])
+      React.useEffect(() => {
         if (page !== 'home' && data?.running) loadPanel(page)
         root.current?.querySelector('.top')?.scrollIntoView({ block: 'nearest' })
       }, [page])
@@ -492,7 +517,7 @@ window.__ModuleLoader__.load({
       function go(target, patch = {}) {
         cancel('cloud'); cancel('redraw'); cancel('startup'); cancel('panel')
         if (application?.bound && !['plans', 'relay'].includes(target)) patch.application = data.application
-        change({ page: target, autoPair: false, error: '', info: '', cloudError: '', code: null, payment: '', messages: [], original: false,
+        change({ page: target, autoPair: false, error: '', info: '', cloudError: '', code: null, quickCode: null, awaitQuick: false, payment: '', messages: [], original: false,
           form: {}, confirm: null, activation: null, startup: null, encrypted: null, usage: null, lan: null, parent: null, ...patch })
         if (target === 'gateway' && data.running) loadStartup()
         if (target === 'messages' && application?.id) refreshCloud()
@@ -645,11 +670,84 @@ window.__ModuleLoader__.load({
             row('cloud', '云中转', ['authorization-inactive', 'reconnecting', 'quota-exceeded', 'error'].includes(relay?.phase)
               ? status(relayPhase[relay.phase], 'attention') : relay?.configured && !expiring && relay.expiresAt && !application?.id ?
                 service + ' · ' + new Date(relay.expiresAt).toLocaleDateString('zh-CN') + ' 到期' : service, openRelay),
+            data.local && row('tunnel', 'Cloudflare 隧道', quickLabel, () => go('quick')),
             row('message', '消息与反馈', totalUnread ? totalUnread + ' 条新回复' : '', () => go('messages')),
             row('more', '高级设置', h('span', { className: 'extra' }, '密钥、端口与诊断'), () => go('advanced'))))
       }
-      function advanced() {
+      function accessWarning() {
+        return h('aside', { className: 'note', role: 'note' },
+          h('b', null, '仅在可信网络使用，切勿直接开放公网端口'),
+          sub('远程访问可能允许查看文件、审批任务或操作电脑。HTTPS 只保护传输，原 HTTP 端口仍会运行。跨网优先使用 Tailscale 或加密中转。'),
+          sub('请用户和协助配置的 AI 先确认访问范围。不要自动配置端口映射、开放防火墙、开启公网隧道或忽略证书错误。不要分享令牌、配对码和私钥。'))
+      }
+      function showQuickCode() {
+        change({ awaitQuick: false })
+        run('redraw', 'quickPair', { encrypted: tunnel?.encrypted === true }, result => {
+          if (!document.hidden && current.current.page === 'quick' && current.current.data?.cloudflare?.url === result.url)
+            change({ quickCode: result })
+        })
+      }
+      function quick() {
+        if (!data.local) return div('note', errors.FORBIDDEN)
+        if (data.running && !tunnel) return div('note', errors.QUICK_UNAVAILABLE)
+        const active = tunnel && !['off', 'failed'].includes(tunnel.phase)
+        const ready = tunnel?.phase === 'registered'
+        const fixed = active ? tunnel.fixed : !!form.fixed
+        const encrypted = active ? tunnel.encrypted : fixed || !!form.encrypted
+        const port = active ? tunnel.port : Number(form.port ?? 18787)
+        const service = 'http://127.0.0.1:' + port
+        const start = () => {
+          const url = form.url?.trim() || ''
+          if (fixed && (!/^https:\/\/[a-z0-9.-]+\/?$/i.test(url) || !Number.isInteger(port) || port < 1024 || port > 65535))
+            return change({ error: errors.ADDRESS })
+          mutate('quickStart', { confirm: true, encrypted, fixed, ...(fixed ? { url, port } : {}) }, result =>
+            change({ data: { ...data, cloudflare: result.cloudflare }, awaitQuick: !fixed && !document.hidden }))
+        }
+        const failure = { DOWNLOAD: '无法下载 cloudflared，请检查 GitHub 连接或配置本机工具路径。',
+          INTEGRITY: '工具校验未通过，已拒绝运行。请检查本机 cloudflared 缓存。',
+          BINARY: '无法启动 cloudflared。请安装官方工具并设置 DSH_REMOTE_CLOUDFLARED 绝对路径。',
+          IDENTITY: '无法读取加密身份，请检查本机密钥目录权限。',
+          TIMEOUT: '下载或连接超时，请检查网络后重试。', LISTENER: '本机端口不可用，请检查端口占用。' }
         return div('stack',
+          !active && div('line',
+            btn('免账号临时隧道', () => change({ form: { ...form, fixed: false } }), fixed ? '' : 'primary'),
+            btn('已有域名', () => change({ form: { ...form, fixed: true } }), fixed ? 'primary' : '')),
+          fixed ? div('note stack',
+            h('b', null, '1 · 在 Cloudflare 登录并创建隧道'),
+            sub('进入 Networking → Tunnels，按指引在本机运行连接器。不要将账号、令牌或安装命令粘贴到 DSH。'),
+            btn('复制官方指引链接', () => copy('https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel/', '已复制官方指引链接')),
+            h('b', null, '2 · 添加 Published application 路由'),
+            sub('选择独立子域名，类型 HTTP，路径留空。使用下方本机入口，勿转发管理端口。'),
+            !active && field('本机端口', { type: 'number', min: 1024, max: 65535, value: form.port ?? '18787',
+              onChange: e => change({ form: { ...form, port: e.target.value } }) }),
+            div('line', service, btn('复制地址', () => copy(service, '已复制本机入口'))),
+            !active && input('url', '公开 HTTPS 地址', { placeholder: 'https://phone.example.com', autoComplete: 'off' }),
+            h('b', null, '3 · 开启本机入口并用手机扫码'),
+            sub('关闭入口不会停止用户自行运行的连接器。网关重启后需重新开启，同域名可复用已配对设备。')) :
+          div('note stack', sub('无需账号或域名。每次开启生成新地址，关闭或重启网关后失效。仅供临时测试。'),
+            !active && h('label', { className: 'line' }, h('input', { type: 'checkbox', checked: encrypted,
+              onChange: e => change({ form: { ...form, encrypted: e.target.checked } }) }), '启用端到端加密')),
+          div('note stack', active && h('b', null, quickLabel),
+            sub(encrypted ? '仅允许端到端加密。请使用支持隧道配对的新版 Android 客户端，连接失败不会降级。' :
+              '流量经 Cloudflare 解密转发，不提供端到端加密。'),
+            sub('持码者可操作会话和文件，请勿分享。')),
+          tunnel?.phase === 'failed' && div('note alert', failure[tunnel.error] || '隧道已断开，请检查网络后重新开启。'),
+          !active && div('stack',
+            !fixed && sub('首次开启会按需启动网关，并下载和校验官方 cloudflared（约 55 MB）。不安装系统服务。'),
+            btn(fixed ? '开启本机入口' : '开启临时隧道', start, 'primary', 'cloud')),
+          ready && div('hero stack',
+            state.quickCode ? h(React.Fragment, null, h('b', null, '在手机 App 中扫码连接电脑'),
+              h(PhoneCode, { matrix: state.quickCode.matrix }), sub(encrypted ? '请在 2 分钟内首次连接，设备授权最长 90 天。' : '二维码 2 分钟后隐藏。'),
+              btn('隐藏二维码', () => change({ quickCode: null }))) :
+              btn(encrypted ? '生成加密配对码' : '显示临时连接码', showQuickCode, 'primary', 'qr'),
+            sub(tunnel.url), sub('请在手机上用移动网络打开会话验证连接。')),
+          ready && encrypted && verify('forgetTunnel', '撤销全部隧道配对', '该入口的所有手机将断开并需要重新扫码。', () =>
+            mutate('quickForget', { confirm: true }, result => change({ data: { ...data, cloudflare: result.cloudflare }, quickCode: null }))),
+          active && btn(fixed ? '关闭本机入口' : '关闭临时隧道', () => mutate('quickStop', {}, result =>
+            change({ data: { ...data, cloudflare: result.cloudflare }, quickCode: null, awaitQuick: false }))))
+      }
+      function advanced() {
+        return div('stack', accessWarning(),
           data.running && section('访问管理',
             data.running && row('key', '访问密钥', data.dedicated ? data.keys.length + ' 个密钥' : '共享令牌', () => go('keys'), '切换独立密钥，管理权限与撤销'),
             data.running && row('radar', '限时配对', null, () => go('lan'), '让 Android 在同一 Wi-Fi 下发现这台电脑'),
@@ -781,13 +879,16 @@ window.__ModuleLoader__.load({
           mode ? h(React.Fragment, null,
             !!data.keys.length && section('已保存的密钥', ...data.keys.map((k, i) =>
               h('button', { key: k.id, type: 'button', className: 'row nav', disabled: !!busy, onClick: () => openKey(k) },
-                glyph('key', 18), div('fill', k.note || '设备 ' + (i + 1), sub(k.lastUsed ? '上次使用 ' + when(k.lastUsed) : '尚未使用')),
+                glyph('key', 18), div('fill', k.note || '设备 ' + (i + 1), sub(k.lastUsed ? '上次使用 ' + when(k.lastUsed) : '尚未使用'),
+                  k.expiresAt && sub(k.expiresAt <= Date.now() ? '已过期' : new Date(k.expiresAt).toLocaleDateString() + ' 到期')),
                 sub(k.readOnly ? '主机状态只读' : '读写'), glyph('next', 14)))),
             enabled && div('stack', input('name', '新密钥备注', { placeholder: '例如 工作手机', maxLength: 40 }),
               h('label', { className: 'line' }, h('input', { type: 'checkbox', checked: !!form.readOnly,
                 onChange: e => change({ form: { ...form, readOnly: e.target.checked } }) }), '主机状态只读'),
               sub('只读会限制队列和定时任务的修改，仍允许发送会话消息。'),
-              btn('添加设备密钥', () => mutate('createKey', { dedicated: true, name: form.name || '', readOnly: !!form.readOnly },
+              input('keyDays', '有效天数（1–365，留空长期有效）', { type: 'number', min: 1, max: 365 }),
+              btn('添加设备密钥', () => mutate('createKey', { dedicated: true, name: form.name || '', readOnly: !!form.readOnly,
+                ...(form.keyDays ? { days: Number(form.keyDays) } : {}) },
                 () => change({ form: {}, info: '已添加。点击密钥可显示配对码。' })), 'primary', 'plus'))) :
             div('stack', btn('显示配对码', connect, 'primary', 'qr'), data.local && credential(),
               data.sharedLocked ? sub('共享令牌由环境变量提供，无法在此轮换。') :
@@ -797,10 +898,11 @@ window.__ModuleLoader__.load({
       function key() {
         const selected = data.keys.find(k => k.id === state.selected)
         if (!selected) return div('note', errors.KEY_REQUIRED)
+        const expired = selected.expiresAt && selected.expiresAt <= Date.now()
         const act = (action, args, message) => mutate(action, { dedicated: true, id: selected.id, confirm: true, ...args },
           () => action === 'revokeKey' ? go('keys', { info: message }) : change({ info: message }))
         return div('stack', div('note', h('b', null, selected.note || '独立密钥'), sub('上次使用 ' + when(selected.lastUsed))),
-          div('line', btn('显示配对码', () => { go('pair', { parent: 'key' }); showCode({ keyId: selected.id }) }, 'primary', 'qr', !addresses.length || data.localOnly),
+          expired ? sub('密钥已过期，请新建设备密钥后重新配对。') : div('line', btn('显示配对码', () => { go('pair', { parent: 'key' }); showCode({ keyId: selected.id }) }, 'primary', 'qr', !addresses.length || data.localOnly),
             data.local && credential(selected.id)),
           data.local && h(React.Fragment, null,
             input('name', '密钥备注', { maxLength: 40 }),
@@ -809,7 +911,7 @@ window.__ModuleLoader__.load({
             sub('只读限制对队列和定时任务的修改。此权限不限制会话消息。'),
             verify('access', selected.readOnly ? '允许修改' : '改为只读', '确认更改这台设备的主机状态权限？',
               () => act('keyAccess', { readOnly: !selected.readOnly }, '权限已更新。')),
-            verify('rotate', '轮换密钥', '旧密钥立即失效，使用该密钥的设备需要重新扫码。', () => act('rotateKey', {}, '密钥已更新，请重新配对。')),
+            !expired && verify('rotate', '轮换密钥', '旧密钥立即失效，使用该密钥的设备需要重新扫码。', () => act('rotateKey', {}, '密钥已更新，请重新配对。')),
             verify('revoke', '撤销密钥', '撤销后立即断开该设备。此操作无法撤销。', () => act('revokeKey', {}, '已撤销设备密钥。'), false, 'danger')))
       }
       function lan() {
@@ -830,6 +932,7 @@ window.__ModuleLoader__.load({
         const next = Number(form.port)
         const valid = Number.isInteger(next) && next > 0 && next < 65536 && next !== data.configuredPort
         return div('stack',
+          accessWarning(),
           div('box', detail('当前监听', data.running ? data.host + ':' + data.port : '网关未运行'),
             detail('配置端口', data.configuredPort || '未知')),
           data.portLocked ? sub(data.local ? errors.PORT_LOCKED : errors.FORBIDDEN) :
@@ -1176,10 +1279,10 @@ window.__ModuleLoader__.load({
             onChange: e => change({ form: { text: e.target.value } }) }),
           btn('发送留言', send, 'primary', null, !form.text?.trim()))
       }
-      const pages = { home: '手机连接', devices: '全部设备', device: '设备详情', network: '连接地址', pair: '扫码配对', download: '下载 Android App',
+      const pages = { home: '手机连接', quick: 'Cloudflare 隧道', devices: '全部设备', device: '设备详情', network: '连接地址', pair: '扫码配对', download: '下载 Android App',
         gateway: '网关与版本', feedback: '消息与反馈', relay: '云中转', messages: '消息与反馈', restore: '恢复申请', plans: planTitle[state.orderAction],
         advanced: '高级设置', port: '网关端口', keys: '访问密钥', key: '设备密钥', doctor: '连接诊断', lan: '限时配对', usage: '运行统计', encrypted: '中转加密设备' }
-      const views = { home, devices: () => devicesView(data.devices, true), device, gateway, network, pair: pairing, download: pairing,
+      const views = { home, quick, devices: () => devicesView(data.devices, true), device, gateway, network, pair: pairing, download: pairing,
         relay: cloud, plans, messages: inbox, feedback, restore, advanced, port, keys, key, doctor, lan, usage, encrypted }
       const back = () => {
         const target = state.parent || ({ port: 'advanced', keys: 'advanced', key: 'keys', doctor: 'advanced', lan: 'advanced',

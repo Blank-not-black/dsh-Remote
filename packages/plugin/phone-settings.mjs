@@ -38,7 +38,7 @@ function encodeQr(state, token, addresses, excluded, download, tracking, session
   } } } }
   for (const script of scripts) script.runInNewContext(scope)
   const setup = scope.window.DshSetup
-  const bases = setup.pairingBases(state, addresses)
+  const bases = state.quickOrigin ? [state.quickOrigin] : setup.pairingBases(state, addresses)
   if (!bases.length) failure('NO_ADDRESS', 409)
   let payload = download ? bases[0] + '/dsh-remote.apk' : setup.pairingUrl(token, bases, state)
   if (!download && tracking && publicOrigin(state.pairingRelay?.publicUrl)) {
@@ -50,6 +50,12 @@ function encodeQr(state, token, addresses, excluded, download, tracking, session
     const url = new URL(payload)
     url.searchParams.set('pairSession', session)
     payload = url.href
+  }
+  if (state.encryptedPair) {
+    const p = state.encryptedPair
+    // No ordinary token or server parameters. Older clients must reject this QR.
+    const fields = [bases[0], p.certificate.replace(/-----[^-]+-----|\s/g, ''), p.fingerprint, p.routeToken, p.deviceId, p.deviceSecret, p.expiresAt]
+    payload = 'dshremote://pair?secure=' + encodeURIComponent(JSON.stringify(fields))
   }
   const qr = scope.qrcode(0, 'M')
   qr.addData(payload)
@@ -71,6 +77,13 @@ function publicOrigin(value) {
     if (u.protocol === 'https:' && u.href === u.origin + '/') return u.origin
   } catch {}
   return ''
+}
+function quickView(value) {
+  if (!['off', 'starting', 'downloading', 'registered', 'reconnecting', 'failed'].includes(value?.phase)) return null
+  const origin = publicOrigin(value.url)
+  return { phase: value.phase, reached: value.reached === true, error: label(value.error),
+    fixed: value.fixed === true, encrypted: value.encrypted === true, port: Number(value.port) || 0,
+    url: value.fixed === true ? origin : /^https:\/\/[a-z0-9-]{1,63}\.trycloudflare\.com$/.test(origin) ? origin : '' }
 }
 function relayView(r, local, tracking) {
   if (!r?.supported) return null
@@ -161,13 +174,14 @@ function manualHost(value) {
   catch { return false }
 }
 function keyView(k) {
-  return { id: k.id, note: label(k.note), readOnly: !!k.hostStateReadOnly, lastUsed: Number(k.lastUsedAt) || 0 }
+  return { id: k.id, note: label(k.note), readOnly: !!k.hostStateReadOnly, ...(k.expiresAt ? { expiresAt: k.expiresAt } : {}), lastUsed: Number(k.lastUsedAt) || 0 }
 }
 async function keyAction(input, state, proxyGateway) {
   const { action } = input
   const dedicated = !!state.deviceKeys?.enabled
   if (dedicated !== input.dedicated) failure('MODE_CHANGED', 409)
   const key = rows(state.deviceKeys?.entries).find(k => k.id && k.id === input.id)
+  if (dedicated && key?.expiresAt && key.expiresAt <= Date.now() && ['copyAccess','rotateKey'].includes(action)) failure('KEY_EXPIRED', 409)
   if (action === 'copyAccess') {
     confirmed(input)
     const credential = dedicated ? key?.token : state.token
@@ -191,8 +205,9 @@ async function keyAction(input, state, proxyGateway) {
     if (action === 'createKey' || action === 'keyNote') {
       if (typeof input.name !== 'string') failure('INVALID_NAME')
       const note = input.name.trim().slice(0, 40)
+      if (action === 'createKey' && input.days !== undefined && (!Number.isInteger(input.days) || input.days < 1 || input.days > 365)) failure('INVALID_ACTION')
       path = action === 'createKey' ? 'device-keys/create' : 'device-keys/note'
-      body = action === 'createKey' ? { note: note || '新手机', hostStateReadOnly: input.readOnly === true } : { id: key.id, note }
+      body = action === 'createKey' ? { note: note || '新手机', hostStateReadOnly: input.readOnly === true, ...(input.days ? { days: input.days } : {}) } : { id: key.id, note }
     } else if (action === 'keyAccess') {
       confirmed(input)
       if (typeof input.readOnly !== 'boolean') failure('INVALID_ACTION')
@@ -262,6 +277,29 @@ export function createPhoneSettings({ proxyGateway, startGateway, stopGateway, g
   return async (input, { local = false } = {}) => {
     const { action } = input || {}
     if (typeof action !== 'string') failure('INVALID_ACTION')
+    if (['quickStart', 'quickStop', 'quickPair', 'quickForget'].includes(action)) {
+      if (!local) failure('FORBIDDEN', 403)
+      if (action === 'quickStart') {
+        confirmed(input)
+        if (!(await gatewayRunning?.())?.running && !(await startGateway())?.ok) failure('START_FAILED', 503)
+      }
+      if (action === 'quickForget') confirmed(input)
+      const command = { quickForget: 'forget', quickStart: 'start', quickStop: 'stop', quickPair: 'pair' }[action]
+      const result = await proxyGateway('/admin/api/cloudflare', 'POST', JSON.stringify({
+        action: command === 'start' && (input.fixed || input.encrypted) ? 'start-secure' : command,
+        confirm: command === 'start' || command === 'forget',
+        ...(command === 'start' ? { fixed: input.fixed === true, url: input.fixed ? input.url : undefined,
+          port: input.fixed ? input.port : undefined, encrypted: input.encrypted === true } : {})
+      }))
+      if (result?.status !== 200) failure(['ADDRESS','POLICY','DEVICE_LIMIT','REVOKE_FAILED'].includes(result?.json?.error) ? result.json.error : 'QUICK_UNAVAILABLE', 409)
+      if (command !== 'pair') return { cloudflare: quickView(result.json) }
+      const { url, token, pairing } = result.json
+      if (pairing && publicOrigin(url) === url && pairing.relayUrl === url + '/dsh/v1/encrypted') {
+        return { url, matrix: encodeQr({ quickOrigin: url, encryptedPair: pairing }, '', [], []) }
+      }
+      if (input.encrypted || !/^https:\/\/[a-z0-9-]{1,63}\.trycloudflare\.com$/.test(url) || !/^[\w-]{43}$/.test(token)) failure('QUICK_UNAVAILABLE', 409)
+      return { url, matrix: encodeQr({ quickOrigin: url }, token, [], []) }
+    }
     if ((action === 'sponsor/host' || input.bound) && !local) failure('FORBIDDEN', 403)
     if (action.startsWith('sponsor/')) return sponsor(action.slice(8), input)
     if (['importLegacy', 'importFile', 'approveFile', 'rejectFile', 'relayDevices', 'enableEncrypted',
@@ -381,6 +419,7 @@ export function createPhoneSettings({ proxyGateway, startGateway, stopGateway, g
           platform: label(state.platform), mux: !!state.events?.mux?.connected, host: !!state.events?.host?.connected },
         running: true, hostname: label(state.hostname), host: label(state.host), port: Number(state.port),
         quickPair: state.capabilities?.pairingSession === 1,
+        ...(local ? { cloudflare: quickView(state.cloudflare) } : {}),
         localOnly: loopback(state.host), ips, devices, dedicated, upstream: state.upstream?.reachable,
         keys: dedicated ? rows(state.deviceKeys.entries).map(keyView) : [],
         relay: relayView(relay?.json, local, tracking), application: sponsor.summary(),
@@ -421,6 +460,7 @@ export function createPhoneSettings({ proxyGateway, startGateway, stopGateway, g
         } finally { creating = false }
       }
       if (!key) failure('KEY_REQUIRED', 409)
+      if (key.expiresAt && key.expiresAt <= Date.now()) failure('KEY_EXPIRED', 409)
       token = key.token
       keyId = key.id
     }

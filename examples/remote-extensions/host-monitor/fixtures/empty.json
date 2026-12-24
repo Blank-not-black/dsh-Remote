@@ -1,0 +1,15 @@
+{
+  "name": "empty",
+  "title": "空列表 / 暂无数据（合成）",
+  "description": "尚未取得任何采样时的空状态：不显示指标，改用空状态说明与刷新入口，缺失值不会伪造成 0。",
+  "revision": 2,
+  "state": {
+    "remote": {
+      "view": { "data": false, "empty": true, "loading": false, "error": false, "denied": false },
+      "metrics": { "cpu": null, "memory": null },
+      "sampledAt": null,
+      "stale": false
+    },
+    "local": { "details": false }
+  }
+}

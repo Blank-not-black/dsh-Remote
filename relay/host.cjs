@@ -33,11 +33,9 @@ class RelayHost {
     finally { try { fs.unlinkSync(temp) } catch {} }
     this.config = config
   }
-  e2eeAllowed(daily = this.daily) {
-    if (!this.config) return false
-    // Basic monthly relay has no encrypted entry. Data packs opt in explicitly.
-    if (this.config.quotaPeriod !== 'month') return true
-    return daily?.fileTransfer === true || this.config.dataPack === true
+  e2eeAllowed() {
+    // Encryption is independent of file-transfer and quota entitlements.
+    return !!this.config && this.e2eeOverride !== false
   }
   regularQuotaAvailable() {
     return this.daily?.remainingBytes > 0 && this.daily.resetsAt > Date.now()
@@ -128,14 +126,6 @@ class RelayHost {
       if (this.config?.quotaPeriod === 'month' && typeof daily?.fileTransfer === 'boolean' && this.config.dataPack !== daily.fileTransfer) {
         try { this.save({ ...this.config, dataPack: daily.fileTransfer }) } catch {}
       }
-      if (this.e2eeEnabled && !this.e2eeAllowed()) {
-        this.e2eeEnabled = false
-        queueMicrotask(() => {
-          if (this.client === client && this.config?.enabled) {
-            try { this.start() } catch { this.phase = 'error'; this.error = 'LOCAL_STATE_INVALID' }
-          }
-        })
-      }
     })
     client.start()
   }
@@ -149,7 +139,6 @@ class RelayHost {
   async changeDevice(value) {
     if (this.busy) throw fault('RELAY_OPERATION_BUSY',409)
     if (!this.config) throw fault('HOST_NOT_CONFIGURED',409)
-    if (!this.e2eeAllowed() && ['enable-encryption','rotate-identity','create-device'].includes(value.action)) throw fault('E2EE_PLAN_REQUIRED',409)
     if (this.e2eeOverride === false && ['enable-encryption','rotate-identity'].includes(value.action)) throw fault('E2EE_DISABLED_BY_POLICY',409)
     this.busy = true
     try {
@@ -260,4 +249,4 @@ class RelayHost {
     } finally { this.busy = false }
   }
 }
-module.exports = { RelayHost, DEFAULT_ORIGIN }
+module.exports = { RelayHost, DEFAULT_ORIGIN, QuickTunnel: require('./cloudflare.cjs').QuickTunnel }

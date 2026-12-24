@@ -1,0 +1,15 @@
+{
+  "name": "loading",
+  "title": "加载中（合成）",
+  "description": "模拟首次读取主机采样尚未完成：只显示加载提示，刷新按钮暂时禁用，不展示陈旧或占位的百分比。",
+  "revision": 1,
+  "state": {
+    "remote": {
+      "view": { "data": false, "empty": false, "loading": true, "error": false, "denied": false },
+      "metrics": { "cpu": null, "memory": null },
+      "sampledAt": null,
+      "stale": false
+    },
+    "local": { "details": false }
+  }
+}

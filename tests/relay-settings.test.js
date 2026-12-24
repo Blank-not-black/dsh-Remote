@@ -499,21 +499,21 @@ test('basic plan restrictions are visible before the first cloud usage update',a
   h.component.destroy()
 })
 
-test('a plan without a data pack shows an explicit E2EE unavailable notice',async()=>{
+test('a host with encryption disabled shows its policy notice without an upsell',async()=>{
   const h=harness(async()=>response({...initial,configured:true,enabled:true,phase:'online',quotaPeriod:'month',monthlyLimitBytes:5e9,fileTransfer:false,e2ee:{allowed:false}}),{service:true})
   await next();await next()
-  assert.ok(h.nodes().some(node=>!node.hidden&&node.textContent==='端到端加密中转需要流量包'))
-  const textNode=h.nodes().find(node=>node.textContent.includes('端到端加密入口'))
+  assert.ok(h.nodes().some(node=>!node.hidden&&node.textContent==='当前主机未开放端到端加密'))
+  const textNode=h.nodes().find(node=>node.textContent.includes('主机版本和本机加密策略'))
   assert.ok(textNode,'E2EE notice text is rendered')
   const section=h.nodes().find(node=>node.children.includes(textNode))
   assert.equal(section.hidden,false)
   h.component.destroy()
 })
 
-test('a plan with a data pack hides the E2EE unavailable notice',async()=>{
-  const h=harness(async()=>response({...initial,configured:true,enabled:true,phase:'online',quotaPeriod:'month',monthlyLimitBytes:1e10,fileTransfer:true,e2ee:{allowed:true,configured:true}}),{service:true})
+test('a basic monthly plan supporting encryption hides the unavailable notice without a pack',async()=>{
+  const h=harness(async()=>response({...initial,configured:true,enabled:true,phase:'online',quotaPeriod:'month',monthlyLimitBytes:5e9,fileTransfer:false,e2ee:{allowed:true,configured:true}}),{service:true})
   await next();await next()
-  const textNode=h.nodes().find(node=>node.textContent.includes('端到端加密入口'))
+  const textNode=h.nodes().find(node=>node.textContent.includes('主机版本和本机加密策略'))
   const section=h.nodes().find(node=>node.children.includes(textNode))
   assert.equal(section.hidden,true)
   h.component.destroy()

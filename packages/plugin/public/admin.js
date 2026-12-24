@@ -21,7 +21,20 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, v) } catch {} },
   del(k) { try { localStorage.removeItem(k) } catch {} }
 }
-let token = store.get('dshAdminToken') || new URLSearchParams(location.search).get('token') || ''
+let token = window.DshWebSession?.handle || ''
+if (!pluginMode) store.del('dshAdminToken')
+function extensionOwnerRequest(body) {
+  return fetch('/remote/admin/api/extension-grants', {
+    method:'POST', headers:adminHeaders({'content-type':'application/json'}),
+    credentials:'same-origin', cache:'no-store', redirect:'error', signal:AbortSignal.timeout(12000),
+    body:JSON.stringify(body)
+  })
+}
+function openExtensionGrants(entry) {
+  if (!entry) return
+  const {id,note} = entry
+  window.DshExtensionGrants.open(note || id,lanText,body => extensionOwnerRequest({...body,deviceId:id}))
+}
 function adminHeaders(extra = {}, accessToken = token) {
   const headers = { 'x-dsh-remote-client': 'admin', ...extra }
   // /remote/* 可能由 Caddy Basic Auth 保护。插件路由自身已在 DSH 登录态内，
@@ -32,7 +45,40 @@ function adminHeaders(extra = {}, accessToken = token) {
 let timer = null
 let gatewayRunning = false
 let gatewayBusy = false
-let shownToken = token
+let shownToken = ''
+let qrDevice = null
+let secretGeneration = 0, hideTimer
+async function readCredential(id = '') {
+  if (!confirm(lanText('即将读取访问令牌。请确认周围无人旁观，不要分享令牌、二维码或截图。', 'Read a private access key? Keep the key and QR code private.'))) return ''
+  const generation = secretGeneration
+  try {
+    const res = await fetch(API + '/credential', {method:'POST', credentials:'same-origin', cache:'no-store', redirect:'error',
+      headers:adminHeaders({'content-type':'application/json'}), body:JSON.stringify({id,confirm:true})})
+    if (!res.ok) throw Error()
+    const value = (await res.json()).token
+    if (generation !== secretGeneration || document.hidden || !value) return ''
+    clearTimeout(hideTimer)
+    hideTimer = setTimeout(hideCredentials, 60000)
+    return value
+  } catch { toast(t('token.unavailable'),'err'); return '' }
+}
+function hideCredentials() {
+  secretGeneration++
+  clearTimeout(hideTimer)
+  shownToken = ''
+  revealedDeviceKeys.clear()
+  clearAdminQr()
+  setup?.conceal?.()
+  if (lastState) {
+    renderSharedCredential(lastState)
+    renderDeviceKeys(lastState,lastState.mode === 'gateway')
+  }
+}
+function renderSharedCredential(st) {
+  $('token-full').textContent = shownToken || st.tokenMasked || '•••• •••• ••••'
+  $('btn-reveal').textContent = shownToken ? lanText('隐藏','Hide') : lanText('显示令牌','Show key')
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) hideCredentials() })
 let lastState = null
 let qrShown = false
 let qrToken = ''
@@ -95,7 +141,7 @@ async function changeLan(enabled) {
 }
 $('btn-lan-open').addEventListener('click', () => changeLan(true))
 $('btn-lan-close').addEventListener('click', () => changeLan(false))
-const revealedDeviceKeys = new Set()
+const revealedDeviceKeys = new Map()
 let gatewayPort = 8787
 let gatewayPortLoaded = false
 let loginStartup = null
@@ -158,16 +204,14 @@ const setup = window.DshSetup?.mount($('admin-setup'), {
   start: () => pluginMode ? $('btn-gateway').click() : $('doctor-card').scrollIntoView({ behavior: 'smooth' }),
   console: () => { window.DshConsole?.select('diagnostics'); $('doctor-card').scrollIntoView({ behavior: 'smooth' }) },
   deviceKey: () => $('btn-device-key-add').click(),
+  readCredential,
   onShowCode: clearAdminQr,
   onAddressesChanged: () => { if (lastState) render(lastState) },
 })
 window.addEventListener('dsh-remote-setup', event => setup?.show(event.detail?.step))
 document.addEventListener('dsh-remote-section', event => {
   if (event.detail.section !== 'devices') {
-    clearAdminQr()
-    revealedDeviceKeys.clear()
-    if (lastState) renderDeviceKeys(lastState,lastState.mode === 'gateway')
-    setup?.conceal?.()
+    hideCredentials()
   }
 })
 
@@ -387,6 +431,7 @@ function renderDeviceKeys(st, isGateway) {
   toggle.disabled = !supported || deviceKeyBusy
   $('btn-device-key-add').classList.toggle('hidden', !enabled)
   $('btn-device-key-add').disabled = deviceKeyBusy
+  if ($('device-lifetime')) $('device-lifetime').hidden = !enabled
   $('shared-token-row').classList.toggle('hidden', enabled)
   $('device-key-panel').classList.toggle('hidden', !enabled)
   if (!enabled) {
@@ -397,18 +442,21 @@ function renderDeviceKeys(st, isGateway) {
   const entries = Array.isArray(config.entries) ? config.entries : []
   $('device-key-empty').classList.toggle('hidden', entries.length > 0)
   const keyHtml = entries.map(entry => {
+    const expired = entry.expiresAt && entry.expiresAt <= Date.now()
+    if (expired || revealedDeviceKeys.get(entry.id)?.updatedAt !== entry.updatedAt) revealedDeviceKeys.delete(entry.id)
     const note = entry.note || t('deviceKeys.neverUsed')
     const ip = entry.lastIp || t('deviceKeys.neverUsed')
     return `<div class="device-key-grid" data-device-key-id="${esc(entry.id)}">
-      <div class="device-key-note" data-label="${esc(t('deviceKeys.note'))}"><span>${esc(note)}</span><button class="mini-btn" type="button" data-device-key-note="${esc(entry.id)}">${esc(t('deviceKeys.edit'))}</button></div>
+      <div class="device-key-note" data-label="${esc(t('deviceKeys.note'))}"><span>${esc(note)}</span>${entry.expiresAt ? `<small> · ${entry.expiresAt <= Date.now() ? "已过期" : esc(new Date(entry.expiresAt).toLocaleDateString()) + " 到期"}</small>` : ""}<button class="mini-btn" type="button" data-device-key-note="${esc(entry.id)}">${esc(t('deviceKeys.edit'))}</button></div>
       <div class="device-key-ip" data-label="${esc(t('deviceKeys.ip'))}">${esc(ip)}</div>
-      <code data-label="Token">${revealedDeviceKeys.has(entry.id) ? esc(entry.token) : '•••• •••• ••••'}</code>
+      <code data-label="Token">${revealedDeviceKeys.has(entry.id) ? esc(revealedDeviceKeys.get(entry.id).token) : '•••• •••• ••••'}</code>
       <div class="device-key-actions">
-        <button class="mini-btn" type="button" data-device-key-show="${esc(entry.id)}">${esc(window.DshRemoteUI?.t(revealedDeviceKeys.has(entry.id) ? 'hide' : 'show') || '显示令牌')}</button>
-        <button class="mini-btn" type="button" data-device-key-qr="${esc(entry.id)}">${esc(t('qrCode'))}</button>
-        <button class="mini-btn" type="button" data-device-key-rotate="${esc(entry.id)}">${esc(t('rotateToken'))}</button>
+        <button class="mini-btn" type="button" ${expired ? 'disabled' : ''} data-device-key-show="${esc(entry.id)}">${esc(window.DshRemoteUI?.t(revealedDeviceKeys.has(entry.id) ? 'hide' : 'show') || '显示令牌')}</button>
+        <button class="mini-btn" type="button" ${expired ? 'disabled' : ''} data-device-key-qr="${esc(entry.id)}">${esc(t('qrCode'))}</button>
+        <button class="mini-btn" type="button" ${expired ? 'disabled' : ''} data-device-key-rotate="${esc(entry.id)}">${esc(t('rotateToken'))}</button>
+        <button class="mini-btn" type="button" data-device-key-grants="${esc(entry.id)}">${lanText('扩展授权','Extensions')}</button>
         <button class="mini-btn" type="button" data-device-key-access="${esc(entry.id)}" aria-pressed="${!!entry.hostStateReadOnly}">${esc(t(entry.hostStateReadOnly ? 'deviceKeys.hostStateReadOnly' : 'deviceKeys.hostStateWritable'))}</button>
-        <button class="mini-btn" type="button" data-device-key-copy="${esc(entry.id)}">${esc(t('copyToken'))}</button>
+        <button class="mini-btn" type="button" ${expired ? 'disabled' : ''} data-device-key-copy="${esc(entry.id)}">${esc(t('copyToken'))}</button>
         <button class="mini-btn danger" type="button" data-device-key-revoke="${esc(entry.id)}">${esc(t('deviceKeys.revoke'))}</button>
       </div>
     </div>`
@@ -442,9 +490,7 @@ async function readState(job) {
     if (stateLoadJob !== job || token !== job.token) return
     setup?.update(null)
     window.DshConsole?.update(null)
-    clearAdminQr()
-    revealedDeviceKeys.clear()
-    if (lastState) renderDeviceKeys(lastState,lastState.mode === 'gateway')
+    hideCredentials()
     if (e.message === 'AUTH') {
       toast(t('toast.tokenInvalid'), 'err')
       logout()
@@ -463,18 +509,19 @@ function render(st) {
   void refreshLan()
   const isPlugin = st.mode === 'plugin'
   const isGateway = st.mode === 'gateway'
-  shownToken = st.gatewayAuthError ? '' : st.token || token
-  setup?.update({ ...st, token: shownToken })
+  const available = !st.gatewayAuthError && (isGateway || st.credentialAvailable)
+  if (!available || st.deviceKeys?.enabled) shownToken = ''
+  setup?.update(st)
   $('conn-badge').textContent = t(st.gatewayRunning ? 'badge.gateway' : isPlugin ? 'badge.embedded' : isGateway ? 'badge.gateway' : 'badge.connected')
   $('conn-badge').className = 'conn-badge ' + (isPlugin || isGateway ? 'on' : 'off')
   $('conn-badge').title = st.gatewayAuthError || t(isGateway ? 'badge.gateway.title' : 'badge.gatewayDown')
-  $('token-full').textContent = shownToken || t(st.gatewayAuthError ? 'token.unavailable' : isPlugin ? 'token.pluginNoGateway' : 'token.unavailable')
-  // 主机端插件模式: 显示真实令牌(复制可用), 只隐藏退出按钮; 令牌门禁本身不存在
-  $('btn-copy').classList.toggle('hidden', !shownToken)
+  renderSharedCredential(st)
+  $('btn-reveal').classList.toggle('hidden', !available)
+  $('btn-copy').classList.toggle('hidden', !available)
   $('btn-logout').classList.toggle('hidden', pluginMode)
   // 二维码与轮换只在网关模式下可用(二维码里有完整令牌, 不能在没有网关时生成)
-  $('btn-qr').classList.toggle('hidden', isGateway !== true || !shownToken)
-  $('btn-rotate').classList.toggle('hidden', isGateway !== true || !shownToken || !!st.tokenFromEnv)
+  $('btn-qr').classList.toggle('hidden', isGateway !== true || !available)
+  $('btn-rotate').classList.toggle('hidden', isGateway !== true || !available || !!st.tokenFromEnv)
   renderDeviceKeys(st, isGateway)
   renderHostIPs(st)
   renderQr(st)
@@ -578,7 +625,7 @@ function render(st) {
     if (window.DshRemoteUI) window.DshRemoteUI.reconcileRows($('device-rows'),deviceHtml)
     else $('device-rows').innerHTML = deviceHtml
   }
-  window.DshConsole?.update({ ...st, token: shownToken })
+  window.DshConsole?.update(st)
 }
 
 function pairTarget(st, accessToken) {
@@ -600,7 +647,7 @@ function pairQrSvg(url) {
 async function phonePairingCode(setupId) {
   const st = lastState, currentToken = token
   if (st?.mode !== 'gateway' || st.gatewayAuthError || !pairingBases(st, enabledHostIPs(st)).length) return ''
-  let access = shownToken
+  let access = st.deviceKeys?.enabled ? '' : await readCredential()
   if (st.deviceKeys?.enabled) {
     const note = I18N.lang === 'en' ? 'Android phone' : 'Android 手机'
     access = (await deviceKeyMutation('create', { note }))?.entry?.token
@@ -614,8 +661,10 @@ async function phonePairingCode(setupId) {
 function renderQr(st) {
   const box = $('pair-box')
   if (!qrShown) return
-  const device = st.deviceKeys?.enabled && st.deviceKeys.entries?.find(entry => entry.token === qrToken)
-  const accessToken = st.deviceKeys?.enabled ? device?.token : qrToken ? '' : shownToken
+  const device = st.deviceKeys?.enabled && st.deviceKeys.entries?.find(entry =>
+    (!entry.expiresAt || entry.expiresAt > Date.now()) &&
+    (entry.token === qrToken || (entry.id && entry.id === qrDevice?.id && entry.updatedAt === qrDevice.updatedAt)))
+  const accessToken = st.deviceKeys?.enabled ? device && qrToken : qrLabel || qrDevice ? '' : qrToken
   if (!accessToken || st.mode !== 'gateway' || st.gatewayAuthError) return clearAdminQr()
   try {
     const pt = pairTarget(st, accessToken)
@@ -631,6 +680,7 @@ function renderQr(st) {
 
 function clearAdminQr() {
   qrShown = false
+  qrDevice = null
   qrToken = ''
   qrLabel = ''
   $('pair-box').classList.add('hidden')
@@ -713,7 +763,8 @@ async function createDeviceKey() {
   const currentToken = token
   const note = prompt(t('deviceKeys.notePrompt'), '')
   if (note === null) return
-  const out = await deviceKeyMutation('create', { note })
+  const days = Number($('device-lifetime')?.value || 0)
+  const out = await deviceKeyMutation('create', days ? { note, days } : { note })
   if (!out) return
   toast(t('deviceKeys.created'), 'ok')
   // A poll started before creation can only return the previous key list.
@@ -739,11 +790,16 @@ async function toggleDeviceKeyAccess(entry) {
   if (out) await loadState()
 }
 
-function showDeviceKeyQr(entry) {
-  if (!entry?.token) return
+async function showDeviceKeyQr(entry) {
+  if (!entry || (entry.expiresAt && entry.expiresAt <= Date.now())) return
+  const access = entry.token || await readCredential(entry.id)
+  if (!access) return
   window.DshConsole?.select('devices')
   setup?.conceal?.()
-  qrToken = entry.token
+  qrDevice = {id:entry.id,updatedAt:entry.updatedAt}
+  qrToken = access
+  clearTimeout(hideTimer)
+  hideTimer = setTimeout(hideCredentials,60000)
   qrLabel = entry.note || ''
   qrShown = true
   renderQr(lastState || { mode: '', token: '' })
@@ -751,9 +807,11 @@ function showDeviceKeyQr(entry) {
 }
 
 async function copyDeviceKey(entry) {
-  if (!entry?.token) return
+  if (!entry) return
+  const value = await readCredential(entry.id)
+  if (!value) return
   try {
-    await navigator.clipboard.writeText(entry.token)
+    await navigator.clipboard.writeText(value)
     toast(t('toast.tokenCopied'), 'ok')
   } catch {
     toast(t('toast.copyFailed'), 'err')
@@ -773,7 +831,7 @@ async function revokeDeviceKey(entry) {
   if (!entry || !confirm(t('deviceKeys.revokeConfirm'))) return
   const out = await deviceKeyMutation('revoke', { id: entry.id })
   if (!out) return
-  if (qrToken === entry.token) clearAdminQr()
+  if (qrDevice?.id === entry.id) clearAdminQr()
   toast(t('deviceKeys.revoked'), 'ok')
   await loadState()
 }
@@ -782,7 +840,7 @@ function enter() {
   const val = $('token-input').value.trim()
   if (!val) return
   token = val
-  store.set('dshAdminToken', val)
+  $('token-input').value = ''
   history.replaceState(null, '', location.pathname)
   showMain()
   loadState()
@@ -795,6 +853,7 @@ function showMain() {
 }
 
 function logout() {
+  if (!pluginMode && window.DshWebSession) return window.DshWebSession.logout()
   lanRevision++; lanBusy = false; lanCode = ''; lanExpiry = 0
   $('lan-pairing-code').textContent = ''; $('lan-pairing-code').hidden = true
   token = ''
@@ -818,16 +877,24 @@ $('token-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') ent
 $('btn-logout').addEventListener('click', logout)
 $('device-key-enabled').addEventListener('change', (event) => setDeviceKeyMode(event.target.checked))
 $('btn-device-key-add').addEventListener('click', createDeviceKey)
-$('device-key-rows').addEventListener('click', event => {
+$('btn-page-packages')?.addEventListener('click', () =>
+  window.DshExtensionGrants.openPackages(lanText,extensionOwnerRequest))
+$('device-key-rows').addEventListener('click', async event => {
   const button = event.target.closest('button')
   if (!button) return
-  for (const [name,handler] of [['note',editDeviceKeyNote],['qr',showDeviceKeyQr],['rotate',rotateDeviceKey],['copy',copyDeviceKey],['revoke',revokeDeviceKey],['access',toggleDeviceKeyAccess]]) {
+  for (const [name,handler] of [['note',editDeviceKeyNote],['qr',showDeviceKeyQr],['rotate',rotateDeviceKey],['copy',copyDeviceKey],['revoke',revokeDeviceKey],['access',toggleDeviceKeyAccess],['grants',openExtensionGrants]]) {
     const id=button.dataset['deviceKey'+name[0].toUpperCase()+name.slice(1)]
     if (id) { handler(lastState?.deviceKeys?.entries?.find(entry=>entry.id===id)); return }
   }
   const id=button.dataset.deviceKeyShow
   if(id) {
-    if(revealedDeviceKeys.has(id))revealedDeviceKeys.delete(id);else revealedDeviceKeys.add(id)
+    if (revealedDeviceKeys.has(id)) revealedDeviceKeys.delete(id)
+    else {
+      const entry = lastState?.deviceKeys?.entries?.find(k => k.id === id)
+      if (!entry) return
+      const value = await readCredential(id)
+      if (value) revealedDeviceKeys.set(id,{token:value,updatedAt:entry.updatedAt})
+    }
     if(lastState)renderDeviceKeys(lastState,lastState.mode==='gateway')
   }
 })
@@ -870,44 +937,49 @@ $('doctor-steps').addEventListener('click', (event) => {
   if (action === 'firewall') return doctorCopy(firewallCommand(lastState), 'doctor.commandCopied')
   if (action === 'qr') {
     window.DshConsole?.select('devices')
-    const firstKey = lastState.deviceKeys?.enabled && lastState.deviceKeys.entries?.[0]
+    const firstKey = lastState.deviceKeys?.enabled && lastState.deviceKeys.entries?.find(k => !k.expiresAt || k.expiresAt > Date.now())
     if (firstKey) showDeviceKeyQr(firstKey)
     else if (lastState.deviceKeys?.enabled) setup?.show(2)
     else {
-      setup?.conceal?.()
-      qrToken = ''
-      qrLabel = ''
-      qrShown = true
-      renderQr(lastState)
+      if (!qrShown) $('btn-qr').click()
       $('pair-box').scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
     }
   }
 })
+$('btn-reveal').addEventListener('click', async () => {
+  shownToken = shownToken ? '' : await readCredential()
+  if (lastState) renderSharedCredential(lastState)
+})
 $('btn-copy').addEventListener('click', async () => {
+  const value = await readCredential()
+  if (!value) return
   try {
-    await navigator.clipboard.writeText(shownToken || token)
+    await navigator.clipboard.writeText(value)
     toast(t('toast.tokenCopied'), 'ok')
   } catch {
     toast(t('toast.copyFailed'), 'err')
   }
 })
 
-$('btn-qr').addEventListener('click', () => {
+$('btn-qr').addEventListener('click', async () => {
   if (qrShown) return clearAdminQr()
+  const value = await readCredential()
+  if (!value) return
   setup?.conceal?.()
+  qrToken = value
   qrShown = true
   renderQr(lastState || { mode: '', token: shownToken })
 })
 
 $('btn-host-ip-add').addEventListener('click', addManualHostIP)
 
-/* 右上角「网关」徽章: 新标签页打开独立网关管理面板(带 token 免登录) */
+/* 右上角「网关」徽章: 新标签页打开独立网关管理面板，凭据不进 URL */
 $('conn-badge').addEventListener('click', () => {
   const st = lastState
   if (!st || st.mode !== 'gateway') { toast(t('toast.gatewayDown'), 'err'); return }
   const host = location.protocol === 'dsh-app:' ? '127.0.0.1' : location.hostname || '127.0.0.1'
   const port = st.port || 8787
-  const url = `http://${host}:${port}/admin?token=${encodeURIComponent(shownToken || token)}`
+  const url = pluginMode ? `http://${host}:${port}/admin` : location.origin + '/admin'
   try {
     window.open(url, '_blank', 'noopener')
   } catch {
@@ -925,7 +997,7 @@ $('btn-rotate').addEventListener('click', async () => {
     const out = await res.json().catch(() => ({}))
     if (out.ok && out.token) {
       token = out.token
-      store.set('dshAdminToken', out.token)
+      if (window.DshWebSession) return window.DshWebSession.logout()
       toast(t('toast.rotated'), 'ok')
       setTimeout(loadState, 300)
     } else {
@@ -1104,7 +1176,7 @@ if (pluginMode) {
   $('btn-close-drawer').classList.remove('hidden')
   start(false)
 } else if (token) {
-  $('token-input').value = token
+  $('token-input').value = ''
   start(false)
 } else {
   $('main-view').classList.add('hidden')

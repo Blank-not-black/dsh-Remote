@@ -454,7 +454,7 @@
       const started = nowMs()
       const valid = () => this.sample === sample && sample.controller === controller && connection.valid() && !controller.signal.aborted
       const read = (probe, timeout) => readWithDeadline(async signal => {
-        const response = await root.fetch(this.options.healthUrl(connection, probe), { signal, cache: 'no-store', redirect: 'error' })
+        const response = await root.fetch(this.options.healthUrl(connection, probe), { signal, headers:this.options.headers?.(connection), cache: 'no-store', redirect: 'error' })
         if (!response.ok) return { code: 'GATEWAY_HTTP_' + response.status, httpStatus: response.status }
         let health
         try { health = await response.json() } catch { return { code: 'GATEWAY_RESPONSE_INVALID' } }
@@ -608,7 +608,7 @@
         this.options.auth(connection, 200)
       } catch (error) {
         if (!valid()) return
-        if (error.unsupported) ticket = ''
+        if (error.unsupported && !root.DshWebSession) ticket = ''
         else {
           channel.attempt = null
           if (error.status === 401 || error.status === 426) this.options.auth(connection, error.status)
@@ -918,7 +918,31 @@
     if(streamTitle)streamTitle.textContent=english?'No streaming on weak networks':'弱网时关闭流式输出'
     if(streamDetail)streamDetail.textContent=english?'Show only finished messages and tool results on weak networks; live thinking and calls that have not returned stay hidden.':'弱网下只显示已完成的消息和工具结果，隐藏流式思考和尚未返回的工具调用；标准网络不受影响。'
   }
-  const api={profile,setMode,PollLoop,replayPollPage,ConnectionMonitor,RealtimeStreams,CHECK_INTERVAL_MS,connectionLabel,linkLabel,checkEventPoll,shareRead,readWithDeadline,probeGateway,pairingAddresses,guardPairedRequests,refreshPairedHost,firstPairedRoute,privateIPv4,observeLatency,resetLatency,preferences,streamTrimmed}
+  // Native downloads use their own header bridge. Browser URLs never carry a long-term key.
+  async function downloadHref(url, token, valid) {
+    if (!token) return url.href
+    if (root.DshWebSession?.handle === token) {
+      if (url.origin !== root.location.origin) throw Error('下载地址与网关不匹配')
+      // HTTP LAN pages may not send Fetch Metadata. Use the browser's streaming
+      // download path with a short-lived grant bound to this browser session.
+      if (root.isSecureContext) return url.href
+      const grant = await root.fetch('/auth/download', {method:'POST', redirect:'error', cache:'no-store',
+        headers:{authorization:'Bearer '+token,'content-type':'application/json'},
+        body:JSON.stringify({target:url.pathname + url.search})})
+      if (!grant.ok) throw Error('HTTP ' + grant.status)
+      const link = new URL((await grant.json()).href, url)
+      if (!valid() || link.origin !== url.origin || link.pathname !== url.pathname) throw Error('连接已切换')
+      return link.href
+    }
+    const response = await root.fetch(url, { headers: { authorization: 'Bearer ' + token }, redirect: 'error' })
+    if (!response.ok) throw Error('HTTP ' + response.status)
+    const blob = await response.blob()
+    if (!valid()) throw Error('连接已切换')
+    const href = URL.createObjectURL(blob)
+    setTimeout(() => URL.revokeObjectURL(href), 60000)?.unref?.()
+    return href
+  }
+  const api={downloadHref,profile,setMode,PollLoop,replayPollPage,ConnectionMonitor,RealtimeStreams,CHECK_INTERVAL_MS,connectionLabel,linkLabel,checkEventPoll,shareRead,readWithDeadline,probeGateway,pairingAddresses,guardPairedRequests,refreshPairedHost,firstPairedRoute,privateIPv4,observeLatency,resetLatency,preferences,streamTrimmed}
   if(typeof module!=='undefined'&&module.exports)module.exports=api
   else{root.DshNetwork=api;root.document.addEventListener('DOMContentLoaded',()=>{preferences();new MutationObserver(preferences).observe(root.document.documentElement,{attributes:true,attributeFilter:['lang']})})}
 })(typeof window==='undefined'?globalThis:window)

@@ -26,7 +26,8 @@
       const encode = input => new TextEncoder().encode(input)
       const [legacyScope, deviceScope] = await Promise.all([
         hash(encode(config.url('/api/file-inbox') + '\0' + connection.token)),
-        hash(encode('file-inbox-device\0' + connection.token)),
+        root.DshWebSession?.handle === connection.token && root.DshWebSession.inboxScope ||
+          hash(encode('file-inbox-device\0' + connection.token)),
       ])
       if (generation !== epoch || !connection.valid()) throw Error('connection-changed')
       if (current?.valid()) return current

@@ -1,0 +1,19 @@
+{
+  "meta": {"id":"main","title":"电脑速览","entry":"plugins"},
+  "state": {"remote":{}},
+  "body": {
+    "type":"Column",
+    "style":{"padding":16,"gap":14},
+    "children":[
+      {"type":"Card","children":[
+        {"type":"Stat","label":"处理器","value":"{{remote.cpu}}%"},
+        {"type":"Progress","value":{"bind":"remote.cpu"}}
+      ]},
+      {"type":"Card","children":[
+        {"type":"Stat","label":"内存","value":"{{remote.memory}}%"},
+        {"type":"Progress","value":{"bind":"remote.memory"}}
+      ]},
+      {"type":"Text","text":"开机 {{remote.uptime}} 秒 · 每 3 秒更新"}
+    ]
+  }
+}

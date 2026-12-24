@@ -10,9 +10,11 @@ const DIRECT_POLL_FEEDBACK_URL = 'https://vm-0-2-ubuntu.tail1f6fc4.ts.net/submit
 
 /* ---------------- 状态 ---------------- */
 const LS = {
-  get(k, d) { try { return localStorage.getItem(k) ?? d } catch { return d } },
-  set(k, v) { try { localStorage.setItem(k, v); return true } catch(error) { try { globalThis.DshDiagnostics?.storageFailure(k,error) } catch {} return false } },
-  del(k) { try { localStorage.removeItem(k) } catch {} }
+  // Browser sessions must never inherit another user's saved hosts or keys.
+  transient(k) { return globalThis.DshWebSession && ['token','server','servers','servers-v2','activeServer'].includes(k) },
+  get(k, d) { if (this.transient(k)) return d; try { return localStorage.getItem(k) ?? d } catch { return d } },
+  set(k, v) { if (this.transient(k)) return true; if (globalThis.DshWebSession && String(v).includes(globalThis.DshWebSession.handle)) return false; try { localStorage.setItem(k, v); return true } catch(error) { try { globalThis.DshDiagnostics?.storageFailure(k,error) } catch {} return false } },
+  del(k) { if (this.transient(k)) return; try { localStorage.removeItem(k) } catch {} }
 }
 const CLIENT_ID = (() => {
   try {
@@ -1015,6 +1017,7 @@ function dshReachable() {
 }
 
 async function selectFastestServer({ silent = false, reconnect = true, pairedUrls } = {}) {
+  if (silent && globalThis.DshWebSession?.handle === state.token && state.token) return
   const request = selectFastestServer.request = (selectFastestServer.request || 0) + 1
   const connection = captureConnection(), group = state.activeGroup
   const policy = JSON.stringify([state.autoSelect[group], state.groupActive[group], state.servers])
@@ -3310,7 +3313,7 @@ function bindNativeBack() {
         else showView('view-home')
         return
       }
-      if (!$('view-plugins').classList.contains('hidden')) { showView('view-settings'); return }
+      if (!$('view-plugins').classList.contains('hidden')) { if (!window.DshExtensions?.back?.()) showView('view-settings'); return }
       if (document.body.classList.contains('in-session')) { void closeSession(); return } // 会话页 → 回主页
       if (!$('view-files').classList.contains('hidden')) {           // 文件页 → 上级目录 → 主页
         if (state.fs.path && state.fs.initial && state.fs.path !== state.fs.initial) { fsUp(); return }
@@ -4193,9 +4196,6 @@ function sessionLogExportUrl(sessionId, includeToken = false) {
   const url = new URL(apiUrl('/api/session.export'), location.href)
   url.searchParams.set('sessionId', sessionId)
   url.searchParams.set('includeDescendants', 'true')
-  // 网关下载由浏览器/DownloadManager 发起，无法附加 Bearer 头时才使用短期既有 token
-  // 查询参数兼容通道；同源 DSH 插件页仍只使用它自己的登录 Cookie。
-  if (includeToken && state.token) url.searchParams.set('token', state.token)
   return url
 }
 
@@ -4226,7 +4226,7 @@ async function downloadSessionExport(sessionId) {
     }
     // 浏览器下载目的地由浏览器自身的下载设置决定；同源插件页无需暴露网关 token。
     const anchor = document.createElement('a')
-    anchor.href = url.href
+    anchor.href = await window.DshNetwork.downloadHref(url, connection.token, connection.valid)
     anchor.download = filename
     document.body.appendChild(anchor)
     anchor.click()
@@ -6251,8 +6251,7 @@ async function saveChatImage(ref) {
     }
     const anchor = document.createElement('a')
     const target = new URL(url, location.href)
-    target.searchParams.set('token', state.token)
-    anchor.href = target.href
+    anchor.href = await window.DshNetwork.downloadHref(target, connection.token, connection.valid)
     anchor.download = name
     anchor.referrerPolicy = 'no-referrer'
     document.body.appendChild(anchor)
@@ -6392,11 +6391,10 @@ async function downloadFsPath(p, name) {
     toast(t('fs.downloadUnsupported'), 'err')
     return
   }
-  // 浏览器控制台: <a download> + ?token= 兜底(主通道仍是 Bearer 头)
+  const connection = captureConnection()
   const a = document.createElement('a')
   const u = new URL(url)
-  u.searchParams.set('token', state.token)
-  a.href = u.href
+  try { a.href = await window.DshNetwork.downloadHref(u, connection.token, connection.valid) } catch { return toast(t('send.failed'), 'err') }
   a.download = name
   document.body.appendChild(a)
   a.click()
@@ -8959,6 +8957,30 @@ function applyPairUrl(url, options = {}) {
   try {
     const u = new URL(String(url).trim())
     if (u.protocol !== 'dshremote:' || u.hostname !== 'pair') return false
+    if (u.searchParams.has('secure')) {
+      const bridge = window.NativeE2ee
+      if (!bridge?.supported?.() || !window.DshE2eeTransport?.resolve || window.DSH_REMOTE_E2EE_DISABLED ||
+          Array.from(u.searchParams).length !== 1 || u.href.length > 3000) return false
+      const [origin, der, fingerprint, routeToken, deviceId, deviceSecret, expiresAt] = JSON.parse(u.searchParams.get('secure'))
+      const target = new URL(origin)
+      if (target.origin !== origin || target.protocol !== 'https:' || target.port ||
+          !/^[a-z0-9.-]+\.[a-z]{2,63}$/.test(target.hostname) || !/^[A-Za-z0-9+/=]{100,1500}$/.test(der) ||
+          !/^[0-9a-f]{64}$/.test(fingerprint) || !/^[a-f0-9]{32}$/.test(deviceId) ||
+          !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return false
+      const old = JSON.parse(bridge.info(origin))
+      if (old.fingerprint && old.fingerprint !== fingerprint) return false
+      if (!window.confirm('配对电脑并启用端到端加密？仅扫描自己电脑上的二维码。\n' + origin + '\n主机指纹 ' + fingerprint)) return false
+      const pairing = { protocol: 'dsh-remote-native-tls13-v2', hostname: 'dsh-remote-e2ee.local',
+        relayUrl: origin + '/dsh/v1/encrypted', routeToken, deviceId, deviceSecret, expiresAt, fingerprint,
+        certificate: '-----BEGIN CERTIFICATE-----\n' + der + '\n-----END CERTIFICATE-----' }
+      const saved = JSON.parse(bridge.configure(JSON.stringify(pairing), old.fingerprint || ''))
+      if (saved?.origin !== origin || saved.fingerprint !== fingerprint ||
+          !window.DshE2eeTransport.resolve(origin + '/health').startsWith('http://127.0.0.1:')) return false
+      // Only a non-secret placeholder enters the regular address book. The
+      // device proof is added by the native proxy inside pinned TLS.
+      u.search = new URLSearchParams({ server: origin, token: 'tunnel-' + fingerprint }).toString()
+      options = {}
+    }
     const tok = (u.searchParams.get('token') || '').trim()
     const servers = [...new Set(u.searchParams.getAll('server')
       .map(value => value.trim().replace(/\/+$/, ''))
@@ -9407,23 +9429,15 @@ function disableE2eeState() {
 }
 
 function initToken() {
-  const urlToken = new URLSearchParams(location.search).get('token')
-  if (urlToken) {
-    state.token = urlToken
-    LS.set('token', urlToken)
-    history.replaceState(null, '', location.pathname) // URL 里不留下 token
+  const web = window.DshWebSession
+  state.token = web?.handle || LS.get('token', '')
+  if (!web) loadServers()
+  if (web) {
+    state.server = ''
+    state.token = web.handle
+    doctorSessionHandoff = false
   } else {
-    state.token = LS.get('token', '')
-  }
-  loadServers()
-  doctorSessionHandoff = window.DshDoctorEntry?.restoreSessionConnection?.({state,newId:newServerId,persist:()=>{LS.set('token',state.token);saveServers()}}) === true
-  if (urlToken) {
-    state.token = normalizedServerToken(urlToken)
-    LS.set('token', state.token)
-    const currentId = state.groupActive[state.activeGroup]
-    const current = state.servers.find(s => s.id === currentId) || state.servers.find(s => s.url === state.server)
-    if (current) current.token = state.token
-    saveServers()
+    doctorSessionHandoff = window.DshDoctorEntry?.restoreSessionConnection?.({state,newId:newServerId,persist:()=>{LS.set('token',state.token);saveServers()}}) === true
   }
   if (globalThis.DSH_REMOTE_E2EE_DISABLED === true) disableE2eeState()
   $('token-desc').textContent = state.token ? t('token.savedLocal') : t('token.notSet')
@@ -10123,7 +10137,13 @@ function bindUi() {
   $('btn-scan-gallery').addEventListener('click', () => scanPair('PHOTOS'))
   $('scan-live-cancel')?.addEventListener('click', () => closeLiveScan(''))
   $('modal-scan-live')?.addEventListener('click', e => { if (e.target === $('modal-scan-live')) closeLiveScan('') })
+  if (window.DshWebSession) {
+    $('btn-change-token').removeAttribute('data-i18n')
+    $('btn-change-token').textContent = '退出登录'
+    $('token-desc').textContent = '浏览器会话'
+  }
   $('btn-change-token').addEventListener('click', () => {
+    if (window.DshWebSession) return window.DshWebSession.logout()
     const input = prompt(t('token.prompt'), state.token)
     if (input && setCurrentAccessToken(input)) { $('token-desc').textContent = t('token.saved'); toast(t('token.savedReconnect'), 'ok'); openStreams(); refreshAll(); syncBgConfig() }
   })
@@ -10425,7 +10445,7 @@ function mountWorkflow() {
       pending: state.approvals.length + state.questions.length, busy: composerIsBusy(), sending: composerSending }),
     settings: name => { showView('view-settings'); showSettingsPage(name) },
     cloudRelayReady: () => pendingNavigationReady,
-    plugins: () => showView('view-plugins'), models: loadSessionModels, send: sendMessage,
+    plugins: route => showView('view-plugins', route), models: loadSessionModels, send: sendMessage,
     feedback: openFeedbackModal,
     doctor: openDoctor,
     browse: () => { closeNewSessionModal(); showView('view-files') },
@@ -10573,6 +10593,8 @@ async function clearWorkflowData(kind) {
 }
 
 function openPluginPage(route = 'manage') {
+  const english = window.I18N?.lang === 'en'
+  $('view-plugins').setAttribute?.('aria-label', route === 'pages' ? (english ? 'Custom pages' : '自定义页面') : (english ? 'Manage plugins' : '插件管理'))
   const connection = captureConnection()
   if (!connection.token) {
     $('plugin-page').textContent = '请先在设置中连接 DSH 主机。'

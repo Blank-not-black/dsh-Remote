@@ -154,3 +154,25 @@ test('task board is an optional installed-plugin view with retained manager navi
   assert.equal(h.calls.at(-1)[0],'tasks')
   h.find('← 返回插件列表').click();await tick();assert.equal(h.calls.at(-1)[0],'resume');h.api.close()
 })
+
+test('management and page library use independent routes, including back from an adapted view',async()=>{
+ const h=fixture()
+ let lists=0
+ h.modules.DshRemoteExtensions={async listExtensions(){lists++;return {state:'ok',extensions:[]}}}
+ h.api.mount(h.config,h.target,'manage');await tick()
+ assert.equal(lists,0)
+ assert.equal(h.target.all().some(el=>el.className==='ext-pages'),false)
+ h.api.mount(h.config,h.target,'pages');await tick()
+ assert.equal(lists,1)
+ assert.equal(h.calls.filter(c=>c[0]==='manage').length,1)
+ const open=h.target.all().find(el=>el.className==='ext-adapted-link')
+ assert.equal(open.children[0].textContent,'技能中心')
+ open.click();await tick()
+ assert.equal(h.calls.at(-1)[0],'skills')
+ assert.equal(h.api.back(),true);await tick()
+ assert.equal(h.api.back(),false)
+ h.find('刷新列表').click();await tick()
+ assert.equal(lists,2)
+ assert.equal(h.calls.filter(c=>c[0]==='manage').length,1)
+ h.api.close()
+})

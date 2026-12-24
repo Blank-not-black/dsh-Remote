@@ -67,6 +67,23 @@ test('desktop phone settings keep uncommon actions one level down and diagnostic
     button.props.onClick()
   }
   assert.match(text(pane()), /重连中/)
+  assert.doesNotMatch(text(pane()), /Cloudflare/)
+  view.data.local = true
+  view.data.cloudflare = { phase: 'off' }
+  click('Cloudflare 隧道')
+  click('已有域名')
+  assert.match(text(pane()), /127\.0\.0\.1:18787/)
+  assert.match(text(pane()), /仅允许端到端加密/)
+  assert.match(text(pane()), /开启本机入口/)
+  click('免账号临时隧道')
+  assert.match(text(pane()), /开启临时隧道/)
+  assert.match(text(pane()), /不提供端到端加密/)
+  view.data.cloudflare = { phase: 'registered', url: 'https://test-only.trycloudflare.com' }
+  assert.match(text(pane()), /等待手机连接/)
+  assert.match(text(pane()), /关闭临时隧道/)
+  view.data.cloudflare.reached = true
+  assert.match(text(pane()), /手机已通过验证/)
+  click('返回')
   assert.doesNotMatch(text(pane()), /浏览器打开|重置主机身份|轮换共享令牌|限时配对/)
   view.data.relay.phase = 'authorization-inactive'
   assert.match(text(pane()), /授权已失效/)

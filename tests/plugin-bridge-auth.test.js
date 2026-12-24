@@ -39,7 +39,9 @@ test('device keys cannot read credentials or mutate admin state through the real
   assert.ok(device)
   await request('/admin/api/device-keys/mode', master, { enabled: true })
   const state = await (await request('/remote/admin/api/state')).json()
-  assert.equal(state.token, master, 'master can still manage the host when device-key mode is on')
+  assert.equal(state.mode, 'gateway')
+  assert.ok(!JSON.stringify(state).includes(master) && !JSON.stringify(state).includes(device))
+  assert.equal((await request('/remote/admin/api/credential',device,{confirm:true,id:''})).status,401)
   for (const route of ['/admin/api/state', '/remote/admin/api/state', '/remote/admin/api/config', '/remote/admin/api/device-keys/create', '/remote/admin/api/token/rotate', '/remote/admin/api/gateway', '/remote/admin%2fapi/state', '/remote/%61dmin/api/state']) {
     const res = await request(route, device, route.endsWith('create') || route.endsWith('rotate') || route.endsWith('gateway') ? { action: 'stop' } : undefined)
     assert.equal(res.status, 401, route)

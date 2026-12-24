@@ -36,6 +36,8 @@ test('doctor prompt is explicitly read-only, bounded, and asks for an issue-read
   const prompt = doctorPrompt()
   assert.match(prompt, /^\/dsh-remote-doctor\n/)
   assert.match(prompt, /只读边界/)
+  assert.match(prompt, /禁止在诊断中自动映射端口.*跳过证书校验.*私钥/)
+  assert.match(doctorPrompt({lang:'en'}),/Never automatically forward ports.*skip certificate checks.*private keys/)
   assert.match(prompt, /不提交反馈、不创建 Issue/)
   assert.match(prompt, /最多看最后约 120 行/)
   assert.match(prompt, /反馈草稿/)

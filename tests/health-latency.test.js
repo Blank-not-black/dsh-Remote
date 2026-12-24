@@ -32,7 +32,7 @@ test('Health and admin stay fast during slow upstream/Desktop checks; probes coa
  t.diagnostic('Warm /health response milliseconds: '+timings.join(', '))
  const source=fs.readFileSync(path.join(root,'public/desktop/desktop.js'),'utf8');let download
  const c=vm.createContext({URL,AbortSignal,LONG_RUNNING_SLASH_COMMAND_TIMEOUT_MS:10000,state:{server:'',token},location:{href:base+'/desktop/',pathname:'/desktop/'},
-  captureConnection:()=>({valid:()=>true}),apiUrl:p=>p,clientIdHeaders:()=>({}),sessionLogFilename:()=> 'session.zip',fetch,toast(){},t:x=>x,console,
+  window:{DshNetwork:require('../public/network.js')},captureConnection:()=>({token,valid:()=>true}),apiUrl:p=>p,clientIdHeaders:()=>({}),sessionLogFilename:()=> 'session.zip',fetch,toast(){},t:x=>x,console,
   document:{body:{appendChild(){}},createElement:()=>({click(){download=fetch(this.href)},remove(){}})}})
  vm.runInContext(source.slice(source.indexOf('async function downloadSessionExport('),source.indexOf('async function runSlashCommand(')),c)
  await c.downloadSessionExport('fixture-session');assert.ok(download);const response=await download;assert.equal(response.status,200);await response.text()

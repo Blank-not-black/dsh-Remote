@@ -1,0 +1,15 @@
+{
+  "name": "normal",
+  "title": "正常数据（合成）",
+  "description": "虚构主机的一次正常采样：CPU 37%、内存 61%。数字与时间均为合成值，不对应任何真实主机。",
+  "revision": 4,
+  "state": {
+    "remote": {
+      "view": { "data": true, "empty": false, "loading": false, "error": false, "denied": false },
+      "metrics": { "cpu": 37, "memory": 61 },
+      "sampledAt": "2026-12-24T09:15:00+08:00",
+      "stale": false
+    },
+    "local": { "details": false }
+  }
+}

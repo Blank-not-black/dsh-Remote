@@ -50,7 +50,7 @@ test('installed DSH: isolated Web boot and Remote RPC compatibility', { skip: !p
     for (const child of children.reverse()) {
       if (child.exitCode === null && child.signalCode === null) { const closed = once(child, 'exit'); child.kill(); await closed }
     }
-    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await fs.promises.rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   })
   const pluginPatch = path.join(home, 'remote.patch.yml')
   const liveQueueSessionId = crypto.randomUUID()
@@ -67,11 +67,18 @@ test('installed DSH: isolated Web boot and Remote RPC compatibility', { skip: !p
   const authFixture = path.join(home, 'remote-auth-fixture.mjs')
   fs.writeFileSync(authFixture, `
 import { refreshDshUpstreamCookie } from ${JSON.stringify(pathToFileURL(plugins[0].name).href)}
+import { register } from ${JSON.stringify(pathToFileURL(path.join(__dirname, '../examples/remote-extensions/host-monitor/remote/actions.js')).href)}
 export const inject = ['connection', 'webServer']
 export function apply(ctx) {
+  let monitor
+  ctx.effect(() => () => monitor?.dispose())
   ctx.effect(() => ctx.connection.fetch.register({
     path: '/api/remote-compat-auth', methods: ['POST'], requestBody: 'buffered',
-    async fetch() { return Response.json({ ok: await refreshDshUpstreamCookie(ctx) }) },
+    async fetch() {
+      // Host is fully booted, including the Remote SDK bridge.
+      monitor ??= register()
+      return Response.json({ ok: await refreshDshUpstreamCookie(ctx) })
+    },
   }))
 }
 `)
@@ -129,7 +136,7 @@ export async function apply(ctx) {
   if (${releasedAtLeast([0, 3, 0])}) {
     const cua = await createSession('compat-cua', { cwd: ${JSON.stringify(home)} })
     cua.append('turn/start', { turn: 0 })
-    cua.append('tool/call', { turn: 0, step: 0, name: 'cua_run_code', callId: 'fixture-cua', arguments: { description: 'Fixture window' } })
+    cua.append('tool/call', { turn: 0, step: 0, name: 'cua_run_code', callId: 'fixture-cua', arguments: JSON.stringify({ description: 'Fixture window' }) })
     cua.append('tool/result', { turn: 0, step: 0, message: {
       id: 'cua-image', role: 'tool', source: { kind: 'tool', callId: 'fixture-cua' },
       toolCallId: 'fixture-cua', content: [{ type: 'image', attachment }], isError: false,
@@ -225,6 +232,13 @@ export async function apply(ctx) {
   const startupPatch = [{ insert: plugins }]
   if (testCombinedFeatures) startupPatch.push({ id: 'session-query-sqlite', config: { path: ':memory:', openAt: 'first-search' } })
   fs.writeFileSync(pluginPatch, JSON.stringify(startupPatch))
+  const reserve = net.createServer()
+  reserve.listen(0, '127.0.0.1')
+  await once(reserve, 'listening')
+  const port = reserve.address().port
+  await new Promise(resolve => reserve.close(resolve))
+  const base = `http://127.0.0.1:${port}`
+  env.DSH_REMOTE_GATEWAY = base
   const dsh = spawn(process.execPath, [path.join(process.env.DSH_TEST_CLI_ROOT, 'lib/bin.js'), '--profile', 'web', '--patch', pluginPatch, '--host', '127.0.0.1', '--port', '0', '--no-open'], { cwd: home, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
   children.push(dsh)
   let logs = ''
@@ -263,7 +277,7 @@ export async function apply(ctx) {
     assert.equal((await settings({ ...phoneHeaders, cookie, origin: 'https://untrusted.invalid' })).status, 403)
     assert.equal((await settings({ ...phoneHeaders, cookie })).status, 400)
   }
-  for (const asset of ['genui.js', 'genui.css', 'md.js', 'subagents.js', 'subagents.css', 'turn-results.js', 'teams.js', 'announcement-forms.js', 'host-queue.js', 'host-schedule.js', 'host-state.css']) {
+  for (const asset of ['remote-extensions.js', 'remote-extensions.css', 'genui.js', 'genui.css', 'md.js', 'subagents.js', 'subagents.css', 'turn-results.js', 'teams.js', 'announcement-forms.js', 'host-queue.js', 'host-schedule.js', 'host-state.css']) {
     const served = await fetch(new URL('/remote/' + asset, url), { headers: { cookie } })
     assert.equal(served.status, 200)
     assert.equal(await served.text(), fs.readFileSync(path.join(__dirname, '../public', asset), 'utf8'), 'DSH serves current ' + asset)
@@ -273,12 +287,6 @@ export async function apply(ctx) {
   assert.equal(exchanged.status, 200)
   assert.deepEqual(await exchanged.json(), { ok: true }, 'Remote obtains the Host cookie from its signed entry')
   assert.ok(fs.statSync(cookieFile).size > 0)
-  const reserve = net.createServer()
-  reserve.listen(0, '127.0.0.1')
-  await once(reserve, 'listening')
-  const port = reserve.address().port
-  await new Promise(resolve => reserve.close(resolve))
-  const base = `http://127.0.0.1:${port}`
   const gateway = spawn(process.execPath, [...(harmonyPush?.args ?? []), path.join(__dirname, '../gateway.js')], {
     cwd: home,
     env: { ...env, HOST: '127.0.0.1', PORT: String(port), TOKEN: env.DSH_REMOTE_TOKEN,
@@ -306,6 +314,55 @@ export async function apply(ctx) {
   }
   assert.equal((await fetch(base + '/remote/api/plugins/state')).status, 401)
   const remoteHeaders = { authorization: `Bearer ${env.DSH_REMOTE_TOKEN}`, 'content-type': 'application/json' }
+  await t.test('Remote UI SDK on installed Host: device grant, render, sample, revoke, close', async () => {
+    const extensionId = 'example.host-monitor:panel'
+    const grants = path.join(env.DSH_HOME, 'profiles', 'web', 'remote-extension-grants.json')
+    const admin = (action, body) => fetch(base + '/admin/api/device-keys/' + action, {
+      method:'POST', headers:remoteHeaders, body:JSON.stringify(body),
+    })
+    const created = await admin('create', { note:'SDK test', hostStateReadOnly:true })
+    assert.equal(created.status,201)
+    const {entry} = await created.json()
+    const headers = { ...remoteHeaders, authorization:'Bearer ' + entry.token }
+    const request = (route, body) => fetch(base + '/remote/api/extensions/' + route, {
+      headers, ...(body ? {method:'POST',body:JSON.stringify(body)} : {}),
+    })
+    assert.equal((await admin('mode',{enabled:true})).status,200)
+    try {
+      assert.equal((await request('render',{extensionId})).status,403)
+      const route = '/remote/admin/api/extension-grants'
+      const manage = async (data, origin = base, auth = remoteHeaders) => {
+        const res = await fetch(origin + route, {method:'POST',headers:{...auth,origin,'x-dsh-remote-client':'admin'},
+          body:JSON.stringify({deviceId:entry.id,...data})})
+        assert.equal(res.status,200)
+        return res.json()
+      }
+      const initial = await manage({action:'list'})
+      assert.deepEqual(initial.grants,[])
+      if (releasedAtLeast([0,2,3])) {
+        const direct = await manage({action:'list'}, new URL(url).origin, {cookie,'content-type':'application/json'})
+        assert.equal(direct.revision,initial.revision)
+      }
+      const saved = await manage({action:'save',revision:initial.revision,extensionId,
+        version:'0.1.0',context:{},methods:['sample'],resources:[]})
+      const listing = await (await request('list')).json()
+      assert.ok(listing.extensions.some(ext => ext.extensionId === extensionId))
+      const { page } = await (await request('render',{extensionId})).json()
+      assert.equal(page.revision,1)
+      const key = {extensionId,pageId:page.pageId}
+      const sample = await request('action',{...key,method:'sample',expectedRevision:1,requestId:'installed-sample'})
+      assert.equal((await sample.json()).status,'completed')
+      const other = await (await request('render',{extensionId})).json()
+      assert.equal((await request('close',{extensionId,pageId:other.page.pageId})).status,200)
+      await manage({action:'revoke',revision:saved.revision,rule:saved.grants[0].rule})
+      assert.equal((await request('render',key)).status,404, 'revocation closes the existing page')
+      assert.equal((await request('render',{extensionId})).status,403, 'opening another page is denied')
+      assert.equal((await request('close',key)).status,404, 'the invalidated handle is gone')
+    } finally {
+      fs.rmSync(grants,{force:true})
+      assert.equal((await admin('mode',{enabled:false})).status,200)
+    }
+  })
   const rawRpc = async (method, payload = {}) => {
     const res = await fetch(base + '/api/' + method, { method: 'POST', headers: remoteHeaders, body: JSON.stringify({ type: 'client-request', rpcId: 'smoke-' + method, method, payload }) })
     return res.json()

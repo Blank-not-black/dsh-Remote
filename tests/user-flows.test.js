@@ -312,13 +312,16 @@ test('用户文件流：列表、图片上传、下载内容/文件名、暂停�
 test('管理控制台的带斜杠入口可打开页面及其脚本和样式', async t => {
   const stack = await createRealisticStack()
   t.after(() => stack.stop())
+  const login = await fetch(stack.base + '/admin', {method:'POST', headers:{origin:stack.base,'content-type':'application/json'},body:JSON.stringify({token:stack.token})})
+  assert.equal(login.status,204)
+  const headers = {cookie:login.headers.get('set-cookie').split(';')[0]}
   for (const route of ['/admin', '/admin/', '/admin.html']) {
-    const response = await fetch(stack.base + route)
+    const response = await fetch(stack.base + route, {headers})
     assert.equal(response.status, 200, route)
     const html = await response.text()
     assert.match(html, /id="relay-settings"/)
     for (const asset of ['../admin.js', '../styles.css', '../relay-settings.js']) {
-      const resource = await fetch(new URL(asset, stack.base + route))
+      const resource = await fetch(new URL(asset, stack.base + route), {headers})
       assert.equal(resource.status, 200, route + ' -> ' + asset)
     }
   }

@@ -234,9 +234,16 @@
     second.append(actions)
     const downloadQr = node('div', '', 'setup-qr'); downloadQr.hidden = true; second.append(downloadQr, node('p', 'install'))
     const third = step('connect'), connection = node('p', 'waiting'); connection.setAttribute('role', 'status'); third.append(connection)
-    function startPairing() {
-      if (state?.deviceKeys?.enabled) options.deviceKey()
-      else showCode('pair')
+    let pairSecret = '', pairRequest = 0
+    async function startPairing() {
+      if (state?.deviceKeys?.enabled) return options.deviceKey()
+      if (!state?.token && options.readCredential) {
+        const request = ++pairRequest
+        const value = await options.readCredential()
+        if (!value || request !== pairRequest || !running() || state.deviceKeys?.enabled) return
+        pairSecret = value
+      }
+      showCode('pair')
     }
     const pair = button(third, 'pair', () => pairQr.hidden ? startPairing() : conceal(), true)
     const pairQr = node('div', '', 'setup-qr'); pairQr.hidden = true; third.append(pairQr, node('p', 'pairHint'))
@@ -280,14 +287,16 @@
     }
     function showCode(kind) {
       if (kind !== shownCode) {
+        const pending = kind === 'pair' ? pairSecret : ''
         conceal()
+        pairSecret = pending
         options.onShowCode?.()
       }
       const box = kind === 'download' ? downloadQr : kind === 'pair' ? pairQr : browserQr
       const urls = bases()
       if (!urls.length || (kind !== 'pair' && !urls.includes(select.value)) || (kind === 'download' && !packageReady)
-        || (kind === 'pair' && (!state?.token || state.deviceKeys?.enabled))) return conceal()
-      const url = kind === 'pair' ? pairingUrl(state.token, urls, state)
+        || (kind === 'pair' && (!(state?.token || pairSecret) || state.deviceKeys?.enabled))) return conceal()
+      const url = kind === 'pair' ? pairingUrl(state.token || pairSecret, urls, state)
         : select.value + (kind === 'download' ? '/dsh-remote.apk' : '/')
       const signature = lang() + '|' + url + '|' + !!state.deviceKeys?.enabled
       if (!box.hidden && codeSignature === signature) return
@@ -346,7 +355,7 @@
       select.hidden = addressLabel.hidden = !urls.length
       phoneDownload.disabled = !packageReady || !urls.length
       browser.disabled = !urls.length
-      quickPair.disabled = pair.disabled = !urls.length || !running() || (!state?.deviceKeys?.enabled && !state?.token)
+      quickPair.disabled = pair.disabled = !urls.length || !running() || (!state?.deviceKeys?.enabled && !state?.token && !options.readCredential)
       network.textContent = t(urls.length ? 'network' : /^(127\.|localhost$|\[?::1\]?$)/i.test(state?.host || '') && running() ? 'localOnly' : disabled.length ? 'noneEnabled' : 'noHost')
       if (shownCode) showCode(shownCode)
     }
@@ -374,6 +383,7 @@
     void checkPackage()
     download.addEventListener('click', () => { downloadRequested = true })
     function conceal() {
+      pairSecret = ''; pairRequest++
       shownCode = ''; codeSignature = ''
       fallback.hidden = true
       pair.textContent = t(state?.deviceKeys?.enabled ? 'key' : 'pair')

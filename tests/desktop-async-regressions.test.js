@@ -80,20 +80,21 @@ test('Desktop exports authenticate same-origin gateway downloads, preserve plugi
  for(const pathname of ['/desktop/','/remote/desktop/']){
   const h=fixture(),anchors=[];h.state.server='';h.c.location.pathname=pathname
   h.c.sessionLogFilename=()=> 'session.zip';h.c.fetch=async()=>({status:200,ok:true})
+  h.c.window.DshNetwork={downloadHref:async url=>url.href}
   h.c.document={body:{appendChild(){}},createElement:()=>({click(){anchors.push(this.href)},remove(){}})}
   vm.runInContext(cut(desktop,'async function downloadSessionExport(','async function runSlashCommand('),h.c)
   await h.c.downloadSessionExport('A');assert.equal(anchors.length,1)
-  assert.equal(new URL(anchors[0]).searchParams.has('token'),!pathname.startsWith('/remote/'))
+  assert.equal(new URL(anchors[0]).searchParams.has('token'),false)
   const job=deferred();h.c.fetch=()=>job.promise;const exporting=h.c.downloadSessionExport('A');h.state.token='other'
   job.resolve({status:200,ok:true});await exporting;assert.equal(anchors.length,1)
  }
 })
 test('Desktop gateway badge targets loopback instead of the protocol hostname',()=>{
  const source=read('public/admin.js');let handler,url
- const c=vm.createContext({$:()=>({addEventListener:(_,fn)=>{handler=fn}}),lastState:{mode:'gateway',port:8787},shownToken:'fixture',token:'',
+ const c=vm.createContext({$:()=>({addEventListener:(_,fn)=>{handler=fn}}),pluginMode:true,lastState:{mode:'gateway',port:8787},shownToken:'fixture',token:'',
   location:{protocol:'dsh-app:',hostname:'app'},window:{open:v=>{url=v}},t:x=>x,toast(){}})
  vm.runInContext(cut(source,"$('conn-badge').addEventListener", "\n$('") ,c);handler()
- assert.equal(new URL(url).hostname,'127.0.0.1')
+ assert.equal(new URL(url).hostname,'127.0.0.1');assert.equal(new URL(url).search,'')
 })
 test('Admin polls coalesce and an old token response cannot overwrite current state',async()=>{
  const source=read('public/admin.js'),jobs=[],rendered=[]

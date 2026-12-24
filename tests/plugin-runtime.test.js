@@ -286,7 +286,12 @@ test('插件运行时：真实挂载 /remote 并执行管理与命令链路', as
   assert.equal(stateRes.status, 200)
   const state = await stateRes.json()
   assert.equal(state.mode, 'plugin')
-  assert.equal(state.token, TOKEN)
+  assert.equal(state.token, undefined)
+  assert.equal(stateRes.headers.get('cache-control'),'no-store')
+  const credential = await fetch(base+'/remote/admin/api/credential', {method:'POST',
+    headers:{'x-dsh-remote-client':'admin','content-type':'application/json'},body:JSON.stringify({id:'',confirm:true})})
+  assert.equal(credential.headers.get('cache-control'),'no-store')
+  assert.equal((await credential.json()).token,TOKEN)
   assert.equal(state.host, '127.0.0.1')
   assert.equal(state.port, ctx.webServer.port)
   assert.equal(state.platform, process.platform)

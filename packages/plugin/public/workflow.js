@@ -9,7 +9,7 @@
   const label = (zh,en) => root.I18N?.lang === 'en' ? en : zh
   function element(tag,cls,text) { const el=document.createElement(tag);if(cls)el.className=cls;if(text)el.textContent=text;return el }
   function icon(name) {
-    const paths={host:'M3 4h18v12H3zM8 21h8m-4-5v5',plugins:'M9 3h6v6h6v6h-6v6H9v-6H3V9h6z',schedule:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v5l3 2',
+    const paths={pages:'M3 4h18v16H3zM3 9h18M10 9v11',host:'M3 4h18v12H3zM8 21h8m-4-5v5',plugins:'M9 3h6v6h6v6h-6v6H9v-6H3V9h6z',schedule:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v5l3 2',
       relay:'M6 18a4 4 0 1 1 .4-8A6 6 0 0 1 18 9a4.5 4.5 0 0 1-.5 9H6Z',
       receipts:'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6m-6 4h6',general:'M12 3v3m0 12v3M3 12h3m12 0h3M6 6l2 2m8 8 2 2M6 18l2-2M16 8l2-2M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
       model:'m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5',notify:'M6 9a6 6 0 0 1 12 0c0 7 3 7 3 8H3c0-1 3-1 3-8m4 12h4',about:'M12 11v6m0-10v.1M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0'}
@@ -205,7 +205,8 @@
   function setupMore() {
     const home=$('settings-home');if(!home)return
     const intro=element('header',config.desktop?'workflow-page-head':'mobile-page-head');const heading=element('h1');rename(heading,'更多','More');intro.append(heading);home.prepend(intro)
-    const plugins=button('主机插件','Host plugins',()=>config.plugins(),'workflow-setting-link')
+    const pages=button('自定义页面','Custom pages',()=>config.plugins('pages'),'workflow-setting-link')
+    const plugins=button('插件管理','Manage plugins',()=>config.plugins('manage'),'workflow-setting-link')
     const receipts=button('审批与操作回执','Approvals and receipts',showOperations,'workflow-setting-link')
     const main=home.querySelector('.settings-group,.ds-settings');main?.prepend(plugins);main?.append(receipts)
     const names={servers:['主机与连接','Hosts and connections'],'cloud-relay':['云中转','Cloud relay'],general:['外观与输入','Appearance and input'],model:['模型与提供方','Models and providers'],notify:['通知与后台','Notifications and background'],about:['关于与维护','About and maintenance']}
@@ -218,7 +219,7 @@
       rename(page?.querySelector('[data-settings-back] .setting-name,[data-settings-back] .ds-setting-name'),...nameset)
       if(row){const mark=element('span','workflow-setting-icon');mark.append(icon(key==='servers'?'host':key==='cloud-relay'?'relay':key));row.prepend(mark)}
     }
-    const workLinks = [[plugins, 'plugins'], [receipts, 'receipts']]
+    const workLinks = [[pages, 'pages'], [plugins, 'plugins'], [receipts, 'receipts']]
     const schedule = $('btn-host-schedule')
     if (schedule) workLinks.push([schedule, 'schedule'])
     for(const [target,name] of workLinks){const mark=element('span','workflow-setting-icon');mark.append(icon(name));target.prepend(mark)}

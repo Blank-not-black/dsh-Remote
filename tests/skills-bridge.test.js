@@ -28,6 +28,6 @@ test('skills: actual gateway and Remote bridge authorize device reads and reject
   const detail = await (await call('/remote/api/skills/read?id=' + listed.items[0].id, device)).json(); assert.match(detail.content, /Skill body/)
   assert.equal((await call('/remote/api/skills/read?path=C:/private', device)).status, 400)
   assert.equal((await call('/remote/api/skills/list', device, { action: 'delete' })).status, 405)
-  for (const file of ['skills.js', 'skills.css']) assert.equal((await fetch(base + '/' + file)).status, 200)
+  for (const file of ['skills.js', 'skills.css']) assert.equal((await call('/' + file, device)).status, 200)
   t.diagnostic(process.env.DSH_TEST_SKILL_EXPLORER_MODULE ? 'Published skill-explorer host module mounted; temporary skill files only.' : 'Contract fixture; run with DSH_TEST_SKILL_EXPLORER_MODULE for actual published plugin.')
 })

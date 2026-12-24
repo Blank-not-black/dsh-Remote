@@ -114,3 +114,18 @@
 .activity-reasoning-action:disabled { cursor:default; opacity:.6; }
 .activity-reasoning-state { color:var(--dsr-muted); font-size:12px; }
 .activity-reasoning[data-reasoning-translation="failed"] .activity-reasoning-state { color:var(--dsr-danger, #d9534f); }
+
+.ext-pages { max-width:1080px; margin:auto; min-width:0 }
+.ext-pages-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:0 0 20px }
+.ext-pages-heading h2 { margin:0; font-size:22px; letter-spacing:-.02em }
+.ext-adapted:not(:empty) { margin-bottom:24px }
+.ext-adapted h3, .ext-pages .re-catalog-title { font-size:15px; line-height:1.5; margin:0 }
+.ext-adapted-grid { display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr)); margin-top:12px }
+.ext-adapted-link { display:flex; align-items:center; justify-content:space-between; gap:8px; font:inherit; font-size:14px; color:inherit; padding:16px; border-radius:14px; border:1px solid var(--dsr-line); background:var(--dsr-panel); cursor:pointer }
+.ext-adapted-link span { color:var(--dsr-accent-strong); font-size:20px }
+.ext-adapted-link:disabled { cursor:default; opacity:.7 }
+.ext-adapted-link:disabled span { color:var(--dsr-muted); font-size:12px }
+.ext-adapted-link:not(:disabled):hover { border-color:var(--dsr-accent) }
+.ext-page-details { font-size:12px; margin:6px 0; color:var(--dsr-muted) }
+.ext-page-details summary { cursor:pointer; padding:6px 0; width:fit-content }
+.ext-page-details summary:focus-visible { outline:2px solid var(--dsr-accent) }

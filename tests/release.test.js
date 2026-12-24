@@ -120,6 +120,11 @@ test('RC dry run synchronizes versions while CI-only release preserves existing 
     assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'package.json'))).androidVersionCode, 6270)
     const invalid = spawnSync(process.execPath, ['scripts/release.mjs', '0.7.0-rc.0', '--dry-run'], { cwd: root, encoding: 'utf8', windowsHide: true })
     assert.notEqual(invalid.status, 0)
+    const compound = spawnSync(process.execPath, ['scripts/release.mjs','0.7.0-rc.1-dev.6','--dry-run','--no-build'], {cwd:root,encoding:'utf8',windowsHide:true})
+    assert.equal(compound.status,0,compound.stderr)
+    for (const name of ['package.json','packages/plugin/package.json','package-lock.json','public/version.json']) {
+      assert.equal(JSON.parse(fs.readFileSync(path.join(root,name))).version,'0.7.0-rc.1-dev.6')
+    }
     const exhausted = JSON.parse(fs.readFileSync(path.join(root, 'package.json')))
     exhausted.androidVersionCode = 2100000000
     write('package.json', exhausted)

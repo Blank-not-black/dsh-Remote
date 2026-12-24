@@ -317,7 +317,11 @@ test(`插件自启：${listenHost} 上游认证、HTTP 和 WS 使用回环地址
   fs.unlinkSync(tokenFile)
   const recovered = await (await fetch(`${dshBase}/remote/admin/api/state`)).json()
   assert.equal(recovered.mode, 'gateway')
-  assert.equal(recovered.token, TOKEN)
+  assert.equal(recovered.token, undefined)
+  assert.equal(recovered.credentialAvailable, true)
+  const credential = () => fetch(dshBase+'/remote/admin/api/credential',{method:'POST',
+    headers:{'x-dsh-remote-client':'admin','content-type':'application/json'},body:JSON.stringify({id:'',confirm:true})})
+  assert.equal((await (await credential()).json()).token,TOKEN)
   assert.equal(fs.readFileSync(tokenFile, 'utf8').trim(), TOKEN)
   assert.equal((await (await fetch(`${gatewayBase}/health`)).json()).pid, health.pid)
 
@@ -326,7 +330,9 @@ test(`插件自启：${listenHost} 上游认证、HTTP 和 WS 使用回环地址
   const mismatch = await (await fetch(`${dshBase}/remote/admin/api/state`)).json()
   assert.equal(mismatch.gatewayRunning, true)
   assert.match(mismatch.gatewayAuthError, /手动重启/)
-  assert.equal(mismatch.token, '')
+  assert.equal(mismatch.token, undefined)
+  assert.equal(mismatch.credentialAvailable,false)
+  assert.equal((await credential()).status,409)
   for (const action of ['start', 'stop']) {
     const out = await (await fetch(`${dshBase}/remote/admin/api/gateway`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action }),

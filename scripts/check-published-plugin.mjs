@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { stripVTControlCharacters } from 'node:util'
 
 export async function verifyMount(startup, installed, request = fetch) {
-  const expected = stripVTControlCharacters(installed).match(/\bdsh-remote-plugin@(\d+\.\d+\.\d+(?:-rc\.\d+)?)\b/)?.[1]
+  const expected = stripVTControlCharacters(installed).match(/\bdsh-remote-plugin@(\d+\.\d+\.\d+(?:-rc\.\d+(?:-dev\.\d+)?)?)(?![\w.-])/)?.[1]
   if (!expected) throw new Error('Cannot determine the plugin version installed by DSH')
   const url = new URL(startup)
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || url.username || url.password) {

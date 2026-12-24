@@ -366,10 +366,10 @@ test('创建设备时先等待旧轮询结束再读取密钥，离开设备页�
   for (const active of [true, false]) {
     let finish, reads = 0, codes = 0
     const ctx = vm.createContext({
-      token: 'fixture', deviceKeyBusy: false, prompt: () => 'phone', t: key => key, toast() {},
+      $:()=>({value:'7'}), token: 'fixture', deviceKeyBusy: false, prompt: () => 'phone', t: key => key, toast() {},
       window: { DshConsole: { current: () => active ? 'devices' : 'overview' } },
       stateLoadJob: { promise: new Promise(resolve => { finish = resolve }) },
-      deviceKeyMutation: async () => ({ entry: { token: 'device' } }),
+      deviceKeyMutation: async (action, args) => { assert.equal(args.days,7);return { entry: { token: 'device' } } },
       loadState: async () => { reads++ }, showDeviceKeyQr: () => { codes++ }
     })
     vm.runInContext(source, ctx)
