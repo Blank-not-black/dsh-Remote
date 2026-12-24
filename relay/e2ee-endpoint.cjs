@@ -21,8 +21,9 @@ class E2eeEndpoint {
       for (const socket of this.sockets) if (Date.now() >= this.expiresAt || socket.deviceId && !this.devices?.active(socket.deviceId)) socket.destroy()
     }, 1000); this.expiryTimer.unref()
     this.target = target
-    this.servers = [false, true].map(fileTraffic => {
-      const request = (req, res) => this.proxy(req, res, fileTraffic)
+    // Bind pacing to the authenticated work socket, never to a user header.
+    this.servers = [false, true, false, true].map((fileTraffic, index) => {
+      const request = (req, res) => this.proxy(req, res, fileTraffic, index >= 2)
       const secure = https.createServer({ cert: identity.certificate, key: identity.privateKey,
         minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3', handshakeTimeout: 10000,
         ALPNProtocols: ['http/1.1'] }, request)
@@ -37,13 +38,13 @@ class E2eeEndpoint {
     })
   }
   track(socket) { this.sockets.add(socket); socket.on('error', () => {}); socket.once('close', () => this.sockets.delete(socket)) }
-  accept(socket, fileTraffic = false) {
+  accept(socket, fileTraffic = false, paced = false) {
     if (Date.now() >= this.expiresAt || this.sockets.size >= 64) return socket.destroy()
-    this.track(socket); this.servers[Number(fileTraffic)].secure.emit('connection', socket); socket.resume()
+    this.track(socket); this.servers[Number(fileTraffic) + (paced ? 2 : 0)].secure.emit('connection', socket); socket.resume()
   }
-  acceptPlain(socket, fileTraffic = false) {
+  acceptPlain(socket, fileTraffic = false, paced = false) {
     if (Date.now() >= this.expiresAt || this.sockets.size >= 64) return socket.destroy()
-    this.track(socket); this.servers[Number(fileTraffic)].plain.emit('connection', socket); socket.resume()
+    this.track(socket); this.servers[Number(fileTraffic) + (paced ? 2 : 0)].plain.emit('connection', socket); socket.resume()
   }
   check(req, upgrade = false, fileTraffic = false) {
     if (!req.url.startsWith('/') || req.url.startsWith('//')) throw fault('INVALID_REQUEST_TARGET')
@@ -76,7 +77,7 @@ class E2eeEndpoint {
     request.setTimeout(120000, () => request.destroy())
     return request
   }
-  async proxy(req, res, fileTraffic) {
+  async proxy(req, res, fileTraffic, paced) {
     let request, counted = false, buffered = false, file = false, upload, download
     const release = () => {
       if (counted) { counted = false; this.active-- }; if (buffered) { buffered = false; this.buffered-- }
@@ -126,12 +127,12 @@ class E2eeEndpoint {
         if (mode === 'image' || mode === 'attachment') { void imageResponse(response, res, mode); return }
         res.writeHead(response.statusCode, headersOf(response.headers))
         response.on('error', () => res.destroy())
-        if (file) {
+        if (file && !paced) {
           download = new FileRate(102400); download.on('error', () => res.destroy()); response.pipe(download).pipe(res)
         } else response.pipe(res)
       })
       if (body) request.end(body)
-      else if (file) {
+      else if (file && !paced) {
         upload = new FileRate(102400); upload.on('error', () => request.destroy()); req.pipe(upload).pipe(request)
       } else req.pipe(request)
     } catch (error) { request?.destroy(); fail(error) }

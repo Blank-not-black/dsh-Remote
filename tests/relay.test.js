@@ -216,8 +216,8 @@ async function fixture(t, hostCount = 2, extra = {}) {
       allowFiles: () => use?.fileTransfer === true, allowSmallUploads: () => use?.remainingBytes > 0,
       requireFileLane: () => extra.fileLane && use?.basicReserveBytes > 0 }) : null
     if (endpoint) cleanupTasks.push(() => endpoint.close())
-    const e2ee = endpoint ? { routeTokenHash: crypto.createHash('sha256').update(identity.routeToken).digest('hex'), policy: endpoint.policy, fileLane: extra.fileLane, accept: (socket, file) => endpoint.accept(socket, file),
-      ...(extra.allowPlain ? { allowPlain: true, acceptPlain: (socket, file) => endpoint.acceptPlain(socket, file) } : {}) } : undefined
+    const e2ee = endpoint ? { routeTokenHash: crypto.createHash('sha256').update(identity.routeToken).digest('hex'), policy: endpoint.policy, fileLane: extra.fileLane, accept: (...args) => endpoint.accept(...args),
+      ...(extra.allowPlain ? { allowPlain: true, acceptPlain: (...args) => endpoint.acceptPlain(...args) } : {}) } : undefined
     if(devices)e2ee.devices=devices.routes()
     const client = new RelayClient({ ...config, privateKey: pair.privateKey, gateway: `http://127.0.0.1:${gatewayPort}`, ca: cert, reconnectMs: 30, poolSize: 3, e2ee })
     client.on('usage', usage => { use = usage })
@@ -1956,4 +1956,45 @@ test('basic extension resources accept bounded raster images and JSON only', () 
   for (const type of ['image/svg+xml','text/html','application/octet-stream']) assert.throws(() => check(type), {status:502})
   assert.throws(() => check('image/png',80,basicHttp({...req,url:'/remote/api/extensions/list'})), {status:502})
   assert.throws(() => basicHttp({method:'POST',url:'/remote/api/extensions/render',headers:{'content-length':65537}}), { status:413 })
+})
+
+// Production socket integration. A small burst and an intentionally slow cap
+// make bypass, a second 100 KiB/s limiter, and per-socket budgets distinguishable.
+for (const encrypted of [false, true]) test('shared grant pacing, full upload and response tail: '+(encrypted?'E2EE':'HTTP'), async t => {
+  const f = await fixture(t, 1, { e2ee: encrypted, fairBandwidth: { perEntitlementBps: 600000, burstMs: 10 }, fileBytesPerSecond: 1024 })
+  const [h] = f.hosts
+  const call = async (route, opts = {}) => encrypted
+    ? inner(await connectRelay(paired(f,h), {ca:cert,lookup:localLookup}),h,route,opts)
+    : request(f.port,h.domain,route,{token:h.token,...opts})
+  const data = crypto.randomBytes(256 * 1024)
+  const start = performance.now()
+  const [up,down] = await Promise.all([
+    call('/fs/upload',{ method:'PUT',data,headers:{'content-length':data.length} }),
+    call('/fs/download')
+  ])
+  const elapsed = performance.now() - start
+  assert.equal(up.status,200)
+  assert.equal(JSON.parse(up.body).hash,crypto.createHash('sha256').update(data).digest('hex'))
+  assert.deepEqual(down.body,Buffer.alloc(128*1024,3))
+  assert.ok(elapsed >= 605 && elapsed < 2350, 'combined duration '+elapsed)
+  await until(() => f.broker.bandwidth.snapshot().openLeases === 0)
+  const snapshot = f.broker.bandwidth.snapshot()
+  assert.equal(snapshot.openEntitlements,1)
+  assert.ok(snapshot.sentBytes >= data.length + down.body.length)
+  assert.ok(snapshot.sentBytes < data.length + down.body.length + 20000)
+  if (!encrypted) assert.ok(snapshot.priorities.bulk.sentBytes > data.length)
+})
+test('shared grant: ongoing download does not strand interactive requests or leak timers after disconnect', async t => {
+  const f = await fixture(t, 2, { fairBandwidth: {perEntitlementBps: 60000,burstMs: 20} })
+  const [a,b] = f.hosts
+  const abort = new AbortController()
+  const req = https.request({host:'127.0.0.1',port:f.port,ca:cert,path:'/fs/download',headers:{host:a.domain,authorization:'Bearer '+a.token},signal:abort.signal})
+  req.on('error',()=>{})
+  req.end()
+  await until(()=>f.broker.bandwidth.snapshot().priorities.bulk.sentBytes>0)
+  const small = await Promise.all([a,b].map(h=>request(f.port,h.domain,'/private',{token:h.token})))
+  assert.deepEqual(small.map(r=>r.status),[200,200])
+  abort.abort()
+  await until(()=>f.broker.bandwidth.snapshot().openLeases===0)
+  assert.equal(f.broker.bandwidth.snapshot().openEntitlements,2)
 })

@@ -279,13 +279,13 @@ class RelayClient extends EventEmitter {
       this.refill(context)
       if (start.transport === 'relay-plain-v1') {
         if (!this.e2ee?.allowPlain || typeof this.e2ee.acceptPlain !== 'function') throw fault('PLAIN_RELAY_NOT_SUPPORTED')
-        this.e2ee.acceptPlain(remote, start.fileTraffic === true)
+        this.e2ee.acceptPlain(remote, start.fileTraffic === true, start.pacing === 'grant-v1')
         await new Promise(resolve => remote.once('close', resolve))
         return
       }
       if (start.transport === 'e2ee-v1') {
         if (!this.e2ee) throw fault('E2EE_NOT_CONFIGURED')
-        this.e2ee.accept(remote, start.fileTraffic === true)
+        this.e2ee.accept(remote, start.fileTraffic === true, start.pacing === 'grant-v1')
         await new Promise(resolve => remote.once('close', resolve))
         return
       }

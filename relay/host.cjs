@@ -100,7 +100,7 @@ class RelayHost {
         requireFileLane: () => Number(this.daily?.basicReserveBytes) > 0 })
       const endpoint = this.endpoint
       e2ee = { routeTokenHash: crypto.createHash('sha256').update(identity.routeToken).digest('hex'), devices: this.devices.routes(), policy, allowPlain: true, fileLane: true,
-        accept: (socket, fileTraffic) => endpoint.accept(socket, fileTraffic), acceptPlain: (socket, fileTraffic) => endpoint.acceptPlain(socket, fileTraffic) }
+        accept: (...args) => endpoint.accept(...args), acceptPlain: (...args) => endpoint.acceptPlain(...args) }
       const pairing = createPairing(identity.certificate, HOSTNAME)
       this.e2eeFingerprint = pairing.fingerprint
       // Shared prototype credentials are no longer usable or exported.

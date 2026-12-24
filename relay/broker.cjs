@@ -68,7 +68,12 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
   tenantUpgradeRate = TENANT_UPGRADE_RATE, tenantUpgradeBurst = TENANT_UPGRADE_BURST,
   upgradeRate = UPGRADE_RATE, upgradeBurst = UPGRADE_BURST, challengeTimeoutMs = CHALLENGE_TIMEOUT_MS,
   maxPendingTunnels = MAX_PENDING_TUNNELS, assetWaitLimit = ASSET_WAIT_LIMIT, assetWaitMs = ASSET_WAIT_MS,
-  quotaOptions, sponsor, trafficAlerts }) {
+  quotaOptions, sponsor, trafficAlerts, fairBandwidth = false }) {
+  // One scheduler per broker, one bucket per authenticated grant, shared in both directions.
+  const bandwidth = fairBandwidth ? require('./fair-bandwidth.cjs').createBandwidthScheduler(
+    fairBandwidth === true ? {} : fairBandwidth) : null
+  const lease = (r, bulk) => bandwidth?.openEntitlement(r.id).openLease(
+    bulk ? { priority: 'bulk', weight: 1 } : { priority: 'normal', weight: 4 })
   const registry = new Registry(file)
   const config = registry.read()
   const quota = new DailyQuota(path.join(path.dirname(path.resolve(file)), 'daily-quota.json'), quotaOptions)
@@ -354,10 +359,10 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
     if (!req.socket.relayTenant) { req.socket.relayTenant = r.id; track(req.socket, r) }
     return r
   }
-  function upstream(req, work, upgrade, basic, fallback = false, fileTraffic = false) {
+  function upstream(req, work, upgrade, basic, fallback = false, fileTraffic = false, bulk = false) {
     send(work, { type: 'start' })
     const r = runtime(req.socket.relayTenant)
-    const metered = meteredSocket(work, bytes => charge(r, bytes, basic, fallback, fileTraffic), () => closeExhaustedTraffic(r))
+    const metered = meteredSocket(work, bytes => charge(r, bytes, basic, fallback, fileTraffic), () => closeExhaustedTraffic(r), lease(r, bulk))
     metered.relayFallback = fallback
     metered.relayFile = fileTraffic
     r.traffic.add(metered); metered.once('close', () => r.traffic.delete(metered))
@@ -435,7 +440,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       }
       r.usage.requests++
       res.once('close', release); res.once('finish', release)
-      request = upstream(req, work, false, basic, fallback, fileTraffic)
+      request = upstream(req, work, false, basic, fallback, fileTraffic, fileSlot)
       req.on('data', chunk => { r.usage.upstreamBytes += chunk.length })
       req.once('aborted', () => request.destroy())
       res.once('close', () => { if (!res.writableFinished) request.destroy() })
@@ -475,7 +480,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
           if (basic && !res.destroyed && !error.status) monitor.failure('HOST_RESPONSE_INTERRUPTED')
           res.destroy()
         })
-        if (fileSlot) {
+        if (fileSlot && !bandwidth) {
           download = new FileRate(fileBytesPerSecond)
           download.on('error', () => res.destroy())
         } else if (policy) {
@@ -485,7 +490,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
         if (download) response.pipe(download).pipe(res)
         else response.pipe(res)
       })
-      if (fileSlot) {
+      if (fileSlot && !bandwidth) {
         upload = new FileRate(fileBytesPerSecond)
         upload.on('error', () => request.destroy())
         req.pipe(upload).pipe(request)
@@ -501,7 +506,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
         req.pipe(upload).pipe(request)
       } else if (policy) request.end()
       else req.pipe(request)
-      work.resume()
+      if (!bandwidth) work.resume()
     } catch (error) {
       work?.destroy(); release()
       if (res.destroyed) return
@@ -599,11 +604,11 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
         r.ws++; counted = true; r.usage.requests++
         work.once('close', () => { if (counted) { counted = false; r.ws-- } })
         send(work, { type: 'start', transport: encrypted ? 'e2ee-v1' : 'relay-plain-v1',
-          ...(usesReserve ? { fileTraffic } : {}) })
+          ...(usesReserve ? { fileTraffic } : {}), ...(bandwidth ? { pacing: 'grant-v1' } : {}) })
         const metered = meteredSocket(work, (bytes, direction) => {
           r.usage[direction === 'upstream' ? 'upstreamBytes' : 'downstreamBytes'] += bytes
           return charge(r, bytes, basic, fallback, fileTraffic)
-        }, () => closeExhaustedTraffic(r))
+        }, () => closeExhaustedTraffic(r), lease(r, req.headers['x-dsh-relay-traffic'] === 'file'))
         // Pack fallback keeps basic traffic alive after the regular monthly quota is used up.
         metered.relayFallback = fallback
         metered.relayFile = fileTraffic
@@ -656,7 +661,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
         remote.on('data', chunk => { r.usage.downstreamBytes += chunk.length })
         link(socket, remote)
       })
-      request.end(); work.resume()
+      request.end(); if (!bandwidth) work.resume()
     } catch (error) { fail(error) }
   })
   const sweep = setInterval(() => {
@@ -673,7 +678,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
     }
   }, sweepMs)
   sweep.unref()
-  return { registry, front, tunnel,
+  return { registry, front, tunnel, bandwidth,
     quota,
     monthlyQuota, portal,
     stats: () => [...runtimes.values()].map(r => ({ grantId: r.id, online: Boolean(r.control && !r.control.destroyed),
@@ -711,8 +716,10 @@ if (require.main === module) {
   } : null
   const broker = createBroker({
     file: args.state, cert: args.cert && fs.readFileSync(args.cert), key: args.key && fs.readFileSync(args.key), sponsor,
+    fairBandwidth: process.env.DSH_RELAY_FAIR_BANDWIDTH === '1',
     trafficAlerts: { report: event => console.warn(JSON.stringify(event)) },
   })
+  if (broker.bandwidth) console.log('Relay grant-v1 scheduling enabled', JSON.stringify(broker.bandwidth.snapshot().config))
   broker.front.listen(Number(args.port || 18080), '127.0.0.1')
   if (args['tunnel-port']) {
     if (!args.cert || !args.key) throw new Error('Direct TLS listener requires a certificate and key')
@@ -721,7 +728,10 @@ if (require.main === module) {
   const usageTimer = setInterval(() => {
     const file = path.join(path.dirname(path.resolve(args.state)), 'usage.json')
     const temp = file + '.tmp'
-    try { fs.writeFileSync(temp, JSON.stringify({ at: Date.now(), tenants: broker.stats() }), { mode: 0o600 }); fs.renameSync(temp, file) } catch {}
+    const metrics = broker.bandwidth?.snapshot()
+    const scheduling = metrics && { mode: 'grant-v1', grants: metrics.activeEntitlements, leases: metrics.openLeases,
+      bytes: metrics.sentBytes, bulkBytes: metrics.priorities.bulk.sentBytes, normalBytes: metrics.priorities.normal.sentBytes }
+    try { fs.writeFileSync(temp, JSON.stringify({ at: Date.now(), tenants: broker.stats(), scheduling }), { mode: 0o600 }); fs.renameSync(temp, file) } catch {}
   }, 5000)
   const stop = async () => { clearInterval(usageTimer); await broker.close(); process.exit(0) }
   process.once('SIGINT', stop); process.once('SIGTERM', stop)

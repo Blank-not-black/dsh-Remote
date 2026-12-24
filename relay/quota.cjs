@@ -146,34 +146,72 @@ class MonthlyQuota extends DailyQuota {
 
 // Socket facade meters HTTP headers/bodies and all WS frames on the cloud side.
 // Handshake/control bytes and TLS overhead are excluded, never application data.
-function meteredSocket(raw, charge, exhausted) {
+function meteredSocket(raw, charge, exhausted, lease) {
+  // The stream owns a single chunk in each direction. Do not acknowledge a
+  // write or pull another chunk while the shared grant is waiting for credit.
+  // Keep chunk boundaries for quota checks; no timer queue of copied data.
+  const pace = (size, next) => {
+    const started = performance.now()
+    const step = () => {
+      if (wrapped.destroyed) return
+      let grant
+      try { grant = lease.request(size) } catch (error) { wrapped.destroy(error); return }
+      size -= grant.bytes
+      if (size === 0) return next()
+      if (performance.now() - started > 30000) return wrapped.destroy(fault('BANDWIDTH_WAIT_TIMEOUT', 503))
+      const timer = setTimeout(() => { timers.delete(timer); step() }, Math.max(3, Math.min(50, grant.waitMs)))
+      timers.add(timer)
+    }
+    if (lease && size) step()
+    else next()
+  }
+  const timers = new Set()
+  let pulling = false, ended = false, pendingWrite
+
   let stopping = false
   const stop = error => {
     if (stopping) return
     stopping = true; wrapped.destroy(error); exhausted(error)
   }
   const wrapped = new Duplex({
-    read() { raw.resume() },
+    read() { if (!pulling) raw.resume() },
     write(chunk, encoding, done) {
-      try {
-        if (!charge(chunk.length, 'upstream')) { done(fault('DAILY_QUOTA_EXCEEDED', 429)); stop(fault('DAILY_QUOTA_EXCEEDED', 429)); return }
-        raw.write(chunk, encoding, done)
-      } catch (error) { done(error); stop(error) }
+      pendingWrite = done
+      pace(chunk.length, () => {
+        pendingWrite = null
+        try {
+          if (!charge(chunk.length, 'upstream')) { done(fault('DAILY_QUOTA_EXCEEDED', 429)); stop(fault('DAILY_QUOTA_EXCEEDED', 429)); return }
+          raw.write(chunk, encoding, done)
+        } catch (error) { done(error); stop(error) }
+      })
     },
     final(done) { if (raw.writableEnded || raw.destroyed) done(); else raw.end(done) },
-    destroy(error, done) { raw.destroy(); done(error) },
+    destroy(error, done) {
+      for (const timer of timers) clearTimeout(timer)
+      lease?.release()
+      raw.destroy()
+      pendingWrite?.(error || fault('CHANNEL_CLOSED', 503))
+      done(error)
+    },
   })
   wrapped.connecting = false
   for (const method of ['setNoDelay', 'setKeepAlive', 'ref', 'unref']) wrapped[method] = (...args) => { raw[method]?.(...args); return wrapped }
   wrapped.setTimeout = (ms, callback) => { raw.setTimeout(ms); if (callback) wrapped.once('timeout', callback); return wrapped }
   raw.on('timeout', () => wrapped.emit('timeout'))
   raw.on('data', chunk => {
-    try {
-      if (!charge(chunk.length, 'downstream')) return stop(fault('DAILY_QUOTA_EXCEEDED', 429))
-      if (!wrapped.push(chunk)) raw.pause()
-    } catch (error) { stop(error) }
+    if (lease) { pulling = true; raw.pause() }
+    pace(chunk.length, () => {
+      try {
+        if (!charge(chunk.length, 'downstream')) return stop(fault('DAILY_QUOTA_EXCEEDED', 429))
+        pulling = false
+        const more = wrapped.push(chunk)
+        if (ended) wrapped.push(null)
+        else if (!more) raw.pause()
+        else if (lease && !wrapped.destroyed) raw.resume()
+      } catch (error) { stop(error) }
+    })
   })
-  raw.once('end', () => wrapped.push(null))
+  raw.once('end', () => { ended = true; if (!pulling) wrapped.push(null) })
   raw.once('error', error => wrapped.destroy(error))
   // A complete upstream can close while a paced download still drains buffered
   // bytes. Preserve its readable tail; abort only an incomplete transport.
