@@ -10810,7 +10810,12 @@ const quickTunnel = new embeddedRelayHost.QuickTunnel({
   }
 })
 process.once('exit', () => quickTunnel.stop())
-for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => process.exit(0))
+// The supervisor handles intentional stops itself. A signal sent only to
+// its worker must still trigger recovery after the exit hook cleans up.
+for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => {
+  const signaled = signal === 'SIGTERM' ? 143 : 130
+  process.exit(process.env.DSH_REMOTE_SUPERVISED === '1' ? signaled : 0)
+})
 const server = http.createServer(gatewayRequest)
 async function gatewayRequest(req, res) {
   try {
