@@ -48,16 +48,16 @@
 .account-tree[hidden]{display:none}
 .account-tree h4,.tree-dialog h3{margin:16px 0 6px}
 .tree-line,.tree-host,.tree-steps{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.tree-host{background:var(--dsr-soft,#8899ad12);border-radius:12px;margin:10px 0;padding:12px}
+.tree-host{background:var(--hub-surface,var(--dsr-panel));border:1px solid var(--hub-rule,var(--dsr-divider));border-radius:var(--hub-radius,var(--dsr-radius));box-shadow:var(--hub-shadow,none);margin:10px 0;padding:12px}
 .tree-host>div:first-child{flex:1;min-width:min(145px,100%)}
 .tree-host p,.account-tree .relay-muted{font-size:13px;margin:5px 0}
 .tree-steps span{min-width:34px;text-align:center}
 .account-tree .mini-btn,.tree-dialog .mini-btn{min-height:38px;margin:3px 2px;padding:6px 10px}
 .account-tree summary{cursor:pointer;font-size:13px}
-.tree-message{border-left:3px solid var(--accent,#5688ee);padding-left:10px}
-.tree-dialog{box-sizing:border-box;max-height:90dvh;overflow:auto;width:min(92vw,450px);border:1px solid #8092a944;border-radius:16px;padding:18px;background:var(--dsr-panel,var(--bg-card,Canvas));color:var(--dsr-text,var(--text,CanvasText))}
+.tree-message{border-left:3px solid var(--dsr-accent);padding-left:10px}
+.tree-dialog{box-sizing:border-box;max-height:90dvh;overflow:auto;width:min(92vw,450px);border:1px solid var(--hub-rule,var(--dsr-line));border-radius:var(--hub-radius,var(--dsr-radius));padding:18px;background:var(--dsr-panel,var(--bg-card,Canvas));color:var(--dsr-text,var(--text,CanvasText))}
 .tree-dialog::backdrop{background:#10152277}
 .tree-dialog label{display:block;margin:10px 0}
-.tree-dialog input,.tree-dialog textarea{display:block;box-sizing:border-box;width:100%;margin-top:6px;font:inherit;padding:10px;border:1px solid #8092a977;border-radius:8px;background:#8899ad0f;color:inherit}
+.tree-dialog input,.tree-dialog textarea{display:block;box-sizing:border-box;width:100%;margin-top:6px;font:inherit;padding:10px;border:1px solid var(--dsr-line);border-radius:min(8px,var(--dsr-radius));background:var(--dsr-panel-2);color:inherit}
 .tree-dialog textarea{height:105px;word-break:break-all}
 .tree-dialog .relay-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:6px}

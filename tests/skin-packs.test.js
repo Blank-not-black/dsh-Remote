@@ -134,7 +134,7 @@ test('skill and WebUI share one validator; offline pack, check and preview prese
   for (const key of Object.keys(env)) if (/proxy|api[_-]?key|secret/i.test(key)) delete env[key]
   const run = (...args) => spawnSync(process.execPath,[path.join(skill,'scripts/skin.cjs'),...args],{cwd:dir,env,encoding:'utf8'})
   assert.equal(read('public/skins/custom/pack.js'),read('packages/plugin/skills/dsh-remote-skin/scripts/pack.cjs'))
-  const images = {avatar:'avatar.png',wallpaper:'wallpaper.png',send:'send.png'}
+  const images = {avatar:'avatar.png',wallpaper:'wallpaper.png',send:'send.png',devices:'devices.png'}
   fs.writeFileSync(path.join(dir,'source.json'), text(newSkin({images,wallpaper:{fit:'tile',tileSize:168}})))
   for (const file of Object.values(images)) fs.writeFileSync(path.join(dir,file),icon)
   const dest = 'a.dshskin.json'
@@ -149,6 +149,12 @@ test('skill and WebUI share one validator; offline pack, check and preview prese
   assert.ok(html.includes(example.name) && html.includes(parse(output).images.avatar))
   assert.match(html, /168px auto repeat/)
   assert.match(html, /class="send"/)
+  assert.equal(parse(output).images.devices,prefix+icon.toString('base64'))
+  assert.match(html, /<nav>.*会话.*文件.*class="devices".*设备.*更多.*<\/nav>/)
+  const old = text(newSkin({images:{host:prefix+icon.toString('base64')}}))
+  fs.writeFileSync(path.join(dir,'legacy.json'),old)
+  assert.equal(run('preview','legacy.json','legacy.html').status,0)
+  assert.match(fs.readFileSync(path.join(dir,'legacy.html'),'utf8'), /<nav>.*class="host".*设备.*<\/nav>/)
   assert.doesNotMatch(html, /<script|https?:\/\//i)
   assert.notEqual(run('check','source.json').status,0,'relative paths stay out of packages')
   fs.writeFileSync(path.join(dir,'source.json'),text(newSkin({images:{wallpaper:'../wallpaper.jpg'}})))

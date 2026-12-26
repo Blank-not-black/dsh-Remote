@@ -31,7 +31,7 @@ html[data-theme="miku"] :is(.brand-dot, .ds-logo, .plugin-brand-mark) {
 }
 html[data-theme="miku"] .ds-logo { font-size: 0; line-height: 0; overflow: hidden; }
 html[data-theme="miku"] .workflow-page-head h1::before,
-html[data-theme="miku"] :is(.section-head > span:first-child, .overview-section-head > span:first-child, .ds-section-label)::before {
+html[data-theme="miku"] :is(.section-head > span:first-child, .overview-section-head > span:first-child, .hub-section > h2, .ds-section-label)::before {
   content: '♪'; display: inline-block; margin-right: 8px; color: var(--dsr-accent); font-weight: 800;
 }
 html[data-theme="miku"] .workflow-v8 .ds-main,
@@ -80,3 +80,9 @@ html[data-theme] .theme-option[data-theme="miku"] .theme-check { color: #126D69;
   html[data-theme="miku"] body::before { background-position: right -48px bottom 100px; background-size: auto 42vh; opacity: .20; }
 }
 @media (prefers-reduced-motion: reduce) { html[data-theme="miku"] .sc-archive-btn { transition: none; } }
+
+html[data-theme="miku"] .workflow-v8 {
+  --hub-surface:var(--miku-card); --hub-soft:var(--miku-tint); --hub-rule:var(--miku-line);
+  --hub-shadow:0 3px 10px var(--miku-shadow);
+}
+html[data-theme="miku"] .mobile-ui #first-pair .pair-art::after { background-image:url("chibi.png"); }

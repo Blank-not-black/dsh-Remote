@@ -14,7 +14,7 @@ function preview(skin) {
   const name = skin.name.replaceAll('&', '&amp;')
   const img = slot => skin.images?.[slot] ? `<img class="${slot}" alt="" title="${slot}" src="${skin.images[slot]}">` : ''
   const wall = wallStyle(skin.wallpaper)
-  const icons = slots.filter(key => !['wallpaper','portrait','avatar','chat','files','more'].includes(key)).map(img).join('')
+  const icons = slots.filter(key => !['wallpaper','portrait','avatar','chat','files','devices','more'].includes(key)).map(img).join('')
   return `<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
@@ -32,7 +32,7 @@ h1{font-size:26px}nav{display:flex;justify-content:space-around}img{width:32px;h
 <main><small>DSH Remote · 离线配色与素材预览</small>
 <header>${img('portrait')}<h1>${name}</h1><p>${skin.id} · v${skin.revision}</p><b>＋ 新会话</b></header>
 <section>${img('avatar')} <strong>今天的计划</strong><p>先核对正文、辅助文字和主按钮的对比度。</p>这是一条示例回复。</section>
-<nav><span>${img('chat')}会话</span><span>${img('files')}文件</span><span>${img('more')}更多</span></nav>
+<nav><span>${img('chat')}会话</span><span>${img('files')}文件</span><span>${img('devices')||img('host')}设备</span><span>${img('more')}更多</span></nav>
 ${icons ? `<section class="icons">${icons}</section>` : ''}
 <small>实际背景与控件以客户端导入预览为准。</small></main></html>`
 }

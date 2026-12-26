@@ -414,3 +414,37 @@ test('初音未来皮肤在四端可选，素材与文字对比度有效', () =>
   assert.ok(contrast(cssValue(block, '--dsr-muted'), cssValue(block, '--dsr-bg')) >= 4.5)
   assert.ok(contrast(cssValue(block, '--dsr-on-accent'), cssValue(block, '--dsr-accent')) >= 4.5)
 })
+
+test('插画皮肤四个入口都有独立的素材，设备图标不会叠上系统图标', () => {
+  const hub = read('public/device-hub.css')
+  assert.doesNotMatch(hub, /data-view="view-devices".*svg.*display:/)
+  for (const id of ['blue-fish','penguin','bocchi','nijika','ryo','kita']) {
+    const family = ['nijika','ryo','kita'].includes(id) ? 'kessoku' : id
+    const rules = read('public/skins/'+family+'/skin.css')
+    const sources = rules + '\n' + read('public/skins/'+id+'/skin.css')
+    const images = ['home','files','devices','settings'].map(view => {
+      const match = rules.match(new RegExp('\\[data-view="view-'+view+'"\\][^{]*\\{\\s*--\\w+-nav-image:\\s*([^;]+);'))
+      assert.ok(match, id+' '+view)
+      const name = match[1].match(/var\((--[\w-]+)\)/)?.[1]
+      const image = name ? sources.match(new RegExp(name+':\\s*([^;]+);'))?.[1] : match[1]
+      const file = image?.match(/^url\("([^"]+)"\)$/)?.[1]
+      assert.ok(file && fs.existsSync(path.resolve(ROOT,'public/skins',family,file)), id+' '+image)
+      return file
+    })
+    assert.equal(new Set(images).size,4,id)
+    assert.match(read('public/skins/'+id+'/preview.html'),/data-view="view-devices"/)
+  }
+})
+
+test('设备主题保持可读的导航底色，自定义包可以沿用主机图标', () => {
+  const skin = read('public/skins/penguin/skin.css')
+  const nav = skin.match(/\.mobile-ui #mobile-nav,[^{]*\.bottom-nav \{([^}]+)\}/)?.[1]
+  assert.ok(nav)
+  const bg = nav.match(/background:\s*(#[0-9A-Fa-f]{6});/)[1]
+  for (const prop of ['--dsr-nav-active','--dsr-nav-muted']) {
+    assert.ok(contrast(cssValue(nav,prop),bg)>=4.5)
+  }
+  const custom = read('public/skins/custom/skin.css')
+  assert.match(custom, /data-view="view-devices"[\s\S]*?var\(--dsr-skin-devices, var\(--dsr-skin-host\)\)/)
+  assert.match(read('public/index.html'),/class="pair-art" aria-hidden="true"/)
+})

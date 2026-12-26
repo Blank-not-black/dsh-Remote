@@ -78,7 +78,7 @@ html[data-theme="bocchi"] .workflow-page-head h1::after {
   background: linear-gradient(90deg, #E687B0 0 25%, #E5BE54 25% 50%, #77A9CD 50% 75%, #DA737B 75%);
   transform: rotate(-8deg); border-radius: 1px; pointer-events: none;
 }
-html[data-theme="bocchi"] :is(.section-head > span:first-child, .overview-section-head > span:first-child, .workflow-settings-section > h2, .workflow-more-group > h2, .workflow-attention > h2, .ds-section-label)::before {
+html[data-theme="bocchi"] :is(.section-head > span:first-child, .overview-section-head > span:first-child, .hub-section > h2, .workflow-settings-section > h2, .workflow-more-group > h2, .workflow-attention > h2, .ds-section-label)::before {
   content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 8px;
   vertical-align: 2px; border-radius: 50%; background: var(--dsr-accent);
 }
@@ -135,12 +135,13 @@ html[data-theme="bocchi"] .bottom-nav::after {
 }
 html[data-theme="bocchi"] .workflow-v8 .bottom-nav .nav-btn::before { content: none; }
 html[data-theme="bocchi"] .workflow-v8 .bottom-nav .nav-btn { z-index: 1; }
-html[data-theme="bocchi"] .workflow-v8 .bottom-nav .nav-btn.active { background: var(--dsr-accent-soft); border-radius: 14px; }
+html[data-theme="bocchi"] .mobile-ui #mobile-nav .nav-btn.active { background: var(--dsr-accent-soft); border-radius: 14px; }
 /* 入口文字与点击区保留，图片只替换图标；按 data-view 映射，不依赖入口次序。 */
 html[data-theme="bocchi"] :is(.bottom-nav .nav-btn, .ds-nav-item)[data-view="view-home"],
 html[data-theme="bocchi"] .ds-nav-item[data-view="view-sessions"],
 html[data-theme="bocchi"] .ds-nav-item[data-view="view-overview"] { --btr-nav-image: var(--btr-nav-chat); }
 html[data-theme="bocchi"] :is(.bottom-nav .nav-btn, .ds-nav-item)[data-view="view-files"] { --btr-nav-image: var(--btr-nav-files); }
+html[data-theme="bocchi"] .nav-btn[data-view="view-devices"] { --btr-nav-image: var(--btr-sticker); }
 html[data-theme="bocchi"] :is(.bottom-nav .nav-btn, .ds-nav-item)[data-view="view-settings"] { --btr-nav-image: var(--btr-nav-more); }
 html[data-theme="bocchi"] .workflow-v8 .bottom-nav .nav-btn .nav-ico {
   width: 48px; height: 32px; border-radius: 0; font-size: 0;
@@ -231,3 +232,9 @@ html[data-theme] .theme-option[data-theme="bocchi"] .theme-swatches::after {
   html[data-theme="bocchi"] :is(.topbar, .ds-topbar, .bottom-nav, .composer-wrap, .ds-composer) { background: #FFFCFD; backdrop-filter: none; -webkit-backdrop-filter: none; }
 }
 @media (prefers-reduced-motion: reduce) { html[data-theme="bocchi"] .sc-archive-btn { transition: none; } }
+
+html[data-theme="bocchi"] .workflow-v8 {
+  --hub-surface:var(--btr-card); --hub-soft:var(--btr-tint); --hub-rule:var(--btr-line);
+  --hub-radius:16px; --hub-control:10px; --hub-shadow:0 2px 8px var(--btr-shadow);
+}
+html[data-theme="bocchi"] .mobile-ui #first-pair .pair-art::after { background-image:var(--btr-sticker); }

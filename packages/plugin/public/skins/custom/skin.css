@@ -46,14 +46,21 @@ html[data-skin-images~="chat"] :is(.nav-btn, .ds-nav-item):is([data-view="view-h
   --dsr-slot: var(--dsr-skin-chat);
 }
 html[data-skin-images~="files"] :is(.nav-btn, .ds-nav-item)[data-view="view-files"] { --dsr-slot: var(--dsr-skin-files); }
+/* Existing packages can reuse their host icon. Without either slot the native SVG stays visible. */
+html:is([data-skin-images~="devices"], [data-skin-images~="host"]) .nav-btn[data-view="view-devices"] {
+  --dsr-slot: var(--dsr-skin-devices, var(--dsr-skin-host));
+}
+
 html[data-skin-images~="more"] :is(.nav-btn, .ds-nav-item)[data-view="view-settings"] { --dsr-slot: var(--dsr-skin-more); }
 :is(html[data-skin-images~="chat"] [data-view]:is([data-view="view-home"], [data-view="view-sessions"], [data-view="view-overview"]),
+    html:is([data-skin-images~="devices"], [data-skin-images~="host"]) [data-view="view-devices"],
     html[data-skin-images~="files"] [data-view="view-files"], html[data-skin-images~="more"] [data-view="view-settings"])
 :is(.nav-ico, .ds-nav-ico)::before {
   content: ""; width: 24px; height: 24px; grid-area: 1/1;
   background: var(--dsr-slot) center / contain no-repeat; pointer-events: none;
 }
 :is(html[data-skin-images~="chat"] [data-view]:is([data-view="view-home"], [data-view="view-sessions"], [data-view="view-overview"]),
+    html:is([data-skin-images~="devices"], [data-skin-images~="host"]) [data-view="view-devices"],
     html[data-skin-images~="files"] [data-view="view-files"], html[data-skin-images~="more"] [data-view="view-settings"])
 :is(.nav-ico, .ds-nav-ico) svg { visibility: hidden; grid-area: 1/1; }
 html[data-skin-images~="chat"] [data-view="view-sessions"] .ds-nav-ico,
@@ -170,3 +177,4 @@ html[data-skin-images~="send"] #btn-send:is(.send-hold-ready,:disabled)::before 
   .dsr-skin-editor select { padding-inline: 3px; }
 }
 html[data-custom-skin] :is(#btn-theme, #theme-label) { overflow-wrap: anywhere; max-width: 48vw; }
+html[data-skin-images~="avatar"] .mobile-ui #first-pair .pair-art::after { background-image:var(--dsr-skin-avatar); }

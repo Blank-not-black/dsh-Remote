@@ -63,7 +63,7 @@ html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .workflo
   background: linear-gradient(90deg, #E687B0 0 25%, #E5BE54 25% 50%, #77A9CD 50% 75%, #DA737B 75%);
   transform: rotate(-8deg); border-radius: 1px; pointer-events: none;
 }
-html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) :is(.section-head > span:first-child, .overview-section-head > span:first-child, .workflow-settings-section > h2, .workflow-more-group > h2, .workflow-attention > h2, .ds-section-label)::before {
+html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) :is(.section-head > span:first-child, .overview-section-head > span:first-child, .hub-section > h2, .workflow-settings-section > h2, .workflow-more-group > h2, .workflow-attention > h2, .ds-section-label)::before {
   content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 8px;
   vertical-align: 2px; border-radius: 50%; background: var(--dsr-accent);
 }
@@ -123,12 +123,13 @@ html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .bottom-
 }
 html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .workflow-v8 .bottom-nav .nav-btn::before { content: none; }
 html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .workflow-v8 .bottom-nav .nav-btn { z-index: 1; }
-html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .workflow-v8 .bottom-nav .nav-btn.active { background: var(--dsr-accent-soft); border-radius: 14px; }
+html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .mobile-ui #mobile-nav .nav-btn.active { background: var(--dsr-accent-soft); border-radius: 14px; }
 /* 入口文字与点击区保留，图片只替换图标；按 data-view 映射，不依赖入口次序。 */
 html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) :is(.bottom-nav .nav-btn, .ds-nav-item)[data-view="view-home"],
 html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .ds-nav-item[data-view="view-sessions"],
 html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .ds-nav-item[data-view="view-overview"] { --btr-nav-image: var(--btr-nav-chat); }
 html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) :is(.bottom-nav .nav-btn, .ds-nav-item)[data-view="view-files"] { --btr-nav-image: var(--btr-nav-files); }
+html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .nav-btn[data-view="view-devices"] { --btr-nav-image: var(--btr-avatar); }
 html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) :is(.bottom-nav .nav-btn, .ds-nav-item)[data-view="view-settings"] { --btr-nav-image: var(--btr-nav-more); }
 html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .workflow-v8 .bottom-nav .nav-btn .nav-ico {
   width: 48px; height: 32px; border-radius: 0; font-size: 0;
@@ -227,3 +228,9 @@ html[data-theme] .theme-option:is([data-theme="nijika"], [data-theme="ryo"], [da
   }
 }
 @media (prefers-reduced-motion: reduce) { html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .sc-archive-btn { transition: none; } }
+
+html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .workflow-v8 {
+  --hub-surface:var(--btr-card); --hub-soft:var(--btr-tint); --hub-rule:var(--btr-line);
+  --hub-radius:16px; --hub-control:10px; --hub-shadow:0 2px 8px var(--btr-shadow);
+}
+html:is([data-theme="nijika"], [data-theme="ryo"], [data-theme="kita"]) .mobile-ui #first-pair .pair-art::after { background-image:var(--btr-sticker); }

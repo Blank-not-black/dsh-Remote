@@ -13,7 +13,7 @@
 
 .dr-diff-turn {
   border: 1px solid var(--dsr-line, #d9dde5);
-  border-radius: 14px;
+  border-radius: var(--hub-radius, var(--dsr-radius, 14px));
   background: var(--dsr-panel, #fff);
   overflow: hidden;
 }

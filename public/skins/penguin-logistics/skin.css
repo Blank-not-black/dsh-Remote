@@ -290,3 +290,17 @@ html[data-theme="penguin-logistics"] .workflow-v8 :is(.nav-btn, .ds-nav-item).ac
   height: 87%;
   opacity: .72;
 }
+
+html[data-theme="penguin-logistics"] .workflow-v8 {
+  --hub-radius:12px; --hub-control:8px; --hub-rule:var(--pl-route-line);
+  --hub-ink:var(--dsr-accent-strong); --hub-shadow:0 3px 10px #080D1133;
+}
+html[data-theme="penguin-logistics"] .hub-section > h2::before {
+  content:""; display:inline-block; width:16px; height:9px; margin-right:8px; background:var(--pl-tape);
+}
+html[data-theme="penguin-logistics"] .mobile-ui #mobile-nav [data-view="view-devices"] .nav-ico {
+  border-radius:7px;
+}
+html[data-theme="penguin-logistics"] .mobile-ui #first-pair .pair-art::after {
+  width:28%; height:7px; left:5%; bottom:9%; background:var(--pl-tape);
+}

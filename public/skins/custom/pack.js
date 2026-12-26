@@ -3,7 +3,7 @@
 'use strict'
 ;(function () {
   const MAX_BYTES = 2 * 1024 * 1024
-  const slots = ['wallpaper', 'portrait', 'avatar', 'chat', 'files', 'more',
+  const slots = ['wallpaper', 'portrait', 'avatar', 'chat', 'files', 'devices', 'more',
     'commands', 'attachment', 'send', 'back', 'host', 'relay', 'pages', 'plugins',
     'schedule', 'receipts', 'general', 'model', 'notify', 'about']
   const colors = ['background', 'panel', 'text', 'muted', 'accent', 'onAccent']

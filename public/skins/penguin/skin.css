@@ -141,7 +141,7 @@ html:is([data-theme="penguin"], [data-theme="penguin-night"]) .workflow-page-hea
 html:is([data-theme="penguin"], [data-theme="penguin-night"]) .workflow-start .workflow-page-head h1 { position: relative; box-sizing: border-box; min-height: 64px; padding-right: 96px; display: flex; align-items: center; font-size: clamp(20px, 6vw, 24px); }
 html:is([data-theme="penguin"], [data-theme="penguin-night"]) .workflow-start .workflow-page-head h1::before { flex: none; }
 html:is([data-theme="penguin"], [data-theme="penguin-night"]) .workflow-start .workflow-page-head h1::after { content: ''; position: absolute; right: 1px; top: -14px; width: 82px; height: 82px; background: url("mascot.png") center / contain no-repeat; pointer-events: none; }
-html:is([data-theme="penguin"], [data-theme="penguin-night"]) :is(.section-head > span:first-child, .overview-section-head > span:first-child, .workflow-settings-section > h2, .workflow-more-group > h2, .workflow-attention > h2, .ds-section-label, .ext-eyebrow)::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 8px; vertical-align: 2px; background: var(--pgn-beak); pointer-events: none; }
+html:is([data-theme="penguin"], [data-theme="penguin-night"]) :is(.section-head > span:first-child, .overview-section-head > span:first-child, .hub-section > h2, .workflow-settings-section > h2, .workflow-more-group > h2, .workflow-attention > h2, .ds-section-label, .ext-eyebrow)::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 8px; vertical-align: 2px; background: var(--pgn-beak); pointer-events: none; }
 
 /* 终端面板：细边、短直角、稳定底色，阅读层独立于壁纸。 */
 html:is([data-theme="penguin"], [data-theme="penguin-night"]) .workflow-v8 :is(.ds-main, #view-home .workflow-start, .queue-dock, .session-pending, .history-wrap) { background: transparent; }
@@ -166,15 +166,17 @@ html:is([data-theme="penguin"], [data-theme="penguin-night"]) :is(.team-member, 
 
 /* 导航保留文字和既有定位，表情替换图标，徽标仍处于最上层。 */
 html:is([data-theme="penguin"], [data-theme="penguin-night"]) :is(.bottom-nav, .composer-wrap, .ds-composer) { background: var(--pgn-card-surface); border-color: var(--pgn-session-line); box-shadow: 0 4px 16px var(--pgn-ui-shadow); }
+html:is([data-theme="penguin"], [data-theme="penguin-night"]) .mobile-ui #mobile-nav,
 html:is([data-theme="penguin"], [data-theme="penguin-night"]) .bottom-nav { --dsr-nav-muted: #C8CDD2; --dsr-nav-active: #F2C230; background: #24292E; border-color: #495158; border-radius: 3px; border-top: 3px solid var(--pgn-beak); }
 html:is([data-theme="penguin"], [data-theme="penguin-night"]) .bottom-nav::before { content: 'ENDFIELD'; position: absolute; top: -9px; left: calc(50% - 32px); width: 64px; background: #24292E; color: #F2C230; text-align: center; font: 8px/14px ui-monospace, monospace; letter-spacing: .12em; pointer-events: none; }
 html:is([data-theme="penguin"], [data-theme="penguin-night"]) .workflow-v8 .bottom-nav .nav-btn::before { content: none; }
 html:is([data-theme="penguin"], [data-theme="penguin-night"]) :is(.nav-btn, .ds-nav-item):is([data-view="view-home"], [data-view="view-sessions"], [data-view="view-overview"]) { --pgn-nav-image: var(--pgn-nav-chat); }
 html:is([data-theme="penguin"], [data-theme="penguin-night"]) :is(.nav-btn, .ds-nav-item)[data-view="view-files"] { --pgn-nav-image: var(--pgn-nav-files); }
+html:is([data-theme="penguin"], [data-theme="penguin-night"]) .nav-btn[data-view="view-devices"] { --pgn-nav-image: url("icon-smile.png"); }
 html:is([data-theme="penguin"], [data-theme="penguin-night"]) :is(.nav-btn, .ds-nav-item)[data-view="view-settings"] { --pgn-nav-image: var(--pgn-nav-more); }
 html:is([data-theme="penguin"], [data-theme="penguin-night"]) .workflow-v8 .bottom-nav .nav-btn .nav-ico { width: 48px; height: 32px; border-radius: 0; background: var(--pgn-nav-image) center / auto 29px no-repeat; opacity: .72; font-size: 0; }
 html:is([data-theme="penguin"], [data-theme="penguin-night"]) .workflow-v8 .bottom-nav .nav-btn.active .nav-ico { background: var(--pgn-nav-image) center / auto 32px no-repeat; opacity: 1; }
-html:is([data-theme="penguin"], [data-theme="penguin-night"]) .workflow-v8 .bottom-nav .nav-btn.active { background: #FFFFFF12; border-radius: 0; }
+html:is([data-theme="penguin"], [data-theme="penguin-night"]) .mobile-ui #mobile-nav .nav-btn.active { background: #FFFFFF12; border-radius: 0; }
 html:is([data-theme="penguin"], [data-theme="penguin-night"]) :is(.bottom-nav .nav-ico, .ds-nav-ico) svg { display: none; }
 html:is([data-theme="penguin"], [data-theme="penguin-night"]) .ds-nav-item .ds-nav-ico { width: 32px; height: 28px; flex: none; background: var(--pgn-nav-image) center / contain no-repeat; font-size: 0; opacity: .82; }
 html:is([data-theme="penguin"], [data-theme="penguin-night"]) .ds-nav-item.active .ds-nav-ico { opacity: 1; }
@@ -210,3 +212,17 @@ html[data-theme] .theme-option:is([data-theme="penguin"], [data-theme="penguin-n
 @media (max-width: 680px) { html:is([data-theme="penguin"], [data-theme="penguin-night"]) body::before { mask-image: linear-gradient(90deg, transparent 0 64%, #000 100%); opacity: .6; } }
 @media (prefers-reduced-motion: reduce) { html:is([data-theme="penguin"], [data-theme="penguin-night"]) .sc-archive-btn { transition: none; } }
 @media (prefers-reduced-transparency: reduce) { html:is([data-theme="penguin"], [data-theme="penguin-night"]) :is(.bottom-nav, .composer-wrap, .ds-composer) { backdrop-filter: none; -webkit-backdrop-filter: none; } }
+
+html:is([data-theme="penguin"], [data-theme="penguin-night"]) .workflow-v8 {
+  --hub-surface:var(--pgn-card-surface); --hub-soft:var(--pgn-soft-surface); --hub-rule:var(--pgn-session-line);
+  --hub-radius:2px; --hub-shadow:0 2px 6px var(--pgn-ui-shadow);
+  --hub-action:var(--pgn-action-bg); --hub-on-action:var(--pgn-action-ink);
+  --hub-ink:var(--pgn-unit-ink); --hub-highlight:var(--pgn-tech-wedge);
+}
+html:is([data-theme="penguin"], [data-theme="penguin-night"]) .hub-row:has(> .hub-tag) {
+  box-shadow:inset 3px 0 var(--pgn-beak);
+}
+html:is([data-theme="penguin"], [data-theme="penguin-night"]) .mobile-ui #hub-add {
+  color:var(--hub-on-action); background:var(--hub-action); border-color:var(--hub-action);
+}
+html:is([data-theme="penguin"], [data-theme="penguin-night"]) .mobile-ui #first-pair .pair-art::after { background-image:url("icon-blush.png"); }

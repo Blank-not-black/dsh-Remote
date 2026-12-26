@@ -48,7 +48,7 @@ description: 为 DSH Remote 设计、生成或修改壁纸、立绘、头像和�
 | 用途 | 图片键 | 单边上限 |
 | --- | --- | --- |
 | 全局壁纸、独立立绘、头像 | `wallpaper`、`portrait`、`avatar` | 分别 2560、2048、512 px |
-| 会话、文件、更多 | `chat`、`files`、`more` | 512 px |
+| 会话、文件、设备、更多 | `chat`、`files`、`devices`、`more`。未提供 `devices` 时，设备入口沿用 `host` 图标或内置线框图标 | 512 px |
 | 指令、附件、发送、返回 | `commands`、`attachment`、`send`、`back` | 512 px |
 | 主机、云中转、自定义页面、插件、自动化、审批与回执 | `host`、`relay`、`pages`、`plugins`、`schedule`、`receipts` | 512 px |
 | 外观、模型、通知、关于 | `general`、`model`、`notify`、`about` | 512 px |
