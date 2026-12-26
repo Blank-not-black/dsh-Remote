@@ -106,7 +106,7 @@ macOS 的 `macos-files.yml` 在 Apple Silicon / Node 22 上执行全量检查；
 
 报告必须说明：修改文件、测试通过/失败/跳过数量、是否构建、是否安装、是否重启真实服务、是否提交/发布，以及自动化无法覆盖的真机项。
 
-- `tests/onboarding.test.js` 执行逐步教学组件与发送控制器：真实状态放行、连接/会话隔离、仅 accepted 完成、示例不代发、不覆盖草稿、暂停与断点恢复、收起、跳过、弹窗优先、分支不可用解释、存储失效、中英文切换及可选引导异常不影响发送。详见[逐步引导](../onboarding-guided-practice.md)。
+- tests/device-hub.test.js 覆盖多台电脑的地址归组与会话隔离。tests/account-tree.test.js、tests/phone-settings.test.js 和 tests/more-entry.test.js 覆盖个人扫码、管理权限、撤销、添加新电脑和旧版兼容。详见[配对流程](../onboarding-guided-practice.md)。
 
 ## 8. 边界与禁止事项
 - 测试不得写入真实 `~/.dsh-remote`。

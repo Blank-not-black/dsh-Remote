@@ -37,7 +37,7 @@ On the host, open `http://127.0.0.1:8787/health`, then display a connection QR i
 - Allowed file roots, resumable chunks, hashes, previews/downloads and image attachments.
 - Current-host plugin management and optional context/cost insights.
 - Mobile navigation: Sessions, Files, More; twelve Web themes, defaulting to Blue Fat Fish while preserving existing choices.
-- Eight-step mobile guide; finishing or skipping the entire guide removes its home invitation. Replay at More → Preferences and maintenance → Getting started.
+- Scan to pair and confirm on your computer. The first controller defaults to manager. Switch between computers or use the conversation overview.
 - Version 0.8.4 adds on-demand Chinese approval summaries, batch host-plugin updates and experimental Android end-to-end encrypted relay. Summaries require confirmation, use the current session model and consume tokens; they are advisory.
 - Existing Android APKs are bundled when available; notifications/background require device permissions.
 - Windows Desktop lifecycle control is experimental and needs verified instance evidence. Optional gateway login startup is available in admin, off by default; no system service is installed.

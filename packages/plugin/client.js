@@ -535,7 +535,7 @@ window.__ModuleLoader__.load({
           if (value.cloudflare?.phase === 'failed') next.awaitQuick = false
           if (!value.running || !value.dedicated) next.lan = null
           if (prev.code && prev.code === scanned) {
-            const paired = !scanned.download && prev.page === 'pair' && scanned.session && value.devices?.find(d =>
+            const paired = !scanned.pairId && !scanned.download && prev.page === 'pair' && scanned.session && value.devices?.find(d =>
               d.online && (d.justPaired || scanned.reserved && scanned.keyId && d.keyId === scanned.keyId))
             if (paired && !document.hidden && scanned.until > Date.now()) {
               cancel('redraw')
@@ -552,7 +552,7 @@ window.__ModuleLoader__.load({
             if (reset || relayChanged || prev.code.ips.join() !== enabled.join() || prev.excluded.join() !== disabled.join()) {
               next.code = null
               next.info = '连接配置已变化，请重新显示二维码。'
-              if (!reset && !prev.code.download && !document.hidden) {
+              if (!reset && !prev.code.download && !prev.code.pairId && !document.hidden) {
                 // Retain the original deadline and key. A network change must
                 // never create a second credential or extend QR visibility.
                 next.info = '地址有变化，正在更新配对码…'
@@ -613,8 +613,11 @@ window.__ModuleLoader__.load({
         if (!code) return
         const timer = setTimeout(() => change({ code: null, info: '已自动隐藏二维码。' }), Math.max(0, code.until - Date.now()))
         const watch = !code.download && setInterval(() => {
-          if (!document.hidden && current.current.code === code) refresh()
-        }, 1800)
+          if (!document.hidden && current.current.code === code) {
+            if (code.pairId) updatePersonalPair(code)
+            else refresh()
+          }
+        }, code.pairId ? 1100 : 1800)
         return () => { clearTimeout(timer); if (watch) clearInterval(watch) }
       }, [code])
       React.useEffect(() => {
@@ -649,7 +652,7 @@ window.__ModuleLoader__.load({
         const timer = setInterval(() => {
           if (current.current.page === 'owner' && current.current.data?.local && !document.hidden && !current.current.busy && !current.current.confirm)
             treeRequest(current.current.tree?.billing?.waiting ? 'refresh' : 'sync')
-        }, state.secret?.type === 'invite' ? 4000 : state.tree?.billing?.waiting ? 15000 : 30000)
+        }, state.tree?.billing?.waiting ? 15000 : 30000)
         return () => clearInterval(timer)
       }, [page, data?.local, data?.running, state.secret, !!state.tree?.billing?.waiting])
       function loadPanel(target) {
@@ -756,6 +759,8 @@ window.__ModuleLoader__.load({
         }
         go('pair')
         if (!addresses.length || data.localOnly) return
+        if (data.personalPair && addresses.some(ip => /^(?:192\.168\.|10\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(ip)))
+          return showCode({ personal: true })
         if (data.dedicated && !data.quickPair) return
         showCode({ reserve: data.dedicated })
       }
@@ -776,8 +781,34 @@ window.__ModuleLoader__.load({
         mutate(kind, { dedicated: data.dedicated, excluded, manual, tracking, session, ...options }, result => {
           const until = start + Math.min(120000, result.remaining || 120000)
           if (!document.hidden && current.current.page === kind && until > Date.now())
-            change({ code: { ...result, download, tracking, session, until }, form: {} })
+            change({ code: { ...result, download, tracking, session, until }, pair: null, form: {} })
         })
+      }
+      const roleName = { manager: '管理设备', personal: '普通设备', limited: '受限设备' }
+      function updatePersonalPair(qr, role) {
+        const action = role ? { operation: 'decidePair', device: current.current.pair?.device, role, confirm: true }
+          : { operation: 'pairStatus' }
+        run(role ? 'submit' : 'panel', 'ownerTree', { id: qr.pairId, ...action }, ({ pair }) => {
+          if (document.hidden || current.current.code !== qr || qr.until <= Date.now()) return
+          if (pair.status === 'received' || pair.status === 'denied') {
+            go('home', { info: pair.status === 'denied' ? '已拒绝这台设备。' : pair.name + ' 已获得授权，请在手机上查看会话加载结果。' })
+          } else change({ pair })
+        })
+      }
+      function personalApproval(pair) {
+        if (pair.status === 'joining') return div('hero stack', glyph('phone', 32), h('b', null, '请在管理手机上确认添加这台电脑'))
+        if (pair.status === 'approved') return div('hero stack', glyph('phone', 32), h('b', null, '已授权 ' + pair.name),
+          sub('等待手机取回连接信息。请保持手机联网。'))
+        const role = form.role || pair.role
+        return div('hero stack', glyph('phone', 32), h('b', null, pair.name + ' 请求连接'),
+          sub('请核对手机上显示的设备标识'), h('output', { className: 'owner-code' }, pair.device.slice(-6).toUpperCase()),
+          div('note stack', h('b', null, pair.join ? '将这台电脑加入手机的个人设备' : roleName[role]),
+            sub(pair.join ? '这台电脑将能管理个人设备和已购服务。' : role === 'manager' ? '可访问你的电脑、批准新设备、撤销授权和管理服务。' :
+              role === 'personal' ? '可访问你的个人电脑，不能管理其他设备。' : '仅可访问这台电脑。'),
+            !pair.known && !pair.join && h('details', null, h('summary', null, '更改权限'),
+              div('line', ...Object.keys(roleName).map(r => btn(roleName[r], () => change({ form: { role: r } }), role === r ? 'primary' : ''))))),
+          div('line', btn('拒绝', () => updatePersonalPair(code, 'deny')),
+            btn(pair.join ? '允许加入' : pair.known ? '允许连接' : '允许并设为' + roleName[role], () => updatePersonalPair(code, role), 'primary')))
       }
       function downloadApp() {
         go('download')
@@ -803,12 +834,11 @@ window.__ModuleLoader__.load({
           const now = current.current
           if (document.hidden || now.page !== 'owner' || !now.data?.local || !now.data.running) return
           if (reply.result) {
-            const duration = operation === 'invite' ? 300000 : operation === 'backup' ? 60000 : 600000
+            const duration = operation === 'backup' ? 60000 : 600000
             change({ secret: { type: operation, text: reply.result, until: started + duration }, form: {}, confirm: null, info: '' })
           } else {
-            const joined = now.secret?.type === 'invite' && reply.tree.devices?.some(d => !now.tree?.devices?.some(old => old.id === d.id))
-            const reset = !read || joined || now.tree?.account !== reply.tree.account
-            change({ tree: reply.tree, error: '', ...(reset ? { secret: null, confirm: null, form: {}, amounts: {}, info: joined ? '已授权新设备。' : message } : {}) })
+            const reset = !read || now.tree?.account !== reply.tree.account
+            change({ tree: reply.tree, error: '', ...(reset ? { secret: null, confirm: null, form: {}, amounts: {}, info: message } : {}) })
           }
         })
       }
@@ -816,17 +846,15 @@ window.__ModuleLoader__.load({
         const secret = state.secret
         if (!secret) return null
         const label = {
-          invite: '本人授权码', prepare: '新电脑请求', approve: '加入回执', backup: '办理凭证', key: '访问凭证',
+          prepare: '新电脑请求', approve: '加入回执', backup: '办理凭证', key: '访问凭证',
         }[secret.type]
         const hint = {
-          invite: '5 分钟内仅可使用一次。在手机「设置 → 云中转 → 我的设备 → 这是我的设备」输入，点击「授权并同步」。',
           prepare: '在已有电脑的「我的设备 → 添加电脑」粘贴，取得回执后在下方完成加入。请求有效期 10 分钟。',
           approve: '把回执粘贴到发出请求的那台电脑，须在申请后 10 分钟内完成。',
           backup: '请妥善保管，以便恢复已购买的服务。60 秒后自动隐藏。',
           key: '仅供本人查看，60 秒后自动隐藏。',
         }[secret.type]
         return div('note stack', div('line', div('fill', h('b', null, label)), btn('隐藏', () => change({ secret: null }))),
-          secret.type === 'invite' ? h('output', { className: 'owner-code' }, secret.text) :
             h('textarea', { readOnly: true, rows: 3, value: secret.text, 'aria-label': label, onFocus: e => e.target.select() }),
           sub(hint + ' 请勿向他人发送或截图。'),
           btn('复制' + label, () => copy(secret.text, '已复制，使用后请清空剪贴板。'), '', 'copy'))
@@ -843,23 +871,26 @@ window.__ModuleLoader__.load({
         const wallet = form.wallet?.trim() || ''
         const nameField = input('name', '电脑名称', { maxLength: 64, placeholder: data.hostname || '默认使用本机名称' })
         if (!tree.configured) return div('stack',
-          div('note stack', h('b', null, '首次授权手机或浏览器'),
-            sub('先在一台电脑创建个人设备树。已有设备树请加入，避免重复创建。原有配对和中转套餐会保留。')),
+          div('hero stack', glyph('phone', 32), h('b', null, '把手机加入我的设备'),
+            sub('扫码后在这里确认。首台手机默认可管理设备，云同步默认关闭。'),
+            btn('连接手机', connect, 'primary', 'qr')),
+          h('details', null, h('summary', null, '手动创建或恢复服务'),
+          div('stack',
           privateValue(), nameField,
           input('wallet', '原爱发电办理凭证（可选）', { type: 'password', autoComplete: 'off', placeholder: '在办理页买过服务请填入 dsw_…' }),
-          sub('创建后可生成 12 位授权码。开启云同步会自动核单，有订单时向中转备份加密设备树。'),
-          div('line', btn('创建我的设备树', () => treeRequest('create', { name, wallet }, '已创建，请点击「授权手机或浏览器」。'), 'primary'),
-            btn('仅在本地创建', () => treeRequest('create', { name, cloud: false }, '已创建，可授权自己的手机。'), '', null, !!wallet)),
+          sub('开启云同步会自动核单，有订单时向中转备份加密设备树。'),
+          div('line', btn('创建我的设备树', () => treeRequest('create', { name, wallet }, '已创建，请点击「连接手机」。'), 'primary'),
+            btn('仅在本地创建', () => treeRequest('create', { name, cloud: false }, '已创建，可授权自己的手机。'), '', null, !!wallet)))),
           h('details', { open: state.secret?.type === 'prepare' || undefined }, h('summary', null, '加入已有设备树'),
             div('stack', sub('此电脑加入后可以管理账户和所有主机。仅在自己的电脑之间操作。'),
               btn('生成请求', () => treeRequest('prepare', { name })),
               treeInput('response', '在这里粘贴加入回执'),
               btn('完成加入', () => treeRequest('accept', { response: form.response.trim() }, '本机已加入。'), 'primary', null, !form.response?.trim()))))
         return div('stack', div('note stack',
-          div('line', div('fill', h('b', null, '账户 · ' + tree.account.slice(-8)), sub(tree.hosts.length + ' 台电脑 · ' + tree.devices.length + ' 台控制设备')),
+          div('line', div('fill', h('b', null, tree.cloud ? '我的设备 · 云同步已开启' : '我的设备 · 仅本地同步'), sub(tree.hosts.length + ' 台电脑 · ' + tree.devices.length + ' 台控制设备')),
             btn('同步设备', () => treeRequest('sync'), 'quiet', 'refresh')),
-          sub('授权后，这台手机或浏览器可以同步你的其他主机和办理云中转。普通连接仅访问当前电脑。'),
-          div('line', btn('授权手机或浏览器', () => treeRequest('invite'), 'primary'), btn('添加电脑', () => change({ adding: !state.adding, secret: null, confirm: null, form: {} }))),
+          sub('管理设备可添加电脑、批准新设备和分配服务。普通设备可访问自己的电脑。'),
+          div('line', btn('连接手机', connect, 'primary', 'qr'), btn('添加电脑', () => change({ adding: !state.adding, secret: null, confirm: null, form: {} }))),
           state.adding && div('stack', treeInput('request', '粘贴新电脑生成的请求'),
             verify('approve', '同意加入', '新电脑将有权管理整个账户。请确认它属于你。',
               () => treeRequest('approve', { request: form.request.trim() }), !form.request?.trim()))),
@@ -870,10 +901,16 @@ window.__ModuleLoader__.load({
               tree.cloud ? '关闭后本机将停止自动核单和云端备份。' : '自动核单并在有订单时备份加密设备树。',
               () => treeRequest('cloud', { enabled: !tree.cloud })),
             verify('backup', '备份办理凭证', '凭证可管理已购服务，仅在安全的电脑上查看。', () => treeRequest('backup')))),
-          section('我的控制设备', !tree.devices.length && div('row', sub('尚未授权手机或浏览器。')),
-            ...tree.devices.map(d => h('div', { className: 'row', key: d.id }, div('fill', d.name, sub(' · ' + d.id.slice(-6))),
+          section('我的电脑', ...tree.hosts.map(host => h('div', { className: 'row', key: host.id },
+            glyph('gateway'), div('fill', host.name), sub(host.id === tree.host ? '这台电脑' : '已加入')))),
+          section('手机与浏览器', !tree.devices.length && div('row', sub('尚未授权手机或浏览器。')),
+            ...tree.devices.map(d => h('div', { className: 'row', key: d.id }, div('fill', d.name, sub(' · ' + d.id.slice(-6)),
+              h('details', null, h('summary', null, roleName[d.role] || '普通设备'),
+                ...Object.keys(roleName).filter(r => r !== d.role).map(r => verify(d.id + r, roleName[r],
+                  '确认调整 ' + d.name + ' 的权限？' + (r === 'limited' ? '仅允许访问这台电脑。' : '其他电脑同步后生效。'),
+                  () => treeRequest('setRole', { id: d.id, role: r }, '已更新权限。'))))),
               verify('remove-' + d.id, '撤销', '本机立即拒绝访问，其他主机同步后生效。', () => treeRequest('revoke', { id: d.id }, '已撤销授权。'), false, 'danger')))),
-          allocation(tree))
+          h('details', null, h('summary', null, '服务与管理'), allocation(tree)))
       }
       function allocation(tree) {
         const b = tree.billing, pending = b.waiting
@@ -945,11 +982,11 @@ window.__ModuleLoader__.load({
             h(React.Fragment, null, sub('连接时会自动启动网关。'), btn('连接手机', connect, 'primary', 'qr'))) :
           devices.length ? devicesView(devices) :
           div('hero stack', div('line', glyph('wifi', 28), glyph('phone', 32)), h('b', null, '用手机连接这台电脑'),
-            sub('手机和电脑连到同一网络后，用 App 扫码即可。'),
+            sub('手机和电脑连到同一网络，用 App 扫码后在这里确认。'),
             btn('连接手机', connect, 'primary', 'qr')),
           ready && data.upstream === false && div('line note alert', div('fill', '网关正在等待 DSH 恢复连接。'), btn('查看连接诊断', () => go('doctor', { parent: 'home' }))),
           section('连接与服务',
-            data.local && row('key', '我的设备', '授权手机或浏览器', () => go('owner'), '管理多台电脑和云中转期数'),
+            data.local && row('key', '我的设备', '电脑与控制设备', () => go('owner'), '管理多台电脑和云中转期数'),
             row('gateway', '网关与版本', gatewayValue, openGateway),
             ready && row('wifi', '连接地址', data.localOnly ? '仅限本机' : '局域网 ' + addresses.length + ' 个' +
               (relay?.configured ? ' · 公网' + (relayPhase[relay.phase] || '已绑定') : ''), () => go('network')),
@@ -1149,12 +1186,14 @@ window.__ModuleLoader__.load({
         if (!data.running || data.localOnly) return div('note', data.localOnly ? errors.LOCAL_ONLY : errors.GATEWAY_UNAVAILABLE)
         if (!addresses.length) return div('stack', sub(errors.NO_ADDRESS), btn('查看连接地址', () => go('network')))
         if (busy && !code) return null
+        if (code?.pairId && state.pair?.id === code.pairId && state.pair.status !== 'ready') return personalApproval(state.pair)
         if (code) return div('hero stack',
           h('b', null, download ? '用手机相机扫码安装' : '打开 DSH Remote，点「扫码连接电脑」'),
-          sub(download ? '手机和电脑需要连接同一网络。' : '扫码后会自动连接这台电脑，请勿分享配对码。'),
+          sub(download ? '手机和电脑需要连接同一网络。' : code.pairId ? '保持同一网络，扫码后在这里确认。请勿分享配对码。' : '扫码后会自动连接这台电脑，请勿分享配对码。'),
           h(PhoneCode, { matrix: code.matrix }),
           download ? sub('下载地址 · ' + code.downloadHost) :
             status('等待手机连接' + (code.relayUrl ? ' · 支持外网访问' : ''), ''),
+          code.pairId && btn('旧版客户端配对', () => showCode({ reserve: data.dedicated }), 'quiet'),
           !!code.relayUrl && sub(relayHint),
           !!code.tracking && !!code.relayUrl && !!relay?.progress &&
             sub(relay.progress === 'reached' ? '手机已通过公网访问，验证结果请看手机。' : '电脑已收到配对，等待公网验证。'),
@@ -1574,7 +1613,7 @@ window.__ModuleLoader__.load({
         const pending = a?.status === 'draft' || a?.status === 'submitted'
         return div('stack',
           data.local && div('box', row('key', '我的设备', '授权与办理', () => go('owner', { parent: 'relay' }),
-            '授权手机或浏览器 · 爱发电购买与多主机分配')),
+            '管理设备权限与多台电脑的服务')),
           !pending && host,
           !!data.local && !!relay?.configured && !a?.bound && div('stack',
             btn('通过本机续费或加购', () => sponsor('host'), !a?.id ? 'primary' : '', 'cloud'),

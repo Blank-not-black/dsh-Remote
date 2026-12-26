@@ -483,7 +483,7 @@
     const unconfirmed=$('workflow-unconfirmed');if(unconfirmed)unconfirmed.hidden=!(root.DshOperations?.pending().some(row=>row.phase==='unknown'))
     document.documentElement.dataset.workflowLang=english?'en':'zh'
     translate()
-    root.DshOnboarding?.update()
+    root.DshDeviceHub?.refresh()
   }
   function mount(options) {
     if(config)return;config=options;document.body.classList.add('workflow-v8')

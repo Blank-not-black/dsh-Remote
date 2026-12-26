@@ -605,3 +605,26 @@ test('Cloudflare fixed route QR is encrypted-only and never starts an old unencr
   assert.equal(JSON.stringify(result).includes(pairing.deviceSecret),false)
   await assert.rejects(service({action:'quickForget',confirm:true}),{code:'FORBIDDEN'})
 })
+
+test('personal QR contains a short-lived challenge and no shared access token', async () => {
+  const { createPhoneSettings } = await import('../packages/plugin/phone-settings.mjs')
+  require('../public/account-tree.js')
+  const pair = { id:'a'.repeat(22), host:state.pairingHostId, ticket:'b'.repeat(43), pin:'P'.repeat(87) }
+  const service = createPhoneSettings({ proxyGateway: async (path, method, body) => {
+    if (path === '/admin/api/state') return {status:200,json:{...state,capabilities:{personalPair:1}}}
+    assert.equal(path,'/admin/api/tree')
+    assert.deepEqual(JSON.parse(body),{action:'beginPair'})
+    return {status:200,json:pair}
+  } })
+  const input = {action:'pair', personal:true, dedicated:false}
+  await assert.rejects(service(input),{code:'FORBIDDEN'})
+  const result = await service(input,{local:true})
+  const url = decode(result.matrix)
+  assert.ok(!url.searchParams.has('token'))
+  assert.ok(!JSON.stringify(result).includes(pair.ticket))
+  const qr = global.DshAccountTree.personalCode(url.href)
+  assert.equal(qr.ticket,pair.ticket)
+  assert.deepEqual(qr.bases,['http://10.0.0.5:8787','http://192.168.5.6:8787'])
+  url.searchParams.append('server','http://public.example')
+  assert.throws(()=>global.DshAccountTree.personalCode(url.href),/INVALID_QR/)
+})

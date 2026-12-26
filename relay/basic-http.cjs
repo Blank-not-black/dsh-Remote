@@ -66,13 +66,13 @@ const WEB_ASSETS = new Set(`
   cache-upgrade.js chat-copy.js chat-files.js diagnostics.js doctor-entry.js doctor.js
   e2ee-transport.js extensions.js file-inbox.js genui.js history.js i18n.js
   image-cache.js image-preview.js insights.js jsqr.min.js lan-discovery.js link-check.js md.js
-  morphicons-init.js motion.js network.js onboarding.js operations.js permission-presets.js
+  morphicons-init.js motion.js network.js device-hub.js operations.js permission-presets.js
   plugin-center.js plugin.js qrcode.min.js account-tree.js relay-autopair.js relay-devices.js relay-settings.js
   extension-grants.js extension-grants.css remote-extensions.js remote-extensions.css remote-state.js remote-ui.js session-deck.js session-presets.js setup.js sha256.js skills.js
   slash-suggestions.js sponsor-entry.js subagents.js task-board.js teams.js theme.js transcribe-core.js
   turn-results.js workflow.js desktop/desktop.js desktop/i18n.js
   desktop/desktop.css desktop/desktop.html doctor.css extensions.css file-inbox.css genui.css
-  insights.css onboarding.css plugin-center.css relay-settings.css remote-ui.css session-deck.css
+  insights.css device-hub.css plugin-center.css relay-settings.css remote-ui.css session-deck.css
   setup.css skills.css slash-suggestions.css styles.css subagents.css theme-picker.css
   theme-vars.css workflow.css vendor/gsap/gsap.min.js vendor/gsap/NOTICE.md
   vendor/morphicons/LICENSE vendor/morphicons/README.md

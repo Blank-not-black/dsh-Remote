@@ -67,14 +67,20 @@ test('local DSH settings expose authorization before any relay purchase and neve
   assert.match(text(pane()), /创建我的设备树.*仅在本地创建.*加入已有设备树/)
   view.tree = { configured: true, account: 'a', host: 'h', hosts: [{id: 'h', name: 'Desk', urls: []}], devices: [],
     billing: { known: true, available: 0, hosts: [{id: 'h', capacity: 3}], orders: [] } }
-  assert.match(text(pane()), /授权手机或浏览器.*添加电脑/)
+  assert.match(text(pane()), /连接手机.*添加电脑.*我的电脑.*手机与浏览器.*服务与管理/)
+  assert.doesNotMatch(text(pane()), /本人授权码|12 位授权码/)
   click('＋'); click('＋'); click('＋')
   assert.equal(buttons(pane()).find(b => text(b).includes('＋')).props.disabled, true)
   assert.match(text(pane()), /26\.64/)
-  view.secret = { type: 'invite', text: '123456789012' }
-  assert.match(text(pane()), /123456789012/)
-  click('隐藏')
-  assert.doesNotMatch(text(pane()), /123456789012/)
+  view.page = 'pair'
+  view.data.ips = ['192.168.0.2']
+  view.code = { pairId: 'qr' }
+  view.pair = { id: 'qr', status: 'waiting', name: 'Test', device: 'fedcba', role: 'manager' }
+  assert.match(text(pane()), /Test 请求连接.*FEDCBA.*允许并设为管理设备/)
+  view.pair.role = 'personal'
+  assert.match(text(pane()), /允许并设为普通设备/)
+  view.pair.join = true
+  assert.match(text(pane()), /允许加入/)
   assert.equal(f.opened.length, 0)
   assert.equal(f.calls.length, 0)
 })

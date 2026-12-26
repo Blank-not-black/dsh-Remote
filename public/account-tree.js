@@ -36,9 +36,10 @@
       return key
     }finally{db.close()}
   }
-  async function signed(post,key,input){
+  async function signed(post,key,input,expected){
     const sc=crypto.subtle
     const c=await post({action:'challenge'})
+    if(expected&&(c.host!==expected.host||expected.pin&&c.pub!==expected.pin))throw Error('HOST_CHANGED')
     const p=await sc.generateKey({name:'ECDH',namedCurve:'P-256'},false,['deriveBits'])
     const pub=b64(await sc.exportKey('spki',key.publicKey))
     const session=b64(await sc.exportKey('raw',p.publicKey))
@@ -72,6 +73,80 @@
       return result
     }finally{clearTimeout(timer)}
   }
+  // Only try LAN addresses encoded by the desktop. A QR challenge is
+  // pinned before sending the encrypted ticket or the controller identity.
+  function personalCode(raw){
+    const u=new URL(raw),q=u.searchParams
+    const host=q.get('hostId'),pin=q.get('pin'),pairId=q.get('device'),ticket=q.get('ticket')
+    if(u.protocol!=='dshremote:'||u.host!=='pair'||u.username||u.password||u.hash||u.href.length>4096||
+      !/^[a-f0-9]{32}$/.test(host)||!/^[\w-]{87}$/.test(pin)||!/^[\w-]{22}$/.test(pairId)||
+      !/^[\w-]{43}$/.test(ticket)||q.has('token')||q.has('secure'))throw Error('INVALID_QR')
+    const bases=[...new Set(q.getAll('server'))]
+    if(!bases.length||bases.length>64||bases.some(base=>{
+      const url=new URL(base)
+      return base!==url.origin||url.protocol!=='http:'||!/^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(url.hostname)||
+        !/^\d+\.\d+\.\d+\.\d+$/.test(url.hostname)
+    }))throw Error('INVALID_QR')
+    return {host,pin,pairId,ticket,bases,q}
+  }
+  async function control(ctx,input,expected){
+    const key=await identity(false)
+    if(!key)throw Error('OWNER_REQUIRED')
+    const post=body=>{
+      if(!ctx.valid())throw Error('HOST_CHANGED')
+      return api(ctx.endpoint,body,ctx.headers,'omit',8000)
+    }
+    const result=await signed(post,key,input,expected)
+    if(!ctx.valid())throw Error('HOST_CHANGED')
+    return result
+  }
+  async function enroll(code,{valid,name,update,join,approve}){
+    const {bases,pairId,ticket,host,q}=code
+    const key=await identity(true)
+    let base,response
+    const post=async input=>{
+      if(!valid())throw Error('CANCELLED')
+      const send=origin=>api(origin+'/device-tree/pair',{pairId,...input},{},'omit',4200)
+      if(base)return send(base)
+      // Bound concurrent probes even on desktops with dozens of adapters.
+      let error
+      for(let i=0;i<bases.length&&valid();i+=4){
+        try{
+          const found=await Promise.any(bases.slice(i,i+4).map(async origin=>{
+            const c=await send(origin)
+            if(c.host!==host||c.pub!==code.pin)throw Error('HOST_CHANGED')
+            return {origin,c}
+          }))
+          base=found.origin
+          return found.c
+        }catch(e){error=e.errors?.[0]}
+      }
+      throw error||Error('UNAVAILABLE')
+    }
+    const end=Date.now()+120000
+    while(valid()&&Date.now()<end){
+      const result=await signed(post,key,{action:'pair',ticket,name,join,response},code)
+      if(!valid())throw Error('CANCELLED')
+      if(result.status==='denied')throw Error('DENIED')
+      if(result.token){
+        if(!/^dt1_[a-f0-9]{32}\.[\w-]{43}$/.test(result.token)||result.token.slice(4,36)!==result.device)throw Error('INVALID_TREE')
+        const out=new URLSearchParams({hostId:host,token:result.token,server:base})
+        for(const k of ['localName','exclude','relay','relaySetup','pairSession'])
+          for(const v of q.getAll(k))out.append(k,v)
+        return {url:'dshremote://pair?'+out,name:result.computer,role:result.role}
+      }
+      if(result.status==='joining'){
+        if(!join||response||!result.request?.startsWith('dtr1.'))throw Error('INVALID_TREE')
+        const request=JSON.parse(dec.decode(bytes(result.request.slice(5))))
+        if(request.host?.id!==host)throw Error('HOST_CHANGED')
+        response=await approve(result.request,request.host.name)
+        continue
+      }
+      update(result.device.slice(-6).toUpperCase())
+      await new Promise(resolve=>setTimeout(resolve,1350))
+    }
+    throw Error('EXPIRED')
+  }
   // Only ferry ciphertext between hosts. Never attach the current host's authorization.
   async function exchange(tree,valid,commit){
     const peers=tree.hosts.filter(h=>h.id!==tree.host)
@@ -101,6 +176,14 @@
   function mergeRoutes(state,tree,newId){
     if(!tree.device)return false
     let changed=false
+    const mine=tree.devices?.find(d=>d.id===tree.device)
+    if(mine?.role==='limited'){
+      // Never retain automatically imported previews after a scope reduction.
+      const previous=state.servers.length
+      state.servers=state.servers.filter(s=>s.treeOwner!==tree.account||s.treeHost===tree.host||
+        !s.token?.startsWith('dt1_'+tree.device+'.'))
+      return previous!==state.servers.length
+    }
     for(const host of tree.hosts){
       if(host.id===tree.host||!/^dt1_[0-9a-f]{32}\.[\w-]{43}$/.test(host.token||''))continue
       const urls=host.urls.filter(url=>{
@@ -222,16 +305,19 @@
           button(actions,'加入已有设备树',()=>modal('添加这台电脑','生成本机请求，在已有主机的「添加电脑」中粘贴。只在自己的电脑间操作。',name=>perform({action:'prepare',name}),{fields:[['电脑名称','留空使用本机名称']],ok:'生成请求'}))
           button(actions,'粘贴加入回执',()=>modal('完成加入','回执与本机请求一一对应，10 分钟内有效。',response=>perform({action:'accept',response}),{fields:[['加密回执','dta1.…']]}))
         }else{
-          muted(panel,'临时连接只能访问此电脑。自己的设备经本机确认后会自动导入其他主机。')
-          button(panel,'这是我的设备',()=>modal('授权此设备','在电脑上打开 DSH「设置 → 手机连接 → 我的设备」。首次使用请先创建或加入设备树，再点「授权手机或浏览器」。将 5 分钟内有效的 12 位授权码填在下方。独立网关用户可从「连接网络 → 我的设备」进入。',(code,name)=>perform({action:'claim',code,name}),{fields:[['12 位验证码','','password'],['设备名称','例如 我的手机']],ok:'授权并同步'}))
+          muted(panel,'用手机扫描电脑「设置 → 手机连接」里的配对码，经确认后加入我的设备。')
         }
+        return
+      }
+      const mine=value.devices.find(d=>d.id===value.device)
+      if(value.canManageServices===false&&mine?.role){
+        muted(panel,mine.role==='limited'?'这台设备只能访问当前电脑。':'可在设备页切换电脑。管理权限和服务请使用管理设备。')
         return
       }
       const billing=value.billing
       const actions=el(panel,'div',null,'relay-actions')
       button(actions,'同步设备',()=>{lastSync=0;perform({action:'sync'})})
       if(local){
-        button(actions,'授权手机或浏览器',()=>perform({action:'invite'}))
         button(actions,'添加电脑',()=>modal('添加自己的电脑','仅粘贴你在新电脑本机生成的请求。加入后该电脑可以管理整个账户及购买的服务期。',request=>perform({action:'approve',request}),{fields:[['新电脑请求','dtr1.…']],ok:'同意加入'}))
         button(actions,value.cloud?'关闭本机云同步':'启用本机云同步',()=>perform({action:'cloud',enabled:!value.cloud}))
         button(actions,'重命名本机',()=>modal('修改电脑名称','新名称将同步到已授权设备。',name=>perform({action:'rename',name}),{fields:[['电脑名称']]}))
@@ -325,22 +411,22 @@
       const post=body=>{if(!valid())throw Error('HOST_CHANGED');return api(ctx.endpoint,body,ctx.headers,credentials||'same-origin')}
       inFlight=true;last=Date.now()
       try{
-        const key=local?null:await identity(input.action==='claim')
+        const key=local?null:await identity(false)
         if(!local&&!key){if(valid()&&!quiet)draw();return}
         const result=local?await post(input):await signed(post,key,input)
         if(!valid())return
-        if(result.code||result.request||result.response||result.wallet){
+        if(result.request||result.response||result.wallet){
           if(result.response)last=0
-          modal(result.code?'本人授权码':result.request?'新电脑请求':result.response?'加入回执':'办理凭证',
-            result.code?'5 分钟内有效，仅可使用一次。请勿发送给他人。':result.request?'粘贴到已有主机的「添加电脑」，再回来粘贴回执。':result.response?'请到新电脑粘贴回执。':'请保存在密码管理器，切勿发给他人。',null,
-            {result:result.code||result.request||result.response||result.wallet})
+          modal(result.request?'新电脑请求':result.response?'加入回执':'办理凭证',
+            result.request?'粘贴到已有主机的「添加电脑」，再回来粘贴回执。':result.response?'请到新电脑粘贴回执。':'请保存在密码管理器，切勿发给他人。',null,
+            {result:result.request||result.response||result.wallet})
           return
         }
         if(input.action==='buy'||input.action==='cancel'||result.account!==value?.account)quantities.clear()
         const changed=JSON.stringify({...result,blob:null})!==JSON.stringify({...value,blob:null})
         value=result
         if(value.configured&&quiet&&!result.billing.waiting&&notice==='分配已登记，请核对办理状态。')notice='已完成分配，请核对各台主机状态。'
-        if(!quiet)notice=input.action==='claim'?'设备已授权。':input.action==='buy'?'分配已登记，请核对办理状态。':''
+        if(!quiet)notice=input.action==='buy'?'分配已登记，请核对办理状态。':''
         if(result.configured){
           if(changed)onImport?.(result)
           if(!busySync&&Date.now()-lastSync>45000){
@@ -371,5 +457,5 @@
     }
     return {tick,destroy(){reset();dead=true}}
   }
-  root.DshAccountTree={mount,mergeRoutes,signed}
+  root.DshAccountTree={mount,mergeRoutes,signed,personalCode,enroll,control,exchange}
 })(typeof window==='undefined'?globalThis:window)

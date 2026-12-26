@@ -9,6 +9,7 @@ const {TreeBilling}=require('./tree-billing.cjs')
 const random=n=>crypto.randomBytes(n).toString('base64url')
 const un64=s=>Buffer.from(s,'base64url')
 const idOK=s=>typeof s==='string' && /^[0-9a-f]{32}$/.test(s)
+const roles=['manager','personal','limited']
 const label=s=>typeof s==='string'?s.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,26):''
 function check(ok,code='INVALID_TREE'){
   if(!ok)throw fault(code,code==='OWNER_REQUIRED'?403:409)
@@ -73,7 +74,8 @@ function assertTree(t){
       check(idOK(r.id)&&label(r.name)===r.name&&!!r.name&&Number.isSafeInteger(r.seq)&&r.seq>=1)
       if(key==='hosts')check(Array.isArray(r.urls)&&JSON.stringify(normalizedRoutes(r.urls))===JSON.stringify(r.urls)&&
         /^[0-9a-f]{64}$/.test(r.fingerprint))
-      else check(typeof r.pub==='string'&&digest(r.pub).slice(0,32)===r.id)
+      else check(typeof r.pub==='string'&&digest(r.pub).slice(0,32)===r.id&&
+        (r.role===undefined||roles.includes(r.role))&&(r.role!=='limited'||idOK(r.scope)))
     }
   }
   check(Buffer.byteLength(JSON.stringify(t))<138000,'TREE_FULL')
@@ -164,7 +166,7 @@ class AccountTree {
     this.pending={pair,nonce,until,host}
     return 'dtr1.'+Buffer.from(JSON.stringify({nonce,until,host,pub:pair.getPublicKey('base64url')})).toString('base64url')
   }
-  approve(text){
+  approve(text,defer=false){
     check(this.data&&typeof text==='string'&&/^dtr1\.[\w-]{60,8192}$/.test(text))
     const {nonce,until,host,pub}=JSON.parse(un64(text.slice(5)))
     check(typeof nonce==='string'&&/^[\w-]{32}$/.test(nonce)&&Number.isSafeInteger(until)&&until>this.now()&&until<=this.now()+660000,'EXPIRED')
@@ -173,16 +175,17 @@ class AccountTree {
     const {seed,wallet,cloud,tree}=this.data
     const next=mergeTree(tree,{...tree,hosts:[host],devices:[]})
     const response=seal(key,{seed,wallet,cloud,tree:next},nonce)
-    this.edit(d=>{d.tree=next})
+    if(!defer)this.edit(d=>{d.tree=next})
     return 'dta1.'+pair.getPublicKey('base64url')+'.'+response
   }
-  accept(text){
+  accept(text,managerId){
     const p=this.pending
     check(!this.data&&p&&p.until>this.now(),'EXPIRED')
     check(typeof text==='string'&&/^dta1\.[\w-]+\.[\w-]+$/.test(text))
     const [,pub,raw]=text.split('.')
     const value=open(sessionKey(p.pair,pub,p.nonce,'tree-invite-v1'),raw,p.nonce)
     check(value.tree.account===digest(value.seed).slice(0,32)&&value.tree.hosts.some(h=>JSON.stringify(h)===JSON.stringify(p.host)))
+    if(managerId)check(value.tree.devices.some(d=>d.id===managerId&&!d.removed&&d.role==='manager'),'OWNER_REQUIRED')
     this.save(value);this.pending=null
   }
   packet(){
@@ -201,14 +204,101 @@ class AccountTree {
   token(hostId,deviceId){
     return 'dt1_'+deviceId+'.'+mac(this.data.seed,'access',hostId,deviceId).toString('base64url')
   }
-  active(id){return this.tree?.devices.find(d=>!d.removed&&d.id===id)}
+  active(id){
+    return this.tree?.devices.find(d=>!d.removed&&d.id===id&&(d.role!=='limited'||d.scope===this.identity()))
+  }
+  // A legacy grant keeps its original service access. It never becomes a manager.
+  manager(id){return this.active(id)?.role==='manager'}
+  changeRole(id,role){
+    check(roles.includes(role)&&this.tree?.devices.some(d=>!d.removed&&d.id===id),'INVALID_ROLE')
+    this.edit(d=>{
+      const row=d.tree.devices.find(x=>x.id===id)
+      row.role=role
+      if(role==='limited')row.scope=this.identity()
+      else delete row.scope
+      row.seq++
+    })
+    this.onRevoke()
+  }
+  // Only a local administrator can display a QR. Neither a scan nor the
+  // management panel's polling identifier is an access credential.
+  beginPair(){
+    check(!this.damaged,'TREE_DAMAGED')
+    const pair=freshPair(),id=random(16),ticket=random(32),host=this.identity()
+    check(idOK(host),'HOST_ID_UNAVAILABLE')
+    this.pairing={id,pair,ticket,until:this.now()+120000,status:'ready'}
+    return {id,ticket,host,pin:pair.getPublicKey('base64url')}
+  }
+  getPair(id){
+    const p=this.pairing
+    check(p&&p.until>this.now()&&p.id===id,'EXPIRED')
+    return p
+  }
+  pairStatus(id){
+    const p=this.getPair(id)
+    const known=this.active(p.device)
+    // Tombstones count too. Replacing a lost phone must not grant administration.
+    return {host:this.identity(),id,status:p.status,device:p.device,name:p.name,
+      join:!!p.join,role:known?.role|| (known||this.tree?.devices.length?'personal':'manager'),known:!!known}
+  }
+  decidePair({id,device,role}){
+    const p=this.getPair(id)
+    check(p.status==='waiting'&&p.device===device,'EXPIRED')
+    if(role==='deny'){p.status='denied';return this.pairStatus(id)}
+    check(roles.includes(role),'INVALID_ROLE')
+    if(p.join&&!this.data){
+      check(role==='manager','INVALID_ROLE')
+      p.request=this.prepare()
+      p.status='joining'
+      return this.pairStatus(id)
+    }
+    if(!this.data){
+      check(!p.join,'EXPIRED')
+      this.create('',null,false)
+    }
+    const existing=this.tree.devices.find(d=>d.id===device)
+    check(!existing||this.active(device),'DEVICE_REVOKED')
+    if(!existing)this.edit(d=>d.tree.devices.push({id:device,name:p.name,pub:p.pub,seq:1,role,
+      ...(role==='limited'?{scope:this.identity()}:{})}))
+    this.publish()
+    p.status='approved'
+    return this.pairStatus(id)
+  }
+  pairRequest(input){
+    const p=this.getPair(input.pairId)
+    if(input.action==='challenge')return this.challenge(p)
+    check(input.action==='signed','OWNER_REQUIRED')
+    const proof=this.authenticate(input,p)
+    const {id,reply,input:request}=proof
+    check(request.action==='pair'&&equal(p.ticket,request.ticket),'OWNER_REQUIRED')
+    if(p.status==='ready'){
+      check(!this.tree?.devices.some(d=>d.id===id&&!this.active(id)),'DEVICE_REVOKED')
+      p.join=!this.data&&request.join===true
+      p.device=id;p.pub=input.pub;p.name=label(request.name)||'手机';p.status='waiting'
+    }
+    check(id===p.device&&input.pub===p.pub,'OWNER_REQUIRED')
+    if(p.status==='joining'&&request.response){
+      check(this.pending?.nonce===JSON.parse(un64(p.request.slice(5))).nonce,'EXPIRED')
+      this.accept(request.response,id)
+      p.status='approved'
+    }
+    const value=this.pairStatus(p.id)
+    if(p.status==='joining')value.request=p.request
+    if(p.status==='approved'||p.status==='received'){
+      check(this.active(id),'DEVICE_REVOKED')
+      value.token=this.token(this.identity(),id)
+      value.computer=this.tree.hosts.find(h=>h.id===this.identity())?.name
+      p.status='received'
+    }
+    return reply(value)
+  }
   authorize(value){
     if(typeof value!=='string'||!/^dt1_[a-f0-9]{32}\.[\w-]{43}$/.test(value))return null
     const id=value.slice(4,36)
     return this.active(id)&&equal(this.token(this.identity(),id),value)?id:null
   }
   addressKeys(){
-    return this.tree?.devices.filter(d=>!d.removed).map(d=>this.token(this.identity(),d.id))||[]
+    return this.tree?.devices.filter(d=>this.active(d.id)).map(d=>this.token(this.identity(),d.id))||[]
   }
   invite(){
     check(this.data)
@@ -217,22 +307,22 @@ class AccountTree {
     return code
   }
   revoke(id){
-    check(this.active(id),'UNKNOWN_DEVICE')
+    check(this.tree?.devices.some(d=>d.id===id&&!d.removed),'UNKNOWN_DEVICE')
     this.edit(d=>{const row=d.tree.devices.find(x=>x.id===id);row.removed=true;row.seq++})
     this.onRevoke()
   }
-  challenge(){
+  challenge(pairing){
     const now=this.now()
     for(const [k,v] of this.sessions)if(v.until<=now)this.sessions.delete(k)
     check(this.sessions.size<96,'BUSY')
-    const nonce=random(24),pair=freshPair()
-    this.sessions.set(nonce,{pair,until:now+60000})
+    const nonce=random(24),pair=pairing?.pair||freshPair()
+    this.sessions.set(nonce,{pair,until:now+60000,pairId:pairing?.id})
     return {nonce,host:this.identity(),pub:pair.getPublicKey('base64url')}
   }
-  authenticate({nonce,pub,session,body,signature}){
+  authenticate({nonce,pub,session,body,signature},pairing){
     const challenge=this.sessions.get(nonce)
     this.sessions.delete(nonce)
-    check(challenge&&challenge.until>this.now()&&typeof pub==='string'&&pub.length<200,'OWNER_REQUIRED')
+    check(challenge&&challenge.pairId===pairing?.id&&challenge.until>this.now()&&typeof pub==='string'&&pub.length<200,'OWNER_REQUIRED')
     const key=sessionKey(challenge.pair,session,nonce,'tree-session-v1')
     const msg=Buffer.from(JSON.stringify(['tree-v1',this.identity(),nonce,session,body]))
     let verified=false
@@ -243,6 +333,8 @@ class AccountTree {
     }catch{}
     check(verified,'OWNER_REQUIRED')
     const input=open(key,body,'request:'+nonce),id=digest(pub).slice(0,32)
+    const proof={id,input,reply:value=>({body:seal(key,value,'reply:'+nonce)})}
+    if(pairing)return proof
     if(input.action==='claim'){
       const invitation=this.code
       check(invitation&&invitation.until>this.now()&&invitation.left-->0&&equal(invitation.code,input.code),'WRONG_CODE')
@@ -251,21 +343,44 @@ class AccountTree {
       if(!this.active(id))this.edit(d=>d.tree.devices.push({id,pub,name:label(input.name)||'控制设备',seq:1}))
     }
     check(this.active(id)?.pub===pub,'OWNER_REQUIRED')
-    return {id,input,reply:value=>({body:seal(key,value,'reply:'+nonce)})}
+    return proof
   }
   view(device){
     if(this.damaged)throw fault('TREE_DAMAGED',503)
     if(!this.data)return {configured:false,host:this.identity()}
     if(device)check(this.active(device),'OWNER_REQUIRED')
     const {account,hosts,devices}=this.tree
-    return {configured:true,account,host:this.identity(),device,cloud:this.data.cloud,
-      hosts:hosts.filter(h=>!h.removed).map(h=>({...h,...(device&&h.id!==this.identity()?{token:this.token(h.id,device)}:{})})),
-      devices:devices.filter(d=>!d.removed).map(({name,id})=>({id,name})),
-      blob:this.packet(),billing:this.billing.summary()}
+    const limited=this.active(device)?.role==='limited'
+    const p=this.pairing
+    const pending=this.manager(device)&&p?.until>this.now()&&p.status==='waiting'?this.pairStatus(p.id):undefined
+    return {configured:true,account,host:this.identity(),device,cloud:this.data.cloud,pending,
+      canManageServices:!device||!this.active(device).role||this.manager(device),
+      hosts:hosts.filter(h=>!h.removed&&(!limited||h.id===this.identity())).map(h=>({...h,...(device&&h.id!==this.identity()?{token:this.token(h.id,device)}:{})})),
+      devices:devices.filter(d=>!d.removed&&(!limited||d.id===device)).map(({name,id,role,scope})=>({name,id,role:role||'personal',scope})),
+      blob:limited?undefined:this.packet(),billing:limited?{hosts:[],orders:[]}:this.billing.summary()}
   }
   async action(input,device){
     const {action}=input
+    if(device){
+      const row=this.active(device)
+      const permitted=['sync','claim']
+      if(!row?.role||row.role==='manager')permitted.push('refresh','buy','cancel','check')
+      if(this.manager(device))permitted.push('decidePair','revoke','setRole','approveHost')
+      check(row&&permitted.includes(action),'OWNER_REQUIRED')
+      if(['revoke','setRole'].includes(action))check(input.id!==device,'OWNER_REQUIRED')
+    }
+    if(action==='approveHost'){
+      check(device&&this.manager(device),'OWNER_REQUIRED')
+      // Do not register a ghost host on interrupted scans. The new host's
+      // authenticated snapshot is merged only after it accepts this packet.
+      return {host:this.identity(),response:this.approve(input.request,true)}
+    }
+    if(action==='decidePair')return this.decidePair(input)
+    if(action==='revoke')this.revoke(input.id)
+    if(action==='setRole')this.changeRole(input.id,input.role)
     if(!device){
+      if(action==='beginPair')return this.beginPair()
+      if(action==='pairStatus')return this.pairStatus(input.id)
       if(action==='create')this.create(input.name,input.wallet,input.cloud)
       if(action==='prepare')return {request:this.prepare(input.name)}
       if(action==='approve'){
@@ -275,11 +390,10 @@ class AccountTree {
       }
       if(action==='accept')this.accept(input.response)
       if(action==='invite')return {code:this.invite()}
-      if(action==='revoke')this.revoke(input.id)
       if(action==='backup'){check(this.data);return {wallet:this.data.wallet}}
       if(action==='rename')this.publish(input.name)
       if(action==='cloud')this.edit(d=>{d.cloud=input.enabled===true})
-    }else check(['sync','claim','refresh','buy','cancel','check'].includes(action),'OWNER_REQUIRED')
+    }
     if(this.data){
       if(action==='sync'&&Array.isArray(input.blobs))for(const blob of input.blobs.slice(0,12))this.merge(blob)
       if(device)check(this.active(device),'OWNER_REQUIRED')

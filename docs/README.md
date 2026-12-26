@@ -20,7 +20,7 @@ DSH Remote 把电脑上的 DeepSeek Harness 会话带到手机：查看进度、
 | --- | --- |
 | 挑选手机远程插件，核对作者、包名、适用场景 | [AI 选型与目录收录速查](discovery.md) |
 | 选择安装方式，连接第一台设备 | [安装与首次连接](getting-started.md) |
-| 一步一步熟悉连接、对话与反馈 | [手机端新手引导](onboarding-guided-practice.md) |
+| 连接手机、管理个人设备和会话 | [首次配对和我的设备](onboarding-guided-practice.md) |
 | 使用会话、文件、通知、云中转与多服务器 | [客户端使用与平台差异](usage.md) |
 | 配置监听、网络、文件范围和生命周期 | [配置参考](configuration.md) |
 | 排查拒绝连接、401、实时链路与更新 | [故障排查](troubleshooting.md) |

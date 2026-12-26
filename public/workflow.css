@@ -170,7 +170,7 @@
 .mobile-ui #session-list .sc-dot { flex:none; }
 .mobile-ui #session-list .sc-badge { overflow-wrap:anywhere; }
 .mobile-ui #mobile-nav {
-  grid-template-columns:repeat(3,minmax(0,1fr)); align-items:stretch;
+  grid-template-columns:repeat(4,minmax(0,1fr)); align-items:stretch;
   inset: auto 0 0; max-width:none; margin:0; min-height:calc(var(--mobile-nav-height) + var(--dsr-safe-b)); gap:0;
   padding:3px max(var(--mobile-page-gutter), calc((100% - var(--mobile-page-width)) / 2 + var(--mobile-page-gutter))) calc(3px + var(--dsr-safe-b));
   border:0; border-top:1px solid var(--dsr-divider); border-radius:0; background:var(--dsr-panel); box-shadow:none;

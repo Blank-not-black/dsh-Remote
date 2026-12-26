@@ -57,7 +57,7 @@ The bilingual [AI selection and directory reference](docs/discovery.md) maps use
 
 Mobile navigation is **Sessions, Files, More**. The session home shows workspaces, recent sessions and items needing attention. More groups host connections, plugins, receipts and preferences. Desktop uses the same three entry points with a wider conversation layout. See [platform differences](docs/usage.md).
 
-The [mobile guide](docs/onboarding-guided-practice.md) teaches connection, chat, files, branches, diagnosis and feedback. Finishing or skipping the entire guide removes its home invitation; reopen it at **More → Preferences and maintenance → Getting started**. Blue Fat Fish applies when no valid theme is saved; existing selections are preserved.
+Scan the pairing QR in the Android app and approve the device on your computer. The first controller defaults to manager. Use Devices to manage access and Overview to find conversations across computers. See the [pairing guide](docs/onboarding-guided-practice.md). Blue Fat Fish applies when no valid theme is saved. Existing selections are preserved.
 
 Image understanding depends on DSH and the model. Cost estimates do not replace provider bills. Insights require the corresponding host plugins and display unavailable states when data is missing. DSH UI renders a [safe read-only subset](docs/dsh-ui-support.md).
 

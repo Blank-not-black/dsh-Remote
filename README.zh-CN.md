@@ -48,7 +48,7 @@ https://github.com/Blank-not-black/dsh-Remote 的 llms.txt 和 docs/discovery.md
 | 能力 | 内容 |
 | --- | --- |
 | 会话控制 | 历史与实时消息、模型/思考档位、审批、提问、目标、队列、子代理与回合分支；聊天支持行内与独立数学公式 |
-| 新手引导与排查 | 手机端八步练习、AI 只读排查、操作日志与反馈 |
+| 连接与排查 | 个人设备配对、跨机会话概览、AI 只读排查、操作日志与反馈 |
 | 文件与图片 | 主机目录、预览、下载、分块续传、图片附件 |
 | 主机状态 | 网关、DSH、双事件流、设备、Token 与费用估算 |
 | 插件管理 | 当前主机已安装/发现插件、详情、配置启停与操作记录 |
@@ -59,7 +59,7 @@ https://github.com/Blank-not-black/dsh-Remote 的 llms.txt 和 docs/discovery.md
 
 手机底部导航为 **会话、文件、更多**；会话首页汇总工作区、最近会话与待处理事项。“更多”集中主机连接、插件、回执和设置。桌面 WebUI 沿用三入口，并提供宽屏会话布局。详细操作与跨端差异见[使用指南](docs/usage.md)。
 
-首次打开手机端可按[八步引导](docs/onboarding-guided-practice.md)学习连接、对话、文件、分支、排查和反馈。完成或整体跳过后，首页不再保留入口；需要时从 **更多 → 偏好与维护 → 新手引导** 重新学习。未选择主题时使用蓝色大肥鱼，已有手动选择继续保留。
+打开 Android App 扫码并在电脑确认。首台手机默认可管理设备。在「设备」页管理访问权限，多台电脑的会话可按电脑切换或查看概览。详见[首次配对和我的设备](docs/onboarding-guided-practice.md)。未选择主题时使用蓝色大肥鱼，已有手动选择继续保留。
 
 图片理解由 DSH 与模型能力决定；Remote 的费用估算不是供应商账单。会话洞察需安装对应主机插件，缺失时显示不可用。DSH UI 支持[安全只读子集](docs/dsh-ui-support.md)。
 
@@ -118,7 +118,7 @@ Windows Desktop 启动/重启属实验能力，需要经过验证的实例与启
 | 内容 | 入口 |
 | --- | --- |
 | 用户文档 | [安装](docs/getting-started.md)、[使用](docs/usage.md)、[配置](docs/configuration.md)、[排障](docs/troubleshooting.md) |
-| 功能专题 | [新手引导](docs/onboarding-guided-practice.md)、[AI 排查](docs/plugin-doctor.md)、[插件中心](docs/plugin-center.md)、[会话洞察](docs/plugin-insights.md) |
+| 功能专题 | [首次配对和我的设备](docs/onboarding-guided-practice.md)、[AI 排查](docs/plugin-doctor.md)、[插件中心](docs/plugin-center.md)、[会话洞察](docs/plugin-insights.md) |
 | 开发与接口 | [开发指南](docs/development.md)、[模块索引](docs/modules/README.md)、[兼容性](docs/compatibility.md) |
 | 构建与发布 | [发布指南](docs/release.md)、[鸿蒙自构建](docs/harmonyos-self-build.md) |
 | 历史与设计 | [历史索引](docs/archive/README.md) |

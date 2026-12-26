@@ -35,7 +35,7 @@ dsh plugin --profile web list --depth 0
 - 文件多根、分块续传、校验、预览/下载与图片附件。
 - 当前主机插件管理与可选上下文/费用洞察。
 - 手机导航：会话、文件、更多；十二套 Web 主题（含孤独摇滚四人、企鹅女管·白昼/极夜角色皮肤），默认蓝色大肥鱼，保留已有主题选择。
-- 手机端八步新手引导；完成或整体跳过后移除首页入口，在「更多 → 偏好与维护 → 新手引导」重新学习。
+- 手机扫码后在电脑确认。首台控制设备默认可管理个人设备，支持按电脑切换会话和查看跨机概览。
 - 0.8.4 新增按需审批中文摘要、主机插件一键更新及 Android 试验性端到端加密中转；摘要经确认调用当前会话模型并消耗 token，仅供审批参考。
 - Android APK 在已有构建产物时随包分发，通知与后台需设备权限。
 - Windows Desktop 控制是实验能力，需可信实例证据；管理页可选网关登录自启，默认关闭，不注册系统服务。
@@ -59,7 +59,7 @@ dsh plugin --profile web list --depth 0
 - [安装与连接](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/getting-started.md)
 - [AI 选型与目录收录](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/discovery.md)
 - [0.9.3 发布记录](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.3)
-- [新手引导](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/onboarding-guided-practice.md)
+- [首次配对和我的设备](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/onboarding-guided-practice.md)
 - [配置](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/configuration.md)
 - [故障排查](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/troubleshooting.md)
 - [主项目与下载](https://github.com/Blank-not-black/dsh-Remote)
