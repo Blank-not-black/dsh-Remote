@@ -7632,8 +7632,10 @@ async function fetchAnnouncements() {
     storeAnnouncementHistory(normalized)
     renderAnnouncementBoard()
     const seen = readSeenAnnouncements()
+    // Decide after the response arrives. A pairing flow or notification may have opened meanwhile.
+    const deferOrdinary = $('first-pair')?.hidden === false || state.history?.fromNotification
     const items = normalized.filter(item => !seen[item.id])
-      .filter(item => item.force || (!state.history?.fromNotification && !announcementDeferred.has(announcementDeferralKey(item))))
+      .filter(item => item.force || (!deferOrdinary && !announcementDeferred.has(announcementDeferralKey(item))))
       .sort((a, b) => b.publishedAt - a.publishedAt)
     // 新旧界面均提示未读公告；拉取期间新出现的版本提醒仍优先展示。
     if (!items.length || state.announcement || isAppVersionWarningOpen()) { diagnostic?.end({phase:'skipped',count:items.length,reason:state.announcement?'already-open':isAppVersionWarningOpen()?'version-warning':'already-read'}); return false }

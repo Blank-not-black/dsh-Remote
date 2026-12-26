@@ -23,7 +23,7 @@ function announcementRuntime(storage = new Map(), session = new Map()) {
     URL, AbortSignal,
     LS: { get: (key, fallback) => seen.get(key) ?? fallback, set: (key, value) => { if (!runtime.localWriteFails) seen.set(key, value) }, del: key => seen.delete(key) },
     sessionStorage: { getItem: key => session.get(key) ?? null, setItem: (key, value) => { if (runtime.sessionWriteFails) throw Error('quota'); session.set(key, value) }, removeItem: key => session.delete(key) },
-    $: id => ({ classList: { add: () => hidden.add(id), remove: () => { hidden.delete(id); if (id === 'modal-announcement') runtime.opens++ } } }),
+    $: id => id === 'first-pair' ? { hidden: !runtime.pairing } : ({ classList: { add: () => hidden.add(id), remove: () => { hidden.delete(id); if (id === 'modal-announcement') runtime.opens++ } } }),
     updateBase: () => 'https://gateway.example',
     isAppVersionWarningOpen: () => !hidden.has('modal-app-version-warning'),
     renderAnnouncementBoard: () => {},
@@ -246,4 +246,22 @@ test('ordinary announcements remain unread during notification review and forced
   ui.state.history = {}
   assert.equal(await ui.fetchAnnouncements(), true)
   assert.equal(ui.state.announcement.id, 'later')
+})
+
+test('配对期间普通公告保留未读，配对完成后仍可提醒，强制公告不受影响', async () => {
+  const ui = announcementRuntime()
+  ui.payload.items = [{ id: 'regular', title: '公告', content: '正文' }]
+  ui.duringFetch = () => { ui.pairing = true }
+  assert.equal(await ui.fetchAnnouncements(), false)
+  assert.equal(ui.opens, 0)
+  assert.equal(ui.readSeenAnnouncements().regular, undefined)
+  assert.equal(ui.readAnnouncementHistory()[0].id, 'regular')
+  ui.payload.items.push({ id: 'urgent', title: '紧急', content: '正文', force: true })
+  assert.equal(await ui.fetchAnnouncements(), true)
+  assert.deepEqual(Array.from(ui.state.announcementItems, item => item.id), ['urgent'])
+  ui.closeAnnouncement(true)
+  ui.duringFetch = null
+  ui.pairing = false
+  assert.equal(await ui.fetchAnnouncements(), true)
+  assert.equal(ui.state.announcement.id, 'regular')
 })
