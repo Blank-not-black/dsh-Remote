@@ -286,7 +286,8 @@ body.workflow-v8.in-session .history { padding-bottom:calc(var(--composer-height
 .workflow-v8 #mobile-session-list .ds-session-item { padding:16px; margin-bottom:8px; background:var(--dsr-panel); border:0; border-radius:16px; box-sizing:border-box; }
 .workflow-v8 .ds-session-item:hover { transform:none; }
 .workflow-v8 .ds-composer-right .workflow-steer { margin-left:6px; }
-.workflow-v8.workflow-at-start #notif-stack { display:none; }
+.workflow-v8.workflow-at-start #notif-stack,
+body:has(#view-chat:not(.hidden) #session-deck[data-mounted]:not([hidden])) #notif-stack [data-in-session] { display:none; }
 .workflow-v8 .ds-new-session .ds-btn { background:var(--dsr-accent); color:var(--dsr-on-accent); border:0; box-shadow:none; }
 /* Activity stays subordinate to the reply; details are disclosed on demand. */
 .workflow-v8 .ds-msg.assistant { max-width:100%; border:0; background:transparent; box-shadow:none; padding:8px 4px; line-height:1.75; }
@@ -672,3 +673,70 @@ body.image-preview-open { overflow:hidden; }
 .chat-runtime-error { margin:8px 0; padding:12px 14px; border:1px solid var(--dsr-error-line); border-left:3px solid var(--dsr-error); border-radius:10px; color:var(--dsr-text); background:var(--dsr-error-soft); overflow-wrap:anywhere; }
 .chat-runtime-error strong { display:block; margin-bottom:4px; color:var(--dsr-error); }
 .chat-runtime-error small { display:block; margin-top:6px; color:var(--dsr-muted); }
+
+#notify-pair-check:not([hidden]) { display:flex; gap:8px; margin:0 0 12px; flex-wrap:wrap; }
+#notify-pair-check button:first-child { flex:1; color:var(--dsr-accent-strong); background:var(--dsr-accent-soft); }
+#notify-check-status { white-space:pre-line; line-height:1.75; color:var(--dsr-text); }
+#notify-check-feedback:not(.hidden) { background:var(--dsr-accent-soft); }
+#settings-page-notify .setting-row:has(#btn-test-notify) { flex-wrap:wrap; }
+#settings-page-notify .setting-row:has(#btn-test-notify)>div:first-child { flex-basis:100%; }
+
+/* A single disclosure strip per answer. Only the selected section takes space. */
+.turn-review {
+  container: turn-review / inline-size;
+  min-width:0; margin:8px 0 2px;
+  color:var(--dsr-text); font-size:13px; line-height:1.55;
+}
+.turn-review button {
+  min-height:44px; appearance:none; border:0; background:none;
+  color:inherit; font:inherit; cursor:pointer; touch-action:manipulation;
+}
+.turn-review button:focus-visible { outline:2px solid var(--dsr-accent); outline-offset:-3px; }
+.turn-review-controls {
+  display:flex; align-items:stretch; gap:4px; width:fit-content; max-width:100%;
+  background:var(--dsr-panel); border:1px solid var(--dsr-line); border-radius:12px;
+  padding:0 4px; box-sizing:border-box; overflow-x:auto; scrollbar-width:thin;
+}
+.turn-review-controls button {
+  display:inline-flex; flex:1 1 auto; position:relative; align-items:center; justify-content:center;
+  gap:6px; padding:0 11px; color:var(--dsr-muted); font-size:13px; white-space:nowrap;
+}
+.turn-review-controls svg { height:16px; width:16px; flex:none; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; }
+.turn-review-controls small { font-size:12px; font-variant-numeric:tabular-nums; }
+.turn-review-controls small:empty { display:none; }
+.turn-review-controls button[aria-expanded=true] { color:var(--dsr-accent-strong,var(--dsr-text)); font-weight:600; }
+.turn-review-controls button[aria-expanded=true]::after {
+  content:''; position:absolute; inset:auto 10px 0; height:2px; border-radius:2px; background:currentColor;
+}
+.turn-review-controls button[data-check="failed"],.turn-review li[data-check="failed"] span { color:var(--dsr-error); }
+.turn-review-controls button[data-check="unknown"],.turn-review li[data-check="unknown"] span { color:var(--dsr-warning); }
+.turn-review-panel[hidden] { display:none; }
+.turn-review-panel {
+  margin-top:6px; background:var(--dsr-panel); border-radius:12px; border:1px solid var(--dsr-line);
+  max-width:720px; min-width:0; overflow:hidden; overflow-wrap:anywhere;
+}
+.turn-review-panel[data-review-panel="changes"] { max-width:none; }
+.turn-review-panel .review-excerpt { margin:0; padding:12px 14px; line-height:1.7; }
+.turn-review-panel .review-note { margin:0; padding:0 14px 10px; font-size:12px; color:var(--dsr-muted); }
+.turn-review-panel ul { margin:0; padding:0; list-style:none; }
+.turn-review-panel li { display:flex; align-items:baseline; justify-content:space-between; gap:10px; padding:12px 14px; }
+.turn-review-panel li + li { border-top:1px solid var(--dsr-line); }
+.turn-review-panel li code { min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.6 ui-monospace,monospace; }
+.turn-review-panel li span { flex:none; color:var(--dsr-success); font-size:12px; font-weight:500; }
+.turn-review-panel [data-dr-diff-action=enable] { width:100%; color:var(--dsr-accent-strong,var(--dsr-text)); }
+@media(hover:hover) {
+  .turn-review-controls button:hover,.turn-review-panel button:hover { background:var(--dsr-accent-soft); }
+}
+@container turn-review (max-width:480px) {
+  .turn-review-controls { gap:0; padding:0 2px; width:100%; }
+  .turn-review-controls:has(button[aria-expanded=true]) { border-radius:12px 12px 0 0; }
+  .turn-review-panel { margin-top:0; border-top:0; border-radius:0 0 12px 12px; }
+  .turn-review-controls button { padding:0 5px; gap:4px; font-size:13px; }
+  .turn-review-controls svg { width:15px; height:15px; }
+  :lang(en) .turn-review-controls:has(button:nth-child(4)) button:not([data-check]) svg { display:none; }
+}
+@container turn-review (max-width:335px) {
+  .turn-review-controls button { padding:0 3px; font-size:12px; }
+  .turn-review-controls:has(button:nth-child(4)) button:not([data-check]) svg { display:none; }
+  :lang(en) .turn-review-controls button { padding:0 2px; gap:3px; }
+}

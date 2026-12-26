@@ -116,11 +116,11 @@
       }
       const event = entry.event
       const seq = Number.isSafeInteger(entry.seq) ? entry.seq : null
-      const delivered = presentedFiles(event.data)
+      const delivered = event.type === 'deliverables/presented' && presentedFiles(event.data)
       if (delivered) {
         const row = byTurn.get(delivered.turn) || { turn: delivered.turn, firstSeq: seq ?? 0, lastSeq: seq ?? 0, deliveries: [], changes: null }
         for (const file of delivered.files) {
-          const key = delivered.callId + ':' + file.index + ':' + file.path
+          const key = delivered.turn + ':' + delivered.callId + ':' + file.index + ':' + file.path
           if (deliveryKeys.has(key)) continue
           deliveryKeys.add(key)
           row.deliveries.push({ ...file, seq, callId: delivered.callId })
@@ -306,7 +306,7 @@
    * desktop side-by-side view; only additions or only deletions stay in one
    * column because a paired column would be empty.
    */
-  function diffHtml(diffState, file, layout) {
+  function diffHtml(diffState, file, layout, inline = false) {
     if (!diffState || diffState.status === 'loading') return `<p class="dr-diff-hint dr-diff-loading">${esc(text('正在读取主机对比…', 'Reading the Host comparison…'))}</p>`
     if (diffState.status === 'missing') return messageHtml('missing', text('主机已不再提供该文件的对比（Host 重启后不保存历史对比），不会用当前文件冒充历史内容。', 'The Host no longer serves this comparison (it keeps none across a restart); the current file is never substituted.'), true)
     if (diffState.status === 'error') return messageHtml('error', text('读取主机对比失败。', 'Reading the Host comparison failed.'), true)
@@ -318,7 +318,7 @@
     const kind = fileKind(file, diffState)
     const rows = splitHunks(data)
     const bodyRows = rows.filter(row => row.kind !== 'hunk')
-    const head = `<div class="dr-diff-pane-head"><span class="dr-diff-file-kind dr-diff-file-kind--${esc(kind)}">${esc(kindLabel(kind))}</span><span class="dr-diff-pane-path" title="${esc(file?.path || '')}">${esc(file?.display || file?.path || '')}</span><span class="dr-diff-pane-counts">+${file?.added ?? 0} −${file?.deleted ?? 0}</span>${data.coarse ? `<span class="dr-diff-coarse">${esc(text('主机对比超时，按整文件替换显示', 'The Host comparison timed out; shown as full replacement'))}</span>` : ''}</div>`
+    const head = inline && !data.coarse ? '' : `<div class="dr-diff-pane-head"><span class="dr-diff-file-kind dr-diff-file-kind--${esc(kind)}">${esc(kindLabel(kind))}</span><span class="dr-diff-pane-path" title="${esc(file?.path || '')}">${esc(file?.display || file?.path || '')}</span><span class="dr-diff-pane-counts">+${file?.added ?? 0} −${file?.deleted ?? 0}</span>${data.coarse ? `<span class="dr-diff-coarse">${esc(text('主机对比超时，按整文件替换显示', 'The Host comparison timed out; shown as full replacement'))}</span>` : ''}</div>`
     if (!bodyRows.length) return `<div class="dr-diff-pane dr-diff-pane--text" data-dr-diff-pane>${head}${messageHtml('same', text('该文件在本回合没有行级差异。', 'No line-level difference was recorded for this file.'))}</div>`
     const limited = bodyRows.length > MAX_RENDER_LINES
     const shown = limited ? capRows(rows, MAX_RENDER_LINES) : rows
@@ -335,20 +335,27 @@
     if (!turn.changes) return ''
     const state = summary || { status: 'idle' }
     if (state.status === 'idle' || state.status === 'loading') return `<p class="dr-diff-hint dr-diff-loading">${esc(text('正在读取主机改动…', 'Reading the Host changes…'))}</p>`
-    if (state.status === 'missing') return `<p class="dr-diff-message dr-diff-message--missing" data-dr-diff-message="summary-missing">${esc(text('主机已不再提供该回合改动（Host 重启后不保证存在），不会用当前文件冒充。', 'The Host no longer serves this turn\'s changes (it keeps none across a restart); the current file is never substituted.'))}</p>`
+    if (state.status === 'missing') return `<p class="dr-diff-message dr-diff-message--missing" data-dr-diff-message="summary-missing">${esc(text('主机已不再提供该回合改动，记录在主机重启后不保证存在。', 'The host no longer has these changes. A restart can clear the record.'))}</p>`
     if (state.status === 'error') return `<p class="dr-diff-message dr-diff-message--error" data-dr-diff-message="summary-error">${esc(text('读取主机改动失败。', 'Reading the Host changes failed.'))} <button type="button" class="dr-diff-retry" data-dr-diff-action="retry-summary">${esc(text('重试', 'Retry'))}</button></p>`
     if (state.status === 'empty') return `<p class="dr-diff-hint">${esc(text('本回合没有改动文件。', 'This turn changed no file.'))}</p>`
     return ''
   }
 
-  function deliveriesHtml(turn) {
+  function deliveriesHtml(turn, chatFiles) {
     if (!turn.deliveries.length) return ''
-    return `<div class="dr-diff-deliveries" data-dr-diff-deliveries aria-label="${esc(text('主机交付物', 'Host deliverables'))}">
-      ${turn.deliveries.map((file, index) => `<button type="button" class="dr-diff-delivery" data-dr-diff-action="delivery" data-dr-diff-turn="${turn.turn}" data-dr-diff-delivery="${index}" title="${esc(file.path)}">
-        <span class="dr-diff-delivery-name">${esc(file.name)}</span>
-        ${file.description ? `<span class="dr-diff-delivery-desc">${esc(file.description)}</span>` : ''}
-      </button>`).join('')}
-    </div>`
+    const items = turn.deliveries.map((file, index) => {
+      const title = `<span class="dr-diff-delivery-text"><span class="dr-diff-delivery-name">${esc(file.name)}</span>
+        ${file.description ? `<span class="dr-diff-delivery-desc">${esc(file.description)}</span>` : ''}</span>`
+      if (!chatFiles) return `<button type="button" class="dr-diff-delivery" data-dr-diff-action="delivery" data-dr-diff-turn="${turn.turn}" data-dr-diff-delivery="${index}" title="${esc(file.path)}">${title}</button>`
+      // Use the existing session-aware preview and download handlers.
+      const attrs = `type="button" data-dsh-file-path="${esc(file.path)}" data-dsh-file-name="${esc(file.name)}"`
+      const preview = /\.(?:txt|md|markdown|log|json|jsonl|js|ts|py|css|html|htm|xml|yaml|yml|toml)$/i.test(file.name)
+      return `<div class="dr-diff-delivery" title="${esc(file.path)}">${title}
+        ${preview ? `<button ${attrs} aria-label="${text('预览 ', 'Preview ')}${esc(file.name)}" data-dsh-preview="1">${text('预览', 'Preview')}</button>` : ''}
+        <button ${attrs} aria-label="${text('下载 ', 'Download ')}${esc(file.name)}">${text('下载', 'Download')}</button>
+      </div>`
+    })
+    return `<div class="dr-diff-deliveries" data-dr-diff-deliveries aria-label="${esc(text('主机交付物', 'Host deliverables'))}">${items.join('')}</div>`
   }
 
   function filesHtml(turn, summary, selected, diffs) {
@@ -384,7 +391,7 @@
       : ''
     const deliveries = turn.deliveries.length ? `<span class="dr-diff-turn-stat">${esc(text('交付物 ', 'Deliverables ') + turn.deliveries.length)}</span>` : ''
     const body = `<div class="dr-diff-turn-body">
-      ${deliveriesHtml(turn)}
+      ${deliveriesHtml(turn, view.chatFiles)}
       ${summaryNotice(turn, summary)}
       ${ready ? filesHtml(turn, summary, selected, diffs) : ''}
       ${ready && turn.expanded ? paneHtml(turn, summary, selected, diffs, view.layout) : ''}
@@ -408,6 +415,42 @@
     return `<div class="dr-diff${layoutClass}" data-dr-diff-root>${turns.map(turn => turnHtml(turn, view)).join('')}</div>`
   }
 
+  function changeList(turn, layout) {
+    const files = turn.summary?.model?.files || []
+    if (turn.summary?.status !== 'ready' || !files.length) return summaryNotice(turn, turn.summary)
+    return files.map(file => {
+      const open = turn.expanded && turn.selected === file.index
+      const diff = turn.diffs?.[file.index]
+      const kind = fileKind(file, diff)
+      const status = kind === 'changed' || kind === 'modified' ? '' : `<span class="review-kind">${esc(kindLabel(kind))}</span>`
+      const title = file.display || file.path
+      const delta = kind === 'binary' ? '' : `<span class="review-delta"><span>+${file.added}</span> <span>−${file.deleted}</span></span>`
+      return `<div class="review-change" data-dr-diff-file="${file.index}">
+        <button type="button" data-dr-diff-action="${open ? 'toggle' : 'file'}" data-dr-diff-turn="${turn.turn}" data-dr-diff-file="${file.index}" aria-expanded="${!!open}" title="${esc(file.path)}">
+          <span class="review-path" dir="auto">${esc(title)}</span>${status}
+          ${delta}
+        </button>
+        ${open ? diffHtml(diff || { status: 'loading' }, file, layout, true) : ''}
+      </div>`
+    }).join('')
+  }
+
+  // Only the changes panel needs repainting when the host returns a summary or diff.
+  function transcript(view) {
+    const turns = new Map(view.turns.map(turn => [turn.turn, turn]))
+    return function turnDiffHtmlFor(entry) {
+      if (entry.event?.type !== 'turn/end') return null
+      const turn = turns.get(entry.event.data?.turn)
+      if (!turn || !turn.changes && !turn.deliveries.length) return null
+      const deliveryCount = turn.deliveries.length
+      const enable = `<button type="button" data-dr-diff-action="enable">${text('在本机开启文件与改动', 'Enable files and changes on this device')}</button>`
+      const deliveryHtml = !deliveryCount ? '' : view.enabled ? deliveriesHtml(turn, view.chatFiles) : enable
+      const changeHtml = !turn.changes ? '' : !view.enabled ? enable
+        : `<div class="dr-diff-turn-slot" data-turn="${turn.turn}" data-dr-diff-turn="${turn.turn}">${changeList(turn, view.layout)}</div>`
+      return { deliveryCount, deliveryHtml, changeHtml, changeCount: view.enabled ? turn.summary?.model?.total : undefined }
+    }
+  }
+
   /* --------------------------------------------------------------- controller */
 
   function create(adapter) {
@@ -417,6 +460,7 @@
     let rootEl = api.dom?.root || null
     let unbind = null
     let disposed = false
+    let generation = 0
     let enabled = normalizeEnabled(typeof api.enabled === 'function' ? api.enabled() : api.enabled)
     let layout = typeof api.layout === 'function' ? api.layout() : api.layout
     const summaries = new Map()
@@ -424,6 +468,7 @@
     const expanded = new Set()
     const selected = new Map()
     const liveEvents = new Map()
+    const slotMarkup = new WeakMap()
     let sessionSynced = false
 
     function currentLayout() { return layout === 'desktop' ? 'desktop' : 'mobile' }
@@ -446,6 +491,7 @@
         enabled,
         sessionId,
         layout: currentLayout(),
+        chatFiles: api.chatFiles === true,
         turns: turns.map(turn => {
           const key = summaryKey(turn.changes?.seq)
           const summary = turn.changes ? (summaries.get(key) || { status: 'idle' }) : { status: 'none' }
@@ -482,22 +528,31 @@
       // The Host summary/diff routes answer asynchronously. Clients that render
       // this module inside their own transcript slots get those slots updated once
       // the answer lands, without a second host render pass.
-      repaintSlots()
+      repaintSlots(view)
       return view
     }
-    function repaintSlots() {
+    function repaintSlots(view) {
       if (disposed || !enabled) return
       if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return
       let slots
       try { slots = document.querySelectorAll('.dr-diff-turn-slot[data-turn]') } catch { return }
       if (!slots || !slots.length) return
-      const full = buildView()
+      const byTurn = new Map(view.turns.map(turn => [turn.turn, turn]))
       for (const slot of slots) {
         const turnNumber = Number(slot?.dataset?.turn ?? slot?.getAttribute?.('data-turn'))
         if (!Number.isSafeInteger(turnNumber)) continue
-        const turns = full.turns.filter(turn => turn.turn === turnNumber)
-        const markup = turns.length ? viewHtml({ ...full, turns }) : ''
-        if (slot.innerHTML !== markup) slot.innerHTML = markup
+        const turn = byTurn.get(turnNumber)
+        const markup = turn ? changeList(turn, view.layout) : ''
+        const count = slot.closest?.('.turn-review')?.querySelector('[data-review-tab="changes"] small')
+        const total = String(turn?.summary?.model?.total ?? '')
+        if (count && count.textContent !== total) count.textContent = total
+        // Comparing serialized DOM with source markup would reset scrolling and focus.
+        if (slotMarkup.get(slot) !== markup) {
+          slotMarkup.set(slot, markup)
+          const focused = slot.contains(document.activeElement) ? document.activeElement.closest('[data-dr-diff-file]')?.dataset.drDiffFile : null
+          slot.innerHTML = markup
+          if (focused != null && /^\d+$/.test(focused)) slot.querySelector(`button[data-dr-diff-file="${focused}"]`)?.focus({ preventScroll: true })
+        }
       }
     }
 
@@ -513,7 +568,7 @@
       state.promise = (async () => {
         try {
           const result = await api.fetchJson(SUMMARY_PATH, { sessionId, seq: turn.changes.seq })
-          if (disposed) return summaries.get(key)
+          if (disposed || summaries.get(key) !== state) return { status: 'stale' }
           if (!result || result.ok !== true) {
             const next = result && result.status === 404 ? { status: 'missing' } : { status: 'error', statusCode: result?.status || 0 }
             summaries.set(key, next)
@@ -524,7 +579,7 @@
           summaries.set(key, next)
           return next
         } catch (error) {
-          if (disposed) return summaries.get(key)
+          if (disposed || summaries.get(key) !== state) return { status: 'stale' }
           const next = { status: 'error', error: String(error?.message || error) }
           summaries.set(key, next)
           return next
@@ -549,7 +604,7 @@
       state.promise = (async () => {
         try {
           const result = await api.fetchJson(DIFF_PATH, { sessionId, seq: turn.changes.seq, index: file.index })
-          if (disposed) return diffs.get(key)
+          if (disposed || diffs.get(key) !== state) return { status: 'stale' }
           if (!result || result.ok !== true) {
             const next = result && result.status === 404 ? { status: 'missing' } : { status: 'error', statusCode: result?.status || 0 }
             diffs.set(key, next)
@@ -574,7 +629,7 @@
           diffs.set(key, next)
           return next
         } catch (error) {
-          if (disposed) return diffs.get(key)
+          if (disposed || diffs.get(key) !== state) return { status: 'stale' }
           const next = { status: 'error', error: String(error?.message || error) }
           diffs.set(key, next)
           return next
@@ -585,9 +640,21 @@
       return state.promise
     }
 
+    function reset() {
+      generation++
+      sessionId = null
+      sessionSynced = false
+      summaries.clear()
+      diffs.clear()
+      expanded.clear()
+      selected.clear()
+      liveEvents.clear()
+      if (rootEl) rootEl.innerHTML = ''
+    }
     function ensureSummaryThenDiff(turn) {
+      const version = generation
       return loadSummary(turn, false).then(summary => {
-        if (disposed || !enabled) return summary
+        if (disposed || !enabled || version !== generation || !expanded.has(turn.turn)) return summary
         if (summary.status !== 'ready' || !summary.model.files.length) return summary
         const index = selected.get(turn.turn) ?? 0
         const file = summary.model.files.find(row => row.index === index) || summary.model.files[0]
@@ -618,6 +685,7 @@
         if (value === enabled) return enabled
         enabled = value
         if (!enabled) {
+          generation++
           render()
           return enabled
         }
@@ -632,11 +700,17 @@
       },
       view: buildView,
       refresh,
+      reset,
       render,
       setSession(next) {
         const id = next === null || next === undefined || next === '' ? null : String(next)
         const changed = id !== sessionId
-        if (changed) sessionSynced = false
+        if (changed) {
+          generation++
+          expanded.clear()
+          selected.clear()
+          sessionSynced = false
+        }
         sessionId = id
         render()
         if ((changed || !sessionSynced) && enabled && id) {
@@ -683,7 +757,9 @@
         expanded.add(turn.turn)
         selected.set(turn.turn, target)
         render()
+        const version = generation
         return loadSummary(turn, false).then(summary => {
+          if (disposed || !enabled || version !== generation) return { ok: false }
           if (summary.status !== 'ready') { render(); return { ok: false, error: text('主机改动不可用', 'The Host changes are unavailable') } }
           const file = summary.model.files.find(row => row.index === target)
           if (!file) { render(); return { ok: false, error: text('文件不存在', 'Unknown file') } }
@@ -702,7 +778,9 @@
       retryDiff(turnNumber, index) {
         const turn = findTurn(turnNumber)
         if (!turn) return Promise.resolve({ ok: false })
+        const version = generation
         return loadSummary(turn, false).then(summary => {
+          if (disposed || !enabled || version !== generation) return { ok: false }
           if (summary.status !== 'ready') { render(); return { ok: false } }
           const file = summary.model.files.find(row => row.index === Number(index))
           if (!file) return { ok: false }
@@ -725,11 +803,7 @@
         disposed = true
         if (unbind) unbind()
         unbind = null
-        summaries.clear()
-        diffs.clear()
-        expanded.clear()
-        selected.clear()
-        liveEvents.clear()
+        reset()
       },
     }
     if (rootEl) render()
@@ -738,7 +812,7 @@
 
   /* ------------------------------------------------------------------ binding */
 
-  function bind(container, controller) {
+  function bind(container, controller, enable) {
     if (!container || typeof container.addEventListener !== 'function') return () => {}
     if (container.dataset && container.dataset.drDiffBound === '1') return () => {}
     if (container.dataset) container.dataset.drDiffBound = '1'
@@ -747,10 +821,11 @@
       const button = target && typeof target.closest === 'function' ? target.closest('[data-dr-diff-action]') : null
       if (!button || button.disabled === true) return
       const action = button.dataset?.drDiffAction || button.getAttribute?.('data-dr-diff-action') || ''
-      const turn = Number(button.dataset?.drDiffTurn ?? button.getAttribute?.('data-dr-diff-turn'))
-      const index = Number(button.dataset?.drDiffFile ?? button.getAttribute?.('data-dr-diff-file'))
+      const turn = Number(button.dataset?.drDiffTurn ?? button.closest?.('[data-dr-diff-turn]')?.dataset.drDiffTurn)
+      const index = Number(button.dataset?.drDiffFile ?? button.closest?.('[data-dr-diff-file]')?.dataset.drDiffFile)
       const delivery = Number(button.dataset?.drDiffDelivery ?? button.getAttribute?.('data-dr-diff-delivery'))
       const run = {
+        enable,
         toggle: () => controller.toggleTurn(turn),
         file: () => controller.selectFile(turn, index),
         delivery: () => controller.openDelivery(turn, delivery),
@@ -758,7 +833,16 @@
         'retry-diff': () => controller.retryDiff(turn, index),
       }[action]
       if (!run) return
-      Promise.resolve(run()).catch(() => {})
+      const slot = button.closest?.('.dr-diff-turn-slot')
+      Promise.resolve(run()).then(() => {
+        if (!slot?.isConnected || action !== 'file') return
+        const file = slot.querySelector('button[aria-expanded=true]')
+        const history = slot.closest('#history')
+        if (!history || file?.dataset.drDiffFile !== String(index)) return
+        const rect = file.parentElement.getBoundingClientRect(), clip = history.getBoundingClientRect()
+        const by = Math.min(rect.top - clip.top - 52, rect.bottom - clip.bottom + 60)
+        if (by > 0) history.scrollBy(0, by)
+      }).catch(() => {})
     }
     container.addEventListener('click', onClick)
     return () => {
@@ -769,7 +853,7 @@
 
   const api = {
     SUMMARY_PATH, DIFF_PATH, MAX_RENDER_LINES,
-    normalizeEnabled, turnsFromEntries, presentedFiles, summaryModel,
+    normalizeEnabled, turnsFromEntries, presentedFiles, summaryModel, transcript,
     fileKind, splitHunks, sideBySideRows, onlyAddsOrRemoves, diffHtml, viewHtml,
     create, init: create, bind, esc, basename, kindLabel,
   }

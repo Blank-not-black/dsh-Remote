@@ -124,7 +124,22 @@
 
   function put(records, next) {
     if (!next.id) return false
-    records.set(next.id, { ...(records.get(next.id) || {}), ...next })
+    const row = { ...records.get(next.id), ...next }
+    records.set(next.id, row)
+    // DSH assigns separate IDs to the live request and the audit event. Match
+    // only the opposite source, within one session, never by reason or order.
+    if (row.callId && row.sessionId && row.toolName && row.kind !== 'auto-deny') {
+      for (const other of records.values()) {
+        if (!!other.live === !!row.live || other.kind === 'auto-deny' || other.sessionId !== row.sessionId ||
+            other.callId !== row.callId || other.toolName !== row.toolName) continue
+        const [live, audit] = row.live ? [row, other] : [other, row]
+        live.auditId = audit.id
+        if (isPending(audit) && !isPending(live)) {
+          audit.outcome = live.outcome
+          audit.decidedAt = live.decidedAt
+        }
+      }
+    }
     trim(records)
     return true
   }
@@ -159,7 +174,7 @@
       if (!id) return false
       const reason = text(data.reason)
       return put(records, {
-        id, sessionId: String(sessionId || ''), kind: kindOf(reason), toolName: text(data.toolName, 80) || 'tool',
+        id, live: false, sessionId: String(sessionId || ''), kind: kindOf(reason), toolName: text(data.toolName, 80) || 'tool',
         reason, callId: text(data.callId, 120), askedAt: timeOf(event.time), askedSeq: Number.isFinite(event.seq) ? event.seq : null,
         outcome: records.get(id)?.outcome || 'pending', detailsPending: false,
       })
@@ -187,7 +202,7 @@
       if (!id) return false
       const reason = text(frame.reason)
       return put(records, {
-        id, sessionId: String(frame.sessionId || ''), kind: kindOf(reason), toolName: text(frame.toolName, 80) || 'tool',
+        id, live: true, sessionId: String(frame.sessionId || ''), kind: kindOf(reason), toolName: text(frame.toolName, 80) || 'tool',
         reason, callId: text(frame.callId, 120), askedAt: records.get(id)?.askedAt || Date.now(),
         askedSeq: records.get(id)?.askedSeq ?? null, detailsPending: false,
         outcome: records.get(id)?.outcome && records.get(id).outcome !== 'pending' ? records.get(id).outcome : 'pending',
@@ -201,6 +216,63 @@
         detailsPending: previous?.detailsPending ?? !previous, outcome: text(frame.outcome, 40) || 'unknown', decidedAt: Date.now() })
     }
     return false
+  }
+
+  // Parameters stay on the in-memory request, outside the durable audit log.
+  function callArguments(item, entries) {
+    for (const entry of entries || []) {
+      const event = entry?.event || entry, data = event?.data
+      if (event?.type !== 'tool/call' || !data || data.callId !== item.callId ||
+          (data.name || data.toolName) !== item.toolName) continue
+      let args = data.arguments ?? data.args ?? data.input
+      if (typeof args === 'string') {
+        try { args = JSON.parse(args) } catch { return }
+      }
+      if (args && typeof args === 'object' && !Array.isArray(args)) return args
+    }
+  }
+
+  // A live tool event can arrive after the request or after a short history read.
+  function observeCall(approvals, sessionId, event) {
+    if (event?.type !== 'tool/call' || !event.data?.callId || !sessionId) return false
+    let changed = false
+    for (const item of approvals || []) {
+      if (item.sessionId !== sessionId || item.arguments != null) continue
+      const args = callArguments(item, [event])
+      if (args) { item.arguments = args; changed = true }
+    }
+    return changed
+  }
+
+  async function hydrate(item, state, connection, rpc, redraw) {
+    if (!item.sessionId || !item.callId || !item.toolName || item.arguments != null) return
+    const valid = () => connection.valid() && state.approvals.includes(item) && item.arguments == null
+    if (!valid()) return
+    let args
+    if (state.current === item.sessionId && !state.history?.cached) {
+      args = callArguments(item, state.history?.visible)
+    }
+    if (!args) {
+      try {
+        const tail = await rpc('session.history', { sessionId: item.sessionId, maxMessages: 24 }, 8000)
+        args = callArguments(item, tail?.events)
+      } catch { return }
+    }
+    if (args && valid()) {
+      item.arguments = args
+      redraw()
+    }
+  }
+
+  // History reuses nodes by event + view. Include the decision in the view
+  // without changing the original approval/asked event or its cached history.
+  function decorate(entries, records, sessionId) {
+    return entries.map(entry => {
+      if (entry.event?.type !== 'approval/asked') return entry
+      const record = records?.get(entry.event.data?.id)
+      if (!record || record.sessionId !== sessionId) return entry
+      return { ...entry, view: { ...entry.view, approvalOutcome: record.outcome, approvalDecidedAt: record.decidedAt } }
+    })
   }
 
   function summary(record) {
@@ -218,7 +290,7 @@
 
   function list(records, limit = MAX_RECORDS) {
     if (!(records instanceof Map)) return []
-    return Array.from(records.values()).filter(record => !record.detailsPending)
+    return Array.from(records.values()).filter(record => !record.detailsPending && !(record.live && records.has(record.auditId)))
       .sort((a, b) => (b.askedAt || 0) - (a.askedAt || 0))
       .slice(0, Math.max(1, limit))
   }
@@ -269,6 +341,7 @@
 
   function serialize(records) {
     return JSON.stringify(Array.from(records.values()).map(record => ({
+      live: record.live, auditId: record.auditId,
       id: record.id, sessionId: record.sessionId, kind: record.kind, toolName: record.toolName,
       reason: record.reason, callId: record.callId, outcome: record.outcome,
       askedAt: record.askedAt, decidedAt: record.decidedAt,
@@ -284,6 +357,7 @@
     for (const row of rows.slice(0, MAX_RECORDS)) {
       if (!row || typeof row.id !== 'string' || !row.id) continue
       put(records, {
+        live: row.live === true, auditId: text(row.auditId, 512),
         id: row.id.slice(0, 512), sessionId: text(row.sessionId, 120), kind: kindOf(text(row.reason)) === 'auto' && row.kind === 'auto-deny' ? 'auto-deny' : (['auto', 'escalation', 'auto-deny', 'request'].includes(row.kind) ? row.kind : kindOf(text(row.reason))),
         toolName: text(row.toolName, 80) || 'tool', reason: text(row.reason), callId: text(row.callId, 120),
         outcome: text(row.outcome, 40) || 'pending', askedAt: timeOf(row.askedAt), decidedAt: timeOf(row.decidedAt),
@@ -295,7 +369,7 @@
   }
 
   root.DshApprovalRecords = {
-    create, fromEvent, fromFrame, summary, kindOf, list, recordHtml, lineHtml,
+    create, fromEvent, fromFrame, hydrate, observeCall, decorate, summary, kindOf, list, recordHtml, lineHtml,
     outcomeKey, isPending, serialize, restore, relTime, chineseReference, displayReason, feedbackHtml, MAX: MAX_RECORDS,
   }
 })(window)

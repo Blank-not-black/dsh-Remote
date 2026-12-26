@@ -120,6 +120,18 @@ for(const file of files){
     const p=h.c.submitQuestion();h.state.questionModal=next;job.resolve(true);await p
     assert.equal(h.$('modal-question').hidden,false);assert.equal(h.state.questions.length,1);assert.equal(h.state.questions[0],next)
   })
+  test(file+': switching credentials while approving never restores an old card into the new pending list',async()=>{
+    const h=fixture(file),job=deferred();h.c.respond=()=>job.promise
+    h.state.approvals=[{approvalId:'same',rpcId:'old',sessionId:'A'}]
+    vm.runInContext(section(h.source,'async function approveApproval('),h.c)
+    const pending=h.c.approveApproval('same',true)
+    assert.equal(h.state.approvals.length,0)
+    h.state.server='B';h.c.approveApproval.inFlight=null
+    const current={approvalId:'same',rpcId:'new',sessionId:'B'}
+    h.state.approvals=[current];job.reject(Error('AUTH'));await pending
+    assert.deepEqual(h.state.approvals,[current])
+    assert.equal(h.notices.length,0)
+  })
   test(file+': stale question or approval response cannot remove pending items or log out the new host',async()=>{
     for(const method of ['submitQuestion','approveApproval'])for(const failed of [false,true]){
       const h=fixture(file),job=deferred();h.c.respond=()=>job.promise

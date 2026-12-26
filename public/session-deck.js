@@ -37,17 +37,42 @@
     const view = taskView(items), status = value => ({ completed: text('已完成', 'Done'), in_progress: text('进行中', 'In progress'), pending: text('待开始', 'Pending') })[value] || value
     return `<div class="deck-context-head"><strong>${view.done}/${view.total} ${text('已完成', 'done')}</strong></div><div class="deck-summary-text">${view.current ? esc((view.current.status === 'in_progress' ? text('正在：', 'Now: ') : text('下一步：', 'Next: ')) + (view.current.content || text('未命名任务', 'Untitled task'))) : text('全部任务已完成', 'All tasks completed')}</div><details class="deck-more" data-deck-details="tasks"><summary>${text('全部任务', 'All tasks')}</summary><div class="deck-full-content">${items.map(item => `<p><span class="deck-task-state">${esc(status(item.status))}</span>${esc(item.content || '')}</p>`).join('')}</div></details>`
   }
-  function approvalHtml(item, fullDetail) {
+  function approvalHtml(item, fullDetail, context = {}) {
+    // Use only the URL authority. Tunnel routes, query strings and credentials stay private.
+    let address = ''
+    try { address = new URL(context.server || root.location.origin).host } catch {}
+    const host = [context.note, address].filter(Boolean).join(' · ') || text('主机未知', 'Unknown host')
+    const project = String(context.workspace || '').split(/[\\/]/).filter(Boolean).pop()
+    const source = [host, project, context.session].filter(Boolean).join(' / ')
+    const action = ({ overview: 'data-overview-approve', desktop: 'data-ds-overview-approve', pending: 'data-approve' })[context.placement] || 'data-session-approve'
     const info = root.DshApprovalRecords?.summary(item) || { kind: 'request', text: item.reason || '' }
     const reason = info.kind === 'auto' && root.I18N?.lang !== 'en' ? root.DshApprovalRecords?.chineseReference(info.text) || info.text : info.text
     const permission = info.target ? ({ 'danger-full-access': text('完整访问', 'Full access'), 'workspace-write': text('工作区写入', 'Workspace write'), 'read-only': text('只读', 'Read only') })[info.target] || info.target : ''
     const badge = info.kind === 'auto' ? text('审查未通过', 'Review denied') : info.kind === 'escalation' ? text('申请：', 'Request: ') + permission : ''
-    const args = item.arguments
+    let args = item.arguments
+    if (typeof args === 'string' && args.trim().startsWith('{')) {
+      try { args = JSON.parse(args) } catch {}
+    }
     let preview = ''
     if (args && typeof args === 'object') {
       for (const key of ['command', 'cmd', 'script', 'path', 'file_path', 'url']) if (typeof args[key] === 'string' && args[key]) { preview = (['command', 'cmd', 'script'].includes(key) ? text('命令', 'Command') : key === 'url' ? text('地址', 'URL') : text('路径', 'Path')) + ': ' + args[key]; break }
     } else if (typeof args === 'string') preview = args
-    return `<div class="deck-review-head"><strong>${esc(item.toolName || text('工具调用', 'Tool call'))}</strong>${badge ? `<span class="deck-review-badge">${esc(badge)}</span>` : ''}</div><p class="deck-review-reason">${esc(reason || text('主机未提供申请原因', 'The host provided no reason'))}</p>${preview ? `<div class="deck-argument-preview" title="${esc(preview)}">${esc(preview)}</div>` : ''}${root.DshApprovalSummary?.html(item) || ''}<div class="deck-review-footer"><button type="button" class="deck-decision primary" data-session-approve="1">${text('允许一次', 'Allow once')}</button><button type="button" class="deck-decision" data-session-approve="0">${text('拒绝', 'Reject')}</button><details class="deck-more" data-deck-details="approval"><summary>${text('完整请求', 'Full request')}</summary><pre class="deck-full-content">${esc(text('工具：', 'Tool: ') + (item.toolName || '') + '\n' + fullDetail)}</pre></details></div>`
+    if (item.callId && args == null) preview = text('未获取到工具参数，请在主机核对后再允许', 'Tool arguments unavailable. Check the host before allowing.')
+    const scope = badge || text('仅本次调用', 'This call only')
+    const full = [text('主机 ', 'Host ') + host, context.workspace, context.session, text('工具 ', 'Tool ') + (item.toolName || ''), fullDetail].filter(Boolean).join('\n')
+    return `<div class="deck-review-head">
+      <strong>${esc(item.toolName || text('工具调用', 'Tool call'))}</strong>
+      <span class="deck-review-badge">${esc(scope)}</span>
+    </div>
+    <div class="deck-source">${esc(source)}</div>
+    <p class="deck-review-reason">${esc(reason || text('主机未提供申请原因', 'The host provided no reason'))}</p>
+    ${preview ? `<div class="deck-argument-preview">${esc(preview)}</div>` : ''}
+    ${root.DshApprovalSummary?.html(item) || ''}
+    <div class="deck-review-footer">
+      <button type="button" class="deck-decision primary" ${action}="1">${text('允许一次', 'Allow once')}</button>
+      <button type="button" class="deck-decision" ${action}="0">${text('拒绝', 'Reject')}</button>
+      <details class="deck-more" data-deck-details="approval"><summary>${text('完整请求', 'Full request')}</summary><pre class="deck-full-content">${esc(full)}</pre></details>
+    </div>`
   }
   let instance
   function mount(config) {

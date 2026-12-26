@@ -130,6 +130,8 @@ for (const key of ['server', 'token']) {
       state.hostInfo = null
       resetRealtimeConnection()
       if (typeof planReviewController !== 'undefined') planReviewController?.reset?.()
+      if (typeof turnDiffController !== 'undefined') turnDiffController?.reset?.()
+      if (typeof approveApproval === 'function') approveApproval.inFlight = null
       state.current = null; state.history = emptyDesktopHistory(); state.subagentSessions = {}; window.DshSubagents?.reset()
       state.composerFiles?.clear()
       state.models = { loaded: false, loading: false, groups: [], current: null, failures: [] }
@@ -1574,8 +1576,12 @@ function onMuxFrame(full) {
   if (f.type === 'session/event') return onSessionEvent(f.sessionId, f.event, { replay: f.replay === true })
   if (f.type === 'approval/requested') {
     state.approvals = state.approvals.filter(a => a.approvalId !== f.approvalId)
-    state.approvals.push({ ...f, rpcId: full.rpcId })
+    const item = { ...f, rpcId: full.rpcId }
+    state.approvals.push(item)
     collectApprovalFrame(f)
+    if (item.callId && item.arguments == null) {
+      void window.DshApprovalRecords?.hydrate?.(item, state, captureConnection(), rpc, renderNotifStack)
+    }
     renderNotifStack()
     return
   }
@@ -1917,9 +1923,11 @@ function setGoalCollapsed(sessionId, goal, collapsed) {
 }
 function onSessionEvent(sessionId, event, meta = {}) {
   if (state.current === sessionId) state.composerFiles?.observe?.([event])
+  if (event?.type === 'tool/call' && window.DshApprovalRecords?.observeCall?.(state.approvals, sessionId, event)) renderNotifStack()
   if (typeof planReviewController !== 'undefined') planReviewController?.handleEvent?.(sessionId, event)
   if (typeof turnDiffController !== 'undefined') turnDiffController?.handleEvent?.(sessionId, event)
   if (collectApprovalEvent(sessionId, event)) renderApprovalRecordsDesktop()
+  if (sessionId === state.current && event?.type === 'approval/decided') renderHistory(false, 'fixed')
   observeCompactionEvent(sessionId, event, meta)
   const failedSession = state.byId.get(sessionId)
   if (event?.type === 'turn/end' && event.data?.reason?.kind === 'error' && failedSession) {
@@ -2503,9 +2511,11 @@ function eventHtml(entry) {
   const data = ev.data || {}
   const type = ev.type || 'event'
   const failure = window.DshActivity?.failureHtml?.(window.DshActivity.failure(ev), false, entry.view?.continuation) || ''
-  if (entry.view?.turnResult) return failure + window.DshTurnResults.html(entry.view.turnResult)
+  if (type === 'turn/end') {
+    const review = window.DshTurnResults?.reviewHtml?.(entry) || ''
+    return failure + review + (entry.view?.turnResult ? window.DshTurnResults.html(entry.view.turnResult) : '')
+  }
   if (type === 'turn/start') return failure
-  if (type === 'turn/end') return failure + (entry.view?.turnDiffHtml || '')
   if (type === 'deliverables/presented' || type === 'workspace/changes') return ''
   if (type === 'assistant/attempt') return window.DshActivity?.attemptHtml?.(ev) || ''
   if (entry.view?.activityTurn) return window.DshActivity.turnHtml(entry.view.activityTurn)
@@ -2589,6 +2599,7 @@ function renderHistory(reset=false, mode='auto') {
     running: !!state.byId.get(state.current)?.running,
     suppressBlockTools: state.history.suppressBlockTools,
   })
+  if (window.DshApprovalRecords?.decorate) prepared = window.DshApprovalRecords.decorate(prepared, state.approvalRecords, state.current)
   if (window.DshTurnResults) {
     prepared = window.DshTurnResults.decorate(prepared, state.history.visible, { sessionId: state.current, canFork: canForkTurnResult() })
     bindTurnResultActions()
@@ -2596,7 +2607,9 @@ function renderHistory(reset=false, mode='auto') {
   if (typeof turnDiffController !== 'undefined' && turnDiffController) {
     turnDiffController.setLayout('desktop')
     turnDiffController.setSession(state.current)
-    if (typeof turnDiffHtmlFor === 'function') prepared = prepared.map(entry => ({ ...entry, view: { ...entry.view, turnDiffHtml: turnDiffHtmlFor(entry) } }))
+    const turnDiffHtmlFor = window.DshTurnDiff.transcript(turnDiffController.view())
+    prepared = prepared.map(entry => entry.event?.type === 'turn/end'
+      ? { ...entry, view: { ...entry.view, turnFiles: turnDiffHtmlFor(entry) } } : entry)
   }
   if (activity?.withContinuation && activeGatewayCapability('sessionContinuation') === true) {
     const sessionId = state.current, history = state.history, connection = captureConnection()
@@ -3036,6 +3049,15 @@ function serverLabel() {
   const cur = currentServerEntry()
   return cur ? (cur.note || cur.url) : (state.server || location.host)
 }
+function approvalCard(item, placement) {
+  const session = state.byId.get(item.sessionId)
+  const server = currentServerEntry()
+  return window.DshSessionDeck.approvalHtml(item, desktopApprovalDetail(item), {
+    placement, server: state.server || location.origin,
+    note: server && serverToken(server) === state.token ? server.note : '',
+    workspace: session?.cwd, session: session ? sessionLabelOf(session) : item.sessionId,
+  })
+}
 function desktopApprovalDetail(a) {
   const lines = []
   if (a?.reason) lines.push(window.DshApprovalRecords?.displayReason(a.reason) || String(a.reason))
@@ -3048,6 +3070,10 @@ function renderSessionPendingDesktop() {
   const box = $('session-pending')
   if (!box) return
   const sessionId = state.current
+  // Other sessions still need their alerts while this one is on screen.
+  $('notif-stack')?.querySelectorAll('[data-pending-session]').forEach(card => {
+    card.toggleAttribute('data-in-session', !!sessionId && card.dataset.pendingSession === sessionId)
+  })
   const items = [
     ...state.approvals.filter(a => a.sessionId === sessionId).map(a => ({ kind: 'approval', item: a })),
     ...state.questions.filter(q => q.sessionId === sessionId).map(q => ({ kind: 'question', item: q }))
@@ -3055,12 +3081,7 @@ function renderSessionPendingDesktop() {
   box.classList.toggle('hidden', !sessionId || !items.length)
   if (!sessionId || !items.length) { box.innerHTML = ''; return }
   box.innerHTML = `<div class="ds-session-pending-head"><span>${esc(t('ds.attention'))}</span><span>${items.length}</span></div><div class="ds-session-pending-list">${items.map(({ kind, item }) => {
-    if (kind === 'approval') return `<article class="ds-notif-card" data-session-approval="${esc(item.approvalId)}">${window.DshSessionDeck?.approvalHtml(item, desktopApprovalDetail(item)) || `
-      <div class="ds-notif-head">🔐 ${t('ds.approvalTitle')}</div>
-      <div class="ds-notif-title">${esc(item.toolName || t('ds.toolDefault'))}</div>
-      <div class="ds-notif-body">${esc(desktopApprovalDetail(item))}</div>
-      <div class="ds-notif-actions"><button type="button" class="ds-btn allow" data-session-approve="1">${t('ds.allow')}</button><button type="button" class="ds-btn reject" data-session-approve="0">${t('ds.reject')}</button></div>
-    `}</article>`
+    if (kind === 'approval') return `<article class="ds-notif-card" data-session-approval="${esc(item.approvalId)}">${approvalCard(item, 'session')}</article>`
     return `<button type="button" class="ds-notif-card question" data-session-question="${esc(item.rpcId)}" aria-haspopup="dialog">
       <span class="ds-question-card-head"><span class="ds-notif-head">❓ ${esc(item.questions?.[0]?.header || t('ds.questionNotify'))}</span><span class="ds-btn">${t('ds.submit')}</span></span>
       <span class="ds-question-summary">${esc(questionSummary(item))}</span>
@@ -3104,6 +3125,7 @@ function collectApprovalEvent(sessionId, event) {
 function collectApprovalFrame(frame) {
   ensureApprovalRecords()
   if (!window.DshApprovalRecords?.fromFrame(state.approvalRecords, frame)) return false
+  if (frame.type === 'approval/resolved' && state.current && (!frame.sessionId || frame.sessionId === state.current)) renderHistory(false, 'fixed')
   saveApprovalRecords()
   renderApprovalRecordsDesktop()
   return true
@@ -3130,21 +3152,14 @@ function renderNotifStack() {
   stack.innerHTML = items.map(it => {
     if (it.kind === 'approval') {
       const a = it.a
-      const reason = desktopApprovalDetail(a)
-      return `<div class="ds-notif-card" data-approval="${esc(a.approvalId)}" tabindex="0">
-        <div class="ds-notif-head">🔐 ${t('ds.approvalTitle')} · ${esc(serverLabel())} · ${fmtTime(a.time || Date.now())}</div>
-        <div class="ds-notif-title">${esc(a.toolName || t('ds.toolDefault'))}</div>
-        <div class="ds-notif-body">${esc(reason.slice(0, 500))}</div>
-        <div class="ds-notif-actions">
-          <button class="ds-btn allow" data-approve="1">${t('ds.allow')}</button>
-          <button class="ds-btn reject" data-approve="0">${t('ds.reject')}</button>
-          <button class="ds-btn" data-ignore-approval>${t('ds.ignore')}</button>
-        </div>
+      return `<div class="ds-notif-card" data-approval="${esc(a.approvalId)}" data-pending-session="${esc(a.sessionId)}" tabindex="0">
+        ${approvalCard(a, 'pending')}
+        <button class="ds-btn" data-ignore-approval>${t('ds.ignore')}</button>
       </div>`
     }
     const q = it.q
     const text = q.questions?.map(x => x.question).join(' / ') || ''
-    return `<div class="ds-notif-card question" data-question="${esc(q.rpcId)}" tabindex="0">
+    return `<div class="ds-notif-card question" data-question="${esc(q.rpcId)}" data-pending-session="${esc(q.sessionId)}" tabindex="0">
       <div class="ds-notif-head">❓ ${t('ds.questionNotify')} · ${esc(serverLabel())} · ${fmtTime(q.time || Date.now())}</div>
       <div class="ds-notif-title">${esc(text.slice(0, 120))}</div>
       <div class="ds-notif-actions">
@@ -3173,6 +3188,8 @@ async function approveApproval(id, allow) {
   state.approvals = state.approvals.filter(x => x.rpcId !== a.rpcId)
   renderNotifStack()
   const restoreCard = () => {
+    // A new host owns a different request set, even when its approval IDs coincide.
+    if (approveApproval.inFlight !== inFlight) return
     if (!state.approvals.some(x => x.rpcId === a.rpcId)) state.approvals = [a, ...state.approvals]
     renderNotifStack()
   }
@@ -3278,7 +3295,6 @@ let quoteSelectionButton = null
 let planReviewController = null
 let planReviewHost = null
 let turnDiffController = null
-let turnDiffRoot = null
 
 function bcEnglish() { return I18N.lang === 'en' }
 function bcText(zh, en) { return bcEnglish() ? en : zh }
@@ -3620,17 +3636,6 @@ function turnDiffEnabled() {
   return LS.get('turnDiffEnabled', '0') === '1'
 }
 
-function turnDiffHtmlFor(entry) {
-  if (!turnDiffController || !turnDiffController.isEnabled()) return ''
-  if (entry?.event?.type !== 'turn/end') return ''
-  const turnNumber = Number(entry.event?.data?.turn)
-  if (!Number.isSafeInteger(turnNumber) || turnNumber < 1) return ''
-  const full = turnDiffController.view()
-  const turns = full.turns.filter(turn => turn.turn === turnNumber)
-  if (!turns.length) return ''
-  return `<div class="dr-diff-turn-slot" data-turn="${turnNumber}">${window.DshTurnDiff.viewHtml({ ...full, turns })}</div>`
-}
-
 async function fetchHostChangesJson(path, query) {
   const url = new URL(apiUrl(path), location.href)
   for (const [key, value] of Object.entries(query || {})) url.searchParams.set(key, String(value))
@@ -3643,36 +3648,6 @@ async function fetchHostChangesJson(path, query) {
   let data = null
   try { data = await res.json() } catch {}
   return { ok: res.ok, status: res.status, data }
-}
-
-let turnDiffActionsBound = false
-function bindTurnDiffActions() {
-  if (turnDiffActionsBound || !turnDiffController) return
-  const container = $('history')
-  if (!container) return
-  turnDiffActionsBound = true
-  container.addEventListener('click', event => {
-    const button = event.target?.closest?.('[data-dr-diff-action]')
-    if (!button || button.disabled) return
-    const action = button.dataset?.drDiffAction || ''
-    const turn = Number(button.dataset?.drDiffTurn)
-    const index = Number(button.dataset?.drDiffFile)
-    const delivery = Number(button.dataset?.drDiffDelivery)
-    const run = {
-      toggle: () => turnDiffController.toggleTurn(turn),
-      file: () => turnDiffController.selectFile(turn, index),
-      delivery: () => { turnDiffController.openDelivery(turn, delivery); return true },
-      'retry-summary': () => turnDiffController.retrySummary(turn),
-      'retry-diff': () => turnDiffController.retryDiff(turn, index),
-    }[action]
-    if (!run) return
-    const finish = () => { if (state.current) renderHistory(false, 'keep') }
-    try {
-      const result = run()
-      if (result && typeof result.then === 'function') result.then(finish, finish)
-      else finish()
-    } catch { finish() }
-  })
 }
 
 function initReviewFeatures() {
@@ -3701,25 +3676,22 @@ function initReviewFeatures() {
     }
   }
   if (window.DshTurnDiff && !turnDiffController) {
-    turnDiffRoot = document.createElement('div')
-    turnDiffRoot.hidden = true
     turnDiffController = window.DshTurnDiff.create({
       state: {
         sessionId: () => state.current,
         entries: sessionId => state.current === sessionId ? state.history.visible : [],
       },
       fetchJson: fetchHostChangesJson,
-      dom: { root: turnDiffRoot },
       layout: 'desktop',
       enabled: turnDiffEnabled,
-      onOpenFile: ({ path }) => {
-        const name = String(path || '').split(/[\\/]/).pop() || ''
-        if (path && name) openFsPreview(path, name)
-      },
+      chatFiles: true,
       notify: (message, kind) => { if (message) toast(message, kind === 'err' ? 'err' : '') },
     })
     turnDiffController.setEnabled(turnDiffEnabled())
-    bindTurnDiffActions()
+    window.DshTurnDiff.bind($('history'), turnDiffController, () => {
+      const toggle = $('opt-turn-diff')
+      if (toggle && !toggle.checked) toggle.click()
+    })
   }
   initTurnDiffSetting()
 }
@@ -4586,8 +4558,7 @@ function renderOverviewDesktop() {
   $('ds-overview-attention-list').innerHTML = pending.length ? pending.map(({ kind, item }) => {
     const title = sessionLabelOf(state.byId.get(item.sessionId))
     if (kind === 'approval') return `<div class="ds-overview-attention-item" data-ds-overview-approval="${esc(item.approvalId)}">
-      <span class="ds-overview-mark">⌁</span><span class="ds-overview-copy"><span class="ds-overview-item-title">${esc(item.toolName || t('ds.toolDefault'))}</span><span class="ds-overview-item-desc">${esc(desktopApprovalDetail(item))} · ${esc(title)}</span></span>
-      <span class="ds-overview-actions"><button class="ds-btn allow" data-ds-overview-approve="1">${t('ds.allow')}</button><button class="ds-btn reject" data-ds-overview-approve="0">${t('ds.reject')}</button></span>
+      ${approvalCard(item, 'desktop')}
     </div>`
     return `<button type="button" class="ds-overview-attention-item question" data-ds-overview-question="${esc(item.rpcId)}">
       <span class="ds-overview-mark">?</span><span class="ds-overview-copy"><span class="ds-overview-item-title">${esc(item.questions?.[0]?.question || t('ds.questionNotify'))}</span><span class="ds-overview-item-desc">${esc(title)}</span></span><span class="ds-overview-arrow">›</span>

@@ -295,8 +295,17 @@
     if(noWorkspaces)noWorkspaces.after(button('浏览主机目录','Browse host folders',()=>{config.browse?.()}))
     const notify=$('settings-page-notify')
     if(notify){
-      const more=element('details','workflow-technical');more.append(element('summary','',label('后台间隔与通知排障','Background interval and diagnostics')))
-      for(const id of ['bg-interval','btn-test-notify']){const row=$(id)?.closest('.setting-row');if(row)more.append(row)}
+      const more=element('details','workflow-technical');more.append(element('summary','',label('后台轮询间隔','Background polling interval')))
+      const interval=$('bg-interval')?.closest('.setting-row')
+      if(interval)more.append(interval)
+      if (!config.desktop && !root.NativeBackground?.getBackgroundConfig) {
+        for(const id of ['opt-bg-poll','opt-task-done','opt-peak-remind','btn-test-notify','notify-check-refresh']){
+          const control=$(id)
+          if (id==='notify-check-refresh') { if(control)control.hidden=true }
+          else control?.closest('.setting-row')?.classList.add('hidden')
+        }
+        more.hidden=true
+      }
       notify.append(more)
     }
   }

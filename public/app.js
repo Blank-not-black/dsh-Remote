@@ -176,6 +176,8 @@ for (const key of ['server', 'token']) {
       state.hostInfo = null
       resetRealtimeConnection()
       if (typeof planReviewController !== 'undefined') planReviewController?.reset?.()
+      if (typeof turnDiffController !== 'undefined') turnDiffController?.reset?.()
+      if (typeof approveApproval === 'function') approveApproval.inFlight = null
       state.current = null; state.history = emptyHistory(); state.subagentSessions = {}; window.DshSubagents?.reset()
       state.composerFiles?.clear()
       state.models = { loaded: false, loading: false, groups: [], current: null, failures: [] }
@@ -2229,6 +2231,7 @@ function onResume() {
     bar.style.display = ''
   }
   window.scrollTo(0, 0)
+  if (!$('settings-page-notify')?.classList.contains('hidden')) applyBgConfigFromNative()
   void openPendingNavigation()
   recoverRealtime()
 }
@@ -2254,8 +2257,12 @@ function onMuxFrame(full) {
   if (f.type === 'session/subscribed') return
   if (f.type === 'approval/requested') {
     state.approvals = state.approvals.filter(a => a.approvalId !== f.approvalId)
-    state.approvals.push({ ...f, rpcId: full.rpcId })
+    const item = { ...f, rpcId: full.rpcId }
+    state.approvals.push(item)
     collectApprovalFrame(f)
+    if (item.callId && item.arguments == null) {
+      void window.DshApprovalRecords?.hydrate?.(item, state, captureConnection(), rpc, renderPending)
+    }
     notifyPendingRequest(full, t('notify.approvalTitle'), t('notify.approvalBody', { tool: f.toolName || t('tool.unknown') }))
     renderPending(); return
   }
@@ -2444,6 +2451,7 @@ function observeCompactionEvent(sessionId, event, meta = {}) {
 function onSessionEvent(sessionId, event, meta = {}) {
   if (!event) return
   if (state.current === sessionId) state.composerFiles?.observe?.([event])
+  if (event?.type === 'tool/call' && window.DshApprovalRecords?.observeCall?.(state.approvals, sessionId, event)) renderPending()
   if (typeof planReviewController !== 'undefined') planReviewController?.handleEvent?.(sessionId, event)
   if (typeof turnDiffController !== 'undefined') turnDiffController?.handleEvent?.(sessionId, event)
   if (['agent/status', 'agent/error', 'turn/start', 'turn/end', 'goal/completed'].includes(event.type) && typeof window !== 'undefined' && window.NativeBackground?.handleTaskEvent) window.NativeBackground.handleTaskEvent(bgBase(), state.token || '', JSON.stringify({ payload: { sessionId, event } }), meta.replay === true)
@@ -3806,6 +3814,7 @@ function scheduleHistoryRender(delay = 80) {
 function insertLiveEvent(event) {
   const h = state.history
   const approvalChanged = collectApprovalEvent(state.current, event)
+  if (approvalChanged && event?.type === 'approval/decided') scheduleHistoryRender()
   if (approvalChanged) renderApprovalRecords()
   const reasoningChanged = applyReasoningStreamEvent(event)
   if (event?.type === 'assistant/chunk' || event?.type === 'reasoning-chunks') {
@@ -3887,14 +3896,17 @@ function renderHistory(reset=false,mode='auto') {
     suppressBlockTools: state.history.suppressBlockTools,
     showTools: LS.get('showTools', '1') !== '0',
   })
+  if (window.DshApprovalRecords?.decorate) prepared = window.DshApprovalRecords.decorate(prepared, state.approvalRecords, state.current)
   if (window.DshTurnResults) {
-    prepared = window.DshTurnResults.decorate(prepared, state.history.visible, { sessionId: state.current, canFork: canForkTurnResult() })
+    prepared = window.DshTurnResults.decorate(prepared, state.history.visible, { showTools: LS.get('showTools', '1') !== '0', sessionId: state.current, canFork: canForkTurnResult() })
     bindTurnResultActions()
   }
   if (typeof turnDiffController !== 'undefined' && turnDiffController) {
     turnDiffController.setLayout('mobile')
     turnDiffController.setSession(state.current)
-    if (typeof turnDiffHtmlFor === 'function') prepared = prepared.map(entry => ({ ...entry, view: { ...entry.view, turnDiffHtml: turnDiffHtmlFor(entry) } }))
+    const turnDiffHtmlFor = window.DshTurnDiff.transcript(turnDiffController.view())
+    prepared = prepared.map(entry => entry.event?.type === 'turn/end'
+      ? { ...entry, view: { ...entry.view, turnFiles: turnDiffHtmlFor(entry) } } : entry)
   }
   if (activity?.withContinuation && activeGatewayCapability('sessionContinuation') === true) {
     const sessionId = state.current, history = state.history, connection = captureConnection()
@@ -4021,10 +4033,12 @@ function eventHtml(entry, ctx = {}) {
   const data = ev.data || {}
   const type = ev.type || 'event'
   const failure = window.DshActivity?.failureHtml?.(window.DshActivity.failure(ev), false, entry.view?.continuation) || ''
-  if (entry.view?.turnResult) return failure + window.DshTurnResults.html(entry.view.turnResult)
+  if (type === 'turn/end') {
+    const review = window.DshTurnResults?.reviewHtml?.(entry) || ''
+    return failure + review + (entry.view?.turnResult ? window.DshTurnResults.html(entry.view.turnResult) : '')
+  }
   // Successful boundaries stay quiet; failed turns keep their durable explanation.
   if (type === 'turn/start') return failure
-  if (type === 'turn/end') return failure + (entry.view?.turnDiffHtml || '')
   if (type === 'deliverables/presented' || type === 'workspace/changes') return ''
   if (type === 'assistant/attempt') return window.DshActivity?.attemptHtml?.(ev) || ''
   if (entry.view?.activityTurn) return window.DshActivity.turnHtml(entry.view.activityTurn)
@@ -4516,7 +4530,6 @@ let workspaceAdminMount = null
 let planReviewController = null
 let planReviewHost = null
 let turnDiffController = null
-let turnDiffRoot = null
 const composerSendFeedback = new Map()
 const steeringInFlight = new Set()
 function composerContext() { return `${connectionGeneration}\0${state.current}` }
@@ -5107,17 +5120,6 @@ function turnDiffEnabled() {
   return LS.get('turnDiffEnabled', '0') === '1'
 }
 
-function turnDiffHtmlFor(entry) {
-  if (!turnDiffController || !turnDiffController.isEnabled()) return ''
-  if (entry?.event?.type !== 'turn/end') return ''
-  const turnNumber = Number(entry.event?.data?.turn)
-  if (!Number.isSafeInteger(turnNumber) || turnNumber < 1) return ''
-  const full = turnDiffController.view()
-  const turns = full.turns.filter(turn => turn.turn === turnNumber)
-  if (!turns.length) return ''
-  return `<div class="dr-diff-turn-slot" data-turn="${turnNumber}">${window.DshTurnDiff.viewHtml({ ...full, turns })}</div>`
-}
-
 async function fetchHostChangesJson(path, query) {
   const url = new URL(apiUrl(path), location.href)
   for (const [key, value] of Object.entries(query || {})) url.searchParams.set(key, String(value))
@@ -5130,36 +5132,6 @@ async function fetchHostChangesJson(path, query) {
   let data = null
   try { data = await res.json() } catch {}
   return { ok: res.ok, status: res.status, data }
-}
-
-let turnDiffActionsBound = false
-function bindTurnDiffActions() {
-  if (turnDiffActionsBound || !turnDiffController) return
-  const container = $('history')
-  if (!container) return
-  turnDiffActionsBound = true
-  container.addEventListener('click', event => {
-    const button = event.target?.closest?.('[data-dr-diff-action]')
-    if (!button || button.disabled) return
-    const action = button.dataset?.drDiffAction || ''
-    const turn = Number(button.dataset?.drDiffTurn)
-    const index = Number(button.dataset?.drDiffFile)
-    const delivery = Number(button.dataset?.drDiffDelivery)
-    const run = {
-      toggle: () => turnDiffController.toggleTurn(turn),
-      file: () => turnDiffController.selectFile(turn, index),
-      delivery: () => { turnDiffController.openDelivery(turn, delivery); return true },
-      'retry-summary': () => turnDiffController.retrySummary(turn),
-      'retry-diff': () => turnDiffController.retryDiff(turn, index),
-    }[action]
-    if (!run) return
-    const finish = () => { if (state.current) renderHistory(false, 'keep') }
-    try {
-      const result = run()
-      if (result && typeof result.then === 'function') result.then(finish, finish)
-      else finish()
-    } catch { finish() }
-  })
 }
 
 function initReviewFeatures() {
@@ -5188,25 +5160,22 @@ function initReviewFeatures() {
     }
   }
   if (window.DshTurnDiff && !turnDiffController) {
-    turnDiffRoot = document.createElement('div')
-    turnDiffRoot.hidden = true
     turnDiffController = window.DshTurnDiff.create({
       state: {
         sessionId: () => state.current,
         entries: sessionId => state.current === sessionId ? state.history.visible : [],
       },
       fetchJson: fetchHostChangesJson,
-      dom: { root: turnDiffRoot },
       layout: 'mobile',
       enabled: turnDiffEnabled,
-      onOpenFile: ({ path }) => {
-        const name = String(path || '').split(/[\\/]/).pop() || ''
-        if (path && name) openFsPreview(path, name)
-      },
+      chatFiles: true,
       notify: (message, kind) => { if (message) toast(message, kind === 'err' ? 'err' : '') },
     })
     turnDiffController.setEnabled(turnDiffEnabled())
-    bindTurnDiffActions()
+    window.DshTurnDiff.bind($('history'), turnDiffController, () => {
+      const toggle = $('opt-turn-diff')
+      if (toggle && !toggle.checked) toggle.click()
+    })
   }
   initTurnDiffSetting()
 }
@@ -5677,8 +5646,7 @@ function renderOverview() {
   $('overview-attention-list').innerHTML = pending.length ? pending.map(({ kind, item }) => {
     const title = sessionLabelOf(state.byId.get(item.sessionId))
     if (kind === 'approval') return `<div class="overview-attention-item" data-overview-approval="${esc(item.approvalId)}">
-      <span class="overview-item-mark">⌁</span><span class="overview-item-copy"><span class="overview-item-title">${esc(item.toolName || t('tool.default'))}</span><span class="overview-item-desc">${esc(approvalDetail(item))} · ${esc(title)}</span></span>
-      <span class="overview-item-actions"><button type="button" class="mini-btn" data-overview-approve="1">${t('pending.allow')}</button><button type="button" class="mini-btn" data-overview-approve="0">${t('pending.reject')}</button></span>
+      ${approvalCard(item, 'overview')}
     </div>`
     return `<button type="button" class="overview-attention-item question" data-overview-question="${esc(item.rpcId)}">
       <span class="overview-item-mark">?</span><span class="overview-item-copy"><span class="overview-item-title">${esc(item.questions?.[0]?.question || t('notify.questionTitle'))}</span><span class="overview-item-desc">${esc(title)}</span></span><span class="overview-item-arrow">›</span>
@@ -5768,6 +5736,7 @@ function collectApprovalEvent(sessionId, event) {
 function collectApprovalFrame(frame) {
   ensureApprovalRecords()
   if (!window.DshApprovalRecords?.fromFrame(state.approvalRecords, frame)) return false
+  if (frame.type === 'approval/resolved' && state.current && (!frame.sessionId || frame.sessionId === state.current)) scheduleHistoryRender()
   saveApprovalRecords()
   renderApprovalRecords()
   return true
@@ -5797,13 +5766,7 @@ function renderPending() {
   list.innerHTML = items.length ? items.map(it => {
     if (it.kind === 'approval') {
       const a = it.a
-      const title = titleOf(state.byId.get(a.sessionId))
-      return `<div class="pending-card approval" data-approval="${esc(a.approvalId)}">
-        <div class="pc-title">${esc(t('pending.approvalTitle', { tool: a.toolName || t('tool.default') }))}</div>
-        <div class="pc-desc">${esc(approvalDetail(a))}</div>
-        <div class="pc-session">${esc(title)}</div>
-        <div class="goal-actions"><button class="mini-btn" data-approve="1">${t('pending.allow')}</button><button class="mini-btn" data-approve="0">${t('pending.reject')}</button></div>
-      </div>`
+      return `<div class="pending-card approval" data-approval="${esc(a.approvalId)}">${approvalCard(a, 'pending')}</div>`
     }
     const q = it.q
     const title = titleOf(state.byId.get(q.sessionId))
@@ -5826,6 +5789,15 @@ function renderPending() {
   renderOverview()
 }
 
+function approvalCard(item, placement) {
+  const session = state.byId.get(item.sessionId)
+  const server = currentServerEntry()
+  return window.DshSessionDeck.approvalHtml(item, approvalDetail(item), {
+    placement, server: state.server || location.origin,
+    note: server && serverToken(server) === state.token ? server.note : '',
+    workspace: session?.cwd, session: session ? sessionLabelOf(session) : item.sessionId,
+  })
+}
 function approvalDetail(a) {
   const lines = []
   if (a?.reason) lines.push(window.DshApprovalRecords?.displayReason(a.reason) || String(a.reason))
@@ -5846,11 +5818,7 @@ function renderSessionPending() {
   box.classList.toggle('hidden', !sessionId || !items.length)
   if (!sessionId || !items.length) { box.innerHTML = ''; return }
   box.innerHTML = `<div class="session-pending-head"><span>${esc(t('overview.attention'))}</span><span>${esc(t('pending.count', { n: items.length }))}</span></div><div class="session-pending-list">${items.map(({ kind, item }) => {
-    if (kind === 'approval') return `<article class="pending-card approval" data-session-approval="${esc(item.approvalId)}">${window.DshSessionDeck?.approvalHtml(item, approvalDetail(item)) || `
-      <div class="pc-title">${esc(item.toolName || t('tool.default'))}</div>
-      <div class="pc-desc">${esc(approvalDetail(item))}</div>
-      <div class="goal-actions"><button type="button" class="mini-btn" data-session-approve="1">${t('pending.allow')}</button><button type="button" class="mini-btn" data-session-approve="0">${t('pending.reject')}</button></div>
-    `}</article>`
+    if (kind === 'approval') return `<article class="pending-card approval" data-session-approval="${esc(item.approvalId)}">${approvalCard(item, 'session')}</article>`
     return `<button type="button" class="pending-card question" data-session-question="${esc(item.rpcId)}" aria-haspopup="dialog">
       <span class="question-card-head"><span class="pc-title">❓ ${esc(item.questions?.[0]?.header || t('notify.questionTitle'))}</span><span class="mini-btn">${t('pending.answer')}</span></span>
       <span class="question-summary">${esc(questionSummary(item))}</span>
@@ -5875,6 +5843,8 @@ async function approveApproval(id, allow) {
   state.approvals = state.approvals.filter(x => x.rpcId !== a.rpcId)
   renderPending()
   const restoreCard = () => {
+    // A new host owns a different request set, even when its approval IDs coincide.
+    if (approveApproval.inFlight !== inFlight) return
     if (!state.approvals.some(x => x.rpcId === a.rpcId)) state.approvals = [a, ...state.approvals]
     renderPending()
   }
@@ -8115,13 +8085,39 @@ function notify(title, body) {
   } catch {}
 }
 
+function offerNotificationCheck() {
+  const panel = $('notify-pair-check')
+  if (panel && window.NativeBackground?.testNotification) panel.hidden = false
+}
+
+function notificationFeedback(message, awaiting = false) {
+  $('notify-check-message').textContent = message
+  $('notify-check-seen').hidden = !awaiting
+  $('notify-check-feedback').classList.toggle('hidden', !message)
+}
+
 async function sendTestNotification() {
   if (window.NativeBackground?.testNotification) {
-    if (!await ensureNotify()) return toast(t('settings.notifyDenied'), 'err')
-    const kind = $('test-notify-kind')?.value || 'approval'
-    const sent = window.NativeBackground.testNotification(kind)
-    applyBgConfigFromNative()
-    toast(sent ? (I18N.lang === 'en' ? 'Test notification submitted. Check the selected system channel.' : '测试通知已提交，请检查所选系统通知渠道。') : t('settings.notifyDenied'), sent ? 'ok' : 'err')
+    const button = $('btn-test-notify')
+    if (button.disabled) return
+    const english = I18N.lang === 'en'
+    const kind = $('test-notify-kind').value
+    button.disabled = true
+    notificationFeedback('')
+    try {
+      if (!await ensureNotify()) return notificationFeedback(t('settings.notifyDenied'))
+      if (kind !== $('test-notify-kind').value) return
+      const sent = window.NativeBackground.testNotification(kind)
+      notificationFeedback(sent ? (english
+        ? 'Submitted to Android. Check the notification shade. This only tests the local channel.'
+        : '已提交给 Android，请查看通知栏。本次仅测试本机通知渠道。')
+        : (english ? 'Submission failed. Check system permissions and the selected channel.' : '提交失败，请检查系统通知权限和所选渠道。'), !!sent)
+    } catch {
+      notificationFeedback(english ? 'Test failed. Try again.' : '测试失败，请重试。')
+    } finally {
+      button.disabled = false
+      applyBgConfigFromNative()
+    }
     return
   }
   if (!CAP?.isNativePlatform?.()) {
@@ -8153,11 +8149,40 @@ async function sendTestNotification() {
 /* ---------------- 后台轮询（Android 前台服务） ---------------- */
 function bgBridge() { return window.NativeBackground }
 function bgBase() { return (state.server || location.origin || '').replace(/\/+$/, '') }
+function notificationStatus(cfg, english, lastTest, approvalsOn) {
+  const label = (zh, en) => english ? en : zh
+  if (!cfg) return label('网页仅在页面运行时尝试提醒。关闭页面后无法接收后台通知。', 'Web reminders require this page to be running. Closing it stops reminders.')
+  const flag = value => value === true ? label('开启', 'on') : value === false ? label('关闭', 'off') : label('未知', 'unknown')
+  const stamp = value => {
+    const time = new Date(Number(value))
+    return time.getTime() > 0 ? time.toLocaleString(english ? 'en-US' : 'zh-CN') : label('暂无记录', 'none yet')
+  }
+  const receiver = cfg.loginExpired ? label('登录失效', 'login expired') : !cfg.enabled ? label('未开启', 'off')
+    : cfg.serviceRunning === true ? label('运行中', 'running') : cfg.serviceRunning === false ? label('未运行', 'stopped') : label('未知', 'unknown')
+  return [
+    label('系统通知 ', 'System ') + flag(cfg.notificationsEnabled),
+    label('审批渠道 ', 'Approvals ') + flag(cfg.attentionChannelEnabled) + ' · ' + label('结果渠道 ', 'Results ') + flag(cfg.taskChannelEnabled),
+    label('后台接收 ', 'Background ') + receiver,
+    label('上次成功轮询 ', 'Last successful poll ') + stamp(cfg.lastSuccessAt),
+    label('上次确认收到本机测试通知 ', 'Last local test confirmed ') + stamp(lastTest),
+    approvalsOn === false ? label('审批提醒已关闭，测试通知不受此开关影响。', 'Approval reminders are off. Local tests bypass this switch.') : '',
+    cfg.notifyTaskDone === false ? label('任务结束通知已关闭。', 'Task reminders are off.') : '',
+    cfg.powerSave ? label('系统省电模式已开启，提醒可能延迟。', 'Battery saver may delay reminders.') : '',
+  ].filter(Boolean).join('\n')
+}
 function applyBgConfigFromNative() {
   const b = bgBridge()
-  if (!b?.getBackgroundConfig) return
+  const check = $('notify-check-status')
+  if (!b?.getBackgroundConfig) {
+    if (check) check.textContent = notificationStatus(null, I18N.lang === 'en')
+    return
+  }
   try {
     const cfg = JSON.parse(b.getBackgroundConfig() || '{}')
+    if (check) {
+      const lastTest = typeof LS !== 'undefined' && LS.get('notificationTestSeenAt', '')
+      check.textContent = notificationStatus(cfg, I18N.lang === 'en', lastTest, $('opt-notify')?.checked)
+    }
     $('opt-bg-poll').checked = !!cfg.enabled
     const v = String(cfg.intervalMin ?? 1)
     const opts = Array.from($('bg-interval')?.options || [])
@@ -8168,16 +8193,12 @@ function applyBgConfigFromNative() {
     if (status) {
       status.removeAttribute('data-i18n')
       status.textContent = cfg.loginExpired ? t('settings.bgAuthFailed') : cfg.enabled && cfg.serviceRunning === false
-        ? (I18N.lang === 'en' ? 'Background receiver is not running. Reopen the app or toggle to retry. ' : '后台接收未运行，返回应用或重新开关后重试。') + (cfg.serviceState || '')
-        : cfg.enabled && cfg.serviceRunning === true ? (I18N.lang === 'en' ? 'Background receiver is running.' : '后台接收运行中。') + (cfg.lastSuccessAt ? ' ' + new Date(cfg.lastSuccessAt).toLocaleTimeString() : '') : ''
-      const blocked = []
-      if (cfg.notificationsEnabled === false) blocked.push(I18N.lang === 'en' ? 'System notifications disabled' : '系统通知已关闭')
-      if (cfg.attentionChannelEnabled === false) blocked.push(I18N.lang === 'en' ? 'Approval channel disabled' : '审批提醒渠道已关闭')
-      if (cfg.taskChannelEnabled === false) blocked.push(I18N.lang === 'en' ? 'Task result channel disabled' : '任务结果渠道已关闭')
-      if (blocked.length) status.textContent = [status.textContent, ...blocked].filter(Boolean).join(' · ')
+        ? (I18N.lang === 'en' ? 'Receiver stopped. Toggle to retry. ' : '后台接收未运行，重新开关后重试。') + (cfg.serviceState || '') : ''
       status.classList.toggle('hidden', !status.textContent)
     }
-  } catch {}
+  } catch {
+    if (check) check.textContent = I18N.lang === 'en' ? 'Status unavailable' : '暂时无法读取通知状态'
+  }
 }
 function saveBgConfig(enabled) {
   const b = bgBridge()
@@ -8947,6 +8968,7 @@ function showSettingsPage(name) {
     openSections?.forEach(section => { section.open = false })
   }
   window.scrollTo(0, 0)
+  if (name === 'notify') applyBgConfigFromNative()
   if (name === 'model') void loadModelSettings()
   if (name === 'general' && typeof initTurnDiffSetting === 'function') initTurnDiffSetting()
 }
@@ -9198,6 +9220,7 @@ function applyPairUrl(url, options = {}) {
     // Even a repeat scan of the same URL needs a new host.describe. An
     // in-flight request can predate this scan and its pairing metadata.
     if (hostId && typeof refreshHostDescription === 'function') void refreshHostDescription({ afterPair: true })
+    if (!alreadyPaired && typeof offerNotificationCheck === 'function') offerNotificationCheck()
     return true
   } catch {
     return false
@@ -10432,12 +10455,26 @@ function bindUi() {
   $('opt-notify').addEventListener('change', async (e) => {
     if (e.target.checked) {
       const ok = await ensureNotify()
-      if (!ok) { e.target.checked = false; return toast(t('settings.notifyDenied')) }
+      if (!ok) { e.target.checked = false; applyBgConfigFromNative(); return toast(t('settings.notifyDenied')) }
     }
     LS.set('notify', e.target.checked ? '1' : '0')
     window.NativeBackground?.setPendingNotificationsEnabled?.(e.target.checked)
+    applyBgConfigFromNative()
   })
   $('btn-test-notify').addEventListener('click', sendTestNotification)
+  $('notify-pair-open').addEventListener('click', () => {
+    $('notify-pair-check').hidden = true
+    showView('view-settings')
+    showSettingsPage('notify')
+  })
+  $('notify-pair-later').addEventListener('click', () => { $('notify-pair-check').hidden = true })
+  $('notify-check-refresh').addEventListener('click', applyBgConfigFromNative)
+  $('test-notify-kind').addEventListener('change', () => notificationFeedback(''))
+  $('notify-check-seen').addEventListener('click', () => {
+    LS.set('notificationTestSeenAt', String(Date.now()))
+    notificationFeedback(I18N.lang === 'en' ? 'Local test receipt confirmed.' : '已确认收到本地测试通知。')
+    applyBgConfigFromNative()
+  })
   $('btn-announcement-history').addEventListener('click', openAnnouncementHistory)
   // 启动时清理旧版 LocalNotifications 和前台提醒服务，提醒交给 dsh-cost-meter。
   restorePeakReminders()
@@ -10463,12 +10500,13 @@ function bindUi() {
         return toast(t('settings.bgNeedToken'), 'err')
       }
       const ok = await ensureNotify()
-      if (!ok) { e.target.checked = false; return toast(t('settings.notifyDenied')) }
+      if (!ok) { e.target.checked = false; applyBgConfigFromNative(); return toast(t('settings.notifyDenied')) }
       const saved = saveBgConfig(true)
       applyBgConfigFromNative()
       toast(saved ? t('settings.bgOn') : (I18N.lang === 'en' ? 'Could not start background receiver. Check system restrictions.' : '后台接收启动失败，请检查系统限制后重试。'), saved ? 'ok' : 'err')
     } else {
       saveBgConfig(false)
+      applyBgConfigFromNative()
       toast(t('settings.bgOff'), 'ok')
     }
   })
@@ -10478,6 +10516,7 @@ function bindUi() {
   $('opt-task-done')?.addEventListener('change', async event => {
     if (event.target.checked && !await ensureNotify()) { event.target.checked = false; toast(t('settings.notifyDenied'), 'err') }
     if (bgBridge()?.saveBackgroundConfig) saveBgConfig($('opt-bg-poll')?.checked)
+    applyBgConfigFromNative()
   })
   renderPresets()
   renderPresetMenu()
