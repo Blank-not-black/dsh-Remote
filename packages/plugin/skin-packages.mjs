@@ -50,7 +50,7 @@ export function manageSkins(dir, input) {
   const { action, id, text } = input || {}
   const selected = () => rows.find(row => row.id === state.active)?.current || null
   if (action === 'current') return { ok:true, current:selected() }
-  if (action === 'list') return { ok:true, revision,
+  if (action === 'list') return { ok:true, revision, active:state.active,
     rows:rows.map(({id,current,previous}) => ({ id, current, previous:!!previous })) }
   const row = rows.find(item => item.id === id)
   if (action === 'deselect') {

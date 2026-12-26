@@ -352,6 +352,102 @@ window.__ModuleLoader__.load({
       components.set(file, promise)
       return promise
     }
+    function ProfileSkins() {
+      const [library, setLibrary] = React.useState(null)
+      const [pending, setPending] = React.useState(null)
+      const [busy, setBusy] = React.useState(false)
+      const [notice, setNotice] = React.useState('')
+      const job = React.useRef(null)
+      async function run(task) {
+        if (job.current) return
+        const controller = new AbortController()
+        job.current = controller
+        setBusy(true); setNotice('')
+        const request = async body => {
+          const res = await fetch('/remote/admin/api/skin-packages', { method: 'POST', credentials: 'same-origin',
+            cache: 'no-store', redirect: 'error', headers: { 'content-type': 'application/json', 'x-dsh-remote-client': 'settings' },
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]), body: JSON.stringify(body) })
+          if (!res.ok) throw Error(res.status === 409 ? '皮肤库已变化，请刷新后重新确认。' : res.status === 413 ? '已超出皮肤库容量限制。' : '无法读写当前配置的皮肤库。')
+          return res.json()
+        }
+        try { await task(request, controller.signal) }
+        catch (e) { if (!controller.signal.aborted) setNotice(e.message === 'MODULE_UNAVAILABLE' ? errors.MODULE_UNAVAILABLE : e.message) }
+        finally { if (job.current === controller) { setBusy(false); job.current = null } }
+      }
+      async function load(request, signal) {
+        await bundled('skins/custom/pack.js')
+        const list = await request({ action: 'list' })
+        if (!signal.aborted) { setLibrary(list); setPending(null) }
+      }
+      React.useEffect(() => {
+        run(load)
+        return () => { job.current?.abort(); job.current = null }
+      }, [])
+      const button = (text, onClick, className = '') => h('button', { type: 'button', disabled: busy, onClick, className }, text)
+      const download = (filename, content, type) => {
+        const link = document.createElement('a')
+        link.download = filename
+        link.href = URL.createObjectURL(new Blob([content], { type }))
+        link.click()
+        setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+      }
+      const inspect = e => {
+        const file = e.target.files?.[0]
+        e.target.value = ''
+        if (!file) return
+        setPending(null)
+        run(async (_, signal) => {
+          if (file.size > window.DshSkinPack.MAX_BYTES) throw Error('皮肤包最大 2 MiB。')
+          const text = await file.text()
+          if (signal.aborted) return
+          let skin
+          try { skin = window.DshSkinPack.parse(text) } catch { throw Error('文件未通过皮肤包格式检查。') }
+          setPending({ action: 'install', id: 'custom:' + skin.id, name: skin.name, text })
+        })
+      }
+      function save(action, id, text) {
+        run(async (request, signal) => {
+          await request({ action, id, text, revision: library.revision })
+          await load(request, signal)
+          if (!signal.aborted) setNotice('已保存，重新打开本机 Remote 网页后生效。')
+        })
+      }
+      function design(zip) {
+        run(async (_, signal) => {
+          const response = await fetch('/remote/skins/custom/skill.json', { cache: 'no-store', redirect: 'error', signal })
+          if (!response.ok) throw Error('无法读取皮肤设计说明。')
+          const data = await response.json()
+          if (zip && data.zip?.startsWith('UEsDB')) download('dsh-remote-skin.zip', Uint8Array.from(atob(data.zip), c => c.charCodeAt(0)), 'application/zip')
+          else if (!zip && data.prompt) {
+            await navigator.clipboard.writeText(data.prompt)
+            setNotice('已复制设计说明，可粘贴到自己的 AI 对话中。')
+          } else throw Error('无法读取皮肤设计说明。')
+        })
+      }
+      return div('stack', sub('管理当前 DSH 配置中的 Remote 网页皮肤。手机有独立的本地皮肤库，可导出后在手机导入。'),
+        div('line', button('刷新皮肤库', () => run(load)), button('复制 AI 设计说明', () => design(false)), button('导出设计技能', () => design(true))),
+        !!notice && h('div', { role: 'status', className: 'note' }, notice),
+        library && field('导入或更新皮肤', { type: 'file', accept: '.json,application/json', disabled: busy, onChange: inspect }),
+        pending && div('note stack', h('b', null, pending.name),
+          sub(pending.action === 'install' ? '导入并应用。同名 ID 更新会保留上一版。' : pending.action === 'remove' ? '删除此皮肤和保留的上一版。' : '恢复上一版皮肤。'),
+          div('line', button('取消', () => setPending(null)), button('确认' + ({ install: '导入', remove: '删除', rollback: '回滚' })[pending.action],
+            () => save(pending.action, pending.id, pending.text), pending.action === 'remove' ? 'danger' : 'primary'))),
+        library && !library.rows.length && sub('尚未导入自定义皮肤。'),
+        ...(library?.rows || []).map(row => {
+          let skin
+          try { skin = window.DshSkinPack.parse(row.current) } catch {}
+          const { id } = row, active = id === library.active
+          const name = skin?.name || id
+          return h('div', { className: 'box stack owner-host', key: id },
+            div('line', div('fill', h('b', null, name), skin && sub(' · v' + skin.revision)), active && status('已应用', 'online')),
+            skin && div('line', ...Object.entries(skin.colors).slice(0, 8).map(([key, color]) =>
+              h('span', { key, title: key, style: { background: color, width: 20, height: 20, borderRadius: 6, border: '1px solid var(--edge)' } }))),
+            div('line', skin && button(active ? '取消应用' : '应用', () => save(active ? 'deselect' : 'select', id)),
+              skin && button('导出', () => download(skin.id + '.dshskin.json', row.current, 'application/json')),
+              row.previous && button('回滚', () => setPending({ action: 'rollback', id, name })),
+              button('删除', () => setPending({ action: 'remove', id, name }), 'danger')))
+        }))
+    }
     function PhoneSettings(props) {
       const [state, update] = React.useState({ page: 'home', excluded: [], messages: [], form: {}, autoPair: !!props.autoPair })
       const current = React.useRef(state)
@@ -956,7 +1052,11 @@ window.__ModuleLoader__.load({
         try {
           await Promise.all([bundled('doctor.css'), bundled('doctor.js'), bundled('doctor-entry.js')])
           if (!visible.current || !current.current.data?.local || current.current.page !== 'doctor' || document.hidden) return
-          const container = root.current?.closest('dialog[open]')
+          // The settings shell may itself be a modal portal. Put the diagnosis
+          // above it and release the modal as soon as Doctor hides its overlay.
+          const container = document.createElement('dialog')
+          container.setAttribute('aria-label', 'AI 排障')
+          container.style.cssText = 'position:fixed;inset:0;margin:0;border:0;padding:0;max-width:none;max-height:none;width:100vw;height:100dvh;background:transparent'
           window.DshDoctorEntry.open({
             state: () => {
               const value = current.current.data
@@ -967,18 +1067,27 @@ window.__ModuleLoader__.load({
             toast: (message, tone) => change(tone === 'err' ? { error: message } : { info: message }),
           })
           const overlay = document.querySelector('.doctor-overlay')
-          if (container && overlay) {
-            container.append(overlay)
-            container.addEventListener('close', () => {
-              window.DshDoctor.close()
-              document.body.append(overlay)
-            }, { once: true })
-          }
+          if (!overlay) throw Error('MODULE_UNAVAILABLE')
+          const observer = new MutationObserver(() => {
+            if (overlay.getAttribute('aria-hidden') === 'true') container.close()
+          })
+          observer.observe(overlay, { attributes: true, attributeFilter: ['aria-hidden'] })
+          container.addEventListener('close', () => {
+            observer.disconnect()
+            window.DshDoctor.close()
+            document.body.append(overlay)
+            container.remove()
+          }, { once: true })
+          container.addEventListener('keydown', e => { if (e.key === 'Escape') e.stopPropagation() })
+          container.append(overlay)
+          document.body.append(container)
+          container.showModal()
         } catch { fail(Error('MODULE_UNAVAILABLE')) }
       }
       function advanced() {
         return div('stack', accessWarning(),
-          data.local && section('自定义页面',
+          data.local && section('自定义内容',
+            row('more', '皮肤包管理', '', () => go('skins'), '导入、应用、导出和回滚 Remote 皮肤'),
             row('more', '管理页面包', '', () => openPackages(), '导入、更新、启停、回滚或删除页面包')),
           data.running && section('访问管理',
             data.local && row('stats', '访问记录', '全部 IP', () => go('records'), '查看通道、失败次数与客户端信息'),
@@ -1544,13 +1653,13 @@ window.__ModuleLoader__.load({
             onChange: e => change({ form: { text: e.target.value } }) }),
           btn('发送留言', send, 'primary', null, !form.text?.trim()))
       }
-      const pages = { home: '手机连接', records: '访问记录', owner: '我的设备', quick: 'Cloudflare 隧道', devices: '全部设备', device: '设备详情', network: '连接地址', pair: '扫码配对', download: '下载 Android App',
+      const pages = { home: '手机连接', skins: '皮肤包管理', records: '访问记录', owner: '我的设备', quick: 'Cloudflare 隧道', devices: '全部设备', device: '设备详情', network: '连接地址', pair: '扫码配对', download: '下载 Android App',
         gateway: '网关与版本', feedback: '消息与反馈', relay: '云中转', messages: '消息与反馈', restore: '恢复申请', plans: planTitle[state.orderAction],
         advanced: '高级设置', port: '网关端口', keys: '访问密钥', key: '设备密钥', doctor: '连接诊断', lan: '限时配对', usage: '运行统计', encrypted: '中转加密设备' }
-      const views = { home, records, owner, quick, devices: () => devicesView(data.devices, true), device, gateway, network, pair: pairing, download: pairing,
+      const views = { home, skins: () => data.local ? h(ProfileSkins) : sub(errors.FORBIDDEN), records, owner, quick, devices: () => devicesView(data.devices, true), device, gateway, network, pair: pairing, download: pairing,
         relay: cloud, plans, messages: inbox, feedback, restore, advanced, port, keys, key, doctor, lan, usage, encrypted }
       const back = () => {
-        const target = state.parent || ({ records: 'advanced', port: 'advanced', keys: 'advanced', key: 'keys', doctor: 'advanced', lan: 'advanced',
+        const target = state.parent || ({ skins: 'advanced', records: 'advanced', port: 'advanced', keys: 'advanced', key: 'keys', doctor: 'advanced', lan: 'advanced',
           usage: 'advanced', encrypted: 'advanced', restore: 'relay' })[page] || 'home'
         go(target, { form: target === 'device' ? { name: state.device.note } : target === 'key' ? { name: data.keys?.find(k => k.id === state.selected)?.note } : {} })
       }

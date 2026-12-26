@@ -352,6 +352,11 @@ export async function apply(ctx) {
     const text = fs.readFileSync(path.join(__dirname,'../packages/plugin/skills/dsh-remote-skin/assets/tide.dshskin.json'),'utf8')
     const install = {action:'install',id:'custom:jade-tide',text,revision:initial.revision}
     assert.equal((await request(install)).status,200)
+    const native = {'x-dsh-remote-client':'settings'}
+    assert.equal((await (await request(list,native)).json()).active,install.id)
+    assert.equal((await request(list,{...native,cookie:''})).status,401)
+    assert.equal((await request(list,{...native,'x-forwarded-for':'127.0.0.1'})).status,403)
+    assert.equal((await request(list,{...native,origin:'https://untrusted.invalid'})).status,403)
     assert.equal((await request(install)).status,409)
     assert.equal((await (await request({action:'current'})).json()).current,text)
     const forwarded = await fetch(base + route, {method:'POST',headers:{...remoteHeaders,origin:base,

@@ -1358,7 +1358,7 @@ async function serveLocalPackages(req, res, ctx, peer, skins = false) {
     if (!remoteCommandAuthorized(req)) return denied()
   } else {
     const host = req.headers.host
-    const fromSettings = !skins && client === 'settings' && localSettingsRequest(req)
+    const fromSettings = client === 'settings' && localSettingsRequest(req)
     if (!fromSettings && (client !== 'admin' || !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host) ||
         req.headers.origin !== (req.socket.encrypted ? 'https://' : 'http://') + host ||
         (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin'))) return denied()
