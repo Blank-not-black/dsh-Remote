@@ -50,7 +50,7 @@ whenToUse: The user wants a new DSH Remote declarative panel or adapter, a bundl
 ### 2. 核实宿主与客户端公开能力
 
 - 核对当前工作树/目标版本：读 `packages/plugin/remote-ui-protocol.mjs` 的导出常量、`validateManifest`、`validatePageDefinition`；读 `packages/plugin/remote-extensions.mjs` 的运行时约定与 `packages/plugin/remote-extension-sdk.mjs` 的导出。
-- 客户端真实支持范围以 `public/remote-extensions.js` 导出的 `CAPABILITIES` 为准（也可用 `DshRemoteExtensions.checkExtension(manifest)` 预检）；`Canvas`、动画、图表等不在 0.10.1 WebUI 声明范围，不能写进 `required`。
+- 客户端能力以 `public/remote-extensions.js` 的 `CAPABILITIES` 为准。用 `DshRemoteExtensions.checkExtension(manifest)` 预检。图表、画布和首屏淡入建议声明为可选能力 `data.chart`、`draw.canvas` 和 `motion.basic`，给每个图形提供文字 `fallback`。详见[绘图与更新规则](references/protocol-v1.md#绘图和数据更新)，离线示例位于 `examples/dshui/trends`。
 - 入口只允许协议枚举且必须在清单 `entries` 中声明；`meta.entry` 若写必须与打开入口一致。
 - 真实 DSH 宿主的服务发现、插件身份注入、授权 UI、卸载/升级联动仍处于实验/接入阶段；不要把计划或示例当成已验证的真实宿主 API，也不要伪造宿主接口。缺公开能力时记录缺失能力并交付离线预览，不绕过。
 

@@ -4,7 +4,7 @@
 const I18N = window.I18N
 const t = (k, v) => I18N.t(k, v)
 I18N.init(window.APP_STR)
-// 投票是公开公告的低风险写入；网关不可达时允许 App 直连同一公网收集器托底。
+// 仅旧单选在没有网关地址或明确收到 401 时可直投，网络异常时不自动重发。
 // 普通反馈仍只走网关，避免绕过网关的鉴权与隐私处理。
 const DIRECT_POLL_FEEDBACK_URL = 'https://vm-0-2-ubuntu.tail1f6fc4.ts.net/submit'
 
@@ -160,6 +160,15 @@ for (const key of ['server', 'token']) {
         return
       }
       composerGeneration++
+      // Drafts can contain personal text. Never render them for another host.
+      state.announcementDrafts = null
+      state.announcementSubmitting = null
+      if (state.announcement) {
+        state.announcement = null
+        state.announcementItems = []
+        document.getElementById('announcement-poll-options')?.replaceChildren?.()
+        document.getElementById('modal-announcement')?.classList.add('hidden')
+      }
       window.DshSlashSuggestions?.close()
       window.DshImagePreview?.reset?.()
       clearTimeout(state.refreshTimer); state.refreshTimer = null
@@ -7117,6 +7126,7 @@ function writeAnnouncementStorage(key, value) {
 }
 function resetAnnouncementStorage() {
   announcementDeferred.clear()
+  state.announcementDrafts = null
   for (const key of [ANNOUNCEMENTS_KEY, ANNOUNCEMENT_HISTORY_KEY, ANNOUNCEMENT_VOTES_KEY]) {
     LS.del(key)
     clearAnnouncementFallback(key)
@@ -7324,22 +7334,30 @@ function renderAnnouncementPoll(item) {
   panel.classList.toggle('hidden', !poll)
   if (!poll) return
   const vote = announcementVote(item)
+  const draft = state.announcementDrafts?.[announcementVoteKey(item.id, poll.id)]
+  const pending = !!draft && draft === state.announcementSubmitting
+  const unknown = !!draft?.requestId && !pending && !vote
+  const locked = !!vote || pending || unknown
   $('announcement-poll-question').textContent = poll.question
   const forms = window.DshAnnouncementForms
   $('announcement-poll-options').innerHTML = poll.legacy === false && forms
-    ? forms.render(poll, state.announcementDrafts?.[announcementVoteKey(item.id, poll.id)] || [], !!vote, I18N.lang === 'en')
+    ? forms.render(poll, draft?.answers || [], locked, I18N.lang === 'en')
     : poll.options.map(option => `
     <label class="announcement-poll-option">
-      <input type="radio" name="announcement-poll-option" value="${esc(option.id)}"${vote?.optionId === option.id ? ' checked' : ''}${vote ? ' disabled' : ''}>
+      <input type="radio" name="announcement-poll-option" value="${esc(option.id)}"${(vote?.optionId || draft?.optionId) === option.id ? ' checked' : ''}${locked ? ' disabled' : ''}>
       <span><strong>${esc(option.label)}</strong>${option.description ? `<small>${esc(option.description)}</small>` : ''}</span>
     </label>`).join('')
   const status = $('announcement-poll-status')
-  status.textContent = vote ? t('announcement.voteThanks', { option: vote.option.label }) : ''
-  status.classList.toggle('hidden', !vote)
+  const en = I18N.lang === 'en'
+  status.textContent = vote ? t('announcement.voteThanks', { option: vote.option.label })
+    : pending ? (en ? 'Submitting… Please wait.' : '正在提交，请稍候。')
+    : unknown ? (en ? 'Delivery unconfirmed. Your answers are kept on this page. No automatic retry.' : '提交结果待确认，答卷已在本页保留，不会自动重投。') : ''
+  status.classList.toggle('hidden', !status.textContent)
   const submit = $('announcement-poll-submit')
+  submit.textContent = unknown ? (en ? 'Retry same answers' : '重试原答卷') : t('announcement.voteSubmit')
   submit.classList.toggle('hidden', !!vote)
   submit.disabled = !!vote || !!state.announcementSubmitting
-  if (poll.legacy !== false) submit.disabled = !document.querySelector('input[name="announcement-poll-option"]:checked') || !!state.announcementSubmitting
+  if (poll.legacy !== false) submit.disabled ||= !document.querySelector('input[name="announcement-poll-option"]:checked')
 }
 function renderAnnouncementPagination() {
   const total = state.announcementItems.length
@@ -7385,80 +7403,101 @@ function showAnnouncementAt(index) {
   state.announcementIndex = Math.max(0, Math.min(index, state.announcementItems.length - 1))
   renderAnnouncementModal()
 }
+function saveAnnouncementDraft() {
+  const item = state.announcement
+  const poll = item?.poll
+  if (!poll || announcementVote(item)) return
+  const key = announcementVoteKey(item.id, poll.id)
+  const drafts = state.announcementDrafts ||= Object.create(null)
+  if (drafts[key]?.requestId) return
+  const draft = poll.legacy === false && window.DshAnnouncementForms
+    ? { answers: window.DshAnnouncementForms.read($('announcement-poll-options'), poll) }
+    : { optionId: document.querySelector('input[name="announcement-poll-option"]:checked')?.value || '' }
+  drafts[key] = draft
+  $('announcement-poll-submit').disabled = !!state.announcementSubmitting || (!draft.answers && !draft.optionId)
+}
 async function submitAnnouncementVote() {
   const item = state.announcement
   const poll = item?.poll
-  if (!poll || state.announcementSubmitting) return
+  if (!poll || state.announcementSubmitting || announcementVote(item)) return
+  const key = announcementVoteKey(item.id, poll.id)
+  saveAnnouncementDraft()
+  const draft = state.announcementDrafts[key]
   const forms = window.DshAnnouncementForms
-  const optionId = document.querySelector('input[name="announcement-poll-option"]:checked')?.value || ''
-  const option = poll.options.find(entry => entry.id === optionId)
-  const answer = poll.legacy === false && forms ? forms.validate(poll, { answers: forms.read($('announcement-poll-options'), poll) }) : option ? { optionId: option.id } : { error: 'answer required' }
+  const option = poll.options.find(entry => entry.id === draft.optionId)
+  const answer = poll.legacy === false && forms ? forms.validate(poll, draft)
+    : option ? { optionId: option.id } : { error: 'answer required' }
   if (answer.error) {
     const q = poll.questions?.find(row => row.id === answer.questionId)
     return toast((q ? q.question + '：' : '') + (I18N.lang === 'en' ? 'Check required answers and selection limits.' : '请检查必填内容、字数和选项数量。'), 'err')
   }
   const message = forms ? forms.encode(item.id, poll.id, answer) : `Poll ${poll.id}: ${option.id}`
   if (!message) return toast(I18N.lang === 'en' ? 'Answers are too long. Please shorten them.' : '回答总长度过长，请适当精简。', 'err')
-  const button = $('announcement-poll-submit')
-  const diagnostic=globalThis.DshDiagnostics?.start('announcement.vote',{announcementId:item.id,count:poll.questions?.length||1})
-  button.disabled = true
-  const connection = captureConnection(), valid = () => connection.valid() && state.announcement === item
-  state.announcementSubmitting = true
-  const payload = { type: 'poll', message, announcementId: item.id, pollId: poll.id, ...answer, appVersion: state.localVersion }
-  try {
-    const base = updateBase()
+  const retry = !!draft.requestId
+  if (retry && !window.confirm(I18N.lang === 'en'
+    ? 'Your previous vote may have arrived. Older servers may count retries twice. Retry these answers?'
+    : '上次答卷可能已经收到，旧版服务可能重复计票。仍要重试原答卷吗？')) return
+  const base = updateBase()
+  if (!base && poll.legacy === false) return toast(t('announcement.voteNetworkError'), 'err')
+  // Random per ballot. Reuse only on a user-confirmed retry of the locked answers.
+  draft.requestId ||= Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
+  const connection = captureConnection()
+  const valid = () => connection.valid() && state.announcementDrafts?.[key] === draft
+  const diagnostic = globalThis.DshDiagnostics?.start('announcement.vote', { announcementId: item.id, count: poll.questions?.length || 1 })
+  state.announcementSubmitting = draft
+  renderAnnouncementPoll(item)
+  const payload = { type: 'poll', message, announcementId: item.id, pollId: poll.id, ...answer, appVersion: state.localVersion, pollRequestId: draft.requestId }
+  const post = async signal => {
     let res = null
-    let data = {}
-    const signal = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(8000) : undefined
+    // A gateway can refresh announcements twice (2 × 8 s), then forward for 30 s.
+    // Do not catch an uncertain POST here and fall through to the public collector.
     if (base) {
-      try {
-        res = await fetch(base + '/feedback', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', authorization: 'Bearer ' + state.token },
-          body: JSON.stringify(payload),
-          ...(signal ? { signal } : {})
-        })
-        data = await res.json().catch(() => ({}))
-      } catch {}
+      res = await fetch(base + '/feedback', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + state.token },
+        body: JSON.stringify(payload),
+        signal, redirect: 'error'
+      })
     }
-    // 仅旧单选投票保留公网兜底；含填写内容的表单只提交当前网关。
-    if ((!res || res.status === 401) && poll.legacy !== false && connection.valid()) {
-      const directSignal = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(8000) : undefined
+    // Direct submission is limited to legacy single-choice votes with no
+    // gateway or an explicit pre-forward authorization rejection.
+    if ((!res || res.status === 401) && poll.legacy !== false && valid() && !signal?.aborted) {
       res = await fetch(DIRECT_POLL_FEEDBACK_URL, {
         method: 'POST',
         mode: 'cors',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(payload),
-        ...(directSignal ? { signal: directSignal } : {})
+        signal, redirect: 'error'
       })
-      data = await res.json().catch(() => ({}))
     }
-    if (!connection.valid()) { diagnostic?.end({phase:'skipped',reason:'unavailable'}); return }
-    if (res?.ok && data.ok) {
+    return { res, data: await res?.json().catch(() => null) }
+  }
+  try {
+    const { res, data } = await (globalThis.DshNetwork?.readWithDeadline
+      ? globalThis.DshNetwork.readWithDeadline(post, 60000)
+      : post(globalThis.AbortSignal?.timeout?.(60000)))
+    if (!valid()) { diagnostic?.end({phase:'skipped',reason:'unavailable'}); return }
+    if (res?.ok && data?.ok === true) {
+      delete state.announcementDrafts[key]
       storeAnnouncementVote(item.id, poll.id, answer.optionId || '')
       markAnnouncementSeen(item.id)
       diagnostic?.end({phase:'complete',httpStatus:res.status})
-      if (valid()) renderAnnouncementPoll(item)
       renderAnnouncementHistory()
       toast(poll.legacy === false ? (I18N.lang === 'en' ? 'Submitted successfully' : '已成功提交') : t('announcement.voteThanks', { option: option.label }), 'ok')
-    } else if (res?.status === 429) {
+    } else if (!data?.uncertain && [400, 401, 403, 404, 413, 429].includes(res?.status)) {
+      // A rejected retry cannot settle an earlier missing receipt.
+      if (!retry) delete draft.requestId
       diagnostic?.end({phase:'failed',httpStatus:res.status})
-      toast(t('announcement.voteAgainLater'), 'err')
-      button.disabled = false
+      toast(res.status === 429 ? t('announcement.voteAgainLater') : t('announcement.voteFailed', { msg: data?.error || res.status }), 'err')
     } else {
-      diagnostic?.end({phase:'failed',httpStatus:res?.status||0})
-      toast(t('announcement.voteFailed', { msg: data.error || res?.status || t('announcement.voteNetworkError') }), 'err')
-      button.disabled = false
+      diagnostic?.end({phase:'failed',httpStatus:res?.status || 0})
     }
   } catch (e) {
     diagnostic?.fail(e)
-    if (valid()) toast(t('announcement.voteFailed', { msg: e.message || t('announcement.voteNetworkError') }), 'err')
-    button.disabled = false
   } finally {
-    state.announcementSubmitting = false
-    if (connection.valid() && state.announcement?.poll) {
-      const active = state.announcement
-      button.disabled = !!announcementVote(active) || (active.poll.legacy !== false && !document.querySelector('input[name="announcement-poll-option"]:checked'))
+    if (state.announcementSubmitting === draft) {
+      state.announcementSubmitting = null
+      if (state.announcement?.poll) renderAnnouncementPoll(state.announcement)
     }
   }
 }
@@ -10089,14 +10128,6 @@ function bindUi() {
   $('announcement-next').addEventListener('click', () => showAnnouncementAt(state.announcementIndex + 1))
   $('announcement-later').addEventListener('click', () => closeAnnouncement(false))
   $('announcement-confirm').addEventListener('click', () => closeAnnouncement(true))
-  const saveAnnouncementDraft = () => {
-    const item = state.announcement
-    if (item?.poll?.legacy === false && window.DshAnnouncementForms) {
-      state.announcementDrafts ||= Object.create(null)
-      state.announcementDrafts[announcementVoteKey(item.id, item.poll.id)] = window.DshAnnouncementForms.read($('announcement-poll-options'), item.poll)
-    }
-    $('announcement-poll-submit').disabled = !!state.announcementSubmitting
-  }
   $('announcement-poll-options').addEventListener('change', saveAnnouncementDraft)
   $('announcement-poll-options').addEventListener('input', saveAnnouncementDraft)
   $('announcement-poll-submit').addEventListener('click', submitAnnouncementVote)

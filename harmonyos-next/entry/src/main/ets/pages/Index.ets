@@ -6822,6 +6822,11 @@ struct Index {
     }.width('100%')
   }
 
+  // 弹层默认底色取自系统，文字可能仍沿用启动时的主题。两者都跟随当前皮肤。
+  private menuOptions(): MenuOptions {
+    return { backgroundColor: palette(this.paletteId).surface, backgroundBlurStyle: BlurStyle.NONE };
+  }
+
   @Builder
   private workspaceMenu() {
     Menu() {
@@ -6830,7 +6835,7 @@ struct Index {
         MenuItem({ content: item.title || item.path || '未命名工作区' })
           .onClick(() => { this.workspaceFilter = item.workspaceId; })
       }, (item: Workspace) => item.workspaceId)
-    }
+    }.fontColor(palette(this.paletteId).ink)
   }
 
   // 输入卡「+」的开合：sheet 打开时先收起输入法，草稿/引用/选中态一概不动。
@@ -6932,7 +6937,7 @@ struct Index {
         void this.refreshSessions();
         void this.refreshHistory(false);
       })
-    }
+    }.fontColor(palette(this.paletteId).ink)
   }
 
   // 标题行主按钮文案：窄屏/大字体只保留「+」，按钮仍有 40 高触控区与无障碍文案。
@@ -7012,7 +7017,7 @@ struct Index {
         .backgroundColor(palette(this.paletteId).bg2)
         .border({ width: 1, color: palette(this.paletteId).line })
         .id('workspace_selector')
-        .bindMenu(this.workspaceMenu)
+        .bindMenu(this.workspaceMenu, this.menuOptions())
         Column() {
           Button() {
             Text('…').fontSize(20).fontColor(palette(this.paletteId).muted)
@@ -7701,7 +7706,7 @@ struct Index {
     .backgroundColor(palette(this.paletteId).surface)
     .border({ width: 1, color: palette(this.paletteId).line })
     .id('open_session_more').accessibilityText('更多会话操作')
-    .bindMenu(this.sessionActionsMenu)
+    .bindMenu(this.sessionActionsMenu, this.menuOptions())
   }
 
   @Builder

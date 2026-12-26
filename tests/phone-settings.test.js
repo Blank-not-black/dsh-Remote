@@ -24,6 +24,17 @@ function decode(matrix) {
   }
   return new URL(jsQR(rgba, width, width).data)
 }
+test('manual order uses local owner only and returns just the confirmed session and workspace ids', async () => {
+  const { createPhoneSettings } = await import('../packages/plugin/phone-settings.mjs')
+  const service = createPhoneSettings({ proxyGateway: async (url, method) => {
+    assert.equal(url, '/admin/api/session-creations')
+    assert.equal(method, 'GET')
+    return {status: 200, json: {ok: true, sessions: [{sessionId: 'a',workspaceId: 'w',title: 'private'}, {}]}}
+  } })
+  const input = {action: 'sessionCreations'}
+  await assert.rejects(service(input), {status: 403})
+  assert.deepEqual(await service(input, {local: true}), {sessions: [{sessionId: 'a',workspaceId: 'w'}]})
+})
 async function settings() {
   const { createPhoneSettings } = await import('../packages/plugin/phone-settings.mjs')
   const source = structuredClone(state), calls = []

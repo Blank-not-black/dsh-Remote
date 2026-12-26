@@ -15,6 +15,23 @@ function viewId(prefix: string, id: string): string {
   return id === '' ? prefix : prefix + '_' + id;
 }
 
+// Select 的按钮、弹层和选中项各自绘制，需要分别指定前景与背景。
+export class SkinSelectStyle implements AttributeModifier<SelectAttribute> {
+  private readonly paletteId: string;
+
+  constructor(paletteId: string) {
+    this.paletteId = paletteId;
+  }
+
+  applyNormalAttribute(select: SelectAttribute): void {
+    const colors = palette(this.paletteId);
+    select.fontColor(colors.ink).backgroundColor(colors.surface)
+      .menuBackgroundColor(colors.surface).menuBackgroundBlurStyle(BlurStyle.NONE)
+      .optionFontColor(colors.ink).optionBgColor(colors.surface)
+      .selectedOptionFontColor(colors.onAccent).selectedOptionBgColor(colors.accent);
+  }
+}
+
 // .mini-btn：高 32、圆角 9、左右 12、13sp；surface 底 + line 描边 + accentText 字。
 // 选中（current）改用 accentSoft 底 + accentLine 描边。
 // 1px 描边必须画在外层容器：内层 Button 同时设 border + borderRadius 时，外层 clip(true) 会在

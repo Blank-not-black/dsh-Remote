@@ -256,7 +256,11 @@ function startFakeUpstream(listenPort = 0) {
         req.on('data', chunk => { raw += chunk })
         req.on('end', () => {
           fakeModernCreatePayload = JSON.parse(raw || '{}')
-          const body = JSON.stringify({ result: { ok: true, value: { sessionId: 'slash-created' } } })
+          const { sessionId, workspaceId } = fakeModernCreatePayload.payload.args.request
+          const result = workspaceId === 'rejected'
+            ? { ok: false, error: { code: 'session/create-failed' } }
+            : { ok: true, value: { sessionId: sessionId || 'slash-created' } }
+          const body = JSON.stringify({ result })
           res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) })
           res.end(body)
         })
@@ -479,6 +483,24 @@ test('点号 RPC 404 时自动尝试 slash RPC，并提供可上传的脱敏兼�
   assert.deepEqual((await response.json()).result.value, { sessionId: 'slash-created' })
   assert.equal(fakeModernCreatePayload.method, 'session/create')
   assert.equal(fakeModernCreatePayload.payload.args.request.agentPreset, 'test-agent')
+  const creations = base + '/admin/api/session-creations'
+  const orderHeaders = authHeaders({ 'x-dsh-remote-client': 'admin' })
+  assert.equal((await fetch(creations)).status, 401)
+  assert.equal((await fetch(creations, { method: 'POST', headers: orderHeaders })).status, 405)
+  assert.equal((await fetch(creations, { headers: authHeaders() })).status, 403)
+  for (const extra of [{ origin: 'https://untrusted.invalid' }, { 'x-forwarded-for': '192.0.2.10' }]) {
+    assert.equal((await fetch(creations, { headers: { ...orderHeaders, ...extra } })).status, 403)
+  }
+  for (const payload of [{ sessionId: 'specified-id', cwd: '/temp' }, { workspaceId: 'rejected' }]) {
+    const other = await fetch(base + '/api/session.create', {
+      method: 'POST', headers: authHeaders({ 'content-type': 'application/json' }),
+      body: JSON.stringify({ type: 'client-request', rpcId: 'excluded-' + (payload.sessionId || payload.workspaceId), method: 'session.create', payload }),
+    })
+    assert.equal((await other.json()).result.ok, !!payload.sessionId)
+  }
+  const recent = await fetch(creations, { headers: orderHeaders })
+  assert.equal(recent.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await recent.json(), { ok: true, sessions: [{ sessionId: 'slash-created', workspaceId: '' }] })
   const catalog = await fetch(`${base}/api/agentPresets.list`, {method:'POST',headers:authHeaders({'content-type':'application/json'}),body:JSON.stringify({type:'client-request',rpcId:'preset-list',method:'agentPresets.list',payload:{}})})
   assert.equal(catalog.status,200)
   assert.equal((await catalog.json()).result.value.presets[0].id,'test-agent')

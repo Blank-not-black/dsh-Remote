@@ -157,6 +157,43 @@ test('every skin keeps its text tokens above the WCAG readability floor', async 
   }
 })
 
+test('both native menus pair the live skin text with an opaque menu surface', () => {
+  const page = read('pages/Index.ets')
+  const options = page.match(/private menuOptions\(\): MenuOptions \{[\s\S]*?\n  \}/)?.[0]
+  assert.ok(options)
+  assert.match(options, /backgroundColor: palette\(this\.paletteId\)\.surface/)
+  assert.match(options, /backgroundBlurStyle: BlurStyle\.NONE/)
+  for (const name of ['workspaceMenu', 'sessionActionsMenu']) {
+    assert.ok(page.includes('.bindMenu(this.' + name + ', this.menuOptions())'), name)
+    const builder = page.split('private ' + name + '() {')[1].split('\n  }')[0]
+    assert.match(builder, /Menu\(\) \{[\s\S]*\}\.fontColor\(palette\(this\.paletteId\)\.ink\)/, name)
+  }
+})
+
+test('search and schedule selects keep normal and selected options legible after switching skins', async () => {
+  for (const file of ['components/SessionSearchPage.ets', 'components/ScheduleEditor.ets']) {
+    assert.match(read(file), /Select\([^\n]*\)\s*\.attributeModifier\(new SkinSelectStyle\(this\.paletteId\)\)/, file)
+  }
+  const source = read('components/UiKit.ets').match(/class SkinSelectStyle\b[\s\S]*?\n\}/)?.[0]
+  assert.ok(source)
+  const { palette, SKINS } = await loadAppearance()
+  const Style = Function('palette', 'BlurStyle', 'return ' + stripTypeScriptTypes(source))(palette, { NONE: 0 })
+  for (const { id } of SKINS) {
+    const values = {}
+    const select = new Proxy({}, { get: (_, method) => value => { values[method] = value; return select } })
+    new Style(id).applyNormalAttribute(select)
+    const colors = palette(id)
+    assert.deepEqual(values, {
+      fontColor: colors.ink, backgroundColor: colors.surface,
+      menuBackgroundColor: colors.surface, menuBackgroundBlurStyle: 0,
+      optionFontColor: colors.ink, optionBgColor: colors.surface,
+      selectedOptionFontColor: colors.onAccent, selectedOptionBgColor: colors.accent,
+    }, id)
+    assert.ok(contrast(values.optionFontColor, values.optionBgColor) >= 4.5, id)
+    assert.ok(contrast(values.selectedOptionFontColor, values.selectedOptionBgColor) >= 4.5, id)
+  }
+})
+
 test('panel glass stays legible over the darkest wallpaper pixel', async () => {
   const appearance = await loadAppearance()
   // 立绘按 ARTWORK_OPACITY.panel.wallpaper 叠在水洗渐变（wash/paper）上；取纯黑像素作为最坏背景，

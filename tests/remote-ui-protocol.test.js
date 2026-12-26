@@ -47,6 +47,32 @@ function expectError(fn, code, fieldIncludes) {
   return error
 }
 
+test('绘图协议检查数值、静态指令、动画和预算，并支持安全绑定', async () => {
+  const P = await protocolReady
+  const manifest = P.validateManifest(baseManifest())
+  const validate = body => P.validatePageDefinition(baseDefinition({ body }), manifest)
+  for (const name of ['LineChart', 'BarChart']) {
+    assert.ok(P.REMOTE_UI_COMPONENTS.includes(name))
+    validate({ type: name, values: { bind: 'remote.series' } })
+    validate({ type: name, values: [4, -7], labels: ['甲', '乙'] })
+    expectError(() => validate({ type: name, values: Array(65).fill(2) }), 'invalid-component', /body\.values/)
+    expectError(() => validate({ type: name, values: [10], labels: [] }), 'invalid-component', /body\.labels/)
+  }
+  assert.ok(P.REMOTE_UI_KNOWN_CAPABILITIES.includes('data.chart'))
+  const circle = { type: 'circle', x: { bind: 'remote.count' }, y: 3, radius: 4, fill: '$success' }
+  const canvas = { type: 'Canvas', width: 200, height: 80, draw: [circle] }
+  validate(canvas)
+  expectError(() => validate({ ...canvas, width: 9999 }), 'invalid-component', /body\.width/)
+  for (const bad of [{ type: 'path' }, { fill: 'url(https://invalid.example)' }, { onload: 'run()' }, { radius: -1 }]) {
+    expectError(() => validate({ ...canvas, draw: [{ ...circle, ...bad }] }), 'invalid-component', /body\.draw\[0\]/)
+  }
+  const animation = { type: 'tween', property: 'opacity', from: 0.6, to: 1, duration: 200 }
+  validate({ ...canvas, animation })
+  for (const bad of [{ loop: true }, { duration: 5000 }, { property: 'transform' }]) {
+    expectError(() => validate({ ...canvas, animation: { ...animation, ...bad } }), 'invalid-component', /body\.animation/)
+  }
+})
+
 test('常量：REMOTE_UI_VERSION、入口、组件与预算', async () => {
   const P = await protocolReady
   assert.equal(P.REMOTE_UI_VERSION, 1)

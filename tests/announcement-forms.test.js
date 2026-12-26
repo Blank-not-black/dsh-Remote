@@ -35,14 +35,31 @@ test('actual gateway validates all questions and preserves a mixed response thro
  const recorded=stack.records.feedback[0];assert.equal(recorded.answers[0].text,'测试者')
  const message=JSON.parse(recorded.message.slice(5));assert.deepEqual(message.answers,recorded.answers)
 })
-function submission(fetchImpl){
- const source=fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8'),poll=forms.normalize(raw,'notice'),item={id:'notice',poll},stored=[],seen=[]
- let validConnection=true
- const c=vm.createContext({state:{announcement:item,localVersion:'0.8.0-rc.3'},window:{DshAnnouncementForms:{...forms,read:()=>valid.answers}},I18N:{lang:'zh'},AbortSignal,
- document:{querySelector:()=>null},$:()=>({disabled:false}),captureConnection:()=>({valid:()=>validConnection}),updateBase:()=> 'https://gateway.invalid',fetch:fetchImpl,
- announcementVote:()=>false,storeAnnouncementVote:(...a)=>stored.push(a),markAnnouncementSeen:id=>seen.push(id),renderAnnouncementPoll(){},renderAnnouncementHistory(){},t:k=>k,toast(){}})
- vm.runInContext(source.slice(source.indexOf('async function submitAnnouncementVote()'),source.indexOf('\nfunction closeAnnouncement(')),c)
- return {c,stored,seen,invalidate:()=>{validConnection=false}}
+function submission(fetchImpl, legacy = false) {
+  const source = fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8')
+  const poll = forms.normalize(legacy ? { id: 'old', question: 'Q', options: [{ id:'yes', label:'Yes' }, { id:'no', label:'No' }] } : raw, 'notice')
+  const item = { id:'notice', poll }, stored = [], seen = [], nodes = new Map(), notices = [], deadlines = []
+  let validConnection = true
+  function $(id) {
+    if (!nodes.has(id)) nodes.set(id, { disabled:false, classList: { toggle() {} } })
+    return nodes.get(id)
+  }
+  const c = vm.createContext({
+    state: { announcement:item, localVersion:'0.8.0-rc.3' },
+    window: { DshAnnouncementForms: { ...forms, read: () => valid.answers }, confirm: () => false },
+    I18N: { lang:'zh' }, AbortSignal: { timeout(ms) { deadlines.push(ms); return AbortSignal.timeout(ms) } },
+    crypto: require('node:crypto').webcrypto, DIRECT_POLL_FEEDBACK_URL:'https://collector.invalid/submit',
+    document: { querySelector: () => legacy ? {value:'yes'} : null }, $, esc: String,
+    captureConnection: () => ({ valid: () => validConnection }), updateBase: () => 'https://gateway.invalid', fetch:fetchImpl,
+    announcementVote: () => stored.length ? { option:{label:'saved'} } : null, storeAnnouncementVote: (...a) => stored.push(a),
+    markAnnouncementSeen: id => seen.push(id), renderAnnouncementHistory(){}, t:k=>k, toast: n=>notices.push(n)
+  })
+  vm.runInContext([
+    source.slice(source.indexOf('function announcementVoteKey('), source.indexOf('function storeAnnouncementVote(')),
+    source.slice(source.indexOf('function renderAnnouncementPoll('), source.indexOf('function renderAnnouncementPagination(')),
+    source.slice(source.indexOf('function saveAnnouncementDraft()'), source.indexOf('\nfunction closeAnnouncement('))
+  ].join('\n'), c)
+  return { c, stored, seen, $, notices, deadlines, invalidate: () => { validConnection = false } }
 }
 test('form submission coalesces clicks, never marks a switched connection read, and does not send free text to the public fallback',async()=>{
  let done,calls=0
@@ -52,4 +69,100 @@ test('form submission coalesces clicks, never marks a switched connection read, 
  const rejected=submission(async()=>{calls++;return{status:401,ok:false,json:async()=>({})}})
  const before=calls;await rejected.c.submitAnnouncementVote();assert.equal(calls,before+1);assert.deepEqual(rejected.stored,[])
  const accepted=submission(async()=>({status:200,ok:true,json:async()=>({ok:true})}));await accepted.c.submitAnnouncementVote();assert.equal(accepted.stored.length,1)
+})
+
+test('lost confirmation keeps the same locked ballot, never falls through and only retries by choice', async () => {
+  for (const legacy of [false, true]) for (const reason of ['timeout', 'upstream', 'bad-receipt']) {
+    const posted = []
+    const ui = submission(async (url, opts) => {
+      posted.push([url, JSON.parse(opts.body)])
+      if (posted.length === 1) {
+        if (reason === 'timeout') throw new Error('timeout')
+        if (reason === 'upstream') return { ok:false, status:502, json:async () => ({uncertain:true}) }
+        return { ok:true, status:200, json:async () => { throw new Error('broken connection') } }
+      }
+      return { ok:true, status:200, json:async () => ({ok:true}) }
+    }, legacy)
+    await ui.c.submitAnnouncementVote()
+    assert.deepEqual(ui.deadlines, [60000])
+    assert.equal(posted.length, 1)
+    assert.equal(ui.stored.length + ui.seen.length, 0)
+    assert.match(ui.$('announcement-poll-status').textContent, /待确认/)
+    ui.c.renderAnnouncementPoll(ui.c.state.announcement)
+    assert.match(ui.$('announcement-poll-options').innerHTML, legacy ? /checked disabled/ : /测试者/)
+    await ui.c.submitAnnouncementVote() // Decline confirmation.
+    assert.equal(posted.length, 1)
+    ui.c.window.confirm = () => true
+    ui.c.window.DshAnnouncementForms.read = () => { throw Error('must replay the original ballot') }
+    await ui.c.submitAnnouncementVote()
+    await ui.c.submitAnnouncementVote() // Ignore stale click after receipt.
+    assert.equal(posted.length, 2)
+    assert.match(posted[0][1].pollRequestId, /^[a-f0-9]{32}$/)
+    assert.deepEqual(posted[0], posted[1])
+    assert.equal(ui.stored.length, 1)
+    assert.equal(Object.keys(ui.c.state.announcementDrafts).length, 0)
+    assert.doesNotMatch(JSON.stringify([ui.stored,ui.notices]), /测试者/)
+  }
+})
+
+test('deadline includes the body and a very late response cannot trigger a fallback or discard a draft', async () => {
+  const { readWithDeadline } = require('../public/network.js')
+  for (const stage of ['headers','body']) {
+    let calls = 0, deferred
+    const paused = new Promise(resolve => { deferred = resolve })
+    const ui = submission(async () => {
+      calls++
+      if (stage === 'headers') return paused
+      return {ok:true,status:200,json:()=>paused}
+    },true)
+    ui.c.DshNetwork = {readWithDeadline(post, ms) {
+      assert.equal(ms,60000)
+      return readWithDeadline(post,5)
+    }}
+    await ui.c.submitAnnouncementVote()
+    deferred(stage === 'headers' ? {status:401} : {ok:true})
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(calls, 1)
+    assert.equal(ui.stored.length, 0)
+    assert.match(ui.$('announcement-poll-status').textContent,/待确认/)
+  }
+})
+
+test('definitive rejection keeps editable answers and only legacy votes permit explicit 401 fallback', async () => {
+  const ui = submission(async () => ({ok:false,status:429,json:async () => ({error:'rate_limited'})}))
+  await ui.c.submitAnnouncementVote()
+  assert.match(ui.$('announcement-poll-options').innerHTML, /测试者/)
+  assert.doesNotMatch(ui.$('announcement-poll-options').innerHTML, /disabled/)
+  assert.equal(ui.$('announcement-poll-submit').disabled,false)
+  assert.equal(ui.notices.at(-1),'announcement.voteAgainLater')
+  const calls = []
+  const old = submission(async (url, opts) => {
+    calls.push({url, headers:opts.headers})
+    if (calls.length === 1) return {ok:false,status:401}
+    return {ok:true,status:200,json:async () => ({ok:true})}
+  }, true)
+  await old.c.submitAnnouncementVote()
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].url, 'https://collector.invalid/submit')
+  assert.equal(calls[1].headers.authorization, undefined)
+  assert.equal(old.stored[0][2], 'yes')
+})
+
+test('gateway acknowledges a repeated ballot only once, rejects conflicting reuse and still throttles new ballots', async t => {
+  const stack = await createRealisticStack()
+  t.after(() => stack.stop())
+  const id = '1'.repeat(32)
+  const send = (pollRequestId = id, optionId = 'files') => fetch(stack.base+'/feedback', {
+    method:'POST', headers:{ authorization:'Bearer '+stack.token },
+    body:JSON.stringify({type:'poll',announcementId:'test-next-update',pollId:'test-roadmap-poll',optionId,pollRequestId})
+  })
+  assert.equal((await send('invalid')).status, 400)
+  const statuses = await Promise.all([send(),send()].map(r => r.then(value => value.status)))
+  assert.ok(statuses.includes(200))
+  assert.ok(statuses.every(s => s === 200 || s === 409))
+  assert.equal((await send()).status, 200)
+  assert.equal((await send(id,'stability')).status, 409)
+  assert.equal((await send('2'.repeat(32))).status, 429)
+  assert.equal(stack.records.feedback.length, 1)
+  assert.equal(stack.records.feedback[0].pollRequestId, id)
 })

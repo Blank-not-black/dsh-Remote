@@ -18,7 +18,9 @@
   const MISSING = '—'
   const UNSAFE_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
   const SAFE_NAME = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/
-  // 能力协商：只声明本客户端真正实现的组件/动作，Canvas、动画、图表不会声明。
+  // 无 DOM 的离线校验器描述当前 WebUI。浏览器按实际绘图和媒体查询能力协商。
+  const canDraw = typeof document === 'undefined' || typeof document.createElementNS === 'function'
+  const canAnimate = canDraw && (typeof document === 'undefined' || typeof root.matchMedia === 'function')
   const CAPABILITIES = Object.freeze(Array.from(new Set([
     // 布局
     'layout.basic', 'layout.grid', 'layout.card', 'layout.list', 'layout.scroll', 'layout.safearea',
@@ -28,6 +30,8 @@
     'input.button', 'input.input', 'input.textarea', 'input.switch', 'input.select', 'input.slider', 'form.input',
     // 数据与状态
     'data.table', 'data.list', 'data.empty', 'data.alert', 'state.local', 'state.patch',
+    ...(canDraw ? ['draw.canvas', 'data.chart'] : []),
+    ...(canAnimate ? ['motion.basic'] : []),
     // 动作与主题
     'action.set', 'action.call', 'action.refresh', 'resource.image', 'theme.tokens', 'theme.dark', 'a11y.keyboard',
   ])))
@@ -36,6 +40,7 @@
     nodes: 500, depth: 16, text: 4000, listItems: 200, tableRows: 200, tableColumns: 30,
     components: 64, expansions: 80, httpBodyChars: 4 * 1024 * 1024, resourceBytes: 8 * 1024 * 1024,
     actions: 64, actionParams: 64 * 1024, contextKey: 256,
+    graphics: 8, marksPerGraphic: 64, marksPerPage: 256,
   })
   const DEFAULT_ACTION_TIMEOUT = 12000
   const DEFAULT_RENDER_TIMEOUT = 15000
@@ -683,9 +688,9 @@
     'Column', 'Row', 'Stack', 'Grid', 'Card', 'Container', 'SafeArea', 'Scroll', 'Spacer', 'Divider', 'List',
     'Text', 'Stat', 'Badge', 'Icon', 'Image', 'Progress',
     'Button', 'Input', 'TextArea', 'Switch', 'Select', 'Slider',
-    'Table', 'Empty', 'Loading', 'Alert', 'Error',
+    'Table', 'Empty', 'Loading', 'Alert', 'Error', 'Canvas', 'LineChart', 'BarChart',
   ]
-  const RESERVED = new Set(BUILTIN_NAMES.concat(['Canvas', 'Animation', 'RichText', 'Markdown', 'Link', 'HTML', 'Script', 'Style', 'Frame']))
+  const RESERVED = new Set(BUILTIN_NAMES.concat(['Animation', 'RichText', 'Markdown', 'Link', 'HTML', 'Script', 'Style', 'Frame']))
 
   function placeholderElement(message, kind) {
     const el = h('div', 're-placeholder')
@@ -755,8 +760,8 @@
       const missing = requires.filter(name => typeof name !== 'string' || !CAPABILITY_SET.has(name))
       if (missing.length) return renderFallback(node, depth, ctx, env, T('此组件需要客户端能力：', 'Requires client capability: ') + missing.map(name => cleanString(name, 40)).join(', '), true)
     }
-    if (type === 'Canvas' || type === 'Animation') {
-      return renderFallback(node, depth, ctx, env, T('此客户端暂不渲染画布或动画', 'Canvas and animation are not rendered by this client'), true)
+    if (type === 'Animation') {
+      return renderFallback(node, depth, ctx, env, T('不支持独立动画节点', 'Standalone animations are unsupported'), true)
     }
     const builder = BUILTINS[type]
     if (builder) return builder(node, depth, ctx, env)
@@ -1095,11 +1100,15 @@
       if (!binding.writable) return
       env.fieldChanged(binding.path, read(), handler || null, ctx)
     }
-    control.addEventListener('compositionstart', () => { composing = true })
+    control.addEventListener('compositionstart', () => {
+      if (binding.writable) { composing = true; env.beginComposition(control) }
+    })
     control.addEventListener('compositionend', () => {
+      if (!composing) return
       composing = false
-      if (!binding.writable) return
+      if (!env.endComposition(control)) return
       env.fieldChanged(binding.path, read(), onInput || onChange || null, ctx)
+      env.flushComposition()
     })
     control.addEventListener('input', () => {
       if (!binding.writable) return
@@ -1267,6 +1276,112 @@
   }
 
   // ---- 数据与状态 ----
+  // Canvas 是声明式绘图区。仅从固定图元和已验证的数字/颜色构造 SVG，不复制输入属性。
+  function graphicPart(tag, attributes) {
+    const el = document.createElementNS('http://www.w3.org/2000/svg', tag)
+    for (const [name, value] of Object.entries(attributes)) el.setAttribute(name, String(value))
+    return el
+  }
+  function graphicSurface(width, height, label) {
+    return graphicPart('svg', { viewBox: '0 0 ' + width + ' ' + height, role: 'img', 'aria-label': label, focusable: 'false' })
+  }
+  function drawSurface(node, marks, label, ctx) {
+    const width = get(node, 'width'), height = get(node, 'height')
+    if (!Number.isInteger(width) || width < 16 || width > 640 || !Number.isInteger(height) || height < 16 || height > 320) return null
+    const surface = graphicSurface(width, height, label)
+    const n = (mark, key) => {
+      const v = get(mark, key)
+      return isBind(v) ? resolvePath(v.bind, ctx) : v
+    }
+    const inRange = (v, max) => Number.isFinite(v) && v >= 0 && v <= max
+    for (const mark of marks) {
+      if (!isObj(mark)) return null
+      const type = get(mark, 'type')
+      if (type === 'line') {
+        const x1 = n(mark, 'x1'), y1 = n(mark, 'y1'), x2 = n(mark, 'x2'), y2 = n(mark, 'y2')
+        const stroke = colorValue(get(mark, 'stroke')), size = get(mark, 'lineWidth') ?? 2
+        if (!stroke || !inRange(x1, width) || !inRange(x2, width) || !inRange(y1, height) || !inRange(y2, height) || !inRange(size, 16) || size < 1) return null
+        surface.append(graphicPart('line', { x1, y1, x2, y2, stroke, 'stroke-width': size }))
+      } else {
+        const x = n(mark, 'x'), y = n(mark, 'y'), fill = colorValue(get(mark, 'fill'))
+        if (!fill || !inRange(x, width) || !inRange(y, height)) return null
+        if (type === 'circle') {
+          const r = n(mark, 'radius')
+          if (!inRange(r, Math.max(width, height))) return null
+          surface.append(graphicPart('circle', { cx: x, cy: y, r, fill }))
+        } else if (type === 'rect') {
+          const w = n(mark, 'width'), h = n(mark, 'height')
+          if (!inRange(w, width) || !inRange(h, height)) return null
+          surface.append(graphicPart('rect', { x, y, width: w, height: h, fill }))
+        } else return null
+      }
+    }
+    return surface
+  }
+  function drawChart(node, values, label, ctx) {
+    const rawLabels = get(node, 'labels')
+    const labels = isBind(rawLabels) ? resolvePath(rawLabels.bind, ctx) : rawLabels
+    if (rawLabels !== undefined && (!Array.isArray(labels) || labels.length !== values.length || !labels.every(s => typeof s === 'string'))) return null
+    if (!values.every(v => Number.isFinite(v) && Math.abs(v) <= 1e9)) return null
+    const unit = cleanString(textField(get(node, 'unit'), ctx, ''), 12)
+    const color = colorValue(get(node, 'color') ?? '$primary')
+    if (!color) return null
+    const bars = node.type === 'BarChart'
+    const min = Math.min(...values), max = Math.max(...values)
+    const bottom = bars || min === max ? Math.min(0, min) : min
+    const top = bars || min === max ? Math.max(0, max) : max
+    const y = v => 101 - (v - bottom) / (top - bottom || 1) * 94
+    const step = 296 / values.length
+    const x = i => bars || values.length === 1 ? 12 + step * (i + 0.5) : 12 + 296 * i / (values.length - 1)
+    const surface = graphicSurface(320, 108, label)
+    const baseline = y(Math.min(top, Math.max(0, bottom)))
+    surface.append(graphicPart('line', { x1: 4, x2: 316, y1: baseline, y2: baseline, stroke: TOKEN_VARS.divider }))
+    if (bars) {
+      values.forEach((v, i) => surface.append(graphicPart('rect', {
+        x: x(i) - step * 0.33, y: Math.min(y(v), baseline), width: step * 0.66,
+        height: Math.abs(y(v) - baseline), fill: color,
+      })))
+    } else {
+      const points = values.map((v, i) => x(i) + ',' + y(v)).join(' ')
+      surface.append(graphicPart('polyline', { points, fill: 'none', stroke: color, 'stroke-width': 2.5, 'stroke-linejoin': 'round' }))
+      surface.append(graphicPart('circle', { cx: x(values.length - 1), cy: y(values[values.length - 1]), r: 4, fill: color }))
+    }
+    const chart = h('div', 're-chart')
+    const caption = i => (labels ? cleanString(labels[i], 40) : '#' + (i + 1)) + ' · ' + values[i] + unit
+    const footer = h('div', 're-chart-ends')
+    footer.append(h('span', '', caption(0)))
+    if (values.length > 1) footer.append(h('span', '', caption(values.length - 1)))
+    const details = h('details', 're-chart-data')
+    details.append(h('summary', '', T('数据', 'Data') + ' · ' + min + ' – ' + max + unit))
+    values.forEach((_, i) => details.append(h('div', '', caption(i))))
+    chart.append(h('strong', '', label), surface, footer, details)
+    return chart
+  }
+  BUILTINS.LineChart = BUILTINS.BarChart = BUILTINS.Canvas = (node, depth, ctx, env) => {
+    const fallback = () => renderFallback(node, depth, ctx, env, T('无法绘制此图形', 'Graphic unavailable'), true)
+    const canvas = node.type === 'Canvas'
+    const data = get(node, canvas ? 'draw' : 'values')
+    const marks = isBind(data) ? resolvePath(data.bind, ctx) : data
+    if (!canDraw || !Array.isArray(marks) || !marks.length || marks.length > LIMITS.marksPerGraphic ||
+        env.graphics >= LIMITS.graphics || env.marks + marks.length > LIMITS.marksPerPage) return fallback()
+    env.graphics++
+    env.marks += marks.length
+    const label = cleanString(textField(get(node, 'accessibilityLabel') ?? get(node, 'label'), ctx, T('图形', 'Graphic')), 120)
+    const graphic = canvas ? drawSurface(node, marks, label, ctx) : drawChart(node, marks, label, ctx)
+    if (!graphic) return fallback()
+    const wrap = h('div', canvas ? 're-graphic re-canvas' : 're-graphic')
+    applyStyle(wrap, get(node, 'style'))
+    wrap.append(graphic)
+    const a = get(node, 'animation')
+    if (env.enter && canAnimate && isObj(a) && a.type === 'tween' && a.property === 'opacity' && a.to === 1 &&
+        Number.isFinite(a.from) && a.from >= 0.25 && a.from < 1 && Number.isInteger(a.duration) && a.duration >= 100 && a.duration <= 800 &&
+        root.matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+      wrap.style.setProperty('--re-fade-from', String(a.from))
+      wrap.style.setProperty('--re-fade-time', a.duration + 'ms')
+      wrap.classList.add('re-fade-in')
+    }
+    return wrap
+  }
   BUILTINS.Table = (node, depth, ctx, env) => {
     const wrap = h('div', 're-table-wrap')
     applyStyle(wrap, get(node, 'style'))
@@ -1415,11 +1530,7 @@
     root.append(grid, caption)
     let history = [], timer, paused = false, enabled = false, waiting = false
 
-    function svgNode(tag, attrs) {
-      const el = document.createElementNS('http://www.w3.org/2000/svg', tag)
-      for (const [key,value] of Object.entries(attrs)) el.setAttribute(key, String(value))
-      return el
-    }
+    const svgNode = graphicPart
     function metric(key, title) {
       const card = h('article', 're-trend re-trend-' + key)
       const header = h('div', 're-trend-head')
@@ -1526,6 +1637,8 @@
     let actions = Object.create(null)
     let phase = 'loading'
     let buildGen = 0
+    let composingField = null
+    let pendingRebuild = false
     let actionButtons = new Map()
     let actionStates = new Map()
     let statusState = null
@@ -1719,11 +1832,19 @@
     }
 
     // --- 构建页面树 ---
-    function buildTree() {
+    function buildTree(enter) {
       buildGen += 1
       actionButtons = new Map()
       neededResources = new Set()
       const env = {
+        enter, graphics: 0, marks: 0,
+        beginComposition(control) { composingField = control },
+        endComposition(control) {
+          if (closed || composingField !== control) return false
+          composingField = null
+          return true
+        },
+        flushComposition() { if (pendingRebuild && !closed) rebuild({ preserveFocus: true }) },
         components, actions, nodes: 0, expansions: 0, focusSeq: 0, fieldSeq: 0, stack: [], truncated: false,
         focus(el) { env.focusSeq += 1; el.setAttribute('data-re-focus', 'f' + env.focusSeq); return el },
         isClosed() { return closed },
@@ -1758,6 +1879,7 @@
         setLocalOnly(path, value) {
           if (closed || !path) return
           setLocalPath(local, path, value)
+          if (composingField) pendingRebuild = true
         },
         rebuild() { if (!closed) rebuild({ preserveFocus: true }) },
       }
@@ -1829,8 +1951,25 @@
         }, 850)
       }
     }
+    // 同一页面替换 DOM 时按容器种类和顺序保留视口，避免新实例复用旧输入或滚动位置。
+    function viewGroups() {
+      const groups = [[rootEl, bodyEl]]
+      if (typeof bodyEl.querySelectorAll === 'function') {
+        for (const selector of ['.re-chart-data', '.re-scroll', '.re-table-wrap', '.re-textarea']) {
+          groups.push(Array.from(bodyEl.querySelectorAll(selector)))
+        }
+      }
+      return groups
+    }
     function rebuild(options) {
       if (closed) return
+      const preserveFocus = !options || options.preserveFocus !== false
+      if (preserveFocus && composingField && bodyEl.contains(composingField)) {
+        pendingRebuild = true
+        return
+      }
+      composingField = null
+      pendingRebuild = false
       if (builtinMonitor && page?.extensionId === fallbackExtensionId &&
           actions.refresh?.type === 'call' && actions.refresh.method === 'sample' &&
           [remote.cpu, remote.memory].every(n => Number.isFinite(n) && n >= 0 && n <= 100)) {
@@ -1845,12 +1984,23 @@
         return
       }
       stopMonitor()
-      const preserveFocus = !options || options.preserveFocus !== false
       const saved = preserveFocus ? captureFocus() : null
-      const tree = buildTree()
+      const previous = preserveFocus ? viewGroups().map(group => group.map(el => ({
+        open: el.open, scrollTop: el.scrollTop, scrollLeft: el.scrollLeft,
+      }))) : null
+      const tree = buildTree(!!options?.enter)
       bodyEl.replaceChildren(tree)
       syncActionButtons()
       restoreFocus(saved)
+      if (previous) {
+        viewGroups().forEach((group, g) => group.forEach((el, i) => {
+          const old = previous[g][i]
+          if (!old) return
+          if (old.open) el.open = true
+          if (old.scrollTop) el.scrollTop = old.scrollTop
+          if (old.scrollLeft) el.scrollLeft = old.scrollLeft
+        }))
+      }
     }
 
     // --- 动作状态与按钮同步 ---
@@ -1888,7 +2038,7 @@
     }
     function adoptSnapshot(rawPage, preserveLocal) {
       const nextPageId = rawPage.pageId
-      const samePage = !!page && page.pageId === nextPageId
+      const samePage = !!page && page.extensionId === rawPage.extensionId && page.pageId === nextPageId
       const previousLocal = local
       const defaults = cloneJson(isObj(rawPage.state) && isObj(rawPage.state.local) ? rawPage.state.local : {}) || {}
       let nextLocal
@@ -1910,7 +2060,7 @@
       if (!samePage) { actionStates = new Map(); syncActionButtons() }
       applyTheme(rootEl, isObj(page.theme) ? page.theme : null)
       updateToolbar()
-      rebuild({ preserveFocus: true })
+      rebuild({ preserveFocus: !!preserveLocal && samePage, enter: !samePage })
       sweepResources()
     }
     function buildComponents(raw) {
@@ -2301,6 +2451,8 @@
     // --- 快照加载与恢复 ---
     function renderFatal(kind, title, text, retry) {
       stopMonitor()
+      composingField = null
+      pendingRebuild = false
       phase = kind === 'unsupported' ? 'unsupported' : 'error'
       const panel = h('div', 're-fatal re-fatal-' + kind)
       panel.setAttribute('role', 'alert')
@@ -2668,6 +2820,8 @@
         void callTransport(transport, 'POST', '/close', { body, timeoutMs: 3000 }).catch(() => {})
       }
       closed = true
+      composingField = null
+      pendingRebuild = false
       stopMonitor()
       stopEvents()
       try { sessionAbort.abort() } catch (_) { /* ignore */ }

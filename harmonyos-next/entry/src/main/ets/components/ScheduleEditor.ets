@@ -2,7 +2,7 @@ import { i18n } from '@kit.LocalizationKit';
 import { ScheduleChoice, ScheduleDraft, SchedulePatch, ScheduleTask, scheduleDraft, schedulePatch,
   scheduleRules, scheduleTargets } from '../services/HostSchedule';
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiChip, UiPrimaryButton } from './UiKit';
+import { UiChip, UiPrimaryButton, SkinSelectStyle } from './UiKit';
 
 @Component
 export struct ScheduleEditor {
@@ -57,6 +57,7 @@ export struct ScheduleEditor {
   @Builder
   private choice(id: string, options: () => ScheduleChoice[], selected: () => string, change: (value: string) => void) {
     Select(options().map((row): SelectOption => ({ value: row.label })))
+      .attributeModifier(new SkinSelectStyle(this.paletteId))
       .id(id).width('100%').selected(options().findIndex(row => row.value === selected()))
       .value(options().find(row => row.value === selected())?.label ?? '请选择')
       .enabled(!this.locked).onSelect(index => { const row = options()[index]; if (row) change(row.value); })

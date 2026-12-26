@@ -418,13 +418,14 @@ function collectFallbackWarnings(page, client, warnings) {
         if (typeof capability === 'string' && !supported.has(capability) && !missing.includes(capability)) missing.push(capability)
       }
     }
-    if (node.type === 'Canvas' && !supported.has('draw.canvas') && !missing.includes('draw.canvas')) missing.push('draw.canvas')
+    const graphic = node.type === 'Canvas' ? 'draw.canvas' : ['LineChart', 'BarChart'].includes(node.type) ? 'data.chart' : null
+    if (graphic && !missing.includes(graphic)) missing.push(graphic)
     if (missing.length > 0 && node.fallback === undefined) {
       warnings.push(makeIssue(
         PAGE_FILE,
         `${field}.fallback`,
         'fallback-missing',
-        `节点需要当前 WebUI 客户端不支持的能力：${missing.join('、')}，但未提供 fallback 替代视图；缺少能力的旧端只会看到占位提示。建议添加等价的文字或数字降级节点。`,
+        `节点需要部分客户端不支持的能力 ${missing.join('、')}，请添加等价的文字或数字 fallback 以兼容旧端。`,
       ))
     }
     if (Array.isArray(node.children)) node.children.forEach((child, index) => walk(child, `${field}.children[${index}]`))

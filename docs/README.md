@@ -12,6 +12,8 @@ DSH Remote 把电脑上的 DeepSeek Harness 会话带到手机：查看进度、
 
 ## 使用指南
 
+[0.10.1 候选版功能和验证范围](plans/0.10.1/README.md)涵盖[自定义页面包的制作和授权](plans/0.10.1/customization.md)、Remote UI、自备入口和中转兼容性。
+
 按任务查找：[操作与排障知识库](wiki/README.md)。给用户 AI 的入口为 [AI 指引](wiki/ai-guide.md) 和仓库根 `llms.txt`；安装包随附离线副本。
 
 | 你要做的事 | 文档 |

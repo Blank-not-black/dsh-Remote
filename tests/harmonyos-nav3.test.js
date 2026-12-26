@@ -380,7 +380,7 @@ test('Index.ets renders the icon rail and mounts exactly one content panel at a 
   assert.match(head, /Button\(\{ type: ButtonType\.Normal \}\)[\s\S]{0,400}?\.id\('open_create'\)/)
   assert.match(page, /SymbolGlyph\(\$r\('sys\.symbol\.layout_left_right'\)\)/)
   // 对话页次要操作收进「更多操作」菜单，旧 id 留在 MenuItem 上；消息区有「对话」小节。
-  assert.match(page, /\.id\('open_session_more'\)[\s\S]{0,80}?\.bindMenu\(this\.sessionActionsMenu\)/)
+  assert.match(page, /\.id\('open_session_more'\)[\s\S]{0,80}?\.bindMenu\(this\.sessionActionsMenu, this\.menuOptions\(\)\)/)
   assert.match(page, /\.id\('chat_conversation_section'\)/)
   assert.match(page, /\.id\('open_app_sidebar'\)/)
   // 返回键：先收面板，再关抽屉。

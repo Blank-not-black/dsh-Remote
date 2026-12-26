@@ -90,7 +90,7 @@ node scripts/remote-extension-dev.mjs preview examples/remote-extensions/host-mo
 - **同进程不是沙箱**：DSH 插件、Remote 运行时通常与宿主同进程；安装电脑端插件即信任其代码。清单里的 `permissions` 与 `monitor.read` 只是声明与路由层约定，**不提供进程隔离**；本示例自愿只读 `os` 统计，不代表所有第三方插件都会如此。
 - **声明式渲染**：客户端只把远端字符串经 `textContent`/受控属性渲染，不执行第三方 HTML/JS，不解析任意表达式；表达式仅支持 `{{path}}` 字段插值和 `{bind:"path"}`。`set` 只能改 `local`；`call` 仅能调用清单声明且本页允许的方法，并由主机重新校验身份、权限、参数与修订。
 - **预览自包含**：生成的 HTML 内联真实渲染器与样式，只含当前夹具合成快照，带 CSP 限制连接与外部资源；`validate`/`preview` 不执行 `actions.js` 或夹具字符串。夹具校验对疑似真实令牌、非保留示例域名 URL、本机路径只给 warning，不会误杀 `example.com` 等合成域名；分享前必须处理这类 warning。
-- **旧端/缺能力降级**：`required` 只使用当前 WebUI `CAPABILITIES` 真实支持的能力（`layout.basic`、`layout.grid`、`display.stat`、`display.text`、`input.button`、`data.empty`、`data.alert`、`action.set`、`action.call`）；`theme.tokens`、`theme.dark` 为可选。旧端或网关缺扩展路由时，现有插件管理与其他功能保留，不误报插件被卸载；缺少可选能力的旧端使用回退主题/样式。`draw.canvas` 等未支持能力不在本示例必需范围内；若以后使用，必须提供 `fallback`。
+- **旧端/缺能力降级**：`required` 只使用当前 WebUI `CAPABILITIES` 真实支持的能力（`layout.basic`、`layout.grid`、`display.stat`、`display.text`、`input.button`、`data.empty`、`data.alert`、`action.set`、`action.call`）；`theme.tokens`、`theme.dark` 为可选。旧端或网关缺扩展路由时，现有插件管理与其他功能保留，不误报插件被卸载；缺少可选能力的旧端使用回退主题/样式。`draw.canvas` 等绘图能力在旧端不可用。如需使用，请提供 `fallback`。
 - **平台范围**：本期用户自定义与开发工具面向 Android、手机 WebUI、桌面 WebUI 等纳入范围的客户端；**HarmonyOS 不纳入本期**用户自定义/扩展渲染/模板分享，不需要用本示例验证其扩展能力。
 
 ## 状态区分（请分开记录证据）

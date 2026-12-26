@@ -1,0 +1,11 @@
+{
+  "extensionId": "dshui:trends",
+  "name": "一周专注记录",
+  "version": "1.0.0",
+  "description": "离线示例，查看七天的专注趋势并试调今日目标",
+  "dataSource": "static",
+  "protocols": [1],
+  "entries": ["plugins"],
+  "required": ["layout.basic", "display.text", "input.slider", "input.input", "state.local"],
+  "optional": ["data.chart", "draw.canvas", "motion.basic"]
+}

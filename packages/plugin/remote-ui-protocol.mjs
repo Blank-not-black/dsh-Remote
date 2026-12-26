@@ -107,6 +107,8 @@ export const REMOTE_UI_COMPONENTS = Object.freeze([
   'Progress',
   'Stat',
   'Table',
+  'LineChart',
+  'BarChart',
   'Badge',
   'Icon',
   'Image',
@@ -147,6 +149,7 @@ export const REMOTE_UI_KNOWN_CAPABILITIES = Object.freeze([
   'a11y.keyboard',
   'home.card',
   'draw.canvas',
+  'data.chart',
   'motion.basic',
 ])
 export const REMOTE_UI_CAPABILITIES = REMOTE_UI_KNOWN_CAPABILITIES
@@ -163,6 +166,7 @@ export const REMOTE_UI_LIMITS = Object.freeze({
   maxDepth: 32,
   maxParamsDepth: 8,
   maxNodes: 500,
+  maxGraphicMarks: 64,
   maxExpandedNodes: 2000,
   maxComponents: 64,
   maxComponentProps: 32,
@@ -448,6 +452,52 @@ function validateUiValue(value, path) {
   }
 }
 
+// 绑定值只能在渲染时校验。此处提前拒绝越界的静态数据和非白名单绘图指令。
+function validateGraphic(node, path) {
+  const invalid = field => fail('invalid-component', '无效的图形数据或绘图指令。', { field: pushPath(path, field) })
+  const binding = value => isPlainObject(value) && hasOwn(value, 'bind')
+  const paint = value => typeof value === 'string' && value.length <= 80 &&
+    /^(?:\$[A-Za-z][A-Za-z0-9]{0,30}|#(?:[a-f\d]{3,4}|[a-f\d]{6}|[a-f\d]{8})|transparent|black|white|red|green|blue|orange|purple|gr[ae]y|yellow|teal|rgba?\([\d.%, ]+\))$/i.test(value)
+  const canvas = node.type === 'Canvas'
+  const key = canvas ? 'draw' : 'values'
+  const marks = node[key]
+  const max = REMOTE_UI_LIMITS.maxGraphicMarks
+  if (!binding(marks) && (!Array.isArray(marks) || marks.length > max)) invalid(key)
+  if (canvas) {
+    if (!Number.isInteger(node.width) || node.width < 16 || node.width > 640) invalid('width')
+    if (!Number.isInteger(node.height) || node.height < 16 || node.height > 320) invalid('height')
+    if (Array.isArray(marks)) marks.forEach((mark, i) => {
+      const field = 'draw[' + i + ']'
+      if (!isPlainObject(mark) || !['rect', 'circle', 'line'].includes(mark.type)) invalid(field + '.type')
+      const line = mark.type === 'line'
+      const color = line ? 'stroke' : 'fill'
+      const dims = line ? { x1: node.width, x2: node.width, y1: node.height, y2: node.height }
+        : mark.type === 'circle' ? { x: node.width, y: node.height, radius: Math.max(node.width, node.height) }
+        : { x: node.width, y: node.height, width: node.width, height: node.height }
+      for (const name of Object.keys(mark)) {
+        if (name !== 'type' && name !== color && !(line && name === 'lineWidth') && !hasOwn(dims, name)) invalid(field + '.' + name)
+      }
+      for (const [name, limit] of Object.entries(dims)) {
+        const v = mark[name]
+        if (!binding(v) && (!Number.isFinite(v) || v < 0 || v > limit)) invalid(field + '.' + name)
+      }
+      if (!paint(mark[color])) invalid(field + '.' + color)
+      if (line && hasOwn(mark, 'lineWidth') && (!Number.isFinite(mark.lineWidth) || mark.lineWidth < 1 || mark.lineWidth > 16)) invalid(field + '.lineWidth')
+    })
+  } else {
+    if (Array.isArray(marks) && !marks.every(v => Number.isFinite(v) && Math.abs(v) <= 1e9)) invalid(key)
+    if (hasOwn(node, 'labels') && !binding(node.labels) && (!Array.isArray(node.labels) || node.labels.length > max ||
+        !node.labels.every(v => typeof v === 'string') || (Array.isArray(marks) && marks.length !== node.labels.length))) invalid('labels')
+    if (hasOwn(node, 'color') && !paint(node.color)) invalid('color')
+  }
+  if (hasOwn(node, 'animation')) {
+    const a = node.animation
+    if (!isPlainObject(a) || a.type !== 'tween' || a.property !== 'opacity' || a.to !== 1 ||
+        !Number.isFinite(a.from) || a.from < 0.25 || a.from >= 1 || !Number.isInteger(a.duration) ||
+        a.duration < 100 || a.duration > 800 || Object.keys(a).some(k => !['type', 'property', 'from', 'to', 'duration'].includes(k))) invalid('animation')
+  }
+}
+
 function validateNode(node, path, context) {
   if (!isPlainObject(node)) fail('invalid-component', '组件节点必须为普通对象。', { field: path })
   context.rawNodes += 1
@@ -496,6 +546,7 @@ function validateNode(node, path, context) {
       validateUiValue(node[key], childPath)
     }
   }
+  if (['Canvas', 'LineChart', 'BarChart'].includes(type)) validateGraphic(node, path)
 }
 
 function collectCompositeRefs(node, components, out) {

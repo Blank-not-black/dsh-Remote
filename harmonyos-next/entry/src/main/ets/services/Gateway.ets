@@ -1214,9 +1214,23 @@ export class Gateway {
 
   async connectionStatus(): Promise<GatewayStatus> {
     try {
-      const reply = await this.request<Health>('/health?probe=fresh', http.RequestMethod.GET, undefined,
-        this.relay ? this.policy.relayProbeTimeout : this.policy.probeTimeout, false, 65536);
-      return readGatewayStatus(reply);
+      const route = '/health?probe=fresh';
+      const timeout = this.relay ? this.policy.relayProbeTimeout : this.policy.probeTimeout;
+      const reply = await this.request<Health>(route, http.RequestMethod.GET, undefined, timeout, false, 65536);
+      const status = readGatewayStatus(reply);
+      // New gateways omit upstream details on anonymous remote probes. Older
+      // gateways can already report a full or cold status in the first reply.
+      if (this.closed || status.gateway !== 'online' || status.upstream !== 'unknown' ||
+        reply.service !== 'dsh-remote' || reply.upstreamCheckedAt !== undefined || !this.connection.token.trim()) {
+        return status;
+      }
+      try {
+        const detail = await this.request<Health>(route, http.RequestMethod.GET, undefined, timeout, true, 65536);
+        if (!this.closed && verifiedGateway(detail)) return readGatewayStatus(detail);
+      } catch {
+        // Credential status is checked separately. Keep the proven reachability.
+      }
+      return status;
     } catch (error) {
       if (error instanceof GatewayError && error.status === 426) return failedGateway('relay-required');
       if (error instanceof GatewayError && (error.code === 'INVALID_JSON' || [404, 405].includes(error.status))) {

@@ -183,6 +183,10 @@ function makeUrlMock() {
 function createRendererEnv(options = {}) {
   const doc = new DocumentMock()
   const win = new WindowMock()
+  if (options.graphics) {
+    doc.createElementNS = (namespace, tag) => doc.createElement(tag)
+    win.matchMedia = query => ({ matches: !options.reduce && query === '(prefers-reduced-motion: no-preference)' })
+  }
   const url = options.url || makeUrlMock()
   const fetchCalls = []
   const realFetch = async (input, init) => { fetchCalls.push({ url: String(input), init }); throw new Error('test must not call real fetch: ' + input) }
@@ -256,7 +260,7 @@ function monitorSnapshot() {
 }
 
 function liveEnv(handler, options = {}) {
-  const env = createRendererEnv()
+  const env = createRendererEnv({ graphics: options.graphics })
   const transport = options.transport || scriptedTransport(handler)
   const target = env.doc.createElement('div')
   env.doc.body.append(target)
@@ -392,6 +396,134 @@ test('离线预览渲染布局、自定义组件、列表、条件、插值与�
   env.api.close()
 })
 
+test('折线、正负柱、画布与首屏淡入可离线绘制，减少动态时只显示终态', async t => {
+  const example = JSON.parse(fs.readFileSync(path.join(ROOT, 'examples/dshui/trends/pages/main.json'), 'utf8'))
+  for (const reduce of [false, true]) {
+    const env = createRendererEnv({ graphics: true, reduce })
+    const target = env.doc.createElement('div')
+    env.doc.body.append(target)
+    const handle = env.api.renderTo(target, { ...monitorSnapshot(), ...clone(example) })
+    t.after(() => handle.close())
+    await handle.ready
+    for (const cap of ['draw.canvas', 'data.chart', 'motion.basic']) assert.ok(env.api.CAPABILITIES.includes(cap))
+    assert.equal(target.querySelectorAll('svg').length, 3)
+    assert.equal(target.querySelector('polyline').getAttribute('points').split(' ').length, 7)
+    const bars = byClass(target, 're-chart')[1]
+    const y0 = Number(bars.querySelector('line').getAttribute('y1'))
+    const rects = bars.querySelectorAll('rect')
+    assert.equal(rects.length, 7)
+    assert.equal(Number(rects[0].getAttribute('y')), y0)
+    assert.ok(Number(rects[1].getAttribute('y')) < y0)
+    assert.ok(rects.every(rect => Number(rect.getAttribute('height')) >= 0))
+    const canvas = () => target.querySelector('.re-canvas')
+    assert.equal(canvas().querySelector('line').getAttribute('x1'), '120')
+    assert.equal(byClass(target, 're-fade-in').length, reduce ? 0 : 1)
+    const slider = target.querySelector('input')
+    slider.value = '70'
+    slider.dispatch('change')
+    assert.equal(canvas().querySelector('line').getAttribute('x1'), '70')
+    assert.equal(byClass(target, 're-fade-in').length, 0)
+    assert.equal(env.fetchCalls.length, 0)
+  }
+})
+
+test('图形绑定只读数值，拒绝外链、未知指令和超额绘制，保留局部 fallback', async t => {
+  const env = createRendererEnv({ graphics: true })
+  const target = env.doc.createElement('div')
+  env.doc.body.append(target)
+  const snapshot = monitorSnapshot()
+  const fallback = { type: 'Text', text: '替代内容' }
+  const canvas = { type: 'Canvas', width: 80, height: 40, fallback }
+  const line = { type: 'LineChart', values: [1], fallback }
+  snapshot.state.remote.unsafe = [{ type: 'circle', x: 12, y: 12, radius: 4, fill: 'url(https://invalid.example)' }]
+  snapshot.body.children = [
+    { ...canvas, draw: { bind: 'remote.unsafe' } },
+    { ...canvas, draw: [{ type: 'image', src: 'https://invalid.example' }] },
+    { ...line, values: Array(65).fill(0) },
+    { ...line, values: [1, '2'] },
+    { ...line, values: [1e10] },
+    { ...line, values: [0, 0], labels: ['<script>bad</script>', '安全'] },
+    { type: 'Text', text: '正常正文' },
+  ]
+  const handle = env.api.renderTo(target, snapshot)
+  t.after(() => handle.close())
+  await handle.ready
+  assert.equal(textNodes(target, '替代内容').length, 5)
+  assert.equal(target.querySelectorAll('svg').length, 1)
+  assert.equal(target.querySelector('script'), null)
+  assert.equal(target.querySelector('image'), null)
+  assert.doesNotMatch(target.querySelector('polyline').getAttribute('points'), /Infinity|NaN/)
+  assert.equal(env.fetchCalls.length, 0)
+  for (const [size, count] of [[1, 8], [64, 4]]) {
+    const el = env.doc.createElement('div')
+    snapshot.body.children = Array.from({ length: 10 }, () => ({ ...line, values: Array(size).fill(5) }))
+    const view = env.api.renderTo(el, snapshot)
+    t.after(() => view.close())
+    await view.ready
+    assert.equal(el.querySelectorAll('svg').length, count)
+    assert.equal(textNodes(el, '替代内容').length, 10 - count)
+  }
+})
+
+test('热更新保留中文组合输入、选区和嵌套滚动，刷新图表并保留数据展开状态', async t => {
+  const snapshot = monitorSnapshot()
+  snapshot.state.remote.samples = [5, 9, 2]
+  snapshot.body = { type: 'Scroll', children: [
+    { type: 'LineChart', values: { bind: 'remote.samples' }, label: '记录' },
+    { type: 'TextArea', label: '草稿', bind: 'local.name' },
+  ] }
+  const channel = createEventChannel()
+  const h = liveEnv((method, route, opts) => {
+    if (route === '/render') return Promise.resolve(ok({ ok: true, page: clone(snapshot) }))
+    if (route === '/events') return channel.take(opts.signal)
+    throw new Error(route)
+  }, { graphics: true, events: true })
+  t.after(() => h.handle.close())
+  await h.handle.ready
+  const field = () => h.target.querySelector('textarea')
+  const scroll = () => h.target.querySelector('.re-scroll')
+  const point = () => h.target.querySelector('polyline').getAttribute('points')
+  const before = point()
+  const old = field()
+  old.focus()
+  old.dispatch('compositionstart')
+  old.value = 'zhong'
+  old.dispatch('input')
+  scroll().scrollTop = 148
+  scroll().scrollLeft = 9
+  h.target.querySelector('details').open = true
+  channel.push(ok({ ok: true, extensionId: EXT_ID, pageId: 'page-42', revision: 8, events: [
+    { type: 'state.patch', extensionId: EXT_ID, pageId: 'page-42', baseRevision: 7, revision: 8, changes: { samples: [2, 8, 5] } },
+  ] }))
+  await waitFor(() => h.handle.getState().revision === 8)
+  assert.equal(field(), old)
+  old.value = '中'
+  old.setSelectionRange(1, 1)
+  old.scrollTop = 12
+  old.dispatch('compositionend')
+  assert.notEqual(point(), before)
+  assert.equal(field().value, '中')
+  assert.equal(h.doc.activeElement, field())
+  assert.equal(field().selectionStart, 1)
+  assert.equal(field().scrollTop, 12)
+  assert.equal(scroll().scrollTop, 148)
+  assert.equal(scroll().scrollLeft, 9)
+  assert.equal(h.target.querySelector('details').open, true)
+  assert.equal(h.calls.some(call => call.path === '/action'), false)
+  snapshot.revision = 9
+  snapshot.state.remote.samples = [1, 2, 3]
+  await h.handle.refresh()
+  assert.equal(field().value, '中')
+  assert.equal(scroll().scrollTop, 148)
+  assert.equal(h.target.querySelector('details').open, true)
+  snapshot.pageId = 'new-page'
+  snapshot.revision = 1
+  await h.handle.refresh()
+  assert.equal(field().value, '')
+  assert.equal(scroll().scrollTop || 0, 0)
+  assert.equal(!!h.target.querySelector('details').open, false)
+})
+
 test('未知组件 / Canvas / 缺能力走 fallback 或局部占位，保留宿主退出按钮', async () => {
   const env = createRendererEnv()
   const snapshot = monitorSnapshot()
@@ -417,7 +549,7 @@ test('未知组件 / Canvas / 缺能力走 fallback 或局部占位，保留宿�
   // 宿主工具栏刷新/退出区域仍存在，不受未知组件影响
   assert.ok(buttonByText(target, '刷新'))
   assert.equal(handle.getState().phase, 'ready')
-  // 可声明能力不包含 Canvas / 动画
+  // 缺少绘图接口的客户端不声明画布与动画。
   assert.ok(!env.api.CAPABILITIES.includes('draw.canvas'))
   assert.ok(!env.api.CAPABILITIES.includes('motion.basic'))
   assert.ok(env.api.CAPABILITIES.includes('layout.basic'))

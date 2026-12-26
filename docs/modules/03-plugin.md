@@ -26,6 +26,7 @@
 
 ## 3. 当前功能
 
+- DSH 0.3 的本机手动排序通过可选的 `uiWorkspace` 服务同步。Remote 新建会话发出首条消息后，插件调用宿主 `view.syncSessionOrders`，将其加入工作区和单列表的非置顶区首位，保留置顶、后续拖动和当前选中项。按最近更新排序、缺少宿主接口或网关无法确认来源时保留原顺序。
 - 在 DSH 原生侧栏注册 DSH Remote 入口。
 - 通过 iframe 懒加载快速状态面板，深入管理打开完整控制台。
 - 在 DSH Web HTTP Server 上挂 `/remote` 前缀。

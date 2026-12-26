@@ -109,7 +109,7 @@ dsh plugin --profile web list --depth 0
 | HarmonyOS | 0.9.4 附带重写版未签名 HAP，供开发模拟器体验。普通真机需[自行构建与签名](docs/harmonyos-self-build.md) |
 | macOS Apple Silicon | Release 提供 `dsh-remote-macos-arm64`，ad-hoc 签名、未做 Apple 公证。Intel 使用插件或源码，见[安装指南](docs/getting-started.md#独立网关) |
 
-鸿蒙重写版为 **0.6.27-rc.2**（6271），旧工程为 **0.6.26**，版本独立于 Android 和 Web。预览版修复了输入法遮挡发送按钮的问题，已在 HarmonyOS 7 模拟器上验证。华为邀请测试通过独立渠道更新。
+鸿蒙重写版开发候选 **0.6.28-rc.1**（6273）改进了新版网关的连接诊断，保留 **0.6.27**（6272）的菜单配色修复。v0.9.4 附带的未签名预览版仍为 **0.6.27-rc.2**（6271）。旧工程为 **0.6.26**，版本独立于 Android 和 Web。华为邀请测试通过独立渠道更新。
 
 Windows Desktop 启动/重启属实验能力，需要经过验证的实例与启动配置；网关必须在线。管理页可选择「登录后自动运行网关」（默认关闭，支持 Windows 和使用用户级 systemd 的 Linux），使未打开 DSH 时仍能连接已配置的中转。后台、恢复与文件授权边界见[配置参考](docs/configuration.md)。
 

@@ -307,6 +307,14 @@ export function createPhoneSettings({ proxyGateway, startGateway, stopGateway, g
       if (!local) failure('FORBIDDEN', 403)
       return relayAdministration(input, proxyGateway)
     }
+    if (action === 'sessionCreations') {
+      if (!local) failure('FORBIDDEN', 403)
+      const result = await proxyGateway('/admin/api/session-creations', 'GET', '')
+      if (result?.status !== 200 || !result.json?.ok) failure('GATEWAY_UNAVAILABLE', 503)
+      return { sessions: rows(result.json.sessions).slice(-128)
+        .filter(row => typeof row?.sessionId === 'string' && typeof row.workspaceId === 'string')
+        .map(({ sessionId, workspaceId }) => ({ sessionId, workspaceId })) }
+    }
     if (action === 'usage') {
       const result = await proxyGateway('/admin/api/usage', 'GET', '')
       if (result?.status !== 200 || !result.json?.ok) failure('STATS_FAILED', 503)

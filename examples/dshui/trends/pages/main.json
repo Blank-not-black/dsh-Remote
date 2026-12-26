@@ -1,0 +1,43 @@
+{
+  "meta": {"id":"main","title":"一周专注记录","entry":"plugins"},
+  "state": {
+    "remote": {
+      "days": ["周一","周二","周三","周四","周五","周六","周日"],
+      "minutes": [65,105,45,90,135,70,95],
+      "changes": [-25,40,-60,45,45,-65,25]
+    },
+    "local": {"target":120,"note":""}
+  },
+  "body": {
+    "type":"Column","style":{"padding":16,"gap":14},
+    "children":[
+      {"type":"Text","text":"示例数据 · 今日已专注 95 分钟"},
+      {
+        "type":"LineChart","label":"每日专注时长","unit":" 分钟",
+        "values":{"bind":"remote.minutes"},"labels":{"bind":"remote.days"},
+        "requires":["data.chart"],
+        "animation":{"type":"tween","property":"opacity","from":0.5,"to":1,"duration":300},
+        "fallback":{"type":"Text","text":"周一至周日专注时长（分钟） 65、105、45、90、135、70、95"}
+      },
+      {
+        "type":"BarChart","label":"比前一天多了多久","unit":" 分钟","color":"$success",
+        "values":{"bind":"remote.changes"},"labels":{"bind":"remote.days"},
+        "requires":["data.chart"],
+        "fallback":{"type":"Text","text":"每日变化（分钟） −25、+40、−60、+45、+45、−65、+25"}
+      },
+      {"type":"Slider","label":"今日目标（分钟）","bind":"local.target","min":30,"max":180,"step":5},
+      {
+        "type":"Canvas","width":180,"height":20,"requires":["draw.canvas"],
+        "accessibilityLabel":"已完成 95 分钟，目标 {{local.target}} 分钟",
+        "draw":[
+          {"type":"rect","x":0,"y":7,"width":180,"height":6,"fill":"$divider"},
+          {"type":"rect","x":0,"y":7,"width":95,"height":6,"fill":"$primary"},
+          {"type":"circle","x":95,"y":10,"radius":4,"fill":"$primary"},
+          {"type":"line","x1":{"bind":"local.target"},"x2":{"bind":"local.target"},"y1":2,"y2":18,"stroke":"$text","lineWidth":2}
+        ],
+        "fallback":{"type":"Text","text":"已完成 95 分钟，目标 {{local.target}} 分钟"}
+      },
+      {"type":"Input","label":"随手记（仅当前页面）","bind":"local.note","placeholder":"今天最专注的时段是…"}
+    ]
+  }
+}

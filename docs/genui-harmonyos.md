@@ -2,8 +2,8 @@
 
 > 第四轮富内容扩展 · 基线 `348ba61`。评估对象是 Web 端 `public/genui.js`、`public/genui.css`、
 > `public/md.js` 与 `harmonyos-next/` 的 ArkTS/ArkUI 工程。现行 Web 支持范围见
-> [DSH UI 支持范围](dsh-ui-support.md)，历史验收见 [GenUI 只读适配](genui-rc5.md)
-> 与 [RC.4 GenUI 评估](empty-session-rc4-and-genui.md)。
+> [DSH UI 支持范围](dsh-ui-support.md)，历史验收见 [GenUI 只读适配](https://github.com/Blank-not-black/dsh-Remote/blob/bb49a8b3c1535980d81efd2cb5e2b2188232e72a/docs/genui-rc5.md)
+> 与 [RC.4 GenUI 评估](https://github.com/Blank-not-black/dsh-Remote/blob/bb49a8b3c1535980d81efd2cb5e2b2188232e72a/docs/empty-session-rc4-and-genui.md)。
 
 ## 1. 结论
 

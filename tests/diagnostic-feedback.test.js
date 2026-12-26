@@ -64,8 +64,8 @@ test('An aborted backup is reported as a failure rather than a successful durabl
 const python=(process.platform==='win32'?['python','python3']:['python3','python']).find(command=>spawnSync(command,['--version'],{encoding:'utf8',timeout:3000,windowsHide:true}).status===0)
 async function collector(t){
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'dsh-feedback-diagnostics-'))
-  const code=`import importlib.util,sys,os\nsys.path.insert(0,os.path.dirname(sys.argv[1]))\nspec=importlib.util.spec_from_file_location('collector',sys.argv[1])\nm=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)\nm.DATA_DIR=sys.argv[2];m.DATA_FILE=os.path.join(m.DATA_DIR,'feedback.jsonl');m.RATE_LIMIT_SEC=0\nserver=m.ThreadingHTTPServer(('127.0.0.1',0),m.Handler)\nprint(server.server_address[1],flush=True)\nserver.serve_forever()`
-  const env={...process.env,HOME:tmp,USERPROFILE:tmp,DSH_REMOTE_FS_ROOT:tmp,PYTHONDONTWRITEBYTECODE:'1',HTTP_PROXY:'',HTTPS_PROXY:'',ALL_PROXY:'',http_proxy:'',https_proxy:'',all_proxy:''};delete env.NODE_USE_ENV_PROXY
+  const code=`import importlib.util,sys,os\nsys.path.insert(0,os.path.dirname(sys.argv[1]))\nspec=importlib.util.spec_from_file_location('collector',sys.argv[1])\nm=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)\nm.DATA_DIR=sys.argv[2];m.ANNOUNCEMENTS_FILE=os.path.join(m.DATA_DIR,'announcements.json');m.DATA_FILE=os.path.join(m.DATA_DIR,'feedback.jsonl');m.RATE_LIMIT_SEC=0\nserver=m.ThreadingHTTPServer(('127.0.0.1',0),m.Handler)\nprint(server.server_address[1],flush=True)\nserver.serve_forever()`
+  const env={...process.env,HOME:tmp,USERPROFILE:tmp,DSH_HOME:tmp,DSH_REMOTE_FS_ROOT:tmp,PYTHONDONTWRITEBYTECODE:'1',HTTP_PROXY:'',HTTPS_PROXY:'',ALL_PROXY:'',http_proxy:'',https_proxy:'',all_proxy:''};delete env.NODE_USE_ENV_PROXY
   const child=spawn(python,['-u','-c',code,path.join(root,'ops/feedback-collector/server.py'),tmp],{env,windowsHide:true,stdio:['ignore','pipe','pipe']})
   let stderr='';child.stderr.on('data',chunk=>{stderr+=chunk})
   t.after(async()=>{if(child.exitCode===null){child.kill();await once(child,'exit')}fs.rmSync(tmp,{recursive:true,force:true})})
@@ -73,6 +73,114 @@ async function collector(t){
   const port=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('collector startup timed out '+stderr)),5000);lines.once('line',line=>{clearTimeout(timer);resolve(Number(line))});child.once('exit',()=>{clearTimeout(timer);reject(Error(stderr))})})
   return {url:'http://127.0.0.1:'+port+'/submit',file:path.join(tmp,'feedback.jsonl')}
 }
+
+test('Announcement compression preserves exact JSON, negotiates validators and reloads new content',{skip:!python},async t=>{
+  const service=await collector(t),file=path.join(path.dirname(service.file),'announcements.json')
+  const url=new URL('/announcements.json',service.url)
+  const raw=JSON.stringify({items:[{id:'one',content:'测试公告'.repeat(2000)}]})
+  fs.writeFileSync(file,raw)
+  const get=(encoding,tag,method='GET')=>fetch(url,{method,headers:{
+    'accept-encoding':encoding,...(tag?{'if-none-match':tag}:{})
+  }})
+  const plain=await get('identity'),original=plain.headers.get('etag')
+  assert.equal(original,'"'+crypto.createHash('sha256').update(raw).digest('hex')+'"')
+  assert.equal(await plain.text(),raw)
+  for(const offer of ['br','gzip;q=0, *;q=1','gzip;q=bad']){
+    const result=await get(offer)
+    assert.equal(result.headers.get('content-encoding'),null)
+    assert.equal(await result.text(),raw)
+  }
+  const compressed=await get('deflate, GZip;q=0.9',original),tag=compressed.headers.get('etag')
+  assert.equal(compressed.status,200)
+  assert.notEqual(tag,original)
+  assert.equal(compressed.headers.get('content-encoding'),'gzip')
+  assert.ok(Number(compressed.headers.get('content-length'))<Buffer.byteLength(raw))
+  assert.equal(compressed.headers.get('vary'),'Accept-Encoding')
+  assert.equal(await compressed.text(),raw)
+  const head=await get('gzip',null,'HEAD')
+  assert.equal(head.headers.get('content-length'),compressed.headers.get('content-length'))
+  assert.equal(head.headers.get('content-encoding'),'gzip')
+  assert.equal(await head.text(),'')
+  for(const [encoding,validator] of [['gzip',tag],['identity',original]]){
+    const cached=await get(encoding,validator)
+    assert.equal(cached.status,304)
+    assert.equal(cached.headers.get('etag'),validator)
+    assert.equal(cached.headers.get('vary'),'Accept-Encoding')
+    assert.equal(await cached.text(),'')
+  }
+  fs.writeFileSync(file,raw.replace('one','two'))
+  const changed=await get('gzip',tag)
+  assert.equal(changed.status,200)
+  assert.equal((await changed.json()).items[0].id,'two')
+  fs.writeFileSync(file,'{')
+  assert.equal((await get('gzip',tag)).status,500)
+})
+
+test('Collector confirms a repeated poll ID without saving the ballot twice or logging its ID',{skip:!python},async t=>{
+  const service=await collector(t),pollRequestId='1a'.repeat(16)
+  const post=message=>fetch(service.url,{method:'POST',body:JSON.stringify({type:'poll',message,pollRequestId})})
+  const responses=await Promise.all([post('same ballot'),post('same ballot')])
+  assert.equal(responses[0].status,200)
+  assert.equal(responses[1].status,200)
+  assert.deepEqual(await responses[0].json(),await responses[1].json())
+  assert.equal((await post('different ballot')).status,409)
+  const lines=fs.readFileSync(service.file,'utf8').trim().split('\n')
+  assert.equal(lines.length,1)
+  assert.equal(lines[0].includes(pollRequestId),false)
+})
+
+test('manual retry after losing the durable poll receipt counts once through a real gateway and collector',{skip:!python},async t=>{
+  const service=await collector(t)
+  let posts=0
+  const bridge=http.createServer(async(req,res)=>{
+    let body=''
+    for await(const chunk of req)body+=chunk
+    const response=await fetch(service.url,{method:'POST',body})
+    const receipt=await response.text()
+    if(++posts===1)return res.destroy()
+    res.writeHead(response.status,{'content-type':'application/json'})
+    res.end(receipt)
+  })
+  bridge.listen(0,'127.0.0.1')
+  await once(bridge,'listening')
+  t.after(()=>new Promise(resolve=>bridge.close(resolve)))
+  const stack=await createRealisticStack({feedbackUrl:'http://127.0.0.1:'+bridge.address().port+'/submit'})
+  t.after(()=>stack.stop())
+  const send=()=>fetch(stack.base+'/feedback',{method:'POST',headers:{authorization:'Bearer '+stack.token},
+    body:JSON.stringify({type:'poll',announcementId:'test-next-update',pollId:'test-roadmap-poll',optionId:'files',pollRequestId:'2b'.repeat(16)})})
+  const first=await send()
+  assert.equal(first.status,502)
+  assert.equal((await first.json()).uncertain,true)
+  assert.equal(posts,1)
+  assert.equal((await send()).status,200)
+  assert.equal(posts,2)
+  assert.equal(fs.readFileSync(service.file,'utf8').trim().split('\n').length,1)
+})
+
+test('Gateway can refresh and vote on compressed mixed polls',{skip:!python},async t=>{
+  const service=await collector(t),url=new URL('/announcements.json',service.url)
+  const poll={id:'survey',questions:[
+    {id:'q1',type:'single',question:'满意吗',options:[{id:'a',label:'是'},{id:'b',label:'否'}]},
+    {id:'q2',type:'text',question:'建议',required:false}
+  ]}
+  const item={id:'notice',title:'Survey',content:'公告'.repeat(4096),poll}
+  fs.writeFileSync(path.join(path.dirname(service.file),'announcements.json'),JSON.stringify({items:[item]}))
+  const stack=await createRealisticStack({feedbackUrl:service.url,gatewayEnvironment:()=>({
+    DSH_REMOTE_ANNOUNCEMENTS_URL:url.href,DSH_REMOTE_ANNOUNCEMENTS_CACHE_MS:'100'
+  })})
+  t.after(()=>stack.stop())
+  const news=await fetch(stack.base+'/announcements.json')
+  assert.deepEqual((await news.json()).items,[item])
+  await new Promise(resolve=>setTimeout(resolve,150))
+  const answers=[{questionId:'q1',optionIds:['a']},{questionId:'q2',text:'仅供测试'}]
+  const result=await fetch(stack.base+'/feedback',{method:'POST',headers:{
+    authorization:'Bearer '+stack.token,'content-type':'application/json'
+  },body:JSON.stringify({type:'poll',announcementId:item.id,pollId:poll.id,answers})})
+  assert.equal(result.status,200)
+  assert.equal((await result.json()).ok,true)
+  const saved=JSON.parse(fs.readFileSync(service.file,'utf8').trim())
+  assert.deepEqual(JSON.parse(saved.message.slice(5)).answers,answers)
+})
 
 test('Collector health advertises the running source, schema, limits and durable receipt capabilities',{skip:!python},async t=>{
   const service=await collector(t)

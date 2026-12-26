@@ -47,7 +47,7 @@
 
 每个模型条目都可以编辑 `reasoning.efforts`，每个档位包含稳定的 `id`、显示用 `name` 和可选 `description`，并可选择 `defaultEffort`。档位值校验为字母、数字、点、下划线、冒号和连字符，单模型最多 12 档；清空后恢复提供方默认行为。会话中的“思考深度”菜单直接读取当前模型的这些元数据，选择后调用既有 `session.selectModel`，实际第三方请求字段由 DSH 适配器处理。
 
-`applyPairUrl()` 校验 `dshremote://pair`、token 和全部 `server` 参数，使用 `getAll()` 读取多地址，去重后逆序插入以保持二维码顺序，第一个作为当前连接；同地址已有其他 token 时新增连接条目。配对成功后保存 token/服务器、重绘并调用 `syncBgConfig()`。公告投票优先经网关提交，网关无地址、网络失败或返回 401 时直连公网收集器托底；普通反馈不走该回退。
+`applyPairUrl()` 校验 `dshremote://pair`、token 和全部 `server` 参数，使用 `getAll()` 读取多地址，去重后逆序插入以保持二维码顺序，第一个作为当前连接；同地址已有其他 token 时新增连接条目。配对成功后保存 token/服务器、重绘并调用 `syncBgConfig()`。旧单选投票只在网关无地址或明确返回 401 时可直连公网收集器。混合问卷和普通反馈只走当前网关。投票提交等待 60 秒，结果未知时保留本页答卷，用户确认后可用原编号重试。
 
 实时连接按 `generation` 判断旧连接，mux/host 各自维护重试状态。连续失败时进入 poll mode；轮询用每通道 `since` 序号取增量事件，恢复检查通过后再开启 WS。客户端不发送应用层心跳，遵守 DSH downlink-only。
 

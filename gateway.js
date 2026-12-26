@@ -2431,6 +2431,8 @@ const WS_PONG_TIMEOUT_MS = durationEnv('GATEWAY_WS_PONG_TIMEOUT_MS', 90000, 1000
 const WS_IDLE_MS = durationEnv('GATEWAY_WS_IDLE_MS', 180000, 0, 24 * 60 * 60 * 1000)
 const WS_UPGRADE_TIMEOUT_MS = durationEnv('GATEWAY_WS_UPGRADE_TIMEOUT_MS', 15000, 1000, 5 * 60 * 1000)
 const UPSTREAM_REQUEST_TIMEOUT_MS = durationEnv('GATEWAY_UPSTREAM_TIMEOUT_MS', 30000, 1000, 10 * 60 * 1000)
+// Keep only Host-confirmed Remote creations for the local Desktop's manual order.
+const recentRemoteSessions = new Map()
 // DSH restarts on a new loopback port. Keeping the gateway process alive avoids
 // tearing down the relay control channel (and the public path) for every restart.
 let UPSTREAM = new URL(process.env.DSH_UPSTREAM || 'http://127.0.0.1:3080')
@@ -2452,6 +2454,7 @@ function applyUpstream(value) {
   stopCompatibleEventCollectors()
   upstreamReadScope.abort(new Error('DSH upstream changed'))
   upstreamReadScope = new AbortController()
+  recentRemoteSessions.clear()
   UPSTREAM = new URL(next.origin)
   UPSTREAM_HOSTNAME = UPSTREAM.hostname.replace(/^\[|\]$/g, '')
   UPSTREAM_TRANSPORT = UPSTREAM.protocol === 'https:' ? https : http
@@ -5310,6 +5313,7 @@ function modernRouteMissing(response) {
 }
 
 async function translateModernRpc(method, payload, rpcId, strictReceipt = false, readSignal) {
+  const creationHost = method === 'session.create' && payload.sessionId === undefined ? UPSTREAM : null
   const migrationFailure = response => method === 'session.history' && /cannot safely transform unclassified message source|migration-required|source v0 artifact remains unchanged/i.test(JSON.stringify(response.body?.result?.error || {}))
   const migrationReply = () => legacyEnvelope(rpcId, modernError('The source session format cannot be migrated by DSH. Update DSH and open the original session there before retrying; Remote will not rewrite its log.', 'session/migration-required', { sessionId: payload.sessionId }))
   let endpoint = ''
@@ -5678,6 +5682,14 @@ async function translateModernRpc(method, payload, rpcId, strictReceipt = false,
     if (migrationFailure(response)) return migrationReply()
     recordCompatibility('generated-rpc-error', { method, status: response.status, detail: remoteFailureKind(response) })
     return response.body || legacyEnvelope(rpcId, modernError(`DSH ${endpoint || 'session/events'} returned no JSON response`))
+  }
+  if (creationHost && creationHost === UPSTREAM) {
+    const id = response.body.result.value?.sessionId
+    if (typeof id === 'string' && id && id.length <= 256 &&
+        (payload.workspaceId == null || typeof payload.workspaceId === 'string' && payload.workspaceId.length <= 256)) {
+      recentRemoteSessions.set(id, { workspaceId: payload.workspaceId || '', at: Date.now() })
+      if (recentRemoteSessions.size > 128) recentRemoteSessions.delete(recentRemoteSessions.keys().next().value)
+    }
   }
   return legacyEnvelope(rpcId, { ok: true, value: transform(response.body.result.value) })
 }
@@ -6824,6 +6836,9 @@ function serveStats(req, res, url) {
 
 // ---------- 反馈提交 ----------
 const feedbackThrottle = new Map()   // ip -> 上次受理时间戳
+// Per-ballot random identifiers, never a device identity or a copy of the answers.
+const pollReceipts = new Map()
+const pendingPolls = new Map()
 const FEEDBACK_WINDOW_MS = 60 * 1000
 // A full diagnostic upload can outlast the former eight-second budget on Funnel.
 // Share one deadline with the explicit legacy-size fallback; never retry timeouts.
@@ -7265,8 +7280,29 @@ function serveFeedback(req, res, url, admin = false) {
       return
     }
 
+    const pollRequestId = pollVote ? payload.pollRequestId : undefined
+    if (pollRequestId !== undefined && (typeof pollRequestId !== 'string' || !/^[a-f0-9]{32}$/.test(pollRequestId))) {
+      res.writeHead(400, { 'content-type': 'application/json' })
+      return res.end(JSON.stringify({ error: 'invalid poll request id' }))
+    }
     const ip = ipOf(req)
     const now = Date.now()
+    const pollDigest = pollRequestId && crypto.createHash('sha256').update(message).digest('hex')
+    if (pollRequestId) {
+      const receipt = pollReceipts.get(pollRequestId)
+      const pending = pendingPolls.get(pollRequestId)
+      if (receipt?.expires > now || pending) {
+        const same = (pending || receipt.digest) === pollDigest
+        res.writeHead(same && !pending ? 200 : 409, { 'content-type': 'application/json' })
+        return res.end(JSON.stringify(same && !pending ? { ok: true } : {
+          uncertain: true, error: same ? 'poll-in-progress' : 'poll-request-conflict'
+        }))
+      }
+      if (pendingPolls.size >= 512) {
+        res.writeHead(429, { 'content-type': 'application/json' })
+        return res.end(JSON.stringify({ error: 'rate_limited' }))
+      }
+    }
     const last = feedbackThrottle.get(ip) || 0
     if (now - last < FEEDBACK_WINDOW_MS) {
       res.writeHead(429, { 'content-type': 'application/json; charset=utf-8', 'retry-after': String(Math.ceil((FEEDBACK_WINDOW_MS - (now - last)) / 1000)) })
@@ -7287,10 +7323,12 @@ function serveFeedback(req, res, url, admin = false) {
         clientIp: maskIp(ip),
         ...(includeDiagnostics ? { includeDiagnostics:true,diagnostics: gatewayDiagnostics, ...(clientDiagnostics?{clientDiagnostics}:{}) } : {}),
         ...(includeDiagnostics ? {serverInfo:feedbackDiagnosticSummary(clientDiagnostics,gatewayDiagnostics,crashes)} : crashes?{serverInfo:JSON.stringify(crashes)}:{}),
-        ...(pollVote || {})
+        ...(pollVote || {}),
+        ...(pollRequestId ? { pollRequestId } : {})
       }
     const deadline = Date.now() + FEEDBACK_FORWARD_TIMEOUT_MS
-    const send=body=>fetch(FEEDBACK_URL,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(Math.max(1, deadline - Date.now()))})
+    const send=body=>fetch(FEEDBACK_URL,{method:'POST',...(pollVote?{redirect:'error'}:{}),headers:{'content-type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(Math.max(1, deadline - Date.now()))})
+    if (pollRequestId) pendingPolls.set(pollRequestId, pollDigest)
     send(outbound).then(async (r) => {
       let data = await r.json().catch(() => ({}))
       // A size rejection happens before acceptance. Retry only this explicit
@@ -7313,6 +7351,11 @@ function serveFeedback(req, res, url, admin = false) {
         res.end(JSON.stringify({ error: 'feedback-content-unconfirmed' }))
       } else if (r.ok && data.ok) {
         feedbackThrottle.set(ip, now)
+        if (pollRequestId) {
+          pollReceipts.delete(pollRequestId)
+          pollReceipts.set(pollRequestId, { digest: pollDigest, expires: Date.now() + 3600000 })
+          if (pollReceipts.size > 4096) pollReceipts.delete(pollReceipts.keys().next().value)
+        }
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
         res.end(JSON.stringify({ ok: true,...(clientDiagnostics?{diagnostics:{reportId:clientDiagnostics.reportId,saved:data.clientDiagnosticsReceived===clientDiagnostics.reportId}}:{}) }))
       } else {
@@ -7322,6 +7365,8 @@ function serveFeedback(req, res, url, admin = false) {
     }).catch(() => {
       res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' })
       res.end(JSON.stringify({ error: 'feedback_service_unavailable', uncertain: true }))
+    }).finally(() => {
+      if (pollRequestId) pendingPolls.delete(pollRequestId)
     })
   })
 }
@@ -7822,6 +7867,19 @@ async function serveAdminApi(req, res, url) {
     return reply(200, quickTunnel.status())
   }
   if (sub === '/feedback') return serveFeedback(req, res, url, true)
+  if (sub === '/session-creations') {
+    const reply = (status, body) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)) }
+    if (!adminAuthorized(req, url)) return reply(401, { error: 'unauthorized' })
+    if (req.method !== 'GET') return reply(405, { error: 'invalid-method' })
+    if (!localRelayManagement(req) || !directCuaPreview(req) || req.webSession || req.headers.origin ||
+        req.headers['x-dsh-remote-client'] !== 'admin' || url.search) return reply(403, { error: 'LOCAL_MANAGEMENT_REQUIRED' })
+    const sessions = [], expiresBefore = Date.now() - 24 * 60 * 60 * 1000
+    for (const [sessionId, row] of recentRemoteSessions) {
+      if (row.at <= expiresBefore) recentRemoteSessions.delete(sessionId)
+      else sessions.push({ sessionId, workspaceId: row.workspaceId })
+    }
+    return reply(200, { ok: true, sessions })
+  }
   // The admin token deliberately cannot authenticate on /stats/* in
   // dedicated-key mode. Keep that isolation and expose only daily totals.
   if (sub === '/usage') {

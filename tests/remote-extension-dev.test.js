@@ -226,11 +226,15 @@ const actionButton = (root, name) => findAll(root, el => el.tagName === 'BUTTON'
  * 把生成 HTML 里的内联 <script> 原样取出，在带最小 DOM mock 的 vm 中依次执行：
  * 第一段是真实渲染器，第二段是预览启动脚本（内部调用 DshRemoteExtensions.mount({mode:'preview', page:...})）。
  */
-async function mountGeneratedHtml(html) {
+async function mountGeneratedHtml(html, graphics = false) {
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => match[1])
   assert.ok(scripts.length >= 2, 'generated preview should contain renderer and boot scripts')
   const doc = new DocumentMock()
   const win = new WindowMock()
+  if (graphics) {
+    doc.createElementNS = (namespace, tag) => doc.createElement(tag)
+    win.matchMedia = () => ({ matches: true })
+  }
   const fetchCalls = []
   const context = vm.createContext({
     window: win,
@@ -397,26 +401,27 @@ test('清单错误：非法 ID、重复方法 ID、未声明权限、未知必�
   assert.equal(issue.code, 'invalid-manifest')
   assert.match(issue.message, /monitor\.read/)
 
-  // draw.canvas 是协议合法能力名，但当前 WebUI 渲染器 CAPABILITIES 不支持：现有 checkExtension 报缺失，工具映射为字段错误。
-  const withExtraRequired = protocol.validateManifest({ ...base.manifest, required: [...base.manifest.required, 'draw.canvas'] })
-  assert.equal(withExtraRequired.required.includes('draw.canvas'), true)
-  result = run({ ...base.manifest, required: [...base.manifest.required, 'draw.canvas'] })
+  for (const graphic of ['data.chart', 'draw.canvas', 'motion.basic']) assert.ok(renderer.CAPABILITIES.includes(graphic))
+  // draw.path 是协议合法能力名，但当前 WebUI 渲染器 CAPABILITIES 不支持：现有 checkExtension 报缺失，工具映射为字段错误。
+  const withExtraRequired = protocol.validateManifest({ ...base.manifest, required: [...base.manifest.required, 'draw.path'] })
+  assert.equal(withExtraRequired.required.includes('draw.path'), true)
+  result = run({ ...base.manifest, required: [...base.manifest.required, 'draw.path'] })
   assert.equal(result.ok, false)
   issue = result.errors.find(item => item.code === 'unsupported-capability')
   assert.ok(issue, JSON.stringify(result.errors))
   assert.equal(issue.file, MANIFEST_FILE)
   assert.equal(issue.field, `required[${base.manifest.required.length}]`)
-  assert.match(issue.message, /draw\.canvas/)
+  assert.match(issue.message, /draw\.path/)
   assert.match(issue.message, /CAPABILITIES/)
 
   // 可选但当前不支持：只警告，不阻止通过。
-  result = run({ ...base.manifest, optional: [...base.manifest.optional, 'draw.canvas'] })
+  result = run({ ...base.manifest, optional: [...base.manifest.optional, 'draw.path'] })
   assert.equal(result.ok, true, JSON.stringify(result.errors))
   const optionalWarning = result.warnings.find(item => item.code === 'optional-capability-unsupported')
   assert.ok(optionalWarning)
   assert.equal(optionalWarning.file, MANIFEST_FILE)
   assert.equal(optionalWarning.field, `optional[${base.manifest.optional.length}]`)
-  assert.match(optionalWarning.message, /draw\.canvas/)
+  assert.match(optionalWarning.message, /draw\.path/)
 
   // 原型污染键（来自 JSON 的真实自有键）由现有 cloneJsonValue 报 forbidden-key，不污染 Object.prototype。
   const pollutedText = fs.readFileSync(path.join(EXAMPLE_DIR, 'remote', 'manifest.json'), 'utf8').replace('"protocols": [', '"__proto__": { "polluted": true }, "protocols": [')
@@ -791,6 +796,25 @@ function hasNetworkAddress(html) {
   const withoutNamespace = html.replace("document.createElementNS('http://www.w3.org/2000/svg', tag)", '')
   return /https?:\/\//i.test(withoutNamespace)
 }
+
+test('专注趋势示例可生成离线 HTML，按绘图能力渲染或回退到完整文字', async t => {
+  const dev = await devReady
+  const read = file => JSON.parse(fs.readFileSync(path.join(ROOT, 'examples/dshui/trends', file), 'utf8'))
+  const { dataSource, ...manifest } = read('manifest.json')
+  assert.equal(dataSource, 'static')
+  const page = read('pages/main.json')
+  const bundle = { manifest, page, fixtures: { normal: { state: page.state } } }
+  const html = dev.createPreviewHtml({ bundle, fixture: 'normal' })
+  assert.equal(hasNetworkAddress(html), false)
+  for (const graphics of [true, false]) {
+    const env = await mountGeneratedHtml(html, graphics)
+    t.after(() => env.handle.close())
+    assert.equal(byClass(env.target, 're-chart').length, graphics ? 2 : 0)
+    assert.equal(byClass(env.target, 're-canvas').length, graphics ? 1 : 0)
+    if (!graphics) assert.match(env.target.textContent, /65、105、45、90、135、70、95/)
+    assert.equal(env.fetchCalls.length, 0)
+  }
+})
 
 test('离线预览 HTML：内联真实 renderer 与 CSS、自包含、无外部 http(s) 资源引用、脚本可编译', async () => {
   const dev = await devReady

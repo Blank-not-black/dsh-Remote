@@ -119,6 +119,25 @@ test('a trusted plugin publishes public snapshots only to its installed feed and
   assert.equal(publishPageData(extensionId,{jobs:10}),false)
 })
 
+test('chart data updates in place, but a replacement archive cannot inherit a grant or an open page', async t => {
+  const fx = fixture(t)
+  const archive = type => pack('Series', { dataSource: 'feed', optional: ['data.chart'] }, {
+    body: { type, requires: ['data.chart'], values: { bind: 'remote.feed.samples' }, fallback: { type: 'Text', text: 'Trend' } },
+  })
+  fx.change('install', archive('LineChart'))
+  fx.allow()
+  const { pageId } = await fx.open()
+  assert.equal(publishPageData(extensionId, { samples: [5, 2, 3] }), true)
+  const updated = await fx.open(pageId)
+  assert.equal(updated.pageId, pageId)
+  assert.deepEqual(updated.state.remote.feed.samples, [5, 2, 3])
+  fx.change('install', archive('BarChart'))
+  assert.equal(await fx.visible(), 0)
+  fx.allow()
+  await assert.rejects(() => fx.open(pageId), { code: 'page-not-found' })
+  assert.equal((await fx.open()).body.type, 'BarChart')
+})
+
 test('system source pushes real samples to an open, authorized page',async t=>{
   const fx = fixture(t)
   fx.change('install',pack('System',{dataSource:'system'}))

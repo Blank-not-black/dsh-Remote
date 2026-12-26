@@ -1,6 +1,6 @@
 # HarmonyOS ArkUI 客户端模块
 
-> 重写工程的当前候选为 `0.6.27-rc.2`（6271）。旧工程记录对应 2026-10-12 的源码快照，版本为 0.6.26（6269）。
+> 重写工程的开发候选为 `0.6.28-rc.1`（6273）。商店送审准备使用的 `0.6.27`（6272）已在本地签名，待真机验收。旧工程记录对应 2026-10-12 的源码快照，版本为 0.6.26（6269）。
 >
 > [模块索引](README.md) · [目录守则](../../harmonyos/AGENTS.md) · [自构建与签名](../harmonyos-self-build.md)
 
@@ -12,7 +12,7 @@
 
 桌面与启动窗共用同一份 `remote_icon.svg` 设计，沿用 Android 的浅色斜网格和双折线造型。商店资料直接从 AppScope 的矢量资源导出 1024 × 1024 的直角 PNG。
 
-商店渠道使用 `appgallery` 产品，与 `default` 共用包名、版本码和入口模块。`appgallery` 的 `versionName` 使用纯数字分段，`0.6.27-rc.1` 对应 `0.6.27.1`，版本码均为 `6270`。当前候选 `0.6.27-rc.2` 对应 `0.6.27.2`，版本码 `6271`。关于页提示从安装渠道更新，既不通过网关检查新版本，也不提供下载 HAP 的入口。`default` 保留原先的独立更新流程。折线图节点改用带圆角的基础组件，避免 API 26 专用的绘制调用。ZIP 导出错误关闭按钮和周期规则输入框使用独立控件 ID。
+商店渠道使用 `appgallery` 产品，与 `default` 共用包名、版本码和入口模块。`appgallery` 的 `versionName` 使用纯数字分段，`0.6.27-rc.1` 对应 `0.6.27.1`，版本码均为 `6270`。6272 的两个产品均为 `0.6.27`。6273 的 `default` 和 `appgallery` 分别为 `0.6.28-rc.1` 与 `0.6.28.1`。关于页提示从安装渠道更新，既不通过网关检查新版本，也不提供下载 HAP 的入口。`default` 保留原先的独立更新流程。折线图节点改用带圆角的基础组件，避免 API 26 专用的绘制调用。ZIP 导出错误关闭按钮和周期规则输入框使用独立控件 ID。
 
 ### 重写工程开发版
 
@@ -21,7 +21,7 @@
 | 区域 | 当前行为 |
 | --- | --- |
 | `entryability/EntryAbility.ets` | Stage 模型入口和配对深链接收 |
-| `pages/Index.ets` | 主机管理和配对、三入口外壳（手机底部 Tab、宽屏左侧入口栏）、会话分栏、会话列表与归档、按工作区和 Agent 类型新建、分段文本历史、消息排队和长按插队、待处理与断线恢复提示 |
+| `pages/Index.ets` | 主机管理和配对、工作区菜单与会话「更多操作」菜单、三入口外壳（手机底部 Tab、宽屏左侧入口栏）、会话分栏、会话列表与归档、按工作区和 Agent 类型新建、分段文本历史、消息排队和长按插队、待处理与断线恢复提示 |
 | `services/PrimaryNav.ets` | 三入口标签、更多页分组与入口、会话页侧栏图标栏与设置面板分组、可用性判据（未连接、发送中、未选主机） |
 | `components/QuestionForm.ets` | 主机提问的单选、多选、自定义回答和混合请求 |
 | `components/PlanQuestion.ets` | 计划正文、按主机选项批准或继续完善，以及修改意见 |
@@ -40,7 +40,7 @@
 | `services/Deliverables.ets` | 识别会话中的主机交付文件、历史工作目录和路径校验 |
 | `components/MarkdownView.ets`、`components/DshUiPreviewView.ets` | ArkUI 对话排版、可横滑的表格与代码块、HTML/旧 dsh-ui 只读预览（`richContent` 关闭时回退源码）、块级剪贴板反馈 |
 | `components/GenUiView.ets`、`services/GenUi.ets` | DSH UI（`dsh-ui` 围栏）只读子集：文本、卡片、网格、列表、键值、指标、进度、表格、标签页、图表与内嵌图片，未支持组件和非法规格回退原文；已闭合的 `dsh-ui`/`json dsh-ui`/`dsh-ui json` 围栏默认走该渲染器（未闭合围栏保持源码；`richContent: false` 时与旧预览一起关闭，可切回源码），见 [HarmonyOS GenUI](../genui-harmonyos.md) |
-| `components/UiKit.ets` | Web/Android 同款基础件：Chip/主按钮/图标按钮/卡片/分区标题/统计卡/页头/状态胶囊；尺寸与颜色令牌来自 `Appearance.ets`，逐项对照见 [UI 对齐规范](../harmonyos-ui-parity.md) |
+| `components/UiKit.ets` | 下拉框样式 `SkinSelectStyle`、Chip、主按钮、图标按钮、卡片、分区标题、统计卡、页头与状态胶囊；尺寸与颜色令牌来自 `Appearance.ets`，逐项对照见 [UI 对齐规范](../harmonyos-ui-parity.md) |
 | `components/ReferenceSuggestions.ets`、`services/ComposerReferences.ets` | 文件与会话候选、光标处的引用替换、路径引号和主机会话标记校验 |
 | `services/VoiceDictation.ets` | 普通话离线转写、麦克风权限与释放、将确认后的转写插入草稿 |
 | `services/PushReadiness.ets` | 在系统允许通知后按需检查设备能力、应用签名身份和 Push Kit 开通状态 |
@@ -102,6 +102,12 @@ SSE 接入决定：**接入，仅直连且按 `/health` 的 `eventsStream` 能�
 
 重写工程按 0.8 的三入口组织：会话、文件、更多。手机底部是浮起的三项 dock（圆角、半透明、选中色），宽度达到 600vp 时显示左侧入口栏和会话双栏。宽度达到 840vp 且高度至少 600vp 时放宽平板内容区。高度不足 480vp 时「更多操作」移入标题栏，收起工作区摘要，缩短输入框和皮肤预览高度。文件名随字体缩放允许显示 2 至 4 行。会话首页按新版 workflow-v8 重排：品牌顶栏（品牌点 + `DSH Remote` + 主机副标题 + 侧栏图标、插件快捷、连接胶囊）、标题行「会话」与「+ 新会话」、整宽工作区下拉 + 「…」、`最近会话` 分区与排序控件、平铺会话行（1px 分隔：标题 15/600、工作区 + 相对时间、运行态）以及浮起 dock；进入会话后隐藏 dock。搜索、归档、文件、洞察、模型与提供方、连接与健康、发送设置、清缓存、外观、通知和关于收进两栏抽屉侧栏（左侧 `SIDEBAR_RAIL` 图标栏 + 右侧按图标切换的内容面板，对齐 Android `group-drawer`；「设置」面板按 `SIDEBAR_GROUPS` 渲染；只属于会话入口，不改变三入口结构）。对话页为浮动圆角顶栏（返回 + 标题 + 「…」）、工作区面包屑、用户气泡 + 助手面板卡 + 工具折叠行、浮动输入卡（状态行 + 停止本轮 + 指令/模型/脑力 chips + 计划 chip + 排队/插队发送）。计划模式的状态说明压在状态行右侧一行 11sp muted 文本上，chip 行尾部是 32 高的「计划/计划模式」chip（`toggle_plan_mode`）；切换待核对时「刷新模式 / 已核对，恢复切换」缩成同一行两个 30 高小 chip，命令报错只留一行 11sp error，无计划状态时输入卡不增高。「+」不再弹系统菜单，而是自绘底部 sheet（`overlay` 遮罩 + 上圆角 20 的 `bg2` 容器 + 38×4 把手 + 「添加」标题 + 图片/附件/引用/语音四行 `UiRow`，行 id 仍是 `pick_chat_image` / `pick_chat_file` / `open_references` / `open_voice_draft`，点行先收 sheet 再走原动作），200ms 上滑/淡入，草稿在收放间保留。文件入口直接进入主机文件页，会话内交付卡片仍从同一入口打开对应文件；更多页聚合连接与健康、用量、工作区、自动化、插件中心、社区与公告、通知与后台、关于。既有页面仍以整页路由打开（例如插件中心、用量统计、通知设置），关闭后回到发起它的入口，入口选择不因打开子页而丢失。文件入口内部的逐级返回由主机文件页处理，返回到根目录或切换到其他入口时回到会话；离开文件入口会补投被它挡住的待处理与任务提醒。打开会话（含点击通知提醒、关闭子代理、归档）一律回到会话入口。三入口标签、更多页入口与侧栏图标/分组集中定义在 `services/PrimaryNav.ets`，新增入口需要同时更新该文件与 `pages/Index.ets` 的 `openMoreEntry` / `openSidebarPanel` / `openSidebarEntry`。
 
+开发候选 6273 的 `Gateway.connectionStatus()` 先匿名读取 `/health?probe=fresh`。当响应确认是 Remote 网关、上游状态未知且缺少探测时间时，已配置凭据且仍打开的连接才会向同一网关追加一次认证请求。旧网关返回的完整状态或冷启动状态可直接使用。若认证被拒、超时或响应无效，保留匿名探测的可达性，凭据状态仍单独检测。这项补查未进入 6272。已通过隔离回环网关和模拟异常测试，6273 的商店产品仅完成未签名构建，尚未真机验收。
+
+工作区菜单和会话「更多操作」菜单采用当前皮肤的 `ink` 文字与不透明的 `surface` 底色。会话搜索和自动化编辑器的下拉框共用 `SkinSelectStyle`，普通选项采用相同配色，选中项使用 `onAccent` 文字与 `accent` 底色。`tests/harmonyos-contrast.test.js` 检查两个菜单的绑定和 14 套皮肤下的选项配色及对比度。
+
+此前在 HarmonyOS 7 独立模拟器测试包上复现了深色系统下以浅色皮肤启动、切回「默认深空」后菜单文字仍为深色的问题。修复后曾复测这一路径、浅色系统搭配深色皮肤、搜索与定时任务选项切换。6272 恢复了该修复，签名包仍待实体设备验收。
+
 第四轮在隔离手机模拟器验证了会话首屏、公式、历史思考译文与原文切换、14 套皮肤切换及重启恢复。横屏分栏使用临时指定横屏的测试包验证，正式工程仍跟随系统方向。真机旋转、键盘避让、平板与系统大字号的实际观感还需验收。
 
 界面支持 14 套皮肤（含 Web/Android 同名的角色皮肤），入口在「更多 → 外观与皮肤」，点选立即生效并写入本机 preferences，重启后恢复。外观页每行左侧是 44×56 竖向 `ImageFit.Contain` 的立绘缩略图（`panel2` 底 + 圆角 10，不再用 42×42 `Cover` 裁掉长条立绘；无立绘的皮肤用名称首字占位），行尾 `›/✓` 之前有 32 高「预览」chip：以 `UiSheet`（`heightMode: 'max62'`）打开贴底预览面板，含 280 高 `Contain` 大图（无立绘时色板 + 名称占位）、深色/浅色 tag、4 个色板与皮肤 id，以及「取消」chip 与满宽「使用此皮肤」主按钮（当前已选时变「当前使用中」并禁用）；打开/关闭只改 `@State previewId`，不改变当前皮肤，点行仍直接切换。皮肤由 `services/Appearance.ets` 的调色板令牌驱动：所有组件颜色经 `@StorageProp(PALETTE_KEY)` + `palette(paletteId)` 取值，语义色仍走资源；`SkinBackdrop` 在最底层绘制水洗渐变与立绘/线稿且不拦截点击，连接后所有页面都画立绘（`artworkLevel` 三档：会话对话页 full 0.43/0.22、54%×55%，会话首页/文件/更多/设置整页 panel 0.55/0.50、72%×66%，未连接首屏 quiet 0.12/0.10；数值集中在 `Appearance.ARTWORK_OPACITY`/`ARTWORK_SIZE`，真机微调只改这里）；底部 dock、侧栏面板、聊天顶栏与输入卡使用系统 `backgroundBlurStyle` 原生磨砂，更多页/设置整页的分组容器 `UiGroup` 与会话首页/文件页两个自绘 `List` 改用 `.backdropBlur(14)`（只模糊背景、不叠材料色，否则真机会盖住半透明底、透不出立绘）+ 更透的 `panelGlass` `#C4<surface>`（默认关闭；开启明细与回退开关集中在 `components/UiKit.ets` 的 `UiGroup` 注释、以及 `docs/harmonyos-skins.md` §5），面板不再需要按皮肤选 `colorMode`，chrome 的磨砂明暗仍跟随皮肤深浅；入口切换、卡片与消息使用 180–240ms 的轻量动效。`entryability/EntryAbility.ets` 在首帧前把皮肤主色设为系统默认主题，使未显式设色的系统按钮也跟随皮肤。文字类令牌（`ink`/`muted`/`accentText`/`onAccent`/`navInk`/`navAccent` 与四个语义色）在 `palette()` 派生时按真实底色（canvas/surface/bg2/panel2、合成后的 card/accentSoft/navGlass、语义色自身 12% soft 底）用 `ensureContrast` 做 WCAG 对比度收敛（正文 4.5、禁用态 2.0），`accent` 填充色与色相不动，`tests/harmonyos-contrast.test.js` 覆盖 14 套皮肤；`muted` 先按底色收敛、再向 `ink` 混 5%（每通道最多 4/255），面板磨砂按「纯黑立绘 55% 叠水洗 + 76.9% panelGlass」最坏情况守 4.5（实测最低 8.95 / 4.56；不混时只有 4.37，0.85 立绘时 3.73）。逐项对照与差距见 [HarmonyOS UI 对齐规范](../harmonyos-ui-parity.md)，素材与范围见 [HarmonyOS 皮肤](../harmonyos-skins.md)。
@@ -122,7 +128,7 @@ SSE 接入决定：**接入，仅直连且按 `/health` 的 `eventsStream` 能�
 
 无窗口模拟器使用同版本的隔离 DSH 完成了冷启动联调。App 退出期间发起审批和提问，模拟发送端收到通用提醒。当前台 WebSocket 无法建立时，直接启动 App 后约 9.7 秒即可看到恢复的审批或提问。在 ArkUI 界面拒绝审批和提交回答后，两项结果都由 DSH 确认。联调使用独立测试包、测试证书和模拟推送令牌。
 
-使用 DevEco Studio 打开 `harmonyos-next/`，也可以按[构建指南](../harmonyos-self-build.md)调用 Hvigor。本工程目标 SDK 为 `26.0.1`，兼容配置为 `6.1.0(23)`。开发候选版本 `0.6.27-rc.1` 的版本码 `6270` 高于旧版 `6269`。已对商店产品 0.6.27-rc.1（6270）执行 release 构建和本地 APP、HAP 发布签名验签。商店版 0.6.27.1（6270）已通过邀请测试审核。0.6.27.2（6271）为独立候选，需单独签名和验收。
+使用 DevEco Studio 打开 `harmonyos-next/`，也可以按[构建指南](../harmonyos-self-build.md)调用 Hvigor。本工程目标 SDK 为 `26.0.1`，兼容配置为 `6.1.0(23)`。开发候选版本 `0.6.27-rc.1` 的版本码 `6270` 高于旧版 `6269`。已对商店产品 0.6.27-rc.1（6270）执行 release 构建和本地 APP、HAP 发布签名验签。商店版 0.6.27.1（6270）已通过邀请测试审核。0.6.27.2（6271）为预览候选。0.6.27（6272）的商店 APP 和独立 HAP 已完成本地 release 构建及验签，应用标识与发布证书和 6270 一致。尚未验证真机覆盖升级、后台通知、弱网恢复及商店审核。
 
 签名候选包已连接隔离的 DSH `0.2.3-alpha.3`。插件自启时通过 Host 提供的签名入口兑换 Cookie，网关在客户端请求前就已恢复两条实时流。模拟器显示了真实主机会话、实时同步状态和插件中心的 `web` profile。同一 Host 上也通过了真实审批、提问和模拟推送验证，撤销后停止发送。
 

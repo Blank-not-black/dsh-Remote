@@ -524,7 +524,7 @@ test('服务器连接身份同时包含地址和令牌，避免测速与切换�
   }
 })
 
-test('投票支持网关不可达时直连公网收集器托底，普通反馈仍走网关', () => {
+test('旧单选在无网关地址或明确收到 401 时支持直投，普通反馈仍走网关', () => {
   const source = fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8')
   assert.match(source, /DIRECT_POLL_FEEDBACK_URL\s*=\s*'https:\/\/vm-0-2-ubuntu\.tail1f6fc4\.ts\.net\/submit'/)
   const vote = source.slice(source.indexOf('async function submitAnnouncementVote'), source.indexOf('function closeAnnouncement', source.indexOf('async function submitAnnouncementVote')))

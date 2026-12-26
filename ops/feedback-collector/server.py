@@ -2,6 +2,8 @@
 """DSH Remote 公网反馈与中央公告服务，零第三方依赖。"""
 
 import datetime
+import functools
+import gzip
 import hashlib
 import ipaddress
 import json
@@ -10,6 +12,7 @@ import os
 import re
 import threading
 import time
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 from public_polls import public_polls
@@ -37,6 +40,7 @@ with open(os.path.join(os.path.dirname(__file__), 'diagnostic-schema.json'), 'rb
 
 _lock = threading.Lock()
 _last = {}
+_poll_receipts = OrderedDict()
 
 
 def now_iso():
@@ -166,6 +170,32 @@ def mask_ip(value):
     return f'{network.network_address.compressed}/64'
 
 
+def accepts_gzip(headers):
+    # Only opt in on an explicit, positive gzip offer. Unknown clients keep
+    # the original JSON and its byte-for-byte validator.
+    for header in headers.get_all('Accept-Encoding', []):
+        for entry in header.lower().split(','):
+            coding, sep, params = entry.strip().partition(';')
+            if coding.strip() == 'gzip':
+                if not sep:
+                    return True
+                quality = re.fullmatch(r'\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?)\s*', params)
+                return bool(quality and float(quality[1]) > 0)
+    return False
+
+
+@functools.lru_cache(maxsize=1)
+def announcement_variants(raw):
+    # Key by the actual file contents, including after an atomic replacement.
+    parsed = json.loads(raw.decode('utf-8'))
+    items = parsed if isinstance(parsed, list) else parsed.get('items')
+    if not isinstance(items, list) or len(items) > 200:
+        raise ValueError('invalid announcements payload')
+    compressed = gzip.compress(raw, compresslevel=6, mtime=0)
+    return tuple((body, '"' + hashlib.sha256(body).hexdigest() + '"')
+                 for body in (raw, compressed))
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
@@ -198,10 +228,7 @@ class Handler(BaseHTTPRequestHandler):
                 body = handle.read(MAX_ANNOUNCEMENTS_BYTES + 1)
             if len(body) > MAX_ANNOUNCEMENTS_BYTES:
                 raise ValueError('announcements too large')
-            parsed = json.loads(body.decode('utf-8'))
-            items = parsed if isinstance(parsed, list) else parsed.get('items')
-            if not isinstance(items, list) or len(items) > 200:
-                raise ValueError('invalid announcements payload')
+            plain, compressed = announcement_variants(body)
         except FileNotFoundError:
             self._send(404, {'ok': False, 'error': 'announcements unavailable'})
             return
@@ -209,11 +236,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send(500, {'ok': False, 'error': 'invalid announcements config'})
             return
 
-        etag = '"' + hashlib.sha256(body).hexdigest() + '"'
+        use_gzip = len(compressed[0]) < len(plain[0]) and accepts_gzip(self.headers)
+        body, etag = compressed if use_gzip else plain
         not_modified = self.headers.get('If-None-Match', '').strip() == etag
         self.send_response(304 if not_modified else 200)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
-        self.send_header('Content-Length', '0' if not_modified else str(len(body)))
+        if not not_modified:
+            self.send_header('Content-Length', str(len(body)))
+            if use_gzip:
+                self.send_header('Content-Encoding', 'gzip')
+        self.send_header('Vary', 'Accept-Encoding')
         self.send_header('Cache-Control', 'public, max-age=15, must-revalidate')
         self.send_header('ETag', etag)
         self.send_header('Access-Control-Allow-Origin', '*')
@@ -292,6 +324,17 @@ class Handler(BaseHTTPRequestHandler):
         if feedback_type not in TYPES:
             feedback_type = 'other'
 
+        # The optional reference is random for each ballot. Never write it to
+        # the feedback log or include it in public counters.
+        request_id = data.get('pollRequestId') if feedback_type == 'poll' else None
+        if request_id is not None and (not isinstance(request_id, str) or not re.fullmatch(r'[0-9a-f]{32}', request_id)):
+            self._send(400, {'ok': False, 'error': 'invalid poll request id'})
+            return
+        try:
+            digest = hashlib.sha256(message.encode('utf-8')).hexdigest()
+        except UnicodeEncodeError:
+            self._send(400, {'ok': False, 'error': 'invalid message encoding'})
+            return
         ip = self._client_ip()
         now = time.time()
         record = {
@@ -302,6 +345,14 @@ class Handler(BaseHTTPRequestHandler):
             'type': feedback_type,
         }
         with _lock:
+            if request_id:
+                receipt = _poll_receipts.get(request_id)
+                if receipt and receipt[0] > time.monotonic():
+                    if receipt[1] == digest:
+                        self._send(200, {'ok': True, 'messageSha256': digest})
+                    else:
+                        self._send(409, {'ok': False, 'error': 'poll-request-conflict'})
+                    return
             if now - _last.get(ip, 0) < RATE_LIMIT_SEC:
                 self._send(429, {'ok': False, 'error': 'rate limited'})
                 return
@@ -312,10 +363,15 @@ class Handler(BaseHTTPRequestHandler):
                     handle.flush()
                     os.fsync(handle.fileno())
                 _last[ip] = now
+                if request_id:
+                    _poll_receipts[request_id] = (time.monotonic() + 3600, digest)
+                    _poll_receipts.move_to_end(request_id)
+                    if len(_poll_receipts) > 4096:
+                        _poll_receipts.popitem(last=False)
             except Exception:
                 self._send(500, {'ok': False, 'error': 'write failed'})
                 return
-        reply = {'ok': True, 'messageSha256': hashlib.sha256(message.encode('utf-8')).hexdigest()}
+        reply = {'ok': True, 'messageSha256': digest}
         if record.get('clientDiagnostics'):
             reply['clientDiagnosticsReceived'] = record['clientDiagnostics']['reportId']
         self._send(200, reply)

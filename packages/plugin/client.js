@@ -1511,6 +1511,100 @@ window.__ModuleLoader__.load({
       })
     }
 
+    // DSH 0.3 stores manual order in the renderer, independently of workspace
+    // membership. Read its saved order but let its own action update the live
+    // store. Never switch modes, select a session, or change global pins.
+    function watchRemoteCreations(ui) {
+      const sessions = ui?.sessions?.list, workspaces = ui?.workspaces?.list
+      if (![sessions, workspaces].every(store => typeof store?.subscribe === 'function' && typeof store.getSnapshot === 'function') ||
+          typeof ui.view?.syncSessionOrders !== 'function') return
+      const flat = '__flat_session_order__'
+      let stopped = false, timer, retryTimer, pending, dirty = false, previous = ''
+      // DSH may have saved its current blank and appended a newly arrived
+      // row before our asynchronous lookup returns. Protect the preexisting
+      // order and each already handled id, not this automatic append.
+      const handled = new Set()
+      function rememberOrder(order) {
+        for (const ids of Object.values(order || {})) {
+          if (Array.isArray(ids)) for (const id of ids) handled.add(id)
+        }
+      }
+      let manual = false
+      try {
+        const order = manualOrder()
+        manual = !!order
+        rememberOrder(order)
+      } catch { return }
+      function manualOrder() {
+        const view = JSON.parse(localStorage.getItem('dsh.workspace.view.v5') || 'null')
+        return view?.orderBy === 'manual' && typeof view.sessionOrderByAccount === 'object' ? view.sessionOrderByAccount : null
+      }
+      function reconcile(rows) {
+        const list = sessions.getSnapshot(), groups = workspaces.getSnapshot(), saved = manualOrder()
+        if (!saved) { manual = false; previous = ''; return }
+        if (list.phase !== 'ready' || groups.phase !== 'ready' || groups.state === 'loading') return
+        const changes = Object.create(null)
+        // Gateway returns oldest first. Update both views with a single action.
+        const placed = []
+        for (const { sessionId: id, workspaceId } of rows) {
+          const item = Object.hasOwn(list.byId, id) && list.byId[id]
+          if (handled.has(id) || !item || item.blank || ['subagent', 'side'].includes(item.origin) || groups.archivedSessionIds.includes(id)) continue
+          const key = groups.items.find(group => group.sessionIds.includes(id))?.workspaceId || ''
+          if (workspaceId && workspaceId !== key) continue
+          for (const account of [key, flat]) {
+            const current = saved[account] || []
+            if (!Array.isArray(current)) continue
+            // A newly appended row can be dragged while the lookup is in flight.
+            // Keep its position if it already precedes an existing manual row.
+            const index = current.indexOf(id)
+            if (index >= 0 && current.slice(index + 1).some(old => handled.has(old))) continue
+            const order = changes[account] || current
+            if (order[0] !== id) changes[account] = [id, ...order.filter(old => old !== id)]
+          }
+          placed.push(id)
+        }
+        if (Object.keys(changes).length) ui.view.syncSessionOrders(changes)
+        for (const id of placed) handled.add(id)
+      }
+      async function refresh(retry) {
+        if (stopped) return
+        if (pending) { dirty = true; return }
+        let changed = false
+        try {
+          const list = sessions.getSnapshot(), groups = workspaces.getSnapshot()
+          if (list.phase !== 'ready' || groups.phase !== 'ready' || groups.state === 'loading') { previous = ''; return }
+          const order = manualOrder()
+          if (!order) { manual = false; previous = ''; return }
+          if (!manual) { rememberOrder(order); manual = true }
+          const signature = JSON.stringify([list.ids.map(id => [id, list.byId[id]?.blank]), groups.items.map(g => [g.workspaceId, g.sessionIds])])
+          if (!retry && signature === previous) return
+          changed = !retry
+          previous = signature
+          pending = new AbortController()
+          const reply = await callSettings('sessionCreations', {}, pending)
+          if (!stopped) reconcile(reply.sessions)
+        } catch {
+          // Older gateways and renderers without the matching store stay unchanged.
+        } finally {
+          pending = null
+          if (!stopped && dirty) { dirty = false; schedule() }
+          // The Host can publish a changed list before the create RPC returns.
+          if (!stopped && changed) {
+            clearTimeout(retryTimer)
+            retryTimer = setTimeout(() => refresh(true), 1200)
+          }
+        }
+      }
+      function schedule() {
+        if (stopped || timer !== undefined) return
+        timer = setTimeout(() => { timer = undefined; return refresh(false) }, 180)
+      }
+      const offSessions = sessions.subscribe(schedule)
+      const offWorkspaces = workspaces.subscribe(schedule)
+      schedule()
+      return () => { stopped = true; clearTimeout(timer); clearTimeout(retryTimer); pending?.abort(); offSessions(); offWorkspaces() }
+    }
+
     var inject = ['slots']
     function apply(ctx) {
       mountCuaSource(ctx)
@@ -1520,6 +1614,10 @@ window.__ModuleLoader__.load({
         location.replace('/remote/admin/#remote/devices')
         return
       }
+      // Optional injection keeps older Hosts' connection entry available.
+      ctx.inject?.(['uiWorkspace'], child => {
+        child.effect(() => watchRemoteCreations(child.get('uiWorkspace')), 'dsh-remote: manual session order')
+      })
       var moreAvailable = false, listeners = new Set(), active = true, pending = null
       let settingsAvailable = false
       const settingsListeners = new Set()

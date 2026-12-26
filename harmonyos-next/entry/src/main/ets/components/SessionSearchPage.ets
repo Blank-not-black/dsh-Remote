@@ -4,7 +4,7 @@ import { CatalogWorkspace, catalogWorkspace } from '../services/SessionCatalog';
 import { SEARCH_QUERY_LIMIT, SearchCatalogEntry, SearchMemory, SearchRecord, SearchResult, UNGROUPED_SEARCH,
   mergeSearch, searchFailure, searchQueryError } from '../services/SessionSearch';
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { UiChip, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton } from './UiKit';
+import { UiChip, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton, SkinSelectStyle } from './UiKit';
 
 interface WorkspaceChoice {
   key: string;
@@ -196,8 +196,9 @@ export struct SessionSearchPage {
       Row({ space: 8 }) {
         if (this.workspaces.length) {
           Select(this.choices().map((choice): SelectOption => ({ value: choice.label })))
+            .attributeModifier(new SkinSelectStyle(this.paletteId))
             .id('filter_search_workspace').selected(this.selected()).value(this.choices()[this.selected()].label)
-            .height(44).borderRadius(12).backgroundColor(palette(this.paletteId).surface)
+            .height(44).borderRadius(12)
             .border({ width: 1, color: palette(this.paletteId).line })
             .layoutWeight(1).enabled(!this.opening).onSelect(index => {
               this.workspace = this.choices()[index]?.key ?? '';

@@ -107,7 +107,7 @@ Captured on 2026-12-07 from the **0.9.3-rc.1** WebUI with the repository's isola
 | HarmonyOS | Version 0.9.4 includes an unsigned HAP for development emulators. For physical devices, [build and sign the app](docs/harmonyos-self-build.md). |
 | macOS Apple Silicon | Release builds include `dsh-remote-macos-arm64`, ad-hoc signed without Apple notarization. Intel uses the plugin or source; see [installation](docs/getting-started.md#独立网关) |
 
-The HarmonyOS rewrite is **0.6.27-rc.2** (6271). The previous project remains at **0.6.26**. Both use independent versioning. The preview includes a fix for the keyboard covering the Send button, tested in the HarmonyOS 7 emulator. Huawei invitation testing follows a separate release schedule.
+The HarmonyOS development candidate **0.6.28-rc.1** (6273) improves connection diagnostics with newer gateways. It builds on **0.6.27** (6272), which fixed menu contrast after switching skins. The unsigned preview in v0.9.4 remains **0.6.27-rc.2** (6271). The previous project remains at **0.6.26**. Huawei invitation testing follows a separate release schedule.
 
 Windows Desktop start/restart is experimental and requires a verified instance and trusted launch configuration. The gateway must stay online. The admin page offers per-user gateway startup at Windows sign-in or when the Linux systemd user manager starts. It is off by default. See [configuration and limits](docs/configuration.md).
 
