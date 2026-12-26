@@ -54,3 +54,43 @@ test('Gradle consumes the explicit version code through the tested CLI', async (
   assert.match(gradle, /versionCode dshAndroidVersion\.versionCode/)
   assert.match(gradle, /versionName dshAndroidVersion\.versionName/)
 })
+
+test('Android counter covers the last 8136 internal install and is stable when rebuilding rc.3', async () => {
+  const { releaseAndroidVersion } = await modulePromise
+  const pkg = require('../package.json')
+  const rc = '0.10.1-rc.3'
+  const next = releaseAndroidVersion({ version: '0.10.1-rc.4-dev.13', androidVersionCode: 8136 }, rc)
+  assert.deepEqual(next, { versionName: '0.10.1.rc.3', versionCode: 8137 })
+  assert.ok(pkg.androidVersionCode >= next.versionCode)
+  assert.equal(releaseAndroidVersion(pkg, pkg.version).versionCode, pkg.androidVersionCode)
+  assert.equal(require('../package-lock.json').packages[''].version, pkg.version)
+  assert.equal(require('../packages/plugin/package.json').version, pkg.version)
+})
+
+test('local publish rejects stale Gradle outputs before replacing the existing APK and catalog', t => {
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'dsh-apk-check-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const env = { ...process.env, HOME: root, USERPROFILE: root, DSH_HOME: root, DSH_REMOTE_FS_ROOT: root, TOKEN: 'test-version-output' }
+  for (const key of Object.keys(env)) if (/proxy/i.test(key)) delete env[key]
+  const output = 'android/app/build/outputs/apk/debug/'
+  for (const dir of ['scripts', 'apk', 'public', output]) fs.mkdirSync(path.join(root, dir), { recursive: true })
+  for (const script of ['publish.js', 'android-version.mjs']) fs.copyFileSync(path.join(__dirname, '../scripts', script), path.join(root, 'scripts', script))
+  const write = (file, data) => fs.writeFileSync(path.join(root, file), JSON.stringify(data))
+  write('package.json', { version: '0.10.1-rc.3', androidVersionCode: 8137 })
+  write('public/update.json', { version: '0.10.1-rc.2' })
+  write('apk/dsh-remote.apk', 'previous')
+  write(output + 'app-debug.apk', 'candidate')
+  const run = () => spawnSync(process.execPath, ['scripts/publish.js'], { cwd: root, env, encoding: 'utf8', windowsHide: true })
+  const valid = { outputFile: 'app-debug.apk', versionName: '0.10.1.rc.3', versionCode: 8137 }
+  for (const [applicationId, diff] of [['other.app', {}], ['com.dshremote.app', { versionName: '0.10.1.rc.2' }], ['com.dshremote.app', { versionCode: 8136 }]]) {
+    write(output + 'output-metadata.json', { applicationId, elements: [{ ...valid, ...diff }] })
+    const result = run()
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /npm run build-app/)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'public/update.json'))).version, '0.10.1-rc.2')
+    assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'apk/dsh-remote.apk'))), 'previous')
+  }
+  write(output + 'output-metadata.json', { applicationId: 'com.dshremote.app', elements: [valid] })
+  assert.equal(run().status, 0)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'public/update.json'))).version, '0.10.1-rc.3')
+})

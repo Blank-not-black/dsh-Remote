@@ -1,7 +1,7 @@
 {
   "name": "dsh-remote",
-  "version": "0.10.1-rc.2",
-  "androidVersionCode": 8122,
+  "version": "0.10.1-rc.3",
+  "androidVersionCode": 8137,
   "private": true,
   "dsh": {
     "bundle": {
@@ -16,7 +16,7 @@
     }
   },
   "description": "DSH Remote：DeepSeek Harness 手机远程控制台，查看会话、接审批、回答提问、继续对话与收发文件；内置网关，支持 Android 与手机/桌面 WebUI。",
-  "updateNotes": "官方中转新增备用域名，可在空闲时自动迁移。同一份中转资格下，多台设备共享上下行带宽。电脑端可导入、更新和回滚 .dshui 自定义页面包，授权后在手机上刷新即可使用。Cloudflare 隧道支持自有域名和 Android 加密扫码配对，临时隧道可选端到端加密。官方中转开启端到端加密无需流量包。已安装 0.10.1-rc.1-dev 系列的用户请手动安装本版。",
+  "updateNotes": "手机扫码后在电脑上核对设备标识，首台控制设备默认可管理个人设备。设备页按电脑归并多条连接，可跨电脑查看会话和待处理事项。改进审批预览、改动对比、测试与交付通知，适配内置和自定义皮肤。已安装 0.10.1-rc.N-dev.M 内测版的用户请手动覆盖安装 APK，并同步更新电脑插件。",
   "bin": "gateway.js",
   "pkg": {
     "assets": [

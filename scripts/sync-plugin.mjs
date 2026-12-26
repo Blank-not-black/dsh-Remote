@@ -4,7 +4,8 @@
  *  - apk/dsh-remote.apk 打进插件包: 插件网关直接以局域网方式给手机 App 提供更新,
  *    update.json 保持相对路径 dsh-remote.apk, 不再绕 GitHub。 */
 import { existsSync } from 'node:fs'
-import { copyFile, cp, mkdir, readdir, rm } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { copyFile, cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import './embed-relay.mjs'
@@ -81,8 +82,15 @@ const apkDst = join(root, 'packages', 'plugin', 'apk', 'dsh-remote.apk')
 await mkdir(join(root, 'packages', 'plugin', 'apk'), { recursive: true })
 let apkSynced = false
 if (existsSync(apkSrc)) {
-  await copyFile(apkSrc, apkDst)
-  apkSynced = true
+  // An ignored apk/ can outlive many checkouts. Only mirror the bytes in the catalog.
+  const update = JSON.parse(await readFile(join(src, 'update.json'), 'utf8'))
+  const apk = await readFile(apkSrc)
+  if (update.sha256 === createHash('sha256').update(apk).digest('hex')) {
+    await writeFile(apkDst, apk)
+    apkSynced = true
+  } else {
+    console.warn('skip apk sync: apk/dsh-remote.apk does not match public/update.json')
+  }
 } else {
   console.warn('skip apk sync: apk/dsh-remote.apk not found (CI Verify before publish)')
 }

@@ -22,6 +22,16 @@ if (!fs.existsSync(apkSrc)) {
   process.exit(1)
 }
 
+// A previous Gradle output must never be advertised under the next release.
+const metadata = JSON.parse(fs.readFileSync(path.join(path.dirname(apkSrc), 'output-metadata.json'), 'utf8'))
+const output = metadata.elements?.find(item => item.outputFile === path.basename(apkSrc))
+const { androidVersion } = require('./android-version.mjs')
+const expected = androidVersion(pkg.version, pkg.androidVersionCode)
+if (metadata.applicationId !== 'com.dshremote.app' || output?.versionName !== expected.versionName ||
+    output.versionCode !== expected.versionCode) {
+  throw new Error('APK 版本或包名与当前项目不符，请重新运行 npm run build-app')
+}
+
 fs.mkdirSync(path.dirname(apkDst), { recursive: true })
 fs.copyFileSync(apkSrc, apkDst)
 const apkSha256 = crypto.createHash('sha256').update(fs.readFileSync(apkDst)).digest('hex')
