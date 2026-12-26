@@ -48,7 +48,7 @@ try {
   }
 
   // 1:1 复制的文件(保持产物入库的 git-source 安装形态)
-  for (const name of ['index.mjs', 'phone-settings.mjs', 'cua-preview.mjs', 'desktop-sponsor.mjs', 'plugin-center.mjs', 'plugin-transaction.mjs', 'market.mjs', 'insights.mjs', 'approval-summary.mjs', 'teams.mjs', 'task-board.mjs', 'peak-reminders.mjs', 'skills.mjs', 'doctor-skill.mjs', 'doctor-target.mjs', 'file-delivery.mjs', 'session-file.mjs', 'remote-ui-protocol.mjs', 'remote-extensions.mjs', 'extension-grants.mjs', 'dshui-packages.mjs', 'dshui-archive.mjs', 'remote-extension-sdk.mjs', 'remote-extension-dev.mjs', 'client.js', 'gateway.cjs', 'gateway-stats.cjs', 'cordis.patch.yml', 'README.en.md']) {
+  for (const name of ['index.mjs', 'phone-settings.mjs', 'cua-preview.mjs', 'desktop-sponsor.mjs', 'plugin-center.mjs', 'plugin-transaction.mjs', 'market.mjs', 'insights.mjs', 'approval-summary.mjs', 'teams.mjs', 'task-board.mjs', 'peak-reminders.mjs', 'skills.mjs', 'doctor-skill.mjs', 'doctor-target.mjs', 'file-delivery.mjs', 'session-file.mjs', 'remote-ui-protocol.mjs', 'remote-extensions.mjs', 'extension-grants.mjs', 'dshui-packages.mjs', 'skin-packages.mjs', 'dshui-archive.mjs', 'remote-extension-sdk.mjs', 'remote-extension-dev.mjs', 'client.js', 'gateway.cjs', 'gateway-stats.cjs', 'cordis.patch.yml', 'README.en.md']) {
     cpSync(join(src, name), join(dst, name))
   }
   rmSync(join(dst, 'skills'), { recursive: true, force: true })

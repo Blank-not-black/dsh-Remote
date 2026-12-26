@@ -11,6 +11,7 @@ import './embed-relay.mjs'
 import './embed-announcement-forms.mjs'
 import './embed-diagnostics.mjs'
 import './embed-lan.mjs'
+import './prepare-skin-skill.mjs'
 import './prepare-diagnostics-build.mjs'
 import { verifyWebAssets } from './verify-web-assets.mjs'
 

@@ -1,0 +1,18 @@
+{
+  "schema": "dsh-skin",
+  "version": 1,
+  "id": "jade-tide",
+  "name": "青瓷潮汐",
+  "revision": 1,
+  "mode": "light",
+  "pattern": "dots",
+  "radius": 16,
+  "colors": {
+    "background": "#E9F5F1",
+    "panel": "#FFFEF9",
+    "text": "#14302F",
+    "muted": "#48635F",
+    "accent": "#056358",
+    "onAccent": "#FFFFFF"
+  }
+}

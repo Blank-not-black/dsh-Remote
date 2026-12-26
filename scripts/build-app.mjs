@@ -16,6 +16,7 @@ const run = (file, args, cwd = root) => {
   return execFileSync(file, args, { cwd, stdio: 'inherit' })
 }
 
+run(process.execPath, ['scripts/prepare-skin-skill.mjs'])
 run(process.execPath, ['scripts/prepare-version.mjs'])
 run(npx, ['cap', 'sync', 'android'])
 run(process.execPath, ['scripts/verify-web-assets.mjs', 'android/app/src/main/assets/public'])

@@ -24,7 +24,7 @@ import { readTaskBoard } from './task-board.mjs'
 import { readPeakReminders } from './peak-reminders.mjs'
 import { serveSessionFile, watchSessionFiles } from './session-file.mjs'
 import { createSkillsAdapter } from './skills.mjs'
-import { registerDoctorSkill } from './doctor-skill.mjs'
+import { registerDoctorSkill, registerSkinSkill } from './doctor-skill.mjs'
 import { readDoctorTarget, watchDoctorWorkspaces } from './doctor-target.mjs'
 import { createRemoteExtensions, registerBuiltinExtensions, createExtensionPolicy, extensionAdministration } from './remote-extensions.mjs'
 import { createPagePackages } from './dshui-packages.mjs'
@@ -1337,14 +1337,14 @@ async function servePhoneSettings(req, res, ctx, peer) {
   }
 }
 
-async function serveExtensionGrants(req, res, ctx, peer) {
+async function serveLocalPackages(req, res, ctx, peer, skins = false) {
   res.setHeader('cache-control', 'no-store')
   const denied = () => sendJson(res,403,{ok:false,code:'LOCAL_OWNER_REQUIRED'})
   if (!directSettingsOwner(req) || req.method !== 'POST' || req.url.includes('?') ||
       req.headers['content-type'] !== 'application/json' || req.headers.via ||
       req.headers['x-forwarded-proto']) return denied()
   const client = req.headers['x-dsh-remote-client']
-  if (client === 'extension-owner') {
+  if (!skins && client === 'extension-owner') {
     if (!remoteCommandAuthorized(req)) return denied()
   } else {
     const host = req.headers.host
@@ -1356,9 +1356,14 @@ async function serveExtensionGrants(req, res, ctx, peer) {
     } else if (peer?.principal?.kind !== 'owner') return denied()
   }
   try {
-    const raw = await readBody(req, 700 * 1024)
+    const raw = await readBody(req, skins ? 2 * 1024 * 1024 + 4096 : 700 * 1024)
     const input = JSON.parse(raw)
     const profile = detectProfile(ctx)
+    if (skins) {
+      if (!profile) return sendJson(res,503,{ok:false,code:'PROFILE_UNAVAILABLE'})
+      const { manageSkins } = await import('./skin-packages.mjs')
+      return sendJson(res,200,manageSkins(profile.dir,input))
+    }
     const runtime = remoteExtensions.get(ctx)
     if (!profile || !runtime) return sendJson(res,503,{ok:false,code:'PROFILE_UNAVAILABLE'})
     if (typeof input?.action === 'string' && input.action.startsWith('packages.')) {
@@ -1465,7 +1470,8 @@ async function serveStatic(req, res, ctx) {
     }
     return sendJson(res, 200, previews.get(ctx).read(params.get('sessionId'), true, params.get('live') === '1'))
   }
-  if (pathname === MOUNT + '/admin/api/extension-grants') return serveExtensionGrants(req, res, ctx)
+  if (pathname === MOUNT + '/admin/api/extension-grants') return serveLocalPackages(req, res, ctx)
+  if (pathname === MOUNT + '/admin/api/skin-packages') return serveLocalPackages(req, res, ctx, undefined, true)
   if (pathname === MOUNT + '/admin/api/phone-settings') return servePhoneSettings(req, res, ctx)
   if (pathname === `${MOUNT}/admin/api/browser-launch`) return serveBrowserLaunch(req, res, ctx)
   if (pathname === `${MOUNT}/api/doctor/target` || pathname === `${MOUNT}/admin/api/doctor-target`) {
@@ -2028,9 +2034,10 @@ export function apply(ctx) {
   dshListen = ctx.webServer
   dshHostContext = ctx
   saveDshLaunchConfig(ctx)
-  // Optional on older DSH: register the packaged read-only doctor skill when
+  // Optional on older DSH: register packaged skills when
   // the host exposes a skill registry. Failure never blocks the plugin.
   registerDoctorSkill(ctx)
+  registerSkinSkill(ctx)
   registerFileDeliveryTools(ctx, { gatewayBase, gatewayToken })
   watchDoctorWorkspaces(ctx)
   watchSessionFiles(ctx)
@@ -2047,8 +2054,12 @@ export function apply(ctx) {
     }), 'dsh-remote: local desktop preview producer')
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact', path: MOUNT + '/admin/api/extension-grants', auth: 'required',
-      handler: (req, res, peer) => serveExtensionGrants(req, res, ctx, peer),
+      handler: (req, res, peer) => serveLocalPackages(req, res, ctx, peer),
     }), 'dsh-remote: local extension grants')
+    ctx.effect(() => ctx.webServer.register({
+      kind: 'exact', path: MOUNT + '/admin/api/skin-packages', auth: 'required',
+      handler: (req, res, peer) => serveLocalPackages(req, res, ctx, peer, true),
+    }), 'dsh-remote: local skin packages')
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact', path: MOUNT + '/admin/api/phone-settings', auth: 'required',
       handler: (req, res, peer) => servePhoneSettings(req, res, ctx, peer),

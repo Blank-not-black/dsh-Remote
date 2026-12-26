@@ -187,7 +187,13 @@ test('插件运行时：真实挂载 /remote 并执行管理与命令链路', as
   assert.equal(plugin.browserLaunchUrl({ ...ctx, connection: { authenticatedUrl: () => 'https://other.invalid/' } }), null)
   delete ctx.connection.authenticatedUrl
   delete ctx.connection.authorizeIndex
-  assert.equal(skillProviders.length, 1, 'doctor skill provider is registered once')
+  assert.equal(skillProviders.length, 2, 'each bundled provider is registered once')
+  const [skin] = await skillProviders[1].list({})
+  assert.equal(skin.name, 'dsh-remote-skin')
+  assert.equal(skin.invocation.userInvocable, true)
+  const details = await skillProviders[1].get(skin, {})
+  assert.match(details.content, /\.dshskin\.json/)
+  assert.ok(fs.existsSync(path.join(details.resourceBase.path, 'scripts', 'skin.cjs')))
   const doctorProvider = skillProviders[0]
   assert.equal(doctorProvider.name, 'dsh-remote-doctor')
   const doctorCandidates = await doctorProvider.list({})

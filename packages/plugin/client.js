@@ -32,6 +32,12 @@ window.__ModuleLoader__.load({
       var saved = null
       try { saved = localStorage.getItem('dshTheme') } catch (_) {}
       if (PLUGIN_THEMES.indexOf(saved) >= 0) return saved
+      if (saved && saved.indexOf('custom:') === 0) {
+        try {
+          var first = JSON.parse(localStorage.getItem('dshSkinFirst'))
+          if (first && 'custom:' + first.id === saved) return first.mode === 'light' ? 'light' : 'default'
+        } catch (_) {}
+      }
       return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'default'
     }
 
@@ -42,11 +48,12 @@ window.__ModuleLoader__.load({
       React.useEffect(function () {
         var mq = window.matchMedia('(prefers-color-scheme: light)')
         function sync() { setTheme(currentPluginTheme()) }
-        function onStorage(e) { if (!e || e.key === 'dshTheme') sync() }
+        function onStorage(e) { if (!e || e.key === 'dshTheme' || e.key === 'dshSkinFirst') sync() }
         function onMessage(e) {
           var d = e.data
           if (e.origin !== location.origin || !d || d.source !== 'dsh-remote-theme' || d.type !== 'change') return
           if (PLUGIN_THEMES.indexOf(d.theme) >= 0) setTheme(d.theme)
+          else sync()
         }
         window.addEventListener('storage', onStorage)
         window.addEventListener('message', onMessage)

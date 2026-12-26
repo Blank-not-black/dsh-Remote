@@ -46,18 +46,19 @@ const THEME_META = [
   { id: 'miku', sw: ['#F3FFFC', '#FFFFFF', '#126D69'] }
 ]
 function themeGet() {
+  if (globalThis.DSHTheme) return globalThis.DSHTheme.get()
   const v = LS.get('dshTheme', '')
   return THEME_META.some(m => m.id === v) ? v : 'fish'
 }
 function themeApply() {
   const v = themeGet()
-  document.documentElement.setAttribute('data-theme', v)
-  const meta = THEME_META.find(m => m.id === v) || THEME_META[0]
+  if (!globalThis.DSHTheme) document.documentElement.setAttribute('data-theme', v)
   const btn = $('btn-theme')
-  if (btn) btn.textContent = t('ds.theme.' + meta.id)
-  return meta.id || 'default'
+  if (btn) btn.textContent = globalThis.DSHTheme?.currentSkin?.()?.name || t('ds.theme.' + v)
+  return v
 }
-function themeSet(id) { LS.set('dshTheme', id); themeApply() }
+function themeSet(id) { window.DSHTheme.set(id); themeApply() }
+globalThis.addEventListener?.('dsh-theme-change', themeApply)
 themeApply()
 
 /* ---------------- 状态 ---------------- */
@@ -5126,7 +5127,7 @@ function mountWorkflowDesktop() {
     clearApprovalRecords: resetApprovalRecords,
     clear:async kind=>{
       const en=window.I18N?.lang==='en'
-      const messages={history:en?'Clear cached history? Host records will be kept.':'清除本机历史缓存？主机记录保留。',images:en?'Clear cached images? Images will download again when viewed.':'清除本机图片缓存？再次查看时会重新下载。',caches:en?'Clear history and image caches? Connections and preferences will be kept.':'清除本机历史和图片缓存？保留连接、凭证与偏好设置。',connection:en?'Remove this connection, credential and its caches?':'移除当前地址、保存的凭证及其缓存？其他连接条目保留。',all:en?'Clear all local Remote settings, credentials and caches?':'清除本机全部 Remote 配置、凭证与缓存？主机数据保留。'}
+      const messages={history:en?'Clear cached history? Host records will be kept.':'清除本机历史缓存？主机记录保留。',images:en?'Clear cached images? Images will download again when viewed.':'清除本机图片缓存？再次查看时会重新下载。',caches:en?'Clear history and image caches? Connections and preferences will be kept.':'清除本机历史和图片缓存？保留连接、凭证与偏好设置。',connection:en?'Remove this connection, credential and its caches?':'移除当前地址、保存的凭证及其缓存？其他连接条目保留。',all:en?'Clear all local Remote settings, skins, credentials and caches?':'清除本机全部 Remote 配置、自定义皮肤、凭证与缓存？主机数据保留。'}
       const text=messages[kind]
       if(!confirm(text))return
       clearTimeout(scheduleHistoryCacheSave._t)
@@ -5145,7 +5146,10 @@ function mountWorkflowDesktop() {
       if(kind!=='images')results.push(await window.DshHistory.cacheClear())
       if(kind!=='images')results.push(clearAllSessionCaches())
       if(kind!=='history')results.push(await window.DshImageCache.clear())
-      if(kind==='all'){window.DshWorkflow.clearStorage();location.reload()}
+      if(kind==='all'){
+        if (await window.DshWorkflow.clearStorage() === false) window.alert(en ? 'Could not clear the local skin library.' : '本地皮肤库未能清除。')
+        location.reload()
+      }
       else if(results.includes(false))toast(en?'Some caches could not be cleared. Retry shortly.':'部分缓存未能清除，请稍后重试。','err')
       else toast(en?'Cache cleared':'缓存已清除','ok')
     },
@@ -5165,7 +5169,7 @@ globalThis.DshApprovalSummary?.mount({ capture: captureConnection, items: () => 
   headers: connection => ({ authorization: 'Bearer ' + connection.token, ...clientIdHeaders() }) })
 globalThis.DshCacheUpgrade?.mount({
   scopes:()=>state.servers.map(server=>historyCacheScope(server.url,serverToken(server))),
-  safe:()=>!state.current&&!state.approvals.length&&!state.questions.length
+  safe:()=>!window.DSHTheme?.isPicking?.()&&!state.current&&!state.approvals.length&&!state.questions.length
     &&![...document.querySelectorAll('textarea,input:not([type="checkbox"]):not([type="radio"])')].some(input=>input.getBoundingClientRect().width&&input.value)
     &&!document.querySelector('[data-transfer-id]')&&!state.sessions.some(session=>session.running)
 })

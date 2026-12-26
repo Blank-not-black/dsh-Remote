@@ -9827,8 +9827,9 @@ const THEME_META = [
 
 function renderThemeBtn() {
   const btn = $('btn-theme')
-  if (btn) btn.textContent = t('theme.' + window.DSHTheme.get())
+  if (btn) btn.textContent = window.DSHTheme.currentSkin?.()?.name || t('theme.' + window.DSHTheme.get())
 }
+window.addEventListener('dsh-theme-change', renderThemeBtn)
 
 function openThemePanel() {
   window.DSHTheme.openPicker({
@@ -10689,7 +10690,7 @@ async function clearWorkflowData(kind) {
     images: english ? 'Clear cached images on this device? Images will download again when viewed.' : '清除本机图片缓存？再次查看时会重新下载。',
     caches: english ? 'Clear history and image caches? Connections and preferences will be kept.' : '清除本机历史和图片缓存？保留连接、凭证与偏好设置。',
     connection: english ? 'Remove this connection, credential and its caches? Other connections will be kept.' : '移除当前地址、保存的凭证及其缓存？其他连接条目保留。',
-    all: english ? 'Clear all Remote settings and credentials on this device and stop background reminders?' : '清除本机全部 Remote 配置与凭证，并停止后台轮询和提醒？主机数据保留。' }
+    all: english ? 'Clear all local Remote settings, local skins and credentials and stop background reminders? Host data stays.' : '清除本机全部 Remote 配置、本地皮肤与凭证，并停止后台轮询和提醒？主机数据保留。' }
   if (!confirm(messages[kind])) return
   if (['history','images','caches'].includes(kind)) {
     clearTimeout(scheduleHistoryCacheSave._t)
@@ -10729,7 +10730,7 @@ async function clearWorkflowData(kind) {
   await window.DshImageCache.clear()
   clearAllSessionCaches()
   resetAnnouncementStorage()
-  window.DshWorkflow.clearStorage()
+  if (await window.DshWorkflow.clearStorage() === false) window.alert(english ? 'Could not clear the local skin library.' : '本地皮肤库未能清除。')
   if (globalThis.DSH_REMOTE_E2EE_DISABLED !== true && window.NativeE2ee?.clear?.() === false) return toast(english ? 'Encrypted pairing could not be cleared. Retry.' : '加密配对未能清理，请重试。','err')
   location.reload()
 }
@@ -10806,7 +10807,7 @@ globalThis.DshCua?.mount({
 
 globalThis.DshCacheUpgrade?.mount({
   scopes:()=>state.servers.flatMap(server=>connectionCacheReadKeys('history',server.url,serverToken(server))),
-  safe:()=>!state.current&&!state.approvals.length&&!state.questions.length&&!composerSending
+  safe:()=>!window.DSHTheme?.isPicking?.()&&!state.current&&!state.approvals.length&&!state.questions.length&&!composerSending
     &&![...document.querySelectorAll('textarea,input:not([type="checkbox"]):not([type="radio"])')].some(input=>input.getBoundingClientRect().width&&input.value)
     &&!document.querySelector('[data-transfer-id]')&&!state.sessions.some(session=>session.running)
 })

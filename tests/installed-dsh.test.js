@@ -277,7 +277,7 @@ export async function apply(ctx) {
     assert.equal((await settings({ ...phoneHeaders, cookie, origin: 'https://untrusted.invalid' })).status, 403)
     assert.equal((await settings({ ...phoneHeaders, cookie })).status, 400)
   }
-  for (const asset of ['account-tree.js', 'remote-extensions.js', 'remote-extensions.css', 'genui.js', 'genui.css', 'md.js', 'subagents.js', 'subagents.css', 'turn-results.js', 'teams.js', 'announcement-forms.js', 'host-queue.js', 'host-schedule.js', 'host-state.css']) {
+  for (const asset of ['account-tree.js', 'skins/custom/skill.json', 'skins/custom/pack.js', 'skins/custom/library.js', 'skins/custom/skin.css', 'remote-extensions.js', 'remote-extensions.css', 'genui.js', 'genui.css', 'md.js', 'subagents.js', 'subagents.css', 'turn-results.js', 'teams.js', 'announcement-forms.js', 'host-queue.js', 'host-schedule.js', 'host-state.css']) {
     const served = await fetch(new URL('/remote/' + asset, url), { headers: { cookie } })
     assert.equal(served.status, 200)
     assert.equal(await served.text(), fs.readFileSync(path.join(__dirname, '../public', asset), 'utf8'), 'DSH serves current ' + asset)
@@ -334,6 +334,30 @@ export async function apply(ctx) {
   }
   assert.equal((await fetch(base + '/remote/api/plugins/state')).status, 401)
   const remoteHeaders = { authorization: `Bearer ${env.DSH_REMOTE_TOKEN}`, 'content-type': 'application/json' }
+  if (releasedAtLeast([0,2,3])) await t.test('skin profile uses authenticated same-origin loopback requests only', async () => {
+    const origin = new URL(url).origin
+    const route = '/remote/admin/api/skin-packages'
+    const headers = {cookie, origin, 'content-type':'application/json','x-dsh-remote-client':'admin'}
+    const request = (body, extra = {}, host = origin) => fetch(host + route, {
+      method:'POST', headers:{ ...headers, ...extra }, body:JSON.stringify(body)
+    })
+    const list = {action:'list'}
+    assert.equal((await request(list,{cookie:''})).status,401)
+    for (const extra of [{origin:'https://example.invalid'},{'x-forwarded-for':'127.0.0.1'},
+      {'x-dsh-remote-client':'extension-owner'}, {'sec-fetch-site':'cross-site'}]) {
+      assert.equal((await request(list,extra)).status,403)
+    }
+    const initial = await (await request(list)).json()
+    assert.deepEqual(initial.rows,[])
+    const text = fs.readFileSync(path.join(__dirname,'../packages/plugin/skills/dsh-remote-skin/assets/tide.dshskin.json'),'utf8')
+    const install = {action:'install',id:'custom:jade-tide',text,revision:initial.revision}
+    assert.equal((await request(install)).status,200)
+    assert.equal((await request(install)).status,409)
+    assert.equal((await (await request({action:'current'})).json()).current,text)
+    const forwarded = await fetch(base + route, {method:'POST',headers:{...remoteHeaders,origin:base,
+      'x-dsh-remote-client':'admin'},body:JSON.stringify(list)})
+    assert.ok([401,403,404].includes(forwarded.status), 'gateway must never provide access to the profile library')
+  })
   await t.test('Remote UI SDK on installed Host: device grant, render, sample, revoke, close', async () => {
     const extensionId = 'example.host-monitor:panel'
     const grants = path.join(env.DSH_HOME, 'profiles', 'web', 'remote-extension-grants.json')
@@ -724,6 +748,7 @@ export async function apply(ctx) {
   if (hasCurrentDescriptor) {
     const skills = await rpc('skills.list', { sessionId: created.sessionId })
     assert.ok(skills.skills.some(row => row.name === 'dsh-remote-doctor'))
+    assert.ok(skills.skills.some(row => row.name === 'dsh-remote-skin'))
     assert.ok(skills.skills.every(row => !('path' in row)))
   }
   await rpc('session.rename', { sessionId: created.sessionId, title: 'Remote compatibility smoke' })

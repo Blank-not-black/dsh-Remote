@@ -1,0 +1,4 @@
+interface:
+  display_name: "DSH Remote 皮肤设计"
+  short_description: "用原创图案或现有图片定制壁纸和图标，制作可导入的 DSH Remote 皮肤包"
+  default_prompt: "用 $dsh-remote-skin 帮我设计一套 DSH Remote 皮肤，先了解我想要的主题、风格和图片。"

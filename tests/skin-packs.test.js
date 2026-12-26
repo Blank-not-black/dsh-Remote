@@ -1,0 +1,284 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const vm = require('node:vm')
+const path = require('node:path')
+const { tmpdir } = require('node:os')
+const { spawnSync } = require('node:child_process')
+const root = path.join(__dirname, '..')
+const skill = path.join(root, 'packages/plugin/skills/dsh-remote-skin')
+const read = file => fs.readFileSync(path.join(root, file), 'utf8').replaceAll('\r\n','\n')
+const example = JSON.parse(fs.readFileSync(path.join(skill, 'assets/tide.dshskin.json')))
+const { parse, MAX_BYTES, prefix, jpegPrefix, slots, wallStyle } = require('../public/skins/custom/pack.js')
+const { isWebAsset } = require('../relay/basic-http.cjs')
+const icon = fs.readFileSync(path.join(root,'public/skins/blue-fish/icon.png'))
+const text = JSON.stringify
+const newSkin = (extras = {}) => ({ ...example, ...extras })
+
+test('profile package updates outlive module reloads and never overwrite unknown storage', async t => {
+  const dir = fs.mkdtempSync(path.join(tmpdir(),'skin-profile-'))
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
+  const {manageSkins} = await import('../packages/plugin/skin-packages.mjs')
+  const id='custom:jade-tide'
+  const list=()=>manageSkins(dir,{action:'list'})
+  const update=(action,skin)=>manageSkins(dir,{action,id,revision:list().revision,text:text(skin)})
+  const before = list().revision
+  update('install',example)
+  const {manageSkins:reloaded} = await import('../packages/plugin/skin-packages.mjs?restart')
+  assert.equal(reloaded(dir,{action:'current'}).current,text(example))
+  assert.throws(()=>manageSkins(dir,{action:'remove',id,revision:before}),{status:409})
+  assert.throws(()=>update('install',newSkin({css:'*{}'})),{status:400})
+  assert.throws(()=>update('install',newSkin({id:'wrong'})),{status:400})
+  update('install',newSkin({revision:2}))
+  assert.ok(list().rows[0].previous)
+  assert.equal(update('rollback').current,text(example))
+  update('deselect')
+  assert.equal(manageSkins(dir,{action:'current'}).current,null)
+  update('select')
+  assert.equal(manageSkins(dir,{action:'current'}).current,text(example))
+  update('remove')
+  assert.deepEqual(list().rows,[])
+  const target=path.join(dir,'skin-packages.json')
+  fs.writeFileSync(target,'{"version":2}')
+  assert.throws(list,{status:500})
+  assert.equal(fs.readFileSync(target,'utf8'),'{"version":2}')
+})
+
+test('skin v1 rejects unknown capabilities, remote resources, unsafe colors and unreadable text', () => {
+  assert.deepEqual(parse(text(example)), example)
+  assert.throws(() => parse(' '.repeat(MAX_BYTES) + '{}'))
+  assert.throws(() => parse('{"__proto__":{},"schema":"dsh-skin"}'))
+  for (const patch of [{version:2}, {id:'../fish'}, {id:'custom:x'}, {name:'\u202eabc'}, {name:'<b>'},
+    {css:'body{}'}, {script:''}, {revision:0}, {mode:'dark'}, {radius:25}, {pattern:'url()'},
+    {images:{portrait:'https://example.invalid/a.png'}}, {images:{more:'data:image/svg+xml;base64,AAAA'}},
+    {images:{chat:prefix+'AAAA'}}, {images:{avatar:prefix+'a")'}}, {images:{file:'icon.png'}}]) {
+    assert.throws(() => parse(text(newSkin(patch))), undefined, text(patch))
+  }
+  for (const patch of [{text:'#FFFFFF'}, {panel:'#000000'}, {accent:example.colors.onAccent},
+    {onAccent:example.colors.accent}, {muted:'var(--dsr-text)'}, {'safe-top':'#ff0000'}]) {
+    assert.throws(() => parse(text(newSkin({colors:{...example.colors, ...patch}}))))
+  }
+  const bytes = Buffer.from(icon)
+  bytes.writeUInt32BE(513,16)
+  assert.throws(() => parse(text(newSkin({images:{avatar:prefix+bytes.toString('base64')}}))), /size/)
+})
+
+test('wallpaper and action icons are optional, bounded and never interpreted as CSS', () => {
+  const data = prefix+icon.toString('base64')
+  const images = {wallpaper:data, send:data, about:data, model:data, attachment:data}
+  const wallpaper = {fit:'tile', tileSize:212, opacity:0, x:0, y:100}
+  const skin = newSkin({wallpaper, images})
+  assert.deepEqual(parse(text(skin)), skin)
+  assert.deepEqual(wallStyle(wallpaper), {position:'0% 100%', size:'212px auto', repeat:'repeat', opacity:0})
+  assert.equal(wallStyle().size, 'cover')
+  for (const key of slots) assert.doesNotThrow(() => parse(text(newSkin({images:{[key]:data}}))))
+  for (const value of [{fit:'url(bad)'},{x:101},{y:-1},{tileSize:513},{opacity:12.5},{opacity:'9'},{zIndex:1},null])
+    assert.throws(() => parse(text(newSkin({wallpaper:value}))), /wallpaper/)
+  for (const wallpaper of [jpegPrefix + icon.toString('base64'), 'file:///a.jpg', 'url(x)', 'data:image/svg+xml;base64,AAAA'])
+    assert.throws(() => parse(text(newSkin({images:{wallpaper}}))), /wallpaper/)
+  assert.throws(() => parse(text(newSkin({images:{confirm:data}}))), /images/)
+  const bytes = Buffer.from(icon)
+  bytes.writeUInt32BE(2561,16)
+  assert.throws(() => parse(text(newSkin({images:{wallpaper:prefix+bytes.toString('base64')}}))), /size/)
+})
+
+test('JPEG frame bounds apply only to the wallpaper slot before browser decoding', () => {
+  // Minimal frame and scan headers. Real decoding is checked by the browser picker.
+  const frame = Buffer.from('ffd8ffc0000b080001000101011100ffda0008010100003f0011ffd9','hex')
+  const photo = () => jpegPrefix + frame.toString('base64')
+  const wall = () => parse(text(newSkin({images:{wallpaper:photo()}})))
+  assert.equal(wall().images.wallpaper,photo())
+  assert.throws(() => parse(text(newSkin({images:{send:photo()}}))), /send/)
+  frame[3]=0xc2
+  assert.equal(wall().images.wallpaper,photo())
+  frame.writeUInt16BE(2561,7)
+  assert.throws(wall,/size/)
+  frame.writeUInt16BE(0,4)
+  assert.throws(wall,/wallpaper/)
+})
+
+test('portable agent instructions work alone and the ZIP contains only the shipped skill', () => {
+  const {inflateRawSync} = require('node:zlib')
+  const raw = read('public/skins/custom/skill.json')
+  assert.equal(raw, read('packages/plugin/public/skins/custom/skill.json'))
+  assert.ok(Buffer.byteLength(raw) <= 128 * 1024)
+  const {prompt,zip} = JSON.parse(raw)
+  const body = read('packages/plugin/skills/dsh-remote-skin/SKILL.md').replace(/^---\n[\s\S]*?\n---\n/,'').trim()
+  assert.equal(prompt, body)
+  assert.deepEqual(parse(prompt.split('```json\n')[1].split('\n```')[0]), example)
+  const archive = Buffer.from(zip,'base64')
+  const expected = new Set(['SKILL.md','agents/openai.yaml','assets/tide.dshskin.json','scripts/pack.cjs','scripts/skin.cjs'])
+  let offset = 0
+  while (archive.readUInt32LE(offset) === 0x04034b50) {
+    const method = archive.readUInt16LE(offset+8)
+    const size = archive.readUInt32LE(offset+18)
+    const nameEnd = offset+30+archive.readUInt16LE(offset+26)
+    const filename = archive.toString('utf8',offset+30,nameEnd)
+    const start = nameEnd + archive.readUInt16LE(offset+28)
+    const data = archive.subarray(start,start+size)
+    assert.ok([0,8].includes(method))
+    assert.ok(filename.startsWith('dsh-remote-skin/') && expected.delete(filename.slice('dsh-remote-skin/'.length)),filename)
+    assert.equal((method ? inflateRawSync(data) : data).toString(),read('packages/plugin/skills/'+filename))
+    offset = start+size
+  }
+  assert.equal(expected.size,0)
+  assert.equal(archive.readUInt32LE(offset),0x02014b50)
+  assert.equal(archive.readUInt16LE(archive.length-12),5)
+})
+
+test('skill and WebUI share one validator; offline pack, check and preview preserve image bytes', t => {
+  const dir = fs.mkdtempSync(path.join(tmpdir(),'skin-cli-'))
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
+  const env = { ...process.env, HOME:dir, USERPROFILE:dir, DSH_HOME:dir, DSH_REMOTE_FS_ROOT:dir }
+  for (const key of Object.keys(env)) if (/proxy|api[_-]?key|secret/i.test(key)) delete env[key]
+  const run = (...args) => spawnSync(process.execPath,[path.join(skill,'scripts/skin.cjs'),...args],{cwd:dir,env,encoding:'utf8'})
+  assert.equal(read('public/skins/custom/pack.js'),read('packages/plugin/skills/dsh-remote-skin/scripts/pack.cjs'))
+  const images = {avatar:'avatar.png',wallpaper:'wallpaper.png',send:'send.png'}
+  fs.writeFileSync(path.join(dir,'source.json'), text(newSkin({images,wallpaper:{fit:'tile',tileSize:168}})))
+  for (const file of Object.values(images)) fs.writeFileSync(path.join(dir,file),icon)
+  const dest = 'a.dshskin.json'
+  const packed = run('pack','source.json',dest)
+  assert.equal(packed.status,0,packed.stderr)
+  assert.notEqual(run('pack','source.json',dest).status,0,'no overwrite')
+  const output = fs.readFileSync(path.join(dir,dest),'utf8')
+  assert.equal(parse(output).images.avatar,prefix+icon.toString('base64'))
+  assert.equal(run('check',dest).status,0)
+  assert.equal(run('preview',dest,'a.html').status,0)
+  const html = fs.readFileSync(path.join(dir,'a.html'),'utf8')
+  assert.ok(html.includes(example.name) && html.includes(parse(output).images.avatar))
+  assert.match(html, /168px auto repeat/)
+  assert.match(html, /class="send"/)
+  assert.doesNotMatch(html, /<script|https?:\/\//i)
+  assert.notEqual(run('check','source.json').status,0,'relative paths stay out of packages')
+  fs.writeFileSync(path.join(dir,'source.json'),text(newSkin({images:{wallpaper:'../wallpaper.jpg'}})))
+  assert.notEqual(run('pack','source.json','b.dshskin.json').status,0)
+})
+
+// Exercise IDB request order and transactional aborts without a browser dependency.
+function client(data = new Map(), storage = new Map()) {
+  const styles = new Map(), attrs = new Map()
+  const window = { matchMedia:()=>({}), addEventListener(){}, dispatchEvent(){} }
+  window.parent = window
+  const document = { documentElement: {
+    setAttribute:(k,v)=>attrs.set(k,v), removeAttribute:k=>attrs.delete(k),
+    style:{setProperty:(k,v)=>styles.set(k,v),removeProperty:k=>styles.delete(k)}
+  }, querySelector:()=>null }
+  const indexedDB = {open() {
+    const query = {result:{close(){}, transaction() {
+      const next = new Map(data)
+      let pending = 0, aborted = false
+      const enqueue = fn => {
+        const q = {}
+        pending++
+        queueMicrotask(()=>{
+          if (aborted) return
+          q.result = fn()
+          q.onsuccess?.()
+          if (!--pending && !aborted) {
+            if (window.quota) return tx.abort()
+            data.clear()
+            for (const [key,value] of next) data.set(key,value)
+            tx.oncomplete()
+          }
+        })
+        return q
+      }
+      const tx = {abort(){aborted=true;tx.error=new Error('abort');tx.onabort()},
+        objectStore:()=>({
+          get:key=>enqueue(()=>next.get(key)),getAll:()=>enqueue(()=>[...next.values()]),
+          count:()=>enqueue(()=>next.size),put:(row,key)=>enqueue(()=>next.set(key,row)),
+          delete:key=>enqueue(()=>next.delete(key)),clear:()=>enqueue(()=>next.clear())
+        })}
+      return tx
+    }}}
+    queueMicrotask(()=>query.onsuccess())
+    return query
+  }}
+  const localStorage = {getItem:key=>storage.get(key),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}
+  const context = vm.createContext({ window, document, localStorage, indexedDB, TextEncoder, TextDecoder, atob,btoa,
+    getComputedStyle:()=>({getPropertyValue:()=>''}), CustomEvent:class{} })
+  for(const name of ['skins/custom/pack.js','skins/custom/library.js','theme.js']) vm.runInContext(read('public/'+name),context)
+  return { window, styles, attrs, storage, data, api:window.DshSkinLibrary, theme:window.DSHTheme }
+}
+
+test('switching to a plain skin removes all wallpaper, visibility and icon overrides',async()=>{
+  const { api, styles, attrs, storage } = client()
+  const data = prefix+icon.toString('base64')
+  const skin = newSkin({images:{wallpaper:data,send:data,notify:data},wallpaper:{opacity:68,fit:'contain'}})
+  api.paint(skin)
+  api.remember(skin)
+  assert.equal(styles.get('--dsr-wall-opacity'),'0.68')
+  assert.equal(styles.get('--dsr-wall-size'),'contain')
+  assert.equal(styles.get('--dsr-original-notify'),'hidden')
+  assert.match(styles.get('--dsr-skin-send'),/^url\("data:image\/png/)
+  assert.doesNotMatch(storage.get('dshSkinFirst'), /data:image/)
+  api.paint(example)
+  assert.equal(attrs.get('data-skin-images'),'')
+  assert.ok(![...styles.keys()].some(key => /^--dsr-(wall|skin|original)-/.test(key)))
+})
+
+test('skin store atomically replaces one ID, checks stale edits, rolls back and caps installations',async()=>{
+  const {api,window,data}=client()
+  const id=api.key(example), first=text(example), next=text(newSkin({revision:2}))
+  await api.change(id,undefined,'install',first)
+  await api.change(id,first,'install',next)
+  await api.change(id,next,'install',next)
+  await assert.rejects(api.change(id,first,'remove'),/changed/)
+  await assert.rejects(api.change(id,next,'install','{}'))
+  assert.equal((await api.read(id)).revision,2)
+  window.quota=true
+  await assert.rejects(api.change(id,next,'rollback'))
+  window.quota=false
+  assert.equal((await api.read(id)).revision,2)
+  await api.change(id,next,'rollback')
+  assert.equal((await api.read(id)).revision,1)
+  for(let n=1;n<=11;n++)await api.change('custom:s'+n,undefined,'install',text(newSkin({id:'s'+n})))
+  await assert.rejects(api.change('custom:s12',undefined,'install',text(newSkin({id:'s12'}))),/limit/)
+  assert.equal((await api.list()).rows.length,12)
+  await api.change(id,first,'remove')
+  assert.equal(await api.read(id),undefined)
+  await api.clear()
+  assert.equal(data.size,0)
+})
+
+test('all entry points restore a validated first palette; delayed reads never undo a newer choice',async()=>{
+  for (const name of ['pack.js','library.js','skin.css','skill.json']) {
+    for (const base of ['/','/remote/']) {
+      assert.ok(isWebAsset({method:'GET',url:base+'skins/custom/'+name+'?dsr-build=fixture'}))
+    }
+  }
+  for (const file of ['index','admin','plugin','desktop/desktop']) {
+    const html=read('public/'+file+'.html')
+    const order=['dshTheme','skins/custom/pack.js','skins/custom/library.js','theme.js'].map(s=>html.indexOf(s))
+    assert.ok(order.every((n,i)=>n>=0 && (!i || n>order[i-1])),file)
+    assert.ok(html.includes('skins/custom/skin.css'))
+  }
+  const {data,storage,api}=client()
+  const skin=newSkin({id:'fish', images:{avatar:prefix+icon.toString('base64')}})
+  const id=api.key(skin)
+  await api.change(id,undefined,'install',text(skin))
+  storage.set('dshTheme',id)
+  api.remember(skin)
+  assert.doesNotMatch(storage.get('dshSkinFirst'),/data:image/)
+  const a=client(data,storage)
+  assert.equal(a.styles.get('--dsr-bg'),skin.colors.background)
+  assert.equal(a.attrs.get('data-theme'),'light')
+  await new Promise(setImmediate)
+  assert.equal(a.theme.get(),'custom:fish')
+  assert.ok(a.styles.has('--dsr-skin-avatar'))
+  a.theme.applyCurrent()
+  a.theme.set('mono')
+  await new Promise(setImmediate)
+  assert.equal(a.theme.get(),'mono')
+  assert.equal(a.styles.size,0)
+  assert.equal(a.attrs.has('data-custom-skin'),false)
+  storage.set('dshTheme',id)
+  storage.set('dshSkinFirst','{}')
+  data.get(id).current='{"version":99}'
+  const b=client(data,storage)
+  await new Promise(setImmediate)
+  assert.equal(b.attrs.get('data-theme'),'fish')
+  assert.equal(storage.get('dshTheme'),id,'do not erase an unsupported selection')
+  assert.equal((await b.api.list()).rows[0].invalid,true)
+})

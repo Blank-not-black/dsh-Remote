@@ -472,7 +472,9 @@ function stringifyJsonObject(value, label) {
   return bytes
 }
 
-function buildZip(files) {
+// Internal writer for trusted build inputs only. External .dshui packages still
+// go through packDshui/readDshui and their strict entry checks.
+export function buildZip(files) {
   const localParts = []
   const centralParts = []
   let offset = 0

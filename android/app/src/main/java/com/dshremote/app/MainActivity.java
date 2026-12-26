@@ -93,31 +93,39 @@ public class MainActivity extends BridgeActivity {
   private volatile String pendingNavigation = "";
   private LanDiscovery lanDiscovery;
   private static final int DIAGNOSTIC_EXPORT_REQUEST = 0x4453;
-  private volatile String pendingDiagnosticExport = "";
-  private volatile String diagnosticExportStatus = "idle";
+  private static final int SKIN_EXPORT_REQUEST = 0x4454;
+  private static final class DocumentExport {
+    volatile byte[] pending;
+    volatile String status = "idle";
+  }
+  private final DocumentExport diagnostics = new DocumentExport();
+  private final DocumentExport skinExport = new DocumentExport();
 
   @Override
   protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-    if (requestCode != DIAGNOSTIC_EXPORT_REQUEST) {
+    if (requestCode != DIAGNOSTIC_EXPORT_REQUEST && requestCode != SKIN_EXPORT_REQUEST) {
       super.onActivityResult(requestCode, resultCode, data);
       return;
     }
-    final String json = pendingDiagnosticExport;
-    pendingDiagnosticExport = "";
-    if (resultCode != RESULT_OK || data == null || data.getData() == null || json.isEmpty()) {
-      diagnosticExportStatus = "cancelled";
+    final DocumentExport job = requestCode == SKIN_EXPORT_REQUEST ? skinExport : diagnostics;
+    final byte[] bytes = job.pending;
+    job.pending = null;
+    if (resultCode != RESULT_OK || data == null || data.getData() == null || bytes == null) {
+      job.status = "cancelled";
       return;
     }
     final Uri destination = data.getData();
     new Thread(() -> {
-      try (java.io.OutputStream output = getContentResolver().openOutputStream(destination)) {
-        if (output == null) throw new java.io.IOException("Unable to open export destination");
-        output.write(json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        diagnosticExportStatus = "saved";
+      try {
+        try (java.io.OutputStream output = getContentResolver().openOutputStream(destination, "wt")) {
+          if (output == null) throw new java.io.IOException("Unable to open export destination");
+          output.write(bytes);
+        }
+        job.status = "saved";
       } catch (Exception error) {
-        diagnosticExportStatus = "error";
+        job.status = "error";
       }
-    }, "DSH-diagnostic-export").start();
+    }, "DSH-document-export").start();
   }
 
   private void rememberPendingNavigation(Intent intent) {
@@ -252,30 +260,74 @@ public class MainActivity extends BridgeActivity {
     /** Local JSON export uses the system picker, including while offline. */
     @JavascriptInterface
     public synchronized boolean exportDiagnostics(String json) {
-      if ("picking".equals(diagnosticExportStatus) || json == null || json.length() > 256 * 1024) return false;
+      if (json == null || json.length() > 256 * 1024) return false;
       try {
         JSONObject report = new JSONObject(json);
         if (report.optInt("schema", 0) != 1 || report.optJSONArray("events") == null || report.getJSONArray("events").length() > 160) return false;
       } catch (Exception error) { return false; }
-      pendingDiagnosticExport = json;
-      diagnosticExportStatus = "picking";
+      return startExport(diagnostics, DIAGNOSTIC_EXPORT_REQUEST, json, "dsh-diagnostics-" + System.currentTimeMillis() + ".json");
+    }
+
+    @JavascriptInterface
+    public synchronized boolean exportSkin(String json) {
+      if (json == null || json.length() > 2 * 1024 * 1024 ||
+          json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 2 * 1024 * 1024) return false;
+      try {
+        JSONObject skin = new JSONObject(json);
+        String id = skin.getString("id");
+        if (!"dsh-skin".equals(skin.optString("schema")) || skin.optInt("version") != 1 ||
+            !id.matches("[a-z][a-z0-9-]{0,39}") || skin.optJSONObject("colors") == null) return false;
+        return startExport(skinExport, SKIN_EXPORT_REQUEST, json, id + ".dshskin.json");
+      } catch (Exception error) { return false; }
+    }
+
+    // Only the fixed, packaged skill can be exported. No file path, URL or
+    // executable bytes come from the web page or an imported skin.
+    @JavascriptInterface
+    public synchronized boolean exportSkinSkill() {
+      try (InputStream input = getAssets().open("public/skins/custom/skill.json")) {
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        byte[] buffer = new byte[4096];
+        int length;
+        while ((length = input.read(buffer)) != -1) {
+          if (bytes.size() + length > 128 * 1024) return false;
+          bytes.write(buffer, 0, length);
+        }
+        String encoded = new JSONObject(bytes.toString("UTF-8")).getString("zip");
+        if (!encoded.startsWith("UEsDB")) return false;
+        byte[] zip = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT);
+        return startExport(skinExport, SKIN_EXPORT_REQUEST, zip, "dsh-remote-skin.zip", "application/zip");
+      } catch (Exception error) { return false; }
+    }
+
+    private boolean startExport(DocumentExport job, int request, String json, String filename) {
+      return startExport(job, request, json.getBytes(java.nio.charset.StandardCharsets.UTF_8), filename, "application/json");
+    }
+
+    private boolean startExport(DocumentExport job, int request, byte[] bytes, String filename, String type) {
+      if ("picking".equals(diagnostics.status) || "picking".equals(skinExport.status)) return false;
+      job.pending = bytes;
+      job.status = "picking";
       main.post(() -> {
         try {
           Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT);
           picker.addCategory(Intent.CATEGORY_OPENABLE);
-          picker.setType("application/json");
-          picker.putExtra(Intent.EXTRA_TITLE, "dsh-diagnostics-" + System.currentTimeMillis() + ".json");
-          startActivityForResult(picker, DIAGNOSTIC_EXPORT_REQUEST);
+          picker.setType(type);
+          picker.putExtra(Intent.EXTRA_TITLE, filename);
+          startActivityForResult(picker, request);
         } catch (RuntimeException error) {
-          pendingDiagnosticExport = "";
-          diagnosticExportStatus = "error";
+          job.pending = null;
+          job.status = "error";
         }
       });
       return true;
     }
 
     @JavascriptInterface
-    public String getDiagnosticExportStatus() { return diagnosticExportStatus; }
+    public String getDiagnosticExportStatus() { return diagnostics.status; }
+
+    @JavascriptInterface
+    public String getSkinExportStatus() { return skinExport.status; }
 
     private volatile String officialReleaseStatus = "{\"phase\":\"idle\"}";
 

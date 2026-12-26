@@ -38,6 +38,7 @@
     "extension-grants.mjs",
     "dshui-archive.mjs",
     "dshui-packages.mjs",
+    "skin-packages.mjs",
     "remote-extension-sdk.mjs",
     "remote-extension-dev.mjs",
     "doctor-skill.mjs",
