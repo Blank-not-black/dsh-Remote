@@ -154,7 +154,7 @@ test('manual fallback stays in the selected group, including the probe and pairi
     maybeWarnVersionMismatch() {}, toast() {}, t: key => key,
   })
   vm.runInContext(extract('function groupServers(', 'function setCurrentAccessToken(') +
-    extract('function serverCandidates()', 'async function pingServer(') +
+    extract('function serverCandidates(', 'async function pingServer(') +
     extract('async function selectFastestServer(', 'function serverTitle('), c)
   assert.deepEqual(Array.from(c.serverCandidates(), s => s.url), [target.url])
   await c.selectFastestServer({ reconnect: false })

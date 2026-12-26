@@ -5,30 +5,46 @@
   const text=(zh,en)=>root.I18N?.lang==='en'?en:zh
   const $=id=>document.getElementById(id)
   const roles=()=>({manager:text('管理设备','Manager'),personal:text('普通设备','Personal'),limited:text('受限设备','Limited')})
+  // A saved address group is a routing preference, never proof of a computer.
+  // Keep all routes for display, but never pool credentials for selection or previews.
   function hosts(state,scope){
     const index=new Map()
+    const matches=s=>s.url===state.server&&s.token===state.token
+    const current=state.servers.find(s=>s.group===state.activeGroup&&matches(s))||state.servers.find(matches)
     for(const s of state.servers){
-      if(!s.url||!s.token)continue
-      const id=s.pairing?.id||s.treeHost
-      const key=scope(id||s.group,s.token)
-      const active=s.url===state.server&&s.token===state.token
-      let h=index.get(key)
-      if(!h){
-        const label=s.computer||s.note||(s.group!=='默认'?s.group:'')||text('我的电脑','My computer')
-        h={key,id,name:label,entries:[],active:false}
-        index.set(key,h)
-      }
-      h.entries.push(s)
-      if(s.computer)h.name=s.computer
-      if(active)h.active=true
+      const id=s.pairing?.id||s.treeHost||s.connectedTreeHost
+      if(!id||!s.url||!s.token)continue
+      if(!index.has(id))index.set(id,[])
+      index.get(id).push(s)
     }
-    const used=new Set()
-    for(const h of index.values()){
-      const title=h.name
-      for(let i=2;used.has(h.name);i++)h.name=title+' ('+i+')'
-      used.add(h.name)
+    const used=new Set(),all=[]
+    for(const [id,routes] of index){
+      const active=routes.includes(current)
+      const chosen=active?current:routes.find(s=>s.token.startsWith('dt1_'))||routes[0]
+      const entries=routes.filter(s=>s.token===chosen.token)
+      const computer=entries.find(s=>s.computer?.trim())?.computer?.trim()
+      const local=entries.find(s=>s.pairing?.localName)?.pairing.localName
+      const group=entries.find(s=>s.group&&s.group!=='默认'&&!/^PC [a-f0-9]{6}(-\d+)?$/.test(s.group))?.group
+      const title=computer||group||local?.replace(/\.local$/i,'')||text('未命名电脑','Unnamed computer')
+      let name=title
+      for(let i=2;used.has(name);i++)name=title+' ('+i+')'
+      used.add(name)
+      all.push({key:scope(id,chosen.token),id,name,routes,entries,active})
     }
-    return [...index.values()]
+    return all
+  }
+  function routeType(s){
+    if(s?.pairing?.source==='relay')return text('中转','Relay')
+    return s?.url.startsWith('https:')?'HTTPS':text('直连','Direct')
+  }
+  function routeSummary(host,state){
+    const types=new Map()
+    for(const route of host.routes){
+      const name=routeType(route)
+      const current=host.active&&route.url===state.server&&route.token===state.token
+      types.set(name,current||types.get(name))
+    }
+    return Array.from(types,([name,on])=>on?name+text('（当前）',' (current)'):name).join(' · ')
   }
   function summary(list,snapshots){
     const sections={pending:[],running:[],pinned:[],recent:[]}
@@ -171,7 +187,12 @@
     const home=$('view-home'),panel=$('host-overview')
     home.classList.toggle('hub-overview',overview)
     panel.hidden=!overview
-    if(!multi)return
+    if(!multi){
+      strip.replaceChildren()
+      strip.dataset.render=''
+      panel.replaceChildren()
+      return
+    }
     for(const host of all)if(!snapshots.has(host.key)){
       snapshots.set(host.key,{rows:app.cached(host),pinned:[],pending:[],opened:app.history(host.key)})
     }
@@ -262,13 +283,13 @@
     const names=roles()
     const pcs=section(fragment,text('我的电脑','My computers'))
     for(const h of all){
-      const route=h.entries.find(s=>s.url===app.state.server)
-      const path=route?.pairing?.source==='relay'?text('中转','Relay'):route?.url.startsWith('https:')?'HTTPS':text('直连','Direct')
+      const path=routeType(h.entries.find(s=>s.url===app.state.server))
       const info=h.active?app.status()+' · '+path:text('查看会话','View conversations')
       pcs.append(row('pc',h.name,info,()=>select(h),h.active?text('当前','Current'):''))
     }
-    if(!all.length)pcs.append(row('pc',app.state.token?text('当前电脑','Current computer'):text('还没有电脑','No computers yet'),
-      app.state.token?app.status():text('扫码添加第一台电脑','Scan to add your first computer'),app.add))
+    if(!all.length)pcs.append(row('pc',text('添加第一台电脑','Add your first computer'),
+      app.state.token?text('扫码确认电脑身份，已有连接仍可使用','Scan to identify the computer. Existing connections still work.'):
+        text('扫描电脑上的配对码','Scan a pairing code on your computer'),app.add))
     const devices=section(fragment,text('手机与浏览器','Phones and browsers'))
     if(data?.pending){
       const p=data.pending
@@ -299,7 +320,16 @@
       text('正在读取权限…','Checking access…'):text('用电脑的个人配对码加入','Scan your computer’s personal QR code')),app.add))
     if(data&&notice)fragment.append(el('p','hub-note',notice))
     const services=section(fragment,text('服务与管理','Services and settings'))
-    services.append(row('network',text('连接方式','Connection settings'),text('局域网、地址与高级设置','LAN, addresses and advanced settings'),()=>app.settings('servers')))
+    const routes=el('details','hub-access hub-routes'),head=el('summary')
+    head.append(row('network',text('连接方式','Connections'),text('查看各台电脑的连接方式','View connections by computer')))
+    routes.append(head)
+    for(const host of all)routes.append(row('pc',host.name,routeSummary(host,app.state)))
+    const unknown=app.state.servers.length-all.reduce((n,h)=>n+h.routes.length,0)
+    routes.append(row('network',text('高级连接设置','Advanced connections'),unknown?
+      text(unknown+' 条地址尚未确认所属电脑',unknown+' unassigned addresses'):
+      text('管理地址与自动选路','Manage addresses and automatic selection'),app.advanced))
+    routes.open=!!parent.querySelector('.hub-routes')?.open
+    services.append(routes)
     services.append(row('cloud',text('云中转','Cloud relay'),text('外网访问与服务分配','Remote access and service allocation'),()=>app.settings('cloud-relay')))
     if(data){
       const foot=el('div','hub-actions')
@@ -339,7 +369,7 @@
   }
   function sessions(ok){
     if(!app)return
-    if(pairing?.target&&pairing.target===active()?.key){
+    if(pairing?.connection?.valid()||(pairing?.target&&pairing.target===active()?.key)){
       if(ok){
         pairing=null;pairState()
         app.success()
@@ -353,9 +383,9 @@
     }
   }
   function paired(){
-    const h=app&&active()
-    if(!h)return false
-    pairing={target:h.key}
+    if(!app||!app.state.token)return false
+    // An older QR can learn its host ID while the first session list is loading.
+    pairing={connection:app.context(),target:active()?.key}
     overview=false
     app.show('view-home')
     retrySessions()
@@ -421,6 +451,6 @@
     restoreFilter=null
     if(target&&target.key===active()?.key)app.state.workspaceFilter=target.filter
   }
-  root.DshDeviceHub={hosts,summary,clear,forget,mount,view,opened,capture,refresh,sessions,scan,installTree,paired,workspacesReady,
+  root.DshDeviceHub={hosts,summary,routeSummary,select,clear,forget,mount,view,opened,capture,refresh,sessions,scan,installTree,paired,workspacesReady,
     filterChanged:()=>{restoreFilter=null},pairing:()=>!!pairing}
 })(typeof window==='undefined'?globalThis:window)

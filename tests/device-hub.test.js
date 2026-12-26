@@ -3,22 +3,85 @@ const {test}=require('node:test')
 const assert=require('node:assert/strict')
 const fs=require('node:fs')
 require('../public/device-hub.js')
-const {hosts,summary}=global.DshDeviceHub
+const {hosts,summary,routeSummary}=global.DshDeviceHub
+const scope=(id,token)=>JSON.stringify([id,token])
 
-test('routes collapse by computer and credential, never by display name',()=>{
+test('one physical computer, separate credentials for previews and reconnects',()=>{
   const state={server:'http://one',token:'a',servers:[
-    {url:'http://one',token:'a',pairing:{id:'one'},computer:'Desk'},
-    {url:'http://two',token:'a',pairing:{id:'one'},computer:'Desk'},
-    {url:'http://two',token:'b',pairing:{id:'one'},computer:'Desk'},
+    {url:'http://one',token:'a',pairing:{id:'one'},computer:'Desk',group:'local'},
+    {url:'https://relay',token:'a',pairing:{id:'one',source:'relay'},group:'remote'},
+    {url:'http://one',token:'b',pairing:{id:'one'},computer:'Desk'},
     {url:'http://three',token:'a',treeHost:'two',computer:'Desk'}
   ]}
-  const all=hosts(state,(id,token)=>id+token)
-  assert.equal(all.length,3)
-  assert.deepEqual(all.map(h=>h.name),['Desk','Desk (2)','Desk (3)'])
-  assert.deepEqual(all.map(h=>h.active),[true,false,false])
-  assert.equal(all[0].entries.length,2)
-  assert.ok(!JSON.stringify(all.map(h=>h.name)).includes('http'))
+  const all=hosts(state,scope)
+  assert.deepEqual(all.map(h=>h.name),['Desk','Desk (2)'])
+  assert.deepEqual(all.map(h=>h.active),[true,false])
+  assert.equal(all[0].routes.length,3)
+  assert.deepEqual(all[0].entries.map(s=>s.token),['a','a'])
+  assert.equal(routeSummary(all[0],state),'直连（当前） · 中转')
+  state.server='https://relay'
+  assert.equal(hosts(state,scope)[0].key,all[0].key)
+  assert.equal(routeSummary(hosts(state,scope)[0],state),'直连 · 中转（当前）')
+  state.server='http://one'
+  state.token='b'
+  const switched=hosts(state,scope)
+  assert.equal(switched.length,2)
+  assert.notEqual(switched[0].key,all[0].key)
+  assert.deepEqual(switched[0].entries.map(s=>s.token),['b'])
 })
+
+test('old address groups and notes never become computers even if their names or access tokens match',()=>{
+  const servers=Array.from({length:13},(_,i)=>({url:'http://old'+i,group:i<8?'test':'默认',note:'test',token:'a'}))
+  const state={server:'http://direct',token:'a',activeGroup:'test',servers}
+  servers.push({url:state.server,group:'test',pairing:{id:'one',source:'saved'},token:'a'},
+    {url:'https://relay',group:'test',pairing:{id:'one',source:'relay'},token:'a'})
+  const before=structuredClone(state)
+  const all=hosts(state,scope)
+  assert.deepEqual(all.map(h=>[h.name,h.active,h.routes.length]),[['test',true,2]])
+  assert.deepEqual(state,before)
+  state.server='http://old1'
+  assert.equal(hosts(state,scope)[0].active,false)
+  assert.deepEqual(hosts({...state,servers:servers.slice(0,13)},scope),[])
+})
+
+test('fallback labels avoid address notes and distinguish same-name computers with independent IDs',()=>{
+  const state={servers:[
+    {group:'默认',url:'http://one',token:'a',note:'http://private',pairing:{id:'one',localName:'desktop.local'}},
+    {group:'默认',url:'http://two',token:'a',pairing:{id:'two',localName:'desktop.local'}},
+    {group:'默认',url:'https://example',token:'a',pairing:{id:'three',source:'relay'},note:'公网中转'},
+    {group:'默认',url:'http://other',token:'',pairing:{id:'four'}}
+  ]}
+  assert.deepEqual(hosts(state,scope).map(h=>h.name),['desktop','desktop (2)','未命名电脑'])
+})
+
+test('computer switch tries direct routes before relay and never changes computer if an address was reassigned',async()=>{
+  const source=fs.readFileSync('public/app.js','utf8')
+  const token='a',routes=[
+    {id:'1',group:'LAN',url:'http://lan',token,pairing:{id:'one'}},
+    {id:'2',group:'cloud',url:'https://relay',token,pairing:{id:'one',source:'relay'}},
+    {id:'3',group:'other',url:'http://stale',token:'old',pairing:{id:'one'}}
+  ]
+  const state={servers:routes,server:'http://current',token,autoSelect:{},groupActive:{},activeGroup:'current'}
+  const calls=[],noop=()=>{}
+  const api={state,personalComputers:()=>hosts(state,scope),captureConnection:()=>({valid:()=>true}),
+    serverToken:s=>s.token,pingServer:async url=>{calls.push(url);return url==='http://lan'?Infinity:20},
+    LS:{set:noop},selectFastestServer:noop,resetFsForServer:noop,saveServers:noop,renderServers:noop,syncBgConfig:noop,
+    schedulePairedRefresh:noop,openStreams:noop,refreshHostDescription:noop}
+  require('node:vm').runInNewContext(source.slice(source.indexOf('async function selectPersonalHost('),source.indexOf('function mountDeviceHub()')),api)
+  const choose=()=>api.selectPersonalHost(api.personalComputers()[0],()=>true)
+  assert.ok(await choose())
+  assert.deepEqual(calls,['http://lan','https://relay'])
+  assert.equal(state.activeGroup,'cloud')
+  api.pingServer=async ()=>{routes[0].pairing.id='other';return 10}
+  assert.equal(await choose(),false)
+  assert.equal(state.server,'https://relay')
+  routes[0].pairing.id='one'
+  calls.length=0
+  api.pingServer=async url=>{calls.push(url);return 11}
+  assert.ok(await choose())
+  assert.deepEqual(calls,['http://lan'])
+})
+
 test('overview keeps equal conversation IDs separate, prioritizes pending and sorts by explicit opens',()=>{
   const all=[{key:'1'},{key:'2'}]
   const snapshots=new Map([

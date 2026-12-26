@@ -34,6 +34,9 @@
 .hub-access summary { display:flex; cursor:pointer; align-items:center; padding-right:16px; list-style:none; }
 .hub-access summary::after { content:'⌄'; color:var(--dsr-muted); }
 .hub-access[open] summary::after { transform:rotate(180deg); }
+.hub-routes > .hub-row { padding-block:10px; min-height:60px; border-top:1px solid var(--dsr-divider); }
+.hub-routes > .hub-row .hub-mark { width:30px; height:30px; margin-inline:5px; background:transparent; color:var(--dsr-muted); }
+.hub-routes > .hub-row b { font-size:14px; }
 .hub-actions { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; padding:0 12px 8px; gap:4px; }
 .hub-link { border:0; background:none; color:var(--dsr-accent-strong); font:inherit; font-size:14px; min-height:44px; padding:0 6px; }
 .hub-link.hub-danger { color:var(--dsr-danger,#bb433f); }

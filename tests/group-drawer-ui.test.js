@@ -8,7 +8,7 @@ const vm = require('node:vm')
 
 const ROOT = path.join(__dirname, '..')
 
-test('应用名可打开可访问的组快捷切换抽屉，手机和桌面共用现有切换逻辑', () => {
+test('快捷切换抽屉在手机按电脑切换，在桌面保留服务器分组', () => {
   const mobileHtml = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8')
   const mobileJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8')
   const mobileCss = fs.readFileSync(path.join(ROOT, 'public', 'styles.css'), 'utf8')
@@ -31,9 +31,10 @@ test('应用名可打开可访问的组快捷切换抽屉，手机和桌面共�
   })
   assert.deepEqual(panelKeys, ['new', 'search', 'recent', 'files', 'operations', 'plugins', 'groups', 'settings', 'version', 'edit'])
   assert.match(mobileJs, /function renderGroupDrawer\(\)/)
-  assert.match(mobileJs, /data-quick-group=/)
+  assert.match(mobileJs, /data-quick-host=/)
+  assert.doesNotMatch(mobileJs, /data-quick-group=/)
   assert.match(mobileJs, /function keepGroupDrawerFocus\(event\)/)
-  assert.match(mobileJs, /if \(group !== state\.activeGroup\) switchGroup\(group\)/)
+  assert.match(mobileJs, /DshDeviceHub\.select\(host\)/)
   assert.match(mobileJs, /showSettingsPage\('servers'\)/)
   assert.match(mobileCss, /\.group-drawer \{[^}]*position: fixed/)
   assert.match(mobileCss, /@media \(prefers-reduced-motion: reduce\)/)

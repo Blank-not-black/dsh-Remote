@@ -889,6 +889,10 @@ function syncGroupToken(group, token) {
     delete server.cacheRelayPin
     delete server.cacheRelayOrigin
     delete server.pairing
+    delete server.treeHost
+    delete server.treeOwner
+    delete server.connectedTreeHost
+    delete server.computer
     delete server.relayOwner
     delete server.allowPlainRelay
     changed++
@@ -988,10 +992,15 @@ function saveServers() {
   // 旧 key 保留但不再写入(回滚兼容)
 }
 
-function serverCandidates() {
+function serverCandidates(acrossGroups = false) {
   const group = activeServers()
-  const selected = group.find(s => s.id === state.groupActive[state.activeGroup])
-  const list = group.filter(s => !selected?.pairing || (serverToken(s) === serverToken(selected) &&
+  const selected = group.find(s => s.id === state.groupActive[state.activeGroup]) ||
+    group.find(s => s.url === state.server && serverToken(s) === state.token)
+  // Only automatic Android reconnects can borrow another group's verified
+  // routes. A manual choice, an unverified address or another key stays local.
+  const shared = acrossGroups && CAP?.isNativePlatform?.() && selected?.pairing?.id && state.autoSelect[state.activeGroup] !== false
+  const pool = shared ? state.servers.filter(s => state.autoSelect[s.group] !== false) : group
+  const list = pool.filter(s => !selected?.pairing || (serverToken(s) === serverToken(selected) &&
     (s.pairing?.id === selected.pairing.id || (!CAP?.isNativePlatform?.() && !s.pairing)))).map(s => ({ ...s, token: serverToken(s) }))
   // Only an unconfigured browser may fall back to its own gateway.
   if (!CAP?.isNativePlatform?.() && location.origin && !state.servers.length && !state.server && state.activeGroup === '默认') {
@@ -1036,13 +1045,13 @@ async function selectFastestServer({ silent = false, reconnect = true, pairedUrl
   if (silent && globalThis.DshWebSession?.handle === state.token && state.token) return
   const request = selectFastestServer.request = (selectFastestServer.request || 0) + 1
   const connection = captureConnection(), group = state.activeGroup
-  const policy = JSON.stringify([state.autoSelect[group], state.groupActive[group], state.servers])
-  const valid = () => connection.valid() && request === selectFastestServer.request && state.activeGroup === group && policy === JSON.stringify([state.autoSelect[group], state.groupActive[group], state.servers])
+  const policy = JSON.stringify([state.autoSelect, state.groupActive, state.servers])
+  const valid = () => connection.valid() && request === selectFastestServer.request && state.activeGroup === group && policy === JSON.stringify([state.autoSelect, state.groupActive, state.servers])
   state.selectingServer = true
   try {
     if (!silent) toast(t('speed.testing'))
     // A new pairing must not switch to an unrelated saved host or the browser origin.
-    const candidates = serverCandidates().filter(server => !pairedUrls ||
+    const candidates = serverCandidates(silent && !pairedUrls).filter(server => !pairedUrls ||
       (pairedUrls.includes(server.url) && serverToken(server) === connection.token))
     let chosen = ''
     let chosenToken = state.token
@@ -1114,7 +1123,10 @@ async function selectFastestServer({ silent = false, reconnect = true, pairedUrl
       LS.set('token', state.token)
       if (state.autoSelect[state.activeGroup] !== false && best) {
         const srv = state.servers.find(s => s.id === best.id)
-        if (srv) state.groupActive[state.activeGroup] = srv.id
+        if (srv) {
+          if (srv.group && srv.pairing?.id) state.activeGroup = srv.group
+          state.groupActive[state.activeGroup] = srv.id
+        }
       }
       saveServers()
       syncBgConfig()
@@ -1222,7 +1234,15 @@ async function refreshPairedAddresses(retry = false) {
     const next = { id: book.id, port: book.port, localName: book.localName, excluded: pairing.excluded }
     const added = []
     for (const url of book.found) {
-      if (groupServers(group).some(s => s.url === url && serverToken(s) === connection.token)) continue
+      const saved = groupServers(group).find(s => s.url === url && serverToken(s) === connection.token)
+      if (saved) {
+        // found contains individually verified endpoints. Never infer identity from an advertised IP.
+        if (!saved.pairing && !saved.treeHost && !saved.connectedTreeHost) {
+          saved.pairing = { ...next, source: 'saved' }
+          added.push(saved)
+        }
+        continue
+      }
       const route = { id: newServerId(), url, note: '', group, token: connection.token, pairing: { ...next, source: 'auto' } }
       const linked = members.find(s => s.cacheRelayPin && s.cacheRelayOrigin)
       if (linked) { route.cacheRelayPin = linked.cacheRelayPin; route.cacheRelayOrigin = linked.cacheRelayOrigin }
@@ -1355,23 +1375,42 @@ async function updateGroupDrawerRoute() {
   }
 }
 
+function personalHostScope(host,token) {
+  return 'sessionsCacheV2:recent:' + cacheKeyFor('personal',[host,token])
+}
+function personalComputers() {
+  return globalThis.DshDeviceHub?.hosts(state,personalHostScope) || []
+}
+
 function renderGroupDrawer() {
   const trigger = $('group-drawer-trigger')
   const brandGroup = $('brand-group-name')
   const list = $('group-drawer-list')
-  if (brandGroup) brandGroup.textContent = (typeof currentServerEntry === 'function' && currentServerEntry()?.computer) || state.activeGroup
-  if (trigger) trigger.setAttribute('aria-label', t('groups.drawerOpenFor', { group: state.activeGroup }))
+  const hosts = personalComputers()
+  const name = hosts.find(h => h.active)?.name || t(state.token ? 'groups.drawerLegacy' : 'groups.drawerNoComputer')
+  if (brandGroup) brandGroup.textContent = name
+  if (trigger) trigger.setAttribute('aria-label', t('groups.drawerOpenFor', { group: name }))
   if (!list || $('group-drawer-groups-panel').hidden || !groupDrawerOpen()) return
   void updateGroupDrawerRoute()
-  list.innerHTML = state.groups.map(group => {
-    const servers = groupServers(group)
-    const selected = group === state.activeGroup
-    return `<button type="button" class="group-drawer-option ${selected ? 'current' : ''}" data-quick-group="${esc(group)}" ${selected ? 'aria-current="true"' : ''}>
+  list.innerHTML = hosts.map(host => {
+    const selected = host.active
+    return `<button type="button" class="group-drawer-option ${selected ? 'current' : ''}" data-quick-host="${esc(host.key)}" ${selected ? 'aria-current="true"' : ''}>
       <span class="group-drawer-option-mark" aria-hidden="true"></span>
-      <span class="group-drawer-option-copy"><span class="group-drawer-option-name">${esc(group)}</span><span class="group-drawer-option-meta">${groupSummary(group, servers)}</span></span>
+      <span class="group-drawer-option-copy"><span class="group-drawer-option-name">${esc(host.name)}</span><span class="group-drawer-option-meta">${esc(DshDeviceHub.routeSummary(host,state))}</span></span>
       <span class="group-drawer-option-check" aria-hidden="true">${selected ? '✓' : ''}</span>
     </button>`
   }).join('')
+}
+
+function openAdvancedConnections() {
+  showView('view-settings')
+  showSettingsPage('servers')
+  const addresses = $('workflow-settings-servers-local')
+  if (addresses) {
+    addresses.open = true
+    addresses.querySelector('summary')?.focus({ preventScroll: true })
+    addresses.scrollIntoView({ block: 'start' })
+  }
 }
 
 function renderGroupDrawerSessions() {
@@ -1849,6 +1888,10 @@ function editServer(id) {
   const previousToken = serverToken(s)
   if (s.url !== raw || serverToken(s) !== token) {
     delete s.pairing
+    delete s.treeHost
+    delete s.treeOwner
+    delete s.connectedTreeHost
+    delete s.computer
     delete s.relayOwner
     delete s.allowPlainRelay
     delete s.cacheRelayOrigin
@@ -10379,22 +10422,15 @@ function bindUi() {
     else showView('view-activity')
   })
   $('group-drawer-list').addEventListener('click', (e) => {
-    const option = e.target.closest('[data-quick-group]')
+    const option = e.target.closest('[data-quick-host]')
     if (!option) return
-    const group = option.dataset.quickGroup
+    const host = personalComputers().find(h => h.key === option.dataset.quickHost)
     closeGroupDrawer({ restoreFocus: false })
-    if (group !== state.activeGroup) switchGroup(group)
+    if (host) void DshDeviceHub.select(host)
   })
   $('group-drawer-manage').addEventListener('click', () => {
     closeGroupDrawer({ restoreFocus: false })
-    showView('view-settings')
-    showSettingsPage('servers')
-    const addresses = $('workflow-settings-servers-local')
-    if (addresses) {
-      addresses.open = true
-      addresses.querySelector('summary')?.focus({ preventScroll: true })
-      addresses.scrollIntoView({ block: 'start' })
-    }
+    showView('view-devices')
   })
   document.addEventListener('keydown', keepGroupDrawerFocus)
   document.addEventListener('click', (e) => {
@@ -10656,7 +10692,8 @@ function mountWorkflow() {
       // The selected group may still be probing its routes. Only name the connection in use.
       const entry = currentServerEntry()
       if (!entry || !state.token || serverToken(entry) !== state.token) return null
-      return { group: entry.group, addresses: groupServers(entry.group).length,
+      const host = personalComputers().find(h => h.active)
+      return { group: host?.name || entry.group, addresses: host?.entries.length ?? groupServers(entry.group).length,
         automatic: state.autoSelect[entry.group] !== false, changing: entry.group !== state.activeGroup }
     },
     relay: () => { const connection=captureConnection(); return { url:()=>adminApiUrl('/admin/api/relay'),headers:{authorization:'Bearer '+connection.token,...clientIdHeaders()},valid:connection.valid,connected:!!connection.token,setupId:relaySetupFor(connection),pairingHostId:verifiedPairingId() } },
@@ -10712,10 +10749,10 @@ function mountWorkflow() {
 function importPersonalTree(tree) {
   if (!state.server && globalThis.DshWebSession?.handle === state.token) state.treeOrigin = tree.host
   const current = currentServerEntry()
-  if (current) current.connectedTreeHost = tree.host
+  if (current && serverToken(current) === state.token) current.connectedTreeHost = tree.host
   let changed = globalThis.DshAccountTree?.mergeRoutes(state,tree,newServerId)
   for (const entry of state.servers) {
-    const host = tree.hosts.find(h => h.id === entry.pairing?.id)
+    const host = tree.hosts.find(h => h.id === (entry.pairing?.id || entry.treeHost || entry.connectedTreeHost))
     if (host && entry.computer !== host.name && (entry.treeOwner === tree.account || serverToken(entry) === state.token)) {
       entry.computer = host.name
       changed = true
@@ -10730,16 +10767,19 @@ async function selectPersonalHost(host, valid) {
   const connection = captureConnection(), group = state.activeGroup
   const request = selectPersonalHost.request = (selectPersonalHost.request || 0) + 1
   const entries = host.entries.filter(s => state.servers.includes(s))
-  const preferred = entries.find(s => s.id === state.groupActive[s.group])
-  const choices = preferred && state.autoSelect[preferred.group] === false ? [preferred] : entries
-  const checks = await Promise.all(choices.map(async s => {
+  const manual = entries.find(s => state.autoSelect[s.group] === false && s.id === state.groupActive[s.group])
+  const choices = manual ? [manual] : entries.filter(s => state.autoSelect[s.group] !== false)
+  const check = async s => {
     const token=serverToken(s), url=s.url
     try { return { entry:s, ms:await pingServer(url,token,s.pairing), token, url } }
     catch { return null }
-  }))
-  const best = checks.filter(c => Number.isFinite(c?.ms)).sort((a,b) => a.ms-b.ms)[0]
-  if (!best || !valid() || !connection.valid() || group !== state.activeGroup || request !== selectPersonalHost.request ||
-      best.url !== best.entry.url || !state.servers.includes(best.entry) || serverToken(best.entry) !== best.token) return false
+  }
+  const current = () => valid() && connection.valid() && group === state.activeGroup && request === selectPersonalHost.request
+  const available = results => results.filter(c => Number.isFinite(c?.ms)).sort((a,b) => a.ms-b.ms)[0]
+  let best = available(await Promise.all(choices.filter(s => s.pairing?.source !== 'relay').map(check)))
+  if (!best && current()) best = available(await Promise.all(choices.filter(s => s.pairing?.source === 'relay').map(check)))
+  if (!best || !current() || best.url !== best.entry.url || serverToken(best.entry) !== best.token ||
+      !personalComputers().some(h => h.key === host.key && h.entries.includes(best.entry))) return false
   const entry = best.entry
   selectFastestServer.request = (selectFastestServer.request || 0) + 1
   state.selectingServer = false
@@ -10764,7 +10804,7 @@ function mountDeviceHub() {
   window.DshDeviceHub?.mount({
     state, first:renderFirstPair, show:showView, select:selectPersonalHost, importTree:importPersonalTree,
     name:() => phoneModelLabel() || (I18N.lang === 'en' ? 'My phone' : '我的手机'),
-    scope:(host,token) => 'sessionsCacheV2:recent:' + cacheKeyFor('personal',[host,token]),
+    scope:personalHostScope, advanced:openAdvancedConnections,
     forget:key => LS.del(key),
     history:key => {
       const items = cacheRead(key,[])

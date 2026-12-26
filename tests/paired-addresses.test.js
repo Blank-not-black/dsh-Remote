@@ -201,6 +201,38 @@ test('an existing direct connection can learn the new host ID only after proving
   assert.equal(ctx.currentServerEntry().pairing.source, 'saved')
 })
 
+test('only a proven saved route of the current credential gains a host ID, once',async()=>{
+  const {ctx,state,pair}=appFixture()
+  pair(['10.0.0.5'])
+  const existing='http://10.0.0.7:8787'
+  state.servers.push({id:'saved',url:existing,group:'main',token},
+    {id:'old',url:existing,group:'main',token:'old'},
+    {id:'off',url:'http://10.0.0.8:8787',group:'main',token})
+  ctx.DshNetwork.refreshPairedHost=async()=>({id:hostId,port:8787,localName:'pc.local',currentVerified:true,
+    ips:['10.0.0.7','10.0.0.8'],found:[existing]})
+  await ctx.refreshPairedAddresses()
+  ctx.loadServers()
+  assert.equal(state.servers.length,4)
+  const saved=state.servers.find(s=>s.id==='saved')
+  assert.equal(saved.pairing.source,'saved')
+  assert.equal(saved.pairing.id,hostId)
+  assert.ok(!state.servers.find(s=>s.id==='off').pairing)
+  assert.ok(!state.servers.find(s=>s.id==='old').pairing)
+})
+
+test('automatic reconnect can use the same paired computer in another automatic group only',()=>{
+  const {ctx,state,pair}=appFixture()
+  pair(['10.0.0.5'])
+  const saved={token,url:'https://relay',group:'extra',id:'relay',pairing:{id:hostId,source:'relay'}}
+  state.servers.push(saved,{...saved,id:'alt',token:'different'},{...saved,id:'other',pairing:{id:'x'}},
+    {...saved,id:'manual',group:'manual'},{...saved,id:'legacy',pairing:null})
+  state.autoSelect.manual=false
+  assert.equal(ctx.serverCandidates().length,1)
+  assert.deepEqual([...ctx.serverCandidates(true)].map(s=>s.id),[state.servers[0].id,'relay'])
+  state.autoSelect.main=false
+  assert.equal(ctx.serverCandidates(true).length,1)
+})
+
 test('refresh persists additions, respects manual mode, and discards stale responses after a change or deletion', async () => {
   const { ctx, state, picks, pair } = appFixture()
   assert.ok(pair(['10.0.0.5', '10.0.0.6']))
