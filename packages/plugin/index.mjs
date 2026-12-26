@@ -1314,6 +1314,14 @@ function directSettingsOwner(req) {
   return (peer === '127.0.0.1' || peer === '::1') &&
     !['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-real-ip'].some(k => k in req.headers)
 }
+function localSettingsRequest(req) {
+  if (!directSettingsOwner(req) || req.headers.via || req.headers['x-forwarded-proto']) return false
+  const { host, origin } = req.headers
+  if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host || '')) return false
+  if (req.headers['sec-fetch-site'] === 'cross-site') return false
+  return !origin || origin === (req.socket.encrypted ? 'https://' : 'http://') + host ||
+    /^dsh-app:\/\/[a-z0-9.-]+$/i.test(origin)
+}
 async function servePhoneSettings(req, res, ctx, peer) {
   res.setHeader('cache-control', 'no-store')
   res.setHeader('referrer-policy', 'no-referrer')
@@ -1328,6 +1336,8 @@ async function servePhoneSettings(req, res, ctx, peer) {
   }
   try {
     const value = JSON.parse(await readBody(req, 3 * 1024 * 1024))
+    if (['ownerTree', 'accessLog', 'noteAccess', 'kickAccess'].includes(value?.action) && !localSettingsRequest(req))
+      return sendJson(res, 403, { ok: false, code: 'FORBIDDEN' })
     return sendJson(res, 200, { ok: true, ...await phoneSettings(value, { local: directSettingsOwner(req) }) })
   } catch (error) {
     if (error.status === 413) res.setHeader('connection', 'close')
@@ -1348,9 +1358,10 @@ async function serveLocalPackages(req, res, ctx, peer, skins = false) {
     if (!remoteCommandAuthorized(req)) return denied()
   } else {
     const host = req.headers.host
-    if (client !== 'admin' || !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host) ||
+    const fromSettings = !skins && client === 'settings' && localSettingsRequest(req)
+    if (!fromSettings && (client !== 'admin' || !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host) ||
         req.headers.origin !== (req.socket.encrypted ? 'https://' : 'http://') + host ||
-        (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) return denied()
+        (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin'))) return denied()
     if (typeof ctx.connection?.authorizeIndex === 'function') {
       if (!ctx.connection.authorizeIndex(req, res)) return
     } else if (peer?.principal?.kind !== 'owner') return denied()

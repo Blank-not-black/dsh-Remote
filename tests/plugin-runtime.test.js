@@ -150,6 +150,8 @@ test('插件运行时：真实挂载 /remote 并执行管理与命令链路', as
   assert.equal((await fetch(settingsEndpoint)).status, 405)
   assert.equal((await settings({})).status, 403)
   assert.equal((await settings(settingsHeaders)).status, 503)
+  const ownerRequest = { action: 'ownerTree', operation: 'sync' }
+  assert.equal((await settings(settingsHeaders, ownerRequest)).status, 503)
   const launchHeaders = { 'x-dsh-remote-client': 'entry' }
   assert.equal((await fetch(launchEndpoint)).status, 405)
   assert.equal((await fetch(launchEndpoint, { method: 'POST' })).status, 403)
@@ -161,6 +163,9 @@ test('插件运行时：真实挂载 /remote 并执行管理与命令链路', as
   ctx.connection.authenticatedUrl = input => { const url = new URL(input); url.searchParams.set('token', 'fixture-launch'); return url.href }
   assert.equal((await fetch(launchEndpoint, { method: 'POST', headers: launchHeaders })).status, 401)
   assert.equal((await settings(settingsHeaders)).status, 401)
+  for (const extra of [{ 'x-forwarded-for': '127.0.0.1' }, { origin: 'https://other.invalid' }, { via: 'proxy' }]) {
+    assert.equal((await settings({ ...settingsHeaders, cookie: 'browser-fixture', ...extra }, ownerRequest)).status, 403)
+  }
   const ownerHeaders = { ...settingsHeaders, cookie: 'browser-fixture' }
   assert.equal((await settings({ ...ownerHeaders, 'x-forwarded-for': '127.0.0.1' }, { action: 'copyAccess', dedicated: false, confirm: true })).status, 403)
   assert.equal((await settings({ ...ownerHeaders, 'sec-fetch-site': 'cross-site' }, { action: 'relayDevices' })).status, 403)

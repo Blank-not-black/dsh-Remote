@@ -35,6 +35,52 @@ test('manual order uses local owner only and returns just the confirmed session 
   await assert.rejects(service(input), {status: 403})
   assert.deepEqual(await service(input, {local: true}), {sessions: [{sessionId: 'a',workspaceId: 'w'}]})
 })
+test('native owner controls are local, scoped and omit wallet, host secrets and replication packets', async () => {
+  const { createPhoneSettings } = await import('../packages/plugin/phone-settings.mjs')
+  const calls = []
+  const sample = { configured: true, account: 'user', host: 'one', cloud: true,
+    blob: 'private', wallet: 'private', devices: [{ id: 'device', name: 'phone', pub: 'private' }],
+    hosts: [{ id: 'one', name: 'studio', urls: [], token: 'private' }],
+    billing: { known: true, available: 2, hosts: [{ id: 'one', capacity: 3, key: 'private' }], orders: [] } }
+  const service = createPhoneSettings({ proxyGateway: async (url, method, body) => {
+    assert.equal(url, '/admin/api/tree')
+    assert.equal(method, 'POST')
+    const q = JSON.parse(body)
+    calls.push(q)
+    return { status: 200, json: q.action === 'invite' ? { code: '123456789098', secret: 'private' } : sample }
+  } })
+  const call = (operation, args = {}, local = true) => service({ action: 'ownerTree', operation, ...args }, { local })
+  for (const op of ['sync', 'invite', 'backup', 'buy', 'cloud', 'revoke'])
+    await assert.rejects(call(op, { confirm: true }, false), { status: 403 })
+  for (const op of ['signed', 'challenge', 'claim', 'toString', 'unknown'])
+    await assert.rejects(call(op), { code: 'INVALID_ACTION' })
+  await assert.rejects(call('invite'), { code: 'CONFIRM_REQUIRED' })
+  await assert.rejects(call('buy', { confirm: true, need: 1, targets: [{ id: 'one', count: 4 }] }), { code: 'INVALID_TARGET' })
+  assert.equal(calls.length, 0)
+  const state = await call('sync', { blobs: ['private'] })
+  assert.equal(state.tree.devices[0].name, 'phone')
+  assert.doesNotMatch(JSON.stringify(state), /private/)
+  assert.deepEqual(calls[0], { action: 'sync' })
+  assert.deepEqual(await call('invite', { confirm: true }), { result: '123456789098' })
+  await call('buy', { confirm: true, need: 1, targets: [{ id: 'one', count: 3, extra: 1 }] })
+  assert.deepEqual(calls.at(-1), { action: 'buy', targets: [{ id: 'one', count: 3 }], need: 1 })
+  sample.billing.waiting = { url: 'https://ifdian.net.invalid/order/create?bad' }
+  await assert.rejects(call('sync'), { code: 'INVALID_TREE' })
+})
+
+test('full access records are explicit, local and protect the admin connection', async () => {
+  const { createPhoneSettings } = await import('../packages/plugin/phone-settings.mjs')
+  const service = createPhoneSettings({ proxyGateway: async path => {
+    assert.equal(path, '/admin/api/state')
+    return { status: 200, json: state }
+  } })
+  await assert.rejects(service({ action: 'accessLog' }), { code: 'FORBIDDEN' })
+  const { entries } = await service({ action: 'accessLog' }, { local: true })
+  assert.equal(entries.length, state.devices.length)
+  assert.doesNotMatch(JSON.stringify(entries), /test-device-token|test-gateway-token/)
+  await assert.rejects(service({ action: 'kickAccess', id: 'admin', confirm: true }, { local: true }), { code: 'FORBIDDEN' })
+  await assert.rejects(service({ action: 'kickAccess', id: 'phone' }, { local: true }), { code: 'CONFIRM_REQUIRED' })
+})
 async function settings() {
   const { createPhoneSettings } = await import('../packages/plugin/phone-settings.mjs')
   const source = structuredClone(state), calls = []

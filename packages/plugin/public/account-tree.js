@@ -142,7 +142,7 @@
   }
   const errors={
     OWNER_REQUIRED:'此设备尚未获本人授权，普通连接只访问当前电脑。',WRONG_CODE:'验证码错误、已过期或已使用，请在电脑上重新生成。',
-    TREE_NOT_READY:'请先在这台电脑的本地管理页创建或加入设备树。',SECURE_CONTEXT:'请通过 App、HTTPS 或 localhost 打开设备树。',
+    TREE_NOT_READY:'请在电脑的 DSH「设置 → 手机连接 → 我的设备」创建或加入设备树。',SECURE_CONTEXT:'请通过 App、HTTPS 或 localhost 打开设备树。',
     DEVICE_REVOKED:'此控制设备已被撤销。',LOCAL_MANAGEMENT_REQUIRED:'请在电脑本机的管理页办理。',
     OLD_PLAN:'当前主机已有原套餐，请从原申请续费。',QUOTE_CHANGED:'可用期数有变，刷新后请重新确认。',SALES_CLOSED:'已停止新办理与激活。',
     TARGET_OFFLINE_ONLY:'目标电脑已关闭云同步，请先在该机启用云同步。',PURCHASE_PENDING:'上次办理还未结束，请先核单。',PILOT_FULL:'名额已满，请勿购买。',TERM_LIMIT:'单机最多同时保留 3 期。',
@@ -223,7 +223,7 @@
           button(actions,'粘贴加入回执',()=>modal('完成加入','回执与本机请求一一对应，10 分钟内有效。',response=>perform({action:'accept',response}),{fields:[['加密回执','dta1.…']]}))
         }else{
           muted(panel,'临时连接只能访问此电脑。自己的设备经本机确认后会自动导入其他主机。')
-          button(panel,'这是我的设备',()=>modal('授权此设备','在电脑的本地管理页打开「云中转 → 我的设备 → 授权手机或浏览器」，输入一次性验证码。',(code,name)=>perform({action:'claim',code,name}),{fields:[['12 位验证码','','password'],['设备名称','例如 我的手机']],ok:'授权并同步'}))
+          button(panel,'这是我的设备',()=>modal('授权此设备','在电脑上打开 DSH「设置 → 手机连接 → 我的设备」。首次使用请先创建或加入设备树，再点「授权手机或浏览器」。将 5 分钟内有效的 12 位授权码填在下方。独立网关用户可从「连接网络 → 我的设备」进入。',(code,name)=>perform({action:'claim',code,name}),{fields:[['12 位验证码','','password'],['设备名称','例如 我的手机']],ok:'授权并同步'}))
         }
         return
       }

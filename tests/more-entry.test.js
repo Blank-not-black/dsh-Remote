@@ -48,6 +48,36 @@ test('current Desktop has a native settings section and More reuses it without o
   f.dispose()
   assert.equal(f.slots.size, 0)
 })
+test('local DSH settings expose authorization before any relay purchase and never launch the gateway console', () => {
+  const f = fixture({ settings: true, desktop: true })
+  let view = { page: 'home', excluded: [], form: {}, data: {
+    running: true, upstream: true, ips: [], keys: [], devices: [], local: false,
+  } }
+  f.React.useRef = current => ({ current })
+  f.React.useState = () => [view, next => { view = next }]
+  f.React.useEffect = () => {}
+  const pane = () => f.render('settings.section')
+  const buttons = node => node?.tag === 'button' ? [node] : (node?.children || []).flat(Infinity).flatMap(buttons)
+  const click = label => buttons(pane()).find(b => text(b).includes(label)).props.onClick()
+  assert.doesNotMatch(text(pane()), /我的设备/)
+  view.data.local = true
+  click('我的设备')
+  assert.equal(view.page, 'owner')
+  view.tree = { configured: false }
+  assert.match(text(pane()), /创建我的设备树.*仅在本地创建.*加入已有设备树/)
+  view.tree = { configured: true, account: 'a', host: 'h', hosts: [{id: 'h', name: 'Desk', urls: []}], devices: [],
+    billing: { known: true, available: 0, hosts: [{id: 'h', capacity: 3}], orders: [] } }
+  assert.match(text(pane()), /授权手机或浏览器.*添加电脑/)
+  click('＋'); click('＋'); click('＋')
+  assert.equal(buttons(pane()).find(b => text(b).includes('＋')).props.disabled, true)
+  assert.match(text(pane()), /26\.64/)
+  view.secret = { type: 'invite', text: '123456789012' }
+  assert.match(text(pane()), /123456789012/)
+  click('隐藏')
+  assert.doesNotMatch(text(pane()), /123456789012/)
+  assert.equal(f.opened.length, 0)
+  assert.equal(f.calls.length, 0)
+})
 test('desktop phone settings keep uncommon actions one level down and diagnostics only prepare a draft', () => {
   const f = fixture({ settings: true, desktop: true })
   // Supply the outcome of polling directly. Only exercise the synchronous
