@@ -11225,7 +11225,12 @@ function createFileInbox({ root, resolveSource, validAuth, now = Date.now, maxFi
 const inboxAuthHash = token => crypto.createHash('sha256').update(String(token || '')).digest('hex')
 const fileInbox = createFileInbox({
   root: path.join(os.homedir(), '.dsh-remote', 'file-inbox'),
-  validAuth: hash => (deviceKeyState.enabled ? deviceKeyState.keys.filter(deviceKeyLive).map(d => d.token) : [TOKEN]).some(token => inboxAuthHash(token) === hash),
+  validAuth: hash => {
+    // Match live request identities on this host. Never authorize a pending or revoked pairing.
+    const legacy = deviceKeyState.enabled ? deviceKeyState.keys.filter(deviceKeyLive).map(d => d.token) : [TOKEN]
+    const matches = token => inboxAuthHash(token) === hash
+    return legacy.some(matches) || accountTree.addressKeys().some(matches)
+  },
   resolveSource: async (input, workspaceRoot) => {
     if (!path.isAbsolute(input) || !path.isAbsolute(workspaceRoot)) throw Object.assign(Error('absolute-local-path-required'), { status: 400 })
     const resolved = await fsResolve(input)

@@ -326,4 +326,21 @@ test('live gateway: LAN QR rejects credentials and forwarded requests, only admi
   const tree=await signed(i=>pc.api(i,granted.token,false),key,{action:'sync'})
   assert.equal(tree.devices[0].role,'manager')
   assert.equal(tree.cloud,false)
+
+  // The inbox independently checks live receiver identities, including after revocation.
+  const inbox = async (auth, body) => fetch(pc.base+'/api/file-inbox', {
+    method:body?'POST':'GET',
+    headers:{authorization:'Bearer '+auth,'content-type':'application/json','x-dsh-remote-inbox-key':'1'.repeat(64)},
+    body:body ? JSON.stringify(body) : undefined
+  })
+  const registration=await inbox(granted.token,{action:'register-device',name:'Personal phone'})
+  assert.equal(registration.status,200)
+  const receiver=await registration.json()
+  const devices=async()=> (await pc.api(null,token,true,'/admin/api/file-inbox')).devices
+  assert.deepEqual((await devices()).map(row=>row.id),[receiver.id])
+  assert.equal((await inbox(granted.token)).status,200)
+  assert.equal((await inbox(token)).status,403,'same inbox key under a different identity cannot read the receiver')
+  await pc.api({action:'revoke',id:granted.device})
+  assert.equal((await inbox(granted.token)).status,401)
+  assert.deepEqual(await devices(),[])
 })
