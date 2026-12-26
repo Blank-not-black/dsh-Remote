@@ -2,6 +2,96 @@
 const { test } = require('node:test'), assert = require('node:assert/strict')
 const { createSelection } = require('../public/session-deck.js')
 const row = (kind, id = kind) => ({ kind, key: kind + ':' + id })
+function reviewFixture(lang = 'zh', options = {}) {
+  const fs = require('node:fs'), vm = require('node:vm'), path = require('node:path')
+  const ctx = vm.createContext({ window: { I18N: { lang }, ...options }, URL })
+  for (const file of ['approval-records.js', 'session-deck.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../public', file), 'utf8'), ctx)
+  return ctx.window.DshSessionDeck
+}
+test('定位审批只选中精确 ID 并滚动，不触发操作或跳到同名问题', () => {
+  const scrolled = []
+  const node = (dataset = {}) => ({
+    dataset, classList: { contains: () => false }, style: { removeProperty() {} },
+    prepend() {}, append() {}, replaceChildren() {}, addEventListener() {}, setAttribute() {},
+    contains: () => false, querySelectorAll: () => [], toggleAttribute(name, value) { this[name] = value },
+    scrollIntoView() { scrolled.push(dataset.sessionApproval) }, click() { assert.fail('must not approve') },
+  })
+  const stage = node(), wrapper = node(), list = node()
+  const target = 'id"[]'
+  const cards = [node({sessionApproval:'id'}), node({sessionQuestion:target}), node({sessionApproval:target})]
+  wrapper.querySelector = () => stage
+  list.querySelectorAll = () => cards
+  const document = { createElement: () => node(), getElementById: id => ({ 'session-deck': wrapper, 'session-pending': list })[id] }
+  const deck = reviewFixture('zh', {document, MutationObserver: class { observe() {} }})
+  const context = { inChat:true, sessionId:'x' }
+  deck.mount({context: () => context})
+  assert.equal(deck.focusApproval(target), true)
+  assert.equal(cards[2]['data-deck-active'], true)
+  assert.equal(deck.focusApproval('id"'), false)
+  assert.equal(cards[2]['data-deck-active'], true)
+  context.inChat = false
+  assert.equal(deck.focusApproval('id'), false)
+  assert.deepEqual(scrolled, [target])
+})
+test('命令去重保留工作目录、升权范围、原因和可展开的完整原请求', () => {
+  const deck = reviewFixture(), command = 'node --test --test-isolation=none title.test.cjs'
+  const justification = '需要执行 ' + command + '，以便测试。'
+  const item = { toolName: 'pwsh', reason: 'escalate sandbox to workspace-write: ' + justification,
+    arguments: JSON.stringify({ command, workdir: 'D:\\work', justification }), callId: 'fixture' }
+  const original = JSON.stringify(item)
+  const [visible, details] = deck.approvalHtml(item).split('<details')
+  assert.equal(visible.split(command).length, 2)
+  for (const value of ['以便测试。', '工作目录: D:\\work', '工作区写入']) assert.ok(visible.includes(value))
+  for (const value of [item.reason, 'callId: fixture', 'justification']) assert.ok(details.includes(value))
+  assert.equal(original, JSON.stringify(item))
+  const warning = '该操作会删除文件，' + command
+  assert.ok(deck.approvalHtml({ ...item, reason: warning }).split('<details')[0].includes(warning))
+  const long = command.repeat(50)
+  const longView = deck.approvalHtml({ ...item, reason: '需要执行 ' + long + '，以便保留最终目的。', arguments: { command: long } })
+  assert.match(longView.split('<details')[0], /以便保留最终目的。/)
+  assert.equal(deck.focusApproval('fixture'), false)
+})
+test('编辑卡显示替换片段和全部替换标记，长写入有界且保留原文', () => {
+  const deck = reviewFixture()
+  const unchanged = 'common line\n'.repeat(50)
+  const item = { toolName: 'edit', arguments: { file_path: 'src/<x>.js', old_string: unchanged + 'const x = "<a>"\ntail', new_string: unchanged + 'const x = "<b>"\ntail', replace_all: true } }
+  const [visible, details] = deck.approvalHtml(item).split('<details')
+  assert.match(visible, /路径: src\/&lt;x&gt;.js/)
+  assert.match(visible, /拟替换全部匹配项.*deck-diff-remove">- const x = &quot;&lt;a&gt;&quot;.*deck-diff-add">\+ const x = &quot;&lt;b&gt;&quot;/)
+  assert.doesNotMatch(visible, /common line|tail|<x>|<a>|<b>/)
+  assert.match(details, /old_string.*common line/)
+  const addition = deck.approvalHtml({toolName:'edit',arguments:{path:'a',old_string:'',new_string:'<img>'}}).split('<details')[0]
+  assert.match(addition, /\+ &lt;img&gt;/)
+  assert.doesNotMatch(addition, /deck-diff-remove|<img>/)
+  const inserted = deck.approvalHtml({toolName:'edit',arguments:{path:'a',old_string:'unchanged',new_string:'inserted\nunchanged'}}).split('<details')[0]
+  assert.match(inserted, /\+ inserted/)
+  assert.doesNotMatch(inserted, /unchanged|deck-diff-remove/)
+  const long = 'a'.repeat(5000)
+  const inline = deck.approvalHtml({toolName:'edit',arguments:{path:'a',old_string:long+'before',new_string:long+'after'}}).split('<details')[0]
+  assert.match(inline, /before.*after/)
+  const content = '<script>\n' + 'long'.repeat(4000) + '末尾'
+  const [write, full] = deck.approvalHtml({toolName:'write', arguments:{file_path:'report.md',content}}).split('<details')
+  assert.match(write, /report.md.*拟写入内容.*&lt;script&gt;/)
+  assert.doesNotMatch(write, /<script>|末尾/)
+  assert.match(full, /末尾/)
+})
+test('删除目标有明确警示，网络预览只给出方法和主机，缺失信息不猜测', () => {
+  const deck = reviewFixture()
+  const remove = deck.approvalHtml({toolName:'delete_file',arguments:{path:'tmp/<bad>'}})
+  assert.match(remove, /deck-review-head is-danger/)
+  assert.match(remove, /删除目标: tmp\/&lt;bad&gt;/)
+  assert.doesNotMatch(remove, /<bad>/)
+  assert.match(deck.approvalHtml({toolName:'pwsh',arguments:{command:'Remove-Item old'}}), /is-danger/)
+  assert.doesNotMatch(deck.approvalHtml({toolName:'bash',arguments:{command:'echo rm old'}}), /is-danger/)
+  const url = 'https://joe:secret@example.test:8443/private?key=abcd'
+  const [network, full] = deck.approvalHtml({toolName:'http_request',reason:'发送报告至 ' + url,arguments:{url,method:'POST'}}).split('<details')
+  assert.match(network, /域名: example.test:8443.*方法: POST/)
+  assert.doesNotMatch(network, /secret|private|abcd|joe/)
+  assert.match(full, /private\?key=abcd/)
+  const en = reviewFixture('en')
+  assert.match(en.approvalHtml({toolName:'fetch',arguments:{url:'https://example.test'}}), /Method: Unspecified/)
+  assert.match(en.approvalHtml({toolName:'fetch',arguments:{url:'bad',method:'DELETE'}}), /is-danger[\s\S]*Unknown, check full request/)
+})
 test('a new conversation surfaces consent before context; later notifications preserve the selected card', () => {
   const c = createSelection(), goal = row('goal'), tasks = row('todos'), file = row('file', 'a'), approval = row('approval', 'b')
   assert.equal(c.sync([goal, tasks, file], 's1'), 2)

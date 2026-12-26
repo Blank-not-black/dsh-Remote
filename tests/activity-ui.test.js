@@ -2,6 +2,38 @@
 const {test}=require('node:test'),assert=require('node:assert/strict')
 const activity=require('../public/activity.js')
 const row=(seq,type,data)=>({seq,event:{type,data}})
+test('连续系统提示按回合合并，展开保留完整原文，审批、提问和用户消息仍独立', () => {
+  const reminder = (seq, turn = 1) => row(seq, 'user/message', { turn, message: {
+    source: { kind: 'plugin' }, content: [{ type: 'text', text: ' <system-reminder><img>' + 'a'.repeat(5000) + '尾部-' + seq + '</system-reminder>' }],
+  } })
+  const mixed = reminder(8, 2)
+  mixed.event.data.message.source.kind = 'user'
+  mixed.event.data.message.content.push({ type: 'text', text: '需要保留的指示' })
+  const entries = [reminder(1), reminder(2), row(3, 'approval/asked', { id: 'a' }), reminder(4),
+    row(5, 'question/asked', {}), reminder(6), reminder(7, 2), mixed, reminder(9, 2),
+    row(10, 'turn/end', { turn: 2 }), reminder(11, 2)]
+  const before = JSON.stringify(entries)
+  const grouped = activity.group(entries)
+  assert.deepEqual(grouped.map(entry => entry.seq), [1,3,4,5,6,7,8,9,10,11])
+  for (const item of [entries[2], entries[4], mixed, entries[9]]) assert.ok(grouped.includes(item))
+  const html = activity.remindersHtml(grouped[0].view.reminders)
+  assert.match(html, /系统提示 · 2 条/)
+  assert.doesNotMatch(html, /尾部|<details[^>]* open/)
+  const key = /data-activity-lazy="([^"]+)"/.exec(html)[1]
+  assert.match(activity.remindersHtml(activity.group(entries.slice(0, 1))[0].view.reminders), /data-activity-key="reminders:1"/)
+  activity.remindersHtml(grouped[0].view.reminders)
+  const body = activity.renderLazy(key)
+  assert.match(body, /&lt;img&gt;.*尾部-1.*尾部-2/)
+  assert.doesNotMatch(body, /<img>|尾部-4/)
+  assert.equal(JSON.stringify(entries), before)
+})
+test('系统提示保留所有标记块，过滤非用户的其他内部消息，不增加工具调用计数', () => {
+  const data = { turn: 1, source: { kind: 'plugin' }, content: ['<system-reminder>一', '内部', '<system-reminder>二'].map(text => ({ type: 'text', text })) }
+  const grouped = activity.group([row(1,'turn/start',{turn:1}),row(2,'tool/call',{turn:1, name:'read'}),row(3,'user/message',data),
+    row(4,'turn/end',{turn:1,reason:{kind:'completed'}})])
+  assert.deepEqual(grouped.find(entry => entry.view?.reminders).view.reminders.texts, ['<system-reminder>一','<system-reminder>二'])
+  assert.equal(grouped.find(entry => entry.view?.activityTurn).view.activityTurn.calls, 1)
+})
 test('only the Host-selected failure gets a continuation action and it submits once', async () => {
   const failed = seq => row(seq, 'turn/end', { reason: { kind: 'error', error: { code: 'TIMEOUT', message: 'Timeout' } } })
   const entries = [failed(4), failed(8)]

@@ -37,6 +37,88 @@
     const view = taskView(items), status = value => ({ completed: text('已完成', 'Done'), in_progress: text('进行中', 'In progress'), pending: text('待开始', 'Pending') })[value] || value
     return `<div class="deck-context-head"><strong>${view.done}/${view.total} ${text('已完成', 'done')}</strong></div><div class="deck-summary-text">${view.current ? esc((view.current.status === 'in_progress' ? text('正在：', 'Now: ') : text('下一步：', 'Next: ')) + (view.current.content || text('未命名任务', 'Untitled task'))) : text('全部任务已完成', 'All tasks completed')}</div><details class="deck-more" data-deck-details="tasks"><summary>${text('全部任务', 'All tasks')}</summary><div class="deck-full-content">${items.map(item => `<p><span class="deck-task-state">${esc(status(item.status))}</span>${esc(item.content || '')}</p>`).join('')}</div></details>`
   }
+  const firstString = (...values) => values.find(value => typeof value === 'string' && value.trim()) || ''
+  const bounded = (value, limit) => value.length > limit ? value.slice(0, limit) + text('…（见完整请求）', '… (see full request)') : value
+  function previewLines(value) {
+    const lines = value.slice(0, 480).split(/\r?\n/, 5)
+    if (lines.length > 4 || value.length > 480) return lines.slice(0, 4).concat(text('…（见完整请求）', '… (see full request)'))
+    return lines
+  }
+  function changePreview(before, after) {
+    if (before === after) return esc(text('替换前后内容相同', 'Identical replacement text'))
+    // These are proposed fragments, not a file diff. Only trim complete common lines.
+    let change = 0
+    while (change < before.length && before[change] === after[change]) change++
+    const start = change ? before.lastIndexOf('\n', change - 1) + 1 : 0
+    let end = 0, common = 0
+    while (common < Math.min(before.length, after.length) - start && before.at(-1 - common) === after.at(-1 - common)) {
+      if (before.at(-1 - common) === '\n') end = common
+      common++
+    }
+    if ([before, after].every(value => value.length === common || value.at(-1 - common) === '\n')) end = common
+    const offset = change - start > 240 ? change - 80 : start
+    const rows = (source, kind, sign) => {
+      const fragment = source.slice(offset, source.length - end)
+      if (!fragment) return ''
+      const excerpt = (offset > start ? '…' : '') + fragment.replace(/\r?\n$/, end ? '' : '↵')
+      return previewLines(excerpt).map(line => `<span class="deck-diff-${kind}">${sign} ${esc(line)}</span>`).join('')
+    }
+    return rows(before, 'remove', '-') + rows(after, 'add', '+')
+  }
+  function conciseReason(value, repeated) {
+    const reason = value.replace(/\s+/g, ' ').trim()
+    const literal = repeated.replace(/\s+/g, ' ').trim()
+    if (!literal || !reason.includes(literal)) return reason
+    const index = reason.indexOf(literal)
+    const prefix = reason.slice(0, index).trim()
+    const suffix = reason.slice(index + literal.length)
+    // Suppress a repeated invocation only. Never discard warnings or other surrounding prose.
+    if (!/^(?:(?:需要|申请|请求|请|允许)?(?:执行|运行)?(?:以下)?(?:命令|指令)?|(?:need to )?(?:run|execute|command)?)\s*[:：]?\s*[`"']?$/i.test(prefix)) return reason
+    if (suffix && !/^[`"'。，,：:；;.!！\s]/.test(suffix)) return reason
+    return suffix.replace(/^[`"'。，,：:；;.!！\s]+/, '')
+  }
+  function approvalPreview(item, workspace) {
+    let args = item.arguments
+    if (typeof args === 'string' && args.trim().startsWith('{')) {
+      try { args = JSON.parse(args) } catch {}
+    }
+    const tool = String(item.toolName || '').toLowerCase().replace(/[_.-]/g, '')
+    const command = firstString(args?.command, args?.cmd, args?.script)
+    const path = firstString(args?.file_path, args?.filePath, args?.path, args?.filename, args?.file, args?.target)
+    const url = firstString(args?.url, args?.uri)
+    const method = firstString(args?.method, args?.http_method, args?.httpMethod)
+    let danger = /^(?:delete|remove|unlink|rm|rmdir|fsdelete|fsremove)(?:file|directory|dir|path)?$/.test(tool)
+    let html = '', repeated = '', networkHost = ''
+    const line = (key, value, limit = 1024) => `<span>${esc(key)}: ${esc(bounded(value, limit))}</span>`
+    if (command) {
+      const cwd = firstString(args.cwd, args.workdir, args.workDir, args.working_directory, args.workingDirectory)
+      danger ||= /^\s*(?:rm|rmdir|del|erase|unlink|remove-item)\s/i.test(command)
+      repeated = command
+      html = line(text('命令', 'Command'), command, 2400)
+      if (cwd) html += line(text('工作目录', 'Working directory'), cwd)
+      else if (workspace) html += line(text('会话目录', 'Session directory'), String(workspace))
+    } else if (url || args?.domain || args?.host) {
+      let host = ''
+      try { host = new URL(url || 'https://' + firstString(args.domain, args.host)).host } catch {}
+      danger ||= method.toUpperCase() === 'DELETE'
+      repeated = url
+      networkHost = host || text('目标地址', 'request URL')
+      html = line(text('域名', 'Host'), host || text('无法解析，请核对完整请求', 'Unknown, check full request'))
+        + line(text('方法', 'Method'), method || text('未提供', 'Unspecified'), 32)
+    } else if (path) {
+      repeated = path
+      html = line(danger ? text('删除目标', 'Delete target') : text('路径', 'Path'), path)
+      const before = args.old_string ?? args.oldString, after = args.new_string ?? args.newString
+      const content = args.content ?? args.text
+      if (!danger && typeof before === 'string' && typeof after === 'string') {
+        html += `<span class="deck-preview-label">${args.replace_all === true || args.replaceAll === true ? text('拟替换全部匹配项', 'Proposed replacement of all matches') : text('拟议修改', 'Proposed edit')}</span>` + changePreview(before, after)
+      } else if (!danger && typeof content === 'string') {
+        html += `<span class="deck-preview-label">${text('拟写入内容', 'Proposed content')}</span><span>${esc(content ? previewLines(content).join('\n') : text('空内容', 'Empty content'))}</span>`
+      }
+    } else if (typeof args === 'string') html = esc(bounded(args, 1024))
+    else if (item.callId && args == null) html = text('未获取到工具参数，请在主机核对后再允许', 'Tool arguments unavailable. Check the host before allowing.')
+    return { html, danger, repeated, networkHost, justification: firstString(args?.justification) }
+  }
   function approvalHtml(item, fullDetail, context = {}) {
     // Use only the URL authority. Tunnel routes, query strings and credentials stay private.
     let address = ''
@@ -45,29 +127,28 @@
     const project = String(context.workspace || '').split(/[\\/]/).filter(Boolean).pop()
     const source = [host, project, context.session].filter(Boolean).join(' / ')
     const action = ({ overview: 'data-overview-approve', desktop: 'data-ds-overview-approve', pending: 'data-approve' })[context.placement] || 'data-session-approve'
-    const info = root.DshApprovalRecords?.summary(item) || { kind: 'request', text: item.reason || '' }
-    const reason = info.kind === 'auto' && root.I18N?.lang !== 'en' ? root.DshApprovalRecords?.chineseReference(info.text) || info.text : info.text
+    const preview = approvalPreview(item, context.workspace)
+    const info = root.DshApprovalRecords?.summary(item, Infinity) || { kind: 'request', text: firstString(item.reason) }
+    let purpose = conciseReason(info.text, preview.repeated) || conciseReason(preview.justification, preview.repeated)
+    if (preview.networkHost && preview.repeated) purpose = purpose.replaceAll(preview.repeated, () => preview.networkHost)
+    purpose = bounded(purpose, 600)
+    const reason = info.kind === 'auto' && root.I18N?.lang !== 'en' ? root.DshApprovalRecords?.chineseReference(purpose) || purpose : purpose
     const permission = info.target ? ({ 'danger-full-access': text('完整访问', 'Full access'), 'workspace-write': text('工作区写入', 'Workspace write'), 'read-only': text('只读', 'Read only') })[info.target] || info.target : ''
     const badge = info.kind === 'auto' ? text('审查未通过', 'Review denied') : info.kind === 'escalation' ? text('申请：', 'Request: ') + permission : ''
-    let args = item.arguments
-    if (typeof args === 'string' && args.trim().startsWith('{')) {
-      try { args = JSON.parse(args) } catch {}
-    }
-    let preview = ''
-    if (args && typeof args === 'object') {
-      for (const key of ['command', 'cmd', 'script', 'path', 'file_path', 'url']) if (typeof args[key] === 'string' && args[key]) { preview = (['command', 'cmd', 'script'].includes(key) ? text('命令', 'Command') : key === 'url' ? text('地址', 'URL') : text('路径', 'Path')) + ': ' + args[key]; break }
-    } else if (typeof args === 'string') preview = args
-    if (item.callId && args == null) preview = text('未获取到工具参数，请在主机核对后再允许', 'Tool arguments unavailable. Check the host before allowing.')
     const scope = badge || text('仅本次调用', 'This call only')
+    if (!fullDetail) fullDetail = [item.reason, typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments, null, 2), item.callId && 'callId: ' + item.callId].filter(Boolean).join('\n')
     const full = [text('主机 ', 'Host ') + host, context.workspace, context.session, text('工具 ', 'Tool ') + (item.toolName || ''), fullDetail].filter(Boolean).join('\n')
-    return `<div class="deck-review-head">
-      <strong>${esc(item.toolName || text('工具调用', 'Tool call'))}</strong>
+    const reasonLine = reason || (!info.text && !preview.justification ? text('主机未提供申请原因', 'The host provided no reason') : '')
+    return `<div class="deck-review-head${preview.danger ? ' is-danger' : ''}">
+      <strong>${preview.danger ? text('删除 · ', 'Delete · ') : ''}${esc(item.toolName || text('工具调用', 'Tool call'))}</strong>
       <span class="deck-review-badge">${esc(scope)}</span>
     </div>
-    <div class="deck-source">${esc(source)}</div>
-    <p class="deck-review-reason">${esc(reason || text('主机未提供申请原因', 'The host provided no reason'))}</p>
-    ${preview ? `<div class="deck-argument-preview">${esc(preview)}</div>` : ''}
-    ${root.DshApprovalSummary?.html(item) || ''}
+    <div class="deck-review-content">
+      <div class="deck-source">${esc(source)}</div>
+      ${reasonLine ? `<p class="deck-review-reason">${esc(reasonLine)}</p>` : ''}
+      ${preview.html ? `<div class="deck-argument-preview" dir="ltr">${preview.html}</div>` : ''}
+      ${root.DshApprovalSummary?.html(item) || ''}
+    </div>
     <div class="deck-review-footer">
       <button type="button" class="deck-decision primary" ${action}="1">${text('允许一次', 'Allow once')}</button>
       <button type="button" class="deck-decision" ${action}="0">${text('拒绝', 'Reject')}</button>
@@ -150,6 +231,20 @@
       notice.textContent = Object.entries(counts).filter(([kind]) => priority[kind] < 3).map(([kind, n]) => names[kind] + ' ' + n).join('，')
     }
     function select(index) { cancelGesture(); selection.select(index); paint() }
+    function focusApproval(id) {
+      if (destroyed || typeof id !== 'string' || !id.trim()) return false
+      const context = config.context()
+      if (!context.inChat || !context.sessionId) return false
+      // Notification navigation can run before the pending-list mutation observer.
+      const rows = collect()
+      const index = rows.findIndex(row => row.kind === 'approval' && row.el.dataset.sessionApproval === id)
+      if (index < 0) return false
+      refresh()
+      folded = false
+      select(index)
+      rows[index].el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+      return true
+    }
     function move(delta) { folded = false; select(selection.index + delta) }
     function cancelGesture() { gesture = null; stage.style.removeProperty('--deck-drag') }
     function down(event) {
@@ -192,7 +287,7 @@
     for (const source of sources) observer.observe(source, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'class'], characterData: true })
     stage.addEventListener('pointerdown', down); stage.addEventListener('pointermove', drag); stage.addEventListener('pointerup', up); stage.addEventListener('pointercancel', cancelGesture); stage.addEventListener('click', click, true); stage.addEventListener('toggle', disclosure, true); deck.addEventListener('keydown', key)
     deck.dataset.mounted = 'true'
-    instance = { refresh, reset() { selection.reset(); disclosures.clear(); lastScope = ''; lastTabs = ''; folded = false; cancelGesture(); deck.hidden = true }, destroy() {
+    instance = { refresh, focusApproval, reset() { selection.reset(); disclosures.clear(); lastScope = ''; lastTabs = ''; folded = false; cancelGesture(); deck.hidden = true }, destroy() {
       destroyed = true; observer.disconnect(); cancelGesture(); header.remove(); notice.remove(); delete deck.dataset.mounted
       for (const row of selection.rows) { delete row.el.dataset.deckCard; delete row.el.dataset.deckActive; row.el.inert = false; row.el.removeAttribute('aria-hidden') }
       for (const [name, handler] of [['pointerdown', down], ['pointermove', drag], ['pointerup', up], ['pointercancel', cancelGesture]]) stage.removeEventListener(name, handler)
@@ -200,6 +295,6 @@
     } }
     refresh(); return instance
   }
-  root.DshSessionDeck = { createSelection, goalState, taskView, taskHtml, approvalHtml, mount, refresh: () => instance?.refresh(), reset: () => instance?.reset() }
+  root.DshSessionDeck = { createSelection, goalState, taskView, taskHtml, approvalHtml, mount, focusApproval: id => instance?.focusApproval(id) ?? false, refresh: () => instance?.refresh(), reset: () => instance?.reset() }
   if (typeof module !== 'undefined') module.exports = root.DshSessionDeck
 })(typeof window !== 'undefined' ? window : globalThis)

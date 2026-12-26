@@ -262,6 +262,21 @@
       this.pendingOlder=true
       try{await this.options.older()}finally{this.pendingOlder=false}
     }
+    // Locate an already loaded record without fetching earlier pages or
+    // replacing an absent notification target with the newest message.
+    reveal(seq) {
+      const index = this.entries.findIndex(entry => entry.seq === seq)
+      if (this.paused || index < 0) return null
+      if (index < this.start || index >= this.end) {
+        this.reading = true
+        this.start = Math.max(0, Math.min(index - Math.floor(WINDOW_SIZE / 2), this.entries.length - WINDOW_SIZE))
+        this.end = Math.min(this.entries.length, this.start + WINDOW_SIZE)
+        this.liveHtml = this.end === this.entries.length ? this.pendingLive || '' : ''
+        this.render(null)
+      }
+      const node = this.nodes.get(seq)?.node
+      return node?.parentNode === this.box ? node : null
+    }
     latest() {this.reading=false;this.intentUntil=0;this.end=this.entries.length;this.start=Math.max(0,this.end-WINDOW_SIZE);this.liveHtml=this.options.live?.()??this.pendingLive??'';this.render(null,true)}
     pause() {if(!this.paused)this.savedScroll=this.box.scrollTop;this.paused=true}
     resume() {

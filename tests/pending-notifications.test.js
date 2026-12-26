@@ -7,7 +7,11 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
  if(compiler.status!==0)return t.skip('JDK unavailable; Android build still verifies API compatibility')
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'dsh-pending-java-'))
  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
+ const strings=[...fs.readFileSync(path.join(__dirname,'../android/app/src/main/res/values/strings.xml'),'utf8').matchAll(/<string name="(\w+)">([^<]*)<\/string>/g)]
  const sources={
+ 'android/text/TextUtils.java':`package android.text; public class TextUtils {public static String join(String sep,Iterable<String> parts){return String.join(sep,parts);}}`,
+ 'android/service/notification/StatusBarNotification.java':`package android.service.notification;
+ public class StatusBarNotification {private final String tag;public StatusBarNotification(String tag){this.tag=tag;} public String getTag(){return tag;} public int getId(){return 1;}}`,
  'android/os/Build.java':`package android.os; public class Build { public static class VERSION { public static int SDK_INT=36; } }`,
  'android/R.java':`package android; public class R { public static class drawable { public static int stat_notify_chat=1; } }`,
  'android/net/Uri.java':`package android.net; public class Uri { public static Uri parse(String s){return new Uri();} }`,
@@ -24,11 +28,13 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
  import android.app.NotificationManager;import java.util.*;
  public class Context { public static int MODE_PRIVATE=0; public NotificationManager manager=new NotificationManager();
   private Map<String,SharedPreferences> prefs=new HashMap<>(); public SharedPreferences getSharedPreferences(String k,int m){return prefs.computeIfAbsent(k,x->new SharedPreferences());}
-  public <T> T getSystemService(Class<T> t){return t.cast(manager);} public String getString(int id){return "text-"+id;}
+  public <T> T getSystemService(Class<T> t){return t.cast(manager);}
+  public String getString(int id,Object... values){return String.format(java.util.Locale.ROOT,com.dshremote.app.R.strings[id],values);}
  }`,
  'android/content/Intent.java':`package android.content; import android.net.Uri;import java.util.*;
  public class Intent { public static int FLAG_ACTIVITY_SINGLE_TOP=1,FLAG_ACTIVITY_CLEAR_TOP=2; public Map<String,Object> extras=new HashMap<>();
   public Intent(Context c,Class<?> type){} public Intent setAction(String s){return this;}public Intent setData(Uri u){return this;}
+  public Intent putExtra(String k,int v){extras.put(k,v);return this;}
   public Intent setFlags(int f){return this;}public Intent putExtra(String k,String v){extras.put(k,v);return this;}public Intent putExtra(String k,boolean v){extras.put(k,v);return this;}
  }`,
  'android/app/PendingIntent.java':`package android.app; import android.content.*;
@@ -38,18 +44,19 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
  'android/app/NotificationChannel.java':`package android.app; public class NotificationChannel {public String id;public int importance;
   public NotificationChannel(String id,String name,int importance){this.id=id;this.importance=importance;}public int getImportance(){return importance;}public void enableVibration(boolean enabled){}
  }`,
- 'android/app/NotificationManager.java':`package android.app; import java.util.*;
+ 'android/app/NotificationManager.java':`package android.app; import java.util.*; import android.service.notification.StatusBarNotification;
  public class NotificationManager {public static int IMPORTANCE_HIGH=4,IMPORTANCE_NONE=0;public boolean enabled=true,deny=false;public int posts=0;
   public Map<String,Notification> active=new HashMap<>();public Map<String,NotificationChannel> channels=new HashMap<>();
+  public StatusBarNotification[] getActiveNotifications(){return active.keySet().stream().map(StatusBarNotification::new).toArray(StatusBarNotification[]::new);}
   public boolean areNotificationsEnabled(){return enabled;}public void createNotificationChannel(NotificationChannel c){channels.putIfAbsent(c.id,c);}
   public NotificationChannel getNotificationChannel(String id){return channels.get(id);}public void cancel(String tag,int id){active.remove(tag);}
   public void notify(String tag,int id,Notification n){if(deny)throw new SecurityException();posts++;active.put(tag,n);}
  }`,
  'android/app/Notification.java':`package android.app; import android.content.Context;
- public class Notification {public static int PRIORITY_HIGH=1;public PendingIntent target;
+ public class Notification {public static int PRIORITY_HIGH=1;public PendingIntent target;public String title,body;
   public static class BigTextStyle {public BigTextStyle bigText(String t){return this;}}
   public static class Builder {private Notification n=new Notification();public Builder(Context c){}public Builder(Context c,String channel){}
-   public Builder setSmallIcon(int i){return this;}public Builder setContentTitle(String s){return this;}public Builder setContentText(String s){return this;}
+   public Builder setSmallIcon(int i){return this;}public Builder setContentTitle(String s){n.title=s;return this;}public Builder setContentText(String s){n.body=s;return this;}
    public Builder setStyle(BigTextStyle s){return this;}public Builder setContentIntent(PendingIntent i){n.target=i;return this;}
    public Builder setAutoCancel(boolean v){return this;}public Builder setOnlyAlertOnce(boolean v){return this;}public Builder setPriority(int i){return this;}
    public Notification build(){return n;}
@@ -57,20 +64,124 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
  }`,
  'org/json/JSONObject.java':`package org.json;import java.util.*;
  public class JSONObject {private Map<String,Object> v=new HashMap<>();public JSONObject put(String k,Object o){v.put(k,o);return this;}
+  public JSONObject(){}
+  // The test double supports the simple one-field JSON strings used below.
+  public JSONObject(String s){
+   String[] parts=s.trim().split(String.valueOf((char)34));
+   if(parts.length!=5)throw new IllegalArgumentException();
+   put(parts[1],parts[3]);
+  }
   public JSONObject optJSONObject(String k){return v.get(k) instanceof JSONObject?(JSONObject)v.get(k):null;}
   public JSONArray optJSONArray(String k){return v.get(k) instanceof JSONArray?(JSONArray)v.get(k):null;}
   public Object opt(String k){return v.get(k);} public boolean optBoolean(String k,boolean d){return v.get(k) instanceof Boolean?(Boolean)v.get(k):d;} public int optInt(String k,int d){return v.get(k) instanceof Integer?(Integer)v.get(k):d;} public String optString(String k,String d){return v.get(k) instanceof String?(String)v.get(k):d;} public String optString(String k){return v.get(k) instanceof String?(String)v.get(k):"";}
  }`,
  'org/json/JSONArray.java':`package org.json; public class JSONArray {private java.util.List<JSONObject> rows=new java.util.ArrayList<>();public JSONArray put(JSONObject value){rows.add(value);return this;}public int length(){return rows.size();}public JSONObject optJSONObject(int i){return i>=0&&i<rows.size()?rows.get(i):null;} }`,
- 'com/dshremote/app/R.java':`package com.dshremote.app; public class R {public static class string {public static int attention_channel=1,attention_approval=2,attention_question=3,bg_events_text=4,task_result_channel=5,task_result_turn=6,task_result_goal=7,task_result_error=8,task_result_test=9;} }`,
+ 'com/dshremote/app/R.java':`package com.dshremote.app; public class R {
+  public static String[] strings={${strings.map(([,name,value])=>JSON.stringify(value)).join(',')}};
+  public static class string {public static int ${strings.map(([,name],i)=>name+'='+i).join(',')};} }`,
  'com/dshremote/app/MainActivity.java':`package com.dshremote.app; public class MainActivity {}`,
- 'com/dshremote/app/PendingTest.java':`package com.dshremote.app;
+ 'com/dshremote/app/PendingTest.java':String.raw`package com.dshremote.app;
  import android.content.*;import android.app.*;import org.json.*;
  public class PendingTest {
   static void check(boolean v,String s){if(!v)throw new AssertionError(s);}
   static JSONObject event(String type,String id){return new JSONObject().put("rpcId",id).put("payload",new JSONObject().put("type",type).put("approvalId",id).put("questionRpcId",id).put("sessionId","S"));}
   static int countPrefix(SharedPreferences p,String prefix){int n=0;for(String k:p.getAll().keySet())if(k.startsWith(prefix))n++;return n;}
+  static JSONObject mux(String sid,int seq,String type,JSONObject data){
+   return new JSONObject().put("payload",new JSONObject().put("type","session/event").put("sessionId",sid)
+     .put("event",new JSONObject().put("type",type).put("seq",seq).put("data",data)));
+  }
+  static JSONObject status(String sid,boolean running){
+   return new JSONObject().put("payload",new JSONObject().put("type","host/session-status").put("running",running)
+     .put("sessionId",sid).put("title","PRIVATE TITLE /home/private"));
+  }
+  static void task(Context c,JSONObject frame){TaskNotifications.handle(c,"http://rich","token",frame,true,false);}
+  static JSONObject call(String sid,int seq,String id,Object args){
+   return mux(sid,seq,"tool/call",new JSONObject().put("name","pwsh").put("callId",id).put("arguments",args));
+  }
+  static JSONObject output(String sid,int seq,String id,String text){
+   return mux(sid,seq,"tool/result",new JSONObject().put("message",new JSONObject().put("toolCallId",id)
+     .put("content",new JSONArray().put(new JSONObject().put("type","text").put("text",text)))));
+  }
+  static Notification only(Context c){
+   check(c.manager.active.size()==1,"one notification per cycle");
+   return c.manager.active.values().iterator().next();
+  }
+  static void rich(){
+   String args="{\"command\":\"node --test PRIVATE.test.js\"}";
+   String pass="ℹ pass 3\nℹ fail 0\n";
+   Context c=new Context();
+   task(c,status("rich",true));task(c,mux("rich",1,"turn/start",new JSONObject().put("turn",1)));
+   task(c,call("rich",2,"a",args));
+   task(c,output("rich",3,"a","ℹ pass 1\nℹ fail 1"));
+   task(c,call("rich",4,"b",args));
+   task(c,output("rich",5,"b",pass));
+   task(c,mux("rich",6,"turn/end",new JSONObject().put("turn",1)));
+   task(c,mux("rich",7,"workspace/changes",new JSONObject().put("turn",1)));
+   task(c,status("rich",false));
+   Notification n=only(c);
+   check(n.body.contains("复测通过 3 项")&&!n.body.contains("改动"),"latest exact runner evidence and no invented file count");
+   check("checks".equals(n.target.intent.extras.get("pending_focus"))&&Integer.valueOf(6).equals(n.target.intent.extras.get("pending_seq")),"exact checks target");
+   JSONObject summary=mux("rich",7,"workspace/changes",new JSONObject().put("turn",1).put("summaryUpdate",true).put("total",4));
+   task(c,summary);task(c,summary);
+   check(c.manager.posts==2&&only(c).body.contains("改动 4 个文件"),"late summary updates once");
+   JSONObject file=mux("rich",8,"deliverables/presented",new JSONObject().put("turn",1).put("callId","send")
+     .put("files",new JSONArray().put(new JSONObject().put("path","C:\\PRIVATE\\report.md").put("description","PRIVATE"))));
+   task(c,file);task(c,file);n=only(c);
+   check(c.manager.posts==3&&n.body.contains("已交付 report.md")&&!n.body.contains("PRIVATE"),"delivery basename and no raw command or title");
+   check("delivery".equals(n.target.intent.extras.get("pending_focus"))&&Integer.valueOf(8).equals(n.target.intent.extras.get("pending_seq")),"exact delivery");
+   check(!c.getSharedPreferences("dsh_remote_task_results",0).getAll().toString().contains("PRIVATE"),"no persisted raw evidence");
+   c.manager.active.clear();task(c,mux("rich",9,"workspace/changes",new JSONObject().put("turn",1).put("total",5)));
+   check(c.manager.posts==3&&c.manager.active.isEmpty(),"dismissed notification remains dismissed");
+   task(c,status("rich",true));task(c,mux("rich",10,"turn/start",new JSONObject().put("turn",2)));
+   task(c,mux("rich",11,"workspace/changes",new JSONObject().put("turn",2).put("total",18).put("summaryUpdate",true)));
+   task(c,file);task(c,summary);TaskNotifications.handle(c,"http://rich","token",mux("rich",11,"workspace/changes",new JSONObject().put("turn",2).put("total",8)),true,true);
+   task(c,status("rich",false));check(only(c).body.equals("点击查看"),"stale and replay data excluded from next cycle");
+
+   Context acl=new Context();
+   task(acl,mux("acl",1,"turn/start",new JSONObject().put("turn",1)));
+   task(acl,call("acl",2,"a",args));
+   task(acl,mux("acl",3,"tool/result",new JSONObject().put("callId","a")
+      .put("error",new JSONObject().put("code","SANDBOX_PREPARATION_FAILED").put("message","SetNamedSecurityInfoW grantWrite PRIVATE"))));
+   task(acl,status("acl",true));task(acl,status("acl",false));
+   n=only(acl);check(n.title.contains("Windows")&&n.body.contains("ACL")&&!n.body.contains("PRIVATE"),"specific Windows permission failure");
+   check("failure".equals(n.target.intent.extras.get("pending_focus"))&&Integer.valueOf(3).equals(n.target.intent.extras.get("pending_seq")),"failure event target");
+
+   Context f=new Context();task(f,status("fail",true));
+   task(f,call("fail",2,"a",args));task(f,output("fail",3,"a","# pass 1\n# fail 1"));
+   task(f,call("fail",4,"b",args));task(f,mux("fail",5,"tool/result",new JSONObject().put("callId","b").put("exitCode",0)));
+   task(f,call("fail",6,"c",new JSONObject().put("command","node --test PRIVATE.test.js").put("cwd","D:/elsewhere")));
+   task(f,output("fail",7,"c",pass));task(f,status("fail",false));
+   check(only(f).title.contains("检查失败"),"exit-only and other cwd retries do not override failure");
+
+   Context recovered=new Context();task(recovered,status("recovered",true));
+   task(recovered,call("recovered",2,"a",args));
+   task(recovered,mux("recovered",3,"tool/result",new JSONObject().put("callId","a")
+      .put("error",new JSONObject().put("code","SANDBOX_PREPARATION_FAILED").put("message","grantWrite failed"))));
+   task(recovered,call("recovered",4,"b",args));task(recovered,output("recovered",5,"b",pass));
+   task(recovered,status("recovered",false));
+   check(only(recovered).body.equals("复测通过 3 项")&&!only(recovered).title.contains("失败"),"runner proof resolves earlier permission failure");
+
+   Context names=new Context();task(names,status("names",true));task(names,call("names",2,"a",args));
+   task(names,output("names",3,"a","✔ handles spawn EPERM\n# pass 3\n# fail 0"));task(names,status("names",false));
+   check(only(names).body.equals("测试通过 3 项"),"successful case titles are not sandbox diagnostics");
+   Context different=new Context();task(different,status("different",true));task(different,call("different",2,"a",args));
+   task(different,output("different",3,"a","# pass 3\n# fail 0\n# pass 2\n# fail 0"));task(different,status("different",false));
+   check(only(different).body.contains("未确认"),"conflicting summaries cannot certify a count");
+
+   Context p=new Context();
+   task(p,mux("p",1,"tool/call",new JSONObject().put("name","edit").put("callId","edit-id")
+      .put("arguments",new JSONObject().put("file_path","D:\\PRIVATE\\说明.md"))));
+   JSONObject approval=event("approval/requested","p1");
+   approval.optJSONObject("payload").put("sessionId","p").put("toolName","edit").put("callId","edit-id");
+   PendingNotifications.handle(p,"http://rich","token",approval,true);n=only(p);
+   check(n.body.contains("说明.md")&&!n.body.contains("PRIVATE")&&"approval:p1".equals(n.target.intent.extras.get("pending_request")),"approval via exact call and session");
+   check(TaskNotifications.approvalName(PendingNotifications.identity("http://rich","other"),approval.optJSONObject("payload")).isEmpty(),"credentials isolate file names");
+   check(TaskEvidence.approvalName(new JSONObject().put("arguments",new JSONObject().put("path","/private/.env")),null).isEmpty(),"secret filenames hidden");
+   TaskNotifications.clearForIdentity(p,"http://rich","token");
+   check(TaskNotifications.approvalName(PendingNotifications.identity("http://rich","token"),approval.optJSONObject("payload")).isEmpty(),"switch forgets pending call names");
+  }
   public static void main(String[] args) throws Exception {
+   rich();
    Context c=new Context();JSONObject q=event("question/requested","Q");
    PendingNotifications.handle(c,"http://host/","token",q,false);check(c.manager.posts==0,"disabled");
    c.manager.enabled=false;PendingNotifications.handle(c,"http://host","token",q,true);c.manager.enabled=true;
@@ -231,11 +342,11 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
  }
  for(const [name,text] of Object.entries(sources)){const file=path.join(dir,name);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,text)}
  const actual=path.join(dir,'com/dshremote/app/PendingNotifications.java');fs.copyFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app/PendingNotifications.java'),actual)
- for(const name of ['TaskReminderPolicy.java','TaskNotifications.java','PollBatch.java'])fs.copyFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app',name),path.join(dir,'com/dshremote/app',name))
- const taskSources=['TaskReminderPolicy.java','TaskNotifications.java','PollBatch.java'].map(name=>path.join(dir,'com/dshremote/app',name))
+ const taskSources=['TaskReminderPolicy.java','TaskNotifications.java','PollBatch.java','TaskEvidence.java'].map(name=>path.join(dir,'com/dshremote/app',name))
+ for(const file of taskSources)fs.copyFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app',path.basename(file)),file)
  const build=spawnSync('javac',['-encoding','UTF-8','-d',dir,...Object.keys(sources).map(name=>path.join(dir,name)),actual,...taskSources],{encoding:'utf8',windowsHide:true})
  assert.equal(build.status,0,build.stderr)
- const strict=spawnSync('javac',['-encoding','UTF-8','-Xlint:all','-Werror','-cp',dir,'-d',path.join(dir,'strict'),actual,taskSources[1]],{encoding:'utf8',windowsHide:true})
+ const strict=spawnSync('javac',['-encoding','UTF-8','-Xlint:all','-Werror','-cp',dir,'-d',path.join(dir,'strict'),actual,...taskSources],{encoding:'utf8',windowsHide:true})
  assert.equal(strict.status,0,strict.stderr)
  const run=spawnSync('java',['-cp',dir,'com.dshremote.app.PendingTest'],{encoding:'utf8',windowsHide:true});assert.equal(run.status,0,run.stderr);assert.match(run.stdout,/policy checks passed/)
  const activity=fs.readFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app/MainActivity.java'),'utf8')
@@ -244,4 +355,6 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
  assert.match(activity,/value\.put\("requestOverflow", true\)/,'an overlong request degrades to a marker')
  assert.match(activity,/getBooleanExtra\("pending_task", false\)/,'notification entry reads the task marker')
  assert.match(activity,/value\.put\("task", true\)/,'notification entry forwards the task marker')
+ assert.match(activity,/value\.put\("eventSeq", seq\)/)
+ assert.match(activity,/value\.put\("focus", focus\)/)
 })

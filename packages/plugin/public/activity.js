@@ -163,12 +163,33 @@
     else data.content=rest
     return {...entry,event:{...entry.event,data}}
   }
+  function reminderTexts(data) {
+    const blocks = data.message?.content ?? data.content
+    if (!Array.isArray(blocks)) return []
+    const source = data.source ?? data.message?.source
+    const reminders = []
+    for (const block of blocks) {
+      if (block?.type === 'text' && String(block.text ?? '').trimStart().startsWith('<system-reminder>')) {
+        reminders.push(String(block.text))
+      } else if ((!source || source.kind === 'user') && (block?.type !== 'text' || hasVisibleText(block.text))) {
+        // A mixed user message may contain instructions or attachments. Keep the whole message visible.
+        return []
+      }
+    }
+    return reminders
+  }
+  function remindersHtml({seq, texts}) {
+    const key = 'reminders:' + seq
+    const title = texts.length === 1 ? text('系统提示', 'System reminder') : text(`系统提示 · ${texts.length} 条`, `${texts.length} system reminders`)
+    const body = () => texts.map(value => `<section><pre>${esc(value)}</pre></section>`).join('')
+    return `<details class="chat-activity-group activity-reminders" data-activity-key="${esc(key)}" data-seq="${esc(seq)}"><summary><span class="activity-chevron" aria-hidden="true"></span><span class="activity-group-title">${esc(title)}</span></summary>${lazyBody(key, body, 'activity-group-body activity-body')}</details>`
+  }
   // Each consecutive run of reasoning and tool activity precedes its own reply.
   function group(entries, { liveReasoning = [], running = false, suppressBlockTools = false, showTools = true } = {}){
     const isBlockTool=block=>block?.type==='tool-call'||block?.type==='tool-result'
     const separateCalls=new Set(entries.filter(entry=>entry.event?.type==='tool/call').map(entry=>callId(dataOf(entry))).filter(Boolean))
     const out=[]
-    let items=[], turn
+    let items=[], turn, reminderRun
     function flush(active=false){
       if(!items.length)return
       out.push({seq:items[0].seq,event:{type:'activity/group'},view:{activityGroup:{items,running:active,turn}}})
@@ -178,6 +199,19 @@
       const event=entry.event||{},data=dataOf(entry)
       if(data.turn!=null && turn!=null && data.turn!==turn)flush()
       if(data.turn!=null)turn=data.turn
+      const texts = event.type === 'user/message' ? reminderTexts(data) : null
+      if (texts?.length) {
+        flush()
+        const id = data.turn ?? data.message?.turn ?? event.turn
+        if (reminderRun && reminderRun.turn === id) {
+          for (const value of texts) reminderRun.texts.push(value)
+        } else {
+          reminderRun = { seq: entry.seq, turn: id, texts }
+          out.push({ seq: entry.seq, event: { type: 'activity/reminders' }, view: { reminders: reminderRun } })
+        }
+        continue
+      }
+      reminderRun = null
       if(isToolEvent(event.type)){
         if(showTools)items.push({kind:'tool',seq:entry.seq,entry})
         continue
@@ -442,7 +476,7 @@
     return [...blocks].filter(([,value])=>value).map(([index,value])=>reasoning({text:value,key:`attempt:${event.seq}:${index}`})).join('')+failureHtml(failure(event),true)
   }
   const streamNotice=()=>`<div class="activity-note" role="status">${esc(text('弱网精简已隐藏实时思考，完成后可查看；可在网络设置中关闭精简。','Live reasoning is hidden in weak-network mode. View it after completion or disable trimming in network settings.'))}</div>`
-  const api={hasVisibleText,prepare,tool,toolEvent,isToolEvent,reasoning,reasoningSource,reasoningKey,group,groupKey,groupHtml,updateGroup,turnHtml,failure,failureHtml,groupFailures,failureGroupHtml,attemptHtml,streamNotice,withContinuation,hydrate,renderLazy}
+  const api={hasVisibleText,prepare,tool,toolEvent,isToolEvent,reasoning,reasoningSource,reasoningKey,group,groupKey,groupHtml,updateGroup,turnHtml,reminderTexts,remindersHtml,failure,failureHtml,groupFailures,failureGroupHtml,attemptHtml,streamNotice,withContinuation,hydrate,renderLazy}
   if(typeof module!=='undefined'&&module.exports)module.exports=api
   else root.DshActivity=api
 })(typeof window==='undefined'?globalThis:window)

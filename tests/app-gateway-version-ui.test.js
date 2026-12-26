@@ -88,13 +88,14 @@ test('版本落后弹窗展示 App 和网关版本、双向文案与各自入口
       warnedGatewayVersions: new Set(),
       versionWarningMode: '',
     }
+    const sample = { connection: { valid: () => true }, health: state.gatewayHealth[state.server] }
     const context = vm.createContext({
       state, $: id => elements[id],
       CAP: { isNativePlatform: () => true },
       document: { querySelectorAll: () => [] },
       t: key => key,
       setTimeout: fn => fn(),
-      pingServer: async () => {},
+      getConnectionMonitor: () => ({ current: () => sample, check: async () => {} }),
       showView: view => calls.push(['view', view]),
       openUpdateSettings: () => calls.push(['update']),
       scheduleStartupNotices: () => calls.push(['notices']),
@@ -103,7 +104,7 @@ test('版本落后弹窗展示 App 和网关版本、双向文案与各自入口
 this.warn = maybeWarnVersionMismatch
 this.close = closeAppVersionWarning`, context)
     const shown = await context.warn()
-    return { state, modal, shown, close: context.close }
+    return { state, modal, shown, close: context.close, warn: context.warn, sample }
   }
 
   const behindGateway = await show('0.9.2', '0.9.0')
@@ -126,6 +127,27 @@ this.close = closeAppVersionWarning`, context)
   assert.equal(elements['app-version-update'].textContent, 'update.checkNow')
   behindApp.close(true)
   assert.deepEqual(calls, [['update']])
+
+  const live = await show('0.10.1-rc.4-dev.9', '0.10.1-rc.4-dev.8')
+  assert.equal(live.shown, true)
+  live.sample.health = { version: 'unknown' }
+  await live.warn()
+  assert.equal(modal.classList.hidden, false, 'unavailable health does not establish equality')
+  live.sample.health = { version: '0.10.1-rc.4-dev.10' }
+  await live.warn()
+  assert.equal(live.state.versionWarningMode, 'app-behind')
+  assert.equal(elements['app-version-gateway'].textContent, 'v0.10.1-rc.4-dev.10')
+  live.sample.health = { version: live.state.localVersion }
+  await live.warn()
+  assert.equal(modal.classList.hidden, true, 'updated host clears the stale modal')
+  assert.equal(live.state.versionWarningMode, '')
+  live.sample.health = { version: '0.10.1-rc.4-dev.8' }
+  assert.equal(await live.warn(), false, 'same host and version pair remains dismissed')
+  live.state.server = 'https://other.test'
+  live.sample.connection.valid = () => false
+  assert.equal(await live.warn(), false, 'stale connection cannot reopen the warning')
+  live.sample.connection.valid = () => true
+  assert.equal(await live.warn(), true, 'different host has its own warning')
 })
 
 test('启动公告和自动更新检查不会覆盖版本落后提醒', () => {

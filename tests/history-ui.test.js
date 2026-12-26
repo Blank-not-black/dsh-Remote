@@ -327,3 +327,17 @@ test('a stalled IndexedDB read falls back to local storage within its deadline',
  const value=await pending;assert.equal(value.events[0].seq,7);assert.equal(aborted,true);assert.equal(timers.size,0)
  request.result={events:[{seq:1}]};request.onsuccess();assert.equal(value.events[0].seq,7)
 })
+
+test('notification navigation reveals only exact loaded entries and keeps a bounded window', () => {
+  const {view, box, flush} = domFixture()
+  view.set(entries(10,420),{reset:true}); flush()
+  const start=view.start
+  assert.equal(view.reveal(2),null)
+  assert.equal(view.start,start)
+  const node=view.reveal(42)
+  assert.equal(node.dataset.historySeq,'42')
+  assert.equal(node.parentNode,box)
+  assert.ok(view.end-view.start <= H.WINDOW_SIZE)
+  view.latest(); flush()
+  assert.equal(view.end,420)
+})

@@ -115,12 +115,12 @@ test('历史回复内嵌的工具块与独立事件去重，普通文字不构�
     row(5, 'assistant/message', { content: [{ type: 'tool-result', id: 't', exitCode: 0 }] }),
     row(6, 'turn/end'),
   ]
-  assert.deepEqual(results.summarize(entries, 's').get(6).checks, [{ command: 'npm test', outcome: 'failed' }])
+  assert.deepEqual(results.summarize(entries, 's').get(6).checks, [{ command: 'npm test', outcome: 'failed', resultSeq: 4 }])
 })
 
 const files = { callId: 'out', files: [{ path: 'private.txt' }] }
 const history = [
-  row(1, 'turn/start'), row(2, 'deliverables/presented', files), row(3, 'assistant/message', { text: '完成' }),
+  row(1, 'turn/start'), row(2, 'deliverables/presented', files), row(3, 'assistant/message', { text: '报告已生成。\n请核对文件中的汇总数据。' }),
   row(4, 'turn/end'), row(5, 'workspace/changes'), row(6, 'deliverables/presented', { ...files, turn: 2 }),
   row(7, 'tool/result', { ...files, turn: 3 }),
 ]

@@ -11,6 +11,7 @@ import android.os.Build;
 import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** Task outcomes have their own audible channel; the foreground-service channel stays quiet. */
@@ -19,6 +20,26 @@ final class TaskNotifications {
   private static final String PREFS = "dsh_remote_task_results";
   private static final String[] STATE_PREFIXES = {"run:", "running:", "posted:", "host:", "time:"};
   private static final String POSTED_PREFIX = "posted-notification:";
+  private static final Map<String, TaskEvidence> evidence = new LinkedHashMap<>(32, 0.75f, true);
+
+  static synchronized String approvalName(String host, JSONObject request) {
+    String sid = request.optString("sessionId");
+    TaskEvidence details = sid.isEmpty() ? null : evidence.get(host + ":" + PendingNotifications.identity(sid, ""));
+    return TaskEvidence.approvalName(request, details);
+  }
+
+  // Independent host and mux polls can finish in either order. Update only the
+  // same still-visible notification. Never resurrect one the user dismissed.
+  private static boolean visible(Context context, String tag) {
+    NotificationManager manager = context.getSystemService(NotificationManager.class);
+    if (manager == null) return false;
+    try {
+      for (android.service.notification.StatusBarNotification notice : manager.getActiveNotifications()) {
+        if (notice.getId() == 1 && tag.equals(notice.getTag())) return true;
+      }
+    } catch (SecurityException ignored) {}
+    return false;
+  }
 
   static void channel(Context context) {
     if (Build.VERSION.SDK_INT >= 26) {
@@ -54,13 +75,17 @@ final class TaskNotifications {
       if (value instanceof Boolean) active = (Boolean) value;
       else return;
     }
-    if (active == null && !"turn/end".equals(type) && !"goal/completed".equals(type)
+    boolean detail = "tool/call".equals(type) || "tool/result".equals(type)
+        || "workspace/changes".equals(type) || "deliverables/presented".equals(type);
+    boolean history = replay || payload.optBoolean("replay", false);
+    if (detail && history) return;
+    if (!detail && active == null && !"turn/end".equals(type) && !"goal/completed".equals(type)
         && !"host/agent-error".equals(type) && !"agent/error".equals(type)) return;
     // Host identity prefixes the per-session key so a host/credential switch can
     // clear exactly the previous identity's task state and delivered results.
     String key = PendingNotifications.identity(base, token) + ":" + PendingNotifications.identity(sid, "");
     SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-    String eventId = frame.optString("remoteEventId");
+    String eventId = detail ? "" : frame.optString("remoteEventId");
     String seen = !eventId.isEmpty() && eventId.length() <= 160
         ? "seen:" + PendingNotifications.identity(key, eventId) : "";
     if (!seen.isEmpty() && prefs.contains(seen)) return;
@@ -69,14 +94,44 @@ final class TaskNotifications {
     policy.running = prefs.getBoolean("running:" + key, false);
     policy.hostKnown = prefs.getBoolean("host:" + key, false);
     policy.posted = prefs.getInt("posted:" + key, 0);
-    int result = policy.accept(type, active, replay || payload.optBoolean("replay", false));
+    long before = policy.run;
+    TaskEvidence facts = evidence.get(key);
+    int at = TaskEvidence.number(event, "seq", 0);
+    int turn = TaskEvidence.number(data, "turn", 0);
+    boolean host = type.startsWith("host/");
+    boolean start = "turn/start".equals(type);
+    boolean summary = "workspace/changes".equals(type) && at > 0 && turn > 0 && facts != null
+        && at == facts.changesSeq && turn == facts.turn;
+    if ("workspace/changes".equals(type) && data.optBoolean("summaryUpdate", false) && !summary) return;
+    if (!host && !history && facts != null) {
+      boolean retryError = "agent/error".equals(type) && at == facts.seq && policy.posted < TaskReminderPolicy.ERROR;
+      if (at > 0 && at <= facts.seq && !summary && !retryError) return;
+      if (turn > 0 && facts.turn > 0 && (turn < facts.turn || !start && turn != facts.turn)) return;
+      if (facts.endSeq > 0 && type.startsWith("tool/")) return;
+    }
+    int result = policy.accept(type, active, history);
+    if (facts == null || (before != policy.run && facts.run != policy.run) || (start && !history)) {
+      // A live mux start may precede its host start. Stage facts without creating a run.
+      long owner = !policy.running && !host && (start || policy.run == 0) ? policy.run + 1 : policy.run;
+      facts = new TaskEvidence(owner, facts == null ? 0 : facts.seq);
+      evidence.put(key, facts);
+      if (evidence.size() > 64) evidence.remove(evidence.keySet().iterator().next());
+    }
+    if (!history && (!host || "host/agent-error".equals(type))) facts.observe(type, data, host ? 0 : at);
     boolean retry = false, posted = false;
     String notificationTag = "result:" + key + ":" + policy.run;
+    if (result == TaskReminderPolicy.NONE && !history && !host && enabled && facts.posted != null
+        && facts.run == policy.run && policy.posted != TaskReminderPolicy.NONE
+        && (detail || "turn/end".equals(type) || "agent/error".equals(type))) {
+      TaskEvidence.Notice updated = facts.notice(context, policy.posted);
+      if (!updated.same(facts.posted) && visible(context, notificationTag)
+          && post(context, base, token, sid, key + ":" + policy.run, updated)) facts.posted = updated;
+    }
+    if (detail) return; // No log data or command fingerprints in SharedPreferences.
     if (result != TaskReminderPolicy.NONE && enabled) {
-      String label = data.optString("title");
-      if (label.isEmpty()) label = sid.length() > 8 ? "…" + sid.substring(sid.length() - 8) : sid;
-      if (label.length() > 240) label = label.substring(0, 240) + "…";
-      if (post(context, base, token, sid, key + ":" + policy.run, result, label)) {
+      TaskEvidence.Notice notice = facts.notice(context, result);
+      if (post(context, base, token, sid, key + ":" + policy.run, notice)) {
+        facts.posted = notice;
         policy.delivered(result);
         posted = true;
       } else retry = true;
@@ -92,13 +147,13 @@ final class TaskNotifications {
     // Bound persisted session state. Never include tokens or message bodies.
     Map<String, ?> saved = new HashMap<>(prefs.getAll());
     while (saved.size() >= 1016) {
-      String oldest = null; long at = Long.MAX_VALUE;
+      String oldest = null; long oldestTime = Long.MAX_VALUE;
       for (Map.Entry<String, ?> entry : saved.entrySet()) {
         if ((entry.getKey().startsWith("time:") || entry.getKey().startsWith("seen:")
             || entry.getKey().startsWith(POSTED_PREFIX))
             && !entry.getKey().equals("time:" + key) && !entry.getKey().equals(seen)
-            && entry.getValue() instanceof Long && (Long) entry.getValue() < at) {
-          oldest = entry.getKey(); at = (Long) entry.getValue();
+            && entry.getValue() instanceof Long && (Long) entry.getValue() < oldestTime) {
+          oldest = entry.getKey(); oldestTime = (Long) entry.getValue();
         }
       }
       if (oldest == null) break;
@@ -120,6 +175,7 @@ final class TaskNotifications {
   static synchronized void clearForIdentity(Context context, String base, String token) {
     if ((base == null || base.isEmpty()) && (token == null || token.isEmpty())) return;
     String hostKeyPrefix = PendingNotifications.identity(base, token) + ":";
+    evidence.keySet().removeIf(key -> key.startsWith(hostKeyPrefix));
     String postedPrefix = POSTED_PREFIX + "result:" + hostKeyPrefix;
     SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     NotificationManager manager = context.getSystemService(NotificationManager.class);
@@ -137,7 +193,7 @@ final class TaskNotifications {
     edit.apply();
   }
 
-  private static boolean post(Context context, String base, String token, String sid, String tag, int result, String label) {
+  private static boolean post(Context context, String base, String token, String sid, String tag, TaskEvidence.Notice notice) {
     NotificationManager manager = context.getSystemService(NotificationManager.class);
     if (manager == null || Build.VERSION.SDK_INT >= 24 && !manager.areNotificationsEnabled()) return false;
     channel(context);
@@ -148,12 +204,12 @@ final class TaskNotifications {
         .putExtra("pending_base", base).putExtra("pending_identity", PendingNotifications.identity(base, token))
         .putExtra("pending_session", sid).putExtra("pending_task", true);
     if (!sid.isEmpty()) open.setAction(PendingNotifications.ACTION_OPEN);
+    if (notice.seq > 0) open.putExtra("pending_focus", notice.focus).putExtra("pending_seq", notice.seq);
     PendingIntent target = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-    int title = result == TaskReminderPolicy.ERROR ? R.string.task_result_error
-        : result == TaskReminderPolicy.GOAL ? R.string.task_result_goal : R.string.task_result_turn;
     Notification.Builder builder = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(context, CHANNEL) : new Notification.Builder(context);
     Notification notification = builder.setSmallIcon(android.R.drawable.stat_notify_chat)
-        .setContentTitle(context.getString(title)).setContentText(label).setContentIntent(target)
+        .setContentTitle(context.getString(notice.title)).setContentText(notice.body)
+        .setStyle(new Notification.BigTextStyle().bigText(notice.body)).setContentIntent(target)
         .setAutoCancel(true).setOnlyAlertOnce(true).setPriority(Notification.PRIORITY_HIGH).build();
     try { manager.notify("result:" + tag, 1, notification); return true; }
     catch (SecurityException ignored) { return false; }
@@ -173,7 +229,7 @@ final class TaskNotifications {
         return PendingNotifications.handle(context, base, token, new JSONObject().put("payload", payload), true);
       } catch (Exception ignored) { return false; }
     }
-    int result = "error".equals(kind) ? TaskReminderPolicy.ERROR : TaskReminderPolicy.TURN;
-    return post(context, base, token, "", "test:" + kind, result, context.getString(R.string.task_result_test));
+    int title = "error".equals(kind) ? R.string.task_result_error : R.string.task_result_turn;
+    return post(context, base, token, "", "test:" + kind, new TaskEvidence.Notice(title, context.getString(R.string.task_result_test)));
   }
 }

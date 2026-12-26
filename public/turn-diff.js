@@ -559,6 +559,7 @@
     function loadSummary(turn, force) {
       if (!turn.changes) return Promise.resolve({ status: 'none' })
       const key = summaryKey(turn.changes.seq)
+      const owner = sessionId, version = generation
       const cached = summaries.get(key)
       if (!force && cached && cached.status !== 'error') return cached.promise || Promise.resolve(cached)
       if (cached?.promise && cached.status === 'loading') return cached.promise
@@ -575,6 +576,10 @@
             return next
           }
           const model = summaryModel(result.data)
+          if (model && model.turn === turn.turn && owner === sessionId && version === generation && enabled) {
+            // A native notification can reuse the host response without fetching a diff.
+            try { api.onSummary?.({ sessionId: owner, seq: turn.changes.seq, turn: model.turn, total: model.total }) } catch {}
+          }
           const next = model ? (model.files.length ? { status: 'ready', model } : { status: 'empty', model }) : { status: 'error', statusCode: 0 }
           summaries.set(key, next)
           return next

@@ -44,7 +44,8 @@ test('an exact notification request opens only its own question and stale reques
  const click=async extra=>{calls.length=0;state.current='';pendingRaw=JSON.stringify({identity:'identity-A',sessionId:'S',...(extra||{})});await ctx.openPendingNavigation();return calls.slice()}
  assert.deepEqual(await click({request:'question:Q-B'}),['open:S','question:Q-B'])
  assert.deepEqual(await click({request:'question:Q-DONE'}),['open:S','toast:notify.requestNotFound'])
- assert.deepEqual(await click({request:'approval:A-1'}),['open:S'])
+ ctx.window.DshSessionDeck={focusApproval:id=>calls.push('approval:'+id)}
+ assert.deepEqual(await click({request:'approval:A-1'}),['open:S','approval:A-1'])
  assert.deepEqual(await click({request:'approval:gone'}),['open:S','toast:notify.requestNotFound'])
  assert.deepEqual(await click({request:'unknown:Q-B'}),['open:S'],'unknown request kinds stay on the session')
  assert.deepEqual(await click({task:true}),['open:S'],'task notifications never open a question')
@@ -131,3 +132,86 @@ for (const file of ['public/app.js', 'public/desktop/desktop.js']) {
   }
  })
 }
+
+test('native task navigation opens only matching records in the selected session', () => {
+  const source = fs.readFileSync('public/app.js', 'utf8').replaceAll('\r\n','\n')
+  const entries = [
+    [1, 'turn/start', 1], [2, 'tool/result', 1], [3, 'turn/end', 1], [4, 'deliverables/presented', 1],
+    [5, 'turn/start', 2], [6, 'tool/result', 2], [7, 'turn/end', 2], [8, 'agent/error', 3],
+  ].map(([seq,type,turn]) => ({seq, event:{type,data:{turn}}}))
+  const calls = [], older = {open: false}
+  const item = {closest: selector => selector === '.review-previous' ? older : {}, scrollIntoView: () => calls.push('record')}
+  const button = {getAttribute: () => 'false', click: () => calls.push('open'), scrollIntoView: () => calls.push('scroll')}
+  const review = {querySelector(selector) {
+    if (selector === '[data-check-seq="2"]') return item
+    if (selector.includes('data-review-tab')) { calls.push(selector); return button }
+  }}
+  const view = {entries, reveal(seq) {
+    calls.push(seq)
+    return {querySelector(selector) { return selector === '.turn-review[data-review-seq="' + seq + '"]' ? review : null }}
+  }}
+  const state = {current:'s', history:{visible:entries}}
+  const ctx = vm.createContext({state, getConversationView: () => view})
+  vm.runInContext(section(source, 'function focusTaskEvent('), ctx)
+  const focus = (focus, eventSeq, sessionId = 's') => {
+    calls.length = 0
+    ctx.focusTaskEvent({sessionId,focus,eventSeq})
+    return calls.slice()
+  }
+  assert.deepEqual(focus('failure', 2), [3,'[data-review-tab="checks"]','open','record'])
+  assert.equal(older.open,true)
+  assert.deepEqual(focus('delivery', 4), [3,'[data-review-tab="delivery"]','open','scroll'])
+  assert.deepEqual(focus('checks', 7), [7,'[data-review-tab="checks"]','open','scroll'])
+  for(const args of [['delivery',2],['checks',8],['failure',8],['failure','2'],['delivery',4,'other'],['checks',99],['constructor',4]]) {
+    assert.deepEqual(focus(...args),[])
+  }
+})
+
+test('the native task bridge preserves a mux receipt and replay flag without forwarding unrelated fields', () => {
+  const source = fs.readFileSync('public/app.js', 'utf8').replaceAll('\r\n','\n')
+  const calls = []
+  const state = {token:'fixture'}
+  const ctx = vm.createContext({
+    state, bgBase: () => 'loopback',
+    window: {NativeBackground:{handleTaskEvent: (base, token, json, replay) => calls.push([JSON.parse(json),replay])}},
+    onSessionEvent: (...args) => ctx.forwardTaskEvent(...args),
+  })
+  vm.runInContext(section(source,'function onMuxFrame(')+section(source,'function forwardTaskEvent('),ctx)
+  const payload = {type:'session/event',sessionId:'s',event:{seq:5,type:'tool/result',data:{turn:1}}}
+  ctx.onMuxFrame({remoteEventId:'receipt',extra:true,payload:{...payload,replay:true}})
+  assert.deepEqual(calls, [[{remoteEventId:'receipt',payload},true]])
+  ctx.window.NativeBackground.handleTaskEvent = () => { throw new Error('unavailable') }
+  assert.doesNotThrow(() => ctx.onMuxFrame({payload}))
+})
+
+test('notification focus waits for Android recovery after a cancelled first history read and runs once', () => {
+  const source=fs.readFileSync('public/app.js','utf8').replaceAll('\r\n','\n')
+  let valid=true
+  const calls=[], state={current:'S'}
+  const ctx=vm.createContext({state,focusTaskEvent: t=>calls.push([t.focus,t.eventSeq])})
+  vm.runInContext(section(source,'function resumeNotificationFocus('),ctx)
+  const begin=()=>state.history={loaded:false,visible:[],notificationFocus:{
+    sessionId:'S',focus:'failure',eventSeq:9,valid:()=>valid,until:Date.now()+30000,
+  }}
+  const first=begin()
+  ctx.resumeNotificationFocus(first)
+  assert.deepEqual(calls,[])
+  first.loaded=true
+  first.visible=[{seq:9}]
+  ctx.resumeNotificationFocus(first)
+  ctx.resumeNotificationFocus(first)
+  assert.deepEqual(calls,[['failure',9]])
+  const old=begin()
+  old.loaded=true
+  const stale=begin()
+  ctx.resumeNotificationFocus(old)
+  stale.loaded=true
+  valid=false
+  ctx.resumeNotificationFocus(stale)
+  valid=true
+  const expired=begin()
+  expired.loaded=true
+  expired.notificationFocus.until=0
+  ctx.resumeNotificationFocus(expired)
+  assert.equal(calls.length,1)
+})

@@ -379,3 +379,22 @@ test('所有请求只走 changes.summary / changes.diff，模块不读取当前�
   assert.doesNotMatch(SOURCE, /\/api\/(files?|attachments?|fs)\b/)
   assert.doesNotMatch(SOURCE, /localStorage|sessionStorage|indexedDB/)
 })
+
+test('only the current session can share its already loaded change count with notifications', async () => {
+  const events = []
+  const first = host({enabled: true})
+  first.adapter.onSummary = row => events.push(row)
+  const controller = diff.create(first.adapter)
+  await controller.refresh()
+  assert.deepEqual(events, [{sessionId:'s1', turn:1, seq:11, total:3}])
+  assert.equal(first.calls.length, 1)
+  let release
+  const second = host({enabled:true,resolve:()=>new Promise(r => { release = r })})
+  second.adapter.onSummary = row => events.push(row)
+  const changed = diff.create(second.adapter)
+  const pending = changed.refresh()
+  changed.setSession(null)
+  release({ok:true,data:summary})
+  await pending
+  assert.equal(events.length, 1)
+})

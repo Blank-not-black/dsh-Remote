@@ -19,6 +19,19 @@
     <string name="task_result_goal">DSH Remote · Goal completed</string>
     <string name="task_result_error">DSH Remote · Execution failed</string>
     <string name="task_result_test">Notification test; no task was executed</string>
+    <string name="task_result_acl">DSH Remote · Windows write permission failed</string>
+    <string name="task_result_restricted">DSH Remote · Execution restricted</string>
+    <string name="task_result_checks_failed">DSH Remote · Check failed</string>
+    <string name="task_result_grant_write">Could not grant file write access (grantWrite / ACL)</string>
+    <string name="task_result_blocked">Command blocked. Test results unconfirmed</string>
+    <string name="task_result_failed">Check failed</string>
+    <string name="task_result_pass">Tests passed • %1$d</string>
+    <string name="task_result_retry">Retest passed • %1$d</string>
+    <string name="task_result_unknown">Test results unconfirmed</string>
+    <string name="task_result_exit">Exit code 0. Test results unconfirmed</string>
+    <string name="task_result_changes">Files changed • %1$d</string>
+    <string name="task_result_delivery">Delivered %1$s</string>
+    <string name="attention_file">Review file %1$s</string>
     <string name="attention_approval">DSH Remote · Approval needed</string>
     <string name="attention_question">DSH Remote · Answer needed</string>
 </resources>

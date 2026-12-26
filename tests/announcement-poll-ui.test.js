@@ -232,3 +232,18 @@ test('反馈仅在服务器确认成功后显示明确确认', () => {
   assert.match(app, /feedback-success-confirm'\)\.addEventListener\('click', closeFeedbackSuccess\)/)
   assert.match(app, /e\.target === \$\('modal-feedback-success'\)/)
 })
+
+test('ordinary announcements remain unread during notification review and forced ones still appear', async () => {
+  const ui = announcementRuntime()
+  ui.state.history = { fromNotification: true }
+  ui.payload.items = [{ id:'later', title:'稍后看', content:'正文' }]
+  assert.equal(await ui.fetchAnnouncements(), false)
+  assert.equal(ui.opens, 0)
+  ui.payload.items.push({ id:'urgent', title:'立即看', content:'正文', force:true })
+  assert.equal(await ui.fetchAnnouncements(), true)
+  assert.equal(ui.state.announcement.id, 'urgent')
+  ui.closeAnnouncement(true)
+  ui.state.history = {}
+  assert.equal(await ui.fetchAnnouncements(), true)
+  assert.equal(ui.state.announcement.id, 'later')
+})

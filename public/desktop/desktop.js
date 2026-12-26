@@ -2413,9 +2413,7 @@ function isHumanUserMessage(event) {
 function shouldShowEvent(type, event) {
   if (!INTERESTING_EVENTS.has(type)) return false
   if (type === 'user/message' && !isHumanUserMessage(event)) {
-    const data = event?.data || {}
-    const blocks = data.message?.content || data.content || []
-    return systemReminderText(blocks).length > 0
+    return window.DshActivity.reminderTexts(event?.data || {}).length > 0
   }
   return true
 }
@@ -2498,14 +2496,8 @@ function blockHtml(b,index=0,context={}) {
   }
   return ''
 }
-function systemReminderText(blocks) {
-  if (!Array.isArray(blocks)) return ''
-  return blocks
-    .filter(b => b && typeof b === 'object' && b.type === 'text' && String(b.text ?? '').trimStart().startsWith('<system-reminder>'))
-    .map(b => String(b.text ?? ''))
-    .join('\n')
-}
 function eventHtml(entry) {
+  if (entry.view?.reminders) return window.DshActivity.remindersHtml(entry.view.reminders)
   if (entry.view?.failureGroup) return window.DshActivity.failureGroupHtml(entry.view.failureGroup, item => eventHtml(item))
   const ev = entry.event || {}
   const data = ev.data || {}
@@ -2526,11 +2518,6 @@ function eventHtml(entry) {
     const msg = data.message || {}
     const role = data.role || msg.role || (type.startsWith('user') ? 'user' : 'assistant')
     const blocks = msg.content || data.content || []
-    const sysText = type === 'user/message' ? systemReminderText(blocks) : ''
-    if (sysText) {
-      const shown = sysText.length > 400 ? sysText.slice(0, 400) + '…' : sysText
-      return `<details class="event ds-tool ds-event-detail"><summary>${esc(t('ds.eventSystemReminder'))}</summary><pre>${esc(shown)}</pre></details>`
-    }
     if (type === 'user/message' && !isHumanUserMessage(ev)) return ''
     const text = blocks.map((block,index)=>blockHtml(block,index,{...data,seq:entry.seq,suppressBlockTools:state.history.suppressBlockTools})).join('')
     if (!text) return ''
@@ -2564,6 +2551,7 @@ function bindTurnResultActions() {
     copy: copyText, notice: toast,
   })
   window.DshTurnResults.bind($('history'), {
+    chooseWorkspace: () => openNewSessionModal(),
     capture: () => {
       const connection = captureConnection(), sessionId = state.current, history = state.history
       return { sessionId, entries: history.visible, key: JSON.stringify([connection.server, connection.token]), canFork: canForkTurnResult(),

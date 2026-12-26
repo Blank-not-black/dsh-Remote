@@ -67,11 +67,11 @@ final class PendingNotifications {
         .putExtra("pending_request", (approval ? "approval:" : "question:") + id);
     PendingIntent intent = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     String title = context.getString(approval ? R.string.attention_approval : R.string.attention_question);
-    String body = payload.optString("toolName");
-    JSONArray questions = payload.optJSONArray("questions");
-    if (!approval && questions != null && questions.optJSONObject(0) != null) body = questions.optJSONObject(0).optString("question");
-    if (body.isEmpty()) body = context.getString(R.string.bg_events_text);
-    if (body.length() > 240) body = body.substring(0, 240) + "…";
+    String file = approval ? TaskNotifications.approvalName(host, payload) : "";
+    String body = context.getString(R.string.bg_events_text);
+    if (!file.isEmpty()) body = context.getString(R.string.attention_file, file);
+    else if (approval && payload.optString("toolName").matches("(?i)read|write|edit|apply_patch|bash|pwsh|powershell|shell|terminal|exec_command|run_command"))
+      body = payload.optString("toolName");
     Notification.Builder builder = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(context, CHANNEL) : new Notification.Builder(context);
     Notification notification = builder.setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle(title)
         .setContentText(body).setStyle(new Notification.BigTextStyle().bigText(body)).setContentIntent(intent)

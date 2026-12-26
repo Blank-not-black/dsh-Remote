@@ -275,13 +275,13 @@
     })
   }
 
-  function summary(record) {
+  function summary(record, max = MAX_TEXT) {
     const reason = record?.reason || ''
     const auto = AUTO_ASKED.exec(reason) || AUTO_DENIED.exec(reason)
-    if (auto) return { kind: 'auto', text: text(auto[2] || '') }
+    if (auto) return { kind: 'auto', text: text(auto[2] || '', max) }
     const escalation = ESCALATION.exec(reason)
-    if (escalation) return { kind: 'escalation', target: escalation[1], text: text(escalation[2]) }
-    return { kind: record?.kind === 'auto-deny' ? 'auto-deny' : 'request', text: text(reason) }
+    if (escalation) return { kind: 'escalation', target: escalation[1], text: text(escalation[2], max) }
+    return { kind: record?.kind === 'auto-deny' ? 'auto-deny' : 'request', text: text(reason, max) }
   }
 
   const outcomeKey = outcome => OUTCOMES[outcome] || 'approval.outcomeUnknown'

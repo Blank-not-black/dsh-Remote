@@ -150,6 +150,7 @@ for (const key of ['server', 'token']) {
       if (next === value) return
       cancelHistoryLoad()
       value = next; connectionGeneration++
+      if (state.versionWarningMode) closeAppVersionWarning()
       globalThis.DshCua?.reset()
       // Same authenticated host and credential. Invalidate old requests and
       // sockets, but leave the open conversation, editor and attachments intact.
@@ -2025,8 +2026,10 @@ function getConnectionMonitor() {
     healthUrl: (connection, probe) => String(connection.server || location.origin).replace(/\/+$/, '') + '/health?probe=' + probe,
     onHealth: (connection, health) => {
       const key = String(connection.server || location.origin).replace(/\/+$/, '')
+      if (!connection.valid()) return
       state.gatewayHealth[key] = health
-      if (health?.capabilities?.pairingAddresses && connection.valid()) schedulePairedRefresh()
+      if (health?.capabilities?.pairingAddresses) schedulePairedRefresh()
+      void maybeWarnVersionMismatch()
     },
     pollUrl: eventPollUrl, headers: connectionHeaders, changed: updateConn,
   })
@@ -2296,7 +2299,7 @@ function onMuxFrame(full) {
     if (f.sessionId === state.current) { applyReasoningBaseline(f.partialReasoning); scheduleReasoningRender() }
     return
   }
-  if (f.type === 'session/event') return onSessionEvent(f.sessionId, f.event, { replay: f.replay === true })
+  if (f.type === 'session/event') return onSessionEvent(f.sessionId, f.event, { remoteEventId: full.remoteEventId, replay: f.replay === true })
   if (f.type === 'session/subscribed') return
   if (f.type === 'approval/requested') {
     state.approvals = state.approvals.filter(a => a.approvalId !== f.approvalId)
@@ -2491,13 +2494,22 @@ function observeCompactionEvent(sessionId, event, meta = {}) {
   }
 }
 
+function forwardTaskEvent(sessionId, event, meta = {}) {
+  if (!window.NativeBackground?.handleTaskEvent) return
+  const frame = { remoteEventId: meta.remoteEventId, payload: { type: 'session/event', sessionId, event } }
+  try { window.NativeBackground.handleTaskEvent(bgBase(), state.token || '', JSON.stringify(frame), meta.replay === true) } catch {}
+}
+
 function onSessionEvent(sessionId, event, meta = {}) {
   if (!event) return
   if (state.current === sessionId) state.composerFiles?.observe?.([event])
   if (event?.type === 'tool/call' && window.DshApprovalRecords?.observeCall?.(state.approvals, sessionId, event)) renderPending()
   if (typeof planReviewController !== 'undefined') planReviewController?.handleEvent?.(sessionId, event)
   if (typeof turnDiffController !== 'undefined') turnDiffController?.handleEvent?.(sessionId, event)
-  if (['agent/status', 'agent/error', 'turn/start', 'turn/end', 'goal/completed'].includes(event.type) && typeof window !== 'undefined' && window.NativeBackground?.handleTaskEvent) window.NativeBackground.handleTaskEvent(bgBase(), state.token || '', JSON.stringify({ payload: { sessionId, event } }), meta.replay === true)
+  if (['agent/status', 'agent/error', 'turn/start', 'turn/end', 'goal/completed',
+       'tool/call', 'tool/result', 'deliverables/presented', 'workspace/changes'].includes(event.type)) {
+    forwardTaskEvent(sessionId, event, meta)
+  }
   const s = state.byId.get(sessionId)
   observeCompactionEvent(sessionId, event, meta)
   if (event.type === 'turn/start' || event.type === 'turn/end') {
@@ -3895,6 +3907,7 @@ function bindTurnResultActions() {
     copy: copyText, notice: toast,
   })
   window.DshTurnResults.bind($('history'), {
+    chooseWorkspace: () => newSession(),
     capture: () => {
       const connection = captureConnection(), sessionId = state.current, history = state.history
       return { sessionId, entries: history.visible, key: JSON.stringify([connection.server, connection.token]), canFork: canForkTurnResult(),
@@ -3974,6 +3987,7 @@ function renderHistory(reset=false,mode='auto') {
   const recordedError = state.history.visible.some(entry => window.DshActivity?.failure?.(entry.event)?.message === hostError)
   const runtimeHtml = hostError && !recordedError ? window.DshActivity?.failureHtml?.(hostError) || '' : ''
   getConversationView().set(prepared,{reset,follow:mode==='bottom',live:(groupLive?'':partialReasoningHtml())+runtimeHtml,hasMore:state.history.hasMore,loading:state.history.loading,emptyLabel:t('history.empty')})
+  if (state.history.notificationFocus) resumeNotificationFocus(state.history)
   window.DshImagePreview?.hydrate?.($('history'))
   if (typeof refreshPlanReview === 'function') refreshPlanReview()
 }
@@ -4035,7 +4049,7 @@ const INTERESTING_EVENTS = new Set([
   'turn/start', 'turn/end',
   'user/message', 'assistant/message', 'assistant/attempt',
   'tool/call', 'tool/result', 'tool/ptc-dispatch-start', 'tool/ptc-dispatch',
-  'agent/status',
+  'agent/status', 'agent/error',
   'checkpoint/created', 'compaction/complete', 'compaction/summary',
   'goal/created', 'goal/updated', 'goal/completed', 'goal/cleared',
   'todo/updated', 'plan/updated',
@@ -4056,20 +4070,12 @@ function isHumanUserMessage(event) {
 function shouldShowEvent(type, event) {
   if (!INTERESTING_EVENTS.has(type)) return false
   if (type === 'user/message' && !isHumanUserMessage(event)) {
-    const data = event?.data || {}
-    const blocks = data.message?.content || data.content || []
-    return systemReminderText(blocks).length > 0
+    return window.DshActivity.reminderTexts(event?.data || {}).length > 0
   }
   return true
 }
-function systemReminderText(blocks) {
-  if (!Array.isArray(blocks)) return ''
-  return blocks
-    .filter(b => b && typeof b === 'object' && b.type === 'text' && String(b.text ?? '').trimStart().startsWith('<system-reminder>'))
-    .map(b => String(b.text ?? ''))
-    .join('\n')
-}
 function eventHtml(entry, ctx = {}) {
+  if (entry.view?.reminders) return window.DshActivity.remindersHtml(entry.view.reminders)
   if (entry.view?.failureGroup) return window.DshActivity.failureGroupHtml(entry.view.failureGroup, item => eventHtml(item, ctx))
   const seq = entry.seq
   const ev = entry.event || {}
@@ -4082,6 +4088,7 @@ function eventHtml(entry, ctx = {}) {
   }
   // Successful boundaries stay quiet; failed turns keep their durable explanation.
   if (type === 'turn/start') return failure
+  if (type === 'agent/error') return '' // anchor only, the host or turn/end owns the error text
   if (type === 'deliverables/presented' || type === 'workspace/changes') return ''
   if (type === 'assistant/attempt') return window.DshActivity?.attemptHtml?.(ev) || ''
   if (entry.view?.activityTurn) return window.DshActivity.turnHtml(entry.view.activityTurn)
@@ -4094,18 +4101,12 @@ function eventHtml(entry, ctx = {}) {
     const msg = data.message || {}
     const role = data.role || msg.role || (type.startsWith('user') ? 'user' : 'assistant')
     const blocks = msg.content || data.content || []
-    const sysText = type === 'user/message' ? systemReminderText(blocks) : ''
-    if (sysText) {
-      inner = `<details class="event event-detail" data-seq="${seq}"><summary>${esc(t('event.systemReminder'))}</summary><pre>${esc(truncate(sysText, 4000))}</pre></details>`
-    } else if (type === 'user/message' && !isHumanUserMessage(ev)) {
-      return ''
-    } else {
-      const body = blocks.map((block,index)=>blockHtml(block,index,{...data,seq,suppressBlockTools:state.history.suppressBlockTools})).join('')
-      // Inline tool blocks duplicate the separated tool events; when those events exist the
-      // calls live in the activity group, so an assistant message with nothing else disappears.
-      if (!body) return ''
-      inner = `<div class="msg ${esc(role)}" data-seq="${seq}"><div class="role">${esc(role === 'user' ? t('role.me') : t('role.dsh'))}</div>${body}</div>`
-    }
+    if (type === 'user/message' && !isHumanUserMessage(ev)) return ''
+    const body = blocks.map((block,index)=>blockHtml(block,index,{...data,seq,suppressBlockTools:state.history.suppressBlockTools})).join('')
+    // Inline tool blocks duplicate the separated tool events; when those events exist the
+    // calls live in the activity group, so an assistant message with nothing else disappears.
+    if (!body) return ''
+    inner = `<div class="msg ${esc(role)}" data-seq="${seq}"><div class="role">${esc(role === 'user' ? t('role.me') : t('role.dsh'))}</div>${body}</div>`
   } else if (type === 'tool/call') {
     const name = data.name || data.toolName || t('tool.default')
     const step = (data.turn != null ? ` · turn ${data.turn}` : '') + (data.step != null ? `.${data.step}` : '')
@@ -5209,6 +5210,9 @@ function initReviewFeatures() {
         entries: sessionId => state.current === sessionId ? state.history.visible : [],
       },
       fetchJson: fetchHostChangesJson,
+      onSummary: ({ sessionId, seq, turn, total }) => {
+        if (sessionId === state.current) forwardTaskEvent(sessionId, { type: 'workspace/changes', seq, data: { turn, total, summaryUpdate: true } })
+      },
       layout: 'mobile',
       enabled: turnDiffEnabled,
       chatFiles: true,
@@ -7049,20 +7053,25 @@ async function maybeWarnVersionMismatch({ probe = false } = {}) {
   if (!CAP?.isNativePlatform?.() || !state.localVersion) return false
   const base = String(state.server || '').replace(/\/+$/, '')
   if (!base) return false
-  let health = state.gatewayHealth[base]
-  if (!health && probe) {
-    await pingServer(base)
-    health = state.gatewayHealth[base]
-  }
+  // Speed probes share the URL cache, even across credentials. Only the
+  // connection monitor owns a version for the current authenticated route.
+  const monitor = getConnectionMonitor()
+  const sample = monitor.current()
+  if (probe && !sample.health) await monitor.check()
+  if (!sample.connection.valid() || monitor.current() !== sample) return false
+  const health = sample.health
   const gatewayVersion = String(health?.version || '').trim()
+  if (!isComparableVersion(gatewayVersion) || !isComparableVersion(state.localVersion)) return false
   const mode = versionRelation(state.localVersion, gatewayVersion)
-  if (!mode) return false
-  const warningKey = `${mode}\u0000${state.localVersion}\u0000${gatewayVersion}`
-  if (state.warnedGatewayVersions.has(warningKey)) return false
+  const warningKey = `${base}\u0000${mode}\u0000${state.localVersion}\u0000${gatewayVersion}`
+  const seen = state.warnedGatewayVersions.has(warningKey)
+  if (state.versionWarningMode && state.versionWarningKey !== warningKey && (!mode || seen)) closeAppVersionWarning()
+  if (!mode || seen) return false
   const anotherModal = [...document.querySelectorAll('.modal')]
     .some(modal => modal.id !== 'modal-app-version-warning' && !modal.classList.contains('hidden'))
   if (anotherModal) return false
   state.warnedGatewayVersions.add(warningKey)
+  state.versionWarningKey = warningKey
   state.versionWarningMode = mode
   const gatewayBehind = mode === 'gateway-behind'
   $('app-version-current').textContent = 'v' + state.localVersion
@@ -7079,13 +7088,14 @@ async function maybeWarnVersionMismatch({ probe = false } = {}) {
   setText('app-version-warning-hint', gatewayBehind ? 'update.gatewayBehindHint' : 'update.gatewayAheadHint')
   setText('app-version-update', gatewayBehind ? 'update.gatewayBehindAction' : 'update.checkNow')
   $('modal-app-version-warning').classList.remove('hidden')
-  setTimeout(() => $('app-version-update')?.focus(), 50)
+  setTimeout(() => { if (state.versionWarningKey === warningKey) $('app-version-update')?.focus() }, 50)
   return true
 }
 
 function closeAppVersionWarning(checkNow = false) {
   const mode = state.versionWarningMode
   state.versionWarningMode = ''
+  state.versionWarningKey = ''
   $('modal-app-version-warning').classList.add('hidden')
   if (!checkNow) {
     scheduleStartupNotices(150)
@@ -7623,7 +7633,7 @@ async function fetchAnnouncements() {
     renderAnnouncementBoard()
     const seen = readSeenAnnouncements()
     const items = normalized.filter(item => !seen[item.id])
-      .filter(item => item.force || !announcementDeferred.has(announcementDeferralKey(item)))
+      .filter(item => item.force || (!state.history?.fromNotification && !announcementDeferred.has(announcementDeferralKey(item))))
       .sort((a, b) => b.publishedAt - a.publishedAt)
     // 新旧界面均提示未读公告；拉取期间新出现的版本提醒仍优先展示。
     if (!items.length || state.announcement || isAppVersionWarningOpen()) { diagnostic?.end({phase:'skipped',count:items.length,reason:state.announcement?'already-open':isAppVersionWarningOpen()?'version-warning':'already-read'}); return false }
@@ -8026,6 +8036,72 @@ function clearPendingNotification(payload) {
   window.NativeBackground?.handlePendingEvent?.(bgBase(), state.token || '', JSON.stringify({ payload }), false)
 }
 
+// Resuming Android can replace the first history read with a recovery read.
+// Keep just the location on this history, without storing the bridge payload.
+function resumeNotificationFocus(history) {
+  const pending = history.notificationFocus
+  if (!pending) return
+  if (history !== state.history || pending.sessionId !== state.current ||
+      !pending.valid() || Date.now() > pending.until) {
+    delete history.notificationFocus
+    return
+  }
+  if (!history.loaded && !history.visible.length) return
+  if (!history.loaded && !history.visible.some(row => row.seq === pending.eventSeq)) return
+  delete history.notificationFocus
+  focusTaskEvent(pending)
+}
+
+// A notification targets an exact event of the already selected host/session.
+// Delivery events may follow turn/end. Never guess the most recent turn.
+function focusTaskEvent({ sessionId, focus, eventSeq }) {
+  if (sessionId !== state.current || !Number.isSafeInteger(eventSeq) || eventSeq <= 0) return
+  const entries = state.history.visible
+  const index = entries.findIndex(entry => entry.seq === eventSeq)
+  const source = entries[index]?.event
+  const accepted = {
+    delivery: ['deliverables/presented'],
+    checks: ['tool/result', 'turn/end'],
+    failure: ['agent/error', 'tool/result', 'turn/end'],
+  }
+  if (!Object.hasOwn(accepted, focus) || !accepted[focus].includes(source?.type)) return
+  const turn = source.data?.turn
+  let end = source.type === 'turn/end' ? entries[index] : null
+  if (!end && Number.isSafeInteger(turn)) {
+    end = entries.find(row => row.event?.type === 'turn/end' && row.event.data?.turn === turn)
+  } else if (!end && source.type !== 'deliverables/presented') {
+    for (let i = index + 1; i < entries.length; i++) {
+      if (entries[i].event?.type === 'turn/start') break
+      if (entries[i].event?.type === 'turn/end') { end = entries[i]; break }
+    }
+  }
+  if (!end || !Number.isSafeInteger(end.seq)) return
+  const view = getConversationView()
+  const grouped = view.entries.find(row => row.view?.failureGroup?.items.some(item => item.seq === end.seq))
+  const row = view.reveal(grouped?.seq ?? end.seq)
+  if (!row) return
+  let target
+  if (focus === 'failure' && source.type !== 'tool/result') {
+    if (grouped) {
+      const disclosure = row.querySelector('details')
+      if (disclosure) { disclosure.open = true; window.DshActivity?.hydrate?.(disclosure) }
+      const errors = grouped.view.failureGroup.items.filter(item => window.DshActivity?.failure?.(item.event))
+      target = row.querySelectorAll('.chat-runtime-error')[errors.findIndex(item => item.seq === end.seq)]
+    } else target = row.querySelector('.chat-runtime-error')
+  } else {
+    const review = row.querySelector(`.turn-review[data-review-seq="${end.seq}"]`)
+    if (!review) return
+    const panel = focus === 'delivery' ? 'delivery' : 'checks'
+    const item = review.querySelector(`[data-check-seq="${eventSeq}"]`)
+    const button = review.querySelector(`[data-review-tab="${panel}"]`)
+    if (button && (!item || item.closest('[data-review-panel]')) && button.getAttribute('aria-expanded') !== 'true') button.click()
+    const previous = item?.closest('.review-previous')
+    if (previous) previous.open = true
+    target = item || button
+  }
+  target?.scrollIntoView({ block: 'center' })
+}
+
 let pendingNavigationBusy = false, pendingNavigationReady = false
 async function openPendingNavigation() {
   const bridge = window.NativeBackground
@@ -8054,15 +8130,29 @@ async function openPendingNavigation() {
       // A host switch or another session opened while awaiting must not surface
       // a request or feedback from the notification's stale context.
       if (!connection.valid() || state.current !== target.sessionId) return
+      // An ordinary startup notice must not cover a tapped notification.
+      // Retain unread status. The flag belongs to this open history only.
+      if (state.history) state.history.fromNotification = true
+      if (state.announcement && !state.announcementSubmitting && !state.announcementItems.some(item => item.force)) {
+        closeAnnouncement(false)
+      }
       const request = typeof target.request === 'string' ? target.request : ''
       const separator = request.indexOf(':')
       const kind = separator > 0 ? request.slice(0, separator) : ''
       const requestId = separator > 0 ? request.slice(separator + 1) : ''
       if (!request) {
-        // New task notifications and overlong request ids deliberately degrade to
-        // the session only; older notifications without a marker keep the legacy
-        // session-question behavior.
-        if (target.task === true || target.requestOverflow === true) return
+        // Old or incomplete task notices must not open an unrelated question.
+        if (target.requestOverflow === true) return
+        if (target.task === true) {
+          if (target.focus && Number.isSafeInteger(target.eventSeq) && state.history) {
+            state.history.notificationFocus = {
+              sessionId: target.sessionId, focus: target.focus, eventSeq: target.eventSeq,
+              valid: connection.valid, until: Date.now() + 30000,
+            }
+            resumeNotificationFocus(state.history)
+          }
+          return
+        }
         const question = state.questions.find(q => q.sessionId === target.sessionId)
         if (question) openQuestionModal(question)
       } else if (kind === 'question' && requestId) {
@@ -8075,6 +8165,7 @@ async function openPendingNavigation() {
         // Approvals expose their action card in the session; never substitute a
         // question when the approval request is already gone.
         if (!state.approvals.some(a => a.sessionId === target.sessionId && a.approvalId === requestId)) toast(t('notify.requestNotFound'))
+        else window.DshSessionDeck?.focusApproval?.(requestId)
       }
     } else {
       showView('view-activity')
