@@ -488,7 +488,17 @@
     if(relaySettings){
       const cloudPage=$('settings-page-cloud-relay')
       if(cloudPage)root.DshSponsor?.setInAppEntry(()=>config.settings('cloud-relay'))
-      const relay = root.DshRelaySettings?.mount(relaySettings,{connection:config.relay||config.operations,service:!!cloudPage,syncActivation:config.syncRelayActivation})
+      const relay = root.DshRelaySettings?.mount(relaySettings,{connection:config.relay||config.operations,service:!!cloudPage,
+        hostSummary:config.relayHost,syncActivation:config.syncRelayActivation,onImport:config.importTree,selectHost:config.selectTreeHost,
+        manageHosts:()=>{
+          config.settings('servers')
+          const group=$('workflow-settings-servers-local')
+          if(group) {
+            group.open=true
+            group.querySelector('summary')?.focus({preventScroll:true})
+            group.scrollIntoView({block:'start'})
+          }
+        }})
       if (cloudPage && relay && typeof root.NativeBackground?.takeCloudRelayActivation === 'function') {
         const receiveActivation = () => {
           if (config.cloudRelayReady?.() === false) return

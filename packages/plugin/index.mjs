@@ -264,7 +264,7 @@ async function proxyGateway(path, method, body) {
         'x-dsh-remote-client': 'admin',
       },
       body: method === 'POST' ? body : undefined,
-      signal: AbortSignal.timeout(path === '/admin/api/feedback' ? 35000 : ['/admin/api/relay', '/admin/api/autostart'].includes(path) ? 20000
+      signal: AbortSignal.timeout(path === '/admin/api/feedback' ? 35000 : ['/admin/api/relay', '/admin/api/tree', '/admin/api/autostart'].includes(path) ? 20000
         : path.startsWith('/admin/api/dsh') || path === '/admin/api/updates' ? 15000 : 5000),
     })
     const json = await res.json().catch(() => ({ ok: false, error: `gateway ${res.status}` }))
@@ -1686,6 +1686,20 @@ async function serveStatic(req, res, ctx) {
       devices: [],
     })
     return
+  }
+  if (pathname === MOUNT+'/admin/api/tree') {
+    const local = ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket?.remoteAddress)
+    const host = String(req.headers.host||'').toLowerCase()
+    if (!local || !/^(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?$/.test(host) ||
+        req.method!=='POST'||req.headers['x-dsh-remote-client']!=='admin'||
+        ['forwarded','x-forwarded-for','x-real-ip','x-forwarded-host'].some(k=>req.headers[k])||
+        (req.headers.origin&&![`http://${host}`,`https://${host}`].includes(req.headers.origin))) {
+      return sendJson(res,403,{error:'LOCAL_MANAGEMENT_REQUIRED'})
+    }
+    const body=await readBody(req,350000)
+    const result=await proxyGateway('/admin/api/tree','POST',body)
+    res.setHeader('cache-control','no-store')
+    return sendJson(res,result?.status||502,result?.json||{error:'GATEWAY_UNAVAILABLE'})
   }
   const gatewayAdminMutations = new Map([
     [`${MOUNT}/admin/api/note`, '/note'],

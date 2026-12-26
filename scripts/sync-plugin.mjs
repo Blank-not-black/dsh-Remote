@@ -24,7 +24,7 @@ files.push('relay-settings.js', 'relay-settings.css', 'subagents.js', 'subagents
 files.push('sponsor-entry.js')
 files.push('e2ee-transport.js')
 files.push('relay-autopair.js')
-files.push('relay-devices.js')
+files.push('relay-devices.js','account-tree.js')
 files.push('activity.js', 'cua.js', 'turn-results.js', 'announcement-forms.js', 'teams.js')
 files.push('reasoning-translation.js')
 files.push('chat-copy.js')

@@ -227,6 +227,35 @@ async function fixture(t, hostCount = 2, extra = {}) {
   await until(() => broker.stats().filter(s => s.online && s.pooled >= 2).length === hostCount)
   return { root, file, registry, broker, port, tunnelPort, hosts, clients, cleanupTasks, replaceBroker: value => { broker = value } }
 }
+test('Afdian enrollment crosses a real TLS tunnel, bypasses the daily ledger, and renews online', async t => {
+  const planId='c'.repeat(32),secret='dsw_'+'s'.repeat(43),trade='20261226000000000001'
+  const f=await fixture(t,0,{fairBandwidth:true,sponsor:{maxUsers:5,adminToken:'test-only-'.repeat(5),
+    serviceOrders:true,afdian:{api:{},planId,closed:false}}})
+  const store=f.broker.afdian.orders
+  store.record({user_id:'local-test-buyer',remark:store.view(secret).note,out_trade_no:trade,
+    plan_id:planId,status:2,product_type:0,month:3,total_amount:'26.64'},trade)
+  const grant=store.allocate(secret,{requestId:'test-new-00000001',targets:[{name:'A',count:2}]}).hosts[0]
+  const pair=keys()
+  const config=await enroll('https://localhost:'+f.port,store.key(secret,grant.id).key,pair.publicKey,cert)
+  const gw=http.createServer((req,res)=>res.end('verified relay'))
+  const gatewayPort=await listen(gw)
+  f.hosts.push({gateway:gw})
+  const client=new RelayClient({...config,privateKey:pair.privateKey,gateway:'http://127.0.0.1:'+gatewayPort,
+    ca:cert,reconnectMs:40,poolSize:2})
+  let usage,plan
+  client.on('usage',u=>{usage=u})
+  client.on('authorization',a=>{plan=a})
+  f.clients.push(client);client.start()
+  await until(()=>usage?.unlimited && plan?.displayPlan==='afdian-31' && f.broker.stats().some(s=>s.pooled))
+  const send=()=>request(f.port,config.domain,'/api/session.list',{servername:'localhost'})
+  const before=f.broker.quota.view(grant.id).usedBytes
+  assert.equal((await send()).body.toString(),'verified relay')
+  assert.equal(f.broker.quota.view(grant.id).usedBytes,before)
+  assert.ok(f.broker.bandwidth.snapshot().sentBytes>0)
+  store.allocate(secret,{requestId:'test-renew-000001',targets:[{id:grant.id,count:1}]})
+  await until(()=>plan.expiresAt===config.expiresAt+31*86400000)
+  assert.equal((await send()).status,200)
+})
 function websocket(port, host, route = '/events') {
   return new Promise((resolve, reject) => {
     const req = https.request({ host: '127.0.0.1', port, ca: cert, path: route, headers: { host: host.domain, ...(host.cookie ? {cookie:host.cookie, origin:'https://'+host.domain} : {authorization:'Bearer '+host.token}), upgrade: 'websocket', connection: 'Upgrade', 'sec-websocket-version': '13', 'sec-websocket-key': crypto.randomBytes(16).toString('base64') } })

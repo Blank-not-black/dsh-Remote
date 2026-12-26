@@ -136,3 +136,67 @@ test('the group header exposes a repair action only for mixed tokens', () => {
   assert.match(source, /syncGroupToken\(group, token\)/)
   assert.match(source, /Editing one address changes the credential for the whole group/)
 })
+
+test('manual fallback stays in the selected group, including the probe and pairing', async () => {
+  const first = { id: 'a', group: 'A', url: 'https://a', token: 'old' }
+  const target = { id: 'b', group: 'B', url: 'https://b', token: 'new', pairing: { id: 'paired' } }
+  const probes = []
+  const state = {
+    servers: [first, target], activeGroup: 'B', groupActive: { B: 'a' }, autoSelect: { B: false },
+    server: first.url, token: first.token, serverLatency: {},
+  }
+  const c = vm.createContext({
+    state, CAP: null, location: { origin: first.url }, LS: { set() {} },
+    captureConnection: () => ({ valid: () => true, token: state.token }),
+    pingServer: async (...args) => { probes.push(args); return 7 },
+    hostDescribeFailures: 0, hostDescribeRetryTimer: null, pairedGuard: null,
+    renderServers() {}, saveServers() {}, syncBgConfig() {}, resetFsForServer() {},
+    maybeWarnVersionMismatch() {}, toast() {}, t: key => key,
+  })
+  vm.runInContext(extract('function groupServers(', 'function setCurrentAccessToken(') +
+    extract('function serverCandidates()', 'async function pingServer(') +
+    extract('async function selectFastestServer(', 'function serverTitle('), c)
+  assert.deepEqual(Array.from(c.serverCandidates(), s => s.url), [target.url])
+  await c.selectFastestServer({ reconnect: false })
+  assert.deepEqual(probes, [[target.url, target.token, target.pairing]])
+  assert.equal(state.server, target.url)
+  assert.equal(state.token, target.token)
+  state.activeGroup = 'empty'
+  state.autoSelect.empty = false
+  await c.selectFastestServer({ reconnect: false })
+  assert.equal(probes.length, 1)
+  assert.equal(state.server, target.url)
+  assert.equal(state.token, target.token)
+})
+
+test('adding a first address ignores another group’s connection and stale input', async () => {
+  for (const group of ['A', 'B']) {
+    const draft = { dataset: { group }, value: 'typed' }
+    const state = { activeGroup: 'B', server: 'http://a', token: 'old', servers: [] }
+    const c = vm.createContext({
+      URL, state, $: id => id === 'server-input' ? { value: 'http://b' } : draft,
+      t: key => key, prompt: () => '', newServerId: () => 'b',
+      saveServers() {}, renderServers() {}, selectFastestServer() {}, toast() {},
+    })
+    vm.runInContext(extract('function groupServers(', 'function setCurrentAccessToken(') +
+      extract('async function addServer()', 'function editServer('), c)
+    await c.addServer()
+    assert.equal(state.servers[0].token, group === 'B' ? 'typed' : '')
+    assert.equal(draft.value, '')
+  }
+})
+
+test('restoring an empty group never binds a stale selection or its token to the page origin', () => {
+  const data = {
+    groups: ['默认', 'empty'], activeGroup: 'empty', groupActive: { empty: 'a' },
+    servers: [{ group: '默认', id: 'a', url: 'https://a', token: 'old' }],
+  }
+  const state = { token: 'old' }
+  const c = vm.createContext({ state, LS: { get: () => JSON.stringify(data) } })
+  vm.runInContext(extract('function ensureGroup(', 'function setCurrentAccessToken(') +
+    extract('function loadServers()', 'function saveServers()'), c)
+  c.loadServers()
+  assert.equal(state.server, '')
+  assert.equal(state.token, '')
+  assert.equal(state.servers[0].token, 'old')
+})

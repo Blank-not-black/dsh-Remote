@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>DSH Remote · 云中转主机管理</title>
+<link rel="icon" href="../../android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" type="image/png">
+<link rel="stylesheet" href="hosts.css">
+</head>
+<body>
+<header><div class="shell bar">
+ <div class="brand"><img src="../../android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="38" height="38" alt="">DSH Remote</div>
+ <span class="tag">离线体验</span><button class="link" id="reset">重置示例</button>
+</div></header>
+<main class="shell">
+ <div class="intro"><div><h1>云中转主机管理</h1><p>每份资格绑定一台主机。多期可分给不同主机，也可连续续给同一台。</p></div>
+ <button class="outline" id="add">＋ 添加示例主机</button></div>
+ <div class="warning" id="notice" hidden role="status"></div>
+ <div class="layout">
+  <section aria-label="主机与服务期">
+   <div class="tools"><h2 id="total"></h2><button class="link" id="clear">清空选择</button></div>
+   <div id="hosts"></div>
+   <p class="caption">日期按北京时间显示。同一主机的多个连接地址共用资格，续费不会叠加带宽。每台最多保留 3 期，含当前期。</p>
+  </section>
+  <aside>
+   <div class="bill">
+    <div class="eyebrow">我的激活码 <span class="tag">示例账户</span></div>
+    <div class="amount"><strong id="codes"></strong> <span id="unit-state">期待分配</span></div>
+    <div class="small">每期 31 天　·　¥8.88 / 期</div>
+    <div id="rows"></div>
+    <div class="sum" aria-live="polite"><span id="summary"></span><b id="price"></b></div>
+    <button class="primary" id="confirm"></button>
+    <p id="hint"></p>
+   </div>
+   <div class="warning" id="warning"><b>请勿超量购买或重复付款</b><p>请先使用已有激活码。开放激活期间，剩余激活码可留待以后使用。我们会提前公告停运安排，届时未激活部分可申请全额退款。</p></div>
+   <div class="tools"><button class="link detail" id="refund">邮件申请退款 →</button><button class="link" id="closure">模拟停运公告</button></div>
+  </aside>
+ </div>
+ <section class="history" hidden><h2>分配记录</h2><div id="history"></div></section>
+ <footer>本地交互预览　·　使用示例数据，不会发起支付、绑定真实主机或提交退款。刷新页面后重置。</footer>
+</main>
+<dialog aria-labelledby="modal-title">
+ <form id="form">
+ <h2 id="modal-title"></h2><div id="content"></div>
+ <div class="buttons"><button type="button" id="cancel" class="outline">取消</button><button id="ok" class="primary">确认</button></div>
+ </form>
+</dialog>
+<script src="periods.js"></script>
+<script src="hosts.js"></script>
+</body>
+</html>

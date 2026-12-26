@@ -28,6 +28,7 @@ const renewalWindow = (state, grant) => state.sponsorship?.serviceOrders && gran
 const reserved = (row, now) => row.status === 'submitted' || row.status === 'draft' && row.reservedUntil > now
 function holdsSlot(grant, now, window = RENEW_WINDOW) {
   if (grant.revokedAt) return false
+  if (grant.plan === 'afdian-31' && grant.afdianPending?.length) return true
   if (live(grant, now)) return true
   const deadline = grant.expiresAt + window
   return grant.plan === 'sponsor-basic' && (window === RENEW_WINDOW ? now <= deadline : now < deadline)
@@ -121,7 +122,7 @@ class Registry {
       return this.view(grant)
     })
   }
-  enroll(code, key) {
+  enroll(code, key, { allowAfdian = false } = {}) {
     const match = /^(dsrp|dsra)_([a-f0-9]{16})\.[A-Za-z0-9_-]{43}$/.exec(String(code || ''))
     if (!match) throw fault('INVALID_AUTHORIZATION', 403)
     const normalized = publicKey(key)
@@ -133,6 +134,25 @@ class Registry {
         crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(codeHash, 'hex'))
       const activation = match[1] === 'dsra' ? [grant?.activation, grant?.inboxActivation].find(item => matchesHash(item?.hash)) : null
       const expected = match[1] === 'dsrp' ? grant?.codeHash : activation?.hash
+      if (grant?.plan === 'afdian-31' && !grant.publicKey && !grant.revokedAt && matchesHash(expected)) {
+        if (!allowAfdian) throw fault('SALES_CLOSED', 409)
+        if (grant.treeFingerprint && digest(normalized)!==grant.treeFingerprint) throw fault('HOST_ALREADY_BOUND',409)
+        if (!Array.isArray(grant.afdianPending) || !grant.afdianPending.length || grant.afdianPending.length > 3) throw fault('INVALID_AUTHORIZATION',403)
+        if (state.grants.some(other => other.id !== grant.id && other.publicKey === normalized && live(other,now))) throw fault('HOST_ALREADY_CONFIGURED',409)
+        const credits = state.afdian.orders.filter(o => o.owner === grant.afdianOwner).flatMap(o => o.units)
+        let cursor = now
+        for (const id of grant.afdianPending) {
+          const credit = credits.find(u => u.id === id && u.hostId === grant.id && u.status === 'pending')
+          if (!credit) throw fault('INVALID_AUTHORIZATION',403)
+          credit.status = 'bound'
+          credit.start = cursor
+          cursor += 31 * 86400000
+          credit.end = cursor
+          grant.afdianEnds.push(cursor)
+        }
+        grant.afdianPending = []
+        grant.expiresAt = cursor
+      }
       const current = currentGrant(grant, now)
       if (!live(current, now) || !matchesHash(expected)) throw fault('INVALID_AUTHORIZATION', 403)
       if (activation && (activation.expiresAt <= now || activation.codeHash !== grant.codeHash)) throw fault('ACTIVATION_FILE_EXPIRED', 409)
@@ -140,11 +160,12 @@ class Registry {
       grant.publicKey = normalized
       // The first bind consumes the grant for all other hosts. The same public
       // key can recover a lost enrollment reply until the file expires.
-      const display = isEarlyTest(grant) ? { displayPlan: 'early-test' } : {}
+      const display = grant.plan === 'afdian-31' ? { displayPlan: 'afdian-31', unlimited: true }
+        : isEarlyTest(grant) ? { displayPlan: 'early-test' } : {}
       const packs = current.packIds?.length || 0
       // Older gateways use this enrollment flag to choose the signed tunnel
       // policy. File access is instead enabled by authenticated live usage.
-      return { grantId: grant.id, domain: grant.domain, expiresAt: grant.expiresAt, publicUrl: `https://${grant.domain}`, ...display, ...(grant.plan === 'sponsor-basic' ? { quotaPeriod: 'month', monthlyLimitBytes: SPONSOR_PACK_BYTES * (1 + packs), fileTransfer: false } : { dailyLimitBytes: 5_000_000_000 }), timezone: 'Asia/Shanghai', transport: 'https-upgrade', tunnelOrigin: state.origin, tunnelHost: state.tunnelHost, tunnelPort: state.tunnelPort }
+      return { grantId: grant.id, domain: grant.domain, expiresAt: grant.expiresAt, publicUrl: `https://${grant.domain}`, ...display, ...(grant.plan === 'sponsor-basic' ? { quotaPeriod: 'month', monthlyLimitBytes: SPONSOR_PACK_BYTES * (1 + packs), fileTransfer: false } : { dailyLimitBytes: grant.plan === 'afdian-31' ? Number.MAX_SAFE_INTEGER : 5_000_000_000 }), timezone: 'Asia/Shanghai', transport: 'https-upgrade', tunnelOrigin: state.origin, tunnelHost: state.tunnelHost, tunnelPort: state.tunnelPort }
     })
   }
   get(id) { return currentGrant(this.read().grants.find(g => g.id === id), this.now()) }

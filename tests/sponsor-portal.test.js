@@ -63,6 +63,25 @@ function savedDraft(id = credential.id, email = 'test-buyer@example.test') {
   return { id, email, status: 'draft', contactSaved: true }
 }
 
+test('refund draft uses the broker contact without opening mail or including credentials', async () => {
+  for (const email of ['review@example.test', '', 'a@example.test?bcc=third@example.test']) {
+    const h = harness(false, async (url, options) => {
+      assert.equal(options.method,'GET')
+      return url.endsWith('/config') ? response({ open:true, contactEmail:email }) :
+        response({ id:credential.id, status:'submitted', serverTime:Date.now() })
+    }, credential)
+    await settle()
+    const valid=email==='review@example.test'
+    assert.equal(h.get('refund-card').hidden,!valid)
+    const href=h.get('refund-draft').href
+    if(!valid) { assert.equal(href,''); continue }
+    assert.equal(h.get('refund-address').textContent,email)
+    assert.ok(href.startsWith('mailto:'+email+'?subject='))
+    assert.match(decodeURIComponent(href),/申请退款的期数/)
+    assert.ok(!href.includes(credential.token) && !href.includes(credential.id))
+  }
+})
+
 test('approved applicants can download a short-lived activation file and still claim the manual key', async () => {
   const file = { type: 'dsh-remote-relay-activation', version: 1, code: 'dsra_' + 'a'.repeat(16) + '.' + 'b'.repeat(43), expiresAt: Date.now() + 60000 }
   const h = harness(false, async (url, options) => {
@@ -106,6 +125,8 @@ test('bound Android renewal uses only the in-memory host session and never chang
   h.emit('message', { data: 'dsh-host-billing:' + id + '.' + token })
   await settle()
   assert.equal(h.get('renewal').focused, true)
+  assert.equal(h.get('renewal-target').textContent, '续费对象 · 原申请 ' + id)
+  assert.equal(h.get('renewal-target').hidden, false)
   for (const selector of ['claim', 'download-activation-app', 'inbox', 'contact-operator', 'recovery-card', 'open-recovery', 'app-saved'])
     assert.equal(h.get(selector).hidden, true, selector)
   h.fire('renew'); await settle()
@@ -203,6 +224,7 @@ test('a saved completed add-on opens renewal with the original authorized servic
   assert.equal(h.get('first-application').hidden, true)
   assert.equal(h.get('renewal').focused, true)
   assert.match(h.get('status').textContent, /流量包审核通过/)
+  assert.equal(h.get('renewal-target').textContent, '续费对象 · 原申请 ' + credential.id)
   const date = new Date(expiresAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
   assert.equal(h.get('service-expiry').textContent, '服务有效期至 ' + date + '（北京时间）')
   assert.ok(calls.every(call => call.options.method === 'GET'))

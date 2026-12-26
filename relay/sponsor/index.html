@@ -28,6 +28,12 @@
     <button id="backup-done" type="button" class="secondary" hidden>已私下备份，继续办理</button>
   </section>
 
+  <section id="afdian-entry" class="card" hidden>
+    <h2>爱发电 · 官方云中转</h2>
+    <p id="afdian-description"></p>
+    <p><a href="/sponsor/afdian/">进入多主机办理页 →</a></p>
+    <p class="field-help">下方保留原有套餐与申请记录。原套餐仍从原申请办理，请勿重复付款。</p>
+  </section>
   <section id="first-application" class="card service-start" hidden>
     <div class="package-body">
       <h2>首次开通</h2>
@@ -45,7 +51,7 @@
           <select id="initial-count" aria-describedby="initial-term-help">
             <option value="1">1 个服务月</option><option value="2">2 个服务月</option><option value="3">3 个服务月</option>
           </select>
-          <p id="initial-term-help" class="field-help">可一次预付最多 3 个服务月，各期流量按月发放。</p>
+          <p id="initial-term-help" class="field-help">每份申请绑定一台主机，最多预付 3 个服务月，各期流量按月发放。同一主机的多个地址共用资格，请勿重复开通。</p>
         </div>
         <div id="initial-pack-selection" hidden>
           <label for="initial-packs">第 1 期流量包 <span class="field-aside">可选</span></label>
@@ -115,7 +121,9 @@
 
   <section id="renewal" class="card" tabindex="-1" hidden>
     <h2>续费原中转</h2><p id="renewal-detail"></p>
+    <p id="renewal-target" class="field-help" hidden></p>
     <div id="renewal-order" hidden>
+      <p class="field-help">续费只延长原申请绑定主机的服务时间。切换连接不会改变续费对象，请核对申请编号，勿超量购买或重复付款。</p>
       <label>续费期数<select id="renewal-count" aria-describedby="renewal-detail"><option value="1">1 个服务月</option><option value="2">2 个服务月</option><option value="3">3 个服务月</option></select></label>
       <label id="renewal-pack-label-1">续费第 1 期的流量包<select id="renewal-packs-1"><option value="0">不加购</option><option value="1">加 1 包</option><option value="2">加 2 包</option></select></label>
       <label id="renewal-pack-label-2" hidden>续费第 2 期的流量包<select id="renewal-packs-2"><option value="0">不加购</option><option value="1">加 1 包</option><option value="2">加 2 包</option></select></label>
@@ -177,6 +185,13 @@
       <p>公网连接使用 HTTPS。使用普通 HTTPS 中转时，服务器在转发中技术上可读取内容。已启用端到端加密的连接继续使用原传输方式。付款截图、邮箱和退款邮件由运营人工审核。</p>
     </div>
   </details></section>
+  <section id="refund-card" class="card compact-card" hidden>
+    <details><summary>申请退款</summary>
+      <p>请本人发送邮件到 <strong id="refund-address"></strong>，由运营人工审核。请填写订单号或申请编号、支付时间、实付金额和需退款的期数。涉及多台主机时，请注明对应的申请。</p>
+      <p class="field-help">请勿发送查询凭证、激活码、密钥、验证码或完整支付截图。打开草稿后请核对信息并自行发送。若无法打开邮件应用，请复制收件地址自行写信。</p>
+      <a id="refund-draft">打开退款邮件草稿</a>
+    </details>
+  </section>
   <p id="message" class="notice" role="status" aria-live="polite"></p>
   <footer class="service-footer"><p>请先保存本单邮箱，再按报价付款。付款后请回到这里提交截图，切勿重复付款。</p><p id="contact" hidden></p></footer>
 </main>

@@ -338,6 +338,31 @@ test('App requests only a billing session for a bound gateway, never on mount, a
  h.component.destroy()
 })
 
+test('relay names the active connection group independently of the saved application and navigates without a POST',async()=>{
+ let summary={group:'开发机 <A>',addresses:2,automatic:true}, opened=0
+ const h=harness(async(url,options)=>{
+   assert.notEqual(options.method,'POST')
+   return response(initial)
+ },{service:true,hostSummary:()=>summary,manageHosts:()=>opened++})
+ await next()
+ const display=()=>h.nodes().map(n=>n.textContent).join('|')
+ assert.match(display(),/开发机 <A>\|2 个地址 · 自动择优/)
+ assert.match(display(),/本机保存的申请/)
+ h.nodes().find(n=>n.textContent==='切换主机').events.click()
+ assert.equal(opened,1)
+ summary={...summary,changing:true};h.tick()
+ assert.match(display(),/当前连接与选中的组不同/)
+ summary={group:'笔记本',addresses:1,automatic:false};h.switchHost()
+ assert.match(display(),/笔记本\|1 个地址 · 手动选择/)
+ assert.doesNotMatch(display(),/开发机|Bearer|mock/)
+ h.root.I18N.lang='en';h.tick()
+ assert.match(display(),/1 address · Manual/)
+ summary=null;h.tick()
+ assert.match(display(),/Temporary connection/)
+ assert.doesNotMatch(display(),/笔记本/)
+ h.component.destroy()
+})
+
 test('App hub distinguishes verified host binding from this device’s application status',async()=>{
  let registration='idle',reads=0,host=initial,expiry=0,addPacks=false
  const opened=[]

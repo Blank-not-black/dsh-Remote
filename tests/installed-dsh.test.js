@@ -277,7 +277,7 @@ export async function apply(ctx) {
     assert.equal((await settings({ ...phoneHeaders, cookie, origin: 'https://untrusted.invalid' })).status, 403)
     assert.equal((await settings({ ...phoneHeaders, cookie })).status, 400)
   }
-  for (const asset of ['remote-extensions.js', 'remote-extensions.css', 'genui.js', 'genui.css', 'md.js', 'subagents.js', 'subagents.css', 'turn-results.js', 'teams.js', 'announcement-forms.js', 'host-queue.js', 'host-schedule.js', 'host-state.css']) {
+  for (const asset of ['account-tree.js', 'remote-extensions.js', 'remote-extensions.css', 'genui.js', 'genui.css', 'md.js', 'subagents.js', 'subagents.css', 'turn-results.js', 'teams.js', 'announcement-forms.js', 'host-queue.js', 'host-schedule.js', 'host-state.css']) {
     const served = await fetch(new URL('/remote/' + asset, url), { headers: { cookie } })
     assert.equal(served.status, 200)
     assert.equal(await served.text(), fs.readFileSync(path.join(__dirname, '../public', asset), 'utf8'), 'DSH serves current ' + asset)
@@ -302,6 +302,26 @@ export async function apply(ctx) {
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   assert.ok(ready)
+  if (releasedAtLeast([0, 2, 3])) await t.test('owner tree is managed through the authenticated local Host panel only', async () => {
+    const endpoint = new URL('/remote/admin/api/tree', url)
+    const options = {method:'POST',headers:{origin:endpoint.origin,'content-type':'application/json','x-dsh-remote-client':'admin'},
+      body:JSON.stringify({action:'create',name:'local fixture',cloud:false})}
+    assert.equal((await fetch(endpoint,options)).status,401)
+    const request = headers => fetch(endpoint,{...options,headers:{...options.headers,cookie,...headers}})
+    assert.equal((await request({'x-forwarded-for':'192.0.2.1'})).status,403)
+    const created = await request({})
+    assert.equal(created.status,200)
+    const view = await created.json()
+    assert.equal(view.hosts.length,1)
+    assert.equal(view.cloud,false)
+    assert.equal(view.wallet,undefined)
+    for (const extra of [{origin:base},{}]) {
+      const viaGateway = await fetch(base + endpoint.pathname,{...options,headers:{...extra,'x-dsh-remote-client':'admin',
+        'content-type':'application/json',authorization:'Bearer '+env.DSH_REMOTE_TOKEN},body:JSON.stringify({action:'backup'})})
+      assert.equal(viaGateway.status,403)
+      assert.equal((await viaGateway.json()).error,'LOCAL_MANAGEMENT_REQUIRED')
+    }
+  })
   const pluginStateResponse = await fetch(base + '/remote/api/plugins/state', { headers: { authorization: `Bearer ${env.DSH_REMOTE_TOKEN}` } })
   assert.equal(pluginStateResponse.status, 200)
   const pluginState = await pluginStateResponse.json()

@@ -66,3 +66,71 @@ test('the desktop shell keeps the same compact rows, badge precedence and labels
   assert.ok(html.includes("'ds.groupsCurrentLabel': '当前组：{group}'"))
   assert.ok(html.includes("'ds.serversCurrentDesc': 'Current: {group} · {url}'"))
 })
+
+test('host cards distinguish the current connection from the selected group and filter by name only', () => {
+  const vm = require('node:vm')
+  const app = read('public/app.js')
+  const state = {
+    groups: ['Office', 'Home', 'Lab', '空组'], activeGroup: 'Lab', autoSelect: { Office: false },
+    server: 'https://host', token: 'secret',
+  }
+  const cards = state.groups.map(group => ({
+    dataset: { group }, classList: { toggle(key, hidden) { this.hidden = hidden } },
+  }))
+  const nodes = {
+    'host-filter': { dataset: { group: 'Lab' }, value: ' OFFi ' },
+    'host-search': { classList: { toggle() {} } }, 'host-results': {},
+    'server-list': { querySelectorAll: () => cards },
+  }
+  const c = vm.createContext({
+    state, $: id => nodes[id], serverToken: s => s.token, URL,
+    t: (key, args) => args ? String(args.count) : key,
+  })
+  vm.runInContext(between(app, 'function groupSummary(', 'function renderGroupSelect(') +
+    between(app, 'function displayServerUrl(', 'let dshControlPollPromise'), c)
+  const current = { url: state.server, token: state.token }
+  assert.equal(c.groupSummary('Office', [current, { url: 'http://lan' }]), 'groups.connected · 2 · groups.manual')
+  assert.equal(c.groupSummary('Lab', [{ ...current, token: 'other' }]), 'groups.oneAddress · groups.auto')
+  assert.equal(c.groupSummary('空组', []), '0 · groups.auto')
+  assert.equal(c.displayServerUrl('https://user:secret@host/path?token=secret#secret'), 'https://host/path')
+  c.filterHostGroups()
+  assert.deepEqual(cards.map(card => card.classList.hidden), [false, true, true, true])
+  nodes['host-filter'].value = 'secret'
+  c.filterHostGroups()
+  assert.equal(nodes['host-results'].textContent, 'groups.none')
+  state.activeGroup = 'Office'
+  c.filterHostGroups()
+  assert.equal(nodes['host-filter'].value, '')
+  assert.ok(cards.every(card => !card.classList.hidden))
+})
+
+test('empty host groups remain actionable and the address list never prints saved credentials', () => {
+  const vm = require('node:vm')
+  const app = read('public/app.js')
+  const nodes = {}
+  const $ = id => nodes[id] ||= {
+    dataset: {}, classList: { toggle() {} }, contains: () => false, querySelectorAll: () => [],
+  }
+  const state = {
+    groups: ['默认'], activeGroup: '默认', autoSelect: {}, serverLatency: {}, servers: [],
+    server: '', token: '',
+  }
+  const c = vm.createContext({
+    state, $, URL, document: { activeElement: null }, CAP: null, esc: String, t: key => key,
+    renderGroupDrawer() {}, renderGroupSelect() {}, updateConn() {},
+  })
+  vm.runInContext(between(app, 'function groupServers(', 'function setCurrentAccessToken(') +
+    between(app, 'function groupSummary(', 'function renderGroupSelect(') +
+    between(app, 'function displayServerUrl(', 'let dshControlPollPromise') +
+    between(app, 'function serverTitle(', 'let verifiedPairing') +
+    between(app, 'function renderServers()', 'async function addServer()'), c)
+  c.renderServers()
+  assert.match($('server-list').innerHTML, /groups.noServer/)
+  state.server = 'https://user:secret@host?token=secret'
+  state.token = 'secret'
+  state.servers.push({ group: '默认', id: 'a', url: state.server, token: state.token })
+  c.renderServers()
+  assert.match($('server-list').innerHTML, /groups.connected/)
+  assert.match($('server-list').innerHTML, /role="button" tabindex="0"/)
+  assert.doesNotMatch($('server-list').innerHTML, /secret/)
+})

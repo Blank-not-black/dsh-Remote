@@ -121,7 +121,7 @@
     }
     return {render, destroy: () => panel.remove()}
   }
-  function mount(target, { connection, path = '/relay', credentials, phonePairingCode, syncActivation, deviceManagement = true, service = false } = {}) {
+  function mount(target, { connection, path = '/relay', credentials, phonePairingCode, syncActivation, deviceManagement = true, service = false, hostSummary, manageHosts, localOwner=false, onImport, selectHost } = {}) {
     if (!target || target.dataset.relayMounted) return
     if (e2eeOff) { deviceManagement = false; phonePairingCode = null }
     target.dataset.relayMounted='true';target.classList.add('relay-settings')
@@ -227,7 +227,27 @@
     else hostPanel.append(address,plan,quota,binding,bindOptions)
     if(service){adminLabel.className='relay-operation-auth';hostPanel.append(adminLabel)}
     hostPanel.append(actions,e2eeUnavailable,hint,notice)
-    if(service)target.append(registration,hostPanel)
+    const showHost = service && typeof hostSummary === 'function' && typeof manageHosts === 'function'
+    const scope=el('section','relay-host-scope'), scopeLabel=el('span'), scopeName=el('strong')
+    const scopeDetail=el('span'), scopeHint=el('p','relay-muted'), chooseHost=el('button','mini-btn')
+    if(showHost){
+      const copy=el('div')
+      copy.append(scopeLabel, scopeName, scopeDetail)
+      chooseHost.type='button'
+      chooseHost.addEventListener('click',()=>{if(!destroyed && !chooseHost.disabled)manageHosts()})
+      scope.append(copy,chooseHost,scopeHint)
+      target.append(scope)
+    }
+    if(service){
+      if(root.DshSponsor?.applicationUrl){
+        const manage=el('a','mini-btn')
+        manage.href=new URL('afdian/',root.DshSponsor.applicationUrl).href
+        manage.target='_blank';manage.rel='noopener noreferrer'
+        manage.textContent=text('爱发电办理与多主机分配','Afdian · Manage relay hosts')
+        registrationActions.append(manage)
+      }
+      target.append(registration,hostPanel)
+    }
     const deviceTarget=el('div','relay-device-panel')
     if(deviceManagement)target.append(deviceTarget)
     let devices=null
@@ -256,6 +276,7 @@
         if(current(ctx)&&pendingSetup===setup)phoneStatus.textContent=text('暂时无法生成连接码。请确认网关已启动、存在可用局域网地址，再试一次。','Could not prepare the connection code. Check that the gateway is running and has a LAN address, then retry.')
       }finally{if(current(ctx)&&pendingSetup===setup){pendingSetup='';showCode.disabled=!!activeSetup}}
     })
+    const owner=root.DshAccountTree?.mount(target,{connection,credentials,local:localOwner,onImport,selectHost})
     let identity='',value=null,lastRead=0,busy=false,loading=false,controller=null,destroyed=false,readError=false,failures=0
     let importReading=false, awaitingActivation='', syncedActivation='', syncing=false, activationMessage='', inboxActivation=null, automaticBinding=false
     function context() { const ctx=connection();return { ...ctx, endpoint:ctx.url(path) } }
@@ -318,6 +339,11 @@
       const fileEnabled=value?.fileTransfer===true && hasPacks
       plan.textContent=planType==='early-test'?text('特殊先行测试用户','Special early tester'):plan.hidden?'':fileEnabled?text('流量包已生效 · 支持文件传输','Data pack active · File transfer enabled'):text('基础中转 · 一个服务月 5 GB · 单网关绑定 · 支持图片预览，对话附件每个最多 5 MB，文件页上传和下载每个最多 10 MB。','Basic relay · 5 GB per service month · One gateway · Image previews, 5 MB per chat attachment and 10 MB per upload or download in Files.')
       quota.hidden=!daily
+      if(value?.displayPlan==='afdian-31'||daily?.unlimited===true){
+        plan.hidden=false
+        plan.textContent=text('官方云中转 · 无固定月流量额度 · 每台主机共享峰值 20 Mbps','Official relay · No monthly data cap · Up to 20 Mbps shared per host')
+        quota.hidden=true
+      }
       if(daily?.unavailable){usage.textContent=text('无法确认流量额度，云端暂停传输。','Quota unavailable; cloud transfer is paused.');meter.hidden=true;reset.textContent=''}
       else if(daily){
         meter.hidden=false;meter.value=Math.min(100,Math.max(0,Number(daily.usedBytes)/Number(daily.limitBytes)*100))
@@ -492,6 +518,19 @@
       }catch{}finally{checkingAutomatic=false}
     }
     function renderRegistration() {
+      if(showHost){
+        const summary=hostConnected ? hostSummary() : null
+        const count=summary?.addresses
+        scopeLabel.textContent=text('当前连接组','Current connection group')
+        scopeName.textContent=summary?.group || (hostConnected?text('临时连接','Temporary connection'):text('尚未连接','Not connected'))
+        scopeDetail.textContent=summary ? text(count+' 个地址 · '+(summary.automatic?'自动择优':'手动选择'),
+          count+(count===1?' address':' addresses')+' · '+(summary.automatic?'Automatic':'Manual')) : ''
+        chooseHost.textContent=hostConnected?text('切换主机','Switch host'):text('连接主机','Connect host')
+        chooseHost.disabled=busy || importReading || syncing || automaticBinding
+        scopeHint.textContent=summary?.changing
+          ? text('当前连接与选中的组不同。办理前请到「主机与连接」核对目标主机。','Your connection differs from the selected group. Check the host before continuing.')
+          : text('一份资格绑定一台主机。同一台的多个地址共用资格。切换主机不会切换本机保存的申请，续费前请核对。','One grant covers one host across its addresses. Switching hosts leaves the saved application unchanged. Check before renewing.')
+      }
       const raw=checkRegistration?bridge.cloudRelayRegistration():'unavailable'
       const state=Object.hasOwn(registrationLabels,raw)?raw:'unavailable'
       let snapshot=null
@@ -509,7 +548,7 @@
         ?new Date(expiry).toLocaleString(text('zh-CN','en-GB'),{timeZone:'Asia/Shanghai',hour12:false}):''
       const canAddPacks=['approved','renewable'].includes(state)&&bridge?.cloudRelayRegistrationCanAddPacks?.()===true
       const renewing=state==='renewable'||snapshot?.renewalPending&&['draft','submitted'].includes(state)
-      hostBilling.hidden=!(hostConnected&&!readError&&value?.configured&&typeof bridge?.openCloudRelayHostBilling==='function')
+      hostBilling.hidden=value?.displayPlan==='afdian-31'||!(hostConnected&&!readError&&value?.configured&&typeof bridge?.openCloudRelayHostBilling==='function')
       hostBilling.disabled=busy
       hostBilling.textContent=text('通过主机续费或加购','Renew or add data through host')
       hostBilling.className='mini-btn'+(state==='none'?' relay-primary':'')
@@ -518,7 +557,7 @@
       registrationLink.dataset.order=renewing?'renew':canAddPacks?'packs':''
       addPacks.hidden=!(canAddPacks&&renewing&&typeof bridge?.openCloudRelayAddPacks==='function')
       addPacks.textContent=snapshot?.addonPending?text('查看加购订单','View pack order'):text('加购本期流量','Add data packs')
-      registrationTitle.textContent=text('云中转套餐','Cloud relay plans')
+      registrationTitle.textContent=showHost?text('本机保存的申请','Application on this device'):text('云中转套餐','Cloud relay plans')
       const label=text(...registrationLabels[state])
       if(registrationStatus.textContent!==label)registrationStatus.textContent=label
       registrationHint.textContent=state==='none'?text('在 App 办理会自动保存查询凭证。换设备或清除应用数据后，可用原凭证恢复。','This app saves your lookup credentials. Keep a private backup to recover after changing devices or clearing app data.'):state==='unavailable'?text('请稍后刷新或在办理页核对，确认前请勿重复付款。','Refresh or check in the portal before paying again.'):''
@@ -566,7 +605,7 @@
       // settings read, with a much slower cadence outside the settings screen.
       const hostExpiryCheck=reminders&&checkRegistration&&ctx.connected===true&&bridge.cloudRelayRegistration()==='none'
       const interval=visible?Math.min(60000,5000*2**Math.min(failures,4)):15*60*1000
-      if(busy||loading||!force&&(document.hidden||!visible&&!hostExpiryCheck||lastRead&&Date.now()-lastRead<interval))return
+      if(busy||loading||!force&&(document.hidden||!visible&&!hostExpiryCheck&&!(owner&&!lastRead)||lastRead&&Date.now()-lastRead<interval))return
       loading=true;lastRead=Date.now();const abort=new AbortController();controller=abort
       const timeout=Math.max(15000,root.DshNetwork?.profile().readTimeout||30000)
       const timer=setTimeout(()=>abort.abort(),timeout)
@@ -681,9 +720,9 @@
       try{await root.navigator.clipboard.writeText(url);if(current(ctx))notice.textContent=text('地址已复制。','URL copied.')}
       catch{if(current(ctx))notice.textContent=text('请选中上方地址复制。','Select the URL above to copy it.')}
     })
-    function tick(){if(destroyed)return;syncIdentity();render();void load(automaticBinding&&!!awaitingActivation&&Date.now()-lastRead>=5000);void checkAutomaticCheckout()}
+    function tick(){if(destroyed)return;syncIdentity();owner?.tick(value?value.ownerTree===1:undefined);render();void load(automaticBinding&&!!awaitingActivation&&Date.now()-lastRead>=5000);void checkAutomaticCheckout()}
     const timer=setInterval(tick,1000);tick()
-    return { receiveActivation, refresh:()=>load(true),destroy:()=>{destroyed=true;inboxActivation=null;reminders?.destroy();clearInterval(timer);controller?.abort();closeCode();devices?.destroy();keyInput.value='';adminInput.value=''} }
+    return { receiveActivation, refresh:()=>load(true),destroy:()=>{destroyed=true;owner?.destroy();inboxActivation=null;reminders?.destroy();clearInterval(timer);controller?.abort();closeCode();devices?.destroy();keyInput.value='';adminInput.value=''} }
   }
   function relayPlan(status) {
     if (status?.quotaPeriod === 'month' || status?.daily?.period === 'month') return 'basic'

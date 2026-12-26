@@ -47,7 +47,7 @@ const WRITE_ROUTES = new Set(`
   /relay /relay/e2ee /relay/pair /feedback /workbench/bind /workbench/unbind
   /remote/api/command /remote/api/approval-summary /remote/api/cua-snapshot
   /remote/api/plugins/operations /remote/api/plugins/preflight /remote/api/plugins/recover
-  /admin/api/dsh /admin/api/relay /admin/api/relay/e2ee /admin/api/relay/pair
+  /admin/api/dsh /admin/api/relay /admin/api/relay/e2ee /admin/api/relay/pair /admin/api/tree /device-tree/exchange
   /admin/api/lan /admin/api/autostart /admin/api/token/rotate /admin/api/shutdown
   /admin/api/upstream /admin/api/note /admin/api/kick
   /admin/api/device-keys/mode /admin/api/device-keys/create /admin/api/device-keys/note
@@ -67,7 +67,7 @@ const WEB_ASSETS = new Set(`
   e2ee-transport.js extensions.js file-inbox.js genui.js history.js i18n.js
   image-cache.js image-preview.js insights.js jsqr.min.js lan-discovery.js link-check.js md.js
   morphicons-init.js motion.js network.js onboarding.js operations.js permission-presets.js
-  plugin-center.js plugin.js qrcode.min.js relay-autopair.js relay-devices.js relay-settings.js
+  plugin-center.js plugin.js qrcode.min.js account-tree.js relay-autopair.js relay-devices.js relay-settings.js
   extension-grants.js extension-grants.css remote-extensions.js remote-extensions.css remote-state.js remote-ui.js session-deck.js session-presets.js setup.js sha256.js skills.js
   slash-suggestions.js sponsor-entry.js subagents.js task-board.js teams.js theme.js transcribe-core.js
   turn-results.js workflow.js desktop/desktop.js desktop/i18n.js

@@ -939,7 +939,7 @@ function loadServers() {
   try { data = JSON.parse(LS.get('servers-v2', '')) } catch {}
   if (!data || !Array.isArray(data.servers)) { migrateServersV1(); return }
   const legacyToken = normalizedServerToken(state.token || LS.get('token', ''))
-  state.servers = data.servers.filter(s => s && typeof s.url === 'string').map(s => ({ id: s.id || newServerId(), url: s.url.replace(/\/+$/, ''), note: s.note || '', group: s.group || '默认', token: s.token == null ? legacyToken : normalizedServerToken(s.token) }))
+  state.servers = data.servers.filter(s => s && typeof s.url === 'string').map(s => ({ id: s.id || newServerId(), url: s.url.replace(/\/+$/, ''), note: s.note || '', group: s.group || '默认', token: s.token == null ? legacyToken : normalizedServerToken(s.token),...(typeof s.treeOwner==='string'&&typeof s.treeHost==='string'?{treeOwner:s.treeOwner,treeHost:s.treeHost}:{}) }))
   state.groups = Array.isArray(data.groups) && data.groups.length ? data.groups : ['默认']
   state.activeGroup = state.groups.includes(data.activeGroup) ? data.activeGroup : '默认'
   state.autoSelect = data.autoSelect || {}
@@ -967,6 +967,11 @@ function serverCandidates() {
   return list
 }
 function pingServer(base, token) {
+  const treeHost=state.servers.find(s=>s.treeHost&&s.url===base&&s.token===token)?.treeHost
+  if(treeHost) return DshNetwork.pairingAddresses(base,token,treeHost).then(ok=>ok?pingVerifiedServer(base,token):Infinity,()=>Infinity)
+  return pingVerifiedServer(base,token)
+}
+function pingVerifiedServer(base, token) {
   const u = String(base || '').replace(/\/+$/, '')
   return DshNetwork.probeGateway(u, {
     headers: token === undefined ? undefined : { authorization: token ? 'Bearer ' + token : '', 'x-dsh-remote-client': 'web', ...clientIdHeaders() },
@@ -1021,7 +1026,8 @@ async function selectFastestServer({ silent = false, reconnect = true } = {}) {
       chosenToken = manualSrv ? serverToken(manualSrv) : state.token
       if (chosen) {
         const key = serverKey(manualSrv || { url: chosen, token: state.token })
-        state.serverLatency[key] = await pingServer(chosen)
+        state.serverLatency[key] = manualSrv?.treeHost ? await pingServer(chosen,chosenToken) : await pingServer(chosen)
+        if(manualSrv?.treeHost&&!Number.isFinite(state.serverLatency[key]))return null
         ms = state.serverLatency[key]
       }
     }
@@ -5097,6 +5103,21 @@ function mountWorkflowDesktop() {
     },
     command:runSlashCommand,send:sendMessage,refresh:refreshSessions,retry:()=>{openStreams(true);startOverviewDetection(true);void refreshSessions()},
     operations:()=>{const connection=captureConnection();return {url:apiUrl,headers:{authorization:'Bearer '+connection.token},valid:connection.valid}},
+    importTree: tree=>{
+      if(!state.server&&globalThis.DshWebSession?.handle===state.token)state.treeOrigin=tree.host
+      const current=currentServerEntry()
+      if(current)current.connectedTreeHost=tree.host
+      if(globalThis.DshAccountTree?.mergeRoutes(state,tree,newServerId)){
+        saveServers()
+        renderServers()
+      }
+    },
+    selectTreeHost: host=>{
+      if(state.treeOrigin===host.id&&globalThis.DshWebSession)return location.reload()
+      const entry=state.servers.find(s=>s.treeHost===host.id||s.connectedTreeHost===host.id||s.pairing?.id===host.id)
+      if(entry)switchGroup(entry.group)
+      else toast('此主机没有已验证的可用地址，请通过局域网连接或配置加密配对。','err')
+    },
     relay:()=>{const connection=captureConnection();return {url:()=>apiUrl('/admin/api/relay'),headers:{authorization:'Bearer '+connection.token},valid:connection.valid,connected:!!connection.token}},
     discover:()=>{if(confirm('登记当前绑定目录下的子目录为工作区？'))void refreshWorkbench({discover:true})},
     files:()=>{const cwd=sessionCwd(state.byId.get(state.current));if(!cwd)return toast('当前会话没有工作目录','err');state.fs.loaded=true;showView('view-files');void loadFs(cwd,true)},

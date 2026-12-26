@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>官方云中转 · DSH Remote</title>
+<link rel="icon" href="icon.png" type="image/png">
+<link rel="stylesheet" href="style.css">
+<script defer src="app.js"></script>
+</head>
+<body>
+<header><div class="wrap bar"><div class="brand"><img src="icon.png" width="38" height="38" alt="">DSH Remote</div><button id="refresh">刷新订单</button></div></header>
+<main class="wrap">
+ <section class="hero">
+  <div class="row"><h1>官方云中转</h1><span class="badge" id="identity">正在核对</span></div>
+  <div class="row stats"><div><span>可分配</span><strong id="credits">—</strong> 期</div><div><span>已绑定主机</span><strong id="bound">—</strong> 台</div><div><span>每期 31 天</span><strong>¥8.88</strong></div></div>
+  <p>全站带宽共享，每台主机峰值 20 Mbps，拥塞时动态调整。不保底速率，无固定月流量额度，可启用端到端加密。</p>
+ </section>
+ <div class="notice" id="notice" role="status">正在读取办理记录…</div>
+ <p id="error" role="alert" hidden></p>
+ <nav aria-label="办理选项"><button data-tab="devices" aria-current="page">我的主机</button><button data-tab="orders">订单与退款</button><button data-tab="backup">备份与恢复</button></nav>
+ <section id="devices">
+  <div class="layout">
+   <div>
+    <div class="row top"><h2>分配服务期</h2><button id="add" class="soft" disabled>＋ 添加主机</button></div>
+    <div id="list"></div>
+    <p class="help" id="rules">一份资格绑定一台主机。同一台主机的多个地址共用资格。首开从主机成功绑定起算，续费接原到期日。多期一次分配后自动接续，带宽不叠加。</p>
+   </div>
+   <aside>
+    <section class="card summary" id="summary">
+     <div class="row"><h2>本次分配</h2><button id="clear">清空</button></div>
+     <div id="items"></div>
+     <div class="row amounts"><span id="qty">请选择期数</span><b id="cost">¥0.00</b></div>
+     <button class="primary" id="proceed" disabled>选择主机</button>
+     <p id="hint" class="help"></p>
+     <button id="unwait" hidden>没有付款？取消等待</button>
+    </section>
+    <div id="closed" class="card" hidden>已停止新付款和新激活。已绑定各期继续服务至到期。请在「订单与退款」申请退还未激活的部分。</div>
+    <button class="jump" data-go="orders">已付款未到账？查单或申请退款 →</button>
+   </aside>
+  </div>
+ </section>
+ <section id="orders" hidden>
+  <article class="card"><h2>核对爱发电订单</h2>
+   <p class="help">只核对从本页发起并保留专属备注的订单。请先确认上方办理账户。查不到时勿重复付款。</p>
+   <form id="check"><label>爱发电订单号<input name="trade" inputmode="numeric" pattern="[0-9]{12,64}" required maxlength="64" autocomplete="off"></label><button class="primary">查单并补发</button></form>
+  </article>
+  <div id="history"></div>
+  <article class="card"><h2>邮件申请退款</h2>
+   <p id="refundText"></p><p>未激活部分按对应实付金额全额退款。请本人发邮件给运营，人工核对后另行办理。爱发电结算页提示暂不支持退款，请勿重复提交。</p>
+   <p>提供订单号、付款时间、实付金额与退款期数。请勿发送恢复凭证、激活码或验证码。</p>
+   <a id="refund" class="jump"></a>
+  </article>
+ </section>
+ <section id="backup" hidden>
+  <article class="card"><h2>保管办理凭证</h2><p>这是查看订单、领取激活码和跨设备恢复的唯一凭证。请保存到自己的密码管理器。请勿公开、发送给客服或填入爱发电留言。</p>
+   <button class="soft" id="reveal">查看并备份</button><p class="help" id="storage"></p>
+  </article>
+  <article class="card"><h2>在此设备恢复</h2>
+   <p>换设备或清除浏览器数据后，请输入原办理凭证。先备份当前账户，恢复只切换本浏览器显示的记录。</p>
+   <form id="restore"><label>原办理凭证<input name="secret" type="password" required autocomplete="off" maxlength="47"></label><button class="primary">核对并恢复</button></form>
+  </article>
+ </section>
+ <footer><a href="/sponsor/">原有申请与续费</a><span>日期按北京时间显示 · 不自动扣费</span></footer>
+</main>
+<dialog aria-labelledby="title">
+ <div class="row"><h2 id="title"></h2><button id="dismiss" aria-label="关闭">关闭</button></div>
+ <div id="content"></div>
+ <p role="alert" id="problem" hidden></p>
+ <div class="row actions"><button class="primary" id="ok">确认</button></div>
+</dialog>
+</body></html>

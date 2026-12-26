@@ -37,6 +37,15 @@ class RelayHost {
     // Encryption is independent of file-transfer and quota entitlements.
     return !!this.config && this.e2eeOverride !== false
   }
+  enrollmentFingerprint() {
+    fs.mkdirSync(this.root,{recursive:true,mode:0o700})
+    if(!fs.existsSync(this.keyFile)){
+      const pair=crypto.generateKeyPairSync('ed25519')
+      fs.writeFileSync(this.keyFile,pair.privateKey.export({format:'pem',type:'pkcs8'}),{flag:'wx',mode:0o600})
+    }
+    const key=crypto.createPublicKey(crypto.createPrivateKey(fs.readFileSync(this.keyFile)))
+    return crypto.createHash('sha256').update(key.export({format:'pem',type:'spki'})).digest('hex')
+  }
   regularQuotaAvailable() {
     return this.daily?.remainingBytes > 0 && this.daily.resetsAt > Date.now()
   }
@@ -56,7 +65,7 @@ class RelayHost {
     else if (config?.enabled && this.daily?.unavailable) phase = 'quota-unavailable'
     return { supported: true, enabled: !!config?.enabled, configured: !!config, phase,
       publicUrl: config?.publicUrl || '', expiresAt: config?.expiresAt || null,
-      ...(config?.displayPlan === 'early-test' ? { displayPlan: 'early-test' } : {}),
+      ...(['early-test','afdian-31'].includes(config?.displayPlan) ? { displayPlan: config.displayPlan } : {}),
       fingerprint: config?.fingerprint || '', daily: this.daily, usageUpdatedAt: this.updatedAt,
       quotaPending: !!config?.enabled && !this.daily, error: this.error,
       quotaPeriod: config?.quotaPeriod || 'day', fileTransfer: config?.quotaPeriod === 'month' ? this.daily?.fileTransfer === true : config?.fileTransfer !== false,
@@ -110,11 +119,11 @@ class RelayHost {
     client.on('authorization', authorization => {
       if (this.client !== client) return
       const monthly = this.config?.quotaPeriod === 'month'
-      if (!monthly && authorization.displayPlan !== 'early-test') return
+      if (!monthly && !['early-test','afdian-31'].includes(authorization.displayPlan)) return
       const { expiresAt } = authorization
       if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now() || expiresAt > 8.64e15) return
-      if (!monthly && this.config.displayPlan !== 'early-test' || this.config.expiresAt !== expiresAt) {
-        try { this.save({ ...this.config, ...(!monthly ? { displayPlan: 'early-test' } : {}), expiresAt }) }
+      if (!monthly && this.config.displayPlan !== authorization.displayPlan || this.config.expiresAt !== expiresAt) {
+        try { this.save({ ...this.config, ...(!monthly ? { displayPlan: authorization.displayPlan } : {}), expiresAt }) }
         catch { this.error = 'LOCAL_STATE_WRITE_FAILED'; return }
       }
       client.expiresAt = expiresAt
@@ -249,4 +258,4 @@ class RelayHost {
     } finally { this.busy = false }
   }
 }
-module.exports = { RelayHost, DEFAULT_ORIGIN, QuickTunnel: require('./cloudflare.cjs').QuickTunnel }
+module.exports = { AccountTree: require('./account-tree.cjs').AccountTree, RelayHost, DEFAULT_ORIGIN, QuickTunnel: require('./cloudflare.cjs').QuickTunnel }

@@ -115,6 +115,7 @@ const renewalWindow = (state, grant) => state.sponsorship?.serviceOrders && gran
 const reserved = (row, now) => row.status === 'submitted' || row.status === 'draft' && row.reservedUntil > now
 function holdsSlot(grant, now, window = RENEW_WINDOW) {
   if (grant.revokedAt) return false
+  if (grant.plan === 'afdian-31' && grant.afdianPending?.length) return true
   if (live(grant, now)) return true
   const deadline = grant.expiresAt + window
   return grant.plan === 'sponsor-basic' && (window === RENEW_WINDOW ? now <= deadline : now < deadline)
@@ -208,7 +209,7 @@ class Registry {
       return this.view(grant)
     })
   }
-  enroll(code, key) {
+  enroll(code, key, { allowAfdian = false } = {}) {
     const match = /^(dsrp|dsra)_([a-f0-9]{16})\.[A-Za-z0-9_-]{43}$/.exec(String(code || ''))
     if (!match) throw fault('INVALID_AUTHORIZATION', 403)
     const normalized = publicKey(key)
@@ -220,6 +221,25 @@ class Registry {
         crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(codeHash, 'hex'))
       const activation = match[1] === 'dsra' ? [grant?.activation, grant?.inboxActivation].find(item => matchesHash(item?.hash)) : null
       const expected = match[1] === 'dsrp' ? grant?.codeHash : activation?.hash
+      if (grant?.plan === 'afdian-31' && !grant.publicKey && !grant.revokedAt && matchesHash(expected)) {
+        if (!allowAfdian) throw fault('SALES_CLOSED', 409)
+        if (grant.treeFingerprint && digest(normalized)!==grant.treeFingerprint) throw fault('HOST_ALREADY_BOUND',409)
+        if (!Array.isArray(grant.afdianPending) || !grant.afdianPending.length || grant.afdianPending.length > 3) throw fault('INVALID_AUTHORIZATION',403)
+        if (state.grants.some(other => other.id !== grant.id && other.publicKey === normalized && live(other,now))) throw fault('HOST_ALREADY_CONFIGURED',409)
+        const credits = state.afdian.orders.filter(o => o.owner === grant.afdianOwner).flatMap(o => o.units)
+        let cursor = now
+        for (const id of grant.afdianPending) {
+          const credit = credits.find(u => u.id === id && u.hostId === grant.id && u.status === 'pending')
+          if (!credit) throw fault('INVALID_AUTHORIZATION',403)
+          credit.status = 'bound'
+          credit.start = cursor
+          cursor += 31 * 86400000
+          credit.end = cursor
+          grant.afdianEnds.push(cursor)
+        }
+        grant.afdianPending = []
+        grant.expiresAt = cursor
+      }
       const current = currentGrant(grant, now)
       if (!live(current, now) || !matchesHash(expected)) throw fault('INVALID_AUTHORIZATION', 403)
       if (activation && (activation.expiresAt <= now || activation.codeHash !== grant.codeHash)) throw fault('ACTIVATION_FILE_EXPIRED', 409)
@@ -227,11 +247,12 @@ class Registry {
       grant.publicKey = normalized
       // The first bind consumes the grant for all other hosts. The same public
       // key can recover a lost enrollment reply until the file expires.
-      const display = isEarlyTest(grant) ? { displayPlan: 'early-test' } : {}
+      const display = grant.plan === 'afdian-31' ? { displayPlan: 'afdian-31', unlimited: true }
+        : isEarlyTest(grant) ? { displayPlan: 'early-test' } : {}
       const packs = current.packIds?.length || 0
       // Older gateways use this enrollment flag to choose the signed tunnel
       // policy. File access is instead enabled by authenticated live usage.
-      return { grantId: grant.id, domain: grant.domain, expiresAt: grant.expiresAt, publicUrl: `https://${grant.domain}`, ...display, ...(grant.plan === 'sponsor-basic' ? { quotaPeriod: 'month', monthlyLimitBytes: SPONSOR_PACK_BYTES * (1 + packs), fileTransfer: false } : { dailyLimitBytes: 5_000_000_000 }), timezone: 'Asia/Shanghai', transport: 'https-upgrade', tunnelOrigin: state.origin, tunnelHost: state.tunnelHost, tunnelPort: state.tunnelPort }
+      return { grantId: grant.id, domain: grant.domain, expiresAt: grant.expiresAt, publicUrl: `https://${grant.domain}`, ...display, ...(grant.plan === 'sponsor-basic' ? { quotaPeriod: 'month', monthlyLimitBytes: SPONSOR_PACK_BYTES * (1 + packs), fileTransfer: false } : { dailyLimitBytes: grant.plan === 'afdian-31' ? Number.MAX_SAFE_INTEGER : 5_000_000_000 }), timezone: 'Asia/Shanghai', transport: 'https-upgrade', tunnelOrigin: state.origin, tunnelHost: state.tunnelHost, tunnelPort: state.tunnelPort }
     })
   }
   get(id) { return currentGrant(this.read().grants.find(g => g.id === id), this.now()) }
@@ -1688,6 +1709,15 @@ class RelayHost {
     // Encryption is independent of file-transfer and quota entitlements.
     return !!this.config && this.e2eeOverride !== false
   }
+  enrollmentFingerprint() {
+    fs.mkdirSync(this.root,{recursive:true,mode:0o700})
+    if(!fs.existsSync(this.keyFile)){
+      const pair=crypto.generateKeyPairSync('ed25519')
+      fs.writeFileSync(this.keyFile,pair.privateKey.export({format:'pem',type:'pkcs8'}),{flag:'wx',mode:0o600})
+    }
+    const key=crypto.createPublicKey(crypto.createPrivateKey(fs.readFileSync(this.keyFile)))
+    return crypto.createHash('sha256').update(key.export({format:'pem',type:'spki'})).digest('hex')
+  }
   regularQuotaAvailable() {
     return this.daily?.remainingBytes > 0 && this.daily.resetsAt > Date.now()
   }
@@ -1707,7 +1737,7 @@ class RelayHost {
     else if (config?.enabled && this.daily?.unavailable) phase = 'quota-unavailable'
     return { supported: true, enabled: !!config?.enabled, configured: !!config, phase,
       publicUrl: config?.publicUrl || '', expiresAt: config?.expiresAt || null,
-      ...(config?.displayPlan === 'early-test' ? { displayPlan: 'early-test' } : {}),
+      ...(['early-test','afdian-31'].includes(config?.displayPlan) ? { displayPlan: config.displayPlan } : {}),
       fingerprint: config?.fingerprint || '', daily: this.daily, usageUpdatedAt: this.updatedAt,
       quotaPending: !!config?.enabled && !this.daily, error: this.error,
       quotaPeriod: config?.quotaPeriod || 'day', fileTransfer: config?.quotaPeriod === 'month' ? this.daily?.fileTransfer === true : config?.fileTransfer !== false,
@@ -1761,11 +1791,11 @@ class RelayHost {
     client.on('authorization', authorization => {
       if (this.client !== client) return
       const monthly = this.config?.quotaPeriod === 'month'
-      if (!monthly && authorization.displayPlan !== 'early-test') return
+      if (!monthly && !['early-test','afdian-31'].includes(authorization.displayPlan)) return
       const { expiresAt } = authorization
       if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now() || expiresAt > 8.64e15) return
-      if (!monthly && this.config.displayPlan !== 'early-test' || this.config.expiresAt !== expiresAt) {
-        try { this.save({ ...this.config, ...(!monthly ? { displayPlan: 'early-test' } : {}), expiresAt }) }
+      if (!monthly && this.config.displayPlan !== authorization.displayPlan || this.config.expiresAt !== expiresAt) {
+        try { this.save({ ...this.config, ...(!monthly ? { displayPlan: authorization.displayPlan } : {}), expiresAt }) }
         catch { this.error = 'LOCAL_STATE_WRITE_FAILED'; return }
       }
       client.expiresAt = expiresAt
@@ -1900,7 +1930,471 @@ class RelayHost {
     } finally { this.busy = false }
   }
 }
-module.exports = { RelayHost, DEFAULT_ORIGIN, QuickTunnel: require('./cloudflare.cjs').QuickTunnel }
+module.exports = { AccountTree: require('./account-tree.cjs').AccountTree, RelayHost, DEFAULT_ORIGIN, QuickTunnel: require('./cloudflare.cjs').QuickTunnel }
+},
+"./account-tree.cjs": function(require, module, exports) {
+'use strict'
+// One owner per gateway profile. Only physical, locally managed hosts hold the
+// account seed. No relay private key, Web session, LAN token or password is synced.
+const fs=require('node:fs')
+const crypto=require('node:crypto')
+const path=require('node:path')
+const {digest,fault}=require('./registry.cjs')
+const {TreeBilling}=require('./tree-billing.cjs')
+const random=n=>crypto.randomBytes(n).toString('base64url')
+const un64=s=>Buffer.from(s,'base64url')
+const idOK=s=>typeof s==='string' && /^[0-9a-f]{32}$/.test(s)
+const label=s=>typeof s==='string'?s.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,26):''
+function check(ok,code='INVALID_TREE'){
+  if(!ok)throw fault(code,code==='OWNER_REQUIRED'?403:409)
+}
+function equal(a,b){
+  return typeof b==='string'&&a.length===b.length&&crypto.timingSafeEqual(Buffer.from(digest(a)),Buffer.from(digest(b)))
+}
+function mac(seed,domain,...args){
+  return crypto.createHmac('sha256',un64(seed)).update(JSON.stringify(['remote-tree-v1',domain,...args])).digest()
+}
+function seal(key,value,domain){
+  const nonce=crypto.randomBytes(12),cipher=crypto.createCipheriv('aes-256-gcm',key,nonce)
+  cipher.setAAD(Buffer.from(domain))
+  const body=Buffer.concat([cipher.update(JSON.stringify(value)),cipher.final()])
+  return Buffer.concat([nonce,cipher.getAuthTag(),body]).toString('base64url')
+}
+function open(key,raw,domain){
+  try{
+    if(typeof raw!=='string'||raw.length>262144||!/^[\w-]+$/.test(raw))throw Error()
+    const bytes=un64(raw),cipher=crypto.createDecipheriv('aes-256-gcm',key,bytes.subarray(0,12))
+    cipher.setAAD(Buffer.from(domain))
+    cipher.setAuthTag(bytes.subarray(12,28))
+    return JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)),cipher.final()]).toString('utf8'))
+  }catch{throw fault('INVALID_TREE',409)}
+}
+function freshPair(){
+  const pair=crypto.createECDH('prime256v1')
+  pair.generateKeys()
+  return pair
+}
+function sessionKey(pair,other,nonce,usage){
+  try{
+    const shared=pair.computeSecret(un64(other))
+    return Buffer.from(crypto.hkdfSync('sha256',shared,Buffer.from(nonce),Buffer.from(usage),32))
+  }catch{throw fault('OWNER_REQUIRED',403)}
+}
+function atomic(file,value){
+  const tmp=file+'.'+random(10)+'.tmp'
+  try{
+    const fd=fs.openSync(tmp,'wx',0o600)
+    try{fs.writeFileSync(fd,value);fs.fsyncSync(fd)}finally{fs.closeSync(fd)}
+    fs.renameSync(tmp,file)
+  }finally{try{fs.unlinkSync(tmp)}catch{}}
+}
+function normalizedRoutes(values){
+  const urls=new Set()
+  for(const text of values){
+    try{
+      const u=new URL(text)
+      if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.hash||u.search||
+        u.origin.length>250||['127.0.0.1','localhost','[::1]','0.0.0.0'].includes(u.hostname))continue
+      urls.add(u.origin)
+    }catch{}
+  }
+  return [...urls].slice(0,12)
+}
+function assertTree(t){
+  check(t?.version===1&&idOK(t.account))
+  for(const [key,limit] of [['hosts',48],['devices',128]]){
+    check(Array.isArray(t[key])&&t[key].length<=limit&&new Set(t[key].map(x=>x.id)).size===t[key].length)
+    for(const r of t[key]){
+      check(idOK(r.id)&&label(r.name)===r.name&&!!r.name&&Number.isSafeInteger(r.seq)&&r.seq>=1)
+      if(key==='hosts')check(Array.isArray(r.urls)&&JSON.stringify(normalizedRoutes(r.urls))===JSON.stringify(r.urls)&&
+        /^[0-9a-f]{64}$/.test(r.fingerprint))
+      else check(typeof r.pub==='string'&&digest(r.pub).slice(0,32)===r.id)
+    }
+  }
+  check(Buffer.byteLength(JSON.stringify(t))<138000,'TREE_FULL')
+}
+function mergeTree(before,after){
+  assertTree(after)
+  check(after.account===before.account,'ACCOUNT_MISMATCH')
+  const result={version:1,account:before.account}
+  for(const name of ['hosts','devices']){
+    const rows=new Map()
+    for(const r of [...before[name],...after[name]]){
+      const old=rows.get(r.id)
+      // Revocations are terminal. Offline copies can never re-add a revoked controller.
+      if(!old||(!old.removed&&(r.removed||r.seq>old.seq||
+        r.seq===old.seq&&JSON.stringify(r)>JSON.stringify(old))))rows.set(r.id,r)
+    }
+    result[name]=[...rows.values()].sort((a,b)=>a.id.localeCompare(b.id))
+  }
+  assertTree(result)
+  return result
+}
+class AccountTree {
+  constructor({root,identity,describe,relay,now=Date.now,post,onRevoke=()=>{}}){
+    Object.assign(this,{root,identity,describe,relay,now,onRevoke})
+    this.file=path.join(root,'owner-tree.v1')
+    this.keyFile=this.file+'.key'
+    this.sessions=new Map()
+    this.billing=new TreeBilling(this,post)
+    this.data=null
+    if(fs.existsSync(this.file)){
+      try{
+        this.data=open(this.localKey(),fs.readFileSync(this.file,'utf8'),'local:'+identity())
+        assertTree(this.tree)
+        check(this.tree.account===digest(this.data.seed).slice(0,32))
+      }catch{this.data=null;this.damaged=true}
+    }
+  }
+  get tree(){return this.data?.tree}
+  localKey(){
+    if(!fs.existsSync(this.file)&&!fs.existsSync(this.keyFile)){
+      fs.mkdirSync(this.root,{recursive:true,mode:0o700})
+      fs.writeFileSync(this.keyFile,crypto.randomBytes(32),{flag:'wx',mode:0o600})
+    }
+    const key=fs.readFileSync(this.keyFile)
+    check(key.length===32)
+    return key
+  }
+  save(next){
+    check(!this.damaged,'TREE_DAMAGED')
+    assertTree(next.tree)
+    const sealed=seal(this.localKey(),next,'local:'+this.identity())
+    check(sealed.length<=262144,'TREE_FULL')
+    atomic(this.file,sealed)
+    this.data=next
+  }
+  edit(change){
+    const next=structuredClone(this.data)
+    change(next);this.save(next)
+  }
+  record(name){
+    const id=this.identity()
+    check(idOK(id),'HOST_ID_UNAVAILABLE')
+    const source=this.describe(),prior=this.tree?.hosts.find(h=>h.id===id)
+    const row={id,name:label(name)||prior?.name||label(source.name)||'主机 '+id.slice(-6),
+      fingerprint:source.fingerprint,urls:normalizedRoutes(source.urls),grant:source.grant||'',
+      plan:source.plan||'',expiry:source.expiry||0,cloud:this.data?.cloud!==false,encrypted:!!source.encrypted,auto:prior?.auto!==false,seq:prior?.seq||1}
+    if(prior&&JSON.stringify(row)!==JSON.stringify(prior))row.seq++
+    return row
+  }
+  publish(name){
+    if(!this.data)return
+    const row=this.record(name),old=this.tree.hosts.find(h=>h.id===row.id)
+    if(old?.removed||JSON.stringify(row)===JSON.stringify(old))return
+    this.edit(d=>{d.tree.hosts=d.tree.hosts.filter(h=>h.id!==row.id).concat(row).sort((a,b)=>a.id.localeCompare(b.id))})
+  }
+  create(name,wallet,cloud=true){
+    check(!this.data&&!this.damaged,'ALREADY_LINKED')
+    const seed=random(32)
+    if(wallet)check(typeof wallet==='string'&&/^dsw_[\w-]{43}$/.test(wallet),'INVALID_WALLET')
+    this.save({seed,wallet:wallet||'dsw_'+random(32),cloud:cloud===true||!!wallet,
+      tree:{version:1,account:digest(seed).slice(0,32),hosts:[this.record(name)],devices:[]}})
+  }
+  // The new host creates a short-lived request. The existing owner explicitly
+  // authorizes it locally. The answer can only be unwrapped on the requesting host.
+  prepare(name){
+    check(!this.data&&!this.damaged,'ALREADY_LINKED')
+    const pair=freshPair(),nonce=random(24),until=this.now()+600000,host=this.record(name)
+    this.pending={pair,nonce,until,host}
+    return 'dtr1.'+Buffer.from(JSON.stringify({nonce,until,host,pub:pair.getPublicKey('base64url')})).toString('base64url')
+  }
+  approve(text){
+    check(this.data&&typeof text==='string'&&/^dtr1\.[\w-]{60,8192}$/.test(text))
+    const {nonce,until,host,pub}=JSON.parse(un64(text.slice(5)))
+    check(typeof nonce==='string'&&/^[\w-]{32}$/.test(nonce)&&Number.isSafeInteger(until)&&until>this.now()&&until<=this.now()+660000,'EXPIRED')
+    check(host?.id!==this.identity()&&host.seq===1&&!host.removed&&!this.tree.hosts.some(h=>h.id===host.id),'ALREADY_LINKED')
+    const pair=freshPair(),key=sessionKey(pair,pub,nonce,'tree-invite-v1')
+    const {seed,wallet,cloud,tree}=this.data
+    const next=mergeTree(tree,{...tree,hosts:[host],devices:[]})
+    const response=seal(key,{seed,wallet,cloud,tree:next},nonce)
+    this.edit(d=>{d.tree=next})
+    return 'dta1.'+pair.getPublicKey('base64url')+'.'+response
+  }
+  accept(text){
+    const p=this.pending
+    check(!this.data&&p&&p.until>this.now(),'EXPIRED')
+    check(typeof text==='string'&&/^dta1\.[\w-]+\.[\w-]+$/.test(text))
+    const [,pub,raw]=text.split('.')
+    const value=open(sessionKey(p.pair,pub,p.nonce,'tree-invite-v1'),raw,p.nonce)
+    check(value.tree.account===digest(value.seed).slice(0,32)&&value.tree.hosts.some(h=>JSON.stringify(h)===JSON.stringify(p.host)))
+    this.save(value);this.pending=null
+  }
+  packet(){
+    return seal(mac(this.data.seed,'snapshot'),this.tree,'tree-v1')
+  }
+  merge(raw){
+    check(this.data)
+    const other=open(mac(this.data.seed,'snapshot'),raw,'tree-v1')
+    const next=mergeTree(this.tree,other)
+    if(JSON.stringify(next)!==JSON.stringify(this.tree)){
+      this.edit(d=>{d.tree=next})
+      this.onRevoke()
+    }
+    return JSON.stringify(next)===JSON.stringify(other)
+  }
+  token(hostId,deviceId){
+    return 'dt1_'+deviceId+'.'+mac(this.data.seed,'access',hostId,deviceId).toString('base64url')
+  }
+  active(id){return this.tree?.devices.find(d=>!d.removed&&d.id===id)}
+  authorize(value){
+    if(typeof value!=='string'||!/^dt1_[a-f0-9]{32}\.[\w-]{43}$/.test(value))return null
+    const id=value.slice(4,36)
+    return this.active(id)&&equal(this.token(this.identity(),id),value)?id:null
+  }
+  addressKeys(){
+    return this.tree?.devices.filter(d=>!d.removed).map(d=>this.token(this.identity(),d.id))||[]
+  }
+  invite(){
+    check(this.data)
+    const code=crypto.randomInt(1e11,1e12).toString()
+    this.code={code,until:this.now()+300000,left:5}
+    return code
+  }
+  revoke(id){
+    check(this.active(id),'UNKNOWN_DEVICE')
+    this.edit(d=>{const row=d.tree.devices.find(x=>x.id===id);row.removed=true;row.seq++})
+    this.onRevoke()
+  }
+  challenge(){
+    const now=this.now()
+    for(const [k,v] of this.sessions)if(v.until<=now)this.sessions.delete(k)
+    check(this.sessions.size<96,'BUSY')
+    const nonce=random(24),pair=freshPair()
+    this.sessions.set(nonce,{pair,until:now+60000})
+    return {nonce,host:this.identity(),pub:pair.getPublicKey('base64url')}
+  }
+  authenticate({nonce,pub,session,body,signature}){
+    const challenge=this.sessions.get(nonce)
+    this.sessions.delete(nonce)
+    check(challenge&&challenge.until>this.now()&&typeof pub==='string'&&pub.length<200,'OWNER_REQUIRED')
+    const key=sessionKey(challenge.pair,session,nonce,'tree-session-v1')
+    const msg=Buffer.from(JSON.stringify(['tree-v1',this.identity(),nonce,session,body]))
+    let verified=false
+    try{
+      const pk=crypto.createPublicKey({key:un64(pub),type:'spki',format:'der'})
+      verified=pk.asymmetricKeyType==='ec'&&pk.asymmetricKeyDetails.namedCurve==='prime256v1'&&
+        crypto.verify('sha256',msg,{key:pk,dsaEncoding:'ieee-p1363'},un64(signature))
+    }catch{}
+    check(verified,'OWNER_REQUIRED')
+    const input=open(key,body,'request:'+nonce),id=digest(pub).slice(0,32)
+    if(input.action==='claim'){
+      const invitation=this.code
+      check(invitation&&invitation.until>this.now()&&invitation.left-->0&&equal(invitation.code,input.code),'WRONG_CODE')
+      this.code=null
+      check(!this.tree.devices.some(d=>d.id===id&&d.removed),'DEVICE_REVOKED')
+      if(!this.active(id))this.edit(d=>d.tree.devices.push({id,pub,name:label(input.name)||'控制设备',seq:1}))
+    }
+    check(this.active(id)?.pub===pub,'OWNER_REQUIRED')
+    return {id,input,reply:value=>({body:seal(key,value,'reply:'+nonce)})}
+  }
+  view(device){
+    if(this.damaged)throw fault('TREE_DAMAGED',503)
+    if(!this.data)return {configured:false,host:this.identity()}
+    if(device)check(this.active(device),'OWNER_REQUIRED')
+    const {account,hosts,devices}=this.tree
+    return {configured:true,account,host:this.identity(),device,cloud:this.data.cloud,
+      hosts:hosts.filter(h=>!h.removed).map(h=>({...h,...(device&&h.id!==this.identity()?{token:this.token(h.id,device)}:{})})),
+      devices:devices.filter(d=>!d.removed).map(({name,id})=>({id,name})),
+      blob:this.packet(),billing:this.billing.summary()}
+  }
+  async action(input,device){
+    const {action}=input
+    if(!device){
+      if(action==='create')this.create(input.name,input.wallet,input.cloud)
+      if(action==='prepare')return {request:this.prepare(input.name)}
+      if(action==='approve'){
+        const response=this.approve(input.request)
+        this.billing.next=0
+        return {response}
+      }
+      if(action==='accept')this.accept(input.response)
+      if(action==='invite')return {code:this.invite()}
+      if(action==='revoke')this.revoke(input.id)
+      if(action==='backup'){check(this.data);return {wallet:this.data.wallet}}
+      if(action==='rename')this.publish(input.name)
+      if(action==='cloud')this.edit(d=>{d.cloud=input.enabled===true})
+    }else check(['sync','claim','refresh','buy','cancel','check'].includes(action),'OWNER_REQUIRED')
+    if(this.data){
+      if(action==='sync'&&Array.isArray(input.blobs))for(const blob of input.blobs.slice(0,12))this.merge(blob)
+      if(device)check(this.active(device),'OWNER_REQUIRED')
+      this.publish()
+      if(action==='buy')await this.billing.buy(input.targets,input.need,device)
+      if(action==='cancel')this.billing.cancel()
+      if(action==='check')await this.billing.refresh(input.trade)
+      if(action==='refresh')await this.billing.refresh()
+      if(action==='cloud'||action==='revoke'||action==='rename')this.billing.next=0
+      if(['sync','claim','create','accept','cloud','revoke','rename'].includes(action))this.billing.schedule()
+    }
+    return this.view(device)
+  }
+}
+module.exports={AccountTree,mergeTree,normalizedRoutes}
+},
+"./tree-billing.cjs": function(require, module, exports) {
+'use strict'
+const crypto=require('node:crypto')
+const https=require('node:https')
+const {fault,digest}=require('./registry.cjs')
+
+function request(relay,wallet,method,input){
+  const origin=new URL(relay.origin)
+  if(origin.protocol!=='https:'||origin.username||origin.password||origin.origin!==relay.origin)throw fault('INVALID_SERVER')
+  const payload=Buffer.from(JSON.stringify(input))
+  return new Promise((resolve,reject)=>{
+    const fail=()=>reject(fault('CLOUD_UNAVAILABLE',503))
+    const req=https.request(new URL('/sponsor/afdian/'+method,origin),{
+      method:'POST',ca:relay.ca,signal:AbortSignal.timeout(10000),
+      headers:{'content-type':'application/json','content-length':payload.length,authorization:'Bearer '+wallet}
+    },res=>{
+      const chunks=[]
+      let size=0
+      res.on('data',b=>{if((size+=b.length)>1024*1024){req.destroy();fail()}else chunks.push(b)})
+      res.on('error',fail)
+      res.on('end',()=>{
+        try{
+          const data=JSON.parse(Buffer.concat(chunks))
+          if(res.statusCode!==200)return reject(fault(/^[A-Z_]{2,48}$/.test(data.error)?data.error:'CLOUD_UNAVAILABLE',409))
+          resolve(data)
+        }catch{fail()}
+      })
+    })
+    req.on('error',fail)
+    req.end(payload)
+  })
+}
+function findGrant(row,ledger){
+  return ledger.hosts.find(g=>g.id===row.grant||g.fingerprint===row.fingerprint)
+}
+class TreeBilling{
+  constructor(owner,post){
+    this.owner=owner
+    this.post=(route,value={})=>(post||request)(owner.relay,owner.data.wallet,route,value)
+    this.value=null;this.error='';this.next=0
+  }
+  summary(){
+    const v=this.value,p=this.owner.data?.purchase
+    const paid=!!p?.need&&v?.orders.some(o=>o.checkout===p.checkout)
+    return {known:!!v,closed:v?.closed,available:v?.available||0,slots:v?.slots,
+      error:this.error,waiting:p?{count:p.need,ids:p.ids,paid:!!paid,url:paid?'':p.url}:null,
+      orders:v?.orders.slice(-12).map(o=>({trade:o.trade,at:o.at,units:o.units.length}))||[],
+      hosts:this.owner.tree.hosts.map(row=>{
+        const g=v&&findGrant(row,v)
+        const legacy=!!row.grant&&!g
+        return {id:row.id,legacy,count:g?.count||0,capacity:legacy?0:g?.capacity??3,
+          expiresAt:g?.expiresAt||row.expiry,pending:!!g?.pending,next:g?.next}
+      })}
+  }
+  cancel(){
+    if(this.lock)throw fault('BUSY',409)
+    this.owner.edit(d=>{delete d.purchase})
+  }
+  run(fn){
+    // A reconnect can still be publishing its snapshot when the user buys.
+    // Run the new action after it finishes and fetch a fresh quote under lock.
+    if(this.lock){
+      const retry=()=>this.run(fn)
+      return this.lock.then(retry,retry)
+    }
+    this.error=''
+    this.lock=Promise.resolve().then(fn).catch(e=>{
+      this.error=/^[A-Z_]+$/.test(e.code)?e.code:'CLOUD_UNAVAILABLE'
+      throw e
+    }).finally(()=>{this.lock=null;this.next=this.owner.now()+(this.owner.data.purchase?15000:90000)})
+    return this.lock
+  }
+  schedule(){
+    if(this.owner.data?.cloud&&!this.lock&&this.owner.now()>=this.next)this.refresh().catch(()=>{})
+  }
+  async state(trade){
+    const p=this.owner.data.purchase
+    const data=trade?await this.post('check',{trade}):await this.post('state',{requestId:p?.requestId})
+    if(data.deviceTree!==1||!/^DSH-[a-f0-9]{32}$/.test(data.note)||!/^[a-f0-9]{32}$/.test(data.planId)||
+      !Array.isArray(data.hosts)||!Array.isArray(data.orders))throw fault('SERVER_UPDATE_REQUIRED',409)
+    this.value=data
+    return data
+  }
+  async backup(){
+    const owner=this.owner
+    if(!owner.data.cloud||!this.value.orders.length)return
+    for(let i=0;i<3;i++){
+      const {revision,blob}=await this.post('tree')
+      if(blob&&owner.merge(blob))return
+      try{await this.post('tree',{revision,blob:owner.packet()});return}
+      catch(e){if(e.code!=='TREE_CONFLICT'||i===2)throw e}
+    }
+  }
+  async settle(){
+    const owner=this.owner,p=owner.data.purchase
+    let v=this.value
+    if(p&&!v.closed){
+      const paid=p.need&&v.orders.find(o=>o.checkout===p.checkout&&o.units.length===p.need)
+      if(v.received||!p.need||paid){
+        if(!v.received){
+          v=await this.post('allocate',{requestId:p.requestId,targets:p.targets,...(paid?{checkout:paid.trade}:{})})
+          this.value=v
+        }
+        owner.edit(d=>{delete d.purchase})
+      }
+    }
+    const me=owner.tree.hosts.find(h=>h.id===owner.identity())
+    const grant=findGrant(me,v),local=owner.relay.config
+    if(!grant||(local&&local.grantId!==grant.id)||grant.fingerprint&&grant.fingerprint!==me.fingerprint)return
+    const first=(grant.pending||!local&&grant.expiresAt>owner.now())&&grant.fingerprint===me.fingerprint&&!v.closed
+    const stale=local?.enabled&&grant.expiresAt>local.expiresAt&&grant.expiresAt>owner.now()
+    if(!first&&!stale)return
+    const {key}=await this.post('key',{id:grant.id})
+    if(!/^dsrp_[a-f0-9]{16}\.[\w-]{43}$/.test(key)||key.slice(5,21)!==grant.id)throw fault('INVALID_SERVER_RESPONSE',502)
+    if(owner.relay.config!==local||owner.describe().fingerprint!==me.fingerprint)throw fault('HOST_CHANGED',409)
+    await owner.relay.change('enroll',key)
+    owner.publish()
+    await this.state()
+  }
+  refresh(trade){
+    if(this.lock&&!trade)return this.lock
+    return this.run(async()=>{
+      this.owner.publish()
+      await this.state(trade)
+      await this.settle()
+      await this.backup()
+    })
+  }
+  buy(items,expected,device){
+    const owner=this.owner
+    return this.run(async()=>{
+      if(device&&!owner.active(device))throw fault('OWNER_REQUIRED',403)
+      if(owner.data.purchase)throw fault('PURCHASE_PENDING',409)
+      if(!Array.isArray(items)||!items.length||items.length>48||new Set(items.map(i=>i.id)).size!==items.length)throw fault('INVALID_TARGET')
+      const v=await this.state()
+      if(v.closed)throw fault('SALES_CLOSED',409)
+      let total=0,slots=0
+      const targets=items.map(({id,count})=>{
+        const row=owner.tree.hosts.find(h=>h.id===id)
+        if(!row)throw fault('INVALID_TARGET')
+        if(row.id!==owner.identity()&&row.cloud===false)throw fault('TARGET_OFFLINE_ONLY',409)
+        const g=findGrant(row,v)
+        if(row.grant&&!g)throw fault('OLD_PLAN',409)
+        if(!Number.isInteger(count)||count<1||count>(g?.capacity??3))throw fault('TERM_LIMIT',409)
+        if(!g||(!g.pending&&!g.count))slots++
+        total+=count
+        return g?{id:g.id,count}:{name:'主机 · '+row.id.slice(-10),count,fingerprint:row.fingerprint}
+      })
+      if(slots>v.slots)throw fault('PILOT_FULL',409)
+      const need=Math.max(0,total-v.available)
+      if(need!==expected||need>3)throw fault('QUOTE_CHANGED',409)
+      if(device&&!owner.active(device))throw fault('OWNER_REQUIRED',403)
+      const requestId=crypto.randomBytes(24).toString('base64url'),checkout=digest(requestId).slice(0,16)
+      const url=need?'https://ifdian.net/order/create?'+new URLSearchParams({plan_id:v.planId,product_type:'0',remark:v.note+'-'+checkout,month:String(need)}):''
+      owner.edit(d=>{
+        d.cloud=true
+        d.purchase={need,url,targets,ids:items.map(r=>r.id),requestId,checkout}
+      })
+      await this.settle()
+      await this.backup()
+    })
+  }
+}
+module.exports={TreeBilling}
 }
 }
 const cache = Object.create(null)
@@ -3560,12 +4054,17 @@ function authorized(req, url, options = {}) {
       return true
     }
   }
+  if (!req.quickTunnel && !req.webSession && req.headers.authorization && presented?.startsWith('dt1_')) {
+    const id = accountTree.authorize(presented)
+    if (id) { req.dshRemoteAuth = {type:'tree',id}; return true }
+  }
   if (options.consumeTicket) {
     const ticket = url.searchParams.get('ticket')
     const record = ticket && wsTickets.get(ticket)
     if (record && (record.auth?.type === 'quick' ? record.auth.id !== req.quickTunnel?.id : req.quickTunnel)) return false
     if (record && record.expiresAt > Date.now()) {
       if (record.auth?.type === 'device' && !deviceKeyState.keys.some(item => item.id === record.auth.id && deviceKeyLive(item))) return false
+      if (record.auth?.type === 'tree' && !accountTree.active(record.auth.id)) return false
       if (record.webKey) {
         const row = webSession(req)
         if (!row || record.webKey !== row.key || !sameWebOrigin(req, true)) return false
@@ -4011,6 +4510,12 @@ function cors(res, req = res.req) {
         allowed = localhostApp || ((originUrl.protocol === 'http:' || originUrl.protocol === 'https:') && originUrl.host.toLowerCase() === requestHost)
       } catch {}
     }
+  }
+  // A paired browser can move between the owner's declared origins. This
+  // exception never permits cookies, the shared admin key or old device keys.
+  if (!allowed && !req.headers.cookie && !req.quickTunnel &&
+      (req.method==='OPTIONS'||/^Bearer dt1_|^DSH-Addresses /.test(req.headers.authorization||''))) {
+    allowed=accountTree.tree?.hosts.some(h=>!h.removed&&h.urls.includes(origin))
   }
   if (allowed) res.setHeader('access-control-allow-origin', origin || '*')
   res.setHeader('vary', 'Origin')
@@ -7435,6 +7940,10 @@ function webCookie(req, admin, value) {
 }
 const deviceStreams = new Map()
 function trackWebStream(req, stream) {
+  if(req.dshRemoteAuth?.type==='tree'){
+    treeStreams.set(stream,req.dshRemoteAuth.id)
+    stream.once('close',()=>treeStreams.delete(stream))
+  }
   const row = req.webSession
   if (row) {
     row.streams.add(stream)
@@ -7932,6 +8441,7 @@ async function serveAdminApi(req, res, url) {
       return reply(200, { ok: true, ...await loginAutostart.change(input.enabled) })
     } catch (error) { return reply(error.status || 500, { ok: false, error: error.code || 'STARTUP_FAILED', detail: error.message }) }
   }
+  if (sub === '/tree') return serveAccountTree(req,res,url)
   if (sub === '/relay') return serveRelaySettings(req, res, url)
   if (sub === '/relay/e2ee') return serveRelayDevices(req, res, url)
   if (sub === '/relay/pair') return serveRelayPair(req, res, url)
@@ -8298,7 +8808,8 @@ async function serveRelaySettings(req, res, url) {
   if (req.method === 'GET') {
     const canManageDevices = canManage && localRelayManagement(req)
     const pairingActivity = canManageDevices ? relayHost.pairingActivity() : undefined
-    return reply(200, { ...relayHost.status(), canManage, canManageDevices, canPairLocally: localRelayPairing(req), pairingActivity, ...relayActivationView(req, canManage) })
+    return reply(200, { ...relayHost.status(), canManage, canManageDevices, canPairLocally: localRelayPairing(req), pairingActivity, ...relayActivationView(req, canManage),
+      ...(!req.quickTunnel&&!req.dshRemoteAuth?.hostStateReadOnly?{ownerTree:1}:{}) })
   }
   try {
     const chunks = []; let size = 0
@@ -10378,6 +10889,13 @@ function proxyApi(req, res, url) {
     res.end(JSON.stringify({ error: 'unauthorized' }))
     return
   }
+  // A forwarded request arrives at the embedded plugin over loopback.
+  // Never treat that as proof the browser opened the local Host panel.
+  if (url.pathname === '/remote/admin/api/tree') {
+    cors(res)
+    res.writeHead(403, { 'content-type':'application/json; charset=utf-8', 'cache-control':'no-store' })
+    return res.end(JSON.stringify({error:'LOCAL_MANAGEMENT_REQUIRED'}))
+  }
   if (url.pathname === '/remote/admin/api/extension-grants' &&
       (!localRelayManagement(req) || !sameWebOrigin(req) || req.method !== 'POST' || url.search ||
        req.headers['x-dsh-remote-client'] !== 'admin' || req.headers['content-type'] !== 'application/json' ||
@@ -10713,6 +11231,80 @@ function pairingHostIdentity() {
 
 // The old DHCP lease may now point to a different computer. Do not require
 // the phone to send its bearer token while verifying a candidate address.
+
+const treeStreams=new Map()
+const accountTree=new embeddedRelayHost.AccountTree({
+  root:relayHost.root,identity:pairingHostIdentity,relay:relayHost,
+  describe(){
+    const c=relayHost.config
+    return {name:os.hostname(),fingerprint:relayHost.enrollmentFingerprint(),
+      urls:[...lanAddresses().filter(ip=>net.isIPv4(ip)).map(ip=>'http://'+ip+':'+PORT),
+        ...(c?.publicUrl?[c.publicUrl]:[])],
+      grant:c?.grantId,plan:c?.displayPlan|| (c?.quotaPeriod==='month'?'sponsor-basic':''),
+      encrypted:relayHost.e2eeEnabled,expiry:c?.expiresAt}
+  },
+  onRevoke(){
+    for(const [socket,id] of treeStreams)if(!accountTree.active(id))socket.destroy()
+    for(const [key,t] of wsTickets)if(t.auth?.type==='tree'&&!accountTree.active(t.auth.id))wsTickets.delete(key)
+  }
+})
+const treeRate=new Map()
+async function serveAccountTree(req,res,url,exchange=false){
+  cors(res)
+  const reply=(status,value)=>{
+    res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'})
+    res.end(JSON.stringify(value))
+  }
+  if(req.quickTunnel||url.search)return reply(403,{error:'OWNER_REQUIRED'})
+  if(exchange){
+    // This endpoint only accepts and returns authenticated ciphertext. Browser
+    // relays must omit cookies and must never forward another gateway's bearer.
+    if(req.headers.cookie||req.headers.authorization)return reply(403,{error:'OWNER_REQUIRED'})
+    res.setHeader('access-control-allow-origin','*')
+    res.setHeader('access-control-allow-headers','content-type')
+  }else if(req.headers.origin&&!res.hasHeader('access-control-allow-origin'))return reply(403,{error:'ORIGIN_DENIED'})
+  if(req.method==='OPTIONS'){res.writeHead(204);res.end();return}
+  if(req.method!=='POST'||!/^application\/json\b/i.test(req.headers['content-type']||''))return reply(400,{error:'INVALID_TREE_REQUEST'})
+  if(!exchange&&(!req.headers.authorization||!controlAuthorized(req,url)||req.dshRemoteAuth?.hostStateReadOnly))
+    return reply(403,{error:'OWNER_REQUIRED'})
+  const now=Date.now(),ip=req.socket.remoteAddress
+  for(const [addr,entry] of treeRate)if(entry.until<now)treeRate.delete(addr)
+  const counter=treeRate.get(ip)||{until:now+60000,count:0}
+  if(++counter.count>240||treeRate.size>1024)return reply(429,{error:'TRY_LATER'})
+  treeRate.set(ip,counter)
+  let input
+  try{input=JSON.parse(await readBody(req,exchange?197000:350000))}
+  catch{return reply(400,{error:'INVALID_TREE_REQUEST'})}
+  if(!input||typeof input!=='object'||Array.isArray(input))return reply(400,{error:'INVALID_TREE_REQUEST'})
+  try{
+    if(exchange){
+      if(!accountTree.data)return reply(409,{error:'INVALID_TREE'})
+      accountTree.merge(input.blob)
+      accountTree.publish()
+      return reply(200,{blob:accountTree.packet()})
+    }
+    if(!controlAuthorized(req,url)||req.dshRemoteAuth?.hostStateReadOnly)return reply(403,{error:'OWNER_REQUIRED'})
+    if(input.action==='challenge'){
+      if(!accountTree.data)return reply(409,{error:'TREE_NOT_READY'})
+      return reply(200,accountTree.challenge())
+    }
+    if(input.action==='signed'){
+      const proof=accountTree.authenticate(input)
+      if(req.dshRemoteAuth?.type==='tree'&&req.dshRemoteAuth.id!==proof.id)return reply(403,{error:'OWNER_REQUIRED'})
+      const result=await accountTree.action(proof.input,proof.id)
+      if(!controlAuthorized(req,url)||!accountTree.active(proof.id))return reply(403,{error:'OWNER_REQUIRED'})
+      return reply(200,proof.reply(result))
+    }
+    if(!adminAuthorized(req,url)||!localRelayManagement(req)||!localRelayPairing(req)||
+      req.headers['x-dsh-remote-client']!=='admin'||req.headers.origin&&!sameWebOrigin(req,true))
+      return reply(403,{error:'LOCAL_MANAGEMENT_REQUIRED'})
+    return reply(200,await accountTree.action(input))
+  }catch(e){
+    const known=e.status>=400&&e.status<=599&&/^[A-Z_]+$/.test(e.code)
+    return reply(known?e.status:409,{error:known?e.code:'INVALID_TREE'})
+  }
+}
+
 const pairingNonces = new Set()
 function servePairingAddresses(req, res) {
   cors(res)
@@ -10731,6 +11323,7 @@ function servePairingAddresses(req, res) {
   // A valid address proof only identifies the host. Commit an independent
   // key on the first authenticated connection, never on a discovery probe.
   const credentials = deviceKeyState.enabled ? [...deviceKeyState.keys.filter(deviceKeyLive), ...pendingPairKeys()].map(entry => entry.token) : [TOKEN]
+  credentials.push(...accountTree.addressKeys())
   const key = credentials.find(value => safeTokenEqual(proof, sign(value, ['dsh-addresses-v1', 'request', nonce])))
   if (!key || pairingNonces.has(nonce)) return reply(401, { error: 'UNAUTHORIZED' })
   pairingNonces.add(nonce)
@@ -10894,6 +11487,7 @@ async function gatewayRequest(req, res) {
       res.setHeader('set-cookie', webCookie(req, row.admin, ''))
       return webReply(res, 204)
     }
+    if (url.pathname === '/device-tree/exchange') return await serveAccountTree(req,res,url,true)
     if (url.pathname === '/api/lan-pair') return await serveLanPair(req, res)
     if (url.pathname === '/api/file-inbox' || url.pathname.startsWith('/api/file-inbox/') || url.pathname === '/fs/inbox-file' || url.pathname === '/admin/api/file-inbox') return await serveFileInbox(req, res, url)
     if (url.pathname === '/relay') return await serveRelaySettings(req, res, url)
@@ -11365,6 +11959,10 @@ server.listen(PORT, HOST, () => {
   server.once('close', () => lanPairing.shutdown())
   restoreDshControl()
   relayHost.startSaved()
+  accountTree.billing.schedule()
+  const treeTimer=setInterval(()=>{if(accountTree.data)accountTree.billing.schedule()},10000)
+  treeTimer.unref()
+  server.once('close',()=>clearInterval(treeTimer))
   void loginAutostart.refresh().catch(() => { console.error('[autostart] refresh failed; reopen login startup settings') })
   watchUpstreamCookie()
   watchDshLaunchFile()

@@ -13,7 +13,7 @@ const pluginMode = location.pathname === '/remote'
 const API = pluginMode ? '/remote/admin/api' : '/admin/api'
 window.mountAdminRelaySettings = () => window.DshRelaySettings?.mount($('relay-settings'), {
   connection: () => { const saved=token;return {url:route=>API+route,headers:adminHeaders({},saved),valid:()=>token===saved} },
-  path:'/relay', credentials:'same-origin', phonePairingCode, deviceManagement:!pluginMode
+  localOwner:true,path:'/relay', credentials:'same-origin', phonePairingCode, deviceManagement:!pluginMode
 })
 // 沙箱 iframe/隐私模式里 localStorage 可能抛 SecurityError, 不能让它杀死整个页面
 const store = {

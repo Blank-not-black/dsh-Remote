@@ -76,6 +76,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
     bulk ? { priority: 'bulk', weight: 1 } : { priority: 'normal', weight: 4 })
   const registry = new Registry(file)
   const config = registry.read()
+  if ((sponsor?.afdian || config.grants.some(g => live(g) && g.plan === 'afdian-31')) && !bandwidth) throw fault('AFDIAN_FAIR_BANDWIDTH_REQUIRED',503)
   const quota = new DailyQuota(path.join(path.dirname(path.resolve(file)), 'daily-quota.json'), quotaOptions)
   const monthlyQuota = new MonthlyQuota(path.join(path.dirname(path.resolve(file)), 'monthly-quota.json'), registry, quotaOptions)
   const recipient = sponsor?.alertTo
@@ -111,9 +112,24 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       return { ...ledger(id).view(id), online: !!control && !control.destroyed }
     }
   }) : null
-  const ledger = id => registry.get(id)?.plan === 'sponsor-basic' ? monthlyQuota : quota
+  // Unlimited grants still traverse the shared per-grant bandwidth scheduler.
+  // Legacy hosts require a positive numeric budget for the standard tunnel.
+  const unlimited = { view(id) {
+    const grant=registry.get(id)
+    if (!live(grant)||grant.plan!=='afdian-31') return {unavailable:true}
+    return { unlimited:true,period:'service',resetsAt:grant.expiresAt,exhausted:false,
+      remainingBytes:Number.MAX_SAFE_INTEGER,limitBytes:Number.MAX_SAFE_INTEGER,usedBytes:0,fileTransfer:true }
+  }}
+  const ledger = id => {
+    const plan=registry.get(id)?.plan
+    return plan==='afdian-31' ? unlimited : plan==='sponsor-basic' ? monthlyQuota : quota
+  }
   const quotaError = id => registry.get(id)?.plan === 'sponsor-basic' ? 'MONTHLY_QUOTA_EXCEEDED' : 'DAILY_QUOTA_EXCEEDED'
   const runtimes = new Map()
+  const afdian = sponsor?.afdian ? require('./afdian-portal.cjs').createAfdianPortal({
+    registry,origin:new URL(config.origin).origin,settings:sponsor.afdian,
+    onRenew(id){const r=runtimes.get(id);if(r)try{quotaChanged(r)}catch{disconnect(r)}}
+  }) : null
   const allSockets = new Set()
   const enrollmentRates = new Map()
   let closing = false
@@ -164,6 +180,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
     } catch { return { unavailable: true } }
   }
   function controlPlan(grant) {
+    if (live(grant) && grant.plan === 'afdian-31') return { authorization: { displayPlan:'afdian-31', expiresAt: grant.expiresAt } }
     if (live(grant) && grant.plan === 'sponsor-basic') return { authorization: { expiresAt: grant.serviceExpiresAt || grant.expiresAt } }
     return live(grant) && isEarlyTest(grant) ? { authorization: { displayPlan: 'early-test', expiresAt: grant.expiresAt } } : {}
   }
@@ -198,7 +215,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
     try {
       const grant = registry.get(r.id)
       if (!live(grant) || r.periodStartsAt !== grant.periodStartsAt) throw fault('AUTHORIZATION_INACTIVE', 403)
-      const allowed = basic ? monthlyQuota.consume(r.id, bytes, fallback, grant, fileTraffic) : quota.consume(r.id, bytes)
+      const allowed = grant.plan === 'afdian-31' || (basic ? monthlyQuota.consume(r.id, bytes, fallback, grant, fileTraffic) : quota.consume(r.id, bytes))
       if (allowed) monitor.bytes(r, bytes, basic)
       if (basic && !allowed && fileTraffic) throw fault('FILE_QUOTA_EXCEEDED', 429)
       if (basic && !allowed) monitor.reject(r, 'MONTHLY_QUOTA_EXCEEDED')
@@ -528,6 +545,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
     try {
       const host = String(req.headers.host || '').toLowerCase().replace(/:\d+$/, '')
       if (host !== new URL(config.origin).hostname) return proxy(req, res)
+      if (afdian && await afdian.handle(req,res)) return
       if (portal && await portal.handle(req, res)) return
       if (req.method === 'GET' && req.url === '/health') {
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); return res.end('{"ok":true,"service":"dsh-relay-pilot"}')
@@ -540,7 +558,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       if (++rate.count > 20) return reply(res, 429, 'TRY_LATER')
       const input = await body(req)
       if (Object.keys(input).some(k => !['code', 'publicKey'].includes(k))) throw fault('INVALID_ENROLLMENT')
-      const result = registry.enroll(input.code, input.publicKey)
+      const result = registry.enroll(input.code, input.publicKey, { allowAfdian: !!afdian && !afdian.orders.closed })
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(result))
     } catch (error) { reply(res, error.status || 503, error.code || 'RELAY_UNAVAILABLE') }
   }
@@ -680,7 +698,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
   sweep.unref()
   return { registry, front, tunnel, bandwidth,
     quota,
-    monthlyQuota, portal,
+    monthlyQuota, portal, afdian,
     stats: () => [...runtimes.values()].map(r => ({ grantId: r.id, online: Boolean(r.control && !r.control.destroyed),
       active: r.active, ws: r.ws, waiting: r.waiting.length, assetActive: r.assetActive, assetWaiting: r.assets.length,
       pooled: r.pool.filter(s => !s.destroyed).length, ...r.usage, daily: usage(r) })),
@@ -688,6 +706,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       if (closing) return
       closing = true; clearInterval(sweep)
       notifier?.close()
+      afdian?.close()
       for (const r of runtimes.values()) disconnect(r)
       for (const socket of allSockets) socket.destroy()
       await Promise.all([front, tunnel].map(server => new Promise(resolve => server.listening ? server.close(resolve) : resolve())))
@@ -701,6 +720,7 @@ if (require.main === module) {
   const args = require('./options.cjs')(process.argv.slice(2))
   if (Boolean(args.cert) !== Boolean(args.key)) throw new Error('Both TLS certificate and key are required')
   const sponsor = process.env.DSH_RELAY_SPONSOR_ENABLED === '1' ? {
+    afdian: process.env.DSH_AFDIAN_ENABLED==='1' ? require('./afdian-portal.cjs').fromEnv(process.env) : null,
     adminToken: process.env.DSH_RELAY_SPONSOR_ADMIN_TOKEN,
     maxUsers: Number(process.env.DSH_RELAY_SPONSOR_MAX_USERS || 79),
     accepting: process.env.DSH_RELAY_SPONSOR_ACCEPTING !== '0',
@@ -731,7 +751,8 @@ if (require.main === module) {
     const metrics = broker.bandwidth?.snapshot()
     const scheduling = metrics && { mode: 'grant-v1', grants: metrics.activeEntitlements, leases: metrics.openLeases,
       bytes: metrics.sentBytes, bulkBytes: metrics.priorities.bulk.sentBytes, normalBytes: metrics.priorities.normal.sentBytes }
-    try { fs.writeFileSync(temp, JSON.stringify({ at: Date.now(), tenants: broker.stats(), scheduling }), { mode: 0o600 }); fs.renameSync(temp, file) } catch {}
+    try { fs.writeFileSync(temp, JSON.stringify({ at: Date.now(), tenants: broker.stats(), scheduling,
+      ...(broker.afdian ? {afdian:broker.afdian.stats()} : {}) }), { mode: 0o600 }); fs.renameSync(temp, file) } catch {}
   }, 5000)
   const stop = async () => { clearInterval(usageTimer); await broker.close(); process.exit(0) }
   process.once('SIGINT', stop); process.once('SIGTERM', stop)

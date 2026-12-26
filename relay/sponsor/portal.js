@@ -656,6 +656,14 @@
     showPeriods($('quote-periods'), order)
   }
   function showOrderChoices(value, draft) {
+    // A completed child order can point back to its parent. Show the same application
+    // that relatedOrder will use, never a lookup secret or the device's current group.
+    const target = $('renewal-target')
+    if (target) {
+      const id = serviceApplication?.id
+      target.hidden = !/^R[A-F0-9]{16}$/.test(id)
+      target.textContent = target.hidden ? '' : '续费对象 · 原申请 ' + id
+    }
     const options = value.orderOptions, pending = options?.renewalPending
     const ordered = serviceOrders || !!value.order || !!options
     $('renewal').hidden = !value.renewable && !(draft && value.renewal && !ordered)
@@ -853,10 +861,26 @@
         const value = await api('config')
         if (version !== pageGeneration) return
         config = value
+        if ($('afdian-entry')) {
+          $('afdian-entry').hidden = appMode || hostMode || !['open','closed'].includes(value.afdian)
+          $('afdian-description').textContent = value.afdian==='closed' ? '已停止新付款和新激活，已排期服务继续。可查询订单和申请退款。' :
+            '每期 8.88 元，31 天。每台主机最多 3 期。请先核对可购期数，勿超量购买或重复付款。'
+        }
         serviceOrders = value.serviceOrders === true
       } catch (error) {
         if (version === pageGeneration) { config = null; controls() }
         throw error
+      }
+      const refundCard = $('refund-card')
+      if (refundCard) {
+        // Only the broker's public contact belongs here. Never include private credentials in a mailto URL.
+        const email = config.contactEmail
+        const valid = typeof email === 'string' && /^[\w.+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email)
+        refundCard.hidden = !valid
+        $('refund-address').textContent = valid ? email : ''
+        const subject = 'DSH Remote 云中转退款申请'
+        const body = ['订单号或申请编号', '支付时间', '实付金额', '申请退款的期数及对应主机', '情况说明'].join('　\r\n')
+        $('refund-draft').href = valid ? 'mailto:' + email + '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body) : ''
       }
       if (config.contactEmail && $('contact').hidden) {
         const link = document.createElement('a'); link.textContent = config.contactEmail; link.href = 'mailto:' + encodeURIComponent(config.contactEmail)

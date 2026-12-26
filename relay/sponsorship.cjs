@@ -683,7 +683,7 @@ async function monitorFeedback(file, query, now) {
   }
 }
 
-function createSponsorPortal({ file, adminToken, maxUsers, serviceOrders, packSales = serviceOrders === true || process.env.DSH_RELAY_SPONSOR_PACK_SALES === '1', qrFile = path.join(__dirname, '../public/donate.png'), now, accepting = true, trustProxy = false, contactEmail = '', readUsage, readAlerts, readDiagnostics, readHost, readQuota, readTraffic, operationsToken, feedbackFile = process.env.DSH_RELAY_MONITOR_FEEDBACK, onSubmitted, alertChannel = null, sendMail, publicOrigin }) {
+function createSponsorPortal({ file, adminToken, maxUsers, serviceOrders, packSales = serviceOrders === true || process.env.DSH_RELAY_SPONSOR_PACK_SALES === '1', qrFile = path.join(__dirname, '../public/donate.png'), now, accepting = true, trustProxy = false, contactEmail = '', readUsage, readAlerts, readDiagnostics, readHost, readQuota, readTraffic, operationsToken, feedbackFile = process.env.DSH_RELAY_MONITOR_FEEDBACK, onSubmitted, alertChannel = null, sendMail, publicOrigin, afdian }) {
   serviceOrders ??= process.env.DSH_RELAY_SPONSOR_SERVICE_ORDERS === 'base'
   if (contactEmail) contactEmail = emailAddress(contactEmail)
   const origin = typeof sendMail === 'function' && publicOrigin ? new URL(publicOrigin) : null
@@ -884,7 +884,8 @@ function createSponsorPortal({ file, adminToken, maxUsers, serviceOrders, packSa
         const [name, type] = assets.get(route); send(res, 200, fs.readFileSync(path.join(__dirname, 'sponsor', name)), type)
       } else if (req.method === 'GET' && route === '/sponsor/api/config') {
         res.setHeader('access-control-allow-origin', '*') // Public capability only; no CORS for personal data/admin APIs.
-        send(res, 200, { enabled: true, ...store.config(), minimumYuan: serviceOrders ? PRICE_CENTS / 100 : 1, monthlyBytes: MONTHLY_BYTES, contactEmail, activationFiles: true })
+        send(res, 200, { enabled: true, ...store.config(), minimumYuan: serviceOrders ? PRICE_CENTS / 100 : 1, monthlyBytes: MONTHLY_BYTES, contactEmail, activationFiles: true,
+          ...(afdian ? {afdian:afdian.closed?'closed':'open'} : {}) })
       } else if (req.method === 'POST' && route === '/sponsor/api/applications') {
         const { reason } = store.config()
         if (reason) throw Object.assign(fault('CLOSED', 409), { reason })

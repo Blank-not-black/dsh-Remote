@@ -948,6 +948,7 @@ function loadServers() {
   const legacyToken = normalizedServerToken(state.token || LS.get('token', ''))
   state.servers = data.servers.filter(s => s && typeof s.url === 'string')
     .map(s => ({ id: s.id || newServerId(), url: s.url.replace(/\/+$/, ''), note: s.note || '', group: s.group || '默认', token: s.token == null ? legacyToken : normalizedServerToken(s.token),
+      ...(typeof s.treeOwner==='string'&&typeof s.treeHost==='string'?{treeOwner:s.treeOwner,treeHost:s.treeHost}:{}),
       ...(s.allowPlainRelay === true ? { allowPlainRelay: true } : {}),
       ...(typeof s.relayOwner === 'string' && s.relayOwner ? { relayOwner: s.relayOwner } : {}),
       ...(s.pairing && /^[a-f0-9]{32}$/.test(s.pairing.id) && Array.isArray(s.pairing.excluded) ? { pairing: s.pairing } : {}),
@@ -961,12 +962,15 @@ function loadServers() {
   if (!state.groups.includes(state.activeGroup)) state.activeGroup = '默认'
   // 恢复当前连接地址
   const manual = state.groupActive[state.activeGroup]
-  const manualSrv = manual ? state.servers.find(s => s.id === manual) : null
-  const selected = manualSrv || activeServers()[0]
+  const addresses = activeServers()
+  const selected = addresses.find(s => s.id === manual) || addresses[0]
   state.server = selected?.url || ''
   if (selected) {
     state.token = serverToken(selected)
     LS.set('token', state.token)
+  } else if (state.servers.length || state.activeGroup !== '默认') {
+    // An empty saved group has no credential for the browser origin.
+    state.token = ''
   }
 }
 
@@ -986,8 +990,8 @@ function serverCandidates() {
   const selected = group.find(s => s.id === state.groupActive[state.activeGroup])
   const list = group.filter(s => !selected?.pairing || (serverToken(s) === serverToken(selected) &&
     (s.pairing?.id === selected.pairing.id || (!CAP?.isNativePlatform?.() && !s.pairing)))).map(s => ({ ...s, token: serverToken(s) }))
-  // 浏览器控制台: 当前页面(同源网关)也作为候选, 通常 0 跳内最快
-  if (!CAP?.isNativePlatform?.() && location.origin && !list.some(s => s.url === location.origin)) {
+  // Only an unconfigured browser may fall back to its own gateway.
+  if (!CAP?.isNativePlatform?.() && location.origin && !state.servers.length && !state.server && state.activeGroup === '默认') {
     list.push({ id: 'origin', url: location.origin, token: state.token, origin: true })
   }
   return list
@@ -1074,13 +1078,17 @@ async function selectFastestServer({ silent = false, reconnect = true, pairedUrl
       ms = best ? state.serverLatency[serverKey(best)] : Infinity
     } else {
       const manual = state.groupActive[state.activeGroup]
-      const manualSrv = manual ? state.servers.find(s => s.id === manual) : null
-      chosen = manualSrv ? manualSrv.url : (activeServers()[0]?.url || '')
-      chosenToken = manualSrv ? serverToken(manualSrv) : state.token
-      if (chosen && !silent) {
-        const key = serverKey(manualSrv || { url: chosen, token: state.token })
-        state.serverLatency[key] = await pingServer(chosen)
-        ms = state.serverLatency[key]
+      const target = candidates.find(s => s.id === manual) || candidates[0]
+      if (!target) { renderServers(); return null }
+      chosen = target.origin ? '' : target.url
+      chosenToken = serverToken(target)
+      if (chosen && (!silent||target.treeHost)) {
+        const key = serverKey(target)
+        const latency = await pingServer(chosen, chosenToken, target.pairing)
+        if(target.treeHost&&!Number.isFinite(latency))return null
+        if (!valid()) return null
+        state.serverLatency[key] = latency
+        ms = latency
       }
     }
 
@@ -1133,7 +1141,7 @@ async function selectFastestServer({ silent = false, reconnect = true, pairedUrl
 }
 
 function serverTitle(s) {
-  return s.note || s.url
+  return s.note || displayServerUrl(s.url)
 }
 
 // Do not persist trust across app launches. A successful address response must
@@ -1250,6 +1258,32 @@ async function refreshPairedAddresses(retry = false) {
   }
 }
 
+function groupSummary(group, servers) {
+  const count = servers.length
+  const current = servers.some(s => s.url === state.server && serverToken(s) === state.token)
+  return [
+    current && t('groups.connected'),
+    count === 1 ? t('groups.oneAddress') : t('groups.serverCount', { count }),
+    t(state.autoSelect[group] === false ? 'groups.manual' : 'groups.auto'),
+  ].filter(Boolean).join(' · ')
+}
+
+function filterHostGroups() {
+  const input = $('host-filter')
+  const enabled = state.groups.length >= 4
+  $('host-search').classList.toggle('hidden', !enabled)
+  if (!enabled || input.dataset.group !== state.activeGroup) input.value = ''
+  input.dataset.group = state.activeGroup
+  const query = input.value.trim().toLowerCase()
+  let matches = 0
+  $('server-list').querySelectorAll('[data-group]').forEach(card => {
+    const match = card.dataset.group.toLowerCase().includes(query)
+    card.classList.toggle('hidden', !match)
+    if (match) matches++
+  })
+  $('host-results').textContent = matches ? '' : t('groups.none')
+}
+
 function renderGroupSelect() {
   const label = $('group-select-label')
   const menu = $('group-select-menu')
@@ -1257,10 +1291,11 @@ function renderGroupSelect() {
   label.textContent = state.activeGroup
   $('group-select-btn')?.setAttribute('aria-label', t('groups.currentLabel', { group: state.activeGroup }))
   menu.innerHTML = state.groups.map(g =>
-    `<button type="button" class="group-option ${g === state.activeGroup ? 'current' : ''}" data-group-option="${esc(g)}">${esc(g)}${g === state.activeGroup ? ' ✓' : ''}</button>`).join('')
+    `<button type="button" class="group-option ${g === state.activeGroup ? 'current' : ''}" data-group-option="${esc(g)}">${esc(g)}${g === state.activeGroup ? ' ✓' : ''}<small>${groupSummary(g, groupServers(g))}</small></button>`).join('')
   menu.querySelectorAll('[data-group-option]').forEach(b =>
     b.addEventListener('click', () => {
       closeGroupMenu()
+      $('group-select-btn').focus()
       if (b.dataset.groupOption !== state.activeGroup) switchGroup(b.dataset.groupOption)
     }))
 }
@@ -1268,12 +1303,15 @@ function renderGroupSelect() {
 function toggleGroupMenu() {
   const menu = $('group-select-menu')
   if (!menu) return
-  menu.classList.toggle('hidden')
+  const closed = menu.classList.toggle('hidden')
+  $('group-select-btn').setAttribute('aria-expanded', String(!closed))
+  if (!closed) menu.querySelector('.current')?.focus()
 }
 
 function closeGroupMenu() {
   const menu = $('group-select-menu')
   if (menu) menu.classList.add('hidden')
+  $('group-select-btn')?.setAttribute('aria-expanded', 'false')
 }
 
 let groupDrawerReturnFocus = null
@@ -1327,7 +1365,7 @@ function renderGroupDrawer() {
     const selected = group === state.activeGroup
     return `<button type="button" class="group-drawer-option ${selected ? 'current' : ''}" data-quick-group="${esc(group)}" ${selected ? 'aria-current="true"' : ''}>
       <span class="group-drawer-option-mark" aria-hidden="true"></span>
-      <span class="group-drawer-option-copy"><span class="group-drawer-option-name">${esc(group)}</span><span class="group-drawer-option-meta">${t('groups.serverCount', { count: servers.length })}</span></span>
+      <span class="group-drawer-option-copy"><span class="group-drawer-option-name">${esc(group)}</span><span class="group-drawer-option-meta">${groupSummary(group, servers)}</span></span>
       <span class="group-drawer-option-check" aria-hidden="true">${selected ? '✓' : ''}</span>
     </button>`
   }).join('')
@@ -1620,22 +1658,32 @@ function renderServers() {
   if (!box) return
   renderGroupSelect()
   renderGroupDrawer()
+  $('host-add-target').textContent = t('groups.target', { group: state.activeGroup })
+  const draft = $('host-new-token')
+  const needToken = !activeServers().some(serverToken) &&
+    (state.servers.length > 0 || !!state.server || state.activeGroup !== '默认')
+  if (draft.dataset.group && draft.dataset.group !== state.activeGroup) {
+    draft.value = ''
+    $('server-input').value = ''
+  }
+  draft.dataset.group = state.activeGroup
+  draft.classList.toggle('hidden', !needToken)
+  if (!needToken) draft.value = ''
   const groupsHtml = state.groups.map(g => {
     const list = groupServers(g)
     const auto = state.autoSelect[g] !== false
-    const activeManual = state.groupActive[g] || ''
     const tokens = new Set(list.map(serverToken).filter(Boolean))
     const mixedToken = tokens.size > 1
     return `<div class="srv-group" data-group="${esc(g)}">
       <div class="srv-group-head">
-        <button class="srv-group-name" data-group-name="${esc(g)}"><span class="srv-group-label">${g === state.activeGroup ? '▾' : '▸'} ${esc(g)}</span><span class="srv-group-count">${list.length}</span></button>
+        <button class="srv-group-name" data-group-name="${esc(g)}" aria-current="${g === state.activeGroup}"><span class="srv-group-label">${g === state.activeGroup ? '▾' : '▸'} ${esc(g)}</span><span class="srv-group-count">${groupSummary(g, list)}</span></button>
         ${mixedToken ? `<button class="srv-group-sync mini-btn" data-sync-group="${esc(g)}" title="${I18N.lang === 'en' ? 'This group has mixed tokens; use the current connection token for all addresses' : '本组地址令牌不一致，点击用当前连接令牌统一'}">${I18N.lang === 'en' ? 'Sync token' : '统一令牌'}</button>` : ''}
-        <button class="srv-group-speed mini-btn" data-speed-group="${esc(g)}" title="${t('groups.speedTest')}">⚡</button>
+        <button class="srv-group-speed mini-btn" data-speed-group="${esc(g)}" ${list.length ? '' : 'disabled'} aria-label="${esc(g)} · ${t('groups.speedTest')}" title="${t('groups.speedTest')}">⚡</button>
         <label class="switch small" title="${t('groups.autoSelect')}">
-          <input type="checkbox" data-auto-group="${esc(g)}" ${auto ? 'checked' : ''}>
+          <input type="checkbox" aria-label="${esc(g)} · ${t('groups.autoSelect')}" data-auto-group="${esc(g)}" ${auto ? 'checked' : ''}>
           <span class="slider"></span>
         </label>
-        ${g !== '默认' ? `<button class="srv-group-del" data-del-group="${esc(g)}" title="${t('groups.delete')}">✕</button>` : ''}
+        ${g !== '默认' ? `<button class="srv-group-del" data-del-group="${esc(g)}" aria-label="${esc(g)} · ${t('groups.delete')}" title="${t('groups.delete')}">✕</button>` : ''}
       </div>
       <div class="srv-group-body ${g === state.activeGroup ? '' : 'hidden'}">
         ${list.map(s => {
@@ -1647,9 +1695,8 @@ function renderServers() {
           else if (Number.isFinite(ms)) badge = `<span class="server-badge ${active ? 'good' : ''}">${ms}ms${active ? t('servers.current') : ''}</span>`
           else if (ms !== undefined) badge = '<span class="server-badge bad">' + t('servers.unreachable') + '</span>'
           else if (active) badge = `<span class="server-badge good">${t('servers.currentOnly')}</span>`
-          const activeInGroup = auto ? active : s.id === activeManual
-          return `<div class="server-row ${activeInGroup ? 'active' : ''}" data-use-server="${esc(s.id)}">
-            <span class="server-main"><span class="server-note" title="${esc(serverTitle(s))}">${esc(serverTitle(s))}</span>${s.note ? `<span class="server-url">${esc(s.url)}</span>` : ''}</span>${badge}
+          return `<div class="server-row ${active ? 'active' : ''}" data-use-server="${esc(s.id)}">
+            <span class="server-main"><span class="server-note" title="${esc(serverTitle(s))}" role="button" tabindex="0">${esc(serverTitle(s))}</span>${s.note ? `<span class="server-url">${esc(displayServerUrl(s.url))}</span>` : ''}</span>${badge}
             <button class="server-edit" data-edit-server="${esc(s.id)}" title="${t('servers.edit')}" aria-label="${t('servers.edit')}">✎</button>
             <button class="server-del" data-del-server="${esc(s.id)}" aria-label="${t('servers.delete')}">✕</button>
           </div>`
@@ -1658,16 +1705,30 @@ function renderServers() {
     </div>`
   }).join('')
 
-  box.innerHTML = state.servers.length
-    ? groupsHtml
-    : '<div class="server-empty">' + t('servers.empty') + '</div>'
-
+  const focused = document.activeElement
+  const restore = box.contains(focused) && focused.dataset
+  const focusedAddress = focused?.closest('[data-use-server]')?.dataset.useServer
+  box.innerHTML = groupsHtml
+  filterHostGroups()
+  if (focusedAddress) {
+    const row = Array.from(box.querySelectorAll('[data-use-server]')).find(el => el.dataset.useServer === focusedAddress)
+    row?.querySelector('.server-note')?.focus()
+  } else if (restore) {
+    for (const key of ['groupName', 'autoGroup', 'speedGroup']) {
+      if (restore[key]) Array.from(box.querySelectorAll('button,input')).find(el => el.dataset[key] === restore[key])?.focus()
+    }
+  }
+  box.querySelectorAll('.server-note').forEach(main => main.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' && e.key !== ' ') return
+    e.preventDefault()
+    main.click()
+  }))
   box.querySelectorAll('[data-group-name]').forEach(b => {
     b.title = t('groups.switchHint')
     b.addEventListener('click', () => switchGroup(b.dataset.groupName))
     b.addEventListener('dblclick', () => renameGroup(b.dataset.groupName))
   })
-  box.querySelectorAll('[data-speed-group]').forEach(b => b.addEventListener('click', () => { state.activeGroup = b.dataset.speedGroup; saveServers(); selectFastestServer({ silent: false }) }))
+  box.querySelectorAll('[data-speed-group]').forEach(b => b.addEventListener('click', () => { state.activeGroup = b.dataset.speedGroup; saveServers(); renderServers(); selectFastestServer({ silent: false }) }))
   box.querySelectorAll('[data-sync-group]').forEach(b => b.addEventListener('click', () => {
     const group = b.dataset.syncGroup
     const token = normalizedServerToken(state.token)
@@ -1686,7 +1747,8 @@ function renderServers() {
     const g = e.target.dataset.autoGroup
     state.autoSelect[g] = e.target.checked
     saveServers()
-    if (g === state.activeGroup) selectFastestServer({ silent: false })
+    renderServers()
+    if (g === state.activeGroup && activeServers().length) selectFastestServer({ silent: false })
     toast(t(e.target.checked ? 'groups.autoOn' : 'groups.autoOff', { group: g }), 'ok')
   }))
   box.querySelectorAll('[data-del-group]').forEach(b => b.addEventListener('click', () => deleteGroup(b.dataset.delGroup)))
@@ -1706,7 +1768,7 @@ function renderServers() {
     // 手动模式: 点击条目 = 选中该服务器连接
     state.groupActive[group] = id
     state.activeGroup = group
-    if (state.server !== s.url) resetFsForServer()
+    if (state.server !== s.url || state.token !== serverToken(s)) resetFsForServer()
     state.server = s.url
     state.token = serverToken(s)
     LS.set('token', state.token)
@@ -1717,12 +1779,12 @@ function renderServers() {
     if (state.token) { openStreams(); refreshAll() }
   }))
 
-  const cur = currentServerEntry()
-  const curNote = cur ? (cur.note || cur.url) : ''
-  const curGroup = cur ? cur.group : state.activeGroup
+  const cur = state.servers.find(s => s.url === state.server && serverToken(s) === state.token)
+  const curNote = cur ? serverTitle(cur) : displayServerUrl(state.server)
+  const curGroup = cur?.group
   const curMs = cur ? state.serverLatency[serverKey(cur)] : undefined
   $('server-desc').textContent = state.server
-    ? t('servers.currentDescGroup', { group: curGroup, url: curNote }) + (Number.isFinite(curMs) ? ' · ' + curMs + 'ms' : '')
+    ? !cur ? t('servers.currentDesc', { url: curNote }) : t('servers.currentDescGroup', { group: curGroup, url: curNote }) + (Number.isFinite(curMs) ? ' · ' + curMs + 'ms' : '')
     : (CAP?.isNativePlatform?.() ? t('servers.notSet') : t('servers.defaultDesc'))
   updateConn()
 }
@@ -1744,15 +1806,20 @@ async function addServer() {
       ? 'This group has mixed tokens. Unify them before adding another address.'
       : '本组地址令牌不一致，请先点击「统一令牌」再添加地址。', 'err')
   }
-  const token = tokens.size === 1 ? [...tokens][0] : normalizedServerToken(state.token)
+  // A new group must never inherit a different host's credential.
+  const draft = $('host-new-token')
+  const initial = !state.servers.length && !state.server && group === '默认'
+  const token = tokens.size ? [...tokens][0] : normalizedServerToken(initial ? state.token :
+    draft?.dataset?.group === group ? draft.value : '')
   if (state.servers.some(s => serverIdentity(s.url, serverToken(s)) === serverIdentity(raw, token))) return toast(t('servers.duplicate'))
   let note = prompt(t('servers.promptNote'), '') || ''
   state.servers.push({ id: newServerId(), url: raw, note: note.trim(), group, token })
   saveServers()
   if (input) input.value = ''
+  if (draft) draft.value = ''
   renderServers()
   toast(t('servers.added'), 'ok')
-  if (state.token) selectFastestServer({ silent: false })
+  if (token) selectFastestServer({ silent: false })
 }
 
 function editServer(id) {
@@ -1842,7 +1909,7 @@ function switchGroup(name) {
   saveServers()
   renderServers()
   toast(t('groups.switched', { group: name }), 'ok')
-  selectFastestServer({ silent: false })
+  if (state.servers.some(s => s.group === name)) selectFastestServer({ silent: false })
 }
 
 function addGroup() {
@@ -9480,7 +9547,14 @@ function initToken() {
   }
   if (globalThis.DSH_REMOTE_E2EE_DISABLED === true) disableE2eeState()
   $('token-desc').textContent = state.token ? t('token.savedLocal') : t('token.notSet')
-  $('server-desc').textContent = state.server || t('servers.defaultDesc')
+  $('server-desc').textContent = displayServerUrl(state.server) || t('servers.defaultDesc')
+}
+
+function displayServerUrl(raw) {
+  try {
+    const url = new URL(raw)
+    return url.origin + (url.pathname === '/' ? '' : url.pathname)
+  } catch { return '' }
 }
 
 let dshControlPollPromise = null
@@ -10190,6 +10264,21 @@ function bindUi() {
     openStreams(); toast(t('scan.paired', { count: state.lastPairCount }), 'ok')
   })
   $('btn-group-add').addEventListener('click', addGroup)
+  $('host-add-target').addEventListener('click', () => {
+    const addresses = $('workflow-settings-servers-local')
+    if (addresses) addresses.open = true
+    $('group-select-btn').focus()
+  })
+  $('host-filter').addEventListener('input', filterHostGroups)
+  $('group-select').addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || $('group-select-menu').classList.contains('hidden')) return
+    e.stopPropagation()
+    closeGroupMenu()
+    $('group-select-btn').focus()
+  })
+  $('group-select').addEventListener('focusout', e => {
+    if (!e.currentTarget.contains(e.relatedTarget)) closeGroupMenu()
+  })
   $('group-select-btn').addEventListener('click', (e) => { e.stopPropagation(); toggleGroupMenu() })
   $('group-drawer-trigger').addEventListener('click', () => { groupDrawerOpen() ? closeGroupDrawer() : openGroupDrawer() })
   $('group-drawer-close').addEventListener('click', () => closeGroupDrawer())
@@ -10492,6 +10581,28 @@ function mountWorkflow() {
     },
     command: runSlashCommand, refresh: refreshAll, retry: () => { openStreams(true); startOverviewDetection(true); void refreshAll() },
     operations: () => { const connection=captureConnection(); return { url:apiUrl,headers:{authorization:'Bearer '+connection.token},valid:connection.valid } },
+    importTree: tree=>{
+      if(!state.server&&globalThis.DshWebSession?.handle===state.token)state.treeOrigin=tree.host
+      const current=currentServerEntry()
+      if(current)current.connectedTreeHost=tree.host
+      if(globalThis.DshAccountTree?.mergeRoutes(state,tree,newServerId)){
+        saveServers()
+        renderServers()
+      }
+    },
+    selectTreeHost: host=>{
+      if(state.treeOrigin===host.id&&globalThis.DshWebSession)return location.reload()
+      const entry=state.servers.find(s=>s.treeHost===host.id||s.connectedTreeHost===host.id||s.pairing?.id===host.id)
+      if(entry)switchGroup(entry.group)
+      else toast('此主机没有已验证的可用地址，请通过局域网连接或配置加密配对。','err')
+    },
+    relayHost: () => {
+      // The selected group may still be probing its routes. Only name the connection in use.
+      const entry = currentServerEntry()
+      if (!entry || !state.token || serverToken(entry) !== state.token) return null
+      return { group: entry.group, addresses: groupServers(entry.group).length,
+        automatic: state.autoSelect[entry.group] !== false, changing: entry.group !== state.activeGroup }
+    },
     relay: () => { const connection=captureConnection(); return { url:()=>adminApiUrl('/admin/api/relay'),headers:{authorization:'Bearer '+connection.token,...clientIdHeaders()},valid:connection.valid,connected:!!connection.token,setupId:relaySetupFor(connection),pairingHostId:verifiedPairingId() } },
     syncRelayActivation: globalThis.DSH_REMOTE_E2EE_DISABLED !== true && CAP?.isNativePlatform?.() ? status => syncRelayActivation(status.activationId, true) : undefined,
     e2eeAutoPaired: globalThis.DSH_REMOTE_E2EE_DISABLED === true ? undefined : saveAutoPairedRelay,
