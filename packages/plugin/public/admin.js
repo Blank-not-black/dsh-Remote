@@ -13,7 +13,7 @@ const pluginMode = location.pathname === '/remote'
 const API = pluginMode ? '/remote/admin/api' : '/admin/api'
 window.mountAdminRelaySettings = () => window.DshRelaySettings?.mount($('relay-settings'), {
   connection: () => { const saved=token;return {url:route=>API+route,headers:adminHeaders({},saved),valid:()=>token===saved} },
-  path:'/relay', credentials:'same-origin', phonePairingCode, deviceManagement:!pluginMode
+  localOwner:true,path:'/relay', credentials:'same-origin', phonePairingCode, deviceManagement:!pluginMode
 })
 // 沙箱 iframe/隐私模式里 localStorage 可能抛 SecurityError, 不能让它杀死整个页面
 const store = {
@@ -1100,14 +1100,17 @@ const THEME_META = [
 
 function renderThemeBtn() {
   const cur = window.DSHTheme.get()
+  const skin = window.DSHTheme.currentSkin?.()
+  const name = skin?.name || t('theme.' + cur)
   const meta = THEME_META.find(m => m.id === cur)
   const label = $('theme-label')
   const swatch = $('theme-swatch')
-  if (label) label.textContent = t('theme.' + cur)
-  if (swatch && meta) swatch.style.background = meta.sw[0]
+  if (label) label.textContent = name
+  if (swatch && (skin || meta)) swatch.style.background = skin?.colors.background || meta.sw[0]
   const btn = $('btn-theme')
-  if (btn) btn.title = t('theme.' + cur)
+  if (btn) btn.title = name
 }
+window.addEventListener('dsh-theme-change', renderThemeBtn)
 
 function openThemePanel() {
   window.DSHTheme.openPicker({

@@ -46,18 +46,19 @@ const THEME_META = [
   { id: 'miku', sw: ['#F3FFFC', '#FFFFFF', '#126D69'] }
 ]
 function themeGet() {
+  if (globalThis.DSHTheme) return globalThis.DSHTheme.get()
   const v = LS.get('dshTheme', '')
   return THEME_META.some(m => m.id === v) ? v : 'fish'
 }
 function themeApply() {
   const v = themeGet()
-  document.documentElement.setAttribute('data-theme', v)
-  const meta = THEME_META.find(m => m.id === v) || THEME_META[0]
+  if (!globalThis.DSHTheme) document.documentElement.setAttribute('data-theme', v)
   const btn = $('btn-theme')
-  if (btn) btn.textContent = t('ds.theme.' + meta.id)
-  return meta.id || 'default'
+  if (btn) btn.textContent = globalThis.DSHTheme?.currentSkin?.()?.name || t('ds.theme.' + v)
+  return v
 }
-function themeSet(id) { LS.set('dshTheme', id); themeApply() }
+function themeSet(id) { window.DSHTheme.set(id); themeApply() }
+globalThis.addEventListener?.('dsh-theme-change', themeApply)
 themeApply()
 
 /* ---------------- 状态 ---------------- */
@@ -939,7 +940,7 @@ function loadServers() {
   try { data = JSON.parse(LS.get('servers-v2', '')) } catch {}
   if (!data || !Array.isArray(data.servers)) { migrateServersV1(); return }
   const legacyToken = normalizedServerToken(state.token || LS.get('token', ''))
-  state.servers = data.servers.filter(s => s && typeof s.url === 'string').map(s => ({ id: s.id || newServerId(), url: s.url.replace(/\/+$/, ''), note: s.note || '', group: s.group || '默认', token: s.token == null ? legacyToken : normalizedServerToken(s.token) }))
+  state.servers = data.servers.filter(s => s && typeof s.url === 'string').map(s => ({ id: s.id || newServerId(), url: s.url.replace(/\/+$/, ''), note: s.note || '', group: s.group || '默认', token: s.token == null ? legacyToken : normalizedServerToken(s.token),...(typeof s.treeOwner==='string'&&typeof s.treeHost==='string'?{treeOwner:s.treeOwner,treeHost:s.treeHost}:{}) }))
   state.groups = Array.isArray(data.groups) && data.groups.length ? data.groups : ['默认']
   state.activeGroup = state.groups.includes(data.activeGroup) ? data.activeGroup : '默认'
   state.autoSelect = data.autoSelect || {}
@@ -967,6 +968,11 @@ function serverCandidates() {
   return list
 }
 function pingServer(base, token) {
+  const treeHost=state.servers.find(s=>s.treeHost&&s.url===base&&s.token===token)?.treeHost
+  if(treeHost) return DshNetwork.pairingAddresses(base,token,treeHost).then(ok=>ok?pingVerifiedServer(base,token):Infinity,()=>Infinity)
+  return pingVerifiedServer(base,token)
+}
+function pingVerifiedServer(base, token) {
   const u = String(base || '').replace(/\/+$/, '')
   return DshNetwork.probeGateway(u, {
     headers: token === undefined ? undefined : { authorization: token ? 'Bearer ' + token : '', 'x-dsh-remote-client': 'web', ...clientIdHeaders() },
@@ -1021,7 +1027,8 @@ async function selectFastestServer({ silent = false, reconnect = true } = {}) {
       chosenToken = manualSrv ? serverToken(manualSrv) : state.token
       if (chosen) {
         const key = serverKey(manualSrv || { url: chosen, token: state.token })
-        state.serverLatency[key] = await pingServer(chosen)
+        state.serverLatency[key] = manualSrv?.treeHost ? await pingServer(chosen,chosenToken) : await pingServer(chosen)
+        if(manualSrv?.treeHost&&!Number.isFinite(state.serverLatency[key]))return null
         ms = state.serverLatency[key]
       }
     }
@@ -5097,6 +5104,21 @@ function mountWorkflowDesktop() {
     },
     command:runSlashCommand,send:sendMessage,refresh:refreshSessions,retry:()=>{openStreams(true);startOverviewDetection(true);void refreshSessions()},
     operations:()=>{const connection=captureConnection();return {url:apiUrl,headers:{authorization:'Bearer '+connection.token},valid:connection.valid}},
+    importTree: tree=>{
+      if(!state.server&&globalThis.DshWebSession?.handle===state.token)state.treeOrigin=tree.host
+      const current=currentServerEntry()
+      if(current)current.connectedTreeHost=tree.host
+      if(globalThis.DshAccountTree?.mergeRoutes(state,tree,newServerId)){
+        saveServers()
+        renderServers()
+      }
+    },
+    selectTreeHost: host=>{
+      if(state.treeOrigin===host.id&&globalThis.DshWebSession)return location.reload()
+      const entry=state.servers.find(s=>s.treeHost===host.id||s.connectedTreeHost===host.id||s.pairing?.id===host.id)
+      if(entry)switchGroup(entry.group)
+      else toast('此主机没有已验证的可用地址，请通过局域网连接或配置加密配对。','err')
+    },
     relay:()=>{const connection=captureConnection();return {url:()=>apiUrl('/admin/api/relay'),headers:{authorization:'Bearer '+connection.token},valid:connection.valid,connected:!!connection.token}},
     discover:()=>{if(confirm('登记当前绑定目录下的子目录为工作区？'))void refreshWorkbench({discover:true})},
     files:()=>{const cwd=sessionCwd(state.byId.get(state.current));if(!cwd)return toast('当前会话没有工作目录','err');state.fs.loaded=true;showView('view-files');void loadFs(cwd,true)},
@@ -5105,7 +5127,7 @@ function mountWorkflowDesktop() {
     clearApprovalRecords: resetApprovalRecords,
     clear:async kind=>{
       const en=window.I18N?.lang==='en'
-      const messages={history:en?'Clear cached history? Host records will be kept.':'清除本机历史缓存？主机记录保留。',images:en?'Clear cached images? Images will download again when viewed.':'清除本机图片缓存？再次查看时会重新下载。',caches:en?'Clear history and image caches? Connections and preferences will be kept.':'清除本机历史和图片缓存？保留连接、凭证与偏好设置。',connection:en?'Remove this connection, credential and its caches?':'移除当前地址、保存的凭证及其缓存？其他连接条目保留。',all:en?'Clear all local Remote settings, credentials and caches?':'清除本机全部 Remote 配置、凭证与缓存？主机数据保留。'}
+      const messages={history:en?'Clear cached history? Host records will be kept.':'清除本机历史缓存？主机记录保留。',images:en?'Clear cached images? Images will download again when viewed.':'清除本机图片缓存？再次查看时会重新下载。',caches:en?'Clear history and image caches? Connections and preferences will be kept.':'清除本机历史和图片缓存？保留连接、凭证与偏好设置。',connection:en?'Remove this connection, credential and its caches?':'移除当前地址、保存的凭证及其缓存？其他连接条目保留。',all:en?'Clear all local Remote settings, skins, credentials and caches?':'清除本机全部 Remote 配置、自定义皮肤、凭证与缓存？主机数据保留。'}
       const text=messages[kind]
       if(!confirm(text))return
       clearTimeout(scheduleHistoryCacheSave._t)
@@ -5124,7 +5146,10 @@ function mountWorkflowDesktop() {
       if(kind!=='images')results.push(await window.DshHistory.cacheClear())
       if(kind!=='images')results.push(clearAllSessionCaches())
       if(kind!=='history')results.push(await window.DshImageCache.clear())
-      if(kind==='all'){window.DshWorkflow.clearStorage();location.reload()}
+      if(kind==='all'){
+        if (await window.DshWorkflow.clearStorage() === false) window.alert(en ? 'Could not clear the local skin library.' : '本地皮肤库未能清除。')
+        location.reload()
+      }
       else if(results.includes(false))toast(en?'Some caches could not be cleared. Retry shortly.':'部分缓存未能清除，请稍后重试。','err')
       else toast(en?'Cache cleared':'缓存已清除','ok')
     },
@@ -5144,7 +5169,7 @@ globalThis.DshApprovalSummary?.mount({ capture: captureConnection, items: () => 
   headers: connection => ({ authorization: 'Bearer ' + connection.token, ...clientIdHeaders() }) })
 globalThis.DshCacheUpgrade?.mount({
   scopes:()=>state.servers.map(server=>historyCacheScope(server.url,serverToken(server))),
-  safe:()=>!state.current&&!state.approvals.length&&!state.questions.length
+  safe:()=>!window.DSHTheme?.isPicking?.()&&!state.current&&!state.approvals.length&&!state.questions.length
     &&![...document.querySelectorAll('textarea,input:not([type="checkbox"]):not([type="radio"])')].some(input=>input.getBoundingClientRect().width&&input.value)
     &&!document.querySelector('[data-transfer-id]')&&!state.sessions.some(session=>session.running)
 })

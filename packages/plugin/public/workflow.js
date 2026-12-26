@@ -21,6 +21,16 @@
     const el=element('button',cls),caption=element('span');el.type='button';caption.dataset.flowZh=zh;caption.dataset.flowEn=en;el.append(caption)
     el.addEventListener('click',action);return el
   }
+  // Names here are owned by the workflow, never read from a skin package.
+  function settingIcon(name) {
+    const mark = element('span','workflow-setting-icon')
+    const original = icon(name)
+    mark.dataset.skinIcon = name
+    mark.style.setProperty('--dsr-symbol', 'var(--dsr-skin-' + name + ', none)')
+    mark.style.setProperty('--dsr-original', 'var(--dsr-original-' + name + ', visible)')
+    mark.append(original)
+    return mark
+  }
   function rename(target,zh,en) {
     if(!target)return
     target.removeAttribute('data-i18n');target.dataset.flowZh=zh;target.dataset.flowEn=en
@@ -217,12 +227,12 @@
       rename(row?.querySelector('.setting-desc,.ds-setting-desc'),...descriptions[key])
       const page=$('settings-page-'+key)
       rename(page?.querySelector('[data-settings-back] .setting-name,[data-settings-back] .ds-setting-name'),...nameset)
-      if(row){const mark=element('span','workflow-setting-icon');mark.append(icon(key==='servers'?'host':key==='cloud-relay'?'relay':key));row.prepend(mark)}
+      if(row)row.prepend(settingIcon(key==='servers'?'host':key==='cloud-relay'?'relay':key))
     }
     const workLinks = [[pages, 'pages'], [plugins, 'plugins'], [receipts, 'receipts']]
     const schedule = $('btn-host-schedule')
     if (schedule) workLinks.push([schedule, 'schedule'])
-    for(const [target,name] of workLinks){const mark=element('span','workflow-setting-icon');mark.append(icon(name));target.prepend(mark)}
+    for(const [target,name] of workLinks)target.prepend(settingIcon(name))
     const work=element('section','workflow-more-group'),preferences=element('section','workflow-more-group')
     const workTitle=element('h2'),preferenceTitle=element('h2');rename(workTitle,'连接与工作','Connections and work');rename(preferenceTitle,'偏好与维护','Preferences and maintenance')
     const workList=element('div','workflow-settings-list'),preferenceList=element('div','workflow-settings-list')
@@ -346,9 +356,7 @@
       const title=element('h1');rename(title,...definition.title);title.id='workflow-title-'+key
       const identity=element('div','workflow-subpage-identity'),copy=element('div');copy.append(title)
       if (config.desktop) {
-        const mark = element('span', 'workflow-setting-icon')
-        mark.append(icon(definition.icon))
-        identity.append(mark)
+        identity.append(settingIcon(definition.icon))
       }
       if (config.desktop && definition.intro) {
         const intro = element('p', 'workflow-subpage-intro')
@@ -488,7 +496,17 @@
     if(relaySettings){
       const cloudPage=$('settings-page-cloud-relay')
       if(cloudPage)root.DshSponsor?.setInAppEntry(()=>config.settings('cloud-relay'))
-      const relay = root.DshRelaySettings?.mount(relaySettings,{connection:config.relay||config.operations,service:!!cloudPage,syncActivation:config.syncRelayActivation})
+      const relay = root.DshRelaySettings?.mount(relaySettings,{connection:config.relay||config.operations,service:!!cloudPage,
+        hostSummary:config.relayHost,syncActivation:config.syncRelayActivation,onImport:config.importTree,selectHost:config.selectTreeHost,
+        manageHosts:()=>{
+          config.settings('servers')
+          const group=$('workflow-settings-servers-local')
+          if(group) {
+            group.open=true
+            group.querySelector('summary')?.focus({preventScroll:true})
+            group.scrollIntoView({block:'start'})
+          }
+        }})
       if (cloudPage && relay && typeof root.NativeBackground?.takeCloudRelayActivation === 'function') {
         const receiveActivation = () => {
           if (config.cloudRelayReady?.() === false) return
@@ -520,11 +538,14 @@
     root.addEventListener('dsh-operation-change',update)
     update()
   }
-  function clearStorage() {
+  async function clearStorage() {
+    // Unavailable IndexedDB must not prevent removal of credentials.
+    let cleared = true
+    try { if (root.DSHTheme?.clearSkins) await root.DSHTheme.clearSkins() } catch { cleared = false }
     config?.clearApprovalRecords?.()
     root.DshDiagnostics?.clear()
     const keys=new Set(['activeServer','busySendMode','dsShowArchivedV1','dshAdminDoctorCollapsed','dshAdminToken',
-      'dshLang','dshNetworkModeV1','dshWeakStreamOff','dshTheme','fsWorkspaceIdV1','lastNewSessionWorkspaceV1','mobileEnterAction',
+      'dshLang','dshNetworkModeV1','dshWeakStreamOff','dshTheme','dshSkinFirst','fsWorkspaceIdV1','lastNewSessionWorkspaceV1','mobileEnterAction',
       'notify','peakRemind','server','servers','servers-v1','servers-v2','sessionSort','showArchivedV1','showTools',
       'steerSendingEnabled','token','workspaceFilterV1','dshRemoteClientIdV2','dshPromptPresets','seenNotesVersion',
       'dshCollapsedGoalsV1','workbenchOrderV1','seenAnnouncementsV1','announcementHistoryV1','announcementVotesV1',
@@ -532,6 +553,7 @@
     for(const key of Object.keys(localStorage))if(keys.has(key)||/^(?:(?:sessions|history)Cache|dshApprovalRecordsV1:)/.test(key))localStorage.removeItem(key)
     sessionStorage.removeItem('dshRemoteOperationReceiptsV1')
     sessionStorage.removeItem('dshRemoteLayout')
+    return cleared
   }
   root.DshWorkflow={mount,update,close,connectionDetails,showOperations,clearStorage,preview,isMounted:()=>!!config}
 })(window)

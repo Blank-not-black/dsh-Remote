@@ -568,6 +568,17 @@
   .re-catalog-open { width: 100%; }
   .re-catalog-actions { width: 100%; }
 }
+.re-graphic { min-width: 0; max-width: 100%; overflow: hidden; }
+.re-graphic svg { display: block; width: 100%; max-height: 320px; margin: 0 auto; overflow: hidden; }
+.re-chart { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.re-chart-ends, .re-chart-data { color: var(--re-secondary); font-size: 12px; }
+.re-chart-ends { display: flex; justify-content: space-between; gap: 12px; }
+.re-chart-data { max-height: 180px; overflow: auto; line-height: 1.75; }
+.re-chart-data summary { cursor: pointer; }
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes re-fade-in { from { opacity: var(--re-fade-from); } to { opacity: 1; } }
+  .re-graphic.re-fade-in { animation: re-fade-in var(--re-fade-time) ease-out; }
+}
 @media (prefers-reduced-motion: reduce) {
   .re-spinner { animation: none; border-top-color: var(--re-primary); opacity: .8; }
   .re-button, .re-progress-fill { transition: none; }

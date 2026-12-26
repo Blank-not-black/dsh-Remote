@@ -535,6 +535,15 @@ body.workflow-v8.in-session .history { padding-bottom:calc(var(--composer-height
 .mobile-ui .fs-location .icon-btn { width:var(--mobile-action-height); height:var(--mobile-action-height); }
 .mobile-ui #settings-page-cloud-relay .workflow-settings-card { border:0; background:transparent; }
 .mobile-ui #settings-page-cloud-relay .relay-settings { display:grid; gap:12px; margin:0; padding:0; }
+.mobile-ui #settings-page-cloud-relay .relay-host-scope {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:10px;
+  padding:14px; border-radius:var(--flow-radius); border:1px solid var(--dsr-divider); background:var(--dsr-panel);
+}
+.mobile-ui #settings-page-cloud-relay .relay-host-scope div { display:grid; min-width:0; gap:3px; }
+.mobile-ui #settings-page-cloud-relay .relay-host-scope strong { overflow-wrap:anywhere; font-size:17px; unicode-bidi:plaintext; }
+.mobile-ui #settings-page-cloud-relay .relay-host-scope span { font-size:12px; color:var(--dsr-muted); }
+.mobile-ui #settings-page-cloud-relay .relay-host-scope p { grid-column:1/-1; margin:0; font-size:13px; line-height:1.55; }
+.mobile-ui #settings-page-cloud-relay .relay-host-scope button { min-height:40px; max-width:12ch; white-space:normal; }
 .mobile-ui #settings-page-cloud-relay :is(.relay-host-panel,.relay-registration,.relay-device-panel) {
   margin:0; padding:12px; min-width:0;
   border:1px solid var(--dsr-divider); border-radius:var(--flow-radius); background:var(--dsr-panel);
