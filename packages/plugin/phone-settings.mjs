@@ -5,6 +5,7 @@ import { isIPv4 } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { Script } from 'node:vm'
 import { createDesktopSponsor } from './desktop-sponsor.mjs'
+import { createLanDiagnostics } from './lan-diagnostics.mjs'
 
 const failure = (code, status = 400) => { throw Object.assign(new Error(code), { code, status }) }
 const label = value => typeof value === 'string' ? value.slice(0, 80) : ''
@@ -361,12 +362,24 @@ async function ownerTree(input, proxyGateway) {
 }
 
 export function createPhoneSettings({ proxyGateway, startGateway, stopGateway, gatewayRunning, portConfig, configureGatewayPort,
-  pluginVersion, sponsor = createDesktopSponsor({ proxyGateway }) }) {
+  pluginVersion, sponsor = createDesktopSponsor({ proxyGateway }), diagnoseLan = createLanDiagnostics() }) {
   let creating = false
   let changing = false
   return async (input, { local = false } = {}) => {
     const { action } = input || {}
     if (typeof action !== 'string') failure('INVALID_ACTION')
+    if (['lanCheck', 'lanInspect', 'lanAllow'].includes(action)) {
+      if (!local) failure('FORBIDDEN', 403)
+      if (action !== 'lanCheck') confirmed(input)
+      if (changing) failure('GATEWAY_BUSY', 409)
+      changing = true
+      try {
+        return await diagnoseLan(input, portConfig?.(), async () => {
+          const result = await proxyGateway('/admin/api/state', 'GET', '')
+          return result?.status === 200 ? result.json : null
+        })
+      } finally { changing = false }
+    }
     if (action === 'ownerTree') {
       if (!local) failure('FORBIDDEN', 403)
       return ownerTree(input, proxyGateway)

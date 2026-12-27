@@ -1306,7 +1306,8 @@ async function configureGatewayPort(port) {
 
 const phoneSettings = createPhoneSettings({
   proxyGateway, startGateway, stopGateway, gatewayRunning, pluginVersion: version,
-  portConfig: () => ({ port: Number(readGatewayPort()), locked: !!(process.env.DSH_REMOTE_GATEWAY || process.env.DSH_REMOTE_GATEWAY_PORT) }),
+  portConfig: () => ({ port: Number(readGatewayPort()), external: !!process.env.DSH_REMOTE_GATEWAY,
+    locked: !!(process.env.DSH_REMOTE_GATEWAY || process.env.DSH_REMOTE_GATEWAY_PORT) }),
   configureGatewayPort,
 })
 function directSettingsOwner(req) {
@@ -1336,7 +1337,7 @@ async function servePhoneSettings(req, res, ctx, peer) {
   }
   try {
     const value = JSON.parse(await readBody(req, 3 * 1024 * 1024))
-    if (['ownerTree', 'accessLog', 'noteAccess', 'kickAccess'].includes(value?.action) && !localSettingsRequest(req))
+    if (['ownerTree', 'accessLog', 'noteAccess', 'kickAccess', 'lanCheck', 'lanInspect', 'lanAllow'].includes(value?.action) && !localSettingsRequest(req))
       return sendJson(res, 403, { ok: false, code: 'FORBIDDEN' })
     return sendJson(res, 200, { ok: true, ...await phoneSettings(value, { local: directSettingsOwner(req) }) })
   } catch (error) {
