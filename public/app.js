@@ -244,139 +244,153 @@ function toast(text, kind = '') {
   toast._t = setTimeout(() => el.classList.add('hidden'), 3200)
 }
 
-/* ---------------- 应用内选择抽屉 ---------------- */
-const CUSTOM_SELECT_TITLES = {
-  'session-workspace-filter': 'workspace.select',
-  'session-search-workspace': 'workspace.select',
-  'session-sort': 'sessions.sortLabel',
-  'fs-workspace': 'workspace.select',
-  'mobile-enter-action': 'settings.mobileEnterTitle',
-  'busy-send-mode': 'settings.busySendTitle',
-  'bg-interval': 'settings.bgIntervalTitle',
-  'new-session-workspace': 'workspace.select',
-  'new-session-agent-preset': 'newSession.type',
-  'workspace-agent-preset': 'newSession.type'
-}
+/* ---------------- 手机端下拉选择 ---------------- */
+// Use the browser's skinnable picker when available. Older WebViews hand an
+// unstyled select to Android, so intercept activation there, including controls
+// created later by extensions. The original select owns value, focus and events.
 let customSelectCurrent = null
 
-function syncCustomSelect(select) {
-  const trigger = select?._customSelectTrigger
-  if (!trigger) return
-  const option = select.selectedOptions?.[0] || select.options?.[select.selectedIndex]
-  const label = trigger.querySelector('.custom-select-trigger-label')
-  if (label) label.textContent = option?.dataset?.workspaceName || option?.textContent?.trim() || t('select.choose')
-  trigger.disabled = !!select.disabled
-  trigger.setAttribute('aria-expanded', customSelectCurrent?.select === select ? 'true' : 'false')
+function enhanceCustomSelect(select) {
+  if (!select?.options) return
+  for (const option of select.options) {
+    const raw = option.textContent
+    const name = option.dataset.workspaceName
+    const split = name ? name.length : raw.indexOf(' — ')
+    if (split < 1 || raw.slice(split, split + 3) !== ' — ') continue
+    option.dataset.path = raw.slice(split + 3)
+    option.setAttribute('aria-label', raw)
+    option.textContent = raw.slice(0, split)
+  }
+}
+
+function positionSelectMenu() {
+  if (!customSelectCurrent) return
+  const { select, menu } = customSelectCurrent
+  const r = select.getBoundingClientRect()
+  const viewport = window.visualViewport
+  const x = viewport?.offsetLeft || 0, y = viewport?.offsetTop || 0
+  const right = x + (viewport?.width || innerWidth) - 10
+  const bottom = y + (viewport?.height || innerHeight) - 10
+  if (!r.width || !r.height || r.bottom <= y || r.top >= bottom || select.matches(':disabled')) {
+    closeCustomSelect({ restoreFocus: false })
+    return
+  }
+  const width = Math.min(right - x - 10, Math.max(r.width, 194))
+  const left = r.left + width > right ? r.right - width : r.left
+  menu.style.width = width + 'px'
+  menu.style.left = Math.max(x + 10, Math.min(left, right - width)) + 'px'
+  const below = bottom - r.bottom - 5, above = r.top - y - 15
+  const up = below < Math.min(menu.scrollHeight + 2, 352) && above > below
+  menu.style.maxHeight = Math.min(352, Math.max(60, up ? above : below)) + 'px'
+  menu.style.top = Math.max(y + 10, Math.min(bottom - menu.offsetHeight, up ? r.top - 5 - menu.offsetHeight : r.bottom + 5)) + 'px'
+  menu.style.transformOrigin = up ? 'bottom' : 'top'
 }
 
 function closeCustomSelect({ restoreFocus = true } = {}) {
-  if (!$('custom-select-sheet')) return
-  const previous = customSelectCurrent
+  if (!customSelectCurrent) return
+  const {select, menu, observer} = customSelectCurrent
   customSelectCurrent = null
-  $('custom-select-backdrop').classList.add('hidden')
-  $('custom-select-sheet').classList.add('hidden')
-  if (previous?.select) syncCustomSelect(previous.select)
-  if (restoreFocus) previous?.trigger?.focus?.({ preventScroll: true })
-}
-
-function customSelectOptionCopy(option) {
-  const copy = document.createElement('span')
-  copy.className = 'custom-select-option-copy'
-  const raw = option.textContent?.trim() || ''
-  const separator = raw.indexOf(' — ')
-  const name = document.createElement('span')
-  name.className = 'custom-select-option-name'
-  name.textContent = separator >= 0 ? raw.slice(0, separator) : raw
-  copy.appendChild(name)
-  if (separator >= 0) {
-    const path = document.createElement('span')
-    path.className = 'custom-select-option-path'
-    path.textContent = raw.slice(separator + 3)
-    copy.appendChild(path)
-  }
-  return copy
+  observer.disconnect()
+  window.removeEventListener('resize', positionSelectMenu)
+  window.visualViewport?.removeEventListener('resize', positionSelectMenu)
+  window.visualViewport?.removeEventListener('scroll', positionSelectMenu)
+  select.removeAttribute('aria-expanded')
+  select.removeAttribute('aria-controls')
+  if (menu.open) menu.close()
+  menu.replaceChildren()
+  if (restoreFocus && select.isConnected) select.focus({ preventScroll: true })
 }
 
 function openCustomSelect(select) {
-  const trigger = select?._customSelectTrigger
-  if (!select || !trigger || select.disabled) return
-  syncCustomSelect(select)
-  customSelectCurrent = { select, trigger }
-  const titleKey = CUSTOM_SELECT_TITLES[select.id]
-  $('custom-select-title').textContent = t(titleKey || 'select.choose')
-  const options = $('custom-select-options')
-  options.replaceChildren()
-  let selectedButton = null
-  Array.from(select.options).forEach(option => {
-    const button = document.createElement('button')
-    button.type = 'button'
-    button.className = 'custom-select-option' + (option.selected ? ' current' : '')
-    button.setAttribute('role', 'option')
-    button.setAttribute('aria-selected', option.selected ? 'true' : 'false')
-    button.disabled = option.disabled
-    button.appendChild(customSelectOptionCopy(option))
-    const check = document.createElement('span')
-    check.className = 'custom-select-option-check'
-    check.setAttribute('aria-hidden', 'true')
-    check.textContent = option.selected ? '✓' : ''
-    button.appendChild(check)
-    button.addEventListener('click', () => {
-      if (option.disabled) return
-      select.value = option.value
+  if (select.matches(':disabled') || !select.options.length || customSelectCurrent?.select === select) return
+  closeCustomSelect({ restoreFocus: false })
+  const menu = $('custom-select-menu')
+  const label = select.getAttribute('aria-label') || select.labels?.[0]?.firstChild?.textContent?.trim() || t('select.choose')
+  menu.setAttribute('aria-label', label)
+  let selectedButton
+  for (const option of select.options) {
+    if (option.hidden || option.closest('optgroup[hidden]')) continue
+    const item = document.createElement('button')
+    item.type = 'button'
+    item.setAttribute('role', 'option')
+    item.setAttribute('aria-selected', String(option.selected))
+    item.disabled = option.matches(':disabled')
+    item.textContent = option.label
+    if (option.dataset.path) item.dataset.path = option.dataset.path
+    item.addEventListener('click', () => {
+      if (!select.isConnected || option.closest('select') !== select || option.matches(':disabled') || select.matches(':disabled')) return
+      const changed = select.selectedIndex !== option.index
+      select.selectedIndex = option.index
+      closeCustomSelect()
+      if (!changed) return
       select.dispatchEvent(new Event('input', { bubbles: true }))
       select.dispatchEvent(new Event('change', { bubbles: true }))
-      syncCustomSelect(select)
-      closeCustomSelect()
     })
-    options.appendChild(button)
-    if (option.selected) selectedButton = button
+    menu.append(item)
+    if (option.selected && !item.disabled) selectedButton = item
+  }
+  if (!menu.childElementCount) return
+  const observer = new MutationObserver(records => {
+    if (!select.isConnected || !select.getClientRects().length || records.some(r => select.contains(r.target))) {
+      closeCustomSelect({ restoreFocus: false })
+    }
   })
-  $('custom-select-backdrop').classList.remove('hidden')
-  $('custom-select-sheet').classList.remove('hidden')
-  syncCustomSelect(select)
-  setTimeout(() => (selectedButton || options.querySelector('button:not(:disabled)'))?.focus(), 30)
-}
-
-function enhanceCustomSelect(select) {
-  if (!select || select._customSelectTrigger || select.multiple || Number(select.size) > 1) return
-  select.classList.add('custom-select-native')
-  select.tabIndex = -1
-  select.setAttribute('aria-hidden', 'true')
-  const trigger = document.createElement('button')
-  trigger.type = 'button'
-  trigger.id = `${select.id}-trigger`
-  trigger.className = 'custom-select-trigger'
-  if (select.classList.contains('workspace-select')) trigger.classList.add('workspace-select-trigger')
-  if (select.classList.contains('full')) trigger.classList.add('full')
-  if (select.classList.contains('session-sort')) trigger.classList.add('session-sort-trigger')
-  if (select.classList.contains('setting-select')) trigger.classList.add('setting-select-trigger')
-  trigger.setAttribute('aria-haspopup', 'listbox')
-  trigger.setAttribute('aria-expanded', 'false')
-  const label = document.createElement('span')
-  label.className = 'custom-select-trigger-label'
-  trigger.appendChild(label)
-  trigger.addEventListener('click', () => openCustomSelect(select))
-  select.insertAdjacentElement('afterend', trigger)
-  select._customSelectTrigger = trigger
-  const associatedLabel = document.querySelector(`label[for="${CSS.escape(select.id)}"]`)
-  if (associatedLabel) associatedLabel.htmlFor = trigger.id
-  select.addEventListener('change', () => syncCustomSelect(select))
-  select._customSelectObserver = new MutationObserver(() => syncCustomSelect(select))
-  select._customSelectObserver.observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'selected'] })
-  syncCustomSelect(select)
+  customSelectCurrent = {select, menu, observer}
+  select.setAttribute('aria-expanded', 'true')
+  select.setAttribute('aria-controls', menu.id)
+  menu.showModal()
+  positionSelectMenu()
+  if (!menu.open) return
+  const target = selectedButton || menu.querySelector('button:enabled')
+  target?.focus({ preventScroll: true })
+  if (target) menu.scrollTop = target.offsetTop - (menu.clientHeight - target.offsetHeight) / 2
+  observer.observe(select, {subtree:true, childList:true, attributes:true, characterData:true})
+  observer.observe(document.body, {subtree:true, childList:true})
+  window.addEventListener('resize', positionSelectMenu)
+  window.visualViewport?.addEventListener('resize', positionSelectMenu)
+  window.visualViewport?.addEventListener('scroll', positionSelectMenu)
 }
 
 function initCustomSelects() {
-  document.querySelectorAll('select').forEach(enhanceCustomSelect)
-  $('custom-select-backdrop').addEventListener('click', () => closeCustomSelect())
-  $('custom-select-close').addEventListener('click', () => closeCustomSelect())
-  $('custom-select-cancel').addEventListener('click', () => closeCustomSelect())
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && customSelectCurrent) {
-      event.preventDefault()
-      closeCustomSelect()
-    }
+  if (window.CSS?.supports('appearance', 'base-select') && CSS.supports('selector(select::picker(select))')) {
+    document.documentElement.classList.add('native-select-picker')
+    return
+  }
+  const menu = $('custom-select-menu')
+  const single = el => el?.tagName === 'SELECT' && !el.multiple && el.size <= 1
+  document.addEventListener('mousedown', event => {
+    if (single(event.target) && event.button === 0) event.preventDefault()
+  }, true)
+  document.addEventListener('click', event => {
+    if (!single(event.target)) return
+    event.preventDefault()
+    openCustomSelect(event.target)
+  }, true)
+  menu.addEventListener('click', event => {
+    if (event.target === menu) closeCustomSelect()
   })
+  menu.addEventListener('cancel', event => { event.preventDefault(); closeCustomSelect() })
+  menu.addEventListener('close', () => { if (!menu.open) closeCustomSelect({ restoreFocus: false }) })
+  document.addEventListener('keydown', event => {
+    if (!customSelectCurrent) {
+      if (single(event.target) && [' ', 'Enter', 'F4', 'ArrowDown', 'ArrowUp'].includes(event.key)) {
+        event.preventDefault()
+        openCustomSelect(event.target)
+      }
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      closeCustomSelect()
+    } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+      event.preventDefault()
+      const items = [...menu.querySelectorAll('button:enabled')]
+      const index = items.indexOf(document.activeElement)
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : index + (event.key === 'ArrowDown' ? 1 : -1)
+      items[Math.max(0, Math.min(items.length - 1, next))]?.focus()
+    }
+  }, true)
 }
 
 /* ---------------- 反馈 ---------------- */
@@ -1687,7 +1701,7 @@ function keepGroupDrawerFocus(event) {
   }
   if (event.key !== 'Tab') return
   const drawer = $('group-drawer')
-  const targets = [...drawer.querySelectorAll('button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')]
+  const targets = [...drawer.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')]
     .filter(element => element.getClientRects().length)
   if (!targets.length) return
   const first = targets[0]
@@ -2933,7 +2947,7 @@ function renderWorkspaceNavigation() {
   const sessionSelect = $('session-workspace-filter')
   if (sessionSelect) {
     sessionSelect.innerHTML = workspaceOptionsHtml({ all: true, ungrouped: true, selected: state.workspaceFilter })
-    syncCustomSelect(sessionSelect)
+    enhanceCustomSelect(sessionSelect)
   }
   const selectedWorkspace = workspaceById(state.workspaceFilter)
   const pathBox = $('session-workspace-path')
@@ -2949,7 +2963,7 @@ function renderWorkspaceNavigation() {
   if (fsSelect) {
     const selected = state.fs.workspaceId || (state.fs.rootIndex > 0 ? `__fs_root__:${state.fs.rootIndex}` : '')
     fsSelect.innerHTML = workspaceOptionsHtml({ root: true, selected })
-    syncCustomSelect(fsSelect)
+    enhanceCustomSelect(fsSelect)
   }
   if ($('modal-new-session') && !$('modal-new-session').classList.contains('hidden')) renderNewSessionWorkspace()
   return items
@@ -3237,7 +3251,7 @@ function renderSessions() {
   })
   list.classList.toggle('workspace-sorted', state.sessionSort === 'workspace')
   const sort = $('session-sort')
-  if (sort) { sort.value = state.sessionSort; syncCustomSelect(sort) }
+  if (sort) sort.value = state.sessionSort
   const running = topLevelSessions().filter(s => s.running).length
   const pending = state.approvals.length + state.questions.length
   $('stat-strip').innerHTML = `
@@ -5478,7 +5492,7 @@ async function confirmRenameSession() {
 }
 
 function loadSessionPresets(prefix) {
-  return window.DshSessionPresets.open({select:$(prefix+'-agent-preset'),hint:$(prefix+'-agent-preset-hint'),rpc,connection:captureConnection(),rendered:()=>syncCustomSelect($(prefix+'-agent-preset'))})
+  return window.DshSessionPresets.open({select:$(prefix+'-agent-preset'),hint:$(prefix+'-agent-preset-hint'),rpc,connection:captureConnection()})
 }
 async function newSession(preferredWorkspace = '') {
   if (!state.token) { showView('view-settings'); return }
@@ -5500,7 +5514,7 @@ function renderNewSessionWorkspace(preferredId = '') {
   const current = workspaceById(preferredId || select.value)?.workspaceId || items[0]?.workspaceId || ''
   select.innerHTML = workspaceOptionsHtml({ selected: current })
   select.disabled = !items.length
-  syncCustomSelect(select)
+  enhanceCustomSelect(select)
   const workspace = workspaceById(select.value)
   $('new-session-workspace-name').textContent = workspace ? workspaceName(workspace) : ''
   $('new-session-workspace-path').textContent = workspace?.path || ''
@@ -8342,7 +8356,7 @@ function applyBgConfigFromNative() {
     const v = String(cfg.intervalMin ?? 1)
     const opts = Array.from($('bg-interval')?.options || [])
     if (opts.some(o => o.value === v)) $('bg-interval').value = v
-    syncCustomSelect($('bg-interval'))
+
     if ($('opt-task-done')) $('opt-task-done').checked = cfg.notifyTaskDone !== false
     const status = $('bg-auth-status')
     if (status) {

@@ -81,7 +81,7 @@
 .workflow-v8 :is(.overview-item-desc,.ds-overview-item-desc) { display:block; margin-top:4px; font-size:12px; line-height:1.5; }
 .workflow-v8 :is(.overview-item-actions,.ds-overview-actions) { gap:8px; }
 .workflow-v8 :is(.overview-item-actions,.ds-overview-actions) button { min-width:64px; min-height:44px; padding:8px 12px; border-radius:12px; font-size:13px; }
-.workflow-v8 :is(.custom-select-trigger,.mini-btn,.workspace-select) { border-radius:var(--flow-control-radius); box-shadow:none; }
+.workflow-v8 :is(.mini-btn,.workspace-select) { border-radius:var(--flow-control-radius); box-shadow:none; }
 .mobile-ui #view-home #workspace-nav {
   grid-template-columns:minmax(0,1fr);
   grid-auto-flow:column;
@@ -92,7 +92,7 @@
   background:transparent;
   box-shadow:none;
 }
-#workspace-nav :is(.workspace-select,.custom-select-trigger) {
+#workspace-nav .workspace-select {
   height:auto;
   min-height:48px;
   padding:8px 12px;
@@ -100,7 +100,7 @@
   background:var(--dsr-panel);
   font-size:14px;
 }
-#workspace-nav .custom-select-trigger-label { white-space:normal; overflow-wrap:anywhere; }
+
 .session-toolbar-icon {
   display:grid;
   place-items:center;
@@ -140,8 +140,7 @@
 .mobile-ui #view-home .mobile-page-head { display:flex; flex-wrap:wrap; }
 .mobile-ui .session-primary-actions { display:flex; align-items:center; gap:8px; margin-inline-start:auto; }
 .mobile-ui #view-home .section-actions { flex:none; max-width:52%; }
-.mobile-ui #view-home .session-sort-trigger { max-width:100%; height:auto; }
-.mobile-ui #view-home .session-sort-trigger .custom-select-trigger-label { white-space:normal; overflow-wrap:anywhere; }
+.mobile-ui #view-home .session-sort { height:auto; max-width:100%; color:var(--dsr-text); font-size:14px; padding-inline:10px; }
 .mobile-ui #btn-search-sessions {
   display:grid; place-items:center; width:48px; height:48px; color:var(--hub-ink); border:none; background:transparent;
 }
@@ -154,7 +153,7 @@
   position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
 }
 .mobile-ui #session-search-host .dr-search-label { opacity:1; color:var(--dsr-muted); font-size:13px; font-weight:600; }
-.mobile-ui #session-search-host :is(.dr-search-input,.custom-select-trigger,.dr-search-submit,.dr-search-check) { min-height:48px; }
+.mobile-ui #session-search-host :is(.dr-search-input,.dr-search-workspace,.dr-search-submit,.dr-search-check) { min-height:48px; }
 .mobile-ui #session-search-host .dr-search-input {
   background:var(--dsr-panel); color:var(--dsr-text); border:1px solid var(--dsr-line); border-radius:var(--hub-control);
 }
@@ -163,7 +162,7 @@
 .mobile-ui #session-search-host .dr-search-hint { color:var(--dsr-muted); opacity:1; }
 .mobile-ui #session-search-host .dr-search-status-idle { display:none; }
 .session-list-head h2 { margin:0; color:var(--dsr-text); font-size:14px; font-weight:650; }
-.mobile-ui #view-home .section-actions :is(select,.custom-select-trigger) { min-height:48px; }
+.mobile-ui #view-home .section-actions select { min-height:48px; }
 .mobile-ui #view-home #session-sort { max-width:none; }
 .mobile-ui #view-home #btn-new-session {
   min-height:48px; padding-inline:14px; border:0; border-radius:var(--flow-control-radius);
@@ -512,11 +511,11 @@ body:has(#view-chat:not(.hidden) #session-deck[data-mounted]:not([hidden])) #not
 @container(max-width:360px) {
   .workflow-v8 .workflow-subpage :is(.setting-row,.ds-setting-row):has(select) > div:first-child { flex-basis:100%; }
 }
-.workflow-v8 .workflow-subpage :is(.mini-btn,.ds-btn,.custom-select-trigger,.setting-select,.group-select-btn,.ds-select-btn) { min-height:44px; padding:10px 12px; border:1px solid var(--dsr-divider); border-radius:var(--flow-control-radius); box-shadow:none; font-size:13px; line-height:1.4; }
+.workflow-v8 .workflow-subpage :is(.mini-btn,.ds-btn,.setting-select,.group-select-btn,.ds-select-btn) { min-height:44px; padding:10px 12px; border:1px solid var(--dsr-divider); border-radius:var(--flow-control-radius); box-shadow:none; font-size:13px; line-height:1.4; }
 .workflow-v8 .workflow-subpage :is(.mini-btn,.ds-btn) { white-space:normal; }
 .workflow-v8 .workflow-subpage button { min-width:44px; min-height:44px; }
 .workflow-v8 .workflow-subpage :is(.setting-select,input:not([type=checkbox])) { box-sizing:border-box; max-width:100%; color:var(--dsr-text); background:var(--dsr-bg); border:1px solid var(--dsr-divider); border-radius:var(--flow-control-radius); }
-.workflow-v8 .workflow-subpage :is(.setting-actions,.custom-select) { max-width:100%; }
+.workflow-v8 .workflow-subpage :is(.setting-actions,select) { max-width:100%; }
 .workflow-v8 .workflow-subpage .setting-actions { gap:8px; }
 .workflow-v8 .workflow-subpage .switch { min-width:44px; height:44px; }
 .workflow-v8 .workflow-subpage .switch .slider { top:8px; bottom:9px; }
@@ -573,15 +572,15 @@ body:has(#view-chat:not(.hidden) #session-deck[data-mounted]:not([hidden])) #not
 .mobile-ui #view-settings .workflow-settings-card > .setting-row { min-height:60px; padding:9px 12px; }
 .mobile-ui #view-settings .workflow-settings-card .setting-name { font-size:15px; line-height:1.45; }
 .mobile-ui #view-settings .workflow-settings-card .setting-desc { line-height:1.55; }
-.mobile-ui #view-settings .workflow-settings-card > .setting-row:has(> .setting-select-trigger) {
+.mobile-ui #view-settings .workflow-settings-card > .setting-row:has(> .setting-select) {
   display:grid; grid-template-columns:minmax(0,1fr) fit-content(44%); gap:10px;
 }
-.mobile-ui #view-settings .workflow-settings-card > .setting-row:has(> .setting-select-trigger) > div:first-child { min-width:0; }
-.mobile-ui #view-settings .workflow-settings-card .setting-select-trigger { min-width:0; max-width:100%; width:auto; min-height:48px; height:auto; justify-self:end; }
-.mobile-ui #view-settings .setting-select-trigger .custom-select-trigger-label { white-space:normal; overflow-wrap:anywhere; }
+.mobile-ui #view-settings .workflow-settings-card > .setting-row:has(> .setting-select) > div:first-child { min-width:0; }
+.mobile-ui #view-settings .workflow-settings-card .setting-select { min-width:0; max-width:100%; width:auto; min-height:48px; height:auto; justify-self:end; }
+
 @media(max-width:349px) {
-  .mobile-ui #view-settings .workflow-settings-card > .setting-row:has(> .setting-select-trigger) { grid-template-columns:minmax(0,1fr); gap:6px; }
-  .mobile-ui #view-settings .workflow-settings-card .setting-select-trigger { justify-self:stretch; }
+  .mobile-ui #view-settings .workflow-settings-card > .setting-row:has(> .setting-select) { grid-template-columns:minmax(0,1fr); gap:6px; }
+  .mobile-ui #view-settings .workflow-settings-card .setting-select { justify-self:stretch; }
 }
 .mobile-ui #view-settings .workflow-settings-disclosure > summary { min-height:52px; }
 .mobile-ui #view-settings .workflow-settings-disclosure > .workflow-settings-card { border:0; }
@@ -635,7 +634,7 @@ body:has(#view-chat:not(.hidden) #session-deck[data-mounted]:not([hidden])) #not
   padding:0; margin-bottom:8px; background:transparent; border:none;
 }
 .mobile-ui #view-files .fs-workspace-nav label { font-size:13px; padding-inline-start:2px; }
-.mobile-ui #view-files .fs-workspace-nav :is(.workspace-select,.custom-select-trigger) { min-width:0; min-height:48px; }
+.mobile-ui #view-files .fs-workspace-nav .workspace-select { min-width:0; min-height:48px; }
 .mobile-ui #view-files .fs-path {
   display:flex; align-items:center; gap:6px; min-height:48px; text-align:start; font:inherit; font-size:14px;
   cursor:pointer; color:var(--dsr-text);
@@ -671,13 +670,13 @@ body:has(#view-chat:not(.hidden) #session-deck[data-mounted]:not([hidden])) #not
 .mobile-ui #new-session-card .workspace-name-block { display:none; }
 .mobile-ui #new-session-card .workspace-path-block:has(code:empty) { display:none; }
 .mobile-ui #new-session-card .field-label { display:block; font-size:14px; font-weight:600; color:var(--dsr-text); }
-.mobile-ui #new-session-card .workspace-select-trigger { min-height:48px; font-size:15px; background:var(--dsr-panel); }
-.mobile-ui #new-session-card .custom-select-trigger-label { white-space:normal; overflow-wrap:anywhere; text-align:start; }
+.mobile-ui #new-session-card .workspace-select { min-height:48px; font-size:15px; background:var(--dsr-panel); }
+
 .mobile-ui #new-session-card .workspace-path-block { gap:2px; margin:0 0 6px; }
 .mobile-ui #new-session-card .workspace-path-block > span { font-size:13px; font-weight:600; }
 .mobile-ui #new-session-card .modal-body > .workflow-button { min-height:48px; margin:0 0 16px; }
 .mobile-ui #new-session-card .workspace-create-desc { color:var(--dsr-muted); line-height:1.55; margin:0; }
-.mobile-ui #new-session-card #new-session-agent-preset:disabled + .custom-select-trigger { display:none; }
+.mobile-ui #new-session-card #new-session-agent-preset:disabled { display:none; }
 .mobile-ui #new-session-card #new-session-agent-preset:disabled ~ .workspace-create-desc { margin-top:4px; }
 .mobile-ui :is(#new-session-workspace-path,#file-preview-path) {
   white-space:normal; overflow-wrap:anywhere; overflow-y:auto; max-height:5.5em;

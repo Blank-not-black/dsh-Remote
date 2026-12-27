@@ -236,7 +236,9 @@
       if(compact){
         const menu=el('select','hub-menu')
         menu.setAttribute('aria-label',text('切换电脑','Switch computer'))
-        menu.add(new Option(text('选择电脑','Choose computer'),''))
+        const placeholder=new Option(text('选择电脑','Choose computer'),'',overview,overview)
+        placeholder.hidden=placeholder.disabled=true
+        menu.add(placeholder)
         choices.forEach(({h,title},i)=>menu.add(new Option(title,String(i),false,!overview&&h.active)))
         menu.onchange=()=>{if(menu.value)void select(choices[Number(menu.value)].h);strip.dataset.render=''}
         strip.append(menu)

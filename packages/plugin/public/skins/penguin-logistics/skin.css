@@ -132,7 +132,7 @@ html[data-theme="penguin-logistics"] .workflow-v8 .home-doctor {
   background: var(--dsr-panel);
 }
 
-html[data-theme="penguin-logistics"] .workflow-v8 :is(.workspace-nav, .custom-select-trigger) {
+html[data-theme="penguin-logistics"] .workflow-v8 :is(.workspace-nav, .workspace-select) {
   border-color: var(--dsr-line);
 }
 

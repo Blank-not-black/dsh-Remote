@@ -123,8 +123,7 @@
 .hub-tab .hub-symbol svg { width:16px; height:16px; }
 .hub-count { padding:1px 6px; font-size:12px; font-weight:700; color:var(--hub-on-action); background:var(--hub-action); border-radius:12px; }
 [aria-pressed=true] .hub-count { color:var(--hub-ink); background:var(--hub-surface); }
-#host-switch .hub-menu { flex:2; color:var(--dsr-text); text-overflow:ellipsis; }
-#host-switch .hub-menu option { color:var(--dsr-text); background:var(--dsr-panel); }
+#host-switch .hub-menu { flex:2; padding-inline:12px; color:var(--dsr-text); text-overflow:ellipsis; }
 #host-switch .hub-tab[aria-pressed=true],#host-switch .hub-menu:not(:has(option:first-child:checked)) {
   color:var(--hub-on-action); background:var(--hub-action); font-weight:650;
 }
