@@ -5,11 +5,17 @@
       "version": 2,
       "id": "official-default",
       "name": "默认深空",
-      "revision": 1,
+      "revision": 2,
       "mode": "dark",
       "motif": "contour",
       "pattern": "none",
       "radius": 14,
+      "landscapeLayout": {
+        "fit": "cover",
+        "opacity": 12,
+        "x": 75,
+        "y": 100
+      },
       "colors": {
         "background": "#0D1117",
         "panel": "#161B22",
@@ -19,7 +25,9 @@
         "onAccent": "#07111F"
       }
     },
-    "files": {}
+    "files": {
+      "landscape": "tablet/default.png"
+    }
   },
   "dark": {
     "skin": {
@@ -27,11 +35,17 @@
       "version": 2,
       "id": "official-dark",
       "name": "落日",
-      "revision": 1,
+      "revision": 2,
       "mode": "dark",
       "motif": "contour",
       "pattern": "none",
       "radius": 14,
+      "landscapeLayout": {
+        "fit": "cover",
+        "opacity": 12,
+        "x": 75,
+        "y": 100
+      },
       "colors": {
         "background": "#161316",
         "panel": "#251D1D",
@@ -41,7 +55,9 @@
         "onAccent": "#1A120B"
       }
     },
-    "files": {}
+    "files": {
+      "landscape": "tablet/dark.png"
+    }
   },
   "light": {
     "skin": {
@@ -49,11 +65,17 @@
       "version": 2,
       "id": "official-light",
       "name": "易北爱乐厅",
-      "revision": 1,
+      "revision": 2,
       "mode": "light",
       "motif": "contour",
       "pattern": "none",
       "radius": 14,
+      "landscapeLayout": {
+        "fit": "cover",
+        "opacity": 12,
+        "x": 75,
+        "y": 100
+      },
       "colors": {
         "background": "#F5F7F8",
         "panel": "#FFFFFF",
@@ -63,7 +85,9 @@
         "onAccent": "#FFFFFF"
       }
     },
-    "files": {}
+    "files": {
+      "landscape": "tablet/light.png"
+    }
   },
   "neutral": {
     "skin": {
@@ -71,11 +95,17 @@
       "version": 2,
       "id": "official-neutral",
       "name": "草原孤塔",
-      "revision": 1,
+      "revision": 2,
       "mode": "light",
       "motif": "contour",
       "pattern": "none",
       "radius": 14,
+      "landscapeLayout": {
+        "fit": "cover",
+        "opacity": 12,
+        "x": 75,
+        "y": 100
+      },
       "colors": {
         "background": "#EEF1E8",
         "panel": "#FAFBF6",
@@ -85,7 +115,9 @@
         "onAccent": "#F5F1E3"
       }
     },
-    "files": {}
+    "files": {
+      "landscape": "tablet/neutral.png"
+    }
   },
   "mono": {
     "skin": {
@@ -93,11 +125,17 @@
       "version": 2,
       "id": "official-mono",
       "name": "黑曜白",
-      "revision": 1,
+      "revision": 2,
       "mode": "dark",
       "motif": "contour",
       "pattern": "none",
       "radius": 8,
+      "landscapeLayout": {
+        "fit": "cover",
+        "opacity": 12,
+        "x": 75,
+        "y": 100
+      },
       "colors": {
         "background": "#050505",
         "panel": "#111111",
@@ -107,7 +145,9 @@
         "onAccent": "#050505"
       }
     },
-    "files": {}
+    "files": {
+      "landscape": "tablet/mono.png"
+    }
   },
   "fish": {
     "skin": {
@@ -115,11 +155,17 @@
       "version": 2,
       "id": "official-fish",
       "name": "蓝色大肥鱼",
-      "revision": 1,
+      "revision": 2,
       "mode": "light",
       "motif": "tide",
       "pattern": "none",
       "radius": 18,
+      "landscapeLayout": {
+        "fit": "cover",
+        "opacity": 12,
+        "x": 75,
+        "y": 100
+      },
       "colors": {
         "background": "#EAF6FF",
         "panel": "#FFFFFF",
@@ -135,6 +181,7 @@
       }
     },
     "files": {
+      "landscape": "tablet/fish.png",
       "portrait": "blue-fish/mascot.png",
       "wallpaper": "blue-fish/pattern.png",
       "avatar": "blue-fish/face.png",
@@ -152,11 +199,17 @@
       "version": 2,
       "id": "official-penguin",
       "name": "企鹅女管·白昼",
-      "revision": 1,
+      "revision": 2,
       "mode": "light",
       "motif": "route",
       "pattern": "grid",
       "radius": 8,
+      "landscapeLayout": {
+        "fit": "cover",
+        "opacity": 12,
+        "x": 75,
+        "y": 100
+      },
       "colors": {
         "background": "#EDF3FA",
         "panel": "#FFFFFF",
@@ -167,6 +220,7 @@
       }
     },
     "files": {
+      "landscape": "tablet/penguin.png",
       "portrait": "penguin/mascot.png",
       "avatar": "penguin/face.png",
       "chat": "penguin/icon.png",
@@ -183,11 +237,17 @@
       "version": 2,
       "id": "official-penguin-night",
       "name": "企鹅女管·极夜",
-      "revision": 1,
+      "revision": 2,
       "mode": "dark",
       "motif": "route",
       "pattern": "grid",
       "radius": 8,
+      "landscapeLayout": {
+        "fit": "cover",
+        "opacity": 12,
+        "x": 75,
+        "y": 100
+      },
       "colors": {
         "background": "#10151B",
         "panel": "#1A222C",
@@ -198,6 +258,7 @@
       }
     },
     "files": {
+      "landscape": "tablet/penguin-night.png",
       "portrait": "penguin/mascot.png",
       "avatar": "penguin/face.png",
       "chat": "penguin/icon.png",
@@ -214,11 +275,17 @@
       "version": 2,
       "id": "official-penguin-logistics",
       "name": "企鹅物流",
-      "revision": 1,
+      "revision": 2,
       "mode": "dark",
       "motif": "route",
       "pattern": "dots",
       "radius": 12,
+      "landscapeLayout": {
+        "fit": "cover",
+        "opacity": 12,
+        "x": 75,
+        "y": 100
+      },
       "colors": {
         "background": "#12161B",
         "panel": "#1D252E",
@@ -229,6 +296,7 @@
       }
     },
     "files": {
+      "landscape": "tablet/penguin-logistics.png",
       "portrait": "penguin-logistics/standing.png"
     }
   },
@@ -238,11 +306,17 @@
       "version": 2,
       "id": "official-bocchi",
       "name": "波奇酱",
-      "revision": 1,
+      "revision": 2,
       "mode": "light",
       "motif": "score",
       "pattern": "dots",
       "radius": 16,
+      "landscapeLayout": {
+        "fit": "cover",
+        "opacity": 12,
+        "x": 75,
+        "y": 100
+      },
       "colors": {
         "background": "#FFD9E8",
         "panel": "#FFFFFF",
@@ -253,6 +327,7 @@
       }
     },
     "files": {
+      "landscape": "tablet/bocchi.png",
       "portrait": "bocchi/stand.png",
       "hero": "bocchi/sticker-guitar.png",
       "avatar": "bocchi/face.png",
@@ -270,11 +345,17 @@
       "version": 2,
       "id": "official-nijika",
       "name": "伊地知虹夏",
-      "revision": 1,
+      "revision": 2,
       "mode": "light",
       "motif": "score",
       "pattern": "dots",
       "radius": 16,
+      "landscapeLayout": {
+        "fit": "cover",
+        "opacity": 12,
+        "x": 75,
+        "y": 100
+      },
       "colors": {
         "background": "#FFF3D5",
         "panel": "#FFFFFF",
@@ -285,6 +366,7 @@
       }
     },
     "files": {
+      "landscape": "tablet/nijika.png",
       "portrait": "nijika/stand.png",
       "hero": "nijika/sticker-live.png",
       "avatar": "nijika/face.png",
@@ -302,11 +384,17 @@
       "version": 2,
       "id": "official-ryo",
       "name": "山田凉",
-      "revision": 1,
+      "revision": 2,
       "mode": "light",
       "motif": "score",
       "pattern": "dots",
       "radius": 16,
+      "landscapeLayout": {
+        "fit": "cover",
+        "opacity": 12,
+        "x": 75,
+        "y": 100
+      },
       "colors": {
         "background": "#E9F1FA",
         "panel": "#FFFFFF",
@@ -317,6 +405,7 @@
       }
     },
     "files": {
+      "landscape": "tablet/ryo.png",
       "portrait": "ryo/stand.png",
       "hero": "ryo/sticker-live.png",
       "avatar": "ryo/face.png",
@@ -334,11 +423,17 @@
       "version": 2,
       "id": "official-kita",
       "name": "喜多郁代",
-      "revision": 1,
+      "revision": 2,
       "mode": "light",
       "motif": "score",
       "pattern": "dots",
       "radius": 16,
+      "landscapeLayout": {
+        "fit": "cover",
+        "opacity": 12,
+        "x": 75,
+        "y": 100
+      },
       "colors": {
         "background": "#FFE9E5",
         "panel": "#FFFFFF",
@@ -349,6 +444,7 @@
       }
     },
     "files": {
+      "landscape": "tablet/kita.png",
       "portrait": "kita/stand.png",
       "hero": "kita/sticker-live.png",
       "avatar": "kita/face.png",
@@ -366,11 +462,17 @@
       "version": 2,
       "id": "official-miku",
       "name": "初音未来",
-      "revision": 1,
+      "revision": 2,
       "mode": "light",
       "motif": "score",
       "pattern": "dots",
       "radius": 16,
+      "landscapeLayout": {
+        "fit": "cover",
+        "opacity": 12,
+        "x": 75,
+        "y": 100
+      },
       "colors": {
         "background": "#F3FFFC",
         "panel": "#FFFFFF",
@@ -381,6 +483,7 @@
       }
     },
     "files": {
+      "landscape": "tablet/miku.png",
       "portrait": "miku/chibi.png"
     }
   }

@@ -96,7 +96,7 @@
     let skin
     try { skin = JSON.parse(text.replace(/^\uFEFF/, '')) } catch { throw new Error('JSON') }
     const allowed = ['schema','version','id','name','revision','mode','colors','radius','pattern','images','wallpaper']
-    if (skin?.version === 2) allowed.push('motif')
+    if (skin?.version === 2) allowed.push('motif','landscapeLayout')
     fields(skin, allowed, 'manifest')
     check(skin.schema === 'dsh-skin' && [1,2].includes(skin.version), 'schema/version')
     if ('motif' in skin) check(motifs.includes(skin.motif), 'motif')
@@ -119,13 +119,14 @@
       fields(skin.images, skin.version === 1 ? legacySlots : slots, 'images')
       for (const [slot, image] of Object.entries(skin.images)) imageData(image, slot)
     }
-    if ('wallpaper' in skin) {
-      fields(skin.wallpaper, Object.keys(wallDefaults), 'wallpaper')
-      const {fit, opacity, x, y, tileSize} = { ...wallDefaults, ...skin.wallpaper }
-      check(['cover','contain','tile'].includes(fit), 'wallpaper.fit')
+    for (const prop of ['wallpaper','landscapeLayout']) {
+      if (!(prop in skin)) continue
+      fields(skin[prop], Object.keys(wallDefaults), prop)
+      const {fit, opacity, x, y, tileSize} = { ...wallDefaults, ...skin[prop] }
+      check(['cover','contain','tile'].includes(fit), prop+'.fit')
       for (const [key, value] of Object.entries({opacity, x, y}))
-        check(Number.isInteger(value) && value >= 0 && value <= 100, 'wallpaper.' + key)
-      check(Number.isInteger(tileSize) && tileSize >= 32 && tileSize <= 512, 'wallpaper.tileSize')
+        check(Number.isInteger(value) && value >= 0 && value <= 100, prop+'.' + key)
+      check(Number.isInteger(tileSize) && tileSize >= 32 && tileSize <= 512, prop+'.tileSize')
     }
     return skin
   }

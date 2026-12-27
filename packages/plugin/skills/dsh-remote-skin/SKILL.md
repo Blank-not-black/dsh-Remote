@@ -42,7 +42,7 @@ description: 制作、拆解、检查或迁移 DSH Remote 的 .dshskin.json 皮�
 
 手机参考 390 × 844，横屏参考 1280 × 800。横屏左侧有导航和会话列表，中心还要容纳对话、输入框或双会话。主要装饰放在空白区域，头像、图标和立绘分别交付。不要把竖版立绘拉宽当壁纸。
 
-- 通用壁纸建议 1080 × 1920，横屏可另给 1920 × 1200。避免把人脸或字画在会被裁掉的边缘。两张壁纸共用定位和透明度。若焦点不同，先在原图上调整构图。
+- 通用壁纸建议 1080 × 1920，横屏可另给 1920 × 1200。避免把人脸或字画在会被裁掉的边缘。v2 的 `landscapeLayout` 独立设置横屏壁纸的定位、缩放和透明度，字段与 `wallpaper` 一致。省略时沿用通用壁纸布局。人物和装饰请避开中心文字、分栏边界与输入区。
 - 横屏空白首页建议 640 × 520 左右的透明 PNG，保留完整人物轮廓。没有独立插画时按 `hero → portrait → avatar → 内置图形` 回退。角标建议 128 × 128，空任务插画建议 256 × 192。空任务按 `idle → badge → avatar → 内置图形` 回退。
 - 简单装饰可在本地保留 SVG 源稿，按需渲染为静态透明 PNG。直接使用内置矢量装饰时填写下表的 `motif` 即可。禁止把 SVG 源码、路径或 SVG 数据 URL 放进用户包。
 
@@ -86,7 +86,8 @@ v2 可选顶层 `motif` 决定平板侧栏与空白首页的装饰组合。省�
   "version": 2,
   "motif": "tide",
   "images": {"wallpaper":"wallpaper.jpg", "landscape":"landscape.jpg", "hero":"hero.png", "attachment":"attachment.png", "send":"send.png"},
-  "wallpaper": {"fit":"cover", "opacity":32, "x":70, "y":25}
+  "wallpaper": {"fit":"cover", "opacity":32, "x":70, "y":25},
+  "landscapeLayout": {"fit":"cover", "opacity":16, "x":80, "y":100}
 }
 ```
 

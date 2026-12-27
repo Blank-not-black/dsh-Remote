@@ -286,6 +286,8 @@ async function ownerTree(input, proxyGateway) {
   const fields = new Map([
     ['sync', []], ['create', ['name', 'wallet', 'cloud']], ['prepare', ['name']],
     ['approve', ['request']], ['accept', ['response']],
+    ['exportKit', []], ['restoreKit', ['archive','key']], ['prepareMove', []],
+    ['reviewMove', ['response']], ['finishMove', ['response']],
     ['pairStatus', ['id']], ['decidePair', ['id', 'device', 'role']], ['setRole', ['id', 'role']], ['invite', []], ['backup', []],
     ['rename', ['name']], ['cloud', ['enabled']], ['revoke', ['id']],
     ['refresh', []], ['buy', ['targets', 'need']], ['cancel', []], ['check', ['trade']],
@@ -326,7 +328,15 @@ async function ownerTree(input, proxyGateway) {
     if (id !== input.id || !['ready','waiting','denied','joining','approved','received'].includes(status)) failure('INVALID_TREE')
     return { pair: { id, device, status, name: label(name), known, role, join, upgrade: v.upgrade === true, roster } }
   }
-  const output = new Map([['invite', 'code'], ['backup', 'wallet'], ['prepare', 'request'], ['approve', 'response']]).get(action)
+  if (action === 'exportKit') {
+    if (!/^dtb1\.[\w-]+$/.test(v.archive) || !/^dtk1\.[\w-]{43}$/.test(v.key)) failure('INVALID_TREE')
+    return { archive: v.archive, key: v.key }
+  }
+  if (action === 'reviewMove') {
+    if (!/^[a-f0-9]{32}$/.test(v.target) || !Array.isArray(v.hosts)) failure('INVALID_TREE')
+    return { target: v.target, hosts: v.hosts.map(name => label(name)) }
+  }
+  const output = new Map([['prepareMove', 'request'], ['invite', 'code'], ['backup', 'wallet'], ['prepare', 'request'], ['approve', 'response']]).get(action)
   if (output) {
     if (typeof v[output] !== 'string' || !v[output] || (action === 'invite' && !/^\d{12}$/.test(v.code))) failure('INVALID_TREE')
     return { result: v[output] }

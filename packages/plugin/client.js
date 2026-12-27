@@ -240,6 +240,8 @@ window.__ModuleLoader__.load({
     }
 
     const errors = {
+      USE_PRIMARY: '已有多台电脑，请从管理电脑重新加入。', BACKUP_REQUIRED: '设备发生变化，请重新备份本机并生成迁移请求。',
+      REVIEW_REQUIRED: '请重新核对迁入账户后再确认。', INVALID_KIT: '备份内容或恢复密钥不匹配，请重新粘贴。',
       TREE_UNSUPPORTED: '当前网关不支持设备树，请在网关与版本中更新或重启。', INVALID_TREE: '无法核对设备树，请检查请求或回执并重试。',
       TREE_DAMAGED: '本机设备树无法读取，已停止写入，请保留原文件。', INVALID_WALLET: '原办理凭证格式不正确。',
       ACCOUNT_MISMATCH: '设备树不属于此账户，已停止合并。', EXPIRED: '加入请求已过期，请在新电脑重新生成。', ALREADY_LINKED: '这台电脑已加入设备树，请同步设备。',
@@ -850,7 +852,11 @@ window.__ModuleLoader__.load({
         run(read ? 'panel' : 'submit', 'ownerTree', { operation, confirm: !read, ...payload }, reply => {
           const now = current.current
           if (document.hidden || now.page !== 'owner' || !now.data?.local || !now.data.running) return
-          if (reply.result) {
+          if (operation === 'exportKit' && reply.archive && reply.key) {
+            change({ secret: { type: 'kit', text: reply.key, archive: reply.archive, until: started + 120000 }, form: {}, confirm: null, info: '' })
+          } else if (operation === 'reviewMove' && reply.target) {
+            change({ secret: { type: 'review', target: reply.target, hosts: reply.hosts, response: payload.response, until: started + 120000 }, confirm: null })
+          } else if (reply.result) {
             const duration = operation === 'backup' ? 60000 : 600000
             change({ secret: { type: operation, text: reply.result, until: started + duration }, form: {}, confirm: null, info: '' })
           } else {
@@ -862,10 +868,25 @@ window.__ModuleLoader__.load({
       function privateValue() {
         const secret = state.secret
         if (!secret) return null
+        if (secret.type === 'kit') return div('note stack',
+          h('b', null, '1 · 单独保存加密备份和恢复密钥'),
+          sub('请把两份内容分别保存在安全的位置。两分钟后隐藏，切勿分享。'),
+          btn('复制加密备份', () => copy(secret.archive, '请保存加密备份，然后单独保存恢复密钥。')),
+          btn('复制恢复密钥', () => copy(secret.text, '请将恢复密钥单独保存并清空剪贴板。')),
+          btn('已保存，关闭', () => change({ secret: null })),
+          verify('move', '继续迁入其他设备树', '仅当这台电脑是独立的一棵树时才需要迁移。请确认已分开保存备份和密钥。', () => treeRequest('prepareMove')))
+        if (secret.type === 'review') return div('note stack',
+          h('b', null, '3 · 核对主账户尾号 ' + secret.target.slice(-8)),
+          sub('将加入 ' + secret.hosts.join('、')),
+          sub('迁入后请在管理手机重新扫码并同步。此电脑的云同步将关闭。'),
+          verify('moveFinal', '迁入主账户', '原设备树将被替换，旧手机授权失效。订单、独立访问密钥和中转服务不会转移。请保留原备份。', () =>
+            treeRequest('finishMove', { response: secret.response }, '已迁入。请用主账户的管理手机重新扫码并同步。'), false, 'danger'),
+          btn('取消迁移', () => change({ secret: null, form: {}, confirm: null })))
         const label = {
-          prepare: '新电脑请求', approve: '加入回执', backup: '办理凭证', key: '访问凭证',
+          prepareMove: '迁移请求', prepare: '新电脑请求', approve: '加入回执', backup: '办理凭证', key: '访问凭证',
         }[secret.type]
         const hint = {
+          prepareMove: '2 · 到主电脑的「我的设备 → 添加电脑」粘贴请求，取得回执后回到这里核对。10 分钟内有效。',
           prepare: '在已有电脑的「我的设备 → 添加电脑」粘贴，取得回执后在下方完成加入。请求有效期 10 分钟。',
           approve: '把回执粘贴到发出请求的那台电脑，须在申请后 10 分钟内完成。',
           backup: '请妥善保管，以便恢复已购买的服务。60 秒后自动隐藏。',
@@ -896,6 +917,13 @@ window.__ModuleLoader__.load({
               div('row device', div('mark', glyph('phone', 21)), div('fill', h('b', null, '已有其他管理电脑'),
                 sub('先用管理手机连接原电脑，点「设备 → 添加电脑」，再扫描这台电脑的配对码。')))),
             btn('显示配对码', connect, 'primary', 'qr')),
+          h('details', null, h('summary', null, '从加密备份恢复设备树'),
+            div('stack', sub('适用于重装已停用的原管理电脑。保留个人身份和办理凭证，手机需重新扫码。还有管理电脑时请直接加入。'),
+              treeInput('archive', '加密备份 dtb1.…'),
+              input('kitKey', '恢复密钥', { type: 'password', autoComplete: 'off', placeholder: 'dtk1.…' }),
+              verify('restoreKit', '恢复设备树', '请确认旧电脑已停用。恢复后默认关闭云同步，不恢复旧的手机权限。', () =>
+                treeRequest('restoreKit', { archive: form.archive.trim(), key: form.kitKey.trim() }, '设备树已恢复，请重新授权手机。'),
+                !form.archive?.trim() || !form.kitKey?.trim()))),
           h('details', null, h('summary', null, '手动创建或恢复服务'),
           div('stack',
           privateValue(), nameField,
@@ -909,9 +937,9 @@ window.__ModuleLoader__.load({
               treeInput('response', '在这里粘贴加入回执'),
               btn('完成加入', () => treeRequest('accept', { response: form.response.trim() }, '本机已加入。'), 'primary', null, !form.response?.trim()))))
         return div('stack', div('note stack',
-          div('line', div('fill', h('b', null, tree.cloud ? '我的设备 · 云同步已开启' : '我的设备 · 仅本地同步'), sub(tree.hosts.length + ' 台电脑 · ' + tree.devices.length + ' 台控制设备')),
+          div('line', div('fill', h('b', null, (tree.cloud ? '我的设备 · 云同步已开启' : '我的设备 · 仅本地同步') + ' · ' + tree.account.slice(-8)), sub(tree.hosts.length + ' 台电脑 · ' + tree.devices.length + ' 台控制设备')),
             btn('同步设备', () => treeRequest('sync'), 'quiet', 'refresh')),
-          tree.roster?.soleComputer && sub('当前只有这一台管理电脑。请保留它的完整配置，方便更换手机时重新授权。'),
+          tree.roster?.soleComputer && sub('当前只有这一台管理电脑。请在「备份与迁移」保留加密备份，换手机后可在此重新授权。'),
           tree.devices.length > 0 && !tree.devices.some(d => d.role === 'manager') &&
             sub('暂无管理手机。请在下方核对设备并授予管理权限，或用新手机扫码后选择管理设备。'),
           sub('管理设备可添加电脑、批准新设备和分配服务。普通设备可访问自己的电脑。'),
@@ -920,6 +948,11 @@ window.__ModuleLoader__.load({
             verify('approve', '同意加入', '新电脑将有权管理整个账户。请确认它属于你。',
               () => treeRequest('approve', { request: form.request.trim() }), !form.request?.trim()))),
           privateValue(),
+          tree.roster?.soleComputer && h('details', { open: state.secret?.type === 'prepareMove' || undefined }, h('summary', null, '备份与迁移'),
+            div('stack', sub('重装前请备份。若另一台电脑也单独创建了设备树，在这台电脑备份后可迁入另一台。请先同步并处理未完成的订单。'),
+              verify('kit', '生成加密备份', '两份内容合在一起可以恢复本机个人身份和办理凭证。请仅在可信电脑上操作。', () => treeRequest('exportKit')),
+              treeInput('receipt', '迁移回执 dta1.…'),
+              btn('核对迁入账户', () => treeRequest('reviewMove', { response: form.receipt.trim() }), '', null, !form.receipt?.trim()))),
           h('details', null, h('summary', null, '本机与同步设置'), div('stack', nameField,
             btn('重命名本机', () => treeRequest('rename', { name }, '已更新电脑名称。'), '', null, !name),
             verify('cloud', tree.cloud ? '关闭本机云同步' : '启用本机云同步',

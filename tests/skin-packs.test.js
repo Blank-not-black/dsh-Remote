@@ -107,6 +107,9 @@ test('v2 templates, tablet slots and fixed decoration choices stay portable', as
   const data = prefix + fs.readFileSync(path.join(root,'public/skins/bocchi/grain.png')).toString('base64')
   assert.throws(() => parse(text(newSkin({version:2, images:Object.fromEntries(slots.map(slot => [slot,prefix + icon.toString('base64')]))}))), /2 MiB/)
   assert.throws(() => parse(text(newSkin({motif:'score'}))), /manifest/)
+  assert.throws(() => parse(text(newSkin({landscapeLayout:{}}))), /manifest/)
+  for(const layout of [{x:-1},{fit:'stretch'},{opacity:101},{url:'custom'}])
+    assert.throws(()=>parse(text(newSkin({version:2,landscapeLayout:layout}))), /landscapeLayout/)
   for (const motif of motifs) {
     const skin = newSkin({version:2, motif, images:Object.fromEntries(slots.map(key => [key, data]))})
     assert.deepEqual(parse(text(skin)), skin)
@@ -124,6 +127,8 @@ test('v2 templates, tablet slots and fixed decoration choices stay portable', as
   assert.deepEqual(Object.keys(catalog).sort(),Array.from(theme.VALID).sort())
   for (const [id, {skin, files}] of Object.entries(catalog)) {
     assert.equal(skin.id, 'official-' + id)
+    assert.equal(files.landscape,'tablet/'+id+'.png')
+    assert.equal(skin.landscapeLayout.fit,'cover')
     assert.equal(parse(text(skin)).version, 2)
     for (const [slot, file] of Object.entries(files)) {
       assert.ok(slots.includes(slot))
@@ -276,6 +281,10 @@ test('switching to a plain skin removes all wallpaper, visibility and icon overr
   assert.equal(attrs.get('data-skin-motif'),'route')
   assert.equal(styles.get('--dsr-wall-opacity'),'0.32')
   assert.ok(styles.has('--dsr-skin-hero'))
+  api.paint(newSkin({version:2,images:{landscape:data,wallpaper:data},wallpaper:{opacity:72},landscapeLayout:{opacity:9,y:95}}))
+  assert.equal(styles.get('--dsr-wall-opacity'),'0.72')
+  assert.equal(styles.get('--dsr-landscape-opacity'),'0.09')
+  assert.equal(styles.get('--dsr-landscape-position'),'50% 95%')
   api.paint(example)
   assert.equal(attrs.get('data-skin-motif'),'contour')
   assert.equal(attrs.get('data-skin-images'),'')

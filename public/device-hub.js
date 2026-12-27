@@ -587,7 +587,7 @@
           error.message==='DEVICE_REVOKED'?text('这台设备已被撤销','Device revoked'):text('未能连接电脑','Could not connect')
         if(error.message==='ACCOUNT_MISMATCH'){
           pairState(text('这台电脑已有另一份设备树','This computer belongs to another device tree'),
-            text('已保留两边的设备和权限。请先在电脑的「我的设备」中核对。','Both device trees are unchanged. Review My devices on the computer.'))
+            text('两边均已保留。请在要迁入的单台电脑打开「我的设备 → 备份与迁移」，完成后重新扫码。','Both trees are unchanged. Open My devices → Backup and transfer on the standalone PC, then scan again.'))
         }else if(error.message==='ALREADY_LINKED'){
           pairState(text('这台电脑已加入设备树','Computer already linked'),
             text('请在「设备」中切换到原电脑并同步，无需重复添加。','Switch to the original computer in Devices and sync instead of adding it again.'))

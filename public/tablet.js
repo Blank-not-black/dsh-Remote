@@ -6,6 +6,33 @@
     const wide = width >= 900 && width > height && (height >= 500 || keyboard)
     return { wide:!!wide, alongside:width >= 1120, list:300, task:width >= 1280 ? 300 : 260 }
   }
+  function splitSize(width,first,second,ratio) {
+    const free=Math.max(0,width-first-second)
+    const min=Math.min(348,free/2)
+    return second+Math.round(Math.max(min,Math.min(free-min,free*(ratio||.5))))
+  }
+  // Only in-process File references, never serialized. URLs are owned by the
+  // pane displaying them, so a removed iframe cannot invalidate a saved file.
+  function fileDrafts() {
+    const slots=new Map()
+    return {
+      save(key,id,images,files) {
+        if (!key || !id) return
+        if (!slots.has(key)) slots.set(key,new Map())
+        const list=slots.get(key)
+        if (images.length || files.length) list.set(id,{images,files})
+        else list.delete(id)
+        if (!list.size) slots.delete(key)
+      },
+      take(key,id) {
+        const list=slots.get(key), value=list?.get(id)
+        list?.delete(id)
+        if (!list?.size) slots.delete(key)
+        return value
+      },
+      prune(keys) { for (const k of slots.keys()) if (!keys.has(k)) slots.delete(k) }
+    }
+  }
   function workspace() {
     let dual = false, swapped = false, focus = 0, tool = '', owner = 0, pinned = true
     function select(index) { focus = dual ? index : 0 }
@@ -37,7 +64,7 @@
     return { split, select, toggle, dismiss, pane, swap(){ if (dual) swapped = !swapped },
       get dual(){return dual}, get focus(){return focus}, get tool(){return tool}, get owner(){return owner} }
   }
-  if (typeof module !== 'undefined') module.exports = { layout, workspace }
+  if (typeof module !== 'undefined') module.exports = { layout, workspace, splitSize, fileDrafts }
   if (!root) return
 
   const bridge = root.frameElement?.tabletPane
@@ -78,7 +105,16 @@
     const task = button('task',text('任务详情','Task details'),()=>manager.toggle(index,'task'))
     const split = button('split',text('双会话','Open two conversations'),manager.open)
     const swap = button('swap',text('交换左右栏','Swap panes'),manager.swap)
-    const close = button('close',text('退出双会话','Exit split view'),manager.close)
+    const close = button('close',text('关闭此栏，保留另一栏','Close this pane and keep the other'),()=>manager.keep(1-index))
+    const status=el('button','pad-health')
+    status.type='button'
+    status.hidden=true
+    status.addEventListener('click',()=>app.retry())
+    api.status=()=>{
+      const key=app.status()
+      status.hidden=!['gatewayOffline','deviceOffline','recovering','partial','auth','pairing','dshOffline','dshTimeout','dshStopped','dshDegraded'].includes(key)
+      if (!status.hidden) status.textContent=app.statusLabel(key)+text(' · 重试',' · Retry')
+    }
     const label = el('div','pad-list-title')
     const listHeader = el('header','pad-list-head')
     const back = button('close',text('收起列表','Hide list'),()=>manager.toggle(index,'list'))
@@ -92,6 +128,7 @@
     bar.append(list, context, task, swap, split, close)
     const head = $('session-head'), sub = $('session-sub')
     head.prepend(bar)
+    head.after(status)
     const agents = $('btn-subagents')
     const agentIcon = el('span','pad-agents')
     agentIcon.innerHTML = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="3" width="8" height="6" rx="2"/><path d="M12 9v4M6 16v-3h12v3"/><circle cx="6" cy="19" r="3"/><circle cx="18" cy="19" r="3"/></svg>'
@@ -167,7 +204,7 @@
       label.textContent = column+' · '+text('选择会话','Choose conversation')
       split.hidden = dual || !manager.canSplit()
       swap.hidden = !dual || !!bridge
-      close.hidden = !dual || !bridge
+      close.hidden = !dual || (!bridge && !manager.secondaryReady())
       leave.hidden = session
       back.hidden = !session
       task.setAttribute('aria-expanded',String(detail))
@@ -186,8 +223,13 @@
     const changes = new MutationObserver(mark)
     for (const id of ['session-list','session-pending']) changes.observe($(id),{childList:true,subtree:true})
     new MutationObserver(()=>{ if (body.classList.contains('pad-task-open')) manager.paint() }).observe(title,{childList:true})
-    const controller = { app, paint, host, session:()=>state.current, view:()=>current,
-      back:()=>api.onBack?.(), settings, focus:()=>context.focus({preventScroll:true}) }
+    // Cached lists can be shown early, but only a fresh response for the
+    // same connection can authorize restoring an old workspace.
+    let lastList
+    api.listed=valid=>{ lastList={valid,at:Date.now(),items:state.byId} }
+    const fresh=()=>lastList && lastList.valid() && lastList.items===state.byId && Date.now()-lastList.at<10000
+    const controller = { app, paint, host, fresh, session:()=>state.current, view:()=>current,
+      back:()=>api.onBack?.(), settings, focus:()=>$('composer-input').focus({preventScroll:true}) }
     context.tabIndex = -1
     api.view = id => {
       const previous = current
@@ -200,8 +242,16 @@
     api.settingsHome = () => settings?.group('')
     api.listVisible = () => visible
     api.routesChanged = () => { if (!bridge) manager.validate() }
-    api.leavingHost = () => { if (wide) { app.stash(); $('composer-input').value = '' } }
-    api.drafts = () => manager.drafts(host()?.key,app.drafts)
+    api.leavingHost = () => {
+      app.stash()
+      app.clearImages()
+      $('composer-input').value = ''
+    }
+    const key=()=>host()?.key || app.key()
+    api.drafts = () => manager.drafts(key(),app.drafts)
+    api.storeFiles = (id,images,files)=>manager.files.save(key(),id,images,files)
+    api.takeFiles = id=>manager.files.take(key(),id)
+    api.ready = ()=>manager.ready(index)
     api.focusExisting = id => {
       if (wide && visible && current === 'view-session' && state.current === id) {
         manager.opened(index)
@@ -213,6 +263,15 @@
     api.back = () => wide && manager.back(index)
     for (const type of ['focusin','pointerdown']) chat.addEventListener(type,()=>manager.select(index),true)
     document.addEventListener('keydown',event=>{
+      if (wide && event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing && !event.defaultPrevented &&
+          !document.querySelector('dialog[open],.modal:not(.hidden)') && current==='view-session') {
+        if (['Digit1','Digit2'].includes(event.code)) manager.focusColumn(event.code==='Digit1')
+        else if (event.code==='KeyL') manager.toggle(index,'list')
+        else if (event.code==='KeyT') manager.toggle(index,'task')
+        else return
+        event.preventDefault()
+        return
+      }
       if (event.key !== 'Escape' || event.defaultPrevented || !wide ||
           document.querySelector('dialog[open],.modal:not(.hidden),[role=listbox]:not([hidden])')) return
       if (api.back()) event.preventDefault()
@@ -222,7 +281,45 @@
 
   function createManager(app,text) {
     const space = workspace(), panes = [], texts = new Map(), main = $('main')
-    let frame, timer, size, desktop = false
+    let frame, timer, size, desktop = false, restoring, transferring=false
+    const files=fileDrafts()
+    const storageKey='dshTabletWorkspaceV1'
+    const read=k=>{try{return JSON.parse(root.localStorage.getItem(k))}catch{return null}}
+    const write=(k,v)=>{try{if(v)root.localStorage.setItem(k,JSON.stringify(v));else root.localStorage.removeItem(k)}catch{}}
+    const ratioKey='dshTabletRatioV1'
+    let ratio=Number(read(ratioKey))||.5
+    const divider=el('div','pad-divider')
+    divider.setAttribute('role','separator')
+    divider.setAttribute('aria-orientation','vertical')
+    divider.setAttribute('aria-label',text('调整左右栏宽度','Resize conversations'))
+    divider.tabIndex=0
+    divider.hidden=true
+    main.append(divider)
+    const adjust=value=>{
+      ratio=Math.max(.25,Math.min(.75,value))
+      paint()
+    }
+    divider.onpointerdown=e=>{
+      if(e.button!==0)return
+      divider.setPointerCapture(e.pointerId)
+      e.preventDefault()
+    }
+    divider.onpointermove=e=>{
+      if(!divider.hasPointerCapture(e.pointerId))return
+      const bounds=main.getBoundingClientRect(),a=space.pane(0,size),b=space.pane(1,size)
+      const x=e.clientX-bounds.left
+      adjust(((b.left?x:bounds.width-x)-b.extra)/Math.max(1,bounds.width-a.extra-b.extra))
+    }
+    divider.onlostpointercapture=()=>write(ratioKey,ratio)
+    divider.ondblclick=()=>{adjust(.5);write(ratioKey,ratio)}
+    divider.onkeydown=e=>{
+      if(e.key==='Home')adjust(.5)
+      else if(['ArrowLeft','ArrowRight'].includes(e.key))
+        adjust(ratio+((e.key==='ArrowRight')===space.pane(1,size).left ? .04 : -.04))
+      else return
+      write(ratioKey,ratio)
+      e.preventDefault()
+    }
     const active = () => ['view-home','view-session'].includes(panes[0]?.view())
     const canSplit = () => app.native && !root.DshWebSession && !!app.state.token && !!panes[0]?.host()
     const platform = {isNativePlatform:()=>true,getPlatform:()=>root.Capacitor?.getPlatform?.()}
@@ -242,13 +339,20 @@
       size = layout(innerWidth,innerHeight,desktop && !!document.activeElement?.closest('input,textarea,iframe'))
       desktop = size.wide
       const visible = desktop && active() && space.dual
+      // Apply the rail and inspector classes first. Measuring the portrait
+      // width here shifts controls between pointerdown and click on rotation.
+      panes.forEach((p,i)=>p.paint(size,space.pane(i,size),desktop))
+      divider.hidden=!visible
       if (frame) {
         frame.hidden = !visible
         const a = space.pane(0,size), b = space.pane(1,size)
-        main.style.setProperty('--pad-secondary','calc((100% + '+(b.extra-a.extra)+'px) / 2)')
+        const w=main.clientWidth, secondary=splitSize(w,a.extra,b.extra,ratio)
+        main.style.setProperty('--pad-secondary',secondary+'px')
+        divider.style.left=(b.left?secondary:w-secondary)+'px'
+        divider.setAttribute('aria-valuenow',String(Math.round(100*(b.left?secondary:w-secondary)/Math.max(1,w))))
+        if (visible && panes[1] && !restoring && !transferring) remember()
         frame.title = b.left ? text('左栏会话','Left conversation') : text('右栏会话','Right conversation')
       }
-      panes.forEach((p,i)=>p.paint(size,space.pane(i,size),desktop))
     }
     function attach(i,controller) {
       if (i) clearTimeout(timer)
@@ -261,7 +365,85 @@
       paint()
     }
     function toggle(i,name) { space.toggle(i,name); paint() }
+    function focusColumn(left) {
+      const i=space.dual && space.pane(1,size).left===left?1:0
+      if(!panes[i]?.session())return
+      select(i);panes[i].focus()
+    }
+    let remembered=''
+    function remember() {
+      const targets=panes.map(p=>{
+        const key=p.host()?.key,id=p.session()
+        return key&&id ? {key,stamp:app.stamp(key,id)} : null
+      })
+      if (targets.length===2 && targets.every(Boolean)) {
+        const value={targets,swap:space.pane(1,size).left,focus:space.focus}
+        const next=JSON.stringify(value)
+        if(remembered!==next){write(storageKey,value);remembered=next}
+      }
+    }
+    async function resolve(p,target,valid) {
+      const h=p.app.hosts().find(h=>h.key===target.key)
+      if(!h || !valid())return
+      if(!h.active && !await p.app.select(h,valid))return
+      // An overview refresh or stream event can supersede the boot request.
+      // Reuse the winning response, never race multiple list reloads.
+      if(!p.fresh() && valid()){
+        await p.app.refresh()
+        for(let n=0; n<18 && !p.fresh() && valid(); n++)
+          await new Promise(done=>setTimeout(done,100))
+      }
+      if(!valid() || !p.fresh() || p.host()?.key!==target.key)return
+      return [...p.app.state.byId.keys()].find(id=>app.stamp(target.key,id)===target.stamp)
+    }
+    async function ready(i) {
+      if(!desktop || !canSplit())return
+      if(i===0){
+        const last=read(storageKey)
+        if(!Array.isArray(last?.targets)||last.targets.length!==2||frame||!last.targets.every(t=>typeof t?.stamp==='string'&&typeof t.key==='string')||
+           panes[0].host()?.key!==last.targets[0].key || !app.hosts().some(h=>h.key===last.targets[1].key))return
+        const valid=()=>!frame && desktop && !app.state.current && ['view-activity','view-home'].includes(panes[0].view())
+        const id=await resolve(panes[0],last.targets[0],valid)
+        if(!id || !valid())return
+        restoring=last
+        void app.open(id)
+        open()
+        if(!frame)restoring=null
+      }else if(restoring){
+        const last=restoring,p=panes[1]
+        const valid=()=>restoring===last && panes[1]===p && !p.session() && active() && desktop
+        try{
+          const id=await resolve(p,last.targets[1],valid)
+          if(!valid())return
+          if(!id){app.warn(text('上次的另一栏不可用，请重新选择。','Choose the second conversation again.'));return}
+          if(last.swap)space.swap()
+          void p.app.open(id)
+          space.select(last.focus===1?1:0)
+        }finally{if(restoring===last){restoring=null;paint()}}
+      }
+    }
+    async function keep(i){
+      if(transferring)return
+      if(i===0 || !panes[1]?.session())return close()
+      const p=panes[1],key=p.host()?.key,id=p.session()
+      const valid=()=>panes[1]===p && p.host()?.key===key && p.session()===id && active()
+      transferring=true
+      try{
+        // Verify the destination while both panes are alive. A failed route
+        // must leave the other pane, its pending work and its draft intact.
+        if(!key || !await resolve(p,{key,stamp:app.stamp(key,id)},valid) || !valid())throw Error()
+        const target=app.hosts().find(h=>h.key===key)
+        if(!target || (!target.active && !await app.select(target,valid)) || !valid() || panes[0].host()?.key!==key)throw Error()
+        close()
+        void app.open(id)
+        void app.refresh()
+      }catch{app.warn(text('无法核对另一栏的连接，请重试。','Check the other connection and retry.'))}
+      finally{transferring=false}
+    }
     function close() {
+      restoring=null
+      remembered=''
+      write(storageKey,null)
       clearTimeout(timer)
       panes[1]?.app.stash()
       panes[1]?.app.background()
@@ -291,12 +473,17 @@
     function validate() {
       const hosts = app.hosts()
       if (frame) {
-        const saved = panes[1]?.app.state.servers
+        const saved = panes[1]?.app.state.servers || []
+        // Before attachment the child has no copy yet. connection() obtains
+        // the latest validated inventory synchronously during its own boot.
         // Drop stale routes, including a removed credential on an inactive PC.
-        if (!saved || saved.some(s=>!app.state.servers.some(t=>s.id === t.id && s.url === t.url &&
+        if (saved.some(s=>!app.state.servers.some(t=>s.id === t.id && s.url === t.url &&
             s.token === t.token && s.pairing?.id === t.pairing?.id))) close()
       }
-      for (const key of texts.keys()) if (!hosts.some(h=>h.key === key)) texts.delete(key)
+      const available=new Set(hosts.map(h=>h.key))
+      if(app.key())available.add(app.key())
+      files.prune(available)
+      for (const key of texts.keys()) if (!available.has(key)) texts.delete(key)
       paint()
     }
     function existing(i,key,id) {
@@ -325,9 +512,11 @@
       if (space.dual) { close(); return true }
       return false
     }
-    const manager = { connection, drafts, platform, attach, paint, canSplit, open, close, existing, opened,
+    const manager = { connection, drafts, files, keep, ready, focusColumn, secondaryReady:()=>!!panes[1]?.session(),
+      platform, attach, paint, canSplit, open, close, existing, opened,
       select, toggle, validate, back, swap:()=>{space.swap();paint()} }
     root.addEventListener('resize',paint)
+    if(root.ResizeObserver)new root.ResizeObserver(()=>{if(frame && desktop)paint()}).observe(main)
     // Propagate live skin changes without rewriting the user's preferences.
     new MutationObserver(()=>{
       const doc = frame?.contentDocument?.documentElement

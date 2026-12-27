@@ -230,6 +230,7 @@
     OLD_PLAN:'当前主机已有原套餐，请从原申请续费。',QUOTE_CHANGED:'可用期数有变，刷新后请重新确认。',SALES_CLOSED:'已停止新办理与激活。',
     TARGET_OFFLINE_ONLY:'目标电脑已关闭云同步，请先在该机启用云同步。',PURCHASE_PENDING:'上次办理还未结束，请先核单。',PILOT_FULL:'名额已满，请勿购买。',TERM_LIMIT:'单机最多同时保留 3 期。',
     TREE_FULL:'设备树已满，请联系维护者。',INSUFFICIENT_TERMS:'可用期数不足，请取消自动分配，刷新后重新选择。',HOST_ALREADY_CONFIGURED:'目标主机已有服务，请取消自动分配后刷新。',CLOUD_UNAVAILABLE:'暂时无法核单，请稍后重试，不要重复付款。',SERVER_UPDATE_REQUIRED:'中转服务尚未支持自动绑定，请使用原办理入口。',
+    USE_PRIMARY:'已有管理电脑，请从主电脑重新加入。',BACKUP_REQUIRED:'本机有变动，请重新备份再迁移。',REVIEW_REQUIRED:'请先重新核对主账户。',INVALID_KIT:'加密备份和恢复密钥不匹配。',
     TREE_DAMAGED:'本机设备树无法读取，已停止写入，请保留原文件。',INVALID_TREE:'请核对设备树请求及有效期。',
     INVALID_WALLET:'原凭证格式不正确。',ACCOUNT_MISMATCH:'设备树不属于此账户，已停止合并。',EXPIRED:'加入请求已过期，请在新电脑重新发起。',
     ORDER_REVIEW:'暂时无法核实此订单，请确认付款账号和备注。',ALREADY_LINKED:'主机已关联，请勿重复添加。',BUSY:'正在同步，请稍后重试。'
@@ -301,6 +302,7 @@
           muted(panel,'当前电脑尚未加入设备树。原有连接和套餐会保留。')
           const actions=el(panel,'div',null,'relay-actions')
           button(actions,'创建我的设备树',()=>modal('创建个人设备树','仅在首台创建。用过爱发电办理页请导入原凭证。将自动核单并在有订单时备份加密设备树，可在本机关闭。主机保留加密副本。',(name,wallet)=>perform({action:'create',name,wallet}),{fields:[['电脑名称','留空使用本机名称'],['原办理凭证（可选）','dsw_…','password']]}),true)
+          button(actions,'恢复设备树',()=>modal('从备份恢复','仅适用于旧管理电脑已停用的情况。恢复个人身份和办理凭证，云同步关闭，需重新授权手机。',(archive,key)=>perform({action:'restoreKit',archive,key}),{fields:[['加密备份','dtb1.…'],['恢复密钥','dtk1.…','password']],ok:'恢复并重新配对'}))
           button(actions,'仅在本地创建',()=>perform({action:'create',cloud:false}))
           button(actions,'加入已有设备树',()=>modal('添加这台电脑','生成本机请求，在已有主机的「添加电脑」中粘贴。只在自己的电脑间操作。',name=>perform({action:'prepare',name}),{fields:[['电脑名称','留空使用本机名称']],ok:'生成请求'}))
           button(actions,'粘贴加入回执',()=>modal('完成加入','回执与本机请求一一对应，10 分钟内有效。',response=>perform({action:'accept',response}),{fields:[['加密回执','dta1.…']]}))
@@ -321,6 +323,10 @@
         button(actions,'添加电脑',()=>modal('添加自己的电脑','仅粘贴你在新电脑本机生成的请求。加入后该电脑可以管理整个账户及购买的服务期。',request=>perform({action:'approve',request}),{fields:[['新电脑请求','dtr1.…']],ok:'同意加入'}))
         button(actions,value.cloud?'关闭本机云同步':'启用本机云同步',()=>perform({action:'cloud',enabled:!value.cloud}))
         button(actions,'重命名本机',()=>modal('修改电脑名称','新名称将同步到已授权设备。',name=>perform({action:'rename',name}),{fields:[['电脑名称']]}))
+        if(value.roster?.soleComputer){
+          button(actions,'备份与迁移',()=>modal('备份独立电脑','备份和恢复密钥可恢复个人身份及办理凭证，请分开保存。迁移前请先完成同步和待处理订单。',()=>perform({action:'exportKit'}),{ok:'生成备份'}))
+          button(actions,'核对迁移回执',()=>modal('迁入已有设备树','请粘贴主电脑生成的回执。下一步会显示主账户和电脑。',response=>perform({action:'reviewMove',response}),{fields:[['迁移回执','dta1.…']],ok:'核对'}))
+        }
         button(actions,'备份办理凭证',()=>modal('备份原办理页凭证','仅在安全的电脑上查看。凭证可用于管理已购服务期。',()=>perform({action:'backup'}),{ok:'显示凭证'}))
       }
       el(panel,'h4','主机与云中转')
@@ -415,10 +421,19 @@
         if(!local&&!key){if(valid()&&!quiet)draw();return}
         const result=local?await post(input):await signed(post,key,input)
         if(!valid())return
+        if(input.action==='exportKit'&&result.archive&&result.key){
+          modal('保存加密备份','请先将这份加密备份保存至安全位置。下一步将单独显示恢复密钥。',()=>
+            modal('单独保存恢复密钥','备份到此完成。若还需迁入其他设备树，请继续生成请求，到主电脑「添加电脑」取得回执。',()=>perform({action:'prepareMove'}),{result:result.key,ok:'继续迁移'}),{result:result.archive,ok:'查看恢复密钥'})
+          return
+        }
+        if(input.action==='reviewMove'&&result.target){
+          modal('迁入账户 · '+result.target.slice(-8),'将加入 '+result.hosts.join('、')+'。旧手机授权失效，订单和独立密钥不会转移。请保留原备份，完成后用主账户管理手机扫码并同步。',()=>perform({action:'finishMove',response:input.response}),{ok:'替换本机设备树'})
+          return
+        }
         if(result.request||result.response||result.wallet){
           if(result.response)last=0
           modal(result.request?'新电脑请求':result.response?'加入回执':'办理凭证',
-            result.request?'粘贴到已有主机的「添加电脑」，再回来粘贴回执。':result.response?'请到新电脑粘贴回执。':'请保存在密码管理器，切勿发给他人。',null,
+            input.action==='prepareMove'?'在主电脑的「添加电脑」粘贴，再回来点「核对迁移回执」。10 分钟有效。':result.request?'粘贴到已有主机的「添加电脑」，再回来粘贴回执。':result.response?'请到新电脑粘贴回执。':'请保存在密码管理器，切勿发给他人。',null,
             {result:result.request||result.response||result.wallet})
           return
         }

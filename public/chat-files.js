@@ -385,6 +385,12 @@
     if (changed) reconcileSubmission()
    },
    isPreparing: () => !!preparing,
+   restore(files) {
+    // Restore File references only. Upload IDs and transport state never follow a session.
+    if (controller || preparing || pending.length) return
+    pending = files.slice(0,MAX_DRAFT_FILES).map(file => ({file}))
+    refresh()
+   },
    discard(items) { pending = pending.filter(item => !items.includes(item)); refresh() },
    clear() {
     controller?.abort()

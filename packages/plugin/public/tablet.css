@@ -427,3 +427,84 @@ html:is([data-theme="default"],[data-theme="light"],[data-theme="dark"],[data-th
   body.pad :is(#view-home,#settings-home,.pad-inspector,.pad-empty,.pad-no-task)::after,
   body.pad :is(.pad-empty,.pad-no-task)::before { display:none }
 }
+
+/* The separator sits over the padding between conversations. Keep both
+   composers usable when an inspector consumes part of the available width. */
+.pad-divider,.pad-health { display:none }
+body.pad-dual #main .pad-divider:not([hidden]) {
+  display:grid; place-items:center; position:absolute; z-index:8;
+  width:24px; height:100%; top:0; transform:translateX(-50%); cursor:col-resize;
+  user-select:none; touch-action:none;
+}
+body.pad-dual .pad-divider::after {
+  content:""; width:5px; height:52px; border-radius:6px;
+  background:var(--dsr-muted); box-shadow:0 0 0 3px var(--dsr-panel);
+}
+body.pad-dual .pad-divider:is(:hover,:active,:focus-visible)::after { background:var(--dsr-accent) }
+body.pad-work .pad-health:not([hidden]) {
+  display:block; flex:none; font:inherit; font-size:13px; min-height:48px;
+  color:var(--dsr-accent-strong); border:0; background:var(--dsr-accent-soft); cursor:pointer;
+}
+body.pad-work .pad-tools .pad-action { min-height:48px }
+body.pad #main:has(> :is(#view-devices,#view-files,#view-plugins):not(.hidden)) {
+  padding-inline:clamp(20px,3.5vw,64px);
+}
+body.pad #device-content {
+  display:grid; grid-template-columns:minmax(300px,2fr) minmax(0,3fr);
+  align-items:start; column-gap:clamp(16px,3vw,42px);
+}
+body.pad #device-content > * { min-width:0; grid-column:2 }
+body.pad #device-content > .hub-section:first-of-type { grid-column:1; grid-row:2 / span 4; position:sticky; top:0 }
+body.pad #device-content > .hub-card:first-child { grid-column:1/-1; grid-row:1 }
+body.pad #device-content > .hub-section:nth-of-type(2) { grid-row:2 }
+body.pad #device-content > .hub-note { grid-column:2; grid-row:3 }
+body.pad #device-content > .hub-section:nth-of-type(3) { grid-column:2; grid-row:4 }
+body.pad #device-content > .hub-actions { grid-column:2; grid-row:5 }
+body.pad #view-files:not(.hidden) {
+  display:grid; grid-template-columns:minmax(250px,30%) minmax(0,1fr);
+  grid-auto-rows:min-content; gap:12px 24px; align-items:start;
+}
+body.pad #view-files > * { grid-column:2; min-width:0 }
+body.pad #view-files > .mobile-page-head { grid-column:1/-1; grid-row:1 }
+body.pad #view-files > .fs-workspace-nav { grid-column:1; grid-row:2; grid-template-columns:1fr }
+body.pad #view-files > #file-inbox-files { grid-column:1; grid-row:3 / span 4 }
+body.pad #view-files > .fs-head { grid-row:2; flex-wrap:wrap }
+body.pad #view-files > .fs-head .fs-location { min-width:0 }
+body.pad #plugin-page .pc-page {
+  display:grid; grid-template-columns:minmax(268px,32%) minmax(0,1fr);
+  column-gap:24px; align-items:start;
+}
+body.pad #plugin-page .pc-page > * { grid-column:2; min-width:0 }
+body.pad #plugin-page .pc-page > .pc-heading { grid-column:1/-1; grid-row:1 }
+body.pad #plugin-page .pc-page > .pc-context { grid-column:1; grid-row:2; flex-wrap:wrap }
+body.pad #plugin-page .pc-page > .pc-controls { grid-column:1; grid-row:3 / span 5; position:sticky; top:8px }
+body.pad #plugin-page .pc-controls :is(.pc-toolbar,.pc-market-tools,.pc-filters) { flex-wrap:wrap; max-width:100% }
+body.pad #plugin-page .pc-controls :is(input,select) { min-width:0; max-width:100% }
+body.pad #plugin-page .pc-page > .pc-status { grid-row:2 }
+body.pad #plugin-page .pc-page > .pc-context:has(.pc-profile:empty):has(.pc-summary:empty) { display:none }
+body.pad #plugin-page .pc-page > .pc-list { grid-row:7 }
+body.pad #plugin-page .pc-page > .pc-history { grid-row:8 }
+
+
+/* Built-ins use the same landscapes and focal point as the exported kits. */
+html[data-theme="default"]:not([data-custom-skin]) body.pad { --pad-landscape:url("skins/tablet/default.png") }
+html[data-theme="dark"]:not([data-custom-skin]) body.pad { --pad-landscape:url("skins/tablet/dark.png") }
+html[data-theme="light"]:not([data-custom-skin]) body.pad { --pad-landscape:url("skins/tablet/light.png") }
+html[data-theme="neutral"]:not([data-custom-skin]) body.pad { --pad-landscape:url("skins/tablet/neutral.png") }
+html[data-theme="mono"]:not([data-custom-skin]) body.pad { --pad-landscape:url("skins/tablet/mono.png") }
+html[data-theme="fish"]:not([data-custom-skin]) body.pad { --pad-landscape:url("skins/tablet/fish.png") }
+html[data-theme="penguin"]:not([data-custom-skin]) body.pad { --pad-landscape:url("skins/tablet/penguin.png") }
+html[data-theme="penguin-night"]:not([data-custom-skin]) body.pad { --pad-landscape:url("skins/tablet/penguin-night.png") }
+html[data-theme="penguin-logistics"]:not([data-custom-skin]) body.pad { --pad-landscape:url("skins/tablet/penguin-logistics.png") }
+html[data-theme="bocchi"]:not([data-custom-skin]) body.pad { --pad-landscape:url("skins/tablet/bocchi.png") }
+html[data-theme="nijika"]:not([data-custom-skin]) body.pad { --pad-landscape:url("skins/tablet/nijika.png") }
+html[data-theme="ryo"]:not([data-custom-skin]) body.pad { --pad-landscape:url("skins/tablet/ryo.png") }
+html[data-theme="kita"]:not([data-custom-skin]) body.pad { --pad-landscape:url("skins/tablet/kita.png") }
+html[data-theme="miku"]:not([data-custom-skin]) body.pad { --pad-landscape:url("skins/tablet/miku.png") }
+html:not([data-custom-skin]) body.pad #main {
+  isolation:isolate;
+}
+html:not([data-custom-skin]) body.pad #main::before {
+  content:""; position:fixed; inset:0; pointer-events:none; z-index:-1;
+  background:var(--pad-landscape,none) 75% 100% / cover no-repeat; opacity:.12;
+}

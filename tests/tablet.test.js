@@ -77,3 +77,26 @@ test('on a smaller tablet a drawer never consumes the other conversation', () =>
     }
   }
 })
+
+test('dragging reserves width for both composers and the owning inspector', () => {
+  const {splitSize}=require('../public/tablet.js')
+  assert.equal(splitSize(1200,300,0,.5),450)
+  assert.equal(splitSize(1200,0,300,.5),750)
+  assert.equal(splitSize(824,0,0,.25),348)
+  assert.equal(splitSize(824,0,0,.75),476)
+  assert.equal(splitSize(1500,0,0,.6),900)
+})
+
+test('attachments are kept in memory by authenticated host and session, then consumed or forgotten', () => {
+  const files=require('../public/tablet.js').fileDrafts()
+  const a=new File(['a'],'a.png'),b=new File(['b'],'b.txt')
+  files.save('one','same',[a],[b])
+  files.save('two','same',[],[b])
+  assert.equal(files.take('one','other'),undefined)
+  assert.equal(files.take('two','same').files[0],b)
+  assert.equal(files.take('two','same'),undefined)
+  assert.deepEqual(files.take('one','same'),{images:[a],files:[b]})
+  files.save('one','same',[a],[])
+  files.prune(new Set(['two']))
+  assert.equal(files.take('one','same'),undefined)
+})

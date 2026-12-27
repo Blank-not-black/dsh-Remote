@@ -51,7 +51,7 @@ test('native owner controls are local, scoped and omit wallet, host secrets and 
     return { status: 200, json: q.action === 'invite' ? { code: '123456789098', secret: 'private' } : sample }
   } })
   const call = (operation, args = {}, local = true) => service({ action: 'ownerTree', operation, ...args }, { local })
-  for (const op of ['sync', 'invite', 'backup', 'buy', 'cloud', 'revoke'])
+  for (const op of ['sync', 'invite', 'backup', 'buy', 'cloud', 'revoke', 'exportKit', 'restoreKit', 'prepareMove', 'reviewMove', 'finishMove'])
     await assert.rejects(call(op, { confirm: true }, false), { status: 403 })
   for (const op of ['signed', 'challenge', 'claim', 'toString', 'unknown'])
     await assert.rejects(call(op), { code: 'INVALID_ACTION' })

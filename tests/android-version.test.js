@@ -94,3 +94,12 @@ test('local publish rejects stale Gradle outputs before replacing the existing A
   assert.equal(run().status, 0)
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'public/update.json'))).version, '0.10.1-rc.3')
 })
+
+test('rc.4 upgrades public rc.3 once and both gateway sources report the package version', async () => {
+  const { releaseAndroidVersion } = await modulePromise
+  const pkg = require('../package.json')
+  assert.equal(releaseAndroidVersion({version:'0.10.1-rc.3',androidVersionCode:8137},'0.10.1-rc.4').versionCode,8138)
+  assert.ok(pkg.androidVersionCode >= 8138)
+  assert.equal(require('../public/version.json').version,pkg.version)
+  assert.equal(require('../packages/plugin/public/version.json').version,pkg.version)
+})

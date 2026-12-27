@@ -240,6 +240,10 @@
       for (const [key, value] of Object.entries(window.DshSkinPack.wallStyle(skin.wallpaper)))
         palette['wall-' + key] = String(value)
     }
+    if (images.landscape) {
+      for (const [key, value] of Object.entries(window.DshSkinPack.wallStyle(skin.landscapeLayout || skin.wallpaper)))
+        palette['landscape-' + key] = String(value)
+    }
     for (const [name, value] of Object.entries(palette)) {
       const prop = '--dsr-' + name
       properties.add(prop)

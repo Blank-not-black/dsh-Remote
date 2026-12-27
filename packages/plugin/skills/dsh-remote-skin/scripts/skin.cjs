@@ -26,6 +26,7 @@ function preview(skin) {
   const name = skin.name.replaceAll('&', '&amp;')
   const img = slot => skin.images?.[slot] ? `<img class="${slot}" alt="" title="${slot}" src="${skin.images[slot]}">` : ''
   const wall = wallStyle(skin.wallpaper)
+  const tabletWall = wallStyle(skin.images?.landscape && skin.landscapeLayout || skin.wallpaper)
   const icons = slots.filter(key => !isWall(key) && !isArt(key) && !['avatar','chat','files','devices','more'].includes(key)).map(img).join('')
   const motif = skin.motif || 'contour'
   const masks = require('../assets/motifs.json')
@@ -42,7 +43,7 @@ ${skin.images?.wallpaper ? `body::before{content:"";position:fixed;inset:0;z-ind
 main{max-width:1100px;margin:auto;padding:32px 16px;overflow-wrap:anywhere}
 article{max-width:430px;margin:auto}
 .tablet{isolation:isolate;position:relative;overflow:hidden;display:grid;grid-template-columns:30% 1fr;min-height:340px;margin-top:16px;border:1px solid ${text}33;border-radius:${skin.radius ?? 14}px;background:${background}}
-.tablet::before{content:"";position:absolute;inset:0;z-index:-1;${wide ? `background:url("${wide}") ${wall.position} / ${wall.size} ${wall.repeat};opacity:${wall.opacity}` : ''}}
+.tablet::before{content:"";position:absolute;inset:0;z-index:-1;${wide ? `background:url("${wide}") ${tabletWall.position} / ${tabletWall.size} ${tabletWall.repeat};opacity:${tabletWall.opacity}` : ''}}
 aside,footer{position:relative;isolation:isolate;padding:20px 12px}
 aside{background:${panel}df;border-right:1px solid ${text}24}
 footer{display:grid;justify-items:center;align-content:center;gap:12px;padding-bottom:66px}

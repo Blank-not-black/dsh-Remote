@@ -15,7 +15,8 @@ function example(id, name, mode, motif, pattern, radius, images = {}, dir = id) 
   if (!block) throw new Error('Missing theme palette: ' + id)
   const token = key => block.split('}')[0].match(new RegExp('--dsr-' + key + ':\\s*(#[\\da-fA-F]{6});'))?.[1]
   const skin = {
-    schema:'dsh-skin', version:2, id:'official-' + id, name, revision:1, mode, motif, pattern, radius,
+    schema:'dsh-skin', version:2, id:'official-' + id, name, revision:2, mode, motif, pattern, radius,
+    landscapeLayout:{ fit:'cover', opacity:12, x:75, y:100 },
     colors:{ background:token('bg'), panel:token('panel'), text:token('text'), muted:token('muted'),
       // The built-in uses a lighter pink on a white card. The portable
       // accent must also meet 4.5:1 directly against the pink background.
@@ -23,7 +24,8 @@ function example(id, name, mode, motif, pattern, radius, images = {}, dir = id) 
   }
   if (images.wallpaper) skin.wallpaper = { fit:'tile', opacity:12, tileSize:280 }
   pack.parse(JSON.stringify(skin))
-  const files = {}
+  const files = { landscape:'tablet/' + id + '.png' }
+  if (!statSync(new URL('skins/' + files.landscape, root)).isFile()) throw new Error(id + '/landscape')
   for (const [slot, stem] of Object.entries(images)) {
     const path = dir + '/' + stem + '.png'
     if (!pack.slots.includes(slot) || !statSync(new URL('skins/' + path, root)).isFile()) throw new Error(id + '/' + slot)

@@ -259,7 +259,7 @@
       if (wallpaper) {
         const wall = node('div', 'dsr-skin-wall')
         wall.style.setProperty('--dsr-skin-wallpaper', 'url("' + wallpaper + '")')
-        layoutWall(wall, skin.wallpaper)
+        layoutWall(wall, (wide && skin.images?.landscape && skin.landscapeLayout) || skin.wallpaper)
         el.append(wall)
       }
       const sample = node('span', 'dsr-skin-sample')
@@ -305,6 +305,7 @@
       }
       draft.images = { ...draft.images }
       draft.wallpaper = { ...pack.wallDefaults, ...draft.wallpaper }
+      draft.landscapeLayout = { ...pack.wallDefaults, ...(draft.landscapeLayout || draft.wallpaper) }
       const editor = node('section', 'dsr-skin-editor')
       const name = node('input')
       name.maxLength = 40
@@ -345,6 +346,12 @@
       }
       decor.append(node('span','',tr('平板装饰','Tablet motif')),motif)
       const target = field('slot',tr('要更换的图片','Choose a slot'),labels)
+      const layout=()=>target.value==='landscape'?draft.landscapeLayout:draft.wallpaper
+      const size=field('size',tr('预览尺寸','Preview size'),{
+        phone:['手机预览','Phone preview'],tablet:['横屏预览','Tablet preview']
+      })
+      size.value=document.body.classList.contains('pad')?'tablet':'phone'
+      top.append(size)
       const file = node('input')
       file.type = 'file'
       file.accept = 'image/png,image/jpeg,image/webp'
@@ -371,10 +378,10 @@
         range.max = key === 'tileSize' ? 512 : 100
         range.value = draft.wallpaper[key]
         range.oninput = () => {
-          draft.wallpaper[key] = Number(range.value)
+          layout()[key] = Number(range.value)
           output.textContent = range.value + (key === 'tileSize' ? 'px' : '%')
           const wall = sample.querySelector('.dsr-skin-wall')
-          if (wall) layoutWall(wall, draft.wallpaper)
+          if (wall) layoutWall(wall, layout())
         }
         range.oninput()
         label.append(range, output)
@@ -383,21 +390,31 @@
       }
       const render = () => {
         error.textContent = ''
-        const wide = target.value === 'landscape' || target.value === 'hero'
+        const wide = size.value==='tablet'
+        sample.className='dsr-size-'+size.value
         sample.replaceChildren(preview(draft, wide))
+        fit.value=layout().fit
+        for (const [key,label] of Object.entries(sliders)) {
+          label.querySelector('input').value=layout()[key]
+          label.querySelector('output').textContent=layout()[key]+(key==='tileSize'?'px':'%')
+        }
         clear.hidden = !draft.images[target.value]
-        controls.hidden = !pack.isWall(target.value) || !draft.images[target.value]
+        controls.hidden = !pack.isWall(target.value) || !draft.images[target.value] || (wide && !!draft.images.landscape)!==(target.value==='landscape')
         sliders.tileSize.hidden = fit.value !== 'tile'
         for (const option of target.options) {
           option.textContent = (draft.images[option.value] ? '✓ ' : '') + tr(...labels[option.value])
         }
       }
-      fit.onchange = () => { draft.wallpaper.fit = fit.value; render() }
+      fit.onchange = () => { layout().fit = fit.value; render() }
       name.oninput = () => {
         draft.name = name.value.trim()
         sample.querySelector('strong').textContent = draft.name
       }
-      target.onchange = render
+      size.onchange = render
+      target.onchange = () => {
+        size.value=pack.tabletSlots.includes(target.value)?'tablet':'phone'
+        render()
+      }
       file.onchange = () => run(async () => {
         if (!file.files[0]) return
         const slot = target.value
@@ -415,6 +432,7 @@
         button(tr('保存并应用','Save and apply'), async () => {
           const skin = { ...draft }
           if (!skin.images.wallpaper && !skin.images.landscape) delete skin.wallpaper
+          if (!skin.images.landscape) delete skin.landscapeLayout
           const text = JSON.stringify(skin)
           try { pack.parse(text) } catch (err) {
             error.textContent = err.message === '2 MiB' ? tr('超过 2 MiB，请减少图片或缩小原图。','Over 2 MiB. Use smaller or fewer images.')
@@ -548,7 +566,10 @@
       if (!dialog.open) return
       const { id, skin, text } = data
       const old = saved.find(row => row.id === id)
-      const prompt = old ? tr('将替换同 ID 的皮肤，保留上一版供回滚。', 'Replaces the same ID. Keeps one backup.')
+      const difference=old?.skin ? skin.revision-old.skin.revision : null
+      const summary=difference===null?'': (difference<0?tr('导入较旧版本','Older version'):difference===0?tr('替换相同修订','Same revision'):tr('更新皮肤','Update skin'))+
+        ' · '+old.skin.revision+' → '+skin.revision+'。'
+      const prompt = old ? summary+tr('将替换同 ID 的皮肤，保留上一版供回滚。', 'Replaces the same ID. Keeps one backup.')
         : tr('确认导入此皮肤？', 'Import this skin?')
       const actions = node('div', 'dsr-skin-actions')
       actions.append(button(tr('取消', 'Cancel'), () => { pending.replaceChildren(); browse.focus() }),

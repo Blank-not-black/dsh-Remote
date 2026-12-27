@@ -74,6 +74,8 @@ window.DshPluginCenter = (() => {
     let data
     try { data = await response.json() } catch { throw new Error('当前服务器不支持插件中心，请升级主机端 Remote 插件') }
     if (current !== generation || !dialog.open || !connection.valid()) throw new Error('连接已切换，请重新打开插件中心')
+    if (path === '/state' && response.status === 404)
+      throw new Error('这台电脑暂未提供插件管理。请在电脑上启动 DSH 并检查 Remote 插件，然后刷新。')
     if (!response.ok || data.ok === false) throw Object.assign(new Error(data.message || '请求失败：HTTP ' + response.status), { status: response.status })
     return data
   }

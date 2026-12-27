@@ -2600,6 +2600,7 @@ async function refreshSessions() {
   }
   applyPendingProjections()
   writeSessionCache(state.sessions)
+  globalThis.DshTablet?.listed?.(connection.valid)
   globalThis.DshDeviceHub?.sessions(true)
   if(typeof window!=='undefined')window.DshDoctorEntry?.consumeSessionLink(openSession,state.byId)
   renderSessions()
@@ -3274,7 +3275,7 @@ async function archiveEmptySessionOnLeave(sessionId, leaving = false) {
     || !state.byId.has(sessionId) || state.byId.get(sessionId)?.running
     || state.sessionActivity?.has(sessionId) || state.pendingPrompts?.has(sessionId)
     || (state.queues[sessionId] || []).length > 0
-    || (state.composerImages || []).length > 0 || !!$('composer-input')?.value?.trim()
+    || (state.composerImages || []).length > 0 || !!state.composerFiles?.items?.().length || !!$('composer-input')?.value?.trim()
   if (!sessionId || emptySessionCleanup.has(sessionId) || protectedSession()) return false
   emptySessionCleanup.add(sessionId)
   try {
@@ -3295,6 +3296,8 @@ function stashComposerDraft(sessionId = state.current) {
   const input = $('composer-input')
   if (!sessionId || !input) return
   const text = input.value
+  globalThis.DshTablet?.storeFiles?.(sessionId,(state.composerImages||[]).map(i=>i.file),
+    (state.composerFiles?.items?.()||[]).map(i=>i.file))
   const drafts = globalThis.DshTablet?.drafts?.() || composerDrafts
   if (text) drafts.set(sessionId, text)
   else drafts.delete(sessionId)
@@ -3302,6 +3305,13 @@ function stashComposerDraft(sessionId = state.current) {
 function restoreComposerDraft(sessionId) {
   const input = $('composer-input')
   if (!input) return
+  const saved = globalThis.DshTablet?.takeFiles?.(sessionId)
+  if (saved) {
+    clearComposerImages()
+    state.composerImages = saved.images.map(file=>({id:uuid(),file,url:URL.createObjectURL(file)}))
+    renderComposerImages()
+    state.composerFiles?.restore?.(saved.files)
+  }
   const text = (globalThis.DshTablet?.drafts?.() || composerDrafts).get(sessionId) || ''
   if (input.value === text) return
   input.value = text
@@ -3393,7 +3403,7 @@ function shouldDiscardEmptySession(sessionId) {
   const session = state.byId.get(sessionId)
   if (!session || sessionHasPendingActivity(sessionId, session)) return false
   return state.current === sessionId && !state.history.loading && !state.history.renderError
-    && !(state.composerImages || []).length && !$('composer-input')?.value?.trim()
+    && !(state.composerImages || []).length && !state.composerFiles?.items?.().length && !$('composer-input')?.value?.trim()
     && isEmptySessionHistory(state.history)
 }
 
@@ -3405,7 +3415,7 @@ async function closeSession() {
   // Ordinary forks also carry parentSessionId; only a subagent record returns to its parent.
   const parentId = closing?.origin === 'subagent' ? closing.parentSessionId : null
   if (parentId && parentId !== sessionId) {
-    setComposerFullscreen(false);clearComposerImages();hideComposerMenu()
+    setComposerFullscreen(false);hideComposerMenu()
     try { $('composer-image-menu')?.classList?.add('hidden') } catch {}
     return openSession(parentId)
   }
@@ -9171,6 +9181,7 @@ function renderFirstPair() {
 function updateConn() {
   renderFirstPair()
   globalThis.DshDeviceHub?.refresh()
+  globalThis.DshTablet?.status?.()
   state.composerFiles?.refresh()
   overviewDetector?.observe()
   const el = $('conn-badge')
@@ -10776,6 +10787,7 @@ async function boot() {
     updateConn()
     openStreams()
     await Promise.all([refreshAll(), refreshHostDescription()])
+    void globalThis.DshTablet?.ready?.()
     return
   }
   initToken()
@@ -10817,6 +10829,7 @@ async function boot() {
   initTurnDiffSetting()
   pendingNavigationReady = true
   void openPendingNavigation()
+  if (!pendingNavigationBusy && !doctorSessionHandoff && !state.current) void globalThis.DshTablet?.ready?.()
   window.dispatchEvent(new Event('dsh-relay-activation'))
 }
 
@@ -10918,7 +10931,10 @@ function mountWorkflow() {
   globalThis.DshTablet?.mount({
     state, hosts:personalComputers, show:showView, settings:showSettingsPage, stash:stashComposerDraft,
     drafts:composerDrafts, diff:turnDiffController, native:!!CAP?.isNativePlatform?.(), english:()=>I18N.lang === 'en',
-    background:markRealtimeBackgrounded, bindChatFiles,
+    background:markRealtimeBackgrounded, bindChatFiles, open:openSession, select:selectPersonalHost, refresh:refreshSessions,
+    key:()=>state.token ? connectionCacheKey('draft') : '', clearImages:clearComposerImages,
+    stamp:(key,id)=>cacheKeyFor('tablet',[key,id]), status:()=>connectionSnapshot().primary,
+    statusLabel:key=>DshNetwork.connectionLabel(key,I18N.lang === 'en'), retry:recoverRealtime,
     warn:message=>toast(message,'err')
   })
 }

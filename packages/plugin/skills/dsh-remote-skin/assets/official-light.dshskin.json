@@ -3,11 +3,17 @@
   "version": 2,
   "id": "official-light",
   "name": "易北爱乐厅",
-  "revision": 1,
+  "revision": 2,
   "mode": "light",
   "motif": "contour",
   "pattern": "none",
   "radius": 14,
+  "landscapeLayout": {
+    "fit": "cover",
+    "opacity": 12,
+    "x": 75,
+    "y": 100
+  },
   "colors": {
     "background": "#F5F7F8",
     "panel": "#FFFFFF",
