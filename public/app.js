@@ -264,7 +264,7 @@ function syncCustomSelect(select) {
   if (!trigger) return
   const option = select.selectedOptions?.[0] || select.options?.[select.selectedIndex]
   const label = trigger.querySelector('.custom-select-trigger-label')
-  if (label) label.textContent = option?.textContent?.trim() || t('select.choose')
+  if (label) label.textContent = option?.dataset?.workspaceName || option?.textContent?.trim() || t('select.choose')
   trigger.disabled = !!select.disabled
   trigger.setAttribute('aria-expanded', customSelectCurrent?.select === select ? 'true' : 'false')
 }
@@ -781,7 +781,7 @@ async function safeRpc(method, payload, errText) {
     if (!connection.valid()) return null
     if (e.message === 'AUTH') authFailure()
     else if (e.status === 426) authFailure(426)
-    else if (method !== 'session.list' || !globalThis.DshDeviceHub?.pairing()) toast(errText ? `${errText}：${e.message}` : e.message, 'err')
+    else if (method !== 'session.list' || !(globalThis.DshDeviceHub?.pairing() || globalThis.DshDeviceHub?.planning?.())) toast(errText ? `${errText}：${e.message}` : e.message, 'err')
     return null
   }
 }
@@ -1645,12 +1645,12 @@ function backGroupDrawer() {
   else closeGroupDrawer()
 }
 
-function openGroupDrawer() {
+function openGroupDrawer(source) {
   const drawer = $('group-drawer')
   const backdrop = $('group-drawer-backdrop')
   const trigger = $('group-drawer-trigger')
   if (!drawer || !backdrop || !trigger) return
-  groupDrawerReturnFocus = document.activeElement === $('btn-session-more') ? document.activeElement : trigger
+  groupDrawerReturnFocus = source || (document.activeElement === $('btn-session-more') ? document.activeElement : trigger)
   drawer.classList.remove('hidden')
   backdrop.classList.remove('hidden')
   document.body.classList.add('group-drawer-open')
@@ -1659,7 +1659,7 @@ function openGroupDrawer() {
   setGroupDrawerPanel('', false)
   drawer.querySelector('.group-drawer-icons').scrollTop = 0
   requestAnimationFrame(() => {
-    if (groupDrawerOpen()) $('group-drawer-close')?.focus({ preventScroll: true })
+    if (groupDrawerOpen() && !drawer.dataset.panel) $('group-drawer-close')?.focus({ preventScroll: true })
   })
 }
 
@@ -2920,9 +2920,9 @@ function workspaceOptionsHtml({ all = false, ungrouped = false, root = false, se
       label: rootPath && roots.length > 1 ? `${t('fs.root')} — ${rootPath}` : t('fs.root'),
     }))
   }
-  for (const workspace of workspaceItems()) rows.push({ id: workspace.workspaceId, label: workspaceOptionLabel(workspace) })
+  for (const workspace of workspaceItems()) rows.push({ id: workspace.workspaceId, label: workspaceOptionLabel(workspace), name: workspaceName(workspace) })
   if (ungrouped) rows.push({ id: WORKSPACE_UNGROUPED, label: t('workspace.ungrouped') })
-  return rows.map(row => `<option value="${esc(row.id)}"${row.id === selected ? ' selected' : ''}>${esc(row.label)}</option>`).join('')
+  return rows.map(row => `<option value="${esc(row.id)}"${row.name ? ` data-workspace-name="${esc(row.name)}"` : ''}${row.id === selected ? ' selected' : ''}>${esc(row.label)}</option>`).join('')
 }
 function renderWorkspaceNavigation() {
   const items = workspaceItems()
@@ -3174,26 +3174,23 @@ function renderSessions() {
       const goal = goalOf(s)
       const pending = (state.approvals.some(a => a.sessionId === s.sessionId) || state.questions.some(q => q.sessionId === s.sessionId)) ? 'pending' : ''
       const queueN = (state.queues[s.sessionId] || []).filter(i => i.placement === 'queued').length
-      const dots = []
-      if (s.running) dots.push('running')
-      if (pending) dots.push('pending')
+      const activity = [pending && t('sessions.statPending'), s.running && t('sessions.running')].filter(Boolean).join(' · ')
       const badge = goal ? `<span class="sc-badge ${goal.phase === 'active' ? 'goal-active' : ''}">${esc(t('sessions.goalBadge', { phase: goal.phase || '?' }))}</span>` : ''
       const queueBadge = queueN ? `<span class="sc-badge">${esc(t('sessions.queueBadge', { n: queueN }))}</span>` : ''
       const archiveButton = archivedSet.has(s.sessionId)
         ? `<button type="button" class="sc-archive-btn" data-unarchive-session="${esc(s.sessionId)}">${esc(t('session.unarchive'))}</button>`
         : `<button type="button" class="sc-archive-btn" data-archive-session="${esc(s.sessionId)}">${esc(t('session.archive'))}</button>`
-      return `<div class="session-swipe" data-session-swipe data-id="${esc(s.sessionId)}" role="button" tabindex="0" aria-label="${esc(sessionLabelOf(s))}">
+      return `<div class="session-swipe" data-session-swipe data-id="${esc(s.sessionId)}" role="button" tabindex="0" aria-label="${esc([title, activity].filter(Boolean).join(' · '))}">
         <div class="session-card ${state.current === s.sessionId ? 'current' : ''}">
         <div class="sc-title">${isPinned ? '<span class="sc-pin" aria-label="' + esc(t('sessions.pinned')) + '">📌</span> ' : ''}${esc(title)}</div>
         <div class="sc-meta">
-          <span class="sc-workspace" title="${esc(workspace)}">${esc(workspaceTitle)}</span>
-          <span>${fmtTime(sessionSortTime(s))}</span>
+          <span class="sc-context">
+            ${activity ? `<span class="sc-activity ${pending || 'running'}">${esc(activity)}</span>` : ''}
+            <span class="sc-workspace" title="${esc(workspace)}">${esc(workspaceTitle)}</span>
+          </span>
+          <span class="sc-time">${fmtTime(sessionSortTime(s))}</span>
         </div>
-        ${dots.length || badge || queueBadge ? `<div class="sc-status">
-          ${dots.length ? `<span class="sc-dot ${dots.join(' ')}"></span>` : ''}
-          ${s.running ? '<span>' + t('sessions.running') + '</span>' : ''}
-          ${badge}${queueBadge}
-        </div>` : ''}
+        ${badge || queueBadge ? `<div class="sc-status">${badge}${queueBadge}</div>` : ''}
         <span class="sc-arrow" aria-hidden="true">›</span>
         </div>
         ${archiveButton}
@@ -3241,7 +3238,6 @@ function renderSessions() {
   list.classList.toggle('workspace-sorted', state.sessionSort === 'workspace')
   const sort = $('session-sort')
   if (sort) { sort.value = state.sessionSort; syncCustomSelect(sort) }
-  $('home-empty').classList.toggle('hidden', visible.length > 0)
   const running = topLevelSessions().filter(s => s.running).length
   const pending = state.approvals.length + state.questions.length
   $('stat-strip').innerHTML = `
@@ -3520,11 +3516,16 @@ function updateContextRing() {
 
 function renderSessionSub() {
   const s = state.byId.get(state.current)
-  if (!s) { $('session-sub').textContent = ''; return }
+  const sub = $('session-sub')
+  if (!s) { sub.replaceChildren(); sub.removeAttribute('title'); return }
   const workspace = s.cwd || ''
   const name = workspace.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || workspace
-  $('session-sub').textContent = '📁 ' + (name || t('session.noWorkspace')) + '  ›'
-  $('session-sub').title = workspace || t('session.noWorkspace')
+  const computer = personalComputers().find(host => host.active)?.name || t(state.token ? 'groups.drawerLegacy' : 'groups.drawerNoComputer')
+  const folder = name || t('session.noWorkspace')
+  sub.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4M8 20h8"/></svg>
+    <bdi class="session-computer">${esc(computer)}</bdi><span aria-hidden="true">/</span>
+    <bdi class="session-folder">${esc(folder)}</bdi><span aria-hidden="true">›</span>`
+  sub.title = computer + ' / ' + (workspace || folder)
 }
 
 /** 顶栏状态: 运行中=蓝色流动渐变, 中断/出错=橙红渐变, 空闲=原样式 */
@@ -4003,12 +4004,12 @@ function updateRail(rebuild=false) {
   thumb.style.display=''
   const trackH=Math.max(1,ch-8),thumbH=Math.max(32,ch/sh*trackH),ratio=box.scrollTop/Math.max(1,sh-ch)
   thumb.style.height=thumbH+'px';thumb.style.top=(4+ratio*(trackH-thumbH))+'px'
-  if(rebuild||!historyRailLayout||historyRailLayout.height!==sh||historyRailLayout.width!==box.clientWidth){
+  if(rebuild||!historyRailLayout||historyRailLayout.height!==sh||historyRailLayout.viewport!==ch||historyRailLayout.width!==box.clientWidth){
     const top=box.getBoundingClientRect().top
     const allOffsets=[...box.querySelectorAll('.msg.user')].map(el=>el.getBoundingClientRect().top-top+box.scrollTop)
     const count=Math.min(24,allOffsets.length),offsets=Array.from({length:count},(_,i)=>allOffsets[Math.round(i*(allOffsets.length-1)/Math.max(1,count-1))])
     nodesBox.innerHTML=offsets.map(off=>'<div class="rail-node" data-offset="'+Math.round(off)+'" style="top:'+Math.min(4+trackH,4+off/Math.max(1,sh)*trackH)+'px"></div>').join('')
-    historyRailLayout={height:sh,width:box.clientWidth,offsets}
+    historyRailLayout={height:sh,viewport:ch,width:box.clientWidth,offsets}
   }
   let active=-1;historyRailLayout.offsets.forEach((offset,i)=>{if(offset<=box.scrollTop+60)active=i})
   for(let i=0;i<nodesBox.children.length;i++)nodesBox.children[i].classList.toggle('active',i===active)
@@ -5000,6 +5001,13 @@ function sessionSearchAdapter() {
 function initSessionSearchUi() {
   if (!window.DshSessionSearch) return
   $('group-drawer-search')?.classList.remove('hidden')
+  const shortcut = $('btn-search-sessions')
+  shortcut?.classList.remove('hidden')
+  shortcut?.addEventListener('click', () => {
+    openGroupDrawer(shortcut)
+    setGroupDrawerPanel('search', false)
+    $('session-search-host').querySelector('[data-dr-search-input]')?.focus({ preventScroll: true })
+  })
 }
 
 function refreshDrawerSearch() {
@@ -6430,6 +6438,7 @@ function scheduleFsReloadForServer() {
 
 function renderFs(data) {
   $('fs-path').textContent = data.path || '~'
+  $('fs-location-toggle')?.setAttribute('aria-expanded', 'false')
   const list = $('fs-list')
   if (!data.entries.length) {
     list.innerHTML = '<div class="empty">' + t('fs.emptyDir') + '</div>'
@@ -6438,23 +6447,29 @@ function renderFs(data) {
   list.innerHTML = data.entries.map(e => {
     const isDir = e.type === 'dir'
     const preview = !isDir && fsCanPreview(e.name, e.size)
-    return `<div class="fs-row" data-name="${esc(e.name)}" data-type="${esc(e.type)}" data-size="${Number(e.size) || 0}">
-      <span class="fs-ico">${fsIconSvg(isDir)}</span>
+    return `<button type="button" class="fs-row" data-name="${esc(e.name)}" data-type="${esc(e.type)}" data-size="${Number(e.size) || 0}">
+      <span class="fs-ico">${fsIconSvg(isDir, e.name)}</span>
       <span class="fs-meta">
         <span class="fs-name">${esc(e.name)}</span>
         <span class="fs-sub">${isDir ? t('fs.dir') : fmtSize(e.size)} · ${fmtFullTime(e.mtimeMs)}</span>
       </span>
-      <span class="fs-arrow">${isDir || preview ? '›' : '↓'}</span>
-    </div>`
+      ${isDir ? '' : `<span class="ext-sr-only">${esc(t(preview ? 'fs.preview' : 'fs.download'))}</span>`}
+      <svg class="fs-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="${isDir || preview ? 'm9 6 6 6-6 6' : 'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4'}"/>
+      </svg>
+    </button>`
   }).join('')
   list.querySelectorAll('.fs-row').forEach(row =>
     row.addEventListener('click', () => fsOpenEntry(row.dataset.name, row.dataset.type, Number(row.dataset.size))))
 }
 
-function fsIconSvg(isDir) {
-  return isDir
-    ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6.5h6l2 2H20a1 1 0 0 1 1 1v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7.5a1 1 0 0 1 .5-1Z"/></svg>'
-    : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5h8l4 4V20a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z"/><path d="M14 3.5v4h4M8 13h8M8 16h6"/></svg>'
+function fsIconSvg(isDir, name = '') {
+  const extension = fsPreviewExtension(name)
+  const path = isDir ? 'M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 3h18'
+    : /^\.(png|jpe?g|gif|webp|svg|avif|heic|bmp)$/.test(extension) ? 'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM3 17l5-5 4 4 4-5 5 5M9 8h.1'
+    : /^\.(js|jsx|mjs|cjs|ts|tsx|css|html|json|py|java|kt|go|rs|sh|yml|yaml|xml)$/.test(extension) ? 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16'
+    : 'M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM14 3v5h5M9 13h6M9 17h4'
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`
 }
 
 function fsOpenEntry(name, type, size = 0) {
@@ -6560,6 +6575,8 @@ function showFsPreviewMode(mode) {
   $('file-preview-rendered').classList.toggle('hidden', !rendered)
   $('file-preview-source-tab').classList.toggle('current', !rendered)
   $('file-preview-rendered-tab').classList.toggle('current', rendered)
+  $('file-preview-source-tab').setAttribute('aria-pressed', String(!rendered))
+  $('file-preview-rendered-tab').setAttribute('aria-pressed', String(rendered))
 }
 function closeFsPreview() {
   fsPreviewGeneration++
@@ -7633,7 +7650,8 @@ async function fetchAnnouncements() {
     renderAnnouncementBoard()
     const seen = readSeenAnnouncements()
     // Decide after the response arrives. A pairing flow or notification may have opened meanwhile.
-    const deferOrdinary = $('first-pair')?.hidden === false || state.history?.fromNotification
+    const deferOrdinary = $('first-pair')?.hidden === false || state.history?.fromNotification ||
+      globalThis.DshDeviceHub?.planning?.() || Date.now() < state.pairNoticeUntil
     const items = normalized.filter(item => !seen[item.id])
       .filter(item => item.force || (!deferOrdinary && !announcementDeferred.has(announcementDeferralKey(item))))
       .sort((a, b) => b.publishedAt - a.publishedAt)
@@ -7668,6 +7686,7 @@ function scheduleStartupNotices(delay = 4000) {
   clearTimeout(startupNoticeTimer)
   startupNoticeTimer = setTimeout(async () => {
     if (isAppVersionWarningOpen()) return
+    if (globalThis.DshDeviceHub?.planning?.()) return
     const shown = await checkAnnouncements()
     if (!shown && state.token && !isAppVersionWarningOpen()) checkUpdate(true)
   }, delay)
@@ -9602,7 +9621,7 @@ async function scanPairLive() {
 }
 
 /** App 内扫码优先使用实时摄像头取帧；不支持时回退到官方 Camera 拍照/相册 + jsQR。 */
-async function scanPair(source) {
+async function scanPair(source, upgrade) {
   if (!CAP?.isNativePlatform?.()) {
     toast(t('scan.browserHint'), 'err')
     return
@@ -9612,7 +9631,7 @@ async function scanPair(source) {
       const liveRaw = await scanPairLive()
       if (liveRaw !== undefined) {
         if (!liveRaw) return toast(t('scan.cancelled'), 'ok')
-        if (await globalThis.DshDeviceHub?.scan(liveRaw)) return
+        if (await globalThis.DshDeviceHub?.scan(liveRaw, false, upgrade)) return
         if (applyPairUrl(liveRaw)) {
           if (globalThis.DshDeviceHub?.paired()) return
           openStreams()
@@ -9644,7 +9663,7 @@ async function scanPair(source) {
     if (!photo?.dataUrl) { toast(t('scan.noPhoto'), 'err'); return }
     const raw = await decodeQrDataUrl(photo.dataUrl)
     if (!raw) { toast(t('scan.noQr'), 'err'); return }
-    if (await globalThis.DshDeviceHub?.scan(raw)) return
+    if (await globalThis.DshDeviceHub?.scan(raw, false, upgrade)) return
     if (applyPairUrl(raw)) {
       if (globalThis.DshDeviceHub?.paired()) return
       openStreams()
@@ -10033,6 +10052,13 @@ function bindSessionDialogs() {
     observer.observe(wrap)
     observer.observe($('session-head'))
     observer.observe($('session-sub'))
+    const history = $('history')
+    new ResizeObserver(() => {
+      if (history.clientHeight && !conversationView?.paused) {
+        conversationView?.resizeViewport()
+        updateRail()
+      }
+    }).observe(history)
   }
   const actions=$('session-actions'), info=$('session-info');
   $('btn-session-more').addEventListener('click',()=>{if(typeof refreshSessionAdminActions === 'function')refreshSessionAdminActions();actions.showModal()});
@@ -10659,6 +10685,9 @@ function bindUi() {
 
   // 文件页
   $('fs-up').addEventListener('click', fsUp)
+  $('fs-location-toggle').addEventListener('click', ({ currentTarget }) => {
+    currentTarget.setAttribute('aria-expanded', String(currentTarget.getAttribute('aria-expanded') !== 'true'))
+  })
   $('fs-new-workspace').addEventListener('click', openWorkspaceModal)
   $('fs-refresh').addEventListener('click', () => { toast(t('common.refreshing')); loadFs() })
   $('fs-upload-btn').addEventListener('click', () => $('fs-file-input').click())
@@ -10896,6 +10925,12 @@ function mountDeviceHub() {
     .map(s => ({ id:s.sessionId, title:sessionLabelOf(s), running:!!s.running }))
   window.DshDeviceHub?.mount({
     state, first:renderFirstPair, show:showView, select:selectPersonalHost, importTree:importPersonalTree,
+    upgrade: CAP?.isNativePlatform?.() && !doctorSessionHandoff ? {
+      seen: () => LS.get('deviceTreeIntroV1') === '1',
+      mark: () => LS.set('deviceTreeIntroV1','1'),
+      scan: (source,plan) => scanPair(source,plan),
+      resume: () => scheduleStartupNotices()
+    } : null,
     name:() => phoneModelLabel() || (I18N.lang === 'en' ? 'My phone' : '我的手机'),
     scope:personalHostScope, advanced:openAdvancedConnections,
     forget:key => LS.del(key),
@@ -10925,7 +10960,12 @@ function mountDeviceHub() {
     },
     apply:applyPairUrl, connect:() => { openStreams(true); void refreshAll() },
     refresh:refreshAll, reload:refreshSessions, open:openSession, warn:msg => toast(msg,'err'),
-    success:() => toast(I18N.lang === 'en' ? 'Connected' : '已连接电脑','ok'),
+    success:() => {
+      // Let the user see the result before an ordinary poll can cover it.
+      // Nothing is marked as read and forced announcements still take priority.
+      state.pairNoticeUntil = Date.now() + 15000
+      toast(I18N.lang === 'en' ? 'Connected' : '已连接电脑','ok')
+    },
     restore:filter => { state.workspaceFilter=filter; renderWorkspaceNavigation(); renderSessions() }
   })
 }
@@ -11025,7 +11065,11 @@ globalThis.DshFileInbox?.mount({ capture: captureConnection, url: apiUrl,
   sessionTitle: id => sessionTitleValue(state.byId.get(id)), openFiles: () => showView('view-files'),
   headers: connection => ({ authorization: 'Bearer ' + connection.token, 'x-dsh-remote-client': CAP?.isNativePlatform?.() ? 'app' : 'web', ...clientIdHeaders() }),
   native: () => CAP?.isNativePlatform?.() ? window.NativeFile : null })
-globalThis.DshSessionDeck?.mount({ context: () => ({ sessionId: state.current, inChat: !$('view-session').classList.contains('hidden') }) })
+globalThis.DshSessionDeck?.mount({
+  mobile: true,
+  onViewportChange: () => conversationView?.resizeViewport(),
+  context: () => ({ sessionId: state.current, inChat: !$('view-session').classList.contains('hidden') }),
+})
 globalThis.DshApprovalSummary?.mount({ capture: captureConnection, items: () => state.approvals,
   url: (connection, path) => connection.server + path,
   headers: connection => ({ authorization: 'Bearer ' + connection.token, ...clientIdHeaders() }) })

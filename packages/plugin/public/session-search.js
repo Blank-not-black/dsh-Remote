@@ -431,7 +431,7 @@
   function statusHtml(state) {
     const status = state.status || STATUS.IDLE
     if (status === STATUS.IDLE) {
-      return `<div class="dr-search-status dr-search-status-idle" data-dr-search-status>${esc(text('输入关键词后由主机搜索标题、会话 ID 与历史正文。仅返回当前设备有权的会话。', 'Search titles, session IDs and history content on the Host. Only conversations this device may access are returned.'))}</div>`
+      return `<div class="dr-search-status dr-search-status-idle" data-dr-search-status>${esc(text('输入关键词，查找之前的对话。', 'Enter a keyword to find a past conversation.'))}</div>`
     }
     let extra = ''
     if (status === STATUS.RESULTS && state.metadataOnly) {
@@ -506,7 +506,7 @@
         <label class="dr-search-check"><input type="checkbox" data-dr-search-archived${archived ? ' checked' : ''}> ${esc(text('包含归档', 'Include archived'))}</label>
         <button type="submit" class="dr-search-submit" data-dr-search-submit${status === STATUS.LOADING ? ' disabled' : ''}>${esc(searchButtonText(status))}</button>
       </form>
-      <div class="dr-search-hint">${esc(text('正文搜索由主机执行并按其可见范围过滤；结果不会用本地列表筛选冒充。', 'Content search runs on the Host and is filtered by its visibility rules; local list filtering is never presented as content results.'))}</div>
+      <div class="dr-search-hint">${esc(text('由电脑搜索，仅显示此设备有权查看的会话。', 'Your computer searches only conversations this device can access.'))}</div>
       <div class="dr-search-feedback" data-dr-search-feedback>${renderSearchResults(value, status)}</div>
     </section>`
   }

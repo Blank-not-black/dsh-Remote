@@ -237,13 +237,27 @@
       const active=new Set(slice.map(entry=>entry.seq));for(const seq of this.nodes.keys())if(!active.has(seq))this.nodes.delete(seq)
       cancelAnimationFrame(this.releaseFrame);this.releaseFrame=requestAnimationFrame(()=>{this.suppress=false})
       this.lastScrollTop=box.scrollTop
+      this.followFrom = this.atBottom ? box.scrollTop : null
       this.domChanged=changed
+      this.options.changed?.(this)
+    }
+    // The deck and composer resize independently of message rendering. Follow only
+    // a previously visible tail. A reader can scroll before the next scroll event.
+    resizeViewport() {
+      const box=this.box
+      if(this.paused || !box.clientHeight || !this.entries.length)return
+      if(this.followFrom!=null && !this.reading && !this.unread && box.scrollTop>=this.followFrom-1){
+        box.scrollTop=box.scrollHeight
+        this.lastScrollTop=box.scrollTop
+      }
+      this.followFrom=this.atBottom ? box.scrollTop : null
       this.options.changed?.(this)
     }
     onScroll() {
       const box=this.box, atBottom=this.atBottom
       // Position wins over the intent flag: reaching the bottom always resumes following,
       // no matter whether the scroll came from a wheel, a drag, a rail jump or momentum.
+      this.followFrom=atBottom ? box.scrollTop : null
       if(atBottom)this.reading=false
       else if(Date.now()<this.intentUntil&&box.scrollTop<(this.lastScrollTop??box.scrollTop))this.reading=true
       this.lastScrollTop=box.scrollTop
@@ -284,7 +298,7 @@
       this.paused=false;this.box.scrollTop=this.savedScroll||0
       const pending=this.pending;this.pending=null;if(pending)this.set(pending.entries,pending.options)
     }
-    reset() {cancelAnimationFrame(this.frame);cancelAnimationFrame(this.releaseFrame);this.frame=0;this.entries=[];this.start=this.end=this.previousLength=0;this.lastRange='';this.nodes.clear();this.disclosures.clear();this.reading=false;this.pendingOlder=false;this.suppress=false;this.intentUntil=0;this.pendingLive='';this.pending=null;this.paused=false;this.lastScrollTop=0;this.box.replaceChildren()}
+    reset() {cancelAnimationFrame(this.frame);cancelAnimationFrame(this.releaseFrame);this.frame=0;this.entries=[];this.start=this.end=this.previousLength=0;this.lastRange='';this.nodes.clear();this.disclosures.clear();this.reading=false;this.pendingOlder=false;this.suppress=false;this.intentUntil=0;this.pendingLive='';this.pending=null;this.paused=false;this.followFrom=null;this.lastScrollTop=0;this.box.replaceChildren()}
   }
   const HISTORY_BYTES = 32 * 1024 * 1024
   const FALLBACK_HISTORY_BYTES = 2_500_000

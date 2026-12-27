@@ -234,16 +234,30 @@
     if (schedule) workLinks.push([schedule, 'schedule'])
     for(const [target,name] of workLinks)target.prepend(settingIcon(name))
     const work=element('section','workflow-more-group'),preferences=element('section','workflow-more-group')
-    const workTitle=element('h2'),preferenceTitle=element('h2');rename(workTitle,'连接与工作','Connections and work');rename(preferenceTitle,'偏好与维护','Preferences and maintenance')
+    const workTitle=element('h2'),preferenceTitle=element('h2')
+    if(config.desktop)rename(workTitle,'连接与工作','Connections and work')
+    else rename(workTitle,'连接','Connections')
+    rename(preferenceTitle,'偏好与维护','Preferences and maintenance')
     const workList=element('div','workflow-settings-list'),preferenceList=element('div','workflow-settings-list')
     preferenceList.id='workflow-more-preferences'
     for (const name of ['servers', 'cloud-relay']) {
       const row = home.querySelector(`[data-settings-group="${name}"]`)
       if (row) workList.append(row)
     }
-    workList.append(...workLinks.map(([target]) => target));work.append(workTitle,workList)
+    work.append(workTitle,workList)
+    home.append(work)
+    let toolList=workList
+    if(!config.desktop){
+      const tools=element('section','workflow-more-group')
+      const title=element('h2')
+      rename(title,'工作工具','Tools')
+      toolList=element('div','workflow-settings-list workflow-tool-list')
+      tools.append(title,toolList)
+      home.append(tools)
+    }
+    toolList.append(...workLinks.map(([target]) => target))
     for(const name of ['general','model','notify','about']){const row=home.querySelector(`[data-settings-group="${name}"]`);if(row)preferenceList.append(row)}
-    preferences.append(preferenceTitle,preferenceList);home.append(work,preferences)
+    preferences.append(preferenceTitle,preferenceList);home.append(preferences)
     home.querySelector('[data-settings-group="tests"]')?.remove()
     home.querySelector('[data-settings-group="theme"]')?.remove()
     const general=$('settings-page-general'),theme=$('settings-page-theme')
@@ -254,7 +268,7 @@
     const defaultMode=$('busy-send-mode')?.closest('.setting-row');if(defaultMode)defaultMode.hidden=true
     const gesture=$('opt-steer-send')?.closest('.setting-row')
     rename(gesture?.querySelector('.setting-name'),'长按快捷插队','Hold to steer')
-    rename(gesture?.querySelector('.setting-desc'),'运行时长按发送可插队；普通点击仍排队。','Hold to steer while running; clicking still queues.')
+    rename(gesture?.querySelector('.setting-desc'),'运行时长按发送可插队，轻点则排队。','Hold to steer while running; clicking still queues.')
     for(const id of ['btn-change-token','token-desc','desktop-token-input']){
       const row=$(id)?.closest('.setting-row,.ds-setting-row,.desktop-connect-form')
       if(row&&home.contains(row))$('settings-page-servers')?.append(row)

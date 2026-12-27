@@ -76,22 +76,36 @@
     return node
   }
   const icons={
-    pc:'M3 4h18v13H3z M8 21h8m-4-4v4',
-    phone:'M7 2h10v20H7z M11 18h2',
+    pc:'M4 4h16q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V6q0-2 2-2ZM8 21h8m-4-4v4M2 13.5h20',
+    phone:'M9 2h6q2.5 0 2.5 2.5v15Q17.5 22 15 22H9q-2.5 0-2.5-2.5v-15Q6.5 2 9 2ZM10 5h4m-3 14h2',
+    scan:'M3 8V5q0-2 2-2h3m8 0h3q2 0 2 2v3M3 16v3q0 2 2 2h3m8 0h3q2 0 2-2v-3M2 12h20',
+    photo:'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM3 17l5-5 3 3 5-6 5 6M9 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
+    overview:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+    pending:'M9 4H6q-2 0-2 2v13q0 2 2 2h12q2 0 2-2V6q0-2-2-2h-3M9 2h6v5H9zM8 13l3 3 5-5',
+    running:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM10 8l6 4-6 4z',
+    pinned:'M14 3l7 7-3 1-4 5-1 5L3 11l5-1 5-4zM8 16l-5 5',
+    recent:'M3 4v5h5M3.5 9a9 9 0 1 1 .6 8M12 7v5l3 2',
+    next:'M9 5l7 7-7 7',
+    check:'M5 12l5 5L20 7',
+    sync:'M3 11a9 9 0 0 1 15-5l2 2m0-5v5h-5M21 13a9 9 0 0 1-15 5l-2-2m0 5v-5h5',
     network:'M2 8q10-9 20 0M5 12q7-6 14 0M8 16q4-3 8 0M12 20h.01',
     cloud:'M7 18a5 5 0 1 1 0-10 6 6 0 0 1 11 2 4 4 0 0 1 0 8z',
-    chat:'M4 4h16v13h-9l-6 4v-4H4zM8 9h8m-8 4h5'
+  }
+  function glyph(icon,cls='hub-symbol'){
+    const mark=el('span',cls)
+    mark.setAttribute('aria-hidden','true')
+    mark.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[icon]+'"/></svg>'
+    return mark
   }
   function row(icon,title,description,fn,end){
     const node=fn?button('',fn,'hub-row'):el('div','hub-row')
-    const mark=el('span','hub-mark')
-    mark.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+icons[icon]+'"/></svg>'
+    const mark=glyph(icon,'hub-mark')
     const copy=el('span','hub-copy')
     copy.append(el('b','',title))
     if(description)copy.append(el('small','',description))
     node.append(mark,copy)
     if(end)node.append(el('span','hub-tag',end))
-    if(fn)node.append(el('span','hub-arrow','›'))
+    if(fn)node.append(glyph('next','hub-arrow'))
     return node
   }
   function section(parent,label){
@@ -199,19 +213,26 @@
     const label=text('概览','Overview')
     const choices=all.map(h=>{
       const n=snapshots.get(h.key)?.pending.length
-      return {h,title:h.name+(n?' · '+n:'')}
+      return {h,n,title:h.name+(n?' · '+n:'')}
     })
     const compact=all.length>3||choices.some(c=>c.title.length>10)||
       (strip.clientWidth||innerWidth)<(choices.length+1)*86
     const signature=JSON.stringify([compact,overview,label,choices.map(c=>[c.h.key,c.h.active,c.title])])
     if(strip.dataset.render!==signature){
       strip.dataset.render=signature
-      const tab=(label,on,fn)=>{
-        const b=button(label,fn,'hub-tab')
+      const tab=(label,on,fn,n)=>{
+        const b=button('',fn,'hub-tab')
+        b.append(el('span','hub-tab-label',label))
+        if(n){
+          b.append(el('span','hub-count',String(n)))
+          b.setAttribute('aria-label',label+' · '+text(n+' 项待处理',n+' pending'))
+        }
         b.setAttribute('aria-pressed',String(on))
         return b
       }
-      strip.replaceChildren(tab(label,overview,chooseOverview))
+      const overviewTab=tab(label,overview,chooseOverview)
+      overviewTab.prepend(glyph('overview'))
+      strip.replaceChildren(overviewTab)
       if(compact){
         const menu=el('select','hub-menu')
         menu.setAttribute('aria-label',text('切换电脑','Switch computer'))
@@ -219,19 +240,25 @@
         choices.forEach(({h,title},i)=>menu.add(new Option(title,String(i),false,!overview&&h.active)))
         menu.onchange=()=>{if(menu.value)void select(choices[Number(menu.value)].h);strip.dataset.render=''}
         strip.append(menu)
-      }else for(const {h,title} of choices)strip.append(tab(title,!overview&&h.active,()=>select(h)))
+      }else for(const {h,n} of choices)strip.append(tab(h.name,!overview&&h.active,()=>select(h),n))
     }
     if(!overview)return
     const sections=summary(all,snapshots)
     const names={pending:text('待处理','Needs attention'),running:text('进行中','Running'),pinned:text('置顶','Pinned'),recent:text('最近打开','Recently opened')}
     const fragment=document.createDocumentFragment()
-    fragment.append(el('p','hub-note',text('其他电脑显示上次同步的内容，打开时会重新核对。','Other computers show their last snapshot. Opening rechecks the conversation.')))
     for(const [key,entries] of Object.entries(sections)){
       if(!entries.length)continue
-      const card=section(fragment,names[key]+' · '+entries.length)
-      for(const {host,id,title} of entries)card.append(row('chat',title,host.name,()=>select(host,id)))
+      const card=section(fragment,names[key])
+      card.dataset.group=key
+      card.previousElementSibling.append(el('span','hub-total',String(entries.length)))
+      for(const {host,id,title} of entries){
+        const item=row(key,title,host.name,()=>select(host,id))
+        item.querySelector('small').prepend(glyph('pc'))
+        card.append(item)
+      }
     }
-    if(!fragment.querySelector('section'))fragment.append(el('p','hub-empty',text('还没有待处理或最近打开的会话。','No pending or recently opened conversations.')))
+    if(!fragment.querySelector('section'))fragment.append(el('p','hub-empty',text('还没有待处理或最近打开的会话。选择上方的电脑查看全部会话。','Nothing here yet. Choose a computer above to see all conversations.')))
+    else fragment.append(el('p','hub-note',text('其他电脑显示上次同步的内容，打开时会重新核对。','Other computers show their last snapshot. Opening rechecks the conversation.')))
     panel.replaceChildren(fragment)
   }
   function installTree(value,merge=true){
@@ -275,17 +302,112 @@
     })()
     return task.promise
   }
+  const personalRoute=s=>s.token?.startsWith('dt1_')||!!s.treeOwner
+  function pairMode(state,current,target){
+    if(current?.hosts.some(h=>h.id===target))return 'pair'
+    if(current?.devices.some(d=>d.id===current.device&&d.role==='manager'))return 'join'
+    // A legacy address can still be selected after another PC was upgraded.
+    // Avoid quietly creating an independent tree in that case.
+    const saved=state.servers.filter(personalRoute)
+    if(!saved.length||saved.some(s=>(s.pairing?.id||s.treeHost||s.connectedTreeHost)===target))return 'pair'
+    return 'separate'
+  }
+  function upgradePlan(state,all){
+    const saved=state.servers.filter(s=>s.url&&s.token)
+    if(!saved.length||saved.some(personalRoute))return null
+    const assigned=new Set(all.flatMap(h=>h.routes))
+    return {computers:all.map(h=>({id:h.id,name:h.name,routes:h.routes.length})),
+      unknown:saved.filter(s=>!assigned.has(s)).length}
+  }
+  let planning=null
+  function startPlan(automatic=false){
+    const plan=upgradePlan(app.state,list())
+    if(!plan||planning||pairing||!app.upgrade)return
+    planning={...plan,automatic,selected:plan.computers.length===1?plan.computers[0].id:plan.computers.length?null:''}
+    app.show('view-devices')
+    drawPlan()
+  }
+  function leavePlan(){
+    if(!planning)return
+    planning=null
+    $('tree-upgrade').hidden=true
+    $('tree-upgrade').replaceChildren()
+    $('view-devices').classList.remove('hub-planning')
+    app.upgrade.resume()
+  }
+  function drawPlan(){
+    const plan=planning, page=$('tree-upgrade')
+    const {computers,unknown,selected}=plan
+    const choices=computers.length>1||!!(unknown&&computers.length)
+    $('view-devices').classList.add('hub-planning')
+    page.hidden=false
+    page.replaceChildren()
+    const heading=el('h1','',text('整理我的设备','Organize my devices'))
+    heading.id='tree-upgrade-title'
+    const intro=el('div','hub-plan-intro')
+    const top=el('div','hub-plan-top')
+    top.append(heading,button(text('稍后整理','Later'),()=>app.show(plan.automatic?'view-home':'view-devices')))
+    intro.append(top,el('p','',text('已保留旧版连接，直连和中转按电脑归类。','Your saved connections are grouped by computer.')))
+    page.append(intro)
+    const card=choices?section(page,text('先选一台常用电脑','Choose a computer')):el('div','hub-card hub-map')
+    if(!choices)page.append(card)
+    const choose=(id,name,detail)=>{
+      const chosen=id===selected
+      const role=chosen&&id?text('管理电脑','Manager computer'):''
+      const item=row('pc',name,choices&&role?role+' · '+detail:detail,
+        choices?()=>{plan.selected=id;drawPlan();page.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true})}:null,
+        choices?'':role)
+      if(choices){
+        item.setAttribute('aria-pressed',String(chosen))
+        item.lastElementChild.replaceWith(glyph('check','hub-choice'))
+      }
+      card.append(item)
+    }
+    for(const h of computers)choose(h.id,h.name,text(h.routes+' 条连接方式',h.routes===1?'1 saved route':h.routes+' saved routes'))
+    if(unknown||!computers.length)choose('',text('未确认的电脑','Unverified computer'),
+      text(unknown+' 条旧地址还需确认归属',unknown===1?'1 unverified address':unknown+' unverified addresses'))
+    if(!choices)card.append(glyph('scan','hub-bridge'))
+    card.append(row('phone',app.name(),choices?
+      text('首台手机默认可管理设备','The first phone can manage devices'):
+      text('首台手机可管理设备','First phone can manage devices'),null,choices?'':text('本机','This phone')))
+    const steps=el('ol','hub-plan-steps')
+    const start=el('li'),path=el('span','',text('在电脑上打开 DSH 配对码','Show the pairing code in DSH on your computer'))
+    path.append(el('strong','',text('设置 → 手机连接 → 连接手机','Settings → Phone connection → Connect phone')))
+    start.append(path)
+    steps.append(start,el('li','',text('扫码核对六位标识，在电脑上确认。','Scan, compare the six characters and confirm on the computer.')))
+    page.append(steps)
+    const actions=el('div','hub-plan-actions')
+    const scan=button(text('扫码确认电脑','Scan pairing code'),()=>app.upgrade.scan('CAMERA',plan),'hub-primary')
+    const photos=button(text('从相册选择','From photos'),()=>app.upgrade.scan('PHOTOS',plan))
+    scan.prepend(glyph('scan'))
+    photos.prepend(glyph('photo'))
+    scan.disabled=photos.disabled=selected===null
+    actions.append(scan,photos)
+    page.append(actions,el('p','hub-plan-tip',text('已有设备树时，先扫其中一台电脑。新设备树默认只保存在本地，已有权限不变。','If you already have a device tree, scan one of its computers first. New trees stay local. Existing roles are preserved.')))
+    if(computers.length>1)page.append(el('p','hub-plan-tip',text('其余电脑可从「设备 → 添加电脑」加入。','Add the others under Devices → Add computer.')))
+  }
   function drawDevices(all){
     const parent=$('device-content'),fragment=document.createDocumentFragment()
     const current=all.find(h=>h.active)
     const data=treeKey&&treeKey===current?.key?tree:null
     const me=data?.devices.find(d=>d.id===data.device)
     const names=roles()
+    if(app.upgrade&&upgradePlan(app.state,all)){
+      const entry=el('div','hub-card')
+      entry.append(row('network',text('整理旧版连接','Organize saved connections'),text('加入我的设备，保留原有地址','Set up your devices and keep existing addresses'),()=>startPlan()))
+      fragment.append(entry)
+    }
     const pcs=section(fragment,text('我的电脑','My computers'))
     for(const h of all){
       const path=routeType(h.entries.find(s=>s.url===app.state.server))
-      const info=h.active?app.status()+' · '+path:text('查看会话','View conversations')
-      pcs.append(row('pc',h.name,info,()=>select(h),h.active?text('当前','Current'):''))
+      const info=h.active?app.status()+' · '+path:routeSummary(h,app.state)
+      const pc=row('pc',h.name,info,()=>select(h),h.active?text('当前','Current'):'')
+      if(h.active){
+        pc.classList.add('hub-current')
+        pc.setAttribute('aria-current','true')
+      }
+      pc.setAttribute('aria-label',h.name+' · '+(h.active?text('当前电脑','Current computer')+' · ':'')+info+' · '+text('查看会话','View conversations'))
+      pcs.append(pc)
     }
     if(!all.length)pcs.append(row('pc',text('添加第一台电脑','Add your first computer'),
       app.state.token?text('扫码确认电脑身份，已有连接仍可使用','Scan to identify the computer. Existing connections still work.'):
@@ -297,11 +419,14 @@
         if(confirm(text('同意加入并设为','Allow as ')+names[p.role]+'?'))sync({action:'decidePair',id:p.id,device:p.device,role:p.role})
       },text('审批','Review')))
     }
+    const expanded=new Set(Array.from(parent.querySelectorAll('details[open][data-control]'),item=>item.dataset.control))
     for(const d of data?.devices||[]){
       const self=d.id===data.device
       const device=row('phone',d.name,names[d.role]||names.personal,null,self?text('本机','This device'):'')
       if(self||me?.role!=='manager'){devices.append(device);continue}
       const details=el('details','hub-access'),head=el('summary')
+      details.dataset.control=d.id
+      details.open=expanded.has(d.id)
       head.append(device);details.append(head)
       const actions=el('div','hub-actions')
       for(const [role,name] of Object.entries(names)){
@@ -321,7 +446,7 @@
     if(data&&notice)fragment.append(el('p','hub-note',notice))
     const services=section(fragment,text('服务与管理','Services and settings'))
     const routes=el('details','hub-access hub-routes'),head=el('summary')
-    head.append(row('network',text('连接方式','Connections'),text('查看各台电脑的连接方式','View connections by computer')))
+    head.append(row('network',text('连接方式','Connections'),current?current.name+' · '+routeSummary(current,app.state):text('管理地址与自动选路','Manage addresses and automatic selection')))
     routes.append(head)
     for(const host of all)routes.append(row('pc',host.name,routeSummary(host,app.state)))
     const unknown=app.state.servers.length-all.reduce((n,h)=>n+h.routes.length,0)
@@ -333,7 +458,9 @@
     services.append(row('cloud',text('云中转','Cloud relay'),text('外网访问与服务分配','Remote access and service allocation'),()=>app.settings('cloud-relay')))
     if(data){
       const foot=el('div','hub-actions')
-      foot.append(el('small','',data.cloud?text('云同步已开启','Cloud sync on'):text('仅本地同步','Local sync only')),button(text('同步设备','Sync devices'),()=>sync()))
+      const update=button(text('同步设备','Sync devices'),()=>sync())
+      update.prepend(glyph('sync'))
+      foot.append(el('small','',data.cloud?text('云同步已开启','Cloud sync on'):text('仅本地同步','Local sync only')),update)
       fragment.append(foot)
     }
     // Keep the expanded device stable while a periodic refresh completes.
@@ -347,20 +474,22 @@
     for(const key of snapshots.keys())if(!keys.has(key)){snapshots.delete(key);positions.delete(key)}
     if(treeKey&&!keys.has(treeKey)){tree=treeKey=null}
     if(visible('view-home'))drawSwitch(all)
-    if(visible('view-devices'))drawDevices(all)
+    if(visible('view-devices')&&!planning)drawDevices(all)
   }
   function view(id){
     if(!app)return
+    if(planning&&(id!=='view-devices'||!$('tree-upgrade').hidden))leavePlan()
     if(id!=='view-home')++scene
     refresh()
     if(id==='view-devices')void sync()
   }
-  function pairState(title,subtitle,retry){
+  function pairState(title,subtitle,retry,code){
     const status=$('pair-progress')
     status.hidden=!pairing
     status.replaceChildren()
     if(pairing){
       status.append(el('h1','',title),el('p','',subtitle))
+      if(code)status.append(el('code','hub-pair-id',code))
       if(retry)status.append(button(text('重试','Retry'),retry,'hub-primary'))
       status.append(button(text('返回','Back'),()=>{pairing=null;pairState();refresh()}))
     }
@@ -371,9 +500,11 @@
     if(!app)return
     if(pairing?.connection?.valid()||(pairing?.target&&pairing.target===active()?.key)){
       if(ok){
+        const upgraded=pairing.upgrade
         pairing=null;pairState()
         app.success()
         treeKey=null
+        if(upgraded)app.show('view-devices')
       }else pairState(text('已授权，暂时读不到会话','Authorized, but sessions are unavailable'),
         text('连接已保存。请检查电脑上的 DSH，然后直接重试。','Your connection is saved. Check DSH on the computer and retry.'),retrySessions)
     }
@@ -395,7 +526,20 @@
     pairState(text('正在读取会话','Loading conversations'),text('正在检查电脑上的 DSH…','Checking DSH on the computer…'))
     app.connect()
   }
-  async function scan(raw,external=false){
+  async function scan(raw,external=false,upgrade){
+    if(upgrade){
+      if(upgrade!==planning)return true
+      let parsed
+      try{parsed=root.DshAccountTree.personalCode(raw)}catch{}
+      if(!parsed||!upgradePlan(app.state,list())){
+        app.warn(text('请更新电脑插件，扫描「连接手机」中的个人配对码。','Update the computer plugin and scan its personal pairing code.'))
+        return true
+      }
+      if(upgrade.selected&&parsed.host!==upgrade.selected){
+        app.warn(text('二维码来自另一台电脑，请核对选择。','This code belongs to another computer. Check your selection.'))
+        return true
+      }
+    }
     let u
     try{u=new URL(raw)}catch{return false}
     if(u.protocol!=='dshremote:'||u.host!=='pair')return false
@@ -405,7 +549,9 @@
     if(external&&!confirm(text('连接你刚刚扫码的个人电脑？','Connect the personal computer you just scanned?')+'\n'+code.bases[0]))return true
     const previous=active()
     const ctx=app.context()
-    const task={};pairing=task;overview=false
+    const task={upgrade:!!upgrade};pairing=task;overview=false
+    // A rapid second scan can otherwise show the previous connection's success over a conflict.
+    if($('toast')?.classList.contains('ok'))$('toast').classList.add('hidden')
     app.show('view-home')
     pairState(text('正在连接电脑','Connecting'),text('正在核对配对码…','Verifying pairing code…'))
     const valid=()=>pairing===task&&ctx.valid()
@@ -413,13 +559,16 @@
       if(previous&&previous.id!==code.host&&app.state.token.startsWith('dt1_')&&treeKey!==previous.key){
         await sync()
         if(!valid())throw Error('CANCELLED')
-        if(treeKey!==previous.key&&!confirm(text('当前电脑无法同步。继续将单独配对，可能会创建新的个人身份。','Current computer unavailable. Pair separately and possibly create a separate identity?')))throw Error('DENIED')
       }
-      const join=!!previous&&treeKey===previous.key&&tree?.devices.some(d=>d.id===tree.device&&d.role==='manager')&&
-        !tree.hosts.some(h=>h.id===code.host)
+      const mode=pairMode(app.state,previous&&treeKey===previous.key?tree:null,code.host)
+      if(mode==='separate'&&!confirm(text('要加入已有设备树，请先用管理手机连上原电脑。继续单独配对可能创建另一份设备树，确定继续？','To add to your device tree, connect to the original computer as a manager. Pair separately and possibly create another tree?'))){
+        pairing=null;pairState();app.show('view-devices')
+        return true
+      }
+      const join=mode==='join'
       const result=await root.DshAccountTree.enroll(code,{
-        name:app.name(),valid,join,
-        update:id=>pairState(text('请在电脑上确认','Confirm on your computer'),text('核对设备标识 · ','Check device ID · ')+id),
+        name:app.name(),valid,join,account:join?tree.account:undefined,
+        update:id=>pairState(text('请在电脑上确认','Confirm on your computer'),text('核对两端的设备标识，一致后允许连接。','Allow the connection if both devices show the same ID.'),null,id),
         approve:async(request,name)=>{
           if(!valid()||!confirm(text('将这台电脑加入我的设备？它将能管理所有设备和已购服务。','Add this computer? It will be able to manage all devices and services.')+'\n'+name))throw Error('DENIED')
           pairState(text('正在添加电脑','Adding computer'),name)
@@ -434,7 +583,13 @@
       if(pairing===task){
         const message=error.message==='DENIED'?text('未获授权','Not authorized'):error.message==='EXPIRED'?text('配对码已过期','Pairing code expired'):
           error.message==='DEVICE_REVOKED'?text('这台设备已被撤销','Device revoked'):text('未能连接电脑','Could not connect')
-        pairState(message,text('请确认连接同一网络，并在电脑上重新显示配对码。','Check the local network and display a fresh QR code on the computer.'))
+        if(error.message==='ACCOUNT_MISMATCH'){
+          pairState(text('这台电脑已有另一份设备树','This computer belongs to another device tree'),
+            text('已保留两边的设备和权限。请先在电脑的「我的设备」中核对。','Both device trees are unchanged. Review My devices on the computer.'))
+        }else if(error.message==='ALREADY_LINKED'){
+          pairState(text('这台电脑已加入设备树','Computer already linked'),
+            text('请在「设备」中切换到原电脑并同步，无需重复添加。','Switch to the original computer in Devices and sync instead of adding it again.'))
+        }else pairState(message,text('请确认连接同一网络，并在电脑上重新显示配对码。','Check the local network and display a fresh QR code on the computer.'))
       }
     }
     return true
@@ -442,6 +597,10 @@
   function mount(options){
     app=options
     $('hub-add').onclick=app.add
+    if(app.upgrade&&!app.upgrade.seen()){
+      app.upgrade.mark()
+      if(visible('view-home'))startPlan(true)
+    }
     root.addEventListener('resize',refresh)
     setInterval(()=>{if(!document.hidden&&visible('view-devices')&&!pairing)void sync()},6000)
     refresh()
@@ -451,6 +610,7 @@
     restoreFilter=null
     if(target&&target.key===active()?.key)app.state.workspaceFilter=target.filter
   }
-  root.DshDeviceHub={hosts,summary,routeSummary,select,clear,forget,mount,view,opened,capture,refresh,sessions,scan,installTree,paired,workspacesReady,
+  root.DshDeviceHub={hosts,summary,routeSummary,upgradePlan,pairMode,planning:()=>!!planning,
+    select,clear,forget,mount,view,opened,capture,refresh,sessions,scan,installTree,paired,workspacesReady,
     filterChanged:()=>{restoreFilter=null},pairing:()=>!!pairing}
 })(typeof window==='undefined'?globalThis:window)

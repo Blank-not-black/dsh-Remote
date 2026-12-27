@@ -23,6 +23,41 @@ function domFixture(activity){
  return {box,view,api,flush:()=>{for(const [id,fn]of [...frames]){frames.delete(id);fn()}}}
 }
 const entries=(start,count)=>Array.from({length:count},(_,i)=>({seq:start+i,event:{type:'assistant/message',data:{text:'message '+(start+i)}}}))
+test('Resizing chat follows the newest message without pulling a reader away from older messages',()=>{
+ const {box,view,flush}=domFixture()
+ view.set(entries(1,80),{reset:true});flush()
+ const pin=()=>{box.scrollTop=box.scrollHeight-box.clientHeight;view.onScroll()}
+ pin()
+ box.clientHeight=230;view.resizeViewport()
+ assert.equal(view.atBottom,true)
+ pin()
+ box.scrollTop-=105
+ const reading=box.scrollTop
+ box.clientHeight=190;view.resizeViewport()
+ assert.equal(box.scrollTop,reading,'a drag can precede the scroll event')
+ view.onScroll();box.clientHeight=260;view.resizeViewport()
+ assert.equal(box.scrollTop,reading)
+ pin()
+ view.paused=true
+ const paused=box.scrollTop
+ box.clientHeight=170;view.resizeViewport()
+ assert.equal(box.scrollTop,paused)
+})
+test('Keyboard dismissal and card expansion in the same frame preserve the latest message',()=>{
+ const {box,view,flush}=domFixture()
+ box.clientHeight=100
+ view.set(entries(1,80),{reset:true});flush()
+ box.scrollTop=box.scrollHeight-box.clientHeight;view.onScroll()
+ box.clientHeight=440
+ box.scrollTop=box.scrollHeight-box.clientHeight
+ box.fire('scroll')
+ view.resizeViewport() // keyboard gone, cards still folded
+ box.clientHeight=221
+ view.resizeViewport() // cards restored before the next scroll callback
+ flush()
+ assert.equal(view.atBottom,true)
+ assert.equal(view.reading,false)
+})
 test('A bad row cannot blank other messages, and retry can render the identical entry again',()=>{
  const {box,view}=domFixture(),all=entries(1,3);let fail=true
  view.options.html=entry=>{if(entry.seq===2&&fail)throw Error('malformed message');return String(entry.seq)};view.options.retry=()=>{}

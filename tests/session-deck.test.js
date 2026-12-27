@@ -33,6 +33,57 @@ test('定位审批只选中精确 ID 并滚动，不触发操作或跳到同名�
   assert.equal(deck.focusApproval('id'), false)
   assert.deepEqual(scrolled, [target])
 })
+test('手机按类别切换审批，折叠显示请求总数和任务进度', () => {
+  const node = (dataset = {}) => ({
+    dataset, children: [], classList: { contains: () => false }, style: { removeProperty() {} },
+    append(...nodes) { this.children.push(...nodes) }, prepend(...nodes) { this.children.unshift(...nodes) },
+    replaceChildren() { this.children = [] }, addEventListener(name, fn) { this[name] = fn },
+    setAttribute(name, value) { this[name] = value }, toggleAttribute(name, value) { this[name] = value },
+    contains: () => false, querySelectorAll: () => [], querySelector: () => null,
+  })
+  const wrapper = node(), stage = node(), cards = node(), list = node(), tasks = node({deckKind:'todos'})
+  const input = node(), compact = node()
+  tasks.querySelector = () => ({value:2,max:5})
+  cards.append(tasks, node({deckKind:'goal'}))
+  const pending = [node({sessionApproval:'a'}), node({sessionQuestion:'q'}), node({sessionApproval:'b'})]
+  wrapper.querySelector = () => stage
+  list.querySelectorAll = () => pending
+  const document = { createElement: () => node(), getElementById: id => ({
+    'session-deck': wrapper, 'session-pending': list, 'session-cards': cards, 'composer-input': input,
+  })[id] }
+  const deck = reviewFixture('zh', {document, matchMedia: () => compact, MutationObserver: class { observe() {} }})
+  const layouts = []
+  deck.mount({mobile:true, context: () => ({ inChat:true, sessionId:'chat' }), onViewportChange: () => layouts.push(stage.hidden)})
+  const [tabs,controls] = wrapper.children[0].children
+  const [prev,,next,fold] = controls.children
+  const tab = kind => tabs.children.find(el => el.dataset.deckTab === kind)
+  assert.equal(tab('approval')['aria-label'], '审批 1/2')
+  assert.equal(prev.disabled,true)
+  next.click()
+  assert.equal(pending[2].inert,false)
+  assert.equal(next.disabled,true)
+  assert.equal(tab('approval')['aria-label'], '审批 2/2')
+  fold.click()
+  assert.equal(tab('approval')['aria-label'], '审批 2')
+  assert.equal(tab('todos')['aria-label'], '任务 2/5')
+  assert.ok(next.hidden && prev.hidden && stage.hidden)
+  tab('approval').click()
+  assert.equal(pending[2].inert,false)
+  tab('question').click()
+  assert.ok(next.hidden && prev.hidden && !stage.hidden)
+  assert.equal(pending[1].inert,false)
+  document.activeElement = input
+  compact.matches = true; compact.change()
+  assert.equal(stage.hidden,true)
+  compact.matches = false; compact.change()
+  assert.equal(stage.hidden,false)
+  assert.equal(pending[1].inert,false)
+  fold.click()
+  compact.matches = true; compact.change()
+  compact.matches = false; compact.change()
+  assert.equal(stage.hidden,true,'手动折叠不应被键盘关闭撤销')
+  assert.deepEqual(layouts,[false,true,true,false])
+})
 test('命令去重保留工作目录、升权范围、原因和可展开的完整原请求', () => {
   const deck = reviewFixture(), command = 'node --test --test-isolation=none title.test.cjs'
   const justification = '需要执行 ' + command + '，以便测试。'
@@ -130,6 +181,8 @@ test('task summaries prioritize actual work and report completed progress withou
   const items=[{status:'completed',content:'已完成步骤'},{status:'pending',content:'下个步骤'},{status:'in_progress',content:'<当前工作>'}]
   const info=taskView(items);assert.equal(info.done,1);assert.equal(info.total,3);assert.equal(info.current,items[2])
   const html=taskHtml(items);assert.match(html,/正在：&lt;当前工作&gt;/);assert.match(html,/1\/3 已完成/)
+  assert.match(html,/<progress class="deck-progress" value="1" max="3"/)
+  assert.match(html,/data-task-state="done".*data-task-state="waiting".*data-task-state="active"/)
   assert.ok(html.indexOf('已完成步骤')>html.indexOf('<details'),'full list stays available behind disclosure')
   assert.equal(items[0].status,'completed');assert.equal(taskView([{status:'completed'}]).current,undefined)
   assert.match(taskHtml([{status:'completed',content:'done'}]),/全部任务已完成/)

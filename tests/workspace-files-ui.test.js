@@ -4,6 +4,7 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
+const vm = require('node:vm')
 
 const ROOT = path.join(__dirname, '..')
 const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8')
@@ -52,3 +53,64 @@ test('文件页可选择 DSH 工作区，常见文本走受限预览且 Markdown
     assert.match(desktop, /const title = sessionLabelOf\(s\)/)
     assert.match(desktopHtml, /'ds\.sessionUntitled': '新会话'/)
   })
+
+test('文件列表保持原有预览与下载判断，文件名转义，整行可用键盘打开', () => {
+  const list = { querySelectorAll: () => [] }
+  const nodes = { 'fs-list': list, 'fs-path': {} }
+  const context = vm.createContext({
+    $: id => nodes[id],
+    t: key => key,
+    esc: value => String(value).replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
+    fsCanPreview: name => name.endsWith('.md'),
+    fsPreviewExtension: name => path.extname(name),
+    fmtSize: String, fmtFullTime: () => '12:00',
+  })
+  vm.runInContext(app.slice(app.indexOf('function renderFs('), app.indexOf('function fsOpenEntry(')), context)
+  context.renderFs({ path: '/repo', entries: [
+    { name: 'docs', type: 'dir' }, { name: 'a"><img>.md', type: 'file', size: 14 }, { name: 'photo.png', type: 'file', size: 32 },
+  ] })
+  assert.equal(nodes['fs-path'].textContent, '/repo')
+  assert.equal((list.innerHTML.match(/<button type="button" class="fs-row"/g) || []).length, 3)
+  assert.doesNotMatch(list.innerHTML, /<img/)
+  assert.match(list.innerHTML, /fs\.preview/)
+  assert.match(list.innerHTML, /fs\.download/)
+})
+
+test('会话首页的搜索快捷键复用侧栏，打开后直接聚焦搜索框', () => {
+  let click
+  const events = []
+  const shortcut = { classList: { remove() {} }, addEventListener: (_, fn) => { click = fn } }
+  const host = { querySelector: selector => ({ focus: () => events.push(selector) }) }
+  const context = vm.createContext({
+    window: { DshSessionSearch: {} },
+    $: id => ({ 'btn-search-sessions': shortcut, 'session-search-host': host })[id],
+    openGroupDrawer: button => events.push(button === shortcut),
+    setGroupDrawerPanel: name => events.push(name),
+  })
+  vm.runInContext(app.slice(app.indexOf('function initSessionSearchUi('), app.indexOf('function refreshDrawerSearch(')), context)
+  context.initSessionSearchUi()
+  click()
+  assert.deepEqual(events, [true, 'search', '[data-dr-search-input]'])
+})
+
+test('列表可同时读出待处理和运行状态，两项都结束后清除标记', () => {
+  const list = { classList: { toggle() {} } }
+  const item = { sessionId: 'a', running: true }
+  const state = { approvals: [], questions: [{ sessionId: 'a' }], queues: {} }
+  const context = vm.createContext({
+    state, window: {}, LS: { get: () => '0' },
+    $: id => ({ 'session-list': list, 'stat-strip': {} })[id],
+    sortedSessions: () => [item], topLevelSessions: () => [item],
+    sessionWorkspaceLabel: () => '/repo', sessionWorkspaceName: () => 'repo', sessionLabelOf: () => '更新文档',
+    goalOf: () => null, sessionSortTime: () => 0, fmtTime: () => '12:00', t: String, esc: String,
+    updatePendingBadge() {}, renderGroupDrawerSessions() {},
+  })
+  vm.runInContext(app.slice(app.indexOf('function renderSessions()'), app.indexOf('const emptySessionCleanup')), context)
+  context.renderSessions()
+  assert.match(list.innerHTML, /aria-label="更新文档 · sessions\.statPending · sessions\.running"/)
+  assert.match(list.innerHTML, /class="sc-activity pending"/)
+  state.questions = []
+  item.running = false
+  context.renderSessions()
+  assert.doesNotMatch(list.innerHTML, /sc-activity|statPending|sessions\.running/)
+})

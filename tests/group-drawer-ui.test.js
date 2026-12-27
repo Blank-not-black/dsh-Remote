@@ -107,7 +107,7 @@ test('快捷侧栏按活动时间显示最近五条会话并跳过归档、空�
     sessionWorkspaceName: () => 'workspace',
     esc: value => value,
   })
-  vm.runInContext(source.slice(start, source.indexOf('function openGroupDrawer()', start)), context)
+  vm.runInContext(source.slice(start, source.indexOf('function openGroupDrawer(', start)), context)
   context.renderGroupDrawerSessions()
   assert.equal(empty.hidden, true)
   assert.deepEqual([...list.innerHTML.matchAll(/data-drawer-session="([^"]+)"/g)].map(match => match[1]),
@@ -142,7 +142,7 @@ test('图标栏按需显示一个子面板，返回时先收起面板并还原�
     $: id => nodes[id], t: key => key, renderGroupDrawerSessions: () => {},
     renderGroupDrawer: () => {}, closeGroupDrawer: () => active.push('close'), groupDrawerPreviewRead: null,
   })
-  vm.runInContext(source.slice(start, source.indexOf('function openGroupDrawer()', start)), context)
+  vm.runInContext(source.slice(start, source.indexOf('function openGroupDrawer(', start)), context)
   context.setGroupDrawerPanel('', false)
   assert.equal(panel.hidden, true)
   assert.deepEqual(active, [])

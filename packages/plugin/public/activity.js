@@ -352,7 +352,11 @@
     const key=groupKey(group)
     const body=()=>items.map(item=>item.kind==='reasoning'?reasoning(item):item.kind==='embedded-tool'?tool(item.tool):renderEntry(item.entry)).join('')
     const owner=group.summaryTurn==null?'':` data-activity-turn="${esc(group.summaryTurn)}"`
-    return `<details class="chat-activity-group${failed?' is-error':''}${running?' is-running':''}" data-activity-key="${esc(key)}"${owner}><summary><span class="activity-chevron" aria-hidden="true"></span>${icon(thoughts?'reasoning':'tool')}<span class="activity-group-title">${esc(title)}</span></summary>${lazyBody(key,body,'activity-group-body')}</details>`
+    // Keep command arguments and output in the lazy disclosure, even for a single tool.
+    const names = new Set(tools.map(item => item.tool?.name || (item.entry && toolFacts(item.entry).name)))
+    const name = names.size === 1 ? [...names][0] : null
+    const hint = failed ? text('有错误', 'Error') : typeof name === 'string' ? cut(name, 36) : ''
+    return `<details class="chat-activity-group${failed?' is-error':''}${running?' is-running':''}" data-activity-key="${esc(key)}"${owner}><summary><span class="activity-chevron" aria-hidden="true"></span>${icon(thoughts?'reasoning':'tool')}<span class="activity-group-title">${esc(title)}</span>${hint ? `<bdi class="activity-group-hint">${esc(hint)}</bdi>` : ''}</summary>${lazyBody(key,body,'activity-group-body')}</details>`
   }
   function countToolTree(value,counted,id=value?.key){
     if(id!=null){

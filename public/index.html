@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta name="dsh-remote-build" content="cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
+<meta name="dsh-remote-build" content="05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0D1117">
@@ -10,36 +10,36 @@
   <title>DSH Remote</title>
   <script>/* 统一入口: 桌面浏览器(宽屏且 UA 非移动)访问根地址自动切换到桌面端, 手机/窄窗口继续 App 界面 */ (function(){try{if(new URLSearchParams(location.search).get('layout')==='mobile'){sessionStorage.setItem('dshRemoteLayout','mobile');return}if(sessionStorage.getItem('dshRemoteLayout')==='mobile')return;var proto=location.protocol;var ua=navigator.userAgent||'';var mobile=/Android|iPhone|iPad|iPod|Mobile|Windows Phone/i.test(ua);if((proto==='http:'||proto==='https:')&&!mobile&&window.innerWidth>=1024){var p=location.pathname;if(p==='/'||/\/index\.html$/.test(p)){location.replace('desktop/desktop.html'+location.search)}}}catch(e){}})()</script>
   <script>/* 首帧前应用皮肤, 避免闪白/闪黑 */ (function(){try{var t=localStorage.getItem('dshTheme');if(t!=='default'&&t!=='dark'&&t!=='light'&&t!=='neutral'&&t!=='mono'&&t!=='fish'&&t!=='penguin'&&t!=='penguin-night'&&t!=='bocchi'&&t!=='nijika'&&t!=='ryo'&&t!=='kita'&&t!=='penguin-logistics'&&t!=='miku'){t='fish'}}catch(e){t='fish'}document.documentElement.setAttribute('data-theme',t)})()</script>
-  <script src="skins/custom/pack.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="skins/custom/library.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <link rel="stylesheet" href="skins/custom/skin.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
+  <script src="skins/custom/pack.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="skins/custom/library.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <link rel="stylesheet" href="skins/custom/skin.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="vendor/katex/katex.min.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="styles.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="slash-suggestions.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="genui.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="plugin-center.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="skills.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="doctor.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="device-hub.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="remote-extensions.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="extensions.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="insights.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="workflow.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="relay-settings.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="subagents.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="skins/blue-fish/skin.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="skins/penguin/skin.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="skins/bocchi/skin.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="skins/kessoku/skin.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="skins/nijika/skin.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="skins/ryo/skin.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="skins/kita/skin.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="skins/penguin-logistics/skin.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="skins/miku/skin.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="theme-picker.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="host-state.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
+  <link rel="stylesheet" href="vendor/katex/katex.min.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="styles.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="slash-suggestions.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="genui.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="plugin-center.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="skills.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="doctor.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="device-hub.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="remote-extensions.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="extensions.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="insights.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="workflow.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="relay-settings.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="subagents.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="skins/blue-fish/skin.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="skins/penguin/skin.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="skins/bocchi/skin.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="skins/kessoku/skin.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="skins/nijika/skin.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="skins/ryo/skin.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="skins/kita/skin.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="skins/penguin-logistics/skin.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="skins/miku/skin.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="theme-picker.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="host-state.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
 </head>
 <body class="mobile-ui">
   <header class="topbar">
@@ -182,7 +182,8 @@
         <div id="pair-progress" role="status" aria-live="polite" hidden></div>
         <h1 id="first-pair-title" data-i18n="pair.title">连接你的电脑</h1>
         <p data-i18n="pair.network">让手机和电脑连上同一网络。</p>
-        <p data-i18n="pair.instructions">在电脑的 DSH 设置里打开「手机连接」，点击「连接手机」显示配对码。</p>
+        <p class="pair-path"><span data-i18n="pair.instructions">在电脑上打开 DSH 配对码</span>
+          <strong data-i18n="pair.path">设置 → 手机连接 → 连接手机</strong></p>
         <button id="first-pair-scan" type="button">
           <svg width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" stroke-linecap="round" stroke-width="2" fill="none" aria-hidden="true"><path d="M3 8V4h5m8 0h5v4M3 16v4h5m8 0h5v-4M2 12h20"/></svg>
           <span data-i18n="pair.scan">扫码连接电脑</span>
@@ -192,7 +193,12 @@
       </section>
       <header class="mobile-page-head">
         <h1 data-i18n="nav.sessions">会话</h1>
-        <button id="btn-new-session" class="mini-btn" type="button" data-i18n="home.newSession">＋ 新会话</button>
+        <div class="session-primary-actions">
+          <button id="btn-search-sessions" class="icon-btn hidden" type="button" data-i18n-aria="sessions.search" data-i18n-title="sessions.search" aria-controls="session-search-host">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.75"/><path d="m16 16 5 5"/></svg>
+          </button>
+          <button id="btn-new-session" class="mini-btn" type="button" data-i18n="home.newSession">＋ 新会话</button>
+        </div>
       </header>
       <div id="host-switch" hidden></div>
       <section id="host-overview" hidden></section>
@@ -234,7 +240,6 @@
         </div>
       </div>
       <div id="session-list" class="session-list"></div>
-      <div id="home-empty" class="empty hidden" data-i18n="home.empty">暂无会话</div>
     </section>
 
     <!-- 文件传输 -->
@@ -249,8 +254,13 @@
       </div>
       <div class="fs-head">
         <div class="fs-location">
-          <button id="fs-up" class="icon-btn" data-i18n-title="fs.up" data-i18n-aria="fs.up">‹</button>
-          <div id="fs-path" class="fs-path" data-i18n="fs.loading">加载中…</div>
+          <button id="fs-up" type="button" class="icon-btn" data-i18n-title="fs.up" data-i18n-aria="fs.up">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 19H8V5m-5 5 5-5 5 5"/></svg>
+          </button>
+          <button type="button" class="fs-path" id="fs-location-toggle" aria-expanded="false">
+            <span class="fs-location-text"><span id="fs-path" data-i18n="fs.loading">加载中…</span></span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
           <button id="fs-refresh" class="icon-btn" data-i18n-title="a11y.refresh" data-i18n-aria="a11y.refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0 1 4"/><path d="M20 5v6h-6"/></svg></button>
         </div>
         <div class="fs-actions">
@@ -444,6 +454,7 @@
         <h1 data-flow-zh="设备" data-flow-en="Devices">设备</h1>
         <button id="hub-add" class="mini-btn" type="button" data-flow-zh="＋ 添加电脑" data-flow-en="＋ Add computer">＋ 添加电脑</button>
       </header>
+      <section id="tree-upgrade" hidden aria-labelledby="tree-upgrade-title"></section>
       <div id="device-content"></div>
     </section>
     <section id="view-settings" class="view hidden">
@@ -524,11 +535,11 @@
         </div>
         <div class="settings-group">
           <div class="setting-row">
-            <div><div class="setting-name" data-i18n="settings.toolsTitle">显示工具调用</div><div class="setting-desc" data-i18n="settings.toolsDesc">关闭后隐藏 🔧/📦 工具调用与结果</div></div>
+            <div><div class="setting-name" data-i18n="settings.toolsTitle">显示工具调用</div><div class="setting-desc" data-i18n="settings.toolsDesc">在对话中显示执行过程和结果</div></div>
             <label class="switch"><input type="checkbox" id="opt-tools"><span class="slider"></span></label>
           </div>
           <div class="setting-row">
-            <div><div class="setting-name" data-i18n="settings.mobileEnterTitle">手机回车行为</div><div class="setting-desc" data-i18n="settings.mobileEnterDesc">选择手机端按 Enter 时换行或直接发送</div></div>
+            <div><div class="setting-name" data-i18n="settings.mobileEnterTitle">回车键</div><div class="setting-desc" data-i18n="settings.mobileEnterDesc">选择换行或发送消息</div></div>
             <select id="mobile-enter-action" class="setting-select">
               <option value="newline" data-i18n="settings.mobileEnterNewline">回车换行</option>
               <option value="send" data-i18n="settings.mobileEnterSend">回车发送</option>
@@ -706,7 +717,7 @@
         </div>
         <div class="settings-group">
           <div class="setting-row">
-            <div><div class="setting-name" data-i18n="settings.themeTitle">皮肤</div><div class="setting-desc" data-i18n="settings.themeDesc">默认深空 / 落日 / 易北爱乐厅 / 草原孤塔 / 黑曜白</div></div>
+            <div><div class="setting-name" data-i18n="settings.themeTitle">皮肤</div><div class="setting-desc" data-i18n="settings.themeDesc">预览和切换皮肤</div></div>
             <button id="btn-theme" class="mini-btn" style="min-width:104px">默认深空</button>
           </div>
         </div>
@@ -916,15 +927,12 @@
   </div>
 
   <!-- 新会话工作区选择 -->
-  <div id="modal-new-session" class="modal hidden" role="dialog" aria-modal="true">
+  <div id="modal-new-session" class="modal hidden" role="dialog" aria-labelledby="new-session-title" aria-modal="true">
     <div id="new-session-card" class="modal-card">
-      <div class="modal-title" data-i18n="newSession.title">新建会话</div>
+      <div id="new-session-title" class="modal-title" data-i18n="newSession.title">新建会话</div>
       <div class="modal-body">
         <label class="field-label" for="new-session-workspace" data-i18n="newSession.workspace">选择工作区</label>
         <select id="new-session-workspace" class="workspace-select full" data-i18n-aria="workspace.select"></select>
-        <label class="field-label" for="new-session-agent-preset" data-i18n="newSession.type">对话类型</label>
-        <select id="new-session-agent-preset" class="workspace-select full" aria-describedby="new-session-agent-preset-hint"></select>
-        <p id="new-session-agent-preset-hint" class="workspace-create-desc"></p>
         <div class="workspace-name-block">
           <span data-i18n="newSession.name">工作区名称</span>
           <strong id="new-session-workspace-name"></strong>
@@ -934,6 +942,9 @@
           <code id="new-session-workspace-path" class="workspace-path-scroll"></code>
         </div>
         <div id="new-session-empty" class="empty hidden" data-i18n="newSession.noWorkspaces">还没有 DSH 工作区，请先新建工作区。</div>
+        <label class="field-label" for="new-session-agent-preset" data-i18n="newSession.type">对话类型</label>
+        <select id="new-session-agent-preset" class="workspace-select full" aria-describedby="new-session-agent-preset-hint"></select>
+        <p id="new-session-agent-preset-hint" class="workspace-create-desc"></p>
       </div>
       <div class="modal-actions">
         <button id="new-session-cancel" class="btn subtle" data-i18n="workspace.cancel">取消</button>
@@ -943,7 +954,7 @@
   </div>
 
   <!-- 文本文件预览 -->
-  <div id="modal-file-preview" class="modal hidden" role="dialog" aria-modal="true">
+  <div id="modal-file-preview" class="modal hidden" role="dialog" aria-labelledby="file-preview-title" aria-modal="true">
     <div class="modal-card file-preview-card">
       <div class="file-preview-head">
         <div class="modal-title" id="file-preview-title" data-i18n="fs.previewTitle">文件预览</div>
@@ -1360,7 +1371,8 @@
         'scan.browserHint': '浏览器请打开主机管理页，用手机相机扫码', 'scan.unsupported': '当前 App 版本不支持拍照扫码，请先更新 App',
         'scan.permissionDenied': '未授予相机权限',
         'scan.promptHeader': '扫描 DSH Remote 配对二维码', 'scan.promptLive': '实时扫码', 'scan.promptPhoto': '拍照扫描', 'scan.promptGallery': '从相册选择',
-        'pair.title': '连接你的电脑', 'pair.network': '让手机和电脑连上同一网络。', 'pair.instructions': '在电脑的 DSH 设置里打开「手机连接」，点击「连接手机」显示配对码。',
+        'pair.title': '连接你的电脑', 'pair.network': '让手机和电脑连上同一网络。',
+        'pair.instructions': '在电脑上打开 DSH 配对码', 'pair.path': '设置 → 手机连接 → 连接手机',
         'pair.scan': '扫码连接电脑', 'pair.more': '其他连接方式',
         'scan.noPhoto': '没有拿到图片，请重试', 'scan.noQr': '未识别到二维码，请对准后重试',
         'scan.paired': '已导入 {count} 个地址，正在连接', 'scan.pairedLink': '已通过配对码导入 {count} 个地址', 'scan.notPair': '这不是 DSH Remote 的配对二维码',
@@ -1412,10 +1424,10 @@
         'presets.menuTitle': '预设', 'presets.namePrompt': '预设名称（≤20 字）：', 'presets.textPrompt': '预设内容（≤2000 字）：',
         'presets.nameEmpty': '名称不能为空', 'presets.nameTooLong': '名称不能超过 20 字', 'presets.textTooLong': '内容不能超过 2000 字', 'presets.limit': '最多 20 条预设', 'presets.added': '预设已添加',
         'presets.confirmDelete': '删除预设「{name}」？', 'presets.saved': '预设已保存', 'presets.deleted': '预设已删除',
-        'settings.toolsTitle': '显示工具调用', 'settings.toolsDesc': '关闭后隐藏 🔧/📦 工具调用与结果',
-        'settings.mobileEnterTitle': '手机回车行为', 'settings.mobileEnterDesc': '选择手机端按 Enter 时换行或直接发送', 'settings.mobileEnterNewline': '回车换行', 'settings.mobileEnterSend': '回车发送',
+        'settings.toolsTitle': '显示工具调用', 'settings.toolsDesc': '在对话中显示执行过程和结果',
+        'settings.mobileEnterTitle': '回车键', 'settings.mobileEnterDesc': '选择换行或发送消息', 'settings.mobileEnterNewline': '回车换行', 'settings.mobileEnterSend': '回车发送',
         'settings.langTitle': '语言 / Language', 'settings.langDesc': '界面语言，跟随系统或手动切换',
-        'settings.themeTitle': '皮肤', 'settings.themeDesc': '默认深空 / 落日 / 易北爱乐厅 / 草原孤塔 / 黑曜白 / 蓝色大肥鱼 / 企鹅女管·白昼 / 企鹅女管·极夜 / 波奇酱 / 伊地知虹夏 / 山田凉 / 喜多郁代 / 企鹅物流 / 初音未来',
+        'settings.themeTitle': '皮肤', 'settings.themeDesc': '预览和切换皮肤',
         'theme.default': '默认深空', 'theme.dark': '落日', 'theme.light': '易北爱乐厅', 'theme.neutral': '草原孤塔', 'theme.mono': '黑曜白', 'theme.fish': '蓝色大肥鱼', 'theme.penguin': '企鹅女管·白昼', 'theme.penguin-night': '企鹅女管·极夜', 'theme.bocchi': '波奇酱', 'theme.nijika': '伊地知虹夏', 'theme.ryo': '山田凉', 'theme.kita': '喜多郁代', 'theme.penguin-logistics': '企鹅物流', 'theme.miku': '初音未来',
         'theme.panelTitle': '选择配色', 'theme.close': '关闭',
         'settings.tokenTitle': '访问令牌', 'settings.change': '更换',
@@ -1669,7 +1681,8 @@
         'scan.browserHint': 'In a browser, open the host admin page and scan with your phone camera', 'scan.unsupported': 'This app version cannot scan, please update first',
         'scan.permissionDenied': 'Camera permission not granted',
         'scan.promptHeader': 'Scan DSH Remote pairing QR', 'scan.promptLive': 'Live scan', 'scan.promptPhoto': 'Take photo', 'scan.promptGallery': 'Choose from gallery',
-        'pair.title': 'Connect your computer', 'pair.network': 'Connect both devices to the same network.', 'pair.instructions': 'In DSH settings on your computer, open Phone connection and select Connect phone to display the QR code.',
+        'pair.title': 'Connect your computer', 'pair.network': 'Connect both devices to the same network.',
+        'pair.instructions': 'Show the pairing code in DSH on your computer', 'pair.path': 'Settings → Phone connection → Connect phone',
         'pair.scan': 'Scan to connect', 'pair.more': 'Other ways to connect',
         'scan.noPhoto': 'No image received, try again', 'scan.noQr': 'No QR code detected, aim and try again',
         'scan.paired': 'Addresses imported: {count}. Connecting…', 'scan.pairedLink': 'Addresses imported from pairing code: {count}', 'scan.notPair': 'Not a DSH Remote pairing QR code',
@@ -1721,10 +1734,10 @@
         'presets.menuTitle': 'Presets', 'presets.namePrompt': 'Preset name (≤20 chars):', 'presets.textPrompt': 'Preset content (≤2000 chars):',
         'presets.nameEmpty': 'Name cannot be empty', 'presets.nameTooLong': 'Name must be ≤20 characters', 'presets.textTooLong': 'Content must be ≤2000 characters', 'presets.limit': 'At most 20 presets', 'presets.added': 'Preset added',
         'presets.confirmDelete': 'Delete preset "{name}"?', 'presets.saved': 'Preset saved', 'presets.deleted': 'Preset deleted',
-        'settings.toolsTitle': 'Show tool calls', 'settings.toolsDesc': 'Hide 🔧/📦 tool calls and results when off',
-        'settings.mobileEnterTitle': 'Mobile Enter behavior', 'settings.mobileEnterDesc': 'Choose whether Enter inserts a newline or sends', 'settings.mobileEnterNewline': 'Enter = newline', 'settings.mobileEnterSend': 'Enter = send',
+        'settings.toolsTitle': 'Show tool calls', 'settings.toolsDesc': 'Show actions and results in the conversation',
+        'settings.mobileEnterTitle': 'Enter key', 'settings.mobileEnterDesc': 'Choose a new line or send a message', 'settings.mobileEnterNewline': 'Enter = newline', 'settings.mobileEnterSend': 'Enter = send',
         'settings.langTitle': 'Language / 语言', 'settings.langDesc': 'UI language, follows system or switch manually',
-        'settings.themeTitle': 'Theme', 'settings.themeDesc': 'Deep Space / Sunset / Elbphilharmonie / Prairie Tower / Monochrome / Blue Fat Fish / Penguin Admin Day / Penguin Admin Night / Bocchi / Nijika / Ryo / Kita / Penguin Logistics / Hatsune Miku',
+        'settings.themeTitle': 'Theme', 'settings.themeDesc': 'Preview and switch themes',
         'theme.default': 'Default', 'theme.dark': 'Sunset', 'theme.light': 'Elbphilharmonie', 'theme.neutral': 'Prairie Tower', 'theme.mono': 'Monochrome', 'theme.fish': 'Blue Fat Fish', 'theme.penguin': 'Penguin Admin Day', 'theme.penguin-night': 'Penguin Admin Night', 'theme.bocchi': 'Bocchi', 'theme.nijika': 'Nijika', 'theme.ryo': 'Ryo', 'theme.kita': 'Kita', 'theme.penguin-logistics': 'Penguin Logistics', 'theme.miku': 'Hatsune Miku',
         'theme.panelTitle': 'Choose theme', 'theme.close': 'Close',
         'settings.tokenTitle': 'Access token', 'settings.change': 'Change',
@@ -1769,73 +1782,73 @@
       }
     }
   </script>
-  <script src="e2ee-config.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="relay-autopair.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="e2ee-transport.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="sha256.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="i18n.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="theme.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="genui.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="chat-files.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script defer src="vendor/katex/katex.min.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script defer src="md.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="vendor/gsap/gsap.min.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="motion.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script type="module" src="morphicons-init.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="plugin-center.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="skills.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="insights.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="teams.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="task-board.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="remote-extensions.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="extensions.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="diagnostics.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="doctor.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="history.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="session-cache.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="announcement-forms.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="cua.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="activity.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-<script src="reasoning-translation.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="turn-results.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="image-cache.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="chat-copy.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="image-preview.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="link-check.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="network.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="operations.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="workflow.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="sponsor-entry.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="relay-devices.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="account-tree.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="relay-settings.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="subagents.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="session-presets.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="permission-presets.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-<script src="approval-records.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-<script src="approval-summary.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="doctor-entry.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="device-hub.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <link rel="stylesheet" href="file-inbox.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <script src="file-inbox.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <link rel="stylesheet" href="session-deck.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <script src="session-deck.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <link rel="stylesheet" href="composer-tools.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="session-search.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="session-management.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="plan-review.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="turn-diff.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <link rel="stylesheet" href="bc-integration.css?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb">
-  <script src="lan-discovery.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="cache-upgrade.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="slash-suggestions.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="host-queue.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="host-schedule.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="composer-tools.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="session-search.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="session-management.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="plan-review.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="turn-diff.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
-  <script src="app.js?dsr-build=cced6eb2be4731bf78dd288bffb5be4bd86b3edc8d287c7693300dbdd6dc2fbb"></script>
+  <script src="e2ee-config.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="relay-autopair.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="e2ee-transport.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="sha256.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="i18n.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="theme.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="genui.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="chat-files.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script defer src="vendor/katex/katex.min.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script defer src="md.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="vendor/gsap/gsap.min.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="motion.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script type="module" src="morphicons-init.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="plugin-center.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="skills.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="insights.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="teams.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="task-board.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="remote-extensions.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="extensions.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="diagnostics.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="doctor.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="history.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="session-cache.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="announcement-forms.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="cua.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="activity.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+<script src="reasoning-translation.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="turn-results.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="image-cache.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="chat-copy.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="image-preview.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="link-check.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="network.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="operations.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="workflow.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="sponsor-entry.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="relay-devices.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="account-tree.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="relay-settings.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="subagents.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="session-presets.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="permission-presets.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+<script src="approval-records.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+<script src="approval-summary.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="doctor-entry.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="device-hub.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <link rel="stylesheet" href="file-inbox.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <script src="file-inbox.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <link rel="stylesheet" href="session-deck.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <script src="session-deck.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <link rel="stylesheet" href="composer-tools.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="session-search.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="session-management.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="plan-review.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="turn-diff.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <link rel="stylesheet" href="bc-integration.css?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426">
+  <script src="lan-discovery.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="cache-upgrade.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="slash-suggestions.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="host-queue.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="host-schedule.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="composer-tools.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="session-search.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="session-management.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="plan-review.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="turn-diff.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
+  <script src="app.js?dsr-build=05fe2f31d5e2fa789b2ccc2da3720d914234366dda994d60df92a27a094be426"></script>
 </body>
 </html>
