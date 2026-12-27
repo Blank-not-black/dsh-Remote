@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1010 180" preserveAspectRatio="none">
+  <defs>
+    <pattern id="levels" width="10" height="8" patternUnits="userSpaceOnUse">
+      <rect x="1" y="1" width="6" height="6" rx="1"/>
+    </pattern>
+    <path id="wave" d="M0 39Q108 24 210 95T495 98T744 62T1010 40"/>
+  </defs>
+  <path fill="url(#levels)" opacity=".72" d="M0 56h20v32h20V48h10V32h10v40h20v32h10V80h20v16h20V64h10v16h10v32h20v-8h20v32h10v-24h10v8h30v40h10v-8h20v8h20v-16h10v-16h10v8h20v16h30v-8h10v16h30v-24h20v8h10v-24h10v8h20v-24h20v8h20V88h10v40h10v-24h20V72h10v-8h10v16h10v24h10V88h10v8h20v32h10v8h20v-16h10V96h10V80h20v32h10v8h20V80h10V56h10v8h20V40h10v32h10v8h20v24h20V72h10v16h10V40h10V24h20v24h20v16h10V32h20v48h20V56h10V40h10v24h20v8h20V40h20v140H0Z"/>
+  <g stroke="black" fill="none" stroke-linecap="round">
+    <use href="#wave" opacity=".62"/>
+    <use href="#wave" y="10" opacity=".6"/>
+    <use href="#wave" y="20" opacity=".54"/>
+    <use href="#wave" y="30" opacity=".48"/>
+    <use href="#wave" y="40" opacity=".42"/>
+  </g>
+</svg>

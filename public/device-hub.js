@@ -475,7 +475,7 @@
     const keys=new Set(all.map(h=>h.key))
     for(const key of snapshots.keys())if(!keys.has(key)){snapshots.delete(key);positions.delete(key)}
     if(treeKey&&!keys.has(treeKey)){tree=treeKey=null}
-    if(visible('view-home'))drawSwitch(all)
+    if(visible('view-home')||root.DshTablet?.listVisible?.())drawSwitch(all)
     if(visible('view-devices')&&!planning)drawDevices(all)
   }
   function view(id){

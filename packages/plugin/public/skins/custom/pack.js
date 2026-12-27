@@ -3,9 +3,15 @@
 'use strict'
 ;(function () {
   const MAX_BYTES = 2 * 1024 * 1024
-  const slots = ['wallpaper', 'portrait', 'avatar', 'chat', 'files', 'devices', 'more',
+  const legacySlots = ['wallpaper', 'portrait', 'avatar', 'chat', 'files', 'devices', 'more',
     'commands', 'attachment', 'send', 'back', 'host', 'relay', 'pages', 'plugins',
     'schedule', 'receipts', 'general', 'model', 'notify', 'about']
+  const tabletSlots = ['landscape', 'hero', 'badge', 'idle']
+  const slots = [...legacySlots, ...tabletSlots]
+  const motifs = ['contour','tide','score','route','none']
+  const isWall = slot => slot === 'wallpaper' || slot === 'landscape'
+  const isArt = slot => slot === 'portrait' || slot === 'hero'
+  const maxEdge = slot => isWall(slot) ? 2560 : isArt(slot) ? 2048 : 512
   const colors = ['background', 'panel', 'text', 'muted', 'accent', 'onAccent']
   const prefix = 'data:image/png;base64,'
   const jpegPrefix = 'data:image/jpeg;base64,'
@@ -58,7 +64,7 @@
   function imageData(value, slot) {
     const key = 'images.' + slot
     check(typeof value === 'string', key)
-    const photo = slot === 'wallpaper' && value.startsWith(jpegPrefix)
+    const photo = isWall(slot) && value.startsWith(jpegPrefix)
     check(photo || value.startsWith(prefix), key)
     const base64 = value.slice(photo ? jpegPrefix.length : prefix.length)
     check(/^[A-Za-z0-9+/]+={0,2}$/.test(base64), key)
@@ -69,7 +75,7 @@
     check(bytes.startsWith('\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR'), key)
     const uint = i => (bytes.charCodeAt(i) * 0x1000000 + (bytes.charCodeAt(i+1) << 16) +
       (bytes.charCodeAt(i+2) << 8) + bytes.charCodeAt(i+3))
-    const width = uint(16), height = uint(20), max = slot === 'wallpaper' ? 2560 : slot === 'portrait' ? 2048 : 512
+    const width = uint(16), height = uint(20), max = maxEdge(slot)
     check(width > 0 && width <= max && height > 0 && height <= max, key + ' size')
     let data = false
     for (let i = 8; i + 12 <= bytes.length;) {
@@ -89,8 +95,11 @@
       new TextEncoder().encode(text).length <= MAX_BYTES, '2 MiB')
     let skin
     try { skin = JSON.parse(text.replace(/^\uFEFF/, '')) } catch { throw new Error('JSON') }
-    fields(skin, ['schema','version','id','name','revision','mode','colors','radius','pattern','images','wallpaper'], 'manifest')
-    check(skin.schema === 'dsh-skin' && skin.version === 1, 'schema/version')
+    const allowed = ['schema','version','id','name','revision','mode','colors','radius','pattern','images','wallpaper']
+    if (skin?.version === 2) allowed.push('motif')
+    fields(skin, allowed, 'manifest')
+    check(skin.schema === 'dsh-skin' && [1,2].includes(skin.version), 'schema/version')
+    if ('motif' in skin) check(motifs.includes(skin.motif), 'motif')
     check(typeof skin.id === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(skin.id), 'id')
     check(typeof skin.name === 'string' && skin.name.length <= 40 && skin.name.trim() &&
       !/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069<>]/.test(skin.name), 'name')
@@ -107,7 +116,7 @@
     }
     check(contrast(c.accent, c.onAccent) >= 4.5, 'onAccent/accent < 4.5')
     if ('images' in skin) {
-      fields(skin.images, slots, 'images')
+      fields(skin.images, skin.version === 1 ? legacySlots : slots, 'images')
       for (const [slot, image] of Object.entries(skin.images)) imageData(image, slot)
     }
     if ('wallpaper' in skin) {
@@ -120,7 +129,7 @@
     }
     return skin
   }
-  const api = { MAX_BYTES, slots, prefix, jpegPrefix, parse, wallStyle, wallDefaults }
+  const api = { MAX_BYTES, slots, tabletSlots, motifs, isWall, isArt, maxEdge, prefix, jpegPrefix, parse, wallStyle, wallDefaults }
   if (typeof module === 'object' && module.exports) module.exports = api
   else window.DshSkinPack = api
 })()

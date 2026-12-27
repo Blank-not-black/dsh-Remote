@@ -1,11 +1,17 @@
 ---
 name: dsh-remote-skin
-description: 为 DSH Remote 设计、生成或修改壁纸、立绘、头像和图标，制作、检查或迁移 .dshskin.json 皮肤包。支持用生图工具创作原创素材、使用用户图片或只做配色。适用于手机 Web、桌面 WebUI、管理页和 Android。
+description: 制作、拆解、检查或迁移 DSH Remote 的 .dshskin.json 皮肤包。支持从官方示例改色换图、原创主题、手机和平板横屏构图，以及桌面 WebUI 与管理页预览。
 ---
 
 # 制作 DSH Remote 皮肤
 
 你可以在任何能读到这份说明的 Agent 中完成设计。目标是交付可直接导入的 `<id>.dshskin.json` 和预览。按用户的语言交流。无需安装或连接 DSH、读取会话或获取令牌。制作时保留源稿和原图，输出到用户工作目录，勿改动 Skill、客户端或插件目录。
+
+## 根据任务选择起点
+
+- **复用官方皮肤**。新版客户端的「皮肤 → 我的皮肤 → 从官方示例开始」提供全部内置主题。想直接换图时用「用副本新建」。想由 Agent 改造时用「导出示例包」，拿到文件后先用下方 `unpack` 命令拆解。仅查看结构可读 `assets/official-light.dshskin.json`，这份轻量 v2 官方示例随技能离线提供。带人物的示例按需导出。不要仅凭名称猜测图片或复制用户皮肤库。
+- **做新作品**。保留示例原件，换用自己的 `id` 和名称，从 `revision: 1` 开始。派生作品避开 `official-` 前缀，检查素材来源和使用权限。内置专属 CSS 和动效由应用维护，不能写进包。
+- **更新同一作品**。保留 `id`，递增 `revision`，未被要求更改的图片保留原始字节。格式版本 `version` 与修订号 `revision` 各自独立。旧版 v1 继续可用，使用平板专属功能时再升级为 v2。
 
 ## 开始前，告诉用户需要准备什么
 
@@ -32,6 +38,14 @@ description: 为 DSH Remote 设计、生成或修改壁纸、立绘、头像和�
 - 先定页面和内容卡的底色，再定正文、辅助文字、主操作和按钮文字。导航可以放表情，工业风可用网格和小圆角。无需每个位置都填图。
 - 角色立绘用透明底，右下角靠边构图，轮廓在浅底或深底仍可辨认。头像和导航表情分别检查缩到 24–32 px 后能否看清。文字、徽标、输入区位置和点击区域由客户端控制。
 
+## 横屏与竖屏分别构图
+
+手机参考 390 × 844，横屏参考 1280 × 800。横屏左侧有导航和会话列表，中心还要容纳对话、输入框或双会话。主要装饰放在空白区域，头像、图标和立绘分别交付。不要把竖版立绘拉宽当壁纸。
+
+- 通用壁纸建议 1080 × 1920，横屏可另给 1920 × 1200。避免把人脸或字画在会被裁掉的边缘。两张壁纸共用定位和透明度。若焦点不同，先在原图上调整构图。
+- 横屏空白首页建议 640 × 520 左右的透明 PNG，保留完整人物轮廓。没有独立插画时按 `hero → portrait → avatar → 内置图形` 回退。角标建议 128 × 128，空任务插画建议 256 × 192。空任务按 `idle → badge → avatar → 内置图形` 回退。
+- 简单装饰可在本地保留 SVG 源稿，按需渲染为静态透明 PNG。直接使用内置矢量装饰时填写下表的 `motif` 即可。禁止把 SVG 源码、路径或 SVG 数据 URL 放进用户包。
+
 ## 写源稿
 
 新建时可以使用下方完整示例或包内的 `assets/tide.dshskin.json`，换成新皮肤自己的 `id`。修改时以原稿或导出包的副本为起点。每个皮肤一个目录。更新沿用原 `id`，增加 `revision`，要并存时另取 ID。
@@ -40,24 +54,38 @@ description: 为 DSH Remote 设计、生成或修改壁纸、立绘、头像和�
 {"schema":"dsh-skin","version":1,"id":"jade-tide","name":"青瓷潮汐","revision":1,"mode":"light","pattern":"dots","radius":16,"colors":{"background":"#E9F5F1","panel":"#FFFEF9","text":"#14302F","muted":"#48635F","accent":"#056358","onAccent":"#FFFFFF"}}
 ```
 
-- 固定 `schema` 为 `dsh-skin`，`version` 为数字 1。必填 `id` 匹配 `^[a-z][a-z0-9-]{0,39}$`，`name` 为 1–40 个 UTF-16 代码单元的简短可读名称，`revision` 为正整数，`mode` 为 `light` 或 `dark`。
+- 固定 `schema` 为 `dsh-skin`。基础示例使用数字 1，新增横屏装饰及图片用数字 2。新版支持导入 v1 和 v2。需要兼容仅支持 v1 的客户端时，保留 v1 并省略全部 v2 专属字段。必填 `id` 匹配 `^[a-z][a-z0-9-]{0,39}$`，`name` 为 1–40 个 UTF-16 代码单元的简短可读名称，`revision` 为正整数，`mode` 为 `light` 或 `dark`。
 - `colors` 必填六个 `#RRGGBB` 值。背景 `background` 和卡片 `panel` 的相对亮度浅色至少 0.75，深色至多 0.06。正文 `text`、辅助文字 `muted` 和主色 `accent` 各自对两种底色的对比度都要达到 4.5，按钮文字 `onAccent` 对主色也要达到 4.5。校验报出颜色对时，调整前景或背景再测。
 - 可选 `radius` 为 0–24 的整数，`pattern` 取 `none`、`dots` 或 `grid`。只写支持的字段。不要加入 CSS、脚本、字体、网络地址或自定义选择器。
-- 可选 `images` 按需填入下表中的键。每个文件放在源稿同目录，文件名用键名加 `.png`，壁纸另支持 `wallpaper.jpg` 或 `wallpaper.jpeg`。工具将本地静态图片嵌入包内。最终 UTF-8 包不超过 2 MiB。照片优先压缩成 JPEG，图标用透明底 PNG，建议 96–128 px。
+- 可选 `images` 按需填入下表中的键。每个文件放在源稿同目录，文件名用键名加 `.png`，两类壁纸另支持同名的 `.jpg` 或 `.jpeg`。工具将本地静态图片嵌入包内。最终 UTF-8 包不超过 2 MiB。照片优先压缩成 JPEG，图标用透明底 PNG，建议 96–128 px。
 
 | 用途 | 图片键 | 单边上限 |
 | --- | --- | --- |
+| v2 横屏壁纸、首页插画 | `landscape`、`hero` | 分别 2560、2048 px |
+| v2 设置角标、空任务插画 | `badge`、`idle` | 512 px |
 | 全局壁纸、独立立绘、头像 | `wallpaper`、`portrait`、`avatar` | 分别 2560、2048、512 px |
 | 会话、文件、设备、更多 | `chat`、`files`、`devices`、`more`。未提供 `devices` 时，设备入口沿用 `host` 图标或内置线框图标 | 512 px |
 | 指令、附件、发送、返回 | `commands`、`attachment`、`send`、`back` | 512 px |
 | 主机、云中转、自定义页面、插件、自动化、审批与回执 | `host`、`relay`、`pages`、`plugins`、`schedule`、`receipts` | 512 px |
 | 外观、模型、通知、关于 | `general`、`model`、`notify`、`about` | 512 px |
 
-在示例包顶层合入下面两项，即可让照片铺满、将画面焦点偏向右上方，同时只换附件和发送两个图标。
+v2 可选顶层 `motif` 决定平板侧栏与空白首页的装饰组合。省略时为 `contour`。长列表会自动让出空间。
+
+| 取值 | 装饰组合 | 参考 |
+| --- | --- | --- |
+| `contour` | 远山、水面 | 基础主题 |
+| `tide` | 鲸尾、海浪 | 蓝色大肥鱼 |
+| `score` | 五线谱、音轨 | 乐队系列、初音未来 |
+| `route` | 线路、城市天际线 | 企鹅系列 |
+| `none` | 关闭侧栏和首页底部装饰 | 自绘背景 |
+
+例如把下面字段合并到上面的完整源稿，给手机和平板分别准备壁纸，同时更换首页插画和两个图标。仅填写现有文件。
 
 ```json
 {
-  "images": {"wallpaper":"wallpaper.jpg", "attachment":"attachment.png", "send":"send.png"},
+  "version": 2,
+  "motif": "tide",
+  "images": {"wallpaper":"wallpaper.jpg", "landscape":"landscape.jpg", "hero":"hero.png", "attachment":"attachment.png", "send":"send.png"},
   "wallpaper": {"fit":"cover", "opacity":32, "x":70, "y":25}
 }
 ```
@@ -66,20 +94,21 @@ description: 为 DSH Remote 设计、生成或修改壁纸、立绘、头像和�
 
 ## 校验与交付
 
-**拿到完整 Skill 文件夹**并能运行 Node.js 时，使用包内工具，无需安装依赖。将下面的脚本路径改为解压后 `SKILL.md` 旁的实际路径，在源稿目录执行。输出用未占用的文件名。已有完整包可直接从第二步开始。
+**拿到完整 Skill 文件夹**并能运行 Node.js 时，使用包内工具，无需安装依赖。将下面的脚本路径改为解压后 `SKILL.md` 旁的实际路径，在源稿目录执行。输出用未占用的文件名。已有完整包可直接检查和预览。要拆解再修改时执行第一条命令，在新目录里编辑 `source.json` 和图片，完成后再打包。直接创作时从第二条开始。脚本拒绝覆盖已有文件和拆包目录。
 
 ```sh
-node scripts/skin.cjs pack source.json jade-tide.dshskin.json
-node scripts/skin.cjs check jade-tide.dshskin.json
-node scripts/skin.cjs preview jade-tide.dshskin.json preview.html
+node scripts/skin.cjs unpack official-fish.dshskin.json my-skin
+node scripts/skin.cjs pack my-skin/source.json my-bay.dshskin.json
+node scripts/skin.cjs check my-bay.dshskin.json
+node scripts/skin.cjs preview my-bay.dshskin.json preview.html
 ```
 
 **只有这段说明或没有 Node.js** 时，用可用的文件工具读取实际图片字节，以标准 Base64 编码，将 `images` 中的文件名替换为完整的 `data:image/png;base64,` 或壁纸专用 `data:image/jpeg;base64,` 加编码内容。最终文件用 UTF-8 保存。不能保留文件路径、占位符、外部 URL，也不要编造图片数据。按上述规则自检，说明未执行哪些校验。
 
 **只能聊天或生图**时，给出一段完整的纯配色 JSON，说明如何另存为 `<id>.dshskin.json`。另交付可保存的图片或提示词，标明每张图在「编辑图片」里对应的位置。明确哪些图片尚未嵌入，无法生成文件或预览时不要声称已经生成。
 
-校验器与客户端同源。离线预览用示例文字检查配色和素材。实际客户端还会解码图片。条件允许时在隔离环境检查 320、390 像素和桌面宽度下的中英文、导航、输入区、长会话列表与滚动，切回内置皮肤确认无残留。说明哪些只经过离线检查。
+校验器与客户端同源。`check` 列出总字节数与各图片在包内的占用。超限时优先压缩大图、删除重复插画，检查缩略图辨识度，保留原稿。离线预览列出手机和横屏示意，仅用于核对配色和素材。实际客户端还会解码图片。条件允许时在隔离环境检查 320、390 像素和桌面宽度下的中英文、导航、输入区、长会话列表与滚动，切回内置皮肤确认无残留。说明哪些只经过离线检查。
 
 把包和预览交给用户，说明在「更多 → 外观与输入 → 皮肤 → 我的皮肤 → 导入皮肤」预览后确认。相同 ID 替换会保留上一版，支持回滚。切回内置皮肤即可停用，移除会同时删除备份。正常更新和清缓存保留皮肤。
 
-本机 DSH 回环控制台按 DSH 配置保存，能跨重启端口恢复。Android 和普通网页各自在设备或站点内保存。换设备、换站点、清除全部本地配置或卸载前先导出。没有导入入口时需要支持 v1 的客户端。鸿蒙原生端尚未接入。
+本机 DSH 回环控制台按 DSH 配置保存，能跨重启端口恢复。Android 和普通网页各自在设备或站点内保存。换设备、换站点、清除全部本地配置或卸载前先导出。没有导入入口时需升级到支持自定义皮肤的客户端。鸿蒙原生端尚未接入。

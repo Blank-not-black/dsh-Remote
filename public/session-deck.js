@@ -237,12 +237,13 @@
       for (const [i, row] of rows.entries()) {
         row.el.dataset.deckCard = row.key
         row.el.toggleAttribute('data-deck-active', i === index)
-        row.el.inert = i !== index || folded
-        row.el.setAttribute('aria-hidden', String(i !== index || folded))
+        const inactive = deck.dataset.inspector == null && (i !== index || folded)
+        row.el.inert = inactive
+        row.el.setAttribute('aria-hidden', String(inactive))
         for (const detail of row.el.querySelectorAll('details[data-deck-details]')) detail.open = disclosures.has(lastScope + ':' + row.key + ':' + detail.dataset.deckDetails)
         counts[row.kind] = (counts[row.kind] || 0) + (row.count || 1)
       }
-      deck.dataset.folded = String(folded); stage.hidden = folded; deck.dataset.multiple = String(rows.length > 1)
+      deck.dataset.folded = String(folded); stage.hidden = folded && deck.dataset.inspector == null; deck.dataset.multiple = String(rows.length > 1)
       const active = rows[index]
       const pages = config.mobile ? rows.filter(row => row.kind === active?.kind) : rows
       const page = pages.indexOf(active)
@@ -313,6 +314,7 @@
     function move(delta) { folded = false; select(selection.index + delta) }
     function cancelGesture() { gesture = null; stage.style.removeProperty('--deck-drag') }
     function down(event) {
+      if (deck.dataset.inspector != null) return
       if (selection.rows.length < 2 || event.isPrimary === false || event.button > 0 || event.target.closest('input,textarea,select,a,[contenteditable="true"]')) return
       gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, claimed: false }
     }

@@ -3,7 +3,7 @@ import { dirname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const pages = ['index.html', 'desktop/desktop.html', 'admin.html', 'plugin.html']
-const metadata = ['version.json', 'build.json', 'update.json', 'skins/custom/skill.json']
+const metadata = ['version.json', 'build.json', 'update.json', 'skins/custom/skill.json', 'skins/custom/official.json']
 
 export async function verifyWebAssets(source, destination) {
   const queue = [...pages, ...metadata]

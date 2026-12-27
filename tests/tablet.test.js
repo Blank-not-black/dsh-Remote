@@ -1,0 +1,79 @@
+'use strict'
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { isWebAsset } = require('../relay/basic-http.cjs')
+const { workspace, layout } = require('../public/tablet.js')
+const large = layout(1280, 800)
+const compact = layout(1024, 680)
+
+test('tablet skin artwork resolves from the shipped stylesheet and through the basic relay', () => {
+  const root = path.join(__dirname, '../public')
+  const css = fs.readFileSync(path.join(root, 'tablet.css'), 'utf8')
+  const assets = new Set(Array.from(css.matchAll(/url\(["']?([^"')]+)["']?\)/g), match => match[1]))
+  assert.ok(assets.size > 0)
+  for (const file of assets) {
+    assert.ok(isWebAsset({ method: 'GET', url: '/remote/' + file }), file)
+    assert.ok(fs.statSync(path.join(root, file)).isFile(), file)
+  }
+})
+
+test('landscape needs tablet space, but the IME must not destroy a live workspace', () => {
+  assert.ok(large.wide && compact.wide)
+  assert.equal(large.list, 300)
+  for (const [w,h] of [[844,390],[960,432],[800,1280],[412,891]]) assert.equal(layout(w,h).wide, false)
+  assert.equal(layout(1024,376,true).wide, true)
+  assert.equal(layout(760,1024,true).wide, false)
+})
+
+test('single conversation folds the list only when space is needed and preserves an explicit hide', () => {
+  const s = workspace()
+  s.toggle(0,'task')
+  assert.ok(s.pane(0,large).list && s.pane(0,large).task)
+  assert.equal(s.pane(0,compact).list, false)
+  s.dismiss()
+  assert.equal(s.pane(0,compact).list, true)
+  s.toggle(0,'list')
+  s.split(true)
+  s.split(false)
+  assert.equal(s.pane(0,large).list, false)
+})
+
+test('a list or task belongs to the same runtime after swapping or focusing the other chat', () => {
+  const s = workspace()
+  s.split(true)
+  assert.ok(s.dual)
+  assert.equal(s.focus, 1)
+  s.toggle(0,'task')
+  s.swap()
+  s.select(1)
+  assert.equal(s.owner, 0)
+  assert.ok(s.pane(0,large).task && !s.pane(0,large).left)
+  assert.equal(s.pane(1,large).task, false)
+  assert.equal(s.pane(0,large).extra, large.task)
+  assert.equal(s.pane(1,large).extra, 0)
+  s.toggle(1,'list')
+  assert.ok(s.pane(1,large).list && s.pane(1,large).left)
+  assert.ok(!s.pane(0,large).task && !s.pane(0,large).list)
+  assert.equal(s.pane(1,large).extra, 300)
+  s.dismiss()
+  assert.equal(s.tool,'')
+  assert.ok(s.dual)
+})
+
+test('on a smaller tablet a drawer never consumes the other conversation', () => {
+  const s = workspace()
+  s.split(true)
+  for (const i of [0,1]) {
+    for (const tool of ['list','task']) {
+      s.toggle(i,tool)
+      assert.ok(s.pane(i,compact).overlay)
+      assert.equal(s.pane(i,compact).extra, 0)
+      assert.ok(!s.pane(1-i,compact)[tool])
+      s.toggle(i,tool)
+      assert.equal(s.tool,'')
+      assert.ok(s.dual)
+    }
+  }
+})

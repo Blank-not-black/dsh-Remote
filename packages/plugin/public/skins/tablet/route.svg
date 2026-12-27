@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 156">
+  <defs>
+    <pattern id="dots" width="12" height="12" patternUnits="userSpaceOnUse"><circle cx="6" cy="6" r="1"/></pattern>
+    <pattern id="tape" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M-2 10 10-2M6 10l4-4M-2 2l4-4" stroke="black" stroke-width="3"/></pattern>
+  </defs>
+  <path fill="url(#dots)" opacity=".48" d="M0 40h320v116H0z"/>
+  <path fill-opacity=".19" d="M0 137h78l55-55h110l77-77v151H0z"/>
+  <path d="M0 127h75l54-54h111l80-80m0 79-37 37H170l-47 47" fill="none" stroke="black"/>
+  <path d="M46 127h30l54-54h24m90-4 28-28" fill="none" stroke="black" stroke-width="3"/>
+  <path d="M72 122h9v9h-9zm53-54h10v10h-10zm111 0h9v9h-9zm44 37h7v7h-7zM37 60l8-14 8 14zm14 0 8-14 8 14z"/>
+  <path fill="url(#tape)" d="M213 137h92v8h-92z"/>
+</svg>

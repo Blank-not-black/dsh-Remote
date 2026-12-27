@@ -1,0 +1,429 @@
+/* Tablet layout is opt-in at runtime. Never change the phone single stack. */
+.pad-tools,.pad-list-head,.pad-empty,.pad-inspector,.pad-settings-head,.pad-preferences,.pad-secondary,
+.pad-action[hidden],.pad-secondary[hidden] { display:none!important }
+body.pad {
+  --pad-rail:76px;
+  --pad-rule:1px solid var(--dsr-divider,var(--dsr-line));
+  --pad-corner:min(14px,var(--dsr-radius));
+  padding:0 0 0 var(--pad-rail)!important;
+  height:100dvh;
+  overflow:hidden;
+  display:flex;
+  flex-direction:column;
+}
+body.pad-child { --pad-rail:0px; --dsr-safe-top:0px; --dsr-safe-b:0px }
+body.mobile-ui.pad #main {
+  width:100%; max-width:100%; height:auto; flex:1; min-height:0;
+  padding:18px max(20px,calc((100% - 920px)/2)); margin:0; overflow:auto;
+}
+body.pad .topbar { padding-inline:20px!important; flex-shrink:0 }
+body.pad-work .topbar,body.pad-settings .topbar,body.pad-child #mobile-nav { display:none!important }
+body.pad:not(.pad-child) #mobile-nav {
+  display:flex!important; flex-flow:column; align-items:stretch; justify-content:flex-start;
+  position:fixed; width:var(--pad-rail); height:100%; inset:0 auto 0 0; transform:none;
+  padding:calc(18px + var(--dsr-safe-top)) 6px calc(12px + var(--dsr-safe-b)); gap:6px;
+  border:0; border-right:var(--pad-rule); background:var(--dsr-panel); overflow-y:auto;
+}
+body.pad #mobile-nav .nav-btn { flex:none; min-height:62px; padding:6px 0; gap:5px }
+body.pad #mobile-nav .pad-preferences {
+  display:flex!important; flex-flow:column; min-height:60px; margin-top:auto; font-size:12px;
+}
+body.pad #mobile-nav .pad-preferences.active { color:var(--dsr-accent-strong); background:var(--dsr-accent-soft) }
+body.pad .pad-action,body.pad .pad-start {
+  flex:none; display:inline-flex; align-items:center; justify-content:center;
+  gap:6px; min-height:44px; min-width:44px; padding:0 8px;
+  font:inherit; font-size:13px; background:transparent; color:var(--dsr-muted);
+  border:0; border-radius:var(--pad-corner); cursor:pointer; touch-action:manipulation;
+}
+body.pad .pad-action:is(:hover,:active,[aria-expanded=true]),body.pad .pad-start {
+  color:var(--dsr-accent-strong); background:var(--dsr-accent-soft);
+}
+body.pad .pad-action:focus-visible,body.pad .pad-start:focus-visible { outline:2px solid var(--dsr-accent) }
+body.mobile-ui.pad-work #main {
+  position:relative; display:flex; flex-direction:row; align-items:stretch;
+  padding:var(--dsr-safe-top) 0 var(--dsr-safe-b); overflow:hidden;
+}
+body.pad-work #main #view-home {
+  width:var(--pad-list); flex:0 0 var(--pad-list); min-width:0; height:100%; padding:12px;
+  overflow:auto; scrollbar-width:thin; overscroll-behavior:contain;
+  background:var(--dsr-panel); border-right:var(--pad-rule);
+}
+/* The pinned list must stay fully visible if the initial entrance tween is interrupted. */
+body.pad-work #view-home > :is(.mobile-page-head,#workspace-nav,.session-list-head,#session-list) {
+  opacity:1!important; transform:none!important;
+}
+body.pad-work #view-home .mobile-page-head { min-height:48px; margin-bottom:8px; gap:4px }
+body.pad-work #view-home .mobile-page-head h1 { font-size:20px }
+body.pad-work #view-home .session-list-head { flex-wrap:wrap }
+body.pad-work #view-home [data-session-swipe][aria-current=true] .session-card {
+  border-color:var(--dsr-accent-line);
+}
+body.pad-work:not(.pad-dual):not(.in-session) .pad-empty {
+  display:flex!important; flex:1; min-width:0; flex-direction:column; justify-content:center; align-items:center;
+  padding:32px; text-align:center;
+}
+.pad-empty h2 { margin:0; font-size:21px }
+.pad-empty p,.pad-no-task { margin:8px 0 20px; color:var(--dsr-muted); font-size:14px; line-height:1.65 }
+body.pad .pad-start { padding-inline:20px; font-weight:650 }
+body.pad-dual:not(.in-session) #main #view-home { flex:1 }
+body.pad-dual #view-home .pad-list-head {
+  display:flex!important; align-items:center; min-height:48px; border-bottom:var(--pad-rule); margin-bottom:10px;
+}
+.pad-list-title { font-size:15px; font-weight:650; flex:1 }
+body.pad-work #main .pad-secondary:not([hidden]) {
+  display:block!important; border:0; border-left:var(--pad-rule);
+  width:var(--pad-secondary); flex:0 0 var(--pad-secondary); min-width:0; height:100%; order:4;
+}
+body.pad-work.pad-swapped #main .pad-secondary { order:-2; border-left:0; border-right:var(--pad-rule) }
+body.pad-work #main #view-session {
+  position:relative; flex:1; width:auto; min-width:0; height:100%; padding:0 12px 10px;
+  overflow:hidden; container-type:inline-size;
+}
+body.pad-work #view-session .pad-tools { display:contents!important }
+body.pad-work .pad-tools .pad-action:not(.pad-list) { order:2 }
+body.pad-work #view-session #btn-session-more { order:3 }
+.pad-owner { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+.pad-summary { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:13px }
+.pad-agents { display:none }
+body.pad .pad-task.waiting { position:relative }
+body.pad .pad-task.waiting::after {
+  content:''; position:absolute; width:8px; height:8px; right:5px; top:6px;
+  border-radius:50%; background:var(--dsr-warning);
+}
+body.pad-work #view-session #session-head {
+  padding:4px 6px; margin:0 -12px 6px; box-shadow:none; border-radius:0; gap:2px;
+  min-height:74px; background:var(--dsr-panel); border-bottom:var(--pad-rule);
+}
+body.pad-dual.pad-active #view-session #session-head {
+  background:color-mix(in srgb,var(--dsr-accent) 8%,var(--dsr-panel));
+  border-bottom-color:var(--dsr-accent-line);
+}
+body.pad-work #view-session #btn-subagents {
+  width:44px; min-height:44px; font-size:0; display:grid; place-items:center; color:var(--dsr-muted); border:0;
+}
+body.pad-work .pad-agents { display:flex }
+body.pad-work #view-session #btn-session-more { width:44px; min-height:44px; border:none; background:transparent }
+body.pad-work #btn-back { display:none }
+body.pad-work #view-session #session-head #session-title {
+  display:block; width:100%; min-height:34px; line-height:30px; padding:0 2px; font-size:16px; text-align:left;
+}
+body.pad-work #view-session #session-sub {
+  min-height:32px; margin:0; padding:0 2px; gap:5px; font-size:12px; line-height:1.4;
+}
+body.pad-dual #view-session #session-sub::before { content:attr(data-column); color:var(--dsr-accent-strong); font-weight:600 }
+body.pad-dual #view-session #session-sub svg { display:none }
+body.pad-work #view-session .section-head { margin:0 0 4px; min-height:24px; font-size:12px }
+body.pad-work #view-session #history-wrap { --chat-inset:0px; min-height:0 }
+body.pad-work #view-session #history { margin:0; padding:6px 8px 12px 0 }
+body.pad-work #view-session #composer-wrap:not(.fs) {
+  position:relative; inset:auto; width:100%; max-width:none; margin:4px auto 0; flex:none;
+  border-radius:var(--pad-corner); box-shadow:none;
+}
+body.pad-work #view-session #composer-wrap:focus-within { border-color:var(--dsr-accent) }
+body.pad-work #view-session #composer-wrap.fs { position:absolute; inset:0 }
+body.pad-work #view-session #session-deck:not([hidden]) { --deck-card-height:min(20dvh,140px) }
+body.pad-work #view-session #session-deck .session-deck-stage { max-height:20dvh; overflow:auto }
+@container (max-width: 390px) {
+  body.pad-work #view-session #session-title { font-size:15px }
+  body.pad-work #view-session #composer-wrap:not(.fs) .composer:has(.workflow-steer:not([hidden])) {
+    grid-template-columns:max-content minmax(0,1fr) auto auto;
+  }
+  body.pad-work #view-session #composer-wrap:not(.fs) .composer .workflow-steer { grid-column:1;grid-row:3 }
+  body.pad-work #view-session #composer-wrap:not(.fs) .composer:has(.workflow-steer:not([hidden])) .send-btn { grid-row:3;grid-column:2/-1 }
+  body.pad-work #view-session #composer-wrap:not(.fs) .composer:has(.workflow-steer:not([hidden])) #btn-image { grid-column:4;justify-self:end }
+}
+/* The actual controls move with the inspector. Never clone approvals. */
+body.pad-task-open .pad-inspector {
+  width:var(--pad-side); flex:0 0 var(--pad-side); padding:0 12px 14px;
+  overflow:auto; scrollbar-width:thin; overscroll-behavior:contain;
+  background:var(--dsr-panel); border-left:var(--pad-rule);
+}
+.pad-side-head {
+  display:flex; position:sticky; z-index:3; top:0; align-items:center; justify-content:space-between;
+  min-height:78px; background:var(--dsr-panel); border-bottom:var(--pad-rule); margin-bottom:14px;
+}
+.pad-side-head>div { min-width:0 }
+.pad-summary { margin-top:5px; color:var(--dsr-accent-strong); font-size:12px }
+.pad-inspector:has(#session-deck:not([hidden]),.pad-changes:not(:empty)) .pad-no-task,
+.pad-inspector .session-deck-head,.pad-inspector .session-deck-stage::before,.pad-inspector .session-deck-stage::after { display:none }
+.pad-inspector #session-deck[data-inspector] [data-deck-card] {
+  display:block!important; position:relative; max-height:none; width:100%; min-width:0; overflow-wrap:anywhere;
+  margin:0 0 12px; transform:none; box-shadow:none;
+}
+body.pad-overlay.pad-list-open #main #view-home,body.pad-overlay.pad-task-open #main .pad-inspector {
+  position:absolute; z-index:30; inset:var(--dsr-safe-top) auto var(--dsr-safe-b) 0;
+  max-width:calc((100% - var(--pad-secondary,0px)) - 12px); height:auto;
+  box-shadow:4px 0 20px var(--dsr-shadow);
+}
+body.pad-overlay.pad-swapped:not(.pad-child) #main :is(#view-home,.pad-inspector) { left:var(--pad-secondary) }
+body.mobile-ui.pad-settings #main { padding:var(--dsr-safe-top) 0 var(--dsr-safe-b); overflow:hidden }
+body.pad-settings #view-settings {
+  display:grid; height:100%; grid-template-columns:clamp(244px,26vw,308px) minmax(0,1fr);
+  grid-template-rows:minmax(0,1fr); align-items:stretch;
+}
+body.pad-settings #settings-home {
+  padding:0 12px 16px; overflow:auto; scrollbar-width:thin;
+  border-right:var(--pad-rule); background:var(--dsr-panel);
+}
+body.pad-settings #settings-home .pad-settings-head {
+  display:flex!important; align-items:center; justify-content:space-between; gap:4px;
+  min-height:68px; background:var(--dsr-panel); position:sticky; top:0; z-index:1;
+}
+.pad-settings-head h1 { margin:0; font-size:20px }
+body.pad-settings #settings-home .pad-back { color:var(--dsr-accent-strong); padding:0 4px }
+body.pad-settings #settings-home .workflow-more-group:has(.workflow-tool-list),
+body.pad-settings #settings-home .mobile-page-head,body.pad-settings #settings-home > h1,
+body.pad-settings #view-settings .workflow-back { display:none }
+body.pad-settings #settings-home [data-settings-group][aria-current=page] {
+  background:var(--dsr-accent-soft); color:var(--dsr-accent-strong); border-radius:var(--pad-corner);
+}
+body.pad-settings #view-settings .settings-subpage {
+  margin:0 auto; max-width:940px; min-width:0; overflow:auto; overscroll-behavior:contain; padding:0 clamp(20px,5vw,82px) 30px;
+}
+body.pad-settings #view-settings .workflow-subpage-head {
+  position:sticky; top:0; z-index:2; min-height:68px; background:var(--dsr-bg);
+  border-bottom:var(--pad-rule); padding:8px 0; margin:0 0 18px;
+}
+body.pad-work #view-session #composer-wrap:not(.fs) .composer { padding:6px; gap:3px }
+body.pad-work #view-session #composer-wrap:not(.fs) .composer .workflow-composer-config { overflow:hidden }
+.pad-changes :is(.dr-diff-pane-host,.dr-diff-file-name) { min-width:0; overflow:auto }
+@media(max-height:560px) {
+  body.pad-work #view-session #session-head { min-height:52px; margin-bottom:0 }
+  body.pad-work #view-session .section-head,body.pad-work #view-session #session-sub,
+  body.pad-work #view-session #session-deck { display:none!important }
+  body.pad-work #view-session #composer-wrap:not(.fs) textarea { max-height:72px }
+}
+
+/* The artwork only occupies leftover space in the tablet shell. */
+body.pad {
+  --pad-motif:url("skins/tablet/contour.svg");
+  --pad-ink:var(--dsr-accent);
+  --pad-tint:var(--dsr-brand-a,var(--dsr-accent));
+  --pad-detail:var(--dsr-brand-b,var(--dsr-accent));
+  --pad-sheet:color-mix(in srgb,var(--pad-tint) 6%,var(--dsr-panel));
+  --pad-edge:color-mix(in srgb,var(--pad-tint) 15%,var(--dsr-panel));
+  --pad-seam:color-mix(in srgb,var(--pad-ink) 19%,var(--dsr-panel));
+  --pad-horizon:url("skins/tablet/swell.svg");
+  --pad-dot:radial-gradient(circle,var(--pad-seam) 1px,transparent 1.3px);
+  --pad-badge:var(--pad-art,none);
+}
+html[data-theme="fish"] body.pad {
+  --pad-art:url("skins/blue-fish/mascot.png");
+  --pad-badge:url("skins/blue-fish/icon-star.png");
+  --pad-rest:url("skins/blue-fish/icon-sleep.png");
+
+  --pad-ink:#388bc9;
+  --pad-sheet:#f2f8ff;
+  --pad-edge:#daefff;
+}
+html:is([data-theme="penguin"],[data-theme="penguin-night"]) body.pad {
+  --pad-art:url("skins/penguin/mascot.png");
+  --pad-badge:url("skins/penguin/icon-smile.png");
+  --pad-rest:url("skins/penguin/icon-sleep.png");
+
+}
+html[data-theme="penguin-logistics"] body.pad {
+  --pad-art:url("skins/penguin-logistics/standing.png");
+  --pad-badge:url("skins/penguin-logistics/mark.svg");
+  --pad-rest:url("skins/penguin-logistics/cargo.svg");
+
+}
+/* Relative URLs inside a custom property resolve against the consuming sheet. */
+html[data-theme="bocchi"] body.pad {
+  --pad-art:url("skins/bocchi/sticker-guitar.png");
+  --pad-badge:url("skins/bocchi/icon-smile.png");
+  --pad-rest:url("skins/bocchi/icon-blush.png");
+}
+html[data-theme="ryo"] body.pad {
+  --pad-art:url("skins/ryo/sticker-live.png");
+  --pad-badge:url("skins/ryo/icon-live.png");
+  --pad-rest:url("skins/ryo/icon-reddress.png");
+}
+html[data-theme="nijika"] body.pad {
+  --pad-art:url("skins/nijika/sticker-live.png");
+  --pad-badge:url("skins/nijika/icon-live.png");
+  --pad-rest:url("skins/nijika/icon-reddress.png");
+}
+html[data-theme="kita"] body.pad {
+  --pad-art:url("skins/kita/sticker-live.png");
+  --pad-badge:url("skins/kita/icon-live.png");
+  --pad-rest:url("skins/kita/icon-reddress.png");
+}
+html[data-theme="miku"] body.pad { --pad-art:url("skins/miku/chibi.png") }
+html:is([data-theme="fish"],[data-skin-motif="tide"]) body.pad {
+  --pad-motif:url("skins/tablet/tide.svg");
+}
+html:is([data-theme="penguin"],[data-theme="penguin-night"],[data-theme="penguin-logistics"],[data-skin-motif="route"]) body.pad {
+  --pad-motif:url("skins/tablet/route.svg");
+  --pad-horizon:url("skins/tablet/skyline.svg");
+}
+html:is([data-theme="bocchi"],[data-theme="ryo"],[data-theme="nijika"],[data-theme="kita"],[data-theme="miku"],[data-skin-motif="score"]) body.pad {
+  --pad-motif:url("skins/tablet/score.svg");
+  --pad-horizon:url("skins/tablet/soundwave.svg");
+}
+html[data-custom-skin] body.pad {
+  --pad-art:var(--dsr-skin-hero,var(--dsr-skin-portrait,var(--dsr-skin-avatar,none)));
+  --pad-badge:var(--dsr-skin-badge,var(--dsr-skin-avatar,none));
+  --pad-rest:var(--dsr-skin-idle,var(--pad-badge));
+  --pad-tint:var(--dsr-accent);
+}
+html[data-skin-motif="none"] body.pad :is(.pad-empty,#view-home,#settings-home,.pad-inspector)::after { content:none }
+html:is([data-theme="penguin"],[data-theme="penguin-night"],[data-theme="penguin-logistics"],[data-skin-motif="route"]) body.pad .pad-empty::after {
+  height:21%;
+}
+html[data-theme="penguin-logistics"] body.pad .pad-empty::before {
+  background:var(--pad-art) center / contain no-repeat;
+  mask-image:linear-gradient(black 78%,transparent 92%);
+}
+html:is([data-theme="default"],[data-theme="light"],[data-theme="neutral"],[data-theme="dark"],[data-theme="mono"]):not([data-skin-motif]:not([data-skin-motif="contour"])) body.pad .pad-empty::after {
+  height:18%; opacity:.22;
+}
+/* Keep the existing portrait out of the central illustration. */
+html:is([data-theme="miku"],[data-theme="bocchi"],[data-theme="ryo"],[data-theme="nijika"],[data-theme="kita"],[data-theme="penguin-logistics"])
+  body.pad-work:not(.in-session)::before,
+html[data-custom-skin][data-skin-images~="portrait"] body.pad-work:not(.in-session)::after { content:none!important }
+html:is([data-theme="miku"],[data-theme="bocchi"],[data-theme="ryo"],[data-theme="nijika"],[data-theme="kita"],[data-theme="penguin-logistics"])
+  body.pad-work.in-session::before { opacity:.13!important }
+
+/* The rail, paper and canvas use progressively softer tints. */
+body.pad:not(.pad-child) #mobile-nav {
+  --dsr-nav-muted:var(--dsr-muted);
+  --dsr-nav-active:var(--dsr-accent-strong);
+  background:
+    radial-gradient(ellipse 100% 56% at 50% 50%,transparent 35%,var(--pad-edge) 98%),
+    var(--pad-dot) center / 16px 16px, var(--pad-sheet);
+  border-color:var(--pad-seam);
+}
+body.pad #mobile-nav .nav-btn,body.pad #mobile-nav .pad-preferences {
+  color:var(--dsr-muted); border-radius:var(--pad-corner);
+}
+body.pad #mobile-nav :is(.nav-btn,.pad-preferences).active {
+  background:var(--dsr-panel); color:var(--dsr-accent-strong);
+  box-shadow:0 2px 8px color-mix(in srgb,var(--pad-ink) 12%,transparent), inset 0 0 0 1px var(--pad-seam);
+}
+body.pad-work #main #view-home,
+body.pad-settings #settings-home,
+body.pad-task-open #main .pad-inspector {
+  background:
+    radial-gradient(ellipse 115% 52% at 96% 100%,var(--pad-edge),transparent),
+    linear-gradient(var(--pad-sheet),var(--pad-sheet) 50%,var(--dsr-panel));
+  border-color:var(--pad-seam);
+}
+body.pad-work #main #view-home:not(.hidden),
+body.pad-work.pad-list-open #main #view-home,
+body.pad-settings #view-settings #settings-home,
+body.pad-task-open #main .pad-inspector {
+  display:flex!important; flex-direction:column;
+}
+body.pad-work #view-home > *,body.pad-settings #settings-home > *,body.pad-task-open .pad-inspector > * { flex-shrink:0 }
+body.pad-work #view-home::after,
+body.pad-settings #settings-home::after,
+body.pad-task-open .pad-inspector::after {
+  content:""; display:block; pointer-events:none;
+  order:100; flex:0 1 158px; min-height:0; margin:auto -12px -12px;
+  background:linear-gradient(105deg,var(--pad-tint),var(--pad-ink));
+  mask:var(--pad-motif) right bottom / 100% auto no-repeat;
+  opacity:.46;
+}
+body.pad-task-open .pad-inspector::after {
+  mask:var(--pad-horizon) right bottom / auto 90% no-repeat;
+  margin-bottom:-14px; opacity:.33;
+}
+body.pad-task-open .pad-inspector:has(#session-deck:not([hidden]),.pad-changes:not(:empty))::after {
+  mask:none; opacity:.66;
+  background:var(--pad-rest,var(--pad-badge)) right 20px bottom 17px / auto 58% no-repeat,
+    var(--pad-dot) right 10px bottom 10px / 13px 13px;
+  mask-image:linear-gradient(145deg,transparent 30%,#000 84%);
+}
+body.pad-dual #main #view-home.hub-overview .pad-list-head { display:flex!important }
+body.pad-settings #settings-home::after { margin-bottom:-16px }
+body.pad-work #view-home .mobile-page-head h1::after,
+body.pad-settings .pad-settings-head h1::after,
+body.pad-task-open .pad-side-head strong::after {
+  content:""; display:inline-block; vertical-align:top; margin:2px 0 0 7px;
+  width:18px; height:16px; pointer-events:none;
+  background:linear-gradient(110deg,var(--pad-tint) 54%,var(--pad-detail) 55%);
+  clip-path:polygon(33% 13%,44% 48%,66% 57%,44% 66%,33% 100%,23% 66%,0 57%,23% 48%,33% 13%,78% 0,85% 18%,100% 24%,85% 31%,78% 50%,71% 31%,56% 24%,71% 18%,78% 0);
+}
+body.pad-task-open .pad-side-head strong::after { width:15px; height:14px }
+body.pad-work #view-home .session-card,
+body.pad-settings #settings-home .workflow-settings-list,
+body.pad-settings #view-settings .workflow-settings-card {
+  border-color:var(--pad-seam);
+  box-shadow:0 3px 10px color-mix(in srgb,var(--pad-ink) 5%,transparent);
+}
+body.pad-work #view-home [data-session-swipe][aria-current=true] .session-card,
+body.pad-settings #settings-home [data-settings-group][aria-current=page] {
+  background:color-mix(in srgb,var(--pad-tint) 15%,var(--dsr-panel));
+  box-shadow:inset 3px 0 var(--dsr-accent);
+}
+body.pad-settings #settings-home .pad-settings-head,
+body.pad-task-open .pad-side-head { background:var(--pad-sheet); border-color:var(--pad-seam) }
+body.pad-settings #view-settings .workflow-subpage-head {
+  grid-template-columns:minmax(0,1fr) auto; border-bottom-color:var(--pad-seam);
+  background:linear-gradient(90deg,var(--dsr-bg) 30%,var(--pad-sheet));
+}
+body.pad-settings #view-settings .workflow-subpage-head::after {
+  content:""; width:98px; height:50px; pointer-events:none;
+  background:var(--pad-badge) right 8px center / 50px 50px no-repeat,
+             var(--pad-dot) left center / 11px 11px;
+}
+body.pad-work #view-session #session-head {
+  background:linear-gradient(105deg,var(--pad-sheet),var(--dsr-panel) 82%);
+  border-bottom-color:var(--pad-seam);
+}
+body.pad-dual.pad-active #view-session #session-head {
+  background:linear-gradient(105deg,var(--pad-edge),var(--pad-sheet));
+  box-shadow:inset 0 -2px var(--dsr-accent);
+}
+body.pad-work #view-session #composer-wrap:not(.fs) {
+  background:linear-gradient(var(--dsr-panel) 55%,var(--pad-sheet));
+  box-shadow:0 4px 14px color-mix(in srgb,var(--pad-ink) 9%,transparent);
+}
+body.pad-work #view-session #composer-wrap:not(.fs):not(:focus-within) { border-color:var(--pad-seam) }
+
+/* A single illustration in the unused conversation space, with a smaller
+   version for idle tasks. The rest of the session is kept clear for reading. */
+body.pad-work .pad-empty {
+  position:relative; isolation:isolate; overflow:hidden;
+  background:radial-gradient(ellipse at 50% 42%,var(--pad-sheet),transparent 72%);
+}
+body.pad-work .pad-empty::before,body.pad-task-open .pad-no-task::before {
+  content:""; display:block; width:min(100%,310px); height:clamp(128px,27dvh,242px);
+  margin:0 auto 15px; pointer-events:none;
+  background:
+    var(--pad-art,none) center / contain no-repeat,
+    radial-gradient(circle at 84% 23%,var(--pad-detail) 4px,transparent 5px),
+    radial-gradient(circle at 13% 63%,var(--pad-tint) 3px,transparent 4px),
+    radial-gradient(circle at 19% 29%,transparent 7px,var(--pad-tint) 8px 9px,transparent 10px),
+    radial-gradient(circle at 86% 72%,transparent 12px,var(--pad-seam) 13px 15px,transparent 16px),
+    radial-gradient(circle closest-side,var(--pad-edge) 79%,transparent 80% 88%,var(--pad-seam) 89%,transparent 90%);
+}
+body.pad-work .pad-empty::after {
+  content:""; position:absolute; bottom:0; right:0; width:100%; height:25%; pointer-events:none; z-index:-1;
+  background:linear-gradient(90deg,var(--pad-tint),var(--pad-ink)); opacity:.34;
+  mask:var(--pad-horizon) center bottom / 100% 100% no-repeat;
+}
+body.pad-work .pad-empty h2 { font-size:clamp(21px,2vw,26px); font-weight:680 }
+body.pad-work .pad-empty p { font-size:15px; line-height:1.7; max-width:34em }
+body.pad-work .pad-start {
+  color:var(--dsr-on-accent); background:var(--dsr-accent);
+  min-height:48px; padding-inline:24px; font-size:15px;
+  box-shadow:0 5px 12px color-mix(in srgb,var(--dsr-accent) 20%,transparent);
+}
+body.pad-task-open .pad-no-task { margin:clamp(14px,9dvh,86px) 14px 0; text-align:center; text-wrap:balance }
+body.pad-task-open .pad-no-task::before {
+  --pad-art:var(--pad-rest,var(--pad-badge)); width:172px; max-width:100%; height:min(13dvh,98px);
+}
+/* Custom skins share the light/default base. Prefer their own artwork. */
+html:is([data-theme="default"],[data-theme="light"],[data-theme="dark"],[data-theme="mono"],[data-theme="neutral"]):not([data-skin-images~="avatar"],[data-skin-images~="portrait"],[data-skin-images~="hero"])
+  body.pad .pad-empty::before,
+html:is([data-theme="default"],[data-theme="light"],[data-theme="dark"],[data-theme="mono"],[data-theme="neutral"]):not([data-skin-images~="avatar"],[data-skin-images~="idle"],[data-skin-images~="badge"])
+  body.pad .pad-no-task::before {
+  background:linear-gradient(125deg,var(--pad-ink) 36%,var(--pad-detail));
+  mask:url("skins/tablet/dialog.svg") center / auto 76% no-repeat;
+}
+@media (forced-colors: active) {
+  body.pad :is(#view-home,#settings-home,.pad-inspector,.pad-empty,.pad-no-task)::after,
+  body.pad :is(.pad-empty,.pad-no-task)::before { display:none }
+}

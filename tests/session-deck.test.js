@@ -83,6 +83,14 @@ test('手机按类别切换审批，折叠显示请求总数和任务进度', ()
   compact.matches = false; compact.change()
   assert.equal(stage.hidden,true,'手动折叠不应被键盘关闭撤销')
   assert.deepEqual(layouts,[false,true,true,false])
+  wrapper.dataset.inspector = ''
+  deck.refresh()
+  assert.equal(stage.hidden,false)
+  assert.ok(pending.every(card => !card.inert && card['aria-hidden'] === 'false'))
+  delete wrapper.dataset.inspector
+  deck.refresh()
+  assert.equal(stage.hidden,true)
+  assert.ok(pending.every(card => card.inert))
 })
 test('命令去重保留工作目录、升权范围、原因和可展开的完整原请求', () => {
   const deck = reviewFixture(), command = 'node --test --test-isolation=none title.test.cjs'

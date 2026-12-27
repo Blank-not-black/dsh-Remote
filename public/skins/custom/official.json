@@ -1,0 +1,387 @@
+{
+  "default": {
+    "skin": {
+      "schema": "dsh-skin",
+      "version": 2,
+      "id": "official-default",
+      "name": "默认深空",
+      "revision": 1,
+      "mode": "dark",
+      "motif": "contour",
+      "pattern": "none",
+      "radius": 14,
+      "colors": {
+        "background": "#0D1117",
+        "panel": "#161B22",
+        "text": "#F0F6FC",
+        "muted": "#A7B0BC",
+        "accent": "#58A6FF",
+        "onAccent": "#07111F"
+      }
+    },
+    "files": {}
+  },
+  "dark": {
+    "skin": {
+      "schema": "dsh-skin",
+      "version": 2,
+      "id": "official-dark",
+      "name": "落日",
+      "revision": 1,
+      "mode": "dark",
+      "motif": "contour",
+      "pattern": "none",
+      "radius": 14,
+      "colors": {
+        "background": "#161316",
+        "panel": "#251D1D",
+        "text": "#FFF4E6",
+        "muted": "#D2BEB0",
+        "accent": "#FFB86B",
+        "onAccent": "#1A120B"
+      }
+    },
+    "files": {}
+  },
+  "light": {
+    "skin": {
+      "schema": "dsh-skin",
+      "version": 2,
+      "id": "official-light",
+      "name": "易北爱乐厅",
+      "revision": 1,
+      "mode": "light",
+      "motif": "contour",
+      "pattern": "none",
+      "radius": 14,
+      "colors": {
+        "background": "#F5F7F8",
+        "panel": "#FFFFFF",
+        "text": "#182126",
+        "muted": "#52616A",
+        "accent": "#176B87",
+        "onAccent": "#FFFFFF"
+      }
+    },
+    "files": {}
+  },
+  "neutral": {
+    "skin": {
+      "schema": "dsh-skin",
+      "version": 2,
+      "id": "official-neutral",
+      "name": "草原孤塔",
+      "revision": 1,
+      "mode": "light",
+      "motif": "contour",
+      "pattern": "none",
+      "radius": 14,
+      "colors": {
+        "background": "#EEF1E8",
+        "panel": "#FAFBF6",
+        "text": "#1F281C",
+        "muted": "#4E5D49",
+        "accent": "#47643C",
+        "onAccent": "#F5F1E3"
+      }
+    },
+    "files": {}
+  },
+  "mono": {
+    "skin": {
+      "schema": "dsh-skin",
+      "version": 2,
+      "id": "official-mono",
+      "name": "黑曜白",
+      "revision": 1,
+      "mode": "dark",
+      "motif": "contour",
+      "pattern": "none",
+      "radius": 8,
+      "colors": {
+        "background": "#050505",
+        "panel": "#111111",
+        "text": "#F5F5F5",
+        "muted": "#A3A3A3",
+        "accent": "#F5F5F5",
+        "onAccent": "#050505"
+      }
+    },
+    "files": {}
+  },
+  "fish": {
+    "skin": {
+      "schema": "dsh-skin",
+      "version": 2,
+      "id": "official-fish",
+      "name": "蓝色大肥鱼",
+      "revision": 1,
+      "mode": "light",
+      "motif": "tide",
+      "pattern": "none",
+      "radius": 18,
+      "colors": {
+        "background": "#EAF6FF",
+        "panel": "#FFFFFF",
+        "text": "#17284F",
+        "muted": "#465F86",
+        "accent": "#2F52D0",
+        "onAccent": "#FFFFFF"
+      },
+      "wallpaper": {
+        "fit": "tile",
+        "opacity": 12,
+        "tileSize": 280
+      }
+    },
+    "files": {
+      "portrait": "blue-fish/mascot.png",
+      "wallpaper": "blue-fish/pattern.png",
+      "avatar": "blue-fish/face.png",
+      "chat": "blue-fish/icon.png",
+      "files": "blue-fish/icon-wink.png",
+      "devices": "blue-fish/icon-smile.png",
+      "more": "blue-fish/icon-star.png",
+      "badge": "blue-fish/icon-star.png",
+      "idle": "blue-fish/icon-sleep.png"
+    }
+  },
+  "penguin": {
+    "skin": {
+      "schema": "dsh-skin",
+      "version": 2,
+      "id": "official-penguin",
+      "name": "企鹅女管·白昼",
+      "revision": 1,
+      "mode": "light",
+      "motif": "route",
+      "pattern": "grid",
+      "radius": 8,
+      "colors": {
+        "background": "#EDF3FA",
+        "panel": "#FFFFFF",
+        "text": "#16212D",
+        "muted": "#52657B",
+        "accent": "#2B6CB0",
+        "onAccent": "#FFFFFF"
+      }
+    },
+    "files": {
+      "portrait": "penguin/mascot.png",
+      "avatar": "penguin/face.png",
+      "chat": "penguin/icon.png",
+      "files": "penguin/icon-dizzy.png",
+      "devices": "penguin/icon-smile.png",
+      "more": "penguin/icon-wink.png",
+      "badge": "penguin/icon-smile.png",
+      "idle": "penguin/icon-sleep.png"
+    }
+  },
+  "penguin-night": {
+    "skin": {
+      "schema": "dsh-skin",
+      "version": 2,
+      "id": "official-penguin-night",
+      "name": "企鹅女管·极夜",
+      "revision": 1,
+      "mode": "dark",
+      "motif": "route",
+      "pattern": "grid",
+      "radius": 8,
+      "colors": {
+        "background": "#10151B",
+        "panel": "#1A222C",
+        "text": "#EAF1F8",
+        "muted": "#A3B2C2",
+        "accent": "#F2C230",
+        "onAccent": "#1A1F26"
+      }
+    },
+    "files": {
+      "portrait": "penguin/mascot.png",
+      "avatar": "penguin/face.png",
+      "chat": "penguin/icon.png",
+      "files": "penguin/icon-dizzy.png",
+      "devices": "penguin/icon-smile.png",
+      "more": "penguin/icon-wink.png",
+      "badge": "penguin/icon-smile.png",
+      "idle": "penguin/icon-sleep.png"
+    }
+  },
+  "penguin-logistics": {
+    "skin": {
+      "schema": "dsh-skin",
+      "version": 2,
+      "id": "official-penguin-logistics",
+      "name": "企鹅物流",
+      "revision": 1,
+      "mode": "dark",
+      "motif": "route",
+      "pattern": "dots",
+      "radius": 12,
+      "colors": {
+        "background": "#12161B",
+        "panel": "#1D252E",
+        "text": "#F5F1EB",
+        "muted": "#B6C3D5",
+        "accent": "#E9B66F",
+        "onAccent": "#1C130A"
+      }
+    },
+    "files": {
+      "portrait": "penguin-logistics/standing.png"
+    }
+  },
+  "bocchi": {
+    "skin": {
+      "schema": "dsh-skin",
+      "version": 2,
+      "id": "official-bocchi",
+      "name": "波奇酱",
+      "revision": 1,
+      "mode": "light",
+      "motif": "score",
+      "pattern": "dots",
+      "radius": 16,
+      "colors": {
+        "background": "#FFD9E8",
+        "panel": "#FFFFFF",
+        "text": "#292638",
+        "muted": "#70596A",
+        "accent": "#BA0C50",
+        "onAccent": "#FFFFFF"
+      }
+    },
+    "files": {
+      "portrait": "bocchi/stand.png",
+      "hero": "bocchi/sticker-guitar.png",
+      "avatar": "bocchi/face.png",
+      "chat": "bocchi/icon-smile.png",
+      "files": "bocchi/icon-wink.png",
+      "devices": "bocchi/icon-star.png",
+      "more": "bocchi/icon-blush.png",
+      "badge": "bocchi/icon-smile.png",
+      "idle": "bocchi/icon-blush.png"
+    }
+  },
+  "nijika": {
+    "skin": {
+      "schema": "dsh-skin",
+      "version": 2,
+      "id": "official-nijika",
+      "name": "伊地知虹夏",
+      "revision": 1,
+      "mode": "light",
+      "motif": "score",
+      "pattern": "dots",
+      "radius": 16,
+      "colors": {
+        "background": "#FFF3D5",
+        "panel": "#FFFFFF",
+        "text": "#332C23",
+        "muted": "#6F6048",
+        "accent": "#94600C",
+        "onAccent": "#FFFFFF"
+      }
+    },
+    "files": {
+      "portrait": "nijika/stand.png",
+      "hero": "nijika/sticker-live.png",
+      "avatar": "nijika/face.png",
+      "chat": "nijika/icon-seifuku.png",
+      "files": "nijika/icon-live.png",
+      "devices": "nijika/face.png",
+      "more": "nijika/icon-reddress.png",
+      "badge": "nijika/icon-live.png",
+      "idle": "nijika/icon-reddress.png"
+    }
+  },
+  "ryo": {
+    "skin": {
+      "schema": "dsh-skin",
+      "version": 2,
+      "id": "official-ryo",
+      "name": "山田凉",
+      "revision": 1,
+      "mode": "light",
+      "motif": "score",
+      "pattern": "dots",
+      "radius": 16,
+      "colors": {
+        "background": "#E9F1FA",
+        "panel": "#FFFFFF",
+        "text": "#243142",
+        "muted": "#566A80",
+        "accent": "#315D91",
+        "onAccent": "#FFFFFF"
+      }
+    },
+    "files": {
+      "portrait": "ryo/stand.png",
+      "hero": "ryo/sticker-live.png",
+      "avatar": "ryo/face.png",
+      "chat": "ryo/icon-reddress.png",
+      "files": "ryo/icon-seifuku.png",
+      "devices": "ryo/face.png",
+      "more": "ryo/icon-live.png",
+      "badge": "ryo/icon-live.png",
+      "idle": "ryo/icon-reddress.png"
+    }
+  },
+  "kita": {
+    "skin": {
+      "schema": "dsh-skin",
+      "version": 2,
+      "id": "official-kita",
+      "name": "喜多郁代",
+      "revision": 1,
+      "mode": "light",
+      "motif": "score",
+      "pattern": "dots",
+      "radius": 16,
+      "colors": {
+        "background": "#FFE9E5",
+        "panel": "#FFFFFF",
+        "text": "#38292A",
+        "muted": "#75585B",
+        "accent": "#B6373C",
+        "onAccent": "#FFFFFF"
+      }
+    },
+    "files": {
+      "portrait": "kita/stand.png",
+      "hero": "kita/sticker-live.png",
+      "avatar": "kita/face.png",
+      "chat": "kita/icon-seifuku.png",
+      "files": "kita/icon-live.png",
+      "devices": "kita/face.png",
+      "more": "kita/icon-reddress.png",
+      "badge": "kita/icon-live.png",
+      "idle": "kita/icon-reddress.png"
+    }
+  },
+  "miku": {
+    "skin": {
+      "schema": "dsh-skin",
+      "version": 2,
+      "id": "official-miku",
+      "name": "初音未来",
+      "revision": 1,
+      "mode": "light",
+      "motif": "score",
+      "pattern": "dots",
+      "radius": 16,
+      "colors": {
+        "background": "#F3FFFC",
+        "panel": "#FFFFFF",
+        "text": "#173B3B",
+        "muted": "#526D69",
+        "accent": "#126D69",
+        "onAccent": "#FFFFFF"
+      }
+    },
+    "files": {
+      "portrait": "miku/chibi.png"
+    }
+  }
+}

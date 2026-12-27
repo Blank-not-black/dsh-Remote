@@ -11,7 +11,7 @@ const DIRECT_POLL_FEEDBACK_URL = 'https://vm-0-2-ubuntu.tail1f6fc4.ts.net/submit
 /* ---------------- 状态 ---------------- */
 const LS = {
   // Browser sessions must never inherit another user's saved hosts or keys.
-  transient(k) { return globalThis.DshWebSession && ['token','server','servers','servers-v2','activeServer'].includes(k) },
+  transient(k) { return (globalThis.DshWebSession || globalThis.DshTablet?.embedded) && ['token','server','servers','servers-v2','activeServer'].includes(k) },
   get(k, d) { if (this.transient(k)) return d; try { return localStorage.getItem(k) ?? d } catch { return d } },
   set(k, v) { if (this.transient(k)) return true; if (globalThis.DshWebSession && String(v).includes(globalThis.DshWebSession.handle)) return false; try { localStorage.setItem(k, v); return true } catch(error) { try { globalThis.DshDiagnostics?.storageFailure(k,error) } catch {} return false } },
   del(k) { if (this.transient(k)) return; try { localStorage.removeItem(k) } catch {} }
@@ -149,6 +149,7 @@ for (const key of ['server', 'token']) {
     set(next) {
       if (next === value) return
       cancelHistoryLoad()
+      if (!switchingPairedRoute && state.current) globalThis.DshTablet?.leavingHost?.()
       value = next; connectionGeneration++
       if (state.versionWarningMode) closeAppVersionWarning()
       globalThis.DshCua?.reset()
@@ -841,7 +842,7 @@ async function refreshHostDescription({ notify = false, afterPair = false } = {}
       const desc = $('host-desc')
       if (desc && host) desc.textContent = hostDescriptionText(host)
       renderOverview()
-      void offerLocalRelayPairing(connection)
+      if (!globalThis.DshTablet?.embedded) void offerLocalRelayPairing(connection)
       return host
     } catch (error) {
       if (!connection.valid()) return null
@@ -997,6 +998,7 @@ function loadServers() {
 }
 
 function saveServers() {
+  globalThis.DshTablet?.routesChanged?.()
   LS.set('servers-v2', JSON.stringify({
     servers: state.servers,
     groups: state.groups,
@@ -1196,6 +1198,7 @@ function refreshableEntry() {
   return null
 }
 function schedulePairedRefresh(force = false) {
+  if (globalThis.DshTablet?.embedded) return
   if (document.hidden || !state.token || navigator.onLine === false || !refreshableEntry()) return
   if (force) {
     pairingRefresh?.abort()
@@ -2265,7 +2268,7 @@ async function pollKind(kind, cancellation) {
       if (state.current) void resyncCurrentSession()
     },
     beforeReplay(events, effectiveSince) {
-      if (kind !== 'mux' || !window.NativeBackground?.handlePendingEvent) return
+      if (kind !== 'mux' || globalThis.DshTablet?.embedded || !window.NativeBackground?.handlePendingEvent) return
       // Mark resolved requests before replaying the baseline to avoid duplicate notifications.
       for (const item of events) {
         const payload = item.event?.payload
@@ -2357,9 +2360,9 @@ function onMuxFrame(full) {
 function onHostFrame(full) {
   const f = full.payload
   if (!f) return
-  if (f.type === 'host/relay-activation') { void syncRelayActivation(f.activationId); return }
+  if (f.type === 'host/relay-activation') { if (!globalThis.DshTablet?.embedded) void syncRelayActivation(f.activationId); return }
   if (f.type === 'schedule/changed') { void hostSchedule?.refresh(true); return }
-  if (['host/session-status', 'host/agent-error'].includes(f.type) && typeof window !== 'undefined' && window.NativeBackground?.handleTaskEvent) window.NativeBackground.handleTaskEvent(bgBase(), state.token || '', JSON.stringify(full), f.replay === true)
+  if (!globalThis.DshTablet?.embedded && ['host/session-status', 'host/agent-error'].includes(f.type) && typeof window !== 'undefined' && window.NativeBackground?.handleTaskEvent) window.NativeBackground.handleTaskEvent(bgBase(), state.token || '', JSON.stringify(full), f.replay === true)
   if (f.type === 'host/pinned-sessions-changed') {
     state.wbPinned = Array.isArray(f.pinnedSessionIds) ? f.pinnedSessionIds : []
     renderSessions()
@@ -2509,7 +2512,7 @@ function observeCompactionEvent(sessionId, event, meta = {}) {
 }
 
 function forwardTaskEvent(sessionId, event, meta = {}) {
-  if (!window.NativeBackground?.handleTaskEvent) return
+  if (globalThis.DshTablet?.embedded || !window.NativeBackground?.handleTaskEvent) return
   const frame = { remoteEventId: meta.remoteEventId, payload: { type: 'session/event', sessionId, event } }
   try { window.NativeBackground.handleTaskEvent(bgBase(), state.token || '', JSON.stringify(frame), meta.replay === true) } catch {}
 }
@@ -3292,13 +3295,14 @@ function stashComposerDraft(sessionId = state.current) {
   const input = $('composer-input')
   if (!sessionId || !input) return
   const text = input.value
-  if (text) composerDrafts.set(sessionId, text)
-  else composerDrafts.delete(sessionId)
+  const drafts = globalThis.DshTablet?.drafts?.() || composerDrafts
+  if (text) drafts.set(sessionId, text)
+  else drafts.delete(sessionId)
 }
 function restoreComposerDraft(sessionId) {
   const input = $('composer-input')
   if (!input) return
-  const text = composerDrafts.get(sessionId) || ''
+  const text = (globalThis.DshTablet?.drafts?.() || composerDrafts).get(sessionId) || ''
   if (input.value === text) return
   input.value = text
   if (typeof autosize === 'function') autosize(input)
@@ -3323,6 +3327,7 @@ function prefetchSessionHistory(id) {
 }
 
 async function openSession(id) {
+  if (globalThis.DshTablet?.focusExisting?.(id)) return
   globalThis.DshDeviceHub?.opened(id)
   globalThis.DshDiagnostics?.record('session.open',{phase:'start',sessionId:id,server:state.server})
   if (state.current && state.current !== id) {
@@ -3439,11 +3444,11 @@ async function closeSession() {
 function bindNativeBack() {
   if (!CAP?.isNativePlatform?.()) return
   try {
-    CAP.Plugins?.App?.addListener?.('appStateChange', ({ isActive }) => {
+    if (!globalThis.DshTablet?.embedded) CAP.Plugins?.App?.addListener?.('appStateChange', ({ isActive }) => {
       if (isActive) onResume()
       else markRealtimeBackgrounded()
     })
-    CAP.Plugins?.App?.addListener?.('backButton', () => {
+    const onBack = () => {
       if (typeof window !== 'undefined' && window.DshSlashSuggestions?.close()) return
       if ($('composer-wrap')?.classList.contains('fs')) { setComposerFullscreen(false); return }
       if (customSelectCurrent) { closeCustomSelect(); return }
@@ -3465,6 +3470,7 @@ function bindNativeBack() {
       if (dialog) { dialog.close(); return }
       const openModal = [...document.querySelectorAll('.modal')].find(m => !m.classList.contains('hidden'))
       if (openModal) { if (openModal.id === 'modal-notes') closeNotesModal(); else if (openModal.id === 'modal-archive') closeArchiveConfirm(); else if (openModal.id === 'modal-rename') closeRenameSession(); else if (openModal.id === 'modal-app-version-warning') closeAppVersionWarning(false); else if (openModal.id === 'modal-scan-live') closeLiveScan(''); else if (openModal.id === 'modal-announcement') { if (state.announcementItems.some(item => item.force)) return; closeAnnouncement(false); return } else openModal.classList.add('hidden'); return }   // 先关弹窗
+      if (globalThis.DshTablet?.back?.()) return
       if (!$('view-settings').classList.contains('hidden')) {
         if ($('settings-home').classList.contains('hidden')) showSettingsHome()
         else showView('view-home')
@@ -3478,7 +3484,9 @@ function bindNativeBack() {
       }
       if ($('view-home').classList.contains('hidden')) { showView('view-home'); return }
       try { CAP.Plugins?.App?.exitApp?.() } catch {}                  // 主页再返回 → 退出(与系统一致)
-    })
+    }
+    if (globalThis.DshTablet?.embedded) globalThis.DshTablet.onBack = onBack
+    else CAP.Plugins?.App?.addListener?.('backButton', onBack)
   } catch {}
 }
 
@@ -4826,7 +4834,10 @@ async function sendMessage(requestedMode) {
   const mode = typeof requestedMode === 'string' ? requestedMode : composerSendMode()
   if (await sendSessionContent(text, images, mode, files) && composerContext() === context) {
     if (input.value === originalText) { input.value = ''; autosize(input) }
-    if (typeof composerDrafts !== 'undefined' && composerDrafts.get(state.current) === originalText) composerDrafts.delete(state.current)
+    if (typeof composerDrafts !== 'undefined') {
+      const drafts = globalThis.DshTablet?.drafts?.() || composerDrafts
+      if (drafts.get(state.current) === originalText) drafts.delete(state.current)
+    }
     if (state.composerImages.length === images.length && images.every((item, i) => item === state.composerImages[i])) clearComposerImages()
     if (files.length) state.composerFiles?.discard(files)
     if (quoted.length) composerTools?.clearQuotes(quoted.map(quote => quote.id))
@@ -5232,6 +5243,7 @@ function initReviewFeatures() {
         entries: sessionId => state.current === sessionId ? state.history.visible : [],
       },
       fetchJson: fetchHostChangesJson,
+      onView: view => globalThis.DshTablet?.changes?.(view),
       onSummary: ({ sessionId, seq, turn, total }) => {
         if (sessionId === state.current) forwardTaskEvent(sessionId, { type: 'workspace/changes', seq, data: { turn, total, summaryUpdate: true } })
       },
@@ -8048,7 +8060,7 @@ async function downloadUpdate(force = false) {
 
 
 /* ---------------- 通知 ---------------- */
-const CAP = window.Capacitor || null
+const CAP = window.Capacitor || globalThis.DshTablet?.platform || null
 const pairedGuard = CAP?.isNativePlatform?.() ? window.DshNetwork?.guardPairedRequests?.((origin, token) =>
   state.servers.find(s => {
     if (!s.pairing || serverToken(s) !== token) return false
@@ -8056,6 +8068,7 @@ const pairedGuard = CAP?.isNativePlatform?.() ? window.DshNetwork?.guardPairedRe
   })) : null
 const pendingNotificationSeen = new Set()
 function notifyPendingRequest(full, title, body) {
+  if (globalThis.DshTablet?.embedded) return
   const bridge = window.NativeBackground
   if (bridge?.handlePendingEvent) {
     bridge.handlePendingEvent(bgBase(), state.token || '', JSON.stringify(full), LS.get('notify', '0') === '1')
@@ -8068,6 +8081,7 @@ function notifyPendingRequest(full, title, body) {
   notify(title, body)
 }
 function clearPendingNotification(payload) {
+  if (globalThis.DshTablet?.embedded) return
   window.NativeBackground?.handlePendingEvent?.(bgBase(), state.token || '', JSON.stringify({ payload }), false)
 }
 
@@ -8383,6 +8397,7 @@ function saveBgConfig(enabled) {
   return saved
 }
 function syncBgConfig() {
+  if (globalThis.DshTablet?.embedded) return
   if (state.token && bgBridge()?.saveBackgroundConfig) saveBgConfig(!!$('opt-bg-poll')?.checked)
   void syncPeakReminders()
 }
@@ -9116,6 +9131,7 @@ function showView(id, pluginRoute = 'manage') {
   if (id === 'view-plugins') openPluginPage(pluginRoute)
   else window.DshExtensions?.close()
   if (id === 'view-settings') showSettingsHome()
+  globalThis.DshTablet?.view?.(id)
   if(id==='view-activity')startOverviewDetection(true);else {overviewDetector?.pause();overviewPulse?.pause()}
 }
 
@@ -9125,6 +9141,7 @@ function showSettingsHome() {
   if (!home) return
   home.classList.remove('hidden')
   for (const name of SETTINGS_GROUPS) $('settings-page-' + name)?.classList.add('hidden')
+  globalThis.DshTablet?.settingsHome?.()
   window.scrollTo(0, 0)
 }
 function showSettingsPage(name) {
@@ -9137,6 +9154,7 @@ function showSettingsPage(name) {
     openSections?.forEach(section => { section.open = false })
   }
   window.scrollTo(0, 0)
+  globalThis.DshTablet?.settings?.(name)
   if (name === 'notify') applyBgConfigFromNative()
   if (name === 'model') void loadModelSettings()
   if (name === 'general' && typeof initTurnDiffSetting === 'function') initTurnDiffSetting()
@@ -10714,15 +10732,22 @@ function bindUi() {
   bindRail()
   window.DshImagePreview?.configure?.({ resolvePath: chatImageRequest, resolveAttachment: chatImageAttachment, capture: captureChatImage, save: saveChatImage })
 
-  for (const id of ['history', 'question-body']) window.DshChatFiles?.bind($(id), () => {
-    const c=captureConnection(),sessionId=id==='history'?state.current:state.questionModal?.sessionId
-    return { ...c,sessionId,cwd:sessionCwd(state.byId.get(sessionId)),native:!!CAP?.isNativePlatform?.(),headers:{authorization:'Bearer '+c.token,...clientIdHeaders()},notice:toast,preview:(path,name)=>window.DshWorkflow?.preview({...c,headers:{authorization:'Bearer '+c.token}},path,name),
-      valid:()=>c.valid()&&sessionId===(id==='history'?state.current:state.questionModal?.sessionId) }
-  })
+  bindChatFiles($('history'))
+  bindChatFiles($('question-body'), () => state.questionModal?.sessionId)
   initCustomSelects()
 
   $('btn-history-latest').addEventListener('click',()=>{getConversationView().latest();if(state.history.tailEvicted)void loadHistory(true)})
   $('history').addEventListener('load',()=>updateRail(true),true)
+}
+
+function bindChatFiles(target, current = () => state.current) {
+  window.DshChatFiles?.bind(target, () => {
+    const c = captureConnection(), sessionId = current()
+    return { ...c, sessionId, cwd:sessionCwd(state.byId.get(sessionId)), native:!!CAP?.isNativePlatform?.(),
+      headers:{authorization:'Bearer '+c.token,...clientIdHeaders()}, notice:toast,
+      preview:(path,name)=>window.DshWorkflow?.preview({...c,headers:{authorization:'Bearer '+c.token}},path,name),
+      valid:()=>c.valid() && sessionId === current() }
+  })
 }
 
 /* App 内真实系统栏 inset(刘海/状态栏/手势条) */
@@ -10740,6 +10765,19 @@ function applyNativeInsets() {
 window.addEventListener('dsh-native-insets', applyNativeInsets)
 
 async function boot() {
+  // A second pane runs its own real session runtime, never another app startup.
+  if (globalThis.DshTablet?.embedded) {
+    Object.assign(state, globalThis.DshTablet.connection())
+    bindUi()
+    initBcFeatures()
+    bindNativeBack()
+    overviewStarting = false
+    showView('view-home')
+    updateConn()
+    openStreams()
+    await Promise.all([refreshAll(), refreshHostDescription()])
+    return
+  }
   initToken()
   bindUi()
   if (typeof initBcFeatures === 'function') initBcFeatures()
@@ -10877,6 +10915,12 @@ function mountWorkflow() {
     },
   })
   mountDeviceHub()
+  globalThis.DshTablet?.mount({
+    state, hosts:personalComputers, show:showView, settings:showSettingsPage, stash:stashComposerDraft,
+    drafts:composerDrafts, diff:turnDiffController, native:!!CAP?.isNativePlatform?.(), english:()=>I18N.lang === 'en',
+    background:markRealtimeBackgrounded, bindChatFiles,
+    warn:message=>toast(message,'err')
+  })
 }
 
 function importPersonalTree(tree) {
@@ -10936,7 +10980,7 @@ function mountDeviceHub() {
     .map(s => ({ id:s.sessionId, title:sessionLabelOf(s), running:!!s.running }))
   window.DshDeviceHub?.mount({
     state, first:renderFirstPair, show:showView, select:selectPersonalHost, importTree:importPersonalTree,
-    upgrade: CAP?.isNativePlatform?.() && !doctorSessionHandoff ? {
+    upgrade: CAP?.isNativePlatform?.() && !doctorSessionHandoff && !globalThis.DshTablet?.embedded ? {
       seen: () => LS.get('deviceTreeIntroV1') === '1',
       mark: () => LS.set('deviceTreeIntroV1','1'),
       scan: (source,plan) => scanPair(source,plan),
@@ -11107,9 +11151,10 @@ globalThis.DshCua?.mount({
   },
 })
 
-globalThis.DshCacheUpgrade?.mount({
+if (!globalThis.DshTablet?.embedded) globalThis.DshCacheUpgrade?.mount({
   scopes:()=>state.servers.flatMap(server=>connectionCacheReadKeys('history',server.url,serverToken(server))),
   safe:()=>!window.DSHTheme?.isPicking?.()&&!state.current&&!state.approvals.length&&!state.questions.length&&!composerSending
+    &&!document.querySelector('.pad-secondary')
     &&![...document.querySelectorAll('textarea,input:not([type="checkbox"]):not([type="radio"])')].some(input=>input.getBoundingClientRect().width&&input.value)
     &&!document.querySelector('[data-transfer-id]')&&!state.sessions.some(session=>session.running)
 })

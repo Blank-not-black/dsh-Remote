@@ -283,7 +283,8 @@ public class MainActivity extends BridgeActivity {
       try {
         JSONObject skin = new JSONObject(json);
         String id = skin.getString("id");
-        if (!"dsh-skin".equals(skin.optString("schema")) || skin.optInt("version") != 1 ||
+        int version = skin.optInt("version");
+        if (!"dsh-skin".equals(skin.optString("schema")) || (version != 1 && version != 2) ||
             !id.matches("[a-z][a-z0-9-]{0,39}") || skin.optJSONObject("colors") == null) return false;
         return startExport(skinExport, SKIN_EXPORT_REQUEST, json, id + ".dshskin.json");
       } catch (Exception error) { return false; }

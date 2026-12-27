@@ -118,6 +118,28 @@
     return { id: key(skin), skin, text }
   }
 
+  // Only the bundled catalogue can refer to bundled PNGs. Export fully
+  // embedded, portable data through the same encoder and parser as user images.
+  async function official(id, base) {
+    const get = async path => {
+      const url = new URL('skins/' + path, base)
+      url.search = new URL(base).search
+      const response = await fetch(url, { mode:'same-origin', redirect:'error', signal:AbortSignal.timeout(15000) })
+      if (!response.ok) throw new Error('example')
+      return response
+    }
+    const catalog = await (await get('custom/official.json')).json()
+    if (!Object.hasOwn(catalog, id)) throw new Error('example')
+    const { skin, files } = catalog[id]
+    parse(JSON.stringify(skin))
+    const images = {}
+    for (const [slot, path] of Object.entries(files)) {
+      if (!window.DshSkinPack.slots.includes(slot) || !/^[a-z0-9-]+\/[a-z0-9-]+\.png$/.test(path)) throw new Error('example')
+      images[slot] = await artwork(await (await get(path)).blob(), slot)
+    }
+    return parse(JSON.stringify({ ...skin, images }))
+  }
+
   // User-selected files never become file paths in a package. Rasterize just
   // one frame locally, drop metadata and leave room for additional icons.
   async function artwork(file, slot) {
@@ -128,7 +150,7 @@
     const bitmap = await createImageBitmap(file)
     try {
       const canvas = document.createElement('canvas')
-      const wall = slot === 'wallpaper', portrait = slot === 'portrait'
+      const wall = window.DshSkinPack.isWall(slot), portrait = window.DshSkinPack.isArt(slot)
       const max = wall ? 1920 : portrait ? 1440 : 128
       const limit = wall ? 990000 : portrait ? 700000 : 32000
       const ctx = canvas.getContext('2d')
@@ -192,10 +214,12 @@
     if (!skin) {
       root.removeAttribute('data-custom-skin')
       root.removeAttribute('data-skin-images')
+      root.removeAttribute('data-skin-motif')
       return
     }
     root.setAttribute('data-theme', skin.mode === 'light' ? 'light' : 'default')
     root.setAttribute('data-custom-skin', skin.pattern || 'none')
+    root.setAttribute('data-skin-motif', skin.motif || 'contour')
     const images = skin.images || {}
     root.setAttribute('data-skin-images', Object.keys(images).join(' '))
     const {background:bg, panel, text, muted, accent, onAccent} = skin.colors
@@ -212,7 +236,7 @@
       palette['skin-' + slot] = 'url("' + src + '")'
       palette['original-' + slot] = 'hidden'
     }
-    if (images.wallpaper) {
+    if (images.wallpaper || images.landscape) {
       for (const [key, value] of Object.entries(window.DshSkinPack.wallStyle(skin.wallpaper)))
         palette['wall-' + key] = String(value)
     }
@@ -243,6 +267,6 @@
     }
   } catch {}
 
-  window.DshSkinLibrary = { key, profile, list, read, restore, deselect, inspect, artwork, change, clear, save, saveSkill, paint, remember,
+  window.DshSkinLibrary = { key, profile, list, read, restore, deselect, inspect, artwork, official, change, clear, save, saveSkill, paint, remember,
     get active() { return active } }
 })()

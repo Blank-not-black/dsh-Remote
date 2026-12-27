@@ -529,6 +529,7 @@
       // this module inside their own transcript slots get those slots updated once
       // the answer lands, without a second host render pass.
       repaintSlots(view)
+      api.onView?.(view)
       return view
     }
     function repaintSlots(view) {

@@ -10,7 +10,7 @@ const root = path.join(__dirname, '..')
 const skill = path.join(root, 'packages/plugin/skills/dsh-remote-skin')
 const read = file => fs.readFileSync(path.join(root, file), 'utf8').replaceAll('\r\n','\n')
 const example = JSON.parse(fs.readFileSync(path.join(skill, 'assets/tide.dshskin.json')))
-const { parse, MAX_BYTES, prefix, jpegPrefix, slots, wallStyle } = require('../public/skins/custom/pack.js')
+const { parse, MAX_BYTES, prefix, jpegPrefix, slots, tabletSlots, motifs, wallStyle } = require('../public/skins/custom/pack.js')
 const { isWebAsset } = require('../relay/basic-http.cjs')
 const icon = fs.readFileSync(path.join(root,'public/skins/blue-fish/icon.png'))
 const text = JSON.stringify
@@ -49,7 +49,7 @@ test('skin v1 rejects unknown capabilities, remote resources, unsafe colors and 
   assert.deepEqual(parse(text(example)), example)
   assert.throws(() => parse(' '.repeat(MAX_BYTES) + '{}'))
   assert.throws(() => parse('{"__proto__":{},"schema":"dsh-skin"}'))
-  for (const patch of [{version:2}, {id:'../fish'}, {id:'custom:x'}, {name:'\u202eabc'}, {name:'<b>'},
+  for (const patch of [{version:3}, {id:'../fish'}, {id:'custom:x'}, {name:'\u202eabc'}, {name:'<b>'},
     {css:'body{}'}, {script:''}, {revision:0}, {mode:'dark'}, {radius:25}, {pattern:'url()'},
     {images:{portrait:'https://example.invalid/a.png'}}, {images:{more:'data:image/svg+xml;base64,AAAA'}},
     {images:{chat:prefix+'AAAA'}}, {images:{avatar:prefix+'a")'}}, {images:{file:'icon.png'}}]) {
@@ -72,7 +72,10 @@ test('wallpaper and action icons are optional, bounded and never interpreted as 
   assert.deepEqual(parse(text(skin)), skin)
   assert.deepEqual(wallStyle(wallpaper), {position:'0% 100%', size:'212px auto', repeat:'repeat', opacity:0})
   assert.equal(wallStyle().size, 'cover')
-  for (const key of slots) assert.doesNotThrow(() => parse(text(newSkin({images:{[key]:data}}))))
+  for (const key of slots) {
+    if (tabletSlots.includes(key)) assert.throws(() => parse(text(newSkin({images:{[key]:data}}))), /images/)
+    else assert.doesNotThrow(() => parse(text(newSkin({images:{[key]:data}}))))
+  }
   for (const value of [{fit:'url(bad)'},{x:101},{y:-1},{tileSize:513},{opacity:12.5},{opacity:'9'},{zIndex:1},null])
     assert.throws(() => parse(text(newSkin({wallpaper:value}))), /wallpaper/)
   for (const wallpaper of [jpegPrefix + icon.toString('base64'), 'file:///a.jpg', 'url(x)', 'data:image/svg+xml;base64,AAAA'])
@@ -89,6 +92,8 @@ test('JPEG frame bounds apply only to the wallpaper slot before browser decoding
   const photo = () => jpegPrefix + frame.toString('base64')
   const wall = () => parse(text(newSkin({images:{wallpaper:photo()}})))
   assert.equal(wall().images.wallpaper,photo())
+  assert.equal(parse(text(newSkin({version:2,images:{landscape:photo()}}))).images.landscape, photo())
+  assert.throws(() => parse(text(newSkin({version:2,images:{hero:photo()}}))), /hero/)
   assert.throws(() => parse(text(newSkin({images:{send:photo()}}))), /send/)
   frame[3]=0xc2
   assert.equal(wall().images.wallpaper,photo())
@@ -96,6 +101,37 @@ test('JPEG frame bounds apply only to the wallpaper slot before browser decoding
   assert.throws(wall,/size/)
   frame.writeUInt16BE(0,4)
   assert.throws(wall,/wallpaper/)
+})
+
+test('v2 templates, tablet slots and fixed decoration choices stay portable', async () => {
+  const data = prefix + fs.readFileSync(path.join(root,'public/skins/bocchi/grain.png')).toString('base64')
+  assert.throws(() => parse(text(newSkin({version:2, images:Object.fromEntries(slots.map(slot => [slot,prefix + icon.toString('base64')]))}))), /2 MiB/)
+  assert.throws(() => parse(text(newSkin({motif:'score'}))), /manifest/)
+  for (const motif of motifs) {
+    const skin = newSkin({version:2, motif, images:Object.fromEntries(slots.map(key => [key, data]))})
+    assert.deepEqual(parse(text(skin)), skin)
+  }
+  for (const patch of [{motif:'url(file.png)'},{motif:1},{motif:'__proto__'},
+    {images:{landscape:'../wallpaper.jpg'}},{images:{hero:'data:image/svg+xml;base64,AAAA'}},
+    {images:{idle:'https://example.invalid/a.png'}},{images:{badge:prefix+'AAAA'}}]) {
+    assert.throws(() => parse(text(newSkin({version:2,...patch}))))
+  }
+  const {official} = await import('../scripts/official-skins.mjs')
+  const catalog = JSON.parse(read('public/skins/custom/official.json'))
+  assert.deepEqual(catalog, official)
+  assert.equal(read('public/skins/custom/official.json'), read('packages/plugin/public/skins/custom/official.json'))
+  const {theme} = client()
+  assert.deepEqual(Object.keys(catalog).sort(),Array.from(theme.VALID).sort())
+  for (const [id, {skin, files}] of Object.entries(catalog)) {
+    assert.equal(skin.id, 'official-' + id)
+    assert.equal(parse(text(skin)).version, 2)
+    for (const [slot, file] of Object.entries(files)) {
+      assert.ok(slots.includes(slot))
+      assert.match(file, /^[a-z0-9-]+\/[a-z0-9-]+\.png$/)
+      assert.ok(isWebAsset({method:'GET', url:'/remote/skins/' + file}))
+      assert.ok(fs.readFileSync(path.join(root,'public/skins',file)).subarray(0,8).equals(icon.subarray(0,8)))
+    }
+  }
 })
 
 test('portable agent instructions work alone and the ZIP contains only the shipped skill', () => {
@@ -108,7 +144,8 @@ test('portable agent instructions work alone and the ZIP contains only the shipp
   assert.equal(prompt, body)
   assert.deepEqual(parse(prompt.split('```json\n')[1].split('\n```')[0]), example)
   const archive = Buffer.from(zip,'base64')
-  const expected = new Set(['SKILL.md','agents/openai.yaml','assets/tide.dshskin.json','scripts/pack.cjs','scripts/skin.cjs'])
+  const expected = new Set(['SKILL.md','agents/openai.yaml','assets/tide.dshskin.json','assets/official-light.dshskin.json','assets/motifs.json','scripts/pack.cjs','scripts/skin.cjs'])
+  const total = expected.size
   let offset = 0
   while (archive.readUInt32LE(offset) === 0x04034b50) {
     const method = archive.readUInt16LE(offset+8)
@@ -124,7 +161,7 @@ test('portable agent instructions work alone and the ZIP contains only the shipp
   }
   assert.equal(expected.size,0)
   assert.equal(archive.readUInt32LE(offset),0x02014b50)
-  assert.equal(archive.readUInt16LE(archive.length-12),5)
+  assert.equal(archive.readUInt16LE(archive.length-12),total)
 })
 
 test('skill and WebUI share one validator; offline pack, check and preview preserve image bytes', t => {
@@ -151,6 +188,22 @@ test('skill and WebUI share one validator; offline pack, check and preview prese
   assert.match(html, /class="send"/)
   assert.equal(parse(output).images.devices,prefix+icon.toString('base64'))
   assert.match(html, /<nav>.*会话.*文件.*class="devices".*设备.*更多.*<\/nav>/)
+  const source = newSkin({version:2,motif:'score',images:{...images,hero:'hero.png',badge:'badge.png',idle:'idle.png',landscape:'landscape.png'}})
+  for (const file of Object.values(source.images)) fs.writeFileSync(path.join(dir,file),icon)
+  fs.writeFileSync(path.join(dir,'tablet.json'),text(source))
+  assert.equal(run('pack','tablet.json','tablet.dshskin.json').status,0)
+  assert.equal(run('unpack','tablet.dshskin.json','editable').status,0)
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,'editable/source.json'))),source)
+  assert.notEqual(run('unpack','tablet.dshskin.json','editable').status,0)
+  assert.equal(run('pack','editable/source.json','roundtrip.dshskin.json').status,0)
+  assert.deepEqual(fs.readFileSync(path.join(dir,'roundtrip.dshskin.json')),fs.readFileSync(path.join(dir,'tablet.dshskin.json')))
+  assert.equal(run('preview','roundtrip.dshskin.json','tablet.html').status,0)
+  const wide = fs.readFileSync(path.join(dir,'tablet.html'),'utf8')
+  assert.match(wide,/格式 v2 · 修订 1/)
+  assert.match(wide,/class="hero"/)
+  assert.match(wide,/data:image\/svg\+xml;base64,/)
+  assert.doesNotMatch(wide,/<script|https?:\/\//i)
+  assert.equal(run('check',path.join(skill,'assets/official-light.dshskin.json')).status,0)
   const old = text(newSkin({images:{host:prefix+icon.toString('base64')}}))
   fs.writeFileSync(path.join(dir,'legacy.json'),old)
   assert.equal(run('preview','legacy.json','legacy.html').status,0)
@@ -219,8 +272,15 @@ test('switching to a plain skin removes all wallpaper, visibility and icon overr
   assert.equal(styles.get('--dsr-original-notify'),'hidden')
   assert.match(styles.get('--dsr-skin-send'),/^url\("data:image\/png/)
   assert.doesNotMatch(storage.get('dshSkinFirst'), /data:image/)
+  api.paint(newSkin({version:2,motif:'route',images:{landscape:data,hero:data,badge:data,idle:data}}))
+  assert.equal(attrs.get('data-skin-motif'),'route')
+  assert.equal(styles.get('--dsr-wall-opacity'),'0.32')
+  assert.ok(styles.has('--dsr-skin-hero'))
   api.paint(example)
+  assert.equal(attrs.get('data-skin-motif'),'contour')
   assert.equal(attrs.get('data-skin-images'),'')
+  api.paint(null)
+  assert.equal(attrs.has('data-skin-motif'),false)
   assert.ok(![...styles.keys()].some(key => /^--dsr-(wall|skin|original)-/.test(key)))
 })
 
@@ -249,7 +309,7 @@ test('skin store atomically replaces one ID, checks stale edits, rolls back and 
 })
 
 test('all entry points restore a validated first palette; delayed reads never undo a newer choice',async()=>{
-  for (const name of ['pack.js','library.js','skin.css','skill.json']) {
+  for (const name of ['pack.js','library.js','skin.css','skill.json','official.json']) {
     for (const base of ['/','/remote/']) {
       assert.ok(isWebAsset({method:'GET',url:base+'skins/custom/'+name+'?dsr-build=fixture'}))
     }

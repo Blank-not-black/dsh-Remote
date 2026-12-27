@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 186" preserveAspectRatio="none">
+  <defs>
+    <pattern id="windows" width="8" height="10" patternUnits="userSpaceOnUse">
+      <path d="M1 2h4v2H1z"/>
+    </pattern>
+    <pattern id="tape" width="10" height="10" patternUnits="userSpaceOnUse">
+      <path stroke="black" stroke-width="4" d="M-2 2l10 10M4-2l10 10"/>
+    </pattern>
+  </defs>
+  <path opacity=".24" d="M0 44h30v21h13v30h27V51h12V40h25v43h29v-8h13v38h21V92h60v39h30v-21h18v23h34v15h122v-9h58v11h82v-18h47v-23h18v15h46v-19h20v-6h17v-8h12v28h19V62h17V51h25v39h48V76h33v30h12V79h21V34h31v14h16V23h14v163H0Z"/>
+  <path fill-opacity=".44" d="M0 99h16V80h37v32h34v12h19v-18h13V86h12v20h18v31h33v-14h27v19h62v18h253v-9h116v-15h68v-9h40V85h22v25h41V73h9V45h15v28h13v52h28v-15h33V86h24v12h27v88H0Z"/>
+  <path fill="url(#windows)" d="M19 85h30v35H19zm101 25h22v38h-22zm695-31h26v41h-26zm100 14h15v36h-15z"/>
+  <g stroke="black" fill="none">
+    <path d="M125 88V64m702-18V15m0 22-6 7m6-7 6 7M209 151h462m-458 0q66-6 98-56 80 70 258 0 34 53 98 56"/>
+    <path stroke-width="3" d="M311 181V89m258 92V89M48 166h828"/>
+    <path stroke-width="40" stroke-dasharray="1 12" opacity=".4" d="M232 170h438"/>
+    <path d="M0 57h57l67 67h123l53-53h291l52 52h102l65-65h150"/>
+  </g>
+  <path d="M120 120h8v8h-8zM295 66h10v10h-10zm292 1h8v8h-8zm154 52h8v8h-8zM825 11h4v4h-4z"/>
+  <path fill="url(#tape)" d="M0 176h960v10H0z"/>
+</svg>

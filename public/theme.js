@@ -95,7 +95,7 @@
   }
   let picker = null
 
-  function customGroup({ body, dialog, node, en }) {
+  function customGroup({ body, dialog, node, en, themes, label }) {
     const tr = (zh, english) => en ? english : zh
     const group = node('details', 'dsr-theme-group')
     group.dataset.group = 'custom'
@@ -122,7 +122,7 @@
     async function run(fn) {
       if (busy) return
       busy = true
-      const waiting = [...group.querySelectorAll('button:enabled')].filter(el => !el.closest('.dsr-skin-agent'))
+      const waiting = [...group.querySelectorAll('button:enabled')].filter(el => !el.closest('.dsr-skin-agent:not(.dsr-examples)'))
       for (const button of waiting) button.disabled = true
       group.setAttribute('aria-busy', 'true')
       try { await fn() }
@@ -131,6 +131,7 @@
           changed: tr('皮肤已变化，请重新打开选择器。', 'Skin changed. Reopen the picker.'),
           limit: tr('皮肤库已满，请先导出并移除一套。', 'Storage full. Export and remove a skin first.'),
           storage: tr('无法保存选择，请检查本地存储权限或空间。', 'Check storage access and free space.'),
+          example: tr('示例加载失败，请稍后重试。', 'Could not load this example. Try again later.'),
           export: tr('无法导出，请稍后重试。', 'Export failed. Try again later.')
         }[error?.message]
         message(reason || tr('皮肤库不可用，请检查本地存储权限或空间。', 'Skin storage unavailable. Check permissions or free space.'))
@@ -233,7 +234,9 @@
     }
     const labels = {
       wallpaper:['壁纸','Wallpaper'], portrait:['立绘','Portrait'], avatar:['头像','Avatar'],
-      chat:['会话','Chats'], files:['文件','Files'], more:['更多','More'],
+      landscape:['横屏壁纸','Landscape wallpaper'], hero:['平板首页插画','Tablet illustration'],
+      badge:['设置角标','Settings badge'], idle:['空任务插画','Idle task art'],
+      chat:['会话','Chats'], files:['文件','Files'], devices:['设备','Devices'], more:['更多','More'],
       commands:['指令','Commands'], attachment:['附件','Attachment'], send:['发送','Send'],
       back:['返回','Back'], host:['主机与连接','Hosts'], relay:['云中转','Relay'],
       pages:['自定义页面','Pages'], plugins:['插件','Plugins'], schedule:['自动化','Schedule'],
@@ -245,28 +248,31 @@
       for (const [key, value] of Object.entries(pack.wallStyle(options)))
         el.style.setProperty('--dsr-wall-' + key, String(value))
     }
-    function preview(skin) {
+    const motifLabels = { contour:['远山','Hills'], tide:['鲸尾与海浪','Waves'], score:['乐谱与音轨','Music'],
+      route:['线路与城市','City'], none:['无装饰','None'] }
+    function preview(skin, wide = document.body.classList.contains('pad')) {
       const el = node('div', 'dsr-skin-preview')
       const { background, panel, accent, text, onAccent, muted } = skin.colors
       el.style.background = background
       el.style.color = text
-      if (skin.images?.wallpaper) {
+      const wallpaper = (wide && skin.images?.landscape) || skin.images?.wallpaper
+      if (wallpaper) {
         const wall = node('div', 'dsr-skin-wall')
-        wall.style.setProperty('--dsr-skin-wallpaper', 'url("' + skin.images.wallpaper + '")')
+        wall.style.setProperty('--dsr-skin-wallpaper', 'url("' + wallpaper + '")')
         layoutWall(wall, skin.wallpaper)
         el.append(wall)
       }
       const sample = node('span', 'dsr-skin-sample')
       sample.style.background = panel
       sample.style.borderRadius = (skin.radius ?? 14) + 'px'
-      const desc = node('small', '', skin.id + ' · v' + skin.revision)
+      const desc = node('small', '', skin.id + ' · ' + tr('格式 v','Format v') + skin.version + ' · ' + tr('修订 ','Rev. ') + skin.revision)
       desc.style.color = muted
       const chip = node('i', '', tr('新会话', 'New chat'))
       chip.style.background = accent
       chip.style.color = onAccent
       sample.append(node('strong', '', skin.name), desc, chip)
       el.append(sample)
-      const src = skin.images?.portrait
+      const src = (wide && skin.images?.hero) || skin.images?.portrait || skin.images?.hero
       if (src) {
         const art = node('img', 'dsr-skin-art')
         art.src = src
@@ -275,7 +281,7 @@
       }
       const icons = node('div','dsr-skin-icons')
       for (const slot of pack.slots) {
-        if (slot === 'wallpaper' || slot === 'portrait' || !skin.images?.[slot]) continue
+        if (pack.isWall(slot) || pack.isArt(slot) || !skin.images?.[slot]) continue
         const img = node('img')
         img.src = skin.images[slot]
         img.alt = img.title = tr(...labels[slot])
@@ -287,11 +293,13 @@
       }
       return el
     }
-    function edit(old) {
+    function edit(old, copy) {
       message('')
       const light = { background:'#EDF5F4', panel:'#FFFFFF', text:'#162F33', muted:'#48635F', accent:'#056358', onAccent:'#FFFFFF' }
       const dark = { background:'#0B1517', panel:'#162327', text:'#F4FEFF', muted:'#B4C7CA', accent:'#7CDEC9', onAccent:'#112220' }
-      const draft = old ? { ...old.skin, revision:old.skin.revision + 1 } : {
+      const draft = old ? { ...old.skin, revision:old.skin.revision + 1 } : copy ? {
+        ...copy, id:'local-' + Date.now().toString(36), revision:1, name:copy.name + tr(' · 副本',' · Copy')
+      } : {
         schema:'dsh-skin', version:1, id:'local-' + Date.now().toString(36), revision:1,
         name:tr('我的新皮肤','My new skin'), mode:'light', colors:light
       }
@@ -318,7 +326,7 @@
       }
       const top = node('div','dsr-edit-line')
       top.append(name)
-      if (!old) {
+      if (!old && !copy) {
         const mode = field('mode',tr('底色','Palette'),{light:['浅色','Light'],dark:['深色','Dark']})
         mode.onchange = () => {
           draft.mode = mode.value
@@ -327,6 +335,15 @@
         }
         top.append(mode)
       }
+      const decor = node('label','dsr-edit-line')
+      const motif = field('motif',tr('平板装饰','Tablet motif'),motifLabels)
+      motif.value = draft.motif || 'contour'
+      motif.onchange = () => {
+        draft.motif = motif.value
+        draft.version = 2
+        render()
+      }
+      decor.append(node('span','',tr('平板装饰','Tablet motif')),motif)
       const target = field('slot',tr('要更换的图片','Choose a slot'),labels)
       const file = node('input')
       file.type = 'file'
@@ -366,9 +383,10 @@
       }
       const render = () => {
         error.textContent = ''
-        sample.replaceChildren(preview(draft))
+        const wide = target.value === 'landscape' || target.value === 'hero'
+        sample.replaceChildren(preview(draft, wide))
         clear.hidden = !draft.images[target.value]
-        controls.hidden = target.value !== 'wallpaper' || !draft.images.wallpaper
+        controls.hidden = !pack.isWall(target.value) || !draft.images[target.value]
         sliders.tileSize.hidden = fit.value !== 'tile'
         for (const option of target.options) {
           option.textContent = (draft.images[option.value] ? '✓ ' : '') + tr(...labels[option.value])
@@ -385,6 +403,7 @@
         const slot = target.value
         try {
           const data = await library.artwork(file.files[0], slot)
+          if (pack.tabletSlots.includes(slot)) draft.version = 2
           draft.images[slot] = data
           render()
         } catch {
@@ -395,7 +414,7 @@
       actions.append(button(tr('取消','Cancel'), () => { pending.replaceChildren(); create.focus() }),
         button(tr('保存并应用','Save and apply'), async () => {
           const skin = { ...draft }
-          if (!skin.images.wallpaper) delete skin.wallpaper
+          if (!skin.images.wallpaper && !skin.images.landscape) delete skin.wallpaper
           const text = JSON.stringify(skin)
           try { pack.parse(text) } catch (err) {
             error.textContent = err.message === '2 MiB' ? tr('超过 2 MiB，请减少图片或缩小原图。','Over 2 MiB. Use smaller or fewer images.')
@@ -406,7 +425,7 @@
           if (dialog.open) apply(installed)
         }, true))
       editor.append(top, sample, node('small','',tr('选择位置，再添加本地图片。图片会缩放并随皮肤导出。','Pick a slot and a local image. Images are resized and included in exports.')),
-        line, controls, error, actions)
+        line, controls, decor, error, actions)
       pending.replaceChildren(editor)
       render()
       editor.scrollIntoView({block:'nearest'})
@@ -415,6 +434,61 @@
     function apply(skin) {
       set(library.key(skin), skin)
       dialog.close()
+    }
+    async function downloadSkin(skin) {
+      message(tr('正在导出…', 'Exporting…'))
+      const result = await library.save(skin)
+      message(result === 'saved' ? tr('已保存', 'Saved') : result === 'cancelled'
+        ? tr('已取消', 'Cancelled') : tr('已请求下载', 'Download requested'))
+    }
+    function examples() {
+      const box = node('section','dsr-skin-agent dsr-examples')
+      const toggle = node('button','dsr-agent-toggle',tr('从官方示例开始','Start from an official example'))
+      const panel = node('div')
+      const grid = node('div','dsr-example-grid')
+      const detail = node('div')
+      detail.setAttribute('aria-live','polite')
+      panel.hidden = true
+      panel.id = 'dsr-example-panel'
+      toggle.type = 'button'
+      toggle.setAttribute('aria-controls',panel.id)
+      toggle.setAttribute('aria-expanded','false')
+      toggle.onclick = () => {
+        panel.hidden = !panel.hidden
+        toggle.setAttribute('aria-expanded',String(!panel.hidden))
+      }
+      for (const {id,sw} of themes) {
+        if (!VALID.includes(id)) continue
+        const pick = button(label(id), async () => {
+          message('')
+          const previous = grid.querySelector('[aria-pressed="true"]')
+          previous?.setAttribute('aria-pressed','false')
+          detail.replaceChildren(node('p','',tr('正在准备示例…','Preparing sample…')))
+          let skin
+          try { skin = await library.official(id,assetBase || document.baseURI) }
+          catch { detail.replaceChildren(); throw new Error('example') }
+          if (!dialog.open) return
+          pick.setAttribute('aria-pressed','true')
+          const actions = node('div','dsr-skin-actions')
+          actions.append(button(tr('导出示例包','Export example'), () => downloadSkin(skin)),
+            button(tr('用副本新建','Customize a copy'), () => {
+              panel.hidden = true
+              toggle.setAttribute('aria-expanded','false')
+              edit(null,skin)
+            },true))
+          detail.replaceChildren(preview(skin),actions)
+          detail.scrollIntoView({block:'nearest'})
+        })
+        pick.dataset.example = id
+        pick.setAttribute('aria-pressed','false')
+        const dot = node('i')
+        dot.style.background = sw[sw.length-1]
+        pick.prepend(dot)
+        grid.append(pick)
+      }
+      panel.append(node('p','',tr('包含配色、图片和平板装饰。内置专属动效不随包导出。','Includes colors, artwork and tablet motifs. Built-in animations stay in the app.')), grid, detail)
+      box.append(toggle,panel)
+      return box
     }
     async function refresh() {
       pending.replaceChildren()
@@ -436,12 +510,7 @@
             if (dialog.open) apply(fresh)
           }, true)
           use.disabled = id === get()
-          actions.append(use, button(tr('导出', 'Export'), async () => {
-            message(tr('正在导出…', 'Exporting…'))
-            const result = await library.save(skin)
-            message(result === 'saved' ? tr('已保存', 'Saved') : result === 'cancelled'
-              ? tr('已取消', 'Cancelled') : tr('已请求下载', 'Download requested'))
-          }))
+          actions.append(use, button(tr('导出', 'Export'), () => downloadSkin(skin)))
         } else row.append(node('span', '', tr('无法读取此版本', 'Unreadable version') + ' · ' + id))
         if (previous) actions.append(button(tr('回滚', 'Roll back'), async () => {
           if (!confirm(tr('恢复上次保存的版本？', 'Restore the previous version?'))) return
@@ -493,7 +562,7 @@
     }))
     const create = button(tr('用图片新建', 'Create from images'), () => edit())
     create.disabled = true
-    group.append(summary, note, input, browse, create, agentTools(), status, pending, rows)
+    group.append(summary, note, input, browse, create, examples(), agentTools(), status, pending, rows)
     body.append(group)
     group.addEventListener('toggle', () => { if (group.open) run(refresh) })
   }
@@ -520,7 +589,7 @@
     header.append(title, close)
     const hint = node('p', 'dsr-theme-hint', en ? 'Choose a skin, or open My skins to customize wallpaper and icons.' : '点选皮肤即可应用。在「我的皮肤」里换壁纸和图标。')
     const body = node('div', 'dsr-theme-groups')
-    if (library) customGroup({ body, dialog, node, en })
+    if (library) customGroup({ body, dialog, node, en, themes, label })
     for (const group of GROUPS) {
       const options = group.themes.map(id => themes.find(theme => theme.id === id)).filter(Boolean)
       if (!options.length) continue
