@@ -262,6 +262,14 @@ test('配对期间普通公告保留未读，配对完成后仍可提醒，强�
   ui.closeAnnouncement(true)
   ui.duringFetch = null
   ui.pairing = false
+  ui.state.pairNoticeUntil = Date.now() + 15000
+  assert.equal(await ui.fetchAnnouncements(), false)
+  assert.equal(ui.readSeenAnnouncements().regular, undefined)
+  ui.payload.items.push({ id: 'urgent-after', title: '紧急更新', content: '正文', force: true })
+  assert.equal(await ui.fetchAnnouncements(), true)
+  assert.deepEqual(Array.from(ui.state.announcementItems, item => item.id), ['urgent-after'])
+  ui.closeAnnouncement(true)
+  ui.state.pairNoticeUntil = Date.now() - 1
   assert.equal(await ui.fetchAnnouncements(), true)
   assert.equal(ui.state.announcement.id, 'regular')
 })

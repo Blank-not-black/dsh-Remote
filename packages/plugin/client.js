@@ -97,7 +97,21 @@ window.__ModuleLoader__.load({
         --ok:light-dark(#0c7653,#66d9ae);--warn:light-dark(#9a5204,#ffc16f);--red:light-dark(#b0323d,#ff959b);
         font:inherit;font-size:14px;line-height:1.5;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;
         color:var(--dsw-alias-label-primary,inherit);-webkit-app-region:no-drag;container-type:inline-size;padding:0 0 8px}
-      .dsr-phone .owner-code {font:600 clamp(18px,6cqi,26px) monospace;letter-spacing:.08em;user-select:all;text-align:center}
+      .dsr-phone :is(.owner-review,.owner-setup) {--dim:var(--dsw-alias-label-secondary,light-dark(#546277,#b4bfd0))}
+      .dsr-phone .owner-code {font:650 clamp(22px,7cqi,32px)/1.25 ui-monospace,Consolas,monospace;letter-spacing:.18em;
+        user-select:all;text-align:center;padding:10px 16px 10px calc(16px + .18em);border-radius:10px;
+        background:color-mix(in srgb,var(--blue) 9%,transparent);color:var(--dsw-alias-label-primary,inherit)}
+      .dsr-phone .owner-setup {display:grid;gap:12px}
+      .dsr-phone .owner-setup .row {align-items:flex-start;padding-block:15px}
+      .dsr-phone .owner-setup .fill small,.dsr-phone .owner-review small {font-size:13px;line-height:1.6}
+      .dsr-phone .owner-setup .primary,.dsr-phone .owner-review button {min-height:40px}
+      .dsr-phone .owner-setup .primary {justify-self:start;min-width:152px}
+      .dsr-phone .owner-review {display:flex;flex-direction:column;align-items:center;gap:12px;padding-block:8px}
+      .dsr-phone .owner-review>b {font-size:18px;text-align:center}
+      .dsr-phone .owner-review .note {width:100%;gap:6px}
+      .dsr-phone .owner-review>.line {justify-content:flex-end;width:100%}
+      .dsr-phone .owner-review summary {min-height:36px;line-height:36px}
+      @container(max-width:380px){.dsr-phone .owner-setup .primary {justify-self:stretch}}
       .eg,.doctor-overlay {--dsr-line:var(--dsw-alias-border-secondary,#8885);--dsr-panel:Canvas;--dsr-panel-2:var(--dsw-alias-interactive-bg-hover,#8192ac12);--dsr-text:CanvasText;--dsr-muted:var(--dsw-alias-label-secondary,GrayText);--dsr-accent:var(--dsw-alias-state-business-primary,#3169df);--dsr-bg:Canvas;--dsr-danger:light-dark(#b0323d,#ff959b);-webkit-app-region:no-drag}
       .eg :is(button,select,input,textarea),.doctor-overlay :is(button,select,input,textarea) {font:inherit}
       .dsr-phone .box.owner-host {padding:12px}
@@ -800,15 +814,18 @@ window.__ModuleLoader__.load({
         if (pair.status === 'approved') return div('hero stack', glyph('phone', 32), h('b', null, '已授权 ' + pair.name),
           sub('等待手机取回连接信息。请保持手机联网。'))
         const role = form.role || pair.role
-        return div('hero stack', glyph('phone', 32), h('b', null, pair.name + ' 请求连接'),
-          sub('请核对手机上显示的设备标识'), h('output', { className: 'owner-code' }, pair.device.slice(-6).toUpperCase()),
+        return div('owner-review', div('mark', glyph('phone', 23)), h('b', null, pair.name + ' 请求连接'),
+          sub('核对手机上的六位标识，一致后允许连接。'), h('output', { className: 'owner-code', 'aria-label': '设备标识' }, pair.device.slice(-6).toUpperCase()),
           div('note stack', h('b', null, pair.join ? '将这台电脑加入手机的个人设备' : roleName[role]),
             sub(pair.join ? '这台电脑将能管理个人设备和已购服务。' : role === 'manager' ? '可访问你的电脑、批准新设备、撤销授权和管理服务。' :
               role === 'personal' ? '可访问你的个人电脑，不能管理其他设备。' : '仅可访问这台电脑。'),
-            !pair.known && !pair.join && h('details', null, h('summary', null, '更改权限'),
+            !pair.join && pair.roster && sub(pair.known && !pair.upgrade ? '已识别这台设备，将沿用原有权限，不会重复添加。' :
+              pair.roster.soleController && pair.role === 'manager' ? '这是唯一的控制设备，建议设为管理设备。' :
+                '确认后共有 ' + pair.roster.controllers + ' 台控制设备，含离线设备。'),
+            (!pair.known || pair.upgrade) && !pair.join && h('details', null, h('summary', null, '更改权限'),
               div('line', ...Object.keys(roleName).map(r => btn(roleName[r], () => change({ form: { role: r } }), role === r ? 'primary' : ''))))),
           div('line', btn('拒绝', () => updatePersonalPair(code, 'deny')),
-            btn(pair.join ? '允许加入' : pair.known ? '允许连接' : '允许并设为' + roleName[role], () => updatePersonalPair(code, role), 'primary')))
+            btn(pair.join ? '允许加入' : pair.known && !pair.upgrade ? '允许连接' : '允许并设为' + roleName[role], () => updatePersonalPair(code, role), 'primary')))
       }
       function downloadApp() {
         go('download')
@@ -871,9 +888,14 @@ window.__ModuleLoader__.load({
         const wallet = form.wallet?.trim() || ''
         const nameField = input('name', '电脑名称', { maxLength: 64, placeholder: data.hostname || '默认使用本机名称' })
         if (!tree.configured) return div('stack',
-          div('hero stack', glyph('phone', 32), h('b', null, '把手机加入我的设备'),
-            sub('扫码后在这里确认。首台手机默认可管理设备，云同步默认关闭。'),
-            btn('连接手机', connect, 'primary', 'qr')),
+          div('owner-setup',
+            div('fill', h('b', null, '规划我的设备'), sub('保留旧版连接，直连和中转按电脑归类。')),
+            div('box',
+              div('row device', div('mark', glyph('desktopWeb', 21)), div('fill', h('b', null, '从这台电脑开始'),
+                sub('用手机扫码，在这台电脑上确认。电脑和首台手机默认可管理设备，云同步默认关闭。'))),
+              div('row device', div('mark', glyph('phone', 21)), div('fill', h('b', null, '已有其他管理电脑'),
+                sub('先用管理手机连接原电脑，点「设备 → 添加电脑」，再扫描这台电脑的配对码。')))),
+            btn('显示配对码', connect, 'primary', 'qr')),
           h('details', null, h('summary', null, '手动创建或恢复服务'),
           div('stack',
           privateValue(), nameField,
@@ -889,6 +911,9 @@ window.__ModuleLoader__.load({
         return div('stack', div('note stack',
           div('line', div('fill', h('b', null, tree.cloud ? '我的设备 · 云同步已开启' : '我的设备 · 仅本地同步'), sub(tree.hosts.length + ' 台电脑 · ' + tree.devices.length + ' 台控制设备')),
             btn('同步设备', () => treeRequest('sync'), 'quiet', 'refresh')),
+          tree.roster?.soleComputer && sub('当前只有这一台管理电脑。请保留它的完整配置，方便更换手机时重新授权。'),
+          tree.devices.length > 0 && !tree.devices.some(d => d.role === 'manager') &&
+            sub('暂无管理手机。请在下方核对设备并授予管理权限，或用新手机扫码后选择管理设备。'),
           sub('管理设备可添加电脑、批准新设备和分配服务。普通设备可访问自己的电脑。'),
           div('line', btn('连接手机', connect, 'primary', 'qr'), btn('添加电脑', () => change({ adding: !state.adding, secret: null, confirm: null, form: {} }))),
           state.adding && div('stack', treeInput('request', '粘贴新电脑生成的请求'),

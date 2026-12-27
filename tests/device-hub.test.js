@@ -94,6 +94,33 @@ test('overview keeps equal conversation IDs separate, prioritizes pending and so
   assert.deepEqual(result.pinned.map(s=>s.id),['c'])
   assert.deepEqual(result.recent.map(s=>s.id),['d','b'])
 })
+test('upgrade plan is scoped to earlier connections, groups by host ID and never persists secrets',()=>{
+  const plan=servers=>global.DshDeviceHub.upgradePlan({servers},hosts({servers},scope))
+  const old={url:'http://one',token:'old-secret',computer:'Desk',pairing:{id:'a'}}
+  const relay={...old,url:'https://relay',token:'another-secret'}
+  const unknown={url:'http://old',token:'old-secret',note:'Desk'}
+  assert.equal(plan([]),null)
+  assert.equal(plan([{...old,token:'dt1_device.token'},unknown]),null)
+  assert.equal(plan([{...old,treeOwner:'tree'}]),null)
+  assert.deepEqual(plan([unknown]),{computers:[],unknown:1})
+  const saved=[old,relay,unknown,{...old,pairing:{id:'b'}}]
+  const before=structuredClone(saved)
+  assert.deepEqual(plan(saved),{computers:[{id:'a',name:'Desk',routes:2},{id:'b',name:'Desk (2)',routes:1}],unknown:1})
+  assert.deepEqual(saved,before)
+})
+test('adding a PC from a legacy route cannot silently split an existing tree',()=>{
+  const {pairMode}=global.DshDeviceHub
+  const state={servers:[{token:'legacy',pairing:{id:'other'}}]}
+  assert.equal(pairMode(state,null,'other'),'pair')
+  state.servers.push({token:'dt1_device.token',pairing:{id:'home'}})
+  assert.equal(pairMode(state,null,'other'),'separate')
+  assert.equal(pairMode(state,null,'home'),'pair')
+  const current={device:'phone',hosts:[{id:'home'}],devices:[{id:'phone',role:'personal'}]}
+  assert.equal(pairMode(state,current,'other'),'separate')
+  current.devices[0].role='manager'
+  assert.equal(pairMode(state,current,'other'),'join')
+  assert.equal(pairMode(state,current,'home'),'pair')
+})
 test('mobile workflow ships the device view without the guided overlay',()=>{
   const html=fs.readFileSync('public/index.html','utf8')
   assert.match(html,/data-view="view-devices"/)

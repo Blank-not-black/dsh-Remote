@@ -59,11 +59,13 @@
 
   function view(view) {
     if (!view || startedRecently(view)) return
-    const children = [...view.children].filter(child => !child.classList.contains('hidden')).slice(0, 8)
+    // The connection panel can be revealed after startup. Never leave the scan
+    // button with the entrance tween's initial opacity while the app resumes.
+    const children = [...view.children].filter(child => !child.hidden && child.id !== 'first-pair' && !child.classList.contains('hidden')).slice(0, 8)
     const targets = children.length ? children : [view]
     gsap.killTweensOf([view, ...targets])
     gsap.set(view, { autoAlpha: 1, clearProps: 'transform' })
-    if (reduced || document.body?.classList?.contains('workflow-v8')) {
+    if (reduced || view.classList.contains('first-connection') || document.body?.classList?.contains('workflow-v8')) {
       clear([view, ...targets])
       return
     }

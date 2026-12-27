@@ -52,6 +52,14 @@ function row(id) {
   }
 }
 
+test('手机首次配对入口保持全对比度，普通页面仍使用进入动效', () => {
+  const { motion, calls } = environment()
+  motion.view({ classList: { contains: key => key === 'first-connection' }, children: [{ ...row(1), id: 'first-pair' }] })
+  assert.equal(calls.fromTo, 0)
+  motion.view({ ...row(2), children: [row(3)] })
+  assert.equal(calls.fromTo, 1)
+})
+
 test('冷渲染超过 60 行时 relayout 不再为每一行建动画', () => {
   const { calls, motion } = environment()
   let nodes = []

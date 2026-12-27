@@ -100,7 +100,7 @@
     if(!ctx.valid())throw Error('HOST_CHANGED')
     return result
   }
-  async function enroll(code,{valid,name,update,join,approve}){
+  async function enroll(code,{valid,name,update,join,account,approve}){
     const {bases,pairId,ticket,host,q}=code
     const key=await identity(true)
     let base,response
@@ -125,7 +125,7 @@
     }
     const end=Date.now()+120000
     while(valid()&&Date.now()<end){
-      const result=await signed(post,key,{action:'pair',ticket,name,join,response},code)
+      const result=await signed(post,key,{action:'pair',ticket,name,join,account,response},code)
       if(!valid())throw Error('CANCELLED')
       if(result.status==='denied')throw Error('DENIED')
       if(result.token){

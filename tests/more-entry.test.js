@@ -64,6 +64,8 @@ test('local DSH settings expose authorization before any relay purchase and neve
   click('我的设备')
   assert.equal(view.page, 'owner')
   view.tree = { configured: false }
+  assert.match(text(pane()), /规划我的设备.*从这台电脑开始.*已有其他管理电脑.*添加电脑/)
+  assert.equal(buttons(pane()).filter(b => b.props.onClick && /显示配对码|连接手机/.test(text(b))).length, 1)
   assert.match(text(pane()), /创建我的设备树.*仅在本地创建.*加入已有设备树/)
   view.tree = { configured: true, account: 'a', host: 'h', hosts: [{id: 'h', name: 'Desk', urls: []}], devices: [],
     billing: { known: true, available: 0, hosts: [{id: 'h', capacity: 3}], orders: [] } }
@@ -77,6 +79,13 @@ test('local DSH settings expose authorization before any relay purchase and neve
   view.code = { pairId: 'qr' }
   view.pair = { id: 'qr', status: 'waiting', name: 'Test', device: 'fedcba', role: 'manager' }
   assert.match(text(pane()), /Test 请求连接.*FEDCBA.*允许并设为管理设备/)
+  view.pair.roster = { soleController: true, controllers: 1 }
+  view.pair.known = true
+  view.pair.upgrade = true
+  assert.match(text(pane()), /唯一的控制设备.*允许并设为管理设备/)
+  view.pair.upgrade = false
+  assert.match(text(pane()), /沿用原有权限.*允许连接/)
+  view.pair.known = false
   view.pair.role = 'personal'
   assert.match(text(pane()), /允许并设为普通设备/)
   view.pair.join = true

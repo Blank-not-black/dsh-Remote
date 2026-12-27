@@ -39,6 +39,7 @@ test('native owner controls are local, scoped and omit wallet, host secrets and 
   const { createPhoneSettings } = await import('../packages/plugin/phone-settings.mjs')
   const calls = []
   const sample = { configured: true, account: 'user', host: 'one', cloud: true,
+    roster: { computers: 1, controllers: 2, ignored: 'private' },
     blob: 'private', wallet: 'private', devices: [{ id: 'device', name: 'phone', pub: 'private' }],
     hosts: [{ id: 'one', name: 'studio', urls: [], token: 'private' }],
     billing: { known: true, available: 2, hosts: [{ id: 'one', capacity: 3, key: 'private' }], orders: [] } }
@@ -59,6 +60,7 @@ test('native owner controls are local, scoped and omit wallet, host secrets and 
   assert.equal(calls.length, 0)
   const state = await call('sync', { blobs: ['private'] })
   assert.equal(state.tree.devices[0].name, 'phone')
+  assert.deepEqual(state.tree.roster, { computers: 1, controllers: 2, soleComputer: true, soleController: false })
   assert.doesNotMatch(JSON.stringify(state), /private/)
   assert.deepEqual(calls[0], { action: 'sync' })
   assert.deepEqual(await call('invite', { confirm: true }), { result: '123456789098' })

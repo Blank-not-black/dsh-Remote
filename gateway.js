@@ -2015,6 +2015,11 @@ function assertTree(t){
   }
   check(Buffer.byteLength(JSON.stringify(t))<138000,'TREE_FULL')
 }
+// A relay enrollment belongs to one host, even after its pairing ID was reset.
+// Leave existing stores readable. Reject a conflicting addition before committing it.
+function checkHostIdentity(hosts,row){
+  check(!hosts.some(h=>h.id!==row.id&&h.fingerprint===row.fingerprint),'ALREADY_LINKED')
+}
 function mergeTree(before,after){
   assertTree(after)
   check(after.account===before.account,'ACCOUNT_MISMATCH')
@@ -2028,6 +2033,10 @@ function mergeTree(before,after){
         r.seq===old.seq&&JSON.stringify(r)>JSON.stringify(old))))rows.set(r.id,r)
     }
     result[name]=[...rows.values()].sort((a,b)=>a.id.localeCompare(b.id))
+    if(name==='hosts')for(const row of result.hosts){
+      if(!before.hosts.some(h=>h.id===row.id&&h.fingerprint===row.fingerprint))
+        checkHostIdentity(result.hosts,row)
+    }
   }
   assertTree(result)
   return result
@@ -2084,6 +2093,7 @@ class AccountTree {
     if(!this.data)return
     const row=this.record(name),old=this.tree.hosts.find(h=>h.id===row.id)
     if(old?.removed||JSON.stringify(row)===JSON.stringify(old))return
+    checkHostIdentity(this.tree.hosts,row)
     this.edit(d=>{d.tree.hosts=d.tree.hosts.filter(h=>h.id!==row.id).concat(row).sort((a,b)=>a.id.localeCompare(b.id))})
   }
   create(name,wallet,cloud=true){
@@ -2169,32 +2179,49 @@ class AccountTree {
     check(p&&p.until>this.now()&&p.id===id,'EXPIRED')
     return p
   }
+  // Count the entire local roster, including offline entries. Never infer
+  // ownership from a route, a display name or a limited controller's view.
+  roster(candidate){
+    const hosts=new Set([this.identity(),...(this.tree?.hosts||[]).filter(h=>!h.removed).map(h=>h.id)])
+    const rows=this.tree?.devices||[]
+    const devices=new Set(rows.filter(d=>!d.removed).map(d=>d.id))
+    if(candidate)devices.add(candidate)
+    return {computers:hosts.size,controllers:devices.size,
+      soleComputer:hosts.size===1,soleController:devices.size===1,
+      firstController:devices.size===1&&!rows.some(d=>d.removed)}
+  }
   pairStatus(id){
     const p=this.getPair(id)
     const known=this.active(p.device)
-    // Tombstones count too. Replacing a lost phone must not grant administration.
+    const roster=this.roster(p.device)
+    // A sole legacy controller with no recorded role needs a new approval.
+    // Explicit restrictions and revoked identities never become defaults.
+    const upgrade=!!known&&!known.role&&roster.firstController
     return {host:this.identity(),id,status:p.status,device:p.device,name:p.name,
-      join:!!p.join,role:known?.role|| (known||this.tree?.devices.length?'personal':'manager'),known:!!known}
+      join:!!p.join,role:known?.role||(roster.firstController?'manager':'personal'),
+      known:!!known,upgrade,roster}
   }
   decidePair({id,device,role}){
     const p=this.getPair(id)
     check(p.status==='waiting'&&p.device===device,'EXPIRED')
     if(role==='deny'){p.status='denied';return this.pairStatus(id)}
+    const proposal=this.pairStatus(id)
+    if(role===undefined)role=proposal.role
     check(roles.includes(role),'INVALID_ROLE')
-    if(p.join&&!this.data){
+    if(p.join){
+      // Someone may have configured this PC while the QR was awaiting approval.
+      check(!this.data,'ACCOUNT_MISMATCH')
       check(role==='manager','INVALID_ROLE')
       p.request=this.prepare()
       p.status='joining'
       return this.pairStatus(id)
     }
-    if(!this.data){
-      check(!p.join,'EXPIRED')
-      this.create('',null,false)
-    }
+    if(!this.data)this.create('',null,false)
     const existing=this.tree.devices.find(d=>d.id===device)
     check(!existing||this.active(device),'DEVICE_REVOKED')
     if(!existing)this.edit(d=>d.tree.devices.push({id:device,name:p.name,pub:p.pub,seq:1,role,
       ...(role==='limited'?{scope:this.identity()}:{})}))
+    else if(proposal.upgrade)this.changeRole(device,role)
     this.publish()
     p.status='approved'
     return this.pairStatus(id)
@@ -2208,6 +2235,8 @@ class AccountTree {
     check(request.action==='pair'&&equal(p.ticket,request.ticket),'OWNER_REQUIRED')
     if(p.status==='ready'){
       check(!this.tree?.devices.some(d=>d.id===id&&!this.active(id)),'DEVICE_REVOKED')
+      if(request.join&&request.account&&this.data)
+        check(request.account===this.tree.account,'ACCOUNT_MISMATCH')
       p.join=!this.data&&request.join===true
       p.device=id;p.pub=input.pub;p.name=label(request.name)||'手机';p.status='waiting'
     }
@@ -2217,7 +2246,8 @@ class AccountTree {
       this.accept(request.response,id)
       p.status='approved'
     }
-    const value=this.pairStatus(p.id)
+    // A pending scanner must not receive the local inventory.
+    const {roster,...value}=this.pairStatus(p.id)
     if(p.status==='joining')value.request=p.request
     if(p.status==='approved'||p.status==='received'){
       check(this.active(id),'DEVICE_REVOKED')
@@ -2282,13 +2312,14 @@ class AccountTree {
   }
   view(device){
     if(this.damaged)throw fault('TREE_DAMAGED',503)
-    if(!this.data)return {configured:false,host:this.identity()}
+    if(!this.data)return {configured:false,host:this.identity(),roster:this.roster()}
     if(device)check(this.active(device),'OWNER_REQUIRED')
     const {account,hosts,devices}=this.tree
     const limited=this.active(device)?.role==='limited'
     const p=this.pairing
     const pending=this.manager(device)&&p?.until>this.now()&&p.status==='waiting'?this.pairStatus(p.id):undefined
     return {configured:true,account,host:this.identity(),device,cloud:this.data.cloud,pending,
+      ...(!device||this.manager(device)?{roster:this.roster()}:{}),
       canManageServices:!device||!this.active(device).role||this.manager(device),
       hosts:hosts.filter(h=>!h.removed&&(!limited||h.id===this.identity())).map(h=>({...h,...(device&&h.id!==this.identity()?{token:this.token(h.id,device)}:{})})),
       devices:devices.filter(d=>!d.removed&&(!limited||d.id===device)).map(({name,id,role,scope})=>({name,id,role:role||'personal',scope})),

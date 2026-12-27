@@ -35,7 +35,15 @@
   }
   function taskHtml(items) {
     const view = taskView(items), status = value => ({ completed: text('已完成', 'Done'), in_progress: text('进行中', 'In progress'), pending: text('待开始', 'Pending') })[value] || value
-    return `<div class="deck-context-head"><strong>${view.done}/${view.total} ${text('已完成', 'done')}</strong></div><div class="deck-summary-text">${view.current ? esc((view.current.status === 'in_progress' ? text('正在：', 'Now: ') : text('下一步：', 'Next: ')) + (view.current.content || text('未命名任务', 'Untitled task'))) : text('全部任务已完成', 'All tasks completed')}</div><details class="deck-more" data-deck-details="tasks"><summary>${text('全部任务', 'All tasks')}</summary><div class="deck-full-content">${items.map(item => `<p><span class="deck-task-state">${esc(status(item.status))}</span>${esc(item.content || '')}</p>`).join('')}</div></details>`
+    const progress = view.done + '/' + view.total
+    const current = view.current ? (view.current.status === 'in_progress' ? text('正在：', 'Now: ') : text('下一步：', 'Next: ')) + (view.current.content || text('未命名任务', 'Untitled task')) : text('全部任务已完成', 'All tasks completed')
+    const rows = items.map(item => {
+      const state = item.status === 'completed' ? 'done' : item.status === 'in_progress' ? 'active' : 'waiting'
+      return `<p class="deck-task-row" data-task-state="${state}"><span class="deck-task-state">${esc(status(item.status))}</span><span>${esc(item.content || '')}</span></p>`
+    }).join('')
+    return `<div class="deck-context-head"><strong>${progress} ${text('已完成', 'done')}</strong><progress class="deck-progress" value="${view.done}" max="${view.total || 1}" aria-hidden="true"></progress></div>
+      <div class="deck-summary-text">${esc(current)}</div>
+      <details class="deck-more" data-deck-details="tasks"><summary>${text('全部任务', 'All tasks')}</summary><div class="deck-full-content">${rows}</div></details>`
   }
   const firstString = (...values) => values.find(value => typeof value === 'string' && value.trim()) || ''
   const bounded = (value, limit) => value.length > limit ? value.slice(0, limit) + text('…（见完整请求）', '… (see full request)') : value
@@ -168,11 +176,31 @@
     const notice = make('span', 'session-deck-sr'); notice.setAttribute('role', 'status'); notice.setAttribute('aria-live', 'polite')
     tabs.setAttribute('role', 'group'); tabs.setAttribute('aria-label', text('会话卡片分类', 'Conversation card categories'))
     const previous = control(text('上一张卡片', 'Previous card'), '‹', () => move(-1)), next = control(text('下一张卡片', 'Next card'), '›', () => move(1))
-    const fold = control(text('收起卡片', 'Collapse cards'), '⌃', () => { folded = !folded; paint() }); fold.setAttribute('aria-controls', 'session-deck-stage')
+    const fold = control(text('收起卡片', 'Collapse cards'), '⌃', () => { autoFolded = false; folded = !folded; paint() }); fold.setAttribute('aria-controls', 'session-deck-stage')
     controls.append(previous, count, next, fold); header.append(tabs, controls); deck.prepend(header, notice)
     deck.setAttribute('role', 'region'); deck.setAttribute('aria-label', text('会话卡片，可左右切换', 'Conversation cards, switch left or right')); stage.tabIndex = 0
     let folded = false, lastScope = '', lastTabs = '', destroyed = false, queued = false, gesture = null, suppressClickUntil = 0
     const disclosures = new Map()
+    // Leave room to read while typing. Never undo a deliberate fold or a selection.
+    const compact = config.mobile ? root.matchMedia?.('(max-width:639px) and (max-height:590px)') : null
+    const input = compact && doc.getElementById('composer-input')
+    let autoFolded = false
+    function fitComposer() {
+      if (compact.matches && doc.activeElement === input && !folded && !deck.hidden) {
+        folded = autoFolded = true
+      } else if (!compact.matches && autoFolded) {
+        folded = autoFolded = false
+      } else return
+      if (!deck.hidden) {
+        // WebView can clamp the scroll position before the keyboard change is
+        // reported. Measure both layouts even if ResizeObserver sees only the last.
+        config.onViewportChange?.()
+        paint()
+        config.onViewportChange?.()
+      }
+    }
+    compact?.addEventListener?.('change', fitComposer)
+    input?.addEventListener('focus', fitComposer)
     const visibleSource = el => el && !el.hidden && !el.classList.contains('hidden')
     function collect() {
       const rows = []
@@ -188,6 +216,7 @@
       if (visibleSource(files)) for (const el of files.querySelectorAll('[data-transfer-id]')) add(el, 'file', el.dataset.transferId)
       const queue = doc.getElementById('queue-dock')
       if (visibleSource(queue) && queue.children.length) { add(queue, 'queue', 'queue'); rows[rows.length - 1].count = queue.querySelectorAll('[data-queue-steer]').length || 1 }
+      if (config.mobile) rows.sort((a,b) => priority[a.kind] - priority[b.kind])
       return rows
     }
     function refresh() {
@@ -195,10 +224,13 @@
       const context = config.context()
       if (!context.inChat || !context.sessionId) { deck.hidden = true; return }
       const changed = lastScope !== context.sessionId
-      if (changed) { folded = false; lastScope = context.sessionId; cancelGesture() }
+      if (changed) { folded = autoFolded = false; lastScope = context.sessionId; cancelGesture() }
       const rows = collect(); selection.sync(rows, context.sessionId)
       deck.hidden = !rows.length
-      if (rows.length) paint()
+      if (rows.length) {
+        if (!folded && compact?.matches && doc.activeElement === input) folded = autoFolded = true
+        paint()
+      }
     }
     function paint() {
       const rows = selection.rows, index = selection.index, names = labels(), counts = {}
@@ -211,26 +243,59 @@
         counts[row.kind] = (counts[row.kind] || 0) + (row.count || 1)
       }
       deck.dataset.folded = String(folded); stage.hidden = folded; deck.dataset.multiple = String(rows.length > 1)
-      previous.disabled = index <= 0; next.disabled = index >= rows.length - 1
-      count.textContent = rows.length ? (index + 1) + '/' + rows.length : ''
+      const active = rows[index]
+      const pages = config.mobile ? rows.filter(row => row.kind === active?.kind) : rows
+      const page = pages.indexOf(active)
+      const paging = pages.length > 1 && !folded
+      previous.disabled = page <= 0; next.disabled = page >= pages.length - 1
+      previous.hidden = next.hidden = config.mobile && !paging
+      count.hidden = !!config.mobile
+      count.textContent = pages.length ? (page + 1) + '/' + pages.length : ''
+      if (config.mobile) {
+        const category = names[active?.kind] || ''
+        previous.setAttribute('aria-label', text('上一项', 'Previous') + ' · ' + category)
+        next.setAttribute('aria-label', text('下一项', 'Next') + ' · ' + category)
+      }
       fold.textContent = folded ? '⌄' : '⌃'; fold.setAttribute('aria-expanded', String(!folded)); fold.setAttribute('aria-label', folded ? text('展开卡片', 'Expand cards') : text('收起卡片', 'Collapse cards'))
-      const signature = JSON.stringify([counts, rows[index]?.kind, root.I18N?.lang])
+      const progress = config.mobile && rows.find(row => row.kind === 'todos')?.el.querySelector('.deck-progress')
+      const taskCount = progress ? progress.value + '/' + progress.max : ''
+      const pageLabel = config.mobile && paging ? count.textContent : ''
+      const signature = JSON.stringify([counts, active?.kind, root.I18N?.lang, taskCount, pageLabel])
       if (signature !== lastTabs) {
         const focused = tabs.contains(doc.activeElement) ? doc.activeElement?.dataset.deckTab : ''
         tabs.replaceChildren()
-        for (const kind of ['approval', 'question', 'file', 'goal', 'todos', 'queue']) if (counts[kind]) {
-          const el = control(names[kind], '', () => { folded = false; select(selection.rows.findIndex(row => row.kind === kind)) })
+        const categories = config.mobile ? Object.keys(priority) : ['approval', 'question', 'file', 'goal', 'todos', 'queue']
+        for (const kind of categories) if (counts[kind]) {
+          const el = control(names[kind], '', () => {
+            folded = false
+            const current = selection.index
+            select(selection.rows[current]?.kind === kind ? current : selection.rows.findIndex(row => row.kind === kind))
+          })
           el.className = 'session-deck-tab' + (priority[kind] < 3 ? ' needs-action' : ''); el.dataset.deckTab = kind
           el.setAttribute('aria-pressed', String(rows[index]?.kind === kind)); el.append(make('span', '', names[kind]))
-          if (priority[kind] < 3 || kind === 'queue') el.append(make('small', '', String(counts[kind])))
+          const total = priority[kind] < 3 || kind === 'queue' ? String(counts[kind]) : kind === 'todos' ? taskCount : ''
+          const badge = pageLabel && active.kind === kind ? pageLabel : total
+          if (badge) {
+            el.append(make('small', '', badge))
+            el.setAttribute('aria-label', names[kind] + ' ' + badge)
+          }
           tabs.append(el)
         }
         tabs.querySelectorAll('[data-deck-tab]').forEach(el => { if (el.dataset.deckTab === focused) el.focus({ preventScroll: true }) })
         lastTabs = signature
+      } else return
+      if (config.mobile) {
+        // Scroll only the category strip, never the conversation below it.
+        const tab = tabs.querySelector('[aria-pressed="true"]')
+        if (tab && tabs.scrollWidth > tabs.clientWidth) {
+          const bounds = tabs.getBoundingClientRect(), rect = tab.getBoundingClientRect()
+          if (rect.left < bounds.left) tabs.scrollLeft -= bounds.left - rect.left + 2
+          else if (rect.right > bounds.right) tabs.scrollLeft += rect.right - bounds.right + 2
+        }
       }
       notice.textContent = Object.entries(counts).filter(([kind]) => priority[kind] < 3).map(([kind, n]) => names[kind] + ' ' + n).join('，')
     }
-    function select(index) { cancelGesture(); selection.select(index); paint() }
+    function select(index) { autoFolded = false; cancelGesture(); selection.select(index); paint() }
     function focusApproval(id) {
       if (destroyed || typeof id !== 'string' || !id.trim()) return false
       const context = config.context()
@@ -287,8 +352,10 @@
     for (const source of sources) observer.observe(source, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'class'], characterData: true })
     stage.addEventListener('pointerdown', down); stage.addEventListener('pointermove', drag); stage.addEventListener('pointerup', up); stage.addEventListener('pointercancel', cancelGesture); stage.addEventListener('click', click, true); stage.addEventListener('toggle', disclosure, true); deck.addEventListener('keydown', key)
     deck.dataset.mounted = 'true'
-    instance = { refresh, focusApproval, reset() { selection.reset(); disclosures.clear(); lastScope = ''; lastTabs = ''; folded = false; cancelGesture(); deck.hidden = true }, destroy() {
+    instance = { refresh, focusApproval, reset() { selection.reset(); disclosures.clear(); lastScope = ''; lastTabs = ''; folded = autoFolded = false; cancelGesture(); deck.hidden = true }, destroy() {
       destroyed = true; observer.disconnect(); cancelGesture(); header.remove(); notice.remove(); delete deck.dataset.mounted
+      compact?.removeEventListener?.('change', fitComposer)
+      input?.removeEventListener('focus', fitComposer)
       for (const row of selection.rows) { delete row.el.dataset.deckCard; delete row.el.dataset.deckActive; row.el.inert = false; row.el.removeAttribute('aria-hidden') }
       for (const [name, handler] of [['pointerdown', down], ['pointermove', drag], ['pointerup', up], ['pointercancel', cancelGesture]]) stage.removeEventListener(name, handler)
       stage.removeEventListener('click', click, true); stage.removeEventListener('toggle', disclosure, true); deck.removeEventListener('keydown', key); stage.hidden = false; instance = null

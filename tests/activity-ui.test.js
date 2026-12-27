@@ -2,6 +2,21 @@
 const {test}=require('node:test'),assert=require('node:assert/strict')
 const activity=require('../public/activity.js')
 const row=(seq,type,data)=>({seq,event:{type,data}})
+test('折叠的工具组显示共同名称或错误，参数和结果保留在详情里',()=>{
+  const render=(second,ok)=>{
+    const items=['<shell>',second].flatMap((name,i)=>[
+      row(i*2+1,'tool/call',{name,callId:String(i),arguments:{command:'private-command'}}),
+      row(i*2+2,'tool/result',{callId:String(i),ok,output:'private-output'}),
+    ])
+    const group=activity.group(activity.prepare(items))[0].view.activityGroup
+    return activity.groupHtml(group,activity.toolEvent)
+  }
+  const html=render('<shell>',true)
+  assert.match(html,/activity-group-hint">&lt;shell&gt;/)
+  assert.doesNotMatch(html,/<shell>|private-command|private-output/)
+  assert.doesNotMatch(render('read',true),/activity-group-hint/)
+  assert.match(render('read',false),/activity-group-hint">有错误/)
+})
 test('连续系统提示按回合合并，展开保留完整原文，审批、提问和用户消息仍独立', () => {
   const reminder = (seq, turn = 1) => row(seq, 'user/message', { turn, message: {
     source: { kind: 'plugin' }, content: [{ type: 'text', text: ' <system-reminder><img>' + 'a'.repeat(5000) + '尾部-' + seq + '</system-reminder>' }],
