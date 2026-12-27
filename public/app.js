@@ -9422,126 +9422,155 @@ async function decodeQrDataUrl(dataUrl) {
   return code?.data || ''
 }
 
-let liveScanStream = null
-let liveScanTimer = null
-let liveScanResolve = null
-let liveScanCanvas = null
-let liveScanContext = null
-let liveScanCancelled = false
-let liveScanDetector = null
-let liveScanBusy = false
-let liveScanWorker = null
-let liveScanWorkerUrl = ''
-let liveScanWorkerResolve = null
+// 每次打开独立持有摄像头和解码任务。取消后即使旧帧迟到，也不能导入它或关闭新窗口。
+let liveScan = null
+const liveScanGallery = Symbol('gallery')
 
-function stopLiveScanWorker() {
-  liveScanWorkerResolve?.('')
-  liveScanWorkerResolve = null
-  liveScanWorker?.terminate()
-  liveScanWorker = null
-  if (liveScanWorkerUrl) URL.revokeObjectURL(liveScanWorkerUrl)
-  liveScanWorkerUrl = ''
+function stopLiveScanWorker(scan) {
+  scan.worker?.terminate()
+  scan.worker = null
+  if (scan.workerUrl) URL.revokeObjectURL(scan.workerUrl)
+  scan.workerUrl = ''
 }
 
-function startLiveScanWorker() {
+function startLiveScanWorker(scan) {
   if (!window.Worker || !window.Blob || !window.URL?.createObjectURL) return
   try {
-    const sourceUrl = new URL('jsqr.min.js', document.baseURI).href
+    const sourceUrl = new URL(jsqrAssetUrl(), document.baseURI).href
     const workerSource = `
-      let loaded = false
       self.onmessage = event => {
         try {
-          if (!loaded) {
-            self.importScripts(${JSON.stringify(sourceUrl)})
-            loaded = true
-          }
-          const { data, width, height } = event.data || {}
-          const code = self.jsQR?.(data, width, height, { inversionAttempts: 'attemptBoth' })
+          if (!self.jsQR) self.importScripts(${JSON.stringify(sourceUrl)})
+          const { data, width, height } = event.data
+          const code = self.jsQR(data, width, height, { inversionAttempts: 'attemptBoth' })
           self.postMessage({ raw: code?.data || '' })
-        } catch (error) {
-          self.postMessage({ raw: '', error: String(error?.message || error) })
+        } catch {
+          self.postMessage({ error: true })
         }
       }
     `
-    liveScanWorkerUrl = URL.createObjectURL(new Blob([workerSource], { type: 'application/javascript' }))
-    liveScanWorker = new Worker(liveScanWorkerUrl)
-    liveScanWorker.onmessage = event => {
-      const resolve = liveScanWorkerResolve
-      liveScanWorkerResolve = null
-      resolve?.(event.data?.raw || '')
-    }
-    liveScanWorker.onerror = () => {
-      const resolve = liveScanWorkerResolve
-      liveScanWorkerResolve = null
-      resolve?.('')
-      stopLiveScanWorker()
-    }
+    scan.workerUrl = URL.createObjectURL(new Blob([workerSource], { type: 'application/javascript' }))
+    scan.worker = new Worker(scan.workerUrl)
   } catch {
-    stopLiveScanWorker()
+    stopLiveScanWorker(scan)
   }
 }
 
-function closeLiveScan(result = '') {
-  liveScanCancelled = true
-  if (liveScanTimer) clearTimeout(liveScanTimer)
-  liveScanTimer = null
-  if (liveScanStream) liveScanStream.getTracks().forEach(track => track.stop())
-  liveScanStream = null
-  liveScanDetector = null
-  stopLiveScanWorker()
-  const video = $('scan-live-video')
-  if (video) video.srcObject = null
-  $('modal-scan-live')?.classList.add('hidden')
-  const resolve = liveScanResolve
-  liveScanResolve = null
-  resolve?.(result)
+function closeLiveScan(result = '', error = null) {
+  const scan = liveScan
+  if (!scan) return
+  liveScan = null
+  clearTimeout(scan.timer)
+  clearTimeout(scan.hintTimer)
+  scan.cancelDecode?.()
+  stopLiveScanWorker(scan)
+  scan.stream?.getTracks().forEach(track => track.stop())
+  scan.video.srcObject = null
+  $('modal-scan-live').classList.add('hidden')
+  if (error) scan.reject(error)
+  else scan.resolve(result)
 }
 
-async function scanLiveFrame() {
-  if (!liveScanResolve) return
-  const video = $('scan-live-video')
-  if (!video || video.readyState < 2 || !video.videoWidth || !liveScanContext) {
-    liveScanTimer = setTimeout(scanLiveFrame, 180)
-    return
-  }
-  if (liveScanBusy) return
-  liveScanBusy = true
+// 逐帧串行等待，系统检测器或 Worker 没有响应时也能继续走本地解码。
+async function waitLiveDecode(scan, pending, ms) {
+  let timer
   try {
-    let raw = ''
-    if (liveScanDetector) {
-      const codes = await liveScanDetector.detect(video)
-      raw = codes?.[0]?.rawValue || ''
-    } else {
-      // 只解码取景框中央区域，避免在低端手机上对整幅高分辨率画面反复二值化。
-      const side = Math.floor(Math.min(video.videoWidth, video.videoHeight) * 0.64)
-      const sx = Math.floor((video.videoWidth - side) / 2)
-      const sy = Math.floor((video.videoHeight - side) / 2)
-      const maxSide = 480
-      const scale = Math.min(1, maxSide / Math.max(1, side))
-      const w = Math.max(1, Math.round(side * scale))
-      const h = w
-      if (liveScanCanvas.width !== w || liveScanCanvas.height !== h) {
-        liveScanCanvas.width = w
-        liveScanCanvas.height = h
+    return await Promise.race([pending, new Promise((resolve, reject) => {
+      scan.cancelDecode = () => resolve(null)
+      timer = setTimeout(() => reject(new Error('QR decode timeout')), ms)
+    })])
+  } finally {
+    clearTimeout(timer)
+    scan.cancelDecode = null
+  }
+}
+
+async function decodeLiveFrame(scan) {
+  const { video, canvas, context } = scan
+  // 通常只扫描取景框；每三次保留一次完整画面，避免大码和偏离中心的定位点被切掉。
+  const full = ++scan.jsFrames % 3 === 0
+  const side = Math.floor(Math.min(video.videoWidth, video.videoHeight) * 0.64)
+  const sw = full ? video.videoWidth : side
+  const sh = full ? video.videoHeight : side
+  const sx = Math.floor((video.videoWidth - sw) / 2)
+  const sy = Math.floor((video.videoHeight - sh) / 2)
+  const maxSide = full ? (scan.worker ? 960 : 720) : 480
+  const scale = Math.min(1, maxSide / Math.max(1, sw, sh))
+  const w = Math.max(1, Math.round(sw * scale))
+  const h = Math.max(1, Math.round(sh * scale))
+  if (canvas.width !== w) canvas.width = w
+  if (canvas.height !== h) canvas.height = h
+  context.drawImage(video, sx, sy, sw, sh, 0, 0, w, h)
+  const { data } = context.getImageData(0, 0, w, h)
+  const worker = scan.worker
+  if (!worker) return window.jsQR?.(data, w, h, { inversionAttempts: 'attemptBoth' })?.data || ''
+  try {
+    const reply = new Promise((resolve, reject) => {
+      worker.onmessage = event => event.data?.error ? reject(new Error('QR worker failed')) : resolve(event.data?.raw || '')
+      worker.onerror = worker.onmessageerror = reject
+      worker.postMessage({ data, width: w, height: h }, [data.buffer])
+    })
+    return await waitLiveDecode(scan, reply, 2000)
+  } catch {
+    // 缓冲区已转移，下一帧改在主线程重新取图。
+    stopLiveScanWorker(scan)
+    return ''
+  }
+}
+
+async function scanLiveFrame(scan) {
+  if (liveScan !== scan) return
+  const { video } = scan
+  try {
+    if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+      let raw = ''
+      if (scan.detector) {
+        try {
+          const codes = await waitLiveDecode(scan, scan.detector.detect(video), 1000)
+          raw = codes?.[0]?.rawValue || ''
+        } catch { scan.detector = null }
+        if (liveScan !== scan) return
       }
-      liveScanContext.drawImage(video, sx, sy, side, side, 0, 0, w, h)
-      const imageData = liveScanContext.getImageData(0, 0, w, h)
-      if (liveScanWorker) {
-        raw = await new Promise(resolve => {
-          liveScanWorkerResolve = resolve
-          liveScanWorker.postMessage({ data: imageData.data, width: w, height: h }, [imageData.data.buffer])
-        })
-      } else {
-        raw = window.jsQR?.(imageData.data, w, h, { inversionAttempts: 'attemptBoth' })?.data || ''
-      }
+      // 有些 WebView 声称支持 QR 却一直返回空数组。保留系统检测，同时隔帧尝试 jsQR。
+      if (!raw && (!scan.detector || ++scan.misses % 2 === 0)) raw = await decodeLiveFrame(scan)
+      if (raw && liveScan === scan) return closeLiveScan(raw)
     }
-    if (raw && liveScanResolve) return closeLiveScan(raw)
   } catch {
     // 摄像头帧在切后台或权限切换时可能暂时不可读，下一帧继续即可。
-  } finally {
-    liveScanBusy = false
   }
-  if (liveScanResolve) liveScanTimer = setTimeout(scanLiveFrame, 180)
+  if (liveScan === scan) scan.timer = setTimeout(() => scanLiveFrame(scan), 180)
+}
+
+async function startLiveCamera(scan) {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: {
+      facingMode: { ideal: 'environment' },
+      width: { ideal: 960, max: 1280 },
+      height: { ideal: 720, max: 1280 },
+      frameRate: { ideal: 24, max: 30 }
+    }
+  })
+  if (liveScan !== scan) {
+    stream.getTracks().forEach(track => track.stop())
+    return
+  }
+  scan.stream = stream
+  scan.video.srcObject = stream
+  await scan.video.play()
+  if (liveScan !== scan) return
+  $('scan-live-status').textContent = t('scan.liveHint')
+  scan.hintTimer = setTimeout(() => {
+    if (liveScan === scan) $('scan-live-status').textContent = t('scan.liveRetry')
+  }, 6000)
+  try {
+    if (window.BarcodeDetector) scan.detector = new window.BarcodeDetector({ formats: ['qr_code'] })
+  } catch { scan.detector = null }
+  scan.canvas = document.createElement('canvas')
+  scan.context = scan.canvas.getContext('2d', { willReadFrequently: true })
+  if (!scan.context) throw new Error(t('scan.decodeUnsupported'))
+  startLiveScanWorker(scan)
+  void scanLiveFrame(scan)
 }
 
 /** 打开持续取帧的本地摄像头扫码；返回 undefined 表示当前 WebView 不支持实时摄像头。 */
@@ -9555,50 +9584,16 @@ async function scanPairLive() {
   const camera = CAP.Plugins?.Camera
   const perm = await camera?.requestPermissions?.({ permissions: ['camera'] })
   if (perm && perm.camera !== 'granted') throw new Error(t('scan.permissionDenied'))
-  liveScanCancelled = false
+  if (liveScan) return ''
   modal.classList.remove('hidden')
   $('scan-live-status').textContent = t('scan.liveStarting')
-  try {
-    liveScanStream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: {
-        facingMode: { ideal: 'environment' },
-        width: { ideal: 960, max: 1280 },
-        height: { ideal: 720, max: 1280 },
-        frameRate: { ideal: 24, max: 30 }
-      }
+  return new Promise((resolve, reject) => {
+    const scan = { video, resolve, reject, misses: 0, jsFrames: 0 }
+    liveScan = scan
+    startLiveCamera(scan).catch(error => {
+      if (liveScan === scan) closeLiveScan('', error)
     })
-    if (liveScanCancelled) {
-      liveScanStream.getTracks().forEach(track => track.stop())
-      liveScanStream = null
-      return ''
-    }
-    video.srcObject = liveScanStream
-    await video.play()
-    $('scan-live-status').textContent = t('scan.liveHint')
-    try {
-      if (window.BarcodeDetector) {
-        const formats = await window.BarcodeDetector.getSupportedFormats?.()
-        if (!formats || formats.includes('qr_code')) liveScanDetector = new window.BarcodeDetector({ formats: ['qr_code'] })
-      }
-    } catch { liveScanDetector = null }
-    liveScanCanvas = document.createElement('canvas')
-    liveScanContext = liveScanCanvas.getContext('2d', { willReadFrequently: true })
-    if (!liveScanContext) throw new Error(t('scan.decodeUnsupported'))
-    startLiveScanWorker()
-    return await new Promise(resolve => {
-      liveScanResolve = resolve
-      scanLiveFrame()
-    })
-  } catch (e) {
-    closeLiveScan('')
-    throw e
-  } finally {
-    liveScanCanvas = null
-    liveScanContext = null
-    liveScanDetector = null
-    liveScanBusy = false
-  }
+  })
 }
 
 /** App 内扫码优先使用实时摄像头取帧；不支持时回退到官方 Camera 拍照/相册 + jsQR。 */
@@ -9610,6 +9605,7 @@ async function scanPair(source) {
   if (source === 'CAMERA') {
     try {
       const liveRaw = await scanPairLive()
+      if (liveRaw === liveScanGallery) return scanPair('PHOTOS')
       if (liveRaw !== undefined) {
         if (!liveRaw) return toast(t('scan.cancelled'), 'ok')
         if (await globalThis.DshDeviceHub?.scan(liveRaw)) return
@@ -10422,6 +10418,7 @@ function bindUi() {
   $('btn-scan-camera').addEventListener('click', () => scanPair('CAMERA'))
   $('btn-scan-gallery').addEventListener('click', () => scanPair('PHOTOS'))
   $('scan-live-cancel')?.addEventListener('click', () => closeLiveScan(''))
+  $('scan-live-gallery')?.addEventListener('click', () => closeLiveScan(liveScanGallery))
   $('modal-scan-live')?.addEventListener('click', e => { if (e.target === $('modal-scan-live')) closeLiveScan('') })
   if (window.DshWebSession) {
     $('btn-change-token').removeAttribute('data-i18n')
