@@ -191,11 +191,65 @@
 .hub-routes > .hub-row { padding-block:10px; min-height:60px; border-top:1px solid var(--hub-rule); }
 .hub-routes > .hub-row .hub-mark { width:30px; height:30px; margin-inline:5px; background:transparent; color:var(--dsr-muted); }
 .hub-routes > .hub-row b { font-size:14px; }
+.hub-naming > .hub-row { min-height:60px; border-top:1px solid var(--hub-rule); }
+.hub-naming > .hub-row .hub-mark { width:30px; height:30px; margin-inline:5px; background:transparent; color:var(--dsr-muted); }
+.hub-rename label { font-size:17px; font-weight:600; }
+.hub-rename label input { min-height:48px; font-size:16px; font-weight:400; }
+.hub-rename small { display:block; font-size:14px; line-height:1.5; color:var(--dsr-muted); }
+.hub-rename .hub-name-error { color:var(--dsr-error); margin:10px 0; }
+.hub-rename .relay-actions button { min-height:48px; min-width:64px; }
+.hub-rename .relay-actions button[type=submit]:enabled { background:var(--hub-action); color:var(--hub-on-action); border-color:transparent; }
+.hub-rename .relay-actions button:disabled { opacity:.5; }
 .hub-actions { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; padding:4px 12px 8px; gap:8px; }
 .hub-link { border:0; background:none; color:var(--hub-ink); font:inherit; font-size:14px; min-width:48px; min-height:48px; padding:0 6px; }
 .hub-link.hub-danger { color:var(--dsr-error); }
 .hub-note { margin:12px 8px 22px; }
 .hub-empty { text-align:center; padding:40px 16px; }
+.mobile-ui .hub-reader {
+  box-sizing:border-box; margin:auto; padding:0; border:0; width:min(100%,680px);
+  max-width:none; max-height:none; height:min(86dvh,840px); overflow:hidden;
+  border-radius:var(--hub-radius); color:var(--dsr-text); background:var(--hub-surface); font:inherit;
+}
+.hub-reader::backdrop { background:rgb(12 18 30 / 32%); }
+.hub-reader[open] { display:flex; flex-direction:column; }
+.hub-reader-head {
+  display:flex; align-items:center; gap:4px; padding:6px 12px 6px 4px;
+  border-bottom:1px solid var(--hub-rule); flex:none;
+}
+.hub-reader-head button[hidden] { display:none; }
+.hub-reader-head button { flex:none; }
+.hub-reader-head .hub-symbol { transform:rotate(180deg); }
+.hub-reader-title { min-width:0; flex:1; }
+.hub-reader-title > * { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.hub-reader-title small { margin-top:3px; color:var(--hub-ink); font-size:13px; }
+.hub-reader-body {
+  flex:1; overflow-y:auto; overscroll-behavior:contain; padding:0 16px 20px;
+  background:var(--hub-soft); overflow-wrap:anywhere;
+}
+.hub-reader-body .hub-note { margin:14px 4px; }
+.hub-reader-body > .hub-empty { margin-bottom:0; padding-bottom:14px; }
+.hub-reader-body > .hub-link { display:flex; margin-inline:auto; }
+.hub-reader-body article { margin-block:18px; line-height:1.65; text-align:start; }
+.hub-reader-body article small { display:block; margin-bottom:4px; font-size:13px; color:var(--hub-ink); }
+.hub-reader-body article div { white-space:pre-wrap; user-select:text; -webkit-user-select:text; }
+.hub-reader-body .hub-reader-user {
+  margin-inline-start:auto; width:fit-content; max-width:90%; box-sizing:border-box;
+  border-radius:var(--hub-radius); padding:10px 14px; background:var(--hub-highlight);
+}
+@media (max-width:680px), (max-height:500px) {
+  .mobile-ui .hub-reader {
+    width:100%; height:100%; border-radius:0;
+    padding-block:var(--dsr-safe-top,env(safe-area-inset-top)) var(--dsr-safe-b,env(safe-area-inset-bottom));
+  }
+}
+.mobile-ui .hub-reader.hub-connecting {
+  width:min(90%,380px); height:auto; padding:0; border-radius:var(--hub-radius);
+}
+.hub-reader.hub-connecting .hub-reader-body { display:none; }
+@media (prefers-reduced-motion:no-preference) {
+  .hub-reader.hub-connecting,.hub-reader.hub-connecting::backdrop { animation:hub-wait .14s ease-out .18s both; }
+  @keyframes hub-wait { from { opacity:0; } to { opacity:1; } }
+}
 .mobile-ui :is(#host-switch,#view-devices,#host-overview,#first-pair) :is(button,select,summary):focus-visible {
   outline:2px solid var(--hub-ink); outline-offset:-3px;
 }

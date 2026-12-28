@@ -223,24 +223,26 @@
   }
   .mobile-ui #session-deck [data-session-approval] > .deck-review-content { overflow:visible; }
 }
+/* Only the compact phone uses a second column for the deck. A tablet
+   already splits the window into independent conversation panes. */
 @media(min-width:640px) and (max-height:560px) {
-  .mobile-ui.in-session #view-session:has(#session-deck:not([hidden])[data-folded=false]) {
+  .mobile-ui.in-session:where(:not(.pad)) #view-session:has(#session-deck:not([hidden])[data-folded=false]) {
     --deck-width:clamp(275px,42vw,380px);
     display:grid; grid-template-columns:var(--deck-width) minmax(0,1fr); column-gap:12px;
     grid-template-rows:auto auto minmax(0,1fr);
   }
-  .mobile-ui #view-session > #session-head { grid-column:1/-1; }
-  .mobile-ui #view-session > #session-sub { grid-column:1; grid-row:2; }
-  .mobile-ui #view-session > #session-deck[data-mounted] {
+  .mobile-ui:where(:not(.pad)) #view-session > #session-head { grid-column:1/-1; }
+  .mobile-ui:where(:not(.pad)) #view-session > #session-sub { grid-column:1; grid-row:2; }
+  .mobile-ui:where(:not(.pad)) #view-session > #session-deck[data-mounted] {
     grid-column:1; grid-row:3; max-height:none; margin-bottom:max(var(--dsr-safe-b),6px);
   }
-  .mobile-ui #session-deck[data-mounted] [data-session-approval][data-deck-active]:not(:has(details[open])) {
+  .mobile-ui:where(:not(.pad)) #session-deck[data-mounted] [data-session-approval][data-deck-active]:not(:has(details[open])) {
     display:flex !important; max-height:max(188px,calc(100dvh - var(--dsr-safe-top) - var(--dsr-safe-b) - 140px));
   }
-  .mobile-ui #session-deck [data-session-approval]:not(:has(details[open])) > .deck-review-content { overflow-y:auto; }
-  .mobile-ui #view-session > .section-head { grid-column:2; grid-row:2; }
-  .mobile-ui #view-session > #history-wrap { grid-column:2; grid-row:3; }
-  .mobile-ui.in-session #view-session:has(#session-deck:not([hidden])[data-folded=false]) #composer-wrap:not(.fs) {
+  .mobile-ui:where(:not(.pad)) #session-deck [data-session-approval]:not(:has(details[open])) > .deck-review-content { overflow-y:auto; }
+  .mobile-ui:where(:not(.pad)) #view-session > .section-head { grid-column:2; grid-row:2; }
+  .mobile-ui:where(:not(.pad)) #view-session > #history-wrap { grid-column:2; grid-row:3; }
+  .mobile-ui.in-session:where(:not(.pad)) #view-session:has(#session-deck:not([hidden])[data-folded=false]) #composer-wrap:not(.fs) {
     left:calc(var(--deck-width) + 20px);
   }
 }

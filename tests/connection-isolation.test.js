@@ -460,3 +460,28 @@ test('public/app.js: a file preview opened on the old host cannot render after t
   assert.equal(c.state.fs.preview, null)
   assert.equal(dom.$('file-preview-source').textContent, '')
 })
+
+test('mobile reconnect follows the latest live list, including failure, without reusing cache or switching hosts', async () => {
+  for (const mode of ['first wins race','last wins race','failed','changed identity']) {
+    const { context: c, source } = fixture('public/app.js')
+    const first = deferred(), second = deferred()
+    let calls = 0
+    c.safeRpc = () => ++calls === 1 ? first.promise : second.promise
+    vm.runInContext(section(source, 'async function refreshSessions()') + '\n' + section(source, 'async function reloadHostSessions()'), c)
+    c.state.byId.set('same', { sessionId:'same', cached:true })
+    const navigation = c.reloadHostSessions()
+    const background = c.refreshSessions()
+    const late = mode === 'last wins race'
+    if (!late) {
+      first.resolve({ items:[{sessionId:'stale'}] })
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    if (mode === 'changed identity') c.state.server = 'http://B'
+    second.resolve(mode === 'failed' ? null : { items:[{sessionId:'same'}] })
+    await background
+    if (late) first.resolve({ items:[{sessionId:'stale'}] })
+    assert.equal(await navigation, mode.endsWith('race'), mode)
+    assert.equal(c.state.byId.has('stale'), false)
+    assert.equal(calls, 2)
+  }
+})

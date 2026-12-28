@@ -453,6 +453,41 @@
       try{tx=db.transaction('history',mode);tx.oncomplete=()=>done(value);tx.onabort=tx.onerror=()=>done(fallback);action(tx.objectStore('history'),result=>{value=result})}catch{done(fallback)}
     })
   }
+  // A disconnected computer has no authoritative session list. Only list
+  // history actually saved on this client, within the selected route scopes.
+  async function cacheCatalog(scopes, hostKey) {
+    const rows=new Map(), allowed=new Set(scopes)
+    if(!hostKey||!allowed.size)return []
+    function add(value, key){
+      const {scope,id,updatedAt,title}=value||{}
+      if(!allowed.has(scope)||typeof id!=='string'||!id||!Number.isFinite(updatedAt)||
+          (value.hostKey!=null&&value.hostKey!==hostKey)||!Array.isArray(value.events)||!value.events.length)return
+      if(key!==cacheKey(scope,id)||value.key!==key||rows.get(id)?.updatedAt>=updatedAt)return
+      rows.set(id,{scope,id,updatedAt,title:typeof title==='string'?title:''})
+    }
+    await cacheInspect('readonly',(store,result)=>{
+      const index=store.index('scopeTime')
+      for(const scope of allowed){
+        const range=IDBKeyRange.bound([scope,0],[scope,Number.MAX_SAFE_INTEGER])
+        const request=index.openCursor(range,'prev')
+        request.onsuccess=()=>{
+          const cursor=request.result
+          if(!cursor)return
+          add(cursor.value,cursor.primaryKey)
+          cursor.continue()
+        }
+      }
+      result(true)
+    },false)
+    for(const scope of allowed)try{
+      const keys=JSON.parse(localStorage.getItem(scope+':cache-index')||'[]')
+      if(Array.isArray(keys))for(const key of keys.slice(0,10)){
+        if(typeof key!=='string'||!key.startsWith(scope+':session:'))continue
+        try{add(JSON.parse(localStorage.getItem(key)),key)}catch{}
+      }
+    }catch{}
+    return [...rows.values()].sort((a,b)=>b.updatedAt-a.updatedAt)
+  }
   async function cacheStats() {
     const rows=new Map(),bytes=value=>value.cacheBytes ?? storedBytes(JSON.stringify(value))
     const available=await cacheInspect('readonly',(store,result)=>{
@@ -521,7 +556,7 @@
     })().finally(()=>{migrating=null})
     return migrating
   }
-  const api={HistoryView,reconcile,insertSorted,signature,cacheLoad,cacheSave,cacheRemove,cacheClear,cacheStats,decodeLegacy,migrateLegacy,WINDOW_SIZE}
+  const api={HistoryView,reconcile,insertSorted,signature,cacheLoad,cacheSave,cacheRemove,cacheClear,cacheCatalog,cacheStats,decodeLegacy,migrateLegacy,WINDOW_SIZE}
   if(typeof module!=='undefined'&&module.exports)module.exports=api
   else root.DshHistory=api
 })(typeof window==='undefined'?globalThis:window)

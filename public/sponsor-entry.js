@@ -21,7 +21,7 @@
     }
     const en=root.I18N?.lang==='en'
     entry.link.textContent=en?'Cloud relay · Apply, check status or renew':'云中转 · 开通、查询与续费'
-    entry.note.textContent=en?'See the application page for pricing. The base plan includes 5GB per service month for one gateway.':'价格以办理页为准。基础档每服务月 5GB，绑定一台网关。'
+    entry.note.textContent=en?'¥5 per service month · Up to 3 hosts per plan · Unlimited clients and data':'每份 5 元 / 服务月 · 同时开启 3 台主机 · 客户端和流量不限'
     return entry.line
   }
   root.DshSponsor={applicationUrl,mount,openPortal,setInAppEntry:entry=>{inAppEntry=entry}}

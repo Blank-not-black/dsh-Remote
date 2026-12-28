@@ -101,9 +101,27 @@ test('attachments are kept in memory by authenticated host and session, then con
   assert.equal(files.take('one','same'),undefined)
 })
 
-test('手机竖屏的非当前入口只显示线条图标，皮肤蒙版不会叠到文字上', () => {
+test('手机竖屏和平板的非当前入口只显示线条图标，皮肤蒙版不会叠到文字上', () => {
   const css = fs.readFileSync(path.join(__dirname, '../public/tablet.css'), 'utf8')
-  const icon = 'body.phone-portrait #mobile-nav .nav-btn:not(.active) .nav-ico'
-  assert.match(css.split(icon + ' svg {')[1]?.split('}')[0] || '', /display:\s*block/)
-  assert.match(css.split(icon + '::after {')[1]?.split('}')[0] || '', /content:\s*none/)
+  for (const layout of ['phone-portrait','pad']) {
+    const icon = 'body.' + layout + ' #mobile-nav .nav-btn:not(.active) .nav-ico'
+    assert.match(css.split(icon + ' svg {')[1]?.split('}')[0] || '', /display:\s*block/)
+    assert.match(css.split(icon + '::after {')[1]?.split('}')[0] || '', /content:\s*none/)
+  }
+})
+
+test('自动化的返回栏只在手机竖屏的自动化页面显示，不占用平板的左右会话宽度', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../public/tablet.css'), 'utf8')
+  assert.match(css, /#phone-schedule-head,[^{]*\{\s*display:\s*none/)
+  assert.match(css, /body\.phone-portrait #phone-schedule-head:has\(\+ #view-schedule:not\(\.hidden\)\)\s*\{\s*display:\s*grid/)
+})
+
+test('短横屏的任务双列布局只用于手机，平板会话保留自己的正文和输入区', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../public/session-deck.css'), 'utf8')
+  const compact = css.slice(css.indexOf('@media(min-width:640px) and (max-height:560px)'))
+  for (const rule of ['grid-template-columns:var(--deck-width)', 'left:calc(var(--deck-width)']) {
+    const style = compact.split('}').find(block => block.includes(rule))
+    assert.match(style || '', /:not\(\.pad\)[^{]*#view-session[^{]*\{/, rule)
+  }
+  for (const height of [500, 540, 560]) assert.ok(layout(900, height).wide)
 })

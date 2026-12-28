@@ -3441,7 +3441,7 @@ function initSessionSearchUi() {
   toggle.id = 'btn-session-search'
   toggle.type = 'button'
   toggle.className = 'ds-icon-btn dr-bc-search-toggle'
-  toggle.textContent = '⌕'
+  toggle.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>'
   toggle.title = t('ds.searchSessions')
   toggle.setAttribute('aria-label', t('ds.searchSessions'))
   toggle.setAttribute('aria-expanded', 'false')
@@ -3516,7 +3516,7 @@ function initSessionManagementUi() {
   manageButton.id = 'btn-manage-workspaces'
   manageButton.type = 'button'
   manageButton.className = 'ds-icon-btn'
-  manageButton.textContent = '⚙'
+  manageButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h8m4 0h4M4 17h4m4 0h8"/><circle cx="14" cy="7" r="2.5"/><circle cx="10" cy="17" r="2.5"/></svg>'
   manageButton.title = t('ds.manageWorkspaces')
   manageButton.setAttribute('aria-label', t('ds.manageWorkspaces'))
   create?.before(manageButton)
@@ -4631,6 +4631,18 @@ function openDesktopPlugins(route = 'manage') {
     back:()=>showView('view-settings'),getSession:()=>state.byId.get(state.current),getTitle:()=>titleOf(state.byId.get(state.current)),openContext:()=>void openInsights('context',true),scrollTop:()=>{$('view-plugins').scrollTop=0},url:path=>connection.server+path,headers:{authorization:'Bearer '+connection.token,'x-dsh-remote-client':'web',...clientIdHeaders()},valid:connection.valid},$('desktop-plugin-page'),route)
 }
 
+function markDesktopNavigation(view) {
+  // Workflow exposes plugins through More. The standalone layout has its own plugin entry.
+  const section = view === 'view-chat' ? 'view-sessions'
+    : view === 'view-plugins' && window.DshWorkflow?.isMounted() ? 'view-settings' : view
+  document.querySelectorAll('.ds-nav-item').forEach(button => {
+    const selected = button.dataset.view === section
+    button.classList.toggle('active', selected)
+    if (selected) button.setAttribute('aria-current', 'page')
+    else button.removeAttribute('aria-current')
+  })
+}
+
 function showView(id, pluginRoute = 'manage') {
   state.composerFiles?.refresh()
   window.DshSlashSuggestions?.close()
@@ -4649,7 +4661,7 @@ function showView(id, pluginRoute = 'manage') {
   for (const v of ['view-overview', 'view-sessions', 'view-chat', 'view-files', 'view-plugins', 'view-settings', 'view-schedule']) $(v).classList.toggle('hidden', v !== id)
   if (id === 'view-schedule') void hostSchedule?.refresh(true)
   if (id === 'view-chat') conversationView?.resume()
-  document.querySelectorAll('.ds-nav-item').forEach(b => b.classList.toggle('active', b.dataset.view === id))
+  markDesktopNavigation(id)
   if (narrowSidebarQuery.matches) setMobileSidebar(false)
   window.DshMotion?.view($(id))
   const titles = { 'view-overview': 'ds.overview', 'view-sessions': 'ds.sessions', 'view-chat': 'ds.sessions', 'view-files': 'ds.files', 'view-settings': 'ds.settings', 'view-plugins': 'ds.plugins', 'view-schedule': 'hostSchedule.title' }
@@ -4676,7 +4688,7 @@ function updateSessionActions() {
     const s = state.byId.get(state.current)
     $('ds-title').textContent = s ? titleOf(s) : t('ds.sessions')
     const workspace = s?.cwd || ''
-    $('ds-workspace').textContent = '📁 ' + (workspace.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || t('ds.noWorkspace')) + '  ›'
+    $('ds-workspace').textContent = (workspace.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || t('ds.noWorkspace')) + '  ›'
     $('ds-workspace').title = workspace
     $('ds-workspace').classList.remove('hidden')
     $('ds-session-status').textContent = recoveryLabel()
@@ -4752,6 +4764,7 @@ function bindUi() {
   getConversationView()
   $('btn-history-latest').addEventListener('click',()=>{getConversationView().latest();if(state.history.tailEvicted)void loadHistory(true)})
   $('btn-new-session').addEventListener('click', openNewSessionModal)
+  $('btn-quick-session').addEventListener('click', openNewSessionModal)
   $('btn-new-workspace').addEventListener('click', openWorkspaceModal)
   $('session-sort')?.addEventListener('change', (e) => {
     state.sessionSort = e.target.value === 'workspace' ? 'workspace' : 'time'
@@ -5043,6 +5056,8 @@ async function start() {
 
 start()
 mountWorkflowDesktop()
+// Mount replaces the overview link with the sessions entry.
+markDesktopNavigation(state.view)
 
 function mountWorkflowDesktop() {
   window.DshWorkflow?.mount({

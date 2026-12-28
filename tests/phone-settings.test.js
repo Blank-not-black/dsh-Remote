@@ -70,6 +70,30 @@ test('native owner controls are local, scoped and omit wallet, host secrets and 
   await assert.rejects(call('sync'), { code: 'INVALID_TREE' })
 })
 
+test('the owner settings proxy only forwards reviewed rename fields and checks default-role intent', async () => {
+  const { createPhoneSettings } = await import('../packages/plugin/phone-settings.mjs')
+  const calls = []
+  const service = createPhoneSettings({ proxyGateway: async (url,method,body) => {
+    const input=JSON.parse(body)
+    calls.push(input)
+    return {status:200,json:input.action==='decidePair'?{id:'qr',device:'d',role:'manager',status:'approved'}:
+      {configured:true,canRename:true,name:'家中',account:'home',host:'h',hosts:[{id:'h',name:'电脑',autoName:false}],devices:[],billing:{}}}
+  }})
+  const rename={action:'ownerTree',operation:'rename',name:'电脑',target:'host',id:'h',account:'home'}
+  await assert.rejects(service(rename,{local:true}),{code:'CONFIRM_REQUIRED'})
+  await assert.rejects(service({...rename,confirm:true},{local:false}),{status:403})
+  const result=await service({...rename,confirm:true,role:'manager',token:'private'},{local:true})
+  assert.deepEqual(calls,[{action:'rename',name:'电脑',target:'host',id:'h',account:'home'}])
+  assert.equal(result.tree.name,'家中')
+  assert.equal(result.tree.canRename,true)
+  assert.equal(result.tree.hosts[0].autoName,false)
+  const approval={action:'ownerTree',operation:'decidePair',id:'qr',device:'d',role:'manager',confirm:true}
+  await service({...approval,defaultRole:'manager'},{local:true})
+  assert.equal(calls.at(-1).defaultRole,'manager')
+  await service(approval,{local:true})
+  assert.equal(Object.hasOwn(calls.at(-1),'defaultRole'),false)
+})
+
 test('full access records are explicit, local and protect the admin connection', async () => {
   const { createPhoneSettings } = await import('../packages/plugin/phone-settings.mjs')
   const service = createPhoneSettings({ proxyGateway: async path => {

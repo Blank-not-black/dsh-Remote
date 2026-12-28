@@ -374,6 +374,8 @@ async function createMobileUiProxy(port, gatewayPort, dsh, records) {
   const indexHtml = fs.readFileSync(path.join(ROOT, 'public', 'index.html'))
   const proxySockets = new Set()
   const track = socket => {
+    // A keep-alive connection is reported again on every new request.
+    if (proxySockets.has(socket)) return socket
     proxySockets.add(socket)
     socket.once('close', () => proxySockets.delete(socket))
     return socket

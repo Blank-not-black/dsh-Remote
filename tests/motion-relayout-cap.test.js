@@ -8,7 +8,7 @@ const vm = require('node:vm')
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'public', 'motion.js'), 'utf8')
 
-function environment({ portrait = false } = {}) {
+function environment({ portrait = false, tablet = false } = {}) {
   const calls = { fromTo: 0, to: 0, set: 0, killTweens: 0 }
   const gsap = {
     killTweensOf() { calls.killTweens++ },
@@ -17,7 +17,7 @@ function environment({ portrait = false } = {}) {
     fromTo() { calls.fromTo++; return [] },
     globalTimeline: { getChildren: () => [] },
   }
-  const classList = { contains: name => portrait && name === 'phone-portrait', toggle() {} }
+  const classList = { contains: name => portrait && name === 'phone-portrait' || tablet && name === 'pad', toggle() {} }
   let onReduce
   const window = {
     gsap,
@@ -45,6 +45,18 @@ function environment({ portrait = false } = {}) {
   vm.runInContext(source, context)
   return { calls, motion: window.DshMotion, reduce: () => onReduce({ matches: true }) }
 }
+
+test('平板换页沿导航栏方向移动，返回常驻列表和减少动效时保持静止', () => {
+  const { motion, reduce } = environment({ tablet: true })
+  const starts = []
+  const page = id => ({ id, classList: { contains: () => false },
+    querySelector: () => ({ animate: frames => { starts.push(frames[0].translate); return { cancel() {} } } }) })
+  for (const id of ['view-home','view-files','view-home','view-session','view-home']) motion.navigate(page(id))
+  assert.deepEqual(starts,['0 12px','0 -12px','12px 0'])
+  reduce()
+  motion.navigate(page('view-settings'))
+  assert.equal(starts.length,3)
+})
 
 test('竖屏换页只移动内容，重复刷新不重播，反向返回和减少动态效果会取消上一段', () => {
   const { motion, reduce } = environment({ portrait: true })

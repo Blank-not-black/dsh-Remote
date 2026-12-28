@@ -71,6 +71,7 @@
   const api = root.DshTablet = { embedded:!!bridge, platform:bridge?.platform, connection:bridge?.connection, mount }
   const $ = id => document.getElementById(id)
   const icons = {
+    shortcuts:'M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Z M10 4v16 M6 9h1 M6 12h1',
     list:'M3 4h18v16H3z M10 4v16', split:'M3 4h7v16H3z M14 4h7v16h-7z',
     swap:'M3 8h17l-4-4M21 16H4l4 4', close:'M6 6l12 12M6 18L18 6',
     task:'M5 4h14v16H5zM9 9h6M9 13h6M9 17h3', back:'M20 12H4m6-6-6 6 6 6',
@@ -170,7 +171,10 @@
       const column = pane.left ? text('左栏','Left') : text('右栏','Right')
       const name = host()?.name || state.activeGroup || text('当前电脑','Current computer')
       const who = (dual ? column+' · ' : '') + name
-      body.classList.toggle('pad',wide)
+      if (body.classList.contains('pad') !== wide) {
+        body.classList.toggle('pad',wide)
+        root.DshWorkflow?.updateLayout?.()
+      }
       body.classList.toggle('pad-child',!!bridge)
       body.classList.toggle('pad-work',surface)
       body.classList.toggle('pad-dual',dual)
@@ -538,6 +542,11 @@
 
   function settingsNavigation(app,text) {
     const home = $('settings-home'), nav = $('mobile-nav'), view = $('view-settings')
+    const shortcuts = button('shortcuts',text('快捷侧栏','Shortcuts'),()=>app.drawer(shortcuts))
+    shortcuts.id='pad-shortcuts'
+    shortcuts.setAttribute('aria-controls','group-drawer')
+    shortcuts.setAttribute('aria-expanded','false')
+    nav.prepend(shortcuts)
     const heading = el('header','pad-settings-head')
     const title = el('h1','',text('设置','Settings'))
     const go = button('back',text('返回','Back'),back)
@@ -582,6 +591,10 @@
       if (wide) {
         nav.querySelector('[data-view="view-home"]')?.classList.toggle('active',id === 'view-session' || id === 'view-home')
         nav.querySelector('[data-view="view-settings"]')?.classList.toggle('active',id === 'view-settings' && !detail || id === 'view-schedule')
+      }
+      for (const tab of nav.querySelectorAll('.nav-btn,.pad-preferences')) {
+        if (wide && tab.classList.contains('active')) tab.setAttribute('aria-current','page')
+        else tab.removeAttribute('aria-current')
       }
       destination.textContent = text('返回','Back to ')+(names[origin] || names['view-home'])
       go.setAttribute('aria-label',destination.textContent)

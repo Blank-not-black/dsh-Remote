@@ -122,6 +122,24 @@ test('computer switch tries direct routes before relay and never changes compute
   assert.deepEqual(calls,['http://lan'])
 })
 
+test('renaming a second computer updates its matching saved pairing without crossing a credential or group boundary',()=>{
+  const source=fs.readFileSync('public/app.js','utf8')
+  const token='dt1_saved',second='dt1_other'
+  const route=(id,token,extra={})=>({id,token,url:'http://'+id,computer:'original',group:'old',pairing:{id},...extra})
+  const state={server:'http://one',token,servers:[
+    route('one',token),route('two',second),route('two',second,{url:'https://relay',group:'relay'}),
+    route('two','another'),route('two',second,{treeOwner:'other-tree'})]}
+  let saved=0
+  const load=Function('state','currentServerEntry','serverToken','saveServers','renderServers',
+    source.slice(source.indexOf('function importPersonalTree('),source.indexOf('async function selectPersonalHost('))+';return importPersonalTree')
+  const apply=load(state,()=>state.servers[0],s=>s.token,()=>saved++,()=>{})
+  apply({account:'tree',host:'one',hosts:[{id:'one',name:'主机一',autoName:false},{id:'two',token:second,name:'开发笔记本',autoName:false}]})
+  assert.deepEqual(state.servers.map(s=>s.computer),['主机一','开发笔记本','开发笔记本','original','original'])
+  assert.deepEqual(state.servers.map(s=>s.group),['old','old','relay','old','old'])
+  assert.equal(saved,1)
+  assert.equal(hosts(state,scope)[1].name,'开发笔记本')
+})
+
 test('overview keeps equal conversation IDs separate, prioritizes pending and sorts by explicit opens',()=>{
   const all=[{key:'1'},{key:'2'}]
   const snapshots=new Map([

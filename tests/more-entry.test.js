@@ -68,12 +68,39 @@ test('local DSH settings expose authorization before any relay purchase and neve
   assert.equal(buttons(pane()).filter(b => b.props.onClick && /显示配对码|连接手机/.test(text(b))).length, 1)
   assert.match(text(pane()), /创建我的设备树.*仅在本地创建.*加入已有设备树/)
   view.tree = { configured: true, account: 'a', host: 'h', hosts: [{id: 'h', name: 'Desk', urls: []}], devices: [],
-    billing: { known: true, available: 0, hosts: [{id: 'h', capacity: 3}], orders: [] } }
-  assert.match(text(pane()), /连接手机.*添加电脑.*我的电脑.*手机与浏览器.*服务与管理/)
+    billing: { manual: true, known: true, available: 0, hosts: [{id: 'h', capacity: 3}], orders: [] } }
+  assert.match(text(pane()), /连接手机.*添加电脑.*我的电脑.*手机与浏览器.*中转资格/)
   assert.doesNotMatch(text(pane()), /本人授权码|12 位授权码/)
-  click('＋'); click('＋'); click('＋')
+  click('＋'); click('＋')
   assert.equal(buttons(pane()).find(b => text(b).includes('＋')).props.disabled, true)
-  assert.match(text(pane()), /26\.64/)
+  assert.match(text(pane()), /开通中转 · ¥15/)
+  view.tree.canRename = true
+  view.tree.name = '我的工作树'
+  view.tree.devices.push({ id: 'first', role: 'manager', name: '我的手机' })
+  assert.match(text(pane()), /我的工作树.*修改设备树名称.*建议不超过 4 个字.*控制设备名称/)
+  assert.equal(buttons(pane()).filter(b => text(b).includes('保存名称')).length, 3)
+  view.tree.hosts.push(...['2', '3', '4'].map(id => ({ id, name: '主机' + id, urls: [] })))
+  const plan = { id: 'a'.repeat(16), active: true, renewable: 2, expiresAt: Date.now() + 86400000,
+    seats: view.tree.hosts.slice(0, 3).map(host => ({ id: 'seat-' + host.id, host: host.id })) }
+  view.tree.billing.services = [plan]
+  const switches = () => buttons(pane()).filter(b => b.props.role === 'switch')
+  assert.match(text(pane()), /中转资格.*资格 1 · 3\/3 台.*主机分配.*Desk.*主机2.*主机3.*主机4/s)
+  assert.deepEqual(switches().map(b => b.props['aria-checked']), ['true', 'true', 'true', 'false'])
+  assert.equal(switches()[3].props.disabled, true)
+  assert.equal(buttons(pane()).filter(b => text(b).includes('增购 3 个名额')).length, 1)
+  switches()[0].props.onClick()
+  assert.match(text(pane()), /释放「Desk」的名额.*到期日.*局域网配对/s)
+  assert.equal(switches()[0].props['aria-checked'], 'true')
+  click('取消')
+  assert.doesNotMatch(text(pane()), /释放「Desk」/)
+  plan.seats.pop()
+  assert.equal(switches()[3].props.disabled, false)
+  assert.doesNotMatch(text(pane()), /增购/)
+  view.tree.billing.services.push({ ...plan, id: 'b'.repeat(16), seats: [] })
+  switches()[3].props.onClick()
+  assert.match(text(pane()), /为「主机4」开启中转.*无需付费.*使用资格 1.*使用资格 2/s)
+  click('取消')
+  assert.equal(f.calls.length, 0)
   view.page = 'pair'
   view.data.ips = ['192.168.0.2']
   view.code = { pairId: 'qr' }

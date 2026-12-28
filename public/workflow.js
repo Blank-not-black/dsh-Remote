@@ -72,7 +72,7 @@
   // Move live controls into the top layer. Keep the original parent for
   // delegated events and restore the same nodes (including edits) on back.
   function detail(title,content,done) {
-    if(!document.body.classList.contains('phone-portrait'))return null
+    if(!document.body.classList.contains('phone-portrait')&&!document.body.classList.contains('pad'))return null
     const dialog=element('dialog','phone-detail'),header=element('header','phone-detail-head')
     if(!dialog.showModal)return null
     const back=element('button','icon-btn')
@@ -103,7 +103,7 @@
       element('p','workflow-muted',label('回执用于查询网络中断后尚未确认的操作结果；切换连接后未确认的回执会继续显示，切回原连接后可查询。','Receipts track operation results after a connection interruption. Unconfirmed receipts stay listed after switching connections; switch back to query them.')))
     records.append(element('h3','',label('审批记录','Approval records')))
     const rows=element('div');receipts.append(rows);content.append(pending,records,receipts)
-    if(!config.desktop&&document.body.classList.contains('phone-portrait')){
+    if(!config.desktop&&(document.body.classList.contains('phone-portrait')||document.body.classList.contains('pad'))){
       content.className='phone-operations'
       const segments=element('div','phone-segments')
       const choices=[pending,records,receipts]
@@ -215,8 +215,8 @@
     const links=$(config.desktop?'view-overview':'view-activity')
     if(links){
       const details=element('details','workflow-technical'),summary=element('summary','',label('连接与运行详情','Connection details'))
-      const portrait=!config.desktop&&document.body?.classList.contains('phone-portrait')
-      details.open=!!portrait&&!issue
+      const grouped=!config.desktop&&(document.body?.classList.contains('phone-portrait')||document.body?.classList.contains('pad'))
+      details.open=!!grouped&&!issue
       details.append(summary);const clone=element('div','workflow-link-status')
       const diagnostics = snapshot.connection?.links
       if (diagnostics) {
@@ -234,7 +234,7 @@
           if (link.closeCode) facts.push('WS ' + link.closeCode)
           if (Number.isFinite(link.elapsedMs)) facts.push(link.elapsedMs + ' ms')
           if (link.at) facts.push(new Date(link.at).toLocaleTimeString())
-          if(portrait){
+          if(grouped){
             const row=element('p','phone-link-row')
             row.append(element('span','',name),element('b','',facts[1]))
             if(facts.length>2)row.append(element('small','',facts.slice(2).join(' · ')))
@@ -522,8 +522,7 @@
   }
   // Keep the same controls on rotation, including their listeners, values and
   // file chooser state. Tablet layout still owns the original landscape slots.
-  function setupPortrait() {
-    if (root.DshTablet?.embedded) return
+  function setupMobileLayout() {
     for (const [id,name] of Object.entries({'session-open-drawer':'pages','btn-rename-session':'edit',
       'btn-stats':'chart','btn-insights':'model','btn-session-info':'about','btn-archive-session':'archive'})) {
       const control=$(id)
@@ -546,7 +545,7 @@
       fileButton.replaceChildren(fileMark,caption)
     }
     for (const head of document.querySelectorAll('.session-dialog-head,.workflow-sheet-head')) {
-      enableSheetDrag(head, media)
+      if (!root.DshTablet?.embedded) enableSheetDrag(head, media)
     }
     const captions = {
       new:['新建','New'], search:['搜索','Search'], recent:['最近','Recent'], files:['文件','Files'],
@@ -581,10 +580,18 @@
     }
     const order = icon('sort')
     order.classList.add('portrait-only','sort-mark')
+    // A narrow second pane still belongs to the tablet. Keep one live set of
+    // controls, including native file inputs, across splits and rotation.
+    let previous
     const updateLayout = () => {
-      document.body.classList.toggle('phone-portrait', media.matches)
-      if(!media.matches && $('group-drawer')?.dataset.fullSearch) delete $('group-drawer').dataset.fullSearch
-      if (media.matches) {
+      const tablet = document.body.classList.contains('pad')
+      const portrait = media.matches && !tablet && !root.DshTablet?.embedded
+      const grouped = portrait || tablet
+      document.body.classList.toggle('phone-portrait', portrait)
+      if(!portrait && $('group-drawer')?.dataset.fullSearch) delete $('group-drawer').dataset.fullSearch
+      if (grouped === previous) return
+      previous = grouped
+      if (grouped) {
         $('session-workspace-actions').before(order, sort)
         files.querySelector('.mobile-page-head').append(upload)
         fileWorkspace.append(create)
@@ -600,6 +607,7 @@
         moreIcon.replaceChildren(gear)
       }
     }
+    root.DshWorkflow.updateLayout = updateLayout
     updateLayout()
     media.addEventListener('change',updateLayout)
   }
@@ -740,7 +748,7 @@
       root.DshE2eeTransport?.mount(relaySettings,{connection:config.relay||config.operations,onConnect:config.e2eeConnect,onModeChange:config.e2eeModeChange,onAutoPaired:config.e2eeAutoPaired,onScan:config.e2eeScan})
     }
     setupSecondaryPages()
-    if (!config.desktop) setupPortrait()
+    if (!config.desktop) setupMobileLayout()
     const overview=$('view-activity');if(overview)overview.dataset.workflowLegacy='overview'
     if(!config.desktop){
       const badge=$('nav-pending')

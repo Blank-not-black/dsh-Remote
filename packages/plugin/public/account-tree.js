@@ -224,12 +224,17 @@
     return changed
   }
   const errors={
+    SPONSOR_ORDER_PENDING:'已有办理中的申请，请刷新权益后继续。',PRIVATE_ORDER_PENDING:'请回到原申请继续办理，已付款请勿重复支付。',
+    RENEWAL_UNAVAILABLE:'这份资格暂时无法续费，请刷新权益。',CLOSED:'当前暂停办理，请稍后重试。',
+    INVALID_NAME:'请使用 1 至 26 个有效字符。',UNKNOWN_DEVICE:'设备已移除，请同步后重试。',
     OWNER_REQUIRED:'此设备尚未获本人授权，普通连接只访问当前电脑。',WRONG_CODE:'验证码错误、已过期或已使用，请在电脑上重新生成。',
     TREE_NOT_READY:'请在电脑的 DSH「设置 → 手机连接 → 我的设备」创建或加入设备树。',SECURE_CONTEXT:'请通过 App、HTTPS 或 localhost 打开设备树。',
     DEVICE_REVOKED:'此控制设备已被撤销。',LOCAL_MANAGEMENT_REQUIRED:'请在电脑本机的管理页办理。',
+    LEGACY_CHECKOUT:'这是旧版未完成订单。请取消自动分配，再用原凭证核单并重新分配，不要重复付款。',
+    TREE_HOST_LIMIT:'每份资格最多开启 3 台主机，请在「主机分配」释放名额或增购资格。',TREE_MISMATCH:'该资格已绑定另一棵设备树。',LINK_TREE_FIRST:'请先在原电脑将资格绑定到本设备树。',SHARED_TERM_REQUIRED:'同一资格的主机共用服务期，请单独续费已有资格。',
     OLD_PLAN:'当前主机已有原套餐，请从原申请续费。',QUOTE_CHANGED:'可用期数有变，刷新后请重新确认。',SALES_CLOSED:'已停止新办理与激活。',
-    TARGET_OFFLINE_ONLY:'目标电脑已关闭云同步，请先在该机启用云同步。',PURCHASE_PENDING:'上次办理还未结束，请先核单。',PILOT_FULL:'名额已满，请勿购买。',TERM_LIMIT:'单机最多同时保留 3 期。',
-    TREE_FULL:'设备树已满，请联系维护者。',INSUFFICIENT_TERMS:'可用期数不足，请取消自动分配，刷新后重新选择。',HOST_ALREADY_CONFIGURED:'目标主机已有服务，请取消自动分配后刷新。',CLOUD_UNAVAILABLE:'暂时无法核单，请稍后重试，不要重复付款。',SERVER_UPDATE_REQUIRED:'中转服务尚未支持自动绑定，请使用原办理入口。',
+    TARGET_OFFLINE_ONLY:'目标电脑已关闭云同步，请先在该机启用云同步。',PURCHASE_PENDING:'上次办理还未结束，请先核单。',PILOT_FULL:'名额已满，请勿购买。',TERM_LIMIT:'每份资格最多同时保留 3 期。',
+    TREE_FULL:'设备树已满，请联系维护者。',INSUFFICIENT_TERMS:'可用期数不足，请取消自动分配，刷新后重新选择。',HOST_ALREADY_CONFIGURED:'这台主机已分配名额，请刷新权益。',CLOUD_UNAVAILABLE:'暂时无法核单，请稍后重试，不要重复付款。',SERVER_UPDATE_REQUIRED:'请先更新中转服务，再办理设备树资格。',
     USE_PRIMARY:'已有管理电脑，请从主电脑重新加入。',BACKUP_REQUIRED:'本机有变动，请重新备份再迁移。',REVIEW_REQUIRED:'请先重新核对主账户。',INVALID_KIT:'加密备份和恢复密钥不匹配。',
     TREE_DAMAGED:'本机设备树无法读取，已停止写入，请保留原文件。',INVALID_TREE:'请核对设备树请求及有效期。',
     INVALID_WALLET:'原凭证格式不正确。',ACCOUNT_MISMATCH:'设备树不属于此账户，已停止合并。',EXPIRED:'加入请求已过期，请在新电脑重新发起。',
@@ -254,11 +259,11 @@
     }
     const muted=(p,text)=>el(p,'p',text,'relay-muted')
     let value,previous,context,inFlight=false,ready=false,dead=false,last=0,lastCloud=0,lastSync=0
-    let generation=0,dialog,notice='',busySync=false,quantities=new Map()
+    let generation=0,dialog,notice='',busySync=false,quantities=new Map(),handoff=null,manageOpen=false,expandPurchase=false,firstHost='',highlighted=''
     function reset(){
       generation++;dialog?.remove();dialog=null;panel.replaceChildren();panel.hidden=true
       ready=false;context=null;value=null;inFlight=false;busySync=false;notice=''
-      last=lastCloud=lastSync=0;quantities.clear()
+      last=lastCloud=lastSync=0;quantities.clear();handoff=null;manageOpen=false;expandPurchase=false;firstHost='';highlighted=''
     }
     function modal(title,copy,submit,options={}){
       dialog?.remove()
@@ -272,6 +277,7 @@
         const input=el(label,'input')
         input.placeholder=spec[1]||''
         input.type=spec[2]||'text';input.autocomplete='off';input.spellcheck=false
+        if(options.rename){input.maxLength=26;input.value=options.rename.name||'';input.required=true}
         fields.push(input)
       }
       if(options.result){
@@ -280,9 +286,11 @@
         button(d,'复制',async()=>{try{await navigator.clipboard.writeText(out.value);out.select()}catch{out.select()}})
       }
       const actions=el(d,'div',null,'relay-actions')
-      button(actions,'关闭',()=>d.close())
+      button(actions,options.cancel||'关闭',()=>d.close())
+      for(const choice of options.choices||[])button(actions,choice.label,()=>{d.close();choice.apply()},options.choices.length===1)
       if(submit)button(actions,options.ok||'确认',()=>{
         const values=fields.map(f=>f.value.trim())
+        if(options.rename&&!values[0]){fields[0].focus();return}
         d.close();submit(...values)
       },true)
       d.onclose=()=>{d.remove();if(dialog===d)dialog=null}
@@ -294,14 +302,14 @@
       panel.hidden=false
       panel.replaceChildren()
       const header=el(panel,'div',null,'tree-line')
-      el(header,'strong','我的设备')
-      if(value?.configured)el(header,'span','账户 · '+value.account.slice(-8),'relay-muted')
+      el(header,'strong',value?.name||'我的设备')
+      if(value?.configured)el(header,'span',value.hosts.length+' 台主机 · '+value.devices.length+' 台控制设备','relay-muted')
       if(notice)el(panel,'p',notice,'tree-message').setAttribute('role','status')
       if(!value?.configured){
         if(local){
           muted(panel,'当前电脑尚未加入设备树。原有连接和套餐会保留。')
           const actions=el(panel,'div',null,'relay-actions')
-          button(actions,'创建我的设备树',()=>modal('创建个人设备树','仅在首台创建。用过爱发电办理页请导入原凭证。将自动核单并在有订单时备份加密设备树，可在本机关闭。主机保留加密副本。',(name,wallet)=>perform({action:'create',name,wallet}),{fields:[['电脑名称','留空使用本机名称'],['原办理凭证（可选）','dsw_…','password']]}),true)
+          button(actions,'创建我的设备树',()=>modal('创建个人设备树','仅在首台创建。有旧办理凭证可一并导入。开通后可备份加密设备树，可在本机关闭。主机保留加密副本。',(name,wallet)=>perform({action:'create',name,wallet}),{fields:[['电脑名称','留空使用本机名称'],['原办理凭证（可选）','dsw_…','password']]}),true)
           button(actions,'恢复设备树',()=>modal('从备份恢复','仅适用于旧管理电脑已停用的情况。恢复个人身份和办理凭证，云同步关闭，需重新授权手机。',(archive,key)=>perform({action:'restoreKit',archive,key}),{fields:[['加密备份','dtb1.…'],['恢复密钥','dtk1.…','password']],ok:'恢复并重新配对'}))
           button(actions,'仅在本地创建',()=>perform({action:'create',cloud:false}))
           button(actions,'加入已有设备树',()=>modal('添加这台电脑','生成本机请求，在已有主机的「添加电脑」中粘贴。只在自己的电脑间操作。',name=>perform({action:'prepare',name}),{fields:[['电脑名称','留空使用本机名称']],ok:'生成请求'}))
@@ -317,96 +325,221 @@
         return
       }
       const billing=value.billing
-      const actions=el(panel,'div',null,'relay-actions')
+      const manage=document.createElement('details')
+      manage.className='tree-management'
+      manage.open=manageOpen
+      manage.ontoggle=()=>{if(manage.isConnected)manageOpen=manage.open}
+      el(manage,'summary','设备树管理')
+      muted(manage,'账户 · '+value.account.slice(-8)+(value.cloud?' · 云同步已开启':' · 仅本地同步'))
+      const actions=el(manage,'div',null,'relay-actions')
       button(actions,'同步设备',()=>{lastSync=0;perform({action:'sync'})})
       if(local){
         button(actions,'添加电脑',()=>modal('添加自己的电脑','仅粘贴你在新电脑本机生成的请求。加入后该电脑可以管理整个账户及购买的服务期。',request=>perform({action:'approve',request}),{fields:[['新电脑请求','dtr1.…']],ok:'同意加入'}))
         button(actions,value.cloud?'关闭本机云同步':'启用本机云同步',()=>perform({action:'cloud',enabled:!value.cloud}))
-        button(actions,'重命名本机',()=>modal('修改电脑名称','新名称将同步到已授权设备。',name=>perform({action:'rename',name}),{fields:[['电脑名称']]}))
+        if(!value.canRename)button(actions,'重命名本机',()=>modal('修改电脑名称','建议不超过 4 个字，方便在首页切换。',name=>perform({action:'rename',name}),{fields:[['电脑名称']]}))
         if(value.roster?.soleComputer){
           button(actions,'备份与迁移',()=>modal('备份独立电脑','备份和恢复密钥可恢复个人身份及办理凭证，请分开保存。迁移前请先完成同步和待处理订单。',()=>perform({action:'exportKit'}),{ok:'生成备份'}))
           button(actions,'核对迁移回执',()=>modal('迁入已有设备树','请粘贴主电脑生成的回执。下一步会显示主账户和电脑。',response=>perform({action:'reviewMove',response}),{fields:[['迁移回执','dta1.…']],ok:'核对'}))
         }
         button(actions,'备份办理凭证',()=>modal('备份原办理页凭证','仅在安全的电脑上查看。凭证可用于管理已购服务期。',()=>perform({action:'backup'}),{ok:'显示凭证'}))
       }
-      el(panel,'h4','主机与云中转')
-      muted(panel,'每期 8.88 元，31 天。每台最多 3 期，含在用及排队期数。请勿超量购买。')
-      const controls=[]
-      let recalc
-      for(const h of value.hosts){
-        const row=el(panel,'div',null,'tree-host')
-        const info=el(row,'div')
-        const b=billing.hosts.find(x=>x.id===h.id)
-        el(info,'strong',h.name+(h.id===value.host?' · 当前主机':''))
-        const status=b?.legacy?'原资格 · 请从原入口续费':b?.pending?'待目标电脑上线激活':b?.expiresAt?new Date(b.expiresAt).toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai'})+' 到期':billing.known?'未开通':'尚未核单'
-        muted(info,h.urls.length+' 个地址 · '+status)
-        if(billing.known&&!b?.legacy&&b?.count)muted(info,'在用及排队 '+b.count+' 期 · '+(b.capacity?'还可加 '+b.capacity+' 期':'已达上限'))
+      if(value.canRename){
+        const editor=el(manage,'details')
+        el(editor,'summary','修改设备树与设备名称')
+        const account=value.account
+        function entry(target,item,label){
+          const line=el(editor,'div',null,'tree-line')
+          el(line,'span',label+' · '+(item.name||'未命名')+' · '+item.id.slice(-6))
+          button(line,'改名',()=>modal('修改'+label+'名称',target==='host'?
+            '建议不超过 4 个字。仅修改设备树中的显示名称。':'新名称将在同步后显示。',name=>
+              perform({action:'rename',account,target,id:item.id,name}),{fields:[[label+'名称']],rename:item,ok:'保存'}))
+        }
+        entry('tree',{id:account,name:value.name},'设备树')
+        for(const h of value.hosts)entry('host',h,'电脑')
+        for(const d of value.devices)entry('device',d,'控制设备')
+      }
+      const layout=el(panel,'div',null,'tree-layout')
+      const offers=el(layout,'section',null,'tree-plans')
+      const serviceHeader=el(offers,'div',null,'tree-line tree-service-title')
+      el(serviceHeader,'h4','中转资格')
+      button(serviceHeader,'刷新权益',()=>perform({action:'refresh'}))
+      el(offers,'p','¥5 / 服务月 · 每份资格任选 3 台主机','tree-offer')
+      muted(offers,'同一设备树共享，客户端和流量不限。')
+      const groups=billing.services||[]
+      // Highlighting is only a visual aid. Never filter the roster or change
+      // the service used for an order or an assignment without confirmation.
+      const related=[]
+      if(groups.length<2||!groups.some(g=>g.id===highlighted))highlighted=''
+      function highlight(id){
+        highlighted=id
+        for(const {node,service,heading} of related){
+          const match=!!id&&id===service
+          node.setAttribute('data-highlighted',String(match))
+          if(heading)heading.setAttribute('aria-pressed',String(match))
+        }
+      }
+      const canManage=local||mine?.role==='manager'
+      const plans=groups.map((group,index)=>({group,label:'资格 '+(index+1)}))
+      const free=plans.filter(({group:g})=>g.active&&g.seats.length<3&&!(billing.closed&&g.plan==='afdian-31'))
+      const available=free.length>0
+      const bindings=plans.flatMap(plan=>plan.group.seats.map(seat=>({...plan,seat})))
+      const hosts=value.hosts.map(host=>{
+        const grant=billing.hosts.find(b=>b.id===host.id)
+        const matches=bindings.filter(m=>m.seat.host===host.id)
+        const member=matches.find(m=>m.group.active)||matches.find(m=>m.group.renewable)
+        const pending=billing.applications?.find(a=>!a.service&&a.host===host.id)
+        return {host,grant,member,pending,eligible:!member&&!grant?.active&&!grant?.linkable&&!grant?.legacy&&!pending}
+      })
+      const candidates=hosts.filter(row=>row.eligible)
+      if(handoff&&handoff.account===value.account&&canManage&&Date.now()<handoff.until){
+        const box=el(offers,'div',null,'tree-service')
+        el(box,'strong','申请 '+handoff.id)
+        muted(box,'链接限用一次，2 分钟内有效。微信付款后提交截图，审核通过后刷新权益。')
+        const link=el(box,'a','打开微信赞赏办理页 →','tree-handoff')
+        link.href='https://relay-pilot.blankalwaysgoeson.site/sponsor/#tree-order='+handoff.ticket
+        link.rel='noopener noreferrer';link.target='_blank'
+        link.onclick=()=>{link.hidden=true;handoff=null;lastCloud=Date.now();last=0;void perform({action:'refresh'},true)}
+      }
+      function addresses(info,h){
+        if(!h.urls.length){
+          if(!local&&selectHost&&h.id!==value.host)button(info,'切换主机',()=>selectHost(h)).className='tree-host-link'
+          return
+        }
         const details=el(info,'details')
-        el(details,'summary','连接地址')
+        el(details,'summary','连接地址 · '+h.urls.length)
         for(const url of h.urls)el(details,'div',url)
-        if(!local&&selectHost&&h.id!==value.host)button(info,'切换主机',()=>selectHost(h))
-        if(h.id!==value.host&&h.cloud===false){
-          muted(info,'仅本地同步。自动激活前请在该电脑开启云同步。')
-          continue
-        }
-        if(!billing.known||billing.waiting||billing.closed||!b?.capacity)continue
-        const steps=el(row,'div',null,'tree-steps')
-        const minus=button(steps,'−',()=>adjust(-1))
-        const n=el(steps,'span')
-        const plus=button(steps,'＋',()=>adjust(1))
-        function adjust(delta){
-          quantities.set(h.id,Math.max(0,Math.min(b.capacity,(quantities.get(h.id)||0)+delta)))
-          recalc()
-        }
-        controls.push({h,n,minus,plus,cap:b.capacity})
+        if(!local&&selectHost&&h.id!==value.host)button(details,'切换主机',()=>selectHost(h))
       }
-      if(!billing.known){
-        button(panel,'查看可用期数与办理',()=>perform({action:'refresh'}),true)
-      }else{
-        const total=el(panel,'p')
-        const confirm=button(panel,'确认分配',()=>{},true)
-        const cost=n=>'¥'+(8.88*n).toFixed(2)
-        recalc=()=>{
-          const items=[]
-          for(const row of controls){
-            const count=Math.min(row.cap,quantities.get(row.h.id)||0)
-            row.n.textContent=count+' 期'
-            row.minus.disabled=!count;row.plus.disabled=count===row.cap
-            if(count)items.push({id:row.h.id,count})
-          }
-          const sum=items.reduce((s,r)=>s+r.count,0),need=Math.max(0,sum-billing.available)
-          total.textContent='可分配 '+billing.available+' 期 · 已选 '+sum+' 期'+(need?' · 补买 '+need+' 期':'')
-          confirm.disabled=!sum||need>3
-          confirm.hidden=!!billing.waiting||billing.closed
-          confirm.textContent=need>3?'请分次购买，每次最多 3 期':need?'购买并自动分配 · '+cost(need):'确认分配'
-          confirm.onclick=()=>modal('核对目标主机',items.map(i=>value.hosts.find(h=>h.id===i.id).name+' 加 '+i.count*31+' 天').join('，')+
-            (need?'。需补买 '+need+' 期，共 '+cost(need)+'。请保留爱发电专属留言，切勿多买。':'。将使用已购期数。')+
-            ' 核单后自动绑定或续期，已绑定不能移机。会在官方中转保存加密的设备树副本。',()=>perform({action:'buy',targets:items,need}),{ok:need?'确认并生成支付链接':'确认自动激活'})
-        }
-        recalc()
-        if(billing.closed)muted(panel,'已停办新购买和激活，原有排期继续到期。')
-        if(billing.waiting){
-          const p=billing.waiting
-          muted(panel,(p.paid?'已收到订单，正在分配 · ':'待核单 · ')+p.ids.map(id=>value.hosts.find(h=>h.id===id)?.name).join('、')+'。支付后请勿重复付款，系统每两分钟查单，离线电脑上线后激活。')
-          if(p.url&&new URL(p.url).origin==='https://ifdian.net'){
-            const link=el(panel,'a','前往爱发电 · '+cost(p.count),'mini-btn relay-primary')
-            link.href=p.url;link.target='_blank';link.rel='noopener noreferrer'
-          }
-          button(panel,'取消自动分配',()=>modal('停止自动分配','该操作不取消平台订单，也不会退款。已到账的期数可重新选择。',()=>perform({action:'cancel'})))
-        }
-        const orders=el(panel,'details')
-        el(orders,'summary','订单与退款')
-        for(const o of billing.orders)muted(orders,o.trade+' · '+o.units+' 期')
-        muted(orders,'未激活部分可由本人邮件申请按实付全退，人工核对。请勿发送密钥或验证码。')
-        el(orders,'a','2687104205@qq.com').href='mailto:2687104205@qq.com'
-        button(panel,'刷新权益',()=>perform({action:'refresh'}))
-        button(panel,'查单补发',()=>modal('核对订单','请使用从本账户跳转购买的订单。',trade=>perform({action:'check',trade}),{fields:[['爱发电订单号']]}))
+      function checkout(box,host,group,index){
+        if(!canManage||!billing.manual)return
+        const service=group?.id||'',id=host?.id||'',key=service||id
+        const pending=billing.applications?.find(a=>service?a.service===service:a.host===id&&!a.service)
+        const cap=service?group.renewable:3
+        if(!pending&&(billing.closed||!cap||!service&&available))return
+        const title=pending?(pending.status==='submitted'?'查看审核进度':'继续办理'):service?'续费':groups.length?'增购 3 个名额':'开通中转'
+        if(pending)muted(box,pending.id+(pending.status==='submitted'?' · 已提交，请勿重复支付':' · 待提交'))
+        const row=el(box,'div',null,'tree-steps')
+        let months=pending?.months||Math.min(quantities.get(key)||1,cap)
+        const adjust=n=>{quantities.set(key,n);draw()}
+        if(!pending&&cap>1)button(row,'−',()=>adjust(months-1)).disabled=months===1
+        el(row,'span',months+' 个月')
+        if(!pending&&cap>1)button(row,'＋',()=>adjust(months+1)).disabled=months===cap
+        const target=service?'资格 '+(index+1)+' 的所有主机一起延期。':'先给「'+host.name+'」开启中转，另留 2 个空位。'
+        const open=()=>perform({action:'checkout',id,service,months})
+        button(row,pending?title:title+' · ¥'+months*5,pending?open:()=>modal(title,target+months+' 个服务月，共 ¥'+months*5+'。微信赞赏时备注申请编号，上传截图后等待人工审核。',open,{ok:'生成申请'}),!service)
       }
+      for(const [i,service] of groups.entries()){
+        const box=el(offers,'div',null,'tree-service')
+        const interactive=groups.length>1
+        const heading=el(box,interactive?'button':'div',null,'tree-service-heading')
+        const label='资格 '+(i+1)
+        el(heading,'strong',label)
+        if(interactive){
+          heading.type='button'
+          heading.setAttribute('aria-label',label+'，已分配 '+service.seats.length+' 台，高亮使用这份资格的主机')
+          el(heading,'span',service.seats.length?'查看主机':'暂无主机','tree-match-label')
+          heading.onclick=()=>{
+            highlight(highlighted===service.id?'':service.id)
+            if(!highlighted)return
+            const host=related.find(item=>!item.heading&&item.service===highlighted)
+            host?.node.scrollIntoView?.({block:'nearest',inline:'nearest'})
+          }
+          related.push({node:box,service:service.id,heading})
+        }
+        el(heading,'span',service.seats.length+'/3 台','tree-seats')
+        muted(box,service.pending?'待首次激活':new Date(service.expiresAt).toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai'})+(service.active?' 到期':' 已到期'))
+        if(service.active){
+          const usage=el(box,'div',null,'tree-usage'),n=service.usedBytes
+          el(usage,'span','本期流量 · 上传与下载合计','relay-muted')
+          el(usage,'strong',n==null?'—':n>=1e9?(n/1e9).toFixed(2)+' GB':n>=1e6?(n/1e6).toFixed(1)+' MB':n>=1e3?(n/1e3).toFixed(1)+' KB':n+' B')
+        }
+        checkout(box,null,service,i)
+      }
+      // Buying adds capacity to the tree. Pick its first host only inside checkout.
+      if(canManage&&billing.manual){
+        for(const {host,pending} of hosts)if(pending){
+          const order=el(offers,'div',null,'tree-service')
+          el(order,'strong','申请中 · '+host.name)
+          checkout(order,host)
+        }
+        if(!available&&!billing.closed&&candidates.length){
+          const buy=el(offers,groups.length?'details':'div',null,'tree-purchase')
+          if(groups.length){
+            el(buy,'summary','增购资格 · 增加 3 个名额')
+            buy.open=expandPurchase
+            buy.ontoggle=()=>{if(buy.isConnected)expandPurchase=buy.open}
+          }
+          const chosen=candidates.length===1?candidates[0]:candidates.find(c=>c.host.id===firstHost)
+          if(candidates.length>1){
+            muted(buy,'选择第一台开启中转的主机')
+            const picks=el(buy,'div',null,'tree-line')
+            for(const {host} of candidates){
+              const pick=button(picks,host.name,()=>{firstHost=host.id;expandPurchase=true;draw()},chosen?.host===host)
+              pick.setAttribute('aria-pressed',String(host===chosen?.host))
+            }
+          }else muted(buy,'首先为「'+chosen.host.name+'」开启，另留 2 个空位。')
+          if(chosen)checkout(buy,chosen.host)
+        }
+      }
+      const section=el(layout,'section',null,'tree-allocation')
+      el(section,'h4','主机分配')
+      const full=!available&&groups.some(g=>g.active)&&candidates.length
+      muted(section,full?'名额已满。换机先关闭一台，保留资格和到期日。':'开启占用名额，关闭释放名额，有效期不变。')
+      const list=el(section,'div',null,'tree-hosts')
+      function release(name,{group,seat,label}){
+        const current=!local&&seat.host===value.host
+        const effect=current?'如果正通过云中转访问这台主机，当前连接会断开。':'这台主机将断开云中转。'
+        modal('释放「'+name+'」的名额？',effect+label+' 将空出 1 个名额。其他主机、局域网配对和到期日不变。重新开启后公网地址会变。',
+          ()=>perform({action:'removeRelayHost',service:group.id,seat:seat.id}),{ok:'释放名额',cancel:'取消'})
+      }
+      function assign(host){
+        const localOnly=host.id!==value.host&&host.cloud===false
+        const choices=free.map(({group,label})=>({
+          label:'使用'+label+(group.pending?' · 待首次激活':' · '+new Date(group.expiresAt).toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai'})+' 到期'),
+          apply:()=>perform({action:'addRelayHost',id:host.id,service:group.id})
+        }))
+        modal('为「'+host.name+'」开启中转？','使用现有名额，共用到期日，无需付费。'+(localOnly?'请在该电脑刷新权益完成激活。':''),null,{choices,cancel:'取消'})
+      }
+      for(const {host,grant,member,pending,eligible} of hosts){
+        const row=el(list,'div',null,'tree-host'),info=el(row,'div',null,'tree-host-info')
+        el(info,'strong',host.name+(host.id===value.host?local?' · 本机':' · 当前连接':''))
+        if(member&&groups.length>1)related.push({node:row,service:member.group.id})
+        const on=!!member?.group.active
+        const state=member?member.label+' · '+(!on?'已到期，保留绑定':member.seat.pending?host.cloud===false?'待本机刷新':'待上线':'已分配')
+          :pending?pending.status==='submitted'?'待审核':'办理中':grant?.legacy?'已有独立资格':grant?.active?'已绑定，待同步'
+          :!billing.known?'待刷新':available?'未开启 · 可使用空位':full?'未开启 · 暂无空位':'未开启'
+        muted(info,state)
+        addresses(info,host)
+        if(!canManage)continue
+        if(billing.treeReady&&grant?.linkable){
+          button(row,'绑定本设备树',()=>modal('绑定已有中转资格','保留原到期日，绑定后可在这棵设备树内分配名额。',()=>perform({action:'linkRelay',service:grant.linkable,id:host.id})))
+        }else if(member&&!on){
+          button(row,'释放名额',()=>release(host.name,member))
+        }else if(!grant?.legacy){
+          const toggle=el(row,'button',null,'tree-switch')
+          toggle.type='button'
+          toggle.setAttribute('role','switch')
+          toggle.setAttribute('aria-label',host.name+'的中转名额')
+          toggle.setAttribute('aria-checked',String(on))
+          toggle.disabled=!on&&(!eligible||!available)
+          toggle.onclick=()=>on?release(host.name,member):assign(host)
+        }
+      }
+      highlight(highlighted)
+      // A removed host may still hold a slot. Keep recovery outside the roster.
+      for(const item of bindings)if(!hosts.some(row=>row.host.id===item.seat.host)){
+        const line=el(section,'div',null,'tree-line')
+        muted(line,item.label+' · 已离开设备树的主机')
+        if(canManage)button(line,'释放名额',()=>release('已离开设备树的主机',item))
+      }
+      if(billing.closed)muted(panel,'当前暂停办理，已开通的服务继续有效。')
+      if(!billing.known)muted(panel,'刷新权益后可查看已有资格和办理选项。')
       if(billing.error)muted(panel,errors[billing.error]||'云中转同步暂未完成，请稍后重试。')
-      el(panel,'h4','我的控制设备')
-      if(!value.devices.length)muted(panel,'还没有授权手机或浏览器。')
+      panel.append(manage)
+      el(manage,'h4','我的控制设备')
+      if(!value.devices.length)muted(manage,'还没有授权手机或浏览器。')
       for(const d of value.devices){
-        const line=el(panel,'div',null,'tree-line')
+        const line=el(manage,'div',null,'tree-line')
         el(line,'span',d.name+' · '+d.id.slice(-6)+(value.device===d.id?' · 本机':''))
         if(local)button(line,'撤销',()=>modal('撤销 '+d.name,'本机立即拒绝访问，其他主机收到同步后生效。',()=>perform({action:'revoke',id:d.id})))
       }
@@ -421,6 +554,18 @@
         if(!local&&!key){if(valid()&&!quiet)draw();return}
         const result=local?await post(input):await signed(post,key,input)
         if(!valid())return
+        if(input.action==='checkout'){
+          if(!/^[\w-]{43}$/.test(result.order?.ticket)||!/^R[A-F0-9]{16}$/.test(result.order?.id))throw Error('INVALID_SERVER_RESPONSE')
+          handoff={...result.order,until:Date.now()+120000,account:value.account}
+          notice=''
+          draw()
+          panel.querySelector('.tree-handoff')?.scrollIntoView({block:'center'})
+          return
+        }
+        if(input.action==='refresh')handoff=null
+        if(result.account!==value?.account)highlighted=''
+        if(result.account!==value?.account||['addRelayHost','removeRelayHost'].includes(input.action)){expandPurchase=false;firstHost=''}
+        if(input.action==='rename')lastSync=0
         if(input.action==='exportKit'&&result.archive&&result.key){
           modal('保存加密备份','请先将这份加密备份保存至安全位置。下一步将单独显示恢复密钥。',()=>
             modal('单独保存恢复密钥','备份到此完成。若还需迁入其他设备树，请继续生成请求，到主电脑「添加电脑」取得回执。',()=>perform({action:'prepareMove'}),{result:result.key,ok:'继续迁移'}),{result:result.archive,ok:'查看恢复密钥'})
@@ -433,11 +578,11 @@
         if(result.request||result.response||result.wallet){
           if(result.response)last=0
           modal(result.request?'新电脑请求':result.response?'加入回执':'办理凭证',
-            input.action==='prepareMove'?'在主电脑的「添加电脑」粘贴，再回来点「核对迁移回执」。10 分钟有效。':result.request?'粘贴到已有主机的「添加电脑」，再回来粘贴回执。':result.response?'请到新电脑粘贴回执。':'请保存在密码管理器，切勿发给他人。',null,
+            input.action==='prepareMove'?'在主电脑的「添加电脑」粘贴，再回来点「核对迁移回执」。10 分钟有效。':result.request?'粘贴到已有主机的「添加电脑」，再回来粘贴回执。':result.response?'请到新电脑粘贴回执。':'仅用于核对订单。恢复设备树请保管加密备份和恢复密钥。切勿发给他人。',null,
             {result:result.request||result.response||result.wallet})
           return
         }
-        if(input.action==='buy'||input.action==='cancel'||result.account!==value?.account)quantities.clear()
+        if(!['sync','refresh'].includes(input.action)||result.account!==value?.account||JSON.stringify(result.billing?.services)!==JSON.stringify(value?.billing?.services))quantities.clear()
         const changed=JSON.stringify({...result,blob:null})!==JSON.stringify({...value,blob:null})
         value=result
         if(value.configured&&quiet&&!result.billing.waiting&&notice==='分配已登记，请核对办理状态。')notice='已完成分配，请核对各台主机状态。'
@@ -466,11 +611,14 @@
       if(supported===true&&!ready){ready=true;context={...next,endpoint};draw()}
       if(!ready||inFlight||dialog||document.hidden)return
       const now=Date.now()
-      if(value?.billing?.waiting&&now-lastCloud>15000){
+      if(handoff&&Date.now()>=handoff.until){handoff=null;draw()}
+      if((value?.billing?.waiting||value?.billing?.applications?.length)&&!handoff&&now-lastCloud>15000){
         lastCloud=now;void perform({action:'refresh'},true)
       }else if(now-last>30000)void perform({action:'sync'},true)
     }
-    return {tick,destroy(){reset();dead=true}}
+    return {tick,managed:()=>value?.billing?.manual===true,
+      assigned:()=>value?.billing?.manual&&value.billing.services?.some(s=>s.active&&s.seats.some(m=>m.host===value.host)),
+      destroy(){reset();dead=true}}
   }
   root.DshAccountTree={mount,mergeRoutes,signed,personalCode,enroll,control,exchange}
 })(typeof window==='undefined'?globalThis:window)

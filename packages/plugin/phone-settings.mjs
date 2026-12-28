@@ -103,8 +103,7 @@ function relayView(r, local, tracking) {
     configured: !!r.configured, enabled: !!r.enabled, phase: label(r.phase),
     publicUrl: r.configured ? publicOrigin(r.publicUrl) : '',
     expiresAt: Number(r.expiresAt) || 0, monthly: r.quotaPeriod === 'month',
-    limit: Number(r.daily?.limitBytes ?? r.monthlyLimitBytes) || 0,
-    used: Number(r.daily?.usedBytes) || 0, encrypted: !!r.e2ee?.enabled,
+    used: Number.isSafeInteger(r.daily?.usedBytes) ? r.daily.usedBytes : null, encrypted: !!r.e2ee?.enabled,
     encryptedAllowed: r.e2ee?.allowed !== false, deviceCount: Number(r.e2ee?.deviceCount) || 0,
     canManageDevices: !!(local && r.canManageDevices), legacy: !!r.legacyAvailable,
     progress: activity ? activity.firstPublicAccessAt ? 'reached' : 'paired' : '',
@@ -289,8 +288,10 @@ async function ownerTree(input, proxyGateway) {
     ['approve', ['request']], ['accept', ['response']],
     ['exportKit', []], ['restoreKit', ['archive','key']], ['prepareMove', []],
     ['reviewMove', ['response']], ['finishMove', ['response']],
-    ['pairStatus', ['id']], ['decidePair', ['id', 'device', 'role']], ['setRole', ['id', 'role']], ['invite', []], ['backup', []],
-    ['rename', ['name']], ['cloud', ['enabled']], ['revoke', ['id']],
+    ['pairStatus', ['id']], ['decidePair', ['id', 'device', 'role', 'defaultRole']], ['setRole', ['id', 'role']], ['invite', []], ['backup', []],
+    ['rename', ['name', 'target', 'id', 'account']], ['cloud', ['enabled']], ['revoke', ['id']],
+    ['checkout', ['id', 'service', 'months']],
+    ['linkRelay', ['id', 'service']], ['addRelayHost', ['id', 'service']], ['removeRelayHost', ['service', 'seat']],
     ['refresh', []], ['buy', ['targets', 'need']], ['cancel', []], ['check', ['trade']],
   ])
   const action = input.operation
@@ -299,15 +300,16 @@ async function ownerTree(input, proxyGateway) {
   const payload = { action }
   for (const key of fields.get(action)) {
     const value = input[key]
-    if (value === undefined && action === 'create') continue
+    if (value === undefined && (action === 'create' || key === 'defaultRole' || (action === 'rename' && key !== 'name'))) continue
     if (key === 'targets') {
       if (!Array.isArray(value) || !value.length || value.length > 48) failure('INVALID_TARGET')
       payload.targets = value.map(item => {
         if (typeof item?.id !== 'string' || !Number.isInteger(item.count) || item.count < 1 || item.count > 3) failure('INVALID_TARGET')
-        return { id: item.id, count: item.count }
+        if (item.service !== undefined && (typeof item.service !== 'string' || (item.service && !/^[a-f0-9]{16}$/.test(item.service)))) failure('INVALID_TARGET')
+        return { id: item.id, count: item.count, ...(item.service !== undefined ? { service: item.service } : {}) }
       })
     } else {
-      if (key === 'need' ? !Number.isInteger(value) || value < 0 || value > 3 :
+      if (key === 'months' ? !Number.isInteger(value) || value < 1 || value > 3 : key === 'need' ? !Number.isInteger(value) || value < 0 || value > 3 :
           ['cloud', 'enabled'].includes(key) ? typeof value !== 'boolean' : typeof value !== 'string') failure('INVALID_ACTION')
       payload[key] = value
     }
@@ -329,6 +331,10 @@ async function ownerTree(input, proxyGateway) {
     if (id !== input.id || !['ready','waiting','denied','joining','approved','received'].includes(status)) failure('INVALID_TREE')
     return { pair: { id, device, status, name: label(name), known, role, join, upgrade: v.upgrade === true, roster } }
   }
+  if (action === 'checkout') {
+    if (!/^R[A-F0-9]{16}$/.test(v.order?.id) || !/^[\w-]{43}$/.test(v.order?.ticket)) failure('INVALID_TREE')
+    return { order: { id: v.order.id, ticket: v.order.ticket } }
+  }
   if (action === 'exportKit') {
     if (!/^dtb1\.[\w-]+$/.test(v.archive) || !/^dtk1\.[\w-]{43}$/.test(v.key)) failure('INVALID_TREE')
     return { archive: v.archive, key: v.key }
@@ -349,14 +355,21 @@ async function ownerTree(input, proxyGateway) {
   if (url && !/^https:\/\/ifdian\.net\/order\/create\?/.test(url)) failure('INVALID_TREE')
   return { tree: {
     configured: true, account: v.account, host: v.host, cloud: v.cloud, roster,
+    name: v.name, canRename: v.canRename === true,
     devices: v.devices.map(({ id, name, role, scope }) => ({ id, name, role, scope })),
-    hosts: v.hosts.map(({ id, name, urls, cloud }) => ({ id, name, urls, cloud })),
+    hosts: v.hosts.map(({ id, name, urls, cloud, autoName }) => ({ id, name, urls, cloud, autoName })),
     billing: {
       known, closed, available, error,
+      ...(v.billing.manual ? { manual: true, applications: rows(v.billing.applications).map(({id,service,host,months,status}) => ({id,service,host,months,status})) } : {}),
+      treeReady: v.billing.treeReady === true,
+      services: rows(v.billing.services).map(({id, active, pending, expiresAt, plan, seats, renewable, usedBytes}) => ({
+        ...(v.billing.manual ? {renewable,usedBytes} : {}),
+        id, active, pending, expiresAt, plan, seats: rows(seats).map(({id, host, pending}) => ({id, host, pending})),
+      })),
       waiting: waiting && { count: waiting.count, paid: waiting.paid, ids: waiting.ids, url },
       orders: rows(orders).map(({ trade, units }) => ({ trade, units })),
-      hosts: rows(hosts).map(({ id, legacy, count, capacity, expiresAt, pending }) =>
-        ({ id, legacy, count, capacity, expiresAt, pending })),
+      hosts: rows(hosts).map(({ id, legacy, count, capacity, expiresAt, pending, active, service, linkable }) =>
+        ({ id, legacy, count, capacity, expiresAt, pending, ...(service ? {service, active} : {}), ...(linkable ? {linkable} : {}) })),
     },
   } }
 }

@@ -94,14 +94,18 @@
     lastPage = page.id
     entryAnimation?.cancel()
     entryAnimation = null
-    if (!previous || reduced || !document.body.classList.contains('phone-portrait') ||
+    const tablet = document.body.classList.contains('pad')
+    if (!previous || reduced || !tablet && !document.body.classList.contains('phone-portrait') ||
         page.classList.contains('first-connection')) return
+    // Skip the pinned list while switching between a conversation and its home.
+    if (tablet && page.id === 'view-home' && previous === 'view-session') return
     const from = pageOrder.indexOf(previous), to = pageOrder.indexOf(page.id)
     const forward = to < 0 || (from >= 0 && to > from)
-    const distance = (from < 0 || to < 0 ? 32 : 14) * (forward ? 1 : -1)
+    const distance = (tablet ? 12 : from < 0 || to < 0 ? 32 : 14) * (forward ? 1 : -1)
+    const start = tablet && from >= 0 && to >= 0 ? '0 ' + distance + 'px' : distance + 'px 0'
     const content = page.querySelector('#history, #session-list, #fs-list, #device-content, #settings-home')
     if (!content?.animate) return
-    entryAnimation = content.animate([{ translate: distance + 'px 0' }, { translate: '0px 0' }],
+    entryAnimation = content.animate([{ translate: start }, { translate: '0px 0' }],
       { duration: 270, easing: 'cubic-bezier(.2,.78,.25,1)' })
   }
 

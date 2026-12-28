@@ -114,7 +114,21 @@ window.__ModuleLoader__.load({
       @container(max-width:380px){.dsr-phone .owner-setup .primary {justify-self:stretch}}
       .eg,.doctor-overlay {--dsr-line:var(--dsw-alias-border-secondary,#8885);--dsr-panel:Canvas;--dsr-panel-2:var(--dsw-alias-interactive-bg-hover,#8192ac12);--dsr-text:CanvasText;--dsr-muted:var(--dsw-alias-label-secondary,GrayText);--dsr-accent:var(--dsw-alias-state-business-primary,#3169df);--dsr-bg:Canvas;--dsr-danger:light-dark(#b0323d,#ff959b);-webkit-app-region:no-drag}
       .eg :is(button,select,input,textarea),.doctor-overlay :is(button,select,input,textarea) {font:inherit}
-      .dsr-phone .box.owner-host {padding:12px}
+      .dsr-phone .plan-host {padding:10px var(--pad)}
+      .dsr-phone .plan-host+.plan-host {border-block-start:1px solid var(--edge)}
+      .dsr-phone .plan-host .note {margin-top:8px}
+      .dsr-phone .plan-purchase>summary {color:var(--blue);cursor:pointer;line-height:36px}
+      .dsr-phone .plan-host button.plan-switch {position:relative;flex:none;width:48px;height:40px;border:0;padding:0}
+      .dsr-phone .plan-switch::before {content:'';width:42px;height:24px;border-radius:99px;background:color-mix(in srgb,currentColor 34%,transparent)}
+      .dsr-phone .plan-switch::after {content:'';position:absolute;inset-inline-start:6px;width:18px;height:18px;border-radius:50%;background:white;box-shadow:0 1px 3px #0003}
+      .dsr-phone .plan-switch[aria-checked=true]::before {background:var(--blue)}
+      .dsr-phone .plan-switch[aria-checked=true]::after {inset-inline-start:24px}
+      @media(prefers-reduced-motion:no-preference){.dsr-phone .plan-switch::after {transition:inset-inline-start .18s}}
+      .dsr-phone .box.relay-plan {padding:var(--pad);gap:10px}
+      .dsr-phone .relay-plan .plan-use {padding:12px 14px;background:var(--soft);border-radius:10px;font-variant-numeric:tabular-nums}
+      .dsr-phone .relay-plan .plan-use strong {font-size:20px;letter-spacing:-.02em}
+      .dsr-phone .relay-plan .plan-term {border-block-start:1px solid var(--edge);padding-top:11px}
+      .dsr-phone .plan-term button:last-child {margin-inline-start:auto}
       .dsr-phone a {color:var(--blue);text-decoration:underline}
       .dsr-phone * {box-sizing:border-box}
       .dsr-phone :is(button,input,select,textarea) {font:inherit;color:inherit;background:transparent;letter-spacing:normal}
@@ -249,8 +263,11 @@ window.__ModuleLoader__.load({
       REVIEW_REQUIRED: '请重新核对迁入账户后再确认。', INVALID_KIT: '备份内容或恢复密钥不匹配，请重新粘贴。',
       TREE_UNSUPPORTED: '当前网关不支持设备树，请在网关与版本中更新或重启。', INVALID_TREE: '无法核对设备树，请检查请求或回执并重试。',
       TREE_DAMAGED: '本机设备树无法读取，已停止写入，请保留原文件。', INVALID_WALLET: '原办理凭证格式不正确。',
+      INVALID_NAME: '请使用 1 至 26 个有效字符。', PAIR_ROLE_CHANGED: '控制设备已变化，请重新核对权限后确认。',
       ACCOUNT_MISMATCH: '设备树不属于此账户，已停止合并。', EXPIRED: '加入请求已过期，请在新电脑重新生成。', ALREADY_LINKED: '这台电脑已加入设备树，请同步设备。',
-      TREE_FULL: '设备树已满。', TERM_LIMIT: '每台主机最多 3 期，含在用及排队期数。', PURCHASE_PENDING: '上次办理尚未结束，请先核单。',
+      LEGACY_CHECKOUT: '旧版订单请先取消自动分配，再用原凭证核单并重新分配，不要重复付款。',
+      TREE_FULL: '设备树已满。', TREE_HOST_LIMIT: '这份资格已满，请在「主机分配」释放名额或增购资格。', TREE_MISMATCH: '资格已绑定其他设备树。',
+      LINK_TREE_FIRST: '请先在原电脑绑定中转资格。', TERM_LIMIT: '每份资格最多 3 期，含在用和排队期数。', PURCHASE_PENDING: '上次办理尚未结束，请先核单。',
       QUOTE_CHANGED: '可用期数已变化，请刷新后重新确认。', TARGET_OFFLINE_ONLY: '请在目标电脑启用云同步。', OLD_PLAN: '原套餐请从原申请续费。',
       CLOUD_UNAVAILABLE: '暂时无法核单，请稍后刷新，不要重复付款。', ORDER_REVIEW: '请核对付款账号、订单号和专属留言。',
       SERVER_UPDATE_REQUIRED: '中转服务暂不支持自动绑定。', SALES_CLOSED: '已停止新购买和激活。', INSUFFICIENT_TERMS: '可分配期数不足，请刷新权益。',
@@ -277,9 +294,9 @@ window.__ModuleLoader__.load({
       CREATE_FAILED: '无法创建设备密钥，请检查设备数量和写入权限。', QR_CAPACITY: '地址数量超过二维码容量，请减少启用的地址。',
       STORAGE_ERROR: '查询凭证无法安全读写，请检查主机目录权限，暂勿付款。', SERVICE_OFFLINE: '中转服务暂时无法访问，请稍后再试。',
       CLOSED: '目前暂停受理新申请。', INVALID_CODE: '请粘贴完整的查询凭证。', APPLICATION_UNAUTHORIZED: '查询凭证无效，请核对后重试。',
-      ORDER_CHANGED: '订单、价格或可选套餐有变化，请返回云中转重新核对。', INVALID_PACK_SELECTION: '请重新选择服务月和流量包。',
-      PACK_LIMIT_EXCEEDED: '本期流量包已达上限。', PACK_STOCK_EXHAUSTED: '部分月份的流量包已售完，请减少流量包数量。',
-      PACK_SALES_CLOSED: '流量包暂停销售。', PACK_WINDOW_CLOSED: '已过本期加购时间。', PREPAID_TERM_LIMIT: '预付服务月已达上限。',
+      ORDER_CHANGED: '订单、价格或可选套餐有变化，请返回云中转重新核对。', INVALID_PACK_SELECTION: '请核对服务期。',
+      PACK_LIMIT_EXCEEDED: '请核对服务期。', PACK_STOCK_EXHAUSTED: '请核对服务期。',
+      PACK_SALES_CLOSED: '请核对服务期。', PACK_WINDOW_CLOSED: '已过本期加购时间。', PREPAID_TERM_LIMIT: '预付服务月已达上限。',
       SPONSOR_ORDER_PENDING: '已有办理中的订单，请从原申请查看。', APPLICATION_EXPIRED: '订单已过期，请勿付款，刷新后查看进度。',
       APPLICATION_NOT_EDITABLE: '订单状态已变化，请刷新查看。', RENEWAL_PAYMENT_OUTSIDE_WINDOW: '续费付款时间已过，请勿付款。',
       EMAIL_ALREADY_ACTIVE: '该邮箱已有服务，请恢复原申请办理续费。', PILOT_FULL: '当前开通名额已满。',
@@ -295,7 +312,7 @@ window.__ModuleLoader__.load({
       TIMEOUT: '请求超时，请先刷新确认结果。', CLIPBOARD: '无法写入剪贴板，请检查权限。',
     }
     const appPhase = { draft: '申请未提交', submitted: '等待审核', approved: '审核通过', rejected: '未通过', revoked: '已撤销', expired: '已到期' }
-    const relayPhase = { online: '在线', connected: '在线', expired: '已到期', disabled: '已停用', 'quota-exceeded': '流量已用完',
+    const relayPhase = { online: '在线', connected: '在线', expired: '已到期', disabled: '已暂停', 'quota-exceeded': '旧版中转暂不可用',
       reconnecting: '重连中', 'authorization-inactive': '授权已失效',
       'quota-unavailable': '暂时无法获取流量', connecting: '连接中', offline: '离线', error: '连接异常', disconnected: '已断开' }
     const when = n => n ? new Date(n).toLocaleString('zh-CN', { hour12: false }) : '暂无记录'
@@ -675,16 +692,16 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(timer)
       }, [state.secret])
       React.useEffect(() => {
-        if (page !== 'owner' || !data?.local || !data.running) return
+        if (!['owner','relay'].includes(page) || !data?.local || !data.running) return
         const timer = setInterval(() => {
-          if (current.current.page === 'owner' && current.current.data?.local && !document.hidden && !current.current.busy && !current.current.confirm)
-            treeRequest(current.current.tree?.billing?.waiting ? 'refresh' : 'sync')
-        }, state.tree?.billing?.waiting ? 15000 : 30000)
+          if (['owner','relay'].includes(current.current.page) && current.current.data?.local && !document.hidden && !current.current.busy && !current.current.confirm)
+            treeRequest(current.current.tree?.billing?.waiting || current.current.tree?.billing?.applications?.length ? 'refresh' : 'sync')
+        }, state.tree?.billing?.waiting || state.tree?.billing?.applications?.length ? 15000 : 30000)
         return () => clearInterval(timer)
-      }, [page, data?.local, data?.running, state.secret, !!state.tree?.billing?.waiting])
+      }, [page, data?.local, data?.running, state.secret, !!state.tree?.billing?.waiting, !!state.tree?.billing?.applications?.length])
       function loadPanel(target) {
         if (target === 'doctor') return checkLan()
-        if (target === 'owner' && current.current.data?.local) return treeRequest('sync')
+        if (['owner','relay'].includes(target) && current.current.data?.local) return treeRequest('sync')
         const action = { encrypted: 'relayDevices', usage: 'usage', lan: 'lan', records: 'accessLog' }[target]
         if (!action) return
         run('panel', action, {}, value => {
@@ -758,7 +775,7 @@ window.__ModuleLoader__.load({
       const service = application?.status === 'draft' ? '申请未提交' : application?.status === 'submitted' ? '等待审核'
         : relay?.phase === 'authorization-inactive' ? relayPhase[relay.phase]
         : expiring ? (days > 0 ? days + ' 天后到期' : '已到期') : relay?.configured
-          ? (relayPhase[relay.phase] || (relay.enabled ? '已绑定' : '已停用')) : appPhase[application?.status] || (relay ? '未绑定' : '状态未知')
+          ? (relayPhase[relay.phase] || (relay.enabled ? '已绑定' : '已暂停')) : appPhase[application?.status] || (relay ? '未绑定' : '状态未知')
       const openRelay = () => go('relay')
       const openGateway = () => go('gateway')
       const openFeedback = () => go('feedback')
@@ -813,8 +830,8 @@ window.__ModuleLoader__.load({
         })
       }
       const roleName = { manager: '管理设备', personal: '普通设备', limited: '受限设备' }
-      function updatePersonalPair(qr, role) {
-        const action = role ? { operation: 'decidePair', device: current.current.pair?.device, role, confirm: true }
+      function updatePersonalPair(qr, role, defaultRole) {
+        const action = role ? { operation: 'decidePair', device: current.current.pair?.device, role, defaultRole, confirm: true }
           : { operation: 'pairStatus' }
         run(role ? 'submit' : 'panel', 'ownerTree', { id: qr.pairId, ...action }, ({ pair }) => {
           if (document.hidden || current.current.code !== qr || qr.until <= Date.now()) return
@@ -834,12 +851,12 @@ window.__ModuleLoader__.load({
             sub(pair.join ? '这台电脑将能管理个人设备和已购服务。' : role === 'manager' ? '可访问你的电脑、批准新设备、撤销授权和管理服务。' :
               role === 'personal' ? '可访问你的个人电脑，不能管理其他设备。' : '仅可访问这台电脑。'),
             !pair.join && pair.roster && sub(pair.known && !pair.upgrade ? '已识别这台设备，将沿用原有权限，不会重复添加。' :
-              pair.roster.soleController && pair.role === 'manager' ? '这是唯一的控制设备，建议设为管理设备。' :
+              pair.roster.soleController && pair.role === 'manager' ? '这是唯一的控制设备，默认设为管理设备。首台电脑仍可管理设备树。' :
                 '确认后共有 ' + pair.roster.controllers + ' 台控制设备，含离线设备。'),
             (!pair.known || pair.upgrade) && !pair.join && h('details', null, h('summary', null, '更改权限'),
               div('line', ...Object.keys(roleName).map(r => btn(roleName[r], () => change({ form: { role: r } }), role === r ? 'primary' : ''))))),
           div('line', btn('拒绝', () => updatePersonalPair(code, 'deny')),
-            btn(pair.join ? '允许加入' : pair.known && !pair.upgrade ? '允许连接' : '允许并设为' + roleName[role], () => updatePersonalPair(code, role), 'primary')))
+            btn(pair.join ? '允许加入' : pair.known && !pair.upgrade ? '允许连接' : '允许并设为' + roleName[role], () => updatePersonalPair(code, role, form.role ? undefined : pair.role), 'primary')))
       }
       function downloadApp() {
         go('download')
@@ -859,12 +876,15 @@ window.__ModuleLoader__.load({
             div('fill', '查看全部 ' + list.length + ' 台设备'), glyph('next', 14)))
       }
       function treeRequest(operation, payload = {}, message = '') {
+        const sourcePage = current.current.page
         const read = operation === 'sync' || operation === 'refresh'
         const started = Date.now()
         run(read ? 'panel' : 'submit', 'ownerTree', { operation, confirm: !read, ...payload }, reply => {
           const now = current.current
-          if (document.hidden || now.page !== 'owner' || !now.data?.local || !now.data.running) return
-          if (operation === 'exportKit' && reply.archive && reply.key) {
+          if (document.hidden || now.page !== sourcePage || !['owner','relay'].includes(now.page) || !now.data?.local || !now.data.running) return
+          if (operation === 'checkout' && reply.order) {
+            change({ secret: { type: 'checkout', ...reply.order, until: started + 120000 }, confirm: null, info: '' })
+          } else if (operation === 'exportKit' && reply.archive && reply.key) {
             change({ secret: { type: 'kit', text: reply.key, archive: reply.archive, until: started + 120000 }, form: {}, confirm: null, info: '' })
           } else if (operation === 'reviewMove' && reply.target) {
             change({ secret: { type: 'review', target: reply.target, hosts: reply.hosts, response: payload.response, until: started + 120000 }, confirm: null })
@@ -872,14 +892,19 @@ window.__ModuleLoader__.load({
             const duration = operation === 'backup' ? 60000 : 600000
             change({ secret: { type: operation, text: reply.result, until: started + duration }, form: {}, confirm: null, info: '' })
           } else {
-            const reset = !read || now.tree?.account !== reply.tree.account
-            change({ tree: reply.tree, error: '', ...(reset ? { secret: null, confirm: null, form: {}, amounts: {}, info: message } : {}) })
+            const reset = !read || now.tree?.account !== reply.tree.account || JSON.stringify(now.tree?.billing?.services) !== JSON.stringify(reply.tree.billing?.services)
+            change({ tree: reply.tree, ...(operation === 'refresh' && now.secret?.type === 'checkout' ? { secret: null } : {}), error: '', ...(reset ? { secret: null, confirm: null, form: {}, amounts: {}, info: message } : {}) })
           }
         })
       }
       function privateValue() {
         const secret = state.secret
         if (!secret) return null
+        if (secret.type === 'checkout') return div('note stack',
+          h('b', null, '申请 ' + secret.id),
+          sub('微信付款备注申请编号，上传截图后等待人工审核。链接限用一次，2 分钟内有效。'),
+          h('a', { target: '_blank', rel: 'noopener noreferrer', href: 'https://relay-pilot.blankalwaysgoeson.site/sponsor/#tree-order=' + secret.ticket }, '打开微信赞赏办理页 →'),
+          btn('刷新权益', () => treeRequest('refresh')))
         if (secret.type === 'kit') return div('note stack',
           h('b', null, '1 · 单独保存加密备份和恢复密钥'),
           sub('请把两份内容分别保存在安全的位置。两分钟后隐藏，切勿分享。'),
@@ -919,7 +944,17 @@ window.__ModuleLoader__.load({
         if (!tree) return error ? btn('重试', () => treeRequest('sync')) : sub('正在读取本机设备树…')
         const name = form.name?.trim() || ''
         const wallet = form.wallet?.trim() || ''
-        const nameField = input('name', '电脑名称', { maxLength: 64, placeholder: data.hostname || '默认使用本机名称' })
+        const nameField = input('name', '电脑名称（建议不超过 4 个字）', { maxLength: 26, placeholder: data.hostname || '默认使用本机名称' })
+        function rename(target, item) {
+          if (!tree.canRename) return null
+          const key = 'rename-' + target + '-' + item.id
+          const draft = form[key] ?? item.name ?? ''
+          const title = target === 'host' ? '电脑名称（建议不超过 4 个字）' : target === 'device' ? '控制设备名称' : '设备树名称'
+          return h('details', null, h('summary', null, target === 'tree' ? '修改设备树名称' : '改名'),
+            div('stack', input(key, title, { maxLength: 26, value: draft, autoComplete: 'off' }),
+              btn('保存名称', () => treeRequest('rename', { target, id: item.id, name: draft.trim(), account: tree.account }, '名称已更新，其他设备将在同步后显示。'),
+                'primary', null, !draft.trim() || (draft.trim() === item.name && !item.autoName))))
+        }
         if (!tree.configured) return div('stack',
           div('owner-setup',
             div('fill', h('b', null, '规划我的设备'), sub('保留旧版连接，直连和中转按电脑归类。')),
@@ -939,8 +974,8 @@ window.__ModuleLoader__.load({
           h('details', null, h('summary', null, '手动创建或恢复服务'),
           div('stack',
           privateValue(), nameField,
-          input('wallet', '原爱发电办理凭证（可选）', { type: 'password', autoComplete: 'off', placeholder: '在办理页买过服务请填入 dsw_…' }),
-          sub('开启云同步会自动核单，有订单时向中转备份加密设备树。'),
+          input('wallet', '旧办理凭证（可选）', { type: 'password', autoComplete: 'off', placeholder: '在办理页买过服务请填入 dsw_…' }),
+          sub('开启云同步后，有效资格可备份加密设备树。'),
           div('line', btn('创建我的设备树', () => treeRequest('create', { name, wallet }, '已创建，请点击「连接手机」。'), 'primary'),
             btn('仅在本地创建', () => treeRequest('create', { name, cloud: false }, '已创建，可授权自己的手机。'), '', null, !!wallet)))),
           h('details', { open: state.secret?.type === 'prepare' || undefined }, h('summary', null, '加入已有设备树'),
@@ -949,8 +984,9 @@ window.__ModuleLoader__.load({
               treeInput('response', '在这里粘贴加入回执'),
               btn('完成加入', () => treeRequest('accept', { response: form.response.trim() }, '本机已加入。'), 'primary', null, !form.response?.trim()))))
         return div('stack', div('note stack',
-          div('line', div('fill', h('b', null, (tree.cloud ? '我的设备 · 云同步已开启' : '我的设备 · 仅本地同步') + ' · ' + tree.account.slice(-8)), sub(tree.hosts.length + ' 台电脑 · ' + tree.devices.length + ' 台控制设备')),
+          div('line', div('fill', h('b', null, (tree.name || '我的设备') + (tree.cloud ? ' · 云同步已开启' : ' · 仅本地同步') + ' · ' + tree.account.slice(-8)), sub(tree.hosts.length + ' 台电脑 · ' + tree.devices.length + ' 台控制设备')),
             btn('同步设备', () => treeRequest('sync'), 'quiet', 'refresh')),
+          rename('tree', { id: tree.account, name: tree.name }),
           tree.roster?.soleComputer && sub('当前只有这一台管理电脑。请在「备份与迁移」保留加密备份，换手机后可在此重新授权。'),
           tree.devices.length > 0 && !tree.devices.some(d => d.role === 'manager') &&
             sub('暂无管理手机。请在下方核对设备并授予管理权限，或用新手机扫码后选择管理设备。'),
@@ -965,76 +1001,120 @@ window.__ModuleLoader__.load({
               verify('kit', '生成加密备份', '两份内容合在一起可以恢复本机个人身份和办理凭证。请仅在可信电脑上操作。', () => treeRequest('exportKit')),
               treeInput('receipt', '迁移回执 dta1.…'),
               btn('核对迁入账户', () => treeRequest('reviewMove', { response: form.receipt.trim() }), '', null, !form.receipt?.trim()))),
-          h('details', null, h('summary', null, '本机与同步设置'), div('stack', nameField,
-            btn('重命名本机', () => treeRequest('rename', { name }, '已更新电脑名称。'), '', null, !name),
+          h('details', null, h('summary', null, '本机与同步设置'), div('stack', !tree.canRename && nameField,
+            !tree.canRename && btn('重命名本机', () => treeRequest('rename', { name }, '已更新电脑名称。'), '', null, !name),
             verify('cloud', tree.cloud ? '关闭本机云同步' : '启用本机云同步',
-              tree.cloud ? '关闭后本机将停止自动核单和云端备份。' : '自动核单并在有订单时备份加密设备树。',
+              tree.cloud ? '本机将停止云端备份。已开启的中转仍会检查名额，待核单的购买将继续。' : '自动核单并在有订单时备份加密设备树。',
               () => treeRequest('cloud', { enabled: !tree.cloud })),
             verify('backup', '备份办理凭证', '凭证可管理已购服务，仅在安全的电脑上查看。', () => treeRequest('backup')))),
           section('我的电脑', ...tree.hosts.map(host => h('div', { className: 'row', key: host.id },
-            glyph('gateway'), div('fill', host.name), sub(host.id === tree.host ? '这台电脑' : '已加入')))),
+            glyph('gateway'), div('fill', host.name, rename('host', host)), sub(host.id === tree.host ? '这台电脑 · 可管理' : '已加入')))),
           section('手机与浏览器', !tree.devices.length && div('row', sub('尚未授权手机或浏览器。')),
-            ...tree.devices.map(d => h('div', { className: 'row', key: d.id }, div('fill', d.name, sub(' · ' + d.id.slice(-6)),
+            ...tree.devices.map(d => h('div', { className: 'row', key: d.id }, div('fill', d.name, sub(' · ' + d.id.slice(-6)), rename('device', d),
               h('details', null, h('summary', null, roleName[d.role] || '普通设备'),
                 ...Object.keys(roleName).filter(r => r !== d.role).map(r => verify(d.id + r, roleName[r],
                   '确认调整 ' + d.name + ' 的权限？' + (r === 'limited' ? '仅允许访问这台电脑。' : '其他电脑同步后生效。'),
                   () => treeRequest('setRole', { id: d.id, role: r }, '已更新权限。'))))),
               verify('remove-' + d.id, '撤销', '本机立即拒绝访问，其他主机同步后生效。', () => treeRequest('revoke', { id: d.id }, '已撤销授权。'), false, 'danger')))),
-          h('details', null, h('summary', null, '服务与管理'), allocation(tree)))
+          allocation(tree))
+      }
+      function usageText(n) {
+        return n == null ? '—' : n >= 1e9 ? (n / 1e9).toFixed(2) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : n >= 1000 ? (n / 1000).toFixed(1) + ' KB' : n + ' B'
       }
       function allocation(tree) {
-        const b = tree.billing, pending = b.waiting
-        const amounts = state.amounts || {}
-        const choices = tree.hosts.map(host => {
+        const b = tree.billing, groups = b.services || []
+        const plans = groups.map((group, index) => ({ group, index, label: '资格 ' + (index + 1) }))
+        const free = plans.filter(({ group: g }) => g.active && g.seats.length < 3 && !(b.closed && g.plan === 'afdian-31'))
+        const available = free.length > 0
+        const bindings = plans.flatMap(plan => plan.group.seats.map(seat => ({ ...plan, seat })))
+        const hosts = tree.hosts.map(host => {
           const grant = b.hosts.find(row => row.id === host.id)
-          const localOnly = host.id !== tree.host && host.cloud === false
-          const cap = !grant || grant.legacy || localOnly || !b.known || pending || b.closed ? 0 : grant.capacity
-          return { host, grant, localOnly, cap, count: Math.max(0, Math.min(cap, amounts[host.id] || 0)) }
+          const matches = bindings.filter(m => m.seat.host === host.id)
+          const member = matches.find(m => m.group.active) || matches.find(m => m.group.renewable)
+          const pending = b.applications?.find(a => !a.service && a.host === host.id)
+          const eligible = !member && !grant?.active && !grant?.linkable && !grant?.legacy && !pending
+          return { host, grant, member, pending, eligible }
         })
-        const items = choices.filter(x => x.count)
-        const sum = items.reduce((n, x) => n + x.count, 0)
-        const need = Math.max(0, sum - b.available)
-        const targets = items.map(({ host, count }) => ({ id: host.id, count }))
-        const cost = n => '¥' + (n * 8.88).toFixed(2)
-        const update = (id, count) => change({ amounts: { ...amounts, [id]: count }, confirm: null })
-        const text = items.map(({host, count}) => host.name + ' 加 ' + (31 * count) + ' 天').join('，')
-        const trade = form.trade?.trim()
+        const candidates = hosts.filter(row => row.eligible)
+        const full = !available && groups.some(g => g.active) && candidates.length > 0
+        const addresses = host => host?.urls.length > 0 && h('details', null, h('summary', null, '连接地址 · ' + host.urls.length),
+          ...host.urls.map(url => h('div', { className: 'value', key: url }, url)))
+        function checkout(host, group, index) {
+          if (!b.manual) return null
+          const id = host?.id || '', service = group?.id || '', key = service || id
+          const pending = b.applications?.find(a => service ? a.service === service : a.host === id && !a.service)
+          const cap = group ? group.renewable : 3
+          if (!pending && (b.closed || !cap || !group && available)) return null
+          const months = pending?.months || Math.min(state.amounts?.[key] || 1, cap)
+          const update = n => change({ amounts: { ...state.amounts, [key]: n }, confirm: null })
+          const action = () => treeRequest('checkout', { id, service, months })
+          const title = group ? '续费资格 ' + (index + 1) : groups.length ? '增购 3 个名额' : '开通中转'
+          if (pending) return div('line', sub(pending.id), btn(pending.status === 'submitted' ? '查看审核进度' : '继续办理', action))
+          return div('line plan-term', cap > 1 && btn('−', () => update(months - 1), '', null, months <= 1),
+            months + ' 个服务月', cap > 1 && btn('＋', () => update(months + 1), '', null, months >= cap),
+            verify('order-' + key, title + ' · ¥' + (5 * months), (group ? '本资格内所有主机共同延期。' : '为「' + host.name + '」开启中转，另留 2 个空位。') +
+              months + ' 个服务月，共 ¥' + (5 * months) + '。生成申请后通过微信赞赏，提交截图并等待人工审核。', action, false, 'primary'))
+        }
+        function purchase() {
+          if (!b.manual || b.closed || available || !candidates.length) return null
+          const chosen = candidates.length === 1 ? candidates[0] : candidates.find(c => c.host.id === state.amounts?.firstHost)
+          const body = div('stack',
+            candidates.length > 1 ? div('stack', sub('选择第一台开启中转的主机'),
+              div('line', ...candidates.map(({ host }) => btn(host.name, () =>
+                change({ amounts: { ...state.amounts, firstHost: host.id }, confirm: null }), chosen?.host === host ? 'primary' : '')))) :
+              sub('首先为「' + chosen.host.name + '」开启，另留 2 个空位。'),
+            chosen && checkout(chosen.host))
+          return groups.length ? h('details', { className: 'plan-purchase' }, h('summary', null, '增购资格 · 增加 3 个名额'), body) : body
+        }
+        function release(name, { group, seat }) {
+          return () => treeRequest('removeRelayHost', { service: group.id, seat: seat.id }, '已释放「' + name + '」的名额，资格到期日不变。')
+        }
+        function hostRow({ host, grant, member, pending, eligible }) {
+          const { id, name } = host
+          const on = !!member?.group.active
+          const note = member ? member.label + ' · ' + (!on ? '已到期，保留绑定' : member.seat.pending ? host.cloud === false ? '待本机刷新' : '待上线' : '已分配')
+            : pending ? pending.status === 'submitted' ? '待审核' : '办理中' : grant?.legacy ? '原套餐，请从云中转原申请续费' :
+              grant?.active ? '已绑定，待同步' : !b.known ? '待刷新' : available ? '未开启 · 可使用空位' : full ? '未开启 · 暂无空位' : '未开启'
+          const key = on ? 'release-' + member.seat.id : 'assign-' + id
+          const asking = state.confirm === key
+          const localOnly = id !== tree.host && host.cloud === false
+          const cancel = btn('取消', () => change({ confirm: null }))
+          const control = b.treeReady && grant?.linkable ?
+            verify('link-' + id, '绑定本设备树', '沿用本机资格和剩余时间，仅本设备树可分配其他名额。',
+              () => treeRequest('linkRelay', { id, service: grant.linkable }, '资格已绑定。')) :
+            member && !on ? verify('expired-' + member.seat.id, '释放名额', '续费后需要重新分配这台主机。', release(name, member)) :
+              !grant?.legacy && h('button', { type: 'button', className: 'plan-switch', role: 'switch',
+                'aria-label': name + '的中转名额', 'aria-checked': String(on), disabled: !!busy || !on && (!eligible || !available),
+                onClick: () => change({ confirm: asking ? null : key }) })
+          return h('div', { className: 'plan-host', key: id },
+            div('line', div('fill', h('b', null, name + (tree.host === id ? ' · 本机' : '')), sub(note), addresses(host)), control),
+            asking && on && div('note stack', '释放「' + name + '」的名额？仅断开这台主机的云中转。' + member.label + ' 的到期日、其他主机和局域网配对不变。重新开启后公网地址会变。',
+              div('line', cancel, btn('释放名额', release(name, member), 'primary'))),
+            asking && eligible && available && div('note stack', '为「' + name + '」开启中转？使用已有空位，共用到期日，无需付费。' +
+              (localOnly ? '请在这台电脑刷新权益完成激活。' : ''),
+              div('line', cancel, ...free.map(({ group, label }) => btn('使用' + label + (group.pending ? ' · 待首次激活' : ' · ' + when(group.expiresAt) + ' 到期'),
+                () => treeRequest('addRelayHost', { id, service: group.id }, '已分配名额。'), free.length === 1 ? 'primary' : '')))))
+        }
         return div('stack',
-          div('line', div('fill', h('b', null, '主机与云中转')), btn('刷新权益', () => treeRequest('refresh'), 'quiet', 'refresh')),
-          sub('每期 ¥8.88，31 天。单台主机在用和排队合计最多 3 期。请勿超量购买或重复付款。'),
-          ...choices.map(({ host: hostRow, grant, localOnly, cap, count }) => {
-            const id = hostRow.id
-            const note = grant?.legacy ? '原套餐，请从云中转原申请续费' : grant?.pending ? '等待目标电脑上线激活' :
-              grant?.expiresAt ? when(grant.expiresAt) + ' 到期' : b.known ? '未开通' : '尚未核单'
-            return h('div', { className: 'box stack owner-host', key: id },
-              div('line', div('fill', h('b', null, hostRow.name + (tree.host === id ? ' · 本机' : '')), sub(note)),
-                cap > 0 && div('line', btn('−', () => update(id, count - 1), '', null, !count),
-                  h('span', null, count + ' 期'), btn('＋', () => update(id, count + 1), '', null, count >= cap))),
-              localOnly ? sub('请先在目标电脑启用云同步。') : b.known && !grant?.legacy && !!grant?.count &&
-                sub('已占 ' + grant.count + ' 期 · ' + (grant.capacity ? '还可加 ' + grant.capacity + ' 期' : '已达上限')),
-              h('details', null, h('summary', null, '连接地址 · ' + hostRow.urls.length),
-                ...hostRow.urls.map(url => h('div', { className: 'value', key: url }, url))))
-          }),
-          b.error && div('note alert', errors[b.error] || '核单暂未完成，请稍后刷新，切勿重复付款。'),
-          b.closed && sub('已停办新购买和激活，已开通的服务继续到期。'),
-          pending ? div('note stack',
-            h('b', null, (pending.paid ? '已收款，正在分配' : '待核单') + ' · ' + pending.ids.map(id => tree.hosts.find(x => x.id === id)?.name).join('、')),
-            sub('请保留爱发电预填的专属留言。付款后请勿重复支付，离线电脑上线后自动激活。'),
-            pending.url && !pending.paid && !b.closed && h('a', { target: '_blank', rel: 'noopener noreferrer', href: pending.url }, '前往爱发电 · ' + cost(pending.count)),
-            verify('cancel', '取消自动分配', '不取消平台订单，也不会退款。已到账的期数可以重新分配。', () => treeRequest('cancel'))) :
-            !b.closed && (b.known ? div('stack', sub('可分配 ' + b.available + ' 期 · 已选 ' + sum + ' 期' + (need ? ' · 补买 ' + need + ' 期' : '')),
-              need > 3 ? sub('每次最多补买 3 期，请减少所选期数。') :
-                verify('buy-' + JSON.stringify(targets) + '-' + need, need ? '购买并自动分配 · ' + cost(need) : '分配并激活',
-                  text + '。' + (need ? '请保留爱发电专属留言，切勿多买。' : '使用已有期数。') +
-                    '核单后自动绑定或续期，绑定后不能移机。开启本机云同步并备份加密设备树。',
-                  () => treeRequest('buy', { targets, need }, need ? '已生成专属链接。' : '已分配。'), !sum, 'primary')) :
-              btn('查看可用期数与办理', () => treeRequest('refresh'), 'primary')),
-          h('details', null, h('summary', null, '订单与退款'), div('stack',
-            ...b.orders.map(o => detail(o.trade, o.units + ' 期')),
-            input('trade', '爱发电订单号', { autoComplete: 'off' }),
-            btn('查单补发', () => treeRequest('check', { trade }, '已核对订单。'), '', null, !trade),
-            sub('未激活部分可由本人邮件申请按实付全退，人工核对。请勿发送密钥或验证码。'),
-            h('a', { href: 'mailto:2687104205@qq.com' }, '2687104205@qq.com'))))
+          div('line', div('fill', h('b', null, '中转资格')), btn('刷新权益', () => treeRequest('refresh'), 'quiet', 'refresh')),
+          sub('每份 5 元 / 服务月，同一设备树任选 3 台主机。客户端和流量不限。'),
+          ...plans.map(({ group: g, index, label }) => h('div', { className: 'box stack relay-plan', key: g.id },
+            div('line', div('fill', h('b', null, label + ' · ' + g.seats.length + '/3 台')),
+              sub(g.pending ? '待首次激活' : when(g.expiresAt) + (g.active ? ' 到期' : ' 已到期'))),
+            g.active && div('line plan-use', div('fill', '本期流量', sub('上传与下载合计')), h('strong', null, usageText(g.usedBytes))),
+            checkout(null, g, index))),
+          ...hosts.filter(row => row.pending).map(({ host }) => h('div', { key: host.id, className: 'box stack relay-plan' },
+            h('b', null, '申请中 · ' + host.name), checkout(host))),
+          purchase(),
+          h('b', null, '主机分配'),
+          sub(full ? '名额已满。换机请先关闭一台，保留资格和到期日。' : '开启占用一个名额，关闭释放名额。资格有效期不变。'),
+          div('box plan-hosts', ...hosts.map(hostRow)),
+          ...bindings.filter(m => !hosts.some(row => row.host.id === m.seat.host)).map(m =>
+            h('div', { className: 'line', key: m.seat.id }, div('fill', m.label + ' · 已离开设备树的主机'),
+              verify('orphan-' + m.seat.id, '释放名额', '仅释放这台主机的名额，其他主机和到期日不变。', release('已离开设备树的主机', m)))),
+          b.error && div('note alert', errors[b.error] || '同步未完成，请稍后刷新，切勿重复付款。'),
+          b.closed && sub('当前暂停办理，已开通的服务继续有效。'),
+          !b.known && sub('刷新权益后可查看已有资格和办理选项。'))
       }
       function home() {
         const ready = data.running
@@ -1626,7 +1706,7 @@ window.__ModuleLoader__.load({
         reader.readAsDataURL(file)
       }
       const money = cents => '¥' + (cents / 100).toFixed(2)
-      const planTitle = { begin: '开通云中转', renew: '续费云中转', addon: '加购本期流量' }
+      const planTitle = { begin: '开通云中转', renew: '续费云中转', addon: '历史订单' }
       function choosePlan(action) {
         const pending = action === 'renew' ? application?.renewalPending : action === 'addon' && application?.addonPending
         if (pending) return sponsor(action, { recover: true })
@@ -1634,19 +1714,14 @@ window.__ModuleLoader__.load({
       }
       function plans() {
         const { config, orderAction: action } = state
-        const addon = action === 'addon'
         const renew = action === 'renew'
-        const count = addon ? 1 : form.periods || 1
+        const count = form.periods || 1
         const limit = renew ? application?.renewalPeriods : config.maxPeriods
-        const maxPacks = addon ? application?.addPacks : 2
-        if (!config.accepting || config.serviceOrders && !config.priceCents)
-          return div('note', config.accepting ? '暂时无法获取价格，请稍后重试。' : errors.CLOSED)
-        if (state.orderOwner !== application?.id || (renew && (!application?.renewable || application.renewalPending)) ||
-            (addon && (!config.packSales || !maxPacks || application?.addonPending)) || (!addon && count > limit))
+        if (!config.accepting || config.serviceOrders && config.priceCents !== 500)
+          return div('note', config.accepting ? '价格暂时无法确认，请稍后重试。' : errors.CLOSED)
+        if (state.orderOwner !== application?.id || (renew && (!application?.renewable || application.renewalPending)) || count > limit)
           return div('note stack', errors.ORDER_CHANGED, btn('返回云中转', () => go('relay')))
-        const packs = Array.from({ length: count }, (_, i) => form['pack' + i] ?? (addon ? 1 : 0))
-        if (packs.some(n => n > maxPacks)) return div('note', errors.ORDER_CHANGED)
-        const total = (addon ? 0 : count) + packs.reduce((a, b) => a + b, 0)
+        const packs = Array(count).fill(0)
         function select(key, label, value, min, max, describe) {
           return h('label', { key, className: 'row choice' }, h('span', { className: 'fill' }, label),
             h('select', { value, 'aria-label': label, disabled: !!busy, onChange: e =>
@@ -1657,16 +1732,11 @@ window.__ModuleLoader__.load({
         return div('stack',
           action !== 'begin' && div('note', h('b', null, '服务申请 ' + application.id),
             sub((application.expiresAt ? '当前有效期至 ' + when(application.expiresAt) + '。' : '') +
-              (addon ? '加购只增加本期流量，有效期不变。' : ordered ? '审核通过后沿用原主机和公网地址。' : '审核通过后请重新领取激活文件。'))),
+              '审核通过后沿用原主机和公网地址。')),
           ordered ? div('stack',
-            sub((addon ? '' : '每个服务月含 5 GB，' + money(config.priceCents) + '。') +
-              (config.packSales ? '每个流量包增加 5 GB，' + money(config.priceCents) + '。' : '暂时仅提供基础流量。')),
-            div('box',
-              !addon && select('periods', renew ? '续费时长' : '开通时长', count, 1, limit, n => n + ' 个服务月'),
-              config.packSales && packs.map((n, i) => select('pack' + i, addon ? '本期加购' : '第 ' + (i + 1) + ' 个服务月', n,
-                addon ? 1 : 0, maxPacks, k => addon ? k + ' 包 · 增加 ' + k * 5 + ' GB' : k ? '加 ' + k + ' 包 · 共 ' + (k + 1) * 5 + ' GB' : '基础 · 5 GB'))),
-            addon && sub('本期开始后 72 小时内可加购。请在订单截止前完成付款和提交。'),
-            div('line', div('fill', '预计合计'), h('strong', null, money(total * config.priceCents)))) :
+            sub('每份资格 5 元 / 服务月，可同时开启 3 台主机，流量不限。'),
+            div('box', select('periods', renew ? '续费时长' : '开通时长', count, 1, limit, n => n + ' 个服务月')),
+            div('line', div('fill', '预计合计'), h('strong', null, money(count * config.priceCents)))) :
             sub('赞助金额最低 ' + config.minimumYuan + ' 元，付款后填写实付金额。'),
           btn('生成订单', () => sponsor(action, { serviceOrders: ordered, priceCents: config.priceCents, ...(ordered ? { packs } : {}) },
             () => go('relay', { info: '请核对订单金额和服务期，付款后记得提交。' })), 'primary'),
@@ -1675,12 +1745,12 @@ window.__ModuleLoader__.load({
       function orderDetail(order) {
         const addon = order.kind === 'packs'
         return div('stack',
-          div('line', div('fill', addon ? '本期流量加购' : (order.kind === 'renew' ? '续费' : '开通') + ' · ' + order.periods.length + ' 个服务月'),
+          div('line', div('fill', addon ? '历史订单' : (order.kind === 'renew' ? '续费' : '开通') + ' · ' + order.periods.length + ' 个服务月'),
             h('b', null, money(order.amountCents))),
           div('box', order.periods.map((p, i) => h('div', { key: i, className: 'row' },
             div('fill', addon ? '本期' : '第 ' + (i + 1) + ' 个服务月', p.startsAt && p.expiresAt ? sub(when(p.startsAt) + ' 至 ' + when(p.expiresAt)) : null),
-            sub(addon ? '增加 ' + p.packs * 5 + ' GB' : (p.packs ? '加 ' + p.packs + ' 包' : '基础') + ' · ' + (p.packs + 1) * 5 + ' GB')))),
-          order.status === 'approved' && order.kind !== 'open' && sub(addon ? '本期流量已增加，服务期限不变。' : '已续费，原主机和公网地址继续使用。'))
+            null))),
+          order.status === 'approved' && order.kind === 'renew' && sub('已续费，原主机和公网地址继续使用。'))
       }
       function draft() {
         const order = application
@@ -1721,7 +1791,7 @@ window.__ModuleLoader__.load({
       function cloud() {
         const a = application
         const cfg = state.config
-        const bytes = b => (b / 1e9).toFixed(2)
+        const assigned = data.local && state.tree?.billing?.manual && state.tree.billing.services?.some(g => g.active && g.seats.some(s => s.host === state.tree.host))
         const showApplication = !a?.bound && (!a?.id || ['expired', 'revoked', 'rejected'].includes(a.status) && !a.renewable && !a.parent)
         const host = div('stack',
           div('note stack', h('b', null, relay?.configured ? '已绑定这台电脑 · ' + (relayPhase[relay.phase] || service)
@@ -1730,10 +1800,11 @@ window.__ModuleLoader__.load({
             relay?.publicUrl && div('line', div('fill', sub('公网地址'), relay.publicUrl), btn('复制地址', () => copy(relay.publicUrl, '已复制公网地址。'))),
             relay?.enabled && sub(relayHint),
             relay?.configured && (relay.enabled && state.confirm !== 'disableRelay' ?
-              btn('停用中转', () => change({ confirm: 'disableRelay' })) :
+              btn('暂停本机中转', () => change({ confirm: 'disableRelay' })) :
               div('line', relay.enabled && btn('取消', () => change({ confirm: null })),
-                btn(relay.enabled ? '确认断开公网中转' : '启用中转', () => mutate('setRelay', { enabled: !relay.enabled }, () => change({ confirm: null }))))),
-            !!relay?.limit && sub((relay.monthly ? '本月' : '今日') + '已用 ' + bytes(relay.used) + ' / ' + bytes(relay.limit) + ' GB'),
+                btn(relay.enabled ? '确认暂停本机中转' : '恢复本机中转', () => mutate('setRelay', { enabled: !relay.enabled }, () => change({ confirm: null }))))),
+            assigned && sub('暂停保留名额。要换机，请在「主机分配」中关闭这台主机的开关。'),
+            !assigned && relay?.configured && detail(relay.monthly ? '本期流量' : '今日流量', usageText(relay.used)),
             relay?.encrypted && sub('已启用端到端加密'),
             relay?.enabled && relay.publicUrl && !!addresses.length && !data.localOnly && btn('配对手机', connect, '', 'qr')),
           relayAccess(),
@@ -1744,11 +1815,12 @@ window.__ModuleLoader__.load({
               btn('绑定此电脑', () => mutate('relayKey', { key: form.key }, () => change({ form: { ...form, key: '' }, info: '已绑定，请在手机上确认公网连接。' })), '', null, !form.key?.trim()))))
         const pending = a?.status === 'draft' || a?.status === 'submitted'
         return div('stack',
+          data.local && state.tree?.configured && div('stack', privateValue(), allocation(state.tree)),
           data.local && div('box', row('key', '我的设备', '授权与办理', () => go('owner', { parent: 'relay' }),
             '管理设备权限与多台电脑的服务')),
           !pending && host,
-          !!data.local && !!relay?.configured && !a?.bound && div('stack',
-            btn('通过本机续费或加购', () => sponsor('host'), !a?.id ? 'primary' : '', 'cloud'),
+          !!data.local && !assigned && !!relay?.configured && !a?.bound && div('stack',
+            btn('通过本机续费', () => sponsor('host'), !a?.id ? 'primary' : '', 'cloud'),
             sub('自动匹配这台主机的中转服务，无需查询凭证。原申请的邮箱、留言和密钥保持私密。')),
           a?.id && div('stack',
             div('line', div('fill', h('b', null, a.bound && !a.parent ? '已关联主机服务' : appPhase[a.status] || '正在查询进度…'), sub('申请编号 ' + a.id)),
@@ -1756,7 +1828,7 @@ window.__ModuleLoader__.load({
                 try { await navigator.clipboard.writeText(r.code); change({ info: '已复制私密凭证，请妥善保存，不要分享。' }) }
                 catch { fail(Error('CLIPBOARD')) }
               }), 'quiet')),
-            sub((a.bound ? '本次授权仅用于续费和加购，30 分钟后失效。' : '查询凭证已保存在这台电脑。') + (a.expiresAt ? '服务有效期至 ' + when(a.expiresAt) : '')),
+            sub((a.bound ? '本次授权仅用于续费，30 分钟后失效。' : '查询凭证已保存在这台电脑。') + (a.expiresAt ? '服务有效期至 ' + when(a.expiresAt) : '')),
             !!a.note && div('note', a.note),
             !!a.amountCents && (pending ? orderDetail(a) :
               h('details', null, h('summary', null, '订单明细 · ' + money(a.amountCents)), orderDetail(a))),
@@ -1765,8 +1837,7 @@ window.__ModuleLoader__.load({
             !a.bound && a.status === 'approved' && a.kind !== 'packs' && (!relay?.configured || a.renewal && !a.amountCents) && btn('领取激活文件并绑定此主机', () =>
               sponsor('activate', {}, () => change({ info: '主机已绑定，请检查中转状态。' })), 'primary', 'cloud', !data.running),
             !(a.bound && a.parent) && (!!a.renewable || !!a.renewalPending) && btn(a.renewalPending ? '查看续费订单' : '续费', () => choosePlan('renew'), 'primary'),
-            !(a.bound && a.parent) && (!!a.addPacks || !!a.addonPending) && btn(a.addonPending ? '查看加购订单' : '加购本期流量', () => choosePlan('addon')),
-            a.status === 'approved' && !a.renewable && a.kind !== 'packs' && !!a.periods && sub('暂不可续费。可续期数和加购名额以服务端为准。'),
+            a.status === 'approved' && !a.renewable && a.kind !== 'packs' && !!a.periods && sub('暂不可续费。可续期数以服务端为准。'),
             !!a.parent && btn('返回原服务申请', () => sponsor('parent')),
             !!a.previous && a.previous !== a.parent && btn('切换到上一份申请', () => sponsor('previous')),
             !a.bound && btn(totalUnread ? '消息与反馈 · ' + totalUnread + ' 条未读' : '消息与反馈', () => go('messages'), '', 'message')),
@@ -1774,7 +1845,7 @@ window.__ModuleLoader__.load({
           showApplication && !a?.storageError && div('stack',
             relay?.configured && sub('需要查看原申请的私人留言或领取密钥时，可单独恢复查询凭证。'),
             !relay?.configured && (!data.local || a?.id) && (cfg ? div('stack',
-              sub(cfg.accepting ? (cfg.serviceOrders ? '基础档 · 1 个服务月 · ¥' + (cfg.priceCents / 100).toFixed(2) :
+              sub(cfg.accepting ? (cfg.serviceOrders ? '1 个服务月 · ¥' + (cfg.priceCents / 100).toFixed(2) :
                 '赞助开通，最低 ' + cfg.minimumYuan + ' 元。') + ' 创建申请后，查询凭证自动保存在这台电脑。' : '当前暂停新申请。'),
               cfg.accepting && btn('选择开通套餐', () => choosePlan('begin'), 'primary')) :
               btn('查看开通条件', () => sponsor('config', {}, result => change({ config: result }))))),

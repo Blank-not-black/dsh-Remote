@@ -50,7 +50,7 @@
 
   // This probe is also used for untrusted, newly discovered IPs. Never include
   // the saved bearer token, cookies, or a redirect on these requests.
-  async function pairingAddresses(base, token, expectedId = '', signal) {
+  async function pairingAddresses(base, token, expectedId = '', signal, onDenied) {
     if (!token || !root.crypto?.subtle) return null
     try {
       const target = new URL(base)
@@ -67,6 +67,7 @@
           headers: { authorization: 'DSH-Addresses ' + nonce + '.' + hex(new Uint8Array(mac)) },
           credentials: 'omit', cache: 'no-store', redirect: 'error', signal: abort,
         })
+        if ([401,403,426].includes(response.status)) onDenied?.()
         if (!response.ok || Number(response.headers.get('content-length')) > 4096) return null
         const body = await response.text()
         return body.length > 4096 ? null : JSON.parse(body)
@@ -75,6 +76,7 @@
       const signature = Uint8Array.from(data.proof.match(/../g), pair => parseInt(pair, 16))
       if (!await crypto.subtle.verify('HMAC', key, signature, encode(['reply', nonce, data.result]))) return null
       const [id, port, ips, localName, peer] = data.result
+      if (expectedId && id !== expectedId) onDenied?.()
       if (!/^[a-f0-9]{32}$/.test(id) || (expectedId && id !== expectedId) ||
           !Number.isInteger(port) || port < 1 || port > 65535 || !Array.isArray(ips) || ips.length > 64) return null
       return { id, port, ips: [...new Set(ips.filter(privateIPv4))], peer,
@@ -91,7 +93,7 @@
     let epoch = 0
     function invalidate() { epoch++; pending.clear() }
     function route() { return epoch + ':' + (root.NativeLan?.routeEpoch?.() || 0) }
-    async function check(origin, token) {
+    async function check(origin, token, onDenied) {
       origin = new URL(origin, root.location.href).origin
       const entry = find(origin, token)
       if (!entry) return
@@ -109,11 +111,13 @@
       const network = route()
       let job = pending.get(origin)
       if (!job || job.network !== network || job.id !== id || job.token !== token || job.expires <= Date.now()) {
-        job = { network, id, token, expires: Date.now() + 15000, proof: pairingAddresses(origin, token, id) }
+        job = { network, id, token, expires: Date.now() + 15000 }
+        job.proof = pairingAddresses(origin, token, id, undefined, () => { job.denied = true })
         pending.set(origin, job)
         if (pending.size > 64) pending.delete(pending.keys().next().value)
       }
       const book = await job.proof
+      if (job.denied) onDenied?.()
       if (!book || route() !== network || find(origin, token) !== entry || entry.pairing?.id !== id ||
           (source !== 'relay' && privateIPv4(target.hostname) && book.peer !== target.hostname)) {
         if (job === pending.get(origin)) pending.delete(origin)
@@ -240,13 +244,14 @@
 
   // Public health covers reachability. Automatic selection also needs proof
   // that the gateway accepts this saved credential.
-  async function probeGateway(base, { headers, onHealth } = {}) {
+  async function probeGateway(base, { headers, onHealth, onDenied } = {}) {
     const url = String(base || '').replace(/\/+$/, '')
     if (!url || (headers && !headers.authorization)) return Infinity
     try {
       return await readWithDeadline(async signal => {
         const started = root.performance.now()
         const response = await root.fetch(url + '/health?probe=live&t=' + Date.now(), { signal, cache: 'no-store' })
+        if ([401,403,426].includes(response.status)) onDenied?.()
         if (!response.ok) return Infinity
         const health = await response.json().catch(() => null)
         if (signal.aborted) return Infinity
@@ -255,6 +260,7 @@
         const latency = Math.round(root.performance.now() - started)
         if (!headers) return latency
         const auth = await checkEventPoll(url + '/api/events.poll', headers, 'host', signal)
+        if ([401,403,426].includes(auth.httpStatus)) onDenied?.()
         return auth.ok ? latency : Infinity
       }, 3500)
     } catch {

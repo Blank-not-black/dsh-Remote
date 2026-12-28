@@ -1039,18 +1039,25 @@ function serverCandidates(acrossGroups = false) {
   return list
 }
 
-async function pingServer(base, token, pairing) {
+async function pingServer(base, token, pairing, probe) {
   const u = String(base || '').replace(/\/+$/, '')
+  const onDenied = () => { if (probe) probe.denied = true }
   if (pairing?.id && pairedGuard) {
-    try { if ((await pairedGuard.check(u, token))?.id !== pairing.id) return Infinity } catch { return Infinity }
+    try { if ((await pairedGuard.check(u, token, onDenied))?.id !== pairing.id) return Infinity }
+    catch (error) {
+      if (error.message === 'RELAY_IDENTITY_CHANGED' || error.message === 'INVALID_RELAY_ROUTE') onDenied()
+      return Infinity
+    }
   } else if (pairing?.id && pairing.source !== 'relay' && globalThis.crypto?.subtle) {
-    const identity = await DshNetwork.pairingAddresses(u, token, pairing.id)
+    const identity = await DshNetwork.pairingAddresses(u, token, pairing.id, undefined, onDenied)
     if (!identity || (pairing.source === 'auto' && identity.peer !== new URL(u).hostname)) return Infinity
   }
   return DshNetwork.probeGateway(u, {
+    onDenied,
     headers: token === undefined ? undefined : { authorization: token ? 'Bearer ' + token : '', 'x-dsh-remote-client': CAP?.isNativePlatform?.() ? 'app' : 'web', ...clientIdHeaders() },
     onHealth: health => {
       state.gatewayHealth[u] = health
+      if (probe) probe.unavailable = health.upstreamReachable === false
       renderOverview()
     },
   })
@@ -1607,7 +1614,7 @@ function renderGroupDrawerFiles(uploadedName = '') {
       const isDir = entry.type === 'dir'
       return groupDrawerPreviewRow(entry.name, isDir ? t('fs.dir') : fmtSize(entry.size), fsIconSvg(isDir))
     }).join('')
-    if (!document.body.classList.contains('phone-portrait')) return
+    if (!document.body.classList.contains('phone-portrait') && !document.body.classList.contains('pad')) return
     const connection = captureConnection()
     for (const [index, item] of Array.from(list.children).entries()) {
       const entry = entries[index]
@@ -1741,10 +1748,11 @@ function openGroupDrawer(source, panel) {
   document.body.classList.add('group-drawer-open')
   trigger.setAttribute('aria-expanded', 'true')
   $('session-drawer-trigger')?.setAttribute('aria-expanded', 'true')
+  $('pad-shortcuts')?.setAttribute('aria-expanded', 'true')
   const hidden = readGroupDrawerHiddenShortcuts()
   applyGroupDrawerShortcuts(hidden)
   // Never override an explicit destination or re-enable a hidden shortcut.
-  const recent = document.body.classList.contains('phone-portrait') && !hidden.has('recent')
+  const recent = (document.body.classList.contains('phone-portrait') || document.body.classList.contains('pad')) && !hidden.has('recent')
   if (source && source === $('btn-search-sessions')) drawer.dataset.fullSearch = 'true'
   setGroupDrawerPanel(panel ?? (recent ? 'recent' : ''), false)
   drawer.querySelector('.group-drawer-icons').scrollTop = 0
@@ -1767,6 +1775,7 @@ function closeGroupDrawer({ restoreFocus = true } = {}) {
   document.body.classList.remove('group-drawer-open')
   trigger?.setAttribute('aria-expanded', 'false')
   $('session-drawer-trigger')?.setAttribute('aria-expanded', 'false')
+  $('pad-shortcuts')?.setAttribute('aria-expanded', 'false')
   if (restoreFocus) (groupDrawerReturnFocus || trigger)?.focus({ preventScroll: true })
   groupDrawerReturnFocus = null
   groupDrawerRoute = null
@@ -2653,39 +2662,56 @@ async function refreshAll() {
 async function refreshSessions() {
   if(typeof restoreCachedSessionList==='function')restoreCachedSessionList()
   const connection = captureConnection(), request = ++sessionsRequest
-  const v = await safeRpc('session.list', {}, t('err.sessionList'))
-  if (!connection.valid() || request !== sessionsRequest) return
-  if (!v || !Array.isArray(v.items)) {
-    globalThis.DshDeviceHub?.sessions(false)
-    // 网关不可达: 用上次成功的会话列表兜底, 用户仍能打开历史缓存
-    if (!state.sessions.length) {
-      const cached = readCachedSessions()
-      if (Array.isArray(cached) && cached.length) {
-        state.sessions = cached
-        state.byId = new Map(cached.map(s => [s.sessionId, s]))
-        renderSessions()
-        toast(t('sessions.cacheFallback'), 'ok')
+  const update = safeRpc('session.list', {}, t('err.sessionList')).then(v => {
+    if (!connection.valid() || request !== sessionsRequest) return
+    if (!v || !Array.isArray(v.items)) {
+      globalThis.DshDeviceHub?.sessions(false)
+      // 网关不可达: 用上次成功的会话列表兜底, 用户仍能打开历史缓存
+      if (!state.sessions.length) {
+        const cached = readCachedSessions()
+        if (Array.isArray(cached) && cached.length) {
+          state.sessions = cached
+          state.byId = new Map(cached.map(s => [s.sessionId, s]))
+          renderSessions()
+          toast(t('sessions.cacheFallback'), 'ok')
+        }
       }
+      return
     }
-    return
+    state.sessions = v.items || []
+    state.byId = new Map(state.sessions.map(s => [s.sessionId, s]))
+    for (const [id, child] of Object.entries(state.subagentSessions || {})) {
+      const listed = state.byId.get(id)
+      const merged = listed ? { ...child, ...listed, parentSessionId: child.parentSessionId, subagentMode: child.subagentMode, origin: 'subagent' } : child
+      state.byId.set(id, merged)
+      state.subagentSessions[id] = merged
+    }
+    applyPendingProjections()
+    writeSessionCache(state.sessions)
+    globalThis.DshTablet?.listed?.(connection.valid)
+    globalThis.DshDeviceHub?.sessions(true)
+    if(typeof window!=='undefined')window.DshDoctorEntry?.consumeSessionLink(openSession,state.byId)
+    renderSessions()
+    refreshWorkbench()
+    if (typeof sessionManager !== 'undefined') sessionManager?.hydrate?.()
+    return true
+  })
+  refreshSessions.latest = update
+  return update
+}
+
+// Reconnecting the live stream can start a second list request. Follow the
+// winning update for this connection without reissuing it or trusting cache.
+async function reloadHostSessions() {
+  const connection = captureConnection()
+  let pending = refreshSessions()
+  for (;;) {
+    const current = refreshSessions.latest
+    const listed = await pending
+    if (!connection.valid()) return false
+    if (current === refreshSessions.latest) return !!listed
+    pending = refreshSessions.latest
   }
-  state.sessions = v.items || []
-  state.byId = new Map(state.sessions.map(s => [s.sessionId, s]))
-  for (const [id, child] of Object.entries(state.subagentSessions || {})) {
-    const listed = state.byId.get(id)
-    const merged = listed ? { ...child, ...listed, parentSessionId: child.parentSessionId, subagentMode: child.subagentMode, origin: 'subagent' } : child
-    state.byId.set(id, merged)
-    state.subagentSessions[id] = merged
-  }
-  applyPendingProjections()
-  writeSessionCache(state.sessions)
-  globalThis.DshTablet?.listed?.(connection.valid)
-  globalThis.DshDeviceHub?.sessions(true)
-  if(typeof window!=='undefined')window.DshDoctorEntry?.consumeSessionLink(openSession,state.byId)
-  renderSessions()
-  refreshWorkbench()
-  if (typeof sessionManager !== 'undefined') sessionManager?.hydrate?.()
-  return true
 }
 
 function removeLocalSessionRecord(sessionId) {
@@ -3539,6 +3565,7 @@ function bindNativeBack() {
       else markRealtimeBackgrounded()
     })
     const onBack = () => {
+      if (globalThis.DshDeviceHub?.backOffline?.()) return
       if (typeof window !== 'undefined' && window.DshSlashSuggestions?.close()) return
       if ($('composer-wrap')?.classList.contains('fs')) { setComposerFullscreen(false); return }
       if (customSelectCurrent) { closeCustomSelect(); return }
@@ -3855,7 +3882,8 @@ function scheduleHistoryCacheSave() {
 }
 async function saveHistoryCache(scope=historyCacheScope(),id=state.current,history=state.history) {
   if(!id||!history.visible.length||history.tailEvicted)return
-  const saved=await window.DshHistory.cacheSave(scope,id,{title:titleOf(state.byId.get(id)),events:history.visible,minSeq:history.minSeq,hasMore:history.hasMore,partialReasoning:[...history.partialReasoning.values()]},250)
+  const hostKey=personalComputers().find(h=>h.active)?.key
+  const saved=await window.DshHistory.cacheSave(scope,id,{hostKey,title:titleOf(state.byId.get(id)),events:history.visible,minSeq:history.minSeq,hasMore:history.hasMore,partialReasoning:[...history.partialReasoning.values()]},250)
   if(!saved&&state.current===id&&state.history===history&&scope===historyCacheScope())historySource('saveFailed')
   if(saved&&state.current===id&&state.history===history&&scope===historyCacheScope()&&['synced','saveFailed'].includes(history.source))historySource('saved')
 }
@@ -10656,7 +10684,10 @@ function bindUi() {
   // 会话列表点击与键盘激活共享目标。
   $('session-list').addEventListener('keydown', event => {
     const card = event.target.closest('[data-session-swipe]')
-    if (card && event.target === card && ['Enter', ' '].includes(event.key)) { event.preventDefault(); void openSession(card.dataset.id) }
+    if (card && event.target === card && ['Enter', ' '].includes(event.key)) {
+      event.preventDefault()
+      if (!globalThis.DshDeviceHub?.openCachedRow?.(card.dataset.id)) void openSession(card.dataset.id)
+    }
   })
   $('session-list').addEventListener('click', (e) => {
     if (swipeSuppressClickUntil > Date.now()) { swipeSuppressClickUntil = 0; return }
@@ -10683,7 +10714,7 @@ function bindUi() {
       return
     }
     const card = e.target.closest('[data-id]')
-    if (card) openSession(card.dataset.id)
+    if (card && !globalThis.DshDeviceHub?.openCachedRow?.(card.dataset.id)) openSession(card.dataset.id)
   })
   bindSessionSwipe()
   $('wb-toggle').addEventListener('click', () => {
@@ -11454,7 +11485,7 @@ function mountWorkflow() {
   })
   mountDeviceHub()
   globalThis.DshTablet?.mount({
-    state, hosts:personalComputers, show:showView, settings:showSettingsPage, stash:stashComposerDraft,
+    state, hosts:personalComputers, show:showView, settings:showSettingsPage, drawer:openGroupDrawer, stash:stashComposerDraft,
     drafts:composerDrafts, diff:turnDiffController, native:!!CAP?.isNativePlatform?.(), english:()=>I18N.lang === 'en',
     background:markRealtimeBackgrounded, bindChatFiles, open:openSession, select:selectPersonalHost, refresh:refreshSessions,
     key:()=>state.token ? connectionCacheKey('draft') : '', clearImages:clearComposerImages,
@@ -11472,7 +11503,8 @@ function importPersonalTree(tree) {
   for (const entry of state.servers) {
     const host = tree.hosts.find(h => h.id === (entry.pairing?.id || entry.treeHost || entry.connectedTreeHost))
     if (host && (entry.computer !== host.name || entry.computerAuto !== host.autoName) &&
-        (entry.treeOwner === tree.account || serverToken(entry) === state.token)) {
+        (entry.treeOwner === tree.account || serverToken(entry) === state.token ||
+          (host.token && !entry.treeOwner && serverToken(entry) === host.token))) {
       entry.computer = host.name
       entry.computerAuto = host.autoName
       changed = true
@@ -11483,21 +11515,26 @@ function importPersonalTree(tree) {
 
 // Only change the selected group after a route of this exact host and
 // credential has passed its usual identity check. A failed switch is inert.
-async function selectPersonalHost(host, valid) {
+async function selectPersonalHost(host, valid, unavailable) {
   const connection = captureConnection(), group = state.activeGroup
   const request = selectPersonalHost.request = (selectPersonalHost.request || 0) + 1
   const entries = host.entries.filter(s => state.servers.includes(s))
   const manual = entries.find(s => state.autoSelect[s.group] === false && s.id === state.groupActive[s.group])
   const choices = manual ? [manual] : entries.filter(s => state.autoSelect[s.group] !== false)
   const check = async s => {
-    const token=serverToken(s), url=s.url
-    try { return { entry:s, ms:await pingServer(url,token,s.pairing), token, url } }
-    catch { return null }
+    const token=serverToken(s), url=s.url, probe={}
+    try {
+      const ms=await pingServer(url,token,s.pairing,probe)
+      return { entry:s, ms:unavailable && probe.unavailable ? Infinity : ms, token, url, denied:probe.denied }
+    } catch { return null }
   }
   const current = () => valid() && connection.valid() && group === state.activeGroup && request === selectPersonalHost.request
   const available = results => results.filter(c => Number.isFinite(c?.ms)).sort((a,b) => a.ms-b.ms)[0]
-  let best = available(await Promise.all(choices.filter(s => s.pairing?.source !== 'relay').map(check)))
-  if (!best && current()) best = available(await Promise.all(choices.filter(s => s.pairing?.source === 'relay').map(check)))
+  const results = await Promise.all(choices.filter(s => s.pairing?.source !== 'relay').map(check))
+  if (!available(results) && current()) results.push(...await Promise.all(choices.filter(s => s.pairing?.source === 'relay').map(check)))
+  const best = available(results)
+  if (!best && current() && choices.length && !results.some(c=>c?.denied) &&
+      personalComputers().some(h=>h.key===host.key && choices.every(s=>h.entries.includes(s)))) unavailable?.()
   if (!best || !current() || best.url !== best.entry.url || serverToken(best.entry) !== best.token ||
       !personalComputers().some(h => h.key === host.key && h.entries.includes(best.entry))) return false
   const entry = best.entry
@@ -11518,6 +11555,24 @@ async function selectPersonalHost(host, valid) {
   return true
 }
 
+// Old history rows are bound to a route and credential. Only accept a route
+// still owned by this computer, never a whole address group or another token.
+function offlineHistoryScopes(host) {
+  const scopes = new Set()
+  for (const entry of host.entries) {
+    const token = serverToken(entry)
+    if (!token || personalHostScope(host.id,token)!==host.key || !state.servers.includes(entry)) continue
+    const peer = verifiedCachePeer(entry.url,token)
+    const ambiguous = state.servers.some(other=>serverToken(other)===token &&
+      (other.pairing?.id || other.treeHost || other.connectedTreeHost)!==host.id &&
+      (entry.url===other.url || peer && verifiedCachePeer(other.url,token)===peer))
+    if (ambiguous) continue
+    scopes.add(historyCacheScope(entry.url,token))
+    if (peer) scopes.add(cacheKeyFor('history',[entry.url,token]))
+  }
+  return scopes
+}
+
 function mountDeviceHub() {
   const rows = items => items.filter(s => s?.sessionId && !s.parentSessionId && s.origin !== 'subagent')
     .map(s => ({ id:s.sessionId, title:sessionLabelOf(s), running:!!s.running }))
@@ -11531,6 +11586,9 @@ function mountDeviceHub() {
     } : null,
     name:() => phoneModelLabel() || (I18N.lang === 'en' ? 'My phone' : '我的手机'),
     scope:personalHostScope, advanced:openAdvancedConnections,
+    historyScopes:offlineHistoryScopes,
+    disconnected:()=>['deviceOffline','gatewayOffline','dshStopped','dshOffline','dshTimeout'].includes(connectionSnapshot().primary),
+    human:isHumanUserMessage,
     forget:key => LS.del(key),
     history:key => {
       const items = cacheRead(key,[])
@@ -11557,7 +11615,7 @@ function mountDeviceHub() {
       showView('view-settings'); showSettingsPage('servers')
     },
     apply:applyPairUrl, connect:() => { openStreams(true); void refreshAll() },
-    refresh:refreshAll, reload:refreshSessions, open:openSession, warn:msg => toast(msg,'err'),
+    refresh:refreshAll, reload:reloadHostSessions, open:openSession, warn:msg => toast(msg,'err'),
     success:() => {
       // Let the user see the result before an ordinary poll can cover it.
       // Nothing is marked as read and forced announcements still take priority.

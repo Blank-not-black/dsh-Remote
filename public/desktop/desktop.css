@@ -584,7 +584,7 @@ button.ds-overview-attention-item, button.ds-overview-session-item { cursor:poin
 /* 模态 */
 .ds-modal { position: fixed; inset: 0; z-index: 120; background: rgba(0,0,0,.5); display: flex; align-items: center; justify-content: center; padding: 16px; }
 .ds-modal.hidden { display: none; }
-.ds-modal-card { width: min(520px, 100%); background: var(--dsr-panel); border: 1px solid var(--dsr-line); border-radius: 18px; padding: 18px; box-shadow: 0 22px 60px var(--dsr-shadow); overscroll-behavior: contain; }
+.ds-modal-card { box-sizing: border-box; min-width: 0; max-height: 100%; overflow-y: auto; width: min(558px, 100%); background: var(--dsr-panel); border: 1px solid var(--dsr-line); border-radius: 18px; padding: 18px; box-shadow: 0 22px 60px var(--dsr-shadow); overscroll-behavior: contain; }
 .ds-modal-title { font-weight: 700; margin-bottom: 10px; }
 .ds-modal-body { display: flex; flex-direction: column; gap: 10px; max-height: 60vh; overflow-y: auto; }
 .ds-workspace-create-desc { margin: 0; color: var(--dsr-muted); line-height: 1.55; }
@@ -598,7 +598,13 @@ button.ds-overview-attention-item, button.ds-overview-session-item { cursor:poin
 .ds-new-session-select:focus { border-color: var(--dsr-accent-line); }
 .ds-new-session-details { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 8px 10px; background: var(--dsr-bg-2); border: 1px solid var(--dsr-line); border-radius: 9px; }
 .ds-new-session-name { font-size: 13px; font-weight: 600; }
-.ds-new-session-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsr-muted); font-size: 11.5px; }
+.ds-new-session-path { min-width: 0; overflow-wrap: anywhere; white-space: normal; color: var(--dsr-muted); font-size: 12px; }
+#modal-new-session .ds-modal-body { padding: 4px; margin-inline: -4px; }
+#modal-new-session .ds-modal-body > * { flex: none; }
+#modal-new-session .ds-new-session-name { overflow-wrap: anywhere; }
+#modal-new-session :is(select,button) { min-height: 40px; }
+#new-session-agent-preset-hint { margin: 0; font-size: 13px; color: var(--dsr-muted); }
+#new-session-create:not(:disabled) { background: var(--dsr-accent); color: var(--dsr-on-accent); }
 .ds-modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 #modal-question .ds-modal-card { box-sizing:border-box; display:flex; flex-direction:column; min-height:0; max-height:calc(100dvh - 32px); overflow:hidden; }
 #modal-question .ds-modal-title, #modal-question .ds-modal-actions { flex:none; }
@@ -846,3 +852,303 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 .chat-code > pre > code { display:block; padding:0; border-radius:0; background:transparent; color:inherit; white-space:pre; overflow-wrap:normal; word-break:normal; }
 .feedback-length { margin:4px 0; color:var(--dsr-muted); font-size:12px; }
 #fb-msg[aria-invalid="true"] { outline:2px solid var(--dsr-danger, #dc4444); }
+
+/* Web 工作区。桌面保留常驻会话栏，小窗口沿用可关闭的抽屉。 */
+body.workflow-v8 .ds-app {
+  --web-width: 960px;
+  --web-edge: clamp(14px, 2.3vw, 32px);
+  --web-gutter: max(var(--web-edge), (100% - var(--web-width)) / 2);
+  --web-highlight: color-mix(in srgb, var(--dsr-accent) 11%, var(--dsr-panel));
+  --web-rule: color-mix(in srgb, var(--dsr-line) 52%, transparent);
+}
+@media (min-width: 1024px) {
+  body.workflow-v8 #ds-sidebar { width: clamp(288px, 22vw, 330px); }
+}
+body.workflow-v8 #ds-sidebar .ds-brand { padding-block: 13px; }
+body.workflow-v8 #ds-sidebar #btn-new-session {
+  min-height: 41px; background: var(--web-highlight); color: var(--dsr-accent-strong);
+  border: 1px solid transparent; border-radius: 12px; font-size: 14px; font-weight: 600; box-shadow: none;
+}
+body.workflow-v8 #ds-sidebar #btn-new-session:is(:hover,:focus-visible) { border-color: var(--dsr-accent-line); }
+html:not([data-custom-skin]) #ds-sidebar #btn-new-session::after,
+body.workflow-v8 #ds-sidebar .ds-section-label::before,
+body.workflow-v8 #ds-sidebar .ds-nav-item.active::before,
+html:not([data-custom-skin]) body.workflow-v8 .ds-session-list::after { content: none; }
+body.workflow-v8 #ds-sidebar .ds-section-head { padding: 6px 11px 8px 18px; gap: 3px; }
+body.workflow-v8 #ds-sidebar .ds-section-label {
+  flex: auto; white-space: nowrap; padding: 0; letter-spacing: 0; font-size: 13px; font-weight: 600;
+}
+body.workflow-v8 #session-sort {
+  width: 90px; min-width: 0; height: 34px; font-size: 12px;
+  color: var(--dsr-muted); background: transparent; border-color: transparent; cursor: pointer;
+}
+body.workflow-v8 #session-sort option { color: var(--dsr-text); background: var(--dsr-panel); }
+html:lang(en) body.workflow-v8 #session-sort { width: 113px; }
+@media (max-width: 350px) {
+  html:lang(en) body.workflow-v8 #ds-sidebar { width: calc(100vw - 30px); }
+}
+html:lang(en) body.workflow-v8 #ds-sidebar .ds-section-head { padding-inline: 10px; gap: 1px; }
+html:lang(en) body.workflow-v8 #ds-sidebar .ds-section-label { font-size: 12px; }
+body.workflow-v8 #ds-sidebar .ds-section-head .ds-icon-btn {
+  flex: none; width: 34px; height: 34px; background: transparent; color: var(--dsr-muted); border-color: transparent;
+}
+body.workflow-v8 #ds-sidebar .ds-section-head :is(button,select):hover { background: var(--web-highlight); color: var(--dsr-accent-strong); }
+body.workflow-v8 #ds-sidebar .ds-sidebar-foot { padding: 9px 12px; gap: 2px; border-color: var(--web-rule); }
+body.workflow-v8 #ds-sidebar .ds-nav-item { min-height: 42px; gap: 12px; padding: 9px 12px; font-size: 14px; }
+html:not([data-custom-skin]) #ds-sidebar .ds-nav-ico {
+  width: 22px; height: 22px; color: inherit; background: none; opacity: 1;
+}
+html:not([data-custom-skin]) #ds-sidebar .ds-nav-ico svg { display: block; width: 20px; height: 20px; }
+body.workflow-v8 #session-list { padding: 0 10px 10px; gap: 2px; }
+body.workflow-v8 .ds-session-list .ds-session-item {
+  display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 4px 12px;
+  padding: 10px 12px; border: 0; box-shadow: none; font-size: 14px; line-height: 1.5;
+}
+body.workflow-v8 .ds-session-title { grid-column: 1 / -1; min-width: 0; font-weight: 500; }
+body.workflow-v8 .ds-session-meta { grid-column: -2; white-space: nowrap; font-variant-numeric: tabular-nums; }
+body.workflow-v8 :is(.ds-session-meta,.ds-session-workspace) { font-size: 12px; font-weight: 400; }
+body.workflow-v8 .ds-session-dot:not(.running) { display: none; }
+body.workflow-v8 .ds-session-list .ds-session-group { font-size: 13px; padding-block: 12px; border-color: var(--web-rule); }
+body.workflow-v8 #mobile-session-list .ds-session-group { padding-inline: 18px; background: var(--web-highlight); }
+body.workflow-v8 #mobile-session-list .ds-session-workspace-group:first-child .ds-session-group { border-radius: 16px 16px 0 0; }
+body.workflow-v8 #session-list.workspace-sorted .ds-session-title { grid-column: 1; }
+body.workflow-v8 #ds-sidebar :is(.ds-session-item,.ds-nav-item) { transition: background-color .16s, color .16s; }
+body.workflow-v8 #ds-sidebar :is(.ds-nav-item,.ds-session-item):hover { background: var(--dsr-bg-2); transform: none; }
+body.workflow-v8 .ds-app:has(#view-chat:not(.hidden)) #session-list .ds-session-item.current,
+body.workflow-v8 #ds-sidebar .ds-nav-item.active {
+  background: var(--web-highlight); color: var(--dsr-accent-strong); font-weight: 600;
+}
+
+/* 会话首页只有一处滚动。标题、工作区和时间按列对齐。 */
+body.workflow-v8 .ds-view#view-sessions {
+  max-width: calc(var(--web-width) + 2 * var(--web-edge)); padding-inline: var(--web-edge);
+}
+body.workflow-v8 #view-sessions > .ds-section-label,
+body.workflow-v8 #view-files > .ds-section-label { display: none; }
+body.workflow-v8 #view-sessions .workflow-start { margin-bottom: 18px; }
+body.workflow-v8 #view-sessions .workflow-page-head { padding-bottom: 0; }
+body.workflow-v8 #workflow-connection { box-shadow: none; border-color: var(--web-rule); }
+body.workflow-v8 #view-sessions #mobile-session-list {
+  flex: none; overflow: visible; padding: 0; border-radius: 18px; gap: 0;
+  background: var(--dsr-panel); box-shadow: 0 0 0 1px var(--web-rule);
+}
+body.workflow-v8 #mobile-session-list .ds-session-item {
+  grid-template-columns: minmax(0,1fr) minmax(0,23%) auto; column-gap: 20px;
+  margin: 0; min-height: 62px; padding: 14px 20px; background: transparent; border-radius: 0;
+}
+body.workflow-v8 #mobile-session-list .ds-session-item:first-child { border-start-start-radius: 16px; border-start-end-radius: 16px; }
+body.workflow-v8 #mobile-session-list .ds-session-item:last-child { border-end-start-radius: 16px; border-end-end-radius: 16px; }
+body.workflow-v8 #mobile-session-list .ds-session-item + .ds-session-item { border-top: 1px solid var(--web-rule); }
+body.workflow-v8 #mobile-session-list .ds-session-item:is(:hover,.current) { background: var(--web-highlight); }
+body.workflow-v8 #mobile-session-list .ds-session-title { grid-column: 1; font-size: 15px; }
+body.workflow-v8 #mobile-session-list.workspace-sorted .ds-session-item { grid-template-columns: minmax(0,1fr) auto; }
+body.workflow-v8 #mobile-session-list :is(.ds-session-meta,.ds-session-workspace) { font-size: 13px; }
+@media (max-width: 680px) {
+  body.workflow-v8 #mobile-session-list .ds-session-item { grid-template-columns: minmax(0,1fr) auto; padding: 12px 15px; column-gap: 10px; }
+  body.workflow-v8 #mobile-session-list .ds-session-title { grid-column: 1 / -1; }
+}
+
+/* 顶栏、任务、消息和输入区共用两侧边界，历史记录仍在自己的容器内滚动。 */
+body.workflow-v8 .ds-main .ds-topbar {
+  box-sizing: border-box; min-height: 66px; padding: 9px var(--web-edge); gap: 12px;
+  border-color: var(--web-rule); box-shadow: none;
+}
+body.workflow-v8 #ds-title { font-size: 16px; font-weight: 650; line-height: 1.4; }
+body.workflow-v8 #ds-workspace { font-size: 12px; padding-top: 2px; }
+body.workflow-v8 .ds-top-right { gap: 6px; }
+#btn-quick-session { display: none; }
+@media (max-width: 1023px) {
+  body.workflow-at-start #btn-quick-session {
+    display: inline-flex; white-space: nowrap; background: var(--web-highlight); color: var(--dsr-accent-strong);
+    min-height: 36px; padding-inline: 10px; border: 0; border-radius: 10px;
+  }
+}
+body.workflow-v8 .ds-topbar :is(#btn-mobile-nav,#btn-session-more,#btn-plugin-shortcuts,#btn-subagents,#conn-badge) {
+  min-height: 36px; border: 1px solid transparent; border-radius: 10px; box-shadow: none;
+  background: transparent; white-space: nowrap; font-size: 13px; font-weight: 500;
+}
+body.workflow-v8 .ds-topbar :is(#btn-subagents,#btn-plugin-shortcuts) { padding: 6px 10px; color: var(--dsr-text); }
+body.workflow-v8 .ds-topbar #btn-session-more { width: 36px; font-size: 19px; }
+body.workflow-v8 .ds-topbar #conn-badge { font-size: 12px; }
+body.workflow-v8 #conn-badge::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; margin-right: 6px; vertical-align: 1px; }
+body.workflow-v8 .ds-topbar :is(#btn-mobile-nav,#btn-session-more,#btn-plugin-shortcuts,#btn-subagents,#conn-badge):hover { background: var(--web-highlight); }
+body.workflow-v8 #server-badge { max-width: min(18vw, 260px); }
+body.workflow-v8 #view-chat #session-deck[data-mounted] { margin-inline: var(--web-gutter); }
+body.workflow-v8 #view-chat :is(#history,#history-source) { padding-inline: var(--web-gutter); }
+body.workflow-v8 #history { gap: 16px; }
+/* Avoid a hard edge across illustrated backgrounds at the history scroller. */
+html:not([data-custom-skin]) body.workflow-v8 #view-chat { background-color: color-mix(in srgb,var(--dsr-bg) 62%,transparent); }
+html:not([data-custom-skin]) body.workflow-v8 #view-chat #history { background: transparent; }
+@media (max-height: 540px) {
+  body.workflow-v8 #view-chat { overflow-y: auto; }
+  body.workflow-v8 #view-chat .ds-history-wrap { min-height: 130px; }
+}
+body.workflow-v8 #history .ds-msg { font-size: 15px; line-height: 1.7; }
+body.workflow-v8 #history .ds-msg.user {
+  margin-inline-start: auto; max-width: min(84%, 720px); padding: 10px 16px;
+  border: 0; border-radius: 17px 17px 5px 17px; background: var(--web-highlight); color: var(--dsr-text);
+}
+body.workflow-v8 #history .ds-msg.assistant {
+  max-width: min(100%, 840px); padding: 13px 16px; background: var(--dsr-panel);
+  border: 1px solid var(--web-rule); border-radius: 5px 17px 17px; box-shadow: none;
+}
+body.workflow-v8 #history .ds-msg .role { justify-content: flex-start; font-size: 12px; gap: 5px; }
+body.workflow-v8 #history .ds-msg .role::before { margin: 0; }
+body.workflow-v8 #history .role .chat-copy-button { margin-inline-start: auto; }
+
+body.workflow-v8 #view-chat .ds-composer {
+  box-sizing: border-box; margin: 8px var(--web-gutter) max(14px,env(safe-area-inset-bottom));
+  padding: 10px 12px; gap: 8px; background: var(--dsr-panel); border-radius: 19px;
+  border: 1px solid var(--dsr-line); box-shadow: 0 4px 14px color-mix(in srgb,var(--dsr-shadow) 40%,transparent);
+  transition: border-color .16s, box-shadow .16s;
+}
+body.workflow-v8 #view-chat .ds-composer:focus-within {
+  border-color: var(--dsr-accent-line); box-shadow: 0 0 0 3px var(--dsr-accent-soft);
+}
+body.workflow-v8 #view-chat .ds-composer-input { display: block; min-width: 0; }
+body.workflow-v8 #view-chat #composer {
+  display: block; width: 100%; background: transparent; padding: 7px 6px;
+  font-size: 16px; border: none; border-radius: 0; box-shadow: none; min-height: 44px;
+}
+body.workflow-v8 #view-chat .ds-composer:has(#composer:focus-visible) { border-color: var(--dsr-accent); }
+body.workflow-v8 #view-chat #composer:focus-visible { outline: none; }
+body.workflow-v8 #view-chat #composer::placeholder { color: var(--dsr-muted); }
+body.workflow-v8 .ds-composer-actions { flex-wrap: wrap; align-items: center; gap: 6px; }
+body.workflow-v8 .ds-composer-left { flex: 0 1 auto; gap: 4px; }
+body.workflow-v8 .ds-composer-right { margin-left: auto; gap: 6px; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
+body.workflow-v8 #view-chat .ds-composer-actions :is(.ds-btn,.workflow-steer) {
+  min-height: 36px; height: auto; border-radius: 10px; padding: 7px 11px; margin: 0; font-size: 13px;
+  line-height: 1.45; white-space: nowrap; box-shadow: none;
+}
+body.workflow-v8 #view-chat .ds-composer-actions :is(#btn-cmd,#btn-preset,#btn-model,#btn-chat-file) {
+  background: transparent; color: var(--dsr-muted); border-color: transparent;
+}
+body.workflow-v8 #view-chat .ds-composer-actions :is(#btn-cmd,#btn-preset,#btn-model,#btn-chat-file):hover {
+  color: var(--dsr-accent-strong); background: var(--web-highlight);
+}
+body.workflow-v8 #view-chat .ds-composer-actions #btn-send {
+  width: auto; min-width: 74px; padding-inline: 16px; color: var(--dsr-on-accent);
+  background: var(--dsr-accent); border-color: transparent; font-size: 14px; font-weight: 600;
+}
+body.workflow-v8 #view-chat #btn-send:enabled:hover { filter: brightness(1.08); }
+body.workflow-v8 #view-chat #btn-cancel { background: var(--dsr-error-soft); }
+@media (max-width: 620px) {
+  body.workflow-v8 .ds-app { --web-edge: 12px; }
+  body.workflow-v8 .ds-main .ds-topbar { padding: 7px 8px; gap: 6px; min-height: 60px; flex-wrap: wrap; }
+  body.workflow-v8 .ds-title-block { flex: 1 1 104px; }
+  body.workflow-v8 #ds-title { font-size: 14px; -webkit-line-clamp: 1; }
+  body.workflow-v8 .ds-top-right { gap: 1px; flex-wrap: wrap; margin-left: auto; }
+  body.workflow-v8 .ds-topbar :is(#btn-subagents,#btn-plugin-shortcuts,#conn-badge) { padding-inline: 6px; }
+  body.workflow-v8 #view-chat .ds-composer { padding: 7px; border-radius: 16px; margin-bottom: max(9px,env(safe-area-inset-bottom)); }
+  body.workflow-v8 #view-chat .ds-composer-actions :is(.ds-btn,.workflow-steer) { padding-inline: 7px; }
+  body.workflow-v8 #view-chat .ds-composer-actions #btn-send { min-width: 60px; padding-inline: 11px; }
+  body.workflow-v8 .ds-composer-left, body.workflow-v8 .ds-composer-right { gap: 2px; }
+  body.workflow-v8 .ds-composer-left > div { position: static !important; }
+  /* During a turn keep attachment next to the tools and group Stop / Queue / Steer below. */
+  body.workflow-v8 #view-chat .ds-composer-actions:has(#workflow-steer:not([hidden])) {
+    display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); gap: 4px;
+  }
+  body.workflow-v8 #view-chat .ds-composer-actions:has(#workflow-steer:not([hidden])) .ds-composer-left { grid-column: 1 / 10; }
+  body.workflow-v8 #view-chat .ds-composer-actions:has(#workflow-steer:not([hidden])) .ds-composer-right { display: contents; }
+  body.workflow-v8 #view-chat .ds-composer-right > button { grid-column: span 4; grid-row: 2; justify-content: center; justify-self: stretch; }
+  body.workflow-v8 #view-chat #btn-chat-file { grid-column: 10 / 13; grid-row: 1; }
+  body.workflow-v8 #view-chat .ds-composer-actions:has(#workflow-steer:not([hidden])) #btn-send { padding-inline: 5px; }
+  body.workflow-v8 .ds-composer-actions { position: relative; }
+  html:lang(en) body.workflow-v8 #view-chat .ds-composer-left .ds-btn { padding-inline: 4px; }
+  body.workflow-v8 .ds-composer-left .ds-group-menu { max-width: 100%; box-sizing: border-box; max-height: min(44vh,340px); overflow: auto; }
+}
+
+/* 文件区以实际内容宽度分栏。收件箱未挂载或被关闭时，目录可用整行。 */
+body.workflow-v8 .ds-main .ds-content { min-width: 0; container: web-content / inline-size; }
+body.workflow-v8 #view-files {
+  box-sizing: border-box; width: 100%; max-width: 1260px; padding: var(--web-edge);
+  margin-inline: auto; gap: 14px; container: web-files / inline-size;
+}
+body.workflow-v8 #file-inbox-files { margin: 0; border-color: var(--web-rule); border-radius: 16px; min-width: 0; overflow-wrap: anywhere; }
+body.workflow-v8 #view-files .ds-fs-bar { flex: none; flex-wrap: wrap; margin: 0; }
+body.workflow-v8 #view-files .ds-fs-bar > * { min-height: 36px; border-radius: 10px; }
+body.workflow-v8 #view-files .ds-fs-bar > button { white-space: nowrap; }
+body.workflow-v8 #view-files #fs-root { max-width: min(100%, 220px); }
+body.workflow-v8 #view-files #fs-path {
+  order: -1; flex: 1 0 100%; min-height: 0; font-size: 13px; white-space: normal; overflow-wrap: anywhere;
+}
+body.workflow-v8 #view-files #fs-new-workspace { margin-inline-start: auto; }
+body.workflow-v8 #view-files #fs-list { flex: none; border-radius: 16px; border-color: var(--web-rule); overflow: visible; }
+body.workflow-v8 #fs-list .ds-fs-row { min-height: 44px; padding: 9px 16px; box-sizing: border-box; font-size: 14px; }
+body.workflow-v8 #fs-list .ds-fs-row:hover { background: var(--web-highlight); }
+body.workflow-v8 #fs-list .ds-fs-row:first-child { border-top-left-radius: inherit; border-top-right-radius: inherit; }
+body.workflow-v8 #fs-list .ds-fs-row:last-child { border-bottom-left-radius: inherit; border-bottom-right-radius: inherit; }
+@container web-content (min-width: 830px) {
+  body.workflow-v8 #view-files:not(.hidden):has(#file-inbox-files:not(:empty,.hidden,[hidden])) {
+    display: grid; grid-template-columns: clamp(260px, 25vw, 340px) minmax(0,1fr);
+    grid-template-rows: auto minmax(0,1fr); gap: 16px 24px;
+  }
+  body.workflow-v8 #file-inbox-files { grid-row: 1 / 3; align-self: start; max-height: 100%; box-sizing: border-box; overflow: auto; }
+  body.workflow-v8 #view-files #fs-list { flex: 0 1 auto; min-width: 0; max-height: 100%; align-self: start; box-sizing: border-box; overflow: auto; }
+  body.workflow-v8 #view-files:not(:has(#file-inbox-files:not(:empty,.hidden,[hidden]))) #fs-list { align-self: stretch; }
+}
+@container web-files (max-width: 510px) {
+  #view-files .ds-fs-bar > #fs-root { order: -1; flex: 1 0 100%; max-width: 100%; }
+}
+
+/* 设置、主机和中转，较窄的分栏先回到单列。 */
+body.workflow-v8 #view-settings {
+  padding: 16px var(--web-edge) 32px; container: web-settings / inline-size;
+}
+body.workflow-v8 #view-settings #settings-home,
+body.workflow-v8 #view-settings .workflow-subpage { max-width: var(--web-width); flex: none; }
+body.workflow-v8 #view-settings :is(.workflow-settings-card,.workflow-settings-list) {
+  border: 1px solid var(--web-rule); box-shadow: none; border-radius: 16px;
+}
+body.workflow-v8 #settings-home .workflow-settings-list > button { min-height: 66px; font-size: 14px; }
+body.workflow-v8 #settings-home .workflow-settings-list > button:hover { background: var(--web-highlight); }
+body.workflow-v8 #view-settings :is(.workflow-more-group,.workflow-settings-section) > h2 {
+  margin: 0 0 8px 4px; font-size: 13px; font-weight: 550; line-height: 1.5;
+}
+body.workflow-v8 #view-settings .workflow-subpage-head { padding: 0 0 20px; }
+body.workflow-v8 #view-settings .workflow-back { margin-bottom: 10px; }
+body.workflow-v8 #view-settings .workflow-subpage-identity .workflow-setting-icon::after { content: none; }
+body.workflow-v8 #view-settings .workflow-subpage-body { gap: 20px; }
+body.workflow-v8 #view-settings :is(.ds-setting-name,.ds-setting-desc,.workflow-subpage-intro) { overflow-wrap: anywhere; text-wrap: pretty; }
+body.workflow-v8 #view-settings .ds-setting-desc { font-size: 13px; line-height: 1.6; }
+body.workflow-v8 #view-settings :is(.ds-setting-row,.ds-group-bar,.ds-server-add) > button { flex: none; max-width: 100%; text-wrap: balance; overflow-wrap: anywhere; }
+body.workflow-v8 #view-settings :is(.ds-setting-row,.ds-server-add) input { min-width: 0; }
+body.workflow-v8 #settings-page-general .ds-setting-desc { text-wrap: balance; }
+body.workflow-v8 #settings-page-servers .ds-empty { padding: 14px 0; }
+body.workflow-v8 #settings-page-servers .ds-empty::before { width: 56px; height: 56px; margin-bottom: 6px; }
+body.workflow-v8 #settings-page-servers #relay-settings { margin: 0; border: 0; box-shadow: none; }
+body.workflow-v8 #settings-page-servers .account-tree { container: relay-tree / inline-size; }
+body.workflow-v8 #relay-settings :is(.relay-muted,.tree-offer,.relay-status) { font-size: 13px; line-height: 1.65; text-wrap: pretty; }
+body.workflow-v8 #view-settings .workflow-data-settings { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+body.workflow-v8 #view-settings .workflow-data-settings > :is(h3,p) { grid-column: 1 / -1; }
+body.workflow-v8 #view-settings .workflow-data-settings button { box-sizing: border-box; min-width: 0; margin: 0; text-wrap: balance; overflow-wrap: anywhere; }
+@container web-settings (min-width: 710px) {
+  body.workflow-v8 #view-settings #settings-home:not(.hidden) { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); column-gap: 22px; }
+  #settings-home .workflow-page-head { grid-column: 1 / -1; }
+  body.workflow-v8 #view-settings .workflow-data-settings { grid-template-columns: repeat(3,minmax(0,1fr)); }
+}
+@container web-settings (min-width: 850px) {
+  body.workflow-v8 #view-settings #settings-page-servers { max-width: 1140px; }
+  #settings-page-servers .workflow-subpage-body:has([aria-labelledby="workflow-group-servers-relay"]:not(.hidden,[hidden])) {
+    grid-template-columns: minmax(350px, 0.85fr) minmax(0, 1.15fr);
+    grid-template-rows: auto auto auto 1fr; align-items: start;
+  }
+  #settings-page-servers [aria-labelledby="workflow-group-servers-relay"] { grid-column: 2; grid-row: 1 / 5; }
+  #settings-page-general .workflow-subpage-body { grid-template-columns: minmax(0,1.12fr) minmax(0,1fr); grid-template-rows: auto 1fr; }
+  #settings-page-general [aria-labelledby="workflow-group-general-input"] { grid-row: 1 / 3; }
+}
+
+/* 自动化列表和空状态沿用同一阅读宽度。 */
+body.workflow-v8 #view-schedule .host-schedule { box-sizing: border-box; width: 100%; max-width: var(--web-width); padding: 12px 0; }
+body.workflow-v8 #view-schedule .host-schedule > .host-state-actions:first-child { gap: 8px; }
+body.workflow-v8 #view-schedule h1 { margin: 0 auto 0 0; font-size: 24px; line-height: 1.4; }
+body.workflow-v8 #view-schedule .host-schedule > p { line-height: 1.7; color: var(--dsr-muted); text-wrap: pretty; }
+body.workflow-v8 #view-schedule .host-state-actions button { min-height: 38px; border-radius: 10px; padding-inline: 14px; }
+body.workflow-v8 #view-schedule .host-state-card { background: var(--dsr-panel); padding: 16px; border-radius: 16px; border-color: var(--web-rule); }
+@media (max-width: 480px) {
+  body.workflow-v8 #view-schedule h1 { flex-basis: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  body.workflow-v8 #ds-sidebar :is(.ds-session-item,.ds-nav-item),
+  body.workflow-v8 #view-chat .ds-composer { transition: none; }
+}

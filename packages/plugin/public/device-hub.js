@@ -1,5 +1,5 @@
 // One host can have several routes. A cached preview never changes the
-// active credential, and never opens a conversation before a fresh list.
+// active credential, and never opens a live conversation before a fresh list.
 ;(function(root){
   'use strict'
   const text=(zh,en)=>root.I18N?.lang==='en'?en:zh
@@ -130,6 +130,7 @@
     check:'M5 12l5 5L20 7',
     sync:'M3 11a9 9 0 0 1 15-5l2 2m0-5v5h-5M21 13a9 9 0 0 1-15 5l-2-2m0 5v-5h5',
     network:'M2 8q10-9 20 0M5 12q7-6 14 0M8 16q4-3 8 0M12 20h.01',
+    edit:'m16 4 4 4M4 20l4-1L21 6a2.8 2.8 0 0 0-4-4L4 15z',
     cloud:'M7 18a5 5 0 1 1 0-10 6 6 0 0 1 11 2 4 4 0 0 1 0 8z',
   }
   function glyph(icon,cls='hub-symbol'){
@@ -165,12 +166,14 @@
     if(h&&!overview&&visible('view-home'))positions.set(h.key,{top:window.scrollY,filter:app.state.workspaceFilter})
   }
   function clear(){
+    reader?.close()
     snapshots.clear()
     positions.clear()
   }
   function forget(entry){
     if(!app)return
     const host=list().find(h=>h.entries.includes(entry))
+    if(host&&reader?.key===host.key)reader.close()
     if(!host||host.entries.length>1)return
     snapshots.delete(host.key)
     positions.delete(host.key)
@@ -204,25 +207,161 @@
       if(!overview&&visible('view-home')&&active()?.key===h.key)window.scrollTo(0,position?.top||0)
     })
   }
-  async function select(host,id){
+  // Deliberately keep cache reading outside state.current, the live history
+  // renderer and the composer. Even a cached Markdown image, tool or pending
+  // approval must not fetch or dispatch an action on the connected computer.
+  function cachedMessages(events){
+    const messages=[]
+    for(const entry of events){
+      const event=entry?.event,user=event?.type==='user/message'
+      if(user ? !app.human(event) : event?.type!=='assistant/message')continue
+      const data=event.data||{},blocks=data.message?.content??data.content??data.text
+      const lines=[]
+      for(const block of Array.isArray(blocks)?blocks:[blocks]){
+        if(typeof block==='string')lines.push(block)
+        else if(block?.type==='text'&&typeof block.text==='string')lines.push(block.text)
+        else if(block?.type==='image'||block?.type==='file')lines.push(text('［附件，联网后查看］','[Attachment available online]'))
+      }
+      const body=lines.join('\n').trim()
+      if(body)messages.push({user,body})
+    }
+    return messages
+  }
+  let reader
+  function cacheReader(host,turn){
+    const dialog=el('dialog','hub-reader')
+    const head=el('header','hub-reader-head'), title=el('strong','',host.name)
+    const panel=el('div','hub-reader-body'), label=el('small','',text('正在连接…','Connecting…'))
+    const back=button('',()=>backOffline())
+    back.setAttribute('aria-label',text('返回','Back'))
+    back.append(glyph('next'))
+    const retry=button(text('重新连接','Reconnect'),()=>select(host,selected,true))
+    retry.hidden=true
+    const names=el('div','hub-reader-title')
+    names.append(title,label)
+    head.append(back,names,retry)
+    panel.tabIndex=0
+    dialog.setAttribute('aria-label',host.name+' · '+text('本机缓存','Local cache'))
+    dialog.append(head,panel)
+    let rows=[],selected,request=0,scroll=0
+    function valid(){
+      return dialog.open&&scene===turn&&list().some(h=>h.key===host.key)
+    }
+    function close(){
+      if(reader?.dialog===dialog)reader=null
+      dialog.close()
+      dialog.remove()
+    }
+    function hint(message){panel.replaceChildren(el('p','hub-empty',message))}
+    function renderList(){
+      selected=null
+      ++request
+      title.textContent=host.name
+      label.textContent=text('离线只读','Offline · Read only')
+      if(!rows.length){
+        hint(text('这台电脑暂无对话缓存。连接后打开会话，才能在这里离线查看。','No cached conversations for this computer. Open a conversation while connected to save it here.'))
+        panel.append(button(text('检查连接方式','Check connections'),()=>{
+          close()
+          if(!hostDetail(host,text('电脑暂时不可用','Computer unavailable')))app.advanced()
+        }))
+        return
+      }
+      const card=el('div','hub-card')
+      for(const item of rows){
+        const time=new Date(item.updatedAt).toLocaleString()
+        card.append(row('recent',item.title||text('未命名会话','Untitled'),time,()=>read(item.id)))
+      }
+      panel.replaceChildren(el('p','hub-note',text('仅显示本机保存的会话，内容可能不完整。','Only conversations saved on this device are shown. History may be incomplete.')),card)
+      panel.scrollTop=scroll
+    }
+    async function read(id){
+      scroll=panel.scrollTop
+      selected=id
+      const gen=++request,item=rows.find(r=>r.id===id)
+      title.textContent=item?.title||text('对话记录','Conversation')
+      label.textContent=host.name+' · '+text('离线只读','Offline · Read only')
+      hint(text('正在读取…','Loading…'))
+      let cached
+      try{if(item)cached=await root.DshHistory.cacheLoad(item.scope,id)}catch{}
+      if(!valid()||request!==gen)return
+      const current=list().find(h=>h.key===host.key)
+      const messages=item&&cached?.scope===item.scope&&cached.id===id&&
+        (cached.hostKey==null||cached.hostKey===host.key)&&app.historyScopes(current).has(item.scope)&&
+        Array.isArray(cached.events)?cachedMessages(cached.events):[]
+      if(!messages.length){
+        hint(text('此会话没有可阅读的缓存。返回列表查看其他会话，或重新连接。','No cached messages for this conversation. Go back to the list or reconnect.'))
+        return
+      }
+      const fragment=document.createDocumentFragment()
+      fragment.append(el('p','hub-note',text('本机缓存 · ','Saved on this device · ')+new Date(cached.updatedAt).toLocaleString()))
+      for(const {user,body} of messages){
+        const article=el('article',user?'hub-reader-user':'hub-reader-answer')
+        article.append(el('small','',user?text('我','You'):'DSH'),el('div','',body))
+        fragment.append(article)
+      }
+      panel.replaceChildren(fragment)
+      panel.scrollTop=panel.scrollHeight
+    }
+    async function offline(id){
+      dialog.classList.remove('hub-connecting')
+      retry.hidden=false
+      label.textContent=text('离线只读','Offline · Read only')
+      hint(text('正在读取本机缓存…','Reading local cache…'))
+      try{rows=await root.DshHistory.cacheCatalog(app.historyScopes(host),host.key)}catch{}
+      if(!valid())return
+      if(id)await read(id)
+      else renderList()
+    }
+    dialog.oncancel=e=>{e.preventDefault();backOffline()}
+    dialog.onclose=()=>{if(reader?.dialog===dialog)close()}
+    hint(text('正在检查这台电脑的连接…','Checking connection to this computer…'))
+    dialog.classList.add('hub-connecting')
+    document.body.append(dialog)
+    dialog.showModal()
+    reader={dialog,key:host.key,valid,close,offline,back:()=>selected?renderList():close()}
+    return reader
+  }
+  function backOffline(){
+    if(!reader?.dialog.open)return false
+    reader.back()
+    return true
+  }
+  function openCachedRow(id){
+    if(!app||!app.disconnected())return false
+    const host=active()
+    if(!host)return false
+    reader?.close()
+    void cacheReader(host,++scene).offline(id)
+    return true
+  }
+  async function select(host,id,retry=false){
+    reader?.close()
     const turn=++scene
     host=list().find(h=>h.key===host.key)
     if(!host)return
     const current=active()
     if(current?.key!==host.key)remember()
-    if(current?.key!==host.key&&!await app.select(host,()=>scene===turn)){
-      if(scene===turn){
+    if(current?.key!==host.key||retry||app.disconnected()){
+      const preview=cacheReader(host,turn)
+      let offline=false
+      let ok
+      try{ok=await app.select(host,preview.valid,()=>{offline=true})}
+      catch(error){preview.close();throw error}
+      if(!preview.valid()){preview.close();return}
+      if(!ok&&offline)return preview.offline(id)
+      preview.close()
+      if(!ok){
         const message=text('电脑暂时不可用，已保留原连接。','Computer unavailable. Your connection is unchanged.')
         if(!hostDetail(host,message))app.warn(message)
+        return
       }
-      return
     }
     if(scene!==turn||active()?.key!==host.key)return
     overview=false
     app.show('view-home')
     if(current?.key!==host.key||positions.has(host.key))restore(host)
     if(!id){
-      if(current?.key!==host.key)void app.refresh()
+      if(current?.key!==host.key||retry)void app.refresh()
       return
     }
     const ok=await app.reload()
@@ -288,7 +427,12 @@
         placeholder.hidden=placeholder.disabled=true
         menu.add(placeholder)
         choices.forEach(({h,title},i)=>menu.add(new Option(title,String(i),false,!overview&&h.active)))
-        menu.onchange=()=>{if(menu.value)void select(choices[Number(menu.value)].h);strip.dataset.render=''}
+        menu.onchange=()=>{
+          const target=menu.value&&choices[Number(menu.value)]?.h
+          // Selecting a cached computer must not relabel the live home behind it.
+          menu.value=overview?'':String(choices.findIndex(item=>item.h.active))
+          if(target)void select(target)
+        }
         strip.append(menu)
       }else for(const {h,n} of choices){
         const item=tab(h.name,!overview&&h.active,()=>select(h),n)
@@ -347,9 +491,12 @@
             if(ctx.valid()&&syncing===task)installTree(next)
           })
         }
-      }catch{
+      }catch(error){
         if(ctx.valid()&&syncing===task){
-          notice=text('设备同步未完成，请稍后重试。','Device sync failed. Try again.')
+          notice=input.action==='rename'?
+            (error.message==='INVALID_NAME'?text('请检查名称，最多 26 个字符。','Check the name. Use up to 26 characters.'):
+              text('未能确认改名，请同步后重试。','Could not confirm the rename. Sync and try again.')):
+            text('设备同步未完成，请稍后重试。','Device sync failed. Try again.')
           refresh()
         }
       }finally{if(syncing===task)syncing=null}
@@ -440,8 +587,55 @@
     page.append(actions,el('p','hub-plan-tip',text('已有设备树时，先扫其中一台电脑。新设备树默认只保存在本地，已有权限不变。','If you already have a device tree, scan one of its computers first. New trees stay local. Existing roles are preserved.')))
     if(computers.length>1)page.append(el('p','hub-plan-tip',text('其余电脑可从「设备 → 添加电脑」加入。','Add the others under Devices → Add computer.')))
   }
+  function renameEntry(data,target,entry){
+    const current=active()?.key
+    const valid=()=>current&&current===active()?.key&&current===treeKey&&
+      tree?.canRename&&tree.account===data.account&&tree.device===data.device
+    if(!valid())return
+    const dialog=el('dialog','tree-dialog hub-rename'),form=el('form')
+    const title=target==='host'?text('修改主机名称','Rename computer'):
+      target==='device'?text('修改控制设备名称','Rename controller'):text('修改设备树名称','Rename device tree')
+    dialog.setAttribute('aria-label',title)
+    const label=el('label','',title),input=el('input')
+    input.type='text';input.autocomplete='off';input.spellcheck=false
+    input.value=entry.name||''
+    input.setAttribute('aria-describedby','hub-rename-hint')
+    label.append(input)
+    const hint=el('small','',target==='host'?
+      text('建议不超过 4 个字，不影响系统名称。','Use a short name for the home tabs. Your system name stays the same.'):
+      text('已授权的设备将在同步后看到新名称。','Authorized devices will see the new name after syncing.'))
+    hint.id='hub-rename-hint'
+    const status=el('p','hub-name-error')
+    status.setAttribute('role','status')
+    const actions=el('div','relay-actions')
+    const save=el('button','mini-btn relay-primary',text('保存','Save'))
+    save.type='submit'
+    actions.append(button(text('取消','Cancel'),()=>dialog.close()),save)
+    const update=()=>{
+      const name=input.value.trim()
+      const invalid=name.length>26||/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(name)
+      status.textContent=invalid?text('请使用 1 至 26 个有效字符。','Use 1 to 26 valid characters.'):''
+      save.disabled=!name||invalid||(name===entry.name&&!entry.autoName)
+    }
+    input.addEventListener('input',update)
+    form.addEventListener('submit',event=>{
+      event.preventDefault()
+      update()
+      if(save.disabled)return
+      if(!valid()){
+        status.textContent=text('设备或权限已更改，请返回后重试。','Access changed. Go back and try again.')
+        return
+      }
+      dialog.close()
+      void sync({action:'rename',target,id:entry.id,name:input.value.trim(),account:data.account})
+    })
+    dialog.addEventListener('close',()=>dialog.remove(),{once:true})
+    form.append(label,hint,status,actions);dialog.append(form)
+    document.body.append(dialog)
+    update();dialog.showModal();input.focus();input.select()
+  }
   function hostDetail(host,error){
-    if(!root.DshWorkflow?.detail||!document.body.classList.contains('phone-portrait'))return false
+    if(!root.DshWorkflow?.detail||!(document.body.classList.contains('phone-portrait')||document.body.classList.contains('pad')))return false
     const content=el('div','phone-host-detail')
     const dialog=root.DshWorkflow.detail(host.name,content)
     if(!dialog)return false
@@ -464,6 +658,10 @@
         host.active&&s.url===app.state.server?text('当前','Current'):''))
     }
     const manage=section(content,text('管理','Manage'))
+    const data=treeKey===active()?.key?tree:null
+    const entry=data?.canRename&&data.hosts.find(x=>x.id===host.id)
+    if(entry)manage.append(row('edit',text('修改主机名称','Rename computer'),
+      text('建议不超过 4 个字','Keep it short for the home tabs'),go(()=>renameEntry(data,'host',entry))))
     manage.append(row('sync',text('管理地址与自动选路','Manage addresses and automatic selection'),'',go(app.advanced)),
       row('cloud',text('云中转','Cloud relay'),'',go(()=>app.settings('cloud-relay'))))
     content.append(button(error?text('重新连接','Try again'):text('查看会话','View conversations'),go(()=>select(host)),'hub-primary'))
@@ -498,7 +696,7 @@
     if(data?.pending){
       const p=data.pending
       devices.append(row('phone',p.name,text('请求加入 · 核对标识 ','Request · Check ID ')+p.device.slice(-6).toUpperCase(),()=>{
-        if(confirm(text('同意加入并设为','Allow as ')+names[p.role]+'?'))sync({action:'decidePair',id:p.id,device:p.device,role:p.role})
+        if(confirm(text('同意加入并设为','Allow as ')+names[p.role]+'?'))sync({action:'decidePair',id:p.id,device:p.device,role:p.role,defaultRole:p.role})
       },text('审批','Review')))
     }
     const expanded=new Set(Array.from(parent.querySelectorAll('details[open][data-control]'),item=>item.dataset.control))
@@ -527,6 +725,24 @@
       text('正在读取权限…','Checking access…'):text('用电脑的个人配对码加入','Scan your computer’s personal QR code')),app.add))
     if(data&&notice)fragment.append(el('p','hub-note',notice))
     const services=section(fragment,text('服务与管理','Services and settings'))
+    if(data?.canRename){
+      const edit=el('details','hub-access hub-naming'),summary=el('summary')
+      summary.append(row('edit',data.name||text('我的设备树','My device tree'),
+        text('修改设备树、电脑和控制设备名称','Rename the tree, computers and controllers')))
+      edit.append(summary)
+      const add=(target,entry,icon,title,subtitle)=>{
+        const item=row(icon,title,subtitle,()=>renameEntry(data,target,entry))
+        item.dataset.rename=target
+        edit.append(item)
+      }
+      add('tree',{id:data.account,name:data.name},'edit',text('设备树名称','Device tree name'),data.name||text('未命名','Not named'))
+      for(const host of data.hosts)add('host',host,'pc',all.find(h=>h.id===host.id)?.name||host.name,
+        text('电脑','Computer')+' · '+host.id.slice(-6))
+      for(const d of data.devices)add('device',d,'phone',d.name,
+        (d.id===data.device?text('本机','This device'):names[d.role]||names.personal)+' · '+d.id.slice(-6))
+      edit.open=!!parent.querySelector('.hub-naming')?.open
+      services.append(edit)
+    }else if(data?.name)services.append(row('network',data.name,text('设备树','Device tree')))
     const routes=el('details','hub-access hub-routes'),head=el('summary')
     head.append(row('network',text('连接方式','Connections'),current?current.name+' · '+routeSummary(current,app.state):text('管理地址与自动选路','Manage addresses and automatic selection')))
     routes.append(head)
@@ -551,13 +767,15 @@
       fragment.append(entry)
     }
     // Keep the expanded device stable while a periodic refresh completes.
-    const key=JSON.stringify([fragment.textContent,current?.key,data?.device,data?.pending?.id,data?.devices.map(d=>d.id),all.map(h=>h.key)])
+    const key=JSON.stringify([fragment.textContent,current?.key,data?.device,data?.pending?.id,data?.devices.map(d=>d.id),
+      data?.account,data?.hosts.map(h=>[h.id,h.name,h.autoName]),all.map(h=>h.key)])
     if(parent.dataset.render!==key){parent.dataset.render=key;parent.replaceChildren(fragment)}
   }
   function refresh(){
     if(!app)return
     const all=list()
     const keys=new Set(all.map(h=>h.key))
+    if(reader&&!keys.has(reader.key))reader.close()
     for(const key of snapshots.keys())if(!keys.has(key)){snapshots.delete(key);positions.delete(key)}
     if(treeKey&&!keys.has(treeKey)){tree=treeKey=null}
     if(visible('view-home')||root.DshTablet?.listVisible?.())drawSwitch(all)
@@ -565,6 +783,7 @@
   }
   function view(id){
     if(!app)return
+    reader?.close()
     if(planning&&(id!=='view-devices'||!$('tree-upgrade').hidden))leavePlan()
     if(id!=='view-home')++scene
     refresh()
@@ -701,6 +920,6 @@
     if(target&&target.key===active()?.key)app.state.workspaceFilter=target.filter
   }
   root.DshDeviceHub={hosts,hostNumbers,compactSwitch,summary,routeSummary,upgradePlan,pairMode,planning:()=>!!planning,
-    select,clear,forget,mount,view,opened,capture,refresh,sessions,scan,installTree,paired,workspacesReady,
+    select,openCachedRow,backOffline,clear,forget,mount,view,opened,capture,refresh,sessions,scan,installTree,paired,workspacesReady,
     filterChanged:()=>{restoreFilter=null},pairing:()=>!!pairing}
 })(typeof window==='undefined'?globalThis:window)

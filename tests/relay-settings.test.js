@@ -34,6 +34,73 @@ function harness(fetch, options = {}) {
 const response = (body,status=200)=>({ok:status>=200&&status<300,status,json:async()=>body})
 const initial={supported:true,configured:false,enabled:false,phase:'disabled',canManage:true}
 
+test('host switches keep the roster separate from plans, cancel safely and use the selected plan without checkout',async()=>{
+  const hosts=['客厅','工作室','笔记本','主机4'].map((name,i)=>({name,id:String(i+1).repeat(32),urls:[]}))
+  const group={id:'a'.repeat(16),active:true,renewable:1,expiresAt:Date.now()+86400000,
+    seats:hosts.slice(0,3).map((h,i)=>({id:String(i+1).repeat(16),host:h.id}))}
+  const groups=[group], calls=[], container=new Element('main')
+  const nodes=n=>[n,...n.children.flatMap(nodes)]
+  const switches=()=>nodes(container).filter(n=>n.role==='switch')
+  let dialog
+  const document={hidden:false,body:{append:d=>{dialog=d}},createElement(tag){
+    const node=new Element(tag)
+    if(tag==='dialog'){
+      node.showModal=()=>{}
+      node.close=()=>{node.onclose();dialog=null}
+    }
+    return node
+  }}
+  const fetch=async(url,opts)=>{
+    const req=JSON.parse(opts.body)
+    calls.push(req)
+    if(req.action==='removeRelayHost')group.seats=group.seats.filter(m=>m.id!==req.seat)
+    if(req.action==='addRelayHost')groups.find(g=>g.id===req.service).seats.push({host:req.id,id:'4'.repeat(16)})
+    return response({configured:true,account:'demo',host:hosts[0].id,hosts,devices:[],
+      billing:{manual:true,known:true,services:structuredClone(groups),hosts:[]}})
+  }
+  const window={}
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../public/account-tree.js'),'utf8'),
+    {window,document,fetch,TextEncoder,TextDecoder,URL,AbortController,setTimeout,clearTimeout})
+  const screen=window.DshAccountTree.mount(container,{local:true,connection:()=>({valid:()=>true,url:path=>path})})
+  const choose=label=>nodes(dialog).find(n=>n.tag==='button'&&n.textContent.startsWith(label)).onclick()
+  screen.tick(true);await next()
+  assert.equal(nodes(container).filter(n=>n.className==='tree-host').length,4)
+  assert.ok(!nodes(nodes(container).find(n=>n.className==='tree-service')).some(n=>n.role==='switch'))
+  assert.deepEqual(switches().map(b=>b['aria-checked']),['true','true','true','false'])
+  assert.equal(switches()[3].disabled,true)
+  switches()[0].onclick();choose('取消')
+  assert.deepEqual(calls,[{action:'sync'}])
+  assert.equal(switches()[0]['aria-checked'],'true')
+  groups.push({...group,id:'b'.repeat(16),seats:[]})
+  switches()[0].onclick();choose('释放名额');await next()
+  assert.deepEqual(calls[1],{action:'removeRelayHost',service:group.id,seat:'1'.repeat(16)})
+  assert.equal(switches()[3].disabled,false)
+  assert.ok(!nodes(container).some(n=>n.className==='tree-purchase'))
+  const headings=()=>nodes(container).filter(n=>n.tag==='button'&&n.className==='tree-service-heading')
+  const marked=()=>nodes(container).filter(n=>n.className==='tree-host'&&n['data-highlighted']==='true')
+  assert.equal(headings().length,2)
+  const revealed=[]
+  for(const row of nodes(container).filter(n=>n.className==='tree-host'))row.scrollIntoView=()=>revealed.push(row)
+  headings()[0].onclick()
+  assert.deepEqual(revealed,[marked()[0]])
+  assert.equal(headings()[0]['aria-pressed'],'true')
+  assert.equal(marked().length,2)
+  headings()[1].onclick()
+  assert.equal(marked().length,0)
+  assert.equal(revealed.length,1)
+  assert.equal(switches().length,4)
+  assert.equal(calls.length,2)
+  switches()[3].onclick();choose('使用资格 2');await next()
+  assert.equal(marked().length,1)
+  assert.equal(headings()[1]['aria-pressed'],'true')
+  headings()[1].onclick()
+  assert.equal(marked().length,0)
+  assert.deepEqual(calls[2],{action:'addRelayHost',service:groups[1].id,id:hosts[3].id})
+  assert.deepEqual(switches().map(b=>b['aria-checked']),['false','true','true','true'])
+  assert.equal(calls.length,3)
+  screen.destroy()
+})
+
 function reminderFixture(snapshot, options = {}) {
   const home = new Element('div'), saved = options.saved || new Map(), opened = []
   const storage = {getItem:key=>saved.get(key), setItem:(key,value)=>saved.set(key,value)}
@@ -326,7 +393,7 @@ test('App requests only a billing session for a bound gateway, never on mount, a
    return response({...initial,configured:true,enabled:true,phase:'online'})
  },{service:true,bridge})
  await next();await next()
- const button=()=>h.nodes().find(n=>!n.hidden&&n.textContent==='通过主机续费或加购')
+ const button=()=>h.nodes().find(n=>!n.hidden&&n.textContent==='通过主机续费')
  assert.equal(posts.length,0)
  button().events.click();await next()
  assert.deepEqual(posts,[{action:'host-billing'}])
@@ -399,17 +466,17 @@ test('App hub distinguishes verified host binding from this device’s applicati
  bridge.openCloudRelayRenewal=()=>opened.push('renew')
  bridge.openCloudRelayAddPacks=()=>opened.push('packs')
  addPacks=true;h.tick()
- for(const label of ['续费','加购本期流量'])find(label).events.click({preventDefault(){}})
- assert.deepEqual(opened.slice(-2),['renew','packs'])
+ for(const label of ['续费'])find(label).events.click({preventDefault(){}})
+ assert.deepEqual(opened.slice(-1),['renew'])
  bridge.cloudRelayReminder=()=>JSON.stringify({renewalPending:true,addonPending:true})
  h.tick()
- assert.ok(has('查看续费订单')&&has('查看加购订单'))
+ assert.ok(has('查看续费订单')&&!has('查看加购订单'))
  delete bridge.cloudRelayReminder
  addPacks=false
  registration='approved';h.tick()
  assert.ok(has('查看云中转资格'))
  addPacks=true;h.tick()
- assert.ok(has('购买流量包'))
+ assert.ok(!has('购买流量包'))
  registration='unavailable';h.tick()
  assert.ok(has('查询已有申请'))
  assert.ok(!h.nodes().some(node=>node.textContent.includes('服务有效期至')))
@@ -420,7 +487,7 @@ test('App hub distinguishes verified host binding from this device’s applicati
 
 test('App hub does not label a refused status lookup or a quota cap as unbound',async()=>{
  const bridge={cloudRelayRegistration:()=> 'none',refreshCloudRelayRegistration(){}}
- for(const [status,body,label] of [[401,{error:'unauthorized'},'状态读取失败'],[429,{daily:{period:'month',unavailable:true}},'本月流量已用完']]){
+ for(const [status,body,label] of [[401,{error:'unauthorized'},'状态读取失败'],[429,{daily:{period:'month',unavailable:true}},'旧版中转暂不可用']]){
   const h=harness(async()=>response(body,status),{service:true,bridge})
   await next();await next()
   const labels=h.nodes().map(node=>node.textContent)
@@ -465,13 +532,14 @@ test('relay settings clears secrets, never retries a POST, and ignores stale act
   assert.equal(calls.filter(call=>call.options.method==='POST').length,1)
   h.component.destroy()
 })
-test('relay settings shows server-enforced daily quota and requires an explicit admin token only for management',async()=>{
+test('relay settings shows recorded usage without a quota bar and requires an explicit admin token only for management',async()=>{
   const calls=[]
   const h=harness(async(url,options)=>{calls.push({url,options});return response({...initial,canManage:false,configured:true,enabled:true,phase:'quota-exceeded',publicUrl:'https://alpha.test',fingerprint:'abcdef0123456789',daily:{limitBytes:5e9,usedBytes:5e9,remainingBytes:0,exhausted:true}})})
   await next();await next()
-  assert.ok(h.nodes().some(node=>String(node.textContent).includes('5.00 / 5.00 GB')))
-  assert.ok(h.nodes().some(node=>node.textContent==='今日流量已用完'))
-  const admin=h.nodes().find(node=>node.name==='relay-admin'),toggle=h.nodes().find(node=>node.tag==='button'&&node.textContent==='停用中转')
+  assert.ok(h.nodes().some(node=>String(node.textContent).includes('5.00 GB')))
+  assert.ok(h.nodes().some(node=>node.textContent==='旧版中转暂不可用'))
+  assert.ok(!h.nodes().some(node=>node.tag==='progress'||String(node.textContent).includes('/ 5.00 GB')))
+  const admin=h.nodes().find(node=>node.name==='relay-admin'),toggle=h.nodes().find(node=>node.tag==='button'&&node.textContent==='暂停本机中转')
   admin.value='one-operation-mock-admin';toggle.events.click()
   assert.equal(admin.value,'')
   await next()
@@ -510,17 +578,17 @@ test('failed relay reads back off; successful state is preserved during a later 
 test('relay settings distinguishes service-month quota from the legacy daily allowance',async()=>{
   const h=harness(async()=>response({...initial,configured:true,phase:'quota-exceeded',daily:{period:'month',usedBytes:5e9,limitBytes:5e9,remainingBytes:0,exhausted:true}}))
   await next();await next()
-  assert.ok(h.nodes().some(node=>node.textContent==='本月流量已用完'))
-  assert.ok(h.nodes().some(node=>node.textContent.includes('本月已用 5.00 / 5.00 GB')))
+  assert.ok(h.nodes().some(node=>node.textContent==='旧版中转暂不可用'))
+  assert.ok(h.nodes().some(node=>node.textContent.includes('本期流量  5.00 GB')))
   assert.ok(!h.nodes().some(node=>node.textContent.includes('零点')||node.textContent.includes('每天 00:00')))
   h.component.destroy()
 })
 
-test('basic plan restrictions are visible before the first cloud usage update',async()=>{
+test('no obsolete quota is shown before the first cloud usage update',async()=>{
   const h=harness(async()=>response({...initial,configured:true,phase:'connecting',quotaPeriod:'month',monthlyLimitBytes:5e9,fileTransfer:false,quotaPending:true}))
   await next();await next()
-  assert.ok(h.nodes().some(node=>!node.hidden&&node.textContent.includes('一个服务月 5 GB')&&node.textContent.includes('对话附件每个最多 5 MB')&&node.textContent.includes('文件页上传和下载每个最多 10 MB')))
-  assert.ok(h.nodes().some(node=>node.textContent.includes('等待云端确认')))
+  assert.ok(!h.nodes().some(node=>/基础流量|5 GB|流量包/.test(node.textContent)))
+  assert.ok(h.nodes().some(node=>node.textContent.includes('等待流量统计更新')))
   h.component.destroy()
 })
 
