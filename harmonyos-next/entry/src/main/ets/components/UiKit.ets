@@ -1,3 +1,4 @@
+import { UI_LANGUAGE, uiLabel } from '../services/UiLabels';
 import { PALETTE_KEY, PANEL_BLUR_RADIUS, palette } from '../services/Appearance';
 
 // 与 Web 端一一对应的基础件（docs/harmonyos-ui-parity.md 第 2 节）。
@@ -39,6 +40,8 @@ export class SkinSelectStyle implements AttributeModifier<SelectAttribute> {
 // docs/harmonyos-ui-parity.md §4.5）；左右 padding 留在内层，保证整枚 chip 都是点击区。
 @Component
 export struct UiChip {
+  @Prop literal: boolean = false;
+  @StorageProp(UI_LANGUAGE) private uiLanguage: string = 'zh';
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop label: string = '';
   @Prop viewId: string = '';
@@ -48,7 +51,7 @@ export struct UiChip {
 
   build() {
     Column() {
-      Button(this.label)
+      Button(this.literal ? this.label : uiLabel(this.label, this.uiLanguage))
         .type(ButtonType.Normal)
         .height('100%')
         .padding({ left: 12, right: 12 })
@@ -72,6 +75,7 @@ export struct UiChip {
 // .btn.primary：高 44、圆角 12、15sp 600、accent 底 + onAccent 字。
 @Component
 export struct UiPrimaryButton {
+  @StorageProp(UI_LANGUAGE) private uiLanguage: string = 'zh';
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop label: string = '';
   @Prop viewId: string = '';
@@ -79,7 +83,7 @@ export struct UiPrimaryButton {
   onTap: () => void = () => {};
 
   build() {
-    Button(this.label)
+    Button(uiLabel(this.label, this.uiLanguage))
       .type(ButtonType.Normal)
       .height(44)
       .padding({ left: 14, right: 14 })
@@ -99,6 +103,7 @@ export struct UiPrimaryButton {
 // 描边、底色、圆角与裁切同样放在外层容器，内层 Button 透明无边框（同上，避免圆角处断框）。
 @Component
 export struct UiIconButton {
+  @Prop iconImage: string = '';
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop symbol: string = '';
   @Prop label: string = '';
@@ -109,7 +114,10 @@ export struct UiIconButton {
   build() {
     Column() {
       Button() {
-        if (this.symbol !== '') {
+        if (this.iconImage) {
+          Image(this.iconImage)
+            .width(20).height(20).objectFit(ImageFit.Contain).draggable(false)
+        } else if (this.symbol !== '') {
           SymbolGlyph($r('sys.symbol.' + this.symbol))
             .fontSize(18)
             .fontColor([palette(this.paletteId).accentText])
@@ -167,12 +175,13 @@ export struct UiCard {
 // .section-head：13sp、700、muted、letterSpacing 1、margin 14 2 8。
 @Component
 export struct UiSectionHead {
+  @StorageProp(UI_LANGUAGE) private uiLanguage: string = 'zh';
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop title: string = '';
   @Prop viewId: string = '';
 
   build() {
-    Text(this.title)
+    Text(uiLabel(this.title, this.uiLanguage))
       .fontSize(13)
       .fontWeight(700)
       .fontColor(palette(this.paletteId).muted)
@@ -228,6 +237,7 @@ export struct UiStatCard {
 // .mobile-page-head：标题 24/700 单行 + 右侧操作（actions）+ 可选副标题（默认 12 muted，可按页覆盖）。
 @Component
 export struct UiPageHead {
+  @StorageProp(UI_LANGUAGE) private uiLanguage: string = 'zh';
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop title: string = '';
   @Prop subtitle: string = '';
@@ -243,7 +253,7 @@ export struct UiPageHead {
   build() {
     Column({ space: 4 }) {
       Row({ space: 8 }) {
-        Text(this.title)
+        Text(uiLabel(this.title, this.uiLanguage))
           .fontSize(24)
           .fontWeight(700)
           .fontColor(palette(this.paletteId).ink)
@@ -255,7 +265,7 @@ export struct UiPageHead {
       .width('100%')
       .alignItems(VerticalAlign.Center)
       if (this.subtitle !== '') {
-        Text(this.subtitle)
+        Text(uiLabel(this.subtitle, this.uiLanguage))
           .fontSize(this.subtitleSize)
           .fontColor(palette(this.paletteId).muted)
           .maxLines(2)
@@ -272,6 +282,7 @@ export struct UiPageHead {
 // 底色/描边/胶囊圆角/裁切放外层，内层 Button 透明无边框（同 UiChip，避免圆角处断框）。
 @Component
 export struct UiPill {
+  @StorageProp(UI_LANGUAGE) private uiLanguage: string = 'zh';
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop status: string = 'unknown';
   @Prop label: string = '';
@@ -305,7 +316,7 @@ export struct UiPill {
             .height(7)
             .borderRadius(4)
             .backgroundColor(this.tone())
-          Text(this.label)
+          Text(uiLabel(this.label, this.uiLanguage))
             .fontSize(12.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.tone())
@@ -330,12 +341,14 @@ export struct UiPill {
 // 分组标题（Android 新版「分组 + 行」的组名）：13sp/500 muted，在容器上方留 6。
 @Component
 export struct UiGroupHead {
+  @Prop literal: boolean = false;
+  @StorageProp(UI_LANGUAGE) private uiLanguage: string = 'zh';
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop title: string = '';
   @Prop viewId: string = '';
 
   build() {
-    Text(this.title)
+    Text(this.literal ? this.title : uiLabel(this.title, this.uiLanguage))
       .fontSize(13)
       .fontWeight(FontWeight.Medium)
       .fontColor(palette(this.paletteId).muted)
@@ -395,6 +408,9 @@ export struct UiGroup {
 // titleLines/titleBreakAll 默认保持单行省略；文件页用它把长文件名/路径放宽到 2–4 行并按字符断行。
 @Component
 export struct UiRow {
+  @Prop iconImage: string = '';
+  @Prop literal: boolean = false;
+  @StorageProp(UI_LANGUAGE) private uiLanguage: string = 'zh';
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop controlId: string = '';
   @Prop title: string = '';
@@ -432,9 +448,12 @@ export struct UiRow {
 
   build() {
     Row({ space: 12 }) {
-      if (this.symbol !== '' || this.rawfile !== '') {
+      if (this.symbol !== '' || this.rawfile !== '' || this.iconImage !== '') {
         Column() {
-          if (this.rawfile !== '') {
+          if (this.iconImage) {
+            Image(this.iconImage)
+              .width(22).height(22).objectFit(ImageFit.Contain).draggable(false)
+          } else if (this.rawfile !== '') {
             Image($rawfile(this.rawfile))
               .width(20)
               .height(20)
@@ -454,7 +473,7 @@ export struct UiRow {
         .opacity(this.isEnabled ? 1 : 0.6)
       }
       Column({ space: 2 }) {
-        Text(this.title)
+        Text(this.literal ? this.title : uiLabel(this.title, this.uiLanguage))
           .fontSize(15)
           .fontWeight(600)
           .fontColor(this.titleColor())
@@ -463,7 +482,7 @@ export struct UiRow {
           .wordBreak(this.titleBreakAll ? WordBreak.BREAK_ALL : WordBreak.BREAK_WORD)
           .width('100%')
         if (this.description !== '') {
-          Text(this.description)
+          Text(this.literal ? this.description : uiLabel(this.description, this.uiLanguage))
             .fontSize(12)
             .fontColor(this.descriptionColor())
             .maxLines(2)
@@ -483,7 +502,7 @@ export struct UiRow {
     .border({ width: { top: this.first ? 0 : 1 }, color: palette(this.paletteId).line })
     .id(this.controlId)
     .enabled(this.isEnabled)
-    .accessibilityText(this.title)
+    .accessibilityText(this.literal ? this.title : uiLabel(this.title, this.uiLanguage))
     .clickEffect({ level: ClickEffectLevel.LIGHT })
     .onTouch((event: TouchEvent) => {
       if (!this.isEnabled) return;
@@ -504,6 +523,7 @@ export struct UiRow {
 // 浮层沿用所在页面的键盘避让模式，避免 expandSafeArea(KEYBOARD) 让内容伸入键盘区域。
 @Component
 export struct UiSheet {
+  @StorageProp(UI_LANGUAGE) private uiLanguage: string = 'zh';
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @Prop viewId: string = '';
   @Prop title: string = '';
@@ -541,7 +561,7 @@ export struct UiSheet {
             .backgroundColor(palette(this.paletteId).line)
             .margin({ top: 8, bottom: 2 })
           Row({ space: 8 }) {
-            Text(this.title)
+            Text(uiLabel(this.title, this.uiLanguage))
               .fontSize(15)
               .fontWeight(600)
               .fontColor(palette(this.paletteId).ink)

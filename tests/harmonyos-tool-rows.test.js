@@ -207,7 +207,7 @@ test('Index.ets projects history tool rows and keeps streaming reasoning untouch
   assert.match(page, /toolViews\(message\.toolCalls, this\.toolResults\)/)
   assert.match(page, /parseToolContent\(blocks\)/)
   // 渲染：工具行只出现在助手卡片里，meta 也在同一张卡片内（内容 Column 末尾）。
-  assert.match(page, /if \(!message\.user && message\.tools\.length > 0\) \{/)
+  assert.match(page, /if \(this\.chatPrefs\.showTools && !message\.user && message\.tools\.length > 0\) \{/)
   assert.match(page, /ToolCallRow\(\{ tool: tool, viewKey: message\.seq \+ '_' \+ index,/)
   const chat = page.slice(page.indexOf('private chatMessage('), page.indexOf('private failureCard('))
   const cardStart = chat.indexOf('Column({ space: 6 }) {')
@@ -238,7 +238,7 @@ test('Index.ets projects history tool rows and keeps streaming reasoning untouch
   assert.match(page, /this\.toolResults\.clear\(\);\s*this\.toolRowsOpen = \[\];/)
   // 工具结果签名进入行内容签名（stamp）：结果晚到只发该行的 CHANGE，键保持稳定。
   assert.match(page, /private messageRowStamp\(message: Message\): string \{/)
-  assert.match(page, /const tool = this\.toolSignature\(message\) \+ '\|reasoning:' \+ message\.reasoning\.length;/)
+  assert.match(page, /const tool = this\.toolSignature\(message\) \+ '\|tools:' \+ this\.chatPrefs\.showTools \+ '\|reasoning:' \+ message\.reasoning\.length;/)
   assert.match(page, /private toolSignature\(message: Message\): string \{/)
   // 分支/复制回轮语义不因工具行改变；流式思考仍走原实时展示。
   assert.match(page, /visibleAssistant: event\.type === 'assistant\/message' && visibleAssistantMessage\(message\)/)

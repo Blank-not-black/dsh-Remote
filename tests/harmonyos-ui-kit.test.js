@@ -209,11 +209,13 @@ test('the geometry and type constants match the Web baseline', async () => {
   assert.deepEqual(appearance.ARTWORK_SIZE.quiet, appearance.ARTWORK_SIZE.full)
 })
 
-test('UiKit only depends on Appearance and the system ArkUI built-ins', () => {
+test('UiKit only depends on pure labels, Appearance and the system ArkUI built-ins', () => {
   const imports = uiKit.split('\n').filter(line => line.trimStart().startsWith('import '))
-  assert.deepEqual(imports, ["import { PALETTE_KEY, PANEL_BLUR_RADIUS, palette } from '../services/Appearance';"])
+  assert.doesNotMatch(read('services/UiLabels.ets'), /^\s*import /m)
+  assert.deepEqual(imports, ["import { UI_LANGUAGE, uiLabel } from '../services/UiLabels';",
+    "import { PALETTE_KEY, PANEL_BLUR_RADIUS, palette } from '../services/Appearance';"])
   assert.doesNotMatch(uiKit, /from '@[a-z]+\//i, 'no kit imports')
-  assert.doesNotMatch(uiKit, /from '(?!\.\.\/services\/Appearance')[^']+'/, 'no other local imports')
+  assert.doesNotMatch(uiKit, /from '(?!\.\.\/services\/(?:UiLabels|Appearance)')[^']+'/, 'no other local imports')
   assert.doesNotMatch(uiKit, /\b(ohpm|har\b|@ibestservices|ibest)/i, 'no third-party UI kit')
   // 颜色一律来自皮肤令牌，组件源码里不出现硬编码 hex。
   assert.doesNotMatch(uiKit, /#[0-9A-Fa-f]{6,8}\b/, 'UiKit must not hardcode colours')

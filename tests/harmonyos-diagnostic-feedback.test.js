@@ -115,7 +115,7 @@ test('403 restricts the probe only, 401 rejects credentials and the real session
   }
   assert.match(credentialLabel('restricted'), /未确认/)
   const index = readFileSync(join(root, 'pages/Index.ets'), 'utf8')
-  assert.match(index, /await diagnosticTask\('connect.sessions', \(\) => authenticated.sessions\(\)\)/)
+  assert.match(index, /await diagnosticTask\('connect.health', \(\) => candidate\.check\(\)\)[\s\S]*?await diagnosticTask\('connect.sessions', \(\) => candidate\.sessions\(\)\)[\s\S]*?gateway = candidate/)
   assert.match(index, /this\.manualSection\(\)\s*DiagnosticPanel\(\)/)
   assert.match(index, /手机访问的电脑地址/)
 })

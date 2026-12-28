@@ -1,3 +1,6 @@
+import { windowHistory, WindowHistory } from '../services/WindowHistory';
+import { UI_LANGUAGE, uiLabel } from '../services/UiLabels';
+import { restoreLanguage, saveLanguage, updateLanguage } from '../services/UiLanguage';
 import { DiagnosticPanel } from '../components/DiagnosticPanel';
 import { diagnosticTask, DiagnosticStep, endpointKind } from '../services/Diagnostics';
 import { diagnosticJournal } from '../services/DiagnosticJournal';
@@ -14,17 +17,30 @@ import type { Connection } from '../services/ConnectionStore';
 import { LanDiscovery } from '../services/LanDiscovery';
 import type { LanDiscoveryView } from '../services/LanDiscovery';
 import type { LanDiscoveryHost } from '../services/LanDiscoveryProtocol';
+import { util } from '@kit.ArkTS';
+import { Candidate, fastest, importRoutes, probeBatch } from '../services/DeviceRoutes';
+import { accessRequest, AccessReply, DeviceAccess, approveComputer, joinComputer } from '../services/DeviceAccess';
+import { CloudRelayPage } from '../components/CloudRelayPage';
+import { skinControlSlot } from '../services/CustomSkinFormat';
+import { customIcon } from '../services/CustomSkinLibrary';
+import { SavedRelay } from '../services/CloudRelay';
+import { DeviceHubPage } from '../components/DeviceHubPage';
+import { PersonalPairing, personalError } from '../services/PersonalPairing';
+import { Computer, computers, computerId, matchingProfiles, personalDevice, routeLabel, routeOrder, sameGrant } from '../services/DeviceHub';
 import { LanPairing, LanPairingError } from '../services/LanPairing';
 import { ConnectionStatusPage } from '../components/ConnectionStatusPage';
 import { UsageStatsPage } from '../components/UsageStatsPage';
 import { InsightsPage } from '../components/InsightsPage';
+import { WindowFloat } from '../components/WindowFloat';
+import { HostToolsPage } from '../components/HostToolsPage';
+import type { ToolView } from '../services/HostTools';
 import { PluginCenterPage } from '../components/PluginCenterPage';
 import { CommunityPage } from '../components/CommunityPage';
 import { AppAboutPage } from '../components/AppAboutPage';
 import { CacheCleanupPage } from '../components/CacheCleanupPage';
 import { CommunityJournal } from '../services/CommunityJournal';
 import type { PluginTicket } from '../services/Plugins';
-import { RelayPairingReview, readRelayPairingFile } from '../services/RelayPairing';
+import { RelayPairingReview, readRelayPairingFile, reviewSecurePairing } from '../services/RelayPairing';
 import { AgentPreset, EventChannel, Gateway, GatewayError, HistoryPage, Session, SessionEvent, Workspace } from '../services/Gateway';
 import type { HarmonyPushRegistration, PromptMode, SendPreference, SessionProjections } from '../services/Gateway';
 import { PendingRequest, PendingResponse, QuestionAnswer, planRevision, updatePending, validPlanAnswers } from '../services/Interactions';
@@ -96,6 +112,9 @@ import { BranchMarker, BranchPoint, ForkReceiptReference, TurnBranches, TurnResu
 import { TurnResultBar } from '../components/TurnResultBar';
 import { MessageMetaBar } from '../components/MessageMetaBar';
 import { ToolCallRow } from '../components/ToolCallRow';
+import { ChatPreferences, PermissionChooser } from '../components/ChatPreferences';
+import { ChatOptions, ReviewInput, ReviewRow, addReview, canSummarize, chatOptions, collectReview, reviewOutcome,
+  reviewSource } from '../services/ChatReview';
 import { ToolBlockView, ToolCallBlock, ToolResults, parseToolContent, toolStamp, toolViews } from '../services/ToolBlocks';
 import { TurnChangesPage } from '../components/TurnChangesPage';
 import { TurnChange, mergeTurnChanges, turnChange } from '../services/TurnChanges';
@@ -470,9 +489,21 @@ interface SavedHostGroup {
 @Entry
 @Component
 struct Index {
+  @StorageProp(UI_LANGUAGE) private uiLanguage: string = 'zh';
+  @StorageProp('remoteUiChoice') private languageChoice: string = 'system';
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
   @State private address: string = '';
   @State private token: string = '';
+  @State private showCloudRelay: boolean = false;
+  @State private showDeviceHub: boolean = false;
+  @State private personalProgress: string = '';
+  @State private expandAdvanced: boolean = false;
+  @State private expandComputer: string = '';
+  private personalAttempt?: PersonalPairing;
+  private joinSource?: Gateway;
+  @State private linkComputer: boolean = false;
+  private joinChoice?: (allow: boolean) => void;
+  @State private joinName: string = '';
   @State private profiles: HostProfile[] = [];
   @State private readingHosts: boolean = true;
   @State private pairing: Pairing | undefined = undefined;
@@ -546,6 +577,12 @@ struct Index {
   @State private showInsights: boolean = false;
   @State private insightsSessionId: string = '';
   @State private insightsProjection?: SessionProjections = undefined;
+  @State private windowOpen: boolean = false;
+  @State private windowHidden: boolean = false;
+  @State private windowInfo: WindowHistory = { available: false, shots: [] };
+  @State private hostToolsView?: ToolView = undefined;
+  @State private toolsBack: number = 0;
+  private toolsGeneration: number = 0;
   @State private showPlugins: boolean = false;
   @State private showCommunity: boolean = false;
   @State private showAbout: boolean = false;
@@ -623,6 +660,10 @@ struct Index {
   // 因此已展开的 Scroll 位置和用户选择的原文/译文视图都不会被重置。
   @State private reasoningTranslationVersion: number = 0;
   @State private showCreate: boolean = false;
+  @State private folderParent: string = '';
+  @State private folderName: string = '';
+  @State private folderCreated: string = '';
+  @State private folderUnconfirmed: boolean = false;
   @State private createBusy: boolean = false;
   @State private createUnknown: boolean = false;
   @State private createReceiptId: string = '';
@@ -630,6 +671,22 @@ struct Index {
   @State private presets: AgentPreset[] = [];
   @State private selectedWorkspace: string = '';
   @State private selectedPreset: string = '';
+  @State private chatPrefs: ChatOptions = chatOptions();
+  @State private chatPreferencesOpen: boolean = false;
+  @State private permissionSession: string = '';
+  @State private permissionMode: string = '';
+  @State private reviewRows: ReviewRow[] = [];
+  @State private reviewTab: string = 'all';
+  @State private summaryConfirm: string = '';
+  @State private summaryRevision: number = 0;
+  @State private taskAnchorSeq: number = -1;
+  @State private taskAnchorLabel: string = '';
+  @State private testingNotice: boolean = false;
+  @State private testNoticeStatus: string = '';
+  private taskAnchorRequest: number = -1;
+  private readonly summaries: Map<string, string> = new Map();
+  private reviewWrites: Promise<void> = Promise.resolve();
+  private preferenceWrites: Promise<void> = Promise.resolve();
   @State private showPending: boolean = false;
   @State private pendingRequests: PendingRequest[] = [];
   @State private selectedPending: string = '';
@@ -752,6 +809,16 @@ struct Index {
   private needsTaskBaseline: boolean = false;
   private pendingReady: boolean = false;
   private activeHostId: string = '';
+  private readonly checkingRoutes: Set<Gateway> = new Set();
+  private readonly hostFilters: Map<string, string> = new Map();
+  private readonly catalogOffsets: Map<string, number> = new Map();
+  private readonly catalogScroller: Scroller = new Scroller();
+  private switchRevision: number = 0;
+  private hostWrites: Promise<void> = Promise.resolve();
+  @State private choosingComputer: boolean = false;
+  @State private upgradeTarget: string = '';
+  @State private separateAccepted: boolean = false;
+  @State private showOverview: boolean = false;
   private readonly relayOrigins = new Set<string>();
   private gateway?: Gateway;
   private connectionGeneration: number = 0;
@@ -803,7 +870,8 @@ struct Index {
   @State private visible: boolean = true;
   private oldestSeq: number | undefined = undefined;
   private readonly scroller: Scroller = new Scroller();
-  private readonly sessionDrafts: Map<string, SessionDraft> = new Map();
+  private sessionDrafts: Map<string, SessionDraft> = new Map();
+  private readonly savedDrafts: Map<string, Map<string, SessionDraft>> = new Map();
   private readonly turnBranches: TurnBranches = new TurnBranches();
   private conversationGeneration: number = 0;
   private forkSave: Promise<void> = Promise.resolve();
@@ -837,13 +905,14 @@ struct Index {
     this.chatSource.bind((row: HistoryRowRef): ChatRow => this.materializeChatRow(row));
     this.chatRowSync.bind((): void => this.flushChatRows());
     this.store = new ConnectionStore(context);
+    void restoreLanguage(context);
     this.appearanceStore = new AppearanceStore(context);
     this.networkPolicyStore = new NetworkPolicyStore(context);
     this.historyCache = new HistoryCacheStore(context);
     this.reasoningTranslation = new ReasoningTranslation(
       (): Promise<ReasoningTranslationSnapshot> => this.loadReasoningTranslationLimits(),
       (request: ReasoningTranslateRequest): Promise<string> => this.translateReasoning(request),
-      (): string => 'zh',
+      (): string => this.uiLanguage,
       (): void => { this.reasoningTranslationVersion++; });
     this.lanDiscovery = new LanDiscovery(view => this.applyLanDiscovery(view));
     this.voice = new VoiceDictation(context, view => {
@@ -867,10 +936,14 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.cancelChecks();
     this.chatRowSync.cancel();
     this.reasoningTranslation?.reset();
     this.closeVoice();
     this.pairingRevision++;
+    this.joinChoice?.(false);
+    this.personalAttempt?.cancel();
+    this.personalAttempt = undefined;
     this.stopLanSearch();
     this.clearLanReview();
     this.peakReminders?.release();
@@ -893,6 +966,7 @@ struct Index {
   }
 
   onPageShow(): void {
+    if (this.languageChoice === 'system') updateLanguage('system');
     this.visible = true;
     // 回到前台时重新读系统字体缩放（运行中改字号不一定触发窗口尺寸变化）。
     this.syncViewport();
@@ -914,9 +988,13 @@ struct Index {
   }
 
   onPageHide(): void {
+    this.hostToolsView = undefined;
+    this.windowOpen = false;
+    if (this.connected) this.cancelChecks();
     diagnosticJournal.flush();
     if (this.visible && !this.choosingImages && !this.imageTitle && !this.showFiles) this.publishActiveHandoff();
     this.visible = false;
+    if (this.personalAttempt) this.cancelPairing();
     const backgroundContext = this.backgroundContext();
     if (backgroundContext) markBackgroundVisibility(backgroundContext, false);
     this.seedBackgroundScope();
@@ -935,6 +1013,27 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.windowOpen && this.canFloat()) {
+      this.windowOpen = false;
+      return true;
+    }
+    if (this.chatPreferencesOpen || this.permissionSession) {
+      this.chatPreferencesOpen = false;
+      this.permissionSession = '';
+      return true;
+    }
+    if (this.hostToolsView && !this.pairing && !this.relayReview) {
+      this.toolsBack++;
+      return true;
+    }
+    if (this.showDeviceHub && !this.pairing && !this.relayReview) {
+      this.closeDeviceHub();
+      return true;
+    }
+    if (this.showCloudRelay && !this.pairing && !this.relayReview) {
+      this.closeCloudRelay();
+      return true;
+    }
     if (this.showCacheCleanup) {
       this.closeCacheCleanup();
       return true;
@@ -1154,8 +1253,10 @@ struct Index {
 
   private profileFor(pairing: Pairing, replaceAddresses: boolean): HostProfile {
     const exact = this.profiles.find(profile => profile.token === pairing.token &&
+      (!profile.computerId || !pairing.computerId || profile.computerId === pairing.computerId) &&
       (profile.relayPairing === undefined) === (pairing.relayPairing === undefined) &&
-      profile.addresses.some(address => pairing.addresses.includes(address)));
+      ((!!pairing.computerId && pairing.computerId === profile.computerId) ||
+        profile.addresses.some(address => pairing.addresses.includes(address))));
     const missing = pairing.relayPairing === undefined && this.credentialHostId ?
       this.profiles.find(profile => profile.id === this.credentialHostId && !profile.token &&
         profile.relayPairing === undefined && profile.addresses.some(address => pairing.addresses.includes(address))) : undefined;
@@ -1163,7 +1264,10 @@ struct Index {
     if (!saved) return newHost(pairing);
     return { id: saved.id, token: pairing.token, addresses: replaceAddresses ? pairing.addresses : saved.addresses,
       relayPairing: replaceAddresses ? pairing.relayPairing : saved.relayPairing, lastAddress: saved.lastAddress,
-      note: saved.note, group: saved.group };
+      computerId: pairing.computerId ?? saved.computerId, computerName: pairing.computerName || saved.computerName,
+      localName: pairing.localName || saved.localName, excluded: pairing.excluded ?? saved.excluded,
+      note: saved.note, group: saved.group, opened: saved.opened,
+      fixedAddress: saved.fixedAddress, importedFrom: replaceAddresses ? undefined : saved.importedFrom };
   }
 
   private requestSavedCredential(host: HostProfile): void {
@@ -1182,12 +1286,110 @@ struct Index {
   private savedHostGroups(): SavedHostGroup[] {
     const groups = new Map<string, SavedHostGroup>();
     for (const host of this.profiles) {
+      if (computerId(host.computerId) && host.token && host.addresses.length) continue;
       const group = host.group || '默认';
       const known = groups.get(group);
       if (known) known.hosts.push(host);
       else groups.set(group, { name: group, hosts: [host] });
     }
     return Array.from(groups.values());
+  }
+
+  private computerList(): Computer[] {
+    return computers(this.profiles, this.activeHostId);
+  }
+
+  private closeCloudRelay(): void {
+    this.showCloudRelay = false;
+    this.openPendingNotice();
+    this.openTaskNotice();
+  }
+
+  private async saveCloudRelay(source: Gateway, grant: SavedRelay): Promise<boolean> {
+    if (!this.showCloudRelay || this.gateway !== source || !this.store || this.connecting ||
+      !this.relayPinMatches(grant.origin, grant.pin)) return false;
+    const active = this.profiles.find(item => item.id === this.activeHostId);
+    if (!active || active.relayPairing || active.token !== source.connection.token ||
+      active.computerId !== source.connection.computerId) return false;
+    // Separate transport and origin. Never add a public URL to the plaintext LAN candidate list.
+    const old = this.profiles.find(item => item.relayPairing && item.addresses.includes(grant.origin) &&
+      item.token === active.token && item.computerId === active.computerId);
+    const candidate = newHost({ addresses: [grant.origin], relayPairing: grant.file, token: active.token,
+      computerId: active.computerId, computerName: active.computerName });
+    candidate.id = old?.id ?? candidate.id;
+    candidate.lastAddress = grant.origin;
+    candidate.group = active.group;
+    candidate.note = old?.note ?? active.note;
+    const profiles = old ? this.profiles.map(item => item.id === old.id ? candidate : item) : [...this.profiles, candidate];
+    const origins = new Set<string>(Array.from(this.relayOrigins));
+    origins.add(grant.origin);
+    await this.hostWrites;
+    if (!this.showCloudRelay || this.gateway !== source || this.connecting) return false;
+    await this.store.save({ profiles: profiles, activeId: active.id, relayOrigins: Array.from(origins) });
+    if (this.gateway !== source) return false;
+    this.relayOrigins.add(grant.origin);
+    this.profiles = profiles;
+    return true;
+  }
+
+  private openDeviceHub(overview: boolean = false): void {
+    this.showOverview = overview;
+    this.leavingCatalog();
+    if (!this.connected || this.connecting || this.sending || this.sendUncertain || this.pendingBusy) return;
+    this.closeSidebar();
+    this.showDeviceHub = true;
+  }
+
+  private closeDeviceHub(): void {
+    this.cancelChecks();
+    this.showDeviceHub = false;
+    this.openPendingNotice();
+    this.openTaskNotice();
+  }
+
+  private cancelChecks(): void {
+    this.switchRevision++;
+    for (const reader of this.checkingRoutes) reader.close();
+    this.checkingRoutes.clear();
+  }
+
+  private switchHint(message: string): void {
+    this.errorText = message;
+    if (this.connected && this.visible) this.getUIContext().getPromptAction().showToast({ message: message });
+  }
+
+  private async openComputer(profileId: string, sessionId: string): Promise<void> {
+    if (!this.connected || this.connecting || this.sending || this.sendUncertain || this.pendingBusy) return;
+    const profile = this.profiles.find(item => item.id === profileId);
+    if (!profile || !profile.token || !computerId(profile.computerId)) return;
+    const source = this.gateway;
+    const revision = ++this.switchRevision;
+    if (profile.id !== this.activeHostId) {
+      const generation = this.connectionGeneration + 1;
+      await this.connectHost(profile);
+      const active = this.profiles.find(item => item.id === this.activeHostId);
+      if (!this.connected || !active || !sameGrant(active, profile) || this.connectionGeneration !== generation ||
+        this.gateway?.connection.token !== profile.token || !this.visible || this.pairing || this.relayReview) return;
+    } else if (sessionId) {
+      const ready = await this.refreshSessions(false);
+      if (source !== this.gateway || revision !== this.switchRevision || !this.visible || this.pairing || this.relayReview) return;
+      if (!ready) {
+        this.switchHint('无法确认会话，请刷新后重试。');
+        return;
+      }
+    }
+    if (this.sending || this.sendUncertain || this.pendingBusy) return;
+    this.showDeviceHub = false;
+    this.closeSidebar();
+    this.primaryTab = 'sessions';
+    if (!sessionId) {
+      this.backToSessions();
+      return;
+    }
+    const target = this.sessions.find(session => session.sessionId === sessionId &&
+      session.origin !== 'subagent' && !session.parentSessionId);
+    if (target) this.openSession(target);
+    else this.switchHint('该会话已不在当前电脑上，请重新选择。');
   }
 
   private async connect(): Promise<void> {
@@ -1211,45 +1413,93 @@ struct Index {
       this.requestSavedCredential(host);
       return;
     }
-    this.resetConnection();
-    this.peakReminders?.selectHost(host.id);
-    const generation = this.connectionGeneration;
+    // Commit a switch only after both identity and session access are verified.
+    let generation = this.connectionGeneration;
+    const prior = this.gateway;
+    const wasConnected = this.connected;
+    const revision = this.switchRevision;
+    const pairing = this.pairingRevision;
+    const valid = (): boolean => generation === this.connectionGeneration && prior === this.gateway &&
+      revision === this.switchRevision && pairing === this.pairingRevision;
     this.connecting = true;
-    const addresses = host.addresses.includes(preferred) ?
-      [preferred, ...host.addresses.filter(address => address !== preferred)] : host.addresses;
+    const selectedProfile = host;
+    const choices = matchingProfiles(host, this.profiles);
+    let prepared: Gateway | undefined;
+    let committed = false;
     try {
       let gateway: Gateway | undefined;
+      let sessions: Session[] = [];
       let lastError: GatewayError | undefined;
-      for (const address of addresses) {
-        if (host.relayPairing === undefined && this.relayOrigins.has(connectionOrigin(address))) {
+      for (const choice of choices) {
+        host = choice;
+        const preference = choice.id === selectedProfile.id ? preferred : choice.lastAddress;
+        let remaining = routeOrder(choice, preference).filter(address =>
+          !!choice.relayPairing || !this.relayOrigins.has(connectionOrigin(address)));
+        if (!remaining.length && !lastError) {
           lastError = new GatewayError('此地址需要加密中转。请选择已配对的主机，或重新导入配对文件。', true);
-          continue;
         }
-        const candidate = new Gateway({ address: address, token: host.token, relayPairing: host.relayPairing },
-          this.currentPolicy());
-        this.gateway = candidate;
-        try {
-          await diagnosticTask('connect.health', () => candidate.check());
-          gateway = candidate;
-          break;
-        } catch (error) {
-          candidate.close();
-          if (generation !== this.connectionGeneration) return;
-          lastError = error instanceof GatewayError ? error : undefined;
+        while (remaining.length && valid()) {
+          const selected = probeBatch(remaining, !!host.computerId && !host.relayPairing);
+          const batch = selected.map((address: string): Candidate => {
+            const reader = new Gateway({ address: address, token: host.token, relayPairing: host.relayPairing,
+              computerId: host.computerId, excluded: host.excluded }, this.currentPolicy());
+            this.checkingRoutes.add(reader);
+            return { address: address, gateway: reader };
+          });
+          let winner: Candidate | undefined;
+          try {
+            winner = await fastest(batch, async (candidate: Gateway): Promise<void> => {
+              await diagnosticTask('connect.health', () => candidate.check());
+            });
+            const candidate = winner.gateway;
+            prepared = candidate;
+            if (!valid()) return;
+            sessions = await diagnosticTask('connect.sessions', () => candidate.sessions());
+            gateway = candidate;
+            break;
+          } catch (error) {
+            prepared?.close();
+            prepared = undefined;
+            if (!valid()) return;
+            if (winner && (!host.computerId || !(error instanceof GatewayError) || error.rejected)) throw error as Error;
+            lastError = error instanceof GatewayError ? error : undefined;
+            const failed = winner?.address;
+            remaining = remaining.filter(route => failed ? route !== failed : !selected.includes(route));
+          } finally {
+            for (const row of batch) this.checkingRoutes.delete(row.gateway);
+          }
         }
+        if (gateway) break;
       }
-      if (generation !== this.connectionGeneration) return;
+      if (!valid()) return;
       if (!gateway) throw lastError ?? new GatewayError('无法连接主机，请检查网关地址。');
-      const authenticated = gateway;
-      const sessions = await diagnosticTask('connect.sessions', () => authenticated.sessions());
-      if (generation !== this.connectionGeneration) return;
-      const saved: HostProfile = { id: host.id, addresses: host.addresses, token: host.token,
-        lastAddress: gateway.connection.address, relayPairing: host.relayPairing, note: host.note, group: host.group };
+      if (wasConnected && (this.sending || this.sendUncertain || this.pendingBusy || !this.visible)) return;
+      if (previousHostId) this.hostFilters.set(previousHostId, this.workspaceFilter);
+      this.resetConnection();
+      generation = this.connectionGeneration;
+      committed = true;
+      this.gateway = gateway;
+      this.workspaceFilter = this.hostFilters.get(host.id) ?? '';
+      this.peakReminders?.selectHost(host.id);
+      const book = host.relayPairing ? undefined : gateway.addressBook;
+      const addressList = book ? Array.from(new Set([gateway.connection.address, ...host.addresses,
+        ...book.addresses.filter(item => !this.relayOrigins.has(connectionOrigin(item)))])).slice(0, 64) : host.addresses;
+      const saved: HostProfile = { id: host.id, addresses: addressList, token: host.token,
+        computerId: host.computerId, computerName: host.computerName || book?.localName.replace(/\.local$/, ''),
+        excluded: host.excluded, localName: book?.localName || host.localName,
+        lastAddress: gateway.connection.address, relayPairing: host.relayPairing, note: host.note, group: host.group,
+        importedFrom: host.importedFrom, opened: host.opened, fixedAddress: host.fixedAddress };
       if (saved.relayPairing !== undefined) this.relayOrigins.add(connectionOrigin(gateway.connection.address));
       const existing = this.profiles.some(profile => profile.id === saved.id);
       this.profiles = existing ? this.profiles.map(profile => profile.id === saved.id ? saved : profile) :
         [...this.profiles, saved];
       this.activeHostId = saved.id;
+      const previous = this.profiles.find(row => row.id === previousHostId);
+      const draftHost = previous && sameGrant(previous, saved) ? previous.id : saved.id;
+      const alternate = this.profiles.find(row => sameGrant(row, saved) && this.savedDrafts.has(row.id));
+      const draftKey = this.savedDrafts.has(draftHost) ? draftHost : alternate?.id ?? saved.id;
+      this.sessionDrafts = this.savedDrafts.get(draftKey) ?? new Map<string, SessionDraft>();
+      this.savedDrafts.delete(draftKey);
       this.credentialHostId = '';
       this.historyCache?.attach(gateway.connection, saved.id);
       try {
@@ -1266,12 +1516,31 @@ struct Index {
       if (generation !== this.connectionGeneration) return;
       const continuationLoad = this.store?.loadContinuationReceipts(saved.id).catch(() => undefined);
       const pendingLoad = this.store?.loadPendingNoticeCheckpoint(saved.id).catch(() => undefined);
+      await Promise.all([this.reviewWrites, this.preferenceWrites, this.operationReceiptWrites]);
+      if (generation !== this.connectionGeneration) return;
+      const reviewLoad = this.store?.loadReviews(saved.id).catch(() => []);
+      const preferenceLoad = this.store?.loadChatOptions(saved.id).catch(() => chatOptions());
       const operationLoad = this.store?.loadOperationReceipts(saved.id).catch(() => []);
       const forkReceipts = await this.store?.loadForkReceipts(saved.id).catch(() => []);
       const continuations = await continuationLoad;
       const pendingSnapshot = await pendingLoad;
       const operationRows = await operationLoad;
+      const reviewRows = await reviewLoad;
+      const chatPrefs = await preferenceLoad;
       if (generation !== this.connectionGeneration) return;
+      this.reviewRows = reviewRows ?? [];
+      this.chatPrefs = chatPrefs ?? chatOptions();
+      gateway.onWriteStart = async (id: string, method: string, sid: string, payload: Object): Promise<void> => {
+        if (generation !== this.connectionGeneration || !this.profiles.some(item => item.id === saved.id)) {
+          throw new GatewayError('主机已切换。', true);
+        }
+        await this.recordOperationStart(saved.id, sid, method, operationIntent(method, sid, JSON.stringify(payload)), id);
+      };
+      gateway.onWriteFinish = (id: string, outcome: OperationOutcome): void => {
+        if (generation === this.connectionGeneration && this.profiles.some(item => item.id === saved.id)) {
+          this.settleOperationReceipt(saved.id, id, outcome);
+        }
+      };
       this.pendingNoticeSnapshot = pendingSnapshot;
       this.forkRuns = (forkReceipts ?? []).map((receipt): ForkRun => ({ sourceId: receipt.sourceId,
         atSeq: receipt.atSeq, receiptId: receipt.receiptId, phase: 'unknown' }));
@@ -1306,6 +1575,10 @@ struct Index {
       if (this.visible) this.startFeeds(gateway);
     } catch (error) {
       if (generation !== this.connectionGeneration) return;
+      if (!committed && wasConnected) {
+        if (valid()) this.switchHint('目标电脑暂时不可用，已保留原连接。');
+        return;
+      }
       this.errorText = error instanceof GatewayError ? error.message : '连接失败，请重新尝试。';
       if (error instanceof GatewayError && (error.status === 401 || error.status === 403)) {
         this.peakReminders?.rejectHost();
@@ -1313,11 +1586,15 @@ struct Index {
       this.gateway?.close();
       this.gateway = undefined;
     } finally {
+      if (!committed) prepared?.close();
       if (generation === this.connectionGeneration) this.connecting = false;
     }
   }
 
   private resetConnection(): void {
+    this.hostToolsView = undefined;
+    this.windowOpen = false;
+    this.cancelChecks();
     this.closeVoice();
     this.reasoningTranslation?.reset();
     this.reasoningRowsOpen = [];
@@ -1365,10 +1642,18 @@ struct Index {
     this.forkRuns = [];
     this.continuationRuns = [];
     this.continuationReady = false;
+    this.summaries.clear();
+    this.summaryConfirm = '';
+    this.reviewRows = [];
+    this.chatPrefs = chatOptions();
+    this.testNoticeStatus = '';
     this.operationReceiptRestoreGeneration++;
     this.operationReceiptHostId = '';
     this.operationReceipts = [];
     this.operationReceiptFocus = '';
+    this.showCloudRelay = false;
+    this.showDeviceHub = false;
+    this.choosingComputer = false;
     this.showOperationReceipts = false;
     this.operationReceiptsBack = 0;
     this.archivedIds = [];
@@ -1422,14 +1707,101 @@ struct Index {
     this.createUnknown = false;
     this.createReceiptId = '';
     this.backToSessions();
-    this.sessionDrafts.clear();
+    // Keep unsent drafts in memory by local authorization, including across a failed switch.
+    if (this.activeHostId && this.sessionDrafts.size) this.savedDrafts.set(this.activeHostId, this.sessionDrafts);
+    this.sessionDrafts = new Map<string, SessionDraft>();
     this.removeHostId = '';
     // 重连/断开都会让连接页重新出现：收回密码框的显示状态，回到默认隐藏。
     this.revealedField = '';
   }
 
-  private saveHosts(): Promise<void> | undefined {
-    return this.store?.save({ profiles: this.profiles, activeId: this.activeHostId, relayOrigins: Array.from(this.relayOrigins) });
+  private saveHosts(): Promise<void> {
+    const profiles = this.profiles;
+    const active = this.activeHostId;
+    const origins = Array.from(this.relayOrigins);
+    const save = this.hostWrites.then(async (): Promise<void> => {
+      await this.store?.save({ profiles: profiles, activeId: active, relayOrigins: origins });
+    });
+    this.hostWrites = save.catch(() => {});
+    return save;
+  }
+
+  private acceptRoutes(source: Gateway, reply: AccessReply, view: DeviceAccess): Computer[] {
+    if (!this.connected || source !== this.gateway || !this.showDeviceHub || !this.visible || this.connecting) return this.computerList();
+    const next = importRoutes(this.profiles, this.activeHostId, reply, view, this.relayOrigins, () => util.generateRandomUUID());
+    if (next !== this.profiles) {
+      for (const old of this.profiles) {
+        if (!next.some(item => item.id === old.id)) {
+          this.savedDrafts.delete(old.id);
+          this.hostFilters.delete(old.id);
+          this.catalogOffsets.delete(old.id);
+        }
+      }
+      this.profiles = next;
+      void this.saveHosts().catch(() => this.switchHint('没有保存设备列表，请刷新后重试。'));
+    }
+    return this.computerList();
+  }
+
+  private pinAddress(host: HostProfile, address: string): void {
+    if (this.connecting || this.connected || (address && !host.addresses.includes(address))) return;
+    host.fixedAddress = address || undefined;
+    this.profiles = this.profiles.slice();
+    void this.saveHosts().catch(() => this.switchHint('未能保存选路设置。'));
+  }
+
+  private noteVisit(id: string): void {
+    const host = this.profiles.find(entry => entry.id === this.activeHostId);
+    if (!host?.computerId || !id) return;
+    const visits = (host.opened ?? []).filter(item => item.id !== id).slice(0, 19);
+    visits.unshift({ id: id, at: Date.now() });
+    host.opened = visits;
+    void this.saveHosts().catch(() => {});
+  }
+
+  private leavingCatalog(): void {
+    if (this.activeHostId && !this.active) {
+      try {
+        const point = this.catalogScroller.currentOffset();
+        if (point) this.catalogOffsets.set(this.activeHostId, point.yOffset);
+      } catch {} // The catalogue may already be unmounted on a wide layout.
+    }
+  }
+
+  private restoreCatalog(): void {
+    const offset = this.catalogOffsets.get(this.activeHostId);
+    if (offset && offset > 0) this.catalogScroller.scrollTo({ xOffset: 0, yOffset: offset, animation: false });
+  }
+
+  private hadPersonalDevice(): boolean {
+    return this.profiles.some(profile => !!personalDevice(profile.token));
+  }
+
+  private showSeparateWarning(): boolean {
+    return !!this.pairing?.personal && !this.linkComputer && this.hadPersonalDevice() &&
+      !this.profiles.some(host => host.computerId === this.pairing?.computerId && !!personalDevice(host.token));
+  }
+
+  private startUpgrade(target: string): void {
+    this.upgradeTarget = target;
+    if (this.connected && this.gateway) {
+      this.showDeviceHub = true;
+      void this.scanPairing(this.gateway, true);
+    } else {
+      void this.scanPairing(undefined, true);
+    }
+  }
+
+  private async selectedTree(manager: Gateway, target: string): Promise<string> {
+    let account = '';
+    let known = false;
+    const view = await accessRequest(manager, { action: 'sync' }, undefined, (reply: AccessReply) => {
+      account = reply.account ?? '';
+      known = reply.hosts?.some(host => host.id === target) ?? false;
+    });
+    if (!view.manager || !computerId(account)) throw new Error('OWNER_REQUIRED');
+    if (known) throw new Error('ALREADY_LINKED');
+    return account;
   }
 
   private async disconnect(): Promise<void> {
@@ -1474,7 +1846,8 @@ struct Index {
     }
     this.stopLanSearch();
     this.statusProfileId = host.id;
-    this.statusConnection = { address: address, token: host.token, relayPairing: host.relayPairing };
+    this.statusConnection = { address: address, token: host.token, relayPairing: host.relayPairing,
+      computerId: host.computerId, excluded: host.excluded };
   }
 
   private probeTypedConnection(): void {
@@ -1532,7 +1905,8 @@ struct Index {
     const address = preferred && secureAddresses.includes(preferred) ? preferred : secureAddresses[0];
     if (!address) return true;
 
-    const gateway = new Gateway({ address: address, token: host.token, relayPairing: host.relayPairing });
+    const gateway = new Gateway({ address: address, token: host.token, relayPairing: host.relayPairing,
+      computerId: host.computerId, excluded: host.excluded });
     const unregister = async (): Promise<boolean> => {
       await gateway.check();
       const registration = await gateway.harmonyPush();
@@ -1557,12 +1931,16 @@ struct Index {
     const profiles = this.profiles.filter(profile => profile.id !== id);
     const activeId = id === this.activeHostId ? '' : this.activeHostId;
     try {
+      await this.hostWrites;
       await this.store?.save({ profiles: profiles, activeId: activeId, relayOrigins: Array.from(this.relayOrigins) });
       if (id === this.activeHostId) this.taskCheckpoint?.checkpoint();
       if (id === this.taskRestoreHostId) this.taskRestoreHostId = '';
       this.profiles = profiles;
       this.activeHostId = activeId;
+      this.hostFilters.delete(id);
+      this.catalogOffsets.delete(id);
       this.cacheFirstPaint = false;
+      this.savedDrafts?.delete(id);
       this.historyCache?.forgetHost(id);
       if (!activeId) this.historyCache?.detach();
       if (id === this.credentialHostId) {
@@ -1580,6 +1958,9 @@ struct Index {
       // 移除主机时清掉它名下的操作回执；正在查看的列表回到会话入口。
       await this.operationReceiptWrites;
       await this.store?.saveOperationReceipts(id, []).catch(() => {});
+      await Promise.all([this.reviewWrites, this.preferenceWrites]);
+      await this.store?.saveReviews(id, []).catch(() => {});
+      await this.store?.saveChatOptions(id).catch(() => {});
       this.operationReceiptRestoreGeneration++;
       if (this.operationReceiptHostId === id) {
         this.operationReceiptHostId = '';
@@ -1657,6 +2038,7 @@ struct Index {
   }
 
   private openPendingNotice(): void {
+    if (this.hostToolsView) return;
     const target = this.noticeTarget;
     if (!target) return;
     if (target.expiresAt <= Date.now() || (this.connected && this.activeHostId !== target.hostId)) {
@@ -1666,7 +2048,7 @@ struct Index {
     if (!this.connected || this.statusConnection || !this.visible || !this.pendingReady || this.pendingBusy ||
       this.showGoals || this.showQueue || this.forkChoice ||
       this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule || this.showUsage ||
-      this.showInsights || this.showPlugins || this.showCommunity || this.showOperationReceipts || this.showAbout ||
+      this.showInsights || this.showPlugins || this.showCommunity || this.showCloudRelay || this.showDeviceHub || this.showOperationReceipts || this.showAbout ||
       this.reviewTurn !== undefined ||
       this.imageTitle || this.choosingImages || this.savingChatFile) return;
     this.noticeTarget = undefined;
@@ -1688,6 +2070,7 @@ struct Index {
   }
 
   private openTaskNotice(): void {
+    if (this.hostToolsView) return;
     const target = this.taskNoticeTarget;
     if (!target) return;
     if (target.expiresAt <= Date.now() || (this.connected && this.activeHostId !== target.hostId)) {
@@ -1697,7 +2080,7 @@ struct Index {
     if (!this.connected || this.statusConnection || !this.visible || this.pairing || this.relayReview || this.showFiles || this.showModels ||
       this.showModelProviders ||
       this.showGoals || this.showQueue || this.showSearch || this.showSubagents || this.showWorkspaceManager || this.showSchedule ||
-      this.showUsage || this.showInsights || this.showPlugins || this.showCommunity || this.showOperationReceipts ||
+      this.showUsage || this.showInsights || this.showPlugins || this.showCommunity || this.showCloudRelay || this.showDeviceHub || this.showOperationReceipts ||
       this.showAbout ||
       this.reviewTurn !== undefined ||
       this.forkChoice || this.notificationBusy ||
@@ -1713,7 +2096,30 @@ struct Index {
     this.showNotificationSettings = false;
     this.showPlanHistory = false;
     this.closeSessionActions();
+    const same = this.active?.sessionId === session.sessionId;
+    this.chatPreferencesOpen = false;
+    this.permissionSession = '';
     this.openSession(session);
+    if (target.eventSeq) {
+      this.taskAnchorRequest = target.eventSeq;
+      this.taskAnchorSeq = -1;
+      this.taskAnchorLabel = '';
+      this.searchHistoryStatus = '正在查找通知对应的结果…';
+      if (same) void this.refreshHistory(false);
+    }
+  }
+
+  private async sendTestNotice(kind: string): Promise<void> {
+    if (this.testingNotice || !this.notices || !this.messageNotices || !this.showNotificationSettings) return;
+    this.testingNotice = true;
+    try {
+      this.testNoticeStatus = await this.notices.testNotification(kind) ? '已向系统提交通知，请在通知中心确认。' :
+        '通知未能发出，请查看系统通知权限。';
+    } catch {
+      this.testNoticeStatus = '系统未确认测试通知。';
+    } finally {
+      this.testingNotice = false;
+    }
   }
 
   private postTaskNotice(result?: TaskResult): void {
@@ -2064,11 +2470,33 @@ struct Index {
     return host.latencyMs === undefined ? '最近响应' : '延迟 ' + String(host.latencyMs) + ' ms';
   }
 
-  private reviewPairing(link: string): void {
+  private reviewPairing(link: string, manager?: Gateway): void {
+    this.hostToolsView = undefined;
+    this.windowOpen = false;
+    if (!manager && /^dshremote:\/\/pair\?secure=/i.test(link.trim())) {
+      if (!this.connecting && !this.sending && !this.sendUncertain) void this.reviewTunnel(link.trim());
+      return;
+    }
     const step = new DiagnosticStep('pair.parse');
     try {
       const pairing = parsePairingLink(link);
+      this.separateAccepted = false;
+      if (this.upgradeTarget && (!pairing.personal ||
+        (this.upgradeTarget !== '*' && this.upgradeTarget !== pairing.computerId))) {
+        this.switchHint('配对码与选择的电脑不符，请扫描该电脑的个人配对码。');
+        return;
+      }
+      if (manager && (!pairing.personal || manager !== this.gateway || manager.connection.computerId === pairing.computerId)) {
+        throw new Error('HOST_CHANGED');
+      }
       step.finish();
+      this.joinChoice?.(false);
+      this.joinSource = manager;
+      this.linkComputer = !!manager;
+      this.joinName = '';
+      this.personalAttempt?.cancel();
+      this.personalAttempt = undefined;
+      this.personalProgress = '';
       this.lanReviewHost = undefined;
       this.pairing = pairing;
       this.stopLanSearch();
@@ -2091,8 +2519,12 @@ struct Index {
       !this.connected && !this.pairing && !this.relayReview;
   }
 
-  private async scanPairing(): Promise<void> {
-    if (!this.canImportPairing()) return;
+  private async scanPairing(manager?: Gateway, upgrading: boolean = false): Promise<void> {
+    if (!upgrading) this.upgradeTarget = '';
+    if (manager) {
+      if (!this.showDeviceHub || manager !== this.gateway || this.scanning || this.connecting || this.pairing) return;
+      this.showDeviceHub = false;
+    } else if (!this.canImportPairing()) return;
     const context = this.getUIContext().getHostContext();
     if (!context) return;
     const revision = this.pairingRevision;
@@ -2105,7 +2537,7 @@ struct Index {
         scanTypes: [scanCore.ScanType.QR_CODE], enableAlbum: true, enableMultiMode: false
       });
       scan.finish();
-      if (revision === this.pairingRevision) this.reviewPairing(result.originalValue);
+      if (revision === this.pairingRevision) this.reviewPairing(result.originalValue, upgrading ? undefined : manager);
     } catch (error) {
       scan.fail({ code: (error as BusinessError | undefined)?.code });
       if (revision === this.pairingRevision && (error as BusinessError | undefined)?.code !== 1000500002) {
@@ -2114,12 +2546,71 @@ struct Index {
       }
     } finally {
       this.scanning = false;
+      this.upgradeTarget = '';
+      if (manager && revision === this.pairingRevision && manager === this.gateway && !this.pairing) {
+        if (this.errorText) this.primaryTab = 'sessions';
+        else this.showDeviceHub = true;
+      }
     }
   }
 
   private async confirmPairing(): Promise<void> {
     const pairing = this.pairing;
-    if (!pairing || this.connecting || this.readingHosts) return;
+    if (!pairing || this.connecting || this.readingHosts || this.personalAttempt) return;
+    if (pairing.personal) {
+      if (!this.visible || (this.showSeparateWarning() && !this.separateAccepted)) return;
+      const attempt = new PersonalPairing();
+      this.personalAttempt = attempt;
+      this.errorText = '';
+      this.personalProgress = '正在核对电脑身份…';
+      try {
+        const manager = this.linkComputer ? this.joinSource ?? this.gateway : undefined;
+        if (this.linkComputer && !manager) throw new Error('HOST_CHANGED');
+        const target = pairing.personal.host;
+        const valid = (): boolean => this.personalAttempt === attempt && this.visible && this.pairing === pairing &&
+          this.gateway === manager;
+        const approve = async (request: string): Promise<string> => {
+          if (!manager || !valid()) throw new Error('CANCELLED');
+          this.joinName = joinComputer(request, target);
+          this.personalProgress = '请核对新电脑的名称和权限';
+          const allow = await new Promise<boolean>(resolve => {
+            const timer = setTimeout(() => resolve(false), 90000);
+            this.joinChoice = (yes: boolean) => {
+              clearTimeout(timer);
+              resolve(yes);
+            };
+          });
+          if (!valid() || !allow) throw new Error('DENIED');
+          this.joinChoice = undefined;
+          this.joinName = '';
+          this.personalProgress = '正在添加电脑…';
+          return approveComputer(manager, request, target, valid);
+        };
+        const account = manager ? await this.selectedTree(manager, target) : undefined;
+        if (manager && !valid()) return;
+        const grant = await attempt.enroll(pairing, (suffix: string) => {
+          if (this.personalAttempt === attempt) this.personalProgress = '请在电脑上确认，核对设备标识 ' + suffix;
+        }, manager ? approve : undefined, account);
+        if (this.personalAttempt !== attempt || !this.visible || this.pairing !== pairing) return;
+        this.joinSource = undefined;
+        this.linkComputer = false;
+        this.personalAttempt = undefined;
+        this.personalProgress = '';
+        this.pairing = grant;
+        await this.confirmPairing();
+      } catch (error) {
+        if (this.personalAttempt === attempt) this.errorText = personalError((error as Error).message);
+      } finally {
+        attempt.cancel();
+        if (this.personalAttempt === attempt) {
+          this.personalAttempt = undefined;
+          this.joinChoice = undefined;
+          this.joinName = '';
+          this.personalProgress = '';
+        }
+      }
+      return;
+    }
     if (this.lanReviewHost) {
       await this.connectHost(this.profileFor(pairing, true), pairing.addresses[0]);
       if (this.pairing === pairing && this.connected) this.clearLanReview();
@@ -2136,6 +2627,15 @@ struct Index {
 
   private cancelPairing(): void {
     if (this.lanReviewHost && this.connecting) return;
+    this.joinChoice?.(false);
+    this.joinName = '';
+    this.joinChoice = undefined;
+    if (this.joinSource && this.gateway === this.joinSource) this.showDeviceHub = true;
+    this.joinSource = undefined;
+    this.linkComputer = false;
+    this.personalAttempt?.cancel();
+    this.personalAttempt = undefined;
+    this.personalProgress = '';
     this.lanReviewHost = undefined;
     this.pairing = undefined;
     this.errorText = '';
@@ -2162,12 +2662,34 @@ struct Index {
     }
   }
 
+  private async reviewTunnel(link: string): Promise<void> {
+    this.cancelPairing();
+    this.cancelRelayPairing();
+    this.showDeviceHub = false;
+    this.showPairingInput = false;
+    this.pairingInput = '';
+    this.stopLanSearch();
+    const revision = ++this.pairingRevision;
+    try {
+      const review = await diagnosticTask('pair.relay', () => reviewSecurePairing(link));
+      if (revision !== this.pairingRevision || this.connecting) return;
+      this.relayReview = review;
+    } catch {
+      if (revision === this.pairingRevision) this.errorText = '加密入口无效或已过期，请重新扫码。';
+    }
+  }
+
   private async confirmRelayPairing(): Promise<void> {
     const review = this.relayReview;
     if (!review || this.connecting || this.readingHosts) return;
     let pairing: Pairing;
     try {
-      const connection = createConnection(review.origin, this.relayToken);
+      if (review.expiresAt <= Date.now() || !this.relayPinMatches(review.origin, review.fingerprint)) {
+        this.errorText = '配对已过期或证书已变化。请在电脑上核实，再移除旧配对并重新扫码。';
+        return;
+      }
+      const connection = createConnection(review.origin,
+        review.tunnel ? 'tunnel-' + review.fingerprint : this.relayToken);
       pairing = { addresses: [review.origin], token: connection.token, relayPairing: review.pairingFile };
     } catch {
       this.errorText = '请输入对应主机的访问令牌。';
@@ -2177,6 +2699,17 @@ struct Index {
     this.cancelRelayPairing();
     await this.connectHost(this.profileFor(pairing, true));
     if (!this.connected && !this.pairing && !this.relayReview) this.relayReview = review;
+  }
+
+  private relayPinMatches(origin: string, pin: string): boolean {
+    for (const host of this.profiles) {
+      if (!host.relayPairing || !host.addresses.includes(origin)) continue;
+      try {
+        const saved = JSON.parse(host.relayPairing) as Record<string, string>;
+        if (saved.fingerprint !== pin) return false;
+      } catch { return false; }
+    }
+    return true;
   }
 
   private cancelRelayPairing(): void {
@@ -2317,7 +2850,7 @@ struct Index {
   }
 
   private canOpenHandoff(): boolean {
-    return this.visible && this.connected && !this.showArchived && !this.active && !this.showSearch && !this.showCreate &&
+    return this.visible && this.connected && !this.hostToolsView && !this.showArchived && !this.active && !this.showSearch && !this.showCreate &&
       !this.showPending && !this.showFiles && !this.showWorkspaceManager && !this.showSchedule && !this.showUsage && !this.showPlugins &&
       !this.showInsights && !this.showModelProviders && !this.showOperationReceipts &&
       !this.showCommunity && !this.showAbout && !this.showNotificationSettings && !this.pairing && !this.relayReview;
@@ -2548,6 +3081,61 @@ struct Index {
     this.openTaskNotice();
   }
 
+  private canFloat(): boolean {
+    return this.visible && this.connected && !!this.gateway && !!this.active && !this.isActiveRecord() &&
+      this.primaryTab === 'sessions' && !this.fullScreenRoute() && !this.showFiles && !this.sidebarOpen &&
+      !this.imageTitle && !this.showVoice && !this.showComposerSheet && !this.chatPreferencesOpen && !this.permissionSession;
+  }
+
+  private windowScope(): string {
+    return JSON.stringify([this.connectionGeneration, this.active?.sessionId, this.windowInfo.turn, this.windowInfo.app]);
+  }
+
+  private windowPending(): boolean {
+    return this.pendingRequests.some(item => item.sessionId === this.active?.sessionId &&
+      (item.questions?.some(q => q.id === 'cua-app-access') || (this.windowInfo.available && item.title.toLowerCase().includes('cua'))));
+  }
+
+  private openHostTools(view: ToolView): void {
+    if (!this.visible || this.sending || this.sendUncertain || this.hostToolsView || this.pairing || this.relayReview) return;
+    if (view === 'service' ? !this.statusConnection?.token : !this.connected || !this.gateway) return;
+    if (view === 'capture') {
+      if (this.canFloat()) {
+        this.windowHidden = false;
+        this.windowOpen = true;
+      }
+      return;
+    }
+    this.toolsGeneration = this.connectionGeneration;
+    this.hostToolsView = view;
+  }
+
+  private hostToolsCurrent(): boolean {
+    if (!this.hostToolsView || !this.visible || this.toolsGeneration !== this.connectionGeneration ||
+      this.pairing || this.relayReview) return false;
+    if (this.hostToolsView === 'service') return !!this.statusConnection?.token;
+    return this.connected && !!this.gateway;
+  }
+
+  private closeHostTools(): void {
+    this.hostToolsView = undefined;
+    this.openPendingNotice();
+    this.openTaskNotice();
+  }
+
+  private openToolSession(session: Session, member?: SubagentEntry): void {
+    if (!this.hostToolsCurrent() || this.hostToolsView !== 'home' || this.sending || this.sendUncertain || !session.sessionId) return;
+    if (member && (member.issue || !member.id || member.id === session.sessionId || session.parentSessionId ||
+      session.origin === 'subagent')) return;
+    this.hostToolsView = undefined;
+    this.primaryTab = 'sessions';
+    if (!this.sessions.some(row => row.sessionId === session.sessionId)) this.sessions = [session, ...this.sessions];
+    if (member) {
+      this.openSession(this.childRecord(session, { id: member.id, title: member.label, mode: member.mode }));
+      this.subagentParents = [session];
+    } else this.openSession(session);
+  }
+
   private openPlugins(): void {
     if (!this.gateway || !this.activeHostId || this.sending || this.sendUncertain) return;
     this.pluginHostId = this.activeHostId;
@@ -2671,7 +3259,7 @@ struct Index {
   }
 
   private fullScreenRoute(): boolean {
-    return this.showAppearance || this.showAbout || this.showCacheCleanup || this.showUsage ||
+    return !!this.hostToolsView || this.showCloudRelay || this.showDeviceHub || this.showAppearance || this.showAbout || this.showCacheCleanup || this.showUsage ||
       this.showWorkspaceManager || this.showSchedule || this.showPlugins || this.showCommunity ||
       this.showOperationReceipts ||
       this.showModelProviders || this.showInsights || this.showSearch || this.showCreate || this.showModels ||
@@ -2719,6 +3307,12 @@ struct Index {
   }
 
   private backToSessions(publish: boolean = true): void {
+    this.chatPreferencesOpen = false;
+    this.permissionSession = '';
+    this.permissionMode = '';
+    this.taskAnchorRequest = -1;
+    this.taskAnchorSeq = -1;
+    this.taskAnchorLabel = '';
     this.historyCache?.flush();
     this.cacheFirstPaint = false;
     this.closeVoice();
@@ -2789,6 +3383,9 @@ struct Index {
     this.showPlanHistory = false;
     this.selectedPlanSeq = -1;
     this.messages = [];
+    this.windowInfo = { available: false, shots: [] };
+    this.windowOpen = false;
+    this.windowHidden = false;
     // 工具折叠行按会话隔离：切走时清空结果配对与展开状态，避免串会话。
     this.toolResults.clear();
     this.toolRowsOpen = [];
@@ -2815,9 +3412,12 @@ struct Index {
   }
 
   private openSession(session: Session, snippet?: string): void {
+    this.leavingCatalog();
+    this.noteVisit(session.sessionId);
     if (this.active?.sessionId !== session.sessionId) {
       this.backToSessions();
       this.active = session;
+      this.permissionMode = session.projections?.values?.permissions?.currentValue ?? '';
       this.reasoningTranslation?.setSession(session.sessionId);
       const draft = this.sessionDrafts.get(session.sessionId);
       this.draft = draft?.text ?? '';
@@ -3009,7 +3609,7 @@ struct Index {
   // 品牌副标题：优先当前主机别名/地址，没有主机时退回 Web 的默认分组名。
   private brandSubtitle(): string {
     const host = this.profiles.find((profile: HostProfile): boolean => profile.id === this.activeHostId);
-    return (host?.note ?? '').trim() || '默认';
+    return (host?.note || host?.computerName || '').trim() || '默认';
   }
 
   // 底部 Tab 图标：PRIMARY_ENTRIES 仍是唯一入口数据源，这里只补图标映射。
@@ -4087,16 +4687,11 @@ struct Index {
   // 当前主机的显示名：优先用户起的别名，其次最近地址。
   private hostTitle(): string {
     const host = this.profiles.find((profile: HostProfile): boolean => profile.id === this.activeHostId);
-    const named = (host?.note ?? '').trim();
+    const named = (host?.note || host?.computerName || '').trim();
     if (named) return named;
     return (host?.lastAddress ?? this.address).trim() || '未连接主机';
   }
 
-  private profileLabel(profile: HostProfile): string {
-    const named = (profile.note ?? '').trim();
-    if (named) return named;
-    return (profile.lastAddress ?? profile.addresses[0] ?? '').trim() || '未命名主机';
-  }
 
   private pluginsEntryUsable(): boolean {
     const entry = moreEntryByKey('plugins');
@@ -4283,10 +4878,14 @@ struct Index {
     }
   }
 
-  private async openCreate(): Promise<void> {
+  private async openCreate(parent: string = ''): Promise<void> {
     const gateway = this.gateway;
     if (!gateway || this.showCreate) return;
     const generation = ++this.createGeneration;
+    this.folderParent = parent;
+    this.folderName = '';
+    this.folderCreated = '';
+    this.folderUnconfirmed = false;
     this.showCreate = true;
     this.createBusy = true;
     this.errorText = '';
@@ -4298,7 +4897,7 @@ struct Index {
       const workspaces = await gateway.workspaces();
       if (this.gateway !== gateway || generation !== this.createGeneration) return;
       this.workspaces = workspaces;
-      this.selectedWorkspace = workspaces[0]?.workspaceId ?? '';
+      this.selectedWorkspace = parent ? '' : workspaces[0]?.workspaceId ?? '';
       try {
         const presets = await gateway.presets();
         if (this.gateway === gateway && generation === this.createGeneration) this.presets = presets;
@@ -4327,7 +4926,8 @@ struct Index {
 
   private async createSession(): Promise<void> {
     const gateway = this.gateway;
-    if (!gateway || !this.selectedWorkspace || this.createBusy || this.createUnknown) return;
+    if (!gateway || (!this.selectedWorkspace && !this.folderParent) || this.createBusy || this.createUnknown ||
+      this.folderUnconfirmed) return;
     const generation = this.createGeneration;
     const hostId = this.activeHostId;
     let operationId = '';
@@ -4335,6 +4935,28 @@ struct Index {
     this.errorText = '';
     this.createReceiptId = '';
     try {
+      if (this.folderParent && !this.selectedWorkspace) {
+        try {
+          if (!this.folderCreated) {
+            const path = await gateway.createDirectory(this.folderParent, this.folderName);
+            if (this.gateway !== gateway || generation !== this.createGeneration) return;
+            this.folderCreated = path;
+          }
+          const created = await gateway.mutateWorkspace({ action: 'create', value: this.folderCreated }, () => {});
+          if (this.gateway !== gateway || generation !== this.createGeneration) return;
+          if (!created) throw new GatewayError('需核对工作区登记结果。');
+          this.selectedWorkspace = created;
+          this.workspaceFilter = created;
+          void this.refreshWorkspaceRegistry();
+        } catch (err) {
+          if (this.gateway !== gateway || generation !== this.createGeneration) return;
+          this.folderUnconfirmed = !(err instanceof GatewayError && err.rejected);
+          this.errorText = (this.folderCreated ? '文件夹已创建，工作区登记未确认。' : '') +
+            (this.folderUnconfirmed ? '请先核对文件和工作区列表，未自动重试。' :
+              err instanceof GatewayError ? err.message : '无法创建工作区。');
+          return;
+        }
+      }
       const session = await gateway.create(this.selectedWorkspace, this.selectedPreset, async (id: string): Promise<void> => {
         operationId = id;
         // 与发送一致：先把操作编号落盘，Gateway.write 再 POST 一次；结果不明只查询。
@@ -4371,7 +4993,51 @@ struct Index {
     }
   }
 
+  private saveReviews(rows: ReviewRow[]): void {
+    const id = this.activeHostId;
+    const store = this.store;
+    if (rows === this.reviewRows || !id || !store) return;
+    this.reviewRows = rows;
+    this.reviewWrites = this.reviewWrites.then(() => store.saveReviews(id, rows)).catch(() => {
+      if (this.activeHostId === id) this.pendingFeedback = '审批记录暂时只能保留在内存中。';
+    });
+  }
+
+  private visibleReviews(): ReviewRow[] {
+    return this.reviewRows.filter(row => !this.pendingSession || row.sessionId === this.pendingSession);
+  }
+
+  private summaryKey(request: PendingRequest): string {
+    return JSON.stringify([request.sessionId, request.approvalId, request.callId, request.rpcId, request.reviewReason]);
+  }
+
+  private summaryText(request: PendingRequest): string {
+    if (!this.summaryRevision) return '';
+    return this.summaries.get(this.summaryKey(request)) ?? '';
+  }
+
+  private async generateSummary(request: PendingRequest): Promise<void> {
+    const gateway = this.gateway;
+    const key = this.summaryKey(request);
+    const current = (): boolean => this.gateway === gateway && this.pendingRequests.some(item => this.summaryKey(item) === key);
+    if (!gateway || !this.showPending || this.selectedPending !== request.key || !request.approvalId ||
+      this.summaryConfirm !== key || !canSummarize(request.reviewReason) || !current() || this.summaries.has(key)) return;
+    this.summaryConfirm = '';
+    this.summaries.set(key, '正在生成，仍可按原始请求决定。');
+    this.summaryRevision++;
+    try {
+      const result = await gateway.reviewSummary(request.sessionId, request.approvalId, request.callId);
+      if (current()) this.summaries.set(key, 'AI 中文摘要（仅供参考）· ' + result);
+    } catch {
+      if (current()) this.summaries.set(key, '未生成摘要，可能已消耗额度。请按原始请求决定，不会自动重试。');
+    } finally {
+      if (current()) this.summaryRevision++;
+    }
+  }
+
   private openPending(sessionId: string = ''): void {
+    this.reviewTab = 'all';
+    this.summaryConfirm = '';
     this.selectedPending = '';
     this.pendingFeedback = '';
     this.errorText = '';
@@ -4382,11 +5048,13 @@ struct Index {
   }
 
   private visiblePending(): PendingRequest[] {
-    return this.pendingRequests.filter(item => !this.pendingSession || item.sessionId === this.pendingSession);
+    return this.pendingRequests.filter(item => (!this.pendingSession || item.sessionId === this.pendingSession) &&
+      (this.reviewTab === 'all' || this.reviewTab === item.kind));
   }
 
   private closePending(): void {
     if (this.pendingBusy) return;
+    this.summaryConfirm = '';
     if (this.selectedPending) this.selectedPending = '';
     else this.showPending = false;
     this.errorText = '';
@@ -4409,6 +5077,11 @@ struct Index {
     try {
       const accepted = await gateway.respond(request.rpcId, value);
       if (this.gateway !== gateway) return;
+      if (request.approvalId) {
+        this.summaries.delete(this.summaryKey(request));
+        if (accepted) this.saveReviews(addReview(this.reviewRows, request.sessionId, 'approval/resolved',
+          { approvalId: request.approvalId, outcome: value.outcome }));
+      }
       this.pendingRequests = this.pendingRequests.filter(item => item.key !== request.key || item.rpcId !== request.rpcId);
       this.notices?.update(this.activeHostId, [], this.pendingRequests);
       if (this.pendingNoticeBaseline) void this.recordPendingNoticeCheckpoint();
@@ -4517,7 +5190,7 @@ struct Index {
    * 键值不含签名，所以刷新走 CHANGE，不会重建组件实例。
    */
   private messageRowStamp(message: Message): string {
-    const tool = this.toolSignature(message) + '|reasoning:' + message.reasoning.length;
+    const tool = this.toolSignature(message) + '|tools:' + this.chatPrefs.showTools + '|reasoning:' + message.reasoning.length;
     if (message.seq === this.searchHitSeq) return tool + '|hit';
     if (this.changesByReply.has(message.seq)) return tool + '|changes';
     return tool;
@@ -4529,6 +5202,7 @@ struct Index {
     for (const seq of this.failures.keys()) {
       if (!this.turnResults.has(seq)) endings.push(seq);
     }
+    if (this.taskAnchorSeq > 0 && !endings.includes(this.taskAnchorSeq)) endings.push(this.taskAnchorSeq);
     return endings;
   }
 
@@ -4540,6 +5214,8 @@ struct Index {
   private refreshChatSpine(): HistoryRowRef[] {
     const seeds: HistoryRowSeed[] = [];
     for (const message of this.chatMessages) {
+      if (!this.chatPrefs.showTools && message.toolCalls.length && !message.user && !message.reasoning &&
+        !visibleAssistantMessage(message)) continue;
       seeds.push({ seq: message.seq, stamp: this.messageRowStamp(message) });
     }
     const rows = buildHistoryRows({ messages: seeds, endings: this.chatRowEndings(),
@@ -4621,7 +5297,17 @@ struct Index {
   }
 
   private applyHistory(page: HistoryPage, older: boolean, initial: boolean): void {
+    if (!older) {
+      const next = windowHistory(page.events);
+      if (next.turn !== this.windowInfo.turn || next.app !== this.windowInfo.app) {
+        this.windowOpen = false;
+        this.windowHidden = false;
+      }
+      this.windowInfo = next;
+    }
     if (!older && page.projections) {
+      const mode = page.projections.values?.permissions?.currentValue;
+      if (typeof mode === 'string') this.permissionMode = mode;
       this.continuation = mergeContinuation(this.continuation,
         continuationProjection(page.projections.asOfSeq, page.projections.values?.conversationContinuation));
     }
@@ -4643,10 +5329,14 @@ struct Index {
     let ceiling: number | undefined = undefined;
     const markers: BranchMarker[] = [];
     const changes: TurnChange[] = [];
+    let reviews = this.reviewRows;
     let receivedDelivery = false;
     for (const entry of page.events) {
       const event = entry?.event;
       if (!event || !Number.isSafeInteger(event.seq)) continue;
+      if (this.active && (event.type === 'approval/asked' || event.type === 'approval/decided' || event.type === 'tool/result')) {
+        reviews = collectReview(reviews, this.active.sessionId, event.type, event.data, event.time, event.seq);
+      }
       floor = floor === undefined ? event.seq : Math.min(floor, event.seq);
       ceiling = ceiling === undefined ? event.seq : Math.max(ceiling, event.seq);
       if (event.type === 'plugin:translator/request' || event.type === 'plugin:translator/result') {
@@ -4676,6 +5366,7 @@ struct Index {
           hasText: event.type === 'assistant/message' && !!message?.text.trim(), usage: event.data?.usage, time: event.time });
       }
     }
+    this.saveReviews(reviews);
     if (translationEvents.length) this.reasoningTranslation?.observe(this.active?.sessionId ?? '', translationEvents);
     this.turnBranches.add(markers, floor, ceiling, older ? this.oldestSeq : undefined);
     const results = this.turnBranches.results();
@@ -4731,7 +5422,7 @@ struct Index {
       (initial || (follow && nextTail > previousTail))) {
       const session = this.active;
       setTimeout((): void => {
-        if (this.active === session && this.reviewTurn === undefined && !this.forkChoice && !this.searchHistorySnippet && !this.showSearch &&
+        if (this.taskAnchorRequest < 0 && this.taskAnchorSeq < 0 && this.active === session && this.reviewTurn === undefined && !this.forkChoice && !this.searchHistorySnippet && !this.showSearch &&
           !this.showSubagents && !this.showPending &&
           !this.showSessionActions && !this.showPlanHistory &&
           !this.showFiles && !this.showModels && !this.showModelProviders && !this.showGoals && !this.showQueue) {
@@ -4752,6 +5443,42 @@ struct Index {
     if (!page || !page.events.length) return;
     this.cacheFirstPaint = true;
     this.applyHistory(page, false, true);
+  }
+
+  private async locateTaskEvent(gateway: Gateway, session: Session, generation: number, first: HistoryPage): Promise<void> {
+    const target = this.taskAnchorRequest;
+    let page = first;
+    const current = (): boolean => this.gateway === gateway && this.active === session &&
+      this.historyGeneration === generation && this.taskAnchorRequest === target;
+    try {
+      for (let pass = 0; current() && pass <= 4; pass++) {
+        const event = page.events.find(entry => entry?.event?.seq === target)?.event;
+        if (event && ['turn/end', 'goal/completed', 'agent/error'].includes(event.type)) {
+          this.taskAnchorSeq = target;
+          this.taskAnchorLabel = '通知对应的结果 · ' + (event.type === 'goal/completed' ? '目标完成' :
+            event.type === 'agent/error' || event.data?.reason?.kind === 'error' ? '执行失败' : '本轮结束');
+          this.refreshChatSpine();
+          this.queueChatRows(true);
+          this.searchHistoryStatus = '';
+          this.taskAnchorRequest = -1;
+          setTimeout(() => {
+            if (this.gateway !== gateway || this.active !== session || this.taskAnchorSeq !== target) return;
+            const row = this.chatSource.indexOfRow(target, ROW_KIND_ENDING);
+            if (row >= 0) this.scroller.scrollToIndex(row + this.chatListPrefix(), false, ScrollAlign.CENTER);
+          }, 70);
+          return;
+        }
+        const oldest = page.events.reduce((min: number, entry) =>
+          Number.isSafeInteger(entry?.event?.seq) ? Math.min(min, entry.event.seq) : min, Number.MAX_SAFE_INTEGER);
+        if (pass >= 4 || !page.hasMore || oldest <= target || oldest === Number.MAX_SAFE_INTEGER) break;
+        page = await gateway.history(session, oldest);
+        if (!current()) return;
+        this.applyHistory(page, true, false);
+      }
+    } catch {}
+    if (!current()) return;
+    this.taskAnchorRequest = -1;
+    this.searchHistoryStatus = '未找到通知对应的原始事件，请核对会话历史。';
   }
 
   private async refreshHistory(older: boolean): Promise<void> {
@@ -4789,12 +5516,13 @@ struct Index {
         }
         if ((!older && this.previewRevision === previewRevision && this.preview.replace(page)) || committed) this.updatePreview();
         if (!this.showPending && !this.sendUncertain && !this.sending) this.errorText = '';
-        if (!older && this.searchHistorySnippet) await this.locateSearchMessage(gateway, session, generation);
+        if (!older && this.taskAnchorRequest > 0) await this.locateTaskEvent(gateway, session, generation, page);
+        else if (!older && this.searchHistorySnippet) await this.locateSearchMessage(gateway, session, generation);
       }
     } catch (error) {
       if (this.gateway === gateway && generation === this.historyGeneration) {
         if (!this.showPending) this.errorText = error instanceof GatewayError ? error.message : '无法更新会话历史。';
-        if (this.searchHistorySnippet) this.searchHistoryStatus = '暂时无法读取历史以定位命中。';
+        if (this.searchHistorySnippet || this.taskAnchorRequest > 0) this.searchHistoryStatus = '暂时无法读取历史以定位命中。';
         this.searchHistorySnippet = '';
       }
     } finally {
@@ -5000,6 +5728,17 @@ struct Index {
 
   private applyMux(batch: EventBatch): void {
     this.applyPending(batch);
+    const frames = batch.reset && Array.isArray(batch.baseline) ? batch.baseline : batch.frames;
+    let reviews = this.reviewRows;
+    for (const frame of frames) {
+      const payload = frame?.payload;
+      if (!payload || !payload.approvalId) continue;
+      reviews = addReview(reviews, payload.sessionId ?? '', payload.type, payload as Object as ReviewInput);
+    }
+    this.saveReviews(reviews);
+    for (const key of this.summaries.keys()) {
+      if (!this.pendingRequests.some(request => this.summaryKey(request) === key)) this.summaries.delete(key);
+    }
     if (batch.pendingOnly) return;
     this.applyPlanEvents(batch);
     this.applyGoalEvents(batch);
@@ -5010,10 +5749,15 @@ struct Index {
     let activity: Map<string, number> | undefined;
     let taskChanged = false;
     let referenceDirectoryChanged = false;
+    let liveReviews = this.reviewRows;
     for (const frame of [...(batch.baseline ?? []), ...batch.frames]) {
       const payload = frame?.payload;
       const event = payload?.event;
       const id = payload?.sessionId;
+      if (id && payload?.type === 'session/event' && event && (event.type === 'approval/asked' ||
+        event.type === 'approval/decided' || event.type === 'tool/result')) {
+        liveReviews = collectReview(liveReviews, id, event.type, event.data, event.time, event.seq);
+      }
       if (activeId && id === activeId && payload?.type === 'session/event' &&
         payload.replay !== true && event?.type === 'working-directory/change') referenceDirectoryChanged = true;
       if (activeId && id === activeId && payload?.type === 'session/projection' &&
@@ -5042,6 +5786,7 @@ struct Index {
     if (activity) this.turnTimes = activity;
     const sessionId = this.active?.sessionId;
     if (sessionId) this.applyPreview(batch, sessionId);
+    this.saveReviews(liveReviews);
     const reloadHistory = !!sessionId && (batch.reset || batch.resync || batch.frames.some(frame =>
       frame?.payload?.type === 'session/event' && frame.payload.sessionId === sessionId &&
         !!frame.payload.event && !isAssistantChunk(frame.payload.event.type)));
@@ -5253,7 +5998,8 @@ struct Index {
     this.slashRuns = value ? [...others, value] : others;
   }
 
-  private async sendSlash(gateway: Gateway, session: Session, name: string, text: string): Promise<boolean> {
+  private async sendSlash(gateway: Gateway, session: Session, name: string, text: string,
+    preserveDraft: boolean = false): Promise<boolean> {
     const sessionId = session.sessionId;
     this.slashPanel = false;
     this.errorText = '';
@@ -5275,13 +6021,13 @@ struct Index {
         return true;
       }
       if (this.active?.sessionId === sessionId) {
-        if (this.draft.trim() === text) this.draft = '';
+        if (!preserveDraft && this.draft.trim() === text) this.draft = '';
         this.sessionNotice = '已执行 /' + name;
         void this.refreshHistory(false);
         void this.refreshSessions();
       } else {
         const saved = this.sessionDrafts.get(sessionId);
-        if (saved?.text.trim() === text) {
+        if (!preserveDraft && saved?.text.trim() === text) {
           if (saved.images.length || saved.files.length) saved.text = '';
           else this.sessionDrafts.delete(sessionId);
         }
@@ -5456,6 +6202,45 @@ struct Index {
       if (this.active === session && this.draft === insertion.text) this.composerInput.caretPosition(insertion.caret);
       this.referenceCaretTimer = -1;
     }, 30);
+  }
+
+  private saveChatPreferences(settings: ChatOptions): void {
+    const id = this.activeHostId;
+    const store = this.store;
+    if (!id || !store || !this.chatPreferencesOpen) return;
+    const changed = this.chatPrefs.showTools !== settings.showTools;
+    this.chatPrefs = settings;
+    if (changed) {
+      this.refreshChatSpine();
+      this.queueChatRows(true);
+    }
+    this.preferenceWrites = this.preferenceWrites.then(() => store.saveChatOptions(id, settings)).catch(() => {
+      if (this.activeHostId === id) this.errorText = '偏好未能写入本机，重启后可能丢失。';
+    });
+  }
+
+  private insertSavedPrompt(text: string): void {
+    const session = this.active;
+    if (!session || !this.chatPreferencesOpen || this.sending || this.sendUncertain || this.isActiveReadOnly()) return;
+    const start = Math.min(this.draft.length, Math.max(0, this.referenceSelection?.start ?? this.draft.length));
+    const end = Math.min(this.draft.length, Math.max(start, this.referenceSelection?.end ?? start));
+    this.chatPreferencesOpen = false;
+    this.changeDraft(this.draft.slice(0, start) + text + this.draft.slice(end));
+    const caret = start + text.length;
+    const value = this.draft;
+    this.referenceSelection = { start: caret, end: caret };
+    setTimeout(() => {
+      if (this.active === session && this.draft === value) this.composerInput.caretPosition(caret);
+    }, 60);
+  }
+
+  private changePermission(mode: string): void {
+    const session = this.active;
+    const gateway = this.gateway;
+    if (!session || !gateway || this.permissionSession !== session.sessionId || this.sending || this.sendUncertain ||
+      this.activeSlash() || this.isActiveReadOnly() || !/^[a-z][a-z0-9-]{0,63}$/.test(mode) || mode === 'custom') return;
+    this.permissionSession = '';
+    void this.sendSlash(gateway, session, 'permission', '/permission ' + mode, true);
   }
 
   private changeDraft(value: string): void {
@@ -5744,7 +6529,7 @@ struct Index {
   // 主操作永远和幽灵/次级按钮并排放进操作行，靠 layoutWeight(1) 吃掉剩余宽度。
   @Builder
   private setupPrimary(label: () => string, controlId: string, isEnabled: () => boolean, action: () => void) {
-    Button(label())
+    Button(uiLabel(label(), this.uiLanguage))
       .type(ButtonType.Normal)
       .layoutWeight(1)
       .height(46)
@@ -5765,7 +6550,7 @@ struct Index {
   @Builder
   private setupSecondary(label: () => string, controlId: string, isEnabled: () => boolean, action: () => void) {
     Column() {
-      Button(label())
+      Button(uiLabel(label(), this.uiLanguage))
         .type(ButtonType.Normal)
         .height('100%')
         .padding({ left: SPACE.lg, right: SPACE.lg })
@@ -5788,7 +6573,7 @@ struct Index {
   @Builder
   private setupDanger(label: () => string, controlId: string, isEnabled: () => boolean, action: () => void) {
     Column() {
-      Button(label())
+      Button(uiLabel(label(), this.uiLanguage))
         .type(ButtonType.Normal)
         .height('100%')
         .padding({ left: SPACE.lg, right: SPACE.lg })
@@ -5811,7 +6596,7 @@ struct Index {
   // 幽灵次操作（连接页「检测」、复核页「取消」）：透明底、无边框、accentText，与主操作同高 46。
   @Builder
   private setupGhost(label: () => string, controlId: string, isEnabled: () => boolean, action: () => void) {
-    Button(label())
+    Button(uiLabel(label(), this.uiLanguage))
       .type(ButtonType.Normal)
       .height(46)
       .padding({ left: SPACE.lg, right: SPACE.lg })
@@ -5835,13 +6620,13 @@ struct Index {
     value: () => string, secret: boolean, revealable: boolean, editable: () => boolean,
     onChange: (next: string) => void, maxLength: number = 16384) {
     Column({ space: 6 }) {
-      Text(label)
+      Text(uiLabel(label, this.uiLanguage))
         .fontSize(FONT.meta)
         .fontColor(palette(this.paletteId).muted)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
       Stack({ alignContent: Alignment.End }) {
-        TextInput({ text: value(), placeholder: placeholder })
+        TextInput({ text: value(), placeholder: uiLabel(placeholder, this.uiLanguage) })
           .id(controlId)
           .type(secret && this.revealedField !== focusKey ? InputType.Password : InputType.Normal)
           .showPasswordIcon(false)
@@ -5901,14 +6686,17 @@ struct Index {
     Column({ space: 10 }) {
       Row({ space: SPACE.sm }) {
         Column({ space: 2 }) {
-          Text(host.note ? host.note : host.addresses[0])
+          Text(host.note || host.computerName || host.addresses[0])
             .fontSize(FONT.title)
             .fontWeight(600)
             .fontColor(palette(this.paletteId).ink)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
-          if (host.note && host.addresses.length > 0) {
+          if (host.computerId) {
+            Text('授权 ' + host.id.slice(-6).toUpperCase()).fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+          }
+          if (!host.computerId && host.note && host.addresses.length > 0) {
             Text(host.addresses[0])
               .fontSize(FONT.meta)
               .fontColor(palette(this.paletteId).muted)
@@ -5928,6 +6716,21 @@ struct Index {
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
+      if (host.computerId) {
+        if (host.addresses.length > 1) {
+          UiChip({ label: '自动测速选路', current: !host.fixedAddress, viewId: 'auto_' + host.id,
+            onTap: () => this.pinAddress(host, '') })
+        }
+        ForEach(routeOrder(host, host.lastAddress, true), (address: string) => {
+          Text(address + (address === host.lastAddress ? ' · 上次连接' : '')).wordBreak(WordBreak.BREAK_ALL)
+            .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
+          if (host.addresses.length > 1 && host.addresses.includes(address)) {
+            UiChip({ label: host.fixedAddress === address ? '已固定此线路' : '固定此线路',
+              current: host.fixedAddress === address, viewId: 'pin_route_' + host.id + '_' + host.addresses.indexOf(address),
+              onTap: () => this.pinAddress(host, address) })
+          }
+        }, (address: string) => address + String(host.fixedAddress === address))
+      }
       if (this.removeHostId === host.id) {
         Text('移除后需重新配对或填写访问令牌。')
           .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).maxLines(2)
@@ -5963,8 +6766,42 @@ struct Index {
   @Builder
   private savedHostsSection() {
     Column({ space: SPACE.sm }) {
-      UiGroupHead({ title: '已保存主机', viewId: 'setup_saved' })
-      ForEach(this.savedHostGroups(), (group: SavedHostGroup) => {
+      if (this.computerList().length) {
+        UiGroupHead({ title: '我的电脑', viewId: 'setup_saved' })
+        ForEach(this.computerList(), (item: Computer) => {
+          Column({ space: SPACE.sm }) {
+            Row({ space: 8 }) {
+              Column({ space: 3 }) {
+                Text(item.name).fontSize(FONT.title).fontWeight(600).fontColor(palette(this.paletteId).ink)
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(routeLabel(item.selected) + (item.profiles.length > 1 ? ' · ' + item.profiles.length + ' 份授权' : ''))
+                  .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              this.setupSecondary(() => '连接', 'computer_' + item.id, () => !this.connecting,
+                () => { void this.connectHost(item.selected); })
+            }.width('100%')
+            Text(this.expandComputer === item.id ? '收起线路' : '查看线路与授权')
+              .fontSize(FONT.meta).fontColor(palette(this.paletteId).accentText).padding({ top: 6, bottom: 6 })
+              .id('computer_routes_' + item.id).onClick(() => {
+                this.expandComputer = this.expandComputer === item.id ? '' : item.id;
+                this.removeHostId = '';
+              })
+            if (this.expandComputer === item.id) {
+              ForEach(item.profiles, (host: HostProfile) => {
+                this.savedHostCard(host)
+              }, (host: HostProfile) => host.id + host.addresses.join('|') + host.fixedAddress)
+            }
+          }.padding(14).width('100%').alignItems(HorizontalAlign.Start).borderRadius(16)
+            .backgroundColor(palette(this.paletteId).surface).border({ width: 1, color: palette(this.paletteId).line })
+        }, (item: Computer) => item.id + item.name + item.profiles.map(row => row.id + row.addresses.join('|') + row.fixedAddress).join(','))
+      }
+      if (this.savedHostGroups().length > 0) {
+        Button(this.expandAdvanced ? '收起旧地址' : '高级连接 · 已保存地址')
+          .width('100%').height(44).fontSize(FONT.body).fontColor(palette(this.paletteId).accentText)
+          .backgroundColor(palette(this.paletteId).surface).borderRadius(12).id('advanced_saved_hosts')
+          .onClick(() => { this.expandAdvanced = !this.expandAdvanced; this.removeHostId = ''; })
+      }
+      ForEach(this.expandAdvanced ? this.savedHostGroups() : [], (group: SavedHostGroup) => {
         Column({ space: SPACE.sm }) {
           if (group.name !== '默认') {
             Text(group.name)
@@ -6191,7 +7028,7 @@ struct Index {
       UiPageHead({ title: '连接主机', subtitle: '连接运行 DSH 的电脑，查看会话并继续对话。',
         subtitleSize: 13, viewId: 'setup' }) {
         Column() {
-          UiIconButton({ symbol: 'info_circle', viewId: 'setup_about', isEnabled: !this.connecting,
+          UiIconButton({ symbol: 'info_circle', viewId: 'setup_about', iconImage: customIcon(this.paletteId, skinControlSlot('setup_about')), isEnabled: !this.connecting,
             onTap: () => { this.stopLanSearch(); this.showAbout = true; } })
         }
         .id('open_app_about_setup')
@@ -6205,6 +7042,7 @@ struct Index {
       this.pairingSection()
       this.manualSection()
       DiagnosticPanel()
+      this.languageControl()
     }
     .width('100%')
     .constraintSize({ maxWidth: 560 })
@@ -6218,11 +7056,43 @@ struct Index {
   @Builder
   private pairingReview() {
     Column({ space: SPACE.xl }) {
-      UiPageHead({ title: '配对主机', subtitle: this.lanReviewHost ? '配对码已验证，请确认电脑和网关地址。' :
+      UiPageHead({ title: this.pairing?.personal ? '个人设备配对' : '配对主机',
+        subtitle: this.pairing?.personal ? '请核对电脑地址。发起申请后，在电脑上选择权限并确认。' : this.lanReviewHost ? '配对码已验证，请确认电脑和网关地址。' :
         '确认这些地址来自你的 DSH Remote 主机管理页；连接时优先尝试第一个地址。',
         subtitleSize: 13, viewId: 'pairing_review_page' })
         .id('pairing_review')
       this.alert()
+      if (this.pairing?.personal && this.gateway?.connection.computerId &&
+        this.gateway.connection.computerId !== this.pairing.computerId && personalDevice(this.gateway.connection.token)) {
+        Row({ space: 10 }) {
+          Column({ space: 5 }) {
+            Text('加入我的设备').fontSize(FONT.body).fontWeight(600).fontColor(palette(this.paletteId).ink)
+            Text('需要管理权限。开启后，可将新电脑与「' + this.hostTitle() + '」关联，稍后还需单独确认。')
+              .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          Toggle({ type: ToggleType.Switch, isOn: this.linkComputer }).id('link_computer')
+            .selectedColor(palette(this.paletteId).accent).enabled(!this.personalProgress && !this.connecting)
+            .onChange((enabled: boolean) => { this.linkComputer = enabled; })
+        }.width('100%').padding(14).borderRadius(16).backgroundColor(palette(this.paletteId).surface)
+      }
+      if (this.showSeparateWarning()) {
+        Text('单独配对可能创建另一组设备。如要关联，请先连接原电脑并开启「加入我的设备」。')
+          .fontSize(FONT.body).fontColor(palette(this.paletteId).ink).width('100%')
+        UiChip({ label: this.separateAccepted ? '已确认单独配对' : '仍要单独配对', viewId: 'pair_separate',
+          current: this.separateAccepted, onTap: () => { this.separateAccepted = !this.separateAccepted; } })
+      }
+      if (this.personalProgress) {
+        Text(this.personalProgress).id('personal_pair_progress').fontSize(FONT.title).fontWeight(600)
+          .fontColor(palette(this.paletteId).accentText).width('100%')
+      }
+      if (this.joinName) {
+        Text('将「' + this.joinName + '」加入我的设备？这台电脑将能管理其他设备和已购服务。')
+          .fontSize(FONT.body).fontColor(palette(this.paletteId).ink).width('100%')
+        Row() {
+          this.setupPrimary(() => '确认添加这台电脑', 'confirm_join_computer', () => true,
+            () => { this.joinChoice?.(true); })
+        }.width('100%')
+      }
       UiGroup({ viewId: 'pairing_review_addresses' }) {
         Column({ space: 10 }) {
           if (this.lanReviewHost) {
@@ -6254,8 +7124,10 @@ struct Index {
       }
       Row({ space: SPACE.sm }) {
         this.setupGhost(() => '取消', 'cancel_pairing_review', () => !this.connecting, () => this.cancelPairing())
-        this.setupPrimary(() => this.connecting ? '正在连接…' : '确认并连接', 'confirm_pairing',
-          () => !this.connecting && !this.readingHosts, () => { void this.confirmPairing(); })
+        this.setupPrimary(() => this.personalProgress ? '等待确认…' : this.pairing?.personal ? '申请配对' :
+          this.connecting ? '正在连接…' : '确认并连接', 'confirm_pairing',
+          () => !this.connecting && !this.readingHosts && !this.personalProgress &&
+            (!this.showSeparateWarning() || this.separateAccepted), () => { void this.confirmPairing(); })
       }
       .width('100%')
       if (this.pairing?.addresses.some(origin => endpointKind(origin, false) === 'link-local')) {
@@ -6301,13 +7173,18 @@ struct Index {
         .alignItems(HorizontalAlign.Start)
         .padding(SPACE.lg)
       }
-      this.setupField('访问令牌', 'relay_gateway_token', '输入对应主机的访问令牌', 'relay_token',
-        () => this.relayToken, true, false, () => true, (value: string) => { this.relayToken = value; })
+      if (this.relayReview?.tunnel) {
+        Text('此入口使用加密设备凭据，请核对电脑上的证书指纹。')
+          .fontColor(palette(this.paletteId).muted).fontSize(FONT.meta).width('100%')
+      } else {
+        this.setupField('访问令牌', 'relay_gateway_token', '输入对应主机的访问令牌', 'relay_token',
+          () => this.relayToken, true, false, () => true, (value: string) => { this.relayToken = value; })
+      }
       Row({ space: SPACE.sm }) {
         this.setupGhost(() => '取消', 'cancel_relay_pairing_review', () => true,
           () => this.cancelRelayPairing())
         this.setupPrimary(() => '确认并连接', 'confirm_relay_pairing',
-          () => !this.connecting && !this.readingHosts && this.relayToken.trim().length > 0,
+          () => !this.connecting && !this.readingHosts && (!!this.relayReview?.tunnel || this.relayToken.trim().length > 0),
           () => { void this.confirmRelayPairing(); })
       }
       .width('100%')
@@ -6368,7 +7245,14 @@ struct Index {
         Scroll() {
           Column({ space: 10 }) {
             UiSectionHead({ title: '工作区', viewId: 'create_workspace' })
-            if (this.workspaces.length === 0) {
+            if (this.folderParent) {
+              Text(this.folderParent).fontSize(13).fontColor(palette(this.paletteId).muted).width('100%').maxLines(3)
+              TextInput({ text: this.folderName, placeholder: '新文件夹名称' }).maxLength(160).id('new_folder_name')
+                .onChange((value: string) => { this.folderName = value; })
+                .enabled(!this.folderCreated && !this.createBusy && !this.folderUnconfirmed)
+              Text(this.folderCreated ? '已创建目录，未自动重复创建。' : '在此目录新建文件夹，登记工作区并打开会话。')
+                .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
+            } else if (this.workspaces.length === 0) {
               Text(this.createBusy ? '正在读取工作区…' : '主机暂无可选工作区')
                 .fontSize(FONT.body).fontColor(palette(this.paletteId).muted)
               if (!this.createBusy && !this.createUnknown) {
@@ -6376,7 +7260,7 @@ struct Index {
                   onTap: () => this.openWorkspaceManager() }).id('create_manage_workspaces')
               }
             }
-            ForEach(this.workspaces, (item: Workspace) => {
+            ForEach(this.folderParent ? [] : this.workspaces, (item: Workspace) => {
               Column({ space: 4 }) {
                 Text(item.title || item.path || '未命名工作区').fontSize(16).fontColor(palette(this.paletteId).ink)
                 if (item.title && item.path) Text(item.path).fontSize(13).fontColor(palette(this.paletteId).muted)
@@ -6431,7 +7315,8 @@ struct Index {
           UiChip({ label: '取消', viewId: 'create_cancel', isEnabled: !this.createBusy,
             onTap: () => this.closeCreate() }).id('cancel_create')
           this.setupPrimary(() => this.createBusy ? '处理中…' : '创建会话', 'create_session',
-            () => !!this.selectedWorkspace && !this.createBusy && !this.createUnknown,
+            () => (!!this.selectedWorkspace || (!!this.folderParent && !!this.folderName.trim())) &&
+              !this.createBusy && !this.createUnknown && !this.folderUnconfirmed,
             () => { void this.createSession(); })
         }
         .width('100%')
@@ -6458,7 +7343,7 @@ struct Index {
       UiPageHead({ title: '通知提醒',
         subtitle: '应用在前台时可接收审批、提问和任务结果通知；重新打开应用后可以补收网关仍保留的任务结果。',
         subtitleSize: 13, viewId: 'notification_settings' }) {
-        UiIconButton({ symbol: 'arrow_left', viewId: 'notification_close', isEnabled: !this.notificationBusy,
+        UiIconButton({ symbol: 'arrow_left', viewId: 'notification_close', iconImage: customIcon(this.paletteId, 'back'), isEnabled: !this.notificationBusy,
           onTap: () => { this.showNotificationSettings = false; } }).id('close_notification_settings')
       }
       this.alert()
@@ -6492,6 +7377,18 @@ struct Index {
             onTap: () => { void this.changeNotificationPermission(true); } }).id('system_notification_settings')
         }
       }
+      UiGroupHead({ title: '本机测试通知', viewId: 'notification_test' })
+      Column({ space: 8 }) {
+        Text(this.testNoticeStatus || (this.messageNotices ? '使用实际通知渠道，不会创建任务或提交审批。' :
+          '请先开启审批、提问与任务结果通知。')).fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
+        Flex({ wrap: FlexWrap.Wrap }) {
+          ForEach(['审批提醒', '本轮结束', '执行失败'], (label: string, index: number) => {
+            UiChip({ label: label, viewId: 'test_notice_' + index, isEnabled: !this.testingNotice && this.messageNotices,
+              onTap: () => { void this.sendTestNotice(['approval', 'ended', 'error'][index]); } })
+              .margin({ right: 6, bottom: 4 })
+          }, (label: string) => label)
+        }.width('100%')
+      }.padding(14).backgroundColor(palette(this.paletteId).bg2).borderRadius(14).width('100%')
       UiGroupHead({ title: '后台检查', viewId: 'notification_background' })
       UiGroup({ viewId: 'notification_background_group' }) {
         UiRow({ controlId: 'background_poll', title: '后台检查',
@@ -6572,7 +7469,8 @@ struct Index {
             }
           }
           if (!this.gateway?.securePushTransport) {
-            Text('离线推送需要 HTTPS 或加密中转。')
+            Text(this.gateway?.quickTunnel ? '加密快速入口不支持离线推送，可启用后台定时检查。' :
+              '离线推送需要 HTTPS 或加密中转。')
               .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
               .width('100%').padding({ left: 14, right: 14, bottom: 10 })
           } else if (this.offlinePush?.configured === false) {
@@ -6634,11 +7532,11 @@ struct Index {
   private pendingForm() {
     Column({ space: 14 }) {
       Row({ space: 8 }) {
-        UiIconButton({ symbol: 'arrow_left', viewId: 'close_pending', isEnabled: !this.pendingBusy,
+        UiIconButton({ symbol: 'arrow_left', viewId: 'close_pending', iconImage: customIcon(this.paletteId, 'back'), isEnabled: !this.pendingBusy,
           onTap: () => this.closePending() }).id('close_pending')
         Column() {
-          UiPageHead({ title: '待处理请求',
-            subtitle: this.pendingFeedback !== '' ? this.pendingFeedback : this.visiblePending().length + ' 条',
+          UiPageHead({ title: !this.selectedPending && this.reviewTab === 'records' ? '审批记录' : '待处理请求',
+            subtitle: this.reviewTab === 'records' && !this.selectedPending ? this.visibleReviews().length + ' 条' : this.pendingFeedback !== '' ? this.pendingFeedback : this.visiblePending().length + ' 条',
             viewId: 'pending' })
         }.layoutWeight(1)
       }.width('100%').alignItems(VerticalAlign.Center)
@@ -6646,7 +7544,31 @@ struct Index {
       Scroll() {
         Column({ space: 12 }) {
           if (!this.selectedPending) {
-            if (this.visiblePending().length === 0) {
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(['全部', '审批', '提问', '记录'], (label: string, index: number) => {
+                UiChip({ label: label, viewId: 'pending_tab_' + index, current: this.reviewTab === ['all', 'approval', 'question', 'records'][index],
+                  onTap: () => { this.reviewTab = ['all', 'approval', 'question', 'records'][index]; } })
+                  .margin({ right: 6, bottom: 4 })
+              }, (label: string) => label)
+            }.width('100%')
+            if (this.reviewTab === 'records') {
+              Text('按本机授权保留最近 40 条。不会保存请求参数、审查原文或 AI 摘要。')
+                .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
+              ForEach(this.visibleReviews(), (row: ReviewRow, index: number) => {
+                Column({ space: 6 }) {
+                  Text(row.tool + ' · ' + reviewOutcome(row.outcome)).fontSize(15).fontWeight(600)
+                    .fontColor(palette(this.paletteId).ink).width('100%')
+                  Text(row.source + ' · ' + new Date(row.at).toLocaleString()).fontSize(13)
+                    .fontColor(palette(this.paletteId).muted).width('100%')
+                  Text(this.pendingSessionTitle(row.sessionId)).fontSize(13).maxLines(2)
+                    .fontColor(palette(this.paletteId).muted).width('100%')
+                }.width('100%').padding(12).backgroundColor(palette(this.paletteId).bg2).borderRadius(12)
+                  .id('review_record_' + index)
+              }, (row: ReviewRow) => JSON.stringify(row))
+              if (this.visibleReviews().length === 0) {
+                Text('暂无审批记录').fontSize(15).fontColor(palette(this.paletteId).muted)
+              }
+            } else if (this.visiblePending().length === 0) {
               Text('当前没有待处理请求').fontSize(FONT.title).fontColor(palette(this.paletteId).muted)
             }
             ForEach(this.visiblePending(), (request: PendingRequest) => {
@@ -6707,6 +7629,24 @@ struct Index {
                 Text(request.title).fontSize(20).fontWeight(FontWeight.Bold).fontColor(palette(this.paletteId).ink)
                 Text(this.pendingSessionTitle(request.sessionId)).fontSize(13).fontColor(palette(this.paletteId).muted)
                 if (request.kind === 'approval') {
+                  Text(reviewSource(request.reviewReason)).fontSize(13).fontColor(palette(this.paletteId).muted)
+                  if (canSummarize(request.reviewReason)) {
+                    if (this.summaryText(request)) {
+                      Text(this.summaryText(request)).id('approval_summary_result').fontSize(14)
+                        .fontColor(palette(this.paletteId).ink).width('100%')
+                    } else if (this.summaryConfirm === this.summaryKey(request)) {
+                      Text('将工具名称和审查理由交给此会话模型生成中文摘要，会消耗额度。摘要仅供参考，不改变审批决定。')
+                        .fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
+                      Row({ space: 8 }) {
+                        UiChip({ label: '取消', viewId: 'approval_summary_cancel', onTap: () => { this.summaryConfirm = ''; } })
+                        UiChip({ label: '确认生成', viewId: 'approval_summary_confirm', current: true,
+                          onTap: () => { void this.generateSummary(request); } })
+                      }
+                    } else {
+                      UiChip({ label: 'AI 中文摘要 · 消耗额度', viewId: 'approval_summary_open',
+                        onTap: () => { this.summaryConfirm = this.summaryKey(request); } })
+                    }
+                  }
                   Text(request.detail || '主机没有提供更多审批详情。').fontSize(FONT.title)
                     .fontColor(palette(this.paletteId).ink)
                     .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE).width('100%')
@@ -6766,7 +7706,7 @@ struct Index {
   private planHistoryView() {
     Column({ space: 14 }) {
       Row({ space: 8 }) {
-        UiIconButton({ symbol: 'arrow_left', viewId: 'close_plan_history',
+        UiIconButton({ symbol: 'arrow_left', viewId: 'close_plan_history', iconImage: customIcon(this.paletteId, 'back'),
           onTap: () => this.closePlanHistory() }).id('close_plan_history')
         Column() {
           UiPageHead({ title: '历史计划', viewId: 'plan_history' })
@@ -6873,7 +7813,8 @@ struct Index {
           isEnabled: !this.choosingImages && !this.sending && !this.sendUncertain &&
             this.draftImages.length < MAX_DRAFT_IMAGES,
           onTap: () => this.runComposerSheetAction(() => { void this.chooseImages(); }) })
-        UiRow({ controlId: 'pick_chat_file', title: '附件', description: '主机文件或本机文件',
+        UiRow({ controlId: 'pick_chat_file',
+                  iconImage: customIcon(this.paletteId, skinControlSlot('pick_chat_file')), title: '附件', description: '主机文件或本机文件',
           symbol: 'doc_text', symbolSize: 24, first: false,
           isEnabled: !this.choosingImages && !this.sending && !this.sendUncertain &&
             this.draftFiles.length < MAX_DRAFT_FILES,
@@ -6898,18 +7839,21 @@ struct Index {
   @Builder
   private sessionActionsMenu() {
     Menu() {
-      MenuItem({ content: '子任务' }).id('open_subagents')
+      MenuItem({ content: uiLabel('子任务', this.uiLanguage) }).id('open_subagents')
         .enabled(!this.sending && !this.sendUncertain)
         .onClick(() => {
           this.subagentUpdates = [];
           this.showSubagents = true;
         })
       if (!this.isActiveRecord()) {
-        MenuItem({ content: '文件' }).id('open_session_files')
+        MenuItem({ content: uiLabel('文件', this.uiLanguage) }).id('open_session_files')
           .onClick(() => this.openFiles(this.active?.cwd ?? ''))
-        MenuItem({ content: '队列' }).id('open_queue')
+        MenuItem({ content: uiLabel('队列', this.uiLanguage) }).id('open_queue')
           .onClick(() => { this.showQueue = true; })
-        MenuItem({ content: '洞察' }).id('open_session_insights')
+        MenuItem({ content: uiLabel('电脑画面', this.uiLanguage) }).id('open_computer_frame')
+          .enabled(!this.sending && !this.sendUncertain)
+          .onClick(() => this.openHostTools('capture'))
+        MenuItem({ content: uiLabel('洞察', this.uiLanguage) }).id('open_session_insights')
           .enabled(!this.sending && !this.sendUncertain)
           .onClick(() => this.openSessionInsights())
         if (this.active && this.goalFor(this.active.sessionId)) {
@@ -6919,14 +7863,14 @@ struct Index {
           })
         }
       }
-      MenuItem({ content: '连接状态' }).id('open_chat_connection_status')
+      MenuItem({ content: uiLabel('连接状态', this.uiLanguage) }).id('open_chat_connection_status')
         .onClick(() => this.openConnectionStatus())
       if (!this.isActiveRecord() && this.pendingRequests.some(item => item.sessionId === this.active?.sessionId)) {
-        MenuItem({ content: '查看待处理请求' }).id('open_session_pending')
+        MenuItem({ content: uiLabel('查看待处理请求', this.uiLanguage) }).id('open_session_pending')
           .onClick(() => this.openPending(this.active?.sessionId))
       }
       if (this.planRecords.length) {
-        MenuItem({ content: '历史计划' }).id('open_plan_history')
+        MenuItem({ content: uiLabel('历史计划', this.uiLanguage) }).id('open_plan_history')
           .onClick(() => this.showPlanHistory = true)
       }
       if (!this.isActiveRecord() && this.turnChanges.length) {
@@ -6946,7 +7890,7 @@ struct Index {
     Row({ space: 4 }) {
       Text('+').fontSize(16).fontWeight(600).fontColor(palette(this.paletteId).onAccent)
       if (!this.compactWidth()) {
-        Text('新会话').fontSize(14).fontWeight(650).fontColor(palette(this.paletteId).onAccent)
+        Text(uiLabel('新会话', this.uiLanguage)).fontSize(14).fontWeight(650).fontColor(palette(this.paletteId).onAccent)
       }
     }
   }
@@ -6957,9 +7901,14 @@ struct Index {
       // 顶栏：品牌点 + 品牌名/当前主机；右侧只有插件快捷与连接胶囊。
       Row({ space: 8 }) {
         Row({ space: 5 }) {
-          Row().width(8).height(8).borderRadius(4)
-            .linearGradient({ angle: 135, colors: [[palette(this.paletteId).accent, 0],
-              [palette(this.paletteId).accentText, 1]] })
+          if (customIcon(this.paletteId, 'avatar')) {
+            Image(customIcon(this.paletteId, 'avatar')).width(32).height(32).borderRadius(16)
+              .objectFit(ImageFit.Cover).draggable(false)
+          } else {
+            Row().width(8).height(8).borderRadius(4)
+              .linearGradient({ angle: 135, colors: [[palette(this.paletteId).accent, 0],
+                [palette(this.paletteId).accentText, 1]] })
+          }
           Column({ space: 0 }) {
             Text('DSH Remote').fontSize(13.5).fontWeight(650).fontColor(palette(this.paletteId).ink)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -6993,7 +7942,7 @@ struct Index {
       }.width('100%').alignItems(VerticalAlign.Center)
       // 标题行：24sp/700 + 实心「+ 新会话」。
       Row({ space: 8 }) {
-        Text(this.showArchived ? '已归档' : '会话').fontSize(FONT.page).fontWeight(700)
+        Text(uiLabel(this.showArchived ? '已归档' : '会话', this.uiLanguage)).fontSize(FONT.page).fontWeight(700)
           .fontColor(palette(this.paletteId).ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
         Button({ type: ButtonType.Normal }) {
@@ -7006,6 +7955,18 @@ struct Index {
         .accessibilityText('新建会话')
         .onClick(() => { void this.openCreate(); })
       }.width('100%').alignItems(VerticalAlign.Center)
+      if (this.computerList().length > 1 || (this.profiles.length > 0 && !this.hadPersonalDevice())) {
+        Scroll() {
+          Row({ space: 8 }) {
+            UiChip({ label: this.hadPersonalDevice() ? '跨电脑概览' : '整理旧版连接', viewId: 'device_overview',
+              onTap: () => this.openDeviceHub(this.hadPersonalDevice()) })
+            ForEach(this.computerList(), (pc: Computer) => {
+              UiChip({ label: pc.name, literal: true, current: pc.active, viewId: 'switch_' + pc.id,
+                onTap: () => { if (!pc.active) { this.leavingCatalog(); void this.openComputer(pc.selected.id, ''); } } })
+            }, (pc: Computer) => pc.id + pc.name + pc.selected.id + String(pc.active))
+          }
+        }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
+      }
       // 工作区行：整行下拉 + 右侧「…」。
       Row({ space: 8 }) {
         Row({ space: 6 }) {
@@ -7034,7 +7995,7 @@ struct Index {
       }.width('100%')
       // 分区头 + 排序：右侧是 34 高的小控件，点按在「按时间/按工作区」间切换。
       Row({ space: 6 }) {
-        Text(this.showArchived ? '已归档' : '最近会话').fontSize(12.5).fontWeight(500)
+        Text(uiLabel(this.showArchived ? '已归档' : '最近会话', this.uiLanguage)).fontSize(12.5).fontWeight(500)
           .fontColor(palette(this.paletteId).muted).maxLines(1).layoutWeight(1)
         Row({ space: 4 }) {
           Text(this.sessionSort === 'time' ? '按时间' : '按工作区').fontSize(12)
@@ -7064,7 +8025,7 @@ struct Index {
       // 行间 1px line；模糊半径集中在 Appearance.PANEL_BLUR_RADIUS。
       // 跨设备接续指针仍由网关保存并在进出会话时读取/发布，但客户端暂不在首页展示接续卡。
       // 空态时不渲染列表（Visibility.None 不占位），由上面的 catalogEmpty 居中占满剩余高度。
-      List({ space: 0 }) {
+      List({ space: 0, scroller: this.catalogScroller }) {
         ForEach(this.catalogRows(), (row: CatalogRow) => {
           ListItem() {
             if (row.session) {
@@ -7075,7 +8036,7 @@ struct Index {
                       .fontColor(palette(this.paletteId).ink).maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                     if (row.pinned) {
-                      Text('置顶').fontSize(FONT.caption).fontColor(palette(this.paletteId).accentText)
+                      Text(uiLabel('置顶', this.uiLanguage)).fontSize(FONT.caption).fontColor(palette(this.paletteId).accentText)
                     }
                   }.width('100%')
                   Row({ space: 0 }) {
@@ -7088,7 +8049,7 @@ struct Index {
                       .textAlign(TextAlign.End).layoutWeight(1).padding({ left: 8 })
                   }.width('100%').alignItems(VerticalAlign.Center)
                   if (!this.showArchived && this.sessionRunning(row.session)) {
-                    Text('运行中').fontSize(FONT.meta)
+                    Text(uiLabel('运行中', this.uiLanguage)).fontSize(FONT.meta)
                       .fontColor(palette(this.paletteId).muted).maxLines(1)
                   }
                 }.layoutWeight(1).alignItems(HorizontalAlign.Start)
@@ -7128,6 +8089,7 @@ struct Index {
         .border({ width: 1, color: palette(this.paletteId).line })
         .divider({ strokeWidth: 1, color: palette(this.paletteId).line, startMargin: 14, endMargin: 14 })
         .clip(true)
+        .onAppear(() => this.restoreCatalog())
         .visibility(this.catalogIsEmpty() ? Visibility.None : Visibility.Visible)
     }.width('100%').height('100%').constraintSize({ maxWidth: this.metrics().contentMaxWidth })
       .padding({ left: this.metrics().gutter, right: this.metrics().gutter, top: 8, bottom: 4 })
@@ -7559,7 +8521,7 @@ struct Index {
             }
           } else if (message.text) MarkdownView({ source: message.text, viewId: 'message_' + message.seq })
           // 历史工具调用：每个 tool-call 块一行折叠小卡，默认收起；展开内容在 ToolCallRow 内滚动。
-          if (!message.user && message.tools.length > 0) {
+          if (this.chatPrefs.showTools && !message.user && message.tools.length > 0) {
             ForEach(message.tools, (tool: ToolBlockView, index: number) => {
               ToolCallRow({ tool: tool, viewKey: message.seq + '_' + index,
                 expanded: this.toolRowExpanded(message.seq, index),
@@ -7684,6 +8646,11 @@ struct Index {
       this.deliveryCard(row.seq)
     } else {
       Column({ space: 8 }) {
+        if (row.seq === this.taskAnchorSeq && this.taskAnchorLabel) {
+          Text(this.taskAnchorLabel).id('task_notice_event_' + row.seq).fontSize(14)
+            .fontColor(palette(this.paletteId).accentText).padding(10).backgroundColor(palette(this.paletteId).bg2)
+            .borderRadius(10).width('100%')
+        }
         if (row.failure) this.failureCard(row.failure)
         if (this.turnResults.has(row.seq)) {
           TurnResultBar({ result: this.turnResults.get(row.seq), copyText: this.turnResultText(row.seq),
@@ -7699,7 +8666,7 @@ struct Index {
   @Builder
   private sessionMoreButton() {
     Row({ space: 4 }) {
-      Text('更多操作').fontSize(12).fontColor(palette(this.paletteId).muted)
+      Text(uiLabel('更多操作', this.uiLanguage)).fontSize(12).fontColor(palette(this.paletteId).muted)
       Text('▾').fontSize(11).fontColor(palette(this.paletteId).muted)
     }
     .height(32).padding({ left: 10, right: 10 }).borderRadius(10)
@@ -7715,7 +8682,7 @@ struct Index {
       // 浮动顶栏：‹ + 会话标题 +（子代理）+「…」；刷新/操作收进「…」与侧栏。
       Row({ space: 6 }) {
         if (!this.wideLayout || this.returnToSearch || this.active?.origin === 'subagent') {
-          UiIconButton({ symbol: 'arrow_left', viewId: 'back_to_sessions', isEnabled: !this.sending,
+          UiIconButton({ symbol: 'arrow_left', viewId: 'back_to_sessions', iconImage: customIcon(this.paletteId, 'back'), isEnabled: !this.sending,
             onTap: () => this.backFromConversation() }).id('back_to_sessions')
             .accessibilityText(this.returnToSearch ? '搜索结果' : this.active?.origin === 'subagent' ? '父会话' : '返回')
         }
@@ -7760,10 +8727,10 @@ struct Index {
         }.width('100%').padding({ left: 6, right: 6 })
       }
       if (this.isActiveRecord()) {
-        Text(this.active?.origin === 'subagent' ? '子任务记录 · 只读' : '只读记录').id('readonly_conversation')
+        Text(uiLabel(this.active?.origin === 'subagent' ? '子任务记录 · 只读' : '只读记录', this.uiLanguage)).id('readonly_conversation')
           .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
       } else if (this.isActiveArchived()) {
-        Text('已归档').fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
+        Text(uiLabel('已归档', this.uiLanguage)).fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
       }
       if (this.sessionNotice) {
         Text(this.sessionNotice).fontSize(FONT.meta).fontColor(palette(this.paletteId).muted).width('100%')
@@ -7828,10 +8795,10 @@ struct Index {
             Row({ space: 6 }) {
               Row().width(6).height(6).borderRadius(3)
                 .backgroundColor(palette(this.paletteId).accentText)
-              Text('对话').fontSize(12).fontColor(palette(this.paletteId).muted).maxLines(1)
+              Text(uiLabel('对话', this.uiLanguage)).fontSize(12).fontColor(palette(this.paletteId).muted).maxLines(1)
               Blank()
               if (this.activeRunning()) {
-                Text('运行中').fontSize(11).fontColor(palette(this.paletteId).warning).maxLines(1)
+                Text(uiLabel('运行中', this.uiLanguage)).fontSize(11).fontColor(palette(this.paletteId).warning).maxLines(1)
               }
             }.width('100%').padding({ left: 6, right: 6, top: 2, bottom: 2 })
             .id('chat_conversation_section')
@@ -7978,7 +8945,7 @@ struct Index {
             Row().width(7).height(7).borderRadius(4)
               .backgroundColor(this.activeRunning() ? palette(this.paletteId).accentText :
                 palette(this.paletteId).textDisabled)
-            Text(this.activeRunning() ? '运行中…' : (this.sending ? '发送中…' : '就绪')).fontSize(12)
+            Text(uiLabel(this.activeRunning() ? '运行中…' : (this.sending ? '发送中…' : '就绪'), this.uiLanguage)).fontSize(12)
               .fontColor(palette(this.paletteId).muted).maxLines(1)
             // 计划模式的状态说明压成状态行右侧的 11sp 单行文本（超长省略），不再占独立两行。
             if (this.planModeVisible()) {
@@ -8005,13 +8972,22 @@ struct Index {
               .clip(true)
             }
             Button() {
-              Text('+').fontSize(20).fontColor(palette(this.paletteId).accentText)
+              if (customIcon(this.paletteId, 'attachment')) {
+                Image(customIcon(this.paletteId, 'attachment')).width(22).height(22).objectFit(ImageFit.Contain).draggable(false)
+              } else {
+                Text('+').fontSize(20).fontColor(palette(this.paletteId).accentText)
+              }
             }.type(ButtonType.Normal).width(34).height(34).padding(0).backgroundColor(Color.Transparent)
-            .id('open_composer_menu').accessibilityText('添加附件或引用')
+            .id('open_composer_menu').accessibilityText(uiLabel('添加附件或引用', this.uiLanguage))
             .onClick(() => this.openComposerSheet())
           }.width('100%').alignItems(VerticalAlign.Center)
-          TextArea({ text: this.draft, controller: this.composerInput, placeholder: '给 DSH 发消息…' }).id('composer').width('100%')
+          TextArea({ text: this.draft, controller: this.composerInput, placeholder: uiLabel('给 DSH 发消息…', this.uiLanguage) }).id('composer').width('100%')
             .constraintSize({ minHeight: 44, maxHeight: this.metrics().composerMaxHeight }).onChange(value => this.changeDraft(value))
+            .enterKeyType(this.chatPrefs.enterSends ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
+            .onSubmit((key: EnterKeyType) => {
+              if (key === EnterKeyType.Send && this.chatPrefs.enterSends && !this.showPending && !this.permissionSession &&
+                !this.chatPreferencesOpen && !this.showComposerSheet && !this.showVoice && this.visible) this.tapSend();
+            })
             .onAppear(() => this.enterComposerLayout())
             .onDisAppear(() => this.leaveComposerLayout())
             .onTextSelectionChange((start, end) => this.changeComposerSelection(start, end))
@@ -8028,8 +9004,13 @@ struct Index {
             Scroll() {
               Row({ space: 6 }) {
                 Column() {
-                  Button('指令').type(ButtonType.Normal).height('100%').fontSize(12)
-                    .fontColor(palette(this.paletteId).muted)
+                  Button() {
+                    if (customIcon(this.paletteId, 'commands')) {
+                      Image(customIcon(this.paletteId, 'commands')).width(20).height(20).objectFit(ImageFit.Contain).draggable(false)
+                    } else {
+                      Text(uiLabel('指令', this.uiLanguage)).fontSize(12).fontColor(palette(this.paletteId).muted)
+                    }
+                  }.type(ButtonType.Normal).height('100%').accessibilityText(uiLabel('指令', this.uiLanguage))
                     .backgroundColor(Color.Transparent)
                     .padding({ left: 8, right: 8 })
                     .enabled(!this.draftImages.length && !this.draftFiles.length && (!this.draft.trim() || slashPrefix(this.draft) !== undefined))
@@ -8045,6 +9026,18 @@ struct Index {
                 .border({ width: 1, color: palette(this.paletteId).line })
                 .borderRadius(10)
                 .clip(true)
+                UiChip({ label: '权限', viewId: 'chat_open_permissions', isEnabled: !this.sending && !this.sendUncertain &&
+                  !this.isActiveReadOnly() && !this.activeSlash(), onTap: () => {
+                    this.slashPanel = false;
+                    this.closeReferences();
+                    this.permissionSession = this.active?.sessionId ?? '';
+                  } })
+                UiChip({ label: '常用词与偏好', viewId: 'chat_open_preferences', isEnabled: !this.sending && !this.sendUncertain,
+                  onTap: () => {
+                    this.slashPanel = false;
+                    this.closeReferences();
+                    this.chatPreferencesOpen = true;
+                  } })
                 Column() {
                   Button('模型').type(ButtonType.Normal).height('100%').fontSize(12)
                     .fontColor(palette(this.paletteId).muted)
@@ -8097,8 +9090,16 @@ struct Index {
               .borderRadius(12)
               .clip(true)
             }
-            Button(this.sendButtonLabel()).id('send_prompt').backgroundColor(palette(this.paletteId).accent)
-              .fontColor(palette(this.paletteId).onAccent).fontSize(13)
+            Button() {
+              Row({ space: 4 }) {
+                if (customIcon(this.paletteId, 'send')) {
+                  Image(customIcon(this.paletteId, 'send')).width(16).height(16).objectFit(ImageFit.Contain).draggable(false)
+                }
+                Text(uiLabel(this.sendButtonLabel(), this.uiLanguage)).maxLines(1).fontSize(13)
+                  .fontColor(palette(this.paletteId).onAccent)
+              }
+            }.id('send_prompt').backgroundColor(palette(this.paletteId).accent)
+              .accessibilityText(uiLabel(this.sendButtonLabel(), this.uiLanguage))
               .height(38).constraintSize({ minWidth: 64, maxWidth: 108 }).padding({ left: 10, right: 10 })
               .borderRadius(14)
               .enabled(this.canSendDraft())
@@ -8168,7 +9169,11 @@ struct Index {
           Column({ space: 3 }) {
             // 皮肤自带 nav 素材时用整套角色图标（图片本身带颜色，仅用透明度/缩放强调选中）；
             // 没有 nav 素材的皮肤沿用 24sp 的 sys.symbol 图标。
-            if (this.primaryTabNavIcon(index) !== '') {
+            if (customIcon(this.paletteId, entry.key === 'sessions' ? 'chat' : entry.key)) {
+              Image(customIcon(this.paletteId, entry.key === 'sessions' ? 'chat' : entry.key))
+                .width(24).height(24).objectFit(ImageFit.Contain)
+                .opacity(this.primaryTab === entry.key ? 1 : 0.72)
+            } else if (this.primaryTabNavIcon(index) !== '') {
               Image($rawfile('skins/' + this.primaryTabNavIcon(index)))
                 .width(24)
                 .height(24)
@@ -8181,7 +9186,7 @@ struct Index {
                 .fontColor([this.primaryTab === entry.key ? palette(this.paletteId).navAccent :
                   palette(this.paletteId).navInk])
             }
-            Text(entry.label).fontSize(11)
+            Text(uiLabel(entry.label, this.uiLanguage)).fontSize(11)
               .fontWeight(this.primaryTab === entry.key ? FontWeight.Medium : FontWeight.Normal)
               .fontColor(this.primaryTab === entry.key ? palette(this.paletteId).navAccent :
                 palette(this.paletteId).navInk)
@@ -8189,7 +9194,7 @@ struct Index {
           }
           .layoutWeight(1).height(this.metrics().dockHeight).justifyContent(FlexAlign.Center)
           .id('primary_tab_' + entry.key)
-          .accessibilityText(entry.accessibility)
+          .accessibilityText(uiLabel(entry.accessibility, this.uiLanguage))
           .accessibilitySelected(this.primaryTab === entry.key)
           .clickEffect({ level: ClickEffectLevel.LIGHT })
           .onClick(() => this.switchPrimaryTab(entry.key))
@@ -8207,14 +9212,14 @@ struct Index {
   private primaryRail() {
     Column({ space: 4 }) {
       ForEach(PRIMARY_ENTRIES, (entry: PrimaryEntryDef) => {
-        Text(entry.label).fontSize(13)
+        Text(uiLabel(entry.label, this.uiLanguage)).fontSize(13)
           .fontWeight(this.primaryTab === entry.key ? FontWeight.Bold : FontWeight.Normal)
           .fontColor(this.primaryTab === entry.key ? palette(this.paletteId).navAccent : palette(this.paletteId).navInk)
           .width('100%').height(52).textAlign(TextAlign.Center)
           .backgroundColor(this.primaryTab === entry.key ? palette(this.paletteId).navSelection : Color.Transparent)
           .borderRadius(12)
           .id('primary_tab_' + entry.key)
-          .accessibilityText(entry.accessibility)
+          .accessibilityText(uiLabel(entry.accessibility, this.uiLanguage))
           .accessibilitySelected(this.primaryTab === entry.key)
           .clickEffect({ level: ClickEffectLevel.LIGHT })
           .onClick(() => this.switchPrimaryTab(entry.key))
@@ -8254,6 +9259,11 @@ struct Index {
       Stack() {
         HostFilesPage({ connection: this.gateway.connection, initialPath: this.filesPath, initialFile: this.deliveredFile,
           backSignal: this.filesBack, foreground: this.visible && !this.showFileInbox, onExit: () => this.closeFiles(),
+          onCreateWorkspace: (path: string) => {
+            if (!path || this.sending || this.sendUncertain || this.showCreate) return;
+            this.closeFiles();
+            void this.openCreate(path);
+          },
           onInbox: this.gateway.supportsFileInbox ? () => { this.showFileInbox = true; } : undefined })
           .visibility(this.showFileInbox ? Visibility.Hidden : Visibility.Visible)
         if (this.showFileInbox) {
@@ -8267,13 +9277,33 @@ struct Index {
   }
 
   // 更多页（Android 新版）：页头 +「分组标题 + 一张圆角容器 + 行内图标」，不再每行一张独立卡片。
+  private chooseLanguage(value: string): void {
+    const context = this.getUIContext().getHostContext();
+    if (!context) return;
+    void saveLanguage(context, value).catch(() => this.switchHint('无法保存语言偏好。'));
+  }
+
+  @Builder
+  private languageControl() {
+    Row({ space: 8 }) {
+      Text(this.uiLanguage === 'en' ? 'Language' : '语言').layoutWeight(1)
+        .fontSize(14).fontColor(palette(this.paletteId).ink)
+      UiChip({ label: '跟随系统', viewId: 'language_system', current: this.languageChoice === 'system',
+        onTap: () => this.chooseLanguage('system') })
+      UiChip({ label: '中文', viewId: 'language_zh', current: this.languageChoice === 'zh',
+        onTap: () => this.chooseLanguage('zh') })
+      UiChip({ label: 'English', viewId: 'language_en', current: this.languageChoice === 'en',
+        onTap: () => this.chooseLanguage('en') })
+    }.width('100%').padding({ top: 5, bottom: 5 })
+  }
+
   @Builder
   private moreEntry() {
     Scroll() {
       Column({ space: 14 }) {
         UiPageHead({ title: '更多', subtitle: this.address, viewId: 'more' }) {
           Column() {
-            UiIconButton({ symbol: 'square_stack_3d', viewId: 'more_host',
+            UiIconButton({ symbol: 'square_stack_3d', viewId: 'more_host', iconImage: customIcon(this.paletteId, skinControlSlot('more_host')),
               onTap: () => { void this.disconnect(); } })
           }
           // 沿用该按钮既有 control id（会话首页 brand 副标题的 host_settings 同时保留，
@@ -8281,19 +9311,36 @@ struct Index {
           .id('more_host_settings')
           .accessibilityText('主机')
         }
+        this.languageControl()
+        UiGroup({ viewId: 'more_devices', translucent: true }) {
+          UiRow({ controlId: 'open_device_hub',
+                  iconImage: customIcon(this.paletteId, skinControlSlot('open_device_hub')), title: '我的设备', description: '跨电脑查看会话、管理授权设备',
+            symbol: 'square_stack_3d', first: true, isEnabled: !this.sending && !this.sendUncertain,
+            onTap: () => this.openDeviceHub() })
+          UiRow({ controlId: 'open_cloud_relay',
+                  iconImage: customIcon(this.paletteId, skinControlSlot('open_cloud_relay')), title: '云中转', description: '加密公网连接、激活和服务分配',
+            symbol: 'cloud', first: false, isEnabled: !!this.gateway && !this.sending && !this.sendUncertain,
+            onTap: () => { this.showCloudRelay = true; } })
+          UiRow({ controlId: 'open_host_tools',
+                  iconImage: customIcon(this.paletteId, skinControlSlot('open_host_tools')), title: '主机工具', description: '技能、团队、任务看板、扩展与诊断',
+            symbol: 'desktop', first: false, isEnabled: !this.sending && !this.sendUncertain,
+            onTap: () => this.openHostTools('home') })
+        }
         ForEach(MORE_GROUPS, (group: MoreGroupDef) => {
           Column({ space: 6 }) {
             UiGroupHead({ title: group.label, viewId: 'more_' + group.key })
             UiGroup({ viewId: 'more_' + group.key, translucent: true }) {
               ForEach(group.entries, (entry: MoreEntryDef, index: number) => {
-                UiRow({ controlId: entry.controlId, title: entry.label, description: entry.description,
+                UiRow({ controlId: entry.controlId,
+                  iconImage: customIcon(this.paletteId, skinControlSlot(entry.controlId)), title: entry.label, description: entry.description,
                   symbol: this.moreEntrySymbol(entry.key), first: index === 0,
                   isEnabled: this.moreEntryUsable(entry), onTap: () => this.openMoreEntry(entry.key) })
               }, (entry: MoreEntryDef) => entry.key)
               // 「操作回执」与「外观与皮肤」一样单列（不进 MORE_GROUPS，既有分组断言不变），
               // 视觉上作为「主机」组的最后一行。
               if (group.key === 'host') {
-                UiRow({ controlId: OPERATION_RECEIPTS_ENTRY.controlId, title: OPERATION_RECEIPTS_ENTRY.label,
+                UiRow({ controlId: OPERATION_RECEIPTS_ENTRY.controlId,
+                  iconImage: customIcon(this.paletteId, skinControlSlot(OPERATION_RECEIPTS_ENTRY.controlId)), title: OPERATION_RECEIPTS_ENTRY.label,
                   description: OPERATION_RECEIPTS_ENTRY.description,
                   symbol: this.moreEntrySymbol(OPERATION_RECEIPTS_ENTRY.key), first: false,
                   isEnabled: this.moreEntryUsable(OPERATION_RECEIPTS_ENTRY),
@@ -8302,7 +9349,8 @@ struct Index {
               // 「外观与皮肤」保持独立入口数据（不进 MORE_GROUPS，既有分组断言不变），
               // 视觉上作为「设置」组的最后一行。
               if (group.key === 'settings') {
-                UiRow({ controlId: APPEARANCE_ENTRY.controlId, title: APPEARANCE_ENTRY.label,
+                UiRow({ controlId: APPEARANCE_ENTRY.controlId,
+                  iconImage: customIcon(this.paletteId, skinControlSlot(APPEARANCE_ENTRY.controlId)), title: APPEARANCE_ENTRY.label,
                   description: APPEARANCE_ENTRY.description, symbol: this.moreEntrySymbol(APPEARANCE_ENTRY.key),
                   first: false, isEnabled: this.moreEntryUsable(APPEARANCE_ENTRY),
                   onTap: () => this.openMoreEntry('appearance') })
@@ -8375,7 +9423,7 @@ struct Index {
       .height('100%')
       .padding({ left: SPACE.md, right: SPACE.md, top: 64, bottom: 24 })
       Row({ space: SPACE.sm }) {
-        UiIconButton({ symbol: 'arrow_left', viewId: 'chat_image_back',
+        UiIconButton({ symbol: 'arrow_left', viewId: 'chat_image_back', iconImage: customIcon(this.paletteId, 'back'),
           onTap: () => this.closeImage(true) }).id('back_chat_image')
         Text(this.imageTitle).fontSize(15).fontWeight(600).fontColor(palette(this.paletteId).ink)
           .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -8546,9 +9594,14 @@ struct Index {
   private sidebarRailIcon(rail: SidebarRailDef) {
     Stack({ alignContent: Alignment.TopEnd }) {
       Column() {
-        SymbolGlyph($r('sys.symbol.' + rail.symbol)).fontSize(22)
-          .fontColor([this.sidebarRailSelected(rail) ? palette(this.paletteId).accentText :
-            palette(this.paletteId).muted])
+        if (customIcon(this.paletteId, skinControlSlot(rail.controlId))) {
+          Image(customIcon(this.paletteId, skinControlSlot(rail.controlId))).width(24).height(24)
+            .objectFit(ImageFit.Contain).draggable(false)
+        } else {
+          SymbolGlyph($r('sys.symbol.' + rail.symbol)).fontSize(22)
+            .fontColor([this.sidebarRailSelected(rail) ? palette(this.paletteId).accentText :
+              palette(this.paletteId).muted])
+        }
       }.width(40).height(40).justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
       // 待处理数量角标：红色小点，最多 99+。
       if (rail.key === 'operations' && this.pendingRequests.length > 0) {
@@ -8738,7 +9791,7 @@ struct Index {
   private sidebarFilesPanel() {
     Column({ space: 10 }) {
       Column({ space: 3 }) {
-        Text('当前主机').fontSize(12).fontColor(palette(this.paletteId).muted)
+        Text(uiLabel('当前主机', this.uiLanguage)).fontSize(12).fontColor(palette(this.paletteId).muted)
         Text(this.connected ? this.address : '尚未连接主机')
           .fontSize(13).fontColor(palette(this.paletteId).ink).maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
@@ -8829,33 +9882,35 @@ struct Index {
         Text('还没有登记主机。先在「连接与健康」里导入配对信息。')
           .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       }
-      ForEach(this.profiles, (profile: HostProfile) => {
+      Button('我的设备').id('side_device_hub').width('100%').height(42).fontSize(14).borderRadius(12)
+        .backgroundColor(palette(this.paletteId).bubble).fontColor(palette(this.paletteId).accentText)
+        .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openDeviceHub())
+      ForEach(this.computerList(), (item: Computer) => {
         Row({ space: 8 }) {
           Column({ space: 2 }) {
-            Text(this.profileLabel(profile)).fontSize(14).fontWeight(FontWeight.Medium)
+            Text(item.name).fontSize(14).fontWeight(FontWeight.Medium)
               .fontColor(palette(this.paletteId).ink).maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-            Text((profile.lastAddress ?? profile.addresses[0] ?? '尚未连接过'))
+            Text(routeLabel(item.selected))
               .fontSize(11).fontColor(palette(this.paletteId).muted).maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-          if (profile.id === this.activeHostId) {
+          if (item.active) {
             Text('当前').fontSize(11).fontColor(palette(this.paletteId).accentText)
           }
         }
         .width('100%').padding({ left: 10, right: 10, top: 8, bottom: 8 }).borderRadius(12)
-        .backgroundColor(profile.id === this.activeHostId ? palette(this.paletteId).bubble :
+        .backgroundColor(item.active ? palette(this.paletteId).bubble :
           palette(this.paletteId).card)
-        .border({ width: 1, color: profile.id === this.activeHostId ? palette(this.paletteId).accent :
+        .border({ width: 1, color: item.active ? palette(this.paletteId).accent :
           palette(this.paletteId).line })
-        .id('side_group_' + profile.id)
+        .id('side_group_' + item.selected.id)
         .enabled(!this.connecting)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
         .onClick(() => {
-          this.closeSidebar();
-          void this.connectHost(profile);
+          void this.openComputer(item.selected.id, '');
         })
-      }, (profile: HostProfile) => profile.id)
+      }, (item: Computer) => item.id + item.selected.id + String(item.active))
       Column() {
         Button('连接与健康').id('side_groups_manage').type(ButtonType.Normal).width('100%')
           .height(44).fontSize(14)
@@ -8884,6 +9939,7 @@ struct Index {
           UiGroup({ viewId: 'side_' + group.key }) {
             ForEach(group.entries, (entry: SidebarEntryDef, index: number) => {
               UiRow({ controlId: entry.controlId, title: this.sidebarEntryLabel(entry),
+                  iconImage: customIcon(this.paletteId, skinControlSlot(entry.controlId)),
                 description: this.sidebarEntryHint(entry), first: index === 0,
                 isEnabled: this.sidebarEntryUsable(entry), onTap: () => this.openSidebarEntry(entry.key) })
             }, (entry: SidebarEntryDef) => entry.key)
@@ -8942,6 +9998,15 @@ struct Index {
         Scroll() {
           this.pairingReview()
         }.width('100%').height('100%').align(Alignment.Top)
+      } else if (this.hostToolsView === 'service' && this.statusConnection) {
+        HostToolsPage({ initial: 'service', connection: this.statusConnection, backSignal: this.toolsBack,
+          isCurrent: () => this.hostToolsCurrent(), onExit: () => this.closeHostTools() })
+      } else if (this.hostToolsView && this.gateway && this.connected) {
+        HostToolsPage({ initial: this.hostToolsView, connection: this.gateway.connection, owner: this.gateway,
+          workspaceId: this.active?.workspaceId || this.workspaceFilter,
+          backSignal: this.toolsBack, isCurrent: () => this.hostToolsCurrent(), onExit: () => this.closeHostTools(),
+          onMember: (parent: Session, child: SubagentEntry) => this.openToolSession(parent, child),
+          onOpen: (session: Session) => this.openToolSession(session) })
       } else if (this.statusConnection) {
         ConnectionStatusPage({ connection: this.statusConnection, historyCache: this.historyCache,
           connected: this.connected && !this.statusProfileId,
@@ -8950,7 +10015,7 @@ struct Index {
           networkMode: this.networkMode,
           onNetworkModeChange: (mode: string) => this.applyNetworkMode(mode),
           onExit: () => this.closeConnectionStatus(), onConnect: () => this.reconnectFromStatus(),
-          onResync: () => this.resyncFromStatus() })
+          onService: () => this.openHostTools('service'), onResync: () => this.resyncFromStatus() })
       } else if (this.showCacheCleanup) {
         CacheCleanupPage({ onExit: () => this.closeCacheCleanup(), historyCache: this.historyCache })
       } else if (this.showAbout) {
@@ -8963,6 +10028,18 @@ struct Index {
         Scroll() {
           this.setup()
         }.width('100%').height('100%').align(Alignment.Top)
+      } else if (this.showCloudRelay && this.gateway) {
+        CloudRelayPage({ gateway: this.gateway, onExit: () => this.closeCloudRelay(),
+          onCheckPin: (origin: string, pin: string) => this.relayPinMatches(origin, pin),
+          onSave: (source: Gateway, grant: SavedRelay) => this.saveCloudRelay(source, grant) })
+      } else if (this.showDeviceHub && this.gateway) {
+        DeviceHubPage({ gateway: this.gateway, items: this.computerList(), relayOrigins: Array.from(this.relayOrigins),
+          overview: this.showOverview, foreground: this.visible, legacy: !this.hadPersonalDevice(), unverified: this.profiles.filter(row => !row.computerId).length,
+          onUpgrade: (id: string) => this.startUpgrade(id),
+          onRoutes: (source: Gateway, reply: AccessReply, view: DeviceAccess) => this.acceptRoutes(source, reply, view),
+          onExit: () => this.closeDeviceHub(), onSetup: () => { void this.disconnect(); },
+          onAdd: () => { if (this.gateway) void this.scanPairing(this.gateway); },
+          onOpen: (profile: string, id: string) => { void this.openComputer(profile, id); } })
       } else if (this.showSearch && this.gateway) {
         SessionSearchPage({ connection: this.gateway.connection, memory: this.searchMemory, catalog: this.searchCatalog(),
           workspaces: this.catalogWorkspaces, archivedIds: this.archivedIds,
@@ -9059,9 +10136,37 @@ struct Index {
       SkinBackdrop({ skinId: this.paletteId, showArtwork: this.backdropArtwork(),
         artworkLevel: this.backdropLevel() })
       this.mainPage()
+      if (this.canFloat() && this.gateway && this.active && !this.windowHidden &&
+        (this.windowOpen || this.windowInfo.available || this.windowPending())) {
+        WindowFloat({ connection: this.gateway.connection, scope: this.windowScope(), sessionId: this.active.sessionId,
+          info: this.windowInfo, expanded: this.windowOpen, pending: this.windowPending(),
+          availableWidth: this.viewportWidth || 360, availableHeight: this.viewportHeight || 640,
+          running: this.activeRunning() && !this.windowInfo.ended,
+          isCurrent: (scope: string) => this.canFloat() && this.windowOpen && scope === this.windowScope(),
+          onExpand: () => { this.windowOpen = true; }, onCollapse: () => { this.windowOpen = false; },
+          onDismiss: () => { this.windowOpen = false; this.windowHidden = true; },
+          onReview: () => {
+            this.windowOpen = false;
+            if (this.active && this.windowPending()) this.openPending(this.active.sessionId);
+          },
+          onStop: () => {
+            if (this.canFloat() && !this.sessionActionBusy && this.activeRunning() && !this.windowInfo.ended) {
+              this.windowOpen = false;
+              void this.submitSessionAction(SessionAction.Stop, '');
+            }
+          } })
+      }
       if (this.sidebarOpen) this.sidebarPanel()
       // 「+」、语音输入与新建会话的底部 sheet 与侧栏同层：UiSheet 负责整页遮罩 + 贴底容器 + 过渡。
       if (this.showComposerSheet) this.composerSheet()
+      if (this.chatPreferencesOpen && this.active && this.gateway) {
+        ChatPreferences({ settings: this.chatPrefs, onExit: () => { this.chatPreferencesOpen = false; },
+          onSave: options => this.saveChatPreferences(options), onInsert: text => this.insertSavedPrompt(text) })
+      }
+      if (this.permissionSession && this.gateway && this.permissionSession === this.active?.sessionId) {
+        PermissionChooser({ gateway: this.gateway, mode: this.permissionMode, onExit: () => { this.permissionSession = ''; },
+          onPick: mode => this.changePermission(mode) })
+      }
       if (this.showVoice) this.voiceSheet()
       if (this.showCreate) this.createSheet()
       // 分支确认也走 UiSheet：不再占整页，浮在对话之上。

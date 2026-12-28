@@ -23,7 +23,9 @@ import { preferences } from '@kit.ArkData';
 import { fileIo } from '@kit.CoreFileKit';
 import { workScheduler } from '@kit.BackgroundTasksKit';
 import { notificationManager } from '@kit.NotificationKit';
-import { ConnectionStore, HostProfile } from './ConnectionStore';
+import { matchingProfiles, routeOrder } from './DeviceHub';
+import { Candidate, fastest } from './DeviceRoutes';
+import { connectionOrigin, ConnectionStore, HostProfile } from './ConnectionStore';
 import { Gateway } from './Gateway';
 import { historyCacheScope, sha256Hex } from './HistoryCache';
 import type { LiveFrame, PendingRequest } from './Interactions';
@@ -371,12 +373,12 @@ async function publishPendingNotice(host: HostProfile, requests: PendingRequest[
   await publishNotice(PENDING_NOTICE_ID, action, parameters, 'DSH Remote 有待处理请求', text, expiresAt, appMessageId);
 }
 
-async function publishActivityNotice(host: HostProfile, result: number, sessionId: string): Promise<void> {
+async function publishActivityNotice(host: HostProfile, result: number, sessionId: string, eventSeq?: number): Promise<void> {
   const expiresAt = Date.now() + PENDING_NOTICE_LIFETIME;
   const parameters: Record<string, Object> = {};
   let action = '';
   if (sessionId) {
-    const target: TaskNoticeTarget = { hostId: host.id, sessionId: sessionId, kind: 'task', expiresAt: expiresAt };
+    const target: TaskNoticeTarget = { hostId: host.id, sessionId: sessionId, kind: 'task', expiresAt: expiresAt, eventSeq: eventSeq };
     const encoded = JSON.stringify(target);
     if (parseTaskNotice(encoded, Date.now())) {
       parameters[PENDING_NOTICE_PARAM] = encoded;
@@ -390,10 +392,13 @@ async function publishActivityNotice(host: HostProfile, result: number, sessionI
 /** One scheduled check. Never loops, never blocks longer than the system allows. */
 export class BackgroundPollRun {
   private reader?: Gateway;
+  private readonly candidates: Set<Gateway> = new Set();
   private cancelled: boolean = false;
 
   cancel(): void {
     this.cancelled = true;
+    for (const pending of this.candidates) pending.close();
+    this.candidates.clear();
     const reader = this.reader;
     this.reader = undefined;
     if (reader) reader.close();
@@ -405,6 +410,41 @@ export class BackgroundPollRun {
     const current = await activeHost(context);
     if (!current || current.id !== host.id || current.token !== host.token) return true;
     return (current.lastAddress ?? current.addresses[0] ?? '') !== (host.lastAddress ?? host.addresses[0] ?? '');
+  }
+
+  // Do not schedule any extra wakeups. A scheduled read may use another
+  // verified adapter of the same credential, retaining the original checkpoint.
+  private async openReader(context: common.Context, host: HostProfile, address: string): Promise<Gateway | undefined> {
+    if (!host.computerId) return new Gateway({ address: address, token: host.token, relayPairing: host.relayPairing });
+    const saved = await new ConnectionStore(context).load();
+    if (this.cancelled || saved.activeId !== host.id ||
+      !saved.profiles.some(row => row.id === host.id && row.token === host.token)) return undefined;
+    const profiles = matchingProfiles(host, saved.profiles);
+    const protectedOrigins = new Set<string>(saved.relayOrigins ?? []);
+    for (const profile of saved.profiles) {
+      if (profile.relayPairing) profile.addresses.forEach(base => protectedOrigins.add(connectionOrigin(base)));
+    }
+    for (const offer of profiles.slice(0, 2)) {
+      if (this.cancelled) return undefined;
+      const routes = routeOrder(offer, offer.lastAddress).filter(base =>
+        !!offer.relayPairing || !protectedOrigins.has(connectionOrigin(base))).slice(0, 2);
+      if (!routes.length) continue;
+      const batch = routes.map((base: string): Candidate => {
+        const reader = new Gateway({ address: base, token: host.token, relayPairing: offer.relayPairing,
+          computerId: host.computerId, excluded: offer.excluded });
+        this.candidates.add(reader);
+        return { address: base, gateway: reader };
+      });
+      try {
+        const winner = await fastest(batch, (reader: Gateway) => reader.check());
+        return winner.gateway;
+      } catch {
+        // Try the next transport, never an alternate credential.
+      } finally {
+        for (const row of batch) this.candidates.delete(row.gateway);
+      }
+    }
+    return undefined;
   }
 
   async poll(context: common.Context): Promise<void> {
@@ -421,7 +461,9 @@ export class BackgroundPollRun {
     const address = host.lastAddress ?? host.addresses[0] ?? '';
     const scope = backgroundScope(address, host.token);
     if (!scope) return;
-    const reader = new Gateway({ address: address, token: host.token, relayPairing: host.relayPairing });
+    const reader = await this.openReader(context, host, address);
+    if (!reader) return;
+    if (this.cancelled) { reader.close(); return; }
     this.reader = reader;
     try {
       const path = statePath(context);
@@ -455,6 +497,7 @@ export class BackgroundPollRun {
       const next = nextBackgroundPending(state.pending, identities, snapshot);
       let result = BACKGROUND_RESULT_NONE;
       let resultSession = '';
+      let resultEventSeq: number | undefined = undefined;
       const consider = (frame: LiveFrame): void => {
         const payload = frame?.payload;
         if (!payload) return;
@@ -467,6 +510,8 @@ export class BackgroundPollRun {
         if (backgroundResultRank(kind) <= backgroundResultRank(result)) return;
         result = kind;
         resultSession = typeof payload.sessionId === 'string' ? payload.sessionId : '';
+        const seq = payload.event?.seq;
+        resultEventSeq = payload.type === 'session/event' && typeof seq === 'number' && Number.isSafeInteger(seq) && seq > 0 ? seq : undefined;
       };
       if (muxResumable && Array.isArray(muxPage.events)) {
         for (const row of muxPage.events) {
@@ -491,7 +536,7 @@ export class BackgroundPollRun {
       if (kind === BACKGROUND_NOTICE_PENDING) {
         await publishPendingNotice(host, requests, added, reader.securePushTransport);
       } else if (kind === BACKGROUND_NOTICE_ACTIVITY) {
-        await publishActivityNotice(host, result, resultSession);
+        await publishActivityNotice(host, result, resultSession, resultEventSeq);
       }
       if (snapshot && (identities.length === 0 || pushCovers)) await cancelBackgroundNotice(PENDING_NOTICE_ID);
       if (this.cancelled) return;

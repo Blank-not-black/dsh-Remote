@@ -124,12 +124,15 @@ function removalFixture({ offline = false, alias = false } = {}) {
   const host = { id: 'saved', addresses: ['http://fixture.test', 'https://fixture.test'], token: 'fixture-credential',
     lastAddress: 'http://fixture.test' }
   Object.assign(view, {
+    hostFilters: new Map(), catalogOffsets: new Map(), hostWrites: Promise.resolve(),
     profiles: alias ? [host, { ...host, id: 'alias' }] : [host],
     relayOrigins: new Set(), activeHostId: '', connecting: false,
     store: {
       async save(value) { steps.push(['save', value.profiles.map(row => row.id)]) },
       async saveForkReceipts() {}, async saveContinuationReceipts() {}, async savePluginTicket() {},
       async saveOperationReceipts() {}, async savePendingNoticeCheckpoint() {}, async saveScheduleReference() {},
+      async saveReviews(id, rows) { assert.equal(id, 'saved'); assert.deepEqual(rows, []) },
+      async saveChatOptions(id, value) { assert.equal(id, 'saved'); assert.equal(value, undefined) },
       async saveHandoffDismissal() {},
     },
     forkSave: Promise.resolve(), getUIContext: () => ({ getHostContext: () => undefined }),

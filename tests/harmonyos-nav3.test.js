@@ -182,11 +182,11 @@ test('Index.ets renders three entries for phone and wide layouts and routes file
   // 更多页与设置面板每组一个分组标题/容器；连接页（未连接时的首页）另有 4 个分组标题、
   // 3 张分组容器（局域网/配对/手动连接），两个配对复核各 1 张信息容器；
   // 通知与后台页（v8 重排）再按通知 / 后台检查 / 离线推送 / 峰谷提醒加 4 组与 7 行。
-  assert.equal(count(page, 'UiGroupHead('), 10, '更多/设置 + 连接页四段 + 通知页四组')
-  assert.equal(count(page, 'UiGroup({'), 11, '更多/设置 + 连接页三张 + 两张复核信息容器 + 通知页四张')
+  assert.equal(count(page, 'UiGroupHead('), 11, '更多/设置 + 连接页四段 + 通知页五组')
+  assert.equal(count(page, 'UiGroup({'), 12, '我的设备 + 更多/设置 + 连接页三张 + 两张复核信息容器 + 通知页四张')
   // 多出的一行是「操作回执」：与 APPEARANCE_ENTRY 相同，单列在「主机」组末尾。
-  assert.equal(count(page, 'UiRow({'), 15,
-    '更多页动态行 + 操作回执行 + 外观行 + 设置面板动态行 +「+」sheet 四行 + 通知页七行')
+  assert.equal(count(page, 'UiRow({'), 18,
+    '我的设备、云中转、主机工具 + 更多页动态行 + 操作回执行 + 外观行 + 设置面板动态行 +「+」sheet 四行 + 通知页七行')
   for (const legacy of ['open_usage', 'open_plugins', 'open_community', 'open_app_about',
     'open_workspace_manager', 'open_host_schedule', 'open_notification_settings']) {
     assert.equal(count(page, `.id('${legacy}')`), 0, `${legacy} moved into 更多; ids stay in PrimaryNav.ets`)
@@ -210,6 +210,8 @@ test('Index.ets renders three entries for phone and wide layouts and routes file
 test('the 更多 page renders grouped containers with inline icons and a single host icon button', () => {
   const more = page.slice(page.indexOf('private moreEntry()'), page.indexOf('private sessionBrowser()'))
   assert.match(more, /UiPageHead\(\{ title: '更多', subtitle: this\.address/)
+  assert.match(more, /controlId: 'open_device_hub'[\s\S]*?onTap: \(\) => this\.openDeviceHub\(\)/)
+  assert.match(page, /DeviceHubPage\(\{ gateway: this\.gateway, items: this\.computerList\(\)/)
   assert.match(more, /UiIconButton\(\{ symbol: 'square_stack_3d'/)
   assert.match(more, /\.id\('more_host_settings'\)/)
   assert.doesNotMatch(more, /Button\('主机'\)/, '页头文字按钮换成 34×34 图标按钮')
@@ -374,9 +376,9 @@ test('Index.ets renders the icon rail and mounts exactly one content panel at a 
   assert.doesNotMatch(page.slice(topbarStart, topbarEnd), /refresh_session_catalog/)
   assert.equal(count(page, ".id('stat_running')"), 0)
   // 标题行：24sp 单行 + 实心「+ 新会话」。
-  const head = page.slice(page.indexOf("Text(this.showArchived ? '已归档' : '会话')"),
+  const head = page.slice(page.indexOf("Text(uiLabel(this.showArchived ? '已归档' : '会话', this.uiLanguage))"),
     page.indexOf(".id('open_create')") + 40)
-  assert.match(head, /Text\(this\.showArchived \? '已归档' : '会话'\)\.fontSize\(FONT\.page\)[\s\S]{0,160}?\.maxLines\(1\)/)
+  assert.match(head, /Text\(uiLabel\(this\.showArchived \? '已归档' : '会话', this\.uiLanguage\)\)\.fontSize\(FONT\.page\)[\s\S]{0,160}?\.maxLines\(1\)/)
   assert.match(head, /Button\(\{ type: ButtonType\.Normal \}\)[\s\S]{0,400}?\.id\('open_create'\)/)
   assert.match(page, /SymbolGlyph\(\$r\('sys\.symbol\.layout_left_right'\)\)/)
   // 对话页次要操作收进「更多操作」菜单，旧 id 留在 MenuItem 上；消息区有「对话」小节。

@@ -6,6 +6,7 @@ import { fileIo } from '@kit.CoreFileKit';
 export const RELAY_HOST_NAME = 'dsh-remote-e2ee.local';
 export const RELAY_UPGRADE = 'dsh-e2ee-v1';
 export const RELAY_PATH = '/relay/v1/e2ee';
+export const TUNNEL_PATH = '/dsh/v1/encrypted';
 const DEVICE_PROTOCOL = 'dsh-remote-native-tls13-v2';
 const MAX_PAIRING_BYTES = 16384;
 
@@ -23,6 +24,7 @@ interface PairingFile {
 
 export interface RelayPairing {
   origin: string;
+  tunnel: boolean;
   relayHost: string;
   relayPort: number;
   certificate: string;
@@ -35,6 +37,7 @@ export interface RelayPairing {
 
 export interface RelayPairingReview {
   pairingFile: string;
+  tunnel?: boolean;
   origin: string;
   fingerprint: string;
   expiresAt: number;
@@ -60,7 +63,29 @@ export async function readRelayPairingFile(uri: string): Promise<RelayPairingRev
     await fileIo.close(file.fd);
   }
   const pair = await readRelayPairing(text);
-  return { pairingFile: text, origin: pair.origin, fingerprint: pair.fingerprint, expiresAt: pair.expiresAt };
+  return { pairingFile: text, tunnel: pair.tunnel, origin: pair.origin, fingerprint: pair.fingerprint, expiresAt: pair.expiresAt };
+}
+
+// The compact QR uses a WebSocket carrier. The certificate, expiry and
+// device credentials still go through the same checks as pairing files.
+export function expandSecurePairing(link: string): string {
+  if (link.length > 3000 || !/^dshremote:\/\/pair\?secure=[^&#\s]+$/i.test(link)) throw new Error('INVALID_QR');
+  const value = JSON.parse(decodeURIComponent(link.slice(link.indexOf('=') + 1).replace(/\+/g, ' '))) as (string | number)[];
+  if (!Array.isArray(value) || value.length !== 7 || typeof value[0] !== 'string' ||
+    !/^https:\/\/[a-z0-9.-]+\.[a-z]{2,63}$/.test(value[0]) || !dnsName(value[0].slice(8)) ||
+    typeof value[1] !== 'string' || !/^[A-Za-z0-9+/=]{100,1500}$/.test(value[1]) ||
+    typeof value[2] !== 'string' || typeof value[3] !== 'string' || typeof value[4] !== 'string' ||
+    typeof value[5] !== 'string' || typeof value[6] !== 'number') throw new Error('INVALID_QR');
+  const pair: PairingFile = { protocol: DEVICE_PROTOCOL, hostname: RELAY_HOST_NAME,
+    relayUrl: value[0] + TUNNEL_PATH, certificate: '-----BEGIN CERTIFICATE-----\n' + value[1] + '\n-----END CERTIFICATE-----',
+    fingerprint: value[2], routeToken: value[3], deviceId: value[4], deviceSecret: value[5], expiresAt: value[6] };
+  return JSON.stringify(pair);
+}
+
+export async function reviewSecurePairing(link: string): Promise<RelayPairingReview> {
+  const file = expandSecurePairing(link);
+  const pair = await readRelayPairing(file);
+  return { pairingFile: file, origin: pair.origin, tunnel: pair.tunnel, fingerprint: pair.fingerprint, expiresAt: pair.expiresAt };
 }
 
 function dnsName(value: string): boolean {
@@ -102,7 +127,7 @@ export async function readRelayPairing(text: string): Promise<RelayPairing> {
   if (typeof text !== 'string' || text.length < 1 || text.length > MAX_PAIRING_BYTES) throw new Error('中转配对文件无效。');
   const pair = JSON.parse(text) as PairingFile;
   if (!pair || pair.protocol !== DEVICE_PROTOCOL || pair.hostname !== RELAY_HOST_NAME ||
-    typeof pair.relayUrl !== 'string' || !/^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?\/relay\/v1\/e2ee$/i.test(pair.relayUrl) ||
+    typeof pair.relayUrl !== 'string' || !/^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?(?:\/relay\/v1\/e2ee|\/dsh\/v1\/encrypted)$/.test(pair.relayUrl) ||
     typeof pair.certificate !== 'string' || pair.certificate.length > 8192 ||
     !/^-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*$/.test(pair.certificate) ||
     typeof pair.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(pair.fingerprint) ||
@@ -112,7 +137,8 @@ export async function readRelayPairing(text: string): Promise<RelayPairing> {
     !Number.isSafeInteger(pair.expiresAt) || pair.expiresAt <= Date.now()) throw new Error('中转配对无效或已过期。');
   const destination = url.URL.parseURL(pair.relayUrl);
   const port = Number(destination.port || '443');
-  if (destination.pathname !== RELAY_PATH || !dnsName(destination.hostname) || port < 1 || port > 65535) {
+  const tunnel = destination.pathname === TUNNEL_PATH;
+  if ((!tunnel && destination.pathname !== RELAY_PATH) || (tunnel && port !== 443) || !dnsName(destination.hostname) || port < 1 || port > 65535) {
     throw new Error('中转地址无效。');
   }
   const peer = await cert.createX509Cert({ data: new util.TextEncoder().encodeInto(pair.certificate),
@@ -121,7 +147,7 @@ export async function readRelayPairing(text: string): Promise<RelayPairing> {
     throw new Error('配对证书与主机标识不符。');
   }
   const origin = 'https://' + destination.hostname + (port === 443 ? '' : ':' + port);
-  return { origin: origin, relayHost: destination.hostname, relayPort: port, certificate: pair.certificate,
+  return { origin: origin, tunnel: tunnel, relayHost: destination.hostname, relayPort: port, certificate: pair.certificate,
     fingerprint: pair.fingerprint, routeToken: pair.routeToken, deviceId: pair.deviceId,
     deviceSecret: pair.deviceSecret, expiresAt: pair.expiresAt };
 }

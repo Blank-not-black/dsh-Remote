@@ -172,3 +172,51 @@ test('session-file accepts one optional sha256 prefix for files and images witho
   const response=await download('S',bad);assert.equal(response.status,400);await response.arrayBuffer()
  }
 })
+
+test('legacy page requires one exact session cursor for every page and never activates the session', async t => {
+  const { serveSessionFile } = await import('../packages/plugin/session-file.mjs')
+  const ref = { attachmentId: 'sha256:' + id, name: 'sample.txt', bytes: 2 }
+  const calls = []
+  let reads = 0
+  const controller = {
+    async projections({ sessionId }, signal) {
+      calls.push(['baseline', sessionId])
+      assert.equal(signal.aborted, false)
+      if (sessionId === 'missing') return null
+      if (sessionId === 'failed') throw Error('host unavailable')
+      if (sessionId === 'empty') return { kind: 'sequenced', asOfSeq: -1 }
+      if (sessionId === 'cached') return { kind: 'cached', asOfSeq: 90 }
+      if (sessionId === 'migration') return { kind: 'migration-required' }
+      return { kind: 'sequenced', asOfSeq: 18 }
+    },
+    async inspect() { throw Error('no fallback to live inspection') },
+    async page({ address, beforeSeq, throughSeq }, signal) {
+      assert.equal(signal.aborted, false)
+      calls.push(['page', address.sessionId, throughSeq, beforeSeq])
+      if (throughSeq !== 18) throw Error('throughSeq required')
+      if (beforeSeq === undefined) return { records: [{ event: { seq: 10 } }], cursor: 90, hasMore: true }
+      const content = address.sessionId === 'S' ? [{ type: 'file', attachment: ref }] : []
+      return { records: [{ event: { type: 'user/message', seq: 2, data: { content } } }] }
+    }
+  }
+  const ctx = { get: name => name === 'sessionController' ? controller : {
+    async *readFileStream(found) { assert.equal(found, ref); reads++; yield Buffer.from('ok') }
+  } }
+  const server = http.createServer((req, res) => void serveSessionFile(ctx, req, res, new URL(req.url, 'http://host')))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const load = sid => fetch('http://127.0.0.1:' + server.address().port + '/?sessionId=' + sid + '&attachmentId=' + id)
+  assert.equal(await (await load('S')).text(), 'ok')
+  assert.deepEqual(calls, [['baseline', 'S'], ['page', 'S', 18, undefined], ['page', 'S', 18, 10]])
+  assert.equal((await load('other')).status, 404)
+  const prior = calls.length
+  for (const sid of ['missing', 'empty', 'cached', 'migration']) assert.equal((await load(sid)).status, 404)
+  assert.equal((await load('failed')).status, 502)
+  assert.ok(calls.slice(prior).every(call => call[0] === 'baseline'))
+  controller.events = async request => {
+    assert.equal(request.throughSeq, undefined)
+    return { records: [{ event: { type: 'user/message', data: { content: [{ type: 'file', attachment: ref }] } } }] }
+  }
+  assert.equal(await (await load('failed')).text(), 'ok')
+  assert.equal(reads, 2)
+})

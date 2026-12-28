@@ -57,8 +57,10 @@ test('HarmonyOS operation receipts accept only well-formed ids, methods, phases 
   }
   assert.equal(module.recordedOperationMethod('session.prompt'), true)
   assert.equal(module.recordedOperationMethod('session.create'), true)
-  assert.equal(module.recordedOperationMethod('session.fork'), false,
-    'fork keeps its existing receipt store instead of being duplicated here')
+  for (const method of ['session.fork','session.continue','session.selectModel','session.rename','session.updateQueue','schedule.run','goal.pause','workspace.create']) {
+    assert.equal(module.recordedOperationMethod(method), true)
+  }
+  assert.equal(module.recordedOperationMethod('session.unknown'), false)
   for (const phase of ['pending', 'completed', 'failed', 'unknown']) {
     assert.equal(module.validOperationPhase(phase), true)
   }
@@ -84,7 +86,8 @@ test('HarmonyOS operation intent is stable per method, session and payload', asy
   const created = module.beginOperationReceipt('host-a', 'session-1', 'session.prompt', first, ID, NOW)
   assert.deepEqual(created, receipt({ intent: first, createdAt: NOW, updatedAt: NOW }))
   assert.equal(module.beginOperationReceipt('', 'session-1', 'session.prompt', first, ID, NOW), undefined)
-  assert.equal(module.beginOperationReceipt('host-a', 'session-1', 'session.fork', first, ID, NOW), undefined)
+  assert.equal(module.beginOperationReceipt('host-a', 'session-1', 'session.fork', first, ID, NOW).method, 'session.fork')
+  assert.equal(module.beginOperationReceipt('host-a', 'session-1', 'unknown', first, ID, NOW), undefined)
   assert.equal(module.beginOperationReceipt('host-a', 's\n1', 'session.prompt', first, ID, NOW), undefined)
   assert.equal(module.beginOperationReceipt('host-a', 'session-1', 'session.prompt', first, 'bad', NOW), undefined)
   assert.equal(module.beginOperationReceipt('host-a', 'session-1', 'session.prompt', 'bad', ID, NOW), undefined)

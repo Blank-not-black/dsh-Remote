@@ -29,6 +29,7 @@ export interface PendingNoticeTarget extends NoticeTarget {
 
 export interface TaskNoticeTarget extends NoticeTarget {
   kind: string;
+  eventSeq?: number;
 }
 
 function validId(value: string, limit: number): boolean {
@@ -56,6 +57,7 @@ export function parsePendingNotice(value: string, now: number = Date.now()): Pen
 
 export function parseTaskNotice(value: string, now: number = Date.now()): TaskNoticeTarget | undefined {
   const target = readNotice(value, now) as TaskNoticeTarget | undefined;
+  if (target?.eventSeq !== undefined && (!Number.isSafeInteger(target.eventSeq) || target.eventSeq <= 0)) return undefined;
   return target?.kind === 'task' ? target : undefined;
 }
 

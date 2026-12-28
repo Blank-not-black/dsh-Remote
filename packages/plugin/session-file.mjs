@@ -25,7 +25,8 @@ function attachmentBlock(event, id) {
 }
 
 async function findAttachmentBlock(controller, sessionId, id, signal) {
-  const readPage = controller.events ?? controller.page
+  const modern = typeof controller.events === 'function'
+  const readPage = modern ? controller.events : controller.page
   if (typeof readPage !== 'function') {
     const inspection = await controller.inspect(sessionId, signal)
     for (const event of inspection?.events || []) {
@@ -35,6 +36,14 @@ async function findAttachmentBlock(controller, sessionId, id, signal) {
     return null
   }
   const request = { address: { kind: 'session', sessionId }, maxMessages: 100 }
+  // Older page() requires an exact upper bound even on the first read.
+  // Pin it once for this request. Cached watermarks are not event cursors.
+  if (!modern && typeof controller.projections === 'function') {
+    const baseline = await controller.projections({ sessionId }, signal)
+    if (baseline?.kind !== 'sequenced' || !Number.isSafeInteger(baseline.asOfSeq) ||
+        baseline.asOfSeq < 0 || Object.is(baseline.asOfSeq, -0)) return null
+    request.throughSeq = baseline.asOfSeq
+  }
   for (let page = 0; page < 100; page++) {
     const result = await readPage.call(controller, request, signal)
     const records = result?.records

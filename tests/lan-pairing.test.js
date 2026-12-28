@@ -86,6 +86,23 @@ test('HarmonyOS pairs with the gateway using the discovered instance and opens t
   assert.equal(service.status().enabled, false)
 })
 
+test('HarmonyOS keeps the stable computer identity from an authenticated LAN grant and rejects malformed identities', async t => {
+  for (const id of ['a'.repeat(32), 'bad-host']) {
+    const { service, discoveryPort, issued } = await fixture(t, { hostId: () => id })
+    const { code } = await service.open()
+    const { instanceId } = await discover(discoveryPort)
+    const host = { instanceId, name: 'Desk', server: 'http://192.168.0.2:8787' }
+    const client = require('./fixtures/harmonyos-lan.cjs')((_, options) => ({
+      responseCode: 200, result: JSON.stringify(service.pair('127.0.0.1', JSON.parse(options.extraData)))
+    }))
+    if (id === 'bad-host') await assert.rejects(client.pair(host, code), /凭据无效/)
+    else {
+      const result = await client.pair(host, code)
+      assert.deepEqual(result, { addresses: [host.server], token: issued[0].token, computerId: id, computerName: 'Desk' })
+    }
+  }
+})
+
 test('pairing authenticates both peers, encrypts a device token, consumes the code and rejects replay', async t => {
   const { service, discoveryPort, issued } = await fixture(t)
   const { code } = await service.open(), found = await discover(discoveryPort)

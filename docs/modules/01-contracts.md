@@ -83,7 +83,23 @@ Android 先尝试当前地址，失效时可查找已配对主机，并尝试已
 - finish 为 `{step:'finish',challengeId,proof:<clientProof>}`；挑战绑定来源 IP，30 秒有效且一次使用（失败亦消耗）。每来源最多 12 次 hello、最多 32 个待处理挑战、最多 128 个来源；10 次错误 proof 关闭整个窗口。输入长度有界，不把错误内容或密钥写入日志。
 - AES-256-GCM 密钥为 HMAC-SHA256(codeKey, UTF-8(`key\n` + transcript + `\n`) || ECDH sharedSecret)，12-byte 随机 IV，AAD 为 transcript，16-byte tag。结果 `{iv,ciphertext,tag}` 均为标准 Base64，明文为 `{token,deviceId}`，新版可附带持久标识 `hostId` 供已配对主机刷新地址。成功创建可撤销的独立设备密钥后关闭配对窗口。不交付管理令牌、不自动启用独立设备密钥模式，不自动重试不确定的凭据兑换。
 - Android `NativeLan`：`search()`、`getState()`、`pair(hostId,code)`、`takePairResult()`、`cancel()`。hostId 必须来自当前搜索结果；成功凭据通过 take 一次消费，不进入发现状态。关闭/退后台递增 generation，晚到响应不能切换当前连接。
-- 鸿蒙重写版只实现发现段：当前 Wi-Fi 的 IPv4 子网广播上述查询，校验源地址同子网、报文长度与 nonce，列表显示名称、地址和延迟；选择结果只填入地址，仍需用户核对令牌或继续扫码，不调用 `/api/lan-pair`，也不交付任何凭据。
+- 鸿蒙重写版校验发现回复的同子网来源、长度与 nonce。用户可选填地址或用电脑提供的 20 位配对码调用 `/api/lan-pair`。从 6274 起保留凭据中的 `hostId`，有该标识时先执行地址证明，再向对应线路发送访问凭据。
+
+### 个人设备配对与授权
+
+Android 与鸿蒙重写版自 6274 起共用现有个人设备协议。个人配对链接包含 `device`、`ticket`、`hostId`、`pin` 和一个或多个局域网 `server`，不与 `token` 或 `secure` 混用。`POST /device-tree/pair` 只向候选地址并行提交公开挑战，核对电脑标识和二维码公钥后再向选中地址发送签名密文。电脑批准后返回设备专属的访问凭据。配对票据不写入地址簿。
+
+已配对设备使用 `POST /admin/api/tree` 的 `challenge` 和 `signed` 请求。管理操作由网关复核签名身份及角色。关联新电脑需要新电脑确认，再由原电脑处理 `approveHost`。向同组电脑转交快照使用无 Bearer 的 `POST /device-tree/exchange`，只传加密的 `blob`。协议细节以 `relay/account-tree.cjs` 和 `public/account-tree.js` 为准。
+
+鸿蒙 6277 复用以下既有接口。没有新增 RPC，也不改变旧客户端的协议。
+
+- 关联已有设备组时带上经管理设备核对的账户标识。设备页只从签名回复导入与当前控制设备匹配的个人授权，核对账户、来源电脑和设备标识，不把需要单独校验证书的地址当成明文候选。失去范围时撤回对应自动导入记录，手动记录单独管理。
+- `secure` 快速配对使用独立隧道，先检查指纹，再经外层 WebSocket 传输内层 TLS 数据。快速入口可以轮询 `/api/events.poll`，不注册 `/api/harmony-push`。普通中转的 PUT、DELETE 仅为该推送端点开放。中转状态读 `/relay`，本机更改走 `/admin/api/relay`，配对走 `/admin/api/relay/pair`。
+- 权限预设经宿主目录核对再执行 `/permission`。会话、工作区、目标和计划任务中有操作编号的写入按既有 `GET /api/operations?id=` 核对，未知结果不自动重发。目录创建用 `POST /fs/mkdir`，不会自动回滚已建目录。
+- 主机工具按宿主可用性读取 `/remote/api/` 下的 skills、teams、task-board 和 extensions。只渲染支持的声明式内容，不执行插件脚本。历史画面仅使用当前会话的 `session.attachment`，不触发新截图。主动获取画面使用 cua-snapshot 或 cua-preview，诊断目标使用 doctor/target。服务动作使用 `/admin/api/dsh` 和请求编号，结果不明时只读查询。
+- `/remote/api/extensions/` 下的 `list`、`render` 返回方法清单与声明页面。字段只写入当前页面的 `local`。动作必须匹配清单中的方法与读写属性，带参读取和写入须确认。向 `action` 提交页面编号、扩展编号、请求编号、预期修订号、方法与参数。处理中或结果未知时只查询同一三元组的 `status`，不自动重发，权限拒绝和修订冲突单独提示。
+- 仅对来源为 `builtin` 的 `example.monitor:panel` 启用自动采样。清单须声明只读、无参数的 `sample` 和 `monitor.read`，同时核对页面的 `refresh` 动作、可用按钮和 CPU、内存范围。前台每次采样完成后等待 3 秒，异常时停止。历史数据按页面与修订号去重，保留最近 60 秒。
+- 已声明 `state.patch` 的页面通过 `events` 等待变化，按页核对后重新获取不低于通知修订号的快照，保留本地编辑。图片通过 `resource` 按扩展、页面与资源编号读取，校验长度、类型和内容。离开页面时停止监听并尝试 `close`。
 
 
 手机端和桌面端共享 localStorage 的 `servers-v2`：
