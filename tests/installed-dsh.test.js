@@ -276,6 +276,12 @@ export async function apply(ctx) {
     assert.equal((await settings(phoneHeaders)).status, 401)
     assert.equal((await settings({ ...phoneHeaders, cookie, origin: 'https://untrusted.invalid' })).status, 403)
     assert.equal((await settings({ ...phoneHeaders, cookie })).status, 400)
+    // This test uses an explicit external gateway override. Never inspect
+    // host firewall rules, including when the owner is authenticated.
+    const diagnose = headers => fetch(phoneSettings, { method: 'POST', headers, body: '{"action":"lanCheck"}' })
+    assert.equal((await diagnose(phoneHeaders)).status, 401)
+    assert.equal((await diagnose({ ...phoneHeaders, cookie, 'x-forwarded-host': 'proxy.invalid' })).status, 403)
+    assert.deepEqual(await (await diagnose({ ...phoneHeaders, cookie })).json(), { ok: true, reason: 'external', adapters: [] })
   }
   for (const asset of ['account-tree.js', 'skins/custom/skill.json', 'skins/custom/pack.js', 'skins/custom/library.js', 'skins/custom/skin.css', 'remote-extensions.js', 'remote-extensions.css', 'genui.js', 'genui.css', 'md.js', 'subagents.js', 'subagents.css', 'turn-results.js', 'teams.js', 'announcement-forms.js', 'host-queue.js', 'host-schedule.js', 'host-state.css']) {
     const served = await fetch(new URL('/remote/' + asset, url), { headers: { cookie } })

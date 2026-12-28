@@ -157,6 +157,10 @@ window.__ModuleLoader__.load({
       .dsr-phone small {font-size:12px;font-weight:400;color:var(--dim);display:block;line-height:1.5}
       .dsr-phone .row>small {max-width:50%;text-align:end;font-size:13px}
       .dsr-phone .row .fill small {margin-top:2px}
+      .dsr-phone .lan-check {gap:7px;min-width:0;overflow-wrap:anywhere}
+      .dsr-phone .lan-check .line {gap:6px 12px;justify-content:space-between}
+      .dsr-phone .lan-check .address {font-variant-numeric:tabular-nums;user-select:text}
+      .dsr-phone .lan-check .note {padding:10px 12px}
       .dsr-phone svg {flex-shrink:0}
       .dsr-phone .mark {display:grid;place-items:center;flex:none;width:36px;height:36px;color:var(--blue);
         background:color-mix(in srgb,currentColor 11%,transparent);border-radius:10px}
@@ -240,6 +244,7 @@ window.__ModuleLoader__.load({
     }
 
     const errors = {
+      LAN_CHANGED: '网关、网络或防火墙已变化，或确认已超时。请重新检查后再操作。',
       USE_PRIMARY: '已有多台电脑，请从管理电脑重新加入。', BACKUP_REQUIRED: '设备发生变化，请重新备份本机并生成迁移请求。',
       REVIEW_REQUIRED: '请重新核对迁入账户后再确认。', INVALID_KIT: '备份内容或恢复密钥不匹配，请重新粘贴。',
       TREE_UNSUPPORTED: '当前网关不支持设备树，请在网关与版本中更新或重启。', INVALID_TREE: '无法核对设备树，请检查请求或回执并重试。',
@@ -336,7 +341,8 @@ window.__ModuleLoader__.load({
       return []
     }
     async function callSettings(action, payload, controller) {
-      const timer = setTimeout(() => controller.abort(), action === 'summary' ? 9000 : 45000)
+      const timer = setTimeout(() => controller.abort(), action === 'summary' ? 9000 :
+        ['lanAllow', 'lanInspect'].includes(action) ? 390000 : 45000)
       try {
         const response = await fetch('/remote/admin/api/phone-settings', {
           method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal,
@@ -546,6 +552,11 @@ window.__ModuleLoader__.load({
             next.tree = null
             next.records = null
           }
+          if (prev.page === 'doctor' && (!value.running || !value.local || prev.data?.port !== value.port ||
+              prev.data?.host !== value.host || prev.data?.ips?.join() !== value.ips?.join() || prev.excluded.join() !== disabled.join())) {
+            cancel('panel')
+            Object.assign(next, { lanReport: null, lanTask: '', confirm: null })
+          }
           if (prev.quickCode && (value.cloudflare?.url !== prev.quickCode.url ||
               (value.cloudflare?.reached && !prev.data?.cloudflare?.reached))) next.quickCode = null
           if (value.cloudflare?.phase === 'failed') next.awaitQuick = false
@@ -672,6 +683,7 @@ window.__ModuleLoader__.load({
         return () => clearInterval(timer)
       }, [page, data?.local, data?.running, state.secret, !!state.tree?.billing?.waiting])
       function loadPanel(target) {
+        if (target === 'doctor') return checkLan()
         if (target === 'owner' && current.current.data?.local) return treeRequest('sync')
         const action = { encrypted: 'relayDevices', usage: 'usage', lan: 'lan', records: 'accessLog' }[target]
         if (!action) return
@@ -689,7 +701,7 @@ window.__ModuleLoader__.load({
         cancel('cloud'); cancel('redraw'); cancel('startup'); cancel('panel')
         if (application?.bound && !['plans', 'relay'].includes(target)) patch.application = data.application
         change({ page: target, records: null, editing: null, secret: null, tree: null, amounts: {}, adding: false, autoPair: false, error: '', info: '', cloudError: '', code: null, quickCode: null, awaitQuick: false, payment: '', messages: [], original: false,
-          form: {}, confirm: null, activation: null, startup: null, encrypted: null, usage: null, lan: null, parent: null, ...patch })
+          form: {}, confirm: null, activation: null, startup: null, encrypted: null, usage: null, lan: null, lanTask: '', lanReport: null, parent: null, ...patch })
         if (target === 'gateway' && data.running) loadStartup()
         if (target === 'messages' && application?.id) refreshCloud()
         if (target === 'relay') {
@@ -1233,6 +1245,7 @@ window.__ModuleLoader__.load({
           div('tools', div('fill', input('host', null, { 'aria-label': '主机地址', placeholder: 'IPv4 地址或主机名', maxLength: 253, spellCheck: false })),
             btn('添加地址', () => editHost(form.host), '', 'plus', !form.host?.trim())),
           sub('新网卡默认启用。仅添加属于这台电脑的可信地址。选择保存在当前 DSH，已配对手机在重新连通后同步主机地址。'),
+          data.local && btn('检查局域网连接', () => go('doctor', { parent: 'network' }), '', 'doctor'),
           div('note stack', div('line', div('fill', h('b', null, '公网中转 · ' + (relayPhase[relay?.phase] || service)),
             relay?.publicUrl && sub(relay.publicUrl)), btn('管理中转', openRelay)),
             sub(relay?.enabled ? relayHint : '公网连接独立于局域网 IP。启用云中转后可在手机上添加。')),
@@ -1251,6 +1264,8 @@ window.__ModuleLoader__.load({
           h(PhoneCode, { matrix: code.matrix }),
           download ? sub('下载地址 · ' + code.downloadHost) :
             status('等待手机连接' + (code.relayUrl ? ' · 支持外网访问' : ''), ''),
+          data.local && btn(download ? '下载失败？检查连接' : '扫码没反应？检查连接',
+            () => go('doctor', { parent: page }), 'quiet', 'doctor'),
           code.pairId && btn('旧版客户端配对', () => showCode({ reserve: data.dedicated }), 'quiet'),
           !!code.relayUrl && sub(relayHint),
           !!code.tracking && !!code.relayUrl && !!relay?.progress &&
@@ -1268,7 +1283,8 @@ window.__ModuleLoader__.load({
             !!data.keys.length && section('复用已有设备密钥', ...data.keys.map((key, i) => h('button', { type: 'button', className: 'row', key: key.id, disabled: !!busy,
               onClick: () => showCode({ keyId: key.id }) }, glyph('phone'), div('fill', key.note || '设备 ' + (i + 1)), glyph('qr'))))) :
           btn('显示配对码', connect, 'primary', 'qr'),
-          btn('下载 Android App', downloadApp))
+          btn('下载 Android App', downloadApp),
+          data.local && btn('检查局域网连接', () => go('doctor', { parent: 'pair' }), 'quiet', 'doctor'))
       }
       function device() {
         const d = data.devices?.find(entry => entry.id === state.device.id) || state.device
@@ -1411,32 +1427,90 @@ window.__ModuleLoader__.load({
               mutate('setPort', { previous: data.configuredPort, port: next, confirm: true }, result =>
                 change({ form: {}, info: '已保存端口 ' + result.port + (result.running ? '，网关已连接。' : '，请检查网关是否启动。') })), !valid, 'primary')))
       }
+      function checkLan(item) {
+        const now = current.current
+        if (now.page !== 'doctor' || !now.data?.local || !now.data.running || now.data.localOnly || now.busy || document.hidden) return
+        const action = !item ? 'lanCheck' : item.status === 'permission' ? 'lanInspect' : 'lanAllow'
+        cancel('panel')
+        change({ lanReport: null, confirm: null, error: '', lanTask: item ? '请在系统窗口授权，完成后将核对规则…' : '正在检查监听地址和入站规则…' })
+        const payload = { excluded: now.excluded, ...(item ? { ticket: item.ticket, confirm: true } : {}) }
+        return run(item ? 'submit' : 'panel', action, payload, result => {
+          if (current.current.page !== 'doctor' || !current.current.data?.local) return
+          if (result.port && result.port !== current.current.data.port) return fail(Error('LAN_CHANGED'))
+          change({ lanReport: result })
+        }).finally(() => {
+          if (!requests.current.panel && current.current.page === 'doctor') change({ lanTask: '' })
+        })
+      }
+      const firewallText = {
+        missing: '未发现匹配的放行规则', allowed: '已有相关放行规则', off: '防火墙未开启', managed: '由组织管理',
+        blocked: '系统阻止所有入站', conflict: '发现相关阻止规则', permission: '需要权限查看规则',
+        listener: '此地址未响应', unknown: '无法判定规则', unsupported: '请手动检查防火墙',
+        noAgent: '无法获得系统授权', cancelled: '已取消授权', failed: '系统操作失败',
+        runtimeOnly: '规则已生效，未确认持久保存', unverified: '未能核实规则'
+      }
+      function lanCard(item) {
+        const { ip, name, cidr, profile, engine, ticket, applied } = item
+        const inspect = item.status === 'permission'
+        const ok = applied || ['allowed', 'off'].includes(item.status)
+        const scope = [engine, ({ Private: '专用网络', Public: '公用网络', Domain: '域网络' })[profile] || profile].filter(Boolean).join(' · ')
+        const hint = {
+          missing: '防火墙可能拦截了手机的请求。请先核对手机和这张网卡是否在同一网络。',
+          conflict: '请在系统中核对阻止规则的范围。新增允许规则可能无效。',
+          listener: '先检查网关的监听地址和端口，再尝试放行。',
+          blocked: '请在系统中检查是否启用了阻止所有传入连接。',
+          permission: item.saved ? '已找到保存的放行规则。需要授权才能核对当前是否生效。' : '仅查看规则，系统可能要求管理员验证。',
+          noAgent: '请在图形桌面检查 polkit 授权服务，或请管理员手动处理。',
+          runtimeOnly: '可先扫码验证。重启后可能失效，请管理员检查永久配置。',
+          unverified: '操作可能已生效。请重新检查后再决定是否重试。',
+          failed: '请检查管理员权限及网络策略，然后重新检查。'
+        }[item.status]
+        const confirm = '只在可信局域网继续。将长期允许 ' + cidr + ' 访问 ' + ip + ' 的 TCP ' + data.port +
+          '（' + scope + '）。相同网络配置下也会生效。' + (engine === 'Windows' ? '请在 Windows 授权窗口确认。' : '系统可能分次请求授权。')
+        return h('div', { className: 'row', key: ip }, div('fill stack lan-check',
+          div('line', h('b', null, name), status(applied ? '已放行并核对' : firewallText[item.status], ok ? 'online' : 'attention')),
+          h('span', { className: 'address' }, ip + ':' + data.port),
+          sub([scope, cidr, item.status !== 'listener' && '本机访问正常'].filter(Boolean).join(' · ')),
+          applied ? sub('请用同一网络的手机重新扫码，确认电脑能收到请求。') : hint && sub(hint),
+          ticket && (inspect ? btn('授权查看规则', () => checkLan(item)) :
+            verify(ticket, '放行 TCP ' + data.port, confirm, () => checkLan(item), false, 'primary'))))
+      }
       function doctor() {
         const ready = data.running
         const stats = data.runtime || {}
         const online = (data.devices || []).filter(d => d.online)
         const network = ready && !data.localOnly && addresses.length > 0
-        const lanSeen = online.some(d => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(d.ip))
+        const lan = data.local && ready && !data.localOnly && state.lanReport
+        const adapters = lan?.adapters || []
+        const summary = [...new Set(adapters.map(a => firewallText[a.status]))].join('、')
+        const manual = { external: '当前使用外部网关，请在网关所在电脑检查。', noLan: '未找到已启用且可安全识别的本机私网网卡。请核对监听地址、网段和网卡选择。',
+          unsupported: '当前系统需要手动检查防火墙。' }[lan?.reason]
         const checks = [
           ['网关', ready, gatewayStatus],
           ['DSH 服务', !!data.upstream, !ready || data.upstream == null ? '待确认' : data.upstream ? '已连接' : '未连接'],
           ['局域网地址', network, network ? addresses.length + ' 个可用地址' : data.localOnly ? '仅监听本机' : '暂无可用地址'],
-          ['防火墙', lanSeen, lanSeen ? '近期有内网连接' : '需用手机验证'],
           ['远控设备', online.length > 0, online.length + ' 台在线'],
           ['实时连接', stats.mux && stats.host, !ready ? '待确认' : '会话 ' + (stats.mux ? '已连接' : '等待中') + ' · 主机 ' + (stats.host ? '已连接' : '等待中')],
         ]
         if (relay?.configured) checks.push(['云中转', ['online', 'connected'].includes(relay.phase), relayPhase[relay.phase] || '待确认'])
         const report = ['DSH Remote ' + (data.pluginVersion || ''), '网关版本 ' + (data.gatewayVersion || '未知'),
-          ...checks.map(([title, ok, text]) => title + ' · ' + text), '系统 ' + (stats.platform || '未知') + ' · 端口 ' + (data.port || data.configuredPort || '未知')].join('\n')
+          ...checks.map(([title, ok, text]) => title + ' · ' + text), '防火墙 · ' + (summary || manual || '待检查'),
+          '系统 ' + (stats.platform || '未知') + ' · 端口 ' + (data.port || data.configuredPort || '未知')].join('\n')
         const guide = stats.platform === 'win32' ? '在 Windows 防火墙中检查专用网络下的入站规则。' :
           stats.platform === 'darwin' ? '在系统设置的网络与防火墙选项中检查 Node.js 的入站权限。' : '请检查系统防火墙的入站规则。'
-        return div('stack', div('box', ...checks.map(([name, ok, text]) => div('row', div('fill', name), status(text, ok ? 'online' : 'attention')))),
-          !ready ? btn('查看网关', openGateway) : div('note stack', h('b', null, '检查局域网直连'),
-            sub(network ? '在同一 Wi-Fi 下，用手机浏览器打开主机地址。能看到登录页即说明该地址可达。' : '请核对网卡和监听地址。'),
-            network && div('value', 'http://' + addresses[0] + ':' + data.port),
-            sub(guide + '仅在可信网络检查 TCP 端口 ' + data.port + '。公网中转在线无法验证局域网入站。'),
-            div('line', btn('查看连接地址', () => go('network')), network && btn('配对手机', connect, '', 'qr'))),
-          div('line', btn('重新检查', () => refresh(true), '', 'refresh'),
+        return div('stack',
+          div('line', div('fill', h('b', null, '局域网直连' + (ready ? ' · TCP ' + data.port : '')),
+            sub('每个网关端口单独生效，其他实例的放行规则不通用。')), btn('重新检查', () => refresh(true), '', 'refresh')),
+          !busy && state.lanTask && h('div', { role: 'status' }, state.lanTask),
+          !!adapters.length && div('box', ...adapters.map(lanCard)),
+          !ready ? btn('查看网关', openGateway) : div('note stack',
+            manual && h('b', null, manual),
+            sub(network ? '用同一 Wi-Fi 的手机打开下方地址。若打不开，请检查访客网络、设备隔离或 VPN。电脑自测和中转在线都不能证明手机可达。' : '请核对网卡和监听地址。'),
+            network && div('value', 'http://' + (adapters.find(a => a.applied)?.ip || adapters[0]?.ip || addresses[0]) + ':' + data.port),
+            !state.lanTask && (!adapters.length || adapters.some(a => ['unsupported', 'unknown'].includes(a.status))) && sub(guide + '仅在可信网络检查 TCP ' + data.port + '。'),
+            div('line', network && btn('配对手机', connect, 'primary', 'qr'), btn('查看连接地址', () => go('network')))),
+          div('box', ...checks.map(([name, ok, text]) => div('row', div('fill', name), status(text, ok ? 'online' : 'attention')))),
+          div('line',
             btn('复制诊断', () => copy(report, '诊断已复制，未包含密钥、设备名称或 IP。'), '', 'copy'),
             btn('带上诊断去反馈', () => {
               const draft = state.feedback || {}
@@ -1768,7 +1842,7 @@ window.__ModuleLoader__.load({
           props.dismiss && btn('关闭', props.dismiss, 'quiet only', 'close')),
         (error || state.cloudError) && h('div', { role: 'alert', className: 'note alert problem' }, error || state.cloudError),
         (busy || info || !data && !error) && h('div', { className: 'problem', role: 'status' },
-          busy ? state.startingPair ? '正在启动网关…' : page === 'pair' ? '正在生成配对码…' : '正在处理…' : info || '正在读取连接状态…'),
+          busy ? state.lanTask || (state.startingPair ? '正在启动网关…' : page === 'pair' ? '正在生成配对码…' : '正在处理…') : info || '正在读取连接状态…'),
         data && (offline ? div('note stack', errors.GATEWAY_UNAVAILABLE, btn('查看网关', openGateway)) : views[page]()),
         (page === 'home' || page === 'feedback' || page === 'messages') &&
           div('line footer', btn('QQ 群 ' + qq, () => copy(qq, '已复制 QQ 群号。'), 'quiet', 'copy'),

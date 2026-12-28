@@ -148,6 +148,48 @@ test('desktop phone settings keep uncommon actions one level down and diagnostic
   f.dispose()
 })
 
+test('pairing diagnosis previews the selected LAN scope, requires confirmation and keeps reports private', async () => {
+  const f = fixture({ settings: true, desktop: true })
+  const ip = '192.168.66.122'
+  let view = { page: 'pair', excluded: [], form: {}, messages: [], code: { matrix: [] }, data: {
+    running: true, upstream: true, ips: [ip], port: 8788, local: true, devices: [], keys: [],
+  } }
+  f.c.document = { hidden: false }
+  f.React.useRef = current => ({ current })
+  f.React.useState = () => [view, next => { view = next }]
+  f.React.useEffect = () => {}
+  const pane = () => f.render('settings.section')
+  const buttons = node => node?.tag === 'button' ? [node] : (node?.children || []).flat(Infinity).flatMap(buttons)
+  const click = label => buttons(pane()).find(b => b.props['aria-label'] === label).props.onClick()
+  click('扫码没反应？检查连接')
+  assert.equal(view.page, 'doctor')
+  assert.equal(view.code, null)
+  const item = { ip, name: 'wlan0', engine: 'firewalld', profile: 'public', cidr: '192.168.66.0/24', ticket: 'opaque-value', status: 'missing' }
+  view.lanReport = { port: 8788, adapters: [item] }
+  click('放行 TCP 8788')
+  assert.match(text(pane()), /长期允许 192\.168\.66\.0\/24 访问 192\.168\.66\.122 的 TCP 8788/)
+  click('取消')
+  assert.equal(f.calls.length, 0)
+  f.setFetch(async () => ({ ok: true, json: async () => ({ ok: true, port: 8788, adapters: [
+    { ...item, ticket: undefined, status: 'allowed', applied: true }
+  ] }) }))
+  click('放行 TCP 8788')
+  click('确认放行 TCP 8788')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(f.calls.length, 1)
+  assert.deepEqual(JSON.parse(f.calls[0][1].body), { action: 'lanAllow', ticket: 'opaque-value', confirm: true, excluded: [] })
+  assert.match(text(pane()), /已放行并核对/)
+  assert.doesNotMatch(text(pane()), /确认放行/)
+  click('带上诊断去反馈')
+  assert.match(view.feedback.message, /已有相关放行规则/)
+  assert.doesNotMatch(view.feedback.message, /192\.168\.|wlan0|opaque-value/)
+  view.page = 'network'
+  click('检查局域网连接')
+  click('返回')
+  assert.equal(view.page, 'network')
+  f.dispose()
+})
+
 test('More owns the entry; first-use notice explains its permanent path without requests or a session panel', () => {
   const f = fixture()
   assert.ok(f.slots.has('sidebar.panellist.actions'))

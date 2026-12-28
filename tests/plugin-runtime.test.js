@@ -165,8 +165,13 @@ test('插件运行时：真实挂载 /remote 并执行管理与命令链路', as
   assert.equal((await settings(settingsHeaders)).status, 401)
   for (const extra of [{ 'x-forwarded-for': '127.0.0.1' }, { origin: 'https://other.invalid' }, { via: 'proxy' }]) {
     assert.equal((await settings({ ...settingsHeaders, cookie: 'browser-fixture', ...extra }, ownerRequest)).status, 403)
+    for (const action of ['lanCheck', 'lanInspect', 'lanAllow']) {
+      assert.equal((await settings({ ...settingsHeaders, cookie: 'browser-fixture', ...extra }, { action, confirm: true })).status, 403)
+    }
   }
   const ownerHeaders = { ...settingsHeaders, cookie: 'browser-fixture' }
+  assert.equal((await settings(ownerHeaders, { action: 'lanAllow' })).status, 400)
+  assert.equal((await settings(ownerHeaders, { action: 'lanAllow', ticket: 'invented', confirm: true })).status, 409)
   assert.equal((await settings({ ...ownerHeaders, 'x-forwarded-for': '127.0.0.1' }, { action: 'copyAccess', dedicated: false, confirm: true })).status, 403)
   assert.equal((await settings({ ...ownerHeaders, 'sec-fetch-site': 'cross-site' }, { action: 'relayDevices' })).status, 403)
   assert.equal((await settings(ownerHeaders, { action: 'token/rotate' })).status, 400)
