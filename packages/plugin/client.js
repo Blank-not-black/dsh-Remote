@@ -1056,7 +1056,7 @@ window.__ModuleLoader__.load({
               months + ' 个服务月，共 ¥' + (5 * months) + '。生成申请后通过微信赞赏，提交截图并等待人工审核。', action, false, 'primary'))
         }
         function purchase() {
-          if (!b.manual || b.closed || available || !candidates.length) return null
+          if (!b.manual || b.closed || available || !candidates.length || hosts.some(row => row.grant?.linkable)) return null
           const chosen = candidates.length === 1 ? candidates[0] : candidates.find(c => c.host.id === state.amounts?.firstHost)
           const body = div('stack',
             candidates.length > 1 ? div('stack', sub('选择第一台开启中转的主机'),
@@ -1107,6 +1107,9 @@ window.__ModuleLoader__.load({
             h('b', null, '申请中 · ' + host.name), checkout(host))),
           purchase(),
           h('b', null, '主机分配'),
+          tree.roster?.soleComputer && h('details', null, h('summary', null, '找不到手机里已连接的其他电脑？'),
+            sub('手机可保存不同设备树的连接。请更新两台电脑的插件和 App，让同一部管理手机在局域网连接已有中转的电脑，打开「云中转 → 其他已连接电脑」。'),
+            !tree.devices.some(d => d.role === 'manager') && sub('当前没有管理手机。请在「我的设备 → 手机与浏览器」核对并授权。')),
           sub(full ? '名额已满。换机请先关闭一台，保留资格和到期日。' : '开启占用一个名额，关闭释放名额。资格有效期不变。'),
           div('box plan-hosts', ...hosts.map(hostRow)),
           ...bindings.filter(m => !hosts.some(row => row.host.id === m.seat.host)).map(m =>

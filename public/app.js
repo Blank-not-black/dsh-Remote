@@ -11496,11 +11496,27 @@ function mountWorkflow() {
   })
 }
 
+function pendingMove(tree,id,token,mark) {
+  const key=cacheKeyFor('pendingMove',[tree.account,tree.device,tree.host,id,token])
+  if(mark===true)return LS.set(key,String(Date.now()+86400000))
+  const until=Number(LS.get(key,0))
+  if(mark===false||until&&until<=Date.now()){LS.del(key);return false}
+  return until>Date.now()
+}
 function importPersonalTree(tree) {
   if (!state.server && globalThis.DshWebSession?.handle === state.token) state.treeOrigin = tree.host
   const current = currentServerEntry()
   if (current && serverToken(current) === state.token) current.connectedTreeHost = tree.host
   let changed = globalThis.DshAccountTree?.mergeRoutes(state,tree,newServerId)
+  if(tree.device&&tree.devices?.find(d=>d.id===tree.device)?.role==='manager'){
+    for(const route of state.servers){
+      const id=route.pairing?.id,token=serverToken(route)
+      if(!id||id===tree.host||!token.startsWith('dt1_'+tree.device+'.'))continue
+      if(pendingMove(tree,id,token)&&globalThis.DshAccountTree?.replacePeerRoutes(state,tree,id,token)){
+        pendingMove(tree,id,token,false);pairedGuard?.invalidate();changed=true
+      }
+    }
+  }
   for (const entry of state.servers) {
     const host = tree.hosts.find(h => h.id === (entry.pairing?.id || entry.treeHost || entry.connectedTreeHost))
     if (host && (entry.computer !== host.name || entry.computerAuto !== host.autoName) &&
@@ -11588,6 +11604,15 @@ function mountDeviceHub() {
     } : null,
     name:() => phoneModelLabel() || (I18N.lang === 'en' ? 'My phone' : '我的手机'),
     scope:personalHostScope, advanced:openAdvancedConnections,
+    pendingMove,
+    verifyLocal: pairedGuard ? async (url,token,id) => {
+      try { return (await pairedGuard.check(url,token))?.id===id } catch { return false }
+    } : null,
+    restorePeer:(tree,id,previous)=>{
+      if(!DshAccountTree.replacePeerRoutes(state,tree,id,previous))return
+      pairedGuard?.invalidate()
+      saveServers();renderServers();syncBgConfig()
+    },
     historyScopes:offlineHistoryScopes,
     disconnected:()=>['deviceOffline','gatewayOffline','dshStopped','dshOffline','dshTimeout'].includes(connectionSnapshot().primary),
     human:isHumanUserMessage,

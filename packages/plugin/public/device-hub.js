@@ -160,6 +160,55 @@
   const snapshots=new Map(),positions=new Map()
   const list=()=>hosts(app.state,app.scope)
   const active=()=>list().find(h=>h.active)
+  function otherComputers(data,all){
+    if(!data?.device||data.devices.find(d=>d.id===data.device)?.role==='limited')return []
+    const included=new Set(data.hosts.map(h=>h.id))
+    return all.filter(h=>!included.has(h.id)&&!h.active)
+  }
+  // A saved computer is a candidate, never an entitlement. Use only its own
+  // previously paired local routes and verify each endpoint before sending a bearer.
+  function companions(data,assigned){
+    if(!app?.verifyLocal||active()?.id!==data.host)return []
+    const all=list()
+    const eligible=assigned?all.filter(h=>!h.active&&h.id===assigned&&data.hosts.some(m=>m.id===assigned)):otherComputers(data,all)
+    return eligible.map(h=>{
+      const routes=h.routes.filter(s=>{
+        if(s.pairing?.id!==h.id||s.pairing.source==='relay'||!s.token?.startsWith('dt1_'+data.device+'.'))return false
+        try{
+          const u=new URL(s.url)
+          return s.url===u.origin&&u.protocol==='http:'&&/^(?:10\.\d+|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+$/.test(u.hostname)&&
+            !s.pairing.excluded?.includes(u.hostname)
+        }catch{return false}
+      })
+      const pending=routes.find(s=>app.pendingMove?.(data,h.id,s.token))
+      const restore=(tree,token)=>{
+        app.restorePeer(tree,h.id,token)
+        app.pendingMove?.(data,h.id,token,false)
+      }
+      return {id:h.id,name:h.name,async recover(valid){
+        if(!pending||!data.blob||!valid())return
+        // A completed move invalidates the former bearer. Only an encrypted
+        // snapshot may travel to the old address until the new key is known.
+        const {url,token}=pending
+        const blob=await root.DshAccountTree.exchangeAt(url,data.blob)
+        if(valid()&&app.state.servers.includes(pending)&&token===pending.token&&pending.url===url)
+          return {blob,restore:tree=>restore(tree,token)}
+      },async connect(valid){
+        for(const entry of routes){
+          const {url,token}=entry
+          const current=()=>valid()&&app.state.servers.includes(entry)&&entry.url===url&&entry.token===token&&entry.pairing?.id===h.id
+          if(!current())break
+          if(!await app.verifyLocal(url,token,h.id)||!current())continue
+          const ctx={valid:current,endpoint:url+'/admin/api/tree',headers:{authorization:'Bearer '+token}}
+          return {call:input=>root.DshAccountTree.control(ctx,input,{host:h.id}),
+            mark:()=>{if(current())app.pendingMove?.(data,h.id,token,true)},
+            restore:tree=>{if(current())restore(tree,token)},
+            exchange:blob=>{if(!current())throw Error('HOST_CHANGED');return root.DshAccountTree.exchangeAt(url,blob)}}
+        }
+        throw Error(routes.length?'OFFLINE':'PAIR_REQUIRED')
+      }}
+    })
+  }
   const visible=id=>!$(id).classList.contains('hidden')
   function remember(){
     const h=active()
@@ -736,6 +785,7 @@
     const me=data?.devices.find(d=>d.id===data.device)
     const names=roles()
     const pcs=section(fragment,text('我的电脑','My computers'))
+    const outside=new Set(otherComputers(data,all))
     for(const h of all){
       const path=routeType(h.entries.find(s=>s.url===app.state.server))
       const status=h.active?app.status()+' · '+path:routeSummary(h,app.state)
@@ -743,6 +793,7 @@
       const pc=row('pc',h.name,original||status,()=>hostDetail(h)||select(h),h.active?text('当前','Current'):'')
       pc.dataset.hostDetail=''
       if(original)pc.querySelector('.hub-copy').append(el('small','',status))
+      if(outside.has(h))pc.querySelector('.hub-copy').append(el('small','',text('已保存连接 · 未在当前设备树中','Saved · Outside this device tree')))
       if(h.active){
         pc.classList.add('hub-current')
         pc.setAttribute('aria-current','true')
@@ -815,7 +866,9 @@
       text('管理地址与自动选路','Manage addresses and automatic selection'),app.advanced))
     routes.open=!!parent.querySelector('.hub-routes')?.open
     services.append(routes)
-    services.append(row('cloud',text('云中转','Cloud relay'),text('外网访问与服务分配','Remote access and service allocation'),()=>app.settings('cloud-relay')))
+    services.append(row('cloud',text('云中转','Cloud relay'),outside.size?
+      text(outside.size+' 台已连接电脑待核对，可在这里整合',outside.size+' saved computers to review'):
+      text('外网访问与服务分配','Remote access and service allocation'),()=>app.settings('cloud-relay')))
     if(data){
       const foot=el('div','hub-actions')
       const update=button(text('同步设备','Sync devices'),()=>sync())
@@ -982,6 +1035,6 @@
     if(target&&target.key===active()?.key)app.state.workspaceFilter=target.filter
   }
   root.DshDeviceHub={hosts,hostNumbers,compactSwitch,summary,routeSummary,upgradePlan,upgradeSelection,resumeRoute,verified,pairMode,planning:()=>!!planning,
-    select,openCachedRow,backOffline,clear,forget,mount,view,opened,capture,refresh,sessions,scan,installTree,paired,workspacesReady,
+    select,openCachedRow,backOffline,clear,forget,mount,view,opened,capture,refresh,sessions,scan,installTree,paired,workspacesReady,companions,otherComputers,
     filterChanged:()=>{restoreFilter=null},pairing:()=>!!pairing}
 })(typeof window==='undefined'?globalThis:window)

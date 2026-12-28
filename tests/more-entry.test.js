@@ -74,6 +74,9 @@ test('local DSH settings expose authorization before any relay purchase and neve
   click('＋'); click('＋')
   assert.equal(buttons(pane()).find(b => text(b).includes('＋')).props.disabled, true)
   assert.match(text(pane()), /开通中转 · ¥15/)
+  view.tree.roster = { soleComputer: true }
+  assert.match(text(pane()), /找不到手机里已连接的其他电脑.*其他已连接电脑/s)
+  view.tree.roster = { soleComputer: false }
   view.tree.canRename = true
   view.tree.name = '我的工作树'
   view.tree.devices.push({ id: 'first', role: 'manager', name: '我的手机' })

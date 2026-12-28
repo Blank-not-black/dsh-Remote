@@ -2259,9 +2259,13 @@ class AccountTree {
       this.standalone()
       check(this.exported===digest(JSON.stringify(this.data)),'BACKUP_REQUIRED')
     }else check(!this.data&&!this.damaged,'ALREADY_LINKED')
-    const pair=freshPair(),nonce=random(24),until=this.now()+600000,host=this.record(name)
+    return this.prepareRequest(name,moving?this.exported:null)
+  }
+  prepareRequest(name,source,unify){
+    const moving=!!source
+    const pair=freshPair(),nonce=random(24),until=this.now()+(unify?120000:600000),host=this.record(name)
     if(moving)host.seq=1
-    this.pending={pair,nonce,until,host,source:moving?this.exported:null}
+    this.pending={pair,nonce,until,host,source,unify}
     return 'dtr1.'+Buffer.from(JSON.stringify({nonce,until,host,...(moving?{moving:true}:{}),pub:pair.getPublicKey('base64url')})).toString('base64url')
   }
   approve(text,defer=false){
@@ -2279,6 +2283,7 @@ class AccountTree {
   accept(text,managerId,moving=false,preview=false){
     const p=this.pending
     check(p&&p.until>this.now()&&!!p.source===moving,'EXPIRED')
+    if(p.unify)check(managerId===p.unify.device&&this.manager(managerId),'OWNER_REQUIRED')
     if(moving){
       this.standalone()
       check(p.source===digest(JSON.stringify(this.data)),'BACKUP_REQUIRED')
@@ -2288,6 +2293,8 @@ class AccountTree {
     const value=open(sessionKey(p.pair,pub,p.nonce,'tree-invite-v1'),raw,p.nonce)
     check(value.tree.account===digest(value.seed).slice(0,32)&&value.tree.hosts.some(h=>JSON.stringify(h)===JSON.stringify(p.host)))
     if(managerId)check(value.tree.devices.some(d=>d.id===managerId&&!d.removed&&d.role==='manager'),'OWNER_REQUIRED')
+    if(p.unify)check(value.tree.account===p.unify.account&&
+      value.tree.hosts.some(h=>!h.removed&&h.id===p.unify.primary),'ACCOUNT_MISMATCH')
     if(moving){
       assertTree(value.tree)
       check(this.tree.account!==value.tree.account,'ALREADY_LINKED')
@@ -2301,6 +2308,43 @@ class AccountTree {
     }
     this.save(value);this.pending=null
     if(moving)this.resetSessions()
+  }
+  // Automatic consolidation is deliberately narrower than desktop migration.
+  // Only a stand-alone, local phone pairing can move. Leave any shared,
+  // recovered or paid tree to the existing backup and review workflow.
+  canConsolidate(device){
+    const d=this.data
+    return !!(this.manager(device)&&d.cloud===false&&!d.purchase&&!d.recovery&&!d.relaySeat&&!d.relayDetached&&
+      this.tree.hosts.length===1&&this.tree.hosts[0].id===this.identity()&&!this.tree.hosts[0].grant&&
+      this.tree.devices.length===1&&!this.relay.config&&!this.relay.busy&&!this.relay.error&&
+      !this.billing.value?.orders?.length&&!this.billing.services?.length&&!this.billing.manual?.orders.length)
+  }
+  async consolidate(input,device){
+    const {account,primary,source,host,action}=input
+    const valid=()=>this.canConsolidate(device)&&host===this.identity()&&source===this.tree.account&&
+      idOK(account)&&account!==source&&idOK(primary)&&primary!==host
+    check(valid(),'REVIEW_REQUIRED')
+    this.standalone()
+    const before=this.data
+    // A pending order or a seat which has not yet been claimed is not visible
+    // in the local connection file. Query only the service ledger, never enable cloud sync.
+    await this.billing.run(()=>this.billing.list())
+    check(before===this.data&&valid()&&this.billing.manual,'REVIEW_REQUIRED')
+    const pending=this.pending
+    if(action==='prepareConsolidation'){
+      check(!pending||pending.until<=this.now()||pending.unify?.device===device,'BUSY')
+      const request=this.prepareRequest('',digest(JSON.stringify(this.data)),{account,primary,device})
+      return {host,device,request}
+    }
+    check(pending?.unify?.device===device&&pending.unify.account===account&&pending.unify.primary===primary,'EXPIRED')
+    this.accept(input.response,device,true,true)
+    // Store the original encrypted state using the same private host key.
+    // Refuse to replace a changed file or proceed after a backup failure.
+    const raw=fs.readFileSync(this.file,'utf8')
+    check(digest(JSON.stringify(open(this.localKey(),raw,'local:'+host)))===pending.source,'BACKUP_REQUIRED')
+    atomic(this.file+'.before-'+source,raw)
+    this.accept(input.response,device,true)
+    return {host,device,account,blob:this.packet()}
   }
   packet(){
     return seal(mac(this.data.seed,'snapshot'),this.tree,'tree-v1')
@@ -2503,6 +2547,7 @@ class AccountTree {
     const p=this.pairing
     const pending=this.manager(device)&&p?.until>this.now()&&p.status==='waiting'?this.pairStatus(p.id):undefined
     return {configured:true,account,host:this.identity(),device,cloud:this.data.cloud,pending,
+      ...(device?{consolidation:1,canConsolidate:this.canConsolidate(device)}:{}),
       name:limited?undefined:this.tree.name,canRename:!device||this.manager(device),
       ...(!device||this.manager(device)?{roster:this.roster()}:{}),
       canManageServices:!device||!this.active(device).role||this.manager(device),
@@ -2512,6 +2557,10 @@ class AccountTree {
   }
   async action(input,device){
     const {action}=input
+    if(action==='prepareConsolidation'||action==='completeConsolidation'){
+      check(device&&this.manager(device),'OWNER_REQUIRED')
+      return this.consolidate(input,device)
+    }
     if(device){
       const row=this.active(device)
       // Only a previously approved signing key may resume its own connection.
@@ -2531,6 +2580,7 @@ class AccountTree {
     }
     if(action==='approveHost'){
       check(device&&this.manager(device),'OWNER_REQUIRED')
+      if(input.account!==undefined)check(input.account===this.tree.account&&input.primary===this.identity(),'ACCOUNT_MISMATCH')
       // Do not register a ghost host on interrupted scans. The new host's
       // authenticated snapshot is merged only after it accepts this packet.
       return {host:this.identity(),response:this.approve(input.request,true)}
@@ -11826,7 +11876,14 @@ async function serveAccountTree(req,res,url,exchange=false){
     if(input.action==='signed'){
       const proof=accountTree.authenticate(input)
       if(req.dshRemoteAuth?.type==='tree'&&req.dshRemoteAuth.id!==proof.id)return reply(403,{error:'OWNER_REQUIRED'})
+      const consolidating=['prepareConsolidation','completeConsolidation'].includes(proof.input.action)
+      if(consolidating&&(req.dshRemoteAuth?.type!=='tree'||!localRelayPairing(req)||req.headers.via||req.headers['x-forwarded-proto']))
+        return reply(403,{error:'LOCAL_PAIRING_REQUIRED'})
       const result=await accountTree.action(proof.input,proof.id)
+      // The former bearer was invalidated by the move. Only return the sealed
+      // snapshot to the same manager in the original signed session.
+      if(proof.input.action==='completeConsolidation'&&accountTree.manager(proof.id)&&result.device===proof.id&&
+        accountTree.tree.account===result.account)return reply(200,proof.reply(result))
       if(!controlAuthorized(req,url)||!accountTree.active(proof.id))return reply(403,{error:'OWNER_REQUIRED'})
       return reply(200,proof.reply(result))
     }

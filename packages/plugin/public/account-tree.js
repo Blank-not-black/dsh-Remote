@@ -148,6 +148,11 @@
     throw Error('EXPIRED')
   }
   // Only ferry ciphertext between hosts. Never attach the current host's authorization.
+  async function exchangeAt(base,blob){
+    const data=await api(base+'/device-tree/exchange',{blob},{},'omit',3500)
+    if(typeof data.blob!=='string'||data.blob.length>196608)throw Error('INVALID_TREE')
+    return data.blob
+  }
   async function exchange(tree,valid,commit){
     const peers=tree.hosts.filter(h=>h.id!==tree.host)
     let cursor=0
@@ -161,17 +166,80 @@
             const u=new URL(base)
             if(!['https:','http:'].includes(u.protocol)||u.origin!==base)continue
             if(host.encrypted&&u.protocol==='https:')continue
-            const data=await api(base+'/device-tree/exchange',{blob:tree.blob},{},'omit',3500)
-            if(typeof data.blob==='string'&&data.blob.length<=196608){
-              packets.push(data.blob)
-              break
-            }
+            packets.push(await exchangeAt(base,tree.blob))
+            break
           }catch{}
         }
       }
     }
     await Promise.all(Array.from({length:Math.min(4,peers.length)},worker))
     for(const blob of packets)if(valid())try{await commit(blob)}catch{}
+  }
+  function replacePeerRoutes(state,tree,id,previous){
+    const host=tree.hosts.find(h=>h.id===id)
+    const valid=t=>/^dt1_[a-f0-9]{32}\.[\w-]{43}$/.test(t)&&t.slice(4,36)===tree.device
+    if(!host||tree.host===id||!valid(host.token)||!valid(previous)||host.token===previous)return false
+    let changed=false
+    for(const route of state.servers){
+      if(route.pairing?.id!==id||route.token!==previous||route.treeHost&&route.treeHost!==id)continue
+      route.token=host.token
+      if(route.treeHost)route.treeOwner=tree.account
+      changed=true
+    }
+    return changed
+  }
+  function consolidationState(home,peer){
+    const owner=t=>t.devices.find(d=>d.id===t.device)?.role
+    if(!home.device||home.device!==peer.device||!peer.account||peer.host===home.host)return 'unverified'
+    if(owner(home)==='limited'||owner(peer)==='limited')return 'restricted'
+    if(home.account===peer.account)return peer.blob?'sync':'restricted'
+    if(peer.hosts.length!==1||peer.hosts[0].id!==peer.host||peer.hosts[0].grant||
+       peer.billing?.services?.length||peer.billing?.applications?.length)return 'keep'
+    if(!peer.consolidation||!home.consolidation)return 'update'
+    if(owner(home)!=='manager')return 'primary'
+    if(owner(peer)!=='manager')return 'secondary'
+    return peer.canConsolidate?'ready':'review'
+  }
+  async function consolidatePeer(home,id,source,primary,peer){
+    // Re-read both signed views after confirmation. Never fall back to an
+    // independent pairing when the host, role, or account has changed.
+    const a=await primary({action:'sync'}),b=await peer.call({action:'sync'})
+    if(a.account!==home.account||a.device!==home.device||b.account!==source||b.host!==id||
+       a.host!==home.host||a.hosts.some(h=>h.id===id)||consolidationState(a,b)!=='ready')throw Error('REVIEW_REQUIRED')
+    const fields={host:id,source,account:a.account,primary:a.host}
+    const draft=await peer.call({action:'prepareConsolidation',...fields})
+    if(draft.device!==a.device||draft.host!==id||!draft.request?.startsWith('dtr1.'))throw Error('INVALID_TREE')
+    const request=JSON.parse(dec.decode(bytes(draft.request.slice(5))))
+    if(!request.moving||request.host?.id!==id||request.host.fingerprint!==b.hosts[0].fingerprint)throw Error('HOST_CHANGED')
+    const {response}=await primary({action:'approveHost',account:a.account,primary:a.host,request:draft.request})
+    peer.mark?.()
+    let blob
+    try{
+      const result=await peer.call({action:'completeConsolidation',...fields,response})
+      if(result.account!==a.account||result.host!==id||result.device!==a.device||!result.blob)throw Error('INVALID_TREE')
+      blob=result.blob
+    }catch(e){
+      // A lost response may follow a successful rotation. Recover using the
+      // encrypted snapshot, never retry the replacement or send the old token.
+      if(!peer.exchange||!a.blob||!['TypeError','AbortError'].includes(e.name))throw e
+      blob=await peer.exchange(a.blob)
+    }
+    const joined=await primary({action:'sync',blobs:[blob]})
+    if(joined.account!==a.account||joined.device!==a.device||!joined.hosts.some(h=>h.id===id&&h.token))throw Error('INVALID_TREE')
+    peer.restore(joined)
+    return joined
+  }
+  async function activatePeer(tree,id,service,primary,peer){
+    const assigned=t=>t.billing?.services?.find(g=>g.id===service&&g.active)?.seats.find(s=>s.host===id)
+    if(!assigned(tree)?.pending||tree.host===id)return tree
+    const remote=await peer.call({action:'sync'})
+    if(remote.host!==id||remote.account!==tree.account||remote.device!==tree.device||
+       !remote.devices.some(d=>d.id===tree.device&&d.role==='manager'))throw Error('HOST_CHANGED')
+    const active=await peer.call({action:'refresh'})
+    if(active.account!==tree.account||active.device!==tree.device||active.host!==id||!active.blob||
+       !assigned(active)||assigned(active).pending)throw Error('REVIEW_REQUIRED')
+    await primary({action:'sync',blobs:[active.blob]})
+    return primary({action:'refresh'})
   }
   function mergeRoutes(state,tree,newId){
     if(!tree.device)return false
@@ -260,9 +328,13 @@
     const muted=(p,text)=>el(p,'p',text,'relay-muted')
     let value,previous,context,inFlight=false,ready=false,dead=false,last=0,lastCloud=0,lastSync=0
     let generation=0,dialog,notice='',busySync=false,quantities=new Map(),handoff=null,manageOpen=false,expandPurchase=false,firstHost='',highlighted=''
+    const matches=new Map()
+    let checking=false,checkedAt=0
+    const companions=()=>!local&&value?.configured?root.DshDeviceHub?.companions?.(value)||[]:[]
     function reset(){
       generation++;dialog?.remove();dialog=null;panel.replaceChildren();panel.hidden=true
       ready=false;context=null;value=null;inFlight=false;busySync=false;notice=''
+      matches.clear();checking=false;checkedAt=0
       last=lastCloud=lastSync=0;quantities.clear();handoff=null;manageOpen=false;expandPurchase=false;firstHost='';highlighted=''
     }
     function modal(title,copy,submit,options={}){
@@ -287,7 +359,7 @@
       }
       const actions=el(d,'div',null,'relay-actions')
       button(actions,options.cancel||'关闭',()=>d.close())
-      for(const choice of options.choices||[])button(actions,choice.label,()=>{d.close();choice.apply()},options.choices.length===1)
+      for(const choice of options.choices||[])button(actions,choice.label,()=>{d.close();choice.apply()},choice.primary||options.choices.length===1)
       if(submit)button(actions,options.ok||'确认',()=>{
         const values=fields.map(f=>f.value.trim())
         if(options.rename&&!values[0]){fields[0].focus();return}
@@ -296,6 +368,95 @@
       d.onclose=()=>{d.remove();if(dialog===d)dialog=null}
       document.body.append(d);d.showModal()
       fields[0]?.focus()
+    }
+    function showCompanions(parent){
+      const saved=companions()
+      if(!saved.length)return
+      const head=el(parent,'div',null,'tree-line')
+      el(head,'h4','其他已连接电脑')
+      button(head,checking?'正在核对…':'重新核对',()=>{checkedAt=0;void perform({action:'sync'})}).disabled=checking
+      const list=el(parent,'div',null,'tree-hosts')
+      for(const other of saved){
+        const item=matches.get(other.id)
+        const primary=value.hosts.find(h=>h.id===value.host)?.name||'当前电脑'
+        const row=el(list,'div',null,'tree-host'),info=el(row,'div')
+        el(info,'strong',other.name)
+        const status=item?.state
+        muted(info,({
+          update:'请将两台电脑的插件都更新到支持自动整合的版本。',
+          unverified:'请用同一部手机完成两台电脑的个人配对。',
+          offline:'请将手机和两台电脑连接到同一局域网。',
+          restricted:'请使用有管理权限的手机。',
+          primary:'请在「'+primary+'」的「我的设备」中将本手机设为管理设备。核对标识 '+value.device.slice(-6).toUpperCase()+'。',
+          secondary:'请在「'+other.name+'」的「我的设备」中确认本手机的管理权限。',
+          keep:'这台电脑已有服务或多台主机。切换到它，再从云中转整合其他电脑。',
+          review:'这台电脑有独立配置，请在电脑「我的设备 → 备份与迁移」核对。',
+          ready:'可加入当前设备树，共用中转资格。'
+        })[status]||'正在核对设备树…')
+        if(status==='ready'){
+          const home=value
+          const groups=home.billing.services||[]
+          const free=groups.filter(g=>g.active&&g.seats.length<3&&!(home.billing.closed&&g.plan==='afdian-31'))
+          const choices=[{label:free.length?'仅整合':'确认整合',apply:()=>combine(home,other,item)}]
+          for(const group of free)choices.push({
+            label:free.length===1?'整合并开启中转':'整合并使用资格 '+(groups.indexOf(group)+1),
+            primary:free.length===1,apply:()=>combine(home,other,item,group.id)
+          })
+          button(row,'整合电脑',()=>modal('整合「'+other.name+'」？',
+            '保留「'+primary+'」的设备树。两台电脑都能管理整棵树，成员按原权限访问。自动备份并替换「'+other.name+'」的设备树，保持云同步关闭。'+
+            (free.length?'开启中转使用 1 个已有空位，共用到期日，无需付费。':'整合不扣费或占用中转名额。'),
+            null,{choices,cancel:'取消'}),true)
+        }else if(status==='keep'&&selectHost)button(row,'切换主机',()=>selectHost(other))
+      }
+    }
+    async function combine(home,other,item,service){
+      if(dead||inFlight||checking||!context?.valid()||value?.account!==home.account||matches.get(other.id)!==item)return
+      const gen=generation,ctx=context,valid=()=>!dead&&generation===gen&&ctx.valid()
+      inFlight=true;notice='正在备份并整合电脑…';draw()
+      try{
+        const peer=await other.connect(valid)
+        const joined=await consolidatePeer(home,other.id,item.account,input=>control({...ctx,valid},input,{host:home.host}),peer)
+        if(!valid())return
+        value=joined;matches.delete(other.id);onImport?.(value)
+        notice='已整合「'+other.name+'」。'+(service?'正在使用已有中转名额…':'请在主机分配中查看。')
+        last=lastSync=0
+        if(service){
+          draw()
+          inFlight=false
+          await perform({action:'addRelayHost',id:other.id,service})
+        }
+      }catch(e){
+        if(valid()){notice=errors[e.message]||'整合未确认。请保持两台电脑在线，重新核对。';checkedAt=0}
+      }finally{if(valid()){inFlight=false;draw()}}
+    }
+    async function discover(saved){
+      const gen=generation,ctx=context,home=value
+      const valid=()=>!dead&&gen===generation&&ctx.valid()&&value?.account===home.account
+      checkedAt=Date.now();checking=true
+      try{
+        for(const other of saved){
+          if(!valid()||document.hidden||dialog||inFlight)break
+          try{
+            const recovery=await other.recover().catch(()=>null)
+            if(recovery&&valid()&&!dialog&&!inFlight){
+              await perform({action:'sync',blobs:[recovery.blob]},true)
+              if(valid()&&value.hosts.some(h=>h.id===other.id&&h.token)){
+                recovery.restore(value)
+                continue
+              }
+            }
+            const peer=await other.connect(valid)
+            const view=await peer.call({action:'sync'})
+            if(!valid())return
+            const state=consolidationState(home,view)
+            if(state==='sync'){
+              if(!inFlight&&!dialog)await perform({action:'sync',blobs:[view.blob]},true)
+            }else matches.set(other.id,{account:view.account,state})
+          }catch(e){
+            if(valid())matches.set(other.id,{state:e.message==='PAIR_REQUIRED'?'unverified':e.message==='OLD_HOST'?'update':'offline'})
+          }
+        }
+      }finally{if(gen===generation){checking=false;if(valid()&&!dialog)draw()}}
     }
     function draw(){
       if(!ready||dead)return
@@ -322,6 +483,7 @@
       const mine=value.devices.find(d=>d.id===value.device)
       if(value.canManageServices===false&&mine?.role){
         muted(panel,mine.role==='limited'?'这台设备只能访问当前电脑。':'可在设备页切换电脑。管理权限和服务请使用管理设备。')
+        if(mine.role!=='limited')showCompanions(panel)
         return
       }
       const billing=value.billing
@@ -462,7 +624,7 @@
           el(order,'strong','申请中 · '+host.name)
           checkout(order,host)
         }
-        if(!available&&!billing.closed&&candidates.length){
+        if(!available&&!billing.closed&&candidates.length&&!hosts.some(row=>row.grant?.linkable)){
           const buy=el(offers,groups.length?'details':'div',null,'tree-purchase')
           if(groups.length){
             el(buy,'summary','增购资格 · 增加 3 个名额')
@@ -498,7 +660,8 @@
           label:'使用'+label+(group.pending?' · 待首次激活':' · '+new Date(group.expiresAt).toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai'})+' 到期'),
           apply:()=>perform({action:'addRelayHost',id:host.id,service:group.id})
         }))
-        modal('为「'+host.name+'」开启中转？','使用现有名额，共用到期日，无需付费。'+(localOnly?'请在该电脑刷新权益完成激活。':''),null,{choices,cancel:'取消'})
+        modal('为「'+host.name+'」开启中转？','使用现有名额，共用到期日，无需付费。'+(localOnly?
+          local?'请在该电脑刷新权益完成激活。':'会尝试通过局域网激活。若电脑离线，请稍后在该电脑刷新权益。':''),null,{choices,cancel:'取消'})
       }
       for(const {host,grant,member,pending,eligible} of hosts){
         const row=el(list,'div',null,'tree-host'),info=el(row,'div',null,'tree-host-info')
@@ -526,6 +689,7 @@
         }
       }
       highlight(highlighted)
+      showCompanions(section)
       // A removed host may still hold a slot. Keep recovery outside the roster.
       for(const item of bindings)if(!hosts.some(row=>row.host.id===item.seat.host)){
         const line=el(section,'div',null,'tree-line')
@@ -552,8 +716,19 @@
       try{
         const key=local?null:await identity(false)
         if(!local&&!key){if(valid()&&!quiet)draw();return}
-        const result=local?await post(input):await signed(post,key,input)
+        let result=local?await post(input):await signed(post,key,input)
         if(!valid())return
+        let activation=''
+        if(!local&&input.action==='addRelayHost'&&input.id!==result.host){
+          const target=root.DshDeviceHub?.companions?.(result,input.id)?.[0]
+          if(target){
+            try{
+              const peer=await target.connect(valid)
+              result=await activatePeer(result,input.id,input.service,body=>signed(post,key,body,{host:result.host}),peer)
+            }catch{activation='名额已分配。若主机仍显示待上线，请在该电脑点「刷新权益」，无需再次办理。'}
+            if(!valid())return
+          }
+        }
         if(input.action==='checkout'){
           if(!/^[\w-]{43}$/.test(result.order?.ticket)||!/^R[A-F0-9]{16}$/.test(result.order?.id))throw Error('INVALID_SERVER_RESPONSE')
           handoff={...result.order,until:Date.now()+120000,account:value.account}
@@ -563,7 +738,7 @@
           return
         }
         if(input.action==='refresh')handoff=null
-        if(result.account!==value?.account)highlighted=''
+        if(result.account!==value?.account){highlighted='';matches.clear();checkedAt=0}
         if(result.account!==value?.account||['addRelayHost','removeRelayHost'].includes(input.action)){expandPurchase=false;firstHost=''}
         if(input.action==='rename')lastSync=0
         if(input.action==='exportKit'&&result.archive&&result.key){
@@ -586,7 +761,8 @@
         const changed=JSON.stringify({...result,blob:null})!==JSON.stringify({...value,blob:null})
         value=result
         if(value.configured&&quiet&&!result.billing.waiting&&notice==='分配已登记，请核对办理状态。')notice='已完成分配，请核对各台主机状态。'
-        if(!quiet)notice=input.action==='buy'?'分配已登记，请核对办理状态。':''
+        if(!quiet)notice=input.action==='buy'?'分配已登记，请核对办理状态。':activation||
+          (input.action==='addRelayHost'?'已分配现有名额，资格到期日不变。':'')
         if(result.configured){
           if(changed)onImport?.(result)
           if(!busySync&&Date.now()-lastSync>45000){
@@ -599,7 +775,11 @@
         if(!valid())return
         if(['OWNER_REQUIRED','DEVICE_REVOKED','TREE_NOT_READY'].includes(e.message))value=null
         if(e.message==='LOCAL_MANAGEMENT_REQUIRED'||e.message==='OLD_HOST'){panel.hidden=true;return}
-        if(!quiet||!value){notice=errors[e.message]||'同步未完成，原有连接不受影响。请稍后重试。';draw()}
+        if(!quiet||!value){
+          notice=errors[e.message]||'同步未完成，原有连接不受影响。请稍后重试。'
+          if(input.action==='addRelayHost')notice='未确认中转是否开启，请刷新权益核对。'+notice
+          draw()
+        }
       }finally{
         if(valid()){inFlight=false;if(!dialog&&value?.configured&&!quiet)draw()}
       }
@@ -609,16 +789,20 @@
       if(previous!==endpoint||context&&!context.valid()){reset();previous=endpoint}
       if(dead||next.connected===false||supported===false){if(ready)reset();return}
       if(supported===true&&!ready){ready=true;context={...next,endpoint};draw()}
-      if(!ready||inFlight||dialog||document.hidden)return
+      if(!ready||inFlight||dialog||checking||document.hidden)return
       const now=Date.now()
       if(handoff&&Date.now()>=handoff.until){handoff=null;draw()}
       if((value?.billing?.waiting||value?.billing?.applications?.length)&&!handoff&&now-lastCloud>15000){
         lastCloud=now;void perform({action:'refresh'},true)
       }else if(now-last>30000)void perform({action:'sync'},true)
+      else if(now-checkedAt>30000&&container.getClientRects().length){
+        const saved=companions()
+        if(saved.length)void discover(saved)
+      }
     }
     return {tick,managed:()=>value?.billing?.manual===true,
       assigned:()=>value?.billing?.manual&&value.billing.services?.some(s=>s.active&&s.seats.some(m=>m.host===value.host)),
       destroy(){reset();dead=true}}
   }
-  root.DshAccountTree={mount,mergeRoutes,signed,personalCode,enroll,control,exchange}
+  root.DshAccountTree={mount,mergeRoutes,replacePeerRoutes,consolidationState,consolidatePeer,activatePeer,signed,personalCode,enroll,control,exchange,exchangeAt}
 })(typeof window==='undefined'?globalThis:window)

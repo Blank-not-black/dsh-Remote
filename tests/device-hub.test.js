@@ -5,6 +5,19 @@ const fs=require('node:fs')
 require('../public/device-hub.js')
 const {hosts,hostNumbers,summary,routeSummary}=global.DshDeviceHub
 const scope=(id,token)=>JSON.stringify([id,token])
+test('cloud candidates are saved computers outside the active roster, never a second route or a restricted view',()=>{
+  const data={device:'phone',devices:[{id:'phone',role:'manager'}],hosts:[{id:'home'}]}
+  const rows=hosts({servers:[{token:'a',url:'http://one',pairing:{id:'home'}},
+    {token:'a',url:'https://relay',pairing:{id:'home'}},
+    {token:'b',url:'http://two',pairing:{id:'second'}},
+    {token:'b',url:'http://unknown'}]},scope)
+  const other=()=>global.DshDeviceHub.otherComputers(data,rows).map(h=>h.id)
+  assert.deepEqual(other(),['second'])
+  data.devices[0].role='limited'
+  assert.deepEqual(other(),[])
+  data.devices[0].role='manager';data.hosts.push({id:'second'})
+  assert.deepEqual(other(),[])
+})
 
 test('one physical computer, separate credentials for previews and reconnects',()=>{
   const state={server:'http://one',token:'a',servers:[

@@ -197,8 +197,16 @@ test('manual WeChat checkout, one-use handoff, shared renewal, extra subscriptio
     const firstView=await device(a,{action:'refresh'})
     assert.equal(firstView.billing.services[0].seats[0].pending,false)
     assert.ok(fs.existsSync(file+'.trees'))
-    await device(a,{action:'addRelayHost',id:remote.id,service:first.grantId})
-    const paired=await b.api({action:'refresh'})
+    const allocated=await device(a,{action:'addRelayHost',id:remote.id,service:first.grantId})
+    // The second host joined before this phone was approved. Deliver the
+    // current sealed roster via the same public exchange used by the client.
+    const seen=await fetch(b.base+'/device-tree/exchange',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({blob:allocated.blob})})
+    assert.equal(seen.status,200)
+    const automatic=await global.DshAccountTree.activatePeer(allocated,remote.id,first.grantId,
+      input=>device(a,input),{call:input=>device(b,input,remote.token)})
+    assert.equal(automatic.billing.services[0].seats.find(s=>s.host===remote.id).pending,false)
+    const paired=await b.api({action:'sync'})
     assert.ok(paired.billing.services[0].seats.every(s=>!s.pending))
     const member=paired.billing.services[0].seats.find(s=>s.host===remote.id)
     broker.monthlyQuota.consume(first.grantId,60_000_000_000)
@@ -722,6 +730,131 @@ test('moving a standalone host needs a current kit and reviewed receipt, never t
   await assert.rejects(b.action({action:'finishMove',response:reply}))
 })
 
+test('automatic consolidation refuses changed authority, pending orders, a different destination and a second controller',async t=>{
+  const a=mock(dir(t),'1'),b=mock(dir(t),'2'),c=mock(dir(t),'3')
+  const key=await controller(),invoke=(host,body)=>signed(call(host),key,body)
+  for(const host of [a,b,c]){
+    host.create('',null,false)
+    const m=await invoke(host,{action:'claim',code:host.invite()})
+    host.changeRole(m.device,'manager')
+  }
+  const device=b.tree.devices[0].id,source=b.tree.account
+  const input={action:'prepareConsolidation',host:b.identity(),source,account:a.tree.account,primary:a.identity()}
+  b.billing.access=async action=>{
+    assert.equal(action,'list')
+    return {maxHosts:3,services:[],orders:[],manual:true,priceCents:500}
+  }
+  const home=()=>a.view(device),remote=()=>b.view(device)
+  const state=global.DshAccountTree.consolidationState
+  assert.equal(state(home(),remote()),'ready')
+  assert.equal(state(home(),{...remote(),account:a.tree.account}),'sync')
+  assert.equal(state(home(),{...remote(),consolidation:undefined}),'update')
+  assert.equal(state(home(),{...remote(),device:'another'}),'unverified')
+  assert.equal(state(home(),{...remote(),billing:{services:[{}]}}),'keep')
+  await assert.rejects(b.action(input),/OWNER_REQUIRED/)
+  b.changeRole(device,'personal')
+  await assert.rejects(invoke(b,input),/OWNER_REQUIRED/)
+  b.changeRole(device,'manager')
+  b.relay.config={grantId:'retained'}
+  await assert.rejects(invoke(b,input),/REVIEW_REQUIRED/)
+  b.relay.config=null
+  b.edit(d=>{d.purchase={need:1}})
+  await assert.rejects(invoke(b,input),/REVIEW_REQUIRED/)
+  b.edit(d=>{delete d.purchase})
+  const {request}=await invoke(b,input)
+  const response=a.approve(request,true)
+  const finish={...input,action:'completeConsolidation',response}
+  await assert.rejects(invoke(b,{...finish,response:c.approve(request,true)}),/ACCOUNT_MISMATCH/)
+  b.changeRole(device,'limited')
+  await assert.rejects(invoke(b,finish),/OWNER_REQUIRED/)
+  b.changeRole(device,'manager')
+  await assert.rejects(invoke(b,finish),/BACKUP_REQUIRED/)
+  await signed(call(b),await controller(),{action:'claim',code:b.invite()})
+  await assert.rejects(invoke(b,input),/REVIEW_REQUIRED/)
+  assert.equal(b.tree.account,source)
+  assert.equal(a.tree.hosts.length,1)
+})
+test('lost consolidation receipt recovers by sealed exchange without repeating the move or allocating a seat',async t=>{
+  const a=mock(dir(t),'1'),b=mock(dir(t),'2'),key=await controller()
+  const invoke=(pc,input)=>signed(call(pc),key,input)
+  for(const pc of [a,b]){
+    pc.create('',null,false)
+    const identity=await invoke(pc,{action:'claim',code:pc.invite()})
+    pc.changeRole(identity.device,'manager')
+  }
+  b.billing.access=async action=>{
+    assert.equal(action,'list')
+    return {maxHosts:3,services:[],orders:[],priceCents:500,manual:true}
+  }
+  const home=await invoke(a,{action:'sync'})
+  const actions=[]
+  const result=await global.DshAccountTree.consolidatePeer(home,b.identity(),b.tree.account,
+    op=>invoke(a,op),{
+      call:async op=>{
+        actions.push(op.action)
+        const reply=await invoke(b,op)
+        if(op.action==='completeConsolidation')throw new TypeError('lost response')
+        return reply
+      },
+      exchange:async blob=>{b.merge(blob);actions.push('exchange');return b.packet()},
+      restore:tree=>assert.equal(b.authorize(tree.hosts.find(h=>h.id===b.identity()).token),home.device)
+    })
+  assert.deepEqual(actions,['sync','prepareConsolidation','completeConsolidation','exchange'])
+  assert.equal(result.hosts.length,2)
+  assert.equal(result.account,b.tree.account)
+  assert.equal(result.billing.services.length,0)
+})
+test('two live gateways: one existing controller, legacy local approval, automatic backup, token rotation and one roster', {timeout:45000},async t=>{
+  const root=dir(t),ar=dir(t),br=dir(t),file=path.join(root,'registry.json'),portNumber=await port()
+  const origin='https://localhost:'+portNumber
+  const registry=Registry.init(file,{origin,baseDomain:'users.test',tunnelHost:'127.0.0.1'})
+  const broker=createBroker({file,frontTls:true,cert:fs.readFileSync(certFile),key:fs.readFileSync(path.join(__dirname,'fixtures/relay-test-key.pem')),
+    sponsor:{adminToken:'test-controller-only-'.repeat(2),maxUsers:8,serviceOrders:true}})
+  let a,b
+  try{
+    broker.front.listen(portNumber,'127.0.0.1');await once(broker.front,'listening')
+    a=await gateway(ar,origin);b=await gateway(br,origin)
+    const key=await controller()
+    await a.api({action:'create',name:'台式机',cloud:false})
+    const primary=input=>signed(i=>a.api(i,token,false),key,input)
+    const legacy=await primary({action:'claim',code:(await a.api({action:'invite'})).code})
+    const qr=await b.api({action:'beginPair'})
+    const scan=()=>signed(async input=>{
+      const r=await fetch(b.base+'/device-tree/pair',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({pairId:qr.id,...input})})
+      return r.json()
+    },key,{action:'pair',ticket:qr.ticket,name:'shared phone'},qr)
+    const proposal=await scan()
+    await b.api({...proposal,action:'decidePair'})
+    const old=(await scan()).token
+    const remote=input=>signed(i=>b.api(i,old,false),key,input)
+    const initial=await remote({action:'sync'})
+    const {consolidatePeer,consolidationState,replacePeerRoutes}=global.DshAccountTree
+    assert.equal(consolidationState(legacy,initial),'primary')
+    const peer={call:remote,restore:()=>assert.fail('premature credential change')}
+    await assert.rejects(consolidatePeer(legacy,initial.host,initial.account,primary,peer),/REVIEW_REQUIRED/)
+    await a.api({action:'setRole',id:legacy.device,role:'manager'})
+    const home=await primary({action:'sync'})
+    const original=path.join(br,'.dsh-remote/relay-pilot/integrated/owner-tree.v1')
+    const previous=fs.readFileSync(original)
+    const state={servers:[{pairing:{id:initial.host},token:old},{pairing:{id:home.host},token:old},{pairing:{id:initial.host},token:'other'}]}
+    peer.restore=tree=>assert.equal(replacePeerRoutes(state,tree,initial.host,old),true)
+    const tree=await consolidatePeer(home,initial.host,initial.account,primary,peer)
+    assert.equal(tree.hosts.length,2)
+    assert.equal(tree.devices.length,1)
+    assert.equal(tree.account,home.account)
+    assert.equal(registry.read().grants.length,0)
+    assert.deepEqual(fs.readFileSync(original+'.before-'+initial.account),previous)
+    assert.equal(state.servers[1].token,old);assert.equal(state.servers[2].token,'other')
+    const replacement=state.servers[0].token
+    assert.notEqual(replacement,old)
+    await assert.rejects(remote({action:'sync'}),/OWNER_REQUIRED/)
+    const read=()=>signed(i=>b.api(i,replacement,false),key,{action:'sync'})
+    assert.equal((await read()).cloud,false)
+    await b.stop();b=await gateway(br,origin)
+    assert.equal((await read()).account,home.account)
+    assert.equal((await read()).hosts.length,2)
+  }finally{await a?.stop();await b?.stop();await broker.close()}
+})
 test('desktop owner flow keeps both kit halves private and rechecks the exact reviewed destination', async t=>{
   const {createPhoneSettings}=await import('../packages/plugin/phone-settings.mjs')
   function owner(tree){
