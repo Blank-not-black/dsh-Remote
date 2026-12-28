@@ -53,7 +53,11 @@ test('插件监听配置优先级兼容环境变量、文件与 IPv4 默认值',
     [{}, '::\n', '::'], [{}, '', '0.0.0.0'],
   ]) {
     assert.equal(vm.runInNewContext(hostCode + '; readGatewayHost()', {
-      process: { env }, homedir: () => '/unused', readFileSync: () => file,
+      process: { env }, layout: { dir: '/unused/desktop' }, join: path.join,
+      readFileSync: name => {
+        assert.equal(name, path.join('/unused/desktop', 'gateway-host'))
+        return file
+      },
     }), expected)
   }
 })

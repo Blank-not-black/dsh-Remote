@@ -42,10 +42,18 @@ const { pipeline } = require('node:stream')
 const { pipeline: pipelineAsync, finished } = require('node:stream/promises')
 
 // BEGIN LINUX LOGIN VALIDATION
+// Only fixed names can select a subdirectory, service or registry entry.
+// Login supervisors validate the saved scope before restoring their env.
+function gatewayInstance(env) {
+  const value = env?.DSH_REMOTE_INSTANCE
+  if (!value || value === 'default') return ''
+  if (value === 'web' || value === 'desktop') return value
+  throw Error('Invalid DSH_REMOTE_INSTANCE')
+}
 function validateLinuxLogin(config, dir, home, packaged, runtime, entry) {
   const { bundle, executable, args, env } = config
   const target = path.join(bundle, packaged ? 'gateway.exe' : 'gateway.cjs')
-  if (config.version !== 1 || !path.isAbsolute(home) || dir !== path.join(home, '.dsh-remote', 'autostart') ||
+  if (config.version !== 1 || !path.isAbsolute(home) || dir !== path.join(home, '.dsh-remote', gatewayInstance(env), 'autostart') ||
       path.dirname(bundle) !== dir || !/^bundle-[a-f0-9]{16}$/.test(path.basename(bundle)) ||
       !fs.lstatSync(bundle).isDirectory() || !fs.lstatSync(target).isFile() ||
       !path.isAbsolute(executable) || !fs.statSync(executable).isFile() ||
@@ -1590,7 +1598,8 @@ function fixedOrigin(value) {
 }
 
 class QuickTunnel {
-  constructor({ dispatch, revoke, launch = spawn, prepare = executable }) {
+  constructor({ dispatch, revoke, launch = spawn, prepare = executable, directory = path.join(os.homedir(), '.dsh-remote', 'cloudflare') }) {
+    this.directory = directory
     this.dispatch = dispatch
     this.revoke = revoke
     this.launch = launch
@@ -1636,7 +1645,7 @@ class QuickTunnel {
     return this.status()
   }
   async run(s) {
-    const dir = path.join(os.homedir(), '.dsh-remote', 'cloudflare')
+    const dir = this.directory
     if (s.encrypted) {
       try { s.entry = require('./tunnel-ws.cjs').encryptedEntry(path.join(dir, 'devices'), s, this.dispatch) }
       catch { throw failed('IDENTITY') }
@@ -3014,7 +3023,10 @@ function compressibleRpc(req) {
 }
 
 // Crash records deliberately contain facts and source positions, never arbitrary error text.
-const CRASH_LOG_FILE=process.env.DSH_REMOTE_CRASH_LOG_FILE || path.join(os.homedir(),'.dsh-remote','crashes.jsonl')
+const INSTANCE = gatewayInstance(process.env)
+const INSTANCE_DIR = path.join(os.homedir(), '.dsh-remote', INSTANCE)
+const DEFAULT_GATEWAY_PORT = INSTANCE ? 8788 : 8787
+const CRASH_LOG_FILE=process.env.DSH_REMOTE_CRASH_LOG_FILE || path.join(INSTANCE_DIR,'crashes.jsonl')
 const AUTO_RESTART=process.env.DSH_REMOTE_AUTO_RESTART!=='0'
 const CRASH_KINDS=new Set(['fatal','exit','restart','restart-failed','restart-limit','manual-stop','startup','desktop-crash','lease-recovered','lease-conflict','lease-failed','log-unavailable'])
 const CRASH_COMPONENTS=new Set(['gateway','dsh','desktop'])
@@ -3080,10 +3092,11 @@ function createLoginAutostart(options) {
   // The upstream can change while the gateway stays alive (DSH restarts on a new port),
   // so allow the caller to pass a getter and always persist the current origin.
   const upstreamOrigin = () => String(typeof upstream === 'function' ? upstream() : upstream)
-  const dir = path.join(home, '.dsh-remote', 'autostart')
+  const instance = gatewayInstance(env)
+  const dir = path.join(home, '.dsh-remote', instance, 'autostart')
   const linux = platform === 'linux'
   const launcher = path.join(dir, linux ? 'launch.sh' : 'launch.ps1'), configFile = path.join(dir, 'launch.json')
-  const name = 'DSHRemoteGateway'
+  const name = instance ? 'DSHRemoteGateway-' + instance : 'DSHRemoteGateway'
   const quote = value => "'" + String(value).replace(/'/g, "''") + "'"
   const command = `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "${launcher}"`
   const registry = async (action, value = '') => {
@@ -3105,7 +3118,7 @@ function createLoginAutostart(options) {
   // or stop the current one, and leave the plugin's transient unit alone.
   const configHome = path.isAbsolute(env.XDG_CONFIG_HOME || '') ? env.XDG_CONFIG_HOME : path.join(home, '.config')
   const unitDir = path.join(configHome, 'systemd', 'user')
-  const unitName = 'dsh-remote-login.service'
+  const unitName = instance ? 'dsh-remote-' + instance + '-login.service' : 'dsh-remote-login.service'
   const unit = path.join(unitDir, unitName)
   const wants = path.join(unitDir, 'default.target.wants', unitName)
   // ':' disables systemd variable substitution. Escape specifiers and C quotes.
@@ -3371,7 +3384,7 @@ async function lockGatewaySupervisor(lease) {
 }
 
 async function runGatewaySupervisor() {
-  const port=Number(process.env.PORT)||8787,lease=path.join(path.dirname(CRASH_LOG_FILE),'gateway-supervisor-'+port+'.json')
+  const port=Number(process.env.PORT)||DEFAULT_GATEWAY_PORT,lease=path.join(path.dirname(CRASH_LOG_FILE),'gateway-supervisor-'+port+'.json')
   const nonce=crypto.randomBytes(12).toString('hex')
   let lock=null
   try {
@@ -3447,7 +3460,7 @@ let statsCore = null
 let statsStore = null
 try {
   statsCore = require('./gateway-stats.cjs')
-  statsStore = new statsCore.StatsStore()
+  statsStore = new statsCore.StatsStore(path.join(INSTANCE_DIR, 'stats'))
 } catch (err) {
   console.warn('[stats] 统计模块初始化失败, 统计 API 将不可用: ' + (err?.message || err))
 }
@@ -3461,10 +3474,10 @@ const ANNOUNCEMENTS_URL = process.env.DSH_REMOTE_ANNOUNCEMENTS_URL === undefined
   : String(process.env.DSH_REMOTE_ANNOUNCEMENTS_URL || '').trim()
 const ANNOUNCEMENTS_CACHE_MS = durationEnv('DSH_REMOTE_ANNOUNCEMENTS_CACHE_MS', 15_000, 100, 10 * 60_000)
 const ANNOUNCEMENTS_MAX_BYTES = 512 * 1024
-const PORT = Number(process.env.PORT) || 8787
+const PORT = Number(process.env.PORT) || DEFAULT_GATEWAY_PORT
 const HOST = process.env.HOST || '0.0.0.0'
 const relayHost = new embeddedRelayHost.RelayHost({
-  root: process.env.DSH_REMOTE_RELAY_STATE || path.join(os.homedir(), '.dsh-remote', 'relay-pilot', 'integrated'),
+  root: process.env.DSH_REMOTE_RELAY_STATE || path.join(INSTANCE_DIR, 'relay-pilot', 'integrated'),
   gateway: `http://127.0.0.1:${PORT}`,
   origin: process.env.DSH_REMOTE_RELAY_ORIGIN || embeddedRelayHost.DEFAULT_ORIGIN,
   ca: process.env.DSH_REMOTE_RELAY_CA_FILE ? fs.readFileSync(process.env.DSH_REMOTE_RELAY_CA_FILE) : undefined,
@@ -3612,26 +3625,26 @@ function upstreamPhase() {
 const DSH_HEALTH_PATH = String(process.env.DSH_HEALTH_PATH || '/').startsWith('/')
   ? String(process.env.DSH_HEALTH_PATH || '/')
   : '/' + String(process.env.DSH_HEALTH_PATH)
-const DSH_UPSTREAM_COOKIE_FILE = process.env.DSH_REMOTE_DSH_COOKIE_FILE || path.join(os.homedir(), '.dsh-remote', 'dsh-upstream.cookie')
-const TOKEN_FILE = process.env.TOKEN_FILE || path.join(os.homedir(), '.dsh-remote', 'token')
-const PAIRING_LOG_FILE = process.env.DSH_REMOTE_PAIR_LOG || path.join(os.homedir(), '.dsh-remote', 'pairing.log')
+const DSH_UPSTREAM_COOKIE_FILE = process.env.DSH_REMOTE_DSH_COOKIE_FILE || path.join(INSTANCE_DIR, 'dsh-upstream.cookie')
+const TOKEN_FILE = process.env.TOKEN_FILE || path.join(INSTANCE_DIR, 'token')
+const PAIRING_LOG_FILE = process.env.DSH_REMOTE_PAIR_LOG || path.join(INSTANCE_DIR, 'pairing.log')
 const PAIRING_LOG_LIMIT_BYTES = 512 * 1024
 const DSH_CONTROL_DIR = path.join(path.dirname(TOKEN_FILE), 'lifecycle-' + PORT)
-const NOTES_FILE = process.env.DSH_REMOTE_NOTES || path.join(os.homedir(), '.dsh-remote', 'device-notes.json')
-const DEVICE_KEYS_FILE = process.env.DSH_REMOTE_DEVICE_KEYS || path.join(os.homedir(), '.dsh-remote', 'device-keys.json')
-const PAIRING_ID_FILE = path.join(os.homedir(), '.dsh-remote', 'pairing-host-id')
+const NOTES_FILE = process.env.DSH_REMOTE_NOTES || path.join(INSTANCE_DIR, 'device-notes.json')
+const DEVICE_KEYS_FILE = process.env.DSH_REMOTE_DEVICE_KEYS || path.join(INSTANCE_DIR, 'device-keys.json')
+const PAIRING_ID_FILE = path.join(INSTANCE_DIR, 'pairing-host-id')
 const HARMONY_PUSH_CONFIG = process.env.DSH_REMOTE_HARMONY_PUSH_CONFIG || ''
 const HARMONY_PUSH_DIR = DEVICE_KEYS_FILE + '.harmony-push'
 const HARMONY_PUSH_REGISTRY = path.join(HARMONY_PUSH_DIR, 'devices.json')
-const WORKBENCH_FILE = process.env.DSH_REMOTE_WORKBENCH || path.join(os.homedir(), '.dsh-remote', 'workbench.json')
-const HANDOFF_FILE = process.env.DSH_REMOTE_HANDOFF || path.join(os.homedir(), '.dsh-remote', 'handoff.json')
+const WORKBENCH_FILE = process.env.DSH_REMOTE_WORKBENCH || path.join(INSTANCE_DIR, 'workbench.json')
+const HANDOFF_FILE = process.env.DSH_REMOTE_HANDOFF || path.join(INSTANCE_DIR, 'handoff.json')
 const STARTED_AT = Date.now()
 const DSH_SERVICE = String(process.env.DSH_REMOTE_DSH_SERVICE || 'dsh-web').trim()
 const SYSTEMCTL = String(process.env.DSH_REMOTE_SYSTEMCTL || 'systemctl').trim() || 'systemctl'
 const WINDOWS_SC = String(process.env.DSH_REMOTE_WINDOWS_SC || 'sc.exe').trim() || 'sc.exe'
 const DSH_CONTROL_MODE_RAW = String(process.env.DSH_REMOTE_DSH_CONTROL_MODE || 'auto').trim().toLowerCase()
 const DSH_CONTROL_MODE = ['auto', 'systemd', 'windows', 'process', 'disabled'].includes(DSH_CONTROL_MODE_RAW) ? DSH_CONTROL_MODE_RAW : 'auto'
-const DSH_LAUNCH_FILE = process.env.DSH_REMOTE_DSH_LAUNCH_FILE || path.join(os.homedir(), '.dsh-remote', 'dsh-launch.json')
+const DSH_LAUNCH_FILE = process.env.DSH_REMOTE_DSH_LAUNCH_FILE || path.join(INSTANCE_DIR, 'dsh-launch.json')
 const DSH_CONTROL_TIMEOUT_MS = durationEnv('DSH_REMOTE_DSH_CONTROL_TIMEOUT_MS', 45000, 2000, 5 * 60 * 1000)
 const DSH_CONTROL_POLL_MS = durationEnv('DSH_REMOTE_DSH_CONTROL_POLL_MS', 500, 50, 5000)
 const HTTP_REQUEST_TIMEOUT_MS = durationEnv('GATEWAY_HTTP_REQUEST_TIMEOUT_MS', 15 * 60 * 1000, 0, 24 * 60 * 60 * 1000)
@@ -10433,7 +10446,7 @@ async function fsUploadControl(req, res, url) {
 
 const CHAT_FILE_LIMIT = 30_000_000
 const CHAT_FILE_CHUNK = 4 * 1024 * 1024
-const CHAT_UPLOAD_DIR = path.join(os.homedir(), '.dsh-remote', 'chat-uploads', String(PORT))
+const CHAT_UPLOAD_DIR = path.join(INSTANCE_DIR, 'chat-uploads', String(PORT))
 const DSH_CHAT_UPLOAD_PATH = '/api/session/uploadFileBinary'
 const chatUploads = new Map()
 rememberUploadDir(CHAT_UPLOAD_DIR)
@@ -11685,7 +11698,7 @@ function createFileInbox({ root, resolveSource, validAuth, now = Date.now, maxFi
 // END FILE INBOX STORE
 const inboxAuthHash = token => crypto.createHash('sha256').update(String(token || '')).digest('hex')
 const fileInbox = createFileInbox({
-  root: path.join(os.homedir(), '.dsh-remote', 'file-inbox'),
+  root: path.join(INSTANCE_DIR, 'file-inbox'),
   validAuth: hash => {
     // Match live request identities on this host. Never authorize a pending or revoked pairing.
     const legacy = deviceKeyState.enabled ? deviceKeyState.keys.filter(deviceKeyLive).map(d => d.token) : [TOKEN]
@@ -11976,6 +11989,7 @@ async function serveHealth(req, res, url) {
   res.end(JSON.stringify({
     ok: true,
     service: 'dsh-remote',
+    instance: INSTANCE || 'default',
     ...(live ? { probe: 'live' } : {}),
     status,
     liveness,
@@ -12020,6 +12034,7 @@ function lanAddresses() {
 // Cloudflare terminates HTTPS. Give the App a separate short-lived capability,
 // never the shared admin key, LAN credentials, or a public management page.
 const quickTunnel = new embeddedRelayHost.QuickTunnel({
+  directory: path.join(INSTANCE_DIR, 'cloudflare'),
   revoke(id) {
     for (const [key, record] of wsTickets) if (record.auth?.type === 'quick' && record.auth.id === id) wsTickets.delete(key)
   },

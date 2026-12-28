@@ -7,6 +7,8 @@
  */
 import { registerFileDeliveryTools } from './file-delivery.mjs'
 import { createCuaPreview } from './cua-preview.mjs'
+import { gatewayProfile, configuredPort } from './gateway-profile.mjs'
+import { createDesktopSponsor } from './desktop-sponsor.mjs'
 import { createPhoneSettings } from './phone-settings.mjs'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, chmodSync, closeSync, copyFileSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -46,18 +48,25 @@ const commandOperations = new Map()
 const GATEWAY_SCRIPT = fileURLToPath(new URL('./gateway.cjs', import.meta.url))
 const gatewayInstalled = existsSync(GATEWAY_SCRIPT)
 // 本地网关管理 API 代理: 让插件抽屉显示与网关管理页完全一致的数据。
-// 端口读取优先级: DSH_REMOTE_GATEWAY_PORT > ~/.dsh-remote/gateway-port > 8787
-function gatewayPortFile() { return `${homedir()}/.dsh-remote/gateway-port` }
+// Resolve once at host startup. Never follow the other host when it restarts.
+let layout = gatewayProfile(null)
+function hostLayout(ctx) {
+  let profile = detectProfile(ctx)
+  if (!profile) {
+    // Some Desktop builds do not expose profileContext to plugins.
+    const match = GATEWAY_SCRIPT.replaceAll('\\', '/').match(/^(.+)\/profiles\/(web|desktop)\/node_modules\//)
+    if (match) profile = { name: match[2], home: match[1] }
+    else if (process.versions.electron) profile = { name: 'desktop', home: process.env.DSH_HOME }
+  }
+  return gatewayProfile(profile)
+}
+function gatewayPortFile() { return join(layout.dir, 'gateway-port') }
 
 function readGatewayPort() {
   const valid = (v) => /^\d+$/.test(String(v)) && Number(v) >= 1 && Number(v) <= 65535
   const envPort = process.env.DSH_REMOTE_GATEWAY_PORT
   if (valid(envPort)) return String(Number(envPort))
-  try {
-    const filePort = readFileSync(gatewayPortFile(), 'utf8').trim()
-    if (valid(filePort)) return String(Number(filePort))
-  } catch {}
-  return '8787'
+  return String(configuredPort(layout.dir, layout.fallback))
 }
 
 function gatewayBase() {
@@ -68,7 +77,7 @@ export function readGatewayHost() {
   if (process.env.DSH_REMOTE_GATEWAY_HOST) return process.env.DSH_REMOTE_GATEWAY_HOST
   if (process.env.HOST) return process.env.HOST
   try {
-    const host = readFileSync(`${homedir()}/.dsh-remote/gateway-host`, 'utf8').trim()
+    const host = readFileSync(join(layout.dir, 'gateway-host'), 'utf8').trim()
     if (host) return host
   } catch {}
   return '0.0.0.0'
@@ -77,7 +86,7 @@ export function readGatewayHost() {
 function gatewayToken() {
   if (process.env.DSH_REMOTE_TOKEN || process.env.TOKEN) return process.env.DSH_REMOTE_TOKEN || process.env.TOKEN
   try {
-    return readFileSync(process.env.TOKEN_FILE || `${homedir()}/.dsh-remote/token`, 'utf8').trim() || ''
+    return readFileSync(process.env.TOKEN_FILE || join(layout.dir, 'token'), 'utf8').trim() || ''
   } catch {
     return ''
   }
@@ -148,7 +157,7 @@ function authenticatedDshEntry(ctx, baseUrl) {
 }
 
 function dshUpstreamCookieFile() {
-  return process.env.DSH_REMOTE_DSH_COOKIE_FILE || `${homedir()}/.dsh-remote/dsh-upstream.cookie`
+  return process.env.DSH_REMOTE_DSH_COOKIE_FILE || join(layout.dir, 'dsh-upstream.cookie')
 }
 
 /**
@@ -307,8 +316,9 @@ const GATEWAY_ENV_KEYS = [
 ]
 
 function gatewaySystemdEnvArgs() {
-  const args = []
+  const args = Object.entries(layout.env).map(([key, value]) => '--setenv=' + key + '=' + value)
   for (const key of GATEWAY_ENV_KEYS) {
+    if (Object.hasOwn(layout.env, key)) continue
     const value = process.env[key]
     if (value === undefined || /[\0\r\n]/.test(value)) continue
     args.push('--setenv=' + key + '=' + value)
@@ -352,6 +362,8 @@ async function probeGatewayRunning(base) {
     // Recognize that exact compact shape without invoking the old, blocking
     // full health check. Public health never authorizes a PID kill: takeover
     // still requires the existing token and /admin/api/shutdown below.
+    if (data.instance && data.instance !== (layout.instance || 'default') && !process.env.DSH_REMOTE_GATEWAY)
+      return { running: false }
     const compact = data.ok === true && data.probe === 'live' && data.liveness?.ok === true
       && !Object.hasOwn(data, 'pid') && !Object.hasOwn(data, 'upstream') && !Object.hasOwn(data, 'events')
     const pid = compact ? data.liveness.pid : data.pid
@@ -362,6 +374,7 @@ async function probeGatewayRunning(base) {
       running: true,
       base,
       pid,
+      instance: data.instance,
       version: typeof data.version === 'string' ? data.version : '',
       upstream: typeof data.upstream === 'string' ? data.upstream : '',
       upstreamOk: data.upstreamOk === true,
@@ -374,19 +387,19 @@ async function probeGatewayRunning(base) {
   }
 }
 
-function gatewayPidFile() { return `${homedir()}/.dsh-remote/plugin-gateway.pid` }
+function gatewayPidFile() { return join(layout.dir, 'plugin-gateway.pid') }
 
 function writeGatewayPid(pid) {
   try {
-    mkdirSync(`${homedir()}/.dsh-remote`, { recursive: true })
+    mkdirSync(layout.dir, { recursive: true })
     writeFileSync(gatewayPidFile(), String(pid) + '\n')
   } catch {}
 }
 
 function logGateway(msg) {
   try {
-    mkdirSync(`${homedir()}/.dsh-remote`, { recursive: true })
-    appendFileSync(`${homedir()}/.dsh-remote/plugin-gateway.log`, `[${new Date().toISOString()}] ${msg}\n`)
+    mkdirSync(layout.dir, { recursive: true })
+    appendFileSync(join(layout.dir, 'plugin-gateway.log'), `[${new Date().toISOString()}] ${msg}\n`)
   } catch {}
 }
 
@@ -412,7 +425,7 @@ async function killGateway(health) {
 }
 
 /** 用户意图持久化在 ~/.dsh-remote/gateway.enabled: on=跟随 DSH 自启/自愈, off=手动停止。 */
-function gatewayStateFile() { return `${homedir()}/.dsh-remote/gateway.enabled` }
+function gatewayStateFile() { return join(layout.dir, 'gateway.enabled') }
 
 function gatewayAutostart() {
   if (process.env.DSH_REMOTE_AUTOSTART === '0') return false
@@ -426,7 +439,7 @@ function gatewayAutostart() {
 
 function setGatewayEnabled(on) {
   try {
-    mkdirSync(`${homedir()}/.dsh-remote`, { recursive: true })
+    mkdirSync(layout.dir, { recursive: true })
     writeFileSync(gatewayStateFile(), on ? 'on\n' : 'off\n')
   } catch {}
 }
@@ -445,7 +458,6 @@ function setGatewayEnabled(on) {
  * 所有被跳过的候选及原因都会写进 ~/.dsh-remote/plugin-gateway.log。
  */
 export const GATEWAY_RUNTIME_MIN_MAJOR = 18
-const GATEWAY_RUNTIME_DIR = ['.dsh-remote', 'runtime']
 
 function runtimeProbeEnv() {
   // 桌面版宿主进程的 process.execPath 是 Electron 可执行文件；探测它需要 node 语义。
@@ -524,7 +536,7 @@ function desktopBundledNodePath(installDir, platform) {
 }
 
 function runtimeCopyTarget(home, version, platform) {
-  return join(home, ...GATEWAY_RUNTIME_DIR, 'node-' + version + (platform === 'win32' ? '.exe' : ''))
+  return join(home, '.dsh-remote', layout.instance, 'runtime', 'node-' + version + (platform === 'win32' ? '.exe' : ''))
 }
 
 function envPathValue(env) {
@@ -873,7 +885,7 @@ async function startGateway({ authAttempted = false } = {}) {
 
   // Windows locks a process's current directory. Keep both supervisor and
   // worker outside the replaceable node_modules package during self-update.
-  const gatewayCwd = `${homedir()}/.dsh-remote`
+  const gatewayCwd = layout.dir
   let cwdReady = false
   try { mkdirSync(gatewayCwd, { recursive: true }); cwdReady = true } catch {}
 
@@ -910,9 +922,9 @@ async function startGateway({ authAttempted = false } = {}) {
     // 首选 systemd-run: 网关成为独立 user 单元, DSH 重启/升级不会连带杀掉它
     let sysd = false
     try {
-      await runExit('systemctl', ['--user', 'reset-failed', 'dsh-remote-gateway'])
+      await runExit('systemctl', ['--user', 'reset-failed', layout.unit])
       sysd = (await runExit('systemd-run', [
-        '--user', '--unit=dsh-remote-gateway', '--service-type=exec',
+        '--user', '--unit=' + layout.unit, '--service-type=exec',
         ...gatewaySystemdEnvArgs(),
         '--setenv=PORT=' + port, '--setenv=HOST=' + host, '--setenv=DSH_UPSTREAM=' + upstream,
         '--', candidate.executable, script, '--supervise',
@@ -920,7 +932,7 @@ async function startGateway({ authAttempted = false } = {}) {
     } catch {}
     if (sysd) {
       try {
-        const pid = Number(execFileSync('systemctl', ['--user', 'show', '-p', 'MainPID', '--value', 'dsh-remote-gateway'], { encoding: 'utf8' }).trim())
+        const pid = Number(execFileSync('systemctl', ['--user', 'show', '-p', 'MainPID', '--value', layout.unit], { encoding: 'utf8' }).trim())
         if (Number.isFinite(pid) && pid > 1) { writeGatewayPid(pid); gatewayRuntimeSupervisorPid = pid }
       } catch {}
       const healthNow = await waitGatewayReady()
@@ -937,9 +949,9 @@ async function startGateway({ authAttempted = false } = {}) {
     if (!cwdReady) return { ok: false, running: false, error: '无法创建网关运行目录，请检查用户目录权限' }
     let logFd = null
     try {
-      logFd = openSync(`${homedir()}/.dsh-remote/plugin-gateway.log`, 'a')
+      logFd = openSync(join(layout.dir, 'plugin-gateway.log'), 'a')
     } catch {}
-    const gatewayEnv = { ...process.env, PORT: port, HOST: host, DSH_UPSTREAM: upstream }
+    const gatewayEnv = { ...process.env, ...layout.env, PORT: port, HOST: host, DSH_UPSTREAM: upstream }
     delete gatewayEnv.NODE_CHANNEL_FD
     delete gatewayEnv.NODE_CHANNEL_SERIALIZATION_MODE
     let child = null
@@ -994,7 +1006,7 @@ async function startGateway({ authAttempted = false } = {}) {
 
 function gatewaySystemdUnitState() {
   try {
-    return String(execFileSync('systemctl', ['--user', 'show', '-p', 'ActiveState', '--value', 'dsh-remote-gateway'], {
+    return String(execFileSync('systemctl', ['--user', 'show', '-p', 'ActiveState', '--value', layout.unit], {
       encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'],
     })).trim()
   } catch { return '' }
@@ -1018,7 +1030,8 @@ function ensureGateway() {
       const upstream = upstreamUrlForListener(dshListen)
       const oldUpstream = health.upstream || ''
       const oldVersion = health.version || '?'
-      const versionMismatch = oldVersion !== version
+      const versionMismatch = oldVersion !== version ||
+        (layout.instance && !health.instance && !process.env.DSH_REMOTE_GATEWAY)
       const actualRuntime = runtime.desktopHost ? await gatewayRuntimeForStatus(undefined, health) : null
       // DSH 重启后接管遗留的宿主解释器，或应用新的外部解释器配置。
       // 本进程已尝试并回退的实例不再反复重启，避免坏候选导致重启风暴。
@@ -1283,6 +1296,10 @@ function serveBrowserLaunch(req, res, ctx, peer) {
 
 async function configureGatewayPort(port) {
   const oldPort = Number(readGatewayPort())
+  if (!process.env.DSH_REMOTE_GATEWAY && !process.env.DSH_REMOTE_GATEWAY_PORT && port !== oldPort &&
+      (layout.conflicts(port) || await portInUse(port))) {
+    return { status: 409, body: { ok: false, error: '端口已被占用或分配给另一个宿主，原网关保持运行' } }
+  }
   // 先在切换配置前读取旧端口上的健康状态；写入新端口后 gatewayRunning()
   // 只会探测新端口，否则旧网关会变成孤儿进程继续占用旧端口。
   const oldHealth = process.env.DSH_REMOTE_GATEWAY ? { running: false } : await gatewayRunning()
@@ -1290,7 +1307,7 @@ async function configureGatewayPort(port) {
     return { status: 409, body: { ok: false, error: '无法通过认证关闭旧网关，端口配置未修改' } }
   }
   try {
-    mkdirSync(`${homedir()}/.dsh-remote`, { recursive: true })
+    mkdirSync(layout.dir, { recursive: true })
     writeFileSync(gatewayPortFile(), String(port) + '\n')
   } catch (e) {
     return { status: 500, body: { ok: false, error: '写入端口配置失败: ' + (e?.message || String(e)) } }
@@ -1304,12 +1321,16 @@ async function configureGatewayPort(port) {
   return { status: 200, body: { ok: true, port: Number(port), effectivePort, running } }
 }
 
-const phoneSettings = createPhoneSettings({
-  proxyGateway, startGateway, stopGateway, gatewayRunning, pluginVersion: version,
-  portConfig: () => ({ port: Number(readGatewayPort()), external: !!process.env.DSH_REMOTE_GATEWAY,
-    locked: !!(process.env.DSH_REMOTE_GATEWAY || process.env.DSH_REMOTE_GATEWAY_PORT) }),
-  configureGatewayPort,
-})
+function buildPhoneSettings() {
+  return createPhoneSettings({
+    sponsor: createDesktopSponsor({ proxyGateway, directory: layout.dir }),
+    proxyGateway, startGateway, stopGateway, gatewayRunning, pluginVersion: version,
+    portConfig: () => ({ port: Number(readGatewayPort()), external: !!process.env.DSH_REMOTE_GATEWAY,
+      locked: !!(process.env.DSH_REMOTE_GATEWAY || process.env.DSH_REMOTE_GATEWAY_PORT) }),
+    configureGatewayPort,
+  })
+}
+let phoneSettings
 function directSettingsOwner(req) {
   const peer = req.socket?.remoteAddress?.replace(/^::ffff:/i, '')
   return (peer === '127.0.0.1' || peer === '::1') &&
@@ -2031,7 +2052,7 @@ export function saveDshLaunchConfig(ctx) {
   if (!desktop && !args.includes('--no-open')) args.push('--no-open')
   const config = desktop || { version: 1, executable: process.execPath, args, cwd: process.cwd(),
     env, profile: profile.name, upstream: upstreamUrlForListener({ host: ctx.webServer.host, port: ctx.webServer.port }) }
-  const file = process.env.DSH_REMOTE_DSH_LAUNCH_FILE || `${homedir()}/.dsh-remote/dsh-launch.json`
+  const file = process.env.DSH_REMOTE_DSH_LAUNCH_FILE || join(layout.dir, 'dsh-launch.json')
   const tmp = `${file}.${process.pid}.tmp`
   try {
     mkdirSync(dirname(file), { recursive: true })
@@ -2045,6 +2066,8 @@ export function saveDshLaunchConfig(ctx) {
 }
 
 export function apply(ctx) {
+  layout = hostLayout(ctx)
+  phoneSettings = buildPhoneSettings()
   pluginCenters.set(ctx, createPluginCenter(ctx))
   dshListen = ctx.webServer
   dshHostContext = ctx

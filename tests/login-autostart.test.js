@@ -79,6 +79,19 @@ test('Enable and disable verify registry state; bundle survives plugin removal a
   assert.equal(f.registry.value, '')
 })
 
+test('separate Desktop login keeps the legacy registration and persists the instance', async t => {
+  const f=fixture(t)
+  f.options.env.DSH_REMOTE_INSTANCE='desktop'
+  const manager=create(f.options)
+  assert.equal((await manager.change(true)).enabled,true)
+  assert.ok(f.registry.calls.some(code=>code.includes('DSHRemoteGateway-desktop')))
+  const file=path.join(f.home,'.dsh-remote','desktop','autostart','launch.json')
+  assert.equal(JSON.parse(fs.readFileSync(file)).env.DSH_REMOTE_INSTANCE,'desktop')
+  assert.ok(!fs.existsSync(path.join(f.home,'.dsh-remote','autostart')))
+  f.options.env.DSH_REMOTE_INSTANCE='../desktop'
+  assert.throws(()=>create(f.options),/Invalid DSH_REMOTE_INSTANCE/)
+})
+
 test('Refresh follows port/config changes, refreshes changed bundles and honors disabling', async t => {
   const f = fixture(t)
   await f.manager.change(true)

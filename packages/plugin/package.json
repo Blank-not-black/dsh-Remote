@@ -14,6 +14,7 @@
   },
   "files": [
     "index.mjs",
+    "gateway-profile.mjs",
     "client.js",
     "phone-settings.mjs",
     "lan-diagnostics.mjs",

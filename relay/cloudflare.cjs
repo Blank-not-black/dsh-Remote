@@ -81,7 +81,8 @@ function fixedOrigin(value) {
 }
 
 class QuickTunnel {
-  constructor({ dispatch, revoke, launch = spawn, prepare = executable }) {
+  constructor({ dispatch, revoke, launch = spawn, prepare = executable, directory = path.join(os.homedir(), '.dsh-remote', 'cloudflare') }) {
+    this.directory = directory
     this.dispatch = dispatch
     this.revoke = revoke
     this.launch = launch
@@ -127,7 +128,7 @@ class QuickTunnel {
     return this.status()
   }
   async run(s) {
-    const dir = path.join(os.homedir(), '.dsh-remote', 'cloudflare')
+    const dir = this.directory
     if (s.encrypted) {
       try { s.entry = require('./tunnel-ws.cjs').encryptedEntry(path.join(dir, 'devices'), s, this.dispatch) }
       catch { throw failed('IDENTITY') }

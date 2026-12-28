@@ -659,6 +659,7 @@ function runtimeHarness(plan, { initialHealth, report, outcome = () => 'ready' }
     gatewayAutostart: () => true, refreshDshUpstreamCookie: async () => {},
     logGateway: line => logs.push(line), insideInstallDirWarning: () => 'DSH 更新可能失败',
     upstreamUrlForListener: () => upstream, dshListen: {}, version,
+    layout: { dir: os.tmpdir(), unit: 'dsh-remote-gateway', instance: '', env: {} },
     existsSync: () => true, GATEWAY_SCRIPT: 'isolated-gateway.cjs',
     homedir: () => os.tmpdir(), mkdirSync() {}, openSync: () => 1, closeSync() {},
     readGatewayPort: () => 12345, readGatewayHost: () => '127.0.0.1', portInUse: async () => false,
