@@ -38,7 +38,7 @@ DSH Remote 把电脑上的 DeepSeek Harness 会话带到手机：查看进度、
 | 查看 HarmonyOS 的 14 套皮肤、磨砂与动效 | [HarmonyOS 皮肤](harmonyos-skins.md) |
 | 对照 Android/Web 新版 UI 的组件与间距规范 | [HarmonyOS UI 对齐规范](harmonyos-ui-parity.md) |
 | 采集并复制 HarmonyOS 的脱敏排查材料 | [HarmonyOS 排查材料](harmonyos-diagnostics.md) |
-| 查看当前界面与截图来源 | [0.9.3 截图与来源](screenshots/README.md) |
+| 查看当前界面与截图来源 | [0.10.1-rc.11 截图与来源](screenshots/README.md) |
 | 自行构建和签名 HarmonyOS 客户端 | [HarmonyOS 自构建](harmonyos-self-build.md) |
 
 ### 云中转与赞助
@@ -46,7 +46,7 @@ DSH Remote 把电脑上的 DeepSeek Harness 会话带到手机：查看进度、
 | 你要做的事 | 文档 |
 | --- | --- |
 | 云中转资格、换机、增购与微信续费 | [云中转服务规则](relay-sponsorship-terms.md) |
-| 了解原基础套餐、额度与续费规则 | [赞助中转服务规则](relay-sponsorship-terms.md) |
+| 保留原有连接、确认管理权限、迁移旧订单 | [升级与恢复](plans/0.10.1/upgrade-rc11.md) |
 | 查看试运营范围与计费边界 | [基础中转赞助试运营](relay-sponsorship-pilot.md) |
 | 用加密通道连接，或排查配对失败 | [端到端加密中转](relay-e2ee-integration.md)、[局域网自动配对](relay-lan-pairing.md) |
 | 用自己的云服务器做中转 | [自建云服务器中转引导](self-hosted-relay.md) |

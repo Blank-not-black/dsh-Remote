@@ -53,7 +53,7 @@ https://github.com/Blank-not-black/dsh-Remote 的 llms.txt 和 docs/discovery.md
 | 主机状态 | 网关、DSH、双事件流、设备、Token 与费用估算 |
 | 插件管理 | 当前主机已安装/发现插件、详情、配置启停与操作记录 |
 | 会话洞察 | 可选 dsh-context 上下文与 dsh-cost-meter 费用/额度摘要 |
-| 云中转 | 可选的公网入口：开通、续费与流量包，按套餐额度与主机持续离线告警 |
+| 云中转 | 每份资格 5 元 / 服务月，同一设备树任选 3 台主机同时开启。客户端不限，流量只记录用量。[换机与续费](docs/relay-sponsorship-terms.md) |
 | 弱网与恢复 | 独立长轮询、网关侧可断点续传的 SSE 事件流接口、WS 退避重连、历史缓存、gzip/ETag、受限异常恢复 |
 | 多网络与主题 | 多地址配对、服务器分组、局域网/Tailscale、十二套 Web 主题（含孤独摇滚四人、企鹅女管角色皮肤），默认蓝色大肥鱼 |
 
@@ -85,16 +85,19 @@ dsh plugin --profile web list --depth 0
 
 ## 截图
 
-下图为 2026-12-07 的 **0.9.3-rc.1** 手机与桌面 WebUI，由仓库内隔离测试栈生成（临时 HOME、仅回环监听的网关、示例数据）。它们是 Chromium 浏览器截图，不是 Android 或鸿蒙真机截图；来源、尺寸与校验值见[截图记录](docs/screenshots/README.md)。
+第一次升级时，App 会按电脑整理原有地址。已经授权的本机可自动恢复原角色。若仍需确认，请在电脑打开「设置 → 手机连接 → 连接手机」，扫码并核对两端标识。[查看升级和恢复说明](docs/plans/0.10.1/upgrade-rc11.md)
+
+以下为 0.10.1-rc.11 的 Chromium 截图，使用隔离网关和示例数据。[截图来源](docs/screenshots/README.md)
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/mobile-home-0.9.3.png" alt="0.9.3 手机首页，待处理审批与提问，示例数据" width="280"><br><sub>会话首页：审批与提问</sub></td>
-    <td align="center"><img src="docs/screenshots/mobile-chat-0.9.3.png" alt="0.9.3 手机会话页，审批卡与消息流，示例数据" width="280"><br><sub>会话页：审批、回复与发送</sub></td>
+    <td align="center"><img src="docs/screenshots/mobile-home-0.10.1-rc.11.png" alt="多主机会话" width="270"><br><sub>多主机会话</sub></td>
+    <td align="center"><img src="docs/screenshots/mobile-chat-0.10.1-rc.11.png" alt="查看与回复" width="270"><br><sub>查看与回复</sub></td>
+    <td align="center"><img src="docs/screenshots/offline-chat-0.10.1-rc.11.png" alt="离线只读" width="270"><br><sub>离线只读</sub></td>
   </tr>
 </table>
 
-![0.9.3 桌面工作台，示例数据](docs/screenshots/desktop-chat-0.9.3.png)
+![桌面工作台](docs/screenshots/desktop-chat-0.10.1-rc.11.png)
 
 ## 下载与平台状态
 

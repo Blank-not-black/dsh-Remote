@@ -51,7 +51,7 @@ The bilingual [AI selection and directory reference](docs/discovery.md) maps use
 | Host status | Gateway/DSH status, mux/host channels, devices, tokens and cost estimates |
 | Plugins | Installed/discovered plugins, details, configuration toggles and operation records |
 | Session insights | Optional dsh-context summaries and dsh-cost-meter costs/quotas |
-| Cloud relay | Optional public entry with subscription, renewal and data packs; plan quotas and sustained host-offline alerts |
+| Cloud relay | CNY 5 per service month for up to three active computers on one device tree. Unlimited clients and metered usage with no data cap. [Renewals and switching computers](docs/relay-sponsorship-terms.md) |
 | Weak networks and recovery | Independent long polling, resumable SSE event stream on the gateway, WS backoff, local history, gzip/ETag and bounded crash recovery |
 | Connections and themes | Multiple pairing addresses, groups, LAN/Tailscale and twelve Web themes; Blue Fat Fish is the default |
 
@@ -83,16 +83,19 @@ For standalone gateways, multiple addresses, pinned versions and Git-source inst
 
 ## Screenshots
 
-Captured on 2026-12-07 from the **0.9.3-rc.1** WebUI with the repository's isolated test stack (temporary HOME, loopback-only gateway, sample data). These are Chromium captures, not Android or HarmonyOS device captures; provenance, sizes and checksums are in the [screenshot record](docs/screenshots/README.md).
+On upgrade, the app groups saved addresses by computer. A previously approved controller can resume its existing role. If prompted, open Settings → Phone connection → Connect phone on the computer, scan the code and compare the IDs. [Upgrade and recovery guide (Chinese)](docs/plans/0.10.1/upgrade-rc11.md)
+
+Chromium captures of 0.10.1-rc.11 with isolated gateways and sample data. [Screenshot details](docs/screenshots/README.md)
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/mobile-home-0.9.3.png" alt="0.9.3 mobile home with pending approval and question, sample data" width="280"><br><sub>Session home: approvals and questions</sub></td>
-    <td align="center"><img src="docs/screenshots/mobile-chat-0.9.3.png" alt="0.9.3 mobile session view with approval card, sample data" width="280"><br><sub>Session: approve, reply, send</sub></td>
+    <td align="center"><img src="docs/screenshots/mobile-home-0.10.1-rc.11.png" alt="Switch computers" width="270"><br><sub>Switch computers</sub></td>
+    <td align="center"><img src="docs/screenshots/mobile-chat-0.10.1-rc.11.png" alt="Read and reply" width="270"><br><sub>Read and reply</sub></td>
+    <td align="center"><img src="docs/screenshots/offline-chat-0.10.1-rc.11.png" alt="Offline history" width="270"><br><sub>Offline history</sub></td>
   </tr>
 </table>
 
-![0.9.3 desktop workspace with sample data](docs/screenshots/desktop-chat-0.9.3.png)
+![Desktop workspace](docs/screenshots/desktop-chat-0.10.1-rc.11.png)
 
 ## Downloads and platform status
 
