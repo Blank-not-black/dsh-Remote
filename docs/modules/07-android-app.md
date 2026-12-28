@@ -77,9 +77,12 @@ Android 构建时由 `bundleRelayApplicant` 仅打包申请人的 HTML、CSS 和
 | JS 对象 | 方法 |
 | --- | --- |
 | `NativeUpdate` | `getInsets()`、`getDownloadStatus()`、`downloadAndInstall(url)`、`downloadVerifiedAndInstall(url,expectedHash)` |
+| `NativeUpdate` 更新公告 | `isAppUpdate()` 判断覆盖安装，`getInstalledVersion()` 提供版本，`getInstalledUpdateNotes()` 读取 APK 内的本版说明 |
 | `NativeFile` | `downloadToDownloads(url,name,token)`、`exportDiagnostics(json)`、`getDiagnosticExportStatus()` |
 | `NativeBackground` | `saveBackgroundConfig(json)`、`getBackgroundConfig()`、`savePeakReminderConfig(json)`、`getPeakReminderConfig()`；旧 `startPeakReminder()` 仅恢复已有插件规则配置，`stopPeakReminder()` 停止提醒 |
-| `NativeBackground` 任务提醒 | `handleTaskEvent(base,token,json,replay)`、`testNotification(kind)`；配置读回包含系统通知、审批渠道及任务渠道是否启用 |
+| `NativeBackground` 任务提醒 | `handleTaskEvent(base,token,json,replay)`、`testNotification(kind)`、`dismissTestNotification(kind)`、`openNotificationChannel(kind)`。配置读回含审批、任务、峰谷提醒渠道的启用状态 |
+| `NativeBackground` 会话已读 | `notificationReadBoundary()` 在请求最新历史之前取值，渲染后在可见页尾用 `readSessionNotifications(base,token,sid,before,resultSeq,messageSeq)` 清理同一身份和会话的旧提醒，保留去重状态 |
+| `NativeBackground` 悬浮窗 | `floatingShortcutEnabled()`、`setFloatingShortcut(enabled)`、`takeFloatingShortcut()`。独立前台服务只展示用户开启的快捷入口，菜单不读取或执行会话内容 |
 | `NativeLan` | `search()`、`getState()`、`pair(hostId,code)`、`takePairResult()`、`rediscover(nonce,proof)`、`readRoutes(nonce)`、`cancel()` |
 
 后台配置包含启用、间隔、base、token、clientId 与任务完成通知设置。凭证只用于本地请求，不进入通知/日志。桥接存在性必须先检查；下载状态回调按生产实现处理，不以旧方法推断新壳能力。后台轮询请求 `GET /api/events.poll?kind=mux|host&since=N&wait=25000&pending=1&epoch=...`；响应在旧字段之外可带 `pending` 数组（仍待处理的审批/提问重放）。旧网关忽略该参数，客户端按“无 pending”降级。`handlePendingEvent(base,token,json,enabled)` 在已保存配置存在时只处理匹配的 base/token；`saveBackgroundConfig` 检测到主机/凭据变化会清理旧身份的通知与任务状态。
@@ -110,3 +113,9 @@ Android 构建时由 `bundleRelayApplicant` 仅打包申请人的 HTML、CSS 和
 `E2eeTls`/`E2eeProxy`/`E2eeBridge` 为默认不影响旧连接的试验性原生中转适配：系统 TLS 1.3、本地证书配对、进程内回环路由，WebUI/后台/更新共用；加密模式不支持系统 DownloadManager 文件下载。已做 JDK 互通和 APK 构建，未做 Android 真机验收或云端部署，详见[接入说明](../relay-e2ee-integration.md)。
 
 后台可靠性取决于 Android 和 ROM。versionCode 已改为独立发布计数，同版本重建不递增、新版本发布加一；计数校验、旧码过渡及真机升级验收见[构建发布](../release.md)。
+
+### 2026-12-28 本机更新公告
+
+- 用当前包的安装与更新时间识别覆盖安装，兼容升级前尚未记录版本的客户端。时间戳留在本机。公告按已安装的正式版或 RC 版本去重，跳过开发版。仅当 APK 自带的 `public/update.json` 与安装版本一致时读取说明。缺失时仍展示版本信息。未提供安装信息的旧壳跳过提示。
+- 带快捷悬浮窗的客户端使用 `NativeBackground.floatingShortcutEnabled()` 读回开关，只有用户切换时才调用 `setFloatingShortcut(boolean)`。订阅 `dsh-floating-changed` 与恢复前台事件，拒绝授权时允许重试。没有这两个方法时隐藏该项。
+- 用合成桥验证开关逻辑，联调包本地构建通过。真机仍需覆盖安装、拒绝后重试、授权返回、关闭及重启验收。未安装或发布。

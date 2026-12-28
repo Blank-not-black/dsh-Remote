@@ -1963,13 +1963,103 @@ test('RelayClient parks four work channels by default and honours DSH_REMOTE_REL
 })
 
 
-test('Basic relay admits manual CUA snapshot POST but blocks preview and GET',async t=>{
+test('Basic relay separates manual CUA snapshots from bounded live preview reads',async t=>{
   const f=await fixture(t,1,{basicHost:'alpha'}), [a]=f.hosts
   const url='/remote/api/cua-snapshot?sessionId=fixture'
   const call=(route,method)=>request(f.port,a.domain,route,{method,token:a.token})
   assert.equal((await call(url,'POST')).status,200)
   assert.equal((await call(url,'GET')).status,403)
-  assert.equal((await call('/remote/api/cua-preview?sessionId=fixture&live=1','GET')).status,403)
+  const preview = '/remote/api/cua-preview?sessionId=fixture'
+  assert.equal((await call(preview,'GET')).status,200)
+  assert.equal((await call(preview+'&live=1','GET')).status,200)
+  for (const suffix of ['&status=1','&shot=1','&windowId=5','&live=0','&live=1&live=1','&sessionId=b'])
+    assert.equal((await call(preview+suffix,'GET')).status,403)
+  for (const method of ['HEAD','POST']) assert.equal((await call(preview,method)).status,403)
+  const { basicHttp, validateResponse } = require('../relay/basic-http.cjs')
+  const req = {method:'GET',url:preview,headers:{}}
+  const policy = basicHttp(req)
+  assert.throws(()=>basicHttp({...req,headers:{'content-length':'1'}}),/BODY_TOO_LARGE/)
+  assert.throws(()=>validateResponse(req,{statusCode:200,headers:{'content-length':524289}},policy),/RELAY_RESPONSE_TOO_LARGE/)
+  assert.throws(()=>validateResponse(req,{statusCode:200,headers:{'content-type':'image/jpeg'}},policy),/RELAY_RESPONSE_TYPE_NOT_ALLOWED/)
+})
+
+for (const encrypted of [false, true]) test('CUA live preview via embedded '+(encrypted ? 'encrypted' : 'HTTPS')+' relay is opt-in and scoped', async t => {
+  const f = await fixture(t, 0)
+  const { createCuaPreview } = await import('../packages/plugin/cua-preview.mjs')
+  const bus = new (require('node:events').EventEmitter)()
+  bus.effect = action => f.cleanupTasks.push(action())
+  const preview = createCuaPreview(bus)
+  bus.emit('cua/operation-submit', { sessionId:'fixture', method:'click', target:{ appName:'Editor', windowId:'42' } })
+  const calls = []
+  const s = await createRealisticStack({
+    gatewayEnvironment: () => ({
+      DSH_REMOTE_RELAY_ORIGIN: 'https://localhost:'+f.port, DSH_REMOTE_RELAY_CA_FILE: path.join(__dirname,'fixtures/relay-test-cert.pem'),
+      DSH_REMOTE_RELAY_E2EE: encrypted ? '1' : '0', DSH_REMOTE_HTTPS: '0',
+    }),
+    cuaPreview(req, res) {
+      const params = new URL(req.url,'http://localhost').searchParams
+      calls.push([req.headers['x-dsh-remote-client'], req.headers['x-forwarded-for'], req.headers.authorization === 'Bearer '+s.token])
+      res.writeHead(200, {'content-type':'application/json','cache-control':'no-store'})
+      res.end(JSON.stringify(preview.read(params.get('sessionId'), true, params.get('live') === '1')))
+    },
+  })
+  f.cleanupTasks.push(() => s.stop())
+  const domain = 'alpha.relay.test'
+  const issued = f.registry.issue({ domain, expiresAt:Date.now()+60000 })
+  f.registry.change(state => Object.assign(state.grants.find(g => g.id === issued.grant.id), {plan:'sponsor-basic',periodStartsAt:Date.now()}))
+  const post = async (route, body) => {
+    const res = await fetch(s.base+route, {method:'POST', headers:{authorization:'Bearer '+s.token,'content-type':'application/json'},body:JSON.stringify(body)})
+    assert.ok(res.ok, route+' returned '+res.status)
+    return res.json()
+  }
+  await post('/relay',{action:'enroll',key:issued.code})
+  await until(() => f.broker.stats().some(row => row.online && row.pooled>=2))
+  let device
+  if (encrypted) {
+    const result = await post('/relay/e2ee',{action:'create-device',label:'preview',days:7})
+    device = {...result.pairing,relayUrl:'https://'+domain+':'+f.port+'/relay/v1/e2ee'}
+    await until(() => f.broker.stats().some(row => row.online && row.pooled>=2))
+  }
+  const readOnly = (await post('/admin/api/device-keys/create',{note:'viewer',hostStateReadOnly:true})).entry.token
+  const controller = (await post('/admin/api/device-keys/create',{note:'controller'})).entry.token
+  await post('/admin/api/device-keys/mode',{enabled:true})
+  const route = '/remote/api/cua-preview?sessionId=fixture'
+  const origin = 'https://localhost'
+  const get = async (suffix, token = controller, method = 'GET') => {
+    const headers = method === 'OPTIONS' ? {origin,'access-control-request-method':'GET','access-control-request-headers':'authorization'} :
+      {origin,'x-dsh-remote-client':'cua-direct','x-forwarded-for':'192.168.0.1'}
+    const opts = {headers,method,token,device}
+    return encrypted ? inner(await connectRelay(device,{ca:cert,lookup:localLookup}),s,route+suffix,opts)
+      : request(f.port,domain,route+suffix,opts)
+  }
+  const options = await get('&live=1',controller,'OPTIONS')
+  assert.equal(options.status,204)
+  assert.equal(options.headers['access-control-allow-origin'],origin)
+  const denied = await get('&live=1',readOnly)
+  assert.equal(denied.status,403)
+  assert.equal(denied.headers['access-control-allow-origin'],origin)
+  assert.equal((await get('&live=1','invalid')).status,401)
+  for (const suffix of ['&shot=1','&status=1','&live=1&windowId=5','&sessionId=other']) assert.equal((await get(suffix)).status,403)
+  assert.equal(calls.length,0)
+  await preview.source({key:'probe'})
+  const probe = await get('')
+  assert.equal(probe.status,200)
+  assert.equal(probe.headers['access-control-allow-origin'],origin)
+  assert.equal(JSON.parse(probe.body).active,true)
+  assert.deepEqual(await preview.source({key:'probe'}),{})
+  assert.equal((await get('&live=1')).status,200)
+  const job = await preview.source({key:'probe'})
+  assert.equal(job.sessionId,'fixture')
+  const frame = 'data:image/jpeg;base64,/9j/AA=='
+  await preview.source({...job,frame})
+  assert.equal(JSON.parse((await get('')).body).frame,undefined)
+  const live = await get('&live=1')
+  assert.equal(live.headers['cache-control'],'no-store')
+  assert.equal(JSON.parse(live.body).frame,frame)
+  bus.emit('session/event',{id:'fixture'},{type:'turn/end'})
+  assert.equal(JSON.parse((await get('&live=1')).body).active,false)
+  assert.equal(calls.length,5)
+  for (const call of calls) assert.deepEqual(call,['cua-relay',undefined,true])
 })
 
 for (const encrypted of [true,false]) test('CUA snapshot reaches the authenticated host over '+(encrypted?'E2EE':'HTTPS-only'),async t=>{

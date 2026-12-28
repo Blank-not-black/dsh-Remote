@@ -324,10 +324,11 @@ Web 轮询使用 mux/host 独立长请求（wait=25000）与 since 游标；4 �
 - 任务看板：原生 `taskBoard.snapshot()` 接受 schema 6/7，投影仍返回 Remote `schema:1`；不透传新增 provider 配置或电源控制，schema 8 等未知值返回 unsupported。
 - 团队：原生状态路由 404 返回 `available:false,code:endpoint-missing`，不把 404 当成卸载证据；原生 401/403 映射 host-denied。工作区成员边界不变。
 
-### 0.9.5 电脑操作预览
+### 电脑操作预览
 
 - 手机由本轮 `tool/call` 与同一调用的 `tool/result` 关联截图。普通图片和其他工具的图片不能填充卡片。截图沿用 `session.attachment` 的会话归属校验。授权走 `user-questions/request`，响应使用原始选项，界面翻译不参与协议。
-- `GET /remote/api/cua-preview?sessionId=…` 只在网关验证过的直接私网连接上可用。网关重写桌面标记，拒绝公网、中转、转发头、只读凭据和主机地址不一致的请求。基础中转允许静态资源 `cua.js` 和单次截图，不开放实时接口。
+- `GET /remote/api/cua-preview?sessionId=…` 在直连私网和网关内置的普通、加密中转上可用。网关验证直连或已登记的中转回环连接，覆盖客户端标记为 `cua-direct` 或 `cua-relay`。拒绝只读设备、普通公网代理和 Cloudflare 临时隧道。中转只允许单个会话 ID 和可选的 `live=1`，不接受 `shot`、`status` 或窗口参数。基础 HTTP 中转允许 GET 及对应预检，响应限制为 512 KiB。
+- 打开卡片只检查可用性。手动开启才取帧，关闭卡片、切换会话或连接、进入后台及本轮结束均会停止取帧。重开卡片时默认关闭。
 - `POST /remote/api/cua-snapshot?sessionId=…` 仅接受一个会话 ID。网关区分直连与公网，拒绝只读设备和附加的实时参数。插件复核原会话、窗口和授权，按次返回 PNG，不写入会话。直连冷却 1 秒，公网 5 秒。宿主接口不兼容、授权失效或超过 10 分钟时不可用。
 - 仅 `live=1` 申请或续期 1.6 秒的实时预览。每次最多取一帧，窗口选择由桌面端 DSH 的 appCast 完成。仅本机经宿主认证的渲染端通过 `POST /remote/admin/api/cua-source` 交换任务与 JPEG。手机不可传入窗口句柄、输入事件或程序。宿主没有窗口预览能力时保留截图路径。实时帧不写入会话、磁盘和图片缓存。
 

@@ -12,6 +12,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.widget.Toast;
@@ -40,6 +41,14 @@ public class MainActivity extends BridgeActivity {
   private static final int UPDATE_READY = 90407;
   private static volatile String downloadStatus = "{\"phase\":\"idle\"}";
   private final AtomicReference<String> pendingRelayActivation = new AtomicReference<>();
+  private final ActivityResultLauncher<Intent> overlayAccess = registerForActivityResult(
+      new ActivityResultContracts.StartActivityForResult(), result -> updateFloatingShortcut(true));
+
+  private void updateFloatingShortcut(boolean enabled) {
+    FloatingShortcutService.setEnabled(this, enabled);
+    if (getBridge() != null) getBridge().getWebView().evaluateJavascript(
+        "window.dispatchEvent(new Event('dsh-floating-changed'))", null);
+  }
   private final ActivityResultLauncher<Intent> cloudRelayPortal = registerForActivityResult(
       new ActivityResultContracts.StartActivityForResult(), result -> {
         Intent data = result.getData();
@@ -221,6 +230,7 @@ public class MainActivity extends BridgeActivity {
   @Override
   public void onStart() {
     super.onStart();
+    FloatingShortcutService.visible(true);
     // Restore the user's existing choice after an upgrade/process recreation.
     // Start while the Activity is visible, before WebView JavaScript can freeze.
     RemotePollService.restoreIfEnabled(this, false);
@@ -230,6 +240,7 @@ public class MainActivity extends BridgeActivity {
   @Override
   public void onResume() {
     super.onResume();
+    if (FloatingShortcutService.enabled(this)) FloatingShortcutService.setEnabled(this, true);
     cloudRelayForeground = true;
     main.post(updateBridge::showPendingUpdate);
     if (cloudRelayPortalOpened) {
@@ -255,6 +266,11 @@ public class MainActivity extends BridgeActivity {
     RemotePollService.restoreIfEnabled(this, false);
     PeakReminderService.restoreIfEnabled(this, false);
     super.onPause();
+  }
+
+  @Override public void onStop() {
+    FloatingShortcutService.visible(false);
+    super.onStop();
   }
 
   @Override public void onDestroy() {
@@ -362,6 +378,37 @@ public class MainActivity extends BridgeActivity {
         return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
       } catch (android.content.pm.PackageManager.NameNotFoundException error) {
         return "";
+      }
+    }
+
+    // Read only the installed APK's release notes, even when the gateway is
+    // offline or already advertises a different build.
+    @JavascriptInterface
+    public String getInstalledUpdateNotes() {
+      try (InputStream input = getAssets().open("public/update.json")) {
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        byte[] buffer = new byte[4096];
+        int count;
+        while ((count = input.read(buffer)) >= 0) {
+          bytes.write(buffer, 0, count);
+          if (bytes.size() > 256 * 1024) return "";
+        }
+        JSONObject manifest = new JSONObject(bytes.toString("UTF-8"));
+        String installed = getInstalledVersion().replace(".rc.", "-rc.");
+        return installed.equals(manifest.optString("version")) ? manifest.optString("notes", "") : "";
+      } catch (Exception ignored) {
+        return "";
+      }
+    }
+
+    // The previous APK may predate feature notices. Keep install timestamps local.
+    @JavascriptInterface
+    public boolean isAppUpdate() {
+      try {
+        android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+        return info.firstInstallTime > 0 && info.lastUpdateTime > info.firstInstallTime;
+      } catch (android.content.pm.PackageManager.NameNotFoundException error) {
+        return false;
       }
     }
 
@@ -664,6 +711,38 @@ public class MainActivity extends BridgeActivity {
   }
 
   private class BackgroundBridge {
+    @JavascriptInterface
+    public void setFloatingAppearance(String palette, boolean english) {
+      FloatingShortcutService.appearance(MainActivity.this, palette, english);
+    }
+
+    @JavascriptInterface
+    public boolean floatingShortcutEnabled() {
+      return FloatingShortcutService.enabled(MainActivity.this) && Settings.canDrawOverlays(MainActivity.this);
+    }
+
+    @JavascriptInterface
+    public void setFloatingShortcut(boolean enabled) {
+      runOnUiThread(() -> {
+        if (isFinishing() || isDestroyed()) return;
+        if (!enabled || Settings.canDrawOverlays(MainActivity.this)) {
+          updateFloatingShortcut(enabled);
+          return;
+        }
+        try {
+          overlayAccess.launch(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+        } catch (RuntimeException unavailable) {
+          updateFloatingShortcut(false);
+          Toast.makeText(MainActivity.this, R.string.floating_failed, Toast.LENGTH_SHORT).show();
+        }
+      });
+    }
+
+    @JavascriptInterface
+    public String takeFloatingShortcut() {
+      return FloatingShortcutService.takeShortcut();
+    }
+
     // Only public product information. Never read a user-assigned name or a device identifier.
     @JavascriptInterface
     public String getDeviceLabel() {
@@ -782,7 +861,53 @@ public class MainActivity extends BridgeActivity {
     }
 
     @JavascriptInterface
+    public long notificationReadBoundary() {
+      return TaskNotifications.nextStamp();
+    }
+
+    @JavascriptInterface
+    public void readSessionNotifications(String base, String token, String sid, long before, int resultSeq, int messageSeq) {
+      if (base == null || base.isEmpty() || token == null || token.isEmpty()
+          || sid == null || sid.isEmpty() || sid.length() > 1000 || before <= 0) return;
+      synchronized (PendingNotifications.class) {
+        SharedPreferences prefs = getSharedPreferences("dsh_remote_bg", MODE_PRIVATE);
+        if (!base.equals(prefs.getString("base", "")) || !token.equals(prefs.getString("token", ""))) return;
+        String identity = PendingNotifications.identity(base, token);
+        if (resultSeq > 0) TaskNotifications.readSession(MainActivity.this, identity, sid, before, resultSeq);
+        if (messageSeq > 0) RemotePollService.readMessages(identity, sid, before, messageSeq);
+      }
+    }
+
+    @JavascriptInterface
+    public void openNotificationChannel(String kind) {
+      String channel;
+      if ("approval".equals(kind) || "question".equals(kind)) channel = PendingNotifications.CHANNEL;
+      else if ("peak".equals(kind) || "valley".equals(kind)) channel = PeakReminderService.ALERT_CHANNEL;
+      else if ("goal".equals(kind) || "turn".equals(kind) || "error".equals(kind)) channel = TaskNotifications.CHANNEL;
+      else return;
+      runOnUiThread(() -> {
+        if (Build.VERSION.SDK_INT >= 26) {
+          try {
+            startActivity(new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()).putExtra(Settings.EXTRA_CHANNEL_ID, channel));
+            return;
+          } catch (RuntimeException ignored) {}
+        }
+        try {
+          startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+        } catch (RuntimeException ignored) {}
+      });
+    }
+
+    @JavascriptInterface
+    public void dismissTestNotification(String kind) {
+      if (kind == null || !kind.matches("approval|question|turn|goal|error|peak|valley")) return;
+      getSystemService(android.app.NotificationManager.class).cancel("result:test:" + kind, 1);
+    }
+
+    @JavascriptInterface
     public boolean testNotification(String kind) {
+      if ("peak".equals(kind) || "valley".equals(kind)) return PeakReminderService.test(MainActivity.this, "peak".equals(kind));
       SharedPreferences prefs = getSharedPreferences("dsh_remote_bg", MODE_PRIVATE);
       return TaskNotifications.test(MainActivity.this, prefs.getString("base", ""), prefs.getString("token", ""), kind);
     }
@@ -905,11 +1030,15 @@ public class MainActivity extends BridgeActivity {
         }
         android.app.NotificationManager notifications = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (notifications != null && android.os.Build.VERSION.SDK_INT >= 24) o.put("notificationsEnabled", notifications.areNotificationsEnabled());
+        PendingNotifications.channel(MainActivity.this);
         TaskNotifications.channel(MainActivity.this);
+        PeakReminderService.channels(MainActivity.this);
         if (notifications != null && android.os.Build.VERSION.SDK_INT >= 26) {
-          android.app.NotificationChannel attention = notifications.getNotificationChannel("dsh_remote_attention");
+          android.app.NotificationChannel attention = notifications.getNotificationChannel(PendingNotifications.CHANNEL);
           android.app.NotificationChannel results = notifications.getNotificationChannel(TaskNotifications.CHANNEL);
-          o.put("attentionChannelEnabled", attention == null || attention.getImportance() != android.app.NotificationManager.IMPORTANCE_NONE);
+          android.app.NotificationChannel peak = notifications.getNotificationChannel(PeakReminderService.ALERT_CHANNEL);
+          o.put("peakChannelEnabled", peak != null && peak.getImportance() != android.app.NotificationManager.IMPORTANCE_NONE);
+          o.put("attentionChannelEnabled", attention != null && attention.getImportance() != android.app.NotificationManager.IMPORTANCE_NONE);
           o.put("taskChannelEnabled", results != null && results.getImportance() != android.app.NotificationManager.IMPORTANCE_NONE);
         }
         return o.toString();

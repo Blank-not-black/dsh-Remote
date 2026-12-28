@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta name="dsh-remote-build" content="5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+<meta name="dsh-remote-build" content="bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0D1117">
@@ -10,36 +10,36 @@
   <title>DSH Remote</title>
   <script>/* 统一入口: 桌面浏览器(宽屏且 UA 非移动)访问根地址自动切换到桌面端, 手机/窄窗口继续 App 界面 */ (function(){try{if(new URLSearchParams(location.search).get('layout')==='mobile'){sessionStorage.setItem('dshRemoteLayout','mobile');return}if(sessionStorage.getItem('dshRemoteLayout')==='mobile')return;var proto=location.protocol;var ua=navigator.userAgent||'';var mobile=/Android|iPhone|iPad|iPod|Mobile|Windows Phone/i.test(ua);if((proto==='http:'||proto==='https:')&&!mobile&&window.innerWidth>=1024){var p=location.pathname;if(p==='/'||/\/index\.html$/.test(p)){location.replace('desktop/desktop.html'+location.search)}}}catch(e){}})()</script>
   <script>/* 首帧前应用皮肤, 避免闪白/闪黑 */ (function(){try{var t=localStorage.getItem('dshTheme');if(t!=='default'&&t!=='dark'&&t!=='light'&&t!=='neutral'&&t!=='mono'&&t!=='fish'&&t!=='penguin'&&t!=='penguin-night'&&t!=='bocchi'&&t!=='nijika'&&t!=='ryo'&&t!=='kita'&&t!=='penguin-logistics'&&t!=='miku'){t='fish'}}catch(e){t='fish'}document.documentElement.setAttribute('data-theme',t)})()</script>
-  <script src="skins/custom/pack.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="skins/custom/library.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <link rel="stylesheet" href="skins/custom/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <script src="skins/custom/pack.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="skins/custom/library.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <link rel="stylesheet" href="skins/custom/skin.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="vendor/katex/katex.min.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="styles.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="slash-suggestions.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="genui.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="plugin-center.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="skills.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="doctor.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="device-hub.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="remote-extensions.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="extensions.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="insights.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="workflow.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="relay-settings.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="subagents.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="skins/blue-fish/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="skins/penguin/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="skins/bocchi/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="skins/kessoku/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="skins/nijika/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="skins/ryo/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="skins/kita/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="skins/penguin-logistics/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="skins/miku/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="theme-picker.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="host-state.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="vendor/katex/katex.min.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="styles.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="slash-suggestions.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="genui.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="plugin-center.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="skills.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="doctor.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="device-hub.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="remote-extensions.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="extensions.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="insights.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="workflow.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="relay-settings.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="subagents.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="skins/blue-fish/skin.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="skins/penguin/skin.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="skins/bocchi/skin.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="skins/kessoku/skin.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="skins/nijika/skin.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="skins/ryo/skin.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="skins/kita/skin.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="skins/penguin-logistics/skin.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="skins/miku/skin.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="theme-picker.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="host-state.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
 </head>
 <body class="mobile-ui">
   <header class="topbar">
@@ -673,36 +673,49 @@
           </div>
         </div>
         <div class="settings-group">
-          <div class="setting-row" id="notify-check">
-            <div>
-              <div class="setting-name" data-i18n="check.title">通知自检</div>
-              <div class="setting-desc" id="notify-check-status" role="status"></div>
+          <details id="notify-check" data-notify-group="check">
+            <summary><span data-i18n="settings.systemNotify">系统通知权限</span><span id="notify-permission"></span></summary>
+            <div class="setting-desc" id="notify-check-status" role="status"></div>
+            <div class="notify-actions">
+              <button id="notify-check-refresh" type="button" data-i18n="check.refresh">重新检查</button>
+              <button id="btn-notify-channel" type="button" class="hidden" data-i18n="settings.notifyChannel">所选渠道设置</button>
             </div>
-            <button id="notify-check-refresh" type="button" class="mini-btn" data-i18n="check.refresh">重新检查</button>
+          </details>
+          <div class="setting-row" data-notify-group="check">
+            <button type="button" id="btn-test-notify" data-i18n="settings.testNotify">发送测试通知</button>
+            <select id="test-notify-kind" class="setting-select" data-i18n-aria="settings.testNotifyTitle" aria-label="通知测试类型">
+              <option value="approval" data-i18n="settings.testApproval">审批提醒</option>
+              <option value="question" data-i18n="settings.testQuestion">提问提醒</option>
+              <option value="turn" data-i18n="settings.testTurn">本轮结束</option>
+              <option value="goal" data-i18n="settings.testGoal">目标完成</option>
+              <option value="error" data-i18n="settings.testError">执行失败</option>
+              <option value="peak" data-i18n="settings.testPeak">峰时提醒</option>
+              <option value="valley" data-i18n="settings.testValley">谷时提醒</option>
+            </select>
           </div>
-          <div class="setting-row">
-            <div><div class="setting-name" data-i18n="settings.testNotifyTitle">测试通知</div><div class="setting-desc" data-i18n="settings.testNotifyDesc">Android 使用所选类型的实际通知渠道测试，不执行真实任务</div></div>
-            <select id="test-notify-kind" class="setting-select" aria-label="通知测试类型"><option value="approval" data-i18n="settings.testApproval">审批提醒</option><option value="turn" data-i18n="settings.testTurn">本轮结束</option><option value="error" data-i18n="settings.testError">执行失败</option></select>
-            <button id="btn-test-notify" class="mini-btn" data-i18n="settings.testNotify">发送测试通知</button>
-          </div>
-          <div class="setting-row hidden" id="notify-check-feedback">
+          <div class="setting-row hidden" id="notify-check-feedback" data-notify-group="check">
             <div class="setting-desc" id="notify-check-message" role="status"></div>
-            <button type="button" class="mini-btn" id="notify-check-seen" data-i18n="check.seen">我收到了</button>
+            <button type="button" id="notify-check-seen" data-i18n="check.seen">我收到了</button>
           </div>
-          <div class="setting-row">
-            <div><div class="setting-name" data-i18n="settings.notifyTitle">审批与提问通知</div><div class="setting-desc" data-i18n="settings.notifyDesc">收到审批/提问时推送</div></div>
-            <label class="switch"><input type="checkbox" id="opt-notify"><span class="slider"></span></label>
+          <div class="setting-row" data-notify-group="types">
+            <div><div class="setting-name" id="approval-title" data-i18n="settings.notifyRequests">审批与提问</div></div>
+            <label class="switch"><input type="checkbox" id="opt-notify" aria-labelledby="approval-title"><span class="slider"></span></label>
           </div>
-          <div class="setting-row">
-            <div><div class="setting-name" data-i18n="settings.peakRemindTitle">峰谷计费提醒 · dsh-cost-meter</div><div class="setting-desc" data-i18n="settings.peakRemindDesc">按费用插件的峰谷窗口、节假日、提前量与提醒类型发送 Android 通知。无需保持 DSH 页面打开；请允许通知并将系统省电设为无限制。</div><div id="peak-remind-status" class="setting-desc" role="status"></div></div>
-            <label class="switch"><input type="checkbox" id="opt-peak-remind" aria-label="峰谷计费提醒 · dsh-cost-meter"><span class="slider"></span></label>
+          <div class="setting-row" data-notify-group="types">
+            <div><div class="setting-name" id="result-title" data-i18n="settings.notifyResults">任务结束</div></div>
+            <label class="switch"><input type="checkbox" id="opt-task-done" aria-labelledby="result-title"><span class="slider"></span></label>
           </div>
-          <div class="setting-row">
-            <div><div class="setting-name" data-i18n="settings.bgTitle">后台轮询</div><div class="setting-desc" data-i18n="settings.bgDesc">退后台后由前台服务接收事件；系统省电与服务时限可能延迟提醒</div><div id="bg-auth-status" class="setting-desc hidden" data-i18n="settings.bgAuthFailed">登录失效：连续 3 次 401，后台轮询已停止</div></div>
-            <label class="switch"><input type="checkbox" id="opt-bg-poll"><span class="slider"></span></label>
+          <div class="setting-row" data-notify-group="types">
+            <div><div class="setting-name" id="peak-title" data-i18n="settings.notifyPrices">峰谷计费提醒</div><div id="peak-remind-status" class="setting-desc" role="status"></div></div>
+            <label class="switch"><input type="checkbox" id="opt-peak-remind" aria-labelledby="peak-title"><span class="slider"></span></label>
           </div>
-          <div class="setting-row">
-            <div><div class="setting-name" data-i18n="settings.bgIntervalTitle">轮询间隔</div><div class="setting-desc" data-i18n="settings.bgIntervalDesc">灭屏后系统可能拉长间隔（Doze 平台限制）</div></div>
+          <p class="notify-note" data-notify-group="types" data-i18n="settings.notifyRead">处理待办或读到最新结果后，相关通知自动清除。</p>
+          <div class="setting-row" data-notify-group="background">
+            <div><div class="setting-name" id="poll-title" data-i18n="settings.bgTitle">后台轮询</div><div id="bg-auth-status" class="setting-desc hidden" data-i18n="settings.bgAuthFailed">登录失效：连续 3 次 401，后台轮询已停止</div></div>
+            <label class="switch"><input type="checkbox" id="opt-bg-poll" aria-labelledby="poll-title"><span class="slider"></span></label>
+          </div>
+          <div class="setting-row" data-notify-group="background">
+            <div class="setting-name" data-i18n="settings.bgIntervalTitle">轮询间隔</div>
             <select id="bg-interval" class="setting-select" data-i18n-aria="settings.bgIntervalTitle">
               <option value="0.5" data-i18n="settings.bgInterval30s">30 秒</option>
               <option value="1" data-i18n="settings.bgInterval1m">1 分钟</option>
@@ -710,14 +723,13 @@
               <option value="15" data-i18n="settings.bgInterval15m">15 分钟</option>
             </select>
           </div>
-          <div class="setting-row">
-            <div><div class="setting-name" data-i18n="settings.taskDoneTitle">任务结束通知</div><div class="setting-desc" data-i18n="settings.taskDoneDesc">分别提醒本轮结束、目标完成与执行失败，点击进入对应会话</div></div>
-            <label class="switch"><input type="checkbox" id="opt-task-done"><span class="slider"></span></label>
+          <div class="setting-row hidden" data-notify-group="background" id="floating-shortcut">
+            <div><div class="setting-name" id="floating-title" data-i18n="settings.floating">快捷悬浮窗</div></div>
+            <label class="switch"><input type="checkbox" id="opt-floating" aria-labelledby="floating-title" aria-describedby="floating-help"><span class="slider"></span></label>
           </div>
-          <div class="setting-row">
-            <div><div class="setting-name" data-i18n="settings.announcementHistoryTitle">历史公告</div><div class="setting-desc" data-i18n="settings.announcementHistoryDesc">查看以前收到的公告</div></div>
-            <button id="btn-announcement-history" class="mini-btn" data-i18n="settings.announcementHistory">查看记录</button>
-          </div>
+          <p class="notify-note hidden" id="floating-help" data-notify-group="background" data-i18n="settings.floatingHelp">允许在其他应用上层显示后，轻点展开菜单，长按返回 Remote，拖动贴边。</p>
+          <p class="notify-note" data-notify-group="background" data-i18n="settings.notifyPower">系统省电策略可能延长轮询间隔，导致通知延迟。</p>
+          <button type="button" id="btn-announcement-history" class="setting-row" data-notify-group="history" data-i18n="settings.announcementHistoryTitle">历史公告</button>
         </div>
       </div>
 
@@ -1124,6 +1136,30 @@
     </div>
   </div>
 
+  <!-- 随 APK 提供的功能介绍。操作和文案均来自本机，独立于远程公告。 -->
+  <dialog id="feature-notice" class="workflow-sheet" aria-labelledby="feature-title" aria-describedby="feature-summary">
+    <header class="workflow-sheet-head">
+      <h2 id="feature-title" tabindex="-1" autofocus><span data-i18n="feature.title">更新公告</span> <span id="feature-version"></span></h2>
+      <button id="feature-dismiss" type="button" aria-label="关闭" data-i18n-aria="modal.close">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>
+      </button>
+    </header>
+    <div class="workflow-sheet-body">
+      <div id="feature-summary"></div>
+      <div id="feature-list"></div>
+    </div>
+  </dialog>
+  <template id="feature-setting">
+    <div class="setting-row">
+      <div class="feature-label">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <label class="setting-name"></label>
+        <div class="feature-status" role="status"></div>
+      </div>
+      <label class="switch"><input type="checkbox" role="switch"><span class="slider"></span></label>
+    </div>
+  </template>
+
   <!-- 远程公告模态 -->
   <div id="modal-announcement" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card announcement-card">
@@ -1155,6 +1191,7 @@
     <div class="modal-card announcement-history-card">
       <div class="announcement-kicker" data-i18n="announcement.historyLabel">公告记录</div>
       <div class="modal-title" data-i18n="announcement.historyTitle">历史公告</div>
+      <div id="feature-history"></div>
       <div id="announcement-history-list" class="announcement-history-list"></div>
       <div class="modal-actions">
         <button id="announcement-history-close" class="btn subtle" data-i18n="announcement.close">关闭</button>
@@ -1373,6 +1410,12 @@
         'update.gatewayBehindHint': '请在主机侧的 DSH 插件中心把 DSH Remote 插件升级到与 App 相同的版本。', 'update.gatewayBehindAction': '去插件中心',
         'update.remindLater': '稍后提醒', 'update.checkNow': '立即检查更新',
         'notes.title': '更新内容', 'notes.close': '关闭', 'notes.page': '版本号 {current}/{total}',
+        'feature.title': '更新公告', 'feature.pending': '正在等待系统确认…',
+        'feature.updated': '已更新到此版本。',
+        'feature.unavailable': '暂时无法读取设置', 'feature.failed': '更改未生效，请重试。',
+        'feature.float.title': '快捷悬浮窗',
+        'feature.float.body': '轻点悬浮窗查看待办或新建会话，长按返回应用。首次开启需允许在其他应用上层显示。',
+        'feature.float.denied': '未开启。请检查悬浮窗权限后重试。',
         'scan.imageLoadFailed': '图片加载失败', 'scan.decodeUnsupported': '当前设备不支持图片解码', 'scan.liveTitle': '实时扫码连接', 'scan.liveHint': '将二维码放入框内，识别后自动连接', 'scan.liveStarting': '正在打开摄像头…', 'scan.liveCancel': '取消',
         'scan.browserHint': '浏览器请打开主机管理页，用手机相机扫码', 'scan.unsupported': '当前 App 版本不支持拍照扫码，请先更新 App',
         'scan.permissionDenied': '未授予相机权限',
@@ -1410,7 +1453,13 @@
         'settings.currentAddress': '当前连接地址', 'settings.manualAddress': '手动输入地址',
         'settings.scanTitle': '扫码连接', 'settings.scanDesc': '使用电脑上的 DSH Remote 配对码。', 'settings.scan': '扫码',
         'settings.notifyTitle': '审批与提问通知', 'settings.notifyDesc': '收到审批/提问时推送', 'settings.announcementHistoryTitle': '历史公告', 'settings.announcementHistoryDesc': '查看以前收到的公告', 'settings.announcementHistory': '查看记录',
-        'settings.testApproval': '审批提醒', 'settings.testTurn': '本轮结束', 'settings.testError': '执行失败', 'settings.testNotifyTitle': '测试通知', 'settings.testNotifyDesc': 'Android 使用所选类型的实际通知渠道测试，不执行真实任务', 'settings.testNotify': '发送测试通知',
+        'settings.floating': '快捷悬浮窗', 'settings.floatingHelp': '允许在其他应用上层显示后，轻点展开菜单，长按返回 Remote，拖动贴边。',
+        'settings.testQuestion': '提问提醒', 'settings.testGoal': '目标完成', 'settings.testPeak': '峰时提醒', 'settings.testValley': '谷时提醒', 'settings.notifyChannel': '所选渠道设置',
+        'settings.systemNotify': '系统通知权限', 'settings.notifyAllowed': '已允许', 'settings.notifyBlocked': '未允许',
+        'settings.notifyRequests': '审批与提问', 'settings.notifyResults': '任务结束', 'settings.notifyPrices': '峰谷计费提醒',
+        'settings.notifyRead': '处理待办或读到最新结果后，相关通知自动清除。',
+        'settings.notifyPower': '系统省电策略可能延长轮询间隔，导致通知延迟。',
+        'settings.testApproval': '审批提醒', 'settings.testTurn': '本轮结束', 'settings.testError': '执行失败', 'settings.testNotifyTitle': '测试通知', 'settings.testNotifyDesc': '选择类型后，可发送本机测试通知或调整对应的系统通知设置。测试不执行真实任务。', 'settings.testNotify': '发送测试通知',
         'settings.testNotifySent': '测试通知已排定，3 秒后到达', 'settings.testNotifyFailed': '发送测试通知失败：{msg}', 'settings.testNotifyUnavailable': '测试通知仅在 App 内可用',
         'settings.peakRemindTitle': '峰谷计费提醒 · dsh-cost-meter', 'settings.peakRemindDesc': '按费用插件的峰谷窗口、节假日、提前量与提醒类型发送 Android 通知。无需保持 DSH 页面打开；请允许通知并将系统省电设为无限制。',
         'peakRemind.enterPeak': '已进入高峰计费时段', 'peakRemind.enterOff': '已进入空闲计费时段',
@@ -1684,6 +1733,12 @@
         'update.gatewayBehindHint': 'Update the DSH Remote plugin on the host to match this App version.', 'update.gatewayBehindAction': 'Open plugin center',
         'update.remindLater': 'Remind me later', 'update.checkNow': 'Check for updates',
         'notes.title': 'What\'s New', 'notes.close': 'Close', 'notes.page': 'Version {current}/{total}',
+        'feature.title': 'What’s new', 'feature.pending': 'Waiting for confirmation…',
+        'feature.updated': 'The app has been updated to this version.',
+        'feature.unavailable': 'Setting unavailable', 'feature.failed': 'Change didn’t take effect. Try again.',
+        'feature.float.title': 'Floating shortcut',
+        'feature.float.body': 'Tap the floating shortcut for requests or a new session. Hold to return to Remote. Requires permission to display over other apps.',
+        'feature.float.denied': 'Still off. Check the overlay permission and try again.',
         'scan.imageLoadFailed': 'Image failed to load', 'scan.decodeUnsupported': 'This device cannot decode images', 'scan.liveTitle': 'Live QR scanner', 'scan.liveHint': 'Place the QR code inside the frame to connect automatically', 'scan.liveStarting': 'Opening camera…', 'scan.liveCancel': 'Cancel',
         'scan.liveRetry': 'Adjust the distance so the entire QR code fits in the frame, or choose a photo from your gallery.',
         'scan.browserHint': 'In a browser, open the host admin page and scan with your phone camera', 'scan.unsupported': 'This app version cannot scan, please update first',
@@ -1721,7 +1776,7 @@
         'settings.currentAddress': 'Current address', 'settings.manualAddress': 'Enter an address manually',
         'settings.scanTitle': 'Scan to pair', 'settings.scanDesc': 'Use the DSH Remote pairing code on your computer.', 'settings.scan': 'Scan',
         'settings.notifyTitle': 'Approval and question reminders', 'settings.notifyDesc': 'Push on approvals / questions', 'settings.announcementHistoryTitle': 'Announcement history', 'settings.announcementHistoryDesc': 'Review announcements you received before', 'settings.announcementHistory': 'View history',
-        'settings.testNotifyTitle': 'Test notification', 'settings.testNotifyDesc': 'Test the selected Android notification channel without running a task', 'settings.testNotify': 'Send test notification',
+        'settings.testNotifyTitle': 'Test notification', 'settings.testNotifyDesc': 'Send a local test or change system settings for this category. No task will run.', 'settings.testNotify': 'Send test notification',
         'settings.testNotifySent': 'Test notification scheduled, arriving in 3s', 'settings.testNotifyFailed': 'Failed to send test notification: {msg}', 'settings.testNotifyUnavailable': 'Test notification is only available in the app',
         'settings.peakRemindTitle': 'Peak/off-peak reminders · dsh-cost-meter', 'settings.peakRemindDesc': 'Android notifications follow the plugin’s windows, holidays, lead time and reminder type. The DSH page can be closed. Allow notifications and unrestricted battery use.',
         'peakRemind.enterPeak': 'Peak pricing period started', 'peakRemind.enterOff': 'Off-peak pricing period started',
@@ -1735,6 +1790,12 @@
         'settings.bgOn': 'Background polling enabled', 'settings.bgOff': 'Background polling disabled',
         'settings.bgNativeOnly': 'Background polling is only available in the Android app', 'settings.bgNeedToken': 'Set an access token first',
         'settings.bgAuthFailed': 'Login expired: 3 consecutive 401s, background polling stopped',
+        'settings.floating': 'Floating shortcut', 'settings.floatingHelp': 'Outside Remote, tap to review requests or start a session, hold to return, or drag to either edge. Allow DSH Remote to display over other apps when prompted.',
+        'settings.testQuestion': 'Question', 'settings.testGoal': 'Goal completed', 'settings.testPeak': 'Peak hours', 'settings.testValley': 'Off-peak hours', 'settings.notifyChannel': 'Channel settings',
+        'settings.systemNotify': 'System notifications', 'settings.notifyAllowed': 'Allowed', 'settings.notifyBlocked': 'Blocked',
+        'settings.notifyRequests': 'Approvals and questions', 'settings.notifyResults': 'Task results', 'settings.notifyPrices': 'Peak and off-peak alerts',
+        'settings.notifyRead': 'Tap a request or result to open its session. Alerts clear when you handle the request or read the latest result.',
+        'settings.notifyPower': 'Battery saver can extend the polling interval and delay alerts.',
         'settings.lanDiscover': 'Find computer', 'settings.testApproval': 'Approval', 'settings.testTurn': 'Turn finished', 'settings.testError': 'Execution failed', 'settings.taskDoneTitle': 'Task result notifications', 'settings.taskDoneDesc': 'Separate turn, goal and failure alerts; tap to open the session',
         'bg.eventTitle': 'dsh-remote: {n} new events', 'bg.eventText': 'Tap to view',
         'presets.title': 'Prompt presets', 'presets.desc': 'Common prompts, insert into the composer in one tap (max 20)',
@@ -1790,75 +1851,75 @@
       }
     }
   </script>
-  <script src="e2ee-config.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="relay-autopair.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="e2ee-transport.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="sha256.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="i18n.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="theme.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="genui.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="chat-files.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script defer src="vendor/katex/katex.min.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script defer src="md.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="vendor/gsap/gsap.min.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="motion.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script type="module" src="morphicons-init.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="plugin-center.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="skills.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="insights.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="teams.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="task-board.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="remote-extensions.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="extensions.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="diagnostics.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="doctor.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="history.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="session-cache.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="announcement-forms.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="cua.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="activity.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-<script src="reasoning-translation.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="turn-results.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="image-cache.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="chat-copy.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="image-preview.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="link-check.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="network.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="operations.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="workflow.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="sponsor-entry.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="relay-devices.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="account-tree.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="relay-settings.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="subagents.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="session-presets.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="permission-presets.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-<script src="approval-records.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-<script src="approval-summary.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="doctor-entry.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="device-hub.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <link rel="stylesheet" href="file-inbox.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <script src="file-inbox.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <link rel="stylesheet" href="session-deck.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <script src="session-deck.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <link rel="stylesheet" href="composer-tools.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="session-search.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="session-management.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="plan-review.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="turn-diff.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <link rel="stylesheet" href="bc-integration.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <script src="lan-discovery.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="cache-upgrade.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="slash-suggestions.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="host-queue.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="host-schedule.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="composer-tools.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="session-search.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="session-management.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="plan-review.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="turn-diff.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <link rel="stylesheet" href="tablet.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
-  <script src="tablet.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
-  <script src="app.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="e2ee-config.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="relay-autopair.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="e2ee-transport.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="sha256.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="i18n.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="theme.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="genui.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="chat-files.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script defer src="vendor/katex/katex.min.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script defer src="md.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="vendor/gsap/gsap.min.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="motion.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script type="module" src="morphicons-init.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="plugin-center.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="skills.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="insights.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="teams.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="task-board.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="remote-extensions.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="extensions.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="diagnostics.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="doctor.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="history.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="session-cache.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="announcement-forms.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="cua.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="activity.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+<script src="reasoning-translation.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="turn-results.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="image-cache.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="chat-copy.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="image-preview.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="link-check.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="network.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="operations.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="workflow.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="sponsor-entry.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="relay-devices.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="account-tree.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="relay-settings.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="subagents.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="session-presets.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="permission-presets.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+<script src="approval-records.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+<script src="approval-summary.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="doctor-entry.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="device-hub.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <link rel="stylesheet" href="file-inbox.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <script src="file-inbox.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <link rel="stylesheet" href="session-deck.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <script src="session-deck.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <link rel="stylesheet" href="composer-tools.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="session-search.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="session-management.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="plan-review.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="turn-diff.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <link rel="stylesheet" href="bc-integration.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <script src="lan-discovery.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="cache-upgrade.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="slash-suggestions.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="host-queue.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="host-schedule.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="composer-tools.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="session-search.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="session-management.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="plan-review.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="turn-diff.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <link rel="stylesheet" href="tablet.css?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9">
+  <script src="tablet.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
+  <script src="app.js?dsr-build=bd8602ecc34415af6e1d6425c67e400714300eb9288d0ac2b284ec0226dd79e9"></script>
 </body>
 </html>

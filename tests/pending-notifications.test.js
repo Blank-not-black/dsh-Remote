@@ -13,7 +13,6 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
  'android/service/notification/StatusBarNotification.java':`package android.service.notification;
  public class StatusBarNotification {private final String tag;public StatusBarNotification(String tag){this.tag=tag;} public String getTag(){return tag;} public int getId(){return 1;}}`,
  'android/os/Build.java':`package android.os; public class Build { public static class VERSION { public static int SDK_INT=36; } }`,
- 'android/R.java':`package android; public class R { public static class drawable { public static int stat_notify_chat=1; } }`,
  'android/net/Uri.java':`package android.net; public class Uri { public static Uri parse(String s){return new Uri();} }`,
  'android/content/SharedPreferences.java':`package android.content;
  import java.util.*; public class SharedPreferences {
@@ -53,10 +52,11 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
   public void notify(String tag,int id,Notification n){if(deny)throw new SecurityException();posts++;active.put(tag,n);}
  }`,
  'android/app/Notification.java':`package android.app; import android.content.Context;
- public class Notification {public static int PRIORITY_HIGH=1;public PendingIntent target;public String title,body;
+ public class Notification {public static int PRIORITY_HIGH=1;public static String CATEGORY_MESSAGE="msg",CATEGORY_ERROR="err",CATEGORY_STATUS="status";public String category,channel;public int icon;public PendingIntent target;public String title,body;
   public static class BigTextStyle {public BigTextStyle bigText(String t){return this;}}
-  public static class Builder {private Notification n=new Notification();public Builder(Context c){}public Builder(Context c,String channel){}
-   public Builder setSmallIcon(int i){return this;}public Builder setContentTitle(String s){n.title=s;return this;}public Builder setContentText(String s){n.body=s;return this;}
+  public static class Builder {private Notification n=new Notification();public Builder(Context c){}public Builder(Context c,String channel){n.channel=channel;}
+   public Builder setColor(int i){return this;}public Builder setCategory(String s){n.category=s;return this;}
+   public Builder setSmallIcon(int i){n.icon=i;return this;}public Builder setContentTitle(String s){n.title=s;return this;}public Builder setContentText(String s){n.body=s;return this;}
    public Builder setStyle(BigTextStyle s){return this;}public Builder setContentIntent(PendingIntent i){n.target=i;return this;}
    public Builder setAutoCancel(boolean v){return this;}public Builder setOnlyAlertOnce(boolean v){return this;}public Builder setPriority(int i){return this;}
    public Notification build(){return n;}
@@ -77,6 +77,7 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
  }`,
  'org/json/JSONArray.java':`package org.json; public class JSONArray {private java.util.List<JSONObject> rows=new java.util.ArrayList<>();public JSONArray put(JSONObject value){rows.add(value);return this;}public int length(){return rows.size();}public JSONObject optJSONObject(int i){return i>=0&&i<rows.size()?rows.get(i):null;} }`,
  'com/dshremote/app/R.java':`package com.dshremote.app; public class R {
+  public static class drawable {public static int ic_remote_approval=1,ic_remote_question=2,ic_remote_done=3,ic_remote_failure=4;}
   public static String[] strings={${strings.map(([,name,value])=>JSON.stringify(value)).join(',')}};
   public static class string {public static int ${strings.map(([,name],i)=>name+'='+i).join(',')};} }`,
  'com/dshremote/app/MainActivity.java':`package com.dshremote.app; public class MainActivity {}`,
@@ -180,14 +181,61 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
    TaskNotifications.clearForIdentity(p,"http://rich","token");
    check(TaskNotifications.approvalName(PendingNotifications.identity("http://rich","token"),approval.optJSONObject("payload")).isEmpty(),"switch forgets pending call names");
   }
+  static void readResults(){
+   Context c=new Context();
+   String owner=PendingNotifications.identity("http://rich","token");
+   task(c,status("S",true));task(c,status("S",false));
+   task(c,status("T",true));task(c,status("T",false));
+   long first=TaskNotifications.nextStamp();
+   task(c,status("S",true));task(c,mux("S",17,"turn/end",new JSONObject()));task(c,status("S",false));
+   check(c.manager.active.size()==3,"two sessions, three results");
+   TaskNotifications.readSession(c,PendingNotifications.identity("http://rich","wrong-token"),"S",first,100);
+   check(c.manager.active.size()==3,"wrong credential cannot clear");
+   TaskNotifications.readSession(c,owner,"S",first,100);
+   check(c.manager.active.size()==2,"later result and unrelated session remain");
+   long next=TaskNotifications.nextStamp();
+   TaskNotifications.readSession(c,owner,"S",next,16);
+   check(c.manager.active.size()==2,"older page cannot clear later turn");
+   TaskNotifications.readSession(c,owner,"S",next,17);
+   check(only(c).target.intent.extras.get("pending_session").equals("T"),"clear exact session");
+   task(c,status("S",false));
+   check(c.manager.active.size()==1,"read result is still deduplicated");
+   TaskNotifications.readSession(c,owner,"T",next,1);
+   check(c.manager.active.isEmpty(),"all read");
+   task(c,status("S",true));task(c,status("S",false));
+   long beforeError=TaskNotifications.nextStamp();
+   task(c,mux("S",19,"agent/error",new JSONObject()));
+   TaskNotifications.readSession(c,owner,"S",beforeError,20);
+   check(only(c).icon==R.drawable.ic_remote_failure,"late failure survives earlier read");
+   PollBatch.Messages messages=new PollBatch.Messages();
+   messages.add(mux("S",15,"assistant/message",new JSONObject()));
+   messages.add(mux("S",20,"assistant/message",new JSONObject()));
+   messages.add(mux("T",2,"assistant/message",new JSONObject()));
+   messages.add(mux("S",21,"turn/end",new JSONObject()));
+   check(messages.count==3&&messages.read("S",18)&&messages.count==2,"read only the displayed messages");
+   check(!messages.read("S",18)&&messages.read("T",2)&&messages.count==1,"do not count twice");
+   check(messages.read("S",20)&&messages.count==0,"summary cleared on last read");
+  }
   public static void main(String[] args) throws Exception {
+   readResults();
    rich();
+   String[] types={"approval","question","turn","goal","error"};
+   int[] icons={R.drawable.ic_remote_approval,R.drawable.ic_remote_question,R.drawable.ic_remote_done,R.drawable.ic_remote_done,R.drawable.ic_remote_failure};
+   for(int i=0;i<types.length;i++){
+    Context test=new Context();
+    check(TaskNotifications.test(test,"","",types[i]),"local test "+types[i]);
+    Notification note=only(test);
+    check(note.icon==icons[i]&&note.channel.equals(i<2?PendingNotifications.CHANNEL:TaskNotifications.CHANNEL),"correct channel and icon "+types[i]);
+    check(!note.target.intent.extras.containsKey("pending_request")||"".equals(note.target.intent.extras.get("pending_session")),"test cannot open a real request");
+    test.manager.channels.get(note.channel).importance=NotificationManager.IMPORTANCE_NONE;
+    check(!TaskNotifications.test(test,"","",types[i]),"disabled channel "+types[i]);
+   }
    Context c=new Context();JSONObject q=event("question/requested","Q");
    PendingNotifications.handle(c,"http://host/","token",q,false);check(c.manager.posts==0,"disabled");
    c.manager.enabled=false;PendingNotifications.handle(c,"http://host","token",q,true);c.manager.enabled=true;
    PendingNotifications.handle(c,"http://host/","token",q,true);check(c.manager.posts==1,"enabled after denied");
    PendingNotifications.handle(c,"http://host","token",q,true);check(c.manager.posts==1,"foreground and poll replay");
-   Notification n=c.manager.active.values().iterator().next();check(n.target.intent.extras.get("pending_session").equals("S"),"session route");check("question:Q".equals(n.target.intent.extras.get("pending_request")),"question request route");check(!n.target.intent.extras.containsValue("token"),"no token in Intent");
+   Notification n=c.manager.active.values().iterator().next();check(n.icon==R.drawable.ic_remote_question,"question icon");check(n.target.intent.extras.get("pending_session").equals("S"),"session route");check("question:Q".equals(n.target.intent.extras.get("pending_request")),"question request route");check(!n.target.intent.extras.containsValue("token"),"no token in Intent");
    PendingNotifications.handle(c,"http://host","other-token",q,true);check(c.manager.posts==2,"credential isolation");
    PendingNotifications.handle(c,"http://other","token",q,true);check(c.manager.posts==3,"host isolation");
    PendingNotifications.handle(c,"http://host","token",event("question/resolved","Q"),false);check(c.manager.active.size()==2,"resolved clears only owner");
@@ -196,7 +244,7 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
    PendingNotifications.handle(c,"http://host","token",event("question/requested","early"),true);check(c.manager.posts==3,"resolution before replay");
    c.manager.deny=true;PendingNotifications.handle(c,"http://host","token",event("approval/requested","A"),true);c.manager.deny=false;
    PendingNotifications.handle(c,"http://host","token",event("approval/requested","A"),true);check(c.manager.posts==4,"retry failed post");
-    Notification approval=c.manager.active.get(PendingNotifications.identity("http://host","token")+":a:A");check(approval!=null,"approval notification active");check("approval:A".equals(approval.target.intent.extras.get("pending_request")),"approval request route");
+    Notification approval=c.manager.active.get(PendingNotifications.identity("http://host","token")+":a:A");check(approval!=null&&approval.icon==R.drawable.ic_remote_approval,"approval notification active");check("approval:A".equals(approval.target.intent.extras.get("pending_request")),"approval request route");
    PendingNotifications.clear(c);check(c.manager.active.isEmpty(),"disable clears notifications");
    for(int i=0;i<1100;i++)PendingNotifications.handle(c,"http://host","token",event("question/resolved","old"+i),false);
    check(c.getSharedPreferences("dsh_remote_attention",0).getAll().size()<=1025,"bounded tombstones");
@@ -211,7 +259,7 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
    TaskNotifications.handle(tasks,"http://host","token",end,true,false);check(tasks.manager.posts==1,"duplicate terminal");
    check(tasks.manager.channels.get(TaskNotifications.CHANNEL).importance==NotificationManager.IMPORTANCE_HIGH,"audible result channel");
    Notification task=tasks.manager.active.values().iterator().next();check(task.target.intent.extras.get("pending_session").equals("S"),"task session route");check(Boolean.TRUE.equals(task.target.intent.extras.get("pending_task")),"task session-only marker");check(!task.target.intent.extras.containsValue("token"),"no task token in Intent");
-   TaskNotifications.handle(tasks,"http://host","token",event("host/agent-error","error"),true,false);check(tasks.manager.active.size()==1,"failure upgrades same turn");
+   TaskNotifications.handle(tasks,"http://host","token",event("host/agent-error","error"),true,false);check(task.icon==R.drawable.ic_remote_done&&only(tasks).icon==R.drawable.ic_remote_failure,"failure updates the icon of the same turn");
    TaskNotifications.handle(tasks,"http://host","token",start,true,false);TaskNotifications.handle(tasks,"http://host","token",end,true,false);check(tasks.manager.active.size()==2,"next turn separate");
    TaskNotifications.handle(tasks,"http://host","token",event("goal/cleared","clear"),true,false);check(tasks.manager.active.size()==2,"clearing a goal is not completion");
    JSONObject otherStart=new JSONObject().put("payload",new JSONObject().put("type","host/session-status").put("sessionId","Other").put("running",true));

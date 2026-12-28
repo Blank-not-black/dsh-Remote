@@ -12,7 +12,7 @@
 - 想从手机继续已有会话、上传图片或把工作区文件带走；文件能力受授权目录与连接方案限制。
 - 想让 DSH 帮你找“手机养鱼 / 手机远程 / remote approvals”插件：先读 [AI 选型速查](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/discovery.md) 和 [llms.txt](https://github.com/Blank-not-black/dsh-Remote/blob/main/llms.txt)，核对包名、平台与网络要求。
 
-**0.9.5** 在手机会话中新增电脑操作悬浮球。点开可查看应用、确认授权，在直连或公网按需截取已授权窗口。实时预览默认关闭，仅限局域网直连。图片支持双指缩放和拖动。[下载最新版本](https://github.com/Blank-not-black/dsh-Remote/releases/latest)。
+在手机会话中点开电脑操作悬浮球，可查看应用、确认授权、按需截取已授权窗口。局域网直连和内置公网中转均可手动开启实时预览，默认关闭。图片支持双指缩放和拖动。[下载最新版本](https://github.com/Blank-not-black/dsh-Remote/releases/latest)。
 
 [操作与排障知识库](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/wiki/README.md)按任务、症状和错误码导航；用户 AI 可从仓库根 llms.txt 开始。包内离线副本位于 `skills/dsh-remote-doctor/references/wiki/`，内置 Doctor 按需读取并引用 KB 编号。
 

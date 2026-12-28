@@ -373,19 +373,13 @@
     const noWorkspaces=$('new-session-empty')
     if(noWorkspaces)noWorkspaces.after(button('浏览主机目录','Browse host folders',()=>{config.browse?.()}))
     const notify=$('settings-page-notify')
-    if(notify){
-      const more=element('details','workflow-technical');more.append(element('summary','',label('后台轮询间隔','Background polling interval')))
-      const interval=$('bg-interval')?.closest('.setting-row')
-      if(interval)more.append(interval)
-      if (!config.desktop && !root.NativeBackground?.getBackgroundConfig) {
-        for(const id of ['opt-bg-poll','opt-task-done','opt-peak-remind','btn-test-notify','notify-check-refresh']){
-          const control=$(id)
-          if (id==='notify-check-refresh') { if(control)control.hidden=true }
-          else control?.closest('.setting-row')?.classList.add('hidden')
-        }
-        more.hidden=true
+    if(notify && !config.desktop && !root.NativeBackground?.getBackgroundConfig){
+      for(const id of ['opt-bg-poll','bg-interval','opt-task-done','opt-peak-remind','btn-test-notify']){
+        $(id)?.closest('.setting-row')?.classList.add('hidden')
       }
-      notify.append(more)
+      $('notify-check-refresh').hidden=true
+      $('notify-check').open=true
+      notify.querySelectorAll('.notify-note').forEach(note=>{note.hidden=true})
     }
   }
   function setupComposer() {
@@ -427,7 +421,9 @@
       servers:{title:['主机与连接','Hosts and connections'],intro:config.desktop?['管理连接地址、访问令牌与公网中转。','Manage host addresses, access tokens and relay connections.']:null,icon:'host',groups:serverGroups},
       'cloud-relay':{title:['云中转','Cloud relay'],icon:'relay',groups:[['main']]},
       model:{title:['模型与提供方','Models and providers'],intro:['配置当前主机的模型提供方与访问凭据。','Configure model providers and credentials on the current host.'],icon:'model',groups:[['main','提供方配置','Provider configuration']]},
-      notify:{title:['通知与后台','Notifications and background'],intro:['选择需要提醒的事项，并管理后台接收方式。','Choose which events to hear about and how to receive them in the background.'],icon:'notify',groups:[['main','消息与提醒','Messages and reminders'],['advanced','后台与排障','Background and diagnostics']]},
+      notify:{title:['通知与后台','Notifications and background'],intro:['选择需要提醒的事项，并管理后台接收方式。','Choose which events to hear about and how to receive them in the background.'],icon:'notify',groups:config.desktop
+        ? [['main','消息与提醒','Messages and reminders'],['advanced','后台与排障','Background and diagnostics']]
+        : [['check','通知自检','Notification check'],['types','提醒类型','Alerts'],['background','后台接收','Background'],['history']]},
       about:{title:['关于与维护','About and maintenance'],intro:['查看版本与公告，获取帮助或管理本地数据。','Find version information, announcements, help and local data controls.'],icon:'about',groups:[['main','版本与项目','Version and project'],['announcements','公告','Announcements'],['support','反馈与支持','Feedback and support'],['data','本地数据','Local data']]},
       theme:{title:['外观','Appearance'],intro:['选择你喜欢的配色。','Choose your preferred color palette.'],icon:'general',groups:[['main','配色','Color palette']]},
       tests:{title:['功能测试','Diagnostics'],intro:['检查当前设备与主机的可用能力。','Check the capabilities of this device and host.'],icon:'host',groups:[['main','功能检查','Capability checks']]},
@@ -506,6 +502,9 @@
             else if (includes(node, '#btn-host-describe,#btn-dsh-start') || node.matches('.workflow-technical,.workflow-button')) group = 'host'
             else group = 'local'
           }
+        }else if(key==='notify' && !config.desktop && cards.has(node.dataset.notifyGroup)){
+          group=node.dataset.notifyGroup
+          if(node.classList.contains('notify-note')){cards.get(group).section.append(node);continue}
         }else if(key==='notify'&&node.matches('.workflow-technical'))group='advanced'
         else if(key==='about'){
           if(node.matches('.workflow-data-settings'))group='data'

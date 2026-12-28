@@ -55,7 +55,7 @@ test('新配对只提供入口，按选中渠道投递，未经用户确认不�
   ctx.offerNotificationCheck()
   assert.equal($('notify-pair-check').hidden, false)
   assert.deepEqual(calls, [])
-  for (const kind of ['approval', 'turn', 'error']) {
+  for (const kind of ['approval', 'question', 'turn', 'goal', 'error', 'peak', 'valley']) {
     $('test-notify-kind').value = kind
     const sending = ctx.sendTestNotification()
     await ctx.sendTestNotification()
@@ -64,7 +64,7 @@ test('新配对只提供入口，按选中渠道投递，未经用户确认不�
     assert.match($('notify-check-message').textContent, /已提交给 Android/)
     assert.doesNotMatch($('notify-check-message').textContent, /已确认/)
   }
-  assert.deepEqual(calls, ['approval', 'turn', 'error'])
+  assert.deepEqual(calls, ['approval', 'question', 'turn', 'goal', 'error', 'peak', 'valley'])
   ctx.window.NativeBackground.testNotification = () => false
   await ctx.sendTestNotification()
   assert.match($('notify-check-message').textContent, /提交失败/)
@@ -76,9 +76,9 @@ test('新配对只提供入口，按选中渠道投递，未经用户确认不�
 })
 test('通知状态区分轮询、手动确认、渠道关闭、登录失效与网页限制', () => {
   const { ctx } = notificationFixture()
-  const cfg = { enabled: true, serviceRunning: false, attentionChannelEnabled: false, powerSave: true }
+  const cfg = { enabled: true, serviceRunning: false, attentionChannelEnabled: false, peakChannelEnabled: false, powerSave: true }
   const status = ctx.notificationStatus(cfg, false, 1735787045000)
-  for (const part of ['审批渠道 关闭', '结果渠道 未知', '后台接收 未运行', '上次成功轮询 暂无记录', '上次确认收到本机测试通知 2025', '省电模式']) assert.ok(status.includes(part), status)
+  for (const part of ['审批渠道 关闭', '结果渠道 未知', '峰谷渠道 关闭', '后台接收 未运行', '上次成功轮询 暂无记录', '上次确认收到本机测试通知 2025', '省电模式']) assert.ok(status.includes(part), status)
   assert.match(ctx.notificationStatus({ ...cfg, loginExpired: true }, true), /login expired/)
   assert.match(ctx.notificationStatus(null, false), /关闭页面/)
   assert.match(ctx.notificationStatus(cfg, false, null, false), /审批提醒已关闭/)

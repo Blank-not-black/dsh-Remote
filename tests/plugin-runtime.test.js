@@ -161,6 +161,36 @@ test('插件运行时：真实挂载 /remote 并执行管理与命令链路', as
     res.writeHead(401); res.end('unauthorized'); return false
   }
   ctx.connection.authenticatedUrl = input => { const url = new URL(input); url.searchParams.set('token', 'fixture-launch'); return url.href }
+  const previewUrl = base + '/remote/api/cua-preview?sessionId=live-session'
+  const previewHeaders = { authorization:'Bearer '+TOKEN, 'x-dsh-remote-client':'cua-relay' }
+  const preview = (suffix='', headers=previewHeaders) => fetch(previewUrl+suffix,{headers})
+  const source = async input => {
+    const res = await fetch(base+'/remote/admin/api/cua-source',{
+      method:'POST', headers:{'x-dsh-remote-client':'cua-source','content-type':'application/json',cookie:'browser-fixture'},
+      body:JSON.stringify(input),
+    })
+    assert.equal(res.status,200)
+    return res.json()
+  }
+  eventHandlers.get('cua/operation-submit')({sessionId:'live-session',method:'click',target:{appName:'Fixture',windowId:'42'}})
+  assert.deepEqual(await source({key:'probe'}),{})
+  for (const headers of [commandHeaders, {...previewHeaders,authorization:''}, {...previewHeaders,'x-real-ip':'127.0.0.1'}])
+    assert.equal((await preview('&live=1',headers)).status,403)
+  for (const suffix of ['&shot=1','&status=1','&sessionId=other','&live=1&shot=1'])
+    assert.equal((await preview(suffix)).status,403)
+  assert.equal((await (await preview()).json()).active,true)
+  assert.deepEqual(await source({key:'probe'}),{})
+  assert.equal((await preview('&live=1')).status,200)
+  const job = await source({key:'probe'})
+  assert.equal(job.sessionId,'live-session')
+  const frame = 'data:image/jpeg;base64,/9j/AA=='
+  await source({...job,frame})
+  const reply = await preview('&live=1')
+  assert.equal(reply.headers.get('cache-control'),'no-store')
+  assert.equal((await reply.json()).frame,frame)
+  await source({...job,stopped:true})
+  assert.equal((await (await preview('&live=1')).json()).active,false)
+
   assert.equal((await fetch(launchEndpoint, { method: 'POST', headers: launchHeaders })).status, 401)
   assert.equal((await settings(settingsHeaders)).status, 401)
   for (const extra of [{ 'x-forwarded-for': '127.0.0.1' }, { origin: 'https://other.invalid' }, { via: 'proxy' }]) {

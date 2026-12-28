@@ -17,9 +17,17 @@ import java.util.Map;
 
 /** Shared by the WebView and poll service: one reminder per host, credential and request. */
 final class PendingNotifications {
-  private static final String CHANNEL = "dsh_remote_attention";
+  static final String CHANNEL = "dsh_remote_attention";
   private static final String PREFS = "dsh_remote_attention";
   static final String ACTION_OPEN = "com.dshremote.app.OPEN_PENDING";
+
+  static void channel(Context context) {
+    NotificationManager manager = context.getSystemService(NotificationManager.class);
+    if (Build.VERSION.SDK_INT >= 26 && manager != null) {
+      manager.createNotificationChannel(new NotificationChannel(CHANNEL,
+          context.getString(R.string.attention_channel), NotificationManager.IMPORTANCE_HIGH));
+    }
+  }
 
   static String identity(String base, String token) {
     try {
@@ -53,34 +61,45 @@ final class PendingNotifications {
       return true;
     }
     if (!enabled || prefs.contains("seen:" + tag)) return false;
-    if (Build.VERSION.SDK_INT >= 24 && !manager.areNotificationsEnabled()) return false;
-    if (Build.VERSION.SDK_INT >= 26) {
-      NotificationChannel channel = new NotificationChannel(CHANNEL, context.getString(R.string.attention_channel), NotificationManager.IMPORTANCE_HIGH);
-      manager.createNotificationChannel(channel);
-      if (manager.getNotificationChannel(CHANNEL).getImportance() == NotificationManager.IMPORTANCE_NONE) return false;
-    }
     Intent open = new Intent(context, MainActivity.class).setAction(ACTION_OPEN)
         .setData(android.net.Uri.parse("dshremote://attention/" + identity(tag, "")))
         .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
         .putExtra("pending_base", base).putExtra("pending_identity", host)
         .putExtra("pending_session", payload.optString("sessionId"))
         .putExtra("pending_request", (approval ? "approval:" : "question:") + id);
-    PendingIntent intent = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-    String title = context.getString(approval ? R.string.attention_approval : R.string.attention_question);
     String file = approval ? TaskNotifications.approvalName(host, payload) : "";
     String body = context.getString(R.string.bg_events_text);
     if (!file.isEmpty()) body = context.getString(R.string.attention_file, file);
     else if (approval && payload.optString("toolName").matches("(?i)read|write|edit|apply_patch|bash|pwsh|powershell|shell|terminal|exec_command|run_command"))
       body = payload.optString("toolName");
+    if (!post(context, manager, tag, approval, body, open, false)) return false;
+    SharedPreferences.Editor edit = prefs.edit();
+    prune(prefs, manager, edit);
+    edit.putLong("seen:" + tag, System.currentTimeMillis()).putBoolean("active:" + tag, true).apply();
+    return true;
+  }
+
+  static boolean test(Context context, String kind) {
+    return post(context, context.getSystemService(NotificationManager.class), "result:test:" + kind,
+        "approval".equals(kind), context.getString(R.string.attention_test), new Intent(context, MainActivity.class), true);
+  }
+
+  private static boolean post(Context context, NotificationManager manager, String tag, boolean approval,
+      String body, Intent open, boolean test) {
+    if (manager == null || !manager.areNotificationsEnabled()) return false;
+    if (Build.VERSION.SDK_INT >= 26) {
+      channel(context);
+      if (manager.getNotificationChannel(CHANNEL).getImportance() == NotificationManager.IMPORTANCE_NONE) return false;
+    }
+    PendingIntent intent = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    String title = context.getString(approval ? R.string.attention_approval : R.string.attention_question);
     Notification.Builder builder = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(context, CHANNEL) : new Notification.Builder(context);
-    Notification notification = builder.setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle(title)
+    Notification notification = builder.setSmallIcon(approval ? R.drawable.ic_remote_approval : R.drawable.ic_remote_question)
+        .setCategory(Notification.CATEGORY_MESSAGE).setColor(approval ? 0xffb45309 : 0xff4156bc).setContentTitle(title)
         .setContentText(body).setStyle(new Notification.BigTextStyle().bigText(body)).setContentIntent(intent)
-        .setAutoCancel(true).setOnlyAlertOnce(true).setPriority(Notification.PRIORITY_HIGH).build();
+        .setAutoCancel(test).setOnlyAlertOnce(true).setPriority(Notification.PRIORITY_HIGH).build();
     try {
       manager.notify(tag, 1, notification);
-      SharedPreferences.Editor edit = prefs.edit();
-      prune(prefs, manager, edit);
-      edit.putLong("seen:" + tag, System.currentTimeMillis()).putBoolean("active:" + tag, true).apply();
       return true;
     } catch (SecurityException ignored) { return false; /* Permission may be revoked after the check. */ }
   }

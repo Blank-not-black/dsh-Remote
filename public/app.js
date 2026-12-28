@@ -757,6 +757,7 @@ async function rpc(method, payload = {}, timeoutMs = 45000, cancellation = null)
 }
 
 async function respond(rpcId, value) {
+  const connection = captureConnection()
   const opts = {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: 'Bearer ' + state.token, 'x-dsh-remote-client': CAP?.isNativePlatform?.() ? 'app' : 'web', ...clientIdHeaders() },
@@ -768,7 +769,14 @@ async function respond(rpcId, value) {
   const res = await fetch(apiUrl('/api/respond'), opts)
   if (res.status === 401) throw new Error('AUTH')
   const receipt = await res.json()
-  return receipt?.accepted === true
+  // Both explicit outcomes retire this request, including a decision made elsewhere.
+  // An HTTP error or an incomplete receipt leaves the outcome unknown.
+  if (!res.ok || typeof receipt?.accepted !== 'boolean') throw new Error(t('fs.networkError'))
+  if (connection.valid()) {
+    if (value?.approvalId) clearPendingNotification({ type: 'approval/resolved', approvalId: value.approvalId })
+    else if (value?.answer) clearPendingNotification({ type: 'question/resolved', questionRpcId: rpcId })
+  }
+  return receipt.accepted
 }
 
 function operationPendingHost(connection) {
@@ -2562,6 +2570,7 @@ function onSessionEvent(sessionId, event, meta = {}) {
   if (['agent/status', 'agent/error', 'turn/start', 'turn/end', 'goal/completed',
        'tool/call', 'tool/result', 'deliverables/presented', 'workspace/changes'].includes(event.type)) {
     forwardTaskEvent(sessionId, event, meta)
+    if (!meta.replay && (event.type === 'goal/completed' || event.type === 'agent/error') && window.NativeBackground?.readSessionNotifications) scheduleSessionSync(sessionId)
   }
   const s = state.byId.get(sessionId)
   observeCompactionEvent(sessionId, event, meta)
@@ -3357,6 +3366,7 @@ function restoreComposerDraft(sessionId) {
 // 打开会话时先把历史请求发出去，与本地缓存恢复并行；缓存命中后直接展示，
 // 网络结果回来后只做一次对账渲染。
 function prefetchSessionHistory(id) {
+  const readBoundary = window.NativeBackground?.notificationReadBoundary?.()
   const network = window.DshNetwork?.profile() || { historyPageSize: 60, readTimeout: 45000 }
   const payload = { sessionId: id, maxMessages: network.historyPageSize }
   const child = state.subagentSessions?.[id] || state.byId.get(id)
@@ -3369,7 +3379,7 @@ function prefetchSessionHistory(id) {
   )
   // 调用方可能先取消或换会话；预取本身不应产生未处理的 rejection。
   promise.catch(() => {})
-  return { promise, controller, network, payload }
+  return { promise, controller, network, payload, readBoundary }
 }
 
 async function openSession(id) {
@@ -3793,7 +3803,13 @@ function getConversationView() {
     errorLabel:()=>t('history.renderFailed'),
     older:()=>loadHistory(false),olderLabel:()=>t('history.earlier'),loadingLabel:()=>t('history.loadingEarlier'),live:partialReasoningHtml,
     retry:()=>loadHistory(true),retryLabel:()=>t('history.retry'),unreadableLabel:()=>I18N.lang==='en'?'No displayable messages on this page. Load earlier records or retry. If DSH reports a migration failure, open the original session in DSH.':'本页历史没有可显示的消息，请加载更早记录或重试。如提示格式迁移失败，请先在 DSH 中打开原会话。',
-    changed:view=>{state.history.renderStart=view.start;state.history.renderEnd=view.end;const latest=$('btn-history-latest');if(latest){latest.classList.toggle('hidden',view.atBottom&&view.unread===0&&!state.history.tailEvicted);latest.textContent=t('history.latest')+(view.unread?' ('+view.unread+')':view.hasPending?' · '+(I18N.lang==='en'?'New content':'有新内容'):'')}updateRail(view.domChanged);window.DshReasoningTranslation?.sync?.()},
+    changed:view=>{
+      state.history.renderStart=view.start;state.history.renderEnd=view.end
+      const latest=$('btn-history-latest')
+      if(latest){latest.classList.toggle('hidden',view.atBottom&&view.unread===0&&!state.history.tailEvicted);latest.textContent=t('history.latest')+(view.unread?' ('+view.unread+')':view.hasPending?' · '+(I18N.lang==='en'?'New content':'有新内容'):'')}
+      updateRail(view.domChanged);window.DshReasoningTranslation?.sync?.()
+      if (state.history.notificationRead) checkNotificationRead(view)
+    },
     scrolled:()=>{updateRail()}
   })
   return conversationView
@@ -3858,6 +3874,7 @@ async function loadHistory(reset = true, prefetched = null) {
   history.loadController=controller
   const valid=()=>connection.valid()&&state.current===id&&state.history===history&&history.loadController===controller
   history.loading=true
+  if (reset) delete history.notificationRead
   history.lastSyncAt=Date.now()
   let v
   // Contain preparation and final DOM failures as well as network errors. Reset
@@ -3884,6 +3901,7 @@ async function loadHistory(reset = true, prefetched = null) {
     if(!reset&&Number.isFinite(history.minSeq))payload.beforeSeq=history.minSeq
     getConversationView().more.disabled=true
     getConversationView().more.textContent=getConversationView().options.loadingLabel()
+    const readBoundary = reset && (prefetched ? prefetched.readBoundary : window.NativeBackground?.notificationReadBoundary?.())
     v=prefetched
       ? await prefetched.promise
       : await window.DshNetwork.readWithDeadline(signal=>rpc('session.history',payload,network.readTimeout,signal),network.readTimeout,controller.signal)
@@ -3921,6 +3939,9 @@ async function loadHistory(reset = true, prefetched = null) {
       $('history-hint').textContent=t('history.count',{n:history.visible.filter(entry=>entry.event?.type==='user/message'||entry.event?.type==='assistant/message').length})
       diagnostic?.end({phase:history.renderError?'failed':'rendered',count:history.visible.length,renderedCount:getConversationView().end-getConversationView().start,renderErrors:getConversationView().renderErrors||0})
       if(!history.renderError)scheduleHistoryCacheSave()
+      if (!history.renderError && readBoundary) {
+        queueNotificationRead(connection, id, history, incoming, readBoundary)
+      }
     } catch(error) { failLoad(error,true) }
   } catch(error) { if(valid())failLoad(error) }
   finally { if(history.loadController===controller){history.loading=false;history.loadController=null} }
@@ -6028,7 +6049,6 @@ async function approveApproval(id, allow) {
   }
   inFlight.delete(id)
   if (!connection.valid()) { restoreCard(); return }
-  if (ok) clearPendingNotification({ type: 'approval/resolved', approvalId: a.approvalId })
   toast(ok ? (allow ? t('pending.allowed') : t('pending.rejected')) : t('pending.stale'), ok ? 'ok' : 'err')
   // The host either accepted the answer or no longer has the request; either way
   // the card is finished.
@@ -6119,7 +6139,6 @@ async function submitQuestion() {
   }
   if (!connection.valid()) return
   if (ok) {
-    clearPendingNotification({ type: 'question/resolved', questionRpcId: q.rpcId })
     toast(t('question.submitted'), 'ok')
     state.questions = state.questions.filter(x => x.rpcId !== q.rpcId)
   } else {
@@ -7201,7 +7220,7 @@ async function maybeWarnVersionMismatch({ probe = false } = {}) {
   if (!mode || seen) return false
   const anotherModal = [...document.querySelectorAll('.modal')]
     .some(modal => modal.id !== 'modal-app-version-warning' && !modal.classList.contains('hidden'))
-  if (anotherModal) return false
+  if (anotherModal || state.featureNotice?.open) return false
   state.warnedGatewayVersions.add(warningKey)
   state.versionWarningKey = warningKey
   state.versionWarningMode = mode
@@ -7304,6 +7323,7 @@ async function loadLocalVersion() {
 const ANNOUNCEMENTS_KEY = 'seenAnnouncementsV1'
 const ANNOUNCEMENT_HISTORY_KEY = 'announcementHistoryV1'
 const ANNOUNCEMENT_VOTES_KEY = 'announcementVotesV1'
+const FEATURE_NOTICES_KEY = 'appFeatureNoticesV1'
 const ANNOUNCEMENTS_POLL_MS = 30 * 1000
 const announcementDeferred = new Set()
 const announcementDeferralKey = item => updateBase() + ':' + item.id
@@ -7353,13 +7373,13 @@ function writeAnnouncementStorage(key, value) {
   } catch {}
   if (!alreadyFailed) globalThis.DshDiagnostics?.record('announcement.storage', {
     phase: 'failed', storageBackend: backend,
-    storageKey: key === ANNOUNCEMENTS_KEY ? 'seen' : key === ANNOUNCEMENT_HISTORY_KEY ? 'history' : 'votes'
+    storageKey: key === ANNOUNCEMENT_HISTORY_KEY ? 'history' : key === ANNOUNCEMENT_VOTES_KEY ? 'votes' : 'seen'
   })
 }
 function resetAnnouncementStorage() {
   announcementDeferred.clear()
   state.announcementDrafts = null
-  for (const key of [ANNOUNCEMENTS_KEY, ANNOUNCEMENT_HISTORY_KEY, ANNOUNCEMENT_VOTES_KEY]) {
+  for (const key of [ANNOUNCEMENTS_KEY, ANNOUNCEMENT_HISTORY_KEY, ANNOUNCEMENT_VOTES_KEY, FEATURE_NOTICES_KEY]) {
     LS.del(key)
     clearAnnouncementFallback(key)
   }
@@ -7461,9 +7481,10 @@ function renderAnnouncementBoard() {
 function renderAnnouncementHistory() {
   const box = $('announcement-history-list')
   if (!box) return
+  const hasFeature = state.featureNotice?.renderHistory()
   const list = readAnnouncementHistory()
   if (!list.length) {
-    box.innerHTML = `<div class="empty">${esc(t('announcement.historyEmpty'))}</div>`
+    box.innerHTML = hasFeature ? '' : `<div class="empty">${esc(t('announcement.historyEmpty'))}</div>`
     return
   }
   box.innerHTML = list.map(item => {
@@ -7771,7 +7792,13 @@ async function fetchAnnouncements() {
       .filter(item => item.force || (!deferOrdinary && !announcementDeferred.has(announcementDeferralKey(item))))
       .sort((a, b) => b.publishedAt - a.publishedAt)
     // 新旧界面均提示未读公告；拉取期间新出现的版本提醒仍优先展示。
+    if (state.featureNotice?.open) { diagnostic?.end({phase:'skipped',count:items.length,reason:'already-open'}); return false }
     if (!items.length || state.announcement || isAppVersionWarningOpen()) { diagnostic?.end({phase:'skipped',count:items.length,reason:state.announcement?'already-open':isAppVersionWarningOpen()?'version-warning':'already-read'}); return false }
+    // A required announcement goes first. Keep ordinary ones unread on the board.
+    if (!items.some(item => item.force) && state.featureNotice?.offer()) {
+      diagnostic?.end({phase:'skipped',count:items.length,reason:'already-open'})
+      return true
+    }
     openAnnouncementModal(items)
     diagnostic?.end({phase:'received',count:items.length,httpStatus:res.status})
     return true
@@ -7780,7 +7807,9 @@ async function fetchAnnouncements() {
 
 function checkAnnouncements() {
   if (announcementCheckPromise) return announcementCheckPromise
-  announcementCheckPromise = fetchAnnouncements().finally(() => { announcementCheckPromise = null })
+  announcementCheckPromise = fetchAnnouncements()
+    .then(shown => shown || state.featureNotice?.offer() || false)
+    .finally(() => { announcementCheckPromise = null })
   return announcementCheckPromise
 }
 
@@ -7805,6 +7834,206 @@ function scheduleStartupNotices(delay = 4000) {
     const shown = await checkAnnouncements()
     if (!shown && state.token && !isAppVersionWarningOpen()) checkUpdate(true)
   }, delay)
+}
+
+/* ---------------- 安装后的本机功能公告 ----------------
+ * Only bundled code can supply a setting. Neither announcements.json nor
+ * update.json (including saved history) can select a native method or action.
+ */
+function installedFeatures() {
+  const features = []
+  const bridge = window.NativeBackground
+  if (bridge?.floatingShortcutEnabled && bridge?.setFloatingShortcut) {
+    features.push({
+      id: 'float',
+      iconPath: 'M9 19H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v3M13 12h7a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1Z',
+      changeEvent: 'dsh-floating-changed',
+      read: () => bridge.floatingShortcutEnabled(),
+      set: enabled => bridge.setFloatingShortcut(enabled)
+    })
+  }
+  return features
+}
+
+function initFeatureNotice(features) {
+  const dialog = $('feature-notice')
+  const native = window.NativeUpdate
+  if (!CAP?.isNativePlatform?.() || globalThis.DshTablet?.embedded ||
+      !dialog?.showModal || !native?.isAppUpdate) return
+  let version, upgraded
+  try {
+    version = native.getInstalledVersion().replace(/\.rc\.(\d+)$/, '-rc.$1')
+    upgraded = native.isAppUpdate() === true
+  } catch { return }
+  // An installed release drives the dialog. Development builds must not consume
+  // a future release's notice or its new settings.
+  if (!/^\d+\.\d+\.\d+(?:-rc\.[1-9]\d*)?$/.test(version)) return
+  let latest = '', introduced = {}
+  const releases = new Map()
+  try {
+    const saved = JSON.parse(readAnnouncementStorage(FEATURE_NOTICES_KEY, '{}'))
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+      if (Array.isArray(saved.releases)) {
+        if (isComparableVersion(saved.latest)) latest = saved.latest
+        if (saved.introduced && typeof saved.introduced === 'object') introduced = saved.introduced
+        for (const entry of saved.releases) {
+          if (isComparableVersion(entry?.version) && typeof entry.notes === 'string') releases.set(entry.version, entry.notes)
+        }
+      } else {
+        // Earlier builds only stored { featureId: firstShownVersion }.
+        introduced = saved
+        for (const release of Object.values(introduced)) {
+          if (typeof release === 'string' && isComparableVersion(release)) releases.set(release, '')
+        }
+      }
+    }
+  } catch {}
+  for (const release of releases.keys()) {
+    if (!latest || cmpVersion(release, latest) > 0) latest = release
+  }
+  const fresh = features.filter(feature => !Object.prototype.hasOwnProperty.call(introduced, feature.id))
+  function remember(shown) {
+    latest = version
+    for (const feature of fresh) introduced[feature.id] = shown ? version : ''
+    writeAnnouncementStorage(FEATURE_NOTICES_KEY, JSON.stringify({
+      latest, introduced, releases: [...releases].map(([version, notes]) => ({ version, notes }))
+    }))
+  }
+  if (!upgraded) {
+    if (!latest || cmpVersion(version, latest) > 0) remember(false)
+    return
+  }
+
+  function read(feature) {
+    try {
+      const value = feature.read()
+      if (typeof value === 'boolean') return value
+    } catch {}
+    return null
+  }
+  const rows = new Map()
+  const label = (feature, key) => t('feature.' + feature.id + '.' + key)
+  function refresh(row) {
+    clearTimeout(row.timer)
+    const { feature, input, status } = row
+    const value = read(feature)
+    input.disabled = value === null
+    input.checked = value === true
+    if (value === row.requested) row.requested = null
+    status.textContent = value === null ? t('feature.unavailable')
+      : row.requested === true ? label(feature, 'denied')
+      : row.requested === false ? t('feature.failed') : ''
+  }
+  function makeRow(feature) {
+    const element = $('feature-setting').content.firstElementChild.cloneNode(true)
+    const input = element.querySelector('input'), status = element.querySelector('.feature-status')
+    const name = element.querySelector('.setting-name')
+    const prefix = 'feature-' + feature.id
+    if (feature.iconPath) element.querySelector('svg path').setAttribute('d', feature.iconPath)
+    name.id = prefix + '-name'
+    name.textContent = label(feature, 'title')
+    status.id = prefix + '-status'
+    input.id = prefix + '-switch'
+    name.htmlFor = input.id
+    input.setAttribute('aria-labelledby', name.id)
+    input.setAttribute('aria-describedby', prefix + '-description ' + status.id)
+    const row = { feature, input, status, requested: null }
+    rows.set(feature, row)
+    refresh(row)
+    input.addEventListener('change', () => {
+      if (!dialog.open || input.disabled) return
+      row.requested = input.checked
+      // A permission activity may open. Keep the old position until the
+      // native setting reports its actual state, independently for each row.
+      input.checked = !row.requested
+      input.disabled = true
+      status.textContent = t('feature.pending')
+      try {
+        if (feature.changeEvent) row.timer = setTimeout(() => refresh(row), 4000)
+        feature.set(row.requested)
+        if (!feature.changeEvent) refresh(row)
+      } catch {
+        refresh(row)
+        status.textContent = t('feature.failed')
+      }
+    })
+    return element
+  }
+  function show(items, release, notes) {
+    for (const row of rows.values()) clearTimeout(row.timer)
+    rows.clear()
+    $('feature-version').textContent = 'v' + release
+    const paragraphs = items.map(feature => {
+      const paragraph = document.createElement('p')
+      paragraph.id = 'feature-' + feature.id + '-description'
+      paragraph.textContent = label(feature, 'body')
+      return paragraph
+    })
+    if (notes || !paragraphs.length) {
+      const intro = document.createElement('p')
+      intro.textContent = notes || t('feature.updated')
+      paragraphs.unshift(intro)
+    }
+    $('feature-summary').replaceChildren(...paragraphs)
+    $('feature-list').replaceChildren(...items.map(makeRow))
+    dialog.showModal()
+    $('feature-summary').scrollTop = 0
+    dialog.querySelector('.workflow-sheet-body').scrollTop = 0
+  }
+  function offer() {
+    if (dialog.open) return true
+    if ((latest && cmpVersion(version, latest) <= 0) || document.hidden || doctorSessionHandoff || pendingNavigationBusy ||
+        $('view-home').classList.contains('hidden') || state.history?.fromNotification || state.announcement || isAppVersionWarningOpen() ||
+        $('first-pair')?.hidden === false || Date.now() < state.pairNoticeUntil ||
+        globalThis.DshDeviceHub?.planning?.() || groupDrawerOpen() ||
+        document.querySelector('.modal:not(.hidden), dialog[open], .doctor-overlay:not(.hidden), input:focus, textarea:focus')) return false
+    let notes = ''
+    try { notes = native.getInstalledUpdateNotes?.()?.trim() || '' } catch {}
+    show(fresh, version, notes)
+    releases.set(version, notes)
+    // Bound stored text without forgetting which settings were introduced.
+    while (releases.size > 20) releases.delete(releases.keys().next().value)
+    remember(true)
+    return true
+  }
+  function renderHistory() {
+    const buttons = [...releases].sort(([a], [b]) => cmpVersion(b, a)).map(([release, notes]) => {
+      const items = features.filter(feature => introduced[feature.id] === release)
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'workflow-button'
+      button.setAttribute('aria-haspopup', 'dialog')
+      const names = items.map(item => label(item, 'title')).join(I18N.lang === 'en' ? ', ' : '、')
+      button.textContent = t('feature.title') + ' v' + release + (names ? ' · ' + names : '')
+      button.addEventListener('click', () => {
+        closeAnnouncementHistory()
+        show(items, release, notes)
+      })
+      return button
+    })
+    $('feature-history').replaceChildren(...buttons)
+    return buttons.length > 0
+  }
+  $('feature-dismiss').addEventListener('click', () => dialog.close())
+  dialog.addEventListener('close', () => {
+    if (dialog.open) return
+    for (const row of rows.values()) clearTimeout(row.timer)
+    rows.clear()
+  })
+  const refreshRows = () => { if (dialog.open) rows.forEach(refresh) }
+  for (const feature of features) {
+    if (!feature.changeEvent) continue
+    window.addEventListener(feature.changeEvent, () => {
+      if (dialog.open && rows.has(feature)) refresh(rows.get(feature))
+    })
+  }
+  window.addEventListener('dshremote:resume', refreshRows)
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshRows() })
+  return {
+    get open() { return dialog.open },
+    close() { if (dialog.open) dialog.close() },
+    offer, renderHistory
+  }
 }
 
 /* ---------------- 更新内容弹窗 ---------------- */
@@ -7855,7 +8084,7 @@ function scrollNotes(dir) {
   if (box) box.scrollBy({ left: dir * box.clientWidth, behavior: 'smooth' })
 }
 function openNotesModal(info) {
-  if (!info?.version) return
+  if (!info?.version || state.featureNotice?.open) return
   const history = Array.isArray(info.history) ? info.history.filter(h => h && typeof h.version === 'string' && typeof h.notes === 'string' && !String(h.version).includes('-rc')) : []
   const latestStable = history[0]?.version || info.version
   if (history.length) {
@@ -8155,6 +8384,42 @@ const pairedGuard = CAP?.isNativePlatform?.() ? window.DshNetwork?.guardPairedRe
     if (!s.pairing || serverToken(s) !== token) return false
     try { return new URL(s.url).origin === origin } catch { return false }
   })) : null
+// A read applies only to results already posted when this fresh tail request began.
+// Cache restoration, pagination, background refresh and failed renders never acknowledge a result.
+function queueNotificationRead(connection, id, history, incoming, before) {
+  if (!Number.isSafeInteger(before) || !window.NativeBackground?.readSessionNotifications) return
+  let messageSeq = 0, latest = 0, result = false
+  for (const { event } of incoming) {
+    if (!Number.isSafeInteger(event?.seq) || event.seq <= 0) continue
+    latest = Math.max(latest, event.seq)
+    if (event.type === 'assistant/message') messageSeq = Math.max(messageSeq, event.seq)
+    if (['turn/end', 'goal/completed', 'agent/error'].includes(event.type) ||
+        (event.type === 'agent/status' && event.data?.running === false)) result = true
+  }
+  if (messageSeq && (state.byId.get(id)?.running === false || state.runtimeErrors?.has(id))) result = true
+  if (!messageSeq && !result) return
+  history.notificationRead = { connection, id, before, messageSeq, resultSeq: result ? latest : 0 }
+  checkNotificationRead(getConversationView())
+}
+
+function checkNotificationRead(view) {
+  const history = state.history, read = history.notificationRead
+  if (!read || read.scheduled || document.hidden || !view.atBottom || view.paused) return
+  read.scheduled = true
+  requestAnimationFrame(() => {
+    read.scheduled = false
+    if (state.history !== history || history.notificationRead !== read || state.current !== read.id || !read.connection.valid()) return
+    if (document.hidden || history.cached || history.loading || history.renderError || history.tailEvicted ||
+        view.paused || view.renderErrors || view.hasPending || !view.atBottom || view.end < view.entries.length ||
+        !view.box.clientHeight || !view.nodes.size || groupDrawerOpen() ||
+        document.querySelector('dialog[open],.modal:not(.hidden)')) return
+    delete history.notificationRead
+    try {
+      window.NativeBackground.readSessionNotifications(bgBase(), state.token, read.id, read.before, read.resultSeq, read.messageSeq)
+    } catch {}
+  })
+}
+
 const pendingNotificationSeen = new Set()
 function notifyPendingRequest(full, title, body) {
   if (globalThis.DshTablet?.embedded) return
@@ -8170,8 +8435,8 @@ function notifyPendingRequest(full, title, body) {
   notify(title, body)
 }
 function clearPendingNotification(payload) {
-  if (globalThis.DshTablet?.embedded) return
-  window.NativeBackground?.handlePendingEvent?.(bgBase(), state.token || '', JSON.stringify({ payload }), false)
+  // A decision in the secondary tablet pane also resolves the primary notification.
+  try { window.NativeBackground?.handlePendingEvent?.(bgBase(), state.token || '', JSON.stringify({ payload }), false) } catch {}
 }
 
 // Resuming Android can replace the first history read with a recovery read.
@@ -8271,6 +8536,7 @@ async function openPendingNavigation() {
       // An ordinary startup notice must not cover a tapped notification.
       // Retain unread status. The flag belongs to this open history only.
       if (state.history) state.history.fromNotification = true
+      state.featureNotice?.close()
       if (state.announcement && !state.announcementSubmitting && !state.announcementItems.some(item => item.force)) {
         closeAnnouncement(false)
       }
@@ -8357,6 +8623,58 @@ function notify(title, body) {
   } catch {}
 }
 
+function syncFloatingAppearance() {
+  if (!window.NativeBackground?.setFloatingAppearance || globalThis.DshTablet?.embedded) return
+  const root = document.documentElement
+  const palette = root.dataset.theme === 'fish' ? 'fish' : getComputedStyle(root).colorScheme === 'dark' ? 'dark' : 'light'
+  window.NativeBackground.setFloatingAppearance(palette, I18N.lang === 'en')
+}
+
+function syncFloatingShortcut() {
+  const bridge = window.NativeBackground
+  const input = $('opt-floating')
+  if (!input || !bridge?.floatingShortcutEnabled || !bridge?.setFloatingShortcut || globalThis.DshTablet?.embedded) return
+  try {
+    input.checked = bridge.floatingShortcutEnabled() === true
+    $('floating-shortcut').classList.remove('hidden')
+    $('floating-help')?.classList.remove('hidden')
+  } catch { $('floating-shortcut').classList.add('hidden') }
+}
+
+function openFloatingShortcut() {
+  if (globalThis.DshTablet?.embedded || !pendingNavigationReady || document.hidden) return
+  const action = window.NativeBackground?.takeFloatingShortcut?.()
+  if (action !== 'pending' && action !== 'new') return
+  if (!state.token) {
+    showView('view-settings')
+    showSettingsPage('servers')
+    return
+  }
+  if (groupDrawerOpen()) closeGroupDrawer({ restoreFocus: false })
+  if (action === 'pending') {
+    if (window.DshWorkflow?.isMounted()) void window.DshWorkflow.showOperations()
+    else showView('view-activity')
+  } else {
+    window.DshWorkflow?.close()
+    void newSession()
+  }
+}
+
+function bindFloatingShortcut() {
+  if (globalThis.DshTablet?.embedded) return
+  syncFloatingAppearance()
+  window.addEventListener('dsh-theme-change', syncFloatingAppearance)
+  syncFloatingShortcut()
+  $('opt-floating').addEventListener('change', event => {
+    const requested = event.target.checked
+    syncFloatingShortcut()
+    window.NativeBackground?.setFloatingShortcut?.(requested)
+  })
+  window.addEventListener('dsh-floating-changed', syncFloatingShortcut)
+  window.addEventListener('dshremote:resume', () => { syncFloatingShortcut(); openFloatingShortcut() })
+  document.addEventListener('visibilitychange', openFloatingShortcut)
+}
+
 function offerNotificationCheck() {
   const panel = $('notify-pair-check')
   if (panel && window.NativeBackground?.testNotification) panel.hidden = false
@@ -8434,6 +8752,7 @@ function notificationStatus(cfg, english, lastTest, approvalsOn) {
   return [
     label('系统通知 ', 'System ') + flag(cfg.notificationsEnabled),
     label('审批渠道 ', 'Approvals ') + flag(cfg.attentionChannelEnabled) + ' · ' + label('结果渠道 ', 'Results ') + flag(cfg.taskChannelEnabled),
+    typeof cfg.peakChannelEnabled === 'boolean' ? label('峰谷渠道 ', 'Peak alerts ') + flag(cfg.peakChannelEnabled) : '',
     label('后台接收 ', 'Background ') + receiver,
     label('上次成功轮询 ', 'Last successful poll ') + stamp(cfg.lastSuccessAt),
     label('上次确认收到本机测试通知 ', 'Last local test confirmed ') + stamp(lastTest),
@@ -8445,12 +8764,15 @@ function notificationStatus(cfg, english, lastTest, approvalsOn) {
 function applyBgConfigFromNative() {
   const b = bgBridge()
   const check = $('notify-check-status')
+  const permission = $('notify-permission')
   if (!b?.getBackgroundConfig) {
     if (check) check.textContent = notificationStatus(null, I18N.lang === 'en')
     return
   }
   try {
     const cfg = JSON.parse(b.getBackgroundConfig() || '{}')
+    if (permission) permission.textContent = cfg.notificationsEnabled === true ? t('settings.notifyAllowed')
+      : cfg.notificationsEnabled === false ? t('settings.notifyBlocked') : ''
     if (check) {
       const lastTest = typeof LS !== 'undefined' && LS.get('notificationTestSeenAt', '')
       check.textContent = notificationStatus(cfg, I18N.lang === 'en', lastTest, $('opt-notify')?.checked)
@@ -10227,6 +10549,7 @@ function bindUi() {
   renderThemeBtn()
   $('btn-lang').addEventListener('click', () => {
     I18N.setLang(I18N.lang === 'zh' ? 'en' : 'zh')
+    syncFloatingAppearance()
     renderLangBtn()
     renderThemeBtn()
     renderUpdateExpandBtn()
@@ -10777,6 +11100,15 @@ function bindUi() {
     window.NativeBackground?.setPendingNotificationsEnabled?.(e.target.checked)
     applyBgConfigFromNative()
   })
+  bindFloatingShortcut()
+  if (window.NativeBackground?.openNotificationChannel) {
+    $('btn-notify-channel').classList.remove('hidden')
+    $('btn-notify-channel').addEventListener('click', () => window.NativeBackground.openNotificationChannel($('test-notify-kind').value))
+  } else {
+    for (const option of Array.from($('test-notify-kind').options)) {
+      if (!['approval', 'turn', 'error'].includes(option.value)) option.remove()
+    }
+  }
   $('btn-test-notify').addEventListener('click', sendTestNotification)
   $('notify-pair-open').addEventListener('click', () => {
     $('notify-pair-check').hidden = true
@@ -10785,8 +11117,10 @@ function bindUi() {
   })
   $('notify-pair-later').addEventListener('click', () => { $('notify-pair-check').hidden = true })
   $('notify-check-refresh').addEventListener('click', applyBgConfigFromNative)
+  $('notify-check').addEventListener('toggle', () => { if ($('notify-check').open) applyBgConfigFromNative() })
   $('test-notify-kind').addEventListener('change', () => notificationFeedback(''))
   $('notify-check-seen').addEventListener('click', () => {
+    window.NativeBackground?.dismissTestNotification?.($('test-notify-kind').value)
     LS.set('notificationTestSeenAt', String(Date.now()))
     notificationFeedback(I18N.lang === 'en' ? 'Local test receipt confirmed.' : '已确认收到本地测试通知。')
     applyBgConfigFromNative()
@@ -10944,12 +11278,14 @@ async function boot() {
   }
   // 网关从中央 HTTPS 公告源读取并在不可达时回退内置文件。前台每 30 秒检查，
   // 回到前台或网络恢复时立即补查；公告优先，避免启动时两个弹窗重叠。
+  state.featureNotice = initFeatureNotice(installedFeatures())
   startAnnouncementPolling()
   scheduleStartupNotices()
   renderPending()
   initTurnDiffSetting()
   pendingNavigationReady = true
   void openPendingNavigation()
+  openFloatingShortcut()
   if (!pendingNavigationBusy && !doctorSessionHandoff && !state.current) void globalThis.DshTablet?.ready?.()
   window.dispatchEvent(new Event('dsh-relay-activation'))
 }
@@ -11204,6 +11540,7 @@ async function clearWorkflowData(kind) {
     resetRealtimeConnection(); renderServers(); showView('view-settings'); showSettingsPage('servers')
     return
   }
+  window.NativeBackground?.setFloatingShortcut?.(false)
   await cancelPeakReminders()
   cancelHistoryLoad()
   clearTimeout(scheduleHistoryCacheSave._t)

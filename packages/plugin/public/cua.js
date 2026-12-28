@@ -52,7 +52,7 @@
     return result && { ...result, ended }
   }
 
-  // Merely an early UI filter. The gateway checks both socket endpoints on each request.
+  // Used for the connection label only. The gateway decides preview access.
   function localCandidate(url) {
     try {
       const host = new URL(url).hostname
@@ -172,7 +172,7 @@
       app.textContent = name ? text('应用 · ','App · ') + name : ''
       find('p').textContent = info.description || text('查看本轮应用窗口','View this turn’s application window')
       find('header small').textContent = (running ? text('进行中','Running') : text('本轮已结束','Turn ended')) +
-        ' · ' + (streaming ? text('局域网实时预览','Live on LAN') : text('截图模式','Snapshots'))
+        ' · ' + (streaming ? (local ? text('局域网实时预览','Live on LAN') : text('中转实时预览','Live via relay')) : text('截图模式','Snapshots'))
       answer.hidden = !pending
       answer.textContent = text('查看授权请求','Review permission')
       stop.hidden = !running
@@ -202,12 +202,15 @@
       update()
     }
     async function poll(token) {
-      if (!valid(token) || !local || !host.direct() || info.ended || !host.running()) return
+      if (!valid(token) || info.ended || !host.running()) return
+      if (local !== host.direct()) return collapse()
       try {
         request = new AbortController()
+        const started = Date.now()
         const value = await host.preview(session, streaming, request.signal)
         if (!valid(token)) return
-        if (!host.direct() || !value?.available || value.busy || (streaming && !value.active)) throw Error()
+        if (local !== host.direct()) return collapse()
+        if (!value?.available || value.busy || (streaming && !value.active)) throw Error()
         live.hidden = !value.active || !host.running() || info.ended
         capture.hidden = streaming || !(value.app || info.app || info.windowSeen)
         if (value.app) {
@@ -215,7 +218,9 @@
           app.hidden = false
           app.textContent = text('应用 · ','App · ') + value.app
         }
-        if (!streaming && !live.hidden && !shown && !shot.disabled) note.textContent = text('直连 · 点按截取当前应用窗口','LAN · Tap to capture the current window')
+        if (!streaming && !live.hidden && !shown && !shot.disabled) note.textContent = local
+          ? text('直连 · 点按截取当前应用窗口','LAN · Tap to capture the current window')
+          : text('仅预览已授权窗口，会使用中转流量','Live preview uses relay data and shows only the authorized window')
         if (streaming && ['failed','error'].includes(value.phase)) throw Error()
         if (streaming && value.frame && /^data:image\/jpeg;base64,\/9j\//.test(value.frame) && value.frame.length < 450000) {
           display(value.frame, value.app)
@@ -225,8 +230,11 @@
           clearImage()
           note.textContent = text('画面已暂停','Preview paused')
         }
-        if (value.frame) lastFrame = Date.now()
-        timer = setTimeout(() => poll(token), streaming ? 350 : 2000)
+        if (streaming && value.frame) lastFrame = Date.now()
+        // Count relay round-trip time toward the poll interval so slow reads
+        // don't add another full interval before renewing the short lease.
+        const delay = local ? 350 : Math.max(0, 350 - (Date.now() - started))
+        timer = setTimeout(() => poll(token), streaming ? delay : 2000)
       } catch {
         if (!valid(token)) return
         if (streaming) { halt(); update() }
@@ -241,8 +249,7 @@
       halt()
       live.hidden = true
       local = host.direct()
-      note.textContent = local ? text('仅直连时可开启实时预览','Live preview requires a direct connection') :
-        text('公网仅按需传输截图','Public connections transfer snapshots on demand')
+      note.textContent = text('实时预览默认关闭','Live preview is off by default')
       if (info.ended && (info.app || info.windowSeen)) note.textContent = text('本轮结束后 10 分钟内可截取原窗口','Capture the same window for 10 minutes after the turn')
       card.showModal()
       update()
@@ -297,7 +304,8 @@
       }
     }
     live.onclick = () => {
-      if (!valid(epoch) || !host.direct() || live.hidden || info.ended || !host.running()) return
+      if (!valid(epoch) || live.hidden || info.ended || !host.running()) return
+      if (local !== host.direct()) return collapse()
       const start = !streaming
       halt()
       streaming = start

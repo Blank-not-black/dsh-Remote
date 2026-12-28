@@ -1471,9 +1471,12 @@ async function serveStatic(req, res, ctx) {
   }
   if (pathname === MOUNT + '/api/cua-preview') {
     res.setHeader('cache-control', 'no-store')
+    const client = req.headers['x-dsh-remote-client']
     if (!remoteCommandAuthorized(req) || req.method !== 'GET' || !directSettingsOwner(req)
-        || req.headers['x-dsh-remote-client'] !== 'cua-direct') return sendJson(res, 403, {})
+        || !['cua-direct', 'cua-relay'].includes(client)) return sendJson(res, 403, {})
     const params = new URL(req.url, 'http://x').searchParams
+    if (client === 'cua-relay' && (!params.get('sessionId') || params.get('sessionId').length > 256 ||
+        (params.size !== 1 && !(params.size === 2 && params.get('live') === '1')))) return sendJson(res, 403, {})
     if (params.get('status') === '1') return sendJson(res, 200, await previews.get(ctx).capability())
     if (params.get('shot') === '1') {
       const result = await previews.get(ctx).snapshot(params.get('sessionId'), res)

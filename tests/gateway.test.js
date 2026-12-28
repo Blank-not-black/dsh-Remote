@@ -754,7 +754,7 @@ test('CUA gateway rejects proxy and missing credentials before forwarding, strip
   for (const header of ['x-forwarded-for', 'via', 'x-forwarded-proto']) {
     const denied = await fetch(url,{headers:{...headers,[header]:'127.0.0.1',origin:'https://localhost'}})
     assert.equal(denied.status,403)
-    assert.equal((await denied.json()).error,'direct-only')
+    assert.equal((await denied.json()).error,'preview-not-allowed')
   }
 })
 

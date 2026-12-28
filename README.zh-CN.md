@@ -26,7 +26,7 @@ DSH 负责运行智能体，Remote 负责把会话和操作入口带到手机。
 
 需要操作说明或把问题交给自己的 AI？从[操作与排障知识库](docs/wiki/README.md)开始；[AI 阅读索引](llms.txt)按症状、错误码和验证依据导航，插件包附带离线副本。
 
-**0.9.5** 在手机会话中新增电脑操作悬浮球。点开可查看应用、确认授权，在直连或公网按需截取已授权窗口。实时预览默认关闭，仅限局域网直连。图片支持双指缩放和拖动。[下载最新版本](https://github.com/Blank-not-black/dsh-Remote/releases/latest)。
+在手机会话中点开电脑操作悬浮球，可查看应用、确认授权、按需截取已授权窗口。局域网直连和内置公网中转均可手动开启实时预览，默认关闭。图片支持双指缩放和拖动。[下载最新版本](https://github.com/Blank-not-black/dsh-Remote/releases/latest)。
 
 ## 让 DSH 帮你找、装、连
 

@@ -107,6 +107,31 @@ final class PollBatch {
     return event != null && "assistant/message".equals(event.optString("type", ""));
   }
 
+  /** The summary covers just the latest delivered poll batch. Keep no message bodies. */
+  static final class Messages {
+    private final java.util.Map<String, java.util.List<Integer>> sessions = new java.util.HashMap<>();
+    int count;
+
+    void add(JSONObject full) {
+      if (!isAssistantMessage(full)) return;
+      JSONObject payload = full.optJSONObject("payload");
+      JSONObject event = payload.optJSONObject("event");
+      if (event == null) event = payload;
+      String sid = payload.optString("sessionId", event.optString("sessionId"));
+      sessions.computeIfAbsent(sid, ignored -> new java.util.ArrayList<>()).add(event.optInt("seq", 0));
+      count++;
+    }
+
+    boolean read(String sid, int throughSeq) {
+      java.util.List<Integer> entries = sessions.get(sid);
+      if (entries == null || throughSeq <= 0) return false;
+      int old = entries.size();
+      entries.removeIf(seq -> seq <= throughSeq);
+      count -= old - entries.size();
+      return old != entries.size();
+    }
+  }
+
   /**
    * Credentials/host switch detection. Base URLs are compared without trailing
    * slashes to match {@link PendingNotifications#identity(String, String)}.

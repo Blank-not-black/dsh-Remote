@@ -24,7 +24,7 @@ test('background message summary is discarded with the receiver and after a host
   assert.match(service,/private void clearEventNotification\(\)\s*\{[\s\S]{0,340}?cancel\(EVENT_NOTIFICATION_ID\)[\s\S]{0,220}?remove\(KEY_SUMMARY_IDENTITY\)/,'clearing cancels the fixed notification and drops its owner')
   assert.match(service,/public void onDestroy\(\)[\s\S]{0,700}?clearEventNotification\(\);/,'stopping the receiver clears its summary')
   assert.match(service,/String summaryOwner = prefs\.getString\(KEY_SUMMARY_IDENTITY, ""\);[\s\S]{0,220}?clearEventNotification\(\)/,'a previous identity summary is cleared before polling the new host')
-  assert.match(service,/showEventNotification\(newCount, summaryIdentity\)/,'new messages still post the aggregate summary')
+  assert.match(service,/showEventNotification\(messages, summaryIdentity\)/,'new messages still post the aggregate summary')
 })
 
 test('overlapping Android foreground events request exactly one recovery and preserve poll cursors', () => {

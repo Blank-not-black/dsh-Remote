@@ -84,6 +84,9 @@ public class RemotePollService extends Service {
   }
 
   private final Object summaryLock = new Object();
+  private static volatile RemotePollService receiver;
+  private PollBatch.Messages summary;
+  private long summaryStamp;
   private HandlerThread thread;
   private Handler handler;
   private ExecutorService pollExecutor;
@@ -98,6 +101,8 @@ public class RemotePollService extends Service {
   public void onCreate() {
     super.onCreate();
     createChannel();
+    clearEventNotification();
+    receiver = this;
     thread = new HandlerThread("RemotePollService");
     thread.start();
     handler = new Handler(thread.getLooper());
@@ -137,6 +142,7 @@ public class RemotePollService extends Service {
   @Override
   public void onDestroy() {
     stopped = true;
+    receiver = null;
     running = false;
     startingAt = 0;
     SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -214,7 +220,9 @@ public class RemotePollService extends Service {
     Notification.Builder builder = Build.VERSION.SDK_INT >= 26
         ? new Notification.Builder(this, CHANNEL_ID)
         : new Notification.Builder(this);
-    builder.setSmallIcon(android.R.drawable.stat_notify_chat)
+    builder.setSmallIcon(ongoing ? R.drawable.ic_remote_status : R.drawable.ic_remote_message)
+        .setCategory(ongoing ? Notification.CATEGORY_SERVICE : Notification.CATEGORY_MESSAGE)
+        .setOnlyAlertOnce(true).setShowWhen(!ongoing)
         .setContentTitle(title)
         .setContentText(text)
         .setContentIntent(pi)
@@ -222,17 +230,29 @@ public class RemotePollService extends Service {
     return builder.build();
   }
 
-  private void showEventNotification(int count, String identity) {
+  static void readMessages(String identity, String sid, long before, int throughSeq) {
+    RemotePollService service = receiver;
+    if (service == null) return;
+    synchronized (service.summaryLock) {
+      if (service.stopped || service.summary == null || service.summaryStamp >= before) return;
+      if (!identity.equals(service.getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_SUMMARY_IDENTITY, ""))) return;
+      if (!service.summary.read(sid, throughSeq)) return;
+      if (service.summary.count == 0) service.clearEventNotification();
+      else service.showEventNotification(service.summary, identity);
+    }
+  }
+
+  private void showEventNotification(PollBatch.Messages messages, String identity) {
     synchronized (summaryLock) {
       if (stopped) return;
+      if (messages != summary) summaryStamp = TaskNotifications.nextStamp();
+      summary = messages;
       Notification notification = buildNotification(
-          getString(R.string.bg_events_title, count),
+          getString(R.string.bg_events_title, messages.count),
           getString(R.string.bg_events_text),
-          true);
+          false);
       NotificationManager nm = getSystemService(NotificationManager.class);
       if (nm != null) {
-        // Remember which host/credential owns this aggregate notification so a
-        // switch can drop it instead of leaving an unremovable stale summary.
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_SUMMARY_IDENTITY, identity).apply();
         nm.notify(EVENT_NOTIFICATION_ID, notification);
       }
@@ -242,6 +262,7 @@ public class RemotePollService extends Service {
   /** The aggregate "new messages" notification belongs to a live poll identity. */
   private void clearEventNotification() {
     synchronized (summaryLock) {
+      summary = null;
       NotificationManager nm = getSystemService(NotificationManager.class);
       if (nm != null) nm.cancel(EVENT_NOTIFICATION_ID);
       getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(KEY_SUMMARY_IDENTITY).apply();
@@ -394,7 +415,7 @@ public class RemotePollService extends Service {
         // so a resolution in this round is applied before any reminder is posted.
         JSONArray batch = PollBatch.merge(
             obj.optJSONArray("baseline"), events, obj.optJSONArray("pending"), effectiveSince);
-        int newCount = 0;
+        PollBatch.Messages messages = new PollBatch.Messages();
         if (events != null) {
           for (int i = 0; i < events.length(); i++) {
             JSONObject ev = events.optJSONObject(i);
@@ -402,12 +423,12 @@ public class RemotePollService extends Service {
             JSONObject full = ev.optJSONObject("event");
             if (full == null) continue;
             TaskNotifications.handle(this, base, token, full, prefs.getBoolean(KEY_NOTIFY_TASK_DONE, true), seed);
-            if (PollBatch.isAssistantMessage(full)) newCount++;
+            messages.add(full);
           }
         }
         PendingNotifications.handleBatch(this, base, token, batch, prefs.getBoolean("notify_pending", false));
-        if (newCount > 0 && !seed) {
-          showEventNotification(newCount, summaryIdentity);
+        if (messages.count > 0 && !seed) {
+          showEventNotification(messages, summaryIdentity);
         }
 
         int nextSeq = latestSeq;

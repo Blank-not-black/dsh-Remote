@@ -26,7 +26,7 @@ For task-based instructions and AI-assisted diagnosis, use the [operation and tr
 
 The detailed guides are currently in Chinese. This page and the plugin README provide an English overview and installation path.
 
-**Version 0.9.5** adds a computer use panel on mobile. See which app the agent is using, review permissions and request a screenshot of the authorized window over LAN or relay. Live preview is off by default and requires a direct LAN connection. Pinch to zoom and drag to pan images. [Latest downloads](https://github.com/Blank-not-black/dsh-Remote/releases/latest).
+Open the computer use panel on mobile to see which app the agent is using, review permissions and request a screenshot of the authorized window. Live preview is off by default. Tap **Go live** over LAN or the built-in relay to start watching. Pinch to zoom and drag to pan images. [Latest downloads](https://github.com/Blank-not-black/dsh-Remote/releases/latest).
 
 ## Ask DSH to help you install and connect
 

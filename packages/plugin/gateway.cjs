@@ -9084,6 +9084,16 @@ function directCuaPreview(req) {
   } catch { return false }
 }
 
+// The embedded relay registers its own loopback sockets. A public Host or
+// forwarded header is never proof of relay origin. Keep LAN-only management
+// and the legacy shot/status queries separate from this narrow read path.
+function relayCuaPreview(req, params) {
+  if (req.quickTunnel || String(req.socket.remoteAddress).replace(/^::ffff:/, '') !== '127.0.0.1' ||
+      !relayHost.isRelayRequest(req)) return false
+  const id = params.get('sessionId')
+  return !!id && id.length <= 256 && (params.size === 1 || (params.size === 2 && params.get('live') === '1'))
+}
+
 function localRelayPairing(req) {
   // Pairing trust must come from a direct local connection, never the broker.
   const privateAddress = value => {
@@ -11012,12 +11022,12 @@ async function proxyLegacyApi(req, res, url) {
     if (!connectionHeaders.includes(key)) headers[k] = v
   }
   headers.host = UPSTREAM.host
-  if (url.pathname === '/remote/api/cua-snapshot') {
-    headers['x-dsh-remote-client'] = directCuaPreview(req) ? 'cua-shot-local' : 'cua-shot-public'
+  if (url.pathname === '/remote/api/cua-snapshot' || url.pathname === '/remote/api/cua-preview') {
+    headers['x-dsh-remote-client'] = url.pathname === '/remote/api/cua-preview'
+      ? req.cuaPreviewClient : directCuaPreview(req) ? 'cua-shot-local' : 'cua-shot-public'
     for (const key of ['forwarded','x-forwarded-for','x-forwarded-host','x-real-ip']) delete headers[key]
   }
   if (url.pathname === '/remote/admin/api/extension-grants') headers['x-dsh-remote-client'] = 'extension-owner'
-  if (url.pathname === '/remote/api/cua-preview' && directCuaPreview(req)) headers['x-dsh-remote-client'] = 'cua-direct'
   Object.assign(headers, dshUpstreamHeaders())
   // /remote/* 由 DSH 插件端点处理；插件侧用网关自身 token 鉴权。
   if (url.pathname.startsWith('/remote/')) headers.authorization = 'Bearer ' + TOKEN
@@ -11137,9 +11147,13 @@ function proxyApi(req, res, url) {
     cors(res)
     return sendHttpBody(res, 403, {'content-type':'application/json','cache-control':'no-store'}, JSON.stringify({error:'snapshot-only'}))
   }
-  if (url.pathname === '/remote/api/cua-preview' && (!directCuaPreview(req) || req.dshRemoteAuth?.hostStateReadOnly || req.method !== 'GET')) {
-    cors(res)
-    return sendHttpBody(res, 403, { 'content-type': 'application/json', 'cache-control': 'no-store' }, JSON.stringify({ error: 'direct-only' }))
+  if (url.pathname === '/remote/api/cua-preview') {
+    req.cuaPreviewClient = directCuaPreview(req) ? 'cua-direct'
+      : relayCuaPreview(req, url.searchParams) ? 'cua-relay' : null
+    if (!req.cuaPreviewClient || req.dshRemoteAuth?.hostStateReadOnly || req.method !== 'GET') {
+      cors(res)
+      return sendHttpBody(res, 403, { 'content-type': 'application/json', 'cache-control': 'no-store' }, JSON.stringify({ error: 'preview-not-allowed' }))
+    }
   }
   if (url.pathname === '/api/host-state-access' && req.method === 'GET') {
     cors(res)

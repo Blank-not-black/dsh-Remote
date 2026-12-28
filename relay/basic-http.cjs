@@ -136,6 +136,15 @@ function basicHttp(req) {
     if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0) > requestBytes) throw fault('BODY_TOO_LARGE', 413)
     return { api: true, route, requestBytes, responseBytes: MIB }
   }
+  if (route === '/remote/api/cua-preview') {
+    const method = req.method === 'OPTIONS' ? req.headers['access-control-request-method'] : req.method
+    const params = new URL(req.url, 'http://relay.invalid').searchParams
+    const id = params.get('sessionId')
+    if (method !== 'GET' || !id || id.length > 256 ||
+        !(params.size === 1 || (params.size === 2 && params.get('live') === '1'))) throw fault('RELAY_ROUTE_NOT_ALLOWED', 403)
+    if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0) !== 0) throw fault('BODY_TOO_LARGE', 413)
+    return { api: true, route, requestBytes: 0, responseBytes: 512 * 1024 }
+  }
   const extensionMethod = EXTENSION_ROUTES.get(route)
   if (extensionMethod) {
     const method = req.method === 'OPTIONS' ? req.headers['access-control-request-method'] : req.method

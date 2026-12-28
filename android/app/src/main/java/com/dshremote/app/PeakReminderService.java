@@ -28,7 +28,7 @@ import java.util.TimeZone;
 public class PeakReminderService extends Service {
   static final String PREFS = "dsh_remote_peak";
   private static final String FOREGROUND_CHANNEL = "dsh_remote_peak_receiver";
-  private static final String ALERT_CHANNEL = "dsh_remote_peak_events";
+  static final String ALERT_CHANNEL = "dsh_remote_peak_events";
   private static final int FOREGROUND_ID = 8810;
   private static volatile boolean running = false;
   private static long startingAt = 0;
@@ -37,7 +37,14 @@ public class PeakReminderService extends Service {
   private volatile boolean stopped;
   private volatile HttpURLConnection connection;
   private long nextFetchAt;
-  private String foregroundTitle = "", foregroundBody = "";
+  private static final class Period {
+    final int phase;
+    final String title, body;
+    Period(int phase, String title, String body) {
+      this.phase = phase; this.title = title; this.body = body;
+    }
+  }
+  private Period current;
 
   public static boolean isRunning() { return running; }
   public static synchronized boolean restoreIfEnabled(Context context, boolean refresh) {
@@ -59,26 +66,45 @@ public class PeakReminderService extends Service {
 
   @Override public void onCreate() {
     super.onCreate();
-    NotificationManager nm = getSystemService(NotificationManager.class);
-    if (Build.VERSION.SDK_INT >= 26 && nm != null) {
-      nm.createNotificationChannel(new NotificationChannel(FOREGROUND_CHANNEL, "峰谷提醒后台接收", NotificationManager.IMPORTANCE_LOW));
-      nm.createNotificationChannel(new NotificationChannel(ALERT_CHANNEL, "峰谷计费提醒", NotificationManager.IMPORTANCE_HIGH));
-    }
+    channels(this);
     thread = new HandlerThread("DshPeakReminders"); thread.start(); handler = new Handler(thread.getLooper());
   }
-  private Notification notification(String channel, String title, String body, boolean ongoing) {
-    Intent open = new Intent(this, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-    PendingIntent pi = PendingIntent.getActivity(this, 8810, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-    Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, channel) : new Notification.Builder(this);
-    return b.setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle(title).setContentText(body).setContentIntent(pi).setOngoing(ongoing).setAutoCancel(!ongoing).setOnlyAlertOnce(ongoing).setShowWhen(!ongoing).build();
+  static void channels(Context context) {
+    NotificationManager nm = context.getSystemService(NotificationManager.class);
+    if (Build.VERSION.SDK_INT >= 26 && nm != null) {
+      nm.createNotificationChannel(new NotificationChannel(FOREGROUND_CHANNEL, context.getString(R.string.peak_status_channel), NotificationManager.IMPORTANCE_LOW));
+      nm.createNotificationChannel(new NotificationChannel(ALERT_CHANNEL, context.getString(R.string.peak_channel), NotificationManager.IMPORTANCE_HIGH));
+    }
+  }
+  private static Notification notification(Context context, Period period, boolean ongoing) {
+    String channel = ongoing ? FOREGROUND_CHANNEL : ALERT_CHANNEL;
+    Intent open = new Intent(context, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+    PendingIntent pi = PendingIntent.getActivity(context, 8810, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(context, channel) : new Notification.Builder(context);
+    int icon = period.phase == 1 ? R.drawable.ic_remote_peak : period.phase == 0 ? R.drawable.ic_remote_valley : R.drawable.ic_remote_time;
+    return b.setSmallIcon(icon).setColor(period.phase == 1 ? 0xffbd5600 : period.phase == 0 ? 0xff006a9c : 0xff566476)
+        .setCategory(ongoing ? Notification.CATEGORY_SERVICE : Notification.CATEGORY_REMINDER)
+        .setContentTitle(period.title).setContentText(period.body).setContentIntent(pi)
+        .setOngoing(ongoing).setAutoCancel(!ongoing).setOnlyAlertOnce(ongoing).setShowWhen(!ongoing).build();
+  }
+  static boolean test(Context context, boolean peak) {
+    try {
+      NotificationManager nm = context.getSystemService(NotificationManager.class);
+      if (nm == null || !nm.areNotificationsEnabled()) return false;
+      channels(context);
+      if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(ALERT_CHANNEL).getImportance() == NotificationManager.IMPORTANCE_NONE) return false;
+      Period period = new Period(peak ? 1 : 0, context.getString(peak ? R.string.peak_test : R.string.valley_test),
+          context.getString(R.string.attention_test));
+      nm.notify(peak ? "result:test:peak" : "result:test:valley", 1, notification(context, period, false));
+      return true;
+    } catch (RuntimeException error) { return false; }
   }
   @Override public int onStartCommand(Intent intent, int flags, int startId) {
     SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
     if (!p.getBoolean("enabled", false)) { stopSelf(); return START_NOT_STICKY; }
     try {
-      String[] content = foregroundContent(p, System.currentTimeMillis());
-      foregroundTitle = content[0]; foregroundBody = content[1];
-      Notification note = notification(FOREGROUND_CHANNEL, foregroundTitle, foregroundBody, true);
+      current = foregroundContent(p, System.currentTimeMillis());
+      Notification note = notification(this, current, true);
       if (Build.VERSION.SDK_INT >= 29) startForeground(FOREGROUND_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC); else startForeground(FOREGROUND_ID, note);
       running = true; stopped = false; startingAt = 0; nextFetchAt = 0;
       handler.removeCallbacksAndMessages(null); handler.post(check);
@@ -95,14 +121,14 @@ public class PeakReminderService extends Service {
     if (now >= nextFetchAt) { nextFetchAt = now + 5 * 60000; refresh(p); }
     if (!stopped) { long checkedAt = System.currentTimeMillis(); updateForeground(p, checkedAt); deliver(p, checkedAt); handler.postDelayed(this, 30000); }
   }};
-  private String[] foregroundContent(SharedPreferences p, long now) {
-    String title = "峰谷状态未知", body = "等待同步 dsh-cost-meter 规则";
+  private Period foregroundContent(SharedPreferences p, long now) {
+    int value = -1, body = R.string.peak_wait;
     try {
       JSONObject schedule = new JSONObject(p.getString("schedule", "{}"));
       if (!schedule.optBoolean("enabled")) {
-        if ("plugin-disabled".equals(p.getString("status", ""))) body = "dsh-cost-meter 已关闭峰谷提醒";
-        else if ("plugin-unavailable".equals(p.getString("status", ""))) body = "dsh-cost-meter 规则暂不可用";
-      } else if (schedule.optLong("validUntil", 0) < now) body = "规则已过期，等待主机同步";
+        if ("plugin-disabled".equals(p.getString("status", ""))) body = R.string.peak_disabled;
+        else if ("plugin-unavailable".equals(p.getString("status", ""))) body = R.string.peak_unavailable;
+      } else if (schedule.optLong("validUntil", 0) < now) body = R.string.peak_expired;
       else {
         JSONObject phase = schedule.optJSONObject("phase");
         JSONArray transitions = phase == null ? null : phase.optJSONArray("transitions");
@@ -113,24 +139,23 @@ public class PeakReminderService extends Service {
             if (!(entry.opt("intoPeak") instanceof Boolean)) throw new Exception("phase");
             times[i] = entry.getLong("at"); peaks[i] = entry.getBoolean("intoPeak");
           }
-          int value = PeakReminderPolicy.phaseAt(now, schedule.optLong("generatedAt"), schedule.optLong("validUntil"), phase.getBoolean("intoPeak"), times, peaks);
-          title = PeakReminderPolicy.phaseLabel(value);
-          if (value >= 0) body = "offline".equals(p.getString("status", "")) ? "dsh-cost-meter · 离线，使用有效缓存规则" : "规则来自 dsh-cost-meter";
-        } else body = "主机尚未提供当前峰谷状态，请更新 Remote 插件";
+          value = PeakReminderPolicy.phaseAt(now, schedule.optLong("generatedAt"), schedule.optLong("validUntil"), phase.getBoolean("intoPeak"), times, peaks);
+          if (value >= 0) body = "offline".equals(p.getString("status", "")) ? R.string.peak_offline : R.string.peak_source;
+        } else body = R.string.peak_update;
       }
     } catch (Exception ignored) {}
-    return new String[] { "DSH Remote · " + title, body };
+    return new Period(value, getString(value == 1 ? R.string.peak_now : value == 0 ? R.string.valley_now : R.string.peak_unknown), getString(body));
   }
   private void updateForeground(SharedPreferences p, long now) {
     synchronized (PeakReminderService.class) {
       if (stopped || !p.getBoolean("enabled", false)) return;
-      String[] content = foregroundContent(p, now);
-      if (content[0].equals(foregroundTitle) && content[1].equals(foregroundBody)) return;
+      Period content = foregroundContent(p, now);
+      if (content.title.equals(current.title) && content.body.equals(current.body)) return;
       NotificationManager nm = getSystemService(NotificationManager.class);
       if (nm != null) {
         try {
-          nm.notify(FOREGROUND_ID, notification(FOREGROUND_CHANNEL, content[0], content[1], true));
-          foregroundTitle = content[0]; foregroundBody = content[1];
+          nm.notify(FOREGROUND_ID, notification(this, content, true));
+          current = content;
         } catch (RuntimeException ignored) { /* Keep checking rules if notifications are temporarily denied. */ }
       }
     }
@@ -189,9 +214,12 @@ public class PeakReminderService extends Service {
           if(nm==null || Build.VERSION.SDK_INT>=24 && !nm.areNotificationsEnabled()) return;
           if(Build.VERSION.SDK_INT>=26 && nm.getNotificationChannel(ALERT_CHANNEL)!=null && nm.getNotificationChannel(ALERT_CHANNEL).getImportance()==NotificationManager.IMPORTANCE_NONE) return;
           SimpleDateFormat format=new SimpleDateFormat("MM-dd HH:mm",Locale.CHINA); format.setTimeZone(TimeZone.getTimeZone("Asia/Shanghai"));
-          boolean peak=e.optBoolean("intoPeak"); String phase=peak?"峰时":"谷时";
-          nm.notify(peak?8811:8812,notification(ALERT_CHANNEL,"DSH Remote · "+(now<at?"即将进入":"已进入")+phase,
-              format.format(new Date(at))+"（北京时间）· dsh-cost-meter",false));
+          boolean peak=e.optBoolean("intoPeak");
+          int title = peak ? (now < at ? R.string.peak_soon : R.string.peak_started)
+              : (now < at ? R.string.valley_soon : R.string.valley_started);
+          Period period = new Period(peak ? 1 : 0, getString(title), getString(R.string.peak_at, format.format(new Date(at))));
+          nm.notify(peak ? 8811 : 8812, notification(this, period, false));
+          nm.cancel(peak ? 8812 : 8811);
           p.edit().putLong("last_fired_at",at).apply();
         }
       } catch(Exception ignored) {}

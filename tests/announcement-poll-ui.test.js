@@ -168,6 +168,37 @@ test('版本提醒先显示时延后公告，包括拉取过程中出现提醒�
   assert.equal(await ui.fetchAnnouncements(), true)
 })
 
+test('远程数据不能指定本机设置，拉取期间出现本机更新公告时仍保留远程未读', async () => {
+  const ui = announcementRuntime()
+  ui.payload.items = [{ id:'float', title:'活动', content:'内容', feature:'float', enable:'setFloatingShortcut', force:true }]
+  ui.duringFetch = () => { ui.state.featureNotice = { open: true } }
+  assert.equal(await ui.fetchAnnouncements(), false)
+  assert.equal(ui.opens, 0)
+  assert.equal(ui.readSeenAnnouncements().float, undefined)
+  assert.equal(ui.readAnnouncementHistory()[0].feature, undefined)
+  ui.duringFetch = null
+  ui.state.featureNotice.open = false
+  assert.equal(await ui.fetchAnnouncements(), true)
+  assert.equal(ui.state.announcement.enable, undefined)
+})
+
+test('强制公告优先于本机功能介绍，本机介绍优先于普通公告且不代为已读', async () => {
+  const ui = announcementRuntime()
+  let offers = 0
+  ui.state.featureNotice = { offer: () => ++offers === 1 }
+  ui.payload.items = [{ id:'a', title:'公告', content:'内容', force:true }]
+  assert.equal(await ui.fetchAnnouncements(), true)
+  assert.equal(offers, 0)
+  ui.closeAnnouncement(true)
+  ui.payload.items = [{ id:'b', title:'消息', content:'内容' }]
+  assert.equal(await ui.fetchAnnouncements(), true)
+  assert.equal(offers, 1)
+  assert.equal(ui.state.announcement, null)
+  assert.equal(ui.readSeenAnnouncements().b, undefined)
+  assert.equal(await ui.fetchAnnouncements(), true)
+  assert.equal(ui.state.announcement.id, 'b')
+})
+
 test('投票公告提供选项、本地去重、历史入口和结构化提交', () => {
   assert.match(html, /id="overview-announcement-list"/)
   assert.match(html, /id="overview-announcement-history"/)

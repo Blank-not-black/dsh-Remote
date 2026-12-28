@@ -48,7 +48,7 @@ async function fixture(platform) {
   const submit = (sessionId, windowId='abc') => bus.emit('cua/operation-submit',{sessionId,method:'click',target:{appName:'Fixture',windowId}})
   return {bus, preview, submit, advance:ms=>time+=ms}
 }
-test('Desktop producer wakes on explicit local demand only, rejects stale and cross-session frames', async () => {
+test('Desktop producer wakes on explicit demand only, rejects stale and cross-session frames', async () => {
   const {preview,submit,advance,bus} = await fixture()
   submit('A'); submit('B')
   assert.equal(preview.read('A',true,true).available,false)
@@ -78,6 +78,75 @@ test('Desktop producer wakes on explicit local demand only, rejects stale and cr
   assert.deepEqual(await preview.source({...job,frame}),{})
   bus.dispose()
 })
+for (const direct of [false,true]) test('Live card defaults off, drops late frames and resets on '+(direct?'LAN':'relay'), async () => {
+  const nodes = new Map(), handlers = {}, pending = []
+  function node(key) {
+    if (!nodes.has(key)) nodes.set(key, {
+      classList:{toggle(){}}, append(){}, querySelector:node,
+      setAttribute(k,v){this[k]=v}, removeAttribute(k){delete this[k]},
+      showModal(){this.open=true}, close(){this.open=false;this.onclose()},
+    })
+    return nodes.get(key)
+  }
+  const on = (event, fn) => { handlers[event] = fn }
+  const document = {getElementById:node,createElement:node,body:node('body'),addEventListener:on}
+  const window = {addEventListener:on}
+  let next, generation = 0, session = 'A', running = true, connection = direct
+  vm.runInNewContext(fs.readFileSync(require.resolve('../public/cua.js'),'utf8'), {
+    window, document, AbortController, setTimeout:fn => { next=fn }, clearTimeout:()=>{next=null},
+  })
+  window.DshCua.mount({
+    session:()=>session, running:()=>running, visible:()=>true, direct:()=>connection,
+    connection:()=>{const id=generation;return {valid:()=>generation===id}},
+    entries:()=>[row(1,'turn/start',{}),call],
+    preview:(id,live,signal)=>new Promise(resolve=>pending.push({id,live,signal,resolve})),
+  })
+  const live = node('[data-live]'), image = node('img'), card = node('dialog')
+  const frame = 'data:image/jpeg;base64,/9j/AA=='
+  async function reply(expected, data = {}) {
+    const req = pending.shift()
+    assert.equal(req.live,expected)
+    req.resolve({available:true,active:true,app:'Editor',...data})
+    await new Promise(resolve=>setImmediate(resolve))
+  }
+  assert.equal(pending.length,0)
+  for (const stop of ['button','background','session','connection','turn','route','close']) {
+    node('button').onclick()
+    assert.equal(live['aria-pressed'],'false')
+    assert.equal(live.hidden,true)
+    await reply(false,{frame})
+    assert.equal(image.src,undefined)
+    assert.equal(live.hidden,false)
+    live.onclick()
+    assert.equal(live['aria-pressed'],'true')
+    await reply(true,{frame})
+    assert.equal(image.src,frame)
+    assert.match(node('header small').textContent,direct?/局域网实时预览/:/中转实时预览/)
+    next()
+    if (stop==='button') live.onclick()
+    if (stop==='background') { document.hidden=true; handlers.visibilitychange() }
+    if (stop==='session') { session='B'; window.DshCua.sync() }
+    if (stop==='connection') { generation++; window.DshCua.sync() }
+    if (stop==='turn') { running=false; window.DshCua.sync() }
+    if (stop==='route') { connection=!direct; live.onclick() }
+    if (stop==='close') node('[data-close]').onclick()
+    assert.equal(pending[0].signal.aborted,true)
+    await reply(true,{frame})
+    assert.equal(image.src,undefined)
+    assert.equal(live['aria-pressed'],'false')
+    if (stop==='button') await reply(false)
+    if (card.open) card.close()
+    assert.equal(pending.length,0)
+    assert.equal(next,null)
+    document.hidden=false; running=true; connection=direct
+    window.DshCua.sync()
+  }
+  node('button').onclick()
+  await reply(false,{available:false})
+  assert.equal(live.hidden,true)
+  assert.equal(next,null)
+})
+
 test('No CUA preview on a non-window operation, old host or expired Desktop capability', async () => {
   const {preview,advance,bus,submit} = await fixture()
   await preview.source({key:'probe'})
