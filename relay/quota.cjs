@@ -10,6 +10,19 @@ const OFFSET = 8 * 3600000
 function dayAt(now) { return new Date(now + OFFSET).toISOString().slice(0, 10) }
 function resetAt(now) { return (Math.floor((now + OFFSET) / 86400000) + 1) * 86400000 - OFFSET }
 
+function writeCounters(file, state) {
+  const temp = file + '.' + crypto.randomBytes(8).toString('hex') + '.tmp'
+  let fd
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    fd = fs.openSync(temp, 'wx', 0o600)
+    fs.writeFileSync(fd, JSON.stringify(state) + '\n'); fs.fsyncSync(fd); fs.closeSync(fd); fd = undefined
+    fs.renameSync(temp, file)
+    if (process.platform !== 'win32') { const dir = fs.openSync(path.dirname(file), 'r'); try { fs.fsyncSync(dir) } finally { fs.closeSync(dir) } }
+  } finally { if (fd !== undefined) fs.closeSync(fd); try { fs.unlinkSync(temp) } catch {} }
+}
+
+// Previous protocol, retained for old-service compatibility checks.
 // Reserve before forwarding: a crash may charge at most one unused 64 KiB
 // reservation per grant; it cannot restore previously forwarded quota.
 class DailyQuota {
@@ -25,16 +38,8 @@ class DailyQuota {
     } else { this.state = { version: 1, accounts: {} }; this.save() }
   }
   save() {
-    const temp = this.file + '.' + crypto.randomBytes(8).toString('hex') + '.tmp'
-    let fd
-    try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 })
-      fd = fs.openSync(temp, 'wx', 0o600)
-      fs.writeFileSync(fd, JSON.stringify(this.state) + '\n'); fs.fsyncSync(fd); fs.closeSync(fd); fd = undefined
-      fs.renameSync(temp, this.file)
-      if (process.platform !== 'win32') { const dir = fs.openSync(path.dirname(this.file), 'r'); try { fs.fsyncSync(dir) } finally { fs.closeSync(dir) } }
-    } catch { this.failed = true; throw fault('QUOTA_STORAGE_UNAVAILABLE', 503) }
-    finally { if (fd !== undefined) fs.closeSync(fd); try { fs.unlinkSync(temp) } catch {} }
+    try { writeCounters(this.file, this.state) }
+    catch { this.failed = true; throw fault('QUOTA_STORAGE_UNAVAILABLE', 503) }
   }
   account(id) {
     if (this.failed) throw fault('QUOTA_STORAGE_UNAVAILABLE', 503)
@@ -220,4 +225,57 @@ function meteredSocket(raw, charge, exhausted, lease) {
   raw.pause()
   return wrapped
 }
-module.exports = { DailyQuota, MonthlyQuota, DAILY_BYTES, dayAt, resetAt, meteredSocket }
+// Counters are telemetry. They never grant or revoke transport permissions.
+// Reuse the atomic writer, but keep the counters separate from legacy reservations.
+class TrafficMeter {
+  constructor(file, registry, { now = Date.now } = {}) {
+    this.file = path.resolve(file)
+    this.now = now
+    this.registry = registry
+    this.state = { version: 1, accounts: {} }
+    const previous = this.file.replace(/-usage[.]json$/, '-quota.json')
+    const source = fs.existsSync(this.file) ? this.file : previous
+    if (!fs.existsSync(source)) return
+    try {
+      const data = JSON.parse(fs.readFileSync(source, 'utf8'))
+      if (data.version !== 1 || !data.accounts || typeof data.accounts !== 'object' || Array.isArray(data.accounts)) throw Error()
+      for (const [id, row] of Object.entries(data.accounts)) {
+        const bytes = source !== this.file ? row.reserved + (row.fallbackReserved || 0) : row.bytes
+        if (!/^[a-f0-9]{16}$/.test(id) || !Number.isSafeInteger(bytes) || bytes < 0) throw Error()
+        const period = row.period ?? row.day
+        if (!Number.isSafeInteger(period) && !/^\d{4}-\d{2}-\d{2}$/.test(period)) throw Error()
+        this.state.accounts[id] = { period, bytes }
+      }
+    } catch { this.corrupt = true; console.warn('RELAY_USAGE_READ_FAILED') }
+  }
+  account(id, grant) {
+    const period = grant ? grant.periodStartsAt ?? grant.createdAt ?? 0 : dayAt(this.now())
+    const rows = this.state.accounts
+    if (rows[id]?.period !== period) rows[id] = { period, bytes: 0 }
+    return rows[id]
+  }
+  view(id, grant = this.registry?.get(id)) {
+    const row = this.account(id, grant)
+    return { day: dayAt(this.now()), timezone: 'Asia/Shanghai',
+      period: !grant ? 'day' : grant.plan === 'sponsor-basic' ? 'month' : 'service',
+      resetsAt: grant?.expiresAt || resetAt(this.now()), unlimited: true, exhausted: false,
+      // Old tunnel hosts use this field as a boolean for small uploads.
+      remainingBytes: Number.MAX_SAFE_INTEGER, fileTransfer: true,
+      usedBytes: this.corrupt || this.failed ? null : row.bytes }
+  }
+  consume(id, bytes, fallback, grant = this.registry?.get(id)) {
+    const row = this.account(id, grant)
+    row.bytes = Math.min(Number.MAX_SAFE_INTEGER, row.bytes + bytes)
+    if (!this.timer && !this.corrupt) this.timer = setTimeout(() => this.checkpoint(), 5000).unref()
+    return true
+  }
+  checkpoint() {
+    clearTimeout(this.timer)
+    this.timer = null
+    if (this.corrupt) return
+    try { writeCounters(this.file, this.state); this.failed = false }
+    catch { if (!this.failed) console.warn('RELAY_USAGE_WRITE_FAILED'); this.failed = true }
+  }
+}
+
+module.exports = { TrafficMeter, DailyQuota, MonthlyQuota, DAILY_BYTES, dayAt, resetAt, meteredSocket }

@@ -139,12 +139,26 @@ function occupiedSlots(state, now) {
 }
 const signingText = (nonce, id, role, session = '', e2ee, fileLane = false) => Buffer.from(JSON.stringify(
   e2ee ? ['dsh-relay-e2ee-v1', nonce, id, role, session, e2ee.routeTokenHash, e2ee.policy, ...(e2ee.allowPlain === undefined ? [] : [e2ee.allowPlain]), ...(e2ee.devices === undefined ? [] : [e2ee.devices.map(d => [d.id, d.routeTokenHash, d.expiresAt])]), ...(fileLane ? ['file-lane-v1'] : [])] : ['dsh-relay-v1', nonce, id, role, session]))
+// A service occupies one billing slot. Each additional computer has its own
+// tenant domain, public key and tunnel, but no independent quota or clock.
+function endpoints(grant) {
+  return [grant, ...(grant.seats || [])]
+}
+function lookup(state, predicate, now) {
+  for (const root of state.grants) {
+    const seat = endpoints(root).find(predicate)
+    if (!seat) continue
+    const service = currentGrant(root, now)
+    if (seat === root) return root.detachedAt ? { ...service, revokedAt: root.detachedAt } : service
+    return { ...service, ...seat, serviceId: root.id, revokedAt: root.revokedAt || seat.detachedAt || null }
+  }
+}
 function issueInState(state, { label = '', domain, expiresAt, plan, now = Date.now() } = {}) {
   if (state.grants.filter(g => live(g, now)).length >= state.maxUsers) throw fault('PILOT_FULL', 409)
   const id = crypto.randomBytes(8).toString('hex')
   const assigned = hostname(domain || `r-${id}.${state.baseDomain}`)
   if (!assigned.endsWith('.' + state.baseDomain) || assigned === new URL(state.origin).hostname || assigned === state.tunnelHost) throw fault('INVALID_TENANT_DOMAIN')
-  if (state.grants.some(g => g.domain === assigned)) throw fault('DOMAIN_ALREADY_ASSIGNED', 409)
+  if (state.grants.some(g => endpoints(g).some(s => s.domain === assigned))) throw fault('DOMAIN_ALREADY_ASSIGNED', 409)
   const code = `dsrp_${id}.${crypto.randomBytes(32).toString('base64url')}`
   const grant = { id, label: String(label).slice(0, 80), domain: assigned, expiresAt, createdAt: now, codeHash: digest(code), publicKey: null, revokedAt: null, ...(plan ? { plan } : {}) }
   state.grants.push(grant)
@@ -214,18 +228,22 @@ class Registry {
     if (!match) throw fault('INVALID_AUTHORIZATION', 403)
     const normalized = publicKey(key)
     return this.change(state => {
-      const grant = state.grants.find(g => g.id === match[2])
+      const grant = state.grants.find(g => endpoints(g).some(s => s.id === match[2]))
+      const seat = grant && endpoints(grant).find(s => s.id === match[2])
       const now = this.now()
       const codeHash = digest(code)
       const matchesHash = hash => /^[a-f0-9]{64}$/.test(hash || '') &&
         crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(codeHash, 'hex'))
-      const activation = match[1] === 'dsra' ? [grant?.activation, grant?.inboxActivation].find(item => matchesHash(item?.hash)) : null
-      const expected = match[1] === 'dsrp' ? grant?.codeHash : activation?.hash
-      if (grant?.plan === 'afdian-31' && !grant.publicKey && !grant.revokedAt && matchesHash(expected)) {
-        if (!allowAfdian) throw fault('SALES_CLOSED', 409)
-        if (grant.treeFingerprint && digest(normalized)!==grant.treeFingerprint) throw fault('HOST_ALREADY_BOUND',409)
+      const activation = match[1] === 'dsra' && seat === grant ? [grant?.activation, grant?.inboxActivation].find(item => matchesHash(item?.hash)) : null
+      const expected = match[1] === 'dsrp' ? seat?.codeHash : activation?.hash
+      if (!seat || seat.detachedAt || grant.revokedAt || !matchesHash(expected)) throw fault('INVALID_AUTHORIZATION', 403)
+      if (seat.treeFingerprint && digest(normalized) !== seat.treeFingerprint) throw fault('HOST_ALREADY_BOUND', 409)
+      if (seat.publicKey && seat.publicKey !== normalized) throw fault('HOST_ALREADY_BOUND', 409)
+      if (!seat.publicKey && state.grants.some(g => !g.revokedAt && (live(g, now) || g.afdianPending?.length) && endpoints(g).some(s =>
+        s !== seat && !s.detachedAt && (s.publicKey === normalized || s.treeFingerprint === digest(normalized))))) throw fault('HOST_ALREADY_CONFIGURED', 409)
+      if (grant.plan === 'afdian-31' && !seat.publicKey && !allowAfdian) throw fault('SALES_CLOSED', 409)
+      if (grant.plan === 'afdian-31' && !seat.publicKey && (grant.afdianPending?.length || !grant.publicKey && !grant.treeBinding)) {
         if (!Array.isArray(grant.afdianPending) || !grant.afdianPending.length || grant.afdianPending.length > 3) throw fault('INVALID_AUTHORIZATION',403)
-        if (state.grants.some(other => other.id !== grant.id && other.publicKey === normalized && live(other,now))) throw fault('HOST_ALREADY_CONFIGURED',409)
         const credits = state.afdian.orders.filter(o => o.owner === grant.afdianOwner).flatMap(o => o.units)
         let cursor = now
         for (const id of grant.afdianPending) {
@@ -243,23 +261,21 @@ class Registry {
       const current = currentGrant(grant, now)
       if (!live(current, now) || !matchesHash(expected)) throw fault('INVALID_AUTHORIZATION', 403)
       if (activation && (activation.expiresAt <= now || activation.codeHash !== grant.codeHash)) throw fault('ACTIVATION_FILE_EXPIRED', 409)
-      if (grant.publicKey && grant.publicKey !== normalized) throw fault('HOST_ALREADY_BOUND', 409)
-      grant.publicKey = normalized
+      seat.publicKey = normalized
       // The first bind consumes the grant for all other hosts. The same public
       // key can recover a lost enrollment reply until the file expires.
       const display = grant.plan === 'afdian-31' ? { displayPlan: 'afdian-31', unlimited: true }
         : isEarlyTest(grant) ? { displayPlan: 'early-test' } : {}
-      const packs = current.packIds?.length || 0
       // Older gateways use this enrollment flag to choose the signed tunnel
       // policy. File access is instead enabled by authenticated live usage.
-      return { grantId: grant.id, domain: grant.domain, expiresAt: grant.expiresAt, publicUrl: `https://${grant.domain}`, ...display, ...(grant.plan === 'sponsor-basic' ? { quotaPeriod: 'month', monthlyLimitBytes: SPONSOR_PACK_BYTES * (1 + packs), fileTransfer: false } : { dailyLimitBytes: grant.plan === 'afdian-31' ? Number.MAX_SAFE_INTEGER : 5_000_000_000 }), timezone: 'Asia/Shanghai', transport: 'https-upgrade', tunnelOrigin: state.origin, tunnelHost: state.tunnelHost, tunnelPort: state.tunnelPort }
+      return { grantId: seat.id, domain: seat.domain, expiresAt: grant.expiresAt, publicUrl: `https://${seat.domain}`, ...display, unlimited: true, fileTransfer: true, ...(grant.plan === 'sponsor-basic' ? { quotaPeriod: 'month' } : { dailyLimitBytes: Number.MAX_SAFE_INTEGER }), timezone: 'Asia/Shanghai', transport: 'https-upgrade', tunnelOrigin: state.origin, tunnelHost: state.tunnelHost, tunnelPort: state.tunnelPort }
     })
   }
-  get(id) { return currentGrant(this.read().grants.find(g => g.id === id), this.now()) }
-  byDomain(domain) { return currentGrant(this.read().grants.find(g => g.domain === domain), this.now()) }
+  get(id) { return lookup(this.read(), s => s.id === id, this.now()) }
+  byDomain(domain) { return lookup(this.read(), s => s.domain === domain, this.now()) }
 }
 
-module.exports = { Registry, fault, hostname, publicKey, digest, live, currentGrant, isEarlyTest, signingText, issueInState, occupiedSlots, reserved, holdsSlot, renewalWindow, SPONSOR_ORDER_WINDOW, SPONSOR_PACK_BYTES, RENEW_WINDOW }
+module.exports = { endpoints, Registry, fault, hostname, publicKey, digest, live, currentGrant, isEarlyTest, signingText, issueInState, occupiedSlots, reserved, holdsSlot, renewalWindow, SPONSOR_ORDER_WINDOW, SPONSOR_PACK_BYTES, RENEW_WINDOW }
 },
 "./wire.cjs": function(require, module, exports) {
 'use strict'
@@ -267,23 +283,30 @@ const { fault } = require('./registry.cjs')
 
 // One bounded JSON line for each state transition, then unmodified TCP bytes.
 // Pausing and unshifting the tail preserves coalesced handshake + HTTP packets.
-function line(socket, timeout = 10000) {
+function line(socket, timeout = 10000, maxBytes = 8192) {
   return new Promise((resolve, reject) => {
-    let buffered = Buffer.alloc(0)
+    let buffered = Buffer.alloc(0), length = 0
     const timer = setTimeout(() => finish(fault('HANDSHAKE_TIMEOUT', 408)), timeout)
     const clean = () => { clearTimeout(timer); socket.off('data', data); socket.off('error', error); socket.off('close', closed) }
     const finish = (err, result) => { clean(); err ? reject(err) : resolve(result) }
     const error = () => finish(fault('CHANNEL_ERROR', 503))
     const closed = () => finish(fault('CHANNEL_CLOSED', 503))
     const data = chunk => {
-      buffered = Buffer.concat([buffered, chunk])
-      const end = buffered.indexOf(10)
-      if (end < 0 && buffered.length <= 8192) return
-      if (end < 0 || end > 8192) return finish(fault('HANDSHAKE_TOO_LARGE', 413))
+      const end = chunk.indexOf(10)
+      const count = end < 0 ? chunk.length : end
+      if (length + count > maxBytes) return finish(fault('HANDSHAKE_TOO_LARGE', 413))
+      if (length + count > buffered.length) {
+        const next = Buffer.allocUnsafe(Math.min(maxBytes, Math.max(buffered.length * 2, length + count, 256)))
+        buffered.copy(next, 0, 0, length)
+        buffered = next
+      }
+      chunk.copy(buffered, length, 0, count)
+      length += count
+      if (end < 0) return
       socket.pause()
-      const tail = buffered.subarray(end + 1)
+      const tail = chunk.subarray(end + 1)
       if (tail.length) socket.unshift(tail)
-      try { finish(null, JSON.parse(buffered.subarray(0, end).toString('utf8'))) } catch { finish(fault('INVALID_HANDSHAKE')) }
+      try { finish(null, JSON.parse(buffered.subarray(0, length).toString('utf8'))) } catch { finish(fault('INVALID_HANDSHAKE')) }
     }
     socket.on('data', data); socket.once('error', error); socket.once('close', closed)
     socket.resume()
@@ -344,15 +367,16 @@ function postRelay(origin, route, input, ca) {
     const data = Buffer.from(JSON.stringify(input))
     const request = https.request(url, { method: 'POST', ca, headers: { 'content-type': 'application/json', 'content-length': data.length }, timeout: route.startsWith('/sponsor/') ? 8000 : 12000 }, response => {
       const chunks = []; let bytes = 0
-      response.on('data', chunk => { bytes += chunk.length; if (bytes > 8192) request.destroy(fault('INVALID_SERVER_RESPONSE')); else chunks.push(chunk) })
+      response.on('data', chunk => { bytes += chunk.length; if (bytes > (route === '/relay/v1/tree' ? 197120 : 8192)) request.destroy(fault('INVALID_SERVER_RESPONSE')); else chunks.push(chunk) })
       response.on('error', () => reject(fault('ENROLLMENT_CONNECTION_FAILED', 503)))
       response.on('end', () => {
         if (response.statusCode !== 200) {
           let code = route.startsWith('/sponsor/') ? 'HOST_BILLING_UNAVAILABLE' : 'ENROLLMENT_REJECTED'
           try {
             const candidate = JSON.parse(Buffer.concat(chunks).toString('utf8')).error
+            if (route === '/relay/v1/tree' && /^[A-Z_]{2,48}$/.test(candidate || '')) code = candidate
             if (['HOST_APPLICATION_UNAVAILABLE', 'HOST_PROOF_INVALID'].includes(candidate)) code = candidate
-            if (['INVALID_AUTHORIZATION', 'ACTIVATION_FILE_EXPIRED', 'HOST_ALREADY_BOUND', 'REGISTRY_BUSY', 'TRY_LATER', 'INVALID_PUBLIC_KEY', 'INVALID_ENROLLMENT'].includes(candidate)) code = candidate
+            if (['INVALID_AUTHORIZATION', 'ACTIVATION_FILE_EXPIRED', 'HOST_ALREADY_BOUND', 'HOST_ALREADY_CONFIGURED', 'REGISTRY_BUSY', 'TRY_LATER', 'INVALID_PUBLIC_KEY', 'INVALID_ENROLLMENT'].includes(candidate)) code = candidate
           } catch {}
           return reject(fault(code, response.statusCode))
         }
@@ -899,13 +923,15 @@ class DeviceStore{
       if(stat.isSymbolicLink()||!stat.isFile()||stat.size>256*1024)throw fault('E2EE_DEVICE_STATE_INVALID')
       try{this.state=JSON.parse(fs.readFileSync(this.file,'utf8'))}catch{throw fault('E2EE_DEVICE_STATE_INVALID')}
       if(this.state?.schema!==1||this.state.fingerprint!==this.fingerprint||!Array.isArray(this.state.devices)
-        ||this.state.devices.length>64||this.state.devices.some(d=>!ID.test(d?.id||'')||!HASH.test(d?.routeTokenHash||'')||!HASH.test(d?.secretHash||'')||!Number.isFinite(d.expiresAt)||!Number.isFinite(d.createdAt)||d.revokedAt!==null&&!Number.isFinite(d.revokedAt)||typeof d.label!=='string'||!d.label.trim()||d.label.length>80||/[\x00-\x1f]/.test(d.label))
+        ||this.state.devices.some(d=>!ID.test(d?.id||'')||!HASH.test(d?.routeTokenHash||'')||!HASH.test(d?.secretHash||'')||!Number.isFinite(d.expiresAt)||!Number.isFinite(d.createdAt)||d.revokedAt!==null&&!Number.isFinite(d.revokedAt)||typeof d.label!=='string'||!d.label.trim()||d.label.length>80||/[\x00-\x1f]/.test(d.label))
         ||new Set(this.state.devices.map(d=>d.id)).size!==this.state.devices.length)throw fault('E2EE_DEVICE_STATE_INVALID')
     }else this.save({schema:1,fingerprint:this.fingerprint,devices:[]})
   }
-  save(state){
+  save(state,reserve=0){
     const temp=this.file+'.'+crypto.randomBytes(8).toString('hex')+'.tmp'
-    try{fs.writeFileSync(temp,JSON.stringify(state)+'\n',{mode:0o600,flag:'wx'});fs.renameSync(temp,this.file);this.state=state}
+    const serialized=JSON.stringify(state)+'\n'
+    if(Buffer.byteLength(serialized)+reserve>256*1024)throw fault('E2EE_DEVICE_STORAGE_FULL',409)
+    try{fs.writeFileSync(temp,serialized,{mode:0o600,flag:'wx'});fs.renameSync(temp,this.file);this.state=state}
     finally{fs.rmSync(temp,{force:true})}
   }
   active(id){const d=this.state.devices.find(d=>d.id===id);return d&&!d.revokedAt&&d.expiresAt>Date.now()?d:null}
@@ -916,16 +942,19 @@ class DeviceStore{
     const firstPublicAccessAt = Date.now()
     this.save({...this.state, devices: this.state.devices.map(row => row.id === id ? {...row, firstPublicAccessAt} : row)})
   }
-  routes(){return this.state.devices.filter(d=>this.active(d.id)).map(({id,routeTokenHash,expiresAt})=>({id,routeTokenHash,expiresAt})).sort((a,b)=>a.id.localeCompare(b.id))}
+  routes(until=Infinity){return this.state.devices.filter(d=>!d.revokedAt&&d.expiresAt>Date.now()).map(({id,routeTokenHash,expiresAt})=>({id,routeTokenHash,expiresAt:Math.min(expiresAt,until)})).sort((a,b)=>a.id.localeCompare(b.id))}
   create({label,expiresAt,publicUrl,setupId}){
     if(typeof label!=='string'||!label.trim()||label.length>80||/[\x00-\x1f]/.test(label)||!Number.isFinite(expiresAt)||expiresAt<=Date.now()||expiresAt>Date.now()+366*86400000)throw fault('INVALID_DEVICE')
     if(setupId&&this.state.devices.some(device=>device.setupId===setupId))throw fault('E2EE_SETUP_ALREADY_USED',409)
-    if(this.routes().length>=32)throw fault('E2EE_DEVICE_LIMIT',409)
     const origin=new URL(publicUrl);if(origin.protocol!=='https:'||origin.username||origin.password)throw fault('INVALID_DEVICE')
     const id=crypto.randomBytes(16).toString('hex'),routeToken=crypto.randomBytes(32).toString('base64url'),deviceSecret=crypto.randomBytes(32).toString('base64url')
     const record={id,label:label.trim(),routeTokenHash:hash(routeToken),secretHash:hash(deviceSecret),createdAt:Date.now(),expiresAt,revokedAt:null,...(ID.test(setupId||'')?{setupId}:{})}
-    const retained=this.state.devices.filter(d=>this.active(d.id)).concat(this.state.devices.filter(d=>!this.active(d.id)).slice(-31))
-    this.save({...this.state,devices:[...retained,record]})
+    const now=Date.now(),active=d=>!d.revokedAt&&d.expiresAt>now
+    const retained=this.state.devices.filter(active).concat(this.state.devices.filter(d=>!active(d)).slice(-31))
+    // Leave room for both timestamps even when the last pairing fills the store.
+    const devices=[...retained,record]
+    const reserve=devices.reduce((n,d)=>n+(active(d)?(d.firstPublicAccessAt?12:52):0),0)
+    this.save({...this.state,devices},reserve)
     const certificate=new crypto.X509Certificate(this.identity.certificate)
     return {device:{id,label:record.label,expiresAt},pairing:{...createPairing(this.identity.certificate,HOSTNAME),protocol:DEVICE_PROTOCOL,
       relayUrl:new URL('/relay/v1/e2ee',origin).href,routeToken,deviceId:id,deviceSecret,expiresAt,
@@ -1707,7 +1736,7 @@ class RelayHost {
   }
   e2eeAllowed() {
     // Encryption is independent of file-transfer and quota entitlements.
-    return !!this.config && this.e2eeOverride !== false
+    return !!this.config && !this.config.detached && this.e2eeOverride !== false
   }
   enrollmentFingerprint() {
     fs.mkdirSync(this.root,{recursive:true,mode:0o700})
@@ -1719,7 +1748,7 @@ class RelayHost {
     return crypto.createHash('sha256').update(key.export({format:'pem',type:'spki'})).digest('hex')
   }
   regularQuotaAvailable() {
-    return this.daily?.remainingBytes > 0 && this.daily.resetsAt > Date.now()
+    return (this.daily?.unlimited || this.daily?.remainingBytes > 0) && this.daily.resetsAt > Date.now()
   }
   fullFileAccess() {
     return this.daily?.fileTransfer === true && this.daily.resetsAt > Date.now()
@@ -1729,19 +1758,22 @@ class RelayHost {
       ? (filePage ? BASIC_FILE_BYTES : BASIC_UPLOAD_BYTES) : null
   }
   status() {
-    const config = this.config
+    const config = this.config?.detached ? null : this.config
     let phase = this.phase
     const e2eeAllowed = this.e2eeAllowed()
     if (config && Date.now() >= config.expiresAt) phase = 'expired'
     else if (config?.enabled && this.daily?.exhausted && (this.e2eeEnabled || !this.daily.fallbackRemainingBytes)) phase = 'quota-exceeded'
     else if (config?.enabled && this.daily?.unavailable) phase = 'quota-unavailable'
+    const daily = this.daily?.unlimited
+      ? { unlimited: true, period: this.daily.period, usedBytes: this.daily.usedBytes,
+          resetsAt: this.daily.resetsAt, fileTransfer: true }
+      : this.daily
     return { supported: true, enabled: !!config?.enabled, configured: !!config, phase,
       publicUrl: config?.publicUrl || '', expiresAt: config?.expiresAt || null,
       ...(['early-test','afdian-31'].includes(config?.displayPlan) ? { displayPlan: config.displayPlan } : {}),
-      fingerprint: config?.fingerprint || '', daily: this.daily, usageUpdatedAt: this.updatedAt,
+      fingerprint: config?.fingerprint || '', daily, usageUpdatedAt: this.updatedAt,
       quotaPending: !!config?.enabled && !this.daily, error: this.error,
       quotaPeriod: config?.quotaPeriod || 'day', fileTransfer: config?.quotaPeriod === 'month' ? this.daily?.fileTransfer === true : config?.fileTransfer !== false,
-      monthlyLimitBytes: config?.quotaPeriod === 'month' ? this.daily?.limitBytes || config.monthlyLimitBytes : null,
       e2ee: { allowed: e2eeAllowed, enabled: e2eeAllowed && this.e2eeEnabled, configured: e2eeAllowed && !!this.endpoint, fingerprint: e2eeAllowed ? this.e2eeFingerprint : '', deviceCount: e2eeAllowed ? this.devices?.routes().length || 0 : 0 },
       server: this.origin, busy: this.busy, legacyAvailable: !config && !!this.legacy(),
       activationImport: true, ...(config?.activationId ? { activationId: config.activationId } : {}) }
@@ -1778,7 +1810,7 @@ class RelayHost {
         allowFiles: () => this.fullFileAccess(), allowSmallUploads: () => this.regularQuotaAvailable(),
         requireFileLane: () => Number(this.daily?.basicReserveBytes) > 0 })
       const endpoint = this.endpoint
-      e2ee = { routeTokenHash: crypto.createHash('sha256').update(identity.routeToken).digest('hex'), devices: this.devices.routes(), policy, allowPlain: true, fileLane: true,
+      e2ee = { routeTokenHash: crypto.createHash('sha256').update(identity.routeToken).digest('hex'), devices: this.devices.routes(this.config.expiresAt), policy, allowPlain: true, fileLane: true,
         accept: (...args) => endpoint.accept(...args), acceptPlain: (...args) => endpoint.acceptPlain(...args) }
       const pairing = createPairing(identity.certificate, HOSTNAME)
       this.e2eeFingerprint = pairing.fingerprint
@@ -1804,9 +1836,6 @@ class RelayHost {
     client.on('usage', daily => {
       if (this.client !== client) return
       this.daily = daily; this.updatedAt = Date.now()
-      if (this.config?.quotaPeriod === 'month' && typeof daily?.fileTransfer === 'boolean' && this.config.dataPack !== daily.fileTransfer) {
-        try { this.save({ ...this.config, dataPack: daily.fileTransfer }) } catch {}
-      }
     })
     client.start()
   }
@@ -1852,6 +1881,12 @@ class RelayHost {
       return this.deviceStatus()
     } finally {this.busy=false}
   }
+  treeSignature(id, binding) {
+    if (!this.config || this.config.grantId !== id || this.config.tunnelOrigin !== this.origin || !fs.existsSync(this.keyFile))
+      throw fault('HOST_NOT_CONFIGURED', 409)
+    return crypto.sign(null, Buffer.from(JSON.stringify(['dsh-relay-tree-v1', id, binding])),
+      fs.readFileSync(this.keyFile)).toString('base64url')
+  }
   async billingAccess() {
     const config = this.config
     if (!config || !fs.existsSync(this.keyFile)) throw fault('HOST_NOT_CONFIGURED', 409)
@@ -1870,6 +1905,13 @@ class RelayHost {
       if (!/^R[A-F0-9]{16}$/.test(result?.id) || !/^hr1\.[A-Za-z0-9_-]{43}$/.test(result?.token)) throw fault('INVALID_SERVER_RESPONSE', 502)
       return { id: result.id, token: result.token }
     } finally { this.billingBusy = false }
+  }
+  async detach(id) {
+    if (this.config?.grantId !== id || this.config.detached) return
+    await this.change('disable')
+    if (this.config?.grantId !== id || this.config.enabled) throw fault('HOST_CHANGED', 409)
+    this.save({ ...this.config, detached: true })
+    this.daily = null; this.updatedAt = null
   }
   async change(action, key, activationId) {
     if (this.busy) throw fault('RELAY_OPERATION_BUSY', 409)
@@ -1898,7 +1940,7 @@ class RelayHost {
         const imported = action === 'activate-file'
         const match = (imported ? /^dsra_([a-f0-9]{16})\.[A-Za-z0-9_-]{43}$/ : /^dsrp_([a-f0-9]{16})\.[A-Za-z0-9_-]{43}$/).exec(code)
         if (!match) throw fault('INVALID_AUTHORIZATION', 400)
-        if (imported && this.config && this.config.grantId !== match[1]) throw fault('HOST_ALREADY_CONFIGURED', 409)
+        if (imported && this.config && !this.config.detached && this.config.grantId !== match[1]) throw fault('HOST_ALREADY_CONFIGURED', 409)
         const activationHash = imported ? crypto.createHash('sha256').update(code).digest('hex') : null
         if (activationHash && this.config?.activationHash === activationHash && this.config.enabled) return this.status()
         fs.mkdirSync(this.root, { recursive: true, mode: 0o700 })
@@ -1917,7 +1959,7 @@ class RelayHost {
           ...(imported ? { activationId, activationHash } : {}) })
         this.daily = null; this.updatedAt = null; this.start()
       } else if (action === 'enable') {
-        if (!this.config) throw fault('HOST_NOT_CONFIGURED', 409)
+        if (!this.config || this.config.detached) throw fault('HOST_NOT_CONFIGURED', 409)
         this.save({ ...this.config, enabled: true }); this.start()
       } else if (action === 'disable') {
         if (this.config) this.save({ ...this.config, enabled: false })
@@ -2003,35 +2045,60 @@ function normalizedRoutes(values){
 }
 function assertTree(t){
   check(t?.version===1&&idOK(t.account))
-  for(const [key,limit] of [['hosts',48],['devices',128]]){
-    check(Array.isArray(t[key])&&t[key].length<=limit&&new Set(t[key].map(x=>x.id)).size===t[key].length)
+  // Controllers do not consume host slots. Bound snapshots by serialized bytes
+  // (including tombstones), independently of the number of phones in a plan.
+  check(Buffer.byteLength(JSON.stringify(t))<138000,'TREE_FULL')
+  if(t.name!==undefined||t.nameSeq!==undefined)
+    check(!!t.name&&label(t.name)===t.name&&Number.isSafeInteger(t.nameSeq)&&t.nameSeq>=1)
+  for(const key of ['hosts','devices']){
+    check(Array.isArray(t[key])&&(key!=='hosts'||t.hosts.length<=48)&&new Set(t[key].map(x=>x.id)).size===t[key].length)
     for(const r of t[key]){
       check(idOK(r.id)&&label(r.name)===r.name&&!!r.name&&Number.isSafeInteger(r.seq)&&r.seq>=1)
+      check(r.nameSeq===undefined||Number.isSafeInteger(r.nameSeq)&&r.nameSeq>=1)
       if(key==='hosts')check((r.autoName===undefined||typeof r.autoName==='boolean')&&
         Array.isArray(r.urls)&&JSON.stringify(normalizedRoutes(r.urls))===JSON.stringify(r.urls)&&
         /^[0-9a-f]{64}$/.test(r.fingerprint))
       else check(typeof r.pub==='string'&&digest(r.pub).slice(0,32)===r.id&&
+        (r.defaultManager===undefined||typeof r.defaultManager==='boolean')&&
         (r.role===undefined||roles.includes(r.role))&&(r.role!=='limited'||idOK(r.scope)))
     }
   }
-  check(Buffer.byteLength(JSON.stringify(t))<138000,'TREE_FULL')
 }
 // A relay enrollment belongs to one host, even after its pairing ID was reset.
 // Leave existing stores readable. Reject a conflicting addition before committing it.
 function checkHostIdentity(hosts,row){
   check(!hosts.some(h=>h.id!==row.id&&h.fingerprint===row.fingerprint),'ALREADY_LINKED')
 }
+// Name edits must not overwrite a concurrent route refresh or permission
+// reduction. Older snapshots have no independent display-name revision.
+function newerName(a,b){
+  const n=(a.nameSeq||0)-(b.nameSeq||0)
+  return n>0||(!n&&a.name>b.name)?a:b
+}
+function newerRow(old,row,isDevice){
+  if(row.removed||row.seq!==old.seq)return row.removed||row.seq>old.seq?row:old
+  // Automatic conflict resolution is not a manual permission edit.
+  // An explicit choice at another host always beats the proposal.
+  if(isDevice&&!!row.defaultManager!==!!old.defaultManager)return row.defaultManager?old:row
+  return JSON.stringify(row)>JSON.stringify(old)?row:old
+}
 function mergeTree(before,after){
   assertTree(after)
   check(after.account===before.account,'ACCOUNT_MISMATCH')
   const result={version:1,account:before.account}
+  const title=newerName(before,after)
+  if(title.nameSeq){result.name=title.name;result.nameSeq=title.nameSeq}
   for(const name of ['hosts','devices']){
     const rows=new Map()
     for(const r of [...before[name],...after[name]]){
       const old=rows.get(r.id)
       // Revocations are terminal. Offline copies can never re-add a revoked controller.
-      if(!old||(!old.removed&&(r.removed||r.seq>old.seq||
-        r.seq===old.seq&&JSON.stringify(r)>JSON.stringify(old))))rows.set(r.id,r)
+      if(!old){rows.set(r.id,r);continue}
+      if(old.removed)continue
+      const winner=newerRow(old,r,name==='devices')
+      const display=newerName(old,r)
+      rows.set(r.id,winner.removed||!display.nameSeq||display===winner?winner:{
+        ...winner,name:display.name,nameSeq:display.nameSeq,...(name==='hosts'?{autoName:false}:{})})
     }
     result[name]=[...rows.values()].sort((a,b)=>a.id.localeCompare(b.id))
     if(name==='hosts')for(const row of result.hosts){
@@ -2039,6 +2106,15 @@ function mergeTree(before,after){
         checkHostIdentity(result.hosts,row)
     }
   }
+  // Two hosts may each have approved their first phone while disconnected.
+  // Converge on one automatic manager without undoing explicit role choices.
+  let hasDefault=false
+  result.devices=result.devices.map(row=>{
+    if(!row.defaultManager||row.removed||row.role!=='manager')return row
+    if(!hasDefault){hasDefault=true;return row}
+    const {defaultManager,...rest}=row
+    return {...rest,role:'personal'}
+  })
   assertTree(result)
   return result
 }
@@ -2084,6 +2160,10 @@ class AccountTree {
     const id=this.identity()
     check(idOK(id),'HOST_ID_UNAVAILABLE')
     const source=this.describe(),prior=this.tree?.hosts.find(h=>h.id===id)
+    if(source.grant&&source.grant===this.data?.relayDetached){
+      source.grant='';source.expiry=0;source.plan=''
+      source.urls=source.urls.filter(u=>u!==this.relay.config?.publicUrl)
+    }
     // Preserve the actual name for pairing and identification. Controllers
     // can use a compact label only when the owner hasn't chosen a name.
     const custom=label(name),system=label(source.name)||'主机 '+id.slice(-6)
@@ -2091,7 +2171,10 @@ class AccountTree {
       autoName:!custom&&(!prior||(prior.autoName??(prior.name===system))),
       fingerprint:source.fingerprint,urls:normalizedRoutes(source.urls),grant:source.grant||'',
       plan:source.plan||'',expiry:source.expiry||0,cloud:this.data?.cloud!==false,encrypted:!!source.encrypted,auto:prior?.auto!==false,seq:prior?.seq||1}
+    if(row.grant&&row.grant===this.data?.relaySeat)row.treeRelay=true
     if(prior?.recovery)row.recovery=prior.recovery
+    if(prior?.nameSeq)row.nameSeq=prior.nameSeq
+    if(prior&&custom&&(custom!==prior.name||prior.autoName!==false))row.nameSeq=(prior.nameSeq||0)+1
     if(prior&&JSON.stringify(row)!==JSON.stringify(prior))row.seq++
     return row
   }
@@ -2101,6 +2184,23 @@ class AccountTree {
     if(old?.removed||JSON.stringify(row)===JSON.stringify(old))return
     checkHostIdentity(this.tree.hosts,row)
     this.edit(d=>{d.tree.hosts=d.tree.hosts.filter(h=>h.id!==row.id).concat(row).sort((a,b)=>a.id.localeCompare(b.id))})
+  }
+  rename({target='host',id,name,account}){
+    check(this.data,'TREE_NOT_READY')
+    if(account!==undefined)check(account===this.tree.account,'ACCOUNT_MISMATCH')
+    const display=label(name)
+    check(display&&display===name.trim()&&!/[\ud800-\udfff]/u.test(display),'INVALID_NAME')
+    const kind=target==='host'?'hosts':target==='device'?'devices':null
+    if(target==='host'&&id===undefined&&account===undefined)id=this.identity()
+    check(target==='tree'?id===this.tree.account:kind&&idOK(id),'INVALID_TARGET')
+    this.edit(d=>{
+      const row=kind?d.tree[kind].find(x=>x.id===id&&!x.removed):d.tree
+      check(row,'UNKNOWN_DEVICE')
+      if(row.name===display&&(target!=='host'||row.autoName===false))return
+      row.name=display
+      row.nameSeq=(row.nameSeq||0)+1
+      if(target==='host')row.autoName=false
+    })
   }
   create(name,wallet,cloud=true){
     check(!this.data&&!this.damaged,'ALREADY_LINKED')
@@ -2150,7 +2250,7 @@ class AccountTree {
   resetSessions(){
     this.sessions.clear()
     this.code=this.pending=this.pairing=this.exported=null
-    this.billing.value=null;this.billing.error='';this.billing.next=0
+    this.billing.manual=null;this.billing.value=null;this.billing.services=null;this.billing.error='';this.billing.next=0
     this.onRevoke(true)
   }
   // Only the requesting host can open the short-lived reply.
@@ -2212,6 +2312,7 @@ class AccountTree {
     const stale=this.data.recovery&&!other.hosts?.some(h=>h.id===this.identity()&&h.recovery===this.data.recovery)
     if(stale){
       assertTree(other)
+      delete other.name;delete other.nameSeq
       other.hosts=[]
       other.devices=other.devices.filter(d=>d.removed)
     }
@@ -2230,11 +2331,13 @@ class AccountTree {
   }
   // A legacy grant keeps its original service access. It never becomes a manager.
   manager(id){return this.active(id)?.role==='manager'}
-  changeRole(id,role){
+  changeRole(id,role,automatic=false){
     check(roles.includes(role)&&this.tree?.devices.some(d=>!d.removed&&d.id===id),'INVALID_ROLE')
     this.edit(d=>{
       const row=d.tree.devices.find(x=>x.id===id)
       row.role=role
+      if(automatic&&role==='manager')row.defaultManager=true
+      else delete row.defaultManager
       if(role==='limited')row.scope=this.identity()
       else delete row.scope
       row.seq++
@@ -2277,11 +2380,13 @@ class AccountTree {
       join:!!p.join,role:known?.role||(roster.firstController?'manager':'personal'),
       known:!!known,upgrade,roster}
   }
-  decidePair({id,device,role}){
+  decidePair({id,device,role,defaultRole}){
     const p=this.getPair(id)
     check(p.status==='waiting'&&p.device===device,'EXPIRED')
     if(role==='deny'){p.status='denied';return this.pairStatus(id)}
     const proposal=this.pairStatus(id)
+    const automatic=role===undefined||defaultRole!==undefined
+    if(defaultRole!==undefined)check(defaultRole===proposal.role&&role===defaultRole,'PAIR_ROLE_CHANGED')
     if(role===undefined)role=proposal.role
     check(roles.includes(role),'INVALID_ROLE')
     if(p.join){
@@ -2296,8 +2401,9 @@ class AccountTree {
     const existing=this.tree.devices.find(d=>d.id===device)
     check(!existing||this.active(device),'DEVICE_REVOKED')
     if(!existing)this.edit(d=>d.tree.devices.push({id:device,name:p.name,pub:p.pub,seq:1,role,
+      ...(automatic&&role==='manager'?{defaultManager:true}:{}),
       ...(role==='limited'?{scope:this.identity()}:{})}))
-    else if(proposal.upgrade)this.changeRole(device,role)
+    else if(proposal.upgrade)this.changeRole(device,role,automatic)
     this.publish()
     p.status='approved'
     return this.pairStatus(id)
@@ -2397,6 +2503,7 @@ class AccountTree {
     const p=this.pairing
     const pending=this.manager(device)&&p?.until>this.now()&&p.status==='waiting'?this.pairStatus(p.id):undefined
     return {configured:true,account,host:this.identity(),device,cloud:this.data.cloud,pending,
+      name:limited?undefined:this.tree.name,canRename:!device||this.manager(device),
       ...(!device||this.manager(device)?{roster:this.roster()}:{}),
       canManageServices:!device||!this.active(device).role||this.manager(device),
       hosts:hosts.filter(h=>!h.removed&&(!limited||h.id===this.identity())).map(h=>({...h,...(device&&h.id!==this.identity()?{token:this.token(h.id,device)}:{})})),
@@ -2409,7 +2516,7 @@ class AccountTree {
       const row=this.active(device)
       const permitted=['sync','claim']
       if(!row?.role||row.role==='manager')permitted.push('refresh','buy','cancel','check')
-      if(this.manager(device))permitted.push('decidePair','revoke','setRole','approveHost')
+      if(this.manager(device))permitted.push('checkout','linkRelay','addRelayHost','removeRelayHost','decidePair','revoke','setRole','approveHost','rename')
       check(row&&permitted.includes(action),'OWNER_REQUIRED')
       if(['revoke','setRole'].includes(action))check(input.id!==device,'OWNER_REQUIRED')
     }
@@ -2422,6 +2529,7 @@ class AccountTree {
     if(action==='decidePair')return this.decidePair(input)
     if(action==='revoke')this.revoke(input.id)
     if(action==='setRole')this.changeRole(input.id,input.role)
+    if(action==='rename')this.rename(input)
     if(!device){
       if(action==='beginPair')return this.beginPair()
       if(action==='pairStatus')return this.pairStatus(input.id)
@@ -2440,13 +2548,14 @@ class AccountTree {
       if(action==='accept')this.accept(input.response)
       if(action==='invite')return {code:this.invite()}
       if(action==='backup'){check(this.data);return {wallet:this.data.wallet}}
-      if(action==='rename')this.publish(input.name)
       if(action==='cloud')this.edit(d=>{d.cloud=input.enabled===true})
     }
     if(this.data){
       if(action==='sync'&&Array.isArray(input.blobs))for(const blob of input.blobs.slice(0,12))this.merge(blob)
       if(device)check(this.active(device),'OWNER_REQUIRED')
       this.publish()
+      if(['linkRelay','addRelayHost','removeRelayHost'].includes(action))await this.billing.manage(input,device)
+      if(action==='checkout')return this.billing.checkout(input,device)
       if(action==='buy')await this.billing.buy(input.targets,input.need,device)
       if(action==='cancel')this.billing.cancel()
       if(action==='check')await this.billing.refresh(input.trade)
@@ -2465,6 +2574,7 @@ const crypto=require('node:crypto')
 const https=require('node:https')
 const {fault,digest}=require('./registry.cjs')
 
+const {postRelay}=require('./client.cjs')
 function request(relay,wallet,method,input){
   const origin=new URL(relay.origin)
   if(origin.protocol!=='https:'||origin.username||origin.password||origin.origin!==relay.origin)throw fault('INVALID_SERVER')
@@ -2491,8 +2601,20 @@ function request(relay,wallet,method,input){
     req.end(payload)
   })
 }
-function findGrant(row,ledger){
-  return ledger.hosts.find(g=>g.id===row.grant||g.fingerprint===row.fingerprint)
+// Billing belongs to the service, enrollment to the exact host key. Never
+// use the root activation code to refresh a different member of that service.
+function memberOf(row,services){
+  const matches=services?.filter(s=>s.seats.some(m=>m.fingerprint===row.fingerprint))||[]
+  return matches.find(s=>s.active)||matches.find(s=>s.seats.some(m=>m.id===row.grant))||matches.at(-1)
+}
+function findGrant(row,ledger,group){
+  if(group)return ledger.hosts.find(g=>g.shared&&g.id===group.id)
+  return ledger.hosts.find(g=>!g.shared&&!g.detached&&(g.id===row.grant||g.fingerprint===row.fingerprint))
+}
+function checkOperator(owner,device){
+  if(!device)return
+  const row=owner.active(device)
+  if(!row||row.role&&row.role!=='manager')throw fault('OWNER_REQUIRED',403)
 }
 class TreeBilling{
   constructor(owner,post){
@@ -2500,17 +2622,126 @@ class TreeBilling{
     this.post=(route,value={})=>(post||request)(owner.relay,owner.data.wallet,route,value)
     this.value=null;this.error='';this.next=0
   }
+  proof(){
+    return crypto.createHmac('sha256',Buffer.from(this.owner.data.seed,'base64url')).update('relay-tree-access-v1').digest('hex')
+  }
+  access(action,input={}){
+    const {origin,ca}=this.owner.relay
+    return postRelay(origin,'/relay/v1/tree',{action,proof:this.proof(),...input},ca)
+  }
+  async list(){
+    const v=await this.access('list')
+    if(v.maxHosts!==3||!Array.isArray(v.services)||v.services.some(s=>!Array.isArray(s.seats)||s.seats.length>3))
+      throw fault('SERVER_UPDATE_REQUIRED',409)
+    this.services=v.services
+    this.manual=v.manual===true && v.priceCents===500 ? {closed:v.closed,orders:v.orders||[]} : null
+  }
+  serviceSummary(){
+    return (this.services||[]).map(s=>({
+      id:s.id,expiresAt:s.expiresAt,active:s.active,plan:s.plan,pending:s.pending,
+      ...(this.manual?{usedBytes:s.usedBytes,renewable:s.renewable}:{}),
+      seats:s.seats.map(seat=>({id:seat.id,pending:seat.pending,
+        host:this.owner.tree.hosts.find(h=>!h.removed&&h.fingerprint===seat.fingerprint)?.id||''}))
+    }))
+  }
+  checkout({id,service,months},device){
+    return this.run(async()=>{
+      const owner=this.owner
+      if(device&&!owner.manager(device))throw fault('OWNER_REQUIRED',403)
+      await this.list()
+      if(!this.manual)throw fault('SALES_CLOSED',409)
+      if(!Number.isInteger(months)||months<1||months>3||typeof service!=='string')throw fault('INVALID_TARGET')
+      const group=this.services.find(g=>g.id===service)
+      const host=owner.tree.hosts.find(h=>!h.removed&&h.id===id)
+      const pending=this.manual.orders.some(a=>a.months===months&&(service?a.service===service:host&&a.target===host.fingerprint))
+      if(this.manual.closed&&!pending)throw fault('SALES_CLOSED',409)
+      if(service){
+        if(id!==''||!group||!pending&&!(group.renewable>=months))throw fault('RENEWAL_UNAVAILABLE',409)
+      }else if(!host||memberOf(host,this.services)?.active||host.grant&&!host.treeRelay&&!this.services.some(g=>g.id===host.grant)){
+        throw fault('HOST_ALREADY_CONFIGURED',409)
+      }
+      if(device&&!owner.manager(device))throw fault('OWNER_REQUIRED',403)
+      const result=await this.access('checkout',{id:service,months,target:host?.fingerprint})
+      if(!/^R[A-F0-9]{16}$/.test(result.id)||!/^[\w-]{43}$/.test(result.ticket))throw fault('INVALID_SERVER_RESPONSE',502)
+      if(device&&!owner.manager(device))throw fault('OWNER_REQUIRED',403)
+      return {host:owner.identity(),order:{id:result.id,ticket:result.ticket}}
+    })
+  }
+  async manage(input,device){
+    return this.run(async()=>{
+      const owner=this.owner, {action,id,service,seat}=input
+      if(device&&!owner.manager(device))throw fault('OWNER_REQUIRED',403)
+      await this.list()
+      const group=this.services.find(g=>g.id===service)
+      const row=owner.tree.hosts.find(h=>h.id===id&&!h.removed)
+      if(device&&!owner.manager(device))throw fault('OWNER_REQUIRED',403)
+      if(action==='linkRelay'){
+        if(!row||row.id!==owner.identity()||!row.grant||row.grant!==service)throw fault('HOST_CHANGED',409)
+        const hash=digest('relay-service-v1\0'+this.proof())
+        await this.access('link',{id:service,signature:owner.relay.treeSignature(service,hash)})
+      }else if(action==='addRelayHost'){
+        if(!group||!row)throw fault('INVALID_TARGET')
+        await this.access('add',{id:group.id,target:row.fingerprint})
+      }else if(action==='removeRelayHost'){
+        const member=group?.seats.find(s=>s.id===seat)
+        if(!member)throw fault('UNKNOWN_TARGET',409)
+        await this.access('remove',{id:group.id,target:member.fingerprint,seat})
+      }else throw fault('INVALID_ACTION')
+      await this.list()
+      await this.enrollSeat()
+      owner.publish()
+    })
+  }
+  async enrollSeat(){
+    const owner=this.owner, local=owner.relay.config
+    const me=owner.tree.hosts.find(h=>h.id===owner.identity()&&!h.removed)
+    if(!me||!this.services)return
+    const group=this.services.find(s=>s.active&&s.seats.some(m=>m.fingerprint===me.fingerprint))
+    const seat=group?.seats.find(s=>s.fingerprint===me.fingerprint)
+    // A grant on another provider or an unlinked legacy plan must never be
+    // overwritten just because a local copy of the tree was merged.
+    const last=owner.data.relaySeat
+    const tracked=local&&(last===local.grantId||this.services.some(s=>s.id===local.grantId&&!s.seats.some(m=>m.id===s.id)))
+    if(!seat){
+      if(tracked&&!this.services.some(s=>s.seats.some(m=>m.id===local.grantId))){
+        await owner.relay.detach(local.grantId)
+        if(owner.data.relayDetached!==local.grantId)owner.edit(d=>{d.relayDetached=local.grantId})
+        owner.publish()
+      }
+      return
+    }
+    if(local&&local.grantId!==seat.id&&!tracked&&local.expiresAt>owner.now())return
+    if(local?.grantId===seat.id&&last!==seat.id){
+      owner.edit(d=>{d.relaySeat=seat.id})
+      owner.publish()
+    }
+    if(group.id===seat.id&&!group.treeIssued)return
+    if(local?.grantId===seat.id&&(!local.enabled||local.expiresAt>=group.expiresAt))return
+    const {key}=await this.access('key',{id:group.id,target:me.fingerprint})
+    if(!/^dsrp_[a-f0-9]{16}\.[\w-]{43}$/.test(key)||key.slice(5,21)!==seat.id)throw fault('INVALID_SERVER_RESPONSE',502)
+    if(owner.relay.config!==local||owner.describe().fingerprint!==me.fingerprint)throw fault('HOST_CHANGED',409)
+    await owner.relay.change('enroll',key)
+    owner.edit(d=>{d.relaySeat=seat.id;delete d.relayDetached})
+    owner.publish()
+    if(group.pending||seat.pending)await this.list()
+  }
   summary(){
     const v=this.value,p=this.owner.data?.purchase
     const paid=!!p?.need&&v?.orders.some(o=>o.checkout===p.checkout)
-    return {known:!!v,closed:v?.closed,available:v?.available||0,slots:v?.slots,
-      error:this.error,waiting:p?{count:p.need,ids:p.ids,paid:!!paid,url:paid?'':p.url}:null,
+    return {services:this.serviceSummary(),treeReady:!!this.services,known:!!this.manual||!!v,closed:this.manual?.closed??v?.closed,
+      ...(this.manual?{manual:true,applications:this.manual.orders.map(({id,service,months,status,target})=>({
+        id,service,months,status,host:this.owner.tree.hosts.find(h=>!h.removed&&h.fingerprint===target)?.id||''
+      }))}:{}),available:v?.available||0,slots:v?.slots,
+      error:this.error||(v&&(!this.services||v.treeServices!==1)?'SERVER_UPDATE_REQUIRED':''),waiting:p?{count:p.need,ids:p.ids,paid:!!paid,url:paid?'':p.url}:null,
       orders:v?.orders.slice(-12).map(o=>({trade:o.trade,at:o.at,units:o.units.length}))||[],
       hosts:this.owner.tree.hosts.map(row=>{
-        const g=v&&findGrant(row,v)
-        const legacy=!!row.grant&&!g
-        return {id:row.id,legacy,count:g?.count||0,capacity:legacy?0:g?.capacity??3,
-          expiresAt:g?.expiresAt||row.expiry,pending:!!g?.pending,next:g?.next}
+        const member=memberOf(row,this.services)
+        const g=v&&findGrant(row,v,member)
+        const prior=row.grant&&!row.treeRelay&&!this.services?.some(s=>s.id===row.grant)
+        const legacy=!!prior&&!g&&!member
+        const linkable=!member&&prior&&row.id===this.owner.identity()&&row.grant||undefined
+        return {id:row.id,legacy,service:member?.id,active:!!member?.active,linkable,count:g?.count||0,capacity:!this.services||v?.treeServices!==1||legacy||member&&!g||g&&!g.shared?0:g?.capacity??3,
+          expiresAt:member?.expiresAt||g?.expiresAt||(prior?row.expiry:0),pending:!!g?.pending||!!member?.seats.find(s=>s.fingerprint===row.fingerprint)?.pending,next:g?.next}
       })}
   }
   cancel(){
@@ -2532,7 +2763,14 @@ class TreeBilling{
     return this.lock
   }
   schedule(){
-    if(this.owner.data?.cloud&&!this.lock&&this.owner.now()>=this.next)this.refresh().catch(()=>{})
+    const {data,relay}=this.owner
+    if(!data||this.lock||this.owner.now()<this.next)return
+    if(data.cloud||data.purchase)this.refresh().catch(()=>{})
+    else if(data.relaySeat&&relay.config?.grantId===data.relaySeat&&!relay.config.detached){
+      // A local-only tree still needs to receive withdrawals and seat changes.
+      // Do not send a wallet, query orders or read/write a tree snapshot here.
+      this.run(async()=>{await this.list();await this.enrollSeat()}).catch(()=>{})
+    }
   }
   async state(trade){
     const p=this.owner.data.purchase
@@ -2544,11 +2782,14 @@ class TreeBilling{
   }
   async backup(){
     const owner=this.owner
-    if(!owner.data.cloud||!this.value.orders.length)return
+    if(!owner.data.cloud)return
+    const manual=this.manual&&this.services?.some(s=>s.active&&s.plan==='sponsor-basic')
+    if(!manual&&!this.value?.orders.length)return
+    const snapshot=data=>manual?this.access('backup',{snapshot:data}):this.post('tree',data)
     for(let i=0;i<3;i++){
-      const {revision,blob}=await this.post('tree')
+      const {revision,blob}=await snapshot()
       if(blob&&owner.merge(blob))return
-      try{await this.post('tree',{revision,blob:owner.packet()});return}
+      try{await snapshot({revision,blob:owner.packet()});return}
       catch(e){if(e.code!=='TREE_CONFLICT'||i===2)throw e}
     }
   }
@@ -2557,24 +2798,30 @@ class TreeBilling{
     let v=this.value
     if(p&&!v.closed){
       const paid=p.need&&v.orders.find(o=>o.checkout===p.checkout&&o.units.length===p.need)
+      if(!p.shared&&!v.received&&v.treeServices===1)throw fault('LEGACY_CHECKOUT',409)
       if(v.received||!p.need||paid){
         if(!v.received){
-          v=await this.post('allocate',{requestId:p.requestId,targets:p.targets,...(paid?{checkout:paid.trade}:{})})
+          v=await this.post('allocate',{requestId:p.requestId,targets:p.targets,...(p.shared?{proof:this.proof()}:{}),...(paid?{checkout:paid.trade}:{})})
           this.value=v
         }
+        if(p.shared)await this.list()
         owner.edit(d=>{delete d.purchase})
       }
     }
     const me=owner.tree.hosts.find(h=>h.id===owner.identity())
-    const grant=findGrant(me,v),local=owner.relay.config
-    if(!grant||(local&&local.grantId!==grant.id)||grant.fingerprint&&grant.fingerprint!==me.fingerprint)return
-    const first=(grant.pending||!local&&grant.expiresAt>owner.now())&&grant.fingerprint===me.fingerprint&&!v.closed
+    const group=memberOf(me,this.services)
+    const grant=findGrant(me,v,group),local=owner.relay.config
+    if(!grant||grant.detached||grant.fingerprint&&grant.fingerprint!==me.fingerprint)return
+    const replacing=local&&local.grantId!==grant.id
+    if(replacing&&local.grantId!==owner.data.relayDetached&&local.grantId!==owner.data.relaySeat&&local.expiresAt>owner.now())return
+    const first=(grant.pending||(!local||replacing)&&grant.expiresAt>owner.now())&&grant.fingerprint===me.fingerprint&&!v.closed
     const stale=local?.enabled&&grant.expiresAt>local.expiresAt&&grant.expiresAt>owner.now()
     if(!first&&!stale)return
-    const {key}=await this.post('key',{id:grant.id})
+    const {key}=await this.post('key',{id:grant.id,...(grant.shared?{proof:this.proof()}:{})})
     if(!/^dsrp_[a-f0-9]{16}\.[\w-]{43}$/.test(key)||key.slice(5,21)!==grant.id)throw fault('INVALID_SERVER_RESPONSE',502)
     if(owner.relay.config!==local||owner.describe().fingerprint!==me.fingerprint)throw fault('HOST_CHANGED',409)
     await owner.relay.change('enroll',key)
+    if(grant.shared)owner.edit(d=>{d.relaySeat=grant.id;delete d.relayDetached})
     owner.publish()
     await this.state()
   }
@@ -2582,42 +2829,69 @@ class TreeBilling{
     if(this.lock&&!trade)return this.lock
     return this.run(async()=>{
       this.owner.publish()
-      await this.state(trade)
+      // Existing services also work on brokers which do not offer new sales.
+      try{await this.list()}catch(e){this.services=null;this.manual=null;if(e.code!=='NOT_FOUND'&&e.code!=='ENROLLMENT_REJECTED')throw e}
+      await this.enrollSeat()
+      if(this.manual&&!trade){
+        this.value=null
+        await this.backup()
+        return
+      }
+      try{await this.state(trade)}catch(e){
+        if(this.services&&!trade&&!this.owner.data.purchase&&e.code==='NOT_FOUND'){this.value=null;return}
+        throw e
+      }
+      const purchase=this.owner.data.purchase
       await this.settle()
+      if(purchase&&!this.owner.data.purchase&&this.services)await this.list()
+      if(this.services)await this.enrollSeat()
       await this.backup()
     })
   }
   buy(items,expected,device){
     const owner=this.owner
     return this.run(async()=>{
-      if(device&&!owner.active(device))throw fault('OWNER_REQUIRED',403)
+      checkOperator(owner,device)
       if(owner.data.purchase)throw fault('PURCHASE_PENDING',409)
       if(!Array.isArray(items)||!items.length||items.length>48||new Set(items.map(i=>i.id)).size!==items.length)throw fault('INVALID_TARGET')
       const v=await this.state()
       if(v.closed)throw fault('SALES_CLOSED',409)
-      let total=0,slots=0
-      const targets=items.map(({id,count})=>{
+      if(v.treeServices!==1)throw fault('SERVER_UPDATE_REQUIRED',409)
+      await this.list()
+      if(this.manual)throw fault('SALES_CLOSED',409)
+      if(v.hosts.some(g=>g.shared&&!this.services.some(s=>s.id===g.id)))throw fault('TREE_MISMATCH',409)
+      if(items.length>3)throw fault('TREE_HOST_LIMIT',409)
+      if(items.some(i=>i.count!==items[0].count))throw fault('SHARED_TERM_REQUIRED',409)
+      const total=items[0].count
+      const targets=items.map(({id,count,service})=>{
         const row=owner.tree.hosts.find(h=>h.id===id)
-        if(!row)throw fault('INVALID_TARGET')
-        if(row.id!==owner.identity()&&row.cloud===false)throw fault('TARGET_OFFLINE_ONLY',409)
-        const g=findGrant(row,v)
-        if(row.grant&&!g)throw fault('OLD_PLAN',409)
+        if(!row||row.removed)throw fault('INVALID_TARGET')
+        const group=memberOf(row,this.services)
+        const g=findGrant(row,v,group)
+        if(service!==undefined&&service!==(group?.id||''))throw fault('QUOTE_CHANGED',409)
+        if(group&&!g)throw fault('HOST_ALREADY_CONFIGURED',409)
+        if(row.grant&&!g&&!row.treeRelay&&!this.services.some(s=>s.id===row.grant))throw fault('OLD_PLAN',409)
+        if(group?.seats.some(m=>this.services.some(s=>s!==group&&s.active&&s.seats.some(x=>x.fingerprint===m.fingerprint))))throw fault('HOST_ALREADY_CONFIGURED',409)
         if(!Number.isInteger(count)||count<1||count>(g?.capacity??3))throw fault('TERM_LIMIT',409)
-        if(!g||(!g.pending&&!g.count))slots++
-        total+=count
-        return g?{id:g.id,count}:{name:'主机 · '+row.id.slice(-10),count,fingerprint:row.fingerprint}
+        if(g&&items.length>1)throw fault('SHARED_TERM_REQUIRED',409)
+        if(g?.shared&&!this.services.some(s=>s.id===g.id))throw fault('TREE_MISMATCH',409)
+        if(g&&!g.shared)throw fault('LINK_TREE_FIRST',409)
+        return g?{id:g.id,count}:{name:'资格 · '+crypto.randomBytes(6).toString('hex'),count,fingerprint:row.fingerprint}
       })
-      if(slots>v.slots)throw fault('PILOT_FULL',409)
+      const target=targets[0]
+      if(!target.id)target.seats=targets.slice(1).map(item=>item.fingerprint)
+      const prior=target.id&&v.hosts.find(g=>g.id===target.id)
+      if(!prior?.count&&v.slots<1)throw fault('PILOT_FULL',409)
       const need=Math.max(0,total-v.available)
       if(need!==expected||need>3)throw fault('QUOTE_CHANGED',409)
-      if(device&&!owner.active(device))throw fault('OWNER_REQUIRED',403)
+      checkOperator(owner,device)
       const requestId=crypto.randomBytes(24).toString('base64url'),checkout=digest(requestId).slice(0,16)
       const url=need?'https://ifdian.net/order/create?'+new URLSearchParams({plan_id:v.planId,product_type:'0',remark:v.note+'-'+checkout,month:String(need)}):''
       owner.edit(d=>{
-        d.cloud=true
-        d.purchase={need,url,targets,ids:items.map(r=>r.id),requestId,checkout}
+        d.purchase={shared:true,need,url,targets:[target],ids:items.map(r=>r.id),requestId,checkout}
       })
       await this.settle()
+      if(!owner.data.purchase){await this.list();await this.enrollSeat()}
       await this.backup()
     })
   }
@@ -11484,7 +11758,7 @@ const treeStreams=new Map()
 const accountTree=new embeddedRelayHost.AccountTree({
   root:relayHost.root,identity:pairingHostIdentity,relay:relayHost,
   describe(){
-    const c=relayHost.config
+    const c=relayHost.config?.detached?null:relayHost.config
     return {name:os.hostname(),fingerprint:relayHost.enrollmentFingerprint(),
       urls:[...lanAddresses().filter(ip=>net.isIPv4(ip)).map(ip=>'http://'+ip+':'+PORT),
         ...(c?.publicUrl?[c.publicUrl]:[])],

@@ -35,7 +35,7 @@ class RelayHost {
   }
   e2eeAllowed() {
     // Encryption is independent of file-transfer and quota entitlements.
-    return !!this.config && this.e2eeOverride !== false
+    return !!this.config && !this.config.detached && this.e2eeOverride !== false
   }
   enrollmentFingerprint() {
     fs.mkdirSync(this.root,{recursive:true,mode:0o700})
@@ -47,7 +47,7 @@ class RelayHost {
     return crypto.createHash('sha256').update(key.export({format:'pem',type:'spki'})).digest('hex')
   }
   regularQuotaAvailable() {
-    return this.daily?.remainingBytes > 0 && this.daily.resetsAt > Date.now()
+    return (this.daily?.unlimited || this.daily?.remainingBytes > 0) && this.daily.resetsAt > Date.now()
   }
   fullFileAccess() {
     return this.daily?.fileTransfer === true && this.daily.resetsAt > Date.now()
@@ -57,19 +57,22 @@ class RelayHost {
       ? (filePage ? BASIC_FILE_BYTES : BASIC_UPLOAD_BYTES) : null
   }
   status() {
-    const config = this.config
+    const config = this.config?.detached ? null : this.config
     let phase = this.phase
     const e2eeAllowed = this.e2eeAllowed()
     if (config && Date.now() >= config.expiresAt) phase = 'expired'
     else if (config?.enabled && this.daily?.exhausted && (this.e2eeEnabled || !this.daily.fallbackRemainingBytes)) phase = 'quota-exceeded'
     else if (config?.enabled && this.daily?.unavailable) phase = 'quota-unavailable'
+    const daily = this.daily?.unlimited
+      ? { unlimited: true, period: this.daily.period, usedBytes: this.daily.usedBytes,
+          resetsAt: this.daily.resetsAt, fileTransfer: true }
+      : this.daily
     return { supported: true, enabled: !!config?.enabled, configured: !!config, phase,
       publicUrl: config?.publicUrl || '', expiresAt: config?.expiresAt || null,
       ...(['early-test','afdian-31'].includes(config?.displayPlan) ? { displayPlan: config.displayPlan } : {}),
-      fingerprint: config?.fingerprint || '', daily: this.daily, usageUpdatedAt: this.updatedAt,
+      fingerprint: config?.fingerprint || '', daily, usageUpdatedAt: this.updatedAt,
       quotaPending: !!config?.enabled && !this.daily, error: this.error,
       quotaPeriod: config?.quotaPeriod || 'day', fileTransfer: config?.quotaPeriod === 'month' ? this.daily?.fileTransfer === true : config?.fileTransfer !== false,
-      monthlyLimitBytes: config?.quotaPeriod === 'month' ? this.daily?.limitBytes || config.monthlyLimitBytes : null,
       e2ee: { allowed: e2eeAllowed, enabled: e2eeAllowed && this.e2eeEnabled, configured: e2eeAllowed && !!this.endpoint, fingerprint: e2eeAllowed ? this.e2eeFingerprint : '', deviceCount: e2eeAllowed ? this.devices?.routes().length || 0 : 0 },
       server: this.origin, busy: this.busy, legacyAvailable: !config && !!this.legacy(),
       activationImport: true, ...(config?.activationId ? { activationId: config.activationId } : {}) }
@@ -106,7 +109,7 @@ class RelayHost {
         allowFiles: () => this.fullFileAccess(), allowSmallUploads: () => this.regularQuotaAvailable(),
         requireFileLane: () => Number(this.daily?.basicReserveBytes) > 0 })
       const endpoint = this.endpoint
-      e2ee = { routeTokenHash: crypto.createHash('sha256').update(identity.routeToken).digest('hex'), devices: this.devices.routes(), policy, allowPlain: true, fileLane: true,
+      e2ee = { routeTokenHash: crypto.createHash('sha256').update(identity.routeToken).digest('hex'), devices: this.devices.routes(this.config.expiresAt), policy, allowPlain: true, fileLane: true,
         accept: (...args) => endpoint.accept(...args), acceptPlain: (...args) => endpoint.acceptPlain(...args) }
       const pairing = createPairing(identity.certificate, HOSTNAME)
       this.e2eeFingerprint = pairing.fingerprint
@@ -132,9 +135,6 @@ class RelayHost {
     client.on('usage', daily => {
       if (this.client !== client) return
       this.daily = daily; this.updatedAt = Date.now()
-      if (this.config?.quotaPeriod === 'month' && typeof daily?.fileTransfer === 'boolean' && this.config.dataPack !== daily.fileTransfer) {
-        try { this.save({ ...this.config, dataPack: daily.fileTransfer }) } catch {}
-      }
     })
     client.start()
   }
@@ -180,6 +180,12 @@ class RelayHost {
       return this.deviceStatus()
     } finally {this.busy=false}
   }
+  treeSignature(id, binding) {
+    if (!this.config || this.config.grantId !== id || this.config.tunnelOrigin !== this.origin || !fs.existsSync(this.keyFile))
+      throw fault('HOST_NOT_CONFIGURED', 409)
+    return crypto.sign(null, Buffer.from(JSON.stringify(['dsh-relay-tree-v1', id, binding])),
+      fs.readFileSync(this.keyFile)).toString('base64url')
+  }
   async billingAccess() {
     const config = this.config
     if (!config || !fs.existsSync(this.keyFile)) throw fault('HOST_NOT_CONFIGURED', 409)
@@ -198,6 +204,13 @@ class RelayHost {
       if (!/^R[A-F0-9]{16}$/.test(result?.id) || !/^hr1\.[A-Za-z0-9_-]{43}$/.test(result?.token)) throw fault('INVALID_SERVER_RESPONSE', 502)
       return { id: result.id, token: result.token }
     } finally { this.billingBusy = false }
+  }
+  async detach(id) {
+    if (this.config?.grantId !== id || this.config.detached) return
+    await this.change('disable')
+    if (this.config?.grantId !== id || this.config.enabled) throw fault('HOST_CHANGED', 409)
+    this.save({ ...this.config, detached: true })
+    this.daily = null; this.updatedAt = null
   }
   async change(action, key, activationId) {
     if (this.busy) throw fault('RELAY_OPERATION_BUSY', 409)
@@ -226,7 +239,7 @@ class RelayHost {
         const imported = action === 'activate-file'
         const match = (imported ? /^dsra_([a-f0-9]{16})\.[A-Za-z0-9_-]{43}$/ : /^dsrp_([a-f0-9]{16})\.[A-Za-z0-9_-]{43}$/).exec(code)
         if (!match) throw fault('INVALID_AUTHORIZATION', 400)
-        if (imported && this.config && this.config.grantId !== match[1]) throw fault('HOST_ALREADY_CONFIGURED', 409)
+        if (imported && this.config && !this.config.detached && this.config.grantId !== match[1]) throw fault('HOST_ALREADY_CONFIGURED', 409)
         const activationHash = imported ? crypto.createHash('sha256').update(code).digest('hex') : null
         if (activationHash && this.config?.activationHash === activationHash && this.config.enabled) return this.status()
         fs.mkdirSync(this.root, { recursive: true, mode: 0o700 })
@@ -245,7 +258,7 @@ class RelayHost {
           ...(imported ? { activationId, activationHash } : {}) })
         this.daily = null; this.updatedAt = null; this.start()
       } else if (action === 'enable') {
-        if (!this.config) throw fault('HOST_NOT_CONFIGURED', 409)
+        if (!this.config || this.config.detached) throw fault('HOST_NOT_CONFIGURED', 409)
         this.save({ ...this.config, enabled: true }); this.start()
       } else if (action === 'disable') {
         if (this.config) this.save({ ...this.config, enabled: false })

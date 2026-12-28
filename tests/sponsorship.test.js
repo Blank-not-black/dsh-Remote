@@ -8,7 +8,8 @@ const http = require('node:http')
 const crypto = require('node:crypto')
 const { once } = require('node:events')
 const { spawnSync } = require('node:child_process')
-const { Registry } = require('../relay/registry.cjs')
+const { Registry, digest } = require('../relay/registry.cjs')
+const { treeAccess, binding } = require('../relay/tree-access.cjs')
 const { Sponsorship, createSponsorPortal, nextMonth, amountCents } = require('../relay/sponsorship.cjs')
 const { MonthlyQuota } = require('../relay/quota.cjs')
 const { basicPolicy } = require('../relay/basic-policy.cjs')
@@ -23,7 +24,7 @@ function fixture(t, { start, ...options } = {}) {
   Registry.init(file, { origin: 'https://relay.example.test', baseDomain: 'users.example.test' })
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   let now = start ?? Date.now()
-  const store = new Sponsorship({ file, adminToken: ADMIN, now: () => now, mailEnabled: true, ...options })
+  const store = new Sponsorship({ file, serviceOrders: false, packSales: true, adminToken: ADMIN, now: () => now, mailEnabled: true, ...options })
   const registry = new Registry(file)
   return { root, file, store, registry, now: () => now, advance: ms => { now += ms }, setNow: ms => { now = ms } }
 }
@@ -183,7 +184,7 @@ test('single-host binding survives expiry and renewal, old code cannot bind anot
   const pair = crypto.generateKeyPairSync('ed25519'), key = pair.publicKey.export({ format: 'pem', type: 'spki' }).toString()
   const other = crypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'pem', type: 'spki' }).toString()
   const enrolled = f.registry.enroll(code, key)
-  assert.equal(enrolled.monthlyLimitBytes, 5e9); assert.equal(enrolled.fileTransfer, false)
+  assert.equal(enrolled.monthlyLimitBytes, undefined); assert.equal(enrolled.fileTransfer, true)
   assert.throws(() => f.registry.enroll(code, other), /HOST_ALREADY_BOUND/)
   f.advance(33 * 86400000)
   assert.equal(f.store.status(a.id, a.token).status, 'expired')
@@ -335,10 +336,10 @@ test('basic policy rejects file endpoints, encoded aliases and ranged images; al
 async function httpFixture(t, options = {}) {
   const { start, ...portalOptions } = options
   const sent = []
-  const f = fixture(t, { start })
+  const f = fixture(t, { start, serviceOrders: false })
   const qrFile = path.join(f.root, 'qr.png')
   fs.writeFileSync(qrFile, PNG)
-  const portal = createSponsorPortal({ file: f.file, adminToken: ADMIN, now: f.now, qrFile, publicOrigin: 'https://sponsor.example.test',
+  const portal = createSponsorPortal({ serviceOrders: process.env.DSH_RELAY_SPONSOR_SERVICE_ORDERS === 'base', packSales: !!options.serviceOrders, file: f.file, adminToken: ADMIN, now: f.now, qrFile, publicOrigin: 'https://sponsor.example.test',
     sendMail: async mail => { sent.push(mail) }, ...portalOptions })
   const server = http.createServer((req, res) => { void portal.handle(req, res).then(handled => { if (!handled) { res.writeHead(404); res.end() } }) })
   server.listen(0, '127.0.0.1'); await once(server, 'listening')
@@ -746,6 +747,134 @@ test('contract 13: legacy submitted and approved rows remain readable', async t 
 const serviceReview = (f, receipt, verifiedAmountCents) => ({ ...approval(receipt), verifiedAmountCents, paidAt: f.now() })
 const beijing = time => Date.parse(time + '+08:00')
 
+function sharedSponsor(f) {
+  const { store } = f
+  const app = store.draft()
+  store.submit(app.id, app.token, { ...input('5'), email: 'tree@example.test' })
+  const { grantId: id, expiresAt } = store.approve(app.id, serviceReview(f, 'test-tree-open', 500))
+  const proof = 'e'.repeat(64)
+  const action = (action, data) => treeAccess(store.registry, { action, proof, id, ...data }, () => {})
+  const enroll = (code, pair = crypto.generateKeyPairSync('ed25519')) => {
+    const pem = pair.publicKey.export({ format: 'pem', type: 'spki' }).toString()
+    const fingerprint = digest(pem)
+    if (!code) {
+      action('add', { target: fingerprint })
+      code = action('key', { target: fingerprint }).key
+    }
+    const host = store.registry.enroll(code, pem)
+    return { ...host, pair, pem, remove: () => action('remove', { seat: host.grantId, target: fingerprint }) }
+  }
+  const first = enroll(store.claim(app.id, app.token).code)
+  const bytes = Buffer.from(JSON.stringify(['dsh-relay-tree-v1', id, binding(proof)]))
+  action('link', { signature: crypto.sign(null, bytes, first.pair.privateKey).toString('base64url') })
+  return { app, first, second: enroll(), enroll, expiresAt }
+}
+
+test('shared sponsor sessions follow the enrolled host, including after the original host leaves', async t => {
+  const f = await httpFixture(t, { serviceOrders: true })
+  const { app, first, second, enroll } = sharedSponsor(f)
+  const route = 'api/applications/' + app.id
+  async function sign({ grantId, pair }, key = pair.privateKey) {
+    const { nonce } = (await f.call('api/host/challenge', null, { grantId })).body
+    const bytes = Buffer.from(JSON.stringify(['dsh-host-billing-v1', grantId, nonce]))
+    return { grantId, nonce, signature: crypto.sign(null, bytes, key).toString('base64url') }
+  }
+  const access = proof => f.call('api/host/access', null, proof)
+  assert.equal((await access(await sign(second, first.pair.privateKey))).status, 403)
+  const a = (await access(await sign(first))).body
+  const b = (await access(await sign(second))).body
+  assert.equal(b.id, app.id)
+  assert.doesNotMatch(JSON.stringify((await f.call(route, b.token)).body), /tree@example|sealedCode|token/)
+  const draft = (await f.call(route + '/renew', a.token, { packs: [0] })).body
+  const stale = await sign(first)
+  const activation = f.store.sendActivation(app.id)
+  first.remove()
+  assert.equal((await access(stale)).body.error, 'HOST_PROOF_INVALID')
+  assert.equal((await access(await sign(first))).status, 403)
+  assert.equal((await f.call(route, a.token)).body.error, 'HOST_SESSION_EXPIRED')
+  assert.equal((await f.call('api/applications/' + draft.id, a.token)).status, 403)
+  assert.equal((await f.call(route + '/renew', b.token, { packs: [0] })).body.id, draft.id)
+  assert.equal((await f.call(route, app.token)).body.activationAvailable, false)
+  assert.throws(() => f.store.claim(app.id, app.token), /DELIVERY_INACTIVE/)
+  assert.throws(() => f.store.receiveActivation(app.id, app.token, activation.id), /DELIVERY_INACTIVE/)
+  assert.throws(() => f.store.activationFile(app.id, app.token), /DELIVERY_INACTIVE/)
+  assert.equal(f.store.delivery(app.id).activationAvailable, false)
+  assert.equal(f.store.delivered(app.id).id, app.id)
+  const row = f.store.list().find(r => r.id === app.id)
+  assert.equal(row.boundHosts, 1)
+  assert.equal(row.publicUrl, second.publicUrl)
+  second.remove()
+  const none = f.store.list().find(r => r.id === app.id)
+  assert.equal(none.bound, false)
+  assert.equal(none.publicUrl, '')
+  const rejoined = enroll(null, second.pair)
+  assert.notEqual(rejoined.grantId, second.grantId)
+  assert.equal((await f.call(route, b.token)).body.error, 'HOST_SESSION_EXPIRED')
+  assert.equal((await access(await sign(second))).status, 403)
+  const fresh = (await access(await sign(rejoined))).body
+  assert.equal(fresh.id, app.id)
+  assert.equal((await f.call(route + '/add-packs', fresh.token, { packs: [1] })).status, 201)
+  f.registry.revoke(first.grantId)
+  assert.equal((await f.call(route, fresh.token)).status, 403)
+  assert.equal((await access(await sign(rejoined))).status, 403)
+})
+
+for (const serviceOrders of [false, true]) test('sponsor renewal cannot restore a host that moved to another plan, serviceOrders=' + serviceOrders, async t => {
+  const f = await httpFixture(t, { serviceOrders })
+  const { app, first, second, expiresAt } = sharedSponsor(f)
+  f.setNow(expiresAt)
+  function moveHost(receipt) {
+    const other = f.store.draft()
+    f.store.submit(other.id, other.token, { ...input('5'), email: 'other@example.test' })
+    const next = f.store.approve(other.id, serviceReview(f, receipt, 500))
+    f.store.registry.enroll(f.store.claim(other.id, other.token).code, second.pem)
+    return next.grantId
+  }
+  const temporary = moveHost('test-temporary-host')
+  assert.throws(() => f.store.draft(app.id, app.token), /HOST_ALREADY_CONFIGURED/)
+  f.registry.revoke(temporary)
+  const next = f.store.draft(app.id, app.token)
+  f.store.saveContact(next.id, next.token, { email: 'tree@example.test' })
+  const otherId = moveHost('test-reassigned-host')
+  const qr = await f.call('api/applications/' + next.id + '/qr', next.token)
+  assert.equal(qr.body.error, 'HOST_ALREADY_CONFIGURED')
+  // Keep accepting proof of an already completed payment. Approval must
+  // stay atomic and retryable after the conflicting member is removed.
+  f.store.submit(next.id, next.token, input('5'))
+  const review = serviceReview(f, 'test-tree-renew', 500)
+  const before = f.registry.read()
+  assert.throws(() => f.store.approve(next.id, review), /HOST_ALREADY_CONFIGURED/)
+  assert.deepEqual(f.registry.read(), before)
+  second.remove()
+  assert.equal(f.store.approve(next.id, review).grantId, first.grantId)
+  assert.equal(f.store.registry.get(second.grantId), undefined)
+  assert.equal(f.store.registry.get(otherId).publicKey, second.pem)
+})
+
+test('operations counts enrolled computers separately and a shared sponsor quota only once', async t => {
+  const operationsToken = 'T'.repeat(43)
+  let online, quotaReads = 0
+  const f = await httpFixture(t, { serviceOrders: true, operationsToken,
+    readHost: host => host.id === online ? { online: true, pairedDevices: 4 } : { online: false },
+    readQuota() { quotaReads++; return { usedBytes: 45, limitBytes: 100, remainingBytes: 55 } }
+  })
+  const { first, second, enroll, expiresAt } = sharedSponsor(f)
+  online = second.grantId
+  const third = enroll()
+  const read = async () => (await f.call('api/operations', operationsToken)).body
+  const full = await read()
+  assert.deepEqual(full.hosts, { active: 1, bound: 3, online: 1, paired: 1, devices: 4, pairingUnknown: 2 })
+  assert.equal(full.quota.usedBytes, 45)
+  assert.equal(quotaReads, 1)
+  assert.ok(!JSON.stringify(full).includes(online))
+  first.remove()
+  third.remove()
+  assert.deepEqual((await read()).hosts, { active: 1, bound: 1, online: 1, paired: 1, devices: 4, pairingUnknown: 0 })
+  f.setNow(expiresAt)
+  assert.equal((await read()).hosts.active, 0)
+  assert.equal(quotaReads, 2)
+})
+
 test('an initial three-term order uses one slot and starts each term and quota in sequence', async t => {
   const f = await httpFixture(t, { serviceOrders: true, maxUsers: 1, start: beijing('2028-01-31T15:00:00') })
   assert.equal((await f.call('api/config')).body.maxInitialPeriods, 3)
@@ -1101,7 +1230,7 @@ test('DSH settings renew an approved service and recover the same add-on through
 
 test('the new checkout can submit proof and recover its review and activation over HTTP', async t => {
   const f = await httpFixture(t, { serviceOrders: true, start: beijing('2026-11-09T15:00:00') })
-  assert.match(await (await f.raw('')).text(), /确认套餐|加购流量包/)
+  assert.match(await (await f.raw('')).text(), /流量不限，支持文件传输/)
   const { body: draft, status } = await f.call('api/applications', null, { packs: [1] })
   assert.equal(status, 201)
   assert.equal(draft.order.amountCents, 1000)

@@ -45,7 +45,7 @@ DSH Remote 把电脑上的 DeepSeek Harness 会话带到手机：查看进度、
 
 | 你要做的事 | 文档 |
 | --- | --- |
-| 爱发电核单、激活码与多主机分配 | [爱发电办理官方云中转](relay-afdian.md) |
+| 云中转资格、换机、增购与微信续费 | [云中转服务规则](relay-sponsorship-terms.md) |
 | 了解原基础套餐、额度与续费规则 | [赞助中转服务规则](relay-sponsorship-terms.md) |
 | 查看试运营范围与计费边界 | [基础中转赞助试运营](relay-sponsorship-pilot.md) |
 | 用加密通道连接，或排查配对失败 | [端到端加密中转](relay-e2ee-integration.md)、[局域网自动配对](relay-lan-pairing.md) |

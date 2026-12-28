@@ -15,7 +15,7 @@
     <div class="service-intro">
       <div><h1>云中转服务</h1><p id="service-summary" class="service-summary">首次开通、查询进度与续费，都在这里。</p></div>
       <div id="service-steps" class="service-steps" aria-label="开通步骤" hidden>
-        <ol><li id="step-select" aria-current="step">选套餐</li><li id="step-pay">付款并提交</li><li id="step-review">查看审核</li></ol>
+        <ol><li id="step-select" aria-current="step">选服务期</li><li id="step-pay">付款并提交</li><li id="step-review">查看审核</li></ol>
       </div>
     </div>
   </header>
@@ -29,48 +29,29 @@
   </section>
 
   <section id="afdian-entry" class="card" hidden>
-    <h2>爱发电 · 官方云中转</h2>
+    <h2>爱发电历史订单</h2>
     <p id="afdian-description"></p>
-    <p><a href="/sponsor/afdian/">进入多主机办理页 →</a></p>
+    <p><a href="/sponsor/afdian/">查询爱发电订单与旧版激活码 →</a></p>
     <p class="field-help">下方保留原有套餐与申请记录。原套餐仍从原申请办理，请勿重复付款。</p>
   </section>
   <section id="first-application" class="card service-start" hidden>
     <div class="package-body">
       <h2>首次开通</h2>
       <p id="app-onboarding" hidden>获取编号后，本机 App 会保存申请。请先填写邮箱，微信付款后回到这里上传付款截图并提交审核。已办理过请先查看原申请，避免重复付款。</p>
-      <p id="pilot-package">赞助 ¥1 及以上，人工核验后开通一个月。先领取编号、保存邮箱，再付款。</p>
+      <p id="pilot-package">人工核验后开通一个月。先领取编号、保存邮箱，再付款。</p>
       <div id="order-package" hidden>
         <div class="package-facts">
-          <div><strong>5 GB</strong><span>每期基础流量</span></div>
-          <div><strong>1 台</strong><span>绑定主机</span></div>
-          <div><strong>HTTPS</strong><span>公网连接</span></div>
+          <div><strong>¥5</strong><span>每服务月</span></div>
+          <div><strong>3 台</strong><span>可同时开启</span></div>
+          <div><strong>不限</strong><span>客户端数量</span></div>
         </div>
-        <p>基础档可发送文本、预览图片，对话附件每个最多 5 MB，文件页上传和下载每个最多 10 MB。文件传输与对话共用前 4 GB，最后 1 GB 预留给对话、审批和图片预览。</p>
+        <p>流量不限，支持文件传输。每份资格统计上传和下载合计，后台监测异常流量。</p>
         <div id="initial-term-selection" hidden>
           <label for="initial-count">开通期数</label>
           <select id="initial-count" aria-describedby="initial-term-help">
             <option value="1">1 个服务月</option><option value="2">2 个服务月</option><option value="3">3 个服务月</option>
           </select>
-          <p id="initial-term-help" class="field-help">每份申请绑定一台主机，最多预付 3 个服务月，各期流量按月发放。同一主机的多个地址共用资格，请勿重复开通。</p>
-        </div>
-        <div id="initial-pack-selection" hidden>
-          <label for="initial-packs">第 1 期流量包 <span class="field-aside">可选</span></label>
-          <select id="initial-packs" aria-describedby="pack-help">
-            <option value="0">不加购</option><option value="1">1 个流量包 · ¥5</option><option value="2">2 个流量包 · ¥10</option>
-          </select>
-          <div id="initial-pack-field-2" hidden>
-            <label for="initial-packs-2">第 2 期流量包 <span class="field-aside">可选</span></label>
-            <select id="initial-packs-2" aria-describedby="pack-help">
-              <option value="0">不加购</option><option value="1">1 个流量包 · ¥5</option><option value="2">2 个流量包 · ¥10</option>
-            </select>
-          </div>
-          <div id="initial-pack-field-3" hidden>
-            <label for="initial-packs-3">第 3 期流量包 <span class="field-aside">可选</span></label>
-            <select id="initial-packs-3" aria-describedby="pack-help">
-              <option value="0">不加购</option><option value="1">1 个流量包 · ¥5</option><option value="2">2 个流量包 · ¥10</option>
-            </select>
-          </div>
-          <p id="pack-help" class="field-help">每包加 5 GB，可在对应服务月传输文件。每人每期最多买 2 包，全站每月 20 包。已启用端到端加密的主机，需更新到支持流量包的网关后使用文件传输。</p>
+          <p id="initial-term-help" class="field-help">同一设备树任选 3 台主机，共用有效期。最多预付 3 个服务月。</p>
         </div>
       </div>
     </div>
@@ -78,7 +59,7 @@
       <div id="order-estimate" hidden>
         <span class="summary-label">应付金额</span>
         <strong id="initial-total" class="summary-price" aria-live="polite">¥5</strong>
-        <p id="initial-entitlements" class="summary-entitlements">1 个服务月 · 5 GB · 其中 1 GB 预留给基本使用</p>
+        <p id="initial-entitlements" class="summary-entitlements">1 个服务月 · 3 台主机共享</p>
       </div>
       <p id="capacity" class="checkout-capacity" role="status">正在确认申请名额…</p>
       <button id="begin" type="button" disabled>获取开通编号</button>
@@ -97,7 +78,7 @@
   </section>
 
   <section id="progress" class="card" tabindex="-1" hidden>
-    <p id="bound-help" class="field-help" hidden>已通过主机匹配中转服务。本次授权仅用于续费和加购，30 分钟后失效。返回主机即可重新进入，继续办理未完成的订单。</p>
+    <p id="bound-help" class="field-help" hidden>已通过主机匹配中转服务。本次授权仅用于续费，30 分钟后失效。返回主机即可重新进入，继续办理未完成的订单。</p>
     <h2>申请进度</h2><p id="status" class="application-status" role="status"></p>
     <p id="app-saved" class="field-help" hidden>申请凭证已保存在本机 App。下次从「云中转」继续办理、续费或查看回复。换机或清除数据前请先备份凭证。</p>
     <p id="service-expiry" hidden></p>
@@ -115,7 +96,7 @@
 
   <section id="order-quote" class="card order-quote" tabindex="-1" hidden>
     <div class="quote-heading"><div><h2 id="quote-title">开通订单</h2><p id="quote-deadline" class="field-help"></p></div><strong id="quote-total" class="summary-price"></strong></div>
-    <ul id="quote-periods" class="quote-periods" aria-label="服务月与流量包"></ul>
+    <ul id="quote-periods" class="quote-periods" aria-label="服务月份"></ul>
     <button id="open-recovery" class="secondary" type="button">保存查询凭证</button>
   </section>
 
@@ -123,21 +104,11 @@
     <h2>续费原中转</h2><p id="renewal-detail"></p>
     <p id="renewal-target" class="field-help" hidden></p>
     <div id="renewal-order" hidden>
-      <p class="field-help">续费只延长原申请绑定主机的服务时间。切换连接不会改变续费对象，请核对申请编号，勿超量购买或重复付款。</p>
+      <p class="field-help">续费延长这份资格下所有主机的服务时间。切换连接不会改变续费对象，请核对申请编号，勿超量购买或重复付款。</p>
       <label>续费期数<select id="renewal-count" aria-describedby="renewal-detail"><option value="1">1 个服务月</option><option value="2">2 个服务月</option><option value="3">3 个服务月</option></select></label>
-      <label id="renewal-pack-label-1">续费第 1 期的流量包<select id="renewal-packs-1"><option value="0">不加购</option><option value="1">加 1 包</option><option value="2">加 2 包</option></select></label>
-      <label id="renewal-pack-label-2" hidden>续费第 2 期的流量包<select id="renewal-packs-2"><option value="0">不加购</option><option value="1">加 1 包</option><option value="2">加 2 包</option></select></label>
-      <label id="renewal-pack-label-3" hidden>续费第 3 期的流量包<select id="renewal-packs-3"><option value="0">不加购</option><option value="1">加 1 包</option><option value="2">加 2 包</option></select></label>
       <p id="renewal-total" role="status"></p>
     </div>
     <button id="renew" type="button" hidden>获取或恢复续费编号</button>
-  </section>
-
-  <section id="add-packs" class="card" tabindex="-1" hidden>
-    <h2>为本期加购流量包</h2><p id="add-packs-detail"></p>
-    <label>流量包数量<select id="addon-count"><option value="1">1 包 · 5 GB</option><option value="2">2 包 · 10 GB</option></select></label>
-    <p id="addon-total" role="status"></p>
-    <button id="begin-addon" type="button">获取加购编号</button>
   </section>
 
   <section id="verification" class="card" tabindex="-1" hidden>
@@ -166,7 +137,7 @@
     <h2 id="submission-title">3. 提交开通申请</h2>
     <p class="payment-instruction">已付款请勿重复支付。看到「已提交，等待人工审核」才算提交成功。</p><p id="verified-email"></p>
     <form id="application-form">
-      <label><span id="amount-label">赞助金额（元）</span><input id="amount" name="amount" type="number" min="1" step="0.01" placeholder="请填写实际赞助金额，至少 1 元" inputmode="decimal" required></label>
+      <label><span id="amount-label">赞助金额（元）</span><input id="amount" name="amount" type="number" min="1" step="0.01" placeholder="按订单支付" inputmode="decimal" required></label>
       <label>付款成功截图<input id="proof" name="screenshot" type="file" accept="image/png,image/jpeg,image/webp" required></label>
       <small>PNG、JPG 或 WebP，最大 2 MiB。请保留付款金额、备注和交易编号，无关信息可以遮盖。截图和邮箱仅供运营核验与联系。</small>
       <label class="check"><input id="notify-email" type="checkbox">收到站内回复时，可以向已确认的邮箱发送提醒</label>
@@ -177,11 +148,10 @@
   <section id="inbox" class="card" tabindex="-1" hidden><h2>站内消息</h2><p id="inbox-binding" hidden></p><p>可在这里查看运营消息，也可以咨询到账、补资料或开通问题。</p><button id="open-bound-inbox" class="secondary" type="button" hidden>打开 App 收件箱</button><button id="open-inbox" class="secondary" type="button">查看本单留言</button><div id="inbox-panel" hidden><p id="inbox-thread" class="field-help"></p><ol id="messages" class="messages"></ol><form id="message-form"><label>留言<textarea id="message-text" rows="4" maxlength="1500" required></textarea></label><button id="send-message" type="submit">发送留言</button></form></div></section>
   <section id="recovery-card" class="card compact-card"><details id="recovery"><summary>保存或恢复申请进度</summary><p>用查询凭证可留言、查看审核结果和领取密钥。请私下保存，换浏览器后可粘贴原凭证，无需再次付款。</p><label id="recovery-label" hidden>当前查询凭证<input id="recovery-code" readonly autocomplete="off"></label><button id="copy-recovery" type="button" hidden>复制查询凭证</button><form id="restore-form"><label>已有申请的查询凭证<input id="restore-code" type="password" autocomplete="off" maxlength="61" placeholder="粘贴完整查询凭证" required></label><button id="restore" type="submit">恢复并查询</button><p id="restore-message" class="notice" role="status" aria-live="polite"></p></form></details></section>
   <section class="card compact-card"><details><summary>服务期限、退款与隐私</summary>
-    <div id="pilot-rules"><p>上传与下载合计 5 GB，图片计入额度。不包含文件上传、下载及文件预览。更高金额不增加期限、流量或设备数，不接受多月预付。</p><p>首次开通从审核通过时开始计时，到期自动停止。中转两端的 TLS 在云端终止，运营者在技术上可接触中转内容。</p></div>
+    <div id="pilot-rules"><p>首次开通从审核通过时开始计时，到期自动停止。中转两端的 TLS 在云端终止，运营者在技术上可接触中转内容。</p></div>
     <div id="order-rules" hidden>
       <p>服务期按北京时间计算，从生效日起到次月同日。次月无同日时，以当月最后一天为准。新版服务到期后 72 小时内可申请续费并保留原绑定。已有试运营服务期沿用原 7 天续费窗口。</p>
       <p>已生效期遇到无法使用的情况，或需要退还尚未开始的预付期，可发邮件由运营人工核实。</p>
-      <p id="pack-rules" hidden>购包服务期内，对话、图片和文件共用常规额度。用完后，直接 HTTPS 连接可使用额外 1 GB 发送文本和预览图片。已启用端到端加密的主机，需更新到支持流量包的网关后使用文件传输。</p>
       <p>公网连接使用 HTTPS。使用普通 HTTPS 中转时，服务器在转发中技术上可读取内容。已启用端到端加密的连接继续使用原传输方式。付款截图、邮箱和退款邮件由运营人工审核。</p>
     </div>
   </details></section>

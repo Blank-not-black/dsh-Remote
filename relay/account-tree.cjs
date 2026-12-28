@@ -68,35 +68,60 @@ function normalizedRoutes(values){
 }
 function assertTree(t){
   check(t?.version===1&&idOK(t.account))
-  for(const [key,limit] of [['hosts',48],['devices',128]]){
-    check(Array.isArray(t[key])&&t[key].length<=limit&&new Set(t[key].map(x=>x.id)).size===t[key].length)
+  // Controllers do not consume host slots. Bound snapshots by serialized bytes
+  // (including tombstones), independently of the number of phones in a plan.
+  check(Buffer.byteLength(JSON.stringify(t))<138000,'TREE_FULL')
+  if(t.name!==undefined||t.nameSeq!==undefined)
+    check(!!t.name&&label(t.name)===t.name&&Number.isSafeInteger(t.nameSeq)&&t.nameSeq>=1)
+  for(const key of ['hosts','devices']){
+    check(Array.isArray(t[key])&&(key!=='hosts'||t.hosts.length<=48)&&new Set(t[key].map(x=>x.id)).size===t[key].length)
     for(const r of t[key]){
       check(idOK(r.id)&&label(r.name)===r.name&&!!r.name&&Number.isSafeInteger(r.seq)&&r.seq>=1)
+      check(r.nameSeq===undefined||Number.isSafeInteger(r.nameSeq)&&r.nameSeq>=1)
       if(key==='hosts')check((r.autoName===undefined||typeof r.autoName==='boolean')&&
         Array.isArray(r.urls)&&JSON.stringify(normalizedRoutes(r.urls))===JSON.stringify(r.urls)&&
         /^[0-9a-f]{64}$/.test(r.fingerprint))
       else check(typeof r.pub==='string'&&digest(r.pub).slice(0,32)===r.id&&
+        (r.defaultManager===undefined||typeof r.defaultManager==='boolean')&&
         (r.role===undefined||roles.includes(r.role))&&(r.role!=='limited'||idOK(r.scope)))
     }
   }
-  check(Buffer.byteLength(JSON.stringify(t))<138000,'TREE_FULL')
 }
 // A relay enrollment belongs to one host, even after its pairing ID was reset.
 // Leave existing stores readable. Reject a conflicting addition before committing it.
 function checkHostIdentity(hosts,row){
   check(!hosts.some(h=>h.id!==row.id&&h.fingerprint===row.fingerprint),'ALREADY_LINKED')
 }
+// Name edits must not overwrite a concurrent route refresh or permission
+// reduction. Older snapshots have no independent display-name revision.
+function newerName(a,b){
+  const n=(a.nameSeq||0)-(b.nameSeq||0)
+  return n>0||(!n&&a.name>b.name)?a:b
+}
+function newerRow(old,row,isDevice){
+  if(row.removed||row.seq!==old.seq)return row.removed||row.seq>old.seq?row:old
+  // Automatic conflict resolution is not a manual permission edit.
+  // An explicit choice at another host always beats the proposal.
+  if(isDevice&&!!row.defaultManager!==!!old.defaultManager)return row.defaultManager?old:row
+  return JSON.stringify(row)>JSON.stringify(old)?row:old
+}
 function mergeTree(before,after){
   assertTree(after)
   check(after.account===before.account,'ACCOUNT_MISMATCH')
   const result={version:1,account:before.account}
+  const title=newerName(before,after)
+  if(title.nameSeq){result.name=title.name;result.nameSeq=title.nameSeq}
   for(const name of ['hosts','devices']){
     const rows=new Map()
     for(const r of [...before[name],...after[name]]){
       const old=rows.get(r.id)
       // Revocations are terminal. Offline copies can never re-add a revoked controller.
-      if(!old||(!old.removed&&(r.removed||r.seq>old.seq||
-        r.seq===old.seq&&JSON.stringify(r)>JSON.stringify(old))))rows.set(r.id,r)
+      if(!old){rows.set(r.id,r);continue}
+      if(old.removed)continue
+      const winner=newerRow(old,r,name==='devices')
+      const display=newerName(old,r)
+      rows.set(r.id,winner.removed||!display.nameSeq||display===winner?winner:{
+        ...winner,name:display.name,nameSeq:display.nameSeq,...(name==='hosts'?{autoName:false}:{})})
     }
     result[name]=[...rows.values()].sort((a,b)=>a.id.localeCompare(b.id))
     if(name==='hosts')for(const row of result.hosts){
@@ -104,6 +129,15 @@ function mergeTree(before,after){
         checkHostIdentity(result.hosts,row)
     }
   }
+  // Two hosts may each have approved their first phone while disconnected.
+  // Converge on one automatic manager without undoing explicit role choices.
+  let hasDefault=false
+  result.devices=result.devices.map(row=>{
+    if(!row.defaultManager||row.removed||row.role!=='manager')return row
+    if(!hasDefault){hasDefault=true;return row}
+    const {defaultManager,...rest}=row
+    return {...rest,role:'personal'}
+  })
   assertTree(result)
   return result
 }
@@ -149,6 +183,10 @@ class AccountTree {
     const id=this.identity()
     check(idOK(id),'HOST_ID_UNAVAILABLE')
     const source=this.describe(),prior=this.tree?.hosts.find(h=>h.id===id)
+    if(source.grant&&source.grant===this.data?.relayDetached){
+      source.grant='';source.expiry=0;source.plan=''
+      source.urls=source.urls.filter(u=>u!==this.relay.config?.publicUrl)
+    }
     // Preserve the actual name for pairing and identification. Controllers
     // can use a compact label only when the owner hasn't chosen a name.
     const custom=label(name),system=label(source.name)||'主机 '+id.slice(-6)
@@ -156,7 +194,10 @@ class AccountTree {
       autoName:!custom&&(!prior||(prior.autoName??(prior.name===system))),
       fingerprint:source.fingerprint,urls:normalizedRoutes(source.urls),grant:source.grant||'',
       plan:source.plan||'',expiry:source.expiry||0,cloud:this.data?.cloud!==false,encrypted:!!source.encrypted,auto:prior?.auto!==false,seq:prior?.seq||1}
+    if(row.grant&&row.grant===this.data?.relaySeat)row.treeRelay=true
     if(prior?.recovery)row.recovery=prior.recovery
+    if(prior?.nameSeq)row.nameSeq=prior.nameSeq
+    if(prior&&custom&&(custom!==prior.name||prior.autoName!==false))row.nameSeq=(prior.nameSeq||0)+1
     if(prior&&JSON.stringify(row)!==JSON.stringify(prior))row.seq++
     return row
   }
@@ -166,6 +207,23 @@ class AccountTree {
     if(old?.removed||JSON.stringify(row)===JSON.stringify(old))return
     checkHostIdentity(this.tree.hosts,row)
     this.edit(d=>{d.tree.hosts=d.tree.hosts.filter(h=>h.id!==row.id).concat(row).sort((a,b)=>a.id.localeCompare(b.id))})
+  }
+  rename({target='host',id,name,account}){
+    check(this.data,'TREE_NOT_READY')
+    if(account!==undefined)check(account===this.tree.account,'ACCOUNT_MISMATCH')
+    const display=label(name)
+    check(display&&display===name.trim()&&!/[\ud800-\udfff]/u.test(display),'INVALID_NAME')
+    const kind=target==='host'?'hosts':target==='device'?'devices':null
+    if(target==='host'&&id===undefined&&account===undefined)id=this.identity()
+    check(target==='tree'?id===this.tree.account:kind&&idOK(id),'INVALID_TARGET')
+    this.edit(d=>{
+      const row=kind?d.tree[kind].find(x=>x.id===id&&!x.removed):d.tree
+      check(row,'UNKNOWN_DEVICE')
+      if(row.name===display&&(target!=='host'||row.autoName===false))return
+      row.name=display
+      row.nameSeq=(row.nameSeq||0)+1
+      if(target==='host')row.autoName=false
+    })
   }
   create(name,wallet,cloud=true){
     check(!this.data&&!this.damaged,'ALREADY_LINKED')
@@ -215,7 +273,7 @@ class AccountTree {
   resetSessions(){
     this.sessions.clear()
     this.code=this.pending=this.pairing=this.exported=null
-    this.billing.value=null;this.billing.error='';this.billing.next=0
+    this.billing.manual=null;this.billing.value=null;this.billing.services=null;this.billing.error='';this.billing.next=0
     this.onRevoke(true)
   }
   // Only the requesting host can open the short-lived reply.
@@ -277,6 +335,7 @@ class AccountTree {
     const stale=this.data.recovery&&!other.hosts?.some(h=>h.id===this.identity()&&h.recovery===this.data.recovery)
     if(stale){
       assertTree(other)
+      delete other.name;delete other.nameSeq
       other.hosts=[]
       other.devices=other.devices.filter(d=>d.removed)
     }
@@ -295,11 +354,13 @@ class AccountTree {
   }
   // A legacy grant keeps its original service access. It never becomes a manager.
   manager(id){return this.active(id)?.role==='manager'}
-  changeRole(id,role){
+  changeRole(id,role,automatic=false){
     check(roles.includes(role)&&this.tree?.devices.some(d=>!d.removed&&d.id===id),'INVALID_ROLE')
     this.edit(d=>{
       const row=d.tree.devices.find(x=>x.id===id)
       row.role=role
+      if(automatic&&role==='manager')row.defaultManager=true
+      else delete row.defaultManager
       if(role==='limited')row.scope=this.identity()
       else delete row.scope
       row.seq++
@@ -342,11 +403,13 @@ class AccountTree {
       join:!!p.join,role:known?.role||(roster.firstController?'manager':'personal'),
       known:!!known,upgrade,roster}
   }
-  decidePair({id,device,role}){
+  decidePair({id,device,role,defaultRole}){
     const p=this.getPair(id)
     check(p.status==='waiting'&&p.device===device,'EXPIRED')
     if(role==='deny'){p.status='denied';return this.pairStatus(id)}
     const proposal=this.pairStatus(id)
+    const automatic=role===undefined||defaultRole!==undefined
+    if(defaultRole!==undefined)check(defaultRole===proposal.role&&role===defaultRole,'PAIR_ROLE_CHANGED')
     if(role===undefined)role=proposal.role
     check(roles.includes(role),'INVALID_ROLE')
     if(p.join){
@@ -361,8 +424,9 @@ class AccountTree {
     const existing=this.tree.devices.find(d=>d.id===device)
     check(!existing||this.active(device),'DEVICE_REVOKED')
     if(!existing)this.edit(d=>d.tree.devices.push({id:device,name:p.name,pub:p.pub,seq:1,role,
+      ...(automatic&&role==='manager'?{defaultManager:true}:{}),
       ...(role==='limited'?{scope:this.identity()}:{})}))
-    else if(proposal.upgrade)this.changeRole(device,role)
+    else if(proposal.upgrade)this.changeRole(device,role,automatic)
     this.publish()
     p.status='approved'
     return this.pairStatus(id)
@@ -462,6 +526,7 @@ class AccountTree {
     const p=this.pairing
     const pending=this.manager(device)&&p?.until>this.now()&&p.status==='waiting'?this.pairStatus(p.id):undefined
     return {configured:true,account,host:this.identity(),device,cloud:this.data.cloud,pending,
+      name:limited?undefined:this.tree.name,canRename:!device||this.manager(device),
       ...(!device||this.manager(device)?{roster:this.roster()}:{}),
       canManageServices:!device||!this.active(device).role||this.manager(device),
       hosts:hosts.filter(h=>!h.removed&&(!limited||h.id===this.identity())).map(h=>({...h,...(device&&h.id!==this.identity()?{token:this.token(h.id,device)}:{})})),
@@ -474,7 +539,7 @@ class AccountTree {
       const row=this.active(device)
       const permitted=['sync','claim']
       if(!row?.role||row.role==='manager')permitted.push('refresh','buy','cancel','check')
-      if(this.manager(device))permitted.push('decidePair','revoke','setRole','approveHost')
+      if(this.manager(device))permitted.push('checkout','linkRelay','addRelayHost','removeRelayHost','decidePair','revoke','setRole','approveHost','rename')
       check(row&&permitted.includes(action),'OWNER_REQUIRED')
       if(['revoke','setRole'].includes(action))check(input.id!==device,'OWNER_REQUIRED')
     }
@@ -487,6 +552,7 @@ class AccountTree {
     if(action==='decidePair')return this.decidePair(input)
     if(action==='revoke')this.revoke(input.id)
     if(action==='setRole')this.changeRole(input.id,input.role)
+    if(action==='rename')this.rename(input)
     if(!device){
       if(action==='beginPair')return this.beginPair()
       if(action==='pairStatus')return this.pairStatus(input.id)
@@ -505,13 +571,14 @@ class AccountTree {
       if(action==='accept')this.accept(input.response)
       if(action==='invite')return {code:this.invite()}
       if(action==='backup'){check(this.data);return {wallet:this.data.wallet}}
-      if(action==='rename')this.publish(input.name)
       if(action==='cloud')this.edit(d=>{d.cloud=input.enabled===true})
     }
     if(this.data){
       if(action==='sync'&&Array.isArray(input.blobs))for(const blob of input.blobs.slice(0,12))this.merge(blob)
       if(device)check(this.active(device),'OWNER_REQUIRED')
       this.publish()
+      if(['linkRelay','addRelayHost','removeRelayHost'].includes(action))await this.billing.manage(input,device)
+      if(action==='checkout')return this.billing.checkout(input,device)
       if(action==='buy')await this.billing.buy(input.targets,input.need,device)
       if(action==='cancel')this.billing.cancel()
       if(action==='check')await this.billing.refresh(input.trade)

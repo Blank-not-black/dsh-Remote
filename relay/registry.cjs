@@ -52,12 +52,26 @@ function occupiedSlots(state, now) {
 }
 const signingText = (nonce, id, role, session = '', e2ee, fileLane = false) => Buffer.from(JSON.stringify(
   e2ee ? ['dsh-relay-e2ee-v1', nonce, id, role, session, e2ee.routeTokenHash, e2ee.policy, ...(e2ee.allowPlain === undefined ? [] : [e2ee.allowPlain]), ...(e2ee.devices === undefined ? [] : [e2ee.devices.map(d => [d.id, d.routeTokenHash, d.expiresAt])]), ...(fileLane ? ['file-lane-v1'] : [])] : ['dsh-relay-v1', nonce, id, role, session]))
+// A service occupies one billing slot. Each additional computer has its own
+// tenant domain, public key and tunnel, but no independent quota or clock.
+function endpoints(grant) {
+  return [grant, ...(grant.seats || [])]
+}
+function lookup(state, predicate, now) {
+  for (const root of state.grants) {
+    const seat = endpoints(root).find(predicate)
+    if (!seat) continue
+    const service = currentGrant(root, now)
+    if (seat === root) return root.detachedAt ? { ...service, revokedAt: root.detachedAt } : service
+    return { ...service, ...seat, serviceId: root.id, revokedAt: root.revokedAt || seat.detachedAt || null }
+  }
+}
 function issueInState(state, { label = '', domain, expiresAt, plan, now = Date.now() } = {}) {
   if (state.grants.filter(g => live(g, now)).length >= state.maxUsers) throw fault('PILOT_FULL', 409)
   const id = crypto.randomBytes(8).toString('hex')
   const assigned = hostname(domain || `r-${id}.${state.baseDomain}`)
   if (!assigned.endsWith('.' + state.baseDomain) || assigned === new URL(state.origin).hostname || assigned === state.tunnelHost) throw fault('INVALID_TENANT_DOMAIN')
-  if (state.grants.some(g => g.domain === assigned)) throw fault('DOMAIN_ALREADY_ASSIGNED', 409)
+  if (state.grants.some(g => endpoints(g).some(s => s.domain === assigned))) throw fault('DOMAIN_ALREADY_ASSIGNED', 409)
   const code = `dsrp_${id}.${crypto.randomBytes(32).toString('base64url')}`
   const grant = { id, label: String(label).slice(0, 80), domain: assigned, expiresAt, createdAt: now, codeHash: digest(code), publicKey: null, revokedAt: null, ...(plan ? { plan } : {}) }
   state.grants.push(grant)
@@ -127,18 +141,22 @@ class Registry {
     if (!match) throw fault('INVALID_AUTHORIZATION', 403)
     const normalized = publicKey(key)
     return this.change(state => {
-      const grant = state.grants.find(g => g.id === match[2])
+      const grant = state.grants.find(g => endpoints(g).some(s => s.id === match[2]))
+      const seat = grant && endpoints(grant).find(s => s.id === match[2])
       const now = this.now()
       const codeHash = digest(code)
       const matchesHash = hash => /^[a-f0-9]{64}$/.test(hash || '') &&
         crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(codeHash, 'hex'))
-      const activation = match[1] === 'dsra' ? [grant?.activation, grant?.inboxActivation].find(item => matchesHash(item?.hash)) : null
-      const expected = match[1] === 'dsrp' ? grant?.codeHash : activation?.hash
-      if (grant?.plan === 'afdian-31' && !grant.publicKey && !grant.revokedAt && matchesHash(expected)) {
-        if (!allowAfdian) throw fault('SALES_CLOSED', 409)
-        if (grant.treeFingerprint && digest(normalized)!==grant.treeFingerprint) throw fault('HOST_ALREADY_BOUND',409)
+      const activation = match[1] === 'dsra' && seat === grant ? [grant?.activation, grant?.inboxActivation].find(item => matchesHash(item?.hash)) : null
+      const expected = match[1] === 'dsrp' ? seat?.codeHash : activation?.hash
+      if (!seat || seat.detachedAt || grant.revokedAt || !matchesHash(expected)) throw fault('INVALID_AUTHORIZATION', 403)
+      if (seat.treeFingerprint && digest(normalized) !== seat.treeFingerprint) throw fault('HOST_ALREADY_BOUND', 409)
+      if (seat.publicKey && seat.publicKey !== normalized) throw fault('HOST_ALREADY_BOUND', 409)
+      if (!seat.publicKey && state.grants.some(g => !g.revokedAt && (live(g, now) || g.afdianPending?.length) && endpoints(g).some(s =>
+        s !== seat && !s.detachedAt && (s.publicKey === normalized || s.treeFingerprint === digest(normalized))))) throw fault('HOST_ALREADY_CONFIGURED', 409)
+      if (grant.plan === 'afdian-31' && !seat.publicKey && !allowAfdian) throw fault('SALES_CLOSED', 409)
+      if (grant.plan === 'afdian-31' && !seat.publicKey && (grant.afdianPending?.length || !grant.publicKey && !grant.treeBinding)) {
         if (!Array.isArray(grant.afdianPending) || !grant.afdianPending.length || grant.afdianPending.length > 3) throw fault('INVALID_AUTHORIZATION',403)
-        if (state.grants.some(other => other.id !== grant.id && other.publicKey === normalized && live(other,now))) throw fault('HOST_ALREADY_CONFIGURED',409)
         const credits = state.afdian.orders.filter(o => o.owner === grant.afdianOwner).flatMap(o => o.units)
         let cursor = now
         for (const id of grant.afdianPending) {
@@ -156,20 +174,18 @@ class Registry {
       const current = currentGrant(grant, now)
       if (!live(current, now) || !matchesHash(expected)) throw fault('INVALID_AUTHORIZATION', 403)
       if (activation && (activation.expiresAt <= now || activation.codeHash !== grant.codeHash)) throw fault('ACTIVATION_FILE_EXPIRED', 409)
-      if (grant.publicKey && grant.publicKey !== normalized) throw fault('HOST_ALREADY_BOUND', 409)
-      grant.publicKey = normalized
+      seat.publicKey = normalized
       // The first bind consumes the grant for all other hosts. The same public
       // key can recover a lost enrollment reply until the file expires.
       const display = grant.plan === 'afdian-31' ? { displayPlan: 'afdian-31', unlimited: true }
         : isEarlyTest(grant) ? { displayPlan: 'early-test' } : {}
-      const packs = current.packIds?.length || 0
       // Older gateways use this enrollment flag to choose the signed tunnel
       // policy. File access is instead enabled by authenticated live usage.
-      return { grantId: grant.id, domain: grant.domain, expiresAt: grant.expiresAt, publicUrl: `https://${grant.domain}`, ...display, ...(grant.plan === 'sponsor-basic' ? { quotaPeriod: 'month', monthlyLimitBytes: SPONSOR_PACK_BYTES * (1 + packs), fileTransfer: false } : { dailyLimitBytes: grant.plan === 'afdian-31' ? Number.MAX_SAFE_INTEGER : 5_000_000_000 }), timezone: 'Asia/Shanghai', transport: 'https-upgrade', tunnelOrigin: state.origin, tunnelHost: state.tunnelHost, tunnelPort: state.tunnelPort }
+      return { grantId: seat.id, domain: seat.domain, expiresAt: grant.expiresAt, publicUrl: `https://${seat.domain}`, ...display, unlimited: true, fileTransfer: true, ...(grant.plan === 'sponsor-basic' ? { quotaPeriod: 'month' } : { dailyLimitBytes: Number.MAX_SAFE_INTEGER }), timezone: 'Asia/Shanghai', transport: 'https-upgrade', tunnelOrigin: state.origin, tunnelHost: state.tunnelHost, tunnelPort: state.tunnelPort }
     })
   }
-  get(id) { return currentGrant(this.read().grants.find(g => g.id === id), this.now()) }
-  byDomain(domain) { return currentGrant(this.read().grants.find(g => g.domain === domain), this.now()) }
+  get(id) { return lookup(this.read(), s => s.id === id, this.now()) }
+  byDomain(domain) { return lookup(this.read(), s => s.domain === domain, this.now()) }
 }
 
-module.exports = { Registry, fault, hostname, publicKey, digest, live, currentGrant, isEarlyTest, signingText, issueInState, occupiedSlots, reserved, holdsSlot, renewalWindow, SPONSOR_ORDER_WINDOW, SPONSOR_PACK_BYTES, RENEW_WINDOW }
+module.exports = { endpoints, Registry, fault, hostname, publicKey, digest, live, currentGrant, isEarlyTest, signingText, issueInState, occupiedSlots, reserved, holdsSlot, renewalWindow, SPONSOR_ORDER_WINDOW, SPONSOR_PACK_BYTES, RENEW_WINDOW }

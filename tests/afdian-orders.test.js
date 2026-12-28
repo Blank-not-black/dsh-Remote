@@ -26,7 +26,8 @@ test('equal payments from different tree hosts only settle their own checkout, o
   orders.record(order(note+'-'+tag(b),1,{out_trade_no:another}),another)
   assert.throws(()=>orders.allocate(secret,{...a,checkout:another}),/QUOTE_CHANGED/)
   const v=orders.allocate(secret,{...b,checkout:another})
-  assert.equal(v.available,1)
+  assert.equal(v.available,0)
+  assert.throws(()=>orders.allocate(secret,request([{name:'C',count:1}],'c')),/INSUFFICIENT_TERMS/)
   assert.equal(v.orders[0].units[0].status,'available')
   assert.equal(v.orders[1].units[0].hostId,v.hosts[0].id)
   assert.equal(orders.allocate(secret,{...a,checkout:trade}).available,0)
@@ -42,6 +43,13 @@ function fixture(t){
   const orders=new AfdianOrders({registry,planId,now:()=>now})
   return {file,orders,registry,note:orders.view(secret).note,advance:ms=>now+=ms}
 }
+test('an abandoned checkout can be reassigned after a 30 minute hold',t=>{
+  const {orders,note,advance}=fixture(t)
+  orders.record(order(note+'-'+'0'.repeat(16),1),trade)
+  assert.equal(orders.view(secret).available,0)
+  advance(30*60000)
+  assert.equal(orders.view(secret).available,1)
+})
 test('a missing sales gate fails closed and can reopen without disconnecting hosts',t=>{
   const {file}=fixture(t)
   const config=fromEnv({DSH_AFDIAN_ENABLED:'1',DSH_AFDIAN_CLOSED:'0',DSH_AFDIAN_OPEN_FILE:file+'.open'})
@@ -168,15 +176,24 @@ test('public broker ignores spoofed body, rechecks duplicate webhook, issues two
   assert.equal(b.afdian.stats().verified,1)
   assert.equal((await call('check',{trade},other)).code,409)
   assert.equal((await call('check',{trade})).value.available,3)
-  const {value}=await call('allocate',request([{name:'台式机',count:2},{name:'笔记本',count:1}]))
+  assert.equal((await call('allocate',request([{name:'台式机',count:2},{name:'笔记本',count:1}]))).code,403)
+  const proof='5'.repeat(64), pubs=[pub(),pub()]
+  let value
+  for(const [i,p] of pubs.entries()){
+    const result=await call('allocate',{...request([{name:'资格 '+i,count:2-i,seats:[],fingerprint:crypto.createHash('sha256').update(p).digest('hex')}],String(i)),proof})
+    assert.equal(result.code,200)
+    value=result.value
+  }
   assert.equal(value.available,0)
   assert.equal(value.hosts.length,2)
   const keys=[]
   for(const host of value.hosts){
-    const code=(await call('key',{id:host.id})).value.key
+    assert.equal((await call('key',{id:host.id})).code,403)
+    assert.equal((await call('cancel',{id:host.id})).code,403)
+    const code=(await call('key',{id:host.id,proof})).value.key
     keys.push(code)
     const start=Date.now()
-    const res=await call('/relay/v1/enroll',{code,publicKey:pub()},null)
+    const res=await call('/relay/v1/enroll',{code,publicKey:pubs[keys.length-1]},null)
     assert.equal(res.code,200)
     assert.equal(res.value.displayPlan,'afdian-31')
     assert.equal(res.value.unlimited,true)

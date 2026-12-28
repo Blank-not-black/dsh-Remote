@@ -21,14 +21,20 @@ test('devices have independent inner and outer secrets; only hashes persist and 
  restarted.revoke(a.deviceId);assert.throws(()=>restarted.authorize(a.deviceId+'.'+a.deviceSecret),/RELAY_DEVICE_UNAUTHORIZED/)
  assert.equal(restarted.authorize(b.deviceId+'.'+b.deviceSecret),b.deviceId)
 })
-test('expired devices, changed identities, corrupt stores and device limits fail closed',t=>{
+test('expired devices, changed identities, corrupt stores and byte budgets fail closed',t=>{
  const {root,store}=fixture(t),p=store.create(args).pairing
  store.save({...store.state,devices:store.state.devices.map(d=>({...d,expiresAt:Date.now()-1}))})
  assert.throws(()=>store.authorize(p.deviceId+'.'+p.deviceSecret),/RELAY_DEVICE_UNAUTHORIZED/)
  assert.throws(()=>validatePairing({...p,expiresAt:Date.now()-1}),/INVALID_E2EE_DEVICE_PAIRING/)
  assert.throws(()=>new DeviceStore(root,generateIdentity()),/E2EE_DEVICE_STATE_INVALID/)
- for(let i=0;i<32;i++)store.create(args)
- assert.throws(()=>store.create(args),/E2EE_DEVICE_LIMIT/)
+ for(let i=0;i<65;i++)store.create(args)
+ assert.equal(new DeviceStore(root,store.identity).routes().length,65)
+ const until=Date.now()+100
+ assert.ok(store.routes(until).every(d=>d.expiresAt<=until))
+ assert.ok(store.routes().every(d=>d.expiresAt>until))
+ const unchanged=fs.readFileSync(store.file)
+ assert.throws(()=>store.save({...store.state,devices:Array(1200).fill(store.state.devices[0])}),/E2EE_DEVICE_STORAGE_FULL/)
+ assert.deepEqual(fs.readFileSync(store.file),unchanged)
  fs.writeFileSync(path.join(root,'e2ee/devices.json'),'{bad')
  assert.throws(()=>new DeviceStore(root,store.identity),/E2EE_DEVICE_STATE_INVALID/)
 })

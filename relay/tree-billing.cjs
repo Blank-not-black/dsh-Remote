@@ -3,6 +3,7 @@ const crypto=require('node:crypto')
 const https=require('node:https')
 const {fault,digest}=require('./registry.cjs')
 
+const {postRelay}=require('./client.cjs')
 function request(relay,wallet,method,input){
   const origin=new URL(relay.origin)
   if(origin.protocol!=='https:'||origin.username||origin.password||origin.origin!==relay.origin)throw fault('INVALID_SERVER')
@@ -29,8 +30,20 @@ function request(relay,wallet,method,input){
     req.end(payload)
   })
 }
-function findGrant(row,ledger){
-  return ledger.hosts.find(g=>g.id===row.grant||g.fingerprint===row.fingerprint)
+// Billing belongs to the service, enrollment to the exact host key. Never
+// use the root activation code to refresh a different member of that service.
+function memberOf(row,services){
+  const matches=services?.filter(s=>s.seats.some(m=>m.fingerprint===row.fingerprint))||[]
+  return matches.find(s=>s.active)||matches.find(s=>s.seats.some(m=>m.id===row.grant))||matches.at(-1)
+}
+function findGrant(row,ledger,group){
+  if(group)return ledger.hosts.find(g=>g.shared&&g.id===group.id)
+  return ledger.hosts.find(g=>!g.shared&&!g.detached&&(g.id===row.grant||g.fingerprint===row.fingerprint))
+}
+function checkOperator(owner,device){
+  if(!device)return
+  const row=owner.active(device)
+  if(!row||row.role&&row.role!=='manager')throw fault('OWNER_REQUIRED',403)
 }
 class TreeBilling{
   constructor(owner,post){
@@ -38,17 +51,126 @@ class TreeBilling{
     this.post=(route,value={})=>(post||request)(owner.relay,owner.data.wallet,route,value)
     this.value=null;this.error='';this.next=0
   }
+  proof(){
+    return crypto.createHmac('sha256',Buffer.from(this.owner.data.seed,'base64url')).update('relay-tree-access-v1').digest('hex')
+  }
+  access(action,input={}){
+    const {origin,ca}=this.owner.relay
+    return postRelay(origin,'/relay/v1/tree',{action,proof:this.proof(),...input},ca)
+  }
+  async list(){
+    const v=await this.access('list')
+    if(v.maxHosts!==3||!Array.isArray(v.services)||v.services.some(s=>!Array.isArray(s.seats)||s.seats.length>3))
+      throw fault('SERVER_UPDATE_REQUIRED',409)
+    this.services=v.services
+    this.manual=v.manual===true && v.priceCents===500 ? {closed:v.closed,orders:v.orders||[]} : null
+  }
+  serviceSummary(){
+    return (this.services||[]).map(s=>({
+      id:s.id,expiresAt:s.expiresAt,active:s.active,plan:s.plan,pending:s.pending,
+      ...(this.manual?{usedBytes:s.usedBytes,renewable:s.renewable}:{}),
+      seats:s.seats.map(seat=>({id:seat.id,pending:seat.pending,
+        host:this.owner.tree.hosts.find(h=>!h.removed&&h.fingerprint===seat.fingerprint)?.id||''}))
+    }))
+  }
+  checkout({id,service,months},device){
+    return this.run(async()=>{
+      const owner=this.owner
+      if(device&&!owner.manager(device))throw fault('OWNER_REQUIRED',403)
+      await this.list()
+      if(!this.manual)throw fault('SALES_CLOSED',409)
+      if(!Number.isInteger(months)||months<1||months>3||typeof service!=='string')throw fault('INVALID_TARGET')
+      const group=this.services.find(g=>g.id===service)
+      const host=owner.tree.hosts.find(h=>!h.removed&&h.id===id)
+      const pending=this.manual.orders.some(a=>a.months===months&&(service?a.service===service:host&&a.target===host.fingerprint))
+      if(this.manual.closed&&!pending)throw fault('SALES_CLOSED',409)
+      if(service){
+        if(id!==''||!group||!pending&&!(group.renewable>=months))throw fault('RENEWAL_UNAVAILABLE',409)
+      }else if(!host||memberOf(host,this.services)?.active||host.grant&&!host.treeRelay&&!this.services.some(g=>g.id===host.grant)){
+        throw fault('HOST_ALREADY_CONFIGURED',409)
+      }
+      if(device&&!owner.manager(device))throw fault('OWNER_REQUIRED',403)
+      const result=await this.access('checkout',{id:service,months,target:host?.fingerprint})
+      if(!/^R[A-F0-9]{16}$/.test(result.id)||!/^[\w-]{43}$/.test(result.ticket))throw fault('INVALID_SERVER_RESPONSE',502)
+      if(device&&!owner.manager(device))throw fault('OWNER_REQUIRED',403)
+      return {host:owner.identity(),order:{id:result.id,ticket:result.ticket}}
+    })
+  }
+  async manage(input,device){
+    return this.run(async()=>{
+      const owner=this.owner, {action,id,service,seat}=input
+      if(device&&!owner.manager(device))throw fault('OWNER_REQUIRED',403)
+      await this.list()
+      const group=this.services.find(g=>g.id===service)
+      const row=owner.tree.hosts.find(h=>h.id===id&&!h.removed)
+      if(device&&!owner.manager(device))throw fault('OWNER_REQUIRED',403)
+      if(action==='linkRelay'){
+        if(!row||row.id!==owner.identity()||!row.grant||row.grant!==service)throw fault('HOST_CHANGED',409)
+        const hash=digest('relay-service-v1\0'+this.proof())
+        await this.access('link',{id:service,signature:owner.relay.treeSignature(service,hash)})
+      }else if(action==='addRelayHost'){
+        if(!group||!row)throw fault('INVALID_TARGET')
+        await this.access('add',{id:group.id,target:row.fingerprint})
+      }else if(action==='removeRelayHost'){
+        const member=group?.seats.find(s=>s.id===seat)
+        if(!member)throw fault('UNKNOWN_TARGET',409)
+        await this.access('remove',{id:group.id,target:member.fingerprint,seat})
+      }else throw fault('INVALID_ACTION')
+      await this.list()
+      await this.enrollSeat()
+      owner.publish()
+    })
+  }
+  async enrollSeat(){
+    const owner=this.owner, local=owner.relay.config
+    const me=owner.tree.hosts.find(h=>h.id===owner.identity()&&!h.removed)
+    if(!me||!this.services)return
+    const group=this.services.find(s=>s.active&&s.seats.some(m=>m.fingerprint===me.fingerprint))
+    const seat=group?.seats.find(s=>s.fingerprint===me.fingerprint)
+    // A grant on another provider or an unlinked legacy plan must never be
+    // overwritten just because a local copy of the tree was merged.
+    const last=owner.data.relaySeat
+    const tracked=local&&(last===local.grantId||this.services.some(s=>s.id===local.grantId&&!s.seats.some(m=>m.id===s.id)))
+    if(!seat){
+      if(tracked&&!this.services.some(s=>s.seats.some(m=>m.id===local.grantId))){
+        await owner.relay.detach(local.grantId)
+        if(owner.data.relayDetached!==local.grantId)owner.edit(d=>{d.relayDetached=local.grantId})
+        owner.publish()
+      }
+      return
+    }
+    if(local&&local.grantId!==seat.id&&!tracked&&local.expiresAt>owner.now())return
+    if(local?.grantId===seat.id&&last!==seat.id){
+      owner.edit(d=>{d.relaySeat=seat.id})
+      owner.publish()
+    }
+    if(group.id===seat.id&&!group.treeIssued)return
+    if(local?.grantId===seat.id&&(!local.enabled||local.expiresAt>=group.expiresAt))return
+    const {key}=await this.access('key',{id:group.id,target:me.fingerprint})
+    if(!/^dsrp_[a-f0-9]{16}\.[\w-]{43}$/.test(key)||key.slice(5,21)!==seat.id)throw fault('INVALID_SERVER_RESPONSE',502)
+    if(owner.relay.config!==local||owner.describe().fingerprint!==me.fingerprint)throw fault('HOST_CHANGED',409)
+    await owner.relay.change('enroll',key)
+    owner.edit(d=>{d.relaySeat=seat.id;delete d.relayDetached})
+    owner.publish()
+    if(group.pending||seat.pending)await this.list()
+  }
   summary(){
     const v=this.value,p=this.owner.data?.purchase
     const paid=!!p?.need&&v?.orders.some(o=>o.checkout===p.checkout)
-    return {known:!!v,closed:v?.closed,available:v?.available||0,slots:v?.slots,
-      error:this.error,waiting:p?{count:p.need,ids:p.ids,paid:!!paid,url:paid?'':p.url}:null,
+    return {services:this.serviceSummary(),treeReady:!!this.services,known:!!this.manual||!!v,closed:this.manual?.closed??v?.closed,
+      ...(this.manual?{manual:true,applications:this.manual.orders.map(({id,service,months,status,target})=>({
+        id,service,months,status,host:this.owner.tree.hosts.find(h=>!h.removed&&h.fingerprint===target)?.id||''
+      }))}:{}),available:v?.available||0,slots:v?.slots,
+      error:this.error||(v&&(!this.services||v.treeServices!==1)?'SERVER_UPDATE_REQUIRED':''),waiting:p?{count:p.need,ids:p.ids,paid:!!paid,url:paid?'':p.url}:null,
       orders:v?.orders.slice(-12).map(o=>({trade:o.trade,at:o.at,units:o.units.length}))||[],
       hosts:this.owner.tree.hosts.map(row=>{
-        const g=v&&findGrant(row,v)
-        const legacy=!!row.grant&&!g
-        return {id:row.id,legacy,count:g?.count||0,capacity:legacy?0:g?.capacity??3,
-          expiresAt:g?.expiresAt||row.expiry,pending:!!g?.pending,next:g?.next}
+        const member=memberOf(row,this.services)
+        const g=v&&findGrant(row,v,member)
+        const prior=row.grant&&!row.treeRelay&&!this.services?.some(s=>s.id===row.grant)
+        const legacy=!!prior&&!g&&!member
+        const linkable=!member&&prior&&row.id===this.owner.identity()&&row.grant||undefined
+        return {id:row.id,legacy,service:member?.id,active:!!member?.active,linkable,count:g?.count||0,capacity:!this.services||v?.treeServices!==1||legacy||member&&!g||g&&!g.shared?0:g?.capacity??3,
+          expiresAt:member?.expiresAt||g?.expiresAt||(prior?row.expiry:0),pending:!!g?.pending||!!member?.seats.find(s=>s.fingerprint===row.fingerprint)?.pending,next:g?.next}
       })}
   }
   cancel(){
@@ -70,7 +192,14 @@ class TreeBilling{
     return this.lock
   }
   schedule(){
-    if(this.owner.data?.cloud&&!this.lock&&this.owner.now()>=this.next)this.refresh().catch(()=>{})
+    const {data,relay}=this.owner
+    if(!data||this.lock||this.owner.now()<this.next)return
+    if(data.cloud||data.purchase)this.refresh().catch(()=>{})
+    else if(data.relaySeat&&relay.config?.grantId===data.relaySeat&&!relay.config.detached){
+      // A local-only tree still needs to receive withdrawals and seat changes.
+      // Do not send a wallet, query orders or read/write a tree snapshot here.
+      this.run(async()=>{await this.list();await this.enrollSeat()}).catch(()=>{})
+    }
   }
   async state(trade){
     const p=this.owner.data.purchase
@@ -82,11 +211,14 @@ class TreeBilling{
   }
   async backup(){
     const owner=this.owner
-    if(!owner.data.cloud||!this.value.orders.length)return
+    if(!owner.data.cloud)return
+    const manual=this.manual&&this.services?.some(s=>s.active&&s.plan==='sponsor-basic')
+    if(!manual&&!this.value?.orders.length)return
+    const snapshot=data=>manual?this.access('backup',{snapshot:data}):this.post('tree',data)
     for(let i=0;i<3;i++){
-      const {revision,blob}=await this.post('tree')
+      const {revision,blob}=await snapshot()
       if(blob&&owner.merge(blob))return
-      try{await this.post('tree',{revision,blob:owner.packet()});return}
+      try{await snapshot({revision,blob:owner.packet()});return}
       catch(e){if(e.code!=='TREE_CONFLICT'||i===2)throw e}
     }
   }
@@ -95,24 +227,30 @@ class TreeBilling{
     let v=this.value
     if(p&&!v.closed){
       const paid=p.need&&v.orders.find(o=>o.checkout===p.checkout&&o.units.length===p.need)
+      if(!p.shared&&!v.received&&v.treeServices===1)throw fault('LEGACY_CHECKOUT',409)
       if(v.received||!p.need||paid){
         if(!v.received){
-          v=await this.post('allocate',{requestId:p.requestId,targets:p.targets,...(paid?{checkout:paid.trade}:{})})
+          v=await this.post('allocate',{requestId:p.requestId,targets:p.targets,...(p.shared?{proof:this.proof()}:{}),...(paid?{checkout:paid.trade}:{})})
           this.value=v
         }
+        if(p.shared)await this.list()
         owner.edit(d=>{delete d.purchase})
       }
     }
     const me=owner.tree.hosts.find(h=>h.id===owner.identity())
-    const grant=findGrant(me,v),local=owner.relay.config
-    if(!grant||(local&&local.grantId!==grant.id)||grant.fingerprint&&grant.fingerprint!==me.fingerprint)return
-    const first=(grant.pending||!local&&grant.expiresAt>owner.now())&&grant.fingerprint===me.fingerprint&&!v.closed
+    const group=memberOf(me,this.services)
+    const grant=findGrant(me,v,group),local=owner.relay.config
+    if(!grant||grant.detached||grant.fingerprint&&grant.fingerprint!==me.fingerprint)return
+    const replacing=local&&local.grantId!==grant.id
+    if(replacing&&local.grantId!==owner.data.relayDetached&&local.grantId!==owner.data.relaySeat&&local.expiresAt>owner.now())return
+    const first=(grant.pending||(!local||replacing)&&grant.expiresAt>owner.now())&&grant.fingerprint===me.fingerprint&&!v.closed
     const stale=local?.enabled&&grant.expiresAt>local.expiresAt&&grant.expiresAt>owner.now()
     if(!first&&!stale)return
-    const {key}=await this.post('key',{id:grant.id})
+    const {key}=await this.post('key',{id:grant.id,...(grant.shared?{proof:this.proof()}:{})})
     if(!/^dsrp_[a-f0-9]{16}\.[\w-]{43}$/.test(key)||key.slice(5,21)!==grant.id)throw fault('INVALID_SERVER_RESPONSE',502)
     if(owner.relay.config!==local||owner.describe().fingerprint!==me.fingerprint)throw fault('HOST_CHANGED',409)
     await owner.relay.change('enroll',key)
+    if(grant.shared)owner.edit(d=>{d.relaySeat=grant.id;delete d.relayDetached})
     owner.publish()
     await this.state()
   }
@@ -120,42 +258,69 @@ class TreeBilling{
     if(this.lock&&!trade)return this.lock
     return this.run(async()=>{
       this.owner.publish()
-      await this.state(trade)
+      // Existing services also work on brokers which do not offer new sales.
+      try{await this.list()}catch(e){this.services=null;this.manual=null;if(e.code!=='NOT_FOUND'&&e.code!=='ENROLLMENT_REJECTED')throw e}
+      await this.enrollSeat()
+      if(this.manual&&!trade){
+        this.value=null
+        await this.backup()
+        return
+      }
+      try{await this.state(trade)}catch(e){
+        if(this.services&&!trade&&!this.owner.data.purchase&&e.code==='NOT_FOUND'){this.value=null;return}
+        throw e
+      }
+      const purchase=this.owner.data.purchase
       await this.settle()
+      if(purchase&&!this.owner.data.purchase&&this.services)await this.list()
+      if(this.services)await this.enrollSeat()
       await this.backup()
     })
   }
   buy(items,expected,device){
     const owner=this.owner
     return this.run(async()=>{
-      if(device&&!owner.active(device))throw fault('OWNER_REQUIRED',403)
+      checkOperator(owner,device)
       if(owner.data.purchase)throw fault('PURCHASE_PENDING',409)
       if(!Array.isArray(items)||!items.length||items.length>48||new Set(items.map(i=>i.id)).size!==items.length)throw fault('INVALID_TARGET')
       const v=await this.state()
       if(v.closed)throw fault('SALES_CLOSED',409)
-      let total=0,slots=0
-      const targets=items.map(({id,count})=>{
+      if(v.treeServices!==1)throw fault('SERVER_UPDATE_REQUIRED',409)
+      await this.list()
+      if(this.manual)throw fault('SALES_CLOSED',409)
+      if(v.hosts.some(g=>g.shared&&!this.services.some(s=>s.id===g.id)))throw fault('TREE_MISMATCH',409)
+      if(items.length>3)throw fault('TREE_HOST_LIMIT',409)
+      if(items.some(i=>i.count!==items[0].count))throw fault('SHARED_TERM_REQUIRED',409)
+      const total=items[0].count
+      const targets=items.map(({id,count,service})=>{
         const row=owner.tree.hosts.find(h=>h.id===id)
-        if(!row)throw fault('INVALID_TARGET')
-        if(row.id!==owner.identity()&&row.cloud===false)throw fault('TARGET_OFFLINE_ONLY',409)
-        const g=findGrant(row,v)
-        if(row.grant&&!g)throw fault('OLD_PLAN',409)
+        if(!row||row.removed)throw fault('INVALID_TARGET')
+        const group=memberOf(row,this.services)
+        const g=findGrant(row,v,group)
+        if(service!==undefined&&service!==(group?.id||''))throw fault('QUOTE_CHANGED',409)
+        if(group&&!g)throw fault('HOST_ALREADY_CONFIGURED',409)
+        if(row.grant&&!g&&!row.treeRelay&&!this.services.some(s=>s.id===row.grant))throw fault('OLD_PLAN',409)
+        if(group?.seats.some(m=>this.services.some(s=>s!==group&&s.active&&s.seats.some(x=>x.fingerprint===m.fingerprint))))throw fault('HOST_ALREADY_CONFIGURED',409)
         if(!Number.isInteger(count)||count<1||count>(g?.capacity??3))throw fault('TERM_LIMIT',409)
-        if(!g||(!g.pending&&!g.count))slots++
-        total+=count
-        return g?{id:g.id,count}:{name:'主机 · '+row.id.slice(-10),count,fingerprint:row.fingerprint}
+        if(g&&items.length>1)throw fault('SHARED_TERM_REQUIRED',409)
+        if(g?.shared&&!this.services.some(s=>s.id===g.id))throw fault('TREE_MISMATCH',409)
+        if(g&&!g.shared)throw fault('LINK_TREE_FIRST',409)
+        return g?{id:g.id,count}:{name:'资格 · '+crypto.randomBytes(6).toString('hex'),count,fingerprint:row.fingerprint}
       })
-      if(slots>v.slots)throw fault('PILOT_FULL',409)
+      const target=targets[0]
+      if(!target.id)target.seats=targets.slice(1).map(item=>item.fingerprint)
+      const prior=target.id&&v.hosts.find(g=>g.id===target.id)
+      if(!prior?.count&&v.slots<1)throw fault('PILOT_FULL',409)
       const need=Math.max(0,total-v.available)
       if(need!==expected||need>3)throw fault('QUOTE_CHANGED',409)
-      if(device&&!owner.active(device))throw fault('OWNER_REQUIRED',403)
+      checkOperator(owner,device)
       const requestId=crypto.randomBytes(24).toString('base64url'),checkout=digest(requestId).slice(0,16)
       const url=need?'https://ifdian.net/order/create?'+new URLSearchParams({plan_id:v.planId,product_type:'0',remark:v.note+'-'+checkout,month:String(need)}):''
       owner.edit(d=>{
-        d.cloud=true
-        d.purchase={need,url,targets,ids:items.map(r=>r.id),requestId,checkout}
+        d.purchase={shared:true,need,url,targets:[target],ids:items.map(r=>r.id),requestId,checkout}
       })
       await this.settle()
+      if(!owner.data.purchase){await this.list();await this.enrollSeat()}
       await this.backup()
     })
   }

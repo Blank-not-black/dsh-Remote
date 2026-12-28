@@ -6,9 +6,9 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 const { FileRate } = require('./file-rate.cjs')
-const { Registry, fault, live, isEarlyTest, signingText } = require('./registry.cjs')
+const { Registry, fault, live, currentGrant, isEarlyTest, signingText } = require('./registry.cjs')
 const { line, send, link } = require('./wire.cjs')
-const { DailyQuota, MonthlyQuota, meteredSocket } = require('./quota.cjs')
+const { TrafficMeter, meteredSocket } = require('./quota.cjs')
 const { basicPolicy, imageResponse, basicBody, basicUploadRequest, fileTrafficRequest, basicDownloadRequest, guardBasicDownload, relayFileRequest } = require('./basic-policy.cjs')
 const { basicHttp, basicInboxDownload, isWebAsset, rejectOverrides, validateOperation, validateResponse, ByteLimit } = require('./basic-http.cjs')
 const { createTrafficMonitor } = require('./traffic-alert.cjs')
@@ -53,11 +53,11 @@ function fileQuotaCors(req) {
 function observedFault(code, diagnosticCode, status = 503) {
   return Object.assign(fault(code, status), { diagnosticCode })
 }
-async function body(req) {
+async function body(req, max = 8192) {
   const parts = []; let size = 0
   for await (const part of req) {
     size += part.length
-    if (size > 8192) throw fault('BODY_TOO_LARGE', 413)
+    if (size > max) throw fault('BODY_TOO_LARGE', 413)
     parts.push(part)
   }
   try { return JSON.parse(Buffer.concat(parts).toString('utf8')) } catch { throw fault('INVALID_JSON') }
@@ -72,13 +72,14 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
   // One scheduler per broker, one bucket per authenticated grant, shared in both directions.
   const bandwidth = fairBandwidth ? require('./fair-bandwidth.cjs').createBandwidthScheduler(
     fairBandwidth === true ? {} : fairBandwidth) : null
-  const lease = (r, bulk) => bandwidth?.openEntitlement(r.id).openLease(
+  const lease = (r, bulk) => bandwidth?.openEntitlement(r.serviceId || r.id).openLease(
     bulk ? { priority: 'bulk', weight: 1 } : { priority: 'normal', weight: 4 })
   const registry = new Registry(file)
   const config = registry.read()
   if ((sponsor?.afdian || config.grants.some(g => live(g) && g.plan === 'afdian-31')) && !bandwidth) throw fault('AFDIAN_FAIR_BANDWIDTH_REQUIRED',503)
-  const quota = new DailyQuota(path.join(path.dirname(path.resolve(file)), 'daily-quota.json'), quotaOptions)
-  const monthlyQuota = new MonthlyQuota(path.join(path.dirname(path.resolve(file)), 'monthly-quota.json'), registry, quotaOptions)
+  const meter = (name, source) => new TrafficMeter(path.join(path.dirname(path.resolve(file)), name + '-usage.json'), source, quotaOptions)
+  const quota = quotaOptions?.daily?.(file) || meter('daily')
+  const monthlyQuota = quotaOptions?.monthly?.(file, registry) || meter('monthly', registry)
   const recipient = sponsor?.alertTo
   const emailDelivery = typeof sponsor?.sendMail === 'function' && typeof recipient === 'string' && recipient.length <= 254
     && /^[^\s@<>\x00-\x1f]+@[^\s@<>\x00-\x1f]+\.[^\s@<>\x00-\x1f]+$/.test(recipient)
@@ -108,21 +109,19 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       return { online, pairedDevices: devices ? devices.filter(device => device.expiresAt > at).length : null }
     },
     readUsage: id => {
-      const control = runtimes.get(id)?.control
-      return { ...ledger(id).view(id), online: !!control && !control.destroyed }
+      const root = registry.read().grants.find(g => g.id === id)
+      const grant = currentGrant(root, Date.now())
+      const online = live(grant) && require('./tree-access.cjs').members(root).some(seat => {
+        const r = runtimes.get(seat.id)
+        return !!r?.control && !r.control.destroyed && r.fingerprint === seat.publicKey && r.periodStartsAt === grant.periodStartsAt
+      })
+      return { ...ledger(id).view(id), online: !!online }
     }
   }) : null
-  // Unlimited grants still traverse the shared per-grant bandwidth scheduler.
-  // Legacy hosts require a positive numeric budget for the standard tunnel.
-  const unlimited = { view(id) {
-    const grant=registry.get(id)
-    if (!live(grant)||grant.plan!=='afdian-31') return {unavailable:true}
-    return { unlimited:true,period:'service',resetsAt:grant.expiresAt,exhausted:false,
-      remainingBytes:Number.MAX_SAFE_INTEGER,limitBytes:Number.MAX_SAFE_INTEGER,usedBytes:0,fileTransfer:true }
-  }}
   const ledger = id => {
-    const plan=registry.get(id)?.plan
-    return plan==='afdian-31' ? unlimited : plan==='sponsor-basic' ? monthlyQuota : quota
+    const grant = registry.get(id)
+    const account = grant?.serviceId || id
+    return { view: () => grant?.plan ? monthlyQuota.view(account, grant) : quota.view(account) }
   }
   const quotaError = id => registry.get(id)?.plan === 'sponsor-basic' ? 'MONTHLY_QUOTA_EXCEEDED' : 'DAILY_QUOTA_EXCEEDED'
   const runtimes = new Map()
@@ -215,7 +214,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
     try {
       const grant = registry.get(r.id)
       if (!live(grant) || r.periodStartsAt !== grant.periodStartsAt) throw fault('AUTHORIZATION_INACTIVE', 403)
-      const allowed = grant.plan === 'afdian-31' || (basic ? monthlyQuota.consume(r.id, bytes, fallback, grant, fileTraffic) : quota.consume(r.id, bytes))
+      const allowed = (grant.plan ? monthlyQuota.consume(grant.serviceId || r.id, bytes, fallback, grant, fileTraffic) : quota.consume(grant.serviceId || r.id, bytes))
       if (allowed) monitor.bytes(r, bytes, basic)
       if (basic && !allowed && fileTraffic) throw fault('FILE_QUOTA_EXCEEDED', 429)
       if (basic && !allowed) monitor.reject(r, 'MONTHLY_QUOTA_EXCEEDED')
@@ -289,12 +288,12 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       track(socket); socket.setNoDelay(true); socket.setKeepAlive(true, 30000)
       const nonce = crypto.randomBytes(32).toString('base64url')
       send(socket, { type: 'challenge', nonce, fileLane: true })
-      const auth = await line(socket, challengeTimeoutMs)
+      const auth = await line(socket, challengeTimeoutMs, 256 * 1024)
       const grant = registry.get(auth.grantId)
       if (!grant?.publicKey || !['control', 'work'].includes(auth.role) || !/^[A-Za-z0-9_-]{86}$/.test(auth.signature || '')) throw fault('INVALID_AUTHORIZATION', 403)
       const r = runtime(grant.id)
       if (auth.e2ee && (auth.role !== 'control' || !['policy,routeTokenHash','allowPlain,policy,routeTokenHash','devices,policy,routeTokenHash','allowPlain,devices,policy,routeTokenHash'].includes(Object.keys(auth.e2ee).sort().join(','))
-          || auth.e2ee.devices !== undefined && (!Array.isArray(auth.e2ee.devices) || auth.e2ee.devices.length > 32
+          || auth.e2ee.devices !== undefined && (!Array.isArray(auth.e2ee.devices)
             || auth.e2ee.devices.some(d => !d || Object.keys(d).sort().join(',') !== 'expiresAt,id,routeTokenHash' || !/^[a-f0-9]{32}$/.test(d.id || '') || !/^[a-f0-9]{64}$/.test(d.routeTokenHash || '') || !Number.isFinite(d.expiresAt) || d.expiresAt > (grant.serviceExpiresAt || grant.expiresAt))
             || new Set(auth.e2ee.devices.map(d => d.id)).size !== auth.e2ee.devices.length)
           || auth.e2ee.allowPlain !== undefined && typeof auth.e2ee.allowPlain !== 'boolean'
@@ -314,7 +313,7 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
           disconnect(r)
         }
         r.control = socket; r.session = crypto.randomBytes(24).toString('base64url'); r.fingerprint = grant.publicKey
-        r.periodStartsAt = grant.periodStartsAt
+        r.periodStartsAt = grant.periodStartsAt; r.serviceId = grant.serviceId || r.id
         r.e2ee = auth.e2ee || null
         r.fileLane = !!r.e2ee && auth.fileLane === true
         r.lastPongAt = Date.now()
@@ -550,13 +549,34 @@ function createBroker({ file, cert, key, frontTls = false, sweepMs = 500, heartb
       if (req.method === 'GET' && req.url === '/health') {
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); return res.end('{"ok":true,"service":"dsh-relay-pilot"}')
       }
-      if (req.method !== 'POST' || req.url !== '/relay/v1/enroll') return reply(res, 404, 'NOT_FOUND')
-      const ip = req.socket.remoteAddress
+      const treeRequest = req.url === '/relay/v1/tree'
+      if (req.method !== 'POST' || !treeRequest && req.url !== '/relay/v1/enroll') return reply(res, 404, 'NOT_FOUND')
+      const ip = (treeRequest ? 'tree:' : '') + req.socket.remoteAddress
       const now = Date.now()
       let rate = enrollmentRates.get(ip)
       if (!rate || rate.until < now) { rate = { until: now + 60000, count: 0 }; enrollmentRates.set(ip, rate) }
-      if (++rate.count > 20) return reply(res, 429, 'TRY_LATER')
-      const input = await body(req)
+      if (++rate.count > (treeRequest ? 120 : 20)) return reply(res, 429, 'TRY_LATER')
+      const input = await body(req, treeRequest ? 197120 : 8192)
+      if (treeRequest) {
+        if (req.headers.origin || !input || typeof input !== 'object') throw fault('INVALID_TARGET')
+        const { treeAccess, binding } = require('./tree-access.cjs')
+        let result
+        if (input.action === 'checkout' && portal?.store.serviceOrders) result = portal.checkout(input)
+        else if (input.action === 'backup' && portal?.store.serviceOrders) {
+          const hash = binding(input.proof)
+          if (!registry.read().grants.some(g => g.treeBinding === hash && g.plan === 'sponsor-basic' && live(g))) throw fault('AUTHORIZATION_INACTIVE', 403)
+          const backup = require('./tree-backup.cjs').createTreeBackup(file), owner = hash.slice(0, 32)
+          result = input.snapshot ? backup.write(owner, input.snapshot) : backup.read(owner)
+        } else {
+          result = treeAccess(registry, input, id => {
+            const r = runtimes.get(id)
+            if (r) disconnect(r)
+          }, !afdian || afdian.orders.closed, portal?.store)
+          if (input.action === 'list') portal?.describe(result, input.proof)
+        }
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+        return res.end(JSON.stringify(result))
+      }
       if (Object.keys(input).some(k => !['code', 'publicKey'].includes(k))) throw fault('INVALID_ENROLLMENT')
       const result = registry.enroll(input.code, input.publicKey, { allowAfdian: !!afdian && !afdian.orders.closed })
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(result))
@@ -720,7 +740,7 @@ if (require.main === module) {
   const args = require('./options.cjs')(process.argv.slice(2))
   if (Boolean(args.cert) !== Boolean(args.key)) throw new Error('Both TLS certificate and key are required')
   const sponsor = process.env.DSH_RELAY_SPONSOR_ENABLED === '1' ? {
-    afdian: process.env.DSH_AFDIAN_ENABLED==='1' ? require('./afdian-portal.cjs').fromEnv(process.env) : null,
+    serviceOrders: true, packSales: false,
     adminToken: process.env.DSH_RELAY_SPONSOR_ADMIN_TOKEN,
     maxUsers: Number(process.env.DSH_RELAY_SPONSOR_MAX_USERS || 79),
     accepting: process.env.DSH_RELAY_SPONSOR_ACCEPTING !== '0',

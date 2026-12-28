@@ -101,6 +101,15 @@ async function fixture(t, hostCount = 2, extra = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-relay-'))
   const file = path.join(root, 'registry.json')
   const registry = Registry.init(file, { origin: 'https://localhost', baseDomain: 'relay.test', tunnelHost: '127.0.0.1', tunnelPort: 17443 })
+  // Old-client compatibility scenarios explicitly supply the previous meter.
+  // The shipped broker always uses telemetry-only counters.
+  if (extra.legacyLimits) {
+    const opts = extra.quotaOptions
+    extra.quotaOptions = {
+      daily: file => new DailyQuota(path.join(path.dirname(file), 'daily-quota.json'), opts),
+      monthly: (file,registry) => new MonthlyQuota(path.join(path.dirname(file), 'monthly-quota.json'), registry, opts)
+    }
+  }
   let broker = createBroker({ file, cert, key, frontTls: true, sweepMs: 30, heartbeatMs: 1000, fileBytesPerSecond: 512 * 1024, ...extra })
   const port = await listen(broker.front)
   const tunnelPort = await listen(broker.tunnel)
@@ -210,6 +219,7 @@ async function fixture(t, hostCount = 2, extra = {}) {
       const deviceRoot=path.join(root,name);fs.mkdirSync(path.join(deviceRoot,'e2ee'),{recursive:true,mode:0o700})
       devices=new DeviceStore(deviceRoot,identity)
       devicePair=devices.create({label:name,expiresAt:config.expiresAt,publicUrl:config.publicUrl}).pairing
+      for(let i=1;i<extra.deviceCount;i++)devices.create({label:'phone'+i,expiresAt:config.expiresAt,publicUrl:config.publicUrl})
     }
     let use
     const endpoint = identity ? new E2eeEndpoint({ identity, target: { host: '127.0.0.1', port: gatewayPort }, policy: basic ? 'sponsor-basic' : 'standard', expiresAt: config.expiresAt, devices,
@@ -227,6 +237,12 @@ async function fixture(t, hostCount = 2, extra = {}) {
   await until(() => broker.stats().filter(s => s.online && s.pooled >= 2).length === hostCount)
   return { root, file, registry, broker, port, tunnelPort, hosts, clients, cleanupTasks, replaceBroker: value => { broker = value } }
 }
+test('a live relay accepts more than 64 clients on one host without consuming extra grants', async t => {
+  const f=await fixture(t,1,{e2ee:true,devices:true,deviceCount:65})
+  assert.equal(f.hosts[0].devices.routes().length,65)
+  assert.equal(f.registry.list().length,1)
+  assert.ok(f.broker.stats().some(s=>s.online))
+})
 test('Afdian enrollment crosses a real TLS tunnel, bypasses the daily ledger, and renews online', async t => {
   const planId='c'.repeat(32),secret='dsw_'+'s'.repeat(43),trade='20261226000000000001'
   const f=await fixture(t,0,{fairBandwidth:true,sponsor:{maxUsers:5,adminToken:'test-only-'.repeat(5),
@@ -281,8 +297,8 @@ test('operations shows quota and active device counts from a real broker connect
   }
   const online = await read()
   assert.deepEqual(online.hosts, { active: 1, bound: 1, online: 1, paired: 1, devices: 1, pairingUnknown: 0 })
-  assert.equal(online.quota.limitBytes, 5_000_000_000)
-  assert.equal(online.quota.remainingBytes, online.quota.limitBytes)
+  assert.equal(online.quota.services, 1)
+  assert.equal(online.quota.limitBytes, undefined)
 
   const device = { ...host.devicePair, relayUrl: `https://${host.domain}:${f.port}/relay/v1/e2ee` }
   const connection = await connectRelay(device, { ca: cert, lookup: localLookup })
@@ -392,7 +408,7 @@ test('relay E2EE: production broker and host endpoint carry inner HTTP, images a
     assert.equal(response.status, 200); assert.equal(JSON.parse(response.body).owner, host.name)
     assert.equal((await inner(await connect(host), host, '/private', { token: b === host ? a.token : b.token })).status, 401)
     assert.equal((await inner(await connect(host), host, '/fs/file?path=image.png')).status, 200)
-    assert.equal((await inner(await connect(host), host, '/fs/file?path=fake.png')).status, 403)
+    assert.equal((await inner(await connect(host), host, '/fs/file?path=fake.png')).status, 200)
     assert.equal((await inner(await connect(host), host, '/fs/download')).status, 403)
     assert.equal((await inner(await connect(host), host, 'http://untrusted.invalid/api/test')).status, 400)
     const ws = await inner(await connect(host), host, '/api/events.mux', { upgrade: true })
@@ -417,16 +433,61 @@ test('relay E2EE: production broker and host endpoint carry inner HTTP, images a
   await assert.rejects(connectRelay({ ...paired(f,a), routeToken: b.identity.routeToken }, { ca: cert, lookup: localLookup }), { status: 403 })
 })
 
-test('relay E2EE: opaque traffic honors monthly quota, revocation, and tenant isolation', async t => {
+test('upgrade carries current usage forward once and counts only new bytes after restart', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-meter-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const { TrafficMeter } = require('../relay/quota.cjs')
+  const file = path.join(root, 'monthly-usage.json'), old = path.join(root, 'monthly-quota.json')
+  const id = 'b'.repeat(16), grant = { plan: 'sponsor-basic', periodStartsAt: Date.now(), expiresAt: Date.now()+60000 }
+  const registry = { get: () => grant }
+  const original = JSON.stringify({ version: 1, accounts: {
+    [id]: { period: grant.periodStartsAt, reserved: 5e9, fallbackReserved: 1e9 }
+  } })
+  fs.writeFileSync(old, original)
+  const meter = new TrafficMeter(file, registry)
+  assert.equal(meter.view(id).usedBytes, 6e9)
+  meter.consume(id, 123)
+  meter.checkpoint()
+  assert.equal(new TrafficMeter(file, registry).view(id).usedBytes, 6e9+123)
+  assert.equal(fs.readFileSync(old, 'utf8'), original)
+})
+
+test('metering never blocks HTTPS file transfer, survives restart and rotates by service period', async t => {
+  const f = await fixture(t, 1, { basicHost: 'alpha' }), [host] = f.hosts
+  const meter = f.broker.monthlyQuota, id = host.issued.grant.id
+  meter.consume(id, 75_000_000_000)
+  const res = await request(f.port, host.domain, '/fs/file?path=fake.png', { token: host.token, agent: false })
+  assert.equal(res.status, 200)
+  const bytes = meter.view(id).usedBytes
+  assert.ok(bytes > 75_000_000_000)
+  assert.equal(meter.view(id).limitBytes, undefined)
+  meter.checkpoint()
+  const { TrafficMeter } = require('../relay/quota.cjs')
+  const next = new TrafficMeter(meter.file, f.registry)
+  assert.equal(next.view(id).usedBytes, bytes)
+  const grant = f.registry.get(id)
+  assert.equal(next.view(id, { ...grant, periodStartsAt: grant.periodStartsAt + 1000 }).usedBytes, 0)
+  const invalid = path.join(path.dirname(f.file), 'corrupt-usage.json')
+  fs.writeFileSync(invalid, 'corrupt')
+  const broken = new TrafficMeter(invalid, f.registry)
+  assert.equal(broken.consume(id, 100), true)
+  assert.equal(broken.view(id).usedBytes, null)
+  assert.equal(broken.view(id).fileTransfer, true)
+  broken.checkpoint()
+  assert.equal(fs.readFileSync(invalid, 'utf8'), 'corrupt')
+})
+
+test('relay E2EE: large usage never blocks traffic, preserves revocation, and tenant isolation', async t => {
   const f = await fixture(t, 2, { e2ee: true, basicE2ee: true, quotaOptions: { limit: 32768, block: 128 } }), [a,b] = f.hosts
   const connect = host => connectRelay(paired(f,host), { ca: cert, lookup: localLookup })
   const active = await inner(await connect(a), a, '/api/events.mux', { upgrade: true })
   active.socket.resume()
   const closed = once(active.socket, 'close')
-  const remaining = f.broker.monthlyQuota.view(a.issued.grant.id).remainingBytes
-  f.broker.monthlyQuota.consume(a.issued.grant.id, remaining)
-  await assert.rejects(connect(a))
-  // Refusing a new over-budget connection also closes existing tenant traffic.
+  f.broker.monthlyQuota.consume(a.issued.grant.id, 50_000_000_000)
+  assert.equal((await inner(await connect(a), a)).status, 200)
+  assert.ok(f.broker.monthlyQuota.view(a.issued.grant.id).usedBytes > 50_000_000_000)
+  assert.ok(!active.socket.destroyed)
+  f.registry.revoke(a.issued.grant.id)
   await closed
   assert.equal((await inner(await connect(b), b)).status, 200)
   const bws = await inner(await connect(b), b, '/api/events.mux', { upgrade: true })
@@ -438,7 +499,7 @@ test('relay E2EE: opaque traffic honors monthly quota, revocation, and tenant is
 test('basic HTTPS inbox works with an unchanged gateway and bounds ticket downloads', async t => {
   const stack = await createRealisticStack({ token: 'isolated-alpha-test-token' })
   t.after(() => stack.stop())
-  const f = await fixture(t, 1, { basicHost: 'alpha', fileBytesPerSecond: 256 * 1024 * 1024 })
+  const f = await fixture(t, 1, { legacyLimits: true, basicHost: 'alpha', fileBytesPerSecond: 256 * 1024 * 1024 })
   const [host] = f.hosts
   host.client.target = gatewayAddress(stack.base)
   const origin = 'https://localhost', key = crypto.randomBytes(32).toString('hex')
@@ -525,7 +586,7 @@ test('basic HTTPS inbox works with an unchanged gateway and bounds ticket downlo
 })
 
 for (const encrypted of [false, true]) test(`bounded file downloads over ${encrypted ? 'end-to-end encryption' : 'direct HTTPS'}`, async t => {
-  const f = await fixture(t, 1, { e2ee: encrypted, basicHost: 'alpha' })
+  const f = await fixture(t, 1, { legacyLimits: true, e2ee: encrypted, basicHost: 'alpha' })
   const [host] = f.hosts
   await until(() => host.usage?.remainingBytes > 0)
   const open = (route, options = {}) => encrypted
@@ -560,7 +621,7 @@ for (const encrypted of [false, true]) test(`bounded file downloads over ${encry
 })
 
 for (const encrypted of [false, true]) test(`basic chat uploads and full pack transfers over ${encrypted ? 'end-to-end encryption' : 'direct HTTPS'}`, async t => {
-  const f = await fixture(t, 1, { e2ee: encrypted, basicHost: 'alpha' })
+  const f = await fixture(t, 1, { legacyLimits: true, e2ee: encrypted, basicHost: 'alpha' })
   const [host] = f.hosts
   const id = host.issued.grant.id
   const open = (route, options = {}) => encrypted
@@ -630,7 +691,7 @@ for (const encrypted of [false, true]) test(`basic chat uploads and full pack tr
 })
 
 for (const encrypted of [false, true]) test('basic reserve protects interactive traffic over ' + (encrypted ? 'E2EE' : 'HTTPS'), async t => {
-  const f = await fixture(t, 1, { basicHost: 'alpha', e2ee: encrypted, fileLane: true, quotaOptions: { limit: 500_000 } })
+  const f = await fixture(t, 1, { legacyLimits: true, basicHost: 'alpha', e2ee: encrypted, fileLane: true, quotaOptions: { limit: 500_000 } })
   const [host] = f.hosts, id = host.issued.grant.id
   const quota = f.broker.monthlyQuota
   const open = async (route, options = {}, fileTraffic = false) => encrypted
@@ -838,7 +899,7 @@ test('relay HTTP: real two-host isolation, original gateway auth, upload integri
 test('sponsor broker blocks file transfers while allowing chat images and normal RPC; monthly quota survives midnight', async t => {
   let now = Date.now()
   const alerts = []
-  const f = await fixture(t, 2, { basicHost: 'alpha', quotaOptions: { now: () => now, limit: 4096, block: 128 },
+  const f = await fixture(t, 2, { legacyLimits: true, basicHost: 'alpha', quotaOptions: { now: () => now, limit: 4096, block: 128 },
     trafficAlerts: { report: alert => alerts.push(alert) } }), [a, b] = f.hosts
   await assert.rejects(websocket(f.port, a, '/fs/upload'), /403/)
   const ws = await websocket(f.port, a, '/api/events.mux')
@@ -915,7 +976,7 @@ for (const transport of ['broker', 'E2EE', 'HTTPS-only']) test('basic queue, per
 
 for (const transport of ['broker', 'E2EE', 'HTTPS-only']) test('basic image CORS survives validation over ' + transport, async t => {
   const plain = transport === 'HTTPS-only'
-  const f = await fixture(t, 1, transport === 'broker' ? { basicHost: 'alpha' } : { e2ee: true, basicE2ee: true, allowPlain: plain })
+  const f = await fixture(t, 1, transport === 'broker' ? { legacyLimits: true, basicHost: 'alpha' } : { legacyLimits: true, e2ee: true, basicE2ee: true, allowPlain: plain })
   const [a] = f.hosts
   const connect = { ca: cert, lookup: localLookup, ...(plain ? { mode: 'legacy', acknowledgeDisclosure: true } : {}) }
   const send = async (route, options) => transport === 'broker'
@@ -1066,7 +1127,7 @@ test('basic relay serves packaged KaTeX scripts, styles and fonts only on read r
 })
 
 test('basic relay forwards the image read preflight and still rejects non-image ones', async t => {
-  const f = await fixture(t, 2, { basicHost: 'alpha' }), [a] = f.hosts
+  const f = await fixture(t, 2, { legacyLimits: true, basicHost: 'alpha' }), [a] = f.hosts
   const preflight = route => request(f.port, a.domain, route, { method: 'OPTIONS', headers: {
     origin: 'https://localhost',
     'access-control-request-method': 'GET',
@@ -1438,7 +1499,7 @@ test('relay quota storage fails closed on corrupt state or unavailable disk', t 
 test('relay quota enforces HTTP and existing WS, survives restart, resets by server day and isolates users', async t => {
   let now = Date.parse('2026-10-16T15:59:59Z')
   const quotaOptions = { now: () => now, limit: 4096, block: 128 }
-  const f = await fixture(t, 2, { quotaOptions }); const [a,b] = f.hosts
+  const f = await fixture(t, 2, { legacyLimits: true, quotaOptions }); const [a,b] = f.hosts
   const aws = await websocket(f.port, a), bws = await websocket(f.port, b)
   t.after(() => { aws.socket.destroy(); bws.socket.destroy() })
   const closed = once(aws.socket, 'close')
@@ -1452,7 +1513,7 @@ test('relay quota enforces HTTP and existing WS, survives restart, resets by ser
   assert.equal((await request(f.port, b.domain, '/private', { token: b.token })).status, 200)
   assert.equal(bws.socket.destroyed, false)
   await f.broker.close()
-  const replacement = createBroker({ file: f.file, cert, key, frontTls: true, quotaOptions, sweepMs: 30, heartbeatMs: 1000 })
+  const replacement = createBroker({ file: f.file, cert, key, frontTls: true, quotaOptions: {daily: file => new DailyQuota(path.join(path.dirname(file), "daily-quota.json"), quotaOptions)}, sweepMs: 30, heartbeatMs: 1000 })
   replacement.front.listen(f.port, '127.0.0.1'); replacement.tunnel.listen(f.tunnelPort, '127.0.0.1')
   await Promise.all([once(replacement.front, 'listening'), once(replacement.tunnel, 'listening')]); f.replaceBroker(replacement)
   await until(() => replacement.stats().filter(s => s.online && s.pooled >= 2).length === 2)
@@ -1612,7 +1673,7 @@ for (const encrypted of [false, true, 'default']) test('relay gateway settings: 
     assert.equal((await inner(await connectRelay(p,{ca:cert,lookup:localLookup}),{token:env.TOKEN},'/relay')).status,403,'inner device secret is required independently of outer route and Remote token')
   } else assert.equal((await request(f.port,'alpha.relay.test','/relay/e2ee',{token:env.TOKEN})).status,403)
   const local = await api('/relay')
-  assert.equal(local.body.daily.limitBytes,DAILY_BYTES)
+  assert.equal(local.body.daily.unlimited,true)
   assert.ok(!JSON.stringify(local).includes(issued.code))
   assert.ok(!JSON.stringify(local).includes('PRIVATE KEY'))
   if (encrypted) {
@@ -1661,7 +1722,7 @@ for (const encrypted of [false, true, 'default']) test('relay gateway settings: 
 })
 
 test('relay quota also meters WS frames without HTTP body traffic', async t => {
-  const f = await fixture(t,1,{quotaOptions:{limit:2048,block:64}}), a=f.hosts[0]
+  const f = await fixture(t,1,{legacyLimits:true,quotaOptions:{limit:2048,block:64}}), a=f.hosts[0]
   const ws=await websocket(f.port,a), closed=new Promise(resolve=>ws.socket.once('close',resolve))
   const before=f.broker.quota.view(a.issued.grant.id).usedBytes
   const mask=Buffer.from([1,2,3,4]),payload=Buffer.alloc(120,7)
@@ -1704,7 +1765,7 @@ test('relay settings takes over the prior CLI trial with the same key and stops 
 test('bound gateway signs a billing proof without the original applicant token and shares only a restricted order session', async t => {
   const admin = 'local-host-billing-admin-only-sandbox-token'
   const now = Date.now()
-  const f = await fixture(t, 0, { sponsor: { adminToken: admin, serviceOrders: true, now: () => now } })
+  const f = await fixture(t, 0, { sponsor: { adminToken: admin, serviceOrders: true, packSales: true, now: () => now } })
   const api = async (route, token, data) => {
     const res = await request(f.port, 'localhost', '/sponsor/api/' + route, {
       token, method: data ? 'POST' : 'GET', ...(data && { data: JSON.stringify(data), headers: { 'content-type': 'application/json' } })
@@ -1740,7 +1801,7 @@ test('bound gateway signs a billing proof without the original applicant token a
 test('three-role sponsor flow issues, binds, meters and revokes one gateway through the broker', async t => {
   const admin = 'isolated-three-role-admin-test-secret-123456', access = 'isolated-three-role-access-token'
   const sponsorNow = Math.floor((Date.now() + 8 * 3600000) / 86400000) * 86400000 + 4 * 3600000
-  const f = await fixture(t, 0, { sponsor: { adminToken: admin, now: () => sponsorNow },
+  const f = await fixture(t, 0, { legacyLimits: true, sponsor: { serviceOrders: false, adminToken: admin, now: () => sponsorNow },
     trafficAlerts: { highRequests: 2, highRejects: 2, now: () => 1000, report() { throw Error('test reporter outage') } } })
   const api = async (route, token, data) => {
     const result = await request(f.port, 'localhost', '/sponsor/api/' + route, {
@@ -1761,7 +1822,7 @@ test('three-role sponsor flow issues, binds, meters and revokes one gateway thro
   const host = new RelayHost({ root: path.join(f.root, 'host'), gateway: 'http://127.0.0.1:' + port, origin: 'https://localhost:' + f.port, ca: cert, e2eeEnabled: false })
   f.cleanupTasks.push(async () => { host.stop(); await close(gateway) })
   const state = await host.change('enroll', code)
-  assert.equal(state.quotaPeriod, 'month'); assert.equal(state.fileTransfer, false); assert.equal(state.monthlyLimitBytes, 5e9)
+  assert.equal(state.quotaPeriod, 'month'); assert.equal(state.fileTransfer, false); assert.equal(state.monthlyLimitBytes, undefined)
   assert.ok(!JSON.stringify(state).includes(code))
   await until(() => host.status().phase === 'online' && host.status().daily?.period === 'month')
   const domain = new URL(state.publicUrl).hostname
@@ -1782,7 +1843,7 @@ test('three-role sponsor flow issues, binds, meters and revokes one gateway thro
   assert.doesNotMatch(JSON.stringify(alerts), /\/fs\/preview|three-role-access-token/)
   assert.equal((await api('admin/applications', draft.token)).status, 401)
   assert.equal((await api('config')).data.alerts, undefined)
-  assert.equal(reviewed.usage.period, 'month'); assert.equal(reviewed.usage.online, true); assert.equal(reviewed.usage.limitBytes, 5e9)
+  assert.equal(reviewed.usage.period, 'month'); assert.equal(reviewed.usage.online, true); assert.equal(reviewed.usage.limitBytes, undefined)
   assert.ok(reviewed.usage.usedBytes > 0)
   assert.equal((await api('applications/' + draft.id, draft.token)).data.status, 'approved')
   assert.equal((await api('admin/applications/' + draft.id + '/delivered', admin, {})).status, 200)
@@ -1819,7 +1880,7 @@ test('sponsor diagnostics distinguish relayed 503, broker capacity, client rejec
   const holds = new Set()
   let alertClock = 1000
   const operationsToken = 'F'.repeat(43)
-  const f = await fixture(t, 2, { basicE2ee: true, sponsor: { adminToken: admin, operationsToken },
+  const f = await fixture(t, 2, { legacyLimits: true, basicE2ee: true, sponsor: { adminToken: admin, operationsToken },
     trafficAlerts: { now: () => alertClock, highFailures: 2, report: alert => report.push(alert) } })
   const [alpha, beta] = f.hosts
   for (const host of f.hosts) {
@@ -1900,7 +1961,7 @@ test('sponsor diagnostics distinguish relayed 503, broker capacity, client rejec
 })
 
 test('sponsor buffered bytes are bounded across requests and images and freed when uploads abort', async t => {
-  const f = await fixture(t, 1, { basicHost: 'alpha' }), [host] = f.hosts
+  const f = await fixture(t, 1, { legacyLimits: true, basicHost: 'alpha' }), [host] = f.hosts
   const uploads = []
   let started = 0
   const route = '/api/session.prompt?held=1'
