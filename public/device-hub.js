@@ -443,11 +443,6 @@
     const data=treeKey&&treeKey===current?.key?tree:null
     const me=data?.devices.find(d=>d.id===data.device)
     const names=roles()
-    if(app.upgrade&&upgradePlan(app.state,all)){
-      const entry=el('div','hub-card')
-      entry.append(row('network',text('整理旧版连接','Organize saved connections'),text('加入我的设备，保留原有地址','Set up your devices and keep existing addresses'),()=>startPlan()))
-      fragment.append(entry)
-    }
     const pcs=section(fragment,text('我的电脑','My computers'))
     for(const h of all){
       const path=routeType(h.entries.find(s=>s.url===app.state.server))
@@ -516,6 +511,11 @@
       update.prepend(glyph('sync'))
       foot.append(el('small','',data.cloud?text('云同步已开启','Cloud sync on'):text('仅本地同步','Local sync only')),update)
       fragment.append(foot)
+    }
+    if(app.upgrade&&upgradePlan(app.state,all)){
+      const entry=el('div','hub-card hub-upgrade')
+      entry.append(row('network',text('整理旧版连接','Organize saved connections'),text('加入我的设备，保留原有地址','Set up your devices and keep existing addresses'),()=>startPlan()))
+      fragment.append(entry)
     }
     // Keep the expanded device stable while a periodic refresh completes.
     const key=JSON.stringify([fragment.textContent,current?.key,data?.device,data?.pending?.id,data?.devices.map(d=>d.id),all.map(h=>h.key)])

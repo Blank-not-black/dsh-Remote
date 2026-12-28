@@ -181,8 +181,19 @@
       body.classList.toggle('pad-task-open',detail)
       main.style.setProperty('--pad-side',size.task+'px')
       main.style.setProperty('--pad-list',size.list+'px')
-      if (surface && !head.contains(sub)) title.after(sub)
-      if (!surface && head.contains(sub)) head.after(sub)
+      // A split pane can itself be taller than it is wide. Only the outer
+      // phone layout shares one Session info target for title and subtitle.
+      const phone = !bridge && !wide && root.matchMedia('(orientation: portrait)').matches
+      const inline = surface || phone
+      if (inline && !head.contains(sub)) title.after(sub)
+      if (!inline && head.contains(sub)) head.after(sub)
+      if (phone && sub.tabIndex !== -1) {
+        title.setAttribute('aria-describedby', sub.id)
+        sub.tabIndex = -1
+      } else if (!phone && sub.tabIndex === -1) {
+        title.removeAttribute('aria-describedby')
+        sub.removeAttribute('tabindex')
+      }
       sub.dataset.column = dual ? column : ''
       if (deck.hasAttribute('data-inspector') !== detail) {
         deck.toggleAttribute('data-inspector',detail)
@@ -191,7 +202,7 @@
           side.scrollTop = 0
           renderChanges(app.diff?.view())
         } else {
-          ;(surface ? head : sub).after(deck)
+          ;(inline ? head : sub).after(deck)
           changesView.replaceChildren()
           lastDiff = ''
         }

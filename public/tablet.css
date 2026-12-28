@@ -1,4 +1,4 @@
-/* Tablet layout is opt-in at runtime. Never change the phone single stack. */
+/* Responsive mobile shell. Tablet layout is opt-in at runtime. */
 .pad-tools,.pad-list-head,.pad-empty,.pad-inspector,.pad-settings-head,.pad-preferences,.pad-secondary,
 .pad-action[hidden],.pad-secondary[hidden] { display:none!important }
 body.pad {
@@ -508,3 +508,280 @@ html:not([data-custom-skin]) body.pad #main::before {
   content:""; position:fixed; inset:0; pointer-events:none; z-index:-1;
   background:var(--pad-landscape,none) 75% 100% / cover no-repeat; opacity:.12;
 }
+
+/* Phone layout. The tablet shell and desktop keep their own navigation. */
+.portrait-only, .mobile-ui #session-drawer-trigger, .mobile-ui #btn-quick-operations { display:none; }
+.mobile-ui .workflow-back-arrow svg, .mobile-ui #btn-back svg { display:block; width:22px; height:22px; }
+
+@media (orientation:portrait) {
+  body.phone-portrait {
+    --mobile-page-gutter:clamp(14px,5vw,22px);
+    --mobile-nav-height:84px;
+    --flow-radius:17px;
+    --flow-control-radius:14px;
+    --phone-track:color-mix(in srgb,var(--dsr-muted) 11%,var(--dsr-panel));
+    --phone-ease:cubic-bezier(.2,.78,.25,1);
+    --phone-shadow:0 3px 16px color-mix(in srgb,var(--dsr-text) 9%,transparent);
+  }
+  body.phone-portrait:not(.in-session) #main { padding-top:3px; }
+  html:is([data-theme=light],[data-theme=default],[data-theme=dark],[data-theme=neutral],[data-theme=mono])
+    body.phone-portrait:has(:is(#view-home,#view-files,#view-session):not(.hidden)) { background:var(--dsr-panel); }
+  body.phone-portrait .portrait-only { display:block; }
+  body.phone-portrait .topbar:has(#group-drawer-trigger) {
+    gap:0; border:0; padding-left:max(6px,calc((100% - var(--mobile-page-width)) / 2 + 8px));
+    padding-right:max(9px,calc((100% - var(--mobile-page-width)) / 2 + 10px));
+  }
+  body.phone-portrait #group-drawer-trigger { padding:0; gap:6px; min-width:44px; letter-spacing:0; }
+  body.phone-portrait #group-drawer-trigger :is(.brand-dot,.brand-name) { display:none; }
+  body.phone-portrait #group-drawer-trigger .brand-sidebar-icon { order:-1; width:21px; height:21px; margin-inline:11px 6px; color:var(--dsr-accent-strong); }
+  body.phone-portrait #brand-group-name { max-width:min(31vw,15ch); font-size:14px; letter-spacing:0; }
+  body.phone-portrait .topbar-right { flex:1; gap:0; }
+  body.phone-portrait .topbar-right #conn-badge {
+    order:-1; display:flex; align-items:center; gap:6px; margin-right:auto;
+    border:0; box-shadow:none; padding:0 6px; background:transparent; color:var(--dsr-muted); font-size:13px;
+  }
+  body.phone-portrait #conn-badge::before { content:""; width:7px; height:7px; flex:none; border-radius:50%; background:var(--dsr-warning); }
+  body.phone-portrait #conn-badge.on::before { background:var(--dsr-success); }
+  body.phone-portrait #conn-badge::after { content:""; width:5px; height:5px; transform:translateY(-1px) rotate(45deg); border:solid currentColor; border-width:0 1.5px 1.5px 0; }
+  body.phone-portrait :is(#session-drawer-trigger,#btn-quick-operations) { display:grid; place-items:center; position:relative; width:44px; flex:none; }
+  body.phone-portrait .topbar :is(#btn-plugin-shortcuts,#btn-quick-operations) { color:var(--dsr-text); }
+  body.phone-portrait :is(#btn-quick-operations,#btn-plugin-shortcuts,#session-drawer-trigger) svg { width:20px; height:20px; }
+  body.phone-portrait :is(#quick-pending,#group-drawer-pending) { background:var(--dsr-error); color:white; font:600 11px/16px system-ui; text-align:center; }
+  body.phone-portrait .mobile-page-head { margin-bottom:10px; }
+  body.phone-portrait .mobile-page-head h1 { font-size:clamp(28px,8vw,32px); font-weight:700; letter-spacing:-.03em; }
+  body.phone-portrait #view-home #btn-new-session, body.phone-portrait #hub-add, body.phone-portrait #view-files #fs-upload-btn {
+    min-height:44px; padding-inline:14px; border:0; border-radius:14px;
+    color:var(--dsr-accent-strong); background:var(--dsr-accent-soft); box-shadow:none; font-size:14px; font-weight:600;
+  }
+
+  /* Both tracks stay mounted while button content or pending counts refresh. */
+  body.phone-portrait #mobile-nav {
+    inset: auto 0 calc(12px + var(--dsr-safe-b)); margin-inline:auto;
+    width:min(calc(100% - 2 * var(--mobile-page-gutter)),680px); min-height:68px;
+    padding:5px; border:1px solid color-mix(in srgb,var(--dsr-divider) 50%,transparent);
+    border-radius:24px; box-shadow:var(--phone-shadow); background:var(--dsr-panel);
+  }
+  body.phone-portrait #mobile-nav .nav-btn { position:relative; border-radius:18px; box-shadow:none; background:transparent; }
+  body.phone-portrait #mobile-nav .nav-btn .nav-ico { background-color:transparent; box-shadow:none; }
+  body.phone-portrait #mobile-nav .nav-btn:not(.active) .nav-ico {
+    display:grid; place-items:center; height:27px; width:auto; opacity:1; background:none; color:var(--dsr-nav-muted);
+  }
+  /* Inactive items use one line icon. Some skins supply a second mask. */
+  body.phone-portrait #mobile-nav .nav-btn:not(.active) .nav-ico::after { content:none; }
+  body.phone-portrait #mobile-nav .nav-btn:not(.active) .nav-ico svg { display:block; width:23px; height:23px; }
+  body.phone-portrait #mobile-nav .nav-btn.active .nav-ico { color:var(--dsr-nav-active); }
+  body.phone-portrait #mobile-nav:has(.active)::before {
+    content:""; display:block; position:absolute; inset:5px auto 5px 5px; height:auto; width:calc((100% - 10px)/4);
+    border-radius:18px; background:var(--dsr-accent-soft); pointer-events:none;
+    transform:translateX(var(--nav-position,0%));
+  }
+  #mobile-nav:has([data-view=view-files].active) { --nav-position:100%; }
+  #mobile-nav:has([data-view=view-devices].active) { --nav-position:200%; }
+  #mobile-nav:has([data-view=view-settings].active) { --nav-position:300%; }
+  body.phone-portrait #host-switch:not([hidden]) { margin:0 0 3px; border:0; border-radius:15px; background:var(--phone-track); padding:3px; }
+  body.phone-portrait #host-switch:not([hidden]):has(> .hub-tab:last-child) {
+    display:grid; grid-auto-columns:minmax(0,1fr); grid-auto-flow:column; position:relative; gap:0;
+  }
+  body.phone-portrait #host-switch .hub-tab { min-height:44px; padding:0 5px; gap:4px; position:relative; }
+  body.phone-portrait #host-switch .hub-tab .hub-symbol,
+  body.phone-portrait #host-switch .hub-tab[aria-pressed=true]::before { display:none; }
+  body.phone-portrait #host-switch .hub-tab[aria-pressed=true],
+  body.phone-portrait #host-switch .hub-menu:not(:has(option:first-child:checked)) { background:var(--dsr-panel); border-radius:12px; }
+  body.phone-portrait #host-switch:has(> .hub-tab:last-child) .hub-tab { background:transparent; }
+  body.phone-portrait #host-switch:has(> .hub-tab:last-child):has([aria-pressed=true])::before {
+    content:""; position:absolute; inset:3px auto 3px 3px; width:calc((100% - 6px) / var(--columns,3));
+    border-radius:12px; box-shadow:0 1px 4px color-mix(in srgb,var(--dsr-text) 14%,transparent);
+    background:var(--dsr-panel); pointer-events:none; transform:translateX(var(--host-position,0%));
+  }
+  #host-switch:has(> .hub-tab:nth-child(4)) { --columns:4; }
+  #host-switch:has(> :nth-child(2)[aria-pressed=true]) { --host-position:100%; }
+  #host-switch:has(> :nth-child(3)[aria-pressed=true]) { --host-position:200%; }
+  #host-switch:has(> :nth-child(4)[aria-pressed=true]) { --host-position:300%; }
+
+  /* Session and file tools share one row and keep their real select menus. */
+  body.phone-portrait #view-home #workspace-nav, body.phone-portrait #view-files .fs-workspace-nav {
+    align-items:center; display:grid; grid-template-columns:20px minmax(0,1fr) 18px auto 44px;
+    gap:4px; margin:0; padding:0; min-height:52px; border:0; background:none;
+  }
+  body.phone-portrait #view-files .fs-workspace-nav { grid-template-columns:20px minmax(0,1fr) auto; }
+  body.phone-portrait #view-home .session-list-head, body.phone-portrait #view-files .fs-workspace-nav label,
+  body.phone-portrait #view-session .msg.user .role {
+    position:absolute; clip-path:inset(50%); width:1px; height:1px; min-height:0; margin:-1px; padding:0; overflow:hidden;
+  }
+  body.phone-portrait :is(#view-home,#view-files) :is(.workspace-mark,.sort-mark) { width:18px; height:18px; color:var(--dsr-muted); pointer-events:none; }
+  body.phone-portrait #view-home #workspace-nav select, body.phone-portrait #view-files .fs-workspace-nav select {
+    min-height:44px; padding-inline:0 23px; min-width:0; width:100%; max-width:100%; text-overflow:ellipsis;
+    background-color:transparent; border:0; color:var(--dsr-text); font-size:14px; font-weight:550; box-shadow:none;
+  }
+  body.phone-portrait #view-home #workspace-nav #session-sort { color:var(--dsr-muted); font-size:13px; width:auto; }
+  body.phone-portrait #view-home #workspace-nav .session-toolbar-icon { min-height:44px; width:44px; border:0; background:transparent; color:var(--dsr-accent-strong); }
+  body.phone-portrait #view-home #session-list, body.phone-portrait #view-files #fs-list {
+    border:0; border-radius:0; box-shadow:none; border-top:1px solid var(--dsr-divider);
+  }
+  body.phone-portrait #view-home #session-list .session-card {
+    grid-template-columns:minmax(0,1fr) auto 12px; gap:5px 7px; padding:12px 3px; min-height:74px;
+  }
+  body.phone-portrait #session-list .sc-meta { display:contents; }
+  body.phone-portrait #session-list .sc-title { font-size:16px; font-weight:600; }
+  body.phone-portrait #session-list .sc-context { grid-column:1 / -1; grid-row:2; font-size:13px; }
+  body.phone-portrait #session-list .sc-workspace { font-size:13px; }
+  body.phone-portrait #session-list .sc-time { grid-column:2; grid-row:1; font-variant-numeric:tabular-nums; }
+  body.phone-portrait #session-list .sc-arrow { grid-column:3; grid-row:1; }
+  body.phone-portrait #view-files .mobile-page-head { grid-template-columns:minmax(0,1fr) auto auto; gap:8px; margin-bottom:4px; }
+  body.phone-portrait #view-files :is([data-file-inbox-open],#fs-new-workspace,.fs-path,.fs-location .icon-btn) {
+    background:none; border:0; color:var(--dsr-accent-strong); box-shadow:none; min-height:44px; padding-inline:4px;
+  }
+  body.phone-portrait #fs-new-workspace::before { content:"＋ "; }
+  body.phone-portrait #view-files .fs-head { gap:0; margin:0; }
+  body.phone-portrait #view-files .fs-actions:empty { display:none; }
+  body.phone-portrait #view-files .fs-location { margin:0; padding:0; gap:2px; }
+  body.phone-portrait #view-files .fs-path { justify-content:space-between; color:var(--dsr-muted); font-size:13px; }
+  body.phone-portrait #view-files #fs-list > .fs-row {
+    min-height:66px; padding-inline:4px; border:0; border-bottom:1px solid var(--dsr-divider); border-radius:0; gap:14px;
+  }
+  body.phone-portrait #view-files #fs-list .fs-ico svg { fill:none; }
+  body.phone-portrait #view-files .file-inbox-button, body.phone-portrait #view-files #fs-upload-btn { min-height:44px; min-width:44px; }
+  body.phone-portrait #view-files #fs-upload-btn { display:flex; align-items:center; justify-content:center; gap:5px; }
+  body.phone-portrait #fs-upload-btn svg { width:17px; height:17px; }
+  body.phone-portrait #view-files .fs-row svg:first-child { width:23px; height:23px; }
+  body.phone-portrait #view-files .fs-name { font-weight:550; }
+  body.phone-portrait #view-files .file-inbox-files { border-color:var(--dsr-divider); box-shadow:none; }
+
+  /* Grouped lists share the skin's surfaces and line colours. */
+  body.phone-portrait :is(#device-content,#settings-home,#host-overview) h2,
+  body.phone-portrait #view-settings .workflow-settings-section > h2 {
+    padding-inline:10px; margin:0 0 8px; font-size:14px; font-weight:550; color:var(--dsr-muted);
+  }
+  body.phone-portrait :is(#device-content,#host-overview) h2::before { content:none; }
+  body.phone-portrait :is(#device-content,#host-overview) .hub-card,
+  body.phone-portrait #settings-home .workflow-settings-list, body.phone-portrait #view-settings .workflow-settings-card {
+    border:0; border-radius:17px; background:var(--dsr-panel); box-shadow:none;
+  }
+  body.phone-portrait #device-content .hub-section:first-child { margin-top:5px; }
+  body.phone-portrait #device-content .hub-card .hub-row { padding:12px 16px; gap:13px; min-height:68px; border-color:var(--dsr-divider); }
+  body.phone-portrait #device-content .hub-current { background:transparent; }
+  body.phone-portrait #device-content .hub-copy { gap:2px; }
+  body.phone-portrait #device-content .hub-copy b { font-size:16px; font-weight:600; }
+  body.phone-portrait #device-content .hub-mark, body.phone-portrait #settings-home .workflow-setting-icon {
+    width:28px; height:28px; color:var(--dsr-muted); background:none; box-shadow:none;
+  }
+  body.phone-portrait #device-content .hub-mark svg { width:26px; height:26px; }
+  body.phone-portrait #device-content .hub-current .hub-mark { color:var(--dsr-accent-strong); }
+  body.phone-portrait #device-content .hub-upgrade { margin-block:18px 6px; }
+  body.phone-portrait #settings-home .workflow-tool-list .workflow-setting-icon { color:var(--dsr-muted); }
+  body.phone-portrait #settings-home .workflow-more-group { margin:10px 0 18px; }
+  body.phone-portrait #settings-home .workflow-settings-list :is(.setting-row,.workflow-setting-link) {
+    padding:8px 14px; min-height:51px; gap:11px; border-color:var(--dsr-divider);
+  }
+  body.phone-portrait #settings-home .workflow-settings-list :is(.setting-name,.workflow-setting-link) { font-size:15px; font-weight:550; }
+  body.phone-portrait #settings-home .workflow-settings-list .setting-desc { font-size:12px; margin-top:2px; }
+  body.phone-portrait #view-settings .workflow-subpage-head { gap:8px; padding-top:0; }
+  body.phone-portrait #view-settings .workflow-back { background:none; border:0; color:var(--dsr-text); box-shadow:none; }
+  body.phone-portrait #view-settings .workflow-subpage h1 { font-size:21px; }
+  body.phone-portrait #view-settings .workflow-settings-card > .setting-row { padding:10px 15px; min-height:54px; }
+  body.phone-portrait #view-settings .workflow-settings-card .setting-name { font-weight:550; }
+  body.phone-portrait #view-settings .workflow-settings-card .setting-desc { font-size:12px; color:var(--dsr-muted); }
+  body.phone-portrait #settings-page-general :is(.setting-select,#btn-theme,#btn-lang) { border:0; background:none; color:var(--dsr-accent-strong); box-shadow:none; }
+
+  /* Keep the same drawer, focus trap and editable shortcuts in a conversation. */
+  body.phone-portrait #group-drawer {
+    --drawer-rail-width:67px; --drawer-open-width:min(370px,calc(100vw - 40px));
+    inset:0 auto 0 0; border:0; border-radius:0 23px 23px 0;
+    padding-block:var(--dsr-safe-top) var(--dsr-safe-b); background:var(--dsr-panel);
+  }
+  body.phone-portrait #group-drawer .group-drawer-rail { background:var(--phone-track); border-right:1px solid var(--dsr-divider); }
+  body.phone-portrait #group-drawer .group-drawer-panel { background:transparent; }
+  body.phone-portrait #group-drawer [data-drawer-open-panel] {
+    width:54px; height:55px; gap:1px; padding-block:6px; color:var(--dsr-muted); background:none;
+  }
+  body.phone-portrait #group-drawer .rail-caption { font:550 11px/1.25 system-ui; }
+  body.phone-portrait #group-drawer [data-drawer-open-panel][aria-expanded=true] {
+    background:var(--dsr-panel); color:var(--dsr-accent-strong); box-shadow:var(--phone-shadow);
+  }
+  body.phone-portrait #group-drawer [data-drawer-open-panel][aria-expanded=true]::before {
+    content:""; position:absolute; left:-6px; height:21px; width:3px; border-radius:2px; background:currentColor;
+  }
+  body.phone-portrait #group-drawer .group-drawer-head { padding-block:10px 2px; }
+  body.phone-portrait #group-drawer .group-drawer-head h3 { font-size:21px; letter-spacing:-.02em; }
+  body.phone-portrait #group-drawer .group-drawer-body { padding-inline:13px; }
+  body.phone-portrait #group-drawer .group-drawer-session { min-height:61px; gap:5px; padding-inline:10px; }
+  body.phone-portrait #group-drawer .group-drawer-session:not(.current) { background:none; border-radius:0; border-bottom:1px solid var(--dsr-divider); }
+  body.phone-portrait #group-drawer .group-drawer-session.current { color:var(--dsr-accent-strong); background:var(--dsr-accent-soft); }
+  body.phone-portrait #group-drawer .group-drawer-session-title { font-size:15px; font-weight:600; }
+  body.phone-portrait #group-drawer .group-drawer-panel-action { background:transparent; color:var(--dsr-accent-strong); text-align:left; }
+
+  body.phone-portrait #view-session #session-head { gap:2px; padding-inline:6px; border:0; background:var(--dsr-panel); animation:none; }
+  body.phone-portrait #view-session #session-head.interrupted { box-shadow:inset 0 -2px var(--dsr-warning); }
+  body.phone-portrait #view-session #session-head :is(.icon-btn,#btn-subagents) {
+    width:44px; min-width:44px; min-height:44px; border:0; padding:0; box-shadow:none; background:transparent;
+  }
+  body.phone-portrait #view-session #session-head #btn-subagents { width:auto; max-width:23vw; font-size:12px; overflow-wrap:anywhere; color:var(--dsr-muted); }
+  body.phone-portrait #view-session #session-head #session-drawer-trigger { color:var(--dsr-accent-strong); }
+  body.phone-portrait #view-session .session-head-meta { position:relative; margin-inline:4px; }
+  body.phone-portrait #view-session #session-title {
+    display:block; font-size:16px; font-weight:650; min-height:55px; padding:3px 0 22px;
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  }
+  body.phone-portrait #view-session #session-sub {
+    position:absolute; inset:auto 0 3px; width:100%; height:20px; min-height:0; margin:0; padding:0;
+    gap:4px; font-size:12px; border:0; pointer-events:none;
+  }
+  body.phone-portrait #view-session #session-sub svg { width:14px; height:14px; }
+  body.phone-portrait #view-session #session-sub .session-computer { color:var(--dsr-muted); font-weight:500; }
+  body.phone-portrait #view-session #history .msg.user {
+    border-radius:17px 17px 5px; border:0; box-shadow:none; padding:11px 15px; color:var(--dsr-text);
+    background:color-mix(in srgb,var(--dsr-accent) 10%,var(--dsr-panel));
+  }
+  body.phone-portrait #view-session #history .msg.user .md { color:var(--dsr-text); }
+  body.phone-portrait #view-session #history .msg.assistant { box-shadow:none; border:0; padding:10px 8px; border-radius:14px; }
+  body.phone-portrait #view-session #composer-wrap:not(.fs) { border-radius:22px; box-shadow:var(--phone-shadow); }
+  body.phone-portrait #view-session #composer-input { min-height:44px; }
+  body.phone-portrait #session-actions .dr-session-admin-btn { min-height:44px; padding-inline:14px; border-radius:10px; }
+  body.phone-portrait #view-session #composer-status #btn-cancel { min-height:44px; border:0; box-shadow:none; background:transparent; color:var(--dsr-error); }
+  body.phone-portrait :is(#session-actions,#session-info,#workflow-sheet) {
+    margin:auto auto max(8px,var(--dsr-safe-b)); border-radius:22px; max-height:86dvh;
+    box-shadow:var(--phone-shadow); border-color:var(--dsr-divider);
+    translate:0 var(--sheet-drag,0px);
+  }
+  body.phone-portrait :is(#session-actions,#session-info,#workflow-sheet) :is(.session-dialog-head,.workflow-sheet-head) {
+    position:sticky; top:0; z-index:1; touch-action:pan-x pinch-zoom; user-select:none;
+  }
+  body.phone-portrait .session-dialog-head { background:var(--dsr-bg-2); }
+  body.phone-portrait :is(.session-dialog-head,.workflow-sheet-head)::before {
+    content:""; position:absolute; top:1px; left:calc(50% - 17px); width:34px; height:4px;
+    background:var(--dsr-muted); opacity:.35; border-radius:4px;
+  }
+
+  @media (max-width:359px) {
+    body.phone-portrait #view-home #workspace-nav { grid-template-columns:minmax(0,1fr) auto 44px; }
+    body.phone-portrait #view-home #workspace-nav svg.portrait-only { display:none; }
+    body.phone-portrait #view-files .mobile-page-head { gap:4px; }
+    body.phone-portrait #view-files .mobile-page-head .mini-btn { padding-inline:7px; }
+    body.phone-portrait #brand-group-name { max-width:24vw; }
+    body.phone-portrait #view-session #session-head { gap:0; padding-inline:2px; }
+  }
+  @media (prefers-reduced-motion:reduce) {
+    body.phone-portrait :is(#group-drawer,#group-drawer-backdrop,[data-drawer-panel],#session-actions,#session-info,#workflow-sheet),
+    body.phone-portrait #mobile-nav::before, body.phone-portrait #host-switch::before {
+      transition:none !important; animation:none !important;
+    }
+  }
+  @media (prefers-reduced-motion:no-preference) {
+    body.phone-portrait #mobile-nav::before, body.phone-portrait #host-switch::before {
+      transition:transform .3s var(--phone-ease);
+    }
+    body.phone-portrait :is(.mobile-page-head button,.nav-btn,.hub-tab,.group-drawer-icon,.topbar button) { transition:scale .15s var(--phone-ease),color .18s; }
+    body.phone-portrait :is(.mobile-page-head button,.nav-btn,.hub-tab,.group-drawer-icon,.topbar button):enabled:active { scale:.95; }
+    body.phone-portrait #group-drawer { animation:phone-drawer-in .3s var(--phone-ease); }
+    body.phone-portrait #group-drawer [data-drawer-panel]:not([hidden]) { animation:phone-panel-in .24s var(--phone-ease); }
+    body.phone-portrait :is(#session-actions,#session-info,#workflow-sheet)[open]:not(.sheet-dragging) { transition:translate .19s var(--phone-ease); }
+    @starting-style {
+      body.phone-portrait :is(#session-actions,#session-info,#workflow-sheet)[open]:not(.sheet-dragging) { translate:0 55px; }
+    }
+    body.phone-portrait :is(#session-actions,#session-info,#workflow-sheet)[open]::backdrop { animation:group-drawer-dim .2s ease-out; }
+    body.phone-portrait #view-settings:not(.hidden) .workflow-subpage:not(.hidden) > .workflow-subpage-body,
+    body.phone-portrait #view-home.hub-overview #host-overview { animation:phone-panel-in .26s var(--phone-ease); }
+  }
+}
+@keyframes phone-drawer-in { from { transform:translateX(-100%); } }
+@keyframes phone-panel-in { from { opacity:.5; translate:15px 0; } }

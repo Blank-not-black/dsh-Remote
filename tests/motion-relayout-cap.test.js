@@ -8,7 +8,7 @@ const vm = require('node:vm')
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'public', 'motion.js'), 'utf8')
 
-function environment() {
+function environment({ portrait = false } = {}) {
   const calls = { fromTo: 0, to: 0, set: 0, killTweens: 0 }
   const gsap = {
     killTweensOf() { calls.killTweens++ },
@@ -17,11 +17,15 @@ function environment() {
     fromTo() { calls.fromTo++; return [] },
     globalTimeline: { getChildren: () => [] },
   }
-  const classList = { contains: () => false, toggle() {} }
+  const classList = { contains: name => portrait && name === 'phone-portrait', toggle() {} }
+  let onReduce
   const window = {
     gsap,
     performance: { now: () => 1000 },
-    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    matchMedia: query => ({
+      matches: portrait && query.includes('orientation'),
+      addEventListener(type, listener) { if (query.includes('reduced-motion')) onReduce = listener },
+    }),
     requestAnimationFrame: callback => callback(),
     cancelAnimationFrame() {},
   }
@@ -39,8 +43,37 @@ function environment() {
   const context = { window, document, performance: window.performance, setTimeout, clearTimeout, MutationObserver: MutationObserverStub }
   vm.createContext(context)
   vm.runInContext(source, context)
-  return { calls, motion: window.DshMotion }
+  return { calls, motion: window.DshMotion, reduce: () => onReduce({ matches: true }) }
 }
+
+test('竖屏换页只移动内容，重复刷新不重播，反向返回和减少动态效果会取消上一段', () => {
+  const { motion, reduce } = environment({ portrait: true })
+  const starts = []
+  let cancelled = 0
+  const page = (id, first = false) => ({
+    id, classList: { contains: key => key === 'first-connection' && first },
+    querySelector: () => ({
+      animate(frames) {
+        starts.push(frames[0].translate)
+        return { cancel() { cancelled++ } }
+      },
+    }),
+  })
+  motion.navigate(page('view-home'))
+  motion.navigate(page('view-files'))
+  motion.navigate(page('view-files'))
+  motion.navigate(page('view-home'))
+  assert.deepEqual(starts, ['14px 0', '-14px 0'])
+  assert.equal(cancelled, 1)
+  motion.navigate(page('view-session'))
+  motion.navigate(page('view-home', true))
+  assert.equal(starts.length, 3)
+  motion.navigate(page('view-devices'))
+  reduce()
+  assert.equal(cancelled, 4)
+  motion.navigate(page('view-settings'))
+  assert.equal(starts.length, 4)
+})
 
 function row(id) {
   return {

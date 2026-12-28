@@ -100,3 +100,10 @@ test('attachments are kept in memory by authenticated host and session, then con
   files.prune(new Set(['two']))
   assert.equal(files.take('one','same'),undefined)
 })
+
+test('手机竖屏的非当前入口只显示线条图标，皮肤蒙版不会叠到文字上', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../public/tablet.css'), 'utf8')
+  const icon = 'body.phone-portrait #mobile-nav .nav-btn:not(.active) .nav-ico'
+  assert.match(css.split(icon + ' svg {')[1]?.split('}')[0] || '', /display:\s*block/)
+  assert.match(css.split(icon + '::after {')[1]?.split('}')[0] || '', /content:\s*none/)
+})

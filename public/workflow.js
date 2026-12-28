@@ -11,8 +11,16 @@
   function icon(name) {
     const paths={pages:'M3 4h18v16H3zM3 9h18M10 9v11',host:'M3 4h18v12H3zM8 21h8m-4-5v5',plugins:'M9 3h6v6h6v6h-6v6H9v-6H3V9h6z',schedule:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v5l3 2',
       relay:'M6 18a4 4 0 1 1 .4-8A6 6 0 0 1 18 9a4.5 4.5 0 0 1-.5 9H6Z',
+      folder:'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+      sort:'M3 6h12M3 11h9M3 16h5M18 10v10m-4-4 4 4 4-4',
+      upload:'M12 15V3M7 8l5-5 5 5M4 14v6h16v-6', back:'m15 5-7 7 7 7',
+      more:'M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0M8 12h.4m3.4 0h.4m3.4 0h.4',
       receipts:'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6m-6 4h6',general:'M12 3v3m0 12v3M3 12h3m12 0h3M6 6l2 2m8 8 2 2M6 18l2-2M16 8l2-2M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
       model:'m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5',notify:'M6 9a6 6 0 0 1 12 0c0 7 3 7 3 8H3c0-1 3-1 3-8m4 12h4',about:'M12 11v6m0-10v.1M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0'}
+    if (!config.desktop) {
+      paths.receipts='m12 3 8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6zM9 12l2 2 4-4'
+      paths.plugins='M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v3'
+    }
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
     for(const [key,value] of Object.entries({viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':'1.7','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))svg.setAttribute(key,value)
     const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',paths[name]||paths.host);svg.append(path);return svg
@@ -362,6 +370,7 @@
     const includes=(node,selector)=>node.matches(selector)||!!node.querySelector(selector)
     for(const [key,definition] of Object.entries(definitions)){
       const page=$('settings-page-'+key);if(!page||page.classList.contains('workflow-subpage'))continue
+      if(key==='general'&&!config.desktop)definition.groups.push(['network','网络与流式输出','Network and streaming'])
       const oldBack=page.querySelector('[data-settings-back]'),oldGroup=oldBack?.parentElement
       oldBack?.remove()
       if(oldGroup!==page&&oldGroup?.classList.contains('settings-group')&&!oldGroup.children.length)oldGroup.remove()
@@ -373,6 +382,7 @@
       const header=element('header','workflow-subpage-head'),back=element('button','workflow-back'),backLabel=element('span')
       back.type='button';rename(backLabel,'返回更多','Back to More');back.dataset.settingsBack=''
       const arrow = element('span', 'workflow-back-arrow', '‹')
+      if (!config.desktop) arrow.replaceChildren(icon('back'))
       arrow.setAttribute('aria-hidden', 'true')
       if (!config.desktop) backLabel.classList.add('ext-sr-only')
       back.append(arrow, backLabel)
@@ -412,6 +422,7 @@
         let group=definition.groups[0][0]
         if(key==='general'){
           if(includes(node,'#btn-theme,#btn-lang'))group='appearance'
+          else if(!config.desktop&&node.matches('#network-preferences,#network-stream-preferences'))group='network'
           else if(includes(node,'#btn-preset-add,#btn-manage-presets,#preset-list'))group='presets'
         }else if(key==='servers'){
           if (config.desktop) {
@@ -439,6 +450,101 @@
       page.classList.add('workflow-subpage');page.setAttribute('aria-labelledby',title.id)
       page.replaceChildren(header,body)
     }
+  }
+  // Keep the same controls on rotation, including their listeners, values and
+  // file chooser state. Tablet layout still owns the original landscape slots.
+  function setupPortrait() {
+    if (root.DshTablet?.embedded) return
+    const media = root.matchMedia('(orientation: portrait)')
+    for (const head of document.querySelectorAll('.session-dialog-head,.workflow-sheet-head')) {
+      enableSheetDrag(head, media)
+    }
+    const captions = {
+      new:['新建','New'], search:['搜索','Search'], recent:['最近','Recent'], files:['文件','Files'],
+      operations:['审批','Review'], plugins:['插件','Plugins'], groups:['电脑','Hosts'],
+      settings:['设置','Settings'], version:['版本','Version'], edit:['编辑','Edit']
+    }
+    for (const entry of document.querySelectorAll('#group-drawer [data-drawer-open-panel]')) {
+      const words = captions[entry.dataset.drawerOpenPanel]
+      if (!words) continue
+      const caption = element('span', 'portrait-only rail-caption')
+      caption.setAttribute('aria-hidden','true')
+      rename(caption, ...words)
+      entry.append(caption)
+    }
+    const files = $('view-files'), upload = $('fs-upload-btn'), create = $('fs-new-workspace')
+    const uploadMark = icon('upload')
+    uploadMark.classList.add('portrait-only')
+    upload.prepend(uploadMark)
+    const fileActions = files.querySelector('.fs-actions')
+    const sort = $('session-sort'), sortHome = sort.parentElement
+    const more = $('settings-home'), connections = more.querySelector('.workflow-more-group')
+    const tools = more.querySelector('.workflow-tool-list')?.parentElement
+    const appearance = $('workflow-group-general-appearance')?.parentElement
+    const input = $('workflow-group-general-input')?.parentElement
+    const moreIcon = document.querySelector('#mobile-nav [data-view="view-settings"] .nav-ico')
+    const gear = moreIcon.firstElementChild, dots = icon('more')
+    const workspace = $('workspace-nav'), fileWorkspace = files.querySelector('.fs-workspace-nav')
+    for (const bar of [workspace, fileWorkspace]) {
+      const mark = icon('folder')
+      mark.classList.add('portrait-only','workspace-mark')
+      bar.prepend(mark)
+    }
+    const order = icon('sort')
+    order.classList.add('portrait-only','sort-mark')
+    const updateLayout = () => {
+      document.body.classList.toggle('phone-portrait', media.matches)
+      if (media.matches) {
+        $('session-workspace-actions').before(order, sort)
+        files.querySelector('.mobile-page-head').append(upload)
+        fileWorkspace.append(create)
+        if (tools && connections) more.append(connections)
+        if (input && appearance) input.before(appearance)
+        moreIcon.replaceChildren(dots)
+      } else {
+        order.remove()
+        sortHome.append(sort)
+        fileActions.append(create,upload)
+        if (tools && connections) tools.before(connections)
+        if (input && appearance) input.after(appearance)
+        moreIcon.replaceChildren(gear)
+      }
+    }
+    updateLayout()
+    media.addEventListener('change',updateLayout)
+  }
+  // Only non-destructive information and menu sheets have a drag handle.
+  // Scrolling the contents, pressing Close and native Back keep their own paths.
+  function enableSheetDrag(head, media) {
+    const dialog = head.closest('dialog')
+    if (!dialog) return
+    let drag
+    const reset = () => {
+      drag = null
+      dialog.style.removeProperty('--sheet-drag')
+      dialog.classList.remove('sheet-dragging')
+    }
+    head.addEventListener('pointerdown', event => {
+      if (!event.isPrimary || event.button !== 0 || !media.matches || event.target.closest('button')) return
+      head.setPointerCapture(event.pointerId)
+      drag = { id:event.pointerId, start:event.clientY }
+    })
+    head.addEventListener('pointermove', event => {
+      if (event.pointerId !== drag?.id || !media.matches) return
+      const distance = Math.max(0,event.clientY - drag.start)
+      if (distance < 4 && !dialog.classList.contains('sheet-dragging')) return
+      dialog.classList.add('sheet-dragging')
+      dialog.style.setProperty('--sheet-drag', distance + 'px')
+    })
+    head.addEventListener('pointerup', event => {
+      if (event.pointerId !== drag?.id) return
+      const dismiss = media.matches && event.clientY - drag.start >= Math.min(104,dialog.clientHeight * .25)
+      reset()
+      if (dismiss && dialog.open) dialog.close()
+    })
+    head.addEventListener('lostpointercapture', event => { if (event.pointerId === drag?.id) reset() })
+    dialog.addEventListener('close', reset)
+    media.addEventListener('change',reset)
   }
   function setupStart() {
     const desktop=config.desktop,home=$(desktop?'view-sessions':'view-home');if(!home)return
@@ -544,6 +650,7 @@
       root.DshE2eeTransport?.mount(relaySettings,{connection:config.relay||config.operations,onConnect:config.e2eeConnect,onModeChange:config.e2eeModeChange,onAutoPaired:config.e2eeAutoPaired,onScan:config.e2eeScan})
     }
     setupSecondaryPages()
+    if (!config.desktop) setupPortrait()
     const overview=$('view-activity');if(overview)overview.dataset.workflowLegacy='overview'
     if(!config.desktop){
       const badge=$('nav-pending')

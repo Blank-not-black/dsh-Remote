@@ -50,12 +50,46 @@ test('快捷切换抽屉在手机按电脑切换，在桌面保留服务器分�
   assert.match(desktopCss, /@media \(prefers-reduced-motion: reduce\)/)
 })
 
-test('快捷侧栏与底栏的待处理数量一起更新和清空', () => {
+test('竖屏侧栏默认展开最近会话，遵守隐藏偏好并将焦点还给对话页入口', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8')
+  const nodes = new Map()
+  const panels = []
+  const hidden = new Set()
+  const $ = id => {
+    if (!nodes.has(id)) nodes.set(id, {
+      classList: { add() {}, remove() {}, contains: key => key === 'phone-portrait' },
+      setAttribute(key, value) { this[key] = value },
+      focus() { this.focused = true },
+      querySelector: () => ({}),
+    })
+    return nodes.get(id)
+  }
+  const context = vm.createContext({
+    $, document: { body: $('body') },
+    requestAnimationFrame() {}, applyGroupDrawerShortcuts() {}, readGroupDrawerHiddenShortcuts: () => hidden,
+    setGroupDrawerPanel: key => panels.push(key), groupDrawerReturnFocus: null, groupDrawerRoute: null,
+  })
+  const start = source.indexOf('function openGroupDrawer(')
+  const end = source.indexOf('\n}', source.indexOf('function closeGroupDrawer(', start)) + 2
+  vm.runInContext(source.slice(start, end), context)
+  const trigger = $('session-drawer-trigger')
+  context.openGroupDrawer(trigger)
+  assert.equal(trigger['aria-expanded'], 'true')
+  assert.equal(panels.at(-1), 'recent')
+  context.closeGroupDrawer()
+  assert.equal(trigger['aria-expanded'], 'false')
+  assert.equal(trigger.focused, true)
+  hidden.add('recent')
+  context.openGroupDrawer(trigger)
+  assert.equal(panels.at(-1), '')
+})
+
+test('快捷侧栏、顶栏与底栏的待处理数量一起更新和清空', () => {
   const source = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8')
   const start = source.indexOf('function updatePendingBadge()')
   const end = source.indexOf('\n/*', start)
   const badges = new Map()
-  for (const id of ['nav-pending', 'group-drawer-pending']) {
+  for (const id of ['nav-pending', 'group-drawer-pending', 'quick-pending']) {
     const badge = { hidden: true, textContent: '' }
     badge.classList = { toggle(name, hidden) { assert.equal(name, 'hidden'); badge.hidden = hidden } }
     badges.set(id, badge)

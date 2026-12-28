@@ -892,7 +892,7 @@
       title.dataset.networkTitle='';detail.dataset.networkDetail='';title.className=desktop?'ds-setting-name':'setting-name';detail.className=desktop?'ds-setting-desc':'setting-desc';select.id='network-mode';select.className='setting-select'
       for(const value of ['auto','weak','normal']){const option=root.document.createElement('option');option.value=value;select.append(option)}
       copy.append(title,detail);row.append(copy,select)
-      const target=panel.querySelector('[data-workflow-settings-slot="input"]')||panel
+      const target=panel.querySelector('[data-workflow-settings-slot="network"]')||panel.querySelector('[data-workflow-settings-slot="input"]')||panel
       target.append(row)
       const section=target.closest?.('.workflow-settings-section');if(section)section.hidden=false
       select.addEventListener('change',()=>{setMode(select.value);root.applyStreamPreference?.();root.enhanceCustomSelect?.(select)})
@@ -904,7 +904,7 @@
       title.dataset.streamTitle='';detail.dataset.streamDetail='';title.className=desktop?'ds-setting-name':'setting-name';detail.className=desktop?'ds-setting-desc':'setting-desc'
       input.type='checkbox';input.id='opt-weak-stream-off';label.className=desktop?'ds-switch':'switch';slider.className=desktop?'ds-slider':'slider'
       label.append(input,slider);copy.append(title,detail);streamRow.append(copy,label)
-      const target=panel.querySelector('[data-workflow-settings-slot="input"]')||panel
+      const target=panel.querySelector('[data-workflow-settings-slot="network"]')||panel.querySelector('[data-workflow-settings-slot="input"]')||panel
       target.append(streamRow)
       const section=target.closest?.('.workflow-settings-section');if(section)section.hidden=false
       input.addEventListener('change',()=>{try{root.localStorage.setItem(STREAM_KEY,input.checked?'1':'0')}catch{};root.applyStreamPreference?.()})

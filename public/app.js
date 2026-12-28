@@ -1667,7 +1667,7 @@ function backGroupDrawer() {
   else closeGroupDrawer()
 }
 
-function openGroupDrawer(source) {
+function openGroupDrawer(source, panel) {
   const drawer = $('group-drawer')
   const backdrop = $('group-drawer-backdrop')
   const trigger = $('group-drawer-trigger')
@@ -1677,11 +1677,17 @@ function openGroupDrawer(source) {
   backdrop.classList.remove('hidden')
   document.body.classList.add('group-drawer-open')
   trigger.setAttribute('aria-expanded', 'true')
-  applyGroupDrawerShortcuts(readGroupDrawerHiddenShortcuts())
-  setGroupDrawerPanel('', false)
+  $('session-drawer-trigger')?.setAttribute('aria-expanded', 'true')
+  const hidden = readGroupDrawerHiddenShortcuts()
+  applyGroupDrawerShortcuts(hidden)
+  // Never override an explicit destination or re-enable a hidden shortcut.
+  const recent = document.body.classList.contains('phone-portrait') && !hidden.has('recent')
+  setGroupDrawerPanel(panel ?? (recent ? 'recent' : ''), false)
   drawer.querySelector('.group-drawer-icons').scrollTop = 0
   requestAnimationFrame(() => {
-    if (groupDrawerOpen() && !drawer.dataset.panel) $('group-drawer-close')?.focus({ preventScroll: true })
+    if (groupDrawerOpen() && !drawer.contains(document.activeElement)) {
+      $(drawer.dataset.panel ? 'group-drawer-panel-title' : 'group-drawer-close')?.focus({ preventScroll: true })
+    }
   })
 }
 
@@ -1695,6 +1701,7 @@ function closeGroupDrawer({ restoreFocus = true } = {}) {
   backdrop.classList.add('hidden')
   document.body.classList.remove('group-drawer-open')
   trigger?.setAttribute('aria-expanded', 'false')
+  $('session-drawer-trigger')?.setAttribute('aria-expanded', 'false')
   if (restoreFocus) (groupDrawerReturnFocus || trigger)?.focus({ preventScroll: true })
   groupDrawerReturnFocus = null
   groupDrawerRoute = null
@@ -2806,7 +2813,7 @@ function setGoalCollapsed(sessionId, goal, collapsed) {
 
 function updatePendingBadge() {
   const pending = state.approvals.length + state.questions.length
-  for (const id of ['nav-pending', 'group-drawer-pending']) {
+  for (const id of ['nav-pending', 'group-drawer-pending', 'quick-pending']) {
     const badge = $(id)
     if (!badge) continue
     badge.classList.toggle('hidden', pending === 0)
@@ -3206,7 +3213,7 @@ function renderSessions() {
         : `<button type="button" class="sc-archive-btn" data-archive-session="${esc(s.sessionId)}">${esc(t('session.archive'))}</button>`
       return `<div class="session-swipe" data-session-swipe data-id="${esc(s.sessionId)}" role="button" tabindex="0" aria-label="${esc([title, activity].filter(Boolean).join(' · '))}">
         <div class="session-card ${state.current === s.sessionId ? 'current' : ''}">
-        <div class="sc-title">${isPinned ? '<span class="sc-pin" aria-label="' + esc(t('sessions.pinned')) + '">📌</span> ' : ''}${esc(title)}</div>
+        <div class="sc-title">${isPinned ? '<span class="sc-pin" role="img" aria-label="' + esc(t('sessions.pinned')) + '"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 3 7 7-3 1-4 4-1 4-8-8 4-1 4-4zM9 15l-6 6"/></svg></span> ' : ''}${esc(title)}</div>
         <div class="sc-meta">
           <span class="sc-context">
             ${activity ? `<span class="sc-activity ${pending || 'running'}">${esc(activity)}</span>` : ''}
@@ -5045,7 +5052,7 @@ function initSessionSearchUi() {
   const shortcut = $('btn-search-sessions')
   shortcut?.classList.remove('hidden')
   shortcut?.addEventListener('click', () => {
-    openGroupDrawer(shortcut)
+    openGroupDrawer(shortcut, '')
     setGroupDrawerPanel('search', false)
     $('session-search-host').querySelector('[data-dr-search-input]')?.focus({ preventScroll: true })
   })
@@ -9139,6 +9146,7 @@ function showView(id, pluginRoute = 'manage') {
   const navView = id === 'view-schedule' ? 'view-settings' : id
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === navView))
   window.DshMotion?.view($(id))
+  window.DshMotion?.navigate?.($(id))
   window.scrollTo(0, 0)
   if (id === 'view-files' && !state.fs.loaded) {
     const workspace = workspaceById(state.fs.workspaceId)
@@ -10537,6 +10545,11 @@ function bindUi() {
   })
   $('group-select-btn').addEventListener('click', (e) => { e.stopPropagation(); toggleGroupMenu() })
   $('group-drawer-trigger').addEventListener('click', () => { groupDrawerOpen() ? closeGroupDrawer() : openGroupDrawer() })
+  $('session-drawer-trigger').addEventListener('click', event => openGroupDrawer(event.currentTarget))
+  $('btn-quick-operations').addEventListener('click', () => {
+    if (window.DshWorkflow?.isMounted()) void window.DshWorkflow.showOperations()
+    else showView('view-activity')
+  })
   $('group-drawer-close').addEventListener('click', () => closeGroupDrawer())
   $('group-drawer-backdrop').addEventListener('click', () => closeGroupDrawer())
   $('group-drawer-collapse').addEventListener('click', () => setGroupDrawerPanel(''))

@@ -8,11 +8,14 @@
   const reduceQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)')
   let reduced = !!reduceQuery?.matches
   const activePulses = new Set()
+  let lastPage = ''
+  let entryAnimation
   const recentRuns = new WeakMap()
 
   reduceQuery?.addEventListener?.('change', event => {
     reduced = !!event.matches
     if (!reduced) return
+    entryAnimation?.cancel()
     const animated = document.querySelectorAll('.view, .ds-view, [data-motion-view], .modal, .ds-modal, .sheet, .ds-drawer, [data-motion-panel]')
     gsap.killTweensOf(animated)
     clear(animated)
@@ -80,6 +83,26 @@
       overwrite: 'auto',
       clearProps: 'opacity,visibility,transform,willChange'
     })
+  }
+
+  // Run once per navigation. Animate the content only, leaving the fixed
+  // composer, popovers and scroll position independent of the transition.
+  const pageOrder = ['view-home', 'view-files', 'view-devices', 'view-settings']
+  function navigate(page) {
+    if (!page || page.id === lastPage) return
+    const previous = lastPage
+    lastPage = page.id
+    entryAnimation?.cancel()
+    entryAnimation = null
+    if (!previous || reduced || !document.body.classList.contains('phone-portrait') ||
+        page.classList.contains('first-connection')) return
+    const from = pageOrder.indexOf(previous), to = pageOrder.indexOf(page.id)
+    const forward = to < 0 || (from >= 0 && to > from)
+    const distance = (from < 0 || to < 0 ? 32 : 14) * (forward ? 1 : -1)
+    const content = page.querySelector('#history, #session-list, #fs-list, #device-content, #settings-home')
+    if (!content?.animate) return
+    entryAnimation = content.animate([{ translate: distance + 'px 0' }, { translate: '0px 0' }],
+      { duration: 270, easing: 'cubic-bezier(.2,.78,.25,1)' })
   }
 
   function list(container, selector) {
@@ -570,7 +593,7 @@
     }
   }
 
-  window.DshMotion = { gsap, reduced: () => reduced, view, list, relayout, bindLongPressReorder, overlay, panel, popover, activate, pulse }
+  window.DshMotion = { gsap, reduced: () => reduced, view, navigate, list, relayout, bindLongPressReorder, overlay, panel, popover, activate, pulse }
 
   document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('.view:not(.hidden), .ds-view:not(.hidden), [data-motion-view]:not(.hidden)').forEach(node => view(node))
