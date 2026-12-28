@@ -5,9 +5,12 @@ import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Insets;
+import android.graphics.Outline;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
@@ -16,9 +19,12 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.ViewOutlineProvider;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.WindowMetrics;
+import android.view.accessibility.AccessibilityManager;
+import android.view.animation.OvershootInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
@@ -38,8 +44,8 @@ final class FloatingShortcutWindow {
   private WindowManager wm;
   private WindowManager.LayoutParams params;
   private FrameLayout root;
-  private boolean expanded, right;
-  private float heightFraction;
+  private boolean expanded;
+  private FloatingShortcutDock dock;
   private int width, height;
   private int ink, link, divider;
   private boolean dark;
@@ -75,8 +81,8 @@ final class FloatingShortcutWindow {
           | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH, PixelFormat.TRANSLUCENT);
       params.gravity = Gravity.TOP | Gravity.LEFT;
       params.setTitle("Remote shortcut");
-      right = prefs.getBoolean("right", true);
-      heightFraction = prefs.getFloat("height", 0.58f);
+      dock = new FloatingShortcutDock(prefs.getBoolean("right", true),
+          prefs.getBoolean("tucked", false), prefs.getFloat("height", 0.58f));
       root = new FrameLayout(context) {
         @Override public boolean dispatchTouchEvent(MotionEvent event) {
           if (event.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
@@ -126,13 +132,18 @@ final class FloatingShortcutWindow {
     expanded = menu;
     measureScreen();
     root.removeAllViews();
-    View content = menu ? menu() : button();
+    // Shrink the window itself: the hidden part must not intercept touches in other apps.
+    boolean handle = !menu && dock.tucked;
+    int buttonWidth = dp(50);
+    if (handle) buttonWidth = dp(context.getSystemService(AccessibilityManager.class).isEnabled() ? 48 : 28);
+    View content = menu ? menu() : button(buttonWidth);
     int margin = dp(6);
-    root.setPadding(margin, margin, margin, margin);
+    int side = handle ? 0 : margin;
+    root.setPadding(side, margin, side, margin);
     // Keep the menu close to its edge and leave the rest of the screen touchable.
     float fontScale = context.getResources().getConfiguration().fontScale;
     int menuWidth = Math.min(Math.max(1, width - 2 * margin), dp(Math.round(208 * Math.max(1f, fontScale))));
-    root.addView(content, new FrameLayout.LayoutParams(menu ? menuWidth : dp(50),
+    root.addView(content, new FrameLayout.LayoutParams(menu ? menuWidth : buttonWidth,
         menu ? FrameLayout.LayoutParams.WRAP_CONTENT : dp(50)));
     root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.AT_MOST),
         View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.AT_MOST));
@@ -142,7 +153,21 @@ final class FloatingShortcutWindow {
   }
 
   private void snap() {
-    move(right ? width - params.width : 0, Math.round(heightFraction * (height - params.height)));
+    move(dock.x(width - params.width), dock.y(height - params.height));
+  }
+
+  private void settle(FloatingShortcutDock next) {
+    boolean changed = next.tucked != dock.tucked;
+    dock = next;
+    prefs.edit().putBoolean("right", dock.right).putBoolean("tucked", dock.tucked)
+        .putFloat("height", dock.fraction).apply();
+    render(false);
+    if (changed && root != null && Build.VERSION.SDK_INT >= 26
+        && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+      View child = root.getChildAt(0);
+      child.setTranslationX(dp(16) * (dock.right ? 1 : -1));
+      child.animate().translationX(0).setInterpolator(new OvershootInterpolator(0.5f)).setDuration(190).start();
+    }
   }
 
   private void move(int x, int y) {
@@ -154,18 +179,48 @@ final class FloatingShortcutWindow {
     }
   }
 
-  // Use the installed launcher's adaptive mask and original artwork, including on themed menus.
+  // Preserve the original launcher artwork, including on themed menus.
   private Drawable appIcon() {
     return context.getApplicationInfo().loadIcon(context.getPackageManager()).mutate();
   }
 
-  private View button() {
+  private void styleHandle(ImageButton button, int handleWidth) {
+    GradientDrawable tab = new GradientDrawable();
+    float r = dp(20);
+    tab.setCornerRadii(new float[]{r, r, 0, 0, 0, 0, r, r});
+    tab.setColor(dark ? 0xff222d3e : 0xfff0f5ff);
+    tab.setStroke(dp(1), divider);
+    button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x30909de0), tab, null));
+    button.setImageResource(R.drawable.ic_remote_edge);
+    button.setImageTintList(ColorStateList.valueOf(link));
+    button.setScaleX(dock.right ? 1 : -1);
+    button.setContentDescription(labels.getString(R.string.floating_restore));
+    // Only the handle competes with Android's back gesture. Leave the rest of the edge free.
+    if (Build.VERSION.SDK_INT >= 29) button.setSystemGestureExclusionRects(
+        java.util.Collections.singletonList(new Rect(0, 0, handleWidth, dp(50))));
+    button.setOnClickListener(view -> settle(dock.withTuck(false)));
+  }
+
+  private View button(int buttonWidth) {
     ImageButton button = new ImageButton(context);
     button.setPadding(0, 0, 0, 0);
-    button.setContentDescription(labels.getString(R.string.floating_hint));
-    button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x24000000), appIcon(), null));
+    if (dock.tucked) {
+      styleHandle(button, buttonWidth);
+    } else {
+      button.setContentDescription(labels.getString(R.string.floating_hint));
+      // Legacy launchers may include a transparent border around their square bitmap.
+      LayerDrawable artwork = new LayerDrawable(new Drawable[]{surface(0xffffffff, 0), appIcon()});
+      button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x24000000), artwork, null));
+      // The launcher mask may be a rounded square. Clip the artwork, ripple and shadow together.
+      button.setOutlineProvider(new ViewOutlineProvider() {
+        @Override public void getOutline(View view, Outline outline) {
+          outline.setOval(0, 0, view.getWidth(), view.getHeight());
+        }
+      });
+      button.setClipToOutline(true);
+      button.setOnClickListener(view -> render(true));
+    }
     button.setElevation(dp(4));
-    button.setOnClickListener(view -> render(true));
     button.setOnLongClickListener(view -> { open.accept("open"); return true; });
     button.setOnTouchListener(new View.OnTouchListener() {
       final int slop = ViewConfiguration.get(context).getScaledTouchSlop();
@@ -191,10 +246,8 @@ final class FloatingShortcutWindow {
             break;
           case MotionEvent.ACTION_UP:
             if (!dragging) return false;
-            right = params.x + params.width / 2 >= width / 2;
-            heightFraction = params.y / (float) Math.max(1, height - params.height);
-            prefs.edit().putBoolean("right", right).putFloat("height", heightFraction).apply();
-            snap();
+            settle(dock.drop(width - params.width, height - params.height,
+                Math.round(dx), Math.round(dy), Math.max(dp(12), slop)));
             return true;
           case MotionEvent.ACTION_CANCEL:
             snap();
@@ -206,12 +259,18 @@ final class FloatingShortcutWindow {
     return button;
   }
 
+  private void choose(String action) {
+    render(false);
+    open.accept(action);
+  }
+
   private View menu() {
     LinearLayout rows = new LinearLayout(context);
     rows.setOrientation(LinearLayout.VERTICAL);
-    row(rows, R.string.floating_open, appIcon(), link, () -> open.accept("open"));
-    row(rows, R.string.floating_pending, R.drawable.ic_remote_approval, ink, () -> open.accept("pending"));
-    row(rows, R.string.floating_new, R.drawable.ic_remote_add, ink, () -> open.accept("new"));
+    row(rows, R.string.floating_open, appIcon(), link, () -> choose("open"));
+    row(rows, R.string.floating_pending, R.drawable.ic_remote_approval, ink, () -> choose("pending"));
+    row(rows, R.string.floating_new, R.drawable.ic_remote_add, ink, () -> choose("new"));
+    row(rows, R.string.floating_hide, R.drawable.ic_remote_edge, ink, () -> settle(dock.withTuck(true)));
     row(rows, R.string.floating_close, R.drawable.ic_remote_close, dark ? 0xffffb4ab : 0xffb6312b, stop);
     ScrollView panel = new ScrollView(context);
     panel.setBackground(surface(dark ? 0xff191f29 : 0xffffffff, 16));
@@ -249,7 +308,7 @@ final class FloatingShortcutWindow {
     row.setCompoundDrawablesRelative(drawable, null, null, null);
     row.setCompoundDrawablePadding(dp(launcher ? 8 : 12));
     row.setBackground(new RippleDrawable(ColorStateList.valueOf(0x30909de0), null, surface(0xffffffff, 0)));
-    row.setOnClickListener(v -> { render(false); action.run(); });
+    row.setOnClickListener(v -> action.run());
     parent.addView(row, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
   }
 }

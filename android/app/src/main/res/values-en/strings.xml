@@ -35,7 +35,9 @@
     <string name="attention_approval">Approval needed</string>
     <string name="attention_question">Answer needed</string>
     <string name="floating_channel">Floating shortcut</string>
-    <string name="floating_hint">Tap for shortcuts or hold to open Remote</string>
+    <string name="floating_hint">Tap for shortcuts, hold to open Remote, or drag to an edge to hide</string>
+    <string name="floating_restore">Tap or drag inward to restore the floating button. Hold to open Remote.</string>
+    <string name="floating_hide">Hide at edge</string>
     <string name="floating_open">Open Remote</string>
     <string name="floating_pending">Review requests</string>
     <string name="floating_new">New session</string>

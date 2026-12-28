@@ -42,7 +42,9 @@
     <string name="bg_task_done_text">点击查看</string>
     <string name="bg_task_done_session">会话 %1$s</string>
     <string name="floating_channel">快捷悬浮窗</string>
-    <string name="floating_hint">轻点展开快捷菜单，长按返回 Remote</string>
+    <string name="floating_hint">轻点悬浮球展开菜单，长按返回 Remote，向屏幕边缘拖动隐藏</string>
+    <string name="floating_restore">轻点或向内拖动恢复悬浮球，长按返回 Remote</string>
+    <string name="floating_hide">贴边隐藏</string>
     <string name="floating_open">打开 Remote</string>
     <string name="floating_pending">查看待办</string>
     <string name="floating_new">新建会话</string>
