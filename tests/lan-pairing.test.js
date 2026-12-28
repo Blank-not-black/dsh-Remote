@@ -180,6 +180,29 @@ test('private rediscovery answers only a fresh proof and never opens public pair
   assert.equal(await local.service.enableRoutes(), false)
 })
 
+test('Web and Desktop can rediscover on one UDP port and stop independently', async t => {
+  const discoveryPort = await port()
+  const make = async (port, id) => {
+    const { service } = await fixture(t, { port, discoveryPort, hostId: () => id.repeat(32) })
+    t.after(() => service.shutdown())
+    assert.equal(await service.enableRoutes(), true)
+    assert.equal(service.status().enabled, false)
+    return service
+  }
+  const web = await make(8787, 'a')
+  const desktop = await make(8788, 'b')
+  await web.open()
+  await desktop.open()
+  assert.equal(web.status().error, '')
+  assert.equal(desktop.status().error, '')
+  web.shutdown()
+  assert.equal((await discover(discoveryPort)).port, 8788)
+  assert.equal(await web.enableRoutes(), true)
+  await web.open()
+  desktop.shutdown()
+  assert.equal((await discover(discoveryPort)).port, 8787)
+})
+
 test('discovery requires independent keys and an externally reachable listener', async t => {
   const disabled = await fixture(t, { deviceMode: () => false })
   await assert.rejects(disabled.service.open(), { code: 'DEVICE_KEYS_REQUIRED' })
