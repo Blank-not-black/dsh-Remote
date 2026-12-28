@@ -804,6 +804,22 @@ test('lost consolidation receipt recovers by sealed exchange without repeating t
   assert.equal(result.account,b.tree.account)
   assert.equal(result.billing.services.length,0)
 })
+test('reopening relay after an interrupted move imports only a matching snapshot in the current connection',async()=>{
+  const tree={hosts:[{id:'second',token:'replacement'}]}
+  let current=true,restored=0
+  const valid=()=>current
+  const other={id:'second',async recover(check){
+    if(!check())return
+    return {blob:'sealed',restore:value=>{assert.equal(value,tree);restored++}}
+  }}
+  const recover=fn=>global.DshAccountTree.recoverPeer(other,valid,fn)
+  assert.equal(await recover(async blob=>{assert.equal(blob,'sealed');return tree}),true)
+  assert.equal(await recover(async()=>({hosts:[{id:'first',token:'unrelated'}]})),false)
+  assert.equal(await recover(async()=>({hosts:[{id:'second'}]})),false)
+  assert.equal(await recover(async()=>{current=false;return tree}),false)
+  assert.equal(await recover(async()=>assert.fail('stale connection')),false)
+  assert.equal(restored,1)
+})
 test('two live gateways: one existing controller, legacy local approval, automatic backup, token rotation and one roster', {timeout:45000},async t=>{
   const root=dir(t),ar=dir(t),br=dir(t),file=path.join(root,'registry.json'),portNumber=await port()
   const origin='https://localhost:'+portNumber

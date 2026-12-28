@@ -229,6 +229,14 @@
     peer.restore(joined)
     return joined
   }
+  async function recoverPeer(other,valid,importSnapshot){
+    const recovery=await other.recover(valid).catch(()=>null)
+    if(!recovery||!valid())return false
+    const tree=await importSnapshot(recovery.blob)
+    if(!valid()||!tree?.hosts.some(h=>h.id===other.id&&h.token))return false
+    recovery.restore(tree)
+    return true
+  }
   async function activatePeer(tree,id,service,primary,peer){
     const assigned=t=>t.billing?.services?.find(g=>g.id===service&&g.active)?.seats.find(s=>s.host===id)
     if(!assigned(tree)?.pending||tree.host===id)return tree
@@ -437,14 +445,12 @@
         for(const other of saved){
           if(!valid()||document.hidden||dialog||inFlight)break
           try{
-            const recovery=await other.recover().catch(()=>null)
-            if(recovery&&valid()&&!dialog&&!inFlight){
-              await perform({action:'sync',blobs:[recovery.blob]},true)
-              if(valid()&&value.hosts.some(h=>h.id===other.id&&h.token)){
-                recovery.restore(value)
-                continue
-              }
-            }
+            if(await recoverPeer(other,valid,async blob=>{
+              if(dialog||inFlight)return
+              await perform({action:'sync',blobs:[blob]},true)
+              return value
+            }))continue
+            if(!valid()||dialog||inFlight)break
             const peer=await other.connect(valid)
             const view=await peer.call({action:'sync'})
             if(!valid())return
@@ -804,5 +810,5 @@
       assigned:()=>value?.billing?.manual&&value.billing.services?.some(s=>s.active&&s.seats.some(m=>m.host===value.host)),
       destroy(){reset();dead=true}}
   }
-  root.DshAccountTree={mount,mergeRoutes,replacePeerRoutes,consolidationState,consolidatePeer,activatePeer,signed,personalCode,enroll,control,exchange,exchangeAt}
+  root.DshAccountTree={mount,mergeRoutes,replacePeerRoutes,consolidationState,consolidatePeer,recoverPeer,activatePeer,signed,personalCode,enroll,control,exchange,exchangeAt}
 })(typeof window==='undefined'?globalThis:window)
