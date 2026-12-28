@@ -1512,6 +1512,7 @@ function renderGroupDrawerEditor() {
 
 const GROUP_DRAWER_PREVIEW_LIMIT = 6
 let groupDrawerPreviewRead = null
+let groupDrawerDirectory = null
 
 function isGroupDrawerPanel(name) {
   return groupDrawerOpen() && $('group-drawer').dataset.panel === name
@@ -1560,30 +1561,56 @@ async function readGroupDrawerPreview(name, url, headers, render) {
     const response = await fetch(url, { headers, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) })
     if (!response.ok) throw Error('preview request failed')
     const data = await response.json()
-    if (current()) render(data, list, status)
+    if (current()) render(data, list, status, current)
   } catch {
     if (current()) status.textContent = t('groups.drawerPreviewFailed')
   }
 }
 
-function renderGroupDrawerFiles() {
+function groupDrawerFilesLocation() {
+  const session = document.body.classList.contains('in-session') ? state.byId.get(state.current) : null
+  const workspace = session ? workspaceForSession(session)
+    : $('view-home').classList.contains('hidden') ? null : workspaceById(state.workspaceFilter)
+  const root = workspace?.path || sessionCwd(session)
+  const folder = state.fs.loaded ? state.fs.path : ''
+  if (root && !fsPathInside(folder, root)) return { path: root, workspaceId: workspace?.workspaceId || '' }
+  return { path: folder || workspaceById(state.fs.workspaceId)?.path || '', workspaceId: state.fs.workspaceId }
+}
+
+function renderGroupDrawerFiles(uploadedName = '') {
   const path = $('group-drawer-files-path')
+  const upload = $('group-drawer-files-upload')
+  groupDrawerDirectory = null
+  upload.disabled = true
   path.hidden = true
-  const workspace = workspaceById(state.fs.workspaceId)
-  const target = (state.fs.loaded && state.fs.path) || workspace?.path || ''
-  void readGroupDrawerPreview('files', fsApiUrl('/list', { path: target }), fsHeaders(), (data, list, status) => {
-    if (!Array.isArray(data.entries)) throw Error('invalid file list')
-    path.textContent = data.path || target
-    path.hidden = !path.textContent
+  const target = groupDrawerFilesLocation()
+  return readGroupDrawerPreview('files', fsApiUrl('/list', { path: target.path }), fsHeaders(), (data, list, status, current) => {
+    if (!Array.isArray(data.entries) || typeof data.path !== 'string' || !data.path.trim()) throw Error('invalid file list')
+    path.textContent = data.path
+    path.hidden = false
+    path.scrollLeft = path.scrollWidth
+    // The preview can be open before the full file page has ever loaded.
+    const valid = () => {
+      if (!current()) return false
+      const location = groupDrawerFilesLocation()
+      return location.path === target.path && location.workspaceId === target.workspaceId
+    }
+    groupDrawerDirectory = { path: data.path, workspaceId: target.workspaceId, valid }
+    upload.disabled = !!state.fs.upload
     status.textContent = t(data.entries.length ? 'groups.drawerFileCount' : 'fs.emptyDir', { n: data.entries.length })
-    list.innerHTML = data.entries.slice(0, GROUP_DRAWER_PREVIEW_LIMIT).map(entry => {
+    const entries = data.entries.slice(0, GROUP_DRAWER_PREVIEW_LIMIT)
+    if (uploadedName && !entries.some(entry => entry.name === uploadedName)) {
+      const added = data.entries.find(entry => entry.name === uploadedName)
+      if (added) entries[entries.length - 1] = added
+    }
+    list.innerHTML = entries.map(entry => {
       const isDir = entry.type === 'dir'
       return groupDrawerPreviewRow(entry.name, isDir ? t('fs.dir') : fmtSize(entry.size), fsIconSvg(isDir))
     }).join('')
     if (!document.body.classList.contains('phone-portrait')) return
     const connection = captureConnection()
     for (const [index, item] of Array.from(list.children).entries()) {
-      const entry = data.entries[index]
+      const entry = entries[index]
       if (entry.type !== 'file' || !data.path || !fsCanPreview(entry.name, entry.size)) continue
       const preview = document.createElement('button')
       preview.type = 'button'
@@ -1656,6 +1683,10 @@ function setGroupDrawerPanel(name, moveFocus = true) {
       closeCustomSelect({ restoreFocus: false })
     }
     if (previous === 'new') $('modal-new-session').append($('new-session-card'))
+    if (previous === 'files') {
+      groupDrawerDirectory = null
+      $('fs-pull').before($('fs-progress'))
+    }
   }
   let active
   let previousTrigger
@@ -1682,7 +1713,10 @@ function setGroupDrawerPanel(name, moveFocus = true) {
   if (name === 'edit') renderGroupDrawerEditor()
   if (name === 'search') refreshDrawerSearch()
   if (name === 'new') void renderGroupDrawerNewSession()
-  if (name === 'files') renderGroupDrawerFiles()
+  if (name === 'files') {
+    $('group-drawer-files-list').before($('fs-progress'))
+    void renderGroupDrawerFiles()
+  }
   if (name === 'operations') renderGroupDrawerOperations()
   if (name === 'plugins') renderGroupDrawerPlugins()
   if (name === 'settings') renderGroupDrawerSettings()
@@ -6544,6 +6578,7 @@ async function loadFs(dir, { silent = false, resetRoot = false } = {}) {
   } catch (e) {
     if (!valid()) return
     if (e.message === 'AUTH') return
+    state.fs.loaded = false
     $('fs-path').textContent = target || '~'
     $('fs-list').innerHTML = `<div class="empty">${esc(t('fs.loadFailed', { msg: e.message || t('fs.networkError') }))}</div>`
     if (!silent) toast(t('fs.loadFailedToast', { msg: e.message }), 'err')
@@ -6734,6 +6769,7 @@ function hideFsProgress() {
 }
 
 function setFsButtons(show, paused = false) {
+  $('group-drawer-files-upload').disabled = show || !groupDrawerDirectory
   const pauseBtn = $('fs-pause-btn')
   const cancelBtn = $('fs-cancel-btn')
   if (!pauseBtn || !cancelBtn) return
@@ -6793,24 +6829,39 @@ async function hashFsRange(file, hasher, start, end, up) {
   }
 }
 
-async function uploadFsFile(file) {
+function chooseFsUpload(destination) {
+  if (!destination?.valid() || !destination.path) return
+  if (state.fs.upload?.active || state.fs.preparing) return toast(t('fs.uploadBusy'), 'err')
+  const connection = captureConnection()
+  const current = () => connection.valid() && destination.valid()
+  const input = $('fs-file-input')
+  input.onchange = () => {
+    const file = input.files?.[0]
+    input.value = ''
+    input.onchange = null
+    if (file && current()) void uploadFsFile(file, destination.path, current)
+  }
+  input.oncancel = () => { input.onchange = null }
+  input.click()
+}
+
+async function uploadFsFile(file, path, current) {
   if (!file) return
   if (!state.token) { toast(t('fs.noTokenToast'), 'err'); showView('view-settings'); return }
   if (state.fs.upload?.active || state.fs.preparing) { toast(t('fs.uploadBusy'), 'err'); return }
   const limit = activeGatewayHealth({ allowStale: true })?.capabilities?.filePageUploadMaxBytes || 2 * 1024 * 1024 * 1024
   if (file.size > limit) {
-    const connection = captureConnection(), path = state.fs.path
     const batch = state.fs.preparing = {}
     const original = file
     try { file = await window.DshChatFiles?.compressImage(original, limit) }
     finally { if (state.fs.preparing === batch) state.fs.preparing = null }
-    if (!connection.valid() || path !== state.fs.path || state.fs.upload?.active) return
+    if (!current() || state.fs.upload?.active) return
     if (!file) { toast(limit === 10_000_000 ? t('fs.basicUploadLimit') : t('fs.uploadSizeLimit', { size: fmtSize(limit) }), 'err'); return }
     toast(window.DshChatFiles.compressedLabel(original, file), 'ok')
   }
 
   const prev = state.fs.upload
-  if (prev && prev.path === state.fs.path && prev.name === file.name && prev.size === file.size) {
+  if (prev && prev.path === path && prev.name === file.name && prev.size === file.size) {
     prev.file = file
     runFsUpload(prev)
     return
@@ -6826,7 +6877,7 @@ async function uploadFsFile(file) {
     } catch {}
   }
   const up = {
-    session: uuid(), path: state.fs.path, name: file.name, size: file.size,
+    session: uuid(), path, name: file.name, size: file.size,
     offset: 0, file, xhr: null, active: false, paused: false, cancelled: false
   }
   state.fs.upload = up
@@ -6868,6 +6919,15 @@ async function runFsUpload(up) {
   }
 }
 
+function finishFsUpload(up, wasResumed) {
+  hideFsProgress()
+  setFsButtons(false)
+  state.fs.upload = null
+  toast(t('fs.uploadDone', { name: up.name, resumed: wasResumed ? t('fs.resumedSuffix') : '' }), 'ok')
+  if (state.fs.loaded && !state.fs.loading && state.fs.path === up.path) void loadFs(up.path, { silent: true })
+  if (groupDrawerDirectory?.path === up.path && groupDrawerDirectory.valid()) void renderGroupDrawerFiles(up.name)
+}
+
 async function tryFsUpload(up, attempt) {
   if (!up || !up.file || up.active) return
   const connection = up.connection ||= captureConnection()
@@ -6879,6 +6939,7 @@ async function tryFsUpload(up, attempt) {
   up.paused = false
   up.pauseRequested = false
   setFsButtons(true, false)
+  showFsProgress(Math.round(up.offset / Math.max(1, up.size) * 100), up.offset, up.size)
 
   const transient = message => Object.assign(new Error(message), { retryable: true })
   const retryStatus = status => [408, 502, 503, 504].includes(status)
@@ -6898,7 +6959,7 @@ async function tryFsUpload(up, attempt) {
     if (CLIENT_ID) xhr.setRequestHeader('x-dsh-remote-client-id', CLIENT_ID)
     // Offset and size are already included in the URL for every resumable chunk.
     xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable) {
+      if (valid() && e.lengthComputable) {
         const loaded = up.offset + Math.min(e.loaded, e.total)
         showFsProgress(Math.round(loaded / Math.max(1, up.size) * 100), loaded, up.size)
       }
@@ -6984,11 +7045,7 @@ async function tryFsUpload(up, attempt) {
           const err = new Error(t('fs.checksumMismatch')); err.checksum = true
           throw err
         }
-        hideFsProgress()
-        setFsButtons(false)
-        state.fs.upload = null
-        toast(t('fs.uploadDone', { name: up.name, resumed: wasResumed ? t('fs.resumedSuffix') : '' }), 'ok')
-        loadFs()
+        finishFsUpload(up, wasResumed)
         return
       }
       if (r.status === 409 && r.json.error === 'conflict') {
@@ -7040,11 +7097,7 @@ async function tryFsUpload(up, attempt) {
         const err = new Error(t('fs.checksumMismatch')); err.checksum = true
         throw err
       }
-      hideFsProgress()
-      setFsButtons(false)
-      state.fs.upload = null
-      toast(t('fs.uploadDone', { name: up.name, resumed: wasResumed ? t('fs.resumedSuffix') : '' }), 'ok')
-      loadFs()
+      finishFsUpload(up, wasResumed)
       return
     }
 
@@ -7070,6 +7123,7 @@ async function tryFsUpload(up, attempt) {
           method: 'POST', headers: fsHeaders()
         })
       } catch {}
+      if (!valid()) return
       setFsButtons(true, true)
       setFsProgressText(t('fs.checksumFailed'))
       toast(e.message, 'err')
@@ -11006,7 +11060,17 @@ function bindUi() {
       showSettingsPage(drawerSetting)
     } else if (drawerView) {
       const origin = drawerView === 'view-schedule' ? rememberDrawerSettings() : null
+      const directory = drawerView === 'view-files' && groupDrawerDirectory?.valid() ? groupDrawerDirectory : null
       closeGroupDrawer({ restoreFocus: false })
+      if (directory && directory.path !== state.fs.path) {
+        state.fs.workspaceId = directory.workspaceId
+        if (directory.workspaceId) LS.set('fsWorkspaceIdV1', directory.workspaceId)
+        else LS.del('fsWorkspaceIdV1')
+        state.fs.loaded = true
+        showView('view-files')
+        void loadFs(directory.path, { resetRoot: true })
+        return
+      }
       showView(drawerView)
       drawerSettingsReturn = origin
     } else if (state.byId.has(drawerSession)) {
@@ -11185,11 +11249,15 @@ function bindUi() {
   })
   $('fs-new-workspace').addEventListener('click', openWorkspaceModal)
   $('fs-refresh').addEventListener('click', () => { toast(t('common.refreshing')); loadFs() })
-  $('fs-upload-btn').addEventListener('click', () => $('fs-file-input').click())
-  $('fs-file-input').addEventListener('change', (e) => {
-    const f = e.target.files?.[0]
-    if (f) uploadFsFile(f)
-    e.target.value = '' // 允许连续选同一个文件
+  $('group-drawer-files-upload').addEventListener('click', () => {
+    if (!groupDrawerDirectory?.valid()) return void renderGroupDrawerFiles()
+    chooseFsUpload(groupDrawerDirectory)
+  })
+  $('fs-upload-btn').addEventListener('click', () => {
+    const path = state.fs.path
+    if (!state.token) return toast(t('fs.noTokenToast'), 'err')
+    if (!path || !state.fs.loaded || state.fs.loading) return toast(t(state.fs.loading ? 'fs.loading' : 'fs.notFound'), 'err')
+    chooseFsUpload({ path, valid: () => state.fs.loaded && !state.fs.loading && path === state.fs.path })
   })
   $('fs-pause-btn').addEventListener('click', pauseFsUpload)
   $('fs-cancel-btn').addEventListener('click', cancelFsUpload)

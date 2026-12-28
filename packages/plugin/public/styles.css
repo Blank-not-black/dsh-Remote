@@ -152,6 +152,21 @@ body.group-drawer-open { overflow: hidden; }
 .group-drawer-host { display: grid; gap: 3px; width: 100%; min-height: 44px; margin-bottom: 12px; padding: 8px 12px; border-radius: 14px; background: var(--drawer-row, var(--dsr-bg-2)); color: var(--dsr-muted); font-size: 12px; text-align: start; }
 #group-drawer-connection { color: var(--dsr-accent-strong); font-weight: 650; overflow-wrap: anywhere; }
 .group-drawer-empty { margin: 8px 0 12px; color: var(--dsr-muted); font-size: 13px; }
+.group-drawer-files-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin: 8px 0; }
+#group-drawer-files-status { flex: 1 1 5em; overflow-wrap: anywhere; margin: 0; }
+#group-drawer-files-upload {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 48px; padding: 0 14px; border: 0; border-radius: 14px;
+  color: var(--hub-on-action); background: var(--hub-action); font-size: 14px; font-weight: 600;
+}
+#group-drawer-files-upload svg { width: 18px; height: 18px; }
+#group-drawer-files-upload:disabled { opacity: .5; }
+#group-drawer-files #fs-progress:not(.hidden) { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+#group-drawer-files #fs-progress-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#group-drawer-files .fs-progress-track { flex: none; }
+#group-drawer-files .fs-progress-text { text-align: start; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+#group-drawer-files .fs-progress-actions { flex-wrap: wrap; }
+#group-drawer-files .fs-progress-actions button { min-height: 48px; flex: 1; }
 .group-drawer-list { display: flex; flex-direction: column; gap: 4px; }
 .group-drawer-preview-row {
   display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px;
@@ -1534,6 +1549,10 @@ html[data-theme="default"]:not([data-custom-skin]) #feature-notice {
 }
 .toast.err { border-color: var(--dsr-error-line); color: var(--dsr-error); }
 .toast.ok { border-color: var(--dsr-success-line); color: var(--dsr-success); }
+body.group-drawer-open #toast {
+  z-index: 72; top: auto; bottom: calc(24px + var(--dsr-safe-b)); pointer-events: none;
+  width: max-content; overflow-wrap: anywhere; border-radius: 18px;
+}
 
 /* 键盘焦点：保证深浅皮肤和移动端外接键盘都有清晰反馈 */
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {

@@ -20,7 +20,7 @@ function fixture({ bytes = 'abcdef', probe, upload, confirm = () => true } = {})
   }
   const context = vm.createContext({ Blob, Uint8Array, XMLHttpRequest: XHR, Date, Error, AbortController, AbortSignal, setTimeout, clearTimeout,
     window: { DshNetwork: require('../public/network.js') }, CAP: null, CLIENT_ID: '',
-    state: { token: 'fixture', fs: { upload: up } }, captureConnection: () => ({ valid: () => valid }),
+    groupDrawerDirectory: null, state: { token: 'fixture', fs: { upload: up } }, captureConnection: () => ({ valid: () => valid }),
     fetch: async () => ({ status: 200, ok: true, json: async () => probe ? probe() : { ok: true, partialSize: 0 } }),
     fsApiUrl: (_, p) => 'http://fixture/?' + new URLSearchParams(p), fsHeaders: () => ({}),
     confirm, t: k => k, toast: (...args) => notices.push(args), setFsButtons() {}, showFsProgress() {}, hideFsProgress() {}, setFsProgressText() {}, loadFs() {}, fsAuthError() {},
@@ -120,4 +120,115 @@ test('旧取消请求迟到时不能清空用户新建的上传任务', async ()
   const next = { session: 'next-upload' }
   h.context.state.fs.upload = next; release({ ok: true }); await pending
   assert.equal(h.context.state.fs.upload, next)
+})
+
+function drawerFixture() {
+  const h = fixture()
+  const c = h.context
+  c.state.fs = { path: null, loaded: false, workspaceId: '', upload: null }
+  const nodes = new Map()
+  const $ = id => {
+    if (!nodes.has(id)) nodes.set(id, { click() {}, replaceChildren() {}, classList: { contains: () => true } })
+    return nodes.get(id)
+  }
+  const lists = [], reloads = []
+  let listing = { entries: [], path: '/actual/empty' }
+  Object.assign(c, {
+    $, document: { body: { classList: { contains: key => key === 'in-session' } } },
+    groupDrawerPreviewRead: null, GROUP_DRAWER_PREVIEW_LIMIT: 6,
+    groupDrawerPreviewRow: name => '[' + name + ']', fsIconSvg: () => '', fmtSize: String,
+    workspaceById: () => null, workspaceForSession: s => s.workspace, sessionCwd: s => s?.cwd,
+    isGroupDrawerPanel: name => name === 'files', uuid: () => 'drawer-upload', activeGatewayHealth: () => null,
+    loadFs: path => reloads.push(path),
+    fsApiUrl: (route, params) => 'http://fixture' + route + '?' + new URLSearchParams(params),
+    fetch: async url => {
+      const request = new URL(url)
+      if (request.pathname === '/list') {
+        lists.push(request.searchParams.get('path'))
+        return { ok: !!listing, json: async () => listing }
+      }
+      return { status: 200, json: async () => ({ ok: true, partialSize: 0 }) }
+    }
+  })
+  const captured = c.captureConnection
+  c.captureConnection = () => ({ ...captured(), token: 'fixture' })
+  c.state.current = 'one'
+  c.state.byId = new Map([['one', { workspace: { workspaceId: 'w1', path: '/project' } }]])
+  vm.runInContext(source.slice(source.indexOf('function fsPathMeta('), source.indexOf('function clearFsServerView(')), c)
+  vm.runInContext(source.slice(source.indexOf('async function readGroupDrawerPreview('), source.indexOf('function renderGroupDrawerPlugins(')), c)
+  const input = $('fs-file-input')
+  const pick = () => {
+    c.chooseFsUpload(c.groupDrawerDirectory)
+    input.files = [h.up.file]
+    input.value = h.up.name
+    input.onchange()
+  }
+  return { ...h, $, input, pick, lists, reloads, listing: value => { listing = value } }
+}
+
+test('侧栏首次上传使用网关返回的目录，成功只刷新当前预览，不改文件页路径', async () => {
+  const h = drawerFixture(), c = h.context
+  await c.renderGroupDrawerFiles()
+  assert.equal(h.$('group-drawer-files-upload').disabled, false)
+  assert.equal(h.$('group-drawer-files-path').textContent, '/actual/empty')
+  h.pick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(h.calls.length, 1)
+  assert.equal(h.calls[0].path, '/actual/empty')
+  assert.equal(h.calls[0].sha256, crypto.createHash('sha256').update('abcdef').digest('hex'))
+  assert.equal(h.input.value, '')
+  assert.deepEqual(h.lists, ['/project', '/project'])
+  assert.deepEqual(h.reloads, [])
+  assert.equal(c.state.fs.path, null)
+})
+
+test('侧栏优先保留工作区内已浏览的子目录，切换会话后不沿用其他工作区路径', async () => {
+  const h = drawerFixture(), c = h.context
+  Object.assign(c.state.fs, { path: '/project/sub', loaded: true, workspaceId: 'w1' })
+  h.listing({ path: '/project/sub', entries: [] })
+  await c.renderGroupDrawerFiles()
+  h.pick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(h.calls[0].path, '/project/sub')
+  assert.deepEqual(h.reloads, ['/project/sub'])
+  c.state.byId.set('one', { cwd: '/other' })
+  await c.renderGroupDrawerFiles()
+  assert.equal(h.lists.at(-1), '/other')
+})
+
+test('侧栏未读到有效目录时禁用上传，重新打开也不能使用上次的路径', async () => {
+  const h = drawerFixture(), c = h.context
+  await c.renderGroupDrawerFiles()
+  for (const data of [null, { entries: [] }, { path: ' ', entries: [] }]) {
+    h.listing(data)
+    await c.renderGroupDrawerFiles()
+    assert.equal(h.$('group-drawer-files-upload').disabled, true)
+    assert.equal(c.groupDrawerDirectory, null)
+  }
+})
+
+test('目录超过预览上限时，刷新后仍能看到新上传的文件', async () => {
+  const h = drawerFixture(), c = h.context
+  const entries = Array.from({ length: 8 }, (_, i) => ({ name: String(i), type: 'dir' }))
+  h.listing({ path: '/project', entries })
+  await c.renderGroupDrawerFiles()
+  assert.equal(h.$('group-drawer-files-list').innerHTML, '[0][1][2][3][4][5]')
+  entries.push({ name: h.up.name, type: 'file' })
+  h.pick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(h.$('group-drawer-files-list').innerHTML, '[0][1][2][3][4][' + h.up.name + ']')
+})
+
+test('选文件期间切换主机、面板或工作区，旧选择不得开始上传', async () => {
+  for (const change of [h => h.invalidate(), h => h.context.groupDrawerPreviewRead.abort(),
+    h => h.context.state.byId.set('one', { cwd: '/elsewhere' })]) {
+    const h = drawerFixture(), c = h.context
+    await c.renderGroupDrawerFiles()
+    c.chooseFsUpload(c.groupDrawerDirectory)
+    change(h)
+    h.input.files = [h.up.file]
+    h.input.onchange()
+    assert.equal(c.state.fs.upload, null)
+    assert.equal(h.calls.length, 0)
+  }
 })

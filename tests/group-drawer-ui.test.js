@@ -203,7 +203,7 @@ test('图标栏按需显示一个子面板，返回时先收起面板并还原�
 test('文件和插件预览在切换面板后丢弃旧响应', async () => {
   const source = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8')
   const start = source.indexOf('async function readGroupDrawerPreview(')
-  const end = source.indexOf('function renderGroupDrawerFiles()', start)
+  const end = source.indexOf('function groupDrawerFilesLocation(', start)
   const lists = new Map(['files', 'plugins'].flatMap(name => [
     [`group-drawer-${name}-list`, { replaceChildren() {} }],
     [`group-drawer-${name}-status`, { textContent: '' }],
