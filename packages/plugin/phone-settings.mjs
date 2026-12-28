@@ -289,6 +289,7 @@ async function ownerTree(input, proxyGateway) {
     ['exportKit', []], ['restoreKit', ['archive','key']], ['prepareMove', []],
     ['reviewMove', ['response']], ['finishMove', ['response']],
     ['pairStatus', ['id']], ['decidePair', ['id', 'device', 'role', 'defaultRole']], ['setRole', ['id', 'role']], ['invite', []], ['backup', []],
+    ['decideRelayUpgrade', ['id','decision']],
     ['rename', ['name', 'target', 'id', 'account']], ['cloud', ['enabled']], ['revoke', ['id']],
     ['checkout', ['id', 'service', 'months']],
     ['linkRelay', ['id', 'service']], ['addRelayHost', ['id', 'service']], ['removeRelayHost', ['service', 'seat']],
@@ -356,6 +357,9 @@ async function ownerTree(input, proxyGateway) {
   return { tree: {
     configured: true, account: v.account, host: v.host, cloud: v.cloud, roster,
     name: v.name, canRename: v.canRename === true,
+    ...(v.upgrade&&typeof v.upgrade.id==='string'&&typeof v.upgrade.device==='string'&&typeof v.upgrade.target==='string'?
+      {upgrade:{id:v.upgrade.id,device:v.upgrade.device,target:v.upgrade.target,until:v.upgrade.until,
+        phone:label(v.upgrade.phone),computer:label(v.upgrade.computer)}}:{}),
     devices: v.devices.map(({ id, name, role, scope }) => ({ id, name, role, scope })),
     hosts: v.hosts.map(({ id, name, urls, cloud, autoName }) => ({ id, name, urls, cloud, autoName })),
     billing: {

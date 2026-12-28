@@ -1,7 +1,7 @@
 {
   "name": "dsh-remote",
-  "version": "0.10.1-rc.12",
-  "androidVersionCode": 8146,
+  "version": "0.10.1-rc.13",
+  "androidVersionCode": 8147,
   "private": true,
   "dsh": {
     "bundle": {
@@ -16,7 +16,7 @@
     }
   },
   "description": "DSH Remote：DeepSeek Harness 手机远程控制台，查看会话、接审批、回答提问、继续对话与收发文件；内置网关，支持 Android 与手机/桌面 WebUI。",
-  "updateNotes": "云中转可自动发现同一手机已配对的局域网电脑。同一设备树自动同步，独立电脑经管理手机确认后可整合，并可直接使用已有中转名额。整合前自动备份，连接中断后可重新核对。",
+  "updateNotes": "旧版手机可以在原电脑一次确认，恢复管理身份、整合独立电脑并使用原有中转空位。云中转会提示无法开启的原因。Web 和 Desktop 可在同一台电脑使用通用插件，保留各自的配对和端口。",
   "bin": "gateway.js",
   "pkg": {
     "assets": [

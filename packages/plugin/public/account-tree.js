@@ -188,6 +188,12 @@
     }
     return changed
   }
+  function upgradeService(home){
+    if(home.legacyUpgrade!==1)return
+    const grant=home.billing?.hosts?.find(h=>h.id===home.host)
+    if(grant?.linkable)return grant.linkable
+    return home.billing?.services?.find(s=>s.active&&s.seats.length<3&&s.id===home.hosts.find(h=>h.id===home.host)?.grant)?.id
+  }
   function consolidationState(home,peer){
     const owner=t=>t.devices.find(d=>d.id===t.device)?.role
     if(!home.device||home.device!==peer.device||!peer.account||peer.host===home.host)return 'unverified'
@@ -196,22 +202,39 @@
     if(peer.hosts.length!==1||peer.hosts[0].id!==peer.host||peer.hosts[0].grant||
        peer.billing?.services?.length||peer.billing?.applications?.length)return 'keep'
     if(!peer.consolidation||!home.consolidation)return 'update'
+    if(upgradeService(home)&&owner(peer)==='manager'&&peer.canConsolidate)return 'upgrade'
     if(owner(home)!=='manager')return 'primary'
     if(owner(peer)!=='manager')return 'secondary'
     return peer.canConsolidate?'ready':'review'
   }
-  async function consolidatePeer(home,id,source,primary,peer){
+  async function consolidatePeer(home,id,source,primary,peer,upgrade){
     // Re-read both signed views after confirmation. Never fall back to an
     // independent pairing when the host, role, or account has changed.
     const a=await primary({action:'sync'}),b=await peer.call({action:'sync'})
     if(a.account!==home.account||a.device!==home.device||b.account!==source||b.host!==id||
-       a.host!==home.host||a.hosts.some(h=>h.id===id)||consolidationState(a,b)!=='ready')throw Error('REVIEW_REQUIRED')
+       a.host!==home.host||a.hosts.some(h=>h.id===id)||consolidationState(a,b)!==(upgrade?'upgrade':'ready')||
+       upgrade&&upgradeService(a)!==upgrade.service)throw Error('REVIEW_REQUIRED')
     const fields={host:id,source,account:a.account,primary:a.host}
     const draft=await peer.call({action:'prepareConsolidation',...fields})
     if(draft.device!==a.device||draft.host!==id||!draft.request?.startsWith('dtr1.'))throw Error('INVALID_TREE')
     const request=JSON.parse(dec.decode(bytes(draft.request.slice(5))))
     if(!request.moving||request.host?.id!==id||request.host.fingerprint!==b.hosts[0].fingerprint)throw Error('HOST_CHANGED')
-    const {response}=await primary({action:'approveHost',account:a.account,primary:a.host,request:draft.request})
+    let response
+    if(upgrade){
+      const service=upgrade.service
+      let result=await primary({action:'requestRelayUpgrade',...fields,service,request:draft.request,fingerprint:request.host.fingerprint})
+      const ticket=result.id
+      for(let n=0;n<=50;n++){
+        if(!ticket||result.id!==ticket||result.host!==a.host||result.account!==a.account||result.device!==a.device||
+           result.target!==id||result.service!==service)throw Error('HOST_CHANGED')
+        if(result.status==='approved'&&result.response){response=result.response;break}
+        if(result.status==='denied')throw Error('UPGRADE_DENIED')
+        if(!['waiting','processing'].includes(result.status))throw Error('UPGRADE_FAILED')
+        await upgrade.wait()
+        result=await primary({action:'relayUpgradeResult',id:ticket})
+      }
+      if(!response)throw Error('EXPIRED')
+    }else response=(await primary({action:'approveHost',account:a.account,primary:a.host,request:draft.request})).response
     peer.mark?.()
     let blob
     try{
@@ -266,8 +289,23 @@
         try{return new URL(url).origin===url&&/^https?:\/\//.test(url)&&!(host.encrypted&&url.startsWith('https:'))}catch{return false}
       })
       const owns=s=>s.treeOwner===tree.account&&s.treeHost===host.id
-      const group=state.servers.find(owns)?.group
+      let group=state.servers.find(owns)?.group
       const paired=state.servers.find(s=>!owns(s)&&s.pairing?.id===host.id)
+      // A desktop-approved move can finish while the phone is offline.
+      // Only rotate a known direct route in this controller's signed receipt.
+      if(mine?.role==='manager'&&tree.upgradedHost===host.id&&host.token.startsWith('dt1_'+tree.device+'.')){
+        for(const route of state.servers){
+          if(route.pairing?.id!==host.id||route.pairing.source==='relay'||route.treeHost&&route.treeHost!==host.id||
+             !urls.includes(route.url)||!route.url.startsWith('http:')||!/^dt1_[0-9a-f]{32}\.[\w-]{43}$/.test(route.token)||
+             !route.token.startsWith('dt1_'+tree.device+'.'))continue
+          if(route.token!==host.token){
+            route.token=host.token
+            if(route.treeHost)route.treeOwner=tree.account
+            changed=true
+          }
+          group ||= route.group
+        }
+      }
       if(paired&&!group)continue
       let name=group||host.name
       if(!group){
@@ -300,6 +338,8 @@
     return changed
   }
   const errors={
+    UPGRADE_DENIED:'原电脑已拒绝本次升级，未迁移电脑。',UPGRADE_FAILED:'请在原电脑核对授权与原资格，未迁移电脑。请勿重复购买。',
+    LOCAL_PAIRING_REQUIRED:'请通过局域网连接两台电脑，再发起升级。',
     SPONSOR_ORDER_PENDING:'已有办理中的申请，请刷新权益后继续。',PRIVATE_ORDER_PENDING:'请回到原申请继续办理，已付款请勿重复支付。',
     RENEWAL_UNAVAILABLE:'这份资格暂时无法续费，请刷新权益。',CLOSED:'当前暂停办理，请稍后重试。',
     INVALID_NAME:'请使用 1 至 26 个有效字符。',UNKNOWN_DEVICE:'设备已移除，请同步后重试。',
@@ -377,6 +417,16 @@
       document.body.append(d);d.showModal()
       fields[0]?.focus()
     }
+    function managerHint(name){
+      return '在「'+name+'」的「手机连接 → 我的设备 → 手机与浏览器」核对设备尾号 '+value.device.slice(-6).toUpperCase()+'，将本机设为管理设备。'
+    }
+    function existingRelay(other,item){
+      const name=other.name
+      if(item.canRequest)return '原资格在「'+name+'」的另一棵设备树。切换到「'+name+'」，在「云中转 → 其他已连接电脑」点「请求升级并整合」。在原电脑核对手机尾号 '+value.device.slice(-6).toUpperCase()+'，确认一次即可恢复管理权限、整合电脑并使用已有空位。'
+      return '「'+name+'」在另一棵设备树。'+(item.needsManager?managerHint(name):'')+
+        (item.link?'在原电脑的「我的设备」中点「绑定本设备树」。':'')+
+        '切换到「'+name+'」后，从「云中转 → 其他已连接电脑」核对能否整合。'
+    }
     function showCompanions(parent){
       const saved=companions()
       if(!saved.length)return
@@ -395,13 +445,17 @@
           unverified:'请用同一部手机完成两台电脑的个人配对。',
           offline:'请将手机和两台电脑连接到同一局域网。',
           restricted:'请使用有管理权限的手机。',
-          primary:'请在「'+primary+'」的「我的设备」中将本手机设为管理设备。核对标识 '+value.device.slice(-6).toUpperCase()+'。',
+          upgrade:'原资格可共用。发起请求后，在「'+primary+'」的「手机连接 → 我的设备」确认一次，即可恢复管理权限、整合并开启中转。无需再次付费。',
+          primary:managerHint(primary),
           secondary:'请在「'+other.name+'」的「我的设备」中确认本手机的管理权限。',
-          keep:'这台电脑已有服务或多台主机。切换到它，再从云中转整合其他电脑。',
+          keep:item?.relay?existingRelay(other,item):'这台电脑已有服务或多台主机。切换到它，再从云中转整合其他电脑。',
           review:'这台电脑有独立配置，请在电脑「我的设备 → 备份与迁移」核对。',
           ready:'可加入当前设备树，共用中转资格。'
         })[status]||'正在核对设备树…')
-        if(status==='ready'){
+        if(status==='upgrade'){
+          const home=value
+          button(row,'请求升级并整合',()=>combine(home,other,item,upgradeService(home)),true).disabled=checking||inFlight
+        }else if(status==='ready'){
           const home=value
           const groups=home.billing.services||[]
           const free=groups.filter(g=>g.active&&g.seats.length<3&&!(home.billing.closed&&g.plan==='afdian-31'))
@@ -420,10 +474,19 @@
     async function combine(home,other,item,service){
       if(dead||inFlight||checking||!context?.valid()||value?.account!==home.account||matches.get(other.id)!==item)return
       const gen=generation,ctx=context,valid=()=>!dead&&generation===gen&&ctx.valid()
-      inFlight=true;notice='正在备份并整合电脑…';draw()
+      const upgrade=item.state==='upgrade'?{service,wait:async()=>{
+        const primary=home.hosts.find(h=>h.id===home.host)?.name||'原电脑'
+        notice='请保持本页打开，在「'+primary+'」的「手机连接 → 我的设备」确认。手机尾号 '+home.device.slice(-6).toUpperCase()+'，电脑尾号 '+other.id.slice(-6).toUpperCase()+'。请求 2 分钟内有效。'
+        if(valid()&&panel.querySelector?.('.tree-message')?.textContent!==notice){
+          draw();panel.querySelector?.('.tree-message')?.scrollIntoView?.({block:'nearest'})
+        }
+        await new Promise(resolve=>setTimeout(resolve,2400))
+        if(!valid())throw Error('HOST_CHANGED')
+      }}:null
+      inFlight=true;notice=upgrade?'正在核对旧版授权和原资格…':'正在备份并整合电脑…';draw()
       try{
         const peer=await other.connect(valid)
-        const joined=await consolidatePeer(home,other.id,item.account,input=>control({...ctx,valid},input,{host:home.host}),peer)
+        const joined=await consolidatePeer(home,other.id,item.account,input=>control({...ctx,valid},input,{host:home.host}),peer,upgrade)
         if(!valid())return
         value=joined;matches.delete(other.id);onImport?.(value)
         notice='已整合「'+other.name+'」。'+(service?'正在使用已有中转名额…':'请在主机分配中查看。')
@@ -435,7 +498,7 @@
         }
       }catch(e){
         if(valid()){notice=errors[e.message]||'整合未确认。请保持两台电脑在线，重新核对。';checkedAt=0}
-      }finally{if(valid()){inFlight=false;draw()}}
+      }finally{if(valid()){inFlight=false;draw();panel.querySelector?.('.tree-message')?.scrollIntoView?.({block:'nearest'})}}
     }
     async function discover(saved){
       const gen=generation,ctx=context,home=value
@@ -457,7 +520,16 @@
             const state=consolidationState(home,view)
             if(state==='sync'){
               if(!inFlight&&!dialog)await perform({action:'sync',blobs:[view.blob]},true)
-            }else matches.set(other.id,{account:view.account,state})
+            }else{
+              // Only offer a shortcut for a verified peer of this controller.
+              // Its seats never count as available on the current tree.
+              const grant=view.billing?.hosts?.find(h=>h.id===other.id)
+              const relay=state==='keep'&&view.host===other.id&&view.account!==home.account&&
+                !!(grant?.linkable||view.billing?.services?.some(g=>g.active)||view.hosts.find(h=>h.id===other.id)?.grant)
+              matches.set(other.id,{account:view.account,state,relay,link:!!grant?.linkable,
+                canRequest:relay&&consolidationState(view,home)==='upgrade',
+                needsManager:view.devices.find(d=>d.id===view.device)?.role!=='manager'})
+            }
           }catch(e){
             if(valid())matches.set(other.id,{state:e.message==='PAIR_REQUIRED'?'unverified':e.message==='OLD_HOST'?'update':'offline'})
           }
@@ -487,6 +559,12 @@
         return
       }
       const mine=value.devices.find(d=>d.id===value.device)
+      if(!local&&mine?.role){
+        const legacy=mine.role==='personal'&&value.canManageServices===true
+        const role=mine.role==='manager'?'管理设备':mine.role==='limited'?'受限设备':legacy?'旧版授权 · 无管理权限':'普通设备'
+        muted(panel,'本机在当前设备树的权限 · '+role)
+        if(legacy)muted(panel,upgradeService(value)?'在下方「其他已连接电脑」中选择要整合的电脑，向原电脑请求升级。':managerHint(value.hosts.find(h=>h.id===value.host)?.name||'当前电脑'))
+      }
       if(value.canManageServices===false&&mine?.role){
         muted(panel,mine.role==='limited'?'这台设备只能访问当前电脑。':'可在设备页切换电脑。管理权限和服务请使用管理设备。')
         if(mine.role!=='limited')showCompanions(panel)
@@ -550,6 +628,8 @@
       const plans=groups.map((group,index)=>({group,label:'资格 '+(index+1)}))
       const free=plans.filter(({group:g})=>g.active&&g.seats.length<3&&!(billing.closed&&g.plan==='afdian-31'))
       const available=free.length>0
+      const owners=groups.length?[]:companions().map(other=>({other,item:matches.get(other.id)})).filter(entry=>entry.item?.relay)
+      if(owners.length)muted(offers,'其他电脑已有中转。共用已有名额时无需再次购买。')
       const bindings=plans.flatMap(plan=>plan.group.seats.map(seat=>({...plan,seat})))
       const hosts=value.hosts.map(host=>{
         const grant=billing.hosts.find(b=>b.id===host.id)
@@ -669,6 +749,31 @@
         modal('为「'+host.name+'」开启中转？','使用现有名额，共用到期日，无需付费。'+(localOnly?
           local?'请在该电脑刷新权益完成激活。':'会尝试通过局域网激活。若电脑离线，请稍后在该电脑刷新权益。':''),null,{choices,cancel:'取消'})
       }
+      function explain(host,grant,pending){
+        const refresh={label:'刷新权益',apply:()=>perform({action:'refresh'})}
+        const choices=[refresh]
+        let reason
+        if(pending)reason=pending.status==='submitted'?'申请正在审核，请勿重复付款。':'已有待提交的申请，请在「中转资格」里继续办理。'
+        else if(grant?.active)reason='这台主机已绑定资格，刷新权益后查看分配状态。'
+        else if(full)reason='可用名额已满。可以先关闭另一台主机的中转，或在「中转资格」中增购名额。'
+        else if(billing.error)reason=errors[billing.error]||'暂时无法核对资格，请刷新权益后再试。'
+        else if(hosts.some(row=>row.grant?.linkable))reason='本机有尚未绑定的资格。请先点「绑定本设备树」，再分配已有名额。'
+        else if(groups.some(g=>g.active))reason='当前资格暂时无法添加主机，请刷新权益后核对。'
+        else{
+          reason=!billing.known?'这棵设备树还没有核对中转资格。':groups.length?'当前资格已到期，请在「中转资格」中核对续费。':'这棵设备树还没有可用的中转资格。'
+          if(owners.length){
+            reason+='共用已有名额无需重复购买。'
+            for(const {other,item} of owners){
+              if(owners.length===1)reason+=existingRelay(other,item)
+              if(selectHost)choices.push({label:'切换到「'+other.name+'」',apply:()=>selectHost(other)})
+            }
+          }else if(!groups.length){
+            reason+=local?'其他电脑已有中转时，可用同一部管理手机核对两台电脑的设备树。':'如果另一台电脑已有中转，请切换到那台电脑，在「云中转」里核对能否整合，无需重复购买。'
+            if(billing.manual&&!billing.closed)reason+='首次使用可在「中转资格」中办理。'
+          }
+        }
+        modal('「'+host.name+'」暂时无法开启中转',reason,null,{choices})
+      }
       for(const {host,grant,member,pending,eligible} of hosts){
         const row=el(list,'div',null,'tree-host'),info=el(row,'div',null,'tree-host-info')
         el(info,'strong',host.name+(host.id===value.host?local?' · 本机':' · 当前连接':''))
@@ -676,7 +781,7 @@
         const on=!!member?.group.active
         const state=member?member.label+' · '+(!on?'已到期，保留绑定':member.seat.pending?host.cloud===false?'待本机刷新':'待上线':'已分配')
           :pending?pending.status==='submitted'?'待审核':'办理中':grant?.legacy?'已有独立资格':grant?.active?'已绑定，待同步'
-          :!billing.known?'待刷新':available?'未开启 · 可使用空位':full?'未开启 · 暂无空位':'未开启'
+          :!billing.known?'待刷新权益':available?'未开启 · 可使用空位':full?'未开启 · 暂无空位':'未开启 · 暂无可用资格'
         muted(info,state)
         addresses(info,host)
         if(!canManage)continue
@@ -684,13 +789,16 @@
           button(row,'绑定本设备树',()=>modal('绑定已有中转资格','保留原到期日，绑定后可在这棵设备树内分配名额。',()=>perform({action:'linkRelay',service:grant.linkable,id:host.id})))
         }else if(member&&!on){
           button(row,'释放名额',()=>release(host.name,member))
+        }else if(!on&&!grant?.legacy&&(!eligible||!available)){
+          const help=button(row,'查看原因',()=>explain(host,grant,pending))
+          help.setAttribute('aria-label','查看「'+host.name+'」无法开启中转的原因')
+          help.setAttribute('aria-haspopup','dialog')
         }else if(!grant?.legacy){
           const toggle=el(row,'button',null,'tree-switch')
           toggle.type='button'
           toggle.setAttribute('role','switch')
           toggle.setAttribute('aria-label',host.name+'的中转名额')
           toggle.setAttribute('aria-checked',String(on))
-          toggle.disabled=!on&&(!eligible||!available)
           toggle.onclick=()=>on?release(host.name,member):assign(host)
         }
       }
@@ -715,7 +823,11 @@
       }
     }
     async function perform(input,quiet=false){
-      if(!ready||inFlight||dead||!context?.valid())return
+      if(!ready||dead||!context?.valid())return
+      if(inFlight){
+        if(!quiet)modal('正在同步设备树','本次操作尚未提交，请在同步完成后重试。')
+        return
+      }
       const ctx=context,gen=generation,valid=()=>!dead&&gen===generation&&ctx.valid()
       const post=body=>{if(!valid())throw Error('HOST_CHANGED');return api(ctx.endpoint,body,ctx.headers,credentials||'same-origin')}
       inFlight=true;last=Date.now()

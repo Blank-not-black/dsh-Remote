@@ -84,6 +84,11 @@ test('the owner settings proxy only forwards reviewed rename fields and checks d
   await assert.rejects(service({...rename,confirm:true},{local:false}),{status:403})
   const result=await service({...rename,confirm:true,role:'manager',token:'private'},{local:true})
   assert.deepEqual(calls,[{action:'rename',name:'电脑',target:'host',id:'h',account:'home'}])
+  const upgrade={action:'ownerTree',operation:'decideRelayUpgrade',id:'pending',decision:'approve'}
+  await assert.rejects(service(upgrade,{local:true}),{code:'CONFIRM_REQUIRED'})
+  await assert.rejects(service({...upgrade,confirm:true},{local:false}),{status:403})
+  await service({...upgrade,confirm:true,device:'ignored',role:'ignored'},{local:true})
+  assert.deepEqual(calls.at(-1),{action:'decideRelayUpgrade',id:'pending',decision:'approve'})
   assert.equal(result.tree.name,'家中')
   assert.equal(result.tree.canRename,true)
   assert.equal(result.tree.hosts[0].autoName,false)

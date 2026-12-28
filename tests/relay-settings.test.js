@@ -66,15 +66,20 @@ test('host switches keep the roster separate from plans, cancel safely and use t
   screen.tick(true);await next()
   assert.equal(nodes(container).filter(n=>n.className==='tree-host').length,4)
   assert.ok(!nodes(nodes(container).find(n=>n.className==='tree-service')).some(n=>n.role==='switch'))
-  assert.deepEqual(switches().map(b=>b['aria-checked']),['true','true','true','false'])
-  assert.equal(switches()[3].disabled,true)
+  assert.deepEqual(switches().map(b=>b['aria-checked']),['true','true','true'])
+  const help=nodes(container).find(n=>n.textContent==='查看原因')
+  assert.match(help['aria-label'],/主机4/)
+  help.onclick()
+  assert.ok(nodes(dialog).some(n=>n.textContent.includes('可用名额已满')))
+  choose('关闭')
   switches()[0].onclick();choose('取消')
   assert.deepEqual(calls,[{action:'sync'}])
   assert.equal(switches()[0]['aria-checked'],'true')
   groups.push({...group,id:'b'.repeat(16),seats:[]})
   switches()[0].onclick();choose('释放名额');await next()
   assert.deepEqual(calls[1],{action:'removeRelayHost',service:group.id,seat:'1'.repeat(16)})
-  assert.equal(switches()[3].disabled,false)
+  assert.equal(switches()[3]['aria-checked'],'false')
+  assert.ok(!switches()[3].disabled)
   assert.ok(!nodes(container).some(n=>n.className==='tree-purchase'))
   const headings=()=>nodes(container).filter(n=>n.tag==='button'&&n.className==='tree-service-heading')
   const marked=()=>nodes(container).filter(n=>n.className==='tree-host'&&n['data-highlighted']==='true')
@@ -98,6 +103,74 @@ test('host switches keep the roster separate from plans, cancel safely and use t
   assert.deepEqual(calls[2],{action:'addRelayHost',service:groups[1].id,id:hosts[3].id})
   assert.deepEqual(switches().map(b=>b['aria-checked']),['false','true','true','true'])
   assert.equal(calls.length,3)
+  screen.destroy()
+})
+
+for(const upgrade of [true,false])test('phone explains separate trees and legacy access before offering a switch, without assigning or buying, upgrade='+upgrade,async t=>{
+  const {AccountTree}=require('../relay/account-tree.cjs')
+  const os=require('node:os')
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'relay-help-'))
+  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
+  const pc=new AccountTree({root:tmp,identity:()=>'1'.repeat(32),relay:{},
+    describe:()=>({name:'笔记本',urls:[],fingerprint:'1'.repeat(64)})})
+  pc.create('笔记本',null,false)
+  const key=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify'])
+  const request=result=>{
+    const req={result}
+    queueMicrotask(()=>req.onsuccess())
+    return req
+  }
+  const indexedDB={open:()=>request({transaction:()=>({objectStore:()=>({get:()=>request(key)})}),close(){}})}
+  const calls=[],selected=[],container=new Element('main')
+  const nodes=n=>[n,...n.children.flatMap(nodes)]
+  let dialog,otherView,home
+  const document={hidden:false,body:{append:d=>{dialog=d}},createElement(tag){
+    const node=new Element(tag)
+    if(tag==='dialog'){
+      node.showModal=()=>{}
+      node.close=()=>{node.onclose();dialog=null}
+    }
+    return node
+  }}
+  const other={name:'台式机',id:'2'.repeat(32),recover:async()=>null,
+    connect:async()=>({call:async req=>{calls.push(req.action);return otherView}})}
+  const window={crypto,indexedDB,DshDeviceHub:{companions:()=>[other]}}
+  const fetch=async(url,opts)=>{
+    const req=JSON.parse(opts.body)
+    if(req.action==='challenge')return response(pc.challenge())
+    const auth=pc.authenticate(req)
+    calls.push(auth.input.action)
+    return response(auth.reply(pc.view(auth.id)))
+  }
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../public/account-tree.js'),'utf8'),
+    {window,crypto,indexedDB,document,fetch,atob,btoa,TextEncoder,TextDecoder,URL,AbortController,setTimeout,clearTimeout})
+  const api=window.DshAccountTree
+  const legacy=await api.signed(async body=>(await fetch('',{body:JSON.stringify(body)})).json(),key,{action:'claim',code:pc.invite()})
+  pc.changeRole(legacy.device,'manager')
+  otherView={...legacy,legacyUpgrade:upgrade?1:undefined,account:'other',host:other.id,hosts:[{id:other.id,name:other.name,grant:'existing'}],
+    billing:{hosts:[{id:other.id,linkable:'existing'}],services:[]}}
+  const mount=()=>api.mount(container,{connection:()=>({valid:()=>true,url:p=>p}),
+    onImport:v=>{home=v},selectHost:h=>selected.push(h.id)})
+  const screen=mount()
+  screen.tick(true)
+  for(let i=0;i<100&&!home;i++)await delay(10)
+  assert.equal(home.device,legacy.device)
+  screen.tick(true);await next()
+  const allText=n=>nodes(n).map(el=>el.textContent).join(' ')
+  assert.match(allText(container),/当前设备树的权限 · 管理设备/)
+  assert.match(allText(container),/无需再次购买/)
+  assert.ok(!nodes(container).some(n=>n.role==='switch'))
+  nodes(container).find(n=>n.textContent==='查看原因').onclick()
+  if(upgrade){
+    assert.match(allText(dialog),/台式机.*另一棵设备树.*请求升级并整合.*确认一次/)
+    assert.doesNotMatch(allText(dialog),/绑定本设备树|设为管理设备/)
+  }else assert.match(allText(dialog),/台式机.*另一棵设备树.*管理设备.*绑定本设备树.*整合/)
+  assert.ok(allText(dialog).includes(home.device.slice(-6).toUpperCase()))
+  assert.deepEqual(selected,[])
+  nodes(dialog).find(n=>n.textContent==='切换到「台式机」').onclick()
+  assert.deepEqual(selected,[other.id])
+  assert.deepEqual(calls,['claim','sync','sync'])
+  assert.equal(pc.manager(legacy.device),true)
   screen.destroy()
 })
 

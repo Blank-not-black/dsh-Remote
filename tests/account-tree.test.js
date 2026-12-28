@@ -774,6 +774,111 @@ test('automatic consolidation refuses changed authority, pending orders, a diffe
   assert.equal(b.tree.account,source)
   assert.equal(a.tree.hosts.length,1)
 })
+test('legacy upgrade is scoped, revocable and local-only, without promoting an explicit role',async t=>{
+  let now=Date.now()
+  const a=mock(dir(t),'1',()=>now),b=mock(dir(t),'2',()=>now),key=await controller()
+  for(const owner of [a,b])owner.create('',null,false)
+  const device=(await signed(call(a),key,{action:'claim',code:a.invite()})).device
+  const service='a'.repeat(16)
+  a.relay.config={grantId:service,expiresAt:now+500000}
+  function request(){
+    b.exportKit()
+    return {action:'requestRelayUpgrade',request:b.prepare('',true),service,host:b.identity(),source:b.tree.account,
+      fingerprint:b.describe().fingerprint,account:a.tree.account,primary:a.identity()}
+  }
+  const propose=()=>signed(call(a),key,request())
+  const decide=(id,decision='approve')=>a.action({action:'decideRelayUpgrade',id,decision})
+  const p=await propose()
+  assert.equal(a.view().upgrade.device,device)
+  assert.equal(a.view(device).upgrade,undefined)
+  assert.equal(p.response,undefined)
+  await assert.rejects(signed(call(a),key,{action:'decideRelayUpgrade',id:p.id,decision:'approve'}),/OWNER_REQUIRED/)
+  await assert.rejects(a.action({action:'relayUpgradeResult',id:p.id},'other'),/OWNER_REQUIRED/)
+  await decide(p.id,'deny')
+  assert.equal((await a.action({action:'relayUpgradeResult',id:p.id},device)).status,'denied')
+  await assert.rejects(decide(p.id),/EXPIRED/)
+  const expired=await propose()
+  now+=121000
+  await assert.rejects(decide(expired.id),/EXPIRED/)
+  const replaced=await propose()
+  a.changeRole(device,'personal')
+  await assert.rejects(decide(replaced.id),/REVIEW_REQUIRED/)
+  await assert.rejects(propose(),/OWNER_REQUIRED/)
+  a.changeRole(device,'limited')
+  await assert.rejects(propose(),/OWNER_REQUIRED/)
+  assert.equal(a.manager(device),false)
+})
+test('one desktop approval upgrades one legacy controller, moves the peer and activates a second seat without checkout',{timeout:45000},async t=>{
+  const root=dir(t),ar=dir(t),br=dir(t),file=path.join(root,'registry.json'),n=await port()
+  const origin='https://localhost:'+n
+  const registry=Registry.init(file,{origin,baseDomain:'users.test',tunnelHost:'127.0.0.1'})
+  const broker=createBroker({file,frontTls:true,cert:fs.readFileSync(certFile),key:fs.readFileSync(path.join(__dirname,'fixtures/relay-test-key.pem')),
+    sponsor:{adminToken:'local-upgrade-test-'.repeat(2),maxUsers:8,serviceOrders:true}})
+  let a,b
+  try{
+    broker.front.listen(n,'127.0.0.1');await once(broker.front,'listening')
+    broker.tunnel.listen(0,'127.0.0.1');await once(broker.tunnel,'listening')
+    registry.change(s=>{s.tunnelPort=broker.tunnel.address().port})
+    a=await gateway(ar,origin);b=await gateway(br,origin)
+    const expiresAt=Date.now()+86400000
+    const {code,grant}=registry.issue({domain:'first.users.test',expiresAt})
+    await a.api({action:'enroll',key:code},token,true,'/relay')
+    await a.api({action:'create',name:'Desktop',cloud:false})
+    const key=await controller(),primary=input=>signed(i=>a.api(i,token,false),key,input)
+    const legacy=await primary({action:'claim',code:(await a.api({action:'invite'})).code})
+    const extra=await signed(i=>a.api(i,token,false),await controller(),{action:'claim',code:(await a.api({action:'invite'})).code})
+    await a.api({action:'setRole',id:extra.device,role:'personal'})
+    const qr=await b.api({action:'beginPair'})
+    const scan=()=>signed(async input=>{
+      const r=await fetch(b.base+'/device-tree/pair',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({pairId:qr.id,...input})})
+      return r.json()
+    },key,{action:'pair',ticket:qr.ticket,name:'test phone'},qr)
+    await b.api({...await scan(),action:'decidePair'})
+    let bearer=(await scan()).token
+    const old=bearer
+    const peer={call:input=>signed(i=>b.api(i,bearer,false),key,input),restore:view=>{bearer=view.hosts.find(h=>h.id!==view.host).token}}
+    const target=await peer.call({action:'sync'}),home=await primary({action:'sync'})
+    const {consolidationState,consolidatePeer,activatePeer}=global.DshAccountTree
+    assert.equal(consolidationState(home,target),'upgrade')
+    const original=path.join(br,'.dsh-remote/relay-pilot/integrated/owner-tree.v1'),before=fs.readFileSync(original)
+    let confirmations=0
+    const joined=await consolidatePeer(home,target.host,target.account,primary,peer,{service:grant.id,wait:async()=>{
+      const {upgrade}=await a.api({action:'sync'})
+      assert.equal(upgrade.device,legacy.device)
+      assert.equal(upgrade.target,target.host)
+      assert.equal(++confirmations,1)
+      const decision={action:'decideRelayUpgrade',decision:'approve',id:upgrade.id}
+      await assert.rejects(primary(decision),/OWNER_REQUIRED/)
+      await a.api(decision)
+      await assert.rejects(a.api(decision),/EXPIRED/)
+    }})
+    assert.equal(confirmations,1)
+    assert.deepEqual(fs.readFileSync(original+'.before-'+target.account),before)
+    assert.equal(joined.devices.find(d=>d.id===legacy.device).role,'manager')
+    assert.equal(joined.devices.find(d=>d.id===extra.device).role,'personal')
+    assert.equal(joined.hosts.length,2)
+    assert.notEqual(bearer,old)
+    const allocated=await primary({action:'addRelayHost',id:target.host,service:grant.id})
+    const done=await activatePeer(allocated,target.host,grant.id,primary,peer)
+    assert.equal(done.billing.services.length,1)
+    assert.equal(done.billing.services[0].seats.length,2)
+    assert.equal(done.billing.services[0].expiresAt,expiresAt)
+    assert.ok(done.billing.services[0].seats.every(s=>!s.pending))
+    assert.equal(done.upgradedHost,target.host)
+    const lan='http://192.168.1.6:8788',cloud='https://second.users.test'
+    done.hosts.find(h=>h.id===target.host).urls=[lan,cloud]
+    const route={url:lan,token:old,group:'笔记本',pairing:{id:target.host}}
+    const state={servers:[route,{...route,url:'http://192.168.1.7:8788'},{...route,token:'unrelated'}],groups:['笔记本'],autoSelect:{},groupActive:{}}
+    mergeRoutes(state,done,()=>1)
+    assert.equal(route.token,bearer)
+    assert.equal(state.servers[1].token,old)
+    assert.equal(state.servers[2].token,'unrelated')
+    assert.equal(state.servers.find(s=>s.url===cloud).group,'笔记本')
+    assert.equal(mergeRoutes(state,done,()=>2),false)
+    assert.equal(registry.read().grants.length,1)
+    assert.equal((await b.api({action:'sync'})).account,home.account)
+  }finally{await a?.stop();await b?.stop();await broker.close()}
+})
 test('lost consolidation receipt recovers by sealed exchange without repeating the move or allocating a seat',async t=>{
   const a=mock(dir(t),'1'),b=mock(dir(t),'2'),key=await controller()
   const invoke=(pc,input)=>signed(call(pc),key,input)

@@ -983,7 +983,7 @@ window.__ModuleLoader__.load({
               btn('生成请求', () => treeRequest('prepare', { name })),
               treeInput('response', '在这里粘贴加入回执'),
               btn('完成加入', () => treeRequest('accept', { response: form.response.trim() }, '本机已加入。'), 'primary', null, !form.response?.trim()))))
-        return div('stack', div('note stack',
+        return div('stack', upgradeReview(tree), div('note stack',
           div('line', div('fill', h('b', null, (tree.name || '我的设备') + (tree.cloud ? ' · 云同步已开启' : ' · 仅本地同步') + ' · ' + tree.account.slice(-8)), sub(tree.hosts.length + ' 台电脑 · ' + tree.devices.length + ' 台控制设备')),
             btn('同步设备', () => treeRequest('sync'), 'quiet', 'refresh')),
           rename('tree', { id: tree.account, name: tree.name }),
@@ -1017,6 +1017,17 @@ window.__ModuleLoader__.load({
                   () => treeRequest('setRole', { id: d.id, role: r }, '已更新权限。'))))),
               verify('remove-' + d.id, '撤销', '本机立即拒绝访问，其他主机同步后生效。', () => treeRequest('revoke', { id: d.id }, '已撤销授权。'), false, 'danger')))),
           allocation(tree))
+      }
+      function upgradeReview(tree) {
+        const request = tree?.upgrade
+        if (!request || request.until <= Date.now()) return null
+        const decide = decision => treeRequest('decideRelayUpgrade', { id: request.id, decision },
+          decision === 'approve' ? '已授权。请保持手机和两台电脑在线，等待整合与激活完成。' : '已拒绝本次升级。')
+        return div('note stack', h('b', null, '核对旧版设备与中转'),
+          sub('管理设备 · ' + request.phone + ' · ' + request.device.slice(-6).toUpperCase()),
+          sub('加入的电脑 · ' + request.computer + ' · ' + request.target.slice(-6).toUpperCase()),
+          sub('仅在你已用这部手机发起请求并核对两个尾号后确认。将授予手机管理权限，保留本机设备树，绑定原资格，备份并替换对方的独立树。两台电脑都能管理整棵树，现有成员按原权限访问。使用 1 个空位，到期日不变，不扣费。'),
+          div('line', btn('拒绝', () => decide('deny')), btn('确认升级并开启中转', () => decide('approve'), 'primary')))
       }
       function usageText(n) {
         return n == null ? '—' : n >= 1e9 ? (n / 1e9).toFixed(2) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : n >= 1000 ? (n / 1000).toFixed(1) + ' KB' : n + ' B'
@@ -1818,7 +1829,7 @@ window.__ModuleLoader__.load({
               btn('绑定此电脑', () => mutate('relayKey', { key: form.key }, () => change({ form: { ...form, key: '' }, info: '已绑定，请在手机上确认公网连接。' })), '', null, !form.key?.trim()))))
         const pending = a?.status === 'draft' || a?.status === 'submitted'
         return div('stack',
-          data.local && state.tree?.configured && div('stack', privateValue(), allocation(state.tree)),
+          data.local && state.tree?.configured && div('stack', upgradeReview(state.tree), privateValue(), allocation(state.tree)),
           data.local && div('box', row('key', '我的设备', '授权与办理', () => go('owner', { parent: 'relay' }),
             '管理设备权限与多台电脑的服务')),
           !pending && host,

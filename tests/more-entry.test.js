@@ -78,6 +78,9 @@ test('local DSH settings expose authorization before any relay purchase and neve
   assert.match(text(pane()), /找不到手机里已连接的其他电脑.*其他已连接电脑/s)
   view.tree.roster = { soleComputer: false }
   view.tree.canRename = true
+  view.tree.upgrade = { id: 'proposal', phone: '旧手机', computer: '笔记本', device: '00abcdef', target: '1234abcdef', until: Date.now()+60000 }
+  assert.match(text(pane()), /核对旧版设备与中转.*旧手机.*ABCDEF.*笔记本.*不扣费.*确认升级并开启中转/s)
+  delete view.tree.upgrade
   view.tree.name = '我的工作树'
   view.tree.devices.push({ id: 'first', role: 'manager', name: '我的手机' })
   assert.match(text(pane()), /我的工作树.*修改设备树名称.*建议不超过 4 个字.*控制设备名称/)

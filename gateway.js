@@ -2258,6 +2258,7 @@ class AccountTree {
   }
   resetSessions(){
     this.sessions.clear()
+    this.upgrade=null
     this.code=this.pending=this.pairing=this.exported=null
     this.billing.manual=null;this.billing.value=null;this.billing.services=null;this.billing.error='';this.billing.next=0
     this.onRevoke(true)
@@ -2277,11 +2278,15 @@ class AccountTree {
     this.pending={pair,nonce,until,host,source,unify}
     return 'dtr1.'+Buffer.from(JSON.stringify({nonce,until,host,...(moving?{moving:true}:{}),pub:pair.getPublicKey('base64url')})).toString('base64url')
   }
-  approve(text,defer=false){
+  readRequest(text){
     check(this.data&&typeof text==='string'&&/^dtr1\.[\w-]{60,8192}$/.test(text))
     const {nonce,until,host,pub,moving}=JSON.parse(un64(text.slice(5)))
     check(typeof nonce==='string'&&/^[\w-]{32}$/.test(nonce)&&Number.isSafeInteger(until)&&until>this.now()&&until<=this.now()+660000,'EXPIRED')
     check(host?.id!==this.identity()&&host.seq===1&&!host.removed&&!this.tree.hosts.some(h=>h.id===host.id),'ALREADY_LINKED')
+    return {nonce,until,host,pub,moving}
+  }
+  approve(text,defer=false){
+    const {nonce,host,pub,moving}=this.readRequest(text)
     const pair=freshPair(),key=sessionKey(pair,pub,nonce,'tree-invite-v1')
     const {seed,wallet,cloud,tree}=this.data
     const next=mergeTree(tree,{...tree,hosts:[host],devices:[]})
@@ -2327,6 +2332,78 @@ class AccountTree {
       this.tree.hosts.length===1&&this.tree.hosts[0].id===this.identity()&&!this.tree.hosts[0].grant&&
       this.tree.devices.length===1&&!this.relay.config&&!this.relay.busy&&!this.relay.error&&
       !this.billing.value?.orders?.length&&!this.billing.services?.length&&!this.billing.manual?.orders.length)
+  }
+  // A legacy signature can propose a move, never approve its own elevation.
+  // Keep the exact encrypted handoff in memory only, scoped to one request.
+  requestUpgrade(input,device){
+    const {account,primary,source,request,service}=input
+    const row=this.active(device)
+    check(row&&!row.role,'OWNER_REQUIRED')
+    check(account===this.tree.account&&primary===this.identity()&&idOK(source)&&account!==source,'ACCOUNT_MISMATCH')
+    const {host,moving,until,nonce,pub}=this.readRequest(request)
+    check(moving===true&&host.id===input.host&&host.cloud===false&&!host.grant&&host.fingerprint===input.fingerprint,'REVIEW_REQUIRED')
+    sessionKey(freshPair(),pub,nonce,'tree-invite-v1')
+    mergeTree(this.tree,{...this.tree,hosts:[host],devices:[]})
+    const grant=this.relay.config
+    check(grant&&!grant.detached&&grant.grantId===service&&grant.expiresAt>this.now()&&!this.data.purchase,'REVIEW_REQUIRED')
+    const prev=this.upgrade
+    if(prev?.until>this.now()&&['waiting','processing'].includes(prev.status)){
+      check(prev.device===device&&prev.request===request&&prev.source===source&&prev.service===service,'BUSY')
+      return this.upgradeResult(prev.id,device)
+    }
+    const id=random(16)
+    this.upgrade={id,device,account,primary,source,service,request,host,seq:row.seq,
+      status:'waiting',until:Math.min(until,this.now()+120000),roster:digest(JSON.stringify(this.tree.devices))}
+    return this.upgradeResult(id,device)
+  }
+  upgradeResult(id,device){
+    const p=this.upgrade
+    check(p&&p.id===id&&p.until>this.now()&&p.account===this.tree?.account,'EXPIRED')
+    check(p.device===device&&this.active(device),'OWNER_REQUIRED')
+    if(p.status==='approved')check(this.manager(device)&&this.active(device).seq===p.seq+1,'OWNER_REQUIRED')
+    return {id,host:p.primary,account:p.account,device,target:p.host.id,service:p.service,until:p.until,status:p.status,
+      ...(p.status==='approved'?{response:p.response}:{})}
+  }
+  async decideUpgrade({id,decision}){
+    const p=this.upgrade
+    check(p&&p.id===id&&p.status==='waiting'&&p.until>this.now(),'EXPIRED')
+    if(decision==='deny'){p.status='denied';return}
+    check(decision==='approve','REVIEW_REQUIRED')
+    const valid=()=>{
+      const row=this.active(p.device),grant=this.relay.config
+      check(p===this.upgrade&&this.now()<p.until&&p.account===this.tree.account&&p.primary===this.identity()&&
+        row&&!row.role&&row.seq===p.seq&&p.roster===digest(JSON.stringify(this.tree.devices))&&
+        !this.data.purchase&&grant?.grantId===p.service&&!grant.detached&&grant.expiresAt>this.now(),'REVIEW_REQUIRED')
+      this.readRequest(p.request)
+      mergeTree(this.tree,{...this.tree,hosts:[p.host],devices:[]})
+    }
+    p.status='processing'
+    try{
+      await this.billing.run(async()=>{
+        valid()
+        await this.billing.list()
+        valid()
+        const billing=this.billing
+        check(billing.manual&&!billing.manual.orders.length,'REVIEW_REQUIRED')
+        if(!billing.services.some(s=>s.id===p.service)){
+          const hash=digest('relay-service-v1\0'+billing.proof())
+          const signature=this.relay.treeSignature(p.service,hash)
+          await billing.access('link',{id:p.service,signature})
+          await billing.list()
+          valid()
+        }
+        const service=billing.services.find(s=>s.id===p.service)
+        check(service?.active&&service.seats.some(s=>s.fingerprint===this.describe().fingerprint)&&
+          !(billing.manual?.closed&&service.plan==='afdian-31'),'REVIEW_REQUIRED')
+        check(service.seats.length<3,'TREE_HOST_LIMIT')
+        check(!billing.services.some(g=>g.seats.some(s=>s.fingerprint===p.host.fingerprint)),'HOST_ALREADY_CONFIGURED')
+        await billing.enrollSeat()
+        valid()
+        this.changeRole(p.device,'manager',false,p.host)
+        p.response=this.approve(p.request,true)
+        p.status='approved'
+      })
+    }catch(e){p.status='failed';throw e}
   }
   async consolidate(input,device){
     const {account,primary,source,host,action}=input
@@ -2384,7 +2461,7 @@ class AccountTree {
   }
   // A legacy grant keeps its original service access. It never becomes a manager.
   manager(id){return this.active(id)?.role==='manager'}
-  changeRole(id,role,automatic=false){
+  changeRole(id,role,automatic=false,upgradeHost){
     check(roles.includes(role)&&this.tree?.devices.some(d=>!d.removed&&d.id===id),'INVALID_ROLE')
     this.edit(d=>{
       const row=d.tree.devices.find(x=>x.id===id)
@@ -2394,6 +2471,8 @@ class AccountTree {
       if(role==='limited')row.scope=this.identity()
       else delete row.scope
       row.seq++
+      if(upgradeHost)d.upgradeReceipt={device:id,host:upgradeHost.id,fingerprint:upgradeHost.fingerprint}
+      else if(d.upgradeReceipt?.device===id)delete d.upgradeReceipt
     })
     this.onRevoke()
   }
@@ -2555,7 +2634,15 @@ class AccountTree {
     const limited=this.active(device)?.role==='limited'
     const p=this.pairing
     const pending=this.manager(device)&&p?.until>this.now()&&p.status==='waiting'?this.pairStatus(p.id):undefined
+    const u=this.upgrade
+    const receipt=this.data.upgradeReceipt
+    const upgraded=receipt&&device===receipt.device&&this.manager(device)&&
+      hosts.some(h=>!h.removed&&h.id===receipt.host&&h.fingerprint===receipt.fingerprint)
+    const upgrade=!device&&u?.until>this.now()&&u.account===account&&u.status==='waiting'&&this.active(u.device)&&!this.active(u.device).role?
+      {id:u.id,device:u.device,phone:this.active(u.device).name,computer:u.host.name,target:u.host.id,until:u.until}:undefined
     return {configured:true,account,host:this.identity(),device,cloud:this.data.cloud,pending,
+      ...(upgrade?{upgrade}:{}),...(device&&!this.active(device).role?{legacyUpgrade:1}:{}),
+      ...(upgraded?{upgradedHost:receipt.host}:{}),
       ...(device?{consolidation:1,canConsolidate:this.canConsolidate(device)}:{}),
       name:limited?undefined:this.tree.name,canRename:!device||this.manager(device),
       ...(!device||this.manager(device)?{roster:this.roster()}:{}),
@@ -2566,6 +2653,8 @@ class AccountTree {
   }
   async action(input,device){
     const {action}=input
+    if(action==='requestRelayUpgrade')return this.requestUpgrade(input,device||input.device)
+    if(action==='relayUpgradeResult')return this.upgradeResult(input.id,device||input.device)
     if(action==='prepareConsolidation'||action==='completeConsolidation'){
       check(device&&this.manager(device),'OWNER_REQUIRED')
       return this.consolidate(input,device)
@@ -2599,6 +2688,7 @@ class AccountTree {
     if(action==='setRole')this.changeRole(input.id,input.role)
     if(action==='rename')this.rename(input)
     if(!device){
+      if(action==='decideRelayUpgrade')await this.decideUpgrade(input)
       if(action==='beginPair')return this.beginPair()
       if(action==='pairStatus')return this.pairStatus(input.id)
       if(action==='create')this.create(input.name,input.wallet,input.cloud)
@@ -11892,6 +11982,9 @@ async function serveAccountTree(req,res,url,exchange=false){
     if(input.action==='signed'){
       const proof=accountTree.authenticate(input)
       if(req.dshRemoteAuth?.type==='tree'&&req.dshRemoteAuth.id!==proof.id)return reply(403,{error:'OWNER_REQUIRED'})
+      if(['requestRelayUpgrade','relayUpgradeResult'].includes(proof.input.action)&&
+        (!localRelayPairing(req)||req.headers.via||req.headers['x-forwarded-proto']))
+        return reply(403,{error:'LOCAL_PAIRING_REQUIRED'})
       const consolidating=['prepareConsolidation','completeConsolidation'].includes(proof.input.action)
       if(consolidating&&(req.dshRemoteAuth?.type!=='tree'||!localRelayPairing(req)||req.headers.via||req.headers['x-forwarded-proto']))
         return reply(403,{error:'LOCAL_PAIRING_REQUIRED'})
