@@ -292,6 +292,7 @@
         const header = node('header', null, 'file-inbox-head'), heading = node('h2', label('文件收件箱', 'File inbox'))
         heading.tabIndex = -1; heading.dataset.inboxFocus = 'files:heading'
         const count = rows.filter(actionable).length
+        for (const trigger of entries) trigger.dataset.incoming = count ? String(count) : ''
         header.append(heading, node('span', String(count), 'file-inbox-count'), button(label('刷新', 'Refresh'), tick, 'files:refresh'))
         files.append(header)
         files.append(node('p', label('DSH 发来的文件，确认后才会接收。', 'Files sent by DSH are downloaded only after you accept.'), 'file-inbox-intro'))
@@ -335,7 +336,14 @@
       } catch (error) { if (start === generation && readRevision === revision) { note = error.message; noteId = ''; render() } }
       finally { if (start === generation) polling = false }
     }
-    async function open() { config.openFiles?.(); render(); files?.querySelector('h2')?.focus(); await tick() }
+    async function open() {
+      if (!files || !root.DshWorkflow?.detail?.(label('文件收件箱','File inbox'), files)) {
+        config.openFiles?.()
+        files?.querySelector('h2')?.focus()
+      }
+      render()
+      await tick()
+    }
     const entries = [...doc.querySelectorAll('[data-file-inbox-open]')]
     for (const el of entries) el.addEventListener('click', open)
     const timer = root.setInterval(tick, 10000)

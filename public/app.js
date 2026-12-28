@@ -1362,6 +1362,7 @@ function closeGroupMenu() {
 
 let groupDrawerReturnFocus = null
 let groupDrawerRoute = null
+let drawerSettingsReturn = null
 
 function groupDrawerOpen() {
   return $('group-drawer')?.classList.contains('hidden') === false
@@ -1412,6 +1413,7 @@ function renderGroupDrawer() {
   const hosts = personalComputers()
   const name = hosts.find(h => h.active)?.name || t(state.token ? 'groups.drawerLegacy' : 'groups.drawerNoComputer')
   if (brandGroup) brandGroup.textContent = name
+  if ($('new-session-host')) $('new-session-host').textContent = name
   if (trigger) trigger.setAttribute('aria-label', t('groups.drawerOpenFor', { group: name }))
   if (!list || $('group-drawer-groups-panel').hidden || !groupDrawerOpen()) return
   void updateGroupDrawerRoute()
@@ -1570,6 +1572,24 @@ function renderGroupDrawerFiles() {
       const isDir = entry.type === 'dir'
       return groupDrawerPreviewRow(entry.name, isDir ? t('fs.dir') : fmtSize(entry.size), fsIconSvg(isDir))
     }).join('')
+    if (!document.body.classList.contains('phone-portrait')) return
+    const connection = captureConnection()
+    for (const [index, item] of Array.from(list.children).entries()) {
+      const entry = data.entries[index]
+      if (entry.type !== 'file' || !data.path || !fsCanPreview(entry.name, entry.size)) continue
+      const preview = document.createElement('button')
+      preview.type = 'button'
+      preview.className = item.className
+      preview.append(...item.childNodes)
+      preview.addEventListener('click', () => {
+        if (!connection.valid()) return
+        const trigger = groupDrawerReturnFocus
+        closeGroupDrawer({ restoreFocus:false })
+        void openFsPreview(fsJoin(data.path,entry.name),entry.name)
+        state.fs.previewReturn = { trigger, valid:connection.valid, generation:fsPreviewGeneration }
+      })
+      item.replaceWith(preview)
+    }
   })
 }
 
@@ -1663,7 +1683,8 @@ function setGroupDrawerPanel(name, moveFocus = true) {
 }
 
 function backGroupDrawer() {
-  if ($('group-drawer').dataset.panel) setGroupDrawerPanel('')
+  if ($('group-drawer').dataset.fullSearch) closeGroupDrawer()
+  else if ($('group-drawer').dataset.panel) setGroupDrawerPanel('')
   else closeGroupDrawer()
 }
 
@@ -1682,6 +1703,7 @@ function openGroupDrawer(source, panel) {
   applyGroupDrawerShortcuts(hidden)
   // Never override an explicit destination or re-enable a hidden shortcut.
   const recent = document.body.classList.contains('phone-portrait') && !hidden.has('recent')
+  if (source && source === $('btn-search-sessions')) drawer.dataset.fullSearch = 'true'
   setGroupDrawerPanel(panel ?? (recent ? 'recent' : ''), false)
   drawer.querySelector('.group-drawer-icons').scrollTop = 0
   requestAnimationFrame(() => {
@@ -1697,6 +1719,7 @@ function closeGroupDrawer({ restoreFocus = true } = {}) {
   const trigger = $('group-drawer-trigger')
   if (!drawer || !backdrop || drawer.classList.contains('hidden')) return
   setGroupDrawerPanel('', false)
+  delete drawer.dataset.fullSearch
   drawer.classList.add('hidden')
   backdrop.classList.add('hidden')
   document.body.classList.remove('group-drawer-open')
@@ -3492,14 +3515,16 @@ function bindNativeBack() {
       const dialog = document.querySelector('dialog[open]')
       if (dialog) { dialog.close(); return }
       const openModal = [...document.querySelectorAll('.modal')].find(m => !m.classList.contains('hidden'))
+      if (openModal?.id === 'modal-file-preview') { closeFsPreview(); return }
       if (openModal) { if (openModal.id === 'modal-notes') closeNotesModal(); else if (openModal.id === 'modal-archive') closeArchiveConfirm(); else if (openModal.id === 'modal-rename') closeRenameSession(); else if (openModal.id === 'modal-app-version-warning') closeAppVersionWarning(false); else if (openModal.id === 'modal-scan-live') closeLiveScan(''); else if (openModal.id === 'modal-announcement') { if (state.announcementItems.some(item => item.force)) return; closeAnnouncement(false); return } else openModal.classList.add('hidden'); return }   // 先关弹窗
       if (globalThis.DshTablet?.back?.()) return
       if (!$('view-settings').classList.contains('hidden')) {
-        if ($('settings-home').classList.contains('hidden')) showSettingsHome()
+        if ($('settings-home').classList.contains('hidden')) backSettingsPage()
         else showView('view-home')
         return
       }
       if (!$('view-plugins').classList.contains('hidden')) { if (!window.DshExtensions?.back?.()) showView('view-settings'); return }
+      if ($('view-schedule')?.classList.contains('hidden') === false) { backSchedulePage(); return }
       if (document.body.classList.contains('in-session')) { void closeSession(); return } // 会话页 → 回主页
       if (!$('view-files').classList.contains('hidden')) {           // 文件页 → 上级目录 → 主页
         if (state.fs.path && state.fs.initial && state.fs.path !== state.fs.initial) { fsUp(); return }
@@ -5108,6 +5133,7 @@ function initSessionManagementUi() {
   manageButton.textContent = t('workspace.manage')
   $('session-workspace-files')?.after(manageButton)
   manageButton.addEventListener('click', openWorkspaceAdmin)
+  $('btn-archived-list')?.addEventListener('click', openArchivedList)
   const dialog = $('session-actions')
   if (dialog) {
     const box = document.createElement('div')
@@ -5160,6 +5186,41 @@ function refreshSessionAdminActions() {
   const session = state.byId.get(state.current)
   if (!box || !sessionManager || !session) return
   box.innerHTML = window.DshSessionManagement.renderSessionAdminActions(session, sessionManager.getState())
+  const pin = box.querySelector?.('[data-dr-session-admin-action$="pin-session"]')
+  if (pin) pin.insertAdjacentHTML('afterbegin','<svg class="portrait-only" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="m14 3 7 7-3 1-4 5-1 5L3 11l5-1 5-4zM8 16l-5 5"/></svg>')
+}
+
+function openArchivedList() {
+  $('session-workspace-actions').open = false
+  const list = document.createElement('div')
+  list.className = 'phone-archive-list'
+  const dialog = window.DshWorkflow.detail($('btn-archived-list').textContent, list)
+  const connection = captureConnection()
+  function draw() {
+    list.replaceChildren()
+    const ids = new Set(state.wbArchived)
+    for (const session of topLevelSessions().filter(s => ids.has(s.sessionId))) {
+      const row = document.createElement('div')
+      const title = document.createElement('bdi')
+      title.textContent = titleOf(session)
+      const restore = document.createElement('button')
+      restore.className = 'mini-btn'
+      restore.textContent = t('session.unarchive')
+      restore.addEventListener('click', async () => {
+        if (!connection.valid()) { dialog.close(); return }
+        restore.disabled = true
+        try { await unarchiveSessionFromList(session.sessionId) }
+        finally {
+          if (!connection.valid()) dialog.close()
+          else if (dialog.open) draw()
+        }
+      })
+      row.append(title, restore)
+      list.append(row)
+    }
+    if (!list.children.length) list.textContent = I18N.lang === 'en' ? 'No archived conversations' : '暂无已归档会话'
+  }
+  draw()
 }
 
 async function unarchiveSessionFromList(sessionId) {
@@ -6214,6 +6275,7 @@ function clearFsServerView() {
   state.fs.loaded = false
   state.fs.loading = false
   state.fs.preview = null
+  state.fs.previewReturn = null
   state.fs.roots = []
   state.fs.rootIndex = 0
   state.fs.workspaceId = ''
@@ -6628,12 +6690,16 @@ function showFsPreviewMode(mode) {
   $('file-preview-rendered-tab').setAttribute('aria-pressed', String(rendered))
 }
 function closeFsPreview() {
+  const origin = state.fs.previewReturn
+  state.fs.previewReturn = null
   fsPreviewGeneration++
   state.fs.preview = null
   $('modal-file-preview').classList.add('hidden')
+  if (origin && origin.generation === fsPreviewGeneration - 1 && origin.valid()) openGroupDrawer(origin.trigger, 'files')
 }
 
 function showFsProgress(pct, loaded, total) {
+  if ($('fs-progress-name')) $('fs-progress-name').textContent = state.fs.upload?.name || ''
   $('fs-progress').classList.remove('hidden')
   $('fs-progress-bar').style.width = Math.max(2, Math.min(100, pct)) + '%'
   $('fs-progress-text').textContent = `${pct}% · ${fmtSize(loaded)} / ${fmtSize(total)}`
@@ -9120,6 +9186,7 @@ async function openModelConfigDocument() {
 }
 /* ---------------- 视图切换 ---------------- */
 function showView(id, pluginRoute = 'manage') {
+  drawerSettingsReturn = null
   state.composerFiles?.refresh()
   if (groupDrawerOpen()) closeGroupDrawer({ restoreFocus: false })
   window.DshSlashSuggestions?.close()
@@ -9160,6 +9227,33 @@ function showView(id, pluginRoute = 'manage') {
 }
 
 const SETTINGS_GROUPS = ['general', 'model', 'tests', 'servers', 'cloud-relay', 'notify', 'theme', 'about']
+function rememberDrawerSettings() {
+  if (!document.body.classList.contains('phone-portrait') || $('group-drawer').dataset.panel !== 'settings') return null
+  const view = document.querySelector('#main > .view:not(.hidden)')?.id
+  if (!['view-home','view-session','view-settings','view-files','view-devices'].includes(view)) return null
+  return { view, trigger:groupDrawerReturnFocus, valid:captureConnection().valid,
+    session:state.current, scroll:window.scrollY, history:$('history').scrollTop }
+}
+
+function backSchedulePage() {
+  if (drawerSettingsReturn) backSettingsPage()
+  else showView('view-settings')
+}
+
+function backSettingsPage() {
+  const origin = drawerSettingsReturn
+  drawerSettingsReturn = null
+  if (!origin || !origin.valid() || (origin.view === 'view-session' && state.current !== origin.session)) {
+    if (origin && !$('view-schedule').classList.contains('hidden')) showView('view-settings')
+    else showSettingsHome()
+    return
+  }
+  showView(origin.view)
+  window.scrollTo(0, origin.scroll)
+  if (origin.view === 'view-session') $('history').scrollTop = origin.history
+  openGroupDrawer(origin.trigger, 'settings')
+}
+
 function showSettingsHome() {
   const home = $('settings-home')
   if (!home) return
@@ -10168,6 +10262,7 @@ function bindUi() {
   document.querySelectorAll('.nav-btn').forEach(b =>
     b.addEventListener('click', () => showView(b.dataset.view)))
   $('btn-host-schedule')?.addEventListener('click', () => showView('view-schedule'))
+  $('phone-schedule-head')?.querySelector('button').addEventListener('click', backSchedulePage)
   $('overview-primary-action').addEventListener('click', () => {
     const button = $('overview-primary-action')
     const action = button.dataset.overviewAction
@@ -10492,7 +10587,7 @@ function bindUi() {
   $('view-settings').addEventListener('click', (e) => {
     const group = e.target.closest('[data-settings-group]')
     if (group) { showSettingsPage(group.dataset.settingsGroup); return }
-    if (e.target.closest('[data-settings-back]')) { showSettingsHome(); return }
+    if (e.target.closest('[data-settings-back]')) { backSettingsPage(); return }
   })
   $('btn-model-settings-refresh')?.addEventListener('click', () => loadModelSettings(true))
   $('btn-model-settings-open')?.addEventListener('click', openModelConfigDocument)
@@ -10552,7 +10647,7 @@ function bindUi() {
   })
   $('group-drawer-close').addEventListener('click', () => closeGroupDrawer())
   $('group-drawer-backdrop').addEventListener('click', () => closeGroupDrawer())
-  $('group-drawer-collapse').addEventListener('click', () => setGroupDrawerPanel(''))
+  $('group-drawer-collapse').addEventListener('click', backGroupDrawer)
   $('group-drawer-shortcut-options').addEventListener('change', (event) => {
     const checkbox = event.target.closest('input[data-drawer-shortcut-setting]')
     if (!checkbox) return
@@ -10582,11 +10677,15 @@ function bindUi() {
     if (drawerOpenPanel) {
       setGroupDrawerPanel($('group-drawer').dataset.panel === drawerOpenPanel ? '' : drawerOpenPanel)
     } else if (drawerSetting && SETTINGS_GROUPS.includes(drawerSetting)) {
+      const origin = rememberDrawerSettings()
       showView('view-settings')
+      drawerSettingsReturn = origin
       showSettingsPage(drawerSetting)
     } else if (drawerView) {
+      const origin = drawerView === 'view-schedule' ? rememberDrawerSettings() : null
       closeGroupDrawer({ restoreFocus: false })
       showView(drawerView)
+      drawerSettingsReturn = origin
     } else if (state.byId.has(drawerSession)) {
       const current = drawerSession === state.current && !$('view-session').classList.contains('hidden')
       closeGroupDrawer({ restoreFocus: current })

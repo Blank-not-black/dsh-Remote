@@ -211,7 +211,10 @@
     const current=active()
     if(current?.key!==host.key)remember()
     if(current?.key!==host.key&&!await app.select(host,()=>scene===turn)){
-      if(scene===turn)app.warn(text('电脑暂时不可用，已保留原连接。','Computer unavailable. Your connection is unchanged.'))
+      if(scene===turn){
+        const message=text('电脑暂时不可用，已保留原连接。','Computer unavailable. Your connection is unchanged.')
+        if(!hostDetail(host,message))app.warn(message)
+      }
       return
     }
     if(scene!==turn||active()?.key!==host.key)return
@@ -437,6 +440,35 @@
     page.append(actions,el('p','hub-plan-tip',text('已有设备树时，先扫其中一台电脑。新设备树默认只保存在本地，已有权限不变。','If you already have a device tree, scan one of its computers first. New trees stay local. Existing roles are preserved.')))
     if(computers.length>1)page.append(el('p','hub-plan-tip',text('其余电脑可从「设备 → 添加电脑」加入。','Add the others under Devices → Add computer.')))
   }
+  function hostDetail(host,error){
+    if(!root.DshWorkflow?.detail||!document.body.classList.contains('phone-portrait'))return false
+    const content=el('div','phone-host-detail')
+    const dialog=root.DshWorkflow.detail(host.name,content)
+    if(!dialog)return false
+    const go=action=>()=>{dialog.close();action()}
+    const head=el('div','phone-host-head')
+    head.append(glyph('pc'),el('strong','',host.original||host.name))
+    if(error)head.append(el('b','hub-error',error),
+      el('p','',text('请检查电脑上的 DSH 是否运行。直连时，请确认两端在同一网络，且电脑防火墙允许连接端口。','Check DSH on the computer. For direct access, check the local network and firewall port.')))
+    else head.append(el('small','',host.active?app.status():routeSummary(host,app.state)))
+    content.append(head)
+    const routes=section(content,text('连接方式','Connection methods'))
+    const seen=new Set()
+    for(const s of [...host.routes].sort((a,b)=>Number(b.url===app.state.server)-Number(a.url===app.state.server))){
+      let address=''
+      try{address=new URL(s.url).host}catch{continue}
+      const type=routeType(s)
+      if(seen.has(type+address))continue
+      seen.add(type+address)
+      routes.append(row(s.pairing?.source==='relay'?'cloud':'network',type,address,null,
+        host.active&&s.url===app.state.server?text('当前','Current'):''))
+    }
+    const manage=section(content,text('管理','Manage'))
+    manage.append(row('sync',text('管理地址与自动选路','Manage addresses and automatic selection'),'',go(app.advanced)),
+      row('cloud',text('云中转','Cloud relay'),'',go(()=>app.settings('cloud-relay'))))
+    content.append(button(error?text('重新连接','Try again'):text('查看会话','View conversations'),go(()=>select(host)),'hub-primary'))
+    return true
+  }
   function drawDevices(all){
     const parent=$('device-content'),fragment=document.createDocumentFragment()
     const current=all.find(h=>h.active)
@@ -448,7 +480,8 @@
       const path=routeType(h.entries.find(s=>s.url===app.state.server))
       const status=h.active?app.status()+' · '+path:routeSummary(h,app.state)
       const original=h.original!==h.name?h.original:''
-      const pc=row('pc',h.name,original||status,()=>select(h),h.active?text('当前','Current'):'')
+      const pc=row('pc',h.name,original||status,()=>hostDetail(h)||select(h),h.active?text('当前','Current'):'')
+      pc.dataset.hostDetail=''
       if(original)pc.querySelector('.hub-copy').append(el('small','',status))
       if(h.active){
         pc.classList.add('hub-current')
@@ -542,6 +575,9 @@
     status.hidden=!pairing
     status.replaceChildren()
     if(pairing){
+      const art=el('div','portrait-only phone-pair-art')
+      art.append(glyph('phone'),glyph('network'),glyph('pc'))
+      status.append(art)
       status.append(el('h1','',title),el('p','',subtitle))
       if(code)status.append(el('code','hub-pair-id',code))
       if(retry)status.append(button(text('重试','Retry'),retry,'hub-primary'))

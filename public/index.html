@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta name="dsh-remote-build" content="2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
+<meta name="dsh-remote-build" content="5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0D1117">
@@ -10,36 +10,36 @@
   <title>DSH Remote</title>
   <script>/* 统一入口: 桌面浏览器(宽屏且 UA 非移动)访问根地址自动切换到桌面端, 手机/窄窗口继续 App 界面 */ (function(){try{if(new URLSearchParams(location.search).get('layout')==='mobile'){sessionStorage.setItem('dshRemoteLayout','mobile');return}if(sessionStorage.getItem('dshRemoteLayout')==='mobile')return;var proto=location.protocol;var ua=navigator.userAgent||'';var mobile=/Android|iPhone|iPad|iPod|Mobile|Windows Phone/i.test(ua);if((proto==='http:'||proto==='https:')&&!mobile&&window.innerWidth>=1024){var p=location.pathname;if(p==='/'||/\/index\.html$/.test(p)){location.replace('desktop/desktop.html'+location.search)}}}catch(e){}})()</script>
   <script>/* 首帧前应用皮肤, 避免闪白/闪黑 */ (function(){try{var t=localStorage.getItem('dshTheme');if(t!=='default'&&t!=='dark'&&t!=='light'&&t!=='neutral'&&t!=='mono'&&t!=='fish'&&t!=='penguin'&&t!=='penguin-night'&&t!=='bocchi'&&t!=='nijika'&&t!=='ryo'&&t!=='kita'&&t!=='penguin-logistics'&&t!=='miku'){t='fish'}}catch(e){t='fish'}document.documentElement.setAttribute('data-theme',t)})()</script>
-  <script src="skins/custom/pack.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="skins/custom/library.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <link rel="stylesheet" href="skins/custom/skin.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
+  <script src="skins/custom/pack.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="skins/custom/library.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <link rel="stylesheet" href="skins/custom/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="vendor/katex/katex.min.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="styles.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="slash-suggestions.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="genui.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="plugin-center.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="skills.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="doctor.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="device-hub.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="remote-extensions.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="extensions.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="insights.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="workflow.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="relay-settings.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="subagents.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="skins/blue-fish/skin.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="skins/penguin/skin.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="skins/bocchi/skin.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="skins/kessoku/skin.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="skins/nijika/skin.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="skins/ryo/skin.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="skins/kita/skin.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="skins/penguin-logistics/skin.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="skins/miku/skin.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="theme-picker.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="host-state.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
+  <link rel="stylesheet" href="vendor/katex/katex.min.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="styles.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="slash-suggestions.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="genui.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="plugin-center.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="skills.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="doctor.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="device-hub.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="remote-extensions.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="extensions.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="insights.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="workflow.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="relay-settings.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="subagents.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="skins/blue-fish/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="skins/penguin/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="skins/bocchi/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="skins/kessoku/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="skins/nijika/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="skins/ryo/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="skins/kita/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="skins/penguin-logistics/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="skins/miku/skin.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="theme-picker.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="host-state.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
 </head>
 <body class="mobile-ui">
   <header class="topbar">
@@ -231,6 +231,7 @@
             <code id="session-workspace-path" class="workspace-path-scroll"></code>
             <button id="session-workspace-files" class="mini-btn" type="button" data-i18n="workspace.files" disabled>查看文件</button>
             <button id="btn-new-workspace" class="mini-btn" type="button" data-i18n="home.newWorkspace">新建工作区</button>
+            <button id="btn-archived-list" class="mini-btn portrait-only" type="button" data-flow-zh="已归档会话" data-flow-en="Archived conversations">已归档会话</button>
           </div>
         </details>
       </div>
@@ -273,6 +274,7 @@
         </div>
       </div>
       <div id="fs-progress" class="fs-progress hidden">
+        <strong id="fs-progress-name" class="portrait-only"></strong>
         <div class="fs-progress-track"><div id="fs-progress-bar" class="fs-progress-bar"></div></div>
         <div id="fs-progress-text" class="fs-progress-text muted">0%</div>
         <div class="fs-progress-actions">
@@ -455,6 +457,10 @@
     </section>
 
     <!-- 设置 -->
+    <header id="phone-schedule-head" class="portrait-only phone-detail-head">
+      <button type="button" class="icon-btn" data-i18n-aria="settings.back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
+      <h2 data-flow-zh="自动化" data-flow-en="Automations">自动化</h2>
+    </header>
     <section id="view-schedule" class="view hidden" aria-label="Schedule"></section>
     <section id="view-devices" class="view hidden">
       <header class="mobile-page-head">
@@ -929,6 +935,7 @@
     <div id="new-session-card" class="modal-card">
       <div id="new-session-title" class="modal-title" data-i18n="newSession.title">新建会话</div>
       <div class="modal-body">
+        <div class="portrait-only phone-host-row"><span data-flow-zh="主机" data-flow-en="Computer">主机</span><bdi id="new-session-host"></bdi></div>
         <label class="field-label" for="new-session-workspace" data-i18n="newSession.workspace">选择工作区</label>
         <select id="new-session-workspace" class="workspace-select full" data-i18n-aria="workspace.select"></select>
         <div class="workspace-name-block">
@@ -1783,75 +1790,75 @@
       }
     }
   </script>
-  <script src="e2ee-config.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="relay-autopair.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="e2ee-transport.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="sha256.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="i18n.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="theme.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="genui.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="chat-files.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script defer src="vendor/katex/katex.min.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script defer src="md.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="vendor/gsap/gsap.min.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="motion.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script type="module" src="morphicons-init.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="plugin-center.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="skills.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="insights.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="teams.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="task-board.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="remote-extensions.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="extensions.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="diagnostics.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="doctor.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="history.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="session-cache.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="announcement-forms.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="cua.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="activity.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-<script src="reasoning-translation.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="turn-results.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="image-cache.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="chat-copy.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="image-preview.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="link-check.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="network.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="operations.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="workflow.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="sponsor-entry.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="relay-devices.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="account-tree.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="relay-settings.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="subagents.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="session-presets.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="permission-presets.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-<script src="approval-records.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-<script src="approval-summary.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="doctor-entry.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="device-hub.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <link rel="stylesheet" href="file-inbox.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <script src="file-inbox.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <link rel="stylesheet" href="session-deck.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <script src="session-deck.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <link rel="stylesheet" href="composer-tools.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="session-search.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="session-management.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="plan-review.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="turn-diff.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <link rel="stylesheet" href="bc-integration.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <script src="lan-discovery.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="cache-upgrade.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="slash-suggestions.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="host-queue.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="host-schedule.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="composer-tools.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="session-search.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="session-management.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="plan-review.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="turn-diff.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <link rel="stylesheet" href="tablet.css?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2">
-  <script src="tablet.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
-  <script src="app.js?dsr-build=2aa82ad340877c74d41b7bb89091b93055d8929c3347f3500e8121bdf15640a2"></script>
+  <script src="e2ee-config.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="relay-autopair.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="e2ee-transport.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="sha256.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="i18n.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="theme.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="genui.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="chat-files.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script defer src="vendor/katex/katex.min.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script defer src="md.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="vendor/gsap/gsap.min.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="motion.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script type="module" src="morphicons-init.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="plugin-center.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="skills.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="insights.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="teams.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="task-board.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="remote-extensions.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="extensions.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="diagnostics.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="doctor.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="history.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="session-cache.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="announcement-forms.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="cua.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="activity.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+<script src="reasoning-translation.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="turn-results.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="image-cache.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="chat-copy.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="image-preview.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="link-check.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="network.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="operations.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="workflow.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="sponsor-entry.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="relay-devices.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="account-tree.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="relay-settings.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="subagents.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="session-presets.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="permission-presets.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+<script src="approval-records.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+<script src="approval-summary.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="doctor-entry.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="device-hub.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <link rel="stylesheet" href="file-inbox.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <script src="file-inbox.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <link rel="stylesheet" href="session-deck.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <script src="session-deck.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <link rel="stylesheet" href="composer-tools.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="session-search.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="session-management.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="plan-review.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="turn-diff.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <link rel="stylesheet" href="bc-integration.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <script src="lan-discovery.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="cache-upgrade.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="slash-suggestions.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="host-queue.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="host-schedule.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="composer-tools.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="session-search.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="session-management.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="plan-review.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="turn-diff.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <link rel="stylesheet" href="tablet.css?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e">
+  <script src="tablet.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
+  <script src="app.js?dsr-build=5ff531d8a963eee5c86381a97ec2d41daed1a92b3e66931b517d847b3246966e"></script>
 </body>
 </html>

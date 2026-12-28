@@ -20,6 +20,10 @@
     if (!config.desktop) {
       paths.receipts='m12 3 8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6zM9 12l2 2 4-4'
       paths.plugins='M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v3'
+      paths.edit='m15 5 4 4M4 20l1-5L17 3l4 4-12 12z'
+      paths.chart='M4 20h16M6 16v-5m6 5V4m6 12V8'
+      paths.archive='M3 4h18v5H3zM5 9v11h14V9m-9 4h4'
+      paths.compact='M4 9h16M4 15h16M12 2v4m-3-3 3 3 3-3m-3 19v-4m-3 3 3-3 3 3'
     }
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
     for(const [key,value] of Object.entries({viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':'1.7','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))svg.setAttribute(key,value)
@@ -65,6 +69,33 @@
     if(content)openSheet(label('模型与思考深度','Model and reasoning'),content)
     config.models?.()
   }
+  // Move live controls into the top layer. Keep the original parent for
+  // delegated events and restore the same nodes (including edits) on back.
+  function detail(title,content,done) {
+    if(!document.body.classList.contains('phone-portrait'))return null
+    const dialog=element('dialog','phone-detail'),header=element('header','phone-detail-head')
+    if(!dialog.showModal)return null
+    const back=element('button','icon-btn')
+    back.type='button'
+    back.setAttribute('aria-label',label('返回','Back'))
+    back.append(icon('back'))
+    back.addEventListener('click',()=>dialog.close())
+    dialog.setAttribute('aria-label',title)
+    header.append(back,element('h2','',title))
+    const anchor=document.createComment('detail')
+    if(content.isConnected)content.before(anchor,dialog)
+    else document.body.append(dialog)
+    const body=element('div','phone-detail-body')
+    body.append(content)
+    dialog.append(header,body)
+    dialog.addEventListener('close',()=>{
+      if(anchor.parentNode)anchor.replaceWith(content)
+      dialog.remove()
+      done?.()
+    },{once:true})
+    dialog.showModal()
+    return dialog
+  }
   async function showOperations() {
     const content=element('div'),pending=element('section'),receipts=element('section'),records=element('section')
     pending.append(element('h3','',label('待审批与待回答','Approvals and questions')))
@@ -72,6 +103,25 @@
       element('p','workflow-muted',label('回执用于查询网络中断后尚未确认的操作结果；切换连接后未确认的回执会继续显示，切回原连接后可查询。','Receipts track operation results after a connection interruption. Unconfirmed receipts stay listed after switching connections; switch back to query them.')))
     records.append(element('h3','',label('审批记录','Approval records')))
     const rows=element('div');receipts.append(rows);content.append(pending,records,receipts)
+    if(!config.desktop&&document.body.classList.contains('phone-portrait')){
+      content.className='phone-operations'
+      const segments=element('div','phone-segments')
+      const choices=[pending,records,receipts]
+      function choose(selected){
+        choices.forEach((section,index)=>{
+          section.hidden=index!==selected
+          segments.children[index].setAttribute('aria-pressed',String(index===selected))
+        })
+      }
+      for(const [i,caption] of [label('待处理','Pending'),label('审批记录','History'),label('操作回执','Receipts')].entries()){
+        const tab=element('button','',caption)
+        tab.type='button'
+        tab.addEventListener('click',()=>choose(i))
+        segments.append(tab)
+      }
+      content.prepend(segments)
+      choose(root.DshOperations?.pending()?.length?2:0)
+    }
     openSheet(label('审批与操作回执','Approvals and receipts'),content);operationList=rows
     const list=$(config.desktop?'ds-overview-attention-list':'overview-attention-list')
     if(list)pending.append(list)
@@ -165,6 +215,8 @@
     const links=$(config.desktop?'view-overview':'view-activity')
     if(links){
       const details=element('details','workflow-technical'),summary=element('summary','',label('连接与运行详情','Connection details'))
+      const portrait=!config.desktop&&document.body?.classList.contains('phone-portrait')
+      details.open=!!portrait&&!issue
       details.append(summary);const clone=element('div','workflow-link-status')
       const diagnostics = snapshot.connection?.links
       if (diagnostics) {
@@ -182,7 +234,12 @@
           if (link.closeCode) facts.push('WS ' + link.closeCode)
           if (Number.isFinite(link.elapsedMs)) facts.push(link.elapsedMs + ' ms')
           if (link.at) facts.push(new Date(link.at).toLocaleTimeString())
-          clone.append(element('p', '', facts.join(' · ')))
+          if(portrait){
+            const row=element('p','phone-link-row')
+            row.append(element('span','',name),element('b','',facts[1]))
+            if(facts.length>2)row.append(element('small','',facts.slice(2).join(' · ')))
+            clone.append(row)
+          }else clone.append(element('p', '', facts.join(' · ')))
         }
       } else {
         for (const [key, name] of [['gateway', '网关 / Gateway'], ['dsh', 'DSH'], ['mux', 'mux'], ['hostEvents', 'host']]) {
@@ -348,9 +405,17 @@
     alternate.id='workflow-steer';send.after(alternate)
     const actions=$('session-actions')
     if(actions){
-      actions.append(button('查看工作区文件','Workspace files',()=>{actions.close();config.files()}),
-        button('导出会话','Export conversation',()=>{actions.close();void config.command('/export')}),
-        button('压缩上下文','Compact context',()=>{actions.close();void config.command('/compact')}))
+      for(const [name,zh,en,run] of [
+        ['folder','查看工作区文件','Workspace files',()=>config.files()],
+        ['upload','导出会话','Export conversation',()=>config.command('/export')],
+        ['compact','压缩上下文','Compact context',()=>config.command('/compact')]
+      ]){
+        const row=button(zh,en,()=>{actions.close();void run()})
+        const mark=icon(name)
+        mark.classList.add('portrait-only')
+        row.prepend(mark)
+        actions.append(row)
+      }
     }
   }
   function setupSecondaryPages() {
@@ -399,6 +464,11 @@
       identity.append(copy)
       header.append(back,identity)
       const body=element('div','workflow-subpage-body'),cards=new Map()
+      if(!config.desktop&&['cloud-relay','about'].includes(key)){
+        const mark=element('div','portrait-only phone-emblem')
+        mark.append(icon(definition.icon))
+        body.append(mark)
+      }
       for (const [id, zh, en, collapsible] of definition.groups) {
         const section = element(collapsible ? 'details' : 'section', 'workflow-settings-section')
         if (collapsible) {
@@ -455,7 +525,27 @@
   // file chooser state. Tablet layout still owns the original landscape slots.
   function setupPortrait() {
     if (root.DshTablet?.embedded) return
+    for (const [id,name] of Object.entries({'session-open-drawer':'pages','btn-rename-session':'edit',
+      'btn-stats':'chart','btn-insights':'model','btn-session-info':'about','btn-archive-session':'archive'})) {
+      const control=$(id)
+      if(!control?.dataset.i18n)continue
+      const caption=element('span','',control.textContent)
+      caption.dataset.i18n=control.dataset.i18n
+      delete control.dataset.i18n
+      const mark=icon(name)
+      mark.classList.add('portrait-only')
+      control.replaceChildren(mark,caption)
+    }
     const media = root.matchMedia('(orientation: portrait)')
+    const fileMark=icon('folder')
+    fileMark.classList.add('portrait-only')
+    const fileButton=$('btn-chat-file')
+    if(fileButton?.dataset.i18n){
+      const caption=element('span','',fileButton.textContent)
+      caption.dataset.i18n=fileButton.dataset.i18n
+      delete fileButton.dataset.i18n
+      fileButton.replaceChildren(fileMark,caption)
+    }
     for (const head of document.querySelectorAll('.session-dialog-head,.workflow-sheet-head')) {
       enableSheetDrag(head, media)
     }
@@ -494,6 +584,7 @@
     order.classList.add('portrait-only','sort-mark')
     const updateLayout = () => {
       document.body.classList.toggle('phone-portrait', media.matches)
+      if(!media.matches && $('group-drawer')?.dataset.fullSearch) delete $('group-drawer').dataset.fullSearch
       if (media.matches) {
         $('session-workspace-actions').before(order, sort)
         files.querySelector('.mobile-page-head').append(upload)
@@ -685,5 +776,5 @@
     sessionStorage.removeItem('dshRemoteLayout')
     return cleared
   }
-  root.DshWorkflow={mount,update,close,connectionDetails,showOperations,clearStorage,preview,isMounted:()=>!!config}
+  root.DshWorkflow={mount,update,close,detail,connectionDetails,showOperations,clearStorage,preview,isMounted:()=>!!config}
 })(window)

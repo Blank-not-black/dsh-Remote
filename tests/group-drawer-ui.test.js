@@ -57,6 +57,7 @@ test('竖屏侧栏默认展开最近会话，遵守隐藏偏好并将焦点还�
   const hidden = new Set()
   const $ = id => {
     if (!nodes.has(id)) nodes.set(id, {
+      dataset: {},
       classList: { add() {}, remove() {}, contains: key => key === 'phone-portrait' },
       setAttribute(key, value) { this[key] = value },
       focus() { this.focused = true },
@@ -69,7 +70,7 @@ test('竖屏侧栏默认展开最近会话，遵守隐藏偏好并将焦点还�
     requestAnimationFrame() {}, applyGroupDrawerShortcuts() {}, readGroupDrawerHiddenShortcuts: () => hidden,
     setGroupDrawerPanel: key => panels.push(key), groupDrawerReturnFocus: null, groupDrawerRoute: null,
   })
-  const start = source.indexOf('function openGroupDrawer(')
+  const start = source.indexOf('function backGroupDrawer(')
   const end = source.indexOf('\n}', source.indexOf('function closeGroupDrawer(', start)) + 2
   vm.runInContext(source.slice(start, end), context)
   const trigger = $('session-drawer-trigger')
@@ -79,6 +80,12 @@ test('竖屏侧栏默认展开最近会话，遵守隐藏偏好并将焦点还�
   context.closeGroupDrawer()
   assert.equal(trigger['aria-expanded'], 'false')
   assert.equal(trigger.focused, true)
+  const search = $('btn-search-sessions')
+  context.openGroupDrawer(search, '')
+  assert.equal($('group-drawer').dataset.fullSearch, 'true')
+  context.backGroupDrawer()
+  assert.equal(search.focused, true)
+  assert.equal($('group-drawer').dataset.fullSearch, undefined)
   hidden.add('recent')
   context.openGroupDrawer(trigger)
   assert.equal(panels.at(-1), '')
