@@ -65,7 +65,9 @@
     const targets = children.length ? children : [view]
     gsap.killTweensOf([view, ...targets])
     gsap.set(view, { autoAlpha: 1, clearProps: 'transform' })
-    if (reduced || view.classList.contains('first-connection') || document.body?.classList?.contains('workflow-v8')) {
+    // Home can paint before workflow mounts. The host switch appears later,
+    // so all its siblings must start at their final opacity and position.
+    if (reduced || view.id === 'view-home' || view.classList.contains('first-connection') || document.body?.classList?.contains('workflow-v8')) {
       clear([view, ...targets])
       return
     }

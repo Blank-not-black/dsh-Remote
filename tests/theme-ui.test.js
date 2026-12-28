@@ -80,6 +80,18 @@ function contrast(a, b) {
   return (values[0] + 0.05) / (values[1] + 0.05)
 }
 
+test('竖屏主机切换条用皮肤的柔和选中色，普通标签和紧凑菜单一致', () => {
+  const hub = read('public/device-hub.css')
+  const portrait = hub.match(/@media\s*\(orientation:\s*portrait\)\s*\{([\s\S]*?)\n\}/)?.[1]
+  assert.ok(portrait)
+  for (const selector of ['.hub-tab[aria-pressed=true]', '.hub-menu:not(:has(option:first-child:checked))', '.hub-count']) {
+    const rule = portrait.split('}').find(block => block.split('{')[0].includes(selector))
+    assert.ok(rule, selector)
+    assert.equal(cssValue(rule, 'color'), 'var(--dsr-accent-strong)')
+    assert.equal(cssValue(rule, 'background'), 'var(--dsr-accent-soft)')
+  }
+})
+
 test('企鹅物流使用无占位的背景立绘、货运线描图标和夜间配色', () => {
   const id = 'penguin-logistics'
   const theme = read('public/theme.js')

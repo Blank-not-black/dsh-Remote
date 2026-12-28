@@ -127,6 +127,27 @@
 #host-switch .hub-tab[aria-pressed=true],#host-switch .hub-menu:not(:has(option:first-child:checked)) {
   color:var(--hub-on-action); background:var(--hub-action); font-weight:650;
 }
+/* In portrait the switch sits directly under New session. Reserve the
+   filled action colour for that button, including with a compact host menu. */
+@media (orientation:portrait) {
+  #host-switch:not([hidden]) { padding-block:3px; background:var(--hub-surface); }
+  #host-switch .hub-tab[aria-pressed=true],
+  #host-switch .hub-menu:not(:has(option:first-child:checked)),
+  #host-switch .hub-count {
+    color:var(--dsr-accent-strong); background:var(--dsr-accent-soft);
+  }
+  #host-switch [aria-pressed=true] .hub-count { background:var(--hub-surface); }
+  /* Overview and pending items already have a visual marker. */
+  #host-switch .hub-tab[aria-pressed=true]:not(:has(.hub-symbol,.hub-count))::before {
+    content:""; flex:none; width:5px; height:9px; margin-inline-end:3px;
+    border:solid currentColor; border-width:0 2px 2px 0; transform:translateY(-1px) rotate(45deg);
+  }
+  /* Keep the same tap positions when switching, even on a narrow phone. */
+  #host-switch:has(> .hub-tab:nth-child(3):last-child) .hub-tab:first-child {
+    flex:0 0 clamp(74px,calc(100% - 210px),32%);
+  }
+  #host-switch:has(> .hub-tab:nth-child(4)) .hub-tab { padding-inline:4px; gap:4px; }
+}
 .hub-section { margin:8px 0 20px; }
 .hub-total { margin-left:8px; font-weight:500; color:var(--dsr-muted); font-variant-numeric:tabular-nums; }
 #host-overview .hub-row { min-height:68px; padding-block:12px; }

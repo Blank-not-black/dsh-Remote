@@ -60,6 +60,14 @@ test('手机首次配对入口保持全对比度，普通页面仍使用进入�
   assert.equal(calls.fromTo, 1)
 })
 
+test('工作区挂载前的首页不留半透明和偏移，稍后插入的主机切换条与列表保持一致', () => {
+  const { motion, calls } = environment()
+  const home = { ...row(1), id: 'view-home', children: [row(2), { ...row(3), hidden: true, id: 'host-switch' }, row(4)] }
+  motion.view(home)
+  assert.equal(calls.fromTo, 0)
+  assert.ok(calls.set > 0)
+})
+
 test('冷渲染超过 60 行时 relayout 不再为每一行建动画', () => {
   const { calls, motion } = environment()
   let nodes = []
