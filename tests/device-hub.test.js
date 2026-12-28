@@ -166,6 +166,32 @@ test('upgrade plan is scoped to earlier connections, groups by host ID and never
   assert.deepEqual(plan(saved),{computers:[{id:'a',name:'Desk',routes:2},{id:'b',name:'Desk (2)',routes:1}],unknown:1})
   assert.deepEqual(saved,before)
 })
+test('upgrade prefers the verified computer, respects manual choices and leaves unknown routes separate',()=>{
+  const {upgradeSelection}=global.DshDeviceHub
+  const both={computers:[{id:'a'},{id:'b'}],unknown:1}
+  assert.equal(upgradeSelection(both,'b'),'b')
+  assert.equal(upgradeSelection(both,'b','a'),'a')
+  assert.equal(upgradeSelection(both,'b',''),'')
+  assert.equal(upgradeSelection(both,'offline'),null)
+  assert.equal(upgradeSelection({computers:[{id:'a'}],unknown:1},''),null)
+  assert.equal(upgradeSelection({computers:[{id:'a'}],unknown:0},''),'a')
+})
+test('resume uses only the exact LAN origin and an existing controller token',()=>{
+  const {resumeRoute}=global.DshDeviceHub
+  const host='1'.repeat(32),device='2'.repeat(32)
+  const entry={url:'http://192.168.1.4:8787',pairing:{id:host,source:'qr',excluded:['10.0.0.5']}}
+  const result={host,device,role:'limited',token:'dt1_'+device+'.'+'a'.repeat(43)}
+  const q=new URL(resumeRoute(result,host,entry)).searchParams
+  assert.deepEqual(q.getAll('server'),[entry.url])
+  assert.equal(q.get('token'),result.token)
+  assert.equal(q.get('exclude'),'10.0.0.5')
+  for(const patch of [{device:host},{host:device},{role:''},{token:'legacy'}])
+    assert.equal(resumeRoute({...result,...patch},host,entry),undefined)
+  for(const url of ['http://10.0.0.3.example.org','https://relay.example.org','http://10.0.0.4/redirect','http://203.0.113.8'])
+    assert.equal(resumeRoute(result,host,{...entry,url}),undefined)
+  assert.equal(resumeRoute(result,host,{...entry,pairing:{id:host,source:'relay'}}),undefined)
+})
+
 test('adding a PC from a legacy route cannot silently split an existing tree',()=>{
   const {pairMode}=global.DshDeviceHub
   const state={servers:[{token:'legacy',pairing:{id:'other'}}]}

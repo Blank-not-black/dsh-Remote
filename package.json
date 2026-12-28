@@ -1,7 +1,7 @@
 {
   "name": "dsh-remote",
-  "version": "0.10.1-rc.10",
-  "androidVersionCode": 8144,
+  "version": "0.10.1-rc.11",
+  "androidVersionCode": 8145,
   "private": true,
   "dsh": {
     "bundle": {
@@ -16,7 +16,7 @@
     }
   },
   "description": "DSH Remote：DeepSeek Harness 手机远程控制台，查看会话、接审批、回答提问、继续对话与收发文件；内置网关，支持 Android 与手机/桌面 WebUI。",
-  "updateNotes": "在手机侧栏打开「文件」后，可以直接上传到当前目录，查看进度、暂停或取消。上传完成后目录会自动刷新。",
+  "updateNotes": "升级自动识别当前电脑，已验证的控制设备可恢复原权限。云中转每份 5 元／服务月，同一设备树任选 3 台主机同时开启，客户端不限，流量只计用量。新增离线只读会话、悬浮球贴边收起、工作区文件上传，优化手机、平板和桌面布局。",
   "bin": "gateway.js",
   "pkg": {
     "assets": [

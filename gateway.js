@@ -2514,6 +2514,15 @@ class AccountTree {
     const {action}=input
     if(device){
       const row=this.active(device)
+      // Only a previously approved signing key may resume its own connection.
+      // A shared bearer, a legacy claim or a host ID cannot grant a role.
+      if(action==='resumeController'){
+        check(row?.role&&input.host===this.identity(),'OWNER_REQUIRED')
+        const host=this.tree.hosts.find(h=>!h.removed&&h.id===input.host)
+        check(host,'HOST_CHANGED')
+        return {host:host.id,device,token:this.token(host.id,device),role:row.role,
+          computer:host.name,computerAuto:host.autoName}
+      }
       const permitted=['sync','claim']
       if(!row?.role||row.role==='manager')permitted.push('refresh','buy','cancel','check')
       if(this.manager(device))permitted.push('checkout','linkRelay','addRelayHost','removeRelayHost','decidePair','revoke','setRole','approveHost','rename')

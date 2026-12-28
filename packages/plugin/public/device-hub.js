@@ -520,13 +520,65 @@
     return {computers:all.map(h=>({id:h.id,name:h.name,routes:h.routes.length})),
       unknown:saved.filter(s=>!assigned.has(s)).length}
   }
+  // Refresh may turn a manual LAN address into a verified computer while the
+  // guide is open. Never let that replace an explicit choice or a scan in flight.
+  function upgradeSelection(plan,verified,chosen){
+    if(chosen!==undefined&&(chosen===''?plan.unknown:plan.computers.some(h=>h.id===chosen)))return chosen
+    if(plan.computers.some(h=>h.id===verified))return verified
+    return plan.computers.length===1&&!plan.unknown?plan.computers[0].id:plan.computers.length?null:''
+  }
+  function resumeRoute(result,host,entry){
+    if(!entry||entry.pairing?.id!==host||entry.pairing.source==='relay'||result?.host!==host||
+        !/^[a-f0-9]{32}$/.test(host)||!['manager','personal','limited'].includes(result.role)||
+        !/^dt1_[a-f0-9]{32}[.][\w-]{43}$/.test(result.token)||result.token.slice(4,36)!==result.device)return
+    let url
+    try{url=new URL(entry.url)}catch{return}
+    if(entry.url!==url.origin||url.protocol!=='http:'||!/^(?:10\.\d+|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+$/.test(url.hostname))return
+    const args=new URLSearchParams({hostId:host,server:url.origin,token:result.token})
+    if(entry.pairing.localName)args.set('localName',entry.pairing.localName)
+    for(const ip of entry.pairing.excluded||[])args.append('exclude',ip)
+    return 'dshremote://pair?'+args
+  }
   let planning=null
+  async function verified(id){
+    const plan=planning
+    if(!plan||!id||plan.scanning||pairing||app.upgrade.verified()!==id)return
+    const found=upgradePlan(app.state,list())
+    if(!found||!found.computers.some(h=>h.id===id))return
+    Object.assign(plan,found,{verified:id,selected:upgradeSelection(found,id,plan.chosen)})
+    if(plan.tried===id||plan.chosen!==undefined||found.unknown||found.computers.length!==1){drawPlan();return}
+    const entry=active()?.entries.find(s=>s.url===app.state.server&&s.token===app.state.token)
+    if(!entry||entry.pairing?.source==='relay'){drawPlan();return}
+    const ctx=app.context()
+    plan.tried=id
+    plan.checking=true
+    drawPlan()
+    try{
+      const result=await root.DshAccountTree.control(ctx,{action:'resumeController',host:id},{host:id})
+      const fresh=upgradePlan(app.state,list())
+      if(!ctx.valid()||planning!==plan||pairing||plan.scanning||plan.chosen!==undefined||
+         app.upgrade.verified()!==id||fresh?.computers.length!==1||fresh.unknown||
+         fresh.computers[0].id!==id||!app.state.servers.includes(entry))return
+      const route=resumeRoute(result,id,entry)
+      if(!route||!app.apply(route,{personal:true,computer:result.computer,computerAuto:result.computerAuto}))return
+      leavePlan()
+      app.show('view-devices')
+      app.connect()
+    }catch(error){
+      if(error.message==='OLD_HOST')plan.old=true
+    }finally{
+      plan.checking=false
+      if(planning===plan)drawPlan()
+    }
+  }
   function startPlan(automatic=false){
     const plan=upgradePlan(app.state,list())
     if(!plan||planning||pairing||!app.upgrade)return
-    planning={...plan,automatic,selected:plan.computers.length===1?plan.computers[0].id:plan.computers.length?null:''}
+    const id=app.upgrade.verified()
+    planning={...plan,automatic,selected:upgradeSelection(plan,id)}
     app.show('view-devices')
     drawPlan()
+    if(id)void verified(id)
   }
   function leavePlan(){
     if(!planning)return
@@ -548,15 +600,20 @@
     const intro=el('div','hub-plan-intro')
     const top=el('div','hub-plan-top')
     top.append(heading,button(text('稍后整理','Later'),()=>app.show(plan.automatic?'view-home':'view-devices')))
-    intro.append(top,el('p','',text('已保留旧版连接，直连和中转按电脑归类。','Your saved connections are grouped by computer.')))
+    const message=plan.checking?text('已找到电脑，正在核对本机授权…','Checking your existing authorization…'):
+      plan.old?text('请先更新电脑上的 DSH Remote 插件，原连接仍可使用。','Update DSH Remote on the computer first. Saved connections still work.'):
+      plan.verified===selected?text('已识别当前电脑。原连接和记录已保留，扫码确认本机权限即可。','Current computer recognized. Your connections and history are saved. Scan to confirm access.'):
+      text('已保留原连接和记录，直连和中转按电脑归类。','Connections and history are saved. Routes are grouped by computer.')
+    intro.append(top,el('p','',message))
+    intro.lastElementChild.setAttribute('role','status')
     page.append(intro)
     const card=choices?section(page,text('先选一台常用电脑','Choose a computer')):el('div','hub-card hub-map')
     if(!choices)page.append(card)
     const choose=(id,name,detail)=>{
       const chosen=id===selected
-      const role=chosen&&id?text('管理电脑','Manager computer'):''
+      const role=id&&id===plan.verified?text('当前电脑','Connected'):''
       const item=row('pc',name,choices&&role?role+' · '+detail:detail,
-        choices?()=>{plan.selected=id;drawPlan();page.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true})}:null,
+        choices?()=>{plan.chosen=plan.selected=id;drawPlan();page.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true})}:null,
         choices?'':role)
       if(choices){
         item.setAttribute('aria-pressed',String(chosen))
@@ -578,11 +635,16 @@
     steps.append(start,el('li','',text('扫码核对六位标识，在电脑上确认。','Scan, compare the six characters and confirm on the computer.')))
     page.append(steps)
     const actions=el('div','hub-plan-actions')
-    const scan=button(text('扫码确认电脑','Scan pairing code'),()=>app.upgrade.scan('CAMERA',plan),'hub-primary')
-    const photos=button(text('从相册选择','From photos'),()=>app.upgrade.scan('PHOTOS',plan))
+    const launch=async source=>{
+      if(planning!==plan||plan.scanning)return
+      plan.scanning=true
+      try{await app.upgrade.scan(source,plan)}finally{plan.scanning=false}
+    }
+    const scan=button(text('扫码确认电脑','Scan pairing code'),()=>launch('CAMERA'),'hub-primary')
+    const photos=button(text('从相册选择','From photos'),()=>launch('PHOTOS'))
     scan.prepend(glyph('scan'))
     photos.prepend(glyph('photo'))
-    scan.disabled=photos.disabled=selected===null
+    scan.disabled=photos.disabled=selected===null||!!plan.checking
     actions.append(scan,photos)
     page.append(actions,el('p','hub-plan-tip',text('已有设备树时，先扫其中一台电脑。新设备树默认只保存在本地，已有权限不变。','If you already have a device tree, scan one of its computers first. New trees stay local. Existing roles are preserved.')))
     if(computers.length>1)page.append(el('p','hub-plan-tip',text('其余电脑可从「设备 → 添加电脑」加入。','Add the others under Devices → Add computer.')))
@@ -919,7 +981,7 @@
     restoreFilter=null
     if(target&&target.key===active()?.key)app.state.workspaceFilter=target.filter
   }
-  root.DshDeviceHub={hosts,hostNumbers,compactSwitch,summary,routeSummary,upgradePlan,pairMode,planning:()=>!!planning,
+  root.DshDeviceHub={hosts,hostNumbers,compactSwitch,summary,routeSummary,upgradePlan,upgradeSelection,resumeRoute,verified,pairMode,planning:()=>!!planning,
     select,openCachedRow,backOffline,clear,forget,mount,view,opened,capture,refresh,sessions,scan,installTree,paired,workspacesReady,
     filterChanged:()=>{restoreFilter=null},pairing:()=>!!pairing}
 })(typeof window==='undefined'?globalThis:window)

@@ -1308,6 +1308,7 @@ async function refreshPairedAddresses(retry = false) {
       renderServers()
       if (!pairing.id) syncBgConfig()
     }
+    if (book.currentVerified) globalThis.DshDeviceHub?.verified?.(verifiedPairingId())
     if (state.autoSelect[group] !== false && (added.length || !book.currentVerified || entry.pairing.source === 'relay' && book.ips.length)) {
       void selectFastestServer({ silent: true })
     }
@@ -11579,6 +11580,7 @@ function mountDeviceHub() {
   window.DshDeviceHub?.mount({
     state, first:renderFirstPair, show:showView, select:selectPersonalHost, importTree:importPersonalTree,
     upgrade: CAP?.isNativePlatform?.() && !doctorSessionHandoff && !globalThis.DshTablet?.embedded ? {
+      verified: verifiedPairingId,
       seen: () => LS.get('deviceTreeIntroV1') === '1',
       mark: () => LS.set('deviceTreeIntroV1','1'),
       scan: (source,plan) => scanPair(source,plan),
