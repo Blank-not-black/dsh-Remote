@@ -3,7 +3,7 @@ const {test}=require('node:test')
 const assert=require('node:assert/strict')
 const fs=require('node:fs')
 require('../public/device-hub.js')
-const {hosts,summary,routeSummary}=global.DshDeviceHub
+const {hosts,hostNumbers,summary,routeSummary}=global.DshDeviceHub
 const scope=(id,token)=>JSON.stringify([id,token])
 
 test('one physical computer, separate credentials for previews and reconnects',()=>{
@@ -51,7 +51,47 @@ test('fallback labels avoid address notes and distinguish same-name computers wi
     {group:'默认',url:'https://example',token:'a',pairing:{id:'three',source:'relay'},note:'公网中转'},
     {group:'默认',url:'http://other',token:'',pairing:{id:'four'}}
   ]}
-  assert.deepEqual(hosts(state,scope).map(h=>h.name),['desktop','desktop (2)','未命名电脑'])
+  assert.deepEqual(hosts(state,scope).map(h=>[h.name,h.original]),[['主机1','desktop'],['主机2','desktop'],['主机3',undefined]])
+})
+
+test('主机编号按电脑身份保存，新增、重排和切换直连中转都不改变已有编号',()=>{
+  const pc=(id,computer)=>({url:'http://'+id,pairing:{id},token:id,computer,computerAuto:true})
+  const a=pc('a','DESKTOP-1234567'),b=pc('b','very-long-home-office-machine')
+  const state={servers:[a],server:a.url,token:a.token}
+  state.hostNumbers=hostNumbers(state.servers)
+  state.servers.unshift(b,{...a,url:'https://relay',pairing:{id:'a',source:'relay'}})
+  state.hostNumbers=hostNumbers(state.servers,state.hostNumbers)
+  state.server='https://relay'
+  const restored=JSON.parse(JSON.stringify(state))
+  assert.deepEqual(hosts(restored,scope).map(h=>[h.name,h.original,h.active]),[
+    ['主机1',a.computer,true],['主机2',b.computer,false]])
+  restored.servers=[pc('c','new'),b]
+  assert.deepEqual(hostNumbers(restored.servers,restored.hostNumbers),{b:2,c:1})
+  assert.deepEqual(hostNumbers([a,b],{a:2,b:2}),{a:2,b:1})
+})
+
+test('明确命名优先于编号，旧版匹配本机名时使用短名，保留无法判定的长名字',()=>{
+  const servers=['DESKTOP-1234567','hp-office','办公室的开发用笔记本电脑','主机1','LAPTOP-7654321'].map((computer,i)=>({
+    url:'http://pc'+i,token:'token',computer,pairing:{id:String(i)}
+  }))
+  servers[1].pairing.localName='HP-OFFICE.local'
+  servers[4].computerAuto=false
+  const names=hosts({servers},scope).map(h=>h.name)
+  assert.equal(new Set(names).size,servers.length)
+  assert.deepEqual(names.slice(1),['主机2',servers[2].computer,'主机1',servers[4].computer])
+  assert.equal(names[0],'主机3') // 主机1 is explicit, 主机2 already belongs to HP.
+  assert.deepEqual(hosts({servers:[servers[0],servers[3]]},scope).map(h=>h.name),['主机2','主机1'])
+})
+
+test('两台电脑时长名字或窄屏不收进菜单，三台及以上仍按空间收起',()=>{
+  const {compactSwitch}=global.DshDeviceHub
+  const pcs=['主机1','主机2','主机3','主机4'].map(name=>({name}))
+  const long={name:'办公室的开发用笔记本电脑'}
+  assert.equal(compactSwitch([pcs[0],long],240),false)
+  assert.equal(compactSwitch(pcs.slice(0,3),380),false)
+  assert.equal(compactSwitch(pcs.slice(0,3),320),true)
+  assert.equal(compactSwitch([pcs[0],pcs[1],long],400),true)
+  assert.equal(compactSwitch(pcs,700),true)
 })
 
 test('computer switch tries direct routes before relay and never changes computer if an address was reassigned',async()=>{

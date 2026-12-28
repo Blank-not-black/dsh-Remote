@@ -133,7 +133,7 @@
         const out=new URLSearchParams({hostId:host,token:result.token,server:base})
         for(const k of ['localName','exclude','relay','relaySetup','pairSession'])
           for(const v of q.getAll(k))out.append(k,v)
-        return {url:'dshremote://pair?'+out,name:result.computer,role:result.role}
+        return {url:'dshremote://pair?'+out,name:result.computer,computerAuto:result.computerAuto,role:result.role}
       }
       if(result.status==='joining'){
         if(!join||response||!result.request?.startsWith('dtr1.'))throw Error('INVALID_TREE')

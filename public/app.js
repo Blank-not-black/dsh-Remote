@@ -909,6 +909,7 @@ function syncGroupToken(group, token) {
     delete server.treeOwner
     delete server.connectedTreeHost
     delete server.computer
+    delete server.computerAuto
     delete server.relayOwner
     delete server.allowPlainRelay
     changed++
@@ -971,11 +972,13 @@ function loadServers() {
   state.servers = data.servers.filter(s => s && typeof s.url === 'string')
     .map(s => ({ id: s.id || newServerId(), url: s.url.replace(/\/+$/, ''), note: s.note || '', group: s.group || '默认', token: s.token == null ? legacyToken : normalizedServerToken(s.token),
       ...(typeof s.computer === 'string' ? { computer: s.computer.slice(0,64) } : {}),
+      ...(typeof s.computerAuto === 'boolean' ? { computerAuto: s.computerAuto } : {}),
       ...(typeof s.treeOwner==='string'&&typeof s.treeHost==='string'?{treeOwner:s.treeOwner,treeHost:s.treeHost}:{}),
       ...(s.allowPlainRelay === true ? { allowPlainRelay: true } : {}),
       ...(typeof s.relayOwner === 'string' && s.relayOwner ? { relayOwner: s.relayOwner } : {}),
       ...(s.pairing && /^[a-f0-9]{32}$/.test(s.pairing.id) && Array.isArray(s.pairing.excluded) ? { pairing: s.pairing } : {}),
       ...(typeof s.cacheRelayOrigin === 'string' && /^[a-f0-9]{64}$/.test(s.cacheRelayPin || '') ? { cacheRelayOrigin: s.cacheRelayOrigin, cacheRelayPin: s.cacheRelayPin } : {}) }))
+  state.hostNumbers = globalThis.DshDeviceHub?.hostNumbers?.(state.servers, data.hostNumbers)
   state.groups = Array.isArray(data.groups) && data.groups.length ? data.groups : ['默认']
   state.activeGroup = state.groups.includes(data.activeGroup) ? data.activeGroup : '默认'
   state.autoSelect = data.autoSelect || {}
@@ -998,9 +1001,11 @@ function loadServers() {
 }
 
 function saveServers() {
+  state.hostNumbers = globalThis.DshDeviceHub?.hostNumbers?.(state.servers, state.hostNumbers)
   globalThis.DshTablet?.routesChanged?.()
   LS.set('servers-v2', JSON.stringify({
     servers: state.servers,
+    hostNumbers: state.hostNumbers,
     groups: state.groups,
     activeGroup: state.activeGroup,
     autoSelect: state.autoSelect,
@@ -1910,6 +1915,7 @@ function editServer(id) {
     delete s.treeOwner
     delete s.connectedTreeHost
     delete s.computer
+    delete s.computerAuto
     delete s.relayOwner
     delete s.allowPlainRelay
     delete s.cacheRelayOrigin
@@ -9372,7 +9378,10 @@ function applyPairUrl(url, options = {}) {
         state.servers.unshift(item)
       }
       if (hostId) {
-        if (options.personal && options.computer) item.computer = options.computer
+        if (options.personal && options.computer) {
+          item.computer = options.computer
+          item.computerAuto = options.computerAuto
+        }
         item.pairing = { id: hostId, source: 'qr', port: Number(new URL(server).port || 80),
           localName: /^[a-z0-9-]{1,63}\.local$/.test(localName) ? localName : '',
           excluded }
@@ -10946,8 +10955,10 @@ function importPersonalTree(tree) {
   let changed = globalThis.DshAccountTree?.mergeRoutes(state,tree,newServerId)
   for (const entry of state.servers) {
     const host = tree.hosts.find(h => h.id === (entry.pairing?.id || entry.treeHost || entry.connectedTreeHost))
-    if (host && entry.computer !== host.name && (entry.treeOwner === tree.account || serverToken(entry) === state.token)) {
+    if (host && (entry.computer !== host.name || entry.computerAuto !== host.autoName) &&
+        (entry.treeOwner === tree.account || serverToken(entry) === state.token)) {
       entry.computer = host.name
+      entry.computerAuto = host.autoName
       changed = true
     }
   }

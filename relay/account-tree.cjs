@@ -72,7 +72,8 @@ function assertTree(t){
     check(Array.isArray(t[key])&&t[key].length<=limit&&new Set(t[key].map(x=>x.id)).size===t[key].length)
     for(const r of t[key]){
       check(idOK(r.id)&&label(r.name)===r.name&&!!r.name&&Number.isSafeInteger(r.seq)&&r.seq>=1)
-      if(key==='hosts')check(Array.isArray(r.urls)&&JSON.stringify(normalizedRoutes(r.urls))===JSON.stringify(r.urls)&&
+      if(key==='hosts')check((r.autoName===undefined||typeof r.autoName==='boolean')&&
+        Array.isArray(r.urls)&&JSON.stringify(normalizedRoutes(r.urls))===JSON.stringify(r.urls)&&
         /^[0-9a-f]{64}$/.test(r.fingerprint))
       else check(typeof r.pub==='string'&&digest(r.pub).slice(0,32)===r.id&&
         (r.role===undefined||roles.includes(r.role))&&(r.role!=='limited'||idOK(r.scope)))
@@ -148,7 +149,11 @@ class AccountTree {
     const id=this.identity()
     check(idOK(id),'HOST_ID_UNAVAILABLE')
     const source=this.describe(),prior=this.tree?.hosts.find(h=>h.id===id)
-    const row={id,name:label(name)||prior?.name||label(source.name)||'主机 '+id.slice(-6),
+    // Preserve the actual name for pairing and identification. Controllers
+    // can use a compact label only when the owner hasn't chosen a name.
+    const custom=label(name),system=label(source.name)||'主机 '+id.slice(-6)
+    const row={id,name:custom||prior?.name||system,
+      autoName:!custom&&(!prior||(prior.autoName??(prior.name===system))),
       fingerprint:source.fingerprint,urls:normalizedRoutes(source.urls),grant:source.grant||'',
       plan:source.plan||'',expiry:source.expiry||0,cloud:this.data?.cloud!==false,encrypted:!!source.encrypted,auto:prior?.auto!==false,seq:prior?.seq||1}
     if(prior?.recovery)row.recovery=prior.recovery
@@ -198,6 +203,7 @@ class AccountTree {
     const current=tree.hosts.filter(h=>!h.removed)
     check(current.length===1&&current[0].id===host)
     const row={...this.record(current[0].name),cloud:false,recovery:random(16),seq:current[0].seq+1}
+    if(current[0].autoName===true)row.autoName=true
     // Never restore access from a potentially stale backup. Keep revocations,
     // retire the old host and require fresh, local approval after a reinstall.
     tree.hosts=tree.hosts.filter(h=>h.id!==row.id&&h.fingerprint!==row.fingerprint)
@@ -387,7 +393,9 @@ class AccountTree {
     if(p.status==='approved'||p.status==='received'){
       check(this.active(id),'DEVICE_REVOKED')
       value.token=this.token(this.identity(),id)
-      value.computer=this.tree.hosts.find(h=>h.id===this.identity())?.name
+      const computer=this.tree.hosts.find(h=>h.id===this.identity())
+      value.computer=computer?.name
+      value.computerAuto=computer?.autoName
       p.status='received'
     }
     return reply(value)

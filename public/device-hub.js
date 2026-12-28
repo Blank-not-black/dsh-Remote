@@ -5,6 +5,35 @@
   const text=(zh,en)=>root.I18N?.lang==='en'?en:zh
   const $=id=>document.getElementById(id)
   const roles=()=>({manager:text('管理设备','Manager'),personal:text('普通设备','Personal'),limited:text('受限设备','Limited')})
+  const hostId=s=>s.pairing?.id||s.treeHost||s.connectedTreeHost
+  // A scan prepends routes and a refresh can replace them. Keep the local
+  // display numbers keyed by computer, independently of route or credential.
+  function hostNumbers(servers,saved){
+    const ids=new Set(servers.filter(s=>s.url&&s.token).map(hostId).filter(Boolean))
+    const assigned=new Map(),used=new Set()
+    for(const id of ids){
+      const n=saved?.[id]
+      if(Number.isSafeInteger(n)&&n>0&&!used.has(n)){assigned.set(id,n);used.add(n)}
+    }
+    let next=1
+    for(const id of ids)if(!assigned.has(id)){
+      while(used.has(next))next++
+      assigned.set(id,next++)
+    }
+    return Object.fromEntries(assigned)
+  }
+  function hostLabel(entries){
+    const named=entries.find(s=>s.computer?.trim())
+    const computer=named?.computer.trim()
+    const local=entries.find(s=>s.pairing?.localName)?.pairing.localName.replace(/\.local$/i,'')
+    const group=entries.find(s=>s.group&&s.group!=='默认'&&!/^PC [a-f0-9]{6}(-\d+)?$/.test(s.group))?.group
+    // Earlier gateways didn't distinguish a deliberate rename from the OS
+    // name. Keep ambiguous names, including long personal labels.
+    if(!computer)return {preferred:group,original:local}
+    const automatic=named.computerAuto??(computer.split('.')[0].toLowerCase()===local?.toLowerCase()||
+      /^(?:(?:DESKTOP|LAPTOP)-[a-z0-9]{7}|WIN-[a-z0-9]{11})$/i.test(computer))
+    return automatic?{original:computer}:{preferred:computer}
+  }
   // A saved address group is a routing preference, never proof of a computer.
   // Keep all routes for display, but never pool credentials for selection or previews.
   function hosts(state,scope){
@@ -12,24 +41,36 @@
     const matches=s=>s.url===state.server&&s.token===state.token
     const current=state.servers.find(s=>s.group===state.activeGroup&&matches(s))||state.servers.find(matches)
     for(const s of state.servers){
-      const id=s.pairing?.id||s.treeHost||s.connectedTreeHost
+      const id=hostId(s)
       if(!id||!s.url||!s.token)continue
       if(!index.has(id))index.set(id,[])
       index.get(id).push(s)
     }
-    const used=new Set(),all=[]
+    const numbers=hostNumbers(state.servers,state.hostNumbers),all=[]
     for(const [id,routes] of index){
       const active=routes.includes(current)
       const chosen=active?current:routes.find(s=>s.token.startsWith('dt1_'))||routes[0]
       const entries=routes.filter(s=>s.token===chosen.token)
-      const computer=entries.find(s=>s.computer?.trim())?.computer?.trim()
-      const local=entries.find(s=>s.pairing?.localName)?.pairing.localName
-      const group=entries.find(s=>s.group&&s.group!=='默认'&&!/^PC [a-f0-9]{6}(-\d+)?$/.test(s.group))?.group
-      const title=computer||group||local?.replace(/\.local$/i,'')||text('未命名电脑','Unnamed computer')
-      let name=title
-      for(let i=2;used.has(name);i++)name=title+' ('+i+')'
-      used.add(name)
-      all.push({key:scope(id,chosen.token),id,name,routes,entries,active})
+      const {preferred,original}=hostLabel(entries)
+      all.push({key:scope(id,chosen.token),id,name:preferred,original,routes,entries,active})
+    }
+    all.sort((a,b)=>numbers[a.id]-numbers[b.id])
+    const used=new Set()
+    for(const h of all)if(h.name){
+      const base=h.name
+      for(let i=2;used.has(h.name);i++)h.name=base+' ('+i+')'
+      used.add(h.name)
+    }
+    const numbered=n=>text('主机'+n,'Host '+n)
+    const reserved=new Set(all.filter(h=>!h.name).map(h=>numbered(numbers[h.id])))
+    let spare=1
+    for(const h of all)if(!h.name){
+      h.name=numbered(numbers[h.id])
+      if(used.has(h.name)){
+        while(used.has(numbered(spare))||reserved.has(numbered(spare)))spare++
+        h.name=numbered(spare++)
+      }
+      used.add(h.name)
     }
     return all
   }
@@ -193,6 +234,11 @@
     refresh()
     window.scrollTo(0,0)
   }
+  function compactSwitch(all,width){
+    // Two computers always fit as tabs. Badges must not change the control
+    // type while the user is about to switch.
+    return all.length>3||all.length===3&&(width<4*86||all.some(h=>h.name.length>10))
+  }
   function drawSwitch(all){
     const strip=$('host-switch'),current=all.find(h=>h.active)
     const multi=all.length>1&&!!current
@@ -215,8 +261,7 @@
       const n=snapshots.get(h.key)?.pending.length
       return {h,n,title:h.name+(n?' · '+n:'')}
     })
-    const compact=all.length>3||choices.some(c=>c.title.length>10)||
-      (strip.clientWidth||innerWidth)<(choices.length+1)*86
+    const compact=compactSwitch(all,strip.clientWidth||innerWidth)
     const signature=JSON.stringify([compact,overview,label,choices.map(c=>[c.h.key,c.h.active,c.title])])
     if(strip.dataset.render!==signature){
       strip.dataset.render=signature
@@ -242,7 +287,11 @@
         choices.forEach(({h,title},i)=>menu.add(new Option(title,String(i),false,!overview&&h.active)))
         menu.onchange=()=>{if(menu.value)void select(choices[Number(menu.value)].h);strip.dataset.render=''}
         strip.append(menu)
-      }else for(const {h,n} of choices)strip.append(tab(h.name,!overview&&h.active,()=>select(h),n))
+      }else for(const {h,n} of choices){
+        const item=tab(h.name,!overview&&h.active,()=>select(h),n)
+        item.title=h.name
+        strip.append(item)
+      }
     }
     if(!overview)return
     const sections=summary(all,snapshots)
@@ -402,13 +451,16 @@
     const pcs=section(fragment,text('我的电脑','My computers'))
     for(const h of all){
       const path=routeType(h.entries.find(s=>s.url===app.state.server))
-      const info=h.active?app.status()+' · '+path:routeSummary(h,app.state)
-      const pc=row('pc',h.name,info,()=>select(h),h.active?text('当前','Current'):'')
+      const status=h.active?app.status()+' · '+path:routeSummary(h,app.state)
+      const original=h.original!==h.name?h.original:''
+      const pc=row('pc',h.name,original||status,()=>select(h),h.active?text('当前','Current'):'')
+      if(original)pc.querySelector('.hub-copy').append(el('small','',status))
       if(h.active){
         pc.classList.add('hub-current')
         pc.setAttribute('aria-current','true')
       }
-      pc.setAttribute('aria-label',h.name+' · '+(h.active?text('当前电脑','Current computer')+' · ':'')+info+' · '+text('查看会话','View conversations'))
+      pc.setAttribute('aria-label',[h.name,original,h.active&&text('当前电脑','Current computer'),status,
+        text('查看会话','View conversations')].filter(Boolean).join(' · '))
       pcs.append(pc)
     }
     if(!all.length)pcs.append(row('pc',text('添加第一台电脑','Add your first computer'),
@@ -578,7 +630,7 @@
         }
       })
       if(!valid())return true
-      if(!app.apply(result.url,{computer:result.name,personal:true}))throw Error('INVALID_TREE')
+      if(!app.apply(result.url,{computer:result.name,computerAuto:result.computerAuto,personal:true}))throw Error('INVALID_TREE')
       task.target=active()?.key
       retrySessions()
     }catch(error){
@@ -612,7 +664,7 @@
     restoreFilter=null
     if(target&&target.key===active()?.key)app.state.workspaceFilter=target.filter
   }
-  root.DshDeviceHub={hosts,summary,routeSummary,upgradePlan,pairMode,planning:()=>!!planning,
+  root.DshDeviceHub={hosts,hostNumbers,compactSwitch,summary,routeSummary,upgradePlan,pairMode,planning:()=>!!planning,
     select,clear,forget,mount,view,opened,capture,refresh,sessions,scan,installTree,paired,workspacesReady,
     filterChanged:()=>{restoreFilter=null},pairing:()=>!!pairing}
 })(typeof window==='undefined'?globalThis:window)

@@ -326,8 +326,8 @@
     function connection() {
       // Snapshot only at user request. No identifiers or credentials in URLs,
       // storage, window.name or messages. Each runtime keeps its own epoch.
-      const {servers,groups,activeGroup,groupActive,autoSelect,server,token} = app.state
-      return structuredClone({servers,groups,activeGroup,groupActive,autoSelect,server,token})
+      const {servers,groups,activeGroup,groupActive,autoSelect,server,token,hostNumbers} = app.state
+      return structuredClone({servers,groups,activeGroup,groupActive,autoSelect,server,token,hostNumbers})
     }
     function drafts(key, fallback) {
       if (!key) return fallback
