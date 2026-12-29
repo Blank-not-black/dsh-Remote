@@ -747,6 +747,117 @@ test('contract 13: legacy submitted and approved rows remain readable', async t 
 const serviceReview = (f, receipt, verifiedAmountCents) => ({ ...approval(receipt), verifiedAmountCents, paidAt: f.now() })
 const beijing = time => Date.parse(time + '+08:00')
 
+test('reopened checkout accepts the earlier draft payment without changing either creation time', async t => {
+  const start = beijing('2026-12-29T18:08:52.208'), paidAt = beijing('2026-12-29T18:09:33')
+  const f = await httpFixture(t, { serviceOrders: true, start })
+  const a = await f.draft()
+  const email = 'buyer@example.test'
+  assert.equal((await f.call(a.route + '/contact', a.token, { email: 'Buyer@example.test' })).status, 200)
+  assert.equal((await f.raw(a.route + '/qr', a.token)).status, 200)
+  const createdAt = beijing('2026-12-29T18:10:29.143')
+  f.setNow(createdAt)
+  const b = await f.draft()
+  assert.notEqual(a.id, b.id)
+  assert.equal((await f.call(a.route, b.token)).status, 403)
+  const submittedAt = beijing('2026-12-29T18:10:54.889')
+  f.setNow(submittedAt)
+  assert.equal((await f.call(b.route, b.token, { ...input('5'), email })).body.status, 'submitted')
+  const review = { ...serviceReview(f, 'wx-reopened-order', 500), paidAt }
+  const approve = data => f.call('api/admin/applications/' + b.id + '/approve', ADMIN, { ...review, ...data })
+  for (const invalid of [undefined, paidAt - 7 * DAY, Math.floor(start / 1000) * 1000 - 1, submittedAt + 1]) {
+    const result = await approve({ paidAt: invalid })
+    assert.equal(result.status, 409)
+    assert.equal(result.body.error, 'ORDER_PAYMENT_OUTSIDE_WINDOW')
+  }
+  assert.equal((await approve({ verifiedAmountCents: 1000 })).body.error, 'ORDER_AMOUNT_MISMATCH')
+  const accepted = await approve({})
+  assert.equal(accepted.status, 200, accepted.body.error)
+  assert.equal(accepted.body.status, 'approved')
+  assert.deepEqual((await approve({})).body, accepted.body)
+  const rows = (await f.call('api/admin/applications', ADMIN)).body.applications
+  assert.equal(rows.find(row => row.id === a.id).createdAt, start)
+  const row = rows.find(item => item.id === b.id)
+  assert.equal(row.createdAt, createdAt)
+  assert.equal(row.submittedAt, submittedAt)
+  assert.equal(row.paidAt, paidAt)
+  assert.deepEqual(row.paymentDraft, { id: a.id, from: start })
+  assert.ok(!JSON.stringify((await f.call(b.route, b.token)).body).includes(a.id))
+})
+
+test('reopened checkout cannot borrow unrelated, unconfirmed, expired or already submitted drafts', t => {
+  const f = fixture(t, { serviceOrders: true, start: at('10:00') })
+  const { store } = f, email = 'buyer@example.test'
+  const contact = (draft, value = email) => store.saveContact(draft.id, draft.token, { email: value })
+  const expired = store.draft()
+  contact(expired)
+  f.advance(90 * MINUTE)
+  const other = store.draft(), late = store.draft(), rejected = store.draft()
+  contact(other, 'other@example.test')
+  verifyEmail(store, store.draft(), email)
+  contact(rejected)
+  store.submit(rejected.id, rejected.token, input('5'))
+  store.reject(rejected.id, 'isolated test')
+  contact(store.draft(undefined, undefined, { packs: [1] }))
+  contact(store.treeDraft({ proof: 'e'.repeat(64), id: '', target: 'a'.repeat(64), months: 1 }))
+  const paidAt = f.now()
+  f.advance(MINUTE)
+  const b = store.draft()
+  f.advance(MINUTE)
+  contact(late)
+  contact(b, 'other@example.test')
+  store.submit(b.id, b.token, { ...input('5'), email, paymentDraft: { id: other.id, from: paidAt } })
+  const review = serviceReview(f, 'wx-unrelated-order', 500)
+  assert.throws(() => store.approve(b.id, { ...review, paidAt }), /ORDER_PAYMENT_OUTSIDE_WINDOW/)
+  assert.equal(store.approve(b.id, review).status, 'approved')
+})
+
+test('reopened checkout never backdates a changed contact and keeps an overlapping legacy draft eligible', t => {
+  const f = fixture(t, { serviceOrders: true, start: at('10:00') })
+  const { store } = f, email = 'buyer@example.test'
+  const a = store.draft(), changed = store.draft()
+  store.saveContact(a.id, a.token, { email })
+  store.saveContact(changed.id, changed.token, { email: 'other@example.test' })
+  f.registry.change(state => { delete state.sponsorship.applications[0].contactSavedAt })
+  const paidAt = f.now()
+  f.advance(89 * MINUTE)
+  store.saveContact(changed.id, changed.token, { email: 'replacement@example.test' })
+  const b = store.draft(), c = store.draft()
+  f.advance(2 * MINUTE) // A expired between B's creation and proof upload.
+  store.submit(b.id, b.token, { ...input('5'), email })
+  store.submit(c.id, c.token, { ...input('5'), email: 'replacement@example.test' })
+  const review = { ...serviceReview(f, 'wx-overlapping-draft', 500), paidAt }
+  assert.throws(() => store.approve(c.id, review), /ORDER_PAYMENT_OUTSIDE_WINDOW/)
+  assert.equal(store.approve(b.id, review).status, 'approved')
+  assert.throws(() => store.approve(c.id, { ...review, paidAt: f.now() }), /RECEIPT_ALREADY_USED/)
+})
+
+test('reopened checkout freezes the earliest matching quote at submission across cleanup and delayed review', t => {
+  const start = at('10:00') + 208, f = fixture(t, { serviceOrders: true, start })
+  const { store } = f, email = 'buyer@example.test'
+  const draft = packs => {
+    const d = store.draft(undefined, undefined, { packs })
+    store.saveContact(d.id, d.token, { email })
+    return d
+  }
+  draft([1]) // Same price as two months, different service.
+  f.advance(MINUTE)
+  const a = draft([0, 0])
+  const paidAt = Math.floor(f.now() / 1000) * 1000
+  f.advance(MINUTE)
+  store.saveContact(a.id, a.token, { email })
+  draft([0, 0])
+  f.advance(MINUTE)
+  const b = draft([0, 0])
+  store.submit(b.id, b.token, input('10'))
+  f.advance(8 * DAY)
+  store.draft()
+  const restarted = new Sponsorship({ file: f.file, adminToken: ADMIN, now: f.now })
+  assert.ok(!restarted.list().some(row => row.id === a.id))
+  const review = serviceReview(f, 'wx-delayed-review', 1000)
+  assert.throws(() => restarted.approve(b.id, { ...review, paidAt: paidAt - 1 }), /ORDER_PAYMENT_OUTSIDE_WINDOW/)
+  assert.equal(restarted.approve(b.id, { ...review, paidAt }).status, 'approved')
+})
+
 function sharedSponsor(f) {
   const { store } = f
   const app = store.draft()

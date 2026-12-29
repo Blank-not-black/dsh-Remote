@@ -1016,6 +1016,7 @@ test('new checkout locks the server quote, submits a proof and delivers the acti
   assert.equal(h.get('amount').readOnly, true)
   assert.equal(h.get('order-quote').focused, true)
   assert.equal(h.get('step-pay')['aria-current'], 'step')
+  assert.match(h.get('verify-help').textContent, /付款时保存的邮箱.*补交截图.*切勿重复付款/)
   assert.equal(h.get('payment').hidden, true)
   await showPayment(h, 'invalid')
   assert.match(h.get('message').textContent, /有效的接收邮箱/)
@@ -1134,6 +1135,17 @@ test('new renewal quotes one shared term and keeps the original application reco
   h.fire('return-application'); await settle()
   assert.equal(h.get('return-application').hidden, true)
   assert.match(h.get('status').textContent, new RegExp(credential.id))
+})
+
+test('reopened checkout shows the earlier number to the operator without prefilling a payment', async t => {
+  const from = Date.parse('2026-12-29T18:08:52.208+08:00')
+  const h = await reviewFixture(t, { row: {
+    order: { kind: 'open', amountCents: 500, periods: [{ startsAt: from, expiresAt: from + 86400000, packs: 0 }] },
+    paymentDraft: { id: 'R9988776655443322', from }
+  } })
+  assert.match(h.get('review-info').textContent, /R9988776655443322.*18:08:52.*备注/)
+  assert.equal(h.get('paid-at').value, '')
+  assert.ok(!h.calls.some(call => call.url.endsWith('/approve')))
 })
 
 test('the operator must enter the exact actual payment for an order before approving', async t => {

@@ -260,6 +260,8 @@
           if (row.note) info.textContent += '\n处理说明：' + row.note
         }
         if (row.order) info.textContent += '\n' + orderNames[row.order.kind] + '订单 · ' + yuan(row.order.amountCents)
+        if (row.paymentDraft) info.textContent += '\n同邮箱、同套餐的旧编号 ' + row.paymentDraft.id +
+          ' · 付款窗口起点 ' + when(row.paymentDraft.from) + '。请核对收款备注中的编号和付款截图。'
         if (row.renewalOf) info.textContent += '\n续费原申请 ' + row.renewalOf + ' · 付款截止 ' + when(row.renewalDeadline) + (row.paidAt ? ' · 实际到账 ' + when(row.paidAt) : '')
         if (row.usage) info.textContent += row.usage.unavailable || row.usage.usedBytes == null ? '\n流量统计暂不可用' : '\n' + (row.usage.online ? '有主机在线' : '暂无主机在线') + ' · 本期流量 ' + (row.usage.usedBytes / 1e9).toFixed(2) + ' GB'
         card.append(heading, info)
@@ -676,6 +678,9 @@
         : '邮箱仅保存在' + (appMode ? '本机 App' : '当前浏览器标签页') + '，提交截图时才发送给运营。' +
           (config.mailEnabled ? '主动试发测试邮件也会发送邮箱。' : ''))
       : (hostMode ? '主机不会读取原申请邮箱。' : '') + '查看付款码前，邮箱会保存到本单，供运营核对和联系。无需验证邮箱。'
+    if (draft && !legacy && value.order?.kind === 'open' && !value.treeOrder) {
+      $('verify-help').textContent += '如果已付款，重开页面后编号变了，请核对期数，填写付款时保存的邮箱，直接补交截图，切勿重复付款。'
+    }
     const pending = draft || value.status === 'submitted'
     const ownService = serviceExpiry(value) || value.renewable || value.orderOptions
     const useOriginal = !ownService && !!original

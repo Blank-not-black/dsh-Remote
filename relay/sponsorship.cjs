@@ -66,6 +66,28 @@ function emailAddress(value) {
   if (typeof value !== 'string' || value.length > 254 || !/^[^\s@<>\x00-\x1f]+@[^\s@<>\x00-\x1f]+\.[^\s@<>\x00-\x1f]+$/.test(value)) throw fault('INVALID_EMAIL')
   return value.toLowerCase()
 }
+
+// A lost browser session can leave the payment on a different opening draft.
+// Snapshot only the payment window at submission. Email never authorizes access
+// to the other draft, and later edits or cleanup must not change this review.
+function previousPaymentDraft(applications, row) {
+  if (row.order?.kind !== 'open' || row.treeBinding) return
+  let earliest
+  for (const prior of applications) {
+    if (prior.contactSaved !== true || prior.email !== row.email || prior.treeBinding ||
+        prior.order?.kind !== 'open' || prior.submittedAt || !['draft', 'expired'].includes(prior.status)) continue
+    // The reservations must overlap directly. Never follow a chain of reopens.
+    if (prior.createdAt >= row.createdAt || prior.reservedUntil <= row.createdAt ||
+        row.createdAt - prior.createdAt >= DRAFT_MS) continue
+    if (prior.order.amountCents !== row.order.amountCents || prior.order.periods.length !== row.order.periods.length ||
+        !prior.order.periods.every((period, i) => period.packs === row.order.periods[i].packs)) continue
+    // Drafts from before contact timestamps were introduced only have createdAt.
+    const from = prior.contactSavedAt ?? prior.createdAt
+    if (from >= prior.createdAt && from < (earliest?.from ?? row.createdAt)) earliest = { id: prior.id, from }
+  }
+  return earliest
+}
+
 const renewalMatches = (grant, row) => grant?.plan === 'sponsor-basic' && !grant.revokedAt && row.status === 'approved' && grant.expiresAt === row.expiresAt && grant.periodStartsAt === row.approvedAt
 const renewalToken = (token, id) => crypto.createHmac('sha256', token).update('dsh-sponsor-renew-v1\0' + id).digest('base64url')
 
@@ -314,6 +336,7 @@ class Sponsorship {
       if (this.phase(state, row) !== 'draft') throw fault('APPLICATION_NOT_EDITABLE', 409)
       const email = emailAddress(input.email)
       if (this.emailTaken(state, row, email)) throw fault('EMAIL_ALREADY_ACTIVE', 409)
+      if (!row.contactSaved || email !== row.email) row.contactSavedAt = this.now()
       if (email !== row.email) {
         Object.assign(row, { email, emailVerifiedAt: 0, verifyCodeHash: '', verifyExpiresAt: 0, verifySent: false })
       }
@@ -495,6 +518,8 @@ class Sponsorship {
         fs.renameSync(temp, target)
       } finally { try { fs.unlinkSync(temp) } catch {} }
       Object.assign(row, { status: 'submitted', submittedAt: this.now(), email, amountCents: cents, proofType: proof.type, proofHash: digest(proof.bytes) })
+      const paymentDraft = previousPaymentDraft(service.applications, row)
+      if (paymentDraft) row.paymentDraft = paymentDraft
       created = true
       return { id, status: row.status, submittedAt: row.submittedAt }
     })
@@ -550,7 +575,8 @@ class Sponsorship {
   approveOrder(state, service, row, { startsAt, receiptHash, paidAt, verifiedAmountCents }) {
     const { id, order } = row
     if (verifiedAmountCents !== order.amountCents) throw fault('ORDER_AMOUNT_MISMATCH', 409)
-    if (!Number.isSafeInteger(paidAt) || paidAt < Math.floor(row.createdAt / 1000) * 1000 || paidAt > row.submittedAt) {
+    const paymentFrom = row.paymentDraft?.from ?? row.createdAt
+    if (!Number.isSafeInteger(paidAt) || paidAt < Math.floor(paymentFrom / 1000) * 1000 || paidAt > row.submittedAt) {
       throw fault('ORDER_PAYMENT_OUTSIDE_WINDOW', 409)
     }
     if (this.emailTaken(state, row, row.email)) throw fault('EMAIL_ALREADY_ACTIVE', 409)
@@ -606,6 +632,7 @@ class Sponsorship {
       const domain = hosts[0]?.domain || (grant && !grant.detachedAt && grant.domain)
       const { id, email, amountCents, createdAt, reservedUntil, submittedAt, approvedAt, expiresAt, deliveredAt, reviewedAt, note, grantId } = a
       return { id, email, amountCents, createdAt, reservedUntil, submittedAt, approvedAt, expiresAt, deliveredAt, reviewedAt, note, grantId,
+        ...(a.paymentDraft ? { paymentDraft: a.paymentDraft } : {}),
         ...(a.treeBinding ? { treeOrder: true } : {}), renewalOf: a.renewalOf, renewalDeadline: a.renewalDeadline, paidAt: a.paidAt, ...(a.order ? { order: a.order } : {}),
         emailVerified: !!a.emailVerifiedAt, unreadMessages: this.unread(a, 'operator'), status: this.phase(state, a),
         bound: hosts.length > 0, boundHosts: hosts.length, publicUrl: domain ? `https://${domain}` : '' }
