@@ -218,6 +218,29 @@ test('offline switches retain the original host and relay page even after retry;
     assert.deepEqual(f.calls,['refresh'])
   }
 })
+test('address management from denial, unavailable, cached list and message always targets the requested computer',async()=>{
+  for(const mode of ['denied','unavailable','list','message']){
+    const f=fixture()
+    const before=structuredClone(f.state)
+    f.controller.advanced=h=>f.calls.push([h.id,h.key])
+    if(mode==='unavailable')f.cache.cacheCatalog=async()=>[]
+    f.controller.select=async(h,valid,offline,denied)=>{
+      if(mode==='denied')denied('Pair again')
+      else offline('Check the relay')
+      return false
+    }
+    await f.select(mode==='message'?'same':undefined)
+    const dialog=f.dialog()
+    if(mode!=='message')assert.match(dialog.text(),mode==='denied'?/Pair again/:/Check the relay/)
+    if(mode==='list')assert.match(dialog.text(),/本机缓存/)
+    const inspect=dialog.all().find(n=>n.textContent==='检查连接方式')
+    assert.ok(inspect,mode)
+    inspect.click()
+    assert.equal(dialog.open,false)
+    assert.deepEqual(f.calls,[['b','b@2']])
+    assert.deepEqual(f.state,before)
+  }
+})
 test('opening a row on the already disconnected host never enters the live composer',async()=>{
   const f=fixture()
   assert.equal(f.hub.openCachedRow('same'),false)

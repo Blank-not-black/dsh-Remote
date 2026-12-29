@@ -1,0 +1,179 @@
+'use strict'
+const {test}=require('node:test')
+const assert=require('node:assert/strict')
+const vm=require('node:vm')
+const fs=require('node:fs')
+const {HostLinks}=require('../public/network.js')
+const settle=()=>new Promise(resolve=>setImmediate(resolve))
+
+function setup() {
+  const record=(id,source='manual')=>({url:'https://'+id+'-'+source+'.test',token:'fixture-'+id,pairing:{id,source}})
+  const a=record('a'),b=record('b'),relay=record('b','relay')
+  const hosts=[{key:'a1',id:'a',entries:[a],active:true},{key:'b1',id:'b',entries:[b,relay],active:false}]
+  const calls=[],shown=[]
+  let page,selected=a,enabled=true
+  const app={
+    hosts:()=>hosts,enabled:()=>enabled,selected:(url,token)=>url===selected.url&&token===selected.token,
+    focused:s=>page===s,choices:h=>h.entries.filter(e=>!e.disabled),
+    probe:async e=>{calls.push(e);return {ms:5}},changed(){},
+    create:link=>({
+      ownerLink:link, channels:{mux:{link:{state:'ws'}},host:{link:{state:'ws'}}},
+      reset(){this.closed=true},suspend(){this.paused=true},resume(){this.paused=false},repair(){this.running=true}
+    }),show:link=>shown.push(link)
+  }
+  const pool=new HostLinks(app)
+  function switchTo(entry) {
+    selected=entry
+    for(const h of hosts)h.active=h.entries.includes(entry)
+    page=pool.focus()
+    pool.sync()
+    return page
+  }
+  return {a,b,relay,hosts,calls,shown,app,pool,switchTo,enable:v=>{enabled=v}}
+}
+
+test('portrait A-B-A borrows the same live channels and independent approval/cursor state',async()=>{
+  const h=setup(),a=h.switchTo(h.a)
+  await settle()
+  const b=h.pool.links.get('b1')
+  assert.deepEqual(h.calls,[h.b])
+  assert.equal(h.pool.route(h.hosts[1]),h.b)
+  a.ownerLink.approvals.set('same',{title:'A'})
+  a.ownerLink.cursors.mux=23
+  assert.equal(h.switchTo(h.b),b.streams)
+  await settle()
+  assert.equal(b.cursors.mux,0)
+  assert.equal(b.approvals.size,0)
+  b.approvals.set('same',{title:'B'})
+  assert.equal(h.switchTo(h.a),a)
+  await settle()
+  assert.equal(a.ownerLink.cursors.mux,23)
+  assert.equal(a.ownerLink.approvals.get('same').title,'A')
+  assert.equal(b.approvals.get('same').title,'B')
+  assert.deepEqual(h.shown.map(x=>x.id),['a','b','a'])
+  assert.equal(a.closed,undefined)
+  assert.equal(b.streams.closed,undefined)
+  h.pool.suspend()
+  assert.equal(b.streams.paused,true)
+  h.pool.resume(a)
+  assert.equal(b.streams.paused,false)
+  h.pool.reset()
+  assert.equal(a.closed,true)
+  assert.equal(b.abort.signal.aborted,true)
+})
+
+test('a changed or removed standby route cannot be attached by an old probe or reused on a new network',async()=>{
+  for(const mutation of ['token','url','pin','remove','disable','network','suspend']){
+    const h=setup()
+    let resolve
+    h.app.probe=e=>new Promise(r=>{h.calls.push(e);resolve=r})
+    h.switchTo(h.a)
+    if(mutation==='token')h.b.token='changed'
+    if(mutation==='url')h.b.url='https://edited.test'
+    if(mutation==='pin')h.b.cacheRelayPin='a'.repeat(64)
+    if(mutation==='remove')h.hosts.pop()
+    if(mutation==='disable')h.b.disabled=true
+    if(mutation==='network')h.pool.reset()
+    if(mutation==='suspend')h.pool.suspend()
+    h.relay.disabled=true
+    resolve({ms:7})
+    await settle()
+    assert.equal(h.pool.links.has('b1'),false,mutation)
+    assert.deepEqual(h.calls,[h.b],mutation)
+  }
+})
+
+test('a failed direct path falls back to relay and a late disposal cannot close the replacement',async()=>{
+  const h=setup()
+  h.switchTo(h.a)
+  await settle()
+  const old=h.pool.links.get('b1')
+  old.started=old.verified=0
+  h.app.probe=async e=>({ms:e===h.relay?12:Infinity})
+  h.pool.sync()
+  await settle()
+  const link=h.pool.links.get('b1')
+  assert.notEqual(old,link)
+  assert.equal(old.streams.closed,true)
+  h.pool.dispose(old)
+  assert.equal(h.pool.route(h.hosts[1]),h.relay)
+  assert.equal(link.valid(),true)
+  h.hosts[1].entries=[]
+  h.pool.sync()
+  assert.equal(link.valid(),false)
+  assert.equal(link.streams.closed,true)
+})
+
+test('denied standby is isolated, retried with backoff and immediately rechecked after resume',async()=>{
+  const h=setup()
+  h.app.probe=async e=>{h.calls.push(e);return {ms:Infinity,denied:true}}
+  const a=h.switchTo(h.a)
+  await settle()
+  assert.equal(h.pool.status(h.hosts[1]),'denied')
+  h.pool.sync()
+  assert.equal(h.calls.length,2)
+  h.app.probe=async()=>({ms:7})
+  h.pool.resume(a)
+  await settle()
+  assert.equal(h.pool.status(h.hosts[1]),'online')
+  assert.equal(a.ownerLink.valid(),true)
+})
+
+test('background frames go to the originating host only, including identical session and approval IDs',()=>{
+  const src=fs.readFileSync(require.resolve('../public/app.js'),'utf8')
+  const notices=[],events=[],ui=[]
+  const c={window:{NativeBackground:{handlePendingEvent:(...x)=>notices.push(x),handleTaskEvent:(...x)=>notices.push(x)}},
+    LS:{get:()=> '1'},DshDeviceHub:{background:(...x)=>events.push(x)},refreshOtherSessions(){},onMuxFrame:f=>ui.push(f)}
+  vm.runInNewContext(src.slice(src.indexOf('function syncLinkPending('),src.indexOf('function createHostStreams(')),c)
+  const h=setup(),a=h.switchTo(h.a).ownerLink
+  const b=h.pool.attach(h.hosts[1],h.b)
+  const frame={rpcId:'same',payload:{type:'approval/requested',sessionId:'s',approvalId:'one'}}
+  c.hostLinkFrame(a,'mux',frame)
+  c.hostLinkFrame(b,'mux',frame)
+  c.hostLinkFrame(b,'host',{payload:{type:'host/session-status',sessionId:'s',running:true}})
+  c.hostLinkFrame(b,'mux',{payload:{type:'approval/resolved',approvalId:'one'}})
+  assert.equal(a.approvals.size,1)
+  assert.equal(b.approvals.size,0)
+  assert.equal(ui.length,1)
+  assert.equal(notices.length,3)
+  assert.equal(notices.every(([base,token])=>base===b.server&&token===b.token),true)
+  assert.equal(events.every(([key])=>key===b.key),true)
+  h.pool.reset()
+  c.hostLinkFrame(b,'mux',frame)
+  assert.equal(notices.length,3)
+})
+
+test('a refusal clears only that host, ignores late success and a fresh focus gets clean channels',async()=>{
+  const h=setup(),a=h.switchTo(h.a).ownerLink
+  await settle()
+  const b=h.pool.links.get('b1'), rejected=[]
+  const src=fs.readFileSync(require.resolve('../public/app.js'),'utf8')
+  const c={state:{approvals:[1],questions:[2]},renderPending(){},showStreamState(){},authFailure:code=>rejected.push(code)}
+  vm.runInNewContext(src.slice(src.indexOf('function markLinkAuth('),src.indexOf('function showStreamState(')),c)
+  a.approvals.set('same',{})
+  b.approvals.set('same',{})
+  c.markLinkAuth(a,403)
+  c.markLinkAuth(a,200)
+  assert.deepEqual(rejected,[403])
+  assert.equal(a.approvals.size,0)
+  assert.equal(c.state.approvals.length,0)
+  assert.equal(a.streams.closed,true)
+  assert.equal(b.streams.closed,undefined)
+  assert.equal(b.approvals.size,1)
+  const fresh=h.switchTo(h.a).ownerLink
+  assert.notEqual(fresh,a)
+  assert.equal(a.valid(),false)
+  assert.equal(fresh.valid(),true)
+  assert.equal(h.pool.links.get('b1'),b)
+})
+
+test('an unpaired legacy group cannot silently switch to a different token or a device-tree member',()=>{
+  const src=fs.readFileSync(require.resolve('../public/app.js'),'utf8')
+  const old={id:'old',url:'http://legacy.test',group:'mixed',token:'old'}
+  const another={...old,id:'new',url:'http://new.test',token:'new'}
+  const tree={...old,id:'tree',url:'http://tree.test',treeHost:'host'}
+  const state={activeGroup:'mixed',groupActive:{mixed:'new'},autoSelect:{},server:old.url,token:old.token,servers:[old,another,tree]}
+  const c={state,CAP:{isNativePlatform:()=>true},activeServers:()=>state.servers,serverToken:s=>s.token}
+  vm.runInNewContext(src.slice(src.indexOf('function serverCandidates('),src.indexOf('async function pingServer(')),c)
+  assert.deepEqual(Array.from(c.serverCandidates(true),s=>s.id),['old'])
+})

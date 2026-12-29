@@ -65,8 +65,9 @@ test('changing the current token updates every address in its group', () => {
   assert.equal(context.state.servers.find(s => s.id === 'c').token, 'other')
 })
 
-test('addServer refuses a mixed-token group and otherwise reuses the group token', async () => {
+test('addServer refuses mixed tokens and confirms a legacy group token before reuse', async () => {
   const notices = []
+  let approved = false
   const context = vm.createContext({
     URL,
     I18N: { lang: 'zh' },
@@ -79,6 +80,7 @@ test('addServer refuses a mixed-token group and otherwise reuses the group token
       ],
     },
     $: () => ({ value: 'http://new' }),
+    confirm: () => approved,
     prompt: () => '',
     toast: (text, kind) => notices.push([text, kind]),
     newServerId: () => 'new-id',
@@ -90,23 +92,27 @@ test('addServer refuses a mixed-token group and otherwise reuses the group token
     '\n' + extract('async function addServer()', 'function editServer('), context)
   await context.addServer()
   assert.equal(context.state.servers.length, 2)
-  assert.match(notices.at(-1)[0], /令牌不一致/)
+  assert.equal(notices.at(-1)[0], 'servers.mixed')
   context.state.servers = [
     { id: 'a', url: 'http://a', token: 'group-token', group: 'g' },
   ]
+  await context.addServer()
+  assert.equal(context.state.servers.length, 1)
+  approved = true
   await context.addServer()
   assert.equal(context.state.servers.length, 2)
   assert.equal(context.state.servers[1].token, 'group-token')
 })
 
-test('editing one address applies its new token to the whole group', () => {
+test('rotating a current single-credential legacy token updates the group and re-verifies the edited address', () => {
   const answers = ['http://a', 'new-token', '', 'g']
+  let checked
   const context = vm.createContext({
     URL,
     I18N: { lang: 'zh' },
     t: key => key,
     state: {
-      activeGroup: 'g', server: 'http://a', token: 'old',
+      activeGroup: 'g', server: 'http://a', token: 'old', groupActive: { g:'a' },
       servers: [
         { id: 'a', url: 'http://a', token: 'old', group: 'g', cacheRelayPin: 'p' },
         { id: 'b', url: 'http://b', token: 'old', group: 'g' },
@@ -114,6 +120,8 @@ test('editing one address applies its new token to the whole group', () => {
       ],
     },
     prompt: () => answers.shift(),
+    displayServerUrl: value => value,
+    checkAddresses(group, entry) { checked = [group, entry.id, entry.token] },
     toast() {},
     saveServers() {},
     renderServers() {},
@@ -125,16 +133,19 @@ test('editing one address applies its new token to the whole group', () => {
   vm.runInContext(extract('function groupServers(', 'function setCurrentAccessToken(') +
     '\n' + extract('function editServer(', 'function removeServer('), context)
   context.editServer('a')
+  assert.equal(context.state.token, '')
+  assert.deepEqual(checked, ['g', 'a', 'new-token'])
   assert.deepEqual(context.state.servers.filter(s => s.group === 'g').map(s => s.token), ['new-token', 'new-token'])
   assert.equal(context.state.servers.find(s => s.id === 'c').token, 'keep')
   assert.equal('cacheRelayPin' in context.state.servers.find(s => s.id === 'a'), false)
 })
 
-test('the group header exposes a repair action only for mixed tokens', () => {
+test('the group only exposes repair for a current mixed legacy group', () => {
   assert.match(source, /data-sync-group="\$\{esc\(g\)\}"/)
-  assert.match(source, /本组地址令牌不一致/)
+  assert.match(source, /legacyRepair = mixedToken && g === state.activeGroup && !list.some\(hasHostIdentity\)/)
+  assert.match(fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8'), /本组地址令牌不一致/)
   assert.match(source, /syncGroupToken\(group, token\)/)
-  assert.match(source, /Editing one address changes the credential for the whole group/)
+  assert.match(source, /if \(rotateGroup\) syncGroupToken\(s.group, token\)/)
 })
 
 test('manual fallback stays in the selected group, including the probe and pairing', async () => {

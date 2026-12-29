@@ -38,7 +38,33 @@ final class PendingNotifications {
     } catch (Exception e) { throw new IllegalStateException(e); }
   }
 
-  static synchronized boolean handle(Context context, String base, String token, JSONObject frame, boolean enabled) {
+  // A host can move between LAN and relay at any time. Use one logical
+  // identity for deduplication and the exact receiving route for navigation.
+  static final class Owner {
+    final String base, token, pairingId, name, scope, key;
+    Owner(String base, String token, String pairingId, String name) {
+      this.base = PollBatch.normalizeBase(base);
+      this.token = token;
+      this.pairingId = pairingId;
+      this.name = name;
+      scope = pairingId.isEmpty() ? this.base : "paired:" + pairingId;
+      key = identity(scope, token);
+    }
+
+    String title(String text) { return name.isEmpty() ? text : name + " · " + text; }
+
+    Intent target(Intent intent) {
+      return intent.putExtra("pending_base", base)
+          .putExtra("pending_identity", identity(base, token))
+          .putExtra("pending_pairing_id", pairingId);
+    }
+  }
+
+  static boolean handle(Context context, String base, String token, JSONObject frame, boolean enabled) {
+    return handle(context, new Owner(base, token, "", ""), frame, enabled);
+  }
+
+  static synchronized boolean handle(Context context, Owner owner, JSONObject frame, boolean enabled) {
     JSONObject payload = frame.optJSONObject("payload");
     if (payload == null) return false;
     String type = payload.optString("type");
@@ -48,7 +74,7 @@ final class PendingNotifications {
     if (!requested && !resolved) return false;
     String id = approval ? payload.optString("approvalId") : requested ? frame.optString("rpcId") : payload.optString("questionRpcId");
     if (id.isEmpty() || id.length() > 1000) return false;
-    String host = identity(base, token), tag = host + ":" + (approval ? "a:" : "q:") + id;
+    String host = owner.key, tag = host + ":" + (approval ? "a:" : "q:") + id;
     SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     NotificationManager manager = context.getSystemService(NotificationManager.class);
     if (manager == null) return false;
@@ -61,10 +87,9 @@ final class PendingNotifications {
       return true;
     }
     if (!enabled || prefs.contains("seen:" + tag)) return false;
-    Intent open = new Intent(context, MainActivity.class).setAction(ACTION_OPEN)
+    Intent open = owner.target(new Intent(context, MainActivity.class)).setAction(ACTION_OPEN)
         .setData(android.net.Uri.parse("dshremote://attention/" + identity(tag, "")))
         .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        .putExtra("pending_base", base).putExtra("pending_identity", host)
         .putExtra("pending_session", payload.optString("sessionId"))
         .putExtra("pending_request", (approval ? "approval:" : "question:") + id);
     String file = approval ? TaskNotifications.approvalName(host, payload) : "";
@@ -72,7 +97,7 @@ final class PendingNotifications {
     if (!file.isEmpty()) body = context.getString(R.string.attention_file, file);
     else if (approval && payload.optString("toolName").matches("(?i)read|write|edit|apply_patch|bash|pwsh|powershell|shell|terminal|exec_command|run_command"))
       body = payload.optString("toolName");
-    if (!post(context, manager, tag, approval, body, open, false)) return false;
+    if (!post(context, manager, tag, approval, body, open, false, owner)) return false;
     SharedPreferences.Editor edit = prefs.edit();
     prune(prefs, manager, edit);
     edit.putLong("seen:" + tag, System.currentTimeMillis()).putBoolean("active:" + tag, true).apply();
@@ -81,11 +106,11 @@ final class PendingNotifications {
 
   static boolean test(Context context, String kind) {
     return post(context, context.getSystemService(NotificationManager.class), "result:test:" + kind,
-        "approval".equals(kind), context.getString(R.string.attention_test), new Intent(context, MainActivity.class), true);
+        "approval".equals(kind), context.getString(R.string.attention_test), new Intent(context, MainActivity.class), true, null);
   }
 
   private static boolean post(Context context, NotificationManager manager, String tag, boolean approval,
-      String body, Intent open, boolean test) {
+      String body, Intent open, boolean test, Owner owner) {
     if (manager == null || !manager.areNotificationsEnabled()) return false;
     if (Build.VERSION.SDK_INT >= 26) {
       channel(context);
@@ -93,6 +118,7 @@ final class PendingNotifications {
     }
     PendingIntent intent = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     String title = context.getString(approval ? R.string.attention_approval : R.string.attention_question);
+    if (owner != null) title = owner.title(title);
     Notification.Builder builder = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(context, CHANNEL) : new Notification.Builder(context);
     Notification notification = builder.setSmallIcon(approval ? R.drawable.ic_remote_approval : R.drawable.ic_remote_question)
         .setCategory(Notification.CATEGORY_MESSAGE).setColor(approval ? 0xffb45309 : 0xff4156bc).setContentTitle(title)
@@ -105,14 +131,18 @@ final class PendingNotifications {
   }
 
   /** Resolve the whole delivered batch before posting any requested reminders. */
-  static synchronized void handleBatch(Context context, String base, String token, JSONArray frames, boolean enabled) {
+  static void handleBatch(Context context, String base, String token, JSONArray frames, boolean enabled) {
+    handleBatch(context, new Owner(base, token, "", ""), frames, enabled);
+  }
+
+  static synchronized void handleBatch(Context context, Owner owner, JSONArray frames, boolean enabled) {
     if (frames == null) return;
     for (int pass = 0; pass < 2; pass++) for (int i = 0; i < frames.length(); i++) {
       JSONObject frame = frames.optJSONObject(i);
       JSONObject payload = frame == null ? null : frame.optJSONObject("payload");
       if (payload == null) continue;
       boolean resolved = payload.optString("type").endsWith("/resolved");
-      if (resolved == (pass == 0)) handle(context, base, token, frame, enabled);
+      if (resolved == (pass == 0)) handle(context, owner, frame, enabled);
     }
   }
 
@@ -140,7 +170,7 @@ final class PendingNotifications {
   }
 
   /**
-   * Host/credential switch: cancel notifications delivered for the previous
+   * Identity removed: cancel notifications delivered for the previous
    * identity and forget their active markers. `seen:` tombstones are kept so a
    * delayed replay of an already resolved request cannot resurrect a reminder;
    * requests from the old identity can no longer notify after the switch.

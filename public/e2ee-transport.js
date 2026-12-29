@@ -287,13 +287,19 @@
     target.append(guide, advanced)
     guide.hidden = true; advanced.hidden = true
     let selectedOrigin = '', identity = ''
+    // Host policy controls this panel only. A plain or inaccessible computer
+    // must never erase the phone's other pairings or shut down their proxies.
+    let policy
     async function loadPlanPolicy() {
+      guide.hidden = advanced.hidden = true
+      selectedOrigin = identity = status.textContent = ''
       try {
-        const ctx = connection()
-        const response = await root.fetch(ctx.url('/relay'), { headers: ctx.headers, cache: 'no-store', signal: root.AbortSignal?.timeout?.(8000) })
+        const ctx = policy = connection()
+        if (ctx.connected === false) return
+        const response = await root.fetch(ctx.url('/relay'), { headers: ctx.headers, cache: 'no-store', redirect:'error', signal: root.AbortSignal?.timeout?.(8000) })
         const value = response.ok ? await response.json() : null
+        if (policy !== ctx || !ctx.valid()) return
         const allowed = value?.e2ee?.allowed !== false && value?.e2ee?.enabled === true
-        if (!allowed) { try { bridge.clear?.() } catch {} }
         guide.hidden = !allowed
         advanced.hidden = !allowed
         if (allowed) renderMode()
@@ -307,7 +313,7 @@
       return ctx
     }
     function renderMode() {
-      if (guide.hidden) return
+      if (guide.hidden || !policy?.valid()) return
       try {
         const ctx = modeContext(), pairing = root.DshRelayAutoPair?.progress?.(ctx)
         const local = root.DshRelayAutoPair?.localUrl(ctx.url('/relay')) && /^Bearer \S+$/.test(ctx.headers?.authorization || '')
@@ -331,6 +337,7 @@
       } catch { modeSwitch.disabled = true; modeStatus.textContent = text('无法读取安全状态。','Security status unavailable.') }
     }
     modeSwitch.addEventListener('change', () => {
+      if (guide.hidden || !policy?.valid()) return
       const requested = modeSwitch.checked, ctx = modeContext(), origin = selectedOrigin
       renderMode()
       try {
@@ -344,7 +351,11 @@
         status.textContent = requested ? text('已开启；连接失败时不会自动降级。','Enabled. Connection failures never trigger fallback.') : text('已关闭端到端加密，HTTPS 仍保留。','End-to-end encryption disabled; HTTPS remains.')
       } catch { renderMode(); status.textContent = text('模式未能切换，原设置保留。开启失败时请检查系统和证书，不能跳过校验。','Mode change failed; the previous setting is kept. Check system support and the certificate; verification cannot be skipped.') }
     })
-    root.setInterval?.(renderMode, 1000); renderMode(); renderLog()
+    root.setInterval?.(() => {
+      if (!policy?.valid()) void loadPlanPolicy()
+      else renderMode()
+    }, 1000)
+    renderMode(); renderLog()
     if (bridge.supported?.() === false) status.textContent = text('此系统不支持 TLS 1.3，加密模式无法连接。可升级系统；若选择关闭，须先确认风险。','This system lacks TLS 1.3. Upgrade Android, or explicitly acknowledge the risks before disabling encryption.')
     button.addEventListener('click', () => file.click())
     file.addEventListener('change', async () => {

@@ -7,7 +7,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
-import java.net.URL;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -28,15 +28,24 @@ final class PairedRoute {
   static boolean verify(Context context, String base, String token, SharedPreferences prefs) {
     String id = prefs.getString("pairing_id", ""), pin = prefs.getString("pairing_pin", "");
     if (!base.equals(prefs.getString("base", "")) || !token.equals(prefs.getString("token", ""))) return false;
-    if (id.isEmpty()) return true; // Legacy and explicitly configured hosts.
-    if (!id.matches("[a-f0-9]{32}")) return false;
+    return check(context, base, token, id, pin, false) == 200;
+  }
+
+  static boolean pinMatches(Context context, String base, String pin, boolean allowPlainRelay) throws Exception {
+    if (pin.isEmpty()) return true;
+    JSONObject pair = new JSONObject(E2eeBridge.get(context).info(base));
+    return pair.optBoolean("configured") && (pair.optBoolean("encrypted") || allowPlainRelay)
+        && pair.optString("error").isEmpty()
+        && pin.equals(pair.optString("fingerprint"));
+  }
+
+  /** Only an address proof from the paired host authorizes a saved alternate. */
+  static int check(Context context, String base, String token, String id, String pin, boolean allowPlainRelay) {
+    if (!id.isEmpty() && !id.matches("[a-f0-9]{32}")) return 0;
     HttpURLConnection probe = null;
     try {
-      if (!pin.isEmpty()) {
-        JSONObject pair = new JSONObject(E2eeBridge.get(context).info(base));
-        if (!pair.optBoolean("configured") || !pair.optBoolean("encrypted") || !pair.optString("error").isEmpty()
-            || !pin.equals(pair.optString("fingerprint"))) return false;
-      }
+      if (!pinMatches(context, base, pin, allowPlainRelay)) return 401;
+      if (id.isEmpty()) return 200; // Active legacy route only. Never expand it into alternates.
       byte[] random = new byte[16]; new SecureRandom().nextBytes(random);
       String nonce = LanPairCrypto.hex(random);
       JSONArray request = new JSONArray().put("dsh-addresses-v1").put("request").put(nonce);
@@ -45,23 +54,25 @@ final class PairedRoute {
       probe.setUseCaches(false);
       probe.setConnectTimeout(3000); probe.setReadTimeout(3000);
       probe.setRequestProperty("Authorization", "DSH-Addresses " + nonce + "." + sign(token, request));
-      if (probe.getResponseCode() != 200) return false;
+      int status = probe.getResponseCode();
+      if (status == 401 || status == 403 || status == 426) return 401;
+      if (status != 200) return 0;
       try (InputStream in = probe.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
         byte[] buffer = new byte[1024]; int n;
         while ((n = in.read(buffer)) != -1) {
-          if (out.size() + n > 4096) return false;
+          if (out.size() + n > 4096) return 0;
           out.write(buffer, 0, n);
         }
         JSONObject reply = new JSONObject(out.toString("UTF-8"));
         JSONArray result = reply.getJSONArray("result");
-        if (result.length() != 5 || !id.equals(result.getString(0))) return false;
-        String host = new URL(base).getHost();
-        if (host.matches("[0-9.]+") && !host.equals(result.getString(4))) return false;
+        if (result.length() != 5 || !id.equals(result.getString(0))) return 0;
+        String host = new URI(base).getHost();
+        if (host.matches("[0-9.]+") && !host.equals(result.getString(4))) return 0;
         JSONArray fields = new JSONArray().put("dsh-addresses-v1").put("reply").put(nonce).put(result);
         return MessageDigest.isEqual(sign(token, fields).getBytes(StandardCharsets.UTF_8),
-            reply.getString("proof").getBytes(StandardCharsets.UTF_8));
+            reply.getString("proof").getBytes(StandardCharsets.UTF_8)) ? 200 : 0;
       }
-    } catch (Exception ignored) { return false; }
+    } catch (Exception ignored) { return 0; }
     finally {
       if (probe != null) { E2eeBridge.release(probe); probe.disconnect(); }
     }

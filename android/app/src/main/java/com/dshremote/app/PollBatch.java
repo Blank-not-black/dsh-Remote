@@ -122,6 +122,10 @@ final class PollBatch {
       count++;
     }
 
+    String singleSession() {
+      return sessions.size() == 1 ? sessions.keySet().iterator().next() : "";
+    }
+
     boolean read(String sid, int throughSeq) {
       java.util.List<Integer> entries = sessions.get(sid);
       if (entries == null || throughSeq <= 0) return false;

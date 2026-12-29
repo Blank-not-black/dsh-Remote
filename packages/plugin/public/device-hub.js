@@ -247,6 +247,27 @@
       pending:[...state.approvals,...state.questions].map(x=>x.sessionId)})
     refresh()
   }
+  function background(key,change){
+    if(!app)return
+    const host=list().find(h=>h.key===key&&!h.active)
+    if(!host)return
+    let data=snapshots.get(key)
+    if(!data){
+      data={rows:app.cached(host),pinned:[],pending:[],opened:app.history(key)}
+      snapshots.set(key,data)
+    }
+    for(const field of ['rows','pending','pinned'])if(change[field])data[field]=change[field]
+    if(change.sessionId){
+      const row=data.rows.find(r=>r.id===change.sessionId)
+      if(row)row.running=change.running
+    }
+    refresh()
+  }
+  function linkLabel(status){
+    if(!status)return ''
+    return ({online:text('已连接','Connected'),recovering:text('重连中','Reconnecting'),
+      checking:text('检查中','Checking'),offline:text('离线','Offline'),denied:text('需验证','Verify access')})[status]||''
+  }
   function restore(h){
     const position=positions.get(h.key)
     if(!position)return
@@ -296,7 +317,7 @@
     panel.tabIndex=0
     dialog.setAttribute('aria-label',host.name+' · '+text('本机缓存','Local cache'))
     dialog.append(head,panel)
-    let rows=[],selected,request=0,scroll=0
+    let rows=[],selected,request=0,scroll=0,reason=''
     function valid(){
       return dialog.open&&scene===turn&&list().some(h=>h.key===host.key)
     }
@@ -306,28 +327,32 @@
       dialog.remove()
     }
     function hint(message){panel.replaceChildren(el('p','hub-empty',message))}
-    function unavailable(denied=false){
+    function inspectConnection(){
+      const inspect=button(text('检查连接方式','Check connections'),()=>{
+        if(!valid())return
+        close()
+        app.advanced(host)
+      })
+      return inspect
+    }
+    function unavailable(denied=false,detail=reason){
       dialog.classList.remove('hub-connecting')
       dialog.classList.add('hub-unavailable')
       const different=original&&original.key!==host.key
       const status=denied?text('需要重新验证','Verification required'):text('暂时连不上','Unable to connect')
       title.textContent=host.name
       label.textContent=status
-      const message=denied?
+      const message=detail||(denied?
         text('请检查配对或访问权限。验证通过前不会显示本机缓存。','Check pairing and access. Saved messages stay hidden until verified.'):
-        text('这台电脑暂无对话缓存。请确认电脑已联网，且 DSH 正在运行。','No cached conversations. Check that the computer is online and DSH is running.')
+        text('这台电脑暂无对话缓存。请确认电脑已联网，且 DSH 正在运行。','No cached conversations. Check that the computer is online and DSH is running.'))
       const summary=el('div','hub-failure-info')
       const copy=el('div','hub-copy')
       copy.append(el('b','',denied?text('请重新验证「'+host.name+'」','Verify '+host.name):text('暂时连不上「'+host.name+'」','Cannot connect to '+host.name)),el('small','',message))
       summary.append(glyph('pc','hub-mark'),copy)
       dialog.setAttribute('aria-label',copy.textContent)
       const actions=el('div','hub-failure-actions')
-      const inspect=button(text('检查连接方式','Check connections'),()=>{
-        close()
-        if(!hostDetail(host,status))app.advanced()
-      })
       retry.hidden=false
-      actions.append(inspect,retry)
+      actions.append(inspectConnection(),retry)
       const stay=button(different?text('留在「'+original.name+'」','Stay on '+original.name):text('返回','Back'),close,'hub-link hub-stay')
       panel.replaceChildren(summary,actions,stay)
       stay.focus?.({preventScroll:true})
@@ -346,7 +371,8 @@
         const time=new Date(item.updatedAt).toLocaleString()
         card.append(row('recent',item.title||text('未命名会话','Untitled'),time,()=>read(item.id)))
       }
-      panel.replaceChildren(el('p','hub-note',text('未连接，以下 '+rows.length+' 条会话来自本机缓存，内容可能不完整。','Offline. Showing '+rows.length+' cached conversations. History may be incomplete.')),card)
+      const notice=text('以下 '+rows.length+' 条会话来自本机缓存，内容可能不完整。','Showing '+rows.length+' cached conversations. History may be incomplete.')
+      panel.replaceChildren(el('p','hub-note',[reason,notice].filter(Boolean).join(' ')),inspectConnection(),card)
       panel.scrollTop=scroll
     }
     async function read(id){
@@ -367,10 +393,11 @@
       if(!messages.length){
         dialog.classList.add('hub-catalog')
         hint(text('此会话没有可阅读的缓存。返回列表查看其他会话，或重新连接。','No cached messages for this conversation. Go back to the list or reconnect.'))
+        panel.append(inspectConnection())
         return
       }
       const fragment=document.createDocumentFragment()
-      fragment.append(el('p','hub-note',text('本机缓存 · ','Saved on this device · ')+new Date(cached.updatedAt).toLocaleString()))
+      fragment.append(el('p','hub-note',text('本机缓存 · ','Saved on this device · ')+new Date(cached.updatedAt).toLocaleString()),inspectConnection())
       for(const {user,body} of messages){
         const article=el('article',user?'hub-reader-user':'hub-reader-answer')
         article.append(el('small','',user?text('我','You'):'DSH'),el('div','',body))
@@ -379,7 +406,8 @@
       panel.replaceChildren(fragment)
       panel.scrollTop=panel.scrollHeight
     }
-    async function offline(id){
+    async function offline(id,detail){
+      reason=detail||''
       label.textContent=text('正在读取本机缓存…','Reading local cache…')
       try{rows=await root.DshHistory.cacheCatalog(app.historyScopes(host),host.key)}catch{}
       if(!valid())return
@@ -421,13 +449,13 @@
     if(current?.key!==host.key)remember()
     if(current?.key!==host.key||retry||app.disconnected()){
       const preview=cacheReader(host,turn,stay)
-      let offline=false,denied=false
+      let offline=false,denied=false,reason
       let ok
-      try{ok=await app.select(host,preview.valid,()=>{offline=true},()=>{denied=true})}
+      try{ok=await app.select(host,preview.valid,detail=>{offline=true;reason=detail},detail=>{denied=true;reason=detail})}
       catch{ok=false}
       if(!preview.valid()){preview.close();return}
-      if(!ok&&denied)return preview.unavailable(true)
-      if(!ok&&offline)return preview.offline(id)
+      if(!ok&&denied)return preview.unavailable(true,reason)
+      if(!ok&&offline)return preview.offline(id,reason)
       preview.close()
       if(!ok){
         const message=text('电脑暂时不可用，已保留原连接。','Computer unavailable. Your connection is unchanged.')
@@ -481,7 +509,8 @@
     const label=text('概览','Overview')
     const choices=all.map(h=>{
       const n=snapshots.get(h.key)?.pending.length
-      return {h,n,title:h.name+(n?' · '+n:'')}
+      const status=app.liveStatus?.(h)
+      return {h,n,status,title:[h.name,n,linkLabel(status)].filter(Boolean).join(' · ')}
     })
     const compact=compactSwitch(all,strip.clientWidth||innerWidth)
     const signature=JSON.stringify([compact,overview,label,choices.map(c=>[c.h.key,c.h.active,c.title])])
@@ -514,9 +543,13 @@
           if(target)void select(target)
         }
         strip.append(menu)
-      }else for(const {h,n} of choices){
+      }else for(const {h,n,status} of choices){
         const item=tab(h.name,!overview&&h.active,()=>select(h),n)
-        item.title=h.name
+        item.title=[h.name,linkLabel(status)].filter(Boolean).join(' · ')
+        if(status){
+          item.dataset.connection=status
+          item.setAttribute('aria-label',(item.getAttribute('aria-label')||h.name)+' · '+linkLabel(status))
+        }
         strip.append(item)
       }
     }
@@ -530,13 +563,15 @@
       card.dataset.group=key
       card.previousElementSibling.append(el('span','hub-total',String(entries.length)))
       for(const {host,id,title} of entries){
-        const item=row(key,title,host.name,()=>select(host,id))
+        const status=app.liveStatus?.(host)
+        const detail=status&&status!=='online'?[host.name,linkLabel(status),text('上次同步','Last synced')].join(' · '):host.name
+        const item=row(key,title,detail,()=>select(host,id))
         item.querySelector('small').prepend(glyph('pc'))
         card.append(item)
       }
     }
     if(!fragment.querySelector('section'))fragment.append(el('p','hub-empty',text('还没有待处理或最近打开的会话。选择上方的电脑查看全部会话。','Nothing here yet. Choose a computer above to see all conversations.')))
-    else fragment.append(el('p','hub-note',text('其他电脑显示上次同步的内容，打开时会重新核对。','Other computers show their last snapshot. Opening rechecks the conversation.')))
+    else fragment.append(el('p','hub-note',text('已连接的电脑会实时更新待办，打开会话时会再次核对。','Connected computers update pending items live. Conversations are verified on open.')))
     panel.replaceChildren(fragment)
   }
   function installTree(value,merge=true){
@@ -790,22 +825,27 @@
     content.append(head)
     const routes=section(content,text('连接方式','Connection methods'))
     const seen=new Set()
-    for(const s of [...host.routes].sort((a,b)=>Number(b.url===app.state.server)-Number(a.url===app.state.server))){
+    const priority=s=>s.url===app.state.server&&s.token===app.state.token?2:Number(host.entries.includes(s))
+    for(const s of [...host.routes].sort((a,b)=>priority(b)-priority(a))){
       let address=''
       try{address=new URL(s.url).host}catch{continue}
       const type=routeType(s)
       if(seen.has(type+address))continue
       seen.add(type+address)
-      routes.append(row(s.pairing?.source==='relay'?'cloud':'network',type,address,null,
-        host.active&&s.url===app.state.server?text('当前','Current'):''))
+      routes.append(row(s.pairing?.source==='relay'?'cloud':'network',type,address,go(()=>app.advanced(host,s)),
+        host.active&&s.url===app.state.server&&s.token===app.state.token?text('当前','Current'):''))
     }
     const manage=section(content,text('管理','Manage'))
     const data=treeKey===active()?.key?tree:null
+    const encrypted=data?.hosts?.some(h=>h.id===host.id&&h.encrypted)||host.entries.some(s=>s.treeEncrypted)
+    if(encrypted&&!host.entries.some(s=>s.pairing?.source==='relay'&&s.cacheRelayPin)){
+      routes.append(el('p','hub-note',text('这台电脑的加密中转需要在本机配对。请连接局域网后重新扫码。','Pair this computer’s encrypted relay on this device. Scan its code on the local network.')))
+    }
     const entry=data?.canRename&&data.hosts.find(x=>x.id===host.id)
     if(entry)manage.append(row('edit',text('修改主机名称','Rename computer'),
       text('建议不超过 4 个字','Keep it short for the home tabs'),go(()=>renameEntry(data,'host',entry))))
-    manage.append(row('sync',text('管理地址与自动选路','Manage addresses and automatic selection'),'',go(app.advanced)),
-      row('cloud',text('云中转','Cloud relay'),'',go(()=>app.settings('cloud-relay'))))
+    manage.append(row('sync',text('管理地址与自动选路','Manage addresses and automatic selection'),'',go(()=>app.advanced(host))))
+    if(host.active)manage.append(row('cloud',text('云中转','Cloud relay'),'',go(()=>app.settings('cloud-relay'))))
     content.append(button(error?text('重新连接','Try again'):text('查看会话','View conversations'),go(()=>select(host)),'hub-primary'))
     return true
   }
@@ -848,7 +888,7 @@
     const saved=more&&el('div','hub-card')
     for(const h of all){
       const path=routeType(h.entries.find(s=>s.url===app.state.server))
-      const status=h.active?app.status()+' · '+path:routeSummary(h,app.state)
+      const status=h.active?app.status()+' · '+path:[linkLabel(app.liveStatus?.(h)),routeSummary(h,app.state)].filter(Boolean).join(' · ')
       const original=h.original!==h.name?h.original:''
       const pc=row('pc',h.name,original||status,()=>hostDetail(h)||select(h),h.active?text('当前','Current'):'')
       pc.dataset.hostDetail=''
@@ -927,11 +967,11 @@
     const routes=el('details','hub-access hub-routes'),head=el('summary')
     head.append(row('network',text('连接方式','Connections'),current?current.name+' · '+routeSummary(current,app.state):text('管理地址与自动选路','Manage addresses and automatic selection')))
     routes.append(head)
-    for(const host of all)routes.append(row('pc',host.name,routeSummary(host,app.state)))
+    for(const host of all)routes.append(row('pc',host.name,routeSummary(host,app.state),()=>hostDetail(host)||app.advanced(host)))
     const unknown=app.state.servers.length-all.reduce((n,h)=>n+h.routes.length,0)
     routes.append(row('network',text('高级连接设置','Advanced connections'),unknown?
       text(unknown+' 条地址尚未确认所属电脑',unknown+' unassigned addresses'):
-      text('管理地址与自动选路','Manage addresses and automatic selection'),app.advanced))
+      text('管理地址与自动选路','Manage addresses and automatic selection'),()=>app.advanced()))
     routes.open=!!parent.querySelector('.hub-routes')?.open
     services.append(routes)
     if(!data||limited)services.append(row('cloud',text('云中转','Cloud relay'),relaySummary(data),relay))
@@ -1101,6 +1141,6 @@
     if(target&&target.key===active()?.key)app.state.workspaceFilter=target.filter
   }
   root.DshDeviceHub={hosts,hostNumbers,compactSwitch,summary,routeSummary,relaySummary,upgradePlan,upgradeSelection,resumeRoute,verified,pairMode,planning:()=>!!planning,
-    select,selectInPlace:host=>select(host,null,false,true),openCachedRow,backOffline,clear,forget,mount,view,opened,capture,refresh,sessions,scan,installTree,paired,workspacesReady,companions,otherComputers,
+    select,selectInPlace:host=>select(host,null,false,true),openCachedRow,backOffline,clear,forget,mount,view,opened,capture,background,refresh,sessions,scan,installTree,paired,workspacesReady,companions,otherComputers,
     filterChanged:()=>{restoreFilter=null},pairing:()=>!!pairing}
 })(typeof window==='undefined'?globalThis:window)

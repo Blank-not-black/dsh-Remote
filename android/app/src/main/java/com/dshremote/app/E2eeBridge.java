@@ -24,7 +24,7 @@ public final class E2eeBridge {
   private static volatile E2eeBridge instance;
   private final SharedPreferences preferences;
   private final Map<String, E2eeProxy> proxies = new HashMap<>();
-  private final Set<java.net.HttpURLConnection> requests = new HashSet<>();
+  private final Map<HttpURLConnection, String> requests = new HashMap<>();
   private static final Pattern SESSION_LIST_PATH = Pattern.compile("/api/session\\.list");
   private static final Pattern SESSION_HISTORY_PATH = Pattern.compile("/api/session\\.history");
   private static final Pattern WS_TICKET_PATH = Pattern.compile("/api/ws-ticket");
@@ -35,6 +35,8 @@ public final class E2eeBridge {
   private int relaySequence;
   private static final class RelayCall {
     final long started = System.nanoTime();
+    final E2eeProxy proxy;
+    RelayCall(E2eeProxy proxy) { this.proxy = proxy; }
     FutureTask<RelayHttpRequest.Result> job;
     HttpURLConnection connection;
   }
@@ -152,7 +154,7 @@ public final class E2eeBridge {
       if (now - old.started > TimeUnit.SECONDS.toNanos(20)) { it.remove(); cancelRelayCall(old); }
     }
     if (proxy == null || relayCalls.size() >= 8) return 0;
-    RelayCall call = new RelayCall();
+    RelayCall call = new RelayCall(proxy);
     call.job = new FutureTask<>(() -> {
       HttpURLConnection connection;
       synchronized (E2eeBridge.this) {
@@ -160,12 +162,11 @@ public final class E2eeBridge {
           return new RelayHttpRequest.Result(0, "native-unavailable", "");
         }
         connection = (HttpURLConnection) new URL(mapped).openConnection(Proxy.NO_PROXY);
-        requests.add(connection);
         call.connection = connection;
       }
       try { return request.run(connection); }
       finally {
-        synchronized (E2eeBridge.this) { call.connection = null; requests.remove(connection); }
+        synchronized (E2eeBridge.this) { call.connection = null; }
         connection.disconnect();
       }
     });
@@ -227,7 +228,7 @@ public final class E2eeBridge {
       JSONObject next = new JSONObject(pairs.toString()); next.put(key, pair);
       E2eeProxy proxy = proxy(pair, encrypted(pair));
       if (!preferences.edit().putString("pairs", next.toString()).commit()) { proxy.close(); throw new Exception("E2EE_STORAGE_UNAVAILABLE"); }
-      pairs = next; clearedOrigins.remove(key); E2eeProxy previous = proxies.put(key, proxy); if (previous != null) previous.close(); cancelRequests();
+      pairs = next; clearedOrigins.remove(key); E2eeProxy previous = proxies.put(key, proxy); if (previous != null) previous.close(); cancelRequests(key, previous);
       return new JSONObject().put("origin", key).put("fingerprint", pair.getString("fingerprint")).toString();
     } catch (Exception error) { return "{\"error\":\"E2EE_IMPORT_FAILED\"}"; }
   }
@@ -244,7 +245,7 @@ public final class E2eeBridge {
       JSONObject next = new JSONObject(pairs.toString()); next.put(key, updated);
       E2eeProxy proxy = proxy(updated, enabled);
       if (!preferences.edit().putString("pairs", next.toString()).commit()) { proxy.close(); throw new Exception("E2EE_STORAGE_UNAVAILABLE"); }
-      pairs = next; E2eeProxy old = proxies.put(key, proxy); if (old != null) old.close(); cancelRequests();
+      pairs = next; E2eeProxy old = proxies.put(key, proxy); if (old != null) old.close(); cancelRequests(key, old);
       return new JSONObject().put("encrypted", enabled).put("origin", key).toString();
     } catch (Exception error) { return "{\"error\":\"E2EE_MODE_CHANGE_FAILED\"}"; }
   }
@@ -281,7 +282,7 @@ public final class E2eeBridge {
     E2eeBridge bridge = get(context);
     synchronized (bridge) {
       java.net.HttpURLConnection request = (java.net.HttpURLConnection) new java.net.URL(rewrite(context, input)).openConnection();
-      bridge.requests.add(request); return request;
+      bridge.requests.put(request, origin(new URI(input))); return request;
     }
   }
   /** Remember the paired host the UI used last, so a cold start can warm it before the page loads. */
@@ -321,11 +322,25 @@ public final class E2eeBridge {
     E2eeBridge bridge = instance; if (bridge == null || request == null) return;
     synchronized (bridge) { bridge.requests.remove(request); }
   }
-  private void cancelRequests() {
-    for (RelayCall call : relayCalls.values()) { call.job.cancel(true); relayWorkers.remove(call.job); }
-    relayCalls.clear();
-    java.net.HttpURLConnection[] old = requests.toArray(new java.net.HttpURLConnection[0]); requests.clear();
-    new Thread(() -> { for (java.net.HttpURLConnection request : old) request.disconnect(); }, "DSH-e2ee-transport-change").start();
+  // A replacement pairing invalidates just that origin. Only an explicit
+  // clear of all app data is allowed to interrupt the other computers.
+  private void cancelRequests(String origin, E2eeProxy previous) {
+    for (Iterator<RelayCall> it = relayCalls.values().iterator(); it.hasNext();) {
+      RelayCall call = it.next();
+      if (origin != null && call.proxy != previous) continue;
+      it.remove();
+      cancelRelayCall(call);
+    }
+    List<HttpURLConnection> old = new ArrayList<>();
+    for (Iterator<Map.Entry<HttpURLConnection, String>> it = requests.entrySet().iterator(); it.hasNext();) {
+      Map.Entry<HttpURLConnection, String> request = it.next();
+      if (origin != null && !origin.equals(request.getValue())) continue;
+      old.add(request.getKey());
+      it.remove();
+    }
+    if (!old.isEmpty()) new Thread(() -> {
+      for (HttpURLConnection request : old) request.disconnect();
+    }, "DSH-e2ee-transport-change").start();
   }
   @JavascriptInterface public synchronized boolean remove(String base) {
     if (DISABLED) return true;
@@ -333,12 +348,12 @@ public final class E2eeBridge {
       String key = origin(new URI(base)); JSONObject old = pairs.optJSONObject(key); if (old == null) return !pairs.has(key);
       JSONObject next = new JSONObject(pairs.toString()); next.put(key, new JSONObject().put("fingerprint", old.getString("fingerprint")).put("required", true));
       if (!preferences.edit().putString("pairs", next.toString()).commit()) return false;
-      pairs = next; E2eeProxy proxy = proxies.remove(key); if (proxy != null) proxy.close(); cancelRequests(); return true;
+      pairs = next; E2eeProxy proxy = proxies.remove(key); if (proxy != null) proxy.close(); cancelRequests(key, proxy); return true;
     } catch (Exception error) { return false; }
   }
   @JavascriptInterface public synchronized boolean clear() {
     if (!preferences.edit().clear().commit()) return false;
     Iterator<String> keys = pairs.keys(); while (keys.hasNext()) clearedOrigins.add(keys.next());
-    for (E2eeProxy proxy : proxies.values()) proxy.close(); proxies.clear(); cancelRequests(); pairs = new JSONObject(); unreadable = false; return true;
+    for (E2eeProxy proxy : proxies.values()) proxy.close(); proxies.clear(); cancelRequests(null, null); pairs = new JSONObject(); unreadable = false; return true;
   }
 }

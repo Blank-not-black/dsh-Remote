@@ -100,6 +100,8 @@ public class MainActivity extends BridgeActivity {
   }
   private volatile String overlapInsets = "{\"top\":0,\"bottom\":0,\"mode\":\"overlap\"}";
   private volatile String pendingNavigation = "";
+  private final Object navigationLock = new Object();
+  private long navigationSequence;
   private LanDiscovery lanDiscovery;
   private static final int DIAGNOSTIC_EXPORT_REQUEST = 0x4453;
   private static final int SKIN_EXPORT_REQUEST = 0x4454;
@@ -139,12 +141,22 @@ public class MainActivity extends BridgeActivity {
 
   private void rememberPendingNavigation(Intent intent) {
     if (intent == null || !PendingNotifications.ACTION_OPEN.equals(intent.getAction())) return;
-    if (intent.getStringExtra("pending_session") == null || intent.getStringExtra("pending_session").isEmpty()) return;
+    boolean hostOnly = intent.getBooleanExtra("pending_host_only", false);
+    String session = intent.getStringExtra("pending_session");
+    if (!hostOnly && (session == null || session.isEmpty())) return;
     try {
       JSONObject value = new JSONObject();
-      value.put("base", intent.getStringExtra("pending_base"));
-      value.put("identity", intent.getStringExtra("pending_identity"));
-      value.put("sessionId", intent.getStringExtra("pending_session"));
+      String base = intent.getStringExtra("pending_base"), identity = intent.getStringExtra("pending_identity");
+      String pairingId = intent.getStringExtra("pending_pairing_id");
+      if (base == null || base.isEmpty() || identity == null || !identity.matches("[a-f0-9]{64}")) return;
+      if (pairingId != null && !pairingId.isEmpty()) {
+        if (!pairingId.matches("[a-f0-9]{32}")) return;
+        value.put("pairingId", pairingId);
+      }
+      value.put("base", base);
+      value.put("identity", identity);
+      if (hostOnly) value.put("hostOnly", true);
+      else value.put("sessionId", session);
       String request = intent.getStringExtra("pending_request");
       if (request != null && !request.isEmpty()) {
         if (request.length() <= 1024) value.put("request", request);
@@ -159,7 +171,12 @@ public class MainActivity extends BridgeActivity {
           value.put("eventSeq", seq);
         }
       }
-      pendingNavigation = value.toString();
+      // A second tap can arrive while the WebView verifies another host.
+      // An acknowledgement must only consume the exact tap that it read.
+      synchronized (navigationLock) {
+        value.put("navigationId", ++navigationSequence);
+        pendingNavigation = value.toString();
+      }
       if (bridge != null) main.post(() -> bridge.getWebView().evaluateJavascript("window.dispatchEvent(new Event('dsh-pending-navigation'))", null));
     } catch (Exception ignored) {}
   }
@@ -854,8 +871,9 @@ public class MainActivity extends BridgeActivity {
       try {
         synchronized (PendingNotifications.class) {
           SharedPreferences prefs = getSharedPreferences("dsh_remote_bg", MODE_PRIVATE);
-          if (!base.equals(prefs.getString("base", "")) || !token.equals(prefs.getString("token", ""))) return;
-          TaskNotifications.handle(MainActivity.this, base, token, new JSONObject(json), prefs.getBoolean("notify_task_done", true), replay);
+          PendingNotifications.Owner owner = PollStore.read(prefs).find(base, token);
+          if (owner == null) return;
+          TaskNotifications.handle(MainActivity.this, owner, new JSONObject(json), prefs.getBoolean("notify_task_done", true), replay);
         }
       } catch (Exception ignored) {}
     }
@@ -871,8 +889,9 @@ public class MainActivity extends BridgeActivity {
           || sid == null || sid.isEmpty() || sid.length() > 1000 || before <= 0) return;
       synchronized (PendingNotifications.class) {
         SharedPreferences prefs = getSharedPreferences("dsh_remote_bg", MODE_PRIVATE);
-        if (!base.equals(prefs.getString("base", "")) || !token.equals(prefs.getString("token", ""))) return;
-        String identity = PendingNotifications.identity(base, token);
+        PendingNotifications.Owner owner = PollStore.read(prefs).find(base, token);
+        if (owner == null) return;
+        String identity = owner.key;
         if (resultSeq > 0) TaskNotifications.readSession(MainActivity.this, identity, sid, before, resultSeq);
         if (messageSeq > 0) RemotePollService.readMessages(identity, sid, before, messageSeq);
       }
@@ -917,15 +936,12 @@ public class MainActivity extends BridgeActivity {
       try {
         JSONObject frame = new JSONObject(json);
         synchronized (PendingNotifications.class) {
-          // After a host/credential switch, a delayed foreground frame from the
-          // old identity must not create a new reminder. The saved pair is written
-          // by syncBgConfig() at startup and on every server/token change; the
-          // check shares the lock used by saveBackgroundConfig().
+          // The active view may belong to a different computer. Only a route
+          // still owned by this exact saved credential can deliver a reminder.
           SharedPreferences prefs = getSharedPreferences("dsh_remote_bg", MODE_PRIVATE);
-          String savedBase = prefs.getString("base", ""), savedToken = prefs.getString("token", "");
-          if (!savedBase.isEmpty() && !savedToken.isEmpty()
-              && (!base.equals(savedBase) || !token.equals(savedToken))) return;
-          PendingNotifications.handle(MainActivity.this, base, token, frame, enabled);
+          PendingNotifications.Owner owner = PollStore.read(prefs).find(base, token);
+          if (owner == null) return;
+          PendingNotifications.handle(MainActivity.this, owner, frame, enabled);
         }
       } catch (Exception ignored) {}
     }
@@ -943,12 +959,15 @@ public class MainActivity extends BridgeActivity {
 
     @JavascriptInterface
     public boolean matchesPendingNavigation(String base, String token, String identity) {
-      return PendingNotifications.identity(base, token).equals(identity);
+      return base != null && !base.isEmpty() && token != null && !token.isEmpty()
+          && PendingNotifications.identity(base, token).equals(identity);
     }
 
     @JavascriptInterface
     public void acknowledgePendingNavigation(String value) {
-      if (pendingNavigation.equals(value)) pendingNavigation = "";
+      synchronized (navigationLock) {
+        if (pendingNavigation.equals(value)) pendingNavigation = "";
+      }
     }
 
     /** JS 开关变化时保存后台轮询配置，并启动/停止前台服务。 */
@@ -957,51 +976,32 @@ public class MainActivity extends BridgeActivity {
       try {
         JSONObject o = new JSONObject(json == null ? "{}" : json);
         boolean enabled = o.optBoolean("enabled", false);
-        double intervalMin = o.optDouble("intervalMin", 0.5);
         String base = o.optString("base", "");
         String token = o.optString("token", "");
         String clientId = o.optString("clientId", "");
         boolean notifyTaskDone = o.optBoolean("notifyTaskDone", true);
+        boolean polling;
         SharedPreferences prefs = getSharedPreferences("dsh_remote_bg", MODE_PRIVATE);
         synchronized (PendingNotifications.class) {
-          String oldBase = prefs.getString("base", ""), oldToken = prefs.getString("token", "");
-          boolean changed = PollBatch.identityChanged(oldBase, oldToken, base, token);
-          if (changed) {
-            // Old host/credentials: cancel delivered reminders for that identity,
-            // drop its task run state and transcript pointers, but keep the
-            // `seen:` tombstones so an old replay cannot resurrect a reminder.
-            PendingNotifications.clearForIdentity(MainActivity.this, oldBase, oldToken);
-            TaskNotifications.clearForIdentity(MainActivity.this, oldBase, oldToken);
-            prefs.edit().remove("seq_mux").remove("seq_host").remove("epoch_mux").remove("epoch_host")
-                .remove("seeded_mux").remove("seeded_host").remove("last_success_at").remove("last_http_status").apply();
-          }
           SharedPreferences.Editor editor = prefs.edit()
-              .putBoolean("enabled", enabled)
-              .putFloat("interval_min", (float) intervalMin)
               .putString("base", base == null ? "" : base)
               .putString("token", token == null ? "" : token)
               .putString("pairing_id", o.optString("pairingId", ""))
               .putString("pairing_pin", o.optString("pairingPin", ""))
               .putString("client_id", clientId == null ? "" : clientId)
               .putBoolean("notify_task_done", notifyTaskDone);
-          if (changed || enabled && !prefs.getBoolean("enabled", false)) editor.putBoolean("login_expired", false);
-          editor.apply();
+          polling = PollStore.replace(MainActivity.this, prefs, editor, o, enabled);
         }
         Intent intent = new Intent(MainActivity.this, RemotePollService.class);
-        if (enabled) {
-          // refresh=true restarts the loop immediately, so a new interval takes
-          // effect without waiting for the old delay. onStartCommand bumps the
-          // service generation; an in-flight long poll from the previous round
-          // is discarded on return and cannot post a duplicate reminder.
-          return RemotePollService.restoreIfEnabled(MainActivity.this, true);
+        if (polling) {
+          // Running listeners are reconciled in place, independent of which
+          // host the user is viewing. Start only if no receiver is running.
+          return RemotePollService.restoreIfEnabled(MainActivity.this, false);
         } else {
-          // The enabled=false flag is stored before stopService(); an in-flight
-          // poll re-checks it under the PendingNotifications lock and returns
-          // without posting anything.
           stopService(intent);
           prefs.edit().putString("service_state", "disabled").remove("service_error").apply();
         }
-        return true;
+        return !enabled;
       } catch (Throwable ignored) {
         return false;
       }
@@ -1016,12 +1016,19 @@ public class MainActivity extends BridgeActivity {
         o.put("enabled", prefs.getBoolean("enabled", false));
         o.put("intervalMin", prefs.getFloat("interval_min", 0.5f));
         o.put("loginExpired", prefs.getBoolean("login_expired", false));
+        synchronized (PendingNotifications.class) {
+          PollHosts hosts = PollStore.read(prefs);
+          PollHosts.Host host = hosts.hosts.get(hosts.active);
+          String prefix = host != null && prefs.getBoolean("poll_by_host", false) ? host.prefix : "";
+          o.put("hostCount", hosts.hosts.size());
+          o.put("expiredHostCount", PollStore.expired(prefs));
+          o.put("lastSuccessAt", prefs.getLong(prefix + "last_success_at", 0));
+          o.put("lastHttpStatus", prefs.getInt(prefix + "last_http_status", 0));
+        }
         o.put("notifyTaskDone", prefs.getBoolean("notify_task_done", true));
         o.put("serviceRunning", RemotePollService.isRunning());
         o.put("serviceState", prefs.getString("service_state", "stopped"));
         o.put("serviceError", prefs.getString("service_error", ""));
-        o.put("lastSuccessAt", prefs.getLong("last_success_at", 0));
-        o.put("lastHttpStatus", prefs.getInt("last_http_status", 0));
         o.put("apiLevel", android.os.Build.VERSION.SDK_INT);
         android.os.PowerManager power = (android.os.PowerManager) getSystemService(POWER_SERVICE);
         if (power != null) {

@@ -1102,6 +1102,12 @@ button.overview-attention-item, button.overview-session-item { cursor:pointer; }
 .srv-group-del { flex-shrink: 0; width: 22px; height: 22px; border-radius: 7px; background: var(--dsr-panel); border: 1px solid var(--dsr-line); color: var(--dsr-muted); font-size: 11px; }
 .srv-group-del:active { color: var(--dsr-error); }
 .srv-group-body { display: flex; flex-direction: column; gap: 6px; padding: 0 9px 9px; }
+.srv-group-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+#server-list .srv-group-actions button { min-height: 36px; padding: 4px 10px; font-size: 12px; }
+.srv-group-hint, .srv-group-warning, .server-issue { margin: 0; color: var(--dsr-muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.srv-group-warning, .server-issue { grid-column: 1 / -1; color: var(--dsr-warning); }
+#server-list .server-row[data-inspected="true"] { border-color: var(--dsr-accent-strong); }
+#server-list .server-note { display: block; cursor: pointer; }
 .switch.small { width: 36px; height: 21px; }
 .switch.small .slider::before { width: 15px; height: 15px; left: 2px; top: 2px; }
 .switch.small input:checked + .slider::before { transform: translateX(15px); }

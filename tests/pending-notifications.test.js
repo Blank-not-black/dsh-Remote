@@ -2,23 +2,27 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{spawnSync}=require('node:child_process')
 
 // Execute the production Java policy against small OS fakes. No Android/JUnit dependency.
-test('Android pending reminders deduplicate foreground/poll/replay, isolate credentials, clear resolutions and retry denied posts',t=>{
+test('Android multi-host polling, fallback, stale responses, notification ownership and pending deduplication',t=>{
  const compiler=spawnSync('javac',['-version'],{encoding:'utf8',windowsHide:true})
  if(compiler.status!==0)return t.skip('JDK unavailable; Android build still verifies API compatibility')
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'dsh-pending-java-'))
  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
  const strings=[...fs.readFileSync(path.join(__dirname,'../android/app/src/main/res/values/strings.xml'),'utf8').matchAll(/<string name="(\w+)">([^<]*)<\/string>/g)]
  const sources={
+ ...require('./fixtures/android-multi-poll.cjs'),
  'android/text/TextUtils.java':`package android.text; public class TextUtils {public static String join(String sep,Iterable<String> parts){return String.join(sep,parts);}}`,
  'android/service/notification/StatusBarNotification.java':`package android.service.notification;
  public class StatusBarNotification {private final String tag;public StatusBarNotification(String tag){this.tag=tag;} public String getTag(){return tag;} public int getId(){return 1;}}`,
- 'android/os/Build.java':`package android.os; public class Build { public static class VERSION { public static int SDK_INT=36; } }`,
+ 'android/os/Build.java':`package android.os; public class Build { public static class VERSION_CODES {public static final int N=24;} public static class VERSION { public static int SDK_INT=36; } }`,
  'android/net/Uri.java':`package android.net; public class Uri { public static Uri parse(String s){return new Uri();} }`,
  'android/content/SharedPreferences.java':`package android.content;
  import java.util.*; public class SharedPreferences {
-  private Map<String,Object> data=new HashMap<>(); public Map<String,?> getAll(){return new HashMap<>(data);}
+  private Map<String,Object> data=new java.util.concurrent.ConcurrentHashMap<>(); public Map<String,?> getAll(){return new HashMap<>(data);}
+  public String getString(String k,String d){return (String)data.getOrDefault(k,d);} public float getFloat(String k,float d){return (Float)data.getOrDefault(k,d);}
   public boolean getBoolean(String k,boolean d){return data.get(k) instanceof Boolean?(Boolean)data.get(k):d;} public long getLong(String k,long d){return data.get(k) instanceof Long?(Long)data.get(k):d;} public int getInt(String k,int d){return data.get(k) instanceof Integer?(Integer)data.get(k):d;} public boolean contains(String k){return data.containsKey(k);} public Editor edit(){return new Editor();}
   public class Editor { private Map<String,Object> puts=new HashMap<>(); private Set<String> removes=new HashSet<>();
+   public Editor putFloat(String k,float v){puts.put(k,v);return this;}
+   public Editor putString(String k,String v){puts.put(k,v);return this;}
    public Editor putInt(String k,int v){puts.put(k,v);return this;} public Editor putLong(String k,long v){puts.put(k,v);return this;} public Editor putBoolean(String k,boolean v){puts.put(k,v);return this;}
    public Editor remove(String k){removes.add(k);return this;} public void apply(){for(String k:removes)data.remove(k);data.putAll(puts);}
   }
@@ -26,7 +30,9 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
  'android/content/Context.java':`package android.content;
  import android.app.NotificationManager;import java.util.*;
  public class Context { public static int MODE_PRIVATE=0; public NotificationManager manager=new NotificationManager();
-  private Map<String,SharedPreferences> prefs=new HashMap<>(); public SharedPreferences getSharedPreferences(String k,int m){return prefs.computeIfAbsent(k,x->new SharedPreferences());}
+  private Map<String,SharedPreferences> prefs=new java.util.concurrent.ConcurrentHashMap<>(); public SharedPreferences getSharedPreferences(String k,int m){return prefs.computeIfAbsent(k,x->new SharedPreferences());}
+  public static String CONNECTIVITY_SERVICE="connectivity";
+  public Object getSystemService(String s){return null;} public void startForegroundService(Intent i){} public void startService(Intent i){}
   public <T> T getSystemService(Class<T> t){return t.cast(manager);}
   public String getString(int id,Object... values){return String.format(java.util.Locale.ROOT,com.dshremote.app.R.strings[id],values);}
  }`,
@@ -41,10 +47,10 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
   public static PendingIntent getActivity(Context c,int id,Intent i,int flags){PendingIntent p=new PendingIntent();p.intent=i;return p;}
  }`,
  'android/app/NotificationChannel.java':`package android.app; public class NotificationChannel {public String id;public int importance;
-  public NotificationChannel(String id,String name,int importance){this.id=id;this.importance=importance;}public int getImportance(){return importance;}public void enableVibration(boolean enabled){}
+  public NotificationChannel(String id,String name,int importance){this.id=id;this.importance=importance;}public int getImportance(){return importance;}public void enableVibration(boolean enabled){}public void setDescription(String value){}
  }`,
  'android/app/NotificationManager.java':`package android.app; import java.util.*; import android.service.notification.StatusBarNotification;
- public class NotificationManager {public static int IMPORTANCE_HIGH=4,IMPORTANCE_NONE=0;public boolean enabled=true,deny=false;public int posts=0;
+ public class NotificationManager {public static int IMPORTANCE_HIGH=4,IMPORTANCE_LOW=2,IMPORTANCE_NONE=0;public void cancel(int id){}public boolean enabled=true,deny=false;public int posts=0;
   public Map<String,Notification> active=new HashMap<>();public Map<String,NotificationChannel> channels=new HashMap<>();
   public StatusBarNotification[] getActiveNotifications(){return active.keySet().stream().map(StatusBarNotification::new).toArray(StatusBarNotification[]::new);}
   public boolean areNotificationsEnabled(){return enabled;}public void createNotificationChannel(NotificationChannel c){channels.putIfAbsent(c.id,c);}
@@ -52,12 +58,13 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
   public void notify(String tag,int id,Notification n){if(deny)throw new SecurityException();posts++;active.put(tag,n);}
  }`,
  'android/app/Notification.java':`package android.app; import android.content.Context;
- public class Notification {public static int PRIORITY_HIGH=1;public static String CATEGORY_MESSAGE="msg",CATEGORY_ERROR="err",CATEGORY_STATUS="status";public String category,channel;public int icon;public PendingIntent target;public String title,body;
+ public class Notification {public static int PRIORITY_HIGH=1;public static String CATEGORY_SERVICE="service",CATEGORY_MESSAGE="msg",CATEGORY_ERROR="err",CATEGORY_STATUS="status";public String category,channel;public int icon;public PendingIntent target;public String title,body;
   public static class BigTextStyle {public BigTextStyle bigText(String t){return this;}}
   public static class Builder {private Notification n=new Notification();public Builder(Context c){}public Builder(Context c,String channel){n.channel=channel;}
    public Builder setColor(int i){return this;}public Builder setCategory(String s){n.category=s;return this;}
    public Builder setSmallIcon(int i){n.icon=i;return this;}public Builder setContentTitle(String s){n.title=s;return this;}public Builder setContentText(String s){n.body=s;return this;}
    public Builder setStyle(BigTextStyle s){return this;}public Builder setContentIntent(PendingIntent i){n.target=i;return this;}
+   public Builder setShowWhen(boolean v){return this;}public Builder setOngoing(boolean v){return this;}
    public Builder setAutoCancel(boolean v){return this;}public Builder setOnlyAlertOnce(boolean v){return this;}public Builder setPriority(int i){return this;}
    public Notification build(){return n;}
   }
@@ -65,8 +72,13 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
  'org/json/JSONObject.java':`package org.json;import java.util.*;
  public class JSONObject {private Map<String,Object> v=new HashMap<>();public JSONObject put(String k,Object o){v.put(k,o);return this;}
   public JSONObject(){}
-  // The test double supports the simple one-field JSON strings used below.
+  private static final Map<String,JSONObject> replies=new java.util.concurrent.ConcurrentHashMap<>();
+  public String register(){String key=UUID.randomUUID().toString(); replies.put(key,this);return key;}
+  public double optDouble(String k,double d){return v.get(k) instanceof Number?((Number)v.get(k)).doubleValue():d;}
+  public boolean optBoolean(String k){return optBoolean(k,false);} public JSONArray getJSONArray(String k){return optJSONArray(k);} public String getString(String k){return optString(k);}
+  // Support registered fixture replies and the simple one-field JSON strings below.
   public JSONObject(String s){
+   JSONObject reply=replies.remove(s);if(reply!=null){v.putAll(reply.v);return;}
    String[] parts=s.trim().split(String.valueOf((char)34));
    if(parts.length!=5)throw new IllegalArgumentException();
    put(parts[1],parts[3]);
@@ -75,9 +87,8 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
   public JSONArray optJSONArray(String k){return v.get(k) instanceof JSONArray?(JSONArray)v.get(k):null;}
   public Object opt(String k){return v.get(k);} public boolean optBoolean(String k,boolean d){return v.get(k) instanceof Boolean?(Boolean)v.get(k):d;} public int optInt(String k,int d){return v.get(k) instanceof Integer?(Integer)v.get(k):d;} public String optString(String k,String d){return v.get(k) instanceof String?(String)v.get(k):d;} public String optString(String k){return v.get(k) instanceof String?(String)v.get(k):"";}
  }`,
- 'org/json/JSONArray.java':`package org.json; public class JSONArray {private java.util.List<JSONObject> rows=new java.util.ArrayList<>();public JSONArray put(JSONObject value){rows.add(value);return this;}public int length(){return rows.size();}public JSONObject optJSONObject(int i){return i>=0&&i<rows.size()?rows.get(i):null;} }`,
  'com/dshremote/app/R.java':`package com.dshremote.app; public class R {
-  public static class drawable {public static int ic_remote_approval=1,ic_remote_question=2,ic_remote_done=3,ic_remote_failure=4;}
+  public static class drawable {public static int ic_remote_approval=1,ic_remote_question=2,ic_remote_done=3,ic_remote_failure=4,ic_remote_status=5,ic_remote_message=6;}
   public static String[] strings={${strings.map(([,name,value])=>JSON.stringify(value)).join(',')}};
   public static class string {public static int ${strings.map(([,name],i)=>name+'='+i).join(',')};} }`,
  'com/dshremote/app/MainActivity.java':`package com.dshremote.app; public class MainActivity {}`,
@@ -390,13 +401,16 @@ test('Android pending reminders deduplicate foreground/poll/replay, isolate cred
  }
  for(const [name,text] of Object.entries(sources)){const file=path.join(dir,name);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,text)}
  const actual=path.join(dir,'com/dshremote/app/PendingNotifications.java');fs.copyFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app/PendingNotifications.java'),actual)
- const taskSources=['TaskReminderPolicy.java','TaskNotifications.java','PollBatch.java','TaskEvidence.java'].map(name=>path.join(dir,'com/dshremote/app',name))
+ const taskSources=['TaskReminderPolicy.java','TaskNotifications.java','PollBatch.java','TaskEvidence.java','PollHosts.java','PollStore.java','PairedRoute.java','RemotePollService.java'].map(name=>path.join(dir,'com/dshremote/app',name))
  for(const file of taskSources)fs.copyFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app',path.basename(file)),file)
  const build=spawnSync('javac',['-encoding','UTF-8','-d',dir,...Object.keys(sources).map(name=>path.join(dir,name)),actual,...taskSources],{encoding:'utf8',windowsHide:true})
  assert.equal(build.status,0,build.stderr)
  const strict=spawnSync('javac',['-encoding','UTF-8','-Xlint:all','-Werror','-cp',dir,'-d',path.join(dir,'strict'),actual,...taskSources],{encoding:'utf8',windowsHide:true})
  assert.equal(strict.status,0,strict.stderr)
  const run=spawnSync('java',['-cp',dir,'com.dshremote.app.PendingTest'],{encoding:'utf8',windowsHide:true});assert.equal(run.status,0,run.stderr);assert.match(run.stdout,/policy checks passed/)
+ const multi=spawnSync('java',['-cp',dir,'com.dshremote.app.MultiPollTest'],{encoding:'utf8',windowsHide:true,timeout:20000})
+ assert.equal(multi.status,0,multi.stderr||multi.error?.message)
+ assert.match(multi.stdout,/multi-host polling passed/)
  const activity=fs.readFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app/MainActivity.java'),'utf8')
  assert.match(activity,/getStringExtra\("pending_request"\)/,'notification entry reads the exact request')
  assert.match(activity,/value\.put\("request",/,'notification entry forwards the exact request')

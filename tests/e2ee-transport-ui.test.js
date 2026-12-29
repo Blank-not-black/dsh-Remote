@@ -244,6 +244,36 @@ for (const sameHost of [false,true]) test('E2EE import reuses a credential only 
   assert.ok(h.calls.filter(call => call[0] === 'fetch').every(call => call[1].startsWith('http://192.168.1.2:8787/')))
 })
 
+test('an unrelated plain host, refused policy and stale policy never clear paired computers', async () => {
+  const h=harness()
+  h.pair()
+  h.root.NativeE2ee.clear = () => h.pairs.clear()
+  let current='plain', tick, release
+  h.root.setInterval = fn => { tick=fn }
+  h.network(async url=>{
+    if (url.includes('stale.test')) await new Promise(resolve=>{release=resolve})
+    return {ok:!url.includes('failed.test'),json:async()=>({e2ee:{enabled:url.includes('paired.test')||url.includes('127.0.0.1')}})}
+  })
+  const connection=()=>{
+    const name=current
+    return {url:()=> 'https://'+name+'.test/admin/api/relay',valid:()=>current===name,headers:{}}
+  }
+  h.root.DshE2eeTransport.mount({dataset:{},append(){}},{connection})
+  const guide=h.nodes.find(n=>n.id==='relay-phone-pairing')
+  const settle=()=>new Promise(resolve=>setImmediate(resolve))
+  await settle()
+  assert.equal(guide.hidden,true)
+  assert.equal(h.pairs.size,1)
+  current='paired'; tick(); await settle()
+  assert.equal(guide.hidden,false)
+  current='stale'; tick(); await settle()
+  assert.equal(guide.hidden,true)
+  current='failed'; tick(); await settle()
+  release(); await settle()
+  assert.equal(guide.hidden,true)
+  assert.equal(h.pairs.size,1)
+})
+
 async function modePanel(h, valid=()=>true) {
   const changes=[],ctx={valid,url:()=> 'https://paired.test/admin/api/relay',headers:{authorization:'Bearer fixture'}}
   h.root.DshE2eeTransport.mount({dataset:{},append(){}},{connection:()=>ctx,onModeChange:origin=>changes.push(origin)})

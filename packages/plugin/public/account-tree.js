@@ -272,6 +272,22 @@
     await primary({action:'sync',blobs:[active.blob]})
     return primary({action:'refresh'})
   }
+  // A local deletion must survive the next signed sync. Store only public
+  // identifiers and the origin, never another copy of the access token.
+  function treeAddressKey(account,device,host,url){
+    return JSON.stringify([account,device,host,url])
+  }
+  function setAddressExcluded(state,route,excluded){
+    const {treeOwner,treeHost,url}=route
+    const device=/^dt1_([a-f0-9]{32})\.[\w-]{43}$/.exec(route.token)?.[1]
+    if(!device||!treeOwner||!treeHost||route.pairing?.id!==treeHost)return
+    try { if(new URL(url).origin!==url)return } catch { return }
+    const key=treeAddressKey(treeOwner,device,treeHost,url)
+    const keys=new Set(state.excludedTreeRoutes)
+    if(excluded)keys.add(key)
+    else keys.delete(key)
+    state.excludedTreeRoutes=[...keys]
+  }
   function mergeRoutes(state,tree,newId){
     if(!tree.device)return false
     let changed=false
@@ -283,9 +299,11 @@
         !s.token?.startsWith('dt1_'+tree.device+'.'))
       return previous!==state.servers.length
     }
+    const excluded=new Set(state.excludedTreeRoutes)
     for(const host of tree.hosts){
       if(host.id===tree.host||!/^dt1_[0-9a-f]{32}\.[\w-]{43}$/.test(host.token||''))continue
       const urls=host.urls.filter(url=>{
+        if(excluded.has(treeAddressKey(tree.account,tree.device,host.id,url)))return false
         try{return new URL(url).origin===url&&/^https?:\/\//.test(url)&&!(host.encrypted&&url.startsWith('https:'))}catch{return false}
       })
       const owns=s=>s.treeOwner===tree.account&&s.treeHost===host.id
@@ -312,25 +330,38 @@
         let n=1
         while(state.groups.includes(name)||Object.hasOwn(Object.prototype,name))name=host.name+' ('+(++n)+')'
       }
-      if(!urls.length)continue
+      // A temporarily unavailable computer can advertise no usable addresses.
+      // Retain its existing LAN routes for the next connection attempt.
+      if(!urls.length&&!state.servers.some(s=>owns(s)&&s.treeManual))continue
       for(const url of urls){
         if(state.servers.some(s=>s.url===url&&!owns(s)))continue
         const old=state.servers.find(s=>owns(s)&&s.url===url)
-        if(old&&old.token===host.token)continue
+        if(old&&old.token===host.token){
+          if(!!old.treeEncrypted!==!!host.encrypted){old.treeEncrypted=!!host.encrypted;changed=true}
+          continue
+        }
         if(!state.groups.includes(name)){
           state.groups.push(name)
           state.autoSelect[name]=host.auto!==false
         }
         const entry=old||{id:newId(),url,note:'',group:name,treeOwner:tree.account,treeHost:host.id}
         entry.token=host.token
+        entry.treeEncrypted=!!host.encrypted
         entry.pairing={id:host.id,source:url.startsWith('https:')?'relay':'manual',excluded:[],localName:''}
         if(!old)state.servers.push(entry)
         if(!state.groupActive[name])state.groupActive[name]=entry.id
         changed=true
       }
       state.servers=state.servers.filter(s=>{
-        if(!owns(s)||urls.includes(s.url)||s.url===state.server)return true
-        if(state.groupActive[name]===s.id)state.groupActive[name]=state.servers.find(other=>owns(other)&&urls.includes(other.url))?.id
+        if(!owns(s)||urls.includes(s.url)||s.url===state.server&&s.token===state.token||!urls.length&&!s.treeManual)return true
+        // A local alternative may survive a sync only for this exact grant.
+        // Never copy a rotated credential to an unadvertised endpoint.
+        if(s.treeManual&&s.token===host.token&&s.pairing?.id===host.id&&
+           !(host.encrypted&&s.url.startsWith('https:')&&!s.cacheRelayPin)){
+          if(!!s.treeEncrypted!==!!host.encrypted){s.treeEncrypted=!!host.encrypted;changed=true}
+          return true
+        }
+        if(state.groupActive[s.group]===s.id)state.groupActive[s.group]=state.servers.find(other=>other.group===s.group&&owns(other)&&urls.includes(other.url))?.id||''
         changed=true
         return false
       })
@@ -940,5 +971,5 @@
       assigned:()=>value?.billing?.manual&&value.billing.services?.some(s=>s.active&&s.seats.some(m=>m.host===value.host)),
       destroy(){reset();dead=true}}
   }
-  root.DshAccountTree={mount,mergeRoutes,replacePeerRoutes,consolidationState,consolidatePeer,recoverPeer,activatePeer,signed,personalCode,enroll,control,exchange,exchangeAt}
+  root.DshAccountTree={mount,mergeRoutes,setAddressExcluded,replacePeerRoutes,consolidationState,consolidatePeer,recoverPeer,activatePeer,signed,personalCode,enroll,control,exchange,exchangeAt}
 })(typeof window==='undefined'?globalThis:window)

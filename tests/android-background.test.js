@@ -17,14 +17,14 @@ test('native receiver restores enabled settings at foreground entry and hands of
  assert.match(service,/pending=1/, 'incremental polls request the narrow pending replay')
 })
 
-test('background message summary is discarded with the receiver and after a host or credential switch',()=>{
+test('background summaries are tagged per host and canceled on removal and receiver shutdown',()=>{
   const service=fs.readFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app/RemotePollService.java'),'utf8')
-  assert.match(service,/KEY_SUMMARY_IDENTITY/,'summary owner is persisted')
-  assert.match(service,/synchronized \(summaryLock\) \{[\s\S]{0,160}?if \(stopped\) return[\s\S]{0,600}?notify\(EVENT_NOTIFICATION_ID/,'summary posts and teardown share one short lock')
-  assert.match(service,/private void clearEventNotification\(\)\s*\{[\s\S]{0,340}?cancel\(EVENT_NOTIFICATION_ID\)[\s\S]{0,220}?remove\(KEY_SUMMARY_IDENTITY\)/,'clearing cancels the fixed notification and drops its owner')
-  assert.match(service,/public void onDestroy\(\)[\s\S]{0,700}?clearEventNotification\(\);/,'stopping the receiver clears its summary')
-  assert.match(service,/String summaryOwner = prefs\.getString\(KEY_SUMMARY_IDENTITY, ""\);[\s\S]{0,220}?clearEventNotification\(\)/,'a previous identity summary is cleared before polling the new host')
-  assert.match(service,/showEventNotification\(messages, summaryIdentity\)/,'new messages still post the aggregate summary')
+  assert.match(service,/notify\(owner.key, EVENT_NOTIFICATION_ID, notification\)/,'summaries cannot replace another host')
+  assert.match(service,/if \(!enabled \|\| !next.hosts.containsKey\(identity\)\) clearSummary\(identity\)/)
+  assert.match(service,/private void clearSummary\([\s\S]{0,300}?cancel\(identity, EVENT_NOTIFICATION_ID\)/)
+  assert.match(service,/private void clearEventNotification\(\)[\s\S]{0,330}?cancel\(EVENT_NOTIFICATION_ID\)[\s\S]{0,350}?cancel\(row\.getTag\(\), EVENT_NOTIFICATION_ID\)/,'clear both legacy and tagged summaries')
+  assert.match(service,/public void onDestroy\(\)[\s\S]{0,700}?clearEventNotification\(\);/,'stopping the receiver clears its summaries')
+  assert.match(service,/listener\.cancelled \|\| listeners\.get\(owner\.key\) != listener/,'reject a response belonging to a removed or replaced listener')
 })
 
 test('overlapping Android foreground events request exactly one recovery and preserve poll cursors', () => {

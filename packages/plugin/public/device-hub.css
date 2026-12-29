@@ -119,6 +119,14 @@
   white-space:nowrap; overflow:hidden; font:inherit; font-size:14px; border:0; background:transparent; border-radius:var(--hub-control);
 }
 .hub-tab,.hub-link { display:inline-flex; align-items:center; justify-content:center; gap:6px; }
+#host-switch .hub-tab[data-connection]::before {
+  content:""; flex:none; width:7px; height:7px; border-radius:50%;
+  border:1.5px solid var(--dsr-muted); box-sizing:border-box;
+}
+#host-switch .hub-tab[data-connection=online]::before { background:var(--dsr-success,#288154); border:0; }
+#host-switch .hub-tab:is([data-connection=denied],[data-connection=offline])::before {
+  border-color:var(--dsr-warning); border-radius:1px; transform:rotate(45deg);
+}
 .hub-tab-label { min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .hub-tab .hub-symbol svg { width:16px; height:16px; }
 .hub-count { padding:1px 6px; font-size:12px; font-weight:700; color:var(--hub-on-action); background:var(--hub-action); border-radius:12px; }

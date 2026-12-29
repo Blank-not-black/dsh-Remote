@@ -50,7 +50,7 @@
 
   // This probe is also used for untrusted, newly discovered IPs. Never include
   // the saved bearer token, cookies, or a redirect on these requests.
-  async function pairingAddresses(base, token, expectedId = '', signal, onDenied) {
+  async function pairingAddresses(base, token, expectedId = '', signal, onDenied, timeout = 2200) {
     if (!token || !root.crypto?.subtle) return null
     try {
       const target = new URL(base)
@@ -71,7 +71,7 @@
         if (!response.ok || Number(response.headers.get('content-length')) > 4096) return null
         const body = await response.text()
         return body.length > 4096 ? null : JSON.parse(body)
-      }, 2200, signal)
+      }, timeout, signal)
       if (!Array.isArray(data?.result) || data.result.length !== 5 || !/^[a-f0-9]{64}$/.test(data.proof)) return null
       const signature = Uint8Array.from(data.proof.match(/../g), pair => parseInt(pair, 16))
       if (!await crypto.subtle.verify('HMAC', key, signature, encode(['reply', nonce, data.result]))) return null
@@ -112,7 +112,7 @@
       let job = pending.get(origin)
       if (!job || job.network !== network || job.id !== id || job.token !== token || job.expires <= Date.now()) {
         job = { network, id, token, expires: Date.now() + 15000 }
-        job.proof = pairingAddresses(origin, token, id, undefined, () => { job.denied = true })
+        job.proof = pairingAddresses(origin, token, id, undefined, () => { job.denied = true }, source === 'relay' ? 5500 : 2200)
         pending.set(origin, job)
         if (pending.size > 64) pending.delete(pending.keys().next().value)
       }
@@ -244,39 +244,43 @@
 
   // Public health covers reachability. Automatic selection also needs proof
   // that the gateway accepts this saved credential.
-  async function probeGateway(base, { headers, onHealth, onDenied, verifyHost = false } = {}) {
+  async function probeGateway(base, { headers, onHealth, onDenied, onFailure, verifyHost = false, relay = false } = {}) {
     const url = String(base || '').replace(/\/+$/, '')
-    if (!url || (headers && !headers.authorization)) return Infinity
+    const fail = code => { onFailure?.(code); return Infinity }
+    if (!url || (headers && !headers.authorization)) return fail('credential')
+    let stage='gateway'
     try {
       return await readWithDeadline(async signal => {
         const started = root.performance.now()
         const response = await root.fetch(url + '/health?probe=live&t=' + Date.now(), { signal, cache: 'no-store' })
         if ([401,403,426].includes(response.status)) onDenied?.()
-        if (!response.ok) return Infinity
+        if (!response.ok) return fail(response.status===426?'encrypted':'gateway')
         const health = await response.json().catch(() => null)
         if (signal.aborted) return Infinity
-        if (!isGateway(health)) return Infinity
+        if (!isGateway(health)) return fail('identity')
         onHealth?.(health)
         const latency = Math.round(root.performance.now() - started)
         if (!headers) return latency
+        stage='auth'
         const auth = await checkEventPoll(url + '/api/events.poll', headers, 'host', signal)
         if ([401,403,426].includes(auth.httpStatus)) onDenied?.()
-        if (!auth.ok || signal.aborted) return Infinity
+        if (!auth.ok || signal.aborted) return fail(auth.httpStatus===426?'encrypted':'auth')
         // Remote liveness intentionally omits the state of the DSH host.
         // Only ask after the gateway and this credential have been verified.
         if (verifyHost) {
+          stage='host'
           const remote = await root.fetch(url + '/health?probe=fresh', { headers, signal, cache:'no-store', redirect:'error' })
           if ([401,403,426].includes(remote.status)) onDenied?.()
-          if (!remote.ok) return Infinity
+          if (!remote.ok) return fail('host')
           const current = await remote.json()
-          if (signal.aborted || !isGateway(current)) return Infinity
+          if (signal.aborted || !isGateway(current)) return fail('host')
           onHealth?.(current)
-          if (current.upstreamReachable === false) return Infinity
+          if (current.upstreamReachable === false) return fail('dsh')
         }
         return latency
-      }, 3500)
-    } catch {
-      return Infinity
+      }, relay && verifyHost ? 8500 : 3500)
+    } catch (err) {
+      return fail(err?.name==='TimeoutError' ? 'timeout' : stage)
     }
   }
   function mode(){try{return ['auto','weak','normal'].includes(root.localStorage.getItem('dshNetworkModeV1'))?root.localStorage.getItem('dshNetworkModeV1'):'auto'}catch{return 'auto'}}
@@ -424,7 +428,7 @@
       const gateway = sample.gateway
       sample.gateway = { ...gateway, state: 'ok', at: gateway.at || at }
       const previous = sample.auth
-      sample.auth = httpStatus === 401 || httpStatus === 426
+      sample.auth = httpStatus === 401 || httpStatus === 403 || httpStatus === 426
         ? status('unavailable', httpStatus === 426 ? 'PAIRING_REQUIRED' : 'AUTH_REJECTED', { at, httpStatus })
         : status('ok', '', { at })
       if (gateway.state !== 'ok' || previous.state !== sample.auth.state || previous.code !== sample.auth.code) this.options.changed()
@@ -629,7 +633,7 @@
         if (error.unsupported && !root.DshWebSession) ticket = ''
         else {
           channel.attempt = null
-          if (error.status === 401 || error.status === 426) this.options.auth(connection, error.status)
+          if (error.status === 401 || error.status === 403 || error.status === 426) this.options.auth(connection, error.status)
           const code = error.status ? 'WS_TICKET_HTTP_' + error.status : 'WS_TICKET_REQUEST_FAILED'
           this.retry(kind, connection, code, { httpStatus: error.status })
           return
@@ -877,6 +881,152 @@
     }
   }
 
+  // A saved computer owns its channels. The visible page borrows them and
+  // releases only its UI state on switch. Requests made by the page still
+  // use the shorter lived captureConnection() generation.
+  class HostLinks {
+    constructor(app) {
+      this.app = app
+      this.links = new Map()
+      this.probes = new Map()
+      this.failures = new Map()
+    }
+    matches(link, entry) {
+      return !!entry && link.id === entry.pairing?.id && link.server === entry.url &&
+        link.token === entry.token && link.policy === this.policy(entry)
+    }
+    policy(entry) {
+      return JSON.stringify([entry.pairing?.source, entry.cacheRelayOrigin, entry.cacheRelayPin, entry.allowPlainRelay, entry.pairing?.excluded])
+    }
+    ready(link) {
+      return !!link && !link.denied && Object.values(link.streams.channels).every(c => ['ws','poll'].includes(c.link.state))
+    }
+    route(host) {
+      const link = this.links.get(host.key)
+      return this.ready(link) && !link.unhealthy ? host.entries.find(e => this.matches(link,e)) : undefined
+    }
+    status(host) {
+      const link = this.links.get(host.key)
+      if (link?.denied) return 'denied'
+      if (this.ready(link) && !link.unhealthy) return 'online'
+      return this.failures.get(host.key)?.state || (link ? 'recovering' : 'checking')
+    }
+    dispose(link) {
+      if (this.links.get(link.key) !== link) return
+      this.links.delete(link.key)
+      link.abort.abort()
+      clearTimeout(link.refreshTimer)
+      link.streams.reset()
+    }
+    reset() {
+      this.probes.clear()
+      this.failures.clear()
+      for (const link of this.links.values()) this.dispose(link)
+    }
+    suspend() {
+      this.probes.clear()
+      for (const link of this.links.values()) link.streams.suspend()
+    }
+    resume(active) {
+      this.failures.clear()
+      for (const link of this.links.values()) if (link.streams !== active) link.streams.resume()
+      this.sync()
+    }
+    focus() {
+      const host = this.app.hosts().find(h => h.active)
+      const entry = host?.entries.find(e => e.pairing?.id === host.id && this.app.selected(e.url,e.token))
+      if (!entry) return
+      this.probes.delete(host.key)
+      const link = this.attach(host,entry)
+      queueMicrotask(() => {
+        if (!link.visible()) return
+        this.app.show(link)
+      })
+      return link.streams
+    }
+    sync() {
+      const hosts = new Map(this.app.hosts().map(h => [h.key,h]))
+      for (const map of [this.failures,this.probes]) for (const key of map.keys()) if (!hosts.has(key)) map.delete(key)
+      for (const link of this.links.values()) {
+        const host = hosts.get(link.key)
+        const entries = host && (host.active ? host.entries : this.app.choices(host))
+        if (!entries?.some(e => this.matches(link,e)) || (host.active && !this.app.selected(link.server,link.token))) {
+          this.dispose(link)
+        }
+      }
+      if (!this.app.enabled()) return
+      for (const host of hosts.values()) {
+        if (host.active) continue
+        const link = this.links.get(host.key)
+        // HTTP revalidation also catches a stopped DSH behind a working socket.
+        if (this.ready(link) && !link.unhealthy && Date.now() - link.verified < 90000) continue
+        if (this.probes.has(host.key) || (this.failures.get(host.key)?.retryAt || 0) > Date.now()) continue
+        if (link && Date.now() - link.started < 12000) continue
+        void this.connect(host,link)
+      }
+    }
+    async connect(host,previous) {
+      const key = host.key, job = {}
+      this.probes.set(key,job)
+      const current = () => this.probes.get(key) === job && this.app.enabled() &&
+        this.app.hosts().find(h => !h.active && h.key === key)
+      const choices = this.app.choices(host).map(entry => ({entry, id:host.id, server:entry.url, token:entry.token, policy:this.policy(entry)}))
+      const check = async candidate => {
+        const latest = current()
+        if (!latest || !this.matches(candidate,candidate.entry) || !this.app.choices(latest).includes(candidate.entry)) return
+        const result = await this.app.probe(candidate.entry)
+        if (result.denied) job.denied = true
+        return [candidate,result.ms]
+      }
+      try {
+        // Avoid unnecessary route churn on a working connection.
+        const preferred = this.ready(previous) && choices.find(c => this.matches(previous,c.entry))
+        for (const relay of preferred ? [null,false,true] : [false,true]) {
+          if (!current()) return
+          const batch = relay === null ? [preferred] : choices.filter(c =>
+            c !== preferred && (c.entry.pairing?.source === 'relay') === relay)
+          const measured = await firstPairedRoute(batch.map(check))
+          const latest = current()
+          if (!latest) return
+          const winner = measured.find(([c,ms]) => Number.isFinite(ms) && this.matches(c,c.entry) &&
+            this.app.choices(latest).includes(c.entry))
+          if (!winner) continue
+          const link = this.attach(latest,winner[0].entry)
+          link.verified = Date.now()
+          link.unhealthy = false
+          link.streams.repair()
+          if (previous === link) this.app.changed()
+          return
+        }
+        if (!current()) return
+        if (previous?.valid()) {
+          previous.unhealthy = true
+          if (job.denied) this.dispose(previous)
+        }
+        const attempts = (this.failures.get(key)?.attempts || 0) + 1
+        this.failures.set(key,{state:job.denied?'denied':'offline',attempts,
+          retryAt:Date.now() + Math.min(120000,15000 * 2 ** Math.min(3,attempts-1))})
+        this.app.changed()
+      } finally {
+        if (this.probes.get(key) === job) this.probes.delete(key)
+      }
+    }
+    attach(host,entry) {
+      const {key,id} = host
+      const previous = this.links.get(key)
+      this.failures.delete(key)
+      if (previous && this.matches(previous,entry) && !previous.denied) return previous
+      if (previous) this.dispose(previous)
+      const link = { key,id,server:entry.url,token:entry.token,policy:this.policy(entry),started:Date.now(),verified:Date.now(),
+        abort:new AbortController(), approvals:new Map(),questions:new Map(),cursors:{mux:0,host:0} }
+      link.valid = () => this.links.get(key) === link
+      link.visible = () => link.valid() && this.app.selected(link.server,link.token) && this.app.focused(link.streams)
+      link.streams = this.app.create(link)
+      this.links.set(key,link)
+      return link
+    }
+  }
+
   function connectionLabel(primary, english) {
     const labels = {
       unconfigured: ['未连接', 'Connect host'], deviceOffline: ['设备离线', 'Device offline'],
@@ -960,7 +1110,7 @@
     setTimeout(() => URL.revokeObjectURL(href), 60000)?.unref?.()
     return href
   }
-  const api={downloadHref,profile,setMode,PollLoop,replayPollPage,ConnectionMonitor,RealtimeStreams,CHECK_INTERVAL_MS,connectionLabel,linkLabel,checkEventPoll,shareRead,readWithDeadline,probeGateway,pairingAddresses,guardPairedRequests,refreshPairedHost,firstPairedRoute,privateIPv4,observeLatency,resetLatency,preferences,streamTrimmed}
+  const api={HostLinks,downloadHref,profile,setMode,PollLoop,replayPollPage,ConnectionMonitor,RealtimeStreams,CHECK_INTERVAL_MS,connectionLabel,linkLabel,checkEventPoll,shareRead,readWithDeadline,probeGateway,pairingAddresses,guardPairedRequests,refreshPairedHost,firstPairedRoute,privateIPv4,observeLatency,resetLatency,preferences,streamTrimmed}
   if(typeof module!=='undefined'&&module.exports)module.exports=api
   else{root.DshNetwork=api;root.document.addEventListener('DOMContentLoaded',()=>{preferences();new MutationObserver(preferences).observe(root.document.documentElement,{attributes:true,attributeFilter:['lang']})})}
 })(typeof window==='undefined'?globalThis:window)
