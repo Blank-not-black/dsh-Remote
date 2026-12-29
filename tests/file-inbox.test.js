@@ -83,6 +83,30 @@ test('HarmonyOS receiver can retry a saved-file receipt after restart without do
   assert.equal(status.body.phase, 'complete')
 })
 
+test('actual gateway: revocation after saving blocks registration, listing and a late complete receipt', async t => {
+  const s = await setup(t), inbox = '/api/file-inbox', receiver = key(), id = crypto.randomUUID()
+  const mode = await s.api('/admin/api/device-keys/mode', { enabled: true, note: 'phone' })
+  const device = mode.body.deviceKeys.entries[0]
+  const request = body => s.api(inbox, body, receiver, device.token)
+  const register = { action: 'register-device', name: 'DSH Remote 鸿蒙' }
+  const phone = await request(register)
+  const send = await s.api('/admin/api/file-inbox', { action: 'send', id, sessionId: 'delivery', deviceId: phone.body.id,
+    workspaceRoot: s.tmpRoot, path: path.join(s.tmpRoot, 'sample.txt') })
+  assert.equal(send.status, 200)
+  const accepted = await request({ action: 'accept', id })
+  const response = await fetch(s.base + '/fs/inbox-file?id=' + id + '&ticket=' + accepted.body.ticket,
+    { headers: { authorization: 'Bearer ' + device.token } })
+  assert.equal(response.status, 200)
+  const saved = path.join(s.tmpRoot, 'saved-before-revocation.txt')
+  fs.writeFileSync(saved, Buffer.from(await response.arrayBuffer()))
+  assert.equal((await request(null)).body.transfers[0].phase, 'downloading')
+  assert.equal((await s.api('/admin/api/device-keys/revoke', { id: device.id })).status, 200)
+  for (const action of [register, null, { action: 'receipt', id, phase: 'complete' }]) {
+    assert.equal((await request(action)).status, 401)
+  }
+  assert.equal(crypto.createHash('sha256').update(fs.readFileSync(saved)).digest('hex'), send.body.sha256)
+})
+
 test('actual gateway: upgrade merges both old address inboxes without losing pending deliveries or authorizing another receiver', async t => {
   const s = await setup(t), lanKey = key(), relayKey = key(), deviceKey = key(), otherKey = key()
   const register = (receiverKey, name, legacyKey) => s.api('/api/file-inbox', { action: legacyKey ? 'register-device' : 'register', name, legacyKey }, receiverKey)
