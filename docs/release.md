@@ -94,10 +94,11 @@ APK 常用路径：`android/app/build/outputs/apk/debug/app-debug.apk`、`apk/ds
 | rc.18 | 8152 | [旧连接失效后的选路和窄屏显示](plans/multihost-upgrade-rc17.md)、同名主机区分及连接摘要 |
 | rc.19 | 8153 | [Markdown 文件预览](usage.md)的 Mermaid 图表和代码高亮。基于 rc.16，另一个工作树已使用 8151、8152 |
 | rc.20 | 8154 | 合入[多主机改名、地址簿升级与连接隔离](plans/multihost-upgrade-rc17.md)，保留 rc.19 的 Markdown 文件预览 |
+| rc.21 | 8155 | 主设备优先检查更新与公告，复用在线主机的会话列表和实时通道 |
 
 从 0.10.1-rc.2 可以正常检测 rc.3。旧的 0.10.1-rc.N-dev.M 客户端按预发布标识比较，会把内测版排在同一基础版本的普通 RC 之后。内测用户需手动覆盖安装 rc.3 并同步更新电脑插件，无需卸载或清除数据。
 
-若从 rc.20（8154）直接切到 0.10.1，且期间未交付其他版本，脚本计算结果为 8155。用下面的只读命令按**实际基线**重算，不要预占或回退编号。
+若从 rc.21（8155）直接切到 0.10.1，且期间未交付其他版本，脚本计算结果为 8156。用下面的只读命令按**实际基线**重算，不要预占或回退编号。
 
 ```sh
 node --input-type=module -e "import {releaseAndroidVersion} from './scripts/android-version.mjs'; import {readFileSync} from 'node:fs'; console.log(releaseAndroidVersion(JSON.parse(readFileSync('package.json')), '0.10.1'))"

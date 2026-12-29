@@ -36,7 +36,7 @@ function fixture() {
 test('desktop restores only a group member and keeps shared mobile route metadata on save',()=>{
   const { c,state,b,values }=fixture()
   Object.assign(b,{computer:'Laptop',computerAuto:false,cacheRelayPin:'f'.repeat(64),cacheRelayOrigin:b.url,relayOwner:'owner'})
-  const saved={...state,activeGroup:'B',groupActive:{B:'a',empty:'a'},hostNumbers:{[hostB]:2},hostAliases:{[hostB]:'备用电脑'}}
+  const saved={...state,activeGroup:'B',groupActive:{B:'a',empty:'a'},hostNumbers:{[hostB]:2},hostAliases:{[hostB]:'备用电脑'},primaryHostId:hostB}
   values['servers-v2']=JSON.stringify(saved)
   c.loadServers()
   assert.equal(state.server,b.url)
@@ -45,6 +45,7 @@ test('desktop restores only a group member and keeps shared mobile route metadat
   const after=JSON.parse(values['servers-v2'])
   assert.deepEqual(after.hostNumbers,saved.hostNumbers)
   assert.deepEqual(after.hostAliases,saved.hostAliases)
+  assert.equal(after.primaryHostId,hostB)
   for(const key of Object.keys(b))assert.deepEqual(after.servers[1][key],b[key])
   values['servers-v2']=JSON.stringify({...saved,activeGroup:'empty'})
   c.loadServers()

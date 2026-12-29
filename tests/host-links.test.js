@@ -244,3 +244,63 @@ test('an unpaired legacy group cannot silently switch to a different token or a 
   vm.runInNewContext(src.slice(src.indexOf('function serverCandidates('),src.indexOf('async function pingServer(')),c)
   assert.deepEqual(Array.from(c.serverCandidates(true),s=>s.id),['old'])
 })
+
+test('only a current verified list on both healthy channels permits instant switching', async()=>{
+  const h=setup()
+  let epoch=1
+  h.app.epoch=()=>epoch
+  h.switchTo(h.a)
+  await settle()
+  const host=h.hosts[1],link=h.pool.links.get(host.key)
+  const warm=()=>h.pool.instant(host)
+  assert.equal(warm(),undefined)
+  h.pool.listed(link,[],epoch)
+  assert.equal(warm().entry,h.b)
+  assert.equal(warm().link,link)
+  const now=link.listedAt
+  for(const [target,key,value] of [
+    [link,'unhealthy',true],[link,'denied',true],[link,'listFailed',true],[link,'listedAt',now-95000],
+    [link.streams.channels.host.link,'state','recovering'],[h.b,'disabled',true],[h.b,'token','new'],
+    [h.b,'cacheRelayPin','different'],[h.b,'url','https://new.test'],[h.b.pairing,'excluded',['changed']]
+  ]){
+    const before=target[key]
+    target[key]=value
+    assert.equal(warm(),undefined,key)
+    target[key]=before
+  }
+  epoch++
+  assert.equal(warm(),undefined)
+  h.pool.listed(link,[{sessionId:'old'}],1)
+  assert.equal(warm(),undefined)
+  h.pool.listed(link,[{sessionId:'new'}],epoch)
+  assert.equal(warm().link.items[0].sessionId,'new')
+  h.pool.suspend()
+  assert.equal(warm(),undefined)
+  h.pool.reset()
+})
+
+test('switching to a live verified standby renders its own list without waiting for another probe',async()=>{
+  const h=setup()
+  h.switchTo(h.a)
+  await settle()
+  const host=h.hosts[1]
+  const link=h.pool.links.get(host.key)
+  h.pool.listed(link,[{sessionId:'same',title:'from B',running:true}])
+  const state={server:h.a.url,token:h.a.token,activeGroup:'A',groupActive:{},autoSelect:{},
+    servers:[h.a,h.b,h.relay],sessions:[{sessionId:'same',title:'from A'}]}
+  h.b.group='B'
+  const noop=()=>{}
+  const api={state,hostLinks:h.pool,personalComputers:h.app.hosts,captureConnection:()=>({valid:()=>true}),
+    liveHostRoute:host=>h.pool.route(host),serverToken:s=>s.token,pingServer:()=>assert.fail('unexpected probe'),
+    LS:{set:noop},selectFastestServer:noop,resetFsForServer:noop,saveServers:noop,renderServers:noop,syncBgConfig:noop,
+    schedulePairedRefresh:noop,openStreams:()=>h.switchTo(h.b),refreshHostDescription:noop,renderSessions:noop}
+  const src=fs.readFileSync(require.resolve('../public/app.js'),'utf8')
+  vm.runInNewContext(src.slice(src.indexOf('async function selectPersonalHost('),src.indexOf('function mountDeviceHub()')),api)
+  const instant=h.pool.instant(host)
+  const selected=api.selectPersonalHost(host,()=>true,noop,noop,instant)
+  assert.equal(state.sessions[0].title,'from B')
+  assert.equal(state.byId.get('same').running,true)
+  assert.equal(await selected,true)
+  assert.deepEqual(h.calls,[h.b])
+  h.pool.reset()
+})

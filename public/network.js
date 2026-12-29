@@ -934,6 +934,22 @@
       const link = this.links.get(host.key)
       return this.ready(link) && !link.unhealthy ? host.entries.find(e => this.matches(link,e)) : undefined
     }
+    // A list belongs to this exact authenticated link. A socket alone is
+    // insufficient: a gateway may still be reachable when its DSH is down.
+    listed(link,items,epoch) {
+      if (!link?.valid() || link.denied || !Array.isArray(items) || epoch !== this.app.epoch?.()) return
+      link.items = items
+      link.listedAt = Date.now()
+      link.listEpoch = epoch
+    }
+    instant(host) {
+      const entry = this.route(host)
+      if (!entry || !this.app.enabled() || !this.app.choices(host).includes(entry)) return
+      const link = this.links.get(host.key)
+      if (this.probes.has(host.key) || this.failures.has(host.key) || link.listFailed ||
+          !link.items || link.listEpoch !== this.app.epoch?.() || Date.now() - link.listedAt >= 90000) return
+      return {link,entry}
+    }
     status(host) {
       const link = this.links.get(host.key)
       if (link?.denied) return 'denied'
@@ -954,7 +970,10 @@
     }
     suspend() {
       this.probes.clear()
-      for (const link of this.links.values()) link.streams.suspend()
+      for (const link of this.links.values()) {
+        link.items = null
+        link.streams.suspend()
+      }
     }
     resume(active) {
       this.failures.clear()
@@ -987,6 +1006,9 @@
       for (const host of hosts.values()) {
         if (host.active) continue
         const link = this.links.get(host.key)
+        if (this.ready(link) && !link.unhealthy && !link.reading &&
+            (!link.items || link.listEpoch !== this.app.epoch?.() || Date.now()-link.listedAt >= 60000))
+          this.app.preload?.(link)
         // HTTP revalidation also catches a stopped DSH behind a working socket.
         if (this.ready(link) && !link.unhealthy && Date.now() - link.verified < 90000) continue
         if (this.probes.has(host.key) || (this.failures.get(host.key)?.retryAt || 0) > Date.now()) continue

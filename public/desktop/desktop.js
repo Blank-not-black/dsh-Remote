@@ -934,6 +934,7 @@ function loadServers() {
   // metadata, but do not restore a claim observed only in a previous session.
   state.hostNumbers = data.hostNumbers
   state.hostAliases = data.hostAliases
+  state.primaryHostId = data.primaryHostId
   state.excludedTreeRoutes = data.excludedTreeRoutes
   state.treeRouteState = data.treeRouteState
   state.servers = data.servers.filter(s => s && typeof s.url === 'string').map(({connectedTreeHost, ...s}) => ({
@@ -960,7 +961,7 @@ function loadServers() {
 }
 function saveServers() {
   const raw = JSON.stringify({
-    servers: state.servers, hostNumbers: state.hostNumbers, hostAliases: state.hostAliases, groups: state.groups, activeGroup: state.activeGroup,
+    servers: state.servers, hostNumbers: state.hostNumbers, hostAliases: state.hostAliases, primaryHostId: state.primaryHostId, groups: state.groups, activeGroup: state.activeGroup,
     disconnected: !state.server && !state.token && !!state.servers.length,
     excludedTreeRoutes: state.excludedTreeRoutes, treeRouteState: state.treeRouteState,
     autoSelect: state.autoSelect, groupActive: state.groupActive,

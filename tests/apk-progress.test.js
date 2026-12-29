@@ -220,3 +220,61 @@ test('Android does not substitute official APKs for verification failures, insta
     assert.equal(nodes.get('btn-download-update').disabled, false)
   }
 })
+
+function primaryHarness() {
+  const main = {id:'one', group:'a', url:'https://primary.local',token:'primary-grant',pairing:{id:'A',source:'qr'}}
+  const state={localVersion:'0.8.7',server:'https://chat.local',token:'chat-grant',primaryHostId:'A',servers:[main]}
+  const primary={name:'书房',id:'A',key:'A-key',primary:true,entries:[main]}
+  const requests=[], installs=[]
+  const {context:c,nodes}=harness({
+    state,updateBase:()=>state.server,personalComputers:()=>state.primaryHostId==='A'?[primary]:[],
+    streamChoices:()=>state.servers,liveHostRoute:()=>main,
+    pairedGuard:{check:async(url,token)=>{assert.equal(token,main.token);return {id:'A'}}},
+    DshNetwork:require('../public/network.js'),CAP:{isNativePlatform:()=>true},toast(){},resetUpdateExpand(){},openNotesModal(){},
+    renderUpdateExpandBtn(){},cmpVersion:(a,b)=>a.localeCompare(b),
+    fetch:async(url,opts)=>{requests.push(new URL(url).origin);assert.equal(opts.credentials,'omit')
+      return Response.json({version:'0.8.8',sha256:'c'.repeat(64)})},
+    window:{NativeUpdate:{downloadVerifiedAndInstall(url){installs.push(url);return true},
+      getDownloadStatus(){return JSON.stringify({phase:'complete'})}}}
+  })
+  return {c,state,nodes,requests,installs,main}
+}
+
+test('updates, install and same-version patch follow the primary without switching chat',async()=>{
+  const {c,state,nodes,requests,installs,main}=primaryHarness()
+  await c.checkUpdate(false)
+  assert.equal(state.updateInfo.base,main.url)
+  assert.match(nodes.get('update-source').textContent,/书房/)
+  await c.downloadUpdate()
+  await c.downloadUpdate(true)
+  assert.deepEqual(requests,[main.url,main.url])
+  assert.deepEqual(installs.map(url=>new URL(url).origin),requests)
+  assert.equal(state.server,'https://chat.local')
+  assert.equal(state.token,'chat-grant')
+})
+
+test('offline or unverified primary falls back to the selected route and pins its result',async()=>{
+  const {c,state,nodes,requests,installs}=primaryHarness()
+  c.pairedGuard.check=async()=>({id:'wrong'})
+  await c.checkUpdate(false)
+  assert.deepEqual(requests,[state.server])
+  assert.match(nodes.get('update-source').textContent,/不可用/)
+  await c.downloadUpdate()
+  assert.equal(new URL(installs[0]).origin,state.server)
+})
+
+test('a stale primary response, revoked route or cross-origin APK cannot install',async()=>{
+  for(const mode of ['late','revoke','cross-origin']){
+    const {c,state,installs}=primaryHarness()
+    c.fetch=async()=>{
+      if(mode==='late')state.primaryHostId='B'
+      return Response.json({version:'0.8.8',sha256:'a'.repeat(64),
+        apkUrl:mode==='cross-origin'?'https://other.local/app.apk':'dsh-remote.apk'})
+    }
+    await c.checkUpdate(false)
+    if(mode==='late')assert.equal(state.updateInfo,undefined)
+    if(mode==='revoke')state.servers=[]
+    await c.downloadUpdate()
+    assert.deepEqual(installs,[],mode)
+  }
+})

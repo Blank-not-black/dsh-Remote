@@ -270,3 +270,23 @@ test('mobile workflow ships the device view without the guided overlay',()=>{
   assert.doesNotMatch(html,/onboarding\.(js|css)/)
   assert.doesNotMatch(fs.readFileSync('public/app.js','utf8'),/DshOnboarding/)
 })
+
+test('主设备按已保存编号初始化，改名、换地址与切换连接不会更换主设备，删除最后一路才递补',()=>{
+  const hub=global.DshDeviceHub
+  const pc=(id,url)=>({pairing:{id},url,token:id})
+  const state={servers:[pc('b','https://b'),pc('a','https://a'),pc('b','https://relay')],hostNumbers:{a:1,b:2},
+    server:'https://b',token:'b',primaryHostId:'gone'}
+  const preferred=()=>hub.hosts(state,scope).filter(h=>h.primary).map(h=>h.id)
+  assert.deepEqual(preferred(),['a'])
+  assert.equal(hub.setPrimary(state,'unknown',assert.fail),false)
+  assert.equal(hub.setPrimary(state,'b',()=>false),false)
+  assert.equal(state.primaryHostId,'gone')
+  assert.equal(hub.setPrimary(state,'b',()=>true),true)
+  state.hostAliases={b:'书房'}
+  state.server='https://a';state.token='a'
+  state.servers.shift()
+  assert.deepEqual(preferred(),['b'])
+  state.servers.pop()
+  assert.deepEqual(preferred(),['a'])
+  assert.equal(hub.primaryId({},'a'),'')
+})

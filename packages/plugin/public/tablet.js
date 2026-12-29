@@ -347,8 +347,8 @@
     function connection() {
       // Snapshot only at user request. No identifiers or credentials in URLs,
       // storage, window.name or messages. Each runtime keeps its own epoch.
-      const {servers,groups,activeGroup,groupActive,autoSelect,server,token,hostNumbers,hostAliases} = app.state
-      return structuredClone({servers,groups,activeGroup,groupActive,autoSelect,server,token,hostNumbers,hostAliases})
+      const {servers,groups,activeGroup,groupActive,autoSelect,server,token,hostNumbers,hostAliases,primaryHostId} = app.state
+      return structuredClone({servers,groups,activeGroup,groupActive,autoSelect,server,token,hostNumbers,hostAliases,primaryHostId})
     }
     function drafts(key, fallback) {
       if (!key) return fallback
@@ -500,7 +500,10 @@
         // Drop stale routes, including a removed credential on an inactive PC.
         if (saved.some(s=>!app.state.servers.some(t=>s.id === t.id && s.url === t.url &&
             s.token === t.token && s.pairing?.id === t.pairing?.id))) close()
-        else if(panes[1])panes[1].app.state.hostAliases=structuredClone(app.state.hostAliases)
+        else if(panes[1]){
+          panes[1].app.state.hostAliases=structuredClone(app.state.hostAliases)
+          panes[1].app.state.primaryHostId=app.state.primaryHostId
+        }
       }
       const available=new Set(hosts.map(h=>h.key))
       if(app.key())available.add(app.key())

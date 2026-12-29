@@ -156,10 +156,16 @@ for (const key of ['server', 'token']) {
       cancelHistoryLoad()
       if (!switchingPairedRoute && state.current) globalThis.DshTablet?.leavingHost?.()
       if (typeof hostLinks !== 'undefined' && hostLinks && realtimeStreams?.ownerLink) {
+        const owner = realtimeStreams.ownerLink
+        if (owner.valid() && !owner.denied) {
+          owner.workspaces = { projects:state.wbProjects, archived:state.wbArchived, pinned:state.wbPinned }
+        }
         realtimeStreams = null
         queueHostSync()
       }
       value = next; connectionGeneration++
+      const source = typeof document !== 'undefined' && document.getElementById('update-source')
+      if (source) source.hidden = true
       if (state.updateInfo) {
         state.updateInfo = null
         document.getElementById('btn-download-update')?.classList.add('hidden')
@@ -1103,6 +1109,7 @@ function loadServers() {
   state.treeRouteState = Array.isArray(data.treeRouteState) ? data.treeRouteState : []
   state.hostNumbers = globalThis.DshDeviceHub?.hostNumbers?.(state.servers, data.hostNumbers)
   state.hostAliases = globalThis.DshDeviceHub?.hostAliases?.(state.servers, data.hostAliases)
+  state.primaryHostId = globalThis.DshDeviceHub?.primaryId?.(state.hostNumbers, data.primaryHostId)
   state.groups = Array.isArray(data.groups) && data.groups.length ? data.groups : ['默认']
   state.activeGroup = state.groups.includes(data.activeGroup) ? data.activeGroup : '默认'
   state.autoSelect = data.autoSelect || {}
@@ -1128,10 +1135,11 @@ function loadServers() {
 function saveServers() {
   state.hostNumbers = globalThis.DshDeviceHub?.hostNumbers?.(state.servers, state.hostNumbers)
   state.hostAliases = globalThis.DshDeviceHub?.hostAliases?.(state.servers, state.hostAliases)
+  state.primaryHostId = globalThis.DshDeviceHub?.primaryId?.(state.hostNumbers, state.primaryHostId)
   const raw = JSON.stringify({
     servers: state.servers,
     hostNumbers: state.hostNumbers,
-    hostAliases: state.hostAliases,
+    hostAliases: state.hostAliases, primaryHostId: state.primaryHostId,
     disconnected: !state.server && !state.token && !!state.servers.length,
     excludedTreeRoutes: state.excludedTreeRoutes,
     treeRouteState: state.treeRouteState,
@@ -2578,7 +2586,9 @@ function refreshOtherSessions(link) {
     if (link.visible() || !link.valid() || !hostEnabled()) return
     if (link.reading) { link.dirty = true; return }
     link.reading = true
-    const current = () => link.valid() && !link.visible() && !link.denied
+    const epoch = hostLinks.app.epoch()
+    const revision = link.revision || 0
+    const current = () => link.valid() && !link.visible() && !link.denied && hostEnabled() && epoch === hostLinks.app.epoch()
     try {
       const value = await DshNetwork.readWithDeadline(async signal => {
         const response = await fetch(link.server + '/api/session.list', {
@@ -2590,11 +2600,15 @@ function refreshOtherSessions(link) {
         if (!response.ok) return
         return (await response.json())?.result
       },15000,link.abort.signal)
-      if (!current() || !value?.ok || !Array.isArray(value.value?.items)) return
+      if (!current()) return
+      if (!value?.ok || !Array.isArray(value.value?.items)) { link.listFailed=true; return }
+      if (revision !== (link.revision || 0)) { link.dirty=true; return }
+      link.listFailed=false
+      hostLinks.listed(link,value.value.items,epoch)
       const rows = value.value.items.filter(s=>s?.sessionId && !s.parentSessionId && !s.blank && s.origin !== 'subagent')
         .map(s=>({id:s.sessionId,title:sessionLabelOf(s),running:!!s.running}))
       DshDeviceHub.background(link.key,{rows})
-    } catch { /* The last verified list remains available, scoped to this host. */ }
+    } catch { if (current()) link.listFailed=true }
     finally {
       link.reading = false
       if (link.dirty) { link.dirty = false; refreshOtherSessions(link) }
@@ -2608,6 +2622,8 @@ function markLinkAuth(link,status) {
     // Ignore a late success from the other channel. The next foreground
     // repair or verified standby probe must obtain a new ticket and replay.
     link.denied = true
+    link.items = null
+    link.workspaces = null
     link.streams.reset()
     link.approvals.clear()
     link.questions.clear()
@@ -2691,6 +2707,22 @@ function hostLinkFrame(link,kind,full) {
   else if (kind === 'mux' && f.type === 'question/resolved') link.questions.delete(f.questionRpcId)
   else changed = false
   if (link.visible()) return kind === 'mux' ? onMuxFrame(full,link) : onHostFrame(full)
+  if (kind === 'host' && f.type === 'host/pinned-sessions-changed') {
+    link.workspaces ||= {}
+    link.workspaces.pinned=f.pinnedSessionIds || []
+  }
+  if (kind === 'host' && f.sessionId && link.items) {
+    const item = link.items.find(s=>s.sessionId===f.sessionId)
+    if (f.type === 'host/session-removed') link.items = link.items.filter(s=>s!==item)
+    if (item && f.type === 'host/session-activity') item.updatedAt = Number(f.updatedAt) || Date.now()
+    if (item && f.type === 'host/session-status') {
+      item.running = !!f.running
+      if (item.running) item.error = false
+    }
+    if (item && f.type === 'host/agent-error') { item.running=false; item.error=true }
+    if (['host/session-removed','host/session-status','host/agent-error'].includes(f.type))
+      link.revision = (link.revision || 0) + 1
+  }
   if (changed) {
     syncLinkPending(link)
     window.NativeBackground?.handlePendingEvent?.(link.server,link.token,JSON.stringify(full),
@@ -2748,7 +2780,10 @@ function createHostStreams(link) {
       if (!link.valid()) return
       if (link.visible()) showStreamState(streams)
       else DshDeviceHub.refresh()
-      if (!hostLinks.ready(link)) link.announced=false
+      if (!hostLinks.ready(link)) {
+        link.announced=false
+        link.items=null
+      }
       else if (!link.announced) {
         link.announced=true
         if (typeof syncSavedBackgroundRoutes === 'function') syncSavedBackgroundRoutes()
@@ -2774,13 +2809,14 @@ function pairedStreams() {
   if (!pairedGuard || globalThis.DshTablet?.embedded || !state.token || !DshNetwork.HostLinks) return
   hostLinks ??= new DshNetwork.HostLinks({
     enabled:hostEnabled, hosts:personalComputers, choices:streamChoices,
+    epoch:()=>window.NativeLan?.routeEpoch?.() || 0, preload:refreshOtherSessions,
     selected:(url,token)=>state.server===url && state.token===token,
     focused:streams=>streams===realtimeStreams,
     show:showHostLink, create:createHostStreams, changed:()=>DshDeviceHub.refresh(),
     async probe(entry) {
       const info={verifyHost:true,standby:true}
       const ms=await pingServer(entry.url,entry.token,entry.pairing,info)
-      return {ms,denied:info.denied}
+      return {ms:info.unavailable ? Infinity : ms,denied:info.denied}
     }
   })
   queueHostSync()
@@ -3328,9 +3364,12 @@ async function refreshAll() {
 async function refreshSessions() {
   if(typeof restoreCachedSessionList==='function')restoreCachedSessionList()
   const connection = captureConnection(), request = ++sessionsRequest
+  const owner = typeof realtimeStreams !== 'undefined' && realtimeStreams?.ownerLink
+  const epoch = owner && hostLinks.app.epoch()
   const update = safeRpc('session.list', {}, t('err.sessionList')).then(v => {
     if (!connection.valid() || request !== sessionsRequest) return
     if (!v || !Array.isArray(v.items)) {
+      if (owner && owner.visible()) owner.listFailed=true
       globalThis.DshDeviceHub?.sessions(false)
       // 网关不可达: 用上次成功的会话列表兜底, 用户仍能打开历史缓存
       if (!state.sessions.length) {
@@ -3345,6 +3384,11 @@ async function refreshSessions() {
       return
     }
     state.sessions = v.items || []
+    if (owner && owner.visible()) {
+      owner.revision=(owner.revision || 0)+1
+      owner.listFailed=false
+      hostLinks.listed(owner,state.sessions,epoch)
+    }
     state.byId = new Map(state.sessions.map(s => [s.sessionId, s]))
     for (const [id, child] of Object.entries(state.subagentSessions || {})) {
       const listed = state.byId.get(id)
@@ -4507,7 +4551,7 @@ function clearAllSessionCaches() {
 }
 
 function restoreCachedSessionList() {
-  if (state.sessions.length) return
+  if (state.sessions.length || (typeof realtimeStreams !== 'undefined' && realtimeStreams?.ownerLink?.items === state.sessions)) return
   try {
     const items = readSessionCache()
     state.sessions = Array.isArray(items) ? items.filter(item => typeof item?.sessionId === 'string').slice(0, 80) : []
@@ -6636,6 +6680,7 @@ window.addEventListener('offline',()=>startOverviewDetection(true))
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')startOverviewDetection(true);else {overviewDetector?.pause();overviewPulse?.pause()}})
 
 function renderOverview() {
+  if (renderOverview.switchFrame) return
   window.DshWorkflow?.update()
   const ring = $('overview-pulse-ring')
   if (!ring) return
@@ -8205,7 +8250,9 @@ const ANNOUNCEMENT_VOTES_KEY = 'announcementVotesV1'
 const FEATURE_NOTICES_KEY = 'appFeatureNoticesV1'
 const ANNOUNCEMENTS_POLL_MS = 30 * 1000
 const announcementDeferred = new Set()
-const announcementDeferralKey = item => updateBase() + ':' + item.id
+// Keep authorizations out of the persisted announcement history.
+const announcementRoutes = new WeakMap()
+const announcementDeferralKey = item => (announcementRoutes.get(item)?.base || updateBase()) + ':' + item.id
 let announcementCheckPromise = null
 let announcementPollTimer = null
 let announcementPollingStarted = false
@@ -8569,12 +8616,14 @@ async function submitAnnouncementVote() {
   if (retry && !window.confirm(I18N.lang === 'en'
     ? 'Your previous vote may have arrived. Older servers may count retries twice. Retry these answers?'
     : '上次答卷可能已经收到，旧版服务可能重复计票。仍要重试原答卷吗？')) return
-  const base = updateBase()
+  const route = item.fromPrimary ? announcementRoutes.get(item) : null
+  if (item.fromPrimary && !route?.valid()) return toast(t('announcement.voteNetworkError'), 'err')
+  const base = route?.base || updateBase()
   if (!base && poll.legacy === false) return toast(t('announcement.voteNetworkError'), 'err')
   // Random per ballot. Reuse only on a user-confirmed retry of the locked answers.
   draft.requestId ||= Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
   const connection = captureConnection()
-  const valid = () => connection.valid() && state.announcementDrafts?.[key] === draft
+  const valid = () => connection.valid() && (!route || route.valid()) && state.announcementDrafts?.[key] === draft
   const diagnostic = globalThis.DshDiagnostics?.start('announcement.vote', { announcementId: item.id, count: poll.questions?.length || 1 })
   state.announcementSubmitting = draft
   renderAnnouncementPoll(item)
@@ -8584,9 +8633,11 @@ async function submitAnnouncementVote() {
     // A gateway can refresh announcements twice (2 × 8 s), then forward for 30 s.
     // Do not catch an uncertain POST here and fall through to the public collector.
     if (base) {
+      if (route && (!await route.verify() || !valid())) throw new Error('STALE_ANNOUNCEMENT')
+      const token = route ? route.token() : state.token
       res = await fetch(base + '/feedback', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + state.token },
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
         body: JSON.stringify(payload),
         signal, redirect: 'error'
       })
@@ -8651,15 +8702,25 @@ async function fetchAnnouncements() {
   if (!base || !state.localVersion || isAppVersionWarningOpen()) return false
   const diagnostic=globalThis.DshDiagnostics?.start('announcement.fetch')
   try {
-    const signal = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(8000) : undefined
-    const url = base + '/announcements.json?t=' + Date.now()
-    const res = signal ? await fetch(url, { cache: 'no-store', signal }) : await fetch(url, { cache: 'no-store' })
-    if (!res.ok) { diagnostic?.end({phase:'failed',httpStatus:res.status,reason:'http'}); return false }
-    const raw = await res.text()
-    if (raw.length > 512 * 1024) { diagnostic?.end({phase:'failed',reason:'too-large'}); return false }
-    const data = JSON.parse(raw)
+    const read = async origin => {
+      const signal = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(8000) : undefined
+      const res = await fetch(origin + '/announcements.json?t=' + Date.now(),
+        { cache: 'no-store', signal, redirect: 'error', credentials: 'omit' })
+      if (!res.ok) throw new Error('HTTP ' + res.status)
+      const raw = await res.text()
+      if (raw.length > 512 * 1024) throw new Error('ANNOUNCEMENT_TOO_LARGE')
+      return { res, data: JSON.parse(raw) }
+    }
+    const plan = state.primaryHostId ? preferredContentPlan() : null
+    const result = plan ? await readPreferredContent(plan, read, plan.valid) : { value: await read(base) }
+    if (plan && (!plan.valid() || !result.route.valid())) return false
+    const { res, data } = result.value
     const source = Array.isArray(data) ? data : (Array.isArray(data?.items) ? data.items : [data])
-    const normalized = source.map(item => normalizeAnnouncement(item, base)).filter(Boolean)
+    const normalized = source.map(item => normalizeAnnouncement(item, result.route?.base || base)).filter(Boolean)
+    if (result.route?.verify) for (const item of normalized) {
+      item.fromPrimary = true
+      announcementRoutes.set(item, result.route)
+    }
     state.announcements = normalized.sort((a, b) => Number(b.publishedAt || 0) - Number(a.publishedAt || 0))
     storeAnnouncementHistory(normalized)
     renderAnnouncementBoard()
@@ -8993,6 +9054,102 @@ function closeNotesModal() {
 }
 
 let activeUpdateCheck
+let preferredContentEpoch = 0
+const updateChoices = new WeakMap()
+
+// Changing a preference must not switch the live conversation or repoint its
+// authenticated requests. Only public release metadata and notices use this plan.
+function invalidateUpdateChoice() {
+  preferredContentEpoch++
+  activeUpdateCheck = null
+  state.updateInfo = null
+  $('btn-download-update')?.classList.add('hidden')
+  $('update-source').hidden = true
+  $('update-desc').textContent = t('update.currentV', { version: state.localVersion || '–' })
+  resetUpdateExpand()
+}
+
+function preferredContentPlan() {
+  const epoch = preferredContentEpoch
+  const current = updateBase()
+  const primary = () => typeof personalComputers === 'function' && state.servers?.length
+    ? personalComputers().find(h => h.primary) : null
+  const host = primary()
+  const valid = () => epoch === preferredContentEpoch && primary()?.key === host?.key && current === updateBase()
+  const choices = []
+  if (host && !host.active && current && state.token) {
+    // Respect the same manual route, grant and relay exclusions as host switching.
+    const live = liveHostRoute(host)
+    const priority = s => s === live ? 0 : s.pairing.source === 'relay' ? 3 : s.pairing.historical ? 2 : 1
+    const entries = streamChoices(host).sort((a,b) => priority(a)-priority(b))
+    for (const entry of entries) {
+      const { url, token, group } = entry
+      const base = url.replace(/\/+$/, '')
+      if (!base || base === current || choices.some(c => c.base === base)) continue
+      const allowed = () => valid() && entry.url === url && entry.token === token && entry.group === group &&
+        entry.pairing?.id === host.id && streamChoices(primary()).includes(entry)
+      const verify = async () => {
+        if (!allowed()) return false
+        try {
+          const origin = new URL(base)
+          if (!/^https?:$/.test(origin.protocol) || origin.username || origin.password ||
+              origin.pathname !== '/' || origin.search || origin.hash ||
+              entry.pairing.excluded?.includes(origin.hostname)) return false
+          if (DshNetwork.requiresRelayPairing(entry)) return false
+          const proof = typeof pairedGuard !== 'undefined' && pairedGuard
+            ? await pairedGuard.check(base, token)
+            : await DshNetwork.pairingAddresses(base, token, host.id)
+          return proof?.id === host.id && (entry.pairing.source !== 'auto' || proof.peer === origin.hostname) && allowed()
+        } catch { return false }
+      }
+      choices.push({ base, valid: allowed, verify, token: () => allowed() ? token : '' })
+    }
+  }
+  if (current) choices.push({ base: current, valid, fallback: !!host && !host.active })
+  return { choices, valid, host }
+}
+
+async function readPreferredContent(plan, read, valid) {
+  let error
+  const until = Date.now() + 8000
+  for (const route of plan.choices) {
+    if (!valid()) break
+    try {
+      if (route.verify && (Date.now() >= until || !await route.verify())) continue
+      if (!valid() || !route.valid()) continue
+      const value = await read(route.base)
+      if (valid() && route.valid()) return { value, route }
+    } catch (e) { error = e }
+  }
+  throw error || new Error(t('update.needServer'))
+}
+
+function renderUpdateSource(plan, route, official = false) {
+  const el = $('update-source')
+  if (!el) return
+  el.hidden = !plan.host
+  if (el.hidden) return
+  const en = globalThis.I18N?.lang === 'en'
+  const name = plan.host.name
+  const source = route?.fallback
+    ? (en ? name + ' unavailable · Using current computer' : '主设备「' + name + '」不可用，已用当前连接')
+    : route ? (en ? 'Primary · ' : '主设备 · ') + name
+      : (en ? name + ' unavailable' : '主设备「' + name + '」不可用')
+  el.textContent = source + (official ? (en ? ' · GitHub release' : ' · GitHub 正式版') : '')
+}
+
+async function readUpdateManifest(base, patch = false) {
+  const res = await fetch(base + '/update.json?t=' + Date.now() + '&local=' + encodeURIComponent(state.localVersion || ''),
+    { signal: AbortSignal.timeout(patch ? 15000 : 8000), cache: 'no-store', redirect: 'error', credentials: 'omit' })
+  if (!res.ok) throw new Error('HTTP ' + res.status)
+  const host = await res.json()
+  if (typeof host?.version !== 'string' || !host.version ||
+      (typeof isComparableVersion === 'function' && !isComparableVersion(host.version))) throw new Error(t('update.noVersion'))
+  if ((patch || cmpVersion(host.version, state.localVersion) > 0) && !/^[a-f0-9]{64}$/i.test(host.sha256 || '')) {
+    throw new Error(t('update.hashMissing'))
+  }
+  return { ...host, source: 'host', base }
+}
 
 async function checkUpdate(silent) {
   if (silent && activeUpdateCheck && !activeUpdateCheck.silent) return
@@ -9002,12 +9159,12 @@ async function checkUpdate(silent) {
     if (!silent) toast(t('update.noVersion'), 'err')
     return
   }
-  const base = updateBase()
+  const plan = preferredContentPlan()
   const connection = captureConnection()
   const native = window.NativeUpdate
   const canCheckOfficial = !silent && CAP?.isNativePlatform?.() && native?.checkOfficialRelease
     && native.getOfficialReleaseStatus && native.downloadOfficialRelease && native.getDownloadStatus
-  if (!base && !canCheckOfficial) {
+  if (!plan.choices.length && !canCheckOfficial) {
     if (!silent) toast(t('update.needServer'), 'err')
     $('update-desc').textContent = state.localVersion ? `${t('update.currentV', { version: state.localVersion })} · ${t('update.needServer')}` : t('update.needServer')
     resetUpdateExpand()
@@ -9015,33 +9172,28 @@ async function checkUpdate(silent) {
   }
   const request = { silent }
   activeUpdateCheck = request
-  const valid = () => activeUpdateCheck === request && connection.valid()
+  const valid = () => activeUpdateCheck === request && connection.valid() && plan.valid()
   if (!silent) toast(t('update.checking'))
   try {
-    let info
-    if (base) {
-      try {
-        const res = await fetch(base + '/update.json?t=' + Date.now() + '&local=' + encodeURIComponent(state.localVersion),
-          { signal: AbortSignal.timeout(8000), cache: 'no-store' })
-        if (!res.ok) throw new Error('HTTP ' + res.status)
-        const host = await res.json()
-        if (typeof host?.version !== 'string' || !host.version) throw new Error(t('update.noVersion'))
-        if (canCheckOfficial && cmpVersion(host.version, state.localVersion) > 0 && !/^[a-f0-9]{64}$/i.test(host.sha256 || '')) {
-          throw new Error(t('update.hashMissing'))
-        }
-        info = { ...host, source: 'host', base }
-      } catch (error) {
-        if (!canCheckOfficial) throw error
-      }
+    let info, route
+    try {
+      const result = await readPreferredContent(plan, readUpdateManifest, valid)
+      info = result.value
+      route = result.route
+    } catch (error) {
+      if (!canCheckOfficial) throw error
     }
     if (!valid()) return
     if (canCheckOfficial && (!info || cmpVersion(info.version, state.localVersion) <= 0)) {
       info = await checkOfficialAndroidRelease(native, valid)
       if (!valid()) return
     }
+    if (route && !route.valid()) return
+    renderUpdateSource(plan, route, info.source === 'official')
     if (!silent || !window.DshWorkflow?.isMounted()) openNotesModal(info)
     if (info.version && cmpVersion(info.version, state.localVersion) > 0) {
       state.updateInfo = info
+      if (route && info.source === 'host') updateChoices.set(info, route)
       const hasNotes = !!(info.notes && String(info.notes).trim())
       $('update-desc').textContent = info.source === 'official'
         ? t('update.foundOfficial', { version: info.version })
@@ -9065,6 +9217,7 @@ async function checkUpdate(silent) {
       state.updateInfo = null
       $('btn-download-update').classList.add('hidden')
     }
+    renderUpdateSource(plan, null)
     $('update-desc').textContent = t('update.checkFailedDesc', { msg: e.message || t('fs.networkError') })
     resetUpdateExpand()
     if (!silent) toast(t('update.checkFailed', { msg: e.message }), 'err')
@@ -9180,7 +9333,9 @@ async function verifyUpdateApk(info, url) {
 
 async function downloadUpdate(force = false) {
   if (updateDownloadBusy || (force !== true && !state.updateInfo)) return
-  const base = updateBase()
+  const plan = preferredContentPlan()
+  let route = !force && updateChoices.get(state.updateInfo)
+  let base = route?.base || updateBase()
   const official = !force && state.updateInfo?.source === 'official'
   if (!official && !base) { toast(t('update.needServer'), 'err'); return }
   const connection = captureConnection()
@@ -9196,15 +9351,19 @@ async function downloadUpdate(force = false) {
       updateDownloadProgress({phase:'checking',received:0,total:0})
       // Same-version patches deliberately bypass only version comparison. Both
       // metadata and APK bytes are fetched afresh; hash verification still applies.
-      const response=await fetch(base+'/update.json?t='+Date.now()+'&local='+encodeURIComponent(state.localVersion||''),{cache:'no-store',signal:AbortSignal.timeout(15000)})
-      if(!response.ok)throw new Error('HTTP '+response.status)
-      info=await response.json()
-    }
+      const result=await readPreferredContent(plan, url=>readUpdateManifest(url,true), ()=>connection.valid()&&plan.valid())
+      info=result.value
+      route=result.route
+      base=route.base
+      renderUpdateSource(plan,route)
+    } else if(route?.verify && !await route.verify())throw new Error(t('update.checkAgain'))
     if(!connection.valid())return
+    if(!plan.valid() || (route && !route.valid()))throw new Error(t('update.checkAgain'))
     const sha256=String(info?.sha256||'').trim().toLowerCase()
     if(!/^[0-9a-f]{64}$/.test(sha256))throw new Error(t('update.hashMissing'))
     if (!official && info.base && info.base !== base) throw new Error(t('update.checkAgain'))
     const target = official ? null : new URL(info.apkUrl || 'dsh-remote.apk', base + '/')
+    if (target && (target.origin !== new URL(base).origin || target.username || target.password)) throw new Error(t('update.checkAgain'))
     if (force) target.searchParams.set('dshPatch', Date.now().toString(36) + '-' + sha256.slice(0, 16))
     const url = target?.href
     updateDownloadProgress({ phase: official ? 'official' : 'downloading' })
@@ -9218,7 +9377,7 @@ async function downloadUpdate(force = false) {
         try {
           const value = JSON.parse(native.getDownloadStatus())
           if (value.phase === 'error' && value.code === 'unavailable' && !force && !usingOfficial
-              && connection.valid() && /^\d+\.\d+\.\d+$/.test(info.version) && native.downloadOfficialRelease) {
+              && connection.valid() && plan.valid() && (!route || route.valid()) && /^\d+\.\d+\.\d+$/.test(info.version) && native.downloadOfficialRelease) {
             // The host and GitHub may serve different builds with the same version.
             if (native.downloadOfficialRelease(info.version, sha256)) {
               usingOfficial = true
@@ -9237,7 +9396,7 @@ async function downloadUpdate(force = false) {
     }
     if (official) throw new Error(t('update.officialUnavailable'))
     const result = await verifyUpdateApk(info, url)
-    if(!connection.valid())return
+    if(!connection.valid() || !plan.valid() || (route && !route.valid()))return
     if (!result.ok) throw new Error(result.corrupted ? t(force===true?'update.patchMismatch':'update.corrupted') : result.status ? t('update.serverFileMissing') : result.msg || t('fs.networkError'))
     {
       // 无校验的原生安装入口已移除: 新旧壳统一走下方"下载并本地校验"路径。
@@ -12566,7 +12725,7 @@ function importPersonalTree(tree) {
 
 // Only change the selected group after a route of this exact host and
 // credential has passed its usual identity check. A failed switch is inert.
-async function selectPersonalHost(host, valid, unavailable, denied) {
+async function selectPersonalHost(host, valid, unavailable, denied, instant) {
   const connection = captureConnection(), group = state.activeGroup
   const request = selectPersonalHost.request = (selectPersonalHost.request || 0) + 1
   const policy = () => JSON.stringify([state.autoSelect,state.groupActive,host.entries])
@@ -12585,7 +12744,10 @@ async function selectPersonalHost(host, valid, unavailable, denied) {
     initial === policy() && choices.every(s => state.servers.includes(s))
   const available = results => results.filter(c => Number.isFinite(c?.ms)).sort((a,b) => a.ms-b.ms)[0]
   const live = typeof liveHostRoute === 'function' && liveHostRoute(host)
-  const results = live && choices.includes(live) ? [await check(live)] : []
+  if (instant && (instant.entry !== live || !choices.includes(live) ||
+      hostLinks.instant(host)?.link !== instant.link)) return false
+  const results = instant ? [{entry:live, ms:0, token:serverToken(live), url:live.url}]
+    : live && choices.includes(live) ? [await check(live)] : []
   for (const priority of [0,1,2]) {
     if (available(results) || !current()) break
     const batch = choices.filter(s=>s!==live && (s.pairing?.source==='relay' ? 2 : s.pairing?.historical ? 1 : 0)===priority)
@@ -12617,6 +12779,14 @@ async function selectPersonalHost(host, valid, unavailable, denied) {
   if (!best || !current() || best.url !== best.entry.url || serverToken(best.entry) !== best.token ||
       !personalComputers().some(h => h.key === host.key && h.entries.includes(best.entry))) return false
   const entry = best.entry
+  // Assigning the route, its credential and its pending events all update
+  // the overview. Paint only the final state of the new computer.
+  if (instant && typeof requestAnimationFrame === 'function' && !renderOverview.switchFrame) {
+    renderOverview.switchFrame = requestAnimationFrame(() => {
+      renderOverview.switchFrame = null
+      renderOverview()
+    })
+  }
   selectFastestServer.request = (selectFastestServer.request || 0) + 1
   state.selectingServer = false
   const restoreUpload = state.server !== entry.url || state.token !== best.token ? resetFsForServer(entry) : null
@@ -12631,6 +12801,17 @@ async function selectPersonalHost(host, valid, unavailable, denied) {
   syncBgConfig()
   if (entry.pairing) schedulePairedRefresh(true)
   openStreams()
+  if (instant && instant.link.visible()) {
+    const {items, workspaces} = instant.link
+    if (items) {
+      state.sessions = items
+      state.byId = new Map(items.map(s => [s.sessionId, s]))
+      state.wbProjects = workspaces?.projects || []
+      state.wbArchived = workspaces?.archived || []
+      state.wbPinned = workspaces?.pinned || []
+      renderSessions()
+    }
+  }
   void refreshHostDescription()
   return true
 }
@@ -12658,6 +12839,13 @@ function mountDeviceHub() {
     .map(s => ({ id:s.sessionId, title:sessionLabelOf(s), running:!!s.running }))
   window.DshDeviceHub?.mount({
     state, first:renderFirstPair, show:showView, select:selectPersonalHost, importTree:importPersonalTree,
+    makePrimary: globalThis.DshTablet?.embedded || globalThis.DshWebSession ? null : id=>{
+      if(!DshDeviceHub.setPrimary(state,id,saveServers))return false
+      invalidateUpdateChoice()
+      renderServers()
+      DshDeviceHub.refresh()
+      return true
+    },
     rename: globalThis.DshTablet?.embedded || globalThis.DshWebSession ? null : (id,name)=>{
       if(!DshDeviceHub.setHostAlias(state,id,name,saveServers))return false
       renderServers()
@@ -12674,6 +12862,7 @@ function mountDeviceHub() {
     } : null,
     name:() => phoneModelLabel() || (I18N.lang === 'en' ? 'My phone' : '我的手机'),
     scope:personalHostScope, advanced:openAdvancedConnections,
+    instant:host=>hostLinks?.instant(host),
     liveStatus:host=>hostLinks && !host.active ? hostLinks.status(host) : null,
     pendingMove,
     verifyLocal: pairedGuard ? async (url,token,id) => {
@@ -12713,14 +12902,19 @@ function mountDeviceHub() {
       showView('view-settings'); showSettingsPage('servers')
     },
     apply:applyPairUrl, connect:() => { openStreams(true); void refreshAll() },
-    refresh:refreshAll, reload:reloadHostSessions, open:openSession, warn:msg => toast(msg,'err'),
+    toast:msg=>toast(msg,'ok'), refresh:refreshAll, reload:reloadHostSessions, open:openSession, warn:msg => toast(msg,'err'),
     success:() => {
       // Let the user see the result before an ordinary poll can cover it.
       // Nothing is marked as read and forced announcements still take priority.
       state.pairNoticeUntil = Date.now() + 15000
       toast(I18N.lang === 'en' ? 'Connected' : '已连接电脑','ok')
     },
-    restore:filter => { state.workspaceFilter=filter; renderWorkspaceNavigation(); renderSessions() }
+    restore:filter => {
+      const before = state.workspaceFilter
+      state.workspaceFilter = filter
+      renderWorkspaceNavigation()
+      if (before !== state.workspaceFilter) renderSessions()
+    }
   })
 }
 

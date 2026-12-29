@@ -42,6 +42,21 @@
     try{saved=save()!==false;return saved}
     finally{if(!saved)state.hostAliases=before}
   }
+  // A preferred computer is a local preference. It never changes the
+  // current session, route selection, tree permissions or display order.
+  function primaryId(numbers,saved){
+    if(typeof saved==='string'&&Object.hasOwn(numbers,saved))return saved
+    return Object.keys(numbers).sort((a,b)=>numbers[a]-numbers[b])[0]||''
+  }
+  function setPrimary(state,id,save){
+    const numbers=hostNumbers(state.servers,state.hostNumbers)
+    if(!id||primaryId(numbers,id)!==id)return false
+    const before=state.primaryHostId
+    state.primaryHostId=id
+    let saved=false
+    try{saved=save()!==false;return saved}
+    finally{if(!saved)state.primaryHostId=before}
+  }
   function hostLabel(entries){
     const named=entries.find(s=>s.computer?.trim())
     const computer=named?.computer.trim()
@@ -67,6 +82,7 @@
       index.get(id).push(s)
     }
     const numbers=hostNumbers(state.servers,state.hostNumbers),all=[]
+    const primary=primaryId(numbers,state.primaryHostId)
     const aliases=hostAliases(state.servers,state.hostAliases)
     for(const [id,routes] of index){
       const active=routes.includes(current)
@@ -74,7 +90,7 @@
       const entries=routes.filter(s=>s.token===chosen.token)
       const {preferred,original}=hostLabel(entries)
       const alias=Object.hasOwn(aliases,id)?aliases[id]:undefined
-      all.push({key:scope(id,chosen.token),id,alias,name:alias||preferred,original:original||(alias&&preferred),routes,entries,active})
+      all.push({key:scope(id,chosen.token),id,primary:id===primary,alias,name:alias||preferred,original:original||(alias&&preferred),routes,entries,active})
     }
     all.sort((a,b)=>numbers[a.id]-numbers[b.id])
     const used=new Set()
@@ -472,10 +488,11 @@
     const current=active()
     if(current?.key!==host.key)remember()
     if(current?.key!==host.key||retry||app.disconnected()){
-      const preview=cacheReader(host,turn,stay)
+      const instant=!retry&&current?.key!==host.key&&app.instant?.(host)
+      const preview=instant ? {valid:()=>scene===turn&&list().some(h=>h.key===host.key),close(){}} : cacheReader(host,turn,stay)
       let offline=false,denied=false,reason
       let ok
-      try{ok=await app.select(host,preview.valid,detail=>{offline=true;reason=detail},detail=>{denied=true;reason=detail})}
+      try{ok=await app.select(host,preview.valid,detail=>{offline=true;reason=detail},detail=>{denied=true;reason=detail},instant)}
       catch{ok=false}
       if(!preview.valid()){preview.close();return}
       if(!ok&&denied)return preview.unavailable(true,reason)
@@ -872,11 +889,16 @@
     edit.setAttribute('aria-label',text('主机改名','Rename computer')+' · '+host.name)
     return edit
   }
+  const primaryLabel=()=>text('主设备','Primary')
+  const makePrimaryLabel=()=>text('设为主设备','Set as primary')
+  function choosePrimary(host){
+    if(app.makePrimary(host.id))app.toast?.(text('优先从「'+host.name+'」检查更新和公告','Updates and announcements will use '+host.name+' first'))
+  }
   function drawNames(all){
     const parent=$('host-names')
     if(!parent||!app?.rename)return
     all=all||list()
-    const key=JSON.stringify([text('中文','en'),all.map(h=>[h.id,h.name,h.original,h.active])])
+    const key=JSON.stringify([text('中文','en'),all.map(h=>[h.id,h.name,h.original,h.active,h.primary])])
     if(parent.dataset.render===key)return
     parent.dataset.render=key
     parent.hidden=!all.length
@@ -886,7 +908,16 @@
       copy.append(el('bdi','',h.name))
       const detail=[h.active&&text('当前连接','Connected'),h.original!==h.name&&h.original].filter(Boolean)
       if(detail.length)copy.append(el('small','',detail.join(' · ')))
-      item.append(copy,aliasButton(h))
+      item.append(copy)
+      if(app.makePrimary){
+        if(h.primary)item.append(el('span','hub-primary-mark',primaryLabel()))
+        else{
+          const pick=button(makePrimaryLabel(),()=>choosePrimary(h),'hub-make-primary')
+          pick.setAttribute('aria-label',makePrimaryLabel()+' · '+h.name)
+          item.append(pick)
+        }
+      }
+      item.append(aliasButton(h))
       parent.append(item)
     }
   }
@@ -898,6 +929,7 @@
     const go=action=>()=>{dialog.close();action()}
     const head=el('div','phone-host-head')
     head.append(glyph('pc'),el('strong','',host.original||host.name))
+    if(host.primary)head.append(el('small','',text('主设备 · 优先检查更新和公告','Primary for updates and announcements')))
     if(error)head.append(el('b','hub-error',error),
       el('p','',text('请检查电脑上的 DSH 是否运行。直连时，请确认两端在同一网络，且电脑防火墙允许连接端口。','Check DSH on the computer. For direct access, check the local network and firewall port.')))
     else head.append(el('small','',host.active?app.status():routeSummary(host,app.state)))
@@ -921,6 +953,8 @@
       routes.append(el('p','hub-note',text('这台电脑的加密中转需要在本机配对。请连接局域网后重新扫码。','Pair this computer’s encrypted relay on this device. Scan its code on the local network.')))
     }
     const entry=data?.canRename&&data.hosts.find(x=>x.id===host.id)
+    if(app.makePrimary&&!host.primary)manage.append(row('pc',makePrimaryLabel(),
+      text('优先从这台电脑检查更新和公告','Use this computer first for updates and announcements'),go(()=>choosePrimary(host))))
     if(app.rename)manage.append(row('edit',text('主机改名','Rename computer'),
       text('仅在本机显示','Only on this device'),go(()=>editAlias(host))))
     if(entry)manage.append(row('tree',text('修改共享主机名','Rename shared computer'),
@@ -972,7 +1006,8 @@
       const path=routeType(h.entries.find(s=>s.url===app.state.server))
       const status=h.active?app.status()+' · '+path:[linkLabel(app.liveStatus?.(h)),routeSummary(h,app.state)].filter(Boolean).join(' · ')
       const original=h.original!==h.name?h.original:''
-      const pc=row('pc',h.name,original||status,()=>hostDetail(h)||select(h),h.active?text('当前','Current'):'')
+      const subtitle=[h.primary&&primaryLabel(),original||status].filter(Boolean).join(' · ')
+      const pc=row('pc',h.name,subtitle,()=>hostDetail(h)||select(h),h.active?text('当前','Current'):'')
       pc.dataset.hostDetail=''
       if(original)pc.querySelector('.hub-copy').append(el('small','',status))
       const seat=data?.billing?.services?.filter(g=>g.active).flatMap(g=>g.seats).find(s=>s.host===h.id)
@@ -982,7 +1017,7 @@
         pc.classList.add('hub-current')
         pc.setAttribute('aria-current','true')
       }
-      pc.setAttribute('aria-label',[h.name,original,h.active&&text('当前电脑','Current computer'),status,
+      pc.setAttribute('aria-label',[h.name,h.primary&&primaryLabel(),original,h.active&&text('当前电脑','Current computer'),status,
         text('查看会话','View conversations')].filter(Boolean).join(' · '))
       const group=outside.has(h)?saved:pcs
       if(app.rename){
@@ -1236,7 +1271,7 @@
     restoreFilter=null
     if(target&&target.key===active()?.key)app.state.workspaceFilter=target.filter
   }
-  root.DshDeviceHub={hosts,hostNumbers,hostAliases,setHostAlias,compactSwitch,summary,routeSummary,relaySummary,upgradePlan,upgradeSelection,resumeRoute,verified,pairMode,planning:()=>!!planning,
+  root.DshDeviceHub={hosts,hostNumbers,hostAliases,setHostAlias,primaryId,setPrimary,compactSwitch,summary,routeSummary,relaySummary,upgradePlan,upgradeSelection,resumeRoute,verified,pairMode,planning:()=>!!planning,
     select,selectInPlace:host=>select(host,null,false,true),openCachedRow,backOffline,clear,forget,mount,view,opened,capture,background,refresh,drawNames,sessions,scan,installTree,paired,workspacesReady,companions,otherComputers,
     filterChanged:()=>{restoreFilter=null},pairing:()=>!!pairing}
 })(typeof window==='undefined'?globalThis:window)
