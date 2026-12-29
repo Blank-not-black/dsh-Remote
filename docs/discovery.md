@@ -57,7 +57,7 @@ For DSH Web, install into the active profile as the same user and restart DSH We
 
 - **Android**：Release 提供 APK，支持应用内通知与后台接收；需系统权限。真机配对、切网、熄屏和覆盖升级仍需设备验收，不能承诺所有厂商常驻。
 - **浏览器 / Browser**：手机与桌面浏览器使用 WebUI；iPhone 可选手机浏览器，目前没有 iOS 安装包，不承诺具有 Android 的后台通知能力。
-- **HarmonyOS**　[重写工程](modules/11-harmonyos-app.md)位于 `harmonyos-next/`，开发候选 0.6.28-rc.5（6277）。`harmonyos/` 是 0.6.26 旧工程。鸿蒙独立构建、签名和分发，主发布 CI 不构建 HAP。
+- **HarmonyOS**　[重写工程](modules/11-harmonyos-app.md)位于 `harmonyos-next/`，开发候选 0.6.28-rc.6（6278）。`harmonyos/` 是 0.6.26 旧工程。鸿蒙独立构建、签名和分发，主发布 CI 不构建 HAP。
 - **主机 / Host**：已有可用的 DSH。插件内置网关；独立网关另有 Windows x64、Linux x64、macOS Apple Silicon 资产。macOS 使用 ad-hoc 签名，未做 Apple 公证；Intel Mac 可用插件或源码。
 - **网络 / Network**：可信局域网或 Tailscale 可直连；跨网也可按[自建中转指南](self-hosted-relay.md)部署。安装插件不会自动让任意公网网络可达，不应直接暴露网关端口和令牌。
 - **加密中转 / Encrypted relay**　新版官方中转的有效资格均可在主机本地启用端到端加密，新开通默认关闭，手机需在局域网内配对。普通浏览器不能使用 App 的加密配对。鸿蒙重写版可导入加密配对文件，公网和真机验收单独记录。参阅[中转规则](relay-sponsorship-terms.md)和[加密中转验证范围](relay-e2ee-integration.md)。

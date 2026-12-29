@@ -116,7 +116,7 @@ dsh plugin --profile web list --depth 0
 | HarmonyOS | 0.9.4 附带重写版未签名 HAP，供开发模拟器体验。普通真机需[自行构建与签名](docs/harmonyos-self-build.md) |
 | macOS Apple Silicon | Release 提供 `dsh-remote-macos-arm64`，ad-hoc 签名、未做 Apple 公证。Intel 使用插件或源码，见[安装指南](docs/getting-started.md#独立网关) |
 
-鸿蒙重写工程 `harmonyos-next/` 的开发候选为 **0.6.28-rc.5**（6277），支持跨电脑会话概览、文件收件箱和自定义页面。旧工程 `harmonyos/` 为 **0.6.26**。华为邀请测试独立进行，[版本与验证范围](docs/modules/11-harmonyos-app.md)单独记录。
+鸿蒙开发候选为 **0.6.28-rc.6**（6278），源码在 `harmonyos-next/`。可按电脑查看会话、区分授权与线路，并在「我的设备 → 云中转」分配已有名额。华为邀请测试包为 6277，旧工程 `harmonyos/` 保留 **0.6.26**。详见[版本与验证范围](docs/modules/11-harmonyos-app.md)。
 
 Windows Desktop 启动/重启属实验能力，需要经过验证的实例与启动配置；网关必须在线。管理页可选择「登录后自动运行网关」（默认关闭，支持 Windows 和使用用户级 systemd 的 Linux），使未打开 DSH 时仍能连接已配置的中转。后台、恢复与文件授权边界见[配置参考](docs/configuration.md)。
 

@@ -10,7 +10,7 @@
       },
       {
         "name": "appgallery",
-        "versionName": "0.6.28.5",
+        "versionName": "0.6.28.6",
         "compatibleSdkVersion": "6.1.0(23)",
         "targetSdkVersion": "26.0.1",
         "runtimeOS": "HarmonyOS"

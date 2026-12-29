@@ -26,7 +26,7 @@ import { customIcon } from '../services/CustomSkinLibrary';
 import { SavedRelay } from '../services/CloudRelay';
 import { DeviceHubPage } from '../components/DeviceHubPage';
 import { PersonalPairing, personalError } from '../services/PersonalPairing';
-import { Computer, computers, computerId, matchingProfiles, personalDevice, routeLabel, routeOrder, sameGrant } from '../services/DeviceHub';
+import { Computer, computers, computerId, computerRoutes, grantCount, matchingProfiles, personalDevice, routeOrder, sameGrant } from '../services/DeviceHub';
 import { LanPairing, LanPairingError } from '../services/LanPairing';
 import { ConnectionStatusPage } from '../components/ConnectionStatusPage';
 import { UsageStatsPage } from '../components/UsageStatsPage';
@@ -1026,12 +1026,12 @@ struct Index {
       this.toolsBack++;
       return true;
     }
-    if (this.showDeviceHub && !this.pairing && !this.relayReview) {
-      this.closeDeviceHub();
-      return true;
-    }
     if (this.showCloudRelay && !this.pairing && !this.relayReview) {
       this.closeCloudRelay();
+      return true;
+    }
+    if (this.showDeviceHub && !this.pairing && !this.relayReview) {
+      this.closeDeviceHub();
       return true;
     }
     if (this.showCacheCleanup) {
@@ -1299,8 +1299,22 @@ struct Index {
     return computers(this.profiles, this.activeHostId);
   }
 
+  private computerNames(): Map<string, string> {
+    const names = new Map<string, string>();
+    for (const pc of this.computerList()) names.set(pc.id, pc.name);
+    return names;
+  }
+
+  private openCloudRelay(): void {
+    if (!this.connected || !this.gateway || this.connecting || this.sending || this.sendUncertain || this.pendingBusy) return;
+    this.cancelChecks();
+    this.closeSidebar();
+    this.showCloudRelay = true;
+  }
+
   private closeCloudRelay(): void {
     this.showCloudRelay = false;
+    if (this.showDeviceHub) return;
     this.openPendingNotice();
     this.openTaskNotice();
   }
@@ -4686,6 +4700,8 @@ struct Index {
 
   // 当前主机的显示名：优先用户起的别名，其次最近地址。
   private hostTitle(): string {
+    const pc = this.computerList().find(item => item.active);
+    if (pc) return pc.name;
     const host = this.profiles.find((profile: HostProfile): boolean => profile.id === this.activeHostId);
     const named = (host?.note || host?.computerName || '').trim();
     if (named) return named;
@@ -6774,7 +6790,8 @@ struct Index {
               Column({ space: 3 }) {
                 Text(item.name).fontSize(FONT.title).fontWeight(600).fontColor(palette(this.paletteId).ink)
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                Text(routeLabel(item.selected) + (item.profiles.length > 1 ? ' · ' + item.profiles.length + ' 份授权' : ''))
+                Text(computerRoutes(item, this.uiLanguage) + (grantCount(item) > 1 ? ' · ' + grantCount(item) +
+                  uiLabel(' 份授权', this.uiLanguage) : ''))
                   .fontSize(FONT.meta).fontColor(palette(this.paletteId).muted)
               }.layoutWeight(1).alignItems(HorizontalAlign.Start)
               this.setupSecondary(() => '连接', 'computer_' + item.id, () => !this.connecting,
@@ -6793,7 +6810,8 @@ struct Index {
             }
           }.padding(14).width('100%').alignItems(HorizontalAlign.Start).borderRadius(16)
             .backgroundColor(palette(this.paletteId).surface).border({ width: 1, color: palette(this.paletteId).line })
-        }, (item: Computer) => item.id + item.name + item.profiles.map(row => row.id + row.addresses.join('|') + row.fixedAddress).join(','))
+        }, (item: Computer) => item.id + item.name + item.selected.id + grantCount(item) +
+          item.profiles.map(row => row.id + row.addresses.join('|') + row.fixedAddress).join(','))
       }
       if (this.savedHostGroups().length > 0) {
         Button(this.expandAdvanced ? '收起旧地址' : '高级连接 · 已保存地址')
@@ -7958,12 +7976,15 @@ struct Index {
       if (this.computerList().length > 1 || (this.profiles.length > 0 && !this.hadPersonalDevice())) {
         Scroll() {
           Row({ space: 8 }) {
-            UiChip({ label: this.hadPersonalDevice() ? '跨电脑概览' : '整理旧版连接', viewId: 'device_overview',
-              onTap: () => this.openDeviceHub(this.hadPersonalDevice()) })
             ForEach(this.computerList(), (pc: Computer) => {
               UiChip({ label: pc.name, literal: true, current: pc.active, viewId: 'switch_' + pc.id,
-                onTap: () => { if (!pc.active) { this.leavingCatalog(); void this.openComputer(pc.selected.id, ''); } } })
+                onTap: () => {
+                  if (pc.active) this.openDeviceHub();
+                  else { this.leavingCatalog(); void this.openComputer(pc.selected.id, ''); }
+                } })
             }, (pc: Computer) => pc.id + pc.name + pc.selected.id + String(pc.active))
+            UiChip({ label: this.hadPersonalDevice() ? '跨电脑概览' : '整理旧版连接', viewId: 'device_overview',
+              onTap: () => this.openDeviceHub(this.hadPersonalDevice()) })
           }
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
       }
@@ -9318,9 +9339,9 @@ struct Index {
             symbol: 'square_stack_3d', first: true, isEnabled: !this.sending && !this.sendUncertain,
             onTap: () => this.openDeviceHub() })
           UiRow({ controlId: 'open_cloud_relay',
-                  iconImage: customIcon(this.paletteId, skinControlSlot('open_cloud_relay')), title: '云中转', description: '加密公网连接、激活和服务分配',
+                  iconImage: customIcon(this.paletteId, skinControlSlot('open_cloud_relay')), title: '云中转', description: '加密连接、共享名额与到期日',
             symbol: 'cloud', first: false, isEnabled: !!this.gateway && !this.sending && !this.sendUncertain,
-            onTap: () => { this.showCloudRelay = true; } })
+            onTap: () => this.openCloudRelay() })
           UiRow({ controlId: 'open_host_tools',
                   iconImage: customIcon(this.paletteId, skinControlSlot('open_host_tools')), title: '主机工具', description: '技能、团队、任务看板、扩展与诊断',
             symbol: 'desktop', first: false, isEnabled: !this.sending && !this.sendUncertain,
@@ -9871,8 +9892,8 @@ struct Index {
   private sidebarGroupsPanel() {
     Column({ space: 6 }) {
       Column({ space: 2 }) {
-        Text('当前连接方式').fontSize(12).fontColor(palette(this.paletteId).muted)
-        Text(this.connected ? this.hostTitle() + ' · 已连接' : '未连接')
+        Text(uiLabel('当前连接方式', this.uiLanguage)).fontSize(12).fontColor(palette(this.paletteId).muted)
+        Text(this.connected ? this.hostTitle() + ' · ' + uiLabel('已连接', this.uiLanguage) : uiLabel('未连接', this.uiLanguage))
           .fontSize(14).fontColor(this.connected ? palette(this.paletteId).accentText : palette(this.paletteId).muted)
           .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
       }.width('100%').padding(12).borderRadius(12).alignItems(HorizontalAlign.Start)
@@ -9882,7 +9903,7 @@ struct Index {
         Text('还没有登记主机。先在「连接与健康」里导入配对信息。')
           .fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
       }
-      Button('我的设备').id('side_device_hub').width('100%').height(42).fontSize(14).borderRadius(12)
+      Button(uiLabel('我的设备', this.uiLanguage)).id('side_device_hub').width('100%').height(48).fontSize(14).borderRadius(12)
         .backgroundColor(palette(this.paletteId).bubble).fontColor(palette(this.paletteId).accentText)
         .enabled(!this.sending && !this.sendUncertain).onClick(() => this.openDeviceHub())
       ForEach(this.computerList(), (item: Computer) => {
@@ -9891,12 +9912,12 @@ struct Index {
             Text(item.name).fontSize(14).fontWeight(FontWeight.Medium)
               .fontColor(palette(this.paletteId).ink).maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-            Text(routeLabel(item.selected))
+            Text(computerRoutes(item, this.uiLanguage))
               .fontSize(11).fontColor(palette(this.paletteId).muted).maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
           if (item.active) {
-            Text('当前').fontSize(11).fontColor(palette(this.paletteId).accentText)
+            Text(uiLabel('当前', this.uiLanguage)).fontSize(11).fontColor(palette(this.paletteId).accentText)
           }
         }
         .width('100%').padding({ left: 10, right: 10, top: 8, bottom: 8 }).borderRadius(12)
@@ -9910,7 +9931,7 @@ struct Index {
         .onClick(() => {
           void this.openComputer(item.selected.id, '');
         })
-      }, (item: Computer) => item.id + item.selected.id + String(item.active))
+      }, (item: Computer) => item.id + item.name + item.selected.id + computerRoutes(item) + String(item.active))
       Column() {
         Button('连接与健康').id('side_groups_manage').type(ButtonType.Normal).width('100%')
           .height(44).fontSize(14)
@@ -10029,7 +10050,7 @@ struct Index {
           this.setup()
         }.width('100%').height('100%').align(Alignment.Top)
       } else if (this.showCloudRelay && this.gateway) {
-        CloudRelayPage({ gateway: this.gateway, onExit: () => this.closeCloudRelay(),
+        CloudRelayPage({ gateway: this.gateway, names: this.computerNames(), onExit: () => this.closeCloudRelay(),
           onCheckPin: (origin: string, pin: string) => this.relayPinMatches(origin, pin),
           onSave: (source: Gateway, grant: SavedRelay) => this.saveCloudRelay(source, grant) })
       } else if (this.showDeviceHub && this.gateway) {
@@ -10038,6 +10059,7 @@ struct Index {
           onUpgrade: (id: string) => this.startUpgrade(id),
           onRoutes: (source: Gateway, reply: AccessReply, view: DeviceAccess) => this.acceptRoutes(source, reply, view),
           onExit: () => this.closeDeviceHub(), onSetup: () => { void this.disconnect(); },
+          onRelay: (overview: boolean) => { this.showOverview = overview; this.openCloudRelay(); },
           onAdd: () => { if (this.gateway) void this.scanPairing(this.gateway); },
           onOpen: (profile: string, id: string) => { void this.openComputer(profile, id); } })
       } else if (this.showSearch && this.gateway) {

@@ -1,6 +1,6 @@
 import { UI_LANGUAGE, uiLabel } from '../services/UiLabels';
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { Computer, DevicePreview, matchingProfiles, personalDevice, privateAddress, routeLabel, routeOrder, sessionPreviews } from '../services/DeviceHub';
+import { Computer, DevicePreview, computerRoutes, matchingProfiles, personalDevice, privateAddress, routeOrder, sessionPreviews } from '../services/DeviceHub';
 import { AccessReply, Controller, DeviceAccess, DeviceCommand, PendingController, accessRequest, allowedCommand,
   roleName } from '../services/DeviceAccess';
 import { Gateway } from '../services/Gateway';
@@ -33,6 +33,7 @@ export struct DeviceHubPage {
   onOpen: (profile: string, id: string) => void = () => {};
   onSetup: () => void = () => {};
   onAdd: () => void = () => {};
+  onRelay: (overview: boolean) => void = () => {};
   @State private previews: ComputerPreview[] = [];
   @State private access?: DeviceAccess = undefined;
   @State private feedback: string = '';
@@ -221,7 +222,7 @@ export struct DeviceHubPage {
       }
     }, (title: string) => title)
     if (this.loading || this.previews.some((item: ComputerPreview) => !!item.message)) {
-      Text(this.loading ? '正在更新会话…' : '部分电脑没有可显示的会话，请在「我的电脑」核对。')
+      Text(uiLabel(this.loading ? '正在更新会话…' : '部分电脑没有可显示的会话，请在「我的电脑」核对。', this.uiLanguage))
         .fontSize(13).fontColor(palette(this.paletteId).muted)
     } else {
       Text(uiLabel('这里只显示待处理、进行中、置顶和最近打开的会话。', this.uiLanguage)).fontSize(13).fontColor(palette(this.paletteId).muted)
@@ -235,7 +236,7 @@ export struct DeviceHubPage {
         Column({ space: 3 }) {
           Text(item.name).fontSize(17).fontWeight(600).fontColor(palette(this.paletteId).ink)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-          Text(routeLabel(item.selected) + (item.active ? ' · 当前电脑' : ''))
+          Text(computerRoutes(item, this.uiLanguage) + (item.active ? ' · ' + uiLabel('当前电脑', this.uiLanguage) : ''))
             .fontSize(12).fontColor(palette(this.paletteId).muted)
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         UiChip({ label: item.active ? '会话' : '连接', viewId: 'hub_connect_' + item.id, isEnabled: !this.busy,
@@ -282,9 +283,9 @@ export struct DeviceHubPage {
     Column({ space: 8 }) {
       Row({ space: 8 }) {
         Column({ space: 4 }) {
-          Text(row.name + (row.id === this.access?.device ? ' · 本机' : '')).fontSize(15).fontWeight(500)
+          Text(row.name + (row.id === this.access?.device ? ' · ' + uiLabel('本机', this.uiLanguage) : '')).fontSize(15).fontWeight(500)
             .fontColor(palette(this.paletteId).ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(roleName(row.role) + ' · ' + row.id.slice(-6).toUpperCase()).fontSize(12)
+          Text(uiLabel(roleName(row.role), this.uiLanguage) + ' · ' + row.id.slice(-6).toUpperCase()).fontSize(12)
             .fontColor(palette(this.paletteId).muted)
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         if (this.access?.manager && row.id !== this.access?.device) {
@@ -318,7 +319,7 @@ export struct DeviceHubPage {
         UiIconButton({ label: '←', viewId: 'hub_back', onTap: this.onExit })
         Column() {
           UiPageHead({ title: '我的设备', subtitle: '按电脑查看会话与访问权限', viewId: 'hub' }) {
-            UiChip({ label: this.loading ? '读取中' : '刷新', viewId: 'hub_refresh', isEnabled: !this.busy && !this.loading,
+            UiChip({ label: this.loading ? '读取中' : '刷新', viewId: 'hub_refresh', isEnabled: !this.busy && !this.loading && !this.intent,
               onTap: () => { void this.refresh(); } })
           }
         }.layoutWeight(1)
@@ -353,9 +354,11 @@ export struct DeviceHubPage {
           } else {
             ForEach(this.shown, (item: Computer) => {
               this.computer(item)
-            }, (item: Computer) => item.id + item.name + item.selected.id + routeLabel(item.selected))
+            }, (item: Computer) => item.id + item.name + item.selected.id + computerRoutes(item))
           }
           Flex({ wrap: FlexWrap.Wrap }) {
+            UiChip({ label: '云中转', viewId: 'hub_relay', isEnabled: !this.busy && !this.intent,
+              onTap: () => this.onRelay(this.overview) }).margin({ right: 8, bottom: 6 })
             if (this.access?.manager) {
               UiChip({ label: '扫码添加电脑', viewId: 'hub_add', isEnabled: !this.busy, onTap: this.onAdd })
                 .margin({ right: 8, bottom: 6 })
@@ -365,7 +368,7 @@ export struct DeviceHubPage {
           if (this.feedback || this.access) {
             UiGroupHead({ title: '当前电脑的授权设备', viewId: 'hub_access' })
             if (this.feedback) {
-              Text(this.feedback).fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
+              Text(uiLabel(this.feedback, this.uiLanguage)).fontSize(13).fontColor(palette(this.paletteId).muted).width('100%')
             }
             if (this.access?.pending) {
               this.pendingRow(this.access.pending)
@@ -377,7 +380,7 @@ export struct DeviceHubPage {
             }
           }
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ bottom: 16 })
-      }.width('100%').layoutWeight(1).align(Alignment.Top)
+      }.width('100%').layoutWeight(1).align(Alignment.Top).enabled(!this.intent)
       if (this.intent) {
         Column({ space: 8 }) {
           Text(this.confirmText).fontColor(palette(this.paletteId).ink).fontSize(15).width('100%')

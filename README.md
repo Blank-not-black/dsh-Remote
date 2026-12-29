@@ -114,7 +114,7 @@ Chromium captures of 0.10.1-rc.11 with isolated gateways and sample data. [Scree
 | HarmonyOS | Version 0.9.4 includes an unsigned HAP for development emulators. For physical devices, [build and sign the app](docs/harmonyos-self-build.md). |
 | macOS Apple Silicon | Release builds include `dsh-remote-macos-arm64`, ad-hoc signed without Apple notarization. Intel uses the plugin or source; see [installation](docs/getting-started.md#独立网关) |
 
-The HarmonyOS development candidate in `harmonyos-next/` is **0.6.28-rc.5** (6277). It includes a cross-computer overview, file inbox and custom pages. The older `harmonyos/` project remains at **0.6.26**. Huawei invitation testing has a separate schedule. See [scope and validation](docs/modules/11-harmonyos-app.md).
+The current HarmonyOS source candidate in `harmonyos-next/` is **0.6.28-rc.6** (6278). It groups connections by computer and lets managers assign existing relay slots. Huawei invitation testing uses a separate build (6277). The older `harmonyos/` project remains at **0.6.26**. See [scope and validation](docs/modules/11-harmonyos-app.md).
 
 Windows Desktop start/restart is experimental and requires a verified instance and trusted launch configuration. The gateway must stay online. The admin page offers per-user gateway startup at Windows sign-in or when the Linux systemd user manager starts. It is off by default. See [configuration and limits](docs/configuration.md).
 

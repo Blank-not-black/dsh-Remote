@@ -9,12 +9,12 @@ const os = require('node:os')
 const { stripTypeScriptTypes } = require('node:module')
 const { AccountTree } = require('../relay/account-tree.cjs')
 const source = name => fs.readFileSync(path.join(__dirname, '../harmonyos-next/entry/src/main/ets/services', name + '.ets'), 'utf8')
-const services = ['DeviceHub', 'DeviceIdentity', 'DeviceAccess', 'PersonalPairing', 'AddressProof'].map(source)
+const services = ['DeviceHub', 'DeviceIdentity', 'DeviceAccess', 'PersonalPairing', 'AddressProof', 'CloudRelay'].map(source)
 const store = source('ConnectionStore')
 services.push(store.slice(store.indexOf('export interface Connection'), store.indexOf('export class ConnectionStore')))
 const load = Function('cryptoFramework', 'huks', 'util', 'url', 'http',
   stripTypeScriptTypes(services.join('\n').replace(/^import .+$/gm, '').replace(/\bexport /g, '')) +
-    '\nreturn {computers, routeOrder, sessionPreviews, parsePairingLink, PersonalPairing, signedRequest, newHost,' +
+    '\nreturn {computers, computerRoutes, grantCount, RelayAccount, routeOrder, sessionPreviews, parsePairingLink, PersonalPairing, signedRequest, newHost,' +
     ' addressProof, readAccess, allowedCommand, accessRequest, signatureBytes, joinComputer, approveComputer }')
 
 // Substitute only the platform primitives. The wire format, P1363 conversion,
@@ -185,6 +185,32 @@ test('HarmonyOS signs a real AccountTree enrollment on the pinned adapter, reuse
   })
   assert.equal(synced.manager, true)
   assert.equal(pc.tree.hosts.length, 2)
+  // Use the real signed gateway commands and TreeBilling. Only replace the
+  // broker, with a single existing entitlement and no sales methods.
+  const service = 'd'.repeat(16), seat = 'e'.repeat(16), fingerprint = 'c'.repeat(64)
+  const seats = []
+  pc.billing.access = async (action, body) => {
+    if (action === 'list') return { manual: true, priceCents: 500, orders: [], maxHosts: 3,
+      services: [{ id: service, plan: 'standard', expiresAt: Date.now() + 86400000, active: true, seats }] }
+    if (action === 'add') {
+      assert.deepEqual(body, { id: service, target: fingerprint })
+      seats.push({ id: seat, fingerprint, pending: true })
+    } else if (action === 'remove') {
+      assert.deepEqual(body, { id: service, target: fingerprint, seat })
+      seats.pop()
+    } else assert.fail('Unexpected relay action ' + action)
+  }
+  const account = new api.RelayAccount()
+  const available = await account.update(gateway, { action: 'refresh' })
+  assert.equal(available.groups[0].free, 3)
+  const addSeat = available.hosts.find(row => row.id === nextId).actions[0].command
+  const assigned = await account.update(gateway, addSeat)
+  assert.equal(assigned.groups[0].free, 2)
+  const member = assigned.hosts.find(row => row.id === nextId)
+  assert.equal(member.status, '待电脑刷新激活')
+  const released = await account.update(gateway, member.actions[0].command)
+  assert.equal(released.groups[0].free, 3)
+  assert.equal(seats.length, 0)
   pc.revoke(view.device)
   await assert.rejects(api.accessRequest(gateway, { action: 'sync' }), /OWNER_REQUIRED/)
 })
@@ -238,6 +264,22 @@ test('HarmonyOS groups by verified computer only, confines credentials and sorts
     { sessionId: 'child', parentSessionId: 'r' }, { sessionId: 'old' }, { sessionId: 'time', updatedAt: 30 }]
   assert.deepEqual(sessionPreviews('other', rows, ['old'], ['p'], ['a']).map(row => row.id), ['a', 'r', 'p', 'time'])
   assert.equal(sessionPreviews('second', rows, [], [], [])[0].profileId, 'second')
+})
+
+test('HarmonyOS names the selected grant and counts the same grant only once across LAN and relay', () => {
+  const { computers, computerRoutes, grantCount } = fixture()
+  const old = { id: 'old', computerId: host, addresses: [first], note: '旧授权', token: 'legacy' }
+  const lan = { ...old, id: 'lan', note: '', computerName: '书房', token: 'dt1_' + host + '.' + 'z'.repeat(43) }
+  const relay = { ...lan, id: 'relay', addresses: ['https://example.invalid'], relayPairing: 'file' }
+  const pc = computers([old, relay, lan], '')[0]
+  assert.equal(pc.name, '书房')
+  assert.equal(grantCount(pc), 2)
+  assert.equal(computerRoutes(pc), '局域网 1 · 加密中转')
+  assert.equal(computerRoutes(computers([old, relay, lan], 'old')[0]), '局域网 1')
+  assert.equal(grantCount(computers([lan, relay], '')[0]), 1)
+  const rows = ['b', 'c', 'd'].map(id => ({ ...lan, id, computerId: id.repeat(32), computerName: id === 'd' ? '电脑 1' : '' }))
+  assert.deepEqual(computers(rows, 'c').map(row => row.name), ['电脑 3', '电脑 2', '电脑 1'])
+  assert.deepEqual(computers(rows, 'b').map(row => row.name), ['电脑 2', '电脑 3', '电脑 1'])
 })
 
 test('HarmonyOS only allows a manager to act on another visible device or the current application', () => {

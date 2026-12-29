@@ -17,6 +17,7 @@ export interface PendingController extends Controller {
 }
 
 export interface JoinComputer {
+  autoName?: boolean;
   urls?: string[];
   token?: string;
   encrypted?: boolean;

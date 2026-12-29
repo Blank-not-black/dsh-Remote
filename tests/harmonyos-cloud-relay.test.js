@@ -33,10 +33,10 @@ const cert = {
 }
 const relayChannel = {}
 const { RelayHttp, expandSecurePairing, reviewSecurePairing, readRelayPairing, RelayTunnel, tunnelFrame,
-  parseRelayActivation, checkoutLink, issueRelay, relayPin, relayQuote, serviceView, RelayAccount } =
+  parseRelayActivation, checkoutLink, issueRelay, relayPin, relayQuote, relayBytes, serviceView, RelayAccount } =
   Function('util', 'cryptoFramework', 'url', 'cert', 'RelayChannel', 'signedRequest', code +
     '\nreturn { RelayHttp,expandSecurePairing,reviewSecurePairing,readRelayPairing,RelayTunnel,tunnelFrame,' +
-    'parseRelayActivation,checkoutLink,issueRelay,relayPin,relayQuote,serviceView,RelayAccount }')(
+    'parseRelayActivation,checkoutLink,issueRelay,relayPin,relayQuote,relayBytes,serviceView,RelayAccount }')(
     util, crypto, url, cert, relayChannel, async (challenge, id, name, device, request, send) => send(request))
 
 const origin = 'https://test.invalid'
@@ -225,4 +225,151 @@ test('only the current signed account can expose the exact checkout intent, no i
   result.account = 'changed'
   await assert.rejects(account.update(gateway, { action: 'refresh' }), /ACCOUNT_CHANGED/)
   assert.equal(account.paymentUrl, '')
+})
+
+const service = '1'.repeat(16), extra = '2'.repeat(16)
+const pageSource = source('../components/CloudRelayPage')
+const Page = Function('RelayAccount', 'GatewayError',
+  stripTypeScriptTypes(source('UiLabels').replace(/^export /gm, '') +
+    '\nclass Page {\n' + pageSource.slice(pageSource.indexOf('  private label('), pageSource.indexOf('  private async openSite(')) +
+    '\n}') + '\nreturn Page')(RelayAccount, class extends Error {})
+
+test('relay page confirms exact scope, warns on disconnect and clears stale status after an uncertain change', async () => {
+  const data = shared()
+  let writes = 0, reads = 0
+  const page = Object.assign(new Page(), {
+    account: new RelayAccount(), active: true, busy: false, uiLanguage: 'en', names: new Map([[host, '书房']]),
+    gateway: { connection: { computerId: host, token: 'dt1_' + device + '.' + secret },
+      relayStatus: async () => { reads++; return { ownerTree: 1 } },
+      deviceRequest: async command => {
+        if (command.action === 'removeRelayHost') { writes++; throw Error('lost') }
+        return data
+      } }
+  })
+  await page.perform(() => page.updateServices({ action: 'refresh' }))
+  assert.equal(reads, 1)
+  const current = page.services.hosts[0]
+  page.confirmSeat(current, current.actions[0])
+  assert.match(page.confirmation, /Release slot.*书房/)
+  assert.match(page.confirmation, /Plan 1/)
+  assert.match(page.confirmation, /connection will close/)
+  assert.equal(writes, 0)
+  await page.perform(page.action)
+  assert.equal(writes, 1)
+  assert.equal(page.services, undefined)
+  assert.equal(page.status, undefined)
+  assert.equal(page.action, undefined)
+  assert.match(page.label(page.feedback), /Result unknown/)
+  await page.perform(() => page.load())
+  assert.equal(writes, 1)
+  assert.equal(reads, 2)
+})
+
+function shared () {
+  const data = ledger()
+  data.devices = [{ id: device, role: 'manager' }]
+  data.hosts[1].cloud = false
+  data.hosts[1].token = 'secret-token'
+  Object.assign(data.billing, { treeReady: true, manual: true, applications: [],
+    services: [service, extra].map(id => ({ id, active: true, plan: 'sponsor-basic',
+      expiresAt: 2000000000000, usedBytes: 1234567890, seats: [] })) })
+  data.billing.services[0].seats.push({ id: service, host, pending: false })
+  return data
+}
+
+test('shared relay assigns an explicit service without showing per-PC quotes or credentials', () => {
+  const data = shared()
+  const view = serviceView(data, device, new Map([[host, '书房']]))
+  assert.equal(view.hosts[0].name, '书房 · bbbbbb')
+  assert.equal(view.groups[0].usage, '1.23 GB')
+  assert.equal(view.groups[0].free, 2)
+  assert.equal(view.hosts[0].current, true)
+  assert.equal(view.hosts[0].actions[0].command.seat, service)
+  assert.deepEqual(view.hosts[1].actions.map(row => row.command), [service, extra].map(id =>
+    ({ action: 'addRelayHost', id: other, service: id })))
+  assert.doesNotMatch(JSON.stringify(view), /secret-token|private-trade|SSSSSS|8\.88|31 天/)
+  assert.throws(() => relayQuote(view, [{ id: other, count: 1 }]))
+  assert.deepEqual([undefined, -1, 0, 999, 1000, 5000000].map(relayBytes), ['—', '—', '0 B', '999 B', '1.0 KB', '5.0 MB'])
+})
+
+test('shared service respects pending orders, older plans, full or withdrawn seats and role changes', () => {
+  const data = shared()
+  const groups = data.billing.services
+  groups[0].plan = 'afdian-31'
+  groups[1].seats = ['3', '4', '5'].map(key => ({ id: key.repeat(16), host: '' }))
+  data.billing.closed = true
+  let view = serviceView(data, device)
+  assert.deepEqual(view.hosts[1].actions, [])
+  assert.equal(view.hosts.length, 5)
+  assert.deepEqual(view.hosts[2].actions[0].command, { action: 'removeRelayHost', service: extra, seat: '3'.repeat(16) })
+  groups[1].seats = []
+  data.billing.applications.push({ host: other, status: 'submitted' })
+  view = serviceView(data, device)
+  assert.equal(view.hosts[1].status, '申请审核中')
+  assert.deepEqual(view.hosts[1].actions, [])
+  data.billing.applications = []
+  data.billing.hosts[0].linkable = service
+  groups.shift()
+  view = serviceView(data, device)
+  assert.deepEqual(view.hosts[0].actions[0].command, { action: 'linkRelay', id: host, service })
+  assert.equal(view.hosts[1].actions.length, 1)
+  data.devices[0].role = 'personal'
+  assert.ok(serviceView(data, device).hosts.every(row => !row.actions.length))
+  data.devices[0].role = 'manager'
+  data.billing.error = 'CLOUD_UNAVAILABLE'
+  assert.ok(serviceView(data, device).hosts.every(row => !row.actions.length))
+})
+
+test('a retained expired seat and a new live seat on the current PC keep separate identity and warnings', () => {
+  const data = shared()
+  data.billing.services[0].active = false
+  data.billing.services[1].seats.push({ id: extra, host, pending: false })
+  const current = serviceView(data, device).hosts.filter(h => h.current)
+  assert.deepEqual(current.map(h => h.number), [1, 2])
+  assert.deepEqual(current.map(h => h.actions[0].command.seat), [service, extra])
+  data.devices.push({ id: device, role: 'personal' })
+  assert.ok(serviceView(data, device).hosts.every(h => h.actions.length === 0))
+})
+
+test('malformed or ambiguous new ledgers cannot fall back to the single-computer order form', () => {
+  for (const change of [
+    groups => { groups[0].id = 'bad' },
+    groups => { groups[1].id = service },
+    groups => { groups[1].seats.push({ id: '7'.repeat(16), host }) },
+    groups => { groups[0].seats[0].host = device },
+    groups => { groups[0].seats[0].id = 'bad' },
+    groups => { groups[1].seats = Array(4).fill({}) }
+  ]) {
+    const data = shared()
+    change(data.billing.services)
+    assert.throws(() => serviceView(data, device))
+  }
+  const data = shared()
+  delete data.billing.services
+  assert.throws(() => serviceView(data, device))
+})
+
+test('selection changes before confirm, permission loss and missing receipts never cause fallback or replay', async () => {
+  for (const event of ['full', 'account', 'role', 'lost', 'leave']) {
+    const data = shared(), writes = []
+    const account = new RelayAccount()
+    let active = true
+    const gateway = { connection: { computerId: host, token: 'dt1_' + device + '.' + secret },
+      deviceRequest: async command => {
+        if (command.action === 'sync' && event === 'leave') active = false
+        if (!['challenge', 'refresh', 'sync'].includes(command.action)) {
+          writes.push(command)
+          throw Error('lost receipt')
+        }
+        return data
+      } }
+    const view = await account.update(gateway, { action: 'refresh' })
+    const command = view.hosts[1].actions[1].command
+    if (event === 'account') data.account = 'another'
+    if (event === 'role') data.devices[0].role = 'personal'
+    if (event === 'full') data.billing.services[1].seats = ['3', '4', '5'].map(key => ({ id: key.repeat(16), host: '' }))
+    await assert.rejects(account.update(gateway, command, () => active))
+    await assert.rejects(account.update(gateway, command))
+    assert.deepEqual(writes, event === 'lost' ? [{ action: 'addRelayHost', service: extra, id: other }] : [])
+  }
 })

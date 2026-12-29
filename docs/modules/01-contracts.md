@@ -101,10 +101,12 @@ Android 云中转页只核对当前手机已保存的个人局域网连接。相
 
 个人配对由本机确认首台控制端默认管理权限，主机本地管理权限保留。接受建议权限时 `decidePair` 可随 `role` 发送 `defaultRole`，网关会核对当前建议，变化后要求重新确认。断联的两台电脑各自批准首个默认管理设备时，合并后按设备标识保留其中一台为自动管理设备。手动授予的管理权限不参与此选择，旧凭证不会仅因同步而提权。
 
-鸿蒙 6277 复用以下既有接口。没有新增 RPC，也不改变旧客户端的协议。
+鸿蒙 6278 在 6277 的基础上复用已有接口，沿用旧客户端协议。
 
 - 关联已有设备组时带上经管理设备核对的账户标识。设备页只从签名回复导入与当前控制设备匹配的个人授权，核对账户、来源电脑和设备标识，不把需要单独校验证书的地址当成明文候选。失去范围时撤回对应自动导入记录，手动记录单独管理。
 - `secure` 快速配对使用独立隧道，先检查指纹，再经外层 WebSocket 传输内层 TLS 数据。快速入口可以轮询 `/api/events.poll`，不注册 `/api/harmony-push`。普通中转的 PUT、DELETE 仅为该推送端点开放。中转状态读 `/relay`，本机更改走 `/admin/api/relay`，配对走 `/admin/api/relay/pair`。
+- 共享名额使用同一 `POST /admin/api/tree` 的签名请求。`refresh` 同步权益，含 `billing.services` 或 `treeReady` 的回复走共享资格，旧版按期分配仅用于原有账本。依据 `devices` 内当前控制端的 `manager` 角色和 `treeReady` 开放名额操作。确认后先用 `sync` 再核对账户、电脑、权限和具体选择，随后只提交一次 `linkRelay(id, service)`、`addRelayHost(id, service)` 或 `removeRelayHost(service, seat)`。分配仅使用选定的现有名额，不触发 `checkout` 或 `buy`。不确定时手动刷新核对。
+- 签名设备列表中的电脑名只同步至该电脑的匹配个人凭证，保留本机备注和手动线路。设备标识和令牌用于核对归属，显示名称和编号不参与鉴权。
 - 权限预设经宿主目录核对再执行 `/permission`。会话、工作区、目标和计划任务中有操作编号的写入按既有 `GET /api/operations?id=` 核对，未知结果不自动重发。目录创建用 `POST /fs/mkdir`，不会自动回滚已建目录。
 - 主机工具按宿主可用性读取 `/remote/api/` 下的 skills、teams、task-board 和 extensions。只渲染支持的声明式内容，不执行插件脚本。历史画面仅使用当前会话的 `session.attachment`，不触发新截图。主动获取画面使用 cua-snapshot 或 cua-preview，诊断目标使用 doctor/target。服务动作使用 `/admin/api/dsh` 和请求编号，结果不明时只读查询。
 - `/remote/api/extensions/` 下的 `list`、`render` 返回方法清单与声明页面。字段只写入当前页面的 `local`。动作必须匹配清单中的方法与读写属性，带参读取和写入须确认。向 `action` 提交页面编号、扩展编号、请求编号、预期修订号、方法与参数。处理中或结果未知时只查询同一三元组的 `status`，不自动重发，权限拒绝和修订冲突单独提示。

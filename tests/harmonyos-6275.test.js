@@ -54,6 +54,28 @@ test('only a signed tree can supply routes to the same controller, manual entrie
   assert.deepEqual(merge([a], { ...tree, device: id(22) }), [a])
 })
 
+test('signed name changes preserve manual aliases, routes and other grants', () => {
+  const current = { ...a, computerName: 'Old', note: 'Private alias', fixedAddress: a.addresses[0] }
+  const changed = { ...b, computerName: 'First', opened: [{ id: 'test', at: 10 }] }
+  const other = { ...b, id: 'other', computerName: 'Separate', token: token(4) }
+  const rows = [current, changed, other, relay]
+  const view = { device, devices: [{ id: device, role: 'manager' }] }
+  const tree = { device, account, host: a.computerId, hosts: [{ id: a.computerId, name: 'New' },
+    { id: b.computerId, token: b.token, name: 'Office', autoName: false }] }
+  const apply = list => importRoutes(list, current.id, tree, view, new Set(), () => assert.fail())
+  const next = apply(rows)
+  assert.equal(current.computerName, 'Old')
+  assert.equal(next[0].computerName, 'New')
+  assert.equal(next[0].fixedAddress, current.fixedAddress)
+  assert.equal(computers(next, current.id)[0].name, 'Private alias')
+  assert.equal(next[1].computerName, 'Office')
+  assert.deepEqual(next[1].opened, changed.opened)
+  assert.equal(next[2], other)
+  assert.equal(next[3].relayPairing, relay.relayPairing)
+  assert.equal(next[3].computerName, 'Office')
+  assert.equal(apply(next), next)
+})
+
 test('the first verified route wins, the other probes are closed and a pin prevents fallback', async () => {
   let released = 0
   const batch = ['one', 'two', 'three'].map(address => ({ address, gateway: { address, close() { released++ } } }))

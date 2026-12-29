@@ -73,6 +73,21 @@ export function importRoutes(profiles: HostProfile[], active: string, reply: Acc
     ids.add(host.id);
   }
   if (!ids.has(reply.host)) return profiles;
+  // A rename in the signed tree only updates the matching personal grant.
+  // Preserve local aliases, manually configured addresses and unrelated tokens.
+  for (let index = 0; index < next.length; index++) {
+    const row = next[index];
+    const host = reply.hosts.find(h => h.id === row.computerId);
+    if (!host || (me.role === 'limited' && host.id !== reply.host)) continue;
+    const token = host.id === reply.host ? source.token : host.token;
+    const name = computerName(host.name);
+    if (!name || (!row.computerName && host.autoName !== false) || name === row.computerName ||
+      row.token !== token || personalDevice(row.token) !== view.device) continue;
+    next[index] = { id: row.id, computerId: row.computerId, computerName: name, note: row.note, group: row.group,
+      token: row.token, addresses: row.addresses, lastAddress: row.lastAddress, localName: row.localName,
+      excluded: row.excluded, fixedAddress: row.fixedAddress, relayPairing: row.relayPairing,
+      opened: row.opened, importedFrom: row.importedFrom };
+  }
   if (me.role !== 'limited') {
     for (const host of reply.hosts) {
       if (host.id === reply.host || !host.token || personalDevice(host.token) !== view.device) continue;

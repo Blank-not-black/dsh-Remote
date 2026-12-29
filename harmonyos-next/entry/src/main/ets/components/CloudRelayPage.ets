@@ -6,7 +6,7 @@ import { personalDevice } from '../services/DeviceHub';
 import { chooseDocument } from '../services/PortableDocuments';
 import { RELAY_PORTAL, RelayAccount, RelayChange, RelayStatus, RelayTarget, SavedRelay, ServiceCommand, ServiceHost,
   ServiceView, issueRelay, parseRelayActivation, relayDate, relayLocal, relayOrigin, relayPhase, relayPin,
-  relayQuote } from '../services/CloudRelay';
+  relayQuote, relayBytes, SeatAction, ServiceGroup } from '../services/CloudRelay';
 import { UiChip, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton } from './UiKit';
 
 @Component
@@ -14,6 +14,7 @@ export struct CloudRelayPage {
   @StorageProp(UI_LANGUAGE) private uiLanguage: string = 'zh';
   @StorageProp(PALETTE_KEY) private paletteId: string = '';
   gateway?: Gateway;
+  names: Map<string, string> = new Map<string, string>();
   onCheckPin: (origin: string, pin: string) => boolean = () => false;
   onSave: (gateway: Gateway, relay: SavedRelay) => Promise<boolean> = async () => false;
   onExit: () => void = () => {};
@@ -29,6 +30,10 @@ export struct CloudRelayPage {
   private active: boolean = false;
   private account: RelayAccount = new RelayAccount();
   private probe?: Gateway;
+
+  private label(text: string): string {
+    return uiLabel(text, this.uiLanguage);
+  }
 
   aboutToAppear(): void {
     this.active = true;
@@ -54,7 +59,10 @@ export struct CloudRelayPage {
     } catch (error) {
       if (!this.active) return;
       const status = error instanceof GatewayError ? error.status : 0;
-      this.feedback = status === 404 || status === 405 ? '主机暂不支持此操作，请检查网关版本。' :
+      const reason = error instanceof Error ? error.message : '';
+      this.feedback = reason === 'ACCOUNT_CHANGED' || reason === 'STALE_SERVICE' ? '设备或名额已变化，请刷新权益后重新选择。' :
+        reason === 'NO_SERVICE_RIGHTS' ? '请用管理设备调整中转名额。' :
+        status === 404 || status === 405 ? '主机暂不支持此操作，请检查网关版本。' :
         status === 403 || status === 401 ? '主机未授权，请检查当前电脑与管理权限。' :
           status === 409 ? '主机状态已变化，请刷新后重新确认。' : '未能确认结果，请先刷新核对，避免重复提交。';
     } finally {
@@ -88,6 +96,8 @@ export struct CloudRelayPage {
       this.feedback = '激活文件已过期。';
       return;
     }
+    this.services = undefined;
+    this.targets = [];
     const next = await gateway.relayStatus(body);
     if (!this.active) return;
     this.status = next;
@@ -109,7 +119,7 @@ export struct CloudRelayPage {
       const activation = parseRelayActivation(raw, Date.now());
       this.busy = false;
       this.ask('将激活文件提交给 ' + this.gateway.connection.address + '？文件有效期至 ' +
-        relayDate(activation.expiresAt) + '。请先确认电脑归属，绑定后不能移机。',
+        relayDate(activation.expiresAt) + '。请先核对电脑和对应的中转资格。',
         () => this.change({ action: 'activate-file', activation: activation }));
     } catch {
       if (this.active) this.feedback = '无法读取有效的激活文件，请检查格式和有效期。';
@@ -162,11 +172,50 @@ export struct CloudRelayPage {
     this.targets = [];
     this.trade = '';
     this.services = undefined;
-    const reply = await this.account.update(gateway, command, () => this.active && this.gateway === gateway);
-    if (this.active) {
-      this.services = reply;
-      this.feedback = command.action === 'buy' ? '分配已登记，请核对办理状态。' : '已更新服务记录。';
+    let reply: ServiceView;
+    try {
+      reply = await this.account.update(gateway, command, () => this.active && this.gateway === gateway, this.names);
+    } catch (error) {
+      if (this.active && this.gateway === gateway) this.status = undefined;
+      throw error as Error;
     }
+    if (!this.active || this.gateway !== gateway) return;
+    this.services = reply;
+    this.feedback = command.action === 'buy' ? '分配已登记，请核对办理状态。' : '已更新服务记录。';
+    if (reply.groups) {
+      // Refresh may activate or detach this computer. Never leave a stale
+      // pairing button visible if the new connection status cannot be read.
+      this.status = undefined;
+      try {
+        const current = await gateway.relayStatus();
+        if (this.active && this.gateway === gateway) this.status = current;
+      } catch {
+        if (this.active) this.feedback = '权益已更新，当前电脑的连接状态待刷新。';
+      }
+    }
+  }
+
+  private seatName(host: ServiceHost): string {
+    return host.name || this.label('已离开设备树的电脑') + ' · ' + host.id.slice(-6);
+  }
+
+  private seatLabel(option: SeatAction): string {
+    if (option.command.action === 'linkRelay') return this.label('绑定本设备树');
+    if (option.command.action === 'removeRelayHost') return this.label('释放名额');
+    return this.label('使用资格') + ' ' + option.number;
+  }
+
+  private confirmSeat(host: ServiceHost, option: SeatAction): void {
+    const command = option.command;
+    const group = option.number ? this.label('资格') + ' ' + option.number + ' · ' : '';
+    const effect = command.action === 'linkRelay' ? '绑定已有资格，保留原到期日。本设备树内的电脑将可共享名额。' :
+      command.action === 'removeRelayHost' ? '将断开这台电脑的云中转。局域网配对和到期日不变，重新开启时公网地址会变。' :
+        '使用一个已有名额，共用到期日，无需付款。若显示待激活，请在目标电脑刷新权益。';
+    const warning = host.current && command.action === 'removeRelayHost' ?
+      '\n' + this.label('如果正在使用中转，当前连接会断开。') : '';
+    this.ask(this.seatLabel(option) + ' · ' + this.seatName(host) + '\n' + group +
+      (option.expiry ? this.label('到期日') + ' ' + this.label(option.expiry) : this.label('待首次激活')) +
+      '\n' + this.label(effect) + warning, () => this.updateServices(command));
   }
 
   private async openSite(uri: string): Promise<void> {
@@ -209,17 +258,22 @@ export struct CloudRelayPage {
   @Builder
   private hostSettings(status: RelayStatus) {
     Column({ space: 10 }) {
-      Text(!status.configured ? '尚未开通' : status.enabled ? relayPhase(status.phase) : '已停用')
+      Text(this.label('当前电脑') + ' · ' + (this.names.get(this.gateway?.connection.computerId ?? '') ||
+        this.gateway?.connection.address || ''))
+        .fontSize(13).fontColor(palette(this.paletteId).muted).wordBreak(WordBreak.BREAK_ALL)
+      Text(this.label(!status.configured ? '尚未开通' : status.enabled ? relayPhase(status.phase) : '已停用'))
         .fontSize(20).fontWeight(600).fontColor(palette(this.paletteId).ink)
       if (status.configured) {
-        Text((relayOrigin(status.publicUrl) || '等待主机确认地址') + ' · ' + relayDate(status.expiresAt) + ' 到期')
+        Text((relayOrigin(status.publicUrl) || this.label('等待主机确认地址')) + ' · ' +
+          this.label('到期日') + ' ' + this.label(relayDate(status.expiresAt)))
           .fontSize(14).fontColor(palette(this.paletteId).muted).wordBreak(WordBreak.BREAK_ALL)
-        Text(status.e2ee?.enabled ? '端到端加密' : '当前主机未启用端到端加密')
+        Text(this.label(status.e2ee?.enabled ? '端到端加密' : '当前主机未启用端到端加密'))
           .fontSize(14).fontColor(palette(this.paletteId).muted)
-        if (status.daily?.limitBytes) {
-          Text((status.quotaPeriod === 'month' ? '本月' : '本日') + '已用 ' +
-            ((status.daily.usedBytes ?? 0) / 1048576).toFixed(1) + ' / ' +
-            (status.daily.limitBytes / 1048576).toFixed(1) + ' MiB').fontSize(14).fontColor(palette(this.paletteId).muted)
+        if (status.daily?.unlimited || status.daily?.limitBytes) {
+          Text(this.label((status.daily.period ?? status.quotaPeriod) === 'month' ? '本期流量' : '今日流量') +
+            ' · ' + relayBytes(status.daily.usedBytes) +
+            (status.daily.unlimited ? ' · ' + this.label('不限流量') : ' / ' + relayBytes(status.daily.limitBytes)))
+            .fontSize(14).fontColor(palette(this.paletteId).muted)
         }
       }
       if (status.activationRequest) {
@@ -236,7 +290,7 @@ export struct CloudRelayPage {
           onTap: () => { void this.perform(() => this.activate()); } })
       }
       if (!this.local()) {
-        Text('请直连电脑的局域网地址后再激活或添加公网配对。').fontSize(13).fontColor(palette(this.paletteId).muted)
+        Text(this.label('请直连电脑的局域网地址后再激活或添加公网配对。')).fontSize(13).fontColor(palette(this.paletteId).muted)
       } else if (status.canManage) {
         if (status.configured) {
           UiChip({ label: status.enabled ? '停用中转' : '启用中转', viewId: 'cloud_toggle', isEnabled: !this.busy,
@@ -248,8 +302,48 @@ export struct CloudRelayPage {
           UiChip({ label: '使用密钥绑定', viewId: 'cloud_enroll', isEnabled: !this.busy, onTap: () => this.askEnrollment() })
         }
       }
-    }.width('100%').padding(16).backgroundColor(palette(this.paletteId).surface)
+    }.width('100%').padding(16).backgroundColor(palette(this.paletteId).card)
       .alignItems(HorizontalAlign.Start).borderRadius(16)
+  }
+
+  @Builder
+  private sharedLedger(view: ServiceView) {
+    Text(this.label(view.hint ?? '')).fontSize(14).fontColor(palette(this.paletteId).muted)
+    ForEach(view.groups ?? [], (group: ServiceGroup) => {
+      Column({ space: 6 }) {
+        Row({ space: 8 }) {
+          Text(this.label('资格') + ' ' + group.number).fontSize(16).fontWeight(600)
+            .fontColor(palette(this.paletteId).ink).layoutWeight(1)
+          Text(group.total + ' / 3').fontSize(16).fontWeight(600).fontColor(palette(this.paletteId).accentText)
+        }.width('100%')
+        Text((group.expiry ? this.label(group.active ? '到期日' : '已到期') + ' ' + this.label(group.expiry) :
+          this.label('待首次激活')) + (group.renewal ? ' · ' + this.label(group.renewal) : ''))
+          .fontSize(14).fontColor(palette(this.paletteId).ink)
+        if (group.active) {
+          Text(this.label('可用名额') + ' ' + group.free + ' · ' + this.label('本期流量') + ' ' + group.usage)
+            .fontSize(13).fontColor(palette(this.paletteId).muted)
+        }
+      }.width('100%').padding(16).borderRadius(16).alignItems(HorizontalAlign.Start)
+        .backgroundColor(palette(this.paletteId).card)
+    }, (group: ServiceGroup) => JSON.stringify(group))
+    UiGroupHead({ title: '电脑分配', viewId: 'cloud_computers' })
+    ForEach(view.hosts, (host: ServiceHost) => {
+      Column({ space: 6 }) {
+        Text(this.seatName(host) + (host.current ? ' · ' + this.label('当前电脑') : '')).fontSize(16)
+          .fontWeight(500).fontColor(palette(this.paletteId).ink).wordBreak(WordBreak.BREAK_ALL)
+        Text((host.number ? this.label('资格') + ' ' + host.number + ' · ' : '') + this.label(host.status))
+          .fontSize(14).fontColor(palette(this.paletteId).muted)
+        ForEach(host.actions ?? [], (option: SeatAction) => {
+          Button(this.seatLabel(option)).type(ButtonType.Normal).borderRadius(12).width('100%')
+            .constraintSize({ minHeight: 48 }).fontSize(14).fontColor(palette(this.paletteId).accentText)
+            .backgroundColor(palette(this.paletteId).accentSoft).enabled(!this.busy)
+            .accessibilityText(this.seatLabel(option) + ' · ' + this.seatName(host))
+            .id('cloud_' + option.command.action + '_' + host.id + '_' + option.number)
+            .onClick(() => this.confirmSeat(host, option))
+        }, (option: SeatAction) => JSON.stringify(option))
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(14).borderRadius(16)
+        .backgroundColor(palette(this.paletteId).card)
+    }, (host: ServiceHost) => JSON.stringify(host))
   }
 
   @Builder
@@ -313,44 +407,54 @@ export struct CloudRelayPage {
         UiIconButton({ label: '←', viewId: 'cloud_back', onTap: this.onExit })
         Column() {
           UiPageHead({ title: '云中转', subtitle: '公网连接和服务期', viewId: 'cloud_relay' }) {
-            UiChip({ label: this.busy ? '处理中' : '刷新', viewId: 'cloud_refresh', isEnabled: !this.busy,
+            UiChip({ label: this.busy ? '处理中' : '刷新', viewId: 'cloud_refresh', isEnabled: !this.busy && !this.confirmation,
               onTap: () => { void this.perform(() => this.load()); } })
           }
         }.layoutWeight(1)
       }.width('100%')
       if (this.feedback) {
-        Text(this.feedback).width('100%').fontSize(14).fontColor(palette(this.paletteId).ink)
+        Text(this.label(this.feedback)).width('100%').fontSize(14).fontColor(palette(this.paletteId).ink)
       }
       Scroll() {
         Column({ space: 12 }) {
           if (this.status) {
             this.hostSettings(this.status)
           }
-          UiGroupHead({ title: '登记与续费', viewId: 'cloud_registration' })
-          Row({ space: 8 }) {
-            UiChip({ label: '查看套餐与登记', viewId: 'cloud_apply', isEnabled: !this.busy, onTap: () => this.portal(false) })
-            UiChip({ label: '查询进度与续费', viewId: 'cloud_renew', isEnabled: !this.busy, onTap: () => this.portal(true) })
-          }
-          if (this.status?.ownerTree && personalDevice(this.gateway?.connection.token ?? '')) {
-            UiGroupHead({ title: '管理设备 · 多电脑分配', viewId: 'cloud_service_header' })
+          if ((this.status?.ownerTree || this.services) && personalDevice(this.gateway?.connection.token ?? '')) {
+            UiGroupHead({ title: '中转资格', viewId: 'cloud_service_header' })
             UiChip({ label: '刷新权益与核单', viewId: 'cloud_ledger', isEnabled: !this.busy,
-              onTap: () => this.ask('使用当前管理设备查询中转权益？已付款订单可能自动分配。',
+              onTap: () => this.ask(this.label('查询已有资格并同步名额？已付款订单可能自动分配。'),
                 () => this.updateServices({ action: 'refresh' })) })
-            if (this.services) {
+            if (this.services?.groups) {
+              this.sharedLedger(this.services)
+            } else if (this.services) {
               this.ledger(this.services)
             }
           }
-        }.width('100%').alignItems(HorizontalAlign.Start).padding({ bottom: 28 })
+          UiGroupHead({ title: '登记与续费', viewId: 'cloud_registration' })
+          if (this.services?.groups) {
+            Text(this.label('共享资格请在电脑的云中转页办理或续费。下方链接用于独立办理和查询。'))
+              .fontColor(palette(this.paletteId).muted).fontSize(13)
+          }
+          Flex({ wrap: FlexWrap.Wrap }) {
+            UiChip({ label: '查看套餐与登记', viewId: 'cloud_apply', isEnabled: !this.busy, onTap: () => this.portal(false) })
+              .margin({ right: 8, bottom: 8 })
+            UiChip({ label: '查询进度与续费', viewId: 'cloud_renew', isEnabled: !this.busy, onTap: () => this.portal(true) })
+          }
+        }.width('100%').constraintSize({ maxWidth: 680 }).alignItems(HorizontalAlign.Start).padding({ bottom: 28 })
       }.width('100%').layoutWeight(1).enabled(!this.confirmation)
       if (this.confirmation) {
         Scroll() {
           Text(this.confirmation).fontColor(palette(this.paletteId).ink).fontSize(14).width('100%').wordBreak(WordBreak.BREAK_ALL)
         }.constraintSize({ maxHeight: '32%' })
         Row({ space: 12 }) {
-          UiChip({ label: '取消', viewId: 'cloud_decline', onTap: () => { this.action = undefined; this.confirmation = ''; } })
-          UiChip({ label: '确认', viewId: 'cloud_confirm', onTap: () => {
-            if (this.action) void this.perform(this.action);
-          } })
+          Button(this.label('取消')).id('cloud_decline').type(ButtonType.Normal).borderRadius(12).layoutWeight(1)
+            .constraintSize({ minHeight: 48 }).fontSize(15).fontColor(palette(this.paletteId).ink)
+            .backgroundColor(palette(this.paletteId).card).onClick(() => { this.action = undefined; this.confirmation = ''; })
+          Button(this.label('确认')).id('cloud_confirm').type(ButtonType.Normal).borderRadius(12).layoutWeight(1)
+            .constraintSize({ minHeight: 48 }).fontSize(15).fontColor(palette(this.paletteId).onAccent)
+            .backgroundColor(palette(this.paletteId).accent).enabled(!this.busy)
+            .onClick(() => { if (this.action) void this.perform(this.action); })
         }
       }
     }.width('100%').height('100%').padding(16).backgroundColor(palette(this.paletteId).surface)

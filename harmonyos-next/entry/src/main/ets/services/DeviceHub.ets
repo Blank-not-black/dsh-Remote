@@ -52,12 +52,7 @@ export function computers(profiles: HostProfile[], activeId: string): Computer[]
     if (!id || !computerId(id) || !profile.token || !profile.addresses.length) continue;
     let item = groups.get(id);
     if (!item) {
-      const label = computerName(profile.note) || computerName(profile.computerName) || '电脑 ' + id.slice(0, 6);
-      let name = label;
-      let index = 2;
-      while (used.has(name)) name = label + ' (' + index++ + ')';
-      used.add(name);
-      item = { id: id, name: name, selected: profile, profiles: [], active: false };
+      item = { id: id, name: '', selected: profile, profiles: [], active: false };
       groups.set(id, item);
     }
     item.profiles.push(profile);
@@ -67,7 +62,31 @@ export function computers(profiles: HostProfile[], activeId: string): Computer[]
       item.active = true;
     }
   }
-  return Array.from(groups.values()).sort((left, right) => Number(right.active) - Number(left.active));
+  // Resolve labels after choosing the grant. A stale token's note must not
+  // override a personal pairing. Number in saved order, before sorting by focus.
+  const items = Array.from(groups.values());
+  let number = 1;
+  for (const item of items) {
+    const label = computerName(item.selected.note) || computerName(item.selected.computerName);
+    if (label) {
+      let name = label;
+      let index = 2;
+      while (used.has(name)) name = label + ' (' + index++ + ')';
+      item.name = name;
+      used.add(name);
+    }
+  }
+  for (const item of items) {
+    if (item.name) continue;
+    while (used.has('电脑 ' + number)) number++;
+    item.name = '电脑 ' + number++;
+    used.add(item.name);
+  }
+  return items.sort((left, right) => Number(right.active) - Number(left.active));
+}
+
+export function grantCount(item: Computer): number {
+  return new Set(item.profiles.map(profile => profile.token)).size;
 }
 
 // Presentation grouping never authorizes another credential. Cross-host reads
@@ -102,13 +121,26 @@ export function matchingProfiles(host: HostProfile, profiles: HostProfile[]): Ho
   return byMethod.filter(item => !item.relayPairing).concat(byMethod.filter(item => !!item.relayPairing));
 }
 
-export function routeLabel(profile: HostProfile): string {
-  if (profile.fixedAddress && profile.addresses.includes(profile.fixedAddress)) return '固定线路';
-  const direct = profile.addresses.filter(address => privateAddress(address)).length;
-  const other = profile.addresses.length - direct;
+export function computerRoutes(item: Computer, language: string = 'zh'): string {
+  const profile = item.selected;
+  const english = language === 'en';
+  if (profile.fixedAddress && profile.addresses.includes(profile.fixedAddress)) return english ? 'Pinned route' : '固定线路';
+  const direct = new Set<string>();
+  const other = new Set<string>();
+  let encrypted = false;
+  for (const route of matchingProfiles(profile, item.profiles)) {
+    if (route.relayPairing) encrypted = true;
+    else {
+      for (const address of route.addresses) {
+        if (privateAddress(address)) direct.add(address);
+        else other.add(address);
+      }
+    }
+  }
   const labels: string[] = [];
-  if (direct) labels.push('局域网 ' + direct);
-  if (other) labels.push(profile.relayPairing ? '加密中转' : '其他线路 ' + other);
+  if (direct.size) labels.push((english ? 'LAN ' : '局域网 ') + direct.size);
+  if (encrypted) labels.push(english ? 'Encrypted relay' : '加密中转');
+  if (other.size) labels.push((english ? 'Other routes ' : '其他线路 ') + other.size);
   return labels.join(' · ');
 }
 
