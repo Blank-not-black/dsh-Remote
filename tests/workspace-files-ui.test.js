@@ -76,6 +76,22 @@ test('文件列表保持原有预览与下载判断，文件名转义，整行�
   assert.match(list.innerHTML, /fs\.download/)
 })
 
+test('竖屏日期按本地自然日切换，文件保留时分，未来时间不显示为刚刚', () => {
+  const now = new Date(2026, 0, 1, 0, 0, 20).getTime()
+  class Clock extends Date {
+    constructor(value = now) { super(value) }
+  }
+  const context = vm.createContext({ Date: Clock, I18N: { lang: 'zh' }, t: key => key })
+  vm.runInContext(app.slice(app.indexOf('function phoneDate('), app.indexOf('function fsIconSvg(')), context)
+  assert.equal(context.phoneDate(now - 10000), 'time.justNow')
+  assert.equal(context.phoneDate(now - 30000), '昨天')
+  assert.equal(context.phoneDate(now - 30000, true), '昨天 23:59')
+  assert.equal(context.phoneDate(now + 60000), '00:01')
+  assert.equal(context.phoneDate(Infinity), '')
+  context.I18N.lang = 'en'
+  assert.equal(context.phoneDate(now, true), 'Today 00:00')
+})
+
 test('会话首页的搜索快捷键复用侧栏，打开后直接聚焦搜索框', () => {
   let click
   const events = []
@@ -98,7 +114,7 @@ test('列表可同时读出待处理和运行状态，两项都结束后清除�
   const item = { sessionId: 'a', running: true }
   const state = { approvals: [], questions: [{ sessionId: 'a' }], queues: {} }
   const context = vm.createContext({
-    state, window: {}, LS: { get: () => '0' },
+    state, window: {}, document: { body: { classList: { contains: () => false } } }, LS: { get: () => '0' },
     $: id => ({ 'session-list': list, 'stat-strip': {} })[id],
     sortedSessions: () => [item], topLevelSessions: () => [item],
     sessionWorkspaceLabel: () => '/repo', sessionWorkspaceName: () => 'repo', sessionLabelOf: () => '更新文档',

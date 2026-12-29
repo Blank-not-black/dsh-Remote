@@ -37,6 +37,71 @@ test('审批在首页、会话、待办与桌面只展示主机名和端口，�
   }
 })
 
+test('手机审批保留原始命令、上下文和风险提示，不复制决定按钮', () => {
+  const window = { I18N: { lang: 'zh' } }
+  const context = vm.createContext({ window, URL })
+  for (const file of ['approval-records.js', 'session-deck.js']) vm.runInContext(read(file), context)
+  const show = (command, args) => window.DshSessionDeck.approvalHtml({
+    toolName: 'shell', arguments: { command, cwd: 'D:/other/<project>', ...args }, reason: '<reason>',
+  }, '', { focused: true, server: 'https://joe:secret@host.test:4333/secret', workspace: 'D:/work/project', session: '<summary>' })
+  const command = 'rm ' + 'x'.repeat(2600) + ' <last>'
+  const focused = show(command)
+  assert.match(focused, /request-heading is-danger/)
+  assert.match(focused, /host\.test:4333 · project/)
+  assert.match(focused, /工作目录[\s\S]*D:\/other\/&lt;project&gt;[\s\S]*会话目录[\s\S]*D:\/work\/project/)
+  assert.ok(focused.includes(command.replace('<last>', '&lt;last&gt;')))
+  assert.doesNotMatch(focused, /secret|<last>|<reason>|<summary>|deck-decision|data-session-approve/)
+  assert.doesNotMatch(focused, /data-inline-command/)
+  assert.match(show('npm run test:mobile'), /允许运行测试吗[\s\S]*data-inline-command/)
+  assert.doesNotMatch(show('npm run test:mobile', { env: { key: 'extra' } }), /data-inline-command/)
+  assert.doesNotMatch(show('npm run test:mobile && echo other'), /允许运行测试吗/)
+})
+
+test('审批详情只接受打开时的主机、请求与参数，重用 ID 时失效', () => {
+  let connected = true
+  const item = { sessionId: 's', approvalId: 'a', arguments: { command: 'npm test' } }
+  const state = { approvals: [item], byId: new Map([['s', { cwd: 'D:/work' }]]) }
+  const review = vm.runInNewContext(section(app, 'function reviewApproval(id)') + '\nreviewApproval', {
+    state, captureConnection: () => ({ valid: () => connected }), approvalCard: () => 'approved context',
+  })
+  assert.equal(review('missing'), null)
+  const open = review('a')
+  assert.equal(open.valid(), true)
+  item.arguments.command = 'npm start'
+  assert.equal(open.valid(), false)
+  const next = review('a')
+  state.approvals = [{ ...item }]
+  assert.equal(next.valid(), false)
+  const current = review('a')
+  connected = false
+  assert.equal(current.valid(), false)
+})
+
+test('目标概览只操作当前版本，切换会话或版本变化后不执行旧操作', () => {
+  const goal = { id: 'g', revision: 1, phase: 'active', objective: '标题\n说明' }
+  const state = { current: 's', byId: new Map([['s', goal]]) }
+  const actions = [], reviewed = []
+  const buttons = ['edit', 'pause'].map(objective => ({
+    dataset: { objective }, prepend() {}, addEventListener(_, fn) { this.click = fn },
+  }))
+  const body = { querySelectorAll: () => buttons }
+  const panel = { querySelector: () => ({}), classList: { add() {}, remove() {} } }
+  const show = vm.runInNewContext(section(app, 'function openGoalOverview(') + '\nopenGoalOverview', {
+    $: key => key === 'goal-body' ? body : panel, state, window: { DshWorkflow: { icon() {} } },
+    bcText: s => s, esc: String, t: s => s, isGoalTerminal: () => false, goalOf: s => s,
+    goalAction: kind => actions.push(kind), openGoalModal: updated => reviewed.push(updated),
+  })
+  show({ ...goal }, { connection: { valid: () => true }, sessionId: 's' })
+  assert.match(body.innerHTML, /标题<\/strong><small>说明/)
+  buttons[0].click()
+  goal.revision++
+  buttons[1].click()
+  assert.deepEqual(reviewed, [goal])
+  state.current = 'other'
+  buttons[0].click()
+  assert.deepEqual(actions, ['edit'])
+})
+
 function notificationFixture() {
   const elements = {}
   const $ = id => elements[id] ||= { classList: { toggle() {} }, hidden: true }
@@ -202,6 +267,7 @@ test('多文件差异只在选中的文件下方显示一次，特殊文件不�
   const parts = diff.transcript({ enabled: true, layout: 'mobile', turns: [turn] })(history[3])
   assert.equal(parts.changeCount, 2)
   assert.equal(parts.deliveryHtml, '')
+  assert.match(parts.changeHtml, /review-totals"><span>2 [^<]+<\/span>[\s\S]*<span>\+1<\/span><span>−1<\/span>/)
   assert.equal((parts.changeHtml.match(/class="review-path"/g) || []).length, 2)
   assert.equal((parts.changeHtml.match(/class="review-delta"/g) || []).length, 1)
   assert.match(parts.changeHtml, /&lt;one&gt;\.js[\s\S]*dr-diff-code--unified[\s\S]*two\.bin/)

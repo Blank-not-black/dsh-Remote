@@ -14,7 +14,7 @@ test('Android back closes dialogs and settings subpages before returning home, a
     showSettingsHome:()=>{hidden.delete('settings-home');calls.push('settings')},
     showView:id=>{hidden.delete(id);hidden.add('view-settings');calls.push(id)},closeSession:()=>calls.push('session'),state:{fs:{}}}
   ctx.drawerSettingsReturn=null
-  vm.runInNewContext(['backSchedulePage','backSettingsPage','bindNativeBack'].map(name=>section(mobile,'function '+name+'(')).join('\n'),ctx)
+  vm.runInNewContext(['phonePreferenceBack','backSchedulePage','backSettingsPage','bindNativeBack'].map(name=>section(mobile,'function '+name+'(')).join('\n'),ctx)
   ctx.bindNativeBack()
   dialog={close:()=>{calls.push('dialog');dialog=null}};back();assert.deepEqual(calls,['dialog'])
   let imageOpen=true
@@ -34,7 +34,21 @@ test('settings opened from the sidebar restore its source only on the same conne
   const ctx={drawerSettingsReturn:origin,state:{current:'s'},$:id=>id==='history'?history:{classList:{contains:()=>true}},
     showView:id=>calls.push(id),showSettingsHome:()=>calls.push('more'),
     openGroupDrawer:(button,panel)=>calls.push(button,panel),window:{scrollTo:(_,top)=>calls.push(top)}}
-  vm.runInNewContext(section(mobile,'function backSettingsPage('),ctx)
+  let detail={dataset:{prefStep:'editor'}}
+  ctx.document={querySelector:()=>detail}
+  ctx.renderModelSettings=()=>calls.push('models')
+  ctx.state.modelEditor={busy:true}
+  vm.runInNewContext(['prefStep','phonePreferenceBack','backSettingsPage'].map(name=>section(mobile,'function '+name+'(')).join('\n'),ctx)
+  ctx.backSettingsPage()
+  assert.deepEqual(calls,[])
+  ctx.state.modelEditor.busy=false
+  ctx.backSettingsPage()
+  assert.equal(detail.dataset.prefStep,undefined)
+  assert.equal(ctx.drawerSettingsReturn,origin)
+  assert.equal(ctx.state.modelEditor,null)
+  assert.deepEqual(calls,['models',0])
+  detail=null
+  calls.length=0
   ctx.backSettingsPage()
   assert.deepEqual(calls,['view-session',9,'button','settings'])
   assert.equal(history.scrollTop,73)

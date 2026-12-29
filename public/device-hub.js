@@ -137,7 +137,8 @@
       for(const row of s.rows){
         const id=row.id
         const group=pending.has(id)?'pending':row.running?'running':pinned.has(id)?'pinned':opened.has(id)?'recent':null
-        if(group)sections[group].push({host,id,title:row.title,time:opened.get(id)||0})
+        if(group)sections[group].push({host,id,title:row.title,time:opened.get(id)||0,
+          workspace:row.workspace,updatedAt:row.updatedAt,approval:group==='pending'&&s.approvals?.has(id)})
       }
     }
     sections.recent.sort((a,b)=>b.time-a.time)
@@ -157,6 +158,9 @@
     return node
   }
   const icons={
+    shield:'M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8 12l3 3 5-6',
+    search:'M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Zm-2 6 6 6',
+    settings:'M3 7h4m5 0h9M3 17h10m5 0h3M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Zm6 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z',
     pc:'M4 4h16q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V6q0-2 2-2ZM8 21h8m-4-4v4M2 13.5h20',
     phone:'M9 2h6q2.5 0 2.5 2.5v15Q17.5 22 15 22H9q-2.5 0-2.5-2.5v-15Q6.5 2 9 2ZM10 5h4m-3 14h2',
     scan:'M3 8V5q0-2 2-2h3m8 0h3q2 0 2 2v3M3 16v3q0 2 2 2h3m8 0h3q2 0 2-2v-3M2 12h20',
@@ -174,10 +178,21 @@
     edit:'m16 4 4 4M4 20l4-1L21 6a2.8 2.8 0 0 0-4-4L4 15z',
     cloud:'M7 18a5 5 0 1 1 0-10 6 6 0 0 1 11 2 4 4 0 0 1 0 8z',
   }
+  const devicePaths={
+    monitor:'M5.4 4.9h21.2q2.5 0 2.5 2.5V20q0 2.4-2.5 2.4H5.4q-2.5 0-2.5-2.4V7.4q0-2.5 2.5-2.5ZM16 22.4v4.8m-5.8 0h11.6',
+    mobile:'M10.9 2.5h10.2q3.1 0 3.1 3.2v20.6q0 3.2-3.1 3.2H10.9q-3.1 0-3.1-3.2V5.7q0-3.2 3.1-3.2ZM14 25.9h4',
+    laptop:'M5.4 21V8.1q0-2.6 2.5-2.6h16.2q2.5 0 2.5 2.6V21ZM3 21h26l-1.35 3q-.7 1.55-2.65 1.55H7q-1.95 0-2.65-1.55Z'
+  }
   function glyph(icon,cls='hub-symbol'){
     const mark=el('span',cls)
     mark.setAttribute('aria-hidden','true')
-    mark.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[icon]+'"/></svg>'
+    mark.setAttribute('data-glyph',icon)
+    let portrait=''
+    if(devicePaths[icon]||cls==='hub-mark'&&(icon==='pc'||icon==='phone')){
+      const path=devicePaths[icon]||(icon==='pc'?devicePaths.monitor:devicePaths.mobile)
+      portrait='<svg class="'+(devicePaths[icon]?'':'portrait-only')+'" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="'+path+'"/></svg>'
+    }
+    mark.innerHTML=devicePaths[icon]?portrait:portrait+'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[icon]+'"/></svg>'
     return mark
   }
   function row(icon,title,description,fn,end){
@@ -260,14 +275,18 @@
     snapshots.clear()
     positions.clear()
   }
+  function forgetScope(key){
+    if(!app)return
+    if(reader?.key===key)reader.close()
+    snapshots.delete(key)
+    positions.delete(key)
+    app.forget(key)
+  }
   function forget(entry){
     if(!app)return
     const host=list().find(h=>h.entries.includes(entry))
-    if(host&&reader?.key===host.key)reader.close()
-    if(!host||host.entries.length>1)return
-    snapshots.delete(host.key)
-    positions.delete(host.key)
-    app.forget(host.key)
+    if(host?.entries.length===1)forgetScope(host.key)
+    else if(host&&reader?.key===host.key)reader.close()
   }
   function opened(id){
     if(!app)return
@@ -284,7 +303,8 @@
     if(!h)return
     const state=app.state
     snapshots.set(h.key,{rows:app.rows(),pinned:state.wbPinned||[],opened:app.history(h.key),
-      pending:[...state.approvals,...state.questions].map(x=>x.sessionId)})
+      pending:[...state.approvals,...state.questions].map(x=>x.sessionId),
+      approvals:new Set(state.approvals.map(x=>x.sessionId))})
     refresh()
   }
   function background(key,change){
@@ -297,6 +317,7 @@
       snapshots.set(key,data)
     }
     for(const field of ['rows','pending','pinned'])if(change[field])data[field]=change[field]
+    if(change.pending)data.approvals=null
     if(change.sessionId){
       const row=data.rows.find(r=>r.id===change.sessionId)
       if(row)row.running=change.running
@@ -394,7 +415,23 @@
       retry.hidden=false
       actions.append(inspectConnection(),retry)
       const stay=button(different?text('留在「'+original.name+'」','Stay on '+original.name):text('返回','Back'),close,'hub-link hub-stay')
-      panel.replaceChildren(summary,actions,stay)
+      panel.replaceChildren(summary)
+      // Only show an address when it is unambiguous. Never echo credentials,
+      // paths or query parameters from the connection URL.
+      if(!denied&&host.entries.length===1&&host.entries[0].pairing?.source!=='relay'){
+        const route=host.entries[0]
+        let endpoint
+        try{endpoint=new URL(route.url)}catch{}
+        if(endpoint&&/^https?:$/.test(endpoint.protocol)){
+          const group=el('section','portrait-only phone-endpoint')
+          const address=el('div'),port=el('div')
+          address.append(el('span','',text('电脑地址','Address')),el('bdi','',endpoint.hostname))
+          port.append(el('span','',text('端口','Port')),el('bdi','',endpoint.port||(endpoint.protocol==='https:'?'443':'80')))
+          group.append(el('h3','',routeType(route)),address,port)
+          panel.append(group)
+        }
+      }
+      panel.append(actions,stay)
       stay.focus?.({preventScroll:true})
     }
     function renderList(){
@@ -611,11 +648,19 @@
       const card=section(fragment,names[key])
       card.dataset.group=key
       card.previousElementSibling.append(el('span','hub-total',String(entries.length)))
-      for(const {host,id,title} of entries){
+      for(const {host,id,title,time,workspace,updatedAt,approval} of entries){
         const status=app.liveStatus?.(host)
         const detail=status&&status!=='online'?[host.name,linkLabel(status),text('上次同步','Last synced')].join(' · '):host.name
-        const item=row(key,title,detail,()=>select(host,id))
-        item.querySelector('small').prepend(glyph('pc'))
+        const item=row(key,title,detail,()=>{
+          if(approval&&host.active&&active()?.key===host.key&&document.body.classList.contains('phone-portrait')&&app.reviewPending?.(id,item))return
+          select(host,id)
+        })
+        const meta=item.querySelector('small')
+        meta.prepend(glyph('pc'))
+        if(workspace)meta.append(el('span','portrait-only hub-workspace',' · '+workspace))
+        if(approval)meta.append(el('span','portrait-only hub-approval',text(' · 待审批',' · Approval')))
+        const stamp=app.phoneDate?.(updatedAt||time)
+        if(stamp)item.querySelector('.hub-arrow').before(el('time','portrait-only hub-time',stamp))
         card.append(item)
       }
     }
@@ -921,12 +966,132 @@
       parent.append(item)
     }
   }
+  // Portrait summaries read the live address book. Operations always resolve
+  // the saved identity again, never by displayed host name or group label.
+  function phoneRow(title,{icon,sub,action,value,status,kind='',arrow=true}={}){
+    const row=action?button('',action,'phone-route-row'):el('div','phone-route-row')
+    if(kind)row.classList.add(kind)
+    if(icon)row.append(glyph(icon,'phone-route-icon'))
+    const copy=el('span','phone-route-copy')
+    copy.append(el('span','',title))
+    if(sub)copy.append(el('small','',sub))
+    row.append(copy)
+    if(value){
+      const tag=el('span','phone-route-value',value)
+      if(status)tag.dataset.status=status
+      row.append(tag)
+    }
+    if(action&&arrow)row.append(glyph(arrow==='check'?'check':'next','phone-route-next'))
+    return row
+  }
+  function phoneGroup(parent,title,rows,explanation){
+    const group=el('section','phone-route-section')
+    if(title)group.append(el('h3','',title))
+    const card=el('div','phone-route-card')
+    card.append(...rows)
+    group.append(card)
+    if(explanation)group.append(el('p','phone-route-note',explanation))
+    parent.append(group)
+    return card
+  }
+  function routeAddress(url){
+    try{
+      const u=new URL(url)
+      if(!/^https?:$/.test(u.protocol))return null
+      const port=u.port||(u.protocol==='https:'?'443':'80')
+      const address=u.hostname
+      const path=u.pathname==='/'?'':u.pathname
+      return {address,port,detail:address+path+' · '+port}
+    }catch{return null}
+  }
+  function routeName(entry){
+    return entry?.pairing?.source==='relay'?text('云中转','Cloud relay'):
+      entry?.url?.startsWith('https:')?text('HTTPS 直连','HTTPS direct'):text('局域网直连','Direct connection')
+  }
+  function currentTree(){
+    return treeKey&&treeKey===active()?.key?tree:null
+  }
+  function accessFor(data,id){
+    if(!data?.hosts?.some(h=>h.id===id))return null
+    const me=data.devices?.find(d=>d.id===data.device)
+    if(!me||me.roleSuspended||me.role==='limited'&&me.scope!==id)return null
+    // A restricted response only lists this controller. Never present it
+    // as a complete count of the computer's other authorized devices.
+    const devices=me.role==='limited'?null:data.devices.filter(d=>!d.roleSuspended&&(d.role!=='limited'||d.scope===id))
+    return {me,devices}
+  }
+  function phoneHostDetail(host,error,content,dialog,go){
+    const data=currentTree(),access=accessFor(data,host.id)
+    const valid=()=>list().some(h=>h.key===host.key)
+    const checked=action=>()=>{
+      if(!valid())return app.warn(text('连接已变化，请重新打开。','Connection changed. Reopen details.'))
+      return action()
+    }
+    const head=el('div','phone-host-head phone-route-hero')
+    head.append(glyph('monitor'),el('strong','',host.name))
+    head.append(el('small','',host.original||data?.hosts?.find(h=>h.id===host.id&&h.name!==host.name)?.name||routeSummary(host,app.state)))
+    if(app.rename)dialog.querySelector('.phone-detail-head').append(button(text('编辑','Edit'),checked(go(()=>editAlias(host))),'phone-edit-host'))
+    content.append(head)
+    if(error)content.append(el('p','hub-error',error),button(text('重新连接','Try again'),go(()=>select(host,null,true)),'hub-primary'))
+    const routes=[],seen=new Set()
+    const current=s=>host.active&&s.url===app.state.server&&s.token===app.state.token
+    const weight=s=>current(s)?2:Number(host.entries.includes(s))
+    for(const s of [...host.routes].sort((a,b)=>weight(b)-weight(a))){
+      const address=routeAddress(s.url),relay=s.pairing?.source==='relay'
+      if(!address||seen.has(s.url))continue
+      seen.add(s.url)
+      const on=current(s)
+      const same=host.entries.includes(s)
+      routes.push(phoneRow(routeName(s),{
+        sub:relay?text('外网访问','Remote access'):address.detail,icon:relay?'cloud':'network',
+        value:on?text('当前','Current'):same?text('备用','Backup'):text('其他凭据','Other key'),
+        arrow:on?'check':true,kind:on?'is-route-current':'',
+        action:checked(go(()=>app.advanced(host,s)))
+      }))
+    }
+    const encrypted=data?.hosts?.some(h=>h.id===host.id&&h.encrypted)||host.entries.some(s=>s.treeEncrypted)
+    const requiresPair=encrypted&&!host.entries.some(s=>s.pairing?.source==='relay'&&s.cacheRelayPin)
+    const note=requiresPair?text('这台电脑的加密中转需要在本机配对。请连接局域网后重新扫码。','Scan the code on the local network to pair the encrypted relay.'):
+      routes.length>1&&host.entries.length===host.routes.length?text((routes.length===2?'两种方式':'这些方式')+'都连接到'+host.name+'，共用同一份会话。','These routes share the same conversations on '+host.name+'.'):''
+    phoneGroup(content,text('连接方式','Connection methods'),routes,note)
+    function manage(devicesFirst){
+      const latest=currentTree(),access=accessFor(latest,host.id)
+      const menu=el('div','phone-route-settings')
+      const modal=root.DshWorkflow.detail(devicesFirst?text('可访问的设备','Authorized devices'):text('主机权限','Host access'),menu)
+      if(!modal)return
+      const run=fn=>checked(()=>{modal.close();dialog.close();fn()})
+      const deviceGroup=()=>{
+        const rows=(access?.devices||[]).map(d=>phoneRow(d.name,{icon:'mobile',value:roles()[d.role]||text('旧版授权','Legacy')}))
+        rows.push(phoneRow(text('管理设备权限','Manage access'),{action:run(()=>app.show('view-devices'))}))
+        phoneGroup(menu,host.name,rows,!access?.devices?text('当前连接未提供完整的设备权限列表。','This connection does not expose the full device list.'):'')
+      }
+      if(devicesFirst)deviceGroup()
+      const actions=[phoneRow(text('查看会话','View conversations'),{action:run(()=>select(host))}),
+        phoneRow(text('管理地址与自动选路','Manage addresses and automatic selection'),{action:run(()=>app.advanced(host))})]
+      if(host.active)actions.push(phoneRow(text('云中转','Cloud relay'),{action:run(()=>app.settings('cloud-relay'))}))
+      if(app.makePrimary&&!host.primary)actions.push(phoneRow(makePrimaryLabel(),{action:run(()=>choosePrimary(host))}))
+      const entry=latest?.canRename&&latest.hosts.find(h=>h.id===host.id)
+      if(entry)actions.push(phoneRow(text('修改共享主机名','Rename shared computer'),{action:run(()=>renameEntry(latest,'host',entry))}))
+      phoneGroup(menu,text('主机管理','Host management'),actions,host.primary?text('主设备 · 优先检查更新和公告','Primary for updates and announcements'):'')
+      if(!devicesFirst)deviceGroup()
+    }
+    phoneGroup(content,text('设备管理','Device management'),[
+      phoneRow(text('主机权限','Host access'),{value:roles()[access?.me.role]||text('查看','View'),action:checked(()=>manage(false))}),
+      phoneRow(text('可访问的设备','Authorized devices'),{value:access?.devices?access.devices.length+text(' 台',''):text('查看','View'),action:checked(()=>manage(true))})
+    ])
+    if(app.removeLocal)phoneGroup(content,'',[phoneRow(text('移除这台电脑','Remove this computer'),{
+      kind:'is-route-danger',arrow:false,action:checked(()=>{if(app.removeLocal(host))dialog.close()})
+    })])
+    return true
+  }
   function hostDetail(host,error){
     if(!root.DshWorkflow?.detail||!(document.body.classList.contains('phone-portrait')||document.body.classList.contains('pad')))return false
     const content=el('div','phone-host-detail')
-    const dialog=root.DshWorkflow.detail(host.name,content)
+    const portrait=document.body.classList.contains('phone-portrait')
+    const dialog=root.DshWorkflow.detail(portrait?text('主机详情','Computer details'):host.name,content)
     if(!dialog)return false
     const go=action=>()=>{dialog.close();action()}
+    if(portrait)return phoneHostDetail(host,error,content,dialog,go)
     const head=el('div','phone-host-head')
     head.append(glyph('pc'),el('strong','',host.original||host.name))
     if(host.primary)head.append(el('small','',text('主设备 · 优先检查更新和公告','Primary for updates and announcements')))
@@ -963,6 +1128,171 @@
     if(host.active)manage.append(row('cloud',text('云中转','Cloud relay'),'',go(()=>app.settings('cloud-relay'))))
     content.append(button(error?text('重新连接','Try again'):text('查看会话','View conversations'),go(()=>select(host)),'hub-primary'))
     return true
+  }
+  // Keep the original settings controls mounted. They own permission checks,
+  // request state and import/renewal flows, even while the summary is visible.
+  function advancedPage(name,focus){
+    const page=$('settings-page-'+name)
+    if(!page||!document.body.classList.contains('phone-portrait'))return
+    page.classList.add('phone-route-expanded')
+    window.scrollTo(0,0)
+    const node=typeof focus==='function'?focus(page):focus&&page.querySelector(focus)
+    if(node){
+      for(let parent=node.parentElement;parent&&parent!==page;parent=parent.parentElement)
+        if(parent.tagName==='DETAILS')parent.open=true
+      node.tabIndex=-1
+      node.focus({preventScroll:true})
+      node.scrollIntoView({block:'center'})
+    }
+  }
+  function leaveAdvanced(){
+    if(!document.body.classList.contains('phone-portrait'))return false
+    const page=document.querySelector('#view-settings:not(.hidden) .phone-route-expanded:not(.hidden)')
+    if(!page)return false
+    page.classList.remove('phone-route-expanded')
+    window.scrollTo(0,0)
+    page.querySelector('.workflow-back')?.focus({preventScroll:true})
+    return true
+  }
+  function showOverview(name){
+    if(!app||name!=='servers'&&name!=='cloud-relay')return
+    $('settings-page-'+name)?.classList.remove('phone-route-expanded')
+    refresh()
+    void sync()
+  }
+  function connectionSections(all){
+    if(!document.body.classList.contains('phone-portrait')||!visible('view-settings'))return
+    const cloud=visible('settings-page-cloud-relay')
+    if(!cloud&&!visible('settings-page-servers'))return
+    const entry=app.currentRoute?.(),host=all.find(h=>h.active),data=currentTree()
+    const name=cloud?'cloud-relay':'servers',page=$('settings-page-'+name)
+    const body=page.querySelector('.workflow-subpage-body')
+    if(!body)return
+    const context=app.context()
+    const wrap=el('div','phone-route-settings phone-route-summary')
+    const open=focus=>advancedPage(name,focus)
+    const scan=()=>{
+      if(!app.scanCamera?.())open('#server-input')
+    }
+    const header=page.querySelector('.workflow-subpage-head')
+    if(!cloud&&header&&!header.querySelector('.phone-route-scan')){
+      const code=button('',scan,'phone-route-scan')
+      code.append(glyph('scan'))
+      code.setAttribute('aria-label',text('扫码连接','Scan code'))
+      header.append(code)
+    }
+    const hostSub=h=>h.original||data?.hosts.find(item=>item.id===h.id&&item.name!==h.name)?.name||routeSummary(h,app.state)
+    if(!cloud){
+      const current=app.state.token,connected=app.connected?.()
+      const route=routeAddress(entry?.url||app.state.server)
+      const active=entry?.pairing?.source==='relay'
+      const selected=current?host:all.find(h=>h.routes.some(r=>r.id===app.state.pausedRouteId))
+      const resume=()=>{
+        if(selected)return select(selected)
+        if(!app.resumeConnection?.())open('#server-input')
+      }
+      phoneGroup(wrap,text('当前电脑','Current computer'),[
+        phoneRow(selected?.name||entry?.note||entry?.group||text('选择电脑','Select computer'),{
+          sub:selected?hostSub(selected):route?.address,icon:'monitor',kind:'is-route-device',
+          value:current?app.status():text('未连接','Disconnected'),status:connected?'good':'other',
+          action:selected?()=>hostDetail(selected):()=>open('#server-input')
+        })
+      ])
+      if(current&&route){
+        const edit=()=>entry?app.advanced(host,host?entry:undefined):open('#server-input')
+        phoneGroup(wrap,routeName(entry),[
+          phoneRow(text('连接地址','Address'),{value:route.address,action:edit,arrow:false}),
+          phoneRow(text('端口','Port'),{value:route.port,action:edit,arrow:false}),
+          phoneRow(text('访问令牌','Access token'),{value:'••••••••',action:()=>{if(context.valid())$('btn-change-token')?.click()}})
+        ],text('手动修改前，请核对电脑端「手机连接」页面上的地址。','Before making changes, verify the address on your computer.'))
+      }
+      phoneGroup(wrap,text('其他方式','Other methods'),[
+        phoneRow(text('扫码连接','Scan code'),{icon:'scan',action:scan}),
+        phoneRow(text('云中转','Cloud relay'),{icon:'cloud',action:()=>app.settings('cloud-relay'),
+          value:active?text('当前','Current'):host?.entries.some(s=>s.pairing?.source==='relay')?text('备用','Backup'):''})
+      ])
+      const actions=[phoneRow(text('高级连接设置','Advanced settings'),{action:()=>open()})]
+      if(current&&entry&&app.pauseConnection)actions.push(phoneRow(text('断开连接','Disconnect'),{
+        action:()=>{if(context.valid())app.pauseConnection()},kind:'is-route-danger',arrow:false}))
+      else if(!current)actions.push(phoneRow(text('重新连接','Reconnect'),{action:resume}))
+      phoneGroup(wrap,'',actions)
+    }else{
+      const seats=(data?.billing?.services||[]).filter(item=>item.active).flatMap(item=>item.seats||[])
+      const rows=all.map(h=>{
+        const member=data?.hosts?.some(item=>item.id===h.id)
+        const assigned=member&&seats.find(s=>s.host===h.id)
+        const value=assigned?(assigned.pending?text('待激活','Pending'):text('已分配','Assigned')):
+          member&&data.billing?.known?text('未分配','Unassigned'):text('待核对','Unverified')
+        return phoneRow(h.name,{sub:hostSub(h),icon:/laptop|notebook|笔记本/i.test(h.original||h.name)?'laptop':'monitor',
+          kind:'is-route-device',value,action:()=>{
+            if(!context.valid())return
+            if(!member&&!h.active)return hostDetail(h)
+            open(panel=>[...panel.querySelectorAll('.tree-allocation .tree-host')].find(r=>r.dataset.hostId===h.id)||
+              panel.querySelector('.tree-allocation,.relay-host-panel'))
+          }})
+      })
+      if(!rows.length)rows.push(phoneRow(text('连接电脑','Connect computer'),{icon:'monitor',action:()=>app.settings('servers')}))
+      phoneGroup(wrap,text('服务分配','Service assignment'),rows)
+      const restore=()=>{
+        if(!root.DshSponsor?.applicationUrl)return open('.relay-registration')
+        if(root.NativeBackground?.openCloudRelayManagement&&root.DshSponsor.openPortal?.(true))return
+        root.open(root.DshSponsor.applicationUrl+'#manage','_blank','noopener,noreferrer')
+      }
+      phoneGroup(wrap,text('办理与管理','Service management'),[
+        phoneRow(text('查看服务与续费','View service and renew'),{action:()=>open()}),
+        phoneRow(text('恢复已有订单','Restore an order'),{action:restore})
+      ],text('办理凭证用于恢复订单。设备配对与管理权限需要单独恢复。','Order credentials recover purchases. Restore device pairing and permissions separately.'))
+      phoneGroup(wrap,'',[phoneRow(text('公网配对','Remote pairing'),{icon:'scan',action:()=>open('#relay-phone-pairing')})])
+    }
+    // Preserve focus when a background tick has no visible changes.
+    const old=body.querySelector('.phone-route-summary')
+    const version=JSON.stringify([root.I18N?.lang,host?.key,entry?.id,all.map(h=>[h.key,h.routes.map(r=>r.id)]),wrap.textContent])
+    if(old?.renderKey===version&&old.validContext())return
+    wrap.renderKey=version
+    wrap.validContext=context.valid
+    if(old)old.replaceWith(wrap)
+    else body.append(wrap)
+  }
+  function connectionSummary(snapshot,{inspect,settings,doctor}){
+    if(!app||!snapshot.connection?.links)return null
+    const entry=app.currentRoute?.(),host=active(),address=routeAddress(entry?.url||snapshot.address)
+    const context=app.context(),primary=snapshot.connection.primary
+    const content=el('div','phone-route-diagnostics')
+    phoneGroup(content,snapshot.host,[
+      phoneRow(entry?routeName(entry):text('当前连接','Current connection'),{
+        icon:entry?.pairing?.source==='relay'?'cloud':'network',sub:address?.detail||snapshot.address,
+        value:root.DshNetwork.connectionLabel(primary,root.I18N?.lang==='en'),status:primary==='online'?'good':'other',
+        action:()=>{
+          if(!context.valid()||!host)return settings()
+          root.DshWorkflow.close()
+          hostDetail(host)
+        }
+      })
+    ])
+    const details=el('details','workflow-technical')
+    details.open=true
+    details.append(el('summary','',text('连接诊断','Connection diagnostics')))
+    const rows=el('div','phone-route-card')
+    for(const [key,label] of [
+      ['gateway',text('网关','Gateway')],['auth',text('认证','Authentication')],['dsh','DSH'],
+      ['mux',text('实时通道 · mux','Realtime · mux')],['host',text('实时通道 · host','Realtime · host')],['sync',text('会话同步','Session sync')]
+    ]){
+      const link=snapshot.connection.links[key]
+      if(!link)continue
+      const ok=link.state==='ok'||link.state==='ws'
+      const standard=ok&&(key==='auth'?text('已通过','Verified'):key==='dsh'?text('运行中','Running'):
+        key==='mux'||key==='host'?text('已连接','Connected'):'')
+      const value=standard||root.DshNetwork.linkLabel(link.state,root.I18N?.lang==='en')
+      const item=phoneRow(label,{value,action:inspect,arrow:false,status:ok?'good':'other',kind:'phone-link-row'})
+      item.title=text('查看详细状态和重新检查','View details and recheck')
+      rows.append(item)
+    }
+    details.append(rows)
+    content.append(details)
+    const actions=[phoneRow(text('主机与连接','Hosts and connections'),{icon:'settings',action:settings})]
+    if(doctor)actions.push(phoneRow(text('AI 排查问题','AI diagnosis'),{icon:'search',action:doctor,sub:text('使用你的 DSH 和模型，只读排查','Read-only checks using your DSH and model')}))
+    phoneGroup(content,'',actions)
+    return content
   }
   function relaySummary(data){
     const billing=data?.billing
@@ -1009,6 +1339,9 @@
       const subtitle=[h.primary&&primaryLabel(),original||status].filter(Boolean).join(' · ')
       const pc=row('pc',h.name,subtitle,()=>hostDetail(h)||select(h),h.active?text('当前','Current'):'')
       pc.dataset.hostDetail=''
+      const identity=el('small','portrait-only hub-identity',original||(h.active?path:status))
+      pc.querySelector('.hub-copy').append(identity)
+      if(h.active)pc.querySelector('.hub-tag').dataset.status=app.status()
       if(original)pc.querySelector('.hub-copy').append(el('small','',status))
       const seat=data?.billing?.services?.filter(g=>g.active).flatMap(g=>g.seats).find(s=>s.host===h.id)
       if(seat&&!outside.has(h))pc.querySelector('.hub-copy').append(el('small','hub-seat',
@@ -1028,7 +1361,7 @@
     }
     if(more){more.append(saved);pcs.parentElement.append(more)}
     if(data&&!limited)for(const h of data.hosts){
-      if(!all.some(item=>item.id===h.id))pcs.append(row('pc',h.name,
+      if(!app.state.removedLocalHosts?.includes(h.id)&&!all.some(item=>item.id===h.id))pcs.append(row('pc',h.name,
         text('已在设备树中 · 本机暂无可用连接','In this tree · No saved route'),relay))
     }
     if(!all.length)pcs.append(row('pc',text('添加第一台电脑','Add your first computer'),
@@ -1058,24 +1391,55 @@
         text('。请核对后选择最终权限。','. Review and select the final access level.')))
       const actions=el('div','hub-actions')
       for(const [role,name] of Object.entries(names)){
-        if(!conflict&&role===d.role&&(role!=='limited'||d.scope===current.id))continue
-        actions.append(button(name,()=>{
+        const warning=role==='limited'?text('仅可访问当前电脑。','Only this computer.'):role==='manager'?text('可管理设备和服务。','Can manage devices and services.'):text('可访问所有电脑。','Can access all computers.')
+        const description=el('small','portrait-only phone-role-note',warning)
+        if(!conflict&&role===d.role&&(role!=='limited'||d.scope===current.id)){
+          const selected=el('span','portrait-only phone-current-role',name)
+          selected.append(description)
+          actions.append(selected)
+          continue
+        }
+        const changeRole=button(name,()=>{
           if(active()?.key!==current.key||tree?.account!==data.account||
               !tree.devices.some(item=>item.id===d.id&&item.roleVersion===d.roleVersion)){refresh();return}
-          const warning=role==='limited'?text('仅可访问当前电脑。','Only this computer.'):role==='manager'?text('可管理设备和服务。','Can manage devices and services.'):text('可访问所有电脑。','Can access all computers.')
           if(confirm(d.name+' → '+name+' · '+current.name+'\n'+(conflict?proposed+'\n':'')+warning))
             void sync(root.DshAccountTree.roleCommand(data,d,role))
-        }))
+        })
+        changeRole.append(description)
+        actions.append(changeRole)
       }
       actions.append(button(text('撤销','Revoke'),()=>{
         if(confirm(text('撤销此设备？其他电脑同步后生效。','Revoke access? Other computers apply it after sync.')))void sync({action:'revoke',id:d.id})
       },'hub-link hub-danger'))
       details.append(actions);devices.append(details)
+      if(!conflict)head.addEventListener('click',event=>{
+        if(!document.body.classList.contains('phone-portrait')||!root.DshWorkflow?.detail)return
+        const page=el('div','phone-host-detail phone-access')
+        const dialog=root.DshWorkflow.detail(text('手机权限','Device access'),page)
+        if(!dialog)return
+        event.preventDefault()
+        const hero=el('div','phone-host-head')
+        hero.append(glyph('phone'),el('strong','',d.name),el('small','',access))
+        page.append(hero,el('h3','',text('访问权限','Access level')),actions)
+        const allowed=d.roleSuspended?[]:data.hosts.filter(h=>d.role!=='limited'||d.scope===h.id)
+        if(allowed.length){
+          const hosts=section(page,text('当前可访问','Current access'))
+          for(const h of allowed)hosts.append(row('pc',h.name||text('未命名电脑','Unnamed computer')))
+        }
+        // Preserve the existing confirmation and role checks. A refreshed tree
+        // supersedes these controls, even when it arrives from a different host.
+        const observer=new MutationObserver(()=>{if(!details.isConnected)dialog.close()})
+        observer.observe(parent,{childList:true})
+        dialog.addEventListener('close',()=>{
+          observer.disconnect()
+          if(details.isConnected)details.append(actions)
+        },{once:true})
+      })
     }
     if(!data)devices.append(row('phone',text('这台设备','This device'),notice||(app.state.token.startsWith('dt1_')?
       text('正在读取权限…','Checking access…'):text('用电脑的个人配对码加入','Scan your computer’s personal QR code')),app.add))
     if(data&&notice)fragment.append(el('p','hub-note',notice))
-    const services=section(fragment,text('服务与管理','Services and settings'))
+    const services=section(fragment,text('连接与服务','Connections and services'))
     if(data?.canRename){
       const edit=el('details','hub-access hub-naming'),summary=el('summary')
       summary.append(row('edit',data.name||text('我的设备树','My device tree'),
@@ -1095,7 +1459,8 @@
       services.append(edit)
     }else if(data?.name)services.append(row('network',data.name,text('设备树','Device tree')))
     const routes=el('details','hub-access hub-routes'),head=el('summary')
-    head.append(row('network',text('连接方式','Connections'),current?current.name+' · '+routeSummary(current,app.state):text('管理地址与自动选路','Manage addresses and automatic selection')))
+    head.append(row('network',text('主机与连接','Hosts and connections'),current?current.name+' · '+routeSummary(current,app.state):text('管理地址与自动选路','Manage addresses and automatic selection')))
+    if(current)head.firstElementChild.dataset.transport=routeType(current.routes.find(s=>s.url===app.state.server&&s.token===app.state.token))
     routes.append(head)
     for(const host of all)routes.append(row('pc',host.name,routeSummary(host,app.state),()=>hostDetail(host)||app.advanced(host)))
     const unknown=app.state.servers.length-all.reduce((n,h)=>n+h.routes.length,0)
@@ -1132,6 +1497,7 @@
     if(treeKey&&!keys.has(treeKey)){tree=treeKey=null}
     if(visible('view-home')||root.DshTablet?.listVisible?.())drawSwitch(all)
     if(visible('view-devices')&&!planning)drawDevices(all)
+    connectionSections(all)
   }
   function view(id){
     if(!app)return
@@ -1141,18 +1507,59 @@
     refresh()
     if(id==='view-devices')void sync()
   }
-  function pairState(title,subtitle,retry,code){
+  function pairState(title,subtitle,retry,code,proposal){
     const status=$('pair-progress')
     status.hidden=!pairing
     status.replaceChildren()
     if(pairing){
+      const first=!app.state.token&&!app.state.servers.length&&!pairing.join
+      const portrait=document.body.classList.contains('phone-portrait')
+      const cancel=()=>{pairing=null;pairState();refresh()}
       const art=el('div','portrait-only phone-pair-art')
-      art.append(glyph('phone'),glyph('network'),glyph('pc'))
-      status.append(art)
+      art.append(glyph('mobile'),glyph('network'),glyph('monitor'))
+      const heading=el('div','portrait-only phone-pair-title',pairing.join?text('添加电脑','Add computer'):
+        app.state.token?text('配对电脑','Pair computer'):text('首次配对','First pairing'))
+      status.append(heading,art)
+      if(first&&portrait){
+        const back=button('',cancel,'phone-pair-back')
+        back.setAttribute('aria-label',text('返回','Back'))
+        back.append(glyph('next'))
+        status.prepend(back)
+        if(code)subtitle=text('核对两端的六位标识。完全一致时，\n在电脑上允许这部手机加入。','Compare the six characters on both devices. Only approve this phone if they match.')
+      }
       status.append(el('h1','',title),el('p','',subtitle))
-      if(code)status.append(el('code','hub-pair-id',code))
+      if(code){
+        const info=el('div','phone-pair-info')
+        if(portrait)code=code.replace(/^([A-Z0-9]{3})([A-Z0-9]{3})$/,'$1 $2')
+        const identity=el('div','phone-pair-code')
+        identity.append(el('span','portrait-only',text('核对标识','Verify ID')),el('code','hub-pair-id',code))
+        const phone=el('div','portrait-only phone-pair-device')
+        phone.append(el('span','',pairing.join?text('管理手机','Managing phone'):text('这部手机','This phone')),el('span','',app.name()))
+        info.append(identity)
+        if(first){
+          const computer=el('div','portrait-only phone-pair-device')
+          computer.append(el('span','',text('电脑','Computer')),el('span','',proposal?.computer||text('请在电脑上核对','Check on computer')))
+          info.append(computer)
+        }
+        info.append(phone)
+        status.append(info)
+        if(first&&(proposal?.firstManager||!proposal?.role)){
+          const note=phoneRow(text('管理设备','Manager'),{
+            icon:'shield',sub:text('首部控制手机可以添加和移除设备。','The first controller can add and remove devices.')
+          })
+          note.classList.add('portrait-only','phone-pair-role')
+          status.append(note)
+        }
+        if(pairing.join&&pairing.current){
+          const members=section(status,text('加入后','After pairing'))
+          members.parentElement.classList.add('portrait-only')
+          members.append(row('pc',pairing.current,'',null,text('已添加','Added')),
+            row('pc',text('新电脑','New computer'),'',null,text('待确认','Pending')))
+        }
+      }
       if(retry)status.append(button(text('重试','Retry'),retry,'hub-primary'))
-      status.append(button(text('返回','Back'),()=>{pairing=null;pairState();refresh()}))
+      status.append(button(first&&portrait?text('取消','Cancel'):text('返回','Back'),cancel))
+      if(first&&!retry&&(code||pairing.failed))status.append(button(text('重新扫码','Scan again'),()=>{cancel();app.add()},'portrait-only phone-pair-again'))
     }
     $('first-pair').classList.toggle('hub-pairing',!!pairing)
     app.first()
@@ -1227,9 +1634,17 @@
         return true
       }
       const join=mode==='join'
+      task.join=join
+      task.current=previous?.name
       const result=await root.DshAccountTree.enroll(code,{
         name:app.name(),valid,join,account:join?tree.account:undefined,
-        update:id=>pairState(text('请在电脑上确认','Confirm on your computer'),text('核对两端的设备标识，一致后允许连接。','Allow the connection if both devices show the same ID.'),null,id),
+        update:(id,proposal)=>{
+          if(!valid())return
+          const key=JSON.stringify([id,proposal])
+          if(task.waiting===key)return
+          task.waiting=key
+          pairState(text('请在电脑上确认','Confirm on your computer'),text('核对两端的设备标识，一致后允许连接。','Allow the connection if both devices show the same ID.'),null,id,proposal)
+        },
         approve:async(request,name)=>{
           if(!valid()||!confirm(text('将这台电脑加入我的设备？它将能管理所有设备和已购服务。','Add this computer? It will be able to manage all devices and services.')+'\n'+name))throw Error('DENIED')
           pairState(text('正在添加电脑','Adding computer'),name)
@@ -1242,6 +1657,7 @@
       retrySessions()
     }catch(error){
       if(pairing===task){
+        task.failed=true
         const message=error.message==='DENIED'?text('未获授权','Not authorized'):error.message==='EXPIRED'?text('配对码已过期','Pairing code expired'):
           error.message==='DEVICE_REVOKED'?text('这台设备已被撤销','Device revoked'):text('未能连接电脑','Could not connect')
         if(error.message==='ACCOUNT_MISMATCH'){
@@ -1271,7 +1687,8 @@
     restoreFilter=null
     if(target&&target.key===active()?.key)app.state.workspaceFilter=target.filter
   }
-  root.DshDeviceHub={hosts,hostNumbers,hostAliases,setHostAlias,primaryId,setPrimary,compactSwitch,summary,routeSummary,relaySummary,upgradePlan,upgradeSelection,resumeRoute,verified,pairMode,planning:()=>!!planning,
+  root.DshDeviceHub={hosts,hostNumbers,hostAliases,setHostAlias,primaryId,setPrimary,compactSwitch,summary,routeType,routeSummary,relaySummary,upgradePlan,upgradeSelection,resumeRoute,verified,pairMode,planning:()=>!!planning,
     select,selectInPlace:host=>select(host,null,false,true),openCachedRow,backOffline,clear,forget,mount,view,opened,capture,background,refresh,drawNames,sessions,scan,installTree,paired,workspacesReady,companions,otherComputers,
+    routeAddress,accessFor,showOverview,advancedPage,leaveAdvanced,connectionSummary,forgetScope,
     filterChanged:()=>{restoreFilter=null},pairing:()=>!!pairing}
 })(typeof window==='undefined'?globalThis:window)

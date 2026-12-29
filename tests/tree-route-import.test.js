@@ -28,6 +28,19 @@ function fixture() {
     sync: (snapshot = tree) => mergeRoutes(state, snapshot, next), next }
 }
 
+test('local computer removal survives new addresses from the signed tree until explicit re-pairing', () => {
+  const { state, sync, host } = fixture()
+  state.removedLocalHosts = [peer]
+  sync()
+  host.seq++
+  host.urls = [lan, 'http://192.168.1.113:8787']
+  sync()
+  assert.deepEqual(state.servers, [])
+  state.removedLocalHosts = []
+  assert.equal(sync(), true)
+  assert.deepEqual(state.servers.map(s => s.url), host.urls)
+})
+
 test('signed import reuses a scanned grant even when its existing group already has 25 routes', () => {
   const { state, host, sync, add } = fixture()
   const original = add(lan)

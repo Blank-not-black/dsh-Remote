@@ -418,7 +418,9 @@
   function changeList(turn, layout) {
     const files = turn.summary?.model?.files || []
     if (turn.summary?.status !== 'ready' || !files.length) return summaryNotice(turn, turn.summary)
-    return files.map(file => {
+    const { total, added, deleted } = turn.summary.model
+    const counts = layout === 'mobile' ? `<div class="review-totals"><span>${total} ${text('个文件', total === 1 ? 'file' : 'files')}</span><span class="review-counts"><span>+${added}</span><span>−${deleted}</span></span></div>` : ''
+    return counts + files.map(file => {
       const open = turn.expanded && turn.selected === file.index
       const diff = turn.diffs?.[file.index]
       const kind = fileKind(file, diff)

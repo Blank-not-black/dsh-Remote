@@ -142,7 +142,10 @@
         response=await approve(result.request,request.host.name)
         continue
       }
-      update(result.device.slice(-6).toUpperCase())
+      update(result.device.slice(-6).toUpperCase(),{
+        computer:typeof result.computer==='string'?result.computer.slice(0,64):'',
+        firstManager:result.firstManager===true,role:result.role
+      })
       await new Promise(resolve=>setTimeout(resolve,1350))
     }
     throw Error('EXPIRED')
@@ -434,6 +437,7 @@
     }
     for(const host of tree.hosts){
       const id=host?.id
+      if(state.removedLocalHosts?.includes(id))continue
       if(!current(host)||!Array.isArray(host.urls)||move&&move.id!==id)continue
       const known=index.get(id)
       const seq=hostSequence(host)
@@ -1046,6 +1050,7 @@
       }
       for(const {host,grant,member,pending,eligible} of hosts){
         const row=el(list,'div',null,'tree-host'),info=el(row,'div',null,'tree-host-info')
+        row.dataset.hostId=host.id
         el(info,'strong',host.name+(host.id===value.host?local?' · 本机':' · 当前连接':''))
         if(member&&groups.length>1)related.push({node:row,service:member.group.id})
         const on=!!member?.group.active

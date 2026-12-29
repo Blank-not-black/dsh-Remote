@@ -202,6 +202,36 @@ test('batch stops on partial failure and guarded restore undoes all earlier succ
   assert.deepEqual(JSON.parse(fs.readFileSync(manifestPath)).dependencies, h.manifest.dependencies)
 })
 
+test('plugin inventory tolerates a released profile lock and preserves uncertain ownership', async t => {
+  const h = await fixture(t), { createPluginCenter } = await centerPromise
+  const lock = path.join(h.dir, 'package.json.lock')
+  const center = createPluginCenter({}, {
+    profile: h.profile, probeProcesses: async pids => new Map(pids.map(pid => [pid, 'dead']))
+  })
+  let reads = 0, onRead
+  const read = fs.readFileSync
+  const mock = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === lock) onRead(++reads)
+    return read(file, ...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+  for (const when of [1, 2]) {
+    reads = 0
+    fs.writeFileSync(lock, '101')
+    onRead = n => { if (n === when) fs.unlinkSync(lock) }
+    assert.equal((await center.inventory()).profileLock, null)
+    assert.equal(reads, when)
+  }
+  fs.writeFileSync(lock, '101')
+  onRead = () => { throw Object.assign(new Error('lock unavailable'), { code: 'EACCES' }) }
+  assert.equal((await center.inventory()).profileLock.state, 'unknown')
+  reads = 0
+  onRead = n => { if (n === 2) fs.writeFileSync(lock, '202') }
+  assert.equal((await center.inventory()).profileLock.state, 'unknown')
+  assert.equal(read(lock, 'utf8'), '202')
+})
+
 test('accepted batch finishes in a real detached worker after the manager is recreated', async t => {
   const h = await fixture(t, 'minimumReleaseAge: 0\n'), { createPluginCenter } = await centerPromise
   fs.writeFileSync(h.profile.cli, installerCli())

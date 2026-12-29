@@ -96,10 +96,10 @@
     const url = firstString(args?.url, args?.uri)
     const method = firstString(args?.method, args?.http_method, args?.httpMethod)
     let danger = /^(?:delete|remove|unlink|rm|rmdir|fsdelete|fsremove)(?:file|directory|dir|path)?$/.test(tool)
-    let html = '', repeated = '', networkHost = ''
+    let html = '', repeated = '', networkHost = '', cwd = ''
     const line = (key, value, limit = 1024) => `<span>${esc(key)}: ${esc(bounded(value, limit))}</span>`
     if (command) {
-      const cwd = firstString(args.cwd, args.workdir, args.workDir, args.working_directory, args.workingDirectory)
+      cwd = firstString(args.cwd, args.workdir, args.workDir, args.working_directory, args.workingDirectory)
       danger ||= /^\s*(?:rm|rmdir|del|erase|unlink|remove-item)\s/i.test(command)
       repeated = command
       html = line(text('命令', 'Command'), command, 2400)
@@ -125,7 +125,7 @@
       }
     } else if (typeof args === 'string') html = esc(bounded(args, 1024))
     else if (item.callId && args == null) html = text('未获取到工具参数，请在主机核对后再允许', 'Tool arguments unavailable. Check the host before allowing.')
-    return { html, danger, repeated, networkHost, justification: firstString(args?.justification) }
+    return { html, danger, repeated, networkHost, cwd, command, justification: firstString(args?.justification) }
   }
   function approvalHtml(item, fullDetail, context = {}) {
     // Use only the URL authority. Tunnel routes, query strings and credentials stay private.
@@ -147,6 +147,35 @@
     if (!fullDetail) fullDetail = [item.reason, typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments, null, 2), item.callId && 'callId: ' + item.callId].filter(Boolean).join('\n')
     const full = [text('主机 ', 'Host ') + host, context.workspace, context.session, text('工具 ', 'Tool ') + (item.toolName || ''), fullDetail].filter(Boolean).join('\n')
     const reasonLine = reason || (!info.text && !preview.justification ? text('主机未提供申请原因', 'The host provided no reason') : '')
+    if (context.focused) {
+      const { command, cwd, danger } = preview
+      const testCommand = /^(?:npm|pnpm|yarn) (?:run )?test(?::[a-z0-9_-]+)?$/.test(command)
+      const question = danger ? text('允许删除吗？', 'Allow deletion?') :
+        testCommand ? text('允许运行测试吗？', 'Run tests?') :
+        command ? text('允许运行命令吗？', 'Run this command?') : text('允许调用工具吗？','Allow this tool call?')
+      const field = (key, value) => `<div><span>${esc(key)}</span><bdi>${esc(value)}</bdi></div>`
+      const origin = [context.computer || host, project].filter(Boolean).join(' · ')
+      const folder = cwd || context.workspace
+      const folderKey = cwd ? text('工作目录', 'Working directory') : text('会话目录', 'Session directory')
+      const tool = item.toolName || text('工具调用', 'Tool call')
+      // Only collapse the duplicate details label when every argument is already visible.
+      const inline = command && !danger && !badge && tool === 'shell' && item.arguments?.command === command
+        && Object.keys(item.arguments).every(key => key === 'command' || key === 'cwd' || key === 'workdir')
+        && !(item.arguments.cwd && item.arguments.workdir)
+      return `<div class="request-heading${danger ? ' is-danger' : ''}">
+          <strong>${esc(question)}</strong><bdi>${esc(context.session || tool)}</bdi>
+          ${badge ? `<b class="request-warning">${esc(badge)}</b>` : ''}
+        </div>
+        <div class="request-fields">
+          ${field(text('请求来源','Source'), origin)}
+          ${folder ? field(folderKey,folder) : command ? field(text('工作目录','Working directory'), text('未提供','Unspecified')) : ''}
+          ${cwd && context.workspace && cwd !== context.workspace ? field(text('会话目录','Session directory'),context.workspace) : ''}
+        </div>
+        <h3>${command && tool === 'shell' ? text('执行命令', 'Command') : esc(tool)}</h3>
+        <div class="request-arguments" dir="ltr"${inline ? ' data-inline-command' : ''}>${command ? esc(command) : preview.html || text('主机未提供参数', 'No arguments provided')}</div>
+        ${reasonLine ? `<p class="request-reason">${esc(reasonLine)}</p>` : ''}
+        ${root.DshApprovalSummary?.html(item) || ''}`
+    }
     return `<div class="deck-review-head${preview.danger ? ' is-danger' : ''}">
       <strong>${preview.danger ? text('删除 · ', 'Delete · ') : ''}${esc(item.toolName || text('工具调用', 'Tool call'))}</strong>
       <span class="deck-review-badge">${esc(scope)}</span>

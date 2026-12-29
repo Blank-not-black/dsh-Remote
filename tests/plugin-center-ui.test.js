@@ -58,6 +58,26 @@ function batchSetup() {
   return h
 }
 
+test('手机插件摘要可展开详情，检查更新仅预检，不在确认前写入', async () => {
+  const h = batchSetup(), target = new Element('section')
+  await h.center.mount({ ...h.config('http://A'), phoneHost: () => '主机甲' }, target)
+  const page = target.children[0]
+  assert.match(page.querySelector('.pc-phone-host').textContent, /^主机甲/)
+  const row = page.querySelector('.pc-phone-row')
+  page.querySelector('.pc-inline-detail').parentElement = row.parent
+  row.fire('click')
+  await settle()
+  assert.equal(row.attributes['aria-expanded'], 'true')
+  assert.equal(page.querySelector('.pc-inline-detail').hidden, false)
+  const check = page.querySelector('.pc-phone-check')
+  assert.equal(check.disabled, false)
+  check.fire('click')
+  await settle()
+  assert.ok(h.calls.some(call => call.url.endsWith('/preflight')))
+  assert.equal(h.calls.some(call => call.url.endsWith('/operations')), false)
+  h.center.close()
+})
+
 test('one-click update scans the entire profile despite filters and confirms one exact host batch', async () => {
   const h = batchSetup(), target = new Element('section')
   h.snapshot.items.push({ name: 'local-plugin', managed: true, bundle: true, requested: 'file:../local', version: '1.0.0' })

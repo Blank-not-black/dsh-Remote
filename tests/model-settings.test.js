@@ -4,11 +4,29 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
+const vm = require('node:vm')
 
 const ROOT = path.join(__dirname, '..')
 const app = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8')
 const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8')
 const styles = fs.readFileSync(path.join(ROOT, 'public', 'styles.css'), 'utf8')
+
+test('会话切换后迟到的模型列表不会覆盖新会话提供方', async () => {
+  const state = { current: 'a', models: {} }, pending = new Map()
+  const context = { state, captureConnection: () => ({ valid: () => true }), renderModelMenu() {},
+    rpc: (_, { sessionId }) => new Promise(resolve => pending.set(sessionId, resolve)) }
+  vm.runInNewContext(app.slice(app.indexOf('async function loadSessionModels()'), app.indexOf('function renderModelMenu()')), context)
+  const first = context.loadSessionModels()
+  state.current = 'b'
+  const second = context.loadSessionModels()
+  pending.get('b')({ current: { provider: 'new' } })
+  await second
+  pending.get('a')({ current: { provider: 'stale' } })
+  await first
+  assert.equal(state.models.owner, 'b')
+  assert.equal(state.models.current.provider, 'new')
+  assert.equal(state.models.loading, false)
+})
 
 test('手机设置页提供 DSH 模型配置入口和编辑区域', () => {
   assert.match(html, /data-settings-group="model"/)

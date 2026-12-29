@@ -201,12 +201,14 @@ test('renaming a second computer updates its matching saved pairing without cros
 test('overview keeps equal conversation IDs separate, prioritizes pending and sorts by explicit opens',()=>{
   const all=[{key:'1'},{key:'2'}]
   const snapshots=new Map([
-    ['1',{rows:[{id:'a',running:true},{id:'b'},{id:'skip'}],pending:['a'],pinned:['a'],opened:[['b',2]]}],
-    ['2',{rows:[{id:'a',running:true},{id:'c'},{id:'d'}],pending:[],pinned:['c'],opened:[['d',4]]}]
+    ['1',{rows:[{id:'a',running:true,workspace:'local',updatedAt:10},{id:'b'},{id:'skip'}],pending:['a'],approvals:new Set(['a']),pinned:['a'],opened:[['b',2]]}],
+    ['2',{rows:[{id:'a',running:true,workspace:'other',updatedAt:12},{id:'c'},{id:'d'}],pending:[],pinned:['c'],opened:[['d',4]]}]
   ])
   const result=summary(all,snapshots)
   assert.deepEqual(result.pending.map(s=>s.host.key),['1'])
   assert.deepEqual(result.running.map(s=>s.host.key),['2'])
+  assert.deepEqual([result.pending[0].workspace,result.pending[0].updatedAt,result.pending[0].approval],['local',10,true])
+  assert.deepEqual([result.running[0].workspace,result.running[0].updatedAt,result.running[0].approval],['other',12,false])
   assert.deepEqual(result.pinned.map(s=>s.id),['c'])
   assert.deepEqual(result.recent.map(s=>s.id),['d','b'])
 })
@@ -289,4 +291,99 @@ test('主设备按已保存编号初始化，改名、换地址与切换连接�
   state.servers.pop()
   assert.deepEqual(preferred(),['a'])
   assert.equal(hub.primaryId({},'a'),'')
+})
+
+test('手机连接摘要只展示安全的地址和当前主机的有效授权',()=>{
+  const {routeAddress,accessFor}=global.DshDeviceHub
+  assert.deepEqual(routeAddress('https://name:secret@[::1]/?q=pin#grant'),{address:'[::1]',port:'443',detail:'[::1] · 443'})
+  assert.equal(routeAddress('file:///private'),null)
+  const data={hosts:[{id:'a'},{id:'b'}],device:'one',devices:[
+    {id:'one',role:'manager'},{id:'two',role:'personal'},{id:'three',role:'limited',scope:'a'},
+    {id:'four',role:'limited',scope:'b'},{id:'five',role:'personal',roleSuspended:true}
+  ]}
+  assert.equal(accessFor(data,'unknown'),null)
+  assert.deepEqual(accessFor(data,'a').devices.map(d=>d.id),['one','two','three'])
+  data.device='four'
+  assert.equal(accessFor(data,'a'),null)
+  assert.equal(accessFor(data,'b').devices,null)
+  data.device='five'
+  assert.equal(accessFor(data,'a'),null)
+})
+
+function phoneBook(){
+  const source=fs.readFileSync('public/app.js','utf8')
+  const a='a'.repeat(32),b='b'.repeat(32)
+  const route=(id,host,group,token,origin)=>({
+    id,group,token,url:'https://'+id,pairing:{id:host,excluded:[],source:origin?'relay':'qr'},
+    ...(origin?{cacheRelayOrigin:origin,cacheRelayPin:'7'.repeat(64)}:{})
+  })
+  const state={server:'https://lan',token:'alpha',activeGroup:'默认',groups:['默认','extra'],
+    groupActive:{'默认':'lan',extra:'peer'},autoSelect:{},hostAliases:{[a]:'家里',[b]:'公司'},primaryHostId:a,
+    servers:[route('lan',a,'默认','alpha'),route('cloud',a,'extra','alpha','https://cloud'),
+      route('shared',a,'extra','old','https://shared'),route('peer',b,'extra','beta','https://shared')]}
+  const saved=new Map([['token',state.token]]),cleared=[],forgotten=[]
+  const noop=()=>{}
+  const api={state,saved,a,b,cleared,forgotten,confirm:()=>true,pairedGuard:null,
+    DshDeviceHub:{...global.DshDeviceHub,refresh:noop,forgetScope:key=>forgotten.push(key)},
+    LS:{get:(k,f)=>saved.get(k)??f,del:k=>saved.delete(k),set:(k,v)=>saved.set(k,v)},
+    window:{NativeE2ee:{remove:origin=>cleared.push(origin)}},
+    activeServers:()=>state.servers.filter(s=>s.group===state.activeGroup),ensureGroup:noop,
+    personalHostScope:scope,personalComputers:()=>hosts(state,scope),
+    serverToken:s=>s.token,normalizedServerToken:t=>t,selectFastestServer:noop,selectPersonalHost:noop,
+    t:key=>key,I18N:{lang:'en'},toast:noop,updateConn:noop,resetFsForServer:noop,syncBgConfig:noop,renderServers:noop}
+  const part=(start,end)=>source.slice(source.indexOf('function '+start+'('),source.indexOf(end,source.indexOf('function '+start+'(')))
+  require('node:vm').runInNewContext(part('currentServerEntry','function setCurrentAccessToken')+
+    part('loadServers','function serverCandidates')+part('changePhoneConnection','async function clearWorkflowData'),api)
+  return api
+}
+
+test('临时断开二次确认，持久保留地址、凭据和选择，重启时保持断开',()=>{
+  const api=phoneBook(),{state,saved}=api
+  api.confirm=()=>false
+  assert.equal(api.changePhoneConnection(),false)
+  assert.equal(state.token,'alpha')
+  api.confirm=()=>true
+  assert.ok(api.changePhoneConnection())
+  assert.equal(saved.has('token'),false)
+  api.loadServers()
+  assert.equal(state.token,'')
+  assert.equal(state.pausedRouteId,'lan')
+  assert.deepEqual(Array.from(state.servers,s=>s.token),['alpha','alpha','old','beta'])
+  assert.equal(state.groupActive['默认'],'lan')
+  assert.deepEqual(api.cleared,[])
+})
+
+test('本机移除检查旧详情并在保存失败时回滚，成功仅移除指定电脑的路线和独占加密配对',()=>{
+  const api=phoneBook(),{state,a,b}=api
+  const host=api.personalComputers()[0],before=structuredClone(state)
+  assert.equal(api.changePhoneConnection({...host,routes:host.routes.slice(1)}),false)
+  api.confirm=()=>false
+  assert.equal(api.changePhoneConnection(host),false)
+  api.confirm=()=>true
+  const save=api.LS.set
+  api.LS.set=()=>false
+  assert.equal(api.changePhoneConnection(host),false)
+  assert.deepEqual(JSON.parse(JSON.stringify(state)),before)
+  assert.deepEqual(api.cleared,[])
+  assert.deepEqual(api.forgotten,[])
+  api.LS.set=save
+  assert.ok(api.changePhoneConnection(host))
+  api.loadServers()
+  assert.equal(state.token,'')
+  assert.deepEqual(Array.from(state.servers,s=>s.id),['peer'])
+  assert.equal(state.primaryHostId,b)
+  assert.equal(state.hostAliases[b],'公司')
+  assert.deepEqual(Array.from(state.removedLocalHosts),[a])
+  assert.equal(state.groupActive.extra,'peer')
+  assert.deepEqual(api.cleared,['https://cloud'])
+  assert.deepEqual(new Set(api.forgotten),new Set([scope(a,'alpha'),scope(a,'old')]))
+})
+
+test('移除非当前主机不打断现有连接或共用的中转',()=>{
+  const api=phoneBook()
+  assert.ok(api.changePhoneConnection(api.personalComputers()[1]))
+  api.loadServers()
+  assert.equal(api.state.token,'alpha')
+  assert.equal(api.state.server,'https://lan')
+  assert.deepEqual(api.cleared,[])
 })

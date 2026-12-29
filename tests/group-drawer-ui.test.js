@@ -144,6 +144,7 @@ test('快捷侧栏按活动时间显示最近五条会话并跳过归档、空�
     state, $: id => nodes[id], groupDrawerOpen: () => true, document: {},
     isVisibleSession: session => !session.blank && session.origin !== 'subagent',
     sessionSortTime: session => session.time,
+    phoneDate: value => String(value),
     sessionLabelOf: session => session.sessionId,
     sessionWorkspaceName: () => 'workspace',
     esc: value => value,

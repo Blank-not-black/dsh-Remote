@@ -306,7 +306,9 @@
     for (const panel of row.querySelectorAll('[data-review-panel]')) panel.hidden = panel.dataset.reviewPanel !== key
     if ((key === 'summary' || key === 'changes') && globalThis.DshWorkflow?.detail) {
       const panel = row.querySelector('[data-review-panel="' + key + '"]')
-      const dialog = globalThis.DshWorkflow.detail(button.querySelector('span').textContent, panel, () => {
+      const files = key === 'changes' && document.body.classList.contains('phone-portrait')
+      const heading = files ? text('文件改动', 'File changes') : button.querySelector('span').textContent
+      const dialog = globalThis.DshWorkflow.detail(heading, panel, () => {
         panel.hidden = true
         button.setAttribute('aria-expanded', 'false')
         openReviews.delete(end.event)
@@ -314,11 +316,19 @@
       if (dialog) {
         // Don't also expand the inline panel if the conversation is redrawn.
         openReviews.delete(end.event)
-        const title = document.createElement('h3')
-        title.textContent = document.getElementById('session-title')?.textContent
-        panel.before(title)
+        if (files) {
+          dialog.classList.add('phone-change-detail')
+          const source = document.createElement('p')
+          source.className = 'review-project'
+          source.textContent = Array.from(document.querySelectorAll('#session-sub bdi'), node => node.textContent).join(' · ')
+          panel.after(source)
+        } else {
+          const title = document.createElement('h3')
+          title.textContent = document.getElementById('session-title')?.textContent
+          panel.before(title)
+        }
         const changes = panel.querySelectorAll('.review-change > button')
-        if (changes.length === 1 && changes[0].getAttribute('aria-expanded') === 'false') changes[0].click()
+        if ((files || changes.length === 1) && changes.length && !panel.querySelector('.review-change > button[aria-expanded=true]')) changes[0].click()
         const excerpt = panel.querySelector('.review-excerpt')
         if (excerpt && navigator.clipboard?.writeText) {
           const copy = document.createElement('button')

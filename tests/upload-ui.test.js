@@ -259,3 +259,62 @@ test('选文件期间切换主机、面板或工作区，旧选择不得开始�
     assert.equal(h.calls.length, 0)
   }
 })
+
+function phoneBatch(names, options = {}) {
+  const h = fixture(options)
+  const c = h.context
+  const nodes = new Map()
+  let serial = 0
+  c.$ = id => {
+    if (!nodes.has(id)) nodes.set(id, { style:{}, classList:{remove(){}}, closest:()=>null, click(){} })
+    return nodes.get(id)
+  }
+  Object.assign(c, { I18N:{lang:'zh'}, activeGatewayHealth:()=>null, uuid:()=>String(++serial),
+    document:{body:{classList:{contains:k=>k==='phone-portrait'}}} })
+  c.state.fs.upload = null
+  c.chooseFsUpload({path:'/files',valid:()=>true})
+  const picker = c.$('fs-file-input')
+  assert.equal(picker.multiple,true)
+  picker.files = names.map(name=>Object.assign(new Blob([name]),{name}))
+  picker.onchange()
+  return { ...h, batch:c.state.fs.transfers }
+}
+
+test('竖屏上传按选择顺序逐个校验，文件页切换目录后仍使用原目录，只保留轻量回执', async () => {
+  const {context:c,batch,calls} = phoneBatch(['a','b','c'])
+  c.state.fs.path='/other'
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(c.state.fs.upload,null)
+  assert.deepEqual(calls.map(r=>r.path),['/files','/files','/files'])
+  assert.deepEqual(calls.map(r=>r.name),['a','b','c'])
+  assert.equal(new Set(calls.map(r=>r.session)).size,3)
+  assert.deepEqual(Array.from(batch.receipts,r=>r.name),['a','b','c'])
+  assert.ok(batch.receipts.every(r=>!r.file))
+  assert.equal(batch.waiting.length,0)
+})
+
+test('取消当前文件后才推进等待项，迟到的写入结果不会重复推进',async()=>{
+  let release
+  const {context:c,batch,calls} = phoneBatch(['first','last'],{upload:({name,sha256})=>name==='first'?
+    new Promise(resolve=>{release=()=>resolve({status:201,json:{sha256}})}):null})
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(calls.length,1)
+  await c.cancelFsUpload()
+  release()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(calls.map(r=>r.name),['first','last'])
+  assert.deepEqual(Array.from(batch.receipts,r=>r.name),['last'])
+})
+
+test('主机改变后队列不再发送下一项，旧结果不能覆盖新的任务',async()=>{
+  let release
+  const h = phoneBatch(['first','private'],{probe:()=>new Promise(resolve=>{release=resolve})})
+  await new Promise(resolve=>setImmediate(resolve))
+  h.invalidate()
+  const replacement = h.context.state.fs.transfers = {}
+  release({ok:true,partialSize:0})
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(h.calls.length,0)
+  assert.equal(h.context.state.fs.transfers,replacement)
+  assert.equal(h.batch.receipts.length,0)
+})

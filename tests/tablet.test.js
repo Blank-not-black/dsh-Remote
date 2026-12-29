@@ -150,6 +150,27 @@ test('竖屏审批与操作回执只滚动正文，标题与系统栏留白不�
   assert.match(css, /#workflow-sheet:has\(\.phone-operations\) \.workflow-sheet-body \{[^}]*overflow:auto/)
 })
 
+test('竖屏会话标题和工作区共用按键，副标题的空间随字号一起变化', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../public/tablet.css'), 'utf8')
+  const title = css.split('body.phone-portrait #view-session #session-head #session-title {')[1]?.split('}')[0] || ''
+  const subtitle = css.split('body.phone-portrait.in-session #view-session #session-sub {')[1]?.split('}')[0] || ''
+  assert.match(title, /padding:[^;]*var\(--phone-subtitle-height\)/)
+  assert.match(title, /line-height:1\.\d+;/)
+  assert.match(subtitle, /height:var\(--phone-subtitle-height\)/)
+  assert.match(subtitle, /pointer-events:none/)
+})
+
+test('手机会话的归档操作可通过键盘显示，按工作区重排时不裁切拖动中的组', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../public/tablet.css'), 'utf8')
+  assert.match(css, /#session-list:not\(\.workspace-sorted\):has\(\.session-swipe\)\s*\{\s*overflow:clip/)
+  const archive = css.split('.session-swipe:has(.sc-archive-btn:focus-visible) .session-card {')[1]?.split('}')[0] || ''
+  const gestures = fs.readFileSync(path.join(__dirname, '../public/styles.css'), 'utf8')
+  const reveal = gestures.split('.session-swipe.revealed .session-card {')[1]?.split('}')[0] || ''
+  const offset = rule => rule.match(/translateX\((-?\d+px)\)/)?.[1]
+  assert.ok(offset(reveal))
+  assert.equal(offset(archive), offset(reveal), '焦点和横滑应露出相同宽度')
+})
+
 test('短横屏的任务双列布局只用于手机，平板会话保留自己的正文和输入区', () => {
   const css = fs.readFileSync(path.join(__dirname, '../public/session-deck.css'), 'utf8')
   const compact = css.slice(css.indexOf('@media(min-width:640px) and (max-height:560px)'))

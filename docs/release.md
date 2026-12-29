@@ -97,10 +97,11 @@ APK 常用路径：`android/app/build/outputs/apk/debug/app-debug.apk`、`apk/ds
 | rc.21 | 8155 | 主设备优先检查更新与公告，复用在线主机的会话列表和实时通道 |
 | rc.22 | 8156 | 皮肤预览与深浅筛选、竖屏设置页标题栏、归档和消息链接对比度 |
 | rc.23 | 8157 | 插件完整展示候选地址、默认推荐与自选，重复地址识别和多线路等待优化 |
+| rc.24 | 8158 | 手机竖屏第四版界面、多文件上传队列、侧栏工作区、首次配对与主机连接管理 |
 
 从 0.10.1-rc.2 可以正常检测 rc.3。旧的 0.10.1-rc.N-dev.M 客户端按预发布标识比较，会把内测版排在同一基础版本的普通 RC 之后。内测用户需手动覆盖安装 rc.3 并同步更新电脑插件，无需卸载或清除数据。
 
-若从 rc.23（8157）直接切到 0.10.1，且期间未交付其他版本，脚本计算结果为 8158。用下面的只读命令按**实际基线**重算，不要预占或回退编号。
+若从 rc.24（8158）直接切到 0.10.1，且期间未交付其他版本，脚本计算结果为 8159。用下面的只读命令按**实际基线**重算，不要预占或回退编号。
 
 ```sh
 node --input-type=module -e "import {releaseAndroidVersion} from './scripts/android-version.mjs'; import {readFileSync} from 'node:fs'; console.log(releaseAndroidVersion(JSON.parse(readFileSync('package.json')), '0.10.1'))"

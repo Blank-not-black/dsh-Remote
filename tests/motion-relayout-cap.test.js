@@ -8,7 +8,7 @@ const vm = require('node:vm')
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'public', 'motion.js'), 'utf8')
 
-function environment({ portrait = false, tablet = false } = {}) {
+function environment({ portrait = false, tablet = false, animationName = 'none' } = {}) {
   const calls = { fromTo: 0, to: 0, set: 0, killTweens: 0 }
   const gsap = {
     killTweensOf() { calls.killTweens++ },
@@ -21,6 +21,7 @@ function environment({ portrait = false, tablet = false } = {}) {
   let onReduce
   const window = {
     gsap,
+    getComputedStyle: () => ({ animationName }),
     performance: { now: () => 1000 },
     matchMedia: query => ({
       matches: portrait && query.includes('orientation'),
@@ -45,6 +46,15 @@ function environment({ portrait = false, tablet = false } = {}) {
   vm.runInContext(source, context)
   return { calls, motion: window.DshMotion, reduce: () => onReduce({ matches: true }) }
 }
+
+test('竖屏 CSS 入场弹层不会叠加第二段 GSAP 位移', () => {
+  const { motion, calls } = environment({ portrait: true, animationName: 'phone-sheet-up' })
+  const card = { classList: { contains: () => false } }
+  motion.overlay({ querySelector: () => card })
+  assert.equal(calls.killTweens, 0)
+  assert.equal(calls.set, 0)
+  assert.equal(calls.fromTo, 0)
+})
 
 test('平板换页沿导航栏方向移动，返回常驻列表和减少动效时保持静止', () => {
   const { motion, reduce } = environment({ tablet: true })

@@ -2691,6 +2691,12 @@ class AccountTree {
     }
     // A pending scanner must not receive the local inventory.
     const {roster,...value}=this.pairStatus(p.id)
+    // Only the verified ticket holder may compare the scanned computer's
+    // display name. Do not expose other hosts, controllers or credentials.
+    if(p.status==='waiting'){
+      value.computer=this.tree?.hosts.find(h=>h.id===value.host)?.name||label(this.describe().name)
+      value.firstManager=roster.firstController&&value.role==='manager'&&!value.known
+    }
     if(p.status==='joining')value.request=p.request
     if(p.status==='approved'||p.status==='received'){
       check(this.active(id),'DEVICE_REVOKED')

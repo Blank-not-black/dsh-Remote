@@ -164,6 +164,7 @@ for (const key of ['server', 'token']) {
         queueHostSync()
       }
       value = next; connectionGeneration++
+      if (key === 'token' && next) state.pausedRouteId = ''
       const source = typeof document !== 'undefined' && document.getElementById('update-source')
       if (source) source.hidden = true
       if (state.updateInfo) {
@@ -248,6 +249,8 @@ for (const key of ['server', 'token']) {
       }
       if (typeof document !== 'undefined') {
         document.getElementById('modal-workspace')?.classList.add('hidden')
+        if (document.getElementById('modal-workspace')?.dataset?.returnTo) closeWorkspaceModal()
+        document.querySelector?.('dialog.phone-picker[open]')?.close()
         for (const id of ['modal-question', 'modal-new-session', 'modal-rename', 'modal-archive', 'modal-goal']) document.getElementById(id)?.classList.add('hidden')
         if (typeof renderPending === 'function') renderPending()
         if (typeof renderModelSettings === 'function') renderModelSettings()
@@ -1107,6 +1110,8 @@ function loadServers() {
       ...(s.pairing && /^[a-f0-9]{32}$/.test(s.pairing.id) && Array.isArray(s.pairing.excluded) ? { pairing: s.pairing } : {}),
       ...(typeof s.cacheRelayOrigin === 'string' && /^[a-f0-9]{64}$/.test(s.cacheRelayPin || '') ? { cacheRelayOrigin: s.cacheRelayOrigin, cacheRelayPin: s.cacheRelayPin } : {}) }))
   state.excludedTreeRoutes = Array.isArray(data.excludedTreeRoutes) ? data.excludedTreeRoutes.filter(x=>typeof x==='string') : []
+  state.removedLocalHosts = Array.isArray(data.removedLocalHosts) ? data.removedLocalHosts.filter(x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x)) : []
+  state.pausedRouteId = data.disconnected && state.servers.some(s=>s.id===data.pausedRouteId) ? data.pausedRouteId : ''
   state.treeRouteState = Array.isArray(data.treeRouteState) ? data.treeRouteState : []
   state.hostNumbers = globalThis.DshDeviceHub?.hostNumbers?.(state.servers, data.hostNumbers)
   state.hostAliases = globalThis.DshDeviceHub?.hostAliases?.(state.servers, data.hostAliases)
@@ -1142,7 +1147,9 @@ function saveServers() {
     servers: state.servers,
     hostNumbers: state.hostNumbers,
     hostAliases: state.hostAliases, primaryHostId: state.primaryHostId,
-    disconnected: !state.server && !state.token && !!state.servers.length,
+    disconnected: !!state.pausedRouteId || !state.server && !state.token && !!state.servers.length,
+    pausedRouteId: state.pausedRouteId || undefined,
+    removedLocalHosts: state.removedLocalHosts,
     excludedTreeRoutes: state.excludedTreeRoutes,
     treeRouteState: state.treeRouteState,
     groups: state.groups,
@@ -1637,6 +1644,10 @@ function renderGroupDrawer() {
   const hosts = personalComputers()
   const name = hosts.find(h => h.active)?.name || t(state.token ? 'groups.drawerLegacy' : 'groups.drawerNoComputer')
   if (brandGroup) brandGroup.textContent = name
+  if ($('drawer-computer')) $('drawer-computer').textContent = name
+  if ($('more-computer')) $('more-computer').textContent = hosts.length ? name : ''
+  const route = $('conn-badge')?.querySelector('.phone-route')
+  if (route) route.textContent = name + ' · ' + route.dataset.transport
   if ($('new-session-host')) $('new-session-host').textContent = name
   if (trigger) trigger.setAttribute('aria-label', t('groups.drawerOpenFor', { group: name }))
   if (!list || $('group-drawer-groups-panel').hidden || !groupDrawerOpen()) return
@@ -1671,6 +1682,7 @@ function openAdvancedConnections(host, route) {
   inspectGroup(entry?.group || state.activeGroup, route ? entry : undefined)
   showView('view-settings')
   showSettingsPage('servers')
+  globalThis.DshDeviceHub?.advancedPage?.('servers')
   const addresses = $('workflow-settings-servers-local')
   if (addresses) addresses.open = true
   requestAnimationFrame(revealAddressGroup)
@@ -1683,13 +1695,20 @@ function renderGroupDrawerSessions() {
   const sessions = state.sessions.filter(session => isVisibleSession(session) && !archived.has(session.sessionId))
     .sort((a, b) => sessionSortTime(b) - sessionSortTime(a)).slice(0, 5)
   $('group-drawer-recent-empty').hidden = sessions.length > 0
+  const folder = $('drawer-workspace-files')
+  if (folder) {
+    const { path } = groupDrawerFilesLocation()
+    folder.querySelector('span').textContent = path?.split(/[\\/]/).filter(Boolean).pop() || t('fs.workspace')
+    folder.title = path || ''
+  }
   const rows = sessions.map(session => {
     const id = session.sessionId
     const title = esc(sessionLabelOf(session))
     const current = id === state.current && !$('view-session').classList.contains('hidden')
     return `<button type="button" class="group-drawer-session${current ? ' current' : ''}" data-drawer-session="${esc(id)}"${current ? ' aria-current="true"' : ''}>
       <span class="group-drawer-session-title" title="${title}">${title}</span>
-      <span class="group-drawer-session-meta">${esc(sessionWorkspaceName(session))}</span>
+      <time class="portrait-only">${esc(phoneDate(sessionSortTime(session)))}</time>
+      <span class="group-drawer-session-meta">${esc(sessionWorkspaceName(session))}${session.running ? `<span class="portrait-only">${esc(t('sessions.running'))}</span>` : ''}</span>
     </button>`
   }).join('')
   if (list.innerHTML === rows) return
@@ -1755,6 +1774,7 @@ async function renderGroupDrawerNewSession() {
   const current = () => isGroupDrawerPanel('new') && connection.valid() && groupDrawerPreviewRead === preview
   const form = $('group-drawer-new-form')
   const status = $('group-drawer-new-status')
+  $('drawer-new-workspace').hidden = true
   form.hidden = true
   status.hidden = false
   $('group-drawer-new-connect').hidden = !!connection.token
@@ -1765,6 +1785,7 @@ async function renderGroupDrawerNewSession() {
     if (!await prepareNewSessionForm('', current)) return
     status.hidden = true
     form.hidden = false
+    $('drawer-new-workspace').hidden = false
   } catch {
     if (current()) status.textContent = t('groups.drawerPreviewFailed')
   }
@@ -1899,7 +1920,7 @@ function renderGroupDrawerSettings() {
 }
 
 function renderGroupDrawerVersion() {
-  const version = activeGatewayHealth()?.version
+  const version = getConnectionMonitor().current().health?.version || activeGatewayHealth()?.version
   $('group-drawer-gateway-version').textContent = version ? 'v' + version : '—'
 }
 
@@ -1936,7 +1957,7 @@ function setGroupDrawerPanel(name, moveFocus = true) {
     return
   }
   const title = $('group-drawer-panel-title')
-  title.textContent = t(active.dataset.i18nAria)
+  title.textContent = t(name === 'new' ? 'newSession.title' : active.dataset.i18nAria)
   drawer.querySelector('.group-drawer-body').scrollTop = 0
   if (name === 'recent') renderGroupDrawerSessions()
   if (name === 'groups') renderGroupDrawer()
@@ -2006,6 +2027,11 @@ function closeGroupDrawer({ restoreFocus = true } = {}) {
 
 function keepGroupDrawerFocus(event) {
   if (!groupDrawerOpen() || customSelectCurrent) return
+  if (document.querySelector('dialog[open]')) return
+  if ($('modal-workspace').dataset.returnTo && !$('modal-workspace').classList.contains('hidden')) {
+    if (event.key === 'Escape') { event.preventDefault(); closeWorkspaceModal() }
+    return
+  }
   if (event.key === 'Escape') {
     event.preventDefault()
     backGroupDrawer()
@@ -2525,6 +2551,7 @@ function getConnectionMonitor() {
       const key = String(connection.server || location.origin).replace(/\/+$/, '')
       if (!connection.valid()) return
       state.gatewayHealth[key] = health
+      if (typeof isGroupDrawerPanel === 'function' && isGroupDrawerPanel('version')) renderGroupDrawerVersion()
       if (health?.capabilities?.pairingAddresses) schedulePairedRefresh()
       void maybeWarnVersionMismatch()
     },
@@ -2626,7 +2653,7 @@ function refreshOtherSessions(link) {
       link.listFailed=false
       hostLinks.listed(link,value.value.items,epoch)
       const rows = value.value.items.filter(s=>s?.sessionId && !s.parentSessionId && !s.blank && s.origin !== 'subagent')
-        .map(s=>({id:s.sessionId,title:sessionLabelOf(s),running:!!s.running}))
+        .map(s=>hostOverviewRow(s))
       DshDeviceHub.background(link.key,{rows})
     } catch { if (current()) link.listFailed=true }
     finally {
@@ -3635,6 +3662,8 @@ function setGoalCollapsed(sessionId, goal, collapsed) {
 
 function updatePendingBadge() {
   const pending = state.approvals.length + state.questions.length
+  const value = $('more-pending')
+  if (value) value.textContent = pending ? pending + (I18N.lang === 'en' ? ' pending' : ' 项待处理') : ''
   for (const id of ['nav-pending', 'group-drawer-pending', 'quick-pending']) {
     const badge = $(id)
     if (!badge) continue
@@ -3787,9 +3816,13 @@ function renderWorkspaceNavigation() {
   if (sessionSelect) {
     sessionSelect.innerHTML = workspaceOptionsHtml({ all: true, ungrouped: true, selected: state.workspaceFilter })
     enhanceCustomSelect(sessionSelect)
+    const picker = $('phone-workspace-picker')
+    if (picker) picker.textContent = sessionSelect.selectedOptions?.[0]?.textContent || t('workspace.all')
   }
   const selectedWorkspace = workspaceById(state.workspaceFilter)
   const pathBox = $('session-workspace-path')
+  const scope = $('workspace-scope')
+  if (scope) scope.textContent = selectedWorkspace ? workspaceName(selectedWorkspace) : sessionSelect?.selectedOptions?.[0]?.textContent || t('workspace.all')
   if (pathBox) pathBox.textContent = selectedWorkspace?.path || ''
   const filesButton = $('session-workspace-files')
   if (filesButton) filesButton.disabled = !selectedWorkspace
@@ -4025,9 +4058,12 @@ function renderSessions() {
       const title = sessionLabelOf(s)
       const isPinned = pinnedSet.has(s.sessionId)
       const goal = goalOf(s)
-      const pending = (state.approvals.some(a => a.sessionId === s.sessionId) || state.questions.some(q => q.sessionId === s.sessionId)) ? 'pending' : ''
+      const approval = state.approvals.some(a => a.sessionId === s.sessionId)
+      const question = state.questions.some(q => q.sessionId === s.sessionId)
+      const pending = approval || question ? 'pending' : ''
       const queueN = (state.queues[s.sessionId] || []).filter(i => i.placement === 'queued').length
-      const activity = [pending && t('sessions.statPending'), s.running && t('sessions.running')].filter(Boolean).join(' · ')
+      const activity = [pending && (approval && !question
+        ? (I18N.lang === 'en' ? 'Approval' : '待审批') : t('sessions.statPending')), s.running && t('sessions.running')].filter(Boolean).join(' · ')
       const badge = goal ? `<span class="sc-badge ${goal.phase === 'active' ? 'goal-active' : ''}">${esc(t('sessions.goalBadge', { phase: goal.phase || '?' }))}</span>` : ''
       const queueBadge = queueN ? `<span class="sc-badge">${esc(t('sessions.queueBadge', { n: queueN }))}</span>` : ''
       const archiveButton = archivedSet.has(s.sessionId)
@@ -4041,10 +4077,10 @@ function renderSessions() {
             ${activity ? `<span class="sc-activity ${pending || 'running'}">${esc(activity)}</span>` : ''}
             <span class="sc-workspace" title="${esc(workspace)}">${esc(workspaceTitle)}</span>
           </span>
-          <span class="sc-time">${fmtTime(sessionSortTime(s))}</span>
+          <span class="sc-time">${document.body.classList.contains('phone-portrait') ? phoneDate(sessionSortTime(s)) : fmtTime(sessionSortTime(s))}</span>
         </div>
         ${badge || queueBadge ? `<div class="sc-status">${badge}${queueBadge}</div>` : ''}
-        <span class="sc-arrow" aria-hidden="true">›</span>
+        <span class="sc-arrow" aria-hidden="true"><span class="wide-only">›</span><svg class="portrait-only" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"><path d="M9 5l7 7-7 7"/></svg></span>
         </div>
         ${archiveButton}
       </div>`
@@ -4303,6 +4339,11 @@ function bindNativeBack() {
       if (typeof window !== 'undefined' && window.DshSlashSuggestions?.close()) return
       if ($('composer-wrap')?.classList.contains('fs')) { setComposerFullscreen(false); return }
       if (customSelectCurrent) { closeCustomSelect(); return }
+      const liveSheet = document.querySelector?.('dialog.phone-live-sheet[open]')
+      if (liveSheet) { liveSheet.close(); return }
+      const picker = document.querySelector?.('dialog.phone-picker[open]')
+      if (picker) { picker.close(); return }
+      if ($('modal-workspace')?.dataset?.returnTo && !$('modal-workspace').classList.contains('hidden')) { closeWorkspaceModal(); return }
       if (groupDrawerOpen()) { backGroupDrawer(); return }
       if (typeof window !== 'undefined' && window.DshImagePreview?.closeSaveMenu?.()) return
       if ($('cua-card')?.open) { $('cua-card').close(); return }
@@ -4333,6 +4374,8 @@ function bindNativeBack() {
       if (document.body.classList.contains('in-session')) { void closeSession(); return } // 会话页 → 回主页
       if (!$('view-files').classList.contains('hidden')) {           // 文件页 → 上级目录 → 主页
         if (state.fs.path && state.fs.initial && state.fs.path !== state.fs.initial) { fsUp(); return }
+        if (sessionFilesOrigin?.connection.valid() && sessionFilesOrigin.sessionId === state.current &&
+            sessionFilesOrigin.history === state.history) { showView('view-session'); return }
         showView('view-home'); return
       }
       if ($('view-home').classList.contains('hidden')) { showView('view-home'); return }
@@ -4389,6 +4432,11 @@ function updateContextRing() {
   ring.setAttribute('aria-label', detail)
 }
 
+function sessionOrigin(session) {
+  const host = personalComputers().find(item => item.active)?.name || t(state.token ? 'groups.drawerLegacy' : 'groups.drawerNoComputer')
+  return [host, sessionWorkspaceName(session)].filter(Boolean).join(' · ')
+}
+
 function renderSessionSub() {
   const s = state.byId.get(state.current)
   const sub = $('session-sub')
@@ -4421,7 +4469,7 @@ function updateSessionStatus() {
     ? (compact.command === 'compact'
         ? t('session.compacting', { elapsed: compactElapsed(compact.startedAt) })
         : t('session.commandRunning', { command: compact.command, elapsed: compactElapsed(compact.startedAt) }))
-    : t('composer.running')
+    : t(document.body.classList.contains('phone-portrait') ? 'sessions.running' : 'composer.running')
   head.classList.remove('running', 'interrupted')
   const queued = (state.queues[state.current] || []).some(i => i.placement !== 'context')
   if (s?.running || queued || compact) head.classList.add('running')
@@ -4996,7 +5044,8 @@ function eventHtml(entry, ctx = {}) {
     // Inline tool blocks duplicate the separated tool events; when those events exist the
     // calls live in the activity group, so an assistant message with nothing else disappears.
     if (!body) return ''
-    inner = `<div class="msg ${esc(role)}" data-seq="${seq}"><div class="role">${esc(role === 'user' ? t('role.me') : t('role.dsh'))}</div>${body}</div>`
+    const terminal = role === 'assistant' ? '<svg class="portrait-only assistant-terminal" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l6 6-6 6m8 0h8"/></svg>' : ''
+    inner = `<div class="msg ${esc(role)}" data-seq="${seq}"><div class="role">${terminal}${esc(role === 'user' ? t('role.me') : t('role.dsh'))}</div>${body}</div>`
   } else if (type === 'tool/call') {
     const name = data.name || data.toolName || t('tool.default')
     const step = (data.turn != null ? ` · turn ${data.turn}` : '') + (data.step != null ? `.${data.step}` : '')
@@ -5131,6 +5180,7 @@ async function renderSessionCards() {
           <button type="button" class="goal-collapse-btn" data-goal-collapse="1" aria-expanded="true" aria-controls="goal-panel-mobile" title="${esc(t('goal.collapse'))}"><span aria-hidden="true">›</span>${t('goal.collapseShort')}</button>
         </div>
         <div class="goal-obj">${esc(goal.objective || '')}</div>
+        <button type="button" class="portrait-only phone-goal-open" data-goal="view">${bcText('任务目标', 'Task goal')} ›</button>
         <div class="goal-actions">
           ${goal.phase === 'active' ? '<button class="mini-btn" data-goal="pause">' + t('goal.pause') + '</button>' : '<button class="mini-btn" data-goal="resume">' + t('goal.resume') + '</button>'}
           <button class="mini-btn" data-goal="complete">${t('goal.complete')}</button>
@@ -5187,7 +5237,8 @@ async function goalAction(kind) {
   const goal = goalOf(s)
   if (!goal) return toast(t('goal.none'))
   const ref = { id: goal.id, revision: goal.revision }
-  if (kind === 'edit') return openGoalModal(goal)
+  if (kind === 'view') return openGoalModal(goal)
+  if (kind === 'edit') return openGoalModal(goal, true)
   const map = { pause: 'goal.pause', resume: 'goal.resume', complete: 'goal.complete', clear: 'goal.clear' }
   const method = map[kind]
   if (!method) return
@@ -5727,6 +5778,13 @@ async function sendMessage(requestedMode) {
   }
 }
 
+function insertMenuCommand(command) {
+  if (typeof composerTools !== 'undefined' && composerTools?.insertCommand?.(command)) return
+  const input = $('composer-input')
+  input.value = '/' + command + ' ' + (input.value.trim() ? input.value : '')
+  input.focus()
+  autosize(input)
+}
 function hideComposerMenu() {
   $('composer-menu').classList.add('hidden')
   $('btn-plus').classList.remove('active')
@@ -5969,6 +6027,11 @@ function initSessionManagementUi() {
   $('session-workspace-files')?.after(manageButton)
   manageButton.addEventListener('click', openWorkspaceAdmin)
   $('btn-archived-list')?.addEventListener('click', openArchivedList)
+  $('workspace-connection')?.addEventListener('click', () => $('conn-badge').click())
+  $('drawer-archive')?.addEventListener('click', () => {
+    closeGroupDrawer()
+    openArchivedList()
+  })
   const dialog = $('session-actions')
   if (dialog) {
     const box = document.createElement('div')
@@ -6263,8 +6326,15 @@ function mobileEnterAction() {
 }
 
 async function loadSessionModels() {
-  if (!state.current || state.models.loading) return
+  if (!state.current || (state.models.loading && state.models.owner === state.current)) return
   const connection = captureConnection(), sessionId = state.current, models = state.models
+  if (models.owner !== sessionId) {
+    models.owner = sessionId
+    models.current = null
+    models.groups = []
+    models.loaded = false
+    models.failures = []
+  }
   const request = models.request = (models.request || 0) + 1
   const valid = () => connection.valid() && state.current === sessionId && state.models === models && models.request === request
   models.loading = true
@@ -6286,6 +6356,7 @@ async function loadSessionModels() {
 }
 
 function renderModelMenu() {
+  if (typeof renderPhoneModels === 'function') renderPhoneModels()
   const box = $('menu-models')
   if (!box) return
   if (state.models.loading) { box.innerHTML = '<span>' + t('models.loading') + '</span>'; return }
@@ -6394,6 +6465,7 @@ function renameSession(sessionId = state.current) {
   const session = state.byId.get(sessionId)
   if (!session) return
   renamePendingSessionId = sessionId
+  $('rename-session-meta').textContent = [$('brand-group-name')?.textContent, sessionWorkspaceName(session)].filter(Boolean).join(' · ')
   $('rename-session-input').value = sessionTitleValue(session)
   $('modal-rename').classList.remove('hidden')
   setTimeout(() => { $('rename-session-input').focus(); $('rename-session-input').select() }, 40)
@@ -6426,7 +6498,8 @@ async function confirmRenameSession() {
 }
 
 function loadSessionPresets(prefix) {
-  return window.DshSessionPresets.open({select:$(prefix+'-agent-preset'),hint:$(prefix+'-agent-preset-hint'),rpc,connection:captureConnection()})
+  return window.DshSessionPresets.open({select:$(prefix+'-agent-preset'),hint:$(prefix+'-agent-preset-hint'),rpc,connection:captureConnection(),
+    rendered: rows => { if (prefix === 'new-session') window.DshWorkflow?.drawerPresets?.(rows) }})
 }
 async function newSession(preferredWorkspace = '') {
   if (!state.token) { showView('view-settings'); return }
@@ -6452,6 +6525,7 @@ function renderNewSessionWorkspace(preferredId = '') {
   const workspace = workspaceById(select.value)
   $('new-session-workspace-name').textContent = workspace ? workspaceName(workspace) : ''
   $('new-session-workspace-path').textContent = workspace?.path || ''
+  window.DshWorkflow?.drawerWorkspace?.(workspace && workspaceName(workspace), workspace?.path)
   $('new-session-empty').classList.toggle('hidden', !!items.length)
   $('new-session-create').disabled = !workspace
 }
@@ -6494,7 +6568,12 @@ function archiveSession(sessionId) {
   if (!session) return
   archivePendingSessionId = sessionId
   $('archive-session-title').textContent = titleOf(session)
-  $('archive-session-workspace').textContent = sessionWorkspaceLabel(session)
+  const phone = document.body.classList.contains('phone-portrait')
+  const modal = $('modal-archive')
+  modal.querySelector('.modal-title').textContent = phone ? bcText('归档这条会话？', 'Archive this conversation?') : t('session.archiveTitle')
+  modal.querySelector('.archive-modal-desc').textContent = phone ? bcText('归档会将这条会话从普通列表中隐藏，保留对话记录。', 'Archiving hides this conversation from the main list and keeps its history.') : t('session.archiveDesc')
+  $('archive-dismiss').setAttribute('aria-label', t('modal.close'))
+  $('archive-session-workspace').textContent = phone ? sessionOrigin(session) : sessionWorkspaceLabel(session)
   $('modal-archive').classList.remove('hidden')
 }
 function closeArchiveConfirm() {
@@ -6742,6 +6821,7 @@ function renderOverview() {
     const title = sessionLabelOf(state.byId.get(item.sessionId))
     if (kind === 'approval') return `<div class="overview-attention-item" data-overview-approval="${esc(item.approvalId)}">
       ${approvalCard(item, 'overview')}
+      <button type="button" class="portrait-only overview-review-request" aria-haspopup="dialog">${bcText('查看审批详情', 'Review request')}</button>
     </div>`
     return `<button type="button" class="overview-attention-item question" data-overview-question="${esc(item.rpcId)}">
       <span class="overview-item-mark">?</span><span class="overview-item-copy"><span class="overview-item-title">${esc(item.questions?.[0]?.question || t('notify.questionTitle'))}</span><span class="overview-item-desc">${esc(title)}</span></span><span class="overview-item-arrow">›</span>
@@ -6863,11 +6943,25 @@ function renderPending() {
   renderOverview()
 }
 
+function reviewApproval(id) {
+  const connection = captureConnection()
+  const item = state.approvals.find(request => request.approvalId === id)
+  if (!item) return null
+  const signature = () => JSON.stringify([item.sessionId, item.rpcId, item.approvalId, item.toolName, item.callId,
+    state.byId.get(item.sessionId)?.cwd, item.reason, item.arguments])
+  const original = signature()
+  return {
+    content: approvalCard(item, 'focus'),
+    valid: () => connection.valid() && state.approvals.includes(item) && signature() === original
+  }
+}
 function approvalCard(item, placement) {
   const session = state.byId.get(item.sessionId)
   const server = currentServerEntry()
   return window.DshSessionDeck.approvalHtml(item, approvalDetail(item), {
     placement, server: state.server || location.origin,
+    focused: placement === 'focus',
+    computer: placement === 'focus' ? personalComputers().find(host => host.active)?.name : '',
     note: server && serverToken(server) === state.token ? server.note : '',
     workspace: session?.cwd, session: session ? sessionLabelOf(session) : item.sessionId,
   })
@@ -6892,7 +6986,8 @@ function renderSessionPending() {
   box.classList.toggle('hidden', !sessionId || !items.length)
   if (!sessionId || !items.length) { box.innerHTML = ''; return }
   box.innerHTML = `<div class="session-pending-head"><span>${esc(t('overview.attention'))}</span><span>${esc(t('pending.count', { n: items.length }))}</span></div><div class="session-pending-list">${items.map(({ kind, item }) => {
-    if (kind === 'approval') return `<article class="pending-card approval" data-session-approval="${esc(item.approvalId)}">${approvalCard(item, 'session')}</article>`
+    if (kind === 'approval') return `<article class="pending-card approval" data-session-approval="${esc(item.approvalId)}">${approvalCard(item, 'session')}
+      <button type="button" class="portrait-only phone-review-request" aria-haspopup="dialog">${I18N.lang === 'en' ? 'Review request' : '查看审批详情'}</button></article>`
     return `<button type="button" class="pending-card question" data-session-question="${esc(item.rpcId)}" aria-haspopup="dialog">
       <span class="question-card-head"><span class="pc-title">❓ ${esc(item.questions?.[0]?.header || t('notify.questionTitle'))}</span><span class="mini-btn">${t('pending.answer')}</span></span>
       <span class="question-summary">${esc(questionSummary(item))}</span>
@@ -7176,6 +7271,11 @@ function fsPathInside(candidate, root) {
 /** 主机身份变化时旧路径/列表/预览/上传立即失效；只清状态不清 DOM 会让旧行和旧任务继续可操作。 */
 function clearFsServerView() {
   const upload = state.fs.upload
+  state.fs.preparing = null
+  if (state.fs.transfers) {
+    state.fs.transfers = null
+    if (typeof hideFsProgress === 'function') hideFsProgress()
+  }
   if (upload) {
     upload.cancelled = true
     upload.controller?.abort()
@@ -7233,38 +7333,57 @@ function fsCanPreview(name, size) {
   if (activeGatewayHealth({ allowStale: true })?.capabilities?.filePageDownloadMaxBytes) return false
   return Number(size) <= 1024 * 1024 && FS_PREVIEW_EXTENSIONS.has(fsPreviewExtension(name))
 }
-function openWorkspaceFiles(workspaceId) {
+function openWorkspaceFiles(workspaceId, origin = null) {
   const workspace = workspaceById(workspaceId)
   if (!workspace) return
   state.fs.workspaceId = workspace.workspaceId
   state.fs.loaded = false
   LS.set('fsWorkspaceIdV1', workspace.workspaceId)
   renderWorkspaceNavigation()
-  showView('view-files')
+  showView('view-files', undefined, origin)
 }
 
-async function openWorkspaceModal() {
+async function openWorkspaceModal(origin) {
   const connection = captureConnection()
+  const drawer = origin === 'drawer'
   if (!state.token) { toast(t('fs.noTokenToast'), 'err'); showView('view-settings'); return }
   if (!state.fs.path) await loadFs(null, { silent: true })
-  if (!connection.valid()) return
+  if (!connection.valid() || (drawer && !isGroupDrawerPanel('new'))) return
+  if (drawer) {
+    $('modal-workspace').dataset.returnTo = 'drawer'
+    $('group-drawer').inert = true
+  } else delete $('modal-workspace').dataset.returnTo
   $('workspace-parent-path').textContent = state.fs.path || '~'
   $('workspace-name').value = ''
   $('modal-workspace').classList.remove('hidden')
-  void loadSessionPresets('workspace')
+  if (!drawer) void loadSessionPresets('workspace')
   setTimeout(() => $('workspace-name').focus(), 50)
 }
-function closeWorkspaceModal() { $('modal-workspace').classList.add('hidden') }
+function closeWorkspaceModal() {
+  const modal = $('modal-workspace')
+  modal.classList.add('hidden')
+  if (modal.dataset.returnTo) {
+    delete modal.dataset.returnTo
+    $('group-drawer').inert = false
+    if (isGroupDrawerPanel('new')) $('drawer-new-workspace').focus({preventScroll:true})
+  }
+}
+function selectCreatedWorkspace(workspace) {
+  state.wbProjects = [...state.wbProjects.filter(w=>w.workspaceId!==workspace.workspaceId),workspace]
+  renderWorkspaceNavigation()
+  if (isGroupDrawerPanel('new')) renderNewSessionWorkspace(workspace.workspaceId)
+}
 async function createWorkspace() {
   if (createWorkspace.busy) return
-  const preset = window.DshSessionPresets.selection($('workspace-agent-preset'))
+  const drawer = $('modal-workspace')?.dataset?.returnTo === 'drawer'
+  const preset = drawer ? {valid:true} : window.DshSessionPresets.selection($('workspace-agent-preset'))
   if (!preset.valid) return toast(window.DshSessionPresets.staleMessage(), 'err')
   const name = $('workspace-name').value.trim()
   if (!name) { toast(t('workspace.nameRequired'), 'err'); $('workspace-name').focus(); return }
   const connection = captureConnection()
   createWorkspace.busy = true
   const parent = state.fs.path || ''
-  const button = $('workspace-create')
+  const button = $(drawer ? 'workspace-create-only' : 'workspace-create')
   button.disabled = true
   try {
     const res = await fetch(fsApiUrl('/mkdir', { path: parent, name }), { method: 'POST', headers: fsHeaders() })
@@ -7284,8 +7403,15 @@ async function createWorkspace() {
       const created = await rpc('workspace.create', { path: data.path })
       if (!connection.valid()) return
       workspace = created?.workspace || null
-    } catch {}
+    } catch (error) {
+      if (drawer) throw error
+    }
     if (!connection.valid()) return
+    if (drawer) {
+      if (workspace?.workspaceId) selectCreatedWorkspace(workspace)
+      else toast(t('workspace.createdNoSession'), 'err')
+      return
+    }
     const sessionPayload = workspace?.workspaceId ? { workspaceId: workspace.workspaceId } : { cwd: data.path }
     const v = await safeRpc('session.create', { ...sessionPayload, ...preset.payload }, t('home.createFailed'))
     if (!connection.valid()) return
@@ -7477,6 +7603,14 @@ function scheduleFsReloadForServer() {
 function renderFs(data) {
   $('fs-path').textContent = data.path || '~'
   $('fs-location-toggle')?.setAttribute('aria-expanded', 'false')
+  const location = $('fs-location-toggle')
+  if (location) {
+    location.title = data.path || '~'
+    const atRoot = fsPathEqual(data.path, state.fs.initial)
+    location.toggleAttribute('data-root', atRoot)
+    const folder = atRoot ? (I18N.lang === 'en' ? 'Root' : '根目录') : (data.path || '~').split(/[\\/]/).filter(Boolean).pop()
+    location.dataset.folder = folder || '~'
+  }
   const list = $('fs-list')
   if (!data.entries.length) {
     list.innerHTML = '<div class="empty">' + t('fs.emptyDir') + '</div>'
@@ -7489,8 +7623,10 @@ function renderFs(data) {
       <span class="fs-ico">${fsIconSvg(isDir, e.name)}</span>
       <span class="fs-meta">
         <span class="fs-name">${esc(e.name)}</span>
-        <span class="fs-sub">${isDir ? t('fs.dir') : fmtSize(e.size)} · ${fmtFullTime(e.mtimeMs)}</span>
+        <span class="fs-sub wide-only">${isDir ? t('fs.dir') : fmtSize(e.size)} · ${fmtFullTime(e.mtimeMs)}</span>
+        <span class="fs-sub portrait-only">${esc(phoneDate(e.mtimeMs, true))}</span>
       </span>
+      ${isDir ? '' : `<span class="fs-size portrait-only">${fmtSize(e.size)}</span>`}
       ${isDir ? '' : `<span class="ext-sr-only">${esc(t(preview ? 'fs.preview' : 'fs.download'))}</span>`}
       <svg class="fs-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="${isDir || preview ? 'm9 6 6 6-6 6' : 'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4'}"/>
@@ -7501,13 +7637,32 @@ function renderFs(data) {
     row.addEventListener('click', () => fsOpenEntry(row.dataset.name, row.dataset.type, Number(row.dataset.size))))
 }
 
+function phoneDate(ms, withTime = false) {
+  if (!ms) return ''
+  const date = new Date(ms), now = new Date()
+  if (!Number.isFinite(date.getTime())) return ''
+  const day = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())
+  const days = (day(now) - day(date)) / 86400000
+  const time = String(date.getHours()).padStart(2,'0') + ':' + String(date.getMinutes()).padStart(2,'0')
+  if (!withTime && !days) return now >= date && now - date < 60000 ? t('time.justNow') : time
+  const en = I18N.lang === 'en'
+  const label = days === 0 ? (en ? 'Today' : '今天') : days === 1 ? (en ? 'Yesterday' : '昨天')
+    : days > 1 && days < 7 ? date.toLocaleDateString(en ? 'en' : 'zh-CN', { weekday:'short' })
+    : (date.getMonth() + 1) + '/' + date.getDate()
+  return withTime ? label + ' ' + time : label
+}
+
 function fsIconSvg(isDir, name = '') {
   const extension = fsPreviewExtension(name)
+  const outline = isDir ? 'M3.2 9.2q0-3.4 3.4-3.4h5.25q1.2 0 2.1.98l2.25 2.36h9.3q3.3 0 3.3 3.22v10.75q0 3.2-3.3 3.2h-19q-3.3 0-3.3-3.2ZM3.4 12.4h10.1' : 'M8.9 3.1h9.7l7.3 7.2v15.4q0 3.15-3.2 3.15H8.9q-3.2 0-3.2-3.15V6.3q0-3.2 3.2-3.2ZM18.6 3.1v4.8q0 2.4 2.4 2.4h4.9' +
+    (extension === '.json' ? 'M13.4 14.8q-1.9 0-1.9 1.8v1q0 1.4-1.6 1.4 1.6 0 1.6 1.4v1q0 1.8 1.9 1.8M18.6 14.8q1.9 0 1.9 1.8v1q0 1.4 1.6 1.4-1.6 0-1.6 1.4v1q0 1.8-1.9 1.8' : /^\.(js|jsx|mjs|cjs|ts|tsx|css|html|py|java|kt|go|rs|sh|yml|yaml|xml)$/.test(extension)
+      ? 'M13.2 15.5 10.4 19l2.8 3.5m5.65-7 2.75 3.5-2.75 3.5' : extension === '.zip' ? 'M12 4v2h2V4m0 3.6v2h2v-2m-4 4v2h2v-2m0 4v2h2v-2m-4 4h4v3h-4Z' : 'M10.6 15.1H21m-10.4 4H21m-10.4 4h6')
   const path = isDir ? 'M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 3h18'
     : /^\.(png|jpe?g|gif|webp|svg|avif|heic|bmp)$/.test(extension) ? 'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM3 17l5-5 4 4 4-5 5 5M9 8h.1'
     : /^\.(js|jsx|mjs|cjs|ts|tsx|css|html|json|py|java|kt|go|rs|sh|yml|yaml|xml)$/.test(extension) ? 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16'
     : 'M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM14 3v5h5M9 13h6M9 17h4'
-  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`
+  return `<svg class="portrait-only" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="${isDir ? 2.05 : 1.95}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${outline}"/></svg>
+    <svg class="wide-only" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`
 }
 
 function fsOpenEntry(name, type, size = 0) {
@@ -7630,10 +7785,13 @@ function showFsProgress(pct, loaded, total) {
   $('fs-progress').classList.remove('hidden')
   $('fs-progress-bar').style.width = Math.max(2, Math.min(100, pct)) + '%'
   $('fs-progress-text').textContent = `${pct}% · ${fmtSize(loaded)} / ${fmtSize(total)}`
+  const size = $('phone-upload-size')
+  if (size) size.textContent = [loaded,total].map(v=>fmtSize(v).replace(/\.0 /,' ')).join(' / ')
 }
 
 function setFsProgressText(text) {
   $('fs-progress-text').textContent = text
+  if ($('phone-upload-size')) $('phone-upload-size').textContent = text
 }
 
 function hideFsProgress() {
@@ -7649,12 +7807,20 @@ function setFsButtons(show, paused = false) {
   pauseBtn.classList.toggle('hidden', !show)
   cancelBtn.classList.toggle('hidden', !show)
   if (show) pauseBtn.textContent = paused ? t('fs.resume') : t('fs.pause')
+  pauseBtn.setAttribute('aria-label',pauseBtn.textContent)
+  pauseBtn.classList.toggle('is-paused',paused)
+  window.DshWorkflow?.refreshUploads?.()
 }
 
 function restoreRoutedUpload(previous) {
   const { file, session, path, name, size, offset, finishAttempted } = previous
   if (!file || !session || !state.token) return
-  state.fs.upload = { file, session, path, name, size, offset, finishAttempted,
+  // Only resetFsForServer's verified same-host handoff may retain waiting files.
+  if (previous.transfers) {
+    state.fs.transfers = previous.transfers
+    state.fs.transfers.connection = captureConnection()
+  }
+  state.fs.upload = { file, session, path, name, size, offset, finishAttempted, transfers:previous.transfers,
     paused:true, active:false, cancelled:false, connection:captureConnection() }
   const pct = Math.round(offset / Math.max(1, size) * 100)
   showFsProgress(pct, offset, size)
@@ -7682,7 +7848,7 @@ function resumeFsUpload() {
 
 async function cancelFsUpload() {
   const up = state.fs.upload
-  if (!up) return
+  if (!up || up.cancelled) return
   up.cancelled = true
   up.controller?.abort()
   try { up.xhr?.abort() } catch {}
@@ -7692,9 +7858,7 @@ async function cancelFsUpload() {
     })
   } catch {}
   if (state.fs.upload !== up) return
-  state.fs.upload = null
-  hideFsProgress()
-  setFsButtons(false)
+  settleFsUpload(up, false)
   toast(t('fs.uploadCancelled'))
 }
 
@@ -7712,23 +7876,77 @@ async function hashFsRange(file, hasher, start, end, up) {
   }
 }
 
+// Keep one streaming writer, one bound destination and only lightweight receipts.
+// A changed selection after the picker returns must never reroute a queued file.
+async function advanceFsTransfers(batch) {
+  const current = () => state.fs.transfers === batch && batch.connection.valid()
+  if (!current() || state.fs.upload || batch.preparing) return
+  while (batch.waiting.length && current()) {
+    const file = batch.waiting.shift()
+    batch.preparing = file
+    try { await uploadFsFile(file, batch.path, current, batch) }
+    catch (error) { if (current()) toast(error.message || t('fs.networkError'), 'err') }
+    finally { batch.preparing = null }
+    if (!current() || state.fs.upload) return
+    batch.receipts.push({ name:file.name, size:file.size, failed:true })
+  }
+  if (!current()) return
+  setFsButtons(false)
+  if (!batch.receipts.length) {
+    state.fs.transfers = null
+    hideFsProgress()
+    return
+  }
+  const failed = batch.receipts.filter(r=>r.failed).length
+  $('fs-progress-name').textContent = I18N.lang === 'en' ? 'Upload results' : '上传结果'
+  const count = (batch.receipts.length-failed)+' / '+batch.receipts.length
+  setFsProgressText((I18N.lang === 'en' ? 'Uploaded ' : '已上传 ') + count)
+  $('fs-progress-bar').style.width = (100*(batch.receipts.length-failed)/batch.receipts.length)+'%'
+  $('fs-progress').classList.remove('hidden')
+  window.DshWorkflow?.refreshUploads?.()
+}
+
+function settleFsUpload(up, success) {
+  if (state.fs.upload !== up) return
+  state.fs.upload = null
+  const batch = up.transfers
+  if (batch && batch === state.fs.transfers && batch.connection.valid()) {
+    if (success) batch.receipts.push({name:up.name,size:up.size})
+    void advanceFsTransfers(batch)
+  } else {
+    hideFsProgress()
+    setFsButtons(false)
+  }
+}
+
 function chooseFsUpload(destination) {
   if (!destination?.valid() || !destination.path) return
-  if (state.fs.upload?.active || state.fs.preparing) return toast(t('fs.uploadBusy'), 'err')
+  if (state.fs.upload?.active || state.fs.preparing || state.fs.upload?.transfers) {
+    if (state.fs.upload?.transfers) $('fs-upload-details').click()
+    else toast(t('fs.uploadBusy'), 'err')
+    return
+  }
   const connection = captureConnection()
   const current = () => connection.valid() && destination.valid()
   const input = $('fs-file-input')
+  input.multiple = document.body.classList.contains('phone-portrait') && !state.fs.upload
   input.onchange = () => {
-    const file = input.files?.[0]
+    const files = Array.from(input.files || [])
     input.value = ''
     input.onchange = null
-    if (file && current()) void uploadFsFile(file, destination.path, current)
+    if (!files.length || !current() || state.fs.upload?.active || state.fs.preparing || state.fs.upload?.transfers) return
+    state.fs.transfers = null
+    if (!input.multiple) return void uploadFsFile(files[0], destination.path, current)
+    const batch = state.fs.transfers = { connection, path:destination.path, waiting:files, receipts:[] }
+    void advanceFsTransfers(batch).then(()=>{
+      if (state.fs.transfers===batch && connection.valid() && !$('fs-progress').closest('.hidden,[hidden]')) $('fs-upload-details').click()
+    })
   }
   input.oncancel = () => { input.onchange = null }
   input.click()
 }
 
-async function uploadFsFile(file, path, current) {
+async function uploadFsFile(file, path, current, transfers) {
   if (!file) return
   if (!state.token) { toast(t('fs.noTokenToast'), 'err'); showView('view-settings'); return }
   if (state.fs.upload?.active || state.fs.preparing) { toast(t('fs.uploadBusy'), 'err'); return }
@@ -7760,7 +7978,7 @@ async function uploadFsFile(file, path, current) {
     } catch {}
   }
   const up = {
-    session: uuid(), path, name: file.name, size: file.size,
+    session: uuid(), path, name: file.name, size: file.size, transfers,
     offset: 0, file, xhr: null, active: false, paused: false, cancelled: false
   }
   state.fs.upload = up
@@ -7803,9 +8021,7 @@ async function runFsUpload(up) {
 }
 
 function finishFsUpload(up, wasResumed) {
-  hideFsProgress()
-  setFsButtons(false)
-  state.fs.upload = null
+  settleFsUpload(up, true)
   toast(t('fs.uploadDone', { name: up.name, resumed: wasResumed ? t('fs.resumedSuffix') : '' }), 'ok')
   if (state.fs.loaded && !state.fs.loading && state.fs.path === up.path) void loadFs(up.path, { silent: true })
   if (groupDrawerDirectory?.path === up.path && groupDrawerDirectory.valid()) void renderGroupDrawerFiles(up.name)
@@ -7899,7 +8115,7 @@ async function tryFsUpload(up, attempt) {
     up.finishAttempted = false
     if (info.partialSize > 0) wasResumed = true
     if (info.targetExists && info.targetSize === up.size && !overwrite) {
-      if (!confirm(t('fs.confirmOverwrite'))) { state.fs.upload = null; hideFsProgress(); setFsButtons(false); return }
+      if (!confirm(t('fs.confirmOverwrite'))) { settleFsUpload(up, false); return }
       overwrite = true
     }
     if (up.offset > 0) await hashFsRange(up.file, hasher, 0, up.offset, up)
@@ -7940,7 +8156,7 @@ async function tryFsUpload(up, attempt) {
       }
       if (r.status === 409 && r.json.error === 'conflict') {
         hasher = before // 这段数据没被写入, 回退哈希状态后带 overwrite=1 重发
-        if (!confirm(t('fs.confirmOverwrite2'))) { state.fs.upload = null; hideFsProgress(); setFsButtons(false); return }
+        if (!confirm(t('fs.confirmOverwrite2'))) { settleFsUpload(up, false); return }
         overwrite = true
         continue
       }
@@ -7971,7 +8187,7 @@ async function tryFsUpload(up, attempt) {
       if (!valid()) return
       if (r.status === 401) { fsAuthError(401); return }
       if (r.status === 409 && r.json.error === 'conflict') {
-        if (!confirm(t('fs.confirmOverwrite2'))) { state.fs.upload = null; hideFsProgress(); setFsButtons(false); return }
+        if (!confirm(t('fs.confirmOverwrite2'))) { settleFsUpload(up, false); return }
         params.overwrite = '1'
         r = await uploadChunk(params, new Blob([]))
         if (!valid()) return
@@ -8067,12 +8283,58 @@ function bindFsPullRefresh() {
 }
 
 /* ---------------- goal 编辑 ---------------- */
-function openGoalModal(goal) {
-  state.goalEdit = goal
+function openGoalOverview(goal, context) {
+  const panel = $('modal-goal'), body = $('goal-body')
+  const heading = panel.querySelector('.modal-title')
+  heading.textContent = bcText('任务目标', 'Task goal')
+  $('goal-edit').classList.add('hidden')
+  const phase = goal?.phase
+  const status = phase === 'active' ? bcText('运行中', 'Running') : window.DshSessionDeck.goalState(phase)
+  const [first, ...rest] = String(goal?.objective || '').trim().split(/\r?\n/)
+  const text = rest.join('\n').trim()
+  const done = !goal || isGoalTerminal(goal)
+  const next = phase === 'active' ? 'pause' : 'resume'
+  const control = next === 'pause' ? bcText('暂停目标', 'Pause goal') : bcText('继续目标', 'Resume goal')
+  const action = (type, label) => `<button type="button" data-objective="${type}"><span>${esc(label)}</span></button>`
+  body.innerHTML = `<p class="goal-state">${esc(goal ? status : t('goal.none'))}</p>
+    ${goal ? `<div class="objective"><strong>${esc(first)}</strong>${text ? `<small>${esc(text)}</small>` : ''}</div>` : ''}
+    <div class="objective-actions">${done
+      ? action('create', bcText('设置目标', 'Set goal'))
+      : action('edit', t('modal.updateGoal')) + (['active','paused','blocked'].includes(phase) ? action(next, control) : '')}
+    </div>`
+  for (const button of body.querySelectorAll('[data-objective]')) {
+    const type = button.dataset.objective
+    button.prepend(window.DshWorkflow.icon(type))
+    button.addEventListener('click', () => {
+      if (!context.connection.valid() || state.current !== context.sessionId || state.history !== context.history) return panel.classList.add('hidden')
+      const latest = goalOf(state.byId.get(context.sessionId))
+      // A refreshed goal must be reviewed before applying an action to a new revision.
+      if (latest?.id !== goal?.id || latest?.revision !== goal?.revision || latest?.phase !== phase) {
+        openGoalModal(latest)
+        return
+      }
+      panel.classList.add('hidden')
+      if (type === 'create') insertMenuCommand('goal')
+      else void goalAction(type)
+    })
+  }
+  panel.classList.remove('hidden')
+}
+function openGoalModal(goal, editing = false) {
+  state.goalEdit = goal && { ...goal }
   state.goalEditContext = { connection: captureConnection(), sessionId: state.current, history: state.history }
+  if (globalThis.document?.body?.classList.contains('phone-portrait')) {
+    const panel = $('modal-goal')
+    panel.classList.toggle('goal-overview', !editing)
+    if (!editing) return openGoalOverview(state.goalEdit, state.goalEditContext)
+    panel.querySelector('.modal-title').textContent = t('modal.updateGoal')
+  } else {
+    $('modal-goal').classList.remove('goal-overview')
+    $('modal-goal').querySelector('.modal-title').textContent = t('modal.goalTitle')
+  }
   $('goal-body').innerHTML = `
     <div class="kv"><span class="k">phase</span><span class="v">${esc(goal.phase || '?')}</span></div>
-    <div class="kv"><span class="k">revision</span><span class="v">${goal.revision ?? '?'}</span></div>
+    <div class="kv"><span class="k">revision</span><span class="v">${esc(goal.revision ?? '?')}</span></div>
     <textarea id="goal-edit-text" rows="4" style="width:100%;margin-top:10px">${esc(goal.objective || '')}</textarea>`
   $('goal-edit').classList.remove('hidden')
   $('modal-goal').classList.remove('hidden')
@@ -8205,6 +8467,7 @@ function closeAppVersionWarning(checkNow = false) {
 function openUpdateSettings() {
   showView('view-settings')
   showSettingsPage('about')
+  if (typeof prefStep === 'function' && $('phone-gateway-version')) prefStep($('settings-page-about'), 'service')
   $('settings-update-row')?.scrollIntoView({ block: 'start' })
   $('btn-check-update')?.focus({ preventScroll: true })
   void checkUpdate(false)
@@ -10001,6 +10264,7 @@ function backgroundPin(s) {
 function backgroundHosts() {
   const hosts = []
   for (const host of personalComputers()) {
+    if (state.pausedRouteId && host.routes.some(s=>s.id===state.pausedRouteId)) continue
     const entries = backgroundHostRoutes(host)
     if (!entries.length) continue
     const routes = entries.map(s => {
@@ -10077,6 +10341,7 @@ function renderPresets() {
   const box = $('preset-list')
   if (!box) return
   const list = readPresets()
+  if ($('phone-preset-count')) $('phone-preset-count').textContent = String(list.length) + (I18N.lang === 'zh' ? ' 条' : '')
   if (!list.length) {
     box.innerHTML = `<div class="server-empty">${esc(t('presets.empty'))}</div>`
     return
@@ -10386,6 +10651,7 @@ async function loadModelSettings(force = false) {
 }
 
 function renderModelSettings() {
+  if (typeof renderPhoneModels === 'function') renderPhoneModels()
   const status = $('model-settings-status')
   const list = $('model-settings-list')
   if (!status || !list) return
@@ -10759,7 +11025,9 @@ async function openModelConfigDocument() {
   if (value?.opened) toast(t('settings.modelOpenedConfig'), 'ok')
 }
 /* ---------------- 视图切换 ---------------- */
-function showView(id, pluginRoute = 'manage') {
+let sessionFilesOrigin = null
+function showView(id, pluginRoute = 'manage', origin = null) {
+  sessionFilesOrigin = id === 'view-files' ? origin : null
   drawerSettingsReturn = null
   state.composerFiles?.refresh()
   if (groupDrawerOpen()) closeGroupDrawer({ restoreFocus: false })
@@ -10770,7 +11038,7 @@ function showView(id, pluginRoute = 'manage') {
   window.DshWorkflow?.close()
   if (window.DshWorkflow?.isMounted() && id === 'view-activity') id = 'view-home'
   if (id !== 'view-session') conversationView?.pause()
-  if (id !== 'view-session' && document.body.classList.contains('in-session') && state.current) void archiveEmptySessionOnLeave(state.current)
+  if (id !== 'view-session' && document.body.classList.contains('in-session') && state.current && !sessionFilesOrigin) void archiveEmptySessionOnLeave(state.current)
   const leavingSchedule = id !== 'view-schedule' && !$('view-schedule').classList.contains('hidden')
   for (const v of ['view-home', 'view-files', 'view-devices', 'view-session', 'view-activity', 'view-plugins', 'view-settings', 'view-schedule']) $(v).classList.toggle('hidden', v !== id)
   globalThis.DshDeviceHub?.view(id)
@@ -10791,7 +11059,7 @@ function showView(id, pluginRoute = 'manage') {
   window.scrollTo(0, 0)
   if (id === 'view-files' && !state.fs.loaded) {
     const workspace = workspaceById(state.fs.workspaceId)
-    loadFs(workspace?.path || null, { silent: true, resetRoot: true })
+    loadFs(sessionFilesOrigin?.path || workspace?.path || null, { silent: !sessionFilesOrigin, resetRoot: true })
   }
   if (id === 'view-plugins') openPluginPage(pluginRoute)
   else window.DshExtensions?.close()
@@ -10814,7 +11082,217 @@ function backSchedulePage() {
   else showView('view-settings')
 }
 
+// The portrait overview routes into the live controls. The same forms and
+// connection-bound controllers remain in place for tablets, rotation and Back.
+function prefText(zh, en) { return I18N.lang === 'en' ? en : zh }
+function prefElement(tag, cls, text) {
+  const el = document.createElement(tag)
+  el.className = cls
+  if (text != null) el.textContent = text
+  return el
+}
+function prefRow(name, value, run, kind = 'next', sub = '') {
+  const row = prefElement(run ? 'button' : 'div', 'phone-pref-row ' + kind)
+  if (run) { row.type = 'button'; row.addEventListener('click', run) }
+  const label = prefElement('span', 'phone-pref-label', name)
+  if (sub) label.append(prefElement('small', '', sub))
+  row.append(label)
+  if (value) row.append(prefElement('span', 'phone-pref-value', value))
+  return row
+}
+function prefSection(title, rows, note) {
+  const section = prefElement('section', 'phone-pref-section')
+  if (title) section.append(prefElement('h2', '', title))
+  const list = prefElement('div', 'phone-pref-list')
+  list.append(...rows)
+  section.append(list)
+  if (note) section.append(prefElement('p', '', note))
+  return section
+}
+function prefHostName() {
+  return personalComputers().find(h => h.active)?.name || currentServerEntry()?.note || state.server || location.host
+}
+function prefOverview(page) {
+  let overview = page.querySelector('.phone-pref-overview')
+  if (!overview) {
+    overview = prefElement('div', 'phone-pref-overview')
+    page.querySelector('.workflow-subpage-body').append(overview)
+  }
+  return overview
+}
+function prefStep(page, step) {
+  if (step) page.dataset.prefStep = step
+  else delete page.dataset.prefStep
+  window.scrollTo(0, 0)
+}
+function phonePreferenceBack() {
+  const page = document.querySelector('body.phone-portrait #view-settings:not(.hidden) .workflow-subpage[data-pref-step]:not(.hidden)')
+  if (!page) return false
+  if (page.dataset.prefStep === 'editor') {
+    if (state.modelEditor?.busy) return true
+    state.modelEditor = null
+    renderModelSettings()
+  }
+  prefStep(page, '')
+  return true
+}
+
+function renderPhoneServiceStatus() {
+  const gateway = $('phone-gateway-version'), service = $('phone-dsh-state')
+  if (!gateway || !service || !$('settings-page-about')?.offsetWidth) return
+  const status = connectionSnapshot().links.dsh.state
+  const health = getConnectionMonitor().current().health
+  gateway.textContent = health?.version || '—'
+  $('phone-version').textContent = state.localVersion || '—'
+  service.textContent = status === 'ok' ? prefText('运行中', 'Running') : DshNetwork.linkLabel(status, I18N.lang === 'en')
+  service.classList.toggle('running', status === 'ok')
+}
+function renderPhoneAbout(page) {
+  const version = prefRow(prefText('网关版本', 'Gateway version'), '—', () => prefStep(page, 'service'), 'plain')
+  const service = prefRow(prefText('DSH 状态', 'DSH status'), '—', () => DshWorkflow.connectionDetails(), 'plain')
+  version.lastElementChild.id = 'phone-gateway-version'
+  service.lastElementChild.id = 'phone-dsh-state'
+  prefOverview(page).replaceChildren(
+    prefSection(prefText('版本与服务', 'Version and service'), [
+      version, service,
+      prefRow(t('settings.updateTitle'), '', () => {
+        prefStep(page, 'service')
+        $('btn-check-update').click()
+      }, 'primary')
+    ]),
+    prefSection(prefText('支持', 'Support'), [
+      prefRow(t('settings.announcementHistoryTitle'), '', openAnnouncementHistory),
+      prefRow(prefText('反馈问题', 'Report an issue'), '', () => $('btn-feedback-open').click()),
+      prefRow(prefText('赞赏支持', 'Support the project'), '', openDonateModal)
+    ]),
+    prefSection('', [prefRow(prefText('清空本地数据', 'Clear local data'), '', () => prefStep(page, 'data'), 'danger')],
+      prefText('这会移除本机保存的令牌与缓存。', 'Removes tokens and caches stored on this device.'))
+  )
+  renderPhoneServiceStatus()
+  if (state.token && !getConnectionMonitor().current().health) void refreshConnectionHealth()
+}
+
+function phonePickSessionModel(groups, initialProvider) {
+  const sessionId = state.current, models = state.models, connection = captureConnection()
+  const valid = () => connection.valid() && sessionId === state.current && state.models === models
+  const content = prefElement('div', 'phone-pref-choices')
+  const panel = DshWorkflow.detail(prefText('选择模型', 'Choose model'), content)
+  if (!panel) return
+  function showGroups() {
+    content.replaceChildren(prefSection(prefText('提供方', 'Provider'), groups.map(group =>
+      prefRow(group.name || group.id, '', () => showModels(group)))))
+  }
+  function showModels(group) {
+    const rows = group.models.map(model => prefRow(model.name || model.id,
+      models.current?.provider === group.id && models.current?.model === model.id ? '✓' : '',
+      () => {
+        panel.close()
+        if (valid()) void selectSessionModel(group.id, model.id)
+      }, 'plain'))
+    content.replaceChildren(prefSection(group.name || group.id, rows),
+      prefSection('', [prefRow(prefText('选择其他提供方', 'Other providers'), '', showGroups)]))
+  }
+  if (initialProvider) showModels(initialProvider)
+  else showGroups()
+}
+
+function renderPhoneModels() {
+  const page = $('settings-page-model')
+  if (!page || page.classList.contains('hidden') || !document.body.classList.contains('phone-portrait')) return
+  const current = state.modelSettings
+  const providers = current.status === 'ready' ? current.providers : []
+  const add = $('phone-add-provider')
+  if (!add) return
+  const host = prefHostName(), connection = captureConnection()
+  const editing = !!state.modelEditor
+  if (editing && page.dataset.prefStep !== 'editor') prefStep(page, 'editor')
+  if (!editing && page.dataset.prefStep === 'editor') prefStep(page, '')
+  const overview = prefOverview(page)
+  const session = state.byId.get(state.current)
+  const models = state.models
+  const ready = session && models.owner === session.sessionId && !models.loading && models.loaded
+  const selected = ready && models.current
+  const groups = ready ? models.groups.filter(g => g.models?.length) : []
+  const provider = groups.find(group => group.id === selected?.provider)
+  const sessionRows = groups.length ? [
+    prefRow(prefText('提供方', 'Provider'), provider?.name || selected?.provider || '—', () => phonePickSessionModel(groups), 'picker'),
+    prefRow(prefText('模型', 'Model'), selected?.model || '—', () => phonePickSessionModel(groups, provider), 'picker')
+  ] : [prefRow(!session ? prefText('未打开会话', 'No active session') : models.loading ? t('models.loading') : t('models.none'),
+    session && !models.loading ? t('settings.modelRefresh') : '', session && !models.loading ? loadSessionModels : null, 'plain')]
+  function edit(row, scope) {
+    if (!connection.valid() || state.modelSettings !== current) return
+    if (!row.namespace) { toast(t('settings.modelReadOnly'), 'err'); return }
+    openModelEditor(row.provider)
+    if (scope === 'catalog') page.querySelector('.model-catalog')?.scrollIntoView({ block: 'center' })
+    if (scope === 'key') page.querySelector('[data-model-field="apiKey"]')?.focus()
+  }
+  function providerRow(row, action) {
+    const count = groups.find(group => group.id === row.provider)?.models.length || (Array.isArray(row.effective?.models) && row.effective.models.length)
+    const configured = row.keyRef ? row.credential?.configured : row.configured
+    const label = configured == null ? '—' : t(configured ? 'settings.modelConfigured' : 'settings.modelMissing')
+    const entry = prefRow(row.displayName || row.provider, label, action, 'next provider',
+      count ? prefText(count + ' 个可用模型', count + ' available model' + (count === 1 ? '' : 's')) : '')
+    const icon = prefElement('span', 'phone-provider-icon')
+    const path = row.settingsNs === 'llm-pi-ai'
+      ? 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20Z'
+      : 'm2 7 10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5'
+    icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + path + '"/></svg>'
+    entry.prepend(icon)
+    return entry
+  }
+  function pickProvider(scope, title) {
+    const content = prefElement('div', 'phone-pref-choices')
+    const panel = DshWorkflow.detail(title, content)
+    if (!panel) return
+    const rows = providers.map(row => providerRow(row, () => {
+      panel.close()
+      edit(row, scope)
+    }))
+    const note = scope === 'add' ? prefText('只可配置当前主机已声明的提供方。', 'Choose a provider supported by this host.') : ''
+    if (rows.length) content.append(prefSection(host, rows, note))
+    else content.append(prefSection(host, [prefRow($('model-settings-status').textContent, '', null, 'plain')]))
+    content.append(prefSection('', [
+      prefRow(t('settings.modelRefresh'), '', () => {
+        panel.close()
+        if (!connection.valid()) return
+        void loadModelSettings(true)
+        if (state.current) void loadSessionModels()
+      }, 'primary'),
+      prefRow(t('settings.modelOpenConfig'), '', () => { panel.close(); if (connection.valid()) void openModelConfigDocument() })
+    ]))
+  }
+  const addTitle = prefText('添加提供方', 'Add provider')
+  add.setAttribute('aria-label', addTitle)
+  add.onclick = () => pickProvider('add', addTitle)
+  const list = providers.map(row => providerRow(row, () => edit(row)))
+  if (!list.length) {
+    const status = current.status === 'loading' ? t('settings.modelLoading') :
+      current.status === 'error' ? t('settings.modelUnavailable', { msg: current.error || t('err.dshError') }) : t('settings.modelEmpty')
+    list.push(prefRow(status, '', null, 'plain'))
+    if (current.status !== 'loading') list.push(prefRow(t('settings.modelRefresh'), '', () => loadModelSettings(true), 'primary'))
+  }
+  const catalog = t('settings.modelCatalog'), keys = prefText('访问凭据', 'Credentials')
+  overview.replaceChildren(
+    prefSection(prefText('当前会话', 'Current session'), sessionRows, [host, session && sessionWorkspaceName(session)].filter(Boolean).join(' · ')),
+    prefSection(prefText('提供方', 'Providers'), list, providers.length && !current.writable ? t('settings.modelReadOnly') : ''),
+    prefSection(prefText('管理', 'Management'), [
+      prefRow(catalog, '', () => pickProvider('catalog', catalog)),
+      prefRow(keys, '', () => pickProvider('key', keys))
+    ], prefText('只显示配置状态。查看或更改访问凭据时，请先核对主机。', 'Only configuration status is shown. Verify the host before managing credentials.'))
+  )
+}
+function preparePhonePreferences() {
+  const visible = document.querySelector('#view-settings:not(.hidden) .workflow-subpage:not(.hidden)')
+  if (visible?.id === 'settings-page-about') renderPhoneAbout(visible)
+  if (visible?.id === 'settings-page-model') {
+    renderPhoneModels()
+    if (state.current && state.models.owner !== state.current) void loadSessionModels()
+  }
+}
+
 function backSettingsPage() {
+  if (phonePreferenceBack()) return
+  if (globalThis.DshDeviceHub?.leaveAdvanced?.()) return
   const origin = drawerSettingsReturn
   drawerSettingsReturn = null
   if (!origin || !origin.valid() || (origin.view === 'view-session' && state.current !== origin.session)) {
@@ -10847,9 +11325,18 @@ function showSettingsPage(name) {
   }
   window.scrollTo(0, 0)
   globalThis.DshTablet?.settings?.(name)
+  if (name === 'about' || name === 'model') {
+    delete $('settings-page-' + name).dataset.prefStep
+    if (document.body.classList.contains('phone-portrait')) preparePhonePreferences()
+  }
+  if (name==='servers'||name==='cloud-relay') globalThis.DshDeviceHub?.showOverview?.(name)
   if (name === 'notify') applyBgConfigFromNative()
   if (name === 'model') void loadModelSettings()
-  if (name === 'general' && typeof initTurnDiffSetting === 'function') initTurnDiffSetting()
+  if (name === 'about' && $('phone-version')) $('phone-version').textContent = state.localVersion || ''
+  if (name === 'general' && typeof initTurnDiffSetting === 'function') {
+    initTurnDiffSetting()
+    if ($('phone-preset-count')) renderPresets()
+  }
 }
 
 function renderFirstPair() {
@@ -10861,6 +11348,7 @@ function renderFirstPair() {
 }
 
 function updateConn() {
+  if (typeof renderPhoneServiceStatus === 'function') renderPhoneServiceStatus()
   renderFirstPair()
   globalThis.DshDeviceHub?.refresh()
   globalThis.DshTablet?.status?.()
@@ -10882,7 +11370,18 @@ function updateConn() {
   const hint = $(el.getAttribute('aria-describedby'))
   if (hint) hint.textContent = t(issue ? 'conn.troubleshoot' : hint.dataset.i18n)
   const snapshot = connectionSnapshot()
-  el.textContent = window.DshNetwork.connectionLabel(snapshot.primary, I18N.lang === 'en')
+  const status = window.DshNetwork.connectionLabel(snapshot.primary, I18N.lang === 'en')
+  const name = $('brand-group-name')?.textContent
+  if (name && cur && snapshot.primary === 'online') {
+    const route = document.createElement('span')
+    route.className = 'portrait-only phone-route'
+    route.dataset.transport = DshDeviceHub.routeType(cur)
+    route.textContent = name + ' · ' + route.dataset.transport
+    const label = document.createElement('span')
+    label.className = 'wide-only'
+    label.textContent = status
+    el.replaceChildren(route, label)
+  } else el.textContent = status
   el.className = 'topbar-btn conn-badge ' + (snapshot.primary === 'online' ? 'on' : 'off')
   const statusTitle = issue ? t('conn.troubleshoot') : snapshot.primary === 'poll' ? t('conn.pollTitle') : ''
   const hostDesc = $('host-desc')
@@ -11087,6 +11586,9 @@ function applyPairUrl(url, options = {}) {
           excluded }
       }
     }
+    if (hostId && state.removedLocalHosts?.includes(hostId)) {
+      state.removedLocalHosts = state.removedLocalHosts.filter(id=>id!==hostId)
+    }
     // A scan must never replace the credentials of unrelated saved addresses.
     state.lastPairCount = servers.length
     // Echo the desktop's random correlation value only to this scan's LAN
@@ -11118,6 +11620,7 @@ function applyPairUrl(url, options = {}) {
       if (previousToken && !options.personal) {
         showView('view-settings')
         showSettingsPage('cloud-relay')
+        globalThis.DshDeviceHub?.advancedPage?.('cloud-relay')
       }
       requestAnimationFrame(() => {
         if (previousToken) $('relay-phone-pairing')?.scrollIntoView({ block: 'start' })
@@ -11804,6 +12307,7 @@ const THEME_META = [
 function renderThemeBtn() {
   const btn = $('btn-theme')
   if (btn) btn.textContent = window.DSHTheme.currentSkin?.()?.name || t('theme.' + window.DSHTheme.get())
+  if ($('more-theme')) $('more-theme').textContent = btn?.textContent || ''
 }
 window.addEventListener('dsh-theme-change', renderThemeBtn)
 
@@ -11841,12 +12345,44 @@ function bindSessionDialogs() {
   const actions=$('session-actions'), info=$('session-info');
   $('btn-session-more').addEventListener('click',()=>{if(typeof refreshSessionAdminActions === 'function')refreshSessionAdminActions();actions.showModal()});
   actions.addEventListener('click',e=>{if(e.target===actions)actions.close();else if(e.target.closest('button'))actions.close()},true);
-  const openInfo=()=>{const s=state.byId.get(state.current);if(!s)return; $('session-info-name').textContent=titleOf(s);$('session-info-path').textContent=s.cwd||t('session.noWorkspace');$('session-info-id').textContent=s.sessionId;$('btn-copy-session-workspace').disabled=!s.cwd;info.showModal()};
+  let origin
+  const openInfo = () => {
+    const session = state.byId.get(state.current)
+    if (!session) return
+    origin = { connection: captureConnection(), sessionId: state.current, history: state.history, path: session.cwd }
+    const workspace = workspaceForSession(session)
+    const path = session.cwd || t('session.noWorkspace')
+    $('session-info-name').textContent = titleOf(session)
+    $('session-info-origin').textContent = sessionOrigin(session)
+    $('session-info-path').textContent = path
+    $('session-path-open').querySelector('bdi').textContent = path
+    $('session-path-open').disabled = !session.cwd || !workspace || !fsPathInside(session.cwd, workspace.path)
+    $('session-info-id').textContent = session.sessionId
+    $('session-id-copy').setAttribute('aria-label', bcText('复制会话 ID', 'Copy conversation ID'))
+    $('session-path-copy').disabled = $('btn-copy-session-workspace').disabled = !session.cwd
+    info.querySelector('[data-session-dialog-close]').setAttribute('aria-label', t('modal.close'))
+    info.showModal()
+  }
+  const current = () => info.open && origin?.connection.valid() && origin.sessionId === state.current &&
+    origin.history === state.history && state.byId.get(state.current)?.cwd === origin.path
+  $('session-path-open').addEventListener('click', () => {
+    if (!current()) return info.close()
+    const workspace = workspaceForSession(state.byId.get(origin.sessionId))
+    if (!workspace || !fsPathInside(origin.path, workspace.path)) return
+    info.close()
+    openWorkspaceFiles(workspace.workspaceId, origin)
+  })
   $('session-title').addEventListener('click',openInfo);
   $('session-sub').addEventListener('click',openInfo);
   $('btn-session-info').addEventListener('click',openInfo);
   info.addEventListener('click',e=>{if(e.target===info||e.target.closest('[data-session-dialog-close]'))info.close()});
-  $('btn-copy-session-workspace').addEventListener('click',async()=>{const value=state.byId.get(state.current)?.cwd;if(value&&await copyText(value))toast(t('feedback.copied'),'ok')});
+  for (const id of ['session-id-copy', 'session-path-copy', 'btn-copy-session-workspace']) {
+    $(id).addEventListener('click', async () => {
+      if (!current()) return info.close()
+      const value = id === 'session-id-copy' ? origin.sessionId : origin.path
+      if (value && await copyText(value)) toast(t('feedback.copied'), 'ok')
+    })
+  }
 }
 
 function bindUi() {
@@ -12114,14 +12650,10 @@ function bindUi() {
     const chip = e.target.closest('[data-cmd]')
     if (chip) {
       const command = String(chip.dataset.cmd || '').replace(/^\/+/, '')
-      if (typeof composerTools === 'undefined' || !composerTools?.insertCommand?.(command)) {
-        const input = $('composer-input')
-        if (input.value.trim()) input.value = '/' + command + ' ' + input.value
-        else input.value = '/' + command + ' '
-        input.focus()
-        autosize(input)
-      }
       hideComposerMenu()
+      if (command === 'goal' && document.body.classList.contains('phone-portrait')) {
+        openGoalModal(goalOf(state.byId.get(state.current)))
+      } else insertMenuCommand(command)
       return
     }
     const preset = e.target.closest('[data-preset]')
@@ -12181,8 +12713,11 @@ function bindUi() {
   $('goal-edit').addEventListener('click', submitGoalEdit)
   $('workspace-cancel').addEventListener('click', closeWorkspaceModal)
   $('workspace-create').addEventListener('click', createWorkspace)
+  $('workspace-create-only').addEventListener('click', createWorkspace)
+  $('drawer-new-workspace').addEventListener('click', () => openWorkspaceModal('drawer'))
   $('workspace-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') createWorkspace() })
   $('modal-workspace').addEventListener('click', (e) => { if (e.target === $('modal-workspace')) closeWorkspaceModal() })
+  $('archive-dismiss').addEventListener('click', closeArchiveConfirm)
   $('archive-cancel').addEventListener('click', closeArchiveConfirm)
   $('archive-confirm').addEventListener('click', confirmArchiveSession)
   $('modal-archive').addEventListener('click', (e) => { if (e.target === $('modal-archive')) closeArchiveConfirm() })
@@ -12303,6 +12838,8 @@ function bindUi() {
     showView('view-settings')
     showSettingsPage('servers')
   })
+  $('drawer-computer').addEventListener('click', () => setGroupDrawerPanel('groups'))
+  $('drawer-workspace-files').addEventListener('click', () => setGroupDrawerPanel('files'))
   $('group-drawer').addEventListener('click', (event) => {
     const target = event.target.closest('[data-drawer-open-panel], [data-drawer-view], [data-drawer-setting], [data-drawer-session]')
     if (!target) return
@@ -12625,23 +13162,53 @@ document.addEventListener('DOMContentLoaded', mountWorkflow)
 function mountWorkflow() {
   window.DshWorkflow?.mount({
     desktop: false,
+    phonePreferences: preparePhonePreferences,
     start: () => { if (!$('view-activity').classList.contains('hidden')) showView('view-home') },
     snapshot: () => ({ token: !!state.token, host: personalComputers().find(h=>h.active)?.name || currentServerEntry()?.note || state.server || location.host,
       connectionIssue: activeConnectionIssue(), address: state.server || location.host, offline: navigator.onLine === false,
       connection: connectionSnapshot(),
       pending: state.approvals.length + state.questions.length, busy: composerIsBusy(), sending: composerSending }),
     settings: name => { showView('view-settings'); showSettingsPage(name) },
+    presets: readPresets, reviewApproval,
+    uploads: () => {
+      const {upload,transfers,path} = state.fs
+      const format = v => fmtSize(v).replace(/\.0 /,' ')
+      return { path:upload?.path || transfers?.path || path, name:upload?.name, active:!!upload, format,
+        waiting:transfers?.waiting || [], receipts:transfers?.receipts || [],
+        remove: file => {
+          if (transfers && transfers === state.fs.transfers) {
+            const index = transfers.waiting.indexOf(file)
+            if (index >= 0) transfers.waiting.splice(index,1)
+          }
+        } }
+    },
     cloudRelayReady: () => pendingNavigationReady,
     plugins: route => showView('view-plugins', route), models: loadSessionModels, send: sendMessage,
     feedback: openFeedbackModal,
     doctor: openDoctor,
     browse: () => { closeNewSessionModal(); showView('view-files') },
+    workspaceMenu: () => {
+      const connection = captureConnection()
+      const archived = new Set(state.wbArchived || [])
+      const sessions = topLevelSessions().filter(s => !archived.has(s.sessionId))
+      const items = workspaceItems().map(w => ({
+        id:w.workspaceId, name:workspaceName(w), path:w.path,
+        count:sessions.filter(s => workspaceOwnsSession(w,s)).length
+      }))
+      return { items, valid:connection.valid, ungrouped:WORKSPACE_UNGROUPED,
+        other:sessions.filter(s=>!workspaceForSession(s)).length }
+    },
     register: async () => {
       const connection=captureConnection(), path=state.fs.path
       if(!path)return toast('请先选择主机目录','err')
       try {
         const value=await rpc('workspace.create',{path})
         if(!connection.valid()||!value?.workspace)return
+        if ($('modal-workspace').dataset.returnTo === 'drawer') {
+          closeWorkspaceModal()
+          selectCreatedWorkspace(value.workspace)
+          return
+        }
         state.wbProjects=[...state.wbProjects.filter(w=>w.workspaceId!==value.workspace.workspaceId),value.workspace]
         state.workspaceFilter=value.workspace.workspaceId;closeWorkspaceModal();await newSession()
       }catch(error){if(connection.valid())toast(error.message,'err')}
@@ -12884,11 +13451,31 @@ function offlineHistoryScopes(host) {
   return scopes
 }
 
+function hostOverviewRow(s, active = false) {
+  // Session IDs and workspace bindings are scoped to the connected host.
+  return {
+    id:s.sessionId, title:sessionLabelOf(s), running:!!s.running,
+    workspace:active ? sessionWorkspaceName(s) : workspaceDisplayName(sessionCwd(s)),
+    updatedAt:active ? sessionSortTime(s) : Math.max(Number(s.updatedAt) || 0, Number(s.createdAt) || 0)
+  }
+}
+
 function mountDeviceHub() {
-  const rows = items => items.filter(s => s?.sessionId && !s.parentSessionId && s.origin !== 'subagent')
-    .map(s => ({ id:s.sessionId, title:sessionLabelOf(s), running:!!s.running }))
+  const rows = (items, active = false) => items.filter(s => s?.sessionId && !s.parentSessionId && s.origin !== 'subagent')
+    .map(s => hostOverviewRow(s,active))
   window.DshDeviceHub?.mount({
     state, first:renderFirstPair, show:showView, select:selectPersonalHost, importTree:importPersonalTree,
+    currentRoute:currentServerEntry,
+    connected:()=>connectionSnapshot().primary==='online',
+    scanCamera:()=>{if(!CAP?.isNativePlatform?.())return false;void scanPair('CAMERA');return true},
+    pauseConnection:globalThis.DshTablet?.embedded||globalThis.DshWebSession?null:()=>changePhoneConnection(),
+    resumeConnection:()=>{
+      const route=state.servers.find(s=>s.id===state.pausedRouteId)
+      if(!route)return false
+      void checkAddresses(route.group,route)
+      return true
+    },
+    removeLocal:globalThis.DshTablet?.embedded||globalThis.DshWebSession?null:host=>changePhoneConnection(host),
     makePrimary: globalThis.DshTablet?.embedded || globalThis.DshWebSession ? null : id=>{
       if(!DshDeviceHub.setPrimary(state,id,saveServers))return false
       invalidateUpdateChoice()
@@ -12912,6 +13499,13 @@ function mountDeviceHub() {
     } : null,
     name:() => phoneModelLabel() || (I18N.lang === 'en' ? 'My phone' : '我的手机'),
     scope:personalHostScope, advanced:openAdvancedConnections,
+    reviewPending: (sessionId, trigger) => {
+      const item = state.approvals.find(request => request.sessionId === sessionId)
+      if (!item) return false
+      const card = Array.from($('overview-attention-list').querySelectorAll('[data-overview-approval]'))
+        .find(node => node.dataset.overviewApproval === item.approvalId)
+      return card && window.DshWorkflow?.reviewRequest(card, trigger)
+    },
     instant:host=>hostLinks?.instant(host),
     liveStatus:host=>hostLinks && !host.active ? hostLinks.status(host) : null,
     pendingMove,
@@ -12931,7 +13525,8 @@ function mountDeviceHub() {
       const items = cacheRead(key,[])
       return Array.isArray(items) ? items.filter(r => Array.isArray(r) && typeof r[0] === 'string' && Number.isFinite(r[1])) : []
     },
-    saveHistory:cacheWrite, rows:() => rows(topLevelSessions().filter(s => !state.wbArchived.includes(s.sessionId))),
+    saveHistory:cacheWrite, phoneDate,
+    rows:() => rows(topLevelSessions().filter(s => !state.wbArchived.includes(s.sessionId)),true),
     cached:host => {
       for (const s of host.entries) {
         const key = connectionCacheKey('sessions',s.url,serverToken(s))
@@ -12966,6 +13561,78 @@ function mountDeviceHub() {
       if (before !== state.workspaceFilter) renderSessions()
     }
   })
+}
+
+// Pause keeps the complete address book. Removal only forgets the selected
+// physical computer on this client and never revokes a grant on the host.
+function changePhoneConnection(remove) {
+  const entry = currentServerEntry()
+  const host = remove && personalComputers().find(h=>h.id===remove.id&&h.key===remove.key)
+  if (remove ? !host || host.routes.length!==remove.routes.length || host.routes.some(s=>!remove.routes.includes(s)) :
+      !entry || !state.token || serverToken(entry)!==state.token) {
+    toast(t('servers.stale'),'err')
+    return false
+  }
+  const english=I18N.lang==='en'
+  const message=host ? english
+    ? 'Remove “'+host.name+'” and its '+host.routes.length+' saved addresses and credentials from this phone? Scan again to reconnect. Other computers, conversations and relay access will be kept.'
+    : '从本机移除「'+host.name+'」的 '+host.routes.length+' 个地址及其凭据？再次连接需要重新扫码。其他电脑、主机上的会话和云中转资格均保留。'
+    : english ? 'Disconnect now? Addresses and credentials will be kept. This computer will not poll in the background while disconnected.'
+    : '断开当前连接？保留地址和访问凭据，断开期间暂停该电脑的后台轮询。'
+  if (!confirm(message)) return false
+  const disconnect = !host || host.active
+  const before = {servers:state.servers,groupActive:state.groupActive,removedLocalHosts:state.removedLocalHosts,
+    primaryHostId:state.primaryHostId,hostAliases:state.hostAliases,hostNumbers:state.hostNumbers,pausedRouteId:state.pausedRouteId}
+  if (host) {
+    const ids=new Set(host.routes.map(s=>s.id))
+    state.servers=state.servers.filter(s=>!host.routes.includes(s))
+    state.removedLocalHosts=[...new Set([...(state.removedLocalHosts||[]),host.id])]
+    state.groupActive={...state.groupActive}
+    for (const group of state.groups) if(ids.has(state.groupActive[group]))state.groupActive[group]=''
+    if(ids.has(state.pausedRouteId))state.pausedRouteId=''
+  }
+  // Publish the disconnected flag before invalidating any live connection.
+  if(disconnect)state.pausedRouteId=entry?.id
+  if(!saveServers()){
+    Object.assign(state,before)
+    toast(english?'Unable to save the address book.':'未能保存地址簿。','err')
+    return false
+  }
+  if(host){
+    const origins=new Set()
+    for(const item of host.routes){
+      DshDeviceHub.forgetScope(personalHostScope(host.id,serverToken(item)))
+      if(item.cacheRelayOrigin)origins.add(item.cacheRelayOrigin)
+      if(state.serverLatency)delete state.serverLatency[serverKey(item)]
+    }
+    if(globalThis.DSH_REMOTE_E2EE_DISABLED!==true&&window.NativeE2ee?.remove){
+      // Native relay pairings are keyed by origin, which can be shared.
+      for(const origin of origins){
+        if(state.servers.some(s=>s.url===origin||s.cacheRelayOrigin===origin))continue
+        let removed=false
+        try{removed=window.NativeE2ee.remove(origin)!==false}catch{}
+        if(!removed)toast(english?'Unable to remove encrypted pairing.':'加密配对未能清理，请重试。','err')
+      }
+    }
+    pairedGuard?.invalidate()
+  }
+  if(disconnect){
+    selectFastestServer.request=(selectFastestServer.request||0)+1
+    selectPersonalHost.request=(selectPersonalHost.request||0)+1
+    state.addressCheck=null
+    state.selectingServer=false
+    resetFsForServer()
+    state.server=''
+    state.token=''
+    LS.del('token')
+    LS.del('server')
+    window.NativeBackground?.savePeakReminderConfig?.(JSON.stringify({enabled:false}))
+  }
+  renderServers()
+  syncBgConfig()
+  globalThis.DshDeviceHub?.refresh()
+  updateConn()
+  return true
 }
 
 async function clearWorkflowData(kind) {
@@ -13040,7 +13707,7 @@ function openPluginPage(route = 'manage') {
     return
   }
   window.DshExtensions.mount({
-    connection,getWorkspaces: () => workspaceItems(),
+    connection, phoneHost: () => prefHostName(), getWorkspaces: () => workspaceItems(),
     getWorkspaceId: () => workspaceById(state.workspaceFilter)?.workspaceId || workspaceForSession(state.byId.get(state.current))?.workspaceId || '',
     openTeamCaptain: async id => { if (!connection.valid()) return; await openSession(id) },
     openTaskSession: async (id, workspaceId) => {

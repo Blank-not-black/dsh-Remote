@@ -564,6 +564,9 @@
   function overlay(node) {
     if (!node || startedRecently(node)) return
     const card = node.querySelector('.modal-card, .ds-modal-card, .sheet, .ds-drawer') || node
+    // Even GSAP clearProps can turn a running CSS translate into a persistent matrix.
+    if (card !== node && document.body.classList.contains('phone-portrait') &&
+        window.getComputedStyle(card).animationName === 'phone-sheet-up') return
     gsap.killTweensOf([node, card])
     if (reduced) {
       clear([node, card])

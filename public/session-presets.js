@@ -34,7 +34,7 @@
       if (records.get(select) !== record || !connection.valid()) return
       hint.textContent = label('主机暂未提供可选类型，将使用主机默认。', 'Conversation types are unavailable; the host default will be used.')
     }
-    if (records.get(select) === record && connection.valid()) rendered()
+    if (records.get(select) === record && connection.valid()) rendered(record.rows)
   }
   function selection(select) {
     const record = records.get(select)

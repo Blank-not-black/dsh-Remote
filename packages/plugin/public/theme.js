@@ -617,8 +617,12 @@
     filters.setAttribute('aria-label', en ? 'Filter skins' : '筛选皮肤')
     const body = node('div', 'dsr-theme-groups')
     const grid = node('div', 'dsr-theme-grid')
+    const appearance = node('section','dsr-theme-appearance')
+    const trio = node('div','dsr-theme-trio')
+    appearance.append(node('h3','',en ? 'Appearance' : '外观'),trio,
+      node('p','',en ? 'Tap a preview to apply it.' : '轻点预览来切换当前皮肤。'))
     const custom = node('div')
-    body.append(grid, custom)
+    body.append(appearance, grid, custom)
     let selecting = false
     for (const group of GROUPS) {
       for (const id of group.themes) {
@@ -661,7 +665,24 @@
         grid.append(card)
       }
     }
+    const portrait = !!document.querySelector('body.phone-portrait')
+    if (portrait) {
+      for (const id of ['light','default','fish']) {
+        const card = grid.querySelector('[data-theme="' + id + '"]')
+        if (!card) continue
+        const tile = node('button','dsr-theme-tile')
+        tile.type = 'button'
+        tile.dataset.appearance = id
+        const sample = node('span','dsr-theme-sample')
+        sample.setAttribute('aria-hidden','true')
+        sample.append(node('b','',en ? 'Chats' : '会话'),node('i'),node('i'),node('i'))
+        tile.append(sample,node('span','',label(id)),node('i','dsr-theme-check'))
+        tile.addEventListener('click', () => card.click())
+        trio.append(tile)
+      }
+    }
     function markCurrent(id) {
+      for (const tile of trio.children) tile.setAttribute('aria-pressed',String(tile.dataset.appearance === id))
       const name = currentSkin()?.name || label(id)
       active.textContent = (en ? 'Current · ' : '当前使用 · ') + name
       active.title = name
@@ -674,6 +695,7 @@
       if (selecting) return
       for (const btn of filters.children) btn.setAttribute('aria-pressed', String(btn.dataset.filter === mode))
       grid.hidden = mode === 'custom'
+      appearance.hidden = !portrait || mode !== 'all'
       custom.hidden = !grid.hidden
       for (const card of grid.children) card.hidden = mode !== 'all' && card.dataset.mode !== mode
       // Mount once per dialog. Browsing built-ins must not discard an edit.
