@@ -13,6 +13,10 @@
 
 插件把 DSH Remote 接入 DSH Web。它负责在 DSH 内提供入口、挂载 `/remote` 页面、管理内置网关，并把 DSH 原生 commands/agents 能力桥接给远程控制台。
 
+### 多主机迁移
+
+自定义配置按规范化后的 `DSH_HOME` 和 profile 名分配 `p-` 加 24 位十六进制实例目录。旧目录只在归属匹配时复用。端口指向另一实例时，代理、自启管理、停止和更新不得接管另一进程。诊断只携带实例、端口等提示。插件设置页透传设备角色版本、冲突确认和订单报价。回归见 `tests/gateway-profile.test.js`、`tests/phone-settings.test.js`、`tests/plugin-stop-safety.test.js`。
+
 ## 2. 代码结构
 
 | 文件 | 作用 |

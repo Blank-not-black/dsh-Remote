@@ -208,8 +208,13 @@ test('fallback and small-frame restoration affect only the failed channel', asyn
   assert.equal(verify.searchParams.get('kind'), 'host')
   candidate.frame({ type: 'relay/ws-probe', nonce: 'wrong' })
   assert.equal(f.streams.isPolling('host'), true, 'HTTP 204 and a mismatched nonce leave polling active')
+  const epochs=[]
+  f.streams.options.streamEpoch=(kind,epoch)=>epochs.push([kind,epoch,f.delivered.length])
+  candidate.frame({type:'remote/events-epoch',kind:'host',epoch:'new-host'})
   candidate.frame({ payload: { type: 'test' } })
+  assert.deepEqual(epochs,[])
   candidate.frame({ type: 'relay/ws-probe', nonce: verify.searchParams.get('wsProbe') })
+  assert.deepEqual(epochs,[['host','new-host',0]])
   assert.equal(f.streams.isPolling('host'), false)
   assert.equal(f.polls[0].signal.aborted, true)
   assert.deepEqual(JSON.parse(JSON.stringify(f.delivered)), [{ kind: 'host', frame: { payload: { type: 'test' } } }])

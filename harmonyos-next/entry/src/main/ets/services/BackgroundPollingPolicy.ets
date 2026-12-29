@@ -15,7 +15,7 @@ export const BACKGROUND_INTERVALS: number[] = [0, 20, 30, 60];
 /** Currently outstanding approval/question identities kept per scope. */
 export const BACKGROUND_PENDING_LIMIT: number = 512;
 /** Scopes (address + token fingerprints) kept in the checkpoint file. */
-export const BACKGROUND_SCOPE_LIMIT: number = 6;
+export const BACKGROUND_SCOPE_LIMIT: number = 48;
 export const BACKGROUND_STATE_VERSION: number = 1;
 /** Hard ceiling for the checkpoint file; larger files are treated as corrupt. */
 export const BACKGROUND_STATE_BYTES: number = 256 * 1024;
@@ -317,4 +317,4 @@ export function backgroundTierHint(minutes: number, connected: boolean, noticesA
 
 /** Static caveat shown under the tiers. */
 export const BACKGROUND_TIER_CAVEAT: string =
-  '系统后台调度不保证准点：可能延后、合并，或在省电、低电量、应用被停止时跳过；应用无法在后台常驻。';
+  '后台检查仅针对当前连接的电脑，切换电脑后随之切换。系统调度不保证准点，省电、低电量或应用被停止时可能延后或跳过。';

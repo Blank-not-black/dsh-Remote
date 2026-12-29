@@ -224,7 +224,13 @@
         void mutate([item], { kind: action })
       }
     }
-    return { accept, reconnect, render }
+    function invalidate() {
+      revision++
+      context = null
+      latestSeq = undefined
+      dialog?.close()
+    }
+    return { accept, reconnect, render, invalidate }
   }
   const api = { create, writeItems, editable, denied, knownRejection, readAccess }
   if (typeof module !== 'undefined' && module.exports) module.exports = api

@@ -984,10 +984,12 @@ test('相同续传分片并发写入返回 409，不能截断正在写入的分�
     }, res => { res.resume(); res.on('end', () => resolve(res.statusCode)) })
     pending.on('error', reject); pending.write('first')
   })
-  const part = path.join(tmpRoot, `.${name}.dsh-remote-part-${session}`)
+  const prefix = `.${name}.dsh-remote-part-${session}.v2-`
   try {
-    for (let i = 0; i < 100 && !fs.existsSync(part); i++) await new Promise(r => setTimeout(r, 10))
-    assert.ok(fs.existsSync(part))
+    for (let i = 0; i < 100 && !fs.readdirSync(tmpRoot).some(n=>n.startsWith(prefix)); i++) await new Promise(r => setTimeout(r, 10))
+    const owned = fs.readdirSync(tmpRoot).filter(n=>n.startsWith(prefix))
+    assert.equal(owned.length,1)
+    const part = path.join(tmpRoot,owned[0])
     const other = await fetch(fsUrl('/fs/upload', { path: tmpRoot, name, session: session + '!', offset: 0 }), {
       method: 'POST', headers: authHeaders({ 'content-type': 'application/octet-stream' }), body: 'second',
     })
@@ -1087,6 +1089,11 @@ test('分块续传 + SHA-256：正常提交成功，错误校验失败', async (
   body = await res.json()
   assert.equal(body.offset, content.length)
 
+  const foreign = ['.old.dsh-remote-part-legacy', '.old.dsh-remote-part-foreign.v2-'+'a'.repeat(24)]
+  for (const file of foreign) {
+    fs.writeFileSync(path.join(tmpRoot, file), 'foreign')
+    fs.utimesSync(path.join(tmpRoot, file), new Date(0), new Date(0))
+  }
   // probe 应看到已传大小
   const probe = await fetch(fsUrl('/fs/upload-probe', { path: tmpRoot, name, session }), {
     headers: authHeaders()
@@ -1094,6 +1101,7 @@ test('分块续传 + SHA-256：正常提交成功，错误校验失败', async (
   assert.equal(probe.status, 200)
   const probeBody = await probe.json()
   assert.equal(probeBody.partialSize, content.length)
+  for (const file of foreign) assert.equal(fs.readFileSync(path.join(tmpRoot, file), 'utf8'), 'foreign')
 
   // 正确 sha256 -> 201，文件落位
   const goodSha = crypto.createHash('sha256').update(content).digest('hex')

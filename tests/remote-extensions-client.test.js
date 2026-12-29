@@ -1914,6 +1914,17 @@ test('desktop loads Remote UI before the plugin menu and closing releases a live
   assert.deepEqual(clone(requests[0].body), { extensionId:snapshot.extensionId, pageId:snapshot.pageId })
 })
 
+test('tree credentials require an independent grant and never switch routes for a custom extension',async()=>{
+  const env=createExtensionsEnv(async ({endpoint})=>endpoint==='/list'
+    ? fetchResponse(403,{error:'independent-device-grant-required'}) : fetchResponse(200,pluginStateSnapshot()))
+  const target=env.doc.createElement('div')
+  env.api.mount(env.config,target,'pages')
+  await waitFor(()=>byClass(target,'re-catalog-note').length===1,1500,'grant restriction')
+  assert.match(byClass(target,'re-catalog-note')[0].textContent,/独立设备授权/)
+  assert.equal(env.state.fetched.filter(row=>row.url.includes('/extensions/')).length,1)
+  env.api.close()
+})
+
 test('an outdated basic relay explains the restriction without retrying on another route', async () => {
   const env = createExtensionsEnv(async ({endpoint}) => endpoint === '/list'
     ? fetchResponse(403, {error:'RELAY_ROUTE_NOT_ALLOWED'}) : fetchResponse(200,pluginStateSnapshot()))

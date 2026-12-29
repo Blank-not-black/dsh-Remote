@@ -12,9 +12,10 @@ const DIRECT_POLL_FEEDBACK_URL = 'https://vm-0-2-ubuntu.tail1f6fc4.ts.net/submit
 const LS = {
   // Browser sessions must never inherit another user's saved hosts or keys.
   transient(k) { return (globalThis.DshWebSession || globalThis.DshTablet?.embedded) && ['token','server','servers','servers-v2','activeServer'].includes(k) },
-  get(k, d) { if (this.transient(k)) return d; try { return localStorage.getItem(k) ?? d } catch { return d } },
-  set(k, v) { if (this.transient(k)) return true; if (globalThis.DshWebSession && String(v).includes(globalThis.DshWebSession.handle)) return false; try { localStorage.setItem(k, v); return true } catch(error) { try { globalThis.DshDiagnostics?.storageFailure(k,error) } catch {} return false } },
-  del(k) { if (this.transient(k)) return; try { localStorage.removeItem(k) } catch {} }
+  key(k) { return globalThis.DshSessionCache?.preferenceKey?.(k,historyCacheScope) || k },
+  get(k, d) { if (this.transient(k)) return d; try { return localStorage.getItem(this.key(k)) ?? d } catch { return d } },
+  set(k, v) { if (this.transient(k)) return true; if (globalThis.DshWebSession && String(v).includes(globalThis.DshWebSession.handle)) return false; try { localStorage.setItem(this.key(k), v); return true } catch(error) { try { globalThis.DshDiagnostics?.storageFailure(k,error) } catch {} return false } },
+  del(k) { if (this.transient(k)) return; try { localStorage.removeItem(this.key(k)) } catch {} }
 }
 const CLIENT_ID = (() => {
   try {
@@ -37,7 +38,9 @@ const CACHE = {
 }
 function connectionCacheKey(kind, server=state.server, token=state.token) {
   const peer = verifiedCachePeer(server, token)
-  return cacheKeyFor(kind, peer ? ['relay', peer, token] : [server || location.origin, token])
+  const host = globalThis.DshSessionCache?.boundHost?.(state, server, token)
+  const identity = peer ? ['relay', peer, token] : [server || location.origin, token]
+  return cacheKeyFor(kind, host ? [...identity, host] : identity)
 }
 function cacheKeyFor(kind, identity) {
   const hash = new SHA256()
@@ -54,12 +57,14 @@ function verifiedCachePeer(server, token) {
   } catch {}
   return ''
 }
-function connectionCacheReadKeys(kind, server=state.server, token=state.token) {
+function connectionCacheReadKeys(kind, server=state.server, token=state.token, removing=false) {
   const primary = connectionCacheKey(kind, server, token)
   const peer = verifiedCachePeer(server, token)
   if (!peer) return [primary]
   const addresses = [server, ...state.servers.filter(item => serverToken(item) === token &&
-    verifiedCachePeer(item.url, token) === peer).map(item => item.url)]
+    connectionCacheKey(kind, item.url, token) === primary).map(item => item.url)]
+  if (removing && addresses.some(url => url !== server)) return [cacheKeyFor(kind, [server || location.origin, token])]
+  if (globalThis.DshSessionCache?.boundHost?.(state,server,token)) return [primary]
   return [primary, ...new Set(addresses.map(url => cacheKeyFor(kind, [url || location.origin, token])))]
 }
 function readCachedSessions() {
@@ -90,7 +95,7 @@ const state = {
   selectingServer: false, // 防重入: 测速/切换中
   sessions: [],
   sessionSort: LS.get('sessionSort', 'time') === 'workspace' ? 'workspace' : 'time',
-  workspaceFilter: LS.get('workspaceFilterV1', ''),
+  workspaceFilter: '',
   byId: new Map(),
   current: null,           // 当前打开的 sessionId
   sessionRecovery: { status: 'idle', error: '' },
@@ -107,7 +112,7 @@ const state = {
   announcements: [],
   approvals: [],           // 待处理审批
   approvalRecords: new Map(), // 审批记录：审计事件(approval/asked+decided)与实时审批帧
-  approvalRecordsServer: null,
+  approvalStore: null,
   questions: [],           // 待处理提问
   queues: {},              // sessionId -> queue items
   compactionBootAt: Date.now(),
@@ -124,7 +129,7 @@ const state = {
   streamMode: 'ws', // 'ws' | 'poll'
   pollSeq: { mux: 0, host: 0 },
   refreshTimer: null,
-  fs: { path: null, initial: null, loaded: false, loading: false, upload: null, workspaceId: LS.get('fsWorkspaceIdV1', ''), roots: [], rootIndex: 0, preview: null },
+  fs: { path: null, initial: null, loaded: false, loading: false, upload: null, workspaceId: '', roots: [], rootIndex: 0, preview: null },
   composerImages: [], // 当前草稿中的图片附件：只在发送成功后释放
   models: { loaded: false, loading: false, groups: [], current: null, failures: [] },
   modelSettings: { status: 'idle', error: '', writable: false, hasDocument: false, providers: [], namespaces: [], credentials: {} },
@@ -155,11 +160,26 @@ for (const key of ['server', 'token']) {
         queueHostSync()
       }
       value = next; connectionGeneration++
+      if (state.updateInfo) {
+        state.updateInfo = null
+        document.getElementById('btn-download-update')?.classList.add('hidden')
+        const desc = document.getElementById('update-desc')
+        if (desc) desc.textContent = ''
+        resetUpdateExpand()
+      }
+      state.approvalStore?.leave()
+      if (state.controlPanelReady) resetDshControlTarget()
+      if (typeof sessionManager !== 'undefined') sessionManager?.reset()
+      if (typeof document !== 'undefined') document.getElementById('modal-workspace-admin')?.classList.add('hidden')
       if (state.versionWarningMode) closeAppVersionWarning()
       globalThis.DshCua?.reset()
       // Same authenticated host and credential. Invalidate old requests and
       // sockets, but leave the open conversation, editor and attachments intact.
       if (key === 'server' && switchingPairedRoute) {
+        // Outstanding reads belong to the old route. Their stale callbacks
+        // cannot release these flags after the connection generation changes.
+        if (state.models?.loading) state.models.loading = false
+        if (state.modelSettings?.status === 'loading') state.modelSettings.status = 'idle'
         globalThis.DshCua?.sync()
         resetRealtimeConnection()
         clearTimeout(state.refreshTimer); state.refreshTimer = null
@@ -197,6 +217,10 @@ for (const key of ['server', 'token']) {
       state.fs.preparing = null
       if (typeof scheduleFsReloadForServer === 'function') scheduleFsReloadForServer()
       state.wb = null; state.wbProjects = []; state.wbArchived = []; state.wbPinned = []; state.workspaceFilter = ''; state.fs.workspaceId = ''; clearTimeout(scheduleHistoryCacheSave._t)
+      if (typeof LS !== 'undefined' && LS.key && state.token) {
+        state.workspaceFilter = LS.get('workspaceFilterV1','')
+        state.fs.workspaceId = LS.get('fsWorkspaceIdV1','')
+      }
       window.DshPluginCenter?.close()
       window.DshInsights?.close()
       window.DshExtensions?.close()
@@ -741,7 +765,8 @@ async function rpc(method, payload = {}, timeoutMs = 45000, cancellation = null)
   }
   const operation = window.DshOperations?.supports(method) && (window.DshOperations.requiresReceipt?.(method) || activeGatewayCapability('operations') === true)
   const connection = operation ? captureConnection() : null
-  const receipt = operation ? await window.DshOperations.execute({ method, payload, url: apiUrl, headers: opts.headers, valid: () => connection.valid() }) : null
+  const receipt = operation ? await window.DshOperations.execute({ method, payload, url: apiUrl, headers: opts.headers,
+    scopeEnabled: activeGatewayCapability('receiptScope') === true, valid: () => connection.valid() }) : null
   const res = receipt ? { status: 200, ok: true, json: async () => receipt } : await fetch(apiUrl('/api/' + method), opts)
   diagnostic?.end({phase:'response',httpStatus:res.status})
   if (res.status === 401) throw new Error('AUTH')
@@ -771,9 +796,12 @@ async function respond(rpcId, value) {
   if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
     opts.signal = AbortSignal.timeout(15000)
   }
-  const res = await fetch(apiUrl('/api/respond'), opts)
+  const cursors = owner?.cursors || state.pollSeq
+  const epoch = cursors?.muxEpoch
+  const res = await fetch(apiUrl('/api/respond' + (epoch ? '?expectedEpoch=' + encodeURIComponent(epoch) : '')), opts)
   if (res.status === 401) throw new Error('AUTH')
   const receipt = await res.json()
+  if (cursors?.muxEpoch !== epoch) throw new Error('upstream-changed')
   // Both explicit outcomes retire this request, including a decision made elsewhere.
   // An HTTP error or an incomplete receipt leaves the outcome unknown.
   if (!res.ok || typeof receipt?.accepted !== 'boolean') throw new Error(t('fs.networkError'))
@@ -781,6 +809,9 @@ async function respond(rpcId, value) {
     if (value?.approvalId && owner.approvals.get(value.approvalId)?.rpcId === rpcId) owner.approvals.delete(value.approvalId)
     if (value?.answer) owner.questions.delete(rpcId)
     if (!owner.visible()) syncLinkPending(owner)
+    // A → B → A can refocus the original link before this receipt arrives.
+    // Reconcile from that link only, never the currently selected peer's IDs.
+    else if (!connection.valid() && !owner.denied) showHostLink(owner)
   }
   if (connection.valid()) {
     if (value?.approvalId) clearPendingNotification({ type: 'approval/resolved', approvalId: value.approvalId })
@@ -1052,7 +1083,7 @@ function migrateServersV1() {
 
 function loadServers() {
   let data = null
-  try { data = JSON.parse(LS.get('servers-v2', '')) } catch {}
+  try { data = JSON.parse(globalThis.DshSessionCache?.loadBook ? globalThis.DshSessionCache.loadBook(LS) : LS.get('servers-v2', '')) } catch {}
   if (!data || !Array.isArray(data.servers)) {
     migrateServersV1()
     return
@@ -1069,6 +1100,7 @@ function loadServers() {
       ...(s.pairing && /^[a-f0-9]{32}$/.test(s.pairing.id) && Array.isArray(s.pairing.excluded) ? { pairing: s.pairing } : {}),
       ...(typeof s.cacheRelayOrigin === 'string' && /^[a-f0-9]{64}$/.test(s.cacheRelayPin || '') ? { cacheRelayOrigin: s.cacheRelayOrigin, cacheRelayPin: s.cacheRelayPin } : {}) }))
   state.excludedTreeRoutes = Array.isArray(data.excludedTreeRoutes) ? data.excludedTreeRoutes.filter(x=>typeof x==='string') : []
+  state.treeRouteState = Array.isArray(data.treeRouteState) ? data.treeRouteState : []
   state.hostNumbers = globalThis.DshDeviceHub?.hostNumbers?.(state.servers, data.hostNumbers)
   state.groups = Array.isArray(data.groups) && data.groups.length ? data.groups : ['默认']
   state.activeGroup = state.groups.includes(data.activeGroup) ? data.activeGroup : '默认'
@@ -1092,18 +1124,22 @@ function loadServers() {
 }
 
 function saveServers() {
-  if (typeof queueHostSync === 'function') queueHostSync()
   state.hostNumbers = globalThis.DshDeviceHub?.hostNumbers?.(state.servers, state.hostNumbers)
-  globalThis.DshTablet?.routesChanged?.()
-  LS.set('servers-v2', JSON.stringify({
+  const raw = JSON.stringify({
     servers: state.servers,
     hostNumbers: state.hostNumbers,
     excludedTreeRoutes: state.excludedTreeRoutes,
+    treeRouteState: state.treeRouteState,
     groups: state.groups,
     activeGroup: state.activeGroup,
     autoSelect: state.autoSelect,
     groupActive: state.groupActive,
-  }))
+  })
+  if (globalThis.DshSessionCache?.saveBook) {
+    if (!globalThis.DshSessionCache.saveBook(LS,raw,()=>toast(I18N.lang==='en'?'Address book changed in another window. Reload before editing.':'其他窗口已更新地址簿，本次未保存。请刷新后再编辑。','err'))) return false
+  } else LS.set('servers-v2',raw)
+  if (typeof queueHostSync === 'function') queueHostSync()
+  globalThis.DshTablet?.routesChanged?.()
   if (typeof syncSavedBackgroundRoutes === 'function') syncSavedBackgroundRoutes()
   // 旧 key 保留但不再写入(回滚兼容)
 }
@@ -1251,6 +1287,7 @@ async function selectFastestServer({ silent = false, reconnect = true, pairedUrl
         if (!valid()) return null
         state.serverLatency[key] = latency
         ms = latency
+        if (Number.isFinite(latency)) best = target
       }
     }
 
@@ -1269,12 +1306,15 @@ async function selectFastestServer({ silent = false, reconnect = true, pairedUrl
       const sameHost = !!best?.pairing && chosenToken === connection.token && !!pairedGuard &&
         state.servers.some(s => s.group === group && s.url === connection.server &&
           serverToken(s) === chosenToken && s.pairing?.id === best.pairing.id)
-      resetFsForServer()
+      const restoreUpload = resetFsForServer(best)
       if (sameHost) {
         switchingPairedRoute = true
         try { state.server = chosen } finally { switchingPairedRoute = false }
       } else state.server = chosen
       state.token = chosenToken
+      // A new object keeps old XHR callbacks inert. Resume only on an
+      // explicit click, after probing the same session on the proven route.
+      restoreUpload?.()
       LS.set('token', state.token)
       if (state.autoSelect[state.activeGroup] !== false && best) {
         const srv = state.servers.find(s => s.id === best.id)
@@ -1993,11 +2033,12 @@ async function checkAddresses(group, target) {
     toast(results[0].issue, 'err')
     return
   }
-  if (state.server !== target.url || state.token !== serverToken(target)) resetFsForServer()
+  const restoreUpload = (state.server !== target.url || state.token !== serverToken(target)) ? resetFsForServer(target) : null
   state.activeGroup = group
   state.groupActive[group] = target.id
   state.server = target.url
   state.token = serverToken(target)
+  restoreUpload?.()
   LS.set('token', state.token)
   saveServers()
   renderServers()
@@ -2256,6 +2297,7 @@ function editServer(id) {
     state.groupActive[s.group] = s.id
     if (identityChanged) {
       resetFsForServer()
+      window.NativeBackground?.savePeakReminderConfig?.(JSON.stringify({ enabled:false }))
       state.server = ''
       state.token = ''
       LS.set('token', '')
@@ -2272,15 +2314,13 @@ function removeServer(id) {
   if (!s) return
   recordAddressChange(s, true)
   globalThis.DshDeviceHub?.forget(s)
-  const token = serverToken(s), peer = verifiedCachePeer(s.url, token)
-  const scopes = [cacheKeyFor('history', [s.url, token])]
-  if (peer && !state.servers.some(other => other.id !== id && serverToken(other) === token && verifiedCachePeer(other.url, token) === peer)) {
-    scopes.push(historyCacheScope(s.url, token))
-  }
+  const token = serverToken(s)
+  const scopes = new Set([cacheKeyFor('history', [s.url, token]), ...connectionCacheReadKeys('history',s.url,token,true)])
   for (const scope of scopes) {
     void window.DshImageCache?.clear(scope)
     void window.DshHistory.cacheClear(scope)
     clearSessionCache(scope)
+    state.approvalStore?.remove(scope)
   }
   state.servers = state.servers.filter(x => x.id !== id)
   const wasActive = state.server === s.url && state.token === serverToken(s) && state.activeGroup === s.group
@@ -2290,6 +2330,9 @@ function removeServer(id) {
     state.server = ''
     state.token = ''
     LS.set('token', '')
+    // The peak receiver has its own persisted credential and is separate
+    // from the per-host poll list refreshed by saveServers().
+    window.NativeBackground?.savePeakReminderConfig?.(JSON.stringify({ enabled:false }))
   }
   // 清理该组手动指定
   for (const g of state.groups) if (state.groupActive[g] === id) state.groupActive[g] = ''
@@ -2504,9 +2547,18 @@ function markLinkAuth(link,status) {
     link.streams.reset()
     link.approvals.clear()
     link.questions.clear()
+    link.jobs = Object.create(null)
+    link.queues = Object.create(null)
+    link.queueSeq = Object.create(null)
     if (link.visible()) {
+      state.jobs = link.jobs
+      state.queues = link.queues
       state.approvals = []
       state.questions = []
+      if (state.questionModal) {
+        state.questionModal = null
+        $('modal-question')?.classList.add('hidden')
+      }
       renderPending()
       showStreamState(link.streams)
       authFailure(status)
@@ -2523,9 +2575,21 @@ function showStreamState(streams) {
 }
 
 function showHostLink(link) {
+  if (!link.visible() || link.denied) return
+  const previous = state.approvals
   state.pollSeq = link.cursors
+  state.jobs = link.jobs ||= Object.create(null)
+  state.queues = link.queues ||= Object.create(null)
   state.approvals = [...link.approvals.values()]
   state.questions = [...link.questions.values()]
+  if (state.questionModal && !state.questions.includes(state.questionModal)) {
+    state.questionModal = null
+    $('modal-question')?.classList.add('hidden')
+  }
+  for (const item of state.approvals) {
+    if (item.callId && item.arguments == null && !previous.includes(item))
+      void window.DshApprovalRecords?.hydrate?.(item,state,captureConnection(),rpc,renderPending)
+  }
   renderPending()
   showStreamState(link.streams)
 }
@@ -2538,13 +2602,31 @@ function syncLinkPending(link) {
 function hostLinkFrame(link,kind,full) {
   const f = full?.payload
   if (!f || !link.valid() || link.denied) return
+  if (f.sessionId) {
+    const id = f.sessionId
+    if (kind === 'host' && f.type === 'host/session-removed') {
+      delete link.jobs?.[id]
+      delete link.queues?.[id]
+      delete link.queueSeq?.[id]
+    }
+    if (kind === 'mux' && f.type === 'session/queue') {
+      const versions = link.queueSeq ||= Object.create(null)
+      if (Number.isSafeInteger(f.seq)) {
+        if (versions[id] > f.seq) return
+        versions[id] = f.seq
+      }
+      if (!link.visible()) (link.queues ||= Object.create(null))[id] = f.items || []
+    }
+    if (kind === 'mux' && f.type === 'session/jobs' && !link.visible())
+      (link.jobs ||= Object.create(null))[id] = f.jobs || []
+  }
   let changed = true
   if (kind === 'mux' && f.type === 'approval/requested') link.approvals.set(f.approvalId,{...f,rpcId:full.rpcId})
   else if (kind === 'mux' && f.type === 'approval/resolved') link.approvals.delete(f.approvalId)
   else if (kind === 'mux' && f.type === 'question/requested') link.questions.set(full.rpcId,{...f,rpcId:full.rpcId})
   else if (kind === 'mux' && f.type === 'question/resolved') link.questions.delete(f.questionRpcId)
   else changed = false
-  if (link.visible()) return kind === 'mux' ? onMuxFrame(full) : onHostFrame(full)
+  if (link.visible()) return kind === 'mux' ? onMuxFrame(full,link) : onHostFrame(full)
   if (changed) {
     syncLinkPending(link)
     window.NativeBackground?.handlePendingEvent?.(link.server,link.token,JSON.stringify(full),
@@ -2589,11 +2671,11 @@ function createHostStreams(link) {
     },
     auth:(_,status)=>markLinkAuth(link,status),
     poll:(kind,signal)=>pollKind(kind,signal,link),
+    streamEpoch:(kind,epoch)=>adoptStreamEpoch(link.cursors,kind,epoch,link),
     pollStarted(kind) {
       link.cursors[kind]=0
-      delete link.cursors[kind+'Epoch']
       if (kind==='mux') {
-        clear()
+        resetMuxBaseline(link)
         if (link.visible()) refreshAll()
         else refreshOtherSessions(link)
       }
@@ -2641,6 +2723,38 @@ function pairedStreams() {
   return hostLinks.focus()
 }
 
+function adoptStreamEpoch(cursors,kind,epoch,link) {
+  const previous = cursors[kind+'Epoch']
+  cursors[kind+'Epoch'] = epoch
+  if (!previous || previous === epoch) return
+  cursors[kind] = 0
+  if (kind === 'mux') resetMuxBaseline(link)
+}
+function resetMuxBaseline(link) {
+  if (link) {
+    link.approvals.clear()
+    link.questions.clear()
+    link.jobs = Object.create(null)
+    link.queues = Object.create(null)
+    link.queueSeq = Object.create(null)
+    if (!link.visible()) { syncLinkPending(link); return }
+  }
+  state.jobs = link?.jobs || Object.create(null)
+  state.queues = link?.queues || Object.create(null)
+  if (typeof hostQueue !== 'undefined') {
+    hostQueue?.invalidate()
+    if (state.current) hostQueue?.reconnect()
+  }
+  state.approvals = []
+  state.questions = []
+  approveApproval.inFlight = new Set()
+  if (state.questionModal) {
+    state.questionModal = null
+    $('modal-question')?.classList.add('hidden')
+  }
+  renderPending()
+}
+
 function getRealtimeStreams() {
   const owner = realtimeStreams?.ownerLink
   if (owner && (owner.denied || !owner.valid())) realtimeStreams=null
@@ -2663,10 +2777,10 @@ function getRealtimeStreams() {
       else getConnectionMonitor().observeAuth(connection)
     },
     poll: pollKind,
+    streamEpoch: (kind,epoch) => adoptStreamEpoch(state.pollSeq,kind,epoch),
     pollStarted: kind => {
       state.pollSeq[kind] = 0
-      delete state.pollSeq[kind + 'Epoch']
-      if (kind === 'mux') refreshAll()
+      if (kind === 'mux') { resetMuxBaseline(); refreshAll() }
     },
     changed: () => {
       for (const kind of ['mux', 'host']) state.streamsOk[kind] = realtimeStreams.channels[kind].link.state === 'ws'
@@ -2837,13 +2951,8 @@ async function pollKind(kind, cancellation, link) {
   // 从当前缓冲重新接收，并刷新权威会话列表，避免静默漏事件。
   window.DshNetwork.replayPollPage(cursors, kind, data, {
     onReset() {
-      if (link && kind === 'mux') { link.approvals.clear(); link.questions.clear() }
-      if (link && !link.visible()) { syncLinkPending(link); refreshOtherSessions(link); return }
-      if (kind === 'mux') {
-        state.approvals = []
-        state.questions = []
-        renderPending()
-      }
+      if (kind === 'mux') resetMuxBaseline(link)
+      if (link && !link.visible()) { refreshOtherSessions(link); return }
       scheduleRefresh()
       if (state.current) void resyncCurrentSession()
     },
@@ -2888,7 +2997,7 @@ setInterval(() => {
   if (!document.hidden && state.servers.length) void selectFastestServer({ silent: true })
 }, 300000)
 
-function onMuxFrame(full) {
+function onMuxFrame(full, link) {
   const f = full.payload
   if (!f) return
   if (typeof planReviewController !== 'undefined') planReviewController?.handleFrame?.(full)
@@ -2900,7 +3009,7 @@ function onMuxFrame(full) {
   if (f.type === 'session/subscribed') return
   if (f.type === 'approval/requested') {
     state.approvals = state.approvals.filter(a => a.approvalId !== f.approvalId)
-    const item = { ...f, rpcId: full.rpcId }
+    const item = link?.approvals.get(f.approvalId) || { ...f, rpcId: full.rpcId }
     state.approvals.push(item)
     collectApprovalFrame(f)
     if (item.callId && item.arguments == null) {
@@ -2912,7 +3021,7 @@ function onMuxFrame(full) {
   if (f.type === 'approval/resolved') { collectApprovalFrame(f); clearPendingNotification(f); state.approvals = state.approvals.filter(a => a.approvalId !== f.approvalId); renderPending(); return }
   if (f.type === 'question/requested') {
     state.questions = state.questions.filter(q => q.rpcId !== full.rpcId)
-    state.questions.push({ ...f, rpcId: full.rpcId })
+    state.questions.push(link?.questions.get(full.rpcId) || { ...f, rpcId: full.rpcId })
     notifyPendingRequest(full, t('notify.questionTitle'), f.questions?.map(q => q.question).join(' / ') || t('notify.questionBody'))
     renderPending(); if (typeof refreshPlanReview === 'function') refreshPlanReview(); return
   }
@@ -4000,13 +4109,17 @@ function sessionHasPendingActivity(sessionId, session) {
 
 function shouldDiscardEmptySession(sessionId) {
   const session = state.byId.get(sessionId)
+  // Returning to a live link before its queue snapshot arrives is not
+  // evidence of an empty conversation.
+  if (typeof realtimeStreams !== 'undefined' && realtimeStreams?.ownerLink &&
+      (!Object.hasOwn(state.queues, sessionId) || state.jobs?.[sessionId]?.length)) return false
   if (!session || sessionHasPendingActivity(sessionId, session)) return false
   return state.current === sessionId && !state.history.loading && !state.history.renderError
     && !(state.composerImages || []).length && !state.composerFiles?.items?.().length && !$('composer-input')?.value?.trim()
     && isEmptySessionHistory(state.history)
 }
 
-async function closeSession() {
+async function closeSession({ archived = false } = {}) {
   globalThis.DshDiagnostics?.record('session.back',{phase:'start',sessionId:state.current,loading:state.history.loading,loaded:state.history.loaded,renderErrors:state.history.renderError?1:0})
   const sessionId = state.current
   if (typeof stashComposerDraft === 'function') stashComposerDraft(sessionId)
@@ -4020,7 +4133,7 @@ async function closeSession() {
   }
   const wasLoading = state.history.loading
   cancelHistoryLoad()
-  const connection=captureConnection(),discard=!wasLoading&&shouldDiscardEmptySession(sessionId)
+  const connection=captureConnection(),discard=!archived&&!wasLoading&&shouldDiscardEmptySession(sessionId)
   state.current = null
   state.composerFiles?.clear()
   if (typeof updateContextRing === 'function') updateContextRing()
@@ -4311,6 +4424,7 @@ function writeSessionCache(list) {
   return saved
 }
 function clearSessionCache(scope = historyCacheScope()) {
+  globalThis.DshSessionCache?.clearPreferences?.(scope)
   if (globalThis.DshSessionCache?.clear) return globalThis.DshSessionCache.clear(scope)
   try { LS.del(scope.replace(/^historyCacheV2:/, 'sessionsCacheV2:')) } catch {}
   try { LS.del(scope + ':sessions') } catch {}
@@ -4388,6 +4502,7 @@ async function restoreCachedHistory() {
   for (const scope of connectionCacheReadKeys('history')) {
     cached = await window.DshHistory.cacheLoad(scope,id,legacyId=>window.DshHistory.decodeLegacy(LS.get(scope,''),legacyId))
     if (!valid()) return false
+    if (cached?.hostKey && cached.hostKey !== personalComputers().find(h=>h.active)?.key) { cached=null; continue }
     if (cached?.events?.length) break
   }
   if (!cached?.events?.length) return false
@@ -5175,9 +5290,22 @@ function dataUrlToFile(dataUrl, name = 'photo.jpg') {
 }
 
 async function captureComposerImage(source) {
+  const connection = captureConnection(), history = state.history, sessionId = state.current
+  const selection = captureComposerImage.latest = {}
+  const valid = () => selection === captureComposerImage.latest && connection.valid() &&
+    state.history === history && state.current === sessionId
   if (!CAP?.isNativePlatform?.()) {
-    const input = $(source === 'CAMERA' ? 'composer-camera-input' : 'composer-gallery-input')
-    input?.click()
+    const template = $(source === 'CAMERA' ? 'composer-camera-input' : 'composer-gallery-input')
+    if (!template) return
+    // A late change event belongs to the picker that opened it.
+    const input = template.cloneNode(false)
+    template.replaceWith(input)
+    input.onchange = () => {
+      if (valid()) void addComposerImages(input.files)
+      input.value = ''
+      input.onchange = null
+    }
+    input.click()
     return
   }
   const camera = CAP.Plugins?.Camera
@@ -5185,15 +5313,18 @@ async function captureComposerImage(source) {
   try {
     if (source === 'CAMERA') {
       const perm = await camera.requestPermissions?.({ permissions: ['camera'] })
+      if (!valid()) return
       if (perm && perm.camera !== 'granted') { toast(t('scan.permissionDenied'), 'err'); return }
     }
     const photo = await camera.getPhoto({
       resultType: 'dataUrl', source: source === 'PHOTOS' ? 'PHOTOS' : 'CAMERA', quality: 85,
       correctOrientation: true, saveToGallery: false
     })
+    if (!valid()) return
     const file = dataUrlToFile(photo?.dataUrl, `dsh-image-${Date.now()}.${photo?.format || 'jpg'}`)
     if (file) addComposerImages([file])
   } catch (e) {
+    if (!valid()) return
     const msg = String(e?.message || e || '')
     if (!/cancel/i.test(msg)) toast(t('composer.imageReadFailed', { msg }), 'err')
   }
@@ -5858,6 +5989,7 @@ function turnDiffEnabled() {
 }
 
 async function fetchHostChangesJson(path, query) {
+  const connection = captureConnection()
   const url = new URL(apiUrl(path), location.href)
   for (const [key, value] of Object.entries(query || {})) url.searchParams.set(key, String(value))
   const res = await fetch(url.href, {
@@ -5865,7 +5997,7 @@ async function fetchHostChangesJson(path, query) {
     cache: 'no-store',
     signal: AbortSignal.timeout(45000),
   })
-  if (res.status === 401) authFailure()
+  if (res.status === 401 && connection.valid()) authFailure()
   let data = null
   try { data = await res.json() } catch {}
   return { ok: res.ok, status: res.status, data }
@@ -6145,6 +6277,7 @@ function closeRenameSession() {
 async function confirmRenameSession() {
   const sessionId = renamePendingSessionId
   if (!sessionId) return
+  const connection = captureConnection()
   const title = $('rename-session-input').value.trim()
   if (!title) return toast(t('session.renameEmpty'), 'err')
   const button = $('rename-confirm')
@@ -6152,6 +6285,7 @@ async function confirmRenameSession() {
   setSessionRecovery('resuming')
   try {
     const value = await safeRpc('session.rename', { sessionId, title }, t('session.renameFailed'))
+    if (!connection.valid() || renamePendingSessionId !== sessionId) return
     if (value == null) { setSessionRecovery('error'); return }
     if (value != null) applyProjection(sessionId, 'title', value.title || title, value.seq)
     closeRenameSession()
@@ -6242,15 +6376,16 @@ function closeArchiveConfirm() {
 async function confirmArchiveSession() {
   const sessionId = archivePendingSessionId
   if (!sessionId) return
+  const connection = captureConnection(), history = state.history
   const button = $('archive-confirm')
   button.disabled = true
   try {
     const value = await safeRpc('workspace.archiveSession', { sessionId }, t('session.archiveFailed', { msg: '' }))
-    if (value == null) return
+    if (value == null || !connection.valid() || archivePendingSessionId !== sessionId) return
     closeArchiveConfirm()
     toast(t('session.archived'), 'ok')
     await refreshSessions()
-    if (state.current === sessionId) void closeSession()
+    if (connection.valid() && state.current === sessionId && state.history === history) void closeSession({ archived:true })
   } finally {
     button.disabled = false
   }
@@ -6533,31 +6668,10 @@ function renderOverview() {
 /* ---------------- 审批记录 ---------------- */
 // 审批内容与结果来自会话审计事件（approval/asked + approval/decided）与实时审批帧；
 // 只记录主机已写日志的最小字段，不计模型 token，也不改写主机数据。
-const APPROVAL_RECORDS_KEY = 'dshApprovalRecordsV1:'
-function approvalRecordsKey() { return APPROVAL_RECORDS_KEY + encodeURIComponent(String(state.server || '')) }
-function ensureApprovalRecords() {
-  if (state.approvalRecordsServer === state.server) return
-  flushApprovalRecords()
-  state.approvalRecordsServer = state.server
-  state.approvalRecords = window.DshApprovalRecords ? window.DshApprovalRecords.restore(LS.get(approvalRecordsKey(), '[]')) : new Map()
-}
-let approvalRecordsSaveTimer = null
-let approvalRecordsPendingSave = null
-function flushApprovalRecords() {
-  clearTimeout(approvalRecordsSaveTimer); approvalRecordsSaveTimer = null
-  const pending = approvalRecordsPendingSave; approvalRecordsPendingSave = null
-  if (pending) { try { LS.set(pending.key, pending.value) } catch {} }
-}
-function resetApprovalRecords() {
-  clearTimeout(approvalRecordsSaveTimer); approvalRecordsSaveTimer = null; approvalRecordsPendingSave = null
-  state.approvalRecords = new Map(); state.approvalRecordsServer = state.server
-}
-function saveApprovalRecords() {
-  if (!window.DshApprovalRecords) return
-  clearTimeout(approvalRecordsSaveTimer)
-  approvalRecordsPendingSave = { key: approvalRecordsKey(), value: window.DshApprovalRecords.serialize(state.approvalRecords) }
-  approvalRecordsSaveTimer = setTimeout(flushApprovalRecords, 800)
-}
+state.approvalStore = window.DshApprovalRecords?.createStore?.(state, LS, historyCacheScope)
+function ensureApprovalRecords() { state.approvalStore?.select() }
+function resetApprovalRecords() { state.approvalStore?.reset() }
+function saveApprovalRecords() { state.approvalStore?.save() }
 function collectApprovalEvent(sessionId, event) {
   ensureApprovalRecords()
   if (!window.DshApprovalRecords?.fromEvent(state.approvalRecords, sessionId, event)) return false
@@ -6665,6 +6779,7 @@ function renderSessionPending() {
 
 async function approveApproval(id, allow) {
   const connection = captureConnection()
+  const owner = typeof realtimeStreams !== 'undefined' && realtimeStreams?.ownerLink
   const a = state.approvals.find(x => x.approvalId === id)
   const inFlight = approveApproval.inFlight || (approveApproval.inFlight = new Set())
   if (!a || inFlight.has(id)) return
@@ -6676,6 +6791,7 @@ async function approveApproval(id, allow) {
   const restoreCard = () => {
     // A new host owns a different request set, even when its approval IDs coincide.
     if (approveApproval.inFlight !== inFlight) return
+    if (owner && (!owner.valid() || owner.denied || owner.approvals.get(id) !== a)) return
     if (!state.approvals.some(x => x.rpcId === a.rpcId)) state.approvals = [a, ...state.approvals]
     renderPending()
   }
@@ -6693,6 +6809,7 @@ async function approveApproval(id, allow) {
     return
   }
   inFlight.delete(id)
+  if (approveApproval.inFlight !== inFlight) return
   if (!connection.valid()) { restoreCard(); return }
   toast(ok ? (allow ? t('pending.allowed') : t('pending.rejected')) : t('pending.stale'), ok ? 'ok' : 'err')
   // The host either accepted the answer or no longer has the request; either way
@@ -6753,7 +6870,7 @@ function openQuestionModal(q) {
 async function submitQuestion() {
   const connection = captureConnection()
   const q = state.questionModal
-  if (!q) return
+  if (!q || !state.questions.includes(q)) return
   let invalidChoice = false
   const answers = q.questions.map((item, i) => {
     const sel = [...$('question-body').querySelectorAll(`input[data-q="${i}"]:checked`)].map(x => x.value)
@@ -6805,6 +6922,12 @@ const hostAccess = connection => window.DshHostQueue.readAccess(connection, apiU
 const hostQueue = window.DshHostQueue?.create({ rpc, access: hostAccess, capture: captureConnection, box: () => $('queue-dock'),
   session: () => state.current, items: () => state.queues[state.current], running: () => !!state.byId.get(state.current)?.running,
   apply(sessionId, snapshot) {
+    const link = realtimeStreams?.ownerLink
+    if (link && Number.isSafeInteger(snapshot.seq)) {
+      const versions = link.queueSeq ||= Object.create(null)
+      if (versions[sessionId] > snapshot.seq) return
+      versions[sessionId] = snapshot.seq
+    }
     setSessionQueue(sessionId, snapshot.items)
     const session = state.byId.get(sessionId)
     if (session) session.running = snapshot.running
@@ -6950,9 +7073,18 @@ function clearFsServerView() {
   $('modal-file-preview')?.classList.add('hidden')
 }
 
-function resetFsForServer() {
+function resetFsForServer(verifiedTarget) {
+  const upload = state.fs.upload
+  const id = verifiedTarget?.pairing?.id
+  const token = state.token
+  const keep = !!(upload?.file && !upload.cancelled && id && pairedGuard &&
+    serverToken(verifiedTarget) === token && state.servers.some(s => s.url === state.server &&
+      serverToken(s) === token && s.pairing?.id === id))
   clearFsServerView()
-  LS.del('fsWorkspaceIdV1')
+  if (keep) return () => {
+    if (state.token === token && state.server === verifiedTarget.url && verifiedTarget.pairing?.id === id &&
+        !state.fs.upload) restoreRoutedUpload(upload)
+  }
 }
 
 const FS_PREVIEW_EXTENSIONS = new Set([
@@ -7007,6 +7139,7 @@ async function createWorkspace() {
   button.disabled = true
   try {
     const res = await fetch(fsApiUrl('/mkdir', { path: parent, name }), { method: 'POST', headers: fsHeaders() })
+    if (!connection.valid()) return
     if (res.status === 401) { fsAuthError(401); return }
     const data = await res.json().catch(() => ({}))
     if (!connection.valid()) return
@@ -7389,6 +7522,16 @@ function setFsButtons(show, paused = false) {
   if (show) pauseBtn.textContent = paused ? t('fs.resume') : t('fs.pause')
 }
 
+function restoreRoutedUpload(previous) {
+  const { file, session, path, name, size, offset, finishAttempted } = previous
+  if (!file || !session || !state.token) return
+  state.fs.upload = { file, session, path, name, size, offset, finishAttempted,
+    paused:true, active:false, cancelled:false, connection:captureConnection() }
+  const pct = Math.round(offset / Math.max(1, size) * 100)
+  showFsProgress(pct, offset, size)
+  setFsButtons(true, true)
+  setFsProgressText(t('fs.pausedPct', { pct }))
+}
 function pauseFsUpload() {
   const up = state.fs.upload
   if (!up) return
@@ -7580,6 +7723,7 @@ async function tryFsUpload(up, attempt) {
       let json = {}
       try { json = JSON.parse(xhr.responseText || '{}') } catch {}
       if (retryStatus(xhr.status)) return reject(transient('HTTP ' + xhr.status))
+      if ([200,201,409,422].includes(xhr.status)) up.finishAttempted = false
       resolve({ status: xhr.status, json })
     }
     xhr.onerror = () => { if (up.xhr === xhr) up.xhr = null; reject(transient(t('fs.networkError'))) }
@@ -7590,6 +7734,7 @@ async function tryFsUpload(up, attempt) {
       err.code = up.cancelled ? 'CANCELLED' : 'PAUSED'
       reject(err)
     }
+    if (params.finish === '1') up.finishAttempted = true
     xhr.send(blob)
   })
 
@@ -7618,6 +7763,11 @@ async function tryFsUpload(up, attempt) {
   try {
     const info = await probe()
     if (info === null || !valid()) return
+    if (up.finishAttempted && (info.targetExists || !(info.partExists || info.partialSize > 0))) {
+      throw new Error(window.I18N?.lang === 'en' ? 'Final upload unconfirmed. Check the destination before starting again.'
+        : '最后一块的提交结果未确认，请先检查目标文件，再决定是否重新上传。')
+    }
+    up.finishAttempted = false
     if (info.partialSize > 0) wasResumed = true
     if (info.targetExists && info.targetSize === up.size && !overwrite) {
       if (!confirm(t('fs.confirmOverwrite'))) { state.fs.upload = null; hideFsProgress(); setFsButtons(false); return }
@@ -9044,11 +9194,13 @@ async function downloadUpdate(force = false) {
 
 /* ---------------- 通知 ---------------- */
 const CAP = window.Capacitor || globalThis.DshTablet?.platform || null
-const pairedGuard = CAP?.isNativePlatform?.() ? window.DshNetwork?.guardPairedRequests?.((origin, token) =>
-  state.servers.find(s => {
+const pairedGuard = CAP?.isNativePlatform?.() ? window.DshNetwork?.guardPairedRequests?.((origin, token) => {
+  const matches = state.servers.filter(s => {
     if (!s.pairing || serverToken(s) !== token) return false
     try { return new URL(s.url).origin === origin } catch { return false }
-  })) : null
+  })
+  return matches.find(s=>s.group===state.activeGroup) || matches[0]
+}) : null
 // A read applies only to results already posted when this fresh tail request began.
 // Cache restoration, pagination, background refresh and failed renders never acknowledge a result.
 function queueNotificationRead(connection, id, history, incoming, before) {
@@ -9290,6 +9442,9 @@ async function openPendingNavigation() {
           }
           return
         }
+        // Only older untyped, single-host reminders used a session as a hint
+        // to open a question. A message summary has no pending request.
+        if (target.kind === 'messages' || target.pairingId) return
         const question = state.questions.find(q => q.sessionId === target.sessionId)
         if (question) openQuestionModal(question)
       } else if (kind === 'question' && requestId) {
@@ -9750,7 +9905,8 @@ async function syncPeakReminders() {
   const route = state.servers?.find(s => s.url === bgBase() && s.token === state.token && s.group === state.activeGroup)
   const pairingId = route?.pairing?.id || ''
   const pairingPin = route?.pairing?.source === 'relay' && !route.allowPlainRelay ? route.cacheRelayPin : ''
-  const config = { enabled, base: bgBase(), pairingId, pairingPin, token: state.token || '', clientId: CLIENT_ID || '' }
+  const config = { enabled:enabled && !!state.token, base:bgBase(), pairingId, pairingPin,
+    token:enabled ? state.token || '' : '', clientId:CLIENT_ID || '' }
   const status = $('peak-remind-status'), say = value => { if (status) status.textContent = value }
   const started = b.savePeakReminderConfig(JSON.stringify(config)) !== false
   if (!enabled) { say(''); return started }
@@ -10596,6 +10752,11 @@ function applyPairUrl(url, options = {}) {
     const relay = u.searchParams.get('relay') || ''
     state.scannedRelay = relay ? { origin: relay, servers, token: tok } : null
     if (hostId) {
+      // A new installation can reuse the same address and shared token. Run
+      // the normal identity transition even when both strings are unchanged.
+      const previous = state.servers.find(s=>s.group===state.activeGroup && s.url===previousServer && s.token===previousToken)
+      if (previousServer===servers[0] && previousToken===tok && (previous?.pairing?.id||previous?.treeHost)!==hostId)
+        state.token=''
       const match = state.servers.find(s => s.pairing?.id === hostId && s.token === tok)
       if (match) {
         state.activeGroup = match.group
@@ -11203,7 +11364,12 @@ function renderDshControlStatus(value) {
 
 async function loadDshControl() {
   if (!state.token || !$('dsh-control-desc')) return
+  if (dshControlPollPromise && dshControlPollContext?.valid()) return
+  state.controlTarget = null
+  dshControlButtonsBusy(true)
   const context = dshControlContext()
+  state.controlRead = context
+  const valid = () => context.valid() && state.controlRead === context
   if (activeGatewayCapability('dshLifecycle') === false) {
     renderDshControlStatus({
       supported: false,
@@ -11213,13 +11379,18 @@ async function loadDshControl() {
   }
   try {
     const res = await fetch(context.url, { headers: { authorization: 'Bearer ' + context.token }, cache: 'no-store', signal: AbortSignal.timeout(8000) })
-    if (!context.valid()) return
+    if (!valid()) return
     if (res.status === 401) return authFailure()
     const value = await readDshControlResponse(res)
-    if (!context.valid()) return
+    if (!valid()) return
     if (!res.ok) throw Object.assign(new Error(value.error || value.message || `HTTP ${res.status}`), { dshPayload: value })
     if (dshControlPollPromise && dshControlPollContext?.valid()) return
     renderDshControlStatus(value)
+    if (value.supported !== false && value.ok !== false) {
+      state.controlTarget = context
+      const desc = $('dsh-control-desc')
+      desc.textContent = (context.server ? new URL(context.url).host : location.host) + ' · ' + desc.textContent
+    }
     if (value.operation?.operationId && !value.operation.done) {
       dshControlPollContext = context
       const job = pollDshControlOperation(value.operation.operationId, value.operation, context)
@@ -11231,14 +11402,31 @@ async function loadDshControl() {
       dshControlPollPromise = job
     }
   } catch (error) {
-    if (!context.valid()) return
+    if (!valid()) return
+    state.controlTarget = null
+    dshControlButtonsBusy(true)
     $('dsh-control-desc').textContent = t('settings.dshStatusFailed', { msg: error?.dshPayload ? dshControlFailureText(error.dshPayload) : t('conn.off') })
   }
 }
 
+function resetDshControlTarget() {
+  state.controlRead = state.controlTarget = null
+  dshControlPollContext = dshControlPollPromise = null
+  dshControlButtonsBusy(true)
+  const desc = $('dsh-control-desc')
+  if (desc) desc.textContent = t(state.token ? 'settings.dshControlProbing' : 'token.notSetHint')
+  const steps = $('dsh-control-steps')
+  steps?.classList.add('hidden')
+  steps?.replaceChildren?.()
+  const owner = captureConnection()
+  if (owner.token) queueMicrotask(() => { if (owner.valid()) void loadDshControl() })
+}
+
 async function controlDsh(action) {
   if (dshControlPollPromise && dshControlPollContext?.valid()) return
-  const context = dshControlContext(), requestId = uuid()
+  const context = state.controlTarget
+  if (!context?.valid()) return
+  const requestId = uuid()
   let release
   const busy = new Promise(resolve => { release = resolve })
   dshControlPollPromise = busy; dshControlPollContext = context
@@ -11617,8 +11805,6 @@ function bindUi() {
     const button = e.target.closest('[data-remove-image]')
     if (button) removeComposerImage(button.dataset.removeImage)
   })
-  $('composer-camera-input').addEventListener('change', (e) => { addComposerImages(e.target.files); e.target.value = '' })
-  $('composer-gallery-input').addEventListener('change', (e) => { addComposerImages(e.target.files); e.target.value = '' })
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#composer-image-menu, #btn-image')) {
       $('composer-image-menu')?.classList.add('hidden')
@@ -12086,6 +12272,7 @@ async function boot() {
   }
   initToken()
   bindUi()
+  state.controlPanelReady = true
   if (typeof initBcFeatures === 'function') initBcFeatures()
   syncBgConfig()
   renderAnnouncementBoard()
@@ -12161,7 +12348,7 @@ function mountWorkflow() {
       }catch(error){if(connection.valid())toast(error.message,'err')}
     },
     command: runSlashCommand, refresh: refreshAll, retry: () => { openStreams(true); startOverviewDetection(true); void refreshAll() },
-    operations: () => { const connection=captureConnection(); return { url:apiUrl,headers:{authorization:'Bearer '+connection.token},valid:connection.valid } },
+    operations: () => { const connection=captureConnection(); return { url:apiUrl,headers:{authorization:'Bearer '+connection.token},scopeEnabled:activeGatewayCapability('receiptScope')===true,valid:connection.valid } },
     importTree: tree=>{
       importPersonalTree(tree)
       window.DshDeviceHub?.installTree(tree, false)
@@ -12320,11 +12507,12 @@ async function selectPersonalHost(host, valid, unavailable, denied) {
   const entry = best.entry
   selectFastestServer.request = (selectFastestServer.request || 0) + 1
   state.selectingServer = false
-  resetFsForServer()
+  const restoreUpload = state.server !== entry.url || state.token !== best.token ? resetFsForServer(entry) : null
   state.activeGroup = entry.group
   state.groupActive[entry.group] = entry.id
   state.server = entry.url
   state.token = best.token
+  restoreUpload?.()
   LS.set('token', state.token)
   saveServers()
   renderServers()
@@ -12348,7 +12536,7 @@ function offlineHistoryScopes(host) {
       (entry.url===other.url || peer && verifiedCachePeer(other.url,token)===peer))
     if (ambiguous) continue
     scopes.add(historyCacheScope(entry.url,token))
-    if (peer) scopes.add(cacheKeyFor('history',[entry.url,token]))
+    if (peer && !globalThis.DshSessionCache?.boundHost?.(state,entry.url,token)) scopes.add(cacheKeyFor('history',[entry.url,token]))
   }
   return scopes
 }
@@ -12436,7 +12624,7 @@ async function clearWorkflowData(kind) {
     return toast(english ? 'Cache cleared' : '缓存已清除', 'ok')
   }
   if (kind === 'connection') {
-    const connection = captureConnection(), scopes = connectionCacheReadKeys('history')
+    const connection = captureConnection(), scopes = connectionCacheReadKeys('history', state.server, state.token, true)
     cancelHistoryLoad()
     await Promise.all(scopes.flatMap(scope => [
       window.DshImageCache.clear(scope),
@@ -12451,6 +12639,7 @@ async function clearWorkflowData(kind) {
       if (current.pairing) recordAddressChange(current, true)
       globalThis.DshDeviceHub?.forget(current)
     }
+      for (const scope of scopes) state.approvalStore?.remove(scope)
     if (current) state.servers = state.servers.filter(server => server.id !== current.id)
     state.groupActive[state.activeGroup] = ''
     state.token = ''; state.server = ''; LS.del('token'); LS.del('server'); saveServers()
@@ -12516,8 +12705,11 @@ function openPluginPage(route = 'manage') {
 }
 
 // Operation logs stay on this device; users can copy or export them.
-globalThis.DshDiagnostics?.configure({surface:"mobile",copy:copyText,snapshot:()=>({sessionId:state.current,server:state.server,loading:!!state.history.loading,loaded:!!state.history.loaded,count:state.history.visible.length,...globalThis.DshDiagnostics.nativeSnapshot()})})
+globalThis.DshDiagnostics?.configure({surface:"mobile",copy:copyText,
+  owner:()=>({server:state.server,host:currentServerEntry()?.pairing?.id,generation:connectionGeneration}),
+  snapshot:()=>({sessionId:state.current,server:state.server,loading:!!state.history.loading,loaded:!!state.history.loaded,count:state.history.visible.length,...globalThis.DshDiagnostics.nativeSnapshot()})})
 globalThis.DshFileInbox?.mount({ capture: captureConnection, url: apiUrl,
+  owner: () => globalThis.DshSessionCache?.boundHost?.(state,state.server,state.token) || verifiedCachePeer(state.server,state.token) || state.server || location.origin,
   context: () => ({ sessionId: state.current, inChat: !$('view-session').classList.contains('hidden') }),
   sessionTitle: id => sessionTitleValue(state.byId.get(id)), openFiles: () => showView('view-files'),
   headers: connection => ({ authorization: 'Bearer ' + connection.token, 'x-dsh-remote-client': CAP?.isNativePlatform?.() ? 'app' : 'web', ...clientIdHeaders() }),

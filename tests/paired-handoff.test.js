@@ -146,10 +146,14 @@ test('Android switches only inside the same verified pairing and keeps the conve
   assert.equal(state.server, old)
   assert.ok(!h.probes.includes(relay), 'healthy direct route does not spend relay traffic')
   const previous = c.captureConnection()
+  state.models = { loading:true }
+  state.modelSettings = { status:'loading' }
   h.hosts.delete(old)
   h.change()
   await select()
   assert.equal(state.server, relay)
+  assert.equal(state.models.loading, false)
+  assert.equal(state.modelSettings.status, 'idle')
   assert.equal(previous.valid(), false)
   h.hosts.set(next, {})
   state.servers.push(route(next, 'auto'))
@@ -224,6 +228,7 @@ test('background poll and reminder configs carry the paired host ID and relay pi
   c.saveBgConfig(false)
   await c.syncPeakReminders()
   assert.deepEqual(configs.map(v => [v.pairingId, v.pairingPin]), [[hostId, value.cacheRelayPin], [hostId, value.cacheRelayPin]])
+  assert.equal(configs[1].token,'','disabled peak reminders must not retain the credential')
   value.allowPlainRelay = true
   c.saveBgConfig(false)
   assert.equal(configs.at(-1).pairingPin, '')

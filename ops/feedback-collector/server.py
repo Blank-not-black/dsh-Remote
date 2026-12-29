@@ -89,7 +89,7 @@ def diagnostic_facts(value):
             result[key] = value[key]
     if value.get('method') in DIAGNOSTIC_SCHEMA['methods']:
         result['method'] = value['method']
-    for key in ('sessionRef', 'serverRef', 'announcementRef', 'traceId'):
+    for key in ('sessionRef', 'serverRef', 'hostRef', 'connectionRef', 'announcementRef', 'traceId'):
         checked = hex_value(value.get(key), 24 if key == 'traceId' else 16)
         if checked:
             result[key] = checked

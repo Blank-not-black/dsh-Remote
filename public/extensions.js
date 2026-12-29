@@ -228,6 +228,7 @@ window.DshExtensions = (() => {
       reload.disabled=s.catalog.status==='loading'
       if(reload.disabled){custom.append(node('p',translate('正在读取页面…','Loading pages…'),'ext-empty'));return}
       if(s.catalog.status==='hidden'){custom.append(node('p',translate('暂时无法读取扩展，请刷新重试。','Could not load extensions. Please retry.'),'re-catalog-note'));return}
+      if(s.catalog.status==='device-grant-required'){custom.append(node('p',translate('自定义扩展需要这台电脑的独立设备授权。','Custom extensions require an independent device grant on this computer.'),'re-catalog-note'));return}
       if(s.catalog.status==='relay-limited'){custom.append(node('p',translate('当前中转不支持自定义扩展，请更新中转或使用直连。','This relay does not support custom extensions. Update the relay or connect directly.'),'re-catalog-note'));return}
       if(s.catalog.status==='unsupported'){custom.append(node('p',translate('当前主机或网关不支持自定义扩展','Custom extensions are not supported by this host or gateway'),'re-catalog-note'));return}
       const section=node('section',null,'re-catalog');section.setAttribute('aria-label',translate('自定义扩展','Custom extensions'))
@@ -287,7 +288,7 @@ window.DshExtensions = (() => {
             items.push(ext)
           }
           s.catalog={status:'ready',items,unavailable:Number.isFinite(result.unavailableCount)?result.unavailableCount:hiddenUnavailable}
-        }else if(result&&['unsupported','relay-limited'].includes(result.state))s.catalog={status:result.state,items:[],unavailable:0}
+        }else if(result&&['unsupported','relay-limited','device-grant-required'].includes(result.state))s.catalog={status:result.state,items:[],unavailable:0}
         else s.catalog={status:'hidden',items:[],unavailable:0}
         renderCatalog()
       })()

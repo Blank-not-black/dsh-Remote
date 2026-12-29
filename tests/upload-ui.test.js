@@ -30,6 +30,33 @@ function fixture({ bytes = 'abcdef', probe, upload, confirm = () => true } = {})
   context.setTimeout = fn => setTimeout(fn, 1)
   return { context, up, calls, notices, run: () => context.runFsUpload(up), invalidate: () => { valid = false; context.state.fs.upload = null } }
 }
+test('manual verified route changes preserve an upload once and never restore cancelled transfers',()=>{
+  const a={url:'http://a',token:'one',pairing:{id:'peer'}},b={...a,url:'https://b'}
+  for(const [target,cancelled,keep] of [[b,false,true],[b,true,false],[{...b,token:'two'},false,false],[{...b,pairing:{id:'other'}},false,false]]){
+    const upload={file:{},cancelled},state={fs:{upload},servers:[a,target],server:a.url,token:a.token}
+    let restored
+    const c={state,LS:{del(){}},pairedGuard:{},serverToken:s=>s.token,clearFsServerView(){upload.cancelled=true;state.fs.upload=null},restoreRoutedUpload:u=>{restored=u}}
+    vm.runInNewContext(source.slice(source.indexOf('function resetFsForServer('),source.indexOf('const FS_PREVIEW_EXTENSIONS')),c)
+    const restore=c.resetFsForServer(target)
+    state.server=target.url;state.token=target.token
+    restore?.()
+    assert.equal(restored===upload,keep)
+  }
+})
+test('same-host handoff detaches old XHR and checks for an uncertain final commit before writing', async () => {
+  const h = fixture({probe:()=>({ok:true,partialSize:0,partExists:false,targetExists:true,targetSize:6})})
+  vm.runInContext(source.slice(source.indexOf('function restoreRoutedUpload('), source.indexOf('function pauseFsUpload(')), h.context)
+  const old={...h.up,finishAttempted:true,xhr:{},cancelled:true}
+  h.context.restoreRoutedUpload(old)
+  const next=h.context.state.fs.upload
+  assert.equal(next.paused,true)
+  assert.equal(next.file,old.file)
+  assert.equal(next.session,old.session)
+  assert.equal(next.xhr,undefined)
+  await h.context.runFsUpload(next)
+  assert.equal(h.calls.length,0)
+  assert.equal(next.paused,true)
+})
 test('断线后重新探测偏移、重建哈希，暂停和配额错误不会被重试覆盖', async () => {
   let probes = 0
   const h = fixture({ probe: () => ({ ok:true, partialSize: probes++ ? 2 : 0 }),

@@ -38,11 +38,14 @@ function treeAccess(registry, input, disconnect, closed = false, store) {
   const now = registry.now()
   if (action === 'list') {
     const services = registry.read().grants.filter(g => g.treeBinding === hash && !g.revokedAt).map(root => ({
-      id: root.id, treeIssued: !!root.treeIssued, plan: root.plan || 'standard', expiresAt: root.expiresAt,
+      id: root.id, treeIssued: !!root.treeIssued, plan: root.plan || 'standard', expiresAt: root.expiresAt, maxHosts: MAX_HOSTS,
       pending: !!root.afdianPending?.length, active: active(root, now),
       seats: members(root).map(s => ({ id: s.id, fingerprint: fingerprint(s), pending: !s.publicKey }))
     }))
-    return { services, maxHosts: MAX_HOSTS }
+    // Pricing remains owned by the order service. Period limits and the
+    // number of computers in a subscription are independent quantities.
+    return { services, maxHosts: MAX_HOSTS,
+      ...(store?.serviceOrders ? { currency: 'CNY', maxInitialPeriods: require('./sponsor-orders.cjs').MAX_PERIODS } : {}) }
   }
   if (action === 'key') {
     const state = registry.read()

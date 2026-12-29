@@ -142,7 +142,7 @@ test('Desktop first setup exposes token input without calling an unsupported pro
  const source=fs.readFileSync(path.join(__dirname,'../public/desktop/desktop.js'),'utf8'),html=fs.readFileSync(path.join(__dirname,'../public/desktop/desktop.html'),'utf8')
  assert.doesNotMatch(source.slice(source.indexOf('async function start()')),/prompt\(/)
  assert.match(html,/id="desktop-token-input" type="password" autocomplete="off"/)
- assert.match(source,/if \(!state\.token\) \{ showView\('view-settings'\)/)
+ assert.match(source,/if \(!state\.token\) \{\s+showView\('view-settings'\)/)
 })
 
 test('upstream phase separates a booting DSH from a dead one and keeps older gateways unchanged',()=>{

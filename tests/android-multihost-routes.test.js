@@ -74,6 +74,29 @@ function fixture() {
   return { c, state, a, b, alt, relay, live, configs, calls, probes, tap }
 }
 
+test('a message summary opens the conversation and never a pending question', async () => {
+  for (const changes of [{kind:'messages'}, {}, {kind:'messages',pairingId:undefined}]) {
+    const { b, tap, calls } = fixture()
+    await tap(b, changes)
+    assert.deepEqual(calls,['b/S'])
+  }
+  const java = 'android/app/src/main/java/com/dshremote/app/'
+  assert.match(fs.readFileSync(java+'RemotePollService.java','utf8'),/putExtra\("pending_messages", true\)/)
+  assert.match(fs.readFileSync(java+'MainActivity.java','utf8'),/getBooleanExtra\("pending_messages", false\)\) value.put\("kind", "messages"\)/)
+})
+test('removing the active route also retires its peak reminder, keeping other host polls',async()=>{
+  const { c, a, configs } = fixture(), peak=[]
+  c.state.groups=['a','b']
+  c.NativeBackground.savePeakReminderConfig = raw=>peak.push(JSON.parse(raw))
+  Object.assign(c,{verifiedCachePeer(){},cacheKeyFor:()=>'',clearSessionCache(){},groupServers:()=>[],
+    DshHistory:{cacheClear(){}}, resetFsForServer(){},t:s=>s})
+  vm.runInContext(part('function removeServer('),c)
+  c.removeServer(a.id)
+  await Promise.resolve()
+  assert.deepEqual(peak,[{enabled:false}])
+  assert.deepEqual(configs.at(-1).hosts.map(h=>h.pairingId),[B])
+})
+
 test('receiver groups by verified host and credential, prefers live routes and keeps one relay fallback near the front', () => {
   const { c, a, b, relay, alt, live, configs, state } = fixture()
   live.set(B, alt)

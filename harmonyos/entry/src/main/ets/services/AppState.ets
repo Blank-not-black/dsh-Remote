@@ -88,6 +88,9 @@ export class AppState {
   /** 每会话 projection 合并值（sessionId → values；goal/todos/sessionStats/...） */
   private projectionValues: Map<string, Record<string, Object>> = new Map()
   /** 待处理的工具审批 */
+  private requestOwner: string = ''
+  private nextRequestId: number = 0
+  private responding: Set<number> = new Set()
   pendingApprovals: PendingApproval[] = []
   /** 待处理的用户提问 */
   pendingQuestions: PendingQuestion[] = []
@@ -178,12 +181,38 @@ export class AppState {
     }
     this.server = found
     this.connectionGeneration++
+    this.requestOwner = this.connectionContext()
+    if (this.refreshTimer >= 0) clearTimeout(this.refreshTimer)
+    this.refreshTimer = -1
+    this.lastHealthAt = 0
+    this.health = null
+    this.lastError = ''
+    this.sessions = []
+    this.sessionsLoading = false
+    this.statsLoading = false
+    this.totalTokens7d = 0
+    this.totalSessionCount = 0
+    this.statsText = ''
+    this.statsDays = []
+    this.workspaces = []
+    this.archivedSessionIds = []
+    this.handoff = null
+    this.announcements = []
+    this.updateInfo = null
+    this.activeSessionId = ''
+    this.chatSink = null
+    this.projectionSink = null
+    this.projectionValues.clear()
+    this.projectionSeq.clear()
+    this.pendingApprovals = []
+    this.pendingQuestions = []
+    this.responding.clear()
+    StorageService.putString(Constants.KEY_FORM_STATE, '')
     AppStorage.setOrCreate('connectionGeneration', this.connectionGeneration)
     if (!found) {
       this.mode = 'idle'
       this.statusText = I18n.t('未连接', 'Not connected')
-      this.health = null
-      this.sessions = []
+      RealtimeService.getInstance().stop()
       return
     }
     this.mode = 'connecting'
@@ -202,12 +231,13 @@ export class AppState {
       return
     }
     const clientId = StorageService.getOrCreateClientId()
+    const owner = this.connectionContext()
     RealtimeService.getInstance().start(s.normalizedUrl(), s.token, clientId,
       (kind: string, frame: string) => {
-        AppState.instance.handleFrame(kind, frame)
+        if (owner === this.connectionContext()) this.handleFrame(kind, frame)
       },
       (m: string) => {
-        AppState.instance.onModeChanged(m)
+        if (owner === this.connectionContext()) this.onModeChanged(m)
       })
   }
 
@@ -272,18 +302,19 @@ export class AppState {
       const rpcId = String(full['rpcId'] ?? '')
       const approvalId = String(payload['approvalId'] ?? '')
       const sessionId = String(payload['sessionId'] ?? '')
+      if (!rpcId || !sessionId || !approvalId) return
       const toolName = String(payload['toolName'] ?? '工具')
       const summary = String(payload['summary'] ?? '')
       let exists = false
       for (const a of this.pendingApprovals) {
-        if (a.approvalId === approvalId && a.rpcId === rpcId) {
+        if (a.approvalId === approvalId && a.rpcId === rpcId && a.sessionId === sessionId) {
           exists = true
           break
         }
       }
       if (!exists) {
         this.pendingApprovals = [...this.pendingApprovals,
-          new PendingApproval(rpcId, sessionId, approvalId, toolName, summary)]
+          new PendingApproval(++this.nextRequestId, this.connectionGeneration, rpcId, sessionId, approvalId, toolName, summary)]
         if (this.notifyEnabled) {
           NotificationService.notifyApproval(toolName)
         }
@@ -292,25 +323,28 @@ export class AppState {
     }
     if (kind === 'mux' && type === 'approval/resolved') {
       const approvalId = String(payload['approvalId'] ?? '')
-      this.pendingApprovals = this.pendingApprovals.filter((a) => a.approvalId !== approvalId)
+      const sid = String(payload['sessionId'] ?? '')
+      this.pendingApprovals = this.pendingApprovals.filter(a =>
+        a.approvalId !== approvalId || (!!sid && a.sessionId !== sid))
       return
     }
     if (kind === 'mux' && type === 'question/requested') {
       const rpcId = String(full['rpcId'] ?? '')
       const sessionId = String(payload['sessionId'] ?? '')
+      if (!rpcId || !sessionId) return
       const questions = payload['questions'] as Array<Record<string, Object>> ?? []
       const title = questions.length > 0 ?
         String(questions[0]['question'] ?? '') : I18n.t('待回答', 'Pending answer')
       let exists = false
       for (const q of this.pendingQuestions) {
-        if (q.rpcId === rpcId) {
+        if (q.rpcId === rpcId && q.sessionId === sessionId) {
           exists = true
           break
         }
       }
       if (!exists) {
         this.pendingQuestions = [...this.pendingQuestions,
-          new PendingQuestion(rpcId, sessionId, questions, title)]
+          new PendingQuestion(++this.nextRequestId, this.connectionGeneration, rpcId, sessionId, questions, title)]
         if (this.notifyEnabled) {
           NotificationService.notifyQuestion(title)
         }
@@ -319,7 +353,8 @@ export class AppState {
     }
     if (kind === 'mux' && type === 'question/resolved') {
       const rpcId = String(payload['questionRpcId'] ?? '')
-      this.pendingQuestions = this.pendingQuestions.filter((q) => q.rpcId !== rpcId)
+      const sid = String(payload['sessionId'] ?? '')
+      this.pendingQuestions = this.pendingQuestions.filter(q => q.rpcId !== rpcId || (!!sid && q.sessionId !== sid))
       return
     }
     if (kind === 'mux' && type === 'session/projection') {
@@ -386,6 +421,7 @@ export class AppState {
 
   /** 归档会话（workspace.archiveSession，与 Web 端 sc-archive-btn 一致） */
   async archiveSession(sessionId: string): Promise<boolean> {
+    const owner = this.connectionContext()
     const s = this.server
     if (!s) {
       return false
@@ -393,13 +429,17 @@ export class AppState {
     try {
       const payload: Record<string, Object> = { 'sessionId': sessionId }
       await GatewayApi.rpc(s.normalizedUrl(), s.token, 'workspace.archiveSession', payload)
+      if (owner !== this.connectionContext()) return false
       if (this.archivedSessionIds.indexOf(sessionId) < 0) {
         this.archivedSessionIds = [...this.archivedSessionIds, sessionId]
       }
       await this.refreshSessions()
+      if (owner !== this.connectionContext()) return false
       await this.refreshWorkspaces()
+      if (owner !== this.connectionContext()) return false
       return true
     } catch (e) {
+      if (owner !== this.connectionContext()) return false
       this.lastError = I18n.t('归档失败：', 'Archive failed: ') + (e as Error).message
       return false
     }
@@ -407,6 +447,7 @@ export class AppState {
 
   /** 取消归档（workspace.archiveSession 反向语义由 DSH 侧处理；失败静默提示） */
   async unarchiveSession(sessionId: string): Promise<boolean> {
+    const owner = this.connectionContext()
     const s = this.server
     if (!s) {
       return false
@@ -414,11 +455,15 @@ export class AppState {
     try {
       const payload: Record<string, Object> = { 'sessionId': sessionId, 'archived': false }
       await GatewayApi.rpc(s.normalizedUrl(), s.token, 'workspace.archiveSession', payload)
+      if (owner !== this.connectionContext()) return false
       this.archivedSessionIds = this.archivedSessionIds.filter((id: string) => id !== sessionId)
       await this.refreshSessions()
+      if (owner !== this.connectionContext()) return false
       await this.refreshWorkspaces()
+      if (owner !== this.connectionContext()) return false
       return true
     } catch (e) {
+      if (owner !== this.connectionContext()) return false
       this.lastError = I18n.t('取消归档失败：', 'Unarchive failed: ') + (e as Error).message
       return false
     }
@@ -430,6 +475,7 @@ export class AppState {
    * 暴露删除能力后本方法无需改动即可生效。
    */
   async deleteSession(sessionId: string): Promise<boolean> {
+    const owner = this.connectionContext()
     const s = this.server
     if (!s) {
       return false
@@ -437,10 +483,14 @@ export class AppState {
     try {
       const payload: Record<string, Object> = { 'sessionId': sessionId }
       await GatewayApi.rpc(s.normalizedUrl(), s.token, 'session.delete', payload)
+      if (owner !== this.connectionContext()) return false
       await this.refreshSessions()
+      if (owner !== this.connectionContext()) return false
       await this.refreshWorkspaces()
+      if (owner !== this.connectionContext()) return false
       return true
     } catch (e) {
+      if (owner !== this.connectionContext()) return false
       this.lastError = I18n.t('删除失败：', 'Delete failed: ') + (e as Error).message
       return false
     }
@@ -559,61 +609,40 @@ export class AppState {
   }
 
   /** 工具审批：允许 / 拒绝 */
-  async approveApproval(approvalId: string, allow: boolean): Promise<boolean> {
-    const s = this.server
-    if (!s) {
-      return false
+  async approveApproval(card: PendingApproval, allow: boolean): Promise<boolean> {
+    const target = this.pendingApprovals.find(item => item.requestId === card.requestId)
+    if (!target || target.generation !== this.connectionGeneration) return false
+    const value: ApproveValue = {
+      sessionId: target.sessionId,
+      approvalId: target.approvalId,
+      outcome: allow ? 'allowed-once' : 'rejected'
     }
-    let target: PendingApproval | null = null
-    for (const a of this.pendingApprovals) {
-      if (a.approvalId === approvalId) {
-        target = a
-        break
-      }
-    }
-    if (!target) {
-      return false
-    }
-    try {
-      const value: ApproveValue = {
-        sessionId: target.sessionId,
-        approvalId: target.approvalId,
-        outcome: allow ? 'allowed-once' : 'rejected'
-      }
-      const ok = await GatewayApi.respond(s.normalizedUrl(), s.token, target.rpcId, value)
-      this.pendingApprovals = this.pendingApprovals.filter((a) => a.approvalId !== approvalId)
-      return ok
-    } catch (e) {
-      Logger.warn('approve failed: ' + (e as Error).message)
-      return false
-    }
+    return this.respondOnce(target.requestId, target.rpcId, value)
   }
 
-  /** 用户提问：提交回答（answers: [{id, selected[], custom?}]） */
-  async answerQuestion(rpcId: string, answers: Array<AnswerItem>): Promise<boolean> {
+  async answerQuestion(card: PendingQuestion, answers: Array<AnswerItem>): Promise<boolean> {
+    const target = this.pendingQuestions.find(item => item.requestId === card.requestId)
+    if (!target || target.generation !== this.connectionGeneration) return false
+    const body: AnswerBody = { answers: answers }
+    const value: AnswerValue = { sessionId: target.sessionId, answer: body }
+    return this.respondOnce(target.requestId, target.rpcId, value)
+  }
+
+  private async respondOnce(requestId: number, rpcId: string, value: Object): Promise<boolean> {
     const s = this.server
-    if (!s) {
-      return false
-    }
-    let target: PendingQuestion | null = null
-    for (const q of this.pendingQuestions) {
-      if (q.rpcId === rpcId) {
-        target = q
-        break
-      }
-    }
-    if (!target) {
-      return false
-    }
+    if (!s || this.requestOwner !== this.connectionContext() || this.responding.has(requestId)) return false
+    const owner = this.connectionContext()
+    this.responding.add(requestId)
     try {
-      const body: AnswerBody = { answers: answers }
-      const value: AnswerValue = { sessionId: target.sessionId, answer: body }
-      const ok = await GatewayApi.respond(s.normalizedUrl(), s.token, target.rpcId, value)
-      this.pendingQuestions = this.pendingQuestions.filter((q) => q.rpcId !== rpcId)
-      return ok
-    } catch (e) {
-      Logger.warn('answer failed: ' + (e as Error).message)
+      const ok = await GatewayApi.respond(s.normalizedUrl(), s.token, rpcId, value)
+      if (!ok || owner !== this.connectionContext()) return false
+      this.pendingApprovals = this.pendingApprovals.filter(a => a.requestId !== requestId)
+      this.pendingQuestions = this.pendingQuestions.filter(q => q.requestId !== requestId)
+      return true
+    } catch {
       return false
+    } finally {
+      this.responding.delete(requestId)
     }
   }
 
@@ -628,6 +657,7 @@ export class AppState {
   }
 
   async refreshHealth(): Promise<void> {
+    const owner = this.connectionContext()
     const s = this.server
     if (!s) {
       return
@@ -639,11 +669,13 @@ export class AppState {
     this.lastHealthAt = now
     try {
       const h = await GatewayApi.getHealth(s.normalizedUrl())
+      if (owner !== this.connectionContext()) return
       this.health = h
       if (this.mode === 'connecting' || this.mode === 'idle') {
         this.mode = 'connecting'
       }
     } catch (e) {
+      if (owner !== this.connectionContext()) return
       this.health = null
       this.lastError = I18n.t('网关不可达：', 'Gateway unreachable: ') + s.normalizedUrl()
       Logger.warn(this.lastError)
@@ -651,6 +683,7 @@ export class AppState {
   }
 
   async refreshSessions(): Promise<void> {
+    const owner = this.connectionContext()
     const s = this.server
     if (!s || s.token.length === 0) {
       return
@@ -662,6 +695,7 @@ export class AppState {
     try {
       const empty: Record<string, Object> = {}
       const value = await GatewayApi.rpc(s.normalizedUrl(), s.token, 'session.list', empty)
+      if (owner !== this.connectionContext()) return
       // session.list 项内的 projections 是初始快照（对齐 Web 端 hydrateSessionProjections）
       SessionView.hydrateProjections(value,
         (sessionId: string, seq: number, values: Record<string, Object>) => {
@@ -688,6 +722,7 @@ export class AppState {
       this.lastError = ''
       this.sessionsLoading = false
     } catch (e) {
+      if (owner !== this.connectionContext()) return
       const msg = (e as Error).message
       if (msg === 'AUTH') {
         this.lastError = I18n.t('令牌无效，请在设置中重新配置', 'Token invalid; re-pair in Settings')
@@ -704,15 +739,18 @@ export class AppState {
    * 本设备自己写的记录不展示（clientId 比对）；失败静默保持上次值。
    */
   async refreshHandoff(): Promise<void> {
+    const owner = this.connectionContext()
     const s = this.server
     if (!s || s.token.length === 0) {
       return
     }
     try {
       const h = await GatewayApi.handoffGet(s.normalizedUrl(), s.token)
+      if (owner !== this.connectionContext()) return
       const mine = StorageService.getOrCreateClientId()
       this.handoff = h && h.clientId !== mine ? h : null
     } catch (e) {
+      if (owner !== this.connectionContext()) return
       // 接续是增强能力：拉不到就当作没有，不打扰会话列表
       Logger.warn('handoff fetch failed: ' + (e as Error).message)
     }
@@ -763,6 +801,7 @@ export class AppState {
   }
 
   async refreshStats(): Promise<void> {
+    const owner = this.connectionContext()
     const s = this.server
     if (!s || s.token.length === 0) {
       return
@@ -773,6 +812,7 @@ export class AppState {
     }
     try {
       const data = await GatewayApi.statsSummary(s.normalizedUrl(), s.token, Constants.STATS_DAYS)
+      if (owner !== this.connectionContext()) return
       const rawDays = data['days'] as Array<Record<string, Object>> ?? []
       this.statsDays = StatsDay.fromArray(rawDays)
       let total: number = 0
@@ -783,6 +823,7 @@ export class AppState {
       this.statsText = I18n.t('近 ' + Constants.STATS_DAYS.toString() + ' 日 Token 总量', 'Token total, last ' + Constants.STATS_DAYS.toString() + ' days')
       this.statsLoading = false
     } catch (e) {
+      if (owner !== this.connectionContext()) return
       this.totalTokens7d = 0
       this.statsDays = []
       this.statsText = I18n.t('统计暂不可用', 'Stats unavailable')
@@ -819,6 +860,7 @@ export class AppState {
 
   /** 新建会话（可指定工作区）；成功返回新 sessionId */
   async createSession(workspaceId: string): Promise<string> {
+    const owner = this.connectionContext()
     const s = this.server
     if (!s || s.token.length === 0) {
       this.lastError = I18n.t('未连接服务器', 'Server not connected')
@@ -827,10 +869,13 @@ export class AppState {
     try {
       const payload: SessionCreatePayload = workspaceId.length > 0 ? { workspaceId: workspaceId } : {}
       const v = await GatewayApi.rpc(s.normalizedUrl(), s.token, 'session.create', payload)
+      if (owner !== this.connectionContext()) return ''
       await this.refreshSessions()
+      if (owner !== this.connectionContext()) return ''
       const rec = v as Record<string, Object>
       return String(rec?.['sessionId'] ?? '')
     } catch (e) {
+      if (owner !== this.connectionContext()) return ''
       this.lastError = I18n.t('创建会话失败：', 'Create session failed: ') + (e as Error).message
       Logger.warn(this.lastError)
       return ''
@@ -839,6 +884,7 @@ export class AppState {
 
   /** 重命名会话（session.rename）；成功后刷新列表 */
   async renameSession(sessionId: string, title: string): Promise<boolean> {
+    const owner = this.connectionContext()
     const s = this.server
     if (!s || s.token.length === 0 || sessionId.length === 0) {
       return false
@@ -850,9 +896,12 @@ export class AppState {
     try {
       const payload: SessionRenamePayload = { sessionId: sessionId, title: trimmed }
       await GatewayApi.rpc(s.normalizedUrl(), s.token, 'session.rename', payload)
+      if (owner !== this.connectionContext()) return false
       await this.refreshSessions()
+      if (owner !== this.connectionContext()) return false
       return true
     } catch (e) {
+      if (owner !== this.connectionContext()) return false
       Logger.warn('rename failed: ' + (e as Error).message)
       return false
     }
@@ -860,6 +909,7 @@ export class AppState {
 
   /** 拉取工作区列表（workspace.list），供新建会话选择 */
   async refreshWorkspaces(): Promise<void> {
+    const owner = this.connectionContext()
     const s = this.server
     if (!s || s.token.length === 0) {
       this.workspaces = []
@@ -868,6 +918,7 @@ export class AppState {
     try {
       const empty: Record<string, Object> = {}
       const v = await GatewayApi.rpc(s.normalizedUrl(), s.token, 'workspace.list', empty)
+      if (owner !== this.connectionContext()) return
       this.workspaces = WorkspaceInfo.fromRpcValue(v)
       // archivedSessionIds 与 Web 端 wbArchived 同源：workspace.list 顶层字段
       this.archivedSessionIds = []
@@ -879,6 +930,7 @@ export class AppState {
         }
       }
     } catch (e) {
+      if (owner !== this.connectionContext()) return
       // 旧版网关/DSH 无该 RPC 时静默降级为不选工作区
       this.workspaces = []
       Logger.warn('workspace.list failed: ' + (e as Error).message)
@@ -933,12 +985,14 @@ export class AppState {
 
   /** 拉取公告（公开接口，失败静默） */
   async fetchAnnouncements(): Promise<void> {
+    const owner = this.connectionContext()
     const s = this.server
     if (!s) {
       return
     }
     try {
       const raw = await GatewayApi.fetchAnnouncementsRaw(s.normalizedUrl())
+      if (owner !== this.connectionContext()) return
       let list: Array<Record<string, Object>> = []
       if (Array.isArray(raw)) {
         list = raw as Array<Record<string, Object>>
@@ -966,6 +1020,7 @@ export class AppState {
       // 收过的公告进本地历史（合并去重、倒序、上限 50 条，对齐 Web 端 storeAnnouncementHistory）
       this.storeAnnouncementHistory(out)
     } catch (e) {
+      if (owner !== this.connectionContext()) return
       // 公告拉取失败不打扰主流程
     }
   }
@@ -1025,6 +1080,7 @@ export class AppState {
 
   /** 提交公告投票（POST /feedback），成功记录本地 */
   async submitVote(announcementId: string, pollId: string, optionId: string): Promise<boolean> {
+    const owner = this.connectionContext()
     const s = this.server
     if (!s) {
       return false
@@ -1039,6 +1095,7 @@ export class AppState {
     }
     try {
       const ok = await GatewayApi.postFeedback(s.normalizedUrl(), s.token, payload)
+      if (owner !== this.connectionContext()) return false
       if (!ok) {
         return false
       }
@@ -1065,6 +1122,7 @@ export class AppState {
       StorageService.putString(Constants.KEY_ANN_VOTES, JSON.stringify(recs))
       return true
     } catch (e) {
+      if (owner !== this.connectionContext()) return false
       return false
     }
   }
@@ -1092,18 +1150,21 @@ export class AppState {
 
   /** 检查更新：比较 update.json 版本，有新版时填充 updateInfo */
   async checkUpdate(): Promise<void> {
+    const owner = this.connectionContext()
     const s = this.server
     if (!s) {
       return
     }
     try {
       const raw = await GatewayApi.fetchUpdateInfo(s.normalizedUrl())
+      if (owner !== this.connectionContext()) return
       const info = UpdateInfo.fromRecord(raw)
       if (info.version.length === 0) {
         return
       }
       this.updateInfo = info
     } catch (e) {
+      if (owner !== this.connectionContext()) return
       // 检查失败静默
     }
   }

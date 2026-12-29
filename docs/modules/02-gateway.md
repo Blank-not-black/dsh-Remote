@@ -12,6 +12,10 @@
 
 网关是 DSH Remote 的本地安全边界和连接中枢。它让手机或另一台电脑不必直接暴露 DSH Web，统一承接鉴权、HTTP/WS 代理、文件传输、状态诊断和统计。
 
+### 多主机迁移
+
+切换上游会作废旧实时连接、事件缓冲、游标、审批基线、聊天附件分片和从宿主发现的工作区根目录。切换前启动的探测和读取不得写回新一代状态。回执按绑定的宿主实例与授权查找。没有可验证启动配置时按上游地址隔离。文件页的临时分片带实例后缀，自动回收跳过其他实例与无归属的旧分片。回归见 `tests/upstream-hot-swap.test.js`、`tests/multihost-scope.test.js`、`tests/gateway.test.js`。
+
 ## 2. 代码结构
 
 | 文件/区域 | 作用 |
@@ -44,6 +48,8 @@
 - Token 统计实时接收与历史 session JSONL 回填。
 
 ## 4. 具体实现方式
+
+`serveAccountTree()` 对普通 `/device-tree/pair` 请求保留 8 KiB 上限。仅本机批准且未过期的 `joining` 阶段允许读入最多 256 KiB，超过 8 KiB 的请求还须匹配开始读取时的配对、签名控制端及入组回执。错误码 `PAIR_BODY_TOO_LARGE` 对应 HTTP 413。用 `tests/account-tree.test.js` 复验 48 台电脑及窗口前、中、后的拒绝路径。
 
 ### 鉴权与设备
 

@@ -7,11 +7,11 @@ import { FileDownload, StagedFile, removeStaged, saveToDevice } from '../service
 import { InboxTransfer, inboxCanReceive, inboxGatewayMessage, inboxPhase, matchesInboxAcceptance, matchesInboxReceipt,
   validInboxId, validInboxKey } from '../services/FileInbox';
 import { Gateway, GatewayError } from '../services/Gateway';
-import { historyCacheScope } from '../services/HistoryCache';
+import { authorizationScope } from '../services/HistoryCache';
+import { INBOX_PREFS } from '../services/FileInboxIdentity';
 import { fileSizeText } from '../services/HostFiles';
 import { UiCard, UiChip, UiIconButton, UiPageHead, UiPrimaryButton, UiSectionHead } from './UiKit';
 
-const INBOX_PREFS = 'remote_file_inbox';
 const POLL_MS = 15000;
 const REGISTRATION_MS = 20000;
 
@@ -81,20 +81,30 @@ export struct FileInboxPage {
   }
 
   private async register(reader: Gateway, storage: preferences.Preferences): Promise<void> {
-    const saved = await storage.get('receiver_key', '');
+    const conn = reader.connection;
+    const scope = authorizationScope(conn.address, conn.token, conn.computerId);
+    if (!scope) throw new GatewayError('无法确认收件设备的主机。');
+    const saved = await storage.get('receiver_' + scope, '');
+    const old = await storage.get('legacy_' + scope, '');
+    const legacyKey = typeof old === 'string' && validInboxKey(old) ? old : undefined;
     let key = typeof saved === 'string' ? saved : '';
     if (!validInboxKey(key)) {
       const bytes = cryptoFramework.createRandom().generateRandomSync(32).data;
       key = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-      await storage.put('receiver_key', key);
+      await storage.put('receiver_' + scope, key);
       await storage.flush();
     }
     if (this.reader !== reader) return;
     try {
-      await reader.fileInbox<Object>(key, { action: 'register-device', name: 'DSH Remote 鸿蒙' });
+      await reader.fileInbox<Object>(key, { action: 'register-device', name: 'DSH Remote 鸿蒙', legacyKey: legacyKey });
+      if (legacyKey) {
+        await storage.delete('legacy_' + scope);
+        await storage.flush();
+      }
     } catch (error) {
       if (!(error instanceof GatewayError)) throw new GatewayError('收件设备登记失败。');
       if (error.status !== 400 || (error.code && error.code !== 'invalid-action') || this.reader !== reader) throw error;
+      if (legacyKey) key = legacyKey;
       await reader.fileInbox<Object>(key, { action: 'register', name: 'DSH Remote 鸿蒙' });
     }
     if (this.reader === reader) {
@@ -176,9 +186,9 @@ export struct FileInboxPage {
     return error instanceof GatewayError ? inboxGatewayMessage(error.status, error.code) || error.message : fallback;
   }
 
-  // 同一令牌切换直连和中转时继续补发原设备回执，偏好键中不保存令牌。
+  // 同一电脑和凭据的直连及中转共用回执。未验证电脑时按地址隔离。
   private receiptKey(connection: Connection): string {
-    return 'receipt_' + historyCacheScope('file-inbox-device', connection.token);
+    return 'receipt_' + authorizationScope(connection.address, connection.token, connection.computerId);
   }
 
   private async clearReceipt(reader: Gateway, storage: preferences.Preferences, id: string, message: string): Promise<void> {

@@ -18,69 +18,13 @@ window.__ModuleLoader__.load({
       storeRuntime = require('@deepseek-ai/dsh-client-runtime/client')
     }
 
-    var PLUGIN_THEMES = ['default', 'dark', 'light', 'neutral', 'mono', 'fish']
-    var ICON_PALETTES = {
-      default: { bg: '#F6F9FF', upper: '#4F7FEF', lower: '#8A64D8' },
-      dark: { bg: '#FFF4E3', upper: '#C66A00', lower: '#8A5A24' },
-      light: { bg: '#FFF9EF', upper: '#9B6A20', lower: '#66517F' },
-      neutral: { bg: '#F4F0DF', upper: '#585818', lower: '#832D15' },
-      mono: { bg: '#F5F5F5', upper: '#222222', lower: '#555555' },
-      fish: { bg: '#EAF6FF', upper: '#2F52D0', lower: '#537CC4' },
-    }
-
-    function currentPluginTheme() {
-      var saved = null
-      try { saved = localStorage.getItem('dshTheme') } catch (_) {}
-      if (PLUGIN_THEMES.indexOf(saved) >= 0) return saved
-      if (saved && saved.indexOf('custom:') === 0) {
-        try {
-          var first = JSON.parse(localStorage.getItem('dshSkinFirst'))
-          if (first && 'custom:' + first.id === saved) return first.mode === 'light' ? 'light' : 'default'
-        } catch (_) {}
-      }
-      return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'default'
-    }
-
-    function usePluginTheme() {
-      var themeState = React.useState(currentPluginTheme)
-      var theme = themeState[0]
-      var setTheme = themeState[1]
-      React.useEffect(function () {
-        var mq = window.matchMedia('(prefers-color-scheme: light)')
-        function sync() { setTheme(currentPluginTheme()) }
-        function onStorage(e) { if (!e || e.key === 'dshTheme' || e.key === 'dshSkinFirst') sync() }
-        function onMessage(e) {
-          var d = e.data
-          if (e.origin !== location.origin || !d || d.source !== 'dsh-remote-theme' || d.type !== 'change') return
-          if (PLUGIN_THEMES.indexOf(d.theme) >= 0) setTheme(d.theme)
-          else sync()
-        }
-        window.addEventListener('storage', onStorage)
-        window.addEventListener('message', onMessage)
-        if (mq.addEventListener) mq.addEventListener('change', sync)
-        else if (mq.addListener) mq.addListener(sync)
-        return function () {
-          window.removeEventListener('storage', onStorage)
-          window.removeEventListener('message', onMessage)
-          if (mq.removeEventListener) mq.removeEventListener('change', sync)
-          else if (mq.removeListener) mq.removeListener(sync)
-        }
-      }, [])
-      return theme
-    }
-
+    // Each image gets its own SVG document. Gradient IDs stay local even
+    // when the host mounts several entries or supplies an older React.
     function PluginIcon() {
-      var palette = ICON_PALETTES[usePluginTheme()] || ICON_PALETTES.default
-      var common = {
-        fill: 'none', strokeWidth: 2.8, strokeLinecap: 'square', strokeLinejoin: 'miter',
-      }
-      return React.createElement('svg', {
-        viewBox: '0 0 24 24', 'aria-hidden': true, focusable: false,
-        style: { width: 16, height: 16, flexShrink: 0, display: 'block' },
-      },
-        React.createElement('rect', { x: .75, y: .75, width: 22.5, height: 22.5, rx: 5, fill: palette.bg, stroke: 'rgba(15, 23, 42, .14)', strokeWidth: 1 }),
-        React.createElement('path', Object.assign({ d: 'M10 6l4 4 4-4m-4 4 4 4', stroke: palette.upper }, common)),
-        React.createElement('path', Object.assign({ d: 'M6 10l4 4-4 4m4-4 4 4', stroke: palette.lower }, common)))
+      return React.createElement('img', {
+        src: '/remote/plugin-icon.svg', alt: '', 'aria-hidden': true, draggable: false,
+        width: 16, height: 16, style: { width: 16, height: 16, flexShrink: 0, display: 'block' },
+      })
     }
 
     var SEEN_KEY = 'dshRemoteConnectionEntrySeenV1'
@@ -264,11 +208,13 @@ window.__ModuleLoader__.load({
       TREE_UNSUPPORTED: '当前网关不支持设备树，请在网关与版本中更新或重启。', INVALID_TREE: '无法核对设备树，请检查请求或回执并重试。',
       TREE_DAMAGED: '本机设备树无法读取，已停止写入，请保留原文件。', INVALID_WALLET: '原办理凭证格式不正确。',
       INVALID_NAME: '请使用 1 至 26 个有效字符。', PAIR_ROLE_CHANGED: '控制设备已变化，请重新核对权限后确认。',
+      ROLE_CHANGED: '权限已变更，请同步设备并重新核对。', ROLE_CONFLICT: '多台电脑修改了权限，请同步设备并确认最终权限。',
+      HOST_CHANGED: '当前电脑已变化，请同步设备并重新核对。', INVALID_ROLE: '控制设备或权限已变化，请同步设备后重试。',
       ACCOUNT_MISMATCH: '设备树不属于此账户，已停止合并。', EXPIRED: '加入请求已过期，请在新电脑重新生成。', ALREADY_LINKED: '这台电脑已加入设备树，请同步设备。',
       LEGACY_CHECKOUT: '旧版订单请先取消自动分配，再用原凭证核单并重新分配，不要重复付款。',
       TREE_FULL: '设备树已满。', TREE_HOST_LIMIT: '这份资格已满，请在「主机分配」释放名额或增购资格。', TREE_MISMATCH: '资格已绑定其他设备树。',
       LINK_TREE_FIRST: '请先在原电脑绑定中转资格。', TERM_LIMIT: '每份资格最多 3 期，含在用和排队期数。', PURCHASE_PENDING: '上次办理尚未结束，请先核单。',
-      QUOTE_CHANGED: '可用期数已变化，请刷新后重新确认。', TARGET_OFFLINE_ONLY: '请在目标电脑启用云同步。', OLD_PLAN: '原套餐请从原申请续费。',
+      QUOTE_CHANGED: '价格、名额或可用期数有变，请刷新权益后重新确认。', TARGET_OFFLINE_ONLY: '请在目标电脑启用云同步。', OLD_PLAN: '原套餐请从原申请续费。',
       CLOUD_UNAVAILABLE: '暂时无法核单，请稍后刷新，不要重复付款。', ORDER_REVIEW: '请核对付款账号、订单号和专属留言。',
       SERVER_UPDATE_REQUIRED: '中转服务暂不支持自动绑定。', SALES_CLOSED: '已停止新购买和激活。', INSUFFICIENT_TERMS: '可分配期数不足，请刷新权益。',
       MODULE_UNAVAILABLE: '无法加载随插件安装的管理组件，请重新打开设置或检查插件版本。',
@@ -317,6 +263,7 @@ window.__ModuleLoader__.load({
       'quota-unavailable': '暂时无法获取流量', connecting: '连接中', offline: '离线', error: '连接异常', disconnected: '已断开' }
     const when = n => n ? new Date(n).toLocaleString('zh-CN', { hour12: false }) : '暂无记录'
     const deviceType = { app: 'App', mobileWeb: '手机 Web', desktopWeb: '电脑 Web' }
+    const authLabel = { tree: '个人设备授权', device: '独立设备密钥', shared: '共享令牌', quick: '临时连接', anonymous: '未认证' }
     const qq = '1106138825'
     const releases = 'https://github.com/Blank-not-black/dsh-Remote/releases/latest'
     const div = (className, ...children) => h('div', { className }, ...children)
@@ -334,15 +281,19 @@ window.__ModuleLoader__.load({
       if (host.split('.').some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) return false
       try { return new URL('http://' + host).hostname === host.toLowerCase() } catch { return false }
     }
-    function getManual(hostname) {
+    function hostIPScope(data, manual = false) {
+      const key = manual ? data.hostname : data.hostname + '|' + data.host
+      return data.instance && data.instance !== 'default' ? key + '|' + data.instance : key
+    }
+    function getManual(data) {
       try {
-        const value = JSON.parse(localStorage.getItem(manualKey) || '{}')[hostname]
+        const value = JSON.parse(localStorage.getItem(manualKey) || '{}')[hostIPScope(data, true)]
         if (Array.isArray(value)) return value.filter(validHost).slice(0, 32)
       } catch {}
       return []
     }
     function getExclusions(data) {
-      const scope = data.hostname + '|' + data.host
+      const scope = hostIPScope(data)
       try {
         const prefs = JSON.parse(localStorage.getItem(storageKey) || '{}')
         const value = prefs[scope]
@@ -560,16 +511,17 @@ window.__ModuleLoader__.load({
         const scanned = current.current.code
         return run('gateway', 'summary', { tracking: scanned?.tracking, session: scanned?.session }, value => {
           const prev = current.current
-          const extra = value.running ? getManual(value.hostname) : []
+          const extra = value.running ? getManual(value) : []
           const ips = orderIPs([...(value.ips || []), ...extra])
           const disabled = value.running ? getExclusions({ ...value, ips }) : []
           const next = { data: value, excluded: disabled, manual: extra }
-          if (!value.running || !value.local || prev.data && (value.hostname !== prev.data.hostname || value.port !== prev.data.port || value.dedicated !== prev.data.dedicated)) {
+          const changedInstance = prev.data && value.instance !== prev.data.instance
+          if (!value.running || !value.local || changedInstance || prev.data && (value.hostname !== prev.data.hostname || value.port !== prev.data.port || value.dedicated !== prev.data.dedicated)) {
             next.secret = null
             next.tree = null
             next.records = null
           }
-          if (prev.page === 'doctor' && (!value.running || !value.local || prev.data?.port !== value.port ||
+          if (prev.page === 'doctor' && (!value.running || !value.local || changedInstance || prev.data?.port !== value.port ||
               prev.data?.host !== value.host || prev.data?.ips?.join() !== value.ips?.join() || prev.excluded.join() !== disabled.join())) {
             cancel('panel')
             Object.assign(next, { lanReport: null, lanTask: '', confirm: null })
@@ -579,7 +531,7 @@ window.__ModuleLoader__.load({
           if (value.cloudflare?.phase === 'failed') next.awaitQuick = false
           if (!value.running || !value.dedicated) next.lan = null
           if (prev.code && prev.code === scanned) {
-            const paired = !scanned.pairId && !scanned.download && prev.page === 'pair' && scanned.session && value.devices?.find(d =>
+            const paired = !changedInstance && !scanned.pairId && !scanned.download && prev.page === 'pair' && scanned.session && value.devices?.find(d =>
               d.online && (d.justPaired || scanned.reserved && scanned.keyId && d.keyId === scanned.keyId))
             if (paired && !document.hidden && scanned.until > Date.now()) {
               cancel('redraw')
@@ -589,7 +541,7 @@ window.__ModuleLoader__.load({
               return
             }
             const enabled = ips.filter(ip => !disabled.includes(ip))
-            const reset = !value.running || !enabled.length || prev.data?.port !== value.port || prev.data?.host !== value.host ||
+            const reset = !value.running || changedInstance || !enabled.length || prev.data?.port !== value.port || prev.data?.host !== value.host ||
               prev.data?.dedicated !== value.dedicated || prev.code.keyId && !prev.code.reserved && !value.keys.some(k => k.id === prev.code.keyId)
             const relayChanged = !prev.code.download && (prev.code.relayUrl || '') !==
               (value.relay?.enabled && value.relay.phase !== 'expired' ? value.relay.publicUrl || '' : '')
@@ -741,7 +693,7 @@ window.__ModuleLoader__.load({
           : excluded.filter(i => !allIPs.includes(i))
         try {
           const prefs = JSON.parse(localStorage.getItem(storageKey) || '{}')
-          prefs[data.hostname + '|' + data.host] = values
+          prefs[hostIPScope(data)] = values
           localStorage.setItem(storageKey, JSON.stringify(prefs))
           change({ excluded: values, code: null, error: '' })
         } catch { change({ error: '无法保存地址选择，请检查本机存储。' }) }
@@ -754,7 +706,7 @@ window.__ModuleLoader__.load({
         try {
           const prefs = JSON.parse(localStorage.getItem(manualKey) || '{}')
           const values = remove ? manual.filter(ip => ip !== host) : [...manual, host]
-          prefs[data.hostname] = values
+          prefs[hostIPScope(data, true)] = values
           localStorage.setItem(manualKey, JSON.stringify(prefs))
           change({ manual: values, form: {}, code: null, error: '' })
         } catch { change({ error: '无法保存手动地址，请检查本机存储。' }) }
@@ -865,15 +817,15 @@ window.__ModuleLoader__.load({
       function devicesView(list, full = false) {
         const visible = full ? list : list.slice(0, 3)
         const count = list.filter(d => d.online).length
-        return section('最近连接的设备' + (list.length > 3 ? ' · ' + count + ' 台在线' : ''),
+        return section('最近的连接' + (list.length > 3 ? ' · ' + count + ' 条在线' : ''),
           ...visible.map(d => h('button', { type: 'button', className: 'row device', key: d.id, disabled: !!busy,
             onClick: () => go('device', { device: d, parent: full ? 'devices' : 'home', form: { name: d.note } }) },
             div('mark ' + d.kind, glyph(d.kind === 'app' ? 'phone' : d.kind, 20)),
-            div('fill', h('b', null, d.name), sub((deviceType[d.kind] || '远控') + ' · ' +
+            div('fill', h('b', null, d.name), sub([deviceType[d.kind] || '远控', authLabel[d.authType]].filter(Boolean).join(' · ') + ' · ' +
               (d.online ? localIP(d.ip) ? '本机回环' : d.ip : '上次连接 ' + when(d.lastSeen)))),
             status(d.online ? '在线' : '离线', d.online ? 'online' : ''), glyph('next', 14))),
           list.length > visible.length && h('button', { className: 'row', type: 'button', onClick: () => go('devices') },
-            div('fill', '查看全部 ' + list.length + ' 台设备'), glyph('next', 14)))
+            div('fill', '查看全部 ' + list.length + ' 条连接'), glyph('next', 14)))
       }
       function treeRequest(operation, payload = {}, message = '') {
         const sourcePage = current.current.page
@@ -892,8 +844,13 @@ window.__ModuleLoader__.load({
             const duration = operation === 'backup' ? 60000 : 600000
             change({ secret: { type: operation, text: reply.result, until: started + duration }, form: {}, confirm: null, info: '' })
           } else {
-            const reset = !read || now.tree?.account !== reply.tree.account || JSON.stringify(now.tree?.billing?.services) !== JSON.stringify(reply.tree.billing?.services)
-            change({ tree: reply.tree, ...(operation === 'refresh' && now.secret?.type === 'checkout' ? { secret: null } : {}), error: '', ...(reset ? { secret: null, confirm: null, form: {}, amounts: {}, info: message } : {}) })
+            const reset = !read || now.tree?.account !== reply.tree.account || now.tree?.host !== reply.tree.host ||
+              JSON.stringify(now.tree?.billing?.services) !== JSON.stringify(reply.tree.billing?.services)
+            // A sync started before the first click can finish while the user is reviewing.
+            const changed = now.confirm && (JSON.stringify(now.tree?.devices) !== JSON.stringify(reply.tree.devices) ||
+              JSON.stringify(now.tree?.billing) !== JSON.stringify(reply.tree.billing))
+            change({ tree: reply.tree, ...(operation === 'refresh' && now.secret?.type === 'checkout' ? { secret: null } : {}), error: '',
+              ...(reset ? { secret: null, confirm: null, form: {}, amounts: {}, info: message } : changed ? { confirm: null } : {}) })
           }
         })
       }
@@ -937,6 +894,28 @@ window.__ModuleLoader__.load({
       function treeInput(name, placeholder) {
         return h('textarea', { value: form[name] || '', rows: 3, placeholder, 'aria-label': placeholder,
           autoComplete: 'off', spellCheck: false, onChange: e => change({ form: { ...form, [name]: e.target.value }, confirm: null }) })
+      }
+      function deviceAccess(tree, d) {
+        const describe = ({ role, scope }) => {
+          if (role !== 'limited' || !scope) return roleName[role] || roleName.personal
+          const host = tree.hosts.find(h => h.id === scope)
+          return roleName.limited + ' · ' + (host ? host.name + ' ' : '') + scope.slice(-6)
+        }
+        const conflict = !!d.roleConflict?.length
+        const currentRole = d.roleSuspended ? '已暂停访问' : describe(d)
+        const locked = (conflict && !d.roleVersion) || (d.roleSuspended && !conflict)
+        const options = Object.keys(roleName).filter(role => conflict || role !== d.role || role === 'limited' && d.scope !== tree.host)
+        return h('details', null, h('summary', null, (conflict ? '权限冲突 · ' : '') + currentRole),
+          conflict && div('note alert', '多台电脑修改了权限。待确认的设置为' + d.roleConflict.map(describe).join('、') + '。'),
+          ...(locked ? [sub('请更新网关并同步设备后再核对权限。')] : options.map(role => {
+            const payload = { account: tree.account, host: tree.host, id: d.id, role,
+              ...(d.roleVersion ? { expectedRoleVersion: d.roleVersion } : {}), ...(conflict ? { resolveConflict: true } : {}) }
+            const title = (conflict ? '解决冲突并设为' : '设为') + roleName[role]
+            const hint = role === 'limited' ? '仅允许访问这台电脑（' + describe({ role, scope: tree.host }) + '）。' :
+              role === 'manager' ? '允许访问整棵设备树并管理设备和中转资格。' : '允许访问设备树内的所有电脑。'
+            return verify('role-' + JSON.stringify(payload), title, '确认' + (conflict ? '解决冲突并' : '') + '将「' + d.name + '」设为' + roleName[role] + '？' + hint + '其他电脑同步后生效。',
+              () => treeRequest('setRole', payload, '已更新权限。'))
+          })))
       }
       function owner() {
         const tree = state.tree
@@ -1011,10 +990,7 @@ window.__ModuleLoader__.load({
             glyph('gateway'), div('fill', host.name, rename('host', host)), sub(host.id === tree.host ? '这台电脑 · 可管理' : '已加入')))),
           section('手机与浏览器', !tree.devices.length && div('row', sub('尚未授权手机或浏览器。')),
             ...tree.devices.map(d => h('div', { className: 'row', key: d.id }, div('fill', d.name, sub(' · ' + d.id.slice(-6)), rename('device', d),
-              h('details', null, h('summary', null, roleName[d.role] || '普通设备'),
-                ...Object.keys(roleName).filter(r => r !== d.role).map(r => verify(d.id + r, roleName[r],
-                  '确认调整 ' + d.name + ' 的权限？' + (r === 'limited' ? '仅允许访问这台电脑。' : '其他电脑同步后生效。'),
-                  () => treeRequest('setRole', { id: d.id, role: r }, '已更新权限。'))))),
+              deviceAccess(tree, d)),
               verify('remove-' + d.id, '撤销', '本机立即拒绝访问，其他主机同步后生效。', () => treeRequest('revoke', { id: d.id }, '已撤销授权。'), false, 'danger')))),
           allocation(tree))
       }
@@ -1034,8 +1010,21 @@ window.__ModuleLoader__.load({
       }
       function allocation(tree) {
         const b = tree.billing, groups = b.services || []
+        // Older gateways omit the offer. New subscriptions and existing
+        // services may have different seat counts, independent of term limits.
+        const offer = { currency: b.currency ?? 'CNY', priceCents: b.priceCents ?? 500,
+          maxHosts: b.maxHosts ?? 3, maxInitialPeriods: b.maxInitialPeriods ?? 3 }
+        const limit = group => group?.maxHosts ?? offer.maxHosts
+        const positive = n => Number.isSafeInteger(n) && n > 0
+        const supported = offer.currency === 'CNY' && [offer.priceCents, offer.maxHosts, offer.maxInitialPeriods].every(positive) &&
+          Number.isSafeInteger(offer.priceCents * offer.maxInitialPeriods)
+        const amount = months => {
+          const cents = offer.priceCents * months
+          return '¥' + (cents / 100).toFixed(cents % 100 ? 2 : 0)
+        }
+        const spare = offer.maxHosts > 1 ? '，另留 ' + (offer.maxHosts - 1) + ' 个空位。' : '。'
         const plans = groups.map((group, index) => ({ group, index, label: '资格 ' + (index + 1) }))
-        const free = plans.filter(({ group: g }) => g.active && g.seats.length < 3 && !(b.closed && g.plan === 'afdian-31'))
+        const free = plans.filter(({ group: g }) => g.active && g.seats.length < limit(g) && !(b.closed && g.plan === 'afdian-31'))
         const available = free.length > 0
         const bindings = plans.flatMap(plan => plan.group.seats.map(seat => ({ ...plan, seat })))
         const hosts = tree.hosts.map(host => {
@@ -1051,31 +1040,33 @@ window.__ModuleLoader__.load({
         const addresses = host => host?.urls.length > 0 && h('details', null, h('summary', null, '连接地址 · ' + host.urls.length),
           ...host.urls.map(url => h('div', { className: 'value', key: url }, url)))
         function checkout(host, group, index) {
-          if (!b.manual) return null
+          if (!b.manual || !supported || !positive(limit(group))) return null
           const id = host?.id || '', service = group?.id || '', key = service || id
           const pending = b.applications?.find(a => service ? a.service === service : a.host === id && !a.service)
-          const cap = group ? group.renewable : 3
+          const quote = { ...offer, maxHosts: limit(group) }
+          const cap = group ? Math.min(group.renewable, quote.maxInitialPeriods) : quote.maxInitialPeriods
           if (!pending && (b.closed || !cap || !group && available)) return null
           const months = pending?.months || Math.min(state.amounts?.[key] || 1, cap)
           const update = n => change({ amounts: { ...state.amounts, [key]: n }, confirm: null })
-          const action = () => treeRequest('checkout', { id, service, months })
-          const title = group ? '续费资格 ' + (index + 1) : groups.length ? '增购 3 个名额' : '开通中转'
+          const payload = { id, service, months, quote }
+          const action = () => treeRequest('checkout', payload)
+          const title = group ? '续费资格 ' + (index + 1) : groups.length ? '增购 ' + quote.maxHosts + ' 个名额' : '开通中转'
           if (pending) return div('line', sub(pending.id), btn(pending.status === 'submitted' ? '查看审核进度' : '继续办理', action))
           return div('line plan-term', cap > 1 && btn('−', () => update(months - 1), '', null, months <= 1),
             months + ' 个服务月', cap > 1 && btn('＋', () => update(months + 1), '', null, months >= cap),
-            verify('order-' + key, title + ' · ¥' + (5 * months), (group ? '本资格内所有主机共同延期。' : '为「' + host.name + '」开启中转，另留 2 个空位。') +
-              months + ' 个服务月，共 ¥' + (5 * months) + '。生成申请后通过微信赞赏，提交截图并等待人工审核。', action, false, 'primary'))
+            verify('order-' + JSON.stringify(payload), title + ' · ' + amount(months), (group ? '本资格内所有主机共同延期。' : '为「' + host.name + '」开启中转' + spare) +
+              months + ' 个服务月，共 ' + amount(months) + '。生成申请后通过微信赞赏，提交截图并等待人工审核。', action, false, 'primary'))
         }
         function purchase() {
-          if (!b.manual || b.closed || available || !candidates.length || hosts.some(row => row.grant?.linkable)) return null
+          if (!b.manual || !supported || b.closed || available || !candidates.length || hosts.some(row => row.grant?.linkable)) return null
           const chosen = candidates.length === 1 ? candidates[0] : candidates.find(c => c.host.id === state.amounts?.firstHost)
           const body = div('stack',
             candidates.length > 1 ? div('stack', sub('选择第一台开启中转的主机'),
               div('line', ...candidates.map(({ host }) => btn(host.name, () =>
                 change({ amounts: { ...state.amounts, firstHost: host.id }, confirm: null }), chosen?.host === host ? 'primary' : '')))) :
-              sub('首先为「' + chosen.host.name + '」开启，另留 2 个空位。'),
+              sub('首先为「' + chosen.host.name + '」开启' + spare),
             chosen && checkout(chosen.host))
-          return groups.length ? h('details', { className: 'plan-purchase' }, h('summary', null, '增购资格 · 增加 3 个名额'), body) : body
+          return groups.length ? h('details', { className: 'plan-purchase' }, h('summary', null, '增购资格 · 增加 ' + offer.maxHosts + ' 个名额'), body) : body
         }
         function release(name, { group, seat }) {
           return () => treeRequest('removeRelayHost', { service: group.id, seat: seat.id }, '已释放「' + name + '」的名额，资格到期日不变。')
@@ -1108,9 +1099,10 @@ window.__ModuleLoader__.load({
         }
         return div('stack',
           div('line', div('fill', h('b', null, '中转资格')), btn('刷新权益', () => treeRequest('refresh'), 'quiet', 'refresh')),
-          sub('每份 5 元 / 服务月，同一设备树任选 3 台主机。客户端和流量不限。'),
+          sub(b.manual && !supported ? '报价格式暂不支持，请更新网关并刷新权益。' :
+            (b.manual ? amount(1) + ' / 服务月，' : '') + '每份资格可在同一设备树任选 ' + offer.maxHosts + ' 台主机。客户端和流量不限。'),
           ...plans.map(({ group: g, index, label }) => h('div', { className: 'box stack relay-plan', key: g.id },
-            div('line', div('fill', h('b', null, label + ' · ' + g.seats.length + '/3 台')),
+            div('line', div('fill', h('b', null, label + ' · ' + g.seats.length + '/' + limit(g) + ' 台')),
               sub(g.pending ? '待首次激活' : when(g.expiresAt) + (g.active ? ' 到期' : ' 已到期'))),
             g.active && div('line plan-use', div('fill', '本期流量', sub('上传与下载合计')), h('strong', null, usageText(g.usedBytes))),
             checkout(null, g, index))),
@@ -1310,7 +1302,8 @@ window.__ModuleLoader__.load({
         })
         return div('stack', sub('网关记录了 ' + entries.length + ' 个来源，当前在线 ' + entries.filter(d => d.online).length + ' 个。包含管理请求和未通过验证的连接。'),
           ...entries.map(d => h('div', { key: d.id, className: 'box owner-host stack' },
-            div('line', div('fill', h('b', null, d.note || d.ip), sub((d.note ? d.ip + ' · ' : '') + (deviceType[d.kind] || (d.kind === 'admin' ? '管理端' : d.kind)))),
+            div('line', div('fill', h('b', null, d.note || d.ip),
+              sub([d.note && d.ip, deviceType[d.kind] || (d.kind === 'admin' ? '管理端' : d.kind), authLabel[d.authType]].filter(Boolean).join(' · '))),
               status(d.online ? '在线' : '离线', d.online ? 'online' : '')),
             sub('最近访问 ' + when(d.lastSeen) + ' · ' + d.requests + ' 次请求 · ' + d.failures + ' 次认证失败'),
             sub('实时通道 ' + ([d.mux && 'mux', d.host && 'host'].filter(Boolean).join(' / ') || '未连接')),
@@ -1383,7 +1376,7 @@ window.__ModuleLoader__.load({
       function device() {
         const d = data.devices?.find(entry => entry.id === state.device.id) || state.device
         const key = data.keys?.find(k => k.id === d.keyId)
-        return div('stack', div('note', h('b', null, d.name), sub([deviceType[d.kind], d.model !== d.name && d.model, d.ip].filter(Boolean).join(' · ')), sub('上次连接 ' + when(d.lastSeen))),
+        return div('stack', div('note', h('b', null, d.name), sub([deviceType[d.kind], authLabel[d.authType], d.model !== d.name && d.model, d.ip].filter(Boolean).join(' · ')), sub('上次连接 ' + when(d.lastSeen))),
           div('box', detail('首次连接', when(d.firstSeen)), detail('请求次数', d.requests), detail('认证失败', d.failures),
             detail('实时连接', d.realtime ? '已建立' : '暂无活动'),
             key && row('key', '独立设备密钥', key.note || '查看详情', () => openKey(key))),
@@ -1583,7 +1576,7 @@ window.__ModuleLoader__.load({
           ['网关', ready, gatewayStatus],
           ['DSH 服务', !!data.upstream, !ready || data.upstream == null ? '待确认' : data.upstream ? '已连接' : '未连接'],
           ['局域网地址', network, network ? addresses.length + ' 个可用地址' : data.localOnly ? '仅监听本机' : '暂无可用地址'],
-          ['远控设备', online.length > 0, online.length + ' 台在线'],
+          ['远控连接', online.length > 0, online.length + ' 条在线'],
           ['实时连接', stats.mux && stats.host, !ready ? '待确认' : '会话 ' + (stats.mux ? '已连接' : '等待中') + ' · 主机 ' + (stats.host ? '已连接' : '等待中')],
         ]
         if (relay?.configured) checks.push(['云中转', ['online', 'connected'].includes(relay.phase), relayPhase[relay.phase] || '待确认'])

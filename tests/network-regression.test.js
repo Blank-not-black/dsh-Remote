@@ -363,7 +363,7 @@ test('设备识别使用跨标签页持久化 client ID，并让 HTTP 与 WS 共
   assert.match(poll, /TaskNotifications\.handle/, 'native poll shares the task result policy')
   const taskNotifications = fs.readFileSync(path.join(ROOT, 'android/app/src/main/java/com/dshremote/app/TaskNotifications.java'), 'utf8')
   assert.match(taskNotifications, /host\/session-status/, 'native task status classification')
-  assert.match(poll, /&wait=25000/, 'native long poll')
+  assert.match(poll, /waitMillis\(listeners\.size\(\)\)/, 'native long poll shares the time budget across host waves')
   assert.match(poll, /registerDefaultNetworkCallback/, 'native network recovery')
   assert.match(poll, /onAvailable\(Network network\)/, 'native network recovery callback')
   assert.match(gateway, /eventPollWaiters/, 'gateway long poll waiters')

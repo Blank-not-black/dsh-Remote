@@ -13,7 +13,7 @@
  * - foreground grace: a tiny JSON file, written by the UI/EntryAbility and read
  *   by the extension.
  *
- * Dedupe scope is the address + token fingerprint (`historyCacheScope`), so a
+ * Dedupe scope is the verified computer (legacy address) + token fingerprint, so a
  * host switch or a credential change never reuses another host's cursors,
  * pending list or "last checked" time.
  */
@@ -27,7 +27,7 @@ import { matchingProfiles, routeOrder } from './DeviceHub';
 import { Candidate, fastest } from './DeviceRoutes';
 import { connectionOrigin, ConnectionStore, HostProfile } from './ConnectionStore';
 import { Gateway } from './Gateway';
-import { historyCacheScope, sha256Hex } from './HistoryCache';
+import { authorizationScope, sha256Hex } from './HistoryCache';
 import type { LiveFrame, PendingRequest } from './Interactions';
 import { updatePending } from './Interactions';
 import { PENDING_NOTICE_ACTION, PENDING_NOTICE_LIFETIME, PENDING_NOTICE_PARAM, TASK_NOTICE_ACTION,
@@ -39,7 +39,7 @@ import {
   backgroundInForegroundGrace, backgroundNoticeKind, backgroundPushCoversPending, backgroundResultKind,
   backgroundResultLabel, backgroundResultRank, backgroundResumable,
   newBackgroundPending, nextBackgroundPending, readBackgroundMinutes, readBackgroundState, validBackgroundMinutes,
-  writeBackgroundState
+  removeBackgroundScope, writeBackgroundState
 } from './BackgroundPollingPolicy';
 
 /** Deferred task id registered with the system. */
@@ -103,17 +103,17 @@ function writeText(path: string, text: string): void {
   fileIo.renameSync(temporary, path);
 }
 
-/** Scope fingerprint for one gateway address + credential. */
-export function backgroundScope(address: string, token: string): string {
-  try {
-    return historyCacheScope(address, token);
-  } catch {
-    return '';
-  }
+export function scopeFor(host: HostProfile): string {
+  return authorizationScope(host.lastAddress ?? host.addresses[0] ?? '', host.token, host.computerId);
 }
 
-function scopeFor(host: HostProfile): string {
-  return backgroundScope(host.lastAddress ?? host.addresses[0] ?? '', host.token);
+export function forgetBackgroundScope(context: common.Context, scope: string): void {
+  if (!scope) return;
+  try {
+    const path = statePath(context);
+    const raw = readText(path, BACKGROUND_STATE_BYTES);
+    if (raw) writeText(path, removeBackgroundScope(raw, scope));
+  } catch {}
 }
 
 function pendingDigests(requests: PendingRequest[]): string[] {
@@ -408,7 +408,7 @@ export class BackgroundPollRun {
     if (this.cancelled || await foregroundGrace(context)) return true;
     if (await backgroundMinutes(context) !== minutes) return true;
     const current = await activeHost(context);
-    if (!current || current.id !== host.id || current.token !== host.token) return true;
+    if (!current || current.id !== host.id || current.token !== host.token || current.computerId !== host.computerId) return true;
     return (current.lastAddress ?? current.addresses[0] ?? '') !== (host.lastAddress ?? host.addresses[0] ?? '');
   }
 
@@ -418,7 +418,7 @@ export class BackgroundPollRun {
     if (!host.computerId) return new Gateway({ address: address, token: host.token, relayPairing: host.relayPairing });
     const saved = await new ConnectionStore(context).load();
     if (this.cancelled || saved.activeId !== host.id ||
-      !saved.profiles.some(row => row.id === host.id && row.token === host.token)) return undefined;
+      !saved.profiles.some(row => row.id === host.id && row.token === host.token && row.computerId === host.computerId)) return undefined;
     const profiles = matchingProfiles(host, saved.profiles);
     const protectedOrigins = new Set<string>(saved.relayOrigins ?? []);
     for (const profile of saved.profiles) {
@@ -459,7 +459,7 @@ export class BackgroundPollRun {
       return;
     }
     const address = host.lastAddress ?? host.addresses[0] ?? '';
-    const scope = backgroundScope(address, host.token);
+    const scope = scopeFor(host);
     if (!scope) return;
     const reader = await this.openReader(context, host, address);
     if (!reader) return;

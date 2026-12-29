@@ -40,6 +40,7 @@ for(const file of files){
         saveServers:()=>assert.fail('must not persist an unverified group'),
         renderServers:()=>assert.fail('must not relabel the current computer')
       })
+      if(file.includes('desktop'))vm.runInContext(section(h.source,'function desktopRouteHost('),h.c)
       for(const fn of ['function serverCandidates(','async function selectFastestServer(','function switchGroup('])
         vm.runInContext(section(h.source,fn),h.c)
       const pending=h.c.switchGroup('group-B')

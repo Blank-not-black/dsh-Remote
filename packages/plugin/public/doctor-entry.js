@@ -40,7 +40,19 @@
   function open({state, pluginMode, token = () => '', copy, toast}) {
     if(typeof root.DshDoctor?.open!=='function'){toast?.('诊疗组件未能加载，请刷新页面后重试。','err');return false}
     const initial = state() || {}, identity = initial.hostname || location.host, savedToken = token()
-    const valid = () => !!state() && (state().hostname || location.host) === identity && token() === savedToken
+    const {instance, pairingHostId, port, mode} = initial
+    const valid = () => {
+      const current = state()
+      return !!current && (current.hostname || location.host) === identity && token() === savedToken
+        && current.instance === instance && current.pairingHostId === pairingHostId && current.port === port
+    }
+    async function managementTarget() {
+      const target = await loadTarget({pluginMode,connection:{valid},headers:pluginMode?{}:{authorization:'Bearer '+savedToken,'x-dsh-remote-client':'admin'}})
+      // The plugin fallback's port belongs to DSH itself while its gateway is down.
+      if (!valid() || target?.gateway && (instance && target.gateway.instance !== instance ||
+        mode === 'gateway' && port && target.gateway.port !== Number(port))) throw Error('Connection changed')
+      return target
+    }
     async function rpc(method, payload) {
       if (!valid()) throw new Error('Connection changed')
       if (!['session.create','session.prompt'].includes(method)) throw new Error('Unsupported diagnosis operation')
@@ -49,6 +61,7 @@
       if (!pluginMode) headers.authorization = 'Bearer ' + savedToken
       const routes = pluginMode ? [method.replace('.', '/'), method] : [method]
       for (const route of routes) {
+        if (!valid()) throw new Error('Connection changed')
         const modern = route.includes('/')
         const response = await fetch('/api/' + route, {method:'POST', credentials:'same-origin',headers,
           body:JSON.stringify({type:'client-request',rpcId:id,method:route,payload:modern ? {args:{request:method==='session.prompt'?{...payload,requestId:payload.requestId||id}:payload}} : payload}),signal:AbortSignal.timeout(30000)})
@@ -80,7 +93,7 @@
       else { if (!root.DshWebSession) saveSessionHandoff(sessionId,savedToken);location.assign('/?sessionId=' + encodeURIComponent(sessionId)) }
     }
     root.DshDoctor.open({connection:{valid},rpc,openSession,surface:'management',copy,toast,
-      loadTarget:()=>loadTarget({pluginMode,connection:{valid},headers:pluginMode?{}:{authorization:'Bearer '+savedToken,'x-dsh-remote-client':'admin'}}),
+      loadTarget:managementTarget,
       environment:()=>({surface:pluginMode?'DSH plugin panel':'Gateway management',appVersion:state()?.version,gatewayVersion:state()?.gatewayVersion || state()?.version,dshVersion:state()?.dshVersion,
         gatewayOk:state()?.mode==='gateway',gatewayReachable:state()?.upstream?.reachable,host:identity,mux:state()?.events?.mux?.connected?'connected':'unknown',hostEvents:state()?.events?.host?.connected?'connected':'unknown'})})
   }

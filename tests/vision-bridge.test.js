@@ -36,6 +36,7 @@ async function fixture(t, options = {}) {
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections() }))
   const upstream = new URL(`http://127.0.0.1:${server.address().port}`)
   const ctx = vm.createContext({ fetch, URL, AbortSignal, crypto, UPSTREAM: upstream, UPSTREAM_REQUEST_TIMEOUT_MS: 2000,
+    checkUpstreamOwner() { assert.equal(ctx.UPSTREAM, upstream) },
     dshUpstreamHeaders: headers => ({ ...headers, cookie: 'upstream-session=private' }),
     recordCompatibility: () => {}, modernResponseNeedsLegacyFallback: () => false, remoteFailureKind: () => '',
     callUpstreamRemote: async (endpoint, args, rpcId) => {

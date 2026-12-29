@@ -229,6 +229,28 @@ test('StatsStore 定价生效日前事件推进游标, 生效后首条事件正�
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+test('StatsStore 创建时固定各自的 DSH_HOME，异步重扫不跟随后续宿主', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-remote-stats-roots-'))
+  const before = process.env.DSH_HOME
+  t.after(() => {
+    if (before === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = before
+    fs.rmSync(dir, {recursive:true,force:true})
+  })
+  function fixture(name) {
+    process.env.DSH_HOME = path.join(dir, name)
+    const sessions = path.join(process.env.DSH_HOME, 'sessions', 'same-id')
+    fs.mkdirSync(sessions, {recursive:true})
+    const file = path.join(sessions,'session.jsonl.zstd')
+    fs.writeFileSync(file, '')
+    const store = new stats.StatsStore(path.join(dir,'stats',name))
+    store.scanFile = async target => { assert.equal(target,file); return {processed:1} }
+    return store
+  }
+  const first = fixture('a'), second = fixture('b')
+  for (const store of [first, second]) assert.deepEqual(await store.scanAll(), {files:1,processed:1})
+})
+
 test('StatsStore 扫描 zstd 时隐藏 Windows 控制台窗口', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-remote-stats-zstd-'))
   const file = path.join(dir, 'project', 'session-1', 'session.jsonl.zstd')

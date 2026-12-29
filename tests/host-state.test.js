@@ -8,6 +8,14 @@ const vm = require('node:vm')
 const { editable, writeItems } = require('../public/host-queue.js')
 const { changes, initial, timing } = require('../public/host-schedule.js')
 
+test('same session id on a new upstream starts with its own queue sequence',()=>{
+  const queue=require('../public/host-queue.js').create({session:()=>'same',capture:()=>({valid:()=>true})})
+  assert.equal(queue.accept('same',50),true)
+  assert.equal(queue.accept('same',1),false)
+  queue.invalidate()
+  assert.equal(queue.accept('same',1),true)
+})
+
 const row = (id, placement = 'queued', content = [{ type: 'text', text: id }]) => ({ id, placement, message: { id, content } })
 
 test('batch uses current Host order, never re-steers or touches withdrawn/context entries, and reports each outcome', async () => {

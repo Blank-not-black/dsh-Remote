@@ -29,6 +29,7 @@ public final class E2eeBridge {
   private static final Pattern SESSION_HISTORY_PATH = Pattern.compile("/api/session\\.history");
   private static final Pattern WS_TICKET_PATH = Pattern.compile("/api/ws-ticket");
   private static final Pattern OPERATION_PATH = Pattern.compile("/api/operations\\?id=[A-Za-z0-9_-]{16,80}");
+  private static final Pattern OPERATION_READ_PATH = Pattern.compile("/api/operations\\?(?:scope=1|id=[A-Za-z0-9_-]{16,80}(?:&expectedReceiptScope=[a-f0-9]{64})?)");
   private final Map<Integer, RelayCall> relayCalls = new HashMap<>();
   private final ThreadPoolExecutor relayWorkers = new ThreadPoolExecutor(4, 4, 30, TimeUnit.SECONDS,
     new ArrayBlockingQueue<>(4), work -> new Thread(work, "DSH-relay-http"));
@@ -128,7 +129,7 @@ public final class E2eeBridge {
     if ("POST".equals(method)) {
       if (body == null || body.length() > RelayHttpRequest.MAX_OPERATION_BODY) return 0;
     } else if (!"GET".equals(method) || body != null) return 0;
-    E2eeProxy proxy = relayProxy(mapped, OPERATION_PATH);
+    E2eeProxy proxy = relayProxy(mapped, "GET".equals(method) ? OPERATION_READ_PATH : OPERATION_PATH);
     return startRelayCall(mapped, proxy, connection -> RelayHttpRequest.operation(connection, method, authorization, clientId, body));
   }
 
@@ -222,7 +223,9 @@ public final class E2eeBridge {
           || !pair.getString("routeToken").matches("[A-Za-z0-9_-]{43}")) throw new Exception("INVALID_E2EE_PAIRING");
       JSONObject old = pairs.optJSONObject(key);
       if (!(old == null ? "" : old.getString("fingerprint")).equals(expectedFingerprint)) throw new Exception("E2EE_PAIRING_CHANGED");
-      if (old == null && pairs.length() >= 8) throw new Exception("E2EE_HOST_LIMIT");
+      if (!RelayPairCapacity.accepts(pairs, key)) return "{\"error\":\"E2EE_HOST_LIMIT\"}";
+      // This flag is written only by remove(). Never import it from a QR code.
+      pair.remove("required");
       pair.put("encrypted", tunnel || encrypted(old));
       if (!tunnel && !encrypted(old)) pair.put("disclosureVersion", DISCLOSURE_VERSION); else pair.remove("disclosureVersion");
       JSONObject next = new JSONObject(pairs.toString()); next.put(key, pair);

@@ -175,8 +175,10 @@ test('HarmonyOS image cache stays host-scoped and dependency-free at the source 
   const formatSource = readFileSync(formatPath, 'utf8')
 
   const removeHost = sliceMethod(index, 'private async removeHost(id: string): Promise<void> {')
-  assert.ok(removeHost.includes('hostCacheKey(id)'))
-  assert.ok(removeHost.includes('clearHostImageCache(context.cacheDir, imageHostKey)'))
+  assert.ok(removeHost.includes('this.forgetProfileData(host)'))
+  const forget = sliceMethod(index, 'private async forgetProfileData(host: HostProfile): Promise<void> {')
+  assert.ok(forget.includes('hostCacheKey(id)'))
+  assert.ok(forget.includes('clearHostImageCache(context.cacheDir, imageHostKey)'))
 
   const openImage = sliceMethod(index, 'private async openImage(item: ConversationImage): Promise<void> {')
   assert.ok(openImage.includes('hostCacheKey(this.activeHostId)'))

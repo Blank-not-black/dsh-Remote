@@ -60,6 +60,21 @@ function loadOptional(context, source, start) {
   return true
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 25))
+test('switching to a host without an update response retires the previous download prompt',()=>{
+  const {context:c}=fixture('public/app.js')
+  const ui=fakeDom()
+  const button=ui.$('btn-download-update'),message=ui.$('update-desc')
+  button.classList.remove('hidden')
+  message.textContent='A only'
+  c.state.updateInfo={version:'old-host'}
+  c.document={getElementById:ui.$}
+  c.queueMicrotask=()=>{}
+  c.resetUpdateExpand=()=>{}
+  c.state.server='http://B'
+  assert.equal(c.state.updateInfo,null)
+  assert.equal(message.textContent,'')
+  assert.equal(button.classList.contains('hidden'),true)
+})
 for (const file of sources) {
   test(file + ': automatic handoff cancels the old read and exits the invalidated chat', () => {
     const { context: c } = fixture(file), tasks=[],views=[]
@@ -191,6 +206,28 @@ test('mobile session cache and history namespace partition by address and token'
   assert.ok([...store.keys()].every(key => !key.includes('token-a')))
 })
 
+test('both layouts partition an address and shared credential by persistent host identity', () => {
+  const scopes = []
+  for (const file of sources) {
+    const {context:c,source}=fixture(file)
+    c.DshSessionCache = require('../public/session-cache.js')
+    if(file.includes('desktop'))vm.runInContext(fs.readFileSync(path.join(__dirname,'../public/sha256.js'),'utf8')+'\n'+section(source,'function historyCacheScope('),c)
+    const scope=()=>vm.runInContext(file.includes('desktop')?'historyCacheScope()':'CACHE.history',c)
+    const row={url:c.state.server,token:c.state.token}
+    c.serverToken=s=>s.token
+    c.state.servers=[row]
+    const old=scope()
+    row.pairing={id:'a'.repeat(32)}
+    const a=scope()
+    row.pairing={id:'b'.repeat(32)}
+    const b=scope()
+    assert.equal(new Set([old,a,b]).size,3)
+    if(!file.includes('desktop'))assert.deepEqual(Array.from(c.connectionCacheReadKeys('history')),[b])
+    scopes.push(b)
+  }
+  assert.equal(scopes[0],scopes[1])
+})
+
 test('verified LAN and encrypted relay share cached sessions without sharing across credentials or peers', () => {
   const { context: c, source } = fixture('public/app.js')
   const lan = 'http://A', relay = 'https://relay.example.test', pin = 'f'.repeat(64)
@@ -211,6 +248,9 @@ test('verified LAN and encrypted relay share cached sessions without sharing acr
   assert.equal(vm.runInContext('CACHE.history', c), shared)
   assert.equal(c.readCachedSessions()[0]?.sessionId, 'cached-on-lan')
   assert.ok(Array.from(c.connectionCacheReadKeys('history')).includes(c.legacyScope))
+  const removed = c.connectionCacheReadKeys('history', relay, 'token-a', true)
+  assert.equal(removed.length,1)
+  assert.ok(!removed.includes(shared) && !removed.includes(c.legacyScope))
   c.state.token = 'token-b'
   assert.notEqual(vm.runInContext('CACHE.history', c), shared)
   assert.equal(c.readCachedSessions().length, 0)
@@ -317,7 +357,7 @@ for (const file of sources) {
     c.$ = dom.$
     c.queueMicrotask = queueMicrotask
     loadOptional(c, source, desktop ? 'function clearFsServerViewDesktop()' : 'function clearFsServerView()')
-    vm.runInContext(section(source, desktop ? 'function resetFsForServerDesktop()' : 'function resetFsForServer()'), c)
+    vm.runInContext(section(source, desktop ? 'function resetFsForServerDesktop()' : 'function resetFsForServer('), c)
     vm.runInContext(section(source, 'function switchGroup('), c)
     vm.runInContext(section(source, 'async function selectFastestServer('), c)
     loadOptional(c, source, desktop ? 'function scheduleFsReloadForServerDesktop()' : 'function scheduleFsReloadForServer()')
@@ -409,7 +449,7 @@ for (const file of sources) {
     c.$ = dom.$
     c.queueMicrotask = queueMicrotask
     loadOptional(c, source, desktop ? 'function clearFsServerViewDesktop()' : 'function clearFsServerView()')
-    vm.runInContext(section(source, desktop ? 'function resetFsForServerDesktop()' : 'function resetFsForServer()'), c)
+    vm.runInContext(section(source, desktop ? 'function resetFsForServerDesktop()' : 'function resetFsForServer('), c)
     loadOptional(c, source, desktop ? 'function scheduleFsReloadForServerDesktop()' : 'function scheduleFsReloadForServer()')
     vm.runInContext(section(source, 'async function loadFs('), c)
     let requests = 0

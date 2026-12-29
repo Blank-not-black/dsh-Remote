@@ -5,7 +5,7 @@
     "versionCode": 6269,
     "versionName": "0.6.26",
     "buildVersion": "1",
-    "icon": "$media:layered_image",
+    "icon": "$media:remote_icon",
     "label": "$string:app_name"
   }
 }

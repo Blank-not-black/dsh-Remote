@@ -3,7 +3,17 @@ import { util } from '@kit.ArkTS';
 import { DeviceEnvelope, signedRequest, decode64 } from './DeviceIdentity';
 import { computerId, computerName, personalDevice } from './DeviceHub';
 
+export interface RoleChoice {
+  role: string;
+  scope?: string;
+}
+
 export interface Controller {
+  roleVersion?: string;
+  roleSeq?: number;
+  scope?: string;
+  roleConflict?: RoleChoice[];
+  roleSuspended?: boolean;
   id: string;
   name: string;
   role: string;
@@ -18,6 +28,7 @@ export interface PendingController extends Controller {
 
 export interface JoinComputer {
   autoName?: boolean;
+  seq?: number;
   urls?: string[];
   token?: string;
   encrypted?: boolean;
@@ -67,6 +78,7 @@ export async function approveComputer(gateway: Gateway, request: string, target:
 
 export interface AccessReply {
   account?: string;
+  retiredHosts?: string[];
   host: string;
   blob?: string;
   hosts?: JoinComputer[];
@@ -76,6 +88,7 @@ export interface AccessReply {
 }
 
 export interface DeviceAccess {
+  host?: string;
   device: string;
   manager: boolean;
   devices: Controller[];
@@ -85,6 +98,8 @@ export interface DeviceAccess {
 export interface DeviceCommand {
   action: string;
   blobs?: string[];
+  expectedRoleVersion?: string;
+  resolveConflict?: boolean;
   id?: string;
   device?: string;
   role?: string;
@@ -107,9 +122,37 @@ export function readAccess(reply: AccessReply, current: string): DeviceAccess {
   for (const entry of reply.devices) {
     if (!computerId(entry?.id) || seen.has(entry.id) || !roleName(entry.role)) throw new Error('INVALID_TREE');
     seen.add(entry.id);
-    devices.push({ id: entry.id, name: computerName(entry.name) || '未命名设备', role: entry.role });
+    const row: Controller = { id: entry.id, name: computerName(entry.name) || '未命名设备', role: entry.role };
+    if (entry.scope !== undefined) {
+      if (!computerId(entry.scope)) throw new Error('INVALID_TREE');
+      row.scope = entry.scope;
+    }
+    if (entry.roleSeq !== undefined) {
+      if (!Number.isSafeInteger(entry.roleSeq) || entry.roleSeq < 1) throw new Error('INVALID_TREE');
+      row.roleSeq = entry.roleSeq;
+    }
+    // A non-manager sees the suspended projection, without the private choices.
+    if (entry.roleSuspended === true) {
+      if (entry.id === current || entry.role !== 'limited') throw new Error('INVALID_TREE');
+      row.roleSuspended = true;
+    }
+    if (entry.roleVersion !== undefined) {
+      if (!computerId(entry.roleVersion)) throw new Error('INVALID_TREE');
+      row.roleVersion = entry.roleVersion;
+    }
+    if (entry.roleConflict !== undefined) {
+      if (!row.roleVersion || !Array.isArray(entry.roleConflict) || !entry.roleConflict.length ||
+        entry.roleConflict.length > 256) throw new Error('INVALID_TREE');
+      const choices: RoleChoice[] = [];
+      for (const item of entry.roleConflict) {
+        if (!roleName(item?.role) || (item.scope !== undefined && !computerId(item.scope))) throw new Error('INVALID_TREE');
+        choices.push({ role: item.role, scope: item.scope });
+      }
+      row.roleConflict = choices;
+    }
+    devices.push(row);
     if (entry.id === current) {
-      manager = entry.role === 'manager';
+      manager = entry.role === 'manager' && !row.roleSuspended;
       found = true;
     }
   }
@@ -122,7 +165,7 @@ export function readAccess(reply: AccessReply, current: string): DeviceAccess {
       role: p.role, known: p.known === true };
   }
   // Do not put the account packet, billing records or other hosts' credentials in ArkUI state.
-  return { device: current, devices: devices, manager: manager, pending: pending };
+  return { host: reply.host, device: current, devices: devices, manager: manager, pending: pending };
 }
 
 export function allowedCommand(view: DeviceAccess, input: DeviceCommand): boolean {
@@ -130,11 +173,43 @@ export function allowedCommand(view: DeviceAccess, input: DeviceCommand): boolea
   if (input.action === 'decidePair') return view.pending?.id === input.id && view.pending.device === input.device &&
     (input.role === 'deny' || input.role === view.pending.role);
   const target = view.devices.find(device => device.id === input.id);
-  return !!target && (input.action === 'revoke' || (input.action === 'setRole' &&
-    !!roleName(input.role ?? '') && input.role !== target.role));
+  if (!target) return false;
+  if (input.action === 'revoke') return true;
+  const move = input.role === 'limited' && !!target.scope && !!view.host && view.host !== target.scope;
+  return input.action === 'setRole' && !!roleName(input.role ?? '') &&
+    input.expectedRoleVersion === target.roleVersion && (target.roleConflict ?
+    !!target.roleVersion && input.resolveConflict === true : (input.role !== target.role || move) && !input.resolveConflict);
 }
 
-export type ExchangeDevices = (ids: string[], blob: string) => Promise<string[]>;
+export function roleCommand(row: Controller, role: string): DeviceCommand {
+  const command: DeviceCommand = { action: 'setRole', id: row.id, role: role };
+  if (row.roleVersion) command.expectedRoleVersion = row.roleVersion;
+  if (row.roleConflict) command.resolveConflict = true;
+  return command;
+}
+
+export type ExchangeDevices = (ids: string[], blob: string, reply: AccessReply, view: DeviceAccess) => Promise<string[]>;
+
+// The byte budget applies to one signed command, not to the whole round.
+// A full-size individual packet fits the gateway's envelope. Never discard
+// the last peer of a recurring batch just because earlier replies are large.
+export function exchangeBatches(replies: string[]): string[][] {
+  const batches: string[][] = [];
+  let batch: string[] = [];
+  let bytes = 0;
+  for (const packet of replies) {
+    if (!packet || packet.length > 196608) continue;
+    if (batch.length && (bytes + packet.length > 180000 || batch.length >= 12)) {
+      batches.push(batch);
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(packet);
+    bytes += packet.length;
+  }
+  if (batch.length) batches.push(batch);
+  return batches;
+}
 
 export type ReceiveRoutes = (reply: AccessReply, view: DeviceAccess) => void;
 
@@ -149,13 +224,17 @@ export async function accessRequest(gateway: Gateway, command: DeviceCommand, ex
   if (command.action === 'decidePair') return accessRequest(gateway, { action: 'sync' }, exchange, receive);
   if (value.host !== host) throw new Error('HOST_CHANGED');
   const view = readAccess(value, device);
+  if (receive) receive(value, view);
   if (exchange && typeof value.blob === 'string' && value.blob.length <= 196608 && Array.isArray(value.hosts)) {
     const peers = value.hosts.filter(entry => computerId(entry?.id) && entry.id !== host).map(entry => entry.id);
     if (peers.length) {
-      const replies = await exchange(peers, value.blob);
-      if (replies.length) return accessRequest(gateway, { action: 'sync', blobs: replies }, undefined, receive);
+      const replies = await exchange(peers, value.blob, value, view);
+      let latest = view;
+      for (const batch of exchangeBatches(replies)) {
+        latest = await accessRequest(gateway, { action: 'sync', blobs: batch }, undefined, receive);
+      }
+      return latest;
     }
   }
-  if (receive) receive(value, view);
   return view;
 }

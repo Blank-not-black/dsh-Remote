@@ -72,6 +72,7 @@ test('Android multi-host polling, fallback, stale responses, notification owners
  'org/json/JSONObject.java':`package org.json;import java.util.*;
  public class JSONObject {private Map<String,Object> v=new HashMap<>();public JSONObject put(String k,Object o){v.put(k,o);return this;}
   public JSONObject(){}
+  public Iterator<String> keys(){return v.keySet().iterator();}
   private static final Map<String,JSONObject> replies=new java.util.concurrent.ConcurrentHashMap<>();
   public String register(){String key=UUID.randomUUID().toString(); replies.put(key,this);return key;}
   public double optDouble(String k,double d){return v.get(k) instanceof Number?((Number)v.get(k)).doubleValue():d;}
@@ -401,7 +402,7 @@ test('Android multi-host polling, fallback, stale responses, notification owners
  }
  for(const [name,text] of Object.entries(sources)){const file=path.join(dir,name);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,text)}
  const actual=path.join(dir,'com/dshremote/app/PendingNotifications.java');fs.copyFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app/PendingNotifications.java'),actual)
- const taskSources=['TaskReminderPolicy.java','TaskNotifications.java','PollBatch.java','TaskEvidence.java','PollHosts.java','PollStore.java','PairedRoute.java','RemotePollService.java'].map(name=>path.join(dir,'com/dshremote/app',name))
+ const taskSources=['TaskReminderPolicy.java','TaskNotifications.java','PollBatch.java','TaskEvidence.java','PollHosts.java','PollStore.java','PairedRoute.java','RemotePollService.java','RelayPairCapacity.java'].map(name=>path.join(dir,'com/dshremote/app',name))
  for(const file of taskSources)fs.copyFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app',path.basename(file)),file)
  const build=spawnSync('javac',['-encoding','UTF-8','-d',dir,...Object.keys(sources).map(name=>path.join(dir,name)),actual,...taskSources],{encoding:'utf8',windowsHide:true})
  assert.equal(build.status,0,build.stderr)
@@ -411,6 +412,16 @@ test('Android multi-host polling, fallback, stale responses, notification owners
  const multi=spawnSync('java',['-cp',dir,'com.dshremote.app.MultiPollTest'],{encoding:'utf8',windowsHide:true,timeout:20000})
  assert.equal(multi.status,0,multi.stderr||multi.error?.message)
  assert.match(multi.stdout,/multi-host polling passed/)
+ // Fresh services in a warmed JVM, with an in-memory HTTP transport.
+ const populations=[9,16,48]
+ const sample=spawnSync('java',['-cp',dir,'com.dshremote.app.PollCapacityTest',...populations.map(String)],{encoding:'utf8',windowsHide:true,timeout:30000})
+ assert.equal(sample.status,0,sample.stderr||sample.error?.message)
+ const lines=sample.stdout.trim().split(/\r?\n/)
+ assert.equal(lines.length,populations.length)
+ populations.forEach((hosts,i)=>{
+  assert.ok(lines[i].startsWith(`hosts=${hosts} channels=${2*hosts} peak=16 `),sample.stdout)
+  t.diagnostic(lines[i])
+ })
  const activity=fs.readFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app/MainActivity.java'),'utf8')
  assert.match(activity,/getStringExtra\("pending_request"\)/,'notification entry reads the exact request')
  assert.match(activity,/value\.put\("request",/,'notification entry forwards the exact request')

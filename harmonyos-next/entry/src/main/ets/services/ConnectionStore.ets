@@ -48,7 +48,16 @@ export interface RecentVisit {
   at: number;
 }
 
+export interface RouteState {
+  account: string;
+  device: string;
+  roleSeq: number;
+  restrictedTo: string;
+  hosts: Record<string, number>;
+}
+
 export interface SavedHosts {
+  routeStates?: RouteState[];
   profiles: HostProfile[];
   activeId: string;
   relayOrigins?: string[];

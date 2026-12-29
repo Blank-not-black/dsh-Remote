@@ -608,7 +608,9 @@
         }
       }catch(error){
         if(ctx.valid()&&syncing===task){
-          notice=input.action==='rename'?
+          notice=['ROLE_CONFLICT','ROLE_CHANGED'].includes(error.message)?
+            text('权限已变更，请同步设备并核对最新选择。','Access changed. Sync devices and review the latest choices.'):
+            input.action==='rename'?
             (error.message==='INVALID_NAME'?text('请检查名称，最多 26 个字符。','Check the name. Use up to 26 characters.'):
               text('未能确认改名，请同步后重试。','Could not confirm the rename. Sync and try again.')):
             text('设备同步未完成，请稍后重试。','Device sync failed. Try again.')
@@ -857,7 +859,8 @@
       if(billing.hosts?.some(h=>h.linkable))return text('已有资格，可绑定到这棵设备树','Link your existing plan to this tree')
       return text('按需开启外网访问，局域网直连免费','Optional remote access. LAN access is free.')
     }
-    const used=live.reduce((n,g)=>n+g.seats.length,0),total=live.length*3
+    const used=live.reduce((n,g)=>n+g.seats.length,0)
+    const total=live.reduce((n,g)=>n+(g.maxHosts??billing.maxHosts??3),0)
     return text('已分配 '+used+' / '+total+' 台 · 剩余 '+(total-used)+' 个名额',used+' / '+total+' allocated · '+(total-used)+' free')
   }
   function drawDevices(all){
@@ -923,18 +926,27 @@
     const expanded=new Set(Array.from(parent.querySelectorAll('details[open][data-control]'),item=>item.dataset.control))
     for(const d of data?.devices||[]){
       const self=d.id===data.device
-      const device=row('phone',d.name,names[d.role]||names.personal,null,self?text('本机','This device'):'')
+      const conflict=!!d.roleConflict?.length
+      const label=item=>root.DshAccountTree.roleLabel(data,item,names)
+      const access=d.roleSuspended?text('访问已暂停','Access paused'):label(d)
+      const device=row('phone',d.name,(conflict?text('权限冲突 · ','Conflict · '):'')+access,null,self?text('本机','This device'):'')
       if(self||me?.role!=='manager'){devices.append(device);continue}
       const details=el('details','hub-access'),head=el('summary')
       details.dataset.control=d.id
-      details.open=expanded.has(d.id)
+      details.open=conflict||expanded.has(d.id)
       head.append(device);details.append(head)
+      const proposed=conflict?d.roleConflict.map(label).join(' / '):''
+      if(conflict)details.append(el('p','hub-note',text('不同电脑的选择为 ','Computers requested ')+proposed+
+        text('。请核对后选择最终权限。','. Review and select the final access level.')))
       const actions=el('div','hub-actions')
       for(const [role,name] of Object.entries(names)){
-        if(role===d.role)continue
+        if(!conflict&&role===d.role&&(role!=='limited'||d.scope===current.id))continue
         actions.append(button(name,()=>{
-          const warning=role==='limited'?text('仅可访问当前电脑。','Only this computer.'):role==='manager'?text('可管理设备和服务。','Can manage devices and services.'):''
-          if(confirm(d.name+' → '+name+' · '+current.name+'\n'+warning))void sync({action:'setRole',id:d.id,role})
+          if(active()?.key!==current.key||tree?.account!==data.account||
+              !tree.devices.some(item=>item.id===d.id&&item.roleVersion===d.roleVersion)){refresh();return}
+          const warning=role==='limited'?text('仅可访问当前电脑。','Only this computer.'):role==='manager'?text('可管理设备和服务。','Can manage devices and services.'):text('可访问所有电脑。','Can access all computers.')
+          if(confirm(d.name+' → '+name+' · '+current.name+'\n'+(conflict?proposed+'\n':'')+warning))
+            void sync(root.DshAccountTree.roleCommand(data,d,role))
         }))
       }
       actions.append(button(text('撤销','Revoke'),()=>{
@@ -988,7 +1000,7 @@
       fragment.append(entry)
     }
     // Keep the expanded device stable while a periodic refresh completes.
-    const key=JSON.stringify([fragment.textContent,current?.key,data?.device,data?.pending?.id,data?.devices.map(d=>d.id),
+    const key=JSON.stringify([fragment.textContent,current?.key,data?.device,data?.pending?.id,data?.devices.map(d=>[d.id,d.roleVersion]),
       data?.account,data?.hosts.map(h=>[h.id,h.name,h.autoName]),all.map(h=>h.key)])
     if(parent.dataset.render!==key){parent.dataset.render=key;parent.replaceChildren(fragment)}
   }

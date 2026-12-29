@@ -180,10 +180,52 @@ test('独立设备密钥：开关、备注、轮换、退出和重启持久化',
   assert.equal(res.status, 201)
   const second = (await res.json()).entry
   assert.notEqual(second.token, first.token)
+  const proofs = []
+  for (const entry of [first, second]) {
+    const response = await fetch(base + '/api/operations?scope=1', {
+      headers: auth(entry.token, { 'x-dsh-remote-client-id':'same-install' }) })
+    assert.equal(response.status, 200)
+    proofs.push(await response.json())
+  }
+  assert.notEqual(proofs[0].receiptScope, proofs[1].receiptScope)
+  const rows = (await (await fetch(base + '/admin/api/state', {headers:auth(ADMIN_TOKEN)})).json()).devices
+    .filter(row=>row.clientId==='same-install')
+  assert.equal(new Set(rows.map(r=>r.id)).size,2)
+  assert.deepEqual(rows.map(r=>r.credentialId).sort(),[first.id,second.id].sort())
+  assert.ok(rows.every(r=>r.authType==='device'))
   assert.equal((await fetch(`${base}/api/echo`, { headers: auth(second.token) })).status, 200)
 
+  const stream = await fetch(base + '/api/events.stream?kind=mux', {
+    headers: auth(first.token, { 'x-dsh-remote-client-id': 'same-install' }), signal: AbortSignal.timeout(8000) })
+  assert.equal(stream.status, 200)
+  const reader = stream.body.getReader()
+  assert.equal((await reader.read()).done, false)
+  const otherStream = await fetch(base + '/api/events.stream?kind=mux', {
+    headers: auth(second.token, { 'x-dsh-remote-client-id': 'same-install' }), signal: AbortSignal.timeout(8000) })
+  assert.equal(otherStream.status,200)
+  const kick=ip=>fetch(base+'/admin/api/kick',{method:'POST',headers:auth(ADMIN_TOKEN,{'content-type':'application/json'}),body:JSON.stringify({ip})})
+  assert.equal((await kick('127.0.0.1')).status,409)
+  const otherRow=rows.find(d=>d.credentialId===second.id)
+  assert.deepEqual(await (await kick(otherRow.id)).json(),{kicked:1})
+  await otherStream.body.cancel().catch(()=>{})
+  const waiting = fetch(base + '/api/events.poll?kind=mux&wait=6000', {
+    headers:auth(first.token,{'x-dsh-remote-client-id':'wait-rotate'}),signal:AbortSignal.timeout(7500)
+  }).then(r=>r.status,()=>0)
+  let registered=false
+  for(let i=0;i<50&&!registered;i++) {
+    const state=await (await fetch(base+'/admin/api/state',{headers:auth(ADMIN_TOKEN)})).json()
+    registered=state.devices.some(d=>d.clientId==='wait-rotate')
+    if(!registered)await new Promise(r=>setTimeout(r,20))
+  }
+  assert.ok(registered)
+  const closed = (async () => {
+    try { while (!(await reader.read()).done) {} } catch {}
+    return true
+  })()
   res = await adminPost(base, 'rotate', { id: first.id })
   assert.equal(res.status, 200)
+  assert.equal(await Promise.race([closed, new Promise(r => setTimeout(()=>r(false), 2000).unref())]), true)
+  assert.equal(await Promise.race([waiting, new Promise(r=>setTimeout(()=>r(408),2000).unref())]),0)
   const rotated = (await res.json()).entry
   assert.notEqual(rotated.token, first.token)
   assert.equal((await fetch(`${base}/api/echo`, { headers: auth(first.token) })).status, 401)

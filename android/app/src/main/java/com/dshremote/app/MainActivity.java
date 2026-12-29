@@ -157,6 +157,7 @@ public class MainActivity extends BridgeActivity {
       value.put("identity", identity);
       if (hostOnly) value.put("hostOnly", true);
       else value.put("sessionId", session);
+      if (intent.getBooleanExtra("pending_messages", false)) value.put("kind", "messages");
       String request = intent.getStringExtra("pending_request");
       if (request != null && !request.isEmpty()) {
         if (request.length() <= 1024) value.put("request", request);

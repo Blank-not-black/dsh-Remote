@@ -24,6 +24,36 @@ beforeEach(() => {
   global.localStorage = memoryStorage()
 })
 
+test('a stale window cannot overwrite a rename or resurrect a deleted address book', () => {
+  const view = () => ({get:k=>global.localStorage.getItem(k),set:(k,v)=>global.localStorage.setItem(k,v)})
+  const mobile=view(),desktop=view()
+  let conflicts=0
+  const conflict=()=>conflicts++
+  for (const window of [mobile,desktop]) assert.equal(sessionCache.loadBook(window),null)
+  assert.ok(sessionCache.saveBook(mobile,'{"servers":[{"note":"A"}]}',conflict))
+  assert.equal(sessionCache.saveBook(desktop,'{"servers":[]}',conflict),false)
+  assert.match(sessionCache.loadBook(desktop),/"A"/)
+  assert.ok(sessionCache.saveBook(desktop,'{"servers":[{"note":"B"}]}',conflict))
+  assert.equal(sessionCache.saveBook(mobile,'{"servers":[{"note":"C"}]}',conflict),false)
+  global.localStorage.removeItem('servers-v2')
+  assert.equal(sessionCache.saveBook(desktop,'{"servers":[]}',conflict),false)
+  assert.equal(conflicts,3)
+  assert.equal(global.localStorage.getItem('servers-v2'),null)
+})
+
+test('workspace and goal preferences follow history ownership, theme stays global',()=>{
+  const key=(name,id)=>sessionCache.preferenceKey(name,()=> 'historyCacheV2:'+id)
+  for (const k of ['fsWorkspaceIdV1','lastNewSessionWorkspaceV1','workspaceFilterV1','dshCollapsedGoalsV1']) {
+    assert.notEqual(key(k,'a'),key(k,'b'))
+    global.localStorage.setItem(key(k,'a'),'shared-id')
+    global.localStorage.setItem(key(k,'b'),'shared-id')
+    sessionCache.clearPreferences('historyCacheV2:a')
+    assert.equal(global.localStorage.getItem(key(k,'a')),null)
+    assert.equal(global.localStorage.getItem(key(k,'b')),'shared-id')
+  }
+  assert.equal(key('dshTheme','a'),'dshTheme')
+})
+
 test('canonical key is shared across clients and legacy key keeps the desktop shape', () => {
   const keys = sessionCache.keys('historyCacheV2:abc123')
   assert.equal(keys.canonical, 'sessionsCacheV2:abc123')

@@ -167,6 +167,73 @@ test('a refusal clears only that host, ignores late success and a fresh focus ge
   assert.equal(h.pool.links.get('b1'),b)
 })
 
+test('mux generation changes invalidate old pending state before a lower queue sequence is replayed',()=>{
+  const src=fs.readFileSync(require.resolve('../public/app.js'),'utf8')
+  const state={approvals:[{}],questions:[{}]},link={visible:()=>true,approvals:new Map([['p',{}]]),questions:new Map(),
+    jobs:{s:[{}]},queues:{s:[{}]},queueSeq:{s:90},cursors:{muxEpoch:'first',mux:90}}
+  const c={state,approveApproval(){},renderPending(){}}
+  vm.runInNewContext(src.slice(src.indexOf('function adoptStreamEpoch('),src.indexOf('function getRealtimeStreams(')),c)
+  c.adoptStreamEpoch(link.cursors,'mux','first',link)
+  assert.equal(link.queueSeq.s,90)
+  c.adoptStreamEpoch(link.cursors,'mux','second',link)
+  assert.equal(link.cursors.mux,0)
+  assert.equal(state.queues.s,undefined)
+  assert.equal(state.jobs.s,undefined)
+  assert.equal(link.queueSeq.s,undefined)
+  assert.equal(link.approvals.size,0)
+  assert.equal(state.questions.length,0)
+})
+
+test('approval details, returning receipts and denied questions stay with the original link',async()=>{
+  const src=fs.readFileSync(require.resolve('../public/app.js'),'utf8').replaceAll('\r\n','\n')
+  function section(name){
+    const i=src.indexOf(name)
+    assert.ok(i>=0)
+    return src.slice(i,src.indexOf('\n}',i)+2)
+  }
+  const h=setup(),a=h.switchTo(h.a).ownerLink
+  const state={approvals:[],questions:[],token:h.a.token},replies=[]
+  let generation=1
+  const c={state,realtimeStreams:a.streams,window:{DshApprovalRecords:{hydrate(item){item.arguments={command:'fixture'}}}},
+    CAP:null,clientIdHeaders:()=>({}),t:key=>key,apiUrl:path=>path,toast(){},rpc(){},renderPending(){},
+    showStreamState(){},authFailure(){},notifyPendingRequest(){},collectApprovalFrame(){},clearPendingNotification(){},
+    $:()=>({classList:{add(){}}}),captureConnection(){const g=generation;return {valid:()=>generation===g}},
+    fetch:()=>new Promise(resolve=>replies.push(resolve))}
+  vm.runInNewContext(['function markLinkAuth(','function showHostLink(','function hostLinkFrame(',
+    'function onMuxFrame(','async function approveApproval(','async function respond(','async function submitQuestion('].map(section).join('\n'),c)
+  const frame={rpcId:'r',payload:{type:'approval/requested',approvalId:'p',sessionId:'same',callId:'c'}}
+  c.hostLinkFrame(a,'mux',frame)
+  assert.equal(state.approvals[0],a.approvals.get('p'))
+  const first=c.approveApproval('p',true)
+  h.switchTo(h.b);generation++
+  c.hostLinkFrame(a,'mux',{payload:{type:'session/jobs',sessionId:'same',jobs:[{id:'job-A'}]}})
+  c.hostLinkFrame(a,'mux',{payload:{type:'session/queue',sessionId:'same',seq:5,items:[{id:'queue-A'}]}})
+  c.hostLinkFrame(a,'mux',{payload:{type:'session/queue',sessionId:'same',seq:4,items:[]}})
+  h.switchTo(h.a);generation++
+  c.showHostLink(a)
+  assert.equal(state.queues.same[0].id,'queue-A')
+  assert.equal(state.jobs.same[0].id,'job-A')
+  assert.equal(state.approvals[0].arguments.command,'fixture')
+  replies.shift()({status:200,ok:true,json:async()=>({accepted:true})})
+  await first
+  assert.equal(state.approvals.length,0)
+  assert.equal(a.approvals.size,0)
+  c.hostLinkFrame(a,'mux',frame)
+  const again=c.approveApproval('p',true)
+  c.hostLinkFrame(a,'mux',{rpcId:'q',payload:{type:'question/requested',sessionId:'same',questions:[]}})
+  state.questionModal=state.questions[0]
+  c.markLinkAuth(a,403)
+  assert.equal(state.jobs.same,undefined)
+  assert.equal(state.queues.same,undefined)
+  replies.shift()({status:401})
+  await again
+  assert.equal(state.approvals.length,0)
+  assert.equal(state.questionModal,null)
+  await c.submitQuestion()
+  assert.equal(replies.length,0)
+  h.pool.reset()
+})
+
 test('an unpaired legacy group cannot silently switch to a different token or a device-tree member',()=>{
   const src=fs.readFileSync(require.resolve('../public/app.js'),'utf8')
   const old={id:'old',url:'http://legacy.test',group:'mixed',token:'old'}

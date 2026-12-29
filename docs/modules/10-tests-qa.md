@@ -10,10 +10,11 @@
 
 在临时用户目录中运行。将 `HOME`、`USERPROFILE`、`DSH_HOME` 和 `DSH_REMOTE_FS_ROOT` 指向隔离目录，清除代理及真实凭据，限制监听到回环地址。临时文件目录要在网关安装目录之外，否则文件收件箱可能按目录保护规则返回 403。各测试使用固定测试令牌或临时令牌文件。全量检查前清除外层的 `TOKEN`、`TOKEN_FILE` 和 `DSH_REMOTE_TOKEN`，避免覆盖夹具自己的配置。
 
-把 `DSH_TEST_CLI_ROOT` 指向已安装的 `@deepseek-ai/dsh` 包目录，并使用符合其 `engines` 要求的 Node。以下 PowerShell 命令用于已经隔离的测试进程。
+先核对使用中的宿主。Desktop 读取运行中程序的文件版本和同一安装内 `@deepseek-ai/dsh`、`@deepseek-ai/dsh-desktop-host` 的版本。终端 `dsh` 和全局 npm 只代表单独的 CLI，不能用来判定 Desktop 版本。把 `DSH_TEST_CLI_ROOT` 指向待验证的 `@deepseek-ai/dsh` 包目录。若从 Desktop 包中提取，应同时还原外置文件、按归档记录校验内容，在临时目录用匹配的 Node 执行。以下 PowerShell 命令用于已经隔离的测试进程。
 
 ```powershell
 Remove-Item Env:DSH_TEST_CHAT_FILES_ONLY -ErrorAction SilentlyContinue
+Remove-Item Env:DSH_TEST_HOST_STATE_ONLY -ErrorAction SilentlyContinue
 node --test tests/installed-dsh.test.js
 if ($LASTEXITCODE -ne 0) { throw '宿主测试失败' }
 $env:DSH_TEST_CHAT_FILES_ONLY = '1'
@@ -23,9 +24,17 @@ try {
 } finally {
     Remove-Item Env:DSH_TEST_CHAT_FILES_ONLY -ErrorAction SilentlyContinue
 }
+
+$env:DSH_TEST_HOST_STATE_ONLY = '1'
+try {
+    node --test tests/installed-dsh.test.js
+    if ($LASTEXITCODE -ne 0) { throw '宿主状态测试失败' }
+} finally {
+    Remove-Item Env:DSH_TEST_HOST_STATE_ONLY -ErrorAction SilentlyContinue
+}
 ```
 
-核对输出中的实际宿主版本、通过和跳过数量。附件专项应有本地模型回合及下载内容一致的记录。全量检查默认跳过可选宿主，不能替代这两次运行。
+核对输出中的实际宿主版本、通过和跳过数量。附件专项应有本地模型回合及下载内容一致的记录，宿主状态专项应能找到预置会话并验证队列。全量检查默认跳过可选宿主，不能替代这三次运行。
 
 ## 配对、换网和付款验收
 

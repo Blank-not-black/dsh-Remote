@@ -4,6 +4,10 @@ const https=require('node:https')
 const {fault,digest}=require('./registry.cjs')
 
 const {postRelay}=require('./client.cjs')
+// A v1 client unable to echo a quote only knows the original manual offer.
+const legacyOffer={currency:'CNY',priceCents:500,maxHosts:3,maxInitialPeriods:3}
+const afdianMaxTerms=3
+const positive=n=>Number.isSafeInteger(n)&&n>0
 function request(relay,wallet,method,input){
   const origin=new URL(relay.origin)
   if(origin.protocol!=='https:'||origin.username||origin.password||origin.origin!==relay.origin)throw fault('INVALID_SERVER')
@@ -50,6 +54,7 @@ class TreeBilling{
     this.owner=owner
     this.post=(route,value={})=>(post||request)(owner.relay,owner.data.wallet,route,value)
     this.value=null;this.error='';this.next=0
+    this.maxHosts=legacyOffer.maxHosts
   }
   proof(){
     return crypto.createHmac('sha256',Buffer.from(this.owner.data.seed,'base64url')).update('relay-tree-access-v1').digest('hex')
@@ -60,27 +65,41 @@ class TreeBilling{
   }
   async list(){
     const v=await this.access('list')
-    if(v.maxHosts!==3||!Array.isArray(v.services)||v.services.some(s=>!Array.isArray(s.seats)||s.seats.length>3))
+    if(!positive(v.maxHosts)||!Array.isArray(v.services)||v.services.some(s=>
+       !Array.isArray(s?.seats)||!positive(s.maxHosts??v.maxHosts)||s.seats.length>(s.maxHosts??v.maxHosts))||
+       new Set(v.services.map(s=>s.id)).size!==v.services.length)
       throw fault('SERVER_UPDATE_REQUIRED',409)
+    const currency=v.currency??legacyOffer.currency
+    const maxInitialPeriods=v.maxInitialPeriods??legacyOffer.maxInitialPeriods
+    if(v.manual===true&&(!positive(v.priceCents)||currency!=='CNY'||!positive(maxInitialPeriods)||
+       !Number.isSafeInteger(v.priceCents*maxInitialPeriods)||
+       (v.currency===undefined&&v.priceCents!==legacyOffer.priceCents)))
+      throw fault('SERVER_UPDATE_REQUIRED',409)
+    this.maxHosts=v.maxHosts
     this.services=v.services
-    this.manual=v.manual===true && v.priceCents===500 ? {closed:v.closed,orders:v.orders||[]} : null
+    this.manual=v.manual===true?{closed:v.closed,orders:v.orders||[],currency,priceCents:v.priceCents,maxInitialPeriods}:null
   }
   serviceSummary(){
     return (this.services||[]).map(s=>({
-      id:s.id,expiresAt:s.expiresAt,active:s.active,plan:s.plan,pending:s.pending,
+      id:s.id,expiresAt:s.expiresAt,active:s.active,plan:s.plan,pending:s.pending,maxHosts:s.maxHosts??this.maxHosts,
       ...(this.manual?{usedBytes:s.usedBytes,renewable:s.renewable}:{}),
       seats:s.seats.map(seat=>({id:seat.id,pending:seat.pending,
         host:this.owner.tree.hosts.find(h=>!h.removed&&h.fingerprint===seat.fingerprint)?.id||''}))
     }))
   }
-  checkout({id,service,months},device){
+  checkout({id,service,months,quote},device){
     return this.run(async()=>{
       const owner=this.owner
       if(device&&!owner.manager(device))throw fault('OWNER_REQUIRED',403)
       await this.list()
       if(!this.manual)throw fault('SALES_CLOSED',409)
-      if(!Number.isInteger(months)||months<1||months>3||typeof service!=='string')throw fault('INVALID_TARGET')
+      if(!positive(months)||typeof service!=='string')throw fault('INVALID_TARGET')
       const group=this.services.find(g=>g.id===service)
+      const approved=quote===undefined?legacyOffer:quote
+      if(approved?.priceCents!==this.manual.priceCents||approved.currency!==this.manual.currency||
+         approved.maxHosts!==(group?.maxHosts??this.maxHosts)||approved.maxInitialPeriods!==this.manual.maxInitialPeriods)
+        throw fault('QUOTE_CHANGED',409)
+      if(months>this.manual.maxInitialPeriods)throw fault('INVALID_TARGET')
       const host=owner.tree.hosts.find(h=>!h.removed&&h.id===id)
       const pending=this.manual.orders.some(a=>a.months===months&&(service?a.service===service:host&&a.target===host.fingerprint))
       if(this.manual.closed&&!pending)throw fault('SALES_CLOSED',409)
@@ -157,8 +176,9 @@ class TreeBilling{
   summary(){
     const v=this.value,p=this.owner.data?.purchase
     const paid=!!p?.need&&v?.orders.some(o=>o.checkout===p.checkout)
-    return {services:this.serviceSummary(),treeReady:!!this.services,known:!!this.manual||!!v,closed:this.manual?.closed??v?.closed,
-      ...(this.manual?{manual:true,applications:this.manual.orders.map(({id,service,months,status,target})=>({
+    return {services:this.serviceSummary(),maxHosts:this.maxHosts,treeReady:!!this.services,known:!!this.manual||!!v,closed:this.manual?.closed??v?.closed,
+      ...(this.manual?{manual:true,currency:this.manual.currency,priceCents:this.manual.priceCents,maxInitialPeriods:this.manual.maxInitialPeriods,
+        applications:this.manual.orders.map(({id,service,months,status,target})=>({
         id,service,months,status,host:this.owner.tree.hosts.find(h=>!h.removed&&h.fingerprint===target)?.id||''
       }))}:{}),available:v?.available||0,slots:v?.slots,
       error:this.error||(v&&(!this.services||v.treeServices!==1)?'SERVER_UPDATE_REQUIRED':''),waiting:p?{count:p.need,ids:p.ids,paid:!!paid,url:paid?'':p.url}:null,
@@ -169,7 +189,7 @@ class TreeBilling{
         const prior=row.grant&&!row.treeRelay&&!this.services?.some(s=>s.id===row.grant)
         const legacy=!!prior&&!g&&!member
         const linkable=!member&&prior&&row.id===this.owner.identity()&&row.grant||undefined
-        return {id:row.id,legacy,service:member?.id,active:!!member?.active,linkable,count:g?.count||0,capacity:!this.services||v?.treeServices!==1||legacy||member&&!g||g&&!g.shared?0:g?.capacity??3,
+        return {id:row.id,legacy,service:member?.id,active:!!member?.active,linkable,count:g?.count||0,capacity:!this.services||v?.treeServices!==1||legacy||member&&!g||g&&!g.shared?0:g?.capacity??afdianMaxTerms,
           expiresAt:member?.expiresAt||g?.expiresAt||(prior?row.expiry:0),pending:!!g?.pending||!!member?.seats.find(s=>s.fingerprint===row.fingerprint)?.pending,next:g?.next}
       })}
   }
@@ -289,7 +309,7 @@ class TreeBilling{
       await this.list()
       if(this.manual)throw fault('SALES_CLOSED',409)
       if(v.hosts.some(g=>g.shared&&!this.services.some(s=>s.id===g.id)))throw fault('TREE_MISMATCH',409)
-      if(items.length>3)throw fault('TREE_HOST_LIMIT',409)
+      if(items.length>this.maxHosts)throw fault('TREE_HOST_LIMIT',409)
       if(items.some(i=>i.count!==items[0].count))throw fault('SHARED_TERM_REQUIRED',409)
       const total=items[0].count
       const targets=items.map(({id,count,service})=>{
@@ -301,7 +321,7 @@ class TreeBilling{
         if(group&&!g)throw fault('HOST_ALREADY_CONFIGURED',409)
         if(row.grant&&!g&&!row.treeRelay&&!this.services.some(s=>s.id===row.grant))throw fault('OLD_PLAN',409)
         if(group?.seats.some(m=>this.services.some(s=>s!==group&&s.active&&s.seats.some(x=>x.fingerprint===m.fingerprint))))throw fault('HOST_ALREADY_CONFIGURED',409)
-        if(!Number.isInteger(count)||count<1||count>(g?.capacity??3))throw fault('TERM_LIMIT',409)
+        if(!Number.isInteger(count)||count<1||count>(g?.capacity??afdianMaxTerms))throw fault('TERM_LIMIT',409)
         if(g&&items.length>1)throw fault('SHARED_TERM_REQUIRED',409)
         if(g?.shared&&!this.services.some(s=>s.id===g.id))throw fault('TREE_MISMATCH',409)
         if(g&&!g.shared)throw fault('LINK_TREE_FIRST',409)
@@ -312,7 +332,7 @@ class TreeBilling{
       const prior=target.id&&v.hosts.find(g=>g.id===target.id)
       if(!prior?.count&&v.slots<1)throw fault('PILOT_FULL',409)
       const need=Math.max(0,total-v.available)
-      if(need!==expected||need>3)throw fault('QUOTE_CHANGED',409)
+      if(need!==expected||need>afdianMaxTerms)throw fault('QUOTE_CHANGED',409)
       checkOperator(owner,device)
       const requestId=crypto.randomBytes(24).toString('base64url'),checkout=digest(requestId).slice(0,16)
       const url=need?'https://ifdian.net/order/create?'+new URLSearchParams({plan_id:v.planId,product_type:'0',remark:v.note+'-'+checkout,month:String(need)}):''

@@ -7,11 +7,11 @@ const vm = require('node:vm')
 const source = fs.readFileSync(path.join(__dirname, '../packages/plugin/index.mjs'), 'utf8')
 const healthCode = source.slice(source.indexOf('let gatewayHealthJob = null'), source.indexOf('\nfunction gatewayPidFile('))
 const stopCode = source.slice(source.indexOf('async function killGateway('), source.indexOf('\n/** 用户意图持久化'))
-function load(fetch) {
+function load(fetch, instance = '', env = {}) {
   return vm.runInNewContext(healthCode + stopCode + '; ({ gatewayRunning, killGateway })', {
     fetch, AbortSignal, gatewayBase: () => 'http://127.0.0.1:1234', gatewayToken: () => 'test-token',
     logGateway() {}, sleep: async () => {},
-    process: { kill() { assert.fail('must not kill a PID') } },
+    layout: { instance }, process: { env, kill() { assert.fail('must not kill a PID') } },
     runExit() { assert.fail('must not invoke taskkill') },
   })
 }
@@ -52,6 +52,20 @@ test('旧版精简 live 探活使用 liveness.pid，升级仍须认证关闭', a
   assert.equal(health.upstream, '') // 未提供的信息不能伪造为当前上游
   assert.equal(await api.killGateway(health), true)
   assert.deepEqual(calls, ['http://127.0.0.1:1234/health?probe=live', 'http://127.0.0.1:1234/admin/api/shutdown'])
+})
+
+test('独立实例不能接管无标识的旧网关、默认网关或同端口的其他实例', async () => {
+  const selected = 'p-' + 'a'.repeat(24)
+  for (const instance of [undefined, 'default', 'desktop', 'p-' + 'b'.repeat(24), selected]) {
+    const api = load(async url => {
+      assert.match(url, /\/health\?probe=live$/)
+      return { ok: true, json: async () => ({ instance, ok: true, service: 'dsh-remote',
+        version: '1.0', probe: 'live', liveness: { ok: true, pid: 4321 } }) }
+    }, selected, instance === 'desktop' ? {DSH_REMOTE_GATEWAY:'http://127.0.0.1:1234'} : {})
+    const health = await api.gatewayRunning()
+    assert.equal(health.running, instance === selected)
+    if (!health.running) assert.equal(await api.killGateway(health), false)
+  }
 })
 
 test('精简探活不能放宽服务身份、PID 或响应结构检查', async () => {

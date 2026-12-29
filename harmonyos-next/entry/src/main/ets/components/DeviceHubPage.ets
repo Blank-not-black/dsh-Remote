@@ -1,12 +1,17 @@
+import { common } from '@kit.AbilityKit';
+import { preferences } from '@kit.ArkData';
+import { ExchangePeer, ExchangeRotation, reviewRoutes } from '../services/DeviceRoutes';
 import { UI_LANGUAGE, uiLabel } from '../services/UiLabels';
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { Computer, DevicePreview, computerRoutes, matchingProfiles, personalDevice, privateAddress, routeOrder, sessionPreviews } from '../services/DeviceHub';
+import { Computer, DevicePreview, computerId, computerRoutes, matchingProfiles, personalDevice, routeOrder, sessionPreviews } from '../services/DeviceHub';
 import { AccessReply, Controller, DeviceAccess, DeviceCommand, PendingController, accessRequest, allowedCommand,
-  roleName } from '../services/DeviceAccess';
-import { Gateway } from '../services/Gateway';
-import { connectionOrigin } from '../services/ConnectionStore';
+  roleCommand, roleName } from '../services/DeviceAccess';
+import { Gateway, GatewayError } from '../services/Gateway';
+import { connectionOrigin, RouteState } from '../services/ConnectionStore';
 import { updatePending } from '../services/Interactions';
 import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead } from './UiKit';
+
+const rotations: Map<string, ExchangeRotation> = new Map();
 
 interface ComputerPreview {
   id: string;
@@ -26,6 +31,7 @@ export struct DeviceHubPage {
   legacy: boolean = false;
   unverified: number = 0;
   onUpgrade: (id: string) => void = () => {};
+  routeStates: () => RouteState[] = () => [];
   onRoutes: (source: Gateway, reply: AccessReply, view: DeviceAccess) => Computer[] = () => this.items;
   private updateTimer: number = -1;
   relayOrigins: string[] = [];
@@ -95,7 +101,10 @@ export struct DeviceHubPage {
       const item = queue.shift();
       if (!item) break;
       const preview = await this.preview(item);
-      if (this.mounted) this.previews = [...this.previews, preview];
+      if (this.mounted && this.shown.some(pc => pc.id === item.id && pc.selected.id === item.selected.id &&
+        pc.selected.token === item.selected.token)) {
+        this.previews = [...this.previews.filter(row => row.id !== item.id), preview];
+      }
     }
   }
 
@@ -124,34 +133,57 @@ export struct DeviceHubPage {
     this.feedback = '';
   }
 
-  private async exchange(ids: string[], blob: string): Promise<string[]> {
-    const replies: string[] = [];
-    const current = personalDevice(this.gateway?.connection.token ?? '');
-    let bytes = 0;
-    let attempts = 0;
-    for (const item of this.shown) {
-      if (!this.mounted || attempts >= 4) break;
-      const profile = item.selected;
-      if (item.active || !ids.includes(item.id) || !current || current !== personalDevice(profile.token)) continue;
-      const address = profile.lastAddress;
-      if (!address || !privateAddress(address) || profile.relayPairing || this.relayOrigins.includes(connectionOrigin(address))) continue;
-      const reader = new Gateway({ address: address, token: profile.token, computerId: item.id, excluded: profile.excluded });
+  private async sendSnapshot(peer: ExchangePeer, blob: string): Promise<string> {
+    for (const address of peer.addresses) {
+      if (!this.mounted || !this.foreground) break;
+      const reader = new Gateway({ address: address, token: peer.token, computerId: peer.id, excluded: peer.excluded });
       this.readers.add(reader);
-      attempts++;
       try {
-        const reply = await reader.exchangeDevices(blob);
-        if (reply && bytes + reply.length < 180000) {
-          replies.push(reply);
-          bytes += reply.length;
-        }
+        return await reader.exchangeDevices(blob);
       } catch {
-        // Offline peers can converge on a later manual refresh. Never retry an administration command.
+        // The reader verifies the expected host before exchanging a snapshot.
       } finally {
         reader.close();
         this.readers.delete(reader);
       }
     }
-    return this.mounted ? replies : [];
+    return '';
+  }
+
+  private async exchange(reply: AccessReply, blob: string): Promise<string[]> {
+    const account = reply.account;
+    if (!account || !computerId(account) || !computerId(reply.device) ||
+      personalDevice(this.gateway?.connection.token ?? '') !== reply.device) return [];
+    const scope = account + '_' + reply.device;
+    let storage: preferences.Preferences | undefined;
+    let after = '';
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      storage = await preferences.getPreferences(context, 'remote_exchange_cursor');
+      const cursor = await storage.get(scope, '');
+      if (typeof cursor === 'string' && computerId(cursor)) after = cursor;
+    } catch {}
+    if (!this.mounted || !this.foreground) return [];
+    const rotation = rotations.get(scope) ?? new ExchangeRotation(after);
+    if (rotations.size >= 32 && !rotations.has(scope)) rotations.clear();
+    rotations.set(scope, rotation);
+    const peers = rotation.reserve(this.shown, reply, this.relayOrigins, Date.now());
+    if (!peers.length) return [];
+    if (storage) {
+      try {
+        await storage.put(scope, rotation.cursor());
+        await storage.flush();
+      } catch {}
+    }
+    const packets = await Promise.all(peers.map(peer => this.sendSnapshot(peer, blob)));
+    const replies: string[] = [];
+    if (!this.mounted || !this.foreground) return replies;
+    for (let i = 0; i < peers.length; i++) {
+      const packet = packets[i];
+      rotation.finish(peers[i].id, !!packet, Date.now());
+      if (packet) replies.push(packet);
+    }
+    return replies;
   }
 
   private async manage(command: DeviceCommand, quiet: boolean = false): Promise<void> {
@@ -163,7 +195,9 @@ export struct DeviceHubPage {
     if (!quiet) this.feedback = sync ? '正在核对设备权限…' : '正在提交…';
     try {
       const source = this.gateway;
-      const view = await accessRequest(source, command, (ids: string[], blob: string) => this.exchange(ids, blob),
+      const view = await accessRequest(source, command,
+        (_ids: string[], blob: string, packet: AccessReply, access: DeviceAccess) =>
+          this.exchange(reviewRoutes(this.routeStates(), packet, access).reply, blob),
         (reply: AccessReply, access: DeviceAccess) => {
           if (!this.mounted || !this.foreground) return;
           const next = this.onRoutes(source, reply, access);
@@ -180,10 +214,12 @@ export struct DeviceHubPage {
       this.access = view;
       this.expanded = '';
       if (!quiet) this.feedback = sync ? '' : '设备权限已更新';
-    } catch {
+    } catch (error) {
       if (!this.mounted) return;
       this.access = undefined;
-      this.feedback = sync ? '未能读取设备权限，请检查连接后刷新。' : '未确认操作结果，请刷新核对。';
+      const reason = (error as GatewayError).code ?? (error as Error).message;
+      this.feedback = reason === 'ROLE_CHANGED' || reason === 'ROLE_CONFLICT' ? '设备权限已变化，请刷新核对后重新选择。' :
+        sync ? '未能读取设备权限，请检查连接后刷新。' : '未确认操作结果，请刷新核对。';
     } finally {
       if (this.mounted) this.busy = false;
     }
@@ -278,6 +314,13 @@ export struct DeviceHubPage {
       .backgroundColor(palette(this.paletteId).card)
   }
 
+  private conflictText(row: Controller): string {
+    const choices = (row.roleConflict ?? []).map(choice =>
+      uiLabel(roleName(choice.role), this.uiLanguage) + (choice.scope ? ' · ' + choice.scope : ''));
+    return uiLabel(row.roleSuspended ? '权限冲突，访问已暂停' : '权限冲突，请核对', this.uiLanguage) +
+      ' · ' + choices.join(' / ');
+  }
+
   @Builder
   private controller(row: Controller) {
     Column({ space: 8 }) {
@@ -285,7 +328,9 @@ export struct DeviceHubPage {
         Column({ space: 4 }) {
           Text(row.name + (row.id === this.access?.device ? ' · ' + uiLabel('本机', this.uiLanguage) : '')).fontSize(15).fontWeight(500)
             .fontColor(palette(this.paletteId).ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(uiLabel(roleName(row.role), this.uiLanguage) + ' · ' + row.id.slice(-6).toUpperCase()).fontSize(12)
+          Text(uiLabel(row.roleSuspended ? '权限冲突，访问已暂停' : roleName(row.role), this.uiLanguage) +
+            (row.scope && !row.roleSuspended ? ' · ' + row.scope.slice(-6).toUpperCase() : '') +
+            ' · ' + row.id.slice(-6).toUpperCase()).fontSize(12)
             .fontColor(palette(this.paletteId).muted)
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         if (this.access?.manager && row.id !== this.access?.device) {
@@ -296,12 +341,17 @@ export struct DeviceHubPage {
             } })
         }
       }.width('100%')
+      if (row.roleConflict) {
+        Text(this.conflictText(row)).fontSize(13).fontColor(palette(this.paletteId).muted)
+      }
       if (this.expanded === row.id && this.access?.manager && row.id !== this.access?.device) {
         Flex({ wrap: FlexWrap.Wrap }) {
           ForEach(['manager', 'personal', 'limited'], (role: string) => {
-            if (role !== row.role) {
+            if (role !== row.role || row.roleConflict ||
+              (role === 'limited' && row.scope && row.scope !== this.access?.host)) {
               UiChip({ label: roleName(role), viewId: 'hub_role_' + role, onTap: () =>
-                this.ask({ action: 'setRole', id: row.id, role: role }, '将 ' + row.name + ' 设为' + roleName(role) +
+                this.ask(roleCommand(row, role), (row.roleConflict ? this.conflictText(row) + '。确认解决冲突并将 ' : '将 ') +
+                  row.name + ' 设为' + roleName(role) +
                   '？' + (role === 'manager' ? '对方可管理其他设备和服务。' : role === 'limited' ?
                   '对方只能访问当前电脑。' : '对方可以访问同一账户下的电脑。')) }).margin({ right: 6, bottom: 6 })
             }
@@ -376,7 +426,7 @@ export struct DeviceHubPage {
             UiGroup({ viewId: 'hub_controllers', translucent: true }) {
               ForEach(this.access?.devices ?? [], (row: Controller) => {
                 this.controller(row)
-              }, (row: Controller) => JSON.stringify([row.id, row.name, row.role, this.access?.manager]))
+              }, (row: Controller) => JSON.stringify([row.id, row.name, row.role, row.roleVersion, row.scope, row.roleSuspended, this.access?.manager]))
             }
           }
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ bottom: 16 })

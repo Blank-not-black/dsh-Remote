@@ -96,7 +96,8 @@ for (const file of ['public/app.js', 'public/desktop/desktop.js']) {
   for (const fn of ['function cuaQuestion(', 'function questionMarkup(', 'function openQuestionModal(', 'async function submitQuestion('])
     vm.runInContext(section(source,fn),ctx)
   const show = item => {
-    ctx.openQuestionModal({questions:[item]})
+    ctx.state.questions=[{questions:[item]}]
+    ctx.openQuestionModal(ctx.state.questions[0])
     return body.innerHTML
   }
   const intent = {kind:'approval', subject:{name:'<img>'}, approve:'Allow', reject:'Deny', remember:{approve:'Always',reject:'Never'}}

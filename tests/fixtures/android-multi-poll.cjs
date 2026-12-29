@@ -55,6 +55,7 @@ module.exports = {
 
  class E2eeBridge {
   static final E2eeBridge INSTANCE=new E2eeBridge();
+  static PollCapacityTest capacity;
   static final CountDownLatch blocked=new CountDownLatch(1),releaseSlow=new CountDownLatch(1),finished=new CountDownLatch(1);
   static final CountDownLatch refresh=new CountDownLatch(2);
   static final AtomicInteger requests=new AtomicInteger(),invalid=new AtomicInteger(),staleProbes=new AtomicInteger();
@@ -63,6 +64,7 @@ module.exports = {
    return new JSONObject().put("configured",true).put("encrypted",!base.equals("https://plain")).put("fingerprint",PIN).register();
   }
   static void release(HttpURLConnection conn){
+   if(capacity!=null&&conn.getURL().getQuery().contains("kind="))capacity.completed.countDown();
    if(conn.getURL().getHost().equals("slow")&&conn.getURL().getQuery().contains("kind=mux"))finished.countDown();
   }
   static String sign(String token,JSONArray fields)throws Exception{
@@ -75,7 +77,7 @@ module.exports = {
     public void connect(){}public void disconnect(){}public boolean usingProxy(){return false;}
     final String host=url.getHost(),query=url.getQuery();
     final boolean probe=query.equals("probe=addresses"),mux=query.contains("kind=mux");
-    final String id=host.equals("laptop")?B:host.equals("slow")?C:A;
+    final String id=capacity!=null?host.substring(1):host.equals("laptop")?B:host.equals("slow")?C:A;
     final String token="fixture-"+id;
     String reply;
     public int getResponseCode(){
@@ -96,6 +98,10 @@ module.exports = {
           ||!"test-phone".equals(getRequestProperty("X-Dsh-Remote-Client-Id"))
           ||getInstanceFollowRedirects()||!query.contains("pending=1"))throw new IllegalStateException();
       requests.incrementAndGet();
+      if(capacity!=null){
+       reply=capacity.respond(id,mux,query);
+       return 200;
+      }
       if(id.equals(B)&&!query.contains("since=0&")){
        if(!query.contains("since="+(mux?41:40)+"&")||!query.contains("epoch=epoch-"+B))throw new IllegalStateException();
        refresh.countDown();
@@ -114,6 +120,79 @@ module.exports = {
     }
     public InputStream getInputStream(){return new ByteArrayInputStream(reply.getBytes(StandardCharsets.UTF_8));}
    };
+  }
+ }`,
+ 'com/dshremote/app/PollCapacityTest.java':`package com.dshremote.app;
+ import android.content.SharedPreferences;
+ import android.app.Service;
+ import java.util.*;
+ import java.util.concurrent.*;
+ import java.util.concurrent.atomic.AtomicInteger;
+ import org.json.*;
+ import static com.dshremote.app.MultiPollTest.*;
+ import static com.dshremote.app.PendingTest.check;
+
+ public class PollCapacityTest {
+  final int count;
+  final CountDownLatch firstWave=new CountDownLatch(16),completed;
+  final AtomicInteger active=new AtomicInteger(),peak=new AtomicInteger();
+  final Map<String,Long> first=new ConcurrentHashMap<>();
+  long start;
+  PollCapacityTest(int hosts){count=hosts;completed=new CountDownLatch(2*hosts);}
+  static String pairing(int index){return String.format(Locale.ROOT,"%032x",index+1);}
+  static String base(String id){return "https://h"+id;}
+  String respond(String id,boolean mux,String query)throws Exception{
+   if(!query.contains("&wait="+RemotePollService.waitMillis(count)+"&")||!query.contains("&since=0&"))
+    throw new IllegalStateException("wrong initial poll parameters");
+   peak.accumulateAndGet(active.incrementAndGet(),Math::max);
+   try{
+    // Hold the first wave until every worker has a request. No assertion on wall time.
+    firstWave.countDown();
+    if(!firstWave.await(5,TimeUnit.SECONDS))throw new IllegalStateException("worker starvation");
+    Thread.sleep(25);
+    String reply=new JSONObject().put("epoch","epoch-"+id).put("latestSeq",mux?2:1)
+      .put("events",new JSONArray()).put("pending",new JSONArray()).register();
+    first.merge(id,System.nanoTime()-start,Math::min);
+    return reply;
+   }finally{active.decrementAndGet();}
+  }
+  void run()throws Exception{
+   E2eeBridge.requests.set(0);
+   JSONObject[] rows=new JSONObject[count];
+   for(int i=0;i<count;i++)rows[i]=row("Host "+i,pairing(i),route(base(pairing(i)),""));
+   RemotePollService service=new RemotePollService();
+   SharedPreferences prefs=service.getSharedPreferences("dsh_remote_bg",0);
+   PollStore.replace(service,prefs,prefs.edit(),config(pairing(0),base(pairing(0)),rows),true);
+   PollHosts targets=PollStore.read(prefs);
+   check(targets.hosts.size()==count,"all hosts registered");
+   service.onCreate();
+   try{
+    start=System.nanoTime();
+    check(service.onStartCommand(null,0,1)==Service.START_STICKY,"capacity receiver started");
+    check(completed.await(12,TimeUnit.SECONDS),"missing channels: "+completed.getCount());
+    check(E2eeBridge.invalid.get()==0&&E2eeBridge.requests.get()==2*count,"one valid poll per channel");
+    check(peak.get()==16&&first.size()==count,"peak="+peak+" responding hosts="+first.size());
+    for(PollHosts.Host host:targets.hosts.values()){
+     String prefix=host.prefix,epoch="epoch-"+host.owner.pairingId;
+     check(prefs.getInt(prefix+"seq_mux",0)==2&&prefs.getInt(prefix+"seq_host",0)==1
+       &&epoch.equals(prefs.getString(prefix+"epoch_mux",""))&&epoch.equals(prefs.getString(prefix+"epoch_host","")),
+       "each host commits both cursors and its own epoch");
+    }
+    long[] ms=first.values().stream().mapToLong(TimeUnit.NANOSECONDS::toMillis).sorted().toArray();
+    System.out.printf("hosts=%d channels=%d peak=%d waitMs=%d firstReplyMs[min/p50/p95/max]=%d/%d/%d/%d%n",
+      count,E2eeBridge.requests.get(),peak.get(),RemotePollService.waitMillis(count),
+      ms[0],ms[(count-1)/2],ms[(95*count-1)/100],ms[count-1]);
+   }finally{service.onDestroy();}
+  }
+  public static void main(String[] args)throws Exception{
+   // Initialize the JVM's random and signing providers outside the scheduling sample.
+   new java.security.SecureRandom().nextBytes(new byte[16]);
+   E2eeBridge.sign("fixture",new JSONArray());
+   UUID.randomUUID();
+   for(String arg:args){
+    E2eeBridge.capacity=new PollCapacityTest(Integer.parseInt(arg));
+    E2eeBridge.capacity.run();
+   }
   }
  }`,
  'com/dshremote/app/MultiPollTest.java':`package com.dshremote.app;
@@ -158,6 +237,19 @@ module.exports = {
    check(new PollHosts("http://legacy","old",A,"","",new JSONArray()).hosts.isEmpty(),"filtered paired entry cannot fall back unverified");
   }
   public static void main(String[] args)throws Exception{
+   JSONObject pairs=new JSONObject();
+   for(int n=1;n<=8;n++)pairs.put("relay"+n,new JSONObject());
+   check(!RelayPairCapacity.accepts(pairs,"ninth")&&RelayPairCapacity.accepts(pairs,"relay1"),"eight live slots");
+   pairs.put("relay1",new JSONObject().put("required",true));
+   check(RelayPairCapacity.accepts(pairs,"ninth"),"TLS guard has no live slot");
+   pairs.put("ninth",new JSONObject());
+   check(!RelayPairCapacity.accepts(pairs,"relay1"),"restoring guard still needs a slot");
+   check(RemotePollService.waitMillis(8)==25000&&RemotePollService.waitMillis(9)==12500
+     &&RemotePollService.waitMillis(16)==12500&&RemotePollService.waitMillis(48)==4166,"bounded listener waves");
+   try(RemotePollService.PollReader reader=new RemotePollService.PollReader(new java.io.ByteArrayInputStream(new byte[12*1024*1024+1]))){
+     try {reader.read();throw new AssertionError("poll size");}
+     catch(java.io.IOException expected){check(expected.getMessage().contains("too large"),"decoded poll limit");}
+   }
    JSONObject desktop=row("Desktop",A,route("http://stale",""),route("https://badpin",B+A),route("https://desktop",PIN));
    JSONObject laptop=row("Laptop",B,route("https://laptop",""));
    JSONObject slow=row("Slow",C,route("https://slow",""));

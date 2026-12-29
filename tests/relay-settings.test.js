@@ -108,6 +108,49 @@ test('host switches keep the roster separate from plans, cancel safely and use t
   screen.destroy()
 })
 
+test('local tree admin confirms the reviewed conflict version and checkout echoes service-specific terms',async()=>{
+  const nodes=n=>[n,...n.children.flatMap(nodes)]
+  const holder=new Element('main'),calls=[]
+  const host='1'.repeat(32),other='2'.repeat(32),id='f'.repeat(32),account='a'.repeat(32)
+  const d={name:'手机',id,role:'limited',roleVersion:'e'.repeat(32),roleSuspended:true,
+    roleConflict:[{role:'limited',scope:host},{role:'limited',scope:other}]}
+  const quote={currency:'CNY',priceCents:625,maxHosts:4,maxInitialPeriods:2}
+  const tree={configured:true,account,host,hosts:[{id:host,name:'主台',urls:[]},{id:other,name:'副机',urls:[]}],devices:[d],
+    billing:{manual:true,known:true,...quote,hosts:[],services:[{id:'plan',active:true,renewable:2,maxHosts:2,expiresAt:Date.now()+1e6,
+      seats:[{host,id:'a'},{host:other,id:'b'}]}]}}
+  let dialog
+  const document={hidden:false,body:{append:d=>{dialog=d}},createElement(tag){
+    const node=new Element(tag)
+    if(tag==='dialog'){node.showModal=()=>{};node.close=()=>{node.onclose();dialog=null}}
+    return node
+  }}
+  const fetch=async(url,opts)=>{
+    const req=JSON.parse(opts.body)
+    calls.push(req)
+    if(req.action==='checkout')return response({error:'QUOTE_CHANGED'},409)
+    return response(structuredClone(tree))
+  }
+  const window={}
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../public/account-tree.js'),'utf8'),
+    {window,document,fetch,TextEncoder,TextDecoder,URL,AbortController,setTimeout,clearTimeout})
+  const screen=window.DshAccountTree.mount(holder,{local:true,connection:()=>({valid:()=>true,url:path=>path})})
+  const click=(root,title)=>nodes(root).find(n=>n.tag==='button'&&n.textContent===title).onclick()
+  const text=root=>nodes(root).map(n=>n.textContent).join(' ')
+  screen.tick(true);await next()
+  assert.match(text(holder),/权限冲突.*暂停访问.*主台.*副机/)
+  assert.match(text(holder),/¥6.25 .* 4 台主机.*2\/2 台/)
+  click(holder,'普通设备')
+  assert.match(text(dialog),/主台.*副机.*普通设备/)
+  click(dialog,'确认权限');await next()
+  assert.deepEqual(calls.at(-1),{action:'setRole',account,host,id,role:'personal',expectedRoleVersion:d.roleVersion,resolveConflict:true})
+  click(holder,'＋')
+  click(holder,'续费 · ¥12.50')
+  assert.match(text(dialog),/一起延期.*¥12.50/)
+  click(dialog,'生成申请');await next()
+  assert.deepEqual(calls.at(-1),{action:'checkout',id:'',service:'plan',months:2,quote:{...quote,maxHosts:2}})
+  screen.destroy()
+})
+
 for(const upgrade of [true,false])test('phone explains separate trees and legacy access before offering a switch, without assigning or buying, upgrade='+upgrade,async t=>{
   const {AccountTree}=require('../relay/account-tree.cjs')
   const os=require('node:os')

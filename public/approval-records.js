@@ -368,7 +368,53 @@
     return records
   }
 
+  // V1 only knew the URL. Its records cannot safely be attributed to a
+  // controller. Rebuild from live events and the authenticated history.
+  function createStore(state, storage, historyScope) {
+    const prefix = 'dshApprovalRecordsV2:'
+    let owner, key, timer, pending
+    function flush() {
+      clearTimeout(timer)
+      if (pending) storage.set(pending.key, pending.value)
+      pending = null
+    }
+    function reset() {
+      clearTimeout(timer)
+      owner = key = pending = null
+      state.approvalRecords = new Map()
+    }
+    function leave() {
+      flush()
+      reset()
+      for (const id of ['approval-records-list', 'ds-approval-records-list'])
+        root.document?.getElementById(id)?.replaceChildren()
+      for (const id of ['approval-records-count', 'ds-approval-records-count']) {
+        const count = root.document?.getElementById(id)
+        if (count) count.textContent = '—'
+      }
+    }
+    function select() {
+      if (owner && owner.server === state.server && owner.token === state.token) return
+      flush()
+      owner = { server: state.server, token: state.token }
+      key = state.token && state.token !== root.DshWebSession?.handle ? prefix + historyScope() : null
+      state.approvalRecords = key ? restore(storage.get(key, '[]')) : new Map()
+    }
+    function save() {
+      if (!key) return
+      clearTimeout(timer)
+      pending = { key, value: serialize(state.approvalRecords) }
+      timer = setTimeout(flush, 800)
+    }
+    function remove(scope) {
+      if (key === prefix + scope) reset()
+      storage.del(prefix + scope)
+    }
+    return { select, save, leave, remove, reset }
+  }
+
   root.DshApprovalRecords = {
+    createStore,
     create, fromEvent, fromFrame, hydrate, observeCall, decorate, summary, kindOf, list, recordHtml, lineHtml,
     outcomeKey, isPending, serialize, restore, relTime, chineseReference, displayReason, feedbackHtml, MAX: MAX_RECORDS,
   }

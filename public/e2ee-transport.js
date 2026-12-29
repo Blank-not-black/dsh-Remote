@@ -126,8 +126,8 @@
       relayMode = mapped === url ? 'direct' : 'mapped'
       const useNativeOperation = relayMode === 'mapped' && mapping.secure === true && !request
         && typeof bridge.startOperationRequest === 'function' && parsed.pathname === '/api/operations'
-        && /^\?id=[A-Za-z0-9_-]{16,80}$/.test(parsed.search)
-        && (method === 'POST' ? typeof init?.body === 'string' : method === 'GET' && init?.body == null)
+        && (method === 'POST' ? typeof init?.body === 'string' && /^\?id=[A-Za-z0-9_-]{16,80}$/.test(parsed.search)
+          : method === 'GET' && init?.body == null && /^\?(?:scope=1|id=[A-Za-z0-9_-]{16,80}(?:&expectedReceiptScope=[a-f0-9]{64})?)$/.test(parsed.search))
       const useNativeTicket = relayMode === 'mapped' && mapping.secure === true && !request && method === 'POST'
         && parsed.pathname === '/api/ws-ticket' && !parsed.search && init?.body == null && typeof bridge.startTicketRequest === 'function'
       const useNativeHistory = relayMode === 'mapped' && mapping.secure === true && !request && method === 'POST'

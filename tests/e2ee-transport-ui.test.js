@@ -166,6 +166,20 @@ test('paired Android operation submits once by native HTTP and checks the same r
   assert.doesNotMatch(JSON.stringify(diagnostics), /Bearer|private-session|fixture-app|测试/)
 })
 
+test('native scoped receipt queries permit only exact read shapes', async () => {
+  const h = harness(), starts = []
+  h.root.NativeE2ee.startOperationRequest = (...args) => starts.push(args)
+  h.root.NativeE2ee.pollHttpRequest = () => JSON.stringify({status:200,outcome:'native-response',body:'{}'})
+  const endpoint='https://paired.test/api/operations?', scoped='id=fixture-id-012345&expectedReceiptScope='+'e'.repeat(64)
+  for (const q of ['scope=1', scoped]) {
+    await h.root.fetch(endpoint+q)
+    await h.root.fetch(endpoint+q,{method:'POST',body:'{}'})
+    await h.root.fetch(endpoint+q+'&invalid=1')
+  }
+  assert.equal(starts.length,2)
+  assert.equal(h.calls.length,4)
+})
+
 test('native operation transport preserves status and abort and keeps other connections on fetch', async () => {
   const h = harness(), starts = [], cancels = []
   h.root.NativeE2ee.startOperationRequest = (...args) => starts.push(args)

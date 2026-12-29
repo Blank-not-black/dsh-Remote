@@ -2,6 +2,11 @@
   "apiType": "stageMode",
   "buildOption": {
     "resOptions": {
+      "ignoreResourcePattern": [
+        "foreground.png",
+        "background.png",
+        "startIcon.png"
+      ],
       "copyCodeResource": {
         "enable": false
       }

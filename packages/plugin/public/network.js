@@ -652,6 +652,7 @@
         url.searchParams.set('client', scope.client)
         if (scope.id) url.searchParams.set('clientId', scope.id)
         if (id) url.searchParams.set('stream', id)
+        if (this.options.streamEpoch) url.searchParams.set('streamEpoch','1')
         const Socket = this.options.Socket || root.WebSocket
         ws = new Socket(url.href)
       } catch {
@@ -696,7 +697,7 @@
           }
           return
         }
-        this.options.frame(kind, frame)
+        this.dispatch(kind, frame)
       }
       ws.onclose = event => {
         if (!opened()) return
@@ -704,6 +705,14 @@
         this.onSocketLost(kind, channel, connection, code, { closeCode: Number(event.code) || 0 })
       }
       ws.onerror = () => { try { ws.close() } catch {} }
+    }
+
+    dispatch(kind, frame) {
+      if (frame?.type === 'remote/events-epoch') {
+        if (kind === frame.kind && /^[A-Za-z0-9_-]{1,96}$/.test(frame.epoch || '')) this.options.streamEpoch?.(kind, frame.epoch)
+        return
+      }
+      this.options.frame(kind, frame)
     }
 
     promote(kind, restoring) {
@@ -720,7 +729,7 @@
       }
       this.setLink(kind, 'ws')
       this.options.opened(kind, restoring)
-      for (const frame of queued) this.options.frame(kind, frame)
+      for (const frame of queued) this.dispatch(kind, frame)
     }
 
     verify(kind, retained) {

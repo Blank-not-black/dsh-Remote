@@ -86,6 +86,7 @@ test('hot swap advances from health to authentication and realtime without waiti
   Object.assign(env, {
     HOME: home, USERPROFILE: home, DSH_HOME: home, TOKEN, PORT: String(port), HOST: '127.0.0.1',
     DSH_REMOTE_FS_ROOT: home, DSH_REMOTE_DSH_COOKIE_FILE: path.join(home, 'dsh-upstream.cookie'),
+    DSH_REMOTE_DSH_LAUNCH_FILE: path.join(home,'launch.json'),
     DSH_REMOTE_UPSTREAM_API_RECHECK_MS: '60000', GATEWAY_UPSTREAM_TIMEOUT_MS: '3000',
     DSH_UPSTREAM: 'http://127.0.0.1:' + first.port, DSH_REMOTE_AUTOSTART: '0',
     UPDATE_CHECK_URL: 'http://127.0.0.1:1/update', NO_PROXY: '*',
@@ -116,6 +117,20 @@ test('hot swap advances from health to authentication and realtime without waiti
     assert.equal(rejected.status, 400, url)
   }
 
+  const chat = offset => fetch(base+'/fs/upload?chatSessionId=dup&fileName=one.txt&uploadId='+'4'.repeat(32)+'&size=2&offset='+offset,
+    {method:'POST',headers:{...headers,'content-type':'application/octet-stream'},body:'x'})
+  assert.equal((await chat(0)).status,200)
+  const scope = await (await fetch(base+'/api/operations?scope=1',{headers})).json()
+  const profileScope = async (port,profile) => {
+    fs.writeFileSync(env.DSH_REMOTE_DSH_LAUNCH_FILE, JSON.stringify({
+      version:1, profile, executable:process.execPath, args:[GATEWAY], cwd:home, env:{DSH_HOME:home},
+      upstream:'http://127.0.0.1:'+port
+    }))
+    return (await fetch(base+'/api/operations?scope=1',{headers})).json()
+  }
+  const owned = await profileScope(first.port,'web')
+  assert.notEqual(owned.receiptScope,scope.receiptScope)
+  fs.unlinkSync(env.DSH_REMOTE_DSH_LAUNCH_FILE)
   holdOldHealth = true
   const oldProbe = fetch(base + '/health?probe=fresh').then(res => res.json())
   oldProbe.catch(() => {})
@@ -125,6 +140,16 @@ test('hot swap advances from health to authentication and realtime without waiti
     method: 'POST', headers, body: JSON.stringify({ url: 'http://127.0.0.1:' + second.port }),
   })).json()
   assert.deepEqual(swapped, { ok: true, upstream: 'http://127.0.0.1:' + second.port })
+  assert.equal((await chat(1)).status,409)
+  const oldReceipt = await fetch(base+'/api/operations?id=fixture-id-012345&expectedReceiptScope='+scope.receiptScope,{headers})
+  assert.equal(oldReceipt.status,409)
+  const lateAnswer = await fetch(base+'/api/respond?expectedEpoch='+scope.epoch,{method:'POST',headers,body:'{}'})
+  assert.equal(lateAnswer.status,409)
+  const same = await profileScope(second.port,'web')
+  assert.equal(same.receiptScope,owned.receiptScope)
+  assert.notEqual(same.epoch,owned.epoch)
+  assert.notEqual((await profileScope(second.port,'other')).receiptScope,owned.receiptScope)
+  fs.unlinkSync(env.DSH_REMOTE_DSH_LAUNCH_FILE)
 
   // The plugin can write the new DSH cookie after the gateway attempts its first probe.
   await until(() => stages.includes('cookie-rejected'), 'the new upstream did not reject the pre-cookie probe')

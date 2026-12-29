@@ -685,7 +685,7 @@
     if(!config)return
     const snapshot=config.snapshot(),english=root.I18N?.lang==='en'
     if(snapshot.token&&config.operations&&root.DshOperations){
-      const context=config.operations(),identity=JSON.stringify([context.url('/api/operations'),context.headers.authorization])
+      const context=config.operations(),identity=JSON.stringify([context.url('/api/operations'),context.headers.authorization,context.scopeEnabled])
       if(identity!==receiptIdentity){receiptIdentity=identity;void root.DshOperations.restore(context).then(()=>{if(identity===receiptIdentity)update()}).catch(()=>{})}
     }
     if(connectionButton){
@@ -778,7 +778,10 @@
       'steerSendingEnabled','token','workspaceFilterV1','dshRemoteClientIdV2','dshPromptPresets','seenNotesVersion',
       'dshCollapsedGoalsV1','workbenchOrderV1','seenAnnouncementsV1','announcementHistoryV1','announcementVotesV1',
       'dshAdminEnabledHostIPsV1','dshAdminManualHostIPsV1','dshRemoteOperationReceiptsV1','dshRemoteDiagnosticsV1','dshRemoteDiagnosticsV1Salt','dshRemoteOnboardingV1'])
-    for(const key of Object.keys(localStorage))if(keys.has(key)||/^(?:(?:sessions|history)Cache|dshApprovalRecordsV1:)/.test(key))localStorage.removeItem(key)
+    keys.add('dshTabletWorkspaceV1')
+    keys.add('dsh-relay-automatic-checkout-v1')
+    for(const key of Object.keys(localStorage))if(keys.has(key)||/^(?:(?:sessions|history)Cache|dshApprovalRecordsV[12]:|dshRemoteFileInboxV[12]:|dshHostPrefsV1:)/.test(key))localStorage.removeItem(key)
+    sessionStorage.removeItem('dsh-relay-automatic-checkout-v1')
     sessionStorage.removeItem('dshRemoteOperationReceiptsV1')
     sessionStorage.removeItem('dshRemoteLayout')
     return cleared

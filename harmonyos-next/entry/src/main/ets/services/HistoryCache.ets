@@ -309,6 +309,12 @@ export function historyCacheScope(address: string, token: string): string {
   return sha256Hex(server + '\n' + credential);
 }
 
+/** A verified computer can change transports without changing its authorization. */
+export function authorizationScope(address: string, token: string, computerId?: string): string {
+  const owner = computerId && /^[a-f0-9]{32}$/.test(computerId) ? 'computer:' + computerId : address;
+  return historyCacheScope(owner, token);
+}
+
 /** File name inside the cache directory: opaque and unique per scope + session. */
 export function historyCacheFile(scope: string, sessionId: string): string {
   if (!scope || typeof sessionId !== 'string' || !sessionId) return '';

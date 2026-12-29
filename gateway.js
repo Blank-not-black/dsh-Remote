@@ -47,7 +47,7 @@ const { pipeline: pipelineAsync, finished } = require('node:stream/promises')
 function gatewayInstance(env) {
   const value = env?.DSH_REMOTE_INSTANCE
   if (!value || value === 'default') return ''
-  if (value === 'web' || value === 'desktop') return value
+  if (value === 'web' || value === 'desktop' || /^p-[0-9a-f]{24}$/.test(value)) return value
   throw Error('Invalid DSH_REMOTE_INSTANCE')
 }
 function validateLinuxLogin(config, dir, home, packaged, runtime, entry) {
@@ -2067,11 +2067,109 @@ function assertTree(t){
       if(key==='hosts')check((r.autoName===undefined||typeof r.autoName==='boolean')&&
         Array.isArray(r.urls)&&JSON.stringify(normalizedRoutes(r.urls))===JSON.stringify(r.urls)&&
         /^[0-9a-f]{64}$/.test(r.fingerprint))
-      else check(typeof r.pub==='string'&&digest(r.pub).slice(0,32)===r.id&&
-        (r.defaultManager===undefined||typeof r.defaultManager==='boolean')&&
-        (r.role===undefined||roles.includes(r.role))&&(r.role!=='limited'||idOK(r.scope)))
+      else {
+        check(typeof r.pub==='string'&&digest(r.pub).slice(0,32)===r.id&&
+          (r.defaultManager===undefined||typeof r.defaultManager==='boolean')&&
+          (r.role===undefined||roles.includes(r.role))&&(r.role!=='limited'||idOK(r.scope)))
+        if(r.roleHistory&&!r.removed)normalizeRole(r)
+      }
     }
   }
+}
+// One counter per writing computer. Only the current, concurrent choices need
+// to travel with the encrypted snapshot. A write replaces all choices it saw,
+// but keeps their counters so a late packet cannot bring them back.
+const canonical=x=>JSON.stringify(x)
+const stamp=x=>digest(canonical(x)).slice(0,32)
+function choice(by,role,scope,automatic){
+  return {by,role,...(role==='limited'?{scope}:{}),...(automatic?{automatic:true}:{})}
+}
+function firstPhoneFlags(a,b){
+  return {...(a.proposed||b.proposed?{proposed:true}:{}),...(a.dismissed||b.dismissed?{dismissed:true}:{})}
+}
+function historyOf(row){
+  if(row.roleHistory)return row.roleHistory
+  // A v1 row has no author. Distinct restrictions must remain distinguishable
+  // even when disconnected older computers assigned the same sequence.
+  const role=row.role||'legacy'
+  const by=stamp(['v1',role,row.scope,!!row.defaultManager])
+  return {clock:{[by]:row.seq},heads:[choice(by,role,row.scope,row.defaultManager)],
+    ...(row.defaultManager?{proposed:true}:{})}
+}
+function joinHistory(a,b){
+  const writers=[...new Set([...Object.keys(a.clock),...Object.keys(b.clock)])].sort()
+  const clock=Object.fromEntries(writers.map(by=>[by,Math.max(a.clock[by]||0,b.clock[by]||0)]))
+  const live=new Map()
+  for(const [left,right] of [[a,b],[b,a]]){
+    const concurrent=new Set(right.heads.map(h=>h.by))
+    for(const h of left.heads){
+      const seq=left.clock[h.by],seen=right.clock[h.by]||0
+      if(seq>seen||seq===seen&&concurrent.has(h.by))live.set(canonical(h),h)
+    }
+  }
+  check(live.size>0)
+  return {clock,heads:[...live.keys()].sort().map(k=>live.get(k)),...firstPhoneFlags(a,b)}
+}
+function roleChoices(history){
+  const written=history.heads.filter(h=>h.role!=='legacy')
+  const manual=written.filter(h=>!h.automatic)
+  if(!manual.length&&history.dismissed)return [{role:'personal'}]
+  const distinct=new Map()
+  for(const {role,scope} of manual.length?manual:written){
+    const item=role==='limited'?{role,scope}:{role}
+    distinct.set(canonical(item),item)
+  }
+  return [...distinct.keys()].sort().map(k=>distinct.get(k))
+}
+function applyHistory(row,history){
+  const choices=roleChoices(history)
+  check(choices.length>0)
+  const scopes=choices.filter(h=>h.role==='limited').map(h=>h.scope)
+  delete row.defaultManager
+  delete row.scope
+  delete row.roleSuspended
+  // Project the intersection onto fields even old gateways understand.
+  // For disjoint scopes there is no eligible host. Also deny explicitly on
+  // upgraded gateways, regardless of the unavailable scope placeholder.
+  row.role=scopes.length?'limited':choices.some(h=>h.role==='personal')?'personal':'manager'
+  if(scopes.length>1){
+    row.roleSuspended=true
+    row.scope=stamp(['suspended',row.id])
+  }else if(scopes.length)row.scope=scopes[0]
+  if(row.role==='manager'&&!history.heads.some(h=>!h.automatic&&h.role==='manager'))row.defaultManager=true
+  row.roleHistory=history
+  row.seq=Object.values(history.clock).reduce((a,b)=>a+b,history.dismissed?1:0)
+  check(Number.isSafeInteger(row.seq))
+}
+function normalizeRole(row){
+  const {clock,heads}=row.roleHistory
+  check(clock&&typeof clock==='object'&&!Array.isArray(clock)&&Array.isArray(heads)&&heads.length)
+  check(row.roleHistory.proposed===undefined||row.roleHistory.proposed===true)
+  check(row.roleHistory.dismissed===undefined||row.roleHistory.dismissed===true&&row.roleHistory.proposed)
+  for(const [id,n] of Object.entries(clock))check(idOK(id)&&Number.isSafeInteger(n)&&n>0)
+  for(const h of heads)check(idOK(h?.by)&&clock[h.by]&&
+    (roles.includes(h.role)||h.role==='legacy')&&(h.role!=='limited'||idOK(h.scope))&&
+    (h.automatic===undefined||h.automatic===true))
+  const projected={id:row.id}
+  applyHistory(projected,row.roleHistory)
+  // Older gateways keep unknown properties on an edit but change the v1
+  // projection. They cannot attest to having reviewed a concurrent conflict.
+  if(projected.seq!==row.seq||projected.role!==row.role||projected.scope!==row.scope||
+     !!projected.defaultManager!==!!row.defaultManager){
+    applyHistory(row,joinHistory(row.roleHistory,historyOf({...row,roleHistory:undefined})))
+  }else if(projected.roleSuspended)row.roleSuspended=true
+}
+function roleView(row,manage){
+  const history=historyOf(row),choices=roleChoices(history)
+  return {roleVersion:stamp([row.id,history]),roleSeq:row.seq,
+    ...(manage&&choices.length>1?{roleConflict:choices}:{}),
+    ...(row.roleSuspended?{roleSuspended:true}:{})}
+}
+function writeRole(row,by,role,scope,automatic=false){
+  const before=historyOf(row)
+  const clock={...before.clock,[by]:(before.clock[by]||0)+1}
+  applyHistory(row,{clock:Object.fromEntries(Object.keys(clock).sort().map(k=>[k,clock[k]])),
+    heads:[choice(by,role,scope,automatic)],...firstPhoneFlags(before,{proposed:automatic})})
 }
 // A relay enrollment belongs to one host, even after its pairing ID was reset.
 // Leave existing stores readable. Reject a conflicting addition before committing it.
@@ -2085,7 +2183,8 @@ function newerName(a,b){
   return n>0||(!n&&a.name>b.name)?a:b
 }
 function newerRow(old,row,isDevice){
-  if(row.removed||row.seq!==old.seq)return row.removed||row.seq>old.seq?row:old
+  if(!!row.removed!==!!old.removed)return row.removed?row:old
+  if(row.seq!==old.seq)return row.seq>old.seq?row:old
   // Automatic conflict resolution is not a manual permission edit.
   // An explicit choice at another host always beats the proposal.
   if(isDevice&&!!row.defaultManager!==!!old.defaultManager)return row.defaultManager?old:row
@@ -2103,8 +2202,15 @@ function mergeTree(before,after){
       const old=rows.get(r.id)
       // Revocations are terminal. Offline copies can never re-add a revoked controller.
       if(!old){rows.set(r.id,r);continue}
-      if(old.removed)continue
-      const winner=newerRow(old,r,name==='devices')
+      let winner=newerRow(old,r,name==='devices')
+      if(name==='devices'&&!winner.removed&&
+          (old.roleHistory||r.roleHistory||old.role!==r.role||old.scope!==r.scope||!!old.defaultManager!==!!r.defaultManager)){
+        const a=historyOf(old),b=historyOf(r)
+        if(canonical(a)!==canonical(b)){
+          winner={...winner}
+          applyHistory(winner,joinHistory(a,b))
+        }
+      }
       const display=newerName(old,r)
       rows.set(r.id,winner.removed||!display.nameSeq||display===winner?winner:{
         ...winner,name:display.name,nameSeq:display.nameSeq,...(name==='hosts'?{autoName:false}:{})})
@@ -2116,13 +2222,17 @@ function mergeTree(before,after){
     }
   }
   // Two hosts may each have approved their first phone while disconnected.
-  // Converge on one automatic manager without undoing explicit role choices.
+  // Choose from the historical proposals, not today's visible managers.
+  // Otherwise an explicit edit arriving first could let a different default
+  // survive on that replica. Dismissing a proposal never overrides a manual edit.
   let hasDefault=false
   result.devices=result.devices.map(row=>{
-    if(!row.defaultManager||row.removed||row.role!=='manager')return row
+    if(!row.defaultManager&&!row.roleHistory?.proposed)return row
     if(!hasDefault){hasDefault=true;return row}
-    const {defaultManager,...rest}=row
-    return {...rest,role:'personal'}
+    if(row.removed||row.roleHistory?.dismissed)return row
+    const next={...row}
+    applyHistory(next,{...historyOf(row),dismissed:true})
+    return next
   })
   assertTree(result)
   return result
@@ -2306,11 +2416,11 @@ class AccountTree {
     const [,pub,raw]=text.split('.')
     const value=open(sessionKey(p.pair,pub,p.nonce,'tree-invite-v1'),raw,p.nonce)
     check(value.tree.account===digest(value.seed).slice(0,32)&&value.tree.hosts.some(h=>JSON.stringify(h)===JSON.stringify(p.host)))
+    assertTree(value.tree)
     if(managerId)check(value.tree.devices.some(d=>d.id===managerId&&!d.removed&&d.role==='manager'),'OWNER_REQUIRED')
     if(p.unify)check(value.tree.account===p.unify.account&&
       value.tree.hosts.some(h=>!h.removed&&h.id===p.unify.primary),'ACCOUNT_MISMATCH')
     if(moving){
-      assertTree(value.tree)
       check(this.tree.account!==value.tree.account,'ALREADY_LINKED')
       check(value.tree.hosts.some(h=>!h.removed&&h.id!==this.identity()))
       if(preview){
@@ -2395,7 +2505,7 @@ class AccountTree {
         const service=billing.services.find(s=>s.id===p.service)
         check(service?.active&&service.seats.some(s=>s.fingerprint===this.describe().fingerprint)&&
           !(billing.manual?.closed&&service.plan==='afdian-31'),'REVIEW_REQUIRED')
-        check(service.seats.length<3,'TREE_HOST_LIMIT')
+        check(service.seats.length<(service.maxHosts??billing.maxHosts),'TREE_HOST_LIMIT')
         check(!billing.services.some(g=>g.seats.some(s=>s.fingerprint===p.host.fingerprint)),'HOST_ALREADY_CONFIGURED')
         await billing.enrollSeat()
         valid()
@@ -2438,6 +2548,9 @@ class AccountTree {
   merge(raw){
     check(this.data)
     const other=open(mac(this.data.seed,'snapshot'),raw,'tree-v1')
+    // Validation can reconcile an edit made by a v1 writer. Compare the
+    // result with the actual incoming bytes so backup republishes a repair.
+    const incoming=JSON.stringify(other)
     // A pre-reinstall cloud snapshot must not reinstate old credentials.
     const stale=this.data.recovery&&!other.hosts?.some(h=>h.id===this.identity()&&h.recovery===this.data.recovery)
     if(stale){
@@ -2451,26 +2564,35 @@ class AccountTree {
       this.edit(d=>{d.tree=next})
       this.onRevoke()
     }
-    return !stale&&JSON.stringify(next)===JSON.stringify(other)
+    return !stale&&JSON.stringify(next)===incoming
   }
   token(hostId,deviceId){
     return 'dt1_'+deviceId+'.'+mac(this.data.seed,'access',hostId,deviceId).toString('base64url')
   }
   active(id){
-    return this.tree?.devices.find(d=>!d.removed&&d.id===id&&(d.role!=='limited'||d.scope===this.identity()))
+    return this.tree?.devices.find(d=>!d.removed&&!d.roleSuspended&&d.id===id&&(d.role!=='limited'||d.scope===this.identity()))
   }
   // A legacy grant keeps its original service access. It never becomes a manager.
   manager(id){return this.active(id)?.role==='manager'}
-  changeRole(id,role,automatic=false,upgradeHost){
-    check(roles.includes(role)&&this.tree?.devices.some(d=>!d.removed&&d.id===id),'INVALID_ROLE')
+  changeRole(id,role,automatic=false,upgradeHost,request){
+    const current=this.tree?.devices.find(d=>!d.removed&&d.id===id)
+    check(roles.includes(role)&&current,'INVALID_ROLE')
+    const {roleVersion,roleConflict}=roleView(current,true)
+    if(request){
+      if(request.account!==undefined)check(request.account===this.tree.account,'ACCOUNT_MISMATCH')
+      if(request.host!==undefined)check(request.host===this.identity(),'HOST_CHANGED')
+      if(request.expectedRoleVersion!==undefined)check(request.expectedRoleVersion===roleVersion,'ROLE_CHANGED')
+      if(request.resolveConflict===true)check(roleConflict&&request.expectedRoleVersion===roleVersion,'ROLE_CHANGED')
+      // Keep the first legacy edit and unversioned reductions compatible.
+      // A blind edit must not undo a versioned restriction or change scopes.
+      if((current.roleHistory||current.role==='limited')&&!request.expectedRoleVersion&&!roleConflict)
+        check(current.role==='manager'||current.role==='personal'&&role!=='manager'||
+          current.role==='limited'&&role==='limited'&&current.scope===this.identity(),'ROLE_CHANGED')
+    }
+    if(roleConflict)check(request?.resolveConflict===true&&request.expectedRoleVersion===roleVersion,'ROLE_CONFLICT')
     this.edit(d=>{
       const row=d.tree.devices.find(x=>x.id===id)
-      row.role=role
-      if(automatic&&role==='manager')row.defaultManager=true
-      else delete row.defaultManager
-      if(role==='limited')row.scope=this.identity()
-      else delete row.scope
-      row.seq++
+      writeRole(row,this.identity(),role,this.identity(),automatic&&role==='manager')
       if(upgradeHost)d.upgradeReceipt={device:id,host:upgradeHost.id,fingerprint:upgradeHost.fingerprint}
       else if(d.upgradeReceipt?.device===id)delete d.upgradeReceipt
     })
@@ -2540,13 +2662,20 @@ class AccountTree {
     p.status='approved'
     return this.pairStatus(id)
   }
-  pairRequest(input){
+  joiningPair(){
+    const p=this.pairing
+    return p?.status==='joining'&&p.until>this.now()?p.id:null
+  }
+  pairRequest(input,large=false){
     const p=this.getPair(input.pairId)
+    if(large&&(p.status!=='joining'||input.action!=='signed'||input.pub!==p.pub))
+      throw fault('PAIR_BODY_TOO_LARGE',413)
     if(input.action==='challenge')return this.challenge(p)
     check(input.action==='signed','OWNER_REQUIRED')
     const proof=this.authenticate(input,p)
     const {id,reply,input:request}=proof
     check(request.action==='pair'&&equal(p.ticket,request.ticket),'OWNER_REQUIRED')
+    if(large&&!request.response)throw fault('PAIR_BODY_TOO_LARGE',413)
     if(p.status==='ready'){
       check(!this.tree?.devices.some(d=>d.id===id&&!this.active(id)),'DEVICE_REVOKED')
       if(request.join&&request.account&&this.data)
@@ -2647,8 +2776,10 @@ class AccountTree {
       name:limited?undefined:this.tree.name,canRename:!device||this.manager(device),
       ...(!device||this.manager(device)?{roster:this.roster()}:{}),
       canManageServices:!device||!this.active(device).role||this.manager(device),
+      ...(!limited?{retiredHosts:hosts.filter(h=>h.removed).map(h=>h.id)}:{}),
       hosts:hosts.filter(h=>!h.removed&&(!limited||h.id===this.identity())).map(h=>({...h,...(device&&h.id!==this.identity()?{token:this.token(h.id,device)}:{})})),
-      devices:devices.filter(d=>!d.removed&&(!limited||d.id===device)).map(({name,id,role,scope})=>({name,id,role:role||'personal',scope})),
+      devices:devices.filter(d=>!d.removed&&(!limited||d.id===device)).map(d=>({
+        name:d.name,id:d.id,role:d.role||'personal',scope:d.scope,...roleView(d,!device||this.manager(device))})),
       blob:limited?undefined:this.packet(),billing:limited?{hosts:[],orders:[]}:this.billing.summary()}
   }
   async action(input,device){
@@ -2685,7 +2816,7 @@ class AccountTree {
     }
     if(action==='decidePair')return this.decidePair(input)
     if(action==='revoke')this.revoke(input.id)
-    if(action==='setRole')this.changeRole(input.id,input.role)
+    if(action==='setRole')this.changeRole(input.id,input.role,false,undefined,input)
     if(action==='rename')this.rename(input)
     if(!device){
       if(action==='decideRelayUpgrade')await this.decideUpgrade(input)
@@ -2718,8 +2849,8 @@ class AccountTree {
       if(action==='cancel')this.billing.cancel()
       if(action==='check')await this.billing.refresh(input.trade)
       if(action==='refresh')await this.billing.refresh()
-      if(action==='cloud'||action==='revoke'||action==='rename')this.billing.next=0
-      if(['sync','claim','create','accept','cloud','revoke','rename'].includes(action))this.billing.schedule()
+      if(['cloud','revoke','rename','setRole'].includes(action))this.billing.next=0
+      if(['sync','claim','create','accept','cloud','revoke','rename','setRole'].includes(action))this.billing.schedule()
     }
     return this.view(device)
   }
@@ -2733,6 +2864,10 @@ const https=require('node:https')
 const {fault,digest}=require('./registry.cjs')
 
 const {postRelay}=require('./client.cjs')
+// A v1 client unable to echo a quote only knows the original manual offer.
+const legacyOffer={currency:'CNY',priceCents:500,maxHosts:3,maxInitialPeriods:3}
+const afdianMaxTerms=3
+const positive=n=>Number.isSafeInteger(n)&&n>0
 function request(relay,wallet,method,input){
   const origin=new URL(relay.origin)
   if(origin.protocol!=='https:'||origin.username||origin.password||origin.origin!==relay.origin)throw fault('INVALID_SERVER')
@@ -2779,6 +2914,7 @@ class TreeBilling{
     this.owner=owner
     this.post=(route,value={})=>(post||request)(owner.relay,owner.data.wallet,route,value)
     this.value=null;this.error='';this.next=0
+    this.maxHosts=legacyOffer.maxHosts
   }
   proof(){
     return crypto.createHmac('sha256',Buffer.from(this.owner.data.seed,'base64url')).update('relay-tree-access-v1').digest('hex')
@@ -2789,27 +2925,41 @@ class TreeBilling{
   }
   async list(){
     const v=await this.access('list')
-    if(v.maxHosts!==3||!Array.isArray(v.services)||v.services.some(s=>!Array.isArray(s.seats)||s.seats.length>3))
+    if(!positive(v.maxHosts)||!Array.isArray(v.services)||v.services.some(s=>
+       !Array.isArray(s?.seats)||!positive(s.maxHosts??v.maxHosts)||s.seats.length>(s.maxHosts??v.maxHosts))||
+       new Set(v.services.map(s=>s.id)).size!==v.services.length)
       throw fault('SERVER_UPDATE_REQUIRED',409)
+    const currency=v.currency??legacyOffer.currency
+    const maxInitialPeriods=v.maxInitialPeriods??legacyOffer.maxInitialPeriods
+    if(v.manual===true&&(!positive(v.priceCents)||currency!=='CNY'||!positive(maxInitialPeriods)||
+       !Number.isSafeInteger(v.priceCents*maxInitialPeriods)||
+       (v.currency===undefined&&v.priceCents!==legacyOffer.priceCents)))
+      throw fault('SERVER_UPDATE_REQUIRED',409)
+    this.maxHosts=v.maxHosts
     this.services=v.services
-    this.manual=v.manual===true && v.priceCents===500 ? {closed:v.closed,orders:v.orders||[]} : null
+    this.manual=v.manual===true?{closed:v.closed,orders:v.orders||[],currency,priceCents:v.priceCents,maxInitialPeriods}:null
   }
   serviceSummary(){
     return (this.services||[]).map(s=>({
-      id:s.id,expiresAt:s.expiresAt,active:s.active,plan:s.plan,pending:s.pending,
+      id:s.id,expiresAt:s.expiresAt,active:s.active,plan:s.plan,pending:s.pending,maxHosts:s.maxHosts??this.maxHosts,
       ...(this.manual?{usedBytes:s.usedBytes,renewable:s.renewable}:{}),
       seats:s.seats.map(seat=>({id:seat.id,pending:seat.pending,
         host:this.owner.tree.hosts.find(h=>!h.removed&&h.fingerprint===seat.fingerprint)?.id||''}))
     }))
   }
-  checkout({id,service,months},device){
+  checkout({id,service,months,quote},device){
     return this.run(async()=>{
       const owner=this.owner
       if(device&&!owner.manager(device))throw fault('OWNER_REQUIRED',403)
       await this.list()
       if(!this.manual)throw fault('SALES_CLOSED',409)
-      if(!Number.isInteger(months)||months<1||months>3||typeof service!=='string')throw fault('INVALID_TARGET')
+      if(!positive(months)||typeof service!=='string')throw fault('INVALID_TARGET')
       const group=this.services.find(g=>g.id===service)
+      const approved=quote===undefined?legacyOffer:quote
+      if(approved?.priceCents!==this.manual.priceCents||approved.currency!==this.manual.currency||
+         approved.maxHosts!==(group?.maxHosts??this.maxHosts)||approved.maxInitialPeriods!==this.manual.maxInitialPeriods)
+        throw fault('QUOTE_CHANGED',409)
+      if(months>this.manual.maxInitialPeriods)throw fault('INVALID_TARGET')
       const host=owner.tree.hosts.find(h=>!h.removed&&h.id===id)
       const pending=this.manual.orders.some(a=>a.months===months&&(service?a.service===service:host&&a.target===host.fingerprint))
       if(this.manual.closed&&!pending)throw fault('SALES_CLOSED',409)
@@ -2886,8 +3036,9 @@ class TreeBilling{
   summary(){
     const v=this.value,p=this.owner.data?.purchase
     const paid=!!p?.need&&v?.orders.some(o=>o.checkout===p.checkout)
-    return {services:this.serviceSummary(),treeReady:!!this.services,known:!!this.manual||!!v,closed:this.manual?.closed??v?.closed,
-      ...(this.manual?{manual:true,applications:this.manual.orders.map(({id,service,months,status,target})=>({
+    return {services:this.serviceSummary(),maxHosts:this.maxHosts,treeReady:!!this.services,known:!!this.manual||!!v,closed:this.manual?.closed??v?.closed,
+      ...(this.manual?{manual:true,currency:this.manual.currency,priceCents:this.manual.priceCents,maxInitialPeriods:this.manual.maxInitialPeriods,
+        applications:this.manual.orders.map(({id,service,months,status,target})=>({
         id,service,months,status,host:this.owner.tree.hosts.find(h=>!h.removed&&h.fingerprint===target)?.id||''
       }))}:{}),available:v?.available||0,slots:v?.slots,
       error:this.error||(v&&(!this.services||v.treeServices!==1)?'SERVER_UPDATE_REQUIRED':''),waiting:p?{count:p.need,ids:p.ids,paid:!!paid,url:paid?'':p.url}:null,
@@ -2898,7 +3049,7 @@ class TreeBilling{
         const prior=row.grant&&!row.treeRelay&&!this.services?.some(s=>s.id===row.grant)
         const legacy=!!prior&&!g&&!member
         const linkable=!member&&prior&&row.id===this.owner.identity()&&row.grant||undefined
-        return {id:row.id,legacy,service:member?.id,active:!!member?.active,linkable,count:g?.count||0,capacity:!this.services||v?.treeServices!==1||legacy||member&&!g||g&&!g.shared?0:g?.capacity??3,
+        return {id:row.id,legacy,service:member?.id,active:!!member?.active,linkable,count:g?.count||0,capacity:!this.services||v?.treeServices!==1||legacy||member&&!g||g&&!g.shared?0:g?.capacity??afdianMaxTerms,
           expiresAt:member?.expiresAt||g?.expiresAt||(prior?row.expiry:0),pending:!!g?.pending||!!member?.seats.find(s=>s.fingerprint===row.fingerprint)?.pending,next:g?.next}
       })}
   }
@@ -3018,7 +3169,7 @@ class TreeBilling{
       await this.list()
       if(this.manual)throw fault('SALES_CLOSED',409)
       if(v.hosts.some(g=>g.shared&&!this.services.some(s=>s.id===g.id)))throw fault('TREE_MISMATCH',409)
-      if(items.length>3)throw fault('TREE_HOST_LIMIT',409)
+      if(items.length>this.maxHosts)throw fault('TREE_HOST_LIMIT',409)
       if(items.some(i=>i.count!==items[0].count))throw fault('SHARED_TERM_REQUIRED',409)
       const total=items[0].count
       const targets=items.map(({id,count,service})=>{
@@ -3030,7 +3181,7 @@ class TreeBilling{
         if(group&&!g)throw fault('HOST_ALREADY_CONFIGURED',409)
         if(row.grant&&!g&&!row.treeRelay&&!this.services.some(s=>s.id===row.grant))throw fault('OLD_PLAN',409)
         if(group?.seats.some(m=>this.services.some(s=>s!==group&&s.active&&s.seats.some(x=>x.fingerprint===m.fingerprint))))throw fault('HOST_ALREADY_CONFIGURED',409)
-        if(!Number.isInteger(count)||count<1||count>(g?.capacity??3))throw fault('TERM_LIMIT',409)
+        if(!Number.isInteger(count)||count<1||count>(g?.capacity??afdianMaxTerms))throw fault('TERM_LIMIT',409)
         if(g&&items.length>1)throw fault('SHARED_TERM_REQUIRED',409)
         if(g?.shared&&!this.services.some(s=>s.id===g.id))throw fault('TREE_MISMATCH',409)
         if(g&&!g.shared)throw fault('LINK_TREE_FIRST',409)
@@ -3041,7 +3192,7 @@ class TreeBilling{
       const prior=target.id&&v.hosts.find(g=>g.id===target.id)
       if(!prior?.count&&v.slots<1)throw fault('PILOT_FULL',409)
       const need=Math.max(0,total-v.available)
-      if(need!==expected||need>3)throw fault('QUOTE_CHANGED',409)
+      if(need!==expected||need>afdianMaxTerms)throw fault('QUOTE_CHANGED',409)
       checkOperator(owner,device)
       const requestId=crypto.randomBytes(24).toString('base64url'),checkout=digest(requestId).slice(0,16)
       const url=need?'https://ifdian.net/order/create?'+new URLSearchParams({plan_id:v.planId,product_type:'0',remark:v.note+'-'+checkout,month:String(need)}):''
@@ -3600,6 +3751,13 @@ let UPSTREAM_TRANSPORT = UPSTREAM.protocol === 'https:' ? https : http
 let UPSTREAM_PORT = Number(UPSTREAM.port) || (UPSTREAM.protocol === 'https:' ? 443 : 80)
 let UPSTREAM_AUTHORITY = `${UPSTREAM.hostname}${UPSTREAM.port ? ':' + UPSTREAM.port : ''}`
 let upstreamReadScope = new AbortController()
+// A URL object is a generation, including the case A -> B -> A. Bind the
+// original object through body reads, protocol probes and vision fallbacks.
+const upstreamRequests = new (require('node:async_hooks').AsyncLocalStorage)()
+function checkUpstreamOwner() {
+  const owner = upstreamRequests.getStore()
+  if (owner && owner !== UPSTREAM) throw Object.assign(new Error('upstream-changed'), { status: 409 })
+}
 /** Point the gateway at another loopback DSH origin without restarting the process. */
 function applyUpstream(value) {
   let next
@@ -3609,10 +3767,13 @@ function applyUpstream(value) {
   const host = next.hostname.replace(/^\[|\]$/g, '')
   if (!['127.0.0.1', 'localhost', '::1'].includes(host)) return null
   if (next.origin === UPSTREAM.origin) return UPSTREAM.origin
-  stopCompatibleEventCollectors()
+  resetUpstreamStreams()
+  for (const [key, job] of chatUploads) if (!job.busy) removeChatUpload(key, job)
   upstreamReadScope.abort(new Error('DSH upstream changed'))
   upstreamReadScope = new AbortController()
   recentRemoteSessions.clear()
+  fsWorkspaceRootsCache = { roots: [], reals: [], fetchedAt: 0 }
+  fsWorkspaceRootsFetch = null
   UPSTREAM = new URL(next.origin)
   UPSTREAM_HOSTNAME = UPSTREAM.hostname.replace(/^\[|\]$/g, '')
   UPSTREAM_TRANSPORT = UPSTREAM.protocol === 'https:' ? https : http
@@ -3678,10 +3839,11 @@ function discoverUpstream(reason = '') {
   if (Date.now() - upstreamDiscoveryAt < UPSTREAM_DISCOVERY_MS) return Promise.resolve(false)
   upstreamDiscoveryAt = Date.now()
   const task = (async () => {
+    const owner = UPSTREAM
     const candidate = launchUpstreamHint()
     if (!candidate || candidate === UPSTREAM.origin) return false
     if (!await originAnswers(candidate)) return false
-    if (candidate === UPSTREAM.origin) return false
+    if (owner !== UPSTREAM || candidate !== launchUpstreamHint() || candidate === UPSTREAM.origin) return false
     const applied = applyUpstream(candidate)
     if (!applied) return false
     upstreamSource = 'launch-file'
@@ -3856,6 +4018,7 @@ const CAPABILITIES = Object.freeze({
   eventsStream: 1,
   eventEpoch: 1,
   operations: 1,
+  receiptScope: 1,
   sessionContinuation: 1,
   cloudRelay: 1,
   workspaceFiles: 2,
@@ -4419,7 +4582,8 @@ async function serveHarmonyPush(req, res, url) {
   const auth = req.dshRemoteAuth
   const configured = !!harmonyPushConfig && auth.type === 'device'
   const row = configured ? activeHarmonyPushRegistration(auth.id) : undefined
-  if (req.method === 'GET') return reply(200, { configured, expiresAt: row?.expiresAt || 0 })
+  if (req.method === 'GET') return reply(200, { configured, expiresAt: row?.expiresAt || 0,
+    ...(auth.type === 'tree' ? { unavailableReason: 'independent-device-grant-required' } : {}) })
   if (!configured) return reply(409, { error: 'PUSH_UNAVAILABLE' })
   const previousExpiry = row?.expiresAt
   const before = deviceKeyState.keys.find(device => device.id === auth.id)
@@ -4689,7 +4853,9 @@ function rotateToken() {
   }
   TOKEN = next
   lanPairing.close()
-  wsTickets.clear(); pruneWebSessions()
+  revokeTickets('shared')
+  revokeTickets('admin')
+  pruneWebSessions()
   return { ok: true, token: next }
 }
 
@@ -4788,7 +4954,7 @@ const runtimeState = {
 
 function pruneDevices(now = Date.now()) {
   for (const [ip, d] of devices) {
-    if (now - d.lastSeen > DEVICE_TTL_MS) devices.delete(ip)
+    if (!d.sockets.size && now - d.lastSeen > DEVICE_TTL_MS) devices.delete(ip)
   }
   for (const [ip, alias] of legacyDeviceAliases) {
     if (!alias || alias.expiresAt <= now) legacyDeviceAliases.delete(ip)
@@ -4833,12 +4999,16 @@ function mergeDeviceRecords(target, legacy) {
     target.channelCounts[channel] = (target.channelCounts[channel] || 0) + (legacy.channelCounts?.[channel] || 0)
     target.channels[channel] = !!(target.channelCounts[channel] || target.channels[channel] || legacy.channels?.[channel])
   }
-  for (const socket of legacy.sockets || []) target.sockets.add(socket)
+  for (const socket of legacy.sockets || []) {
+    target.sockets.add(socket)
+    socket.once('close', () => target.sockets.delete(socket))
+  }
+  legacy.mergedInto = target
 }
 
-function legacyDeviceFor(ip, clientId, req) {
+function legacyDeviceFor(ip, clientId, req, ownerKey) {
   if (!clientId) return null
-  const legacy = devices.get(ip)
+  const legacy = devices.get(ownerKey)
   if (!legacy || legacy.clientId) return null
   const requestUa = String(req.headers['user-agent'] || '')
   const sameUa = requestUa && legacy.ua && requestUa === legacy.ua
@@ -4847,11 +5017,11 @@ function legacyDeviceFor(ip, clientId, req) {
   return legacy
 }
 
-function knownDeviceForLegacy(ip, req) {
+function knownDeviceForLegacy(ip, req, ownerKey) {
   const requestUa = String(req.headers['user-agent'] || '')
   if (!requestUa) return null
   const candidates = [...devices.values()].filter(d => {
-    if (d.ip !== ip || !d.clientId) return false
+    if (d.ip !== ip || !d.clientId || d.ownerKey !== ownerKey) return false
     return (d.ua && d.ua === requestUa) || (d.kind === 'app' && /^Dalvik\/2\.1\.0/i.test(requestUa))
   })
   return candidates.length === 1 ? candidates[0] : null
@@ -4860,30 +5030,40 @@ function knownDeviceForLegacy(ip, req) {
 function touchDevice(req, extra = {}) {
   pruneDevices()
   const ip = ipOf(req)
+  // A client id describes an installation. Never let it transfer a live
+  // socket, the credential id, or the legacy alias to a different grant.
+  const auth = extra.failedAuth ? null : req.dshRemoteAuth
+  // Some control endpoints also accept the master token. Attribute ordinary
+  // shared-mode requests consistently without changing their permissions.
+  const shared = auth?.type === 'admin' && !deviceKeyState.enabled && !req.webSession?.admin &&
+    ['app','web'].includes(req.headers['x-dsh-remote-client']) && !req.url?.startsWith('/admin/')
+  const authType = shared ? 'shared' : auth?.type || 'anonymous'
+  const ownerKey = ip + '|' + authType + '|' + operationHash(shared ? 'shared' : String(auth?.id || '')).slice(0, 24)
   const headerClientId = req.headers['x-dsh-remote-client-id']
   let clientId = String(extra.clientId || headerClientId || '').replace(/[^A-Za-z0-9._~-]/g, '').slice(0, 96)
   const requestUa = String(req.headers['user-agent'] || '')
-  if (!clientId) {
-    const alias = legacyDeviceAliases.get(ip)
+  if (extra.failedAuth) clientId = ''
+  else if (!clientId) {
+    const alias = legacyDeviceAliases.get(ownerKey)
     if (alias && alias.expiresAt > Date.now() && alias.ua && alias.ua === requestUa) clientId = alias.clientId
-    else clientId = knownDeviceForLegacy(ip, req)?.clientId || ''
+    else clientId = knownDeviceForLegacy(ip, req, ownerKey)?.clientId || ''
   }
-  const deviceKey = clientId ? `${ip}|${clientId}` : ip
+  const deviceKey = clientId ? ownerKey + '|' + clientId : ownerKey
   totalRequests++
   let d = devices.get(deviceKey)
   if (!d) {
     d = {
-      id: deviceKey, ip, clientId, kind: kindOf(req), ua: '', firstSeen: Date.now(), lastSeen: 0,
+      id: deviceKey, ip, ownerKey, authType, clientId, kind: kindOf(req), ua: '', firstSeen: Date.now(), lastSeen: 0,
       credentialId: '', requests: 0, authFailures: 0, channels: {}, channelCounts: {}, sockets: new Set()
     }
     devices.set(deviceKey, d)
   }
-  if (clientId && deviceKey !== ip) {
-    const legacy = legacyDeviceFor(ip, clientId, req)
+  if (clientId) {
+    const legacy = legacyDeviceFor(ip, clientId, req, ownerKey)
     if (legacy && legacy !== d) {
       mergeDeviceRecords(d, legacy)
-      devices.delete(ip)
-      legacyDeviceAliases.set(ip, { clientId, ua: legacy.ua, expiresAt: Date.now() + DEVICE_TTL_MS })
+      devices.delete(ownerKey)
+      legacyDeviceAliases.set(ownerKey, { clientId, ua: legacy.ua, expiresAt: Date.now() + DEVICE_TTL_MS })
     }
   }
   d.lastSeen = Date.now()
@@ -4898,7 +5078,7 @@ function touchDevice(req, extra = {}) {
     d.channels[extra.closeChannel] = count > 0
   }
   if (extra.failedAuth) d.authFailures++
-  if (req.dshRemoteAuth?.type === 'device') d.credentialId = req.dshRemoteAuth.id
+  if (authType === 'device') d.credentialId = auth.id
   const marked = req.headers['x-dsh-remote-client']
   if (!extra.failedAuth && ['app', 'web', 'admin'].includes(marked)) d.kind = marked
   const ua = requestUa
@@ -4930,6 +5110,7 @@ function deviceViews() {
       ip: d.ip,
       id: d.id,
       clientId: d.clientId || '',
+      authType: d.authType,
       credentialId: d.credentialId || '',
       note: (d.clientId && deviceNotes['client:' + d.clientId]) || deviceNotes[d.ip] || '',
       model: d.model || '',
@@ -4942,13 +5123,14 @@ function deviceViews() {
       authFailures: d.authFailures,
       channels: { ...d.channels },
       channelCounts: { ...d.channelCounts },
-      online: Date.now() - d.lastSeen < 60_000
+      online: d.sockets.size > 0 || Date.now() - d.lastSeen < 60_000
     }))
     .sort((a, b) => b.lastSeen - a.lastSeen)
 }
 
 function kickDevice(ip) {
-  const targets = [...devices.values()].filter(d => d.id === ip || d.ip === ip)
+  const targets = [...devices.values()].filter(d => d.id === ip || (d.ip === ip && d.sockets.size))
+  if (targets.length > 1) return null
   if (!targets.length) return 0
   let n = 0
   for (const d of targets) {
@@ -4964,7 +5146,7 @@ function kickDevice(ip) {
 }
 
 function kickCredential(credentialId) {
-  const targets = [...devices.values()].filter(d => d.credentialId === credentialId)
+  const targets = [...devices.values()].filter(d => d.authType === 'device' && d.credentialId === credentialId)
   let n = 0
   for (const d of targets) {
     for (const sock of d.sockets) {
@@ -4978,11 +5160,15 @@ function kickCredential(credentialId) {
   return n
 }
 
-function kickRemoteClients() {
+function revokeTickets(type, id) {
+  for (const [key, row] of wsTickets)
+    if (row.auth?.type === type && (!id || row.auth.id === id)) wsTickets.delete(key)
+}
+function kickRemoteClients(type) {
   quickTunnel.stop()
   let n = 0
   for (const d of devices.values()) {
-    if (d.kind === 'admin') continue
+    if (d.authType !== type) continue
     for (const sock of d.sockets) {
       try { sock.destroy() } catch {}
       n++
@@ -6086,7 +6272,7 @@ const EVENT_BUFFER_MAX_BYTES = durationEnv('GATEWAY_EVENT_BUFFER_MAX_BYTES', 8 *
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 const eventBuffers = { mux: [], host: [] }
 const eventNextSeq = { mux: 1, host: 1 }
-const EVENT_STREAM_EPOCH = crypto.randomUUID()
+let EVENT_STREAM_EPOCH = crypto.randomUUID()
 const WS_CLIENT_BUFFER_MAX = durationEnv('GATEWAY_WS_CLIENT_BUFFER_MAX', 2 * 1024 * 1024, 65536, 16 * 1024 * 1024)
 const collectorClients = { mux: new Set(), host: new Set() }
 const continuitySockets = new Map()
@@ -6179,6 +6365,7 @@ const modernState = {
 }
 
 async function callUpstreamRemote(endpoint, args, rpcId = crypto.randomUUID(), signal = AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS)) {
+  checkUpstreamOwner()
   const target = new URL('/api/' + endpoint, UPSTREAM)
   const response = await fetch(target, {
     method: 'POST',
@@ -6191,6 +6378,7 @@ async function callUpstreamRemote(endpoint, args, rpcId = crypto.randomUUID(), s
     if (signal.aborted) throw error
     return null
   })
+  checkUpstreamOwner()
   return { status: response.status, body }
 }
 
@@ -6485,6 +6673,68 @@ function modernRouteMissing(response) {
   return status >= 200 && status < 300
 }
 
+// New Hosts only expose search as a finite mux stream. Give each query its
+// own socket so aborting it never tears down the shared event subscriptions.
+async function readModernSessionSearch(args, rpcId, signal) {
+  if (typeof WebSocket !== 'function') return null
+  checkUpstreamOwner()
+  signal ??= AbortSignal.any([upstreamReadScope.signal, AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS)])
+  signal.throwIfAborted()
+  const owner = UPSTREAM
+  const url = (owner.protocol === 'https:' ? 'wss://' : 'ws://') + UPSTREAM_AUTHORITY + '/api/remote.mux'
+  const headers = dshUpstreamHeaders()
+  const ws = Object.keys(headers).length ? new WebSocket(url, { headers }) : new WebSocket(url)
+  return new Promise((resolve, reject) => {
+    const items = []
+    let finished = false
+    let remaining = 4 * 1024 * 1024
+    function finish(result, error) {
+      if (finished) return
+      finished = true
+      signal.removeEventListener('abort', abort)
+      try { ws.close() } catch {}
+      if (error) reject(error)
+      else resolve(result && legacyEnvelope(rpcId, result))
+    }
+    function abort() { finish(null, signal.reason || new Error('upstream-changed')) }
+    function incomplete() { finish(modernError('Incomplete session search stream', 'session/search-incomplete')) }
+    signal.addEventListener('abort', abort, { once: true })
+    ws.onclose = ws.onerror = incomplete
+    ws.onopen = () => {
+      if (finished || owner !== UPSTREAM) return abort()
+      try { ws.send(JSON.stringify({ type: 'open', streamId: 'search', endpoint: 'session/searchStream', payload: { args } })) }
+      catch { incomplete() }
+    }
+    ws.onmessage = event => {
+      if (finished || owner !== UPSTREAM) return abort()
+      try {
+        if ((remaining -= Buffer.byteLength(event.data)) < 0) return incomplete()
+        const frame = JSON.parse(event.data)
+        if (frame.streamId !== 'search') return
+        if (frame.type === 'error') {
+          const code = frame.error?.code
+          if (UNMOUNTED_METHOD_ERROR_CODES.has(code) || code === 'gateway/definition-unavailable') return finish(null)
+          return finish(modernError(frame.error?.message || 'Session search failed', code))
+        }
+        if (frame.type === 'end') return incomplete()
+        if (frame.type !== 'item') return
+        const value = frame.value
+        if (value?.type === 'matches' && Array.isArray(value.items)) {
+          for (const item of value.items) {
+            if (typeof item?.sessionId !== 'string') return incomplete()
+            items.push(item)
+          }
+          return
+        }
+        if (value?.type !== 'done' || typeof value.available !== 'boolean' ||
+            typeof value.complete !== 'boolean' || typeof value.hasMore !== 'boolean') return incomplete()
+        if (!value.available) return finish(modernError('Session search disabled', 'session/search-disabled'))
+        finish({ ok: true, value: { items, hasMore: value.hasMore, complete: value.complete } })
+      } catch { incomplete() }
+    }
+  })
+}
+
 async function translateModernRpc(method, payload, rpcId, strictReceipt = false, readSignal) {
   const creationHost = method === 'session.create' && payload.sessionId === undefined ? UPSTREAM : null
   const migrationFailure = response => method === 'session.history' && /cannot safely transform unclassified message source|migration-required|source v0 artifact remains unchanged/i.test(JSON.stringify(response.body?.result?.error || {}))
@@ -6767,8 +7017,20 @@ async function translateModernRpc(method, payload, rpcId, strictReceipt = false,
 
   // Translation may wait on a provider call or Session activation; it gets its own
   // deadline instead of the generic upstream RPC bound.
-  const operationSignal = method === 'cotTranslation.translate' ? AbortSignal.timeout(120000) : undefined
+  const operationSignal = method === 'cotTranslation.translate' ? AbortSignal.timeout(120000) : method === 'session.search' ? readSignal : undefined
   let response = method === 'session.history' ? await readModernSessionPage(args.request, rpcId, readSignal) : await callUpstreamRemote(endpoint, args, rpcId, operationSignal)
+  if (method === 'session.search' && !response.body?.result?.ok) {
+    const code = response.body?.result?.error?.code ?? response.body?.error?.code ?? response.body?.error
+    const missing = modernRouteMissing(response) && (code
+      ? UNMOUNTED_METHOD_ERROR_CODES.has(code) || code === 'not-found' && !response.body?.result
+      : [404, 405, 501].includes(response.status))
+    if (missing) {
+      const reply = await readModernSessionSearch(args, rpcId, readSignal)
+      if (reply) return reply
+      return legacyFallback('session search unavailable')
+    }
+    return response.body?.result ? response.body : legacyEnvelope(rpcId, modernError('DSH session search failed (HTTP ' + response.status + ')', typeof code === 'string' ? code : undefined))
+  }
   let receiptStage = 'modern-request'
   if (method === 'session.models' && modernRouteMissing(response)) {
     // DSH 0.2 and earlier only served the catalog on session/modelCatalog. Retry
@@ -6901,7 +7163,10 @@ function rememberCollectorReplay(kind, full, raw) {
   else if (payload.type === 'question/requested' && full.rpcId) key = `question:${full.rpcId}`
   else if (payload.type === 'approval/resolved' && payload.approvalId) replay.delete(`approval:${payload.approvalId}`)
   else if (payload.type === 'question/resolved' && payload.questionRpcId) replay.delete(`question:${payload.questionRpcId}`)
-  else if (payload.type === 'host/session-removed' && payload.sessionId) replay.delete(`session:${payload.sessionId}`)
+  else if (payload.type === 'host/session-removed' && payload.sessionId) {
+    replay.delete(`session:${payload.sessionId}`)
+    for (const prefix of ['session:', 'reasoning:', 'queue:', 'jobs:']) collectorReplay.mux.delete(prefix + payload.sessionId)
+  }
   if (!key) return
   replay.delete(key)
   replay.set(key, raw)
@@ -7014,6 +7279,8 @@ function hostTaskResume(query, latestSeq) {
 
 function sendEventPollResponse(waiter, payload) {
   if (waiter.req.destroyed || waiter.res.destroyed) return
+  const row = waiter.req.webSession
+  if ((row && webSessions.get(row.key) !== row) || !authorized(waiter.req,waiter.url)) return waiter.res.destroy()
   cors(waiter.res)
   sendHttpBody(waiter.res, 200, {
     'content-type': 'application/json; charset=utf-8',
@@ -7117,7 +7384,9 @@ function serveEventStream(req, res, url) {
   }
   const epoch = String(url.searchParams.get('epoch') || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96)
   const withPending = url.searchParams.get('pending') === '1'
-  touchDevice(req)
+  const device = touchDevice(req)
+  device.sockets.add(res)
+  res.once('close', () => device.sockets.delete(res))
   cors(res)
   res.writeHead(200, {
     'content-type': 'text/event-stream; charset=utf-8',
@@ -7191,7 +7460,7 @@ function serveEventPoll(req, res, url) {
     res.end(JSON.stringify({ error: 'unauthorized' }))
     return
   }
-  touchDevice(req)
+  const device = touchDevice(req)
   const kind = url.searchParams.get('kind')
   if ((kind === 'mux' || kind === 'host') && url.searchParams.has('wsProbe')) {
     const id = url.searchParams.get('stream'), nonce = url.searchParams.get('wsProbe')
@@ -7256,7 +7525,13 @@ function serveEventPoll(req, res, url) {
     }, JSON.stringify(payload), true)
     return
   }
-  const waiter = { req, res, kind, since, epoch, withPending, timer: null }
+  const waiter = { req, res, url, kind, since, epoch, withPending, timer: null }
+  trackWebStream(req,res)
+  device.sockets.add(res)
+  res.once('close', () => {
+    device.sockets.delete(res)
+    finishEventPollWaiter(waiter,false)
+  })
   eventPollWaiters[kind].add(waiter)
   waiter.timer = setTimeout(() => finishEventPollWaiter(waiter, true), wait)
   waiter.timer.unref?.()
@@ -7880,6 +8155,35 @@ function reconnectUpstreamCollectors() {
   for (const collector of new Set(Object.values(eventCollectors))) collector?.reconnectNow()
 }
 
+function resetUpstreamStreams() {
+  // Empty subscribers first. Shutting down a modern collector emits local
+  // cancellations which belong entirely to the previous generation.
+  for (const kind of ['mux', 'host']) {
+    for (const socket of collectorClients[kind]) socket.destroy()
+    collectorClients[kind].clear()
+    for (const client of [...eventStreamClients[kind]]) dropEventStreamClient(client)
+  }
+  for (const socket of rawUpstreamSockets) socket.destroy()
+  rawUpstreamSockets.clear()
+  continuitySockets.clear()
+  wsTickets.clear()
+  modernState.pendingEvents.clear()
+  stopCompatibleEventCollectors()
+  EVENT_STREAM_EPOCH = crypto.randomUUID()
+  for (const kind of ['mux', 'host']) {
+    eventBuffers[kind] = []
+    eventNextSeq[kind] = 1
+    collectorReplay[kind].clear()
+    Object.assign(eventCollectorState[kind], { clients: 0, lastEventAt: 0, lastConnectAt: 0,
+      lastCloseCode: 0, lastCloseReason: '', reconnects: 0, lastBroadcastAt: 0, framesBroadcast: 0 })
+    for (const waiter of [...eventPollWaiters[kind]]) finishEventPollWaiter(waiter)
+  }
+  for (const value of Object.values(modernState)) if (value instanceof Map || value instanceof Set) value.clear()
+  modernState.eventClientId = modernState.home = ''
+  modernState.hostInfo = { version: null, cwd: null, attachedSessions: null }
+  modernState.workspaces = { items: [], archivedSessionIds: [], pinnedSessionIds: [] }
+}
+
 function stopCompatibleEventCollectors() {
   for (const collector of new Set(Object.values(eventCollectors))) collector?.close()
   eventCollectors.mux = eventCollectors.host = null
@@ -8280,7 +8584,7 @@ function createDiagnosticSchema() {
     for(const key of numbers)if(typeof input[key]==='number'&&Number.isFinite(input[key])&&input[key]>=0)out[key]=Math.min(input[key],Number.MAX_SAFE_INTEGER)
     for(const key of booleans)if(typeof input[key]==='boolean')out[key]=input[key]
     if(methods.has(input.method))out.method=input.method
-    for(const key of ['sessionRef','serverRef','announcementRef'])if(hex(input[key],16))out[key]=input[key]
+    for(const key of ['sessionRef','serverRef','hostRef','connectionRef','announcementRef'])if(hex(input[key],16))out[key]=input[key]
     if(hex(input.traceId,24))out.traceId=input.traceId
     if(Array.isArray(input.frames))out.frames=input.frames.slice(0,3).filter(f=>['app.js','desktop.js','history.js','activity.js','turn-results.js','network.js','operations.js','diagnostics.js'].includes(f?.file)&&Number.isSafeInteger(f.line)&&f.line>0&&Number.isSafeInteger(f.column)&&f.column>0).map(f=>({file:f.file,line:f.line,column:f.column}))
     return out
@@ -9146,6 +9450,7 @@ async function serveAdminApi(req, res, url) {
         hostname: os.hostname(),
         lanIPs: lanAddresses(),
         pairingHostId: pairingHostIdentity(),
+        instance: INSTANCE || 'default',
         pairingRelay: pairingRelayView(),
         ...(directCuaPreview(req) && /^(?:127\.0\.0\.1|::1)$/.test(req.socket.remoteAddress.replace(/^::ffff:/, ''))
           ? { cloudflare: quickTunnel.status() } : {}),
@@ -9209,10 +9514,12 @@ async function serveAdminApi(req, res, url) {
           return send(500, { error: 'write-failed', detail: '无法保存独立设备密钥设置' })
         }
         pruneHarmonyPushRegistrations()
-        wsTickets.clear(); pruneWebSessions()
+        const oldType = previous ? 'device' : 'shared'
+        if (previous !== payload.enabled) revokeTickets(oldType)
+        pruneWebSessions()
         pairingReservations.clear()
         lanPairing.close()
-        const disconnected = kickRemoteClients()
+        const disconnected = previous !== payload.enabled ? kickRemoteClients(oldType) : 0
         return send(200, { ok: true, disconnected, deviceKeys: deviceKeysPayload() })
       }
       if (sub === '/device-keys/reserve') {
@@ -9275,7 +9582,7 @@ async function serveAdminApi(req, res, url) {
           return send(500, { error: 'write-failed', detail: '无法轮换设备令牌' })
         }
         pruneHarmonyPushRegistrations()
-        wsTickets.clear(); pruneWebSessions()
+        revokeTickets('device', record.id); pruneWebSessions()
         const disconnected = kickCredential(record.id)
         return send(200, { ok: true, disconnected, entry: { ...record } })
       }
@@ -9286,7 +9593,7 @@ async function serveAdminApi(req, res, url) {
           return send(500, { error: 'write-failed', detail: '无法退出设备' })
         }
         pruneHarmonyPushRegistrations()
-        wsTickets.clear(); pruneWebSessions()
+        revokeTickets('device', record.id); pruneWebSessions()
         const disconnected = kickCredential(record.id)
         return send(200, { ok: true, disconnected, id: record.id })
       }
@@ -9309,7 +9616,7 @@ async function serveAdminApi(req, res, url) {
       return
     }
     // 旧令牌立即失效: 断开已连接的 App/浏览器, 让它们重新扫码/输入
-    kickRemoteClients()
+    kickRemoteClients('shared')
     touchDevice(req)
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
     res.end(JSON.stringify({ ok: true, token: r.token, tokenMasked: r.token.slice(0, 4) + '…' + r.token.slice(-4) }))
@@ -9389,6 +9696,10 @@ async function serveAdminApi(req, res, url) {
       try {
         const ip = JSON.parse(body || '{}').ip
         const n = typeof ip === 'string' ? kickDevice(ip) : 0
+        if (n === null) {
+          res.writeHead(409, { 'content-type': 'application/json; charset=utf-8' })
+          return res.end(JSON.stringify({ error: 'ambiguous-device' }))
+        }
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
         res.end(JSON.stringify({ kicked: n }))
       } catch {
@@ -9662,6 +9973,7 @@ function fsWorkspacePath(value) {
 }
 
 async function loadFsWorkspaceRoots(force = false) {
+  const owner = UPSTREAM
   const now = Date.now()
   if (!force && now - fsWorkspaceRootsCache.fetchedAt < FS_WORKSPACE_CACHE_MS) return fsWorkspaceRootsCache
   if (fsWorkspaceRootsFetch) return fsWorkspaceRootsFetch
@@ -9698,12 +10010,12 @@ async function loadFsWorkspaceRoots(force = false) {
       const items = Array.isArray(value?.items) ? value.items : []
       const roots = [...new Set(items.map(fsWorkspacePath).filter(Boolean))]
       const reals = roots.map(root => { try { return (fs.realpathSync.native || fs.realpathSync)(root) } catch { return null } }).filter(Boolean)
-      fsWorkspaceRootsCache = { roots, reals, fetchedAt: Date.now() }
+      if (owner === UPSTREAM) fsWorkspaceRootsCache = { roots, reals, fetchedAt: Date.now() }
     } catch {
       // DSH 重启期间保留上次成功的工作区根；缓存为空时仍仅允许显式 FS_ROOTS。
-      fsWorkspaceRootsCache = { ...fsWorkspaceRootsCache, fetchedAt: Date.now() }
+      if (owner === UPSTREAM) fsWorkspaceRootsCache = { ...fsWorkspaceRootsCache, fetchedAt: Date.now() }
     } finally {
-      fsWorkspaceRootsFetch = null
+      if (owner === UPSTREAM) fsWorkspaceRootsFetch = null
     }
     return fsWorkspaceRootsCache
   })()
@@ -9970,6 +10282,9 @@ function sha256FileHex(file, cb) {
 /* 进行中的续传写流: 取消时先 destroy 再删分片, 避免“先删后写”竞态 */
 const activeUploads = new Map()
 const uploadPartDirs = new Set()
+// Two gateways may expose the same workspace. Keep their temporary files
+// disjoint even if both clients chose the same upload session.
+const uploadPartOwner = '.v2-' + operationHash(JSON.stringify([INSTANCE_DIR, path.resolve(TOKEN_FILE)])).slice(0, 24)
 function fsActiveKey(dirReal, name, session) {
   const key = fsPartPath(dirReal, name, session)
   return process.platform === 'win32' ? key.toLowerCase() : key
@@ -9993,7 +10308,7 @@ function cleanupExpiredUploadParts(dirReal = '') {
     let entries
     try { entries = fs.readdirSync(dir) } catch { continue }
     for (const name of entries) {
-      if (!name.startsWith('.') || !name.includes('.dsh-remote-part-')) continue
+      if (!name.startsWith('.') || !name.includes('.dsh-remote-part-') || !name.endsWith(uploadPartOwner)) continue
       const file = path.join(dir, name)
       try {
         const st = fs.statSync(file)
@@ -10043,8 +10358,8 @@ function fsOpenUploadTarget(res, url, dirLex, dirReal, name) {
     fsJson(res, 409, { error: 'conflict', detail: '文件已存在, 追加 overwrite=1 可覆盖' })
     return null
   }
-  let temporaryName = `.${name}.dsh-remote-part-${process.pid}-${crypto.randomBytes(4).toString('hex')}`
-  if (Buffer.byteLength(temporaryName) > 255) temporaryName = `.dsh-remote-part-${crypto.randomBytes(16).toString('hex')}`
+  let temporaryName = `.${name}.dsh-remote-part-${process.pid}-${crypto.randomBytes(4).toString('hex')}${uploadPartOwner}`
+  if (Buffer.byteLength(temporaryName) > 255) temporaryName = `.dsh-remote-part-${crypto.randomBytes(16).toString('hex')}${uploadPartOwner}`
   const tmp = path.join(dirReal, temporaryName)
   let stream
   try {
@@ -10233,8 +10548,8 @@ function fsUploadMultipart(req, res, url, dirLex, dirReal, boundary) {
  */
 function fsPartPath(dirReal, name, session) {
   const s = String(session || 'default').replace(/[^A-Za-z0-9._-]/g, '').slice(0, 64) || 'default'
-  let partName = `.${name}.dsh-remote-part-${s}`
-  if (Buffer.byteLength(partName) > 255) partName = `.dsh-remote-part-${crypto.createHash('sha256').update(name).digest('hex').slice(0, 32)}-${s}`
+  let partName = `.${name}.dsh-remote-part-${s}${uploadPartOwner}`
+  if (Buffer.byteLength(partName) > 255) partName = `.dsh-remote-part-${crypto.createHash('sha256').update(name).digest('hex').slice(0, 32)}-${s}${uploadPartOwner}`
   return path.join(dirReal, partName)
 }
 
@@ -10551,7 +10866,8 @@ function removeChatUpload(key, job) {
 }
 
 async function finishChatUpload(res, job) {
-  const upstream = new URL(DSH_CHAT_UPLOAD_PATH, UPSTREAM)
+  if (job.owner !== UPSTREAM) throw new Error('upstream-changed')
+  const upstream = new URL(DSH_CHAT_UPLOAD_PATH, job.owner)
   upstream.searchParams.set('sessionId', job.sessionId)
   upstream.searchParams.set('name', job.fileName)
   const body = job.size ? fs.createReadStream(job.part) : Buffer.alloc(0)
@@ -10563,7 +10879,7 @@ async function finishChatUpload(res, job) {
     const reply = await fetch(upstream, {
       method: 'POST', redirect: 'error', body, duplex: 'half',
       headers: dshUpstreamHeaders({ 'content-type': 'application/octet-stream', 'content-length': String(job.size) }),
-      signal: AbortSignal.any([abort.signal, AbortSignal.timeout(90_000)]),
+      signal: AbortSignal.any([abort.signal, upstreamReadScope.signal, AbortSignal.timeout(90_000)]),
     })
     const result = parseRpcJson(await readResponseText(reply, 16384))
     return { status: reply.status === 200 && !result ? 502 : reply.status,
@@ -10600,21 +10916,22 @@ async function proxyChatUpload(req, res, url) {
     return fsJson(res, 413, { error: 'invalid-chat-file-chunk', limit: CHAT_FILE_CHUNK })
   }
   const { type, id } = req.dshRemoteAuth
-  const key = JSON.stringify([type, id, uploadId])
+  const key = JSON.stringify([type, id, operationHash(String(tokenOf(req, url))), uploadId])
   let job = chatUploads.get(key)
   try {
     if (!job && !offset) {
       if (chatUploads.size >= 32) return fsJson(res, 429, { error: 'chat-upload-busy' })
       fs.mkdirSync(CHAT_UPLOAD_DIR, { recursive: true, mode: 0o700 })
-      job = { sessionId, fileName, size, offset: 0, part: fsPartPath(CHAT_UPLOAD_DIR, 'chat-file', crypto.randomUUID()) }
+      job = { owner: UPSTREAM, sessionId, fileName, size, offset: 0, part: fsPartPath(CHAT_UPLOAD_DIR, 'chat-file', crypto.randomUUID()) }
       chatUploads.set(key, job)
     }
-    if (!job || job.busy || job.offset !== offset || job.size !== size || job.sessionId !== sessionId || job.fileName !== fileName) {
+    if (!job || job.busy || job.owner !== UPSTREAM || job.offset !== offset || job.size !== size || job.sessionId !== sessionId || job.fileName !== fileName) {
       return fsJson(res, 409, { error: 'chat-upload-conflict' })
     }
     clearTimeout(job.timer)
     job.busy = true
     await pipelineAsync(req, fs.createWriteStream(job.part, { flags: offset ? 'a' : 'wx', mode: 0o600 }))
+    if (job.owner !== UPSTREAM || !authorized(req, url)) throw new Error('chat-upload-owner-changed')
     job.offset += length
     if (job.offset < size) {
       job.busy = false
@@ -10623,11 +10940,15 @@ async function proxyChatUpload(req, res, url) {
       return fsJson(res, 200, { ok: true, offset: job.offset })
     }
     const { status, result } = await finishChatUpload(res, job)
+    if (job.owner !== UPSTREAM || !authorized(req, url)) throw new Error('chat-upload-owner-changed')
     removeChatUpload(key, job)
     if (!res.destroyed) fsJson(res, status, result)
   } catch {
     if (job) removeChatUpload(key, job)
-    if (!res.headersSent && !res.destroyed) fsJson(res, 502, { error: 'chat-file-upload-failed' })
+    if (!res.headersSent && !res.destroyed) {
+      if (job && job.owner !== UPSTREAM) fsJson(res, 409, { error: 'upstream-changed' })
+      else fsJson(res, 502, { error: 'chat-file-upload-failed' })
+    }
   }
 }
 
@@ -10938,12 +11259,15 @@ function imageAdmissionRejected(body) {
 
 async function bridgeVisionPrompt(payload) {
   if (!Array.isArray(payload?.content) || !payload.content.some(part => part?.type === 'image')) return null
-  const pluginFetch = (route, options = {}) => fetch(new URL('/api/dsh-image-vision/' + route, UPSTREAM), {
-    ...options,
-    headers: dshUpstreamHeaders({ 'content-type': 'application/json' }),
-    signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS),
-    redirect: 'error',
-  })
+  const pluginFetch = (route, options = {}) => {
+    checkUpstreamOwner()
+    return fetch(new URL('/api/dsh-image-vision/' + route, UPSTREAM), {
+      ...options,
+      headers: dshUpstreamHeaders({ 'content-type': 'application/json' }),
+      signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS),
+      redirect: 'error',
+    })
+  }
   const configResponse = await pluginFetch('config')
   if (configResponse.status === 404) throw Object.assign(new Error('当前模型不支持图片，未找到兼容的 dsh-image-vision 插件；请安装并启用视觉辅助插件，或切换视觉模型。'), { code: 'VISION_PLUGIN_MISSING' })
   if (!configResponse.ok) throw new Error('无法检查视觉辅助插件状态，请稍后重试。')
@@ -10976,6 +11300,7 @@ function parseRpcJson(raw) {
 }
 
 async function forwardLegacyRpc(url, raw, allowVisionBridge = true, signal = AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS)) {
+  checkUpstreamOwner()
   const target = new URL(url.pathname + url.search, UPSTREAM)
   const response = await fetch(target, {
     method: 'POST',
@@ -10985,6 +11310,7 @@ async function forwardLegacyRpc(url, raw, allowVisionBridge = true, signal = Abo
     redirect: 'manual',
   })
   const result = { status: response.status, headers: response.headers, raw: await response.text() }
+  checkUpstreamOwner()
   if (allowVisionBridge) {
     let body, request
     try { body = JSON.parse(result.raw); request = JSON.parse(raw) } catch {}
@@ -11150,6 +11476,31 @@ async function executeOperation(key, job, payload) {
     job.phase = 'unknown'; delete job.result; job.error = 'receipt-save-failed'
   }
 }
+// Only a locally managed launch record for the *current* upstream proves
+// continuity across loopback ports. An arbitrary upstream remains origin-bound.
+function operationTarget(req, url) {
+  const grant = String(tokenOf(req, url) || '')
+  const installation = pairingHostIdentity()
+  let target = UPSTREAM.origin
+  if (installation) {
+    try {
+      const config = readDshLaunch()
+      const home = config.desktop?.profilePath || config.env?.DSH_HOME
+      if (config.upstream === UPSTREAM.origin && config.profile && path.isAbsolute(home || ''))
+        target = JSON.stringify(['profile-v1', installation, INSTANCE, config.profile, path.resolve(home)])
+    } catch { /* Standalone gateways keep their original receipt partition. */ }
+  }
+  const scoped = value => crypto.createHmac('sha256', grant).update(JSON.stringify(value)).digest('hex')
+  const instance = [installation || EVENT_STREAM_EPOCH, INSTANCE, target]
+  return {
+    key: (id, legacy = false) => operationHash((legacy ? UPSTREAM.origin : target) + '\0' + grant + '\0' + id),
+    receiptScope: scoped(['receipt-v1', ...instance, req.dshRemoteAuth?.type, req.dshRemoteAuth?.id]),
+    instanceRef: scoped(['instance-v1', ...instance]),
+    grantRef: scoped(['grant-v1', installation || EVENT_STREAM_EPOCH, INSTANCE, req.dshRemoteAuth?.type, req.dshRemoteAuth?.id]),
+    epoch: EVENT_STREAM_EPOCH,
+  }
+}
+
 async function serveOperations(req, res, url) {
   cors(res, req)
   const reply = (status, value) => sendHttpBody(res, status, {
@@ -11162,15 +11513,24 @@ async function serveOperations(req, res, url) {
   if (!['GET', 'POST'].includes(req.method)) return reply(405, { error: 'method-not-allowed' })
   if (!controlAuthorized(req, url)) return reply(401, { error: 'unauthorized' })
   touchDevice(req)
+  const owner = UPSTREAM
+  const target = operationTarget(req, url)
+  if (req.method === 'GET' && url.searchParams.get('scope') === '1' && url.searchParams.size === 1) {
+    const { receiptScope, instanceRef, grantRef, epoch } = target
+    const auth = req.dshRemoteAuth?.type
+    return reply(200, { receiptScope, instanceRef, grantRef, epoch,
+      access: { extensions: !!remoteExtensionScope(req), harmonyPush: auth === 'device' && !!harmonyPushConfig,
+        ...(auth === 'tree' ? { unavailableReason: 'independent-device-grant-required' } : {}) } })
+  }
   const id = String(url.searchParams.get('id') || '')
   if (!/^[A-Za-z0-9_-]{16,80}$/.test(id)) return reply(400, { error: 'bad-operation-id' })
-  // Credentials and upstream participate in the scope. An address alias is not
-  // automatically trusted as the same logical host, and device keys cannot read
-  // the shared token's operation results.
-  const key = operationHash(UPSTREAM.origin + '\0' + String(tokenOf(req, url) || '') + '\0' + id)
+  const key = target.key(id), legacy = target.key(id, true)
+  const previous = () => loadOperation(key) || (legacy !== key && loadOperation(legacy))
   if (req.method === 'GET') {
+    if (url.searchParams.has('expectedReceiptScope') && url.searchParams.get('expectedReceiptScope') !== target.receiptScope)
+      return reply(409, { error: 'operation-target-changed' })
     try {
-      const old = loadOperation(key)
+      const old = previous()
       return old ? reply(200, operationSnapshot(old)) : reply(404, { error: 'operation-not-found' })
     } catch { return reply(503, { error: 'receipt-unavailable' }) }
   }
@@ -11179,10 +11539,15 @@ async function serveOperations(req, res, url) {
   if (!OPERATION_METHODS.has(body?.method) || !body.payload || typeof body.payload !== 'object' || Array.isArray(body.payload)) {
     return reply(400, { error: 'unsupported-operation' })
   }
+  if (owner !== UPSTREAM || (body.expectedEpoch !== undefined && body.expectedEpoch !== target.epoch) ||
+      (body.expectedReceiptScope !== undefined && body.expectedReceiptScope !== target.receiptScope))
+    return reply(409, { error: 'operation-target-changed' })
+  if (!controlAuthorized(req, url) || operationTarget(req, url).receiptScope !== target.receiptScope)
+    return reply(403, { error: 'operation-grant-changed' })
   if (req.dshRemoteAuth?.hostStateReadOnly && hostStateWrite(body.method)) return reply(403, { error: 'host-state/access-denied' })
   const fingerprint = operationHash(operationJson({ method: body.method, payload: body.payload }))
   let old
-  try { old = loadOperation(key) } catch { return reply(503, { error: 'receipt-unavailable' }) }
+  try { old = previous() } catch { return reply(503, { error: 'receipt-unavailable' }) }
   if (old) {
     if (old.fingerprint !== fingerprint) return reply(409, { error: 'operation-conflict' })
     return reply(old.phase === 'running' ? 202 : 200, operationSnapshot(old))
@@ -11285,6 +11650,7 @@ async function proxyModernApi(req, res, url) {
   let cancelRead
   try {
     raw = await readApiRequest(req)
+    checkUpstreamOwner()
     const body = JSON.parse(raw || '{}')
     raw = consumeDeviceModel(req, body, raw)
     cors(res)
@@ -11327,7 +11693,7 @@ async function proxyModernApi(req, res, url) {
       return true
     }
     let readSignal
-    if (body.method === 'session.list' || body.method === 'session.history') {
+    if (body.method === 'session.list' || body.method === 'session.history' || body.method === 'session.search') {
       const controller = new AbortController()
       cancelRead = () => controller.abort()
       res.once('close', cancelRead)
@@ -11336,6 +11702,7 @@ async function proxyModernApi(req, res, url) {
     }
     const translated = await translateModernRpc(body.method, body.payload || {}, body.rpcId, false, readSignal)
     if (res.destroyed) return true
+    checkUpstreamOwner()
     if (translated?.__dshRemoteLegacyFallback) {
       recordCompatibility('modern-legacy-fallback', { method: body.method, detail: translated.reason })
       const legacy = await forwardLegacyRpc(url, raw, true, readSignal)
@@ -11381,6 +11748,7 @@ async function proxyLegacyRespond(req, res) {
     res.end(JSON.stringify({ error: error.status === 413 ? 'body-too-large' : 'bad-request' }))
     return
   }
+  checkUpstreamOwner()
   const headers = { host: UPSTREAM.host, 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(raw)) }
   Object.assign(headers, dshUpstreamHeaders())
   let upstream, text = ''
@@ -11396,6 +11764,7 @@ async function proxyLegacyRespond(req, res) {
     res.end(JSON.stringify({ error: 'upstream-unreachable', detail: String(error?.message || error) }))
     return
   }
+  checkUpstreamOwner()
   let accepted = null
   try { accepted = JSON.parse(text)?.accepted } catch {}
   if (upstream.ok && accepted === false) {
@@ -11476,6 +11845,9 @@ async function proxyLegacyApi(req, res, url) {
     const scope = remoteExtensionScope(req)
     if (!scope) {
       cors(res)
+      if (req.dshRemoteAuth?.type === 'tree')
+        return sendHttpBody(res, 403, { 'content-type':'application/json; charset=utf-8', 'cache-control':'no-store' },
+          JSON.stringify({error:'independent-device-grant-required'}))
       return sendHttpBody(res, 401, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, JSON.stringify({ error: 'unauthorized' }))
     }
     headers[REMOTE_EXTENSION_HEADER_PREFIX + 'device'] = scope
@@ -11483,13 +11855,16 @@ async function proxyLegacyApi(req, res, url) {
   }
 
   let responseDone = false
+  const readScope = upstreamReadScope.signal
   const upstreamReq = UPSTREAM_TRANSPORT.request({
+    signal: readScope,
     hostname: UPSTREAM_HOSTNAME,
     port: UPSTREAM_PORT,
     method: req.method,
     path: url.pathname + url.search,
     headers
   }, (upstreamRes) => {
+    if (readScope.aborted) return upstreamRes.destroy()
     const out = { ...upstreamRes.headers }
     for (const key of ['connection', 'keep-alive', 'transfer-encoding', 'te', 'trailer', 'upgrade', 'proxy-connection', 'proxy-authenticate', 'proxy-authorization', ...String(out.connection || '').toLowerCase().split(',').map(value => value.trim())]) delete out[key]
     if (!sessionFile) delete out['content-length']
@@ -11498,7 +11873,7 @@ async function proxyLegacyApi(req, res, url) {
     upstreamRes.on('error', (err) => {
       if (responseDone || res.destroyed) return
       responseDone = true
-      if (sessionFile && res.headersSent) return res.destroy()
+      if ((readScope.aborted || sessionFile) && res.headersSent) return res.destroy()
       if (!res.headersSent) res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' })
       res.end(JSON.stringify({ error: 'upstream-response-error', detail: String(err.message || err) }))
     })
@@ -11516,6 +11891,7 @@ async function proxyLegacyApi(req, res, url) {
   upstreamReq.on('error', (err) => {
     if (responseDone || res.destroyed) return
     responseDone = true
+    if (readScope.aborted && res.headersSent) return res.destroy()
     cors(res)
     if (!res.headersSent) res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' })
     res.end(JSON.stringify({ error: 'upstream-unreachable', detail: String(err.message || err) }))
@@ -11560,6 +11936,11 @@ function proxyApi(req, res, url) {
   const ok = remoteAdminPath ? adminAuthorized(req, url) : remoteClientPath ? controlAuthorized(req, url) : authorized(req, url)
   const device = touchDevice(req, ok ? {} : { failedAuth: true })
   if (ok) req.dshRemoteDevice = device
+  if (ok && url.pathname === '/api/respond' && url.searchParams.has('expectedEpoch') &&
+      url.searchParams.get('expectedEpoch') !== EVENT_STREAM_EPOCH) {
+    cors(res)
+    return sendHttpBody(res, 409, { 'content-type': 'application/json; charset=utf-8' }, JSON.stringify({error:'upstream-changed'}))
+  }
   if (!ok) {
     authFailures++
     cors(res)
@@ -11610,8 +11991,15 @@ function proxyApi(req, res, url) {
     return sendHttpBody(res, 403, { 'content-type': 'application/json; charset=utf-8' }, JSON.stringify({ error: 'host-state/access-denied' }))
   }
   void proxyModernApi(req, res, url).then(handled => {
+    checkUpstreamOwner()
     if (!handled) return proxyLegacyApi(req, res, url)
   }).catch(error => {
+    if (res.writableEnded || res.destroyed) return
+    if (res.headersSent) return res.destroy()
+    if (error.status === 409) {
+      cors(res)
+      return sendHttpBody(res, 409, { 'content-type': 'application/json; charset=utf-8' }, JSON.stringify({ error: 'upstream-changed' }))
+    }
     cors(res)
     if (!res.headersSent) res.writeHead(error.status === 413 ? 413 : 502, { 'content-type': 'application/json; charset=utf-8' })
     if (!res.writableEnded) res.end(JSON.stringify(error.status === 413 ? { error: 'body-too-large', max: 4 * 1024 * 1024 } : { error: 'upstream-unreachable', detail: String(error?.message || error) }))
@@ -11962,12 +12350,23 @@ async function serveAccountTree(req,res,url,exchange=false){
   const counter=treeRate.get(ip)||{until:now+60000,count:0}
   if(++counter.count>240||treeRate.size>1024)return reply(429,{error:'TRY_LATER'})
   treeRate.set(ip,counter)
-  let input
-  try{input=JSON.parse(await readBody(req,pairing?8192:exchange?197000:350000))}
-  catch{return reply(400,{error:'INVALID_TREE_REQUEST'})}
+  // A join receipt wraps the entire tree twice (dta1 inside a signed request).
+  // Only a locally approved join needs the extra space. Bind it to this QR
+  // even if the operator replaces the QR while the body is arriving.
+  const joining=pairing&&accountTree.joiningPair()
+  let input,large=false
+  try{
+    const raw=await readBody(req,pairing?(joining?256*1024:8192):exchange?197000:350000)
+    input=JSON.parse(raw)
+    large=pairing&&Buffer.byteLength(raw)>8192
+  }catch(e){
+    if(pairing&&e.status===413)return reply(413,{error:'PAIR_BODY_TOO_LARGE'})
+    return reply(400,{error:'INVALID_TREE_REQUEST'})
+  }
   if(!input||typeof input!=='object'||Array.isArray(input))return reply(400,{error:'INVALID_TREE_REQUEST'})
   try{
-    if(pairing)return reply(200,accountTree.pairRequest(input))
+    if(large&&input.pairId!==joining)return reply(413,{error:'PAIR_BODY_TOO_LARGE'})
+    if(pairing)return reply(200,accountTree.pairRequest(input,large))
     if(exchange){
       if(!accountTree.data)return reply(409,{error:'INVALID_TREE'})
       accountTree.merge(input.blob)
@@ -12214,11 +12613,11 @@ async function gatewayRequest(req, res) {
     if (url.pathname.startsWith('/stats')) return serveStats(req, res, url)
     if (url.pathname === '/api/ws-ticket') return serveWsTicket(req, res, url)
     if (url.pathname === '/api/harmony-push') return await serveHarmonyPush(req, res, url)
-    if (url.pathname === '/api/operations') return await serveOperations(req, res, url)
+    if (url.pathname === '/api/operations') return await upstreamRequests.run(UPSTREAM, serveOperations, req, res, url)
     if (url.pathname === '/api/events.stream') return serveEventStream(req, res, url)
     if (url.pathname === '/api/events.poll') return serveEventPoll(req, res, url)
-    if (url.pathname.startsWith('/remote/')) return proxyApi(req, res, url)
-    if (url.pathname.startsWith('/api/')) return proxyApi(req, res, url)
+    if (url.pathname.startsWith('/remote/') || url.pathname.startsWith('/api/'))
+      return upstreamRequests.run(UPSTREAM, proxyApi, req, res, url)
     if (url.pathname === '/health') return serveHealth(req, res, url)
     return await webStatic(req, res, url)
   } catch (err) {
@@ -12469,6 +12868,8 @@ function acceptCollectorClient(req, socket, head, kind, device) {
     }
     if (rx.length > 1 << 20) rx = Buffer.alloc(0)
   })
+  if (query.get('streamEpoch') === '1' && !socket.destroyed && socket.writable)
+    socket.write(encodeWsText(JSON.stringify({ type:'remote/events-epoch', kind, epoch:EVENT_STREAM_EPOCH })))
   for (const raw of collectorReplay[kind].values()) {
     if (socket.destroyed || !socket.writable) break
     try {
@@ -12489,8 +12890,8 @@ function acceptCollectorClient(req, socket, head, kind, device) {
     stopHeartbeat()
     collectorClients[kind].delete(socket)
     eventCollectorState[kind].clients = collectorClients[kind].size
-    if (device) {
-      device.sockets.delete(socket)
+    device = device?.mergedInto || device
+    if (device?.sockets.delete(socket)) {
       const count = Math.max(0, (device.channelCounts[kind] || 1) - 1)
       device.channelCounts[kind] = count
       device.channels[kind] = count > 0
@@ -12513,6 +12914,7 @@ function writeUpgradeFailure(socket, statusCode, statusMessage) {
 }
 
 server.on('upgrade', gatewayUpgrade)
+const rawUpstreamSockets = new Set()
 function gatewayUpgrade(req, socket, head) {
   let url
   try { url = new URL(req.url, 'http://dsh-remote.local') } catch { return socket.destroy() }
@@ -12540,7 +12942,9 @@ function gatewayUpgrade(req, socket, head) {
   }
 
   if (d) d.sockets.add(socket)
+  rawUpstreamSockets.add(socket)
   const release = () => {
+    rawUpstreamSockets.delete(socket)
     d.sockets.delete(socket)
     try { socket.destroy() } catch {}
   }

@@ -311,7 +311,19 @@
   function createManager(adapter) {
     if (!adapter || typeof adapter.rpc !== 'function') throw new TypeError('DshSessionManagement.init requires an adapter.rpc(method, payload, options) function')
     const writeTimeoutMs = Number.isFinite(adapter.writeTimeoutMs) ? adapter.writeTimeoutMs : 12000
-    const inflight = new Map()
+    let inflight = new Map()
+    function capture() {
+      const jobs = inflight
+      return () => jobs === inflight
+    }
+    function reset() {
+      inflight = new Map()
+      lastError = lastResult = null
+      busyKey = ''
+      host.workspaces = []; host.sessions = []
+      host.archived.clear(); host.pinned.clear()
+    }
+    const stale = () => ({ ok: false, error: { kind: KIND.CANCELLED, code: 'connection-changed' } })
     let lastResult = null
     let lastError = null
     let busyKey = ''
@@ -349,12 +361,14 @@
     }
 
     async function refreshHost(scope) {
+      const valid = capture()
       let refreshed = false
       if (typeof adapter.refresh === 'function') {
         try { await adapter.refresh(scope); refreshed = true } catch { refreshed = false }
       }
       // Only overwrite the locally verified state when a fresh Host read really
       // happened; a failed refresh must not resurrect pre-write state.
+      if (!valid()) return false
       if (refreshed) hydrate()
       return refreshed
     }
@@ -396,6 +410,7 @@
     async function runWrite(config) {
       const key = config.key
       if (inflight.has(key)) return inflight.get(key)
+      const valid = capture()
       const job = (async () => {
         busyKey = key
         notify()
@@ -404,32 +419,39 @@
           try {
             value = await adapter.rpc(config.method, config.payload, { timeoutMs: writeTimeoutMs })
           } catch (error) {
+            if (!valid()) return stale()
             const classified = classifyManagementError(error)
             if (!classified.ambiguous) return failure(classified)
             const reconciled = await config.reconcile()
+            if (!valid()) return stale()
             if (reconciled && reconciled.ok) {
               try { if (typeof adapter.toast === 'function') adapter.toast(config.reconciledMessage || config.successMessage, 'ok') } catch {}
               return success({ reconciled: true, method: config.method, ...config.resultExtra })
             }
             return failure({ ...classified, reconciled: false })
           }
+          if (!valid()) return stale()
           const verified = config.verify(value)
           if (verified.ok) {
             config.apply(verified, value)
             await refreshHost(config.refreshScope)
+            if (!valid()) return stale()
             try { if (typeof adapter.toast === 'function') adapter.toast(config.successMessage, 'ok') } catch {}
             return success({ method: config.method, ...config.resultExtra })
           }
           const reconciled = await config.reconcile()
+          if (!valid()) return stale()
           if (reconciled && reconciled.ok) {
             try { if (typeof adapter.toast === 'function') adapter.toast(config.reconciledMessage || config.successMessage, 'ok') } catch {}
             return success({ reconciled: true, method: config.method, ...config.resultExtra })
           }
           return failure({ kind: KIND.NOT_VERIFIED, ambiguous: true, code: 'not-verified', message: verified.message || text('主机未确认写入结果。', 'The Host did not confirm the write.'), detail: '' })
         } finally {
-          busyKey = ''
-          inflight.delete(key)
-          notify()
+          if (valid()) {
+            if (busyKey === key) busyKey = ''
+            inflight.delete(key)
+            notify()
+          }
         }
       })()
       inflight.set(key, job)
@@ -554,7 +576,9 @@
         if (typeof adapter.confirm !== 'function') {
           return failure({ kind: KIND.CONFIRMATION_UNAVAILABLE, ambiguous: false, message: text('缺少移除确认，操作未执行。', 'No removal confirmation is available; nothing was removed.') })
         }
+        const valid = capture()
         const approved = await adapter.confirm(request)
+        if (!valid()) return stale()
         if (!approved) return failure({ kind: KIND.CANCELLED, ambiguous: false, message: text('已取消移除。', 'Removal cancelled.') })
       }
       return runWrite({
@@ -575,6 +599,7 @@
     }
 
     const manager = {
+      capture, reset,
       hydrate,
       getState: snapshot,
       canWrite: writable,
@@ -660,6 +685,7 @@
       const action = control.dataset.drSessionAdminAction
       let result = null
       if (action === 'rename-workspace') {
+        const valid = manager.capture()
         const workspace = manager.workspaces.find(item => item.workspaceId === control.dataset.workspaceId)
         if (!workspace) return
         let title = workspace.title
@@ -670,6 +696,7 @@
           title = await manager.adapter.promptTitle({ workspace, current: workspace.title })
           if (title == null) return
         }
+        if (!valid()) return
         result = await manager.renameWorkspace(workspace.workspaceId, title)
       } else if (action === 'remove-workspace') {
         result = await manager.removeWorkspace(control.dataset.workspaceId)

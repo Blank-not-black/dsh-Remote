@@ -22,22 +22,27 @@
     async function identity() {
       const connection = config.capture(), generation = epoch
       if (!connection.token) throw Error(label('请先连接主机', 'Connect to a host first'))
-      if (current?.valid()) return current
+      // Bound routes can share an inbox across transports. An unpaired
+      // address gets its own profile, even when its token is reused.
+      const owner = config.owner?.() || ''
+      if (current?.valid() && current.owner === owner) return current
       const encode = input => new TextEncoder().encode(input)
-      const [legacyScope, deviceScope] = await Promise.all([
-        hash(encode(config.url('/api/file-inbox') + '\0' + connection.token)),
+      const [legacyScope, credential] = await Promise.all([
+        hash(encode(config.url('/api/file-inbox') + '\0' + connection.token + (owner ? '\0' + owner : ''))),
         root.DshWebSession?.handle === connection.token && root.DshWebSession.inboxScope ||
           hash(encode('file-inbox-device\0' + connection.token)),
       ])
-      if (generation !== epoch || !connection.valid()) throw Error('connection-changed')
-      if (current?.valid()) return current
+      const deviceScope = owner ? await hash(encode(JSON.stringify(['inbox-v3', owner, credential]))) : credential
+      const valid = () => generation === epoch && connection.valid() && (config.owner?.() || '') === owner
+      if (!valid()) throw Error('connection-changed')
+      if (current?.valid() && current.owner === owner) return current
       const legacyStorage = 'dshRemoteFileInboxV1:' + legacyScope
       const profileStorage = 'dshRemoteFileInboxV2:' + deviceScope
       const previous = stored(legacyStorage), legacy = validKey(previous) ? previous : null
       let profile = stored(profileStorage)
       if (!validKey(profile)) profile = { key: newKey(), name: '' }
       if (!profile.name && typeof legacy?.name === 'string' && legacy.name !== defaultName()) profile.name = legacy.name
-      const ctx = { connection, legacyStorage, legacy, profileStorage, profile, lastRegister: 0, valid: () => generation === epoch && connection.valid() }
+      const ctx = { connection, owner, legacyStorage, legacy, profileStorage, profile, lastRegister: 0, valid }
       saveProfile(ctx); current = ctx
       return ctx
     }

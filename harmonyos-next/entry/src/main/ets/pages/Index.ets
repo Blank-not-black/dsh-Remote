@@ -18,12 +18,13 @@ import { LanDiscovery } from '../services/LanDiscovery';
 import type { LanDiscoveryView } from '../services/LanDiscovery';
 import type { LanDiscoveryHost } from '../services/LanDiscoveryProtocol';
 import { util } from '@kit.ArkTS';
-import { Candidate, fastest, importRoutes, probeBatch } from '../services/DeviceRoutes';
+import { Candidate, fastest, importRoutes, probeBatch, reviewRoutes } from '../services/DeviceRoutes';
 import { accessRequest, AccessReply, DeviceAccess, approveComputer, joinComputer } from '../services/DeviceAccess';
 import { CloudRelayPage } from '../components/CloudRelayPage';
 import { skinControlSlot } from '../services/CustomSkinFormat';
 import { customIcon } from '../services/CustomSkinLibrary';
 import { SavedRelay } from '../services/CloudRelay';
+import type { RouteState } from '../services/ConnectionStore';
 import { DeviceHubPage } from '../components/DeviceHubPage';
 import { PersonalPairing, personalError } from '../services/PersonalPairing';
 import { Computer, computers, computerId, computerRoutes, grantCount, matchingProfiles, personalDevice, routeOrder, sameGrant } from '../services/DeviceHub';
@@ -59,6 +60,7 @@ import { QueueFeed, QueueObservation, QueueRisk, queueBusy, queueIsOlder, readQu
 import { GoalMutation, GoalObservation, GoalProjection, GoalRef, GoalWire, GoalWrite, canChangeGoal,
   goalOutcomeMatches, newerGoal, readGoal } from '../services/SessionGoals';
 import { MarkdownView } from '../components/MarkdownView';
+import { forgetInboxIdentity, migrateInboxIdentity } from '../services/FileInboxIdentity';
 import { FileInboxPage } from '../components/FileInboxPage';
 import { HostFilesPage } from '../components/HostFilesPage';
 import { WorkspaceManagementPage } from '../components/WorkspaceManagementPage';
@@ -81,7 +83,7 @@ import { PENDING_NOTICE_KEY, TASK_NOTICE_KEY, PendingNoticeCheckpoint, PendingNo
   requestForPendingNotice } from '../services/PendingNoticeTarget';
 import { RemoteNotices } from '../services/RemoteNotices';
 import { PushReadiness, PushReadinessCheck, pushReadinessText, readPushDevice } from '../services/PushReadiness';
-import { applyBackgroundPolling, backgroundScope, cancelBackgroundNotices, configureBackgroundPolling,
+import { applyBackgroundPolling, forgetBackgroundScope, scopeFor, cancelBackgroundNotices, configureBackgroundPolling,
   markBackgroundVisibility, seedBackgroundPending } from '../services/BackgroundPolling';
 import { BACKGROUND_TIER_CAVEAT, backgroundCheckLabel, backgroundMinutesLabel,
   backgroundTierHint } from '../services/BackgroundPollingPolicy';
@@ -805,7 +807,6 @@ struct Index {
   private taskCheckpoint?: TaskCheckpointStore;
   private taskPublications: Promise<void> = Promise.resolve();
   private restoringTaskCheckpoint: boolean = false;
-  private taskRestoreHostId: string = '';
   private needsTaskBaseline: boolean = false;
   private pendingReady: boolean = false;
   private activeHostId: string = '';
@@ -819,6 +820,7 @@ struct Index {
   @State private upgradeTarget: string = '';
   @State private separateAccepted: boolean = false;
   @State private showOverview: boolean = false;
+  private routeStates: RouteState[] = [];
   private readonly relayOrigins = new Set<string>();
   private gateway?: Gateway;
   private connectionGeneration: number = 0;
@@ -1182,12 +1184,15 @@ struct Index {
       await this.restoreMessageNotices();
       const saved = await this.store?.load();
       if (!saved || generation !== this.connectionGeneration) return;
+      const context = this.backgroundContext();
+      if (context) await migrateInboxIdentity(context, saved.profiles).catch(() => {});
+      if (generation !== this.connectionGeneration) return;
       this.profiles = saved.profiles;
+      this.routeStates = saved.routeStates ?? [];
       saved.relayOrigins?.forEach(origin => this.relayOrigins.add(origin));
       saved.profiles.filter(profile => profile.relayPairing !== undefined)
         .forEach(profile => profile.addresses.forEach(address => this.relayOrigins.add(connectionOrigin(address))));
       this.activeHostId = saved.activeId;
-      this.taskRestoreHostId = saved.activeId;
       const host = saved.profiles.find(profile => profile.id === saved.activeId);
       if (host && !this.pairing) {
         if (host.token) await this.connectHost(host);
@@ -1339,7 +1344,8 @@ struct Index {
     origins.add(grant.origin);
     await this.hostWrites;
     if (!this.showCloudRelay || this.gateway !== source || this.connecting) return false;
-    await this.store.save({ profiles: profiles, activeId: active.id, relayOrigins: Array.from(origins) });
+    await this.store.save({ profiles: profiles, activeId: active.id, relayOrigins: Array.from(origins),
+      routeStates: this.routeStates });
     if (this.gateway !== source) return false;
     this.relayOrigins.add(grant.origin);
     this.profiles = profiles;
@@ -1525,7 +1531,7 @@ struct Index {
       this.address = gateway.connection.address;
       this.token = '';
       this.sessions = sessions;
-      const savedTask = this.taskRestoreHostId === saved.id ? await this.taskCheckpoint?.load(saved.id) : undefined;
+      const savedTask = await this.taskCheckpoint?.load(scopeFor(saved), saved.id);
       await Promise.all([this.forkSave, this.continuationSave, this.pendingNoticeWrites]);
       if (generation !== this.connectionGeneration) return;
       const continuationLoad = this.store?.loadContinuationReceipts(saved.id).catch(() => undefined);
@@ -1567,12 +1573,11 @@ struct Index {
       void this.restoreOperationReceipts(gateway, saved.id);
       await this.loadScheduleCheckpoint(gateway, saved.id);
       if (generation !== this.connectionGeneration) return;
-      this.taskRestoreHostId = '';
       if (savedTask && this.taskReminders.restore(savedTask.runs)) {
         this.hostEventResume.checkpoint(savedTask.position);
         this.restoringTaskCheckpoint = true;
       } else {
-        this.taskCheckpoint?.checkpoint();
+        if (savedTask) this.taskCheckpoint?.forget(scopeFor(saved), saved.id);
         sessions.forEach(session => this.taskReminders.seed(session.sessionId, session.running === true));
       }
       this.connected = true;
@@ -1733,8 +1738,9 @@ struct Index {
     const profiles = this.profiles;
     const active = this.activeHostId;
     const origins = Array.from(this.relayOrigins);
+    const routeStates = this.routeStates;
     const save = this.hostWrites.then(async (): Promise<void> => {
-      await this.store?.save({ profiles: profiles, activeId: active, relayOrigins: origins });
+      await this.store?.save({ profiles: profiles, activeId: active, relayOrigins: origins, routeStates: routeStates });
     });
     this.hostWrites = save.catch(() => {});
     return save;
@@ -1742,17 +1748,17 @@ struct Index {
 
   private acceptRoutes(source: Gateway, reply: AccessReply, view: DeviceAccess): Computer[] {
     if (!this.connected || source !== this.gateway || !this.showDeviceHub || !this.visible || this.connecting) return this.computerList();
-    const next = importRoutes(this.profiles, this.activeHostId, reply, view, this.relayOrigins, () => util.generateRandomUUID());
-    if (next !== this.profiles) {
-      for (const old of this.profiles) {
-        if (!next.some(item => item.id === old.id)) {
-          this.savedDrafts.delete(old.id);
-          this.hostFilters.delete(old.id);
-          this.catalogOffsets.delete(old.id);
-        }
-      }
+    const checked = reviewRoutes(this.routeStates, reply, view);
+    const next = importRoutes(this.profiles, this.activeHostId, checked.reply, view, this.relayOrigins, () => util.generateRandomUUID());
+    if (next !== this.profiles || checked.states !== this.routeStates) {
+      this.routeStates = checked.states;
+      const removed = this.profiles.filter(old => !next.some(item => item.id === old.id));
       this.profiles = next;
-      void this.saveHosts().catch(() => this.switchHint('没有保存设备列表，请刷新后重试。'));
+      void this.saveHosts().then(async (): Promise<void> => {
+        for (const old of removed) {
+          if (!this.profiles.some(item => item.id === old.id)) await this.forgetProfileData(old);
+        }
+      }).catch(() => this.switchHint('没有保存设备列表，请刷新后重试。'));
     }
     return this.computerList();
   }
@@ -1821,8 +1827,6 @@ struct Index {
   private async disconnect(): Promise<void> {
     this.resetConnection();
     this.peakReminders?.selectHost('');
-    this.taskRestoreHostId = '';
-    this.taskCheckpoint?.checkpoint();
     this.address = '';
     this.token = '';
     this.credentialHostId = '';
@@ -1911,7 +1915,7 @@ struct Index {
   }
 
   private async revokeSavedHostPush(host: HostProfile): Promise<boolean> {
-    if (!host.token || this.profiles.some(other => other.token === host.token &&
+    if (!host.token || this.profiles.some(other => sameGrant(other, host) || other.token === host.token &&
       other.relayPairing === host.relayPairing && other.addresses.some(address => host.addresses.includes(address)))) return true;
     const secureAddresses = host.addresses.filter(address => address.startsWith('https://') &&
       (host.relayPairing !== undefined || !this.relayOrigins.has(connectionOrigin(address))));
@@ -1938,6 +1942,54 @@ struct Index {
     }
   }
 
+  private async forgetProfileData(host: HostProfile): Promise<void> {
+    const id = host.id;
+    const alternate = this.profiles.find(row => sameGrant(row, host));
+    const drafts = this.savedDrafts?.get(id);
+    if (alternate && drafts && !this.savedDrafts.has(alternate.id)) this.savedDrafts.set(alternate.id, drafts);
+    this.savedDrafts?.delete(id);
+    this.hostFilters.delete(id);
+    this.catalogOffsets.delete(id);
+    this.historyCache?.forgetHost(id);
+    await this.forkSave.then(async () => {
+      await this.store?.saveForkReceipts(id, []).catch(() => {});
+    });
+    await this.continuationSave;
+    await this.store?.saveContinuationReceipts(id, []).catch(() => {});
+    // 移除主机时清掉它名下的操作回执；正在查看的列表回到会话入口。
+    await this.operationReceiptWrites;
+    await this.store?.saveOperationReceipts(id, []).catch(() => {});
+    await Promise.all([this.reviewWrites, this.preferenceWrites]);
+    await this.store?.saveReviews(id, []).catch(() => {});
+    await this.store?.saveChatOptions(id).catch(() => {});
+    if (this.operationReceiptHostId === id) {
+      this.operationReceiptRestoreGeneration++;
+      this.operationReceiptHostId = '';
+      this.operationReceipts = [];
+      this.showOperationReceipts = false;
+    }
+    await this.store?.savePluginTicket(id).catch(() => {});
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    if (context) {
+      const scope = scopeFor(host);
+      if (scope && !this.profiles.some(row => scopeFor(row) === scope)) {
+        this.taskCheckpoint?.forget(scope, id);
+        forgetBackgroundScope(context, scope);
+        await forgetInboxIdentity(context, scope).catch(() => {});
+      }
+      new CommunityJournal(context.filesDir, id).clear();
+      const imageHostKey = hostCacheKey(id);
+      if (imageHostKey) void clearHostImageCache(context.cacheDir, imageHostKey);
+    }
+    await this.pendingNoticeWrites;
+    await this.store?.savePendingNoticeCheckpoint(id).catch(() => {});
+    await this.peakReminders?.forget(id).catch(() => {});
+    await this.scheduleCheckpointSave;
+    await this.store?.saveScheduleReference(id).catch(() => {});
+    await this.handoffDismissWrites;
+    await this.store?.saveHandoffDismissal(id).catch(() => {});
+  }
+
   private async removeHost(id: string): Promise<void> {
     const host = this.profiles.find(profile => profile.id === id);
     if (this.connecting || !host) return;
@@ -1946,16 +1998,11 @@ struct Index {
     const activeId = id === this.activeHostId ? '' : this.activeHostId;
     try {
       await this.hostWrites;
-      await this.store?.save({ profiles: profiles, activeId: activeId, relayOrigins: Array.from(this.relayOrigins) });
-      if (id === this.activeHostId) this.taskCheckpoint?.checkpoint();
-      if (id === this.taskRestoreHostId) this.taskRestoreHostId = '';
+      await this.store?.save({ profiles: profiles, activeId: activeId, relayOrigins: Array.from(this.relayOrigins),
+        routeStates: this.routeStates });
       this.profiles = profiles;
       this.activeHostId = activeId;
-      this.hostFilters.delete(id);
-      this.catalogOffsets.delete(id);
       this.cacheFirstPaint = false;
-      this.savedDrafts?.delete(id);
-      this.historyCache?.forgetHost(id);
       if (!activeId) this.historyCache?.detach();
       if (id === this.credentialHostId) {
         this.credentialHostId = '';
@@ -1964,37 +2011,7 @@ struct Index {
         this.revealedField = '';
       }
       const revoke = this.revokeSavedHostPush(host).catch(() => false);
-      await this.forkSave.then(async () => {
-        await this.store?.saveForkReceipts(id, []).catch(() => {});
-      });
-      await this.continuationSave;
-      await this.store?.saveContinuationReceipts(id, []).catch(() => {});
-      // 移除主机时清掉它名下的操作回执；正在查看的列表回到会话入口。
-      await this.operationReceiptWrites;
-      await this.store?.saveOperationReceipts(id, []).catch(() => {});
-      await Promise.all([this.reviewWrites, this.preferenceWrites]);
-      await this.store?.saveReviews(id, []).catch(() => {});
-      await this.store?.saveChatOptions(id).catch(() => {});
-      this.operationReceiptRestoreGeneration++;
-      if (this.operationReceiptHostId === id) {
-        this.operationReceiptHostId = '';
-        this.operationReceipts = [];
-        this.showOperationReceipts = false;
-      }
-      await this.store?.savePluginTicket(id).catch(() => {});
-      const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
-      if (context) {
-        new CommunityJournal(context.filesDir, id).clear();
-        const imageHostKey = hostCacheKey(id);
-        if (imageHostKey) void clearHostImageCache(context.cacheDir, imageHostKey);
-      }
-      await this.pendingNoticeWrites;
-      await this.store?.savePendingNoticeCheckpoint(id).catch(() => {});
-      await this.peakReminders?.forget(id).catch(() => {});
-      await this.scheduleCheckpointSave;
-      await this.store?.saveScheduleReference(id).catch(() => {});
-      await this.handoffDismissWrites;
-      await this.store?.saveHandoffDismissal(id).catch(() => {});
+      await this.forgetProfileData(host);
       this.removeHostId = '';
       this.errorText = await revoke ? '' : '主机已从本机移除，但未确认撤销离线推送。可在主机管理页撤销此设备密钥。';
     } catch {
@@ -2145,7 +2162,7 @@ struct Index {
   private checkpointTasks(): void {
     const position = this.hostEventResume.position;
     if (!this.connected || !this.activeHostId || !position || this.restoringTaskCheckpoint || this.needsTaskBaseline) return;
-    this.taskCheckpoint?.checkpoint({ hostId: this.activeHostId, position: position, runs: this.taskReminders.snapshot() },
+    this.taskCheckpoint?.checkpoint({ hostId: this.backgroundPollScope(), position: position, runs: this.taskReminders.snapshot() },
       this.taskPublications);
   }
 
@@ -2312,7 +2329,7 @@ struct Index {
 
   private backgroundPollScope(): string {
     const host = this.backgroundPollHost();
-    return host ? backgroundScope(host.lastAddress ?? host.addresses[0] ?? '', host.token) : '';
+    return host ? scopeFor(host) : '';
   }
 
   private async refreshBackgroundPolling(): Promise<void> {
@@ -10057,6 +10074,7 @@ struct Index {
         DeviceHubPage({ gateway: this.gateway, items: this.computerList(), relayOrigins: Array.from(this.relayOrigins),
           overview: this.showOverview, foreground: this.visible, legacy: !this.hadPersonalDevice(), unverified: this.profiles.filter(row => !row.computerId).length,
           onUpgrade: (id: string) => this.startUpgrade(id),
+          routeStates: () => this.routeStates,
           onRoutes: (source: Gateway, reply: AccessReply, view: DeviceAccess) => this.acceptRoutes(source, reply, view),
           onExit: () => this.closeDeviceHub(), onSetup: () => { void this.disconnect(); },
           onRelay: (overview: boolean) => { this.showOverview = overview; this.openCloudRelay(); },

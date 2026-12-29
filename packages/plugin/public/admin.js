@@ -613,13 +613,13 @@ function render(st) {
     <tr data-remote-key="${esc(d.id || d.ip)}">
       <td data-label="${t('th.status')}"><span class="dot ${d.online ? 'on' : 'off'}"></span>${t(d.online ? 'device.online' : 'device.offline')}</td>
       <td data-label="${t('th.name')}">${noteHtml}<button class="mini-btn" data-note-ip="${esc(d.ip)}" data-device-id="${esc(d.id)}" data-note="${esc(d.note)}" style="margin-left:6px;padding:1px 7px">${t('device.note')}</button></td>
-      <td data-label="${t('th.type')}"><span class="badge ${esc(d.kind)}">${kindIcon}${kindText}</span></td>
+      <td data-label="${t('th.type')}"><span class="badge ${esc(d.kind)}">${kindIcon}${kindText}</span> ${esc(d.authType || '')}</td>
       <td data-label="${t('th.ip')}" class="mono nowrap">${d.ip}</td>
       <td data-label="${t('th.channels')}" class="mono nowrap">${ch}</td>
       <td data-label="${t('th.requests')}">${d.requests}</td>
       <td data-label="${t('th.lastSeen')}" class="nowrap">${fmtTime(d.lastSeen)}</td>
       <td data-label="${t('th.ua')}" class="ua" title="${d.ua.replace(/"/g, '&quot;')}">${d.ua || '—'}</td>
-      <td class="act">${d.online && d.kind !== 'admin' ? `<button class="mini-btn" data-kick="${d.ip}">${t('device.kick')}</button>` : ''}</td>
+      <td class="act">${d.online && d.kind !== 'admin' ? `<button class="mini-btn" data-kick="${esc(d.id || d.ip)}" data-ip="${esc(d.ip)}">${t('device.kick')}</button>` : ''}</td>
     </tr>`
     }).join('')
     if (window.DshRemoteUI) window.DshRemoteUI.reconcileRows($('device-rows'),deviceHtml)
@@ -704,7 +704,7 @@ async function setNote(ip, current, id) {
   }
 }
 
-async function kick(ip) {
+async function kick(ip, label = ip) {
   if (!confirm(t('confirm.kick'))) return
   const res = await fetch(`${API}/kick`, {
     method: 'POST',
@@ -712,7 +712,7 @@ async function kick(ip) {
     body: JSON.stringify({ ip })
   })
   if (res.ok) {
-    toast(t('toast.kicked', { ip }), 'ok')
+    toast(t('toast.kicked', { ip:label }), 'ok')
     setTimeout(loadState, 400)
   } else {
     toast(t('toast.opFailed'), 'err')
@@ -900,7 +900,7 @@ $('device-key-rows').addEventListener('click', async event => {
 })
 $('device-rows').addEventListener('click', event => {
   const kickButton=event.target.closest('[data-kick]')
-  if(kickButton)return kick(kickButton.dataset.kick)
+  if(kickButton)return kick(kickButton.dataset.kick,kickButton.dataset.ip)
   const noteButton=event.target.closest('[data-note-ip]')
   if(noteButton)setNote(noteButton.dataset.noteIp,noteButton.dataset.note,noteButton.dataset.deviceId)
 })

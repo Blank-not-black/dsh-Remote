@@ -187,7 +187,29 @@
     }
   }
 
-  function promptInstructions(lang) {
+  function gatewayInstructions(lang, gateway) {
+    const { instance, port } = gateway || {}
+    if (typeof instance !== 'string' || !/^(default|desktop|web|p-[a-f0-9]{24})$/.test(instance)
+      || !Number.isInteger(port) || port < 1 || port > 65535) {
+      return lang === 'en' ? [
+        '3. The gateway instance and port are unconfirmed. Skip gateway checks until the user identifies the target. Never assume the default instance.',
+        '4. Only inspect recent entries in a host log identified by the user. Never read credential files.',
+      ] : [
+        '3. 网关实例和端口尚未确认。确认目标前跳过网关探测，不要猜测默认实例。',
+        '4. 只查看用户指定主机日志的最近相关条目，不要读取凭证文件。',
+      ]
+    }
+    const log = '~/.dsh-remote/' + (instance === 'default' ? '' : instance + '/') + 'plugin-gateway.log'
+    return lang === 'en' ? [
+      '3. Check only loopback /health on port ' + port + ' for instance `' + instance + '`. Verify the response instance before using it. If unavailable, absent or different, report it and never switch to another gateway.',
+      '4. Inspect only recent relevant entries in `' + log + '` or the host log identified by the user. Never read credential files.',
+    ] : [
+      '3. 只探测实例 `' + instance + '` 的回环端口 ' + port + '，核对 /health 返回的 instance。不可达、缺失或不匹配时报告该情况，不改查其他网关。',
+      '4. 只查看 `' + log + '` 或用户指定主机日志的最近相关条目，不要查看令牌、凭证或 Cookie 文件。',
+    ]
+  }
+
+  function promptInstructions(lang, gateway) {
     if (lang === 'en') return [
       'Diagnose the DSH Remote problem below. If the `/dsh-remote-doctor` skill is not loaded in this session, follow the boundaries and steps in this message directly.',
       '',
@@ -203,8 +225,7 @@
       '## Collect evidence',
       '1. Identify the client surface, affected component (DSH host, dsh-remote-plugin, gateway, network, or model provider), failure timing, reproducibility, and user impact.',
       '2. Establish versions: DSH, `dsh-remote-plugin`, gateway `/health`, client build, OS/runtime.',
-      '3. Discover the gateway port from `DSH_REMOTE_GATEWAY_PORT`, then `~/.dsh-remote/gateway-port`, then `8787`; inspect the loopback `/health` response.',
-      '4. Inspect only recent relevant entries from `~/.dsh-remote/plugin-gateway.log` or the host log the user points to. Never inspect token or credential files.',
+      ...gatewayInstructions(lang, gateway),
       '5. Use the supplied client diagnostic summary to identify the failing RPC phase, history/cache/render path, WebSocket close code or polling fallback, error category, and location.',
       '6. Choose symptom-specific checks only for the reported problem: auth, WebSocket/polling, history, plugin update transaction, stale client assets, file transfer, notifications, or model/session errors.',
       '7. Prefer non-destructive reproduction. Do not create sessions, prompts, files, or public content without permission.',
@@ -233,8 +254,7 @@
       '## 收集证据',
       '1. 先确认客户端界面、受影响的组件（DSH 主机、dsh-remote-plugin、网关、网络或模型服务）、发生时机、复现概率和影响。',
       '2. 核对版本：DSH、`dsh-remote-plugin`、网关 `/health`、客户端 build、操作系统/运行时。',
-      '3. 按 `DSH_REMOTE_GATEWAY_PORT`、`~/.dsh-remote/gateway-port`、默认 `8787` 的顺序确定网关端口，读取回环 `/health`。',
-      '4. 只查看 `~/.dsh-remote/plugin-gateway.log` 或用户指定主机日志的最近相关条目；不要查看 token、凭证或 Cookie 文件。',
+      ...gatewayInstructions(lang, gateway),
       '5. 使用随消息提供的客户端脱敏诊断摘要，定位失败 RPC 阶段、历史/缓存/渲染路径、WebSocket 关闭码或轮询降级、错误类别和位置。',
       '6. 只按现象选择检查分支：认证、WS/轮询、历史记录、插件更新事务、旧前端资源、文件传输、通知或模型/会话错误。',
       '7. 优先采用无副作用复现。未经许可，不新建会话、不发送 prompt、不创建文件或公开内容。',
@@ -259,7 +279,7 @@
     const lines = [
       '/dsh-remote-doctor',
       '',
-      ...promptInstructions(lang),
+      ...promptInstructions(lang, options.target?.gateway),
       '',
       lang === 'en' ? '## User report' : '## 用户现象',
       symptom || (lang === 'en' ? '(No symptom yet. Ask one focused clarification question before acting.)' : '（用户尚未填写现象。请先只问一个最关键的澄清问题。）'),
@@ -416,7 +436,7 @@
       environment: resolve(active.environment),
       diagnostics: active.diagnostics,
       includeDiagnostics: !!(ui && ui.include.checked),
-      target: active.target ? {kind:ui.targetSelect.value==='plugin'?'loaded-plugin':'source-workspace',version:active.target.plugin.version} : null,
+      target: active.target ? {kind:ui.targetSelect.value==='plugin'?'loaded-plugin':'source-workspace',version:active.target.plugin.version,gateway:active.target.gateway} : null,
     })
   }
 

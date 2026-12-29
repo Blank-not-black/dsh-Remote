@@ -117,9 +117,10 @@ function removalFixture({ offline = false, alias = false } = {}) {
   const start = page.indexOf('  private async removeHost(')
   const cleanup = page.indexOf('  private async revokeSavedHostPush(')
   const code = page.slice(cleanup >= 0 ? cleanup : start, page.indexOf('  private receivePairing(', start))
-  const create = Function('Gateway', 'http', 'connectionOrigin',
+  const create = Function('Gateway', 'http', 'connectionOrigin', 'sameGrant',
     'return ' + stripTypeScriptTypes('class RemovalPage { ' + code + ' }'))
-  const Page = create(Gateway, { RequestMethod: { DELETE: 'DELETE' } }, address => new URL(address).origin)
+  const Page = create(Gateway, { RequestMethod: { DELETE: 'DELETE' } }, address => new URL(address).origin,
+    (left, right) => !!left.computerId && left.computerId === right.computerId && left.token === right.token)
   const view = new Page()
   const host = { id: 'saved', addresses: ['http://fixture.test', 'https://fixture.test'], token: 'fixture-credential',
     lastAddress: 'http://fixture.test' }

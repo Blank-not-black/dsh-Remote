@@ -81,11 +81,109 @@ function assertTree(t){
       if(key==='hosts')check((r.autoName===undefined||typeof r.autoName==='boolean')&&
         Array.isArray(r.urls)&&JSON.stringify(normalizedRoutes(r.urls))===JSON.stringify(r.urls)&&
         /^[0-9a-f]{64}$/.test(r.fingerprint))
-      else check(typeof r.pub==='string'&&digest(r.pub).slice(0,32)===r.id&&
-        (r.defaultManager===undefined||typeof r.defaultManager==='boolean')&&
-        (r.role===undefined||roles.includes(r.role))&&(r.role!=='limited'||idOK(r.scope)))
+      else {
+        check(typeof r.pub==='string'&&digest(r.pub).slice(0,32)===r.id&&
+          (r.defaultManager===undefined||typeof r.defaultManager==='boolean')&&
+          (r.role===undefined||roles.includes(r.role))&&(r.role!=='limited'||idOK(r.scope)))
+        if(r.roleHistory&&!r.removed)normalizeRole(r)
+      }
     }
   }
+}
+// One counter per writing computer. Only the current, concurrent choices need
+// to travel with the encrypted snapshot. A write replaces all choices it saw,
+// but keeps their counters so a late packet cannot bring them back.
+const canonical=x=>JSON.stringify(x)
+const stamp=x=>digest(canonical(x)).slice(0,32)
+function choice(by,role,scope,automatic){
+  return {by,role,...(role==='limited'?{scope}:{}),...(automatic?{automatic:true}:{})}
+}
+function firstPhoneFlags(a,b){
+  return {...(a.proposed||b.proposed?{proposed:true}:{}),...(a.dismissed||b.dismissed?{dismissed:true}:{})}
+}
+function historyOf(row){
+  if(row.roleHistory)return row.roleHistory
+  // A v1 row has no author. Distinct restrictions must remain distinguishable
+  // even when disconnected older computers assigned the same sequence.
+  const role=row.role||'legacy'
+  const by=stamp(['v1',role,row.scope,!!row.defaultManager])
+  return {clock:{[by]:row.seq},heads:[choice(by,role,row.scope,row.defaultManager)],
+    ...(row.defaultManager?{proposed:true}:{})}
+}
+function joinHistory(a,b){
+  const writers=[...new Set([...Object.keys(a.clock),...Object.keys(b.clock)])].sort()
+  const clock=Object.fromEntries(writers.map(by=>[by,Math.max(a.clock[by]||0,b.clock[by]||0)]))
+  const live=new Map()
+  for(const [left,right] of [[a,b],[b,a]]){
+    const concurrent=new Set(right.heads.map(h=>h.by))
+    for(const h of left.heads){
+      const seq=left.clock[h.by],seen=right.clock[h.by]||0
+      if(seq>seen||seq===seen&&concurrent.has(h.by))live.set(canonical(h),h)
+    }
+  }
+  check(live.size>0)
+  return {clock,heads:[...live.keys()].sort().map(k=>live.get(k)),...firstPhoneFlags(a,b)}
+}
+function roleChoices(history){
+  const written=history.heads.filter(h=>h.role!=='legacy')
+  const manual=written.filter(h=>!h.automatic)
+  if(!manual.length&&history.dismissed)return [{role:'personal'}]
+  const distinct=new Map()
+  for(const {role,scope} of manual.length?manual:written){
+    const item=role==='limited'?{role,scope}:{role}
+    distinct.set(canonical(item),item)
+  }
+  return [...distinct.keys()].sort().map(k=>distinct.get(k))
+}
+function applyHistory(row,history){
+  const choices=roleChoices(history)
+  check(choices.length>0)
+  const scopes=choices.filter(h=>h.role==='limited').map(h=>h.scope)
+  delete row.defaultManager
+  delete row.scope
+  delete row.roleSuspended
+  // Project the intersection onto fields even old gateways understand.
+  // For disjoint scopes there is no eligible host. Also deny explicitly on
+  // upgraded gateways, regardless of the unavailable scope placeholder.
+  row.role=scopes.length?'limited':choices.some(h=>h.role==='personal')?'personal':'manager'
+  if(scopes.length>1){
+    row.roleSuspended=true
+    row.scope=stamp(['suspended',row.id])
+  }else if(scopes.length)row.scope=scopes[0]
+  if(row.role==='manager'&&!history.heads.some(h=>!h.automatic&&h.role==='manager'))row.defaultManager=true
+  row.roleHistory=history
+  row.seq=Object.values(history.clock).reduce((a,b)=>a+b,history.dismissed?1:0)
+  check(Number.isSafeInteger(row.seq))
+}
+function normalizeRole(row){
+  const {clock,heads}=row.roleHistory
+  check(clock&&typeof clock==='object'&&!Array.isArray(clock)&&Array.isArray(heads)&&heads.length)
+  check(row.roleHistory.proposed===undefined||row.roleHistory.proposed===true)
+  check(row.roleHistory.dismissed===undefined||row.roleHistory.dismissed===true&&row.roleHistory.proposed)
+  for(const [id,n] of Object.entries(clock))check(idOK(id)&&Number.isSafeInteger(n)&&n>0)
+  for(const h of heads)check(idOK(h?.by)&&clock[h.by]&&
+    (roles.includes(h.role)||h.role==='legacy')&&(h.role!=='limited'||idOK(h.scope))&&
+    (h.automatic===undefined||h.automatic===true))
+  const projected={id:row.id}
+  applyHistory(projected,row.roleHistory)
+  // Older gateways keep unknown properties on an edit but change the v1
+  // projection. They cannot attest to having reviewed a concurrent conflict.
+  if(projected.seq!==row.seq||projected.role!==row.role||projected.scope!==row.scope||
+     !!projected.defaultManager!==!!row.defaultManager){
+    applyHistory(row,joinHistory(row.roleHistory,historyOf({...row,roleHistory:undefined})))
+  }else if(projected.roleSuspended)row.roleSuspended=true
+}
+function roleView(row,manage){
+  const history=historyOf(row),choices=roleChoices(history)
+  return {roleVersion:stamp([row.id,history]),roleSeq:row.seq,
+    ...(manage&&choices.length>1?{roleConflict:choices}:{}),
+    ...(row.roleSuspended?{roleSuspended:true}:{})}
+}
+function writeRole(row,by,role,scope,automatic=false){
+  const before=historyOf(row)
+  const clock={...before.clock,[by]:(before.clock[by]||0)+1}
+  applyHistory(row,{clock:Object.fromEntries(Object.keys(clock).sort().map(k=>[k,clock[k]])),
+    heads:[choice(by,role,scope,automatic)],...firstPhoneFlags(before,{proposed:automatic})})
 }
 // A relay enrollment belongs to one host, even after its pairing ID was reset.
 // Leave existing stores readable. Reject a conflicting addition before committing it.
@@ -99,7 +197,8 @@ function newerName(a,b){
   return n>0||(!n&&a.name>b.name)?a:b
 }
 function newerRow(old,row,isDevice){
-  if(row.removed||row.seq!==old.seq)return row.removed||row.seq>old.seq?row:old
+  if(!!row.removed!==!!old.removed)return row.removed?row:old
+  if(row.seq!==old.seq)return row.seq>old.seq?row:old
   // Automatic conflict resolution is not a manual permission edit.
   // An explicit choice at another host always beats the proposal.
   if(isDevice&&!!row.defaultManager!==!!old.defaultManager)return row.defaultManager?old:row
@@ -117,8 +216,15 @@ function mergeTree(before,after){
       const old=rows.get(r.id)
       // Revocations are terminal. Offline copies can never re-add a revoked controller.
       if(!old){rows.set(r.id,r);continue}
-      if(old.removed)continue
-      const winner=newerRow(old,r,name==='devices')
+      let winner=newerRow(old,r,name==='devices')
+      if(name==='devices'&&!winner.removed&&
+          (old.roleHistory||r.roleHistory||old.role!==r.role||old.scope!==r.scope||!!old.defaultManager!==!!r.defaultManager)){
+        const a=historyOf(old),b=historyOf(r)
+        if(canonical(a)!==canonical(b)){
+          winner={...winner}
+          applyHistory(winner,joinHistory(a,b))
+        }
+      }
       const display=newerName(old,r)
       rows.set(r.id,winner.removed||!display.nameSeq||display===winner?winner:{
         ...winner,name:display.name,nameSeq:display.nameSeq,...(name==='hosts'?{autoName:false}:{})})
@@ -130,13 +236,17 @@ function mergeTree(before,after){
     }
   }
   // Two hosts may each have approved their first phone while disconnected.
-  // Converge on one automatic manager without undoing explicit role choices.
+  // Choose from the historical proposals, not today's visible managers.
+  // Otherwise an explicit edit arriving first could let a different default
+  // survive on that replica. Dismissing a proposal never overrides a manual edit.
   let hasDefault=false
   result.devices=result.devices.map(row=>{
-    if(!row.defaultManager||row.removed||row.role!=='manager')return row
+    if(!row.defaultManager&&!row.roleHistory?.proposed)return row
     if(!hasDefault){hasDefault=true;return row}
-    const {defaultManager,...rest}=row
-    return {...rest,role:'personal'}
+    if(row.removed||row.roleHistory?.dismissed)return row
+    const next={...row}
+    applyHistory(next,{...historyOf(row),dismissed:true})
+    return next
   })
   assertTree(result)
   return result
@@ -320,11 +430,11 @@ class AccountTree {
     const [,pub,raw]=text.split('.')
     const value=open(sessionKey(p.pair,pub,p.nonce,'tree-invite-v1'),raw,p.nonce)
     check(value.tree.account===digest(value.seed).slice(0,32)&&value.tree.hosts.some(h=>JSON.stringify(h)===JSON.stringify(p.host)))
+    assertTree(value.tree)
     if(managerId)check(value.tree.devices.some(d=>d.id===managerId&&!d.removed&&d.role==='manager'),'OWNER_REQUIRED')
     if(p.unify)check(value.tree.account===p.unify.account&&
       value.tree.hosts.some(h=>!h.removed&&h.id===p.unify.primary),'ACCOUNT_MISMATCH')
     if(moving){
-      assertTree(value.tree)
       check(this.tree.account!==value.tree.account,'ALREADY_LINKED')
       check(value.tree.hosts.some(h=>!h.removed&&h.id!==this.identity()))
       if(preview){
@@ -409,7 +519,7 @@ class AccountTree {
         const service=billing.services.find(s=>s.id===p.service)
         check(service?.active&&service.seats.some(s=>s.fingerprint===this.describe().fingerprint)&&
           !(billing.manual?.closed&&service.plan==='afdian-31'),'REVIEW_REQUIRED')
-        check(service.seats.length<3,'TREE_HOST_LIMIT')
+        check(service.seats.length<(service.maxHosts??billing.maxHosts),'TREE_HOST_LIMIT')
         check(!billing.services.some(g=>g.seats.some(s=>s.fingerprint===p.host.fingerprint)),'HOST_ALREADY_CONFIGURED')
         await billing.enrollSeat()
         valid()
@@ -452,6 +562,9 @@ class AccountTree {
   merge(raw){
     check(this.data)
     const other=open(mac(this.data.seed,'snapshot'),raw,'tree-v1')
+    // Validation can reconcile an edit made by a v1 writer. Compare the
+    // result with the actual incoming bytes so backup republishes a repair.
+    const incoming=JSON.stringify(other)
     // A pre-reinstall cloud snapshot must not reinstate old credentials.
     const stale=this.data.recovery&&!other.hosts?.some(h=>h.id===this.identity()&&h.recovery===this.data.recovery)
     if(stale){
@@ -465,26 +578,35 @@ class AccountTree {
       this.edit(d=>{d.tree=next})
       this.onRevoke()
     }
-    return !stale&&JSON.stringify(next)===JSON.stringify(other)
+    return !stale&&JSON.stringify(next)===incoming
   }
   token(hostId,deviceId){
     return 'dt1_'+deviceId+'.'+mac(this.data.seed,'access',hostId,deviceId).toString('base64url')
   }
   active(id){
-    return this.tree?.devices.find(d=>!d.removed&&d.id===id&&(d.role!=='limited'||d.scope===this.identity()))
+    return this.tree?.devices.find(d=>!d.removed&&!d.roleSuspended&&d.id===id&&(d.role!=='limited'||d.scope===this.identity()))
   }
   // A legacy grant keeps its original service access. It never becomes a manager.
   manager(id){return this.active(id)?.role==='manager'}
-  changeRole(id,role,automatic=false,upgradeHost){
-    check(roles.includes(role)&&this.tree?.devices.some(d=>!d.removed&&d.id===id),'INVALID_ROLE')
+  changeRole(id,role,automatic=false,upgradeHost,request){
+    const current=this.tree?.devices.find(d=>!d.removed&&d.id===id)
+    check(roles.includes(role)&&current,'INVALID_ROLE')
+    const {roleVersion,roleConflict}=roleView(current,true)
+    if(request){
+      if(request.account!==undefined)check(request.account===this.tree.account,'ACCOUNT_MISMATCH')
+      if(request.host!==undefined)check(request.host===this.identity(),'HOST_CHANGED')
+      if(request.expectedRoleVersion!==undefined)check(request.expectedRoleVersion===roleVersion,'ROLE_CHANGED')
+      if(request.resolveConflict===true)check(roleConflict&&request.expectedRoleVersion===roleVersion,'ROLE_CHANGED')
+      // Keep the first legacy edit and unversioned reductions compatible.
+      // A blind edit must not undo a versioned restriction or change scopes.
+      if((current.roleHistory||current.role==='limited')&&!request.expectedRoleVersion&&!roleConflict)
+        check(current.role==='manager'||current.role==='personal'&&role!=='manager'||
+          current.role==='limited'&&role==='limited'&&current.scope===this.identity(),'ROLE_CHANGED')
+    }
+    if(roleConflict)check(request?.resolveConflict===true&&request.expectedRoleVersion===roleVersion,'ROLE_CONFLICT')
     this.edit(d=>{
       const row=d.tree.devices.find(x=>x.id===id)
-      row.role=role
-      if(automatic&&role==='manager')row.defaultManager=true
-      else delete row.defaultManager
-      if(role==='limited')row.scope=this.identity()
-      else delete row.scope
-      row.seq++
+      writeRole(row,this.identity(),role,this.identity(),automatic&&role==='manager')
       if(upgradeHost)d.upgradeReceipt={device:id,host:upgradeHost.id,fingerprint:upgradeHost.fingerprint}
       else if(d.upgradeReceipt?.device===id)delete d.upgradeReceipt
     })
@@ -554,13 +676,20 @@ class AccountTree {
     p.status='approved'
     return this.pairStatus(id)
   }
-  pairRequest(input){
+  joiningPair(){
+    const p=this.pairing
+    return p?.status==='joining'&&p.until>this.now()?p.id:null
+  }
+  pairRequest(input,large=false){
     const p=this.getPair(input.pairId)
+    if(large&&(p.status!=='joining'||input.action!=='signed'||input.pub!==p.pub))
+      throw fault('PAIR_BODY_TOO_LARGE',413)
     if(input.action==='challenge')return this.challenge(p)
     check(input.action==='signed','OWNER_REQUIRED')
     const proof=this.authenticate(input,p)
     const {id,reply,input:request}=proof
     check(request.action==='pair'&&equal(p.ticket,request.ticket),'OWNER_REQUIRED')
+    if(large&&!request.response)throw fault('PAIR_BODY_TOO_LARGE',413)
     if(p.status==='ready'){
       check(!this.tree?.devices.some(d=>d.id===id&&!this.active(id)),'DEVICE_REVOKED')
       if(request.join&&request.account&&this.data)
@@ -661,8 +790,10 @@ class AccountTree {
       name:limited?undefined:this.tree.name,canRename:!device||this.manager(device),
       ...(!device||this.manager(device)?{roster:this.roster()}:{}),
       canManageServices:!device||!this.active(device).role||this.manager(device),
+      ...(!limited?{retiredHosts:hosts.filter(h=>h.removed).map(h=>h.id)}:{}),
       hosts:hosts.filter(h=>!h.removed&&(!limited||h.id===this.identity())).map(h=>({...h,...(device&&h.id!==this.identity()?{token:this.token(h.id,device)}:{})})),
-      devices:devices.filter(d=>!d.removed&&(!limited||d.id===device)).map(({name,id,role,scope})=>({name,id,role:role||'personal',scope})),
+      devices:devices.filter(d=>!d.removed&&(!limited||d.id===device)).map(d=>({
+        name:d.name,id:d.id,role:d.role||'personal',scope:d.scope,...roleView(d,!device||this.manager(device))})),
       blob:limited?undefined:this.packet(),billing:limited?{hosts:[],orders:[]}:this.billing.summary()}
   }
   async action(input,device){
@@ -699,7 +830,7 @@ class AccountTree {
     }
     if(action==='decidePair')return this.decidePair(input)
     if(action==='revoke')this.revoke(input.id)
-    if(action==='setRole')this.changeRole(input.id,input.role)
+    if(action==='setRole')this.changeRole(input.id,input.role,false,undefined,input)
     if(action==='rename')this.rename(input)
     if(!device){
       if(action==='decideRelayUpgrade')await this.decideUpgrade(input)
@@ -732,8 +863,8 @@ class AccountTree {
       if(action==='cancel')this.billing.cancel()
       if(action==='check')await this.billing.refresh(input.trade)
       if(action==='refresh')await this.billing.refresh()
-      if(action==='cloud'||action==='revoke'||action==='rename')this.billing.next=0
-      if(['sync','claim','create','accept','cloud','revoke','rename'].includes(action))this.billing.schedule()
+      if(['cloud','revoke','rename','setRole'].includes(action))this.billing.next=0
+      if(['sync','claim','create','accept','cloud','revoke','rename','setRole'].includes(action))this.billing.schedule()
     }
     return this.view(device)
   }

@@ -65,6 +65,16 @@ Android 先尝试当前地址，失效时可查找已配对主机，并尝试已
 
 ## 4. 服务器列表与持久化
 
+已配对电脑由核验过的 `hostId` 标识。比较线路还要核对授权，分组名、URL、`clientId` 和 `sessionId` 均不能单独证明同一台电脑。切换连接使旧前台回调失效，后台回执仍归原连接。以下增量协议已在本地实现。升级顺序和兼容边界见[多主机重构记录](../plans/multihost-refactor-2026-12-29.md)。
+
+| 通道 | 字段和约束 |
+| --- | --- |
+| 设备树 | 设备视图增加 `roleVersion`、`roleSeq` 和可选 `roleSuspended`。只有管理者收到 `roleConflict` 详情。变更时传 `account`、`host`、`expectedRoleVersion`，解决冲突须另传 `resolveConflict` 为真。签名视图的 `retiredHosts` 表示明确退役，主机缺席不能代替退役。 |
+| 操作回执 | 能力 `receiptScope` 为 1 时，鉴权读取 `GET /api/operations?scope=1` 返回 `receiptScope`、`instanceRef`、`grantRef`、`epoch`、`access`。写入体增加 `expectedEpoch`、`expectedReceiptScope`。查询同一 ID 时可带 `expectedReceiptScope` 参数。目标不符返回 409。证明只用于匹配，不能取代凭据。 |
+| 实时事件 | WebSocket 客户端可请求 `streamEpoch=1`。网关在重放前下发一帧 `remote/events-epoch`，携带 `kind` 和 `epoch`。长轮询沿用原来的 `epoch`。应答可带 `/api/respond?expectedEpoch=…`，旧代次被拒绝。老客户端不请求新帧，仍遵循原下行协议。 |
+| 扩展与推送 | 树控制端缺少独立设备授权时，扩展请求返回 403 和 `independent-device-grant-required`，鸿蒙推送状态与回执能力提供 `unavailableReason`。鉴权失败仍按原错误处理。 |
+| 席位 | 视图的 `maxHosts`、`currency`、`priceCents`、`maxInitialPeriods` 组成下单 `quote`，本次选择的服务和月数单独传。报价变化须重新确认。 |
+
 ### Android 通知投递身份（0.8.2-rc.2）
 
 网关收集 `host/session-status`、`host/agent-error` 时，为帧顶层覆盖生成 `remoteEventId: <EVENT_STREAM_EPOCH>:host:<collector seq>`，同一帧在 WS 和 `/api/events.poll` 的 `event` 内保持一致；不使用上游 rpcId 推断投递身份。字段只作有界客户端去重，不参与鉴权；网关重启 epoch 更换。旧客户端忽略额外字段，新 Android 遇到旧网关无此字段时仅用 host 周期状态判定。只有 host 状态可建立运行周期，mux 会话日志的开始/结束不能再建立第二个周期。通知被系统拒绝时不记录已成功处理回执。
@@ -199,6 +209,8 @@ DSH RPC 通用请求形态：
 `session.prompt` 必须使用 `{ sessionId, mode: "queue", content: [{ type: "text", text }] }`；带图片时在 `content` 中加入 `{ type: "image", mediaType, data, name }`，其中 `data` 是原始图片字节的 Base64。只发送图片时可省略文字块。历史图片既可内联，也可由 `attachment` 引用；`session.attachment` 按会话和引用读取。
 
 `session.search` 接收 `{query}`，返回 `{items: [{sessionId, snippet}], hasMore}`。正文由主机搜索，客户端根据当前目录的工作区和归档状态筛选结果。搜索条目没有历史序号，鸿蒙端只在会话历史中找到了相同片段时标记命中。查询最多 500 个字符，正文搜索不可用时可单独展示本地标题或会话 ID 匹配。
+
+网关先查 `session/search`。仅当宿主未挂载该方法时，才用独立的 `/api/remote.mux` 订阅 `session/searchStream`。DSH 0.4.0-rc.1 实测使用此路径。按序合并 `matches`，收到 `done` 后才返回结果，保留 `hasMore` 和索引覆盖标志 `complete`。`available` 为假返回 `session/search-disabled`。切机、客户端离开、超时、断流或累计帧超过 4 MiB 均停止读取。拒权和业务错误不会触发跨接口重试。
 
 `session.fork` 接收 `{sessionId, atSeq}` 并返回新会话的 `sessionId`。鸿蒙端使用已加载历史中的 `turn/end` 序号作为包含该事件的边界，经 `/api/operations` 提交后只以同一 ID 和方法的回执核对结果。分支操作无需发送消息。
 

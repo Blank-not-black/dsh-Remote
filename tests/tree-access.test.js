@@ -45,6 +45,11 @@ test('tree entitlement binds once, three independent identities share one slot a
   assert.equal(occupiedSlots(registry.read(),tick(0)),1)
   const list=()=>call('list').services[0].seats
   assert.equal(list().length,3)
+  const terms=treeAccess(registry,{proof,action:'list'},()=>{},false,{serviceOrders:true})
+  assert.equal(terms.maxHosts,3)
+  assert.equal(terms.services[0].maxHosts,terms.maxHosts)
+  assert.equal(terms.currency,'CNY')
+  assert.equal(terms.maxInitialPeriods,require('../relay/sponsor-orders.cjs').MAX_PERIODS)
   assert.throws(()=>call('add',id,{target:d.fp}),/TREE_HOST_LIMIT/)
   const keyB=call('key',id,{target:b.fp}).key
   assert.throws(()=>registry.enroll(keyB,d.pem),/HOST_ALREADY_BOUND/)
@@ -183,4 +188,45 @@ test('a manager demoted during a quote cannot charge, and an unrelated wallet ca
   billing.state=async()=>({treeServices:1,available:0,slots:5,hosts:[{id:'old',shared:true}]})
   billing.list=async()=>{billing.services=[]}
   await assert.rejects(buy(),/TREE_MISMATCH/)
+})
+
+test('tree billing keeps prices, terms and host limits independent and rejects a changed quote before checkout',async()=>{
+  const {TreeBilling}=require('../relay/tree-billing.cjs')
+  const fp='7'.repeat(64)
+  const owner={data:{},identity:()=> 'a',now:Date.now,tree:{hosts:[{id:'a',fingerprint:fp}]}}
+  const billing=new TreeBilling(owner),orders=[]
+  let offer={currency:'CNY',priceCents:650,maxHosts:4,maxInitialPeriods:2}
+  const service={id:'service',active:true,renewable:2,maxHosts:2,expiresAt:1234,
+    seats:[{id:'one',fingerprint:fp},{id:'two',fingerprint:'8'.repeat(64)}]}
+  billing.access=async(action,request)=>{
+    if(action==='list')return {manual:true,...offer,services:[service]}
+    assert.equal(action,'checkout')
+    orders.push(request)
+    return {id:'R'+'B'.repeat(16),ticket:'a'.repeat(43)}
+  }
+  await billing.list()
+  const view=billing.summary()
+  assert.equal(view.services.length,1)
+  assert.equal(view.services[0].maxHosts,2)
+  assert.equal(view.services[0].expiresAt,1234)
+  assert.equal(view.services[0].seats.length,2)
+  for(const [key,value] of Object.entries(offer))assert.equal(view[key],value)
+  const renewal={id:'',service:'service',months:2},quote={...offer,maxHosts:2}
+  await assert.rejects(billing.checkout(renewal),/QUOTE_CHANGED/)
+  await assert.rejects(billing.checkout({...renewal,quote:offer}),/QUOTE_CHANGED/)
+  await assert.rejects(billing.checkout({...renewal,quote,months:3}),/INVALID_TARGET/)
+  assert.equal(orders.length,0)
+  await billing.checkout({...renewal,quote})
+  assert.equal(orders.length,1)
+  assert.equal(orders[0].months,2)
+  offer={...offer,priceCents:670}
+  await assert.rejects(billing.checkout({...renewal,quote}),/QUOTE_CHANGED/)
+  offer={...offer,currency:'USD'}
+  await assert.rejects(billing.checkout({...renewal,quote}),/SERVER_UPDATE_REQUIRED/)
+  offer={priceCents:500,maxHosts:3}
+  delete service.maxHosts
+  await billing.checkout(renewal)
+  assert.equal(orders.length,2)
+  service.maxHosts=1
+  await assert.rejects(billing.list(),/SERVER_UPDATE_REQUIRED/)
 })

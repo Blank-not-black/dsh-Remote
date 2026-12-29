@@ -9,9 +9,10 @@ const $ = (id) => document.getElementById(id)
 const LS = {
   // Browser sessions must never inherit another user's saved hosts or keys.
   transient(k) { return globalThis.DshWebSession && ['token','server','servers','servers-v2','activeServer'].includes(k) },
-  get(k, d) { if (this.transient(k)) return d; try { return localStorage.getItem(k) ?? d } catch { return d } },
-  set(k, v) { if (this.transient(k)) return true; if (globalThis.DshWebSession && String(v).includes(globalThis.DshWebSession.handle)) return false; try { localStorage.setItem(k, v); return true } catch(error) { try { globalThis.DshDiagnostics?.storageFailure(k,error) } catch {} return false } },
-  del(k) { if (this.transient(k)) return; try { localStorage.removeItem(k) } catch {} }
+  key(k) { return globalThis.DshSessionCache?.preferenceKey?.(k,historyCacheScope) || k },
+  get(k, d) { if (this.transient(k)) return d; try { return localStorage.getItem(this.key(k)) ?? d } catch { return d } },
+  set(k, v) { if (this.transient(k)) return true; if (globalThis.DshWebSession && String(v).includes(globalThis.DshWebSession.handle)) return false; try { localStorage.setItem(this.key(k), v); return true } catch(error) { try { globalThis.DshDiagnostics?.storageFailure(k,error) } catch {} return false } },
+  del(k) { if (this.transient(k)) return; try { localStorage.removeItem(this.key(k)) } catch {} }
 }
 const CLIENT_ID = (() => {
   try {
@@ -88,7 +89,7 @@ const state = {
   history: emptyDesktopHistory(),
   approvals: [],
   approvalRecords: new Map(),
-  approvalRecordsServer: null,
+  approvalStore: null,
   questions: [],
   queues: {},
   sessionActivity: new Set(),
@@ -123,6 +124,8 @@ for (const key of ['server', 'token']) {
       if (next === value) return
       cancelHistoryLoad()
       value = next; connectionGeneration++
+      state.approvalStore?.leave()
+      if (typeof sessionManager !== 'undefined') sessionManager?.reset()
       window.DshSlashSuggestions?.close()
       window.DshImagePreview?.reset?.()
       clearTimeout(state.refreshTimer); state.refreshTimer = null
@@ -158,7 +161,7 @@ for (const key of ['server', 'token']) {
         queueMicrotask(()=>{if(generation!==connectionGeneration)return;if(typeof conversationView!=='undefined')conversationView?.reset();if(!state.current&&state.view==='view-chat')showView('view-sessions');restoreCachedSessionList()})
       }
       if (typeof document !== 'undefined') {
-        for (const id of ['modal-workspace', 'modal-workbench', 'modal-question', 'modal-new-session', 'modal-rename']) document.getElementById(id)?.classList.add('hidden')
+        for (const id of ['modal-workspace', 'modal-workspace-admin', 'modal-workbench', 'modal-question', 'modal-new-session', 'modal-rename']) document.getElementById(id)?.classList.add('hidden')
         if (typeof renderNotifStack === 'function') renderNotifStack()
       }
     },
@@ -764,7 +767,8 @@ async function rpc(method, payload = {}, timeoutMs = 45000, cancellation = null)
   }
   const operation = window.DshOperations?.supports(method) && (window.DshOperations.requiresReceipt?.(method) || activeGatewayCapability('operations') === true)
   const connection = operation ? captureConnection() : null
-  const receipt = operation ? await window.DshOperations.execute({ method, payload, url: apiUrl, headers: opts.headers, valid: () => connection.valid() }) : null
+  const receipt = operation ? await window.DshOperations.execute({ method, payload, url: apiUrl, headers: opts.headers,
+    scopeEnabled: activeGatewayCapability('receiptScope') === true, valid: () => connection.valid() }) : null
   const res = receipt ? { status: 200, ok: true, json: async () => receipt } : await fetch(apiUrl('/api/' + method), opts)
   diagnostic?.end({phase:'response',httpStatus:res.status})
   if (res.status === 401) throw new Error('AUTH')
@@ -791,9 +795,13 @@ async function respond(rpcId, value) {
   if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
     opts.signal = AbortSignal.timeout(15000)
   }
-  const res = await fetch(apiUrl('/api/respond'), opts)
+  const cursors = state.pollSeq
+  const epoch = cursors?.muxEpoch
+  const res = await fetch(apiUrl('/api/respond' + (epoch ? '?expectedEpoch=' + encodeURIComponent(epoch) : '')), opts)
   if (res.status === 401) throw new Error('AUTH')
   const receipt = await res.json()
+  if (cursors?.muxEpoch !== epoch) throw new Error('upstream-changed')
+  if (!res.ok || typeof receipt?.accepted !== 'boolean') throw new Error(t('ds.feedbackNetworkError'))
   return receipt?.accepted === true
 }
 function operationPendingHost(connection) {
@@ -883,37 +891,17 @@ function serverIdentity(url, token) {
 }
 function serverKey(server) { return serverIdentity(server?.url ?? server, server?.token) }
 function serverToken(server) { return normalizedServerToken(server?.token) }
-function groupToken(group = state.activeGroup) {
-  const tokens = [...new Set(groupServers(group).map(serverToken).filter(Boolean))]
-  return tokens.length === 1 ? tokens[0] : ''
+function desktopRouteHost(s) {
+  return s?.pairing?.id || s?.treeHost || s?.connectedTreeHost || ''
 }
-function syncGroupToken(group, token) {
-  const value = normalizedServerToken(token)
-  if (!group || !value) return 0
-  let changed = 0
-  for (const server of groupServers(group)) {
-    if (serverToken(server) === value) continue
-    server.token = value
-    delete server.cacheRelayPin
-    delete server.cacheRelayOrigin
-    changed++
-  }
-  return changed
+function canSyncLegacyGroup(group) {
+  return currentServerEntry()?.group === group && !groupServers(group).some(desktopRouteHost)
+    && state.token && state.token !== globalThis.DshWebSession?.handle
 }
 function currentServerEntry() {
-  return state.servers.find(s => s.url === state.server && serverToken(s) === state.token)
-    || state.servers.find(s => s.url === state.server)
+  return state.servers.find(s => s.group === state.activeGroup && s.url === state.server && serverToken(s) === state.token)
+    || state.servers.find(s => s.url === state.server && serverToken(s) === state.token)
     || null
-}
-function setCurrentAccessToken(value) {
-  const token = normalizedServerToken(value)
-  if (!token) return false
-  const current = currentServerEntry()
-  syncGroupToken(current?.group || state.activeGroup, token)
-  state.token = token
-  LS.set('token', token)
-  saveServers()
-  return true
 }
 
 function migrateServersV1() {
@@ -939,10 +927,18 @@ function migrateServersV1() {
 }
 function loadServers() {
   let data = null
-  try { data = JSON.parse(LS.get('servers-v2', '')) } catch {}
+  try { data = JSON.parse(globalThis.DshSessionCache?.loadBook ? globalThis.DshSessionCache.loadBook(LS) : LS.get('servers-v2', '')) } catch {}
   if (!data || !Array.isArray(data.servers)) { migrateServersV1(); return }
   const legacyToken = normalizedServerToken(state.token || LS.get('token', ''))
-  state.servers = data.servers.filter(s => s && typeof s.url === 'string').map(s => ({ id: s.id || newServerId(), url: s.url.replace(/\/+$/, ''), note: s.note || '', group: s.group || '默认', token: s.token == null ? legacyToken : normalizedServerToken(s.token),...(typeof s.treeOwner==='string'&&typeof s.treeHost==='string'?{treeOwner:s.treeOwner,treeHost:s.treeHost}:{}) }))
+  // The mobile layout also writes this address book. Preserve its route
+  // metadata, but do not restore a claim observed only in a previous session.
+  state.hostNumbers = data.hostNumbers
+  state.excludedTreeRoutes = data.excludedTreeRoutes
+  state.treeRouteState = data.treeRouteState
+  state.servers = data.servers.filter(s => s && typeof s.url === 'string').map(({connectedTreeHost, ...s}) => ({
+    ...s, id: s.id || newServerId(), url: s.url.replace(/\/+$/, ''), note: s.note || '', group: s.group || '默认',
+    token: s.token == null ? legacyToken : normalizedServerToken(s.token),
+  }))
   state.groups = Array.isArray(data.groups) && data.groups.length ? data.groups : ['默认']
   state.activeGroup = state.groups.includes(data.activeGroup) ? data.activeGroup : '默认'
   state.autoSelect = data.autoSelect || {}
@@ -950,28 +946,41 @@ function loadServers() {
   ensureGroup('默认')
   for (const s of state.servers) ensureGroup(s.group)
   const manual = state.groupActive[state.activeGroup]
-  const manualSrv = manual ? state.servers.find(s => s.id === manual) : null
-  const selected = manualSrv || activeServers()[0]
+  const addresses = activeServers()
+  const selected = addresses.find(s => s.id === manual) || addresses[0]
   state.server = selected?.url || ''
   if (selected) {
     state.token = serverToken(selected)
     LS.set('token', state.token)
+  } else if (state.servers.length || state.activeGroup !== '默认') {
+    state.token = ''
   }
 }
 function saveServers() {
-  LS.set('servers-v2', JSON.stringify({
-    servers: state.servers, groups: state.groups, activeGroup: state.activeGroup,
+  const raw = JSON.stringify({
+    servers: state.servers, hostNumbers: state.hostNumbers, groups: state.groups, activeGroup: state.activeGroup,
+    excludedTreeRoutes: state.excludedTreeRoutes, treeRouteState: state.treeRouteState,
     autoSelect: state.autoSelect, groupActive: state.groupActive,
-  }))
+  })
+  if (globalThis.DshSessionCache?.saveBook)
+    return globalThis.DshSessionCache.saveBook(LS,raw,()=>toast(I18N.lang==='en'?'Address book changed in another window. Reload before editing.':'其他窗口已更新地址簿，本次未保存。请刷新后再编辑。','err'))
+  return LS.set('servers-v2',raw)
 }
-function serverCandidates() {
-  const list = activeServers().map(s => ({ ...s, token: serverToken(s) }))
-  if (location.origin && !list.some(s => s.url === location.origin)) list.push({ id: 'origin', url: location.origin, token: state.token, origin: true })
-  return list
+function serverCandidates(targetHost, group = state.activeGroup, targetId) {
+  const list = state.servers.filter(s => s.group === group &&
+    (!targetHost || desktopRouteHost(s) === targetHost) && (!targetId || s.id === targetId))
+  if (!list.length && !targetHost && !targetId && !state.servers.length && !state.server && group === '默认' && location.origin)
+    return [{ id: 'origin', url: location.origin, token: state.token, origin: true }]
+  const current = list.find(s => s.url === state.server && serverToken(s) === state.token)
+  const anchor = current || list.find(s => s.id === state.groupActive[group]) || list[0]
+  // An address group is a UI preference. Its members can belong to different
+  // computers or to different controllers on the same computer.
+  return list.filter(s => desktopRouteHost(s) === desktopRouteHost(anchor) && serverToken(s) === serverToken(anchor))
 }
-function pingServer(base, token, verifyHost = false) {
-  const treeHost=state.servers.find(s=>s.treeHost&&s.url===base&&s.token===token)?.treeHost
-  if(treeHost) return DshNetwork.pairingAddresses(base,token,treeHost).then(ok=>ok?pingVerifiedServer(base,token,verifyHost):Infinity,()=>Infinity)
+function pingServer(base, token, verifyHost = false, entry) {
+  const host = desktopRouteHost(entry)
+  if (host) return DshNetwork.pairingAddresses(base, token, host)
+    .then(book => book?.id === host ? pingVerifiedServer(base,token,verifyHost) : Infinity, () => Infinity)
   return pingVerifiedServer(base,token,verifyHost)
 }
 function pingVerifiedServer(base, token, verifyHost) {
@@ -1000,7 +1009,7 @@ function dshReachable() {
   return connectionSnapshot().links.dsh.state === 'ok'
 }
 
-async function selectFastestServer({ silent = false, reconnect = true, targetGroup, targetHost } = {}) {
+async function selectFastestServer({ silent = false, reconnect = true, targetGroup, targetHost, targetId } = {}) {
   if (silent && globalThis.DshWebSession?.handle === state.token && state.token) return
   const request = selectFastestServer.request = (selectFastestServer.request || 0) + 1
   const connection = captureConnection(), previousGroup = state.activeGroup, group = targetGroup ?? previousGroup
@@ -1009,39 +1018,36 @@ async function selectFastestServer({ silent = false, reconnect = true, targetGro
   state.selectingServer = true
   try {
     if (!silent) toast(t('ds.speedTesting'))
-    // The current browser origin is not a fallback for a different computer.
-    const candidates = targetGroup ? state.servers.filter(s=>s.group===group &&
-      (!targetHost || (s.treeHost||s.connectedTreeHost||s.pairing?.id)===targetHost))
-      .map(s=>({...s,token:serverToken(s)})) : serverCandidates()
+    const candidates = serverCandidates(targetHost, group, targetId)
     let chosen = ''
     let chosenToken = state.token
     let best = null
     let ms = Infinity
-    if (state.autoSelect[group] !== false) {
-      const measured = await Promise.all(candidates.map(async server => [server, await pingServer(server.url, server.token, !!targetGroup)]))
+    if (!targetId && state.autoSelect[group] !== false) {
+      const measured = await Promise.all(candidates.map(async server => [server, await pingServer(server.url, server.token, !!targetGroup, server)]))
       if (!valid()) return null
       for (const [server, latency] of measured) state.serverLatency[serverKey(server)] = latency
-      best = candidates.filter(server => Number.isFinite(state.serverLatency[serverKey(server)])).sort((a, b) => state.serverLatency[serverKey(a)] - state.serverLatency[serverKey(b)])[0] || null
+      best = measured.filter(([, latency]) => Number.isFinite(latency)).sort((a,b) => a[1]-b[1])[0]?.[0] || null
       const sameOrigin = best?.url === location.origin && best.origin
       chosen = best ? (sameOrigin ? '' : best.url) : (state.server || '')
       chosenToken = best ? serverToken(best) : state.token
       ms = best ? state.serverLatency[serverKey(best)] : Infinity
     } else {
       const manual = state.groupActive[group]
-      const manualSrv = targetGroup ? candidates.find(s=>s.id===manual)||candidates[0] : manual ? state.servers.find(s => s.id === manual) : null
-      chosen = manualSrv ? manualSrv.url : targetGroup ? '' : (activeServers()[0]?.url || '')
-      chosenToken = manualSrv ? serverToken(manualSrv) : state.token
-      if (chosen) {
-        const key = serverKey(manualSrv || { url: chosen, token: state.token })
-        state.serverLatency[key] = targetGroup || manualSrv?.treeHost ? await pingServer(chosen,chosenToken,!!targetGroup) : await pingServer(chosen)
-        if(!targetGroup&&manualSrv?.treeHost&&!Number.isFinite(state.serverLatency[key]))return null
-        ms = state.serverLatency[key]
-      }
+      best = candidates.find(s => s.id === manual) || candidates[0]
+      if (!best) return null
+      chosen = best.origin ? '' : best.url
+      chosenToken = serverToken(best)
+      ms = await pingServer(best.url, chosenToken, !!targetGroup, best)
+      if (!valid()) return null
+      state.serverLatency[serverKey(best)] = ms
+      if (!targetGroup && !Number.isFinite(ms)) return null
     }
     if (!valid()) return null
     if (targetGroup) {
       if (!Number.isFinite(ms)) { toast(t('ds.speedAllDown'),'err'); return null }
       state.activeGroup=group
+      if (best && !best.origin) state.groupActive[group] = best.id
       if (chosen===state.server && chosenToken===state.token) saveServers()
     }
     renderServers()
@@ -1062,7 +1068,7 @@ async function selectFastestServer({ silent = false, reconnect = true, targetGro
       }
       if (reconnect && state.token) { openStreams(); refreshSessions() }
     } else if (!silent) {
-      if (best) toast(t('ds.speedAlreadyBest', { url: chosen, ms: state.serverLatency[serverKey(best)] }), 'ok')
+      if (best && state.autoSelect[group] !== false) toast(t('ds.speedAlreadyBest', { url: chosen, ms: state.serverLatency[serverKey(best)] }), 'ok')
       else if (chosen) toast(t('ds.speedManualUsing', { url: chosen, ms: Number.isFinite(ms) ? ms : '—' }), 'ok')
       else toast(t('ds.speedAllDown'), 'err')
     }
@@ -1164,7 +1170,7 @@ function renderServers() {
     const auto = state.autoSelect[g] !== false
     const activeManual = state.groupActive[g] || ''
     const tokens = new Set(list.map(serverToken).filter(Boolean))
-    const mixedToken = tokens.size > 1
+    const mixedToken = tokens.size > 1 && canSyncLegacyGroup(g)
     return `<div class="ds-srv-group" data-group="${esc(g)}">
       <div class="ds-srv-head">
         <button class="ds-srv-name" data-group-name="${esc(g)}" title="${t('ds.groupsSwitchHint')}"><span class="ds-srv-label">${g === state.activeGroup ? '▾' : '▸'} ${esc(g)}</span><span class="ds-srv-count">${list.length}</span></button>
@@ -1200,6 +1206,7 @@ function renderServers() {
   box.querySelectorAll('[data-speed-group]').forEach(b => b.addEventListener('click', () => selectFastestServer({targetGroup:b.dataset.speedGroup})))
   box.querySelectorAll('[data-sync-group]').forEach(b => b.addEventListener('click', () => {
     const group = b.dataset.syncGroup
+    if (!canSyncLegacyGroup(group)) return
     const token = normalizedServerToken(state.token)
     if (!token) return toast(I18N.lang === 'en' ? 'No current token to sync.' : '当前没有可用的令牌。', 'err')
     const count = groupServers(group).length
@@ -1207,7 +1214,9 @@ function renderServers() {
       ? `Use the current connection token for all ${count} addresses in group "${group}"?`
       : `用当前连接令牌统一组「${group}」的 ${count} 个地址？`
     if (!window.confirm(message)) return
-    const changed = syncGroupToken(group, token)
+    const targets = groupServers(group).filter(s => serverToken(s) !== token)
+    for (const s of targets) s.token = token
+    const changed = targets.length
     saveServers(); renderServers()
     toast(I18N.lang === 'en' ? `Token synced for ${changed} address(es).` : `已同步 ${changed} 个地址的令牌。`, 'ok')
     if (state.token) selectFastestServer({ silent: true })
@@ -1227,17 +1236,7 @@ function renderServers() {
     const id = row.dataset.useServer
     const s = state.servers.find(x => x.id === id)
     if (!s) return
-    if (state.autoSelect[s.group] !== false) { editServer(id); return }
-    state.groupActive[s.group] = id
-    state.activeGroup = s.group
-    if (state.server !== s.url) resetFsForServerDesktop()
-    state.server = s.url
-    state.token = serverToken(s)
-    LS.set('token', state.token)
-    saveServers()
-    renderServers()
-    toast(t('ds.serversManualSelected', { url: serverTitle(s) }), 'ok')
-    if (state.token) { openStreams(); refreshSessions() }
+    void selectFastestServer({ targetGroup: s.group, targetId: id })
   }))
   const cur = currentServerEntry()
   const curGroup = cur ? cur.group : state.activeGroup
@@ -1254,23 +1253,21 @@ async function addServer() {
   try { const u = new URL(raw); if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('bad') }
   catch { return toast(t('ds.serversBadProtocol'), 'err') }
   const group = state.activeGroup
-  const tokens = new Set(groupServers(group).map(serverToken).filter(Boolean))
-  if (tokens.size > 1) {
-    return toast(I18N.lang === 'en'
-      ? 'This group has mixed tokens. Unify them before adding another address.'
-      : '本组地址令牌不一致，请先点击「统一令牌」再添加地址。', 'err')
-  }
-  const token = tokens.size === 1 ? [...tokens][0] : normalizedServerToken(state.token)
+  const credential = $('server-token-input')
+  const token = normalizedServerToken(credential.value)
+  if (!token) { credential.focus(); return toast(t('ds.serversTokenMissing'), 'err') }
   if (state.servers.some(s => serverIdentity(s.url, serverToken(s)) === serverIdentity(raw, token))) return toast(t('ds.serversDuplicate'), 'err')
   const note = (prompt(t('ds.serversPromptNote')) || '').trim()
-  state.servers.push({ id: newServerId(), url: raw, note, group, token })
+  const id = newServerId()
+  state.servers.push({ id, url: raw, note, group, token })
+  credential.value = ''
   saveServers()
   if (input) input.value = ''
   renderServers()
   toast(t('ds.serversAdded'), 'ok')
-  if (state.token) selectFastestServer({ silent: false })
+  return selectFastestServer({ targetGroup:group, targetId:id })
 }
-function editServer(id) {
+async function editServer(id) {
   const s = state.servers.find(x => x.id === id)
   if (!s) return
   const raw = (prompt(t('ds.serversPromptEditUrl'), s.url) || '').trim().replace(/\/+$/, '')
@@ -1286,18 +1283,24 @@ function editServer(id) {
   const group = prompt(t('ds.serversPromptEditGroup'), s.group || '默认')
   if (group === null) return
   const wasActive = state.server === s.url && state.token === serverToken(s)
-  const changedActiveUrl = wasActive && state.server !== raw
-  const previousToken = serverToken(s)
+  const changed = raw !== s.url || token !== serverToken(s)
+  if (changed && (wasActive || desktopRouteHost(s))) {
+    const connection = captureConnection(), before = JSON.stringify(state.servers)
+    const ms = await pingServer(raw,token,true,s)
+    if (!connection.valid() || before !== JSON.stringify(state.servers) || !state.servers.includes(s)) return
+    if (!Number.isFinite(ms)) return toast(t('ds.speedAllDown'),'err')
+  }
+  if (state.groupActive[s.group] === id && group.trim() !== s.group) state.groupActive[s.group] = ''
   s.url = raw; s.note = note.trim(); s.group = ensureGroup(group.trim() || '默认'); s.token = token
-  if (previousToken !== token) syncGroupToken(s.group, token)
   if (wasActive) {
-    if (changedActiveUrl) resetFsForServerDesktop()
+    state.activeGroup = s.group
+    state.groupActive[s.group] = id
     state.server = raw
     state.token = token
     LS.set('token', token)
   }
   saveServers(); renderServers(); toast(t('ds.serversEdited'), 'ok')
-  if (wasActive && state.token) selectFastestServer({ silent: true })
+  if (wasActive && changed && state.token) { openStreams(); refreshSessions() }
 }
 function removeServer(id) {
   const s = state.servers.find(x => x.id === id)
@@ -1305,11 +1308,20 @@ function removeServer(id) {
   void window.DshImageCache?.clear(historyCacheScope(s.url,serverToken(s)))
   void window.DshHistory.cacheClear(historyCacheScope(s.url,serverToken(s)))
   clearSessionCache(historyCacheScope(s.url,serverToken(s)))
+  state.approvalStore?.remove(historyCacheScope(s.url,serverToken(s)))
   state.servers = state.servers.filter(x => x.id !== id)
   const wasActive = state.server === s.url && state.token === serverToken(s)
   for (const g of state.groups) if (state.groupActive[g] === id) state.groupActive[g] = ''
+  if (wasActive) {
+    state.token = ''; state.server = ''; LS.del('token')
+    toast(t('ds.serversRemovedActive'))
+  }
   saveServers(); renderServers()
-  if (wasActive) { toast(t('ds.serversRemovedActive')); selectFastestServer({ silent: true }) }
+  if (wasActive && state.autoSelect[s.group] !== false) {
+    const next = groupServers(s.group).find(other => serverToken(other) === serverToken(s) &&
+      desktopRouteHost(other) === desktopRouteHost(s))
+    if (next) void selectFastestServer({targetGroup:s.group,targetId:next.id})
+  }
 }
 function switchGroup(name,targetHost) {
   if (!state.groups.includes(name)) return
@@ -1415,6 +1427,29 @@ function authFailure(status = 401) {
   if (!previous) toast(t('ds.toastAuth'), 'err')
 }
 
+function adoptStreamEpoch(cursors,kind,epoch) {
+  const previous = cursors[kind+'Epoch']
+  cursors[kind+'Epoch'] = epoch
+  if (!previous || previous === epoch) return
+  cursors[kind] = 0
+  if (kind === 'mux') resetMuxBaseline()
+}
+function resetMuxBaseline() {
+  state.queues = Object.create(null)
+  if (typeof hostQueue !== 'undefined') {
+    hostQueue?.invalidate()
+    if (state.current) hostQueue?.reconnect()
+  }
+  state.approvals = []
+  state.questions = []
+  approveApproval.inFlight = new Set()
+  if (state.questionModal) {
+    state.questionModal = null
+    $('modal-question')?.classList.add('hidden')
+  }
+  renderNotifStack()
+}
+
 function getRealtimeStreams() {
   return realtimeStreams ??= new window.DshNetwork.RealtimeStreams({
     capture: captureConnection,
@@ -1433,10 +1468,10 @@ function getRealtimeStreams() {
       else getConnectionMonitor().observeAuth(connection)
     },
     poll: pollKind,
+    streamEpoch: (kind,epoch) => adoptStreamEpoch(state.pollSeq,kind,epoch),
     pollStarted: kind => {
       state.pollSeq[kind] = 0
-      delete state.pollSeq[kind + 'Epoch']
-      if (kind === 'mux') refreshSessions()
+      if (kind === 'mux') { resetMuxBaseline(); refreshSessions() }
     },
     changed: () => {
       for (const kind of ['mux', 'host']) state.streamsOk[kind] = realtimeStreams.channels[kind].link.state === 'ws'
@@ -1555,11 +1590,7 @@ async function pollKind(kind, cancellation) {
   getConnectionMonitor().observeAuth(connection)
   window.DshNetwork.replayPollPage(cursors, kind, data, {
     onReset() {
-      if (kind === 'mux') {
-        state.approvals = []
-        state.questions = []
-        renderNotifStack()
-      }
+      if (kind === 'mux') resetMuxBaseline()
       refreshSessions()
       if (state.current) void resyncCurrentSession()
     },
@@ -2233,6 +2264,7 @@ function writeSessionCache(list) {
   } catch { return false }
 }
 function clearSessionCache(scope = historyCacheScope()) {
+  globalThis.DshSessionCache?.clearPreferences?.(scope)
   if (globalThis.DshSessionCache?.clear) return globalThis.DshSessionCache.clear(scope)
   try { LS.del(scope.replace(/^historyCacheV2:/, 'sessionsCacheV2:')) } catch {}
   try { LS.del(scope + ':sessions') } catch {}
@@ -2262,7 +2294,14 @@ function restoreCachedSessionList() {
 }
 
 let conversationView = null
-function historyCacheScope(server=state.server,token=state.token) { const hash=new SHA256();hash.update(new TextEncoder().encode(JSON.stringify([server||location.origin,token])));return 'historyCacheV2:'+hash.hex() }
+function historyCacheScope(server=state.server,token=state.token) {
+  const host = globalThis.DshSessionCache?.boundHost?.(state,server,token)
+  const identity = [server || location.origin, token]
+  if (host) identity.push(host)
+  const hash = new SHA256()
+  hash.update(new TextEncoder().encode(JSON.stringify(identity)))
+  return 'historyCacheV2:' + hash.hex()
+}
 function captureChatImage() {
   const connection=captureConnection(),sessionId=state.current
   return {scope:historyCacheScope(),valid:()=>connection.valid()&&state.current===sessionId}
@@ -3088,31 +3127,10 @@ function renderSessionPendingDesktop() {
   box.querySelectorAll('[data-session-question]').forEach(button => button.addEventListener('click', () => openQuestionModal(state.questions.find(q => q.rpcId === button.dataset.sessionQuestion))))
 }
 /* ---------------- 审批记录 ---------------- */
-const APPROVAL_RECORDS_KEY = 'dshApprovalRecordsV1:'
-function approvalRecordsKey() { return APPROVAL_RECORDS_KEY + encodeURIComponent(String(state.server || '')) }
-function ensureApprovalRecords() {
-  if (state.approvalRecordsServer === state.server) return
-  flushApprovalRecords()
-  state.approvalRecordsServer = state.server
-  state.approvalRecords = window.DshApprovalRecords ? window.DshApprovalRecords.restore(LS.get(approvalRecordsKey(), '[]')) : new Map()
-}
-let approvalRecordsSaveTimer = null
-let approvalRecordsPendingSave = null
-function flushApprovalRecords() {
-  clearTimeout(approvalRecordsSaveTimer); approvalRecordsSaveTimer = null
-  const pending = approvalRecordsPendingSave; approvalRecordsPendingSave = null
-  if (pending) { try { LS.set(pending.key, pending.value) } catch {} }
-}
-function resetApprovalRecords() {
-  clearTimeout(approvalRecordsSaveTimer); approvalRecordsSaveTimer = null; approvalRecordsPendingSave = null
-  state.approvalRecords = new Map(); state.approvalRecordsServer = state.server
-}
-function saveApprovalRecords() {
-  if (!window.DshApprovalRecords) return
-  clearTimeout(approvalRecordsSaveTimer)
-  approvalRecordsPendingSave = { key: approvalRecordsKey(), value: window.DshApprovalRecords.serialize(state.approvalRecords) }
-  approvalRecordsSaveTimer = setTimeout(flushApprovalRecords, 800)
-}
+state.approvalStore = window.DshApprovalRecords?.createStore?.(state, LS, historyCacheScope)
+function ensureApprovalRecords() { state.approvalStore?.select() }
+function resetApprovalRecords() { state.approvalStore?.reset() }
+function saveApprovalRecords() { state.approvalStore?.save() }
 function collectApprovalEvent(sessionId, event) {
   ensureApprovalRecords()
   if (!window.DshApprovalRecords?.fromEvent(state.approvalRecords, sessionId, event)) return false
@@ -3202,6 +3220,7 @@ async function approveApproval(id, allow) {
     return
   }
   inFlight.delete(id)
+  if (approveApproval.inFlight !== inFlight) return
   if (!connection.valid()) { restoreCard(); return }
   toast(ok ? (allow ? t('ds.allowed') : t('ds.rejected')) : t('ds.stale'), ok ? 'ok' : 'err')
   state.approvals = state.approvals.filter(x => x.rpcId !== a.rpcId)
@@ -4973,6 +4992,7 @@ function bindUi() {
   document.addEventListener('keydown', keepDesktopGroupDrawerFocus)
   document.addEventListener('click', (e) => { if (!e.target.closest('#group-select')) closeGroupMenu() })
   $('server-input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addServer() } })
+  $('server-token-input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addServer() } })
 
   if (window.DshWebSession) {
     $('desktop-token-input').closest('.ds-setting-row').hidden = true
@@ -5017,9 +5037,19 @@ function bindUi() {
 async function saveAccessTokenDesktop() {
   const value = $('desktop-token-input').value.trim()
   if (!value) return
+  const current = currentServerEntry()
+  if (current && value !== state.token) {
+    if (state.servers.some(s => s !== current && s.url === current.url && serverToken(s) === value))
+      return toast(t('ds.serversDuplicate'), 'err')
+    const connection = captureConnection(), before = JSON.stringify(state.servers)
+    const ms = await pingServer(current.url, value, true, current)
+    if (!connection.valid() || before !== JSON.stringify(state.servers) || current !== currentServerEntry() ||
+        $('desktop-token-input').value.trim() !== value) return
+    if (!Number.isFinite(ms)) return toast(t('ds.speedAllDown'),'err')
+    current.token = value
+    state.groupActive[current.group] = current.id
+  }
   state.token = value; LS.set('token', value)
-  const current = state.servers.find(s => s.id === state.groupActive[state.activeGroup]) || state.servers.find(s => s.url === (state.server || location.origin))
-  if (current) current.token = value
   saveServers(); $('desktop-token-input').value = ''
   $('token-desc').textContent = '● ' + value.slice(0, 12) + '…'
   showView('view-overview'); openStreams()
@@ -5038,13 +5068,27 @@ async function start() {
   } else {
     doctorSessionHandoff = window.DshDoctorEntry?.restoreSessionConnection?.({state,newId:newServerId,persist:()=>{LS.set('token',state.token);saveServers()}}) === true
   }
+  const pairedStart = !web && !doctorSessionHandoff && state.token && state.servers?.length &&
+    desktopRouteHost(currentServerEntry())
+  if (pairedStart) {
+    // A saved LAN address may now belong to another computer. Keep readers
+    // (including the reconnect timer) idle until a matching route is proven.
+    state.token = ''
+    state.server = ''
+    LS.del('token')
+    await selectFastestServer({ silent: true, reconnect: false, targetHost: pairedStart })
+  }
   renderServers()
   showView(window.DshWorkflow?.isMounted() ? 'view-sessions' : 'view-overview')
   $('token-desc').textContent = state.token ? '● ' + state.token.slice(0, 12) + '…' : t('ds.toastAuth')
   bindUi()
   if (typeof initBcFeatures === 'function') initBcFeatures()
   window.DshImagePreview?.configure?.({ resolvePath: chatImageRequest, resolveAttachment: chatImageAttachment, capture: captureChatImage })
-  if (!state.token) { showView('view-settings'); $('desktop-token-input').focus() }
+  if (!state.token) {
+    showView('view-settings')
+    if (pairedStart) showSettingsPage('servers')
+    else $('desktop-token-input').focus()
+  }
   renderWorkbench()
   updateConn()
   // Restore the startup connection's list before any network wait; the state
@@ -5054,7 +5098,7 @@ async function start() {
   if (state.token) {
     overviewStarting=false
     openStreams()
-    if (!doctorSessionHandoff) void selectFastestServer({ silent: true })
+    if (!doctorSessionHandoff && !pairedStart) void selectFastestServer({ silent: true })
     await Promise.all([refreshSessions(),refreshHostDescriptionDesktop()])
     refreshWorkbench({ silent: true })
   }
@@ -5086,7 +5130,7 @@ function mountWorkflowDesktop() {
       }catch(error){if(connection.valid())toast(error.message,'err')}
     },
     command:runSlashCommand,send:sendMessage,refresh:refreshSessions,retry:()=>{openStreams(true);startOverviewDetection(true);void refreshSessions()},
-    operations:()=>{const connection=captureConnection();return {url:apiUrl,headers:{authorization:'Bearer '+connection.token},valid:connection.valid}},
+    operations:()=>{const connection=captureConnection();return {url:apiUrl,headers:{authorization:'Bearer '+connection.token},scopeEnabled:activeGatewayCapability('receiptScope')===true,valid:connection.valid}},
     importTree: tree=>{
       if(!state.server&&globalThis.DshWebSession?.handle===state.token)state.treeOrigin=tree.host
       const current=currentServerEntry()
@@ -5120,6 +5164,7 @@ function mountWorkflowDesktop() {
         await window.DshImageCache.clear(scope);await window.DshHistory.cacheClear(scope)
         clearSessionCache(scope)
         if(!connection.valid())return
+        state.approvalStore?.remove(scope)
         const current=currentServerEntry();if(current)state.servers=state.servers.filter(s=>s.id!==current.id)
         state.groupActive[state.activeGroup]='';state.token='';state.server='';LS.del('token');LS.del('server');saveServers()
         resetRealtimeConnection();renderServers();showView('view-settings');showSettingsPage('servers');return
@@ -5141,8 +5186,11 @@ function mountWorkflowDesktop() {
 }
 
 // Operation logs stay on this device; users can copy or export them.
-globalThis.DshDiagnostics?.configure({surface:"desktop",copy:copyText,snapshot:()=>({sessionId:state.current,server:state.server,loading:!!state.history.loading,loaded:!!state.history.loaded,count:state.history.visible.length,...globalThis.DshDiagnostics.nativeSnapshot()})})
+globalThis.DshDiagnostics?.configure({surface:"desktop",copy:copyText,
+  owner:()=>({server:state.server,host:desktopRouteHost(currentServerEntry()),generation:connectionGeneration}),
+  snapshot:()=>({sessionId:state.current,server:state.server,loading:!!state.history.loading,loaded:!!state.history.loaded,count:state.history.visible.length,...globalThis.DshDiagnostics.nativeSnapshot()})})
 globalThis.DshFileInbox?.mount({ capture: captureConnection, url: apiUrl,
+  owner: () => globalThis.DshSessionCache?.boundHost?.(state,state.server,state.token) || state.server || location.origin,
   context: () => ({ sessionId: state.current, inChat: state.view === 'view-chat' }),
   sessionTitle: id => state.byId.has(id) ? titleOf(state.byId.get(id)) : '', openFiles: () => showView('view-files'),
   headers: connection => ({ authorization: 'Bearer ' + connection.token, 'x-dsh-remote-client': 'web', ...clientIdHeaders() }), native: () => null })

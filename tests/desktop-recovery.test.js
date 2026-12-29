@@ -51,9 +51,10 @@ for(const file of ['public/app.js','public/desktop/desktop.js']){
   const c=vm.createContext({state,window:{DshNetwork:network},URLSearchParams,
     captureConnection:()=>({valid:()=>true}),connectionHeaders:()=>({}),eventPollUrl:()=>'/api/events.poll',
     getRealtimeStreams:()=>({isPolling:()=>true,pollResult(){}}),getConnectionMonitor:()=>({observeAuth(){}}),
-    renderPending(){},renderNotifStack(){},scheduleRefresh(){},refreshSessions(){},
+    renderPending(){},renderNotifStack(){},scheduleRefresh(){},refreshSessions(){},approveApproval(){},
     fetch:async()=>({ok:true,status:200,json:async()=>({epoch:'new',reset:true,latestSeq:0,events:[],baseline:[]})})})
   const pollStart=source.indexOf('async function pollKind(')
+  vm.runInContext(source.slice(source.indexOf('function resetMuxBaseline('),source.indexOf('function getRealtimeStreams(')),c)
   vm.runInContext(source.slice(pollStart,source.indexOf('\n}',pollStart)+2),c)
   await c.pollKind('mux')
   assert.equal(state.approvals.length,0)
@@ -70,18 +71,39 @@ for(const file of ['public/app.js','public/desktop/desktop.js']){
 }
 function controlFixture(){
  const source=read('public/app.js'),state={token:'A',server:'http://A'},rendered=[],jobs=[],nodes=new Map();let generation=1
- const c=vm.createContext({state,Date,AbortSignal,crypto:require('node:crypto').webcrypto,window:{},setTimeout:fn=>{queueMicrotask(fn);return 1},
+ const c=vm.createContext({state,Date,URL,AbortSignal,queueMicrotask,crypto:require('node:crypto').webcrypto,window:{},setTimeout:fn=>{queueMicrotask(fn);return 1},
   $:id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',classList:{add(){},remove(){}}});return nodes.get(id)},t:x=>x,
   captureConnection:()=>{const token=state.token,server=state.server,g=generation;return {token,server,valid:()=>g===generation&&token===state.token&&server===state.server}},
   adminApiUrl:p=>state.server+p,activeGatewayCapability:()=>true,fetch:(url,options)=>{const job=deferred();jobs.push({url,options,...job});return job.promise},
   renderDshControlStatus:x=>rendered.push(x),renderDshControlOperation:x=>rendered.push(x),dshControlButtonsBusy(){},toast(){},authFailure(){},dshControlStageText:()=>'',dshControlFailureText:()=>'',uuid:()=>require('node:crypto').randomUUID()})
  vm.runInContext('let dshControlPollPromise=null;'+cut(source,'async function readDshControlResponse','function renderDshControlStatus(')+cut(source,'async function loadDshControl()','function renderLangBtn('),c)
+ state.controlTarget=c.dshControlContext()
  return {c,state,jobs,rendered,switch(){generation++;state.token='B';state.server='http://B'}}
 }
 const response=(body,status=200)=>({status,ok:status>=200&&status<300,text:async()=>JSON.stringify(body)})
 const settle=()=>new Promise(setImmediate)
 test('Lifecycle status ignores the old server response after a switch',async()=>{
  const h=controlFixture(),p=h.c.loadDshControl();h.switch();h.jobs[0].resolve(response({ok:true,running:true,mainPid:111}));await p;assert.equal(h.rendered.length,0)
+})
+test('Lifecycle actions must use the host of the visible status, including during a switch',async()=>{
+ const h=controlFixture()
+ const first=h.c.loadDshControl()
+ h.jobs[0].resolve(response({running:true}));await first
+ assert.match(h.c.$('dsh-control-desc').textContent,/^a · /)
+ h.switch()
+ await h.c.controlDsh('restart')
+ assert.equal(h.jobs.length,1)
+ h.c.resetDshControlTarget()
+ await h.c.controlDsh('restart')
+ assert.equal(h.jobs.length,2)
+ assert.equal(h.jobs[1].url,'http://B/admin/api/dsh')
+ assert.equal(h.jobs[1].options.method,undefined)
+ h.jobs[1].resolve(response({running:true}));await settle()
+ const action=h.c.controlDsh('restart')
+ assert.equal(h.jobs[2].url,h.jobs[1].url)
+ assert.equal(h.jobs[2].options.method,'POST')
+ assert.equal(h.jobs[2].options.headers.authorization,'Bearer B')
+ h.switch();h.jobs[2].resolve(response({done:true}));await action
 })
 test('Lifecycle accepted POST cannot start a poll against the newly selected server',async()=>{
  const h=controlFixture(),p=h.c.controlDsh('restart');h.switch();h.jobs[0].resolve(response({accepted:true,operationId:'A-operation',done:false},202));await p;assert.equal(h.jobs.length,1)

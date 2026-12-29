@@ -103,6 +103,75 @@ test('existing groups and credentials survive same names, duplicates, reconnect 
   assert.equal(state.groupActive['电脑 (2)'],state.servers[1].id)
 })
 const token='owner-test-gateway-12345'
+test('signed routes keep offline and manual entries, reject stale updates and retire only the named controller grant',async t=>{
+  const {a,b,id}=await roleFixture(t)
+  let state={servers:[],groups:[],autoSelect:{},groupActive:{}}
+  const tree=a.view(id),host=tree.hosts.find(h=>h.id===b.identity())
+  const primary=host.urls[0],relay='https://relay.example.test',manual='http://192.168.10.4'
+  const independent={url:'http://192.168.3.3',id:'independent',token:'unrelated',pairing:{id:host.id}}
+  let n=0
+  const sync=(data=tree)=>mergeRoutes(state,data,()=>String(++n))
+  const own=()=>state.servers.filter(s=>s.treeHost===host.id&&s.token===host.token)
+  host.urls=[primary,relay]
+  assert.ok(sync())
+  assert.equal(own().length,2)
+  const standalone={...own()[0],id:'other',url:'http://192.168.5.5',token:'dt1_'+'f'.repeat(32)+'.'+'x'.repeat(43)}
+  const local={...own()[0],id:'manual',url:manual,treeManual:true}
+  state.servers.push(standalone,local,independent)
+  const previous=structuredClone(tree)
+  assert.equal(sync({...tree,hosts:tree.hosts.filter(h=>h.id!==b.identity())}),false)
+  host.seq++;host.urls=[]
+  assert.ok(sync())
+  assert.deepEqual(own().map(s=>s.url),[primary,relay,manual])
+  host.seq++;host.encrypted=true;host.urls=[relay]
+  assert.ok(sync())
+  assert.deepEqual(own().map(s=>s.url),[manual])
+  state=JSON.parse(JSON.stringify(state))
+  assert.equal(sync(previous),false)
+  assert.deepEqual(own().map(s=>s.url),[manual])
+  host.seq++;host.urls=[primary]
+  assert.ok(sync())
+  assert.deepEqual(own().map(s=>s.url),[manual,primary])
+  state.server=primary;state.token=host.token
+  host.seq++;host.urls=[relay]
+  assert.ok(sync())
+  assert.deepEqual(own().map(s=>s.url),[manual,primary])
+  state.server=undefined;state.token=undefined
+  assert.ok(sync())
+  assert.deepEqual(own().map(s=>s.url),[manual])
+  assert.ok(sync({...tree,retiredHosts:[host.id],hosts:tree.hosts.filter(h=>h.id!==host.id)}))
+  state=JSON.parse(JSON.stringify(state))
+  assert.equal(sync(previous),false)
+  assert.deepEqual(own(),[])
+  assert.ok(state.servers.some(s=>s.id==='other'))
+  assert.ok(state.servers.some(s=>s.id==='independent'))
+  assert.ok(!JSON.stringify(state.treeRouteState).includes('dt1_'))
+  const restored=mock(dir(t),'4'),old=mock(dir(t),'5')
+  old.create('原电脑',null,false)
+  restored.restoreKit(old.exportKit())
+  assert.deepEqual(restored.view().retiredHosts,[old.identity()])
+})
+
+test('a stale unrestricted receipt cannot repopulate routes after a controller scope reduction',async t=>{
+  const {a,b,id,change}=await roleFixture(t)
+  const state={servers:[],groups:[],autoSelect:{},groupActive:{}}
+  const old=a.view(id)
+  let n=0
+  const sync=tree=>mergeRoutes(state,tree,()=>String(++n))
+  assert.ok(sync(old))
+  assert.ok(state.servers.some(s=>s.treeHost===b.identity()))
+  await change(a,'limited')
+  assert.ok(sync(a.view(id)))
+  assert.equal(state.servers.length,0)
+  assert.equal(sync(old),false)
+  delete old.devices.find(d=>d.id===id).roleSeq
+  assert.equal(sync(old),false)
+  assert.equal(state.servers.length,0)
+  await change(a,'personal')
+  assert.ok(sync(a.view(id)))
+  assert.ok(state.servers.some(s=>s.treeHost===b.identity()))
+})
+
 const certFile=path.join(__dirname,'fixtures/relay-test-cert.pem')
 async function port(){
   const s=http.createServer()
@@ -542,6 +611,184 @@ test('manager names survive concurrent route and role changes, revocation, and r
   assert.equal(again.manager(self),true)
 })
 
+async function roleFixture(t){
+  const roots=[dir(t),dir(t),dir(t)]
+  const reopen=i=>mock(roots[i-1],String(i))
+  const a=reopen(1),b=reopen(2),c=reopen(3)
+  a.create('家庭',null,false)
+  b.accept(a.approve(b.prepare()))
+  c.accept(a.approve(c.prepare()))
+  const key=await controller()
+  const {device}=await signed(call(a),key,{action:'claim',code:a.invite()})
+  a.changeRole(device,'manager')
+  const userKey=await controller()
+  const {device:id}=await signed(call(a),userKey,{action:'claim',code:a.invite()})
+  a.changeRole(id,'personal')
+  b.merge(a.packet());c.merge(a.packet())
+  const row=pc=>pc.view().devices.find(d=>d.id===id)
+  const change=(pc,role,extra={})=>signed(call(pc),key,{action:'setRole',id,role,host:pc.identity(),
+    account:pc.tree.account,expectedRoleVersion:row(pc).roleVersion,...extra})
+  return {a,b,c,id,row,reopen,change,admin:device,key,userKey}
+}
+test('role changes keep concurrent restrictions across repeated sync, reload, explicit resolution and stale clients',async t=>{
+  const {a,b,c,id,row,reopen,change,userKey}=await roleFixture(t)
+  const before=a.packet(),version=row(a).roleVersion
+  const tokenA=a.token(a.identity(),id),tokenB=b.token(b.identity(),id)
+  await change(a,'limited')
+  await assert.rejects(change(a,'manager',{expectedRoleVersion:version}),/ROLE_CHANGED/)
+  await assert.rejects(change(a,'manager',{expectedRoleVersion:undefined}),/ROLE_CHANGED/)
+  await change(b,'manager')
+  const left=a.packet(),right=b.packet()
+  a.merge(right);b.merge(left);c.merge(right);c.merge(left)
+  const conflict=a.packet()
+  const restarted=reopen(2)
+  for(const pc of [a,b,c,restarted]){
+    for(const blob of [before,left,right,conflict,right])pc.merge(blob)
+    assert.deepEqual(pc.tree,a.tree)
+    assert.equal(row(pc).role,'limited')
+    assert.equal(row(pc).scope,a.identity())
+    assert.deepEqual(row(pc).roleConflict,[{role:'limited',scope:a.identity()},{role:'manager'}])
+    assert.equal(pc.manager(id),false)
+  }
+  assert.equal(a.authorize(tokenA),id)
+  assert.equal(b.authorize(tokenB),null)
+  assert.equal(a.view(id).devices[0].roleConflict,undefined)
+  await assert.rejects(signed(call(a),userKey,{action:'setRole',id,role:'manager'}),/OWNER_REQUIRED/)
+  await assert.rejects(change(a,'manager'),/ROLE_CONFLICT/)
+  await assert.rejects(change(a,'manager',{expectedRoleVersion:undefined}),/ROLE_CONFLICT/)
+  await assert.rejects(change(a,'manager',{resolveConflict:true,expectedRoleVersion:undefined}),/ROLE_CHANGED/)
+  const v=row(a).roleVersion
+  await change(a,'personal',{resolveConflict:true})
+  const resolved=a.packet()
+  await assert.rejects(change(a,'manager',{resolveConflict:true,expectedRoleVersion:v}),/ROLE_CHANGED/)
+  for(const pc of [a,restarted,c]){
+    for(const blob of [resolved,left,conflict,before,right,conflict])pc.merge(blob)
+    assert.deepEqual(pc.tree,a.tree)
+    assert.equal(row(pc).roleConflict,undefined)
+    assert.equal(row(pc).role,'personal')
+  }
+  await change(c,'manager')
+  a.merge(c.packet());a.merge(resolved)
+  assert.equal(a.manager(id),true)
+  assert.equal(row(a).roleConflict,undefined)
+})
+
+test('disjoint scopes suspend access, independent resolutions conflict again and local recovery needs the exact version',async t=>{
+  const {a,b,c,id,row,reopen,change,admin,key}=await roleFixture(t)
+  await change(a,'limited');await change(b,'limited')
+  const left=a.packet(),right=b.packet()
+  a.merge(right);b.merge(left)
+  for(const pc of [a,b,reopen(1)]){
+    assert.equal(row(pc).roleSuspended,true)
+    assert.equal(pc.authorize(pc.token(pc.identity(),id)),null)
+    assert.ok(!pc.addressKeys().includes(pc.token(pc.identity(),id)))
+  }
+  await change(a,'manager',{resolveConflict:true})
+  await change(b,'personal',{resolveConflict:true})
+  const round2=[a.packet(),b.packet()]
+  for(const blob of [round2[0],left,round2[1],right])c.merge(blob)
+  a.merge(round2[1]);b.merge(round2[0])
+  assert.deepEqual(c.tree,a.tree)
+  assert.deepEqual(b.tree,a.tree)
+  assert.equal(row(c).role,'personal')
+  assert.equal(row(c).roleConflict.length,2)
+  assert.ok(!row(c).roleSuspended)
+  await assert.rejects(signed(call(c),key,{action:'setRole',id:admin,role:'personal'}),/OWNER_REQUIRED/)
+  c.revoke(admin)
+  await assert.rejects(change(c,'manager',{resolveConflict:true}),/OWNER_REQUIRED/)
+  await c.action({action:'setRole',id,role:'manager',expectedRoleVersion:row(c).roleVersion,resolveConflict:true})
+  assert.equal(c.manager(id),true)
+  b.revoke(id)
+  const approved=c.packet(),revoked=b.packet()
+  for(const pc of [a,b,c]){
+    for(const blob of [approved,revoked,approved,left,right])pc.merge(blob)
+    assert.equal(pc.active(id),undefined)
+    assert.equal(pc.active(admin),undefined)
+  }
+})
+
+test('different-length branches keep all unseen choices and collapse repeated agreeing writes without false conflicts',async t=>{
+  const {a,b,c,row,change}=await roleFixture(t)
+  await change(a,'manager');await change(a,'personal');await change(a,'manager')
+  await change(b,'limited')
+  await change(c,'manager')
+  const heads=[a.packet(),b.packet(),c.packet()]
+  for(const i of [2,0,1])a.merge(heads[i])
+  for(const i of [0,1,2])b.merge(heads[i])
+  for(const i of [1,2,0])c.merge(heads[i])
+  assert.deepEqual(b.tree,a.tree)
+  assert.deepEqual(c.tree,a.tree)
+  assert.equal(row(a).roleConflict.length,2)
+  assert.equal(row(a).scope,b.identity())
+  await change(a,'personal',{resolveConflict:true})
+  b.merge(a.packet());c.merge(a.packet())
+  await change(b,'manager');await change(c,'manager')
+  a.merge(b.packet());a.merge(c.packet())
+  assert.equal(row(a).role,'manager')
+  assert.equal(row(a).roleConflict,undefined)
+  const length=JSON.stringify(a.tree).length
+  for(let n=0;n<24;n++)await change(a,n%2?'manager':'personal')
+  assert.ok(JSON.stringify(a.tree).length<length+10)
+})
+
+test('legacy snapshots and old edits preserving unknown fields cannot silently override a versioned restriction',async t=>{
+  const {a,b,c,id,row,change}=await roleFixture(t)
+  const oldEdit=(pc,keep)=>{
+    pc.edit(d=>{
+      const r=d.tree.devices.find(x=>x.id===id)
+      if(!keep)delete r.roleHistory
+      r.role='manager';delete r.scope;r.seq++
+    })
+  }
+  await change(a,'limited')
+  // Emulate a v1 writer by changing its in-memory row without invoking the
+  // new save-time normalization. Its original encrypted blob needs repair.
+  c.merge(a.packet())
+  const legacy=c.tree.devices.find(d=>d.id===id)
+  legacy.role='manager';delete legacy.scope;legacy.seq++
+  const snapshot=c.packet()
+  assert.equal(a.merge(snapshot),false)
+  assert.equal(a.merge(snapshot),false)
+  assert.equal(a.merge(a.packet()),true)
+  assert.equal(row(a).role,'limited')
+  oldEdit(b,false)
+  a.merge(b.packet())
+  assert.equal(row(a).role,'limited')
+  assert.equal(row(a).roleConflict.length,2)
+  c.merge(a.packet())
+  oldEdit(c,true)
+  assert.equal(row(c).role,'limited')
+  assert.ok(!c.manager(id))
+  a.merge(c.packet())
+  await change(a,'personal',{resolveConflict:true})
+  a.merge(c.packet());a.merge(b.packet())
+  assert.equal(row(a).role,'personal')
+  assert.ok(!row(a).roleConflict)
+})
+
+test('explicit edits, competing first-phone defaults and v1 restrictions converge in any order',async t=>{
+  const {a}=await roleFixture(t)
+  const {mergeTree}=require('../relay/account-tree.cjs')
+  const base=structuredClone(a.tree)
+  const [one,two]=base.devices.sort((x,y)=>x.id.localeCompare(y.id))
+    .map(({name,id,pub})=>({name,id,pub,seq:1,role:'manager',defaultManager:true}))
+  const first={...base,devices:[one]},second={...base,devices:[two]}
+  const explicit={...base,devices:[{...one,defaultManager:false,role:'limited',scope:a.identity()}]}
+  const choices=[first,second,explicit]
+  const expected=choices.reduce(mergeTree)
+  assert.equal(expected.devices[0].role,'limited')
+  assert.equal(expected.devices[1].role,'personal')
+  for(const [x,y,z] of [[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]]){
+    const merged=[x,y,z,x,z,y].map(n=>choices[n]).reduce(mergeTree)
+    assert.deepEqual(merged,expected)
+  }
+  const other={...base,devices:[{...one,defaultManager:false}]}
+  const both=mergeTree(explicit,other)
+  assert.equal(both.devices[0].role,'limited')
+  assert.equal(both.devices[0].roleHistory.heads.length,2)
+  assert.deepEqual(both,mergeTree(other,explicit))
+})
+
 test('only one first-phone default survives disconnected approvals; explicit grants stay intact',async t=>{
   const a=mock(dir(t),'1'),b=mock(dir(t),'2')
   a.create('',null,false)
@@ -623,6 +870,51 @@ test('new computer requires desktop consent and a signed manager handoff, no cop
   a.merge(b.packet())
   assert.equal(a.tree.hosts.length,2)
 })
+test('live gateway: a large tree receipt fits only the approved join, not ordinary QR requests',async t=>{
+  const home=mock(dir(t),'1'),key=await controller(),first=home.beginPair()
+  const manager=await signed(i=>home.pairRequest({...i,pairId:first.id}),key,{action:'pair',ticket:first.ticket},first)
+  home.decidePair(manager)
+  // Fill 47 slots with valid, multi-address hosts. The 48th host still fits
+  // the tree byte budget but its signed, double-encoded receipt exceeds 8 KiB.
+  home.edit(d=>{
+    for(let i=2;i<=47;i++)d.tree.hosts.push({
+      id:i.toString(16).padStart(32,'0'),seq:1,name:'电脑 '+i,fingerprint:'a'.repeat(64),
+      urls:Array.from({length:12},(_,j)=>'https://pc-'+i+'-'+j+'.'+('r'.repeat(46)+'.').repeat(4)+'test')
+    })
+  })
+  const pc=await gateway(dir(t),'https://127.0.0.1:1')
+  t.after(()=>pc.stop())
+  const qr=await pc.api({action:'beginPair'})
+  const send=async input=>{
+    const body=JSON.stringify({pairId:qr.id,...input})
+    const r=await fetch(pc.base+'/device-tree/pair',{method:'POST',headers:{'content-type':'application/json'},body})
+    return {status:r.status,bytes:Buffer.byteLength(body),value:await r.json()}
+  }
+  let largest=0
+  const scan=response=>signed(async input=>{
+    const {status,bytes,value}=await send(input)
+    largest=Math.max(largest,bytes)
+    assert.equal(status,200,bytes+' bytes: '+(value.error||''))
+    return value
+  },key,{action:'pair',ticket:qr.ticket,join:true,response},qr)
+  const oversized={action:'challenge',extra:'x'.repeat(8192)}
+  const before=await send(oversized)
+  const waiting=await scan()
+  await pc.api({...waiting,action:'decidePair'})
+  const {request}=await scan()
+  const {response}=await signed(call(home),key,{action:'approveHost',request})
+  const during=await send(oversized)
+  const overLimit=await send({action:'signed',pub:home.tree.devices[0].pub,body:'x'.repeat(270000)})
+  const granted=await scan(response)
+  assert.ok(largest>200000)
+  const view=await signed(i=>pc.api(i,granted.token,false),key,{action:'sync'})
+  assert.equal(view.account,home.tree.account)
+  assert.equal(view.hosts.length,48)
+  for(const result of [before,during,overLimit,await send(oversized)]){
+    assert.equal(result.status,413)
+    assert.equal(result.value.error,'PAIR_BODY_TOO_LARGE')
+  }
+})
 test('live gateway: LAN QR rejects credentials and forwarded requests, only admin can confirm',async t=>{
   const pc=await gateway(dir(t),'https://127.0.0.1:1')
   t.after(()=>pc.stop())
@@ -646,6 +938,10 @@ test('live gateway: LAN QR rejects credentials and forwarded requests, only admi
   const granted=await scan()
   const tree=await signed(i=>pc.api(i,granted.token,false),key,{action:'sync'})
   assert.equal(tree.devices[0].role,'manager')
+  const proof=await pc.api(null,granted.token,false,'/api/operations?scope=1')
+  assert.deepEqual(proof.access,{extensions:false,harmonyPush:false,unavailableReason:'independent-device-grant-required'})
+  assert.equal((await pc.api(null,granted.token,false,'/api/harmony-push')).unavailableReason,proof.access.unavailableReason)
+  await assert.rejects(pc.api(null,granted.token,false,'/remote/api/extensions/list'),/independent-device-grant-required/)
   assert.equal(tree.cloud,false)
   const rename={action:'rename',target:'host',id:tree.host,account:tree.account,name:'书房'}
   await assert.rejects(pc.api(rename,granted.token,false),/LOCAL_MANAGEMENT_REQUIRED/)
@@ -957,8 +1253,16 @@ test('two live gateways: one existing controller, legacy local approval, automat
     const home=await primary({action:'sync'})
     const original=path.join(br,'.dsh-remote/relay-pilot/integrated/owner-tree.v1')
     const previous=fs.readFileSync(original)
-    const state={servers:[{pairing:{id:initial.host},token:old},{pairing:{id:home.host},token:old},{pairing:{id:initial.host},token:'other'}]}
-    peer.restore=tree=>assert.equal(replacePeerRoutes(state,tree,initial.host,old),true)
+    const lan='http://192.168.1.22:8787',relay='https://relay.test'
+    const state={servers:[{url:lan,pairing:{id:initial.host},token:old},{pairing:{id:home.host},token:old},{pairing:{id:initial.host},token:'other'},
+      {url:relay,pairing:{id:initial.host,source:'relay'},token:old},{url:'http://192.168.1.99',pairing:{id:initial.host},token:old}]}
+    peer.restore=tree=>{
+      const snapshot=structuredClone(tree)
+      snapshot.hosts.find(h=>h.id===initial.host).urls=[lan,relay]
+      assert.equal(replacePeerRoutes(state,snapshot,initial.host,old),true)
+      assert.equal(state.servers[3].token,old)
+      assert.equal(state.servers[4].token,old)
+    }
     const tree=await consolidatePeer(home,initial.host,initial.account,primary,peer)
     assert.equal(tree.hosts.length,2)
     assert.equal(tree.devices.length,1)

@@ -19,7 +19,6 @@ import android.os.IBinder;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.util.zip.GZIPInputStream;
@@ -45,6 +44,16 @@ public class RemotePollService extends Service {
   private static final String KEY_LOGIN_EXPIRED = "login_expired";
   private static final String KEY_NOTIFY_TASK_DONE = "notify_task_done";
   private static final int MAX_PARALLEL_CHANNELS = 16;
+  private static final int MAX_POLL_CHARS = 12 * 1024 * 1024;
+  private static final java.util.concurrent.Semaphore LARGE_POLLS = new java.util.concurrent.Semaphore(2, true);
+
+  static int waitMillis(int hosts) {
+    // Both channels return to the tail of the FIFO after every response.
+    // A round through all healthy listeners should take about one long poll.
+    int lanes = MAX_PARALLEL_CHANNELS / 2;
+    int waves = Math.max(1, (hosts + lanes - 1) / lanes);
+    return Math.max(1000, 25000 / waves);
+  }
 
   private static final String CHANNEL_ID = "dsh_remote_background";
   private static final int NOTIFICATION_ID = 1001;
@@ -289,6 +298,7 @@ public class RemotePollService extends Service {
     Intent open = owner.target(new Intent(this, MainActivity.class))
         .setAction(PendingNotifications.ACTION_OPEN)
         .setData(android.net.Uri.parse("dshremote://messages/" + owner.key))
+        .putExtra("pending_messages", true)
         .putExtra("pending_session", sid)
         .putExtra("pending_host_only", sid.isEmpty());
     Notification notification = buildNotification(
@@ -459,8 +469,10 @@ public class RemotePollService extends Service {
       // pending=1 asks the gateway for a narrow replay of still-pending
       // approval/question requests on every incremental round. Older gateways
       // ignore the unknown parameter, so the app stays backward compatible.
+      int wait;
+      synchronized (PendingNotifications.class) { wait = waitMillis(listeners.size()); }
       String url = base.replaceAll("/+$", "")
-          + "/api/events.poll?kind=" + kind + "&since=" + since + "&wait=25000&pending=1&epoch=" + epoch.replaceAll("[^A-Za-z0-9_-]", "");
+          + "/api/events.poll?kind=" + kind + "&since=" + since + "&wait=" + wait + "&pending=1&epoch=" + epoch.replaceAll("[^A-Za-z0-9_-]", "");
       // Pair removal or a change of encryption mode can occur between proof
       // and poll. Resolve the request under the same lock as the pin check.
       synchronized (E2eeBridge.get(this)) {
@@ -486,53 +498,54 @@ public class RemotePollService extends Service {
 
       InputStream stream = conn.getInputStream();
       if ("gzip".equalsIgnoreCase(conn.getContentEncoding())) stream = new GZIPInputStream(stream);
-      String body = readAll(stream);
-      JSONObject obj = new JSONObject(body);
-      synchronized (PendingNotifications.class) {
-        // A revoked route must never commit a late batch, even after re-adding
-        // a computer with the same credential during the in-flight poll.
-        if (stopped || pollGeneration != generation || !prefs.getBoolean(KEY_ENABLED, false)
-            || listener.cancelled || listeners.get(owner.key) != listener
-            || revision != listener.selection.revision()) return 0;
-        channel.longPoll = obj.optBoolean("waitSupported", false);
-        JSONArray events = obj.optJSONArray("events");
-        int latestSeq = obj.optInt("latestSeq", since);
-        String currentEpoch = obj.optString("epoch", "");
-        boolean reset = PollBatch.shouldReset(
-            obj.optBoolean("reset", false), obj.optBoolean("truncated", false),
-            latestSeq, since, epoch, currentEpoch);
-        int effectiveSince = PollBatch.effectiveSince(reset, since);
-        boolean seed = PollBatch.isSeed(prefs.getBoolean(prefix + "seeded_" + kind, false), reset);
-        // Baseline + still-new events + the narrow pending replay share one batch,
-        // so a resolution in this round is applied before any reminder is posted.
-        JSONArray batch = PollBatch.merge(
-            obj.optJSONArray("baseline"), events, obj.optJSONArray("pending"), effectiveSince);
-        PollBatch.Messages messages = new PollBatch.Messages();
-        if (events != null) {
-          for (int i = 0; i < events.length(); i++) {
-            JSONObject ev = events.optJSONObject(i);
-            if (ev == null || !PollBatch.isNewEvent(ev.optInt("seq", 0), effectiveSince)) continue;
-            JSONObject full = ev.optJSONObject("event");
-            if (full == null) continue;
-            TaskNotifications.handle(this, owner, full, prefs.getBoolean(KEY_NOTIFY_TASK_DONE, true), seed);
-            messages.add(full);
+      try (PollReader reader = new PollReader(stream)) {
+        JSONObject obj = reader.read();
+        synchronized (PendingNotifications.class) {
+          // A revoked route must never commit a late batch, even after re-adding
+          // a computer with the same credential during the in-flight poll.
+          if (stopped || pollGeneration != generation || !prefs.getBoolean(KEY_ENABLED, false)
+              || listener.cancelled || listeners.get(owner.key) != listener
+              || revision != listener.selection.revision()) return 0;
+          channel.longPoll = obj.optBoolean("waitSupported", false);
+          JSONArray events = obj.optJSONArray("events");
+          int latestSeq = obj.optInt("latestSeq", since);
+          String currentEpoch = obj.optString("epoch", "");
+          boolean reset = PollBatch.shouldReset(
+              obj.optBoolean("reset", false), obj.optBoolean("truncated", false),
+              latestSeq, since, epoch, currentEpoch);
+          int effectiveSince = PollBatch.effectiveSince(reset, since);
+          boolean seed = PollBatch.isSeed(prefs.getBoolean(prefix + "seeded_" + kind, false), reset);
+          // Baseline + still-new events + the narrow pending replay share one batch,
+          // so a resolution in this round is applied before any reminder is posted.
+          JSONArray batch = PollBatch.merge(
+              obj.optJSONArray("baseline"), events, obj.optJSONArray("pending"), effectiveSince);
+          PollBatch.Messages messages = new PollBatch.Messages();
+          if (events != null) {
+            for (int i = 0; i < events.length(); i++) {
+              JSONObject ev = events.optJSONObject(i);
+              if (ev == null || !PollBatch.isNewEvent(ev.optInt("seq", 0), effectiveSince)) continue;
+              JSONObject full = ev.optJSONObject("event");
+              if (full == null) continue;
+              TaskNotifications.handle(this, owner, full, prefs.getBoolean(KEY_NOTIFY_TASK_DONE, true), seed);
+              messages.add(full);
+            }
           }
-        }
-        PendingNotifications.handleBatch(this, owner, batch, prefs.getBoolean("notify_pending", false));
-        if (messages.count > 0 && !seed) {
-          showSummary(new Summary(messages, owner));
-        }
+          PendingNotifications.handleBatch(this, owner, batch, prefs.getBoolean("notify_pending", false));
+          if (messages.count > 0 && !seed) {
+            showSummary(new Summary(messages, owner));
+          }
 
-        int nextSeq = latestSeq;
-        if (nextSeq >= since || reset) {
-          prefs.edit()
-              .putLong(prefix + "last_success_at", System.currentTimeMillis())
-              .putInt(prefix + "seq_" + kind, nextSeq)
-              .putString(prefix + "epoch_" + kind, currentEpoch)
-              .putBoolean(prefix + "seeded_" + kind, true)
-              .apply();
+          int nextSeq = latestSeq;
+          if (nextSeq >= since || reset) {
+            prefs.edit()
+                .putLong(prefix + "last_success_at", System.currentTimeMillis())
+                .putInt(prefix + "seq_" + kind, nextSeq)
+                .putString(prefix + "epoch_" + kind, currentEpoch)
+                .putBoolean(prefix + "seeded_" + kind, true)
+                .apply();
+          }
+          return 200;
         }
-        return 200;
       }
     } catch (Exception e) {
       return 0;
@@ -549,13 +562,32 @@ public class RemotePollService extends Service {
     return (long) (minutes * 60_000L);
   }
 
-  private static String readAll(InputStream in) throws Exception {
-    StringBuilder sb = new StringBuilder();
-    try (BufferedReader reader = new BufferedReader(
-        new InputStreamReader(in, StandardCharsets.UTF_8))) {
-      String line;
-      while ((line = reader.readLine()) != null) sb.append(line);
+  // Limit the decoded body, including gzip, before parsing it. A truncated
+  // batch must never advance the cursor. Keep the permit until delivery ends.
+  static final class PollReader implements java.io.Closeable {
+    private final InputStreamReader reader;
+    private boolean large;
+
+    PollReader(InputStream stream) { reader = new InputStreamReader(stream, StandardCharsets.UTF_8); }
+
+    JSONObject read() throws Exception {
+      StringBuilder body = new StringBuilder();
+      char[] block = new char[8192];
+      int count;
+      while ((count = reader.read(block)) >= 0) {
+        if (body.length() + count > MAX_POLL_CHARS) throw new java.io.IOException("Poll response too large");
+        if (!large && body.length() + count > 128 * 1024) {
+          LARGE_POLLS.acquire();
+          large = true;
+        }
+        body.append(block, 0, count);
+      }
+      return new JSONObject(body.toString());
     }
-    return sb.toString();
+
+    @Override public void close() throws java.io.IOException {
+      try { reader.close(); }
+      finally { if (large) { large = false; LARGE_POLLS.release(); } }
+    }
   }
 }

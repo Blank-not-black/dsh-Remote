@@ -17,6 +17,19 @@ const context = vm.createContext({ fs, path, crypto, Buffer, URL })
 vm.runInContext(source.slice(source.indexOf('// BEGIN LINUX LOGIN VALIDATION'), source.indexOf('// END LINUX LOGIN VALIDATION')), context)
 vm.runInContext(source.slice(source.indexOf('// BEGIN LOGIN AUTOSTART'), source.indexOf('// END LOGIN AUTOSTART')), context)
 const create = context.createLoginAutostart
+test('custom profile login has a separate registration, bundle, and DSH home',async t=>{
+  const f=fixture(t),instance='p-'+'1a'.repeat(12),home=path.join(f.home,'lab')
+  const env={...f.options.env,DSH_HOME:home,DSH_REMOTE_INSTANCE:instance}
+  const manager=create({...f.options,env,port:18921})
+  assert.equal((await manager.change(true)).enabled,true)
+  const file=path.join(f.home,'.dsh-remote',instance,'autostart','launch.json')
+  const config=JSON.parse(fs.readFileSync(file,'utf8'))
+  assert.equal(config.env.DSH_HOME,home)
+  assert.equal(config.env.DSH_REMOTE_INSTANCE,instance)
+  assert.equal(config.env.PORT,'18921')
+  assert.ok(f.registry.calls.some(cmd=>cmd.includes('DSHRemoteGateway-'+instance)))
+  assert.throws(()=>create({...f.options,env:{...env,DSH_REMOTE_INSTANCE:'p-../invalid'}}),/Invalid DSH_REMOTE_INSTANCE/)
+})
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 function fixture(t, overrides = {}) {

@@ -624,6 +624,11 @@ export class GatewayError extends Error {
   }
 }
 
+interface DeviceAccessFailure {
+  code?: string;
+  error?: string;
+}
+
 interface CreatedDirectory {
   ok: boolean;
   name: string;
@@ -802,6 +807,16 @@ export class Gateway {
       const status = response.responseCode;
       step.finish(status);
       if (readErrorResponse) return response;
+      if (route === '/admin/api/tree' && status >= 400 && status < 500 && typeof response.result === 'string') {
+        let reason = '';
+        try {
+          const body = JSON.parse(response.result) as DeviceAccessFailure;
+          reason = body.code ?? body.error ?? '';
+        } catch {}
+        if (reason === 'ROLE_CHANGED' || reason === 'ROLE_CONFLICT') {
+          throw new GatewayError('设备权限已变化，请刷新核对。', true, status, reason);
+        }
+      }
       if (status === 401 || status === 403) {
         throw new GatewayError('网关拒绝了访问，请核对令牌或设备权限。', true, status);
       }

@@ -128,7 +128,7 @@ function appFixture() {
     URL, URLSearchParams, AbortController, setTimeout, clearTimeout, state, connectionGeneration: 0, document: { hidden: false },
     LS: { get: k => saved.get(k), set: (k, v) => saved.set(k, v) }, $: () => ({}), t: k => k,
     resetFsForServer() {}, renderServers() {}, syncBgConfig() {}, selectFastestServer: params => picks.push(params),
-    verifiedCachePeer() {}, cacheKeyFor() {}, clearSessionCache() {}, window: { DshHistory: { cacheClear() {} }, confirm: () => false },
+    verifiedCachePeer() {}, cacheKeyFor() {}, connectionCacheReadKeys(){return []}, clearSessionCache() {}, window: { DshHistory: { cacheClear() {} }, confirm: () => false },
     DshNetwork: {}, CAP: { isNativePlatform: () => true }
   })
   vm.runInContext([
@@ -231,6 +231,19 @@ test('automatic reconnect can use the same paired computer in another automatic 
   assert.deepEqual([...ctx.serverCandidates(true)].map(s=>s.id),[state.servers[0].id,'relay'])
   state.autoSelect.main=false
   assert.equal(ctx.serverCandidates(true).length,1)
+})
+
+test('pairing a different installation at an unchanged address invalidates the active credential first',()=>{
+  const {ctx,state,pair}=appFixture()
+  assert.ok(pair(['10.0.0.5']))
+  const writes=[]
+  let value=state.token
+  Object.defineProperty(state,'token',{get:()=>value,set:next=>{writes.push(next);value=next}})
+  const replacement='f'.repeat(32)
+  assert.notEqual(replacement,hostId)
+  assert.ok(ctx.applyPairUrl('dshremote://pair?server=http://10.0.0.5:8787&hostId='+replacement+'&token='+token))
+  assert.equal(writes[0],'')
+  assert.equal(ctx.currentServerEntry().pairing.id,replacement)
 })
 
 test('refresh persists additions, respects manual mode, and discards stale responses after a change or deletion', async () => {

@@ -66,12 +66,12 @@ async function inboxPage() {
     gateway.match(/export class GatewayError extends Error \{[\s\S]*?\n\}/)[0],
     "const INBOX_PREFS = 'test', REGISTRATION_MS = 20000;",
     'const preferences = { getPreferences: context => context };',
-    'const historyCacheScope = (scope, token) => token;',
+    'const authorizationScope = (address, token, id) => id ? id + token : token;',
     'export class Page {',
     page.slice(page.indexOf('  private async register('), page.indexOf('  private async decide(')),
     '}',
   ].join('\n'))
-  const storage = new Map([['receiver_key', 'a'.repeat(64)], ['receipt_phone', transfer.id]])
+  const storage = new Map([['receiver_phone', 'a'.repeat(64)], ['receiver_other', 'b'.repeat(64)], ['receipt_phone', transfer.id]])
   storage.flush = async () => {}
   const actions = []
   const reader = {

@@ -147,7 +147,9 @@ test('HarmonyOS signs a real AccountTree enrollment on the pinned adapter, reuse
   } }
   const view = await api.accessRequest(gateway, { action: 'sync' })
   assert.equal(view.manager, true)
-  assert.deepEqual(Object.keys(view).sort(), ['device', 'devices', 'manager', 'pending'])
+  assert.deepEqual(Object.keys(view).sort(), ['device', 'devices', 'host', 'manager', 'pending'])
+  assert.equal(view.host, gateway.connection.computerId)
+  assert.ok(!JSON.stringify(view).includes(grant.token))
   assert.ok(!api.allowedCommand(view, { action: 'revoke', id: view.device }))
   const repeat = pc.beginPair()
   const secondGrant = await new api.PersonalPairing().enroll(api.parsePairingLink(codeUrl(repeat)), () => {

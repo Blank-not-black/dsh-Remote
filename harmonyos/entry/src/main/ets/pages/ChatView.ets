@@ -27,11 +27,13 @@ import { SkeletonModels } from '../components/SkeletonList'
  * 提问选项选择状态（每题一份）。
  */
 class ChoiceState {
+  requestId: number
   qIndex: number
   selected: string[]
   custom: string
 
-  constructor(qIndex: number, selected: string[], custom: string) {
+  constructor(requestId: number, qIndex: number, selected: string[], custom: string) {
+    this.requestId = requestId
     this.qIndex = qIndex
     this.selected = selected
     this.custom = custom
@@ -156,6 +158,7 @@ export struct ChatView {
   private steerSlowTimer: number = -1
   private composerGeneration: number = 0
   private composerActive: boolean = false
+  private attachedOwner: string = ''
 
   /** 会话上下文指纹：长按与提交期间切会话/服务器则作废（对齐 Web 端 composerContext） */
   private composerContext(): string {
@@ -190,8 +193,36 @@ export struct ChatView {
     this.sending = false
   }
 
+  private staleSession(): boolean {
+    return !!this.attachedOwner && this.attachedOwner !== this.appState.connectionContext()
+  }
+
+  private closePending(): void {
+    this.showPending = false
+    this.choiceStates = []
+    this.pendingNote = ''
+  }
+
   onConnectionChanged(): void {
     this.invalidateComposer()
+    this.closePending()
+    if (!this.staleSession()) return
+    this.messages = []
+    this.msgDs.setAll([])
+    this.decodedImages = []
+    this.projValues = {}
+    this.currentModel = null
+    this.modelGroups = []
+    this.modelsLoading = false
+    this.showModels = false
+    this.showRename = false
+    this.showPlusMenu = false
+    this.title = I18n.t('电脑已切换，请重新打开会话', 'Computer changed. Reopen the chat.')
+    this.running = false
+    this.streamText = ''
+    this.streamActive = false
+    this.inputText = ''
+    this.attachments = []
   }
 
   /** 繁忙判定：会话运行中（对齐 Web 端 composerIsBusy；鸿蒙无本地队列条目视图，仅 running） */
@@ -294,6 +325,7 @@ export struct ChatView {
   /** sessionId 从空到非空（宿主异步赋参）时初始化会话 */
   onSessionIdChange(): void {
     this.invalidateComposer()
+    this.closePending()
     if (this.composerActive && this.sessionId.length > 0) {
       this.attachSession()
     }
@@ -310,6 +342,7 @@ export struct ChatView {
 
   /** 绑定会话：注册事件/投影回调并拉历史（sessionId 就绪后调用一次） */
   private attachSession(): void {
+    this.attachedOwner = this.appState.connectionContext()
     this.appState.activeSessionId = this.sessionId
     this.appState.chatSink = (ev: Record<string, Object>) => {
       this.onChatEvent(ev)
@@ -347,6 +380,8 @@ export struct ChatView {
   aboutToDisappear(): void {
     this.composerActive = false
     this.invalidateComposer()
+    this.closePending()
+    if (this.staleSession()) return
     // 跨端接续：离开时把"最近在看的会话"指针写到网关（fire-and-forget），
     // 另一台设备的会话列表据此展示接续卡片。失败静默，不影响退出。
     if (this.sessionId.length > 0) {
@@ -382,6 +417,8 @@ export struct ChatView {
 
   /** 提交重命名 */
   private async submitRename(): Promise<void> {
+    if (this.staleSession()) return
+    const owner = this.composerContext()
     const title = this.renameText.trim()
     if (title.length === 0) {
       this.pendingNote = I18n.t('标题不能为空', 'Title cannot be empty')
@@ -408,6 +445,8 @@ export struct ChatView {
   }
 
   private async loadHistory(): Promise<void> {
+    if (this.staleSession()) return
+    const owner = this.composerContext()
     const s = this.appState.server
     if (!s || this.sessionId.length === 0) {
       return
@@ -415,6 +454,7 @@ export struct ChatView {
     try {
       const payload: SessionHistoryPayload = { sessionId: this.sessionId, maxMessages: 60 }
       const v = await GatewayApi.rpc(s.normalizedUrl(), s.token, 'session.history', payload)
+      if (!this.ownsComposer(owner)) return
       const vv = v as Record<string, Object>
       const events = vv['events'] as Array<Record<string, Object>>
       const list: ChatMessage[] = []
@@ -437,6 +477,7 @@ export struct ChatView {
       }
       this.scroller.scrollEdge(Edge.Bottom)
     } catch (e) {
+      if (!this.ownsComposer(owner)) return
       this.pendingNote = I18n.t('历史加载失败：', 'History load failed: ') + (e as Error).message
     }
   }
@@ -529,6 +570,7 @@ export struct ChatView {
    * 且草稿未被编辑才清空输入；结果未知时保留原文。
    */
   private async send(alternate: boolean = false): Promise<void> {
+    if (this.staleSession()) return
     const text = this.inputText.trim()
     if (!this.composerActive || (text.length === 0 && this.attachments.length === 0) || this.sending) {
       return
@@ -686,31 +728,39 @@ export struct ChatView {
 
   /** 拍照发图：拉起系统相机（CameraPicker），拍完即读入附件（对齐 Web 端 composer 相机入口） */
   private async takePhoto(): Promise<void> {
+    if (this.staleSession()) return
+    const owner = this.composerContext()
     try {
       const profile: cameraPicker.PickerProfile = {
         cameraPosition: camera.CameraPosition.CAMERA_POSITION_BACK
       }
       const result = await cameraPicker.pick(getContext(this),
         [cameraPicker.PickerMediaType.PHOTO], profile)
+      if (!this.ownsComposer(owner)) return
       if (result.resultCode === 0 && result.resultUri.length > 0) {
         await this.readImage(result.resultUri)
       }
     } catch (e) {
+      if (!this.ownsComposer(owner)) return
       this.pendingNote = I18n.t('拍照失败：', 'Camera failed: ') + (e as Error).message
     }
   }
 
   private async pickImages(): Promise<void> {
+    if (this.staleSession()) return
+    const owner = this.composerContext()
     try {
       const photoPicker = new picker.PhotoViewPicker()
       const opts = new picker.PhotoSelectOptions()
       opts.MIMEType = picker.PhotoViewMIMETypes.IMAGE_TYPE
       opts.maxSelectNumber = 3
       const result = await photoPicker.select(opts)
+      if (!this.ownsComposer(owner)) return
       for (const uri of result.photoUris) {
         this.readImage(uri)
       }
     } catch (e) {
+      if (!this.ownsComposer(owner)) return
       this.pendingNote = I18n.t('选择图片失败', 'Failed to pick images')
     }
   }
@@ -758,7 +808,7 @@ export struct ChatView {
   private currentApprovals(): PendingApproval[] {
     const out: PendingApproval[] = []
     for (const a of this.appState.pendingApprovals) {
-      if (a.sessionId === this.sessionId) {
+      if (!this.staleSession() && a.sessionId === this.sessionId) {
         out.push(a)
       }
     }
@@ -768,7 +818,7 @@ export struct ChatView {
   private currentQuestions(): PendingQuestion[] {
     const out: PendingQuestion[] = []
     for (const q of this.appState.pendingQuestions) {
-      if (q.sessionId === this.sessionId) {
+      if (!this.staleSession() && q.sessionId === this.sessionId) {
         out.push(q)
       }
     }
@@ -782,30 +832,30 @@ export struct ChatView {
   private openPending(): void {
     const qs = this.currentQuestions()
     const states: ChoiceState[] = []
-    for (let i = 0; i < qs.length; i++) {
-      states.push(new ChoiceState(i, [], ''))
+    for (const request of qs) {
+      for (let i = 0; i < request.questions.length; i++) states.push(new ChoiceState(request.requestId, i, [], ''))
     }
     this.choiceStates = states
     this.pendingNote = ''
     this.showPending = true
   }
 
-  private choiceAt(qIndex: number): ChoiceState {
+  private choiceAt(requestId: number, qIndex: number): ChoiceState {
     for (const st of this.choiceStates) {
-      if (st.qIndex === qIndex) {
+      if (st.requestId === requestId && st.qIndex === qIndex) {
         return st
       }
     }
-    return new ChoiceState(qIndex, [], '')
+    return new ChoiceState(requestId, qIndex, [], '')
   }
 
-  private isSelected(qIndex: number, label: string): boolean {
-    const st = this.choiceAt(qIndex)
+  private isSelected(requestId: number, qIndex: number, label: string): boolean {
+    const st = this.choiceAt(requestId, qIndex)
     return st.selected.indexOf(label) >= 0
   }
 
-  private toggleChoice(qIndex: number, label: string): void {
-    const st = this.choiceAt(qIndex)
+  private toggleChoice(requestId: number, qIndex: number, label: string): void {
+    const st = this.choiceAt(requestId, qIndex)
     const sel: string[] = []
     let found: boolean = false
     for (const v of st.selected) {
@@ -820,8 +870,8 @@ export struct ChatView {
     }
     const next: ChoiceState[] = []
     for (const cur of this.choiceStates) {
-      if (cur.qIndex === qIndex) {
-        next.push(new ChoiceState(qIndex, sel, cur.custom))
+      if (cur.requestId === requestId && cur.qIndex === qIndex) {
+        next.push(new ChoiceState(requestId, qIndex, sel, cur.custom))
       } else {
         next.push(cur)
       }
@@ -829,12 +879,12 @@ export struct ChatView {
     this.choiceStates = next
   }
 
-  private setCustom(qIndex: number, value: string): void {
-    const st = this.choiceAt(qIndex)
+  private setCustom(requestId: number, qIndex: number, value: string): void {
+    const st = this.choiceAt(requestId, qIndex)
     const next: ChoiceState[] = []
     for (const cur of this.choiceStates) {
-      if (cur.qIndex === qIndex) {
-        next.push(new ChoiceState(qIndex, cur.selected, value))
+      if (cur.requestId === requestId && cur.qIndex === qIndex) {
+        next.push(new ChoiceState(requestId, qIndex, cur.selected, value))
       } else {
         next.push(cur)
       }
@@ -842,23 +892,15 @@ export struct ChatView {
     this.choiceStates = next
   }
 
-  private async submitAnswers(rpcId: string): Promise<void> {
-    let target: PendingQuestion | null = null
-    for (const q of this.currentQuestions()) {
-      if (q.rpcId === rpcId) {
-        target = q
-        break
-      }
-    }
-    if (!target) {
-      return
-    }
+  private async submitAnswers(target: PendingQuestion): Promise<void> {
+    if (!this.showPending || !this.currentQuestions().some(q => q.requestId === target.requestId)) return
+    const context = this.composerContext()
     const answers: Array<AnswerItem> = []
     const list = target.questions
     for (let i = 0; i < list.length; i++) {
       const item = list[i]
       const id = String(item['id'] ?? 'q' + i.toString())
-      const st = this.choiceAt(i)
+      const st = this.choiceAt(target.requestId, i)
       const ans: AnswerItem = { id: id, selected: st.selected }
       if (st.custom.length > 0) {
         ans.custom = st.custom
@@ -872,7 +914,8 @@ export struct ChatView {
       this.pendingNote = I18n.t('请至少回答一道题', 'Answer at least one question')
       return
     }
-    const ok = await this.appState.answerQuestion(rpcId, answers)
+    const ok = await this.appState.answerQuestion(target, answers)
+    if (!this.ownsComposer(context)) return
     this.pendingNote = ok ? I18n.t('已回答', 'Answered') : I18n.t('提交失败', 'Submit failed')
     if (ok) {
       this.showPending = false
@@ -884,6 +927,8 @@ export struct ChatView {
    * 文件名规则与 WebUI sessionLogFilename 一致。
    */
   private async exportSession(): Promise<void> {
+    if (this.staleSession()) return
+    const owner = this.composerContext()
     const s = this.appState.server
     if (!s) {
       this.pendingNote = I18n.t('未连接服务器', 'Server not connected')
@@ -892,20 +937,25 @@ export struct ChatView {
     this.pendingNote = I18n.t('正在导出会话日志…', 'Exporting session log…')
     try {
       const buf = await GatewayApi.sessionExport(s.normalizedUrl(), s.token, this.sessionId)
+      if (!this.ownsComposer(owner)) return
       const safeId = this.sessionId.replace(/[^A-Za-z0-9_-]/g, '_')
       const name = 'dsh-session-' + safeId + '.zip'
       const uri = await FileExporter.saveBytes(buf, name)
+      if (!this.ownsComposer(owner)) return
       if (uri.length === 0) {
         this.pendingNote = ''
         return
       }
       this.pendingNote = I18n.t('已导出：', 'Exported: ') + FileExporter.baseName(uri)
     } catch (e) {
+      if (!this.ownsComposer(owner)) return
       this.pendingNote = I18n.t('导出失败：', 'Export failed: ') + (e as Error).message
     }
   }
 
   private async trySlashCommand(line: string): Promise<boolean> {
+    if (this.staleSession()) return true
+    const owner = this.composerContext()
     const trimmed = line.replace(/^\/+/, '')
     const first = trimmed.split(' ')[0].split('/')[0]
     const command = first.toLowerCase()
@@ -919,6 +969,7 @@ export struct ChatView {
     }
     try {
       const v = await GatewayApi.slashCommand(s.normalizedUrl(), s.token, this.sessionId, line)
+      if (!this.ownsComposer(owner)) return true
       const vv = v as Record<string, Object>
       if (vv['ok'] === false) {
         this.pendingNote = String(vv['message'] ?? I18n.t('命令执行失败', 'Command failed'))
@@ -930,6 +981,7 @@ export struct ChatView {
       }
       return false
     } catch (e) {
+      if (!this.ownsComposer(owner)) return true
       if (command === 'compact') {
         this.pendingNote = I18n.t('命令执行失败（不回退文本发送）', 'Command failed (not sent as text)')
         return true
@@ -939,6 +991,8 @@ export struct ChatView {
   }
 
   private async loadModels(): Promise<void> {
+    if (this.staleSession()) return
+    const owner = this.composerContext()
     const s = this.appState.server
     if (!s || this.sessionId.length === 0) {
       return
@@ -947,6 +1001,7 @@ export struct ChatView {
     try {
       const payload: SessionModelsPayload = { sessionId: this.sessionId }
       const v = await GatewayApi.rpc(s.normalizedUrl(), s.token, 'session.models', payload)
+      if (!this.ownsComposer(owner)) return
       const vv = v as Record<string, Object>
       const rawGroups = vv['groups'] as Array<Record<string, Object>> ?? []
       const groups: ModelGroup[] = []
@@ -961,9 +1016,10 @@ export struct ChatView {
       const rawCurrent = vv['current'] as Record<string, Object> ?? {}
       this.currentModel = CurrentModel.fromRecord(rawCurrent)
     } catch (e) {
+      if (!this.ownsComposer(owner)) return
       this.pendingNote = I18n.t('模型加载失败', 'Model load failed')
     } finally {
-      this.modelsLoading = false
+      if (this.ownsComposer(owner)) this.modelsLoading = false
     }
   }
 
@@ -998,6 +1054,8 @@ export struct ChatView {
   }
 
   private async selectModel(provider: string, modelId: string): Promise<void> {
+    if (this.staleSession()) return
+    const owner = this.composerContext()
     const s = this.appState.server
     if (!s) {
       return
@@ -1009,17 +1067,21 @@ export struct ChatView {
     }
     try {
       const v = await GatewayApi.rpc(s.normalizedUrl(), s.token, 'session.selectModel', payload)
+      if (!this.ownsComposer(owner)) return
       const vv = v as Record<string, Object>
       const sel = vv['selected'] as Record<string, Object>
       if (sel) {
         this.currentModel = CurrentModel.fromRecord(sel)
       }
     } catch (e) {
+      if (!this.ownsComposer(owner)) return
       this.pendingNote = I18n.t('切换模型失败：', 'Model switch failed: ') + (e as Error).message
     }
   }
 
   private async selectEffort(effortId: string): Promise<void> {
+    if (this.staleSession()) return
+    const owner = this.composerContext()
     const s = this.appState.server
     const cur = this.currentModel
     if (!s || !cur) {
@@ -1033,12 +1095,14 @@ export struct ChatView {
     }
     try {
       const v = await GatewayApi.rpc(s.normalizedUrl(), s.token, 'session.selectModel', payload)
+      if (!this.ownsComposer(owner)) return
       const vv = v as Record<string, Object>
       const sel = vv['selected'] as Record<string, Object>
       if (sel) {
         this.currentModel = CurrentModel.fromRecord(sel)
       }
     } catch (e) {
+      if (!this.ownsComposer(owner)) return
       this.pendingNote = I18n.t('切换档位失败：', 'Effort switch failed: ') + (e as Error).message
     }
   }
@@ -1238,6 +1302,8 @@ export struct ChatView {
 
   /** goal.pause/resume/complete/clear（payload 与 Web 端 goalAction 一致：{sessionId, ref}） */
   private async goalActionRpc(method: string, ref: Record<string, Object>): Promise<void> {
+    if (this.staleSession()) return
+    const owner = this.composerContext()
     const s = this.appState.server
     if (!s) {
       return
@@ -1245,8 +1311,10 @@ export struct ChatView {
     try {
       const payload: Record<string, Object> = { 'sessionId': this.sessionId, 'ref': ref }
       await GatewayApi.rpc(s.normalizedUrl(), s.token, method, payload)
+      if (!this.ownsComposer(owner)) return
       this.pendingNote = I18n.t('操作已提交', 'Action submitted')
     } catch (e) {
+      if (!this.ownsComposer(owner)) return
       this.pendingNote = I18n.t('目标操作失败：', 'Goal action failed: ') + (e as Error).message
     }
   }
@@ -1732,7 +1800,7 @@ export struct ChatView {
                       .layoutWeight(1)
                       .backgroundColor(Design.SUCCESS)
                       .onClick(() => {
-                        this.appState.approveApproval(a.approvalId, true)
+                        this.appState.approveApproval(a, true)
                       })
                     Button(I18n.t('拒绝', 'Deny'))
                       .fontSize(14)
@@ -1740,7 +1808,7 @@ export struct ChatView {
                       .layoutWeight(1)
                       .backgroundColor(Design.DANGER)
                       .onClick(() => {
-                        this.appState.approveApproval(a.approvalId, false)
+                        this.appState.approveApproval(a, false)
                       })
                   }.width('100%')
                 }
@@ -1749,7 +1817,7 @@ export struct ChatView {
                 .backgroundColor(Design.FILL_LIGHT(this.uiDark))
                 .borderRadius(10)
                 .alignItems(HorizontalAlign.Start)
-              }, (a: PendingApproval) => a.approvalId)
+              }, (a: PendingApproval) => a.requestId.toString())
 
               ForEach(this.currentQuestions(), (q: PendingQuestion) => {
                 Column({ space: 8 }) {
@@ -1763,7 +1831,7 @@ export struct ChatView {
                         .width('100%')
                       ForEach(item['options'] as Array<Record<string, Object>> ?? [], (opt: Record<string, Object>) => {
                         Row() {
-                          Text(this.isSelected(idx, String(opt['label'] ?? '')) ? '☑ ' : '☐ ')
+                          Text(this.isSelected(q.requestId, idx, String(opt['label'] ?? '')) ? '☑ ' : '☐ ')
                             .fontSize(14)
                             .fontColor(this.accent())
                           Text(String(opt['label'] ?? ''))
@@ -1773,17 +1841,17 @@ export struct ChatView {
                         .width('100%')
                         .padding({ top: 4, bottom: 4 })
                         .onClick(() => {
-                          this.toggleChoice(idx, String(opt['label'] ?? ''))
+                          this.toggleChoice(q.requestId, idx, String(opt['label'] ?? ''))
                         })
                       }, (opt: Record<string, Object>) => String(opt['label'] ?? ''))
                       TextInput({
-                        text: this.choiceAt(idx).custom,
+                        text: this.choiceAt(q.requestId, idx).custom,
                         placeholder: I18n.t('补充说明（可选）', 'Additional note (optional)')
                       })
                         .height(36)
                         .fontSize(13)
                         .onChange((value: string) => {
-                          this.setCustom(idx, value)
+                          this.setCustom(q.requestId, idx, value)
                         })
                     }
                     .width('100%')
@@ -1796,7 +1864,7 @@ export struct ChatView {
                     .width('100%')
                     .backgroundColor(this.accent())
                     .onClick(() => {
-                      this.submitAnswers(q.rpcId)
+                      this.submitAnswers(q)
                     })
                 }
                 .width('100%')
@@ -1804,7 +1872,7 @@ export struct ChatView {
                 .backgroundColor(Design.FILL_LIGHT(this.uiDark))
                 .borderRadius(10)
                 .alignItems(HorizontalAlign.Start)
-              }, (q: PendingQuestion) => q.rpcId)
+              }, (q: PendingQuestion) => q.requestId.toString())
 
               if (this.pendingNote.length > 0) {
                 Text(this.pendingNote)
@@ -2026,10 +2094,14 @@ export struct ChatView {
   }
 
   private async decodeOne(seq: number, index: number, dataUrl: string): Promise<void> {
+    if (this.staleSession()) return
+    const owner = this.composerContext()
     try {
       const pixelMap = await ImageDecoder.decode(dataUrl)
+      if (!this.ownsComposer(owner)) return
       this.decodedImages = [...this.decodedImages, new DecodedImage(seq, index, pixelMap)]
     } catch (e) {
+      if (!this.ownsComposer(owner)) return
       // 解码失败保持占位
     }
   }
@@ -2555,6 +2627,8 @@ export struct ChatView {
   }
 
   private async cancelSession(): Promise<void> {
+    if (this.staleSession()) return
+    const owner = this.composerContext()
     const s = this.appState.server
     if (!s || this.sessionId.length === 0) {
       return
@@ -2562,8 +2636,10 @@ export struct ChatView {
     try {
       const payload: SessionCancelPayload = { sessionId: this.sessionId }
       await GatewayApi.rpc(s.normalizedUrl(), s.token, 'session.cancel', payload)
+      if (!this.ownsComposer(owner)) return
       this.pendingNote = I18n.t('已请求停止', 'Stop requested')
     } catch (e) {
+      if (!this.ownsComposer(owner)) return
       this.pendingNote = I18n.t('停止失败：', 'Stop failed: ') + (e as Error).message
     }
   }

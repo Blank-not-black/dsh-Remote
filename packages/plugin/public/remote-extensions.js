@@ -671,6 +671,8 @@
       }
       return { state: 'ok', protocol: PROTOCOL, versions: body.versions.filter(n => Number.isInteger(n)).slice(0, 8), extensions, unavailableCount }
     }
+    if (response.status === 403 && body?.error === 'independent-device-grant-required')
+      return { state:'device-grant-required', extensions:[], unavailableCount:0 }
     if (response.status === 403 && body && (body.error === 'RELAY_ROUTE_NOT_ALLOWED' || body.code === 'RELAY_ROUTE_NOT_ALLOWED')) {
       return { state: 'relay-limited', extensions: [], unavailableCount: 0 }
     }

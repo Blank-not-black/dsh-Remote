@@ -77,6 +77,27 @@ test('native rejection or a malformed job ID still makes acceptance retryable', 
   }
 })
 
+test('a shared credential never carries an unproven inbox key between host identities', async () => {
+  const f=fixture()
+  f.legacyPrefs('http://localhost',{key:'7'.repeat(64),name:'unknown'})
+  let host='a'.repeat(32)
+  f.config.owner=()=>host
+  const key=async()=>{
+    await f.client.sync()
+    const row=f.calls.filter(x=>x.body?.action==='register-device').at(-1)
+    assert.equal(row.body.legacyKey,undefined)
+    assert.notEqual(row.body.name,'unknown')
+    return row.options.headers['x-dsh-remote-inbox-key']
+  }
+  const first=await key()
+  f.change('https://relay.test')
+  assert.equal(await key(),first)
+  host='b'.repeat(32)
+  assert.notEqual(await key(),first)
+  host='a'.repeat(32)
+  assert.equal(await key(),first)
+})
+
 test('LAN and relay share device key, explicit name, and an in-flight download without crossing credentials', async () => {
   let phase = 'downloading'
   const f = fixture({ native: { downloadToDownloads: () => '321', getFileDownloadStatus: () => JSON.stringify({ phase }) } })

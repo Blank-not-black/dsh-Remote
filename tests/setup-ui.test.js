@@ -295,6 +295,29 @@ test('V1 部分或全部旧地址已消失时提示重置并纳入新地址，�
   }
 })
 
+test('同名主机的多实例分别保存手动地址与排除项，默认实例兼容旧键', async () => {
+  const h = harness(), saved = new Map()
+  h.window.localStorage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) }
+  const api = h.window.DshSetup
+  const before = { ...healthy, hostname:'pc' }
+  const main = { ...before, instance:'default' }
+  const second = { ...before, instance:'p-' + 'a'.repeat(24) }
+  api.saveManualHostIPs(before, ['first.test'])
+  api.saveEnabledHostIPs(before, [before.lanIPs[0], 'first.test'])
+  assert.deepEqual([...api.enabledHostIPs(main)], [before.lanIPs[0], 'first.test'])
+  assert.deepEqual([...api.enabledHostIPs(second)], before.lanIPs)
+  api.saveManualHostIPs(second, ['second.test'])
+  api.saveEnabledHostIPs(second, [before.lanIPs[1], 'second.test'])
+  assert.deepEqual([...api.enabledHostIPs(second)], [before.lanIPs[1], 'second.test'])
+  assert.deepEqual([...api.enabledHostIPs(main)], [before.lanIPs[0], 'first.test'])
+  h.setup.update(main); await flush()
+  await h.find('button','已有 App，显示连接二维码').click()
+  assert.equal(h.codes.length, 1)
+  h.setup.update(second)
+  assert.equal(h.codes.length, 1)
+  assert.ok(h.all().filter(el => el.className === 'setup-qr').every(el => el.hidden && !el.children.length))
+})
+
 test('关闭的接口暂时消失不丢失排除项；只剩关闭地址时不静默重启用或生成空码', async () => {
   const h = harness(), saved = new Map()
   h.window.localStorage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) }

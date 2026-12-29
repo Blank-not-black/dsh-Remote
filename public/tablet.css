@@ -728,7 +728,7 @@ body.pad #view-home #first-pair { margin-top:clamp(10px,5vh,48px) }
     padding-right:max(9px,calc((100% - var(--mobile-page-width)) / 2 + 10px));
   }
   body.phone-portrait #group-drawer-trigger { padding:0; gap:6px; min-width:44px; letter-spacing:0; }
-  body.phone-portrait #group-drawer-trigger :is(.brand-dot,.brand-name) { display:none; }
+  body.phone-portrait #group-drawer-trigger :is(.remote-app-icon,.brand-name) { display:none; }
   body.phone-portrait #group-drawer-trigger .brand-sidebar-icon { order:-1; width:21px; height:21px; margin-inline:11px 6px; color:var(--dsr-accent-strong); }
   body.phone-portrait #brand-group-name { max-width:min(31vw,15ch); font-size:14px; letter-spacing:0; }
   body.phone-portrait .mobile-page-head { margin-bottom:10px; }

@@ -12,7 +12,7 @@ export function watchDoctorWorkspaces(ctx) {
     child.effect(()=>()=>registries.delete(ctx),'dsh-remote: doctor workspace targets')
   })
 }
-export function readDoctorTarget(ctx) {
+export function readDoctorTarget(ctx, gateway) {
   let version=''
   try { const pkg=JSON.parse(readFileSync(join(DOCTOR_PLUGIN_ROOT,'package.json'),'utf8'));if(pkg.name==='dsh-remote-plugin')version=pkg.version } catch {}
   let workspaces=[]
@@ -20,5 +20,9 @@ export function readDoctorTarget(ctx) {
     const registry=registries.get(ctx) ?? ctx.get?.('workspaceRegistry') ?? ctx.get?.('workspace'),rows=registry?.list?.()
     if(Array.isArray(rows))workspaces=rows.slice(0,100).filter(row=>typeof row?.id==='string'&&typeof row?.path==='string').map(row=>({workspaceId:row.id.slice(0,200),title:String(row.title||row.name||'').slice(0,200),path:row.path.slice(0,4096)}))
   } catch {}
-  return {ok:true,schema:1,plugin:{path:DOCTOR_PLUGIN_ROOT,version,kind:'loaded-plugin'},skill:{name:'dsh-remote-doctor',status:doctorSkillStatus(ctx)},workspaces}
+  const { instance, port } = gateway || {}
+  const local = typeof instance === 'string' && /^(default|desktop|web|p-[a-f0-9]{24})$/.test(instance)
+    && Number.isInteger(port) && port >= 1 && port <= 65535
+  return {ok:true,schema:1,plugin:{path:DOCTOR_PLUGIN_ROOT,version,kind:'loaded-plugin'},skill:{name:'dsh-remote-doctor',status:doctorSkillStatus(ctx)},workspaces,
+    ...(local && {gateway: {instance, port}})}
 }

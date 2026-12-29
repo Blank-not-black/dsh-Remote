@@ -99,6 +99,157 @@ test('the owner settings proxy only forwards reviewed rename fields and checks d
   assert.equal(Object.hasOwn(calls.at(-1),'defaultRole'),false)
 })
 
+const owner = { account: 'a'.repeat(32), host: 'b'.repeat(32) }
+const version = 'c'.repeat(32), other = 'd'.repeat(32), device = 'e'.repeat(32)
+const offer = { currency: 'CNY', priceCents: 625, maxInitialPeriods: 4, maxHosts: 5 }
+const conflict = [{ role: 'limited', scope: owner.host }, { role: 'limited', scope: other }]
+function ownerSnapshot() {
+  return { configured: true, ...owner,
+    hosts: [{ id: owner.host, name: '书房', urls: [] }, { id: other, name: '客厅', urls: [] }],
+    devices: [{ id: device, name: '手机', role: 'limited', roleVersion: version, roleSeq: 12,
+      roleConflict: structuredClone(conflict), roleSuspended: true }],
+    billing: { manual: true, known: true, ...offer, services: [], hosts: [], orders: [] } }
+}
+test('owner tree passes only confirmed role versions, reviewed choices and numeric service quotes', async () => {
+  const { createPhoneSettings } = await import('../packages/plugin/phone-settings.mjs')
+  const tree = ownerSnapshot(), calls = []
+  tree.devices[0].roleConflict[0].pub = tree.devices[0].roleHistory = 'private'
+  tree.billing.services.push({ id: '1'.repeat(16), active: true, maxHosts: 2, seats: [], token: 'private' })
+  const service = createPhoneSettings({ proxyGateway: async (url, method, body) => {
+    const request = JSON.parse(body)
+    calls.push(request)
+    if (request.action === 'checkout') return { status: 200, json: { order: { id: 'R' + 'B'.repeat(16), ticket: 'x'.repeat(43) } } }
+    return { status: 200, json: tree }
+  } })
+  const call = (operation, fields = {}, local = true) => service({ action: 'ownerTree', operation, confirm: true, ...fields }, { local })
+  const role = { ...owner, id: device, role: 'manager', expectedRoleVersion: version, resolveConflict: true }
+  const order = { id: owner.host, service: '', months: 4, quote: offer }
+  for (const [op, fields] of [['setRole', role], ['checkout', order]]) {
+    await assert.rejects(call(op, { ...fields, confirm: false }), { code: 'CONFIRM_REQUIRED' })
+    await assert.rejects(call(op, fields, false), { code: 'FORBIDDEN' })
+  }
+  for (const patch of [{ resolveConflict: 'yes' }, { expectedRoleVersion: undefined }, { host: 'other' }, { account: [] }])
+    await assert.rejects(call('setRole', { ...role, ...patch }), { code: 'INVALID_ACTION' })
+  for (const patch of [{ currency: 'USD' }, { priceCents: Number.MAX_SAFE_INTEGER }, { maxHosts: 0 }, { maxInitialPeriods: 3 }])
+    await assert.rejects(call('checkout', { ...order, quote: { ...offer, ...patch } }), { code: 'INVALID_ACTION' })
+  await assert.rejects(call('checkout', { ...order, quote: undefined }), { code: 'INVALID_ACTION' })
+  assert.equal(calls.length, 0)
+  const { tree: projected } = await call('sync')
+  assert.doesNotMatch(JSON.stringify(projected), /private/)
+  assert.deepEqual(projected.devices[0].roleConflict, conflict)
+  assert.equal(projected.devices[0].roleSuspended, true)
+  assert.equal(projected.devices[0].roleVersion, version)
+  assert.equal(projected.devices[0].roleSeq, 12)
+  for (const [key, value] of Object.entries(offer)) assert.equal(projected.billing[key], value)
+  assert.equal(projected.billing.services[0].maxHosts, 2)
+  await call('setRole', { ...role, scope: other, roleHistory: 'private' })
+  assert.deepEqual(calls.at(-1), { action: 'setRole', ...role })
+  await call('checkout', { ...order, quote: { ...offer, wallet: 'private' } })
+  assert.deepEqual(calls.at(-1), { action: 'checkout', ...order })
+  await call('setRole', { id: device, role: 'personal' })
+  assert.deepEqual(calls.at(-1), { action: 'setRole', id: device, role: 'personal' })
+  await call('checkout', { id: owner.host, service: '', months: 3 })
+  assert.deepEqual(calls.at(-1), { action: 'checkout', id: owner.host, service: '', months: 3 })
+})
+
+// Render the registered Desktop settings component with the real local proxy.
+// Only the host hooks and the gateway's tree response are synthetic.
+async function ownerPanel(tree) {
+  const { createPhoneSettings } = await import('../packages/plugin/phone-settings.mjs')
+  let plugin, panel, state, slot, reject
+  const calls = [], refs = []
+  const service = createPhoneSettings({ proxyGateway: async (_, method, body) => {
+    const request = JSON.parse(body)
+    calls.push(request)
+    if (reject) return { status: 409, json: { error: reject } }
+    return { status: 200, json: request.action === 'checkout' ?
+      { order: { id: 'R' + 'A'.repeat(16), ticket: 'x'.repeat(43) } } : tree }
+  } })
+  state = { page: 'owner', excluded: [], form: {}, data: { local: true, running: true, ips: [] },
+    ...await service({ action: 'ownerTree', operation: 'sync' }, { local: true }) }
+  calls.length = 0
+  const React = { useState: () => [state, next => { state = next }], useEffect() {},
+    useRef: current => refs[slot++] ??= { current },
+    createElement: (tag, props, ...children) => ({ tag, props, children: children.flat(Infinity) }) }
+  const load = module => { plugin = module.factory(name => name === 'react' ? React : { defineStore: d => d }) }
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname, '../packages/plugin/client.js'), 'utf8'), {
+    URL, AbortController, location: { protocol: 'dsh-app:' }, document: { hidden: false }, window: { __ModuleLoader__: { load } },
+    setTimeout() {}, clearTimeout() {}, fetch: async (url, options) => {
+      try {
+        const reply = await service(JSON.parse(options.body), { local: true })
+        return { ok: true, json: async () => ({ ok: true, ...reply }) }
+      } catch (e) { return { ok: false, json: async () => ({ code: e.code }) } }
+    },
+  })
+  plugin.apply({ effect: fn => fn(), slots: { inject: (name, fn) => name === 'settings.section' && fn(),
+    register: (options, component) => { panel = component } } })
+  const render = () => { slot = 0; return panel({ wide: true }) }
+  const text = node => typeof node === 'string' ? node : (node?.children || []).map(text).join(' ')
+  const buttons = node => node?.tag === 'button' ? [node] : (node?.children || []).flatMap(buttons)
+  const button = title => buttons(render()).find(b => b.props['aria-label'] === title)
+  const click = title => { const b = button(title); assert.ok(b && !b.props.disabled, title); b.props.onClick() }
+  return { calls, text: () => text(render()), button, click, fail: code => { reject = code } }
+}
+const settled = () => new Promise(resolve => setImmediate(resolve))
+test('Desktop resolves a specific reviewed conflict and discards confirmation if its version changes', async () => {
+  const tree = ownerSnapshot(), f = await ownerPanel(tree), d = tree.devices[0]
+  assert.match(f.text(), /权限冲突.*已暂停访问.*书房 bbbbbb.*客厅 dddddd/)
+  for (const role of ['管理设备', '普通设备', '受限设备']) assert.ok(f.button('解决冲突并设为' + role))
+  const choose = '解决冲突并设为受限设备'
+  f.click('同步设备')
+  f.click(choose)
+  d.roleVersion = 'f'.repeat(32)
+  await settled()
+  assert.equal(f.button('确认' + choose), undefined)
+  f.click(choose)
+  assert.match(f.text(), /仅允许访问这台电脑.*书房 bbbbbb/)
+  f.click('确认' + choose)
+  await settled()
+  assert.deepEqual(f.calls, [{ action: 'sync' }, { action: 'setRole', id: device, role: 'limited', ...owner,
+    expectedRoleVersion: d.roleVersion, resolveConflict: true }])
+  tree.devices = [{ id: device, name: '手机', role: 'personal', roleVersion: version }]
+  f.click('同步设备')
+  await settled()
+  f.fail('ROLE_CHANGED')
+  f.click('设为管理设备')
+  f.click('确认设为管理设备')
+  await settled()
+  assert.deepEqual(f.calls.at(-1), { action: 'setRole', id: device, role: 'manager', ...owner, expectedRoleVersion: version })
+  assert.match(f.text(), /权限已变更，请同步设备/)
+})
+
+test('Desktop confirms the quoted amount, distinguishes renewal seats and blocks stale or unsupported offers', async () => {
+  const tree = ownerSnapshot(), service = '1'.repeat(16)
+  tree.billing.services = [{ id: service, active: true, maxHosts: 1, renewable: 2,
+    seats: [{ id: 'occupied', host: owner.host }] }]
+  const f = await ownerPanel(tree)
+  assert.match(f.text(), /¥6.25.*任选 5 台主机.*资格 1 · 1\/1 台.*增购资格 · 增加 5 个名额.*另留 4 个空位/)
+  assert.equal(f.button('客厅的中转名额').props.disabled, true)
+  f.click('续费资格 1 · ¥6.25')
+  f.click('确认续费资格 1 · ¥6.25')
+  await settled()
+  assert.deepEqual(f.calls.at(-1), { action: 'checkout', service, id: '', months: 1, quote: { ...offer, maxHosts: 1 } })
+  tree.billing.services[0].renewable = 0
+  f.click('刷新权益')
+  await settled()
+  for (let i = 1; i < 4; ++i) f.click('＋')
+  assert.equal(f.button('＋').props.disabled, true)
+  f.click('增购 5 个名额 · ¥25')
+  f.click('刷新权益')
+  tree.billing.priceCents = 675
+  await settled()
+  assert.doesNotMatch(f.text(), /确认增购/)
+  f.click('增购 5 个名额 · ¥27')
+  f.click('确认增购 5 个名额 · ¥27')
+  await settled()
+  assert.deepEqual(f.calls.at(-1), { action: 'checkout', service: '', id: other, months: 4, quote: { ...offer, priceCents: 675 } })
+  tree.billing.currency = 'USD'
+  f.click('刷新权益')
+  await settled()
+  assert.match(f.text(), /报价格式暂不支持/)
+  assert.doesNotMatch(f.text(), /增购资格|确认增购/)
+})
+
 test('full access records are explicit, local and protect the admin connection', async () => {
   const { createPhoneSettings } = await import('../packages/plugin/phone-settings.mjs')
   const service = createPhoneSettings({ proxyGateway: async path => {
@@ -172,6 +323,30 @@ test('settings distinguish authenticated app, phone web and desktop web on one I
   await service({ action: 'rename', id: 'phone', name: '一号机' })
   assert.deepEqual(JSON.parse(calls.at(-1)[2]), { id: 'phone', ip: phone.ip, name: '一号机' })
 })
+test('a tree and two device keys on the same installation remain independent disconnect targets', async () => {
+  const { service, source, calls } = await settings()
+  const phone = source.devices[0], session = 'a'.repeat(32)
+  source.deviceKeys.entries.push({ id: 'new', note: '新密钥', token: 'test-new-key' })
+  source.devices = [
+    { ...phone, id:'old', authType:'device', credentialId:'key', model:'Old model' },
+    { ...phone, id:'tree', authType:'tree', credentialId:'key', pairSession:session },
+    { ...phone, id:'new', authType:'device', credentialId:'new' },
+  ]
+  const view = await service({ action:'summary', session })
+  assert.deepEqual(view.devices.map(d => [d.id, d.authType, d.keyId, d.name, !!d.justPaired]), [
+    ['old', 'device', 'key', '手机', false],
+    ['tree', 'tree', '', 'Android 设备', true],
+    ['new', 'device', 'new', '新密钥', false],
+  ])
+  assert.doesNotMatch(JSON.stringify(view), /test-new-key|test-device-token/)
+  const log = await service({action:'accessLog'}, {local:true})
+  assert.deepEqual(log.entries.map(d=>d.authType), ['device', 'tree', 'device'])
+  await service({action:'disconnect', id:'old'})
+  assert.deepEqual(calls.at(-1), ['/admin/api/kick', 'POST', JSON.stringify({ip:'old'})])
+  await service({action:'disconnect', id:'tree'})
+  assert.deepEqual(calls.at(-1), ['/admin/api/kick', 'POST', JSON.stringify({ip:'tree'})])
+})
+
 test('a new route retains the app model, older background clients expose just the model and never borrow it by IP', async () => {
   const { service, source } = await settings()
   const [recent, older] = source.devices
@@ -231,6 +406,8 @@ test('gateway settings show running version and cached update state, require sto
 })
 test('settings QR round-trips every enabled address, signed refresh identity and exclusions through the bundled decoder', async () => {
   const { service, source } = await settings()
+  source.instance = 'p-' + 'a'.repeat(24)
+  assert.equal((await service({action:'summary'})).instance, source.instance)
   source.pairingRelay = { publicUrl: 'https://relay.example.test' }
   const result = await service({ action: 'pair', dedicated: false, excluded: ['192.168.5.6'] })
   const url = decode(result.matrix)

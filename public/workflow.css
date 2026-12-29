@@ -46,7 +46,7 @@
   box-shadow:none;
 }
 .mobile-ui #group-drawer-trigger { min-height:44px; padding-inline:0 4px; }
-.mobile-ui #group-drawer-trigger .brand-dot { max-width:30px; }
+.mobile-ui #group-drawer-trigger .remote-app-icon { flex:none; border-radius:6px; }
 .mobile-ui #group-drawer-trigger .brand-name { font-size:15px; }
 .mobile-ui #conn-badge { max-width:min(34vw,144px); padding-inline:10px; line-height:1.2; }
 .mobile-ui #btn-plugin-shortcuts { width:44px; height:44px; }

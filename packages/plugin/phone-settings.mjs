@@ -12,6 +12,8 @@ const label = value => typeof value === 'string' ? value.slice(0, 80) : ''
 const ipv4 = ip => isIPv4(ip) && !/^(?:127|0)\./.test(ip)
 const rows = value => Array.isArray(value) ? value : []
 const loopback = host => /^(127\.|localhost$|\[?::1\]?$)/i.test(host)
+const instanceOf = state => /^(web|desktop|p-[0-9a-f]{24})$/.test(state.instance) ? state.instance : 'default'
+const connectionAuth = d => ['tree', 'device', 'shared', 'quick', 'admin', 'anonymous'].includes(d.authType) ? d.authType : ''
 
 // Both scripts are the fixed, packaged WebUI sources (UMD and browser IIFE).
 // Only run them for an explicit QR request. No code comes from an HTTP input.
@@ -34,7 +36,10 @@ function encodeQr(state, token, addresses, excluded, download, tracking, session
   scripts ??= ['setup.js', 'qrcode.min.js'].map(name =>
     new Script(readFileSync(new URL('./public/' + name, import.meta.url), 'utf8'), { filename: name }))
   const scope = { URL, URLSearchParams, window: { localStorage: { getItem(key) {
-    if (key === 'dshAdminExcludedHostIPsV2') return JSON.stringify({ [state.hostname + '|' + state.host]: excluded })
+    if (key === 'dshAdminExcludedHostIPsV2') {
+      const instance = instanceOf(state)
+      return JSON.stringify({ [state.hostname + '|' + state.host + (instance === 'default' ? '' : '|' + instance)]: excluded })
+    }
     return null
   } } } }
   for (const script of scripts) script.runInNewContext(scope)
@@ -127,8 +132,7 @@ function deviceKind(d) {
   if (d.kind === 'app') return 'app'
   return /Android|iPhone|iPad|HarmonyOS|Mobile/i.test(d.ua || '') ? 'mobileWeb' : 'desktopWeb'
 }
-function deviceName(d, keys, model) {
-  const key = keys.find(k => k.id === d.credentialId)?.note
+function deviceName(d, key, model) {
   const custom = /^(?:新手机|我的设备|局域网配对设备|Android 手机|Android phone)$/.test(key) ? '' : key
   return label(d.note || custom || model || key)
     || (d.kind !== 'app' ? deviceKind(d) === 'mobileWeb' ? '手机浏览器' : '电脑浏览器'
@@ -143,32 +147,35 @@ function phoneList(state, session) {
     if (d.kind === 'browser' && !(d.clientId && (d.channels?.host || d.channels?.mux))) return false
     return true
   })
-  // A background poll or relay probe may be newer than host.describe on LAN.
-  // Prefer the explicit model for this client, never borrow a label based on IP.
+  // A new gateway's id is the exact disconnect target, including its grant.
+  // Only older gateways used clientId to coalesce routes of one phone.
+  const rowId = d => d.authType ? d.id : d.clientId || d.id
   const models = new Map()
   const matched = session && clients.find(d => d.clientId && d.pairSession === session && d.online && d.kind !== 'browser')
   for (const d of clients) {
-    if (d.kind === 'app' && d.clientId && d.model && !models.has(d.clientId)) models.set(d.clientId, label(d.model))
+    if (d.kind === 'app' && d.clientId && d.model && !models.has(rowId(d))) models.set(rowId(d), label(d.model))
   }
   return clients.filter(d => {
-    const id = d.clientId || d.id
+    const id = rowId(d)
     if (!id || seen.has(id)) return false
     seen.add(id)
     return true
   }).map(d => {
     let model = ''
     if (d.kind === 'app') {
-      model = models.get(d.clientId) || label(d.model)
+      model = models.get(rowId(d)) || label(d.model)
       if (!model) {
         const legacy = /Android [^;()]{1,32};\s*([\p{L}\p{N} ._+/-]{2,64}) Build\//u.exec(String(d.ua || '').slice(0, 256))?.[1]?.trim()
         if (legacy && !/^(?:unknown|generic|sdk|K)$/i.test(legacy)) model = legacy
       }
     }
+    const key = !d.authType || d.authType === 'device' ? keys.find(k => k.id && k.id === d.credentialId) : null
+    const authType = connectionAuth(d)
     return { id: d.id, ip: label(d.ip), online: !!d.online, lastSeen: Number(d.lastSeen) || 0,
       firstSeen: Number(d.firstSeen) || 0, requests: Number(d.requests) || 0, failures: Number(d.authFailures) || 0,
-      keyId: keys.find(k => k.id === d.credentialId)?.id || '', realtime: !!(d.channels?.host || d.channels?.mux),
-      ...(matched && matched.clientId === d.clientId ? { justPaired: true } : {}),
-      name: deviceName(d, keys, model), kind: deviceKind(d), note: label(d.note), model }
+      ...(authType && { authType }), keyId: key?.id || '', realtime: !!(d.channels?.host || d.channels?.mux),
+      ...(matched && rowId(matched) === rowId(d) ? { justPaired: true } : {}),
+      name: deviceName(d, key?.note, model), kind: deviceKind(d), note: label(d.note), model }
   })
 }
 
@@ -280,6 +287,37 @@ async function relayAdministration(input, proxyGateway) {
   return view
 }
 
+const treeRoles = ['manager', 'personal', 'limited']
+const treeTag = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
+const positive = n => Number.isSafeInteger(n) && n > 0
+function treeDevice({ id, name, role, scope, roleVersion, roleSeq, roleConflict, roleSuspended }) {
+  const row = { id, name, role, scope }
+  if (roleVersion !== undefined) {
+    if (!treeTag(roleVersion)) failure('INVALID_TREE')
+    row.roleVersion = roleVersion
+  }
+  if (positive(roleSeq)) row.roleSeq = roleSeq
+  if (roleSuspended === true) row.roleSuspended = true
+  if (roleConflict !== undefined) {
+    if (!Array.isArray(roleConflict)) failure('INVALID_TREE')
+    row.roleConflict = roleConflict.map(item => {
+      if (!treeRoles.includes(item?.role) || item.role === 'limited' && !treeTag(item.scope)) failure('INVALID_TREE')
+      return { role: item.role, ...(item.role === 'limited' ? { scope: item.scope } : {}) }
+    })
+  }
+  return row
+}
+// Keep missing fields compatible with the previous gateway. Explicitly invalid
+// limits must not fall back to the legacy offer on the confirmation screen.
+function treeQuote({ currency, priceCents, maxHosts, maxInitialPeriods }) {
+  return {
+    currency: currency === 'CNY' ? currency : '',
+    priceCents: positive(priceCents) ? priceCents : 0,
+    maxHosts: positive(maxHosts) ? maxHosts : 0,
+    maxInitialPeriods: positive(maxInitialPeriods) ? maxInitialPeriods : 0,
+  }
+}
+
 // The desktop acts as the local owner. Signed controller traffic and encrypted
 // replication stay on the gateway. A normal refresh never returns a credential.
 async function ownerTree(input, proxyGateway) {
@@ -310,10 +348,31 @@ async function ownerTree(input, proxyGateway) {
         return { id: item.id, count: item.count, ...(item.service !== undefined ? { service: item.service } : {}) }
       })
     } else {
-      if (key === 'months' ? !Number.isInteger(value) || value < 1 || value > 3 : key === 'need' ? !Number.isInteger(value) || value < 0 || value > 3 :
+      if (key === 'months' ? !positive(value) : key === 'need' ? !Number.isInteger(value) || value < 0 || value > 3 :
           ['cloud', 'enabled'].includes(key) ? typeof value !== 'boolean' : typeof value !== 'string') failure('INVALID_ACTION')
       payload[key] = value
     }
+  }
+  if (action === 'setRole') {
+    if (!treeRoles.includes(payload.role)) failure('INVALID_ROLE')
+    for (const key of ['account', 'host', 'expectedRoleVersion']) {
+      if (input[key] === undefined) continue
+      if (!treeTag(input[key])) failure('INVALID_ACTION')
+      payload[key] = input[key]
+    }
+    if (input.resolveConflict !== undefined) {
+      if (input.resolveConflict !== true || !payload.expectedRoleVersion) failure('INVALID_ACTION')
+      payload.resolveConflict = true
+    }
+  }
+  if (action === 'checkout') {
+    if (input.quote !== undefined) {
+      const quote = treeQuote(input.quote || {})
+      if (!quote.currency || !quote.maxHosts || !quote.priceCents || !quote.maxInitialPeriods ||
+          !Number.isSafeInteger(quote.priceCents * quote.maxInitialPeriods)) failure('INVALID_ACTION')
+      payload.quote = quote
+    }
+    if (payload.months > (payload.quote?.maxInitialPeriods ?? 3)) failure('INVALID_ACTION')
   }
   const body = JSON.stringify(payload)
   if (Buffer.byteLength(body) > 350000) failure('INVALID_ACTION')
@@ -352,6 +411,7 @@ async function ownerTree(input, proxyGateway) {
   if (v.configured === false) return { tree: { configured: false, roster } }
   if (!v.configured || !v.billing || !Array.isArray(v.hosts) || !Array.isArray(v.devices)) failure('INVALID_TREE')
   const { known, closed, available, error, orders, waiting, hosts } = v.billing
+  const offer = treeQuote({ currency: 'CNY', priceCents: 500, maxHosts: 3, maxInitialPeriods: 3, ...v.billing })
   const url = waiting?.url
   if (url && !/^https:\/\/ifdian\.net\/order\/create\?/.test(url)) failure('INVALID_TREE')
   return { tree: {
@@ -360,14 +420,15 @@ async function ownerTree(input, proxyGateway) {
     ...(v.upgrade&&typeof v.upgrade.id==='string'&&typeof v.upgrade.device==='string'&&typeof v.upgrade.target==='string'?
       {upgrade:{id:v.upgrade.id,device:v.upgrade.device,target:v.upgrade.target,until:v.upgrade.until,
         phone:label(v.upgrade.phone),computer:label(v.upgrade.computer)}}:{}),
-    devices: v.devices.map(({ id, name, role, scope }) => ({ id, name, role, scope })),
+    devices: v.devices.map(treeDevice),
     hosts: v.hosts.map(({ id, name, urls, cloud, autoName }) => ({ id, name, urls, cloud, autoName })),
     billing: {
-      known, closed, available, error,
-      ...(v.billing.manual ? { manual: true, applications: rows(v.billing.applications).map(({id,service,host,months,status}) => ({id,service,host,months,status})) } : {}),
+      known, closed, available, error, maxHosts: offer.maxHosts,
+      ...(v.billing.manual ? { manual: true, ...offer, applications: rows(v.billing.applications).map(({id,service,host,months,status}) => ({id,service,host,months,status})) } : {}),
       treeReady: v.billing.treeReady === true,
-      services: rows(v.billing.services).map(({id, active, pending, expiresAt, plan, seats, renewable, usedBytes}) => ({
+      services: rows(v.billing.services).map(({id, active, pending, expiresAt, plan, seats, renewable, usedBytes, maxHosts}) => ({
         ...(v.billing.manual ? {renewable,usedBytes} : {}),
+        maxHosts: maxHosts === undefined ? offer.maxHosts : positive(maxHosts) ? maxHosts : 0,
         id, active, pending, expiresAt, plan, seats: rows(seats).map(({id, host, pending}) => ({id, host, pending})),
       })),
       waiting: waiting && { count: waiting.count, paid: waiting.paid, ids: waiting.ids, url },
@@ -533,7 +594,7 @@ export function createPhoneSettings({ proxyGateway, startGateway, stopGateway, g
     if (records) {
       const entries = rows(state.devices).filter(d => typeof d.id === 'string' && d.id)
       if (action === 'accessLog') return { entries: entries.map(d => ({
-        id: d.id, ip: label(d.ip), note: label(d.note), kind: label(d.kind), online: !!d.online,
+        id: d.id, ip: label(d.ip), note: label(d.note), kind: label(d.kind), authType: connectionAuth(d), online: !!d.online,
         lastSeen: Number(d.lastSeen) || 0, requests: Number(d.requests) || 0,
         failures: Number(d.authFailures) || 0, ua: typeof d.ua === 'string' ? d.ua.slice(0, 400) : '',
         mux: !!d.channels?.mux, host: !!d.channels?.host,
@@ -571,7 +632,7 @@ export function createPhoneSettings({ proxyGateway, startGateway, stopGateway, g
         sharedLocked: !!state.tokenFromEnv, keysSupported: !!state.deviceKeys?.supported,
         runtime: { requests: Number(state.totalRequests) || 0, failures: Number(state.authFailures) || 0,
           platform: label(state.platform), mux: !!state.events?.mux?.connected, host: !!state.events?.host?.connected },
-        running: true, hostname: label(state.hostname), host: label(state.host), port: Number(state.port),
+        running: true, instance: instanceOf(state), hostname: label(state.hostname), host: label(state.host), port: Number(state.port),
         quickPair: state.capabilities?.pairingSession === 1,
         personalPair: local && state.capabilities?.personalPair === 1,
         ...(local ? { cloudflare: quickView(state.cloudflare) } : {}),

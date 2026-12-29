@@ -65,14 +65,15 @@ export function registerFileDeliveryTools(ctx, { gatewayBase, gatewayToken, fetc
     if (!tools?.register || !scoped.fs?.resolve || !scoped.workingDirectory?.ensure) return
     const request = async (method, body, signal) => {
       const token = gatewayToken()
-      if (!token) throw Object.assign(new Error('Remote 网关尚未就绪，请先启动网关'), { confirmed: true })
+      const base = token && await gatewayBase()
+      if (!base) throw Object.assign(new Error('Remote 网关尚未就绪，请先启动网关'), { confirmed: true })
       const timeout = AbortSignal.timeout(55000)
       const combined = new AbortController()
       const abort = () => combined.abort()
       signal?.addEventListener('abort', abort, { once: true }); timeout.addEventListener('abort', abort, { once: true })
       if (signal?.aborted) abort()
       try {
-        const response = await fetchImpl(gatewayBase() + '/admin/api/file-inbox', { method, headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}), signal: combined.signal, redirect: 'error' })
+        const response = await fetchImpl(base + '/admin/api/file-inbox', { method, headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}), signal: combined.signal, redirect: 'error' })
         const data = await response.json()
         if (!response.ok) throw Object.assign(new Error('Remote 文件投递被拒绝：' + String(data.error || response.status).slice(0, 100)), { confirmed: response.status < 500 })
         return data

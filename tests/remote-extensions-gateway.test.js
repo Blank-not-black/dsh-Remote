@@ -438,6 +438,9 @@ test('real plugin runtime through the gateway: list, manifest, render, scoped ac
   })
   const profile = path.join(env.DSH_HOME, 'profiles', 'test')
   env.TEST_REMOTE_UI_PROFILE = profile
+  const {gatewayProfile} = await import('../packages/plugin/gateway-profile.mjs')
+  const layout = gatewayProfile({name:'test',home:env.DSH_HOME},{home})
+  env.DSH_REMOTE_INSTANCE = layout.instance
   fs.mkdirSync(profile, {recursive:true})
   fs.writeFileSync(path.join(profile,'package.json'),JSON.stringify({ dsh:{profile:{bundles:[]}} }))
   // Reuse the existing fixture that mounts the real plugin apply(ctx) behind a

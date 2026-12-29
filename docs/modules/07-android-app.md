@@ -8,6 +8,10 @@
 
 Capacitor WebView 承载根 `public/`，系统层负责下载、安装、inset、后台轮询、通知和 deep link；峰谷提醒使用主机 `dsh-cost-meter` 的规则，由 Android 接收器发送通知。功能测试页保留导航，Android 的 ASR 页面、SpeechRecognizer 桥和麦克风权限已移除；鸿蒙的诊断是独立实现。
 
+### 多主机迁移
+
+已启用的加密中转配置最多 8 个，防降级标记单独保留，不占用启用名额。后台事件池最多 16 条并发通道，按主机数量缩短单轮长轮询等待。解码后超过 128 Ki 字符的响应限两个同时读取，单响应上限 12 Mi 字符。读取失败不推进游标。峰谷提醒只跟随当前主机，后台事件订阅仍可包含多台主机。见 `tests/pending-notifications.test.js` 与 `tests/fixtures/android-multi-poll.cjs`。
+
 ## 2. 代码结构
 
 | 文件 | 作用 |
@@ -31,6 +35,8 @@ Capacitor WebView 承载根 `public/`，系统层负责下载、安装、inset�
 - Android 最低 SDK 24，compile/target SDK 36，构建使用 JDK 21。
 
 ## 4. 具体实现方式
+
+`RemotePollService` 给普通消息汇总标记 `pending_messages`，`MainActivity` 转成 Web 导航的 `kind: "messages"`。普通消息只打开对应会话。审批和提问走各自的请求标识。删除活动地址还需单独停用峰谷提醒，更新轮询列表无法清空独立保存的提醒凭据。回归用例见 `tests/android-multihost-routes.test.js`。
 
 MainActivity 注册三个 JS 对象：`NativeUpdate`、`NativeFile` 复用 UpdateBridge，`NativeBackground` 使用 BackgroundBridge，不再注册 NativeAsrTest。新版下载校验与安装复用同一文件；旧壳通过兼容方法处理，不能假定都有完整进度。
 

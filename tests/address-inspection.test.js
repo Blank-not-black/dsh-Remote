@@ -25,10 +25,10 @@ function fixture() {
     prompt:()=>prompts.shift(), confirm:()=>true, displayServerUrl:url=>url, serverTitle:s=>s.url,
     LS:{ set:(k,v)=>{values[k]=v}, get:k=>values[k] }, renderServers(){},
     selectPersonalHost(){}, selectFastestServer(){}, schedulePairedRefresh(){},
-    captureConnection:()=>({valid:()=>true}), resetFsForServer:()=>calls.push('reset'),
+    captureConnection:()=>({valid:()=>true}), resetFsForServer(){calls.push('reset')},
     openStreams:()=>calls.push('streams'), refreshAll:()=>calls.push('refresh'), syncBgConfig(){},
     showView:id=>calls.push(id), showSettingsPage:id=>calls.push(id), requestAnimationFrame(){},
-    revealAddressGroup(){}, verifiedCachePeer(){}, cacheKeyFor(){}, clearSessionCache(){},
+    revealAddressGroup(){}, verifiedCachePeer(){}, cacheKeyFor(){}, connectionCacheReadKeys(){return []}, clearSessionCache(){},
     window:{ DshHistory:{cacheClear(){}} },
   })
   vm.runInContext(script('account-tree.js'), c)

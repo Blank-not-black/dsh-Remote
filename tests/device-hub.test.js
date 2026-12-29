@@ -9,6 +9,9 @@ test('device overview counts only slots on active subscriptions including pendin
   const summary=global.DshDeviceHub.relaySummary
   const billing={known:true,services:[{active:true,seats:[{}, {pending:true}]},{active:false,seats:[{}]},{active:true,seats:[]}]}
   assert.match(summary({billing}),/2 \/ 6 台.*剩余 4 个名额/)
+  billing.maxHosts=5
+  billing.services[0].maxHosts=2
+  assert.match(summary({billing}),/2 \/ 7 台.*剩余 5 个名额/)
   assert.match(summary({billing:{known:true,hosts:[{linkable:'old'}]}}),/绑定/)
   assert.doesNotMatch(summary({billing:{...billing,known:false}}),/名额/)
 })

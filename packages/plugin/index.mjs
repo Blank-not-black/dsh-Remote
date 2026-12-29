@@ -53,8 +53,11 @@ let layout = gatewayProfile(null)
 function hostLayout(ctx) {
   let profile = detectProfile(ctx)
   if (!profile) {
+    let declared
+    try { declared = ctx.get?.('profileContext') } catch {}
+    if (declared?.name) throw Error('Cannot verify DSH profileContext')
     // Some Desktop builds do not expose profileContext to plugins.
-    const match = GATEWAY_SCRIPT.replaceAll('\\', '/').match(/^(.+)\/profiles\/(web|desktop)\/node_modules\//)
+    const match = GATEWAY_SCRIPT.replaceAll('\\', '/').match(/^(.+)\/profiles\/([a-zA-Z0-9][a-zA-Z0-9_-]*)\/node_modules\//)
     if (match) profile = { name: match[2], home: match[1] }
     else if (process.versions.electron) profile = { name: 'desktop', home: process.env.DSH_HOME }
   }
@@ -260,13 +263,24 @@ function readBody(req, maxBytes) {
   })
 }
 
+// A configured port can already belong to a sibling, even when the siblings
+// share an explicitly configured token. Probe before forwarding credentials.
+async function boundGatewayBase() {
+  const base = gatewayBase()
+  if (!layout.instance && (!layout.env.DSH_HOME || process.env.DSH_REMOTE_GATEWAY)) return base
+  const health = await gatewayRunning()
+  return health.running && health.base === base ? base : null
+}
+
 /** 转发到本地网关管理 API；缺少令牌返回 null，超时与连接失败保留具体错误。 */
 async function proxyGateway(path, method, body) {
   const token = gatewayToken()
   if (!token) return null
   try {
-    const res = await fetch(`${gatewayBase()}${path}`, {
-      method,
+    const base = await boundGatewayBase()
+    if (!base) return { status: 502, json: { ok: false, code: 'GATEWAY_UNREACHABLE', error: '未找到当前配置的网关，请检查实例和端口' } }
+    const res = await fetch(`${base}${path}`, {
+      method, redirect: 'error',
       headers: {
         authorization: `Bearer ${token}`,
         'content-type': 'application/json',
@@ -300,6 +314,7 @@ function runExit(cmd, args) {
 }
 
 const GATEWAY_ENV_KEYS = [
+  'DSH_HOME',
   'TOKEN', 'TOKEN_FILE', 'DSH_REMOTE_TOKEN', 'DSH_REMOTE_DEVICE_KEYS', 'DSH_REMOTE_FS_ROOT', 'DSH_REMOTE_FS_WORKSPACE_CACHE_MS', 'DSH_REMOTE_FS_MAX_UPLOAD',
   'DSH_REMOTE_DSH_COOKIE_FILE',
   'DSH_REMOTE_NOTES', 'DSH_REMOTE_WORKBENCH', 'DSH_REMOTE_ADVERTISE_HOSTS', 'DSH_REMOTE_DSH_SERVICE', 'DSH_REMOTE_SYSTEMCTL', 'DSH_REMOTE_DSH_CONTROL_MODE',
@@ -355,14 +370,14 @@ async function gatewayRunning() {
 }
 async function probeGatewayRunning(base) {
   try {
-    const res = await fetch(`${base}/health?probe=live`, { signal: AbortSignal.timeout(6000) })
+    const res = await fetch(`${base}/health?probe=live`, { signal: AbortSignal.timeout(6000), redirect: 'error' })
     if (!res.ok) return { running: false }
     const data = await res.json().catch(() => ({}))
     // Early 0.7.x live probes deliberately omit readiness/upstream fields.
     // Recognize that exact compact shape without invoking the old, blocking
     // full health check. Public health never authorizes a PID kill: takeover
     // still requires the existing token and /admin/api/shutdown below.
-    if (data.instance && data.instance !== (layout.instance || 'default') && !process.env.DSH_REMOTE_GATEWAY)
+    if ((layout.instance || !process.env.DSH_REMOTE_GATEWAY) && (data.instance ?? 'default') !== (layout.instance || 'default'))
       return { running: false }
     const compact = data.ok === true && data.probe === 'live' && data.liveness?.ok === true
       && !Object.hasOwn(data, 'pid') && !Object.hasOwn(data, 'upstream') && !Object.hasOwn(data, 'events')
@@ -410,7 +425,7 @@ async function killGateway(health) {
   if (!token) return false
   try {
     const res = await fetch(`${health.base || gatewayBase()}/admin/api/shutdown`, {
-      method: 'POST', headers: { authorization: `Bearer ${token}`, 'x-dsh-remote-client': 'admin' },
+      method: 'POST', redirect: 'error', headers: { authorization: `Bearer ${token}`, 'x-dsh-remote-client': 'admin' },
       signal: AbortSignal.timeout(2000),
     })
     const body = await res.json().catch(() => ({}))
@@ -872,7 +887,7 @@ async function startGateway({ authAttempted = false } = {}) {
   }
   const port = readGatewayPort()
   const host = readGatewayHost()
-  if (await portInUse(port)) {
+  if (layout.conflicts?.(port) || await portInUse(port)) {
     logGateway(`端口 ${port} 已被占用, 拒绝启动`)
     return { ok: false, running: false, error: `端口 ${port} 已被占用，请在插件页修改网关端口后重试` }
   }
@@ -1030,8 +1045,7 @@ function ensureGateway() {
       const upstream = upstreamUrlForListener(dshListen)
       const oldUpstream = health.upstream || ''
       const oldVersion = health.version || '?'
-      const versionMismatch = oldVersion !== version ||
-        (layout.instance && !health.instance && !process.env.DSH_REMOTE_GATEWAY)
+      const versionMismatch = oldVersion !== version
       const actualRuntime = runtime.desktopHost ? await gatewayRuntimeForStatus(undefined, health) : null
       // DSH 重启后接管遗留的宿主解释器，或应用新的外部解释器配置。
       // 本进程已尝试并回退的实例不再反复重启，避免坏候选导致重启风暴。
@@ -1121,8 +1135,10 @@ function statsSend(session, event) {
   const prev = statsQueues.get(session.id) || Promise.resolve()
   const next = prev.then(async () => {
     try {
-      await fetch(`${gatewayBase()}/stats/ingest`, {
-        method: 'POST',
+      const base = await boundGatewayBase()
+      if (!base) return
+      await fetch(`${base}/stats/ingest`, {
+        method: 'POST', redirect: 'error',
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(2000),
@@ -1515,7 +1531,8 @@ async function serveStatic(req, res, ctx) {
     if(pathname===`${MOUNT}/api/doctor/target` && !remoteCommandAuthorized(req))return sendJson(res,401,{ok:false,code:'unauthorized'})
     if(req.method!=='GET')return sendJson(res,405,{ok:false,code:'read-only'})
     if([...new URL(req.url,'http://x').searchParams].length)return sendJson(res,400,{ok:false,code:'invalid-query'})
-    return sendJson(res,200,readDoctorTarget(ctx))
+    const gateway = process.env.DSH_REMOTE_GATEWAY ? undefined : { instance: layout.instance || 'default', port: Number(readGatewayPort()) }
+    return sendJson(res,200,readDoctorTarget(ctx, gateway))
   }
   if (pathname === `${MOUNT}/api/host-description`) {
     res.setHeader('cache-control', 'no-store')
@@ -1688,6 +1705,7 @@ async function serveStatic(req, res, ctx) {
     sendJson(res, 200, {
       ok: true,
       mode: 'plugin',
+      instance: layout.instance || 'default',
       gatewayRunning: health.running,
       gatewayAuthError: health.running && (!localToken || proxied?.status === 401 || proxied?.status === 403) ? GATEWAY_AUTH_HINT : '',
       gatewayVersion: health.version || '',
@@ -2066,7 +2084,10 @@ export function saveDshLaunchConfig(ctx) {
 }
 
 export function apply(ctx) {
-  layout = hostLayout(ctx)
+  const next = hostLayout(ctx)
+  // Module-level queues and watchdogs stay with their original host.
+  if (dshHostContext && layout.dir !== next.dir) throw Error('A different DSH profile must load its own plugin instance')
+  layout = next
   phoneSettings = buildPhoneSettings()
   pluginCenters.set(ctx, createPluginCenter(ctx))
   dshListen = ctx.webServer
@@ -2076,7 +2097,7 @@ export function apply(ctx) {
   // the host exposes a skill registry. Failure never blocks the plugin.
   registerDoctorSkill(ctx)
   registerSkinSkill(ctx)
-  registerFileDeliveryTools(ctx, { gatewayBase, gatewayToken })
+  registerFileDeliveryTools(ctx, { gatewayBase: boundGatewayBase, gatewayToken })
   watchDoctorWorkspaces(ctx)
   watchSessionFiles(ctx)
   previews.set(ctx, createCuaPreview(ctx))

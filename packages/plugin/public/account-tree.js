@@ -179,20 +179,38 @@
     const host=tree.hosts.find(h=>h.id===id)
     const valid=t=>/^dt1_[a-f0-9]{32}\.[\w-]{43}$/.test(t)&&t.slice(4,36)===tree.device
     if(!host||tree.host===id||!valid(host.token)||!valid(previous)||host.token===previous)return false
+    const versions=state.treeRouteState?.filter(r=>r?.[0]===tree.account&&r[1]===tree.device)||[]
+    const mine=tree.devices?.find(d=>d.id===tree.device)
+    if(!Array.isArray(host.urls)||tree.retiredHosts?.includes(id)||mine?.role!=='manager'||
+      versions.some(r=>r[2]===id&&(r[3]===0||r[3]>(host.seq||0))||
+        r[2]===''&&(r[3]>(mine.roleSeq||0)||r[3]===mine.roleSeq&&r[4])))return false
     let changed=false
     for(const route of state.servers){
       if(route.pairing?.id!==id||route.token!==previous||route.treeHost&&route.treeHost!==id)continue
+      if(route.pairing.source==='relay'||!host.urls.includes(route.url)||!route.url.startsWith('http:')||
+        state.excludedTreeRoutes?.includes(treeAddressKey(tree.account,tree.device,id,route.url)))continue
       route.token=host.token
       if(route.treeHost)route.treeOwner=tree.account
       changed=true
     }
     return changed
   }
+  // These defaults only describe signed views from gateways predating terms.
+  const legacyOffer={currency:'CNY',priceCents:500,maxHosts:3,maxInitialPeriods:3}
+  const hostLimit=(billing,service)=>service?.maxHosts??billing.maxHosts??legacyOffer.maxHosts
+  function serviceQuote(billing,service){
+    return {maxHosts:hostLimit(billing,service),currency:billing.currency??legacyOffer.currency,
+      priceCents:billing.priceCents??legacyOffer.priceCents,maxInitialPeriods:billing.maxInitialPeriods??legacyOffer.maxInitialPeriods}
+  }
+  function amount(quote,months=1){
+    const cents=quote.priceCents*months
+    return '¥'+(cents/100).toFixed(cents%100?2:0)
+  }
   function upgradeService(home){
     if(home.legacyUpgrade!==1)return
     const grant=home.billing?.hosts?.find(h=>h.id===home.host)
     if(grant?.linkable)return grant.linkable
-    return home.billing?.services?.find(s=>s.active&&s.seats.length<3&&s.id===home.hosts.find(h=>h.id===home.host)?.grant)?.id
+    return home.billing?.services?.find(s=>s.active&&s.seats.length<hostLimit(home.billing,s)&&s.id===home.hosts.find(h=>h.id===home.host)?.grant)?.id
   }
   function consolidationState(home,peer){
     const owner=t=>t.devices.find(d=>d.id===t.device)?.role
@@ -289,26 +307,62 @@
     state.excludedTreeRoutes=[...keys]
   }
   function mergeRoutes(state,tree,newId){
-    if(!tree.device)return false
+    if(!tree.device||!tree.account)return false
     let changed=false
     const mine=tree.devices?.find(d=>d.id===tree.device)
-    if(mine?.role==='limited'){
-      // Never retain automatically imported previews after a scope reduction.
-      const previous=state.servers.length
-      state.servers=state.servers.filter(s=>s.treeOwner!==tree.account||s.treeHost===tree.host||
-        !s.token?.startsWith('dt1_'+tree.device+'.'))
-      return previous!==state.servers.length
+    const controller='dt1_'+tree.device+'.'
+    const imported=s=>s.treeOwner===tree.account&&s.token?.startsWith(controller)
+    // Persist no credentials. The empty host key is the controller's role
+    // revision. For a host, zero means an explicit, irreversible retirement.
+    const versions=Array.isArray(state.treeRouteState)?state.treeRouteState:[]
+    const index=new Map(versions.filter(r=>Array.isArray(r)&&r[0]===tree.account&&r[1]===tree.device&&
+      typeof r[2]==='string'&&Number.isSafeInteger(r[3])&&r[3]>=0).map(r=>[r[2],r]))
+    const find=id=>index.get(id)
+    function remember(id,seq,scope){
+      const known=find(id)
+      if(known&&known[3]===seq&&known[4]===scope)return
+      const item=[tree.account,tree.device,id,seq]
+      if(scope!==undefined)item.push(scope)
+      if(known)versions[versions.indexOf(known)]=item
+      else versions.push(item)
+      index.set(id,item)
+      state.treeRouteState=versions
+      changed=true
+    }
+    function removeWhere(matches){
+      state.servers=state.servers.filter(s=>{
+        if(!imported(s)||!matches(s))return true
+        if(state.groupActive[s.group]===s.id)state.groupActive[s.group]=''
+        changed=true
+        return false
+      })
+    }
+    if(Array.isArray(tree.retiredHosts))for(const id of tree.retiredHosts){
+      if(typeof id==='string'&&/^[a-f0-9]{32}$/.test(id)&&id!==tree.host)remember(id,0)
+    }
+    removeWhere(s=>s.treeHost&&find(s.treeHost)?.[3]===0)
+    const prior=find(''),roleSeq=mine?.roleSeq
+    const limited=mine?.role==='limited'
+    if(prior&&(roleSeq<prior[3]||(!roleSeq||roleSeq===prior[3])&&prior[4]&&!limited))return changed
+    if(Number.isSafeInteger(roleSeq)&&roleSeq>0)remember('',roleSeq,limited?mine.scope||tree.host:'')
+    if(limited){
+      removeWhere(s=>s.treeHost!==tree.host)
+      return changed
     }
     const excluded=new Set(state.excludedTreeRoutes)
     for(const host of tree.hosts){
-      if(host.id===tree.host||!/^dt1_[0-9a-f]{32}\.[\w-]{43}$/.test(host.token||''))continue
+      if(host.id===tree.host||!host.id||!Array.isArray(host.urls)||
+        !/^dt1_[0-9a-f]{32}\.[\w-]{43}$/.test(host.token||'')||!host.token.startsWith(controller))continue
+      const known=find(host.id)
+      const seq=Number.isSafeInteger(host.seq)&&host.seq>0?host.seq:0
+      if(known&&(known[3]===0||known[3]>seq))continue
+      if(seq)remember(host.id,seq)
       const urls=host.urls.filter(url=>{
         if(excluded.has(treeAddressKey(tree.account,tree.device,host.id,url)))return false
         try{return new URL(url).origin===url&&/^https?:\/\//.test(url)&&!(host.encrypted&&url.startsWith('https:'))}catch{return false}
       })
-      const owns=s=>s.treeOwner===tree.account&&s.treeHost===host.id
+      const owns=s=>imported(s)&&s.treeHost===host.id
       let group=state.servers.find(owns)?.group
-      const paired=state.servers.find(s=>!owns(s)&&s.pairing?.id===host.id)
       // A desktop-approved move can finish while the phone is offline.
       // Only rotate a known direct route in this controller's signed receipt.
       if(mine?.role==='manager'&&tree.upgradedHost===host.id&&host.token.startsWith('dt1_'+tree.device+'.')){
@@ -324,18 +378,17 @@
           group ||= route.group
         }
       }
-      if(paired&&!group)continue
+      // A manually paired relay cannot suppress an independent signed LAN
+      // route. Never copy credentials into that manual entry.
       let name=group||host.name
       if(!group){
         let n=1
         while(state.groups.includes(name)||Object.hasOwn(Object.prototype,name))name=host.name+' ('+(++n)+')'
       }
-      // A temporarily unavailable computer can advertise no usable addresses.
-      // Retain its existing LAN routes for the next connection attempt.
-      if(!urls.length&&!state.servers.some(s=>owns(s)&&s.treeManual))continue
       for(const url of urls){
         if(state.servers.some(s=>s.url===url&&!owns(s)))continue
         const old=state.servers.find(s=>owns(s)&&s.url===url)
+        if(old&&old.token!==host.token&&old.url===state.server&&old.token===state.token)continue
         if(old&&old.token===host.token){
           if(!!old.treeEncrypted!==!!host.encrypted){old.treeEncrypted=!!host.encrypted;changed=true}
           continue
@@ -353,11 +406,16 @@
         changed=true
       }
       state.servers=state.servers.filter(s=>{
-        if(!owns(s)||urls.includes(s.url)||s.url===state.server&&s.token===state.token||!urls.length&&!s.treeManual)return true
+        if(!owns(s)||urls.includes(s.url)||s.url===state.server&&s.token===state.token)return true
+        // An empty list can be temporary. A list containing only encrypted
+        // relay addresses is an actual update, not permission to reuse an
+        // obsolete unpinned relay or send a new token to a remembered LAN IP.
+        const protectedRelay=host.encrypted&&s.url.startsWith('https:')&&!s.cacheRelayPin
+        if(!host.urls.length&&!s.treeManual&&s.token===host.token&&!protectedRelay)return true
         // A local alternative may survive a sync only for this exact grant.
         // Never copy a rotated credential to an unadvertised endpoint.
         if(s.treeManual&&s.token===host.token&&s.pairing?.id===host.id&&
-           !(host.encrypted&&s.url.startsWith('https:')&&!s.cacheRelayPin)){
+           !protectedRelay){
           if(!!s.treeEncrypted!==!!host.encrypted){s.treeEncrypted=!!host.encrypted;changed=true}
           return true
         }
@@ -368,7 +426,18 @@
     }
     return changed
   }
+  function roleCommand(tree,device,role){
+    return {action:'setRole',account:tree.account,host:tree.host,id:device.id,role,
+      ...(device.roleVersion?{expectedRoleVersion:device.roleVersion}:{}),
+      ...(device.roleConflict?.length?{resolveConflict:true}:{})}
+  }
+  function roleLabel(tree,item,names){
+    if(item.role!=='limited'||!item.scope)return names[item.role]||names.personal
+    const h=tree.hosts.find(h=>h.id===item.scope)
+    return names.limited+' · '+(h?h.name+' ':'')+item.scope.slice(-6)
+  }
   const errors={
+    ROLE_CHANGED:'权限已变更，请重新同步设备并核对权限。',ROLE_CONFLICT:'多台电脑修改了权限，请同步后确认最终权限。',
     UPGRADE_DENIED:'原电脑已拒绝本次升级，未迁移电脑。',UPGRADE_FAILED:'请在原电脑核对授权与原资格，未迁移电脑。请勿重复购买。',
     LOCAL_PAIRING_REQUIRED:'请通过局域网连接两台电脑，再发起升级。',
     SPONSOR_ORDER_PENDING:'已有办理中的申请，请刷新权益后继续。',PRIVATE_ORDER_PENDING:'请回到原申请继续办理，已付款请勿重复支付。',
@@ -378,9 +447,10 @@
     TREE_NOT_READY:'请在电脑的 DSH「设置 → 手机连接 → 我的设备」创建或加入设备树。',SECURE_CONTEXT:'请通过 App、HTTPS 或 localhost 打开设备树。',
     DEVICE_REVOKED:'此控制设备已被撤销。',LOCAL_MANAGEMENT_REQUIRED:'请在电脑本机的管理页办理。',
     LEGACY_CHECKOUT:'这是旧版未完成订单。请取消自动分配，再用原凭证核单并重新分配，不要重复付款。',
-    TREE_HOST_LIMIT:'每份资格最多开启 3 台主机，请在「主机分配」释放名额或增购资格。',TREE_MISMATCH:'该资格已绑定另一棵设备树。',LINK_TREE_FIRST:'请先在原电脑将资格绑定到本设备树。',SHARED_TERM_REQUIRED:'同一资格的主机共用服务期，请单独续费已有资格。',
-    OLD_PLAN:'当前主机已有原套餐，请从原申请续费。',QUOTE_CHANGED:'可用期数有变，刷新后请重新确认。',SALES_CLOSED:'已停止新办理与激活。',
+    TREE_HOST_LIMIT:'主机名额已满，请在「主机分配」释放名额或增购资格。',TREE_MISMATCH:'该资格已绑定另一棵设备树。',LINK_TREE_FIRST:'请先在原电脑将资格绑定到本设备树。',SHARED_TERM_REQUIRED:'同一资格的主机共用服务期，请单独续费已有资格。',
+    OLD_PLAN:'当前主机已有原套餐，请从原申请续费。',QUOTE_CHANGED:'价格、名额或可用期数有变，请刷新后重新确认。',SALES_CLOSED:'已停止新办理与激活。',
     TARGET_OFFLINE_ONLY:'目标电脑已关闭云同步，请先在该机启用云同步。',PURCHASE_PENDING:'上次办理还未结束，请先核单。',PILOT_FULL:'名额已满，请勿购买。',TERM_LIMIT:'每份资格最多同时保留 3 期。',
+    PAIR_BODY_TOO_LARGE:'配对请求过大或加入窗口已关闭，请确认新电脑的网关版本并重新扫码。',
     TREE_FULL:'设备树已满，请联系维护者。',INSUFFICIENT_TERMS:'可用期数不足，请取消自动分配，刷新后重新选择。',HOST_ALREADY_CONFIGURED:'这台主机已分配名额，请刷新权益。',CLOUD_UNAVAILABLE:'暂时无法核单，请稍后重试，不要重复付款。',SERVER_UPDATE_REQUIRED:'请先更新中转服务，再办理设备树资格。',
     USE_PRIMARY:'已有管理电脑，请从主电脑重新加入。',BACKUP_REQUIRED:'本机有变动，请重新备份再迁移。',REVIEW_REQUIRED:'请先重新核对主账户。',INVALID_KIT:'加密备份和恢复密钥不匹配。',
     TREE_DAMAGED:'本机设备树无法读取，已停止写入，请保留原文件。',INVALID_TREE:'请核对设备树请求及有效期。',
@@ -497,7 +567,7 @@
         }else if(status==='ready'){
           const home=value
           const groups=home.billing.services||[]
-          const free=groups.filter(g=>g.active&&g.seats.length<3&&!(home.billing.closed&&g.plan==='afdian-31'))
+          const free=groups.filter(g=>g.active&&g.seats.length<hostLimit(home.billing,g)&&!(home.billing.closed&&g.plan==='afdian-31'))
           const choices=[{label:free.length?'仅整合':'确认整合',apply:()=>combine(home,other,item)}]
           for(const group of free)choices.push({
             label:free.length===1?'整合并开启中转':'整合并使用资格 '+(groups.indexOf(group)+1),
@@ -654,7 +724,12 @@
       button(serviceHeader,'刷新权益',()=>perform({action:'refresh'}))
       const groups=billing.services||[]
       if(!groups.length)muted(offers,'云中转让你在外网连接电脑。只用局域网，无需开通。')
-      el(offers,'p','¥5 / 服务月 · 每份资格任选 3 台主机','tree-offer')
+      const offer=serviceQuote(billing)
+      const supported=offer.currency==='CNY'&&[offer.priceCents,offer.maxInitialPeriods,offer.maxHosts].every(n=>Number.isSafeInteger(n)&&n>0)&&
+        Number.isSafeInteger(offer.priceCents*offer.maxInitialPeriods)
+      const spare=offer.maxHosts>1?'，另留 '+(offer.maxHosts-1)+' 个空位。':'。'
+      if(billing.manual&&!supported)muted(offers,'报价格式暂不支持，请更新网关并刷新权益。')
+      else el(offers,'p',(billing.manual?amount(offer)+' / 服务月 · ':'')+'每份资格任选 '+offer.maxHosts+' 台主机','tree-offer')
       muted(offers,'同一设备树共享，客户端和流量不限。')
       // Highlighting is only a visual aid. Never filter the roster or change
       // the service used for an order or an assignment without confirmation.
@@ -670,7 +745,7 @@
       }
       const canManage=local||mine?.role==='manager'
       const plans=groups.map((group,index)=>({group,label:'资格 '+(index+1)}))
-      const free=plans.filter(({group:g})=>g.active&&g.seats.length<3&&!(billing.closed&&g.plan==='afdian-31'))
+      const free=plans.filter(({group:g})=>g.active&&g.seats.length<hostLimit(billing,g)&&!(billing.closed&&g.plan==='afdian-31'))
       const available=free.length>0
       const owners=groups.length?[]:companions().map(other=>({other,item:matches.get(other.id)})).filter(entry=>entry.item?.relay)
       const bindings=plans.flatMap(plan=>plan.group.seats.map(seat=>({...plan,seat})))
@@ -702,12 +777,13 @@
         if(!local&&selectHost&&h.id!==value.host)button(details,'切换主机',()=>selectHost(h))
       }
       function checkout(box,host,group,index){
-        if(!canManage||!billing.manual)return
+        if(!canManage||!billing.manual||!supported)return
         const service=group?.id||'',id=host?.id||'',key=service||id
         const pending=billing.applications?.find(a=>service?a.service===service:a.host===id&&!a.service)
-        const cap=service?group.renewable:3
+        const quote=serviceQuote(billing,group)
+        const cap=service?Math.min(group.renewable,quote.maxInitialPeriods):quote.maxInitialPeriods
         if(!pending&&(billing.closed||!cap||!service&&available))return
-        const title=pending?(pending.status==='submitted'?'查看审核进度':'继续办理'):service?'续费':groups.length?'增购 3 个名额':'开通中转'
+        const title=pending?(pending.status==='submitted'?'查看审核进度':'继续办理'):service?'续费':groups.length?'增购 '+quote.maxHosts+' 个名额':'开通中转'
         if(pending)muted(box,pending.id+(pending.status==='submitted'?' · 已提交，请勿重复支付':' · 待提交'))
         const row=el(box,'div',null,'tree-steps')
         let months=pending?.months||Math.min(quantities.get(key)||1,cap)
@@ -715,9 +791,10 @@
         if(!pending&&cap>1)button(row,'−',()=>adjust(months-1)).disabled=months===1
         el(row,'span',months+' 个月')
         if(!pending&&cap>1)button(row,'＋',()=>adjust(months+1)).disabled=months===cap
-        const target=service?'资格 '+(index+1)+' 的所有主机一起延期。':'先给「'+host.name+'」开启中转，另留 2 个空位。'
-        const open=()=>perform({action:'checkout',id,service,months})
-        button(row,pending?title:title+' · ¥'+months*5,pending?open:()=>modal(title,target+months+' 个服务月，共 ¥'+months*5+'。微信赞赏时备注申请编号，上传截图后等待人工审核。',open,{ok:'生成申请'}),!service)
+        const target=service?'资格 '+(index+1)+' 的所有主机一起延期。':'先给「'+host.name+'」开启中转'+spare
+        const open=()=>perform({action:'checkout',id,service,months,quote})
+        const total=amount(quote,months)
+        button(row,pending?title:title+' · '+total,pending?open:()=>modal(title,target+months+' 个服务月，共 '+total+'。微信赞赏时备注申请编号，上传截图后等待人工审核。',open,{ok:'生成申请'}),!service)
       }
       for(const [i,service] of groups.entries()){
         const box=el(offers,'div',null,'tree-service')
@@ -737,7 +814,8 @@
           }
           related.push({node:box,service:service.id,heading})
         }
-        el(heading,'span',service.seats.length+'/3 台','tree-seats')
+        const seats=hostLimit(billing,service)
+        el(heading,'span',service.seats.length+'/'+seats+' 台','tree-seats')
         muted(box,service.pending?'待首次激活':new Date(service.expiresAt).toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai'})+(service.active?' 到期':' 已到期'))
         if(service.active){
           const allocation=el(box,'div',null,'tree-members')
@@ -745,7 +823,7 @@
             const host=value.hosts.find(h=>h.id===seat.host)
             el(allocation,'span',(host?.name||'已离开设备树')+(seat.pending?' · 待激活':''))
           }
-          if(service.seats.length<3)el(allocation,'span','剩余 '+(3-service.seats.length)+' 个名额','tree-free')
+          if(service.seats.length<seats)el(allocation,'span','剩余 '+(seats-service.seats.length)+' 个名额','tree-free')
           const usage=el(box,'div',null,'tree-usage'),n=service.usedBytes
           el(usage,'span','本期流量 · 上传与下载合计','relay-muted')
           el(usage,'strong',n==null?'—':n>=1e9?(n/1e9).toFixed(2)+' GB':n>=1e6?(n/1e6).toFixed(1)+' MB':n>=1e3?(n/1e3).toFixed(1)+' KB':n+' B')
@@ -753,7 +831,7 @@
         checkout(box,null,service,i)
       }
       // Buying adds capacity to the tree. Pick its first host only inside checkout.
-      if(canManage&&billing.manual){
+      if(canManage&&billing.manual&&supported){
         for(const {host,pending} of hosts)if(pending){
           const order=el(offers,'div',null,'tree-service')
           el(order,'strong','申请中 · '+host.name)
@@ -763,7 +841,7 @@
           const optional=groups.length||owners.length
           const buy=el(offers,optional?'details':'div',null,'tree-purchase')
           if(optional){
-            el(buy,'summary',groups.length?'增购资格 · 增加 3 个名额':'为当前设备树单独开通')
+            el(buy,'summary',groups.length?'增购资格 · 增加 '+offer.maxHosts+' 个名额':'为当前设备树单独开通')
             buy.open=expandPurchase
             buy.ontoggle=()=>{if(buy.isConnected)expandPurchase=buy.open}
           }
@@ -775,7 +853,7 @@
               const pick=button(picks,host.name,()=>{firstHost=host.id;expandPurchase=true;draw()},chosen?.host===host)
               pick.setAttribute('aria-pressed',String(host===chosen?.host))
             }
-          }else muted(buy,'首先为「'+chosen.host.name+'」开启，另留 2 个空位。')
+          }else muted(buy,'首先为「'+chosen.host.name+'」开启'+spare)
           if(chosen)checkout(buy,chosen.host)
         }
       }
@@ -869,6 +947,22 @@
         const line=el(manage,'div',null,'tree-line')
         el(line,'span',d.name+' · '+d.id.slice(-6)+(value.device===d.id?' · 本机':''))
         if(local)button(line,'撤销',()=>modal('撤销 '+d.name,'本机立即拒绝访问，其他主机收到同步后生效。',()=>perform({action:'revoke',id:d.id})))
+        if(!d.roleConflict?.length||!d.roleVersion||!canManage||value.device===d.id)continue
+        // The local administrator remains able to resolve a conflict even
+        // when no controller is currently a manager.
+        manage.open=true
+        const snapshot=value,names={manager:'管理设备',personal:'普通设备',limited:'仅限电脑'}
+        const current=snapshot.hosts.find(h=>h.id===snapshot.host)
+        const proposed=d.roleConflict.map(item=>roleLabel(snapshot,item,names)).join('、')
+        const access=d.roleSuspended?'已暂停访问':'当前权限为'+roleLabel(snapshot,d,names)
+        muted(manage,'权限冲突，'+access+'。不同电脑的选择为'+proposed+'。请确认最终权限。')
+        const actions=el(manage,'div',null,'relay-actions')
+        for(const role of ['limited','personal','manager']){
+          const name=roleLabel(snapshot,{role,scope:current?.id},names)
+          const hint=role==='manager'?'此设备将能管理设备和中转服务。':role==='personal'?'此设备可访问设备树中的所有电脑。':'此设备只能访问当前电脑。'
+          button(actions,name,()=>modal('确认 '+d.name+' 的权限',proposed+' → '+name+'。'+hint,
+            ()=>perform(roleCommand(snapshot,d,role)),{ok:'确认权限',cancel:'取消'}))
+        }
       }
     }
     async function perform(input,quiet=false){
@@ -971,5 +1065,5 @@
       assigned:()=>value?.billing?.manual&&value.billing.services?.some(s=>s.active&&s.seats.some(m=>m.host===value.host)),
       destroy(){reset();dead=true}}
   }
-  root.DshAccountTree={mount,mergeRoutes,setAddressExcluded,replacePeerRoutes,consolidationState,consolidatePeer,recoverPeer,activatePeer,signed,personalCode,enroll,control,exchange,exchangeAt}
+  root.DshAccountTree={mount,mergeRoutes,setAddressExcluded,replacePeerRoutes,consolidationState,consolidatePeer,recoverPeer,activatePeer,signed,personalCode,enroll,control,exchange,exchangeAt,roleCommand,roleLabel}
 })(typeof window==='undefined'?globalThis:window)

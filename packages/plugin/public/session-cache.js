@@ -79,7 +79,44 @@
     return ok
   }
 
-  const api = { keys, keysFromCanonical, read, readKey, write, writeKey, clear, clearAll }
+  // Only persistent pairing and signed-tree bindings can partition offline
+  // data. A display name, a group or a last-seen server claim cannot.
+  function boundHost(state, url, token) {
+    const entries = state.servers?.filter(s => s.url === url && s.token === token) || []
+    const candidates = entries.filter(s=>s.group===state.activeGroup)
+    const hosts = new Set((candidates.length ? candidates : entries).flatMap(s => [s.pairing?.id, s.treeHost]).filter(id => /^[a-f0-9]{32}$/.test(id)))
+    if (hosts.size <= 1) return [...hosts][0] || ''
+    // Do not treat ambiguous bindings as a shared host across addresses.
+    return JSON.stringify(['conflict',url,[...hosts].sort()])
+  }
+  // Compare the exact snapshot read by this window, including deletion.
+  // Never write an out-of-date address book back over another window's edits.
+  const snapshots = new WeakMap()
+  function loadBook(storage) {
+    const raw = storage.get('servers-v2', null)
+    snapshots.set(storage, raw)
+    return raw
+  }
+  function saveBook(storage, raw, conflict) {
+    const live = storage.get('servers-v2', null)
+    if (snapshots.has(storage) && live !== snapshots.get(storage) && live !== raw) {
+      conflict()
+      return false
+    }
+    if (live !== raw && storage.set('servers-v2', raw) === false) return false
+    snapshots.set(storage, storage.get('servers-v2', null) === raw ? raw : live)
+    return true
+  }
+  const preferences = new Set(['fsWorkspaceIdV1','lastNewSessionWorkspaceV1','workspaceFilterV1','dshCollapsedGoalsV1'])
+  function preferenceKey(name, getScope) {
+    return preferences.has(name) ? 'dshHostPrefsV1:' + scopeSuffix(getScope()) + ':' + name : name
+  }
+  function clearPreferences(scope) {
+    for (const name of preferences) {
+      try { root.localStorage.removeItem(preferenceKey(name,()=>scope)) } catch {}
+    }
+  }
+  const api = { keys, keysFromCanonical, read, readKey, write, writeKey, clear, clearAll, boundHost, loadBook, saveBook, preferenceKey, clearPreferences }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.DshSessionCache = api
 })(typeof window === 'undefined' ? globalThis : window)

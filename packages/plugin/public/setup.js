@@ -68,12 +68,14 @@
     return host
   }
 
-  function hostIPScope(st) {
-    return [manualHostIPScope(st), st?.host || ''].join('|')
+  function hostIPScope(st, manual = false) {
+    const hostname = st?.hostname || window.location?.hostname || 'host'
+    const key = manual ? hostname : hostname + '|' + (st?.host || '')
+    return st?.instance && st.instance !== 'default' ? key + '|' + st.instance : key
   }
 
   function manualHostIPScope(st) {
-    return st?.hostname || window.location?.hostname || 'host'
+    return hostIPScope(st, true)
   }
 
   function readPreferences(key) {
@@ -321,6 +323,10 @@
       box.hidden = false
     }
     function update(next) {
+      if ((state?.instance || 'default') !== (next?.instance || 'default') || state?.pairingHostId !== next?.pairingHostId) {
+        conceal()
+        preferred = ''
+      }
       state = next
       for (const [el, key] of labels) el.textContent = t(key)
       stepButtons.forEach((el,i)=>{el.textContent=(i+1)+' '+t(['service','app','connect'][i])})

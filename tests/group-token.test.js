@@ -107,7 +107,9 @@ test('addServer refuses mixed tokens and confirms a legacy group token before re
 test('rotating a current single-credential legacy token updates the group and re-verifies the edited address', () => {
   const answers = ['http://a', 'new-token', '', 'g']
   let checked
+  let reminder
   const context = vm.createContext({
+    window: { NativeBackground: { savePeakReminderConfig: data => { reminder=JSON.parse(data) } } },
     URL,
     I18N: { lang: 'zh' },
     t: key => key,
@@ -134,6 +136,7 @@ test('rotating a current single-credential legacy token updates the group and re
     '\n' + extract('function editServer(', 'function removeServer('), context)
   context.editServer('a')
   assert.equal(context.state.token, '')
+  assert.deepEqual(reminder, {enabled:false})
   assert.deepEqual(checked, ['g', 'a', 'new-token'])
   assert.deepEqual(context.state.servers.filter(s => s.group === 'g').map(s => s.token), ['new-token', 'new-token'])
   assert.equal(context.state.servers.find(s => s.id === 'c').token, 'keep')
@@ -161,7 +164,7 @@ test('manual fallback stays in the selected group, including the probe and pairi
     captureConnection: () => ({ valid: () => true, token: state.token }),
     pingServer: async (...args) => { probes.push(args); return 7 },
     hostDescribeFailures: 0, hostDescribeRetryTimer: null, pairedGuard: null,
-    renderServers() {}, saveServers() {}, syncBgConfig() {}, resetFsForServer() {},
+    renderServers() {}, saveServers() {}, syncBgConfig() {}, resetFsForServer() {}, schedulePairedRefresh() {},
     maybeWarnVersionMismatch() {}, toast() {}, t: key => key,
   })
   vm.runInContext(extract('function groupServers(', 'function setCurrentAccessToken(') +
