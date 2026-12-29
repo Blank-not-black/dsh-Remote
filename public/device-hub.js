@@ -130,6 +130,7 @@
     check:'M5 12l5 5L20 7',
     sync:'M3 11a9 9 0 0 1 15-5l2 2m0-5v5h-5M21 13a9 9 0 0 1-15 5l-2-2m0 5v-5h5',
     network:'M2 8q10-9 20 0M5 12q7-6 14 0M8 16q4-3 8 0M12 20h.01',
+    tree:'M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4',
     edit:'m16 4 4 4M4 20l4-1L21 6a2.8 2.8 0 0 0-4-4L4 15z',
     cloud:'M7 18a5 5 0 1 1 0-10 6 6 0 0 1 11 2 4 4 0 0 1 0 8z',
   }
@@ -277,15 +278,18 @@
     return messages
   }
   let reader
-  function cacheReader(host,turn){
+  function cacheReader(host,turn,stayInPlace=false){
     const dialog=el('dialog','hub-reader')
+    const original=active()
     const head=el('header','hub-reader-head'), title=el('strong','',host.name)
     const panel=el('div','hub-reader-body'), label=el('small','',text('正在连接…','Connecting…'))
     const back=button('',()=>backOffline())
     back.setAttribute('aria-label',text('返回','Back'))
     back.append(glyph('next'))
-    const retry=button(text('重新连接','Reconnect'),()=>select(host,selected,true))
+    const retry=button(text('重新连接','Reconnect'),()=>select(host,selected,true,stayInPlace&&!selected))
     retry.hidden=true
+    label.setAttribute('role','status')
+    label.setAttribute('aria-live','polite')
     const names=el('div','hub-reader-title')
     names.append(title,label)
     head.append(back,names,retry)
@@ -302,28 +306,51 @@
       dialog.remove()
     }
     function hint(message){panel.replaceChildren(el('p','hub-empty',message))}
+    function unavailable(denied=false){
+      dialog.classList.remove('hub-connecting')
+      dialog.classList.add('hub-unavailable')
+      const different=original&&original.key!==host.key
+      const status=denied?text('需要重新验证','Verification required'):text('暂时连不上','Unable to connect')
+      title.textContent=host.name
+      label.textContent=status
+      const message=denied?
+        text('请检查配对或访问权限。验证通过前不会显示本机缓存。','Check pairing and access. Saved messages stay hidden until verified.'):
+        text('这台电脑暂无对话缓存。请确认电脑已联网，且 DSH 正在运行。','No cached conversations. Check that the computer is online and DSH is running.')
+      const summary=el('div','hub-failure-info')
+      const copy=el('div','hub-copy')
+      copy.append(el('b','',denied?text('请重新验证「'+host.name+'」','Verify '+host.name):text('暂时连不上「'+host.name+'」','Cannot connect to '+host.name)),el('small','',message))
+      summary.append(glyph('pc','hub-mark'),copy)
+      dialog.setAttribute('aria-label',copy.textContent)
+      const actions=el('div','hub-failure-actions')
+      const inspect=button(text('检查连接方式','Check connections'),()=>{
+        close()
+        if(!hostDetail(host,status))app.advanced()
+      })
+      retry.hidden=false
+      actions.append(inspect,retry)
+      const stay=button(different?text('留在「'+original.name+'」','Stay on '+original.name):text('返回','Back'),close,'hub-link hub-stay')
+      panel.replaceChildren(summary,actions,stay)
+      stay.focus?.({preventScroll:true})
+    }
     function renderList(){
       selected=null
       ++request
       title.textContent=host.name
       label.textContent=text('离线只读','Offline · Read only')
       if(!rows.length){
-        hint(text('这台电脑暂无对话缓存。连接后打开会话，才能在这里离线查看。','No cached conversations for this computer. Open a conversation while connected to save it here.'))
-        panel.append(button(text('检查连接方式','Check connections'),()=>{
-          close()
-          if(!hostDetail(host,text('电脑暂时不可用','Computer unavailable')))app.advanced()
-        }))
-        return
+        return unavailable()
       }
+      dialog.classList.add('hub-catalog')
       const card=el('div','hub-card')
       for(const item of rows){
         const time=new Date(item.updatedAt).toLocaleString()
         card.append(row('recent',item.title||text('未命名会话','Untitled'),time,()=>read(item.id)))
       }
-      panel.replaceChildren(el('p','hub-note',text('仅显示本机保存的会话，内容可能不完整。','Only conversations saved on this device are shown. History may be incomplete.')),card)
+      panel.replaceChildren(el('p','hub-note',text('未连接，以下 '+rows.length+' 条会话来自本机缓存，内容可能不完整。','Offline. Showing '+rows.length+' cached conversations. History may be incomplete.')),card)
       panel.scrollTop=scroll
     }
     async function read(id){
+      dialog.classList.remove('hub-catalog')
       scroll=panel.scrollTop
       selected=id
       const gen=++request,item=rows.find(r=>r.id===id)
@@ -338,6 +365,7 @@
         (cached.hostKey==null||cached.hostKey===host.key)&&app.historyScopes(current).has(item.scope)&&
         Array.isArray(cached.events)?cachedMessages(cached.events):[]
       if(!messages.length){
+        dialog.classList.add('hub-catalog')
         hint(text('此会话没有可阅读的缓存。返回列表查看其他会话，或重新连接。','No cached messages for this conversation. Go back to the list or reconnect.'))
         return
       }
@@ -352,12 +380,13 @@
       panel.scrollTop=panel.scrollHeight
     }
     async function offline(id){
+      label.textContent=text('正在读取本机缓存…','Reading local cache…')
+      try{rows=await root.DshHistory.cacheCatalog(app.historyScopes(host),host.key)}catch{}
+      if(!valid())return
+      if(!rows.length&&!id)return unavailable()
       dialog.classList.remove('hub-connecting')
       retry.hidden=false
       label.textContent=text('离线只读','Offline · Read only')
-      hint(text('正在读取本机缓存…','Reading local cache…'))
-      try{rows=await root.DshHistory.cacheCatalog(app.historyScopes(host),host.key)}catch{}
-      if(!valid())return
       if(id)await read(id)
       else renderList()
     }
@@ -367,7 +396,7 @@
     dialog.classList.add('hub-connecting')
     document.body.append(dialog)
     dialog.showModal()
-    reader={dialog,key:host.key,valid,close,offline,back:()=>selected?renderList():close()}
+    reader={dialog,key:host.key,valid,close,offline,unavailable,back:()=>selected?renderList():close()}
     return reader
   }
   function backOffline(){
@@ -383,7 +412,7 @@
     void cacheReader(host,++scene).offline(id)
     return true
   }
-  async function select(host,id,retry=false){
+  async function select(host,id,retry=false,stay=false){
     reader?.close()
     const turn=++scene
     host=list().find(h=>h.key===host.key)
@@ -391,12 +420,13 @@
     const current=active()
     if(current?.key!==host.key)remember()
     if(current?.key!==host.key||retry||app.disconnected()){
-      const preview=cacheReader(host,turn)
-      let offline=false
+      const preview=cacheReader(host,turn,stay)
+      let offline=false,denied=false
       let ok
-      try{ok=await app.select(host,preview.valid,()=>{offline=true})}
-      catch(error){preview.close();throw error}
+      try{ok=await app.select(host,preview.valid,()=>{offline=true},()=>{denied=true})}
+      catch{ok=false}
       if(!preview.valid()){preview.close();return}
+      if(!ok&&denied)return preview.unavailable(true)
       if(!ok&&offline)return preview.offline(id)
       preview.close()
       if(!ok){
@@ -407,6 +437,7 @@
     }
     if(scene!==turn||active()?.key!==host.key)return
     overview=false
+    if(stay){void app.refresh();return true}
     app.show('view-home')
     if(current?.key!==host.key||positions.has(host.key))restore(host)
     if(!id){
@@ -778,14 +809,43 @@
     content.append(button(error?text('重新连接','Try again'):text('查看会话','View conversations'),go(()=>select(host)),'hub-primary'))
     return true
   }
+  function relaySummary(data){
+    const billing=data?.billing
+    if(!data||!billing?.known)return text('在外网访问自己的电脑','Access your computers away from home')
+    const live=(billing.services||[]).filter(g=>g.active)
+    if(!live.length){
+      if(billing.hosts?.some(h=>h.linkable))return text('已有资格，可绑定到这棵设备树','Link your existing plan to this tree')
+      return text('按需开启外网访问，局域网直连免费','Optional remote access. LAN access is free.')
+    }
+    const used=live.reduce((n,g)=>n+g.seats.length,0),total=live.length*3
+    return text('已分配 '+used+' / '+total+' 台 · 剩余 '+(total-used)+' 个名额',used+' / '+total+' allocated · '+(total-used)+' free')
+  }
   function drawDevices(all){
     const parent=$('device-content'),fragment=document.createDocumentFragment()
     const current=all.find(h=>h.active)
     const data=treeKey&&treeKey===current?.key?tree:null
     const me=data?.devices.find(d=>d.id===data.device)
     const names=roles()
-    const pcs=section(fragment,text('我的电脑','My computers'))
     const outside=new Set(otherComputers(data,all))
+    const relay=()=>app.settings('cloud-relay')
+    const limited=me?.role==='limited'
+    const pcs=section(fragment,text('我的电脑','My computers'))
+    if(data&&!limited){
+      const summary=el('div','hub-tree-overview'),copy=el('div','hub-copy')
+      copy.append(el('b','',data.name||text('我的设备树','My device tree')),
+        el('small','',text(data.hosts.length+' 台电脑 · '+data.devices.length+' 台控制设备',data.hosts.length+' computers · '+data.devices.length+' controllers')))
+      summary.append(glyph('tree','hub-mark'),copy,
+        row('cloud',text('云中转','Cloud relay'),relaySummary(data),relay))
+      pcs.parentElement.prepend(summary)
+    }
+    const more=outside.size?el('div','hub-other'):null
+    if(more){
+      const heading=el('div','hub-other-title')
+      heading.append(el('h2','',text('未加入当前设备树','Outside this tree')),
+        button(text('整合电脑','Combine computers'),relay))
+      more.append(heading,el('small','',text('这些电脑已保存连接。整合后才能共用中转名额。','Saved separately. Combine them to share relay slots.')))
+    }
+    const saved=more&&el('div','hub-card')
     for(const h of all){
       const path=routeType(h.entries.find(s=>s.url===app.state.server))
       const status=h.active?app.status()+' · '+path:routeSummary(h,app.state)
@@ -793,14 +853,22 @@
       const pc=row('pc',h.name,original||status,()=>hostDetail(h)||select(h),h.active?text('当前','Current'):'')
       pc.dataset.hostDetail=''
       if(original)pc.querySelector('.hub-copy').append(el('small','',status))
-      if(outside.has(h))pc.querySelector('.hub-copy').append(el('small','',text('已保存连接 · 未在当前设备树中','Saved · Outside this device tree')))
+      const seat=data?.billing?.services?.filter(g=>g.active).flatMap(g=>g.seats).find(s=>s.host===h.id)
+      if(seat&&!outside.has(h))pc.querySelector('.hub-copy').append(el('small','hub-seat',
+        seat.pending?text('中转待激活','Relay pending'):text('已分配中转名额','Relay assigned')))
       if(h.active){
         pc.classList.add('hub-current')
         pc.setAttribute('aria-current','true')
       }
       pc.setAttribute('aria-label',[h.name,original,h.active&&text('当前电脑','Current computer'),status,
         text('查看会话','View conversations')].filter(Boolean).join(' · '))
-      pcs.append(pc)
+      const group=outside.has(h)?saved:pcs
+      group.append(pc)
+    }
+    if(more){more.append(saved);pcs.parentElement.append(more)}
+    if(data&&!limited)for(const h of data.hosts){
+      if(!all.some(item=>item.id===h.id))pcs.append(row('pc',h.name,
+        text('已在设备树中 · 本机暂无可用连接','In this tree · No saved route'),relay))
     }
     if(!all.length)pcs.append(row('pc',text('添加第一台电脑','Add your first computer'),
       app.state.token?text('扫码确认电脑身份，已有连接仍可使用','Scan to identify the computer. Existing connections still work.'):
@@ -866,9 +934,7 @@
       text('管理地址与自动选路','Manage addresses and automatic selection'),app.advanced))
     routes.open=!!parent.querySelector('.hub-routes')?.open
     services.append(routes)
-    services.append(row('cloud',text('云中转','Cloud relay'),outside.size?
-      text(outside.size+' 台已连接电脑待核对，可在这里整合',outside.size+' saved computers to review'):
-      text('外网访问与服务分配','Remote access and service allocation'),()=>app.settings('cloud-relay')))
+    if(!data||limited)services.append(row('cloud',text('云中转','Cloud relay'),relaySummary(data),relay))
     if(data){
       const foot=el('div','hub-actions')
       const update=button(text('同步设备','Sync devices'),()=>sync())
@@ -1034,7 +1100,7 @@
     restoreFilter=null
     if(target&&target.key===active()?.key)app.state.workspaceFilter=target.filter
   }
-  root.DshDeviceHub={hosts,hostNumbers,compactSwitch,summary,routeSummary,upgradePlan,upgradeSelection,resumeRoute,verified,pairMode,planning:()=>!!planning,
-    select,openCachedRow,backOffline,clear,forget,mount,view,opened,capture,refresh,sessions,scan,installTree,paired,workspacesReady,companions,otherComputers,
+  root.DshDeviceHub={hosts,hostNumbers,compactSwitch,summary,routeSummary,relaySummary,upgradePlan,upgradeSelection,resumeRoute,verified,pairMode,planning:()=>!!planning,
+    select,selectInPlace:host=>select(host,null,false,true),openCachedRow,backOffline,clear,forget,mount,view,opened,capture,refresh,sessions,scan,installTree,paired,workspacesReady,companions,otherComputers,
     filterChanged:()=>{restoreFilter=null},pairing:()=>!!pairing}
 })(typeof window==='undefined'?globalThis:window)

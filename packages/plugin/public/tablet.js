@@ -256,6 +256,12 @@
     api.settings = name => settings?.group(name)
     api.settingsHome = () => settings?.group('')
     api.listVisible = () => visible
+    // Resolve against the runtime that received the touch, even after a swap.
+    api.swipeList = open => {
+      if(!wide || !state.current || current!=='view-session')return false
+      if(visible!==open)manager.toggle(index,'list')
+      return true
+    }
     api.routesChanged = () => { if (!bridge) manager.validate() }
     api.leavingHost = () => {
       app.stash()

@@ -5,6 +5,13 @@ const fs=require('node:fs')
 require('../public/device-hub.js')
 const {hosts,hostNumbers,summary,routeSummary}=global.DshDeviceHub
 const scope=(id,token)=>JSON.stringify([id,token])
+test('device overview counts only slots on active subscriptions including pending activations',()=>{
+  const summary=global.DshDeviceHub.relaySummary
+  const billing={known:true,services:[{active:true,seats:[{}, {pending:true}]},{active:false,seats:[{}]},{active:true,seats:[]}]}
+  assert.match(summary({billing}),/2 \/ 6 台.*剩余 4 个名额/)
+  assert.match(summary({billing:{known:true,hosts:[{linkable:'old'}]}}),/绑定/)
+  assert.doesNotMatch(summary({billing:{...billing,known:false}}),/名额/)
+})
 test('cloud candidates are saved computers outside the active roster, never a second route or a restricted view',()=>{
   const data={device:'phone',devices:[{id:'phone',role:'manager'}],hosts:[{id:'home'}]}
   const rows=hosts({servers:[{token:'a',url:'http://one',pairing:{id:'home'}},

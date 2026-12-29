@@ -804,6 +804,9 @@ async function safeRpc(method, payload, errText) {
     if (!connection.valid()) return null
     if (e.message === 'AUTH') authFailure()
     else if (e.status === 426) authFailure(426)
+    else if (e.message === 'PAIRED_ROUTE_UNVERIFIED' || e.message === 'RELAY_IDENTITY_CHANGED') {
+      toast(globalThis.I18N?.lang==='en' ? 'Could not verify this computer. Check its connection in Devices.' : '未能核对电脑身份，请在「设备」中检查连接方式。','err')
+    }
     else if (method !== 'session.list' || !(globalThis.DshDeviceHub?.pairing() || globalThis.DshDeviceHub?.planning?.())) toast(errText ? `${errText}：${e.message}` : e.message, 'err')
     return null
   }
@@ -1022,9 +1025,9 @@ function saveServers() {
   // 旧 key 保留但不再写入(回滚兼容)
 }
 
-function serverCandidates(acrossGroups = false) {
-  const group = activeServers()
-  const selected = group.find(s => s.id === state.groupActive[state.activeGroup]) ||
+function serverCandidates(acrossGroups = false, name = state.activeGroup) {
+  const group = name===state.activeGroup ? activeServers() : state.servers.filter(s=>s.group===name)
+  const selected = group.find(s => s.id === state.groupActive[name]) ||
     group.find(s => s.url === state.server && serverToken(s) === state.token)
   // Only automatic Android reconnects can borrow another group's verified
   // routes. A manual choice, an unverified address or another key stays local.
@@ -1054,6 +1057,7 @@ async function pingServer(base, token, pairing, probe) {
   }
   return DshNetwork.probeGateway(u, {
     onDenied,
+    verifyHost: probe?.verifyHost === true,
     headers: token === undefined ? undefined : { authorization: token ? 'Bearer ' + token : '', 'x-dsh-remote-client': CAP?.isNativePlatform?.() ? 'app' : 'web', ...clientIdHeaders() },
     onHealth: health => {
       state.gatewayHealth[u] = health
@@ -1078,25 +1082,25 @@ function dshReachable() {
   return connectionSnapshot().links.dsh.state === 'ok'
 }
 
-async function selectFastestServer({ silent = false, reconnect = true, pairedUrls } = {}) {
+async function selectFastestServer({ silent = false, reconnect = true, pairedUrls, targetGroup } = {}) {
   if (silent && globalThis.DshWebSession?.handle === state.token && state.token) return
   const request = selectFastestServer.request = (selectFastestServer.request || 0) + 1
-  const connection = captureConnection(), group = state.activeGroup
+  const connection = captureConnection(), previousGroup = state.activeGroup, group = targetGroup ?? previousGroup
   const policy = JSON.stringify([state.autoSelect, state.groupActive, state.servers])
-  const valid = () => connection.valid() && request === selectFastestServer.request && state.activeGroup === group && policy === JSON.stringify([state.autoSelect, state.groupActive, state.servers])
+  const valid = () => connection.valid() && request === selectFastestServer.request && state.activeGroup === previousGroup && policy === JSON.stringify([state.autoSelect, state.groupActive, state.servers])
   state.selectingServer = true
   try {
     if (!silent) toast(t('speed.testing'))
     // A new pairing must not switch to an unrelated saved host or the browser origin.
-    const candidates = serverCandidates(silent && !pairedUrls).filter(server => !pairedUrls ||
+    const candidates = serverCandidates(silent && !pairedUrls,group).filter(server => !pairedUrls ||
       (pairedUrls.includes(server.url) && serverToken(server) === connection.token))
     let chosen = ''
     let chosenToken = state.token
     let best = null
     let ms = Infinity
 
-    if (state.autoSelect[state.activeGroup] !== false) {
-      const probe = async server => [server, await pingServer(server.url, server.token, server.pairing)]
+    if (state.autoSelect[group] !== false) {
+      const probe = async server => [server, await pingServer(server.url, server.token, server.pairing, targetGroup ? {verifyHost:true} : undefined)]
       let measured
       if (silent && !pairedUrls && candidates.length && candidates.every(s => s.pairing) && CAP?.isNativePlatform?.()) {
         // A working LAN route needs no metered relay traffic. Preserve a
@@ -1126,15 +1130,16 @@ async function selectFastestServer({ silent = false, reconnect = true, pairedUrl
       chosenToken = best ? serverToken(best) : state.token
       ms = best ? state.serverLatency[serverKey(best)] : Infinity
     } else {
-      const manual = state.groupActive[state.activeGroup]
+      const manual = state.groupActive[group]
       const target = candidates.find(s => s.id === manual) || candidates[0]
       if (!target) { renderServers(); return null }
       chosen = target.origin ? '' : target.url
       chosenToken = serverToken(target)
       if (chosen && (!silent||target.treeHost)) {
         const key = serverKey(target)
-        const latency = await pingServer(chosen, chosenToken, target.pairing)
-        if(target.treeHost&&!Number.isFinite(latency))return null
+        const latency = targetGroup ? await pingServer(chosen,chosenToken,target.pairing,{verifyHost:true})
+          : await pingServer(chosen, chosenToken, target.pairing)
+        if(!targetGroup&&target.treeHost&&!Number.isFinite(latency))return null
         if (!valid()) return null
         state.serverLatency[key] = latency
         ms = latency
@@ -1142,6 +1147,11 @@ async function selectFastestServer({ silent = false, reconnect = true, pairedUrl
     }
 
     if (!valid()) return null
+    if (targetGroup) {
+      if (!Number.isFinite(ms)) { toast(t('speed.allDown'),'err'); return null }
+      state.activeGroup = group
+      if (chosen===state.server && chosenToken===state.token) saveServers()
+    }
     renderServers()
     if (chosen !== state.server || chosenToken !== state.token) {
       state.hostInfo = null
@@ -1875,7 +1885,7 @@ function renderServers() {
     b.addEventListener('click', () => switchGroup(b.dataset.groupName))
     b.addEventListener('dblclick', () => renameGroup(b.dataset.groupName))
   })
-  box.querySelectorAll('[data-speed-group]').forEach(b => b.addEventListener('click', () => { state.activeGroup = b.dataset.speedGroup; saveServers(); renderServers(); selectFastestServer({ silent: false }) }))
+  box.querySelectorAll('[data-speed-group]').forEach(b => b.addEventListener('click', () => selectFastestServer({ targetGroup:b.dataset.speedGroup })))
   box.querySelectorAll('[data-sync-group]').forEach(b => b.addEventListener('click', () => {
     const group = b.dataset.syncGroup
     const token = normalizedServerToken(state.token)
@@ -2058,11 +2068,18 @@ function removeServer(id) {
 /* ---------------- 组管理 ---------------- */
 function switchGroup(name) {
   if (!state.groups.includes(name)) return
+  // A legacy address group may also be the only route to a paired computer.
+  // Use the same verified switch without persisting an offline group first.
+  const routes=state.servers.filter(s=>s.group===name)
+  if(routes.length && globalThis.DshDeviceHub?.selectInPlace){
+    const host=personalComputers().find(h=>!h.active && h.entries.length===routes.length && routes.every(s=>h.entries.includes(s)))
+    if(host)return DshDeviceHub.selectInPlace(host)
+  }
+  if(routes.length)return selectFastestServer({targetGroup:name})
   state.activeGroup = name
   saveServers()
   renderServers()
   toast(t('groups.switched', { group: name }), 'ok')
-  if (state.servers.some(s => s.group === name)) selectFastestServer({ silent: false })
 }
 
 function addGroup() {
@@ -5770,6 +5787,96 @@ function closeRevealedSwipes(except = null) {
   document.querySelectorAll('.session-swipe.revealed').forEach(row => {
     if (row !== except) row.classList.remove('revealed')
   })
+}
+// Leave the outer edge to Android Back. Resolve a single intent at touch
+// start so a host switch can never also open a drawer or archive a row.
+function navigationSwipe(kind, dx, dy, threshold=54) {
+  if (Math.abs(dx) < threshold || Math.abs(dx) < Math.abs(dy)*1.7) return ''
+  if (kind === 'tabs') return dx < 0 ? 'next' : 'previous'
+  if (kind === 'drawer' || kind === 'list') return dx < 0 ? kind : ''
+  return dx > 0 ? kind : ''
+}
+function bindNavigationSwipe() {
+  let gesture
+  const reset = () => { gesture = null }
+  const blocked = () => !!document.querySelector('dialog[open]:not(.hub-reader),.modal:not(.hidden),.sheet-backdrop:not(.hidden),.reorder-dragging,.custom-select-open') ||
+    !!window.getSelection()?.toString()
+  document.addEventListener('touchstart', event => {
+    reset()
+    const node = event.target
+    if (event.touches.length !== 1 || event.defaultPrevented || blocked() ||
+        node.closest('input,textarea,select,[contenteditable=true],pre,code,table,video,canvas,#composer-wrap,.session-swipe.revealed,.pad-splitter,.pad-inspector')) return
+    const {clientX:x,clientY:y,identifier} = event.touches[0]
+    if (x < 24 || x > innerWidth-24) return
+    const reader = node.closest('.hub-reader')
+    const strip = node.closest('#host-switch')
+    const list = node.closest('#view-home')
+    const chat = node.closest('#view-session')
+    const pad = document.body.classList.contains('pad-work')
+    let kind
+    if (reader) kind = 'reader'
+    else if (groupDrawerOpen()) {
+      if (!node.closest('#group-drawer,#group-drawer-backdrop')) return
+      kind = 'drawer'
+    } else if (strip) {
+      if (strip.querySelector('select')) return
+      kind = 'tabs'
+    } else if (pad && list && document.body.classList.contains('pad-list-open')) {
+      if (node.closest('[data-session-swipe]')) return
+      kind = 'list'
+    } else {
+      if (!node.closest('#main,.topbar') || node.closest('button,a,summary,[role=slider],#first-pair')) return
+      const offset = x - (pad && chat ? chat.getBoundingClientRect().left : 0)
+      if (offset < 0 || offset > 88) return
+      if (pad && chat) kind = 'pane'
+      else if (!globalThis.DshTablet?.embedded) kind = 'open'
+    }
+    if (!kind) return
+    for (let p=node; p && p!==document.body; p=p.parentElement) {
+      if (p.scrollWidth>p.clientWidth+2 && /auto|scroll/.test(getComputedStyle(p).overflowX)) return
+    }
+    gesture = { kind,x,y,identifier,node,strip,reader,axis:false }
+  }, {capture:true,passive:true})
+  document.addEventListener('touchmove', event => {
+    if (!gesture) return
+    if (event.touches.length!==1) return reset()
+    const t=event.touches[0],dx=t.clientX-gesture.x,dy=t.clientY-gesture.y
+    if (!gesture.axis) {
+      if (Math.max(Math.abs(dx),Math.abs(dy))<10) return
+      if (!navigationSwipe(gesture.kind,dx,dy,10)) return reset()
+      gesture.axis=true
+    }
+    if (event.cancelable) event.preventDefault()
+  }, {capture:true,passive:false})
+  document.addEventListener('touchend', event => {
+    const g=gesture
+    reset()
+    if (!g?.axis || event.touches.length || !g.node.isConnected || blocked()) return
+    const t=event.changedTouches[0]
+    if (!t || t.identifier!==g.identifier) return
+    const action=navigationSwipe(g.kind,t.clientX-g.x,t.clientY-g.y)
+    if (!action) return
+    if (event.cancelable) event.preventDefault()
+    if (g.reader?.open) return globalThis.DshDeviceHub?.backOffline()
+    if (document.querySelector('dialog[open]')) return
+    if (groupDrawerOpen()) {
+      if (action==='drawer') closeGroupDrawer()
+      return
+    }
+    if (action==='pane' || action==='list') return globalThis.DshTablet?.swipeList?.(action==='pane')
+    if (action==='open') {
+      const source = document.body.classList.contains('in-session') ? 'session-drawer-trigger' :
+        document.body.classList.contains('pad') ? 'pad-shortcuts' : 'group-drawer-trigger'
+      openGroupDrawer($(source))
+    } else if (g.strip && !g.strip.hidden) {
+      const buttons=[...g.strip.querySelectorAll('.hub-tab')]
+      const index=buttons.findIndex(b=>b.getAttribute('aria-pressed')==='true')
+      if(index>=0) buttons[index+(action==='next'?1:-1)]?.click()
+    }
+  }, {capture:true,passive:false})
+  document.addEventListener('touchcancel',reset,{capture:true,passive:true})
+  window.addEventListener('blur',reset)
+  window.addEventListener('resize',reset)
 }
 function bindSessionSwipe() {
   const containers = [$('session-list'), $('wb-panel')].filter(Boolean)
@@ -11049,6 +11156,7 @@ function bindUi() {
   })
   $('group-select-btn').addEventListener('click', (e) => { e.stopPropagation(); toggleGroupMenu() })
   $('group-drawer-trigger').addEventListener('click', () => { groupDrawerOpen() ? closeGroupDrawer() : openGroupDrawer() })
+  bindNavigationSwipe()
   $('session-drawer-trigger').addEventListener('click', event => openGroupDrawer(event.currentTarget))
   $('btn-quick-operations').addEventListener('click', () => {
     if (window.DshWorkflow?.isMounted()) void window.DshWorkflow.showOperations()
@@ -11425,8 +11533,8 @@ function mountWorkflow() {
     },
     selectTreeHost: host=>{
       if(state.treeOrigin===host.id&&globalThis.DshWebSession)return location.reload()
-      const entry=state.servers.find(s=>s.treeHost===host.id||s.connectedTreeHost===host.id||s.pairing?.id===host.id)
-      if(entry)switchGroup(entry.group)
+      const target=personalComputers().find(h=>h.id===host.id)
+      if(target)void DshDeviceHub.selectInPlace(target)
       else toast('此主机没有已验证的可用地址，请通过局域网连接或配置加密配对。','err')
     },
     relayHost: () => {
@@ -11532,17 +11640,17 @@ function importPersonalTree(tree) {
 
 // Only change the selected group after a route of this exact host and
 // credential has passed its usual identity check. A failed switch is inert.
-async function selectPersonalHost(host, valid, unavailable) {
+async function selectPersonalHost(host, valid, unavailable, denied) {
   const connection = captureConnection(), group = state.activeGroup
   const request = selectPersonalHost.request = (selectPersonalHost.request || 0) + 1
   const entries = host.entries.filter(s => state.servers.includes(s))
   const manual = entries.find(s => state.autoSelect[s.group] === false && s.id === state.groupActive[s.group])
   const choices = manual ? [manual] : entries.filter(s => state.autoSelect[s.group] !== false)
   const check = async s => {
-    const token=serverToken(s), url=s.url, probe={}
+    const token=serverToken(s), url=s.url, probe={verifyHost:true}
     try {
       const ms=await pingServer(url,token,s.pairing,probe)
-      return { entry:s, ms:unavailable && probe.unavailable ? Infinity : ms, token, url, denied:probe.denied }
+      return { entry:s, ms:probe.unavailable ? Infinity : ms, token, url, denied:probe.denied }
     } catch { return null }
   }
   const current = () => valid() && connection.valid() && group === state.activeGroup && request === selectPersonalHost.request
@@ -11550,8 +11658,11 @@ async function selectPersonalHost(host, valid, unavailable) {
   const results = await Promise.all(choices.filter(s => s.pairing?.source !== 'relay').map(check))
   if (!available(results) && current()) results.push(...await Promise.all(choices.filter(s => s.pairing?.source === 'relay').map(check)))
   const best = available(results)
-  if (!best && current() && choices.length && !results.some(c=>c?.denied) &&
-      personalComputers().some(h=>h.key===host.key && choices.every(s=>h.entries.includes(s)))) unavailable?.()
+  if (!best && current() && choices.length &&
+      personalComputers().some(h=>h.key===host.key && choices.every(s=>h.entries.includes(s)))) {
+    if(results.some(c=>c?.denied))denied?.()
+    else unavailable?.()
+  }
   if (!best || !current() || best.url !== best.entry.url || serverToken(best.entry) !== best.token ||
       !personalComputers().some(h => h.key === host.key && h.entries.includes(best.entry))) return false
   const entry = best.entry

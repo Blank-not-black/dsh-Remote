@@ -60,6 +60,23 @@
 .account-tree .tree-host .mini-btn{min-height:44px;max-width:100%;white-space:normal;height:auto;line-height:1.35}
 .account-tree .mini-btn,.tree-dialog .mini-btn{min-height:38px;margin:3px 2px;padding:6px 10px}
 .account-tree summary{cursor:pointer;font-size:13px}
+.tree-combine { margin:12px 0 16px; }
+.tree-combine h4 { margin:0; font-size:16px; }
+.tree-combine .tree-hosts { margin-top:6px; }
+.tree-combine .tree-host { align-items:center; gap:8px 16px; padding-block:14px; }
+.account-tree .tree-combine .tree-host > div:first-child { flex:1 1 190px; }
+.tree-combine .tree-host strong { font-size:16px; }
+.tree-combine .tree-destination { display:block; margin-top:5px; font-weight:550; color:var(--dsr-accent-strong,var(--accent,inherit)); }
+.tree-combine .tree-host .relay-muted { margin-bottom:0; line-height:1.55; }
+.account-tree .tree-combine button.mini-btn { min-height:48px; margin:0; }
+.tree-combine .tree-host button { flex:0 1 auto; overflow-wrap:anywhere; }
+.tree-members { display:flex; flex-wrap:wrap; gap:6px 12px; margin-top:10px; font-size:13px; }
+.tree-members span { display:flex; align-items:center; gap:6px; min-width:0; }
+.tree-members span:not(.tree-free)::before { content:''; width:10px; height:7px; border:1.4px solid; border-radius:2px; flex:none; box-shadow:0 4px 0 -3px currentColor; }
+.tree-members .tree-free { color:var(--dsr-accent-strong,var(--accent,inherit)); font-weight:550; }
+@container relay-tree (max-width:390px) {
+  .tree-combine .tree-host > button { width:100%; }
+}
 .tree-message{border-left:3px solid var(--dsr-accent);padding-left:10px}
 .tree-dialog{box-sizing:border-box;max-height:90dvh;overflow:auto;width:min(92vw,450px);border:1px solid var(--hub-rule,var(--dsr-line));border-radius:var(--hub-radius,var(--dsr-radius));padding:18px;background:var(--dsr-panel,var(--bg-card,Canvas));color:var(--dsr-text,var(--text,CanvasText))}
 .tree-dialog::backdrop{background:#10152277}
@@ -67,6 +84,14 @@
 .tree-dialog input,.tree-dialog textarea{display:block;box-sizing:border-box;width:100%;margin-top:6px;font:inherit;padding:10px;border:1px solid var(--dsr-line);border-radius:min(8px,var(--dsr-radius));background:var(--dsr-panel-2);color:inherit}
 .tree-dialog textarea{height:105px;word-break:break-all}
 .tree-dialog .relay-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:6px}
+.tree-confirm-merge h3 { margin:0; font-size:17px; line-height:1.5; text-wrap:balance; }
+.tree-confirm-merge ul { padding-inline-start:18px; margin:14px 0 18px; font-size:14px; line-height:1.6; }
+.tree-confirm-merge li + li { margin-top:8px; }
+.tree-confirm-merge li::marker { color:var(--dsr-accent,var(--accent,inherit)); }
+.tree-confirm-merge .relay-actions { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; }
+.tree-confirm-merge .relay-actions .mini-btn { min-height:46px; height:auto; white-space:normal; margin:0; font-size:14px; }
+.tree-confirm-merge .relay-actions .relay-primary { background:var(--dsr-accent,var(--accent,#3156ca)); color:var(--dsr-bg,#fff); border-color:transparent; }
+.tree-confirm-merge .relay-actions button:first-child { order:1; background:transparent; color:inherit; border-color:transparent; }
 
 .relay-usage,.tree-usage{display:flex;align-items:baseline;justify-content:space-between;gap:6px 14px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
 .relay-usage{padding:14px 0;border-block:1px solid var(--dsr-divider,#77889933)}

@@ -299,3 +299,22 @@ test('快捷侧栏忽略切换连接前发出的中转状态请求', async () =>
   await oldRead
   assert.equal(status.textContent, 'groups.drawerRoute.basic')
 })
+test('navigation swipes respect direction, distance and vertical scroll',()=>{
+  const src=fs.readFileSync(path.join(ROOT,'public/app.js'),'utf8')
+  const swipe=vm.runInNewContext(src.slice(src.indexOf('function navigationSwipe('),src.indexOf('function bindNavigationSwipe('))+';navigationSwipe')
+  for(const kind of ['reader','pane','open','list','drawer','tabs']){
+    assert.equal(swipe(kind,45,0),'')
+    assert.equal(swipe(kind,-80,60),'')
+    assert.equal(swipe(kind,62,112),'')
+  }
+  for(const kind of ['reader','pane','open']){
+    assert.equal(swipe(kind,92,7),kind)
+    assert.equal(swipe(kind,-92,7),'')
+  }
+  for(const kind of ['list','drawer']){
+    assert.equal(swipe(kind,-92,7),kind)
+    assert.equal(swipe(kind,92,7),'')
+  }
+  assert.equal(swipe('tabs',-110,8),'next')
+  assert.equal(swipe('tabs',110,8),'previous')
+})

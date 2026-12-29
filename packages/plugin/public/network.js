@@ -244,7 +244,7 @@
 
   // Public health covers reachability. Automatic selection also needs proof
   // that the gateway accepts this saved credential.
-  async function probeGateway(base, { headers, onHealth, onDenied } = {}) {
+  async function probeGateway(base, { headers, onHealth, onDenied, verifyHost = false } = {}) {
     const url = String(base || '').replace(/\/+$/, '')
     if (!url || (headers && !headers.authorization)) return Infinity
     try {
@@ -261,7 +261,19 @@
         if (!headers) return latency
         const auth = await checkEventPoll(url + '/api/events.poll', headers, 'host', signal)
         if ([401,403,426].includes(auth.httpStatus)) onDenied?.()
-        return auth.ok ? latency : Infinity
+        if (!auth.ok || signal.aborted) return Infinity
+        // Remote liveness intentionally omits the state of the DSH host.
+        // Only ask after the gateway and this credential have been verified.
+        if (verifyHost) {
+          const remote = await root.fetch(url + '/health?probe=fresh', { headers, signal, cache:'no-store', redirect:'error' })
+          if ([401,403,426].includes(remote.status)) onDenied?.()
+          if (!remote.ok) return Infinity
+          const current = await remote.json()
+          if (signal.aborted || !isGateway(current)) return Infinity
+          onHealth?.(current)
+          if (current.upstreamReachable === false) return Infinity
+        }
+        return latency
       }, 3500)
     } catch {
       return Infinity

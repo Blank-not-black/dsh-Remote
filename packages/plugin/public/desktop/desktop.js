@@ -969,14 +969,15 @@ function serverCandidates() {
   if (location.origin && !list.some(s => s.url === location.origin)) list.push({ id: 'origin', url: location.origin, token: state.token, origin: true })
   return list
 }
-function pingServer(base, token) {
+function pingServer(base, token, verifyHost = false) {
   const treeHost=state.servers.find(s=>s.treeHost&&s.url===base&&s.token===token)?.treeHost
-  if(treeHost) return DshNetwork.pairingAddresses(base,token,treeHost).then(ok=>ok?pingVerifiedServer(base,token):Infinity,()=>Infinity)
-  return pingVerifiedServer(base,token)
+  if(treeHost) return DshNetwork.pairingAddresses(base,token,treeHost).then(ok=>ok?pingVerifiedServer(base,token,verifyHost):Infinity,()=>Infinity)
+  return pingVerifiedServer(base,token,verifyHost)
 }
-function pingVerifiedServer(base, token) {
+function pingVerifiedServer(base, token, verifyHost) {
   const u = String(base || '').replace(/\/+$/, '')
   return DshNetwork.probeGateway(u, {
+    verifyHost,
     headers: token === undefined ? undefined : { authorization: token ? 'Bearer ' + token : '', 'x-dsh-remote-client': 'web', ...clientIdHeaders() },
     onHealth: health => {
       state.gatewayHealth[u] = health
@@ -999,22 +1000,25 @@ function dshReachable() {
   return connectionSnapshot().links.dsh.state === 'ok'
 }
 
-async function selectFastestServer({ silent = false, reconnect = true } = {}) {
+async function selectFastestServer({ silent = false, reconnect = true, targetGroup, targetHost } = {}) {
   if (silent && globalThis.DshWebSession?.handle === state.token && state.token) return
   const request = selectFastestServer.request = (selectFastestServer.request || 0) + 1
-  const connection = captureConnection(), group = state.activeGroup
+  const connection = captureConnection(), previousGroup = state.activeGroup, group = targetGroup ?? previousGroup
   const policy = JSON.stringify([state.autoSelect[group], state.groupActive[group], state.servers])
-  const valid = () => connection.valid() && request === selectFastestServer.request && state.activeGroup === group && policy === JSON.stringify([state.autoSelect[group], state.groupActive[group], state.servers])
+  const valid = () => connection.valid() && request === selectFastestServer.request && state.activeGroup === previousGroup && policy === JSON.stringify([state.autoSelect[group], state.groupActive[group], state.servers])
   state.selectingServer = true
   try {
     if (!silent) toast(t('ds.speedTesting'))
-    const candidates = serverCandidates()
+    // The current browser origin is not a fallback for a different computer.
+    const candidates = targetGroup ? state.servers.filter(s=>s.group===group &&
+      (!targetHost || (s.treeHost||s.connectedTreeHost||s.pairing?.id)===targetHost))
+      .map(s=>({...s,token:serverToken(s)})) : serverCandidates()
     let chosen = ''
     let chosenToken = state.token
     let best = null
     let ms = Infinity
-    if (state.autoSelect[state.activeGroup] !== false) {
-      const measured = await Promise.all(candidates.map(async server => [server, await pingServer(server.url, server.token)]))
+    if (state.autoSelect[group] !== false) {
+      const measured = await Promise.all(candidates.map(async server => [server, await pingServer(server.url, server.token, !!targetGroup)]))
       if (!valid()) return null
       for (const [server, latency] of measured) state.serverLatency[serverKey(server)] = latency
       best = candidates.filter(server => Number.isFinite(state.serverLatency[serverKey(server)])).sort((a, b) => state.serverLatency[serverKey(a)] - state.serverLatency[serverKey(b)])[0] || null
@@ -1023,18 +1027,23 @@ async function selectFastestServer({ silent = false, reconnect = true } = {}) {
       chosenToken = best ? serverToken(best) : state.token
       ms = best ? state.serverLatency[serverKey(best)] : Infinity
     } else {
-      const manual = state.groupActive[state.activeGroup]
-      const manualSrv = manual ? state.servers.find(s => s.id === manual) : null
-      chosen = manualSrv ? manualSrv.url : (activeServers()[0]?.url || '')
+      const manual = state.groupActive[group]
+      const manualSrv = targetGroup ? candidates.find(s=>s.id===manual)||candidates[0] : manual ? state.servers.find(s => s.id === manual) : null
+      chosen = manualSrv ? manualSrv.url : targetGroup ? '' : (activeServers()[0]?.url || '')
       chosenToken = manualSrv ? serverToken(manualSrv) : state.token
       if (chosen) {
         const key = serverKey(manualSrv || { url: chosen, token: state.token })
-        state.serverLatency[key] = manualSrv?.treeHost ? await pingServer(chosen,chosenToken) : await pingServer(chosen)
-        if(manualSrv?.treeHost&&!Number.isFinite(state.serverLatency[key]))return null
+        state.serverLatency[key] = targetGroup || manualSrv?.treeHost ? await pingServer(chosen,chosenToken,!!targetGroup) : await pingServer(chosen)
+        if(!targetGroup&&manualSrv?.treeHost&&!Number.isFinite(state.serverLatency[key]))return null
         ms = state.serverLatency[key]
       }
     }
     if (!valid()) return null
+    if (targetGroup) {
+      if (!Number.isFinite(ms)) { toast(t('ds.speedAllDown'),'err'); return null }
+      state.activeGroup=group
+      if (chosen===state.server && chosenToken===state.token) saveServers()
+    }
     renderServers()
     if (chosen !== state.server || chosenToken !== state.token) {
       state.hostInfo = null
@@ -1188,7 +1197,7 @@ function renderServers() {
     b.addEventListener('click', () => switchGroup(b.dataset.groupName))
     b.addEventListener('dblclick', () => renameGroup(b.dataset.groupName))
   })
-  box.querySelectorAll('[data-speed-group]').forEach(b => b.addEventListener('click', () => { state.activeGroup = b.dataset.speedGroup; saveServers(); selectFastestServer({ silent: false }) }))
+  box.querySelectorAll('[data-speed-group]').forEach(b => b.addEventListener('click', () => selectFastestServer({targetGroup:b.dataset.speedGroup})))
   box.querySelectorAll('[data-sync-group]').forEach(b => b.addEventListener('click', () => {
     const group = b.dataset.syncGroup
     const token = normalizedServerToken(state.token)
@@ -1302,12 +1311,12 @@ function removeServer(id) {
   saveServers(); renderServers()
   if (wasActive) { toast(t('ds.serversRemovedActive')); selectFastestServer({ silent: true }) }
 }
-function switchGroup(name) {
+function switchGroup(name,targetHost) {
   if (!state.groups.includes(name)) return
+  if(state.servers.some(s=>s.group===name))return selectFastestServer({targetGroup:name,targetHost})
   state.activeGroup = name
   saveServers(); renderServers()
   toast(t('ds.groupsSwitched', { group: name }), 'ok')
-  selectFastestServer({ silent: false })
 }
 function addGroup() {
   const name = (prompt(t('ds.groupsPromptAdd')) || '').trim()
@@ -5090,7 +5099,7 @@ function mountWorkflowDesktop() {
     selectTreeHost: host=>{
       if(state.treeOrigin===host.id&&globalThis.DshWebSession)return location.reload()
       const entry=state.servers.find(s=>s.treeHost===host.id||s.connectedTreeHost===host.id||s.pairing?.id===host.id)
-      if(entry)switchGroup(entry.group)
+      if(entry)switchGroup(entry.group,host.id)
       else toast('此主机没有已验证的可用地址，请通过局域网连接或配置加密配对。','err')
     },
     relay:()=>{const connection=captureConnection();return {url:()=>apiUrl('/admin/api/relay'),headers:{authorization:'Bearer '+connection.token},valid:connection.valid,connected:!!connection.token}},

@@ -390,7 +390,11 @@
       const d=dialog=document.createElement('dialog')
       d.className='tree-dialog'
       el(d,'h3',title)
-      muted(d,copy)
+      if(options.merge){
+        d.classList.add('tree-confirm-merge')
+        const details=el(d,'ul')
+        for(const line of copy)el(details,'li',line)
+      }else muted(d,copy)
       const fields=[]
       for(const spec of options.fields||[]){
         const label=el(d,'label',spec[0])
@@ -430,6 +434,7 @@
     function showCompanions(parent){
       const saved=companions()
       if(!saved.length)return
+      parent=el(parent,'section',null,'tree-combine')
       const head=el(parent,'div',null,'tree-line')
       el(head,'h4','其他已连接电脑')
       button(head,checking?'正在核对…':'重新核对',()=>{checkedAt=0;void perform({action:'sync'})}).disabled=checking
@@ -438,8 +443,11 @@
         const item=matches.get(other.id)
         const primary=value.hosts.find(h=>h.id===value.host)?.name||'当前电脑'
         const row=el(list,'div',null,'tree-host'),info=el(row,'div')
-        el(info,'strong',other.name)
         const status=item?.state
+        el(info,'strong',other.name)
+        if(status==='ready'||status==='upgrade'){
+          el(info,'span','加入「'+primary+'」所在的设备树','tree-destination')
+        }
         muted(info,({
           update:'请将两台电脑的插件都更新到支持自动整合的版本。',
           unverified:'请用同一部手机完成两台电脑的个人配对。',
@@ -448,13 +456,13 @@
           upgrade:'原资格可共用。发起请求后，在「'+primary+'」的「手机连接 → 我的设备」确认一次，即可恢复管理权限、整合并开启中转。无需再次付费。',
           primary:managerHint(primary),
           secondary:'请在「'+other.name+'」的「我的设备」中确认本手机的管理权限。',
-          keep:item?.relay?existingRelay(other,item):'这台电脑已有服务或多台主机。切换到它，再从云中转整合其他电脑。',
+          keep:item?.relay?'原资格在这台电脑。切换过去，保留它的设备树，再整合当前电脑。无需再次购买。':'这台电脑已有服务或多台主机。切换到它，再从云中转整合其他电脑。',
           review:'这台电脑有独立配置，请在电脑「我的设备 → 备份与迁移」核对。',
-          ready:'可加入当前设备树，共用中转资格。'
+          ready:'免费整合，中转可选。'
         })[status]||'正在核对设备树…')
         if(status==='upgrade'){
           const home=value
-          button(row,'请求升级并整合',()=>combine(home,other,item,upgradeService(home)),true).disabled=checking||inFlight
+          button(row,'请求升级并整合',()=>combine(home,other,item,upgradeService(home)),true).disabled=checking
         }else if(status==='ready'){
           const home=value
           const groups=home.billing.services||[]
@@ -464,15 +472,18 @@
             label:free.length===1?'整合并开启中转':'整合并使用资格 '+(groups.indexOf(group)+1),
             primary:free.length===1,apply:()=>combine(home,other,item,group.id)
           })
-          button(row,'整合电脑',()=>modal('整合「'+other.name+'」？',
-            '保留「'+primary+'」的设备树。两台电脑都能管理整棵树，成员按原权限访问。自动备份并替换「'+other.name+'」的设备树，保持云同步关闭。'+
-            (free.length?'开启中转使用 1 个已有空位，共用到期日，无需付费。':'整合不扣费或占用中转名额。'),
-            null,{choices,cancel:'取消'}),true)
-        }else if(status==='keep'&&selectHost)button(row,'切换主机',()=>selectHost(other))
+          button(row,'整合电脑',()=>modal('把「'+other.name+'」加入「'+primary+'」的设备树？',[
+            '保留「'+primary+'」的设备树，自动备份并替换「'+other.name+'」的设备树。',
+            '两台电脑都能管理整棵树。成员权限不变，新加入的电脑保持云同步关闭。',
+            free.length?'仅整合不占名额。一起开启中转会使用 1 个已有空位，共用到期日，无需付费。':'整合免费，不占用中转名额。'
+          ],null,{choices,merge:true,cancel:'取消'}),true)
+        }else if(status==='keep'&&selectHost)button(row,'切换到「'+other.name+'」',()=>selectHost(other),item.relay)
       }
     }
     async function combine(home,other,item,service){
-      if(dead||inFlight||checking||!context?.valid()||value?.account!==home.account||matches.get(other.id)!==item)return
+      if(dead||!context?.valid())return
+      if(inFlight||checking)return modal('正在核对设备树','还没有提交整合，请稍后再试。')
+      if(value?.account!==home.account||matches.get(other.id)!==item)return modal('设备树已变化','请重新核对这两台电脑，再确认整合。')
       const gen=generation,ctx=context,valid=()=>!dead&&generation===gen&&ctx.valid()
       const upgrade=item.state==='upgrade'?{service,wait:async()=>{
         const primary=home.hosts.find(h=>h.id===home.host)?.name||'原电脑'
@@ -563,7 +574,7 @@
         const legacy=mine.role==='personal'&&value.canManageServices===true
         const role=mine.role==='manager'?'管理设备':mine.role==='limited'?'受限设备':legacy?'旧版授权 · 无管理权限':'普通设备'
         muted(panel,'本机在当前设备树的权限 · '+role)
-        if(legacy)muted(panel,upgradeService(value)?'在下方「其他已连接电脑」中选择要整合的电脑，向原电脑请求升级。':managerHint(value.hosts.find(h=>h.id===value.host)?.name||'当前电脑'))
+        if(legacy&&!upgradeService(value))muted(panel,managerHint(value.hosts.find(h=>h.id===value.host)?.name||'当前电脑'))
       }
       if(value.canManageServices===false&&mine?.role){
         muted(panel,mine.role==='limited'?'这台设备只能访问当前电脑。':'可在设备页切换电脑。管理权限和服务请使用管理设备。')
@@ -571,6 +582,7 @@
         return
       }
       const billing=value.billing
+      showCompanions(panel)
       const manage=document.createElement('details')
       manage.className='tree-management'
       manage.open=manageOpen
@@ -609,9 +621,10 @@
       const serviceHeader=el(offers,'div',null,'tree-line tree-service-title')
       el(serviceHeader,'h4','中转资格')
       button(serviceHeader,'刷新权益',()=>perform({action:'refresh'}))
+      const groups=billing.services||[]
+      if(!groups.length)muted(offers,'云中转让你在外网连接电脑。只用局域网，无需开通。')
       el(offers,'p','¥5 / 服务月 · 每份资格任选 3 台主机','tree-offer')
       muted(offers,'同一设备树共享，客户端和流量不限。')
-      const groups=billing.services||[]
       // Highlighting is only a visual aid. Never filter the roster or change
       // the service used for an order or an assignment without confirmation.
       const related=[]
@@ -629,7 +642,6 @@
       const free=plans.filter(({group:g})=>g.active&&g.seats.length<3&&!(billing.closed&&g.plan==='afdian-31'))
       const available=free.length>0
       const owners=groups.length?[]:companions().map(other=>({other,item:matches.get(other.id)})).filter(entry=>entry.item?.relay)
-      if(owners.length)muted(offers,'其他电脑已有中转。共用已有名额时无需再次购买。')
       const bindings=plans.flatMap(plan=>plan.group.seats.map(seat=>({...plan,seat})))
       const hosts=value.hosts.map(host=>{
         const grant=billing.hosts.find(b=>b.id===host.id)
@@ -697,6 +709,12 @@
         el(heading,'span',service.seats.length+'/3 台','tree-seats')
         muted(box,service.pending?'待首次激活':new Date(service.expiresAt).toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai'})+(service.active?' 到期':' 已到期'))
         if(service.active){
+          const allocation=el(box,'div',null,'tree-members')
+          for(const seat of service.seats){
+            const host=value.hosts.find(h=>h.id===seat.host)
+            el(allocation,'span',(host?.name||'已离开设备树')+(seat.pending?' · 待激活':''))
+          }
+          if(service.seats.length<3)el(allocation,'span','剩余 '+(3-service.seats.length)+' 个名额','tree-free')
           const usage=el(box,'div',null,'tree-usage'),n=service.usedBytes
           el(usage,'span','本期流量 · 上传与下载合计','relay-muted')
           el(usage,'strong',n==null?'—':n>=1e9?(n/1e9).toFixed(2)+' GB':n>=1e6?(n/1e6).toFixed(1)+' MB':n>=1e3?(n/1e3).toFixed(1)+' KB':n+' B')
@@ -711,9 +729,10 @@
           checkout(order,host)
         }
         if(!available&&!billing.closed&&candidates.length&&!hosts.some(row=>row.grant?.linkable)){
-          const buy=el(offers,groups.length?'details':'div',null,'tree-purchase')
-          if(groups.length){
-            el(buy,'summary','增购资格 · 增加 3 个名额')
+          const optional=groups.length||owners.length
+          const buy=el(offers,optional?'details':'div',null,'tree-purchase')
+          if(optional){
+            el(buy,'summary',groups.length?'增购资格 · 增加 3 个名额':'为当前设备树单独开通')
             buy.open=expandPurchase
             buy.ontoggle=()=>{if(buy.isConnected)expandPurchase=buy.open}
           }
@@ -803,7 +822,6 @@
         }
       }
       highlight(highlighted)
-      showCompanions(section)
       // A removed host may still hold a slot. Keep recovery outside the roster.
       for(const item of bindings)if(!hosts.some(row=>row.host.id===item.seat.host)){
         const line=el(section,'div',null,'tree-line')

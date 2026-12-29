@@ -27,6 +27,33 @@ function fixture(file) {
   return {c,source,state,$,calls,notices}
 }
 for(const file of files){
+  test(file+': failed explicit group changes keep the previous group, session and credential',async()=>{
+    for(const automatic of [true,false]){
+      const h=fixture(file),job=deferred(),checked=[]
+      h.state.groups=['group-A','group-B']
+      h.state.servers=[{id:'b',group:'group-B',url:'http://B',token:'token-B'}]
+      h.state.autoSelect['group-B']=automatic
+      h.state.groupActive['group-B']='b'
+      Object.assign(h.c,{
+        serverToken:s=>s.token,serverKey:s=>s.id,
+        pingServer:(url,token)=>{checked.push([url,token]);return job.promise},
+        saveServers:()=>assert.fail('must not persist an unverified group'),
+        renderServers:()=>assert.fail('must not relabel the current computer')
+      })
+      for(const fn of ['function serverCandidates(','async function selectFastestServer(','function switchGroup('])
+        vm.runInContext(section(h.source,fn),h.c)
+      const pending=h.c.switchGroup('group-B')
+      assert.equal(h.state.activeGroup,'group-A')
+      assert.deepEqual(checked,[['http://B','token-B']])
+      job.resolve(Infinity)
+      await pending
+      assert.equal(h.state.current,'A')
+      assert.equal(h.state.activeGroup,'group-A')
+      assert.equal(h.state.token,'token-A')
+      assert.equal(h.state.server,'A')
+      assert.equal(h.notices.at(-1)[1],'err')
+    }
+  })
   test(file+': stale successful RPC cannot affect a new connection',async()=>{
     const h=fixture(file), job=deferred();h.c.rpc=()=>job.promise
     vm.runInContext(section(h.source,'async function safeRpc('),h.c)

@@ -335,7 +335,7 @@ for (const file of sources) {
     Object.assign(c, {
       saveServers() {}, renderServers() {}, syncBgConfig() {}, openStreams() {}, refreshAll: async () => {}, toast() {},
       maybeWarnVersionMismatch: async () => {}, hostDescribeRetryTimer: null, hostDescribeFailures: 0,
-      serverCandidates: () => c.state.servers.filter(server => server.group === c.state.activeGroup),
+      serverCandidates: (_,group=c.state.activeGroup) => c.state.servers.filter(server => server.group === group),
       activeServers: () => c.state.servers.filter(server => server.group === c.state.activeGroup),
       serverToken: server => server.token,
       serverKey: server => server.url + '|' + server.token,
@@ -360,9 +360,11 @@ for (const file of sources) {
     c.switchGroup('B')
     await started
     assert.equal(c.state.server, 'http://A')
+    assert.equal(c.state.activeGroup, 'A')
     finishPing(5)
     await settle()
     await settle()
+    assert.equal(c.state.activeGroup, 'B')
 
     assert.equal(calls.length, 1)
     assert.equal(calls[0].params.path, undefined)

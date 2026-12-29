@@ -65,6 +65,8 @@ test('host switches keep the roster separate from plans, cancel safely and use t
   const choose=label=>nodes(dialog).find(n=>n.tag==='button'&&n.textContent.startsWith(label)).onclick()
   screen.tick(true);await next()
   assert.equal(nodes(container).filter(n=>n.className==='tree-host').length,4)
+  const members=nodes(container).find(n=>n.className==='tree-members')
+  assert.deepEqual(nodes(members).slice(1).map(n=>n.textContent),['客厅','工作室','笔记本'])
   assert.ok(!nodes(nodes(container).find(n=>n.className==='tree-service')).some(n=>n.role==='switch'))
   assert.deepEqual(switches().map(b=>b['aria-checked']),['true','true','true'])
   const help=nodes(container).find(n=>n.textContent==='查看原因')
@@ -147,6 +149,8 @@ for(const upgrade of [true,false])test('phone explains separate trees and legacy
   const api=window.DshAccountTree
   const legacy=await api.signed(async body=>(await fetch('',{body:JSON.stringify(body)})).json(),key,{action:'claim',code:pc.invite()})
   pc.changeRole(legacy.device,'manager')
+  pc.billing.manual={closed:false,orders:[]}
+  pc.billing.services=[]
   otherView={...legacy,legacyUpgrade:upgrade?1:undefined,account:'other',host:other.id,hosts:[{id:other.id,name:other.name,grant:'existing'}],
     billing:{hosts:[{id:other.id,linkable:'existing'}],services:[]}}
   const mount=()=>api.mount(container,{connection:()=>({valid:()=>true,url:p=>p}),
@@ -159,6 +163,8 @@ for(const upgrade of [true,false])test('phone explains separate trees and legacy
   const allText=n=>nodes(n).map(el=>el.textContent).join(' ')
   assert.match(allText(container),/当前设备树的权限 · 管理设备/)
   assert.match(allText(container),/无需再次购买/)
+  assert.match(allText(container),/其他已连接电脑.*台式机.*中转资格.*为当前设备树单独开通/)
+  assert.equal(nodes(container).find(n=>n.className==='tree-purchase')?.tag,'details')
   assert.ok(!nodes(container).some(n=>n.role==='switch'))
   nodes(container).find(n=>n.textContent==='查看原因').onclick()
   if(upgrade){
@@ -172,6 +178,20 @@ for(const upgrade of [true,false])test('phone explains separate trees and legacy
   assert.deepEqual(calls,['claim','sync','sync'])
   assert.equal(pc.manager(legacy.device),true)
   screen.destroy()
+  if(!upgrade){
+    otherView={...home,canConsolidate:true,account:'other',host:other.id,hosts:[{id:other.id,name:other.name}],billing:{hosts:[],services:[]}}
+    const fresh=mount()
+    home=null
+    fresh.tick(true)
+    for(let i=0;i<100&&!home;i++)await delay(10)
+    fresh.tick(true);await next()
+    nodes(container).find(n=>n.textContent==='整合电脑').onclick()
+    assert.match(allText(dialog),/台式机.*加入.*笔记本.*自动备份并替换.*两台电脑都能管理.*不占用中转名额/)
+    assert.doesNotMatch(allText(dialog),/整合并开启中转/)
+    nodes(dialog).find(n=>n.textContent==='取消').onclick()
+    assert.deepEqual(calls.slice(3),['sync','sync'])
+    fresh.destroy()
+  }
 })
 
 function reminderFixture(snapshot, options = {}) {

@@ -86,6 +86,33 @@ test('gateway probe distinguishes HTTP authorization errors from offline failure
   for(code of [401,403,426,503])assert.equal(await check(),Infinity)
   assert.equal(count,3)
 })
+test('an explicit switch verifies the DSH host after authentication, without changing automatic probes',async()=>{
+  let reachable=false,denied=0,code=200
+  const paths=[]
+  const c={module:{exports:{}},performance,AbortController,clearTimeout,setTimeout,fetch:async(url,opts)=>{
+    paths.push(url)
+    if(url.includes('probe=live')){
+      assert.equal(opts.headers,undefined)
+      return Response.json({service:'dsh-remote',ok:true})
+    }
+    assert.equal(opts.redirect,'error')
+    assert.equal(opts.headers.authorization,'Bearer test')
+    if(url.includes('events.poll'))return Response.json({kind:'host',ok:true,check:true})
+    assert.ok(url.endsWith('/health?probe=fresh'))
+    return Response.json({service:'dsh-remote',ok:true,upstreamReachable:reachable},{status:code})
+  }}
+  vm.runInNewContext(source('network'),c)
+  const probe=verifyHost=>c.module.exports.probeGateway('http://localhost',{verifyHost,headers:{authorization:'Bearer test'},onDenied:()=>denied++})
+  assert.ok(Number.isFinite(await probe(false)))
+  assert.equal(paths.length,2)
+  assert.equal(await probe(true),Infinity)
+  assert.equal(denied,0)
+  reachable=true
+  assert.ok(Number.isFinite(await probe(true)))
+  code=403
+  assert.equal(await probe(true),Infinity)
+  assert.equal(denied,1)
+})
 test('a shared paired-address probe propagates a denial to the host selector as well',async()=>{
   const entry={pairing:{id:'a'.repeat(32),excluded:[],source:'saved'}}
   const c={module:{exports:{}},AbortController,clearTimeout,setTimeout,URL,TextEncoder,Headers,
@@ -167,6 +194,29 @@ test('empty cache and missing conversation remain read only, and forgetting a co
   f.hub.forget(f.b)
   assert.equal(f.dialog().open,false)
   assert.deepEqual(f.calls,[])
+})
+test('offline switches retain the original host and relay page even after retry; denial never reads history',async()=>{
+  for(const denied of [true,false]){
+    const f=fixture()
+    let reads=0
+    f.cache.cacheCatalog=async()=>{reads++;return []}
+    f.controller.select=async(h,valid,offline,rejected)=>{(denied?rejected:offline)();return false}
+    const host=f.hub.hosts(f.state,scope)[1]
+    await f.hub.selectInPlace(host)
+    assert.equal(reads,denied?0:1)
+    assert.match(f.dialog().text(),denied?/重新验证/:/暂时连不上/)
+    assert.match(f.dialog().text(),/留在「a」/)
+    assert.equal(f.state.server,'lan-a')
+    f.controller.show=()=>assert.fail('must keep the relay page')
+    f.controller.refresh=()=>f.calls.push('refresh')
+    f.controller.select=async(h,valid)=>{
+      assert.ok(valid())
+      f.state.server='lan-b';f.state.token='2'
+      return true
+    }
+    await f.dialog().all().find(n=>n.textContent==='重新连接').click()
+    assert.deepEqual(f.calls,['refresh'])
+  }
 })
 test('opening a row on the already disconnected host never enters the live composer',async()=>{
   const f=fixture()
