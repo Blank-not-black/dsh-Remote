@@ -62,6 +62,27 @@ test('portrait A-B-A borrows the same live channels and independent approval/cur
   assert.equal(b.abort.signal.aborted,true)
 })
 
+test('dropping the foreground host preserves the other live channels and cursors through an empty selection',async()=>{
+  const h=setup(),a=h.switchTo(h.a)
+  await settle()
+  const b=h.pool.links.get('b1')
+  b.cursors.mux=91
+  h.hosts.shift()
+  const src=fs.readFileSync(require.resolve('../public/app.js'),'utf8')
+  const c={state:{token:''},hostLinks:h.pool,queueMicrotask,realtimeStreams:null,
+    navigator:{onLine:true},document:{hidden:false},realtimeWasHidden:false}
+  vm.runInNewContext(src.slice(src.indexOf('function queueHostSync()'),src.indexOf('function refreshOtherSessions(')),c)
+  assert.equal(c.hostEnabled(),true)
+  c.queueHostSync()
+  await settle()
+  assert.equal(a.closed,true)
+  assert.equal(b.valid(),true)
+  assert.equal(b.abort.signal.aborted,false)
+  assert.equal(h.switchTo(h.b),b.streams)
+  assert.equal(b.cursors.mux,91)
+  h.pool.reset()
+})
+
 test('a changed or removed standby route cannot be attached by an old probe or reused on a new network',async()=>{
   for(const mutation of ['token','url','pin','remove','disable','network','suspend']){
     const h=setup()
@@ -290,9 +311,10 @@ test('switching to a live verified standby renders its own list without waiting 
     servers:[h.a,h.b,h.relay],sessions:[{sessionId:'same',title:'from A'}]}
   h.b.group='B'
   const noop=()=>{}
-  const api={state,hostLinks:h.pool,personalComputers:h.app.hosts,captureConnection:()=>({valid:()=>true}),
+  require('../public/device-hub.js')
+  const api={state,DshDeviceHub:global.DshDeviceHub,hostLinks:h.pool,personalComputers:h.app.hosts,captureConnection:()=>({valid:()=>true}),
     liveHostRoute:host=>h.pool.route(host),serverToken:s=>s.token,pingServer:()=>assert.fail('unexpected probe'),
-    LS:{set:noop},selectFastestServer:noop,resetFsForServer:noop,saveServers:noop,renderServers:noop,syncBgConfig:noop,
+    LS:{set:noop},selectFastestServer:noop,resetFsForServer:noop,saveServers:change=>Object.assign(state,change),renderServers:noop,syncBgConfig:noop,
     schedulePairedRefresh:noop,openStreams:()=>h.switchTo(h.b),refreshHostDescription:noop,renderSessions:noop}
   const src=fs.readFileSync(require.resolve('../public/app.js'),'utf8')
   vm.runInNewContext(src.slice(src.indexOf('async function selectPersonalHost('),src.indexOf('function mountDeviceHub()')),api)

@@ -208,7 +208,7 @@ test('restoring an empty group never binds a stale selection or its token to the
   const state = { token: 'old' }
   const c = vm.createContext({ state, LS: { get: () => JSON.stringify(data) } })
   vm.runInContext(extract('function ensureGroup(', 'function setCurrentAccessToken(') +
-    extract('function loadServers()', 'function saveServers()'), c)
+    extract('function loadServers()', 'function saveServers('), c)
   c.loadServers()
   assert.equal(state.server, '')
   assert.equal(state.token, '')

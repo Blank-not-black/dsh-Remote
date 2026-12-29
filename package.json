@@ -1,7 +1,7 @@
 {
   "name": "dsh-remote",
-  "version": "0.10.1-rc.25",
-  "androidVersionCode": 8159,
+  "version": "0.10.1-rc.26",
+  "androidVersionCode": 8160,
   "private": true,
   "dsh": {
     "bundle": {
@@ -16,7 +16,7 @@
     }
   },
   "description": "DSH Remote：DeepSeek Harness 手机远程控制台，查看会话、接审批、回答提问、继续对话与收发文件；内置网关，支持 Android 与手机/桌面 WebUI。",
-  "updateNotes": "手机竖屏恢复企鹅女管、企鹅物流、孤独摇滚和初音未来的角色插画与专属导航样式。优化上传进度、工具审批和侧栏的配色，改善深色皮肤的按钮与开关对比度，修复窄屏下工作区工具栏拥挤的问题。",
+  "updateNotes": "多台电脑独立保持连接。移除当前电脑后可接续唯一可用的已配对电脑，修复旧版本移除后无法重新连接的问题。断开只暂停所选电脑，其他电脑的会话和提醒继续保留。",
   "bin": "gateway.js",
   "pkg": {
     "assets": [

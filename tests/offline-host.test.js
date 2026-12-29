@@ -64,7 +64,8 @@ test('switch never offers offline history on a rejected credential or after canc
   const target=route('b','2','lan')
   const host={id:'b',key:'b@2',entries:[target]}
   let offers=0,denied=true
-  const c={state:{servers:[target],autoSelect:{},groupActive:{}},serverToken:s=>s.token,
+  require('../public/device-hub.js')
+  const c={DshDeviceHub:global.DshDeviceHub,state:{servers:[target],autoSelect:{},groupActive:{}},serverToken:s=>s.token,
     personalComputers:()=>[host],captureConnection:()=>({valid:()=>true}),
     pingServer:async(_,token,pairing,probe)=>{probe.denied=denied;return Infinity}}
   vm.runInNewContext(app.slice(app.indexOf('async function selectPersonalHost('),app.indexOf('function mountDeviceHub(')),c)

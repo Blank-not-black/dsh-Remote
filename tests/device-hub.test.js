@@ -161,9 +161,9 @@ test('computer switch tries direct routes before relay and never changes compute
   ]
   const state={servers:routes,server:'http://current',token,autoSelect:{},groupActive:{},activeGroup:'current'}
   const calls=[],noop=()=>{}
-  const api={state,personalComputers:()=>hosts(state,scope),captureConnection:()=>({valid:()=>true}),
+  const api={state,DshDeviceHub:global.DshDeviceHub,personalComputers:()=>hosts(state,scope),captureConnection:()=>({valid:()=>true}),
     serverToken:s=>s.token,pingServer:async url=>{calls.push(url);return url==='http://lan'?Infinity:20},
-    LS:{set:noop},selectFastestServer:noop,resetFsForServer:noop,saveServers:noop,renderServers:noop,syncBgConfig:noop,
+    LS:{set:noop},selectFastestServer:noop,resetFsForServer:noop,saveServers:change=>Object.assign(state,change),renderServers:noop,syncBgConfig:noop,
     schedulePairedRefresh:noop,openStreams:noop,refreshHostDescription:noop}
   require('node:vm').runInNewContext(source.slice(source.indexOf('async function selectPersonalHost('),source.indexOf('function mountDeviceHub()')),api)
   const choose=()=>api.selectPersonalHost(api.personalComputers()[0],()=>true)
@@ -321,19 +321,29 @@ function phoneBook(){
     groupActive:{'默认':'lan',extra:'peer'},autoSelect:{},hostAliases:{[a]:'家里',[b]:'公司'},primaryHostId:a,
     servers:[route('lan',a,'默认','alpha'),route('cloud',a,'extra','alpha','https://cloud'),
       route('shared',a,'extra','old','https://shared'),route('peer',b,'extra','beta','https://shared')]}
-  const saved=new Map([['token',state.token]]),cleared=[],forgotten=[]
+  const saved=new Map([['token',state.token]]),cleared=[],forgotten=[],probes=[]
   const noop=()=>{}
-  const api={state,saved,a,b,cleared,forgotten,confirm:()=>true,pairedGuard:null,
-    DshDeviceHub:{...global.DshDeviceHub,refresh:noop,forgetScope:key=>forgotten.push(key)},
+  const api={state,saved,a,b,cleared,forgotten,probes,confirm:()=>true,pairedGuard:null,
+    DshSessionCache:require('../public/session-cache.js'),
+    DshDeviceHub:{...global.DshDeviceHub,refresh:noop,forgetScope:key=>forgotten.push(key),reconnect:noop},
     LS:{get:(k,f)=>saved.get(k)??f,del:k=>saved.delete(k),set:(k,v)=>saved.set(k,v)},
     window:{NativeE2ee:{remove:origin=>cleared.push(origin)}},
     activeServers:()=>state.servers.filter(s=>s.group===state.activeGroup),ensureGroup:noop,
     personalHostScope:scope,personalComputers:()=>hosts(state,scope),
-    serverToken:s=>s.token,normalizedServerToken:t=>t,selectFastestServer:noop,selectPersonalHost:noop,
+    serverToken:s=>s.token,normalizedServerToken:t=>t,selectFastestServer:noop,
+    captureConnection:()=>{const {token,server}=state;return {valid:()=>token===state.token&&server===state.server}},
+    pingServer:async(url,token,pairing,info)=>{probes.push([url,token,pairing.id,info.verifyHost]);return 10},
+    openStreams:noop,refreshHostDescription:noop,schedulePairedRefresh:noop,
     t:key=>key,I18N:{lang:'en'},toast:noop,updateConn:noop,resetFsForServer:noop,syncBgConfig:noop,renderServers:noop}
   const part=(start,end)=>source.slice(source.indexOf('function '+start+'('),source.indexOf(end,source.indexOf('function '+start+'(')))
   require('node:vm').runInNewContext(part('currentServerEntry','function setCurrentAccessToken')+
-    part('loadServers','function serverCandidates')+part('changePhoneConnection','async function clearWorkflowData'),api)
+    part('loadServers','function serverCandidates')+part('changePhoneConnection','async function clearWorkflowData')+
+    'async '+part('selectPersonalHost','function offlineHistoryScopes'),api)
+  api.DshDeviceHub.reconnect=automatic=>{
+    const target=api.DshDeviceHub.resumeTarget(state,api.personalComputers(),automatic)
+    if(target)api.switching=api.selectPersonalHost(target,()=>true)
+    return !!target
+  }
   return api
 }
 
@@ -353,7 +363,7 @@ test('临时断开二次确认，持久保留地址、凭据和选择，重启�
   assert.deepEqual(api.cleared,[])
 })
 
-test('本机移除检查旧详情并在保存失败时回滚，成功仅移除指定电脑的路线和独占加密配对',()=>{
+test('移除当前电脑只清理其独占配对，验证剩余电脑并跨组接续，重启保持选择',async()=>{
   const api=phoneBook(),{state,a,b}=api
   const host=api.personalComputers()[0],before=structuredClone(state)
   assert.equal(api.changePhoneConnection({...host,routes:host.routes.slice(1)}),false)
@@ -368,8 +378,18 @@ test('本机移除检查旧详情并在保存失败时回滚，成功仅移除�
   assert.deepEqual(api.forgotten,[])
   api.LS.set=save
   assert.ok(api.changePhoneConnection(host))
-  api.loadServers()
   assert.equal(state.token,'')
+  const pending=JSON.parse(api.saved.get('servers-v2'))
+  assert.equal(pending.pausedRouteId,'')
+  assert.equal(pending.resumeHostId,b)
+  assert.ok(await api.switching)
+  assert.deepEqual(api.probes,[['https://peer','beta',b,true]])
+  assert.equal(state.activeGroup,'extra')
+  api.loadServers()
+  assert.equal(state.token,'beta')
+  assert.equal(state.server,'https://peer')
+  assert.equal(state.resumeHostId,'')
+  assert.equal(JSON.parse(api.saved.get('servers-v2')).activeHostId,b)
   assert.deepEqual(Array.from(state.servers,s=>s.id),['peer'])
   assert.equal(state.primaryHostId,b)
   assert.equal(state.hostAliases[b],'公司')
@@ -386,4 +406,87 @@ test('移除非当前主机不打断现有连接或共用的中转',()=>{
   assert.equal(api.state.token,'alpha')
   assert.equal(api.state.server,'https://lan')
   assert.deepEqual(api.cleared,[])
+  assert.deepEqual(api.probes,[])
+})
+
+test('rc.24/25 已移除的暂停地址可恢复，普通断开、授权冲突或多主机不擅自切换',async()=>{
+  for(const scenario of ['removed','disconnected','pause','two keys','two hosts']){
+    const api=phoneBook(),{state,a,b,saved}=api
+    const peer=state.servers.at(-1),servers=[peer]
+    if(scenario.startsWith('two'))servers.push({...peer,id:'other',token:'different',url:'https://other',
+      pairing:{...peer.pairing,id:scenario==='two keys'?b:'c'.repeat(32)}})
+    saved.set('servers-v2',JSON.stringify({...state,servers,removedLocalHosts:[a],disconnected:true,
+      pausedRouteId:scenario==='disconnected'?'':scenario==='pause'?peer.id:'lan'}))
+    api.loadServers()
+    assert.equal(api.DshDeviceHub.reconnect(true),scenario==='removed',scenario)
+    if(scenario==='removed'){
+      assert.ok(await api.switching)
+      assert.equal(state.token,'beta')
+      assert.equal(state.activeGroup,'extra')
+    }else{
+      assert.equal(state.token,'')
+      assert.deepEqual(api.probes,[])
+      assert.equal(api.DshDeviceHub.reconnect(false),scenario!=='two hosts')
+      if(api.switching)assert.ok(await api.switching)
+    }
+  }
+})
+
+test('暂停电脑后切到另一台，暂停按主机保留；再次移除当前电脑不会唤醒它',async()=>{
+  const api=phoneBook(),{state,a,b}=api
+  api.changePhoneConnection()
+  assert.ok(await api.selectPersonalHost(api.personalComputers().find(h=>h.id===b),()=>true))
+  api.loadServers()
+  assert.deepEqual(Array.from(state.pausedHostIds),[a])
+  assert.equal(state.pausedRouteId,'')
+  assert.equal(api.personalComputers().find(h=>h.id===a).paused,true)
+  assert.ok(api.changePhoneConnection(api.personalComputers().find(h=>h.id===b)))
+  assert.equal(api.switching,undefined)
+  assert.equal(state.token,'')
+  assert.equal(api.DshDeviceHub.reconnect(false),true)
+  assert.ok(await api.switching)
+  assert.equal(state.token,'alpha')
+  assert.equal(state.pausedHostIds.length,0)
+})
+
+test('三台电脑移除一台后保留两台选择，旧的探测结果不得覆盖后一次选择',async()=>{
+  const api=phoneBook(),{state,b}=api
+  const peer=state.servers.at(-1),c='c'.repeat(32)
+  state.servers.push({...peer,id:'third',token:'gamma',url:'https://third',pairing:{...peer.pairing,id:c}})
+  api.changePhoneConnection(api.personalComputers()[0])
+  assert.equal(api.switching,undefined)
+  assert.equal(api.DshDeviceHub.reconnect(false),false)
+  let finish
+  api.pingServer=url=>url===peer.url?new Promise(resolve=>{finish=resolve}):Promise.resolve(8)
+  const pick=id=>api.selectPersonalHost(api.personalComputers().find(h=>h.id===id),()=>true)
+  const first=pick(b)
+  assert.ok(await pick(c))
+  finish(3)
+  assert.equal(await first,false)
+  api.loadServers()
+  assert.equal(state.token,'gamma')
+})
+
+test('接续失败不复活被移除主机，手动重试只用剩余主机；保存失败不触碰原连接',async()=>{
+  const api=phoneBook(),{state,saved,a,b}=api
+  api.saveServers()
+  const raw=saved.get('servers-v2'),host=api.personalComputers()[1]
+  let resets=0
+  api.resetFsForServer=()=>{resets++}
+  saved.set('servers-v2',raw+' ')
+  assert.equal(await api.selectPersonalHost(host,()=>true),false)
+  assert.equal(state.token,'alpha')
+  assert.equal(resets,0)
+  saved.set('servers-v2',raw)
+  const ping=api.pingServer
+  api.pingServer=async(url,token,p,info)=>{info.denied=true;return 1}
+  api.changePhoneConnection(api.personalComputers()[0])
+  assert.equal(await api.switching,false)
+  assert.equal(state.token,'')
+  assert.equal(state.resumeHostId,b)
+  api.pingServer=ping
+  api.DshDeviceHub.reconnect(false)
+  assert.ok(await api.switching)
+  assert.equal(state.token,'beta')
+  assert.deepEqual(Array.from(state.removedLocalHosts),[a])
 })

@@ -97,6 +97,43 @@
     return entries.every(s => s.token === first.token && (s.pairing?.id || s.treeHost) === id &&
       (!s.treeHost || s.treeHost === id)) ? first : null
   }
+  // A group can contain several computers. Only a durable pairing/tree ID
+  // may identify the foreground host or a pause across address changes.
+  const routeHost = s => s?.pairing?.id || s?.treeHost
+  function connectionFields(state) {
+    const routes = state.servers || []
+    const selected = routes.find(s => s.group === state.activeGroup && s.url === state.server && s.token === state.token)
+    const activeHostId = routeHost(selected)
+    const saved = new Set(routes.filter(s => s.token && s.url).map(routeHost).filter(Boolean))
+    const disconnected = !state.server && !state.token && !!routes.length
+    const pausedRouteId = disconnected && routes.some(s => s.id === state.pausedRouteId) ? state.pausedRouteId : ''
+    const pausedHostIds = [...new Set(state.pausedHostIds || [])].filter(id => saved.has(id) && id !== activeHostId)
+    const resumeHostId = disconnected && !pausedRouteId && saved.has(state.resumeHostId) &&
+      !pausedHostIds.includes(state.resumeHostId) ? state.resumeHostId : ''
+    return {activeHostId,disconnected,pausedRouteId,pausedHostIds,resumeHostId}
+  }
+  function restoreSelection(state,data,candidate) {
+    const paused = data.disconnected && state.servers.find(s => s.id === data.pausedRouteId)
+    const ids = new Set(Array.isArray(data.pausedHostIds) ? data.pausedHostIds : [])
+    if (routeHost(paused)) ids.add(routeHost(paused))
+    state.pausedHostIds = [...ids].filter(id => id && state.servers.some(s => routeHost(s) === id))
+    state.pausedRouteId = paused?.id || ''
+    state.resumeHostId = ''
+    if (data.disconnected) {
+      if (paused) return null
+      // rc.24/25 saved the deleted route as a pause. Repair only that
+      // signature, never an ordinary disconnect or an ambiguous grant.
+      const removed = data.pausedRouteId && Array.isArray(data.removedLocalHosts) && data.removedLocalHosts.length
+      const id = data.resumeHostId || (removed && routeHost(singleGrantRoute(state.servers)))
+      if (id && !ids.has(id)) state.resumeHostId = id
+      return null
+    }
+    if (data.activeHostId && routeHost(candidate) !== data.activeHostId) {
+      if (!ids.has(data.activeHostId)) state.resumeHostId = data.activeHostId
+      return null
+    }
+    return ids.has(routeHost(candidate)) ? null : candidate
+  }
   function endpoint(value) {
     const raw = String(value || '').replace(/\/+$/, '')
     try {
@@ -157,7 +194,7 @@
       try { root.localStorage.removeItem(preferenceKey(name,()=>scope)) } catch {}
     }
   }
-  const api = { keys, keysFromCanonical, read, readKey, write, writeKey, clear, clearAll, boundHost, singleGrantRoute, endpoint, tidyRoutes, loadBook, saveBook, preferenceKey, clearPreferences }
+  const api = { keys, keysFromCanonical, read, readKey, write, writeKey, clear, clearAll, boundHost, singleGrantRoute, connectionFields, restoreSelection, endpoint, tidyRoutes, loadBook, saveBook, preferenceKey, clearPreferences }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.DshSessionCache = api
 })(typeof window === 'undefined' ? globalThis : window)

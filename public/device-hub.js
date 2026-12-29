@@ -86,11 +86,13 @@
     const aliases=hostAliases(state.servers,state.hostAliases)
     for(const [id,routes] of index){
       const active=routes.includes(current)
-      const chosen=active?current:routes.find(s=>s.token.startsWith('dt1_'))||routes[0]
+      const chosen=active?current:routes.find(s=>state.pausedRouteId&&s.id===state.pausedRouteId)||
+        routes.find(s=>s.token.startsWith('dt1_'))||routes[0]
       const entries=routes.filter(s=>s.token===chosen.token)
       const {preferred,original}=hostLabel(entries)
       const alias=Object.hasOwn(aliases,id)?aliases[id]:undefined
-      all.push({key:scope(id,chosen.token),id,primary:id===primary,alias,name:alias||preferred,original:original||(alias&&preferred),routes,entries,active})
+      const paused=!active&&!!state.pausedHostIds?.includes(id)
+      all.push({key:scope(id,chosen.token),id,primary:id===primary,alias,name:alias||preferred,original:original||(alias&&preferred),routes,entries,active,paused})
     }
     all.sort((a,b)=>numbers[a.id]-numbers[b.id])
     const used=new Set()
@@ -113,6 +115,55 @@
       used.add(h.name)
     }
     return all
+  }
+  // All consumers start with the same host, grant and manual route. Native
+  // receivers and standby streams may impose stricter transport requirements.
+  function routeChoices(state,host){
+    const token=host.entries[0]?.token
+    const entries=host.entries.filter(s=>token&&s.token===token&&hostId(s)===host.id&&state.servers.includes(s))
+    const manual=entries.find(s=>state.autoSelect?.[s.group]===false&&state.groupActive?.[s.group]===s.id)
+    return manual?[manual]:entries.filter(s=>state.autoSelect?.[s.group]!==false)
+  }
+  function resumeTarget(state,all,automatic=false){
+    if(state.token)return
+    if(state.pausedRouteId){
+      if(!automatic)return all.find(h=>h.routes.some(s=>s.id===state.pausedRouteId))
+      return
+    }
+    const host=all.find(h=>h.id===state.resumeHostId)||(all.length===1?all[0]:undefined)
+    if(!automatic)return host
+    if(!host||host.id!==state.resumeHostId||host.paused||host.entries.length!==host.routes.length)return
+    const choices=routeChoices(state,host)
+    if(choices.length&&choices.every(s=>s.pairing?.id===host.id&&(!s.treeHost||s.treeHost===host.id)))return host
+  }
+  // Compute a new book without mutating the one used by pending requests.
+  // Removing a host is local. Pausing one retains its routes and credentials.
+  function connectionChange(state,entry,remove){
+    if(!remove){
+      const id=hostId(entry)
+      return {server:'',token:'',pausedRouteId:entry.id,resumeHostId:'',
+        pausedHostIds:[...new Set([...(state.pausedHostIds||[]),id].filter(Boolean))]}
+    }
+    const ids=new Set(remove.routes.map(s=>s.id))
+    const servers=state.servers.filter(s=>hostId(s)!==remove.id)
+    const groupActive={...state.groupActive},autoSelect={...state.autoSelect}
+    for(const group of state.groups)if(ids.has(groupActive[group])){
+      groupActive[group]=''
+      // A manual pin to the forgotten machine cannot lock its neighbours.
+      delete autoSelect[group]
+    }
+    const change={servers,groupActive,autoSelect,
+      removedLocalHosts:[...new Set([...(state.removedLocalHosts||[]),remove.id])],
+      pausedHostIds:(state.pausedHostIds||[]).filter(id=>id!==remove.id)}
+    if(ids.has(state.pausedRouteId))change.pausedRouteId=''
+    if(state.resumeHostId===remove.id)change.resumeHostId=''
+    if(remove.active){
+      const remaining=new Set(servers.filter(s=>s.url&&s.token).map(hostId))
+      const [id]=remaining
+      Object.assign(change,{server:'',token:'',pausedRouteId:'',
+        resumeHostId:remaining.size===1&&id&&!change.pausedHostIds.includes(id)?id:''})
+    }
+    return change
   }
   function routeType(s){
     if(s?.pairing?.source==='relay')return text('中转','Relay')
@@ -216,6 +267,19 @@
   const snapshots=new Map(),positions=new Map()
   const list=()=>hosts(app.state,app.scope)
   const active=()=>list().find(h=>h.active)
+  function reconnect(automatic=false){
+    if(!app||app.state.token)return false
+    const all=list(),target=resumeTarget(app.state,all,automatic)
+    if(target){
+      void select(target,null,false,automatic)
+      return true
+    }
+    if(automatic)return false
+    if(app.resumeConnection?.())return true
+    if(!all.length)return false
+    app.show('view-devices')
+    return true
+  }
   function otherComputers(data,all){
     if(!data?.device||data.devices.find(d=>d.id===data.device)?.role==='limited')return []
     const included=new Set(data.hosts.map(h=>h.id))
@@ -569,7 +633,7 @@
   }
   function drawSwitch(all){
     const strip=$('host-switch'),current=all.find(h=>h.active)
-    const multi=all.length>1&&!!current
+    const multi=all.length>1
     if(!multi)overview=false
     strip.hidden=!multi
     const home=$('view-home'),panel=$('host-overview')
@@ -618,14 +682,14 @@
       if(compact){
         const menu=el('select','hub-menu')
         menu.setAttribute('aria-label',text('切换电脑','Switch computer'))
-        const placeholder=new Option(text('选择电脑','Choose computer'),'',overview,overview)
+        const placeholder=new Option(text('选择电脑','Choose computer'),'',overview||!current,overview||!current)
         placeholder.hidden=placeholder.disabled=true
         menu.add(placeholder)
         choices.forEach(({h,title},i)=>menu.add(new Option(title,String(i),false,!overview&&h.active)))
         menu.onchange=()=>{
           const target=menu.value&&choices[Number(menu.value)]?.h
           // Selecting a cached computer must not relabel the live home behind it.
-          menu.value=overview?'':String(choices.findIndex(item=>item.h.active))
+          menu.value=overview||!current?'':String(choices.findIndex(item=>item.h.active))
           if(target)void select(target)
         }
         strip.append(menu)
@@ -1032,7 +1096,11 @@
     head.append(el('small','',host.original||data?.hosts?.find(h=>h.id===host.id&&h.name!==host.name)?.name||routeSummary(host,app.state)))
     if(app.rename)dialog.querySelector('.phone-detail-head').append(button(text('编辑','Edit'),checked(go(()=>editAlias(host))),'phone-edit-host'))
     content.append(head)
-    if(error)content.append(el('p','hub-error',error),button(text('重新连接','Try again'),go(()=>select(host,null,true)),'hub-primary'))
+    if(error)content.append(el('p','hub-error',error))
+    if(error||!host.active||app.disconnected()){
+      const label=error||host.active||host.paused?text('重新连接','Reconnect'):text('连接这台电脑','Connect to this computer')
+      content.append(button(label,checked(go(()=>select(host,null,!!error||host.active))),'hub-primary'))
+    }
     const routes=[],seen=new Set()
     const current=s=>host.active&&s.url===app.state.server&&s.token===app.state.token
     const weight=s=>current(s)?2:Number(host.entries.includes(s))
@@ -1186,18 +1254,20 @@
       const current=app.state.token,connected=app.connected?.()
       const route=routeAddress(entry?.url||app.state.server)
       const active=entry?.pairing?.source==='relay'
-      const selected=current?host:all.find(h=>h.routes.some(r=>r.id===app.state.pausedRouteId))
+      const selected=current?host:resumeTarget(app.state,all)
       const resume=()=>{
-        if(selected)return select(selected)
-        if(!app.resumeConnection?.())open('#server-input')
+        if(context.valid()&&!reconnect())open('#server-input')
       }
       phoneGroup(wrap,text('当前电脑','Current computer'),[
         phoneRow(selected?.name||entry?.note||entry?.group||text('选择电脑','Select computer'),{
           sub:selected?hostSub(selected):route?.address,icon:'monitor',kind:'is-route-device',
           value:current?app.status():text('未连接','Disconnected'),status:connected?'good':'other',
-          action:selected?()=>hostDetail(selected):()=>open('#server-input')
+          action:selected?()=>hostDetail(selected):current?()=>open('#server-input'):resume
         })
       ])
+      if(!current&&all.length>1)phoneGroup(wrap,text('已保存的电脑','Saved computers'),all.map(h=>
+        phoneRow(h.name,{icon:'monitor',sub:hostSub(h),value:h.paused?text('已断开','Disconnected'):text('连接','Connect'),
+          action:()=>{if(context.valid())void select(h)}})))
       if(current&&route){
         const edit=()=>entry?app.advanced(host,host?entry:undefined):open('#server-input')
         phoneGroup(wrap,routeName(entry),[
@@ -1334,7 +1404,7 @@
     const saved=more&&el('div','hub-card')
     for(const h of all){
       const path=routeType(h.entries.find(s=>s.url===app.state.server))
-      const status=h.active?app.status()+' · '+path:[linkLabel(app.liveStatus?.(h)),routeSummary(h,app.state)].filter(Boolean).join(' · ')
+      const status=h.active?app.status()+' · '+path:h.paused?text('已断开','Disconnected'):[linkLabel(app.liveStatus?.(h)),routeSummary(h,app.state)].filter(Boolean).join(' · ')
       const original=h.original!==h.name?h.original:''
       const subtitle=[h.primary&&primaryLabel(),original||status].filter(Boolean).join(' · ')
       const pc=row('pc',h.name,subtitle,()=>hostDetail(h)||select(h),h.active?text('当前','Current'):'')
@@ -1690,5 +1760,6 @@
   root.DshDeviceHub={hosts,hostNumbers,hostAliases,setHostAlias,primaryId,setPrimary,compactSwitch,summary,routeType,routeSummary,relaySummary,upgradePlan,upgradeSelection,resumeRoute,verified,pairMode,planning:()=>!!planning,
     select,selectInPlace:host=>select(host,null,false,true),openCachedRow,backOffline,clear,forget,mount,view,opened,capture,background,refresh,drawNames,sessions,scan,installTree,paired,workspacesReady,companions,otherComputers,
     routeAddress,accessFor,showOverview,advancedPage,leaveAdvanced,connectionSummary,forgetScope,
+    routeChoices,resumeTarget,connectionChange,reconnect,
     filterChanged:()=>{restoreFilter=null},pairing:()=>!!pairing}
 })(typeof window==='undefined'?globalThis:window)

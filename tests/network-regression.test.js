@@ -73,8 +73,9 @@ test('同源 WebUI 不会因为 state.server 为空而误报网关离线', () =>
 test('mux/host 后打开的通道也会刷新用户可见总览', () => {
   const mobile = fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8')
   const desktop = fs.readFileSync(path.join(ROOT, 'public/desktop/desktop.js'), 'utf8')
-  assert.match(mobile, /function updateConn\(\) \{[\s\S]{0,420}renderOverview\(\)/)
-  assert.match(desktop, /function updateConn\(\) \{[\s\S]{0,420}renderOverviewDesktop\(\)/)
+  const updateBody = source => source.match(/function updateConn\(\) \{([\s\S]*?)\n\}/)?.[1] || ''
+  assert.match(updateBody(mobile), /^\s*renderOverview\(\)/m)
+  assert.match(updateBody(desktop), /^\s*renderOverviewDesktop\(\)/m)
 })
 
 test('待审批请求在所属会话内完整显示，并保留主页全局入口', () => {

@@ -1111,7 +1111,6 @@ function loadServers() {
       ...(typeof s.cacheRelayOrigin === 'string' && /^[a-f0-9]{64}$/.test(s.cacheRelayPin || '') ? { cacheRelayOrigin: s.cacheRelayOrigin, cacheRelayPin: s.cacheRelayPin } : {}) }))
   state.excludedTreeRoutes = Array.isArray(data.excludedTreeRoutes) ? data.excludedTreeRoutes.filter(x=>typeof x==='string') : []
   state.removedLocalHosts = Array.isArray(data.removedLocalHosts) ? data.removedLocalHosts.filter(x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x)) : []
-  state.pausedRouteId = data.disconnected && state.servers.some(s=>s.id===data.pausedRouteId) ? data.pausedRouteId : ''
   state.treeRouteState = Array.isArray(data.treeRouteState) ? data.treeRouteState : []
   state.hostNumbers = globalThis.DshDeviceHub?.hostNumbers?.(state.servers, data.hostNumbers)
   state.hostAliases = globalThis.DshDeviceHub?.hostAliases?.(state.servers, data.hostAliases)
@@ -1127,8 +1126,10 @@ function loadServers() {
   // 恢复当前连接地址
   const manual = state.groupActive[state.activeGroup]
   const addresses = activeServers()
-  const selected = data.disconnected === true ? null : addresses.find(s => s.id === manual) ||
+  const candidate = data.disconnected === true ? null : addresses.find(s => s.id === manual) ||
     (addresses.length === 1 ? addresses[0] : globalThis.DshSessionCache?.singleGrantRoute?.(addresses))
+  const selected = globalThis.DshSessionCache?.restoreSelection
+    ? DshSessionCache.restoreSelection(state,data,candidate) : candidate
   state.server = selected?.url || ''
   if (selected) {
     state.token = serverToken(selected)
@@ -1139,27 +1140,30 @@ function loadServers() {
   }
 }
 
-function saveServers() {
-  state.hostNumbers = globalThis.DshDeviceHub?.hostNumbers?.(state.servers, state.hostNumbers)
-  state.hostAliases = globalThis.DshDeviceHub?.hostAliases?.(state.servers, state.hostAliases)
-  state.primaryHostId = globalThis.DshDeviceHub?.primaryId?.(state.hostNumbers, state.primaryHostId)
+// A rejected write (including another window's edit) must leave the live
+// streams, uploads, credentials and selection intact.
+function saveServers(change = null, beforeApply) {
+  const book = change ? {...state,...change} : state
+  const hostNumbers = globalThis.DshDeviceHub?.hostNumbers?.(book.servers, book.hostNumbers)
+  const hostAliases = globalThis.DshDeviceHub?.hostAliases?.(book.servers, book.hostAliases)
+  const primaryHostId = globalThis.DshDeviceHub?.primaryId?.(hostNumbers, book.primaryHostId)
+  const selection = globalThis.DshSessionCache?.connectionFields?.(book) ||
+    {disconnected: !book.server && !book.token && !!book.servers.length}
   const raw = JSON.stringify({
-    servers: state.servers,
-    hostNumbers: state.hostNumbers,
-    hostAliases: state.hostAliases, primaryHostId: state.primaryHostId,
-    disconnected: !!state.pausedRouteId || !state.server && !state.token && !!state.servers.length,
-    pausedRouteId: state.pausedRouteId || undefined,
-    removedLocalHosts: state.removedLocalHosts,
-    excludedTreeRoutes: state.excludedTreeRoutes,
-    treeRouteState: state.treeRouteState,
-    groups: state.groups,
-    activeGroup: state.activeGroup,
-    autoSelect: state.autoSelect,
-    groupActive: state.groupActive,
+    servers: book.servers, hostNumbers, hostAliases, primaryHostId, ...selection,
+    removedLocalHosts: book.removedLocalHosts,
+    excludedTreeRoutes: book.excludedTreeRoutes,
+    treeRouteState: book.treeRouteState,
+    groups: book.groups,
+    activeGroup: book.activeGroup,
+    autoSelect: book.autoSelect,
+    groupActive: book.groupActive,
   })
   if (globalThis.DshSessionCache?.saveBook) {
     if (!globalThis.DshSessionCache.saveBook(LS,raw,()=>toast(I18N.lang==='en'?'Address book changed in another window. Reload before editing.':'其他窗口已更新地址簿，本次未保存。请刷新后再编辑。','err'))) return false
   } else if (LS.set('servers-v2',raw) === false) return false
+  beforeApply?.()
+  Object.assign(state, change, {hostNumbers,hostAliases,primaryHostId}, selection)
   if (typeof queueHostSync === 'function') queueHostSync()
   globalThis.DshTablet?.routesChanged?.()
   if (typeof syncSavedBackgroundRoutes === 'function') syncSavedBackgroundRoutes()
@@ -1171,7 +1175,10 @@ function serverCandidates(acrossGroups = false, name = state.activeGroup) {
   const group = name===state.activeGroup ? activeServers() : state.servers.filter(s=>s.group===name)
   const active = group.find(s => s.url === state.server && serverToken(s) === state.token)
   const pinned = group.find(s => s.id === state.groupActive[name])
-  const selected = (acrossGroups && state.autoSelect[name] !== false && active) || pinned || active || group[0]
+  // A background speed check must never promote another computer because
+  // its address happens to be pinned in the same group.
+  if (acrossGroups && state.server && !active) return []
+  const selected = active || pinned || group[0]
   // Only automatic Android reconnects can borrow another group's verified
   // routes. A manual choice, an unverified address or another key stays local.
   const shared = acrossGroups && CAP?.isNativePlatform?.() && selected?.pairing?.id && state.autoSelect[state.activeGroup] !== false
@@ -2105,18 +2112,7 @@ async function checkAddresses(group, target) {
     toast(results[0].issue, 'err')
     return
   }
-  const restoreUpload = (state.server !== target.url || state.token !== serverToken(target)) ? resetFsForServer(target) : null
-  state.activeGroup = group
-  state.groupActive[group] = target.id
-  state.server = target.url
-  state.token = serverToken(target)
-  restoreUpload?.()
-  LS.set('token', state.token)
-  saveServers()
-  renderServers()
-  syncBgConfig()
-  if (target.pairing) schedulePairedRefresh(true)
-  openStreams()
+  if (!activateVerifiedRoute(target)) return
   void refreshAll()
   toast(t('servers.manualSelected', { url: serverTitle(target) }), 'ok')
 }
@@ -2601,9 +2597,7 @@ function liveHostRoute(host) {
 }
 
 function streamChoices(host) {
-  const routes = host.entries.filter(e => e.pairing?.id === host.id)
-  const locked = routes.filter(e => state.autoSelect[e.group] === false && state.groupActive[e.group] === e.id)
-  return locked.length ? locked : routes.filter(e => state.autoSelect[e.group] !== false)
+  return DshDeviceHub.routeChoices(state,host).filter(e => e.pairing?.id === host.id)
 }
 
 function queueHostSync() {
@@ -2611,8 +2605,8 @@ function queueHostSync() {
   hostLinks.scheduled = true
   queueMicrotask(() => {
     hostLinks.scheduled = false
-    if (!state.token) hostLinks.reset()
-    else hostLinks.sync()
+    // The foreground can be empty while other paired hosts remain live.
+    hostLinks.sync()
     if (realtimeStreams?.ownerLink && !realtimeStreams.ownerLink.valid()) {
       realtimeStreams = null
       if (hostEnabled() && currentServerEntry()?.pairing) openStreams()
@@ -2621,7 +2615,7 @@ function queueHostSync() {
 }
 
 function hostEnabled() {
-  return !!state.token && !document.hidden && navigator.onLine !== false && !realtimeWasHidden
+  return !document.hidden && navigator.onLine !== false && !realtimeWasHidden
 }
 
 // Keep standby work read-only. In particular, neither the current list nor
@@ -2852,10 +2846,10 @@ function createHostStreams(link) {
   return streams
 }
 
-function pairedStreams() {
-  if (!pairedGuard || globalThis.DshTablet?.embedded || !state.token || !DshNetwork.HostLinks) return
+function ensureHostLinks() {
+  if (!pairedGuard || globalThis.DshTablet?.embedded || globalThis.DshWebSession || !DshNetwork.HostLinks) return
   hostLinks ??= new DshNetwork.HostLinks({
-    enabled:hostEnabled, hosts:personalComputers, choices:streamChoices,
+    enabled:hostEnabled, hosts:()=>personalComputers().filter(h=>!h.paused), choices:streamChoices,
     epoch:()=>window.NativeLan?.routeEpoch?.() || 0, preload:refreshOtherSessions,
     selected:(url,token)=>state.server===url && state.token===token,
     focused:streams=>streams===realtimeStreams,
@@ -2867,7 +2861,11 @@ function pairedStreams() {
     }
   })
   queueHostSync()
-  return hostLinks.focus()
+  return hostLinks
+}
+
+function pairedStreams() {
+  if (state.token) return ensureHostLinks()?.focus()
 }
 
 function adoptStreamEpoch(cursors,kind,epoch,link) {
@@ -2980,7 +2978,18 @@ function markRealtimeBackgrounded() {
 }
 
 function recoverRealtime() {
-  if (document.hidden || !state.token || navigator.onLine === false || recoveryPending) return
+  if (document.hidden || navigator.onLine === false || recoveryPending) return
+  if (!state.token) {
+    // A suspended WebView may return with no foreground host. Allow the
+    // remaining links and the next explicit selection to open streams.
+    const suspended = realtimeWasHidden
+    realtimeWasHidden = false
+    if (typeof hostLinks !== 'undefined' && hostLinks) {
+      if (suspended) hostLinks.resume()
+      else queueHostSync()
+    }
+    return
+  }
   if (!realtimeWasHidden && Date.now() - lastRealtimeRecovery < 750) return
   recoveryPending = setTimeout(() => {
     recoveryPending = null
@@ -3009,6 +3018,7 @@ function invalidatePairedRoute() {
   pairingRefresh?.abort()
   clearTimeout(pairingTimer); pairingTimer = null
   verifiedPairing = null
+  if (typeof selectPersonalHost === 'function') selectPersonalHost.request = (selectPersonalHost.request || 0) + 1
   selectFastestServer.request = (selectFastestServer.request || 0) + 1
   state.selectingServer = false
 }
@@ -9356,7 +9366,7 @@ function preferredContentPlan() {
   const epoch = preferredContentEpoch
   const current = updateBase()
   const primary = () => typeof personalComputers === 'function' && state.servers?.length
-    ? personalComputers().find(h => h.primary) : null
+    ? personalComputers().find(h => h.primary && !h.paused) : null
   const host = primary()
   const valid = () => epoch === preferredContentEpoch && primary()?.key === host?.key && current === updateBase()
   const choices = []
@@ -10223,12 +10233,11 @@ function applyBgConfigFromNative() {
 // A group is a UI preference, not evidence that two addresses share a host.
 // Native code verifies each candidate's pairing proof before sending its bearer.
 function backgroundHostRoutes(host) {
-  const entries = host.entries.filter(s => state.servers.includes(s))
-  const manual = entries.find(s => state.autoSelect?.[s.group] === false && s.id === state.groupActive?.[s.group])
-  const choices = manual ? [manual] : entries.filter(s => state.autoSelect?.[s.group] !== false)
+  if (host.paused) return []
+  const choices = DshDeviceHub.routeChoices(state,host)
   const live = typeof liveHostRoute === 'function' && liveHostRoute(host)
-  const active = entries.find(s => s.url === state.server && s.token === state.token)
-  const token = entries[0]?.token
+  const active = choices.find(s => s.url === state.server && s.token === state.token)
+  const token = choices[0]?.token
   const routes = new Map()
   if (!token || !/^[a-f0-9]{32}$/.test(host.id)) return []
   for (const s of choices) {
@@ -10264,7 +10273,6 @@ function backgroundPin(s) {
 function backgroundHosts() {
   const hosts = []
   for (const host of personalComputers()) {
-    if (state.pausedRouteId && host.routes.some(s=>s.id===state.pausedRouteId)) continue
     const entries = backgroundHostRoutes(host)
     if (!entries.length) continue
     const routes = entries.map(s => {
@@ -13213,7 +13221,10 @@ function mountWorkflow() {
         state.workspaceFilter=value.workspace.workspaceId;closeWorkspaceModal();await newSession()
       }catch(error){if(connection.valid())toast(error.message,'err')}
     },
-    command: runSlashCommand, refresh: refreshAll, retry: () => { openStreams(true); startOverviewDetection(true); void refreshAll() },
+    command: runSlashCommand, refresh: refreshAll, retry: () => {
+      if (!state.token && DshDeviceHub.reconnect()) return
+      openStreams(true); startOverviewDetection(true); void refreshAll()
+    },
     operations: () => { const connection=captureConnection(); return { url:apiUrl,headers:{authorization:'Bearer '+connection.token},scopeEnabled:activeGatewayCapability('receiptScope')===true,valid:connection.valid } },
     importTree: tree=>{
       importPersonalTree(tree)
@@ -13281,6 +13292,9 @@ function mountWorkflow() {
     },
   })
   mountDeviceHub()
+  if (!state.token && state.servers.length && !pendingNavigationBusy && !doctorSessionHandoff) {
+    if (!DshDeviceHub.reconnect(true)) ensureHostLinks()
+  }
   globalThis.DshTablet?.mount({
     state, hosts:personalComputers, show:showView, settings:showSettingsPage, drawer:openGroupDrawer, stash:stashComposerDraft,
     drafts:composerDrafts, diff:turnDiffController, native:!!CAP?.isNativePlatform?.(), english:()=>I18N.lang === 'en',
@@ -13344,20 +13358,21 @@ function importPersonalTree(tree) {
 async function selectPersonalHost(host, valid, unavailable, denied, instant) {
   const connection = captureConnection(), group = state.activeGroup
   const request = selectPersonalHost.request = (selectPersonalHost.request || 0) + 1
-  const policy = () => JSON.stringify([state.autoSelect,state.groupActive,host.entries])
-  const initial = policy()
-  const entries = host.entries.filter(s => state.servers.includes(s))
-  const manual = entries.find(s => state.autoSelect[s.group] === false && s.id === state.groupActive[s.group])
-  const choices = manual ? [manual] : entries.filter(s => state.autoSelect[s.group] !== false)
+  const choices = DshDeviceHub.routeChoices(state,host)
+  if (!choices.length) {
+    unavailable?.(globalThis.I18N?.lang==='en' ? 'Check the manually selected address for this computer.' : '请检查这台电脑的手动选址设置。')
+    return false
+  }
+  const initial = JSON.stringify(choices)
   const check = async s => {
     const token=serverToken(s), url=s.url, probe={verifyHost:true}
     try {
       const ms=await pingServer(url,token,s.pairing,probe)
-      return { entry:s, ms:probe.unavailable ? Infinity : ms, token, url, denied:probe.denied,reason:probe.reason }
+      return { entry:s, ms:probe.unavailable || probe.denied ? Infinity : ms, token, url, denied:probe.denied,reason:probe.reason }
     } catch { return null }
   }
   const current = () => valid() && connection.valid() && group === state.activeGroup && request === selectPersonalHost.request &&
-    initial === policy() && choices.every(s => state.servers.includes(s))
+    initial === JSON.stringify(DshDeviceHub.routeChoices(state,host))
   const available = results => results.filter(c => Number.isFinite(c?.ms)).sort((a,b) => a.ms-b.ms)[0]
   const live = typeof liveHostRoute === 'function' && liveHostRoute(host)
   if (instant && (instant.entry !== live || !choices.includes(live) ||
@@ -13404,20 +13419,7 @@ async function selectPersonalHost(host, valid, unavailable, denied, instant) {
       renderOverview()
     })
   }
-  selectFastestServer.request = (selectFastestServer.request || 0) + 1
-  state.selectingServer = false
-  const restoreUpload = state.server !== entry.url || state.token !== best.token ? resetFsForServer(entry) : null
-  state.activeGroup = entry.group
-  state.groupActive[entry.group] = entry.id
-  state.server = entry.url
-  state.token = best.token
-  restoreUpload?.()
-  LS.set('token', state.token)
-  saveServers()
-  renderServers()
-  syncBgConfig()
-  if (entry.pairing) schedulePairedRefresh(true)
-  openStreams()
+  if (!activateVerifiedRoute(entry)) return false
   if (instant && instant.link.visible()) {
     const {items, workspaces} = instant.link
     if (items) {
@@ -13430,6 +13432,28 @@ async function selectPersonalHost(host, valid, unavailable, denied, instant) {
     }
   }
   void refreshHostDescription()
+  return true
+}
+
+// The host switcher, notification taps and explicit address selection share
+// the same commit. No caller may activate an entry until its probe succeeds.
+function activateVerifiedRoute(entry) {
+  const token = serverToken(entry)
+  if (!token || !state.servers.includes(entry)) return false
+  const change = {activeGroup:entry.group,groupActive:{...state.groupActive,[entry.group]:entry.id},
+    inspectedGroup:entry.group,inspectedRoute:undefined,addressCheck:null,server:entry.url,token}
+  let restoreUpload
+  if (!saveServers(change,()=>{
+    selectFastestServer.request = (selectFastestServer.request || 0) + 1
+    state.selectingServer = false
+    if (state.server !== entry.url || state.token !== token) restoreUpload = resetFsForServer(entry)
+  })) return false
+  restoreUpload?.()
+  LS.set('token', token)
+  renderServers()
+  syncBgConfig()
+  if (entry.pairing) schedulePairedRefresh(true)
+  openStreams()
   return true
 }
 
@@ -13581,20 +13605,8 @@ function changePhoneConnection(remove) {
     : '断开当前连接？保留地址和访问凭据，断开期间暂停该电脑的后台轮询。'
   if (!confirm(message)) return false
   const disconnect = !host || host.active
-  const before = {servers:state.servers,groupActive:state.groupActive,removedLocalHosts:state.removedLocalHosts,
-    primaryHostId:state.primaryHostId,hostAliases:state.hostAliases,hostNumbers:state.hostNumbers,pausedRouteId:state.pausedRouteId}
-  if (host) {
-    const ids=new Set(host.routes.map(s=>s.id))
-    state.servers=state.servers.filter(s=>!host.routes.includes(s))
-    state.removedLocalHosts=[...new Set([...(state.removedLocalHosts||[]),host.id])]
-    state.groupActive={...state.groupActive}
-    for (const group of state.groups) if(ids.has(state.groupActive[group]))state.groupActive[group]=''
-    if(ids.has(state.pausedRouteId))state.pausedRouteId=''
-  }
-  // Publish the disconnected flag before invalidating any live connection.
-  if(disconnect)state.pausedRouteId=entry?.id
-  if(!saveServers()){
-    Object.assign(state,before)
+  const change = DshDeviceHub.connectionChange(state,entry,host)
+  if(!saveServers(change)){
     toast(english?'Unable to save the address book.':'未能保存地址簿。','err')
     return false
   }
@@ -13622,8 +13634,6 @@ function changePhoneConnection(remove) {
     state.addressCheck=null
     state.selectingServer=false
     resetFsForServer()
-    state.server=''
-    state.token=''
     LS.del('token')
     LS.del('server')
     window.NativeBackground?.savePeakReminderConfig?.(JSON.stringify({enabled:false}))
@@ -13632,6 +13642,7 @@ function changePhoneConnection(remove) {
   syncBgConfig()
   globalThis.DshDeviceHub?.refresh()
   updateConn()
+  if(host?.active)DshDeviceHub.reconnect(true)
   return true
 }
 

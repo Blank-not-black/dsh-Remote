@@ -936,6 +936,7 @@ function loadServers() {
   state.hostNumbers = data.hostNumbers
   state.hostAliases = data.hostAliases
   state.primaryHostId = data.primaryHostId
+  state.removedLocalHosts = data.removedLocalHosts
   state.excludedTreeRoutes = data.excludedTreeRoutes
   state.treeRouteState = data.treeRouteState
   state.servers = data.servers.filter(s => s && typeof s.url === 'string').map(({connectedTreeHost, ...s}) => ({
@@ -951,8 +952,10 @@ function loadServers() {
   for (const s of state.servers) ensureGroup(s.group)
   const manual = state.groupActive[state.activeGroup]
   const addresses = activeServers()
-  const selected = data.disconnected === true ? null : addresses.find(s => s.id === manual) ||
+  const candidate = data.disconnected === true ? null : addresses.find(s => s.id === manual) ||
     (addresses.length === 1 ? addresses[0] : globalThis.DshSessionCache?.singleGrantRoute?.(addresses))
+  const selected = globalThis.DshSessionCache?.restoreSelection
+    ? DshSessionCache.restoreSelection(state,data,candidate) : candidate
   state.server = selected?.url || ''
   if (selected) {
     state.token = serverToken(selected)
@@ -964,7 +967,8 @@ function loadServers() {
 function saveServers() {
   const raw = JSON.stringify({
     servers: state.servers, hostNumbers: state.hostNumbers, hostAliases: state.hostAliases, primaryHostId: state.primaryHostId, groups: state.groups, activeGroup: state.activeGroup,
-    disconnected: !state.server && !state.token && !!state.servers.length,
+    removedLocalHosts: state.removedLocalHosts,
+    ...(globalThis.DshSessionCache?.connectionFields?.(state) || {disconnected: !state.server && !state.token && !!state.servers.length}),
     excludedTreeRoutes: state.excludedTreeRoutes, treeRouteState: state.treeRouteState,
     autoSelect: state.autoSelect, groupActive: state.groupActive,
   })

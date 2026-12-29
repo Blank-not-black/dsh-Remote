@@ -52,6 +52,23 @@ test('desktop restores only a group member and keeps shared mobile route metadat
   assert.equal(state.server,'')
   assert.equal(state.token,'')
 })
+test('desktop round-trip retains mobile pauses and removal exclusions, never silently selects a different computer',()=>{
+  const {c,state,a,values}=fixture()
+  const removed='f'.repeat(32)
+  values['servers-v2']=JSON.stringify({...state,disconnected:true,pausedRouteId:a.id,
+    removedLocalHosts:[removed],pausedHostIds:[hostA]})
+  c.loadServers()
+  assert.equal(state.token,'')
+  c.saveServers()
+  const after=JSON.parse(values['servers-v2'])
+  assert.deepEqual(after.pausedHostIds,[hostA])
+  assert.equal(after.pausedRouteId,a.id)
+  assert.deepEqual(after.removedLocalHosts,[removed])
+  values['servers-v2']=JSON.stringify({...after,disconnected:false,activeGroup:'B',activeHostId:hostA,pausedHostIds:[]})
+  c.loadServers()
+  assert.equal(state.token,'')
+  assert.equal(state.resumeHostId,hostA)
+})
 test('desktop automatic selection cannot borrow origin, another host or another grant',async()=>{
   const { c,state,a,probes }=fixture()
   state.servers.push(route('peer','A',hostB,a.token),route('other','A',hostA,'other'),route('backup','A',hostA,a.token))

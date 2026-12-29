@@ -37,6 +37,7 @@ function fixture() {
     section('function newServerId()', 'function serverCandidates('),
     section('function openAdvancedConnections(', 'function renderGroupDrawerSessions('),
     section('async function checkAddresses(', 'function renderServers('),
+    section('function activateVerifiedRoute(', 'function offlineHistoryScopes('),
     section('async function addServer()', 'function switchGroup('),
   ].join('\n'), c)
   return { a,b,c,state,calls,messages,prompts,fields }

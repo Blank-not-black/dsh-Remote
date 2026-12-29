@@ -14,7 +14,7 @@ function part(start, end = '\n}') {
 const code = [
   hub, part('function recordAddressChange('), part('function personalComputers('), part('function saveServers('),
   part('function bgBridge()', '/* ---------------- 预设提示词'),
-  part('async function selectPersonalHost('),
+  part('async function selectPersonalHost('), part('function activateVerifiedRoute('),
   part('let pendingNavigationBusy =', "window.addEventListener('dsh-pending-navigation'"),
   part('async function clearWorkflowData('),
   'pendingNavigationReady = true',
