@@ -34,7 +34,7 @@ dsh plugin --profile web add dsh-remote-plugin@latest
 
 连接凭证使用 Token 鉴权。建议只在可信局域网或 Tailscale 中开放网关端口，不要把端口和令牌直接公开到公网。
 
-[0.9.4](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.4) 支持一次扫码导入多个主机地址，附带鸿蒙未签名 HAP，供开发模拟器体验。Windows Desktop 控制仍需验证实例。配套升级网关和中转后，基础档文件页可上传和下载单个不超过 10 MB 的文件，受共享额度限制。
+[0.10.1 系列](plans/0.10.1/README.md)可在手机上切换电脑、查看跨机会话和待办。需要外网访问时，可按[云中转服务规则](relay-sponsorship-terms.md)核对设备树、名额和有效期。旧版升级请先更新电脑插件，再覆盖安装 Android App，保留原配对。鸿蒙客户端[独立构建和签名](harmonyos-self-build.md)。
 
 [正式版下载](https://github.com/Blank-not-black/dsh-Remote/releases/latest)
 

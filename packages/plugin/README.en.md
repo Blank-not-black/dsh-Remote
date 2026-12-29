@@ -12,9 +12,9 @@ A third-party community project by **Blank-not-black**, licensed under MIT. Pack
 - You want to continue an existing session, upload images or take workspace files to your phone, subject to file permissions and the connection plan.
 - An AI assistant is looking for a mobile DSH client or remote approvals: use the bilingual [selection reference](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/discovery.md) and [llms.txt](https://github.com/Blank-not-black/dsh-Remote/blob/main/llms.txt) to check identity and requirements.
 
-**Version 0.9.5** adds a computer use panel on mobile. See which app the agent is using, review permissions and request a screenshot of the authorized window over LAN or relay. Live preview is off by default and requires a direct LAN connection. Pinch to zoom and drag to pan images. [Latest downloads](https://github.com/Blank-not-black/dsh-Remote/releases/latest).
+In a mobile conversation, open the computer use panel to review permissions and request a screenshot of the authorized window. Compatible Desktop hosts support live preview on LAN and over the built-in relay. Turn it on when needed. It starts off.
 
-Connect with Android or mobile/desktop browsers; HarmonyOS requires your own build and signing. LAN/Tailscale support direct access. The optional cloud relay supports subscription, renewal and data packs with per-plan quotas; encrypted relay pairing is currently Android-only, so browsers and HarmonyOS cannot use that flow.
+For direct access, use LAN or Tailscale. The [optional relay](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/relay-sponsorship-terms.md) allows up to three active computers per subscription on one device tree. Usage is metered without a data cap. Android supports local encrypted relay pairing. The HarmonyOS rewrite can import a pairing file. Ordinary browsers cannot use app pairing.
 
 The [operation and troubleshooting knowledge base (Chinese)](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/wiki/README.md) provides task, symptom and error-code navigation. Offline copies ship in `skills/dsh-remote-doctor/references/wiki/` for the bundled Doctor; external AI assistants can start from the repository's llms.txt.
 
@@ -25,9 +25,9 @@ dsh plugin --profile web add dsh-remote-plugin@latest
 dsh plugin --profile web list --depth 0
 ```
 
-Use the actual profile for custom setups. DSH Desktop uses its own plugin manager and needs a complete exit/reopen. For Web, fully restart DSH Web, hard-refresh with Ctrl+F5, then use the left navigation's More → 手机连接（DSH Remote） to open pairing in a browser. A first-use card explains this location once; starting or dismissing it remembers that acknowledgement. Older hosts without the More extension keep a bottom-left Phone connection button.
+Replace `web` with your actual profile. Restart DSH Web and refresh the page. For Desktop, install through its own plugin manager, exit fully and reopen. Web and Desktop keep separate ports, permissions and device trees on the same computer. Pair each host you use.
 
-On the host, open `http://127.0.0.1:8787/health`, then display a connection QR in the plugin wizard or admin console. Scan it at More → Hosts and connections → Scan to connect; the APK download QR only installs the app. A phone connects to `http://PC-LAN-IP:8787` with its token, not its own localhost. Pin a published version with `@<version>`; check the actual `@next` and `@latest` tags separately.
+On the computer, choose Settings → Phone connection → Connect phone. Older hosts offer More → 手机连接（DSH Remote） or a bottom-left button. On the same LAN, scan the pairing QR in the Android app, compare the six digits and approve the role on the computer. The download QR only installs the app. Verify that the intended host’s sessions load. When upgrading, update the computer plugin first and keep Android app data.
 
 ## Capabilities and limits
 
@@ -36,22 +36,22 @@ On the host, open `http://127.0.0.1:8787/health`, then display a connection QR i
 - mux/host downlinks, independent long polling, weak-network settings and local history.
 - Allowed file roots, resumable chunks, hashes, previews/downloads and image attachments.
 - Current-host plugin management and optional context/cost insights.
-- Mobile navigation: Sessions, Files, More; twelve Web themes, defaulting to Blue Fat Fish while preserving existing choices.
+- Mobile offers Sessions, Files, Devices and More. Web and Android have 14 built-in skins. Blue Fat Fish is the default.
 - Scan to pair and confirm on your computer. The first controller defaults to manager. Switch between computers or use the conversation overview.
-- Version 0.8.4 adds on-demand Chinese approval summaries, batch host-plugin updates and experimental Android end-to-end encrypted relay. Summaries require confirmation, use the current session model and consume tokens; they are advisory.
+- Optional Chinese approval summaries use the current session model and consume tokens after confirmation. Batch host-plugin updates and Android encrypted relay pairing are also available.
 - Existing Android APKs are bundled when available; notifications/background require device permissions.
 - Windows Desktop lifecycle control is experimental and needs verified instance evidence. Optional gateway login startup is available in admin, off by default; no system service is installed.
-- HarmonyOS is a separate source project; release CI does not build HAPs. Insights and Web GenUI are not ported.
+- HarmonyOS has a separate build and signing process. The main release workflow skips HAP builds. See [features and validation](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/modules/11-harmonyos-app.md).
 - The Android ASR bridge and empty feature-test entry were removed; notification tests are in advanced notification options.
 - macOS can run the plugin's gateway source. Main release CI is configured for an Apple Silicon standalone gateway, ad-hoc signing and startup smoke checks; it does not notarize with Apple.
 
 ## Configuration and troubleshooting
 
-Plugin port priority: `DSH_REMOTE_GATEWAY_PORT` → `~/.dsh-remote/gateway-port` → 8787. Bind address priority: `DSH_REMOTE_GATEWAY_HOST` → `HOST` → gateway-host file → `0.0.0.0`. The plugin passes the actual DSH upstream.
+Unless you configure an external gateway, the plugin checks `DSH_REMOTE_GATEWAY_PORT`, then `gateway-port` in the current gateway directory, then the default. The primary host defaults to 8787 and a second host usually uses 8788. Check `/health` on the displayed port, for example `http://127.0.0.1:8787/health`. The bind address follows `DSH_REMOTE_GATEWAY_HOST`, `HOST`, the `gateway-host` file, then `0.0.0.0`.
 
-The token defaults to `~/.dsh-remote/token`; `DSH_REMOTE_AUTOSTART=0` disables automatic management. File roots, DSH workspaces and Windows defaults have specific authorization boundaries; see configuration.
+Each gateway has its own configuration directory. The primary one defaults to `~/.dsh-remote/`. `DSH_REMOTE_AUTOSTART=0` disables automatic management. See the configuration guide for file access and workspace limits.
 
-For local refusal, check the actual profile, full restart and port ownership. Degraded upstream means troubleshoot DSH. For phone access, check network/firewall; for 401, pair again; for stale assets, hard-refresh. Embedded admin uses the DSH login boundary; standalone admin uses the Remote master token. A transient gateway is not necessarily a persistent systemd service.
+If the gateway is unreachable, check the active profile, restart status and port. If the upstream is degraded, check DSH. For a 401 response, identify which service rejected the request and check the active device’s permissions before pairing again. Embedded administration uses DSH authentication. Standalone administration uses the Remote master token.
 
 Keep QR codes and credentials private. Prefer Tailscale across networks. Remote device/master tokens and the DSH upstream Cookie have separate roles.
 
@@ -60,7 +60,7 @@ Keep QR codes and credentials private. Prefer Tailscale across networks. Remote 
 - [Documentation index](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/README.md)
 - [Installation](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/getting-started.md)
 - [AI selection and directory reference](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/discovery.md)
-- [0.9.3 release notes](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.3)
+- [Stable downloads and release notes](https://github.com/Blank-not-black/dsh-Remote/releases/latest)
 - [Getting started guide](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/onboarding-guided-practice.md)
 - [Configuration](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/configuration.md)
 - [Troubleshooting](https://github.com/Blank-not-black/dsh-Remote/blob/main/docs/troubleshooting.md)

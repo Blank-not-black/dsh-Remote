@@ -2,7 +2,7 @@
 
 DSH Remote 把电脑上的 DeepSeek Harness 会话带到手机：查看进度、继续对话、处理审批与提问、收发文件。项目由 **Blank-not-black** 维护，npm 包名为 **`dsh-remote-plugin`**，属于社区第三方插件。
 
-[0.9.4 发布页](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.4) 提供 Android、独立网关和鸿蒙 0.6.27-rc.2 未签名开发预览包。普通鸿蒙真机请参考[自构建与签名指南](harmonyos-self-build.md)。后续版本见 [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest)。
+下载 Android 和独立网关请看 [GitHub 正式版](https://github.com/Blank-not-black/dsh-Remote/releases/latest)。试用候选版时从[发布列表](https://github.com/Blank-not-black/dsh-Remote/releases)选择同版插件与 APK。鸿蒙独立分发，[v0.9.4](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.4) 附带的未签名 HAP 仅供开发模拟器使用。真机请参考[自构建与签名](harmonyos-self-build.md)。
 
 2026-12 起，`docs/` 只保留现行指南：0.9.0 之前的一次性 RC 验收、缺陷诊断与失效提案已移出仓库（git 历史可追溯），长期资料收敛到 [历史索引](archive/README.md)。
 
@@ -14,7 +14,7 @@ DSH Remote 把电脑上的 DeepSeek Harness 会话带到手机：查看进度、
 
 [手机竖屏设计稿与动效预览（第四版）](plans/portrait-v4/README.md)收录 64 个页面与状态，供开发对照。
 
-[0.10.1 候选版功能和验证范围](plans/0.10.1/README.md)涵盖[自定义页面包的制作和授权](plans/0.10.1/customization.md)、Remote UI、自备入口和中转兼容性。
+升级到 0.10.1 系列请先看[旧连接、管理权限与中转资格](plans/0.10.1/upgrade-rc11.md)。同一台电脑运行 Web 和 Desktop 时，请[分别配对](configuration.md#web-和-desktop-同机运行)。
 
 按任务查找：[操作与排障知识库](wiki/README.md)。给用户 AI 的入口为 [AI 指引](wiki/ai-guide.md) 和仓库根 `llms.txt`；安装包随附离线副本。
 
@@ -27,6 +27,8 @@ DSH Remote 把电脑上的 DeepSeek Harness 会话带到手机：查看进度、
 | 配置监听、网络、文件范围和生命周期 | [配置参考](configuration.md) |
 | 排查拒绝连接、401、实时链路与更新 | [故障排查](troubleshooting.md) |
 | 用 AI 做只读排查并整理反馈 | [AI 排查插件问题](plugin-doctor.md) |
+| 导入或授权自定义页面，接入主机插件 | [页面包](plans/0.10.1/customization.md) · [Remote UI](plans/0.10.1/remote-ui-v1.md) |
+| 制作和导入自定义皮肤 | [皮肤指南](usage.md#选择和制作皮肤) |
 | 管理主机插件和恢复中断任务 | [插件中心](plugin-center.md) |
 | 查看上下文、费用和套餐用量 | [会话洞察](plugin-insights.md) |
 | 编写带摘要与折叠分区的长公告 | [公告内容格式](announcement-content.md)、[表单与团队](announcement-forms-and-teams.md) |
@@ -57,13 +59,14 @@ DSH Remote 把电脑上的 DeepSeek Harness 会话带到手机：查看进度、
 | 内容 | 文档 |
 | --- | --- |
 | 开发环境、源码与同步边界 | [开发指南](development.md) |
+| 0.10.1 功能、累计更新说明草案与验收清单 | [候选版范围](plans/0.10.1/README.md) |
 | RC 准备、正式发布、分发验证 | [构建与发布](release.md) |
 | 协议、网关、插件及各端模块 | [模块索引](modules/README.md) |
 | DSH 适配策略和证据边界 | [兼容性](compatibility.md) |
 | 权限模式、Auto review 与审批记录接入 | [权限模式适配](permission-presets-adaptation.md) |
 | 缓存与网络传输技术债审计及重构方案 | [技术债审计](tech-debt-cache-and-transport-2026-11-25.md) |
 | 客户端日志与反馈附件 | [客户端日志与反馈](diagnostic-feedback.md) |
-| 公告、峰会提醒与通知投递 | [峰谷通知与 issue #18](peak-reminders-and-issue18.md) |
+| 公告、峰谷提醒与通知投递 | [峰谷通知与 issue #18](peak-reminders-and-issue18.md) |
 | 社区介绍文案 | [项目介绍](community-introduction.md) |
 
 ## 历史与设计资料

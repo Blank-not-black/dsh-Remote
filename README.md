@@ -26,7 +26,7 @@ For task-based instructions and AI-assisted diagnosis, use the [operation and tr
 
 The detailed guides are currently in Chinese. This page and the plugin README provide an English overview and installation path.
 
-Open the computer use panel on mobile to see which app the agent is using, review permissions and request a screenshot of the authorized window. Live preview is off by default. Tap **Go live** over LAN or the built-in relay to start watching. Pinch to zoom and drag to pan images. [Latest downloads](https://github.com/Blank-not-black/dsh-Remote/releases/latest).
+This guide covers the [0.10.1 series](docs/plans/0.10.1/README.md). Check the [release list](https://github.com/Blank-not-black/dsh-Remote/releases) and your plugin version before installing. Earlier releases may lack the Devices tab or live preview over relay.
 
 ## Ask DSH to help you install and connect
 
@@ -46,44 +46,48 @@ The bilingual [AI selection and directory reference](docs/discovery.md) maps use
 | Area | Features |
 | --- | --- |
 | Sessions | History and realtime messages, model/reasoning selection, approvals, questions, goals, queues, subagents and turn branches; chat renders inline and block math |
-| Learning and diagnosis | Eight-step mobile guide, read-only AI diagnosis, local operation logs and feedback |
-| Files and images | Host browsing, previews, downloads, resumable chunks and image attachments |
+| Setup and diagnosis | Device pairing, cross-computer overview, read-only AI diagnosis, local operation logs and feedback |
+| Files and images | Upload to the current directory from the conversation sidebar, browse host files, preview, download and resume chunked transfers |
 | Host status | Gateway/DSH status, mux/host channels, devices, tokens and cost estimates |
 | Plugins | Installed/discovered plugins, details, configuration toggles and operation records |
 | Session insights | Optional dsh-context summaries and dsh-cost-meter costs/quotas |
 | Cloud relay | CNY 5 per service month for up to three active computers on one device tree. Unlimited clients and metered usage with no data cap. [Renewals and switching computers](docs/relay-sponsorship-terms.md) |
 | Weak networks and recovery | Independent long polling, resumable SSE event stream on the gateway, WS backoff, local history, gzip/ETag and bounded crash recovery |
-| Connections and themes | Multiple pairing addresses, groups, LAN/Tailscale and twelve Web themes; Blue Fat Fish is the default |
+| Connections and themes | LAN, Tailscale, multi-address pairing, 14 built-in skins and [custom skins](docs/usage.md#在-dsh-里制作和导入) |
 
-Mobile navigation is **Sessions, Files, More**. The session home shows workspaces, recent sessions and items needing attention. More groups host connections, plugins, receipts and preferences. Desktop uses the same three entry points with a wider conversation layout. See [platform differences](docs/usage.md).
+On mobile, use **Sessions, Files, Devices, More**. Devices manages computers, permissions and relay access. More holds plugins, operation receipts and preferences. Desktop Web uses Conversations, Files and More. See [platform differences](docs/usage.md).
 
-Scan the pairing QR in the Android app and approve the device on your computer. The first controller defaults to manager. Use Devices to manage access and Overview to find conversations across computers. See the [pairing guide](docs/onboarding-guided-practice.md). Blue Fat Fish applies when no valid theme is saved. Existing selections are preserved.
+Swipe the host tabs to switch computers or open Overview to see pending items across hosts. If a connection fails, the current host stays selected. Cached conversations can be read offline. In a conversation, open the computer use panel to review permissions and screenshots. Compatible Desktop hosts support [live preview of an authorized window](docs/usage.md#电脑操作与图片预览) over LAN and the built-in relay. Preview is off by default.
 
 Image understanding depends on DSH and the model. Cost estimates do not replace provider bills. Insights require the corresponding host plugins and display unavailable states when data is missing. DSH UI renders a [safe read-only subset](docs/dsh-ui-support.md).
 
 ## Quick start: DSH Web plugin
 
-Confirm that DSH Web works, then run as the same user:
+For the stable plugin, confirm that DSH Web works and run these commands as the same user.
 
 ```sh
 dsh plugin --profile web add dsh-remote-plugin@latest
 dsh plugin --profile web list --depth 0
 ```
 
-1. Fully restart DSH Web, hard-refresh with Ctrl+F5, and use the left navigation's More → 手机连接（DSH Remote） to open pairing in a browser. A first-use card explains where to find it; older hosts keep a bottom-left connection button.
-2. Confirm the gateway is running and open `http://127.0.0.1:8787/health` on the host.
-3. Generate a connection QR in the plugin wizard or admin console and scan it in More → Hosts and connections → Scan to connect. The APK download QR only installs the app.
-4. For manual pairing, use `http://PC-LAN-IP:8787` and the token. A phone's localhost refers to the phone.
+`@latest` installs the stable channel. To try a published candidate, replace `latest` with its exact version and download the matching APK. The steps below describe personal pairing. If your gateway offers the older setup wizard, follow the [legacy connection steps](docs/getting-started.md#dsh-web-插件安装).
 
-The example targets the `web` profile; use your actual profile name. DSH Desktop uses its own plugin manager and requires a complete exit/reopen. Installing into Web does not install into Desktop. For a published candidate, use its exact `@<version>`; check npm before relying on `@next` or `@latest`.
+1. Restart DSH Web, refresh the page and choose Settings → Phone connection → Connect phone. On older hosts, look under More → 手机连接（DSH Remote） or use the bottom-left button.
+2. Connect both devices to the same LAN. Open the Android app and scan the pairing QR. If you need the app, scan the download QR first, then return to pairing.
+3. Compare the six digits on both screens and approve the role on the computer. The first controller defaults to manager. Verify that the phone can load the intended host’s session list.
+If pairing fails, check the gateway on the computer using the port shown in Phone connection, for example `http://127.0.0.1:8787/health`. Web and Desktop on the same computer [require separate pairing](docs/configuration.md#web-和-desktop-同机运行).
+
+Replace `web` with your actual profile name. DSH Desktop uses its own plugin manager and requires a complete exit and restart.
 
 For standalone gateways, multiple addresses, pinned versions and Git-source installation, see the [installation guide](docs/getting-started.md). A standalone executable can run with `--supervise`; defaults are `0.0.0.0:8787` and upstream `http://127.0.0.1:3080`.
 
 > Pairing QR codes contain credentials. Use a trusted LAN or Tailscale; keep tokens private and avoid directly exposing the gateway to the public Internet.
 
-## Screenshots
+## Upgrading
 
-On upgrade, the app groups saved addresses by computer. A previously approved controller can resume its existing role. If prompted, open Settings → Phone connection → Connect phone on the computer, scan the code and compare the IDs. [Upgrade and recovery guide (Chinese)](docs/plans/0.10.1/upgrade-rc11.md)
+Update the computer plugin and restart its host before upgrading Android in place. Keep your existing app data. If you paired two computers independently, check which device tree holds your relay access before combining them. [Upgrade and recovery guide (Chinese)](docs/plans/0.10.1/upgrade-rc11.md)
+
+## Screenshots
 
 Chromium captures of 0.10.1-rc.11 with isolated gateways and sample data. [Screenshot details](docs/screenshots/README.md)
 
@@ -110,7 +114,7 @@ Chromium captures of 0.10.1-rc.11 with isolated gateways and sample data. [Scree
 | HarmonyOS | Version 0.9.4 includes an unsigned HAP for development emulators. For physical devices, [build and sign the app](docs/harmonyos-self-build.md). |
 | macOS Apple Silicon | Release builds include `dsh-remote-macos-arm64`, ad-hoc signed without Apple notarization. Intel uses the plugin or source; see [installation](docs/getting-started.md#独立网关) |
 
-The HarmonyOS development candidate **0.6.28-rc.1** (6273) improves connection diagnostics with newer gateways. It builds on **0.6.27** (6272), which fixed menu contrast after switching skins. The unsigned preview in v0.9.4 remains **0.6.27-rc.2** (6271). The previous project remains at **0.6.26**. Huawei invitation testing follows a separate release schedule.
+The HarmonyOS development candidate in `harmonyos-next/` is **0.6.28-rc.5** (6277). It includes a cross-computer overview, file inbox and custom pages. The older `harmonyos/` project remains at **0.6.26**. Huawei invitation testing has a separate schedule. See [scope and validation](docs/modules/11-harmonyos-app.md).
 
 Windows Desktop start/restart is experimental and requires a verified instance and trusted launch configuration. The gateway must stay online. The admin page offers per-user gateway startup at Windows sign-in or when the Linux systemd user manager starts. It is off by default. See [configuration and limits](docs/configuration.md).
 

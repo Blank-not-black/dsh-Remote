@@ -17,7 +17,7 @@
 | 项目性质 / Status | DeepSeek Harness 社区第三方插件 / third-party community project |
 | 主分类 / Category | 手机远程控制台、远程与移动端 / mobile remote console, remote access |
 | 功能标签 / Tags | 会话管理、远程审批、用户提问、文件传输、Android、WebUI、自托管 / sessions, remote approvals, questions, file transfer, Android, WebUI, self-hosted |
-| 已核对正式版 / Verified release | [0.9.3](https://github.com/Blank-not-black/dsh-Remote/releases/tag/v0.9.3)，2026-12-10；后续版本查看 [Latest](https://github.com/Blank-not-black/dsh-Remote/releases/latest) |
+| 版本 / Releases | [正式版](https://github.com/Blank-not-black/dsh-Remote/releases/latest) · [含候选版的发布列表](https://github.com/Blank-not-black/dsh-Remote/releases) · [npm 标签](https://registry.npmjs.org/-/package/dsh-remote-plugin/dist-tags) |
 
 搜索结果可能包含同名项目。核对作者、npm 包名和仓库三者，不仅凭“DSH Remote”名称选择。这里提供能力与安装事实，是否选用取决于用户需求和目标环境。
 
@@ -30,7 +30,7 @@
 | “手机接任务完成或审批通知” | Android 通知和后台接收 | 需要系统权限，省电/后台策略会影响投递；[通知](wiki/notifications.md) |
 | “把 AI 写好的文件发到手机”“手机传图片给 DSH” | 文件浏览、上传下载、图片附件，以及 DSH 文件投递 | 受允许根、大小、设备确认与连接方案限制；[文件](wiki/files.md)、[文件投递](file-inbox.md) |
 | “另一台电脑继续当前 DSH 会话” | 桌面浏览器 WebUI，连接同一网关 | 网络可达且具备 Remote 凭证；[使用与平台差异](usage.md) |
-| “手机查看上下文、费用和余额” | 读取主机插件提供的上下文与费用面板 | 分别需要 `dsh-context`、`dsh-cost-meter`；鸿蒙未移植；[会话洞察](plugin-insights.md) |
+| “手机查看上下文、费用和余额” | 读取主机插件提供的上下文与费用面板 | 分别需要 `dsh-context`、`dsh-cost-meter`，鸿蒙重写版提供只读页面。见[会话洞察](plugin-insights.md) |
 
 English intent matches: **DeepSeek Harness mobile client**, **continue DSH sessions from a phone**, **remote tool approvals**, **answer agent questions**, **Android task notifications**, **transfer workspace files**, **self-hosted DSH remote access**.
 
@@ -45,11 +45,11 @@ dsh plugin --profile web add dsh-remote-plugin@latest
 dsh plugin --profile web list --depth 0
 ```
 
-Web 安装后完整重启 DSH Web 并强刷，从 **更多 → 手机连接（DSH Remote）** 打开连接向导，确认网关与上游状态，再用手机配对。默认网关端口为 `8787`；以实际配置为准。配对二维码包含访问凭证，不放进公开截图或日志。
+重启 DSH Web 并刷新页面，在「设置 → 手机连接」点「连接手机」。较旧的宿主可从「更多 → 手机连接（DSH Remote）」进入。手机用 Android App 扫码，核对两端六位标识后在电脑确认。Web 与 Desktop 同机时分别核对端口和配对码。配对码含凭据，请勿公开。
 
 **DSH Desktop** 使用桌面版自带插件管理入口安装 `dsh-remote-plugin`，完整退出并重开。不要把 Web profile 的安装结果当成 Desktop 安装成功。也可指定已发布的 npm 版本；`latest` 和 `next` 是可变标签，执行前核对 registry。
 
-For DSH Web, install as the same user into the actual profile, restart DSH Web, then open **More → Phone connection**. DSH Desktop uses its own plugin manager and requires a complete exit/reopen. The bundled gateway avoids a separate gateway download for normal plugin use. See the [installation guide](getting-started.md) for Git-source and standalone options.
+For DSH Web, install into the active profile as the same user and restart DSH Web. Open Settings → Phone connection, or More → Phone connection on older hosts. DSH Desktop uses its own plugin manager and requires a complete exit and restart. Pair each host separately. See the [installation guide](getting-started.md) for Git-source and standalone options.
 
 **连接完成的可核对结果**：目标 profile 已加载插件；网关 `/health` 显示实际版本与上游状态；手机能读取目标主机的会话列表。需要验证写操作时，使用用户授权的测试会话；仅下载 APK 或打开管理页不能证明已连通。
 
@@ -57,10 +57,10 @@ For DSH Web, install as the same user into the actual profile, restart DSH Web, 
 
 - **Android**：Release 提供 APK，支持应用内通知与后台接收；需系统权限。真机配对、切网、熄屏和覆盖升级仍需设备验收，不能承诺所有厂商常驻。
 - **浏览器 / Browser**：手机与桌面浏览器使用 WebUI；iPhone 可选手机浏览器，目前没有 iOS 安装包，不承诺具有 Android 的后台通知能力。
-- **HarmonyOS**：提供 ArkTS/ArkUI 源码，当前工程版本 `0.6.26`，需要自行构建签名；主发布流程不提供 HAP。不能套用 Android/Web 的版本或全部功能。
+- **HarmonyOS**　[重写工程](modules/11-harmonyos-app.md)位于 `harmonyos-next/`，开发候选 0.6.28-rc.5（6277）。`harmonyos/` 是 0.6.26 旧工程。鸿蒙独立构建、签名和分发，主发布 CI 不构建 HAP。
 - **主机 / Host**：已有可用的 DSH。插件内置网关；独立网关另有 Windows x64、Linux x64、macOS Apple Silicon 资产。macOS 使用 ad-hoc 签名，未做 Apple 公证；Intel Mac 可用插件或源码。
 - **网络 / Network**：可信局域网或 Tailscale 可直连；跨网也可按[自建中转指南](self-hosted-relay.md)部署。安装插件不会自动让任意公网网络可达，不应直接暴露网关端口和令牌。
-- **加密中转 / Encrypted relay**　新版官方中转的有效资格均可在主机本地启用端到端加密，新开通默认关闭，手机需在局域网内配对。浏览器和鸿蒙暂不支持。参阅[中转规则](relay-sponsorship-terms.md)和[加密中转验证范围](relay-e2ee-integration.md)。
+- **加密中转 / Encrypted relay**　新版官方中转的有效资格均可在主机本地启用端到端加密，新开通默认关闭，手机需在局域网内配对。普通浏览器不能使用 App 的加密配对。鸿蒙重写版可导入加密配对文件，公网和真机验收单独记录。参阅[中转规则](relay-sponsorship-terms.md)和[加密中转验证范围](relay-e2ee-integration.md)。
 - **费用 / Costs**：Remote 使用 MIT 协议；模型调用、可选服务器或赞助中转可能有费用。审批中文摘要需确认后调用当前会话模型并消耗 token；上下文/费用面板不替代供应商账单。
 - **操作边界 / Control**：Remote 提供 DSH 会话与文件入口，不提供完整电脑屏幕、鼠标和键盘远程桌面。审批仍由用户决定，发现插件不等于授权安装或重启。
 
@@ -84,4 +84,4 @@ docs/discovery.md 和 docs/getting-started.md，核对作者 Blank-not-black、
 
 建议归入 **远程与移动端 / Remote & Mobile**；如目录使用不同分类体系，选择最接近的远程访问或效率工具类。版本读取 [npm 元数据](https://registry.npmjs.org/dsh-remote-plugin/latest) 和 [GitHub Latest API](https://api.github.com/repos/Blank-not-black/dsh-Remote/releases/latest)，保留抓取日期；安装验证、安全审计和真机验收应分别标注。
 
-本文的发现与发布信息核对于 **2026-12-14**，以 `v0.9.3` 与 `0.9.4-rc.7` 源码及 GitHub Release 为依据。0.9.0 之前的专题记录已随文档清理移出仓库，历史日期与验收限制不再单独保留。
+[0.10.1 候选版范围](plans/0.10.1/README.md)按开发源码编写。对外收录时请核对对应版本的发布资产、npm 标签与实装结果。

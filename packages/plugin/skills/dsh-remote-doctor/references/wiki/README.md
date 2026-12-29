@@ -2,7 +2,7 @@
 
 这是供用户和用户的 AI 共同使用的 Wiki 式入口。先按操作或症状找文章，再按证据判断原因。正文保存在仓库内，与代码一起审阅；插件包也携带同一份知识库，断网时可查。
 
-本知识库随 Remote `0.9.4` 分发。真实 DSH 联调已覆盖 `0.2.3`、`0.3.0-rc.1` 和 `0.3.0-rc.2`。其他版本以实际界面、capability、安装包和运行状态为准。
+本文按 0.10.1 候选版更新了配对、设备管理和文件入口。旧版可能没有「设备」页。排查时分别记录手机 App、实际运行的插件和网关版本。历史联调结果见[源码与验证依据](sources.md)。
 
 ## 我要操作
 
@@ -19,7 +19,8 @@
 | 症状或检索词 | 文章与编号 |
 | --- | --- |
 | 网关待启动、拒绝连接、端口占用、upstream、401 | [连接与网关](connection.md)：KB-CONN-01～04 |
-| 本机正常手机打不开、VPN、Tailscale、中转 HOST_OFFLINE | [连接与网关](connection.md)：KB-CONN-03、05 |
+| 本机正常手机打不开、VPN、Tailscale、中转 HOST_OFFLINE | [连接与网关](connection.md) KB-CONN-03、05 |
+| 同机 Web 与 Desktop、切换主机失败、中转少一台电脑 | [连接与网关](connection.md) KB-CONN-06 |
 | 加载中、历史非零却空白、迁移、fallback、instruction-hint | [会话与历史](sessions.md)：KB-SESSION-01、02 |
 | 发送结果未知、重复消息、插队没有马上中断 | [会话与历史](sessions.md)：KB-SESSION-03、04 |
 | 插件只读、列表漏显、更新卡住、pnpm 发布时间限制 | [插件管理](plugins.md)：KB-PLUGIN-01～04 |

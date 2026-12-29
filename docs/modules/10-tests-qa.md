@@ -1,12 +1,33 @@
 # 测试与真实场景 QA 模块
 
-> 源码核对：2026-10-12，仓库 0.7.4；源码能力与历史验收分开说明。[文档首页](../README.md)。
+[文档首页](../README.md) · [0.10.1 验收清单](../plans/0.10.1/README.md) · [宿主兼容性](../compatibility.md)
 
 > 状态：现行质量门禁
 >
 > 代码范围：`tests/*.test.js`、`tests/fixtures/realistic-stack.cjs`
 
-## RC7 配对、换网和付款验收
+## 隔离宿主与附件
+
+在临时用户目录中运行。将 `HOME`、`USERPROFILE`、`DSH_HOME` 和 `DSH_REMOTE_FS_ROOT` 指向隔离目录，清除代理及真实凭据，限制监听到回环地址。临时文件目录要在网关安装目录之外，否则文件收件箱可能按目录保护规则返回 403。各测试使用固定测试令牌或临时令牌文件。全量检查前清除外层的 `TOKEN`、`TOKEN_FILE` 和 `DSH_REMOTE_TOKEN`，避免覆盖夹具自己的配置。
+
+把 `DSH_TEST_CLI_ROOT` 指向已安装的 `@deepseek-ai/dsh` 包目录，并使用符合其 `engines` 要求的 Node。以下 PowerShell 命令用于已经隔离的测试进程。
+
+```powershell
+Remove-Item Env:DSH_TEST_CHAT_FILES_ONLY -ErrorAction SilentlyContinue
+node --test tests/installed-dsh.test.js
+if ($LASTEXITCODE -ne 0) { throw '宿主测试失败' }
+$env:DSH_TEST_CHAT_FILES_ONLY = '1'
+try {
+    node --test tests/installed-dsh.test.js
+    if ($LASTEXITCODE -ne 0) { throw '附件测试失败' }
+} finally {
+    Remove-Item Env:DSH_TEST_CHAT_FILES_ONLY -ErrorAction SilentlyContinue
+}
+```
+
+核对输出中的实际宿主版本、通过和跳过数量。附件专项应有本地模型回合及下载内容一致的记录。全量检查默认跳过可选宿主，不能替代这两次运行。
+
+## 配对、换网和付款验收
 
 - 隔离网关运行 `node --test tests/phone-pair-session.test.js tests/phone-settings.test.js tests/paired-addresses.test.js tests/paired-handoff.test.js tests/lan-pairing.test.js`。检查未扫码不占设备名额、重绘沿用密钥、无关设备重连不收码、全部启用地址一次导入、旧 IP 失效后验证新地址、授权中转和手动选址。
 - 在隔离环境运行 `node --test tests/sponsorship.test.js tests/sponsor-portal.test.js tests/sponsor-entry.test.js`。用临时订单验证未填邮箱不能取码、回到未提交订单可直接补交、主机授权不泄露个人邮箱和旧服务兼容。不要访问真实收款码或提交真实申请。
@@ -96,7 +117,7 @@ npm run check
 git diff --check
 ```
 
-Windows 文件专项门禁由 `.github/workflows/windows-files.yml` 在 main、Pull Request 和手动触发时运行；`release-build.yml` 通过 `workflow_call` 复用同一门禁，正式资产构建必须等待 Windows 文件测试成功：
+Windows 文件专项门禁由 `.github/workflows/windows-files.yml` 在 `main` 和 `dev` 的推送、Pull Request 及手动触发时运行；`release-build.yml` 通过 `workflow_call` 复用同一门禁，正式资产构建必须等待 Windows 文件测试成功：
 
 ```text
 npm run test-windows-files

@@ -12,7 +12,8 @@
 | `SUPERVISOR_IDENTITY_UNAVAILABLE` | 无法核实旧 supervisor 身份，保守拒绝接管；可能是进程查询权限 | [连接](connection.md) KB-CONN-01 |
 | `SUPERVISOR_ENDPOINT_TOO_LONG`、`EINVAL`、`ENAMETOOLONG` | macOS 等文件 socket 的路径/监听诊断；不等于端口占用 | [连接](connection.md) KB-CONN-01 |
 | 401、登录 HTML、Unauthorized | 先区分 DSH/代理登录与 Remote 设备认证 | [连接](connection.md) KB-CONN-04 |
-| `HOST_OFFLINE` | 中转视角的主机离线状态；不能唯一定位根因 | [连接](connection.md) KB-CONN-05 |
+| `HOST_OFFLINE` | 中转侧看到主机离线，还需核对网关和连接 | [连接](connection.md) KB-CONN-05 |
+| 切换电脑失败、未加入当前设备树、主机分配缺少电脑 | 已保存连接、树内成员和已分配名额分别核对 | [连接](connection.md) KB-CONN-06 |
 | mux/host 重连、WS 失败、轮询中 | 一条/两条事件通道退化；HTTP 可用不证明实时可用 | [连接](connection.md) KB-CONN-04 |
 | `session/migration-required`、`cannot safely transform unclassified message source` | 上游旧会话迁移限制，Remote 侧隔离与提示 | [会话](sessions.md) KB-SESSION-02 |
 | `permission: cannot restore preset "auto" without its active integration` | DSH 恢复 Auto 权限事实时缺当前有效集成；核对错误所属会话 | [会话](sessions.md) KB-SESSION-04 |

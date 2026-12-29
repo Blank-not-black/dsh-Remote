@@ -18,11 +18,11 @@
 
 ## 用设置页连接手机
 
-在支持设置扩展的 DSH 中使用新版 Remote 插件。从 0.9.5 等旧版升级时，先更新电脑插件并重启 DSH，再按[旧版升级指引](onboarding-guided-practice.md#从旧版升级)整理已有连接。
+以下步骤适用于支持个人配对的 0.10.1 系列。首次安装请先在目标宿主[安装插件](#dsh-web-插件安装)。从 0.9.5 等旧版升级时，先更新电脑插件并重启对应宿主，再覆盖安装 Android App，保留原数据。多台电脑各自配过对时，按[升级与恢复](plans/0.10.1/upgrade-rc11.md)确认要保留的设备树。
 
 1. 手机与电脑连到同一局域网。在电脑打开「设置 → 手机连接」，点「连接手机」。如果网关已停止，会自动启动。
 2. 已有 DSH Remote 时，打开 App 点「扫码连接电脑」，扫描电脑上的配对码。尚未安装时，先点电脑上的「还没安装 App」，用系统相机扫描下载码，安装后点「已安装，去配对」。
-3. 新版插件会显示手机名称和设备标识。核对标识并允许后，手机读取会话列表，首次配对即完成。首台控制设备默认可管理设备，云同步默认关闭。外网访问可稍后设置。
+3. 核对两端显示的六位标识和手机名称，在电脑上确认角色并允许。首台控制设备默认可管理设备，云同步默认关闭。手机能读取目标电脑的会话列表即完成配对，空列表也可以。
 
 配对码含访问凭据，请勿分享。要排除某个网卡或查看网关状态，见[手机连接与中转管理](remote-entry.md)。
 
@@ -35,13 +35,13 @@ dsh plugin --profile web add dsh-remote-plugin@latest
 dsh plugin --profile web list --depth 0
 ```
 
-`web` 是上述示例的目标 profile；自定义 profile 请使用实际名称。Desktop 使用桌面版自身的安装入口，不把 Web profile 的安装结果当作 Desktop 安装成功。
+`web` 是示例 profile，自定义 profile 请使用实际名称。Desktop 请在自己的插件管理入口安装，完整退出再重开。Web 和 Desktop 可以同机运行，分别保存授权、设备树和中转配置。要使用两端，请分别打开「手机连接」扫码，核对各自端口。主配置默认 8787，另一端通常为 8788，详见[同机运行](configuration.md#web-和-desktop-同机运行)。
 
 安装后请完整重启 DSH Web。若已有「设置 → 手机连接」入口，按上文操作。以下流程适用于提供浏览器控制台的版本。
 
 1. 手动运行时停止旧进程后重新运行，已有 systemd 用户服务时可使用 `systemctl --user restart dsh-web`。
 2. 浏览器 Ctrl+F5 强刷，从 DSH 左侧导航「更多 → 手机连接（DSH Remote）」打开浏览器控制台。首次加载有一次入口位置提示，可点击「开始连接」或「稍后」；关闭后不重复提示。缺少「更多」扩展点的旧宿主仍提供左下角「手机连接」按钮。
-3. 在控制台「设备与访问」的「连接你的第一台手机」中确认网关状态，必要时点击启动；默认端口 8787。
+3. 在控制台「设备与访问」的「连接你的第一台手机」中确认网关状态，必要时点击启动；按页面显示的端口操作。以下以 8787 为例。
 4. 首次安装 Android App：在向导中选择手机能访问的电脑地址，点击「用手机扫码下载」，用手机相机扫描下载码。安装包来自当前主机；也可点击「下载到当前设备」，下载后传到手机。界面会先检查安装包是否存在，并显示版本和大小；缺失或请求失败时可重试，或使用备用发行页。
 5. 手机下载完成后打开 APK，按系统提示允许此次来源的安装。打开 DSH Remote，在「更多 → 主机与连接 → 扫码连接」点击「实时扫码」，扫描电脑向导中主动显示的连接二维码。下载码与连接码用途不同。
 6. 若已开启独立设备密钥，使用「添加设备并配对」创建该手机的专用二维码。已有客户端也可跳过下载，手动填主机地址与令牌。手机使用 `http://电脑局域网IP:8787` 或互通的 Tailscale 地址；手机的 `127.0.0.1`/`localhost` 指向手机自己。
@@ -50,15 +50,15 @@ dsh plugin --profile web list --depth 0
 
 多网卡主机可在管理页勾选要写入二维码的地址。多个 `server` 参数会导入多个连接地址，令牌绑定各地址。使用独立设备密钥时，为设备生成其专用二维码。
 
-固定版本使用 `dsh-remote-plugin@<已发布版本>`。`@next` 与 `@latest` 是可变标签，安装前查询当前指向；本地构建版本和旧文档不能替代 registry 元数据。
+固定版本使用 `dsh-remote-plugin@<已发布版本>`。可用 `npm view dsh-remote-plugin dist-tags --json` 查询 `latest` 和 `next`。请从[发布列表](https://github.com/Blank-not-black/dsh-Remote/releases)取得配套 APK。开发分支的版本号可能领先于 npm 和 GitHub。
 
-Git 源安装示例：
+Git 源安装请优先选择已完成同步的独立插件仓库。主仓库子目录安装用于核对该提交中保留的文件。
 
 ```sh
-dsh plugin --profile web add "github:Blank-not-black/dsh-Remote#main&path:/packages/plugin"
+dsh plugin --profile web add "github:Blank-not-black/dsh-remote-plugin#main"
 ```
 
-Git 源安装包含仓库中已同步的插件产物；它与某个公开 Release 的 APK 是否一致需要单独核对。
+需要从主仓库指定提交安装时，插件路径写作 `github:Blank-not-black/dsh-Remote#<提交号>&path:/packages/plugin`。其中 `packages/plugin/public/app.js` 与 `index.html` 是历史副本，前端可能落后于根 `public/`。需要配套发布资源时优先使用同版 npm 包，或核对[独立插件仓库](https://github.com/Blank-not-black/dsh-remote-plugin)的同步结果。
 
 ## 管理设备和会话
 
