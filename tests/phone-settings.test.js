@@ -2,7 +2,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os')
-const jsQR = require('../public/jsqr.min.js')
+const decode = require('./fixtures/decode-qr.cjs')
 const state = {
   ok: true, hostname: 'Desk-Test', host: '0.0.0.0', port: 8787, token: 'test-gateway-token',
   lanIPs: ['169.254.1.8', '10.0.0.5', '127.0.0.1', '192.168.5.6', '10.0.0.5'], pairingHostId: 'c'.repeat(32),
@@ -13,16 +13,6 @@ const state = {
     { id: 'admin', kind: 'admin', requests: 2 },
   ],
   deviceKeys: { enabled: false, entries: [{ id: 'key', token: 'test-device-token', note: '手机' }] },
-}
-function decode(matrix) {
-  const scale = 5, width = (matrix.length + 8) * scale
-  const rgba = new Uint8ClampedArray(width * width * 4).fill(255)
-  for (let y = 0; y < matrix.length * scale; ++y) for (let x = 0; x < matrix.length * scale; ++x) {
-    if (matrix[Math.floor(y / scale)][Math.floor(x / scale)] !== '1') continue
-    const pixel = ((y + 4 * scale) * width + x + 4 * scale) * 4
-    rgba.fill(0, pixel, pixel + 3)
-  }
-  return new URL(jsQR(rgba, width, width).data)
 }
 test('manual order uses local owner only and returns just the confirmed session and workspace ids', async () => {
   const { createPhoneSettings } = await import('../packages/plugin/phone-settings.mjs')
@@ -504,6 +494,20 @@ test('manual hosts join the same QR without URL credentials, loopback aliases, d
   for (const host of ['127.0.0.1', '127.1', '0x7f000001', '0.0.0.0', 'localhost', 'a@b', 'bad/name', 'host:8787', 'https://other', 'a?token=x']) {
     await assert.rejects(service({ ...request, manual: [host] }), { code: 'INVALID_HOST' })
   }
+})
+
+test('plugin preserves explicitly advertised names and lets an owner re-add a hidden virtual address', async () => {
+  const { service, source } = await settings()
+  source.lanIPs = ['desk.tailnet.test', '100.70.1.2', '172.28.96.22', '127.1', 'bad/name']
+  const enabled = ['desk.tailnet.test', '100.70.1.2', '172.28.96.22']
+  assert.deepEqual((await service({ action: 'summary' })).ips, enabled)
+  const pair = await service({ action: 'pair', dedicated: false, manual: ['172.28.96.1'] })
+  assert.deepEqual(decode(pair.matrix).searchParams.getAll('server'),
+    [...enabled, '172.28.96.1'].map(ip => 'http://' + ip + ':8787'))
+  source.lanIPs = []
+  await assert.rejects(service({ action: 'pair', dedicated: false }), { code: 'NO_ADDRESS' })
+  const manual = await service({ action: 'pair', dedicated: false, manual: ['172.28.96.1'] })
+  assert.deepEqual(decode(manual.matrix).searchParams.getAll('server'), ['http://172.28.96.1:8787'])
 })
 
 test('advanced settings use local-only, confirmed key actions with no automatic access disclosure', async () => {

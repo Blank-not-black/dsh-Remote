@@ -10,11 +10,12 @@ import { createCuaPreview } from './cua-preview.mjs'
 import { gatewayProfile, configuredPort } from './gateway-profile.mjs'
 import { createDesktopSponsor } from './desktop-sponsor.mjs'
 import { createPhoneSettings } from './phone-settings.mjs'
+import { configuredAdvertisedHosts, lanCandidates } from './lan-addresses.cjs'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, chmodSync, closeSync, copyFileSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import net from 'node:net'
-import { homedir, hostname, networkInterfaces, tmpdir } from 'node:os'
+import { homedir, hostname, tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
@@ -198,32 +199,15 @@ export async function refreshDshUpstreamCookie(ctx = dshHostContext) {
 }
 
 function lanIPs() {
-  const out = [...configuredAdvertisedHosts()]
-  let groups
-  try { groups = Object.values(networkInterfaces()) } catch { return out }
-  for (const list of groups) {
-    for (const it of list ?? []) {
-      if (it.family === 'IPv4' && !it.internal && !out.includes(it.address)) out.push(it.address)
-    }
-  }
-  return out
+  return lanCandidates({ host: dshListen.host, advertised: configuredAdvertisedHosts() }).addresses
 }
 
-function validAdvertisedHost(value) {
-  const host = String(value || '').trim()
-  if (!host || host.length > 253 || host === '0.0.0.0' || host === '127.0.0.1') return ''
-  if (!/^[A-Za-z0-9.-]+$/.test(host) || host.startsWith('.') || host.endsWith('.') || host.includes('..')) return ''
-  if (/^\d+(?:\.\d+){3}$/.test(host) && host.split('.').some(part => Number(part) > 255)) return ''
-  const labels = host.split('.')
-  if (labels.some(label => !label || label.length > 63 || label.startsWith('-') || label.endsWith('-'))) return ''
-  return host
-}
-
-function configuredAdvertisedHosts() {
-  return [...new Set(String(process.env.DSH_REMOTE_ADVERTISE_HOSTS || '')
-    .split(/[\s,]+/)
-    .map(validAdvertisedHost)
-    .filter(Boolean))]
+function filterLegacyGatewayAddresses(state) {
+  // Only a locally managed legacy gateway shares our adapters. Trust newer
+  // gateways to preserve their own explicitly configured advertisements.
+  if (process.env.DSH_REMOTE_GATEWAY || state?.lanAddressPolicy || !Array.isArray(state?.lanIPs)) return
+  const { ignored } = lanCandidates({ host: state.host, advertised: configuredAdvertisedHosts() })
+  state.lanIPs = state.lanIPs.filter(ip => !ignored.has(ip))
 }
 
 function targetPath(pathname) {
@@ -291,6 +275,7 @@ async function proxyGateway(path, method, body) {
         : path.startsWith('/admin/api/dsh') || path === '/admin/api/updates' ? 15000 : 5000),
     })
     const json = await res.json().catch(() => ({ ok: false, error: `gateway ${res.status}` }))
+    if (path === '/admin/api/state' && json?.ok) filterLegacyGatewayAddresses(json)
     return { status: res.status, json }
   } catch (error) {
     const timeout = error?.name === 'TimeoutError' || error?.name === 'AbortError'

@@ -15,7 +15,7 @@ function fixture() {
     autoSelect:{ A:true, B:false }, server:a.url, token:a.token, serverLatency:{}, gatewayHealth:{} }
   const values = {}, probes = [], answers = [], inputs = {}, streams = []
   const c = vm.createContext({
-    state, URL, clearTimeout, location:{origin:'https://browser.test'}, window:{}, I18N:{lang:'zh'},
+    state, DshSessionCache:require('../public/session-cache.js'), URL, clearTimeout, location:{origin:'https://browser.test'}, window:{}, I18N:{lang:'zh'},
     LS:{get:(k,d)=>values[k]??d, set:(k,v)=>{values[k]=v}, del:k=>delete values[k]},
     $:id=>inputs[id]??={value:''}, prompt:()=>answers.shift(), t:key=>key, toast(){},
     hostDescribeFailures:0, hostDescribeRetryTimer:null, clientIdHeaders:()=>({}),
@@ -36,7 +36,7 @@ function fixture() {
 test('desktop restores only a group member and keeps shared mobile route metadata on save',()=>{
   const { c,state,b,values }=fixture()
   Object.assign(b,{computer:'Laptop',computerAuto:false,cacheRelayPin:'f'.repeat(64),cacheRelayOrigin:b.url,relayOwner:'owner'})
-  const saved={...state,activeGroup:'B',groupActive:{B:'a',empty:'a'},hostNumbers:{[hostB]:2}}
+  const saved={...state,activeGroup:'B',groupActive:{B:'a',empty:'a'},hostNumbers:{[hostB]:2},hostAliases:{[hostB]:'备用电脑'}}
   values['servers-v2']=JSON.stringify(saved)
   c.loadServers()
   assert.equal(state.server,b.url)
@@ -44,6 +44,7 @@ test('desktop restores only a group member and keeps shared mobile route metadat
   c.saveServers()
   const after=JSON.parse(values['servers-v2'])
   assert.deepEqual(after.hostNumbers,saved.hostNumbers)
+  assert.deepEqual(after.hostAliases,saved.hostAliases)
   for(const key of Object.keys(b))assert.deepEqual(after.servers[1][key],b[key])
   values['servers-v2']=JSON.stringify({...saved,activeGroup:'empty'})
   c.loadServers()
@@ -58,6 +59,28 @@ test('desktop automatic selection cannot borrow origin, another host or another 
   assert.deepEqual(probes.filter(p=>p[0]==='proof').map(p=>p[3]),[hostA,hostA])
   state.activeGroup='empty'
   assert.equal(c.serverCandidates().length,0)
+})
+test('desktop does not guess which grant or host to use when an old selection is missing',()=>{
+  const { c,state,values,a,b }=fixture()
+  const extra = {...b,group:a.group,token:a.token}
+  state.groupActive.A='gone'
+  values['servers-v2']=JSON.stringify({...state,servers:[a,extra]})
+  c.loadServers()
+  assert.equal(state.server,'')
+  assert.equal(state.token,'')
+})
+test('desktop background selection leaves a disconnected address book idle until a user chooses a host',async()=>{
+  const { c,state,values,probes,streams,b }=fixture()
+  values['servers-v2']=JSON.stringify({...state,disconnected:true})
+  c.loadServers()
+  await c.selectFastestServer({silent:true})
+  assert.deepEqual(probes,[])
+  assert.deepEqual(streams,[])
+  assert.equal(state.token,'')
+  await c.selectFastestServer({targetGroup:b.group,targetId:b.id})
+  assert.equal(state.server,b.url)
+  assert.equal(state.token,b.token)
+  assert.equal(JSON.parse(values['servers-v2']).disconnected,false)
 })
 test('desktop manual host switch checks exactly the selected route and persists only success',async()=>{
   const { c,state,a,b,probes,streams }=fixture()

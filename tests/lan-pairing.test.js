@@ -253,7 +253,8 @@ test('standalone gateway gates LAN management, pairs a revocable device and keep
     DSH_REMOTE_DSH_CONTROL_MODE: 'disabled', DSH_REMOTE_ANNOUNCEMENTS_URL: '', DSH_UPSTREAM: `http://127.0.0.1:${upstream.address().port}`,
     UPDATE_CHECK_URL: 'http://127.0.0.1:1/update', UPDATE_PROXY: '', NO_PROXY: '*' }
   for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'NODE_USE_ENV_PROXY']) delete env[key]
-  const child = spawn(process.execPath, [path.join(__dirname, '../gateway.js')], { cwd: path.join(__dirname, '..'), env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, ['--require', path.join(__dirname, 'fixtures/lan-loopback.cjs'), path.join(__dirname, '../gateway.js')],
+    { cwd: path.join(__dirname, '..'), env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
   child.stdout.resume(); let errors = ''; child.stderr.on('data', value => errors += value)
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) { const exited = once(child, 'exit'); child.kill(); await exited }

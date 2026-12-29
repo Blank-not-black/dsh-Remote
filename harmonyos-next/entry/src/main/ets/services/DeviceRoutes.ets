@@ -143,7 +143,9 @@ export function importRoutes(profiles: HostProfile[], active: string, reply: Acc
     if (!host || (me.role === 'limited' && host.id !== reply.host)) continue;
     const token = host.id === reply.host ? source.token : host.token;
     const name = computerName(host.name);
-    if (!name || (!row.computerName && host.autoName !== false) || name === row.computerName ||
+    // A signed system name is useful when a manual pairing had no name.
+    // Unmarked legacy snapshots still leave unnamed manual entries alone.
+    if (!name || (!row.computerName && typeof host.autoName !== 'boolean') || name === row.computerName ||
       row.token !== token || personalDevice(row.token) !== view.device) continue;
     next[index] = { id: row.id, computerId: row.computerId, computerName: name, note: row.note, group: row.group,
       token: row.token, addresses: row.addresses, lastAddress: row.lastAddress, localName: row.localName,

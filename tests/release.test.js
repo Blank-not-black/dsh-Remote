@@ -20,7 +20,7 @@ test('standalone and npm distributions include every relative module imported by
     assert.ok(shipped.has(file), 'standalone is missing ' + file)
     assert.ok(npmFiles.includes(file), 'npm files list is missing ' + file)
     const text = fs.readFileSync(path.join(__dirname, '../packages/plugin', file), 'utf8')
-    for (const ref of text.matchAll(/\bfrom\s+['"](\.\/[^'"]+\.mjs)['"]/g)) {
+    for (const ref of text.matchAll(/\bfrom\s+['"](\.\/[^'"]+\.[cm]js)['"]/g)) {
       pending.push(path.posix.normalize(path.posix.join(path.posix.dirname(file), ref[1])))
     }
   }

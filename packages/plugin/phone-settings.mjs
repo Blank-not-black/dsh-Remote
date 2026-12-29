@@ -6,6 +6,7 @@ import { networkInterfaces } from 'node:os'
 import { Script } from 'node:vm'
 import { createDesktopSponsor } from './desktop-sponsor.mjs'
 import { createLanDiagnostics } from './lan-diagnostics.mjs'
+import { lanAdapterKind } from './lan-addresses.cjs'
 
 const failure = (code, status = 400) => { throw Object.assign(new Error(code), { code, status }) }
 const label = value => typeof value === 'string' ? value.slice(0, 80) : ''
@@ -24,9 +25,9 @@ function downloadHost(addresses) {
   const rank = new Map()
   try {
     for (const [name, group] of Object.entries(networkInterfaces())) {
-      const weight = /virtual|vmnet|docker|wsl|vbox|vpn|tun|tailscale|zerotier|hyper-v|vEthernet|蓝牙|bluetooth/i.test(name) ? 4 :
-        /wi-?fi|wlan|无线|airport/i.test(name) ? 0 : 1
-      for (const n of group || []) if (n.family === 'IPv4' && !n.internal) rank.set(n.address, weight)
+      const weight = { wifi: 0, other: 1, overlay: 4, isolated: 4 }[lanAdapterKind(name)]
+      for (const n of group || []) if (['IPv4', 4].includes(n.family) && !n.internal)
+        rank.set(n.address, Math.min(weight, rank.get(n.address) ?? weight))
     }
   } catch {}
   const score = ip => ip.startsWith('169.254.') ? 5 : rank.get(ip) ?? 3
@@ -623,7 +624,7 @@ export function createPhoneSettings({ proxyGateway, startGateway, stopGateway, g
       if (result?.status !== 200) failure('DEVICE_UPDATE_FAILED', 502)
       return {}
     }
-    const ips = [...new Set(rows(state.lanIPs).filter(ipv4))].sort((a,b) => Number(a.startsWith('169.254.')) - Number(b.startsWith('169.254.')))
+    const ips = [...new Set(rows(state.lanIPs).filter(manualHost))].sort((a,b) => Number(a.startsWith('169.254.')) - Number(b.startsWith('169.254.')))
     const dedicated = !!state.deviceKeys?.enabled
     const tracking = local && typeof input.tracking === 'string' && /^[a-f0-9]{32}$/.test(input.tracking) ? input.tracking : ''
     if (action === 'summary') {

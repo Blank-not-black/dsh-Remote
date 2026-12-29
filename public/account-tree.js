@@ -176,24 +176,7 @@
     for(const blob of packets)if(valid())try{await commit(blob)}catch{}
   }
   function replacePeerRoutes(state,tree,id,previous){
-    const host=tree.hosts.find(h=>h.id===id)
-    const valid=t=>/^dt1_[a-f0-9]{32}\.[\w-]{43}$/.test(t)&&t.slice(4,36)===tree.device
-    if(!host||tree.host===id||!valid(host.token)||!valid(previous)||host.token===previous)return false
-    const versions=state.treeRouteState?.filter(r=>r?.[0]===tree.account&&r[1]===tree.device)||[]
-    const mine=tree.devices?.find(d=>d.id===tree.device)
-    if(!Array.isArray(host.urls)||tree.retiredHosts?.includes(id)||mine?.role!=='manager'||
-      versions.some(r=>r[2]===id&&(r[3]===0||r[3]>(host.seq||0))||
-        r[2]===''&&(r[3]>(mine.roleSeq||0)||r[3]===mine.roleSeq&&r[4])))return false
-    let changed=false
-    for(const route of state.servers){
-      if(route.pairing?.id!==id||route.token!==previous||route.treeHost&&route.treeHost!==id)continue
-      if(route.pairing.source==='relay'||!host.urls.includes(route.url)||!route.url.startsWith('http:')||
-        state.excludedTreeRoutes?.includes(treeAddressKey(tree.account,tree.device,id,route.url)))continue
-      route.token=host.token
-      if(route.treeHost)route.treeOwner=tree.account
-      changed=true
-    }
-    return changed
+    return syncTreeRoutes(state,tree,null,{id,previous})
   }
   // These defaults only describe signed views from gateways predating terms.
   const legacyOffer={currency:'CNY',priceCents:500,maxHosts:3,maxInitialPeriods:3}
@@ -295,9 +278,10 @@
   function treeAddressKey(account,device,host,url){
     return JSON.stringify([account,device,host,url])
   }
+  const routeDevice=token=>/^dt1_([a-f0-9]{32})\.[\w-]{43}$/.exec(token)?.[1]
   function setAddressExcluded(state,route,excluded){
     const {treeOwner,treeHost,url}=route
-    const device=/^dt1_([a-f0-9]{32})\.[\w-]{43}$/.exec(route.token)?.[1]
+    const device=routeDevice(route.token)
     if(!device||!treeOwner||!treeHost||route.pairing?.id!==treeHost)return
     try { if(new URL(url).origin!==url)return } catch { return }
     const key=treeAddressKey(treeOwner,device,treeHost,url)
@@ -306,23 +290,87 @@
     else keys.delete(key)
     state.excludedTreeRoutes=[...keys]
   }
-  function mergeRoutes(state,tree,newId){
-    if(!tree.device||!tree.account)return false
+  const safeGroup=name=>typeof name==='string'&&!!name&&!Object.hasOwn(Object.prototype,name)
+  const originOnly=url=>{
+    try{return typeof url==='string'&&/^https?:\/\//.test(url)&&new URL(url).origin===url}catch{return false}
+  }
+  const savedOrigin=url=>{try{return new URL(url).origin}catch{return url}}
+  const identifies=(s,id)=>!!id&&s.pairing?.id===id&&(!s.treeHost||s.treeHost===id)&&(!s.connectedTreeHost||s.connectedTreeHost===id)
+  const fixedRoute=s=>s.treeManual||s.note||s.cacheRelayPin||s.cacheRelayOrigin||s.relayOwner||s.allowPlainRelay
+  const learned=s=>s.treeOwner&&s.treeHost&&identifies(s,s.treeHost)&&!fixedRoute(s)&&
+    ['manual','relay','auto'].includes(s.pairing.source)
+
+  // Host rows retain the original [account, controller, host, seq] prefix.
+  // Keep the effective group name and initial policy for tree-created
+  // groups, or infer ownership conservatively from pre-marker records.
+  // An empty marker explicitly disables the one-time legacy inference.
+  function claimGroup(state,name){
+    if(!safeGroup(name))return false
+    const versions=Array.isArray(state.treeRouteState)?state.treeRouteState:[]
     let changed=false
+    for(const row of versions){
+      if(!Array.isArray(row)||!row[2])continue
+      if(row[4]?.autoGroup===name){
+        row[4]={autoGroup:''}
+        changed=true
+      }
+    }
+    // The first local edit can precede the first sync after upgrading.
+    for(const s of state.servers){
+      const device=routeDevice(s.token)
+      if(s.group!==name||!device||!s.treeOwner||!identifies(s,s.treeHost))continue
+      const row=versions.find(r=>r?.[0]===s.treeOwner&&r[1]===device&&r[2]===s.treeHost)
+      if(row?.[4])continue
+      if(row)row[4]={autoGroup:''}
+      else versions.push([s.treeOwner,device,s.treeHost,null,{autoGroup:''}])
+      changed=true
+    }
+    if(changed)state.treeRouteState=versions
+    return changed
+  }
+  const hostSequence=host=>Number.isSafeInteger(host.seq)&&host.seq>0?host.seq:null
+  function routeSnapshot(state,tree){
     const mine=tree.devices?.find(d=>d.id===tree.device)
-    const controller='dt1_'+tree.device+'.'
-    const imported=s=>s.treeOwner===tree.account&&s.token?.startsWith(controller)
-    // Persist no credentials. The empty host key is the controller's role
-    // revision. For a host, zero means an explicit, irreversible retirement.
     const versions=Array.isArray(state.treeRouteState)?state.treeRouteState:[]
     const index=new Map(versions.filter(r=>Array.isArray(r)&&r[0]===tree.account&&r[1]===tree.device&&
-      typeof r[2]==='string'&&Number.isSafeInteger(r[3])&&r[3]>=0).map(r=>[r[2],r]))
-    const find=id=>index.get(id)
-    function remember(id,seq,scope){
-      const known=find(id)
-      if(known&&known[3]===seq&&known[4]===scope)return
+      typeof r[2]==='string'&&(r[3]===null||Number.isSafeInteger(r[3])&&r[3]>=0)).map(r=>[r[2],r]))
+    const prior=index.get(''),roleSeq=mine?.roleSeq
+    const limited=mine?.role==='limited'||mine?.roleSuspended
+    const scope=limited?mine.scope||tree.host:''
+    const retired=new Set(Array.isArray(tree.retiredHosts)?tree.retiredHosts:[])
+    const stale=!mine||!['manager','personal','limited',undefined].includes(mine.role)||
+      prior&&(!Number.isSafeInteger(roleSeq)||roleSeq<prior[3]||roleSeq===prior[3]&&prior[4]&&scope!==prior[4])
+    const allowed=limited&&!mine.roleSuspended&&scope===tree.host?scope:null
+    function current(host){
+      if(stale||!host?.id||retired.has(host.id)||limited&&host.id!==allowed)return false
+      const known=index.get(host.id)
+      return !known||known[3]===null||known[3]>0&&known[3]<=hostSequence(host)
+    }
+    return {mine,versions,index,roleSeq,limited,scope,retired,stale,allowed,current}
+  }
+  // A no-op import may mean either "already current" or "stale"; do not
+  // use its changed flag to decide whether to apply names or other metadata.
+  function canApplyHost(state,tree,host){
+    return !!(tree?.device&&tree.account&&tree.hosts?.includes(host)&&routeSnapshot(state,tree).current(host))
+  }
+  function mergeRoutes(state,tree,newId){
+    return syncTreeRoutes(state,tree,newId)
+  }
+  function syncTreeRoutes(state,tree,newId,move){
+    if(!tree.device||!tree.account||!Array.isArray(tree.hosts))return false
+    const {mine,versions,index,roleSeq,limited,scope,retired,stale,allowed,current}=routeSnapshot(state,tree)
+    const imported=s=>s.treeOwner===tree.account&&routeDevice(s.token)===tree.device&&identifies(s,s.treeHost)
+    const active=s=>s.url===state.server&&s.token===state.token
+    const excluded=new Set(state.excludedTreeRoutes)
+    // Reserve every saved origin for this entire pass, even if retired.
+    const occupied=new Set(state.servers.map(s=>savedOrigin(s.url)))
+    if(state.server)occupied.add(savedOrigin(state.server))
+    let changed=false
+    function remember(id,seq,meta){
+      const known=index.get(id)
+      if(known&&known[3]===seq&&known[4]===meta)return
       const item=[tree.account,tree.device,id,seq]
-      if(scope!==undefined)item.push(scope)
+      if(meta!==undefined)item.push(meta)
       if(known)versions[versions.indexOf(known)]=item
       else versions.push(item)
       index.set(id,item)
@@ -330,99 +378,188 @@
       changed=true
     }
     function removeWhere(matches){
-      state.servers=state.servers.filter(s=>{
-        if(!imported(s)||!matches(s))return true
-        if(state.groupActive[s.group]===s.id)state.groupActive[s.group]=''
-        changed=true
-        return false
-      })
+      const removed=state.servers.filter(matches)
+      if(!removed.length)return
+      const drop=new Set(removed)
+      state.servers=state.servers.filter(s=>!drop.has(s))
+      for(const s of removed)if(s.id&&state.groupActive?.[s.group]===s.id){
+        const alternate=state.servers.find(o=>o.group===s.group&&o.token===s.token&&identifies(o,s.treeHost))
+        state.groupActive[s.group]=alternate?.id||''
+      }
+      changed=true
     }
-    if(Array.isArray(tree.retiredHosts))for(const id of tree.retiredHosts){
-      if(typeof id==='string'&&/^[a-f0-9]{32}$/.test(id)&&id!==tree.host)remember(id,0)
+    function dropEmpty(name,target){
+      if(!safeGroup(name)||name==='默认'||!state.groups?.includes(name)||state.servers.some(s=>s.group===name))return
+      state.groups=state.groups.filter(g=>g!==name)
+      delete state.autoSelect[name]
+      delete state.groupActive[name]
+      if(state.activeGroup===name)state.activeGroup=target&&state.groups.includes(target)?target:
+        state.groups.includes('默认')?'默认':state.groups[0]||'默认'
+      changed=true
     }
-    removeWhere(s=>s.treeHost&&find(s.treeHost)?.[3]===0)
-    const prior=find(''),roleSeq=mine?.roleSeq
-    const limited=mine?.role==='limited'
-    if(prior&&(roleSeq<prior[3]||(!roleSeq||roleSeq===prior[3])&&prior[4]&&!limited))return changed
-    if(Number.isSafeInteger(roleSeq)&&roleSeq>0)remember('',roleSeq,limited?mine.scope||tree.host:'')
+    if(!move){
+      for(const id of retired)if(/^[a-f0-9]{32}$/.test(id)&&id!==tree.host)remember(id,0,index.get(id)?.[4])
+      removeWhere(s=>imported(s)&&index.get(s.treeHost)?.[3]===0)
+      for(const [id,row] of index)if(id&&row[3]===0&&row[4]?.autoGroup){
+        dropEmpty(row[4].autoGroup)
+        remember(id,0)
+      }
+    }
+    // A delayed pre-upgrade view cannot widen a newer scope or restore an
+    // old credential. Tombstones above remain effective regardless of order.
+    if(stale)return changed
+    const rememberRole=()=>{if(Number.isSafeInteger(roleSeq)&&roleSeq>0)remember('',roleSeq,scope)}
+    if(!move){
+      rememberRole()
+      // Local host names are public to this controller even in a limited
+      // view and without an address-book token. Retain their high-water mark.
+      const local=tree.hosts.find(h=>h?.id===tree.host&&current(h))
+      if(local&&hostSequence(local))remember(local.id,hostSequence(local),index.get(local.id)?.[4])
+    }
     if(limited){
-      removeWhere(s=>s.treeHost!==tree.host)
+      if(move)return false
+      removeWhere(s=>imported(s)&&s.treeHost!==allowed)
+      for(const [id,row] of index)if(id&&id!==allowed&&row[4]?.autoGroup){
+        dropEmpty(row[4].autoGroup)
+        remember(id,row[3],{autoGroup:''})
+      }
       return changed
     }
-    const excluded=new Set(state.excludedTreeRoutes)
+
+    // Two peers reporting one origin have no safe ordering.
+    const owners=new Map()
     for(const host of tree.hosts){
-      if(host.id===tree.host||!host.id||!Array.isArray(host.urls)||
-        !/^dt1_[0-9a-f]{32}\.[\w-]{43}$/.test(host.token||'')||!host.token.startsWith(controller))continue
-      const known=find(host.id)
-      const seq=Number.isSafeInteger(host.seq)&&host.seq>0?host.seq:0
-      if(known&&(known[3]===0||known[3]>seq))continue
-      if(seq)remember(host.id,seq)
-      const urls=host.urls.filter(url=>{
-        if(excluded.has(treeAddressKey(tree.account,tree.device,host.id,url)))return false
-        try{return new URL(url).origin===url&&/^https?:\/\//.test(url)&&!(host.encrypted&&url.startsWith('https:'))}catch{return false}
-      })
-      const owns=s=>imported(s)&&s.treeHost===host.id
-      let group=state.servers.find(owns)?.group
-      // A desktop-approved move can finish while the phone is offline.
-      // Only rotate a known direct route in this controller's signed receipt.
-      if(mine?.role==='manager'&&tree.upgradedHost===host.id&&host.token.startsWith('dt1_'+tree.device+'.')){
-        for(const route of state.servers){
-          if(route.pairing?.id!==host.id||route.pairing.source==='relay'||route.treeHost&&route.treeHost!==host.id||
-             !urls.includes(route.url)||!route.url.startsWith('http:')||!/^dt1_[0-9a-f]{32}\.[\w-]{43}$/.test(route.token)||
-             !route.token.startsWith('dt1_'+tree.device+'.'))continue
-          if(route.token!==host.token){
-            route.token=host.token
-            if(route.treeHost)route.treeOwner=tree.account
-            changed=true
+      if(!host?.id||retired.has(host.id)||!Array.isArray(host.urls))continue
+      for(const url of host.urls)owners.set(url,owners.has(url)&&owners.get(url)!==host.id?null:host.id)
+    }
+    for(const host of tree.hosts){
+      const id=host?.id
+      if(!current(host)||!Array.isArray(host.urls)||move&&move.id!==id)continue
+      const known=index.get(id)
+      const seq=hostSequence(host)
+      // The responding computer omits its token. Its existing verified
+      // addresses may be reconciled, never used to authorize an addition.
+      const local=id===tree.host
+      const token=local?state.token:host.token
+      if(routeDevice(token)!==tree.device||local&&(move||!state.servers.some(s=>active(s)&&identifies(s,id))))continue
+      const exact=s=>identifies(s,id)&&s.token===token&&(!s.treeOwner||s.treeOwner===tree.account)
+      const managed=s=>exact(s)&&learned(s)
+      const approved=mine.role==='manager'&&!local&&(move||tree.upgradedHost===id&&
+        new Set(state.servers.filter(s=>identifies(s,id)&&routeDevice(s.token)===tree.device).map(s=>s.token)).size===1)
+      const blocked=url=>excluded.has(treeAddressKey(tree.account,tree.device,id,url))
+      const advertised=new Set(host.urls.filter(originOnly))
+      // Only an explicitly approved move can replace a previous direct
+      // controller token. Ordinary discovery never writes to a saved route.
+      if(approved){
+        for(const s of state.servers){
+          if(!identifies(s,id)||fixedRoute(s)||active(s)||s.pairing.source==='relay'||s.token===token||
+            s.pairing.source==='saved'||s.pairing.source==='manual'&&!learned(s)||
+            routeDevice(s.token)!==tree.device||move&&s.token!==move.previous||!advertised.has(s.url)||
+            !s.url.startsWith('http:')||blocked(s.url)||owners.get(s.url)!==id)continue
+          s.token=token
+          if(s.treeHost)s.treeOwner=tree.account
+          changed=true
+        }
+      }
+      if(move){
+        if(!changed)return false
+        rememberRole()
+      }
+
+      const routes=state.servers.filter(exact)
+      let meta=known?.[4]
+      const generated=new Set()
+      const pure=name=>{
+        const rows=state.servers.filter(s=>s.group===name)
+        return safeGroup(name)&&name!=='默认'&&rows.length&&rows.every(managed)
+      }
+      if(!meta){
+        // RC.16 did not mark auto groups. Only infer a group from its
+        // exact generated name, policy and exclusively imported contents.
+        for(const {group} of routes)if(!generated.has(group)&&pure(group)&&state.autoSelect?.[group]!==false&&
+          (group===host.name||group.replace(/ \(([2-9]|[1-9]\d+)\)$/,'')===host.name))generated.add(group)
+        if(generated.size)meta={autoGroup:generated.values().next().value}
+      }
+      let automatic=meta?.autoGroup
+      if(automatic&&(!state.groups?.includes(automatic)||(state.autoSelect?.[automatic]!==false)!==(meta.auto!==false)||!pure(automatic))){
+        if(!state.servers.some(s=>s.group===automatic))dropEmpty(automatic)
+        meta={autoGroup:''}
+        automatic=''
+      }
+      if(automatic)generated.add(automatic)
+      const candidates=routes.filter(s=>safeGroup(s.group)&&state.groups?.includes(s.group))
+      // A saved QR/manual route owns its group even if a stale auto group
+      // occurs earlier in the address book. Reuse only the exact grant.
+      const preferred=candidates.filter(s=>!generated.has(s.group))
+      const anchor=preferred.find(s=>!managed(s)&&s.group===state.activeGroup)||
+        preferred.find(s=>!managed(s))||preferred.find(s=>s.group===state.activeGroup)||preferred[0]||candidates[0]
+      let name=anchor?.group
+      for(const group of generated)if(name&&name!==group){
+        const picked=state.activeGroup===group&&routes.find(s=>s.group===group&&active(s))
+        if(!picked||state.autoSelect[name]!==false){
+          for(const s of routes)if(s.group===group)s.group=name
+          if(picked){
+            state.activeGroup=name
+            state.groupActive[name]=picked.id
           }
-          group ||= route.group
+          dropEmpty(group,name)
+          if(group===automatic){
+            meta={autoGroup:''}
+            automatic=''
+          }
+          changed=true
         }
       }
-      // A manually paired relay cannot suppress an independent signed LAN
-      // route. Never copy credentials into that manual entry.
-      let name=group||host.name
-      if(!group){
-        let n=1
-        while(state.groups.includes(name)||Object.hasOwn(Object.prototype,name))name=host.name+' ('+(++n)+')'
+      if(move){
+        remember(id,seq,meta)
+        return true
       }
-      for(const url of urls){
-        if(state.servers.some(s=>s.url===url&&!owns(s)))continue
-        const old=state.servers.find(s=>owns(s)&&s.url===url)
-        if(old&&old.token!==host.token&&old.url===state.server&&old.token===state.token)continue
-        if(old&&old.token===host.token){
-          if(!!old.treeEncrypted!==!!host.encrypted){old.treeEncrypted=!!host.encrypted;changed=true}
-          continue
+      const deniedIPs=new Set(routes.flatMap(s=>Array.isArray(s.pairing.excluded)?s.pairing.excluded:[]))
+      const encrypted=!!host.encrypted||routes.some(s=>s.cacheRelayPin)
+      const urls=new Set([...advertised].filter(url=>!blocked(url)&&
+        (url.startsWith('https:')?!encrypted:!deniedIPs.has(new URL(url).hostname))))
+      const duplicates=new Set()
+      for(const s of routes){
+        if(!managed(s))continue
+        const same=routes.filter(o=>o.url===s.url)
+        const keep=same.find(o=>!managed(o))||same.find(active)||same[0]
+        if(keep!==s&&!(s.group===state.activeGroup&&keep.group!==s.group&&active(s)))duplicates.add(s)
+      }
+      removeWhere(s=>managed(s)&&(duplicates.has(s)||encrypted&&s.url.startsWith('https:')||
+        !active(s)&&!urls.has(s.url)&&(host.urls.length>0||blocked(s.url))))
+      for(const s of state.servers){
+        // Keep manually edited rows, but never silently downgrade them
+        // to plaintext or copy a PIN from a sibling.
+        const unsafe=encrypted&&s.treeOwner&&exact(s)&&!s.cacheRelayPin&&s.url.startsWith('https:')
+        if((managed(s)||unsafe)&&!!s.treeEncrypted!==encrypted){
+          s.treeEncrypted=encrypted
+          changed=true
         }
-        if(!state.groups.includes(name)){
+      }
+      if(!local)for(const url of urls){
+        if(occupied.has(url)||owners.get(url)!==id)continue
+        if(!name){
+          const base=safeGroup(host.name)?host.name:'PC '+id.slice(0,6)
+          name=base
+          let n=1
+          while(state.groups.includes(name))name=base+' ('+(++n)+')'
           state.groups.push(name)
           state.autoSelect[name]=host.auto!==false
+          meta={autoGroup:name,auto:state.autoSelect[name]}
+          automatic=name
         }
-        const entry=old||{id:newId(),url,note:'',group:name,treeOwner:tree.account,treeHost:host.id}
-        entry.token=host.token
-        entry.treeEncrypted=!!host.encrypted
-        entry.pairing={id:host.id,source:url.startsWith('https:')?'relay':'manual',excluded:[],localName:''}
-        if(!old)state.servers.push(entry)
-        if(!state.groupActive[name])state.groupActive[name]=entry.id
+        const entry={id:newId(),url,note:'',group:name,treeOwner:tree.account,treeHost:id,token,
+          treeEncrypted:encrypted,pairing:{id,source:url.startsWith('https:')?'relay':'manual',excluded:[],localName:''}}
+        state.servers.push(entry)
+        occupied.add(url)
+        if(name===automatic&&!state.groupActive[name])state.groupActive[name]=entry.id
         changed=true
       }
-      state.servers=state.servers.filter(s=>{
-        if(!owns(s)||urls.includes(s.url)||s.url===state.server&&s.token===state.token)return true
-        // An empty list can be temporary. A list containing only encrypted
-        // relay addresses is an actual update, not permission to reuse an
-        // obsolete unpinned relay or send a new token to a remembered LAN IP.
-        const protectedRelay=host.encrypted&&s.url.startsWith('https:')&&!s.cacheRelayPin
-        if(!host.urls.length&&!s.treeManual&&s.token===host.token&&!protectedRelay)return true
-        // A local alternative may survive a sync only for this exact grant.
-        // Never copy a rotated credential to an unadvertised endpoint.
-        if(s.treeManual&&s.token===host.token&&s.pairing?.id===host.id&&
-           !protectedRelay){
-          if(!!s.treeEncrypted!==!!host.encrypted){s.treeEncrypted=!!host.encrypted;changed=true}
-          return true
-        }
-        if(state.groupActive[s.group]===s.id)state.groupActive[s.group]=state.servers.find(other=>other.group===s.group&&owns(other)&&urls.includes(other.url))?.id||''
-        changed=true
-        return false
-      })
+      if(automatic&&!state.servers.some(s=>s.group===automatic)){
+        dropEmpty(automatic)
+        meta={autoGroup:''}
+      }
+      if(seq||meta)remember(id,seq,meta)
     }
     return changed
   }
@@ -1065,5 +1202,5 @@
       assigned:()=>value?.billing?.manual&&value.billing.services?.some(s=>s.active&&s.seats.some(m=>m.host===value.host)),
       destroy(){reset();dead=true}}
   }
-  root.DshAccountTree={mount,mergeRoutes,setAddressExcluded,replacePeerRoutes,consolidationState,consolidatePeer,recoverPeer,activatePeer,signed,personalCode,enroll,control,exchange,exchangeAt,roleCommand,roleLabel}
+  root.DshAccountTree={mount,mergeRoutes,canApplyHost,claimGroup,setAddressExcluded,replacePeerRoutes,consolidationState,consolidatePeer,recoverPeer,activatePeer,signed,personalCode,enroll,control,exchange,exchangeAt,roleCommand,roleLabel}
 })(typeof window==='undefined'?globalThis:window)

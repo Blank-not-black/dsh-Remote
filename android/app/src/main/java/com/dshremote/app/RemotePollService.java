@@ -294,6 +294,11 @@ public class RemotePollService extends Service {
   private void showSummary(Summary summary) {
     if (stopped) return;
     PendingNotifications.Owner owner = summary.owner;
+    PollHosts.Host host = PollStore.read(getSharedPreferences(PREFS, MODE_PRIVATE)).hosts.get(owner.key);
+    if (host == null) return;
+    if (!host.owner.name.equals(owner.name)) {
+      owner = new PendingNotifications.Owner(owner.base, owner.token, owner.pairingId, host.owner.name);
+    }
     String sid = summary.messages.singleSession();
     Intent open = owner.target(new Intent(this, MainActivity.class))
         .setAction(PendingNotifications.ACTION_OPEN)
@@ -506,6 +511,10 @@ public class RemotePollService extends Service {
           if (stopped || pollGeneration != generation || !prefs.getBoolean(KEY_ENABLED, false)
               || listener.cancelled || listeners.get(owner.key) != listener
               || revision != listener.selection.revision()) return 0;
+          // A pure rename keeps this listener and its proof lease alive.
+          // Resolve the current label under the same lock as membership.
+          owner = PollStore.read(prefs).find(base, token);
+          if (owner == null || !owner.key.equals(listener.host.owner.key)) return 0;
           channel.longPoll = obj.optBoolean("waitSupported", false);
           JSONArray events = obj.optJSONArray("events");
           int latestSeq = obj.optInt("latestSeq", since);

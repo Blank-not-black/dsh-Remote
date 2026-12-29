@@ -775,17 +775,14 @@ body:has(#view-chat:not(.hidden) #session-deck[data-mounted]:not([hidden])) #not
   .workflow-v8 .pc-card { padding:16px; }
   .workflow-v8 .sc-filters { gap:8px; }
   .workflow-sheet { margin:auto auto max(8px,var(--dsr-safe-b)); width:calc(100vw - 16px); max-height:88dvh; border-radius:20px; }
-}
-@media (max-width:360px) {
-  /* 极窄屏：状态与操作各占一行，避免地址列被挤成竖排。 */
-  .workflow-v8 .workflow-subpage :is(.server-edit,.server-del) { min-width:30px; min-height:30px; width:30px; height:30px; font-size:12px; }
-  .workflow-v8 .workflow-subpage .server-row { grid-template-columns:minmax(0,1fr) auto auto; grid-template-areas:"note badge badge" "url edit del"; gap:2px 6px; }
-  .workflow-v8 .workflow-subpage .server-row .server-main { display:contents; }
-  .workflow-v8 .workflow-subpage .server-row .server-note { grid-area:note; }
-  .workflow-v8 .workflow-subpage .server-row .server-url { grid-area:url; }
-  .workflow-v8 .workflow-subpage .server-row .server-badge { grid-area:badge; }
+  /* 地址或备注占满首行，保留完整端口号，状态和编辑操作另起一行。 */
+  .workflow-v8 .workflow-subpage .server-row { grid-template-columns:minmax(0,1fr) auto auto; grid-template-areas:"main main main" "badge edit del"; gap:4px 8px; }
+  .workflow-v8 .workflow-subpage .server-row .server-main { grid-area:main; }
+  .workflow-v8 .workflow-subpage .server-row .server-badge { grid-area:badge; justify-self:start; max-width:100%; white-space:normal; overflow-wrap:anywhere; }
   .workflow-v8 .workflow-subpage .server-row .server-edit { grid-area:edit; }
   .workflow-v8 .workflow-subpage .server-row .server-del { grid-area:del; }
+}
+@media (max-width:360px) {
   .workflow-v8 .workflow-subpage :is(.group-bar,.ds-group-bar) > label { display:none; }
 }
 @supports ((backdrop-filter:blur(12px)) or (-webkit-backdrop-filter:blur(12px))) {

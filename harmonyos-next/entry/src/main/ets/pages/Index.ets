@@ -11,7 +11,7 @@ import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { picker } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { http } from '@kit.NetworkKit';
-import { ConnectionStore, HostProfile, PAIRING_LINK_KEY, Pairing, connectionOrigin, createConnection, newHost,
+import { ComputerAlias, ConnectionStore, HostProfile, PAIRING_LINK_KEY, Pairing, connectionOrigin, createConnection, newHost,
   normalizeConnectionAddress, parsePairingLink } from '../services/ConnectionStore';
 import type { Connection } from '../services/ConnectionStore';
 import { LanDiscovery } from '../services/LanDiscovery';
@@ -27,7 +27,8 @@ import { SavedRelay } from '../services/CloudRelay';
 import type { RouteState } from '../services/ConnectionStore';
 import { DeviceHubPage } from '../components/DeviceHubPage';
 import { PersonalPairing, personalError } from '../services/PersonalPairing';
-import { Computer, computers, computerId, computerRoutes, grantCount, matchingProfiles, personalDevice, routeOrder, sameGrant } from '../services/DeviceHub';
+import { Computer, computerName, computers, computerId, computerRoutes, grantCount, matchingProfiles, personalDevice,
+  routeOrder, sameGrant, savedComputerAliases } from '../services/DeviceHub';
 import { LanPairing, LanPairingError } from '../services/LanPairing';
 import { ConnectionStatusPage } from '../components/ConnectionStatusPage';
 import { UsageStatsPage } from '../components/UsageStatsPage';
@@ -507,6 +508,7 @@ struct Index {
   private joinChoice?: (allow: boolean) => void;
   @State private joinName: string = '';
   @State private profiles: HostProfile[] = [];
+  @State private computerAliases: ComputerAlias[] = [];
   @State private readingHosts: boolean = true;
   @State private pairing: Pairing | undefined = undefined;
   @State private pairingInput: string = '';
@@ -1188,6 +1190,7 @@ struct Index {
       if (context) await migrateInboxIdentity(context, saved.profiles).catch(() => {});
       if (generation !== this.connectionGeneration) return;
       this.profiles = saved.profiles;
+      this.computerAliases = savedComputerAliases(saved.profiles, saved.computerAliases);
       this.routeStates = saved.routeStates ?? [];
       saved.relayOrigins?.forEach(origin => this.relayOrigins.add(origin));
       saved.profiles.filter(profile => profile.relayPairing !== undefined)
@@ -1301,7 +1304,27 @@ struct Index {
   }
 
   private computerList(): Computer[] {
-    return computers(this.profiles, this.activeHostId);
+    return computers(this.profiles, this.activeHostId, this.computerAliases);
+  }
+
+  private async renameComputer(source: Gateway, item: Computer, value: string): Promise<Computer[]> {
+    const current = this.computerList().find(pc => pc.id === item.id);
+    const name = computerName(value);
+    if (!this.store || !this.connected || this.connecting || !this.showDeviceHub || this.gateway !== source ||
+      !current || current.selected.id !== item.selected.id || !sameGrant(current.selected, item.selected) ||
+      (value.trim() && !name) || Array.from(name).length > 26) throw new Error('INVALID_COMPUTER_NAME');
+    const before = this.computerAliases;
+    const aliases = before.filter(row => row.id !== item.id);
+    if (name) aliases.push({ id: item.id, name: name });
+    this.computerAliases = aliases;
+    const pending = this.computerAliases;
+    try {
+      await this.saveHosts();
+    } catch {
+      if (this.computerAliases === pending) this.computerAliases = before;
+      throw new Error('SAVE_COMPUTER_NAME');
+    }
+    return this.computerList();
   }
 
   private computerNames(): Map<string, string> {
@@ -1345,7 +1368,7 @@ struct Index {
     await this.hostWrites;
     if (!this.showCloudRelay || this.gateway !== source || this.connecting) return false;
     await this.store.save({ profiles: profiles, activeId: active.id, relayOrigins: Array.from(origins),
-      routeStates: this.routeStates });
+      routeStates: this.routeStates, computerAliases: this.computerAliases });
     if (this.gateway !== source) return false;
     this.relayOrigins.add(grant.origin);
     this.profiles = profiles;
@@ -1739,8 +1762,10 @@ struct Index {
     const active = this.activeHostId;
     const origins = Array.from(this.relayOrigins);
     const routeStates = this.routeStates;
+    const aliases = this.computerAliases;
     const save = this.hostWrites.then(async (): Promise<void> => {
-      await this.store?.save({ profiles: profiles, activeId: active, relayOrigins: origins, routeStates: routeStates });
+      await this.store?.save({ profiles: profiles, activeId: active, relayOrigins: origins, routeStates: routeStates,
+        computerAliases: aliases });
     });
     this.hostWrites = save.catch(() => {});
     return save;
@@ -1754,6 +1779,7 @@ struct Index {
       this.routeStates = checked.states;
       const removed = this.profiles.filter(old => !next.some(item => item.id === old.id));
       this.profiles = next;
+      if (removed.length) this.computerAliases = savedComputerAliases(next, this.computerAliases);
       void this.saveHosts().then(async (): Promise<void> => {
         for (const old of removed) {
           if (!this.profiles.some(item => item.id === old.id)) await this.forgetProfileData(old);
@@ -1998,8 +2024,10 @@ struct Index {
     const activeId = id === this.activeHostId ? '' : this.activeHostId;
     try {
       await this.hostWrites;
+      const aliases = this.computerAliases?.filter(row => profiles.some(item => item.computerId === row.id)) ?? [];
       await this.store?.save({ profiles: profiles, activeId: activeId, relayOrigins: Array.from(this.relayOrigins),
-        routeStates: this.routeStates });
+        routeStates: this.routeStates, computerAliases: aliases });
+      this.computerAliases = aliases;
       this.profiles = profiles;
       this.activeHostId = activeId;
       this.cacheFirstPaint = false;
@@ -3637,8 +3665,10 @@ struct Index {
     return '未连接';
   }
 
-  // 品牌副标题：优先当前主机别名/地址，没有主机时退回 Web 的默认分组名。
+  // Keep the same local name and duplicate suffix as the switcher.
   private brandSubtitle(): string {
+    const pc = this.computerList().find(item => item.active);
+    if (pc) return pc.name;
     const host = this.profiles.find((profile: HostProfile): boolean => profile.id === this.activeHostId);
     return (host?.note || host?.computerName || '').trim() || '默认';
   }
@@ -10076,6 +10106,7 @@ struct Index {
           onUpgrade: (id: string) => this.startUpgrade(id),
           routeStates: () => this.routeStates,
           onRoutes: (source: Gateway, reply: AccessReply, view: DeviceAccess) => this.acceptRoutes(source, reply, view),
+          onRename: (source: Gateway, item: Computer, value: string) => this.renameComputer(source, item, value),
           onExit: () => this.closeDeviceHub(), onSetup: () => { void this.disconnect(); },
           onRelay: (overview: boolean) => { this.showOverview = overview; this.openCloudRelay(); },
           onAdd: () => { if (this.gateway) void this.scanPairing(this.gateway); },

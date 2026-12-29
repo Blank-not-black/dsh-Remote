@@ -87,6 +87,25 @@
   // A WebView can start session reads before the parallel speed test completes.
   // Share one proof within a short lease on the same native network. Never let
   // a pending response from a previous route authorize the new network.
+  function requiresRelayPairing(entry) {
+    return !!entry?.treeEncrypted && entry.url?.startsWith('https:') &&
+      (!entry.cacheRelayPin || entry.allowPlainRelay || entry.cacheRelayOrigin !== entry.url)
+  }
+  // Called after a signed tree update. A surviving duplicate must carry
+  // the same identity and relay policy before the current session can stay.
+  function lostTreeRoute(state, current) {
+    if (!current) return false
+    if (requiresRelayPairing(current)) return true
+    if (state.servers.includes(current)) return false
+    const id = current.pairing?.id
+    const same = id && state.servers.find(s=>s.url===state.server && s.token===state.token &&
+      s.pairing?.id===id && (!s.treeHost || s.treeHost===id) &&
+      (s.pairing.source==='relay')===(current.pairing.source==='relay') &&
+      s.cacheRelayPin===current.cacheRelayPin && !!s.allowPlainRelay===!!current.allowPlainRelay &&
+      !requiresRelayPairing(s) && s.group===state.activeGroup)
+    if (same) state.groupActive[same.group]=same.id
+    return !same
+  }
   function guardPairedRequests(find) {
     const send = root.fetch.bind(root)
     const pending = new Map()
@@ -101,6 +120,7 @@
       const target = new URL(origin)
       if (source === 'relay') {
         if (target.protocol !== 'https:') throw new Error('INVALID_RELAY_ROUTE')
+        if (requiresRelayPairing(entry)) throw new Error('RELAY_IDENTITY_CHANGED')
         if (entry.cacheRelayPin) {
           const pair = JSON.parse(root.NativeE2ee?.info?.(origin) || '{}')
           if (!pair.configured || pair.error || pair.fingerprint !== entry.cacheRelayPin ||
@@ -118,7 +138,7 @@
       }
       const book = await job.proof
       if (job.denied) onDenied?.()
-      if (!book || route() !== network || find(origin, token) !== entry || entry.pairing?.id !== id ||
+      if (!book || route() !== network || find(origin, token) !== entry || entry.pairing?.id !== id || requiresRelayPairing(entry) ||
           (source !== 'relay' && privateIPv4(target.hostname) && book.peer !== target.hostname)) {
         if (job === pending.get(origin)) pending.delete(origin)
         throw new TypeError('PAIRED_ROUTE_UNVERIFIED')
@@ -905,7 +925,7 @@
         link.token === entry.token && link.policy === this.policy(entry)
     }
     policy(entry) {
-      return JSON.stringify([entry.pairing?.source, entry.cacheRelayOrigin, entry.cacheRelayPin, entry.allowPlainRelay, entry.pairing?.excluded])
+      return JSON.stringify([entry.pairing?.source, entry.cacheRelayOrigin, entry.cacheRelayPin, entry.allowPlainRelay, entry.treeEncrypted, entry.pairing?.excluded])
     }
     ready(link) {
       return !!link && !link.denied && Object.values(link.streams.channels).every(c => ['ws','poll'].includes(c.link.state))
@@ -990,10 +1010,11 @@
       try {
         // Avoid unnecessary route churn on a working connection.
         const preferred = this.ready(previous) && choices.find(c => this.matches(previous,c.entry))
-        for (const relay of preferred ? [null,false,true] : [false,true]) {
+        for (const priority of preferred ? [null,0,1,2] : [0,1,2]) {
           if (!current()) return
-          const batch = relay === null ? [preferred] : choices.filter(c =>
-            c !== preferred && (c.entry.pairing?.source === 'relay') === relay)
+          const batch = priority === null ? [preferred] : choices.filter(c =>
+            c !== preferred && (c.entry.pairing?.source === 'relay' ? 2 : c.entry.pairing?.historical ? 1 : 0) === priority)
+          if (!batch.length) continue
           const measured = await firstPairedRoute(batch.map(check))
           const latest = current()
           if (!latest) return
@@ -1119,7 +1140,7 @@
     setTimeout(() => URL.revokeObjectURL(href), 60000)?.unref?.()
     return href
   }
-  const api={HostLinks,downloadHref,profile,setMode,PollLoop,replayPollPage,ConnectionMonitor,RealtimeStreams,CHECK_INTERVAL_MS,connectionLabel,linkLabel,checkEventPoll,shareRead,readWithDeadline,probeGateway,pairingAddresses,guardPairedRequests,refreshPairedHost,firstPairedRoute,privateIPv4,observeLatency,resetLatency,preferences,streamTrimmed}
+  const api={HostLinks,downloadHref,profile,setMode,PollLoop,replayPollPage,ConnectionMonitor,RealtimeStreams,CHECK_INTERVAL_MS,connectionLabel,linkLabel,checkEventPoll,shareRead,readWithDeadline,probeGateway,pairingAddresses,guardPairedRequests,refreshPairedHost,firstPairedRoute,privateIPv4,observeLatency,resetLatency,preferences,streamTrimmed,requiresRelayPairing,lostTreeRoute}
   if(typeof module!=='undefined'&&module.exports)module.exports=api
   else{root.DshNetwork=api;root.document.addEventListener('DOMContentLoaded',()=>{preferences();new MutationObserver(preferences).observe(root.document.documentElement,{attributes:true,attributeFilter:['lang']})})}
 })(typeof window==='undefined'?globalThis:window)

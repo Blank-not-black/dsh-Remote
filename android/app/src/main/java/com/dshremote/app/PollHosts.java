@@ -41,7 +41,7 @@ final class PollHosts {
 
     boolean sameRoutes(Host other) {
       if (other == null || !owner.key.equals(other.owner.key)
-          || !owner.name.equals(other.owner.name) || routes.size() != other.routes.size()) return false;
+          || routes.size() != other.routes.size()) return false;
       for (int i = 0; i < routes.size(); i++) {
         Route a = routes.get(i), b = other.routes.get(i);
         if (!a.owner.base.equals(b.owner.base) || !a.pin.equals(b.pin) || a.allowPlainRelay != b.allowPlainRelay) return false;
@@ -69,46 +69,105 @@ final class PollHosts {
     return pin.isEmpty() || base.startsWith("https://") && pin.matches("[a-f0-9]{64}");
   }
 
-  private static String displayName(String name) {
-    String safe = name.replaceAll("[\\p{Cc}\\p{Cf}]", "").trim();
-    return safe.substring(0, safe.offsetByCodePoints(0, Math.min(32, safe.codePointCount(0, safe.length()))));
+  private static String limit(String text, int size) {
+    int count = text.codePointCount(0, text.length());
+    return count <= size ? text : text.substring(0, text.offsetByCodePoints(0, size));
+  }
+
+  static String displayName(Object name) {
+    if (!(name instanceof String)) return "";
+    String safe = ((String) name).replaceAll("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]", "")
+        .replaceAll("^\\p{Zs}+|\\p{Zs}+$", "");
+    // JS allows 26 code points plus a duplicate suffix. Never split a surrogate pair.
+    return limit(safe, 32).trim();
+  }
+
+  // A defensive last pass for older clients and names which coincide only
+  // after removing control characters or truncating. Focus order is volatile.
+  private void addHosts(Map<String, List<Route>> selected) {
+    Set<String> used = new HashSet<>();
+    for (List<Route> routes : new java.util.TreeMap<>(selected).values()) {
+      String label = routes.get(0).owner.name;
+      String name = !label.isEmpty() || selected.size() == 1 ? label : "#1";
+      for (int n = 2; !used.add(name); n++) {
+        String suffix = " (" + n + ")";
+        name = label.isEmpty() ? "#" + n : limit(label, 32 - suffix.length()) + suffix;
+      }
+      for (int i = 0; i < routes.size(); i++) {
+        Route route = routes.get(i);
+        PendingNotifications.Owner owner = route.owner;
+        if (!name.equals(owner.name)) {
+          routes.set(i, new Route(owner.base, route.pin, owner.token, owner.pairingId, name, route.allowPlainRelay));
+        }
+      }
+    }
+    for (List<Route> routes : selected.values()) {
+      Host host = new Host(routes);
+      hosts.put(host.owner.key, host);
+    }
   }
 
   PollHosts(String base, String token, String pairingId, String pairingPin, String clientId, JSONArray rows) {
+    this(base, token, pairingId, pairingPin, clientId, rows, "");
+  }
+
+  PollHosts(String base, String token, String pairingId, String pairingPin, String clientId, JSONArray rows, String activeName) {
     this.clientId = clientId;
     base = PollBatch.normalizeBase(base);
-    Set<String> added = new HashSet<>();
+    Map<String, List<Route>> selected = new LinkedHashMap<>();
+    Map<String, Route> claimed = new LinkedHashMap<>();
+    Set<String> blocked = new HashSet<>();
     if (rows != null) for (int i = 0; i < rows.length(); i++) {
       JSONObject row = rows.optJSONObject(i);
       if (row == null) continue;
       String id = row.optString("pairingId"), credential = row.optString("token");
       JSONArray addresses = row.optJSONArray("routes");
-      if (!id.matches("[a-f0-9]{32}") || credential.isEmpty() || addresses == null || added.contains(id)) continue;
+      if (!id.matches("[a-f0-9]{32}") || credential.isEmpty() || addresses == null) continue;
+      // One selected grant per computer. Never switch to an older credential
+      // just because a stale duplicate happens to precede the active one.
+      if (id.equals(pairingId) && !token.isEmpty() && !credential.equals(token)) continue;
       List<Route> routes = new ArrayList<>();
-      Set<String> seen = new HashSet<>();
-      String name = displayName(row.optString("name"));
+      String name = displayName(row.opt("name"));
+      if (name.isEmpty() && id.equals(pairingId) && credential.equals(token)) name = displayName(activeName);
       for (int k = 0; k < addresses.length(); k++) {
         JSONObject entry = addresses.optJSONObject(k);
         if (entry == null) continue;
         String url = PollBatch.normalizeBase(entry.optString("base")), pin = entry.optString("pairingPin");
-        if (!validBase(url, false) || !validPin(url, pin) || !seen.add(url)) continue;
-        routes.add(new Route(url, pin, credential, id, name, Boolean.TRUE.equals(entry.opt("allowPlainRelay"))));
+        if (!validBase(url, false)) continue;
+        String key = url + "\n" + credential;
+        boolean plain = Boolean.TRUE.equals(entry.opt("allowPlainRelay"));
+        if (!validPin(url, pin) || (url.equals(base) && credential.equals(token) && !pairingId.isEmpty() &&
+            (!id.equals(pairingId) || !pairingPin.isEmpty() && !pairingPin.equals(pin)))) {
+          blocked.add(key);
+          continue;
+        }
+        Route prior = claimed.get(key);
+        if (prior != null) {
+          if (!prior.owner.pairingId.equals(id) || !prior.pin.equals(pin) || prior.allowPlainRelay != plain) blocked.add(key);
+          continue;
+        }
+        Route route = new Route(url, pin, credential, id, name, plain);
+        claimed.put(key, route);
+        routes.add(route);
       }
-      if (routes.isEmpty()) continue;
-      added.add(id);
-      Host host = new Host(routes);
-      hosts.put(host.owner.key, host);
+      if (!routes.isEmpty()) selected.putIfAbsent(id, routes);
     }
+    for (List<Route> routes : selected.values()) {
+      routes.removeIf(route -> blocked.contains(route.owner.base + "\n" + route.owner.token));
+    }
+    selected.values().removeIf(List::isEmpty);
 
     // Older installs have no rows. Only the explicitly selected legacy URL may
     // be polled without a host ID. Never turn a filtered paired URL into one.
+    String key = base + "\n" + token;
     if ((rows == null || pairingId.isEmpty())
         && (pairingId.isEmpty() || pairingId.matches("[a-f0-9]{32}"))
         && !token.isEmpty() && validBase(base, pairingId.isEmpty()) && validPin(base, pairingPin)
-        && find(base, token) == null) {
-      Route route = new Route(base, pairingPin, token, pairingId, "", false);
-      hosts.put(route.owner.key, new Host(java.util.Collections.singletonList(route)));
+        && !claimed.containsKey(key) && !blocked.contains(key)) {
+      Route route = new Route(base, pairingPin, token, pairingId, displayName(activeName), false);
+      selected.put(pairingId, new ArrayList<>(java.util.Collections.singletonList(route)));
     }
+    addHosts(selected);
     PendingNotifications.Owner current = find(base, token);
     active = current == null ? "" : current.key;
   }

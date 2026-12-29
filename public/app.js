@@ -1102,6 +1102,7 @@ function loadServers() {
   state.excludedTreeRoutes = Array.isArray(data.excludedTreeRoutes) ? data.excludedTreeRoutes.filter(x=>typeof x==='string') : []
   state.treeRouteState = Array.isArray(data.treeRouteState) ? data.treeRouteState : []
   state.hostNumbers = globalThis.DshDeviceHub?.hostNumbers?.(state.servers, data.hostNumbers)
+  state.hostAliases = globalThis.DshDeviceHub?.hostAliases?.(state.servers, data.hostAliases)
   state.groups = Array.isArray(data.groups) && data.groups.length ? data.groups : ['默认']
   state.activeGroup = state.groups.includes(data.activeGroup) ? data.activeGroup : '默认'
   state.autoSelect = data.autoSelect || {}
@@ -1112,7 +1113,8 @@ function loadServers() {
   // 恢复当前连接地址
   const manual = state.groupActive[state.activeGroup]
   const addresses = activeServers()
-  const selected = addresses.find(s => s.id === manual) || addresses[0]
+  const selected = data.disconnected === true ? null : addresses.find(s => s.id === manual) ||
+    (addresses.length === 1 ? addresses[0] : globalThis.DshSessionCache?.singleGrantRoute?.(addresses))
   state.server = selected?.url || ''
   if (selected) {
     state.token = serverToken(selected)
@@ -1125,9 +1127,12 @@ function loadServers() {
 
 function saveServers() {
   state.hostNumbers = globalThis.DshDeviceHub?.hostNumbers?.(state.servers, state.hostNumbers)
+  state.hostAliases = globalThis.DshDeviceHub?.hostAliases?.(state.servers, state.hostAliases)
   const raw = JSON.stringify({
     servers: state.servers,
     hostNumbers: state.hostNumbers,
+    hostAliases: state.hostAliases,
+    disconnected: !state.server && !state.token && !!state.servers.length,
     excludedTreeRoutes: state.excludedTreeRoutes,
     treeRouteState: state.treeRouteState,
     groups: state.groups,
@@ -1137,11 +1142,12 @@ function saveServers() {
   })
   if (globalThis.DshSessionCache?.saveBook) {
     if (!globalThis.DshSessionCache.saveBook(LS,raw,()=>toast(I18N.lang==='en'?'Address book changed in another window. Reload before editing.':'其他窗口已更新地址簿，本次未保存。请刷新后再编辑。','err'))) return false
-  } else LS.set('servers-v2',raw)
+  } else if (LS.set('servers-v2',raw) === false) return false
   if (typeof queueHostSync === 'function') queueHostSync()
   globalThis.DshTablet?.routesChanged?.()
   if (typeof syncSavedBackgroundRoutes === 'function') syncSavedBackgroundRoutes()
   // 旧 key 保留但不再写入(回滚兼容)
+  return true
 }
 
 function serverCandidates(acrossGroups = false, name = state.activeGroup) {
@@ -1227,6 +1233,8 @@ function dshReachable() {
 
 async function selectFastestServer({ silent = false, reconnect = true, pairedUrls, targetGroup } = {}) {
   if (silent && !pairedUrls && !targetGroup && typeof pendingNavigationBusy !== 'undefined' && pendingNavigationBusy) return
+  // A removed or retired selection remains disconnected even after the five-minute timer.
+  if (silent && !targetGroup && !pairedUrls && !state.server && !state.token) return
   if (silent && globalThis.DshWebSession?.handle === state.token && state.token) return
   const request = selectFastestServer.request = (selectFastestServer.request || 0) + 1
   const connection = captureConnection(), previousGroup = state.activeGroup, group = targetGroup ?? previousGroup
@@ -1251,7 +1259,10 @@ async function selectFastestServer({ silent = false, reconnect = true, pairedUrl
         // healthy current direct route, but don't wait for a dead adapter.
         const direct = candidates.filter(s => s.pairing.source !== 'relay')
           .sort((a, b) => Number(b.url === connection.server) - Number(a.url === connection.server))
-        measured = await DshNetwork.firstPairedRoute(direct.map(probe))
+        measured = await DshNetwork.firstPairedRoute(direct.filter(s=>!s.pairing.historical || s.url===connection.server).map(probe))
+        if (valid() && !measured.some(([, latency]) => Number.isFinite(latency))) {
+          measured.push(...await DshNetwork.firstPairedRoute(direct.filter(s=>s.pairing.historical && s.url!==connection.server).map(probe)))
+        }
         if (valid() && !measured.some(([, latency]) => Number.isFinite(latency))) {
           measured.push(...await DshNetwork.firstPairedRoute(candidates.filter(s => s.pairing.source === 'relay').map(probe)))
         }
@@ -1424,6 +1435,7 @@ async function refreshPairedAddresses(retry = false) {
       }
       return
     }
+    if (pairing.id && book.id !== pairing.id) return
     if (!pairing.id && (!book.currentVerified || book.peer !== new URL(entry.url).hostname ||
         groupServers(group).some(s => s.pairing && s.pairing.id !== book.id))) return
     if (book.currentVerified) verifiedPairing = { id: book.id, connection, group }
@@ -1439,14 +1451,28 @@ async function refreshPairedAddresses(retry = false) {
         }
         continue
       }
+      // A refresh must not recreate a manually moved address or claim a
+      // shared origin belonging to another credential, even in another group.
+      if (state.servers.some(s => s.url === url)) continue
       const route = { id: newServerId(), url, note: '', group, token: connection.token, pairing: { ...next, source: 'auto' } }
+      if (entry.treeOwner && entry.treeHost === book.id) {
+        Object.assign(route,{treeOwner:entry.treeOwner,treeHost:book.id,treeEncrypted:!!entry.treeEncrypted})
+      }
       const linked = members.find(s => s.cacheRelayPin && s.cacheRelayOrigin)
       if (linked) { route.cacheRelayPin = linked.cacheRelayPin; route.cacheRelayOrigin = linked.cacheRelayOrigin }
       state.servers.push(route)
       added.push(route)
     }
     for (const member of members) {
-      member.pairing = { ...next, source: member.pairing?.source || pairing.source }
+      const source = member.pairing?.source || pairing.source
+      // An old QR can contain manually advertised IPs as well as adapters.
+      // Missing from a fresh signed list means lower priority, never removal.
+      const url = new URL(member.url)
+      const eligible = source === 'qr' && !member.treeManual && !member.note &&
+        url.protocol === 'http:' && Number(url.port || 80) === book.port && DshNetwork.privateIPv4?.(url.hostname)
+      const historical = eligible && member !== entry && (book.currentVerified && book.ips.length
+        ? !book.ips.includes(url.hostname) : member.pairing?.historical)
+      member.pairing = { ...next, source, ...(historical ? { historical:true } : {}) }
     }
     if (!pairing.id && book.currentVerified) {
       for (const relay of groupServers(group)) {
@@ -1458,7 +1484,7 @@ async function refreshPairedAddresses(retry = false) {
     // Retire only addresses learned by refresh. Manual, relay, scanned and
     // currently selected entries stay available, even on a transient outage.
     if (book.ips.length && book.currentVerified) {
-      state.servers = state.servers.filter(s => s === entry || !members.includes(s) || s.pairing.source !== 'auto' ||
+      state.servers = state.servers.filter(s => s === entry || !members.includes(s) || s.pairing.source !== 'auto' || s.note || s.treeManual ||
         s.id === state.groupActive[group] || book.ips.includes(new URL(s.url).hostname))
     }
     if (added.length || snapshot !== JSON.stringify(members.filter(s => state.servers.includes(s)))) {
@@ -1479,13 +1505,22 @@ async function refreshPairedAddresses(retry = false) {
 }
 
 function groupSummary(group, servers) {
-  const count = servers.length
-  const current = servers.some(s => s.url === state.server && serverToken(s) === state.token)
+  const older = servers.filter(historicalRoute).length
+  const count = servers.length - older
+  const current = (!state.servers || state.activeGroup === group) &&
+    servers.some(s => s.url === state.server && serverToken(s) === state.token)
   return [
     current && t('groups.connected'),
     count === 1 ? t('groups.oneAddress') : t('groups.serverCount', { count }),
+    older > 0 && t('groups.historical', { count:older }),
     t(state.autoSelect[group] === false ? 'groups.manual' : 'groups.auto'),
   ].filter(Boolean).join(' · ')
+}
+
+function historicalRoute(s) {
+  return s.pairing?.historical && s.pairing.source === 'qr' && !s.note && !s.treeManual &&
+    state.autoSelect[s.group] !== false && state.groupActive?.[s.group] !== s.id &&
+    !(s.url === state.server && serverToken(s) === state.token) && !Number.isFinite(state.serverLatency?.[serverKey(s)])
 }
 
 function filterHostGroups() {
@@ -1498,7 +1533,7 @@ function filterHostGroups() {
   const query = input.value.trim().toLowerCase()
   let matches = 0
   $('server-list').querySelectorAll('[data-group]').forEach(card => {
-    const match = card.dataset.group.toLowerCase().includes(query)
+    const match = [card.dataset.group,card.dataset.computers].some(value=>value?.toLowerCase().includes(query))
     card.classList.toggle('hidden', !match)
     if (match) matches++
   })
@@ -2054,6 +2089,8 @@ function renderServers() {
   if (!box) return
   renderGroupSelect()
   renderGroupDrawer()
+  const hosts = typeof personalComputers==='function' ? personalComputers() : []
+  globalThis.DshDeviceHub?.drawNames?.(hosts)
   const inspected = inspectedGroup()
   $('host-add-target').textContent = t('groups.target', { group: inspected })
   const draft = $('host-new-token')
@@ -2066,17 +2103,41 @@ function renderServers() {
   draft.dataset.group = inspected
   draft.classList.toggle('hidden', !needToken)
   if (!needToken) draft.value = ''
+  const openHistory = new Set(Array.from(box.querySelectorAll('details[data-old-addresses][open]'),el=>el.dataset.oldAddresses))
   const groupsHtml = state.groups.map(g => {
     const list = groupServers(g)
+    const older = list.filter(historicalRoute)
+    const visible = older.length ? list.filter(s=>!older.includes(s)) : list
     const auto = state.autoSelect[g] !== false
     const tokens = new Set(list.map(serverToken).filter(Boolean))
     const mixedToken = tokens.size > 1 || new Set(list.map(s => s.pairing?.id || s.treeHost || s.connectedTreeHost).filter(Boolean)).size > 1
     const legacyRepair = mixedToken && g === state.activeGroup && !list.some(hasHostIdentity) &&
       list.some(s => s.url === state.server && serverToken(s) === state.token)
     const expanded = g === inspected
-    return `<div class="srv-group" data-group="${esc(g)}">
+    const names = hosts.filter(h=>h.routes.some(s=>s.group===g)).map(h=>h.name)
+    const addressRow = s => {
+      const ms = state.serverLatency[serverKey(s)]
+      const active = g === state.activeGroup && s.url === state.server && serverToken(s) === state.token
+      const checking = state.addressCheck?.routes.includes(s)
+      const issue = !checking && ms === Infinity && state.addressIssues?.get(s)
+      // 只显示一条最有用的状态，避免地址被状态文案挤成竖排。
+      let badge = `<span class="server-badge">${t('servers.untested')}</span>`
+      if (!s.token) badge = `<span class="server-badge bad">${t('servers.tokenMissing')}</span>`
+      else if (checking) badge = `<span class="server-badge">${t('servers.checking')}</span>`
+      else if (Number.isFinite(ms)) badge = `<span class="server-badge ${active ? 'good' : ''}">${ms}ms${active ? t('servers.current') : ''}</span>`
+      else if (ms !== undefined) badge = '<span class="server-badge bad">' + t('servers.unreachable') + '</span>'
+      else if (active) badge = `<span class="server-badge good">${t('servers.currentOnly')}</span>`
+      return `<div class="server-row ${active ? 'active' : ''}" data-use-server="${esc(s.id)}" data-inspected="${!!s.id && state.inspectedRoute === s.id}">
+        <span class="server-main"><span class="server-note" title="${esc(serverTitle(s))}" role="button" tabindex="0" aria-label="${esc(t('servers.connectTo',{url:displayServerUrl(s.url)}))}">${esc(serverTitle(s))}</span>${s.note ? `<span class="server-url">${esc(displayServerUrl(s.url))}</span>` : ''}</span>${badge}
+        <button class="server-edit" data-edit-server="${esc(s.id)}" title="${t('servers.edit')}" aria-label="${t('servers.edit')}">✎</button>
+        <button class="server-del" data-del-server="${esc(s.id)}" aria-label="${t('servers.delete')}">✕</button>
+        ${issue ? `<small class="server-issue" role="status">${esc(issue)}</small>` : ''}
+      </div>`
+    }
+    const computers = names.join('、')
+    return `<div class="srv-group" data-group="${esc(g)}" data-computers="${esc(computers)}">
       <div class="srv-group-head">
-        <button class="srv-group-name" data-group-name="${esc(g)}" aria-current="${g === state.activeGroup}" aria-expanded="${expanded}"><span class="srv-group-label">${expanded ? '▾' : '▸'} ${esc(g)}</span><span class="srv-group-count">${groupSummary(g, list)}</span></button>
+        <button class="srv-group-name" data-group-name="${esc(g)}" aria-current="${g === state.activeGroup}" aria-expanded="${expanded}"><span class="srv-group-label">${expanded ? '▾' : '▸'} ${esc(g)}</span>${computers && computers !== g ? `<span class="srv-computers">${esc(computers)}</span>` : ''}<span class="srv-group-count">${groupSummary(g, list)}</span></button>
         <button class="srv-group-speed mini-btn" data-speed-group="${esc(g)}" ${list.length ? '' : 'disabled'} aria-label="${esc(g)} · ${t('groups.speedTest')}" title="${t('groups.speedTest')}">⚡</button>
         <label class="switch small" title="${t('groups.autoSelect')}">
           <input type="checkbox" aria-label="${esc(g)} · ${t('groups.autoSelect')}" data-auto-group="${esc(g)}" ${auto ? 'checked' : ''}>
@@ -2087,25 +2148,12 @@ function renderServers() {
       <div class="srv-group-body ${expanded ? '' : 'hidden'}">
         ${list.length ? `<p class="srv-group-hint">${t('groups.routeHint')}</p>` : ''}
         ${mixedToken ? `<p class="srv-group-warning">${t('servers.mixed')}</p>` : ''}
-        ${list.map(s => {
-          const ms = state.serverLatency[serverKey(s)]
-          const active = s.url === state.server && serverToken(s) === state.token
-          const checking = state.addressCheck?.routes.includes(s)
-          const issue = !checking && ms === Infinity && state.addressIssues?.get(s)
-          // 只显示一条最有用的状态，避免地址被状态文案挤成竖排。
-          let badge = `<span class="server-badge">${t('servers.untested')}</span>`
-          if (!s.token) badge = `<span class="server-badge bad">${t('servers.tokenMissing')}</span>`
-          else if (checking) badge = `<span class="server-badge">${t('servers.checking')}</span>`
-          else if (Number.isFinite(ms)) badge = `<span class="server-badge ${active ? 'good' : ''}">${ms}ms${active ? t('servers.current') : ''}</span>`
-          else if (ms !== undefined) badge = '<span class="server-badge bad">' + t('servers.unreachable') + '</span>'
-          else if (active) badge = `<span class="server-badge good">${t('servers.currentOnly')}</span>`
-          return `<div class="server-row ${active ? 'active' : ''}" data-use-server="${esc(s.id)}" data-inspected="${!!s.id && state.inspectedRoute === s.id}">
-            <span class="server-main"><span class="server-note" title="${esc(serverTitle(s))}" role="button" tabindex="0" aria-label="${esc(t('servers.connectTo',{url:displayServerUrl(s.url)}))}">${esc(serverTitle(s))}</span>${s.note ? `<span class="server-url">${esc(displayServerUrl(s.url))}</span>` : ''}</span>${badge}
-            <button class="server-edit" data-edit-server="${esc(s.id)}" title="${t('servers.edit')}" aria-label="${t('servers.edit')}">✎</button>
-            <button class="server-del" data-del-server="${esc(s.id)}" aria-label="${t('servers.delete')}">✕</button>
-            ${issue ? `<small class="server-issue" role="status">${esc(issue)}</small>` : ''}
-          </div>`
-        }).join('') || '<div class="server-empty">' + t('groups.noServer') + '</div>'}
+        ${list.length ? visible.map(addressRow).join('') : '<div class="server-empty">' + t('groups.noServer') + '</div>'}
+        ${older.length ? `<details class="srv-history" data-old-addresses="${esc(g)}" ${openHistory.has(g)||older.some(s=>s.id===state.inspectedRoute) ? 'open' : ''}>
+          <summary>${t('groups.historical',{count:older.length})}</summary>
+          <p class="srv-group-hint">${t('groups.historyHint')}</p>
+          ${older.map(addressRow).join('')}
+        </details>` : ''}
         <div class="srv-group-actions">
           <button class="mini-btn" data-add-address="${esc(g)}">${t('groups.addAddress')}</button>
           ${g !== '默认' ? `<button class="mini-btn" data-rename-group="${esc(g)}">${t('groups.rename')}</button>` : ''}
@@ -2164,6 +2212,7 @@ function renderServers() {
   }))
   box.querySelectorAll('[data-auto-group]').forEach(chk => chk.addEventListener('change', (e) => {
     const g = e.target.dataset.autoGroup
+    globalThis.DshAccountTree?.claimGroup?.(state,g)
     state.autoSelect[g] = e.target.checked
     if (!e.target.checked) {
       const selected = groupServers(g).find(s => s.url === state.server && serverToken(s) === state.token)
@@ -2190,9 +2239,9 @@ function renderServers() {
     void checkAddresses(s.group, s)
   }))
 
-  const cur = state.servers.find(s => s.url === state.server && serverToken(s) === state.token)
-  const curNote = cur ? serverTitle(cur) : displayServerUrl(state.server)
-  const curGroup = cur?.group
+  const cur = state.servers.find(s => s.group === state.activeGroup && s.url === state.server && serverToken(s) === state.token)
+  const curNote = displayServerUrl(state.server)
+  const curGroup = hosts.find(h => h.active && h.routes.includes(cur))?.name || cur?.group
   const curMs = cur ? state.serverLatency[serverKey(cur)] : undefined
   $('server-desc').textContent = state.server
     ? !cur ? t('servers.currentDesc', { url: curNote }) : t('servers.currentDescGroup', { group: curGroup, url: curNote }) + (Number.isFinite(curMs) ? ' · ' + curMs + 'ms' : '')
@@ -2224,6 +2273,7 @@ async function addServer() {
   const note = prompt(t('servers.promptNote'), '')
   if (note === null) return
   const entry = { id: newServerId(), url: raw, note: note.trim(), group, token, ...link }
+  globalThis.DshAccountTree?.claimGroup?.(state,group)
   recordAddressChange(entry, false)
   state.servers.push(entry)
   state.inspectedRoute = entry.id
@@ -2261,6 +2311,12 @@ function editServer(id) {
   const rotateGroup = wasActive && !moved && s.group === nextGroup && previousToken !== token &&
     groupServers(s.group).every(x => !hasHostIdentity(x) && serverToken(x) === previousToken)
   const identityChanged = moved || previousToken !== token
+  if (s.group !== nextGroup || identityChanged || s.note !== note.trim()) {
+    globalThis.DshAccountTree?.claimGroup?.(state,s.group)
+    if (s.group !== nextGroup) globalThis.DshAccountTree?.claimGroup?.(state,nextGroup)
+    if (s.treeOwner && s.treeHost) s.treeManual = true
+    if (s.pairing?.source === 'auto') s.pairing.source = 'saved'
+  }
   if (identityChanged) {
     if (moved) recordAddressChange(s, true, raw)
     if (link && s.pairing.source !== 'relay' && new URL(raw).hostname !== new URL(s.url).hostname)
@@ -2377,6 +2433,8 @@ function renameGroup(oldName) {
   if (!name || name === oldName) return
   if (Object.hasOwn(Object.prototype, name) || state.groups.includes(name)) return toast(t('groups.duplicate'), 'err')
   const idx = state.groups.indexOf(oldName)
+  if (idx < 0) return
+  globalThis.DshAccountTree?.claimGroup?.(state,oldName)
   state.groups[idx] = name
   for (const s of state.servers) if (s.group === oldName) s.group = name
   if (state.activeGroup === oldName) state.activeGroup = name
@@ -2395,13 +2453,19 @@ function deleteGroup(name) {
   if (name === '默认') return toast(t('groups.cannotDeleteDefault'), 'err')
   if (!state.groups.includes(name)) return
   if (!confirm(t('groups.confirmDelete', { group: name }))) return
+  globalThis.DshAccountTree?.claimGroup?.(state,name)
+  const previous = state.activeGroup === name ? currentServerEntry() : null
   state.groups = state.groups.filter(g => g !== name)
-  for (const s of state.servers) if (s.group === name) s.group = '默认'
+  for (const s of state.servers) if (s.group === name) {
+    s.group = '默认'
+    if (s.treeOwner && s.treeHost) s.treeManual = true
+    if (s.pairing?.source === 'auto') s.pairing.source = 'saved'
+  }
   delete state.autoSelect[name]
   delete state.groupActive[name]
   if (state.activeGroup === name) {
     state.activeGroup = '默认'
-    state.groupActive['默认'] = currentServerEntry()?.id || ''
+    state.groupActive['默认'] = previous?.id || ''
   }
   if (state.inspectedGroup === name) state.inspectedGroup = '默认'
   saveServers()
@@ -2994,7 +3058,7 @@ document.addEventListener('visibilitychange', () => {
 })
 window.addEventListener('pageshow', onResume)
 setInterval(() => {
-  if (!document.hidden && state.servers.length) void selectFastestServer({ silent: true })
+  if (!document.hidden && state.token && state.servers.length) void selectFastestServer({ silent: true })
 }, 300000)
 
 function onMuxFrame(full, link) {
@@ -9705,7 +9769,7 @@ function backgroundHostRoutes(host) {
     if (s.pairing?.id !== host.id || s.token !== token || routes.has(s.url) || !backgroundRouteTrusted(s)) continue
     routes.set(s.url, s)
   }
-  const all = [...routes.values()]
+  const all = [...routes.values()].sort((a,b)=>Number(!!a.pairing.historical)-Number(!!b.pairing.historical))
   const first = [live, active, all.find(s => s.pairing.source !== 'relay')].find(s => s && all.includes(s))
   // Keep a verified path warm. Try a saved relay before walking stale adapters.
   const relay = all.find(s => s.pairing.source === 'relay')
@@ -9717,6 +9781,7 @@ function backgroundRouteTrusted(s) {
   if (u.origin !== s.url || !['http:', 'https:'].includes(u.protocol)) return false
   const relay = s.pairing?.source === 'relay'
   if (relay) {
+    if (s.treeEncrypted && (!s.cacheRelayPin || s.allowPlainRelay || s.cacheRelayOrigin !== s.url)) return false
     if (u.protocol !== 'https:' || s.cacheRelayOrigin && s.cacheRelayOrigin !== s.url ||
         s.cacheRelayPin && !/^[a-f0-9]{64}$/.test(s.cacheRelayPin)) return false
   } else if (s.pairing?.excluded?.includes(u.hostname)) return false
@@ -9776,7 +9841,9 @@ function saveBgConfig(enabled) {
     pairingPin = fallback?.routes[0].allowPlainRelay ? '' : fallback?.routes[0].pairingPin || ''
   }
   enabled = !!(enabled && base && token)
-  const saved = b.saveBackgroundConfig(JSON.stringify({ enabled, intervalMin, base, pairingId, pairingPin, token,
+  const name = hosts?.find(h => h.pairingId === pairingId && h.token === token)?.name ||
+    (!pairingId && route?.url === base && route?.token === token ? route.note || '' : '')
+  const saved = b.saveBackgroundConfig(JSON.stringify({ enabled, intervalMin, base, pairingId, pairingPin, token, name,
     clientId: CLIENT_ID || '', notifyTaskDone, hosts: hosts || [] })) !== false
   if (enabled) $('bg-auth-status')?.classList.add('hidden')
   return saved
@@ -9904,22 +9971,29 @@ async function syncPeakReminders() {
   const enabled = LS.get('peakRemind', '0') === '1', serial = ++peakReminderRead
   const route = state.servers?.find(s => s.url === bgBase() && s.token === state.token && s.group === state.activeGroup)
   const pairingId = route?.pairing?.id || ''
-  const pairingPin = route?.pairing?.source === 'relay' && !route.allowPlainRelay ? route.cacheRelayPin : ''
-  const config = { enabled:enabled && !!state.token, base:bgBase(), pairingId, pairingPin,
-    token:enabled ? state.token || '' : '', clientId:CLIENT_ID || '' }
+  const relayFingerprint = route?.pairing?.source === 'relay' ? route.cacheRelayPin || '' : ''
+  const allowPlainRelay = route?.pairing?.source === 'relay' && route.allowPlainRelay === true
+  const pairingPin = allowPlainRelay ? '' : relayFingerprint
+  const trusted = !globalThis.DshNetwork?.requiresRelayPairing?.(route) &&
+    (!route || typeof backgroundRouteTrusted!=='function' || backgroundRouteTrusted(route))
+  const config = { enabled:enabled && !!state.token && trusted, base:bgBase(), pairingId, pairingPin, relayFingerprint, allowPlainRelay,
+    token:enabled && trusted ? state.token || '' : '', clientId:CLIENT_ID || '' }
   const status = $('peak-remind-status'), say = value => { if (status) status.textContent = value }
   const started = b.savePeakReminderConfig(JSON.stringify(config)) !== false
   if (!enabled) { say(''); return started }
   if (!started) { say(I18N.lang === 'en' ? 'Background receiver failed to start. Check system restrictions.' : '后台提醒未启动，请检查系统限制后重试。'); return false }
-  if (!state.token) { say(t('settings.bgNeedToken')); return false }
+  if (!state.token || !trusted) { say(t('settings.bgNeedToken')); return false }
   say(I18N.lang === 'en' ? 'Reading dsh-cost-meter rules…' : '正在读取 dsh-cost-meter 规则…')
   const connection = captureConnection()
   try {
     const response = await fetch(connection.server + '/remote/api/insights/peak-reminders', { headers: { authorization: 'Bearer ' + connection.token, 'x-dsh-remote-client': 'app', ...clientIdHeaders() }, signal: AbortSignal.timeout(20000) })
     const data = await response.json()
-    if (!connection.valid() || serial !== peakReminderRead) return false
+    if (!connection.valid() || serial !== peakReminderRead || (route && (!state.servers.includes(route) ||
+        (route.pairing?.id || '') !== pairingId || (route.pairing?.source === 'relay' ? route.cacheRelayPin || '' : '') !== relayFingerprint ||
+        (route.pairing?.source === 'relay' && route.allowPlainRelay === true) !== allowPlainRelay ||
+        globalThis.DshNetwork?.requiresRelayPairing?.(route)))) return false
     if (!response.ok || data.ok !== true) throw Error('unavailable')
-    b.savePeakReminderConfig(JSON.stringify({ ...config, policy: data }))
+    if (b.savePeakReminderConfig(JSON.stringify({ ...config, policy: data })) === false) return false
     say(data.available !== true ? (I18N.lang === 'en' ? 'No compatible cost-meter rules on this host.' : '主机未提供兼容的费用插件规则，请检查插件和网关版本。')
       : data.enabled === false ? (I18N.lang === 'en' ? 'Reminders are disabled in dsh-cost-meter.' : '费用插件已关闭峰谷提醒，请在 DSH 峰谷计价设置中开启。')
       : (I18N.lang === 'en' ? 'Rules synced. Android will deliver reminders in the background.' : '规则已同步，由 Android 在后台发送通知。'))
@@ -10757,18 +10831,27 @@ function applyPairUrl(url, options = {}) {
       const previous = state.servers.find(s=>s.group===state.activeGroup && s.url===previousServer && s.token===previousToken)
       if (previousServer===servers[0] && previousToken===tok && (previous?.pairing?.id||previous?.treeHost)!==hostId)
         state.token=''
-      const match = state.servers.find(s => s.pairing?.id === hostId && s.token === tok)
+      const same = s => s.pairing?.id === hostId && s.token === tok && (!s.treeHost || s.treeHost === hostId)
+      const matches = state.servers.filter(same)
+      const match = matches.find(s=>s.url===servers[0]) || matches.find(s=>s.group===state.activeGroup) || matches[0]
       if (match) {
         state.activeGroup = match.group
         state.servers = state.servers.filter(s => {
-          if (s.group !== match.group || s.pairing?.id !== hostId || s.token !== tok) return true
+          if (!same(s)) return true
           s.pairing.excluded = excluded
-          return ['relay', 'saved'].includes(s.pairing.source) || !excluded.includes(new URL(s.url).hostname)
+          if (s.note || s.treeManual || !['qr','auto'].includes(s.pairing.source) || !excluded.includes(new URL(s.url).hostname)) return true
+          if (state.groupActive?.[s.group] === s.id) state.groupActive[s.group] = ''
+          return false
         })
       }
-      else if (state.servers.some(s => s.group === state.activeGroup && (s.token !== tok || (s.pairing && s.pairing.id !== hostId)))) {
-        let name = 'PC ' + hostId.slice(0, 6), index = 2
-        while (state.groups.includes(name)) name = 'PC ' + hostId.slice(0, 6) + '-' + index++
+      else if (state.servers.some(s => s.group === state.activeGroup && (s.token !== tok ||
+          (s.pairing?.id || s.treeHost || s.connectedTreeHost || hostId) !== hostId))) {
+        const computer = options.personal && typeof options.computer === 'string' && options.computer.trim()
+        const label = computer || (/^[a-z0-9-]{1,63}\.local$/i.test(localName) && localName.slice(0,-6))
+        const base = label && label.length<=64 && !Object.hasOwn(Object.prototype,label) &&
+          !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(label) ? label : 'PC ' + hostId.slice(0, 6)
+        let name = base, index = 2
+        while (state.groups.includes(name)) name = base + '-' + index++
         state.activeGroup = ensureGroup(name)
       }
     }
@@ -10776,7 +10859,11 @@ function applyPairUrl(url, options = {}) {
     LS.set('token', tok)
     for (let i = servers.length - 1; i >= 0; i--) {
       const server = servers[i]
-      let item = state.servers.find(s => s.group === state.activeGroup && s.url === server && normalizedServerToken(s.token) === tok)
+      let item = hostId && state.servers.find(s => s.url === server && s.pairing?.id === hostId &&
+        (!s.treeHost || s.treeHost === hostId) && normalizedServerToken(s.token) === tok)
+      if (!item) item = state.servers.find(s => s.group === state.activeGroup && s.url === server && normalizedServerToken(s.token) === tok &&
+        (!hostId || (s.pairing?.id || s.treeHost || s.connectedTreeHost || hostId) === hostId))
+      const prior = item && (item.pairing?.source || 'saved')
       if (!item) {
         item = { id: newServerId(), url: server, note: '', group: state.activeGroup, token: tok }
         state.servers.unshift(item)
@@ -10786,7 +10873,8 @@ function applyPairUrl(url, options = {}) {
           item.computer = options.computer
           item.computerAuto = options.computerAuto
         }
-        item.pairing = { id: hostId, source: 'qr', port: Number(new URL(server).port || 80),
+        const source = ['relay','saved','manual'].includes(prior) ? prior : 'qr'
+        item.pairing = { id: hostId, source, port: Number(new URL(server).port || 80),
           localName: /^[a-z0-9-]{1,63}\.local$/.test(localName) ? localName : '',
           excluded }
       }
@@ -10797,7 +10885,8 @@ function applyPairUrl(url, options = {}) {
     // origins. Never persist it in the address book or send it to a relay.
     const session = u.searchParams.get('pairSession')
     state.pairAck = /^[a-f0-9]{32}$/.test(session || '') ? { session, token: tok, servers, until: Date.now() + 120000 } : null
-    const first = state.servers.find(s => s.group === state.activeGroup && s.url === servers[0] && normalizedServerToken(s.token) === tok)
+    const first = state.servers.find(s => s.group === state.activeGroup && s.url === servers[0] &&
+      (!hostId || s.pairing?.id === hostId) && normalizedServerToken(s.token) === tok)
     if (!first) return false
     if (previousServer !== first.url || previousToken !== tok) resetFsForServer()
     state.server = first.url
@@ -11164,6 +11253,7 @@ function disableE2eeState() {
     if (server.cacheRelayOrigin && server.url === server.cacheRelayOrigin) {
       changed = true
       if (current) removedCurrent = true
+      if (state.groupActive[server.group] === server.id) state.groupActive[server.group] = ''
       return false
     }
     if (server.cacheRelayOrigin || server.cacheRelayPin) {
@@ -11175,11 +11265,12 @@ function disableE2eeState() {
   })
   if (!changed) return
   if (removedCurrent) {
-    const first = state.servers[0]
-    state.server = first?.url || ''
-    state.token = first ? serverToken(first) : ''
-    if (state.token) LS.set('token', state.token)
-    else LS.del('token')
+    // A legacy build without relay support has not verified a replacement.
+    // Leave the choice to the user, even if other computers are reachable.
+    state.server = ''
+    state.token = ''
+    LS.set('token', '')
+    window.NativeBackground?.savePeakReminderConfig?.(JSON.stringify({ enabled:false }))
   }
   saveServers()
 }
@@ -12327,7 +12418,7 @@ function mountWorkflow() {
   window.DshWorkflow?.mount({
     desktop: false,
     start: () => { if (!$('view-activity').classList.contains('hidden')) showView('view-home') },
-    snapshot: () => ({ token: !!state.token, host: currentServerEntry()?.note || state.server || location.host,
+    snapshot: () => ({ token: !!state.token, host: personalComputers().find(h=>h.active)?.name || currentServerEntry()?.note || state.server || location.host,
       connectionIssue: activeConnectionIssue(), address: state.server || location.host, offline: navigator.onLine === false,
       connection: connectionSnapshot(),
       pending: state.approvals.length + state.questions.length, busy: composerIsBusy(), sending: composerSending }),
@@ -12436,7 +12527,10 @@ function pendingMove(tree,id,token,mark) {
 function importPersonalTree(tree) {
   if (!state.server && globalThis.DshWebSession?.handle === state.token) state.treeOrigin = tree.host
   const current = currentServerEntry()
-  if (current && serverToken(current) === state.token) current.connectedTreeHost = tree.host
+  if (current && (serverToken(current) !== state.token || current.url !== state.server ||
+      current.pairing?.id && current.pairing.id !== tree.host || current.treeHost && current.treeHost !== tree.host ||
+      current.connectedTreeHost && current.connectedTreeHost !== tree.host)) return
+  if (current) current.connectedTreeHost = tree.host
   let changed = globalThis.DshAccountTree?.mergeRoutes(state,tree,newServerId)
   if(tree.device&&tree.devices?.find(d=>d.id===tree.device)?.role==='manager'){
     for(const route of state.servers){
@@ -12449,13 +12543,23 @@ function importPersonalTree(tree) {
   }
   for (const entry of state.servers) {
     const host = tree.hosts.find(h => h.id === (entry.pairing?.id || entry.treeHost || entry.connectedTreeHost))
-    if (host && (entry.computer !== host.name || entry.computerAuto !== host.autoName) &&
-        (entry.treeOwner === tree.account || serverToken(entry) === state.token ||
-          (host.token && !entry.treeOwner && serverToken(entry) === host.token))) {
+    if (host && globalThis.DshAccountTree?.canApplyHost?.(state,tree,host) !== false &&
+        (entry.computer !== host.name || entry.computerAuto !== host.autoName) &&
+        (!entry.treeOwner || entry.treeOwner === tree.account) &&
+        (host.id === tree.host ? serverToken(entry) === state.token : host.token && serverToken(entry) === host.token)) {
       entry.computer = host.name
       entry.computerAuto = host.autoName
       changed = true
     }
+  }
+  if (globalThis.DshNetwork?.lostTreeRoute?.(state,current)) {
+    pairedGuard?.invalidate()
+    resetFsForServer()
+    state.token = ''
+    state.server = ''
+    LS.set('token','')
+    window.NativeBackground?.savePeakReminderConfig?.(JSON.stringify({enabled:false}))
+    changed = true
   }
   if (changed) { saveServers(); renderServers() }
 }
@@ -12482,9 +12586,17 @@ async function selectPersonalHost(host, valid, unavailable, denied) {
   const available = results => results.filter(c => Number.isFinite(c?.ms)).sort((a,b) => a.ms-b.ms)[0]
   const live = typeof liveHostRoute === 'function' && liveHostRoute(host)
   const results = live && choices.includes(live) ? [await check(live)] : []
-  for (const relay of [false,true]) {
+  for (const priority of [0,1,2]) {
     if (available(results) || !current()) break
-    results.push(...await Promise.all(choices.filter(s => s!==live && (s.pairing?.source==='relay')===relay).map(check)))
+    const batch = choices.filter(s=>s!==live && (s.pairing?.source==='relay' ? 2 : s.pairing?.historical ? 1 : 0)===priority)
+    if(!batch.length)continue
+    if(batch.length>1 && globalThis.DshNetwork?.firstPairedRoute){
+      const measured = await DshNetwork.firstPairedRoute(batch.map(async s=>{
+        const result=await check(s)
+        return [result,result?.ms]
+      }))
+      results.push(...measured.map(([result])=>result))
+    } else results.push(...await Promise.all(batch.map(check)))
   }
   const best = available(results)
   if (!best && current() && choices.length &&
@@ -12546,6 +12658,13 @@ function mountDeviceHub() {
     .map(s => ({ id:s.sessionId, title:sessionLabelOf(s), running:!!s.running }))
   window.DshDeviceHub?.mount({
     state, first:renderFirstPair, show:showView, select:selectPersonalHost, importTree:importPersonalTree,
+    rename: globalThis.DshTablet?.embedded || globalThis.DshWebSession ? null : (id,name)=>{
+      if(!DshDeviceHub.setHostAlias(state,id,name,saveServers))return false
+      renderServers()
+      if(state.current)renderSessionSub()
+      DshDeviceHub.refresh()
+      return true
+    },
     upgrade: CAP?.isNativePlatform?.() && !doctorSessionHandoff && !globalThis.DshTablet?.embedded ? {
       verified: verifiedPairingId,
       seen: () => LS.get('deviceTreeIntroV1') === '1',

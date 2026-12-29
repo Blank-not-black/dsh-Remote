@@ -89,6 +89,14 @@
     // Do not treat ambiguous bindings as a shared host across addresses.
     return JSON.stringify(['conflict',url,[...hosts].sort()])
   }
+  // Older books can refer to a removed route. Restore the first remaining
+  // route only if the entire group still identifies one computer and grant.
+  function singleGrantRoute(entries) {
+    const first = entries[0], id = first?.pairing?.id || first?.treeHost
+    if (!first?.token || !/^[a-f0-9]{32}$/.test(id)) return null
+    return entries.every(s => s.token === first.token && (s.pairing?.id || s.treeHost) === id &&
+      (!s.treeHost || s.treeHost === id)) ? first : null
+  }
   // Compare the exact snapshot read by this window, including deletion.
   // Never write an out-of-date address book back over another window's edits.
   const snapshots = new WeakMap()
@@ -116,7 +124,7 @@
       try { root.localStorage.removeItem(preferenceKey(name,()=>scope)) } catch {}
     }
   }
-  const api = { keys, keysFromCanonical, read, readKey, write, writeKey, clear, clearAll, boundHost, loadBook, saveBook, preferenceKey, clearPreferences }
+  const api = { keys, keysFromCanonical, read, readKey, write, writeKey, clear, clearAll, boundHost, singleGrantRoute, loadBook, saveBook, preferenceKey, clearPreferences }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.DshSessionCache = api
 })(typeof window === 'undefined' ? globalThis : window)

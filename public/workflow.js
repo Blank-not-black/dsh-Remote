@@ -497,7 +497,7 @@
             else if (node.matches('.workflow-technical')) group = 'advanced'
             else if (includes(node, '#btn-host-describe,#btn-dsh-start') || node.matches('.workflow-button')) group = 'host'
           } else {
-            if (includes(node, '#server-desc,#token-desc')) group = 'current'
+            if (includes(node, '#server-desc,#token-desc,#host-names')) group = 'current'
             else if (includes(node, '#btn-scan-camera,#server-input')) group = 'pair'
             else if (includes(node, '#btn-host-describe,#btn-dsh-start') || node.matches('.workflow-technical,.workflow-button')) group = 'host'
             else group = 'local'

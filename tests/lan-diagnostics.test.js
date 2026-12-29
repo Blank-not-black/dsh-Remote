@@ -50,6 +50,8 @@ test('only local confirmed settings with a current action-specific ticket can re
 test('only enabled, bound, unambiguous, private OS NICs are probed, never manual hosts or external gateways', async () => {
   const f = await fixture()
   Object.assign(f.interfaces, { eth0: [nic('10.8.5.7', 22)], tun0: [nic('10.2.1.1')], docker0: [nic('172.17.0.1')],
+    'vEthernet (Default Switch)': [nic('172.28.96.1')], '仅主机网络': [nic('10.1.1.3')],
+    Tailscale: [nic('10.1.2.3')], 'WireGuard Tunnel': [nic('10.1.2.4')], lxdbr0: [nic('10.1.2.5')],
     wan0: [nic('203.0.113.4')], eth2: [nic('10.0.0.5', 8)], eth3: [nic('192.168.2.7', 32)] })
   f.state.lanIPs.push(...Object.values(f.interfaces).flat().map(n => n.address), '10.66.7.8')
   const result = await f.check({ excluded: [ip], manual: ['untrusted.invalid'] })

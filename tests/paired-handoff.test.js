@@ -95,6 +95,28 @@ test('startup reads share a challenge and never send a bearer to a reused IP, in
   assert.equal(h.sent.length, 1)
 })
 
+test('a saved relay now requiring encryption is stopped before any probe, including a previous plain opt-in', async () => {
+  const h=transport(),entry={...route(relay,'relay'),treeEncrypted:true}
+  const guard=h.api.guardPairedRequests(()=>entry)
+  h.hosts.set(relay,{})
+  await assert.rejects(guard.check(relay,token),/IDENTITY_CHANGED/)
+  Object.assign(entry,{allowPlainRelay:true,cacheRelayPin:'a'.repeat(64),cacheRelayOrigin:relay})
+  await assert.rejects(guard.check(relay,token),/IDENTITY_CHANGED/)
+  assert.deepEqual(h.probes,[])
+  assert.deepEqual(h.sent,[])
+})
+test('a removed active route may only keep a live session on an equivalent duplicate within the selected group',()=>{
+  const {api}=transport(),current={...route(old,'auto'),group:'group'}
+  const state={activeGroup:'group',server:old,token,servers:[],groupActive:{}}
+  const duplicate={...current,id:'safe-copy'}
+  for(const extra of [{token:'other'},{url:next},{group:'other'},{cacheRelayPin:'pin'},{pairing:{id:'other'}}]){
+    state.servers=[{...duplicate,...extra}]
+    assert.equal(api.lostTreeRoute(state,current),true)
+  }
+  state.servers=[duplicate]
+  assert.equal(api.lostTreeRoute(state,current),false)
+  assert.equal(state.groupActive.group,duplicate.id)
+})
 test('an encrypted relay with a missing or changed pin cannot silently turn into HTTPS', async () => {
   const h = transport(), entry = route(relay, 'relay')
   entry.cacheRelayPin = 'a'.repeat(64)
@@ -232,6 +254,10 @@ test('background poll and reminder configs carry the paired host ID and relay pi
   value.allowPlainRelay = true
   c.saveBgConfig(false)
   assert.equal(configs.at(-1).pairingPin, '')
+  await c.syncPeakReminders()
+  assert.equal(configs.at(-1).relayFingerprint,value.cacheRelayPin)
+  assert.equal(configs.at(-1).allowPlainRelay,true)
+  assert.equal(configs.at(-1).pairingPin,'')
 })
 
 test('only an empty native home shows the scan shortcut and it leaves existing hosts alone', () => {

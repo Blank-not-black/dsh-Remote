@@ -22,6 +22,26 @@
     }
     return Object.fromEntries(assigned)
   }
+  // Display preferences only. Never use a label, ordinal, URL or shared
+  // credential to infer that two routes lead to the same computer.
+  function validAlias(name){
+    return typeof name==='string'&&!!name.replace(/[\s\p{Cf}]/gu,'')&&[...name.trim()].length<=26&&
+      !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]/u.test(name)
+  }
+  function hostAliases(servers,saved){
+    if(!saved||typeof saved!=='object'||Array.isArray(saved))return {}
+    const ids=new Set(servers.filter(s=>s.url&&s.token).map(hostId).filter(Boolean))
+    return Object.fromEntries(Object.entries(saved).filter(([id,name])=>ids.has(id)&&validAlias(name))
+      .map(([id,name])=>[id,name.trim()]))
+  }
+  function setHostAlias(state,id,name,save){
+    if(name!==''&&!validAlias(name)||!state.servers.some(s=>s.url&&s.token&&hostId(s)===id&&id))return false
+    const before=state.hostAliases
+    state.hostAliases=hostAliases(state.servers,{...before,[id]:name})
+    let saved=false
+    try{saved=save()!==false;return saved}
+    finally{if(!saved)state.hostAliases=before}
+  }
   function hostLabel(entries){
     const named=entries.find(s=>s.computer?.trim())
     const computer=named?.computer.trim()
@@ -47,16 +67,20 @@
       index.get(id).push(s)
     }
     const numbers=hostNumbers(state.servers,state.hostNumbers),all=[]
+    const aliases=hostAliases(state.servers,state.hostAliases)
     for(const [id,routes] of index){
       const active=routes.includes(current)
       const chosen=active?current:routes.find(s=>s.token.startsWith('dt1_'))||routes[0]
       const entries=routes.filter(s=>s.token===chosen.token)
       const {preferred,original}=hostLabel(entries)
-      all.push({key:scope(id,chosen.token),id,name:preferred,original,routes,entries,active})
+      const alias=Object.hasOwn(aliases,id)?aliases[id]:undefined
+      all.push({key:scope(id,chosen.token),id,alias,name:alias||preferred,original:original||(alias&&preferred),routes,entries,active})
     }
     all.sort((a,b)=>numbers[a.id]-numbers[b.id])
     const used=new Set()
-    for(const h of all)if(h.name){
+    // Reserve local choices before shared names and numbered fallbacks,
+    // without reordering the tabs when someone renames a computer.
+    for(const h of [...all].sort((a,b)=>Number(!!b.alias)-Number(!!a.alias)))if(h.name){
       const base=h.name
       for(let i=2;used.has(h.name);i++)h.name=base+' ('+i+')'
       used.add(h.name)
@@ -518,7 +542,15 @@
       strip.dataset.render=signature
       const tab=(label,on,fn,n)=>{
         const b=button('',fn,'hub-tab')
-        b.append(el('span','hub-tab-label',label))
+        // Keep the distinguishing number visible when two long names collapse
+        // to the same prefix on a narrow phone.
+        const copy=el('span','hub-tab-label',label)
+        const suffix=label.match(/ \(\d{1,5}\)$/)?.[0]
+        if(suffix){
+          copy.classList.add('hub-tab-numbered')
+          copy.replaceChildren(el('span','hub-tab-base',label.slice(0,-suffix.length)),el('span','hub-tab-suffix',suffix))
+        }
+        b.append(copy)
         if(n){
           b.append(el('span','hub-count',String(n)))
           b.setAttribute('aria-label',label+' · '+text(n+' 项待处理',n+' pending'))
@@ -771,28 +803,55 @@
     const valid=()=>current&&current===active()?.key&&current===treeKey&&
       tree?.canRename&&tree.account===data.account&&tree.device===data.device
     if(!valid())return
-    const dialog=el('dialog','tree-dialog hub-rename'),form=el('form')
-    const title=target==='host'?text('修改主机名称','Rename computer'):
+    const title=target==='host'?text('修改共享主机名','Rename shared computer'):
       target==='device'?text('修改控制设备名称','Rename controller'):text('修改设备树名称','Rename device tree')
+    const hint=target==='host'&&list().find(h=>h.id===entry.id)?.alias?
+      text('其他设备同步后会看到新名称。本机仍显示你设置的别名。','Other devices will see the new name after syncing. Your local alias stays in use.'):
+      text('已授权的设备将在同步后看到新名称。','Authorized devices will see the new name after syncing.')
+    editName({title,hint,entry,valid,apply:name=>{
+      void sync({action:'rename',target,id:entry.id,name,account:data.account})
+    }})
+  }
+  function editAlias(host){
+    const entry=list().find(h=>h.id===host.id)
+    if(!entry||!app.rename)return
+    editName({title:text('主机改名','Rename computer'),
+      hint:text('仅在本机显示，切换网络后仍保留。最多 26 个字符。','Only on this device, across all connections. Up to 26 characters.'),
+      entry:{name:entry.alias||entry.name},local:true,reset:!!entry.alias,
+      valid:()=>list().some(h=>h.id===entry.id&&h.alias===entry.alias),
+      apply:name=>app.rename(entry.id,name)})
+  }
+  function editName({title,hint:message,entry,local,reset,valid,apply}){
+    const dialog=el('dialog','tree-dialog hub-rename'),form=el('form')
     dialog.setAttribute('aria-label',title)
     const label=el('label','',title),input=el('input')
     input.type='text';input.autocomplete='off';input.spellcheck=false
     input.value=entry.name||''
     input.setAttribute('aria-describedby','hub-rename-hint')
     label.append(input)
-    const hint=el('small','',target==='host'?
-      text('建议不超过 4 个字，不影响系统名称。','Use a short name for the home tabs. Your system name stays the same.'):
-      text('已授权的设备将在同步后看到新名称。','Authorized devices will see the new name after syncing.'))
+    const hint=el('small','',message)
     hint.id='hub-rename-hint'
     const status=el('p','hub-name-error')
     status.setAttribute('role','status')
     const actions=el('div','relay-actions')
     const save=el('button','mini-btn relay-primary',text('保存','Save'))
     save.type='submit'
+    const commit=name=>{
+      if(!valid()){
+        status.textContent=text('设备或权限已更改，请返回后重试。','Access changed. Go back and try again.')
+        return
+      }
+      if(apply(name)===false){
+        status.textContent=text('名称未保存。请检查存储空间或刷新地址簿后重试。','Name not saved. Check storage or reload the address book and try again.')
+        return
+      }
+      dialog.close()
+    }
+    if(reset)actions.append(button(text('恢复默认','Reset'),()=>commit(''),'hub-link hub-reset-name'))
     actions.append(button(text('取消','Cancel'),()=>dialog.close()),save)
     const update=()=>{
       const name=input.value.trim()
-      const invalid=name.length>26||/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(name)
+      const invalid=!!input.value&&(!validAlias(input.value)||(!local&&name.length>26))
       status.textContent=invalid?text('请使用 1 至 26 个有效字符。','Use 1 to 26 valid characters.'):''
       save.disabled=!name||invalid||(name===entry.name&&!entry.autoName)
     }
@@ -801,17 +860,35 @@
       event.preventDefault()
       update()
       if(save.disabled)return
-      if(!valid()){
-        status.textContent=text('设备或权限已更改，请返回后重试。','Access changed. Go back and try again.')
-        return
-      }
-      dialog.close()
-      void sync({action:'rename',target,id:entry.id,name:input.value.trim(),account:data.account})
+      commit(input.value.trim())
     })
     dialog.addEventListener('close',()=>dialog.remove(),{once:true})
     form.append(label,hint,status,actions);dialog.append(form)
     document.body.append(dialog)
     update();dialog.showModal();input.focus();input.select()
+  }
+  function aliasButton(host){
+    const edit=button(text('改名','Rename'),()=>editAlias(host),'hub-edit-name')
+    edit.setAttribute('aria-label',text('主机改名','Rename computer')+' · '+host.name)
+    return edit
+  }
+  function drawNames(all){
+    const parent=$('host-names')
+    if(!parent||!app?.rename)return
+    all=all||list()
+    const key=JSON.stringify([text('中文','en'),all.map(h=>[h.id,h.name,h.original,h.active])])
+    if(parent.dataset.render===key)return
+    parent.dataset.render=key
+    parent.hidden=!all.length
+    parent.replaceChildren()
+    for(const h of all){
+      const item=el('div','hub-host-name'),copy=el('div','hub-copy')
+      copy.append(el('bdi','',h.name))
+      const detail=[h.active&&text('当前连接','Connected'),h.original!==h.name&&h.original].filter(Boolean)
+      if(detail.length)copy.append(el('small','',detail.join(' · ')))
+      item.append(copy,aliasButton(h))
+      parent.append(item)
+    }
   }
   function hostDetail(host,error){
     if(!root.DshWorkflow?.detail||!(document.body.classList.contains('phone-portrait')||document.body.classList.contains('pad')))return false
@@ -844,8 +921,10 @@
       routes.append(el('p','hub-note',text('这台电脑的加密中转需要在本机配对。请连接局域网后重新扫码。','Pair this computer’s encrypted relay on this device. Scan its code on the local network.')))
     }
     const entry=data?.canRename&&data.hosts.find(x=>x.id===host.id)
-    if(entry)manage.append(row('edit',text('修改主机名称','Rename computer'),
-      text('建议不超过 4 个字','Keep it short for the home tabs'),go(()=>renameEntry(data,'host',entry))))
+    if(app.rename)manage.append(row('edit',text('主机改名','Rename computer'),
+      text('仅在本机显示','Only on this device'),go(()=>editAlias(host))))
+    if(entry)manage.append(row('tree',text('修改共享主机名','Rename shared computer'),
+      text('同步到设备树中的其他设备','Sync to other devices in the tree'),go(()=>renameEntry(data,'host',entry))))
     manage.append(row('sync',text('管理地址与自动选路','Manage addresses and automatic selection'),'',go(()=>app.advanced(host))))
     if(host.active)manage.append(row('cloud',text('云中转','Cloud relay'),'',go(()=>app.settings('cloud-relay'))))
     content.append(button(error?text('重新连接','Try again'):text('查看会话','View conversations'),go(()=>select(host)),'hub-primary'))
@@ -906,7 +985,11 @@
       pc.setAttribute('aria-label',[h.name,original,h.active&&text('当前电脑','Current computer'),status,
         text('查看会话','View conversations')].filter(Boolean).join(' · '))
       const group=outside.has(h)?saved:pcs
-      group.append(pc)
+      if(app.rename){
+        const wrap=el('div','hub-computer')
+        wrap.append(pc,aliasButton(h))
+        group.append(wrap)
+      }else group.append(pc)
     }
     if(more){more.append(saved);pcs.parentElement.append(more)}
     if(data&&!limited)for(const h of data.hosts){
@@ -969,8 +1052,8 @@
         edit.append(item)
       }
       add('tree',{id:data.account,name:data.name},'edit',text('设备树名称','Device tree name'),data.name||text('未命名','Not named'))
-      for(const host of data.hosts)add('host',host,'pc',all.find(h=>h.id===host.id)?.name||host.name,
-        text('电脑','Computer')+' · '+host.id.slice(-6))
+      for(const host of data.hosts)add('host',host,'pc',host.name,
+        text('共享主机名','Shared computer name')+' · '+host.id.slice(-6))
       for(const d of data.devices)add('device',d,'phone',d.name,
         (d.id===data.device?text('本机','This device'):names[d.role]||names.personal)+' · '+d.id.slice(-6))
       edit.open=!!parent.querySelector('.hub-naming')?.open
@@ -1007,6 +1090,7 @@
   function refresh(){
     if(!app)return
     const all=list()
+    drawNames(all)
     const keys=new Set(all.map(h=>h.key))
     if(reader&&!keys.has(reader.key))reader.close()
     for(const key of snapshots.keys())if(!keys.has(key)){snapshots.delete(key);positions.delete(key)}
@@ -1152,7 +1236,7 @@
     restoreFilter=null
     if(target&&target.key===active()?.key)app.state.workspaceFilter=target.filter
   }
-  root.DshDeviceHub={hosts,hostNumbers,compactSwitch,summary,routeSummary,relaySummary,upgradePlan,upgradeSelection,resumeRoute,verified,pairMode,planning:()=>!!planning,
-    select,selectInPlace:host=>select(host,null,false,true),openCachedRow,backOffline,clear,forget,mount,view,opened,capture,background,refresh,sessions,scan,installTree,paired,workspacesReady,companions,otherComputers,
+  root.DshDeviceHub={hosts,hostNumbers,hostAliases,setHostAlias,compactSwitch,summary,routeSummary,relaySummary,upgradePlan,upgradeSelection,resumeRoute,verified,pairMode,planning:()=>!!planning,
+    select,selectInPlace:host=>select(host,null,false,true),openCachedRow,backOffline,clear,forget,mount,view,opened,capture,background,refresh,drawNames,sessions,scan,installTree,paired,workspacesReady,companions,otherComputers,
     filterChanged:()=>{restoreFilter=null},pairing:()=>!!pairing}
 })(typeof window==='undefined'?globalThis:window)

@@ -1,7 +1,6 @@
 package com.dshremote.app;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
@@ -23,12 +22,6 @@ final class PairedRoute {
     Mac mac = Mac.getInstance("HmacSHA256");
     mac.init(new SecretKeySpec(token.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
     return LanPairCrypto.hex(mac.doFinal(fields.toString().getBytes(StandardCharsets.UTF_8)));
-  }
-
-  static boolean verify(Context context, String base, String token, SharedPreferences prefs) {
-    String id = prefs.getString("pairing_id", ""), pin = prefs.getString("pairing_pin", "");
-    if (!base.equals(prefs.getString("base", "")) || !token.equals(prefs.getString("token", ""))) return false;
-    return check(context, base, token, id, pin, false) == 200;
   }
 
   static boolean pinMatches(Context context, String base, String pin, boolean allowPlainRelay) throws Exception {

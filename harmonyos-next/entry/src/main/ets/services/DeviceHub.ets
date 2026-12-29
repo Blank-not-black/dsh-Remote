@@ -1,4 +1,4 @@
-import type { HostProfile, RecentVisit } from './ConnectionStore';
+import type { ComputerAlias, HostProfile, RecentVisit } from './ConnectionStore';
 import type { Session } from './Gateway';
 
 export interface PersonalCode {
@@ -14,7 +14,28 @@ export function computerId(id?: string): boolean {
 }
 
 export function computerName(name?: string): string {
-  return typeof name === 'string' ? name.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 48) : '';
+  if (typeof name !== 'string') return '';
+  const safe = name.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, '').trim();
+  return Array.from(safe).slice(0, 48).join('');
+}
+
+// Only explicit local names are shared across authorizations. Imported notes
+// still belong to the selected credential, never to the display group.
+export function savedComputerAliases(profiles: HostProfile[], values?: ComputerAlias[]): ComputerAlias[] {
+  const aliases: ComputerAlias[] = [];
+  if (!Array.isArray(values)) return aliases;
+  const allowed = new Set<string>();
+  for (const profile of profiles) {
+    if (profile.computerId && computerId(profile.computerId)) allowed.add(profile.computerId);
+  }
+  for (const value of values) {
+    if (!value || !allowed.has(value.id)) continue;
+    const name = computerName(value.name);
+    if (!name || Array.from(name).length > 26) continue;
+    aliases.push({ id: value.id, name: name });
+    allowed.delete(value.id);
+  }
+  return aliases;
 }
 
 export function privateAddress(base: string): boolean {
@@ -39,12 +60,13 @@ export function personalDevice(token: string): string {
 export interface Computer {
   id: string;
   name: string;
+  alias?: string;
   selected: HostProfile;
   profiles: HostProfile[];
   active: boolean;
 }
 
-export function computers(profiles: HostProfile[], activeId: string): Computer[] {
+export function computers(profiles: HostProfile[], activeId: string, aliases: ComputerAlias[] = []): Computer[] {
   const groups = new Map<string, Computer>();
   const used = new Set<string>();
   for (const profile of profiles) {
@@ -67,7 +89,9 @@ export function computers(profiles: HostProfile[], activeId: string): Computer[]
   const items = Array.from(groups.values());
   let number = 1;
   for (const item of items) {
-    const label = computerName(item.selected.note) || computerName(item.selected.computerName);
+    const alias = aliases.find(row => row.id === item.id);
+    if (alias) item.alias = alias.name;
+    const label = item.alias || computerName(item.selected.note) || computerName(item.selected.computerName);
     if (label) {
       let name = label;
       let index = 2;

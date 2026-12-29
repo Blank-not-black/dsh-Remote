@@ -5,6 +5,41 @@ const fs=require('node:fs')
 require('../public/device-hub.js')
 const {hosts,hostNumbers,summary,routeSummary}=global.DshDeviceHub
 const scope=(id,token)=>JSON.stringify([id,token])
+test('本机别名跟随主机 ID，换网、换令牌、重扫、共享改名及离线重启都不会串名',()=>{
+  const a='a'.repeat(32),b='b'.repeat(32)
+  const pc=(id,token,url)=>({url,group:'默认',pairing:{id},token,computer:'DESKTOP-35VHSJ3',computerAuto:true})
+  const state={servers:[pc(a,'old','http://lan'),pc(b,'old','http://other'),pc(a,'old','https://relay')],
+    hostAliases:{[a]:'  家里台式机  ',[b]:'笔记本'},server:'http://lan',token:'old'}
+  const rows=hosts(state,scope)
+  assert.deepEqual(rows.map(h=>[h.name,h.original,h.active]),[['家里台式机','DESKTOP-35VHSJ3',true],['笔记本','DESKTOP-35VHSJ3',false]])
+  const relink={...state,servers:[{...pc(a,'new','http://other'),computer:'共享名称',computerAuto:false},pc(b,'old','http://lan')]}
+  const again=hosts(JSON.parse(JSON.stringify(relink)),scope)
+  assert.deepEqual(again.map(h=>[h.name,h.active]),[['家里台式机',false],['笔记本',true]])
+  assert.notEqual(again[0].key,rows[0].key)
+  delete relink.hostAliases[a]
+  assert.equal(hosts(relink,scope)[0].name,'共享名称')
+})
+test('本机改名只更新已知电脑，保存失败可重试，清除后恢复默认并过滤非法和遗留名称',()=>{
+  const {hostAliases,setHostAlias}=global.DshDeviceHub
+  const state={servers:['a','b','c'].map(id=>({id,pairing:{id},token:'t',url:'http://'+id,computer:'书房',computerAuto:false})),hostAliases:{b:'旧名'}}
+  const before=JSON.stringify(state)
+  assert.equal(setHostAlias(state,'b','新名',()=>false),false)
+  assert.equal(JSON.stringify(state),before)
+  for(const name of [' ', 'a\u202eB','\u200b','a\nb','x'.repeat(27),null,12]){
+    assert.equal(setHostAlias(state,'b',name,()=>assert.fail()),false)
+  }
+  assert.equal(setHostAlias(state,'unknown','新名',()=>assert.fail()),false)
+  assert.equal(setHostAlias(state,'b',' 书房 ',()=>true),true)
+  assert.deepEqual(hosts(state,scope).map(h=>h.name),['书房 (2)','书房','书房 (3)'])
+  assert.equal(setHostAlias(state,'c','书房',()=>true),true)
+  assert.deepEqual(hosts(state,scope).map(h=>h.name),['书房 (3)','书房','书房 (2)'])
+  assert.equal(setHostAlias(state,'b','',()=>true),true)
+  assert.deepEqual(state.hostAliases,{c:'书房'})
+  assert.deepEqual(hostAliases(state.servers,{x:'丢弃',a:'\ud800',b:{},c:' 💻办公 '}),{c:'💻办公'})
+  assert.deepEqual(hostAliases([],state.hostAliases),{})
+  assert.deepEqual(hostAliases(state.servers,'bad'),{})
+  assert.equal(state.servers.some(s=>s.computer!=='书房'),false)
+})
 test('device overview counts only slots on active subscriptions including pending activations',()=>{
   const summary=global.DshDeviceHub.relaySummary
   const billing={known:true,services:[{active:true,seats:[{}, {pending:true}]},{active:false,seats:[{}]},{active:true,seats:[]}]}

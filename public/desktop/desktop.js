@@ -933,6 +933,7 @@ function loadServers() {
   // The mobile layout also writes this address book. Preserve its route
   // metadata, but do not restore a claim observed only in a previous session.
   state.hostNumbers = data.hostNumbers
+  state.hostAliases = data.hostAliases
   state.excludedTreeRoutes = data.excludedTreeRoutes
   state.treeRouteState = data.treeRouteState
   state.servers = data.servers.filter(s => s && typeof s.url === 'string').map(({connectedTreeHost, ...s}) => ({
@@ -947,7 +948,8 @@ function loadServers() {
   for (const s of state.servers) ensureGroup(s.group)
   const manual = state.groupActive[state.activeGroup]
   const addresses = activeServers()
-  const selected = addresses.find(s => s.id === manual) || addresses[0]
+  const selected = data.disconnected === true ? null : addresses.find(s => s.id === manual) ||
+    (addresses.length === 1 ? addresses[0] : globalThis.DshSessionCache?.singleGrantRoute?.(addresses))
   state.server = selected?.url || ''
   if (selected) {
     state.token = serverToken(selected)
@@ -958,7 +960,8 @@ function loadServers() {
 }
 function saveServers() {
   const raw = JSON.stringify({
-    servers: state.servers, hostNumbers: state.hostNumbers, groups: state.groups, activeGroup: state.activeGroup,
+    servers: state.servers, hostNumbers: state.hostNumbers, hostAliases: state.hostAliases, groups: state.groups, activeGroup: state.activeGroup,
+    disconnected: !state.server && !state.token && !!state.servers.length,
     excludedTreeRoutes: state.excludedTreeRoutes, treeRouteState: state.treeRouteState,
     autoSelect: state.autoSelect, groupActive: state.groupActive,
   })
@@ -979,6 +982,7 @@ function serverCandidates(targetHost, group = state.activeGroup, targetId) {
 }
 function pingServer(base, token, verifyHost = false, entry) {
   const host = desktopRouteHost(entry)
+  if (globalThis.DshNetwork?.requiresRelayPairing?.(entry)) return Promise.resolve(Infinity)
   if (host) return DshNetwork.pairingAddresses(base, token, host)
     .then(book => book?.id === host ? pingVerifiedServer(base,token,verifyHost) : Infinity, () => Infinity)
   return pingVerifiedServer(base,token,verifyHost)
@@ -1010,6 +1014,8 @@ function dshReachable() {
 }
 
 async function selectFastestServer({ silent = false, reconnect = true, targetGroup, targetHost, targetId } = {}) {
+  // Cold start may clear the active token while verifying a specific saved host.
+  if (silent && !targetGroup && !targetHost && !targetId && !state.server && !state.token) return
   if (silent && globalThis.DshWebSession?.handle === state.token && state.token) return
   const request = selectFastestServer.request = (selectFastestServer.request || 0) + 1
   const connection = captureConnection(), previousGroup = state.activeGroup, group = targetGroup ?? previousGroup
@@ -1223,6 +1229,7 @@ function renderServers() {
   }))
   box.querySelectorAll('[data-auto-group]').forEach(chk => chk.addEventListener('change', (e) => {
     const g = e.target.dataset.autoGroup
+    globalThis.DshAccountTree?.claimGroup?.(state,g)
     state.autoSelect[g] = e.target.checked
     saveServers()
     if (g === state.activeGroup) selectFastestServer({ silent: false })
@@ -1257,7 +1264,10 @@ async function addServer() {
   const token = normalizedServerToken(credential.value)
   if (!token) { credential.focus(); return toast(t('ds.serversTokenMissing'), 'err') }
   if (state.servers.some(s => serverIdentity(s.url, serverToken(s)) === serverIdentity(raw, token))) return toast(t('ds.serversDuplicate'), 'err')
-  const note = (prompt(t('ds.serversPromptNote')) || '').trim()
+  const label = prompt(t('ds.serversPromptNote'))
+  if (label === null) return
+  const note = label.trim()
+  globalThis.DshAccountTree?.claimGroup?.(state,group)
   const id = newServerId()
   state.servers.push({ id, url: raw, note, group, token })
   credential.value = ''
@@ -1282,7 +1292,9 @@ async function editServer(id) {
   if (note === null) return
   const group = prompt(t('ds.serversPromptEditGroup'), s.group || '默认')
   if (group === null) return
-  const wasActive = state.server === s.url && state.token === serverToken(s)
+  const nextGroup = group.trim() || '默认'
+  if (Object.hasOwn(Object.prototype, nextGroup)) return toast(t('ds.groupsDuplicate'), 'err')
+  const wasActive = state.activeGroup === s.group && state.server === s.url && state.token === serverToken(s)
   const changed = raw !== s.url || token !== serverToken(s)
   if (changed && (wasActive || desktopRouteHost(s))) {
     const connection = captureConnection(), before = JSON.stringify(state.servers)
@@ -1290,8 +1302,16 @@ async function editServer(id) {
     if (!connection.valid() || before !== JSON.stringify(state.servers) || !state.servers.includes(s)) return
     if (!Number.isFinite(ms)) return toast(t('ds.speedAllDown'),'err')
   }
-  if (state.groupActive[s.group] === id && group.trim() !== s.group) state.groupActive[s.group] = ''
-  s.url = raw; s.note = note.trim(); s.group = ensureGroup(group.trim() || '默认'); s.token = token
+  if (s.group !== nextGroup || changed || s.note !== note.trim()) {
+    globalThis.DshAccountTree?.claimGroup?.(state,s.group)
+    if (nextGroup !== s.group) globalThis.DshAccountTree?.claimGroup?.(state,nextGroup)
+    if (s.treeHost && s.treeOwner) s.treeManual = true
+    if (s.pairing?.source === 'auto') s.pairing.source = 'saved'
+  }
+  if (raw !== s.url) globalThis.DshAccountTree?.setAddressExcluded?.(state,s,true)
+  if (state.groupActive[s.group] === id && nextGroup !== s.group) state.groupActive[s.group] = ''
+  s.url = raw; s.note = note.trim(); s.group = ensureGroup(nextGroup); s.token = token
+  if (changed) globalThis.DshAccountTree?.setAddressExcluded?.(state,s,false)
   if (wasActive) {
     state.activeGroup = s.group
     state.groupActive[s.group] = id
@@ -1305,12 +1325,13 @@ async function editServer(id) {
 function removeServer(id) {
   const s = state.servers.find(x => x.id === id)
   if (!s) return
+  globalThis.DshAccountTree?.setAddressExcluded?.(state,s,true)
   void window.DshImageCache?.clear(historyCacheScope(s.url,serverToken(s)))
   void window.DshHistory.cacheClear(historyCacheScope(s.url,serverToken(s)))
   clearSessionCache(historyCacheScope(s.url,serverToken(s)))
   state.approvalStore?.remove(historyCacheScope(s.url,serverToken(s)))
   state.servers = state.servers.filter(x => x.id !== id)
-  const wasActive = state.server === s.url && state.token === serverToken(s)
+  const wasActive = state.activeGroup === s.group && state.server === s.url && state.token === serverToken(s)
   for (const g of state.groups) if (state.groupActive[g] === id) state.groupActive[g] = ''
   if (wasActive) {
     state.token = ''; state.server = ''; LS.del('token')
@@ -1333,7 +1354,7 @@ function switchGroup(name,targetHost) {
 function addGroup() {
   const name = (prompt(t('ds.groupsPromptAdd')) || '').trim()
   if (!name) return
-  if (state.groups.includes(name)) return toast(t('ds.groupsDuplicate'), 'err')
+  if (Object.hasOwn(Object.prototype,name) || state.groups.includes(name)) return toast(t('ds.groupsDuplicate'), 'err')
   ensureGroup(name); state.activeGroup = name
   saveServers(); renderServers(); toast(t('ds.groupsAdded', { group: name }), 'ok')
 }
@@ -1341,8 +1362,10 @@ function renameGroup(oldName) {
   if (oldName === '默认') return
   const name = (prompt(t('ds.groupsPromptRename', { group: oldName }), oldName) || '').trim()
   if (!name || name === oldName) return
-  if (state.groups.includes(name)) return toast(t('ds.groupsDuplicate'), 'err')
+  if (Object.hasOwn(Object.prototype,name) || state.groups.includes(name)) return toast(t('ds.groupsDuplicate'), 'err')
   const idx = state.groups.indexOf(oldName)
+  if (idx < 0) return
+  globalThis.DshAccountTree?.claimGroup?.(state,oldName)
   state.groups[idx] = name
   for (const s of state.servers) if (s.group === oldName) s.group = name
   if (state.activeGroup === oldName) state.activeGroup = name
@@ -1356,12 +1379,20 @@ function deleteGroup(name) {
   if (name === '默认') return toast(t('ds.groupsCannotDeleteDefault'), 'err')
   if (!state.groups.includes(name)) return
   if (!confirm(t('ds.groupsConfirmDelete', { group: name }))) return
+  globalThis.DshAccountTree?.claimGroup?.(state,name)
+  const previous = state.servers.find(s=>s.group===name&&s.url===state.server&&serverToken(s)===state.token)
   state.groups = state.groups.filter(g => g !== name)
-  for (const s of state.servers) if (s.group === name) s.group = '默认'
+  for (const s of state.servers) if (s.group === name) {
+    s.group = '默认'
+    if (s.treeOwner && s.treeHost) s.treeManual = true
+    if (s.pairing?.source === 'auto') s.pairing.source = 'saved'
+  }
   delete state.autoSelect[name]; delete state.groupActive[name]
-  if (state.activeGroup === name) state.activeGroup = '默认'
+  if (state.activeGroup === name) {
+    state.activeGroup = '默认'
+    state.groupActive['默认'] = previous?.id || ''
+  }
   saveServers(); renderServers(); toast(t('ds.groupsDeleted'), 'ok')
-  if (state.token) selectFastestServer({ silent: true })
 }
 
 var connectionHealthMonitor
@@ -5134,8 +5165,15 @@ function mountWorkflowDesktop() {
     importTree: tree=>{
       if(!state.server&&globalThis.DshWebSession?.handle===state.token)state.treeOrigin=tree.host
       const current=currentServerEntry()
+      if(current&&[current.pairing?.id,current.treeHost,current.connectedTreeHost].some(id=>id&&id!==tree.host))return
       if(current)current.connectedTreeHost=tree.host
       if(globalThis.DshAccountTree?.mergeRoutes(state,tree,newServerId)){
+        if(globalThis.DshNetwork?.lostTreeRoute?.(state,current)){
+          resetFsForServerDesktop()
+          state.token=''
+          state.server=''
+          LS.del('token')
+        }
         saveServers()
         renderServers()
       }

@@ -7,6 +7,7 @@ import { isIPv4 } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { windowsFirewall } from './lan-windows.mjs'
 import { linuxFirewall } from './lan-linux.mjs'
+import { lanAdapterKind } from './lan-addresses.cjs'
 
 const fail = (code, status = 409) => { throw Object.assign(new Error(code), { code, status }) }
 const virtual = /virtual|vmware|vmnet|vbox|hyper-v|vethernet|docker|tailscale|zerotier|vpn|^(tun|tap|wg|br-|virbr|veth|podman|cni|zt|utun|ppp)/i
@@ -14,11 +15,12 @@ const virtual = /virtual|vmware|vmnet|vbox|hyper-v|vethernet|docker|tailscale|ze
 function adapters(state, interfaces, exclude) {
   const found = new Map()
   for (const [name, group] of Object.entries(interfaces)) {
+    if (virtual.test(name) || ['isolated', 'overlay'].includes(lanAdapterKind(name))) continue
     for (const entry of group || []) {
       const ip = entry.address
       if (entry.internal || !isIPv4(ip) || !state.lanIPs.includes(ip) || exclude.includes(ip) ||
           !['0.0.0.0', '::', ip].includes(state.host)) continue
-      if (!/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip) || virtual.test(name)) continue
+      if (!/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)) continue
       const prefix = Number(entry.cidr?.split('/')[1])
       // Don't open an entire 10/8, point-to-point network or unknown netmask.
       if (!Number.isInteger(prefix) || prefix < 16 || prefix > 30) continue

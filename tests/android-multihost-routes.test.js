@@ -119,6 +119,17 @@ test('receiver groups by verified host and credential, prefers live routes and k
   assert.deepEqual(configs[2].hosts[1].routes, [{ base: relay.url, pairingPin: pin, allowPlainRelay: true }])
 })
 
+test('only verified host aliases reach the receiver, without unpinned encrypted routes',()=>{
+  const { c, a, relay, configs, state }=fixture()
+  state.hostAliases={[A]:'台式机',[B]:'笔记本'}
+  relay.treeEncrypted=true
+  delete relay.cacheRelayPin
+  c.saveBgConfig(true)
+  assert.equal(configs[0].name,'台式机')
+  assert.deepEqual(configs[0].hosts.map(h=>h.name),['台式机','笔记本'])
+  assert.ok(!configs[0].hosts[1].routes.some(r=>r.base===relay.url))
+  assert.equal(configs[0].base,a.url)
+})
 test('receiver excludes ambiguous owners, excluded adapters, altered pins and noncanonical URLs', () => {
   const { c, b, alt, relay, state, configs } = fixture()
   state.servers.push({ ...b, pairing: { id: A, source: 'auto' } },

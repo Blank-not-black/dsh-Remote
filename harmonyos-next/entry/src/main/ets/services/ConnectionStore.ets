@@ -56,7 +56,13 @@ export interface RouteState {
   hosts: Record<string, number>;
 }
 
+export interface ComputerAlias {
+  id: string;
+  name: string;
+}
+
 export interface SavedHosts {
+  computerAliases?: ComputerAlias[];
   routeStates?: RouteState[];
   profiles: HostProfile[];
   activeId: string;

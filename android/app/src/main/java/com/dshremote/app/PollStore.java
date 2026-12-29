@@ -7,6 +7,7 @@ import org.json.JSONObject;
 
 /** Accessed under the same lock as foreground reminders and poll deliveries. */
 final class PollStore {
+  private static final String ACTIVE_NAME = "active_host_name";
   private static final String ROWS = "paired_hosts_v1";
   private static final String[] TRACKED = {
       "seq_mux", "seq_host", "epoch_mux", "epoch_host", "seeded_mux", "seeded_host",
@@ -26,7 +27,7 @@ final class PollStore {
       }
       saved = new PollHosts(prefs.getString("base", ""), prefs.getString("token", ""),
           prefs.getString("pairing_id", ""), prefs.getString("pairing_pin", ""),
-          prefs.getString("client_id", ""), rows);
+          prefs.getString("client_id", ""), rows, prefs.getString(ACTIVE_NAME, ""));
       return saved;
     }
   }
@@ -73,8 +74,10 @@ final class PollStore {
       migrate(context, prefs);
       PollHosts old = read(prefs);
       JSONArray rows = input.optJSONArray("hosts");
+      String name = PollHosts.displayName(input.opt("name"));
+      editor.putString(ACTIVE_NAME, name);
       PollHosts next = new PollHosts(input.optString("base"), input.optString("token"),
-          input.optString("pairingId"), input.optString("pairingPin"), input.optString("clientId"), rows);
+          input.optString("pairingId"), input.optString("pairingPin"), input.optString("clientId"), rows, name);
       // Never leave an old listener running after an empty/invalid update.
       if (next.hosts.isEmpty()) enabled = false;
       float interval = (float) input.optDouble("intervalMin", 0.5);

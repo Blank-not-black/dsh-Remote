@@ -1059,32 +1059,18 @@ public class MainActivity extends BridgeActivity {
     public boolean savePeakReminderConfig(String json) {
       try {
         JSONObject value = new JSONObject(json == null ? "{}" : json);
-        boolean enabled = value.optBoolean("enabled", false);
-        SharedPreferences p = getSharedPreferences(PeakReminderService.PREFS, MODE_PRIVATE);
-        synchronized (PeakReminderService.class) {
-          String base = value.optString("base", ""), token = value.optString("token", "");
-          boolean changed = !base.equals(p.getString("base", "")) || !token.equals(p.getString("token", ""));
-          SharedPreferences.Editor e = p.edit().putBoolean("enabled", enabled).putString("base", base).putString("token", token)
-              .putString("pairing_id", value.optString("pairingId", ""))
-              .putString("pairing_pin", value.optString("pairingPin", "")).putString("client_id",value.optString("clientId", ""));
-          if (changed || !enabled) e.remove("schedule").remove("last_fired_at");
-          e.apply();
-          if (value.optJSONObject("policy") != null) PeakReminderService.storeSchedule(p,value.optJSONObject("policy"));
-        }
-        if (enabled) return PeakReminderService.restoreIfEnabled(MainActivity.this, false);
-        stopService(new Intent(MainActivity.this,PeakReminderService.class));
-        android.app.NotificationManager nm=getSystemService(android.app.NotificationManager.class);
-        if(nm!=null) { nm.cancel(8811);nm.cancel(8812); }
-        return true;
+        return PeakReminderService.configure(MainActivity.this, value);
       } catch (Exception error) { return false; }
     }
 
     @JavascriptInterface
     public String getPeakReminderConfig() {
       try {
-        SharedPreferences p = getSharedPreferences(PeakReminderService.PREFS, MODE_PRIVATE);
-        return new JSONObject().put("enabled",p.getBoolean("enabled",false)).put("running",PeakReminderService.isRunning())
-            .put("status",p.getString("status","stopped")).put("lastSyncAt",p.getLong("last_sync_at",0)).toString();
+        synchronized (PeakReminderService.class) {
+          SharedPreferences p = getSharedPreferences(PeakReminderService.PREFS, MODE_PRIVATE);
+          return new JSONObject().put("enabled", p.getBoolean("enabled", false)).put("running", PeakReminderService.isRunning())
+              .put("status", p.getString("status", "stopped")).put("lastSyncAt", p.getLong("last_sync_at", 0)).toString();
+        }
       } catch(Exception error) { return "{}"; }
     }
 
@@ -1097,9 +1083,7 @@ public class MainActivity extends BridgeActivity {
     @JavascriptInterface
     public boolean stopPeakReminder() {
       try {
-        getSharedPreferences(PeakReminderService.PREFS, MODE_PRIVATE).edit().putBoolean("enabled",false).remove("schedule").apply();
-        stopService(new Intent(MainActivity.this, PeakReminderService.class));
-        return true;
+        return PeakReminderService.configure(MainActivity.this, new JSONObject());
       } catch (Throwable ignored) {
         return false;
       }

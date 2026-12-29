@@ -221,6 +221,41 @@ module.exports = {
      &&!extras.containsValue(owner.token),"exact receiving route, pairing and credential fingerprint, no secrets");
    check(multi?Boolean.TRUE.equals(extras.get("pending_host_only")):"S".equals(extras.get("pending_session")),"correct navigation scope");
   }
+  static void labels(){
+   String base="https://desk",token="fixture-"+A;
+   String label="同名",wide="🙂".repeat(32);
+   JSONObject active=row(label,A,route(base,""),route("https://elsewhere",""));
+   JSONObject other=row(label+"\\u202e\\u200b\\n",B,route("https://other",""));
+   JSONObject stale=row("Old private label",A,route(base,"")).put("token","stale");
+   PollHosts hosts=new PollHosts(base,token,A,"","",new JSONArray().put(stale).put(other).put(active));
+   PendingNotifications.Owner owner=hosts.find(base,token);
+   check(hosts.hosts.size()==2&&owner!=null&&owner.key.equals(hosts.active)&&hosts.find(base,"stale")==null,
+     "only the selected grant for a physical host is polled");
+   check(owner.name.equals(label)&&hosts.find("https://other","fixture-"+B).name.equals(label+" (2)"),
+     "same sanitized labels keep stable suffixes independent of focus");
+   check(hosts.find("https://elsewhere",token).name.equals(label),"all routes share the label");
+   String full="🙂".repeat(26)+" (121)";
+   check(PollHosts.displayName(full).equals(full)&&PollHosts.displayName(123).isEmpty(),"full JS suffix and only strings");
+   check(PollHosts.displayName("\\u200b\\u2028\\u200e\\u00a0").isEmpty(),"no invisible only labels");
+   hosts=new PollHosts(base,token,A,"","",new JSONArray().put(active.put("name",wide+"x")).put(other.put("name",wide+"y")));
+   check(hosts.find(base,token).name.equals(wide)&&hosts.find("https://other","fixture-"+B).name.equals("🙂".repeat(28)+" (2)"),
+     "code point safe truncation still distinguishes collisions");
+   check(hosts.find(base,"stale")==null&&!hosts.active.equals(PendingNotifications.identity(base,token)),
+     "a display name cannot make a paired host legacy");
+   JSONObject untrusted=row("Bad",B,route(base,"")).put("token",token);
+   hosts=new PollHosts(base,token,"","","",new JSONArray().put(active).put(untrusted),"Manual");
+   check(hosts.active.isEmpty()&&hosts.find(base,token)==null&&hosts.find("https://elsewhere",token)!=null,
+     "conflicting host identity never falls back to unverified legacy or drops unrelated routes");
+   hosts=new PollHosts(base,token,A,"","",new JSONArray().put(untrusted));
+   check(hosts.active.isEmpty()&&hosts.hosts.isEmpty(),"no reassignment of active grant to another host");
+   JSONObject pinned=row("Desk",A,route(base,""),route(base,PIN));
+   hosts=new PollHosts(base,token,A,"","",new JSONArray().put(pinned));
+   check(hosts.hosts.isEmpty(),"conflicting TLS pins are not resolved by row order");
+   hosts=new PollHosts(base,token,"","","",new JSONArray()," 手动备注\\u202e ");
+   check(hosts.find(base,token).title("审批").equals("手动备注 · 审批"),"manual top-level label is sanitized");
+   hosts=new PollHosts(base,token,"","","",new JSONArray());
+   check(hosts.find(base,token).title("审批").equals("审批"),"old client without a label");
+  }
   static void selection(JSONObject desktop){
    PollHosts old=new PollHosts("http://legacy/","old","","","",null);
    check(old.hosts.size()==1&&old.active.equals(PendingNotifications.identity("http://legacy","old")),"legacy scope retained");
@@ -254,6 +289,7 @@ module.exports = {
    JSONObject laptop=row("Laptop",B,route("https://laptop",""));
    JSONObject slow=row("Slow",C,route("https://slow",""));
    selection(desktop);
+   labels();
    check(!PairedRoute.pinMatches(null,"https://plain",PIN,false)
      &&PairedRoute.pinMatches(null,"https://plain",PIN,true)
      &&!PairedRoute.pinMatches(null,"https://plain",B+A,true),"plaintext opt-in never bypasses the fingerprint");
@@ -290,8 +326,15 @@ module.exports = {
      int posts=s.manager.posts;
      PendingNotifications.handle(s,lan,event("approval/requested","same-id"),true);
      check(s.manager.posts==posts,"same host replayed through alternate URL remains deduplicated");
+     p.edit().putBoolean(pb+"expired",true).apply();
+     laptop.put("name","工作电脑");
      PollStore.replace(s,p,p.edit(),config(B,"https://laptop",laptop,desktop,slow),true);
+     PendingNotifications.Owner renamed=PollStore.read(p).find(b.base,b.token);
+     check(renamed.name.equals("工作电脑")&&renamed.key.equals(b.key)&&p.getBoolean(pb+"expired",false)
+       &&p.getInt(pb+"seq_mux",0)==41,"renaming preserves identity, cursor and credential expiry");
      check(PollStore.read(p).active.equals(b.key)&&s.manager.active.size()==4,"switching current computer keeps the other notifications");
+     RemotePollService.readMessages(b.key,"T",TaskNotifications.nextStamp(),41);
+     verify(renamed,s.manager.active.get(b.key),false);
      RemotePollService.readMessages(a.key,"S",TaskNotifications.nextStamp(),21);
      check(!s.manager.active.containsKey(a.key)&&s.manager.active.containsKey(b.key),"reading same-named session is host-scoped");
      TaskNotifications.handle(s,lan,status("S",true),true,false);TaskNotifications.handle(s,a,status("S",false),true,false);

@@ -3,7 +3,8 @@ import { preferences } from '@kit.ArkData';
 import { ExchangePeer, ExchangeRotation, reviewRoutes } from '../services/DeviceRoutes';
 import { UI_LANGUAGE, uiLabel } from '../services/UiLabels';
 import { PALETTE_KEY, palette } from '../services/Appearance';
-import { Computer, DevicePreview, computerId, computerRoutes, matchingProfiles, personalDevice, routeOrder, sessionPreviews } from '../services/DeviceHub';
+import { Computer, DevicePreview, computerId, computerName, computerRoutes, matchingProfiles, personalDevice, routeOrder,
+  sameGrant, sessionPreviews } from '../services/DeviceHub';
 import { AccessReply, Controller, DeviceAccess, DeviceCommand, PendingController, accessRequest, allowedCommand,
   roleCommand, roleName } from '../services/DeviceAccess';
 import { Gateway, GatewayError } from '../services/Gateway';
@@ -33,6 +34,7 @@ export struct DeviceHubPage {
   onUpgrade: (id: string) => void = () => {};
   routeStates: () => RouteState[] = () => [];
   onRoutes: (source: Gateway, reply: AccessReply, view: DeviceAccess) => Computer[] = () => this.items;
+  onRename: (source: Gateway, item: Computer, value: string) => Promise<Computer[]> = async () => this.items;
   private updateTimer: number = -1;
   relayOrigins: string[] = [];
   onExit: () => void = () => {};
@@ -48,6 +50,9 @@ export struct DeviceHubPage {
   @State private intent?: DeviceCommand = undefined;
   @State private confirmText: string = '';
   @State private expanded: string = '';
+  @State private editingProfile: string = '';
+  @State private aliasDraft: string = '';
+  @State private aliasError: string = '';
   private readers: Set<Gateway> = new Set();
   private mounted: boolean = false;
 
@@ -110,6 +115,7 @@ export struct DeviceHubPage {
 
   private async refresh(): Promise<void> {
     if (this.loading || this.busy || !this.mounted) return;
+    this.editingProfile = '';
     this.intent = undefined;
     this.previews = [];
     this.loading = true;
@@ -204,9 +210,14 @@ export struct DeviceHubPage {
           const before = this.shown;
           this.shown = next;
           if (!this.loading) {
-            const fresh = next.filter(pc => !before.some(prior => prior.selected.id === pc.selected.id));
-            this.previews = this.previews.filter(p => next.some(pc => pc.id === p.id &&
-              before.some(prior => prior.selected.id === pc.selected.id)));
+            const retained = (pc: Computer): boolean => before.some(prior => prior.id === pc.id &&
+              prior.selected.id === pc.selected.id && sameGrant(prior.selected, pc.selected));
+            if (this.editingProfile && !next.some(pc => pc.selected.id === this.editingProfile && retained(pc))) {
+              this.editingProfile = '';
+              this.aliasDraft = '';
+            }
+            const fresh = next.filter(pc => !retained(pc));
+            this.previews = this.previews.filter(p => next.some(pc => pc.id === p.id && retained(pc)));
             if (fresh.length) void this.worker(fresh);
           }
         });
@@ -220,6 +231,27 @@ export struct DeviceHubPage {
       const reason = (error as GatewayError).code ?? (error as Error).message;
       this.feedback = reason === 'ROLE_CHANGED' || reason === 'ROLE_CONFLICT' ? '设备权限已变化，请刷新核对后重新选择。' :
         sync ? '未能读取设备权限，请检查连接后刷新。' : '未确认操作结果，请刷新核对。';
+    } finally {
+      if (this.mounted) this.busy = false;
+    }
+  }
+
+  private async saveAlias(item: Computer): Promise<void> {
+    if (!this.gateway || this.busy || this.editingProfile !== item.selected.id) return;
+    const name = computerName(this.aliasDraft);
+    if ((this.aliasDraft.trim() && !name) || Array.from(name).length > 26) {
+      this.aliasError = '名称最多 26 个字符，请去掉不可见字符。';
+      return;
+    }
+    this.busy = true;
+    try {
+      const next = await this.onRename(this.gateway, item, name);
+      if (!this.mounted) return;
+      this.shown = next;
+      this.editingProfile = '';
+      this.aliasDraft = '';
+    } catch {
+      if (this.mounted) this.aliasError = '没有保存名称，请刷新后重试。';
     } finally {
       if (this.mounted) this.busy = false;
     }
@@ -275,9 +307,32 @@ export struct DeviceHubPage {
           Text(computerRoutes(item, this.uiLanguage) + (item.active ? ' · ' + uiLabel('当前电脑', this.uiLanguage) : ''))
             .fontSize(12).fontColor(palette(this.paletteId).muted)
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        if (this.editingProfile !== item.selected.id) {
+          UiChip({ label: '重命名', viewId: 'hub_rename_' + item.id, isEnabled: !this.busy, onTap: () => {
+            this.editingProfile = item.selected.id;
+            this.aliasDraft = item.alias ?? '';
+            this.aliasError = '';
+          } })
+        }
         UiChip({ label: item.active ? '会话' : '连接', viewId: 'hub_connect_' + item.id, isEnabled: !this.busy,
           onTap: () => this.onOpen(item.selected.id, '') })
       }.width('100%')
+      if (this.editingProfile === item.selected.id) {
+        TextInput({ text: this.aliasDraft, placeholder: uiLabel('本机名称，留空恢复默认', this.uiLanguage) })
+          .id('hub_name_input').height(44).width('100%').borderRadius(10).backgroundColor(palette(this.paletteId).bg2)
+          .fontColor(palette(this.paletteId).ink).maxLength(52).enabled(!this.busy)
+          .onChange((value: string) => { this.aliasDraft = value; this.aliasError = ''; })
+        Text(uiLabel('仅在本机显示，最多 26 个字符。', this.uiLanguage))
+          .fontSize(12).fontColor(palette(this.paletteId).muted)
+        if (this.aliasError) {
+          Text(uiLabel(this.aliasError, this.uiLanguage)).fontSize(13).fontColor(palette(this.paletteId).error)
+        }
+        Row({ space: 8 }) {
+          UiChip({ label: '保存', viewId: 'hub_name_save', isEnabled: !this.busy, onTap: () => { void this.saveAlias(item); } })
+          UiChip({ label: '取消', viewId: 'hub_name_cancel', isEnabled: !this.busy,
+            onTap: () => { this.editingProfile = ''; this.aliasDraft = ''; } })
+        }
+      }
       if (!this.result(item.id) || this.result(item.id)?.message) {
         Text(uiLabel(this.result(item.id)?.message ?? '正在读取会话…', this.uiLanguage)).fontSize(13).fontColor(palette(this.paletteId).muted)
           .padding({ top: 8 }).width('100%')
@@ -404,7 +459,7 @@ export struct DeviceHubPage {
           } else {
             ForEach(this.shown, (item: Computer) => {
               this.computer(item)
-            }, (item: Computer) => item.id + item.name + item.selected.id + computerRoutes(item))
+            }, (item: Computer) => JSON.stringify([item.id, item.name, item.alias, item.selected.id, computerRoutes(item)]))
           }
           Flex({ wrap: FlexWrap.Wrap }) {
             UiChip({ label: '云中转', viewId: 'hub_relay', isEnabled: !this.busy && !this.intent,

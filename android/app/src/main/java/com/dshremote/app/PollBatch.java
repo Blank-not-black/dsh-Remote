@@ -131,6 +131,7 @@ final class PollBatch {
       if (entries == null || throughSeq <= 0) return false;
       int old = entries.size();
       entries.removeIf(seq -> seq <= throughSeq);
+      if (entries.isEmpty()) sessions.remove(sid);
       count -= old - entries.size();
       return old != entries.size();
     }

@@ -281,6 +281,87 @@ test('refresh persists additions, respects manual mode, and discards stale respo
   assert.equal(picks.length, 2)
 })
 
+test('signed addresses fold old QR entries without deleting or hiding hand-edited routes, and restore them after Wi-Fi returns',async()=>{
+  const {ctx,state,pair}=appFixture()
+  pair(['10.0.0.1','10.0.0.2','10.0.0.3','10.0.0.4','10.0.0.5'])
+  state.servers[1].note='手工备注'
+  state.servers[2].pairing.source='manual'
+  state.servers[3].url='http://10.0.0.4:8888'
+  const book={id:hostId,port:8787,localName:'pc.local',currentVerified:true,ips:['10.0.0.1'],found:[]}
+  ctx.DshNetwork.privateIPv4=network.privateIPv4
+  ctx.DshNetwork.refreshPairedHost=async()=>book
+  await ctx.refreshPairedAddresses()
+  ctx.loadServers()
+  assert.equal(state.servers.length,5)
+  const older=()=>state.servers.filter(s=>ctx.historicalRoute(s))
+  assert.deepEqual(Array.from(older(),s=>s.url),['http://10.0.0.5:8787'])
+  state.autoSelect.main=false
+  assert.equal(older().length,0)
+  state.autoSelect.main=true
+  book.currentVerified=false
+  book.ips=['10.0.0.5']
+  await ctx.refreshPairedAddresses()
+  assert.equal(older().length,1)
+  book.currentVerified=true
+  book.ips=['10.0.0.1','10.0.0.5']
+  await ctx.refreshPairedAddresses()
+  assert.equal(older().length,0)
+  assert.equal(state.servers.length,5)
+})
+test('removing the active route cannot select a different computer in that group on restart',()=>{
+  const {ctx,state,pair}=appFixture()
+  ctx.toast=()=>{}
+  pair(['10.0.0.5'])
+  const active=ctx.currentServerEntry()
+  state.servers.push({id:'other',group:'main',token:'another',url:'http://10.0.0.8:8787'})
+  ctx.removeServer(active.id)
+  ctx.loadServers()
+  assert.deepEqual([state.server,state.token],['',''])
+  assert.equal(state.servers[0].token,'another')
+})
+test('refresh checks the entire book for ownership and keeps tree grants on newly verified routes',async()=>{
+  const {ctx,state,pair}=appFixture()
+  pair(['10.0.0.5'])
+  const current=ctx.currentServerEntry(), elsewhere='http://10.0.0.7:8787', claimed='http://10.0.0.8:8787', fresh='http://10.0.0.9:8787'
+  Object.assign(current,{treeOwner:'account',treeHost:hostId,treeEncrypted:true})
+  ctx.ensureGroup('remote')
+  state.servers.push({...current,id:'other',group:'remote',url:elsewhere},
+    {id:'claimed',group:'remote',url:claimed,token:'other',pairing:{id:'b'.repeat(32),excluded:[]}})
+  ctx.DshNetwork.refreshPairedHost=async()=>({id:hostId,port:8787,localName:'pc.local',currentVerified:true,
+    ips:['10.0.0.5','10.0.0.7','10.0.0.8','10.0.0.9'],found:[elsewhere,claimed,fresh]})
+  await ctx.refreshPairedAddresses()
+  ctx.loadServers()
+  assert.equal(state.servers.length,4)
+  assert.equal(state.servers.find(s=>s.url===elsewhere).group,'remote')
+  assert.equal(state.servers.find(s=>s.url===claimed).token,'other')
+  const learned=state.servers.find(s=>s.url===fresh)
+  assert.deepEqual([learned.treeOwner,learned.treeHost,learned.treeEncrypted],['account',hostId,true])
+})
+test('a QR rescan preserves manual groups, notes and sources, and never duplicates one host across groups',()=>{
+  const {ctx,state,pair}=appFixture()
+  assert.ok(pair(['10.0.0.5','10.0.0.6']))
+  const moved=state.servers[1]
+  moved.group=ctx.ensureGroup('work')
+  moved.note='工作地址'
+  moved.pairing.source='manual'
+  state.groupActive.work=moved.id
+  assert.ok(pair(['10.0.0.6','10.0.0.5','10.0.0.7']))
+  assert.equal(state.servers.length,3)
+  assert.equal(state.activeGroup,'work')
+  assert.equal(ctx.currentServerEntry(),moved)
+  assert.equal(moved.pairing.source,'manual')
+  assert.equal(moved.note,'工作地址')
+  assert.ok(pair(['10.0.0.5'],['10.0.0.6']))
+  assert.ok(state.servers.includes(moved))
+  assert.equal(state.activeGroup,'main')
+})
+test('the first scan for another computer labels its new address group with a recognizable name',()=>{
+  const {ctx,state,pair}=appFixture()
+  state.servers=[{id:'legacy',url:'http://other',token:'other',group:'main'}]
+  assert.ok(pair(['10.0.0.7'],[],{personal:true,computer:'hpnya',computerAuto:true}))
+  assert.equal(state.activeGroup,'hpnya')
+  assert.equal(ctx.currentServerEntry().computer,'hpnya')
+})
 test('secure tunnel QR needs a matching native pin, consent and a working loopback mapping', () => {
   const { ctx, state } = appFixture()
   const origin = 'https://phone.example.test', fingerprint = 'f'.repeat(64), secret = 's'.repeat(43)

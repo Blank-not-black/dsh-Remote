@@ -37,7 +37,7 @@ test('插件运行时：真实挂载 /remote 并执行管理与命令链路', as
   fs.writeFileSync(path.join(configDir, 'token'), TOKEN + '\n', { mode: 0o600 })
 
   const oldEnv = {}
-  for (const key of ['HOME', 'USERPROFILE', 'DSH_REMOTE_AUTOSTART', 'DSH_REMOTE_GATEWAY']) oldEnv[key] = process.env[key]
+  for (const key of ['HOME', 'USERPROFILE', 'DSH_REMOTE_AUTOSTART', 'DSH_REMOTE_GATEWAY', 'DSH_REMOTE_ADVERTISE_HOSTS']) oldEnv[key] = process.env[key]
   process.env.HOME = tmpHome
   process.env.USERPROFILE = tmpHome
   process.env.DSH_REMOTE_AUTOSTART = '0'
@@ -339,6 +339,34 @@ test('插件运行时：真实挂载 /remote 并执行管理与命令链路', as
   assert.equal(credential.headers.get('cache-control'),'no-store')
   assert.equal((await credential.json()).token,TOKEN)
   assert.equal(state.host, '127.0.0.1')
+  // The DSH fixture stays bound to loopback. Simulate the listener DSH reports to the plugin.
+  t.mock.method(os, 'networkInterfaces', () => ({
+    'vEthernet (Default Switch)': [{ family: 'IPv4', address: '172.28.96.1' }],
+    'Wi-Fi': [{ family: 'IPv4', address: '192.168.1.20' }],
+    Tailscale: [{ family: 'IPv4', address: '100.70.2.6' }],
+  }))
+  ctx.webServer.host = '0.0.0.0'
+  process.env.DSH_REMOTE_ADVERTISE_HOSTS = 'desk.tailnet.test'
+  const fallback = await (await fetch(base + '/remote/admin/api/state')).json()
+  assert.deepEqual(fallback.lanIPs, ['desk.tailnet.test', '192.168.1.20', '100.70.2.6'])
+  ctx.webServer.host = '127.0.0.1'
+  await t.test('本地旧网关移除虚拟交换机，新网关的显式地址和外部网关不受影响', async t => {
+    const original = globalThis.fetch, external = process.env.DSH_REMOTE_GATEWAY
+    const reported = { ok: true, host: '0.0.0.0', lanIPs: ['172.28.96.1', '100.70.2.6', 'other.test'] }
+    t.mock.method(globalThis, 'fetch', async url => {
+      if (new URL(url).pathname === '/admin/api/state') return Response.json(reported)
+      assert.equal(new URL(url).pathname, '/health')
+      return Response.json({ ok: true, probe: 'live', service: 'dsh-remote', version: '0.10.1', liveness: { ok: true, pid: 4321 } })
+    })
+    const read = async () => (await (await original(base + '/remote/admin/api/state')).json()).lanIPs
+    assert.deepEqual(await read(), reported.lanIPs)
+    try {
+      delete process.env.DSH_REMOTE_GATEWAY
+      assert.deepEqual(await read(), ['100.70.2.6', 'other.test'])
+      reported.lanAddressPolicy = 1
+      assert.deepEqual(await read(), reported.lanIPs)
+    } finally { process.env.DSH_REMOTE_GATEWAY = external }
+  })
   assert.equal(state.port, ctx.webServer.port)
   assert.equal(state.platform, process.platform)
   assert.equal(state.events.mux.connected, false)

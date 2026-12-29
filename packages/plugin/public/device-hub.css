@@ -127,7 +127,9 @@
 #host-switch .hub-tab:is([data-connection=denied],[data-connection=offline])::before {
   border-color:var(--dsr-warning); border-radius:1px; transform:rotate(45deg);
 }
-.hub-tab-label { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.hub-tab-label,.hub-tab-base { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.hub-tab-numbered { display:inline-flex; }
+.hub-tab-suffix { flex:none; white-space:pre; }
 .hub-tab .hub-symbol svg { width:16px; height:16px; }
 .hub-count { padding:1px 6px; font-size:12px; font-weight:700; color:var(--hub-on-action); background:var(--hub-action); border-radius:12px; }
 [aria-pressed=true] .hub-count { color:var(--hub-ink); background:var(--hub-surface); }
@@ -208,6 +210,16 @@
 .hub-rename .relay-actions button { min-height:48px; min-width:64px; }
 .hub-rename .relay-actions button[type=submit]:enabled { background:var(--hub-action); color:var(--hub-on-action); border-color:transparent; }
 .hub-rename .relay-actions button:disabled { opacity:.5; }
+.hub-rename .relay-actions { flex-wrap:wrap; }
+.hub-rename .hub-reset-name { margin-inline-end:auto; }
+.hub-computer,.hub-host-name { display:flex; align-items:center; min-width:0; padding-inline-end:10px; }
+.hub-computer .hub-row { flex:1; min-width:0; }
+.hub-computer + .hub-computer,.hub-host-name + .hub-host-name { border-top:1px solid var(--hub-rule); }
+.hub-host-name { padding:9px 10px 9px 15px; gap:10px; }
+.hub-host-name bdi { font-size:15px; font-weight:600; color:var(--dsr-text); overflow-wrap:anywhere; }
+.hub-edit-name { flex:none; padding:6px 10px; min-height:44px; min-width:48px; border:0; background:transparent; color:var(--dsr-accent-strong); font-size:14px; font-weight:550; }
+.hub-edit-name:active { background:var(--hub-highlight); border-radius:var(--hub-control); }
+.hub-edit-name:focus-visible { outline:2px solid var(--dsr-accent-strong); }
 .hub-actions { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; padding:4px 12px 8px; gap:8px; }
 .hub-link { border:0; background:none; color:var(--hub-ink); font:inherit; font-size:14px; min-width:48px; min-height:48px; padding:0 6px; }
 .hub-link.hub-danger { color:var(--dsr-error); }
