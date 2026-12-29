@@ -448,6 +448,77 @@ test('插画皮肤四个入口都有独立的素材，设备图标不会叠上�
   }
 })
 
+test('皮肤筛选与官方色板一致，筛选不应用皮肤，选中后只应用一次', async () => {
+  const catalogue = JSON.parse(read('public/skins/custom/official.json'))
+  const themes = Object.entries(catalogue).map(([id, { skin }]) => ({
+    id, sw: [skin.colors.background, skin.colors.panel, skin.colors.accent]
+  }))
+  const elements = []
+  function createElement() {
+    const el = {
+      children: [], dataset: {}, attrs: {}, style: { setProperty() {} },
+      append(...children) { this.children.push(...children) },
+      setAttribute(name, value) { this.attrs[name] = value },
+      addEventListener(event, callback) { this[event] = callback },
+      querySelector() { return null },
+      showModal() { this.open = true },
+      focus() {}, remove() {}
+    }
+    elements.push(el)
+    return el
+  }
+  const window = { matchMedia: () => ({}), dispatchEvent() {}, addEventListener() {}, removeEventListener() {} }
+  window.parent = window
+  const document = {
+    documentElement: createElement(), body: createElement(), querySelector: () => null, createElement,
+    currentScript: { src: 'https://example.invalid/remote/theme.js?v=1' }
+  }
+  vm.runInNewContext(read('public/theme.js'), {
+    window, document, URL, CustomEvent: class {}, getComputedStyle: () => ({ getPropertyValue: () => '' })
+  })
+  const applied = []
+  window.DSHTheme.openPicker({ themes, current: 'nijika', label: id => catalogue[id].skin.name,
+    onSelect: id => applied.push(id) })
+  const cards = elements.filter(el => el.dataset.theme)
+  assert.deepEqual(cards.map(el => el.dataset.theme).sort(), Object.keys(catalogue).sort())
+  assert.deepEqual(cards.filter(el => el.attrs['aria-pressed'] === 'true').map(el => el.dataset.theme), ['nijika'])
+  for (const img of elements.filter(el => el.src)) {
+    const url = new URL(img.src)
+    assert.ok(url.pathname.startsWith('/remote/skins/'))
+    assert.ok(fs.existsSync(path.join(ROOT, 'public', url.pathname.slice('/remote/'.length))))
+  }
+  for (const mode of ['dark', 'light', 'all']) {
+    const filter = elements.find(el => el.dataset.filter === mode)
+    filter.click()
+    assert.equal(filter.attrs['aria-pressed'], 'true')
+    for (const card of cards) {
+      const expected = catalogue[card.dataset.theme].skin.mode
+      assert.equal(card.hidden, mode !== 'all' && expected !== mode)
+    }
+  }
+  assert.deepEqual(applied, [])
+  const target = cards.find(el => el.dataset.theme === 'mono')
+  await Promise.all([target.click(), target.click()])
+  assert.deepEqual(applied, ['mono'])
+})
+
+test('所有内置皮肤的归档和待处理数字均在实色背景上保持对比度', () => {
+  const styles = read('public/styles.css')
+  for (const selector of ['.sc-archive-btn', '.archive-confirm-btn']) {
+    const rule = styles.split(selector + ' {')[1].split('}')[0]
+    assert.equal(cssValue(rule, 'background'), 'var(--dsr-error)')
+    assert.equal(cssValue(rule, 'color'), 'var(--dsr-panel)')
+  }
+  const tablet = read('public/tablet.css')
+  assert.match(tablet, /#quick-pending,#group-drawer-pending\) \{ background:var\(--dsr-error\); color:var\(--dsr-panel\)/)
+  assert.match(tablet, /\.msg\.user a \{ color:var\(--dsr-accent-strong\)/)
+  for (const id of Object.keys(JSON.parse(read('public/skins/custom/official.json')))) {
+    const block = themeBlock(id)
+    const error = cssValue(block.includes('--dsr-error:') ? block : themeBlock('default'), '--dsr-error')
+    assert.ok(contrast(error, cssValue(block, '--dsr-panel')) >= 4.5, id)
+  }
+})
+
 test('设备主题保持可读的导航底色，自定义包可以沿用主机图标', () => {
   const skin = read('public/skins/penguin/skin.css')
   const nav = skin.match(/\.mobile-ui #mobile-nav,[^{]*\.bottom-nav \{([^}]+)\}/)?.[1]

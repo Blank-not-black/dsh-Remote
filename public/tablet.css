@@ -746,7 +746,7 @@ body:is(.phone-portrait,.pad) #conn-badge::after { content:""; width:5px; height
 body.phone-portrait #session-drawer-trigger, body:is(.phone-portrait,.pad) #btn-quick-operations { display:grid; place-items:center; position:relative; width:44px; flex:none; }
 body:is(.phone-portrait,.pad) .topbar :is(#btn-plugin-shortcuts,#btn-quick-operations) { color:var(--dsr-text); }
 body:is(.phone-portrait,.pad) :is(#btn-quick-operations,#btn-plugin-shortcuts,#session-drawer-trigger) svg { width:20px; height:20px; }
-body:is(.phone-portrait,.pad) :is(#quick-pending,#group-drawer-pending) { background:var(--dsr-error); color:white; font:600 11px/16px system-ui; text-align:center; }
+body:is(.phone-portrait,.pad) :is(#quick-pending,#group-drawer-pending) { background:var(--dsr-error); color:var(--dsr-panel); font:600 11px/16px system-ui; text-align:center; }
 
 body.pad .topbar:has(#group-drawer-trigger) { gap:4px; border-bottom:var(--pad-rule); }
 body.pad #group-drawer-trigger { padding:0; min-width:48px; min-height:48px; letter-spacing:0; }
@@ -946,6 +946,7 @@ body:is(.phone-portrait,.pad) #view-session #history .msg.user {
   background:color-mix(in srgb,var(--dsr-accent) 10%,var(--dsr-panel));
 }
 body:is(.phone-portrait,.pad) #view-session #history .msg.user .md { color:var(--dsr-text); }
+body:is(.phone-portrait,.pad) #view-session #history .msg.user a { color:var(--dsr-accent-strong); }
 body:is(.phone-portrait,.pad) #view-session #history .msg.assistant { box-shadow:none; border:0; padding:10px 8px; border-radius:14px; }
 body:is(.phone-portrait,.pad) #view-session #composer-wrap:not(.fs) { border-radius:22px; box-shadow:var(--phone-shadow); }
 body:is(.phone-portrait,.pad) #view-session #composer-input { min-height:44px; }
@@ -1052,10 +1053,27 @@ dialog.phone-detail[open] { display:flex; flex-direction:column; }
   }
   body.phone-portrait #phone-schedule-head:has(+ #view-schedule:not(.hidden)) { display:grid; }
   body.phone-portrait #view-schedule .host-state-actions h1 { display:none; }
+  /* The sticky bar paints edge to edge. Constrain only its contents and the
+     settings body, so neither side exposes the wallpaper beside the title. */
+  body.phone-portrait #main:has(#view-settings:not(.hidden) #settings-home.hidden) {
+    max-width:none; padding-inline:0;
+  }
+  body.phone-portrait:has(#view-settings:not(.hidden) #settings-home.hidden) { padding-bottom:0; }
+  /* Keep white settings cards distinct at the pale edge of the illustrated backgrounds. */
+  html:is([data-theme=fish],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=bocchi],[data-theme=miku])
+    body.phone-portrait:has(#view-settings:not(.hidden)) {
+    min-height:100dvh; background-color:color-mix(in srgb,var(--dsr-bg) 52%,transparent);
+  }
+  body.phone-portrait #view-settings .workflow-subpage { max-width:none; }
+  body.phone-portrait #view-settings .workflow-subpage-body {
+    width:100%; max-width:var(--mobile-page-width); margin-inline:auto; padding-inline:var(--mobile-page-gutter);
+  }
   body.phone-portrait #view-settings .workflow-subpage .workflow-subpage-head {
     position:sticky; top:var(--dsr-safe-top); z-index:4; grid-template-columns:48px minmax(0,1fr) 48px;
-    min-height:54px; padding:0; gap:0; margin:0 0 12px; background:var(--dsr-bg);
+    min-height:54px; padding-block:0; gap:0; margin:0 0 12px; background:var(--dsr-bg);
+    padding-inline:max(var(--mobile-page-gutter),calc((100% - var(--mobile-page-width)) / 2 + var(--mobile-page-gutter)));
   }
+  body.phone-portrait #view-settings #settings-page-servers .workflow-back { margin-bottom:0; }
   body.phone-portrait #view-settings .workflow-back { border:0; color:var(--dsr-accent-strong); background:none; }
   body.phone-portrait #view-settings .workflow-subpage h1 { text-align:center; font:650 17px/1.3 system-ui; letter-spacing:0; }
   body.phone-portrait #view-settings .workflow-subpage-identity { justify-content:center; }
@@ -1066,10 +1084,6 @@ dialog.phone-detail[open] { display:flex; flex-direction:column; }
   body.phone-portrait #view-settings .phone-emblem { margin:8px auto; color:var(--dsr-accent-strong); }
   body.phone-portrait .phone-emblem svg { display:block; width:52px; height:52px; stroke-width:1.3; }
   body.phone-portrait .dsr-theme-picker { width:100%; max-width:none; margin:auto 0 0; max-height:calc(98dvh - var(--dsr-safe-top)); padding-bottom:var(--dsr-safe-b); border:0; border-radius:24px 24px 0 0; }
-  body.phone-portrait .dsr-theme-close { background:var(--phone-track); border:0; border-radius:50%; }
-  body.phone-portrait .dsr-theme-grid { grid-template-columns:repeat(auto-fit,minmax(min(102px,43%),1fr)); gap:12px; padding:12px 16px; }
-  body.phone-portrait .dsr-theme-card { border-radius:14px; }
-  body.phone-portrait .dsr-theme-card[aria-pressed=true] { outline:2px solid var(--dsr-accent-strong); outline-offset:2px; }
   body.phone-portrait #group-drawer[data-full-search] {
     --drawer-open-width:100vw; --drawer-rail-width:0px; inset:0; width:100vw; border-radius:0;
     padding:var(--dsr-safe-top) 0 var(--dsr-safe-b); transition:none; background:var(--dsr-panel);

@@ -93,17 +93,14 @@
     fish: 'blue-fish/mascot.png', penguin: 'penguin/mascot.png', 'penguin-night': 'penguin/mascot.png',
     bocchi: 'bocchi/stand.png', nijika: 'nijika/stand.png', ryo: 'ryo/stand.png', kita: 'kita/stand.png', miku: 'miku/chibi.png'
   }
+  const DARK = new Set(['default', 'dark', 'mono', 'penguin-night', 'penguin-logistics'])
   let picker = null
 
-  function customGroup({ body, dialog, node, en, themes, label }) {
+  function customGroup({ body, dialog, node, en, themes, label, filters }) {
     const tr = (zh, english) => en ? english : zh
-    const group = node('details', 'dsr-theme-group')
+    const group = node('section', 'dsr-theme-group')
     group.dataset.group = 'custom'
-    group.open = !!currentSkin()
-    const summary = node('summary')
-    const count = node('span', 'dsr-theme-count')
-    summary.append(node('span', 'dsr-theme-group-name', tr('我的皮肤', 'My skins')), count,
-      node('span', 'dsr-theme-chevron', '⌄'))
+    group.setAttribute('aria-label', tr('我的皮肤', 'My skins'))
     const note = node('p', 'dsr-theme-hint', library.profile ? tr(
       '用 /dsh-remote-skin 制作皮肤。保存到本机 DSH 配置，重启后可继续使用。',
       'Create with /dsh-remote-skin. Saved in this computer’s DSH profile across restarts.') : tr(
@@ -123,6 +120,7 @@
       if (busy) return
       busy = true
       const waiting = [...group.querySelectorAll('button:enabled')].filter(el => !el.closest('.dsr-skin-agent:not(.dsr-examples)'))
+      if (fn !== refresh) waiting.push(...filters.children)
       for (const button of waiting) button.disabled = true
       group.setAttribute('aria-busy', 'true')
       try { await fn() }
@@ -510,13 +508,15 @@
     }
     async function refresh() {
       pending.replaceChildren()
-      const result = await library.list()
+      message(tr('正在读取皮肤…', 'Loading skins…'))
+      retry.hidden = true
+      const result = await library.list().catch(error => { retry.hidden = false; throw error })
       saved = result.rows
       revision = result.revision
       if (!dialog.open) return
       browse.disabled = false
       create.disabled = false
-      count.textContent = String(saved.length)
+      message(saved.length ? tr('已保存的皮肤', 'Saved skins') + ' · ' + saved.length : '')
       rows.replaceChildren()
       for (const { id, current, previous, skin } of saved) {
         const row = node('section', 'dsr-skin-row')
@@ -583,9 +583,10 @@
     }))
     const create = button(tr('用图片新建', 'Create from images'), () => edit())
     create.disabled = true
-    group.append(summary, note, input, browse, create, examples(), agentTools(), status, pending, rows)
+    const retry = button(tr('重试', 'Retry'), refresh)
+    group.append(note, input, browse, create, examples(), agentTools(), status, retry, pending, rows)
     body.append(group)
-    group.addEventListener('toggle', () => { if (group.open) run(refresh) })
+    run(refresh)
   }
 
   function openPicker({ themes, current = get(), label, lang = 'zh', onSelect = set }) {
@@ -603,63 +604,54 @@
     const header = node('div', 'dsr-theme-header')
     const title = node('h2', '', en ? 'Choose a skin' : '选择皮肤')
     title.id = 'dsr-theme-title'
-    const close = node('button', 'dsr-theme-close', '×')
+    const heading = node('div')
+    const active = node('p', 'dsr-theme-current')
+    heading.append(title, active)
+    const close = node('button', 'dsr-theme-close')
     close.type = 'button'
     close.setAttribute('aria-label', en ? 'Close' : '关闭')
     close.addEventListener('click', () => dialog.close())
-    header.append(title, close)
-    const hint = node('p', 'dsr-theme-hint', en ? 'Choose a skin, or open My skins to customize wallpaper and icons.' : '点选皮肤即可应用。在「我的皮肤」里换壁纸和图标。')
+    header.append(heading, close)
+    const filters = node('div', 'dsr-theme-filters')
+    filters.setAttribute('role', 'group')
+    filters.setAttribute('aria-label', en ? 'Filter skins' : '筛选皮肤')
     const body = node('div', 'dsr-theme-groups')
-    if (library) customGroup({ body, dialog, node, en, themes, label })
+    const grid = node('div', 'dsr-theme-grid')
+    const custom = node('div')
+    body.append(grid, custom)
+    let selecting = false
     for (const group of GROUPS) {
-      const options = group.themes.map(id => themes.find(theme => theme.id === id)).filter(Boolean)
-      if (!options.length) continue
-      const details = node('details', 'dsr-theme-group')
-      details.dataset.group = group.id
-      details.open = options.some(theme => theme.id === current)
-      const summary = node('summary')
-      summary.append(node('span', 'dsr-theme-group-name', en ? group.en : group.zh),
-        node('span', 'dsr-theme-count', String(options.length)))
-      if (details.open) summary.append(node('span', 'dsr-theme-active', en ? 'Current' : '当前使用'))
-      summary.append(node('span', 'dsr-theme-chevron', '⌄'))
-      const grid = node('div', 'dsr-theme-grid')
-      const images = []
-      for (const theme of options) {
+      for (const id of group.themes) {
+        const theme = themes.find(item => item.id === id)
+        if (!theme) continue
         const name = label(theme.id)
-        const selected = theme.id === current
         const card = node('button', 'dsr-theme-card')
         card.type = 'button'
         card.dataset.theme = theme.id
-        card.setAttribute('aria-pressed', String(selected))
+        card.dataset.mode = DARK.has(id) ? 'dark' : 'light'
+        card.title = en ? group.en : group.zh
         card.setAttribute('aria-label', (en ? 'Apply ' : '应用') + name)
         for (const [index, color] of theme.sw.entries()) card.style.setProperty('--preview-' + index, color)
         const preview = node('span', 'dsr-theme-preview')
         preview.setAttribute('aria-hidden', 'true')
+        const img = node('img', ART[id] ? 'dsr-theme-art' : 'dsr-theme-landscape')
+        img.alt = ''
+        img.decoding = 'async'
+        img.loading = 'lazy'
+        img.addEventListener('error', () => img.remove(), { once: true })
+        img.src = new URL('skins/' + (ART[id] || 'tablet/' + id + '.png'), assetBase || document.baseURI).href
         const mock = node('span', 'dsr-theme-mock')
-        mock.append(node('i', 'dsr-theme-mock-title'), node('i', 'dsr-theme-mock-line'),
-          node('i', 'dsr-theme-mock-line'), node('i', 'dsr-theme-mock-button'))
-        preview.append(mock)
-        if (ART[theme.id]) {
-          const img = node('img', 'dsr-theme-art')
-          img.alt = ''
-          img.decoding = 'async'
-          images.push({ img, path: ART[theme.id] })
-          img.addEventListener('error', () => { img.remove() }, { once: true })
-          preview.append(img)
-        }
+        mock.append(node('i', 'dsr-theme-prompt'), node('i', 'dsr-theme-reply'), node('i', 'dsr-theme-input'))
+        preview.append(img, mock)
         const caption = node('span', 'dsr-theme-caption')
-        caption.append(node('span', 'dsr-theme-name', name), node('span', 'dsr-theme-check', selected ? '✓' : ''))
-        const swatches = node('span', 'dsr-theme-swatches')
-        swatches.setAttribute('aria-hidden', 'true')
-        for (const color of theme.sw) {
-          const swatch = node('i')
-          swatch.style.background = color
-          swatches.append(swatch)
-        }
-        card.append(preview, caption, swatches)
+        caption.append(node('span', 'dsr-theme-name', name), node('span', 'dsr-theme-check'))
+        card.append(preview, caption)
         card.addEventListener('click', async () => {
+          if (selecting) return
+          selecting = true
           try { if (library?.profile) await library.deselect() }
           catch {
+            selecting = false
             window.alert(en ? 'Could not update this profile. Reload and try again.' : '无法更新当前配置，请刷新后重试。')
             return
           }
@@ -668,26 +660,55 @@
         })
         grid.append(card)
       }
-      // Closed collections do not fetch their character artwork.
-      const loadImages = () => {
-        if (!details.open) return
-        for (const { img, path } of images.splice(0)) img.src = new URL('skins/' + path, assetBase || document.baseURI).href
-      }
-      details.addEventListener('toggle', loadImages)
-      details.append(summary, grid)
-      body.append(details)
-      loadImages()
     }
-    dialog.append(header, hint, body)
+    function markCurrent(id) {
+      const name = currentSkin()?.name || label(id)
+      active.textContent = (en ? 'Current · ' : '当前使用 · ') + name
+      active.title = name
+      for (const card of grid.children) {
+        const selected = card.dataset.theme === id
+        card.setAttribute('aria-pressed', String(selected))
+      }
+    }
+    function filter(mode) {
+      if (selecting) return
+      for (const btn of filters.children) btn.setAttribute('aria-pressed', String(btn.dataset.filter === mode))
+      grid.hidden = mode === 'custom'
+      custom.hidden = !grid.hidden
+      for (const card of grid.children) card.hidden = mode !== 'all' && card.dataset.mode !== mode
+      // Mount once per dialog. Browsing built-ins must not discard an edit.
+      if (grid.hidden && !custom.firstChild) customGroup({ body: custom, dialog, node, en, themes, label, filters })
+      body.scrollTop = 0
+    }
+    const modes = [['all', '全部', 'All'], ['light', '浅色', 'Light'], ['dark', '深色', 'Dark']]
+    if (library) modes.push(['custom', '我的皮肤', 'My skins'])
+    for (const [mode, zh, english] of modes) {
+      const btn = node('button', 'dsr-theme-filter', en ? english : zh)
+      btn.type = 'button'
+      btn.dataset.filter = mode
+      btn.addEventListener('click', () => filter(mode))
+      filters.append(btn)
+    }
+    dialog.append(header, filters, body)
     dialog.addEventListener('click', event => {
       if (event.target !== dialog) return
       const rect = dialog.getBoundingClientRect()
       if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close()
     })
-    dialog.addEventListener('close', () => { dialog.remove(); if (picker === dialog) picker = null }, { once: true })
+    const syncCurrent = () => markCurrent(get())
+    window.addEventListener('dsh-theme-change', syncCurrent)
+    dialog.addEventListener('close', () => {
+      window.removeEventListener('dsh-theme-change', syncCurrent)
+      dialog.remove()
+      if (picker === dialog) picker = null
+    }, { once: true })
     document.body.append(dialog)
+    markCurrent(current)
     dialog.showModal()
-    close.focus()
+    filter(currentSkin() ? 'custom' : 'all')
+    close.focus({ preventScroll: true })
+    const selected = grid.querySelector('[aria-pressed="true"]')
+    if (selected) body.scrollTop = Math.max(0, selected.getBoundingClientRect().bottom - body.getBoundingClientRect().bottom + 12)
   }
 
   applyCurrent()

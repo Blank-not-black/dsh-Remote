@@ -129,7 +129,16 @@ test('手机竖屏隐藏顶栏后，状态栏底色与设置返回栏在滚动�
   assert.match(bar, /inset:0 0 auto/)
   assert.match(bar, /height:var\(--dsr-safe-top\)/)
   assert.match(bar, /background:var\(--dsr-bg\)/)
-  assert.match(rule('body.phone-portrait #view-settings .workflow-subpage .workflow-subpage-head'), /position:sticky;\s*top:var\(--dsr-safe-top\)/)
+  const header = rule('body.phone-portrait #view-settings .workflow-subpage .workflow-subpage-head')
+  assert.match(header, /position:sticky;\s*top:var\(--dsr-safe-top\)/)
+  assert.match(header, /background:var\(--dsr-bg\)/)
+  assert.match(header, /padding-inline:max\(var\(--mobile-page-gutter\)/)
+  const main = rule('body.phone-portrait #main:has(#view-settings:not(.hidden) #settings-home.hidden)')
+  assert.match(main, /max-width:none;\s*padding-inline:0/)
+  assert.match(rule('body.phone-portrait #view-settings .workflow-subpage-body'), /max-width:var\(--mobile-page-width\).*padding-inline:var\(--mobile-page-gutter\)/)
+  const workflow = fs.readFileSync(path.join(__dirname, '../public/workflow.css'), 'utf8')
+  assert.doesNotMatch(workflow, /#main:has\([^{}]*#settings-page-notify[^{}]*\)\s*\{[^}]*padding:/)
+  assert.doesNotMatch(workflow, /#settings-page-notify \.workflow-back-arrow\s*\{[^}]*border:/)
 })
 
 test('竖屏审批与操作回执只滚动正文，标题与系统栏留白不滚动', () => {

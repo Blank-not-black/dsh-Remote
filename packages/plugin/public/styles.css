@@ -384,7 +384,7 @@ a.mini-btn { text-decoration: none; display: inline-flex; align-items: center; }
 .session-swipe .wb-session { position: relative; z-index: 1; transform: translateX(var(--swipe-x, 0)); transition: transform .18s ease; }
 .session-swipe.revealed .wb-session { transform: translateX(-92px); }
 .wb-sessions .session-swipe { border-radius: 8px; }
-.sc-archive-btn { position: absolute; inset: 0 0 0 auto; z-index: 0; width: 92px; display: grid; place-items: center; padding: 0; background: var(--dsr-error); color: #fff; font-size: 13px; font-weight: 700; }
+.sc-archive-btn { position: absolute; inset: 0 0 0 auto; z-index: 0; width: 92px; display: grid; place-items: center; padding: 0; background: var(--dsr-error); color: var(--dsr-panel); font-size: 13px; font-weight: 700; }
 .sc-archive-btn:active { filter: brightness(.9); }
 .empty { text-align: center; color: var(--dsr-muted); padding: 34px 0; }
 
@@ -1378,7 +1378,7 @@ button.overview-attention-item, button.overview-session-item { cursor:pointer; }
 .archive-summary-row + .archive-summary-row { border-top: 1px solid var(--dsr-line); }
 .archive-summary-row > span { color: var(--dsr-muted); }
 .archive-summary-row strong, .archive-summary-row code { min-width: 0; color: var(--dsr-text); overflow-wrap: anywhere; word-break: break-word; }
-.archive-confirm-btn { flex: 1; padding: 11px 14px; border-radius: 12px; font-size: 15px; font-weight: 700; border: 1px solid var(--dsr-error); background: var(--dsr-error); color: #fff; }
+.archive-confirm-btn { flex: 1; padding: 11px 14px; border-radius: 12px; font-size: 15px; font-weight: 700; border: 1px solid var(--dsr-error); background: var(--dsr-error); color: var(--dsr-panel); }
 .archive-confirm-btn:active { filter: brightness(.9); }
 .announcement-card { border-top: 3px solid var(--dsr-accent); }
 /* Portrait v4, 43 编辑侧栏. Keep the palette local to the notice. */

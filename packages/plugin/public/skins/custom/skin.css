@@ -87,6 +87,7 @@ html[data-skin-images~="back"] .workflow-back-arrow {
   font-size: 0; background: var(--dsr-skin-back) center / 22px 22px no-repeat;
 }
 html[data-skin-images~="back"] .workflow-back-arrow { width: 24px; height: 24px; }
+html[data-skin-images~="back"] :is(.workflow-back-arrow, #btn-back) > svg { visibility: hidden; }
 html[data-skin-images~="attachment"] #btn-image {
   background: var(--dsr-skin-attachment) center / 24px 24px no-repeat;
 }
@@ -115,7 +116,7 @@ html[data-skin-images~="send"] #btn-send::before {
 html[data-skin-images~="send"] .composer:has(.workflow-steer:not([hidden])) #btn-send::before,
 html[data-skin-images~="send"] #btn-send:is(.send-hold-ready,:disabled)::before { content: none; }
 
-.dsr-theme-group[data-group="custom"] .dsr-theme-hint { margin: 12px; }
+.dsr-theme-group[data-group="custom"] .dsr-theme-hint { margin: 0 0 14px; overflow-wrap: anywhere; }
 .dsr-skin-button {
   font: inherit; font-size: 13px; color: var(--dsr-text); background: var(--dsr-panel-2);
   border: 1px solid var(--dsr-line); border-radius: 10px; padding: 6px 11px; min-height: 42px; cursor: pointer;
@@ -123,8 +124,9 @@ html[data-skin-images~="send"] #btn-send:is(.send-hold-ready,:disabled)::before 
 .dsr-skin-button.primary { color: var(--dsr-on-accent); background: var(--dsr-accent); font-weight: 600; }
 .dsr-skin-button:disabled { cursor: default; }
 .dsr-theme-group[aria-busy] .dsr-skin-button:disabled { opacity: .6; cursor: progress; }
-.dsr-theme-group > .dsr-skin-button { margin: 0 0 12px 12px; width: calc(50% - 18px); padding-inline: 4px; }
-.dsr-skin-agent { margin: 0 12px 10px; border-top: 1px solid var(--dsr-divider); font-size: 13px; }
+.dsr-theme-group > .dsr-skin-button { margin-bottom: 12px; width: calc(50% - 5px); padding-inline: 4px; }
+.dsr-theme-group > .dsr-skin-button + .dsr-skin-button { margin-inline-start: 10px; }
+.dsr-skin-agent { margin: 0 0 8px; border-top: 1px solid var(--dsr-divider); font-size: 14px; }
 .dsr-skin-agent :is(div,textarea)[hidden] { display: none; }
 .dsr-skin-agent .dsr-agent-toggle {
   display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 42px;
@@ -138,8 +140,12 @@ html[data-skin-images~="send"] #btn-send:is(.send-hold-ready,:disabled)::before 
 .dsr-example-grid i { width: 13px; height: 13px; flex: none; border-radius: 50%; border: 1px solid #8885; }
 .dsr-example-grid [aria-pressed="true"] { background: var(--dsr-accent-soft); border-color: var(--dsr-accent); }
 .dsr-examples .dsr-skin-actions .dsr-skin-button { flex: 1; min-height: 44px; }
-.dsr-agent-toggle::after { content: '⌄'; font-size: 18px; }
-.dsr-agent-toggle[aria-expanded="true"]::after { transform: rotate(180deg); }
+.dsr-theme-group :is(.dsr-skin-button,.dsr-agent-toggle) { min-height: 48px; overflow-wrap: anywhere; }
+.dsr-agent-toggle::after {
+  content: ''; flex: none; width: 7px; height: 7px; margin: 0 6px;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+.dsr-agent-toggle[aria-expanded="true"]::after { transform: rotate(225deg); }
 .dsr-skin-agent p, .dsr-skin-agent .dsr-agent-status { color: var(--dsr-muted); line-height: 1.55; overflow-wrap: anywhere; margin: 0; }
 .dsr-agent-status:not(:empty) { padding-top: 8px; }
 .dsr-skin-agent textarea {
@@ -150,7 +156,7 @@ html[data-skin-images~="send"] #btn-send:is(.send-hold-ready,:disabled)::before 
 .dsr-theme-group:has(.dsr-skin-pending:not(:empty)) .dsr-skin-agent { display: none; }
 .dsr-skin-status:not(:empty) { margin: 0 12px 12px; color: var(--dsr-muted); font-size: 13px; overflow-wrap: anywhere; }
 .dsr-skin-pending:not(:empty), .dsr-skin-row { padding: 12px; border-top: 1px solid var(--dsr-line); overflow-wrap: anywhere; }
-.dsr-skin-pending:not(:empty) { background: var(--dsr-accent-soft); }
+.dsr-skin-pending:not(:empty) { border: 0; border-radius: 16px; background: var(--dsr-accent-soft); }
 .dsr-skin-pending p { margin: 0 0 10px; font-size: 14px; }
 .dsr-skin-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
 .dsr-skin-actions .dsr-skin-button { flex: 1 0 auto; }
