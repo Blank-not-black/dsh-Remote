@@ -7470,7 +7470,7 @@ async function openFsPreview(pathValue, name) {
     const markdown = data.extension === '.md' || data.extension === '.markdown'
     const htmlPreview = (data.extension === '.html' || data.extension === '.htm') && !!window.DshGenUi
     $('file-preview-tabs').classList.toggle('hidden', !markdown && !htmlPreview)
-    if (markdown) $('file-preview-rendered').innerHTML = window.mdToHtml(data.content || '')
+    if (markdown) $('file-preview-rendered').innerHTML = window.mdToHtml(data.content || '', { filePreview: true })
     if (htmlPreview) $('file-preview-rendered').innerHTML = window.DshGenUi.html(data.content || '')
     showFsPreviewMode(markdown || htmlPreview ? 'rendered' : 'source')
   } catch (e) {

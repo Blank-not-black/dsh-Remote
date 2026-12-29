@@ -1,7 +1,7 @@
 {
   "name": "dsh-remote",
-  "version": "0.10.1-rc.16",
-  "androidVersionCode": 8150,
+  "version": "0.10.1-rc.19",
+  "androidVersionCode": 8153,
   "private": true,
   "dsh": {
     "bundle": {
@@ -16,7 +16,7 @@
     }
   },
   "description": "DSH Remote：DeepSeek Harness 手机远程控制台，查看会话、接审批、回答提问、继续对话与收发文件；内置网关，支持 Android 与手机/桌面 WebUI。",
-  "updateNotes": "切换电脑时，审批、队列、文件和历史记录按主机与授权隔离。同一台电脑换线后可核对发送结果并继续上传。多台电脑离线修改同一授权时，管理员可查看并解决冲突。修复 DSH 0.4 会话搜索，统一应用图标。",
+  "updateNotes": "Markdown 文件预览支持常用 Mermaid 流程图、时序图、状态图和饼图，以及多种语言的代码高亮。可展开图表源码，未支持的语法保留原文。",
   "bin": "gateway.js",
   "pkg": {
     "assets": [

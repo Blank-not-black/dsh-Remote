@@ -185,7 +185,7 @@
       content.replaceChildren(element('code','workflow-muted',value.path||path))
       const source=element('pre','workflow-file-source',value.content||'');content.append(source)
       if(/\.md$|\.markdown$/i.test(name)&&root.mdToHtml){
-        const rendered=element('div','workflow-file-markdown');rendered.innerHTML=root.mdToHtml(value.content||'');content.append(rendered);source.hidden=true
+        const rendered=element('div','workflow-file-markdown');rendered.innerHTML=root.mdToHtml(value.content||'', { filePreview: true });content.append(rendered);source.hidden=true
         const toggle=button('源码 / 预览','Source / preview',()=>{source.hidden=!source.hidden;rendered.hidden=!rendered.hidden})
         content.prepend(toggle);translate()
       }
