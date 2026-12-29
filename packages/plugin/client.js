@@ -226,6 +226,7 @@ window.__ModuleLoader__.load({
       STARTUP_FAILED: '无法更改登录自启，请在网关与版本中刷新状态。', CHECK_FAILED: '更新检查暂不可用，请确认网关版本与运行状态。',
       PORT_LOCKED: '当前端口由环境变量或外部网关指定。', PORT_CHANGED: '当前端口已变化，请重新确认。',
       INVALID_PORT: '端口必须为 1 至 65535 之间的整数。', PORT_FAILED: '无法更改端口，请检查原网关状态和写入权限。',
+      SAVE_ADDRESS_FAILED: '地址已变动或网关无法保存选择，请刷新后重试。',
       INVALID_HOST: '请输入有效的非回环 IPv4 地址或主机名，不含协议和端口。', STATS_FAILED: '暂无可用的用量统计。',
       KEY_UPDATE_FAILED: '密钥操作未完成，请刷新后检查当前权限。', LAN_FAILED: '无法更新限时配对，请核对独立密钥模式及当前网络。',
       INVALID_FILE: '请选择有效的云中转激活文件。', FILE_EXPIRED: '激活文件已过期，请重新领取。',
@@ -274,7 +275,7 @@ window.__ModuleLoader__.load({
     const manualKey = 'dshAdminManualHostIPsV1'
     const status = (text, tone) => h('span', { className: 'status ' + (tone || '') }, text)
     const detail = (key, value) => div('row', div('fill', key), sub(value))
-    const orderIPs = ips => Array.from(new Set(ips)).sort((a, b) => Number(a.startsWith('169.254.')) - Number(b.startsWith('169.254.')))
+    const orderIPs = ips => Array.from(new Set(ips.map(ip => ip.toLowerCase()))).sort((a, b) => Number(a.startsWith('169.254.')) - Number(b.startsWith('169.254.')))
     const localIP = ip => /^(127\.|::1$|::ffff:127\.)/.test(ip)
     function validHost(host) {
       if (typeof host !== 'string' || !host || host.length > 253 || /(^|\.)localhost$|^(0|127)\./i.test(host)) return false
@@ -288,11 +289,11 @@ window.__ModuleLoader__.load({
     function getManual(data) {
       try {
         const value = JSON.parse(localStorage.getItem(manualKey) || '{}')[hostIPScope(data, true)]
-        if (Array.isArray(value)) return value.filter(validHost).slice(0, 32)
+        if (Array.isArray(value)) return value.filter(validHost).map(ip => ip.toLowerCase()).slice(0, 32)
       } catch {}
       return []
     }
-    function getExclusions(data) {
+    function savedExclusions(data) {
       const scope = hostIPScope(data)
       try {
         const prefs = JSON.parse(localStorage.getItem(storageKey) || '{}')
@@ -308,6 +309,16 @@ window.__ModuleLoader__.load({
       } catch {}
       return []
     }
+    function getExclusions(data) {
+      const disabled = new Set(savedExclusions(data).map(ip => ip.toLowerCase()))
+      for (const o of data.lanOptions || []) {
+        if (o.custom) disabled.delete(o.ip)
+        if (!o.enabled && (o.custom || !data.manual?.includes(o.ip))) disabled.add(o.ip)
+      }
+      return [...disabled]
+    }
+    const networkKind = { configured: '指定地址', wifi: '无线网络', other: '本机网卡', overlay: '虚拟组网',
+      proxy: '代理隧道', isolated: '虚拟机或容器内部网络', linkLocal: '链路本地地址', hotspot: '热点或 Wi-Fi 直连', vpn: 'VPN 专用网络' }
     async function callSettings(action, payload, controller) {
       const timer = setTimeout(() => controller.abort(), action === 'summary' ? 9000 :
         ['lanAllow', 'lanInspect'].includes(action) ? 390000 : 45000)
@@ -513,7 +524,7 @@ window.__ModuleLoader__.load({
           const prev = current.current
           const extra = value.running ? getManual(value) : []
           const ips = orderIPs([...(value.ips || []), ...extra])
-          const disabled = value.running ? getExclusions({ ...value, ips }) : []
+          const disabled = value.running ? getExclusions({ ...value, ips, manual: extra }) : []
           const next = { data: value, excluded: disabled, manual: extra }
           const changedInstance = prev.data && value.instance !== prev.data.instance
           if (!value.running || !value.local || changedInstance || prev.data && (value.hostname !== prev.data.hostname || value.port !== prev.data.port || value.dedicated !== prev.data.dedicated)) {
@@ -687,16 +698,30 @@ window.__ModuleLoader__.load({
           if (done) done(result)
         })
       }
-      function toggle(ip) {
+      function toggle(ip, restore = false) {
+        const options = data.lanOptions || []
+        const affected = options.filter(o => !ip || o.ip === ip)
         if (ip && !excluded.includes(ip) && addresses.length === 1) return change({ error: '请至少保留一个连接地址。' })
-        const values = ip ? (excluded.includes(ip) ? excluded.filter(i => i !== ip) : [...excluded, ip])
-          : excluded.filter(i => !allIPs.includes(i))
-        try {
-          const prefs = JSON.parse(localStorage.getItem(storageKey) || '{}')
-          prefs[hostIPScope(data)] = values
-          localStorage.setItem(storageKey, JSON.stringify(prefs))
-          change({ excluded: values, code: null, error: '' })
-        } catch { change({ error: '无法保存地址选择，请检查本机存储。' }) }
+        const selected = ip ? excluded.includes(ip) : true
+        const save = lanOptions => {
+          const next = { ...data, lanOptions }
+          try {
+            // Only persist local exceptions here. Gateway defaults may change with the network.
+            const prefs = JSON.parse(localStorage.getItem(storageKey) || '{}')
+            const disabled = new Set(savedExclusions(data))
+            for (const addr of allIPs) {
+              if (ip && ip !== addr || restore && !affected.some(o => o.ip === addr)) continue
+              if (selected || affected.length) disabled.delete(addr)
+              else disabled.add(addr)
+            }
+            prefs[hostIPScope(data)] = [...disabled]
+            localStorage.setItem(storageKey, JSON.stringify(prefs))
+            change({ data: next, excluded: getExclusions({ ...next, manual }), code: null, error: '' })
+          } catch { change({ error: '无法保存地址选择，请检查本机存储。' }) }
+        }
+        if (!affected.length) return save(data.lanOptions)
+        const changes = affected.map(o => ({ ip: o.ip, enabled: restore ? null : selected }))
+        mutate('lanChoices', { host: data.host, instance: data.instance, changes }, value => save(value.lanOptions))
       }
       function editHost(value, remove = false) {
         const host = (value || '').trim().toLowerCase()
@@ -708,7 +733,7 @@ window.__ModuleLoader__.load({
           const values = remove ? manual.filter(ip => ip !== host) : [...manual, host]
           prefs[hostIPScope(data, true)] = values
           localStorage.setItem(manualKey, JSON.stringify(prefs))
-          change({ manual: values, form: {}, code: null, error: '' })
+          change({ manual: values, excluded: getExclusions({ ...data, manual: values }), form: {}, code: null, error: '' })
         } catch { change({ error: '无法保存手动地址，请检查本机存储。' }) }
       }
       const btn = (title, onClick, style = '', icon, disabled = false) =>
@@ -1144,7 +1169,7 @@ window.__ModuleLoader__.load({
           section('连接与服务',
             data.local && row('key', '我的设备', '电脑与控制设备', () => go('owner'), '管理多台电脑和云中转期数'),
             row('gateway', '网关与版本', gatewayValue, openGateway),
-            ready && row('wifi', '连接地址', data.localOnly ? '仅限本机' : '局域网 ' + addresses.length + ' 个' +
+            ready && row('wifi', '连接地址', data.localOnly ? '仅限本机' : '已启用 ' + addresses.length + ' / ' + allIPs.length + ' 个' +
               (relay?.configured ? ' · 公网' + (relayPhase[relay.phase] || '已绑定') : ''), () => go('network')),
             row('cloud', '云中转', ['authorization-inactive', 'reconnecting', 'quota-exceeded', 'error'].includes(relay?.phase)
               ? status(relayPhase[relay.phase], 'attention') : relay?.configured && !expiring && relay.expiresAt && !application?.id ?
@@ -1318,20 +1343,23 @@ window.__ModuleLoader__.load({
         return div('stack',
           div('line', div('fill', h('b', null, '局域网直连 · ' + data.hostname),
             sub('端口 ' + data.port + ' · 已启用 ' + addresses.length + ' / ' + allIPs.length + ' 个地址')),
+            !!data.lanOptions?.length && btn('恢复推荐', () => toggle(null, true), 'quiet'),
             btn('全部启用', () => toggle(), '', null, addresses.length === allIPs.length)),
           !!allIPs.length && div('box', ...allIPs.map(ip => {
+            const option = data.lanOptions?.find(o => o.ip === ip)
             const added = manual.includes(ip)
             const enabled = !excluded.includes(ip)
             return h('div', { className: 'row', key: ip },
               h('label', { className: 'fill line' },
-                h('input', { type: 'checkbox', checked: enabled, onChange: () => toggle(ip) }),
-                div('fill', h('span', null, ip), added && sub(data.ips.includes(ip) ? '手动添加 · 系统也已发现' : '手动添加'))),
+                h('input', { type: 'checkbox', checked: enabled, disabled: !!busy, onChange: () => toggle(ip) }),
+                div('fill', h('span', null, ip), added ? sub(data.ips.includes(ip) ? '手动添加 · 系统也已发现' : '手动添加') :
+                  option && sub((option.recommended ? '推荐' : '可选') + ' · ' + (networkKind[option.kind] || '本机网卡') + (option.custom ? ' · 已自选' : '')))),
               btn('复制 ' + ip, () => copy('http://' + ip + ':' + data.port, '已复制连接地址。'), 'only quiet', 'copy'),
               added && btn('移除 ' + ip, () => editHost(ip, true), 'only quiet', 'close'))
           })),
           div('tools', div('fill', input('host', null, { 'aria-label': '主机地址', placeholder: 'IPv4 地址或主机名', maxLength: 253, spellCheck: false })),
             btn('添加地址', () => editHost(form.host), '', 'plus', !form.host?.trim())),
-          sub('新网卡默认启用。仅添加属于这台电脑的可信地址。选择保存在当前 DSH，已配对手机在重新连通后同步主机地址。'),
+          sub(data.lanOptions ? '默认勾选推荐地址。需要使用热点或虚拟网络时可自行勾选。手机重新连接后同步已启用地址。' : '仅添加属于这台电脑的可信地址。选择保存在当前 DSH。'),
           data.local && btn('检查局域网连接', () => go('doctor', { parent: 'network' }), '', 'doctor'),
           div('note stack', div('line', div('fill', h('b', null, '公网中转 · ' + (relayPhase[relay?.phase] || service)),
             relay?.publicUrl && sub(relay.publicUrl)), btn('管理中转', openRelay)),
@@ -1351,6 +1379,7 @@ window.__ModuleLoader__.load({
           h(PhoneCode, { matrix: code.matrix }),
           download ? sub('下载地址 · ' + code.downloadHost) :
             status('等待手机连接' + (code.relayUrl ? ' · 支持外网访问' : ''), ''),
+          !download && !!data.lanOptions?.length && btn('选择连接地址（' + addresses.length + '/' + allIPs.length + '）', () => go('network'), 'quiet', 'wifi'),
           data.local && btn(download ? '下载失败？检查连接' : '扫码没反应？检查连接',
             () => go('doctor', { parent: page }), 'quiet', 'doctor'),
           code.pairId && btn('旧版客户端配对', () => showCode({ reserve: data.dedicated }), 'quiet'),
@@ -1363,7 +1392,8 @@ window.__ModuleLoader__.load({
         if (download) return div('stack', sub('下载失败时可换一个地址，配对时仍会导入全部启用地址。'),
           div('box', ...addresses.map(ip => h('button', { key: ip, type: 'button', className: 'row', disabled: !!busy, onClick: () => showCode({ ip }, true) },
             glyph('qr'), div('fill', ip), glyph('next', 14)))))
-        return div('stack', sub('一次扫码保存 ' + addresses.length + ' 个地址。请让手机和电脑处于同一局域网。'),
+        return div('stack', sub('已启用 ' + addresses.length + ' 个地址。请让手机和电脑处于同一局域网。'),
+          !!data.lanOptions?.length && btn('选择连接地址', () => go('network'), 'quiet', 'wifi'),
           data.dedicated && !data.quickPair ? h(React.Fragment, null,
             input('name', '新设备备注', { placeholder: '留空将优先显示手机型号', maxLength: 40 }),
             btn('创建设备密钥并显示配对码', () => showCode({ create: true, name: form.name }), 'primary', 'qr'),

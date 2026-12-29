@@ -518,15 +518,20 @@
       const encrypted=!!host.encrypted||routes.some(s=>s.cacheRelayPin)
       const urls=new Set([...advertised].filter(url=>!blocked(url)&&
         (url.startsWith('https:')?!encrypted:!deniedIPs.has(new URL(url).hostname))))
-      const duplicates=new Set()
+      const duplicates=new Set(), keepers=new Map()
+      const endpoint=url=>{try{return new URL(url).href.replace(/\/+$/,'')}catch{return url}}
+      const rank=s=>!managed(s)?0:active(s)?1:state.groupActive[s.group]===s.id?2:3
+      for(const s of routes){
+        const key=endpoint(s.url), previous=keepers.get(key)
+        if(!previous||rank(s)<rank(previous))keepers.set(key,s)
+      }
       for(const s of routes){
         if(!managed(s))continue
-        const same=routes.filter(o=>o.url===s.url)
-        const keep=same.find(o=>!managed(o))||same.find(active)||same[0]
+        const keep=keepers.get(endpoint(s.url))
         if(keep!==s&&!(s.group===state.activeGroup&&keep.group!==s.group&&active(s)))duplicates.add(s)
       }
       removeWhere(s=>managed(s)&&(duplicates.has(s)||encrypted&&s.url.startsWith('https:')||
-        !active(s)&&!urls.has(s.url)&&(host.urls.length>0||blocked(s.url))))
+        !active(s)&&!urls.has(endpoint(s.url))&&(host.urls.length>0||blocked(s.url))))
       for(const s of state.servers){
         // Keep manually edited rows, but never silently downgrade them
         // to plaintext or copy a PIN from a sibling.

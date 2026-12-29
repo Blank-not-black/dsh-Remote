@@ -41,6 +41,25 @@ test('exclude host-only switches and container bridges by adapter, never by priv
   assert.ok(duplicate.addresses.includes('172.28.96.1') && !duplicate.ignored.has('172.28.96.1'))
 })
 
+test('show every distinct interface, default to routed LAN and trusted overlays and keep per-IP choices', () => {
+  const interfaces = () => ({ ...desktop, Ethernet: [nic(direct[0]), nic('198.19.5.6')],
+    FlClash: [nic('198.18.0.1')], '本地连接* 10': [nic('192.168.137.1')], 'Radmin VPN': [nic('26.10.2.4')],
+    Bluetooth: [nic('169.254.3.4')], Bad: [nic('224.1.2.3'), nic('0.0.0.0'), nic('1.2.3.256')] })
+  const baseline = lanCandidates({ interfaces })
+  assert.deepEqual(baseline.addresses, direct)
+  assert.equal(baseline.options.length, 10)
+  assert.deepEqual(baseline.options.filter(o => !o.enabled).map(o => o.kind),
+    ['hotspot', 'vpn', 'linkLocal', 'isolated', 'isolated', 'proxy', 'proxy'])
+  const choices = new Map([[direct[0],false], ['192.168.137.1',true], ['172.28.96.1',true]])
+  const selected = lanCandidates({ interfaces, choices })
+  assert.deepEqual(selected.addresses, [...direct.slice(1),'192.168.137.1','172.28.96.1'])
+  assert.deepEqual(new Set(selected.adapters.map(n => n.address)), new Set(selected.addresses))
+  assert.equal(selected.options.find(o => o.ip === '172.28.96.1').recommended, false)
+  assert.deepEqual(lanCandidates({ interfaces: () => ({ 'Local Area Connection* 2': [nic('10.0.0.3')] }) }).addresses, ['10.0.0.3'])
+  assert.deepEqual(configuredAdvertisedHosts('DESK.test,desk.test'), ['desk.test'])
+  assert.deepEqual(lanTreeUrls([...direct,...direct], 8787), direct.map(ip => 'http://' + ip + ':8787'))
+})
+
 test('explicit addresses survive filtered NICs, missing interfaces and relay slot limits', () => {
   const advertised = configuredAdvertisedHosts('172.28.96.1, desk.tailnet.test 172.28.96.1,127.1,0x7f000001,localhost,wrong/path')
   assert.deepEqual(advertised, ['172.28.96.1', 'desk.tailnet.test'])
@@ -107,4 +126,23 @@ test('standalone gateway signs and publishes the same filtered routes to admin Q
     body: JSON.stringify({ action: 'create', cloud: false }) })
   assert.equal(response.status, 200)
   assert.deepEqual((await response.json()).hosts[0].urls, direct.map(urlFor))
+  assert.equal(state.lanOptions.length, 6)
+  const select = (changes, extra) => fetch(stack.base + '/admin/api/lan-choices', { headers:{ ...headers, ...extra }, method:'POST',
+    body: JSON.stringify({ changes, host:state.host, instance:state.instance }) })
+  const changes = [{ ip: '172.28.96.1', enabled:true }, { ip:direct[0], enabled:false }]
+  assert.equal((await select(changes, {authorization:'Bearer wrong'})).status, 403)
+  assert.equal((await select(changes, {'x-forwarded-for':'203.0.113.1'})).status, 403)
+  assert.equal((await select([...changes, { ip:'10.2.3.7', enabled:true }])).status, 400)
+  assert.deepEqual((await pairingAddresses(stack.base, stack.token, state.pairingHostId)).ips, direct)
+  const saved = await select(changes)
+  assert.equal(saved.status, 200)
+  const toggled = [...direct.slice(1), '172.28.96.1']
+  assert.deepEqual((await saved.json()).lanIPs, ['desk.tailnet.test', ...toggled])
+  assert.deepEqual((await pairingAddresses(stack.base, stack.token, state.pairingHostId)).ips, toggled)
+  await stack.restartGateway()
+  const restored = await (await fetch(stack.base + '/admin/api/state', { headers })).json()
+  assert.deepEqual(restored.lanIPs, ['desk.tailnet.test', ...toggled])
+  assert.deepEqual(restored.lanOptions.filter(o=>o.custom).map(o=>o.ip), [direct[0],'172.28.96.1'])
+  assert.equal((await select(changes.map(({ip}) => ({ip, enabled:null})))).status, 200)
+  assert.deepEqual((await pairingAddresses(stack.base, stack.token, state.pairingHostId)).ips, direct)
 })

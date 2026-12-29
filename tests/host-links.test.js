@@ -304,3 +304,22 @@ test('switching to a live verified standby renders its own list without waiting 
   assert.deepEqual(h.calls,[h.b])
   h.pool.reset()
 })
+
+test('standby revalidation uses the verified alternate while the previous socket address stalls', async () => {
+  const h=setup()
+  h.switchTo(h.a)
+  await settle()
+  const old=h.pool.links.get('b1')
+  const second={...h.b,url:'https://backup.test'}
+  h.hosts[1].entries.push(second)
+  const called=[]
+  h.app.probe=async e=>{
+    called.push(e)
+    if(e===h.b)return new Promise(()=>{})
+    return {ms:10}
+  }
+  await h.pool.connect(h.hosts[1],old)
+  assert.deepEqual(called,[h.b,second])
+  assert.equal(h.pool.route(h.hosts[1]),second)
+  h.pool.reset()
+})

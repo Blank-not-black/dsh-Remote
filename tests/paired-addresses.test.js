@@ -387,3 +387,32 @@ test('secure tunnel QR needs a matching native pin, consent and a working loopba
   assert.equal(ctx.applyPairUrl(raw), false)
   assert.equal(imports,1)
 })
+
+test('a stalled current route and repeated fallback URLs do not block a signed backup', async () => {
+  const calls = [], pending = new Promise(()=>{})
+  const api = client(async (url, {headers,signal}) => {
+    const { hostname } = new URL(url)
+    calls.push({hostname,signal})
+    if (hostname.endsWith('.1')) return pending
+    const nonce = headers.authorization.split(' ')[1].split('.')[0]
+    const result = [hostId,80,['10.0.0.1','10.0.0.2','10.0.0.3','10.0.0.4'],'',hostname]
+    if (hostname.endsWith('.4')) return pending
+    return Response.json({result,proof:sign(['reply',nonce,result])})
+  })
+  const book = await api.refreshPairedHost({ current:'http://10.0.0.1', hostId, token,
+    routes:['http://10.0.0.1:80/', 'http://10.0.0.2/', 'http://10.0.0.2:80'] })
+  assert.equal(book.currentVerified,false)
+  assert.deepEqual([...book.found], ['http://10.0.0.3'])
+  assert.deepEqual(calls.map(x=>x.hostname).sort(),['10.0.0.1','10.0.0.2','10.0.0.3','10.0.0.4'])
+  assert.ok(calls[0].signal.aborted && calls.find(x=>x.hostname.endsWith('.4')).signal.aborted)
+})
+
+test('QR and rescan normalize default ports, case and slashes without merging other services', () => {
+  const {ctx,state}=appFixture()
+  const scan=urls=>ctx.applyPairUrl('dshremote://pair?hostId='+hostId+'&token='+token+urls.map(s=>'&server='+encodeURIComponent(s)).join(''))
+  assert.ok(scan(['http://10.0.0.1:80/','http://10.0.0.1','http://10.0.0.1:8787','https://10.0.0.1','http://DESK.local']))
+  assert.equal(state.servers.length,4)
+  assert.ok(scan(['http://desk.LOCAL:80/','http://10.0.0.1/']))
+  assert.equal(state.servers.length,4)
+  assert.equal(state.lastPairCount,2)
+})

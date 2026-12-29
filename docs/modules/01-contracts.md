@@ -36,7 +36,8 @@ dshremote://pair?token=<token>&server=<url-1>&server=<url-2>...
 
 - `token` 是访问凭证，必须 URL 编码。
 - `server` 可以重复；每个值是一个 `http://` 或 `https://` 网关地址。
-- 管理页和插件快捷配对共用地址选择逻辑，合并 `lanIPs`、`DSH_REMOTE_ADVERTISE_HOSTS` 暴露的地址和按主机保存的手动地址，去重后写入全部已启用地址。IPv4 链路本地地址（169.254.0.0/16）排在其他候选之后，同组保留原顺序。下载和网页版选址不影响连接码。
+- 管理状态的 `lanIPs` 是已启用地址。`lanOptions` 提供候选项及 `ip`、`kind`、`recommended`、`enabled`、`custom`。本机插件通过 `lanChoices` 转发到仅限本地管理的 `POST /admin/api/lan-choices`。提交当前 `instance`、`host` 和 `changes` 数组。每项指定当前候选 `ip` 和布尔 `enabled`，传 `null` 恢复推荐。网关按实例持久化选择，UDP 发现、签名地址清单和设备树使用相同的启用集合。未提供候选项的旧网关保留原客户端选择逻辑。
+- 管理页和插件快捷配对合并 `lanIPs`、`DSH_REMOTE_ADVERTISE_HOSTS` 暴露的地址和按主机保存的手动地址，去重后写入全部已启用地址。IPv4 链路本地地址（169.254.0.0/16）排在其他候选之后，同组保留原顺序。下载和网页版选址不影响连接码。
 - App 使用 `URLSearchParams.getAll('server')` 读取全部地址，去重后保存到服务器列表；二维码中的 token 会绑定到每个导入地址。
 - 第一个地址作为本次扫码后的当前连接，其他地址作为备用地址。
 - 旧二维码只有一个 `server` 参数，必须继续可用。

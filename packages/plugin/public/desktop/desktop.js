@@ -887,6 +887,7 @@ function groupServers(g) { return state.servers.filter(s => s.group === g) }
 function activeServers() { return groupServers(state.activeGroup) }
 function normalizedServerToken(token) { return typeof token === 'string' ? token.trim() : '' }
 function serverIdentity(url, token) {
+  url = globalThis.DshSessionCache?.endpoint?.(url) ?? url
   return `${String(url || '').replace(/\/+$/, '')}\u0000${normalizedServerToken(token)}`
 }
 function serverKey(server) { return serverIdentity(server?.url ?? server, server?.token) }
@@ -945,6 +946,7 @@ function loadServers() {
   state.activeGroup = state.groups.includes(data.activeGroup) ? data.activeGroup : '默认'
   state.autoSelect = data.autoSelect || {}
   state.groupActive = data.groupActive || {}
+  globalThis.DshSessionCache?.tidyRoutes?.(state)
   ensureGroup('默认')
   for (const s of state.servers) ensureGroup(s.group)
   const manual = state.groupActive[state.activeGroup]
@@ -1031,7 +1033,9 @@ async function selectFastestServer({ silent = false, reconnect = true, targetGro
     let best = null
     let ms = Infinity
     if (!targetId && state.autoSelect[group] !== false) {
-      const measured = await Promise.all(candidates.map(async server => [server, await pingServer(server.url, server.token, !!targetGroup, server)]))
+      const probes = candidates.map(async server => [server, await pingServer(server.url, server.token, !!targetGroup, server)])
+      const measured = (silent || targetGroup) && globalThis.DshNetwork?.firstPairedRoute
+        ? await DshNetwork.firstPairedRoute(probes) : await Promise.all(probes)
       if (!valid()) return null
       for (const [server, latency] of measured) state.serverLatency[serverKey(server)] = latency
       best = measured.filter(([, latency]) => Number.isFinite(latency)).sort((a,b) => a[1]-b[1])[0]?.[0] || null

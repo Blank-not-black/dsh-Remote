@@ -840,3 +840,80 @@ test('personal QR contains a short-lived challenge and no shared access token', 
   url.searchParams.append('server','http://public.example')
   assert.throws(()=>global.DshAccountTree.personalCode(url.href),/INVALID_QR/)
 })
+
+test('local plugin lists optional NICs but only enabled addresses enter the QR; no static denylist for evolving defaults',async()=>{
+  const { service,source }=await settings()
+  source.lanIPs=['10.0.0.5']
+  source.lanOptions=[{ip:'10.0.0.5',kind:'wifi',enabled:true,recommended:true},{ip:'172.28.96.1',kind:'isolated',enabled:false}]
+  const admin={local:true}
+  const local=await service({action:'summary'},admin)
+  assert.deepEqual(local.ips,['10.0.0.5','172.28.96.1'])
+  assert.equal(local.lanOptions[1].enabled,false)
+  assert.deepEqual((await service({action:'summary'})).ips,['10.0.0.5'])
+  await assert.rejects(service({action:'lanChoices'}),{code:'FORBIDDEN'})
+  const args={action:'pair',dedicated:false,excluded:['172.28.96.1']}
+  const qr=decode((await service(args,admin)).matrix)
+  assert.deepEqual(qr.searchParams.getAll('server'),['http://10.0.0.5:8787'])
+  assert.deepEqual(qr.searchParams.getAll('exclude'),[])
+  source.lanIPs.push('172.28.96.1')
+  source.lanOptions[1].enabled=true
+  const all=decode((await service({...args,excluded:[],manual:['Desk.TEST','desk.test']},admin)).matrix)
+  assert.deepEqual(all.searchParams.getAll('server'),['http://10.0.0.5:8787','http://172.28.96.1:8787','http://desk.test:8787'])
+})
+
+test('Desktop network panel remembers explicit choices across refresh and leaves new adapters on recommendations',async()=>{
+  const {createPhoneSettings}=await import('../packages/plugin/phone-settings.mjs')
+  const source = structuredClone(state)
+  source.lanOptions = [
+    {ip:'10.0.0.5',kind:'wifi',recommended:true},
+    {ip:'192.168.5.6',kind:'other',recommended:true},
+    {ip:'172.28.96.1',kind:'isolated',recommended:false}
+  ]
+  const choices = new Map(), storage = new Map([['dshAdminExcludedHostIPsV2', JSON.stringify({'Desk-Test|0.0.0.0':['192.168.5.6']})]])
+  const service = createPhoneSettings({ sponsor:{summary:()=>null}, proxyGateway:async(url,method,body)=>{
+    if (url==='/admin/api/lan-choices') {
+      for (const o of JSON.parse(body).changes) {
+        if (o.enabled===null) choices.delete(o.ip)
+        else choices.set(o.ip,o.enabled)
+      }
+    }
+    for(const o of source.lanOptions) Object.assign(o,{custom:choices.has(o.ip), enabled:choices.get(o.ip)??o.recommended})
+    source.lanIPs = source.lanOptions.filter(o=>o.enabled).map(o=>o.ip)
+    return {status:200,json:source}
+  }})
+  let plugin, panel, slot, stateUI={page:'network',excluded:[],form:{},messages:[],data:{running:true,ips:[]}}
+  const refs=[]
+  const React={useState:()=>[stateUI,next=>{stateUI=next}],useEffect(){},useRef:current=>refs[slot++]??={current},
+    createElement:(tag,props,...children)=>({tag,props,children:children.flat(Infinity)})}
+  const load=module=>{plugin=module.factory(name=>name==='react'?React:{defineStore:d=>d})}
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../packages/plugin/client.js'),'utf8'),{
+    URL,AbortController,location:{protocol:'dsh-app:'},document:{hidden:false},window:{__ModuleLoader__:{load}},
+    localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},setTimeout(){},clearTimeout(){},
+    fetch:async(_,options)=>({ok:true,json:async()=>({ok:true,...await service(JSON.parse(options.body),{local:true})})})
+  })
+  plugin.apply({effect:fn=>fn(),slots:{inject:(name,fn)=>name==='settings.section'&&fn(),
+    register:(_,component)=>{panel=component}}})
+  const nodes=()=>{slot=0; const walk=n=>n?.tag?[n,...n.children.flatMap(walk)]:[];return walk(panel({wide:true}))}
+  const click=async selector=>{
+    const item=typeof selector==='number'?boxes()[selector]:nodes().find(n=>n.props?.['aria-label']===selector)
+    assert.ok(item)
+    ;(item.props.onClick||item.props.onChange)()
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(stateUI.error,'')
+  }
+  const boxes=()=>nodes().filter(n=>n.tag==='input'&&n.props.type==='checkbox')
+  const selected=()=>boxes().map(n=>n.props.checked)
+  await click('刷新')
+  assert.deepEqual(selected(),[true,false,false])
+  await click(2)
+  await click(0)
+  assert.deepEqual(selected(),[false,false,true])
+  source.lanOptions.push({ip:'198.18.0.1',kind:'proxy',recommended:false},{ip:'10.0.0.8',kind:'wifi',recommended:true})
+  await click('刷新')
+  assert.deepEqual(selected(),[false,false,true,false,true])
+  await click('全部启用')
+  assert.deepEqual(selected(),[true,true,true,true,true])
+  await click('恢复推荐')
+  assert.deepEqual(selected(),[true,true,false,false,true])
+  assert.equal(choices.size,0)
+})

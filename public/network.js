@@ -162,6 +162,16 @@
 
   // One brief, authenticated broadcast on the Wi-Fi interface. Only the
   // private source address (never a host-supplied URL) becomes a candidate.
+  async function firstProof(probes) {
+    try {
+      return await Promise.any(probes.map(async probe => {
+        const result = await probe
+        if (!result) throw Error('Unverified route')
+        return result
+      }))
+    } catch { return null }
+  }
+
   async function rediscoverPairedHost(hostId, token, excluded, signal) {
     const bridge = root.NativeLan
     if (!bridge?.rediscover || !root.crypto?.subtle || !/^[a-f0-9]{32}$/.test(hostId)) return null
@@ -186,54 +196,87 @@
           probes.push(pairingAddresses(origin, token, hostId, signal).then(book =>
             book?.peer === hostname && book.port === Number(port || 80) && book.ips.includes(hostname) ? book : null))
         }
-        const book = (await Promise.all(probes)).find(Boolean)
+        const book = await firstProof(probes)
         if (book) return book
       }
     } catch { /* Discovery can be unavailable on this Wi-Fi. */ }
     return null
   }
 
-  // Ask the last route first, then try the other known routes and the local
-  // hostname. DNS is only a hint; each new address must prove the same identity.
+  // Give the current route a head start, but don't let a stale lease serialize
+  // DNS, Wi-Fi rediscovery and saved routes. Only accept signed host proofs.
   async function refreshPairedHost({ current, routes, token, hostId, localName, port, excluded = [], rediscover = false, signal = new AbortController().signal }) {
-    const known = [...new Set([current, ...routes].filter(Boolean))]
-    const host = new URL(current).hostname
-    let result = excluded.includes(host) ? null : await pairingAddresses(current, token, hostId, signal)
-    if (result && privateIPv4(host) && result.peer !== host) result = null
-    const currentVerified = !!result
-    if (!result && !signal.aborted && hostId) {
-      const fallbacks = known.slice(1).filter(url => !excluded.includes(new URL(url).hostname))
-      if (/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local$/.test(localName) && Number.isInteger(port) && port > 0 && port <= 65535) {
-        fallbacks.unshift('http://' + localName + ':' + port)
+    const work = new AbortController(), stop = () => work.abort()
+    if (signal.aborted) return null
+    signal.addEventListener('abort', stop, { once:true })
+    let headStart, settle
+    try {
+      const canonical = value => new URL(value).href.replace(/\/+$/, '')
+      const known = new Set([current, ...routes].filter(Boolean).map(canonical))
+      const first = canonical(current)
+      const probe = async url => {
+        const host = new URL(url).hostname
+        if (excluded.includes(host) || work.signal.aborted) return null
+        const book = await pairingAddresses(url, token, hostId, work.signal)
+        if (!book || privateIPv4(host) && book.peer !== host) return null
+        return { ...book, currentVerified: url === first }
       }
-      if (rediscover) {
-        const discovered = await rediscoverPairedHost(hostId, token, excluded, signal)
-        if (signal.aborted) return null
-        if (discovered) {
-          // Already verified against this exact socket address. Do not wait on
-          // unreachable virtual adapters before moving to the new Wi-Fi route.
-          const origin = new URL('http://' + discovered.peer + ':' + discovered.port).origin
-          return { ...discovered, found: known.includes(origin) ? [] : [origin], currentVerified }
+      const initial = probe(first)
+      let result = !hostId ? await initial : await Promise.race([initial,
+        new Promise(resolve => { headStart = setTimeout(resolve, 180) })])
+      if (!result && !signal.aborted && hostId) {
+        const fallbacks = new Set()
+        if (/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local$/.test(localName) && Number.isInteger(port) && port > 0 && port <= 65535)
+          fallbacks.add(canonical('http://' + localName + ':' + port))
+        for (const url of known) fallbacks.add(url)
+        fallbacks.delete(first)
+        const pending = [...fallbacks]
+        const next = async () => {
+          while (pending.length && !work.signal.aborted) {
+            const verified = await probe(pending.shift())
+            if (verified) return verified
+          }
+        }
+        const probes = [initial, ...Array.from({length: Math.min(pending.length, 6)}, next)]
+        if (rediscover) probes.push(rediscoverPairedHost(hostId, token, excluded, work.signal)
+          .then(book => book && { ...book, currentVerified:false, discovered:true }))
+        result = await firstProof(probes)
+      }
+      if (!result || signal.aborted) return null
+      stop()
+      const toOrigin = ip => new URL('http://' + ip + ':' + result.port).origin
+      if (result.discovered) {
+        const origin = toOrigin(result.peer)
+        return { ...result, found: known.has(origin) ? [] : [origin] }
+      }
+      // Fill free slots immediately, instead of waiting for the slowest NIC
+      // in each batch. Once one new route works, collect close runners-up only.
+      const offered = result.ips.filter(ip => !excluded.includes(ip) && !known.has(toOrigin(ip)))
+      const found = new Set()
+      const verify = new AbortController(), cancel = () => verify.abort()
+      signal.addEventListener('abort', cancel, { once:true })
+      // Leave time to apply the signed book even if every offered interface is down.
+      const limit = setTimeout(cancel, 2500)
+      let index = 0
+      const worker = async () => {
+        while (index < offered.length && !verify.signal.aborted) {
+          const ip = offered[index++]
+          const proof = await pairingAddresses(toOrigin(ip), token, result.id, verify.signal)
+          if (!verify.signal.aborted && proof?.peer === ip && proof.port === result.port && proof.ips.includes(ip)) {
+            if (!found.size) settle = setTimeout(cancel, 240)
+            found.add(ip)
+          }
         }
       }
-      for (let i = 0; !result && !signal.aborted && i < fallbacks.length; i += 6) {
-        const reads = await Promise.all(fallbacks.slice(i, i + 6).map(url => pairingAddresses(url, token, hostId, signal)))
-        result = reads.find(Boolean)
-      }
+      try { await Promise.all(Array.from({length: Math.min(6, offered.length)}, worker)) }
+      finally { clearTimeout(limit); signal.removeEventListener('abort', cancel); cancel() }
+      return signal.aborted ? null : { ...result, found: offered.filter(ip => found.has(ip)).map(toOrigin) }
+    } finally {
+      clearTimeout(headStart)
+      clearTimeout(settle)
+      signal.removeEventListener('abort', stop)
+      stop()
     }
-    if (!result || signal.aborted) return null
-    const offered = result.ips.filter(ip => !excluded.includes(ip))
-    const found = []
-    for (let i = 0; i < offered.length && !signal.aborted; i += 6) {
-      const verified = await Promise.all(offered.slice(i, i + 6).map(async ip => {
-        const url = new URL('http://' + ip + ':' + result.port).origin
-        if (known.includes(url)) return null
-        const proof = await pairingAddresses(url, token, result.id, signal)
-        return proof && proof.peer === ip && proof.port === result.port && proof.ips.includes(ip) ? url : null
-      }))
-      found.push(...verified.filter(Boolean))
-    }
-    return signal.aborted ? null : { ...result, found, currentVerified }
   }
 
   // A disconnected virtual NIC must not hold up pairing. Give a healthy first
@@ -1032,14 +1075,16 @@
       try {
         // Avoid unnecessary route churn on a working connection.
         const preferred = this.ready(previous) && choices.find(c => this.matches(previous,c.entry))
-        for (const priority of preferred ? [null,0,1,2] : [0,1,2]) {
+        for (const priority of [0,1,2]) {
           if (!current()) return
-          const batch = priority === null ? [preferred] : choices.filter(c =>
-            c !== preferred && (c.entry.pairing?.source === 'relay' ? 2 : c.entry.pairing?.historical ? 1 : 0) === priority)
+          const batch = choices.filter(c =>
+            (c === preferred ? 0 : c.entry.pairing?.source === 'relay' ? 2 : c.entry.pairing?.historical ? 1 : 0) === priority)
+            .sort((a,b) => Number(b === preferred) - Number(a === preferred))
           if (!batch.length) continue
           const measured = await firstPairedRoute(batch.map(check))
           const latest = current()
           if (!latest) return
+          measured.sort(([a],[b]) => Number(b === preferred) - Number(a === preferred))
           const winner = measured.find(([c,ms]) => Number.isFinite(ms) && this.matches(c,c.entry) &&
             this.app.choices(latest).includes(c.entry))
           if (!winner) continue

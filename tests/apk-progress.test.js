@@ -278,3 +278,19 @@ test('a stale primary response, revoked route or cross-origin APK cannot install
     assert.deepEqual(installs,[],mode)
   }
 })
+
+test('a stalled primary address does not hold up a second verified route, late reads are cancelled',async()=>{
+  const {c,state,main}=primaryHarness()
+  const backup={...main,id:'two',url:'https://backup.local'}
+  state.servers.push(backup)
+  let stalled
+  const fetch=c.fetch
+  c.fetch=(url,opts)=>{
+    if(new URL(url).origin===main.url){stalled=opts.signal;return new Promise(()=>{})}
+    return fetch(url,opts)
+  }
+  await c.checkUpdate(false)
+  assert.equal(state.updateInfo.base,backup.url)
+  assert.ok(stalled.aborted)
+  assert.equal(state.server,'https://chat.local')
+})

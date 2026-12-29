@@ -1359,7 +1359,7 @@ async function servePhoneSettings(req, res, ctx, peer) {
   }
   try {
     const value = JSON.parse(await readBody(req, 3 * 1024 * 1024))
-    if (['ownerTree', 'accessLog', 'noteAccess', 'kickAccess', 'lanCheck', 'lanInspect', 'lanAllow'].includes(value?.action) && !localSettingsRequest(req))
+    if (['ownerTree', 'accessLog', 'noteAccess', 'kickAccess', 'lanChoices', 'lanCheck', 'lanInspect', 'lanAllow'].includes(value?.action) && !localSettingsRequest(req))
       return sendJson(res, 403, { ok: false, code: 'FORBIDDEN' })
     return sendJson(res, 200, { ok: true, ...await phoneSettings(value, { local: directSettingsOwner(req) }) })
   } catch (error) {

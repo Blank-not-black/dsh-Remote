@@ -25,7 +25,7 @@ function downloadHost(addresses) {
   const rank = new Map()
   try {
     for (const [name, group] of Object.entries(networkInterfaces())) {
-      const weight = { wifi: 0, other: 1, overlay: 4, isolated: 4 }[lanAdapterKind(name)]
+      const weight = { wifi: 0, other: 1, overlay: 4, isolated: 4, vpn: 4, hotspot: 3, proxy: 5 }[lanAdapterKind(name)]
       for (const n of group || []) if (['IPv4', 4].includes(n.family) && !n.internal)
         rank.set(n.address, Math.min(weight, rank.get(n.address) ?? weight))
     }
@@ -459,6 +459,13 @@ export function createPhoneSettings({ proxyGateway, startGateway, stopGateway, g
         })
       } finally { changing = false }
     }
+    if (action === 'lanChoices') {
+      if (!local) failure('FORBIDDEN', 403)
+      const { instance, host, changes } = input
+      const result = await proxyGateway('/admin/api/lan-choices', 'POST', JSON.stringify({ instance, host, changes }))
+      if (result?.status !== 200 || !result.json?.ok) failure('SAVE_ADDRESS_FAILED', 409)
+      return { lanOptions: result.json.lanOptions }
+    }
     if (action === 'ownerTree') {
       if (!local) failure('FORBIDDEN', 403)
       return ownerTree(input, proxyGateway)
@@ -624,7 +631,10 @@ export function createPhoneSettings({ proxyGateway, startGateway, stopGateway, g
       if (result?.status !== 200) failure('DEVICE_UPDATE_FAILED', 502)
       return {}
     }
-    const ips = [...new Set(rows(state.lanIPs).filter(manualHost))].sort((a,b) => Number(a.startsWith('169.254.')) - Number(b.startsWith('169.254.')))
+    const options = local && Array.isArray(state.lanOptions) ? state.lanOptions.filter(o => manualHost(o?.ip)).map(o => ({
+      ip: o.ip.toLowerCase(), kind: label(o.kind), recommended: !!o.recommended, enabled: !!o.enabled, custom: !!o.custom,
+    })) : null
+    const ips = [...new Set(rows(state.lanIPs).filter(manualHost).map(ip => ip.toLowerCase()))].sort((a,b) => Number(a.startsWith('169.254.')) - Number(b.startsWith('169.254.')))
     const dedicated = !!state.deviceKeys?.enabled
     const tracking = local && typeof input.tracking === 'string' && /^[a-f0-9]{32}$/.test(input.tracking) ? input.tracking : ''
     if (action === 'summary') {
@@ -637,18 +647,20 @@ export function createPhoneSettings({ proxyGateway, startGateway, stopGateway, g
         quickPair: state.capabilities?.pairingSession === 1,
         personalPair: local && state.capabilities?.personalPair === 1,
         ...(local ? { cloudflare: quickView(state.cloudflare) } : {}),
-        localOnly: loopback(state.host), ips, devices, dedicated, upstream: state.upstream?.reachable,
+        localOnly: loopback(state.host), ips: options ? options.map(o => o.ip) : ips, ...(options ? { lanOptions: options } : {}), devices, dedicated, upstream: state.upstream?.reachable,
         keys: dedicated ? rows(state.deviceKeys.entries).map(keyView) : [],
         ...(local && !dedicated ? { inactiveKeys: rows(state.deviceKeys?.entries).map(keyView) } : {}),
         relay: relayView(relay?.json, local, tracking), application: sponsor.summary(),
       }
     }
     if (loopback(state.host)) failure('LOCAL_ONLY', 409)
-    const excluded = [...new Set(rows(input.excluded).filter(ipv4))]
+    // Local gateway policy is dynamic. Do not freeze its defaults into a phone-side denylist.
+    const off = new Set(options?.filter(o => !o.enabled && (o.custom || !rows(input.manual).includes(o.ip))).map(o => o.ip))
+    const excluded = [...new Set(rows(input.excluded).filter(ip => ipv4(ip) && !off.has(ip)))]
     if (excluded.length > 128) failure('QR_CAPACITY', 409)
     const manual = rows(input.manual)
     if (manual.length > 32 || !manual.every(manualHost)) failure('INVALID_HOST')
-    const addresses = [...new Set([...ips, ...manual])].filter(ip => !rows(input.excluded).includes(ip))
+    const addresses = [...new Set([...ips, ...manual.map(ip => ip.toLowerCase())])].filter(ip => !off.has(ip) && !rows(input.excluded).includes(ip))
       .sort((a, b) => Number(a.startsWith('169.254.')) - Number(b.startsWith('169.254.')))
     if (!addresses.length) failure('NO_ADDRESS', 409)
     if (action === 'download') {

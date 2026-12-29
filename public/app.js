@@ -956,6 +956,7 @@ function activeServers() {
 
 function normalizedServerToken(token) { return typeof token === 'string' ? token.trim() : '' }
 function serverIdentity(url, token) {
+  url = globalThis.DshSessionCache?.endpoint?.(url) ?? url
   return `${String(url || '').replace(/\/+$/, '')}\u0000${normalizedServerToken(token)}`
 }
 function serverKey(server) {
@@ -1114,6 +1115,7 @@ function loadServers() {
   state.activeGroup = state.groups.includes(data.activeGroup) ? data.activeGroup : '默认'
   state.autoSelect = data.autoSelect || {}
   state.groupActive = data.groupActive || {}
+  globalThis.DshSessionCache?.tidyRoutes?.(state)
   ensureGroup('默认')
   for (const s of state.servers) ensureGroup(s.group)
   if (!state.groups.includes(state.activeGroup)) state.activeGroup = '默认'
@@ -1262,7 +1264,7 @@ async function selectFastestServer({ silent = false, reconnect = true, pairedUrl
     if (state.autoSelect[group] !== false) {
       const probe = async server => [server, await pingServer(server.url, server.token, server.pairing, targetGroup ? {verifyHost:true} : undefined)]
       let measured
-      if (silent && !pairedUrls && candidates.length && candidates.every(s => s.pairing) && CAP?.isNativePlatform?.()) {
+      if ((silent || targetGroup) && !pairedUrls && candidates.length && candidates.every(s => s.pairing) && globalThis.DshNetwork?.firstPairedRoute) {
         // A working LAN route needs no metered relay traffic. Preserve a
         // healthy current direct route, but don't wait for a dead adapter.
         const direct = candidates.filter(s => s.pairing.source !== 'relay')
@@ -1276,7 +1278,7 @@ async function selectFastestServer({ silent = false, reconnect = true, pairedUrl
         }
       } else {
         const probes = candidates.map(probe)
-        measured = pairedUrls && probes.length > 1 && globalThis.DshNetwork?.firstPairedRoute
+        measured = (pairedUrls || targetGroup || silent) && probes.length > 1 && globalThis.DshNetwork?.firstPairedRoute
           ? await DshNetwork.firstPairedRoute(probes) : await Promise.all(probes)
       }
       if (!valid()) return null
@@ -1450,7 +1452,7 @@ async function refreshPairedAddresses(retry = false) {
     const next = { id: book.id, port: book.port, localName: book.localName, excluded: pairing.excluded }
     const added = []
     for (const url of book.found) {
-      const saved = groupServers(group).find(s => s.url === url && serverToken(s) === connection.token)
+      const saved = groupServers(group).find(s => savedAddress(s.url) === url && serverToken(s) === connection.token)
       if (saved) {
         // found contains individually verified endpoints. Never infer identity from an advertised IP.
         if (!saved.pairing && !saved.treeHost && !saved.connectedTreeHost) {
@@ -1461,7 +1463,7 @@ async function refreshPairedAddresses(retry = false) {
       }
       // A refresh must not recreate a manually moved address or claim a
       // shared origin belonging to another credential, even in another group.
-      if (state.servers.some(s => s.url === url)) continue
+      if (state.servers.some(s => savedAddress(s.url) === url)) continue
       const route = { id: newServerId(), url, note: '', group, token: connection.token, pairing: { ...next, source: 'auto' } }
       if (entry.treeOwner && entry.treeHost === book.id) {
         Object.assign(route,{treeOwner:entry.treeOwner,treeHost:book.id,treeEncrypted:!!entry.treeEncrypted})
@@ -1477,7 +1479,8 @@ async function refreshPairedAddresses(retry = false) {
       // Missing from a fresh signed list means lower priority, never removal.
       const url = new URL(member.url)
       const eligible = source === 'qr' && !member.treeManual && !member.note &&
-        url.protocol === 'http:' && Number(url.port || 80) === book.port && DshNetwork.privateIPv4?.(url.hostname)
+        url.protocol === 'http:' && Number(url.port || 80) === book.port &&
+        (DshNetwork.privateIPv4?.(url.hostname) || /^198\.1[89]\./.test(url.hostname))
       const historical = eligible && member !== entry && (book.currentVerified && book.ips.length
         ? !book.ips.includes(url.hostname) : member.pairing?.historical)
       member.pairing = { ...next, source, ...(historical ? { historical:true } : {}) }
@@ -2095,6 +2098,23 @@ async function checkAddresses(group, target) {
 function renderServers() {
   const box = $('server-list')
   if (!box) return
+  const duplicates = new Map(), ips = new Map(), endpoints = new Map()
+  for (const s of state.servers) {
+    try {
+      const url = new URL(s.url)
+      if (!/^[0-9.]+$/.test(url.hostname)) continue
+      const same = endpoints.get(url.href), other = ips.get(url.hostname)
+      if (same || other) {
+        const en = globalThis.I18N?.lang === 'en'
+        const hint = same ? (en ? 'Same address · separate entries' : '相同地址 · 已分别保留')
+          : (en ? 'Same IP · different endpoints' : '相同 IP · 服务地址不同')
+        duplicates.set(s, hint)
+        if (same || !duplicates.has(other)) duplicates.set(same || other, hint)
+      }
+      ips.set(url.hostname, s)
+      endpoints.set(url.href, s)
+    } catch {}
+  }
   renderGroupSelect()
   renderGroupDrawer()
   const hosts = typeof personalComputers==='function' ? personalComputers() : []
@@ -2127,7 +2147,7 @@ function renderServers() {
       const ms = state.serverLatency[serverKey(s)]
       const active = g === state.activeGroup && s.url === state.server && serverToken(s) === state.token
       const checking = state.addressCheck?.routes.includes(s)
-      const issue = !checking && ms === Infinity && state.addressIssues?.get(s)
+      const issue = !checking && ((ms === Infinity && state.addressIssues?.get(s)) || duplicates.get(s))
       // 只显示一条最有用的状态，避免地址被状态文案挤成竖排。
       let badge = `<span class="server-badge">${t('servers.untested')}</span>`
       if (!s.token) badge = `<span class="server-badge bad">${t('servers.tokenMissing')}</span>`
@@ -8702,8 +8722,8 @@ async function fetchAnnouncements() {
   if (!base || !state.localVersion || isAppVersionWarningOpen()) return false
   const diagnostic=globalThis.DshDiagnostics?.start('announcement.fetch')
   try {
-    const read = async origin => {
-      const signal = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(8000) : undefined
+    const read = async (origin, abort) => {
+      const signal = abort || (typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(8000) : undefined)
       const res = await fetch(origin + '/announcements.json?t=' + Date.now(),
         { cache: 'no-store', signal, redirect: 'error', credentials: 'omit' })
       if (!res.ok) throw new Error('HTTP ' + res.status)
@@ -9102,7 +9122,7 @@ function preferredContentPlan() {
           return proof?.id === host.id && (entry.pairing.source !== 'auto' || proof.peer === origin.hostname) && allowed()
         } catch { return false }
       }
-      choices.push({ base, valid: allowed, verify, token: () => allowed() ? token : '' })
+      choices.push({ base, valid: allowed, verify, tier: entry === live ? 0 : entry.pairing.source === 'relay' ? 2 : entry.pairing.historical ? 1 : 0, token: () => allowed() ? token : '' })
     }
   }
   if (current) choices.push({ base: current, valid, fallback: !!host && !host.active })
@@ -9112,11 +9132,35 @@ function preferredContentPlan() {
 async function readPreferredContent(plan, read, valid) {
   let error
   const until = Date.now() + 8000
+  // Only hedge read-only metadata requests. A verified route is still
+  // required for every GET, and the installer receives just the winner.
+  for (const tier of [0,1,2]) {
+    const pending = plan.choices.filter(r => r.verify && r.tier === tier)
+    if (!pending.length || !valid() || Date.now() >= until) continue
+    const attempt = async signal => {
+      while (pending.length && valid() && !signal.aborted) {
+        const route = pending.shift()
+        try {
+          if (!await route.verify() || signal.aborted || !valid() || !route.valid()) continue
+          const value = await read(route.base, signal)
+          if (!signal.aborted && valid() && route.valid()) return { value, route }
+        } catch (e) { error = e }
+      }
+      throw error || Error('Unavailable')
+    }
+    const cancel = new AbortController()
+    let timer
+    try {
+      const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Timeout')), until - Date.now()) })
+      const workers = Array.from({ length:Math.min(3,pending.length) }, () => attempt(cancel.signal))
+      return await Promise.race([Promise.any(workers), deadline])
+    } catch (e) { error ||= e }
+    finally { clearTimeout(timer); cancel.abort() }
+  }
   for (const route of plan.choices) {
     if (!valid()) break
+    if (route.verify || !route.valid()) continue
     try {
-      if (route.verify && (Date.now() >= until || !await route.verify())) continue
-      if (!valid() || !route.valid()) continue
       const value = await read(route.base)
       if (valid() && route.valid()) return { value, route }
     } catch (e) { error = e }
@@ -9138,9 +9182,9 @@ function renderUpdateSource(plan, route, official = false) {
   el.textContent = source + (official ? (en ? ' · GitHub release' : ' · GitHub 正式版') : '')
 }
 
-async function readUpdateManifest(base, patch = false) {
+async function readUpdateManifest(base, patch = false, signal) {
   const res = await fetch(base + '/update.json?t=' + Date.now() + '&local=' + encodeURIComponent(state.localVersion || ''),
-    { signal: AbortSignal.timeout(patch ? 15000 : 8000), cache: 'no-store', redirect: 'error', credentials: 'omit' })
+    { signal: signal || AbortSignal.timeout(patch ? 15000 : 8000), cache: 'no-store', redirect: 'error', credentials: 'omit' })
   if (!res.ok) throw new Error('HTTP ' + res.status)
   const host = await res.json()
   if (typeof host?.version !== 'string' || !host.version ||
@@ -9177,7 +9221,7 @@ async function checkUpdate(silent) {
   try {
     let info, route
     try {
-      const result = await readPreferredContent(plan, readUpdateManifest, valid)
+      const result = await readPreferredContent(plan, (base, signal) => readUpdateManifest(base, false, signal), valid)
       info = result.value
       route = result.route
     } catch (error) {
@@ -9351,7 +9395,7 @@ async function downloadUpdate(force = false) {
       updateDownloadProgress({phase:'checking',received:0,total:0})
       // Same-version patches deliberately bypass only version comparison. Both
       // metadata and APK bytes are fetched afresh; hash verification still applies.
-      const result=await readPreferredContent(plan, url=>readUpdateManifest(url,true), ()=>connection.valid()&&plan.valid())
+      const result=await readPreferredContent(plan, (url,signal)=>readUpdateManifest(url,true,signal), ()=>connection.valid()&&plan.valid())
       info=result.value
       route=result.route
       base=route.base
@@ -10961,7 +11005,7 @@ function applyPairUrl(url, options = {}) {
     const tok = (u.searchParams.get('token') || '').trim()
     const servers = [...new Set(u.searchParams.getAll('server')
       .map(value => value.trim().replace(/\/+$/, ''))
-      .filter(value => /^https?:\/\//i.test(value)))]
+      .filter(value => /^https?:\/\//i.test(value)).map(value => new URL(value).href.replace(/\/+$/, '')))]
     if (!tok || !servers.length) return false
     const hostId = u.searchParams.get('hostId') || ''
     if (hostId && !/^[a-f0-9]{32}$/.test(hostId)) return false
@@ -10971,8 +11015,12 @@ function applyPairUrl(url, options = {}) {
     })) return false
     const excluded = [...new Set(u.searchParams.getAll('exclude').filter(ip => /^[0-9.]{7,15}$/.test(ip)))].slice(0, 64)
     const localName = u.searchParams.get('localName') || ''
+    const sameAddress = (s, url) => {
+      if (s.url === url) return true
+      try { return new URL(s.url).href.replace(/\/+$/, '') === url } catch { return false }
+    }
     const alreadyPaired = servers.every(url => state.servers.some(s => normalizedServerToken(s.token) === tok &&
-      s.url === url && (!hostId || (s.pairing?.id === hostId && s.pairing.localName === localName &&
+      sameAddress(s, url) && (!hostId || (s.pairing?.id === hostId && s.pairing.localName === localName &&
         JSON.stringify(s.pairing.excluded) === JSON.stringify(excluded)))))
     if (options.confirmExisting && !alreadyPaired && (state.token || (state.servers || []).length)) {
       // 深链可被任意应用/网页触发: 已有配置时必须由用户确认，不能静默换服务器和令牌
@@ -10992,7 +11040,7 @@ function applyPairUrl(url, options = {}) {
         state.token=''
       const same = s => s.pairing?.id === hostId && s.token === tok && (!s.treeHost || s.treeHost === hostId)
       const matches = state.servers.filter(same)
-      const match = matches.find(s=>s.url===servers[0]) || matches.find(s=>s.group===state.activeGroup) || matches[0]
+      const match = matches.find(s=>sameAddress(s,servers[0])) || matches.find(s=>s.group===state.activeGroup) || matches[0]
       if (match) {
         state.activeGroup = match.group
         state.servers = state.servers.filter(s => {
@@ -11018,10 +11066,11 @@ function applyPairUrl(url, options = {}) {
     LS.set('token', tok)
     for (let i = servers.length - 1; i >= 0; i--) {
       const server = servers[i]
-      let item = hostId && state.servers.find(s => s.url === server && s.pairing?.id === hostId &&
+      let item = hostId && state.servers.find(s => sameAddress(s,server) && s.pairing?.id === hostId &&
         (!s.treeHost || s.treeHost === hostId) && normalizedServerToken(s.token) === tok)
-      if (!item) item = state.servers.find(s => s.group === state.activeGroup && s.url === server && normalizedServerToken(s.token) === tok &&
+      if (!item) item = state.servers.find(s => s.group === state.activeGroup && sameAddress(s,server) && normalizedServerToken(s.token) === tok &&
         (!hostId || (s.pairing?.id || s.treeHost || s.connectedTreeHost || hostId) === hostId))
+      if (item) item.url = server
       const prior = item && (item.pairing?.source || 'saved')
       if (!item) {
         item = { id: newServerId(), url: server, note: '', group: state.activeGroup, token: tok }
@@ -12747,10 +12796,11 @@ async function selectPersonalHost(host, valid, unavailable, denied, instant) {
   if (instant && (instant.entry !== live || !choices.includes(live) ||
       hostLinks.instant(host)?.link !== instant.link)) return false
   const results = instant ? [{entry:live, ms:0, token:serverToken(live), url:live.url}]
-    : live && choices.includes(live) ? [await check(live)] : []
+    : []
   for (const priority of [0,1,2]) {
     if (available(results) || !current()) break
-    const batch = choices.filter(s=>s!==live && (s.pairing?.source==='relay' ? 2 : s.pairing?.historical ? 1 : 0)===priority)
+    const batch = choices.filter(s=>(s===live ? 0 : s.pairing?.source==='relay' ? 2 : s.pairing?.historical ? 1 : 0)===priority)
+      .sort((a,b)=>Number(b===live)-Number(a===live))
     if(!batch.length)continue
     if(batch.length>1 && globalThis.DshNetwork?.firstPairedRoute){
       const measured = await DshNetwork.firstPairedRoute(batch.map(async s=>{

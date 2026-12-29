@@ -170,3 +170,15 @@ test('browser script exposes DshSessionCache on window', () => {
   assert.equal(window.DshSessionCache.write('historyCacheV2:browser', [{ sessionId: 'b' }]), true)
   assert.deepEqual(window.DshSessionCache.read('historyCacheV2:browser'), [{ sessionId: 'b' }])
 })
+
+test('only duplicate generated routes with identical host, service and grant collapse, preserving the selected id', () => {
+  const item = {url:'http://10.0.0.1',group:'A',token:'secret',pairing:{id:'a'.repeat(32),source:'qr',excluded:[]}}
+  const servers=[{}, {url:'http://10.0.0.1:80/'}, {token:'other'}, {group:'B'}, {note:'work'}, {treeManual:true},
+    {cacheRelayPin:'p'}, {pairing:{...item.pairing,id:'b'.repeat(32)}}, {url:'http://10.0.0.1:8888'},
+    {url:'https://10.0.0.1'}, {url:'http://10.0.0.1/path'}, {pairing:{...item.pairing,excluded:['10.0.0.3']}}]
+    .map((s,i)=>({...item,id:String(i),...s}))
+  const state={servers,groupActive:{A:'1'}}
+  assert.equal(sessionCache.tidyRoutes(state),true)
+  assert.deepEqual(state.servers,servers.slice(1))
+  assert.equal(sessionCache.tidyRoutes(state),false)
+})

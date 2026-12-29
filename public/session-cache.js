@@ -97,6 +97,39 @@
     return entries.every(s => s.token === first.token && (s.pairing?.id || s.treeHost) === id &&
       (!s.treeHost || s.treeHost === id)) ? first : null
   }
+  function endpoint(value) {
+    const raw = String(value || '').replace(/\/+$/, '')
+    try {
+      const url = new URL(raw)
+      if (/^https?:$/.test(url.protocol) && !url.username && !url.password && !url.search && !url.hash)
+        return url.href.replace(/\/+$/, '')
+    } catch {}
+    return raw
+  }
+  // Clean generated copies within a single pairing. A shared private IP alone
+  // says nothing about identity, and edited or referenced entries are durable.
+  function tidyRoutes(state) {
+    const owners = new Set(state.servers.map(s => s.relayOwner).filter(Boolean))
+    const best = new Map(), duplicates = new Set()
+    for (const s of state.servers) {
+      const p = s.pairing
+      if (!s.token || !/^[a-f0-9]{32}$/.test(p?.id) || !Array.isArray(p.excluded) ||
+          !['qr','auto'].includes(p.source) || s.note || s.treeManual || s.relayOwner || owners.has(s.id) ||
+          s.cacheRelayPin || s.cacheRelayOrigin || s.allowPlainRelay || s.treeHost && s.treeHost !== p.id) continue
+      const key = JSON.stringify([s.group, endpoint(s.url), s.token, p.id, s.treeOwner, s.treeHost,
+        !!s.treeEncrypted, s.computer, s.computerAuto, [...p.excluded].sort()])
+      const previous = best.get(key)
+      if (!previous) { best.set(key, s); continue }
+      const selected = state.groupActive[s.group]
+      if (selected === s.id || selected !== previous.id && previous.pairing.source === 'auto' && p.source === 'qr') {
+        duplicates.add(previous)
+        best.set(key, s)
+      } else duplicates.add(s)
+    }
+    if (duplicates.size) state.servers = state.servers.filter(s => !duplicates.has(s))
+    return !!duplicates.size
+  }
+
   // Compare the exact snapshot read by this window, including deletion.
   // Never write an out-of-date address book back over another window's edits.
   const snapshots = new WeakMap()
@@ -124,7 +157,7 @@
       try { root.localStorage.removeItem(preferenceKey(name,()=>scope)) } catch {}
     }
   }
-  const api = { keys, keysFromCanonical, read, readKey, write, writeKey, clear, clearAll, boundHost, singleGrantRoute, loadBook, saveBook, preferenceKey, clearPreferences }
+  const api = { keys, keysFromCanonical, read, readKey, write, writeKey, clear, clearAll, boundHost, singleGrantRoute, endpoint, tidyRoutes, loadBook, saveBook, preferenceKey, clearPreferences }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.DshSessionCache = api
 })(typeof window === 'undefined' ? globalThis : window)
