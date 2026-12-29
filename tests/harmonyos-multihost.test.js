@@ -8,7 +8,7 @@ const { readFileSync } = require('node:fs')
 const { join } = require('node:path')
 
 const read = (file, legacy = false) => readFileSync(join(__dirname, legacy ? '../harmonyos' : '../harmonyos-next',
-  'entry/src/main/ets', file + '.ets'), 'utf8')
+  'entry/src/main/ets', file + '.ets'), 'utf8').replaceAll('\r\n', '\n')
 const service = name => read('services/' + name)
 function section(text, from, to) {
   const start = text.indexOf(from), end = text.indexOf(to, start)
