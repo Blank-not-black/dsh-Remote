@@ -116,6 +116,31 @@ test('自动化的返回栏只在手机竖屏的自动化页面显示，不占�
   assert.match(css, /body\.phone-portrait #phone-schedule-head:has\(\+ #view-schedule:not\(\.hidden\)\)\s*\{\s*display:\s*grid/)
 })
 
+test('手机竖屏隐藏顶栏后，状态栏底色与设置返回栏在滚动时保持相邻', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../public/tablet.css'), 'utf8')
+  const pages = css.match(/(body\.phone-portrait:has\(#view-settings[^{]+?) :is\(\.topbar,#mobile-nav\) \{\s*display:none/)[1]
+  for (const route of ['#settings-home.hidden', '#view-plugins:not(.hidden)', '#view-schedule:not(.hidden)']) {
+    assert.ok(pages.includes(route), route)
+  }
+  const rule = selector => css.split(selector + ' {')[1]?.split('}')[0] || ''
+  assert.match(rule(pages + ' #main'), /padding-top:var\(--dsr-safe-top\)/)
+  const bar = rule(pages + ' #main::before')
+  assert.match(bar, /position:fixed/)
+  assert.match(bar, /inset:0 0 auto/)
+  assert.match(bar, /height:var\(--dsr-safe-top\)/)
+  assert.match(bar, /background:var\(--dsr-bg\)/)
+  assert.match(rule('body.phone-portrait #view-settings .workflow-subpage .workflow-subpage-head'), /position:sticky;\s*top:var\(--dsr-safe-top\)/)
+})
+
+test('竖屏审批与操作回执只滚动正文，标题与系统栏留白不滚动', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../public/tablet.css'), 'utf8')
+  const sheet = css.split('body.phone-portrait #workflow-sheet[open]:has(.phone-operations) {')[1]?.split('}')[0] || ''
+  assert.match(sheet, /grid-template-rows:auto minmax\(0,1fr\)/)
+  assert.match(sheet, /overflow:hidden/)
+  assert.match(sheet, /padding:var\(--dsr-safe-top\) 0 var\(--dsr-safe-b\)/)
+  assert.match(css, /#workflow-sheet:has\(\.phone-operations\) \.workflow-sheet-body \{[^}]*overflow:auto/)
+})
+
 test('短横屏的任务双列布局只用于手机，平板会话保留自己的正文和输入区', () => {
   const css = fs.readFileSync(path.join(__dirname, '../public/session-deck.css'), 'utf8')
   const compact = css.slice(css.indexOf('@media(min-width:640px) and (max-height:560px)'))

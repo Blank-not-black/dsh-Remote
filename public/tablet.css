@@ -1044,6 +1044,12 @@ dialog.phone-detail[open] { display:flex; flex-direction:column; }
   body.phone-portrait:has(#view-settings:not(.hidden) #settings-home.hidden,#view-plugins:not(.hidden),#view-schedule:not(.hidden)) #main {
     padding-top:var(--dsr-safe-top); padding-bottom:calc(24px + var(--dsr-safe-b));
   }
+  /* These routes hide the sticky top bar. Its replacement must stay opaque
+     above the back button even after the page padding scrolls away. */
+  body.phone-portrait:has(#view-settings:not(.hidden) #settings-home.hidden,#view-plugins:not(.hidden),#view-schedule:not(.hidden)) #main::before {
+    content:""; position:fixed; inset:0 0 auto; height:var(--dsr-safe-top);
+    z-index:30; background:var(--dsr-bg);
+  }
   body.phone-portrait #phone-schedule-head:has(+ #view-schedule:not(.hidden)) { display:grid; }
   body.phone-portrait #view-schedule .host-state-actions h1 { display:none; }
   body.phone-portrait #view-settings .workflow-subpage .workflow-subpage-head {
@@ -1148,10 +1154,12 @@ body:is(.phone-portrait,.pad) #session-info dd { font:500 15px/1.5 system-ui; ma
 body:is(.phone-portrait,.pad) #session-info #btn-copy-session-workspace { color:var(--dsr-accent-strong); background:var(--dsr-accent-soft); border:none; border-radius:14px; }
 
 @media (orientation:portrait) {
-  body.phone-portrait #workflow-sheet:has(.phone-operations) {
+  body.phone-portrait #workflow-sheet[open]:has(.phone-operations) {
+    display:grid; grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1fr); overflow:hidden;
     margin:0; inset:0; width:100%; max-width:none; height:100dvh; max-height:none; border-radius:0;
     padding:var(--dsr-safe-top) 0 var(--dsr-safe-b); background:var(--dsr-bg);
   }
+  body.phone-portrait #workflow-sheet:has(.phone-operations) .workflow-sheet-body { overflow:auto; overscroll-behavior:contain; }
   body.phone-portrait #workflow-sheet:has(.phone-operations) .workflow-sheet-head { padding-block:6px; background:var(--dsr-bg); border:none; }
   body.phone-portrait #workflow-sheet:has(.phone-operations) .workflow-sheet-head::before { display:none; }
 }

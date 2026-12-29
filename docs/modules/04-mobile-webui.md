@@ -124,3 +124,9 @@
 - 在 `installedFeatures()` 中注册稳定的 `id`、本地线条图标 `iconPath`、读取布尔值的 `read` 和写入布尔值的 `set`。异步设置还需指定 `changeEvent`。在 `public/index.html` 补齐中英文 `feature.<id>.title/body/denied`。保留历史功能的注册，缺少相应能力的壳不显示该行。
 - `appFeatureNoticesV1` 保存最新版本、功能首次介绍的版本和最近 20 次公告正文，兼容旧的功能记录。远程公告、投票和下载前版本说明独立管理，远程 JSON 无法注册操作。
 - `tests/feature-notice.test.js` 与 `tests/announcement-poll-ui.test.js` 覆盖多行隔离、首次安装、授权回读、历史与优先级。无头浏览器用模拟桥检查中英文、窄屏和横屏。尚未进行 Android 真机覆盖安装或线上发布。
+
+### 2026-12-29 手机竖屏滚动时保留状态栏空间
+
+- 设置子页、插件和自动化页面会隐藏常规顶栏。`public/tablet.css` 用 `--dsr-safe-top` 同时确定页面顶部留白和固定背景高度，避免滚动后文字从返回栏上方露出。WebView 已避开系统栏时，留白高度为零。
+- 「审批与操作回执」全屏显示时只滚动正文，标题、关闭按钮和上下系统栏的留白保持固定。
+- `tests/tablet.test.js` 覆盖两种布局。无头 Chromium 用模拟 Android 桥检查了 8 个设置子页的首屏、滚动中和页尾，并检查了横竖屏切换。尚未在真机上验收。
