@@ -519,6 +519,64 @@ test('所有内置皮肤的归档和待处理数字均在实色背景上保持�
   }
 })
 
+test('手机竖屏的主按钮、开关和选中标记随实际按钮底色切换前景色', () => {
+  const tablet = read('public/tablet.css')
+  const base = tablet.match(/body\.phone-portrait \{([^{}]*--phone-strong:[^{}]*)\}/)?.[1]
+  assert.ok(base)
+  assert.equal(cssValue(base, '--phone-on-strong'), 'white')
+  assert.equal(cssValue(base, '--phone-strong'), 'var(--dsr-accent-strong)')
+  const pale = tablet.match(/(html:is\([^{]+?) body\.phone-portrait \{\s*--phone-on-strong:var\(--dsr-on-accent\)/)?.[1]
+  assert.ok(pale?.includes(':not([data-custom-skin])'))
+  for (const id of Object.keys(JSON.parse(read('public/skins/custom/official.json')))) {
+    if (id === 'penguin' || id === 'penguin-night') {
+      const palette = read('public/skins/penguin/skin.css').split('html[data-theme="' + id + '"] {').find(rule => rule.split('}')[0].includes('--pgn-action-bg:'))
+      assert.ok(palette, id)
+      assert.ok(contrast(cssValue(palette, '--pgn-action-bg'), cssValue(palette, '--pgn-action-ink')) >= 4.5, id)
+      continue
+    }
+    const block = themeBlock(id)
+    const override = tablet.split('html[data-theme=' + id + '] body.phone-portrait {')[1]?.split('}')[0]
+    const fill = override?.includes('--phone-strong:') ? cssValue(override, '--phone-strong') : cssValue(block, '--dsr-accent-strong')
+    const ink = pale.includes('[data-theme=' + id + ']') ? cssValue(block, '--dsr-on-accent') : '#FFFFFF'
+    assert.ok(contrast(ink, fill) >= 4.5, id + ' ' + ink + ' on ' + fill)
+  }
+  for (const selector of ['#btn-send', '#new-session-create', '.deck-decision.primary', '.modal-actions button', '.hub-failure-actions button:last-child']) {
+    const rules = tablet.split(selector + ' {').slice(1).map(s => s.split('}')[0]).filter(s => s.includes('background:var(--phone-strong)'))
+    assert.ok(rules.length, selector)
+    for (const rule of rules) assert.equal(cssValue(rule, 'color'), 'var(--phone-on-strong)', selector)
+  }
+  assert.match(tablet, /#settings-page-notify \.switch input:checked \+ \.slider::before \{ background:var\(--phone-on-strong\)/)
+  assert.match(tablet, /\.dsr-theme-check::after \{[^}]*border:solid var\(--phone-on-strong\)/)
+})
+
+test('终末地两款竖屏皮肤保留黑黄导航、角色表情和各自的主操作颜色', () => {
+  const tablet = read('public/tablet.css')
+  const scope = 'html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait'
+  const rule = suffix => tablet.split(scope + suffix + ' {')[1]?.split('}')[0] || ''
+  assert.equal(cssValue(rule(''), '--phone-strong'), 'var(--pgn-action-bg)')
+  assert.equal(cssValue(rule(''), '--phone-on-strong'), 'var(--pgn-action-ink)')
+  const dock = rule(' #mobile-nav')
+  assert.match(dock, /border-top:[^;]*var\(--pgn-beak\)/)
+  const skin = read('public/skins/penguin/skin.css')
+  const colors = skin.match(/\.mobile-ui #mobile-nav,[^{]*\.bottom-nav \{([^}]+)\}/)[1]
+  for (const [selector, prop] of [['.nav-btn','--dsr-nav-muted'],['.nav-btn.active','--dsr-nav-active']]) {
+    assert.equal(cssValue(rule(' #mobile-nav ' + selector), 'color'), 'var(' + prop + ')')
+    assert.ok(contrast(cssValue(colors, prop), cssValue(dock, 'background')) >= 4.5)
+  }
+})
+
+test('手机插画皮肤保留角色标记、独立的侧栏贴纸与上传弹层图案', () => {
+  const tablet = read('public/tablet.css')
+  const section = tablet.slice(tablet.indexOf('/* Portrait v4 · let each illustrated skin'))
+  assert.doesNotMatch(section, /\[data-theme=(default|light|fish|mono|dark|neutral)\]/)
+  assert.match(section, /mobile-page-head h1::before \{[^}]*var\(--btr-mark\)/)
+  assert.match(section, /\.group-drawer-body::after \{[^}]*var\(--phone-sticker\)[^}]*pointer-events:none/)
+  assert.match(section, /\.phone-menu-head,\.session-dialog-head\)[^{}]*::after \{[^}]*var\(--phone-symbol\)[^}]*pointer-events:none/)
+  for (const id of ['bocchi','nijika','ryo','kita','miku','penguin','penguin-logistics']) {
+    assert.ok(section.includes('url("skins/' + id + '/'), id)
+  }
+})
+
 test('设备主题保持可读的导航底色，自定义包可以沿用主机图标', () => {
   const skin = read('public/skins/penguin/skin.css')
   const nav = skin.match(/\.mobile-ui #mobile-nav,[^{]*\.bottom-nav \{([^}]+)\}/)?.[1]

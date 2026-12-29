@@ -19,6 +19,16 @@ test('tablet skin artwork resolves from the shipped stylesheet and through the b
   }
 })
 
+test('narrow workspace toolbar drops both icon tracks with their icons', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../public/tablet.css'), 'utf8')
+  const tracks = [...css.matchAll(/body\.phone-portrait #view-home #workspace-nav \{[^{}]*grid-template-columns:([^;]+);/g)]
+  const compact = tracks.at(-1)
+  assert.equal(compact?.[1], 'minmax(0,1fr) auto 44px')
+  const narrow = css.slice(css.lastIndexOf('@media', compact.index), css.indexOf('\n  }', compact.index))
+  assert.match(narrow, /^@media \(max-width:359px\)/)
+  assert.match(narrow, /#workspace-nav svg\.portrait-only \{ display:none; \}/)
+})
+
 test('landscape needs tablet space, but the IME must not destroy a live workspace', () => {
   assert.ok(large.wide && compact.wide)
   assert.equal(large.list, 300)
@@ -101,12 +111,22 @@ test('attachments are kept in memory by authenticated host and session, then con
   assert.equal(files.take('one','same'),undefined)
 })
 
-test('手机竖屏和平板的非当前入口只显示线条图标，皮肤蒙版不会叠到文字上', () => {
+test('平板与基础手机主题保留线条图标，手机表情导航不重复绘制系统图标', () => {
   const css = fs.readFileSync(path.join(__dirname, '../public/tablet.css'), 'utf8')
   for (const layout of ['phone-portrait','pad']) {
     const icon = 'body.' + layout + ' #mobile-nav .nav-btn:not(.active) .nav-ico'
     assert.match(css.split(icon + ' svg {')[1]?.split('}')[0] || '', /display:\s*block/)
     assert.match(css.split(icon + '::after {')[1]?.split('}')[0] || '', /content:\s*none/)
+  }
+  // Keep the scope at zero specificity so the shared 25px icon rule still wins.
+  const base = css.match(/:where\(html:not\(([^{}]+)\),html\[data-custom-skin\]\) body\.phone-portrait #mobile-nav \.nav-btn:not\(\.active\) \.nav-ico \{/)
+  assert.ok(base)
+  assert.deepEqual([...base[1].matchAll(/\[data-theme=([\w-]+)\]/g)].map(m => m[1]).sort(),
+    ['bocchi','kita','nijika','penguin','penguin-logistics','penguin-night','ryo'])
+  const icons = css.match(/html:is\(([^{}]+)\):not\(\[data-custom-skin\]\) body\.phone-portrait #mobile-nav \.nav-btn \.nav-ico svg \{ display:none;/)
+  assert.ok(icons)
+  for (const id of ['penguin','penguin-night','bocchi','nijika','ryo','kita']) {
+    assert.ok(icons[1].includes('[data-theme=' + id + ']'), id)
   }
 })
 

@@ -709,8 +709,7 @@ body.pad #view-home #first-pair { margin-top:clamp(10px,5vh,48px) }
 #phone-schedule-head, #pad-shortcuts, .portrait-only, .mobile-ui #session-drawer-trigger, .mobile-ui #btn-quick-operations { display:none; }
 .mobile-ui .workflow-back-arrow svg, .mobile-ui #btn-back svg { display:block; width:22px; height:22px; }
 
-/* Portrait v4. Keep palette changes local to the three reference appearances.
-   Other skins supply their own colors, images and icons. */
+/* Portrait v4. The three reference appearances have their own palettes. */
 @media (orientation:portrait) {
   body.phone-portrait {
     --mobile-page-gutter:min(20px,5.5vw);
@@ -729,6 +728,7 @@ body.pad #view-home #first-pair { margin-top:clamp(10px,5vh,48px) }
     --phone-page:var(--dsr-bg);
     --phone-live:var(--dsr-success);
     --phone-strong:var(--dsr-accent-strong);
+    --phone-on-strong:white;
     --phone-subtitle-height:max(18px,1.125rem);
     font:400 16px/1.42 "Segoe UI","Noto Sans SC","Microsoft YaHei",sans-serif;
     letter-spacing:-.24px;
@@ -760,6 +760,11 @@ body.pad #view-home #first-pair { margin-top:clamp(10px,5vh,48px) }
   html[data-theme=fish] body.phone-portrait:has(#view-home:not(.hidden) #host-overview[hidden],#view-files:not(.hidden)) { --phone-fade:var(--dsr-panel); }
   html:is([data-theme=light],[data-theme=default],[data-theme=fish]) body.phone-portrait {
     background:var(--phone-sky,var(--phone-page)) fixed; color:var(--dsr-text);
+  }
+  /* These skins pair a pale action fill with dark ink. The reference dark
+     appearance uses a deeper blue button and keeps its white labels. */
+  html:is([data-theme=dark],[data-theme=mono],[data-theme=penguin-night],[data-theme=penguin-logistics]):not([data-custom-skin]) body.phone-portrait {
+    --phone-on-strong:var(--dsr-on-accent);
   }
   body.phone-portrait :is(button,select,textarea,input,dialog) { font-family:inherit; letter-spacing:inherit; }
   body.phone-portrait:not(.in-session) #main { padding-top:0; }
@@ -839,10 +844,10 @@ body:is(.phone-portrait,.pad) #view-home #btn-new-session, body:is(.phone-portra
   }
   body.phone-portrait #mobile-nav .nav-btn { position:relative; border-radius:18px; box-shadow:none; background:transparent; }
   body.phone-portrait #mobile-nav .nav-btn .nav-ico { background-color:transparent; box-shadow:none; }
-  body.phone-portrait #mobile-nav .nav-btn:not(.active) .nav-ico {
+  :where(html:not([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita]),html[data-custom-skin]) body.phone-portrait #mobile-nav .nav-btn:not(.active) .nav-ico {
     display:grid; place-items:center; height:27px; width:auto; opacity:1; background:none; color:var(--dsr-nav-muted);
   }
-  /* Inactive items use one line icon. Some skins supply a second mask. */
+  /* The illustrated skins restore their own icon or mask below. */
   body.phone-portrait #mobile-nav .nav-btn:not(.active) .nav-ico::after { content:none; }
   body.phone-portrait #mobile-nav .nav-btn:not(.active) .nav-ico svg { display:block; width:23px; height:23px; }
   body.phone-portrait #mobile-nav .nav-btn.active .nav-ico { color:var(--dsr-nav-active); }
@@ -1038,8 +1043,6 @@ body:is(.phone-portrait,.pad) #view-session #composer-status #btn-cancel { min-h
   }
 
   @media (max-width:359px) {
-    body.phone-portrait #view-home #workspace-nav { grid-template-columns:minmax(0,1fr) auto 44px; }
-    body.phone-portrait #view-home #workspace-nav svg.portrait-only { display:none; }
     body.phone-portrait #view-files .mobile-page-head { gap:4px; }
     body.phone-portrait #view-files .mobile-page-head .mini-btn { padding-inline:7px; }
     body.phone-portrait #brand-group-name { max-width:24vw; }
@@ -1404,6 +1407,10 @@ body:is(.phone-portrait,.pad) :is(.phone-segments,.session-workspace-menu,#sessi
     min-height:54px; grid-template-columns:17px minmax(0,1fr) 17px auto 43px;
     gap:6px; margin-right:-5px; border-bottom:1px solid var(--dsr-divider);
   }
+  @media (max-width:359px) {
+    body.phone-portrait #view-home #workspace-nav { grid-template-columns:minmax(0,1fr) auto 44px; }
+    body.phone-portrait #view-home #workspace-nav svg.portrait-only { display:none; }
+  }
   body.phone-portrait #view-home #workspace-nav :is(.workspace-mark,.sort-mark) { width:17px; height:17px; }
   body.phone-portrait #view-home #workspace-nav .workspace-mark { color:var(--dsr-text); }
   body.phone-portrait #view-home #workspace-nav #session-workspace-filter,
@@ -1630,7 +1637,7 @@ body:is(.phone-portrait,.pad) :is(.phone-segments,.session-workspace-menu,#sessi
   body.phone-portrait #view-session #composer-wrap:not(.fs) .composer #workflow-models svg { width:16px; height:16px; }
   body.phone-portrait #view-session #composer-wrap:not(.fs) .composer #workflow-steer { grid-column:4; padding:0 6px; }
   body.phone-portrait #view-session #composer-wrap:not(.fs) .composer #btn-send {
-    grid-column:5; min-height:39px; height:auto; padding:10px 12px; background:var(--phone-strong); color:#fff; font-weight:555;
+    grid-column:5; min-height:39px; height:auto; padding:10px 12px; background:var(--phone-strong); color:var(--phone-on-strong); font-weight:555;
   }
   @media (max-width:359px) {
     body.phone-portrait #view-session #composer-wrap:not(.fs) .composer :is(#btn-plus,#workflow-models,#btn-image,#workflow-steer,#btn-send) { padding-inline:3px; font-size:12px; }
@@ -1688,7 +1695,7 @@ body:is(.phone-portrait,.pad) :is(.phone-segments,.session-workspace-menu,#sessi
   body.phone-portrait #settings-page-general .switch .slider { inset:9px 0 10px; background:var(--dsr-divider); border:0; }
   body.phone-portrait #settings-page-general .switch .slider::before { background:white; width:23px; height:23px; inset:3px auto auto 3px; box-shadow:0 1px 3px #14181e22; }
   body.phone-portrait #settings-page-general .switch input:checked + .slider { background:var(--phone-strong); }
-  body.phone-portrait #settings-page-general .switch input:checked + .slider::before { transform:translateX(19px); }
+  body.phone-portrait #settings-page-general .switch input:checked + .slider::before { transform:translateX(19px); background:var(--phone-on-strong); }
   body.phone-portrait #view-settings #settings-page-notify #notify-check summary { color:var(--dsr-text); }
   body.phone-portrait #view-settings #settings-page-notify #notify-check summary span { color:inherit; }
 
@@ -1808,7 +1815,7 @@ body:is(.phone-portrait,.pad) :is(.phone-segments,.session-workspace-menu,#sessi
   body.phone-portrait #modal-new-session #new-session-card [for=new-session-agent-preset] { padding:0 13px; margin:13px 0 8px; font-weight:500; font-size:14px; color:var(--dsr-muted); }
   body.phone-portrait #modal-new-session #new-session-agent-preset-hint { margin:0; padding:11px 16px; background:var(--dsr-panel); color:var(--dsr-muted); border-radius:16px; }
   body.phone-portrait #modal-new-session #new-session-card .modal-actions { padding:0; margin:30px 0 0; }
-  body.phone-portrait #modal-new-session #new-session-create { height:49px; background:var(--phone-strong); border-radius:15px; font-size:16px; font-weight:610; }
+  body.phone-portrait #modal-new-session #new-session-create { height:49px; background:var(--phone-strong); color:var(--phone-on-strong); border-radius:15px; font-size:16px; font-weight:610; }
   body.phone-portrait #modal-new-session #new-session-card #new-session-cancel {
     position:absolute; top:21px; left:16px; width:44px; height:44px; min-height:0; padding:0; border:0;
     color:var(--dsr-text); background:none; box-shadow:none; font-size:0;
@@ -2038,7 +2045,7 @@ body:is(.phone-portrait,.pad) :is(.phone-segments,.session-workspace-menu,#sessi
   body.phone-portrait .dsr-theme-tile[aria-pressed=true] .dsr-theme-sample { outline:2px solid var(--dsr-accent); outline-offset:2px; }
   body.phone-portrait .dsr-theme-tile .dsr-theme-check { display:block; position:relative; width:17px; height:17px; border-radius:50%; border:1px solid var(--phone-faint); }
   body.phone-portrait .dsr-theme-tile[aria-pressed=true] .dsr-theme-check { background:var(--phone-strong); border-color:transparent; }
-  body.phone-portrait .dsr-theme-tile[aria-pressed=true] .dsr-theme-check::after { content:""; display:block; width:4px; height:8px; transform:rotate(45deg); border:solid white; border-width:0 2px 2px 0; margin:2px auto; }
+  body.phone-portrait .dsr-theme-tile[aria-pressed=true] .dsr-theme-check::after { content:""; display:block; width:4px; height:8px; transform:rotate(45deg); border:solid var(--phone-on-strong); border-width:0 2px 2px 0; margin:2px auto; }
   body.phone-portrait .dsr-theme-filters { margin-inline:20px; border-radius:14px; background:var(--phone-track); }
   body.phone-portrait .dsr-theme-picker .dsr-theme-grid { gap:0; grid-template-columns:minmax(0,1fr); background:var(--dsr-panel); border-radius:16px; }
   body.phone-portrait .dsr-theme-grid .dsr-theme-card {
@@ -2138,7 +2145,7 @@ body:is(.phone-portrait,.pad) :is(.phone-segments,.session-workspace-menu,#sessi
   body.phone-portrait #group-drawer .group-drawer-toggle input::after {
     width:20px; height:20px; background:white; box-shadow:0 1px 3px #14181e22;
   }
-  body.phone-portrait #group-drawer .group-drawer-toggle input:checked::after { transform:translateX(16px); }
+  body.phone-portrait #group-drawer .group-drawer-toggle input:checked::after { transform:translateX(16px); background:var(--phone-on-strong); }
   body.phone-portrait #group-drawer #group-drawer-reset-shortcuts { padding:0 4px; font-size:15px; color:var(--dsr-accent); }
   body.phone-portrait #group-drawer-new-form #new-session-card :is(.phone-host-row, .modal-actions #new-session-cancel) { display:none; }
   body.phone-portrait #group-drawer-new-form #new-session-card :is(.field-label,.workspace-path-block) {
@@ -2156,7 +2163,7 @@ body:is(.phone-portrait,.pad) :is(.phone-segments,.session-workspace-menu,#sessi
     min-height:44px; padding-inline:4px; background:none; color:var(--dsr-accent); font-size:14px; border:0;
   }
   body.phone-portrait #group-drawer-new-form #new-session-card .modal-actions { display:block; }
-  body.phone-portrait #group-drawer-new-form #new-session-create { background:var(--phone-strong); color:white; min-height:50px; border:0; font-size:16px; width:100%; border-radius:15px; }
+  body.phone-portrait #group-drawer-new-form #new-session-create { background:var(--phone-strong); color:var(--phone-on-strong); min-height:50px; border:0; font-size:16px; width:100%; border-radius:15px; }
   body.phone-portrait #group-drawer:not([data-full-search]) .dr-search-form { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px; align-items:center; }
   body.phone-portrait #group-drawer:not([data-full-search]) .dr-search-query-field { grid-area:1/1/2/3; }
   body.phone-portrait #group-drawer:not([data-full-search]) .dr-search-input { padding:0 30px 0 36px; border-radius:14px; border:0; font-size:15px; }
@@ -2255,7 +2262,7 @@ body:is(.phone-portrait,.pad) :is(.phone-segments,.session-workspace-menu,#sessi
     flex:none; display:flex; gap:12px; margin:24px 0 0; padding:0; background:none;
   }
   body.phone-portrait .modal:is(#modal-rename,#modal-stats,#modal-archive,#modal-workspace,#modal-goal) .modal-actions button {
-    min-height:50px; padding:8px 14px; font-size:16px; line-height:1.4; font-weight:575; background:var(--phone-strong); color:white; border:none;
+    min-height:50px; padding:8px 14px; font-size:16px; line-height:1.4; font-weight:575; background:var(--phone-strong); color:var(--phone-on-strong); border:none;
   }
   body.phone-portrait .modal:is(#modal-archive,#modal-workspace,#modal-goal) .modal-actions button.subtle {
     flex:.55; color:var(--dsr-accent); background:var(--dsr-panel);
@@ -2362,7 +2369,7 @@ body.pad #group-drawer :is(#drawer-computer,.drawer-workspace,.group-drawer-sess
   body.phone-portrait #view-session #session-deck-stage .deck-review-footer .deck-decision {
     border:0; background:var(--dsr-bg); color:var(--dsr-error); border-radius:14px; min-height:48px; font-size:15px;
   }
-  body.phone-portrait #view-session #session-deck-stage .deck-review-footer .deck-decision.primary { color:white; background:var(--phone-strong); }
+  body.phone-portrait #view-session #session-deck-stage .deck-review-footer .deck-decision.primary { color:var(--phone-on-strong); background:var(--phone-strong); }
   body.phone-portrait #view-session #session-deck-stage .deck-review-head.is-danger ~ .deck-review-footer .deck-decision.primary {
     background:var(--dsr-error-soft); border:1px solid var(--dsr-error-line); color:var(--dsr-error);
   }
@@ -2471,7 +2478,7 @@ body.pad #group-drawer #fs-upload-details { display:none; }
   body.phone-portrait .hub-unavailable .phone-endpoint bdi { color:var(--dsr-muted); font-size:15px; overflow-wrap:anywhere; }
   body.phone-portrait .hub-unavailable .hub-failure-actions { display:flex; flex-direction:column-reverse; gap:4px; margin-top:28px; }
   body.phone-portrait .hub-unavailable .hub-failure-actions button { width:100%; min-height:50px; font-size:16px; color:var(--dsr-accent); background:none; }
-  body.phone-portrait .hub-unavailable .hub-failure-actions button:last-child { color:white; background:var(--phone-strong); border-radius:15px; }
+  body.phone-portrait .hub-unavailable .hub-failure-actions button:last-child { color:var(--phone-on-strong); background:var(--phone-strong); border-radius:15px; }
   body.phone-portrait #view-session #composer-menu[popover] #preset-menu-list { display:none; }
   body.phone-portrait #view-session #composer-menu[popover] .phone-open-prompts,
   body.phone-portrait #workflow-sheet .phone-prompts > button {
@@ -2761,7 +2768,7 @@ body.phone-portrait #fs-progress .phone-transfer .phone-upload-back { font-size:
   body.phone-portrait .phone-approval .deck-review-footer .deck-decision {
     border:0; background:var(--phone-send); color:var(--dsr-error); min-height:50px; font-size:16px; font-weight:575; border-radius:15px; grid-area:2 / 1;
   }
-  body.phone-portrait .phone-approval .deck-review-footer .deck-decision.primary { grid-area:2 / 2; color:white; background:var(--phone-strong); }
+  body.phone-portrait .phone-approval .deck-review-footer .deck-decision.primary { grid-area:2 / 2; color:var(--phone-on-strong); background:var(--phone-strong); }
   body.phone-portrait .phone-approval .request-heading:is(.is-danger,:has(.request-warning)) :is(strong,svg,b),
   body.phone-portrait .phone-approval:has(.is-danger) .request-arguments { color:var(--dsr-error); }
   body.phone-portrait .phone-approval:has(.is-danger) .deck-review-footer .deck-decision.primary { background:var(--dsr-error-soft); color:var(--dsr-error); }
@@ -2838,6 +2845,7 @@ body.phone-portrait #fs-progress .phone-transfer .phone-upload-back { font-size:
   body.phone-portrait #view-settings #settings-page-notify .setting-name { font-weight:440; line-height:22px; }
   body.phone-portrait #view-settings #settings-page-notify .switch .slider::before { background:#fff; width:23px; height:23px; inset:3px auto auto 3px; }
   body.phone-portrait #view-settings #settings-page-notify .switch input:checked + .slider { background:var(--phone-strong); }
+  body.phone-portrait #view-settings #settings-page-notify .switch input:checked + .slider::before { background:var(--phone-on-strong); }
   body.phone-portrait #view-settings #settings-page-notify #floating-help.hidden + .notify-note { margin-top:8px; }
   body.phone-portrait #view-settings #settings-page-notify #notify-check summary #notify-permission { color:var(--dsr-muted); }
   body.phone-portrait #view-settings #settings-page-notify #btn-test-notify { font-size:16px; font-weight:440; }
@@ -2985,4 +2993,261 @@ body.phone-portrait #fs-progress .phone-transfer .phone-upload-back { font-size:
   body.phone-portrait #first-pair #pair-progress .phone-pair-role { background:var(--dsr-panel); border-radius:16px; min-height:76px; padding-block:4px; }
   body.phone-portrait #first-pair #pair-progress .phone-pair-role small { font-size:14px; line-height:1.52; }
   body.phone-portrait #first-pair #pair-progress .phone-pair-again { display:inline-block; border:none; font-size:16px; min-height:46px; padding:0 12px; margin:16px auto 0; color:var(--dsr-accent); background:none; }
+}
+
+/* Portrait v4 · let each illustrated skin supply its own stationery,
+   controls and navigation. Leave imported skins on their chosen base. */
+@media (orientation:portrait) {
+  html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait {
+    --phone-page:var(--pgn-paper-surface); --dsr-bg:var(--pgn-paper-surface);
+    --phone-strong:var(--pgn-action-bg); --phone-on-strong:var(--pgn-action-ink);
+    --phone-card:var(--pgn-card-surface); --phone-edge:var(--pgn-session-line);
+    --phone-shadow:0 2px 0 var(--pgn-ui-shadow);
+    --phone-corner:2px; --phone-sheet-corner:5px;
+    --phone-trim:repeating-linear-gradient(130deg,#24292e 0 4px,var(--pgn-beak) 4px 8px);
+    --phone-pattern:linear-gradient(var(--pgn-wall-grid) 1px,transparent 1px) 0 0/32px 32px,
+      linear-gradient(90deg,var(--pgn-wall-grid) 1px,transparent 1px) 0 0/32px 32px;
+    --phone-sticker:url("skins/penguin/mascot.png");
+    --phone-symbol:url("skins/penguin/icon-smile.png");
+    --phone-label:"终末地工业 / ENDFIELD";
+  }
+  html[data-theme=penguin-logistics]:not([data-custom-skin]) body.phone-portrait {
+    --phone-card:color-mix(in srgb,var(--dsr-panel) 82%,transparent); --phone-edge:var(--dsr-line);
+    --phone-corner:8px; --phone-sheet-corner:12px;
+    --phone-trim:var(--pl-tape); --phone-shadow:0 3px 10px #0002;
+    --phone-pattern:radial-gradient(circle,#a4bdce21 1px,transparent 1.3px) 0 0/18px 18px;
+    --phone-symbol:url("skins/penguin-logistics/cargo.svg");
+    --phone-label:"PENGUIN LOGISTICS";
+    --phone-sticker:url("skins/penguin-logistics/standing.png");
+  }
+  html:is([data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita]):not([data-custom-skin]) body.phone-portrait {
+    --phone-page:var(--btr-paper); --dsr-bg:color-mix(in srgb,var(--btr-paper) 96%,var(--dsr-accent));
+    --phone-card:var(--btr-card); --phone-edge:var(--btr-line);
+    --phone-shadow:0 3px 9px var(--btr-shadow); --phone-float:var(--btr-glass);
+    --phone-send:var(--btr-tint); --phone-track:color-mix(in srgb,var(--btr-tint) 95%,var(--dsr-accent));
+    --dsr-muted:color-mix(in srgb,var(--dsr-text) 76%,var(--btr-paper));
+    --phone-corner:14px; --phone-sheet-corner:23px;
+    --phone-trim:linear-gradient(90deg,#e687b0 0 25%,#e5be54 25% 50%,#77a9cd 50% 75%,#da737b 75%);
+    --phone-pattern:radial-gradient(circle,var(--btr-dot,#d0105a18) 1px,transparent 1.25px) 0 0/18px 18px;
+    --phone-label:var(--btr-kicker);
+  }
+  html[data-theme=bocchi]:not([data-custom-skin]) body.phone-portrait {
+    --btr-mark:linear-gradient(90deg,var(--btr-clip-blue) 0 40%,transparent 40% 60%,var(--btr-clip-yellow) 60%);
+    --btr-tape-a:var(--btr-clip-blue); --btr-tape-b:var(--btr-clip-yellow);
+    --phone-sticker:url("skins/bocchi/sticker-guitar.png"); --phone-symbol:url("skins/bocchi/icon-star.png");
+  }
+  html[data-theme=nijika]:not([data-custom-skin]) body.phone-portrait { --phone-sticker:url("skins/nijika/sticker-live.png"); --phone-symbol:url("skins/nijika/icon-live.png"); }
+  html[data-theme=ryo]:not([data-custom-skin]) body.phone-portrait { --phone-sticker:url("skins/ryo/sticker-live.png"); --phone-symbol:url("skins/ryo/icon-live.png"); }
+  html[data-theme=kita]:not([data-custom-skin]) body.phone-portrait { --phone-sticker:url("skins/kita/sticker-live.png"); --phone-symbol:url("skins/kita/icon-live.png"); }
+  html[data-theme=miku]:not([data-custom-skin]) body.phone-portrait {
+    --phone-card:var(--miku-card); --phone-edge:var(--miku-line);
+    --phone-shadow:0 3px 10px var(--miku-shadow);
+    --phone-corner:16px; --phone-sheet-corner:23px; --dsr-muted:#456660;
+    --phone-trim:linear-gradient(90deg,#15978e 0 62%,#63cebd 62% 86%,#df6893 86%);
+    --phone-pattern:radial-gradient(circle,#49c7b52b 1px,transparent 1.5px) 0 0/24px 24px;
+    --phone-sticker:url("skins/miku/chibi.png"); --phone-symbol:var(--phone-sticker);
+  }
+
+  /* The home label gets a separate row so a translation never competes
+     with search or the primary action. */
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait { --flow-radius:var(--phone-corner); }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait #main #view-home .mobile-page-head {
+    display:grid; grid-template-columns:minmax(0,1fr) auto; row-gap:6px; padding-top:10px;
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait #view-home .mobile-page-head::before {
+    content:var(--phone-label,none); grid-column:1 / -1; justify-self:start;
+    padding:5px 8px; font:600 9px/1.35 ui-monospace,monospace; letter-spacing:.08em;
+    background:var(--btr-tint); color:var(--dsr-accent-strong); border:1px solid var(--phone-edge);
+    border-radius:4px; pointer-events:none;
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait #view-home .mobile-page-head::before {
+    padding-left:32px; background:url("skins/penguin/endfield-triangles.svg") left 9px center/16px no-repeat #24292e;
+    color:#f4f5f1; border:0; border-radius:0; clip-path:polygon(0 0,calc(100% - 8px) 0,100% 8px,100% 100%,0 100%);
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait .mobile-page-head h1::before {
+    content:""; display:inline-block; width:4px; height:24px; margin-right:10px;
+    background:var(--pgn-beak); clip-path:polygon(0 0,100% 0,100% 80%,0 100%);
+  }
+  html[data-theme=penguin-logistics]:not([data-custom-skin]) body.phone-portrait #view-home .mobile-page-head::before {
+    padding:3px 0 3px 24px; border:none; border-radius:0;
+    background:url("skins/penguin-logistics/mark.svg") left center/17px no-repeat; letter-spacing:.15em;
+  }
+  html[data-theme=penguin-logistics]:not([data-custom-skin]) body.phone-portrait #main .mobile-page-head h1 {
+    border-inline-start:3px solid var(--dsr-accent); padding-left:10px;
+  }
+  html[data-theme=penguin-logistics]:not([data-custom-skin]) body.phone-portrait .mobile-page-head h1::after {
+    content:""; display:inline-block; width:24px; height:5px; margin-left:10px; vertical-align:middle;
+    background:var(--pl-tape);
+  }
+  html:is([data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita]):not([data-custom-skin]) body.phone-portrait #view-home #host-switch .hub-tab[aria-pressed=true],
+  html:is([data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita]):not([data-custom-skin]) body.phone-portrait .overview-review-request { color:var(--dsr-accent-strong); }
+  html:is([data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita]):not([data-custom-skin]) body.phone-portrait .mobile-page-head h1::before {
+    content:""; display:inline-block; width:20px; height:16px; margin-right:10px;
+    background:var(--btr-mark); transform:rotate(-8deg); vertical-align:4px; border-radius:2px;
+  }
+  html[data-theme=bocchi]:not([data-custom-skin]) body.phone-portrait .mobile-page-head h1::before { height:11px; }
+  html[data-theme=kita]:not([data-custom-skin]) body.phone-portrait .mobile-page-head h1::before {
+    clip-path:polygon(50% 0,63% 37%,100% 50%,63% 63%,50% 100%,37% 63%,0 50%,37% 37%);
+  }
+  html:is([data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita]):not([data-custom-skin]) body.phone-portrait .mobile-page-head h1::after {
+    content:""; display:inline-block; width:33px; height:8px; margin-left:10px; vertical-align:5px;
+    background:var(--phone-trim); transform:rotate(-8deg);
+  }
+  html[data-theme=miku]:not([data-custom-skin]) body.phone-portrait .mobile-page-head h1::before {
+    content:"♪"; display:inline-block; width:16px; font-size:23px; line-height:1; color:var(--dsr-accent); margin-right:6px;
+  }
+  html[data-theme=miku]:not([data-custom-skin]) body.phone-portrait #view-home .mobile-page-head h1::after,
+  html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait #view-home .mobile-page-head h1::after {
+    content:""; display:inline-block; width:48px; height:39px; vertical-align:-7px; margin-left:8px;
+    background:var(--phone-sticker) center/contain no-repeat; pointer-events:none;
+  }
+  @media (max-width:359px) {
+    html:is([data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita]):not([data-custom-skin]) body.phone-portrait .mobile-page-head h1::after { width:22px; margin-left:6px; }
+    html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait:lang(en) #main .mobile-page-head h1::before { display:none; }
+    html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait #view-home .mobile-page-head h1::after,
+    html[data-theme=miku]:not([data-custom-skin]) body.phone-portrait #view-home .mobile-page-head h1::after { width:31px; margin-left:4px; }
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait:lang(en) #main .mobile-page-head h1::after { display:none; }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait:lang(en) #main .mobile-page-head h1 { font-size:24px; }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait #main .mobile-page-head :is(#btn-new-session,#hub-add,#fs-upload-btn) {
+    background:var(--dsr-accent); color:var(--dsr-on-accent); border-radius:var(--phone-corner);
+    box-shadow:var(--phone-shadow); font-weight:600;
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait #main .mobile-page-head :is(#btn-new-session,#hub-add,#fs-upload-btn) {
+    color:var(--pgn-action-ink); background:var(--pgn-action-bg);
+  }
+  html[data-theme=penguin-logistics]:not([data-custom-skin]) body.phone-portrait #main .mobile-page-head :is(#btn-new-session,#hub-add,#fs-upload-btn) {
+    background:#2b2924; color:var(--dsr-accent-strong); box-shadow:inset 0 0 0 1px var(--dsr-accent-line);
+  }
+
+  /* Keep the native swipe container and its translated archive button. */
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait #view-home #session-list .session-swipe {
+    margin:0 0 8px; border:1px solid var(--phone-edge); border-radius:var(--phone-corner); box-shadow:var(--phone-shadow);
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait #session-list .session-swipe + .session-swipe::before { content:none; }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait #view-home #session-list .session-card:not(:active) { background:var(--phone-card); }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait #view-home #session-list .session-card { padding:12px 12px 12px 16px; }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait #session-list .session-swipe + .session-swipe > .sc-archive-btn { top:0; }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait #session-list .sc-archive-btn:focus-visible { transform:translateX(0); }
+  html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait #view-home #session-list .session-card:not(:active) {
+    background:linear-gradient(225deg,var(--pgn-cut-ink) 0 7px,transparent 7px) right top/12px 12px no-repeat var(--phone-card);
+  }
+  html:is([data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita]):not([data-custom-skin]) body.phone-portrait #session-list .sc-title { border-left:3px solid var(--btr-line); padding-left:8px; }
+  html:is([data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita]):not([data-custom-skin]) body.phone-portrait #session-list .session-swipe:nth-child(3n+2) .sc-title { border-color:#a9cde4; }
+  html:is([data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita]):not([data-custom-skin]) body.phone-portrait #session-list .session-swipe:nth-child(3n) .sc-title { border-color:#ebd689; }
+  html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait #session-list .sc-title { border-left:2px solid var(--pgn-beak); padding-left:8px; }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait #view-home #workspace-nav {
+    padding-inline:12px 6px; margin:0 0 10px; border:1px solid var(--phone-edge);
+    background:var(--phone-card); border-radius:var(--phone-corner); box-shadow:var(--phone-shadow);
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait #view-home #host-switch:not([hidden]) { margin-bottom:10px; }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait #view-files #fs-list:not(:empty) {
+    padding:0 12px; background:var(--phone-card); border-radius:var(--phone-corner);
+    box-shadow:0 0 0 1px var(--phone-edge),var(--phone-shadow);
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait #view-session #history .msg.assistant {
+    border:1px solid var(--phone-edge); border-radius:var(--phone-corner); box-shadow:var(--phone-shadow);
+    background:var(--dsr-panel); padding:12px 14px;
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita]):not([data-custom-skin]) body.phone-portrait #history .msg.assistant .role > svg.assistant-terminal,
+  html[data-theme=miku]:not([data-custom-skin]) body.phone-portrait #history .msg.assistant .role > svg.assistant-terminal { display:none; }
+  html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait #view-session #history .msg.assistant { border-left:3px solid var(--pgn-beak); }
+  html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait #view-session #history { background-position:right -245px bottom 40px,right bottom,center,center; }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics]):not([data-custom-skin]) body.phone-portrait #view-session #history .msg.user { border-radius:var(--phone-corner); }
+  html[data-theme=penguin-logistics]:not([data-custom-skin]) body.phone-portrait #view-session #history .msg.assistant { background:var(--pl-message-surface); border-left:2px solid var(--dsr-accent); }
+  html[data-theme=penguin-logistics]:not([data-custom-skin]) body.phone-portrait:is(.in-session,:has(#first-pair:not([hidden])))::before { opacity:.25; }
+  html[data-theme=penguin-logistics]:not([data-custom-skin]) body.phone-portrait #first-pair #pair-progress .phone-pair-again { background:var(--dsr-panel); border-radius:8px; }
+  html:is([data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita]):not([data-custom-skin]) body.phone-portrait.in-session #view-session #history,
+  html[data-theme=miku]:not([data-custom-skin]) body.phone-portrait.in-session #view-session #history { background:color-mix(in srgb,var(--phone-page) 28%,transparent); }
+  html:is([data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait:has(#view-settings:not(.hidden),#view-plugins:not(.hidden),#first-pair:not([hidden]))::before { opacity:.17; }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait #history .turn-review-controls {
+    background:var(--phone-card); padding-inline:9px; border-radius:var(--phone-corner);
+  }
+
+  /* Retain the four original expressions or freight pictograms. Artwork
+     still resolves in each skin's own stylesheet, including its subfolder. */
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita]):not([data-custom-skin]) body.phone-portrait #mobile-nav .nav-btn:is(.active,:not(.active)) .nav-ico {
+    width:44px; height:30px; background-size:contain; background-repeat:no-repeat; background-position:center;
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita]):not([data-custom-skin]) body.phone-portrait #mobile-nav .nav-btn:not(.active) .nav-ico { background-size:auto 26px; opacity:.77; }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita]):not([data-custom-skin]) body.phone-portrait #mobile-nav .nav-btn .nav-ico svg { display:none; }
+  html:is([data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita]):not([data-custom-skin]) body.phone-portrait #mobile-nav { border:1px solid var(--btr-line); background:var(--btr-glass); overflow:visible; }
+  html:is([data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita]):not([data-custom-skin]) body.phone-portrait #mobile-nav:has(.active)::before {
+    inset:-4px auto auto calc(50% - 22px); width:44px; height:8px; transform:rotate(-5deg); border-radius:1px;
+    background:linear-gradient(90deg,var(--btr-tape-a) 0 45%,var(--btr-tape-b) 45%); opacity:.92;
+  }
+  html:is([data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita]):not([data-custom-skin]) body.phone-portrait #mobile-nav .nav-btn.active { background:var(--btr-tint); color:var(--dsr-accent-strong); }
+  html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait #mobile-nav {
+    background:#24292e; border:1px solid #495158; border-top:3px solid var(--pgn-beak);
+    border-radius:3px; overflow:visible;
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait #mobile-nav:has(.active)::before {
+    content:"ENDFIELD"; inset:-9px auto auto calc(50% - 32px); width:64px; height:14px; transform:none;
+    color:var(--dsr-nav-active); background:#24292e; font:9px/14px ui-monospace,monospace; letter-spacing:.1em; text-align:center;
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait #mobile-nav .nav-btn { color:var(--dsr-nav-muted); }
+  html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait #mobile-nav .nav-btn.active { color:var(--dsr-nav-active); border-radius:2px; background:#ffffff0d; }
+  html[data-theme=penguin-logistics]:not([data-custom-skin]) body.phone-portrait #mobile-nav { border-radius:12px; border:1px solid var(--dsr-line); }
+  html[data-theme=penguin-logistics]:not([data-custom-skin]) body.phone-portrait #mobile-nav:has(.active)::before { border-radius:7px; }
+  html[data-theme=penguin-logistics]:not([data-custom-skin]) body.phone-portrait #mobile-nav .nav-btn:not([data-view=view-devices]) .nav-ico svg { display:none; }
+  html[data-theme=penguin-logistics]:not([data-custom-skin]) body.phone-portrait #mobile-nav .nav-btn:not([data-view=view-devices]) .nav-ico::after { content:""; }
+  html[data-theme=miku]:not([data-custom-skin]) body.phone-portrait #mobile-nav { border-color:var(--miku-line); background:#f9fffcf5; }
+
+  /* Repeat the skin's own paper and edge treatment on detail pages,
+     the live upload and approval dialogs, and the two drawer panels. */
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait :is(.phone-detail,.phone-live-sheet[open],.phone-workspace.phone-picker,#session-info,#workflow-sheet,#composer-menu,.modal:is(#modal-archive,#modal-goal) > .modal-card) {
+    background:var(--phone-pattern),var(--dsr-bg);
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait :is(.phone-live-sheet[open],.phone-workspace.phone-picker,#session-info,#workflow-sheet,#composer-menu,.modal:is(#modal-archive,#modal-goal) > .modal-card) {
+    border-radius:var(--phone-sheet-corner) var(--phone-sheet-corner) 0 0;
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait :is(#main #device-content,#main #settings-home,#main #view-settings,#main,#fs-progress,#view-session,#workflow-sheet,.phone-detail,.phone-workspace,#session-info,#composer-menu,#modal-goal,#modal-archive,.phone-approval)
+    :is(.phone-transfer-card,.phone-upload-path,.phone-upload-back,.phone-route-card,.phone-pref-list,.request-fields,.request-arguments,
+        .phone-picker-body > div,.hub-card,.workflow-settings-list,.workflow-settings-card,.phone-pair-info,.phone-pair-role,
+        .review-change,.session-path-card,.session-id-card,.objective,.archive-summary,.pc-list,.menu-chips) {
+    border-radius:var(--phone-corner); box-shadow:0 0 0 1px var(--phone-edge),var(--phone-shadow);
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait :is(#fs-progress,#view-session,#main,#composer-menu,#session-info,#workflow-sheet,.phone-live-sheet,.phone-picker,.phone-detail,#modal-archive,#modal-goal)
+    :is(.phone-menu-head,.session-dialog-head,.workflow-sheet-head,.phone-detail-head,.workflow-subpage-head,.modal-title) {
+    background-image:var(--phone-trim); background-size:36px 4px; background-position:center bottom 7px; background-repeat:no-repeat;
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait :is(.phone-transfer,.phone-approval,#composer-menu,.phone-picker,#session-info)
+    :is(.phone-menu-head,.session-dialog-head):not(:has(> :nth-child(3)))::after {
+    content:""; position:absolute; right:2px; top:calc(50% - 11px); width:34px; height:34px;
+    background:var(--phone-symbol) center/contain no-repeat; pointer-events:none;
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait #group-drawer:is([data-panel="new"],[data-panel="version"]) #group-drawer-panel {
+    background:var(--phone-pattern),var(--phone-page);
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait #group-drawer:is([data-panel="new"],[data-panel="version"]) .group-drawer-body::after {
+    content:""; display:block; margin:22px auto 0; height:clamp(85px,17vh,154px);
+    background:var(--phone-sticker) center/contain no-repeat; pointer-events:none;
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics],[data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita],[data-theme=miku]):not([data-custom-skin]) body.phone-portrait #group-drawer:is([data-panel="new"],[data-panel="version"]) #group-drawer-panel-title {
+    background:var(--phone-trim) left 4px bottom 3px/40px 4px no-repeat;
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics]):not([data-custom-skin]) body.phone-portrait #view-session #composer-wrap:not(.fs) .composer,
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics]):not([data-custom-skin]) body.phone-portrait #view-session #composer-wrap:not(.fs) .composer #btn-send,
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics]):not([data-custom-skin]) body.phone-portrait #group-drawer-new-form #new-session-create,
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics]):not([data-custom-skin]) body.phone-portrait .modal:is(#modal-archive,#modal-goal) .modal-actions button,
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics]):not([data-custom-skin]) body.phone-portrait .phone-approval .deck-review-footer .deck-decision,
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics]):not([data-custom-skin]) body.phone-portrait #view-home #host-switch:not([hidden]),
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics]):not([data-custom-skin]) body.phone-portrait #view-home #host-switch:has(> .hub-tab:last-child):has([aria-pressed=true])::before,
+  html:is([data-theme=penguin],[data-theme=penguin-night],[data-theme=penguin-logistics]):not([data-custom-skin]) body.phone-portrait #view-home .overview-attention-item { border-radius:var(--phone-corner); }
+  html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait .modal .modal-title::before { content:none; }
+  html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait #main #view-home #btn-new-session,
+  html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait #group-drawer-new-form #new-session-create {
+    background-image:url("skins/penguin/endfield-triangles.svg"),linear-gradient(125deg,transparent 8px,#171c21 8px);
+    background-repeat:no-repeat; background-position:right 8px center,right center; background-size:16px 15px,37px 100%;
+    padding-right:39px;
+  }
+  @media (max-width:379px) {
+    html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait #main #view-home #btn-new-session { background-image:none; padding-right:12px; }
+  }
+  html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait:lang(en) #main #view-home #btn-new-session { background-image:none; padding-right:12px; }
+  html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait #main #fs-progress .phone-transfer .fs-progress-bar {
+    background:repeating-linear-gradient(-55deg,var(--pgn-beak) 0 5px,#22282e 5px 9px);
+  }
+  html:is([data-theme=bocchi],[data-theme=nijika],[data-theme=ryo],[data-theme=kita]):not([data-custom-skin]) body.phone-portrait #main #fs-progress .phone-transfer .fs-progress-bar { background:linear-gradient(90deg,var(--dsr-accent),var(--btr-tape-a)); }
+  html[data-theme=miku]:not([data-custom-skin]) body.phone-portrait #main #fs-progress .phone-transfer .fs-progress-bar { background:linear-gradient(90deg,#149089,#4cbdad); }
 }
