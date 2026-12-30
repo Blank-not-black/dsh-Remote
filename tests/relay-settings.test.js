@@ -18,7 +18,7 @@ class Element {
   getClientRects(){return [{}]}
 }
 function harness(fetch, options = {}) {
-  const target=new Element('div'),timers=[]
+  const target=options.target||new Element('div'),timers=[]
   if(options.hidden)target.getClientRects=()=>[]
   let host='a',generation=0
   const connection=()=>{const captured=generation,current=host;return {url:route=>'https://'+current+'.test'+route,headers:{authorization:'Bearer '+current+'-mock'},valid:()=>captured===generation,...options.route?.()}}
@@ -33,6 +33,28 @@ function harness(fetch, options = {}) {
 }
 const response = (body,status=200)=>({ok:status>=200&&status<300,status,json:async()=>body})
 const initial={supported:true,configured:false,enabled:false,phase:'disabled',canManage:true}
+
+test('hidden relay settings avoid layout reads, retain forced refresh and resume polling on open',async()=>{
+  const target=new Element('div'),reads=[]
+  let hidden=true,measurements=0
+  target.closest=selector=>hidden&&selector.includes('.hidden')?{}:null
+  target.getClientRects=()=>{measurements++;return hidden?[]:[{}]}
+  const h=harness(async url=>{reads.push(url);return response(initial)},{target})
+  for(let i=0;i<10;i++)h.tick()
+  assert.equal(reads.length,0)
+  await h.component.refresh()
+  assert.equal(reads.length,1)
+  h.switchHost()
+  assert.equal(measurements,0)
+  hidden=false
+  h.tick();await next()
+  assert.match(reads[1],/^https:\/\/b\.test\//)
+  assert.ok(measurements>0)
+  const afterOpen=measurements
+  h.tick()
+  assert.equal(measurements,afterOpen)
+  h.component.destroy()
+})
 
 test('host switches keep the roster separate from plans, cancel safely and use the selected plan without checkout',async()=>{
   const hosts=['客厅','工作室','笔记本','主机4'].map((name,i)=>({name,id:String(i+1).repeat(32),urls:[]}))
@@ -198,10 +220,17 @@ for(const upgrade of [true,false])test('phone explains separate trees and legacy
     billing:{hosts:[{id:other.id,linkable:'existing'}],services:[]}}
   const mount=()=>api.mount(container,{connection:()=>({valid:()=>true,url:p=>p}),
     onImport:v=>{home=v},selectHost:h=>selected.push(h.id)})
+  let hidden=true,measurements=0
+  container.closest=selector=>hidden&&selector.includes('[hidden]')?{}:null
+  container.getClientRects=()=>{measurements++;return hidden?[]:[{}]}
   const screen=mount()
   screen.tick(true)
   for(let i=0;i<100&&!home;i++)await delay(10)
   assert.equal(home.device,legacy.device)
+  screen.tick(true)
+  assert.equal(measurements,0)
+  assert.deepEqual(calls,['claim','sync'])
+  hidden=false
   screen.tick(true);await next()
   const allText=n=>nodes(n).map(el=>el.textContent).join(' ')
   assert.match(allText(container),/当前设备树的权限 · 管理设备/)

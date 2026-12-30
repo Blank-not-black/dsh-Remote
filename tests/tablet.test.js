@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const { isWebAsset } = require('../relay/basic-http.cjs')
-const { workspace, layout } = require('../public/tablet.js')
+const { workspace, layout, viewportLayout } = require('../public/tablet.js')
 const large = layout(1280, 800)
 const compact = layout(1024, 680)
 
@@ -35,6 +35,22 @@ test('landscape needs tablet space, but the IME must not destroy a live workspac
   for (const [w,h] of [[844,390],[960,432],[800,1280],[412,891]]) assert.equal(layout(w,h).wide, false)
   assert.equal(layout(1024,376,true).wide, true)
   assert.equal(layout(760,1024,true).wide, false)
+})
+
+test('initial phone layout reuses workflow orientation without viewport reads and remeasures on rotation',()=>{
+  let reads=0,portrait=true
+  const view={
+    document:{body:{classList:{contains:key=>key==='phone-portrait'&&portrait}}},
+    get innerWidth(){reads++;return 1280},
+    get innerHeight(){reads++;return 800}
+  }
+  assert.deepEqual(viewportLayout(view,true,false),layout(412,891))
+  assert.equal(reads,0)
+  assert.deepEqual(viewportLayout(view,false,false),large)
+  assert.equal(reads,2)
+  portrait=false
+  assert.deepEqual(viewportLayout(view,true,false),large)
+  assert.equal(reads,4)
 })
 
 test('single conversation folds the list only when space is needed and preserves an explicit hide', () => {

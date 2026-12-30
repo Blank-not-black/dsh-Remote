@@ -367,9 +367,9 @@ test('Android release producers preserve separately published HarmonyOS metadata
   write('package-lock.json', { version: '0.9.1', packages: { '': { version: '0.9.1' } } })
   write('packages/plugin/package.json', { version: '0.9.1' })
   write('public/update.json', { version: '0.9.1', harmonyos: entry })
-  write('android/app/build/outputs/apk/debug/app-debug.apk', 'synthetic file')
-  write('android/app/build/outputs/apk/debug/output-metadata.json', {
-    applicationId: 'com.dshremote.app', elements: [{ outputFile: 'app-debug.apk', versionName: '0.9.2', versionCode: 9211 }]
+  write('android/app/build/outputs/apk/release/app-release.apk', 'synthetic file')
+  write('android/app/build/outputs/apk/release/output-metadata.json', {
+    variantName: 'release', applicationId: 'com.dshremote.app', elements: [{ outputFile: 'app-release.apk', versionName: '0.9.2', versionCode: 9211 }]
   })
   for (const args of [['scripts/release.mjs', '0.9.2', '--dry-run'], ['scripts/prepare-version.mjs'], ['scripts/publish.js']]) {
     run(...args)

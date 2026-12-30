@@ -2,9 +2,15 @@
 // shared. A swap changes visual order, never the owner of an action.
 ;(function(root) {
   'use strict'
-  function layout(width, height, keyboard) {
+  function layout(width=0, height=0, keyboard) {
     const wide = width >= 900 && width > height && (height >= 500 || keyboard)
-    return { wide:!!wide, alongside:width >= 1120, list:300, task:width >= 1280 ? 300 : 260 }
+    return { wide:!!wide, portrait:height>=width, alongside:width >= 1120, list:300, task:width >= 1280 ? 300 : 260 }
+  }
+  function viewportLayout(view, initial, keyboard) {
+    // Workflow has already checked orientation in this same mount. Portrait
+    // never needs the tablet rails. Recheck live dimensions on every resize.
+    if (initial && view.document.body.classList.contains('phone-portrait')) return layout()
+    return layout(view.innerWidth,view.innerHeight,keyboard)
   }
   function splitSize(width,first,second,ratio) {
     const free=Math.max(0,width-first-second)
@@ -64,7 +70,7 @@
     return { split, select, toggle, dismiss, pane, swap(){ if (dual) swapped = !swapped },
       get dual(){return dual}, get focus(){return focus}, get tool(){return tool}, get owner(){return owner} }
   }
-  if (typeof module !== 'undefined') module.exports = { layout, workspace, splitSize, fileDrafts }
+  if (typeof module !== 'undefined') module.exports = { layout, viewportLayout, workspace, splitSize, fileDrafts }
   if (!root) return
 
   const bridge = root.frameElement?.tabletPane
@@ -161,6 +167,7 @@
     let visible = false, wide = false
     const settings = bridge ? null : settingsNavigation(app, text)
     function paint(size, pane, enabled) {
+      const wasWide = wide
       wide = enabled
       const session = !!state.current && current === 'view-session'
       const work = current === 'view-home' || current === 'view-session'
@@ -169,8 +176,6 @@
       visible = surface && (!session || pane.list)
       const dual = surface && pane.dual
       const column = pane.left ? text('左栏','Left') : text('右栏','Right')
-      const name = host()?.name || state.activeGroup || text('当前电脑','Current computer')
-      const who = (dual ? column+' · ' : '') + name
       if (body.classList.contains('pad') !== wide) {
         body.classList.toggle('pad',wide)
         root.DshWorkflow?.updateLayout?.()
@@ -187,7 +192,7 @@
       main.style.setProperty('--pad-list',size.list+'px')
       // A split pane can itself be taller than it is wide. Only the outer
       // phone layout shares one Session info target for title and subtitle.
-      const phone = !bridge && !wide && root.matchMedia('(orientation: portrait)').matches
+      const phone = !bridge && !wide && size.portrait
       const inline = surface || phone
       if (inline && !head.contains(sub)) title.after(sub)
       if (!inline && head.contains(sub)) head.after(sub)
@@ -212,6 +217,14 @@
         }
         root.DshSessionDeck?.refresh()
       }
+      // Keep the phone header active, but skip the hidden tablet controls
+      // and session-list scan until a rotation actually enables them.
+      if (!wide && !wasWide) return
+      if (wide && !wasWide) {
+        for (const id of ['session-list','session-pending']) changes.observe($(id),{childList:true,subtree:true})
+      } else if (!wide) changes.disconnect()
+      const name = host()?.name || state.activeGroup || text('当前电脑','Current computer')
+      const who = (dual ? column+' · ' : '') + name
       context.textContent = who
       context.title = who
       summary.textContent = who+' · '+title.textContent
@@ -236,7 +249,6 @@
       task.classList.toggle('waiting',!!$('session-pending')?.querySelector('[data-session-approval],.pending-card'))
     }
     const changes = new MutationObserver(mark)
-    for (const id of ['session-list','session-pending']) changes.observe($(id),{childList:true,subtree:true})
     new MutationObserver(()=>{ if (body.classList.contains('pad-task-open')) manager.paint() }).observe(title,{childList:true})
     // Cached lists can be shown early, but only a fresh response for the
     // same connection can authorize restoring an old workspace.
@@ -357,7 +369,7 @@
     }
     function paint() {
       if (!panes[0]) return
-      size = layout(innerWidth,innerHeight,desktop && !!document.activeElement?.closest('input,textarea,iframe'))
+      size = viewportLayout(root,!size,desktop && !!document.activeElement?.closest('input,textarea,iframe'))
       desktop = size.wide
       const visible = desktop && active() && space.dual
       // Apply the rail and inspector classes first. Measuring the portrait

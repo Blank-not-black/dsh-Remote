@@ -15,7 +15,7 @@ SemVer 将 `1-dev` 作为一个非数字标识。相同主、次、补丁版本�
 | 命令 | 动作与副作用 |
 | --- | --- |
 | `npm run sync-plugin` | 生成内嵌代码、皮肤与构建标识，同步前端、网关、统计和离线 Wiki。仅在根 APK 匹配清单 SHA-256 时复制 APK |
-| `npm run build-app` | 写版本元数据、Capacitor sync、Gradle `assembleDebug` |
+| `npm run build-app` | 写版本元数据、Capacitor sync、Gradle `:app:assembleRelease` |
 | `npm run publish` | 本地复制 APK、写 SHA-256/update/version、同步插件；不发布 npm |
 | `npm run build-bin` | pkg 打包 Windows/Linux 网关，含 `--no-bytecode --public-packages "*" --public` |
 | `npm run sync-standalone` | 在临时目录生成独立插件仓库并推送；需要已有部署配置 |
@@ -65,7 +65,7 @@ node --test tests/katex-vendor.test.js
 4. 执行源码门禁、同步一致性与产物核验。需要本地 tgz 时在插件目录执行 `npm pack`，不对外发布；若只供 Desktop 安装且尚未构建 APK，应从排除 `apk/` 的临时副本执行 `npm pack --ignore-scripts --pack-destination dist`，并确认包内没有 `package/apk/`，避免把上一版 APK 标成新版本。
 5. 核对 APK manifest 与内嵌 version/static 文件，记录 Android 真机结果；独立二进制需下载/运行验证，构建成功不能代替启动验证。
 
-APK 常用路径：`android/app/build/outputs/apk/debug/app-debug.apk`、`apk/dsh-remote.apk`、`packages/plugin/apk/dsh-remote.apk`。三者内容哈希应一致。APK 不放进 `public/`，避免被再次打入 App assets。
+APK 常用路径：`android/app/build/outputs/apk/release/app-release.apk`、`apk/dsh-remote.apk`、`packages/plugin/apk/dsh-remote.apk`。三者内容哈希应一致。APK 不放进 `public/`，避免被再次打入 App assets。
 
 ### Android 版本名和版本码
 
@@ -98,6 +98,7 @@ APK 常用路径：`android/app/build/outputs/apk/debug/app-debug.apk`、`apk/ds
 | rc.22 | 8156 | 皮肤预览与深浅筛选、竖屏设置页标题栏、归档和消息链接对比度 |
 | rc.23 | 8157 | 插件完整展示候选地址、默认推荐与自选，重复地址识别和多线路等待优化 |
 | rc.24 | 8158 | 手机竖屏第四版界面、多文件上传队列、侧栏工作区、首次配对与主机连接管理 |
+| rc.32 | 8166 | 从 rc.31（8165）原地覆盖，核对 Release 冷启动、启动配置、前台恢复和竖屏首页 |
 
 从 0.10.1-rc.2 可以正常检测 rc.3。旧的 0.10.1-rc.N-dev.M 客户端按预发布标识比较，会把内测版排在同一基础版本的普通 RC 之后。内测用户需手动覆盖安装 rc.3 并同步更新电脑插件，无需卸载或清除数据。
 

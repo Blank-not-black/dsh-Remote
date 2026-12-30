@@ -58,7 +58,9 @@ npm run build-app
 npm run publish
 ```
 
-`build-app` 准备版本 → Capacitor sync → `assembleDebug`；`publish` 只复制本地 APK、生成哈希/更新元数据、同步插件，不执行 npm 发布。构建会修改版本元数据与派生产物；纯文档修改无需 APK 构建。构建后按当前 Gradle 用户目录停止 daemon，不结束 DSH/网关。
+`build-app` 准备版本 → Capacitor sync → `:app:assembleRelease`。沿用原有签名，关闭调试并打包 `android/app/src/main/baseline-prof.txt`。需要 WebView 调试时，在同步资源后进入 `android/` 单独运行 `gradlew :app:assembleDebug`。
+
+`publish` 只复制本地 Release APK、生成哈希/更新元数据、同步插件，不执行 npm 发布。构建会修改版本元数据与派生产物；纯文档修改无需 APK 构建。构建后按当前 Gradle 用户目录停止 daemon，不结束 DSH/网关。
 
 ## HarmonyOS
 

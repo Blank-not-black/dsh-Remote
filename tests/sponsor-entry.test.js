@@ -105,7 +105,7 @@ test('registration probe exports a bounded inbox count and verified renewal deta
   assert.deepEqual(JSON.parse(JSON.stringify(window.dshRegistrationProbe)),{status:stage==='submitted'?'submitted':'renewable',unread:4,expiresAt:25})
  }
  const main=fs.readFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app/MainActivity.java'),'utf8')
- assert.match(main,/onResume\(\)[\s\S]*main\.post\(pollCloudRelay\)/)
+ assert.match(main,/onResume\(\)[\s\S]*if \(firstResume && !returningFromPortal\) main\.postDelayed\(pollCloudRelay, 1000\);\s+else main\.post\(pollCloudRelay\);\s+firstResume = false;/)
  assert.match(main,/onPause\(\)[\s\S]*main\.removeCallbacks\(pollCloudRelay\)/)
 })
 

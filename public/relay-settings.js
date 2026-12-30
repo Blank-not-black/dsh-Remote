@@ -270,6 +270,11 @@
     function context() { const ctx=connection();return { ...ctx, endpoint:ctx.url(path) } }
     function connectionKey(ctx) { return JSON.stringify([ctx.endpoint,ctx.headers?.authorization||'',ctx.pairingHostId||'',ctx.connected!==false]) }
     function current(ctx) { return !destroyed && ctx.valid() && identity===connectionKey(ctx) }
+    // The home list and settings share a document. A layout read here would
+    // flush pending home-list updates even when a settings ancestor hides us.
+    function panelVisible() {
+      return !target.closest?.('[hidden],.hidden') && target.getClientRects().length>0
+    }
     function syncIdentity() {
       const ctx=context(),next=connectionKey(ctx)
       hostConnected=ctx.connected!==false
@@ -390,7 +395,7 @@
         }
         activationMessage = text('主机已绑定。','Host bound.')
       }
-      if (!document.hidden && (automaticBinding || target.getClientRects().length)) void syncImportedActivation(ctx)
+      if (!document.hidden && (automaticBinding || panelVisible())) void syncImportedActivation(ctx)
     }
     async function syncImportedActivation(ctx, retry = false) {
       const id = value?.activationId
@@ -567,17 +572,22 @@
       registrationInbox.textContent=unread>0?text(`站内消息 · ${unread} 条未读`,`Inbox · ${unread} unread`):text('站内消息','Inbox')
       orderInbox.hidden=!bridge?.openCloudRelayOrderInbox||!snapshot||snapshot.orderScope===snapshot.inboxScope
       orderInbox.textContent=snapshot?.orderUnread>0?text(`当前申请 · ${snapshot.orderUnread} 条未读`,`Application · ${snapshot.orderUnread} unread`):text('给当前申请留言','Message about this application')
-      if(state==='idle'&&!document.hidden&&target.getClientRects().length)bridge.refreshCloudRelayRegistration()
+      if(state==='idle'&&!document.hidden&&panelVisible())bridge.refreshCloudRelayRegistration()
     }
     async function load(force=false) {
       const ctx=syncIdentity()
       if(ctx.connected===false){notice.textContent=text('请先连接主机，再查看中转状态。','Connect to your host to read relay status.');return}
-      const visible=target.getClientRects().length>0
-      // A host without a saved application can still be near expiry. Reuse the
-      // settings read, with a much slower cadence outside the settings screen.
-      const hostExpiryCheck=reminders&&checkRegistration&&ctx.connected===true&&bridge.cloudRelayRegistration()==='none'
-      const interval=visible?Math.min(60000,5000*2**Math.min(failures,4)):15*60*1000
-      if(busy||loading||!force&&(document.hidden||!visible&&!hostExpiryCheck&&!(owner&&!lastRead)||lastRead&&Date.now()-lastRead<interval))return
+      if(busy||loading)return
+      if(!force){
+        const elapsed=Date.now()-lastRead
+        if(document.hidden||lastRead&&elapsed<Math.min(60000,5000*2**Math.min(failures,4)))return
+        if(!panelVisible()){
+          // Keep the initial account read and the slower host expiry check on home.
+          if(lastRead&&elapsed<15*60*1000)return
+          const hostExpiryCheck=reminders&&checkRegistration&&ctx.connected===true&&bridge.cloudRelayRegistration()==='none'
+          if(!hostExpiryCheck&&!(owner&&!lastRead))return
+        }
+      }
       loading=true;lastRead=Date.now();const abort=new AbortController();controller=abort
       const timeout=Math.max(15000,root.DshNetwork?.profile().readTimeout||30000)
       const timer=setTimeout(()=>abort.abort(),timeout)

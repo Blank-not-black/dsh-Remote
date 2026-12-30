@@ -36,6 +36,7 @@ public class MainActivity extends BridgeActivity {
   private final CloudRelayRegistration cloudRelayRegistration = new CloudRelayRegistration(this, this::checkCloudRelayMessages);
   private boolean cloudRelayPortalOpened;
   private boolean cloudRelayForeground;
+  private boolean firstResume = true;
   private final UpdateBridge updateBridge = new UpdateBridge();
   private static final java.util.concurrent.atomic.AtomicBoolean updating = new java.util.concurrent.atomic.AtomicBoolean();
   private static final int UPDATE_READY = 90407;
@@ -265,12 +266,17 @@ public class MainActivity extends BridgeActivity {
     if (FloatingShortcutService.enabled(this)) FloatingShortcutService.setEnabled(this, true);
     cloudRelayForeground = true;
     main.post(updateBridge::showPendingUpdate);
-    if (cloudRelayPortalOpened) {
+    boolean returningFromPortal = cloudRelayPortalOpened;
+    if (returningFromPortal) {
       cloudRelayPortalOpened = false;
       cloudRelayRegistration.invalidate();
     }
     main.removeCallbacks(pollCloudRelay);
-    main.post(pollCloudRelay);
+    // The automatic registration check creates a second WebView. Give the
+    // home page a head start. Explicit requests and later resumes stay immediate.
+    if (firstResume && !returningFromPortal) main.postDelayed(pollCloudRelay, 1000);
+    else main.post(pollCloudRelay);
+    firstResume = false;
     // Chromium may deliver visibilitychange late (or not at all) when a frozen
     // WebView resumes; give the client an explicit recovery signal in parallel.
     if (getBridge() != null) {

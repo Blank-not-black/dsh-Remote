@@ -1203,9 +1203,9 @@
       if((value?.billing?.waiting||value?.billing?.applications?.length)&&!handoff&&now-lastCloud>15000){
         lastCloud=now;void perform({action:'refresh'},true)
       }else if(now-last>30000)void perform({action:'sync'},true)
-      else if(now-checkedAt>30000&&container.getClientRects().length){
+      else if(now-checkedAt>30000&&!container.closest?.('[hidden],.hidden')){
         const saved=companions()
-        if(saved.length)void discover(saved)
+        if(saved.length&&container.getClientRects().length)void discover(saved)
       }
     }
     return {tick,managed:()=>value?.billing?.manual===true,
