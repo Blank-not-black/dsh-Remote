@@ -1046,15 +1046,34 @@ public class MainActivity extends BridgeActivity {
       }
     }
 
-    /** 设置页初始化/恢复时读取后台轮询状态。 */
+    // Restore the switches before JS syncs the paired hosts. Channel, power and
+    // per-host diagnostics are only needed when opening notification settings.
+    private JSONObject backgroundPreferences(SharedPreferences prefs) throws org.json.JSONException {
+      JSONObject o = new JSONObject();
+      o.put("enabled", prefs.getBoolean("enabled", false));
+      o.put("intervalMin", prefs.getFloat("interval_min", 0.5f));
+      o.put("loginExpired", prefs.getBoolean("login_expired", false));
+      o.put("notifyTaskDone", prefs.getBoolean("notify_task_done", true));
+      o.put("notifyInbox", prefs.getBoolean("notify_inbox", false));
+      o.put("serviceRunning", RemotePollService.isRunning());
+      o.put("serviceState", prefs.getString("service_state", "stopped"));
+      return o;
+    }
+
+    @JavascriptInterface
+    public String getBackgroundPreferences() {
+      try {
+        return backgroundPreferences(getSharedPreferences("dsh_remote_bg", MODE_PRIVATE)).toString();
+      } catch (Exception error) {
+        return getBackgroundConfig();
+      }
+    }
+
     @JavascriptInterface
     public String getBackgroundConfig() {
       try {
         SharedPreferences prefs = getSharedPreferences("dsh_remote_bg", MODE_PRIVATE);
-        JSONObject o = new JSONObject();
-        o.put("enabled", prefs.getBoolean("enabled", false));
-        o.put("intervalMin", prefs.getFloat("interval_min", 0.5f));
-        o.put("loginExpired", prefs.getBoolean("login_expired", false));
+        JSONObject o = backgroundPreferences(prefs);
         synchronized (PendingNotifications.class) {
           PollHosts hosts = PollStore.read(prefs);
           PollHosts.Host host = hosts.hosts.get(hosts.active);
@@ -1064,10 +1083,6 @@ public class MainActivity extends BridgeActivity {
           o.put("lastSuccessAt", prefs.getLong(prefix + "last_success_at", 0));
           o.put("lastHttpStatus", prefs.getInt(prefix + "last_http_status", 0));
         }
-        o.put("notifyTaskDone", prefs.getBoolean("notify_task_done", true));
-        o.put("notifyInbox", prefs.getBoolean("notify_inbox", false));
-        o.put("serviceRunning", RemotePollService.isRunning());
-        o.put("serviceState", prefs.getString("service_state", "stopped"));
         o.put("serviceError", prefs.getString("service_error", ""));
         o.put("apiLevel", android.os.Build.VERSION.SDK_INT);
         android.os.PowerManager power = (android.os.PowerManager) getSystemService(POWER_SERVICE);

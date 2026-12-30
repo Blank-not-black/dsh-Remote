@@ -38,6 +38,9 @@ test('Android local startup groups preserve script order, stylesheet paths and t
     }
   }
   assert.deepEqual(expanded, refs(source).map(match => match[1]))
+  const icons = '<script type="module" src="morphicons-init.js?dsr-build=' + buildId + '"'
+  assert.ok(source.includes(icons + '>'))
+  assert.deepEqual(entry.match(/<script\b[^>]*\sasync\b[^>]*>/g), [icons + ' async>'])
   for (const tag of ['<script defer src="md.js?', '<script type="module" src="morphicons-init.js?',
     '<script src="cache-upgrade.js?', '<script src="theme.js?', '<script src="app.js?']) assert.ok(entry.includes(tag))
 })

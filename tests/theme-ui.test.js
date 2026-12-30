@@ -35,6 +35,37 @@ test('plugin pages mount before the skin picker and pass the companion only on p
   }
 })
 
+test('native startup applies the saved theme immediately without forcing style resolution during parsing', () => {
+  const frames = [], tasks = [], reads = []
+  const meta = { setAttribute(name, value) { this[name] = value } }, attrs = {}
+  const document = {
+    readyState: 'loading',
+    documentElement: { setAttribute(name, value) { attrs[name] = value } },
+    querySelector() { return meta }
+  }
+  const window = { Capacitor: { isNativePlatform: () => true }, matchMedia: () => ({}), dispatchEvent() {} }
+  window.parent = window
+  const context = {
+    window, document, CustomEvent: class {}, localStorage: { getItem: () => 'dark', setItem() {} },
+    requestAnimationFrame: fn => frames.push(fn), setTimeout: fn => tasks.push(fn),
+    getComputedStyle() {
+      reads.push(attrs['data-theme'])
+      return { getPropertyValue: () => attrs['data-theme'] === 'dark' ? '#111' : '#eee' }
+    }
+  }
+  vm.runInNewContext(read('public/theme.js'), context)
+  assert.equal(attrs['data-theme'], 'dark')
+  assert.deepEqual(reads, [])
+  frames.shift()()
+  assert.deepEqual(reads, [])
+  document.readyState = 'interactive'
+  window.DSHTheme.set('light')
+  assert.equal(meta.content, '#eee')
+  tasks.shift()()
+  assert.deepEqual(reads, ['light','light'])
+  assert.equal(meta.content, '#eee')
+})
+
 test('fresh, invalid and unavailable theme storage default to fish before paint and after initialization', () => {
   const pages = ['public/index.html', 'public/admin.html', 'public/plugin.html', 'public/desktop/desktop.html']
   const valid = ['default', 'dark', 'light', 'neutral', 'mono', 'fish', 'penguin', 'penguin-night', 'bocchi', 'nijika', 'ryo', 'kita', 'penguin-logistics', 'miku']

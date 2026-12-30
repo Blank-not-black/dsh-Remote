@@ -8,6 +8,37 @@ test('background startup failures are reported instead of claiming the receiver 
  assert.equal(c.saveBgConfig(true),false);c.applyBgConfigFromNative();assert.match(get('bg-auth-status').textContent,/未运行|start-failed/)
  c.window.NativeBackground.getBackgroundConfig=()=>JSON.stringify({enabled:true,loginExpired:true});c.applyBgConfigFromNative();assert.equal(get('bg-auth-status').textContent,'settings.bgAuthFailed')
 })
+test('startup restores all receiver switches without querying notification diagnostics',()=>{
+ const nodes=new Map(),calls=[]
+ const get=id=>{
+   if(!nodes.has(id))nodes.set(id,{checked:false,value:'',options:[{value:'0.5'}],textContent:'untouched',classList:{toggle(){}},removeAttribute(){}})
+   return nodes.get(id)
+ }
+ const prefs={enabled:true,notifyTaskDone:false,notifyInbox:true,intervalMin:0.5,serviceRunning:true}
+ const bridge={
+   getBackgroundPreferences(){calls.push('preferences');return JSON.stringify(prefs)},
+   getBackgroundConfig(){calls.push('diagnostics');return JSON.stringify({...prefs,notificationsEnabled:true})}
+ }
+ const c=vm.createContext({$:get,window:{NativeBackground:bridge},I18N:{lang:'en'},t:k=>k})
+ vm.runInContext(source.slice(source.indexOf('function bgBridge()'),source.indexOf('function backgroundHostRoutes(')),c)
+ get('opt-task-done').checked=true
+ c.applyBgConfigFromNative(true)
+ assert.deepEqual(calls,['preferences'])
+ assert.equal(get('opt-bg-poll').checked,true)
+ assert.equal(get('opt-inbox-notify').checked,true)
+ assert.equal(get('opt-task-done').checked,false)
+ assert.equal(get('bg-interval').value,'0.5')
+ assert.equal(get('notify-permission').textContent,'untouched')
+ assert.equal(get('notify-check-status').textContent,'untouched')
+ c.applyBgConfigFromNative()
+ assert.equal(get('notify-permission').textContent,'settings.notifyAllowed')
+ assert.match(get('notify-check-status').textContent,/System /)
+ delete bridge.getBackgroundPreferences
+ c.applyBgConfigFromNative(true)
+ assert.deepEqual(calls,['preferences','diagnostics','diagnostics'])
+ assert.match(source,/applyBgConfigFromNative\(true\)\s+\$\('opt-bg-poll'\)/)
+ assert.match(source,/if \(name === 'notify'\) applyBgConfigFromNative\(\)/)
+})
 test('native receiver restores enabled settings at foreground entry and hands off before WebView pause',()=>{
  const activity=fs.readFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app/MainActivity.java'),'utf8'),service=fs.readFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app/RemotePollService.java'),'utf8')
  assert.match(activity,/public void onStart\(\)[\s\S]*?RemotePollService.restoreIfEnabled/)

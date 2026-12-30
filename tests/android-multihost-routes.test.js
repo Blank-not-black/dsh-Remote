@@ -191,7 +191,7 @@ test('a legacy active address may coexist with paired hosts but cannot strip ano
   assert.equal(state.current, '')
 })
 
-test('a cold-start tap does not wait for the previous computer or allow its startup selection to override the tap', async () => {
+for (const workflow of [false, true]) test('a cold-start tap does not wait for the previous computer or allow its startup selection to override the tap, workflow=' + workflow, async () => {
   const { c, b, calls, tap, state } = fixture()
   const idle = () => {}
   for (const name of ['initToken', 'bindUi', 'renderAnnouncementBoard', 'renderLangBtn', 'bindNativeBack',
@@ -203,10 +203,11 @@ test('a cold-start tap does not wait for the previous computer or allow its star
     selectFastestServer: () => calls.push('startup probe'),
     refreshAll: async () => calls.push('refresh ' + state.activeGroup),
   })
+  if (workflow) c.DshWorkflow = { mount() {} }
   vm.runInContext(part('async function boot(') + '\npendingNavigationReady = false', c)
   await tap(b, { request: 'approval:allowed' })
   await c.boot()
-  assert.deepEqual(calls, ['view-activity', 'b/S', 'approval allowed', 'refresh b'])
+  assert.deepEqual(calls, [workflow ? 'view-home' : 'view-activity', 'b/S', 'approval allowed', 'refresh b'])
 })
 
 test('a tap can follow its paired host to another saved route without dialing an old notification URL', async () => {

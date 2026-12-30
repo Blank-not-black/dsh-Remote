@@ -25,6 +25,15 @@
   }
 
   function syncMeta() {
+    // The selected theme is already on the root. Avoid a synchronous style
+    // calculation while the WebView is still parsing the page.
+    if (document.readyState === 'loading' && window.Capacitor?.isNativePlatform?.()) {
+      requestAnimationFrame(() => setTimeout(updateMeta, 0))
+      return
+    }
+    updateMeta()
+  }
+  function updateMeta() {
     const bg = getComputedStyle(document.documentElement).getPropertyValue('--dsr-bg').trim()
     const meta = document.querySelector('meta[name="theme-color"]')
     if (meta && bg) meta.setAttribute('content', bg)

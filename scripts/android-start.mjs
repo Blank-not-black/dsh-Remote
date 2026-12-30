@@ -24,6 +24,10 @@ export function androidStartFiles(dir) {
     html = html.replace(pattern, tag)
   }
   if (!output.size) throw Error('No matching Android startup assets')
+  // Icons have inline SVG fallbacks and their module handles both early and
+  // late initialization. Its import tree need not hold up DOMContentLoaded.
+  const icons = '<script type="module" src="morphicons-init.js?dsr-build=' + buildId + '"'
+  html = html.replace(icons + '>', icons + ' async>')
   output.set(entry.slice(1), html)
   return output
 }

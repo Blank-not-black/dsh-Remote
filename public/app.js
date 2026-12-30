@@ -10255,7 +10255,7 @@ function notificationStatus(cfg, english, lastTest, approvalsOn) {
     cfg.powerSave ? label('系统省电模式已开启，提醒可能延迟。', 'Battery saver may delay reminders.') : '',
   ].filter(Boolean).join('\n')
 }
-function applyBgConfigFromNative() {
+function applyBgConfigFromNative(preferencesOnly = false) {
   const b = bgBridge()
   $('inbox-notify-row')?.classList?.toggle('hidden', !b?.subscribeInbox)
   const check = $('notify-check-status')
@@ -10265,10 +10265,11 @@ function applyBgConfigFromNative() {
     return
   }
   try {
-    const cfg = JSON.parse(b.getBackgroundConfig() || '{}')
-    if (permission) permission.textContent = cfg.notificationsEnabled === true ? t('settings.notifyAllowed')
+    const quick = preferencesOnly && typeof b.getBackgroundPreferences === 'function'
+    const cfg = JSON.parse((quick ? b.getBackgroundPreferences() : b.getBackgroundConfig()) || '{}')
+    if (!quick && permission) permission.textContent = cfg.notificationsEnabled === true ? t('settings.notifyAllowed')
       : cfg.notificationsEnabled === false ? t('settings.notifyBlocked') : ''
-    if (check) {
+    if (!quick && check) {
       const lastTest = typeof LS !== 'undefined' && LS.get('notificationTestSeenAt', '')
       check.textContent = notificationStatus(cfg, I18N.lang === 'en', lastTest, $('opt-notify')?.checked)
     }
@@ -13076,7 +13077,7 @@ function bindUi() {
     LS.set('peakRemind', input.checked ? '1' : '0')
     await syncPeakReminders()
   })
-  applyBgConfigFromNative()
+  applyBgConfigFromNative(true)
   $('opt-bg-poll').addEventListener('change', async (e) => {
     if (e.target.checked) {
       if (!CAP?.isNativePlatform?.() || !bgBridge()?.saveBackgroundConfig) {
@@ -13198,7 +13199,8 @@ async function boot() {
   bindNativeBack()
   bindNativeLinks()
   applyNativeInsets()
-  showView('view-activity')
+  // The workflow replaces the old overview with home in this same turn.
+  showView(window.DshWorkflow?.mount ? 'view-home' : 'view-activity')
   updateConn()
   // Restore the startup connection's list before any network wait. The
   // connection setter also queues a restore, but it must not be the only path:
@@ -13211,7 +13213,6 @@ async function boot() {
   const tapped = !!window.NativeBackground?.getPendingNavigation?.()
   if (tapped) await openPendingNavigation()
   if (!state.token) {
-    showView('view-activity')
     overviewStarting=false
     $('token-desc').textContent = t('token.notSetHint')
   } else {
