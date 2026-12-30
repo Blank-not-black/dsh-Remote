@@ -1,0 +1,11 @@
+{
+  "extensionId": "dshui:studio",
+  "name": "书房工作台",
+  "version": "1.0.0",
+  "description": "查看电脑负载，记录本次观察。",
+  "protocols": [1],
+  "entries": ["plugins"],
+  "dataSource": "system",
+  "pages": ["main", "details", "notes"],
+  "required": ["layout.basic", "layout.card", "display.text", "display.stat", "display.progress", "input.button", "input.input", "state.patch", "state.local"]
+}

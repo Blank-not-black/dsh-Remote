@@ -1,0 +1,10 @@
+{
+  "extensionId": "dshui:jobs",
+  "name": "任务快照",
+  "version": "1.0.0",
+  "description": "显示同一主机上的插件主动发布的任务数量",
+  "protocols": [1],
+  "entries": ["plugins"],
+  "dataSource": "feed",
+  "required": ["layout.basic", "display.text", "display.stat", "state.patch"]
+}

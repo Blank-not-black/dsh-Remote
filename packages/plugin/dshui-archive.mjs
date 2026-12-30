@@ -1,15 +1,16 @@
 /**
  * DSH Remote 自定义页面包（.dshui）归档工具。
  *
- * .dshui 是一个标准 ZIP，但只允许包含根目录的 manifest.json 与 pages/main.json
- *（另可包含空的 pages/ 目录条目）。读取和写入均在内存中完成，只使用 Node 内置模块。
+ * .dshui 只包含清单和已声明的页面。组合包将原始归档和配套皮肤一起交付。
  */
 import { TextDecoder } from 'node:util'
 import zlib from 'node:zlib'
+import skinPack from './skills/dsh-remote-skin/scripts/pack.cjs'
 
 const MAX_ARCHIVE_SIZE = 512 * 1024
 const MAX_JSON_SIZE = 256 * 1024
-const MAX_ENTRIES = 3
+const MAX_ENTRIES = 10 // manifest, optional directory, up to eight pages
+export const MAX_SUITE_SIZE = 3 * 1024 * 1024
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const DOS_TIME = 0
@@ -150,11 +151,23 @@ function classifyEntryName(name) {
     fail('path-traversal', `归档条目包含路径穿越：${quoteName(name)}。`)
   }
   if (name === 'pages/') return 'directory'
-  if (name === 'manifest.json' || name === 'pages/main.json') return 'file'
+  if (name === 'manifest.json' || /^pages\/[a-z][a-z0-9-]{0,31}\.json$/.test(name)) return 'file'
   fail(
     'unsupported-entry',
-    `归档只允许 manifest.json、pages/main.json 和可选空目录 pages/，发现不允许的条目：${quoteName(name)}。`,
+    `归档只允许清单和声明的页面，发现不允许的条目：${quoteName(name)}。`,
   )
+}
+
+// Validate names before using them as source paths, including on Windows.
+export function pageOrder(manifest) {
+  const ids = manifest?.pages === undefined ? ['main'] : manifest.pages
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 8 || ids[0] !== 'main' ||
+      new Set(ids).size !== ids.length || ids.some(id => typeof id !== 'string' ||
+        !/^[a-z][a-z0-9-]{0,31}$/.test(id) || DANGEROUS_KEYS.has(id) ||
+        /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(id))) {
+    fail('invalid-pages','manifest.pages 需要 1–8 个不重复的短标识，以 main 开头。')
+  }
+  return ids
 }
 
 function findEocd(data) {
@@ -607,13 +620,27 @@ export function readDshui(input) {
   }
 
   const manifest = parseJsonObject(extractEntry(data, manifestEntry), 'manifest.json')
+  const ids = pageOrder(manifest)
+  const allowed = new Set(ids.map(id => 'pages/'+id+'.json'))
+  for (const {name} of entries) {
+    if (name !== 'manifest.json' && name !== 'pages/' && !allowed.has(name))
+      fail('unsupported-entry','发现清单未声明的不允许的条目 '+quoteName(name))
+  }
   const page = parseJsonObject(extractEntry(data, pageEntry), 'pages/main.json')
-  return { manifest, page }
+  if (ids.length === 1) return {manifest, page}
+  const pages = {}
+  for (const id of ids.slice(1)) {
+    const name = 'pages/'+id+'.json'
+    const entry = entries.find(item => item.name === name)
+    if (!entry) fail('missing-files','缺少 '+name)
+    pages[id] = parseJsonObject(extractEntry(data, entry), name)
+  }
+  return {manifest, page, pages}
 }
 
 /**
  * 将 manifest 与 page 打包为标准 ZIP Buffer。
- * 只写入 manifest.json 与 pages/main.json 两个文件。
+ * 子页面按照清单中的顺序写入。
  */
 export function packDshui(input) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
@@ -621,12 +648,44 @@ export function packDshui(input) {
   }
   const manifestBytes = stringifyJsonObject(input.manifest, 'manifest.json')
   const pageBytes = stringifyJsonObject(input.page, 'pages/main.json')
+  const extra = pageOrder(input.manifest).slice(1)
+  const pages = input.pages ?? {}
+  if (Object.keys(pages).length !== extra.length || extra.some(id => !Object.hasOwn(pages,id)))
+    fail('invalid-pages','子页面与 manifest.pages 不一致。')
   const archive = buildZip([
     { name: 'manifest.json', data: manifestBytes },
     { name: 'pages/main.json', data: pageBytes },
+    ...extra.map(id => ({name:'pages/'+id+'.json', data:stringifyJsonObject(pages[id],'pages/'+id+'.json')})),
   ])
   if (archive.length > MAX_ARCHIVE_SIZE) {
     fail('archive-too-large', `打包后的归档大小为 ${archive.length} 字节，超过 512 KiB 上限。`)
   }
   return archive
+}
+
+// The outer file is a bounded data envelope. Preserve the exact ZIP bytes for
+// extraction and verify the skin with the same parser as the importing client.
+export function readDistribution(bytes) {
+  if (bytes[0] !== 0x7b) return {bundle:readDshui(bytes), archive:bytes}
+  if (bytes.length > MAX_SUITE_SIZE) fail('suite-limit','组合包超过 3 MiB。')
+  const doc = parseJsonObject(bytes,'组合包')
+  if (doc.schema !== 'dsh-pack' || doc.version !== 1 || Object.keys(doc).length !== 4 ||
+      typeof doc.archive !== 'string' || doc.archive.length > 699052 || !doc.skin)
+    fail('invalid-suite','组合包格式不正确。')
+  const archive = Buffer.from(doc.archive,'base64')
+  if (archive.toString('base64') !== doc.archive) fail('invalid-suite','内嵌页面包编码不正确。')
+  const bundle = readDshui(archive)
+  let skin
+  try { skin = skinPack.parse(JSON.stringify(doc.skin)) }
+  catch (error) { fail('invalid-skin','配套皮肤校验失败 · '+error.message) }
+  return {bundle, archive, skin}
+}
+
+export function packDistribution(archive, skinText) {
+  let skin
+  try { skin = skinPack.parse(skinText) }
+  catch (error) { fail('invalid-skin','配套皮肤校验失败 · '+error.message) }
+  const bytes = Buffer.from(JSON.stringify({schema:'dsh-pack',version:1,archive:archive.toString('base64'),skin}))
+  readDistribution(bytes)
+  return bytes
 }

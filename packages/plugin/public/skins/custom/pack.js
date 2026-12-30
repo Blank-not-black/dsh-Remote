@@ -9,7 +9,14 @@
   const tabletSlots = ['landscape', 'hero', 'badge', 'idle']
   const slots = [...legacySlots, ...tabletSlots]
   const motifs = ['contour','tide','score','route','none']
-  const isWall = slot => slot === 'wallpaper' || slot === 'landscape'
+  const pageWalls = ['homeWall','chatWall','filesWall','devicesWall','moreWall']
+  const states = ['thinking','working','done','error']
+  const nav = ['chat','files','devices','more']
+  const v3Slots = [...pageWalls, ...states, ...nav.map(key => key+'Active')]
+  const allSlots = [...slots, ...v3Slots]
+  const parts = ['user','assistant','composer','card','nav','button']
+  const shadows = { none:'none', soft:'0 2px 8px #1127490d', raised:'0 5px 16px #1127491c' }
+  const isWall = slot => slot === 'wallpaper' || slot === 'landscape' || pageWalls.includes(slot)
   const isArt = slot => slot === 'portrait' || slot === 'hero'
   const maxEdge = slot => isWall(slot) ? 2560 : isArt(slot) ? 2048 : 512
   const colors = ['background', 'panel', 'text', 'muted', 'accent', 'onAccent']
@@ -90,15 +97,47 @@
     }
     throw new Error(key)
   }
+  function bounded(obj, key, min, max, label) {
+    if (key in obj) check(Number.isInteger(obj[key]) && obj[key] >= min && obj[key] <= max, label+'.'+key)
+  }
+  const hex = v => typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v)
+  function validatePalette({colors:c, components}, mode, path) {
+    fields(c, colors, path+'colors')
+    for (const key of colors) check(hex(c[key]), path+'colors.' + key)
+    for (const bg of ['background', 'panel']) {
+      check(mode === 'light' ? luminance(c[bg]) >= .75 : luminance(c[bg]) <= .06, path+'mode/' + bg)
+      for (const fg of ['text','muted','accent']) check(contrast(c[bg], c[fg]) >= 4.5, path+fg + '/' + bg + ' < 4.5')
+    }
+    check(contrast(c.accent, c.onAccent) >= 4.5, path+'onAccent/accent < 4.5')
+    if (components === undefined) return
+    fields(components, parts, path+'components')
+    for (const [part, partStyle] of Object.entries(components)) {
+      const label = path+'components.'+part
+      fields(partStyle, ['fill','line','radius','shadow'], label)
+      bounded(partStyle, 'radius', 0, 28, label)
+      if ('shadow' in partStyle) check(typeof partStyle.shadow === 'string' && Object.hasOwn(shadows, partStyle.shadow), label+'.shadow')
+      for (const key of ['fill','line']) if (key in partStyle) check(hex(partStyle[key]), label+'.'+key)
+      if (partStyle.fill) {
+        for (const fg of part === 'button' ? ['onAccent'] : ['text','muted','accent'])
+          check(contrast(partStyle.fill, c[fg]) >= 4.5, label+'.fill/'+fg+' < 4.5')
+      }
+    }
+  }
+  const opposite = mode => mode === 'light' ? 'dark' : 'light'
+  function variant(skin, mode) {
+    if (!skin.alternate || mode !== opposite(skin.mode)) return skin
+    return { ...skin, mode, colors:skin.alternate.colors, components:skin.alternate.components }
+  }
   function parse(text) {
     check(typeof text === 'string' && text.length <= MAX_BYTES &&
       new TextEncoder().encode(text).length <= MAX_BYTES, '2 MiB')
     let skin
     try { skin = JSON.parse(text.replace(/^\uFEFF/, '')) } catch { throw new Error('JSON') }
     const allowed = ['schema','version','id','name','revision','mode','colors','radius','pattern','images','wallpaper']
-    if (skin?.version === 2) allowed.push('motif','landscapeLayout')
+    if ([2,3].includes(skin?.version)) allowed.push('motif','landscapeLayout')
+    if (skin?.version === 3) allowed.push('components','character','typography','alternate')
     fields(skin, allowed, 'manifest')
-    check(skin.schema === 'dsh-skin' && [1,2].includes(skin.version), 'schema/version')
+    check(skin.schema === 'dsh-skin' && [1,2,3].includes(skin.version), 'schema/version')
     if ('motif' in skin) check(motifs.includes(skin.motif), 'motif')
     check(typeof skin.id === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(skin.id), 'id')
     check(typeof skin.name === 'string' && skin.name.length <= 40 && skin.name.trim() &&
@@ -107,17 +146,30 @@
     check(['light','dark'].includes(skin.mode), 'mode')
     if ('radius' in skin) check(Number.isInteger(skin.radius) && skin.radius >= 0 && skin.radius <= 24, 'radius')
     if ('pattern' in skin) check(['none','grid','dots'].includes(skin.pattern), 'pattern')
-    const c = skin.colors
-    fields(c, colors, 'colors')
-    for (const key of colors) check(typeof c[key] === 'string' && /^#[0-9a-fA-F]{6}$/.test(c[key]), 'colors.' + key)
-    for (const bg of ['background', 'panel']) {
-      check(skin.mode === 'light' ? luminance(c[bg]) >= .75 : luminance(c[bg]) <= .06, 'mode/' + bg)
-      for (const fg of ['text','muted','accent']) check(contrast(c[bg], c[fg]) >= 4.5, fg + '/' + bg + ' < 4.5')
+    validatePalette(skin, skin.mode, '')
+    if ('alternate' in skin) {
+      fields(skin.alternate, ['colors','components'], 'alternate')
+      validatePalette(skin.alternate, opposite(skin.mode), 'alternate.')
     }
-    check(contrast(c.accent, c.onAccent) >= 4.5, 'onAccent/accent < 4.5')
+    if ('character' in skin) {
+      const c = skin.character
+      fields(c, ['x','y','width','opacity','motion'], 'character')
+      for (const k of ['x','y']) bounded(c,k,0,100,'character')
+      bounded(c,'width',20,80,'character')
+      bounded(c,'opacity',0,40,'character')
+      if ('motion' in c) check(['none','float','breathe'].includes(c.motion), 'character.motion')
+    }
+    if ('typography' in skin) {
+      const t = skin.typography
+      fields(t, ['scale','lineHeight','density'], 'typography')
+      bounded(t,'scale',90,115,'typography')
+      bounded(t,'lineHeight',140,190,'typography')
+      if ('density' in t) check(['compact','normal','relaxed'].includes(t.density), 'typography.density')
+    }
     if ('images' in skin) {
-      fields(skin.images, skin.version === 1 ? legacySlots : slots, 'images')
+      fields(skin.images, skin.version === 1 ? legacySlots : skin.version === 2 ? slots : allSlots, 'images')
       for (const [slot, image] of Object.entries(skin.images)) imageData(image, slot)
+      for (const key of nav) if (skin.images[key+'Active']) check(skin.images[key], 'images.'+key)
     }
     for (const prop of ['wallpaper','landscapeLayout']) {
       if (!(prop in skin)) continue
@@ -130,7 +182,8 @@
     }
     return skin
   }
-  const api = { MAX_BYTES, slots, tabletSlots, motifs, isWall, isArt, maxEdge, prefix, jpegPrefix, parse, wallStyle, wallDefaults }
+  const api = { MAX_BYTES, slots, tabletSlots, motifs, isWall, isArt, maxEdge, prefix, jpegPrefix, parse, wallStyle, wallDefaults,
+    allSlots, v3Slots, pageWalls, states, parts, shadows, variant }
   if (typeof module === 'object' && module.exports) module.exports = api
   else window.DshSkinPack = api
 })()

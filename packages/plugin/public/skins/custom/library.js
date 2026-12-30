@@ -2,7 +2,7 @@
  * the plugin version, connected server, resource cache or build ID. */
 'use strict'
 ;(function () {
-  const { parse, MAX_BYTES } = window.DshSkinPack
+  const { parse, MAX_BYTES, variant, shadows, isWall } = window.DshSkinPack
   const SNAPSHOT = 'dshSkinFirst'
   const LIMIT = 12
   const key = skin => 'custom:' + skin.id
@@ -129,12 +129,12 @@
       return response
     }
     const catalog = await (await get('custom/official.json')).json()
-    if (!Object.hasOwn(catalog, id)) throw new Error('example')
-    const { skin, files } = catalog[id]
+    if (id !== 'harbor' && !Object.hasOwn(catalog, id)) throw new Error('example')
+    const { skin, files } = id === 'harbor' ? catalog.fish.harbor : catalog[id]
     parse(JSON.stringify(skin))
     const images = {}
     for (const [slot, path] of Object.entries(files)) {
-      if (!window.DshSkinPack.slots.includes(slot) || !/^[a-z0-9-]+\/[a-z0-9-]+\.png$/.test(path)) throw new Error('example')
+      if (!window.DshSkinPack.allSlots.includes(slot) || !/^[a-z0-9-]+\/[a-z0-9-]+\.png$/.test(path)) throw new Error('example')
       images[slot] = await artwork(await (await get(path)).blob(), slot)
     }
     return parse(JSON.stringify({ ...skin, images }))
@@ -196,19 +196,49 @@
     if (window.NativeFile?.exportSkin) return exportResult(window.NativeFile.exportSkin(text))
     return download(skin.id + '.dshskin.json', text, 'application/json')
   }
-  async function saveSkill(zip) {
-    if (window.NativeFile?.exportSkinSkill) return exportResult(window.NativeFile.exportSkinSkill())
+  async function saveSkill(zip,kind = 'skin') {
+    const page = kind === 'page'
+    if (page && window.NativeFile?.exportPageSkill) return exportResult(window.NativeFile.exportPageSkill())
+    if (!page && window.NativeFile?.exportSkinSkill) return exportResult(window.NativeFile.exportSkinSkill())
     if (window.NativeFile || window.Capacitor?.isNativePlatform?.()) throw new Error('unsupported')
     const data = atob(zip)
     if (!data.startsWith('PK\x03\x04')) throw new Error('export')
-    return download('dsh-remote-skin.zip', Uint8Array.from(data, c => c.charCodeAt(0)), 'application/zip')
+    return download(page ? 'dsh-remote-page.zip' : 'dsh-remote-skin.zip', Uint8Array.from(data, c => c.charCodeAt(0)), 'application/zip')
   }
 
   const root = document.documentElement
   let active
+  // Keep only the current session's transient illustration. Never replay history
+  // or put a session id, event payload or run state in a skin or its snapshot.
+  let current, mood = 'idle'
+  function reflectMood() {
+    if (active?.version === 3 && active.images?.[mood] && mood !== 'idle')
+      root.setAttribute('data-skin-state', mood)
+    else root.removeAttribute('data-skin-state')
+  }
+  function session(id, status, event) {
+    let next = id === current ? mood : 'idle'
+    current = id
+    if (event) {
+      if (event.type === 'turn/start' || event.type === 'tool/result') next = 'thinking'
+      else if (event.type === 'tool/call') next = 'working'
+      else if (event.type === 'agent/error') next = 'error'
+      else if (event.type === 'turn/end') {
+        const kind = event.data?.reason?.kind
+        next = kind === 'completed' ? 'done' : kind === 'error' ? 'error' : 'idle'
+      }
+    } else if (!id) next = 'idle'
+    else if (status?.error) next = 'error'
+    else if (status?.running && next !== 'working') next = 'thinking'
+    else if (!status?.running && ['working','thinking'].includes(next)) next = 'idle'
+    if (next === mood) return
+    mood = next
+    reflectMood()
+  }
   const properties = new Set()
   function paint(skin) {
     active = skin
+    for (const attr of ['version','parts','motion','state']) root.removeAttribute('data-skin-'+attr)
     for (const prop of properties) root.style.removeProperty(prop)
     properties.clear()
     if (!skin) {
@@ -217,6 +247,7 @@
       root.removeAttribute('data-skin-motif')
       return
     }
+    if (skin.alternate) skin = variant(skin, window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light')
     root.setAttribute('data-theme', skin.mode === 'light' ? 'light' : 'default')
     root.setAttribute('data-custom-skin', skin.pattern || 'none')
     root.setAttribute('data-skin-motif', skin.motif || 'contour')
@@ -236,7 +267,27 @@
       palette['skin-' + slot] = 'url("' + src + '")'
       palette['original-' + slot] = 'hidden'
     }
-    if (images.wallpaper || images.landscape) {
+    if (skin.version === 3) {
+      const {character:c = {}, typography:t = {}, components = {}} = skin
+      root.setAttribute('data-skin-version','3')
+      root.setAttribute('data-skin-parts',Object.keys(components).join(' '))
+      root.setAttribute('data-skin-motion',c.motion || 'none')
+      reflectMood()
+      Object.assign(palette, {
+        'art-x':(c.x ?? 96)+'%', 'art-y':(c.y ?? 94)+'%', 'art-width':(c.width ?? 54)+'vw',
+        'art-opacity':String((c.opacity ?? 22)/100), 'chat-size':(t.scale ?? 100)/100+'rem',
+        'chat-leading':String((t.lineHeight ?? 162)/100),
+        'chat-gap':({compact:10,normal:16,relaxed:22})[t.density || 'normal']+'px'
+      })
+      for (const [part, style] of Object.entries(components)) {
+        const base = 'part-'+part+'-'
+        palette[base+'fill'] = style.fill || (part === 'button' ? accent : panel)
+        palette[base+'line'] = style.line || 'transparent'
+        palette[base+'radius'] = (style.radius ?? skin.radius ?? 14)+'px'
+        palette[base+'shadow'] = style.shadow && style.shadow !== 'none' ? shadows[style.shadow] : '0 0 transparent'
+      }
+    }
+    if (Object.keys(images).some(isWall)) {
       for (const [key, value] of Object.entries(window.DshSkinPack.wallStyle(skin.wallpaper)))
         palette['wall-' + key] = String(value)
     }
@@ -264,13 +315,13 @@
     const id = localStorage.getItem('dshTheme')
     if (id?.startsWith('custom:')) {
       const first = localStorage.getItem(SNAPSHOT)
-      if (first && first.length < 2048) {
+      if (first && first.length < 4096) {
         const skin = decode(id, first)
         if (!skin.images) paint(skin)
       }
     }
   } catch {}
 
-  window.DshSkinLibrary = { key, profile, list, read, restore, deselect, inspect, artwork, official, change, clear, save, saveSkill, paint, remember,
+  window.DshSkinLibrary = { key, profile, list, read, restore, deselect, inspect, artwork, official, change, clear, save, saveSkill, paint, remember, session,
     get active() { return active } }
 })()

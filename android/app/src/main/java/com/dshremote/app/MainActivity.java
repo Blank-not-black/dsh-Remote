@@ -318,7 +318,7 @@ public class MainActivity extends BridgeActivity {
         JSONObject skin = new JSONObject(json);
         String id = skin.getString("id");
         int version = skin.optInt("version");
-        if (!"dsh-skin".equals(skin.optString("schema")) || (version != 1 && version != 2) ||
+        if (!"dsh-skin".equals(skin.optString("schema")) || (version != 1 && version != 2 && version != 3) ||
             !id.matches("[a-z][a-z0-9-]{0,39}") || skin.optJSONObject("colors") == null) return false;
         return startExport(skinExport, SKIN_EXPORT_REQUEST, json, id + ".dshskin.json");
       } catch (Exception error) { return false; }
@@ -328,18 +328,27 @@ public class MainActivity extends BridgeActivity {
     // executable bytes come from the web page or an imported skin.
     @JavascriptInterface
     public synchronized boolean exportSkinSkill() {
-      try (InputStream input = getAssets().open("public/skins/custom/skill.json")) {
+      return exportBundledSkill("public/skins/custom/skill.json", "dsh-remote-skin.zip", 128 * 1024);
+    }
+
+    @JavascriptInterface
+    public synchronized boolean exportPageSkill() {
+      return exportBundledSkill("public/page-skill.json", "dsh-remote-page.zip", 192 * 1024);
+    }
+
+    private boolean exportBundledSkill(String asset, String filename, int maxBytes) {
+      try (InputStream input = getAssets().open(asset)) {
         java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
         byte[] buffer = new byte[4096];
         int length;
         while ((length = input.read(buffer)) != -1) {
-          if (bytes.size() + length > 128 * 1024) return false;
+          if (bytes.size() + length > maxBytes) return false;
           bytes.write(buffer, 0, length);
         }
         String encoded = new JSONObject(bytes.toString("UTF-8")).getString("zip");
         if (!encoded.startsWith("UEsDB")) return false;
         byte[] zip = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT);
-        return startExport(skinExport, SKIN_EXPORT_REQUEST, zip, "dsh-remote-skin.zip", "application/zip");
+        return startExport(skinExport, SKIN_EXPORT_REQUEST, zip, filename, "application/zip");
       } catch (Exception error) { return false; }
     }
 

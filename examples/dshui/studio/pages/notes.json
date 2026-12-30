@@ -1,0 +1,15 @@
+{
+  "meta":{"id":"notes","title":"随手记","entry":"plugins"},
+  "state":{"remote":{},"local":{"note":""}},
+  "body":{
+    "type":"Column","style":{"gap":14},
+    "children":[
+      {"type":"Card","title":"本次观察","children":[
+        {"type":"Input","label":"备注","bind":"local.note","placeholder":"例如，编译时内存占用较高"},
+        {"type":"Text","text":"切换页签会保留输入，关闭工作台后清空。"}
+      ]},
+      {"type":"Button","text":"返回概览","onClick":{"action":"home"}}
+    ]
+  },
+  "actions":{"home":{"type":"set","target":"local.page","value":"main"}}
+}

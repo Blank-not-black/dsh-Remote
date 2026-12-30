@@ -16,7 +16,7 @@ for (const name of ['contour', 'tide', 'route', 'score', 'swell', 'skyline', 'so
   masks[name] = Buffer.from(read(new URL('../tablet/' + name + '.svg', web))).toString('base64')
 }
 writeFileSync(new URL('assets/motifs.json', dir), JSON.stringify(masks, null, 2) + '\n')
-const names = ['SKILL.md', 'agents/openai.yaml', 'assets/tide.dshskin.json', 'assets/official-light.dshskin.json', 'assets/motifs.json', 'scripts/pack.cjs', 'scripts/skin.cjs']
+const names = ['SKILL.md', 'agents/openai.yaml', 'assets/tide.dshskin.json', 'assets/harbor.dshskin.json', 'assets/official-light.dshskin.json', 'assets/motifs.json', 'scripts/pack.cjs', 'scripts/skin.cjs']
 const files = names.map(name => ({
   name: 'dsh-remote-skin/' + name, data: Buffer.from(read(new URL(name, dir)))
 }))

@@ -194,6 +194,7 @@ window.DshExtensions = (() => {
     back.type='button';header.append(back,hint);content.append(home==='pages'?pages:manager,view);root.append(header,content);target.replaceChildren(root)
     try{hint.textContent='当前主机 · '+new URL(config.connection.server).host}catch{hint.textContent='当前连接的主机'}
     const translate=(zh,en)=>window.I18N?.lang==='en'?en:zh
+    if(home==='pages' && window.DSHTheme?.authoringTools) pages.append(window.DSHTheme.authoringTools(translate,'page'))
     const remoteApi=()=>window.DshRemoteExtensions
     function shortList(items,max=4){const shown=items.slice(0,max).join('、');return items.length>max?shown+' +'+(items.length-max):shown}
     function renderAdapted(available) {
@@ -234,7 +235,7 @@ window.DshExtensions = (() => {
       const section=node('section',null,'re-catalog');section.setAttribute('aria-label',translate('自定义扩展','Custom extensions'))
       const head=node('div',null,'re-catalog-head')
       head.append(node('h3',translate('主机扩展','Host extensions'),'re-catalog-title'))
-      if(!s.catalog.items.length&&!s.catalog.unavailable)head.append(node('p',translate('当前设备暂无可用扩展，请在电脑端检查插件和设备授权。','No extensions available. Check the host plugins and device grants.'),'re-catalog-sub'))
+      if(!s.catalog.items.length&&!s.catalog.unavailable)head.append(node('p',translate('还没有可用页面。在当前电脑导入页面包或启用插件，给此设备授权后刷新。','No pages yet. Import a package or enable a plugin on this host, grant this device access, then reload.'),'re-catalog-sub'))
       const list=node('div',null,'re-catalog-list'),api=remoteApi()
       for(const ext of s.catalog.items){
         let check={ok:true,reason:''}
@@ -247,7 +248,8 @@ window.DshExtensions = (() => {
         main.append(nameRow)
         const meta=node('div',null,'re-catalog-meta')
         if(ext.version)meta.append(node('span','v'+ext.version))
-        meta.append(node('span',translate('来源：','Source: ')+(ext.source||translate('未知来源','unknown source'))))
+        const origin=ext.extensionId.startsWith('dshui:')?translate('页面包','Page package'):ext.source||translate('未知来源','unknown source')
+        meta.append(node('span',translate('来源：','Source: ')+origin))
         if(ext.protocols?.length)meta.append(node('span','Remote UI v'+ext.protocols.join('/')))
         const details=node('details',null,'ext-page-details')
         details.append(node('summary',translate('版本与权限','Version & permissions')),meta)

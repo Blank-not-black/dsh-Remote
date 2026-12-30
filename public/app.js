@@ -3355,6 +3355,7 @@ function forwardTaskEvent(sessionId, event, meta = {}) {
 
 function onSessionEvent(sessionId, event, meta = {}) {
   if (!event) return
+  if (!meta.replay && state.current === sessionId) globalThis.DshSkinLibrary?.session?.(sessionId, null, event)
   if (state.current === sessionId) state.composerFiles?.observe?.([event])
   if (event?.type === 'tool/call' && window.DshApprovalRecords?.observeCall?.(state.approvals, sessionId, event)) renderPending()
   if (typeof planReviewController !== 'undefined') planReviewController?.handleEvent?.(sessionId, event)
@@ -4299,6 +4300,7 @@ async function closeSession({ archived = false } = {}) {
   cancelHistoryLoad()
   const connection=captureConnection(),discard=!archived&&!wasLoading&&shouldDiscardEmptySession(sessionId)
   state.current = null
+  globalThis.DshSkinLibrary?.session?.(null)
   state.composerFiles?.clear()
   if (typeof updateContextRing === 'function') updateContextRing()
   if (typeof syncComposerToolsScope === 'function') syncComposerToolsScope()
@@ -4455,6 +4457,7 @@ function renderSessionSub() {
 function updateSessionStatus() {
   renderComposerSend()
   const s = state.byId.get(state.current)
+  globalThis.DshSkinLibrary?.session?.(state.current, s)
   const head = $('session-head')
   if (!head) return
   const composerStatus = $('composer-status')
@@ -12311,8 +12314,9 @@ function renderThemeBtn() {
 }
 window.addEventListener('dsh-theme-change', renderThemeBtn)
 
-function openThemePanel() {
+function openThemePanel(companion) {
   window.DSHTheme.openPicker({
+    companion,
     themes: THEME_META, label: id => t('theme.' + id), lang: I18N.lang,
     onSelect: id => { window.DSHTheme.set(id); renderThemeBtn() }
   })
@@ -12411,7 +12415,7 @@ function bindUi() {
     if (state.hostInfo) $('host-desc').textContent = hostDescriptionText(state.hostInfo)
     $('token-desc').textContent = state.token ? t('token.savedLocal') : t('token.notSet')
   })
-  $('btn-theme').addEventListener('click', openThemePanel)
+  $('btn-theme').addEventListener('click', () => openThemePanel())
   $('donate-close').addEventListener('click', () => $('modal-donate').classList.add('hidden'))
   document.addEventListener('click', (e) => {
     if (e.target.closest('[data-donate-open]')) openDonateModal()
@@ -13707,6 +13711,7 @@ function openPluginPage(route = 'manage') {
     return
   }
   window.DshExtensions.mount({
+    previewSkin:companion => openThemePanel(companion),
     connection, phoneHost: () => prefHostName(), getWorkspaces: () => workspaceItems(),
     getWorkspaceId: () => workspaceById(state.workspaceFilter)?.workspaceId || workspaceForSession(state.byId.get(state.current))?.workspaceId || '',
     openTeamCaptain: async id => { if (!connection.valid()) return; await openSession(id) },
