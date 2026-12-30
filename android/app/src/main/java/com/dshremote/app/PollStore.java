@@ -11,7 +11,7 @@ final class PollStore {
   private static final String ROWS = "paired_hosts_v1";
   private static final String[] TRACKED = {
       "seq_mux", "seq_host", "epoch_mux", "epoch_host", "seeded_mux", "seeded_host",
-      "last_success_at", "last_http_status", "expired"
+      "last_success_at", "last_http_status", "expired", "inbox_notice", "inbox_seen"
   };
   private static PollHosts saved;
 
@@ -86,7 +86,13 @@ final class PollStore {
       editor.putBoolean("enabled", enabled).putFloat("interval_min", interval);
       if (rows != null) editor.putString(ROWS, rows.toString());
       else editor.remove(ROWS);
+      boolean inbox = input.optBoolean("notifyInbox", false);
+      editor.putBoolean("notify_inbox", inbox);
       for (PollHosts.Host host : old.hosts.values()) {
+        if (!enabled || !inbox || !next.hosts.containsKey(host.owner.key)) {
+          RemotePollService.clearInbox(context, host.owner.key);
+          editor.remove(host.prefix + "inbox_seen");
+        }
         if (next.hosts.containsKey(host.owner.key)) continue;
         PendingNotifications.clearForIdentity(context, host.owner.scope, host.owner.token);
         TaskNotifications.clearForIdentity(context, host.owner.scope, host.owner.token);

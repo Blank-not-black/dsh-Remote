@@ -199,3 +199,27 @@ test('the stream refuses work beyond the configured client cap', async () => {
     await stopGateway(child)
   }
 })
+
+test('a direct client negotiates the gateway stream and resets an expired cursor', async () => {
+  const { checkEventPoll, RealtimeStreams } = require('../public/network.js')
+  const port = await freePort()
+  const base = 'http://127.0.0.1:' + port
+  const child = startGateway({ PORT: String(port), HOST: '127.0.0.1', DSH_UPSTREAM: 'http://127.0.0.1:' + await freePort() })
+  try {
+    await waitHealth(base)
+    const pollUrl = () => base + '/api/events.poll'
+    const headers = () => ({ authorization: 'Bearer ' + TOKEN })
+    const reply = await checkEventPoll(pollUrl(), headers(), 'mux', AbortSignal.timeout(5000))
+    assert.equal(reply.eventsStream, true)
+    const client = new RealtimeStreams({ pollUrl, headers })
+    client.channels.mux.eventsStream = reply.eventsStream
+    const controller = new AbortController()
+    const pages = []
+    await client.recoverStream('mux', {}, { muxEpoch: 'old', mux: 42 }, controller.signal,
+      () => !controller.signal.aborted, page => { pages.push(page); controller.abort() })
+    assert.equal(pages.length, 1)
+    assert.equal(pages[0].reset, true)
+  } finally {
+    await stopGateway(child)
+  }
+})

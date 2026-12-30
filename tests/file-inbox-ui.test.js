@@ -278,3 +278,32 @@ test('compact file cards put identity, size and purpose before actions and retai
   await findButton(f.session,'接收文件').click();assert.ok(f.session.all().some(el=>el.textContent==='传输校验通过'));assert.ok(findButton(f.session,'保存文件'));assert.equal(f.ack(),0)
   f.ui.destroy()
 })
+
+test('browser resumes an interrupted inbox response only at the verified offset with the same entity',async()=>{
+  for(const changed of [false,true]){
+    const f=fixture(), original=f.context.fetch, tag='"'+f.row.sha256+'"'
+    let reads=0
+    const delays=[]
+    f.context.setTimeout=(cb,ms)=>{delays.push(ms);cb()}
+    f.context.fetch=async (url,options)=>{
+      if(!url.includes('/fs/inbox-file?'))return original(url,options)
+      if(!reads++){
+        let step=0
+        return new Response(new ReadableStream({pull(c){
+          if(!step++) c.enqueue(Buffer.from('rep'))
+          else c.error(Error('offline'))
+        }}),{headers:{etag:tag}})
+      }
+      assert.equal(options.headers.Range,'bytes=3-')
+      assert.equal(options.headers['If-Range'],tag)
+      if(!changed && reads===2)throw new TypeError('still offline')
+      return new Response('ort',{status:206,headers:{etag:changed?'"new"':tag,'content-range':'bytes 3-5/6'}})
+    }
+    const pending=f.client.receive(f.row)
+    if(changed) await assert.rejects(pending,/下载失败/)
+    else assert.equal(await (await pending).blob.text(),'report')
+    assert.equal(reads,changed?2:3)
+    assert.deepEqual(delays,changed?[500]:[500,1000])
+    assert.equal(f.row.phase,changed?'failed':'accepted')
+  }
+})

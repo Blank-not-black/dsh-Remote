@@ -281,3 +281,11 @@ test('the Activity exposes paired intent metadata only and acknowledges the exac
   assert.match(handler, /synchronized \(navigationLock\)[\s\S]*\+\+navigationSequence/)
   assert.match(java, /void acknowledgePendingNavigation[\s\S]{0,200}synchronized \(navigationLock\)/)
 })
+
+test('a file arrival opens the intended computer’s files without selecting a session', async () => {
+  const { c, tap, b, calls, state } = fixture()
+  c.DshFileInbox = { open: () => calls.push('inbox ' + state.activeGroup) }
+  await tap(b, { hostOnly: true, kind: 'inbox', sessionId: undefined })
+  assert.equal(state.activeGroup, b.group)
+  assert.deepEqual(calls, ['view-files', 'inbox b'])
+})

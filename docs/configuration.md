@@ -46,6 +46,7 @@
 | 插件 `DSH_REMOTE_GATEWAY_HOST` | 优先于 `HOST`、`~/.dsh-remote/gateway-host`，最后为 `0.0.0.0` |
 | `DSH_UPSTREAM` | 独立网关默认 `http://127.0.0.1:3080`；插件根据当前 DSH 实例传入实际地址 |
 | `DSH_HEALTH_PATH` | `/`，上游 HTTP 探测路径 |
+| `DSH_REMOTE_PUBLIC_ORIGIN` | 默认留空。自管 HTTPS 根地址仅供已认证的本机管理接口 `GET /admin/api/public-entry` 读取，不改变监听、发现或信任范围。详见[接口边界](plans/0.10.1/public-direct.md)。 |
 | `DSH_REMOTE_ADVERTISE_HOSTS` | 额外公布 IPv4/主机名，逗号或空白分隔；不会改变监听范围或开放防火墙 |
 | `DSH_REMOTE_REDISCOVERY` | 0.9.5 非回环网关默认通过 UDP 8788 响应已配对手机的同子网地址查询。设为 `0` 后重启可关闭，不影响手动开启限时配对 |
 | `DSH_REMOTE_CORS_ORIGINS` | 额外允许的 Origin；默认已有同源与 Capacitor/localhost 规则 |

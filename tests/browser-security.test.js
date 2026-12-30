@@ -252,3 +252,23 @@ test('browser re-login preserves pending inbox transfers and keeps real credenti
   assert.equal(after.transfers[0].id,payload.id)
   assert.ok(!JSON.stringify([...storage]).includes(s.token))
 })
+
+test('manual HTTPS origin is admin-only metadata and cannot configure network access',async t=>{
+  for(const [input,code] of [['',200],['https://Example.COM:8443/',200],['https://[2606:4700:4700::1111]',200],['https://1.1.1.1',200],
+    ['https://127.0.0.1',422],['http://example.com',422],['https://invalid:secret@example.com',422],['https://example.com/sub',422]]){
+    const s=await fixture(t,()=>({DSH_REMOTE_PUBLIC_ORIGIN:input}))
+    const url=s.base+'/admin/api/public-entry'
+    const headers={authorization:'Bearer '+s.token}
+    assert.equal((await fetch(url)).status,401)
+    const response=await fetch(url,{headers}),body=await response.json()
+    assert.equal(response.status,code)
+    if(code===422)assert.deepEqual(body,{error:'invalid-public-origin'})
+    else if(input){
+      assert.equal(body.origin,new URL(input).origin)
+      assert.equal(body.verified,false)
+      assert.ok(body.pairingHostId)
+      assert.ok(!JSON.stringify(await (await fetch(s.base+'/health')).json()).includes(body.origin))
+    }else assert.deepEqual(body,{configured:false})
+    assert.equal((await fetch(url,{method:'POST',headers})).status,405)
+  }
+})

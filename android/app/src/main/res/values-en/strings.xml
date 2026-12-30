@@ -12,6 +12,8 @@
     <string name="bg_notification_title">DSH Remote is running</string>
     <string name="bg_notification_text">Waiting for approvals and event notifications</string>
     <string name="bg_events_title">%1$d new messages</string>
+    <string name="bg_inbox_title">Files waiting</string>
+    <string name="bg_inbox_text">Open the inbox to review before downloading</string>
     <string name="bg_events_text">Tap to view</string>
     <string name="attention_channel">Approvals and questions</string>
     <string name="task_result_channel">Task results</string>

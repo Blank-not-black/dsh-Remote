@@ -233,6 +233,16 @@ test('native Wi-Fi changes and overlapping resume events trigger one fresh elect
   c.recoverRealtime()
   tick()
   assert.deepEqual(calls, ['invalidate', 'invalidate', 'refresh', 'open'])
+  calls.length = 0
+  state.servers = [{ url: old, token }]
+  c.wsTicketPromise = Promise.resolve('expired')
+  const reset = c.resetRealtimeConnection
+  c.resetRealtimeConnection = () => { calls.push('reset'); reset() }
+  events['dshremote:route-change']()
+  events['dshremote:resume']()
+  tick()
+  assert.equal(c.wsTicketPromise, null)
+  assert.deepEqual(calls, ['reset', 'open'])
 })
 
 test('background poll and reminder configs carry the paired host ID and relay pin, without losing explicit choices', async () => {

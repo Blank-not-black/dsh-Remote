@@ -113,7 +113,22 @@ window.DshExtensions = (() => {
     if (restoreFocus) s.trigger.focus()
     return true
   }
-  function bindShortcuts({ trigger, menu, config, connected, hasSession, open, beforeOpen }) {
+  const pinLimit = 8
+  function readPins(config) {
+    try {
+      const rows = JSON.parse(config.getPins?.() || '[]')
+      return rows.filter(row => typeof row?.id === 'string' && row.id.length <= 256 &&
+        typeof row.label === 'string' && row.label.length <= 120).slice(0, pinLimit)
+    } catch { return [] }
+  }
+  function quickActions(config) {
+    return [
+      {id:'files', label:shortcutText('打开文件','Open files')},
+      {id:'schedule', label:shortcutText('打开计划任务','Open schedules')},
+      ...(config.presets?.() || []).map(p=>({id:'preset:'+p.id, label:shortcutText('插入预设 · ','Insert preset · ')+p.name}))
+    ]
+  }
+  function bindShortcuts({ trigger, menu, config, connected, hasSession, open, beforeOpen, canInsert }) {
     if (!trigger || !menu) return
     const items = () => Array.from(menu.querySelectorAll('button[role="menuitem"]:not(:disabled)'))
     async function show() {
@@ -130,11 +145,30 @@ window.DshExtensions = (() => {
       const pages = node('button', shortcutText('自定义页面', 'Custom pages'), 'ext-shortcut-item')
       pages.type = 'button'; pages.setAttribute('role', 'menuitem')
       pages.addEventListener('click', () => { if (valid()) { closeShortcuts(); open('pages') } })
-      menu.replaceChildren(title, list, pages, manage)
+      const pinned = node('div', null, 'ext-pinned')
+      menu.replaceChildren(title, pinned, list, pages, manage)
       menu.classList.remove('hidden'); trigger.setAttribute('aria-expanded', 'true')
       message(connected() ? shortcutText('正在读取插件…', 'Loading plugins…') : shortcutText('请先连接 DSH 主机', 'Connect to a DSH host first'))
       manage.focus()
       if (!connected()) return
+      const saved = readPins(connectionConfig)
+      const actions = quickActions(connectionConfig)
+      for (const row of saved) {
+        const page = row.id.startsWith('page:') ? row.id.slice(5) : ''
+        const preset = row.id.startsWith('preset:') ? row.id.slice(7) : ''
+        if (!page && !actions.some(a=>a.id===row.id)) continue
+        const button=node('button',null,'ext-shortcut-item')
+        button.type='button'; button.setAttribute('role','menuitem')
+        button.append(node('span',row.label),node('small',page ? shortcutText('已固定页面','Pinned page') :
+          preset && !canInsert?.() ? shortcutText('请先打开会话','Open a session first') : actions.find(a=>a.id===row.id).label))
+        button.disabled=!!preset && !canInsert?.()
+        button.addEventListener('click',()=>{
+          if(!valid() || button.disabled || !readPins(connectionConfig).some(pin=>pin.id===row.id))return
+          closeShortcuts()
+          open(page ? {page,version:row.version} : preset ? {preset} : row.id)
+        })
+        pinned.append(button)
+      }
       const available = await getCapabilities(connectionConfig)
       if (!valid()) return
       const features = catalog.filter(feature => available[feature.id])
@@ -180,6 +214,8 @@ window.DshExtensions = (() => {
   function close(){closeShortcuts();if(current){const old=current;current=null;try{old.remote?.close?.()}catch{}old.remote=null;stopViews();window.DshPluginCenter?.close();old.target.replaceChildren()}}
   function mount(config,target,initial='manage') {
     close()
+    let requested=typeof initial?.page==='string'?initial:null
+    if(requested)initial='pages'
     const home=initial==='pages'?'pages':'manage'
     const s={config,target,route:home,navigation:0,catalogSerial:0,inventory:0};current=s
     const valid=()=>current===s&&config.valid()
@@ -189,7 +225,56 @@ window.DshExtensions = (() => {
     const reload=node('button',shortcutText('刷新列表','Reload'),'ext-button')
     reload.type='button'
     heading.append(node('h2',shortcutText('自定义页面','Custom pages')),reload)
-    pages.append(heading,adapted,custom)
+    const editor=node('details',null,'ext-quick-editor')
+    const summary=node('summary',shortcutText('编辑快捷操作','Edit shortcuts'))
+    const chooser=node('select'),alias=node('input'),save=node('button',shortcutText('添加','Add'),'ext-button')
+    const pinned=node('div',null,'ext-quick-list'),status=node('p',null,'ext-quick-status')
+    status.setAttribute('role','status')
+    chooser.setAttribute('aria-label',shortcutText('选择快捷操作','Choose action'))
+    alias.placeholder=shortcutText('快捷名称（可选）','Shortcut name (optional)')
+    alias.maxLength=30;alias.setAttribute('aria-label',alias.placeholder)
+    save.type='button'
+    editor.append(summary,pinned,chooser,alias,save)
+    function renderPins(){
+      const rows=readPins(config)
+      pinned.replaceChildren()
+      for(const row of rows){
+        const item=node('div'),remove=node('button',shortcutText('移除','Remove'),'ext-button')
+        remove.type='button';remove.setAttribute('aria-label',remove.textContent+' '+row.label)
+        remove.addEventListener('click',()=>changePin(row,true))
+        item.append(node('span',row.label),remove);pinned.append(item)
+      }
+    }
+    function changePin(row,remove=false){
+      if(!valid())return
+      const rows=readPins(config).filter(p=>p.id!==row.id)
+      if(!remove && rows.length>=pinLimit){
+        editor.open=true
+        status.textContent=shortcutText('最多固定 8 项，请先移除一项。','Remove one of the eight shortcuts first.')
+        return
+      }
+      if(!remove)rows.unshift(row)
+      if(!config.setPins?.(JSON.stringify(rows))){
+        status.textContent=shortcutText('未能保存快捷操作','Could not save shortcut')
+        return
+      }
+      status.textContent=remove ? shortcutText('已从快捷菜单移除','Removed from shortcuts') : shortcutText('已添加到顶部插件快捷菜单','Added to the plugin shortcuts menu')
+      renderPins()
+      renderCatalogIfReady()
+    }
+    function renderCatalogIfReady(){if(s.catalog?.status==='ready')renderCatalog()}
+    if(home==='pages' && config.setPins){
+      const actions=quickActions(config)
+      for(const action of actions){const option=node('option',action.label);option.value=action.id;chooser.append(option)}
+      save.addEventListener('click',()=>{
+        const action=actions.find(a=>a.id===chooser.value)
+        if(!action)return
+        changePin({id:action.id,label:alias.value.trim().slice(0,30)||action.label})
+        alias.value=''
+      })
+      renderPins()
+      pages.append(heading,editor,status,adapted,custom)
+    }else pages.append(heading,adapted,custom)
     pages.hidden=true
     back.type='button';header.append(back,hint);content.append(home==='pages'?pages:manager,view);root.append(header,content);target.replaceChildren(root)
     try{hint.textContent='当前主机 · '+new URL(config.connection.server).host}catch{hint.textContent='当前连接的主机'}
@@ -262,7 +347,16 @@ window.DshExtensions = (() => {
         const actions=node('div',null,'re-catalog-actions'),open=node('button',check.ok?translate('打开','Open'):translate('不可用','Unavailable'),'ext-button ext-button-primary re-catalog-open')
         open.type='button';open.disabled=!check.ok;open.setAttribute('aria-label',(check.ok?translate('打开 ','Open '):translate('不可用 ','Unavailable '))+ext.name)
         if(check.ok)open.addEventListener('click',()=>{if(valid())void navigate('custom',ext)})
-        actions.append(open);main.append(actions);card.append(icon,main);list.append(card)
+        actions.append(open)
+        if(check.ok && config.setPins){
+          const id='page:'+ext.extensionId
+          const saved=readPins(config).some(row=>row.id===id && row.version===ext.version)
+          const pin=node('button',saved?translate('取消固定','Unpin'):translate('固定到快捷菜单','Pin to shortcuts'),'ext-button')
+          pin.type='button';pin.setAttribute('aria-pressed',String(saved))
+          pin.addEventListener('click',()=>changePin({id,label:(ext.name||ext.extensionId).slice(0,120),version:ext.version},saved))
+          actions.append(pin)
+        }
+        main.append(actions);card.append(icon,main);list.append(card)
       }
       section.append(head,list)
       if(s.catalog.unavailable>0)section.append(node('p',translate('另有 '+s.catalog.unavailable+' 个自定义扩展当前在主机上不可用。',''+s.catalog.unavailable+' more custom extension(s) are currently unavailable on the host.'),'re-catalog-note'))
@@ -293,6 +387,12 @@ window.DshExtensions = (() => {
         }else if(result&&['unsupported','relay-limited','device-grant-required'].includes(result.state))s.catalog={status:result.state,items:[],unavailable:0}
         else s.catalog={status:'hidden',items:[],unavailable:0}
         renderCatalog()
+        if(requested && s.route==='pages'){
+          const target=requested;requested=null
+          const ext=s.catalog.items?.find(e=>e.extensionId===target.page && e.version===target.version)
+          if(ext && (!api.checkExtension || api.checkExtension(ext).ok))void navigate('custom',ext)
+          else status.textContent=translate('固定页面不可用或版本已改变，请核对授权后重新固定。','Page unavailable or updated. Check access and pin it again.')
+        }
       })()
       return s.catalogTask
     }

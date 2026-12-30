@@ -1607,12 +1607,28 @@ async function pollKind(kind, cancellation) {
   if (!getRealtimeStreams().isPolling(kind)) return
   const connection = captureConnection(), cursors = state.pollSeq
   const valid = () => connection.valid() && getRealtimeStreams().isPolling(kind) && state.pollSeq === cursors && !cancellation?.aborted
+  function applyBatch(data) {
+    getConnectionMonitor().observeAuth(connection)
+    window.DshNetwork.replayPollPage(cursors, kind, data, {
+      onReset() {
+        if (kind === 'mux') resetMuxBaseline()
+        refreshSessions()
+        if (state.current) void resyncCurrentSession()
+      },
+      apply: frame => kind === 'mux' ? onMuxFrame(frame) : onHostFrame(frame),
+    })
+  }
+  if (getRealtimeStreams().recoverStream && await getRealtimeStreams().recoverStream(kind, connection, cursors, cancellation, valid, data => {
+    getRealtimeStreams().pollResult(kind, true)
+    applyBatch(data)
+  })) return
+  if (!valid()) return
   const since = state.pollSeq[kind] || 0
   let res, data
   try {
     const read = async signal => {
       const query = new URLSearchParams({ kind, since: String(since), wait: '25000', epoch: cursors[kind + 'Epoch'] || '' })
-      const response = await fetch(eventPollUrl(connection) + '?' + query, { signal, headers: connectionHeaders(connection) })
+      const response = await fetch(eventPollUrl(connection) + '?' + query, { signal, headers: connectionHeaders(connection), redirect: 'error', cache: 'no-store' })
       return { res: response, data: response.ok ? await response.json() : null }
     }
     const result = await window.DshNetwork.readWithDeadline(read, window.DshNetwork.profile().pollTimeout, cancellation)
@@ -1627,15 +1643,7 @@ async function pollKind(kind, cancellation) {
   const received = res.ok && Array.isArray(data?.events)
   getRealtimeStreams().pollResult(kind, received, received ? '' : res.ok ? 'POLL_RESPONSE_INVALID' : 'POLL_HTTP_' + res.status)
   if (!received) return
-  getConnectionMonitor().observeAuth(connection)
-  window.DshNetwork.replayPollPage(cursors, kind, data, {
-    onReset() {
-      if (kind === 'mux') resetMuxBaseline()
-      refreshSessions()
-      if (state.current) void resyncCurrentSession()
-    },
-    apply: frame => kind === 'mux' ? onMuxFrame(frame) : onHostFrame(frame),
-  })
+  applyBatch(data)
   return data.waitSupported === true ? 100 : 4000
 }
 
@@ -1924,7 +1932,8 @@ function resyncAfterStreamOpen() {
 }
 function proj(s, key, d) { return s?.projections?.values?.[key] ?? d }
 function optionalPluginConfig(connection = captureConnection()) {
-  return { connection, valid: connection.valid, url: path => connection.server + path,
+  return { connection, getPins: () => LS.get('remoteShortcutsV1', '[]'),
+    setPins: value => LS.set('remoteShortcutsV1', value), presets: () => readPresets(), valid: connection.valid, url: path => connection.server + path,
     headers: { authorization: 'Bearer ' + connection.token, 'x-dsh-remote-client': 'web', ...clientIdHeaders() } }
 }
 function availableInsightTabs(capabilities) {
@@ -4682,6 +4691,8 @@ function openDesktopPlugins(route = 'manage') {
   const connection=captureConnection()
   if(!connection.token){$('desktop-plugin-page').textContent=t('ds.toastAuth');return}
   window.DshExtensions.mount({connection,getWorkspaces: () => state.workspaces || [],
+    getPins: () => LS.get('remoteShortcutsV1', '[]'),
+    setPins: value => LS.set('remoteShortcutsV1', value), presets: () => readPresets(),
     previewSkin:companion => window.DSHTheme.openPicker({
       themes:THEME_META, current:themeGet(), label:id=>t('ds.theme.'+id),
       lang:I18N.lang, onSelect:themeSet, companion,
@@ -4740,7 +4751,7 @@ function showView(id, pluginRoute = 'manage') {
   window.DshMotion?.view($(id))
   const titles = { 'view-overview': 'ds.overview', 'view-sessions': 'ds.sessions', 'view-chat': 'ds.sessions', 'view-files': 'ds.files', 'view-settings': 'ds.settings', 'view-plugins': 'ds.plugins', 'view-schedule': 'hostSchedule.title' }
   if (id === 'view-chat') { const s = state.byId.get(state.current); $('ds-title').textContent = s ? titleOf(s) : t('ds.sessions') }
-  else if (id === 'view-plugins' && pluginRoute === 'pages') $('ds-title').textContent = window.I18N?.lang === 'en' ? 'Custom pages' : '自定义页面'
+  else if (id === 'view-plugins' && (pluginRoute === 'pages' || pluginRoute?.page)) $('ds-title').textContent = window.I18N?.lang === 'en' ? 'Custom pages' : '自定义页面'
   else $('ds-title').textContent = t(titles[id])
   if (id === 'view-overview') {startOverviewDetection(true);renderOverviewDesktop()}
   else {overviewDetector?.pause();overviewPulse?.pause()}
@@ -4833,7 +4844,19 @@ function bindUi() {
   window.DshExtensions?.bindShortcuts({ trigger: $('btn-plugin-shortcuts'), menu: $('plugin-shortcuts-menu'),
     config: () => optionalPluginConfig(), connected: () => !!state.token, hasSession: () => !!state.current,
     beforeOpen: () => setMobileSidebar(false),
-    open: route => { if (route === 'context') void openInsights('context', true); else showView('view-plugins', route) } })
+    open: route => {
+      if (route === 'context') void openInsights('context', true)
+      else if (route === 'files' || route === 'schedule') showView('view-' + route)
+      else if (route?.preset) {
+        const preset = readPresets().find(p => p.id === route.preset)
+        const input = $('composer')
+        if (!preset || !state.current || $('view-chat').classList.contains('hidden') || input.disabled || input.readOnly) return
+        input.setRangeText(preset.text, input.selectionStart, input.selectionEnd, 'end')
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        input.focus()
+      } else showView('view-plugins', route)
+    },
+    canInsert: () => !!state.current && !$('view-chat').classList.contains('hidden') && !$('composer').disabled && !$('composer').readOnly })
   bindSessionDialogs()
   getConversationView()
   $('btn-history-latest').addEventListener('click',()=>{getConversationView().latest();if(state.history.tailEvicted)void loadHistory(true)})

@@ -61,6 +61,9 @@
             ctx.prefs.imported[ctx.legacyStorage] = true
           }
           ctx.device = device; persist(ctx)
+          if (/^[a-f0-9]{64}$/.test(device.notice || '') && ctx.valid()) {
+            try { config.subscribe?.(ctx.connection, device.notice) } catch {}
+          }
           return
         } catch (error) {
           if (error.status !== 400 || error.code !== 'invalid-action') throw error
@@ -100,6 +103,57 @@
       requireCurrent(ctx)
       if (!response.ok) throw Object.assign(Error(response.status === 404 ? label('主机尚不支持文件收件箱，请升级 Remote 插件', 'Update the host Remote plugin to use the file inbox') : String(data.error || 'HTTP ' + response.status)), { status: response.status, code: data.error })
       return data
+    }
+    async function receiveBytes(ctx, url, accepted) {
+      const size = accepted.size
+      const failed = () => Error(label('文件下载失败', 'Download failed'))
+      if (!Number.isSafeInteger(size) || size < 0 || size > MAX) throw failed()
+      let offset = 0, bytes, etag
+      const deadline = Date.now() + 20 * 60 * 1000
+      // Resume only inside this consent and host generation. Nothing is cached on disk.
+      for (let attempt = 0; ; attempt++) {
+        requireCurrent(ctx)
+        const headers = { ...config.headers(ctx.connection) }
+        if (offset) {
+          headers.Range = 'bytes=' + offset + '-'
+          headers['If-Range'] = etag
+        }
+        // Retry a broken transfer or a failed reconnect, never an HTTP rejection or an entity change.
+        let resumable = offset > 0
+        try {
+          return await read(ctx, url, { headers }, Math.max(1, deadline - Date.now()), async response => {
+            resumable = false
+            if (!response.ok) throw failed()
+            if (offset) {
+              if (response.status !== 206 || response.headers.get('etag') !== etag ||
+                  response.headers.get('content-range') !== 'bytes ' + offset + '-' + (size - 1) + '/' + size) throw failed()
+            } else {
+              etag = response.headers?.get('etag')
+              if (response.status === 206) throw failed()
+              if (etag !== '"' + accepted.sha256 + '"' || !response.body?.getReader) return response.arrayBuffer()
+              bytes = new Uint8Array(size)
+            }
+            const reader = response.body.getReader()
+            try {
+              while (true) {
+                resumable = true
+                const part = await reader.read()
+                requireCurrent(ctx)
+                if (part.done && offset < size) throw failed()
+                resumable = false
+                if (part.done) return bytes.buffer
+                if (offset + part.value.length > size) throw failed()
+                bytes.set(part.value, offset)
+                offset += part.value.length
+              }
+            } finally { reader.cancel().catch(() => {}) }
+          })
+        } catch (error) {
+          const delay = 500 * 2 ** attempt
+          if (!resumable || !offset || offset >= size || !ctx.valid() || attempt >= 3 || Date.now() + delay >= deadline) throw error
+          await new Promise(resolve => setTimeout(resolve, delay))
+        }
+      }
     }
     async function acknowledge(ctx, id, phase) {
       requireCurrent(ctx)
@@ -164,10 +218,7 @@
             try { persist(ctx) } catch {} // Continue tracking an already-started native download in memory.
             return { native: true }
           }
-          const bytes = await read(ctx, url.href, { headers: config.headers(ctx.connection) }, 20 * 60 * 1000, async response => {
-            if (!response.ok || accepted.size > MAX) throw Error(label('文件下载失败', 'Download failed'))
-            return response.arrayBuffer()
-          })
+          const bytes = await receiveBytes(ctx, url.href, accepted)
           requireCurrent(ctx)
           if (bytes.byteLength !== accepted.size || await hash(bytes) !== accepted.sha256) throw Error(label('文件校验失败', 'File verification failed'))
           requireCurrent(ctx)

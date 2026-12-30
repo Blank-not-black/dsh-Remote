@@ -2251,3 +2251,55 @@ test('shared grant: ongoing download does not strand interactive requests or lea
   await until(()=>f.broker.bandwidth.snapshot().openLeases===0)
   assert.equal(f.broker.bandwidth.snapshot().openEntitlements,2)
 })
+
+// Paired, loopback-only broker and host sockets. Measure user-visible response
+// latency while both tenants upload and download against a shared per-grant cap.
+for (const encrypted of [false,true]) test('mixed relay workloads: two tenants, interactive reads and duplex file traffic ' + (encrypted?'E2EE':'HTTP'),async t=>{
+  const cap=512*1024, f=await fixture(t,2,{e2ee:encrypted,fairBandwidth:{perEntitlementBps:cap,burstMs:20}})
+  const call=async (host,route,opts={})=>encrypted
+    ? inner(await connectRelay(paired(f,host),{ca:cert,lookup:localLookup}),host,route,opts)
+    : request(f.port,host.domain,route,{token:host.token,...opts})
+  const upload=crypto.randomBytes(cap), hash=crypto.createHash('sha256').update(upload).digest('hex')
+  const expected=Buffer.alloc(128*1024,3)
+  const began=performance.now(), samples=[], durations=[]
+  let finished=0
+  async function files(host){
+    await Promise.all([
+      call(host,'/fs/upload',{method:'PUT',data:upload,headers:{'content-length':upload.length}}).then(res=>{
+        assert.equal(res.status,200)
+        assert.equal(JSON.parse(res.body).hash,hash)
+      }),
+      (async()=>{
+        for(let i=0;i<4;i++){
+          const res=await call(host,'/fs/download')
+          assert.equal(res.status,200)
+          assert.deepEqual(res.body,expected)
+        }
+      })()
+    ])
+    durations.push(performance.now()-began)
+    finished++
+  }
+  async function interactive(){
+    await until(()=>f.broker.bandwidth.snapshot().sentBytes>0)
+    for(let i=0;i<20;i++){
+      await Promise.all(f.hosts.map(async host=>{
+        const start=performance.now()
+        const res=await call(host,'/private')
+        assert.equal(res.status,200)
+        assert.equal(JSON.parse(res.body).owner,host.name)
+        if(finished<2)samples.push(performance.now()-start)
+      }))
+      if(finished===2)break
+      await new Promise(resolve=>setTimeout(resolve,45))
+    }
+  }
+  await Promise.all([...f.hosts.map(files),interactive()])
+  await until(()=>f.broker.bandwidth.snapshot().openLeases===0)
+  assert.ok(samples.length>=10,'interactive traffic must overlap the transfers')
+  samples.sort((a,b)=>a-b)
+  const p=fraction=>Math.round(samples[Math.ceil(samples.length*fraction)-1])
+  const speeds=durations.map(ms=>+(cap*2*8/ms/1000).toFixed(2))
+  t.diagnostic(JSON.stringify({mode:encrypted?'E2EE':'HTTP',capBytesPerSecond:cap,duplexMbps:speeds,reads:samples.length,p50ms:p(.5),p95ms:p(.95),maxMs:p(1)}))
+  assert.ok(durations.every(ms=>ms>1750 && ms<12000),'aggregate cap and forward progress')
+})

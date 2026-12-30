@@ -176,3 +176,29 @@ test('management and page library use independent routes, including back from an
  assert.equal(h.calls.filter(c=>c[0]==='manage').length,1)
  h.api.close()
 })
+
+test('shortcuts persist aliases without draft text, recheck page versions and discard stale host clicks',async()=>{
+ const h=fixture(),store=new Map(),routes=[],mounted=[]
+ const ext={extensionId:'dshui:tools',name:'工具',version:'v1',entries:['plugins'],available:true}
+ h.modules.DshRemoteExtensions={listExtensions:async()=>({state:'ok',extensions:[ext]}),checkExtension:()=>({ok:true}),
+   mount:({extensionId})=>{mounted.push(extensionId);return {close(){}}}}
+ h.config.getPins=()=>store.get('remoteShortcutsV1')
+ h.config.setPins=value=>{store.set('remoteShortcutsV1',value);return true}
+ h.config.presets=()=>[{id:'my-id',name:'测试',text:'private draft'}]
+ h.api.mount(h.config,h.target,'pages');await tick()
+ h.find('固定到快捷菜单').click()
+ h.target.all().find(el=>el.tagName==='select').value='preset:my-id'
+ h.target.all().find(el=>el.tagName==='input').value='总结'
+ h.find('添加').click()
+ assert.doesNotMatch(store.get('remoteShortcutsV1'),/private draft|test-only/)
+ const trigger=h.doc.createElement('button'),menu=h.doc.createElement('div')
+ h.api.bindShortcuts({trigger,menu,config:()=>h.config,connected:()=>true,canInsert:()=>true,hasSession:()=>true,open:route=>routes.push(route)})
+ const find=name=>menu.all().find(el=>el.children[0]?.textContent===name)
+ trigger.click();await tick();find('总结').click();assert.equal(routes[0].preset,'my-id')
+ trigger.click();await tick();find('工具').click();h.api.mount(h.config,h.target,routes[1]);await tick()
+ assert.deepEqual(mounted,['dshui:tools'])
+ ext.version='v2';h.api.mount(h.config,h.target,routes[1]);await tick()
+ assert.equal(mounted.length,1)
+ assert.ok(h.find('固定页面不可用或版本已改变，请核对授权后重新固定。'))
+ trigger.click();await tick();h.setValid(false);find('工具').click();assert.equal(routes.length,2)
+})

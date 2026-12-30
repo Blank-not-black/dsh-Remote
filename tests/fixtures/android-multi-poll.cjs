@@ -323,6 +323,16 @@ module.exports = {
      check(s.manager.active.size()==4,"separate summary and approval per responding host");
      verify(a,s.manager.active.get(a.key),false);verify(b,s.manager.active.get(b.key),true);
      verify(a,s.manager.active.get(a.key+":a:same-id"),false);verify(b,s.manager.active.get(b.key+":a:same-id"),false);
+     p.edit().putBoolean("notify_inbox",true).putString(pa+"inbox_notice",A+A).apply();
+     String marker=A.substring(0,24);
+     int beforeFiles=s.manager.posts;
+     s.inboxSnapshot(p,a,pa,B+B,marker);
+     check(s.manager.posts==beforeFiles,"stale subscription");
+     s.inboxSnapshot(p,a,pa,A+A,marker);
+     s.inboxSnapshot(p,a,pa,A+A,marker);
+     check(s.manager.posts==beforeFiles+1&&s.manager.active.containsKey("inbox:"+a.key),"private file reminder once");
+     s.inboxSnapshot(p,a,pa,A+A,"");
+     check(!s.manager.active.containsKey("inbox:"+a.key),"clear on acceptance");
      int posts=s.manager.posts;
      PendingNotifications.handle(s,lan,event("approval/requested","same-id"),true);
      check(s.manager.posts==posts,"same host replayed through alternate URL remains deduplicated");

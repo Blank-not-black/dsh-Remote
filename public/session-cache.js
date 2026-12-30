@@ -185,7 +185,7 @@
     snapshots.set(storage, storage.get('servers-v2', null) === raw ? raw : live)
     return true
   }
-  const preferences = new Set(['fsWorkspaceIdV1','lastNewSessionWorkspaceV1','workspaceFilterV1','dshCollapsedGoalsV1'])
+  const preferences = new Set(['fsWorkspaceIdV1','lastNewSessionWorkspaceV1','workspaceFilterV1','dshCollapsedGoalsV1','remoteShortcutsV1'])
   function preferenceKey(name, getScope) {
     return preferences.has(name) ? 'dshHostPrefsV1:' + scopeSuffix(getScope()) + ':' + name : name
   }

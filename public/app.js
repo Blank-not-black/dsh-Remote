@@ -3030,12 +3030,11 @@ window.addEventListener('offline', () => {
 })
 function onRouteChange() {
   if (typeof hostLinks !== 'undefined') hostLinks?.reset()
-  if (currentServerEntry()?.pairing) {
-    invalidatePairedRoute()
-    resetRealtimeConnection()
-    wsTicketPromise = null
-    wsTicketConnection = null
-  }
+  if (currentServerEntry()?.pairing) invalidatePairedRoute()
+  // A transport change also strands in-flight long polls on manual routes.
+  resetRealtimeConnection()
+  wsTicketPromise = null
+  wsTicketConnection = null
   recoverRealtime()
 }
 window.addEventListener('online', onRouteChange)
@@ -3079,12 +3078,42 @@ async function pollKind(kind, cancellation, link) {
   if (!streams.isPolling(kind)) return
   const connection = link || captureConnection(), cursors = link?.cursors || state.pollSeq
   const valid = () => connection.valid() && streams.isPolling(kind) && (link || state.pollSeq === cursors) && !cancellation?.aborted
+  function applyBatch(data) {
+    if (link) markLinkAuth(link,200)
+    else getConnectionMonitor().observeAuth(connection)
+    // 网关重启或客户端离线过久后，游标可能落后于内存环形缓冲；
+    // 从当前缓冲重新接收，并刷新权威会话列表，避免静默漏事件。
+    window.DshNetwork.replayPollPage(cursors, kind, data, {
+      onReset() {
+        if (kind === 'mux') resetMuxBaseline(link)
+        if (link && !link.visible()) { refreshOtherSessions(link); return }
+        scheduleRefresh()
+        if (state.current) void resyncCurrentSession()
+      },
+      beforeReplay(events, effectiveSince) {
+        if (kind !== 'mux' || globalThis.DshTablet?.embedded || !window.NativeBackground?.handlePendingEvent) return
+        // Mark resolved requests before replaying the baseline to avoid duplicate notifications.
+        for (const item of events) {
+          const payload = item.event?.payload
+          if (item.seq > effectiveSince && ['approval/resolved', 'question/resolved'].includes(payload?.type)) {
+            window.NativeBackground.handlePendingEvent(link?.server || bgBase(), link?.token || state.token || '', JSON.stringify(item.event), false)
+          }
+        }
+      },
+      apply: frame => link ? hostLinkFrame(link,kind,frame) : kind === 'mux' ? onMuxFrame(frame) : onHostFrame(frame),
+    })
+  }
+  if (streams.recoverStream && await streams.recoverStream(kind, connection, cursors, cancellation, valid, data => {
+    streams.pollResult(kind, true)
+    applyBatch(data)
+  })) return
+  if (!valid()) return
   const since = cursors[kind] || 0
   let res, data
   try {
     const read = async signal => {
       const query = new URLSearchParams({ kind, since: String(since), wait: '25000', epoch: cursors[kind + 'Epoch'] || '' })
-      const response = await fetch(eventPollUrl(connection) + '?' + query, { signal, headers: connectionHeaders(connection) })
+      const response = await fetch(eventPollUrl(connection) + '?' + query, { signal, headers: connectionHeaders(connection), redirect: 'error', cache: 'no-store' })
       return { res: response, data: response.ok ? await response.json() : null }
     }
     const result = await window.DshNetwork.readWithDeadline(read, window.DshNetwork.profile().pollTimeout, cancellation)
@@ -3102,29 +3131,7 @@ async function pollKind(kind, cancellation, link) {
   const received = res.ok && Array.isArray(data?.events)
   streams.pollResult(kind, received, received ? '' : res.ok ? 'POLL_RESPONSE_INVALID' : 'POLL_HTTP_' + res.status)
   if (!received) return
-  if (link) markLinkAuth(link,200)
-  else getConnectionMonitor().observeAuth(connection)
-  // 网关重启或客户端离线过久后，游标可能落后于内存环形缓冲；
-  // 从当前缓冲重新接收，并刷新权威会话列表，避免静默漏事件。
-  window.DshNetwork.replayPollPage(cursors, kind, data, {
-    onReset() {
-      if (kind === 'mux') resetMuxBaseline(link)
-      if (link && !link.visible()) { refreshOtherSessions(link); return }
-      scheduleRefresh()
-      if (state.current) void resyncCurrentSession()
-    },
-    beforeReplay(events, effectiveSince) {
-      if (kind !== 'mux' || globalThis.DshTablet?.embedded || !window.NativeBackground?.handlePendingEvent) return
-      // Mark resolved requests before replaying the baseline to avoid duplicate notifications.
-      for (const item of events) {
-        const payload = item.event?.payload
-        if (item.seq > effectiveSince && ['approval/resolved', 'question/resolved'].includes(payload?.type)) {
-          window.NativeBackground.handlePendingEvent(link?.server || bgBase(), link?.token || state.token || '', JSON.stringify(item.event), false)
-        }
-      }
-    },
-    apply: frame => link ? hostLinkFrame(link,kind,frame) : kind === 'mux' ? onMuxFrame(frame) : onHostFrame(frame),
-  })
+  applyBatch(data)
   return data.waitSupported === true ? 100 : 4000
 }
 
@@ -3498,7 +3505,8 @@ function removeLocalSessionRecord(sessionId) {
 
 function proj(s, key, d) { return s?.projections?.values?.[key] ?? d }
 function optionalPluginConfig(connection = captureConnection()) {
-  return { connection, valid: connection.valid, url: path => connection.server + path,
+  return { connection, getPins: () => LS.get('remoteShortcutsV1', '[]'),
+    setPins: value => LS.set('remoteShortcutsV1', value), presets: () => readPresets(), valid: connection.valid, url: path => connection.server + path,
     headers: { authorization: 'Bearer ' + connection.token, 'x-dsh-remote-client': CAP?.isNativePlatform?.() ? 'app' : 'web', ...clientIdHeaders() } }
 }
 function availableInsightTabs(capabilities, session) {
@@ -9952,6 +9960,11 @@ async function openPendingNavigation() {
     }
     bridge.acknowledgePendingNavigation(raw)
     const connection = captureConnection(), previous = state.current
+    if (target.kind === 'inbox' && target.hostOnly && target.base) {
+      showView('view-files')
+      void window.DshFileInbox?.open()
+      return
+    }
     const listed = target.base ? await reloadHostSessions() : await refreshSessions()
     if (!connection.valid() || state.current !== previous || bridge.getPendingNavigation()) return
     if (target.base && !listed) { toast(notificationRouteError('offline'), 'err'); return }
@@ -10202,6 +10215,7 @@ function notificationStatus(cfg, english, lastTest, approvalsOn) {
 }
 function applyBgConfigFromNative() {
   const b = bgBridge()
+  $('inbox-notify-row')?.classList?.toggle('hidden', !b?.subscribeInbox)
   const check = $('notify-check-status')
   const permission = $('notify-permission')
   if (!b?.getBackgroundConfig) {
@@ -10221,6 +10235,7 @@ function applyBgConfigFromNative() {
     const opts = Array.from($('bg-interval')?.options || [])
     if (opts.some(o => o.value === v)) $('bg-interval').value = v
 
+    if ($('opt-inbox-notify')) $('opt-inbox-notify').checked = cfg.notifyInbox === true
     if ($('opt-task-done')) $('opt-task-done').checked = cfg.notifyTaskDone !== false
     const status = $('bg-auth-status')
     if (status) {
@@ -10322,7 +10337,7 @@ function saveBgConfig(enabled) {
   const name = hosts?.find(h => h.pairingId === pairingId && h.token === token)?.name ||
     (!pairingId && route?.url === base && route?.token === token ? route.note || '' : '')
   const saved = b.saveBackgroundConfig(JSON.stringify({ enabled, intervalMin, base, pairingId, pairingPin, token, name,
-    clientId: CLIENT_ID || '', notifyTaskDone, hosts: hosts || [] })) !== false
+    clientId: CLIENT_ID || '', notifyTaskDone, notifyInbox: !!$('opt-inbox-notify')?.checked, hosts: hosts || [] })) !== false
   if (enabled) $('bg-auth-status')?.classList.add('hidden')
   return saved
 }
@@ -12530,7 +12545,19 @@ function bindUi() {
   window.DshExtensions?.bindShortcuts({ trigger: $('btn-plugin-shortcuts'), menu: $('plugin-shortcuts-menu'),
     config: () => optionalPluginConfig(), connected: () => !!state.token, hasSession: () => !!state.current,
     beforeOpen: () => { closeGroupDrawer({ restoreFocus: false }) },
-    open: route => { if (route === 'context') void openInsights('context', true); else showView('view-plugins', route) } })
+    open: route => {
+      if (route === 'context') void openInsights('context', true)
+      else if (route === 'files' || route === 'schedule') showView('view-' + route)
+      else if (route?.preset) {
+        const preset = readPresets().find(p => p.id === route.preset)
+        const input = $('composer-input')
+        if (!preset || !state.current || $('view-session').classList.contains('hidden') || input.disabled || input.readOnly) return
+        input.setRangeText(preset.text, input.selectionStart, input.selectionEnd, 'end')
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        input.focus()
+      } else showView('view-plugins', route)
+    },
+    canInsert: () => !!state.current && !$('view-session').classList.contains('hidden') && !$('composer-input').disabled && !$('composer-input').readOnly })
   $('overview-refresh').addEventListener('click', () => {
     toast(t('common.refreshing'))
     startOverviewDetection(true)
@@ -13032,6 +13059,7 @@ function bindUi() {
   $('bg-interval').addEventListener('change', () => {
     if ($('opt-bg-poll')?.checked) saveBgConfig(true)
   })
+  $('opt-inbox-notify')?.addEventListener('change', () => saveBgConfig(!!$('opt-bg-poll')?.checked))
   $('opt-task-done')?.addEventListener('change', async event => {
     if (event.target.checked && !await ensureNotify()) { event.target.checked = false; toast(t('settings.notifyDenied'), 'err') }
     if (bgBridge()?.saveBackgroundConfig) saveBgConfig($('opt-bg-poll')?.checked)
@@ -13715,13 +13743,15 @@ async function clearWorkflowData(kind) {
 
 function openPluginPage(route = 'manage') {
   const english = window.I18N?.lang === 'en'
-  $('view-plugins').setAttribute?.('aria-label', route === 'pages' ? (english ? 'Custom pages' : '自定义页面') : (english ? 'Manage plugins' : '插件管理'))
+  $('view-plugins').setAttribute?.('aria-label', (route === 'pages' || route?.page) ? (english ? 'Custom pages' : '自定义页面') : (english ? 'Manage plugins' : '插件管理'))
   const connection = captureConnection()
   if (!connection.token) {
     $('plugin-page').textContent = '请先在设置中连接 DSH 主机。'
     return
   }
   window.DshExtensions.mount({
+    getPins: () => LS.get('remoteShortcutsV1', '[]'),
+    setPins: value => LS.set('remoteShortcutsV1', value), presets: () => readPresets(),
     previewSkin:companion => openThemePanel(companion),
     connection, phoneHost: () => prefHostName(), getWorkspaces: () => workspaceItems(),
     getWorkspaceId: () => workspaceById(state.workspaceFilter)?.workspaceId || workspaceForSession(state.byId.get(state.current))?.workspaceId || '',
@@ -13755,6 +13785,7 @@ globalThis.DshDiagnostics?.configure({surface:"mobile",copy:copyText,
   owner:()=>({server:state.server,host:currentServerEntry()?.pairing?.id,generation:connectionGeneration}),
   snapshot:()=>({sessionId:state.current,server:state.server,loading:!!state.history.loading,loaded:!!state.history.loaded,count:state.history.visible.length,...globalThis.DshDiagnostics.nativeSnapshot()})})
 globalThis.DshFileInbox?.mount({ capture: captureConnection, url: apiUrl,
+  subscribe: (connection, notice) => bgBridge()?.subscribeInbox?.(connection.server || bgBase(), connection.token, notice),
   owner: () => globalThis.DshSessionCache?.boundHost?.(state,state.server,state.token) || verifiedCachePeer(state.server,state.token) || state.server || location.origin,
   context: () => ({ sessionId: state.current, inChat: !$('view-session').classList.contains('hidden') }),
   sessionTitle: id => sessionTitleValue(state.byId.get(id)), openFiles: () => showView('view-files'),

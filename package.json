@@ -1,7 +1,7 @@
 {
   "name": "dsh-remote",
-  "version": "0.10.1-rc.26",
-  "androidVersionCode": 8160,
+  "version": "0.10.1-rc.27",
+  "androidVersionCode": 8161,
   "private": true,
   "dsh": {
     "bundle": {
@@ -16,7 +16,7 @@
     }
   },
   "description": "DSH Remote：DeepSeek Harness 手机远程控制台，查看会话、接审批、回答提问、继续对话与收发文件；内置网关，支持 Android 与手机/桌面 WebUI。",
-  "updateNotes": "多台电脑独立保持连接。移除当前电脑后可接续唯一可用的已配对电脑，修复旧版本移除后无法重新连接的问题。断开只暂停所选电脑，其他电脑的会话和提醒继续保留。",
+  "updateNotes": "弱网下可通过事件流补收消息，切网后重新连接。收件箱支持断线续传，Android 可选开启文件到件提醒。自定义页面可固定到快捷菜单，支持自定义操作和插入预设。请同步更新电脑插件。",
   "bin": "gateway.js",
   "pkg": {
     "assets": [

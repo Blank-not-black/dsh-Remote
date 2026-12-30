@@ -22,6 +22,12 @@ test('actual gateway: consent, device binding, immutable snapshot, receipts and 
   assert.doesNotMatch(JSON.stringify(devices.body), new RegExp(receiver + '|' + s.token))
   const send = { action: 'send', id: crypto.randomUUID(), path: path.join(s.tmpRoot, 'sample.txt'), workspaceRoot: s.tmpRoot, deviceId: register.body.id, sessionId: 'origin-session', title: '<img src=x onerror=alert(1)>', message: '请查收报告' }
   const receipt = await s.api('/admin/api/file-inbox', send)
+  const markers = async notice => (await (await fetch(s.base + '/api/events.poll?kind=mux&wait=0', {
+    headers: { authorization: 'Bearer ' + s.token, 'x-dsh-remote-inbox-notice': notice }
+  })).json()).inboxPending
+  assert.match(await markers(register.body.notice), /^[a-f0-9]{24}$/)
+  assert.equal(await markers(key()), '')
+  assert.equal((await s.api('/api/file-inbox', null, register.body.notice)).status, 403)
   assert.equal(receipt.status, 200); assert.equal(receipt.body.phase, 'pending')
   assert.equal((await(await fetch(s.base + '/health')).json()).capabilities.fileInbox, 1)
   assert.equal((await fetch(s.base + '/api/file-inbox/file?id=' + send.id, { headers: { authorization: 'Bearer ' + s.token } })).status, 404, 'bytes must only use the relay-metered /fs namespace')
@@ -37,10 +43,20 @@ test('actual gateway: consent, device binding, immutable snapshot, receipts and 
   const accept = await s.api('/api/file-inbox', { action: 'accept', id: send.id }, receiver)
   assert.ok(accept.body.ticket)
   const url = s.base + '/fs/inbox-file?id=' + send.id + '&ticket=' + accept.body.ticket
+  assert.equal(await markers(register.body.notice), '')
   const download = await fetch(url, { headers: { authorization: 'Bearer ' + s.token } })
   assert.equal(download.status, 200)
   const bytes = Buffer.from(await download.arrayBuffer())
   assert.equal(bytes.toString(), '真实文件下载内容')
+  const resume = (offset, tag) => fetch(url, {headers:{authorization:'Bearer '+s.token,range:'bytes='+offset+'-', 'if-range':tag}})
+  const tag = download.headers.get('etag')
+  assert.equal(tag, '"' + receipt.body.sha256 + '"')
+  const second = await resume(7, tag)
+  assert.equal(second.status,206)
+  assert.equal(second.headers.get('content-range'),'bytes 7-'+(bytes.length-1)+'/'+bytes.length)
+  assert.deepEqual(Buffer.from(await second.arrayBuffer()), bytes.subarray(7))
+  assert.equal((await resume(bytes.length, tag)).status,416)
+  assert.equal((await resume(5, '"old"')).status,200)
   assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), receipt.body.sha256)
   assert.equal((await s.api('/admin/api/file-inbox', { action: 'status', id: send.id, sessionId: 'different-session' })).status, 404)
   assert.equal((await s.api('/api/file-inbox', { action: 'receipt', id: send.id, phase: 'downloaded' }, receiver)).status, 200)

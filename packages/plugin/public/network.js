@@ -438,7 +438,7 @@
   async function checkEventPoll(url, headers, kind, signal) {
     try {
       return await readWithDeadline(async inner => {
-        const reply = await root.fetch(url + '?kind=' + kind + '&wait=0&check=1',
+        const reply = await root.fetch(url + '?kind=' + kind + '&wait=0&check=1&fallback=1',
           { headers, signal: inner, cache: 'no-store', redirect: 'error' })
         if (reply.status === 401 || reply.status === 426) return { auth: reply.status, httpStatus: reply.status }
         if (!reply.ok) return { code: 'POLL_HTTP_' + reply.status, httpStatus: reply.status }
@@ -446,7 +446,7 @@
         try { value = await reply.json() } catch { return { code: 'POLL_RESPONSE_INVALID' } }
         return (value?.kind === kind && value.check === true && value.ok === true) ||
           (Array.isArray(value?.events) && (!value.kind || value.kind === kind))
-          ? { ok: true } : { code: 'POLL_RESPONSE_INVALID' }
+          ? { ok: true, ...(value.eventsStream === 1 ? { eventsStream: true } : {}) } : { code: 'POLL_RESPONSE_INVALID' }
       }, 5000, signal)
     } catch (error) {
       return { code: error?.name === 'TimeoutError' ? 'POLL_PROBE_TIMEOUT' : 'POLL_REQUEST_FAILED' }
@@ -654,6 +654,67 @@
         capture: () => this.options.capture(),
         read: (kind, signal) => this.options.poll(kind, signal)
       })
+    }
+
+    // Downlink only. A failed stream hands the last applied cursor back to
+    // long polling. The independent WebSocket probe still owns promotion.
+    async recoverStream(kind, connection, cursors, signal, valid, receive) {
+      const channel = this.channels[kind]
+      if (!channel.eventsStream || nowMs() < (channel.streamRetry || 0) ||
+          !root.ReadableStream || !root.TextDecoder || !valid()) return false
+      const query = new URLSearchParams({ kind, since: String(cursors[kind] || 0), epoch: cursors[kind + 'Epoch'] || '' })
+      const url = this.options.pollUrl(connection).replace(/events\.poll$/, 'events.stream')
+      const controller = new AbortController()
+      let reader
+      try {
+        const res = await readWithDeadline(() => root.fetch(url + '?' + query, {
+          headers: this.options.headers(connection), signal: controller.signal, cache: 'no-store', redirect: 'error'
+        }), 7000, signal)
+        if (!valid()) return true
+        if ([401, 403, 426].includes(res.status)) {
+          this.options.auth(connection, res.status)
+          this.pollResult(kind, false, 'POLL_HTTP_' + res.status)
+          return true
+        }
+        if (!res.ok || !/^text\/event-stream\b/i.test(res.headers.get('content-type')) || !res.body?.getReader) return false
+        reader = res.body.getReader()
+        const decoder = new root.TextDecoder('utf-8', { fatal: true })
+        let buffer = '', next = 0, epoch = '', deadline = nowMs() + 8000
+        while (valid()) {
+          const remaining = deadline - nowMs()
+          if (remaining <= 0) break
+          const part = await readWithDeadline(() => reader.read(), remaining, signal)
+          if (part.done || !valid()) break
+          buffer += decoder.decode(part.value, { stream: true })
+          if (buffer.length > 12 * 1024 * 1024) break
+          let end
+          while ((end = buffer.indexOf('\n\n')) >= 0 && valid()) {
+            const frame = buffer.slice(0, end)
+            buffer = buffer.slice(end + 2)
+            if (frame.startsWith(':')) {
+              if (epoch) deadline = nowMs() + 45000
+              continue
+            }
+            const prefix = 'event: batch\ndata: '
+            if (!frame.startsWith(prefix)) return false
+            const page = JSON.parse(frame.slice(prefix.length))
+            if (!page?.ok || page.kind !== kind || !Array.isArray(page.events) || typeof page.epoch !== 'string' ||
+                !page.epoch || !Number.isSafeInteger(page.latestSeq) || page.latestSeq < 0 ||
+                (epoch && (epoch !== page.epoch || page.since !== next))) return false
+            receive(page)
+            next = page.latestSeq
+            epoch = page.epoch
+            deadline = nowMs() + 45000
+          }
+        }
+      } catch {
+        // Unsupported streaming, an interrupted batch or a silent proxy.
+      } finally {
+        controller.abort()
+        reader?.cancel().catch(() => {})
+        channel.streamRetry = nowMs() + 90000
+      }
+      return !valid()
     }
 
     isPolling(kind) {
@@ -927,6 +988,7 @@
         if (result.auth) this.options.auth(connection, result.auth)
         if (result.ok) {
           this.options.auth(connection, 200)
+          channel.eventsStream = result.eventsStream === true
           channel.poll = channel.pollReady = true
           root.DshDiagnostics?.record('poll.state', { channel: kind, status: 'poll' })
           this.options.pollStarted(kind)

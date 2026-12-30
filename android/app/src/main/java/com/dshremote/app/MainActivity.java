@@ -157,6 +157,7 @@ public class MainActivity extends BridgeActivity {
       value.put("identity", identity);
       if (hostOnly) value.put("hostOnly", true);
       else value.put("sessionId", session);
+      if (hostOnly && intent.getBooleanExtra("pending_inbox", false)) value.put("kind", "inbox");
       if (intent.getBooleanExtra("pending_messages", false)) value.put("kind", "messages");
       String request = intent.getStringExtra("pending_request");
       if (request != null && !request.isEmpty()) {
@@ -980,6 +981,21 @@ public class MainActivity extends BridgeActivity {
       }
     }
 
+    @JavascriptInterface
+    public void subscribeInbox(String base, String token, String notice) {
+      if (notice == null || !notice.matches("[a-f0-9]{64}")) return;
+      SharedPreferences prefs = getSharedPreferences("dsh_remote_bg", MODE_PRIVATE);
+      synchronized (PendingNotifications.class) {
+        PendingNotifications.Owner owner = PollStore.read(prefs).find(base, token);
+        if (owner == null) return;
+        String prefix = "poll:" + owner.key + ":";
+        if (!notice.equals(prefs.getString(prefix + "inbox_notice", ""))) {
+          RemotePollService.clearInbox(MainActivity.this, owner.key);
+          prefs.edit().putString(prefix + "inbox_notice", notice).remove(prefix + "inbox_seen").apply();
+        }
+      }
+    }
+
     /** JS 开关变化时保存后台轮询配置，并启动/停止前台服务。 */
     @JavascriptInterface
     public boolean saveBackgroundConfig(String json) {
@@ -1036,6 +1052,7 @@ public class MainActivity extends BridgeActivity {
           o.put("lastHttpStatus", prefs.getInt(prefix + "last_http_status", 0));
         }
         o.put("notifyTaskDone", prefs.getBoolean("notify_task_done", true));
+        o.put("notifyInbox", prefs.getBoolean("notify_inbox", false));
         o.put("serviceRunning", RemotePollService.isRunning());
         o.put("serviceState", prefs.getString("service_state", "stopped"));
         o.put("serviceError", prefs.getString("service_error", ""));

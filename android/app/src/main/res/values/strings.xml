@@ -16,6 +16,8 @@
     <string name="bg_notification_title">后台接收</string>
     <string name="bg_notification_text">正在接收审批、提问和任务动态</string>
     <string name="bg_events_title">%1$d 条新消息</string>
+    <string name="bg_inbox_title">有文件待接收</string>
+    <string name="bg_inbox_text">点击打开收件箱，确认后再下载</string>
     <string name="bg_events_text">点击查看</string>
     <string name="attention_channel">审批与提问提醒</string>
     <string name="task_result_channel">任务结果提醒</string>

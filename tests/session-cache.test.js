@@ -43,7 +43,7 @@ test('a stale window cannot overwrite a rename or resurrect a deleted address bo
 
 test('workspace and goal preferences follow history ownership, theme stays global',()=>{
   const key=(name,id)=>sessionCache.preferenceKey(name,()=> 'historyCacheV2:'+id)
-  for (const k of ['fsWorkspaceIdV1','lastNewSessionWorkspaceV1','workspaceFilterV1','dshCollapsedGoalsV1']) {
+  for (const k of ['fsWorkspaceIdV1','lastNewSessionWorkspaceV1','workspaceFilterV1','dshCollapsedGoalsV1','remoteShortcutsV1']) {
     assert.notEqual(key(k,'a'),key(k,'b'))
     global.localStorage.setItem(key(k,'a'),'shared-id')
     global.localStorage.setItem(key(k,'b'),'shared-id')

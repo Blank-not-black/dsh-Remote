@@ -131,3 +131,13 @@
 .ext-page-details { font-size:12px; margin:6px 0; color:var(--dsr-muted) }
 .ext-page-details summary { cursor:pointer; padding:6px 0; width:fit-content }
 .ext-page-details summary:focus-visible { outline:2px solid var(--dsr-accent) }
+
+.ext-pinned:not(:empty) { border-bottom:1px solid var(--dsr-line); padding-bottom:5px; margin-bottom:5px; }
+.ext-pinned span,.ext-quick-list span { overflow-wrap:anywhere; }
+.ext-quick-editor { margin:8px 0 14px; color:var(--dsr-text); font-size:14px; }
+.ext-quick-editor summary { padding:12px 0; cursor:pointer; color:var(--dsr-accent-strong); }
+.ext-quick-list > div { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:5px 0; border-bottom:1px solid var(--dsr-line); }
+.ext-quick-editor :is(select,input) { display:block; box-sizing:border-box; width:100%; min-height:42px; margin:8px 0; border-radius:10px; border:1px solid var(--dsr-line); background:var(--dsr-panel); padding:8px 10px; font:inherit; color:inherit; }
+.ext-quick-status { color:var(--dsr-muted); font-size:13px; }
+.ext-quick-status:empty { display:none; }
+.re-catalog-actions { flex-wrap:wrap; gap:8px; }

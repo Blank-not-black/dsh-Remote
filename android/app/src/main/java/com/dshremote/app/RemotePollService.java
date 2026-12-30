@@ -58,6 +58,7 @@ public class RemotePollService extends Service {
   private static final String CHANNEL_ID = "dsh_remote_background";
   private static final int NOTIFICATION_ID = 1001;
   private static final int EVENT_NOTIFICATION_ID = 1002;
+  private static final int INBOX_NOTIFICATION_ID = 1012;
   private static volatile boolean running = false;
   private static volatile long startingAt = 0;
 
@@ -270,6 +271,39 @@ public class RemotePollService extends Service {
     }
   }
 
+  static void clearInbox(Context context, String key) {
+    NotificationManager nm = context.getSystemService(NotificationManager.class);
+    if (nm != null) nm.cancel("inbox:" + key, INBOX_NOTIFICATION_ID);
+  }
+
+  // Apply only after the same membership, generation and route checks as events.
+  void inboxSnapshot(SharedPreferences prefs, PendingNotifications.Owner owner, String prefix,
+      String notice, String pending) {
+    if (notice.isEmpty() || !prefs.getBoolean("notify_inbox", false)
+        || !notice.equals(prefs.getString(prefix + "inbox_notice", "")) || pending == null
+        || pending.length() > 500 || (!pending.isEmpty() && !pending.matches("[a-f0-9]{24}(,[a-f0-9]{24}){0,19}"))) return;
+    String previous = prefs.getString(prefix + "inbox_seen", "");
+    if (previous.equals(pending)) return;
+    boolean fresh = false;
+    for (String id : pending.split(",")) {
+      if (!id.isEmpty() && !("," + previous + ",").contains("," + id + ",")) fresh = true;
+    }
+    if (pending.isEmpty()) clearInbox(this, owner.key);
+    else if (fresh) {
+      NotificationManager nm = getSystemService(NotificationManager.class);
+      if (nm == null || (Build.VERSION.SDK_INT >= 24 && !nm.areNotificationsEnabled())) return;
+      Intent open = owner.target(new Intent(this, MainActivity.class))
+          .setAction(PendingNotifications.ACTION_OPEN)
+          .setData(android.net.Uri.parse("dshremote://inbox/" + owner.key))
+          .putExtra("pending_host_only", true).putExtra("pending_inbox", true);
+      try {
+        nm.notify("inbox:" + owner.key, INBOX_NOTIFICATION_ID, buildNotification(
+            owner.title(getString(R.string.bg_inbox_title)), getString(R.string.bg_inbox_text), false, open));
+      } catch (SecurityException denied) { return; }
+    }
+    prefs.edit().putString(prefix + "inbox_seen", pending).apply();
+  }
+
   private static final class Summary {
     final PollBatch.Messages messages;
     final PendingNotifications.Owner owner;
@@ -445,6 +479,10 @@ public class RemotePollService extends Service {
             SharedPreferences.Editor edit = prefs.edit().putBoolean(host.prefix + "expired", expired);
             PollHosts hosts = PollStore.read(prefs);
             edit.putInt(host.prefix + "last_http_status", code);
+            if (expired) {
+              clearInbox(RemotePollService.this, host.owner.key);
+              edit.remove(host.prefix + "inbox_seen");
+            }
             if (expired && hosts.hosts.size() == 1) {
               edit.putBoolean(KEY_LOGIN_EXPIRED, true).putString("service_state", "auth-expired");
               stopped = true;
@@ -491,6 +529,9 @@ public class RemotePollService extends Service {
       conn.setInstanceFollowRedirects(false);
       conn.setConnectTimeout(10000);
       conn.setReadTimeout(45000);
+      String notice = "mux".equals(kind) && prefs.getBoolean("notify_inbox", false)
+          ? prefs.getString(prefix + "inbox_notice", "") : "";
+      if (!notice.isEmpty()) conn.setRequestProperty("X-Dsh-Remote-Inbox-Notice", notice);
       conn.setRequestProperty("Accept-Encoding", "gzip");
       conn.setRequestProperty("Authorization", "Bearer " + token);
       conn.setRequestProperty("X-Dsh-Remote-Client", "app");
@@ -516,6 +557,7 @@ public class RemotePollService extends Service {
           owner = PollStore.read(prefs).find(base, token);
           if (owner == null || !owner.key.equals(listener.host.owner.key)) return 0;
           channel.longPoll = obj.optBoolean("waitSupported", false);
+          inboxSnapshot(prefs, owner, prefix, notice, obj.optString("inboxPending", null));
           JSONArray events = obj.optJSONArray("events");
           int latestSeq = obj.optInt("latestSeq", since);
           String currentEpoch = obj.optString("epoch", "");

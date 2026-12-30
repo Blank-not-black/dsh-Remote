@@ -4493,6 +4493,142 @@ function createLanPairing(options) {
   return { open, close, status, pair, localPeer, enableRoutes, shutdown }
 }
 
+const parseManualOrigin = (() => {
+const net = require('node:net');
+const MAX_REDIRECTS = 10;
+const REQUIRED_PROXY_CAPABILITIES = Object.freeze([
+  'http-request', 'websocket', 'upload', 'download', 'long-lived-connection', 'cross-origin', 'streaming', 'server-sent-events',
+]);
+const DEFAULT_PROFILE = 'default';
+const TLS_TYPES = Object.freeze(['dns', 'ip']); const PROTECTIONS = Object.freeze(['plain-https', 'e2ee', 'none', 'unknown']);
+class EntryError extends Error {
+  constructor(code, message, status = 400) { super(message || code); this.name = 'EntryError'; this.code = code; this.status = status; }
+}
+function fail(code, message, status = 400) { throw new EntryError(code, message, status); }
+// IPv4 ranges: [base, prefixBits, kind]. Documentation ranges are only usable with the explicit test flag.
+const V4_RANGES = [
+  ['0.0.0.0', 8, 'reserved'], ['10.0.0.0', 8, 'private'], ['100.64.0.0', 10, 'shared'], ['127.0.0.0', 8, 'loopback'],
+  ['169.254.0.0', 16, 'link-local'], ['172.16.0.0', 12, 'private'], ['192.0.0.0', 24, 'reserved'], ['192.0.2.0', 24, 'documentation'],
+  ['192.88.99.0', 24, 'reserved'], ['192.168.0.0', 16, 'private'], ['198.18.0.0', 15, 'reserved'], ['198.51.100.0', 24, 'documentation'],
+  ['203.0.113.0', 24, 'documentation'], ['224.0.0.0', 4, 'multicast'], ['240.0.0.0', 4, 'reserved'],
+];
+function ipv4ToInt(ip) { return ip.split('.').reduce((acc, part) => ((acc * 256) + Number(part)) >>> 0, 0); }
+function checkV4(ip, allowDocs) {
+  const value = ipv4ToInt(ip);
+  for (const [base, bits, kind] of V4_RANGES) {
+    const mask = bits === 32 ? 0xffffffff : (0xffffffff << (32 - bits)) >>> 0;
+    if (((value & mask) >>> 0) === ((ipv4ToInt(base) & mask) >>> 0)) {
+      if (kind === 'documentation' && allowDocs) return;
+      fail(kind === 'documentation' ? 'documentation-address' : 'blocked-address', `IPv4 address ${ip} is not a public unicast address (${kind})`);
+    }
+  }
+}
+function ipv6Bytes(addr) {
+  const parts = addr.split('::');
+  if (parts.length > 2) return null;
+  const head = parts[0] ? parts[0].split(':').map((h) => parseInt(h, 16)) : [];
+  const tail = parts.length === 2 && parts[1] ? parts[1].split(':').map((h) => parseInt(h, 16)) : [];
+  const fill = 8 - head.length - tail.length;
+  if ((parts.length === 1 && fill !== 0) || fill < 0) return null;
+  const groups = [...head, ...new Array(fill).fill(0), ...tail];
+  if (groups.length !== 8 || groups.some((g) => !Number.isInteger(g) || g < 0 || g > 0xffff)) return null;
+  const bytes = [];
+  for (const g of groups) bytes.push((g >> 8) & 0xff, g & 0xff);
+  return bytes;
+}
+function checkV6(bytes, allowDocs) {
+  const zero = (from, to) => bytes.slice(from, to).every((b) => b === 0);
+  if (zero(0, 10) && bytes[10] === 0xff && bytes[11] === 0xff) fail('blocked-address', 'IPv4-mapped IPv6 addresses are not allowed');
+  if (zero(0, 8) && bytes[8] === 0xff && bytes[9] === 0xff) fail('blocked-address', 'IPv4-translated IPv6 addresses are not allowed');
+  if (zero(0, 12)) fail('blocked-address', 'unspecified, loopback and IPv4-compatible IPv6 addresses are not allowed');
+  const doc = (bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0x0d && bytes[3] === 0xb8)
+    || (bytes[0] === 0x3f && bytes[1] === 0xff && (bytes[2] & 0xf0) === 0);
+  if (doc) { if (allowDocs) return; fail('documentation-address', 'IPv6 documentation address is not a public unicast address'); }
+  if ((bytes[0] & 0xfe) === 0xfc) fail('blocked-address', 'IPv6 unique-local addresses are not allowed');
+  if (bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0x80) fail('blocked-address', 'IPv6 link-local addresses are not allowed');
+  if (bytes[0] === 0xff) fail('blocked-address', 'IPv6 multicast addresses are not allowed');
+}
+function normalizeHost(raw, allowDocs) {
+  const host = raw.toLowerCase();
+  if (net.isIPv4(host)) { checkV4(host, allowDocs); return { hostKind: 'ipv4', hostname: host, tlsIdentity: { type: 'ip', value: host } }; }
+  if (/^[0-9.]+$/.test(host)) fail('invalid-host', 'host looks like a non-canonical IPv4 address');
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) fail('blocked-host', 'local host names are not allowed');
+  const labels = host.split('.');
+  if (labels.length < 2 || labels.some((label) => /^(0x[0-9a-f]+|[0-9]+)$/i.test(label))) fail('invalid-host', 'host must be a DNS name or canonical IP literal');
+  if (host.length > 253 || labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) fail('invalid-host', 'invalid DNS host name');
+  return { hostKind: 'dns', hostname: host, tlsIdentity: { type: 'dns', value: host } };
+}
+function normalizePath(rawPath) {
+  if (rawPath.includes('//')) fail('unsafe-path', 'duplicate slashes are not allowed');
+  if (rawPath.includes('%')) fail('unsafe-path', 'percent-encoded characters are not allowed in the path');
+  if (rawPath === '/') return '/';
+  const body = rawPath.endsWith('/') ? rawPath.slice(1, -1) : rawPath.slice(1);
+  const segments = body.split('/');
+  if (body === '' || segments.some((segment) => segment === '')) fail('unsafe-path', 'empty path segments are not allowed');
+  for (const segment of segments) {
+    if (segment === '.' || segment === '..' || !/^[A-Za-z0-9._~-]+$/.test(segment)) fail('unsafe-path', 'dot segments or unsafe path characters are not allowed');
+  }
+  return `/${segments.join('/')}/`;
+}
+function parsePort(text) {
+  if (text === undefined) return 443;
+  if (!/^[1-9][0-9]{0,4}$/.test(text)) fail('invalid-port', 'port must be a canonical integer between 1 and 65535');
+  const port = Number(text);
+  if (port > 65535) fail('invalid-port', 'port must be between 1 and 65535');
+  return port;
+}
+function parsePublicEntry(input, options = {}) {
+  if (typeof input !== 'string' || input.length === 0) fail('invalid-input', 'entry must be a non-empty string');
+  if (/[\s\u0000-\u001f\u007f]/.test(input)) fail('invalid-input', 'whitespace and control characters are not allowed');
+  if (input.includes('\\')) fail('backslash-not-allowed', 'backslashes are not allowed');
+  if (input.includes('?')) fail('query-not-allowed', 'query strings are not allowed');
+  if (input.includes('#')) fail('fragment-not-allowed', 'fragments are not allowed');
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(input);
+  if (!scheme) fail('invalid-input', 'an absolute https URL is required');
+  if (scheme[1].toLowerCase() !== 'https') fail('unsupported-scheme', 'only https URLs are allowed');
+  const rest = input.slice(scheme[0].length);
+  const slash = rest.indexOf('/');
+  const authority = slash === -1 ? rest : rest.slice(0, slash);
+  const rawPath = slash === -1 ? '/' : rest.slice(slash);
+  if (authority === '') fail('invalid-host', 'host is required');
+  if (authority.includes('@')) fail('userinfo-not-allowed', 'userinfo is not allowed');
+  if (authority.includes('%')) fail('invalid-host', 'percent-encoding is not allowed in the host');
+  let hostnameRaw; let portText; let bracketed = false;
+  if (authority.startsWith('[')) {
+    const end = authority.indexOf(']');
+    if (end === -1) fail('invalid-host', 'unterminated IPv6 literal');
+    hostnameRaw = authority.slice(1, end); const after = authority.slice(end + 1);
+    if (after !== '' && !after.startsWith(':')) fail('invalid-host', 'unexpected characters after IPv6 literal');
+    portText = after === '' ? undefined : after.slice(1); if (!net.isIPv6(hostnameRaw)) fail('invalid-host', 'invalid IPv6 literal');
+    bracketed = true;
+  } else {
+    const parts = authority.split(':');
+    if (parts.length > 2) fail('invalid-host', 'IPv6 literals must be enclosed in brackets');
+    hostnameRaw = parts[0]; portText = parts.length === 2 ? parts[1] : undefined;
+    if (hostnameRaw === '') fail('invalid-host', 'host is required');
+  }
+  if (portText === '') fail('invalid-port', 'port must not be empty');
+  const port = parsePort(portText);
+  const allowDocs = options && options.allowDocumentationAddresses === true;
+  let hostKind; let hostname; let tlsIdentity;
+  if (bracketed) {
+    hostname = new URL(`https://[${hostnameRaw}]/`).hostname.slice(1, -1); const bytes = ipv6Bytes(hostname);
+    if (!bytes) fail('invalid-host', 'invalid IPv6 literal');
+    checkV6(bytes, allowDocs); hostKind = 'ipv6'; tlsIdentity = { type: 'ip', value: hostname };
+  } else {
+    ({ hostKind, hostname, tlsIdentity } = normalizeHost(hostnameRaw, allowDocs));
+  }
+  const pathPrefix = normalizePath(rawPath);
+  const host = hostKind === 'ipv6' ? `[${hostname}]${port === 443 ? '' : `:${port}`}` : `${hostname}${port === 443 ? '' : `:${port}`}`;
+  const origin = `https://${host}`;
+  const displayHost = hostKind === 'ipv6' ? `[${hostname}]` : hostname;
+  return {
+    url: origin + pathPrefix, origin, protocol: 'https:', hostname, host, port, isDefaultPort: port === 443, pathPrefix, hostKind,
+    tlsIdentity, tlsServerName: hostKind === 'dns' ? hostname : null, displayHost,
+  };
+}
+return parsePublicEntry
+})()
 // END EMBEDDED LAN PAIRING
 
 function newAccessToken() {
@@ -5442,8 +5578,8 @@ function cors(res, req = res.req) {
   }
   if (allowed) res.setHeader('access-control-allow-origin', origin || '*')
   res.setHeader('vary', 'Origin')
-  res.setHeader('access-control-allow-headers', 'authorization, content-type, x-dsh-remote-client, x-dsh-remote-client-id, x-dsh-remote-inbox-key, if-none-match, if-modified-since, upload-offset, upload-length')
-  res.setHeader('access-control-expose-headers', 'etag, last-modified')
+  res.setHeader('access-control-allow-headers', 'authorization, content-type, x-dsh-remote-client, x-dsh-remote-client-id, x-dsh-remote-inbox-key, if-none-match, if-modified-since, range, if-range, upload-offset, upload-length')
+  res.setHeader('access-control-expose-headers', 'etag, last-modified, accept-ranges, content-range')
   res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS')
   res.setHeader('access-control-max-age', '600')
 }
@@ -7346,10 +7482,18 @@ function hostTaskResume(query, latestSeq) {
   return { since, events }
 }
 
+function attachInboxNotices(req, url, payload) {
+  const notice = req.headers['x-dsh-remote-inbox-notice']
+  if (payload.kind !== 'mux' || req.quickTunnel || !/^[a-f0-9]{64}$/.test(notice || '')) return
+  const token = tokenOf(req, url)
+  if (token) payload.inboxPending = fileInbox.notices(inboxAuthHash(token), notice)
+}
+
 function sendEventPollResponse(waiter, payload) {
   if (waiter.req.destroyed || waiter.res.destroyed) return
   const row = waiter.req.webSession
   if ((row && webSessions.get(row.key) !== row) || !authorized(waiter.req,waiter.url)) return waiter.res.destroy()
+  attachInboxNotices(waiter.req, waiter.url, payload)
   cors(waiter.res)
   sendHttpBody(waiter.res, 200, {
     'content-type': 'application/json; charset=utf-8',
@@ -7552,7 +7696,8 @@ function serveEventPoll(req, res, url) {
   if (url.searchParams.get('check') === '1') {
     cors(res)
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-    res.end(JSON.stringify({ ok: true, kind, check: true }))
+    const stream = url.searchParams.get('fallback') === '1' && !req.quickTunnel && !relayHost.isRelayRequest(req)
+    res.end(JSON.stringify({ ok: true, kind, check: true, ...(stream ? { eventsStream: 1 } : {}) }))
     return
   }
   const sinceRaw = url.searchParams.get('since')
@@ -7587,6 +7732,7 @@ function serveEventPoll(req, res, url) {
   // immediately with the same still-pending snapshot would make the client
   // re-request in a tight loop. It is attached when the poll would return anyway.
   if (payload.events.length || payload.reset || payload.baseline.length || wait <= 0 || EVENT_POLL_WAIT_MAX <= 0) {
+    attachInboxNotices(req, url, payload)
     cors(res)
     sendHttpBody(res, 200, {
       'content-type': 'application/json; charset=utf-8',
@@ -9524,6 +9670,25 @@ async function serveAdminApi(req, res, url) {
     if (!value) return webReply(res, 404)
     res.writeHead(200, { 'content-type': 'application/json' })
     return res.end(JSON.stringify({token: value}))
+  }
+  // Optional metadata for an operator-managed HTTPS origin. Never dial it,
+  // publish it in discovery, grant access to it or modify a listener here.
+  if (sub === '/public-entry') {
+    const reply = (code, data) => {
+      res.writeHead(code, { 'content-type':'application/json', 'cache-control':'no-store' })
+      res.end(JSON.stringify(data))
+    }
+    if (!adminAuthorized(req, url)) return reply(401, {error:'unauthorized'})
+    if (req.method !== 'GET') return reply(405, {error:'get-required'})
+    if (url.search) return reply(400, {error:'unexpected-query'})
+    const raw = process.env.DSH_REMOTE_PUBLIC_ORIGIN
+    if (!raw) return reply(200, {configured:false})
+    try {
+      const entry = parseManualOrigin(raw)
+      if (entry.pathPrefix !== '/') throw Error()
+      return reply(200, {configured:true, origin:entry.origin, hostKind:entry.hostKind,
+        pairingHostId:pairingHostIdentity(), verified:false})
+    } catch { return reply(422, {error:'invalid-public-origin'}) }
   }
   if (sub === '/state' && req.method === 'GET') {
     if (!adminAuthorized(req, url)) {
@@ -12182,8 +12347,21 @@ function createFileInbox({ root, resolveSource, validAuth, now = Date.now, maxFi
       }
       d.name = String(name || 'Remote 设备').replace(/[\x00-\x1f]/g, '').slice(0, 60)
       d.lastSeenAt = now(); save()
-      return { id: d.id, name: d.name, maxFile, ttl }
+      return { id: d.id, name: d.name, maxFile, ttl, notice: digest('notice:' + d.keyHash) }
     }),
+    // The background capability can only read opaque pending markers.
+    // Never put names, tickets or full inbox keys into the event feed.
+    notices(auth, notice) {
+      if (!state) {
+        // Load on first use after restart without delaying the event poll.
+        if (!this.loading) this.loading = lock(() => {}).catch(() => {}).finally(() => { this.loading = null })
+        return
+      }
+      const d = state.devices.find(item => item.auth === auth && digest('notice:' + item.keyHash) === notice)
+      if (!d || !validAuth(auth)) return ''
+      return state.transfers.filter(r => r.auth === auth && r.deviceId === d.id && r.phase === 'pending' && r.expiresAt > now())
+        .map(r => digest('pending:' + notice + ':' + r.id).slice(0, 24)).join(',')
+    },
     devices: () => lock(() => state.devices.filter(d => validAuth(d.auth)).map(d => ({ id: d.id, name: d.name, lastSeenAt: d.lastSeenAt, online: now() - d.lastSeenAt < 45000 }))),
     list: (auth, key) => lock(() => {
       const d = device(auth, key)
@@ -12313,8 +12491,19 @@ async function serveFileInbox(req, res, url) {
     if (url.pathname === '/fs/inbox-file') {
       if (req.method !== 'GET') return reply(405, { error: 'method-not-allowed' })
       const out = await fileInbox.download(auth, url.searchParams.get('id'), url.searchParams.get('ticket'))
-      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': out.bytes.length, 'content-disposition': fsContentDisposition(out.row.fileName), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' })
-      res.end(out.bytes); return
+      const size = out.bytes.length, etag = '"' + out.row.sha256 + '"'
+      const range = !req.headers['if-range'] || req.headers['if-range'] === etag
+        ? fsParseRange(req.headers.range, size) : null
+      const headers = { etag, 'accept-ranges': 'bytes', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' }
+      if (range && (range.start >= size || range.end < range.start)) {
+        res.writeHead(416, { ...headers, 'content-range': 'bytes */' + size })
+        return res.end()
+      }
+      const bytes = range ? out.bytes.subarray(range.start, range.end + 1) : out.bytes
+      if (range) headers['content-range'] = 'bytes ' + range.start + '-' + range.end + '/' + size
+      res.writeHead(range ? 206 : 200, { ...headers, 'content-type': 'application/octet-stream',
+        'content-length': bytes.length, 'content-disposition': fsContentDisposition(out.row.fileName) })
+      res.end(bytes); return
     }
     if (url.pathname !== '/api/file-inbox') return reply(404, { error: 'not-found' })
     if (req.method === 'GET') return reply(200, { transfers: await fileInbox.list(auth, key) })
