@@ -63,7 +63,6 @@ public class MainActivity extends BridgeActivity {
   protected void load() {
     // Clear only the resource cache, before Capacitor starts loading the page.
     // SharedPreferences, cookies, localStorage and IndexedDB are not touched.
-    android.webkit.WebView cacheView = null;
     try (InputStream input = getAssets().open("public/build.json")) {
       java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
       byte[] buffer = new byte[1024]; int count;
@@ -75,13 +74,17 @@ public class MainActivity extends BridgeActivity {
       if (!build.matches("[a-f0-9]{64}")) throw new java.io.IOException("INVALID_BUILD_METADATA");
       SharedPreferences state = getSharedPreferences("dsh-resource-build", Context.MODE_PRIVATE);
       if (!build.equals(state.getString("loaded", ""))) {
-        cacheView = new android.webkit.WebView(this);
-        cacheView.clearCache(true);
-        state.edit().putString("loaded", build).commit();
+        // BridgeActivity has inflated the real WebView before calling load().
+        // A second WebView here needlessly starts another renderer on upgrades.
+        android.webkit.WebView web = findViewById(com.getcapacitor.android.R.id.webview);
+        if (web != null) {
+          web.clearCache(true);
+          state.edit().putString("loaded", build).apply();
+        }
       }
     } catch (Exception ignored) {
       // Missing metadata is not permission to clear application data.
-    } finally { if (cacheView != null) cacheView.destroy(); }
+    }
     super.load();
   }
 

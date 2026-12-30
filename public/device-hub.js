@@ -629,16 +629,19 @@
   function compactSwitch(all,width){
     // Two computers always fit as tabs. Badges must not change the control
     // type while the user is about to switch.
-    return all.length>3||all.length===3&&(width<4*86||all.some(h=>h.name.length>10))
+    // A width read can flush all pending WebView layout work. Only a
+    // three-computer strip with short labels actually depends on its width.
+    if(all.length!==3)return all.length>3
+    return all.some(h=>h.name.length>10)||(typeof width==='function'?width():width)<4*86
   }
   function drawSwitch(all){
     const strip=$('host-switch'),current=all.find(h=>h.active)
     const multi=all.length>1
     if(!multi)overview=false
-    strip.hidden=!multi
+    if(strip.hidden===multi)strip.hidden=!multi
     const home=$('view-home'),panel=$('host-overview')
     home.classList.toggle('hub-overview',overview)
-    panel.hidden=!overview
+    if(panel.hidden===overview)panel.hidden=!overview
     if(!multi){
       strip.replaceChildren()
       strip.dataset.render=''
@@ -654,7 +657,7 @@
       const status=app.liveStatus?.(h)
       return {h,n,status,title:[h.name,n,linkLabel(status)].filter(Boolean).join(' · ')}
     })
-    const compact=compactSwitch(all,strip.clientWidth||innerWidth)
+    const compact=compactSwitch(all,()=>strip.clientWidth||innerWidth)
     const signature=JSON.stringify([compact,overview,label,choices.map(c=>[c.h.key,c.h.active,c.title])])
     if(strip.dataset.render!==signature){
       strip.dataset.render=signature

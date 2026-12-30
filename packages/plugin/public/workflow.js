@@ -4,7 +4,7 @@
   let config, sheet, connectionButton, attention, operationList
   let receiptIdentity=''
   let approvalRecordHome
-  let cacheSummary,cacheReading=false,cacheReadAt=0,cacheLanguage=''
+  let cacheSummary,cacheReading=false,cacheVisible=false,cacheReadAt=0,cacheLanguage=''
   const $ = id => document.getElementById(id)
   const label = (zh,en) => root.I18N?.lang === 'en' ? en : zh
   function element(tag,cls,text) { const el=document.createElement(tag);if(cls)el.className=cls;if(text)el.textContent=text;return el }
@@ -316,6 +316,22 @@
     }
     openSheet(issue?label('连接排查','Connection troubleshooting'):label('当前主机','Current host'),content);translate()
   }
+  function refreshVisibleCache(){
+    if(cacheVisible&&(!cacheReadAt||Date.now()-cacheReadAt>30000||cacheLanguage!==root.I18N?.lang))void refreshCacheSummary()
+  }
+  function observeCacheSummary(){
+    // Cache statistics walk IndexedDB. Do not compete with the startup list
+    // while the local-data section is hidden. Manual refresh stays immediate.
+    if(typeof root.IntersectionObserver!=='function'){
+      cacheVisible=true
+      refreshVisibleCache()
+      return
+    }
+    new root.IntersectionObserver(entries=>{
+      cacheVisible=entries[entries.length-1].isIntersecting
+      refreshVisibleCache()
+    }).observe(cacheSummary)
+  }
   async function refreshCacheSummary(){
     if(!cacheSummary||cacheReading)return
     cacheReading=true;cacheReadAt=Date.now();cacheLanguage=root.I18N?.lang
@@ -417,7 +433,7 @@
     data.append(cacheSummary,policy,
       button('刷新缓存占用','Refresh cache usage',refreshCacheSummary),cacheButton('清除图片缓存','Clear image cache','images'),cacheButton('清除历史缓存','Clear history cache','history'),cacheButton('清除全部缓存','Clear all caches','caches'),button('移除当前连接','Remove current connection',()=>config.clear('connection')),button('清除全部本地配置','Clear all local settings',()=>config.clear('all'),'workflow-button workflow-danger'))
     about?.append(data)
-    void refreshCacheSummary()
+    if(about)observeCacheSummary()
     const reset=$('btn-reset')?.closest('.setting-row,.ds-setting-row');if(reset)reset.hidden=true
     for(const group of home.querySelectorAll('.settings-group,.ds-settings')){
       if(!group.children.length)group.remove()
@@ -1296,7 +1312,7 @@
     $('workflow-models')?.setAttribute('aria-label',label('模型与思考深度','Model and reasoning'))
   }
   function update() {
-    if(Date.now()-cacheReadAt>30000||cacheLanguage!==root.I18N?.lang)void refreshCacheSummary()
+    refreshVisibleCache()
     if(!config)return
     const snapshot=config.snapshot(),english=root.I18N?.lang==='en'
     if(snapshot.token&&config.operations&&root.DshOperations){

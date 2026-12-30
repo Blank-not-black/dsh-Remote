@@ -111,6 +111,31 @@ class Element {
   addEventListener(event,handler){this.events[event]=handler}
   showModal(){this.open=true} close(){this.open=false;this.events.close?.()}
 }
+test('cache statistics wait for the data section, refresh on language changes and allow explicit refresh',async()=>{
+  const source=fs.readFileSync('public/workflow.js','utf8')
+  let observer,reads=0
+  const summary={},stats=async()=>{reads++;return {available:true,count:2,bytes:1024}}
+  const root={I18N:{lang:'zh'},DshHistory:{cacheStats:stats},DshImageCache:{stats},
+    IntersectionObserver:class{constructor(cb){observer=cb}observe(target){assert.equal(target,summary)}}}
+  const api=vm.runInNewContext(source.slice(source.indexOf('  function refreshVisibleCache('),source.indexOf('  function cacheButton('))+
+    '\n;({observeCacheSummary,refreshVisibleCache,refreshCacheSummary})',{
+      root,cacheSummary:summary,cacheReading:false,cacheVisible:false,cacheReadAt:0,cacheLanguage:'',
+      label:(zh,en)=>root.I18N.lang==='en'?en:zh
+    })
+  api.observeCacheSummary()
+  observer([{isIntersecting:false}]);api.refreshVisibleCache()
+  assert.equal(reads,0)
+  observer([{isIntersecting:true}]);api.refreshVisibleCache()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(reads,2);assert.match(summary.textContent,/历史/)
+  observer([{isIntersecting:false}]);root.I18N.lang='en';api.refreshVisibleCache()
+  assert.equal(reads,2)
+  observer([{isIntersecting:true}])
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(reads,4);assert.match(summary.textContent,/History/)
+  await api.refreshCacheSummary()
+  assert.equal(reads,6)
+})
 test('approvals and questions use the live list in the receipts dialog and restore it when leaving',async()=>{
   const source=fs.readFileSync('public/workflow.js','utf8'),nodes=new Map(),root={I18N:{lang:'zh'}}
   const attention=new Element('section'),list=new Element('div'),sheet=new Element('dialog'),body=new Element('div')

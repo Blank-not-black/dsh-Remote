@@ -150,6 +150,14 @@ test('两台电脑时长名字或窄屏不收进菜单，三台及以上仍按�
   assert.equal(compactSwitch(pcs.slice(0,3),320),true)
   assert.equal(compactSwitch([pcs[0],pcs[1],long],400),true)
   assert.equal(compactSwitch(pcs,700),true)
+  let reads=0
+  const measure=()=>{reads++;return 320}
+  assert.equal(compactSwitch(pcs.slice(0,2),measure),false)
+  assert.equal(compactSwitch([pcs[0],pcs[1],long],measure),true)
+  assert.equal(compactSwitch(pcs,measure),true)
+  assert.equal(reads,0)
+  assert.equal(compactSwitch(pcs.slice(0,3),measure),true)
+  assert.equal(reads,1)
 })
 
 test('computer switch tries direct routes before relay and never changes computer if an address was reassigned',async()=>{
