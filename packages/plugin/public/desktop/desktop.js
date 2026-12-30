@@ -2002,6 +2002,7 @@ function setGoalCollapsed(sessionId, goal, collapsed) {
   LS.set(COLLAPSED_GOALS_KEY, JSON.stringify(next.slice(-100)))
 }
 function onSessionEvent(sessionId, event, meta = {}) {
+  if (event && !meta.replay && state.current === sessionId) globalThis.DshSkinLibrary?.session?.(sessionId, null, event)
   if (state.current === sessionId) state.composerFiles?.observe?.([event])
   if (event?.type === 'tool/call' && window.DshApprovalRecords?.observeCall?.(state.approvals, sessionId, event)) renderNotifStack()
   if (typeof planReviewController !== 'undefined') planReviewController?.handleEvent?.(sessionId, event)
@@ -3077,6 +3078,7 @@ async function archiveCurrentSession() {
 }
 
 function updateComposerStatus() {
+  globalThis.DshSkinLibrary?.session?.(state.current, state.byId.get(state.current))
   window.DshWorkflow?.update()
   const status = $('composer-status')
   if (!status) return
@@ -4680,6 +4682,10 @@ function openDesktopPlugins(route = 'manage') {
   const connection=captureConnection()
   if(!connection.token){$('desktop-plugin-page').textContent=t('ds.toastAuth');return}
   window.DshExtensions.mount({connection,getWorkspaces: () => state.workspaces || [],
+    previewSkin:companion => window.DSHTheme.openPicker({
+      themes:THEME_META, current:themeGet(), label:id=>t('ds.theme.'+id),
+      lang:I18N.lang, onSelect:themeSet, companion,
+    }),
     getWorkspaceId: () => (state.workspaces || []).find(w => (w.sessionIds || []).includes(state.current))?.workspaceId || '',
     openTeamCaptain: async id => { if (!connection.valid()) return; await openSession(id) },
     openTaskSession: async (id, workspaceId) => {

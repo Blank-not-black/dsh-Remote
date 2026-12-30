@@ -1390,7 +1390,7 @@ async function serveLocalPackages(req, res, ctx, peer, skins = false) {
     } else if (peer?.principal?.kind !== 'owner') return denied()
   }
   try {
-    const raw = await readBody(req, skins ? 2 * 1024 * 1024 + 4096 : 700 * 1024)
+    const raw = await readBody(req, (skins ? 2 : 4) * 1024 * 1024 + 4096)
     const input = JSON.parse(raw)
     const profile = detectProfile(ctx)
     if (skins) {

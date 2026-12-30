@@ -1,0 +1,16 @@
+{
+  "meta":{"id":"details","title":"运行详情","entry":"plugins"},
+  "state":{"remote":{}},
+  "body":{
+    "type":"Column","style":{"gap":14},
+    "children":[
+      {"type":"Card","title":"本次开机","children":[
+        {"type":"Stat","label":"已运行","value":"{{remote.uptime}} 秒"},
+        {"type":"Text","text":"处理器 {{remote.cpu}}% · 内存 {{remote.memory}}%"}
+      ]},
+      {"type":"Text","text":"打开工作台时，每 3 秒更新一次。"},
+      {"type":"Button","text":"记下观察","variant":"primary","onClick":{"action":"notes"}}
+    ]
+  },
+  "actions":{"notes":{"type":"set","target":"local.page","value":"notes"}}
+}

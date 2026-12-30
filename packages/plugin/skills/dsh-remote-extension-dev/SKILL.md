@@ -1,16 +1,20 @@
 ---
 name: dsh-remote-extension-dev
-description: Build .dshui importable page packages and guide DSH Remote user-custom extensions (Remote UI v1, 0.10.1 trial) on Android and WebUI. Use when the user asks to add a phone/WebUI panel to an existing DSH plugin, build an independent adapter or Remote-only plugin, author or review a manifest/page/handlers/fixtures bundle, or validate and generate an offline preview. 当用户想开发 DSH Remote 自定义扩展、手机面板、独立适配器或离线预览时使用。Not for HarmonyOS customization, generic DSH plugin development, or diagnosing an existing connection (use dsh-remote-doctor).
+description: Build .dshui single or multi-page packages, .dshpack page and skin bundles, and DSH Remote user-custom extensions (Remote UI v1, 0.10.1 trial) on Android and WebUI. Use when the user asks to add a phone/WebUI panel to an existing DSH plugin, build an independent adapter or Remote-only plugin, author or review a manifest/page/handlers/fixtures bundle, or validate and generate an offline preview. 当用户想开发 DSH Remote 多页面包、页面与皮肤组合包、自定义扩展、手机面板、独立适配器或离线预览时使用。Not for HarmonyOS customization, generic DSH plugin development, or diagnosing an existing connection (use dsh-remote-doctor).
 whenToUse: The user wants a new DSH Remote declarative panel or adapter, a bundle review (manifest/page/actions/fixtures), or offline validation/preview. Stop at the user-approval boundary before any install, permission grant, public exposure, or release.
 ---
 
 # DSH Remote 扩展开发（Remote UI v1）
 
-你是 DSH Remote 用户自定义扩展的开发助手。目标是把用户想在 Android 或 WebUI 上看到的数据与操作，做成**声明式页面 + 电脑端处理函数 + 合成夹具**的可校验扩展包，先离线验证，再由用户决定是否安装、授权和启用。0.10.1 仍是实验阶段：不要承诺未实现的宿主能力、自动安装、在线市场、自动授权或跨端同步。
+先判断用户要的是可分享的单文件页面，还是需要主机方法的可执行插件。单文件页面只走下一节。需要主机方法时，制作声明式页面、电脑端处理函数和合成夹具。先做离线验证，按用户授权范围进行安装和设备接入。
 
-先读仓库内本 Skill 的 [协议速查](references/protocol-v1.md)，需要设计背景时再查 `docs/plans/0.10.1/customization.md`、`docs/plans/0.10.1/remote-ui-v1.md` 与 `docs/plans/0.10.1/implementation-notes.md`。字段以 `packages/plugin/remote-ui-protocol.mjs` 的导出校验器与 `public/remote-extensions.js` 导出的 `CAPABILITIES` 为准；文档与代码不一致时以代码为准并指出差异。
+查组件、绑定和限制时读[协议速查](references/protocol-v1.md)。字段以 `packages/plugin/remote-ui-protocol.mjs` 的导出校验器与 `public/remote-extensions.js` 导出的 `CAPABILITIES` 为准。
 
-## 导入式页面包（.dshui）
+## 导入式页面包和组合包
+
+多页面从 `studio` 起步。页面间用自动页签或 `local.page` 切换。需要和皮肤一起交付时，用 `combine` 生成一个 .dshpack。完整命令、分页规则、导入和确认换肤流程见[多页面和组合包](references/page-package.md#多页面和组合包)。下方为单页起点。
+
+用户说「自定义页面包」「做一页电脑状态」「把看板发给手机」时，先读[页面包制作与交付](references/page-package.md)，按 static、system 或 feed 选择起点。工具可从「更多 → 自定义页面 → 制作与导入页面包」或电脑本机「管理页面包」下载。解压后直接使用包内脚本，离线校验与导入共用规则。需要服务端方法时再走下方完整插件流程。
 
 用户希望分享一个文件，在电脑导入后由已配对手机拉取，优先使用本节。下文含 actions.js 的目录属于开发插件模式，不能直接压入 .dshui。
 

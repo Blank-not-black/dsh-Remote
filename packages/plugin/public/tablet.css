@@ -733,14 +733,14 @@ body.pad #view-home #first-pair { margin-top:clamp(10px,5vh,48px) }
     font:400 16px/1.42 "Segoe UI","Noto Sans SC","Microsoft YaHei",sans-serif;
     letter-spacing:-.24px;
   }
-  html[data-theme=light] body.phone-portrait {
+  html[data-theme=light]:not([data-skin-version="3"]) body.phone-portrait {
     --dsr-bg:#f3f5f8; --dsr-text:#172030; --dsr-muted:#626d80; --phone-faint:#99a5b4;
     --dsr-panel:#fff; --dsr-divider:#dfe5ed; --phone-track:#eaeef4; --phone-send:#eef2f7;
     --dsr-accent:#1765cf; --dsr-accent-strong:#1765cf; --phone-strong:#1968d5; --dsr-accent-soft:#eaf2fd;
     --phone-art:#39495f; --phone-float:#ffffffed; --phone-stroke:#0000000b;
     --dsr-success:#15714d; --phone-live:#16af76; --dsr-error:#cf302a; --dsr-warning:#af5a00;
   }
-  html[data-theme=default] body.phone-portrait {
+  html[data-theme=default]:not([data-skin-version="3"]) body.phone-portrait {
     --dsr-bg:#0e1219; --dsr-text:#eff3fb; --dsr-muted:#a9b6c8; --phone-faint:#8190a6;
     --dsr-panel:#191f29; --dsr-divider:#303948; --phone-track:#283344; --phone-send:#252e3b;
     --dsr-accent:#75b5ff; --dsr-accent-strong:#75b5ff; --phone-strong:#1266c7; --dsr-accent-soft:#203957;
@@ -755,10 +755,10 @@ body.pad #view-home #first-pair { margin-top:clamp(10px,5vh,48px) }
     --dsr-success:#15714d; --phone-live:#16af76; --dsr-error:#cf302a; --dsr-warning:#af5a00;
     --phone-sky:radial-gradient(ellipse at 10% 0,#fff,transparent 50%),linear-gradient(155deg,#deedff,#f2faff 50%,#ddf7ff);
   }
-  html[data-theme=light] body.phone-portrait:has(:is(#view-home,#view-files,#view-session):not(.hidden)) { --phone-page:#fff; }
+  html[data-theme=light]:not([data-skin-version="3"]) body.phone-portrait:has(:is(#view-home,#view-files,#view-session):not(.hidden)) { --phone-page:#fff; }
   html[data-theme=fish] body.phone-portrait:has(#view-home:not(.hidden)) { --phone-sky:linear-gradient(156deg,#fdfefe,#e4f1ff 23%,#f1fcff 85%); }
   html[data-theme=fish] body.phone-portrait:has(#view-home:not(.hidden) #host-overview[hidden],#view-files:not(.hidden)) { --phone-fade:var(--dsr-panel); }
-  html:is([data-theme=light],[data-theme=default],[data-theme=fish]) body.phone-portrait {
+  html:is([data-theme=light],[data-theme=default],[data-theme=fish]):not([data-skin-version="3"]) body.phone-portrait {
     background:var(--phone-sky,var(--phone-page)) fixed; color:var(--dsr-text);
   }
   /* These skins pair a pale action fill with dark ink. The reference dark

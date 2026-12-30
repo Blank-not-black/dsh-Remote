@@ -1,0 +1,17 @@
+{
+  "meta": {"id":"main","title":"概览","entry":"plugins"},
+  "state": {"remote":{}},
+  "body": {
+    "type":"Column","style":{"gap":14},
+    "children":[
+      {"type":"Card","title":"电脑负载","children":[
+        {"type":"Stat","label":"处理器","value":"{{remote.cpu}}%"},
+        {"type":"Progress","value":{"bind":"remote.cpu"}},
+        {"type":"Stat","label":"内存","value":"{{remote.memory}}%"},
+        {"type":"Progress","value":{"bind":"remote.memory"}}
+      ]},
+      {"type":"Button","text":"查看运行详情","variant":"primary","onClick":{"action":"details"}}
+    ]
+  },
+  "actions":{"details":{"type":"set","target":"local.page","value":"details"}}
+}

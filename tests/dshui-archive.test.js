@@ -350,7 +350,8 @@ test('readDshui/packDshui 拒绝非法参数、非 ZIP、超 512 KiB、损坏/�
     { name: 'pages/main.json', data: pageText },
     { name: 'extra.txt', data: 'x' },
   ])
-  expectArchiveError(() => readDshui(fourEntries), /最多.*3|条目过多/, 'entry-limit')
+  expectArchiveError(() => readDshui(fourEntries), /不允许的条目/, 'unsupported-entry')
+  expectArchiveError(() => readDshui(buildZip(Array.from({length:11},(_,i)=>({name:'pages/p'+i+'.json',data:'{}'})))), /条目过多/, 'entry-limit')
 
   expectArchiveError(
     () => readDshui(buildZip([
@@ -699,7 +700,7 @@ test('readDshui/packDshui 校验 JSON、UTF-8、顶层对象与危险键，拒�
 test('CLI：pack 成功后 inspect 只输出摘要且不泄露内容；已存在输出拒绝覆盖', async t => {
   const { readDshui } = await archiveReady
   const root = makeTemp(t)
-  const parts = sampleParts()
+  const parts = importablePage()
   parts.manifest.name = 'SECRET_MANIFEST_VALUE_123'
   parts.page.meta.title = 'SECRET_PAGE_VALUE_456'
   const dir = makeBundleAt(root, 'bundle', parts)
@@ -818,10 +819,160 @@ test('CLI pack：检查目录只含两个文件、拒绝多余项与缺失项，
   assert.equal(run.status, 1)
   assert.match(run.stderr, /路径不存在/)
 
-  dir = makeBundleAt(root, 'missing-parent')
+  dir = makeBundleAt(root, 'missing-parent', importablePage())
   run = await runCli(['pack', dir, path.join(root, 'no-such-subdir', 'out.dshui')])
   assert.equal(run.status, 1)
   assert.match(run.stderr, /无法写入|路径不存在/)
+})
+
+function importablePage() {
+  return {
+    manifest: {name:'Example', extensionId:'dshui:test', version:'1', protocols:[1], entries:['plugins']},
+    page: {meta:{id:'main',title:'Example',entry:'plugins'}, state:{remote:{}}, body:{type:'Text',text:'Hello'}}
+  }
+}
+
+test('多页面严格匹配清单，逐页验证动作、主机数据和路由目标',async()=>{
+  const {pageOrder,packDshui,readDshui} = await archiveReady
+  const {validateDshuiDefinition} = await import('../packages/plugin/remote-ui-protocol.mjs')
+  for (const pages of [null,[],['second'],['main','main'],['main','../x'],['main','con'],['main','constructor'],
+    ['main','a','b','c','d','e','f','g','h']]) assert.throws(()=>pageOrder({pages}))
+  const bundle = importablePage()
+  bundle.manifest.pages = ['main','note']
+  bundle.manifest.dataSource = 'system'
+  assert.throws(()=>packDshui(bundle))
+  const note = {...importablePage().page,meta:{id:'note',title:'Notes'}}
+  bundle.pages = {note}
+  assert.deepEqual(readDshui(packDshui(bundle)),bundle)
+  assert.ok(validateDshuiDefinition(bundle).fields.required.includes('package.pages'))
+  for (const bad of [{meta:{id:'wrong',title:'x'}},{meta:{...note.meta,dshui:{}}},
+    {state:{remote:{cpu:1}}},{body:{type:'WebView'}},
+    {actions:{go:{type:'set',target:'local.page',value:'missing'}}},
+    {actions:{go:{type:'set',target:'local.page',value:{bind:'remote.cpu'}}}},
+    {actions:{write:{type:'call',method:'hidden'}}}]) {
+    assert.throws(()=>validateDshuiDefinition({...bundle,pages:{note:{...note,...bad}}}))
+  }
+  assert.throws(()=>readDshui(buildZip(zipEntries(JSON.stringify(bundle.manifest),JSON.stringify(bundle.page)))),/缺少/)
+})
+
+test('组合包离线制作、检查、拆包、再组合保持原始页面字节和配套皮肤',async t=>{
+  const {readDistribution} = await archiveReady
+  const root = makeTemp(t)
+  const file = name=>path.join(root,name)
+  const skin = path.resolve(__dirname,'../packages/plugin/skills/dsh-remote-skin/assets/harbor.dshskin.json')
+  const cli=async(...args)=>{const r=await runCli(args);assert.equal(r.status,0,r.stderr);return r.stdout}
+  await cli('init','studio',file('ui'))
+  await cli('pack',file('ui'),file('page.dshui'))
+  await cli('combine',file('page.dshui'),skin,file('pack.dshpack'))
+  assert.notEqual((await runCli(['combine',file('ui'),skin,file('pack.dshpack')])).status,0)
+  assert.match(await cli('inspect',file('pack.dshpack')),/页面数量 · 3/)
+  await cli('preview',file('pack.dshpack'),file('demo.html'))
+  assert.match(fs.readFileSync(file('demo.html'),'utf8'),/--dsr-bg:#EFF7FF/)
+  await cli('unpack',file('pack.dshpack'),file('copy'))
+  assert.deepEqual(fs.readFileSync(file('page.dshui')),fs.readFileSync(file('copy/page.dshui')))
+  assert.deepEqual(JSON.parse(fs.readFileSync(file('copy/skin.dshskin.json'))),JSON.parse(fs.readFileSync(skin)))
+  await cli('combine',file('copy/ui'),file('copy/skin.dshskin.json'),file('round.dshpack'))
+  const bytes = fs.readFileSync(file('pack.dshpack'))
+  assert.deepEqual(bytes,fs.readFileSync(file('round.dshpack')))
+  const doc = JSON.parse(bytes)
+  for(const patch of [{version:2},{archive:doc.archive+'='},{archive:bytes.toString('base64')},{other:1},
+    {skin:{...doc.skin,script:'unsafe'}},{skin:null}])
+    assert.throws(()=>readDistribution(Buffer.from(JSON.stringify({...doc,...patch}))))
+})
+
+test('页面包制作工具从模板到检查、离线预览、拆包，保留源稿且拒绝覆盖', async t => {
+  const root = makeTemp(t)
+  const cli = async (...args) => {
+    const res = await runCli(args)
+    assert.equal(res.status,0,res.stderr)
+    return res.stdout
+  }
+  for (const name of ['system','trends','feed']) {
+    const dir = path.join(root,name), output = dir+'.dshui', preview = dir+'.html'
+    await cli('init',name,dir)
+    assert.notEqual((await runCli(['init',name,dir])).status,0)
+    await cli('check',dir)
+    await cli('pack',dir,output)
+    const summary = await cli('inspect',output)
+    const hash = require('node:crypto').createHash('sha256').update(fs.readFileSync(output)).digest('hex')
+    assert.ok(summary.includes(hash))
+    await cli('preview',output,preview)
+    assert.match(fs.readFileSync(preview,'utf8'),/离线预览 · 未连接主机/)
+    assert.notEqual((await runCli(['preview',output,preview])).status,0)
+    await cli('unpack',output,dir+'-copy')
+    for (const file of ['manifest.json','pages/main.json']) {
+      const read = base => JSON.parse(fs.readFileSync(path.join(base,file),'utf8'))
+      assert.deepEqual(read(dir),read(dir+'-copy'))
+    }
+  }
+  assert.notEqual((await runCli(['init','../other',path.join(root,'other')])).status,0)
+})
+
+test('手机、基础中转与插件提供同一套离线制作工具，复制给 AI 的最小示例可导入', async () => {
+  const {validateDshuiDefinition} = await import('../packages/plugin/remote-ui-protocol.mjs')
+  const {isWebAsset} = require('../relay/basic-http.cjs')
+  const read = name => fs.readFileSync(path.join(__dirname,'..',name),'utf8').replaceAll('\r\n','\n')
+  const bundle = read('public/page-skill.json')
+  assert.equal(bundle, read('packages/plugin/public/page-skill.json'))
+  assert.ok(Buffer.byteLength(bundle) <= 192 * 1024)
+  for (const prefix of ['/','/remote/']) {
+    assert.ok(isWebAsset({method:'GET',url:prefix+'page-skill.json?dsr-build=test'}))
+    assert.equal(isWebAsset({method:'GET',url:prefix+'other-skill.json'}),false)
+  }
+  const {zip,prompt} = JSON.parse(bundle)
+  const samples = Array.from(prompt.matchAll(/```json\n([^]+?)\n```/g),([,body])=>JSON.parse(body))
+  assert.equal(samples.length,2)
+  validateDshuiDefinition({manifest:samples[0],page:samples[1]})
+  const refs = 'packages/plugin/skills/dsh-remote-extension-dev/references/'
+  const skill = read(refs+'page-package.md')
+  assert.equal(prompt,skill.replace(/^---\n[\s\S]*?\n---\n/,'').trim())
+  const files = [
+    ['SKILL.md',skill],['references/protocol-v1.md',read(refs+'protocol-v1.md')],
+    ['scripts/dshui.mjs'],['packages/plugin/dshui-archive.mjs'],['packages/plugin/remote-ui-protocol.mjs'],
+    ['packages/plugin/remote-extension-dev.mjs'],['public/remote-extensions.js'],['public/remote-extensions.css'],
+    ['public/package.json','{"type":"commonjs"}\n'],
+    ...['scripts/pack.cjs','scripts/skin.cjs','assets/harbor.dshskin.json','assets/motifs.json','assets/tide.dshskin.json']
+      .map(file=>['packages/plugin/skills/dsh-remote-skin/'+file]),
+    ...['system','trends','feed','studio'].flatMap(id=>[['examples/dshui/'+id+'/manifest.json'],['examples/dshui/'+id+'/pages/main.json']]),
+    ['examples/dshui/studio/pages/details.json'],['examples/dshui/studio/pages/notes.json']
+  ]
+  const archive = Buffer.from(zip,'base64')
+  let offset = 0
+  for (const [name,text] of files) {
+    assert.equal(archive.readUInt32LE(offset),0x04034b50)
+    const method = archive.readUInt16LE(offset+8)
+    const end = offset+30+archive.readUInt16LE(offset+26)
+    assert.equal(archive.toString('utf8',offset+30,end),'dsh-remote-page/'+name)
+    const start = end+archive.readUInt16LE(offset+28)
+    offset = start+archive.readUInt32LE(offset+18)
+    const data = archive.subarray(start,offset)
+    assert.ok([0,8].includes(method))
+    assert.equal((method ? zlib.inflateRawSync(data) : data).toString(),text ?? read(name))
+  }
+  assert.equal(archive.readUInt32LE(offset),0x02014b50)
+  assert.equal(archive.readUInt16LE(archive.length-12),files.length)
+})
+
+test('通过 ZIP 结构检查的非法页面也在打包和导入前被拒绝', async t => {
+  const {packDshui} = await archiveReady
+  const dir = makeTemp(t)
+  for (const [field,alter] of [
+    ['extensionId',b=>b.manifest.extensionId='other:panel'],
+    ['dataSource',b=>b.manifest.dataSource='network'],
+    ['remote.cpu',b=>{b.manifest.dataSource='system';b.page.state.remote.cpu=20}],
+    ['remote.connected',b=>{b.manifest.dataSource='feed';b.page.state.remote.connected=false}]
+  ]) {
+    const b=importablePage()
+    alter(b)
+    const source=makeBundleAt(dir,field,b)
+    const file=source+'.dshui'
+    const packed=await runCli(['pack',source,file])
+    assert.equal(packed.status,1)
+    assert.ok(packed.stderr.includes(field),packed.stderr)
+    assert.equal(fs.existsSync(file),false)
+    fs.writeFileSync(file,packDshui(b))
+    assert.equal((await runCli(['inspect',file])).status,1)
+  }
 })
 
 test('CLI pack：拒绝目录中的符号链接（环境无法创建时跳过）', async t => {

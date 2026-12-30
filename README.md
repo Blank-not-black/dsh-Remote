@@ -54,6 +54,7 @@ The bilingual [AI selection and directory reference](docs/discovery.md) maps use
 | Cloud relay | CNY 5 per service month for up to three active computers on one device tree. Unlimited clients and metered usage with no data cap. [Renewals and switching computers](docs/relay-sponsorship-terms.md) |
 | Weak networks and recovery | Independent long polling, resumable SSE event stream on the gateway, WS backoff, local history, gzip/ETag and bounded crash recovery |
 | Connections and themes | LAN, Tailscale, multi-address pairing, 14 built-in skins and [custom skins](docs/usage.md#在-dsh-里制作和导入) |
+| Customization | [Create, preview and import page and skin packages](docs/custom-packages.md) with downloadable offline tools |
 
 On mobile, use **Sessions, Files, Devices, More**. Devices manages computers, permissions and relay access. More holds plugins, operation receipts and preferences. Desktop Web uses Conversations, Files and More. See [platform differences](docs/usage.md).
 

@@ -961,6 +961,8 @@ export function createRemoteExtensions(options = {}) {
       extensionId: normalized.extensionId,
       manifest: frozenManifest,
       source,
+      companion:fromPackage ? handlers.companion : undefined,
+      pageTitles:fromPackage ? handlers.pageTitles : undefined,
       handlers: Object.freeze({
         render: handlers.render,
         methods: methodHandlers,
@@ -1131,7 +1133,9 @@ export function createRemoteExtensions(options = {}) {
   async function render(body, identity) {
     ensureActive()
     const actor = normalizeIdentity(identity)
-    assertRequestFields(body, new Set(['extensionId', 'entry', 'protocolVersion', 'capabilities', 'context', 'pageId']), 'render')
+    assertRequestFields(body, new Set(['extensionId', 'entry', 'protocolVersion', 'capabilities', 'context', 'pageId','companion']), 'render')
+    if (body.companion !== undefined && (body.companion !== true || !body.pageId))
+      throw new RemoteUiError('invalid-request','配套皮肤需要已打开的页面。',{status:400})
     const extensionId = readBodyFieldString(body, 'extensionId', REMOTE_UI_PATTERNS.extensionId, 'invalid-request')
     if (body.protocolVersion !== undefined && body.protocolVersion !== REMOTE_UI_VERSION) {
       throw new RemoteUiError('protocol-unsupported', `仅支持 Remote UI 协议版本 ${REMOTE_UI_VERSION}。`, {
@@ -1214,6 +1218,10 @@ export function createRemoteExtensions(options = {}) {
         throw new RemoteUiError('page-not-found', '页面实例不存在或已失效。', { status: 404, field: 'pageId' })
       }
       existing.lastUsed = now()
+      if (body.companion) {
+        if (!registration.companion) throw new RemoteUiError('skin-not-found','没有配套皮肤。',{status:404})
+        return {ok:true, skin:clonePlainData(registration.companion)}
+      }
       return { ok: true, page: clonePlainData(existing.snapshot) }
     }
 
@@ -2001,12 +2009,14 @@ export function createRemoteExtensions(options = {}) {
   })
   runtimeInternals.set(runtime, {
     registerBuiltin,
-    registerPackage(manifest, render) {
-      return registerInternal(manifest, {render}, undefined, false, true)
+    registerPackage(manifest, render, companion, pageTitles) {
+      return registerInternal(manifest, {render,companion,pageTitles}, undefined, false, true)
     },
     hasPages: id => !!extensions.get(id)?.pages.size,
     catalog: () => [...extensions.values()].filter(r => r.active && r.source === 'plugin').map(r => ({
       extensionId:r.extensionId, name:r.manifest.name, version:r.manifest.version,
+      ...(r.pageTitles?.length > 1 ? {pageTitles:[...r.pageTitles]} : {}),
+      ...(r.companion ? {skinName:r.companion.name} : {}),
       permissions:[...r.manifest.permissions], entries:[...r.manifest.entries],
       methods:r.manifest.methods.map(({id,effect,permission}) => ({id,effect,permission})),
       resources:Object.keys(r.handlers.resources), dynamicResources:!!r.handlers.resource,

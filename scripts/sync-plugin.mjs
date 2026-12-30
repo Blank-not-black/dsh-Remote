@@ -13,6 +13,7 @@ import './embed-announcement-forms.mjs'
 import './embed-diagnostics.mjs'
 import './embed-lan.mjs'
 import './prepare-skin-skill.mjs'
+import './prepare-page-skill.mjs'
 import './prepare-diagnostics-build.mjs'
 import { verifyWebAssets } from './verify-web-assets.mjs'
 
@@ -48,6 +49,7 @@ files.push('file-inbox.js', 'file-inbox.css')
 files.push('session-deck.js', 'session-deck.css')
 files.push('lan-discovery.js')
 files.push('theme-picker.css')
+files.push('page-skill.json')
 files.push('slash-suggestions.js', 'slash-suggestions.css')
 files.push('host-queue.js', 'host-schedule.js', 'host-state.css')
 files.push('composer-tools.js', 'composer-tools.css', 'session-search.js', 'session-search.css',

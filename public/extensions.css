@@ -116,6 +116,8 @@
 .activity-reasoning[data-reasoning-translation="failed"] .activity-reasoning-state { color:var(--dsr-danger, #d9534f); }
 
 .ext-pages { max-width:1080px; margin:auto; min-width:0 }
+.ext-pages .re-catalog-head:has(.re-catalog-sub) { display:block; }
+.ext-pages .re-catalog-head .re-catalog-sub { margin:9px 0 0; font-size:14px; line-height:1.65; }
 .ext-pages-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:0 0 20px }
 .ext-pages-heading h2 { margin:0; font-size:22px; letter-spacing:-.02em }
 .ext-adapted:not(:empty) { margin-bottom:24px }

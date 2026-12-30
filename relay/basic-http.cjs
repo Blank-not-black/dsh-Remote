@@ -57,7 +57,7 @@ const WRITE_ROUTES = new Set(`
 `.trim().split(/\s+/))
 const WEB_ASSETS = new Set(`
   index.html admin.html plugin.html manifest.webmanifest icon.svg plugin-icon.svg donate.png
-  announcements.json build.json update.json version.json harmonyos-update.json
+  announcements.json build.json update.json version.json harmonyos-update.json page-skill.json
   activity.js cua.js admin.js announcement-forms.js app.js approval-records.js approval-summary.js
   host-queue.js host-state.css
   e2ee-config.js session-cache.js reasoning-translation.js host-schedule.js

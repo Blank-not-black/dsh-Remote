@@ -143,6 +143,7 @@ export const REMOTE_UI_KNOWN_CAPABILITIES = Object.freeze([
   'action.call',
   'action.refresh',
   'state.patch',
+  'package.pages',
   'resource.image',
   'theme.tokens',
   'theme.dark',
@@ -934,6 +935,68 @@ export function validatePageDefinition(definition, manifest) {
     fail('snapshot-too-large', `页面定义超过 ${REMOTE_UI_LIMITS.maxPageBytes} 字节上限。`, { field: 'page', details: { maxBytes: REMOTE_UI_LIMITS.maxPageBytes } })
   }
   return normalized
+}
+
+// The host and the offline authoring tool must accept the same declarative
+// subset. The raw manifest (minus dataSource) is also used for registration.
+export function validateDshuiDefinition({manifest: raw, page, pages = {}}, skin) {
+  const {dataSource: source = 'static', pages:order = ['main'], ...fields} = raw
+  let manifest = validateManifest(fields)
+  const {extensionId, name, version, entries, permissions, methods} = manifest
+  const reject = (field, message) => fail('invalid-page', message, {field})
+  if (!extensionId.startsWith('dshui:')) reject('extensionId', '页面包的扩展 ID 必须以 dshui: 开头。')
+  if (entries.length !== 1 || entries[0] !== 'plugins') reject('entries', '页面包只允许 plugins 入口。')
+  if (methods.length || permissions.length) reject('methods/permissions', '页面包不允许注册方法或申请权限。')
+  if (version.length > 32) reject('version', '页面包版本号最多 32 个字符。')
+  if (!['static','system','feed'].includes(source)) reject('dataSource', '数据源仅支持 static、system 或 feed。')
+  if (/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(name)) reject('name', '名称中不允许控制字符。')
+  if (!Array.isArray(order) || order[0] !== 'main' || order.length > 8 || new Set(order).size !== order.length ||
+      !isPlainObject(pages) || Object.keys(pages).length !== order.length-1 ||
+      order.slice(1).some(id=>typeof id !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(id) || !hasOwn(pages,id)))
+    reject('pages','页面清单与源文件不一致。')
+  const multiple = order.length > 1
+  if (multiple && !manifest.required.includes('package.pages')) {
+    fields.required = [...manifest.required,'package.pages']
+    manifest = validateManifest(fields)
+  }
+  const keys = source === 'static' ? [] : source === 'feed' ? ['feed','connected'] : ['cpu','memory','uptime']
+  const definitions = order.map(id => {
+    const path = 'pages/'+id+'.json'
+    let def
+    try { def = validatePageDefinition(id === 'main' ? page : pages[id], manifest) }
+    catch (error) {
+      if (multiple) reject(path+'.'+(error.field || 'page'),error.message)
+      throw error
+    }
+    if (hasOwn(def.meta,'dshui')) reject(path+'.meta.dshui','此字段由主机生成。')
+    if (multiple && (def.meta.id !== id || /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(def.meta.title)))
+      reject(path+'.meta','页面标识必须与文件名一致，标题不能包含控制字符。')
+    for (const action of Object.values(def.actions)) {
+      if (action.type !== 'set') reject('actions', '页面包只允许本地 set 动作。')
+      if (multiple && action.target === 'local.page' && !order.includes(action.value))
+        reject(path+'.actions','跳转目标必须是清单内的页面标识。')
+    }
+    for (const key of keys) if (hasOwn(def.state.remote,key))
+      reject('state.remote.'+key, path+' 中此字段由主机填充，请从初始数据中移除。')
+    return def
+  })
+  // A single authorized snapshot and event stream serve all routes. The skin
+  // itself is never put in page data and is fetched separately on explicit request.
+  const main = definitions[0]
+  const companion = skin && {id:skin.id,name:skin.name,revision:skin.revision,version:skin.version}
+  if (multiple || companion) {
+    main.meta.dshui = {pages:definitions.slice(1), keys, ...(companion ? {skin:companion} : {})}
+    validatePageDefinition(main,manifest)
+    if (jsonByteLength(main) > REMOTE_UI_LIMITS.maxSnapshotBytes - 2048 - (source === 'feed' ? 16384 : 0))
+      reject('pages','合并后的页面超过快照预算，请缩减内容。')
+  }
+  if (keys.length) validatePageDefinition({...main,state:{...main.state,remote:{
+    ...main.state.remote,...Object.fromEntries(keys.map(key => [key,0])),
+  }}},manifest)
+  // Include the host-generated installation suffix in the manifest budget.
+  validateManifest({...fields,version:version + '.' + '0'.repeat(24)})
+  return {fields, source, extensionId, name, version, main, companion,
+    titles:definitions.map(def=>def.meta.title)}
 }
 
 // ---------------------------------------------------------------------------

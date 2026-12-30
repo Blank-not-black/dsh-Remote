@@ -1,0 +1,12 @@
+{
+  "meta": {"id":"main","title":"任务快照","entry":"plugins"},
+  "state": {"remote":{}},
+  "body": {
+    "type":"Column",
+    "style":{"padding":16,"gap":12},
+    "children":[
+      {"type":"Stat","label":"待处理任务","value":"{{remote.feed.jobs}}","visible":{"bind":"remote.connected"}},
+      {"type":"Text","text":"数据由当前电脑的插件发布。未显示数量时，请检查插件是否已发送任务快照。"}
+    ]
+  }
+}

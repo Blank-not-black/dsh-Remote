@@ -10,6 +10,31 @@ const ROOT = path.join(__dirname, '..')
 const read = relative => fs.readFileSync(path.join(ROOT, relative), 'utf8').replace(/\?dsr-build=[a-f0-9]{64}/g, '')
 const css = read('public/theme-vars.css')
 
+test('plugin pages mount before the skin picker and pass the companion only on preview', () => {
+  const companion = {id:'harbor', name:'晴港', revision:1, version:3}
+  for (const desktop of [false, true]) {
+    const source = read(desktop ? 'public/desktop/desktop.js' : 'public/app.js')
+    const entry = desktop ? 'openDesktopPlugins' : 'openPluginPage'
+    const start = source.indexOf('function ' + entry + '(')
+    const end = source.indexOf('\n}', start) + 2
+    let config
+    const context = vm.createContext({
+      window:{DshExtensions:{mount(value) { config = value }}},
+      $:() => ({}), CAP:null, clientIdHeaders:() => ({}),
+      captureConnection:() => ({token:'test-only', valid:() => true}),
+    })
+    vm.runInContext(source.slice(start,end), context)
+    context[entry]('pages')
+    const previews = []
+    if (desktop) {
+      context.window.DSHTheme = {openPicker:options => previews.push(options.companion)}
+      Object.assign(context,{THEME_META:{}, I18N:{lang:'zh'}, themeGet:() => 'light', themeSet() {}})
+    } else context.openThemePanel = skin => previews.push(skin)
+    config.previewSkin(companion)
+    assert.deepEqual(previews, [companion])
+  }
+})
+
 test('fresh, invalid and unavailable theme storage default to fish before paint and after initialization', () => {
   const pages = ['public/index.html', 'public/admin.html', 'public/plugin.html', 'public/desktop/desktop.html']
   const valid = ['default', 'dark', 'light', 'neutral', 'mono', 'fish', 'penguin', 'penguin-night', 'bocchi', 'nijika', 'ryo', 'kita', 'penguin-logistics', 'miku']
@@ -535,7 +560,7 @@ test('手机竖屏的主按钮、开关和选中标记随实际按钮底色切�
       continue
     }
     const block = themeBlock(id)
-    const override = tablet.split('html[data-theme=' + id + '] body.phone-portrait {')[1]?.split('}')[0]
+    const override = tablet.replaceAll(':not([data-skin-version="3"])','').split('html[data-theme=' + id + '] body.phone-portrait {')[1]?.split('}')[0]
     const fill = override?.includes('--phone-strong:') ? cssValue(override, '--phone-strong') : cssValue(block, '--dsr-accent-strong')
     const ink = pale.includes('[data-theme=' + id + ']') ? cssValue(block, '--dsr-on-accent') : '#FFFFFF'
     assert.ok(contrast(ink, fill) >= 4.5, id + ' ' + ink + ' on ' + fill)

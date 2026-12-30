@@ -17,7 +17,8 @@ function pack(text, changes={}, pageChanges={}) {
     page:{meta:{id:'main',title:text},state:{remote:{}},body:{type:'Text',text},...pageChanges}
   }).toString('base64')
 }
-function fixture(t) {
+function fixture(t, id = extensionId, capabilities = ['display.text']) {
+  const extensionId = id
   const dir = fs.mkdtempSync(join(tmpdir(),'dshui-check-'))
   let runtime, manager, admin
   function stop() { manager?.dispose();runtime?.dispose() }
@@ -39,9 +40,27 @@ function fixture(t) {
     manageGrants(dir,admin,keys,{action:'save',deviceId:'A',revision:state.revision,extensionId,version,methods:[],resources:[],context:{}})
   }
   const visible = async (scope=actor.scope) => (await runtime.list({...actor,scope})).extensions.length
-  const open = async pageId => (await runtime.render({extensionId,entry:'plugins',capabilities:['display.text'],...(pageId?{pageId}:{})},actor)).page
+  const open = async pageId => (await runtime.render({extensionId,entry:'plugins',capabilities,...(pageId?{pageId}:{})},actor)).page
   return {dir,boot,change,allow,visible,open,list,get runtime(){return runtime}}
 }
+
+test('随 Skill 交付的电脑速览示例经过检查、导入、独立设备授权才可读取',async t=>{
+  const {example} = JSON.parse(fs.readFileSync(join(__dirname,'../public/page-skill.json'),'utf8'))
+  const {CAPABILITIES} = require('../public/remote-extensions.js')
+  const fx=fixture(t,'dshui:machine',CAPABILITIES)
+  assert.equal(fx.change('inspect',example).package.source,'system')
+  assert.equal(fx.list().packages.length,0)
+  fx.change('install',example)
+  assert.equal(await fx.visible(),0)
+  fx.allow()
+  assert.equal(await fx.visible(),1)
+  assert.equal(await fx.visible('device:B'),0)
+  const {state,meta}=await fx.open()
+  assert.equal(meta.title,'电脑速览')
+  assert.equal(typeof state.remote.memory,'number')
+  fx.change('disable')
+  assert.equal(await fx.visible(),0)
+})
 
 test('owner imports in place, grants do not leak to changed bytes, old pages close and rollback survives restart',async t=>{
   const fx = fixture(t)
@@ -136,6 +155,53 @@ test('chart data updates in place, but a replacement archive cannot inherit a gr
   fx.allow()
   await assert.rejects(() => fx.open(pageId), { code: 'page-not-found' })
   assert.equal((await fx.open()).body.type, 'BarChart')
+})
+
+test('配套皮肤按实例和设备授权按需读取，替换皮肤、回滚和重启沿用页面包生命周期',async t=>{
+  const {studio} = JSON.parse(fs.readFileSync(join(__dirname,'../public/page-skill.json'),'utf8'))
+  const {CAPABILITIES} = require('../public/remote-extensions.js')
+  const extensionId = 'dshui:studio'
+  const fx=fixture(t,extensionId,CAPABILITIES)
+  const doc = JSON.parse(Buffer.from(studio,'base64'))
+  const change = props=>Buffer.from(JSON.stringify({...doc,skin:{...doc.skin,...props}})).toString('base64')
+  const info=fx.change('inspect',studio).package
+  assert.deepEqual(info.titles,['概览','运行详情','随手记'])
+  assert.equal(info.skin.id,doc.skin.id)
+  assert.equal(info.skin.colors,undefined)
+  assert.equal(fx.list().packages.length,0)
+  fx.change('install',studio)
+  const admin = extensionAdministration(fx.runtime).catalog().find(row=>row.extensionId===extensionId)
+  assert.equal(admin.skinName,doc.skin.name)
+  assert.deepEqual(admin.pageTitles,info.titles)
+  assert.equal(admin.companion,undefined)
+  await assert.rejects(fx.open())
+  fx.allow()
+  await assert.rejects(fx.runtime.render({extensionId,capabilities:['display.text']},actor))
+  const page = await fx.open()
+  assert.equal(page.meta.dshui.pages.length,2)
+  assert.equal(page.meta.dshui.skin.colors,undefined)
+  assert.equal(typeof page.state.remote.cpu,'number')
+  const skin = (pageId,owner=actor)=>fx.runtime.render({extensionId,pageId,companion:true},owner)
+  await assert.rejects(skin(undefined))
+  await assert.rejects(skin(page.pageId,{...actor,scope:'device:B'}))
+  assert.deepEqual((await skin(page.pageId)).skin,doc.skin)
+  assert.throws(()=>fx.change('install',change({script:'forbidden'})),{code:'PACKAGE_INVALID'})
+  assert.deepEqual((await skin(page.pageId)).skin,doc.skin)
+  fx.change('install',change({revision:2}))
+  await assert.rejects(skin(page.pageId))
+  assert.equal(await fx.visible(),0)
+  fx.allow()
+  const updated = await fx.open()
+  assert.equal((await skin(updated.pageId)).skin.revision,2)
+  fx.change('rollback')
+  await assert.rejects(skin(updated.pageId))
+  fx.boot()
+  assert.equal(await fx.visible(),0)
+  fx.allow()
+  const restored=await fx.open()
+  assert.deepEqual((await skin(restored.pageId)).skin,doc.skin)
+  fx.change('disable')
+  await assert.rejects(skin(restored.pageId))
 })
 
 test('system source pushes real samples to an open, authorized page',async t=>{

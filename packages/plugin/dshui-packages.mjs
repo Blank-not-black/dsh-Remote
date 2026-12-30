@@ -3,8 +3,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { uptime } from 'node:os'
-import { readDshui } from './dshui-archive.mjs'
-import { validateManifest, validatePageDefinition, validateJsonData, isPlainObject } from './remote-ui-protocol.mjs'
+import { readDistribution, MAX_SUITE_SIZE } from './dshui-archive.mjs'
+import { validateDshuiDefinition, validateJsonData, isPlainObject } from './remote-ui-protocol.mjs'
 import { createCpuSampler, measureMemoryPercent } from './remote-extensions.mjs'
 
 const limit = 8 * 1024 * 1024
@@ -14,34 +14,18 @@ function fail(code = 'PACKAGE_INVALID', status = 400) {
 }
 function decode(archive, nonce = randomUUID()) {
   try {
-    if (typeof archive !== 'string' || archive.length > 699052 || !/^[0-9a-f-]{36}$/.test(nonce)) fail()
+    if (typeof archive !== 'string' || archive.length > MAX_SUITE_SIZE*4/3 || !/^[0-9a-f-]{36}$/.test(nonce)) fail()
     const bytes = Buffer.from(archive,'base64')
     if (bytes.toString('base64') !== archive) fail()
-    const {manifest:raw, page} = readDshui(bytes)
-    const {dataSource:source = 'static', ...fields} = raw
-    const manifest = validateManifest(fields)
-    const {extensionId, name, version, entries, permissions, methods} = manifest
-    if (!extensionId.startsWith('dshui:') || entries.length !== 1 || entries[0] !== 'plugins' ||
-        methods.length || permissions.length || version.length > 32 ||
-        !['static','system','feed'].includes(source) || /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(name)) fail()
-    const definition = validatePageDefinition(page, manifest)
-    if (Object.values(definition.actions).some(action => action.type !== 'set')) fail()
-    // Keep space for the host's reserved live fields. Validate them at import as well.
-    if (source !== 'static') {
-      const keys = source === 'feed' ? ['feed','connected'] : ['cpu','memory','uptime']
-      if (keys.some(key => Object.hasOwn(definition.state.remote,key))) fail()
-      validatePageDefinition({...page,state:{...page.state, remote:{
-        ...page.state.remote, ...Object.fromEntries(keys.map(k=>[k,0])),
-      }}},manifest)
-    }
+    const {bundle,skin} = readDistribution(bytes)
+    const {fields, source, extensionId, name, version, main:page, titles, companion} = validateDshuiDefinition(bundle,skin)
     const hash = digest(bytes)
     // A replacement (even with a reused version), uninstall/reinstall or rollback
     // must not accidentally inherit grants from another installation.
     const identity = version + '.' + digest(hash + nonce).slice(0,24)
     const registration = {...fields,version:identity}
-    validateManifest(registration)
-    return {archive,nonce,manifest:registration,page,
-      info:{extensionId,name,version,hash,source}}
+    return {archive,nonce,manifest:registration,page,skin,
+      info:{extensionId,name,version,hash,source,titles,...(companion ? {skin:companion} : {})}}
   } catch { fail() }
 }
 
@@ -113,7 +97,7 @@ export function createPagePackages(dir, admin) {
       }
       const data = source === 'system' ? metrics : {feed:item.feed,connected:item.feed !== null}
       return {...page,state:{...page.state,remote:{...page.state.remote,...data}}}
-    })
+    }, row.current.skin, row.current.info.titles)
     live.set(id,item)
   }
   function deactivate(id) {
