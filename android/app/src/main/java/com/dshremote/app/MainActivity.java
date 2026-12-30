@@ -15,6 +15,7 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
+import android.webkit.WebView;
 import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
@@ -22,6 +23,7 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.content.FileProvider;
 
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.WebViewListener;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -37,6 +39,7 @@ public class MainActivity extends BridgeActivity {
   private boolean cloudRelayPortalOpened;
   private boolean cloudRelayForeground;
   private boolean firstResume = true;
+  private FirstNavigation firstNavigation;
   private final UpdateBridge updateBridge = new UpdateBridge();
   private static final java.util.concurrent.atomic.AtomicBoolean updating = new java.util.concurrent.atomic.AtomicBoolean();
   private static final int UPDATE_READY = 90407;
@@ -254,10 +257,44 @@ public class MainActivity extends BridgeActivity {
   public void onStart() {
     super.onStart();
     FloatingShortcutService.visible(true);
-    // Restore the user's existing choice after an upgrade/process recreation.
-    // Start while the Activity is visible, before WebView JavaScript can freeze.
+    // The first traversal would draw an empty WebView and wait for its GPU
+    // setup while Chromium is trying to commit the local navigation.
+    if (firstResume && bridge != null && !bridge.getWebView().willNotDraw()) {
+      firstNavigation = new FirstNavigation();
+      bridge.addWebViewListener(firstNavigation);
+      bridge.getWebView().setWillNotDraw(true);
+      main.postDelayed(firstNavigation, 100);
+    } else {
+      restoreBackgroundServices();
+    }
+  }
+
+  private void restoreBackgroundServices() {
     RemotePollService.restoreIfEnabled(this, false);
     PeakReminderService.restoreIfEnabled(this, false);
+  }
+
+  private final class FirstNavigation extends WebViewListener implements Runnable {
+    // Capacitor iterates a live listener list. Remove this listener only
+    // after the callback returns. Never wait for JS or for page completion.
+    @Override public void onPageStarted(WebView view) { main.post(this); }
+    @Override public void onReceivedError(WebView view) { main.post(this); }
+    @Override public void onReceivedHttpError(WebView view) { main.post(this); }
+
+    @Override public void run() {
+      if (firstNavigation != this) return;
+      cancel();
+      restoreBackgroundServices();
+    }
+
+    void cancel() {
+      firstNavigation = null;
+      main.removeCallbacks(this);
+      bridge.removeWebViewListener(this);
+      WebView web = bridge.getWebView();
+      web.setWillNotDraw(false);
+      web.invalidate();
+    }
   }
 
   @Override
@@ -279,7 +316,7 @@ public class MainActivity extends BridgeActivity {
     firstResume = false;
     // Chromium may deliver visibilitychange late (or not at all) when a frozen
     // WebView resumes; give the client an explicit recovery signal in parallel.
-    if (getBridge() != null) {
+    if (firstNavigation == null && getBridge() != null) {
       getBridge().getWebView().evaluateJavascript(
           "window.dispatchEvent(new Event('dshremote:resume'))", null);
     }
@@ -287,12 +324,13 @@ public class MainActivity extends BridgeActivity {
 
   @Override
   public void onPause() {
+    // Hand off immediately even if Home or Lock beat the navigation.
+    if (firstNavigation != null) firstNavigation.cancel();
     cloudRelayForeground = false;
     main.removeCallbacks(pollCloudRelay);
     cloudRelayRegistration.dispose();
     if (lanDiscovery != null) lanDiscovery.cancel();
-    RemotePollService.restoreIfEnabled(this, false);
-    PeakReminderService.restoreIfEnabled(this, false);
+    restoreBackgroundServices();
     super.onPause();
   }
 
@@ -302,6 +340,7 @@ public class MainActivity extends BridgeActivity {
   }
 
   @Override public void onDestroy() {
+    if (firstNavigation != null) firstNavigation.cancel();
     main.removeCallbacks(pollCloudRelay);
     cloudRelayRegistration.dispose();
     if (lanDiscovery != null) lanDiscovery.destroy();

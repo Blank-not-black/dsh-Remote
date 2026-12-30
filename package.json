@@ -1,7 +1,7 @@
 {
   "name": "dsh-remote",
-  "version": "0.10.1-rc.33",
-  "androidVersionCode": 8167,
+  "version": "0.10.1-rc.34",
+  "androidVersionCode": 8168,
   "private": true,
   "dsh": {
     "bundle": {
@@ -16,7 +16,7 @@
     }
   },
   "description": "DSH Remote：DeepSeek Harness 手机远程控制台，查看会话、接审批、回答提问、继续对话与收发文件；内置网关，支持 Android 与手机/桌面 WebUI。",
-  "updateNotes": "加快 Android 首页显示缓存会话和刷新列表的速度。保留启动时的通知开关设置，打开通知设置页时再读取系统诊断。",
+  "updateNotes": "加快 Android 冷启动时的首页加载。启动后立即锁屏或切到后台时，及时恢复已开启的通知和高峰提醒。",
   "bin": "gateway.js",
   "pkg": {
     "assets": [

@@ -41,11 +41,28 @@ test('startup restores all receiver switches without querying notification diagn
 })
 test('native receiver restores enabled settings at foreground entry and hands off before WebView pause',()=>{
  const activity=fs.readFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app/MainActivity.java'),'utf8'),service=fs.readFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app/RemotePollService.java'),'utf8')
- assert.match(activity,/public void onStart\(\)[\s\S]*?RemotePollService.restoreIfEnabled/)
- assert.match(activity,/public void onPause\(\)[\s\S]*?RemotePollService.restoreIfEnabled[\s\S]*?super.onPause/)
+ const start=activity.slice(activity.indexOf('public void onStart()'),activity.indexOf('private void restoreBackgroundServices()'))
+ const restore=activity.slice(activity.indexOf('private void restoreBackgroundServices()'),activity.indexOf('private final class FirstNavigation'))
+ const pause=activity.slice(activity.indexOf('public void onPause()'),activity.indexOf('public void onStop()'))
+ assert.match(start,/if \(firstResume && bridge != null && !bridge\.getWebView\(\)\.willNotDraw\(\)\)[\s\S]*?else \{\s*restoreBackgroundServices\(\);/)
+ assert.match(restore,/RemotePollService\.restoreIfEnabled\(this, false\);\s*PeakReminderService\.restoreIfEnabled\(this, false\);/)
+ assert.match(pause,/if \(firstNavigation != null\) firstNavigation\.cancel\(\);[\s\S]*restoreBackgroundServices\(\);\s*super\.onPause\(\);/)
  assert.match(service,/getBoolean\(KEY_LOGIN_EXPIRED, false\)/);assert.match(service,/onTimeout\(int startId, int foregroundServiceType\)/)
  assert.match(service,/if \(stopped \|\| pollGeneration != generation \|\| !prefs\.getBoolean\(KEY_ENABLED/)
  assert.match(service,/pending=1/, 'incremental polls request the narrow pending replay')
+})
+
+test('first navigation releases drawing and both services on start, errors or timeout',()=>{
+ const activity=fs.readFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app/MainActivity.java'),'utf8')
+ const startup=activity.slice(activity.indexOf('public void onStart()'),activity.indexOf('public void onResume()'))
+ assert.match(startup,/bridge\.addWebViewListener\(firstNavigation\);\s*bridge\.getWebView\(\)\.setWillNotDraw\(true\);\s*main\.postDelayed\(firstNavigation, 100\);/)
+ for(const event of ['onPageStarted','onReceivedError','onReceivedHttpError']){
+   assert.ok(startup.includes(event+'(WebView view) { main.post(this); }'),'defer listener removal until '+event+' returns')
+ }
+ assert.match(startup,/if \(firstNavigation != this\) return;\s*cancel\(\);\s*restoreBackgroundServices\(\);/)
+ assert.match(startup,/firstNavigation = null;\s*main\.removeCallbacks\(this\);\s*bridge\.removeWebViewListener\(this\);[\s\S]*web\.setWillNotDraw\(false\);\s*web\.invalidate\(\);/)
+ assert.match(activity,/public void onDestroy\(\) \{\s*if \(firstNavigation != null\) firstNavigation\.cancel\(\);/)
+ assert.match(activity,/if \(firstNavigation == null && getBridge\(\) != null\) \{\s*getBridge\(\)\.getWebView\(\)\.evaluateJavascript\(\s*"window\.dispatchEvent\(new Event\('dshremote:resume'\)/)
 })
 
 test('background summaries are tagged per host and canceled on removal and receiver shutdown',()=>{
