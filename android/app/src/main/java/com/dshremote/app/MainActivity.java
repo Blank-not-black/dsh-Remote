@@ -992,6 +992,10 @@ public class MainActivity extends BridgeActivity {
         if (!notice.equals(prefs.getString(prefix + "inbox_notice", ""))) {
           RemotePollService.clearInbox(MainActivity.this, owner.key);
           prefs.edit().putString(prefix + "inbox_notice", notice).remove(prefix + "inbox_seen").apply();
+          // Reconcile just the changed subscription instead of waiting out an old long poll.
+          if (prefs.getBoolean("enabled", false) && prefs.getBoolean("notify_inbox", false)) {
+            RemotePollService.configChanged(PollStore.read(prefs), true, false);
+          }
         }
       }
     }

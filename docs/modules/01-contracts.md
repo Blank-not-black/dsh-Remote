@@ -320,7 +320,9 @@ Web 轮询使用 mux/host 独立长请求（wait=25000）与 since 游标；4 �
 
 `/api/events.poll` 新增可选 `epoch` 参数及响应 `epoch/reset/baseline`。网关实例变化、序号回退或缓冲截断均可触发 reset；客户端清理旧游标，处理基线和新事件，重新同步会话。baseline 来自 collector 的当前会话及待处理请求重放记录，不是完整历史。移动 Web、桌面 Web、Android 后台和 HarmonyOS 轮询都读取该实例标识。WS 仍遵守仅下行协议，慢客户端积压超过上限后断开并按既有重连/轮询机制恢复。
 
-Android 可用收件箱登记返回的 `notice` 设置 `X-Dsh-Remote-Inbox-Notice` 请求头。已认证的 mux 轮询响应可附带 `inboxPending`，只含当前凭据和设备名下的待接收标记，用逗号分隔。空字符串表示没有待接收文件，缺少字段时保留上次状态。标记不能用于接收文件。该功能不增加轮询频率。
+Android 可用收件箱登记返回的 `notice` 设置 `X-Dsh-Remote-Inbox-Notice` 请求头。已认证的 mux 轮询响应可附带 `inboxPending`，只含当前凭据和设备名下的待接收标记，用逗号分隔。空字符串表示没有待接收文件，缺少字段时保留上次状态。标记不能用于接收文件。
+
+RC.28 的 Android 接收器可加 `X-Dsh-Remote-Inbox-Since`，传上次收到的标记列表，空列表用 `-` 表示。请求建立时若列表有变化，立即返回。入箱或处理结果持久化后，仅唤醒对应设备列表已变化的 mux 长轮询，响应前复查授权。该机制不推进事件序号，不向事件日志写文件名或下载票据。旧端省略此头时仍可收到等待期间的变动，旧网关按原有轮询节奏返回。收到快照与 Android 系统成功投递提醒分别记录。
 
 `/api/events.poll` 另增可选 `pending` 窄查询（`pending=1`）。响应新增 `pending` 数组，只含 collector 重放基线中仍待处理的 `approval/requested` 与 `question/requested` 记录；`since>0` 的增量轮询也能取到它们，用于补发此前未投递的提醒。`pending` 与 `since` 无关，首次/重置响应里可能与 `baseline` 重复，客户端必须按请求身份去重（Android 的 `seen:` tombstone 已保证同一请求只提醒一次）；resolved 事件在网关重放表里删除对应条目，不会复活。`pending=0` 或省略参数时响应不含该字段，其他取值返回 400 `bad-pending`。`pending` 不改变 `events`/`latestSeq`/`reset`/`baseline` 的既有语义，也不作为长轮询的唤醒条件（避免客户端拿同一快照忙轮询）。旧客户端完全兼容；旧网关忽略未知参数，新客户端退化为原来的“仅重置补发”行为。
 

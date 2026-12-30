@@ -279,6 +279,11 @@ module.exports = {
    check(RelayPairCapacity.accepts(pairs,"ninth"),"TLS guard has no live slot");
    pairs.put("ninth",new JSONObject());
    check(!RelayPairCapacity.accepts(pairs,"relay1"),"restoring guard still needs a slot");
+   long[] delays={500,1000,2000,2000,2000,2000,4000,8000,16000,30000,30000};
+   for(int i=0;i<delays.length;i++){
+    check(RemotePollService.retryDelay(i+1,30000)==delays[i],"fast transient retries then quiet backoff");
+    check(RemotePollService.retryDelay(i+1,1500)<=1500,"configured ceiling");
+   }
    check(RemotePollService.waitMillis(8)==25000&&RemotePollService.waitMillis(9)==12500
      &&RemotePollService.waitMillis(16)==12500&&RemotePollService.waitMillis(48)==4166,"bounded listener waves");
    try(RemotePollService.PollReader reader=new RemotePollService.PollReader(new java.io.ByteArrayInputStream(new byte[12*1024*1024+1]))){

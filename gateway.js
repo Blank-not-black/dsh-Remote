@@ -7482,18 +7482,36 @@ function hostTaskResume(query, latestSeq) {
   return { since, events }
 }
 
-function attachInboxNotices(req, url, payload) {
+function inboxSubscription(req, url, kind) {
   const notice = req.headers['x-dsh-remote-inbox-notice']
-  if (payload.kind !== 'mux' || req.quickTunnel || !/^[a-f0-9]{64}$/.test(notice || '')) return
+  if (kind !== 'mux' || req.quickTunnel || !/^[a-f0-9]{64}$/.test(notice || '')) return
   const token = tokenOf(req, url)
-  if (token) payload.inboxPending = fileInbox.notices(inboxAuthHash(token), notice)
+  if (!token) return
+  const auth = inboxAuthHash(token)
+  const current = fileInbox.notices(auth, notice)
+  // Older clients omit the cursor. They still get woken by the next change.
+  const cursor = req.headers['x-dsh-remote-inbox-since']
+  const previous = cursor === '-' ? '' : /^[a-f0-9]{24}(,[a-f0-9]{24}){0,19}$/.test(cursor || '') ? cursor : current
+  return { auth, notice, current, previous }
+}
+
+// A change to one inbox must never wake a different device's idle connection.
+// Run only after the snapshot is durable. The response path rechecks authorization.
+function wakeInboxPolls(auth, notice) {
+  for (const waiter of eventPollWaiters.mux) {
+    const inbox = waiter.inbox
+    if (!inbox || (auth && auth !== inbox.auth) || (notice && notice !== inbox.notice)) continue
+    const next = fileInbox.notices(inbox.auth, inbox.notice)
+    if (next !== undefined && next !== (inbox.previous ?? '')) finishEventPollWaiter(waiter)
+  }
 }
 
 function sendEventPollResponse(waiter, payload) {
   if (waiter.req.destroyed || waiter.res.destroyed) return
   const row = waiter.req.webSession
   if ((row && webSessions.get(row.key) !== row) || !authorized(waiter.req,waiter.url)) return waiter.res.destroy()
-  attachInboxNotices(waiter.req, waiter.url, payload)
+  const inbox = waiter.inbox
+  if (inbox) payload.inboxPending = fileInbox.notices(inbox.auth, inbox.notice)
   cors(waiter.res)
   sendHttpBody(waiter.res, 200, {
     'content-type': 'application/json; charset=utf-8',
@@ -7731,8 +7749,10 @@ function serveEventPoll(req, res, url) {
   // Pending replay is not a wake-up condition: answering an empty long poll
   // immediately with the same still-pending snapshot would make the client
   // re-request in a tight loop. It is attached when the poll would return anyway.
-  if (payload.events.length || payload.reset || payload.baseline.length || wait <= 0 || EVENT_POLL_WAIT_MAX <= 0) {
-    attachInboxNotices(req, url, payload)
+  const inbox = inboxSubscription(req, url, kind)
+  const inboxChanged = inbox?.current !== undefined && inbox.current !== inbox.previous
+  if (inboxChanged || payload.events.length || payload.reset || payload.baseline.length || wait <= 0 || EVENT_POLL_WAIT_MAX <= 0) {
+    if (inbox) payload.inboxPending = inbox.current
     cors(res)
     sendHttpBody(res, 200, {
       'content-type': 'application/json; charset=utf-8',
@@ -7740,7 +7760,7 @@ function serveEventPoll(req, res, url) {
     }, JSON.stringify(payload), true)
     return
   }
-  const waiter = { req, res, url, kind, since, epoch, withPending, timer: null }
+  const waiter = { req, res, url, kind, since, epoch, withPending, inbox, timer: null }
   trackWebStream(req,res)
   device.sockets.add(res)
   res.once('close', () => {
@@ -12268,7 +12288,7 @@ function proxyApi(req, res, url) {
 }
 
 // BEGIN FILE INBOX — local durable single-file deliveries, no external service.
-function createFileInbox({ root, resolveSource, validAuth, now = Date.now, maxFile = 50 * 1024 * 1024, ttl = 86400000 }) {
+function createFileInbox({ root, resolveSource, validAuth, onPendingChange = () => {}, now = Date.now, maxFile = 50 * 1024 * 1024, ttl = 86400000 }) {
   const digest = value => crypto.createHash('sha256').update(value).digest('hex')
   const fail = (code, status = 400) => Object.assign(new Error(code), { code, status })
   const idOk = value => typeof value === 'string' && value.length >= 16 && value.length <= 80 && !/[^a-zA-Z0-9-]/.test(value)
@@ -12347,6 +12367,7 @@ function createFileInbox({ root, resolveSource, validAuth, now = Date.now, maxFi
       }
       d.name = String(name || 'Remote 设备').replace(/[\x00-\x1f]/g, '').slice(0, 60)
       d.lastSeenAt = now(); save()
+      if (legacy) onPendingChange(auth)
       return { id: d.id, name: d.name, maxFile, ttl, notice: digest('notice:' + d.keyHash) }
     }),
     // The background capability can only read opaque pending markers.
@@ -12354,7 +12375,7 @@ function createFileInbox({ root, resolveSource, validAuth, now = Date.now, maxFi
     notices(auth, notice) {
       if (!state) {
         // Load on first use after restart without delaying the event poll.
-        if (!this.loading) this.loading = lock(() => {}).catch(() => {}).finally(() => { this.loading = null })
+        if (!this.loading) this.loading = lock(() => onPendingChange()).catch(() => {}).finally(() => { this.loading = null })
         return
       }
       const d = state.devices.find(item => item.auth === auth && digest('notice:' + item.keyHash) === notice)
@@ -12406,6 +12427,7 @@ function createFileInbox({ root, resolveSource, validAuth, now = Date.now, maxFi
         const row = { id: body.id, deviceId: recipient.id, auth: recipient.auth, requestHash, fileName: path.basename(source).replace(/[\x00-\x1f]/g, '').slice(0, 180), size, sha256: hasher.digest('hex'), phase: 'pending', title: String(body.title || '').slice(0, 120), message: String(body.message || '').slice(0, 600), sessionId: body.sessionId.slice(0, 200), createdAt: now(), updatedAt: now(), expiresAt: now() + ttl }
         state.transfers.push(row)
         try { save() } catch (e) { state.transfers = state.transfers.filter(row => row.id !== body.id); await fs.promises.unlink(file(body.id)); throw e }
+        onPendingChange(recipient.auth, digest('notice:' + recipient.keyHash))
         return view(row)
       } finally {
         await input?.close(); await output?.close()
@@ -12424,12 +12446,14 @@ function createFileInbox({ root, resolveSource, validAuth, now = Date.now, maxFi
         if (row.phase === 'rejected') return view(row)
         if (row.phase !== 'pending') throw fail('transfer-already-decided', 409)
         row.phase = 'rejected'; row.updatedAt = now(); save()
+        onPendingChange(auth, digest('notice:' + digest(key)))
         try { fs.unlinkSync(file(row.id)) } catch (e) { if (e.code !== 'ENOENT') throw e }
         return view(row)
       }
       if (action !== 'accept' || !['pending', 'accepted', 'downloading', 'failed'].includes(row.phase)) throw fail('transfer-already-decided', 409)
       const ticket = crypto.randomBytes(24).toString('hex')
       row.phase = 'accepted'; row.ticketHash = digest(ticket); row.ticketExpiresAt = Math.min(row.expiresAt, now() + 1800000); row.updatedAt = now(); save()
+      onPendingChange(auth, digest('notice:' + digest(key)))
       return { ...view(row), ticket }
     }),
     download: (auth, id, ticket) => lock(async () => {
@@ -12453,6 +12477,7 @@ function createFileInbox({ root, resolveSource, validAuth, now = Date.now, maxFi
 // END FILE INBOX STORE
 const inboxAuthHash = token => crypto.createHash('sha256').update(String(token || '')).digest('hex')
 const fileInbox = createFileInbox({
+  onPendingChange: wakeInboxPolls,
   root: path.join(INSTANCE_DIR, 'file-inbox'),
   validAuth: hash => {
     // Match live request identities on this host. Never authorize a pending or revoked pairing.

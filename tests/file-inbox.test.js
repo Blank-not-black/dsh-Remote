@@ -220,3 +220,45 @@ test('store: expiry, file limit, corruption, restart and changed snapshot fail c
   fs.writeFileSync(path.join(options.root, 'index.json'), '{broken')
   await assert.rejects(c.createFileInbox(options).devices(), /storage-invalid/)
 })
+
+test('inbox long polls wake on durable changes only for the receiver, including a missed transition during reconnect', async t => {
+  const s = await setup(t), keyA = key(), keyB = key()
+  const register = async receiver => (await s.api('/api/file-inbox', { action: 'register-device', name: 'QA' }, receiver)).body
+  const a = await register(keyA), b = await register(keyB)
+  const auth = { authorization: 'Bearer ' + s.token }
+  const cursor = await (await fetch(s.base + '/api/events.poll?kind=mux', { headers: auth })).json()
+  const poll = async (device, since, wait = 6000) => {
+    const headers = { ...auth, 'x-dsh-remote-inbox-notice': device.notice }
+    if (since) headers['x-dsh-remote-inbox-since'] = since
+    const r = await fetch(s.base + '/api/events.poll?kind=mux&pending=1&since=' + cursor.latestSeq +
+      '&epoch=' + cursor.epoch + '&wait=' + wait, { headers, signal: AbortSignal.timeout(3500) })
+    assert.equal(r.status, 200)
+    return r.json()
+  }
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const send = { action: 'send', id: crypto.randomUUID(), path: path.join(s.tmpRoot, 'sample.txt'),
+    workspaceRoot: s.tmpRoot, deviceId: a.id, sessionId: 'qa' }
+  let otherReturned = false
+  const other = poll(b, '-', 1200).then(r => { otherReturned = true; return r })
+  const first = poll(a, '-'), legacy = poll(a)
+  await pause(120)
+  assert.equal((await s.api('/admin/api/file-inbox', send)).status, 200)
+  const value = await first
+  assert.match(value.inboxPending, /^[0-9a-f]{24}$/)
+  assert.equal((await legacy).inboxPending, value.inboxPending)
+  assert.equal(value.latestSeq, cursor.latestSeq)
+  assert.deepEqual(value.events, [])
+  assert.equal(otherReturned, false)
+  // Simulate an offline receiver that missed the wake-up.
+  assert.equal((await poll(a, '-')).inboxPending, value.inboxPending)
+  let returned = false
+  const removal = poll(a, value.inboxPending).then(r => { returned = true; return r })
+  await pause(100)
+  await s.api('/admin/api/file-inbox', send)
+  await pause(100)
+  assert.equal(returned, false, 'repeated send or unchanged cursor must not wake the waiter')
+  assert.equal((await s.api('/api/file-inbox', { action: 'reject', id: send.id }, keyA)).status, 200)
+  assert.equal((await removal).inboxPending, '')
+  assert.equal((await poll(a, value.inboxPending)).inboxPending, '')
+  assert.equal((await other).inboxPending, '')
+})

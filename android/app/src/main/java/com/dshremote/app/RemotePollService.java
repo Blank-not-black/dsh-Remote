@@ -47,6 +47,15 @@ public class RemotePollService extends Service {
   private static final int MAX_POLL_CHARS = 12 * 1024 * 1024;
   private static final java.util.concurrent.Semaphore LARGE_POLLS = new java.util.concurrent.Semaphore(2, true);
 
+  // A broken transport should not cost a full quiet-poll interval. Bound the
+  // burst, then back off to the user's interval for a persistently offline host.
+  static long retryDelay(int failures, long interval) {
+    if (failures <= 0 || failures > 9) return interval;
+    long delay = failures == 1 ? 500L : failures == 2 ? 1000L
+        : failures <= 6 ? 2000L : 2000L << (failures - 6);
+    return Math.min(interval, delay);
+  }
+
   static int waitMillis(int hosts) {
     // Both channels return to the tail of the FIFO after every response.
     // A round through all healthy listeners should take about one long poll.
@@ -250,10 +259,12 @@ public class RemotePollService extends Service {
     synchronized (PendingNotifications.class) {
       if (stopped || !running) return;
       if (restart || !enabled) generation++;
+      SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
       for (Listener listener : new ArrayList<>(listeners.values())) {
         PollHosts.Host replacement = next.hosts.get(listener.host.owner.key);
         if (enabled && !restart && listener.host.sameRoutes(replacement)
-            && listener.clientId.equals(next.clientId)) continue;
+            && listener.clientId.equals(next.clientId)
+            && listener.notice.equals(inboxNotice(prefs, replacement))) continue;
         listener.cancel();
         listeners.remove(listener.host.owner.key);
       }
@@ -263,7 +274,7 @@ public class RemotePollService extends Service {
       if (!enabled) return;
       for (PollHosts.Host host : next.hosts.values()) {
         if (!listeners.containsKey(host.owner.key)) {
-          Listener listener = new Listener(host, next.clientId);
+          Listener listener = new Listener(host, next.clientId, inboxNotice(prefs, host));
           listeners.put(host.owner.key, listener);
           listener.start();
         }
@@ -271,17 +282,25 @@ public class RemotePollService extends Service {
     }
   }
 
+  private static String inboxNotice(SharedPreferences prefs, PollHosts.Host host) {
+    return prefs.getBoolean("notify_inbox", false) ? prefs.getString(host.prefix + "inbox_notice", "") : "";
+  }
+
   static void clearInbox(Context context, String key) {
     NotificationManager nm = context.getSystemService(NotificationManager.class);
     if (nm != null) nm.cancel("inbox:" + key, INBOX_NOTIFICATION_ID);
+  }
+
+  private static boolean validInboxSnapshot(String pending) {
+    return pending != null && pending.length() <= 500
+        && (pending.isEmpty() || pending.matches("[a-f0-9]{24}(,[a-f0-9]{24}){0,19}"));
   }
 
   // Apply only after the same membership, generation and route checks as events.
   void inboxSnapshot(SharedPreferences prefs, PendingNotifications.Owner owner, String prefix,
       String notice, String pending) {
     if (notice.isEmpty() || !prefs.getBoolean("notify_inbox", false)
-        || !notice.equals(prefs.getString(prefix + "inbox_notice", "")) || pending == null
-        || pending.length() > 500 || (!pending.isEmpty() && !pending.matches("[a-f0-9]{24}(,[a-f0-9]{24}){0,19}"))) return;
+        || !notice.equals(prefs.getString(prefix + "inbox_notice", "")) || !validInboxSnapshot(pending)) return;
     String previous = prefs.getString(prefix + "inbox_seen", "");
     if (previous.equals(pending)) return;
     boolean fresh = false;
@@ -378,13 +397,14 @@ public class RemotePollService extends Service {
    * (or for an idle 25-second host poll) to pick up the next message. */
   private final class Listener {
     final PollHosts.Host host;
-    final String clientId;
+    final String clientId, notice;
     final PollHosts.Selection selection;
     final int pollGeneration = generation;
     final Channel mux = new Channel("mux"), status = new Channel("host");
     volatile boolean cancelled;
 
-    Listener(PollHosts.Host host, String clientId) {
+    Listener(PollHosts.Host host, String clientId, String notice) {
+      this.notice = notice;
       this.host = host;
       this.clientId = clientId;
       selection = new PollHosts.Selection(host);
@@ -414,6 +434,8 @@ public class RemotePollService extends Service {
     private final class Channel implements Runnable {
       final String kind;
       boolean longPoll;
+      int transportFailures;
+      String inboxCursor;
       volatile int connectionRevision;
       volatile HttpURLConnection connection;
       Listener listener() { return Listener.this; }
@@ -470,8 +492,13 @@ public class RemotePollService extends Service {
               status.disconnectBefore(selection.revision());
             }
             expired = selection.expired();
+            if (code != 0) transportFailures = 0;
             if (expired) delay = Math.max(delay, 90000L);
             else if (code == 200 ? longPoll : !selection.exhausted()) delay = 250L;
+            else if (code == 0) {
+              transportFailures = Math.min(10, transportFailures + 1);
+              delay = retryDelay(transportFailures, delay);
+            }
           }
           synchronized (PendingNotifications.class) {
             if (!current()) return;
@@ -529,9 +556,13 @@ public class RemotePollService extends Service {
       conn.setInstanceFollowRedirects(false);
       conn.setConnectTimeout(10000);
       conn.setReadTimeout(45000);
-      String notice = "mux".equals(kind) && prefs.getBoolean("notify_inbox", false)
-          ? prefs.getString(prefix + "inbox_notice", "") : "";
-      if (!notice.isEmpty()) conn.setRequestProperty("X-Dsh-Remote-Inbox-Notice", notice);
+      String notice = "mux".equals(kind) ? listener.notice : "";
+      if (!notice.isEmpty()) {
+        conn.setRequestProperty("X-Dsh-Remote-Inbox-Notice", notice);
+        String cursor = channel.inboxCursor;
+        if (cursor == null) cursor = prefs.getString(prefix + "inbox_seen", "");
+        conn.setRequestProperty("X-Dsh-Remote-Inbox-Since", cursor.isEmpty() ? "-" : cursor);
+      }
       conn.setRequestProperty("Accept-Encoding", "gzip");
       conn.setRequestProperty("Authorization", "Bearer " + token);
       conn.setRequestProperty("X-Dsh-Remote-Client", "app");
@@ -557,7 +588,13 @@ public class RemotePollService extends Service {
           owner = PollStore.read(prefs).find(base, token);
           if (owner == null || !owner.key.equals(listener.host.owner.key)) return 0;
           channel.longPoll = obj.optBoolean("waitSupported", false);
-          inboxSnapshot(prefs, owner, prefix, notice, obj.optString("inboxPending", null));
+          String pending = obj.optString("inboxPending", null);
+          if (!notice.isEmpty() && validInboxSnapshot(pending)) {
+            // Transport progress is separate from the successful-notification receipt.
+            // A denied notification must not turn a long poll into a busy loop.
+            channel.inboxCursor = pending;
+            inboxSnapshot(prefs, owner, prefix, notice, pending);
+          }
           JSONArray events = obj.optJSONArray("events");
           int latestSeq = obj.optInt("latestSeq", since);
           String currentEpoch = obj.optString("epoch", "");
