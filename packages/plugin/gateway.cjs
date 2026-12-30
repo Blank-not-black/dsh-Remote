@@ -9084,6 +9084,15 @@ function serveFeedback(req, res, url, admin = false) {
 }
 
 // ---------- 静态文件 ----------
+// Only the current bundle's stamped JS/CSS can skip a browser round trip.
+// Unstamped development builds and older pages retain normal validation.
+const staticBuildId = (() => {
+  try {
+    const build = JSON.parse(fs.readFileSync(path.join(PUBLIC_DIR, 'build.json'), 'utf8'))
+    if (build.version === VERSION && /^[a-f0-9]{64}$/.test(build.buildId)) return build.buildId
+  } catch {}
+  return ''
+})()
 const staticAssetCache = new Map()
 const staticAssetCacheBudget = 8 * 1024 * 1024
 let staticAssetCacheBytes = 0
@@ -9520,8 +9529,12 @@ function serveStatic(req, res, url) {
     cors(res)
     const ims = req.headers['if-modified-since']
     const matched = req.headers['if-none-match']
-    const cache = ['/harmonyos-update.json','/build.json'].includes(pathname) ? 'no-store' : publicUpdates.has(pathname) ? 'public, max-age=300' : 'private, no-cache'
+    const stamped = staticBuildId && (ext === '.js' || ext === '.css') && url.search === '?dsr-build=' + staticBuildId
+    const cache = ['/harmonyos-update.json','/build.json'].includes(pathname) ? 'no-store'
+      : publicUpdates.has(pathname) ? 'public, max-age=300'
+      : stamped ? 'private, max-age=300, must-revalidate' : 'private, no-cache'
     const headers = { 'content-type': type, 'cache-control': cache, 'last-modified': lastModified, etag }
+    if (stamped) headers.vary = 'Cookie, Authorization'
     if (text) addEncodingVary(headers, res.getHeader('vary'))
     if (cache !== 'no-store' && (matched ? String(matched).split(',').some(v => v.trim() === etag || v.trim() === '*') : !versioned && ims && new Date(ims).getTime() >= mtimeSec)) {
       res.writeHead(304, headers)
@@ -10219,6 +10232,13 @@ function fsJson(res, status, body, extraHeaders = {}) {
   res.end(JSON.stringify(body))
 }
 
+// Only compress successful directory and text-preview reads. File bytes,
+// resume offsets, upload receipts and errors keep their own wire format.
+function fsReadJson(res, body) {
+  cors(res)
+  sendHttpBody(res, 200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, JSON.stringify(body), true)
+}
+
 function fsAuthorized(req, url, res) {
   const ok = authorized(req, url)
   touchDevice(req, ok ? {} : { failedAuth: true })
@@ -10373,6 +10393,7 @@ function fsIfRangeMatches(value, etag, mtimeMs) {
   return Number.isFinite(time) && time >= Math.floor(Number(mtimeMs) / 1000) * 1000
 }
 
+const compareFileNames = new Intl.Collator('zh-CN', { numeric: true }).compare
 async function fsList(req, res, url) {
   if (req.method !== 'GET') {
     res.writeHead(405, { allow: 'GET' })
@@ -10422,9 +10443,9 @@ async function fsList(req, res, url) {
   }
   entries.sort((a, b) => {
     if (a.type !== b.type) return a.type === 'dir' ? -1 : 1
-    return a.name.localeCompare(b.name, 'zh-CN', { numeric: true })
+    return compareFileNames(a.name, b.name)
   })
-  fsJson(res, 200, {
+  fsReadJson(res, {
     path: resolved.abs,
     entries,
     roots: FS_ROOTS,
@@ -10533,7 +10554,7 @@ async function fsPreview(req, res, url) {
   } catch (err) {
     return fsJson(res, 403, { error: 'permission-denied', detail: err.message })
   }
-  fsJson(res, 200, { name, path: resolved.abs, extension, size: st.size, content })
+  fsReadJson(res, { name, path: resolved.abs, extension, size: st.size, content })
 }
 
 function fsValidName(name) {

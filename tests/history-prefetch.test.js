@@ -7,7 +7,9 @@ const path = require('node:path')
 const vm = require('node:vm')
 const H = require('../public/history.js')
 
-const app = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8')
+for (const file of ['app.js', 'desktop/desktop.js']) test.describe(file, () => {
+const app = fs.readFileSync(path.join(__dirname, '..', 'public', file), 'utf8')
+const endOfLoad = file === 'app.js' ? 'function insertLiveEvent(' : 'const INTERESTING_EVENTS'
 
 function prefetchHarness() {
   const start = app.indexOf('function prefetchSessionHistory(')
@@ -33,7 +35,7 @@ function prefetchHarness() {
 
 test('预取请求在缓存恢复之前发出并与 loadHistory 复用', () => {
   const openStart = app.indexOf('async function openSession(')
-  const openEnd = app.indexOf('function sessionHasPendingActivity(', openStart)
+  const openEnd = app.indexOf(file === 'app.js' ? 'function sessionHasPendingActivity(' : 'async function closeSession(', openStart)
   const open = app.slice(openStart, openEnd)
   assert.ok(open.indexOf('prefetchSessionHistory(id)') >= 0, 'openSession 应创建预取')
   assert.ok(open.indexOf('prefetchSessionHistory(id)') < open.indexOf('restoreCachedHistory()'), '预取必须早于缓存恢复')
@@ -59,7 +61,7 @@ test('prefetchSessionHistory 复用 rpc 并带上子会话参数', async () => {
 })
 
 test('loadHistory 使用预取结果，不再发起第二个 RPC', async () => {
-  const source = app.slice(app.indexOf('function trimVisible('), app.indexOf('function insertLiveEvent('))
+  const source = app.slice(app.indexOf('function trimVisible('), app.indexOf(endOfLoad))
   const state = {
     byId: new Map(),
     current: 'a',
@@ -104,7 +106,7 @@ test('loadHistory 使用预取结果，不再发起第二个 RPC', async () => {
 })
 
 test('取消（切换会话/返回）会中断预取，且不再渲染旧结果', async () => {
-  const source = app.slice(app.indexOf('function trimVisible('), app.indexOf('function insertLiveEvent('))
+  const source = app.slice(app.indexOf('function trimVisible('), app.indexOf(endOfLoad))
   const state = {
     byId: new Map(),
     current: 'a',
@@ -145,4 +147,6 @@ test('取消（切换会话/返回）会中断预取，且不再渲染旧结果'
   await pending
   assert.notEqual(state.history.loaded, true, '已取消的结果不应写入历史')
   assert.equal(state.history.loading, false)
+})
+
 })

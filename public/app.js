@@ -264,7 +264,7 @@ for (const key of ['server', 'token']) {
 }
 function captureConnection() {
   const generation = connectionGeneration, server = state.server, token = state.token
-  return { server, token, valid: () => generation === connectionGeneration && server === state.server && token === state.token }
+  return { server, token, generation, valid: () => generation === connectionGeneration && server === state.server && token === state.token }
 }
 
 
@@ -3426,7 +3426,7 @@ async function refreshAll() {
   renderPending(); renderQueue(); renderJobs(); updateConn()
 }
 
-async function refreshSessions() {
+async function refreshSessions({ workbench = true } = {}) {
   if(typeof restoreCachedSessionList==='function')restoreCachedSessionList()
   const connection = captureConnection(), request = ++sessionsRequest
   const owner = typeof realtimeStreams !== 'undefined' && realtimeStreams?.ownerLink
@@ -3467,10 +3467,11 @@ async function refreshSessions() {
     globalThis.DshDeviceHub?.sessions(true)
     if(typeof window!=='undefined')window.DshDoctorEntry?.consumeSessionLink(openSession,state.byId)
     renderSessions()
-    refreshWorkbench()
     if (typeof sessionManager !== 'undefined') sessionManager?.hydrate?.()
     return true
   })
+  // Workspace metadata is independent of session.list. Never block the list on it.
+  if (workbench) void refreshWorkbench()
   refreshSessions.latest = update
   return update
 }
@@ -3862,7 +3863,7 @@ function renderWorkspaceNavigation() {
 async function refreshWorkbench({ discover = false } = {}) {
   const connection = captureConnection(), request = ++workbenchRequest
   const valid = () => connection.valid() && request === workbenchRequest
-  const sharedRead = (name, read) => window.DshNetwork?.shareRead ? window.DshNetwork.shareRead(JSON.stringify([connection.server, connection.token, name]), read) : read()
+  const sharedRead = (name, read) => window.DshNetwork?.shareRead ? window.DshNetwork.shareRead(JSON.stringify([connection.server, connection.token, connection.generation, name]), read) : read()
   if (!state.token) return
   const workspaceRead = sharedRead('workspace.list', () => connection.valid() ? rpc('workspace.list', {}) : null).catch(() => null)
   try {
@@ -4252,6 +4253,7 @@ async function openSession(id) {
   const historyPrefetch = prefetchSessionHistory(id)
   let historyPrefetchCancelled = false
   openingHistory.loadController = historyPrefetch.controller
+  openingHistory.loading = true
   document.body.classList.add('in-session')
   showView('view-session')
   if (typeof restoreComposerDraft === 'function') restoreComposerDraft(id)
@@ -4278,9 +4280,12 @@ async function openSession(id) {
     getConversationView().reset()
   }
   if(state.current!==id||state.history!==openingHistory||!openingConnection.valid()){historyPrefetch.controller.abort();return}
+  if (!historyPrefetchCancelled && openingHistory.loadController !== historyPrefetch.controller) return
+  openingHistory.loading = false
   await loadHistory(true, historyPrefetchCancelled ? null : historyPrefetch)
+  if (state.current !== id || state.history !== openingHistory || !openingConnection.valid()) return
   renderSessionCards()
-  refreshSessions()
+  void refreshSessions({ workbench: false })
 }
 
 function sessionHasPendingActivity(sessionId, session) {
@@ -6035,7 +6040,7 @@ function initSessionManagementUi() {
     archivedSessionIds: () => state.wbArchived || [],
     pinnedSessionIds: () => state.wbPinned || [],
     titleOf: session => titleOf(session),
-    refresh: async () => { await Promise.all([refreshWorkbench(), refreshSessions()]) },
+    refresh: async () => { await Promise.all([refreshWorkbench(), refreshSessions({ workbench: false })]) },
     confirm: workspaceRemovalConfirmation,
     promptTitle: promptWorkspaceTitle,
     toast,
@@ -7306,6 +7311,8 @@ function clearFsServerView() {
     if (typeof setFsButtons === 'function') setFsButtons(false)
   }
   filesRequest++
+  state.fs.listController?.abort()
+  state.fs.listController = null
   fsPreviewGeneration++
   state.fs.path = null
   state.fs.initial = null
@@ -7565,12 +7572,15 @@ function fsAuthError(status) {
 async function loadFs(dir, { silent = false, resetRoot = false } = {}) {
   const connection = captureConnection(), request = ++filesRequest
   const valid = () => connection.valid() && request === filesRequest
+  state.fs.listController?.abort()
   if (!state.token) {
     $('fs-path').textContent = t('fs.noToken')
     $('fs-list').innerHTML = '<div class="empty">' + t('fs.goSettings') + '</div>'
     return
   }
   if (resetRoot) { state.fs.initial = null; state.fs.path = null }
+  const controller = new AbortController()
+  state.fs.listController = controller
   state.fs.loading = true
   const target = dir ?? state.fs.path ?? ''
   if (!silent) {
@@ -7578,7 +7588,7 @@ async function loadFs(dir, { silent = false, resetRoot = false } = {}) {
     $('fs-path').textContent = target ? '…' + target.slice(-40) : t('fs.loading')
   }
   try {
-    const res = await fetch(fsApiUrl('/list', target ? { path: target } : {}), { headers: fsHeaders() })
+    const res = await fetch(fsApiUrl('/list', target ? { path: target } : {}), { headers: fsHeaders(), signal: controller.signal })
     if (!valid()) return
     if (res.status === 401) { fsAuthError(401); return }
     const data = await res.json().catch(() => ({}))
@@ -7603,7 +7613,7 @@ async function loadFs(dir, { silent = false, resetRoot = false } = {}) {
     $('fs-list').innerHTML = `<div class="empty">${esc(t('fs.loadFailed', { msg: e.message || t('fs.networkError') }))}</div>`
     if (!silent) toast(t('fs.loadFailedToast', { msg: e.message }), 'err')
   } finally {
-    if (request === filesRequest) state.fs.loading = false
+    if (request === filesRequest) { state.fs.loading = false; state.fs.listController = null }
   }
 }
 

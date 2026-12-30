@@ -18,7 +18,7 @@ function fixture(file) {
     return elements.get(id)
   }
   const store = new Map()
-  const context = vm.createContext({ $, AbortSignal, TextEncoder, Uint8Array, Uint32Array, Map, Set, clearTimeout, setTimeout,
+  const context = vm.createContext({ $, AbortController, AbortSignal, wbRefreshTimer: null, TextEncoder, Uint8Array, Uint32Array, Map, Set, clearTimeout, setTimeout,
     location: { origin: 'http://origin' }, window: {DshSessionPresets:{selection:()=>({valid:true,payload:{}})}},
     LS: { get: (key, fallback) => store.get(key) ?? fallback, set: (key, value) => store.set(key, value), del: key => store.delete(key) },
     emptyHistory: () => ({ visible: [] }), emptyDesktopHistory: () => ({ visible: [] }), scheduleHistoryCacheSave() {},
@@ -117,7 +117,7 @@ for (const file of sources) {
     const { context: c, source } = fixture(file)
     const old = deferred(), newer = deferred(); let count = 0
     c.safeRpc = () => (++count === 1 ? old.promise : newer.promise)
-    vm.runInContext(section(source, 'async function refreshSessions()'), c)
+    vm.runInContext(section(source, 'async function refreshSessions('), c)
     const a = c.refreshSessions(); c.state.server = 'http://B'
     const b = c.refreshSessions(); newer.resolve({ items: [{ sessionId: 'B' }] }); await b
     old.resolve({ items: [{ sessionId: 'A' }] }); await a
@@ -129,6 +129,21 @@ for (const file of sources) {
     first.resolve({ items: [{ sessionId: 'old' }] }); await p1
     assert.equal(c.state.sessions[0].sessionId, 'new')
   })
+  test(file + ': workbench starts alongside the list and cannot block it', async () => {
+    const { context: c, source } = fixture(file)
+    vm.runInContext(section(source, 'async function refreshSessions('), c)
+    const events = [], listing = deferred(), workspace = deferred()
+    c.safeRpc = method => { events.push(method); return listing.promise }
+    c.refreshWorkbench = () => { events.push('workbench'); return workspace.promise }
+    const ready = c.refreshSessions()
+    assert.deepEqual(events, ['session.list', 'workbench'])
+    listing.resolve({ items: [{ sessionId: 'ready' }] })
+    await ready
+    assert.equal(c.state.sessions[0].sessionId, 'ready')
+    workspace.resolve()
+    await c.refreshSessions({ workbench: false })
+    assert.deepEqual(events, ['session.list', 'workbench', 'session.list'])
+  })
   test(file + ': file lists guard both response body delay and directory request order', async () => {
     const { context: c, source } = fixture(file)
     vm.runInContext(section(source, 'async function loadFs('), c)
@@ -138,11 +153,15 @@ for (const file of sources) {
     body.resolve({ path: '/A/private', roots: ['/A'], entries: [] }); await p
     assert.equal(c.state.fs.path, null)
     const first = deferred(), second = deferred(); let count = 0
-    c.fetch = () => (++count === 1 ? first.promise : second.promise)
+    const signals = []
+    c.fetch = (_, options) => { signals.push(options.signal); return ++count === 1 ? first.promise : second.promise }
     const p1 = c.loadFs('/old'), p2 = c.loadFs('/new')
+    assert.equal(signals[0].aborted, true)
+    assert.equal(signals[1].aborted, false)
     second.resolve({ ok: true, status: 200, json: async () => ({ path: '/new', entries: [] }) }); await p2
     first.resolve({ ok: true, status: 200, json: async () => ({ path: '/old', entries: [] }) }); await p1
     assert.equal(c.state.fs.path, '/new')
+    assert.equal(c.state.fs.listController, null)
   })
   for (const stage of ['mkdir', 'listing', 'workspace', 'session', 'refresh']) {
     test(file + ': workspace creation stops after connection switches during ' + stage, async () => {
@@ -509,7 +528,7 @@ test('mobile reconnect follows the latest live list, including failure, without 
     const first = deferred(), second = deferred()
     let calls = 0
     c.safeRpc = () => ++calls === 1 ? first.promise : second.promise
-    vm.runInContext(section(source, 'async function refreshSessions()') + '\n' + section(source, 'async function reloadHostSessions()'), c)
+    vm.runInContext(section(source, 'async function refreshSessions(') + '\n' + section(source, 'async function reloadHostSessions()'), c)
     c.state.byId.set('same', { sessionId:'same', cached:true })
     const navigation = c.reloadHostSessions()
     const background = c.refreshSessions()

@@ -18,6 +18,60 @@ test('Gateway gzip and ETag reduce actual transferred JS bytes and retain exact 
  const head=await request(s.base+'/app.js',{authorization:'Bearer '+s.token,'accept-encoding':'gzip'},'HEAD');assert.equal(head.body.length,0);assert.equal(Number(head.headers['content-length']),identity.body.length)
  const small=await request(s.base+'/version.json',{'accept-encoding':'gzip'});assert.equal(small.headers['content-encoding'],undefined)
 })
+test('Only the active stamped web bundle gets a short private freshness window',async t=>{
+ const s=await createRealisticStack();t.after(()=>s.stop())
+ const headers={authorization:'Bearer '+s.token}
+ const marker=await request(s.base+'/build.json',headers)
+ assert.equal(marker.headers['cache-control'],'no-store')
+ const {buildId}=JSON.parse(marker.body)
+ const stamp='?dsr-build='+buildId
+ for(const asset of ['/app.js','/styles.css','/desktop/desktop.js']){
+  const fresh=await request(s.base+asset+stamp,headers)
+  assert.equal(fresh.status,200)
+  assert.equal(fresh.headers['cache-control'],'private, max-age=300, must-revalidate')
+  for (const name of ['Cookie','Authorization','Origin','Accept-Encoding']) assert.ok(fresh.headers.vary.split(/,\s*/).includes(name))
+  const validated=await request(s.base+asset+stamp,{...headers,'if-none-match':fresh.headers.etag})
+  assert.equal(validated.status,304)
+  assert.equal(validated.headers['cache-control'],fresh.headers['cache-control'])
+ }
+ assert.equal((await request(s.base+'/index.html'+stamp)).headers['cache-control'],'no-store')
+ for(const asset of ['/app.js','/app.js?dsr-build='+'0'.repeat(64),'/app.js'+stamp+'&extra=1']){
+  const res=await request(s.base+asset,headers)
+  assert.equal(res.headers['cache-control'],'private, no-cache',asset)
+ }
+})
+test('File list and text preview negotiate gzip with no storage and identical JSON',async t=>{
+ const s=await createRealisticStack();t.after(()=>s.stop())
+ const dir=path.join(s.tmpRoot,'example')
+ fs.mkdirSync(dir)
+ for(let n=1;n<=150;n++)fs.writeFileSync(path.join(dir,'文档'+n+'.txt'),'')
+ const file=path.join(dir,'文档2.txt')
+ fs.writeFileSync(file,'A preview containing repeated text and 中文.\n'.repeat(500))
+ const headers={authorization:'Bearer '+s.token}
+ for(const [route,target] of [['list',dir],['preview',file]]){
+  const url=s.base+'/fs/'+route+'?path='+encodeURIComponent(target)
+  const raw=await request(url,{...headers,'accept-encoding':'identity'})
+  const zipped=await request(url,{...headers,'accept-encoding':'gzip'})
+  assert.equal(raw.status,200)
+  assert.equal(zipped.headers['content-encoding'],'gzip')
+  assert.equal(zipped.headers['cache-control'],'no-store')
+  assert.match(zipped.headers.vary,/Accept-Encoding/)
+  assert.match(zipped.headers.vary,/Origin/)
+  assert.deepEqual(zlib.gunzipSync(zipped.body),raw.body)
+  assert.ok(zipped.body.length < raw.body.length*0.4)
+  const data=JSON.parse(raw.body)
+  if(route==='list')assert.deepEqual(data.entries.map(e=>e.name),Array.from({length:150},(_,i)=>'文档'+(i+1)+'.txt'))
+  else assert.equal(data.content,fs.readFileSync(file,'utf8'))
+  const denied=await request(url,{'accept-encoding':'gzip'})
+  assert.equal(denied.status,401)
+  assert.equal(denied.headers['content-encoding'],undefined)
+  t.diagnostic(JSON.stringify({resource:'fs/'+route,identityBytes:raw.body.length,gzipBytes:zipped.body.length}))
+ }
+ const range=await request(s.base+'/fs/file?path='+encodeURIComponent(file),{...headers,'accept-encoding':'gzip',range:'bytes=1-4096'})
+ assert.equal(range.status,206)
+ assert.equal(range.headers['content-encoding'],undefined)
+ assert.deepEqual(range.body,fs.readFileSync(file).subarray(1,4097))
+})
 test('Gateway compresses authenticated large history without changing its contract or caching private data',async t=>{
  const s=await createRealisticStack();t.after(()=>s.stop())
  for(let i=0;i<40;i++)s.dsh.state.history.push({seq:i+100,type:'assistant/message',data:{content:[{type:'text',text:'弱网测试 repeated history content '.repeat(150)}]}})

@@ -174,7 +174,7 @@ test('空会话开始首轮对话后，元数据更新会重新读取列表并�
     vm.createContext(context)
     const start = source.indexOf('function isTopLevelSession')
     const end = source.indexOf('const GOAL_TERMINAL_PHASES', start)
-    vm.runInContext(`let sessionsRequest = 0\n${source.slice(start, end)}\n${section('function applyProjection(')}\n${section('async function refreshSessions()')}`, context)
+    vm.runInContext(`let sessionsRequest = 0\n${source.slice(start, end)}\n${section('function applyProjection(')}\n${section('async function refreshSessions(')}`, context)
 
     assert.deepEqual(Array.from(context.topLevelSessions(), s => s.sessionId), ['regular'])
     context.applyProjection('new-session', 'sessionListMetadata', { blank: false, lastPromptAt: 123 }, 1)

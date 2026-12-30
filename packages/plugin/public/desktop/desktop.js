@@ -169,7 +169,7 @@ for (const key of ['server', 'token']) {
 }
 function captureConnection() {
   const generation = connectionGeneration, server = state.server, token = state.token
-  return { server, token, valid: () => generation === connectionGeneration && server === state.server && token === state.token }
+  return { server, token, generation, valid: () => generation === connectionGeneration && server === state.server && token === state.token }
 }
 
 function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])) }
@@ -1522,8 +1522,7 @@ function getRealtimeStreams() {
     opened: (kind, restoring) => {
       if (kind === 'mux') {
         if (!restoring) { state.approvals = []; state.questions = []; renderNotifStack() }
-        refreshSessions()
-        resyncAfterStreamOpen()
+        resyncAfterStreamOpen(refreshSessions())
       } else if (state.streamsOk.mux) resyncAfterStreamOpen()
       if (state.streamsOk.mux && state.streamsOk.host) void refreshHostDescriptionDesktop()
     }
@@ -1923,12 +1922,15 @@ function rememberRuntimeError(sessionId, message) {
   if (state.runtimeErrors.size > 100) state.runtimeErrors.delete(state.runtimeErrors.keys().next().value)
   if (sessionId === state.current) { renderHistory(); scheduleSessionSync(sessionId) }
 }
-function resyncAfterStreamOpen() {
+function resyncAfterStreamOpen(listing) {
   if (typeof hostSchedule !== 'undefined') void hostSchedule?.refresh(true)
   if (!state.current || Date.now() - state.lastStreamResyncAt < 1200) return
   state.lastStreamResyncAt = Date.now()
   if (typeof hostQueue !== 'undefined') hostQueue?.reconnect()
-  void refreshSessions().then(() => resyncCurrentSession())
+  const connection = captureConnection(), history = state.history
+  void (listing || refreshSessions()).then(() => {
+    if (connection.valid() && history === state.history) return resyncCurrentSession()
+  })
 }
 function proj(s, key, d) { return s?.projections?.values?.[key] ?? d }
 function optionalPluginConfig(connection = captureConnection()) {
@@ -2063,12 +2065,15 @@ function onSessionEvent(sessionId, event, meta = {}) {
 function scheduleSessionsRefresh() {
   if (state.refreshTimer) return
   const connection = captureConnection()
-  state.refreshTimer = setTimeout(() => { state.refreshTimer = null; if (connection.valid()) void refreshSessions() }, 150)
+  state.refreshTimer = setTimeout(() => { state.refreshTimer = null; if (connection.valid()) void refreshSessions({ workbench: 'defer' }) }, 150)
 }
-async function refreshSessions() {
+async function refreshSessions({ workbench = true } = {}) {
   if(typeof restoreCachedSessionList==='function')restoreCachedSessionList()
   const connection = captureConnection(), request = ++sessionsRequest
-  const v = await safeRpc('session.list', {}, '')
+  const listing = safeRpc('session.list', {}, '')
+  if (workbench === 'defer') scheduleWorkbenchRefresh()
+  else if (workbench) void refreshWorkbench({ silent: true })
+  const v = await listing
   if (!connection.valid() || request !== sessionsRequest) return
   if (!v) { renderSessions(); renderOverviewDesktop(); return }
   state.sessions = v.items || []
@@ -2083,7 +2088,6 @@ async function refreshSessions() {
   writeSessionCache(state.sessions)
   if(typeof window!=='undefined')window.DshDoctorEntry?.consumeSessionLink(openSession,state.byId)
   renderSessions()
-  scheduleWorkbenchRefresh()
   renderOverviewDesktop()
   if (typeof sessionManager !== 'undefined') sessionManager?.hydrate?.()
 }
@@ -2231,6 +2235,22 @@ async function archiveEmptySessionOnLeave(sessionId, leaving = false) {
   finally { emptySessionCleanup.delete(sessionId) }
 }
 
+function prefetchSessionHistory(id) {
+  const network = window.DshNetwork?.profile() || { historyPageSize: 60, readTimeout: 45000 }
+  const payload = { sessionId: id, maxMessages: network.historyPageSize }
+  const child = state.subagentSessions?.[id] || state.byId.get(id)
+  if (child?.origin === 'subagent' && child.parentSessionId) Object.assign(payload, { parentSessionId: child.parentSessionId, subagentMode: child.subagentMode || 'unknown' })
+  const controller = new AbortController()
+  const promise = window.DshNetwork.readWithDeadline(
+    signal => rpc('session.history', payload, network.readTimeout, signal),
+    network.readTimeout,
+    controller.signal
+  )
+  // 调用方可能先取消或换会话；预取本身不应产生未处理的 rejection。
+  promise.catch(() => {})
+  return { promise, controller, network, payload }
+}
+
 async function openSession(id) {
   globalThis.DshDiagnostics?.record('session.open',{phase:'start',sessionId:id,server:state.server})
   if (state.current && state.current !== id) {
@@ -2244,6 +2264,10 @@ async function openSession(id) {
   setSessionRecovery('loading')
   state.history = emptyDesktopHistory()
   const openingHistory=state.history, openingConnection=captureConnection()
+  const historyPrefetch = prefetchSessionHistory(id)
+  let historyPrefetchCancelled = false
+  openingHistory.loadController = historyPrefetch.controller
+  openingHistory.loading = true
   state.models = { loaded: false, loading: false, groups: [], current: null, failures: [] }
   showView('view-chat')
   $('ds-title').textContent = titleOf(state.byId.get(id)) || t('ds.sessions')
@@ -2259,14 +2283,16 @@ async function openSession(id) {
   void refreshCompactionStatus(id)
   try { const restored=await restoreCachedHistory();globalThis.DshDiagnostics?.record('history.cache',{phase:restored?'hit':'miss',sessionId:id}) } catch(error) {
     globalThis.DshDiagnostics?.record('history.cache',{phase:'failed',sessionId:id,...globalThis.DshDiagnostics.errorFacts(error)})
-    if(state.current!==id||state.history!==openingHistory||!openingConnection.valid())return
-    // A broken local cache must not prevent fetching the authoritative history.
+    if(state.current!==id||state.history!==openingHistory||!openingConnection.valid()){historyPrefetch.controller.abort();return}
     cancelHistoryLoad()
+    historyPrefetchCancelled = true
     Object.assign(openingHistory,emptyDesktopHistory())
     getConversationView().reset()
   }
-  if(state.current!==id||state.history!==openingHistory||!openingConnection.valid())return
-  await loadHistory()
+  if(state.current!==id||state.history!==openingHistory||!openingConnection.valid()){historyPrefetch.controller.abort();return}
+  if (!historyPrefetchCancelled && openingHistory.loadController !== historyPrefetch.controller) return
+  openingHistory.loading = false
+  await loadHistory(true, historyPrefetchCancelled ? null : historyPrefetch)
 }
 async function closeSession() {
   globalThis.DshDiagnostics?.record('session.back',{phase:'start',sessionId:state.current,loading:state.history.loading,loaded:state.history.loaded,renderErrors:state.history.renderError?1:0})
@@ -2417,12 +2443,12 @@ function recoverSessionHistory() {
   cancelHistoryLoad()
   scheduleSessionSync()
 }
-async function loadHistory(reset = true) {
+async function loadHistory(reset = true, prefetched = null) {
   const connection=captureConnection(),id=state.current,history=state.history
-  if(!id||history.loading||(!reset&&Date.now()<(history.retryAfter||0)))return
+  if(!id||history.loading||(!reset&&Date.now()<(history.retryAfter||0))){prefetched?.controller?.abort();return}
   const diagnostic=globalThis.DshDiagnostics?.start('history.load',{sessionId:id,server:state.server,reset,cached:!!history.cached,count:history.visible.length})
   const reasoningVersion=history.reasoningVersion||0,hadContent=history.visible.length>0
-  const controller=new AbortController()
+  const controller=prefetched?.controller || new AbortController()
   history.loadController=controller
   const valid=()=>connection.valid()&&state.current===id&&state.history===history&&history.loadController===controller
   history.loading=true
@@ -2443,14 +2469,19 @@ async function loadHistory(reset = true) {
   }
   try {
     if(reset){if(hadContent)historySource('syncing');else setSessionRecovery('loading')}
-    const network=window.DshNetwork?.profile() || {historyPageSize:60,readTimeout:45000}
-    const payload={sessionId:id,maxMessages:network.historyPageSize}
-    const child=state.subagentSessions?.[id] || state.byId.get(id)
-    if(child?.origin==='subagent' && child.parentSessionId) Object.assign(payload,{parentSessionId:child.parentSessionId,subagentMode:child.subagentMode || 'unknown'})
+    const network=prefetched?.network || window.DshNetwork?.profile() || {historyPageSize:60,readTimeout:45000}
+    const payload=prefetched?.payload || {sessionId:id,maxMessages:network.historyPageSize}
+    if(!prefetched){
+      const child=state.subagentSessions?.[id] || state.byId.get(id)
+      if(child?.origin==='subagent' && child.parentSessionId) Object.assign(payload,{parentSessionId:child.parentSessionId,subagentMode:child.subagentMode || 'unknown'})
+    }
     if(!reset&&Number.isFinite(history.minSeq))payload.beforeSeq=history.minSeq
     getConversationView().more.disabled=true
     getConversationView().more.textContent=getConversationView().options.loadingLabel()
-    v=await window.DshNetwork.readWithDeadline(signal=>rpc('session.history',payload,network.readTimeout,signal),network.readTimeout,controller.signal);globalThis.DshDiagnostics?.record('history.load',{phase:'response',traceId:diagnostic?.traceId,sessionId:id,rawCount:Array.isArray(v?.events)?v.events.length:0})
+    v=prefetched
+      ? await prefetched.promise
+      : await window.DshNetwork.readWithDeadline(signal=>rpc('session.history',payload,network.readTimeout,signal),network.readTimeout,controller.signal)
+    globalThis.DshDiagnostics?.record('history.load',{phase:'response',traceId:diagnostic?.traceId,sessionId:id,rawCount:Array.isArray(v?.events)?v.events.length:0})
     if(!valid())return
     let liveReasoning, rawSeqs, floor
     liveReasoning=(history.reasoningVersion||0)!==reasoningVersion?new Map(history.partialReasoning):null
@@ -3585,7 +3616,7 @@ function initSessionManagementUi() {
     archivedSessionIds: () => state.archivedIds || [],
     pinnedSessionIds: () => state.pinnedIds || [],
     titleOf: session => titleOf(session),
-    refresh: async () => { await Promise.all([refreshWorkbench({ silent: true }), refreshSessions()]) },
+    refresh: async () => { await Promise.all([refreshWorkbench({ silent: true }), refreshSessions({ workbench: false })]) },
     confirm: workspaceRemovalConfirmation,
     promptTitle: promptWorkspaceTitle,
     toast,
@@ -3899,6 +3930,8 @@ function fsPathInside(candidate, root) {
 /** 主机身份变化时旧路径/列表立即失效；只清状态不清 DOM 会让旧行继续可点。 */
 function clearFsServerViewDesktop() {
   filesRequest++
+  state.fs.listController?.abort()
+  state.fs.listController = null
   state.fs.path = null
   state.fs.initial = null
   state.fs.loaded = false
@@ -3984,11 +4017,14 @@ async function createWorkspace() {
 async function loadFs(dir, silent) {
   const connection = captureConnection(), request = ++filesRequest
   const valid = () => connection.valid() && request === filesRequest
+  state.fs.listController?.abort()
   if (!state.token) {
     $('fs-path').textContent = t('ds.toastAuth')
     $('fs-list').innerHTML = `<div class="ds-empty">${t('ds.toastAuth')}</div>`
     return
   }
+  const controller = new AbortController()
+  state.fs.listController = controller
   state.fs.loading = true
   const target = dir ?? state.fs.path ?? ''
   if (!silent) {
@@ -3996,7 +4032,7 @@ async function loadFs(dir, silent) {
     $('fs-path').textContent = target ? '…' + target.slice(-40) : t('ds.loading')
   }
   try {
-    const res = await fetch(fsApiUrl('/list', target ? { path: target } : {}), { headers: fsHeaders() })
+    const res = await fetch(fsApiUrl('/list', target ? { path: target } : {}), { headers: fsHeaders(), signal: controller.signal })
     if (!valid()) return
     if (res.status === 401) { toast(t('ds.toastAuth'), 'err'); return }
     const data = await res.json().catch(() => ({}))
@@ -4027,7 +4063,7 @@ async function loadFs(dir, silent) {
     $('fs-path').textContent = target || '~'
     $('fs-list').innerHTML = `<div class="ds-empty">${esc(e.message || t('ds.toastConnFailed'))}</div>`
   } finally {
-    if (request === filesRequest) state.fs.loading = false
+    if (request === filesRequest) { state.fs.loading = false; state.fs.listController = null }
   }
 }
 
@@ -4178,9 +4214,11 @@ function commitWorkspaceSessionOrder(workspaceId, order) {
   toast(t('ds.wbOrderSaved'), 'ok')
 }
 async function refreshWorkbench({ silent = false, discover = false } = {}) {
+  clearTimeout(wbRefreshTimer)
+  wbRefreshTimer = null
   const connection = captureConnection(), request = ++workbenchRequest
   const valid = () => connection.valid() && request === workbenchRequest
-  const sharedRead = (name, read) => window.DshNetwork?.shareRead ? window.DshNetwork.shareRead(JSON.stringify([connection.server, connection.token, name]), read) : read()
+  const sharedRead = (name, read) => window.DshNetwork?.shareRead ? window.DshNetwork.shareRead(JSON.stringify([connection.server, connection.token, connection.generation, name]), read) : read()
   if (!state.token) { renderWorkbench(); return }
   const workspaceRead = sharedRead('workspace.list', () => connection.valid() ? safeRpc('workspace.list', {}, '') : null)
   let wb = null
@@ -5123,7 +5161,6 @@ async function saveAccessTokenDesktop() {
   $('token-desc').textContent = '● ' + value.slice(0, 12) + '…'
   showView('view-overview'); openStreams()
   await Promise.all([refreshSessions(), refreshHostDescriptionDesktop()])
-  void refreshWorkbench({ silent: true })
 }
 
 async function start() {
@@ -5169,7 +5206,6 @@ async function start() {
     openStreams()
     if (!doctorSessionHandoff && !pairedStart) void selectFastestServer({ silent: true })
     await Promise.all([refreshSessions(),refreshHostDescriptionDesktop()])
-    refreshWorkbench({ silent: true })
   }
   overviewStarting=false
   renderOverviewDesktop()
