@@ -89,7 +89,9 @@ test('竖屏日期按本地自然日切换，文件保留时分，未来时间�
   assert.equal(context.phoneDate(now - 30000, true), '昨天 23:59')
   assert.equal(context.phoneDate(now + 60000), '00:01')
   assert.equal(context.phoneDate(Infinity), '')
+  assert.equal(context.phoneDate(new Date(2025, 11, 28, 12).getTime()), '周日')
   context.I18N.lang = 'en'
+  assert.equal(context.phoneDate(new Date(2025, 11, 30, 12).getTime(), true), 'Tue 12:00')
   assert.equal(context.phoneDate(now, true), 'Today 00:00')
 })
 

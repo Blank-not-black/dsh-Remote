@@ -7710,7 +7710,7 @@ function phoneDate(ms, withTime = false) {
   if (!withTime && !days) return now >= date && now - date < 60000 ? t('time.justNow') : time
   const en = I18N.lang === 'en'
   const label = days === 0 ? (en ? 'Today' : '今天') : days === 1 ? (en ? 'Yesterday' : '昨天')
-    : days > 1 && days < 7 ? date.toLocaleDateString(en ? 'en' : 'zh-CN', { weekday:'short' })
+    : days > 1 && days < 7 ? (en ? ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][date.getDay()] : '周' + '日一二三四五六'[date.getDay()])
     : (date.getMonth() + 1) + '/' + date.getDate()
   return withTime ? label + ' ' + time : label
 }
@@ -13174,7 +13174,57 @@ function applyNativeInsets() {
 
 window.addEventListener('dsh-native-insets', applyNativeInsets)
 
-async function boot() {
+// The Android entry has already parsed the list and all of app.js. Restore
+// the real, connection-scoped rows before deferred scripts and settings UI.
+function prepareNativeSessionList() {
+  if (!CAP?.isNativePlatform?.() || !window.NativeBackground || !window.DshWorkflow?.mount ||
+      globalThis.DshTablet?.embedded || window.DshWebSession || location.search || location.hash ||
+      window.NativeBackground.getPendingNavigation?.()) return false
+  initToken()
+  if (!state.token || doctorSessionHandoff) return true
+
+  // Match the layout that workflow.mount will use. In the unstyled layout
+  // the first card can be below the viewport, even when its DOM is ready.
+  applyNativeInsets()
+  document.body.classList.add('workflow-v8')
+  document.body.classList.toggle('phone-portrait', window.matchMedia('(orientation: portrait)').matches)
+  $('stat-strip').hidden = true
+  restoreCachedSessionList()
+  if (state.sessions.length) {
+    captureStartupSessionTap($('session-list'))
+    // Overlap the normal route check with painting. The guarded requests
+    // still validate their own host, token and network generation.
+    if (pairedGuard && state.server && !document.hidden && navigator.onLine !== false) {
+      void pairedGuard.check(state.server, state.token).catch(() => {})
+    }
+  }
+  return true
+}
+
+function captureStartupSessionTap(list) {
+  const connection = captureConnection()
+  let id
+  const remember = event => {
+    const card = event.target.closest('[data-session-swipe]')
+    if (!card || event.target.closest('button')) return
+    if (event.type === 'keydown' && (event.target !== card || !['Enter', ' '].includes(event.key))) return
+    event.preventDefault()
+    id = card.dataset.id
+  }
+  list.addEventListener('click', remember)
+  list.addEventListener('keydown', remember)
+  // Registered after boot and mountWorkflow. A notification or a host switch
+  // takes precedence over a tap on a card from the previous connection.
+  document.addEventListener('DOMContentLoaded', () => {
+    list.removeEventListener('click', remember)
+    list.removeEventListener('keydown', remember)
+    if (!id || !pendingNavigationReady || pendingNavigationBusy || state.current ||
+        !connection.valid() || !state.byId.has(id) || window.NativeBackground?.getPendingNavigation?.()) return
+    if (!globalThis.DshDeviceHub?.openCachedRow?.(id)) void openSession(id)
+  }, { once: true })
+}
+
+async function boot(connectionPrepared = false) {
   // A second pane runs its own real session runtime, never another app startup.
   if (globalThis.DshTablet?.embedded) {
     Object.assign(state, globalThis.DshTablet.connection())
@@ -13189,7 +13239,7 @@ async function boot() {
     void globalThis.DshTablet?.ready?.()
     return
   }
-  initToken()
+  if (!connectionPrepared) initToken()
   bindUi()
   state.controlPanelReady = true
   if (typeof initBcFeatures === 'function') initBcFeatures()
@@ -13239,7 +13289,8 @@ async function boot() {
   window.dispatchEvent(new Event('dsh-relay-activation'))
 }
 
-document.addEventListener('DOMContentLoaded', boot)
+let startupConnectionPrepared = false
+document.addEventListener('DOMContentLoaded', () => boot(startupConnectionPrepared))
 document.addEventListener('DOMContentLoaded', mountWorkflow)
 
 function mountWorkflow() {
@@ -13883,3 +13934,6 @@ globalThis.DshReasoningTranslation?.attach({
   labels:()=>({original:t('reasoning.original'),translation:t('reasoning.translation'),translate:t('reasoning.translate'),
     translating:t('reasoning.translating'),failed:t('reasoning.translationFailed'),retry:t('reasoning.retry')}),
 })
+
+// Keep this after the module bindings used by the connection setters.
+startupConnectionPrepared = prepareNativeSessionList()

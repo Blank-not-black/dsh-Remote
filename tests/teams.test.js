@@ -9,7 +9,9 @@ test('mobile teams receives real workspaces and opens validated member records f
  const c=vm.createContext({state,window:{DshExtensions:{mount:value=>{config=value}}},$:()=>({classList:{contains:()=>state.view!=='view-plugins'}}),captureConnection:()=>({token:'fixture',valid:()=>true}),CAP:null,clientIdHeaders:()=>({}),
   workspaceItems:()=>state.wbProjects,workspaceById:id=>state.wbProjects.find(w=>w.workspaceId===id),workspaceForSession:()=>null,
   loadSessionSubagents:async()=>({entries:[{id:'child',mode:'one-shot'}]}),rememberSubagent:(entry,parent)=>{remembered={entry,parent}},openSession:async id=>{opened=id}})
- vm.runInContext(source.slice(source.indexOf('function openPluginPage(')),c)
+ const start=source.indexOf('function openPluginPage('),end=source.indexOf('\n}',start)
+ assert.ok(start>=0 && end>start)
+ vm.runInContext(source.slice(start,end+2),c)
  c.openPluginPage();assert.deepEqual(config.getWorkspaces(),[workspace]);assert.equal(config.getWorkspaceId(),'selected')
  await config.openTeamMember('child','captain');assert.equal(opened,'child');assert.equal(remembered.parent,'captain');assert.equal(remembered.entry.mode,'one-shot')
  opened=null;state.view='view-home';await config.openTeamMember('child','captain');assert.equal(opened,null)
