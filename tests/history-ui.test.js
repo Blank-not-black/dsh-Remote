@@ -23,6 +23,71 @@ function domFixture(activity){
  return {box,view,api,flush:()=>{for(const [id,fn]of [...frames]){frames.delete(id);fn()}}}
 }
 const entries=(start,count)=>Array.from({length:count},(_,i)=>({seq:start+i,event:{type:'assistant/message',data:{text:'message '+(start+i)}}}))
+test('Phone mounts the recent tail first, keeps live rows, and bounds the final window',()=>{
+ const {view,flush}=domFixture(), data=entries(1,220)
+ view.options.progressive=true
+ view.set(data,{reset:true})
+ assert.equal(view.nodes.size,10)
+ assert.equal(view.unread,0)
+ const latest=view.nodes.get(220).node
+ flush()
+ assert.equal(view.nodes.size,10)
+ view.set(data.concat(entries(221,1)),{live:'partial'})
+ assert.ok(view.nodes.has(221))
+ flush()
+ assert.equal(view.nodes.size,27)
+ for(let i=0;i<12;i++)flush()
+ assert.equal(view.nodes.size,180)
+ assert.equal(view.nodes.get(220).node,latest)
+ assert.equal(view.liveHtml,'partial')
+ assert.equal(view.atBottom,true)
+ assert.equal(view.unread,0)
+})
+test('Backfill preserves a reader anchor and stops on reveal, pause or session reset',()=>{
+ const {view,box,flush}=domFixture()
+ view.options.progressive=true
+ view.set(entries(1,130),{reset:true})
+ flush();flush()
+ box.scrollTop=250
+ view.reading=true
+ const anchor=view.anchor()
+ flush()
+ assert.equal(view.anchor().seq,anchor.seq)
+ assert.equal(view.anchor().top,anchor.top)
+ view.pause()
+ const start=view.start
+ flush();flush()
+ assert.equal(view.start,start)
+ view.resume()
+ flush();flush()
+ assert.ok(view.start<start)
+ assert.ok(view.reveal(3))
+ flush()
+ assert.ok(view.nodes.has(3))
+ view.reset()
+ view.set(entries(301,80),{reset:true})
+ flush()
+ view.reset()
+ view.set(entries(700,1),{reset:true})
+ flush();flush()
+ assert.deepEqual([...view.nodes.keys()],[700])
+})
+test('Hidden tail does not flash retry and older action reveals local messages first',async()=>{
+ const {view,flush}=domFixture()
+ view.options.progressive=true
+ view.options.html=e=>e.seq>90?'':String(e.seq)
+ view.set(entries(1,100),{reset:true})
+ assert.ok(view.nodes.has(90))
+ assert.ok(!view.empty.parentNode)
+ view.reset()
+ view.set(entries(1,80),{reset:true,hasMore:true})
+ view.options.older=()=>assert.fail('unexpected network request')
+ await view.older()
+ const start=view.start
+ flush();flush()
+ assert.equal(view.start,start)
+ assert.ok(view.nodes.has(11))
+})
 test('Resizing chat follows the newest message without pulling a reader away from older messages',()=>{
  const {box,view,flush}=domFixture()
  view.set(entries(1,80),{reset:true});flush()

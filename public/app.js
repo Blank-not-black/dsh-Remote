@@ -4088,7 +4088,10 @@ function renderSessions() {
   const questions = new Set(state.questions.map(q => q.sessionId))
   const archivedSet = new Set(state.wbArchived || [])
   const pinnedSet = new Set(state.wbPinned || [])
+  const seen = new Set()
   const visible = allItems.filter(s => {
+    if (seen.has(s.sessionId)) return false
+    seen.add(s.sessionId)
     if (!state.workspaceFilter) return true
     if (state.workspaceFilter === WORKSPACE_UNGROUPED) return !resolveWorkspace(s)
     return workspaceOwnsSession(filter, s)
@@ -4130,8 +4133,12 @@ function renderSessions() {
         ${archiveButton}
       </div>`
   }
-  const renderItems = (items) => {
-    if (state.sessionSort !== 'workspace') return items.map(renderSession).join('')
+  function* renderItems(items, section) {
+    const row = (session, parent) => ({ key: 'row:' + session.sessionId, parent, html: renderSession(session) })
+    if (state.sessionSort !== 'workspace') {
+      for (const session of items) yield row(session)
+      return
+    }
     const groups = []
     const byKey = new Map()
     for (const session of items) {
@@ -4146,21 +4153,21 @@ function renderSessions() {
       group.items.push(session)
     }
     const { value } = workbenchOrderScopeValue()
-    return orderedItems(groups, value.workspaceIds, group => group.key).map(group => `<div class="session-workspace-group" data-workspace-group="${esc(group.key)}" data-motion-key="${esc(group.key)}">
-      <div class="session-group-label" data-reorder-handle title="${esc(group.path)}"><span class="session-group-drag-handle" aria-hidden="true">⠿</span><span class="session-group-icon" aria-hidden="true">⌂</span><span class="session-group-name">${esc(group.label)}</span></div>
-      ${orderedWorkspaceSessions(group.key, group.items, value, pinnedSet).map(renderSession).join('')}
-    </div>`).join('')
-  }
-  const divider = archived.length ? `<button class="archived-toggle" type="button" data-archived-toggle>${esc(showArchived ? t('wb.archivedShown') : t('wb.archivedHidden'))}</button>` : ''
-  const rows = renderItems(main) + divider + (showArchived ? renderItems(archived) : '')
-  const html = rows || `<div class="empty">${esc(t('home.empty'))}</div>`
-  if (list.__renderedHtml !== html) {
-    const renderList = () => {
-      list.innerHTML = html
-      list.__renderedHtml = html
+    for (const group of orderedItems(groups, value.workspaceIds, group => group.key)) {
+      const key = section + ':' + group.key
+      yield { key, html: `<div class="session-workspace-group" data-workspace-group="${esc(group.key)}" data-motion-key="${esc(group.key)}">
+      <div class="session-group-label" data-reorder-handle title="${esc(group.path)}"><span class="session-group-drag-handle" aria-hidden="true">⠿</span><span class="session-group-icon" aria-hidden="true">⌂</span><span class="session-group-name">${esc(group.label)}</span></div></div>` }
+      for (const session of orderedWorkspaceSessions(group.key, group.items, value, pinnedSet)) yield row(session, key)
     }
-    if (window.DshMotion?.relayout) window.DshMotion.relayout(list, '.session-swipe', renderList)
-    else renderList()
+  }
+  function* rows() {
+    yield* renderItems(main, 'main')
+    if (archived.length) {
+      yield { key: 'divider', html: `<button class="archived-toggle" type="button" data-archived-toggle>${esc(showArchived ? t('wb.archivedShown') : t('wb.archivedHidden'))}</button>` }
+      if (showArchived) yield* renderItems(archived, 'archived')
+    } else if (!main.length) yield { key: 'empty', html: `<div class="empty">${esc(t('home.empty'))}</div>` }
+  }
+  if (renderSessionRows(list, rows(), main.length + (showArchived ? archived.length : 0))) {
     window.DshMotion?.bindLongPressReorder(list, '.session-workspace-group', {
       handleSelector: '.session-group-label',
       onCommit: ({ order }) => commitWorkspaceGroupOrder(order)
@@ -4184,6 +4191,87 @@ function renderSessions() {
   if (strip.__renderedHtml !== stats) { strip.innerHTML = stats; strip.__renderedHtml = stats }
   updatePendingBadge()
   renderGroupDrawerSessions()
+}
+
+// Keep the complete model available for clicks/search, but only format and
+// parse the cards that will be mounted in this frame. A refresh can supersede
+// a partially mounted list without tearing down its visible prefix.
+function renderSessionRows(list, rows, total) {
+  const generation = connectionGeneration
+  const previous = list.__sessionRows
+  if (previous?.frame) cancelAnimationFrame(previous.frame)
+  const sameHost = previous?.generation === generation
+  const old = sameHost ? previous.nodes : new Map()
+  const job = list.__sessionRows = { generation, nodes: new Map(), count: 0 }
+  const native = window.Capacitor?.isNativePlatform?.()
+  const limit = native ? Math.max(10, sameHost ? previous.count : 0) : Infinity
+  const batch = size => {
+    const parts = []
+    for (let cards = 0; cards < size;) {
+      const { value: part, done } = rows.next()
+      if (done) break
+      if (part.key.startsWith('row:')) { cards++; job.count++ }
+      parts.push(part)
+    }
+    return parts
+  }
+  const first = batch(total > limit ? limit : Infinity)
+  let changed = old.size !== first.length
+  for (const [index, part] of first.entries()) {
+    const prior = old.get(part.key)
+    if (prior?.html === part.html) part.node = prior.node
+    part.index = index
+    if (!part.node || prior.index !== index || prior.parent !== part.parent) changed = true
+    job.nodes.set(part.key, part)
+  }
+  const mount = (parts, append) => {
+    const template = document.createElement('template')
+    template.innerHTML = parts.filter(part => !part.node).map(part => part.html).join('')
+    const last = new Map()
+    for (const part of parts) {
+      if (!part.node) part.node = template.content.removeChild(template.content.firstElementChild)
+      const parent = part.parent ? job.nodes.get(part.parent).node : list
+      // A workspace shell already contains its label.
+      const previousNode = last.get(parent) || (part.parent && parent.firstElementChild)
+      const cursor = append ? null : previousNode ? previousNode.nextElementSibling : parent.firstElementChild
+      if (cursor !== part.node) parent.insertBefore(part.node, cursor)
+      last.set(parent, part.node)
+    }
+  }
+  if (changed) {
+    const patch = () => {
+      if (!sameHost) list.replaceChildren()
+      for (const [key, prior] of old) if (job.nodes.get(key)?.node !== prior.node) prior.node.remove()
+      mount(first, false)
+    }
+    // This layout disables row animation. Measuring every card before a
+    // partial patch would still force synchronous layout in the WebView.
+    const animate = !native || (job.count === total && !document.body.classList.contains('workflow-v8'))
+    if (animate && window.DshMotion?.relayout) window.DshMotion.relayout(list, '.session-swipe', patch)
+    else patch()
+  }
+  const more = () => {
+    if (list.__sessionRows !== job || generation !== connectionGeneration) return
+    const parts = batch(total - job.count > 16 ? 16 : Infinity)
+    if (!parts.length) return
+    for (const part of parts) {
+      part.index = job.nodes.size
+      job.nodes.set(part.key, part)
+    }
+    mount(parts, true)
+    job.frame = job.count < total ? requestAnimationFrame(more) : 0
+  }
+  // The parser can run several rAF callbacks before the first styled paint.
+  // Leave that frame for the visible rows and the startup click handlers.
+  const schedule = () => {
+    if (list.__sessionRows === job && generation === connectionGeneration)
+      job.frame = requestAnimationFrame(() => { job.frame = requestAnimationFrame(more) })
+  }
+  if (job.count < total) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', schedule, { once: true })
+    else schedule()
+  }
+  return changed
 }
 
 /* ---------------- 会话详情 ---------------- */
@@ -4698,6 +4786,7 @@ function historySource(value) {
 }
 function getConversationView() {
   if(!conversationView)conversationView=new window.DshHistory.HistoryView($('history'),{
+    progressive: !!window.Capacitor?.isNativePlatform?.(),
     html:entry=>eventHtml(entry, {toolNames:state.history.toolNames}),
     errorLabel:()=>t('history.renderFailed'),
     older:()=>loadHistory(false),olderLabel:()=>t('history.earlier'),loadingLabel:()=>t('history.loadingEarlier'),live:partialReasoningHtml,

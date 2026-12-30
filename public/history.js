@@ -2,6 +2,7 @@
 'use strict';
 ;(function(root) {
   const WINDOW_SIZE = 180, WINDOW_STEP = 60, fingerprints = new WeakMap()
+  const FIRST_ROWS = 10, BACKFILL_ROWS = 16
   function signature(entry) {
     if (!fingerprints.has(entry)) fingerprints.set(entry, JSON.stringify([entry.seq, entry.event, entry.view]))
     return fingerprints.get(entry)
@@ -128,10 +129,44 @@
         this.end=Math.min(entries.length,Math.max(this.start+1,end+1,this.start+Math.min(WINDOW_SIZE,oldWidth)))
       }
       this.previousLength=entries.length
+      // Stage only the first populated window. Preserve its mounted rows
+      // across cache reconciliation and live updates.
+      if (reset || !oldWidth) {
+        this.stopBackfill()
+        if (!oldWidth && this.options.progressive && this.end - this.start > FIRST_ROWS) {
+          this.start = this.end - FIRST_ROWS
+          this.backfilling = true
+        }
+      } else if (this.backfilling) {
+        const position = positionOf(oldStart)
+        if (position >= 0 && position < this.end) this.start = Math.max(this.start, position)
+        else this.stopBackfill()
+      }
       this.emptyLabel=emptyLabel
       this.more.textContent=loading?this.options.loadingLabel():this.options.olderLabel();this.more.disabled=loading;this.more.hidden=this.start===0&&!hasMore
       this.liveHtml=this.reading&&!reset ? this.liveHtml||'' : this.end===entries.length?live:''
       this.render(anchor,reset || (!this.reading && wasAtBottom && this.end===entries.length))
+      this.scheduleBackfill()
+    }
+    stopBackfill() {
+      if (this.backfillFrame) cancelAnimationFrame(this.backfillFrame)
+      this.backfilling = false
+      this.backfillFrame = 0
+    }
+    scheduleBackfill() {
+      if (!this.backfilling || this.backfillFrame || this.paused) return
+      const step = () => {
+        this.backfillFrame = 0
+        if (!this.backfilling || this.paused) return
+        const bottom = this.atBottom && !this.reading
+        const anchor = bottom ? null : this.anchor()
+        const floor = Math.max(0, this.end - WINDOW_SIZE)
+        this.start = Math.max(floor, this.start - BACKFILL_ROWS)
+        if (this.start === floor) this.backfilling = false
+        this.render(anchor, bottom)
+        if (this.backfilling && !this.paused) this.backfillFrame = requestAnimationFrame(step)
+      }
+      this.backfillFrame = requestAnimationFrame(() => { this.backfillFrame = requestAnimationFrame(step) })
     }
     rememberDisclosure(detail) {
       const key=detail.dataset.activityKey;if(!key)return
@@ -205,7 +240,13 @@
         }
         desired.push(cached.node)
       }
-      this.more.hidden=this.start===0&&!this.hasMore
+      // Filtered events can fill the entire tail. Avoid a false retry screen.
+      if (!desired.length && this.backfilling && !this.liveHtml) {
+        this.stopBackfill()
+        this.start = Math.max(0, this.end - WINDOW_SIZE)
+        return this.render(anchor, bottom)
+      }
+      this.more.hidden=(this.backfilling ? this.end <= WINDOW_SIZE : this.start===0)&&!this.hasMore
       const keep=new Set(desired)
       this.suppress=true
       for(const child of [...box.children])if(child!==this.more && child!==this.live && child!==this.empty && child!==this.retry && !keep.has(child))child.remove()
@@ -270,6 +311,7 @@
     }
     async older() {
       if(this.pendingOlder)return
+      this.stopBackfill()
       if(this.start>0){const anchor=this.anchor();this.start=Math.max(0,this.start-WINDOW_STEP);this.end=Math.min(this.entries.length,this.start+WINDOW_SIZE);this.reading=true;if(this.end<this.entries.length)this.liveHtml='';this.render(anchor);return}
       if(!this.hasMore || this.loading)return
       this.reading=true
@@ -282,6 +324,7 @@
       const index = this.entries.findIndex(entry => entry.seq === seq)
       if (this.paused || index < 0) return null
       if (index < this.start || index >= this.end) {
+        this.stopBackfill()
         this.reading = true
         this.start = Math.max(0, Math.min(index - Math.floor(WINDOW_SIZE / 2), this.entries.length - WINDOW_SIZE))
         this.end = Math.min(this.entries.length, this.start + WINDOW_SIZE)
@@ -291,14 +334,15 @@
       const node = this.nodes.get(seq)?.node
       return node?.parentNode === this.box ? node : null
     }
-    latest() {this.reading=false;this.intentUntil=0;this.end=this.entries.length;this.start=Math.max(0,this.end-WINDOW_SIZE);this.liveHtml=this.options.live?.()??this.pendingLive??'';this.render(null,true)}
+    latest() {this.stopBackfill();this.reading=false;this.intentUntil=0;this.end=this.entries.length;this.start=Math.max(0,this.end-WINDOW_SIZE);this.liveHtml=this.options.live?.()??this.pendingLive??'';this.render(null,true)}
     pause() {if(!this.paused)this.savedScroll=this.box.scrollTop;this.paused=true}
     resume() {
       if(!this.paused)return
       this.paused=false;this.box.scrollTop=this.savedScroll||0
       const pending=this.pending;this.pending=null;if(pending)this.set(pending.entries,pending.options)
+      this.scheduleBackfill()
     }
-    reset() {cancelAnimationFrame(this.frame);cancelAnimationFrame(this.releaseFrame);this.frame=0;this.entries=[];this.start=this.end=this.previousLength=0;this.lastRange='';this.nodes.clear();this.disclosures.clear();this.reading=false;this.pendingOlder=false;this.suppress=false;this.intentUntil=0;this.pendingLive='';this.pending=null;this.paused=false;this.followFrom=null;this.lastScrollTop=0;this.box.replaceChildren()}
+    reset() {this.stopBackfill();cancelAnimationFrame(this.frame);cancelAnimationFrame(this.releaseFrame);this.frame=0;this.entries=[];this.start=this.end=this.previousLength=0;this.lastRange='';this.nodes.clear();this.disclosures.clear();this.reading=false;this.pendingOlder=false;this.suppress=false;this.intentUntil=0;this.pendingLive='';this.pending=null;this.paused=false;this.followFrom=null;this.lastScrollTop=0;this.box.replaceChildren()}
   }
   const HISTORY_BYTES = 32 * 1024 * 1024
   const FALLBACK_HISTORY_BYTES = 2_500_000
