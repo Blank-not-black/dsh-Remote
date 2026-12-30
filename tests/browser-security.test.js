@@ -30,6 +30,55 @@ async function session(s, route = '/', token = s.token) {
   const handle = html.match(/const handle = "(web\.[\w-]+)"/)[1]
   return {cookie,authorization:'Bearer '+handle}
 }
+test('signed-in pages combine only ordered shipped assets and keep authentication, build identity and relay eligibility',async t=>{
+  const { isWebAsset } = require('../relay/basic-http.cjs')
+  const s = await fixture(t)
+  const {cookie} = await session(s)
+  for(const route of ['/','/desktop/desktop.html']){
+    const page = await fetch(s.base + route, {headers:{cookie}})
+    const html = await page.text()
+    const groups = [...html.matchAll(/(?:src|href)="([^"]+&amp;dsr-pack=[a-z-]+)"/g)]
+    assert.ok(groups.length >= 11)
+    assert.match(html,/dsr-pack=themes"/)
+    assert.match(html,/dsr-pack=events"/)
+    assert.match(html, /<script defer src="[^"]*katex\.min\.js\?dsr-build=/)
+    assert.match(html, /<script type="module" src="[^"]*morphicons-init\.js\?dsr-build=/)
+    for(const [,tag] of groups){
+      const url = new URL(tag.replace('&amp;', '&'), s.base+route)
+      assert.equal(isWebAsset({method:'GET',url:url.pathname+url.search}),true)
+      assert.equal((await fetch(url)).status,404)
+      const r = await fetch(url,{headers:{cookie}})
+      assert.equal(r.status,200)
+      assert.match(r.headers.get('cache-control'),/private, max-age=300/)
+      assert.match(r.headers.get('vary'),/Cookie, Authorization/)
+      const text = await r.text()
+      assert.ok(!text.includes(s.token))
+      if(url.pathname.endsWith('.js'))new (require('node:vm').Script)(text)
+      if(url.searchParams.get('dsr-pack') === 'themes'){
+        const urls = (css,base) => [...css.matchAll(/url\(["']?([^"')]+)["']?\)/g)].map(m=>new URL(m[1],base).href)
+        const prefix = s.base + '/remote/'
+        const expected = ['blue-fish','penguin','bocchi','kessoku','nijika','ryo','kita','penguin-logistics','miku']
+          .flatMap(skin => {
+            const file = 'skins/'+skin+'/skin.css'
+            return urls(fs.readFileSync(path.join(__dirname,'../public',file),'utf8'),prefix+file)
+          })
+        assert.deepEqual(urls(text,prefix+url.pathname.slice(1)),expected)
+      }
+      if(url.searchParams.get('dsr-pack') === 'events'){
+        const at = ['cua','activity','reasoning-translation','turn-results','image-cache','chat-copy','image-preview','link-check','network','operations']
+          .map(name=>text.indexOf(fs.readFileSync(path.join(__dirname,'../public',name+'.js'),'utf8')))
+        assert.ok(at.every((offset,i)=>offset>=0 && (!i||offset>at[i-1])))
+        assert.equal(r.headers.get('content-encoding'),'gzip')
+        const same = await fetch(url,{headers:{cookie,'if-none-match':r.headers.get('etag')}})
+        assert.equal(same.status,304)
+        assert.equal((await fetch(url+'&extra=1',{headers:{cookie}})).status,404)
+        assert.equal((await fetch(s.base+'/app.js'+url.search,{headers:{cookie}})).status,404)
+        url.searchParams.set('dsr-build','f'.repeat(64))
+        assert.equal((await fetch(url,{headers:{cookie}})).status,404)
+      }
+    }
+  }
+})
 test('browser login isolates resources, browser role, cookie, CSRF handle, ticket and logout',async t=>{
   const s = await fixture(t)
   for(const route of ['/','/desktop/desktop.html','/admin/']){

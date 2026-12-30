@@ -3764,9 +3764,7 @@ function orderedWorkspaceItems(items) {
   const { value } = workbenchOrderScopeValue()
   return orderedItems(items, value.workspaceIds, item => item.workspaceId)
 }
-function orderedWorkspaceSessions(workspaceId, items) {
-  const { value } = workbenchOrderScopeValue()
-  const pinned = new Set(state.wbPinned || [])
+function orderedWorkspaceSessions(workspaceId, items, value = workbenchOrderScopeValue().value, pinned = new Set(state.wbPinned || [])) {
   const ordered = orderedItems(items, value.sessionIds?.[String(workspaceId)], item => item.sessionId)
   // Host pinning outranks the client-side manual order in every grouped view.
   return ordered.sort((a, b) => Number(pinned.has(b.sessionId)) - Number(pinned.has(a.sessionId)))
@@ -3804,6 +3802,30 @@ function workspaceOwnsSession(workspace, session) {
 function workspaceForSession(session) {
   if (!session) return null
   return workspaceItems().find(workspace => workspaceOwnsSession(workspace, session)) || null
+}
+// Index a single render only. Match the first workspace in host order, even
+// when a parent directory precedes a more specific path or an explicit ID.
+function sessionWorkspaceResolver(workspaces) {
+  const ids = new Map(), members = new Map(), roots = new Map(), resolved = new Map()
+  const first = (map, key, i) => { if (key && !map.has(key)) map.set(key, i) }
+  workspaces.forEach((w, i) => {
+    first(ids, w.workspaceId, i)
+    first(roots, wbPathKey(w.path), i)
+    if (Array.isArray(w.sessionIds)) for (const id of w.sessionIds) first(members, String(id), i)
+  })
+  return session => {
+    if (!session?.sessionId || !workspaces.length) return null
+    if (resolved.has(session)) return resolved.get(session)
+    let index = Math.min(ids.get(String(session.workspaceId || '')) ?? Infinity, members.get(String(session.sessionId)) ?? Infinity)
+    const cwd = wbPathKey(sessionCwd(session))
+    if (cwd.startsWith('/')) index = Math.min(index, roots.get('/') ?? Infinity)
+    for (let end = cwd.length; end > 0 && index !== 0; end = cwd.lastIndexOf('/', end - 1)) {
+      index = Math.min(index, roots.get(cwd.slice(0, end)) ?? Infinity)
+    }
+    const project = workspaces[index] || null
+    resolved.set(session, project)
+    return project
+  }
 }
 function workspaceName(workspace) {
   return String(workspace?.title || wbBaseName(workspace?.path) || workspace?.path || '').trim()
@@ -3996,13 +4018,11 @@ function renderWorkbench() {
 }
 
 function sessionCwd(s) { return typeof s?.cwd === 'string' ? s.cwd.trim() : '' }
-function sessionWorkspaceLabel(s) {
-  const workspace = workspaceForSession(s)
+function sessionWorkspaceLabel(s, workspace = workspaceForSession(s)) {
   return workspace?.path || sessionCwd(s) || t('sessions.workspaceUnknown')
 }
-function sessionWorkspaceName(s) {
-  const workspace = workspaceForSession(s)
-  return workspace ? workspaceName(workspace) : workspaceDisplayName(sessionWorkspaceLabel(s))
+function sessionWorkspaceName(s, workspace = workspaceForSession(s)) {
+  return workspace ? workspaceName(workspace) : workspaceDisplayName(sessionWorkspaceLabel(s, workspace))
 }
 function workspaceDisplayName(label) {
   const value = String(label || '').trim()
@@ -4020,9 +4040,8 @@ function noteSessionTurnTime(sessionId, eventOrTime) {
   if (!sessionId || !Number.isFinite(time)) return
   state.sessionTurnTimes[sessionId] = Math.max(Number(state.sessionTurnTimes[sessionId]) || 0, time)
 }
-function sessionWorkspaceOrderKey(s) {
-  const workspace = workspaceForSession(s)
-  return String(workspace?.workspaceId || 'path:' + (sessionWorkspaceLabel(s) || WORKSPACE_UNGROUPED))
+function sessionWorkspaceOrderKey(s, workspace) {
+  return String(workspace?.workspaceId || 'path:' + (sessionWorkspaceLabel(s, workspace) || WORKSPACE_UNGROUPED))
 }
 function commitWorkspaceGroupOrder(order) {
   saveWorkbenchOrder(value => { value.workspaceIds = order.map(String) })
@@ -4035,12 +4054,13 @@ function sortedSessions() {
   const pinned = new Set(state.wbPinned || [])
   const pinRank = session => pinned.has(session.sessionId) ? 0 : 1
   if (state.sessionSort === 'workspace') {
+    const compare = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare
     return items.sort((a, b) => {
       const byPin = pinRank(a) - pinRank(b)
       if (byPin) return byPin
       const aw = sessionCwd(a) || '\uffff'
       const bw = sessionCwd(b) || '\uffff'
-      const byWorkspace = aw.localeCompare(bw, undefined, { numeric: true, sensitivity: 'base' })
+      const byWorkspace = compare(aw, bw)
       return byWorkspace || (sessionSortTime(b) - sessionSortTime(a))
     })
   }
@@ -4062,24 +4082,29 @@ function renderSessions() {
   globalThis.DshDeviceHub?.capture()
   const list = $('session-list')
   const allItems = sortedSessions()
+  const resolveWorkspace = sessionWorkspaceResolver(workspaceItems())
+  const filter = state.workspaceFilter && state.workspaceFilter !== WORKSPACE_UNGROUPED ? workspaceById(state.workspaceFilter) : null
+  const approvals = new Set(state.approvals.map(a => a.sessionId))
+  const questions = new Set(state.questions.map(q => q.sessionId))
   const archivedSet = new Set(state.wbArchived || [])
   const pinnedSet = new Set(state.wbPinned || [])
   const visible = allItems.filter(s => {
     if (!state.workspaceFilter) return true
-    if (state.workspaceFilter === WORKSPACE_UNGROUPED) return !workspaceForSession(s)
-    return workspaceOwnsSession(workspaceById(state.workspaceFilter), s)
+    if (state.workspaceFilter === WORKSPACE_UNGROUPED) return !resolveWorkspace(s)
+    return workspaceOwnsSession(filter, s)
   })
   const archived = visible.filter(s => archivedSet.has(s.sessionId))
   const main = visible.filter(s => !archivedSet.has(s.sessionId))
   const showArchived = LS.get('showArchivedV1', '0') === '1'
   const renderSession = s => {
-      const workspace = sessionWorkspaceLabel(s)
-      const workspaceTitle = sessionWorkspaceName(s)
+      const project = resolveWorkspace(s)
+      const workspace = sessionWorkspaceLabel(s, project)
+      const workspaceTitle = sessionWorkspaceName(s, project)
       const title = sessionLabelOf(s)
       const isPinned = pinnedSet.has(s.sessionId)
       const goal = goalOf(s)
-      const approval = state.approvals.some(a => a.sessionId === s.sessionId)
-      const question = state.questions.some(q => q.sessionId === s.sessionId)
+      const approval = approvals.has(s.sessionId)
+      const question = questions.has(s.sessionId)
       const pending = approval || question ? 'pending' : ''
       const queueN = (state.queues[s.sessionId] || []).filter(i => i.placement === 'queued').length
       const activity = [pending && (approval && !question
@@ -4110,10 +4135,11 @@ function renderSessions() {
     const groups = []
     const byKey = new Map()
     for (const session of items) {
-      const key = sessionWorkspaceOrderKey(session)
+      const project = resolveWorkspace(session)
+      const key = sessionWorkspaceOrderKey(session, project)
       let group = byKey.get(key)
       if (!group) {
-        group = { key, label: sessionWorkspaceName(session), path: sessionWorkspaceLabel(session), items: [] }
+        group = { key, label: sessionWorkspaceName(session, project), path: sessionWorkspaceLabel(session, project), items: [] }
         byKey.set(key, group)
         groups.push(group)
       }
@@ -4122,37 +4148,40 @@ function renderSessions() {
     const { value } = workbenchOrderScopeValue()
     return orderedItems(groups, value.workspaceIds, group => group.key).map(group => `<div class="session-workspace-group" data-workspace-group="${esc(group.key)}" data-motion-key="${esc(group.key)}">
       <div class="session-group-label" data-reorder-handle title="${esc(group.path)}"><span class="session-group-drag-handle" aria-hidden="true">⠿</span><span class="session-group-icon" aria-hidden="true">⌂</span><span class="session-group-name">${esc(group.label)}</span></div>
-      ${orderedWorkspaceSessions(group.key, group.items).map(renderSession).join('')}
+      ${orderedWorkspaceSessions(group.key, group.items, value, pinnedSet).map(renderSession).join('')}
     </div>`).join('')
   }
   const divider = archived.length ? `<button class="archived-toggle" type="button" data-archived-toggle>${esc(showArchived ? t('wb.archivedShown') : t('wb.archivedHidden'))}</button>` : ''
   const rows = renderItems(main) + divider + (showArchived ? renderItems(archived) : '')
-  const renderList = () => {
-    const html = rows || `<div class="empty">${esc(t('home.empty'))}</div>`
-    if (list.__renderedHtml === html) return
-    list.__renderedHtml = html
-    list.innerHTML = html
+  const html = rows || `<div class="empty">${esc(t('home.empty'))}</div>`
+  if (list.__renderedHtml !== html) {
+    const renderList = () => {
+      list.innerHTML = html
+      list.__renderedHtml = html
+    }
+    if (window.DshMotion?.relayout) window.DshMotion.relayout(list, '.session-swipe', renderList)
+    else renderList()
+    window.DshMotion?.bindLongPressReorder(list, '.session-workspace-group', {
+      handleSelector: '.session-group-label',
+      onCommit: ({ order }) => commitWorkspaceGroupOrder(order)
+    })
+    window.DshMotion?.bindLongPressReorder(list, '.session-swipe', {
+      groupSelector: '.session-workspace-group',
+      handleSelector: '.session-card',
+      onCommit: ({ item, order }) => commitWorkspaceSessionOrder(item.closest('[data-workspace-group]')?.dataset.workspaceGroup, order)
+    })
   }
-  if (window.DshMotion?.relayout) window.DshMotion.relayout(list, '.session-swipe', renderList)
-  else renderList()
-  window.DshMotion?.bindLongPressReorder(list, '.session-workspace-group', {
-    handleSelector: '.session-group-label',
-    onCommit: ({ order }) => commitWorkspaceGroupOrder(order)
-  })
-  window.DshMotion?.bindLongPressReorder(list, '.session-swipe', {
-    groupSelector: '.session-workspace-group',
-    handleSelector: '.session-card',
-    onCommit: ({ item, order }) => commitWorkspaceSessionOrder(item.closest('[data-workspace-group]')?.dataset.workspaceGroup, order)
-  })
   list.classList.toggle('workspace-sorted', state.sessionSort === 'workspace')
   const sort = $('session-sort')
   if (sort) sort.value = state.sessionSort
-  const running = topLevelSessions().filter(s => s.running).length
+  const running = allItems.filter(s => s.running).length
   const pending = state.approvals.length + state.questions.length
-  $('stat-strip').innerHTML = `
+  const stats = `
     <div class="stat running"><div class="v">${running}</div><div class="k">${t('sessions.statRunning')}</div></div>
     <div class="stat pending"><div class="v">${pending}</div><div class="k">${t('sessions.statPending')}</div></div>
     <div class="stat ctx"><div class="v">${visible.length}</div><div class="k">${t('sessions.statTotal')}</div></div>`
+  const strip = $('stat-strip')
+  if (strip.__renderedHtml !== stats) { strip.innerHTML = stats; strip.__renderedHtml = stats }
   updatePendingBadge()
   renderGroupDrawerSessions()
 }
@@ -6767,7 +6796,6 @@ function bindSessionSwipe() {
 /* ---------------- 系统总览 / 待办 ---------------- */
 let overviewDetector = null
 let overviewPulse = null
-function setOverviewText(id,value){const node=$(id);if(overviewPulse)overviewPulse.text(node,value);else if(node)node.textContent=value}
 let overviewStarting = true
 function overviewChecks() {
   const { links } = connectionSnapshot()
@@ -6824,6 +6852,8 @@ function renderOverview() {
     pulseCard.setAttribute('aria-busy',String(checking))
     pulseCard.classList.add('status-' + status)
   }
+  const updates = []
+  const setOverviewText = (id, value) => updates.push([$(id), value])
   setOverviewText('overview-health',checking ? t('overview.checking') : online === 4 ? t('overview.live') : online ? `${online}/4` : t('overview.offlineCore'))
   setOverviewText('overview-health-caption',checking ? `${online}/4` : online === 4 ? t('overview.allLinked') : online ? t('overview.confirmedShort') : t('overview.offlineShort'))
   setOverviewText('overview-status',checking ? t('overview.checking') : t(`overview.${status}`))
@@ -6837,6 +6867,8 @@ function renderOverview() {
     const value = item.querySelector('b')
     if (value) setOverviewText(value.id || (value.id=`overview-link-${name}`), ok ? t('overview.online') : checking ? t('overview.checkingShort') : t('overview.offlineShort'))
   }
+  if (overviewPulse?.texts) overviewPulse.texts(updates)
+  else for (const [node, value] of updates) if (node && node.textContent !== value) node.textContent = value
 
   const pending = [
     ...state.approvals.map(a => ({ kind: 'approval', item: a })),

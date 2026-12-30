@@ -35,3 +35,27 @@ test('会话工作区归属兼容 DSH 成员列表、显式 workspaceId 和子�
   assert.equal(owns(workspace, { sessionId: 'nested-session', cwd: '/projects/alpha/packages/mobile' }), true)
   assert.equal(owns(workspace, { sessionId: 'sibling-session', cwd: '/projects/alpha-copy' }), false)
 })
+
+test('列表索引和逐条匹配遵守相同的宿主顺序、路径边界和 ID 规则', () => {
+  const ctx = vm.createContext({ navigator: { platform: 'Linux' } })
+  vm.runInContext(source + '\n' + between('function sessionWorkspaceResolver(', 'function workspaceName('), ctx)
+  const projects = [
+    { workspaceId: 'a', path: '/project', sessionIds: ['linked', 10] },
+    { workspaceId: 'b', path: '/project/nested', sessionIds: ['linked'] },
+    { workspaceId: 'c', path: 'D:\\src\\Code' },
+    { workspaceId: 'd', path: '/' },
+  ]
+  for (const list of [projects, projects.slice().reverse(), projects.slice(0, 3), []]) {
+    const resolve = ctx.sessionWorkspaceResolver(list)
+    for (const sessionId of ['linked', '10', 'other', '']) {
+      for (const workspaceId of ['', 'b', 'c']) {
+        for (const cwd of ['/project/nested/child', '/project-other', 'D:/SRC/code/sub', '/', '', 'relative/path']) {
+          const s = { sessionId, workspaceId, cwd }
+          const expected = list.find(w => ctx.workspaceOwnsSession(w, s)) || null
+          assert.equal(resolve(s), expected)
+          assert.equal(resolve(s), expected)
+        }
+      }
+    }
+  }
+})

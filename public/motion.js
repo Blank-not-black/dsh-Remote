@@ -4,6 +4,9 @@
 
   const gsap = window.gsap
   if (!gsap) return
+  // Let the native shell present its first screen at final opacity. There is
+  // no outgoing view to animate while the WebView is still initializing.
+  const nativeStart = () => document.readyState !== 'complete' && !!window.Capacitor?.isNativePlatform?.()
 
   const reduceQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)')
   let reduced = !!reduceQuery?.matches
@@ -61,7 +64,7 @@
   }
 
   function view(view) {
-    if (!view || startedRecently(view)) return
+    if (!view || nativeStart() || startedRecently(view)) return
     // The connection panel can be revealed after startup. Never leave the scan
     // button with the entrance tween's initial opacity while the app resumes.
     const children = [...view.children].filter(child => !child.hidden && child.id !== 'first-pair' && !child.classList.contains('hidden')).slice(0, 8)
@@ -110,7 +113,7 @@
   }
 
   function list(container, selector) {
-    if (!container) return
+    if (!container || nativeStart()) return
     const items = [...container.querySelectorAll(selector)]
     if (!items.length) {
       delete container.dataset.motionListSignature
@@ -144,6 +147,7 @@
   // let the caller render once, then animate only transform/opacity.
   function relayout(container, selector, render) {
     if (!container || typeof render !== 'function') return false
+    if (nativeStart()) { render(); return true }
     const existing = [...container.querySelectorAll(selector)]
     if (isMotionCapped(existing.length)) {
       gsap.killTweensOf(existing)
@@ -548,7 +552,7 @@
   }
 
   function activate(node) {
-    if (!node || reduced || startedRecently(node, 90)) return
+    if (!node || reduced || nativeStart() || startedRecently(node, 90)) return
     const target = node.querySelector('.nav-home-orb, .nav-ico, .ds-nav-ico') || node
     gsap.killTweensOf(target)
     gsap.fromTo(target, { scale: 0.9, y: 2 }, {

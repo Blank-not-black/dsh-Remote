@@ -89,6 +89,27 @@ test('Scan settles without delaying detection; rapid recheck cancels the old sto
 test('Hidden and reduced-motion views stop continuous scans and cancel pending settle work',()=>{
  const f=pulseFixture();f.pulse.setChecking(true);f.pulse.setChecking(false);f.active(false);f.pulse.setChecking(true);assert.equal(f.timers.size,0);assert.equal(f.card.dataset.pulseRunning,'false');f.active(true);f.reduced(true);f.pulse.setChecking(true);assert.equal(f.card.dataset.pulseRunning,'false');
 })
+test('overview reads all geometry before writes and skips layout when hidden',()=>{
+ const f=pulseFixture(),steps=[]
+ const animation=()=>({finished:Promise.resolve(),cancel(){}})
+ function label(id){
+  let text='old'
+  return {
+   get textContent(){return text},set textContent(v){text=v;steps.push('write'+id)},
+   get offsetWidth(){steps.push('read'+id);return 100},
+   animate:animation,parentElement:{appendChild(){}},
+   cloneNode:()=>({style:{},classList:{add(){}},removeAttribute(){},setAttribute(){},remove(){},animate:animation})
+  }
+ }
+ const a=label('a'),b=label('b')
+ f.pulse.texts([[a,'1/4'],[b,'pending']])
+ assert.deepEqual(steps,['reada','readb','writea','writeb'])
+ steps.length=0
+ f.active(false)
+ f.pulse.texts([[a,'4/4'],[b,'connected']])
+ assert.deepEqual(steps,['writea','writeb'])
+ assert.equal(f.pulse.textJobs.size,0)
+})
 test('Text interruption keeps the latest truth, cancels old motion and cleans inaccessible echoes',async()=>{
  const f=pulseFixture(),echoes=[],animations=[];function animation(){let resolve;const finished=new Promise(r=>{resolve=r}),a={finished,cancelled:false,cancel(){this.cancelled=true;resolve()},finish:resolve};animations.push(a);return a}
  const node={textContent:'checking',style:{},offsetLeft:0,offsetTop:0,offsetWidth:120,animate:animation,parentElement:{appendChild:echo=>echoes.push(echo)},cloneNode:()=>({style:{},classList:{add(){}},removeAttribute(){},setAttribute(key,value){this[key]=value},remove(){this.removed=true},animate:animation})};

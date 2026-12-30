@@ -22,7 +22,8 @@ test('手机会话页提供工作区筛选，并在新会话中显示完整路�
   assert.match(app, /workspaceOwnsSession/)
   assert.match(app, /workspace\.sessionIds\.some/)
   assert.match(app, /cwdKey\.startsWith/)
-  assert.match(app, /workspaceOwnsSession\(workspaceById\(state\.workspaceFilter\), s\)/)
+  assert.match(app, /const filter = [^\n]+workspaceById\(state\.workspaceFilter\)/)
+  assert.match(app, /workspaceOwnsSession\(filter, s\)/)
   assert.match(app, /state\.wbProjects = state\.wbProjects\.filter\(w => !wbStrictInside/)
 })
 
@@ -117,6 +118,7 @@ test('列表可同时读出待处理和运行状态，两项都结束后清除�
     state, window: {}, document: { body: { classList: { contains: () => false } } }, LS: { get: () => '0' },
     $: id => ({ 'session-list': list, 'stat-strip': {} })[id],
     sortedSessions: () => [item], topLevelSessions: () => [item],
+    workspaceItems: () => [], sessionWorkspaceResolver: () => () => null,
     sessionWorkspaceLabel: () => '/repo', sessionWorkspaceName: () => 'repo', sessionLabelOf: () => '更新文档',
     goalOf: () => null, sessionSortTime: () => 0, fmtTime: () => '12:00', t: String, esc: String,
     updatePendingBadge() {}, renderGroupDrawerSessions() {},

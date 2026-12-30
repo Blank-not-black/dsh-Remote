@@ -44,8 +44,26 @@ function environment({ portrait = false, tablet = false, animationName = 'none' 
   const context = { window, document, performance: window.performance, setTimeout, clearTimeout, MutationObserver: MutationObserverStub }
   vm.createContext(context)
   vm.runInContext(source, context)
-  return { calls, motion: window.DshMotion, reduce: () => onReduce({ matches: true }) }
+  return { calls, motion: window.DshMotion, window, document, reduce: () => onReduce({ matches: true }) }
 }
+
+test('Android 首屏直接填充列表，加载完成后的页面切换仍有动效', () => {
+  const { calls, motion, window, document } = environment()
+  window.Capacitor = { isNativePlatform: () => true }
+  document.readyState = 'interactive'
+  const view = { ...row(1), children: [row(2)] }
+  let renders = 0
+  motion.view(view)
+  motion.relayout(view, '.entry', () => { renders++ })
+  motion.list(view, '.entry')
+  motion.activate(view)
+  assert.equal(renders, 1)
+  assert.equal(calls.fromTo, 0)
+  assert.equal(calls.set, 0)
+  document.readyState = 'complete'
+  motion.view(view)
+  assert.equal(calls.fromTo, 1)
+})
 
 test('竖屏 CSS 入场弹层不会叠加第二段 GSAP 位移', () => {
   const { motion, calls } = environment({ portrait: true, animationName: 'phone-sheet-up' })

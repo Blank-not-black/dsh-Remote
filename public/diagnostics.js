@@ -81,7 +81,7 @@ function createDiagnosticSchema() {
     rows=[...new Map(rows.map(row=>[JSON.stringify(row),row])).values()].sort((a,b)=>a.at-b.at)
     const now=()=>Date.now()
     const pseudonym=value=>{if(!value||!env.SHA256)return undefined;try{return new env.SHA256().update(new TextEncoder().encode(salt+'\0'+value)).hex().slice(0,16)}catch{return undefined}}
-    const trim=()=>{const before=rows.length;rows=schema.shrink(schema.retain(rows.filter(row=>row.at>now()-MAX_AGE&&row.at<=now()+60000)),schema.MAX_BYTES-3000);droppedEvents+=before-rows.length}
+    const trim=()=>{const before=rows.length,at=now();rows=schema.shrink(schema.retain(rows.filter(row=>row.at>at-MAX_AGE&&row.at<=at+60000)),schema.MAX_BYTES-3000);droppedEvents+=before-rows.length}
     function storageFacts(force=false){
       if(!force&&storageAt&&now()-storageAt<30000)return storageInventory
       const value={storageChars:0,storageKeys:0,legacyCacheChars:0,legacyCacheKeys:0,historyCacheChars:0,sessionCacheChars:0,announcementChars:0,diagnosticChars:0,indexedDbAvailable:!!env.indexedDB,storageAvailable:false}
@@ -152,8 +152,10 @@ function createDiagnosticSchema() {
       const saved=await transaction(db,'readonly')
       if(saved.ok&&restoredEpoch===epoch){const previous=schema.sanitizeReport(saved.value),unique=new Map();for(const row of [...(previous?.events||[]),...rows])unique.set(JSON.stringify(row),row);rows=[...unique.values()].sort((a,b)=>a.at-b.at);trim()}
     }).catch(()=>{persistence.indexeddb='failed'})
-    function backup(value){
-      pendingBackup=value
+    function backup(){
+      // The transaction snapshots the latest state after IndexedDB is ready.
+      // Avoid building a second, unused report on the navigation path.
+      pendingBackup=true
       if(!backupJob)backupJob=(async()=>{
         await ready;const db=await openDatabase()
         if(!db){pendingBackup=null;persistence.indexeddb='unavailable';return}
@@ -170,7 +172,7 @@ function createDiagnosticSchema() {
       catch(error){persistence.local='failed';if(previous!=='failed')persistFailure('local',error)
         try{persistence.session='saved';env.sessionStorage.setItem(KEY,JSON.stringify(makeReport()))}catch{persistence.session=env.sessionStorage?'failed':'unavailable'}
       }
-      return withBackup?backup(makeReport()):Promise.resolve()
+      return withBackup?backup():Promise.resolve()
     }
     function record(kind,fields={},refs=references(fields)) {
       if(!schema.kinds.has(kind))return

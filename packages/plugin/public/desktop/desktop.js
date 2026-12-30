@@ -2125,12 +2125,13 @@ function sortedSessions() {
   const pinned = new Set(state.pinnedIds || [])
   const pinRank = session => pinned.has(session.sessionId) ? 0 : 1
   if (state.sessionSort === 'workspace') {
+    const compare = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare
     return items.sort((a, b) => {
       const byPin = pinRank(a) - pinRank(b)
       if (byPin) return byPin
       const aw = sessionCwd(a) || '\uffff'
       const bw = sessionCwd(b) || '\uffff'
-      const byWorkspace = aw.localeCompare(bw, undefined, { numeric: true, sensitivity: 'base' })
+      const byWorkspace = compare(aw, bw)
       return byWorkspace || (sessionSortTime(b) - sessionSortTime(a))
     })
   }
@@ -2178,17 +2179,17 @@ function renderSessions() {
     const { value } = workbenchOrderScopeValue()
     return orderedItems(groups, value.workspaceIds, group => group.key).map(group => `<div class="ds-session-workspace-group" data-workspace-group="${esc(group.key)}" data-motion-key="${esc(group.key)}">
       <div class="ds-session-group" data-reorder-handle title="${esc(group.path)}"><span class="ds-session-group-drag-handle" aria-hidden="true">⠿</span><span class="ds-session-group-icon" aria-hidden="true">⌂</span><span class="ds-session-group-name">${esc(group.label)}</span></div>
-      ${orderedWorkspaceSessions(group.key, group.items).map(renderSession).join('')}
+      ${orderedWorkspaceSessions(group.key, group.items, value, pinnedSet).map(renderSession).join('')}
     </div>`).join('')
   }
   const divider = archived.length ? `<button class="ds-archived-toggle" type="button" data-archived-toggle>${esc(showArchived ? t('wb.archivedShown') : t('wb.archivedHidden'))}</button>` : ''
   const hiddenByWorkbench = allItems.length - visible.length
   const html = renderItems(main) + divider + (showArchived ? renderItems(archived) : '') || `<div class="ds-empty">${esc(hiddenByWorkbench ? t('wb.flatHidden', { n: hiddenByWorkbench }) : t('ds.sessionsEmpty'))}</div>`
-  $('session-list').innerHTML = html
-  $('mobile-session-list').innerHTML = html
-  window.DshMotion?.list($('session-list'), '.ds-session-item')
-  window.DshMotion?.list($('mobile-session-list'), '.ds-session-item')
   for (const list of [$('session-list'), $('mobile-session-list')].filter(Boolean)) {
+    if (list.__renderedHtml === html) continue
+    list.innerHTML = html
+    list.__renderedHtml = html
+    window.DshMotion?.list(list, '.ds-session-item')
     window.DshMotion?.bindLongPressReorder(list, '.ds-session-workspace-group', {
       handleSelector: '.ds-session-group',
       onCommit: ({ order }) => commitWorkspaceGroupOrder(order)
@@ -2203,11 +2204,6 @@ function renderSessions() {
   $('mobile-session-list').classList.toggle('workspace-sorted', state.sessionSort === 'workspace')
   const sort = $('session-sort')
   if (sort) sort.value = state.sessionSort
-  document.querySelectorAll('[data-archived-toggle]').forEach(b => b.addEventListener('click', () => {
-    LS.set('dsShowArchivedV1', LS.get('dsShowArchivedV1', '0') === '1' ? '0' : '1')
-    renderSessions()
-  }))
-  document.querySelectorAll('[data-id]').forEach(b => b.addEventListener('click', () => openSession(b.dataset.id)))
   renderWorkbench()
 }
 
@@ -4188,9 +4184,7 @@ function orderedWorkspaceItems(items) {
   const { value } = workbenchOrderScopeValue()
   return orderedItems(items, value.workspaceIds, item => item.workspaceId)
 }
-function orderedWorkspaceSessions(workspaceId, items) {
-  const { value } = workbenchOrderScopeValue()
-  const pinned = new Set(state.pinnedIds || [])
+function orderedWorkspaceSessions(workspaceId, items, value = workbenchOrderScopeValue().value, pinned = new Set(state.pinnedIds || [])) {
   const ordered = orderedItems(items, value.sessionIds?.[String(workspaceId)], item => item.sessionId)
   return ordered.sort((a, b) => Number(pinned.has(b.sessionId)) - Number(pinned.has(a.sessionId)))
 }
@@ -4585,7 +4579,6 @@ function renderStats(days) {
 /* ---------------- 视图与连接状态 ---------------- */
 let overviewDetector = null
 let overviewPulse = null
-function setOverviewText(id,value){const node=$(id);if(overviewPulse)overviewPulse.text(node,value);else if(node)node.textContent=value}
 let overviewStarting = true
 function overviewChecks() {
   const { links } = connectionSnapshot()
@@ -4641,6 +4634,8 @@ function renderOverviewDesktop() {
     pulseCard.setAttribute('aria-busy',String(checking))
     pulseCard.classList.add('status-' + status.toLowerCase())
   }
+  const updates = []
+  const setOverviewText = (id, value) => updates.push([$(id), value])
   setOverviewText('ds-overview-health',checking ? t('ds.checking') : online === 4 ? t('ds.live') : online ? `${online}/4` : t('ds.offlineCore'))
   setOverviewText('ds-overview-health-caption',checking ? `${online}/4` : online === 4 ? t('ds.allLinked') : online ? t('ds.confirmedShort') : t('ds.offlineShort'))
   setOverviewText('ds-overview-status',checking ? t('ds.checking') : t(`ds.system${status}`))
@@ -4654,6 +4649,8 @@ function renderOverviewDesktop() {
     const value = item.querySelector('b')
     if (value) setOverviewText(value.id || (value.id=`ds-overview-link-${name}`), ok ? t('ds.online') : checking ? t('ds.checkingShort') : t('ds.offlineShort'))
   }
+  if (overviewPulse?.texts) overviewPulse.texts(updates)
+  else for (const [node, value] of updates) if (node && node.textContent !== value) node.textContent = value
 
   const pending = [
     ...state.approvals.map(a => ({ kind: 'approval', item: a })),
@@ -4930,7 +4927,7 @@ function bindUi() {
       if (first.matches('button')) first.focus({ preventScroll: true })
     }
   })
-  $('session-list').addEventListener('click', (e) => {
+  for (const list of [$('session-list'), $('mobile-session-list')]) list.addEventListener('click', (e) => {
     if (e.target.closest('[data-archived-toggle]')) {
       LS.set('dsShowArchivedV1', LS.get('dsShowArchivedV1', '0') === '1' ? '0' : '1')
       renderSessions()
