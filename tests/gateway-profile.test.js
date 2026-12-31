@@ -153,11 +153,12 @@ test('five plugin instances share a HOME without exchanging cookies, control, tr
     const desktop = name === 'desktop'
     const label = name + (data === dsh ? '' : '-other')
     const dir = path.join(data, 'profiles', name)
+    // Match the host's realpath even when the temporary root is a symlink.
+    fs.mkdirSync(dir, {recursive:true})
     const instance = desktop ? 'desktop' : name === 'web' ? '' : gatewayProfile({name,home:data},{home}).instance
     const conf = path.join(root, instance)
     const token = 'test-only-remote-' + label
     const cookie = 'testsession=' + label
-    fs.mkdirSync(dir, {recursive:true})
     fs.mkdirSync(conf, {recursive:true})
     fs.writeFileSync(path.join(dir,'package.json'), JSON.stringify({dsh:{profile:{bundles:[]}}}))
     fs.writeFileSync(path.join(conf,'token'),token)
