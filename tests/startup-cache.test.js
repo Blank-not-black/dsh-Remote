@@ -78,7 +78,7 @@ test('restore filters malformed cache entries instead of rendering them', () => 
 
 function androidStartup(cached = [{ sessionId: 'cached' }]) {
   const { state, context: c, renders } = cacheFixture(mobile, cached)
-  const events = new Map(), ready = [], opened = [], classes = new Set()
+  const events = new Map(), opened = [], classes = new Set()
   const strip = { hidden: false }
   const list = {
     addEventListener: (name, fn) => events.set(name, fn),
@@ -93,7 +93,6 @@ function androidStartup(cached = [{ sessionId: 'cached' }]) {
     matchMedia: () => ({ matches: true }),
     document: {
       body: { classList: { add: name => classes.add(name), toggle: (name, on) => on && classes.add(name) } },
-      addEventListener(name, fn) { assert.equal(name, 'DOMContentLoaded'); ready.push(fn) },
     },
     $: id => id === 'session-list' ? list : id === 'stat-strip' ? strip : null,
     initToken() { calls.push('connection'); state.token = 'fixture' },
@@ -105,7 +104,7 @@ function androidStartup(cached = [{ sessionId: 'cached' }]) {
   const tap = (type = 'click', key) => events.get(type)?.({ type, key, target: card, preventDefault() {} })
   function finish() {
     c.pendingNavigationReady = true
-    ready.forEach(fn => fn())
+    c.state.finishStartupTap?.()
     assert.equal(events.size, 0)
   }
   return { c, events, calls, opened, strip, classes, renders, tap, finish }
@@ -154,6 +153,74 @@ test('startup never replays a stale list tap after host changes, removal or noti
     finish()
     assert.deepEqual(opened, [])
   }
+})
+
+function scheduledHome() {
+  const fixture = androidStartup()
+  const { c } = fixture
+  const log = [], timers = new Map()
+  let frame
+  Object.assign(c, {
+    hostEnabled: () => true,
+    rpc: async method => { log.push(method); return { items: [] } },
+    boot: () => { log.push('boot'); c.pendingNavigationReady = true },
+    mountWorkflow: () => log.push('mount'),
+    setTimeout(fn, delay) { timers.set(delay, fn); return delay },
+    clearTimeout(delay) { timers.delete(delay) },
+    requestAnimationFrame(fn) { frame = fn; return 1 },
+    cancelAnimationFrame() { frame = null },
+  })
+  c.state.server = 'http://fixture'
+  c.startupConnectionPrepared = c.prepareNativeSessionList()
+  vm.runInContext(mobile.slice(mobile.indexOf('function startHome()'), mobile.indexOf('function mountWorkflow()')), c)
+  return { ...fixture, log, timers, paint: () => frame?.() }
+}
+
+test('cached home gives the guarded read a head start and keeps tap capture through the frame', () => {
+  for (const stalled of [false, true]) {
+    const { c, tap, events, opened, log, timers, paint } = scheduledHome()
+    c.startHome()
+    assert.deepEqual(log, ['session.list'])
+    const deadline = timers.get(48)
+    tap()
+    assert.deepEqual(opened, [])
+    if (!stalled) { paint(); assert.deepEqual(opened, []); paint() }
+    deadline()
+    assert.deepEqual(log, ['session.list', 'boot', 'mount'])
+    assert.deepEqual(opened, ['cached'])
+    assert.equal(events.size, 0)
+    assert.equal(c.state.startupList, null)
+  }
+})
+
+test('startup never waits for a frame without a usable foreground cache', () => {
+  for (const interrupt of [
+    c => { c.startupConnectionPrepared = false }, c => { c.state.finishStartupTap = null },
+    c => { c.hostEnabled = () => false }, c => { c.state.current = 'other' },
+    c => { c.state.token = '' }, c => { c.doctorSessionHandoff = true },
+    c => { c.NativeBackground.getPendingNavigation = () => 'pending' },
+  ]) {
+    const { c, log, timers } = scheduledHome()
+    interrupt(c)
+    c.startHome()
+    assert.deepEqual(log, ['boot', 'mount'])
+    assert.equal(timers.size, 0)
+  }
+})
+
+test('a notification during first paint wins over a tap and a rejected speculative read', async () => {
+  const { c, tap, opened, events, log, paint } = scheduledHome()
+  c.rpc = async method => { log.push(method); throw new Error('PAIRED_ROUTE_UNVERIFIED') }
+  c.startHome()
+  tap()
+  paint()
+  c.NativeBackground.getPendingNavigation = () => 'new-host'
+  await new Promise(resolve => setImmediate(resolve))
+  paint()
+  assert.deepEqual(log, ['session.list', 'boot', 'mount'])
+  assert.equal(c.state.startupList, null)
+  assert.equal(events.size, 0)
+  assert.deepEqual(opened, [])
 })
 
 test('only the foreground Android home queues its list before stream repair and workspace reads', async () => {

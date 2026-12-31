@@ -28,6 +28,28 @@ function openingLists() {
 }
 const listing = sessionId => ({ items: [{sessionId}] })
 
+test('the queued Android read is consumed once and only by the same foreground startup', async () => {
+  for (const mode of ['home', 'switched', 'network', 'manual', 'invalidated']) {
+    const { context: c, source } = fixture('public/app.js')
+    const calls = []
+    c.activeConnectionIssue = () => false
+    c.rpc = async method => { calls.push(method); return listing('fresh') }
+    c.window.NativeLan = { routeEpoch: () => mode === 'network' ? 2 : 1 }
+    c.state.startupList = {
+      pending: Promise.resolve(listing('early')), connection: c.captureConnection(), route: 1,
+    }
+    if (mode === 'switched') c.state.token = 'token-b'
+    if (mode === 'invalidated') c.state.startupList = null
+    vm.runInContext(section(source, 'async function safeRpc(') + section(source, 'async function refreshSessions('), c)
+    await c.refreshSessions({ source: mode === 'manual' ? undefined : 'startup' })
+    assert.equal(c.state.sessions[0].sessionId, mode === 'home' ? 'early' : 'fresh')
+    assert.deepEqual(calls, mode === 'home' ? [] : ['session.list'])
+    await c.refreshSessions({ source: 'startup' })
+    assert.equal(c.state.sessions[0].sessionId, 'fresh')
+    assert.equal(calls.length, mode === 'home' ? 1 : 2)
+  }
+})
+
 test('an opening stream keeps the first network list usable while awaiting reconciliation', async () => {
   const { c, reads, paints, writes, commits, start, stream } = openingLists()
   assert.equal(reads.length, 2)
@@ -319,6 +341,24 @@ test('both layouts partition an address and shared credential by persistent host
     scopes.push(b)
   }
   assert.equal(scopes[0],scopes[1])
+})
+
+test('a bound cache read checks its native identity once and deletion still protects shared routes', () => {
+  const { context: c } = fixture('public/app.js')
+  c.DshSessionCache = require('../public/session-cache.js')
+  c.serverToken = s => s.token
+  const pin = 'b'.repeat(64)
+  const relay = 'https://relay.example.test'
+  c.state.servers = [c.state.server, relay, 'http://B'].map(url => ({
+    url, token: c.state.token, pairing: { id: 'a'.repeat(32) }, cacheRelayPin: pin, cacheRelayOrigin: relay,
+  }))
+  let checks = 0, fingerprint = pin
+  c.window.NativeE2ee = { info() { checks++; return JSON.stringify({ configured: true, encrypted: true, fingerprint }) } }
+  const [scope] = c.connectionCacheReadKeys('sessions')
+  assert.equal(checks, 1)
+  assert.notEqual(c.connectionCacheReadKeys('sessions', relay, c.state.token, true)[0], scope)
+  fingerprint = 'c'.repeat(64)
+  assert.notEqual(c.connectionCacheReadKeys('sessions')[0], scope)
 })
 
 test('verified LAN and encrypted relay share cached sessions without sharing across credentials or peers', () => {

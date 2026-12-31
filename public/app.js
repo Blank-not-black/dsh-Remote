@@ -12,8 +12,8 @@ const DIRECT_POLL_FEEDBACK_URL = 'https://vm-0-2-ubuntu.tail1f6fc4.ts.net/submit
 const LS = {
   // Browser sessions must never inherit another user's saved hosts or keys.
   transient(k) { return (globalThis.DshWebSession || globalThis.DshTablet?.embedded) && ['token','server','servers','servers-v2','activeServer'].includes(k) },
-  key(k) { return globalThis.DshSessionCache?.preferenceKey?.(k,historyCacheScope) || k },
-  get(k, d) { if (this.transient(k)) return d; try { return localStorage.getItem(this.key(k)) ?? d } catch { return d } },
+  key(k, scope = historyCacheScope) { return globalThis.DshSessionCache?.preferenceKey?.(k,scope) || k },
+  get(k, d, scope) { if (this.transient(k)) return d; try { return localStorage.getItem(this.key(k,scope)) ?? d } catch { return d } },
   set(k, v) { if (this.transient(k)) return true; if (globalThis.DshWebSession && String(v).includes(globalThis.DshWebSession.handle)) return false; try { localStorage.setItem(this.key(k), v); return true } catch(error) { try { globalThis.DshDiagnostics?.storageFailure(k,error) } catch {} return false } },
   del(k) { if (this.transient(k)) return; try { localStorage.removeItem(this.key(k)) } catch {} }
 }
@@ -37,10 +37,13 @@ const CACHE = {
   get history() { return connectionCacheKey('history') }
 }
 function connectionCacheKey(kind, server=state.server, token=state.token) {
+  return connectionCacheScope(kind, server, token).primary
+}
+function connectionCacheScope(kind, server, token) {
   const peer = verifiedCachePeer(server, token)
   const host = globalThis.DshSessionCache?.boundHost?.(state, server, token)
   const identity = peer ? ['relay', peer, token] : [server || location.origin, token]
-  return cacheKeyFor(kind, host ? [...identity, host] : identity)
+  return { primary: cacheKeyFor(kind, host ? [...identity, host] : identity), peer, host }
 }
 function cacheKeyFor(kind, identity) {
   const hash = new SHA256()
@@ -58,13 +61,14 @@ function verifiedCachePeer(server, token) {
   return ''
 }
 function connectionCacheReadKeys(kind, server=state.server, token=state.token, removing=false) {
-  const primary = connectionCacheKey(kind, server, token)
-  const peer = verifiedCachePeer(server, token)
-  if (!peer) return [primary]
+  // A bound host never reads unbound legacy keys. Avoid a synchronous
+  // NativeE2ee.info round trip per alternative route on the first paint.
+  const { primary, peer, host } = connectionCacheScope(kind, server, token)
+  if (!peer || (host && !removing)) return [primary]
   const addresses = [server, ...state.servers.filter(item => serverToken(item) === token &&
     connectionCacheKey(kind, item.url, token) === primary).map(item => item.url)]
   if (removing && addresses.some(url => url !== server)) return [cacheKeyFor(kind, [server || location.origin, token])]
-  if (globalThis.DshSessionCache?.boundHost?.(state,server,token)) return [primary]
+  if (host) return [primary]
   return [primary, ...new Set(addresses.map(url => cacheKeyFor(kind, [url || location.origin, token])))]
 }
 function readCachedSessions() {
@@ -226,8 +230,10 @@ for (const key of ['server', 'token']) {
       if (typeof scheduleFsReloadForServer === 'function') scheduleFsReloadForServer()
       state.wb = null; state.wbProjects = []; state.wbArchived = []; state.wbPinned = []; state.workspaceFilter = ''; state.fs.workspaceId = ''; clearTimeout(scheduleHistoryCacheSave._t)
       if (typeof LS !== 'undefined' && LS.key && state.token) {
-        state.workspaceFilter = LS.get('workspaceFilterV1','')
-        state.fs.workspaceId = LS.get('fsWorkspaceIdV1','')
+        let scope
+        const currentScope = () => scope ??= historyCacheScope()
+        state.workspaceFilter = LS.get('workspaceFilterV1','', currentScope)
+        state.fs.workspaceId = LS.get('fsWorkspaceIdV1','', currentScope)
       }
       window.DshPluginCenter?.close()
       window.DshInsights?.close()
@@ -842,10 +848,10 @@ function notifyPendingOperation(error, connection) {
   if (connection?.valid()) toast(error.message, 'err')
   else toast(t('send.unconfirmedSwitched', { host: operationPendingHost(connection) }), 'err')
 }
-async function safeRpc(method, payload, errText) {
+async function safeRpc(method, payload, errText, pending = null) {
   const connection = captureConnection()
   try {
-    const value = await rpc(method, payload)
+    const value = await (pending || rpc(method, payload))
     if (!connection.valid()) return null
     if (method === 'session.list' && activeConnectionIssue()) getConnectionMonitor().observeAuth(connection)
     return value
@@ -3439,12 +3445,14 @@ async function refreshSessions({ workbench = true, source } = {}) {
   // While it is in flight, the startup read may replace the disk cache once.
   // Any other refresh, live mutation or completed follow-up closes this window.
   const opening = state.startupList
+  const pending = source === 'startup' && opening?.pending && opening.connection.valid() &&
+    opening.route === window.NativeLan?.routeEpoch?.() ? opening.pending : null
   const startup = source === 'startup' ? { request, owner, epoch } : null
   if (source === 'stream-open' && opening && opening.request + 1 === request &&
       opening.owner === owner && opening.epoch === epoch) {
     opening.followup = request
   } else state.startupList = startup
-  const update = safeRpc('session.list', {}, t('err.sessionList')).then(v => {
+  const update = safeRpc('session.list', {}, t('err.sessionList'), pending).then(v => {
     const interim = startup && state.startupList === startup && startup.followup === sessionsRequest
     if (state.startupList?.request === request || state.startupList?.followup === request) state.startupList = null
     if (!connection.valid()) return
@@ -13327,15 +13335,15 @@ function captureStartupSessionTap(list) {
   }
   list.addEventListener('click', remember)
   list.addEventListener('keydown', remember)
-  // Registered after boot and mountWorkflow. A notification or a host switch
-  // takes precedence over a tap on a card from the previous connection.
-  document.addEventListener('DOMContentLoaded', () => {
+  // Keep capturing through the first paint, until the regular handlers and
+  // workflow are installed. A notification or a host switch takes priority.
+  state.finishStartupTap = () => {
     list.removeEventListener('click', remember)
     list.removeEventListener('keydown', remember)
     if (!id || !pendingNavigationReady || pendingNavigationBusy || state.current ||
         !connection.valid() || !state.byId.has(id) || window.NativeBackground?.getPendingNavigation?.()) return
     if (!globalThis.DshDeviceHub?.openCachedRow?.(id)) void openSession(id)
-  }, { once: true })
+  }
 }
 
 async function boot(connectionPrepared = false) {
@@ -13410,8 +13418,43 @@ async function boot(connectionPrepared = false) {
 }
 
 let startupConnectionPrepared = false
-document.addEventListener('DOMContentLoaded', () => boot(startupConnectionPrepared))
-document.addEventListener('DOMContentLoaded', mountWorkflow)
+document.addEventListener('DOMContentLoaded', startHome)
+
+function startHome() {
+  function launch() {
+    void boot(startupConnectionPrepared)
+    try { mountWorkflow() } finally {
+      state.finishStartupTap?.()
+      state.finishStartupTap = null
+      if (state.startupList?.pending) state.startupList = null
+    }
+  }
+  if (!startupConnectionPrepared || !state.finishStartupTap || !state.token || !state.server ||
+      !hostEnabled() || state.current || doctorSessionHandoff || window.NativeBackground?.getPendingNavigation?.()) {
+    launch()
+    return
+  }
+
+  // Queue only the read. The guarded fetch still waits for the paired route,
+  // and refreshSessions retains ownership of applying the result after boot.
+  const connection = captureConnection(), route = window.NativeLan?.routeEpoch?.()
+  const pending = rpc('session.list')
+  pending.catch(() => {}) // boot may discard this read on a switch or notification
+  state.startupList = { pending, connection, route }
+
+  // Give the cached rows and the route proof one frame before binding the
+  // settings UI. A backgrounded WebView can stop delivering animation frames.
+  let started = false
+  const resume = () => {
+    if (started) return
+    started = true
+    clearTimeout(deadline)
+    cancelAnimationFrame(frame)
+    launch()
+  }
+  const deadline = setTimeout(resume, 48)
+  let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(resume) })
+}
 
 function mountWorkflow() {
   window.DshWorkflow?.mount({
