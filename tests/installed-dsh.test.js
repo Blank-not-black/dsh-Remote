@@ -984,15 +984,17 @@ export async function apply(ctx) {
     assert.equal(receipt.result?.result?.value?.accepted, true, JSON.stringify(receipt.result))
     t.diagnostic('Verified real DSH accepts an empty continuation prompt via a durable receipt without running a model')
   }
-  const apk = path.join(__dirname, '../apk/dsh-remote.apk')
-  if (fs.existsSync(apk)) {
-    const downloaded = await fetch(base + '/dsh-remote.apk')
-    assert.equal(downloaded.status, 200)
-    const digest = crypto.createHash('sha256').update(Buffer.from(await downloaded.arrayBuffer())).digest('hex')
-    const update = JSON.parse(fs.readFileSync(path.join(__dirname, '../public/update.json')))
-    assert.equal(digest, update.sha256, 'APK served by the real gateway matches update.json')
-    t.diagnostic('Verified APK download SHA-256 against the published local update manifest')
-  }
+  // A clean checkout has only the plugin APK. Exercise the actual update URLs
+  // even when no Android build has run in this worktree.
+  const update = await (await fetch(base + '/update.json?local=0.9.5', { headers: { origin: 'http://localhost' } })).json()
+  const apk = new URL(update.apkUrl, base + '/')
+  assert.equal(apk.origin, base)
+  assert.equal(apk.pathname, '/dsh-remote.apk')
+  const downloaded = await fetch(apk)
+  assert.equal(downloaded.status, 200)
+  const digest = crypto.createHash('sha256').update(Buffer.from(await downloaded.arrayBuffer())).digest('hex')
+  assert.equal(digest, update.sha256, 'APK served by the real gateway matches update.json')
+  t.diagnostic('Verified APK download SHA-256 against the published local update manifest')
   if (hasCurrentDescriptor) {
     const source = await rpc('session.history', { sessionId: 'compat-parent', maxMessages: 60 })
     const attachment = source.events.find(({ event }) => event.data?.id === 'fixture-image').event.data.content[0].attachment

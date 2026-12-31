@@ -74,6 +74,14 @@ Windows Desktop 重启会关闭并重开应用，可能中断任务；控制仅�
 
 本地 tgz 安装遇到旧 lock 引用或 `EPERM`，核对 profile 和占用进程；使用 pnpm 安装本地替换包前需按主机流程先 remove 旧插件再 add。不要对正在运行的真实安装目录盲目替换。当天发布包被 `minimumReleaseAge` 阻止时，核对实际 profile 的 `pnpm-workspace.yaml`。
 
+## 旧版 Android 一直显示「检查连接中」，没有升级提示
+
+0.9.5 连接 0.10.1 网关时，即使能看到会话，顶部也可能停在「检查连接中」。旧版依赖匿名探测中的网关版本和上游状态，0.10.1 精简了这些信息。检查更新和下载 APK 可以单独进行。
+
+1. 保留原配对，在手机打开「更多 → 关于与维护 → 版本与更新」，点「检查更新」，看到新版后点「安装更新」。
+2. 如果下载已到 100%，按 Android 系统提示完成安装。返回 App 后可以在同一页面继续安装已下载的更新。
+3. 如果旧地址已不可达，在电脑 DSH「设置 → 手机连接」使用「还没安装 App」的下载码，或从 [GitHub Releases](https://github.com/Blank-not-black/dsh-Remote/releases) 获取同渠道的 `dsh-remote.apk` 覆盖安装。无需卸载或清除数据。
+
 ## 软件内更新 DSH Remote 失败
 
 先确认更新入口：Remote 的“主机插件 → dsh-remote-plugin”更新、DSH Desktop 插件市场更新、Android App 下载更新，以及 DSH Desktop 自身更新，属于不同操作。不能只凭“软件内更新失败”判断为同一种目录锁。
