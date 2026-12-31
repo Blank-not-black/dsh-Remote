@@ -9540,7 +9540,33 @@ function manualHttps() {
 }
 
 
-function serveStatic(req, res, url) {
+// A source checkout may have no apk/ or an ignored APK from an earlier
+// build. Only the two shipped locations can satisfy the published checksum.
+const androidApkDigests = new Map()
+async function androidApkDirectory() {
+  const raw = await fs.promises.readFile(path.join(PUBLIC_DIR, 'update.json'), 'utf8')
+  const expected = JSON.parse(raw).sha256
+  if (!/^[a-f0-9]{64}$/i.test(expected)) return null
+  for (const dir of [path.join(ROOT, 'apk'), path.join(ROOT, 'packages', 'plugin', 'apk')]) {
+    const file = path.join(dir, 'dsh-remote.apk')
+    try {
+      const st = await fs.promises.lstat(file)
+      if (!st.isFile()) continue
+      const key = [st.dev, st.ino, st.size, st.mtimeMs, st.ctimeMs].join(':')
+      let entry = androidApkDigests.get(file)
+      if (entry?.key !== key) {
+        const digest = new Promise((resolve, reject) =>
+          sha256FileHex(file, (err, value) => err ? reject(err) : resolve(value)))
+        entry = { key, digest }
+        androidApkDigests.set(file, entry)
+      }
+      if (await entry.digest === expected.toLowerCase()) return dir
+    } catch { androidApkDigests.delete(file) }
+  }
+  return null
+}
+
+async function serveStatic(req, res, url) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8' })
     res.end('405 Method Not Allowed')
@@ -9582,8 +9608,18 @@ function serveStatic(req, res, url) {
     })
     return
   }
-  const apkOverride = pathname === '/dsh-remote.apk' || pathname === '/dsh-remote-harmonyos-unsigned.hap' || pathname === '/dsh-remote-harmonyos.hap'
-  const baseDir = apkOverride ? path.join(ROOT, 'apk') : PUBLIC_DIR
+  const hap = pathname === '/dsh-remote-harmonyos-unsigned.hap' || pathname === '/dsh-remote-harmonyos.hap'
+  let baseDir = hap ? path.join(ROOT, 'apk') : PUBLIC_DIR
+  if (pathname === '/dsh-remote.apk') {
+    cors(res)
+    res.setHeader('cache-control', 'no-store')
+    baseDir = await androidApkDirectory().catch(() => null)
+    if (res.destroyed || res.writableEnded) return
+    if (!baseDir) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+      return res.end('404 Not Found')
+    }
+  }
   const filePath = path.normalize(path.join(baseDir, pathname))
   if (filePath !== baseDir && !filePath.startsWith(baseDir + path.sep)) {
     res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
@@ -9627,7 +9663,7 @@ function serveStatic(req, res, url) {
     const ims = req.headers['if-modified-since']
     const matched = req.headers['if-none-match']
     const stamped = staticBuildId && (ext === '.js' || ext === '.css') && url.search === '?dsr-build=' + staticBuildId
-    const cache = ['/harmonyos-update.json','/build.json'].includes(pathname) ? 'no-store'
+    const cache = ['/dsh-remote.apk','/harmonyos-update.json','/build.json'].includes(pathname) ? 'no-store'
       : publicUpdates.has(pathname) ? 'public, max-age=300'
       : stamped ? 'private, max-age=300, must-revalidate' : 'private, no-cache'
     const headers = { 'content-type': type, 'cache-control': cache, 'last-modified': lastModified, etag }
@@ -12881,7 +12917,12 @@ async function serveHealth(req, res, url) {
       chatFileUploadMaxBytes: relayHost.uploadLimit(req) ?? CHAT_FILE_LIMIT - 1,
       filePageUploadMaxBytes: filePageUploadLimit(req),
     }
-    return res.end(JSON.stringify({ ok: true, service: 'dsh-remote', protocol: { version: PROTOCOL_VERSION }, capabilities }))
+    // Android 0.9.5 reads health.version before offering an update. Origin
+    // only selects the response shape, never access to authenticated data.
+    const appProbe = BUILTIN_CORS_ORIGINS.has(req.headers.origin) &&
+      ['live', 'fresh'].includes(url.searchParams.get('probe'))
+    return res.end(JSON.stringify({ ok: true, service: 'dsh-remote', protocol: { version: PROTOCOL_VERSION }, capabilities,
+      version: appProbe ? VERSION : undefined }))
   }
   restoreMissingTokenFile()
   const eventHealth = Object.fromEntries(Object.entries(eventCollectorState).map(([kind, state]) => [kind, {
