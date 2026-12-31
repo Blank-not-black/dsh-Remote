@@ -1,6 +1,7 @@
 import { connection, socket } from '@kit.NetworkKit';
 import { cert } from '@kit.DeviceCertificateKit';
 import { util } from '@kit.ArkTS';
+import { RelayTunnel } from './RelayTunnel';
 import { RelayBytes } from './RelayBytes';
 import { RELAY_HOST_NAME, RELAY_PATH, RELAY_UPGRADE, RelayPairing, certificateFingerprint, certificateNamesHost,
   readRelayPairing } from './RelayPairing';
@@ -37,6 +38,7 @@ export class RelayChannel {
   private outerTcp?: socket.TCPSocket;
   private innerTcp?: socket.TCPSocket;
   private outer?: socket.TLSSocket;
+  private tunnel?: RelayTunnel;
   private inner?: socket.TLSSocket;
   private listener?: socket.TCPSocketServer;
   private bridge?: socket.TCPSocketConnection;
@@ -109,10 +111,15 @@ export class RelayChannel {
     const outerPeer = await cert.createX509Cert(await outer.getRemoteCertificate());
     if (!certificateNamesHost(outerPeer, pair.relayHost) || this.closed) throw new Error('中转证书域名不符。');
     const authority = pair.relayHost + (pair.relayPort === 443 ? '' : ':' + pair.relayPort);
-    await outer.send('GET ' + RELAY_PATH + ' HTTP/1.1\r\nHost: ' + authority +
-      '\r\nConnection: Upgrade\r\nUpgrade: ' + RELAY_UPGRADE +
-      '\r\nAuthorization: DSHRelay ' + pair.routeToken + '\r\n\r\n');
-    await this.requireUpgrade();
+    if (pair.tunnel) {
+      this.tunnel = new RelayTunnel(() => this.outerBytes.read(), bytes => outer.send(bytes));
+      await this.tunnel.start(authority, pair.routeToken);
+    } else {
+      await outer.send('GET ' + RELAY_PATH + ' HTTP/1.1\r\nHost: ' + authority +
+        '\r\nConnection: Upgrade\r\nUpgrade: ' + RELAY_UPGRADE +
+        '\r\nAuthorization: DSHRelay ' + pair.routeToken + '\r\n\r\n');
+      await this.requireUpgrade();
+    }
     await this.connectInner(pair, outer);
   }
 
@@ -217,7 +224,8 @@ export class RelayChannel {
   private async pipeToOuter(outer: socket.TLSSocket): Promise<void> {
     try {
       for (let chunk = await this.bridgeBytes.read(); chunk && !this.closed; chunk = await this.bridgeBytes.read()) {
-        await outer.send(chunk);
+        if (this.tunnel) await this.tunnel.write(chunk);
+        else await outer.send(chunk);
       }
     } catch {
       this.endRead(this.outerBytes);
@@ -226,7 +234,9 @@ export class RelayChannel {
 
   private async pipeToInner(bridge: socket.TCPSocketConnection): Promise<void> {
     try {
-      for (let chunk = await this.outerBytes.read(); chunk && !this.closed; chunk = await this.outerBytes.read()) {
+      while (!this.closed) {
+        const chunk = this.tunnel ? await this.tunnel.read() : await this.outerBytes.read();
+        if (!chunk || this.closed) break;
         await bridge.send({ data: chunk });
       }
       await bridge.close();

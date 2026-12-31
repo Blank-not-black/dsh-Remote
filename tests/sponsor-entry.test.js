@@ -7,7 +7,7 @@ test('sponsorship entry is visible without a cloud probe, reuses one route and u
  assert.equal(relay.children.length,1);assert.equal(donation.children.length,1)
  const [link,note]=relay.children[0].children
  assert.equal(link.href,root.DshSponsor.applicationUrl);assert.equal(link.href,'https://relay-pilot.blankalwaysgoeson.site/sponsor/')
- assert.match(link.textContent,/开通、查询与续费/);assert.match(note.textContent,/价格以办理页为准.*5GB/)
+ assert.match(link.textContent,/开通、查询与续费/);assert.match(note.textContent,/5 元.*3 台主机.*流量不限/)
  assert.equal(link.target,'_blank');assert.equal(link.rel,'noopener noreferrer')
  link.events.click({preventDefault(){assert.fail('Web fallback should follow the link')}})
  root.I18N.lang='en';root.DshSponsor.mount(relay)
@@ -105,7 +105,7 @@ test('registration probe exports a bounded inbox count and verified renewal deta
   assert.deepEqual(JSON.parse(JSON.stringify(window.dshRegistrationProbe)),{status:stage==='submitted'?'submitted':'renewable',unread:4,expiresAt:25})
  }
  const main=fs.readFileSync(path.join(__dirname,'../android/app/src/main/java/com/dshremote/app/MainActivity.java'),'utf8')
- assert.match(main,/onResume\(\)[\s\S]*main\.post\(pollCloudRelay\)/)
+ assert.match(main,/onResume\(\)[\s\S]*if \(firstResume && !returningFromPortal\) main\.postDelayed\(pollCloudRelay, 1000\);\s+else main\.post\(pollCloudRelay\);\s+firstResume = false;/)
  assert.match(main,/onPause\(\)[\s\S]*main\.removeCallbacks\(pollCloudRelay\)/)
 })
 

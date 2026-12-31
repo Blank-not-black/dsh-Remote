@@ -46,4 +46,4 @@ DSH Remote 包含单文件网关、DSH 插件、零构建 WebUI、Android 和 Ha
 1. 每轮先建 `x.y.z-rc.N` 真机验收。更新 `package.json`、锁文件、插件版本与 `updateNotes`。按 `scripts/android-version.mjs` 递增并记录已交付的版本码，同版本重建不重复计数。
 2. `npm run build-app` 后运行 `npm run publish` 生成本地 APK、版本文件和更新清单。核对三份 APK、清单与插件包哈希。切勿将本地准备误写成 `npm publish`。本地 RC 不覆盖开发分支的正式版 APK 和更新清单。
 3. 全部验收后由维护者将 `dev` 合入 `main`。发布前先列出 `git add -A` 的完整范围并取得用户明确接受。仅在 `main` 执行获准的 `npm run release`，其 `--dry-run` 也会改文件。
-4. 按[发布指南](docs/release.md)核对 GitHub、独立仓库、npm 和 Gitee。发布提交与紧急修复都要同步回 `dev`。运行时排障见[故障排查](docs/troubleshooting.md)，贡献与安全约定见 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [SECURITY.md](SECURITY.md)。
+4. 按[发布指南](docs/release.md)核对 GitHub、独立插件仓库和 npm。发布提交与紧急修复都要同步回 `dev`。运行时排障见[故障排查](docs/troubleshooting.md)，贡献与安全约定见 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [SECURITY.md](SECURITY.md)。

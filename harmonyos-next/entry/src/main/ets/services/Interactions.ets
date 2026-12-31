@@ -50,6 +50,7 @@ interface LivePayload extends AssistantSnapshot {
   type: string;
   sessionId?: string;
   approvalId?: string;
+  outcome?: string;
   questionRpcId?: string;
   toolName?: string;
   callId?: string;
@@ -78,6 +79,8 @@ export interface PendingRequest {
   rpcId: string;
   sessionId: string;
   approvalId?: string;
+  reviewReason?: string;
+  callId?: string;
   title: string;
   detail: string;
   questions: Question[];
@@ -186,6 +189,8 @@ export function updatePending(previous: PendingRequest[], frames: LiveFrame[]): 
         requests.set(key, {
           key: key, kind: 'approval', rpcId: frame.rpcId, sessionId: payload.sessionId, approvalId: payload.approvalId,
           title: typeof payload.toolName === 'string' && payload.toolName ? payload.toolName : '工具审批',
+          reviewReason: typeof payload.reason === 'string' ? payload.reason : undefined,
+          callId: typeof payload.callId === 'string' ? payload.callId : undefined,
           detail: detail, questions: []
         });
       } else if (payload.type === 'question/requested' && Array.isArray(payload.questions)) {

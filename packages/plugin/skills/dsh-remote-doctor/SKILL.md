@@ -92,19 +92,15 @@ A version mismatch between client, plugin, and gateway is a common and testable 
 
 ### 2. Gateway and DSH reachability
 
-Discover the configured port in this order:
+Use the instance and port supplied by the loaded plugin. If either is unknown, skip gateway probes and logs until the user confirms the target. Never guess the default gateway or try a sibling's port.
 
-1. `DSH_REMOTE_GATEWAY_PORT` environment variable.
-2. `~/.dsh-remote/gateway-port` (Windows: `%USERPROFILE%\.dsh-remote\gateway-port`).
-3. Default `8787`.
-
-Then check only loopback:
+Check only loopback:
 
 ```text
 curl -sS --max-time 3 http://127.0.0.1:<port>/health
 ```
 
-Useful facts include `ok`, `version`, `pid`, `upstream`, `upstreamOk`, `upstreamReachable`, `upstreamStatus`, `events`, `runtime`, and declared `capabilities`.
+First compare `instance` with the intended instance. If this field is missing, differs, or the endpoint is unreachable, report the uncertainty and do not substitute another gateway. Once confirmed, useful facts include `ok`, `version`, `pid`, `upstream`, `upstreamOk`, `upstreamReachable`, `upstreamStatus`, `events`, `runtime`, and declared `capabilities`.
 
 Interpretation boundaries:
 
@@ -117,7 +113,7 @@ Interpretation boundaries:
 
 Look for recent, relevant entries in:
 
-- `~/.dsh-remote/plugin-gateway.log`
+- The instance log identified by the loaded plugin. Only the confirmed `default` instance uses `~/.dsh-remote/plugin-gateway.log`.
 - Any profile/DSH host log the user points to.
 - Process or service status, without changing it.
 

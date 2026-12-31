@@ -1,5 +1,9 @@
 # 自定义页面示例
 
+用 `node scripts/dshui.mjs init system my-page` 新建一份电脑速览。把 `system` 换成 `trends` 可试静态图表，换成 `feed` 可试插件快照，换成 `studio` 可试三页工作台。用 `node scripts/dshui.mjs preview my-page preview.html` 离线查看。四种示例、导入与授权流程见[制作和使用指南](../../docs/custom-packages.md)。
+
+将[书房工作台](studio/manifest.json)与晴港皮肤组合，直接在仓库根目录运行 `node scripts/dshui.mjs combine examples/dshui/studio packages/plugin/skills/dsh-remote-skin/assets/harbor.dshskin.json studio.dshpack`。
+
 在仓库根目录运行以下命令，打包并检查「一周专注记录」。这些命令只处理本地文件。
 
 ```sh

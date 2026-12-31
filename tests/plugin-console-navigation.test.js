@@ -45,8 +45,28 @@ function loadPanel(protocol) {
   vm.createContext(context)
   vm.runInContext(panel, context)
   vm.runInContext("render({ mode: 'gateway' })", context)
-  return { getElement, navigations, popups }
+  return { getElement, navigations, popups, render: context.render, window: context.window }
 }
+
+test('插件面板跟随启用的地址，空列表和本机监听不展示通配地址', () => {
+  const { render, window, getElement } = loadPanel('dsh-app:')
+  const host = () => getElement('plugin-host').textContent
+  for (const bind of ['0.0.0.0', '::', '[::]']) {
+    render({ mode: 'gateway', host: bind, lanIPs: [] })
+    assert.equal(host(), '暂无可用地址')
+  }
+  const state = { mode: 'gateway', host: '0.0.0.0', lanIPs: ['127.0.0.1', '192.168.1.2'] }
+  render(state)
+  assert.equal(host(), '192.168.1.2')
+  window.DshSetup = { enabledHostIPs: () => [] }
+  render(state)
+  assert.equal(host(), '暂无可用地址')
+  window.DshSetup.enabledHostIPs = () => ['desk.tailnet.test']
+  render(state)
+  assert.equal(host(), 'desk.tailnet.test')
+  render({ ...state, host: '127.0.0.1' })
+  assert.equal(host(), '仅本机')
+})
 
 test('Desktop 的两个控制台按钮及关于链接在原 iframe 打开管理页', () => {
   const { getElement, navigations, popups } = loadPanel('dsh-app:')

@@ -49,6 +49,26 @@
 }
 
 /* ---------- 根容器 / 离线预览 / 工具栏 ---------- */
+.re-pages {
+  display:flex; gap:4px; min-width:0; padding:4px; margin:8px 0 12px;
+  border-radius:16px; background:var(--re-soft); overflow-x:auto; scrollbar-width:thin;
+}
+.re-pages .re-page-tab,.re-root .re-companion {
+  min-height:44px; padding:8px 14px; border:0; font:inherit; font-size:.93em; font-weight:550;
+  cursor:pointer; border-radius:12px; color:var(--re-secondary); background:transparent;
+}
+.re-pages .re-page-tab { flex:1 0 auto; max-width:16em; white-space:normal; overflow-wrap:anywhere; }
+.re-pages .re-page-tab[aria-pressed="true"] { color:var(--re-primary); background:var(--re-surface); box-shadow:var(--re-shadow); }
+.re-root .re-companion {
+  display:flex; align-items:center; gap:9px; text-align:start; width:100%; margin:6px 0 12px;
+  color:var(--re-primary); background:var(--re-surface); border:1px solid var(--re-divider);
+}
+.re-root .re-companion::before { content:""; width:14px; height:14px; flex:none; border:2px solid currentColor; border-radius:50%; background:linear-gradient(135deg,transparent 50%,currentColor 50%); }
+.re-root .re-companion::after { content:"›"; margin-inline-start:auto; font-size:1.3em; }
+.re-root .re-companion:disabled { opacity:.55; }
+.re-root .re-pages-toolbar { align-items:center; flex-wrap:nowrap; gap:10px; }
+.re-pages-toolbar .re-title-wrap { flex:1 1 auto; }
+.re-root .re-pages-toolbar .re-toolbar-actions { flex:none; width:auto; }
 .re-root {
   box-sizing: border-box;
   width: 100%;

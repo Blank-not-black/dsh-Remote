@@ -95,6 +95,28 @@ test('startup reads share a challenge and never send a bearer to a reused IP, in
   assert.equal(h.sent.length, 1)
 })
 
+test('a saved relay now requiring encryption is stopped before any probe, including a previous plain opt-in', async () => {
+  const h=transport(),entry={...route(relay,'relay'),treeEncrypted:true}
+  const guard=h.api.guardPairedRequests(()=>entry)
+  h.hosts.set(relay,{})
+  await assert.rejects(guard.check(relay,token),/IDENTITY_CHANGED/)
+  Object.assign(entry,{allowPlainRelay:true,cacheRelayPin:'a'.repeat(64),cacheRelayOrigin:relay})
+  await assert.rejects(guard.check(relay,token),/IDENTITY_CHANGED/)
+  assert.deepEqual(h.probes,[])
+  assert.deepEqual(h.sent,[])
+})
+test('a removed active route may only keep a live session on an equivalent duplicate within the selected group',()=>{
+  const {api}=transport(),current={...route(old,'auto'),group:'group'}
+  const state={activeGroup:'group',server:old,token,servers:[],groupActive:{}}
+  const duplicate={...current,id:'safe-copy'}
+  for(const extra of [{token:'other'},{url:next},{group:'other'},{cacheRelayPin:'pin'},{pairing:{id:'other'}}]){
+    state.servers=[{...duplicate,...extra}]
+    assert.equal(api.lostTreeRoute(state,current),true)
+  }
+  state.servers=[duplicate]
+  assert.equal(api.lostTreeRoute(state,current),false)
+  assert.equal(state.groupActive.group,duplicate.id)
+})
 test('an encrypted relay with a missing or changed pin cannot silently turn into HTTPS', async () => {
   const h = transport(), entry = route(relay, 'relay')
   entry.cacheRelayPin = 'a'.repeat(64)
@@ -146,10 +168,14 @@ test('Android switches only inside the same verified pairing and keeps the conve
   assert.equal(state.server, old)
   assert.ok(!h.probes.includes(relay), 'healthy direct route does not spend relay traffic')
   const previous = c.captureConnection()
+  state.models = { loading:true }
+  state.modelSettings = { status:'loading' }
   h.hosts.delete(old)
   h.change()
   await select()
   assert.equal(state.server, relay)
+  assert.equal(state.models.loading, false)
+  assert.equal(state.modelSettings.status, 'idle')
   assert.equal(previous.valid(), false)
   h.hosts.set(next, {})
   state.servers.push(route(next, 'auto'))
@@ -207,6 +233,16 @@ test('native Wi-Fi changes and overlapping resume events trigger one fresh elect
   c.recoverRealtime()
   tick()
   assert.deepEqual(calls, ['invalidate', 'invalidate', 'refresh', 'open'])
+  calls.length = 0
+  state.servers = [{ url: old, token }]
+  c.wsTicketPromise = Promise.resolve('expired')
+  const reset = c.resetRealtimeConnection
+  c.resetRealtimeConnection = () => { calls.push('reset'); reset() }
+  events['dshremote:route-change']()
+  events['dshremote:resume']()
+  tick()
+  assert.equal(c.wsTicketPromise, null)
+  assert.deepEqual(calls, ['reset', 'open'])
 })
 
 test('background poll and reminder configs carry the paired host ID and relay pin, without losing explicit choices', async () => {
@@ -224,9 +260,14 @@ test('background poll and reminder configs carry the paired host ID and relay pi
   c.saveBgConfig(false)
   await c.syncPeakReminders()
   assert.deepEqual(configs.map(v => [v.pairingId, v.pairingPin]), [[hostId, value.cacheRelayPin], [hostId, value.cacheRelayPin]])
+  assert.equal(configs[1].token,'','disabled peak reminders must not retain the credential')
   value.allowPlainRelay = true
   c.saveBgConfig(false)
   assert.equal(configs.at(-1).pairingPin, '')
+  await c.syncPeakReminders()
+  assert.equal(configs.at(-1).relayFingerprint,value.cacheRelayPin)
+  assert.equal(configs.at(-1).allowPlainRelay,true)
+  assert.equal(configs.at(-1).pairingPin,'')
 })
 
 test('only an empty native home shows the scan shortcut and it leaves existing hosts alone', () => {

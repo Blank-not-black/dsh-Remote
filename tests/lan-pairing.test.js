@@ -86,6 +86,23 @@ test('HarmonyOS pairs with the gateway using the discovered instance and opens t
   assert.equal(service.status().enabled, false)
 })
 
+test('HarmonyOS keeps the stable computer identity from an authenticated LAN grant and rejects malformed identities', async t => {
+  for (const id of ['a'.repeat(32), 'bad-host']) {
+    const { service, discoveryPort, issued } = await fixture(t, { hostId: () => id })
+    const { code } = await service.open()
+    const { instanceId } = await discover(discoveryPort)
+    const host = { instanceId, name: 'Desk', server: 'http://192.168.0.2:8787' }
+    const client = require('./fixtures/harmonyos-lan.cjs')((_, options) => ({
+      responseCode: 200, result: JSON.stringify(service.pair('127.0.0.1', JSON.parse(options.extraData)))
+    }))
+    if (id === 'bad-host') await assert.rejects(client.pair(host, code), /凭据无效/)
+    else {
+      const result = await client.pair(host, code)
+      assert.deepEqual(result, { addresses: [host.server], token: issued[0].token, computerId: id, computerName: 'Desk' })
+    }
+  }
+})
+
 test('pairing authenticates both peers, encrypts a device token, consumes the code and rejects replay', async t => {
   const { service, discoveryPort, issued } = await fixture(t)
   const { code } = await service.open(), found = await discover(discoveryPort)
@@ -163,6 +180,29 @@ test('private rediscovery answers only a fresh proof and never opens public pair
   assert.equal(await local.service.enableRoutes(), false)
 })
 
+test('Web and Desktop can rediscover on one UDP port and stop independently', async t => {
+  const discoveryPort = await port()
+  const make = async (port, id) => {
+    const { service } = await fixture(t, { port, discoveryPort, hostId: () => id.repeat(32) })
+    t.after(() => service.shutdown())
+    assert.equal(await service.enableRoutes(), true)
+    assert.equal(service.status().enabled, false)
+    return service
+  }
+  const web = await make(8787, 'a')
+  const desktop = await make(8788, 'b')
+  await web.open()
+  await desktop.open()
+  assert.equal(web.status().error, '')
+  assert.equal(desktop.status().error, '')
+  web.shutdown()
+  assert.equal((await discover(discoveryPort)).port, 8788)
+  assert.equal(await web.enableRoutes(), true)
+  await web.open()
+  desktop.shutdown()
+  assert.equal((await discover(discoveryPort)).port, 8787)
+})
+
 test('discovery requires independent keys and an externally reachable listener', async t => {
   const disabled = await fixture(t, { deviceMode: () => false })
   await assert.rejects(disabled.service.open(), { code: 'DEVICE_KEYS_REQUIRED' })
@@ -213,7 +253,8 @@ test('standalone gateway gates LAN management, pairs a revocable device and keep
     DSH_REMOTE_DSH_CONTROL_MODE: 'disabled', DSH_REMOTE_ANNOUNCEMENTS_URL: '', DSH_UPSTREAM: `http://127.0.0.1:${upstream.address().port}`,
     UPDATE_CHECK_URL: 'http://127.0.0.1:1/update', UPDATE_PROXY: '', NO_PROXY: '*' }
   for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'NODE_USE_ENV_PROXY']) delete env[key]
-  const child = spawn(process.execPath, [path.join(__dirname, '../gateway.js')], { cwd: path.join(__dirname, '..'), env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, ['--require', path.join(__dirname, 'fixtures/lan-loopback.cjs'), path.join(__dirname, '../gateway.js')],
+    { cwd: path.join(__dirname, '..'), env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
   child.stdout.resume(); let errors = ''; child.stderr.on('data', value => errors += value)
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) { const exited = once(child, 'exit'); child.kill(); await exited }

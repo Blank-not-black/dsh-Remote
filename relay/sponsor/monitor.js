@@ -13,9 +13,9 @@ const labels = {
   SPONSOR_RELAY_ROUTE_AUTH_FAILURES: '路由认证失败激增',
   SPONSOR_RELAY_FAILURE_SURGE: '中转故障激增',
   SPONSOR_RELAY_HOST_OFFLINE: '主机控制连接持续离线',
-  SPONSOR_RELAY_QUOTA_ALERT: '流量额度告警'
+  SPONSOR_RELAY_QUOTA_ALERT: '流量统计告警'
 }
-const reasons = { MONTHLY_QUOTA_EXCEEDED: '服务期额度已用完', QUOTA_STORAGE_UNAVAILABLE: '额度账本暂不可读' }
+const reasons = { MONTHLY_QUOTA_EXCEEDED: '旧版中转用量告警', QUOTA_STORAGE_UNAVAILABLE: '流量统计暂不可读' }
 let token = '', request, lastTime, samples = []
 
 function bytes(value) {
@@ -55,7 +55,7 @@ function showTraffic(traffic, at) {
   const total = samples.reduce((sum, s) => sum + s.total, 0)
   const basic = samples.reduce((sum, s) => sum + s.bytes, 0)
   const peak = Math.max(0, ...samples.map(s => s.total))
-  put('traffic-scope', complete ? '全站合计' : '仅基础档')
+  put('traffic-scope', complete ? '全站合计' : '仅服务月')
   put('traffic-total', samples.length ? bytes(total) : '—')
   put('traffic-basic', samples.length ? bytes(basic) : '—')
   put('traffic-daily', complete ? bytes(total - basic) : '—')
@@ -78,10 +78,9 @@ function showSnapshot({ at, orders, hosts, quota, traffic, alerts, alertChannel 
   put('paired-hosts', hosts.paired)
   put('order-age', orders.oldestPendingAt == null ? '' : '最早待审提交于北京时间 ' + time(orders.oldestPendingAt))
   put('pairing-summary', hosts.devices + ' 台有效配对设备，' + hosts.pairingUnknown + ' 台已绑定主机的配对状态未知。')
-  put('used-quota', bytes(quota.usedBytes) + ' / ' + bytes(quota.limitBytes))
-  put('quota-alerts', quota.nearLimit + ' / ' + quota.exhausted)
-  put('quota-status', '各主机当前服务期合计剩余 ' + bytes(quota.remainingBytes) + '。接近上限指已用达 80% 且未用满。' +
-    (quota.unavailable ? quota.unavailable + ' 台主机的额度暂不可读。' : ''))
+  put('used-quota', bytes(quota.usedBytes))
+  put('quota-alerts', quota.services)
+  put('quota-status', '每份资格汇总本期所有主机的上传和下载。' + (quota.unavailable ? quota.unavailable + ' 份资格暂未计入。' : ''))
   showTraffic(traffic, at)
   put('alert-channel-status', { hermes: '已配置 Hermes 提醒。', email: '已配置邮件提醒。' }[alertChannel] || '尚未配置外部提醒。')
   $('operational-alerts').replaceChildren(...alerts.map(alert => {

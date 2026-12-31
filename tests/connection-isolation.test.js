@@ -6,6 +6,102 @@ const path = require('node:path')
 const vm = require('node:vm')
 const sources = ['public/app.js', 'public/desktop/desktop.js']
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
+
+function openingLists() {
+  const { context: c, source } = fixture('public/app.js')
+  const reads = [], paints = [], writes = [], commits = []
+  let epoch = 1
+  c.realtimeStreams = { ownerLink: { valid: () => true, visible: () => true } }
+  c.hostLinks = { app: { epoch: () => epoch }, listed: (_, rows) => commits.push(rows[0].sessionId) }
+  c.queueHostSync = () => {}
+  c.applyProjection = () => {}
+  c.scheduleRefresh = () => {}
+  c.hostEnabled = () => true
+  c.safeRpc = () => { const read = deferred(); reads.push(read); return read.promise }
+  c.renderSessions = () => paints.push(c.state.sessions[0]?.sessionId)
+  c.writeSessionCache = rows => writes.push(rows[0].sessionId)
+  vm.runInContext(['async function refreshSessions(', 'function onMuxFrame(', 'function onHostFrame(']
+    .map(start => section(source, start)).join('\n'), c)
+  const start = c.refreshSessions({ source: 'startup' })
+  const stream = c.refreshSessions({ source: 'stream-open' })
+  return { c, reads, paints, writes, commits, start, stream, changeRoute: () => epoch++ }
+}
+const listing = sessionId => ({ items: [{sessionId}] })
+
+test('the queued Android read is consumed once and only by the same foreground startup', async () => {
+  for (const mode of ['home', 'switched', 'network', 'manual', 'invalidated']) {
+    const { context: c, source } = fixture('public/app.js')
+    const calls = []
+    c.activeConnectionIssue = () => false
+    c.rpc = async method => { calls.push(method); return listing('fresh') }
+    c.window.NativeLan = { routeEpoch: () => mode === 'network' ? 2 : 1 }
+    c.state.startupList = {
+      pending: Promise.resolve(listing('early')), connection: c.captureConnection(), route: 1,
+    }
+    if (mode === 'switched') c.state.token = 'token-b'
+    if (mode === 'invalidated') c.state.startupList = null
+    vm.runInContext(section(source, 'async function safeRpc(') + section(source, 'async function refreshSessions('), c)
+    await c.refreshSessions({ source: mode === 'manual' ? undefined : 'startup' })
+    assert.equal(c.state.sessions[0].sessionId, mode === 'home' ? 'early' : 'fresh')
+    assert.deepEqual(calls, mode === 'home' ? [] : ['session.list'])
+    await c.refreshSessions({ source: 'startup' })
+    assert.equal(c.state.sessions[0].sessionId, 'fresh')
+    assert.equal(calls.length, mode === 'home' ? 1 : 2)
+  }
+})
+
+test('an opening stream keeps the first network list usable while awaiting reconciliation', async () => {
+  const { c, reads, paints, writes, commits, start, stream } = openingLists()
+  assert.equal(reads.length, 2)
+  reads[0].resolve(listing('first'))
+  assert.equal(await start, undefined)
+  assert.deepEqual(paints, ['first'])
+  assert.ok(c.state.byId.has('first'))
+  assert.deepEqual(writes, [])
+  assert.deepEqual(commits, [])
+  reads[1].resolve(listing('latest'))
+  assert.equal(await stream, true)
+  assert.deepEqual(paints, ['first', 'latest'])
+  assert.deepEqual(writes, ['latest'])
+  assert.deepEqual(commits, ['latest'])
+  assert.ok(!c.state.byId.has('first'))
+})
+
+test('the initial list cannot replace a settled stream result even if the latter fails', async () => {
+  for (const value of [listing('latest'), null]) {
+    const {c, reads, paints, start, stream} = openingLists()
+    c.state.sessions = [{sessionId:'cached'}]
+    reads[1].resolve(value)
+    await stream
+    reads[0].resolve(listing('late'))
+    await start
+    assert.deepEqual(paints, value ? ['latest'] : [])
+    assert.equal(c.state.sessions[0].sessionId, value ? 'latest' : 'cached')
+  }
+})
+
+test('a live event, switch, suspension, active conversation, denied route or third read cancels the opening preview', async () => {
+  for (const interrupt of [
+    ({c}) => { c.state.server = 'http://other'; c.state.server = 'http://A' },
+    ({c}) => { c.hostEnabled = () => false },
+    ({c}) => { c.state.current = 'selected' },
+    ({c}) => { c.realtimeStreams.ownerLink.denied = true },
+    ({c}) => { c.realtimeStreams.ownerLink.visible = () => false },
+    ({c}) => c.onMuxFrame({payload:{type:'session/projection', sessionId:'a', key:'title'}}),
+    ({c}) => c.onHostFrame({payload:{type:'host/session-removed', sessionId:'a'}}),
+    ({changeRoute}) => changeRoute(),
+    ({c}) => { void c.refreshSessions() },
+    ({c}) => { void c.refreshSessions({ source: 'stream-open' }) },
+  ]) {
+    const h = openingLists()
+    interrupt(h)
+    h.reads[0].resolve(listing('late'))
+    await h.start
+    assert.deepEqual(h.paints, [])
+    h.reads.slice(1).forEach(r => r.resolve(listing('latest')))
+    await Promise.all([h.stream, h.c.refreshSessions.latest])
+  }
+})
 function section(source, start, end = '\n}') {
   const a = source.indexOf(start); assert.ok(a >= 0, start)
   return source.slice(a, source.indexOf(end, a) + (end === '\n}' ? 2 : 0))
@@ -18,7 +114,7 @@ function fixture(file) {
     return elements.get(id)
   }
   const store = new Map()
-  const context = vm.createContext({ $, AbortSignal, TextEncoder, Uint8Array, Uint32Array, Map, Set, clearTimeout, setTimeout,
+  const context = vm.createContext({ $, AbortController, AbortSignal, wbRefreshTimer: null, TextEncoder, Uint8Array, Uint32Array, Map, Set, clearTimeout, setTimeout,
     location: { origin: 'http://origin' }, window: {DshSessionPresets:{selection:()=>({valid:true,payload:{}})}},
     LS: { get: (key, fallback) => store.get(key) ?? fallback, set: (key, value) => store.set(key, value), del: key => store.delete(key) },
     emptyHistory: () => ({ visible: [] }), emptyDesktopHistory: () => ({ visible: [] }), scheduleHistoryCacheSave() {},
@@ -60,6 +156,21 @@ function loadOptional(context, source, start) {
   return true
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 25))
+test('switching to a host without an update response retires the previous download prompt',()=>{
+  const {context:c}=fixture('public/app.js')
+  const ui=fakeDom()
+  const button=ui.$('btn-download-update'),message=ui.$('update-desc')
+  button.classList.remove('hidden')
+  message.textContent='A only'
+  c.state.updateInfo={version:'old-host'}
+  c.document={getElementById:ui.$}
+  c.queueMicrotask=()=>{}
+  c.resetUpdateExpand=()=>{}
+  c.state.server='http://B'
+  assert.equal(c.state.updateInfo,null)
+  assert.equal(message.textContent,'')
+  assert.equal(button.classList.contains('hidden'),true)
+})
 for (const file of sources) {
   test(file + ': automatic handoff cancels the old read and exits the invalidated chat', () => {
     const { context: c } = fixture(file), tasks=[],views=[]
@@ -102,7 +213,7 @@ for (const file of sources) {
     const { context: c, source } = fixture(file)
     const old = deferred(), newer = deferred(); let count = 0
     c.safeRpc = () => (++count === 1 ? old.promise : newer.promise)
-    vm.runInContext(section(source, 'async function refreshSessions()'), c)
+    vm.runInContext(section(source, 'async function refreshSessions('), c)
     const a = c.refreshSessions(); c.state.server = 'http://B'
     const b = c.refreshSessions(); newer.resolve({ items: [{ sessionId: 'B' }] }); await b
     old.resolve({ items: [{ sessionId: 'A' }] }); await a
@@ -114,6 +225,21 @@ for (const file of sources) {
     first.resolve({ items: [{ sessionId: 'old' }] }); await p1
     assert.equal(c.state.sessions[0].sessionId, 'new')
   })
+  test(file + ': workbench starts alongside the list and cannot block it', async () => {
+    const { context: c, source } = fixture(file)
+    vm.runInContext(section(source, 'async function refreshSessions('), c)
+    const events = [], listing = deferred(), workspace = deferred()
+    c.safeRpc = method => { events.push(method); return listing.promise }
+    c.refreshWorkbench = () => { events.push('workbench'); return workspace.promise }
+    const ready = c.refreshSessions()
+    assert.deepEqual(events, ['session.list', 'workbench'])
+    listing.resolve({ items: [{ sessionId: 'ready' }] })
+    await ready
+    assert.equal(c.state.sessions[0].sessionId, 'ready')
+    workspace.resolve()
+    await c.refreshSessions({ workbench: false })
+    assert.deepEqual(events, ['session.list', 'workbench', 'session.list'])
+  })
   test(file + ': file lists guard both response body delay and directory request order', async () => {
     const { context: c, source } = fixture(file)
     vm.runInContext(section(source, 'async function loadFs('), c)
@@ -123,11 +249,15 @@ for (const file of sources) {
     body.resolve({ path: '/A/private', roots: ['/A'], entries: [] }); await p
     assert.equal(c.state.fs.path, null)
     const first = deferred(), second = deferred(); let count = 0
-    c.fetch = () => (++count === 1 ? first.promise : second.promise)
+    const signals = []
+    c.fetch = (_, options) => { signals.push(options.signal); return ++count === 1 ? first.promise : second.promise }
     const p1 = c.loadFs('/old'), p2 = c.loadFs('/new')
+    assert.equal(signals[0].aborted, true)
+    assert.equal(signals[1].aborted, false)
     second.resolve({ ok: true, status: 200, json: async () => ({ path: '/new', entries: [] }) }); await p2
     first.resolve({ ok: true, status: 200, json: async () => ({ path: '/old', entries: [] }) }); await p1
     assert.equal(c.state.fs.path, '/new')
+    assert.equal(c.state.fs.listController, null)
   })
   for (const stage of ['mkdir', 'listing', 'workspace', 'session', 'refresh']) {
     test(file + ': workspace creation stops after connection switches during ' + stage, async () => {
@@ -191,6 +321,46 @@ test('mobile session cache and history namespace partition by address and token'
   assert.ok([...store.keys()].every(key => !key.includes('token-a')))
 })
 
+test('both layouts partition an address and shared credential by persistent host identity', () => {
+  const scopes = []
+  for (const file of sources) {
+    const {context:c,source}=fixture(file)
+    c.DshSessionCache = require('../public/session-cache.js')
+    if(file.includes('desktop'))vm.runInContext(fs.readFileSync(path.join(__dirname,'../public/sha256.js'),'utf8')+'\n'+section(source,'function historyCacheScope('),c)
+    const scope=()=>vm.runInContext(file.includes('desktop')?'historyCacheScope()':'CACHE.history',c)
+    const row={url:c.state.server,token:c.state.token}
+    c.serverToken=s=>s.token
+    c.state.servers=[row]
+    const old=scope()
+    row.pairing={id:'a'.repeat(32)}
+    const a=scope()
+    row.pairing={id:'b'.repeat(32)}
+    const b=scope()
+    assert.equal(new Set([old,a,b]).size,3)
+    if(!file.includes('desktop'))assert.deepEqual(Array.from(c.connectionCacheReadKeys('history')),[b])
+    scopes.push(b)
+  }
+  assert.equal(scopes[0],scopes[1])
+})
+
+test('a bound cache read checks its native identity once and deletion still protects shared routes', () => {
+  const { context: c } = fixture('public/app.js')
+  c.DshSessionCache = require('../public/session-cache.js')
+  c.serverToken = s => s.token
+  const pin = 'b'.repeat(64)
+  const relay = 'https://relay.example.test'
+  c.state.servers = [c.state.server, relay, 'http://B'].map(url => ({
+    url, token: c.state.token, pairing: { id: 'a'.repeat(32) }, cacheRelayPin: pin, cacheRelayOrigin: relay,
+  }))
+  let checks = 0, fingerprint = pin
+  c.window.NativeE2ee = { info() { checks++; return JSON.stringify({ configured: true, encrypted: true, fingerprint }) } }
+  const [scope] = c.connectionCacheReadKeys('sessions')
+  assert.equal(checks, 1)
+  assert.notEqual(c.connectionCacheReadKeys('sessions', relay, c.state.token, true)[0], scope)
+  fingerprint = 'c'.repeat(64)
+  assert.notEqual(c.connectionCacheReadKeys('sessions')[0], scope)
+})
+
 test('verified LAN and encrypted relay share cached sessions without sharing across credentials or peers', () => {
   const { context: c, source } = fixture('public/app.js')
   const lan = 'http://A', relay = 'https://relay.example.test', pin = 'f'.repeat(64)
@@ -211,6 +381,9 @@ test('verified LAN and encrypted relay share cached sessions without sharing acr
   assert.equal(vm.runInContext('CACHE.history', c), shared)
   assert.equal(c.readCachedSessions()[0]?.sessionId, 'cached-on-lan')
   assert.ok(Array.from(c.connectionCacheReadKeys('history')).includes(c.legacyScope))
+  const removed = c.connectionCacheReadKeys('history', relay, 'token-a', true)
+  assert.equal(removed.length,1)
+  assert.ok(!removed.includes(shared) && !removed.includes(c.legacyScope))
   c.state.token = 'token-b'
   assert.notEqual(vm.runInContext('CACHE.history', c), shared)
   assert.equal(c.readCachedSessions().length, 0)
@@ -317,7 +490,7 @@ for (const file of sources) {
     c.$ = dom.$
     c.queueMicrotask = queueMicrotask
     loadOptional(c, source, desktop ? 'function clearFsServerViewDesktop()' : 'function clearFsServerView()')
-    vm.runInContext(section(source, desktop ? 'function resetFsForServerDesktop()' : 'function resetFsForServer()'), c)
+    vm.runInContext(section(source, desktop ? 'function resetFsForServerDesktop()' : 'function resetFsForServer('), c)
     vm.runInContext(section(source, 'function switchGroup('), c)
     vm.runInContext(section(source, 'async function selectFastestServer('), c)
     loadOptional(c, source, desktop ? 'function scheduleFsReloadForServerDesktop()' : 'function scheduleFsReloadForServer()')
@@ -335,7 +508,7 @@ for (const file of sources) {
     Object.assign(c, {
       saveServers() {}, renderServers() {}, syncBgConfig() {}, openStreams() {}, refreshAll: async () => {}, toast() {},
       maybeWarnVersionMismatch: async () => {}, hostDescribeRetryTimer: null, hostDescribeFailures: 0,
-      serverCandidates: () => c.state.servers.filter(server => server.group === c.state.activeGroup),
+      serverCandidates: (_,group=c.state.activeGroup) => c.state.servers.filter(server => server.group === group),
       activeServers: () => c.state.servers.filter(server => server.group === c.state.activeGroup),
       serverToken: server => server.token,
       serverKey: server => server.url + '|' + server.token,
@@ -360,9 +533,11 @@ for (const file of sources) {
     c.switchGroup('B')
     await started
     assert.equal(c.state.server, 'http://A')
+    assert.equal(c.state.activeGroup, 'A')
     finishPing(5)
     await settle()
     await settle()
+    assert.equal(c.state.activeGroup, 'B')
 
     assert.equal(calls.length, 1)
     assert.equal(calls[0].params.path, undefined)
@@ -407,7 +582,7 @@ for (const file of sources) {
     c.$ = dom.$
     c.queueMicrotask = queueMicrotask
     loadOptional(c, source, desktop ? 'function clearFsServerViewDesktop()' : 'function clearFsServerView()')
-    vm.runInContext(section(source, desktop ? 'function resetFsForServerDesktop()' : 'function resetFsForServer()'), c)
+    vm.runInContext(section(source, desktop ? 'function resetFsForServerDesktop()' : 'function resetFsForServer('), c)
     loadOptional(c, source, desktop ? 'function scheduleFsReloadForServerDesktop()' : 'function scheduleFsReloadForServer()')
     vm.runInContext(section(source, 'async function loadFs('), c)
     let requests = 0
@@ -459,4 +634,29 @@ test('public/app.js: a file preview opened on the old host cannot render after t
   assert.equal(dom.$('modal-file-preview').classList.contains('hidden'), true)
   assert.equal(c.state.fs.preview, null)
   assert.equal(dom.$('file-preview-source').textContent, '')
+})
+
+test('mobile reconnect follows the latest live list, including failure, without reusing cache or switching hosts', async () => {
+  for (const mode of ['first wins race','last wins race','failed','changed identity']) {
+    const { context: c, source } = fixture('public/app.js')
+    const first = deferred(), second = deferred()
+    let calls = 0
+    c.safeRpc = () => ++calls === 1 ? first.promise : second.promise
+    vm.runInContext(section(source, 'async function refreshSessions(') + '\n' + section(source, 'async function reloadHostSessions()'), c)
+    c.state.byId.set('same', { sessionId:'same', cached:true })
+    const navigation = c.reloadHostSessions()
+    const background = c.refreshSessions()
+    const late = mode === 'last wins race'
+    if (!late) {
+      first.resolve({ items:[{sessionId:'stale'}] })
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    if (mode === 'changed identity') c.state.server = 'http://B'
+    second.resolve(mode === 'failed' ? null : { items:[{sessionId:'same'}] })
+    await background
+    if (late) first.resolve({ items:[{sessionId:'stale'}] })
+    assert.equal(await navigation, mode.endsWith('race'), mode)
+    assert.equal(c.state.byId.has('stale'), false)
+    assert.equal(calls, 2)
+  }
 })

@@ -4,30 +4,60 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
+const vm = require('node:vm')
 
-const ROOT = path.join(__dirname, '..')
-const webIcon = fs.readFileSync(path.join(ROOT, 'public', 'icon.svg'), 'utf8')
-const pluginIcon = fs.readFileSync(path.join(ROOT, 'public', 'plugin-icon.svg'), 'utf8')
-const bundledPluginIcon = fs.readFileSync(path.join(ROOT, 'packages', 'plugin', 'public', 'plugin-icon.svg'), 'utf8')
-const androidLauncherIcon = fs.readFileSync(path.join(ROOT, 'android', 'app', 'src', 'main', 'res', 'mipmap-xxxhdpi', 'ic_launcher.png'))
-const pluginClient = fs.readFileSync(path.join(ROOT, 'packages', 'plugin', 'client.js'), 'utf8')
-const themeRuntime = fs.readFileSync(path.join(ROOT, 'public', 'theme.js'), 'utf8')
+const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8')
+const official = read('harmonyos-next/AppScope/resources/base/media/remote_icon.svg')
+const client = read('packages/plugin/client.js')
 
-test('插件侧栏沿用 Android 启动器标志的简化造型，不替换 App 图标', () => {
-  assert.match(pluginClient, /default: \{ bg: '#F6F9FF', upper: '#4F7FEF', lower: '#8A64D8' \}/)
-  assert.match(pluginClient, /dark: \{ bg: '#FFF4E3', upper: '#C66A00', lower: '#8A5A24' \}/)
-  assert.match(pluginClient, /light: \{ bg: '#FFF9EF', upper: '#9B6A20', lower: '#66517F' \}/)
-  assert.match(pluginClient, /neutral: \{ bg: '#F4F0DF', upper: '#585818', lower: '#832D15' \}/)
-  assert.match(pluginClient, /localStorage\.getItem\('dshTheme'\)/)
-  assert.match(pluginClient, /d\.source !== 'dsh-remote-theme'/)
-  assert.doesNotMatch(pluginClient, /--dsw-alias-brand-primary/)
-  assert.match(themeRuntime, /source: 'dsh-remote-theme', type: 'change', theme: t/)
-  assert.match(pluginIcon, /viewBox="0 0 24 24"/)
-  assert.match(pluginIcon, /<rect x="\.75" y="\.75" width="22\.5" height="22\.5" rx="5" fill="#F6F9FF"/)
-  assert.match(pluginIcon, /stroke="#4F7FEF"/)
-  assert.match(pluginIcon, /stroke="#8A64D8"/)
-  assert.doesNotMatch(pluginIcon, /<circle|linearGradient|radialGradient/)
-  assert.match(webIcon, /<linearGradient id="g"/)
-  assert.equal(androidLauncherIcon.subarray(1, 4).toString('ascii'), 'PNG')
-  assert.equal(bundledPluginIcon, pluginIcon)
+test('网页与插件入口直接使用鸿蒙应用图标原件', () => {
+  for (const file of ['icon.svg', 'plugin-icon.svg']) assert.equal(read('public/' + file), official)
+  for (const [file, href] of [['index.html', 'icon.svg'], ['plugin.html', 'icon.svg'],
+    ['admin.html', '../icon.svg'], ['desktop/desktop.html', '../icon.svg']]) {
+    const page = read('public/' + file)
+    assert.ok(page.includes('rel="icon" href="' + href + '"'), file)
+    if (file === 'index.html' || file === 'desktop/desktop.html') {
+      assert.ok(page.includes('class="remote-app-icon" src="' + href + '"'), file)
+    }
+  }
+  assert.deepEqual(fs.readFileSync(path.join(__dirname, '../relay/afdian/icon.png')),
+    fs.readFileSync(path.join(__dirname, '../android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png')))
+  assert.ok(JSON.parse(read('public/manifest.webmanifest')).icons.some(icon => icon.src === 'icon.svg'))
+})
+
+test('随插件分发的两个 SVG 与官方图标一致', () => {
+  for (const file of ['icon.svg', 'plugin-icon.svg']) assert.equal(read('packages/plugin/public/' + file), official)
+})
+
+function sidebarIcon(entry, primitives) {
+  let plugin, render
+  const React = { createElement: (tag, props, ...children) => ({ tag, props, children }) }
+  const load = module => { plugin = module.factory(name => {
+    if (name === 'react') return React
+    if (name === '@deepseek-ai/dsh-client-store') return { defineStore: d => d }
+    if (primitives && name === '@deepseek-ai/dsh-client-ui-primitives') return { MenuItemButton: 'menu-item' }
+    throw Error('unavailable')
+  }) }
+  vm.runInNewContext(client, { window: { __ModuleLoader__: { load } }, location: { protocol: 'dsh-app:' } })
+  plugin.apply({ effect: fn => fn(), slots: {
+    inject: (name, register) => name === entry && register(),
+    register(options, component) { render = component },
+  } })
+  const button = render({ useStore: () => false, useMore: () => false })
+  const icon = button.props.icon || button.children[0]
+  return icon.tag(icon.props)
+}
+
+test('更多菜单、新旧侧栏均以独立图片加载同一随包资源，主题和多实例不会改写渐变', () => {
+  assert.doesNotMatch(client, /ICON_PALETTES|usePluginTheme|dsh-remote-theme/)
+  for (const icon of [sidebarIcon('sidebar.panellist.actions', true), sidebarIcon('sidebar.panellist.actions', false),
+    sidebarIcon('sidebar.footer.action', false)]) {
+    assert.equal(icon.tag, 'img')
+    assert.equal(icon.props.src, '/remote/plugin-icon.svg')
+    assert.equal(icon.props.alt, '')
+    assert.equal(icon.props['aria-hidden'], true)
+    assert.equal(icon.props.style.width, 16)
+    assert.equal(icon.props.style.height, 16)
+    assert.equal(icon.props.style.flexShrink, 0)
+  }
 })

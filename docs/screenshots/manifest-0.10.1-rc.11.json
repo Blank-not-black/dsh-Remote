@@ -1,0 +1,30 @@
+{
+  "version": "0.10.1-rc.11",
+  "buildId": "759e6a958040b04115211de5fc24e546d03525a8ac5ed734cebf90f574aee01f",
+  "files": [
+    {
+      "file": "mobile-home-0.10.1-rc.11.png",
+      "width": 393,
+      "height": 850,
+      "sha256": "7952ff4dddea25d81d3e1c94cf665135500620d1fdccfa39f9980d8c8e7d94f5"
+    },
+    {
+      "file": "mobile-chat-0.10.1-rc.11.png",
+      "width": 393,
+      "height": 850,
+      "sha256": "d3e27d4646f0194fa0475b4da28ec743496cbb4054947493e94aa408e3747fed"
+    },
+    {
+      "file": "offline-chat-0.10.1-rc.11.png",
+      "width": 393,
+      "height": 850,
+      "sha256": "79bc21cd54708cb20f590e74417483ea6fb85533d6f8084d0fa481485d55eb5f"
+    },
+    {
+      "file": "desktop-chat-0.10.1-rc.11.png",
+      "width": 1366,
+      "height": 840,
+      "sha256": "fc5b46f45ef330516f706522f3b814b54247cceb54c34c62c0a0375627143374"
+    }
+  ]
+}

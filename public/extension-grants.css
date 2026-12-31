@@ -35,6 +35,9 @@
 .eg-import > small { margin-top:8px }
 .eg-preview { margin-top:12px; padding:12px; background:var(--dsr-bg); border:1px solid var(--dsr-accent); border-radius:12px }
 .eg-preview footer { margin-top:12px }
+.eg-combine { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin-top:12px; }
+.eg-combine small { flex:1 1 180px; margin:0; }
+.eg-combine button { color:var(--dsr-accent-strong); background:var(--dsr-accent-soft); }
 .eg-preview small { margin-top:6px }
 .eg-meta { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px }
 .eg-tag { display:inline-block; padding:2px 8px; border:1px solid var(--dsr-line); border-radius:999px; background:var(--dsr-panel); color:var(--dsr-muted); font-size:12px; line-height:1.5 }

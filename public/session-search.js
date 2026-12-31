@@ -444,7 +444,7 @@
     }
     if (status === STATUS.ERROR || status === STATUS.DENIED) {
       const detail = state.error && state.error.detail ? ` <span class="dr-search-detail">${esc(clipCodePoints(state.error.detail, 200))}</span>` : ''
-      extra = `<div class="dr-search-error-text">${esc(state.error && state.error.message ? state.error.message : '')}${detail}</div>`
+      extra = (detail ? `<div class="dr-search-error-text">${detail}</div>` : '')
         + `<button type="button" class="dr-search-retry" data-dr-search-retry>${esc(text('重试', 'Retry'))}</button>`
     }
     const message = status === STATUS.RESULTS || status === STATUS.UNSUPPORTED

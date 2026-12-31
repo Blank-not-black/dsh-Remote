@@ -18,12 +18,15 @@ test('host address rows use a four-column grid and a narrow layout that cannot s
   assert.match(css,/\.group-bar \{[^}]*flex-wrap: nowrap/,'group bar never wraps the add button onto its own line')
   const workflow=read('public/workflow.css')
   assert.ok(workflow.includes('@media (max-width:360px) {'),'narrow breakpoint exists')
-  assert.ok(workflow.includes('.workflow-v8 .workflow-subpage .server-row { grid-template-columns:minmax(0,1fr) auto auto; grid-template-areas:"note badge badge" "url edit del"; gap:2px 6px; }'))
+  // A bare address is shown in .server-note. Give that element and any
+  // second line containing a user-labelled URL the full width together.
+  const mobile = between(workflow, '@media (max-width:480px) {', '@media (max-width:360px) {')
+  assert.match(mobile,/\.server-row \{[^}]*grid-template-areas:\s*"main main main"\s*"badge edit del"/)
+  assert.match(mobile,/\.server-main \{[^}]*grid-area:main/)
   assert.ok(workflow.includes(':is(.server-row,.ds-server-row)'),'shared row rules cover both shells')
   // 通用 44px 触摸规则不能把分组标题里的图标按钮撑到 44px，否则 320px 下名称只剩一字宽。
   assert.ok(workflow.includes(':is(.srv-group-head,.ds-srv-head) :is(.srv-group-speed,.srv-group-del,.ds-mini) { min-width:32px; min-height:32px; width:32px; height:32px;'))
-  const narrow = between(workflow, '@media (max-width:480px) {', '@media (max-width:360px) {')
-  assert.ok(!/group-bar[^}]*flex-wrap:wrap/.test(narrow),'480px block no longer wraps the group bar')
+  assert.ok(!/group-bar[^}]*flex-wrap:wrap/.test(mobile),'480px block no longer wraps the group bar')
 })
 
 test('each address shows one status badge, including 当前 for an untested active host',()=>{
@@ -46,6 +49,7 @@ test('both languages ship the new badge and group labels, and the summary drops 
   ]) assert.ok(html.includes(text),text)
   const app=read('public/app.js')
   assert.ok(app.includes("t('servers.currentDescGroup', { group: curGroup, url: curNote }) + (Number.isFinite(curMs) ? ' · ' + curMs + 'ms' : '')"))
+  assert.ok(app.includes('hosts.find(h => h.active && h.routes.includes(cur))?.name || cur?.group'))
   assert.ok(!app.includes("ms: Number.isFinite(curMs) ? curMs + 'ms' : '—'"))
 })
 

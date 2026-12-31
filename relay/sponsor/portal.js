@@ -36,8 +36,7 @@
       const packs = document.createElement('span'), dates = document.createElement('small')
       scope.textContent = extra ? '当前服务月' : '第 ' + (index + 1) + ' 个服务月'
       const included = extra ? 0 : 1
-      const volume = (period.packs + included) * 5
-      packs.textContent = (period.packs ? period.packs + ' 包 · ' : '') + (extra ? '+' : '') + volume + ' GB · ' + yuan(price * (period.packs + included))
+      packs.textContent = yuan(price * (period.packs + included))
       dates.textContent = dateText(period.startsAt) + ' 至 ' + when(period.expiresAt)
       row.append(scope, packs, dates)
       return row
@@ -58,18 +57,19 @@
     MESSAGE_LIMIT: '本申请的留言已达到上限，请保留申请编号联系运营者。',
     EMAIL_ALREADY_ACTIVE: '该邮箱有待审核申请、有效资格或尚在续费期。请恢复原申请，切勿重复付款。',
     RENEWAL_UNAVAILABLE: '此资格当前不能续费。请刷新原申请，若已付款请在原申请留言。',
+    HOST_ALREADY_CONFIGURED: '有主机已使用其他中转资格。请先在设备树中将该主机移出其中一份资格，再继续续费。已付款请勿重复付款。',
     RENEWAL_PAYMENT_OUTSIDE_WINDOW: '到账时间必须在该续费编号有效的付款窗口内，且不能晚于材料提交。请核对微信收款记录。',
     RENEWAL_TERM_ENDED: '拟续费的 30 天已结束，不能开通。请联系申请人处理。',
-    PACK_SALES_CLOSED: '流量包尚未开放购买。请刷新办理页后选择基础档。',
-    PACK_STOCK_EXHAUSTED: '该服务月的流量包库存不足。可减少包数后重试。首次开通也可以只选基础档。',
-    PACK_WINDOW_CLOSED: '本期加购窗口已关闭，可以在续费时为下一期选包。',
-    PACK_LIMIT_EXCEEDED: '每个服务月最多新购 2 个流量包。',
-    PACK_PERIOD_ENDED: '加购归属的服务月已结束，请联系申请人处理退款。',
+    PACK_SALES_CLOSED: '旧订单暂时无法办理，请刷新后重试。',
+    PACK_STOCK_EXHAUSTED: '旧订单暂时无法办理，请刷新后重试。',
+    PACK_WINDOW_CLOSED: '旧订单暂时无法办理，请刷新后重试。',
+    PACK_LIMIT_EXCEEDED: '旧订单暂时无法办理，请刷新后重试。',
+    PACK_PERIOD_ENDED: '旧订单暂时无法办理，请刷新后重试。',
     PREPAID_TERM_LIMIT: prepaidTermLimit,
     SPONSOR_ORDER_PENDING: '该资格已有同类订单。请用创建该订单时的原申请凭证恢复进度。',
     ORDER_AMOUNT_MISMATCH: '到账金额与订单金额不符，请按实际收款记录核对。',
     ORDER_PAYMENT_OUTSIDE_WINDOW: '到账时间不在该订单的付款窗口内，请核对收款记录。',
-    INVALID_PACK_SELECTION: '请选择有效的流量包数量。'
+    INVALID_PACK_SELECTION: '旧订单暂时无法办理，请刷新后重试。',
   })
   async function api(route, { token, data, blob } = {}) {
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 25000)
@@ -210,7 +210,7 @@
       renderAlerts(data.alerts || [], data.diagnostics)
     }
     function renderAlerts(alerts, diagnostics) {
-      const labels = { SPONSOR_RELAY_SUSTAINED_TRAFFIC: '持续高流量', SPONSOR_RELAY_REQUEST_SURGE: '请求突增', SPONSOR_RELAY_POLICY_REJECTIONS: '多次触发转发限制', SPONSOR_RELAY_ROUTE_AUTH_FAILURES: '多次中转路由鉴权失败', SPONSOR_RELAY_QUOTA_ALERT: '流量额度或账本异常', SPONSOR_RELAY_FAILURE_SURGE: '故障信号突增', SPONSOR_RELAY_HOST_OFFLINE: '主机控制连接持续离线' }
+      const labels = { SPONSOR_RELAY_SUSTAINED_TRAFFIC: '持续高流量', SPONSOR_RELAY_REQUEST_SURGE: '请求突增', SPONSOR_RELAY_POLICY_REJECTIONS: '多次触发转发限制', SPONSOR_RELAY_ROUTE_AUTH_FAILURES: '多次中转路由鉴权失败', SPONSOR_RELAY_QUOTA_ALERT: '流量统计异常', SPONSOR_RELAY_FAILURE_SURGE: '故障信号突增', SPONSOR_RELAY_HOST_OFFLINE: '主机控制连接持续离线' }
       const sources = { client: '客户端请求', host: '主机端', relay: '中转端', unknown: '未定位' }
       const reasons = { E2EE_TRANSPORT_REQUIRED: '客户端未按要求使用加密通道', INVALID_RELAY_ROUTE_TOKEN: '中转路由鉴权未通过',
         UPSTREAM_HTTP_503: '主机侧返回 HTTP 503', UPSTREAM_HTTP_403: '主机侧返回 HTTP 403', UPSTREAM_HTTP_426: '主机侧返回 HTTP 426',
@@ -256,12 +256,14 @@
             rejected: '未通过', expired: '已到期', revoked: '已撤销' }[row.status] || row.status
           info.textContent = (row.email || '未填写邮箱') + (row.amountCents ? ' · ¥' + (row.amountCents / 100).toFixed(2) : '') + ' · ' + label
           info.textContent += row.emailVerified ? ' · 邮箱已验证' : ' · 邮箱未验证'
-          if (row.expiresAt) info.textContent += '\n有效期至 ' + when(row.expiresAt) + (row.bound ? ' · 已绑定网关' : ' · 未绑定网关')
+          if (row.expiresAt) info.textContent += '\n有效期至 ' + when(row.expiresAt) + (row.bound ? ' · 已绑定 ' + (row.boundHosts || 1) + ' 台主机' : ' · 未绑定主机')
           if (row.note) info.textContent += '\n处理说明：' + row.note
         }
         if (row.order) info.textContent += '\n' + orderNames[row.order.kind] + '订单 · ' + yuan(row.order.amountCents)
+        if (row.paymentDraft) info.textContent += '\n同邮箱、同套餐的旧编号 ' + row.paymentDraft.id +
+          ' · 付款窗口起点 ' + when(row.paymentDraft.from) + '。请核对收款备注中的编号和付款截图。'
         if (row.renewalOf) info.textContent += '\n续费原申请 ' + row.renewalOf + ' · 付款截止 ' + when(row.renewalDeadline) + (row.paidAt ? ' · 实际到账 ' + when(row.paidAt) : '')
-        if (row.usage) info.textContent += row.usage.unavailable ? '\n云端流量账本暂不可读，传输暂停。' : '\n' + (row.usage.online ? '网关在线' : '网关离线') + ' · 本服务月已用 ' + (Number(row.usage.usedBytes) / 1e9).toFixed(2) + ' / ' + (Number(row.usage.limitBytes) / 1e9).toFixed(2) + ' GB'
+        if (row.usage) info.textContent += row.usage.unavailable || row.usage.usedBytes == null ? '\n流量统计暂不可用' : '\n' + (row.usage.online ? '有主机在线' : '暂无主机在线') + ' · 本期流量 ' + (row.usage.usedBytes / 1e9).toFixed(2) + ' GB'
         card.append(heading, info)
         const reply = document.createElement('button')
         reply.textContent = row.unreadMessages ? '用户有新留言（' + row.unreadMessages + '）' : '发送站内消息'
@@ -329,7 +331,7 @@
       $('download-activation').hidden = data.activationAvailable !== true
       $('deliver-activation').hidden = data.activationAvailable !== true
       $('delivery-help').textContent = rows.find(row => row.id === id)?.order?.kind === 'packs'
-        ? '用户可在原申请页查看流量包订单。实际通知后再标记。'
+        ? '用户可在原申请页查看历史订单。实际通知后再标记。'
         : data.activationAvailable
           ? '可投递到申请人的 App 收件箱，也可下载最长有效 7 天的邮件附件。重新生成附件会作废上一份。'
           : '用户可在原申请页查看结果。实际通知后再标记。'
@@ -377,7 +379,7 @@
         const amount = $('verified-amount').value.trim()
         const verifiedAmountCents = /^\d{1,7}(?:\.\d{1,2})?$/.test(amount) ? Math.round(Number(amount) * 100) : null
         if (row?.order && verifiedAmountCents !== row.order.amountCents) throw Error(errors.ORDER_AMOUNT_MISMATCH)
-        const resultText = row?.order?.kind === 'packs' ? '用户可在原申请页查看加购结果。' : '用户可在原申请页领取密钥。'
+        const resultText = row?.treeOrder ? '用户可在设备树中刷新权益。' : row?.order?.kind === 'packs' ? '用户可在原申请页查看加购结果。' : '用户可在原申请页领取密钥。'
         await api('admin/applications/' + id + '/approve', { token, data: { verified: true, receipt, ...(needsPaymentTime ? { paidAt } : {}), ...(row?.order ? { verifiedAmountCents } : {}) } })
         if (version !== generation) return
         $('review').hidden = true
@@ -411,7 +413,9 @@
     window.addEventListener('pagehide', clear)
     return
   }
-  const storageKey = 'dsh-relay-sponsor-application-v1'
+  const treeTicket = /^#tree-order=([A-Za-z0-9_-]{43})$/.exec(location.hash)?.[1]
+  if (treeTicket) history.replaceState(null, '', location.pathname + '?tree=1')
+  const storageKey = 'dsh-relay-sponsor-application-v1' + (treeTicket || location.search === '?tree=1' ? '-tree' : '')
   const appMode = location.search === '?app=1'
   const hostMode = appMode && location.hash === '#bound'
   let activationPort = null
@@ -423,8 +427,7 @@
   const orderInboxEntry = appMode && location.hash === '#order-inbox'
   const inboxEntry = location.hash === '#inbox' || orderInboxEntry
   const renewalEntry = appMode && location.hash === '#renew'
-  const packsEntry = appMode && location.hash === '#add-packs'
-  const manageEntry = location.hash === '#manage' || renewalEntry || packsEntry || hostMode
+  const manageEntry = location.hash === '#manage' || renewalEntry || hostMode
   const automaticCheckout = appMode ? /^#activate-([a-f0-9]{32})$/.exec(location.hash)?.[1] : null
   let openInboxOnLoad = inboxEntry
   let focusManagement = manageEntry
@@ -497,7 +500,7 @@
       ? { id: value.id, token: value.token } : null
   }
   try {
-    const raw = hostMode ? null : storage().getItem(storageKey)
+    const raw = hostMode || treeTicket ? null : storage().getItem(storageKey)
     const saved = raw == null ? null : JSON.parse(raw)
     application = credential(saved)
     if (raw != null && !application) storageFailed = true
@@ -530,7 +533,7 @@
     status = serviceApplication = serviceOptions = null
     $('proof').value = $('amount').value = $('email').value = ''
     $('notify-email').checked = false
-    for (const id of ['verification', 'submission', 'order-quote', 'add-packs', 'renewal', 'progress',
+    for (const id of ['verification', 'submission', 'order-quote', 'renewal', 'progress',
       'claim', 'download-activation', 'download-activation-app', 'service-expiry', 'finish-draft', 'contact-operator', 'expiry-reminder']) {
       if ($(id)) $(id).hidden = true
     }
@@ -542,32 +545,17 @@
     qrUrl = ''; $('qr').removeAttribute('src'); $('payment').hidden = true
   }
   const unitPrice = () => config?.priceCents || 500
-  const offersPacks = () => serviceOrders && config?.packSales !== false
-  const initialPackIds = ['initial-packs', 'initial-packs-2', 'initial-packs-3']
-  const renewalPackIds = ['renewal-packs-1', 'renewal-packs-2', 'renewal-packs-3']
-  const orderPacks = (count, ids) => ids.slice(0, Number(count) || 1).map(id => offersPacks() ? Number($(id).value) || 0 : 0)
-  const initialPacks = () => orderPacks(initialCount?.value, initialPackIds)
-  const renewalPacks = () => orderPacks($('renewal-count').value, renewalPackIds)
-  const estimate = packs => yuan(unitPrice() * packs.reduce((sum, count) => sum + 1 + count, 0))
+  // Older order records use one entry per service month.
+  const periods = value => Array(Math.min(3, Math.max(1, Number(value) || 1))).fill(0)
+  const initialPacks = () => periods(initialCount?.value)
+  const renewalPacks = () => periods($('renewal-count').value)
   function showEstimate() {
-    const packs = initialPacks()
-    if (initialCount) {
-      $('initial-pack-field-2').hidden = packs.length < 2
-      $('initial-pack-field-3').hidden = packs.length < 3
-    }
-    const first = packs[0]
-    $('initial-total').textContent = estimate(packs)
-    $('initial-entitlements').textContent = packs.length > 1 ? packs.length + ' 个服务月 · 流量按期发放'
-      : '1 个服务月 · ' + (5 + 5 * first) + ' GB · ' + (first ? '含文件传输' : '文件上传使用前 4 GB 的共享额度 · 1 GB 预留给基本使用')
+    const count = initialPacks().length
+    $('initial-total').textContent = yuan(unitPrice() * count)
+    $('initial-entitlements').textContent = count + ' 个服务月 · 3 台主机共享'
   }
   function showRenewalEstimate() {
-    const packs = renewalPacks()
-    for (let i = 1; i <= 3; i++) $('renewal-pack-label-' + i).hidden = !offersPacks() || i > packs.length
-    $('renewal-total').textContent = '预计应付 ' + estimate(packs) + ' · 各期 ' + packs.map(n => (n + 1) * 5 + ' GB').join(' / ') + '。以生成的续费订单为准。'
-  }
-  function showAddonEstimate() {
-    const count = Number($('addon-count').value) || 1
-    if ($('addon-total')) $('addon-total').textContent = '本期增加 ' + count * 5 + ' GB · 预计应付 ' + yuan(unitPrice() * count)
+    $('renewal-total').textContent = '预计应付 ' + yuan(unitPrice() * renewalPacks().length) + ' · 本资格内所有主机一起延期。'
   }
   function limitChoices(id, count) {
     const select = $(id)
@@ -594,14 +582,13 @@
     }
     $('open-recovery').textContent = appMode && !storageFailed ? '备份查询凭证（可选）' : '保存查询凭证'
     for (const id of ['order-package', 'order-estimate', 'order-rules', 'begin-help', 'service-steps']) $(id).hidden = !ordered
-    $('initial-pack-selection').hidden = $('pack-rules').hidden = !offersPacks()
     if (initialCount && config) {
       const maxPeriods = serviceOrders ? config.maxInitialPeriods || 1 : 1
       $('initial-term-selection').hidden = maxPeriods <= 1
       limitChoices('initial-count', maxPeriods)
     }
     $('pilot-package').hidden = $('pilot-rules').hidden = ordered
-    $('begin').textContent = ordered ? '确认套餐并获取付款编号' : '获取开通编号'
+    $('begin').textContent = ordered ? '确认服务期并获取付款编号' : '获取开通编号'
     $('service-summary').textContent = ordered ? '先保存邮箱，微信付款后回到本页提交截图，等待人工审核。' : '首次开通、查询进度与续费，都在这里。'
     $('existing-help').textContent = ordered ? '用原申请的查询凭证恢复进度或续费。' + prepaidTermLimit : '用原申请的查询凭证恢复进度。到期后 7 天内付款，审核后从原到期日延长 30 天。'
     const step = !application ? 'step-select' : status?.status === 'draft' ? 'step-pay' : 'step-review'
@@ -622,7 +609,7 @@
     }
     $('capacity').textContent = !config ? '暂时无法确认申请名额，请勿付款。'
       : !config.open ? '当前暂停新申请。已有编号的申请可继续办理。'
-      : config.remaining ? (ordered ? '剩余可申请名额 ' + config.remaining + ' / ' + config.maxUsers : '可全天申请。请先获取编号并保存邮箱，再付款。') : '当前名额已满，请勿付款。'
+      : config.remaining ? (ordered ? '可申请 ' + config.remaining + ' 份资格' : '可全天申请。请先获取编号并保存邮箱，再付款。') : '当前名额已满，请勿付款。'
     $('begin').hidden = hideStart || config?.open === false
     $('begin').disabled = hideStart || !config?.open || !config.remaining
     showEstimate()
@@ -632,7 +619,7 @@
         'download-activation-app', 'inbox', 'contact-operator', 'restart', 'send-code', 'verification-hint']) $(id).hidden = true
       $('bound-help').hidden = false
       $('email').autocomplete = 'off'
-      if (parentApplication) $('renewal').hidden = $('add-packs').hidden = true
+      if (parentApplication) $('renewal').hidden = true
     }
   }
   function showOrder(value, draft) {
@@ -651,8 +638,7 @@
     $('quote-deadline').textContent = draft
       ? '请在 ' + when(value.reservedUntil) + ' 前付款并提交。服务日期以审核结果为准。' + (kind === 'renew' ? prepaidTermLimit : '')
       : value.status === 'submitted' ? '已提交凭证，等待人工核对。' : value.status === 'approved' ? '人工审核已通过。' : '可在申请进度查看结果。'
-    $('payment-order-help').textContent = '请支付 ' + yuan(order.amountCents) + '。请勿重复付款。' +
-      (order.periods.some(period => period.packs) ? '如主机使用端到端加密，请先确认网关已更新到支持流量包的版本。' : '')
+    $('payment-order-help').textContent = '请支付 ' + yuan(order.amountCents) + '。请勿重复付款。'
     showPeriods($('quote-periods'), order)
   }
   function showOrderChoices(value, draft) {
@@ -674,16 +660,9 @@
     const selectable = options?.renewalPeriods && !pending
     if (selectable) { limitChoices('renewal-count', options.renewalPeriods); showRenewalEstimate() }
     $('renewal-detail').textContent = ordered ? prepaidTermLimit + (selectable ? '本次最多可续 ' + options.renewalPeriods + ' 个服务月。' : '') +
-      (offersPacks() ? '每期可选流量包，到对应服务期才生效。' : '各期流量按对应服务期生效。')
+      '本资格的所有主机共用到期日。'
       : value.renewable || value.renewal ? '请在 ' + when(value.renewalDeadline) + '前完成付款。人工确认到账后，按原到期日加 30 天，保留原网关和公网地址。' : ''
     if (!ordered && value.renewalDeadline && value.serverTime > value.renewalDeadline) $('renewal-detail').textContent = '付款窗口已结束，切勿付款。已有续费编号可恢复申请，已付款可在编号预留时间内提交材料。'
-    $('add-packs').hidden = !(options?.addPacks || options?.addonPending)
-    $('addon-count').disabled = !!options?.addonPending
-    if (options?.addPacks) limitChoices('addon-count', options.addPacks)
-    if ($('addon-total')) $('addon-total').hidden = !!options?.addonPending || !options?.addPacks
-    showAddonEstimate()
-    $('add-packs-detail').textContent = options?.addonPending ? '本期已有加购订单，可查看审核进度。' : '每个包增加 5 GB。当前服务期开始后 72 小时内可加购。'
-    $('begin-addon').textContent = options?.addonPending ? '查看加购订单' : '生成加购订单'
   }
   function showStatus(value, original) {
     const draft = value.status === 'draft', legacy = legacyCheckout(value)
@@ -699,6 +678,9 @@
         : '邮箱仅保存在' + (appMode ? '本机 App' : '当前浏览器标签页') + '，提交截图时才发送给运营。' +
           (config.mailEnabled ? '主动试发测试邮件也会发送邮箱。' : ''))
       : (hostMode ? '主机不会读取原申请邮箱。' : '') + '查看付款码前，邮箱会保存到本单，供运营核对和联系。无需验证邮箱。'
+    if (draft && !legacy && value.order?.kind === 'open' && !value.treeOrder) {
+      $('verify-help').textContent += '如果已付款，重开页面后编号变了，请核对期数，填写付款时保存的邮箱，直接补交截图，切勿重复付款。'
+    }
     const pending = draft || value.status === 'submitted'
     const ownService = serviceExpiry(value) || value.renewable || value.orderOptions
     const useOriginal = !ownService && !!original
@@ -721,7 +703,7 @@
     $('reservation').textContent = draft ? '该编号预留至 ' + when(value.reservedUntil) + (value.renewal ? '，付款截止以两者中较早的时间为准。' : '。请在此之前完成付款并提交。') : ''
     $('progress').hidden = false
     $('inbox').hidden = hostMode
-    $('claim').hidden = hostMode || value.status !== 'approved' || value.order?.kind === 'packs'
+    $('claim').hidden = value.treeOrder || hostMode || value.status !== 'approved' || value.order?.kind === 'packs' || value.activationAvailable === false
     const activationAvailable = !$('claim').hidden && config?.activationFiles === true
     $('download-activation').hidden = !activationAvailable || appMode
     $('download-activation-app').hidden = !activationAvailable || !appMode || value.order?.kind === 'renew'
@@ -756,8 +738,9 @@
     $('restart').hidden = inboxEntry || currentService.renewable || active || !['expired', 'rejected', 'revoked'].includes(value.status)
     $('restart').textContent = value.status === 'expired' && !value.approvedAt ? '未付款，重新申请' : '开始新的申请'
     const overdue = value.renewal && value.serverTime > value.renewalDeadline
-    const approved = value.order?.kind === 'renew' ? '续费通过。继续使用原主机和公网地址。' : value.order?.kind === 'packs'
-      ? '流量包审核通过。归属服务期至 ' + when(value.expiresAt) : value.renewal ? '续费通过。请领取新密钥，在原网关重新激活。' : '审核通过。请在此页领取密钥。'
+    const approved = value.activationAvailable === false ? '审核通过。原主机已移出中转，请在「我的设备」中管理这份资格。'
+      : value.treeOrder ? '审核通过。请在设备树中刷新权益，已选择的主机将自动更新。' : value.order?.kind === 'renew' ? '续费通过。继续使用原主机和公网地址。' : value.order?.kind === 'packs'
+      ? '历史订单审核通过。归属服务期至 ' + when(value.expiresAt) : value.renewal ? '续费通过。请领取新密钥，在原网关重新激活。' : '审核通过。请在此页领取密钥。'
     const approvalDate = value.order?.kind !== 'packs' && value.expiresAt && (!expiry || !expiresAt) ? '有效期至 ' + when(value.expiresAt) : ''
     $('status').textContent = value.id + '\n' + ({
       draft: overdue ? '付款窗口已结束。已付款可继续提交，未付款请勿付款。' :
@@ -771,7 +754,7 @@
     }[value.status] || value.status)
     if (hostMode && !parentApplication) {
       $('status').textContent = value.id + '\n' + (value.renewable || value.orderOptions?.addPacks || value.orderOptions?.addonPending
-        ? '可核对服务期、续费或查看已有订单。' : '当前没有可办理的续费或加购选项。')
+        ? '可核对服务期、续费或查看已有订单。' : '当前没有可办理的续费选项。')
     }
     controls()
   }
@@ -863,8 +846,7 @@
         config = value
         if ($('afdian-entry')) {
           $('afdian-entry').hidden = appMode || hostMode || !['open','closed'].includes(value.afdian)
-          $('afdian-description').textContent = value.afdian==='closed' ? '已停止新付款和新激活，已排期服务继续。可查询订单和申请退款。' :
-            '每期 8.88 元，31 天。每台主机最多 3 期。请先核对可购期数，勿超量购买或重复付款。'
+          $('afdian-description').textContent = '仅用于核对历史订单，办理新资格请回到设备树。'
         }
         serviceOrders = value.serviceOrders === true
       } catch (error) {
@@ -930,10 +912,8 @@
   }
   function focusApplication() {
     const id = focusManagement && status?.status === 'draft' ? status.order ? 'order-quote' : 'verification'
-      : focusManagement && packsEntry ? (!$('add-packs').hidden ? 'add-packs' : 'progress')
       : focusManagement && !$('renewal').hidden && !$('renew').hidden ? 'renewal'
       : focusManagement && renewalEntry ? 'progress'
-      : focusManagement && !$('add-packs').hidden ? 'add-packs'
       : 'progress'
     focusManagement = false
     focusStep(id)
@@ -998,9 +978,8 @@
     if (storageFailed && $('backup-now')) $('backup-now').focus()
     else if (status?.status === 'draft') focusStep(status.order ? 'order-quote' : 'verification')
   }
-  for (const id of ['initial-count', ...initialPackIds]) $(id)?.addEventListener('change', showEstimate)
-  for (const id of ['renewal-count', ...renewalPackIds]) $(id).addEventListener('change', showRenewalEstimate)
-  $('addon-count').addEventListener('change', showAddonEstimate)
+  for (const id of ['initial-count']) $(id)?.addEventListener('change', showEstimate)
+  for (const id of ['renewal-count']) $(id).addEventListener('change', showRenewalEstimate)
   $('begin').addEventListener('click', () => void applicantAction($('begin'), async () =>
     continueApplication(await api('applications', { data: serviceOrders ? { packs: initialPacks() } : {} }), null, automaticCheckout)))
   function relatedOrder(action, packs) {
@@ -1013,7 +992,6 @@
       .then(value => continueApplication(value, source))
   }
   $('renew').addEventListener('click', () => void applicantAction($('renew'), () => relatedOrder('renew', renewalPacks())))
-  $('begin-addon').addEventListener('click', () => void applicantAction($('begin-addon'), () => relatedOrder('add-packs', [Number($('addon-count').value) || 1])))
   $('return-application').addEventListener('click', () => void applicantAction($('return-application'), async () => {
     if (!parentApplication) return
     const source = parentApplication
@@ -1121,6 +1099,19 @@
   window.addEventListener('pageshow', event => { if (event.persisted) { stopped = false; void poll(true) } })
   recovery()
   controls()
+  if (treeTicket) {
+    $('begin').disabled = true
+    api('tree-order', { data: { ticket: treeTicket } }).then(result => {
+      if (stopped) return
+      application = credential(result)
+      if (!application) throw Error()
+      save()
+      recovery()
+      controls()
+      void poll(true)
+    }).catch(() => message('办理链接已使用或过期。请回到设备树，重新打开本次申请，已付款请勿重复支付。'))
+    return
+  }
   if (hostMode) {
     message('正在核对主机服务…')
     window.addEventListener('message', event => {

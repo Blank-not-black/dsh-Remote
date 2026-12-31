@@ -304,6 +304,45 @@
     else openReviews.delete(end.event)
     for (const tab of row.querySelectorAll('[data-review-tab]')) tab.setAttribute('aria-expanded', String(tab.dataset.reviewTab === key))
     for (const panel of row.querySelectorAll('[data-review-panel]')) panel.hidden = panel.dataset.reviewPanel !== key
+    if ((key === 'summary' || key === 'changes') && globalThis.DshWorkflow?.detail) {
+      const panel = row.querySelector('[data-review-panel="' + key + '"]')
+      const files = key === 'changes' && document.body.classList.contains('phone-portrait')
+      const heading = files ? text('文件改动', 'File changes') : button.querySelector('span').textContent
+      const dialog = globalThis.DshWorkflow.detail(heading, panel, () => {
+        panel.hidden = true
+        button.setAttribute('aria-expanded', 'false')
+        openReviews.delete(end.event)
+      })
+      if (dialog) {
+        // Don't also expand the inline panel if the conversation is redrawn.
+        openReviews.delete(end.event)
+        if (files) {
+          dialog.classList.add('phone-change-detail')
+          const source = document.createElement('p')
+          source.className = 'review-project'
+          source.textContent = Array.from(document.querySelectorAll('#session-sub bdi'), node => node.textContent).join(' · ')
+          panel.after(source)
+        } else {
+          const title = document.createElement('h3')
+          title.textContent = document.getElementById('session-title')?.textContent
+          panel.before(title)
+        }
+        const changes = panel.querySelectorAll('.review-change > button')
+        if ((files || changes.length === 1) && changes.length && !panel.querySelector('.review-change > button[aria-expanded=true]')) changes[0].click()
+        const excerpt = panel.querySelector('.review-excerpt')
+        if (excerpt && navigator.clipboard?.writeText) {
+          const copy = document.createElement('button')
+          copy.type = 'button'
+          copy.textContent = text('复制','Copy')
+          copy.addEventListener('click', async () => {
+            try { await navigator.clipboard.writeText(excerpt.textContent); copy.textContent = text('已复制','Copied') }
+            catch { copy.textContent = text('复制失败','Failed') }
+          })
+          dialog.querySelector('header').append(copy)
+        }
+        return
+      }
+    }
     // Reveal the first row without scrolling a long comparison past its controls.
     if (key) {
       const history = row.closest('#history')

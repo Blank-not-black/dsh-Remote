@@ -11,6 +11,32 @@ const ROOT = path.join(__dirname, '..')
 const SOURCE = fs.readFileSync(path.join(ROOT, 'public', 'session-management.js'), 'utf8')
 const CSS = fs.readFileSync(path.join(ROOT, 'public', 'session-management.css'), 'utf8')
 
+test('switching hosts isolates writes, late reconciliation and pending confirmations',async()=>{
+  for(const fail of [false,true]){
+    let finish,confirm
+    const {manager,adapter,calls,refreshes,toasts}=fixture({handlers:{
+      'workspace.pinSession':()=>new Promise((resolve,reject)=>{finish=()=>fail?reject(new Error('timeout')):resolve({pinnedSessionIds:['s-other']})})
+    }})
+    adapter.confirm=()=>new Promise(resolve=>{confirm=resolve})
+    const pending=manager.pin('s-other'),remove=manager.removeWorkspace(manager.workspaces[0].workspaceId)
+    const previous=finish
+    manager.reset()
+    manager.hydrate()
+    const current=manager.pin('s-other')
+    assert.equal(calls.length,2)
+    previous();confirm(true)
+    assert.equal((await pending).ok,false)
+    assert.equal((await remove).ok,false)
+    assert.equal(calls.length,2)
+    assert.equal(refreshes.length,0)
+    assert.equal(toasts.length,0)
+    assert.ok(manager.getState().busyKey)
+    finish()
+    assert.equal((await current).ok,!fail)
+    assert.equal(manager.getState().busyKey,'')
+  }
+})
+
 function fixture(options = {}) {
   const host = {
     workspaces: [

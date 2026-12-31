@@ -1,13 +1,13 @@
 'use strict'
 const{test}=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs'),path=require('node:path')
 const read=file=>fs.readFileSync(path.join(__dirname,'..',file),'utf8')
-function fixture(pluginMode=true){
- let options,live={hostname:'test',version:'0.8.0-rc.8'},sequence=0
+function fixture(pluginMode=true,initial={}){
+ let options,live={hostname:'test',version:'0.8.0-rc.8',...initial},sequence=0
  const calls=[],c=vm.createContext({window:{DshDoctor:{open:args=>{options=args}}},location:{host:'host',origin:'http://host'},crypto:{randomUUID:()=>String(++sequence)},AbortSignal,JSON,URL,URLSearchParams,Math,Date,
   fetch:async(url,init)=>{calls.push({url,init});return {ok:true,status:200,json:async()=>({result:{ok:true,value:{sessionId:'new'}}})}}
  })
  vm.runInContext(read('public/doctor-entry.js'),c);c.window.DshDoctorEntry.open({state:()=>live,pluginMode,token:()=>pluginMode?'':'test-token'})
- return{c,calls,options,invalidate:()=>{live={hostname:'other'}}}
+ return{c,calls,options,invalidate:(change={hostname:'other'})=>{Object.assign(live,change)}}
 }
 test('opening management diagnosis creates no conversation; host calls preserve session.create request shape and DSH authentication',async()=>{
  const f=fixture();assert.equal(f.calls.length,0)
@@ -17,6 +17,32 @@ test('opening management diagnosis creates no conversation; host calls preserve 
  const body=JSON.parse(f.calls[0].init.body);assert.deepEqual(body.payload,{args:{request:{cwd:'/fixture/plugin'}}})
  await assert.rejects(f.options.rpc('workspace.create',{}),/Unsupported/)
  f.invalidate();await assert.rejects(f.options.rpc('session.prompt',{}),/changed/)
+})
+test('same hostname and token cannot carry a diagnosis across gateway instances, identities or ports',async()=>{
+ const initial={instance:'desktop',port:20555,pairingHostId:'a'.repeat(32),mode:'gateway'}
+ for(const change of [{instance:'default'},{port:20556},{pairingHostId:'b'.repeat(32)}]){
+  const f=fixture(true,initial)
+  f.invalidate(change)
+  assert.equal(f.options.connection.valid(),false)
+  await assert.rejects(f.options.rpc('session.prompt',{}),/changed/)
+  await assert.rejects(f.options.loadTarget(),/changed/)
+  assert.equal(f.calls.length,0)
+ }
+ for(const gateway of [{instance:'default',port:20555},{instance:'desktop',port:20556}]){
+  const f=fixture(false,initial)
+  f.c.fetch=async()=>({ok:true,text:async()=>JSON.stringify({ok:true,gateway})})
+  await assert.rejects(f.options.loadTarget(),/changed/)
+ }
+ const f=fixture(true,{...initial,port:3080,mode:'plugin'})
+ f.c.fetch=async()=>({ok:true,text:async()=>JSON.stringify({ok:true,gateway:{instance:'desktop',port:20555}})})
+ assert.equal((await f.options.loadTarget()).gateway.port,20555)
+})
+test('legacy diagnosis retry stops if the instance changes while cancelling the first response',async()=>{
+ const f=fixture(true,{instance:'desktop'})
+ let calls=0
+ f.c.fetch=async()=>{calls++;return {status:404,body:{cancel:async()=>f.invalidate({instance:'default'})}}}
+ await assert.rejects(f.options.rpc('session.create',{cwd:'/fixture'}),/changed/)
+ assert.equal(calls,1)
 })
 test('legacy host fallback only follows a missing endpoint; uncertain failures cannot duplicate creation',async()=>{
  const f=fixture();let count=0

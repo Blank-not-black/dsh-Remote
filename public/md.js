@@ -545,7 +545,11 @@
     return html
   }
 
-  function codeHtml(code, options, language) {
+  function codeHtml(code, options, language, renderFence) {
+    if (renderFence) {
+      const html = renderFence(code, language.toLowerCase())
+      if (html) return html
+    }
     var pre = '<pre><code>' + escapeHtml(code) + '</code></pre>'
     return options?.copyCode && chatCopy()?.code ? chatCopy().code(code, language, { label: options.copyCodeLabel, scope: options.copyScope }) : pre
   }
@@ -574,6 +578,8 @@
     if (options?.imageLabel) imageLabel = String(options.imageLabel)
     var raw = String(text == null ? '' : text).replace(/\r\n?/g, '\n')
     var parts = fencedParts(raw)
+    const renderFence = options?.filePreview && options.richContent !== false && !options.copyCode
+      ? createFilePreview(escapeHtml, mathLanguage()) : null
     var out = ''
     for (var i = 0; i < parts.length; i++) {
       var part = parts[i]
@@ -587,12 +593,12 @@
               out += genui.render(JSON.parse(code), { image: (src, alt) => genuiImageHtml(src, alt, options) }); continue
             }
             if (language === 'html' || language === 'htm') {
-              out += genui.html(code) + '<details><summary>HTML / 源码</summary>' + codeHtml(code, options, language) + '</details>'; continue
+              out += genui.html(code) + '<details><summary>HTML / 源码</summary>' + codeHtml(code, options, language, renderFence) + '</details>'; continue
             }
           } catch (_) { /* Invalid or over-budget specs remain source, never execute. */ }
         }
         // A language header belongs to the fence, not to the copied source.
-        out += codeHtml(code, options, part.info.split(/\s+/)[0])
+        out += codeHtml(code, options, part.info.split(/\s+/)[0], part.closed && renderFence)
       } else {
         const protectedMath = protectMath(escapeHtml(part.text))
         const html = renderLines(protectedMath.text.split('\n').map(function (line) {
@@ -609,6 +615,392 @@
     }
     return out
   }
+
+  // File-only fence rendering. Keep this in the existing asset so the relay needs no extra requests.
+  const createFilePreview = (function () {
+    const languages = new Map()
+    function register(aliases, name, comments, words) {
+      const keywords = new Set(words.split(' '))
+      for (const alias of aliases.split(' ')) languages.set(alias, { name, comments, keywords })
+    }
+    const common = 'if else switch case break continue default for while do return try catch finally throw new class public private protected static void this const import export interface enum extends abstract super final implements typeof in instanceof as from async await yield let var function get set '
+    register('js javascript jsx mjs cjs', 'JavaScript', '//', common + 'of delete debugger with')
+    register('ts typescript tsx', 'TypeScript', '//', common + 'of delete type number boolean string any never unknown keyof readonly declare satisfies namespace')
+    register('py python python3', 'Python', '#', 'and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case')
+    register('c h', 'C', '//', 'auto break case char const continue default do double else enum extern float for if int long register return short signed sizeof static struct switch typedef union unsigned void volatile while')
+    const types = 'int float double long short char string bool boolean byte unsigned struct namespace using auto virtual override operator template typedef sizeof include '
+    register('cpp c++ cxx hpp', 'C++', '//', common + types + 'constexpr nullptr typename friend noexcept')
+    register('cs csharp c#', 'C#', '//', common + types + 'readonly sealed partial record delegate out ref internal')
+    register('java', 'Java', '//', common + types + 'package throws synchronized native record transient')
+    register('kt kotlin kts', 'Kotlin', '//', common + 'val fun package when object suspend internal data override is by')
+    register('go golang', 'Go', '//', 'break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var')
+    register('rs rust', 'Rust', '//', 'as async await break const continue crate dyn else enum extern fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait type unsafe use where while')
+    register('sh shell bash zsh', 'Shell', '#', 'if then elif else fi for do done in while case esac export local function echo printf return exit set source cd')
+    register('ps1 powershell pwsh', 'PowerShell', '#', 'if else elseif foreach for while in function return try catch finally param switch throw')
+    register('sql', 'SQL', '--', 'select from insert into values update set delete create table index alter drop join left right inner outer on where and or not is as order by group having union all distinct asc desc offset limit case when then else end with between in like count sum avg primary key')
+    register('json', 'JSON', '', '')
+    register('jsonc', 'JSONC', '//', '')
+    register('yaml yml', 'YAML', '#', '')
+    register('css', 'CSS', '/*', '')
+    register('xml svg', 'XML', '<!--', '')
+    register('html htm', 'HTML', '<!--', '')
+
+    // Sticky matching advances from a single cursor. Consume unfinished strings/comments
+    // to the end, and cap the number of spans before constructing an oversized DOM.
+    function highlight(code, spec, esc, budget) {
+      const { name, comments, keywords } = spec
+      const markup = comments === '<!--'
+      const token = /[a-zA-Z_$][\w$]*|(?:0[xX][\da-fA-F]+|\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)|\s+|./sy
+      let html = '', start = 0, inTag = false
+      while (start < code.length) {
+        let end, kind, ch = code[start]
+        const block = (comments === '//' || comments === '--' || comments === '/*') && code.startsWith('/*', start)
+        if (block || (markup && code.startsWith('<!--', start))) {
+          const close = block ? '*/' : '-->'
+          end = code.indexOf(close, start + (block ? 2 : 4))
+          end = end < 0 ? code.length : end + close.length
+          kind = 'comment'
+        } else if (!markup && comments && comments !== '/*' && code.startsWith(comments, start)) {
+          end = code.indexOf('\n', start)
+          if (end < 0) end = code.length
+          kind = 'comment'
+        } else if ((!markup || inTag) && (ch === '"' || ch === "'" || ch === '`')) {
+          const quote = name === 'Python' && code.startsWith(ch.repeat(3), start) ? ch.repeat(3) : ch
+          end = start + quote.length
+          while (end < code.length) {
+            if (code.startsWith(quote, end)) { end += quote.length; break }
+            if (code[end] === '\n' && quote.length === 1 && ch !== '`') break
+            end += code[end] === '\\' ? 2 : 1
+          }
+          kind = name.startsWith('JSON') && code[end] === ':' ? 'key' : 'string'
+        } else {
+          token.lastIndex = start
+          const word = token.exec(code)[0]
+          end = token.lastIndex
+          if (markup) {
+            if (ch === '<') inTag = true
+            if (inTag && /^[\w]/.test(word)) kind = /[</]/.test(code[start - 1]) ? 'keyword' : 'key'
+            if (ch === '>') inTag = false
+          } else if (/^\d/.test(word)) kind = 'number'
+          else if (/^[a-zA-Z_$]/.test(word)) {
+            const key = name === 'SQL' || name === 'PowerShell' ? word.toLowerCase() : word
+            if (keywords.has(key)) kind = 'keyword'
+            else if (/^(?:true|false|null|none|nil|undefined|NaN|Infinity)$/i.test(key)) kind = 'number'
+            else if (code[end] === '(' || word[0] === '$' || (code[end] === ':' && (name === 'YAML' || name === 'CSS'))) kind = 'key'
+          }
+        }
+        const text = esc(code.slice(start, end))
+        if (kind && --budget.spans < 0) return null
+        html += kind ? `<span class="mdp-${kind}">${text}</span>` : text
+        start = end
+      }
+      return `<div class="mdp-block"><div class="mdp-caption">${spec.name}</div><pre tabindex="0"><code>${html}</code></pre></div>`
+    }
+
+    function check(ok) {
+      if (!ok) throw new Error('Unsupported diagram or limit exceeded')
+    }
+    function label(value) {
+      value = value.trim().replace(/^"([^"]*)"$/, '$1')
+      check(value && value.length <= 100 && !value.includes('`'))
+      return value
+    }
+    // Conservative width estimate for Latin and CJK text, independent of DOM/font loading.
+    function width(value) {
+      let total = 0
+      for (const c of value) total += /[^\x00-\x7f]/.test(c) ? 15 : /[MW@]/.test(c) ? 13 : 8
+      return total
+    }
+    function svg(w, h, body, title) {
+      check(w <= 4600 && h <= 4600 && w * h <= 3000000)
+      const fit = w <= 300 ? ' class="mdp-fit"' : ''
+      return `<div class="mdp-scroll" tabindex="0"><svg role="img" aria-label="${title}"${fit} width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${body}</svg></div>`
+    }
+    function box(x, y, w, h, radius = 8) {
+      return `<rect class="mdp-node" x="${x-w/2}" y="${y-h/2}" width="${w}" height="${h}" rx="${radius}"/>`
+    }
+    function text(x, y, escaped, badge = false) {
+      return `<text x="${x}" y="${y+5}"${badge ? ' class="mdp-badge"' : ''}>${escaped}</text>`
+    }
+    function link(points, style, arrow) {
+      const [x,y] = points.at(-1), [px,py] = points.at(-2)
+      const angle = Math.atan2(y-py, x-px) * 180 / Math.PI
+      const head = arrow === 'open' ? 'M-8 -4L0 0L-8 4' : 'M-9 -4L0 0L-9 4Z'
+      return `<polyline class="mdp-edge ${style}" points="${points.join(' ')}"/>` +
+        (arrow ? `<path class="mdp-${arrow}" transform="translate(${x} ${y}) rotate(${angle})" d="${head}"/>` : '')
+    }
+
+    // Lay out ranks along the flow axis. Ignore DFS back edges for ranking only,
+    // then draw them (and long edges) in separate lanes outside the nodes.
+    function layout(nodes, edges, dir, esc, title) {
+      check(nodes.size && nodes.size <= 40 && edges.length <= 64)
+      const horizontal = dir === 'LR' || dir === 'RL'
+      const reverse = dir === 'BT' || dir === 'RL'
+      const order = []
+      function visit(node) {
+        node.active = true
+        for (const edge of edges) {
+          if (edge.from !== node) continue
+          edge.back = edge.to.active
+          if (!edge.to.visited && !edge.back) visit(edge.to)
+        }
+        node.active = false
+        node.visited = true
+        order.push(node)
+      }
+      for (const node of nodes.values()) if (!node.visited) visit(node)
+      for (const node of order.reverse()) {
+        for (const e of edges) if (e.from === node && !e.back) e.to.rank = Math.max(e.to.rank, node.rank + 1)
+      }
+      const ranks = []
+      for (const n of nodes.values()) {
+        const w = width(n.name) + 26
+        n.w = Math.max(72, w)
+        n.h = 40
+        if (n.shape === 'diamond') { n.w = Math.max(96, w * 1.45); n.h = 68 }
+        if (n.shape === 'circle') n.h = n.w = Math.max(48, w)
+        if (n.shape === 'start' || n.shape === 'end') n.h = n.w = 20
+        n.depth = horizontal ? n.w : n.h
+        n.span = horizontal ? n.h : n.w
+        ;(ranks[n.rank] ||= []).push(n)
+      }
+      // Keep sibling labels apart even when a short node has a longer incoming label.
+      for (const edge of edges) {
+        if (horizontal || !edge.label) continue
+        for (const n of [edge.from, edge.to]) n.span = Math.max(n.span, width(edge.label) + 16)
+      }
+      const gap = horizontal ? Math.max(46, ...edges.map(e => width(e.label) + 24)) : 46
+      const breadths = ranks.map(row => row.reduce((s,n) => s + n.span + 24, -24))
+      const breadth = Math.max(...breadths) + 32
+      let length = 32
+      ranks.forEach((row, i) => {
+        const depth = Math.max(...row.map(n => n.depth))
+        let side = (breadth - breadths[i]) / 2
+        for (const n of row) {
+          n.u = length + depth / 2
+          n.v = side + n.span / 2
+          side += n.span + 24
+        }
+        length += depth + gap
+      })
+      length -= gap - 32
+      const point = (u,v) => {
+        if (reverse) u = length - u
+        return horizontal ? [u,v] : [v,u]
+      }
+      let outer = breadth, lines = '', labels = '', shapes = ''
+      const direct = new Set()
+      for (const {from:a, to:b, label, style, arrow} of edges) {
+        const s = a.u + a.depth/2, t = b.u - b.depth/2
+        const pair = [a.u,a.v,b.u,b.v].join(',')
+        let route, middle
+        if (b.rank === a.rank + 1 && !direct.has(pair)) {
+          direct.add(pair)
+          route = [point(s,a.v), point(t,b.v)]
+          middle = point((s+t)/2, (a.v+b.v)/2)
+        } else {
+          const lane = outer + (horizontal ? 14 : width(label)/2 + 6)
+          outer = lane + (horizontal ? 18 : width(label)/2 + 10)
+          route = [point(s,a.v), point(s+15,a.v), point(s+15,lane), point(t-15,lane), point(t-15,b.v), point(t,b.v)]
+          middle = point((s+t)/2,lane)
+        }
+        lines += link(route, style, arrow)
+        if (label) labels += text(middle[0], middle[1], esc(label), true)
+      }
+      for (const n of nodes.values()) {
+        const [x,y] = point(n.u,n.v)
+        if (n.shape === 'diamond') {
+          shapes += `<polygon class="mdp-decision" points="${x},${y-n.h/2} ${x+n.w/2},${y} ${x},${y+n.h/2} ${x-n.w/2},${y}"/>`
+        } else if (n.shape === 'start' || n.shape === 'end') {
+          if (n.shape === 'end') shapes += box(x,y,20,20,10)
+          shapes += `<circle cx="${x}" cy="${y}" r="${n.shape === 'end' ? 6 : 10}" class="mdp-head"/>`
+          continue
+        } else {
+          const radius = n.shape === 'rect' ? 4 : n.shape === 'rounded' ? 11 : n.h/2
+          shapes += box(x,y,n.w,n.h,radius)
+        }
+        shapes += text(x,y,esc(n.name))
+      }
+      return svg(horizontal ? length : outer, horizontal ? outer : length, lines + labels + shapes, title)
+    }
+
+    function graph(lines, direction, state, esc, title) {
+      const nodes = new Map(), edges = []
+      function node(id, shape, name) {
+        if (!nodes.has(id)) nodes.set(id, { name:label(id), shape:state ? 'rounded' : 'rect', rank:0 })
+        const n = nodes.get(id)
+        if (shape) { n.shape = shape; n.name = label(name) }
+        return n
+      }
+      for (let line of lines) {
+        check(line.length <= 500)
+        if (state) {
+          const dir = /^direction\s+(LR|RL|TB|BT|TD)$/.exec(line)
+          if (dir) { direction = dir[1]; continue }
+          const alias = /^state\s+"([^"]+)"\s+as\s+([\w\u0080-\uffff]+)$/.exec(line)
+          if (alias) { node(alias[2], 'rounded', alias[1]); continue }
+          const step = /^(\[\*\]|[\w\u0080-\uffff]+)\s*-->\s*(\[\*\]|[\w\u0080-\uffff]+)(?:\s*:\s*(.+))?$/.exec(line)
+          check(step)
+          const from = step[1] === '[*]' ? node(':start', 'start', '*') : node(step[1])
+          const to = step[2] === '[*]' ? node(':end', 'end', '*') : node(step[2])
+          edges.push({ from, to, label:step[3] ? label(step[3]) : '', style:'', arrow:'head' })
+          continue
+        }
+        function take(pattern) {
+          const m = pattern.exec(line)
+          if (m) line = line.slice(m[0].length).trimStart()
+          return m
+        }
+        function readNode() {
+          const id = take(/^[\w\u0080-\uffff]+(?:-[\w\u0080-\uffff]+)*/)
+          check(id && !/^(?:end|subgraph|click|style|classDef|class|linkStyle|direction)$/.test(id[0]))
+          const shape = take(/^(\(\[|\(\(|\[|\{|\()/)
+          if (!shape) return node(id[0])
+          const [close, kind] = { '([':['])','pill'], '((':['))','circle'], '[':[']','rect'], '{':['}','diamond'], '(':[')','rounded'] }[shape[0]]
+          const quoted = take(/^"([^"]+)"/)
+          const end = line.indexOf(close)
+          check(end >= 0)
+          const name = quoted ? quoted[1] : line.slice(0, end)
+          if (!quoted) {
+            check(!/[[\](){}"]/.test(name))
+            line = line.slice(name.length)
+          }
+          check(line.startsWith(close))
+          line = line.slice(close.length).trimStart()
+          return node(id[0],kind,name)
+        }
+        function group() {
+          const list = [readNode()]
+          while (take(/^&/)) list.push(readNode())
+          return list
+        }
+        let sources = group()
+        while (line) {
+          const edge = take(/^(-->|---|==>|-\.->|-\.-|===)/) || take(/^(--)\s*([^-]+?)\s*-->/)
+          check(edge)
+          const name = edge[2] || take(/^\|([^|]+)\|/)?.[1]
+          const targets = group()
+          const style = edge[1].includes('.') ? 'mdp-dashed' : edge[1][0] === '=' ? 'mdp-thick' : ''
+          const arrow = edge[1].endsWith('>') || edge[2] ? 'head' : ''
+          check(edges.length + sources.length * targets.length <= 64)
+          for (const from of sources) for (const to of targets) {
+            edges.push({ from, to, style, arrow, label:name ? label(name) : '' })
+          }
+          sources = targets
+        }
+      }
+      return layout(nodes,edges,direction,esc,title)
+    }
+
+    function sequence(lines, esc, title) {
+      const people = new Map(), events = []
+      function actor(id) {
+        if (!people.has(id)) people.set(id, { index:people.size, name:label(id) })
+        return people.get(id)
+      }
+      let number = 0
+      for (const line of lines) {
+        if (line === 'autonumber') { number = 1; continue }
+        const alias = /^(?:participant|actor)\s+([\w\u0080-\uffff]+)(?:\s+as\s+(.+))?$/.exec(line)
+        if (alias) { actor(alias[1]).name = label(alias[2] || alias[1]); continue }
+        const note = /^Note\s+over\s+([\w\u0080-\uffff]+)(?:\s*,\s*([\w\u0080-\uffff]+))?\s*:\s*(.+)$/i.exec(line)
+        if (note) {
+          events.push({ from:actor(note[1]), to:actor(note[2] || note[1]), name:label(note[3]), note:true })
+          continue
+        }
+        const message = /^([\w\u0080-\uffff]+)\s*(--?>>?)\s*([\w\u0080-\uffff]+)\s*:\s*(.+)$/.exec(line)
+        check(message)
+        events.push({ from:actor(message[1]), to:actor(message[3]), name:(number ? number++ + '. ' : '') + label(message[4]),
+          style:message[2].startsWith('--') ? 'mdp-dashed' : '', arrow:message[2].endsWith('>>') ? 'head' : 'open' })
+      }
+      check(people.size > 0 && people.size <= 12 && events.length > 0 && events.length <= 60)
+      const step = Math.max(118, ...Array.from(people.values(), a => width(a.name) + 46), ...events.map(e => width(e.name) + 38))
+      const x = a => step * (a.index + 0.5)
+      let body = '', y = 60, w = step * people.size
+      for (const e of events) {
+        const a = x(e.from), b = x(e.to)
+        if (e.note) {
+          body += box((a+b)/2,y+20,width(e.name)+22,34) + text((a+b)/2,y+20,esc(e.name))
+          y += 50
+        } else if (a === b) {
+          const end = a + width(e.name) + 20
+          w = Math.max(w,end + 16)
+          body += text((a+end)/2,y+11,esc(e.name),true) + link([[a,y+26],[end,y+26],[end,y+48],[a,y+48]],e.style,e.arrow)
+          y += 62
+        } else {
+          body += text((a+b)/2,y+12,esc(e.name),true) + link([[a,y+29],[b,y+29]],e.style,e.arrow)
+          y += 48
+        }
+      }
+      let lanes = ''
+      for (const a of people.values()) {
+        lanes += link([[x(a),52],[x(a),y]],'mdp-lifeline','')
+        lanes += box(x(a),32,Math.max(90,width(a.name)+24),40) + text(x(a),32,esc(a.name))
+      }
+      return svg(w,y+10,lanes+body,title)
+    }
+
+    function pie(lines, heading, esc, title) {
+      if (!heading && /^title\s+/.test(lines[0])) heading = lines.shift().slice(6).trim()
+      const colors = ['#4784ce','#e38c44','#319b89','#ac7acd','#dc687c','#8e9c48','#6082a4','#bc765e','#54a8c6','#8a79d3']
+      check(lines.length && lines.length <= colors.length)
+      const parts = lines.map(line => {
+        const m = /^"([^"]+)"\s*:\s*(\d+(?:\.\d+)?)$/.exec(line)
+        check(m)
+        return { name:esc(label(m[1])), value:Number(m[2]) }
+      })
+      const sum = parts.reduce((s,p) => s+p.value,0)
+      check(Number.isFinite(sum) && sum > 0)
+      let offset = 0, rings = '', list = ''
+      parts.forEach(({name,value},i) => {
+        const pct = value / sum * 100
+        rings += `<circle cx="88" cy="88" r="42" stroke="${colors[i]}" stroke-width="84" fill="none" pathLength="100" stroke-dasharray="${pct} ${100-pct}" stroke-dashoffset="${-offset}" transform="rotate(-90 88 88)"/>`
+        list += `<li><svg width="10" height="10" aria-hidden="true"><circle cx="5" cy="5" r="5" fill="${colors[i]}"/></svg>${name}<b>${value} · ${pct.toFixed(1)}%</b></li>`
+        offset += pct
+      })
+      return (heading ? `<strong>${esc(label(heading))}</strong>` : '') +
+        `<div class="mdp-pie">${svg(176,176,rings,title)}<ul>${list}</ul></div>`
+    }
+
+    function diagram(code, esc, en) {
+      check(code.length <= 8192 && !code.includes('%%{'))
+      const lines = code.split('\n').map(s => s.trim()).filter(s => s && !s.startsWith('%%'))
+      check(lines.length && lines.length <= 100)
+      const flow = /^(?:flowchart|graph)\s+(TD|TB|BT|LR|RL)\s*(?:;|$)/.exec(lines[0])
+      if (flow) {
+        const statements = lines.join('\n').slice(flow[0].length).split(/[;\n]/).map(s => s.trim()).filter(Boolean)
+        return graph(statements,flow[1],false,esc,en ? 'Flowchart' : '流程图')
+      }
+      const type = lines.shift()
+      if (/^stateDiagram(?:-v2)?$/.test(type)) return graph(lines,'TB',true,esc,en ? 'State diagram' : '状态图')
+      if (type === 'sequenceDiagram') return sequence(lines,esc,en ? 'Sequence diagram' : '时序图')
+      const header = /^pie(?:\s+showData)?(?:\s+title\s+(.+))?$/.exec(type)
+      check(header)
+      return pie(lines,header[1],esc,en ? 'Pie chart' : '饼图')
+    }
+
+    function create(esc, lang) {
+      const en = lang === 'en'
+      const budget = { spans:12000 }
+      let diagrams = 16, chars = 131072, blocks = 120
+      return (code, language) => {
+        if (language === 'mermaid') {
+          if (--diagrams < 0) return null
+          const source = `<pre tabindex="0"><code>${esc(code)}</code></pre>`
+          try {
+            const chart = diagram(code,esc,en)
+            return `<figure class="mdp-block mdp-chart">${chart}<details><summary>Mermaid · ${en ? 'Source' : '源码'}</summary>${source}</details></figure>`
+          } catch {
+            return `<div class="mdp-block"><div class="mdp-caption">Mermaid · ${en ? 'Unable to render, showing source' : '无法绘制，已显示源码'}</div>${source}</div>`
+          }
+        }
+        const spec = languages.get(language)
+        if (!spec || code.length > 32768 || --blocks < 0 || (chars -= code.length) < 0 || budget.spans <= 0) return null
+        return highlight(code,spec,esc,budget)
+      }
+    }
+    return create
+  })()
 
   return mdToHtml
 })

@@ -79,7 +79,7 @@ test('the more page and the session/file list containers are frosted too', () =>
     '更多页三组都走 UiGroup 的磨砂开关')
   // 会话首页会话列表是 List 自绘，直接复用 UiGroup 的 77% panelGlass + backdropBlur。
   const sessionList = page.slice(page.indexOf('private sessionList()'), page.indexOf('private conversation()'))
-  assert.match(sessionList, /List\(\{ space: 0 \}\)/)
+  assert.match(sessionList, /List\(\{ space: 0, scroller: this\.catalogScroller \}\)/)
   assert.match(sessionList, /\.backgroundColor\(palette\(this\.paletteId\)\.panelGlass\)\s*\n\s*\.backdropBlur\(PANEL_BLUR_RADIUS\)/,
     '会话列表容器面板玻璃底 + backdropBlur（不叠材料色）')
   assert.doesNotMatch(sessionList, /\.backgroundBlurStyle\(/, '列表不能用会盖住玻璃的材料层')

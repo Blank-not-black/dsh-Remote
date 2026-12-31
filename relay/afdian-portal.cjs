@@ -117,7 +117,7 @@ function createAfdianPortal({registry,origin,settings,onRenew}){
       const secret=/^Bearer (dsw_[A-Za-z0-9_-]{43})$/.exec(req.headers.authorization||'')?.[1]
       if(!secret)throw fault('INVALID_WALLET',401)
       const input=await body(req,route===prefix+'tree'?197000:16384)
-      const view=()=>({...orders.view(secret,input.requestId),contact,planId:settings.planId,deviceTree:1})
+      const view=()=>({...orders.view(secret,input.requestId),contact,planId:settings.planId,deviceTree:1,treeServices:1})
       switch(route.slice(prefix.length)){
         case 'tree':{
           const owner=ownerFor(secret)
@@ -133,8 +133,10 @@ function createAfdianPortal({registry,origin,settings,onRenew}){
           respond(res,200,view())
           break
         }
-        case 'allocate':orders.allocate(secret,input);respond(res,200,view());break
-        case 'key':respond(res,200,orders.key(secret,input.id));break
+        case 'allocate':
+          if(!input.proof)throw fault('TREE_PROOF_REQUIRED',403)
+          orders.allocate(secret,input);respond(res,200,view());break
+        case 'key':respond(res,200,orders.key(secret,input.id,input.proof));break
         case 'cancel':orders.release(secret,input.id);respond(res,200,view());break
         default:throw fault('NOT_FOUND',404)
       }

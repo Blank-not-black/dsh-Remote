@@ -98,6 +98,7 @@ export interface Skin {
   onAccent: string;
   accentText: string;
   art?: string;
+  customRadius?: number;
 }
 
 export const SKINS: Skin[] = [
@@ -131,8 +132,10 @@ export const SKINS: Skin[] = [
     muted: '#526D69', accent: '#126D69', onAccent: '#FFFFFF', accentText: '#155753', art: 'miku.png' },
 ];
 
+const personalPalettes = new Map<string, Skin>();
+
 export function findSkin(id: string): Skin | undefined {
-  return SKINS.find(skin => skin.id === id);
+  return personalPalettes.get(id) ?? SKINS.find(skin => skin.id === id);
 }
 
 // 皮肤偏好只认已登记的 id：空、未知、超长一律回退默认皮肤。
@@ -371,7 +374,7 @@ function nativeFallback(): Palette {
 }
 
 const PALETTES = new Map<string, Palette>();
-for (const skin of SKINS) {
+function cachePalette(skin: Skin): void {
   const finish = skinFinish(skin.id);
   const endfield = skin.id === 'penguin' || skin.id === 'penguin-night';
   const dark = isDarkColor(skin.canvas);
@@ -423,10 +426,23 @@ for (const skin of SKINS) {
     warning: warning, warningSoft: withAlpha(warning, '1F'), warningLine: withAlpha(warning, '66'),
     error: error, errorSoft: withAlpha(error, '1F'), errorLine: withAlpha(error, '66'),
     info: info, infoSoft: withAlpha(info, '1F'), infoLine: withAlpha(info, '66'),
-    radius: finish?.radius ?? APP_RADIUS_DEFAULT
+    radius: skin.customRadius ?? finish?.radius ?? APP_RADIUS_DEFAULT
   });
 }
 
+
+for (const skin of SKINS) cachePalette(skin);
+
+export function registerCustomSkin(skin: Skin): void {
+  if (!skin.id.startsWith('custom:')) return;
+  personalPalettes.set(skin.id, skin);
+  cachePalette(skin);
+}
+
+export function forgetCustomSkin(id: string): void {
+  if (!personalPalettes.delete(id)) return;
+  PALETTES.delete(id);
+}
 
 export function palette(id: string): Palette {
   return PALETTES.get(id) ?? nativeFallback();

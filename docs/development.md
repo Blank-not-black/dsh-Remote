@@ -6,7 +6,7 @@
 
 日常开发在 `dev` 集成，普通 PR 指向 `dev`；`main` 是发布主线与 GitHub 默认分支。单项任务从 `dev` 开短期分支，Codex 使用 `codex/` 前缀。贡献流程、紧急修复和发布后的分支回同步见[贡献指南](../CONTRIBUTING.md)。
 
-开始前读根 [AGENTS.md](../AGENTS.md)，涉及鸿蒙还需读 [harmonyos/AGENTS.md](../harmonyos/AGENTS.md)。检查 `git status --short`，保留用户及其他工作留下的改动。日常允许按任务形成较小提交并推送 `dev`，不因此发布版本；用户明确要求不提交时保留本地改动。安装、部署与发布仍需明确授权。
+开始前读根 [AGENTS.md](../AGENTS.md)，涉及鸿蒙还需读 [harmonyos/AGENTS.md](../harmonyos/AGENTS.md)。检查 `git status --short`，保留用户及其他工作留下的改动。按授权在任务工作树小步提交。用户明确要求不提交时保留本地改动。合入本地 `dev` 后按[双机开发约定](../AGENTS.md#双机开发)同步进度。推送、打标签、安装、部署和发布分别需要明确授权。
 
 网关只用 Node 内置模块，WebUI 保持零构建纯 JavaScript；不新增运行时依赖、第三方 Android/HarmonyOS 库或 CDN 脚本。已有 Capacitor、AndroidX 和本地 vendored 资源是仓库现状，不能把“零新增依赖”误写成整个仓库没有依赖。
 
@@ -58,7 +58,9 @@ npm run build-app
 npm run publish
 ```
 
-`build-app` 准备版本 → Capacitor sync → `assembleDebug`；`publish` 只复制本地 APK、生成哈希/更新元数据、同步插件，不执行 npm 发布。构建会修改版本元数据与派生产物；纯文档修改无需 APK 构建。构建后按当前 Gradle 用户目录停止 daemon，不结束 DSH/网关。
+`build-app` 准备版本 → Capacitor sync → `:app:assembleRelease`。沿用原有签名，关闭调试并打包 `android/app/src/main/baseline-prof.txt`。需要 WebView 调试时，在同步资源后进入 `android/` 单独运行 `gradlew :app:assembleDebug`。
+
+`publish` 只复制本地 Release APK、生成哈希/更新元数据、同步插件，不执行 npm 发布。构建会修改版本元数据与派生产物；纯文档修改无需 APK 构建。构建后按当前 Gradle 用户目录停止 daemon，不结束 DSH/网关。
 
 ## HarmonyOS
 

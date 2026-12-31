@@ -191,6 +191,121 @@
       "more": "blue-fish/icon-star.png",
       "badge": "blue-fish/icon-star.png",
       "idle": "blue-fish/icon-sleep.png"
+    },
+    "harbor": {
+      "skin": {
+        "schema": "dsh-skin",
+        "version": 3,
+        "id": "official-harbor",
+        "name": "蓝色大肥鱼 · 晴港",
+        "revision": 1,
+        "mode": "light",
+        "motif": "tide",
+        "radius": 18,
+        "colors": {
+          "background": "#EFF7FF",
+          "panel": "#FFFFFF",
+          "text": "#152D52",
+          "muted": "#435D7B",
+          "accent": "#174EC0",
+          "onAccent": "#FFFFFF"
+        },
+        "components": {
+          "user": {
+            "fill": "#E1EFFF",
+            "radius": 19
+          },
+          "assistant": {
+            "fill": "#FFFFFF",
+            "radius": 18,
+            "line": "#DCEAFF",
+            "shadow": "soft"
+          },
+          "composer": {
+            "line": "#C1D8FA",
+            "radius": 23,
+            "shadow": "raised"
+          },
+          "button": {
+            "fill": "#2655C6",
+            "radius": 17
+          },
+          "nav": {
+            "line": "#D1E3FB",
+            "radius": 25,
+            "shadow": "raised"
+          },
+          "card": {
+            "line": "#D9E9FB",
+            "radius": 16
+          }
+        },
+        "alternate": {
+          "colors": {
+            "background": "#0F1C30",
+            "panel": "#182B46",
+            "text": "#EDF6FF",
+            "muted": "#B0C7E4",
+            "accent": "#94C4FF",
+            "onAccent": "#12233B"
+          },
+          "components": {
+            "user": {
+              "fill": "#213B61",
+              "radius": 19
+            },
+            "assistant": {
+              "line": "#264468",
+              "radius": 18
+            },
+            "composer": {
+              "line": "#35577D",
+              "radius": 23,
+              "shadow": "raised"
+            },
+            "button": {
+              "radius": 17
+            },
+            "nav": {
+              "line": "#294669",
+              "radius": 25
+            },
+            "card": {
+              "line": "#264468",
+              "radius": 16
+            }
+          }
+        },
+        "typography": {
+          "scale": 100,
+          "lineHeight": 165,
+          "density": "normal"
+        },
+        "character": {
+          "x": 98,
+          "y": 74,
+          "width": 47,
+          "opacity": 24,
+          "motion": "float"
+        },
+        "images": {},
+        "wallpaper": {
+          "fit": "tile",
+          "opacity": 10,
+          "tileSize": 260
+        }
+      },
+      "files": {
+        "portrait": "blue-fish/mascot.png",
+        "avatar": "blue-fish/face.png",
+        "homeWall": "blue-fish/pattern.png",
+        "chat": "blue-fish/icon.png",
+        "chatActive": "blue-fish/icon-star.png",
+        "thinking": "blue-fish/icon-sleep.png",
+        "working": "blue-fish/icon-wink.png",
+        "done": "blue-fish/icon-smile.png",
+        "error": "blue-fish/icon-blush.png"
+      }
     }
   },
   "penguin": {

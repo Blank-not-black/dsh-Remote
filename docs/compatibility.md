@@ -25,9 +25,9 @@ Remote 按探测到的接口与 `/health` 能力选择路径，不仅凭 DSH 版
 
 `tests/dsh-015-compat.test.js`、`dsh-020-compat.test.js` 等包含本地回归。V3 Zstandard 断言依赖运行时原生 zstd，缺少时会跳过；Node 版本和上游格式能力需同时核对。
 
-真实安装版测试需显式设置 `DSH_TEST_CLI_ROOT`，会在临时 HOME/profile 启动实际 DSH，再经 Remote 网关验证。费用插件测试另需 `DSH_TEST_INSIGHTS_ROOT`；Desktop 管理测试需同一安装的 `DSH_TEST_DESKTOP_EXE/DSH_TEST_DESKTOP_CLI`。没有设置时的跳过不算真实 DSH 已验收。
+真实安装版测试需显式设置 `DSH_TEST_CLI_ROOT`，会在临时 HOME/profile 启动实际 DSH，再经 Remote 网关验证。费用插件测试另需 `DSH_TEST_INSIGHTS_ROOT`，技能测试需将 `DSH_TEST_SKILL_EXPLORER_MODULE` 设为技能插件入口的文件 URL。Desktop 管理测试需同一安装的 `DSH_TEST_DESKTOP_EXE` 和 `DSH_TEST_DESKTOP_CLI`。没有设置时的跳过不算真实 DSH 已验收。
 
-`.github/workflows/compat.yml` 定期用 npm 当前发布的 Remote 与最新 DSH 做安装/挂载检查。对 `dev` PR，另以 `0.2.1-rc.2`、npm `latest` 和 `0.2.3-alpha.3` 启动临时 profile，验证插件兑换 Cookie、RPC、历史、图片授权和实时通道。最新版还使用本地模型桩验证附件消息完成一轮、落入历史、字节一致下载和跨会话拒绝。
+[兼容性工作流](../.github/workflows/compat.yml)定期用 npm 已发布的 Remote 和最新 DSH 验证安装与挂载。面向 `dev` 的 PR 或手动运行可验证当前插件源码，宿主矩阵为 `0.2.1-rc.2`、`0.2.3-alpha.3`、`0.3.0-rc.2`、`0.4.0-rc.2` 和 npm `latest`。后三项另用本地模型桩验证附件消息完成一轮、落入历史、字节一致下载和跨会话拒绝。`0.4.0-rc.2` 使用 Node 24.22.3，另跑主机状态、队列和定时任务专项。
 
 ## 能力与平台限制
 
@@ -35,10 +35,12 @@ Remote 按探测到的接口与 `/health` 能力选择路径，不仅凭 DSH 版
 - 旧网关没有 capability 字段时走兼容路径；新字段缺失不能直接拒绝所有连接。
 - 独立设备密钥只授权明确控制路由；主机 DSH Cookie 与客户端 Remote token 分属不同认证边界。
 - Windows Desktop 生命周期控制是实验能力，需要完整实例证据；服务不存在与服务权限错误不能混为一谈。
-- Android 背景、安装与相机依赖系统权限和厂商限制；HarmonyOS 侧载提醒/长时任务及四套主题独立于 WebUI。
+- Android 后台、安装与相机受系统权限和厂商限制。鸿蒙重写版的通知、长时任务、[内置皮肤](harmonyos-skins.md)与自定义皮肤有[独立验证范围](modules/11-harmonyos-app.md)。
 - 图像输入依赖模型与 DSH 路由；`dsh-ui` 是[只读子集](dsh-ui-support.md)，不是完整上游插件浏览器运行时。
 
 ## 历史证据
+
+0.10.1-rc.14 在 Windows 上用临时 Web profile 和 DSH `0.3.0-rc.4` 验证了主机挂载、会话与历史、设备授权、皮肤和 Remote UI。单独使用本地模型桩完成了会话附件上传与逐字节下载。复验方法见[测试指南](modules/10-tests-qa.md#隔离宿主与附件)。
 
 DSH 0.2.1-rc.5（Remote 0.8.4-rc.2 时期）的本地兼容验收曾覆盖升级后临时 profile 的 RPC/实时通道、五个插件发布包、220 个冷会话及 Desktop 更新测试，并区分本机安装与公开发布状态。0.9.0 前的专项记录已整理移出仓库，这类结论只适用于当时组合。
 

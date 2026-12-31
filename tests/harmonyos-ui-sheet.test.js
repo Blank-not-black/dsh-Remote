@@ -54,7 +54,7 @@ test('UiSheet is the shared v8 bottom sheet skeleton', () => {
     'only the wrapper and the mask fill the page; the sheet container stays content-sized')
   // 把手 38×4 + 标题行 15/600 + 34×34 关闭 icon；关闭 id 沿用调用方既有 id。
   assert.match(sheet, /\.width\(38\)[\s\S]{0,80}?\.height\(4\)[\s\S]{0,80}?\.borderRadius\(2\)/)
-  assert.match(sheet, /Text\(this\.title\)[\s\S]{0,120}?\.fontSize\(15\)[\s\S]{0,60}?\.fontWeight\(600\)/)
+  assert.match(sheet, /Text\(uiLabel\(this\.title, this\.uiLanguage\)\)[\s\S]{0,120}?\.fontSize\(15\)[\s\S]{0,60}?\.fontWeight\(600\)/)
   assert.match(sheet, /UiIconButton\(\{ symbol: 'xmark'/)
   assert.match(sheet, /@Prop closeControlId: string = ''/)
   assert.match(sheet, /\.id\(this\.closeControlId !== '' \? this\.closeControlId : this\.viewId \+ '_close'\)/)
@@ -122,8 +122,8 @@ test('the create-session form is a bottom sheet, not a full page', () => {
 
 test('the pending-requests page uses UiPageHead and v8 cards', () => {
   const pending = section(page, '  private pendingForm()', '  private pendingSummary(')
-  assert.match(pending, /UiPageHead\(\{ title: '待处理请求',/)
-  assert.match(pending, /subtitle: this\.pendingFeedback !== '' \? this\.pendingFeedback : this\.visiblePending\(\)\.length \+ ' 条',/)
+  assert.match(pending, /UiPageHead\(\{ title: !this\.selectedPending && this\.reviewTab === 'records' \? '审批记录' : '待处理请求',/)
+  assert.match(pending, /subtitle: this\.reviewTab === 'records' && !this\.selectedPending \? this\.visibleReviews\(\)\.length \+ ' 条' : this\.pendingFeedback !== '' \? this\.pendingFeedback : this\.visiblePending\(\)\.length \+ ' 条',/)
   assert.match(pending, /\.id\('close_pending'\)/)
   // 每条一张 surface + 1px line + radius 16 的卡片：类型 chip、会话名 15/600、摘要 13、12 muted 说明。
   assert.match(pending, /\.borderRadius\(16\)/)

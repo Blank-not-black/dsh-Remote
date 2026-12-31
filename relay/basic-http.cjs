@@ -57,7 +57,7 @@ const WRITE_ROUTES = new Set(`
 `.trim().split(/\s+/))
 const WEB_ASSETS = new Set(`
   index.html admin.html plugin.html manifest.webmanifest icon.svg plugin-icon.svg donate.png
-  announcements.json build.json update.json version.json harmonyos-update.json
+  announcements.json build.json update.json version.json harmonyos-update.json page-skill.json
   activity.js cua.js admin.js announcement-forms.js app.js approval-records.js approval-summary.js
   host-queue.js host-state.css
   e2ee-config.js session-cache.js reasoning-translation.js host-schedule.js
@@ -135,6 +135,15 @@ function basicHttp(req) {
     const requestBytes = req.method === 'POST' ? 16384 : 0
     if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0) > requestBytes) throw fault('BODY_TOO_LARGE', 413)
     return { api: true, route, requestBytes, responseBytes: MIB }
+  }
+  if (route === '/remote/api/cua-preview') {
+    const method = req.method === 'OPTIONS' ? req.headers['access-control-request-method'] : req.method
+    const params = new URL(req.url, 'http://relay.invalid').searchParams
+    const id = params.get('sessionId')
+    if (method !== 'GET' || !id || id.length > 256 ||
+        !(params.size === 1 || (params.size === 2 && params.get('live') === '1'))) throw fault('RELAY_ROUTE_NOT_ALLOWED', 403)
+    if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0) !== 0) throw fault('BODY_TOO_LARGE', 413)
+    return { api: true, route, requestBytes: 0, responseBytes: 512 * 1024 }
   }
   const extensionMethod = EXTENSION_ROUTES.get(route)
   if (extensionMethod) {

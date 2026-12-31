@@ -97,10 +97,14 @@ jobs:
             chatFiles: true
           - dsh: 0.2.3-alpha.3
             node: '24'
-          # Fixed rc pin: 0.3.0-rc.2 declares engines ^24.22.3 || >=26.13.1.
+          # Both pinned RCs require Node ^24.22.3 || >=26.13.1.
           - dsh: 0.3.0-rc.2
             node: '24.22.3'
             chatFiles: true
+          - dsh: 0.4.0-rc.2
+            node: '24.22.3'
+            chatFiles: true
+            hostState: true
     env:
       DSH_VERSION: ${{ matrix.dsh }}
     steps:
@@ -120,3 +124,6 @@ jobs:
       - name: Verify conversation file admission and download
         if: matrix.chatFiles
         run: DSH_TEST_CHAT_FILES_ONLY=1 node --test tests/installed-dsh.test.js
+      - name: Verify Host state, queue and schedules
+        if: matrix.hostState
+        run: DSH_TEST_HOST_STATE_ONLY=1 node --test tests/installed-dsh.test.js

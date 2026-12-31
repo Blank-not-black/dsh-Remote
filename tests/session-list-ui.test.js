@@ -52,7 +52,7 @@ test('手机和桌面的主列表、工作区树与主页统计统一使用顶�
     assert.match(source, /map\(sid => state\.byId\.get\(sid\)\)\.filter\(isVisibleSession\)/)
     assert.match(source, /const topSessions = topLevelSessions\(\)\s*const running = topSessions\.filter\(s => s\.running\)\.length/)
   }
-  assert.match(mobile, /const running = topLevelSessions\(\)\.filter\(s => s\.running\)\.length/)
+  assert.match(mobile, /const allItems = sortedSessions\(\)[\s\S]*const running = allItems\.filter\(s => s\.running\)\.length/)
 })
 
 test('子代理功能仍由主会话卡片提供，不删除子会话数据', () => {
@@ -118,7 +118,8 @@ test('移动端返回空会话时会从本地列表清理该会话', async () =>
 })
 
 test('桌面端归档会话开关使用会话列表事件代理，可正常触发重绘', () => {
-  assert.match(desktop, /\$\('session-list'\)\.addEventListener\('click', \(e\) => \{[\s\S]{0,260}data-archived-toggle[\s\S]{0,260}renderSessions\(\)/)
+  assert.match(desktop, /\[\$\('session-list'\), \$\('mobile-session-list'\)\]\) list\.addEventListener\('click', \(e\) => \{[\s\S]{0,260}data-archived-toggle[\s\S]{0,260}renderSessions\(\)/)
+  assert.doesNotMatch(desktop, /document\.querySelectorAll\('\[data-id\]'\)/)
   assert.match(desktop, /LS\.set\('dsShowArchivedV1', LS\.get\('dsShowArchivedV1', '0'\) === '1' \? '0' : '1'\)/)
 })
 
@@ -174,7 +175,7 @@ test('空会话开始首轮对话后，元数据更新会重新读取列表并�
     vm.createContext(context)
     const start = source.indexOf('function isTopLevelSession')
     const end = source.indexOf('const GOAL_TERMINAL_PHASES', start)
-    vm.runInContext(`let sessionsRequest = 0\n${source.slice(start, end)}\n${section('function applyProjection(')}\n${section('async function refreshSessions()')}`, context)
+    vm.runInContext(`let sessionsRequest = 0\n${source.slice(start, end)}\n${section('function applyProjection(')}\n${section('async function refreshSessions(')}`, context)
 
     assert.deepEqual(Array.from(context.topLevelSessions(), s => s.sessionId), ['regular'])
     context.applyProjection('new-session', 'sessionListMetadata', { blank: false, lastPromptAt: 123 }, 1)

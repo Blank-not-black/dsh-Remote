@@ -1,0 +1,8 @@
+<!-- Monochrome launcher mark for Android's small notification icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3.5" android:strokeLineCap="square" android:strokeLineJoin="miter"
+        android:pathData="M9.5,4.5 L14.5,9.5 L19.5,4.5 M14.5,9.5 L19.5,14.5 M4.5,9.5 L9.5,14.5 L4.5,19.5 M9.5,14.5 L14.5,19.5" />
+</vector>

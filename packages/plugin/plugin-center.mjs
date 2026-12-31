@@ -155,13 +155,18 @@ async function recoverDeadLock(storage, probe = probeProcesses) {
 
 async function profileLock(dir, probe = probeProcesses) {
   const path = join(dir, 'package.json.lock')
-  if (!existsSync(path)) return null
-  const raw = readFileSync(path, 'utf8'), text = raw.trim()
+  // The installer can release the lock while the plugin list is refreshing.
+  const raw = ownershipText(path)
+  if (raw === null) return null
+  if (raw === undefined) return { state: 'unknown', message: ownershipPending }
+  const text = raw.trim()
   const pid = /^\d+$/.test(text) ? Number(text) : null
   if (!Number.isSafeInteger(pid) || pid <= 0) return { path, raw, state: 'unknown', message: 'DSH 配置锁格式无法识别，请在主机检查 package.json.lock。' }
   const state = (await probe([pid])).get(pid) || 'unknown'
-  if (!existsSync(path)) return null
-  if (readFileSync(path, 'utf8') !== raw) return { state: 'unknown', message: 'DSH 配置锁已变化，请刷新后重试。' }
+  const current = ownershipText(path)
+  if (current === null) return null
+  if (current === undefined) return { state: 'unknown', message: ownershipPending }
+  if (current !== raw) return { state: 'unknown', message: 'DSH 配置锁已变化，请刷新后重试。' }
   return { path, raw, pid, state, message: state === 'dead'
     ? '检测到已退出进程遗留的 DSH 配置锁；下一次操作会备份并回收。'
     : state === 'alive' ? 'DSH 配置被进程 ' + pid + ' 占用，请等待主机操作结束后重试。'

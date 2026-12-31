@@ -47,6 +47,25 @@ test('doctor prompt is explicitly read-only, bounded, and asks for an issue-read
   assert.doesNotMatch(prompt, /token:/)
 })
 
+test('doctor targets only the configured gateway and never guesses a missing or malformed instance', async () => {
+  const {readDoctorTarget}=await import('../packages/plugin/doctor-target.mjs')
+  for (const lang of ['zh','en']) {
+    for (const instance of ['desktop','web','p-' + 'c'.repeat(24)]) {
+      const result=readDoctorTarget({}, {instance,port:25432, token:'SECRET',path:'/private/path'})
+      assert.deepEqual(result.gateway, {instance, port:25432})
+      const prompt = doctorPrompt({lang,target:{kind:'loaded-plugin',gateway:result.gateway}})
+      assert.ok(prompt.includes('~/.dsh-remote/' + instance + '/plugin-gateway.log'))
+      assert.match(prompt,/25432/)
+      assert.doesNotMatch(prompt,/8787|~\/.dsh-remote\/plugin-gateway.log|SECRET|private\/path/)
+    }
+    for (const gateway of [undefined, {instance:'../desktop', port:25432}, {instance:'desktop',port:65536}, {instance:'default', port:'8787'}]) {
+      assert.equal(readDoctorTarget({},gateway).gateway, undefined)
+      const prompt = doctorPrompt({lang, target:{kind:'source-workspace',gateway}})
+      assert.doesNotMatch(prompt,/8787|plugin-gateway.log|25432|65536|\.\.\/desktop/)
+    }
+  }
+})
+
 test('doctor prompt omits local diagnostics until the user opts in', () => {
   const prompt = doctorPrompt({ includeDiagnostics: false })
   assert.doesNotMatch(prompt, /history\.load/)
@@ -234,7 +253,7 @@ function setupDoctorPanel(options = {}) {
   }
 }
 
-const targetFixture={ok:true,schema:1,plugin:{path:'/fixture/installed/dsh-remote-plugin',version:'0.8.0-rc.8',kind:'loaded-plugin'},skill:{status:'registered'},workspaces:[{workspaceId:'source',title:'Source',path:'/fixture/source'}]}
+const targetFixture={ok:true,schema:1,plugin:{path:'/fixture/installed/dsh-remote-plugin',version:'0.8.0-rc.8',kind:'loaded-plugin'},gateway:{instance:'desktop',port:21234},skill:{status:'registered'},workspaces:[{workspaceId:'source',title:'Source',path:'/fixture/source'}]}
 test('opening the panel only reads the target; starting defaults to the installed directory without attaching a workspace',async()=>{
   const calls=[]
   const view=setupDoctorPanel({loadTarget:async()=>targetFixture,workspaceId:'previous-workspace',rpc:async(method,payload)=>{calls.push({method,payload});return method==='session.create'?{sessionId:'diagnosis'}:{accepted:true}},openSession:async()=>{}})
@@ -245,6 +264,7 @@ test('opening the panel only reads the target; starting defaults to the installe
   view.button('开始只读诊断').click();await tick()
   assert.equal(calls[0].payload.cwd,targetFixture.plugin.path);assert.equal(calls[0].payload.workspaceId,undefined)
   assert.match(calls[1].payload.content[0].text,/本会话从实际加载的插件目录启动/)
+  assert.match(calls[1].payload.content[0].text,/21234[\s\S]*desktop\/plugin-gateway.log/)
   assert.doesNotMatch(calls[1].payload.content[0].text,/\/fixture\/installed/)
 })
 test('selecting a source workspace changes only creation location while preserving the installation comparison instructions',async()=>{
@@ -252,6 +272,7 @@ test('selecting a source workspace changes only creation location while preservi
   await tick();const select=all(view.document.body).find(n=>n.tagName==='SELECT');select.value='0';select.fire('change');view.fill('UI issue')
   view.button('开始只读诊断').click();await tick()
   assert.equal(calls[0].payload.workspaceId,'source');assert.equal(calls[0].payload.cwd,undefined)
+  assert.match(calls[1].payload.content[0].text,/21234[\s\S]*desktop\/plugin-gateway.log/)
   assert.match(calls[1].payload.content[0].text,/另行确认运行插件的位置/)
 })
 test('target read failure never silently diagnoses the previous workspace',async()=>{

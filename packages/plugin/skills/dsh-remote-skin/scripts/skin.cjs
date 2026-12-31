@@ -2,7 +2,8 @@
 'use strict'
 const { readFileSync, lstatSync, writeFileSync, mkdirSync } = require('node:fs')
 const { join, dirname } = require('node:path')
-const { parse, prefix, jpegPrefix, slots, MAX_BYTES, wallStyle, isWall, isArt } = require('./pack.cjs')
+const { parse, prefix, jpegPrefix, allSlots:slots, MAX_BYTES, wallStyle, isWall, isArt,
+  shadows, states, pageWalls, variant } = require('./pack.cjs')
 
 function read(file) {
   const stat = lstatSync(file)
@@ -20,6 +21,20 @@ function unpack(skin, output) {
     skin.images[key] = filename
   }
   writeFileSync(join(output, 'source.json'), JSON.stringify(skin, null, 2) + '\n', {flag:'wx'})
+}
+function conversation(skin, img) {
+  const {colors:c, typography:t = {}, components = {}} = skin
+  const style = part => {
+    const s = components[part] || {}
+    return `background:${s.fill || (part === 'button' ? c.accent : c.panel)};color:${part === 'button' ? c.onAccent : c.text};border:1px solid ${s.line || 'transparent'};border-radius:${s.radius ?? skin.radius ?? 14}px;box-shadow:${shadows[s.shadow || 'none']}`
+  }
+  return `<section class="thread" style="background:${c.background};color:${c.text};font-size:${t.scale ?? 100}%;line-height:${(t.lineHeight ?? 162)/100};gap:${({compact:10,normal:16,relaxed:22})[t.density || 'normal']}px">
+<strong>${skin.mode === 'light' ? '浅色' : '深色'} · 会话</strong>
+<div style="${style('card')}">今天的计划</div>
+<div style="${style('user')};justify-self:end">下一步做什么？</div>
+<div style="${style('assistant')}">${img('avatar')} 先核对两套配色，再试试窄屏。</div>
+<div style="${style('composer')}"><b style="${style('button')};float:right">发送</b>输入消息</div>
+<div style="${style('nav')}">${img('chatActive')||img('chat')} 会话　文件　设备　更多</div></section>`
 }
 function preview(skin) {
   const {background, panel, text, muted, accent, onAccent} = skin.colors
@@ -57,10 +72,14 @@ p,small{color:${muted}}b{display:inline-block;color:${onAccent};background:${acc
 h1{font-size:26px}nav{display:flex;justify-content:space-around}img{width:32px;height:32px;object-fit:contain;vertical-align:middle}
 .portrait{float:right;width:36%;height:150px}nav img{display:block;margin:auto}
 .icons{display:flex;gap:10px;flex-wrap:wrap}.icons img{width:24px;height:24px}
+.thread{display:grid}.thread div{padding:10px 12px}.thread b{padding:2px 12px}
+.wallshots img{width:66px;height:104px;object-fit:cover}
 </style>
 <main><article><small>DSH Remote · 离线配色与素材预览</small>
 <header>${img('portrait')}<h1>${name}</h1><p>${skin.id} · 格式 v${skin.version} · 修订 ${skin.revision}</p><b>＋ 新会话</b></header>
-<section>${img('avatar')} <strong>今天的计划</strong><p>先核对正文、辅助文字和主按钮的对比度。</p>这是一条示例回复。</section>
+${skin.version === 3 ? conversation(skin,img) + (skin.alternate ? conversation(variant(skin,skin.mode === 'light' ? 'dark' : 'light'),img) : '') +
+  '<div>'+states.map((slot,i) => img(slot) ? img(slot)+['思考','执行','完成','错误'][i] : '').join(' ')+'</div>' +
+  '<div class="wallshots">'+pageWalls.map(img).join('')+'</div>' : '<section>'+img('avatar')+' <strong>今天的计划</strong><p>先核对正文、辅助文字和主按钮的对比度。</p>这是一条示例回复。</section>'}
 <nav><span>${img('chat')}会话</span><span>${img('files')}文件</span><span>${img('devices')||img('host')}设备</span><span>${img('more')}更多</span></nav>
 ${icons ? `<section class="icons">${icons}</section>` : ''}
 <small>实际背景与控件以客户端导入预览为准。</small></article>
@@ -71,11 +90,12 @@ ${(img('hero') || img('portrait') || img('avatar')).replace('class="portrait"', 
 
 try {
   const [action, source, output, ...extra] = process.argv.slice(2)
-  if (!source || extra.length || !(action === 'check' && !output ||
+  if (!source || extra.length || !(action === 'check' && !output || action === 'init' && (!output || output === 'v3') ||
       action === 'unpack' && output || action === 'pack' && output?.endsWith('.dshskin.json') || action === 'preview' && output?.endsWith('.html'))) {
-    throw new Error('node skin.cjs check <file> | unpack <file> <new-dir> | pack <source.json> <out.dshskin.json> | preview <file> <out.html>')
+    throw new Error('node skin.cjs init <new-dir> [v3] | check <file> | unpack <file> <new-dir> | pack <source.json> <out.dshskin.json> | preview <file> <out.html>')
   }
-  let text = new TextDecoder('utf-8', { fatal:true }).decode(read(source))
+  const template = join(__dirname,output === 'v3' ? '../assets/harbor.dshskin.json' : '../assets/tide.dshskin.json')
+  let text = new TextDecoder('utf-8', { fatal:true }).decode(read(action === 'init' ? template : source))
   if (action === 'pack') {
     const raw = JSON.parse(text)
     for (const slot of slots) {
@@ -88,7 +108,8 @@ try {
     text = JSON.stringify(raw)
   }
   const skin = parse(text)
-  if (action === 'unpack') unpack(skin, output)
+  if (action === 'init') unpack(skin, source)
+  else if (action === 'unpack') unpack(skin, output)
   else if (output) writeFileSync(output, action === 'preview' ? preview(skin) : text, { flag:'wx' })
   console.log('OK', skin.id, 'format v' + skin.version, 'revision ' + skin.revision, skin.mode, Buffer.byteLength(text), '/', MAX_BYTES, 'bytes')
   if (action === 'check') {

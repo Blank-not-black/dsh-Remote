@@ -37,7 +37,7 @@ function bridge() {
   vm.runInContext(
     section('function legacyEnvelope(', 'function modernResponseNeedsLegacyFallback(')
       + section('function applyModernWorkspaceFrame(', 'function modernReasoningValue(')
-      + section('async function translateModernRpc(', 'function wsAccept('),
+      + section('const UNMOUNTED_METHOD_ERROR_CODES', 'function wsAccept('),
     context,
   )
   return { context, modernState, frames }
@@ -118,6 +118,78 @@ test('B6 网关：命令、技能、文件引用和会话引用走生成的 Host
     { endpoint: 'fileReferences/list', args: { agentId: 's', query: 'a' } },
     { endpoint: 'sessionReferenceResolver/candidates', args: { agentId: 's', query: 'o' } },
   ])
+})
+
+test('session.search only uses the finite 0.4 mux stream on a missing route and rejects partial or stale results', async () => {
+  const { context: c } = bridge()
+  const sockets = []
+  const controller = new AbortController()
+  const missing = { status: 404, body: null }
+  let upstream = missing
+  const query = () => c.translateModernRpc('session.search', { query: 'word' }, 'query-id', false, controller.signal)
+  Object.assign(c, {
+    UPSTREAM: new URL('http://127.0.0.1:8000'), UPSTREAM_AUTHORITY: '127.0.0.1:8000', Buffer,
+    checkUpstreamOwner() {}, dshUpstreamHeaders: () => ({ 'x-test': 'fixture' }),
+    callUpstreamRemote: async (endpoint, args, id, signal) => {
+      assert.equal(endpoint, 'session/search')
+      assert.equal(signal, controller.signal)
+      return upstream
+    },
+    WebSocket: class {
+      constructor(url, options) {
+        assert.equal(url, 'ws://127.0.0.1:8000/api/remote.mux')
+        assert.equal(options.headers['x-test'], 'fixture')
+        sockets.push(this)
+        queueMicrotask(() => this.onopen())
+      }
+      send(text) { this.frame = JSON.parse(text) }
+      close() { this.closed = true }
+      push(value, type = 'item', streamId = 'search') {
+        this.onmessage({ data: JSON.stringify({ type, streamId, [type === 'error' ? 'error' : 'value']: value }) })
+      }
+    },
+  })
+  for (const [status, code] of [[403, 'unsupported-method'], [401, 'not-found'], [404, 'session/not-found'], [503, 'method-unavailable']]) {
+    upstream = { status, body: { result: { ok: false, error: { code } } } }
+    assert.equal((await query()).result.error.code, code)
+  }
+  assert.equal(sockets.length, 0)
+  upstream = missing
+  const done = { type: 'done', available: true, hasMore: true, complete: false }
+  const batch = { type: 'matches', items: [{ sessionId: 'a', snippet: 'word' }] }
+  const reply = query()
+  await new Promise(resolve => setImmediate(resolve))
+  const first = sockets[0]
+  assert.deepEqual(first.frame, { type: 'open', streamId: 'search', endpoint: 'session/searchStream', payload: { args: { request: { query: 'word' } } } })
+  first.push(done, 'item', 'other')
+  first.push(batch)
+  first.push({ type: 'matches', items: [{ sessionId: 'b' }] })
+  first.push(done)
+  assert.deepEqual(JSON.parse(JSON.stringify(await reply)), { rpcId: 'query-id', result: { ok: true,
+    value: { items: [...batch.items, { sessionId: 'b' }], hasMore: true, complete: false } } })
+  assert.ok(first.closed)
+  for (const [type, value, error] of [
+    ['end', null, 'session/search-incomplete'], ['item', { ...done, available: false }, 'session/search-disabled'],
+    ['error', { code: 'gateway/forbidden' }, 'gateway/forbidden'], ['item', { type: 'matches' }, 'session/search-incomplete'],
+  ]) {
+    const pending = query()
+    await new Promise(resolve => setImmediate(resolve))
+    const ws = sockets.at(-1)
+    ws.push(batch)
+    ws.push(value, type)
+    assert.equal((await pending).result.error.code, error)
+    assert.ok(ws.closed)
+  }
+  const stale = query()
+  await new Promise(resolve => setImmediate(resolve))
+  c.UPSTREAM = new URL(c.UPSTREAM)
+  sockets.at(-1).push(done)
+  await assert.rejects(stale, /upstream-changed/)
+  const aborted = query()
+  await new Promise(resolve => setImmediate(resolve))
+  controller.abort()
+  assert.ok(sockets.at(-1).closed)
+  await assert.rejects(aborted, { name: 'AbortError' })
 })
 
 test('B6/C 网关：新方法进入自适应 RPC 白名单，写方法保留直连错误语义', () => {

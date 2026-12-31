@@ -4,15 +4,21 @@
 
   const gsap = window.gsap
   if (!gsap) return
+  // Let the native shell present its first screen at final opacity. There is
+  // no outgoing view to animate while the WebView is still initializing.
+  const nativeStart = () => document.readyState !== 'complete' && !!window.Capacitor?.isNativePlatform?.()
 
   const reduceQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)')
   let reduced = !!reduceQuery?.matches
   const activePulses = new Set()
+  let lastPage = ''
+  let entryAnimation
   const recentRuns = new WeakMap()
 
   reduceQuery?.addEventListener?.('change', event => {
     reduced = !!event.matches
     if (!reduced) return
+    entryAnimation?.cancel()
     const animated = document.querySelectorAll('.view, .ds-view, [data-motion-view], .modal, .ds-modal, .sheet, .ds-drawer, [data-motion-panel]')
     gsap.killTweensOf(animated)
     clear(animated)
@@ -58,14 +64,16 @@
   }
 
   function view(view) {
-    if (!view || startedRecently(view)) return
+    if (!view || nativeStart() || startedRecently(view)) return
     // The connection panel can be revealed after startup. Never leave the scan
     // button with the entrance tween's initial opacity while the app resumes.
     const children = [...view.children].filter(child => !child.hidden && child.id !== 'first-pair' && !child.classList.contains('hidden')).slice(0, 8)
     const targets = children.length ? children : [view]
     gsap.killTweensOf([view, ...targets])
     gsap.set(view, { autoAlpha: 1, clearProps: 'transform' })
-    if (reduced || view.classList.contains('first-connection') || document.body?.classList?.contains('workflow-v8')) {
+    // Home can paint before workflow mounts. The host switch appears later,
+    // so all its siblings must start at their final opacity and position.
+    if (reduced || view.id === 'view-home' || view.classList.contains('first-connection') || document.body?.classList?.contains('workflow-v8')) {
       clear([view, ...targets])
       return
     }
@@ -80,8 +88,32 @@
     })
   }
 
+  // Run once per navigation. Animate the content only, leaving the fixed
+  // composer, popovers and scroll position independent of the transition.
+  const pageOrder = ['view-home', 'view-files', 'view-devices', 'view-settings']
+  function navigate(page) {
+    if (!page || page.id === lastPage) return
+    const previous = lastPage
+    lastPage = page.id
+    entryAnimation?.cancel()
+    entryAnimation = null
+    const tablet = document.body.classList.contains('pad')
+    if (!previous || reduced || !tablet && !document.body.classList.contains('phone-portrait') ||
+        page.classList.contains('first-connection')) return
+    // Skip the pinned list while switching between a conversation and its home.
+    if (tablet && page.id === 'view-home' && previous === 'view-session') return
+    const from = pageOrder.indexOf(previous), to = pageOrder.indexOf(page.id)
+    const forward = to < 0 || (from >= 0 && to > from)
+    const distance = (tablet ? 12 : from < 0 || to < 0 ? 32 : 14) * (forward ? 1 : -1)
+    const start = tablet && from >= 0 && to >= 0 ? '0 ' + distance + 'px' : distance + 'px 0'
+    const content = page.querySelector('#history, #session-list, #fs-list, #device-content, #settings-home')
+    if (!content?.animate) return
+    entryAnimation = content.animate([{ translate: start }, { translate: '0px 0' }],
+      { duration: 270, easing: 'cubic-bezier(.2,.78,.25,1)' })
+  }
+
   function list(container, selector) {
-    if (!container) return
+    if (!container || nativeStart()) return
     const items = [...container.querySelectorAll(selector)]
     if (!items.length) {
       delete container.dataset.motionListSignature
@@ -115,6 +147,7 @@
   // let the caller render once, then animate only transform/opacity.
   function relayout(container, selector, render) {
     if (!container || typeof render !== 'function') return false
+    if (nativeStart()) { render(); return true }
     const existing = [...container.querySelectorAll(selector)]
     if (isMotionCapped(existing.length)) {
       gsap.killTweensOf(existing)
@@ -519,7 +552,7 @@
   }
 
   function activate(node) {
-    if (!node || reduced || startedRecently(node, 90)) return
+    if (!node || reduced || nativeStart() || startedRecently(node, 90)) return
     const target = node.querySelector('.nav-home-orb, .nav-ico, .ds-nav-ico') || node
     gsap.killTweensOf(target)
     gsap.fromTo(target, { scale: 0.9, y: 2 }, {
@@ -535,6 +568,9 @@
   function overlay(node) {
     if (!node || startedRecently(node)) return
     const card = node.querySelector('.modal-card, .ds-modal-card, .sheet, .ds-drawer') || node
+    // Even GSAP clearProps can turn a running CSS translate into a persistent matrix.
+    if (card !== node && document.body.classList.contains('phone-portrait') &&
+        window.getComputedStyle(card).animationName === 'phone-sheet-up') return
     gsap.killTweensOf([node, card])
     if (reduced) {
       clear([node, card])
@@ -568,7 +604,7 @@
     }
   }
 
-  window.DshMotion = { gsap, reduced: () => reduced, view, list, relayout, bindLongPressReorder, overlay, panel, popover, activate, pulse }
+  window.DshMotion = { gsap, reduced: () => reduced, view, navigate, list, relayout, bindLongPressReorder, overlay, panel, popover, activate, pulse }
 
   document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('.view:not(.hidden), .ds-view:not(.hidden), [data-motion-view]:not(.hidden)').forEach(node => view(node))

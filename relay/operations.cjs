@@ -2,6 +2,7 @@
 
 const { createHmac, randomUUID } = require('node:crypto')
 const { currentGrant, live } = require('./registry.cjs')
+const { members } = require('./tree-access.cjs')
 
 function operationsSnapshot(state, at, { readHost, readQuota, readTraffic, readAlerts, alertChannel }) {
   const orders = { pending: 0, approved: 0, oldestPendingAt: null }
@@ -13,15 +14,17 @@ function operationsSnapshot(state, at, { readHost, readQuota, readTraffic, readA
   }
 
   const hosts = { active: 0, bound: 0, online: 0, paired: 0, devices: 0, pairingUnknown: 0 }
-  const quota = { usedBytes: 0, limitBytes: 0, remainingBytes: 0, nearLimit: 0, exhausted: 0, unavailable: 0 }
+  const quota = { usedBytes: 0, services: 0, unavailable: 0 }
   for (const rawGrant of state.grants) {
     if (rawGrant.plan !== 'sponsor-basic') continue
     const grant = currentGrant(rawGrant, at)
     if (!live(grant, at)) continue
     hosts.active++
-    if (grant.publicKey) {
+    // Count each enrolled computer, but read the shared quota only once.
+    for (const host of members(grant)) {
+      if (!host.publicKey) continue
       hosts.bound++
-      const status = readHost?.(grant, at)
+      const status = readHost?.({ id: host.id, publicKey: host.publicKey, periodStartsAt: grant.periodStartsAt }, at)
       if (status?.online) hosts.online++
       if (status?.pairedDevices == null) hosts.pairingUnknown++
       else if (status.pairedDevices > 0) {
@@ -31,15 +34,12 @@ function operationsSnapshot(state, at, { readHost, readQuota, readTraffic, readA
     }
     let usage
     try { usage = readQuota?.(grant) } catch {}
-    if (!usage || usage.unavailable || [usage.usedBytes, usage.limitBytes, usage.remainingBytes].some(value => !Number.isSafeInteger(value) || value < 0)) {
+    if (!usage || usage.unavailable || !Number.isSafeInteger(usage.usedBytes) || usage.usedBytes < 0) {
       quota.unavailable++
       continue
     }
     quota.usedBytes += usage.usedBytes
-    quota.limitBytes += usage.limitBytes
-    quota.remainingBytes += usage.remainingBytes
-    if (usage.exhausted) quota.exhausted++
-    else if (usage.usedBytes >= usage.limitBytes * 0.8) quota.nearLimit++
+    quota.services++
   }
   const alerts = (readAlerts?.() || []).slice(0, 20).map(({ event, at, code, count, source, durationSeconds }) =>
     ({ event, at, code, count, source, durationSeconds }))

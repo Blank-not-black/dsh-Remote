@@ -128,7 +128,7 @@ function appFixture() {
     URL, URLSearchParams, AbortController, setTimeout, clearTimeout, state, connectionGeneration: 0, document: { hidden: false },
     LS: { get: k => saved.get(k), set: (k, v) => saved.set(k, v) }, $: () => ({}), t: k => k,
     resetFsForServer() {}, renderServers() {}, syncBgConfig() {}, selectFastestServer: params => picks.push(params),
-    verifiedCachePeer() {}, cacheKeyFor() {}, clearSessionCache() {}, window: { DshHistory: { cacheClear() {} }, confirm: () => false },
+    verifiedCachePeer() {}, cacheKeyFor() {}, connectionCacheReadKeys(){return []}, clearSessionCache() {}, window: { DshHistory: { cacheClear() {} }, confirm: () => false },
     DshNetwork: {}, CAP: { isNativePlatform: () => true }
   })
   vm.runInContext([
@@ -233,6 +233,19 @@ test('automatic reconnect can use the same paired computer in another automatic 
   assert.equal(ctx.serverCandidates(true).length,1)
 })
 
+test('pairing a different installation at an unchanged address invalidates the active credential first',()=>{
+  const {ctx,state,pair}=appFixture()
+  assert.ok(pair(['10.0.0.5']))
+  const writes=[]
+  let value=state.token
+  Object.defineProperty(state,'token',{get:()=>value,set:next=>{writes.push(next);value=next}})
+  const replacement='f'.repeat(32)
+  assert.notEqual(replacement,hostId)
+  assert.ok(ctx.applyPairUrl('dshremote://pair?server=http://10.0.0.5:8787&hostId='+replacement+'&token='+token))
+  assert.equal(writes[0],'')
+  assert.equal(ctx.currentServerEntry().pairing.id,replacement)
+})
+
 test('refresh persists additions, respects manual mode, and discards stale responses after a change or deletion', async () => {
   const { ctx, state, picks, pair } = appFixture()
   assert.ok(pair(['10.0.0.5', '10.0.0.6']))
@@ -268,6 +281,87 @@ test('refresh persists additions, respects manual mode, and discards stale respo
   assert.equal(picks.length, 2)
 })
 
+test('signed addresses fold old QR entries without deleting or hiding hand-edited routes, and restore them after Wi-Fi returns',async()=>{
+  const {ctx,state,pair}=appFixture()
+  pair(['10.0.0.1','10.0.0.2','10.0.0.3','10.0.0.4','10.0.0.5'])
+  state.servers[1].note='手工备注'
+  state.servers[2].pairing.source='manual'
+  state.servers[3].url='http://10.0.0.4:8888'
+  const book={id:hostId,port:8787,localName:'pc.local',currentVerified:true,ips:['10.0.0.1'],found:[]}
+  ctx.DshNetwork.privateIPv4=network.privateIPv4
+  ctx.DshNetwork.refreshPairedHost=async()=>book
+  await ctx.refreshPairedAddresses()
+  ctx.loadServers()
+  assert.equal(state.servers.length,5)
+  const older=()=>state.servers.filter(s=>ctx.historicalRoute(s))
+  assert.deepEqual(Array.from(older(),s=>s.url),['http://10.0.0.5:8787'])
+  state.autoSelect.main=false
+  assert.equal(older().length,0)
+  state.autoSelect.main=true
+  book.currentVerified=false
+  book.ips=['10.0.0.5']
+  await ctx.refreshPairedAddresses()
+  assert.equal(older().length,1)
+  book.currentVerified=true
+  book.ips=['10.0.0.1','10.0.0.5']
+  await ctx.refreshPairedAddresses()
+  assert.equal(older().length,0)
+  assert.equal(state.servers.length,5)
+})
+test('removing the active route cannot select a different computer in that group on restart',()=>{
+  const {ctx,state,pair}=appFixture()
+  ctx.toast=()=>{}
+  pair(['10.0.0.5'])
+  const active=ctx.currentServerEntry()
+  state.servers.push({id:'other',group:'main',token:'another',url:'http://10.0.0.8:8787'})
+  ctx.removeServer(active.id)
+  ctx.loadServers()
+  assert.deepEqual([state.server,state.token],['',''])
+  assert.equal(state.servers[0].token,'another')
+})
+test('refresh checks the entire book for ownership and keeps tree grants on newly verified routes',async()=>{
+  const {ctx,state,pair}=appFixture()
+  pair(['10.0.0.5'])
+  const current=ctx.currentServerEntry(), elsewhere='http://10.0.0.7:8787', claimed='http://10.0.0.8:8787', fresh='http://10.0.0.9:8787'
+  Object.assign(current,{treeOwner:'account',treeHost:hostId,treeEncrypted:true})
+  ctx.ensureGroup('remote')
+  state.servers.push({...current,id:'other',group:'remote',url:elsewhere},
+    {id:'claimed',group:'remote',url:claimed,token:'other',pairing:{id:'b'.repeat(32),excluded:[]}})
+  ctx.DshNetwork.refreshPairedHost=async()=>({id:hostId,port:8787,localName:'pc.local',currentVerified:true,
+    ips:['10.0.0.5','10.0.0.7','10.0.0.8','10.0.0.9'],found:[elsewhere,claimed,fresh]})
+  await ctx.refreshPairedAddresses()
+  ctx.loadServers()
+  assert.equal(state.servers.length,4)
+  assert.equal(state.servers.find(s=>s.url===elsewhere).group,'remote')
+  assert.equal(state.servers.find(s=>s.url===claimed).token,'other')
+  const learned=state.servers.find(s=>s.url===fresh)
+  assert.deepEqual([learned.treeOwner,learned.treeHost,learned.treeEncrypted],['account',hostId,true])
+})
+test('a QR rescan preserves manual groups, notes and sources, and never duplicates one host across groups',()=>{
+  const {ctx,state,pair}=appFixture()
+  assert.ok(pair(['10.0.0.5','10.0.0.6']))
+  const moved=state.servers[1]
+  moved.group=ctx.ensureGroup('work')
+  moved.note='工作地址'
+  moved.pairing.source='manual'
+  state.groupActive.work=moved.id
+  assert.ok(pair(['10.0.0.6','10.0.0.5','10.0.0.7']))
+  assert.equal(state.servers.length,3)
+  assert.equal(state.activeGroup,'work')
+  assert.equal(ctx.currentServerEntry(),moved)
+  assert.equal(moved.pairing.source,'manual')
+  assert.equal(moved.note,'工作地址')
+  assert.ok(pair(['10.0.0.5'],['10.0.0.6']))
+  assert.ok(state.servers.includes(moved))
+  assert.equal(state.activeGroup,'main')
+})
+test('the first scan for another computer labels its new address group with a recognizable name',()=>{
+  const {ctx,state,pair}=appFixture()
+  state.servers=[{id:'legacy',url:'http://other',token:'other',group:'main'}]
+  assert.ok(pair(['10.0.0.7'],[],{personal:true,computer:'hpnya',computerAuto:true}))
+  assert.equal(state.activeGroup,'hpnya')
+  assert.equal(ctx.currentServerEntry().computer,'hpnya')
+})
 test('secure tunnel QR needs a matching native pin, consent and a working loopback mapping', () => {
   const { ctx, state } = appFixture()
   const origin = 'https://phone.example.test', fingerprint = 'f'.repeat(64), secret = 's'.repeat(43)
@@ -292,4 +386,33 @@ test('secure tunnel QR needs a matching native pin, consent and a working loopba
   ctx.window.NativeE2ee.info = () => JSON.stringify({fingerprint:'0'.repeat(64)})
   assert.equal(ctx.applyPairUrl(raw), false)
   assert.equal(imports,1)
+})
+
+test('a stalled current route and repeated fallback URLs do not block a signed backup', async () => {
+  const calls = [], pending = new Promise(()=>{})
+  const api = client(async (url, {headers,signal}) => {
+    const { hostname } = new URL(url)
+    calls.push({hostname,signal})
+    if (hostname.endsWith('.1')) return pending
+    const nonce = headers.authorization.split(' ')[1].split('.')[0]
+    const result = [hostId,80,['10.0.0.1','10.0.0.2','10.0.0.3','10.0.0.4'],'',hostname]
+    if (hostname.endsWith('.4')) return pending
+    return Response.json({result,proof:sign(['reply',nonce,result])})
+  })
+  const book = await api.refreshPairedHost({ current:'http://10.0.0.1', hostId, token,
+    routes:['http://10.0.0.1:80/', 'http://10.0.0.2/', 'http://10.0.0.2:80'] })
+  assert.equal(book.currentVerified,false)
+  assert.deepEqual([...book.found], ['http://10.0.0.3'])
+  assert.deepEqual(calls.map(x=>x.hostname).sort(),['10.0.0.1','10.0.0.2','10.0.0.3','10.0.0.4'])
+  assert.ok(calls[0].signal.aborted && calls.find(x=>x.hostname.endsWith('.4')).signal.aborted)
+})
+
+test('QR and rescan normalize default ports, case and slashes without merging other services', () => {
+  const {ctx,state}=appFixture()
+  const scan=urls=>ctx.applyPairUrl('dshremote://pair?hostId='+hostId+'&token='+token+urls.map(s=>'&server='+encodeURIComponent(s)).join(''))
+  assert.ok(scan(['http://10.0.0.1:80/','http://10.0.0.1','http://10.0.0.1:8787','https://10.0.0.1','http://DESK.local']))
+  assert.equal(state.servers.length,4)
+  assert.ok(scan(['http://desk.LOCAL:80/','http://10.0.0.1/']))
+  assert.equal(state.servers.length,4)
+  assert.equal(state.lastPairCount,2)
 })

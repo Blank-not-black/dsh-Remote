@@ -7,11 +7,11 @@ import { FileDownload, StagedFile, removeStaged, saveToDevice } from '../service
 import { InboxTransfer, inboxCanReceive, inboxGatewayMessage, inboxPhase, matchesInboxAcceptance, matchesInboxReceipt,
   validInboxId, validInboxKey } from '../services/FileInbox';
 import { Gateway, GatewayError } from '../services/Gateway';
-import { historyCacheScope } from '../services/HistoryCache';
+import { authorizationScope } from '../services/HistoryCache';
+import { INBOX_PREFS } from '../services/FileInboxIdentity';
 import { fileSizeText } from '../services/HostFiles';
 import { UiCard, UiChip, UiIconButton, UiPageHead, UiPrimaryButton, UiSectionHead } from './UiKit';
 
-const INBOX_PREFS = 'remote_file_inbox';
 const POLL_MS = 15000;
 const REGISTRATION_MS = 20000;
 
@@ -81,20 +81,30 @@ export struct FileInboxPage {
   }
 
   private async register(reader: Gateway, storage: preferences.Preferences): Promise<void> {
-    const saved = await storage.get('receiver_key', '');
+    const conn = reader.connection;
+    const scope = authorizationScope(conn.address, conn.token, conn.computerId);
+    if (!scope) throw new GatewayError('无法确认收件设备的主机。');
+    const saved = await storage.get('receiver_' + scope, '');
+    const old = await storage.get('legacy_' + scope, '');
+    const legacyKey = typeof old === 'string' && validInboxKey(old) ? old : undefined;
     let key = typeof saved === 'string' ? saved : '';
     if (!validInboxKey(key)) {
       const bytes = cryptoFramework.createRandom().generateRandomSync(32).data;
       key = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-      await storage.put('receiver_key', key);
+      await storage.put('receiver_' + scope, key);
       await storage.flush();
     }
     if (this.reader !== reader) return;
     try {
-      await reader.fileInbox<Object>(key, { action: 'register-device', name: 'DSH Remote 鸿蒙' });
+      await reader.fileInbox<Object>(key, { action: 'register-device', name: 'DSH Remote 鸿蒙', legacyKey: legacyKey });
+      if (legacyKey) {
+        await storage.delete('legacy_' + scope);
+        await storage.flush();
+      }
     } catch (error) {
       if (!(error instanceof GatewayError)) throw new GatewayError('收件设备登记失败。');
       if (error.status !== 400 || (error.code && error.code !== 'invalid-action') || this.reader !== reader) throw error;
+      if (legacyKey) key = legacyKey;
       await reader.fileInbox<Object>(key, { action: 'register', name: 'DSH Remote 鸿蒙' });
     }
     if (this.reader === reader) {
@@ -123,7 +133,7 @@ export struct FileInboxPage {
     const reader = this.reader;
     if (!reader || this.working) return;
     this.working = true;
-    if (reportError) this.status = '';
+    if (reportError || !this.ready) this.status = '';
     try {
       const storage = await preferences.getPreferences(this.context(), INBOX_PREFS);
       if (this.reader !== reader) return;
@@ -144,15 +154,31 @@ export struct FileInboxPage {
       }
       if (this.reader === reader) this.ready = true;
     } catch (error) {
-      if (this.reader !== reader) return;
-      const accessDenied = error instanceof GatewayError && (error.status === 401 || error.status === 403);
-      if (accessDenied) {
-        this.rows = [];
-        this.ready = false;
-      }
+      if (this.reader !== reader || this.handleAccessDenied(error)) return;
       if (reportError || !this.ready) this.status = this.message(error, '无法更新收件箱，请重试。');
     } finally {
       if (this.reader === reader) this.working = false;
+    }
+  }
+
+  private handleAccessDenied(error: Object): boolean {
+    if (!(error instanceof GatewayError) || (error.status !== 401 && error.status !== 403)) return false;
+    this.rows = [];
+    this.ready = false;
+    this.receiverKey = '';
+    if (!this.savedAwaitingReceipt) this.status = this.message(error, '');
+    else if (error.status === 401) this.status = '当前授权无效，无法查询传输状态。请核对连接令牌。';
+    else if (error.code === 'receiver-not-registered') this.status = '设备尚未登记，无法查询传输状态。';
+    else this.status = '当前权限不足，无法查询传输状态。请核对设备和中转权限。';
+    return true;
+  }
+
+  private async reloadAfterAction(reader: Gateway, storage: preferences.Preferences): Promise<void> {
+    if (this.reader !== reader || !this.ready) return;
+    try {
+      await this.loadRows(reader, storage);
+    } catch (error) {
+      if (this.reader === reader && this.savedAwaitingReceipt) this.handleAccessDenied(error);
     }
   }
 
@@ -160,9 +186,9 @@ export struct FileInboxPage {
     return error instanceof GatewayError ? inboxGatewayMessage(error.status, error.code) || error.message : fallback;
   }
 
-  // 同一令牌切换直连和中转时继续补发原设备回执，偏好键中不保存令牌。
+  // 同一电脑和凭据的直连及中转共用回执。未验证电脑时按地址隔离。
   private receiptKey(connection: Connection): string {
-    return 'receipt_' + historyCacheScope('file-inbox-device', connection.token);
+    return 'receipt_' + authorizationScope(connection.address, connection.token, connection.computerId);
   }
 
   private async clearReceipt(reader: Gateway, storage: preferences.Preferences, id: string, message: string): Promise<void> {
@@ -187,11 +213,11 @@ export struct FileInboxPage {
       if (!matchesInboxReceipt(result, id, 'complete')) throw new GatewayError('主机未确认回执。');
       await this.clearReceipt(reader, storage, id, '文件已保存，主机已收到回执。');
     } catch (error) {
-      if (this.reader !== reader) return;
+      if (this.reader !== reader || this.handleAccessDenied(error)) return;
       if (error instanceof GatewayError && error.code === 'transfer-not-found') {
         await this.clearReceipt(reader, storage, id, '文件已保存在本机，主机上的投递已移除。');
       } else {
-        this.status = '文件已保存，主机回执待确认。' + this.message(error, '');
+        this.status = '主机回执待确认。' + this.message(error, '');
       }
     }
   }
@@ -204,7 +230,7 @@ export struct FileInboxPage {
       const storage = await preferences.getPreferences(this.context(), INBOX_PREFS);
       if (this.reader !== reader) return;
       await this.sendReceipt(reader, storage, this.savedAwaitingReceipt);
-      if (this.reader === reader) await this.loadRows(reader, storage).catch(() => {});
+      await this.reloadAfterAction(reader, storage);
     } catch {
       if (this.reader === reader) this.status = '无法读取本机的回执记录，请重试。';
     } finally {
@@ -255,7 +281,7 @@ export struct FileInboxPage {
           if (this.reader !== reader) return;
           await this.sendReceipt(reader, storage, row.id);
           if (this.reader === reader && this.savedAwaitingReceipt && !persisted) {
-            this.status += '设备未能保存回执记录，请在此页重试。';
+            this.status += '设备未能保存回执记录。';
           }
         } else if (this.reader === reader) {
           this.status = '已取消保存，可以重新接收。';
@@ -264,7 +290,7 @@ export struct FileInboxPage {
         if (!matchesInboxReceipt(transfer, row.id, 'rejected')) throw new GatewayError('主机未确认拒绝。');
         this.status = '已拒绝接收。';
       }
-      if (this.reader === reader) await this.loadRows(reader, storage).catch(() => {});
+      await this.reloadAfterAction(reader, storage);
     } catch (error) {
       if (this.reader === reader) this.status = this.message(error, '文件接收未完成，请重试。');
     } finally {
@@ -331,9 +357,13 @@ export struct FileInboxPage {
       if (this.status || this.savedAwaitingReceipt) {
         UiCard({ viewId: 'file_inbox_status' }) {
           Column({ space: 8 }) {
-            Text(this.status || '文件已保存，主机回执待确认。').id('file_inbox_status')
-              .fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
             if (this.savedAwaitingReceipt) {
+              Text('文件已保存在本机。').id('file_inbox_local_saved')
+                .fontSize(14).fontWeight(FontWeight.Medium).fontColor(palette(this.paletteId).ink).width('100%')
+            }
+            Text(this.status || '主机回执待确认。').id('file_inbox_status')
+              .fontSize(14).fontColor(palette(this.paletteId).ink).width('100%')
+            if (this.savedAwaitingReceipt && this.ready) {
               UiChip({ label: '重试发送回执', viewId: 'retry_inbox_receipt',
                 isEnabled: !this.working && !!this.receiverKey, onTap: () => { void this.retryReceipt(); } })
             }

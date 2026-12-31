@@ -73,8 +73,9 @@ test('同源 WebUI 不会因为 state.server 为空而误报网关离线', () =>
 test('mux/host 后打开的通道也会刷新用户可见总览', () => {
   const mobile = fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8')
   const desktop = fs.readFileSync(path.join(ROOT, 'public/desktop/desktop.js'), 'utf8')
-  assert.match(mobile, /function updateConn\(\) \{[\s\S]{0,420}renderOverview\(\)/)
-  assert.match(desktop, /function updateConn\(\) \{[\s\S]{0,420}renderOverviewDesktop\(\)/)
+  const updateBody = source => source.match(/function updateConn\(\) \{([\s\S]*?)\n\}/)?.[1] || ''
+  assert.match(updateBody(mobile), /^\s*renderOverview\(\)/m)
+  assert.match(updateBody(desktop), /^\s*renderOverviewDesktop\(\)/m)
 })
 
 test('待审批请求在所属会话内完整显示，并保留主页全局入口', () => {
@@ -354,14 +355,16 @@ test('设备识别使用跨标签页持久化 client ID，并让 HTTP 与 WS 共
   const poll = fs.readFileSync(path.join(ROOT, 'android/app/src/main/java/com/dshremote/app/RemotePollService.java'), 'utf8')
   assert.match(poll, /X-Dsh-Remote-Client-Id/, 'native poll client ID')
   assert.match(poll, /X-Dsh-Remote-Client/, 'native poll client kind')
-  assert.match(poll, /newFixedThreadPool\(2\)/, 'native poll parallel channels')
+  assert.match(poll, /newFixedThreadPool\(MAX_PARALLEL_CHANNELS\)/, 'bounded native worker pool')
+  assert.match(poll, /new Channel\("mux"\), status = new Channel\("host"\)/, 'independent mux and host channels per listener')
+  assert.match(poll, /for \(PollHosts\.Host host : next\.hosts\.values\(\)\)[\s\S]{0,280}listener\.start\(\)/, 'start every new host')
   assert.match(poll, /optBoolean\("truncated", false\)/, 'native poll truncated replay')
   assert.match(poll, /PollBatch\.effectiveSince\(reset, since\)/, 'native poll cursor reset')
   assert.match(poll, /pending=1/, 'native poll narrow pending replay')
   assert.match(poll, /TaskNotifications\.handle/, 'native poll shares the task result policy')
   const taskNotifications = fs.readFileSync(path.join(ROOT, 'android/app/src/main/java/com/dshremote/app/TaskNotifications.java'), 'utf8')
   assert.match(taskNotifications, /host\/session-status/, 'native task status classification')
-  assert.match(poll, /&wait=25000/, 'native long poll')
+  assert.match(poll, /waitMillis\(listeners\.size\(\)\)/, 'native long poll shares the time budget across host waves')
   assert.match(poll, /registerDefaultNetworkCallback/, 'native network recovery')
   assert.match(poll, /onAvailable\(Network network\)/, 'native network recovery callback')
   assert.match(gateway, /eventPollWaiters/, 'gateway long poll waiters')

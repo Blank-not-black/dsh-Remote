@@ -3,23 +3,30 @@ const { fault } = require('./registry.cjs')
 
 // One bounded JSON line for each state transition, then unmodified TCP bytes.
 // Pausing and unshifting the tail preserves coalesced handshake + HTTP packets.
-function line(socket, timeout = 10000) {
+function line(socket, timeout = 10000, maxBytes = 8192) {
   return new Promise((resolve, reject) => {
-    let buffered = Buffer.alloc(0)
+    let buffered = Buffer.alloc(0), length = 0
     const timer = setTimeout(() => finish(fault('HANDSHAKE_TIMEOUT', 408)), timeout)
     const clean = () => { clearTimeout(timer); socket.off('data', data); socket.off('error', error); socket.off('close', closed) }
     const finish = (err, result) => { clean(); err ? reject(err) : resolve(result) }
     const error = () => finish(fault('CHANNEL_ERROR', 503))
     const closed = () => finish(fault('CHANNEL_CLOSED', 503))
     const data = chunk => {
-      buffered = Buffer.concat([buffered, chunk])
-      const end = buffered.indexOf(10)
-      if (end < 0 && buffered.length <= 8192) return
-      if (end < 0 || end > 8192) return finish(fault('HANDSHAKE_TOO_LARGE', 413))
+      const end = chunk.indexOf(10)
+      const count = end < 0 ? chunk.length : end
+      if (length + count > maxBytes) return finish(fault('HANDSHAKE_TOO_LARGE', 413))
+      if (length + count > buffered.length) {
+        const next = Buffer.allocUnsafe(Math.min(maxBytes, Math.max(buffered.length * 2, length + count, 256)))
+        buffered.copy(next, 0, 0, length)
+        buffered = next
+      }
+      chunk.copy(buffered, length, 0, count)
+      length += count
+      if (end < 0) return
       socket.pause()
-      const tail = buffered.subarray(end + 1)
+      const tail = chunk.subarray(end + 1)
       if (tail.length) socket.unshift(tail)
-      try { finish(null, JSON.parse(buffered.subarray(0, end).toString('utf8'))) } catch { finish(fault('INVALID_HANDSHAKE')) }
+      try { finish(null, JSON.parse(buffered.subarray(0, length).toString('utf8'))) } catch { finish(fault('INVALID_HANDSHAKE')) }
     }
     socket.on('data', data); socket.once('error', error); socket.once('close', closed)
     socket.resume()

@@ -26,7 +26,7 @@ DSH 负责运行智能体，Remote 负责把会话和操作入口带到手机。
 
 需要操作说明或把问题交给自己的 AI？从[操作与排障知识库](docs/wiki/README.md)开始；[AI 阅读索引](llms.txt)按症状、错误码和验证依据导航，插件包附带离线副本。
 
-**0.9.5** 在手机会话中新增电脑操作悬浮球。点开可查看应用、确认授权，在直连或公网按需截取已授权窗口。实时预览默认关闭，仅限局域网直连。图片支持双指缩放和拖动。[下载最新版本](https://github.com/Blank-not-black/dsh-Remote/releases/latest)。
+本文介绍 [0.10.1 系列功能](docs/plans/0.10.1/README.md)。安装前请核对[发布列表](https://github.com/Blank-not-black/dsh-Remote/releases)和插件版本。旧版可能没有「设备」页或中转实时预览。
 
 ## 让 DSH 帮你找、装、连
 
@@ -49,17 +49,17 @@ https://github.com/Blank-not-black/dsh-Remote 的 llms.txt 和 docs/discovery.md
 | --- | --- |
 | 会话控制 | 历史与实时消息、模型/思考档位、审批、提问、目标、队列、子代理与回合分支；聊天支持行内与独立数学公式 |
 | 连接与排查 | 个人设备配对、跨机会话概览、AI 只读排查、操作日志与反馈 |
-| 文件与图片 | 主机目录、预览、下载、分块续传、图片附件 |
+| 文件与图片 | 浏览主机目录，直接从会话侧栏上传到当前目录，预览、下载、分块续传与发送图片附件 |
 | 主机状态 | 网关、DSH、双事件流、设备、Token 与费用估算 |
 | 插件管理 | 当前主机已安装/发现插件、详情、配置启停与操作记录 |
 | 会话洞察 | 可选 dsh-context 上下文与 dsh-cost-meter 费用/额度摘要 |
-| 云中转 | 可选的公网入口：开通、续费与流量包，按套餐额度与主机持续离线告警 |
+| 云中转 | 每份资格 5 元 / 服务月，同一设备树任选 3 台主机同时开启。客户端不限，流量只记录用量。[换机与续费](docs/relay-sponsorship-terms.md) |
 | 弱网与恢复 | 独立长轮询、网关侧可断点续传的 SSE 事件流接口、WS 退避重连、历史缓存、gzip/ETag、受限异常恢复 |
-| 多网络与主题 | 多地址配对、服务器分组、局域网/Tailscale、十二套 Web 主题（含孤独摇滚四人、企鹅女管角色皮肤），默认蓝色大肥鱼 |
+| 连接与外观 | 局域网、Tailscale、多地址配对、14 套内置皮肤和[自定义皮肤](docs/usage.md#在-dsh-里制作和导入) |
 
-手机底部导航为 **会话、文件、更多**；会话首页汇总工作区、最近会话与待处理事项。“更多”集中主机连接、插件、回执和设置。桌面 WebUI 沿用三入口，并提供宽屏会话布局。详细操作与跨端差异见[使用指南](docs/usage.md)。
+手机底部有 **会话、文件、设备、更多**。从「设备」添加电脑、管理权限和中转，在「更多」查看插件、操作回执和偏好设置。桌面 Web 使用「会话、文件、更多」。[查看各端差异](docs/usage.md)
 
-打开 Android App 扫码并在电脑确认。首台手机默认可管理设备。在「设备」页管理访问权限，多台电脑的会话可按电脑切换或查看概览。详见[首次配对和我的设备](docs/onboarding-guided-practice.md)。未选择主题时使用蓝色大肥鱼，已有手动选择继续保留。
+在会话首页左右滑动主机标签切换电脑，点「概览」查看多台电脑的待办。连接失败时保留原主机，有缓存时可离线只读。会话中的电脑操作悬浮球可用于确认授权、查看截图。兼容的 Desktop 支持在直连和内置中转上手动开启[授权窗口实时预览](docs/usage.md#电脑操作与图片预览)，默认关闭。
 
 图片理解由 DSH 与模型能力决定；Remote 的费用估算不是供应商账单。会话洞察需安装对应主机插件，缺失时显示不可用。DSH UI 支持[安全只读子集](docs/dsh-ui-support.md)。
 
@@ -72,29 +72,36 @@ dsh plugin --profile web add dsh-remote-plugin@latest
 dsh plugin --profile web list --depth 0
 ```
 
-1. 完整重启 DSH Web，浏览器 Ctrl+F5，从「更多 → 手机连接（DSH Remote）」打开配对向导；旧宿主保留左下角入口。
-2. 确认网关运行，在主机打开 `http://127.0.0.1:8787/health`。
-3. 在插件连接向导或管理控制台生成连接二维码，用客户端「更多 → 主机与连接 → 扫码连接」扫码。APK 下载码只用于安装。
-4. 手动连接时填写 `http://电脑局域网IP:8787` 和令牌。手机上的 localhost 指向手机自己。
+`@latest` 安装正式版。试用已发布的候选版时，把 `latest` 换成确切版本号，下载同版 APK。以下为个人设备配对步骤。若当前网关仍显示旧版向导，请按[浏览器控制台步骤](docs/getting-started.md#dsh-web-插件安装)连接。
 
-示例使用 `web` profile，自定义 profile 请用实际名称。DSH Desktop 从桌面版自带插件管理入口安装，完整退出并重开；不要把 Web profile 的安装当作 Desktop 已安装。测试已发布的候选版时使用 `@<确切版本>`；`@next`、`@latest` 的实际指向需查询 npm。
+1. 完整重启 DSH Web，刷新页面。在「设置 → 手机连接」点「连接手机」。较旧的宿主从「更多 → 手机连接（DSH Remote）」或左下角按钮打开向导。
+2. 手机和电脑连接同一局域网。首次打开 Android App，点「扫码连接电脑」扫描配对码。还没安装时先扫下载码，安装后再回到配对页。
+3. 核对两端显示的六位标识，在电脑上确认角色并允许。首台控制设备默认有管理权限。手机能读取目标电脑的会话列表后，配对完成。
+连接失败时，按「手机连接」显示的实际端口检查网关，例如 `http://127.0.0.1:8787/health`。Web 与 Desktop 同机运行时要[分别配对](docs/configuration.md#web-和-desktop-同机运行)。
+
+示例使用 `web` profile，自定义配置请换成实际名称。DSH Desktop 请从桌面版自带的插件管理入口安装，完整退出后重开。
 
 首次连接、多网卡、独立网关、固定版本和 Git 源安装见[安装指南](docs/getting-started.md)。
 
 > 配对二维码包含凭证。使用可信局域网或 Tailscale；不要公开二维码/令牌或直接把网关端口暴露到公网。
 
+## 升级和恢复
+
+从旧版升级时，先更新电脑插件、重启对应宿主，再覆盖安装 Android App，保留原有数据。若两台电脑分别配过对，请先核对要保留的设备树和中转资格。[查看升级与恢复步骤](docs/plans/0.10.1/upgrade-rc11.md)
+
 ## 截图
 
-下图为 2026-12-07 的 **0.9.3-rc.1** 手机与桌面 WebUI，由仓库内隔离测试栈生成（临时 HOME、仅回环监听的网关、示例数据）。它们是 Chromium 浏览器截图，不是 Android 或鸿蒙真机截图；来源、尺寸与校验值见[截图记录](docs/screenshots/README.md)。
+以下为 0.10.1-rc.11 的 Chromium 截图，使用隔离网关和示例数据。[截图来源](docs/screenshots/README.md)
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/mobile-home-0.9.3.png" alt="0.9.3 手机首页，待处理审批与提问，示例数据" width="280"><br><sub>会话首页：审批与提问</sub></td>
-    <td align="center"><img src="docs/screenshots/mobile-chat-0.9.3.png" alt="0.9.3 手机会话页，审批卡与消息流，示例数据" width="280"><br><sub>会话页：审批、回复与发送</sub></td>
+    <td align="center"><img src="docs/screenshots/mobile-home-0.10.1-rc.11.png" alt="多主机会话" width="270"><br><sub>多主机会话</sub></td>
+    <td align="center"><img src="docs/screenshots/mobile-chat-0.10.1-rc.11.png" alt="查看与回复" width="270"><br><sub>查看与回复</sub></td>
+    <td align="center"><img src="docs/screenshots/offline-chat-0.10.1-rc.11.png" alt="离线只读" width="270"><br><sub>离线只读</sub></td>
   </tr>
 </table>
 
-![0.9.3 桌面工作台，示例数据](docs/screenshots/desktop-chat-0.9.3.png)
+![桌面工作台](docs/screenshots/desktop-chat-0.10.1-rc.11.png)
 
 ## 下载与平台状态
 
@@ -109,7 +116,7 @@ dsh plugin --profile web list --depth 0
 | HarmonyOS | 0.9.4 附带重写版未签名 HAP，供开发模拟器体验。普通真机需[自行构建与签名](docs/harmonyos-self-build.md) |
 | macOS Apple Silicon | Release 提供 `dsh-remote-macos-arm64`，ad-hoc 签名、未做 Apple 公证。Intel 使用插件或源码，见[安装指南](docs/getting-started.md#独立网关) |
 
-鸿蒙重写版开发候选 **0.6.28-rc.1**（6273）改进了新版网关的连接诊断，保留 **0.6.27**（6272）的菜单配色修复。v0.9.4 附带的未签名预览版仍为 **0.6.27-rc.2**（6271）。旧工程为 **0.6.26**，版本独立于 Android 和 Web。华为邀请测试通过独立渠道更新。
+鸿蒙开发候选为 **0.6.28-rc.6**（6278），源码在 `harmonyos-next/`。可按电脑查看会话、区分授权与线路，并在「我的设备 → 云中转」分配已有名额。华为邀请测试包为 6277，旧工程 `harmonyos/` 保留 **0.6.26**。详见[版本与验证范围](docs/modules/11-harmonyos-app.md)。
 
 Windows Desktop 启动/重启属实验能力，需要经过验证的实例与启动配置；网关必须在线。管理页可选择「登录后自动运行网关」（默认关闭，支持 Windows 和使用用户级 systemd 的 Linux），使未打开 DSH 时仍能连接已配置的中转。后台、恢复与文件授权边界见[配置参考](docs/configuration.md)。
 

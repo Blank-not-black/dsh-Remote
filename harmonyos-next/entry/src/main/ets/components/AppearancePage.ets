@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { PALETTE_KEY, SKINS, SPACE, Skin, findSkin, palette, skinFinish } from '../services/Appearance';
 import { computeLayoutMetrics, normalizeFontScale } from '../services/AdaptiveLayout';
 import type { LayoutMetrics } from '../services/AdaptiveLayout';
+import { CustomSkinShelf } from './CustomSkinShelf';
 import { SkinBackdrop } from './SkinBackdrop';
 import { UiChip, UiGroup, UiGroupHead, UiIconButton, UiPageHead, UiPrimaryButton, UiSheet } from './UiKit';
 
@@ -57,7 +58,7 @@ export struct AppearancePage {
     for (const skin of SKINS) {
       if (skin.id === this.paletteId) return skin.label;
     }
-    return '默认深空';
+    return findSkin(this.paletteId)?.label ?? '默认深空';
   }
 
   @Builder
@@ -271,6 +272,7 @@ export struct AppearancePage {
           .fontSize(12).fontColor(palette(this.paletteId).muted).width('100%')
         Scroll() {
           Column({ space: 14 }) {
+            CustomSkinShelf({ onSelect: this.onSelect })
             UiGroupHead({ title: '皮肤 · ' + SKINS.length + ' 套', viewId: 'appearance_skins' })
             UiGroup({ viewId: 'appearance_skins', translucent: true }) {
               ForEach(SKINS, (skin: Skin, index: number) => {

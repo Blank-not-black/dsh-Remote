@@ -215,6 +215,8 @@ function tokenKeyName(key) {
 class StatsStore {
   constructor(dir, options = {}) {
     this.dir = dir || path.join(os.homedir(), '.dsh-remote', 'stats')
+    // Keep the scanner bound to the same data root for the life of this store.
+    this.sessionsRoot = path.resolve(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'sessions')
     this.daysDir = path.join(this.dir, DAYS_DIR)
     this.cursorsFile = path.join(this.dir, CURSORS_FILE)
     this.spawn = typeof options.spawn === 'function' ? options.spawn : spawn
@@ -526,7 +528,7 @@ class StatsStore {
 
   /** 扫描 ~/.dsh/sessions 下全部 session.jsonl.zstd。 */
   async scanAll(sessionsRoot, onProgress) {
-    const root = sessionsRoot || path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'sessions')
+    const root = sessionsRoot || this.sessionsRoot
     let files = []
     try {
       const walk = async (dir) => {

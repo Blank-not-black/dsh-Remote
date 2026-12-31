@@ -4,7 +4,7 @@
 
 ## 工程与产物边界
 
-鸿蒙重写候选工程位于 `harmonyos-next/`，bundle 为 `com.dshremote.app`。当前开发候选为 `0.6.28-rc.1`（`versionCode:6273`），目标 SDK `26.0.1`，兼容 SDK `6.1.0(23)`。旧版工程位于 `harmonyos/`，版本为 `0.6.26`（`versionCode:6269`），使用同一 bundle。
+鸿蒙重写候选工程位于 `harmonyos-next/`，bundle 为 `com.dshremote.app`。当前开发候选为 `0.6.28-rc.6`（`versionCode:6278`），目标 SDK `26.0.1`，兼容 SDK `6.1.0(23)`。旧版工程位于 `harmonyos/`，版本为 `0.6.26`（`versionCode:6269`），使用同一 bundle。
 
 根 `npm run release` 与当前 GitHub release workflow 只处理现有发布产物。鸿蒙版本来自工程 manifest，侧载产物为 HAP。用 DevEco 构建后，可运行仓库的 HAP 检查脚本。
 
@@ -39,10 +39,12 @@ cd /d "<仓库根目录>\harmonyos-next"
 
 ## 商店渠道
 
-`harmonyos-next/` 的 `appgallery` 与 `default` 使用同一入口模块和版本码。华为后台仅接受数字和点组成的版本名称，因此仅在 `appgallery` 产品中覆盖 `versionName`。例如 `0.6.27-rc.1` 对应 `0.6.27.1`，两者的版本码均为 `6270`。已签名的 0.6.27（6272）用于商店送审准备，保留原交付包。含新版网关认证补查的开发候选为 0.6.28-rc.1，商店产品对应 0.6.28.1，版本码 6273。新构建需单独签名和验收。网关版本独立，不参与鸿蒙更新判断。升级时同时更新这两处名称，避免覆盖公共预览的文件。关于页提示用户通过原安装渠道更新，避免从网关下载独立 HAP。使用上面的工具链环境，在工程目录运行
+`harmonyos-next/` 的 `appgallery` 与 `default` 共用入口模块和版本码。AppGallery 版本名只用数字和点，在 `build-profile.json5` 的 `appgallery` 产品中覆盖。当前候选 `0.6.28-rc.6` 对应 `0.6.28.6`，版本码均为 `6278`。开发候选独立构建，保留 6277 的邀请测试包和 6272 的送审准备包。网关版本独立，商店产品的关于页提示从安装渠道更新。
+
+使用上面的工具链环境，在工程目录运行以下工程任务。它会先构建入口模块 HAP，再生成 APP。
 
 ```bat
-"%DEVECO%\tools\hvigor\bin\hvigorw.bat" assembleHap assembleApp --mode project -p product=appgallery -p buildMode=release --no-daemon
+"%DEVECO%\tools\hvigor\bin\hvigorw.bat" assembleApp --mode project -p product=appgallery -p buildMode=release --no-daemon
 ```
 
 检查 `build/outputs/appgallery/` 和 `entry/build/appgallery/outputs/default/`。无本地签名配置时产物仍未签名。用匹配包名的发布证书和发布 Profile 签名。上传前用 SDK 的 `verify-app` 核验 APP 外层签名、证书链与 Profile，核对内嵌 entry 模块的包名、版本码和 release 状态。独立 HAP 按下文单独核验。核对指纹时应使用非 CA 叶证书，证书链可能以根证书开头。保管好密钥库、密码和原始 CSR，勿放入发布附件。

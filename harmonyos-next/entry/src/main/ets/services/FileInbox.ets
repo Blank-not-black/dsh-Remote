@@ -22,6 +22,7 @@ export interface InboxAction {
   action: 'register-device' | 'register' | 'accept' | 'reject' | 'receipt';
   id?: string;
   name?: string;
+  legacyKey?: string;
   phase?: 'complete' | 'failed';
 }
 

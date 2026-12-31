@@ -137,12 +137,10 @@
     registrationRecover.target='_blank';registrationRecover.rel='noopener noreferrer';registrationRecover.hidden=true
     const orderInbox=el('button')
     orderInbox.type='button';orderInbox.hidden=true
-    const addPacks=el('button')
-    addPacks.type='button';addPacks.hidden=true
     const hostBilling=el('button','mini-btn'),billingNotice=el('p','relay-muted')
     hostBilling.type='button';hostBilling.hidden=true;billingNotice.hidden=true
     billingNotice.setAttribute('role','status')
-    registrationActions.append(hostBilling,registrationLink,addPacks,registrationRecover,registrationInbox,orderInbox,registrationRefresh);registration.append(registrationTitle,registrationActions,billingNotice,registrationStatus,registrationHint)
+    registrationActions.append(hostBilling,registrationLink,registrationRecover,registrationInbox,orderInbox,registrationRefresh);registration.append(registrationTitle,registrationActions,billingNotice,registrationStatus,registrationHint)
     let hostConnected=false
     const bridge=root.NativeBackground
     const reminders=service?relayReminders(bridge,()=>{syncIdentity();renderRegistration()}):null
@@ -154,7 +152,6 @@
     const checkRegistration=typeof bridge?.cloudRelayRegistration==='function'&&typeof bridge?.refreshCloudRelayRegistration==='function'
     const checkInbox=typeof bridge?.cloudRelayUnreadMessages==='function'&&typeof bridge?.openCloudRelayInbox==='function'
     orderInbox.addEventListener('click',()=>bridge.openCloudRelayOrderInbox())
-    addPacks.addEventListener('click',()=>bridge?.openCloudRelayAddPacks?.())
     hostBilling.addEventListener('click',()=>{if(!hostBilling.hidden&&!busy)void change('host-billing')})
     registrationRefresh.addEventListener('click',()=>bridge.refreshCloudRelayRegistration())
     registrationInbox.addEventListener('click',()=>bridge.openCloudRelayInbox())
@@ -164,13 +161,11 @@
         void openAutomaticCheckout()
       }else if(registrationLink.dataset.order==='renew'&&typeof bridge?.openCloudRelayRenewal==='function'){
         event.preventDefault();bridge.openCloudRelayRenewal()
-      }else if(registrationLink.dataset.order==='packs'&&typeof bridge?.openCloudRelayAddPacks==='function'){
-        event.preventDefault();bridge.openCloudRelayAddPacks()
       }else if(root.DshSponsor?.openPortal(registrationLink.dataset.manage==='true'))event.preventDefault()
     })
     registrationRecover.addEventListener('click',event=>{if(root.DshSponsor?.openPortal(true))event.preventDefault()})
     const address=el('div','relay-address'),link=el('a'),copy=el('button');copy.type='button';link.target='_blank';link.rel='noopener noreferrer';address.append(link,copy)
-    const quota=el('div','relay-quota'),meter=el('progress'),usage=el('p'),reset=el('p','relay-muted');meter.max=100;quota.append(usage,meter,reset)
+    const quota=el('div','relay-usage'),usage=el('strong'),reset=el('span','relay-muted');quota.append(usage,reset)
     const plan=el('p','relay-muted'),binding=el('p','relay-muted'),form=el('form','relay-form'),keyLabel=el('label'),keyInput=el('input')
     keyInput.type='password';keyInput.autocomplete='off';keyInput.spellcheck=false;keyInput.maxLength=128;keyInput.name='relay-key'
     keyLabel.append(el('span'),keyInput)
@@ -239,14 +234,7 @@
       target.append(scope)
     }
     if(service){
-      if(root.DshSponsor?.applicationUrl){
-        const manage=el('a','mini-btn')
-        manage.href=new URL('afdian/',root.DshSponsor.applicationUrl).href
-        manage.target='_blank';manage.rel='noopener noreferrer'
-        manage.textContent=text('爱发电办理与多主机分配','Afdian · Manage relay hosts')
-        registrationActions.append(manage)
-      }
-      target.append(registration,hostPanel)
+      target.append(hostPanel,registration)
     }
     const deviceTarget=el('div','relay-device-panel')
     if(deviceManagement)target.append(deviceTarget)
@@ -282,6 +270,11 @@
     function context() { const ctx=connection();return { ...ctx, endpoint:ctx.url(path) } }
     function connectionKey(ctx) { return JSON.stringify([ctx.endpoint,ctx.headers?.authorization||'',ctx.pairingHostId||'',ctx.connected!==false]) }
     function current(ctx) { return !destroyed && ctx.valid() && identity===connectionKey(ctx) }
+    // The home list and settings share a document. A layout read here would
+    // flush pending home-list updates even when a settings ancestor hides us.
+    function panelVisible() {
+      return !target.closest?.('[hidden],.hidden') && target.getClientRects().length>0
+    }
     function syncIdentity() {
       const ctx=context(),next=connectionKey(ctx)
       hostConnected=ctx.connected!==false
@@ -291,7 +284,6 @@
     }
     function render() {
       const e2eeAllowed = !!value && value?.e2ee?.allowed !== false
-      // Make a missing data pack explicit instead of silently hiding the E2EE entry.
       e2eeUnavailable.hidden = e2eeOff || !value || value?.e2ee?.allowed !== false
       if (deviceManagement) {
         deviceTarget.hidden = !e2eeAllowed
@@ -320,14 +312,15 @@
         }
       }
       if(service)renderRegistration()
-      else root.DshSponsor?.mount(sponsor)
+      else {sponsor.hidden=!!owner?.managed?.();root.DshSponsor?.mount(sponsor)}
       title.textContent=service?text('这台主机的中转','Relay for this host'):text('云服务器中转','Cloud relay')
-      intro.textContent=service?'':text('让手机通过公网连接这台主机。每位用户使用自己的中转密钥，首次开通会绑定此主机。','Connect to this host over the internet. Your personal relay key binds to this host when activated.')
+      intro.textContent=service?'':text('让手机通过公网连接这台主机。在「主机分配」选择要开启的电脑，每份资格最多 3 台。','Connect to this host over the internet. Choose up to three computers per plan in Host allocation.')
       const phase=service&&!hostConnected?'disconnected':service&&value?.legacyAvailable?'legacy':service&&value?.phase!=='quota-exceeded'&&value?.configured===false?'unconfigured':value?.phase||(readError?'unavailable':loading||service?'loading':'unconfigured')
-      const names={loading:['正在读取','Loading'],unavailable:['状态读取失败','Status unavailable'],unconfigured:['尚未开通','Not configured'],disabled:['已停用','Disabled'],connecting:['正在连接','Connecting'],online:['主机中转在线','Host relay online'],reconnecting:['正在重连','Reconnecting'],expired:['授权已到期','Expired'],'authorization-inactive':['授权已撤销或到期','Authorization inactive'],'quota-exceeded':['今日流量已用完','Daily quota reached'],'quota-unavailable':['流量服务暂不可用','Quota service unavailable'],error:['连接异常','Connection error']}
+      const names={loading:['正在读取','Loading'],unavailable:['状态读取失败','Status unavailable'],unconfigured:['尚未开通','Not configured'],disabled:['已停用','Disabled'],connecting:['正在连接','Connecting'],online:['主机中转在线','Host relay online'],reconnecting:['正在重连','Reconnecting'],expired:['授权已到期','Expired'],'authorization-inactive':['授权已撤销或到期','Authorization inactive'],'quota-exceeded':['旧版中转暂不可用','Legacy relay unavailable'],'quota-unavailable':['流量服务暂不可用','Quota service unavailable'],error:['连接异常','Connection error']}
       names.disconnected=['尚未连接主机','No host connected'];names.legacy=['已有登记的试用连接','Existing trial connection']
+      if(value?.configured)names.disabled=['已暂停','Paused']
       if(service)names.unconfigured=['此主机未绑定','Host not bound']
-      badge.textContent=phase==='quota-exceeded'&&value?.daily?.period==='month'?text('本月流量已用完','Monthly quota reached'):text(...(names[phase]||names.error));badge.dataset.phase=phase
+      badge.textContent=text(...(names[phase]||names.error));badge.dataset.phase=phase
       status.textContent=busy?text('正在保存并绑定，请稍候…','Saving and binding…'):value?.error?text('请检查主机配置或刷新状态。','Check the host configuration or refresh.'):service?'':text('开通后会随 Remote 网关启动，无需单独运行工具。','Starts with the Remote gateway after activation.')
       let safeUrl=''
       try { const url=new URL(value?.publicUrl);if(url.protocol==='https:'&&!url.username&&!url.password)safeUrl=url.origin } catch {}
@@ -335,28 +328,14 @@
       const daily=value?.daily
       const planType = relayPlan(value)
       plan.hidden = !planType
-      const hasPacks=Number(daily?.fallbackLimitBytes)>0 || Number(value?.monthlyLimitBytes)>5e9
-      const fileEnabled=value?.fileTransfer===true && hasPacks
-      plan.textContent=planType==='early-test'?text('特殊先行测试用户','Special early tester'):plan.hidden?'':fileEnabled?text('流量包已生效 · 支持文件传输','Data pack active · File transfer enabled'):text('基础中转 · 一个服务月 5 GB · 单网关绑定 · 支持图片预览，对话附件每个最多 5 MB，文件页上传和下载每个最多 10 MB。','Basic relay · 5 GB per service month · One gateway · Image previews, 5 MB per chat attachment and 10 MB per upload or download in Files.')
-      quota.hidden=!daily
-      if(value?.displayPlan==='afdian-31'||daily?.unlimited===true){
-        plan.hidden=false
-        plan.textContent=text('官方云中转 · 无固定月流量额度 · 每台主机共享峰值 20 Mbps','Official relay · No monthly data cap · Up to 20 Mbps shared per host')
-        quota.hidden=true
-      }
-      if(daily?.unavailable){usage.textContent=text('无法确认流量额度，云端暂停传输。','Quota unavailable; cloud transfer is paused.');meter.hidden=true;reset.textContent=''}
-      else if(daily){
-        meter.hidden=false;meter.value=Math.min(100,Math.max(0,Number(daily.usedBytes)/Number(daily.limitBytes)*100))
-        const gb=bytes=>(Math.max(0,Number(bytes)||0)/1e9).toFixed(2)
-        const monthly=daily.period==='month'
-        usage.textContent=text(`${monthly?'本月':'今日'}已用 ${gb(daily.usedBytes)} / ${gb(daily.limitBytes)} GB · 剩余 ${gb(daily.remainingBytes)} GB`,`${monthly?'This month':'Today'} ${gb(daily.usedBytes)} / ${gb(daily.limitBytes)} GB · ${gb(daily.remainingBytes)} GB left`)
-        if (monthly && daily.basicReserveBytes > 0) {
-          const fileLeft = gb(daily.fileRemainingBytes)
-          const reserve = gb(daily.basicReserveBytes)
-          reset.textContent = text('文件传输剩余 ' + fileLeft + ' GB · 预留 ' + reserve + ' GB 供对话、审批和图片预览',
-            'File transfers ' + fileLeft + ' GB left · ' + reserve + ' GB reserved for chat, approvals and image previews')
-        } else reset.textContent=monthly?(fileEnabled?text('对话、图片和文件共用本期额度。','Chat, images and files share this service month quota.'):hasPacks&&daily.exhausted?text('文件流量额度已用完。直接 HTTPS 连接可继续使用剩余的文本和图片兜底额度。','File quota reached. Direct HTTPS can use any remaining allowance for chat and images.'):text('上传与下载及对话图片合计；额度覆盖本次开通的服务月。','Uploads, downloads and chat images share this service month quota.')):text('上传与下载合计；北京时间每天 00:00 重置。','Uploads + downloads; resets daily at 00:00 Beijing time.')
-      }
+      plan.textContent=planType==='early-test'?text('特殊先行测试用户','Special early tester'):text('云中转 · 支持文件传输','Cloud relay · File transfer supported')
+      quota.hidden=owner?.assigned?.()||!value?.configured&&!daily
+      const amount=daily?.usedBytes
+      const label=(daily?.period||value?.quotaPeriod||'day')==='day'?text('今日流量','Today'):text('本期流量','This period')
+      const total=amount>=1e9?(amount/1e9).toFixed(2)+' GB':amount>=1e6?(amount/1e6).toFixed(1)+' MB':amount>=1000?(amount/1000).toFixed(1)+' KB':amount+' B'
+      usage.textContent=label+'  '+(Number.isSafeInteger(amount)&&amount>=0?total:'—')
+      reset.textContent=amount==null?text('流量统计暂不可用','Usage unavailable'):text('上传与下载合计','Uploads and downloads')+
+        (value.usageUpdatedAt?' · '+new Date(value.usageUpdatedAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):'')
       const expires=value?.expiresAt?new Date(value.expiresAt).toLocaleString():''
       binding.textContent=value?.configured?text(`已绑定此主机${expires?' · 有效期至 '+expires:''}`,`Bound to this host${expires?' · Until '+expires:''}`):''
       bindSummary.textContent=text('手动配置中转密钥','Configure relay key manually')
@@ -368,10 +347,10 @@
       adminInput.setAttribute('aria-label',adminLabel.firstChild.textContent)
       submit.textContent=busy?text('正在处理…','Working…'):text(value?.configured?'绑定新密钥':'绑定并开启',value?.configured?'Bind new key':'Bind and enable')
       submit.disabled=busy||!value;keyInput.disabled=busy;adminInput.disabled=busy
-      toggle.hidden=!value?.configured;toggle.disabled=busy||service&&readError;toggle.textContent=text(value?.enabled?'停用中转':'开启中转',value?.enabled?'Disable relay':'Enable relay')
+      toggle.hidden=!value?.configured;toggle.disabled=busy||service&&readError;toggle.textContent=text(service?(value?.enabled?'暂停这台主机的中转':'恢复这台主机的中转'):(value?.enabled?'暂停本机中转':'恢复本机中转'),value?.enabled?'Pause this host':'Resume this host')
       refresh.textContent=text('刷新状态','Refresh');refresh.disabled=busy||loading
       takeover.hidden=!value?.legacyAvailable;takeover.disabled=busy;takeover.textContent=text('接管已有试用连接','Take over existing trial')
-      hint.textContent=e2eeOff?text('此版本已停用端到端加密；请使用局域网地址或原有公网中转令牌。','End-to-end encryption is disabled in this version. Use a LAN address or the original relay token.'):value?.quotaPending?text('等待云端确认流量额度…','Waiting for cloud quota…'):service?(value?.enabled?text('停用会断开此公网入口。','Disabling disconnects this public route.'):''):!value?.e2ee?.configured?text('所有有效赞助资格均可选择端到端加密，默认关闭。可在主机本地管理页启用加密入口后再配对。','All active plans support end-to-end encryption, off by default. Enable the encrypted host entry locally before pairing.'):text('Android 可从局域网扫码配对。配对文件可在设备管理中手动创建。','Pair Android over the LAN using a connection code. Manual pairing files are available in device management.')
+      hint.textContent=e2eeOff?text('此版本已停用端到端加密；请使用局域网地址或原有公网中转令牌。','End-to-end encryption is disabled in this version. Use a LAN address or the original relay token.'):value?.quotaPending?text('等待流量统计更新…','Waiting for usage data…'):owner?.assigned?.()?text('暂停保留名额。要换机，请在「主机分配」中关闭这台主机的开关。','Pausing keeps the slot. Use the switch in Host allocation to release it.'):service?'':!value?.e2ee?.configured?text('所有有效赞助资格均可选择端到端加密，默认关闭。可在主机本地管理页启用加密入口后再配对。','All active plans support end-to-end encryption, off by default. Enable the encrypted host entry locally before pairing.'):text('Android 可从局域网扫码配对。配对文件可在设备管理中手动创建。','Pair Android over the LAN using a connection code. Manual pairing files are available in device management.')
     }
     function renderActivation() {
       const request = value?.activationRequest
@@ -416,7 +395,7 @@
         }
         activationMessage = text('主机已绑定。','Host bound.')
       }
-      if (!document.hidden && (automaticBinding || target.getClientRects().length)) void syncImportedActivation(ctx)
+      if (!document.hidden && (automaticBinding || panelVisible())) void syncImportedActivation(ctx)
     }
     async function syncImportedActivation(ctx, retry = false) {
       const id = value?.activationId
@@ -529,7 +508,7 @@
         chooseHost.disabled=busy || importReading || syncing || automaticBinding
         scopeHint.textContent=summary?.changing
           ? text('当前连接与选中的组不同。办理前请到「主机与连接」核对目标主机。','Your connection differs from the selected group. Check the host before continuing.')
-          : text('一份资格绑定一台主机。同一台的多个地址共用资格。切换主机不会切换本机保存的申请，续费前请核对。','One grant covers one host across its addresses. Switching hosts leaves the saved application unchanged. Check before renewing.')
+          : text('每份资格绑定一棵设备树，最多同时开启 3 台主机。续费前请核对申请。','One plan covers up to three hosts in a device tree. Check your application before renewing.')
       }
       const raw=checkRegistration?bridge.cloudRelayRegistration():'unavailable'
       const state=Object.hasOwn(registrationLabels,raw)?raw:'unavailable'
@@ -546,17 +525,15 @@
       const expiry=['idle','loading','none','unavailable','revoked'].includes(state)?0:bridge?.cloudRelayRegistrationExpiresAt?.()
       const expires=Number.isSafeInteger(expiry)&&expiry>0&&expiry<=8640000000000000
         ?new Date(expiry).toLocaleString(text('zh-CN','en-GB'),{timeZone:'Asia/Shanghai',hour12:false}):''
-      const canAddPacks=['approved','renewable'].includes(state)&&bridge?.cloudRelayRegistrationCanAddPacks?.()===true
       const renewing=state==='renewable'||snapshot?.renewalPending&&['draft','submitted'].includes(state)
       hostBilling.hidden=value?.displayPlan==='afdian-31'||!(hostConnected&&!readError&&value?.configured&&typeof bridge?.openCloudRelayHostBilling==='function')
       hostBilling.disabled=busy
-      hostBilling.textContent=text('通过主机续费或加购','Renew or add data through host')
+      hostBilling.textContent=text('通过主机续费','Renew through host')
       hostBilling.className='mini-btn'+(state==='none'?' relay-primary':'')
       registrationLink.className='mini-btn'+(state==='none'&&!hostBilling.hidden?'':' relay-primary')
+      if(owner?.assigned?.())hostBilling.hidden=true
       if(hostBilling.hidden)billingNotice.hidden=true
-      registrationLink.dataset.order=renewing?'renew':canAddPacks?'packs':''
-      addPacks.hidden=!(canAddPacks&&renewing&&typeof bridge?.openCloudRelayAddPacks==='function')
-      addPacks.textContent=snapshot?.addonPending?text('查看加购订单','View pack order'):text('加购本期流量','Add data packs')
+      registrationLink.dataset.order=renewing?'renew':''
       registrationTitle.textContent=showHost?text('本机保存的申请','Application on this device'):text('云中转套餐','Cloud relay plans')
       const label=text(...registrationLabels[state])
       if(registrationStatus.textContent!==label)registrationStatus.textContent=label
@@ -580,12 +557,12 @@
         :state==='submitted'?text('查看审核进度','Check review status')
         :snapshot?.expiredDraft?text('查看原申请','View original application')
         :state==='renewable'?text('续费','Renew')
-        :canAddPacks?snapshot?.addonPending?text('查看加购订单','View pack order'):text('购买流量包','Buy data packs')
         :state==='approved'?text('查看云中转资格','View relay service')
         :manageRegistration?text('查询已有申请','Find an existing application')
         :automatic?text('开通并自动配置此主机','Apply and set up this host automatically')
         :text('查看套餐并开通','View plans and activate')
       registrationRecover.textContent=text('查询与续费','Check status and renew')
+      registrationLink.hidden=!!owner?.managed?.()&&canStart&&state==='none'
       registrationRecover.hidden=manageRegistration
       registrationRefresh.hidden=!checkRegistration
       registrationRefresh.disabled=state==='loading'
@@ -595,17 +572,22 @@
       registrationInbox.textContent=unread>0?text(`站内消息 · ${unread} 条未读`,`Inbox · ${unread} unread`):text('站内消息','Inbox')
       orderInbox.hidden=!bridge?.openCloudRelayOrderInbox||!snapshot||snapshot.orderScope===snapshot.inboxScope
       orderInbox.textContent=snapshot?.orderUnread>0?text(`当前申请 · ${snapshot.orderUnread} 条未读`,`Application · ${snapshot.orderUnread} unread`):text('给当前申请留言','Message about this application')
-      if(state==='idle'&&!document.hidden&&target.getClientRects().length)bridge.refreshCloudRelayRegistration()
+      if(state==='idle'&&!document.hidden&&panelVisible())bridge.refreshCloudRelayRegistration()
     }
     async function load(force=false) {
       const ctx=syncIdentity()
       if(ctx.connected===false){notice.textContent=text('请先连接主机，再查看中转状态。','Connect to your host to read relay status.');return}
-      const visible=target.getClientRects().length>0
-      // A host without a saved application can still be near expiry. Reuse the
-      // settings read, with a much slower cadence outside the settings screen.
-      const hostExpiryCheck=reminders&&checkRegistration&&ctx.connected===true&&bridge.cloudRelayRegistration()==='none'
-      const interval=visible?Math.min(60000,5000*2**Math.min(failures,4)):15*60*1000
-      if(busy||loading||!force&&(document.hidden||!visible&&!hostExpiryCheck&&!(owner&&!lastRead)||lastRead&&Date.now()-lastRead<interval))return
+      if(busy||loading)return
+      if(!force){
+        const elapsed=Date.now()-lastRead
+        if(document.hidden||lastRead&&elapsed<Math.min(60000,5000*2**Math.min(failures,4)))return
+        if(!panelVisible()){
+          // Keep the initial account read and the slower host expiry check on home.
+          if(lastRead&&elapsed<15*60*1000)return
+          const hostExpiryCheck=reminders&&checkRegistration&&ctx.connected===true&&bridge.cloudRelayRegistration()==='none'
+          if(!hostExpiryCheck&&!(owner&&!lastRead))return
+        }
+      }
       loading=true;lastRead=Date.now();const abort=new AbortController();controller=abort
       const timeout=Math.max(15000,root.DshNetwork?.profile().readTimeout||30000)
       const timer=setTimeout(()=>abort.abort(),timeout)
@@ -615,7 +597,7 @@
         let data
         try{data=await response.json()}catch{throw Object.assign(Error('INVALID_RESPONSE'),{code:'INVALID_RESPONSE',status:response.status})}
         if(!current(ctx))return
-        if(response.status===429&&data.daily){value={phase:'quota-exceeded',daily:data.daily,configured:false};notice.textContent=data.daily.period==='month'?text('本月额度已用完。可从上方查看续费和购买流量包的选项，或用主机本地地址管理。','Monthly quota reached. See the options above for renewal and data packs, or manage through the local host.'):text('今日额度已用完。请用主机本地地址进入设置，或等待零点恢复。','Daily quota reached. Use the local host address or wait until reset.');return}
+        if(response.status===429&&data.daily){value={phase:'quota-exceeded',daily:data.daily,configured:false};notice.textContent=text('旧版中转暂时不可用，请通过局域网管理。','Legacy relay unavailable. Manage over LAN.');return}
         if(!response.ok)throw Object.assign(Error(data.error||'HTTP_'+response.status),{code:data.error,status:response.status})
         if(data.supported!==true)throw Object.assign(Error('UNSUPPORTED_GATEWAY'),{code:'UNSUPPORTED_GATEWAY'})
         value=data;notice.textContent='';readError=false;failures=0
@@ -648,7 +630,7 @@
           bridge.openCloudRelayHostBilling(data.id+'.'+data.token)
           return true
         }
-        value={...data,canManageDevices:data.canManageDevices ?? value?.canManageDevices};notice.textContent=text(action==='disable'?'中转已停用。':'设置已保存，正在确认云端连接。',action==='disable'?'Relay disabled.':'Saved. Confirming the cloud connection.')
+        value={...data,canManageDevices:data.canManageDevices ?? value?.canManageDevices};notice.textContent=text(action==='disable'?'这台主机的中转已暂停。':'设置已保存，正在确认云端连接。',action==='disable'?'Relay paused on this host.':'Saved. Confirming the cloud connection.')
         if (activationAction) {
           const request = data.activationRequest
           if (action === 'activate-file' && request?.phase === 'pending') {

@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { prepareAndroidStart } from './android-start.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const android = join(root, 'android')
@@ -17,7 +18,10 @@ const run = (file, args, cwd = root) => {
 }
 
 run(process.execPath, ['scripts/prepare-skin-skill.mjs'])
+run(process.execPath, ['scripts/prepare-page-skill.mjs'])
+run(process.execPath, ['scripts/prepare-diagnostics-build.mjs'])
 run(process.execPath, ['scripts/prepare-version.mjs'])
 run(npx, ['cap', 'sync', 'android'])
 run(process.execPath, ['scripts/verify-web-assets.mjs', 'android/app/src/main/assets/public'])
-run(gradle, ['--no-daemon', 'assembleDebug'], android)
+prepareAndroidStart(join(android, 'app/src/main/assets'))
+run(gradle, ['--no-daemon', ':app:assembleRelease'], android)

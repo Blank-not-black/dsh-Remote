@@ -80,19 +80,35 @@
       const previous=this.textJobs.get(node);if(!previous)return
       this.textJobs.delete(node);previous.enter?.cancel();previous.exit?.cancel();previous.echo?.remove()
     }
-    text(node,value){
-      if(!node||node.textContent===value)return
-      const interrupted=this.textJobs.has(node),previous=node.textContent,style=root.getComputedStyle?.(node),opacity=style?.opacity||'1',transform=style?.transform||'none'
-      this.clearText(node)
-      const animate=!!previous&&previous!=='—'&&this.active()&&!this.reduced()&&typeof node.animate==='function'
-      let echo
-      if(animate){
-        echo=node.cloneNode(false);echo.removeAttribute('id');echo.removeAttribute('aria-live');echo.removeAttribute('data-i18n');echo.setAttribute('aria-hidden','true');echo.classList.add('pulse-text-echo');echo.textContent=previous
-        Object.assign(echo.style,{left:node.offsetLeft+'px',top:node.offsetTop+'px',width:node.offsetWidth+'px',margin:'0'})
-        node.parentElement.appendChild(echo)
+    text(node,value){this.texts([[node,value]])}
+    texts(updates){
+      // Read geometry in one pass. A style read after each text change forces
+      // Android WebView to lay out the entire dashboard repeatedly.
+      const pending=[]
+      let animate
+      for(const [node,value] of updates){
+        if(!node||node.textContent===value)continue
+        const previous=node.textContent
+        const edit={node,value}
+        animate ??= this.active()&&!this.reduced()&&(!root.document||root.document.readyState==='complete')
+        if(animate&&previous&&previous!=='—'&&typeof node.animate==='function'){
+          const style=root.getComputedStyle?.(node)
+          edit.opacity=style?.opacity||'1'
+          edit.transform=style?.transform||'none'
+          const echo=edit.echo=node.cloneNode(false)
+          echo.removeAttribute('id');echo.removeAttribute('aria-live');echo.removeAttribute('data-i18n');echo.setAttribute('aria-hidden','true');echo.classList.add('pulse-text-echo');echo.textContent=previous
+          Object.assign(echo.style,{left:node.offsetLeft+'px',top:node.offsetTop+'px',width:node.offsetWidth+'px',margin:'0'})
+        }
+        pending.push(edit)
       }
+      for(const edit of pending)this.applyText(edit)
+    }
+    applyText({node,value,echo,opacity,transform}){
+      const interrupted=this.textJobs.has(node)
+      this.clearText(node)
       node.textContent=value
-      if(!animate)return
+      if(!echo)return
+      node.parentElement.appendChild(echo)
       const timing={duration:240,easing:'cubic-bezier(0.23, 1, 0.32, 1)'},job={echo}
       job.enter=node.animate([{opacity:interrupted?opacity:0,transform:transform==='none'?'translateY(3px)':transform},{opacity:1,transform:'translateY(0)'}],timing)
       job.exit=echo.animate([{opacity,transform},{opacity:0,transform:'translateY(-3px)'}],timing)

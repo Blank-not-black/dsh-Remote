@@ -13,11 +13,16 @@
 
 插件把 DSH Remote 接入 DSH Web。它负责在 DSH 内提供入口、挂载 `/remote` 页面、管理内置网关，并把 DSH 原生 commands/agents 能力桥接给远程控制台。
 
+### 多主机迁移
+
+自定义配置按规范化后的 `DSH_HOME` 和 profile 名分配 `p-` 加 24 位十六进制实例目录。旧目录只在归属匹配时复用。端口指向另一实例时，代理、自启管理、停止和更新不得接管另一进程。诊断只携带实例、端口等提示。插件设置页透传设备角色版本、冲突确认和订单报价。回归见 `tests/gateway-profile.test.js`、`tests/phone-settings.test.js`、`tests/plugin-stop-safety.test.js`。
+
 ## 2. 代码结构
 
 | 文件 | 作用 |
 | --- | --- |
 | `index.mjs` | DSH Node half：路由、网关生命周期、管理回退、命令桥接、统计投递 |
+| `session-file.mjs` | 在所属会话查找并读取附件，验证引用和内容 |
 | `client.js` | DSH client half：侧栏 footer 入口和右侧 shell overlay 抽屉 |
 | `public/plugin.html` | 插件内快速状态面板页面 |
 | `public/plugin.js` | 网关状态、用量和快捷按钮渲染 |
@@ -25,6 +30,8 @@
 | `cordis.patch.yml` | DSH 插件运行环境补丁声明 |
 
 ## 3. 当前功能
+
+- 会话附件优先使用宿主的 `events()`。旧版宿主若提供 `page()` 和 `projections()`，先用目标会话的 `sequenced.asOfSeq` 固定本次分页的 `throughSeq`。无效基线直接停止读取。此修复需要更新电脑端插件。用隔离的 0.2.1-rc.2 和 0.3.0-rc.5 宿主验证了上传、原字节下载、跨会话拒绝和带前缀的图片引用。
 
 - DSH 0.3 的本机手动排序通过可选的 `uiWorkspace` 服务同步。Remote 新建会话发出首条消息后，插件调用宿主 `view.syncSessionOrders`，将其加入工作区和单列表的非置顶区首位，保留置顶、后续拖动和当前选中项。按最近更新排序、缺少宿主接口或网关无法确认来源时保留原顺序。
 - 在 DSH 原生侧栏注册 DSH Remote 入口。

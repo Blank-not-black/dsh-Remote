@@ -2,6 +2,7 @@
 // Entitlements are part of the broker registry. Every mutation uses its single writer and atomic rename.
 const crypto = require('node:crypto')
 const { digest, fault, live, occupiedSlots, issueInState } = require('./registry.cjs')
+const { binding, checkFree, attach, members, MAX_HOSTS } = require('./tree-access.cjs')
 const TERM = 31 * 86400000, PRICE = 888, PLAN = 'afdian-31'
 const tradeNumber = s => typeof s === 'string' && /^\d{12,64}$/.test(s)
 const validName = s => typeof s === 'string' && s.trim() && s.length <= 36 && !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(s)
@@ -31,6 +32,12 @@ function getBook(state) {
   return book
 }
 function units(book,owner) { return book.orders.filter(o=>o.owner===owner).flatMap(o=>o.units) }
+// A tagged payment is reserved for its checkout. An abandoned or cancelled
+// checkout becomes spendable again even when the initiating host never returns.
+function availableUnits(book,owner,now) {
+  return book.orders.filter(o=>o.owner===owner&&(!o.checkout||now>=o.at+30*60000))
+    .flatMap(o=>o.units).filter(u=>u.status==='available')
+}
 function grantFor(state,owner,id) {
   const grant=state.grants.find(g=>g.plan===PLAN && g.afdianOwner===owner && g.id===id && !g.revokedAt)
   if(!grant)throw fault('UNKNOWN_TARGET',409)
@@ -38,15 +45,14 @@ function grantFor(state,owner,id) {
 }
 function snapshot(state,secret,now,closed,requestId) {
   const owner=ownerFor(secret),book=getBook(state),mine=book.orders.filter(o=>o.owner===owner)
-  const all=units(book,owner)
   const hosts=state.grants.filter(g=>g.plan===PLAN && g.afdianOwner===owner && !g.revokedAt).map(g=>{
-    const pending=!g.publicKey
+    const pending=!!g.afdianPending.length
     const count=pending?g.afdianPending.length:g.afdianEnds.filter(t=>t>now).length
-    return {id:g.id,name:g.label,pending,count,expiresAt:pending?null:g.expiresAt,capacity:closed?0:3-count,
+    return {id:g.id,name:g.label,shared:!!g.treeBinding,detached:!!g.detachedAt,pending,count,expiresAt:pending?null:g.expiresAt,capacity:closed?0:3-count,
       ...(g.treeFingerprint?{fingerprint:g.treeFingerprint}:{}),
       next:count===3&&!pending?g.afdianEnds.find(t=>t>now):null}
   })
-  return {note:'DSH-'+owner,now,closed,hosts,available:all.filter(u=>u.status==='available').length,
+  return {note:'DSH-'+owner,now,closed,hosts,available:availableUnits(book,owner,now).length,
     received:!!requestId&&book.receipts.some(r=>r.owner===owner&&r.requestId===requestId),
     slots:Math.max(0,state.maxUsers-occupiedSlots(state,now)),
     orders:mine.map(o=>({trade:o.trade,at:o.at,...(o.checkout?{checkout:o.checkout}:{}),units:o.units.map(u=>({id:u.id,status:u.status,hostId:u.hostId,paid:PRICE}))}))}
@@ -75,17 +81,20 @@ class AfdianOrders {
     })
   }
   view(secret,requestId){return snapshot(this.registry.read(),secret,this.now(),this.closed,requestId)}
-  key(secret,id){
+  key(secret,id,proof){
     const g=grantFor(this.registry.read(),ownerFor(secret),id)
-    if(g.publicKey ? !live(g,this.now()) : (this.closed || !g.afdianPending?.length))throw fault('ACTIVATION_UNAVAILABLE',409)
+    if(g.treeBinding&&binding(proof)!==g.treeBinding)throw fault('TREE_MISMATCH',403)
+    if(g.detachedAt||(!g.afdianPending.length ? !live(g,this.now()) : (this.closed || !g.afdianPending?.length)))throw fault('ACTIVATION_UNAVAILABLE',409)
     const key=activation(secret,id)
     if(digest(key)!==g.codeHash)throw fault('KEY_CHANGED',409)
     return {key}
   }
-  allocate(secret,{requestId,targets,checkout}) {
+  allocate(secret,{requestId,targets,checkout,proof}) {
     const owner=ownerFor(secret)
     if(!Array.isArray(targets)||!targets.length||targets.length>120||typeof requestId!=='string'||!/^[a-zA-Z0-9_-]{16,64}$/.test(requestId))throw fault('INVALID_ALLOCATION')
-    const signature=digest(JSON.stringify(checkout===undefined?targets:[targets,checkout]))
+    const tree = proof === undefined ? null : binding(proof)
+    if(tree && targets.length !== 1)throw fault('INVALID_ALLOCATION')
+    const signature=digest(JSON.stringify(tree ? [tree,targets,checkout] : checkout===undefined?targets:[targets,checkout]))
     const result=this.registry.change(state=>{
       const now=this.now(),book=getBook(state)
       const prior=book.receipts.find(r=>r.owner===owner&&r.requestId===requestId)
@@ -94,7 +103,7 @@ class AfdianOrders {
         return []
       }
       if(this.closed)throw fault('SALES_CLOSED',409)
-      let available=units(book,owner).filter(u=>u.status==='available')
+      let available=availableUnits(book,owner,now)
       // A new purchase can only use the payment carrying its own checkout tag
       // and the previously quoted balance, even if another host pays at once.
       if(checkout!==undefined){
@@ -103,41 +112,54 @@ class AfdianOrders {
         if(!paid||paid.units.some(u=>u.status!=='available'))throw fault('QUOTE_CHANGED',409)
         available=[...paid.units,...available.filter(u=>!paid.units.includes(u))]
       }
+      if (tree && state.grants.some(g=>g.afdianOwner===owner && !g.revokedAt && g.treeBinding && g.treeBinding!==tree)) throw fault('TREE_MISMATCH',409)
       const changed=[],seen=new Set()
       for(const item of targets){
         if(!item || !Number.isInteger(item.count)||item.count<1||item.count>3)throw fault('TERM_LIMIT',409)
         if(available.length<item.count)throw fault('INSUFFICIENT_TERMS',409)
         let g
         if(item.id==null){
+          if (tree) {
+            if(!item.fingerprint)throw fault('INVALID_TARGET')
+            if (!Array.isArray(item.seats) || item.seats.length >= MAX_HOSTS ||
+                new Set([item.fingerprint,...item.seats]).size !== item.seats.length+1) throw fault('TREE_HOST_LIMIT',409)
+          }
           if(!validName(item.name))throw fault('INVALID_HOST_NAME')
           if(item.fingerprint!==undefined){
             if(typeof item.fingerprint!=='string'||!/^[a-f0-9]{64}$/.test(item.fingerprint))throw fault('INVALID_TARGET')
-            if(state.grants.some(h=>!h.revokedAt && (h.treeFingerprint===item.fingerprint&&h.afdianOwner===owner ||
-              h.publicKey&&digest(h.publicKey)===item.fingerprint&&live(h,now))))throw fault('HOST_ALREADY_CONFIGURED',409)
+            checkFree(state,item.fingerprint,now)
           }
           if(state.grants.some(h=>h.afdianOwner===owner&&!h.revokedAt&&h.label===item.name.trim()))throw fault('DUPLICATE_NAME',409)
           if(occupiedSlots(state,now)>=state.maxUsers)throw fault('PILOT_FULL',409)
           g=issueInState(state,{label:item.name.trim(),plan:PLAN,expiresAt:0,now}).grant
           Object.assign(g,{afdianOwner:owner,afdianPending:[],afdianEnds:[],codeHash:digest(activation(secret,g.id))})
           if(item.fingerprint)g.treeFingerprint=item.fingerprint
+          if(tree)g.treeBinding=tree
         }else{
           g=grantFor(state,owner,item.id)
-          if(g.publicKey && state.grants.some(other=>other.id!==g.id&&other.publicKey===g.publicKey&&live(other,now)))throw fault('HOST_ALREADY_CONFIGURED',409)
-          if(g.publicKey && !live(g,now) && occupiedSlots(state,now)>=state.maxUsers)throw fault('PILOT_FULL',409)
+          if (g.treeBinding && tree!==g.treeBinding) throw fault('TREE_MISMATCH',409)
+          if (tree && !g.treeBinding) throw fault('LINK_TREE_FIRST',409)
+          for(const s of members(g)){
+            const fp=s.treeFingerprint||(s.publicKey&&digest(s.publicKey))
+            if(fp)checkFree(state,fp,now,g)
+          }
+          if(!g.afdianPending.length && !live(g,now) && occupiedSlots(state,now)>=state.maxUsers)throw fault('PILOT_FULL',409)
         }
         if(seen.has(g.id))throw fault('DUPLICATE_TARGET',409)
         seen.add(g.id)
-        const open=g.publicKey?g.afdianEnds.filter(t=>t>now).length:g.afdianPending.length
+        const started=g.afdianEnds.length>0
+        const open=started?g.afdianEnds.filter(t=>t>now).length:g.afdianPending.length
         if(open+item.count>3)throw fault('TERM_LIMIT',409)
         for(const u of available.splice(0,item.count)){
           u.hostId=g.id
-          if(!g.publicKey){u.status='pending';g.afdianPending.push(u.id)}
+          if(!started){u.status='pending';g.afdianPending.push(u.id)}
           else{
             u.status='bound'; u.start=Math.max(g.expiresAt,now);u.end=u.start+TERM
             g.expiresAt=u.end;g.afdianEnds.push(u.end)
           }
         }
-        if(g.publicKey)changed.push(g.id)
+        if(tree && item.id==null)for(const fp of item.seats)attach(state,g,fp,proof,now)
+        if(started)changed.push(...members(g).map(s=>s.id))
       }
       book.receipts.push({owner,requestId,signature,at:now})
       return changed
@@ -149,7 +171,8 @@ class AfdianOrders {
     const owner=ownerFor(secret)
     this.registry.change(state=>{
       const g=grantFor(state,owner,id)
-      if(g.publicKey)throw fault('ALREADY_BOUND',409)
+      if(g.afdianEnds.length)throw fault('ALREADY_BOUND',409)
+      if(g.treeBinding)throw fault('TREE_PROOF_REQUIRED',403)
       for(const unit of units(getBook(state),owner).filter(u=>u.hostId===id&&u.status==='pending')){
         unit.status='available';delete unit.hostId
       }
@@ -170,7 +193,7 @@ function settleRefund(registry,trade,numbers,action,now=Date.now()){
       if(action==='hold'){
         if(u.status==='pending'){
           const g=grantFor(state,order.owner,u.hostId)
-          if(g.publicKey)throw fault('ALREADY_BOUND',409)
+          if(g.afdianEnds.length)throw fault('ALREADY_BOUND',409)
           g.afdianPending=g.afdianPending.filter(id=>id!==u.id)
           if(!g.afdianPending.length){g.revokedAt=now;g.codeHash=''}
           delete u.hostId

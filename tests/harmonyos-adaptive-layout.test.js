@@ -183,7 +183,7 @@ test('Index.ets wires the viewport detector and uses the adaptive geometry', () 
 
 test('small screens get a compact create button and real empty states, not an empty glass box', () => {
   // 窄屏标题行只保留「+」图标按钮，仍可点、有无障碍文案；宽屏保留「+ 新会话」。
-  assert.match(page, /Text\('\+'\)[\s\S]{0,240}?if \(!this\.compactWidth\(\)\) \{\s*\n\s*Text\('新会话'\)/)
+  assert.match(page, /Text\('\+'\)[\s\S]{0,240}?if \(!this\.compactWidth\(\)\) \{\s*\n\s*Text\(uiLabel\('新会话', this\.uiLanguage\)\)/)
   assert.match(page, /\.accessibilityText\('新建会话'\)/)
   // 会话首页空态：图标 + 标题 + 说明，居中占满列表区，不再在空列表上方只留一行字。
   assert.match(page, /private catalogEmpty\(\)/)

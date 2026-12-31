@@ -8,6 +8,10 @@
 
 Capacitor WebView 承载根 `public/`，系统层负责下载、安装、inset、后台轮询、通知和 deep link；峰谷提醒使用主机 `dsh-cost-meter` 的规则，由 Android 接收器发送通知。功能测试页保留导航，Android 的 ASR 页面、SpeechRecognizer 桥和麦克风权限已移除；鸿蒙的诊断是独立实现。
 
+### 多主机迁移
+
+已启用的加密中转配置最多 8 个，防降级标记单独保留，不占用启用名额。后台事件池最多 16 条并发通道，按主机数量缩短单轮长轮询等待。解码后超过 128 Ki 字符的响应限两个同时读取，单响应上限 12 Mi 字符。读取失败不推进游标。峰谷提醒只跟随当前主机，后台事件订阅仍可包含多台主机。见 `tests/pending-notifications.test.js` 与 `tests/fixtures/android-multi-poll.cjs`。
+
 ## 2. 代码结构
 
 | 文件 | 作用 |
@@ -31,6 +35,8 @@ Capacitor WebView 承载根 `public/`，系统层负责下载、安装、inset�
 - Android 最低 SDK 24，compile/target SDK 36，构建使用 JDK 21。
 
 ## 4. 具体实现方式
+
+`RemotePollService` 给普通消息汇总标记 `pending_messages`，`MainActivity` 转成 Web 导航的 `kind: "messages"`。普通消息只打开对应会话。审批和提问走各自的请求标识。删除活动地址还需单独停用峰谷提醒，更新轮询列表无法清空独立保存的提醒凭据。回归用例见 `tests/android-multihost-routes.test.js`。
 
 MainActivity 注册三个 JS 对象：`NativeUpdate`、`NativeFile` 复用 UpdateBridge，`NativeBackground` 使用 BackgroundBridge，不再注册 NativeAsrTest。新版下载校验与安装复用同一文件；旧壳通过兼容方法处理，不能假定都有完整进度。
 
@@ -77,9 +83,12 @@ Android 构建时由 `bundleRelayApplicant` 仅打包申请人的 HTML、CSS 和
 | JS 对象 | 方法 |
 | --- | --- |
 | `NativeUpdate` | `getInsets()`、`getDownloadStatus()`、`downloadAndInstall(url)`、`downloadVerifiedAndInstall(url,expectedHash)` |
+| `NativeUpdate` 更新公告 | `isAppUpdate()` 判断覆盖安装，`getInstalledVersion()` 提供版本，`getInstalledUpdateNotes()` 读取 APK 内的本版说明 |
 | `NativeFile` | `downloadToDownloads(url,name,token)`、`exportDiagnostics(json)`、`getDiagnosticExportStatus()` |
 | `NativeBackground` | `saveBackgroundConfig(json)`、`getBackgroundConfig()`、`savePeakReminderConfig(json)`、`getPeakReminderConfig()`；旧 `startPeakReminder()` 仅恢复已有插件规则配置，`stopPeakReminder()` 停止提醒 |
-| `NativeBackground` 任务提醒 | `handleTaskEvent(base,token,json,replay)`、`testNotification(kind)`；配置读回包含系统通知、审批渠道及任务渠道是否启用 |
+| `NativeBackground` 任务提醒 | `handleTaskEvent(base,token,json,replay)`、`testNotification(kind)`、`dismissTestNotification(kind)`、`openNotificationChannel(kind)`。配置读回含审批、任务、峰谷提醒渠道的启用状态 |
+| `NativeBackground` 会话已读 | `notificationReadBoundary()` 在请求最新历史之前取值，渲染后在可见页尾用 `readSessionNotifications(base,token,sid,before,resultSeq,messageSeq)` 清理同一身份和会话的旧提醒，保留去重状态 |
+| `NativeBackground` 悬浮窗 | `floatingShortcutEnabled()`、`setFloatingShortcut(enabled)`、`takeFloatingShortcut()`。独立前台服务只展示用户开启的快捷入口，菜单不读取或执行会话内容 |
 | `NativeLan` | `search()`、`getState()`、`pair(hostId,code)`、`takePairResult()`、`rediscover(nonce,proof)`、`readRoutes(nonce)`、`cancel()` |
 
 后台配置包含启用、间隔、base、token、clientId 与任务完成通知设置。凭证只用于本地请求，不进入通知/日志。桥接存在性必须先检查；下载状态回调按生产实现处理，不以旧方法推断新壳能力。后台轮询请求 `GET /api/events.poll?kind=mux|host&since=N&wait=25000&pending=1&epoch=...`；响应在旧字段之外可带 `pending` 数组（仍待处理的审批/提问重放）。旧网关忽略该参数，客户端按“无 pending”降级。`handlePendingEvent(base,token,json,enabled)` 在已保存配置存在时只处理匹配的 base/token；`saveBackgroundConfig` 检测到主机/凭据变化会清理旧身份的通知与任务状态。
@@ -110,3 +119,10 @@ Android 构建时由 `bundleRelayApplicant` 仅打包申请人的 HTML、CSS 和
 `E2eeTls`/`E2eeProxy`/`E2eeBridge` 为默认不影响旧连接的试验性原生中转适配：系统 TLS 1.3、本地证书配对、进程内回环路由，WebUI/后台/更新共用；加密模式不支持系统 DownloadManager 文件下载。已做 JDK 互通和 APK 构建，未做 Android 真机验收或云端部署，详见[接入说明](../relay-e2ee-integration.md)。
 
 后台可靠性取决于 Android 和 ROM。versionCode 已改为独立发布计数，同版本重建不递增、新版本发布加一；计数校验、旧码过渡及真机升级验收见[构建发布](../release.md)。
+
+### 2026-12-28 本机更新公告
+
+- 用当前包的安装与更新时间识别覆盖安装，兼容升级前尚未记录版本的客户端。时间戳留在本机。公告按已安装的正式版或 RC 版本去重，跳过开发版。仅当 APK 自带的 `public/update.json` 与安装版本一致时读取说明。缺失时仍展示版本信息。未提供安装信息的旧壳跳过提示。
+- 带快捷悬浮窗的客户端使用 `NativeBackground.floatingShortcutEnabled()` 读回开关，只有用户切换时才调用 `setFloatingShortcut(boolean)`。订阅 `dsh-floating-changed` 与恢复前台事件，拒绝授权时允许重试。没有这两个方法时隐藏该项。
+- 悬浮球按圆形裁切应用图标。向外拖至左右边缘或选择「贴边隐藏」会缩小窗口并显示恢复箭头，轻点或向内拖动恢复。仅拖动高度不会切换隐藏状态。位置和隐藏状态由 Android 本机保存，旋转后按可用区域重新定位，不同步到设备树。
+- 用合成桥验证开关逻辑，联调包本地构建通过。真机仍需覆盖安装、拒绝后重试、授权返回、关闭及重启验收。未安装或发布。

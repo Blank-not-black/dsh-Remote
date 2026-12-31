@@ -72,26 +72,31 @@ test('local publish rejects stale Gradle outputs before replacing the existing A
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const env = { ...process.env, HOME: root, USERPROFILE: root, DSH_HOME: root, DSH_REMOTE_FS_ROOT: root, TOKEN: 'test-version-output' }
   for (const key of Object.keys(env)) if (/proxy/i.test(key)) delete env[key]
-  const output = 'android/app/build/outputs/apk/debug/'
-  for (const dir of ['scripts', 'apk', 'public', output]) fs.mkdirSync(path.join(root, dir), { recursive: true })
+  const output = 'android/app/build/outputs/apk/release/'
+  const debug = 'android/app/build/outputs/apk/debug/'
+  for (const dir of ['scripts', 'apk', 'public', output, debug]) fs.mkdirSync(path.join(root, dir), { recursive: true })
   for (const script of ['publish.js', 'android-version.mjs']) fs.copyFileSync(path.join(__dirname, '../scripts', script), path.join(root, 'scripts', script))
   const write = (file, data) => fs.writeFileSync(path.join(root, file), JSON.stringify(data))
   write('package.json', { version: '0.10.1-rc.3', androidVersionCode: 8137 })
   write('public/update.json', { version: '0.10.1-rc.2' })
   write('apk/dsh-remote.apk', 'previous')
-  write(output + 'app-debug.apk', 'candidate')
   const run = () => spawnSync(process.execPath, ['scripts/publish.js'], { cwd: root, env, encoding: 'utf8', windowsHide: true })
-  const valid = { outputFile: 'app-debug.apk', versionName: '0.10.1.rc.3', versionCode: 8137 }
-  for (const [applicationId, diff] of [['other.app', {}], ['com.dshremote.app', { versionName: '0.10.1.rc.2' }], ['com.dshremote.app', { versionCode: 8136 }]]) {
-    write(output + 'output-metadata.json', { applicationId, elements: [{ ...valid, ...diff }] })
+  const valid = { outputFile: 'app-release.apk', versionName: '0.10.1.rc.3', versionCode: 8137 }
+  write(debug + 'app-debug.apk', 'debug')
+  write(debug + 'output-metadata.json', { variantName: 'debug', applicationId: 'com.dshremote.app', elements: [{ ...valid, outputFile: 'app-debug.apk' }] })
+  assert.notEqual(run().status, 0, 'a matching debug build alone cannot be published')
+  write(output + 'app-release.apk', 'candidate')
+  for (const [applicationId, diff, variantName = 'release'] of [['other.app', {}], ['com.dshremote.app', { versionName: '0.10.1.rc.2' }], ['com.dshremote.app', { versionCode: 8136 }], ['com.dshremote.app', {}, 'debug']]) {
+    write(output + 'output-metadata.json', { applicationId, variantName, elements: [{ ...valid, ...diff }] })
     const result = run()
     assert.notEqual(result.status, 0)
     assert.match(result.stderr, /npm run build-app/)
     assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'public/update.json'))).version, '0.10.1-rc.2')
     assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'apk/dsh-remote.apk'))), 'previous')
   }
-  write(output + 'output-metadata.json', { applicationId: 'com.dshremote.app', elements: [valid] })
+  write(output + 'output-metadata.json', { applicationId: 'com.dshremote.app', variantName: 'release', elements: [valid] })
   assert.equal(run().status, 0)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'apk/dsh-remote.apk'))), 'candidate')
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'public/update.json'))).version, '0.10.1-rc.3')
 })
 

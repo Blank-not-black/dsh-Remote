@@ -12,8 +12,10 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
+import android.webkit.WebView;
 import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
@@ -21,6 +23,7 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.content.FileProvider;
 
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.WebViewListener;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -35,11 +38,21 @@ public class MainActivity extends BridgeActivity {
   private final CloudRelayRegistration cloudRelayRegistration = new CloudRelayRegistration(this, this::checkCloudRelayMessages);
   private boolean cloudRelayPortalOpened;
   private boolean cloudRelayForeground;
+  private boolean firstResume = true;
+  private FirstNavigation firstNavigation;
   private final UpdateBridge updateBridge = new UpdateBridge();
   private static final java.util.concurrent.atomic.AtomicBoolean updating = new java.util.concurrent.atomic.AtomicBoolean();
   private static final int UPDATE_READY = 90407;
   private static volatile String downloadStatus = "{\"phase\":\"idle\"}";
   private final AtomicReference<String> pendingRelayActivation = new AtomicReference<>();
+  private final ActivityResultLauncher<Intent> overlayAccess = registerForActivityResult(
+      new ActivityResultContracts.StartActivityForResult(), result -> updateFloatingShortcut(true));
+
+  private void updateFloatingShortcut(boolean enabled) {
+    FloatingShortcutService.setEnabled(this, enabled);
+    if (getBridge() != null) getBridge().getWebView().evaluateJavascript(
+        "window.dispatchEvent(new Event('dsh-floating-changed'))", null);
+  }
   private final ActivityResultLauncher<Intent> cloudRelayPortal = registerForActivityResult(
       new ActivityResultContracts.StartActivityForResult(), result -> {
         Intent data = result.getData();
@@ -54,7 +67,6 @@ public class MainActivity extends BridgeActivity {
   protected void load() {
     // Clear only the resource cache, before Capacitor starts loading the page.
     // SharedPreferences, cookies, localStorage and IndexedDB are not touched.
-    android.webkit.WebView cacheView = null;
     try (InputStream input = getAssets().open("public/build.json")) {
       java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
       byte[] buffer = new byte[1024]; int count;
@@ -66,13 +78,17 @@ public class MainActivity extends BridgeActivity {
       if (!build.matches("[a-f0-9]{64}")) throw new java.io.IOException("INVALID_BUILD_METADATA");
       SharedPreferences state = getSharedPreferences("dsh-resource-build", Context.MODE_PRIVATE);
       if (!build.equals(state.getString("loaded", ""))) {
-        cacheView = new android.webkit.WebView(this);
-        cacheView.clearCache(true);
-        state.edit().putString("loaded", build).commit();
+        // BridgeActivity has inflated the real WebView before calling load().
+        // A second WebView here needlessly starts another renderer on upgrades.
+        android.webkit.WebView web = findViewById(com.getcapacitor.android.R.id.webview);
+        if (web != null) {
+          web.clearCache(true);
+          state.edit().putString("loaded", build).apply();
+        }
       }
     } catch (Exception ignored) {
       // Missing metadata is not permission to clear application data.
-    } finally { if (cacheView != null) cacheView.destroy(); }
+    }
     super.load();
   }
 
@@ -91,6 +107,8 @@ public class MainActivity extends BridgeActivity {
   }
   private volatile String overlapInsets = "{\"top\":0,\"bottom\":0,\"mode\":\"overlap\"}";
   private volatile String pendingNavigation = "";
+  private final Object navigationLock = new Object();
+  private long navigationSequence;
   private LanDiscovery lanDiscovery;
   private static final int DIAGNOSTIC_EXPORT_REQUEST = 0x4453;
   private static final int SKIN_EXPORT_REQUEST = 0x4454;
@@ -130,12 +148,24 @@ public class MainActivity extends BridgeActivity {
 
   private void rememberPendingNavigation(Intent intent) {
     if (intent == null || !PendingNotifications.ACTION_OPEN.equals(intent.getAction())) return;
-    if (intent.getStringExtra("pending_session") == null || intent.getStringExtra("pending_session").isEmpty()) return;
+    boolean hostOnly = intent.getBooleanExtra("pending_host_only", false);
+    String session = intent.getStringExtra("pending_session");
+    if (!hostOnly && (session == null || session.isEmpty())) return;
     try {
       JSONObject value = new JSONObject();
-      value.put("base", intent.getStringExtra("pending_base"));
-      value.put("identity", intent.getStringExtra("pending_identity"));
-      value.put("sessionId", intent.getStringExtra("pending_session"));
+      String base = intent.getStringExtra("pending_base"), identity = intent.getStringExtra("pending_identity");
+      String pairingId = intent.getStringExtra("pending_pairing_id");
+      if (base == null || base.isEmpty() || identity == null || !identity.matches("[a-f0-9]{64}")) return;
+      if (pairingId != null && !pairingId.isEmpty()) {
+        if (!pairingId.matches("[a-f0-9]{32}")) return;
+        value.put("pairingId", pairingId);
+      }
+      value.put("base", base);
+      value.put("identity", identity);
+      if (hostOnly) value.put("hostOnly", true);
+      else value.put("sessionId", session);
+      if (hostOnly && intent.getBooleanExtra("pending_inbox", false)) value.put("kind", "inbox");
+      if (intent.getBooleanExtra("pending_messages", false)) value.put("kind", "messages");
       String request = intent.getStringExtra("pending_request");
       if (request != null && !request.isEmpty()) {
         if (request.length() <= 1024) value.put("request", request);
@@ -150,7 +180,12 @@ public class MainActivity extends BridgeActivity {
           value.put("eventSeq", seq);
         }
       }
-      pendingNavigation = value.toString();
+      // A second tap can arrive while the WebView verifies another host.
+      // An acknowledgement must only consume the exact tap that it read.
+      synchronized (navigationLock) {
+        value.put("navigationId", ++navigationSequence);
+        pendingNavigation = value.toString();
+      }
       if (bridge != null) main.post(() -> bridge.getWebView().evaluateJavascript("window.dispatchEvent(new Event('dsh-pending-navigation'))", null));
     } catch (Exception ignored) {}
   }
@@ -221,26 +256,67 @@ public class MainActivity extends BridgeActivity {
   @Override
   public void onStart() {
     super.onStart();
-    // Restore the user's existing choice after an upgrade/process recreation.
-    // Start while the Activity is visible, before WebView JavaScript can freeze.
+    FloatingShortcutService.visible(true);
+    // The first traversal would draw an empty WebView and wait for its GPU
+    // setup while Chromium is trying to commit the local navigation.
+    if (firstResume && bridge != null && !bridge.getWebView().willNotDraw()) {
+      firstNavigation = new FirstNavigation();
+      bridge.addWebViewListener(firstNavigation);
+      bridge.getWebView().setWillNotDraw(true);
+      main.postDelayed(firstNavigation, 100);
+    } else {
+      restoreBackgroundServices();
+    }
+  }
+
+  private void restoreBackgroundServices() {
     RemotePollService.restoreIfEnabled(this, false);
     PeakReminderService.restoreIfEnabled(this, false);
+  }
+
+  private final class FirstNavigation extends WebViewListener implements Runnable {
+    // Capacitor iterates a live listener list. Remove this listener only
+    // after the callback returns. Never wait for JS or for page completion.
+    @Override public void onPageStarted(WebView view) { main.post(this); }
+    @Override public void onReceivedError(WebView view) { main.post(this); }
+    @Override public void onReceivedHttpError(WebView view) { main.post(this); }
+
+    @Override public void run() {
+      if (firstNavigation != this) return;
+      cancel();
+      restoreBackgroundServices();
+    }
+
+    void cancel() {
+      firstNavigation = null;
+      main.removeCallbacks(this);
+      bridge.removeWebViewListener(this);
+      WebView web = bridge.getWebView();
+      web.setWillNotDraw(false);
+      web.invalidate();
+    }
   }
 
   @Override
   public void onResume() {
     super.onResume();
+    if (FloatingShortcutService.enabled(this)) FloatingShortcutService.setEnabled(this, true);
     cloudRelayForeground = true;
     main.post(updateBridge::showPendingUpdate);
-    if (cloudRelayPortalOpened) {
+    boolean returningFromPortal = cloudRelayPortalOpened;
+    if (returningFromPortal) {
       cloudRelayPortalOpened = false;
       cloudRelayRegistration.invalidate();
     }
     main.removeCallbacks(pollCloudRelay);
-    main.post(pollCloudRelay);
+    // The automatic registration check creates a second WebView. Give the
+    // home page a head start. Explicit requests and later resumes stay immediate.
+    if (firstResume && !returningFromPortal) main.postDelayed(pollCloudRelay, 1000);
+    else main.post(pollCloudRelay);
+    firstResume = false;
     // Chromium may deliver visibilitychange late (or not at all) when a frozen
     // WebView resumes; give the client an explicit recovery signal in parallel.
-    if (getBridge() != null) {
+    if (firstNavigation == null && getBridge() != null) {
       getBridge().getWebView().evaluateJavascript(
           "window.dispatchEvent(new Event('dshremote:resume'))", null);
     }
@@ -248,16 +324,23 @@ public class MainActivity extends BridgeActivity {
 
   @Override
   public void onPause() {
+    // Hand off immediately even if Home or Lock beat the navigation.
+    if (firstNavigation != null) firstNavigation.cancel();
     cloudRelayForeground = false;
     main.removeCallbacks(pollCloudRelay);
     cloudRelayRegistration.dispose();
     if (lanDiscovery != null) lanDiscovery.cancel();
-    RemotePollService.restoreIfEnabled(this, false);
-    PeakReminderService.restoreIfEnabled(this, false);
+    restoreBackgroundServices();
     super.onPause();
   }
 
+  @Override public void onStop() {
+    FloatingShortcutService.visible(false);
+    super.onStop();
+  }
+
   @Override public void onDestroy() {
+    if (firstNavigation != null) firstNavigation.cancel();
     main.removeCallbacks(pollCloudRelay);
     cloudRelayRegistration.dispose();
     if (lanDiscovery != null) lanDiscovery.destroy();
@@ -284,7 +367,7 @@ public class MainActivity extends BridgeActivity {
         JSONObject skin = new JSONObject(json);
         String id = skin.getString("id");
         int version = skin.optInt("version");
-        if (!"dsh-skin".equals(skin.optString("schema")) || (version != 1 && version != 2) ||
+        if (!"dsh-skin".equals(skin.optString("schema")) || (version != 1 && version != 2 && version != 3) ||
             !id.matches("[a-z][a-z0-9-]{0,39}") || skin.optJSONObject("colors") == null) return false;
         return startExport(skinExport, SKIN_EXPORT_REQUEST, json, id + ".dshskin.json");
       } catch (Exception error) { return false; }
@@ -294,18 +377,27 @@ public class MainActivity extends BridgeActivity {
     // executable bytes come from the web page or an imported skin.
     @JavascriptInterface
     public synchronized boolean exportSkinSkill() {
-      try (InputStream input = getAssets().open("public/skins/custom/skill.json")) {
+      return exportBundledSkill("public/skins/custom/skill.json", "dsh-remote-skin.zip", 128 * 1024);
+    }
+
+    @JavascriptInterface
+    public synchronized boolean exportPageSkill() {
+      return exportBundledSkill("public/page-skill.json", "dsh-remote-page.zip", 192 * 1024);
+    }
+
+    private boolean exportBundledSkill(String asset, String filename, int maxBytes) {
+      try (InputStream input = getAssets().open(asset)) {
         java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
         byte[] buffer = new byte[4096];
         int length;
         while ((length = input.read(buffer)) != -1) {
-          if (bytes.size() + length > 128 * 1024) return false;
+          if (bytes.size() + length > maxBytes) return false;
           bytes.write(buffer, 0, length);
         }
         String encoded = new JSONObject(bytes.toString("UTF-8")).getString("zip");
         if (!encoded.startsWith("UEsDB")) return false;
         byte[] zip = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT);
-        return startExport(skinExport, SKIN_EXPORT_REQUEST, zip, "dsh-remote-skin.zip", "application/zip");
+        return startExport(skinExport, SKIN_EXPORT_REQUEST, zip, filename, "application/zip");
       } catch (Exception error) { return false; }
     }
 
@@ -362,6 +454,37 @@ public class MainActivity extends BridgeActivity {
         return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
       } catch (android.content.pm.PackageManager.NameNotFoundException error) {
         return "";
+      }
+    }
+
+    // Read only the installed APK's release notes, even when the gateway is
+    // offline or already advertises a different build.
+    @JavascriptInterface
+    public String getInstalledUpdateNotes() {
+      try (InputStream input = getAssets().open("public/update.json")) {
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        byte[] buffer = new byte[4096];
+        int count;
+        while ((count = input.read(buffer)) >= 0) {
+          bytes.write(buffer, 0, count);
+          if (bytes.size() > 256 * 1024) return "";
+        }
+        JSONObject manifest = new JSONObject(bytes.toString("UTF-8"));
+        String installed = getInstalledVersion().replace(".rc.", "-rc.");
+        return installed.equals(manifest.optString("version")) ? manifest.optString("notes", "") : "";
+      } catch (Exception ignored) {
+        return "";
+      }
+    }
+
+    // The previous APK may predate feature notices. Keep install timestamps local.
+    @JavascriptInterface
+    public boolean isAppUpdate() {
+      try {
+        android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+        return info.firstInstallTime > 0 && info.lastUpdateTime > info.firstInstallTime;
+      } catch (android.content.pm.PackageManager.NameNotFoundException error) {
+        return false;
       }
     }
 
@@ -664,6 +787,38 @@ public class MainActivity extends BridgeActivity {
   }
 
   private class BackgroundBridge {
+    @JavascriptInterface
+    public void setFloatingAppearance(String palette, boolean english) {
+      FloatingShortcutService.appearance(MainActivity.this, palette, english);
+    }
+
+    @JavascriptInterface
+    public boolean floatingShortcutEnabled() {
+      return FloatingShortcutService.enabled(MainActivity.this) && Settings.canDrawOverlays(MainActivity.this);
+    }
+
+    @JavascriptInterface
+    public void setFloatingShortcut(boolean enabled) {
+      runOnUiThread(() -> {
+        if (isFinishing() || isDestroyed()) return;
+        if (!enabled || Settings.canDrawOverlays(MainActivity.this)) {
+          updateFloatingShortcut(enabled);
+          return;
+        }
+        try {
+          overlayAccess.launch(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+        } catch (RuntimeException unavailable) {
+          updateFloatingShortcut(false);
+          Toast.makeText(MainActivity.this, R.string.floating_failed, Toast.LENGTH_SHORT).show();
+        }
+      });
+    }
+
+    @JavascriptInterface
+    public String takeFloatingShortcut() {
+      return FloatingShortcutService.takeShortcut();
+    }
+
     // Only public product information. Never read a user-assigned name or a device identifier.
     @JavascriptInterface
     public String getDeviceLabel() {
@@ -775,14 +930,62 @@ public class MainActivity extends BridgeActivity {
       try {
         synchronized (PendingNotifications.class) {
           SharedPreferences prefs = getSharedPreferences("dsh_remote_bg", MODE_PRIVATE);
-          if (!base.equals(prefs.getString("base", "")) || !token.equals(prefs.getString("token", ""))) return;
-          TaskNotifications.handle(MainActivity.this, base, token, new JSONObject(json), prefs.getBoolean("notify_task_done", true), replay);
+          PendingNotifications.Owner owner = PollStore.read(prefs).find(base, token);
+          if (owner == null) return;
+          TaskNotifications.handle(MainActivity.this, owner, new JSONObject(json), prefs.getBoolean("notify_task_done", true), replay);
         }
       } catch (Exception ignored) {}
     }
 
     @JavascriptInterface
+    public long notificationReadBoundary() {
+      return TaskNotifications.nextStamp();
+    }
+
+    @JavascriptInterface
+    public void readSessionNotifications(String base, String token, String sid, long before, int resultSeq, int messageSeq) {
+      if (base == null || base.isEmpty() || token == null || token.isEmpty()
+          || sid == null || sid.isEmpty() || sid.length() > 1000 || before <= 0) return;
+      synchronized (PendingNotifications.class) {
+        SharedPreferences prefs = getSharedPreferences("dsh_remote_bg", MODE_PRIVATE);
+        PendingNotifications.Owner owner = PollStore.read(prefs).find(base, token);
+        if (owner == null) return;
+        String identity = owner.key;
+        if (resultSeq > 0) TaskNotifications.readSession(MainActivity.this, identity, sid, before, resultSeq);
+        if (messageSeq > 0) RemotePollService.readMessages(identity, sid, before, messageSeq);
+      }
+    }
+
+    @JavascriptInterface
+    public void openNotificationChannel(String kind) {
+      String channel;
+      if ("approval".equals(kind) || "question".equals(kind)) channel = PendingNotifications.CHANNEL;
+      else if ("peak".equals(kind) || "valley".equals(kind)) channel = PeakReminderService.ALERT_CHANNEL;
+      else if ("goal".equals(kind) || "turn".equals(kind) || "error".equals(kind)) channel = TaskNotifications.CHANNEL;
+      else return;
+      runOnUiThread(() -> {
+        if (Build.VERSION.SDK_INT >= 26) {
+          try {
+            startActivity(new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()).putExtra(Settings.EXTRA_CHANNEL_ID, channel));
+            return;
+          } catch (RuntimeException ignored) {}
+        }
+        try {
+          startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+        } catch (RuntimeException ignored) {}
+      });
+    }
+
+    @JavascriptInterface
+    public void dismissTestNotification(String kind) {
+      if (kind == null || !kind.matches("approval|question|turn|goal|error|peak|valley")) return;
+      getSystemService(android.app.NotificationManager.class).cancel("result:test:" + kind, 1);
+    }
+
+    @JavascriptInterface
     public boolean testNotification(String kind) {
+      if ("peak".equals(kind) || "valley".equals(kind)) return PeakReminderService.test(MainActivity.this, "peak".equals(kind));
       SharedPreferences prefs = getSharedPreferences("dsh_remote_bg", MODE_PRIVATE);
       return TaskNotifications.test(MainActivity.this, prefs.getString("base", ""), prefs.getString("token", ""), kind);
     }
@@ -792,15 +995,12 @@ public class MainActivity extends BridgeActivity {
       try {
         JSONObject frame = new JSONObject(json);
         synchronized (PendingNotifications.class) {
-          // After a host/credential switch, a delayed foreground frame from the
-          // old identity must not create a new reminder. The saved pair is written
-          // by syncBgConfig() at startup and on every server/token change; the
-          // check shares the lock used by saveBackgroundConfig().
+          // The active view may belong to a different computer. Only a route
+          // still owned by this exact saved credential can deliver a reminder.
           SharedPreferences prefs = getSharedPreferences("dsh_remote_bg", MODE_PRIVATE);
-          String savedBase = prefs.getString("base", ""), savedToken = prefs.getString("token", "");
-          if (!savedBase.isEmpty() && !savedToken.isEmpty()
-              && (!base.equals(savedBase) || !token.equals(savedToken))) return;
-          PendingNotifications.handle(MainActivity.this, base, token, frame, enabled);
+          PendingNotifications.Owner owner = PollStore.read(prefs).find(base, token);
+          if (owner == null) return;
+          PendingNotifications.handle(MainActivity.this, owner, frame, enabled);
         }
       } catch (Exception ignored) {}
     }
@@ -818,12 +1018,34 @@ public class MainActivity extends BridgeActivity {
 
     @JavascriptInterface
     public boolean matchesPendingNavigation(String base, String token, String identity) {
-      return PendingNotifications.identity(base, token).equals(identity);
+      return base != null && !base.isEmpty() && token != null && !token.isEmpty()
+          && PendingNotifications.identity(base, token).equals(identity);
     }
 
     @JavascriptInterface
     public void acknowledgePendingNavigation(String value) {
-      if (pendingNavigation.equals(value)) pendingNavigation = "";
+      synchronized (navigationLock) {
+        if (pendingNavigation.equals(value)) pendingNavigation = "";
+      }
+    }
+
+    @JavascriptInterface
+    public void subscribeInbox(String base, String token, String notice) {
+      if (notice == null || !notice.matches("[a-f0-9]{64}")) return;
+      SharedPreferences prefs = getSharedPreferences("dsh_remote_bg", MODE_PRIVATE);
+      synchronized (PendingNotifications.class) {
+        PendingNotifications.Owner owner = PollStore.read(prefs).find(base, token);
+        if (owner == null) return;
+        String prefix = "poll:" + owner.key + ":";
+        if (!notice.equals(prefs.getString(prefix + "inbox_notice", ""))) {
+          RemotePollService.clearInbox(MainActivity.this, owner.key);
+          prefs.edit().putString(prefix + "inbox_notice", notice).remove(prefix + "inbox_seen").apply();
+          // Reconcile just the changed subscription instead of waiting out an old long poll.
+          if (prefs.getBoolean("enabled", false) && prefs.getBoolean("notify_inbox", false)) {
+            RemotePollService.configChanged(PollStore.read(prefs), true, false);
+          }
+        }
+      }
     }
 
     /** JS 开关变化时保存后台轮询配置，并启动/停止前台服务。 */
@@ -832,71 +1054,75 @@ public class MainActivity extends BridgeActivity {
       try {
         JSONObject o = new JSONObject(json == null ? "{}" : json);
         boolean enabled = o.optBoolean("enabled", false);
-        double intervalMin = o.optDouble("intervalMin", 0.5);
         String base = o.optString("base", "");
         String token = o.optString("token", "");
         String clientId = o.optString("clientId", "");
         boolean notifyTaskDone = o.optBoolean("notifyTaskDone", true);
+        boolean polling;
         SharedPreferences prefs = getSharedPreferences("dsh_remote_bg", MODE_PRIVATE);
         synchronized (PendingNotifications.class) {
-          String oldBase = prefs.getString("base", ""), oldToken = prefs.getString("token", "");
-          boolean changed = PollBatch.identityChanged(oldBase, oldToken, base, token);
-          if (changed) {
-            // Old host/credentials: cancel delivered reminders for that identity,
-            // drop its task run state and transcript pointers, but keep the
-            // `seen:` tombstones so an old replay cannot resurrect a reminder.
-            PendingNotifications.clearForIdentity(MainActivity.this, oldBase, oldToken);
-            TaskNotifications.clearForIdentity(MainActivity.this, oldBase, oldToken);
-            prefs.edit().remove("seq_mux").remove("seq_host").remove("epoch_mux").remove("epoch_host")
-                .remove("seeded_mux").remove("seeded_host").remove("last_success_at").remove("last_http_status").apply();
-          }
           SharedPreferences.Editor editor = prefs.edit()
-              .putBoolean("enabled", enabled)
-              .putFloat("interval_min", (float) intervalMin)
               .putString("base", base == null ? "" : base)
               .putString("token", token == null ? "" : token)
               .putString("pairing_id", o.optString("pairingId", ""))
               .putString("pairing_pin", o.optString("pairingPin", ""))
               .putString("client_id", clientId == null ? "" : clientId)
               .putBoolean("notify_task_done", notifyTaskDone);
-          if (changed || enabled && !prefs.getBoolean("enabled", false)) editor.putBoolean("login_expired", false);
-          editor.apply();
+          polling = PollStore.replace(MainActivity.this, prefs, editor, o, enabled);
         }
         Intent intent = new Intent(MainActivity.this, RemotePollService.class);
-        if (enabled) {
-          // refresh=true restarts the loop immediately, so a new interval takes
-          // effect without waiting for the old delay. onStartCommand bumps the
-          // service generation; an in-flight long poll from the previous round
-          // is discarded on return and cannot post a duplicate reminder.
-          return RemotePollService.restoreIfEnabled(MainActivity.this, true);
+        if (polling) {
+          // Running listeners are reconciled in place, independent of which
+          // host the user is viewing. Start only if no receiver is running.
+          return RemotePollService.restoreIfEnabled(MainActivity.this, false);
         } else {
-          // The enabled=false flag is stored before stopService(); an in-flight
-          // poll re-checks it under the PendingNotifications lock and returns
-          // without posting anything.
           stopService(intent);
           prefs.edit().putString("service_state", "disabled").remove("service_error").apply();
         }
-        return true;
+        return !enabled;
       } catch (Throwable ignored) {
         return false;
       }
     }
 
-    /** 设置页初始化/恢复时读取后台轮询状态。 */
+    // Restore the switches before JS syncs the paired hosts. Channel, power and
+    // per-host diagnostics are only needed when opening notification settings.
+    private JSONObject backgroundPreferences(SharedPreferences prefs) throws org.json.JSONException {
+      JSONObject o = new JSONObject();
+      o.put("enabled", prefs.getBoolean("enabled", false));
+      o.put("intervalMin", prefs.getFloat("interval_min", 0.5f));
+      o.put("loginExpired", prefs.getBoolean("login_expired", false));
+      o.put("notifyTaskDone", prefs.getBoolean("notify_task_done", true));
+      o.put("notifyInbox", prefs.getBoolean("notify_inbox", false));
+      o.put("serviceRunning", RemotePollService.isRunning());
+      o.put("serviceState", prefs.getString("service_state", "stopped"));
+      return o;
+    }
+
+    @JavascriptInterface
+    public String getBackgroundPreferences() {
+      try {
+        return backgroundPreferences(getSharedPreferences("dsh_remote_bg", MODE_PRIVATE)).toString();
+      } catch (Exception error) {
+        return getBackgroundConfig();
+      }
+    }
+
     @JavascriptInterface
     public String getBackgroundConfig() {
       try {
         SharedPreferences prefs = getSharedPreferences("dsh_remote_bg", MODE_PRIVATE);
-        JSONObject o = new JSONObject();
-        o.put("enabled", prefs.getBoolean("enabled", false));
-        o.put("intervalMin", prefs.getFloat("interval_min", 0.5f));
-        o.put("loginExpired", prefs.getBoolean("login_expired", false));
-        o.put("notifyTaskDone", prefs.getBoolean("notify_task_done", true));
-        o.put("serviceRunning", RemotePollService.isRunning());
-        o.put("serviceState", prefs.getString("service_state", "stopped"));
+        JSONObject o = backgroundPreferences(prefs);
+        synchronized (PendingNotifications.class) {
+          PollHosts hosts = PollStore.read(prefs);
+          PollHosts.Host host = hosts.hosts.get(hosts.active);
+          String prefix = host != null && prefs.getBoolean("poll_by_host", false) ? host.prefix : "";
+          o.put("hostCount", hosts.hosts.size());
+          o.put("expiredHostCount", PollStore.expired(prefs));
+          o.put("lastSuccessAt", prefs.getLong(prefix + "last_success_at", 0));
+          o.put("lastHttpStatus", prefs.getInt(prefix + "last_http_status", 0));
+        }
         o.put("serviceError", prefs.getString("service_error", ""));
-        o.put("lastSuccessAt", prefs.getLong("last_success_at", 0));
-        o.put("lastHttpStatus", prefs.getInt("last_http_status", 0));
         o.put("apiLevel", android.os.Build.VERSION.SDK_INT);
         android.os.PowerManager power = (android.os.PowerManager) getSystemService(POWER_SERVICE);
         if (power != null) {
@@ -905,11 +1131,15 @@ public class MainActivity extends BridgeActivity {
         }
         android.app.NotificationManager notifications = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (notifications != null && android.os.Build.VERSION.SDK_INT >= 24) o.put("notificationsEnabled", notifications.areNotificationsEnabled());
+        PendingNotifications.channel(MainActivity.this);
         TaskNotifications.channel(MainActivity.this);
+        PeakReminderService.channels(MainActivity.this);
         if (notifications != null && android.os.Build.VERSION.SDK_INT >= 26) {
-          android.app.NotificationChannel attention = notifications.getNotificationChannel("dsh_remote_attention");
+          android.app.NotificationChannel attention = notifications.getNotificationChannel(PendingNotifications.CHANNEL);
           android.app.NotificationChannel results = notifications.getNotificationChannel(TaskNotifications.CHANNEL);
-          o.put("attentionChannelEnabled", attention == null || attention.getImportance() != android.app.NotificationManager.IMPORTANCE_NONE);
+          android.app.NotificationChannel peak = notifications.getNotificationChannel(PeakReminderService.ALERT_CHANNEL);
+          o.put("peakChannelEnabled", peak != null && peak.getImportance() != android.app.NotificationManager.IMPORTANCE_NONE);
+          o.put("attentionChannelEnabled", attention != null && attention.getImportance() != android.app.NotificationManager.IMPORTANCE_NONE);
           o.put("taskChannelEnabled", results != null && results.getImportance() != android.app.NotificationManager.IMPORTANCE_NONE);
         }
         return o.toString();
@@ -922,32 +1152,18 @@ public class MainActivity extends BridgeActivity {
     public boolean savePeakReminderConfig(String json) {
       try {
         JSONObject value = new JSONObject(json == null ? "{}" : json);
-        boolean enabled = value.optBoolean("enabled", false);
-        SharedPreferences p = getSharedPreferences(PeakReminderService.PREFS, MODE_PRIVATE);
-        synchronized (PeakReminderService.class) {
-          String base = value.optString("base", ""), token = value.optString("token", "");
-          boolean changed = !base.equals(p.getString("base", "")) || !token.equals(p.getString("token", ""));
-          SharedPreferences.Editor e = p.edit().putBoolean("enabled", enabled).putString("base", base).putString("token", token)
-              .putString("pairing_id", value.optString("pairingId", ""))
-              .putString("pairing_pin", value.optString("pairingPin", "")).putString("client_id",value.optString("clientId", ""));
-          if (changed || !enabled) e.remove("schedule").remove("last_fired_at");
-          e.apply();
-          if (value.optJSONObject("policy") != null) PeakReminderService.storeSchedule(p,value.optJSONObject("policy"));
-        }
-        if (enabled) return PeakReminderService.restoreIfEnabled(MainActivity.this, false);
-        stopService(new Intent(MainActivity.this,PeakReminderService.class));
-        android.app.NotificationManager nm=getSystemService(android.app.NotificationManager.class);
-        if(nm!=null) { nm.cancel(8811);nm.cancel(8812); }
-        return true;
+        return PeakReminderService.configure(MainActivity.this, value);
       } catch (Exception error) { return false; }
     }
 
     @JavascriptInterface
     public String getPeakReminderConfig() {
       try {
-        SharedPreferences p = getSharedPreferences(PeakReminderService.PREFS, MODE_PRIVATE);
-        return new JSONObject().put("enabled",p.getBoolean("enabled",false)).put("running",PeakReminderService.isRunning())
-            .put("status",p.getString("status","stopped")).put("lastSyncAt",p.getLong("last_sync_at",0)).toString();
+        synchronized (PeakReminderService.class) {
+          SharedPreferences p = getSharedPreferences(PeakReminderService.PREFS, MODE_PRIVATE);
+          return new JSONObject().put("enabled", p.getBoolean("enabled", false)).put("running", PeakReminderService.isRunning())
+              .put("status", p.getString("status", "stopped")).put("lastSyncAt", p.getLong("last_sync_at", 0)).toString();
+        }
       } catch(Exception error) { return "{}"; }
     }
 
@@ -960,9 +1176,7 @@ public class MainActivity extends BridgeActivity {
     @JavascriptInterface
     public boolean stopPeakReminder() {
       try {
-        getSharedPreferences(PeakReminderService.PREFS, MODE_PRIVATE).edit().putBoolean("enabled",false).remove("schedule").apply();
-        stopService(new Intent(MainActivity.this, PeakReminderService.class));
-        return true;
+        return PeakReminderService.configure(MainActivity.this, new JSONObject());
       } catch (Throwable ignored) {
         return false;
       }

@@ -50,12 +50,53 @@ test('快捷切换抽屉在手机按电脑切换，在桌面保留服务器分�
   assert.match(desktopCss, /@media \(prefers-reduced-motion: reduce\)/)
 })
 
-test('快捷侧栏与底栏的待处理数量一起更新和清空', () => {
+test('竖屏侧栏默认展开最近会话，遵守隐藏偏好并将焦点还给对话页入口', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8')
+  const nodes = new Map()
+  const panels = []
+  const hidden = new Set()
+  const $ = id => {
+    if (!nodes.has(id)) nodes.set(id, {
+      dataset: {},
+      classList: { add() {}, remove() {}, contains: key => key === 'phone-portrait' },
+      setAttribute(key, value) { this[key] = value },
+      focus() { this.focused = true },
+      querySelector: () => ({}),
+    })
+    return nodes.get(id)
+  }
+  const context = vm.createContext({
+    $, document: { body: $('body') },
+    requestAnimationFrame() {}, applyGroupDrawerShortcuts() {}, readGroupDrawerHiddenShortcuts: () => hidden,
+    setGroupDrawerPanel: key => panels.push(key), groupDrawerReturnFocus: null, groupDrawerRoute: null,
+  })
+  const start = source.indexOf('function backGroupDrawer(')
+  const end = source.indexOf('\n}', source.indexOf('function closeGroupDrawer(', start)) + 2
+  vm.runInContext(source.slice(start, end), context)
+  const trigger = $('session-drawer-trigger')
+  context.openGroupDrawer(trigger)
+  assert.equal(trigger['aria-expanded'], 'true')
+  assert.equal(panels.at(-1), 'recent')
+  context.closeGroupDrawer()
+  assert.equal(trigger['aria-expanded'], 'false')
+  assert.equal(trigger.focused, true)
+  const search = $('btn-search-sessions')
+  context.openGroupDrawer(search, '')
+  assert.equal($('group-drawer').dataset.fullSearch, 'true')
+  context.backGroupDrawer()
+  assert.equal(search.focused, true)
+  assert.equal($('group-drawer').dataset.fullSearch, undefined)
+  hidden.add('recent')
+  context.openGroupDrawer(trigger)
+  assert.equal(panels.at(-1), '')
+})
+
+test('快捷侧栏、顶栏与底栏的待处理数量一起更新和清空', () => {
   const source = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8')
   const start = source.indexOf('function updatePendingBadge()')
   const end = source.indexOf('\n/*', start)
   const badges = new Map()
-  for (const id of ['nav-pending', 'group-drawer-pending']) {
+  for (const id of ['nav-pending', 'group-drawer-pending', 'quick-pending']) {
     const badge = { hidden: true, textContent: '' }
     badge.classList = { toggle(name, hidden) { assert.equal(name, 'hidden'); badge.hidden = hidden } }
     badges.set(id, badge)
@@ -103,6 +144,7 @@ test('快捷侧栏按活动时间显示最近五条会话并跳过归档、空�
     state, $: id => nodes[id], groupDrawerOpen: () => true, document: {},
     isVisibleSession: session => !session.blank && session.origin !== 'subagent',
     sessionSortTime: session => session.time,
+    phoneDate: value => String(value),
     sessionLabelOf: session => session.sessionId,
     sessionWorkspaceName: () => 'workspace',
     esc: value => value,
@@ -162,7 +204,7 @@ test('图标栏按需显示一个子面板，返回时先收起面板并还原�
 test('文件和插件预览在切换面板后丢弃旧响应', async () => {
   const source = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8')
   const start = source.indexOf('async function readGroupDrawerPreview(')
-  const end = source.indexOf('function renderGroupDrawerFiles()', start)
+  const end = source.indexOf('function groupDrawerFilesLocation(', start)
   const lists = new Map(['files', 'plugins'].flatMap(name => [
     [`group-drawer-${name}-list`, { replaceChildren() {} }],
     [`group-drawer-${name}-status`, { textContent: '' }],
@@ -257,4 +299,23 @@ test('快捷侧栏忽略切换连接前发出的中转状态请求', async () =>
   reads[0].resolve({ ok: true, json: async () => ({ category: 'direct' }) })
   await oldRead
   assert.equal(status.textContent, 'groups.drawerRoute.basic')
+})
+test('navigation swipes respect direction, distance and vertical scroll',()=>{
+  const src=fs.readFileSync(path.join(ROOT,'public/app.js'),'utf8')
+  const swipe=vm.runInNewContext(src.slice(src.indexOf('function navigationSwipe('),src.indexOf('function bindNavigationSwipe('))+';navigationSwipe')
+  for(const kind of ['reader','pane','open','list','drawer','tabs']){
+    assert.equal(swipe(kind,45,0),'')
+    assert.equal(swipe(kind,-80,60),'')
+    assert.equal(swipe(kind,62,112),'')
+  }
+  for(const kind of ['reader','pane','open']){
+    assert.equal(swipe(kind,92,7),kind)
+    assert.equal(swipe(kind,-92,7),'')
+  }
+  for(const kind of ['list','drawer']){
+    assert.equal(swipe(kind,-92,7),kind)
+    assert.equal(swipe(kind,92,7),'')
+  }
+  assert.equal(swipe('tabs',-110,8),'next')
+  assert.equal(swipe('tabs',110,8),'previous')
 })

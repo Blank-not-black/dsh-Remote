@@ -22,6 +22,12 @@ test('actual gateway: consent, device binding, immutable snapshot, receipts and 
   assert.doesNotMatch(JSON.stringify(devices.body), new RegExp(receiver + '|' + s.token))
   const send = { action: 'send', id: crypto.randomUUID(), path: path.join(s.tmpRoot, 'sample.txt'), workspaceRoot: s.tmpRoot, deviceId: register.body.id, sessionId: 'origin-session', title: '<img src=x onerror=alert(1)>', message: '请查收报告' }
   const receipt = await s.api('/admin/api/file-inbox', send)
+  const markers = async notice => (await (await fetch(s.base + '/api/events.poll?kind=mux&wait=0', {
+    headers: { authorization: 'Bearer ' + s.token, 'x-dsh-remote-inbox-notice': notice }
+  })).json()).inboxPending
+  assert.match(await markers(register.body.notice), /^[a-f0-9]{24}$/)
+  assert.equal(await markers(key()), '')
+  assert.equal((await s.api('/api/file-inbox', null, register.body.notice)).status, 403)
   assert.equal(receipt.status, 200); assert.equal(receipt.body.phase, 'pending')
   assert.equal((await(await fetch(s.base + '/health')).json()).capabilities.fileInbox, 1)
   assert.equal((await fetch(s.base + '/api/file-inbox/file?id=' + send.id, { headers: { authorization: 'Bearer ' + s.token } })).status, 404, 'bytes must only use the relay-metered /fs namespace')
@@ -37,10 +43,20 @@ test('actual gateway: consent, device binding, immutable snapshot, receipts and 
   const accept = await s.api('/api/file-inbox', { action: 'accept', id: send.id }, receiver)
   assert.ok(accept.body.ticket)
   const url = s.base + '/fs/inbox-file?id=' + send.id + '&ticket=' + accept.body.ticket
+  assert.equal(await markers(register.body.notice), '')
   const download = await fetch(url, { headers: { authorization: 'Bearer ' + s.token } })
   assert.equal(download.status, 200)
   const bytes = Buffer.from(await download.arrayBuffer())
   assert.equal(bytes.toString(), '真实文件下载内容')
+  const resume = (offset, tag) => fetch(url, {headers:{authorization:'Bearer '+s.token,range:'bytes='+offset+'-', 'if-range':tag}})
+  const tag = download.headers.get('etag')
+  assert.equal(tag, '"' + receipt.body.sha256 + '"')
+  const second = await resume(7, tag)
+  assert.equal(second.status,206)
+  assert.equal(second.headers.get('content-range'),'bytes 7-'+(bytes.length-1)+'/'+bytes.length)
+  assert.deepEqual(Buffer.from(await second.arrayBuffer()), bytes.subarray(7))
+  assert.equal((await resume(bytes.length, tag)).status,416)
+  assert.equal((await resume(5, '"old"')).status,200)
   assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), receipt.body.sha256)
   assert.equal((await s.api('/admin/api/file-inbox', { action: 'status', id: send.id, sessionId: 'different-session' })).status, 404)
   assert.equal((await s.api('/api/file-inbox', { action: 'receipt', id: send.id, phase: 'downloaded' }, receiver)).status, 200)
@@ -81,6 +97,30 @@ test('HarmonyOS receiver can retry a saved-file receipt after restart without do
   assert.equal((await download()).status, 403)
   const status = await s.api('/admin/api/file-inbox', { action: 'status', id, sessionId })
   assert.equal(status.body.phase, 'complete')
+})
+
+test('actual gateway: revocation after saving blocks registration, listing and a late complete receipt', async t => {
+  const s = await setup(t), inbox = '/api/file-inbox', receiver = key(), id = crypto.randomUUID()
+  const mode = await s.api('/admin/api/device-keys/mode', { enabled: true, note: 'phone' })
+  const device = mode.body.deviceKeys.entries[0]
+  const request = body => s.api(inbox, body, receiver, device.token)
+  const register = { action: 'register-device', name: 'DSH Remote 鸿蒙' }
+  const phone = await request(register)
+  const send = await s.api('/admin/api/file-inbox', { action: 'send', id, sessionId: 'delivery', deviceId: phone.body.id,
+    workspaceRoot: s.tmpRoot, path: path.join(s.tmpRoot, 'sample.txt') })
+  assert.equal(send.status, 200)
+  const accepted = await request({ action: 'accept', id })
+  const response = await fetch(s.base + '/fs/inbox-file?id=' + id + '&ticket=' + accepted.body.ticket,
+    { headers: { authorization: 'Bearer ' + device.token } })
+  assert.equal(response.status, 200)
+  const saved = path.join(s.tmpRoot, 'saved-before-revocation.txt')
+  fs.writeFileSync(saved, Buffer.from(await response.arrayBuffer()))
+  assert.equal((await request(null)).body.transfers[0].phase, 'downloading')
+  assert.equal((await s.api('/admin/api/device-keys/revoke', { id: device.id })).status, 200)
+  for (const action of [register, null, { action: 'receipt', id, phase: 'complete' }]) {
+    assert.equal((await request(action)).status, 401)
+  }
+  assert.equal(crypto.createHash('sha256').update(fs.readFileSync(saved)).digest('hex'), send.body.sha256)
 })
 
 test('actual gateway: upgrade merges both old address inboxes without losing pending deliveries or authorizing another receiver', async t => {
@@ -179,4 +219,46 @@ test('store: expiry, file limit, corruption, restart and changed snapshot fail c
   await assert.rejects(reopened.list('auth', receiver), /not-registered/)
   fs.writeFileSync(path.join(options.root, 'index.json'), '{broken')
   await assert.rejects(c.createFileInbox(options).devices(), /storage-invalid/)
+})
+
+test('inbox long polls wake on durable changes only for the receiver, including a missed transition during reconnect', async t => {
+  const s = await setup(t), keyA = key(), keyB = key()
+  const register = async receiver => (await s.api('/api/file-inbox', { action: 'register-device', name: 'QA' }, receiver)).body
+  const a = await register(keyA), b = await register(keyB)
+  const auth = { authorization: 'Bearer ' + s.token }
+  const cursor = await (await fetch(s.base + '/api/events.poll?kind=mux', { headers: auth })).json()
+  const poll = async (device, since, wait = 6000) => {
+    const headers = { ...auth, 'x-dsh-remote-inbox-notice': device.notice }
+    if (since) headers['x-dsh-remote-inbox-since'] = since
+    const r = await fetch(s.base + '/api/events.poll?kind=mux&pending=1&since=' + cursor.latestSeq +
+      '&epoch=' + cursor.epoch + '&wait=' + wait, { headers, signal: AbortSignal.timeout(3500) })
+    assert.equal(r.status, 200)
+    return r.json()
+  }
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const send = { action: 'send', id: crypto.randomUUID(), path: path.join(s.tmpRoot, 'sample.txt'),
+    workspaceRoot: s.tmpRoot, deviceId: a.id, sessionId: 'qa' }
+  let otherReturned = false
+  const other = poll(b, '-', 1200).then(r => { otherReturned = true; return r })
+  const first = poll(a, '-'), legacy = poll(a)
+  await pause(120)
+  assert.equal((await s.api('/admin/api/file-inbox', send)).status, 200)
+  const value = await first
+  assert.match(value.inboxPending, /^[0-9a-f]{24}$/)
+  assert.equal((await legacy).inboxPending, value.inboxPending)
+  assert.equal(value.latestSeq, cursor.latestSeq)
+  assert.deepEqual(value.events, [])
+  assert.equal(otherReturned, false)
+  // Simulate an offline receiver that missed the wake-up.
+  assert.equal((await poll(a, '-')).inboxPending, value.inboxPending)
+  let returned = false
+  const removal = poll(a, value.inboxPending).then(r => { returned = true; return r })
+  await pause(100)
+  await s.api('/admin/api/file-inbox', send)
+  await pause(100)
+  assert.equal(returned, false, 'repeated send or unchanged cursor must not wake the waiter')
+  assert.equal((await s.api('/api/file-inbox', { action: 'reject', id: send.id }, keyA)).status, 200)
+  assert.equal((await removal).inboxPending, '')
+  assert.equal((await poll(a, value.inboxPending)).inboxPending, '')
+  assert.equal((await other).inboxPending, '')
 })

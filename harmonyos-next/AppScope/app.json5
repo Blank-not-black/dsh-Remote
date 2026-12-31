@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.dshremote.app",
     "vendor": "dshremote",
-    "versionCode": 6273,
-    "versionName": "0.6.28-rc.1",
+    "versionCode": 6278,
+    "versionName": "0.6.28-rc.6",
     "icon": "$media:remote_icon",
     "label": "$string:app_name"
   }

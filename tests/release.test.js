@@ -12,19 +12,22 @@ test('standalone and npm distributions include every relative module imported by
   const shipped = new Set(JSON.parse(match[1].replaceAll("'", '"')))
   assert.ok(shipped.has('README.en.md'), 'standalone README links to its English translation')
   const npmFiles = JSON.parse(fs.readFileSync(path.join(__dirname, '../packages/plugin/package.json'), 'utf8')).files
+  // The shared skin parser ships inside the recursive skills copy in both distributions.
+  const copiedDirs = Array.from(source.matchAll(/cpSync\(join\(src, '([^']+)'\), join\(dst, '\1'\), \{ recursive: true \}\)/g), match => match[1])
   const pending = ['index.mjs'], visited = new Set()
   while (pending.length) {
     const file = pending.pop()
     if (visited.has(file)) continue
     visited.add(file)
-    assert.ok(shipped.has(file), 'standalone is missing ' + file)
-    assert.ok(npmFiles.includes(file), 'npm files list is missing ' + file)
+    assert.ok(shipped.has(file) || copiedDirs.some(dir => file.startsWith(dir + '/')), 'standalone is missing ' + file)
+    assert.ok(npmFiles.some(entry => file === entry || file.startsWith(entry + '/')), 'npm files list is missing ' + file)
     const text = fs.readFileSync(path.join(__dirname, '../packages/plugin', file), 'utf8')
-    for (const ref of text.matchAll(/\bfrom\s+['"](\.\/[^'"]+\.mjs)['"]/g)) {
+    for (const ref of text.matchAll(/\bfrom\s+['"](\.\/[^'"]+\.[cm]js)['"]/g)) {
       pending.push(path.posix.normalize(path.posix.join(path.posix.dirname(file), ref[1])))
     }
   }
   assert.ok(visited.size > 1, 'the check traverses plugin module imports')
+  assert.ok(visited.has('skills/dsh-remote-skin/scripts/pack.cjs'), 'the plugin uses the same parser as the portable skin skill')
 })
 
 test('the unsigned HarmonyOS preview is confined to v0.9.4 and must match the verified build', async t => {

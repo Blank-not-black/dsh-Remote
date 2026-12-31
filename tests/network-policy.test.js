@@ -142,7 +142,7 @@ test('Desktop first setup exposes token input without calling an unsupported pro
  const source=fs.readFileSync(path.join(__dirname,'../public/desktop/desktop.js'),'utf8'),html=fs.readFileSync(path.join(__dirname,'../public/desktop/desktop.html'),'utf8')
  assert.doesNotMatch(source.slice(source.indexOf('async function start()')),/prompt\(/)
  assert.match(html,/id="desktop-token-input" type="password" autocomplete="off"/)
- assert.match(source,/if \(!state\.token\) \{ showView\('view-settings'\)/)
+ assert.match(source,/if \(!state\.token\) \{\s+showView\('view-settings'\)/)
 })
 
 test('upstream phase separates a booting DSH from a dead one and keeps older gateways unchanged',()=>{
@@ -173,4 +173,23 @@ test('upstream phase separates a booting DSH from a dead one and keeps older gat
  assert.equal(labels('dshStarting',true),'DSH starting')
  assert.equal(labels('dshStopped',false),'DSH 未启动')
  assert.equal(labels('dshTimeout',false),'DSH 响应超时')
+})
+
+test('fallback accepts split SSE batches, rejects sequence gaps and releases the reader before polling',async()=>{
+ const {RealtimeStreams,replayPollPage}=require('../public/network.js')
+ const old=global.fetch, pages=[], cursors={mux:6,muxEpoch:'g'}
+ const api=new RealtimeStreams({pollUrl:()=> 'https://fixture.invalid/api/events.poll',headers:()=>({})})
+ api.channels.mux.eventsStream=true
+ let closed=false
+ global.fetch=async url=>{
+   assert.match(url,/events.stream.*since=6.*epoch=g/)
+   const frame=n=>'event: batch\ndata: '+JSON.stringify({ok:true,kind:'mux',epoch:'g',since:n-1,latestSeq:n,events:[{seq:n,event:'消息'+n}]})+'\n\n'
+   const data=Buffer.from(':connected\n\n'+frame(7)+frame(8)+frame(10))
+   return new Response(new ReadableStream({start(c){for(let i=0;i<data.length;i+=7)c.enqueue(data.subarray(i,i+7))},cancel(){closed=true}}),
+     {headers:{'content-type':'text/event-stream'}})
+ }
+ try{
+   const result=await api.recoverStream('mux',{},cursors,new AbortController().signal,()=>true,page=>replayPollPage(cursors,'mux',page,{apply:p=>pages.push(p)}))
+   assert.equal(result,false);assert.equal(cursors.mux,8);assert.deepEqual(pages,['消息7','消息8']);assert.ok(closed)
+ }finally{global.fetch=old}
 })

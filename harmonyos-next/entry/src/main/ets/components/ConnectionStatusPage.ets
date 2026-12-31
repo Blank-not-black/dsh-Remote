@@ -29,6 +29,7 @@ export struct ConnectionStatusPage {
   @Prop networkMode: string = 'auto';
   onExit: () => void = () => {};
   onConnect: () => void = () => {};
+  onService: () => void = () => {};
   onResync: () => Promise<boolean> = async () => false;
   onNetworkModeChange: (mode: string) => void = () => {};
   @State private status?: GatewayStatus = undefined;
@@ -481,6 +482,10 @@ export struct ConnectionStatusPage {
           UiChip({ label: this.syncing ? '正在同步…' : '重新同步', viewId: 'connection_resync',
             isEnabled: !this.syncing && this.credential !== 'rejected',
             onTap: () => { void this.resync(); } }).id('resync_connection').margin(4)
+        }
+        if (this.connection.token && this.status?.gateway === 'online' && this.credential !== 'rejected') {
+          UiChip({ label: 'DSH 服务', viewId: 'connection_service',
+            isEnabled: !this.probing && !this.syncing, onTap: () => this.onService() }).margin(4)
         }
         UiChip({ label: '复制状态摘要', viewId: 'connection_copy_summary',
           isEnabled: !!this.status && !this.probing,

@@ -25,6 +25,8 @@ async function fixture(t, { legacy = false, wrongToken = false } = {}) {
   const gatewayPort = await getFreePort(), dshPort = await getFreePort()
   fs.mkdirSync(configDir, { recursive: true }); fs.mkdirSync(path.dirname(cli), { recursive: true })
   fs.writeFileSync(path.join(configDir, 'token'), TOKEN)
+  // The simulated legacy gateway belongs to this nonstandard DSH_HOME.
+  if (legacy) fs.writeFileSync(path.join(configDir, 'dsh-launch.json'), JSON.stringify({profile:'web',env:{DSH_HOME:home}}))
   fs.cpSync(path.join(ROOT, 'packages/plugin'), remote, { recursive: true, filter: file => !file.endsWith('.apk') })
   fs.cpSync(remote, staged, { recursive: true })
   const pkg = JSON.parse(fs.readFileSync(path.join(staged, 'package.json'))); pkg.version = TARGET
@@ -99,6 +101,7 @@ async function fixture(t, { legacy = false, wrongToken = false } = {}) {
 
 test('legacy takeover and remote self-update survive host exit, package replacement and restart', { timeout: 45000 }, async t => {
   const f = await fixture(t, { legacy: true }), before = await f.ready(VERSION)
+  assert.equal(before.instance, 'default')
   await until(() => f.legacyChild.exitCode === 0, 'Old gateway did not exit gracefully')
   assert.equal(fs.readFileSync(path.join(f.home, 'legacy-audit'), 'utf8'), 'authenticated-shutdown\n')
   const firstTicket = await (await fetch(f.base + '/api/ws-ticket', { method: 'POST', headers: f.headers })).json()
@@ -146,6 +149,7 @@ test('compact old health with a different token is reported running and cannot b
 
 test('remote self-update failure after replacing files keeps service and permits guarded explicit restore', { timeout: 45000 }, async t => {
   const f = await fixture(t), before = await f.ready(VERSION), body = await f.prepare()
+  assert.match(before.instance, /^p-[a-f0-9]{24}$/)
   fs.writeFileSync(path.join(f.home, 'fail-after-replacement'), '')
   await f.api('operations', body); f.release()
   // worker 先保存终态再释放任务锁；终态本身不代表下一次写操作已经可以开始。
@@ -167,7 +171,8 @@ test('remote self-update failure after replacing files keeps service and permits
   assert.equal(restored.operations.find(row => row.id === ID).restoredBy, restoreId)
   assert.ok(fs.existsSync(path.join(f.dir, '.remote-plugin-center', 'backup-' + restoreId, 'failed-node_modules', NAME)))
   assert.equal(fs.readFileSync(path.join(f.home, 'cli-calls'), 'utf8').trim().split('\n').length, 1, 'Restore must not reinstall or retry the failed update')
-  await f.restartHost(); await f.ready(VERSION)
+  await f.restartHost()
+  assert.equal((await f.ready(VERSION)).instance, before.instance)
   assert.equal((await f.api('state')).operations.find(row => row.id === restoreId).phase, 'complete')
   t.diagnostic('Injected post-replacement CLI failure was not reported as success; live gateway stayed available; snapshot restore preserved failed files and survived host restart.')
 })

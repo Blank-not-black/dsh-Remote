@@ -15,7 +15,7 @@
 ```text
 DSH Web
   ├─ HTTP/DSH RPC ───────> gateway.js ───────> 手机 WebUI / 桌面 WebUI
-  ├─ mux/host 事件 ──────> gateway collector ─> WS 或 events.poll
+  ├─ mux/host 事件 ──────> gateway collector ─> WS、events.stream 或 events.poll
   └─ session/event ──────> plugin stats bridge -> gateway-stats.cjs
 
 DSH plugin
@@ -36,7 +36,8 @@ dshremote://pair?token=<token>&server=<url-1>&server=<url-2>...
 
 - `token` 是访问凭证，必须 URL 编码。
 - `server` 可以重复；每个值是一个 `http://` 或 `https://` 网关地址。
-- 管理页和插件快捷配对共用地址选择逻辑，合并 `lanIPs`、`DSH_REMOTE_ADVERTISE_HOSTS` 暴露的地址和按主机保存的手动地址，去重后写入全部已启用地址。IPv4 链路本地地址（169.254.0.0/16）排在其他候选之后，同组保留原顺序。下载和网页版选址不影响连接码。
+- 管理状态的 `lanIPs` 是已启用地址。`lanOptions` 提供候选项及 `ip`、`kind`、`recommended`、`enabled`、`custom`。本机插件通过 `lanChoices` 转发到仅限本地管理的 `POST /admin/api/lan-choices`。提交当前 `instance`、`host` 和 `changes` 数组。每项指定当前候选 `ip` 和布尔 `enabled`，传 `null` 恢复推荐。网关按实例持久化选择，UDP 发现、签名地址清单和设备树使用相同的启用集合。未提供候选项的旧网关保留原客户端选择逻辑。
+- 管理页和插件快捷配对合并 `lanIPs`、`DSH_REMOTE_ADVERTISE_HOSTS` 暴露的地址和按主机保存的手动地址，去重后写入全部已启用地址。IPv4 链路本地地址（169.254.0.0/16）排在其他候选之后，同组保留原顺序。下载和网页版选址不影响连接码。
 - App 使用 `URLSearchParams.getAll('server')` 读取全部地址，去重后保存到服务器列表；二维码中的 token 会绑定到每个导入地址。
 - 第一个地址作为本次扫码后的当前连接，其他地址作为备用地址。
 - 旧二维码只有一个 `server` 参数，必须继续可用。
@@ -65,6 +66,16 @@ Android 先尝试当前地址，失效时可查找已配对主机，并尝试已
 
 ## 4. 服务器列表与持久化
 
+已配对电脑由核验过的 `hostId` 标识。比较线路还要核对授权，分组名、URL、`clientId` 和 `sessionId` 均不能单独证明同一台电脑。切换连接使旧前台回调失效，后台回执仍归原连接。以下增量协议已在本地实现。升级顺序和兼容边界见[多主机重构记录](../plans/multihost-refactor-2026-12-29.md)。
+
+| 通道 | 字段和约束 |
+| --- | --- |
+| 设备树 | 设备视图增加 `roleVersion`、`roleSeq` 和可选 `roleSuspended`。只有管理者收到 `roleConflict` 详情。变更时传 `account`、`host`、`expectedRoleVersion`，解决冲突须另传 `resolveConflict` 为真。签名视图的 `retiredHosts` 表示明确退役，主机缺席不能代替退役。 |
+| 操作回执 | 能力 `receiptScope` 为 1 时，鉴权读取 `GET /api/operations?scope=1` 返回 `receiptScope`、`instanceRef`、`grantRef`、`epoch`、`access`。写入体增加 `expectedEpoch`、`expectedReceiptScope`。查询同一 ID 时可带 `expectedReceiptScope` 参数。目标不符返回 409。证明只用于匹配，不能取代凭据。 |
+| 实时事件 | WebSocket 客户端可请求 `streamEpoch=1`。网关在重放前下发一帧 `remote/events-epoch`，携带 `kind` 和 `epoch`。长轮询沿用原来的 `epoch`。应答可带 `/api/respond?expectedEpoch=…`，旧代次被拒绝。老客户端不请求新帧，仍遵循原下行协议。 |
+| 扩展与推送 | 树控制端缺少独立设备授权时，扩展请求返回 403 和 `independent-device-grant-required`，鸿蒙推送状态与回执能力提供 `unavailableReason`。鉴权失败仍按原错误处理。 |
+| 席位 | 视图的 `maxHosts`、`currency`、`priceCents`、`maxInitialPeriods` 组成下单 `quote`，本次选择的服务和月数单独传。报价变化须重新确认。 |
+
 ### Android 通知投递身份（0.8.2-rc.2）
 
 网关收集 `host/session-status`、`host/agent-error` 时，为帧顶层覆盖生成 `remoteEventId: <EVENT_STREAM_EPOCH>:host:<collector seq>`，同一帧在 WS 和 `/api/events.poll` 的 `event` 内保持一致；不使用上游 rpcId 推断投递身份。字段只作有界客户端去重，不参与鉴权；网关重启 epoch 更换。旧客户端忽略额外字段，新 Android 遇到旧网关无此字段时仅用 host 周期状态判定。只有 host 状态可建立运行周期，mux 会话日志的开始/结束不能再建立第二个周期。通知被系统拒绝时不记录已成功处理回执。
@@ -83,7 +94,35 @@ Android 先尝试当前地址，失效时可查找已配对主机，并尝试已
 - finish 为 `{step:'finish',challengeId,proof:<clientProof>}`；挑战绑定来源 IP，30 秒有效且一次使用（失败亦消耗）。每来源最多 12 次 hello、最多 32 个待处理挑战、最多 128 个来源；10 次错误 proof 关闭整个窗口。输入长度有界，不把错误内容或密钥写入日志。
 - AES-256-GCM 密钥为 HMAC-SHA256(codeKey, UTF-8(`key\n` + transcript + `\n`) || ECDH sharedSecret)，12-byte 随机 IV，AAD 为 transcript，16-byte tag。结果 `{iv,ciphertext,tag}` 均为标准 Base64，明文为 `{token,deviceId}`，新版可附带持久标识 `hostId` 供已配对主机刷新地址。成功创建可撤销的独立设备密钥后关闭配对窗口。不交付管理令牌、不自动启用独立设备密钥模式，不自动重试不确定的凭据兑换。
 - Android `NativeLan`：`search()`、`getState()`、`pair(hostId,code)`、`takePairResult()`、`cancel()`。hostId 必须来自当前搜索结果；成功凭据通过 take 一次消费，不进入发现状态。关闭/退后台递增 generation，晚到响应不能切换当前连接。
-- 鸿蒙重写版只实现发现段：当前 Wi-Fi 的 IPv4 子网广播上述查询，校验源地址同子网、报文长度与 nonce，列表显示名称、地址和延迟；选择结果只填入地址，仍需用户核对令牌或继续扫码，不调用 `/api/lan-pair`，也不交付任何凭据。
+- 鸿蒙重写版校验发现回复的同子网来源、长度与 nonce。用户可选填地址或用电脑提供的 20 位配对码调用 `/api/lan-pair`。从 6274 起保留凭据中的 `hostId`，有该标识时先执行地址证明，再向对应线路发送访问凭据。
+
+### 个人设备配对与授权
+
+Android 与鸿蒙重写版自 6274 起共用现有个人设备协议。个人配对链接包含 `device`、`ticket`、`hostId`、`pin` 和一个或多个局域网 `server`，不与 `token` 或 `secure` 混用。`POST /device-tree/pair` 只向候选地址并行提交公开挑战，核对电脑标识和二维码公钥后再向选中地址发送签名密文。电脑批准后返回设备专属的访问凭据。配对票据不写入地址簿。
+
+已配对设备使用 `POST /admin/api/tree` 的 `challenge` 和 `signed` 请求。管理操作由网关复核签名身份及角色。关联新电脑需要新电脑确认，再由原电脑处理 `approveHost`。向同组电脑转交快照使用无 Bearer 的 `POST /device-tree/exchange`，只传加密的 `blob`。协议细节以 `relay/account-tree.cjs` 和 `public/account-tree.js` 为准。
+
+Android 的旧版连接整理页会在当前直连地址通过身份核验后更新候选电脑。若只有一台电脑且没有未归属地址，客户端可用已有签名身份提交 `resumeController` 和目标 `host`。网关仅向签名有效、角色明确且仍可访问本机的控制端返回本机专属令牌。该操作不创建成员、不授予角色。已撤销、尚未明确角色或主机不符时，保留旧连接并回到正常配对流程。
+
+Android 云中转页只核对当前手机已保存的个人局域网连接。相同账户仅交换加密快照。不同账户由两端签名视图中的同一管理设备发起，经确认后依次执行迁入电脑的 `prepareConsolidation`、保留设备树的 `approveHost` 和迁入电脑的 `completeConsolidation`。迁入电脑只接受局域网直连的本人设备凭证，须为单机、单控制端、本地同步且无独立服务或申请。两阶段重新核对目标账户、原状态和资格，回执须包含同一管理设备。替换前在本机将原加密文件保留为 `owner-tree.v1.before-<原账户标识>`，与本机密钥配套，不能替代可移机备份。
+
+原凭证随迁入失效。手机将加密快照交给保留设备树，按电脑和原凭证更新对应地址，短暂中断只重取快照。仅在用户明确选择已有空位后提交 `addRelayHost`，目标电脑在线时尝试签名刷新。分配失败不下单，不自动切换资格。回归见 `tests/account-tree.test.js`、`tests/device-hub.test.js`、`tests/more-entry.test.js`。
+
+本机管理页及已授权管理控制端在 `canRename` 为真时可提交 `rename`。同时传入 `account`、`target`（`tree`、`host` 或 `device`）、`id` 和 `name`。设备树自身的 `id` 等于 `account`，旧版本只传名称的本机请求仍修改当前电脑。显示名称使用独立的 `nameSeq` 合并，避免改名覆盖并发发生的地址及角色变化。电脑名建议不超过 4 个字，沿用 26 个 UTF-16 代码单元的存储上限。树内控制端不按台数计费或限制，仍受加密快照字节预算约束。
+
+个人配对由本机确认首台控制端默认管理权限，主机本地管理权限保留。接受建议权限时 `decidePair` 可随 `role` 发送 `defaultRole`，网关会核对当前建议，变化后要求重新确认。断联的两台电脑各自批准首个默认管理设备时，合并后按设备标识保留其中一台为自动管理设备。手动授予的管理权限不参与此选择，旧凭证不会仅因同步而提权。
+
+鸿蒙 6278 在 6277 的基础上复用已有接口，沿用旧客户端协议。
+
+- 关联已有设备组时带上经管理设备核对的账户标识。设备页只从签名回复导入与当前控制设备匹配的个人授权，核对账户、来源电脑和设备标识，不把需要单独校验证书的地址当成明文候选。失去范围时撤回对应自动导入记录，手动记录单独管理。
+- `secure` 快速配对使用独立隧道，先检查指纹，再经外层 WebSocket 传输内层 TLS 数据。快速入口可以轮询 `/api/events.poll`，不注册 `/api/harmony-push`。普通中转的 PUT、DELETE 仅为该推送端点开放。中转状态读 `/relay`，本机更改走 `/admin/api/relay`，配对走 `/admin/api/relay/pair`。
+- 共享名额使用同一 `POST /admin/api/tree` 的签名请求。`refresh` 同步权益，含 `billing.services` 或 `treeReady` 的回复走共享资格，旧版按期分配仅用于原有账本。依据 `devices` 内当前控制端的 `manager` 角色和 `treeReady` 开放名额操作。确认后先用 `sync` 再核对账户、电脑、权限和具体选择，随后只提交一次 `linkRelay(id, service)`、`addRelayHost(id, service)` 或 `removeRelayHost(service, seat)`。分配仅使用选定的现有名额，不触发 `checkout` 或 `buy`。不确定时手动刷新核对。
+- 签名设备列表中的电脑名只同步至该电脑的匹配个人凭证，保留本机备注和手动线路。设备标识和令牌用于核对归属，显示名称和编号不参与鉴权。
+- 权限预设经宿主目录核对再执行 `/permission`。会话、工作区、目标和计划任务中有操作编号的写入按既有 `GET /api/operations?id=` 核对，未知结果不自动重发。目录创建用 `POST /fs/mkdir`，不会自动回滚已建目录。
+- 主机工具按宿主可用性读取 `/remote/api/` 下的 skills、teams、task-board 和 extensions。只渲染支持的声明式内容，不执行插件脚本。历史画面仅使用当前会话的 `session.attachment`，不触发新截图。主动获取画面使用 cua-snapshot 或 cua-preview，诊断目标使用 doctor/target。服务动作使用 `/admin/api/dsh` 和请求编号，结果不明时只读查询。
+- `/remote/api/extensions/` 下的 `list`、`render` 返回方法清单与声明页面。字段只写入当前页面的 `local`。动作必须匹配清单中的方法与读写属性，带参读取和写入须确认。向 `action` 提交页面编号、扩展编号、请求编号、预期修订号、方法与参数。处理中或结果未知时只查询同一三元组的 `status`，不自动重发，权限拒绝和修订冲突单独提示。
+- 仅对来源为 `builtin` 的 `example.monitor:panel` 启用自动采样。清单须声明只读、无参数的 `sample` 和 `monitor.read`，同时核对页面的 `refresh` 动作、可用按钮和 CPU、内存范围。前台每次采样完成后等待 3 秒，异常时停止。历史数据按页面与修订号去重，保留最近 60 秒。
+- 已声明 `state.patch` 的页面通过 `events` 等待变化，按页核对后重新获取不低于通知修订号的快照，保留本地编辑。图片通过 `resource` 按扩展、页面与资源编号读取，校验长度、类型和内容。离开页面时停止监听并尝试 `close`。
 
 
 手机端和桌面端共享 localStorage 的 `servers-v2`：
@@ -128,6 +167,7 @@ Android 先尝试当前地址，失效时可查找已配对主机，并尝试已
 | `/api/*` | DSH HTTP RPC 代理 | Bearer token；不得凭空发明 DSH RPC |
 | `/api/ws-ticket` | 短时 WS 凭证 | 新客户端优先使用；旧网关保留 token 回退 |
 | `/api/events.mux`、`/api/events.host` | 实时事件双通道 | downlink-only；客户端不发送应用层 ping |
+| `/api/events.stream` | 直连事件流 | WS 受阻时，轮询探测带 `check=1&fallback=1` 且返回 `eventsStream: 1` 才尝试。沿用 kind、since、epoch 与批次格式。中断后可从已处理游标恢复轮询。 |
 | `/api/events.poll` | WS 受阻时的增量轮询 | `kind` 为 `mux`/`host`，使用 `since` 序号；可选 `pending=1` 返回仍待处理请求 |
 | `/api/harmony-push` | 当前鸿蒙设备的离线推送注册 | HTTPS 或加密中转，使用独立设备 Bearer 密钥。GET 读状态，PUT 提交 `{token}`，DELETE 撤销。续期 PUT 附带上次读取的 `renewFrom`，仅在匹配当前有效注册过期时间时写入。成功返回 `{configured, expiresAt}`，未注册时过期时间为 0 |
 | `/update.json?local=<版本>` | 公开发布清单 | 根级字段服务 Android，选填的 `harmonyos` 条目独立版本化 |
@@ -171,6 +211,8 @@ DSH RPC 通用请求形态：
 `session.prompt` 必须使用 `{ sessionId, mode: "queue", content: [{ type: "text", text }] }`；带图片时在 `content` 中加入 `{ type: "image", mediaType, data, name }`，其中 `data` 是原始图片字节的 Base64。只发送图片时可省略文字块。历史图片既可内联，也可由 `attachment` 引用；`session.attachment` 按会话和引用读取。
 
 `session.search` 接收 `{query}`，返回 `{items: [{sessionId, snippet}], hasMore}`。正文由主机搜索，客户端根据当前目录的工作区和归档状态筛选结果。搜索条目没有历史序号，鸿蒙端只在会话历史中找到了相同片段时标记命中。查询最多 500 个字符，正文搜索不可用时可单独展示本地标题或会话 ID 匹配。
+
+网关先查 `session/search`。仅当宿主未挂载该方法时，才用独立的 `/api/remote.mux` 订阅 `session/searchStream`。DSH 0.4.0-rc.1 实测使用此路径。按序合并 `matches`，收到 `done` 后才返回结果，保留 `hasMore` 和索引覆盖标志 `complete`。`available` 为假返回 `session/search-disabled`。切机、客户端离开、超时、断流或累计帧超过 4 MiB 均停止读取。拒权和业务错误不会触发跨接口重试。
 
 `session.fork` 接收 `{sessionId, atSeq}` 并返回新会话的 `sessionId`。鸿蒙端使用已加载历史中的 `turn/end` 序号作为包含该事件的边界，经 `/api/operations` 提交后只以同一 ID 和方法的回执核对结果。分支操作无需发送消息。
 
@@ -278,6 +320,10 @@ Web 轮询使用 mux/host 独立长请求（wait=25000）与 since 游标；4 �
 
 `/api/events.poll` 新增可选 `epoch` 参数及响应 `epoch/reset/baseline`。网关实例变化、序号回退或缓冲截断均可触发 reset；客户端清理旧游标，处理基线和新事件，重新同步会话。baseline 来自 collector 的当前会话及待处理请求重放记录，不是完整历史。移动 Web、桌面 Web、Android 后台和 HarmonyOS 轮询都读取该实例标识。WS 仍遵守仅下行协议，慢客户端积压超过上限后断开并按既有重连/轮询机制恢复。
 
+Android 可用收件箱登记返回的 `notice` 设置 `X-Dsh-Remote-Inbox-Notice` 请求头。已认证的 mux 轮询响应可附带 `inboxPending`，只含当前凭据和设备名下的待接收标记，用逗号分隔。空字符串表示没有待接收文件，缺少字段时保留上次状态。标记不能用于接收文件。
+
+RC.28 的 Android 接收器可加 `X-Dsh-Remote-Inbox-Since`，传上次收到的标记列表，空列表用 `-` 表示。请求建立时若列表有变化，立即返回。入箱或处理结果持久化后，仅唤醒对应设备列表已变化的 mux 长轮询，响应前复查授权。该机制不推进事件序号，不向事件日志写文件名或下载票据。旧端省略此头时仍可收到等待期间的变动，旧网关按原有轮询节奏返回。收到快照与 Android 系统成功投递提醒分别记录。
+
 `/api/events.poll` 另增可选 `pending` 窄查询（`pending=1`）。响应新增 `pending` 数组，只含 collector 重放基线中仍待处理的 `approval/requested` 与 `question/requested` 记录；`since>0` 的增量轮询也能取到它们，用于补发此前未投递的提醒。`pending` 与 `since` 无关，首次/重置响应里可能与 `baseline` 重复，客户端必须按请求身份去重（Android 的 `seen:` tombstone 已保证同一请求只提醒一次）；resolved 事件在网关重放表里删除对应条目，不会复活。`pending=0` 或省略参数时响应不含该字段，其他取值返回 400 `bad-pending`。`pending` 不改变 `events`/`latestSeq`/`reset`/`baseline` 的既有语义，也不作为长轮询的唤醒条件（避免客户端拿同一快照忙轮询）。旧客户端完全兼容；旧网关忽略未知参数，新客户端退化为原来的“仅重置补发”行为。
 
 - 不把二维码、HTTP API、WS、文件传输和 DSH RPC 混成一个未经说明的“万能协议”。
@@ -308,10 +354,11 @@ Web 轮询使用 mux/host 独立长请求（wait=25000）与 since 游标；4 �
 - 任务看板：原生 `taskBoard.snapshot()` 接受 schema 6/7，投影仍返回 Remote `schema:1`；不透传新增 provider 配置或电源控制，schema 8 等未知值返回 unsupported。
 - 团队：原生状态路由 404 返回 `available:false,code:endpoint-missing`，不把 404 当成卸载证据；原生 401/403 映射 host-denied。工作区成员边界不变。
 
-### 0.9.5 电脑操作预览
+### 电脑操作预览
 
 - 手机由本轮 `tool/call` 与同一调用的 `tool/result` 关联截图。普通图片和其他工具的图片不能填充卡片。截图沿用 `session.attachment` 的会话归属校验。授权走 `user-questions/request`，响应使用原始选项，界面翻译不参与协议。
-- `GET /remote/api/cua-preview?sessionId=…` 只在网关验证过的直接私网连接上可用。网关重写桌面标记，拒绝公网、中转、转发头、只读凭据和主机地址不一致的请求。基础中转允许静态资源 `cua.js` 和单次截图，不开放实时接口。
+- `GET /remote/api/cua-preview?sessionId=…` 在直连私网和网关内置的普通、加密中转上可用。网关验证直连或已登记的中转回环连接，覆盖客户端标记为 `cua-direct` 或 `cua-relay`。拒绝只读设备、普通公网代理和 Cloudflare 临时隧道。中转只允许单个会话 ID 和可选的 `live=1`，不接受 `shot`、`status` 或窗口参数。基础 HTTP 中转允许 GET 及对应预检，响应限制为 512 KiB。
+- 打开卡片只检查可用性。手动开启才取帧，关闭卡片、切换会话或连接、进入后台及本轮结束均会停止取帧。重开卡片时默认关闭。
 - `POST /remote/api/cua-snapshot?sessionId=…` 仅接受一个会话 ID。网关区分直连与公网，拒绝只读设备和附加的实时参数。插件复核原会话、窗口和授权，按次返回 PNG，不写入会话。直连冷却 1 秒，公网 5 秒。宿主接口不兼容、授权失效或超过 10 分钟时不可用。
 - 仅 `live=1` 申请或续期 1.6 秒的实时预览。每次最多取一帧，窗口选择由桌面端 DSH 的 appCast 完成。仅本机经宿主认证的渲染端通过 `POST /remote/admin/api/cua-source` 交换任务与 JPEG。手机不可传入窗口句柄、输入事件或程序。宿主没有窗口预览能力时保留截图路径。实时帧不写入会话、磁盘和图片缓存。
 

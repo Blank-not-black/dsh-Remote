@@ -177,7 +177,7 @@ test('HarmonyOS gateway and upload services wire the tested contract into the re
   assert.match(gateway, /uploadErrorText\(status, code, message\)/)
   // The encrypted relay keeps the binary media type and always writes the body length, including 0.
   assert.match(relayHttp, /OUTBOUND_HEADERS = \[[^\]]*'Content-Type'/)
-  assert.match(relayHttp, /if \(input\.method === 'POST'\) fields \+= 'Content-Length: ' \+ \(body\?\.byteLength \?\? 0\)/)
+  assert.match(relayHttp, /if \(input\.method === 'POST' \|\| input\.method === 'PUT'\) fields \+= 'Content-Length: ' \+ \(body\?\.byteLength \?\? 0\)/)
   assert.match(fileUpload, /gateway\.uploadCapacity\(\)/)
   assert.match(fileUpload, /filePageRejection\(source\.size, this\.maxBytes\)/)
   assert.match(fileUpload, /planUploadChunks\(target\.size, FILE_UPLOAD_CHUNK_BYTES, offset\)/)

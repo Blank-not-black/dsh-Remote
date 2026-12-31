@@ -29,7 +29,7 @@
     // 输入
     'input.button', 'input.input', 'input.textarea', 'input.switch', 'input.select', 'input.slider', 'form.input',
     // 数据与状态
-    'data.table', 'data.list', 'data.empty', 'data.alert', 'state.local', 'state.patch',
+    'data.table', 'data.list', 'data.empty', 'data.alert', 'state.local', 'state.patch', 'package.pages',
     ...(canDraw ? ['draw.canvas', 'data.chart'] : []),
     ...(canAnimate ? ['motion.basic'] : []),
     // 动作与主题
@@ -438,13 +438,14 @@
     }
   }
   function applyTheme(el, theme) {
-    if (!isObj(theme)) return
     const vars = {
       primary: '--re-primary', accent: '--re-primary', background: '--re-background', surface: '--re-surface',
       surfaceAlt: '--re-surface-alt', surfaceVariant: '--re-surface-alt', text: '--re-text', secondaryText: '--re-secondary',
       muted: '--re-secondary', divider: '--re-divider', success: '--re-success', warning: '--re-warning',
       error: '--re-error', danger: '--re-error', info: '--re-primary',
     }
+    for (const prop of new Set(Object.values(vars))) el.style.removeProperty?.(prop)
+    if (!isObj(theme)) return
     for (const key of Object.keys(theme)) {
       if (!hasOwn(vars, key)) continue
       const value = colorValue(theme[key], true)
@@ -671,6 +672,8 @@
       }
       return { state: 'ok', protocol: PROTOCOL, versions: body.versions.filter(n => Number.isInteger(n)).slice(0, 8), extensions, unavailableCount }
     }
+    if (response.status === 403 && body?.error === 'independent-device-grant-required')
+      return { state:'device-grant-required', extensions:[], unavailableCount:0 }
     if (response.status === 403 && body && (body.error === 'RELAY_ROUTE_NOT_ALLOWED' || body.code === 'RELAY_ROUTE_NOT_ALLOWED')) {
       return { state: 'relay-limited', extensions: [], unavailableCount: 0 }
     }
@@ -1615,7 +1618,8 @@
       extensionMeta.methods.some(m => m.id === 'sample' && m.effect === 'read' && m.permission === 'monitor.read')
     let monitor = null, offline = false, catchupTimer
     const extensionName = typeof extensionMeta.name === 'string' && extensionMeta.name ? cleanString(extensionMeta.name, 80) : ''
-    const sourceLabel = sanitizeSource(extensionMeta.source)
+    const packaged = !preview && fallbackExtensionId.startsWith('dshui:')
+    const sourceLabel = packaged ? T('页面包','Page package') : sanitizeSource(extensionMeta.source)
     const entry = typeof opts.entry === 'string' && opts.entry ? opts.entry : 'plugins'
     const actionTimeout = finiteNumber(opts.actionTimeout, DEFAULT_ACTION_TIMEOUT)
     const renderTimeout = finiteNumber(opts.renderTimeout, DEFAULT_RENDER_TIMEOUT)
@@ -1630,6 +1634,8 @@
     // --- 会话局部状态 ---
     let closed = false
     let page = null
+    let routes = [], routeIndex = 0, liveKeys = [], companion = null
+    const drafts = new Map()
     let remote = {}
     let local = {}
     let revision = null
@@ -1729,7 +1735,13 @@
     statusEl.setAttribute('role', 'status')
     statusEl.setAttribute('aria-live', 'polite')
     const bodyEl = h('div', 're-body')
-    rootEl.append(noticeEl, bannerEl, toolbar, statusEl, bodyEl)
+    const nav = h('nav','re-pages')
+    nav.setAttribute('aria-label',T('包内页面','Package pages'))
+    const skinButton = h('button','re-companion')
+    skinButton.type = 'button'
+    nav.hidden = skinButton.hidden = true
+    skinButton.addEventListener('click',previewCompanion)
+    rootEl.append(noticeEl, bannerEl, toolbar, nav, skinButton, statusEl, bodyEl)
     applyTheme(rootEl, isObj(opts.theme) ? opts.theme : null)
     target.replaceChildren(rootEl)
 
@@ -1806,7 +1818,7 @@
     }
     function updateToolbar() {
       const title = page && isObj(page.meta) && typeof page.meta.title === 'string' && page.meta.title ? page.meta.title : (extensionName || (preview ? T('离线预览', 'Offline preview') : T('自定义扩展', 'Custom extension')))
-      titleEl.textContent = cleanString(title, 120)
+      titleEl.textContent = cleanString(routes.length > 1 && extensionName ? extensionName : title, 120)
       refreshButton.disabled = mode === 'live' && (!connected() || !!monitor && (offline || isActionBlocked('refresh')))
       if (monitor) {
         if (metaEl.firstChild !== monitor.state) metaEl.replaceChildren(monitor.state)
@@ -1816,12 +1828,24 @@
       if (sourceLabel) metaEl.append(h('span', 're-meta-chip', T('来源：', 'Source: ') + sourceLabel))
       if (mode === 'preview') metaEl.append(h('span', 're-meta-chip re-meta-preview', T('未连接主机', 'Not connected')))
       else if (page) metaEl.append(h('span', 're-meta-chip', T('修订 ', 'Revision ') + String(revision)))
-      if (extensionMeta.version) metaEl.append(h('span', 're-meta-chip', 'v' + cleanString(extensionMeta.version, 40)))
+      if (extensionMeta.version) {
+        // The installation suffix belongs to the device grant, not the author's version.
+        const version = cleanString(extensionMeta.version, 64)
+        const chip = h('span','re-meta-chip','v' + (packaged ? version.replace(/\.[a-f0-9]{24}$/,'') : version))
+        chip.title = version
+        metaEl.append(chip)
+      }
     }
 
     function pageContext() {
-      const ctx = { remote, local, device: deviceInfo() }
+      const ctx = { remote:routeRemote(), local, device: deviceInfo() }
       return ctx
+    }
+    function routeRemote() {
+      if (!routeIndex) return remote
+      const values = {...routes[routeIndex].state.remote}
+      for (const key of liveKeys) if (hasOwn(remote,key)) values[key] = remote[key]
+      return values
     }
     function deviceInfo() {
       let themeName = 'default'
@@ -2036,32 +2060,100 @@
       resources.clear()
       neededResources = new Set()
     }
+    function clearRoutes() {
+      routes = []; routeIndex = 0; liveKeys = []; companion = null
+      drafts.clear()
+      nav.replaceChildren()
+      nav.hidden = skinButton.hidden = true
+      toolbar.classList.remove('re-pages-toolbar')
+    }
+    async function previewCompanion() {
+      if (!isCurrent() || !page || !companion || skinButton.disabled || preview) return
+      const {extensionId,pageId} = page
+      skinButton.disabled = true
+      try {
+        const response = await transportRequest('POST','/render',{
+          body:{extensionId,pageId,companion:true},timeoutMs:renderTimeout
+        })
+        if (!isCurrent() || page?.pageId !== pageId) return
+        const skin = response.body?.skin
+        if (!response.ok || !response.body?.ok || !skin || !companion ||
+            ['id','revision','version','name'].some(key=>skin[key] !== companion[key])) throw new Error('skin')
+        config.previewSkin(skin)
+      } catch {
+        if (isCurrent() && page?.pageId === pageId)
+          setBanner({tone:'warning',text:T('配套皮肤读取失败，请刷新并检查页面授权。','Could not load the skin. Refresh and check device access.'),retry:true})
+      } finally { skinButton.disabled = false }
+    }
+    function chooseRoute(index) {
+      if (!page || !isCurrent() || !routes[index] || index === routeIndex) return
+      drafts.set(routeIndex,local)
+      routeIndex = index
+      setStatus(null)
+      activateRoute(false)
+      bodyEl.scrollTop = 0
+      const selected = nav.children[index]
+      selected?.focus?.({preventScroll:true})
+      selected?.scrollIntoView?.({block:'nearest',inline:'nearest'})
+    }
+    function activateRoute(preserveFocus) {
+      const route = routes[routeIndex]
+      local = drafts.get(routeIndex) || (isObj(route.state?.local) && cloneJson(route.state.local)) || {}
+      if (routes.length > 1) local.page = route.meta.id
+      components = buildComponents(get(route,'components'))
+      actions = buildActions(get(route,'actions'))
+      page.meta = safeMeta(route.meta)
+      page.theme = route.theme
+      page.body = route.body
+      for (let i=0;i<nav.children.length;i++) nav.children[i].setAttribute('aria-pressed',String(i === routeIndex))
+      applyTheme(rootEl,isObj(page.theme) ? page.theme : opts.theme)
+      updateToolbar()
+      rebuild({preserveFocus,enter:!preserveFocus})
+      sweepResources()
+    }
     function adoptSnapshot(rawPage, preserveLocal) {
       const nextPageId = rawPage.pageId
       const samePage = !!page && page.extensionId === rawPage.extensionId && page.pageId === nextPageId
-      const previousLocal = local
-      const defaults = cloneJson(isObj(rawPage.state) && isObj(rawPage.state.local) ? rawPage.state.local : {}) || {}
-      let nextLocal
-      if (preserveLocal && samePage) {
-        nextLocal = cloneJson(previousLocal) || {}
-        for (const key of Object.keys(defaults)) if (!hasOwn(nextLocal, key) && setLocalOnlyKey(key)) nextLocal[key] = defaults[key]
-      } else nextLocal = defaults
+      const keep = !!preserveLocal && samePage
+      if (!keep) clearRoutes()
+      else drafts.set(routeIndex,local)
       if (!samePage) resetResources(true)
       remote = cloneJson(isObj(rawPage.state) && isObj(rawPage.state.remote) ? rawPage.state.remote : {}) || {}
-      local = nextLocal
+      const info = rawPage.extensionId.startsWith('dshui:') && rawPage.meta?.dshui
+      routes = [rawPage,...(Array.isArray(info?.pages) ? info.pages.slice(0,7).filter(p=>isObj(p?.meta) && isObj(p?.state)) : [])]
+      liveKeys = Array.isArray(info?.keys) ? info.keys.filter(k=>['cpu','memory','uptime','feed','connected'].includes(k)) : []
+      if (!routes[routeIndex]) routeIndex = 0
+      for (const [index,draft] of drafts) {
+        const initial = routes[index]?.state?.local
+        const defaults = (isObj(initial) && cloneJson(initial)) || {}
+        for (const key of Object.keys(defaults)) if (!hasOwn(draft,key) && setLocalOnlyKey(key)) draft[key] = defaults[key]
+      }
+      nav.hidden = routes.length < 2
+      if (!nav.hidden) toolbar.classList.add('re-pages-toolbar')
+      if (!nav.hidden && (!keep || nav.children.length !== routes.length)) {
+        nav.replaceChildren(...routes.map((route,index) => {
+          const tab = h('button','re-page-tab',safeMeta(route.meta).title)
+          tab.type = 'button'
+          tab.addEventListener('click',()=>chooseRoute(index))
+          return tab
+        }))
+      }
+      companion = packaged && isObj(info?.skin) ? info.skin : null
+      skinButton.hidden = !companion || typeof config?.previewSkin !== 'function'
+      if (!skinButton.hidden) syncCompanion()
       revision = rawPage.revision
-      components = buildComponents(get(rawPage, 'components'))
-      actions = buildActions(get(rawPage, 'actions'))
       page = {
         schema: SCHEMA, version: rawPage.version, extensionId: rawPage.extensionId, pageId: nextPageId, revision,
-        meta: safeMeta(get(rawPage, 'meta')), theme: get(rawPage, 'theme'), body: get(rawPage, 'body'),
       }
       // 同一页面实例的待确认动作保留（回执/查询可能稍后到达）；新实例不再接受旧实例的回执。
       if (!samePage) { actionStates = new Map(); syncActionButtons() }
-      applyTheme(rootEl, isObj(page.theme) ? page.theme : null)
-      updateToolbar()
-      rebuild({ preserveFocus: !!preserveLocal && samePage, enter: !samePage })
-      sweepResources()
+      activateRoute(keep)
+    }
+    function syncCompanion() {
+      if (skinButton.hidden || !companion) return
+      const active = root.DSHTheme?.currentSkin?.()
+      const selected = active && active.id === companion.id && active.revision === companion.revision
+      skinButton.textContent = (selected ? T('查看配套皮肤 · ','View skin · ') : T('预览配套皮肤 · ','Preview skin · ')) + cleanString(companion.name,40)
     }
     function buildComponents(raw) {
       const map = new Map()
@@ -2305,6 +2397,10 @@
           next = resolved
         } else next = cloneJson(get(definition, 'value'))
         if (next === undefined) next = null
+        if (target === 'local.page' && routes.length > 1) {
+          chooseRoute(routes.findIndex(route=>route.meta.id === next))
+          return
+        }
         const result = setLocalPath(local, target, next)
         if (!result.ok) { setStatus({ tone: 'error', title: T('操作被拒绝', 'Rejected'), text: T('该操作只能修改页面本地状态，已忽略。', 'This action may only change page-local state; ignored.') }); return }
         if (result.changed) rebuild({ preserveFocus: true })
@@ -2479,6 +2575,7 @@
       return /unauthorized|forbidden|revoked|permission|read-only|readonly|uninstalled|disabled/.test(code)
     }
     function clearPageForRevocation() {
+      clearRoutes()
       stopMonitor()
       stopEvents()
       resetResources(true)
@@ -2804,10 +2901,12 @@
     }
     function attachListeners() {
       if (preview) return
+      if (packaged) root.addEventListener?.('dsh-theme-change',syncCompanion)
       try { if (typeof document.addEventListener === 'function') document.addEventListener('visibilitychange', onVisibilityChange) } catch (_) { /* ignore */ }
       try { if (root && typeof root.addEventListener === 'function') { root.addEventListener('online', onOnline); root.addEventListener('offline', onOffline) } } catch (_) { /* ignore */ }
     }
     function detachListeners() {
+      root.removeEventListener?.('dsh-theme-change',syncCompanion)
       try { if (typeof document.removeEventListener === 'function') document.removeEventListener('visibilitychange', onVisibilityChange) } catch (_) { /* ignore */ }
       try { if (root && typeof root.removeEventListener === 'function') { root.removeEventListener('online', onOnline); root.removeEventListener('offline', onOffline) } } catch (_) { /* ignore */ }
     }
@@ -2820,6 +2919,7 @@
         void callTransport(transport, 'POST', '/close', { body, timeoutMs: 3000 }).catch(() => {})
       }
       closed = true
+      clearRoutes()
       composingField = null
       pendingRebuild = false
       stopMonitor()
@@ -2853,7 +2953,7 @@
         for (const pair of actionStates) actionState[pair[0]] = { status: pair[1].status, requestId: pair[1].record ? pair[1].requestId || pair[1].record.requestId : undefined, querying: !!pair[1].querying }
         return {
           mode, closed, phase, extensionId: page ? page.extensionId : fallbackExtensionId, pageId: page ? page.pageId : null,
-          revision, remote: cloneJson(remote) || {}, local: cloneJson(local) || {}, actionStates: actionState,
+          revision, remote: cloneJson(routeRemote()) || {}, local: cloneJson(local) || {}, actionStates: actionState,
           status: statusState ? { tone: statusState.tone, title: statusState.title || '', text: statusState.text || '' } : null,
           banner: bannerState ? { tone: bannerState.tone, text: bannerState.text } : null,
           eventsActive, listeners: !preview && !closed, pendingResources: Array.from(resources.values()).filter(rec => rec.status === 'loading').length,

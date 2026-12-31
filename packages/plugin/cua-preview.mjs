@@ -98,9 +98,9 @@ export function createCuaPreview(ctx, now = Date.now, platform = process.platfor
   ctx.effect(() => () => { taking?.cancel(); sessions.clear(); clearTimeout(expiry); drop() }, 'dsh-remote: dispose computer preview')
 
   // Each pull renews a short lease. The caller cannot choose a desktop window.
-  function read(id, direct, live) {
+  function read(id, allowed, live) {
     const state = sessions.get(id)
-    const available = direct && now() - rendererSeen < 18000
+    const available = allowed && now() - rendererSeen < 18000
     if (state?.stopped || blocked()) return { available:false, active:false }
     if (!available || !state || state.endedAt != null || now() - state.at > 60000) return { available, active: false }
     const result = { available, active: true, app: state.app, method: state.method }

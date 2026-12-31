@@ -36,7 +36,7 @@ function createDiagnosticSchema() {
     for(const key of numbers)if(typeof input[key]==='number'&&Number.isFinite(input[key])&&input[key]>=0)out[key]=Math.min(input[key],Number.MAX_SAFE_INTEGER)
     for(const key of booleans)if(typeof input[key]==='boolean')out[key]=input[key]
     if(methods.has(input.method))out.method=input.method
-    for(const key of ['sessionRef','serverRef','announcementRef'])if(hex(input[key],16))out[key]=input[key]
+    for(const key of ['sessionRef','serverRef','hostRef','connectionRef','announcementRef'])if(hex(input[key],16))out[key]=input[key]
     if(hex(input.traceId,24))out.traceId=input.traceId
     if(Array.isArray(input.frames))out.frames=input.frames.slice(0,3).filter(f=>['app.js','desktop.js','history.js','activity.js','turn-results.js','network.js','operations.js','diagnostics.js'].includes(f?.file)&&Number.isSafeInteger(f.line)&&f.line>0&&Number.isSafeInteger(f.column)&&f.column>0).map(f=>({file:f.file,line:f.line,column:f.column}))
     return out
@@ -81,7 +81,7 @@ function createDiagnosticSchema() {
     rows=[...new Map(rows.map(row=>[JSON.stringify(row),row])).values()].sort((a,b)=>a.at-b.at)
     const now=()=>Date.now()
     const pseudonym=value=>{if(!value||!env.SHA256)return undefined;try{return new env.SHA256().update(new TextEncoder().encode(salt+'\0'+value)).hex().slice(0,16)}catch{return undefined}}
-    const trim=()=>{const before=rows.length;rows=schema.shrink(schema.retain(rows.filter(row=>row.at>now()-MAX_AGE&&row.at<=now()+60000)),schema.MAX_BYTES-3000);droppedEvents+=before-rows.length}
+    const trim=()=>{const before=rows.length,at=now();rows=schema.shrink(schema.retain(rows.filter(row=>row.at>at-MAX_AGE&&row.at<=at+60000)),schema.MAX_BYTES-3000);droppedEvents+=before-rows.length}
     function storageFacts(force=false){
       if(!force&&storageAt&&now()-storageAt<30000)return storageInventory
       const value={storageChars:0,storageKeys:0,legacyCacheChars:0,legacyCacheKeys:0,historyCacheChars:0,sessionCacheChars:0,announcementChars:0,diagnosticChars:0,indexedDbAvailable:!!env.indexedDB,storageAvailable:false}
@@ -94,7 +94,17 @@ function createDiagnosticSchema() {
       }value.storageAvailable=true}catch{}
       storageAt=now();storageInventory=value;return value
     }
-    function snapshot(force=false){let value={};try{value=config.snapshot?.()||{}}catch{};return schema.facts({...value,...storageFacts(force),droppedEvents,sessionRef:pseudonym(value.sessionId),serverRef:pseudonym(value.server||env.location?.origin),online:env.navigator?.onLine!==false})}
+    function references(fields) {
+      let owner
+      try { owner = config.owner?.() } catch {}
+      const server = fields.server || owner?.server || env.location?.origin
+      const same = owner && (!fields.server || fields.server === owner.server)
+      const host = fields.hostId || (same && owner.host) || server
+      return { serverRef:pseudonym(server), hostRef:pseudonym(host),
+        connectionRef:same ? pseudonym(JSON.stringify([run, server, owner.generation])) : undefined,
+        sessionRef:fields.sessionId ? pseudonym(JSON.stringify([host, fields.sessionId])) : undefined }
+    }
+    function snapshot(force=false){let value={};try{value=config.snapshot?.()||{}}catch{};return schema.facts({...value,...storageFacts(force),droppedEvents,...references(value),online:env.navigator?.onLine!==false})}
     function nativeHttpEvents() {
       try {
         const native = JSON.parse(env.NativeE2ee?.httpDiagnostics?.() || '[]')
@@ -142,8 +152,10 @@ function createDiagnosticSchema() {
       const saved=await transaction(db,'readonly')
       if(saved.ok&&restoredEpoch===epoch){const previous=schema.sanitizeReport(saved.value),unique=new Map();for(const row of [...(previous?.events||[]),...rows])unique.set(JSON.stringify(row),row);rows=[...unique.values()].sort((a,b)=>a.at-b.at);trim()}
     }).catch(()=>{persistence.indexeddb='failed'})
-    function backup(value){
-      pendingBackup=value
+    function backup(){
+      // The transaction snapshots the latest state after IndexedDB is ready.
+      // Avoid building a second, unused report on the navigation path.
+      pendingBackup=true
       if(!backupJob)backupJob=(async()=>{
         await ready;const db=await openDatabase()
         if(!db){pendingBackup=null;persistence.indexeddb='unavailable';return}
@@ -160,11 +172,11 @@ function createDiagnosticSchema() {
       catch(error){persistence.local='failed';if(previous!=='failed')persistFailure('local',error)
         try{persistence.session='saved';env.sessionStorage.setItem(KEY,JSON.stringify(makeReport()))}catch{persistence.session=env.sessionStorage?'failed':'unavailable'}
       }
-      return withBackup?backup(makeReport()):Promise.resolve()
+      return withBackup?backup():Promise.resolve()
     }
-    function record(kind,fields={}) {
+    function record(kind,fields={},refs=references(fields)) {
       if(!schema.kinds.has(kind))return
-      const row={at:now(),kind,...schema.facts({...fields,sessionRef:fields.sessionRef||pseudonym(fields.sessionId),serverRef:fields.serverRef||pseudonym(fields.server||env.location?.origin),announcementRef:fields.announcementRef||pseudonym(fields.announcementId)})};rows.push(row);trim()
+      const row={at:now(),kind,...schema.facts({...fields,...refs,announcementRef:fields.announcementRef||pseudonym(fields.announcementId)})};rows.push(row);trim()
       if(fields.phase==='failed'||kind==='client.error'||fields.phase==='start'&&['session.open','session.back','history.load','history.render','history.cache'].includes(kind))flush()
       else if(!timer)timer=env.setTimeout?.(flush,500)
       return row
@@ -174,7 +186,12 @@ function createDiagnosticSchema() {
       for(const line of String(error?.stack||'').split('\n').slice(1,8)){const match=line.match(/(?:[/\\])(app|desktop|history|activity|turn-results|network|operations|diagnostics)\.js(?:\?[^\s:]*)?:(\d+):(\d+)\)?$/);if(match)frames.push({file:match[1]+'.js',line:Number(match[2]),column:Number(match[3])})}
       return schema.facts({category,errorName:error?.name,frames,...(/^HTTP \d{3}$/.test(message)?{httpStatus:Number(message.slice(5))}:{})})
     }
-    function start(kind,fields={}){const begun=now(),traceId=run.slice(0,12)+(++sequence).toString(16).padStart(12,'0');record(kind,{...fields,phase:'start',traceId});return {traceId,end:value=>record(kind,{...fields,...value,traceId,durationMs:now()-begun}),fail:error=>record(kind,{...fields,...errorFacts(error),phase:'failed',traceId,durationMs:now()-begun})}}
+    function start(kind,fields={}){
+      const refs=references(fields),begun=now(),traceId=run.slice(0,12)+(++sequence).toString(16).padStart(12,'0')
+      record(kind,{...fields,phase:'start',traceId},refs)
+      return {traceId,end:value=>record(kind,{...fields,...value,traceId,durationMs:now()-begun},refs),
+        fail:error=>record(kind,{...fields,...errorFacts(error),phase:'failed',traceId,durationMs:now()-begun},refs)}
+    }
     function nativeSnapshot(){try{const value=JSON.parse(env.NativeBackground?.getBackgroundConfig?.()||'{}');return schema.facts({...value,httpStatus:value.lastHttpStatus})}catch{return {}}}
     function configure(value){config=value;record('client.lifecycle',{status:env.document?.visibilityState==='hidden'?'hidden':'visible',...nativeSnapshot()});mount()}
     function clear(){epoch++;rows=[];droppedEvents=0;try{env.NativeE2ee?.clearHttpDiagnostics?.()}catch{};flush();refreshPreview()}

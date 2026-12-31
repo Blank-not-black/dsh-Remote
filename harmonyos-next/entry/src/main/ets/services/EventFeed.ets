@@ -460,7 +460,8 @@ export class EventFeed {
         }
       });
       openTimer = setTimeout(finish, this.policy.handshakeTimeout);
-      void socket.connect(address, { header: target.headers, pingInterval: 30, pongTimeout: 30 })
+      void socket.connect(address, { header: target.headers, pingInterval: 30, pongTimeout: 30,
+        proxy: this.origin.connection.computerId ? 'no-proxy' : 'system' })
         .then((started: boolean) => {
           if (ended && started) close();
           else if (!started) finish();

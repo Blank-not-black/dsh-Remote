@@ -104,6 +104,15 @@ test('approved applicants can download a short-lived activation file and still c
   assert.equal(JSON.stringify([...h.storage]).includes(file.code), false)
 })
 
+test('a detached original host no longer offers an unusable activation key', async () => {
+  const h = harness(false, async url => url.endsWith('/config') ? response({ open: true, activationFiles: true }) :
+    response({ ...credential, status: 'approved', activationAvailable: false, serverTime: Date.now(), expiresAt: Date.now() + 60000 }), credential)
+  await settle()
+  assert.equal(h.get('download-activation').hidden, true)
+  assert.equal(h.get('claim').hidden, true)
+  assert.match(h.get('status').textContent, /原主机已移出中转/)
+})
+
 test('bound Android renewal uses only the in-memory host session and never changes a saved private application', async () => {
   const key = 'dsh-relay-sponsor-application-v1', original = JSON.stringify(credential), saved = new Map([[key, original]])
   const id = 'R' + 'B'.repeat(16), token = 'hr1.' + 'c'.repeat(43), orderId = 'R' + 'C'.repeat(16)
@@ -139,8 +148,8 @@ test('bound Android renewal uses only the in-memory host session and never chang
   assert.ok(!String(h.get('recovery-code').value).includes(token))
 })
 
-test('Android renewal and current-month data pack shortcuts focus the selected plan and use server pricing', async () => {
-  for (const [hash, target] of [['#renew', 'renewal'], ['#add-packs', 'add-packs']]) {
+test('Android renewal shortcuts focus the selected plan and use server pricing', async () => {
+  for (const [hash, target] of [['#renew', 'renewal']]) {
     const saved = new Map([['dsh-relay-sponsor-application-v1', JSON.stringify(credential)]])
     const h = harness(false, async (url, options) => {
       assert.equal(options.method, 'GET')
@@ -152,12 +161,8 @@ test('Android renewal and current-month data pack shortcuts focus the selected p
     await settle()
     assert.equal(h.get(target).focused, true)
     h.get('renewal-count').value = '2'
-    h.get('renewal-packs-1').value = '1'
     h.fire('renewal-count', 'change')
-    assert.match(h.get('renewal-total').textContent, /¥18.*10 GB.*5 GB/)
-    h.get('addon-count').value = '2'
-    h.fire('addon-count', 'change')
-    assert.match(h.get('addon-total').textContent, /10 GB.*¥12/)
+    assert.match(h.get('renewal-total').textContent, /¥12.*一起延期/)
   }
 })
 
@@ -185,7 +190,6 @@ test('Android management links without a saved credential open recovery before o
   assert.equal(h.get('recovery-card').hidden, false)
   assert.equal(h.get('renewal-order').hidden, false)
   assert.equal(h.get('renewal').focused, true)
-  assert.equal(h.get('add-packs').hidden, false)
   assert.equal(h.get('first-application').hidden, true)
   assert.equal(persistent.size, 1)
 })
@@ -223,7 +227,7 @@ test('a saved completed add-on opens renewal with the original authorized servic
   await settle()
   assert.equal(h.get('first-application').hidden, true)
   assert.equal(h.get('renewal').focused, true)
-  assert.match(h.get('status').textContent, /流量包审核通过/)
+  assert.match(h.get('status').textContent, /历史订单审核通过/)
   assert.equal(h.get('renewal-target').textContent, '续费对象 · 原申请 ' + credential.id)
   const date = new Date(expiresAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
   assert.equal(h.get('service-expiry').textContent, '服务有效期至 ' + date + '（北京时间）')
@@ -754,19 +758,19 @@ test('editing contact while fetching the QR discards the old image and App re-en
 for (const legacy of [true, false]) test('bound checkout keeps contact private on ' + (legacy ? 'legacy' : 'current') + ' broker', async () => {
   const storage = new Map(), calls = [], id = 'R' + 'C'.repeat(16), token = 'hr1.' + 'b'.repeat(43)
   const now = Date.now(), draft = { id, status: 'draft', serverTime: now, reservedUntil: now + 60000, contactSaved: false,
-    order: { kind: 'packs', amountCents: 500, periods: [{ startsAt: now, expiresAt: now + 86400000, packs: 1 }] } }
+    order: { kind: 'renew', amountCents: 500, periods: [{ startsAt: now, expiresAt: now + 86400000, packs: 0 }] } }
   if (legacy) delete draft.contactSaved
   const h = harness(false, async (url, options) => {
     calls.push({ url, options })
     if (url.endsWith('/config')) return response(legacy ? legacyConfig : { ...legacyConfig, contactBeforePayment: true, mailEnabled: true })
-    if (url.endsWith('/add-packs')) return response({ id, token }, 201)
-    if (url.endsWith(credential.id)) return response({ id: credential.id, status: 'approved', orderOptions: { addPacks: 1 } })
+    if (url.endsWith('/renew')) return response({ id, token }, 201)
+    if (url.endsWith(credential.id)) return response({ id: credential.id, status: 'approved', renewable: true, orderOptions: { renewalPeriods: 1 } })
     if (url.endsWith('/contact')) draft.contactSaved = true
     return response({ ...draft })
   }, null, Date, '#bound', storage)
   h.emit('message', { data: 'dsh-host-billing:' + credential.id + '.' + token })
   await settle()
-  h.fire('begin-addon'); await settle()
+  h.fire('renew'); await settle()
   assert.equal(h.get('email').value, '')
   assert.equal(h.get('send-code').hidden, true)
   await showPayment(h)
@@ -986,7 +990,7 @@ test('first application uses the existing draft flow and foregrounds the next st
 
 test('new checkout locks the server quote, submits a proof and delivers the activation key after approval', async () => {
   const now = Date.now(), calls = []
-  const order = { kind: 'open', amountCents: 1500, periods: [{ startsAt: now, expiresAt: now + 30 * 86400000, packs: 2 }] }
+  const order = { kind: 'open', amountCents: 500, periods: [{ startsAt: now, expiresAt: now + 30 * 86400000, packs: 0 }] }
   const current = { id: credential.id, status: 'draft', order, serverTime: now, reservedUntil: now + 60000 }
   const h = harness(false, async (url, options) => {
     calls.push({ url, options })
@@ -1004,16 +1008,15 @@ test('new checkout locks the server quote, submits a proof and delivers the acti
   assert.equal(h.get('order-package').hidden, false)
   assert.equal(h.get('initial-term-selection').hidden, true)
   assert.equal(h.get('initial-total').textContent, '¥5')
-  h.get('initial-packs').value = '2'
-  h.fire('initial-packs', 'change')
-  assert.match(h.get('initial-entitlements').textContent, /15 GB.*文件传输/)
+  assert.match(h.get('initial-entitlements').textContent, /3 台主机共享/)
   h.fire('begin'); await settle()
-  assert.deepEqual(JSON.parse(calls.find(call => call.options.method === 'POST').options.body), { packs: [2] })
-  assert.equal(h.get('quote-total').textContent, '¥15')
-  assert.match(h.get('quote-periods').children[0].children[1].textContent, /2 包 · 15 GB · ¥15/)
+  assert.deepEqual(JSON.parse(calls.find(call => call.options.method === 'POST').options.body), { packs: [0] })
+  assert.equal(h.get('quote-total').textContent, '¥5')
+  assert.match(h.get('quote-periods').children[0].children[1].textContent, /¥5/)
   assert.equal(h.get('amount').readOnly, true)
   assert.equal(h.get('order-quote').focused, true)
   assert.equal(h.get('step-pay')['aria-current'], 'step')
+  assert.match(h.get('verify-help').textContent, /付款时保存的邮箱.*补交截图.*切勿重复付款/)
   assert.equal(h.get('payment').hidden, true)
   await showPayment(h, 'invalid')
   assert.match(h.get('message').textContent, /有效的接收邮箱/)
@@ -1030,11 +1033,11 @@ test('new checkout locks the server quote, submits a proof and delivers the acti
   h.tick(5000); await settle()
   assert.equal(calls.filter(call => call.url.endsWith('/qr')).length, 1)
 
-  h.get('amount').value = '5'
+  h.get('amount').value = '25'
   h.get('proof').files = [{ size: 100, data: 'data:image/png;base64,dGVzdA==' }]
   h.fire('application-form', 'submit'); await settle()
   const submitted = calls.find(call => call.url.endsWith(credential.id) && call.options.method === 'POST')
-  assert.equal(JSON.parse(submitted.options.body).amount, '15.00')
+  assert.equal(JSON.parse(submitted.options.body).amount, '5.00')
   assert.equal(h.get('payment').hidden, true)
   assert.equal(h.get('step-review')['aria-current'], 'step')
   assert.match(h.get('status').textContent, /等待人工审核/)
@@ -1048,9 +1051,9 @@ test('new checkout locks the server quote, submits a proof and delivers the acti
   assert.ok(calls.every(call => !call.url.includes(credential.token)))
 })
 
-test('initial checkout quotes three terms with individual packs and excludes deselected terms', async () => {
+test('initial checkout quotes three terms at the fixed price and excludes deselected terms', async () => {
   const now = Date.now(), month = 30 * 86400000, requests = []
-  const order = { kind: 'open', amountCents: 3000, periods: [0, 1, 2].map((packs, i) => ({ startsAt: now + i * month, expiresAt: now + (i + 1) * month, packs })) }
+  const order = { kind: 'open', amountCents: 1500, periods: [0, 0, 0].map((packs, i) => ({ startsAt: now + i * month, expiresAt: now + (i + 1) * month, packs })) }
   const h = harness(false, async (url, options) => {
     if (url.endsWith('/config')) return response({ open: true, remaining: 1, serviceOrders: true, maxInitialPeriods: 3 })
     if (url.endsWith('/applications')) {
@@ -1063,23 +1066,18 @@ test('initial checkout quotes three terms with individual packs and excludes des
   assert.equal(h.get('initial-term-selection').hidden, false)
   assert.equal(h.get('initial-count').value, '1')
   h.get('initial-count').value = '3'
-  h.get('initial-packs-2').value = '1'
-  h.get('initial-packs-3').value = '2'
   h.fire('initial-count', 'change')
-  assert.equal(h.get('initial-pack-field-2').hidden, false)
-  assert.equal(h.get('initial-pack-field-3').hidden, false)
-  assert.equal(h.get('initial-total').textContent, '¥30')
-  assert.match(h.get('initial-entitlements').textContent, /3 个服务月.*按期发放/)
+  assert.equal(h.get('initial-total').textContent, '¥15')
+  assert.match(h.get('initial-entitlements').textContent, /3 个服务月.*3 台主机共享/)
   h.get('initial-count').value = '2'
   h.fire('initial-count', 'change')
-  assert.equal(h.get('initial-pack-field-3').hidden, true)
-  assert.equal(h.get('initial-total').textContent, '¥15')
+  assert.equal(h.get('initial-total').textContent, '¥10')
   h.get('initial-count').value = '3'
   h.fire('initial-count', 'change')
   h.fire('begin'); await settle()
-  assert.deepEqual(requests, [{ packs: [0, 1, 2] }])
-  assert.equal(h.get('quote-total').textContent, '¥30')
-  assert.deepEqual(h.get('quote-periods').children.map(row => row.children[1].textContent), ['5 GB · ¥5', '1 包 · 10 GB · ¥10', '2 包 · 15 GB · ¥15'])
+  assert.deepEqual(requests, [{ packs: [0, 0, 0] }])
+  assert.equal(h.get('quote-total').textContent, '¥15')
+  assert.deepEqual(h.get('quote-periods').children.map(row => row.children[1].textContent), ['¥5', '¥5', '¥5'])
 })
 
 test('older checkout markup still posts one initial term when the server permits three', async () => {
@@ -1095,7 +1093,7 @@ test('older checkout markup still posts one initial term when the server permits
   await settle()
   h.get('initial-packs').value = '1'
   h.fire('begin'); await settle()
-  assert.deepEqual(requests, [{ packs: [1] }])
+  assert.deepEqual(requests, [{ packs: [0] }])
 })
 
 test('a locked checkout hides the payment code when its local deadline elapses', async () => {
@@ -1112,10 +1110,10 @@ test('a locked checkout hides the payment code when its local deadline elapses',
   assert.match(h.get('quote-deadline').textContent, /付款窗口已结束/)
 })
 
-test('new renewal quotes selected packs per month and keeps the original application recoverable', async () => {
+test('new renewal quotes one shared term and keeps the original application recoverable', async () => {
   const calls = [], now = Date.now(), renewed = { id: 'R9988776655443322', token: 'b'.repeat(43) }
-  const order = { kind: 'renew', amountCents: 2500, periods: [{ startsAt: now, expiresAt: now + 86400000, packs: 1 },
-    { startsAt: now + 86400000, expiresAt: now + 172800000, packs: 2 }] }
+  const order = { kind: 'renew', amountCents: 1000, periods: [{ startsAt: now, expiresAt: now + 86400000, packs: 0 },
+    { startsAt: now + 86400000, expiresAt: now + 172800000, packs: 0 }] }
   const h = harness(false, async (url, options) => {
     calls.push({ url, options })
     if (url.endsWith('/config')) return response({ open: true, remaining: 0, serviceOrders: true })
@@ -1125,13 +1123,12 @@ test('new renewal quotes selected packs per month and keeps the original applica
     return response({ id: renewed.id, status: 'draft', order, renewal: true, reservedUntil: now + 60000, serverTime: now })
   }, credential)
   await settle()
-  assert.equal(h.get('add-packs').hidden, false)
   assert.match(h.get('renewal-detail').textContent, /最多预付三个服务月.*本次最多可续 2 个服务月/)
-  h.get('renewal-count').value = '2'; h.get('renewal-packs-1').value = '1'; h.get('renewal-packs-2').value = '2'
+  h.get('renewal-count').value = '2'
   h.fire('renewal-count', 'change')
-  assert.match(h.get('renewal-total').textContent, /¥25/)
+  assert.match(h.get('renewal-total').textContent, /¥10/)
   h.fire('renew'); await settle()
-  assert.deepEqual(JSON.parse(calls.find(call => call.url.endsWith('/renew')).options.body), { packs: [1, 2] })
+  assert.deepEqual(JSON.parse(calls.find(call => call.url.endsWith('/renew')).options.body), { packs: [0, 0] })
   assert.match(h.get('quote-deadline').textContent, /最多预付三个服务月，含当前期和已预付的未来期/)
   assert.equal(h.get('return-application').hidden, false)
   assert.equal(JSON.parse(h.storage.get('dsh-relay-sponsor-application-v1')).parent.id, credential.id)
@@ -1140,12 +1137,23 @@ test('new renewal quotes selected packs per month and keeps the original applica
   assert.match(h.get('status').textContent, new RegExp(credential.id))
 })
 
+test('reopened checkout shows the earlier number to the operator without prefilling a payment', async t => {
+  const from = Date.parse('2026-12-29T18:08:52.208+08:00')
+  const h = await reviewFixture(t, { row: {
+    order: { kind: 'open', amountCents: 500, periods: [{ startsAt: from, expiresAt: from + 86400000, packs: 0 }] },
+    paymentDraft: { id: 'R9988776655443322', from }
+  } })
+  assert.match(h.get('review-info').textContent, /R9988776655443322.*18:08:52.*备注/)
+  assert.equal(h.get('paid-at').value, '')
+  assert.ok(!h.calls.some(call => call.url.endsWith('/approve')))
+})
+
 test('the operator must enter the exact actual payment for an order before approving', async t => {
   const startsAt = Date.parse('2026-11-18T12:00:00+08:00')
   const h = await reviewFixture(t, { row: { order: { kind: 'open', amountCents: 1000, periods: [{ startsAt, expiresAt: startsAt + 86400000, packs: 1 }] } } })
   assert.equal(h.get('verified-amount').required, true)
   assert.equal(h.get('paid-at').required, true)
-  assert.match(h.get('review-periods').children[0].children[1].textContent, /10 GB · ¥10/)
+  assert.match(h.get('review-periods').children[0].children[1].textContent, /¥10/)
   h.get('paid-at').value = '2026-11-18T12:00:00'
   h.get('verified-amount').value = '5'
   h.fire('review-form', 'submit'); await settle()
@@ -1182,4 +1190,27 @@ test('opening a confirmation link only displays a prompt; the explicit button se
   assert.equal(JSON.parse(calls.find(call => call.options.method === 'POST').options.body).code, token)
   assert.ok(calls.every(call => !call.url.includes(token)))
   assert.match(h.get('confirm-email-status').textContent, /已确认收信/)
+})
+
+test('one-time device tree handoff opens only the scoped application, without replacing a personal record', async () => {
+  const ticket = 'j'.repeat(43)
+  const order = { id: 'R1234567890ABCDEF', token: 'p'.repeat(43) }
+  const calls = []
+  const h = harness(false, async (url, options) => {
+    calls.push(url)
+    if (url.endsWith('/tree-order')) {
+      assert.deepEqual(JSON.parse(options.body), { ticket })
+      return response(order)
+    }
+    if (url.endsWith('/config')) return response({ open: true, serviceOrders: true, priceCents: 500 })
+    assert.equal(url, '/sponsor/api/applications/' + order.id)
+    assert.equal(options.headers.authorization, 'Bearer ' + order.token)
+    return response({ id: order.id, status: 'approved', treeOrder: true, expiresAt: Date.now() + 60000 })
+  }, credential, Date, '#tree-order=' + ticket)
+  await settle()
+  assert.ok(calls.every(url => !url.includes(ticket)))
+  assert.equal(h.get('claim').hidden, true)
+  assert.match(h.get('status').textContent, /刷新权益/)
+  assert.equal(JSON.parse(h.storage.get('dsh-relay-sponsor-application-v1')).id, credential.id)
+  assert.equal(JSON.parse(h.storage.get('dsh-relay-sponsor-application-v1-tree')).id, order.id)
 })

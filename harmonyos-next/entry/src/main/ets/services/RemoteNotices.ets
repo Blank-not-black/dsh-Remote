@@ -96,12 +96,23 @@ export class RemoteNotices {
     this.tasks.forEach((publication, run) => this.cancelTask(run, publication));
   }
 
+  async testNotification(type: string): Promise<boolean> {
+    if (!['approval', 'ended', 'error'].includes(type) || !this.enabled) return false;
+    const approval = type === 'approval';
+    const result = await this.publish({ id: ++this.sequence, group: approval ? PENDING_GROUP : TASK_GROUP,
+      action: '', payload: '', expiresAt: Date.now() + 120000,
+      title: 'DSH Remote · 测试' + (approval ? '审批提醒' : type === 'ended' ? '本轮结束' : '执行失败'),
+      text: '这是本机测试通知，没有真实任务或待处理请求。' }, () => this.enabled);
+    return result !== undefined;
+  }
+
   postTask(hostId: string, result: TaskResult): Promise<void> {
     if (!this.enabled) return Promise.resolve();
     const now = Date.now();
     const prior = this.tasks.get(result.run);
     const expiresAt = prior?.notice.expiresAt ?? now + PENDING_NOTICE_LIFETIME;
-    const target: TaskNoticeTarget = { hostId: hostId, sessionId: result.sessionId, kind: 'task', expiresAt: expiresAt };
+    const target: TaskNoticeTarget = { hostId: hostId, sessionId: result.sessionId, kind: 'task', expiresAt: expiresAt,
+      eventSeq: result.eventSeq };
     const payload = JSON.stringify(target);
     if (!parseTaskNotice(payload, now)) return Promise.resolve();
     this.tasks.forEach((publication, run) => {
@@ -167,7 +178,7 @@ export class RemoteNotices {
       if (!this.enabled || !isCurrent() || !await this.permission()) return undefined;
       const info = this.context.abilityInfo;
       const parameters: Record<string, Object> = {};
-      parameters[PENDING_NOTICE_PARAM] = notice.payload;
+      if (notice.payload) parameters[PENDING_NOTICE_PARAM] = notice.payload;
       const intent = await wantAgent.getWantAgent({
         wants: [{
           bundleName: info.bundleName, abilityName: info.name, moduleName: info.moduleName,

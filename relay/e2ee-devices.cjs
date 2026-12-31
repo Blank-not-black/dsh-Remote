@@ -14,13 +14,15 @@ class DeviceStore{
       if(stat.isSymbolicLink()||!stat.isFile()||stat.size>256*1024)throw fault('E2EE_DEVICE_STATE_INVALID')
       try{this.state=JSON.parse(fs.readFileSync(this.file,'utf8'))}catch{throw fault('E2EE_DEVICE_STATE_INVALID')}
       if(this.state?.schema!==1||this.state.fingerprint!==this.fingerprint||!Array.isArray(this.state.devices)
-        ||this.state.devices.length>64||this.state.devices.some(d=>!ID.test(d?.id||'')||!HASH.test(d?.routeTokenHash||'')||!HASH.test(d?.secretHash||'')||!Number.isFinite(d.expiresAt)||!Number.isFinite(d.createdAt)||d.revokedAt!==null&&!Number.isFinite(d.revokedAt)||typeof d.label!=='string'||!d.label.trim()||d.label.length>80||/[\x00-\x1f]/.test(d.label))
+        ||this.state.devices.some(d=>!ID.test(d?.id||'')||!HASH.test(d?.routeTokenHash||'')||!HASH.test(d?.secretHash||'')||!Number.isFinite(d.expiresAt)||!Number.isFinite(d.createdAt)||d.revokedAt!==null&&!Number.isFinite(d.revokedAt)||typeof d.label!=='string'||!d.label.trim()||d.label.length>80||/[\x00-\x1f]/.test(d.label))
         ||new Set(this.state.devices.map(d=>d.id)).size!==this.state.devices.length)throw fault('E2EE_DEVICE_STATE_INVALID')
     }else this.save({schema:1,fingerprint:this.fingerprint,devices:[]})
   }
-  save(state){
+  save(state,reserve=0){
     const temp=this.file+'.'+crypto.randomBytes(8).toString('hex')+'.tmp'
-    try{fs.writeFileSync(temp,JSON.stringify(state)+'\n',{mode:0o600,flag:'wx'});fs.renameSync(temp,this.file);this.state=state}
+    const serialized=JSON.stringify(state)+'\n'
+    if(Buffer.byteLength(serialized)+reserve>256*1024)throw fault('E2EE_DEVICE_STORAGE_FULL',409)
+    try{fs.writeFileSync(temp,serialized,{mode:0o600,flag:'wx'});fs.renameSync(temp,this.file);this.state=state}
     finally{fs.rmSync(temp,{force:true})}
   }
   active(id){const d=this.state.devices.find(d=>d.id===id);return d&&!d.revokedAt&&d.expiresAt>Date.now()?d:null}
@@ -31,16 +33,19 @@ class DeviceStore{
     const firstPublicAccessAt = Date.now()
     this.save({...this.state, devices: this.state.devices.map(row => row.id === id ? {...row, firstPublicAccessAt} : row)})
   }
-  routes(){return this.state.devices.filter(d=>this.active(d.id)).map(({id,routeTokenHash,expiresAt})=>({id,routeTokenHash,expiresAt})).sort((a,b)=>a.id.localeCompare(b.id))}
+  routes(until=Infinity){return this.state.devices.filter(d=>!d.revokedAt&&d.expiresAt>Date.now()).map(({id,routeTokenHash,expiresAt})=>({id,routeTokenHash,expiresAt:Math.min(expiresAt,until)})).sort((a,b)=>a.id.localeCompare(b.id))}
   create({label,expiresAt,publicUrl,setupId}){
     if(typeof label!=='string'||!label.trim()||label.length>80||/[\x00-\x1f]/.test(label)||!Number.isFinite(expiresAt)||expiresAt<=Date.now()||expiresAt>Date.now()+366*86400000)throw fault('INVALID_DEVICE')
     if(setupId&&this.state.devices.some(device=>device.setupId===setupId))throw fault('E2EE_SETUP_ALREADY_USED',409)
-    if(this.routes().length>=32)throw fault('E2EE_DEVICE_LIMIT',409)
     const origin=new URL(publicUrl);if(origin.protocol!=='https:'||origin.username||origin.password)throw fault('INVALID_DEVICE')
     const id=crypto.randomBytes(16).toString('hex'),routeToken=crypto.randomBytes(32).toString('base64url'),deviceSecret=crypto.randomBytes(32).toString('base64url')
     const record={id,label:label.trim(),routeTokenHash:hash(routeToken),secretHash:hash(deviceSecret),createdAt:Date.now(),expiresAt,revokedAt:null,...(ID.test(setupId||'')?{setupId}:{})}
-    const retained=this.state.devices.filter(d=>this.active(d.id)).concat(this.state.devices.filter(d=>!this.active(d.id)).slice(-31))
-    this.save({...this.state,devices:[...retained,record]})
+    const now=Date.now(),active=d=>!d.revokedAt&&d.expiresAt>now
+    const retained=this.state.devices.filter(active).concat(this.state.devices.filter(d=>!active(d)).slice(-31))
+    // Leave room for both timestamps even when the last pairing fills the store.
+    const devices=[...retained,record]
+    const reserve=devices.reduce((n,d)=>n+(active(d)?(d.firstPublicAccessAt?12:52):0),0)
+    this.save({...this.state,devices},reserve)
     const certificate=new crypto.X509Certificate(this.identity.certificate)
     return {device:{id,label:record.label,expiresAt},pairing:{...createPairing(this.identity.certificate,HOSTNAME),protocol:DEVICE_PROTOCOL,
       relayUrl:new URL('/relay/v1/e2ee',origin).href,routeToken,deviceId:id,deviceSecret,expiresAt,

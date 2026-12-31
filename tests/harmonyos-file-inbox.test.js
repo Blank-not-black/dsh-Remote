@@ -57,6 +57,110 @@ test('HarmonyOS inbox requires acceptance to identify the listed snapshot and ch
   assert.notEqual(inboxGatewayMessage(404), inboxGatewayMessage(404, 'transfer-not-found'))
 })
 
+async function inboxPage() {
+  const page = read('../components/FileInboxPage')
+  const gateway = read('Gateway')
+  // Run the component's own registration, refresh and receipt methods without the ArkUI runtime.
+  const { Page, GatewayError } = await load([
+    source,
+    gateway.match(/export class GatewayError extends Error \{[\s\S]*?\n\}/)[0],
+    "const INBOX_PREFS = 'test', REGISTRATION_MS = 20000;",
+    'const preferences = { getPreferences: context => context };',
+    'const authorizationScope = (address, token, id) => id ? id + token : token;',
+    'export class Page {',
+    page.slice(page.indexOf('  private async register('), page.indexOf('  private async decide(')),
+    '}',
+  ].join('\n'))
+  const storage = new Map([['receiver_phone', 'a'.repeat(64)], ['receiver_other', 'b'.repeat(64)], ['receipt_phone', transfer.id]])
+  storage.flush = async () => {}
+  const actions = []
+  const reader = {
+    connection: { token: 'phone' },
+    fileInbox: async (_, action) => {
+      actions.push(action)
+      return { ...transfer, phase: 'complete' }
+    },
+    inboxTransfers: async () => [{ ...transfer, phase: 'downloading' }],
+  }
+  const view = Object.assign(new Page(), {
+    reader, context: () => storage, rows: [], ready: false, status: '', receiverKey: '', savedAwaitingReceipt: '',
+  })
+  return { view, reader, storage, actions, GatewayError }
+}
+
+test('reopening a saved file after revocation keeps the local record separate from unavailable host status', async () => {
+  const { view, reader, storage, GatewayError } = await inboxPage()
+  const register = reader.fileInbox
+  reader.fileInbox = async () => { throw new GatewayError('denied', true, 401) }
+  await view.refresh()
+  assert.equal(view.savedAwaitingReceipt, transfer.id)
+  assert.equal(storage.get('receipt_phone'), transfer.id)
+  assert.match(view.status, /无法查询传输状态/)
+  assert.doesNotMatch(view.status, /成功|已收到回执/)
+  assert.equal(view.ready, false)
+  const page = read('../components/FileInboxPage')
+  assert.match(page, /if \(this\.savedAwaitingReceipt\)\s*\{\s*Text\('文件已保存在本机。'\)/)
+  assert.match(page, /if \(this\.savedAwaitingReceipt && this\.ready\)\s*\{\s*UiChip\(\{ label: '重试发送回执'/)
+
+  reader.connection = { token: 'other' }
+  view.savedAwaitingReceipt = ''
+  await view.refresh()
+  assert.equal(view.status, (await load(source)).inboxGatewayMessage(401))
+  reader.connection = { token: 'phone' }
+  reader.fileInbox = register
+  await view.refresh(false)
+  assert.equal(view.ready, true)
+  assert.equal(view.status, '')
+  assert.equal(view.savedAwaitingReceipt, transfer.id)
+})
+
+test('denied receipt and list requests clear stale rows, then retry sends only the original receipt', async () => {
+  const { view, reader, storage, actions, GatewayError } = await inboxPage()
+  await view.refresh()
+  const send = reader.fileInbox
+  reader.fileInbox = async () => { throw new GatewayError('forbidden', true, 403) }
+  await view.retryReceipt()
+  assert.equal(view.ready, false)
+  assert.deepEqual(view.rows, [])
+  assert.match(view.status, /无法查询传输状态/)
+  assert.match(view.status, /权限/)
+  assert.equal(storage.get('receipt_phone'), transfer.id)
+  reader.fileInbox = send
+  await view.refresh()
+  const list = reader.inboxTransfers
+  reader.inboxTransfers = async () => { throw new GatewayError('denied', true, 401) }
+  await view.refresh(false)
+  assert.deepEqual(view.rows, [])
+  assert.match(view.status, /无法查询传输状态/)
+  reader.inboxTransfers = list
+  await view.refresh(false)
+  await view.retryReceipt()
+  assert.equal(view.savedAwaitingReceipt, '')
+  assert.equal(storage.has('receipt_phone'), false)
+  assert.match(view.status, /已收到回执/)
+  assert.deepEqual(actions.filter(item => item.action !== 'register-device'),
+    [{ action: 'receipt', id: transfer.id, phase: 'complete' }])
+})
+
+test('a failed receipt followed by denied listing keeps the saved marker until the host confirms', async () => {
+  const { view, reader, storage, GatewayError } = await inboxPage()
+  await view.refresh()
+  const send = reader.fileInbox
+  reader.fileInbox = async () => { throw new GatewayError('timeout') }
+  reader.inboxTransfers = async () => { throw new GatewayError('denied', true, 401) }
+  await view.retryReceipt()
+  assert.equal(view.ready, false)
+  assert.match(view.status, /无法查询传输状态/)
+  assert.equal(view.savedAwaitingReceipt, transfer.id)
+  assert.equal(storage.get('receipt_phone'), transfer.id)
+  reader.fileInbox = send
+  reader.inboxTransfers = async () => [{ ...transfer, phase: 'complete' }]
+  await view.refresh(false)
+  assert.equal(view.savedAwaitingReceipt, '')
+  assert.equal(storage.has('receipt_phone'), false)
+  assert.match(view.status, /已收到回执/)
+})
+
 test('HarmonyOS inbox download uses the ticketed file route and enforces byte count before writing', async () => {
   const gateway = read('Gateway')
   const method = gateway.slice(gateway.indexOf('  async downloadInboxFile('), gateway.indexOf('  private async streamFile('))

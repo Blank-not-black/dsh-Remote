@@ -5,9 +5,8 @@
  * `/api/operations?id=`，之后只 GET 同一编号；GET 返回 404 且
  * `{error:'operation-not-found'}` 表示网关没有这笔回执，结果不明时绝不自动重发。
  *
- * 本轮只为「普通发送 `session.prompt`」与「新建会话 `session.create`」补本机持久化。
- * 分支、继续生成与主机自动化的回执继续由 TurnBranches / Continuation / HostSchedule
- * 的既有保存方式负责，这里不复制它们的协议，也不发明新的 DSH RPC。
+ * 统一记录所有支持操作回执的写入。原有分支、继续生成与自动化页面仍持有
+ * 各自的业务上下文，操作列表仅记录操作标识、状态与本机意图指纹。
  *
  * `intent` 只在本机用于把「方法 + 载荷」对上一次，便于展示与去重；它从不发送给网关。
  * 主线用 SHA-256 计算 intent，本模块为了零依赖（可在 Node 直接执行）改用两段
@@ -72,8 +71,6 @@ export const OPERATION_LAST_ERROR_LIMIT: number = 500;
 const OPERATION_VALUE_LIMIT: number = 256 * 1024;
 const OPERATION_CLOCK_SKEW: number = 60 * 1000;
 
-// 本机落表的方法：只覆盖本轮缺持久化的两种发起动作。
-const RECORDED_METHODS: string[] = ['session.prompt', 'session.create'];
 // 查询入口接受主线 `public/operations.js` 已定义、且客户端确实使用过的写方法；
 // 这里只做白名单校验，不复用它们的持久化实现，也不为新能力发明方法名。
 const QUERY_METHODS: string[] = ['session.prompt', 'session.create', 'session.fork', 'session.continue',
@@ -101,9 +98,9 @@ export function validOperationMethod(method?: string): boolean {
   return typeof method === 'string' && QUERY_METHODS.includes(method);
 }
 
-/** 只有这两种方法会写进本机操作回执表。 */
+/** 与网关查询白名单保持一致。 */
 export function recordedOperationMethod(method?: string): boolean {
-  return typeof method === 'string' && RECORDED_METHODS.includes(method);
+  return validOperationMethod(method);
 }
 
 export function validOperationPhase(phase?: string): boolean {

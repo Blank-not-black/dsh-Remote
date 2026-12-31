@@ -166,6 +166,20 @@ test('paired Android operation submits once by native HTTP and checks the same r
   assert.doesNotMatch(JSON.stringify(diagnostics), /Bearer|private-session|fixture-app|测试/)
 })
 
+test('native scoped receipt queries permit only exact read shapes', async () => {
+  const h = harness(), starts = []
+  h.root.NativeE2ee.startOperationRequest = (...args) => starts.push(args)
+  h.root.NativeE2ee.pollHttpRequest = () => JSON.stringify({status:200,outcome:'native-response',body:'{}'})
+  const endpoint='https://paired.test/api/operations?', scoped='id=fixture-id-012345&expectedReceiptScope='+'e'.repeat(64)
+  for (const q of ['scope=1', scoped]) {
+    await h.root.fetch(endpoint+q)
+    await h.root.fetch(endpoint+q,{method:'POST',body:'{}'})
+    await h.root.fetch(endpoint+q+'&invalid=1')
+  }
+  assert.equal(starts.length,2)
+  assert.equal(h.calls.length,4)
+})
+
 test('native operation transport preserves status and abort and keeps other connections on fetch', async () => {
   const h = harness(), starts = [], cancels = []
   h.root.NativeE2ee.startOperationRequest = (...args) => starts.push(args)
@@ -242,6 +256,36 @@ for (const sameHost of [false,true]) test('E2EE import reuses a credential only 
   assert.equal(h.calls.filter(call => call[0] === 'configure').length, 1)
   assert.deepEqual(connected, sameHost ? ['https://paired.test'] : [])
   assert.ok(h.calls.filter(call => call[0] === 'fetch').every(call => call[1].startsWith('http://192.168.1.2:8787/')))
+})
+
+test('an unrelated plain host, refused policy and stale policy never clear paired computers', async () => {
+  const h=harness()
+  h.pair()
+  h.root.NativeE2ee.clear = () => h.pairs.clear()
+  let current='plain', tick, release
+  h.root.setInterval = fn => { tick=fn }
+  h.network(async url=>{
+    if (url.includes('stale.test')) await new Promise(resolve=>{release=resolve})
+    return {ok:!url.includes('failed.test'),json:async()=>({e2ee:{enabled:url.includes('paired.test')||url.includes('127.0.0.1')}})}
+  })
+  const connection=()=>{
+    const name=current
+    return {url:()=> 'https://'+name+'.test/admin/api/relay',valid:()=>current===name,headers:{}}
+  }
+  h.root.DshE2eeTransport.mount({dataset:{},append(){}},{connection})
+  const guide=h.nodes.find(n=>n.id==='relay-phone-pairing')
+  const settle=()=>new Promise(resolve=>setImmediate(resolve))
+  await settle()
+  assert.equal(guide.hidden,true)
+  assert.equal(h.pairs.size,1)
+  current='paired'; tick(); await settle()
+  assert.equal(guide.hidden,false)
+  current='stale'; tick(); await settle()
+  assert.equal(guide.hidden,true)
+  current='failed'; tick(); await settle()
+  release(); await settle()
+  assert.equal(guide.hidden,true)
+  assert.equal(h.pairs.size,1)
 })
 
 async function modePanel(h, valid=()=>true) {

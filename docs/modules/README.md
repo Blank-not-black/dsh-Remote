@@ -2,7 +2,7 @@
 
 > 目的：让每次需求都有明确的模块归属、实现边界、数据契约和验证路径，减少重复实现与跨模块冲突。
 >
-> 核对基线：`0.9.4-rc.7`（2026-12-14；HarmonyOS manifest 仍为 0.6.26）。各模块按自身标注的更新日期维护，未重审的模块不因索引基线变化而自动视为已核对。本文档描述当前代码和已确认的开发规则，不替代源码和测试。
+> 各模块按自身标注的版本和验证记录维护。0.10.1 的功能与验收范围见[候选版索引](../plans/0.10.1/README.md)。鸿蒙重写工程 `harmonyos-next/` 与旧工程 `harmonyos/` 分别编号，见[鸿蒙模块](11-harmonyos-app.md)。
 
 [用户与开发文档首页](../README.md) · [开发指南](../development.md) · [构建与发布](../release.md)
 
@@ -31,7 +31,7 @@
 | [08-shared-frontend.md](08-shared-frontend.md) | 共享前端能力 | 主题、i18n、Markdown、动效、图标、加密 |
 | [09-build-release.md](09-build-release.md) | 构建、同步与发布 | `package.json`、`scripts/`、产物 |
 | [10-tests-qa.md](10-tests-qa.md) | 测试与真实场景 QA | `tests/`、fixture、门禁 |
-| [11-harmonyos-app.md](11-harmonyos-app.md) | HarmonyOS 客户端 | `harmonyos/`（ArkTS/ArkUI） |
+| [11-harmonyos-app.md](11-harmonyos-app.md) | HarmonyOS 客户端 | `harmonyos-next/`（当前工程）、`harmonyos/`（旧工程） |
 
 ## 3. 统一模块文档格式
 

@@ -28,6 +28,9 @@ export struct HostFilesPage {
   @Prop foreground: boolean = true;
   onExit: () => void = () => {};
   onInbox?: () => void;
+  onCreateWorkspace?: (parent: string) => void;
+  @State private pulling: boolean = false;
+  private userPaused: boolean = false;
   onChooseDirectory: (path: string) => void = () => {};
   @State private directory?: HostDirectory = undefined;
   @State private parents: string[] = [];
@@ -296,6 +299,7 @@ export struct HostFilesPage {
     const scope = this.uploadScope;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
     if (!upload || !scope || !context || this.uploadBusy || this.uploadCleaning || this.uploadDiscardOnly) return;
+    this.userPaused = false;
     this.uploadStarted = true;
     this.uploadBusy = true;
     this.uploadPhase = 'preparing';
@@ -321,7 +325,9 @@ export struct HostFilesPage {
         await refresh;
       }
     } catch (error) {
-      if (this.active && this.upload === upload && !this.uploadCleaning) this.message = this.error(error);
+      if (this.active && this.upload === upload && !this.uploadCleaning) {
+        this.message = this.userPaused ? '上传已暂停，继续时会核对已上传的部分。' : this.error(error);
+      }
     } finally {
       this.finishBackgroundTransfer(background);
       if (this.active) this.uploadBusy = false;
@@ -376,6 +382,12 @@ export struct HostFilesPage {
           UiPrimaryButton({ label: this.uploadStarted ? '继续上传' : '上传到此目录', viewId: 'host_file_upload_primary',
             isEnabled: !this.uploadBusy, onTap: () => { void this.sendUpload(); } })
             .id('confirm_host_upload').layoutWeight(1)
+        }
+        if (this.uploadBusy && this.uploadPhase === 'uploading' && !this.uploadCleaning) {
+          UiChip({ label: '暂停上传', viewId: 'host_upload_pause', onTap: () => {
+            this.userPaused = true;
+            this.upload?.pause();
+          } })
         }
         UiChip({ label: this.uploadCleaning ? '正在清理…' : this.uploadDiscardOnly ? '重试清理' : '取消上传',
           viewId: 'host_file_upload_cancel',
@@ -684,13 +696,24 @@ export struct HostFilesPage {
         this.uploadPanel()
       } else {
         this.actionRow()
+        if (this.onCreateWorkspace && !this.pickingDirectory && !this.rootsVisible) {
+          UiChip({ label: '在此新建工作区', viewId: 'host_files_new_workspace',
+            isEnabled: !this.loading && !this.navigationLocked() && !this.downloading && !this.exporting,
+            onTap: () => { if (this.directory && !this.navigationLocked()) this.onCreateWorkspace?.(this.directory.path); } })
+        }
         this.status()
         if (this.loading) {
           Text('正在读取目录…').fontSize(13).fontColor(palette(this.paletteId).muted)
         } else if (this.rootsVisible) {
           this.rootList()
         } else {
-          this.entryList()
+          Refresh({ refreshing: $$this.pulling }) {
+            Column() {
+              this.entryList()
+            }.height('100%').width('100%')
+          }.width('100%').layoutWeight(1).onRefreshing(() => {
+            void this.openDirectory(this.directory?.path ?? '', this.parents).finally(() => { this.pulling = false; });
+          })
         }
       }
     } else {

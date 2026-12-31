@@ -1,3 +1,4 @@
+import { ChatOptions, ReviewRow, chatOptions, readReviewRows } from './ChatReview';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { url, util } from '@kit.ArkTS';
@@ -10,15 +11,23 @@ import { ScheduleReference, scheduleReference } from './HostSchedule';
 import { validHandoffClientId } from './Handoff';
 import { PendingNoticeCheckpoint, readPendingNoticeCheckpoint } from './PendingNoticeTarget';
 import { OperationReceipt, readOperationReceipts, trimOperationReceipts } from './OperationReceipts';
+import { PersonalCode, computerId, personalCode } from './DeviceHub';
 import { readLegacyHosts } from './LegacyHosts';
 
 export interface Connection {
+  computerId?: string;
+  excluded?: string[];
   address: string;
   token: string;
   relayPairing?: string;
 }
 
 export interface Pairing {
+  computerId?: string;
+  computerName?: string;
+  personal?: PersonalCode;
+  excluded?: string[];
+  localName?: string;
   addresses: string[];
   token: string;
   relayPairing?: string;
@@ -29,9 +38,32 @@ export interface HostProfile extends Pairing {
   lastAddress?: string;
   note?: string;
   group?: string;
+  fixedAddress?: string;
+  importedFrom?: string;
+  opened?: RecentVisit[];
+}
+
+export interface RecentVisit {
+  id: string;
+  at: number;
+}
+
+export interface RouteState {
+  account: string;
+  device: string;
+  roleSeq: number;
+  restrictedTo: string;
+  hosts: Record<string, number>;
+}
+
+export interface ComputerAlias {
+  id: string;
+  name: string;
 }
 
 export interface SavedHosts {
+  computerAliases?: ComputerAlias[];
+  routeStates?: RouteState[];
   profiles: HostProfile[];
   activeId: string;
   relayOrigins?: string[];
@@ -72,6 +104,23 @@ export function parsePairingLink(input: string): Pairing {
   const params = url.URL.parseURL(link).params;
   const tokens = params.getAll('token');
   const servers = params.getAll('server');
+  const ids = params.getAll('hostId');
+  if (ids.length > 1 || (ids.length === 1 && !computerId(ids[0])) || params.getAll('secure').length) {
+    throw new Error('配对链接中的主机标识无效。');
+  }
+  const devices = params.getAll('device');
+  const pins = params.getAll('pin');
+  const tickets = params.getAll('ticket');
+  const excluded = params.getAll('exclude').filter(ip => /^[0-9.]{7,15}$/.test(ip)).slice(0, 64);
+  const localName = params.getAll('localName')[0] ?? '';
+  const local = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local$/.test(localName) ? localName : '';
+  if (devices.length || pins.length || tickets.length) {
+    if (link.length > 4096 || tokens.length || devices.length !== 1 || pins.length !== 1 || tickets.length !== 1) {
+      throw new Error('个人配对码无效。');
+    }
+    const code = personalCode(ids[0], pins[0], devices[0], tickets[0], servers);
+    return { addresses: code.bases, token: '', personal: code, computerId: code.host, excluded: excluded, localName: local };
+  }
   if (tokens.length !== 1 || !servers.length || servers.length > 64) {
     throw new Error('配对链接缺少有效的访问令牌或主机地址。');
   }
@@ -80,12 +129,13 @@ export function parsePairingLink(input: string): Pairing {
     const address = createConnection(server, tokens[0]).address;
     if (!addresses.includes(address)) addresses.push(address);
   }
-  return { addresses: addresses, token: tokens[0].trim() };
+  return { addresses: addresses, token: tokens[0].trim(), computerId: ids[0], excluded: excluded, localName: local };
 }
 
 export function newHost(pairing: Pairing): HostProfile {
   return { id: util.generateRandomUUID(), addresses: pairing.addresses, token: pairing.token,
-    relayPairing: pairing.relayPairing };
+    relayPairing: pairing.relayPairing, computerId: pairing.computerId, computerName: pairing.computerName,
+    excluded: pairing.excluded, localName: pairing.localName };
 }
 
 export class ConnectionStore {
@@ -152,6 +202,32 @@ export class ConnectionStore {
   async saveSessionSort(sort: SessionSort): Promise<void> {
     const storage = await preferences.getPreferences(this.context, 'remote_connection');
     await storage.put('session_sort', sort);
+    await storage.flush();
+  }
+
+  async loadChatOptions(hostId: string): Promise<ChatOptions> {
+    const storage = await preferences.getPreferences(this.context, 'remote_chat_preferences');
+    const raw = await storage.get(hostId, '');
+    return chatOptions(typeof raw === 'string' ? raw : '');
+  }
+
+  async saveChatOptions(hostId: string, options?: ChatOptions): Promise<void> {
+    const storage = await preferences.getPreferences(this.context, 'remote_chat_preferences');
+    if (options) await storage.put(hostId, JSON.stringify(options));
+    else await storage.delete(hostId);
+    await storage.flush();
+  }
+
+  async loadReviews(hostId: string): Promise<ReviewRow[]> {
+    const storage = await preferences.getPreferences(this.context, 'remote_approval_records');
+    const raw = await storage.get(hostId, '');
+    return typeof raw === 'string' ? readReviewRows(raw) : [];
+  }
+
+  async saveReviews(hostId: string, rows: ReviewRow[]): Promise<void> {
+    const storage = await preferences.getPreferences(this.context, 'remote_approval_records');
+    if (rows.length) await storage.put(hostId, JSON.stringify(rows.slice(0, 40)));
+    else await storage.delete(hostId);
     await storage.flush();
   }
 

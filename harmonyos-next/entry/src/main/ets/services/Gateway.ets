@@ -1,5 +1,8 @@
+import type { RelayChange, RelayPairRequest, RelayGrant, RelayStatus } from './CloudRelay';
+import { addressProof, AddressBook } from './AddressProof';
+import { DeviceChallenge, DeviceEnvelope } from './DeviceIdentity';
 import { DiagnosticErrorLike, DiagnosticStep, endpointKind } from './Diagnostics';
-import { http } from '@kit.NetworkKit';
+import { connection as networkConnection, http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { RelayHttp } from './RelayHttp';
 import { RelayWebSocket } from './RelayWebSocket';
@@ -14,6 +17,7 @@ import { CatalogSession, CatalogWorkspace, sessionIds } from './SessionCatalog';
 import { WorkspaceChange } from './WorkspaceChanges';
 import { ScheduleEdit, ScheduleHistory, ScheduleOutcome, SchedulePage, SchedulePatch, ScheduleReference,
   ScheduleTask } from './HostSchedule';
+import { PermissionCatalog, PermissionOption, ReviewSummaryQuery, ReviewSummaryReply, permissionOptions } from './ChatReview';
 import type { HostEventPosition } from './HostEventResume';
 import { DraftImage, ImageBlock, ImageReference, MAX_VIEW_IMAGE_BYTES, imageBytes, imageReference } from './ChatImageFormat';
 import { ConversationFile, DraftFile, MAX_CHAT_FILE_BYTES } from './ChatFileFormat';
@@ -36,6 +40,9 @@ import { CredentialStatus, GatewayStatus, WireGatewayHealth, failedGateway,
   readGatewayStatus, verifiedGateway } from './GatewayStatus';
 import { UsageDetail, UsageSummary, WireUsageDetail, WireUsageSummary,
   readUsageDetail, readUsageSummary, usageDate } from './UsageStats';
+import { privateAddress } from './DeviceHub';
+import { CuaImage, DoctorReply, ServiceReply, ToolReply, ToolScope, ToolView, serviceAllowed, toolId } from './HostTools';
+import { ExtensionIndex, ExtensionInfo, ExtensionReply, ExtensionStatus, ExtensionEvents, RenderedExtension, TOOL_CAPS } from './ToolExtensions';
 import { PeakSchedule, readPeakSchedule } from './PeakSchedule';
 import { PluginDetails, PluginIndexes, PluginIntent, PluginJob, PluginLockReview, PluginMarketPage, PluginPlan, PluginState, PluginTicket,
   matchingPluginJob, pluginName, pluginVersion, validPluginPlan } from './Plugins';
@@ -66,7 +73,12 @@ export interface SessionProjections {
   asOfSeq?: number;
 }
 
+interface PermissionProjection {
+  currentValue?: string;
+}
+
 interface SessionProjectionValues {
+  permissions?: PermissionProjection;
   title?: string;
   plan?: PlanProjection | null;
   goal?: GoalWire | null;
@@ -283,11 +295,14 @@ interface MessageSource extends PlanLogSource {
 }
 
 interface NestedMessage extends PlanLogResult {
+  toolCallId?: string;
   content?: ContentBlock[];
   source?: MessageSource;
 }
 
 interface EventData extends LegacyAssistantData, PlanLogData {
+  subCallId?: string;
+  rootCallId?: string;
   content?: ContentBlock[];
   message?: NestedMessage;
   source?: MessageSource;
@@ -609,8 +624,64 @@ export class GatewayError extends Error {
   }
 }
 
+interface DeviceAccessFailure {
+  code?: string;
+  error?: string;
+}
+
+interface CreatedDirectory {
+  ok: boolean;
+  name: string;
+  path: string;
+}
+
+interface ServiceAction {
+  action: string;
+  requestId: string;
+}
+
+interface DoctorCreate {
+  cwd?: string;
+  workspaceId?: string;
+}
+
+interface ExtensionImage {
+  data: Uint8Array;
+  mime: string;
+}
+
+interface ExtensionPageKey {
+  extensionId: string;
+  pageId: string;
+}
+
+interface ExtensionRead extends ExtensionPageKey {
+  expectedRevision: number;
+  method: string;
+  requestId: string;
+  params: Record<string, Object>;
+}
+
+interface ExtensionRender {
+  extensionId: string;
+  entry: string;
+  protocolVersion: number;
+  capabilities: string[];
+  pageId?: string;
+}
+
+interface DevicePacket {
+  blob: string;
+}
+
+interface OperationScope {
+  sessionId?: string;
+}
+
 export class Gateway {
   readonly connection: Connection;
+  onWriteStart?: (id: string, method: string, sessionId: string, payload: Object) => Promise<void>;
+  onWriteFinish?: (id: string, result: OperationOutcome) => void;
   private readonly requests: Set<http.HttpRequest> = new Set();
   private readonly streamCancels: Set<() => void> = new Set();
   private readonly relay?: RelayHttp;
@@ -721,6 +792,8 @@ export class Gateway {
       headers = { 'Content-Type': contentType, 'X-Dsh-Remote-Client': 'app', 'X-Dsh-Remote-Inbox-Key': key };
     }
     if (authenticated) {
+      if (this.connection.computerId) await this.verifyAddress();
+      if (this.closed) throw new GatewayError('连接已关闭。');
       headers.Authorization = 'Bearer ' + this.connection.token;
     }
     const endpoint = endpointKind(this.connection.address, !!this.relay);
@@ -734,6 +807,16 @@ export class Gateway {
       const status = response.responseCode;
       step.finish(status);
       if (readErrorResponse) return response;
+      if (route === '/admin/api/tree' && status >= 400 && status < 500 && typeof response.result === 'string') {
+        let reason = '';
+        try {
+          const body = JSON.parse(response.result) as DeviceAccessFailure;
+          reason = body.code ?? body.error ?? '';
+        } catch {}
+        if (reason === 'ROLE_CHANGED' || reason === 'ROLE_CONFLICT') {
+          throw new GatewayError('设备权限已变化，请刷新核对。', true, status, reason);
+        }
+      }
       if (status === 401 || status === 403) {
         throw new GatewayError('网关拒绝了访问，请核对令牌或设备权限。', true, status);
       }
@@ -767,6 +850,7 @@ export class Gateway {
     const request = http.createHttp();
     this.requests.add(request);
     options.header = headers;
+    if (this.connection.computerId) options.usingProxy = false;
     options.connectTimeout = this.policy.connectTimeout;
     options.maxRedirects = 0;
     options.usingCache = false;
@@ -796,13 +880,18 @@ export class Gateway {
     return catalog;
   }
 
+  get quickTunnel(): boolean {
+    return this.relay?.quickTunnel === true;
+  }
+
   get securePushTransport(): boolean {
-    return !!this.relay || this.connection.address.startsWith('https://');
+    return !this.quickTunnel && (!!this.relay || this.connection.address.startsWith('https://'));
   }
 
   async harmonyPush(method: http.RequestMethod = http.RequestMethod.GET, token?: string,
     renewFrom?: number): Promise<HarmonyPushRegistration> {
-    if (!this.securePushTransport) throw new GatewayError('离线推送需要 HTTPS 或加密中转。');
+    if (!this.securePushTransport) throw new GatewayError(this.quickTunnel ?
+      '加密快速入口仅支持后台定时检查。' : '离线推送需要 HTTPS 或加密中转。');
     const body: HarmonyPushToken | undefined = token === undefined ? undefined : { token: token, renewFrom: renewFrom };
     try {
       const state = await this.request<HarmonyPushRegistration>('/api/harmony-push', method, body, 8000);
@@ -843,6 +932,23 @@ export class Gateway {
       entries: data.entries.filter(entry => !!entry && typeof entry.name === 'string' && !!entry.name &&
         typeof entry.path === 'string' && !!entry.path && (entry.type === 'dir' ||
           (entry.type === 'file' && Number.isSafeInteger(entry.size) && entry.size >= 0))) };
+  }
+
+  async createDirectory(parent: string, input: string): Promise<string> {
+    const name = input.trim();
+    if (!parent || !name || name.length > 160 || /^[.]{1,2}$/.test(name) || /[\\/\u0000-\u001f\u007f]/.test(name)) {
+      throw new GatewayError('请填写单个文件夹名称，不能包含路径。', true);
+    }
+    const route = '/fs/mkdir?path=' + encodeURIComponent(parent) + '&name=' + encodeURIComponent(name);
+    try {
+      const created = await this.request<CreatedDirectory>(route, http.RequestMethod.POST, undefined, 10000);
+      if (!created?.ok || created.name !== name || typeof created.path !== 'string' ||
+        created.path.split(/[\\/]/).pop() !== name) throw new GatewayError('未能核对创建结果，请刷新文件列表。');
+      return created.path;
+    } catch (err) {
+      if (err instanceof GatewayError && err.status === 409) throw new GatewayError('同名目录已存在，请换一个名称。', true);
+      throw err as Error;
+    }
   }
 
   async filePreview(path: string): Promise<HostPreview> {
@@ -1038,6 +1144,7 @@ export class Gateway {
 
   private async streamFile(route: string, deadline: number, limit: number, label: string,
     receiveHeaders: (values: Object) => void, write: (bytes: ArrayBuffer) => void): Promise<void> {
+    if (this.connection.computerId) await this.verifyAddress();
     if (this.closed) throw new GatewayError('已取消下载。');
     const headers: Headers = { 'Content-Type': 'application/json', 'X-Dsh-Remote-Client': 'app',
       'Accept-Encoding': 'identity', Authorization: 'Bearer ' + this.connection.token };
@@ -1103,7 +1210,7 @@ export class Gateway {
       request.on('dataEnd', () => { ended = true; settle(); });
       timer = setTimeout(() => finish(new GatewayError('下载' + label + '超时。')), timeout);
       void request.requestInStream(this.connection.address + route, { method: http.RequestMethod.GET,
-        header: headers, connectTimeout: 6000, readTimeout: timeout, maxRedirects: 0,
+        header: headers, usingProxy: !this.connection.computerId, connectTimeout: 6000, readTimeout: timeout, maxRedirects: 0,
         usingCache: false, maxLimit: limit }).then(code => {
         status = code;
         settle();
@@ -1115,6 +1222,28 @@ export class Gateway {
     if (!await this.executeSlashCommand(sessionId, turnOn ? '/plan' : '/plan off')) {
       throw new GatewayError('主机未执行计划模式命令。', true);
     }
+  }
+
+  async permissions(): Promise<PermissionOption[]> {
+    try {
+      const reply = await this.rpc<PermissionCatalog>('permissionPresets.catalog', new Object(), 10000);
+      return permissionOptions(reply);
+    } catch (error) {
+      if (!(error instanceof GatewayError) || error.status === 401 || error.status === 403) throw error as Error;
+      if (![404, 405, 501].includes(error.status) && !['method_not_found', 'method-not-found', 'METHOD_NOT_FOUND', '-32601'].includes(error.code ?? '')) throw error as Error;
+      return ['read-only', 'workspace-write', 'danger-full-access'].map((mode: string): PermissionOption =>
+        ({ value: mode, name: mode, description: '旧版主机兼容选项，请核对主机支持情况。' }));
+    }
+  }
+
+  async reviewSummary(sessionId: string, approvalId: string, callId?: string): Promise<string> {
+    const query: ReviewSummaryQuery = { sessionId: sessionId, approvalId: approvalId, callId: callId, consent: true };
+    const reply = await this.request<ReviewSummaryReply>('/remote/api/approval-summary', http.RequestMethod.POST,
+      query, 18000, true, 8192);
+    if (reply?.ok !== true || typeof reply.summary !== 'string' || !reply.summary.trim() || reply.summary.length > 240) {
+      throw new GatewayError('未收到完整摘要。');
+    }
+    return reply.summary;
   }
 
   async listSlashCommands(sessionId: string): Promise<SlashEntry[]> {
@@ -1175,7 +1304,85 @@ export class Gateway {
     return true;
   }
 
+  private verifiedUntil: number = 0;
+  private verifiedNetwork: number = -1;
+  private verifying?: Promise<void>;
+  private verifiedBook?: AddressBook;
+
+  get addressBook(): AddressBook | undefined {
+    return this.verifiedBook;
+  }
+
+  private defaultNetwork(): number {
+    try {
+      return networkConnection.getDefaultNetSync().netId;
+    } catch {
+      return -1;
+    }
+  }
+
+  private async proveAddress(network: number): Promise<void> {
+    const connection = this.connection;
+    try {
+      const book = await addressProof(connection.token, connection.computerId ?? '', connection.excluded ?? [],
+        async (authorization: string): Promise<string> => {
+          const headers: Headers = { 'Content-Type': 'application/json', 'X-Dsh-Remote-Client': 'app',
+            Authorization: authorization };
+          const options: http.HttpRequestOptions = { method: http.RequestMethod.GET, readTimeout: 4000, maxLimit: 4096,
+            usingProxy: false, expectDataType: http.HttpDataType.STRING };
+          const result = await this.exchangeTransport('/health?probe=addresses', options, headers);
+          if (result.responseCode !== 200 || typeof result.result !== 'string') throw new Error('UNVERIFIED');
+          return result.result;
+        });
+      if (this.closed || this.defaultNetwork() !== network) throw new Error('HOST_CHANGED');
+      this.verifiedNetwork = network;
+      this.verifiedBook = book;
+      this.verifiedUntil = Date.now() + 15000;
+    } catch {
+      throw new GatewayError('无法核对电脑身份，请检查网络或重新配对。', true, 0, 'HOST_CHANGED');
+    }
+  }
+
+  private async verifyAddress(): Promise<void> {
+    if (!this.connection.computerId) return;
+    if (this.closed) throw new GatewayError('连接已关闭。');
+    const network = this.defaultNetwork();
+    if (network > 0 && network === this.verifiedNetwork && this.verifiedUntil > Date.now()) return;
+    if (!this.verifying) this.verifying = this.proveAddress(network);
+    try {
+      await this.verifying;
+      if (this.closed || this.verifiedNetwork !== this.defaultNetwork()) throw new GatewayError('网络已变化，请重新连接。');
+    } finally {
+      this.verifying = undefined;
+    }
+  }
+
+  async exchangeDevices(blob: string): Promise<string> {
+    if (!this.connection.computerId || this.relay || !blob || blob.length > 196608) throw new Error('INVALID_TREE');
+    await this.verifyAddress();
+    const reply = await this.request<DevicePacket>('/device-tree/exchange', http.RequestMethod.POST, { blob: blob } as DevicePacket,
+      3500, false, 197000);
+    if (typeof reply?.blob !== 'string' || !/^[\w-]{1,196608}$/.test(reply.blob)) throw new Error('INVALID_TREE');
+    return reply.blob;
+  }
+
+  async relayStatus(change?: RelayChange): Promise<RelayStatus> {
+    const result = await this.request<RelayStatus>(change ? '/admin/api/relay' : '/relay',
+      change ? http.RequestMethod.POST : http.RequestMethod.GET, change, 20000, true, 128 * 1024);
+    if (result?.supported !== true) throw new GatewayError('此主机不支持中转管理。');
+    return result;
+  }
+
+  async provisionRelay(input: RelayPairRequest): Promise<RelayGrant> {
+    return this.request<RelayGrant>('/admin/api/relay/pair', http.RequestMethod.POST, input, 15000, true, 32768);
+  }
+
+  async deviceRequest(data: DeviceEnvelope): Promise<DeviceChallenge> {
+    return this.request<DeviceChallenge>('/admin/api/tree', http.RequestMethod.POST, data, 20000, true, 512 * 1024);
+  }
+
   async check(): Promise<void> {
+    if (this.connection.computerId) await this.verifyAddress();
     const health = await this.request<Health>('/health', http.RequestMethod.GET, undefined, 6000, false);
     if (!verifiedGateway(health)) {
       throw new GatewayError('此地址没有返回 DSH Remote 网关状态。');
@@ -1401,6 +1608,123 @@ export class Gateway {
 
   async publishHandoff(pointer: HandoffPointer): Promise<void> {
     await this.request<HandoffReply>('/handoff', http.RequestMethod.PUT, pointer, 5000, true, 4096);
+  }
+
+  async toolCatalog(view: ToolView, workspaceId: string, archived: boolean): Promise<ToolReply> {
+    if (view === 'skills') return this.request<ToolReply>('/remote/api/skills/list', http.RequestMethod.GET, undefined,
+      25000, true, 4 * 1024 * 1024);
+    if (!toolId(workspaceId) || (view !== 'teams' && view !== 'tasks')) throw new Error('SCOPE');
+    const scope = encodeURIComponent(workspaceId);
+    const route = view === 'teams' ? '/remote/api/teams?workspaceId=' + scope + '&archived=' + (archived ? '1' : '0') :
+      '/remote/api/task-board?workspaceId=' + scope;
+    return this.request<ToolReply>(route, http.RequestMethod.GET, undefined, 25000, true, 2 * 1024 * 1024);
+  }
+
+  async toolSkill(id: string): Promise<ToolReply> {
+    if (!/^[0-9a-f]{64}$/.test(id)) throw new Error('CHANGED');
+    return this.request<ToolReply>('/remote/api/skills/read?id=' + id, http.RequestMethod.GET, undefined, 25000, true, 768000);
+  }
+
+  async extensionIndex(): Promise<ExtensionIndex> {
+    return this.request<ExtensionIndex>('/remote/api/extensions/list', http.RequestMethod.GET, undefined, 15000, true, 1048576);
+  }
+
+  async extensionPage(info: ExtensionInfo, pageId: string = ''): Promise<ExtensionReply> {
+    if (info.reason) throw new Error('UNAVAILABLE');
+    const input: ExtensionRender = { extensionId: info.id, entry: 'plugins', protocolVersion: 1, capabilities: TOOL_CAPS.slice() };
+    if (pageId) input.pageId = pageId;
+    return this.request<ExtensionReply>('/remote/api/extensions/render', http.RequestMethod.POST, input, 15000, true, 2097152);
+  }
+
+  async extensionRead(info: ExtensionInfo, view: RenderedExtension, method: string, id: string): Promise<ExtensionReply> {
+    if (info.reason || info.id !== view.id || !info.reads.includes(method) ||
+      !view.lines.some(line => line.read === method)) throw new Error('UNAVAILABLE');
+    const input: ExtensionRead = { extensionId: view.id, pageId: view.pageId, expectedRevision: view.revision,
+      method: method, requestId: id, params: {} };
+    return this.request<ExtensionReply>('/remote/api/extensions/action', http.RequestMethod.POST, input, 12000, true, 256000);
+  }
+
+  async extensionAction(info: ExtensionInfo, view: RenderedExtension, index: number,
+    id: string, confirmed: boolean): Promise<ExtensionReply> {
+    const line = view.lines[index];
+    const command = line?.command;
+    if (info.reason || info.id !== view.id || !command || line.disabled || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(id) ||
+      !(command.kind === 'read' || (command.kind === 'write' && confirmed)) ||
+      !info.methods.some(method => method.id === command.method && method.effect === command.kind)) throw new Error('UNAVAILABLE');
+    const input: ExtensionRead = { extensionId: view.id, pageId: view.pageId, expectedRevision: view.revision,
+      method: command.method, requestId: id, params: command.params };
+    return this.request<ExtensionReply>('/remote/api/extensions/action', http.RequestMethod.POST, input, 15000, true, 256000);
+  }
+
+  async extensionStatus(view: RenderedExtension, id: string): Promise<ExtensionStatus> {
+    return this.request<ExtensionStatus>('/remote/api/extensions/status?extensionId=' + encodeURIComponent(view.id) +
+      '&pageId=' + encodeURIComponent(view.pageId) + '&requestId=' + encodeURIComponent(id),
+      http.RequestMethod.GET, undefined, 10000, true, 256000);
+  }
+
+  async extensionEvents(view: RenderedExtension): Promise<ExtensionEvents> {
+    return this.request<ExtensionEvents>('/remote/api/extensions/events?extensionId=' + encodeURIComponent(view.id) +
+      '&pageId=' + encodeURIComponent(view.pageId) + '&sinceRevision=' + view.revision + '&wait=12000',
+      http.RequestMethod.GET, undefined, 18000, true, 2097152);
+  }
+
+  async extensionImage(view: RenderedExtension, index: number): Promise<ExtensionImage> {
+    const id = view.lines[index]?.resource;
+    if (!id || id.includes('..') || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id)) throw new Error('SCOPE');
+    const route = '/remote/api/extensions/resource?extensionId=' + encodeURIComponent(view.id) +
+      '&pageId=' + encodeURIComponent(view.pageId) + '&resourceId=' + encodeURIComponent(id);
+    const response = await this.exchange(route, { method: http.RequestMethod.GET, readTimeout: 12000,
+      expectDataType: http.HttpDataType.ARRAY_BUFFER, maxLimit: 262144 });
+    const mime = responseHeader(response.header, 'content-type').split(';')[0].trim().toLowerCase();
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mime) ||
+      !(response.result instanceof ArrayBuffer) || !response.result.byteLength || response.result.byteLength > 262144) {
+      throw new Error('RESPONSE');
+    }
+    return { data: new Uint8Array(response.result), mime: mime };
+  }
+
+  async extensionClose(view: RenderedExtension): Promise<void> {
+    const input: ExtensionPageKey = { extensionId: view.id, pageId: view.pageId };
+    await this.request<Object>('/remote/api/extensions/close', http.RequestMethod.POST, input, 3000, true, 64000);
+  }
+
+  async cuaFrame(sessionId: string, live: boolean): Promise<CuaImage> {
+    if (!toolId(sessionId, 256) || (live && (this.relay || !privateAddress(this.connection.address)))) throw new Error('SCOPE');
+    const session = encodeURIComponent(sessionId);
+    if (live) return this.request<CuaImage>('/remote/api/cua-preview?sessionId=' + session + '&live=1',
+      http.RequestMethod.GET, undefined, 4000, true, 512000);
+    return this.request<CuaImage>('/remote/api/cua-snapshot?sessionId=' + session, http.RequestMethod.POST,
+      undefined, 10000, true, 17 * 1024 * 1024);
+  }
+
+  async doctorTargets(): Promise<DoctorReply> {
+    return this.request<DoctorReply>('/remote/api/doctor/target', http.RequestMethod.GET, undefined, 15000, true, 524288);
+  }
+
+  async doctorSession(scope: ToolScope, onReceipt: (id: string) => void): Promise<Session> {
+    const input: DoctorCreate = scope.workspaceId ? { workspaceId: scope.workspaceId } : { cwd: scope.path };
+    const result = await this.write<Session>('session.create', input, onReceipt);
+    if (!toolId(result?.sessionId)) throw new Error('RESPONSE');
+    return result;
+  }
+
+  async doctorSend(sessionId: string, prompt: string, onReceipt: (id: string) => void): Promise<void> {
+    if (!toolId(sessionId) || !prompt || prompt.length > 18000) throw new Error('RESPONSE');
+    const input: Prompt = { sessionId: sessionId, mode: 'queue', content: [{ type: 'text', text: prompt }] };
+    const reply = await this.write<RespondReceipt>('session.prompt', input, onReceipt);
+    if (reply?.accepted === false) throw new Error('DECLINED');
+  }
+
+  async serviceStatus(operationId: string = ''): Promise<ServiceReply> {
+    if (operationId && !toolId(operationId, 128)) throw new Error('RESPONSE');
+    return this.request<ServiceReply>('/admin/api/dsh' + (operationId ? '?operation=' + encodeURIComponent(operationId) : ''),
+      http.RequestMethod.GET, undefined, 8000, true, 256000);
+  }
+
+  async serviceAction(status: ServiceReply, action: string, id: string): Promise<ServiceReply> {
+    if (!serviceAllowed(status, action) || !toolId(id, 128)) throw new Error('UNAVAILABLE');
+    const input: ServiceAction = { action: action, requestId: id };
+    return this.request<ServiceReply>('/admin/api/dsh', http.RequestMethod.POST, input, 8000, true, 256000);
   }
 
   async workspaces(): Promise<Workspace[]> {
@@ -1727,9 +2051,13 @@ export class Gateway {
       Accept: 'text/event-stream', 'Accept-Encoding': 'identity', Authorization: 'Bearer ' + this.connection.token };
     const query = '/api/events.stream?kind=' + kind + '&since=' + Math.max(0, Math.floor(since)) + '&epoch=' +
       encodeURIComponent(epoch) + (pending ? '&pending=1' : '');
-    void request.requestInStream(this.connection.address + query, { method: http.RequestMethod.GET,
-      header: headers, connectTimeout: this.policy.connectTimeout, readTimeout: this.policy.streamReadTimeout,
-      maxRedirects: 0, usingCache: false, maxLimit: 8 * 1024 * 1024 }).then((): void => {
+    const verified = this.connection.computerId ? this.verifyAddress() : Promise.resolve();
+    void verified.then(() => {
+      if (done || this.closed) return;
+      return request.requestInStream(this.connection.address + query, { method: http.RequestMethod.GET,
+        header: headers, usingProxy: !this.connection.computerId, connectTimeout: this.policy.connectTimeout,
+        readTimeout: this.policy.streamReadTimeout, maxRedirects: 0, usingCache: false, maxLimit: 8 * 1024 * 1024 });
+    }).then((): void => {
       // 流结束（含服务端主动关闭/代理断开）都按失败上报；调用方按游标重连。
       finish(true);
     }).catch(() => finish(true));
@@ -2017,8 +2345,22 @@ export class Gateway {
     const id = util.generateRandomUUID();
     const route = '/api/operations?id=' + id;
     const body: ReceiptStart = { method: method, payload: payload };
-    await onReceipt(id);
-    if (this.closed) throw new GatewayError('连接已关闭。', true);
+    const track = method !== 'session.prompt' && method !== 'session.create' && validOperationMethod(method);
+    const sid = (payload as OperationScope).sessionId;
+    if (track && this.onWriteStart) await this.onWriteStart(id, method, typeof sid === 'string' ? sid : '', payload);
+    try {
+      await onReceipt(id);
+      if (this.closed) throw new GatewayError('连接已关闭。', true);
+      const value = await this.submitRecorded<T>(route, body, id, method);
+      if (track) this.onWriteFinish?.(id, { phase: 'completed' });
+      return value;
+    } catch (error) {
+      if (track) this.onWriteFinish?.(id, { phase: error instanceof GatewayError && error.rejected ? 'failed' : 'unknown' });
+      throw error as Error;
+    }
+  }
+
+  private async submitRecorded<T>(route: string, body: ReceiptStart, id: string, method: string): Promise<T> {
     let receipt: Receipt | undefined;
     try {
       receipt = await this.request<Receipt>(route, http.RequestMethod.POST, body);
@@ -2029,8 +2371,7 @@ export class Gateway {
     }
     const deadline = Date.now() + 30000;
     while (!this.closed) {
-      if ((method === 'session.fork' || method === 'session.continue' || method.startsWith('schedule.')) &&
-        (receipt?.id !== id || receipt.method !== method)) receipt = undefined;
+      if (receipt?.id !== id || receipt.method !== method) receipt = undefined;
       if (method === 'session.continue' && ((receipt?.phase === 'complete' && receipt.result?.result?.ok !== true) ||
         (receipt?.phase === 'rejected' && receipt.result?.result?.ok !== false))) receipt = undefined;
       if (receipt?.phase === 'complete' || receipt?.phase === 'rejected') {

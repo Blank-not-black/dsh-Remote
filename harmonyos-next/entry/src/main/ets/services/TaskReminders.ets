@@ -7,6 +7,7 @@ const MAX_HOST_EVENTS = 1024;
 
 export interface TaskResult {
   sessionId: string;
+  eventSeq?: number;
   run: number;
   outcome: number;
 }
@@ -16,6 +17,7 @@ interface TaskRun {
   running: boolean;
   outcome: number;
   muxSeq: number;
+  terminalSeq?: number;
 }
 
 export interface TaskRunSnapshot extends TaskRun {
@@ -100,6 +102,8 @@ export class TaskReminders {
     const run = this.sessions.get(sessionId);
     if (!run?.run || !Number.isSafeInteger(seq) || seq <= run.muxSeq) return undefined;
     run.muxSeq = seq;
+    if (type === 'turn/start') run.terminalSeq = undefined;
+    if (seq > 0 && (type === 'agent/error' || type === 'goal/completed' || type === 'turn/end')) run.terminalSeq = seq;
     if (type === 'goal/completed' && run.running) return this.advance(sessionId, run, TASK_GOAL_COMPLETED);
     if (type === 'agent/error' || (type === 'turn/end' && reason === 'error')) {
       return this.advance(sessionId, run, TASK_ERROR);
@@ -125,6 +129,8 @@ export class TaskReminders {
   private advance(sessionId: string, run: TaskRun, outcome: number): TaskResult | undefined {
     if (outcome <= run.outcome) return undefined;
     run.outcome = outcome;
-    return { sessionId: sessionId, run: run.run, outcome: outcome };
+    const result: TaskResult = { sessionId: sessionId, run: run.run, outcome: outcome };
+    if (run.terminalSeq) result.eventSeq = run.terminalSeq;
+    return result;
   }
 }

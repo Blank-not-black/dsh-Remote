@@ -2,9 +2,15 @@
 // shared. A swap changes visual order, never the owner of an action.
 ;(function(root) {
   'use strict'
-  function layout(width, height, keyboard) {
+  function layout(width=0, height=0, keyboard) {
     const wide = width >= 900 && width > height && (height >= 500 || keyboard)
-    return { wide:!!wide, alongside:width >= 1120, list:300, task:width >= 1280 ? 300 : 260 }
+    return { wide:!!wide, portrait:height>=width, alongside:width >= 1120, list:300, task:width >= 1280 ? 300 : 260 }
+  }
+  function viewportLayout(view, initial, keyboard) {
+    // Workflow has already checked orientation in this same mount. Portrait
+    // never needs the tablet rails. Recheck live dimensions on every resize.
+    if (initial && view.document.body.classList.contains('phone-portrait')) return layout()
+    return layout(view.innerWidth,view.innerHeight,keyboard)
   }
   function splitSize(width,first,second,ratio) {
     const free=Math.max(0,width-first-second)
@@ -64,13 +70,14 @@
     return { split, select, toggle, dismiss, pane, swap(){ if (dual) swapped = !swapped },
       get dual(){return dual}, get focus(){return focus}, get tool(){return tool}, get owner(){return owner} }
   }
-  if (typeof module !== 'undefined') module.exports = { layout, workspace, splitSize, fileDrafts }
+  if (typeof module !== 'undefined') module.exports = { layout, viewportLayout, workspace, splitSize, fileDrafts }
   if (!root) return
 
   const bridge = root.frameElement?.tabletPane
   const api = root.DshTablet = { embedded:!!bridge, platform:bridge?.platform, connection:bridge?.connection, mount }
   const $ = id => document.getElementById(id)
   const icons = {
+    shortcuts:'M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Z M10 4v16 M6 9h1 M6 12h1',
     list:'M3 4h18v16H3z M10 4v16', split:'M3 4h7v16H3z M14 4h7v16h-7z',
     swap:'M3 8h17l-4-4M21 16H4l4 4', close:'M6 6l12 12M6 18L18 6',
     task:'M5 4h14v16H5zM9 9h6M9 13h6M9 17h3', back:'M20 12H4m6-6-6 6 6 6',
@@ -160,6 +167,7 @@
     let visible = false, wide = false
     const settings = bridge ? null : settingsNavigation(app, text)
     function paint(size, pane, enabled) {
+      const wasWide = wide
       wide = enabled
       const session = !!state.current && current === 'view-session'
       const work = current === 'view-home' || current === 'view-session'
@@ -168,9 +176,10 @@
       visible = surface && (!session || pane.list)
       const dual = surface && pane.dual
       const column = pane.left ? text('左栏','Left') : text('右栏','Right')
-      const name = host()?.name || state.activeGroup || text('当前电脑','Current computer')
-      const who = (dual ? column+' · ' : '') + name
-      body.classList.toggle('pad',wide)
+      if (body.classList.contains('pad') !== wide) {
+        body.classList.toggle('pad',wide)
+        root.DshWorkflow?.updateLayout?.()
+      }
       body.classList.toggle('pad-child',!!bridge)
       body.classList.toggle('pad-work',surface)
       body.classList.toggle('pad-dual',dual)
@@ -181,8 +190,19 @@
       body.classList.toggle('pad-task-open',detail)
       main.style.setProperty('--pad-side',size.task+'px')
       main.style.setProperty('--pad-list',size.list+'px')
-      if (surface && !head.contains(sub)) title.after(sub)
-      if (!surface && head.contains(sub)) head.after(sub)
+      // A split pane can itself be taller than it is wide. Only the outer
+      // phone layout shares one Session info target for title and subtitle.
+      const phone = !bridge && !wide && size.portrait
+      const inline = surface || phone
+      if (inline && !head.contains(sub)) title.after(sub)
+      if (!inline && head.contains(sub)) head.after(sub)
+      if (phone && sub.tabIndex !== -1) {
+        title.setAttribute('aria-describedby', sub.id)
+        sub.tabIndex = -1
+      } else if (!phone && sub.tabIndex === -1) {
+        title.removeAttribute('aria-describedby')
+        sub.removeAttribute('tabindex')
+      }
       sub.dataset.column = dual ? column : ''
       if (deck.hasAttribute('data-inspector') !== detail) {
         deck.toggleAttribute('data-inspector',detail)
@@ -191,12 +211,20 @@
           side.scrollTop = 0
           renderChanges(app.diff?.view())
         } else {
-          ;(surface ? head : sub).after(deck)
+          ;(inline ? head : sub).after(deck)
           changesView.replaceChildren()
           lastDiff = ''
         }
         root.DshSessionDeck?.refresh()
       }
+      // Keep the phone header active, but skip the hidden tablet controls
+      // and session-list scan until a rotation actually enables them.
+      if (!wide && !wasWide) return
+      if (wide && !wasWide) {
+        for (const id of ['session-list','session-pending']) changes.observe($(id),{childList:true,subtree:true})
+      } else if (!wide) changes.disconnect()
+      const name = host()?.name || state.activeGroup || text('当前电脑','Current computer')
+      const who = (dual ? column+' · ' : '') + name
       context.textContent = who
       context.title = who
       summary.textContent = who+' · '+title.textContent
@@ -221,7 +249,6 @@
       task.classList.toggle('waiting',!!$('session-pending')?.querySelector('[data-session-approval],.pending-card'))
     }
     const changes = new MutationObserver(mark)
-    for (const id of ['session-list','session-pending']) changes.observe($(id),{childList:true,subtree:true})
     new MutationObserver(()=>{ if (body.classList.contains('pad-task-open')) manager.paint() }).observe(title,{childList:true})
     // Cached lists can be shown early, but only a fresh response for the
     // same connection can authorize restoring an old workspace.
@@ -241,6 +268,12 @@
     api.settings = name => settings?.group(name)
     api.settingsHome = () => settings?.group('')
     api.listVisible = () => visible
+    // Resolve against the runtime that received the touch, even after a swap.
+    api.swipeList = open => {
+      if(!wide || !state.current || current!=='view-session')return false
+      if(visible!==open)manager.toggle(index,'list')
+      return true
+    }
     api.routesChanged = () => { if (!bridge) manager.validate() }
     api.leavingHost = () => {
       app.stash()
@@ -326,8 +359,8 @@
     function connection() {
       // Snapshot only at user request. No identifiers or credentials in URLs,
       // storage, window.name or messages. Each runtime keeps its own epoch.
-      const {servers,groups,activeGroup,groupActive,autoSelect,server,token} = app.state
-      return structuredClone({servers,groups,activeGroup,groupActive,autoSelect,server,token})
+      const {servers,groups,activeGroup,groupActive,autoSelect,server,token,hostNumbers,hostAliases,primaryHostId} = app.state
+      return structuredClone({servers,groups,activeGroup,groupActive,autoSelect,server,token,hostNumbers,hostAliases,primaryHostId})
     }
     function drafts(key, fallback) {
       if (!key) return fallback
@@ -336,7 +369,7 @@
     }
     function paint() {
       if (!panes[0]) return
-      size = layout(innerWidth,innerHeight,desktop && !!document.activeElement?.closest('input,textarea,iframe'))
+      size = viewportLayout(root,!size,desktop && !!document.activeElement?.closest('input,textarea,iframe'))
       desktop = size.wide
       const visible = desktop && active() && space.dual
       // Apply the rail and inspector classes first. Measuring the portrait
@@ -479,6 +512,10 @@
         // Drop stale routes, including a removed credential on an inactive PC.
         if (saved.some(s=>!app.state.servers.some(t=>s.id === t.id && s.url === t.url &&
             s.token === t.token && s.pairing?.id === t.pairing?.id))) close()
+        else if(panes[1]){
+          panes[1].app.state.hostAliases=structuredClone(app.state.hostAliases)
+          panes[1].app.state.primaryHostId=app.state.primaryHostId
+        }
       }
       const available=new Set(hosts.map(h=>h.key))
       if(app.key())available.add(app.key())
@@ -527,6 +564,11 @@
 
   function settingsNavigation(app,text) {
     const home = $('settings-home'), nav = $('mobile-nav'), view = $('view-settings')
+    const shortcuts = button('shortcuts',text('快捷侧栏','Shortcuts'),()=>app.drawer(shortcuts))
+    shortcuts.id='pad-shortcuts'
+    shortcuts.setAttribute('aria-controls','group-drawer')
+    shortcuts.setAttribute('aria-expanded','false')
+    nav.prepend(shortcuts)
     const heading = el('header','pad-settings-head')
     const title = el('h1','',text('设置','Settings'))
     const go = button('back',text('返回','Back'),back)
@@ -571,6 +613,10 @@
       if (wide) {
         nav.querySelector('[data-view="view-home"]')?.classList.toggle('active',id === 'view-session' || id === 'view-home')
         nav.querySelector('[data-view="view-settings"]')?.classList.toggle('active',id === 'view-settings' && !detail || id === 'view-schedule')
+      }
+      for (const tab of nav.querySelectorAll('.nav-btn,.pad-preferences')) {
+        if (wide && tab.classList.contains('active')) tab.setAttribute('aria-current','page')
+        else tab.removeAttribute('aria-current')
       }
       destination.textContent = text('返回','Back to ')+(names[origin] || names['view-home'])
       go.setAttribute('aria-label',destination.textContent)

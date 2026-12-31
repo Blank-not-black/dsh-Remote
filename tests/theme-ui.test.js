@@ -10,6 +10,62 @@ const ROOT = path.join(__dirname, '..')
 const read = relative => fs.readFileSync(path.join(ROOT, relative), 'utf8').replace(/\?dsr-build=[a-f0-9]{64}/g, '')
 const css = read('public/theme-vars.css')
 
+test('plugin pages mount before the skin picker and pass the companion only on preview', () => {
+  const companion = {id:'harbor', name:'晴港', revision:1, version:3}
+  for (const desktop of [false, true]) {
+    const source = read(desktop ? 'public/desktop/desktop.js' : 'public/app.js')
+    const entry = desktop ? 'openDesktopPlugins' : 'openPluginPage'
+    const start = source.indexOf('function ' + entry + '(')
+    const end = source.indexOf('\n}', start) + 2
+    let config
+    const context = vm.createContext({
+      window:{DshExtensions:{mount(value) { config = value }}},
+      $:() => ({}), CAP:null, clientIdHeaders:() => ({}),
+      captureConnection:() => ({token:'test-only', valid:() => true}),
+    })
+    vm.runInContext(source.slice(start,end), context)
+    context[entry]('pages')
+    const previews = []
+    if (desktop) {
+      context.window.DSHTheme = {openPicker:options => previews.push(options.companion)}
+      Object.assign(context,{THEME_META:{}, I18N:{lang:'zh'}, themeGet:() => 'light', themeSet() {}})
+    } else context.openThemePanel = skin => previews.push(skin)
+    config.previewSkin(companion)
+    assert.deepEqual(previews, [companion])
+  }
+})
+
+test('native startup applies the saved theme immediately without forcing style resolution during parsing', () => {
+  const frames = [], tasks = [], reads = []
+  const meta = { setAttribute(name, value) { this[name] = value } }, attrs = {}
+  const document = {
+    readyState: 'loading',
+    documentElement: { setAttribute(name, value) { attrs[name] = value } },
+    querySelector() { return meta }
+  }
+  const window = { Capacitor: { isNativePlatform: () => true }, matchMedia: () => ({}), dispatchEvent() {} }
+  window.parent = window
+  const context = {
+    window, document, CustomEvent: class {}, localStorage: { getItem: () => 'dark', setItem() {} },
+    requestAnimationFrame: fn => frames.push(fn), setTimeout: fn => tasks.push(fn),
+    getComputedStyle() {
+      reads.push(attrs['data-theme'])
+      return { getPropertyValue: () => attrs['data-theme'] === 'dark' ? '#111' : '#eee' }
+    }
+  }
+  vm.runInNewContext(read('public/theme.js'), context)
+  assert.equal(attrs['data-theme'], 'dark')
+  assert.deepEqual(reads, [])
+  frames.shift()()
+  assert.deepEqual(reads, [])
+  document.readyState = 'interactive'
+  window.DSHTheme.set('light')
+  assert.equal(meta.content, '#eee')
+  tasks.shift()()
+  assert.deepEqual(reads, ['light','light'])
+  assert.equal(meta.content, '#eee')
+})
+
 test('fresh, invalid and unavailable theme storage default to fish before paint and after initialization', () => {
   const pages = ['public/index.html', 'public/admin.html', 'public/plugin.html', 'public/desktop/desktop.html']
   const valid = ['default', 'dark', 'light', 'neutral', 'mono', 'fish', 'penguin', 'penguin-night', 'bocchi', 'nijika', 'ryo', 'kita', 'penguin-logistics', 'miku']
@@ -79,6 +135,18 @@ function contrast(a, b) {
   const values = [luminance(a), luminance(b)].sort((x, y) => y - x)
   return (values[0] + 0.05) / (values[1] + 0.05)
 }
+
+test('竖屏主机切换条用皮肤的柔和选中色，普通标签和紧凑菜单一致', () => {
+  const hub = read('public/device-hub.css')
+  const portrait = hub.match(/@media\s*\(orientation:\s*portrait\)\s*\{([\s\S]*?)\n\}/)?.[1]
+  assert.ok(portrait)
+  for (const selector of ['.hub-tab[aria-pressed=true]', '.hub-menu:not(:has(option:first-child:checked))', '.hub-count']) {
+    const rule = portrait.split('}').find(block => block.split('{')[0].includes(selector))
+    assert.ok(rule, selector)
+    assert.equal(cssValue(rule, 'color'), 'var(--dsr-accent-strong)')
+    assert.equal(cssValue(rule, 'background'), 'var(--dsr-accent-soft)')
+  }
+})
 
 test('企鹅物流使用无占位的背景立绘、货运线描图标和夜间配色', () => {
   const id = 'penguin-logistics'
@@ -433,6 +501,135 @@ test('插画皮肤四个入口都有独立的素材，设备图标不会叠上�
     })
     assert.equal(new Set(images).size,4,id)
     assert.match(read('public/skins/'+id+'/preview.html'),/data-view="view-devices"/)
+  }
+})
+
+test('皮肤筛选与官方色板一致，筛选不应用皮肤，选中后只应用一次', async () => {
+  const catalogue = JSON.parse(read('public/skins/custom/official.json'))
+  const themes = Object.entries(catalogue).map(([id, { skin }]) => ({
+    id, sw: [skin.colors.background, skin.colors.panel, skin.colors.accent]
+  }))
+  const elements = []
+  function createElement() {
+    const el = {
+      children: [], dataset: {}, attrs: {}, style: { setProperty() {} },
+      append(...children) { this.children.push(...children) },
+      setAttribute(name, value) { this.attrs[name] = value },
+      addEventListener(event, callback) { this[event] = callback },
+      querySelector() { return null },
+      showModal() { this.open = true },
+      focus() {}, remove() {}
+    }
+    elements.push(el)
+    return el
+  }
+  const window = { matchMedia: () => ({}), dispatchEvent() {}, addEventListener() {}, removeEventListener() {} }
+  window.parent = window
+  const document = {
+    documentElement: createElement(), body: createElement(), querySelector: () => null, createElement,
+    currentScript: { src: 'https://example.invalid/remote/theme.js?v=1' }
+  }
+  vm.runInNewContext(read('public/theme.js'), {
+    window, document, URL, CustomEvent: class {}, getComputedStyle: () => ({ getPropertyValue: () => '' })
+  })
+  const applied = []
+  window.DSHTheme.openPicker({ themes, current: 'nijika', label: id => catalogue[id].skin.name,
+    onSelect: id => applied.push(id) })
+  const cards = elements.filter(el => el.dataset.theme)
+  assert.deepEqual(cards.map(el => el.dataset.theme).sort(), Object.keys(catalogue).sort())
+  assert.deepEqual(cards.filter(el => el.attrs['aria-pressed'] === 'true').map(el => el.dataset.theme), ['nijika'])
+  for (const img of elements.filter(el => el.src)) {
+    const url = new URL(img.src)
+    assert.ok(url.pathname.startsWith('/remote/skins/'))
+    assert.ok(fs.existsSync(path.join(ROOT, 'public', url.pathname.slice('/remote/'.length))))
+  }
+  for (const mode of ['dark', 'light', 'all']) {
+    const filter = elements.find(el => el.dataset.filter === mode)
+    filter.click()
+    assert.equal(filter.attrs['aria-pressed'], 'true')
+    for (const card of cards) {
+      const expected = catalogue[card.dataset.theme].skin.mode
+      assert.equal(card.hidden, mode !== 'all' && expected !== mode)
+    }
+  }
+  assert.deepEqual(applied, [])
+  const target = cards.find(el => el.dataset.theme === 'mono')
+  await Promise.all([target.click(), target.click()])
+  assert.deepEqual(applied, ['mono'])
+})
+
+test('所有内置皮肤的归档和待处理数字均在实色背景上保持对比度', () => {
+  const styles = read('public/styles.css')
+  for (const selector of ['.sc-archive-btn', '.archive-confirm-btn']) {
+    const rule = styles.split(selector + ' {')[1].split('}')[0]
+    assert.equal(cssValue(rule, 'background'), 'var(--dsr-error)')
+    assert.equal(cssValue(rule, 'color'), 'var(--dsr-panel)')
+  }
+  const tablet = read('public/tablet.css')
+  assert.match(tablet, /#quick-pending,#group-drawer-pending\) \{ background:var\(--dsr-error\); color:var\(--dsr-panel\)/)
+  assert.match(tablet, /\.msg\.user a \{ color:var\(--dsr-accent-strong\)/)
+  for (const id of Object.keys(JSON.parse(read('public/skins/custom/official.json')))) {
+    const block = themeBlock(id)
+    const error = cssValue(block.includes('--dsr-error:') ? block : themeBlock('default'), '--dsr-error')
+    assert.ok(contrast(error, cssValue(block, '--dsr-panel')) >= 4.5, id)
+  }
+})
+
+test('手机竖屏的主按钮、开关和选中标记随实际按钮底色切换前景色', () => {
+  const tablet = read('public/tablet.css')
+  const base = tablet.match(/body\.phone-portrait \{([^{}]*--phone-strong:[^{}]*)\}/)?.[1]
+  assert.ok(base)
+  assert.equal(cssValue(base, '--phone-on-strong'), 'white')
+  assert.equal(cssValue(base, '--phone-strong'), 'var(--dsr-accent-strong)')
+  const pale = tablet.match(/(html:is\([^{]+?) body\.phone-portrait \{\s*--phone-on-strong:var\(--dsr-on-accent\)/)?.[1]
+  assert.ok(pale?.includes(':not([data-custom-skin])'))
+  for (const id of Object.keys(JSON.parse(read('public/skins/custom/official.json')))) {
+    if (id === 'penguin' || id === 'penguin-night') {
+      const palette = read('public/skins/penguin/skin.css').split('html[data-theme="' + id + '"] {').find(rule => rule.split('}')[0].includes('--pgn-action-bg:'))
+      assert.ok(palette, id)
+      assert.ok(contrast(cssValue(palette, '--pgn-action-bg'), cssValue(palette, '--pgn-action-ink')) >= 4.5, id)
+      continue
+    }
+    const block = themeBlock(id)
+    const override = tablet.replaceAll(':not([data-skin-version="3"])','').split('html[data-theme=' + id + '] body.phone-portrait {')[1]?.split('}')[0]
+    const fill = override?.includes('--phone-strong:') ? cssValue(override, '--phone-strong') : cssValue(block, '--dsr-accent-strong')
+    const ink = pale.includes('[data-theme=' + id + ']') ? cssValue(block, '--dsr-on-accent') : '#FFFFFF'
+    assert.ok(contrast(ink, fill) >= 4.5, id + ' ' + ink + ' on ' + fill)
+  }
+  for (const selector of ['#btn-send', '#new-session-create', '.deck-decision.primary', '.modal-actions button', '.hub-failure-actions button:last-child']) {
+    const rules = tablet.split(selector + ' {').slice(1).map(s => s.split('}')[0]).filter(s => s.includes('background:var(--phone-strong)'))
+    assert.ok(rules.length, selector)
+    for (const rule of rules) assert.equal(cssValue(rule, 'color'), 'var(--phone-on-strong)', selector)
+  }
+  assert.match(tablet, /#settings-page-notify \.switch input:checked \+ \.slider::before \{ background:var\(--phone-on-strong\)/)
+  assert.match(tablet, /\.dsr-theme-check::after \{[^}]*border:solid var\(--phone-on-strong\)/)
+})
+
+test('终末地两款竖屏皮肤保留黑黄导航、角色表情和各自的主操作颜色', () => {
+  const tablet = read('public/tablet.css')
+  const scope = 'html:is([data-theme=penguin],[data-theme=penguin-night]):not([data-custom-skin]) body.phone-portrait'
+  const rule = suffix => tablet.split(scope + suffix + ' {')[1]?.split('}')[0] || ''
+  assert.equal(cssValue(rule(''), '--phone-strong'), 'var(--pgn-action-bg)')
+  assert.equal(cssValue(rule(''), '--phone-on-strong'), 'var(--pgn-action-ink)')
+  const dock = rule(' #mobile-nav')
+  assert.match(dock, /border-top:[^;]*var\(--pgn-beak\)/)
+  const skin = read('public/skins/penguin/skin.css')
+  const colors = skin.match(/\.mobile-ui #mobile-nav,[^{]*\.bottom-nav \{([^}]+)\}/)[1]
+  for (const [selector, prop] of [['.nav-btn','--dsr-nav-muted'],['.nav-btn.active','--dsr-nav-active']]) {
+    assert.equal(cssValue(rule(' #mobile-nav ' + selector), 'color'), 'var(' + prop + ')')
+    assert.ok(contrast(cssValue(colors, prop), cssValue(dock, 'background')) >= 4.5)
+  }
+})
+
+test('手机插画皮肤保留角色标记、独立的侧栏贴纸与上传弹层图案', () => {
+  const tablet = read('public/tablet.css')
+  const section = tablet.slice(tablet.indexOf('/* Portrait v4 · let each illustrated skin'))
+  assert.doesNotMatch(section, /\[data-theme=(default|light|fish|mono|dark|neutral)\]/)
+  assert.match(section, /mobile-page-head h1::before \{[^}]*var\(--btr-mark\)/)
+  assert.match(section, /\.group-drawer-body::after \{[^}]*var\(--phone-sticker\)[^}]*pointer-events:none/)
+  assert.match(section, /\.phone-menu-head,\.session-dialog-head\)[^{}]*::after \{[^}]*var\(--phone-symbol\)[^}]*pointer-events:none/)
+  for (const id of ['bocchi','nijika','ryo','kita','miku','penguin','penguin-logistics']) {
+    assert.ok(section.includes('url("skins/' + id + '/'), id)
   }
 })
 

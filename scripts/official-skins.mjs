@@ -56,3 +56,15 @@ export const official = Object.fromEntries([
   example('kita','喜多郁代','light','score','dots',16,band),
   example('miku','初音未来','light','score','dots',16,{portrait:'chibi'})
 ])
+
+// The authoring template is also available as a fully illustrated mobile copy.
+const harbor = pack.parse(readFileSync(new URL('../packages/plugin/skills/dsh-remote-skin/assets/harbor.dshskin.json', root),'utf8'))
+official.fish.harbor = {
+  skin: { ...harbor, id:'official-harbor', name:'蓝色大肥鱼 · 晴港', wallpaper:{fit:'tile',opacity:10,tileSize:260} },
+  files: {
+    portrait:'blue-fish/mascot.png', avatar:'blue-fish/face.png', homeWall:'blue-fish/pattern.png',
+    chat:'blue-fish/icon.png', chatActive:'blue-fish/icon-star.png',
+    thinking:'blue-fish/icon-sleep.png', working:'blue-fish/icon-wink.png',
+    done:'blue-fish/icon-smile.png', error:'blue-fish/icon-blush.png'
+  }
+}

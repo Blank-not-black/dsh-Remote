@@ -30,6 +30,7 @@ interface LanPairSealed {
 }
 
 interface LanPairCredential {
+  hostId?: string;
   token: string;
   deviceId: string;
 }
@@ -159,7 +160,9 @@ export class LanPairing {
         try {
           const sealed = await this.exchange<LanPairSealed>(server, { step: 'finish', challengeId: challenge.challengeId,
             proof: hex(hmac(key, 'client\n' + transcript)) });
-          return { addresses: [server], token: this.decryptCredential(sealed, base64, transcript, aesKey) };
+          const credential = this.decryptCredential(sealed, base64, transcript, aesKey);
+          if (!credential.hostId) return { addresses: [server], token: credential.token };
+          return { addresses: [server], token: credential.token, computerId: credential.hostId, computerName: host.name };
         } finally {
           aesKey.fill(0);
         }
@@ -172,7 +175,7 @@ export class LanPairing {
   }
 
   private decryptCredential(sealed: LanPairSealed, base64: util.Base64Helper, transcript: string,
-    aesKey: Uint8Array): string {
+    aesKey: Uint8Array): LanPairCredential {
     if (!sealed) throw new LanPairingError('主机未返回配对凭据。');
     const iv = canonicalBase64(base64, sealed.iv, 16);
     const tag = canonicalBase64(base64, sealed.tag, 24);
@@ -188,10 +191,11 @@ export class LanPairing {
       try {
         const credential = JSON.parse(util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(plain)) as LanPairCredential;
         if (!credential || typeof credential.token !== 'string' || !/^[\x21-\x7e]{16,512}$/.test(credential.token) ||
+          (credential.hostId !== undefined && !validDiscoveryNonce(credential.hostId)) ||
           typeof credential.deviceId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(credential.deviceId)) {
           throw new LanPairingError('主机签发的配对凭据无效。');
         }
-        return credential.token;
+        return credential;
       } finally {
         plain.fill(0);
       }

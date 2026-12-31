@@ -313,6 +313,50 @@ const fieldByLabel = (root, label) => byClass(root, 're-field').find(el => byCla
 // ===========================================================================
 // 一、纯渲染 / 安全
 // ===========================================================================
+test('包内跳转按页隔离输入和静态数据，刷新保留当前页，配套皮肤按需读取',async t=>{
+  const env=createRendererEnv()
+  const target=env.doc.createElement('div')
+  env.doc.body.append(target)
+  const page=monitorSnapshot()
+  page.extensionId='dshui:test'
+  const skin={id:'blue',name:'晴港',revision:1,version:3}
+  const notes={meta:{id:'notes',title:'随手记'},state:{remote:{label:'子页'},local:{name:'初始'}},
+    body:{type:'Column',children:[{type:'Text',text:'{{remote.label}} {{remote.cpu}}'},
+      {type:'Input',label:'备注',bind:'local.name'}]}}
+  page.meta={id:'main',title:'概览',dshui:{pages:[notes],keys:['cpu'],skin}}
+  page.actions={go:{type:'set',target:'local.page',value:'notes'}}
+  page.body={type:'Button',text:'去记录',onClick:{action:'go'}}
+  const previews=[]
+  const transport=scriptedTransport(async (method,path,opts)=>{
+    if (path==='/close') return ok({ok:true})
+    assert.equal(path,'/render')
+    return opts.body.companion ? ok({ok:true,skin}) : ok({ok:true,page:clone(page)})
+  })
+  const handle=env.api.mount({target,transport,extensionId:page.extensionId,events:false,config:{previewSkin:value=>previews.push(value)}})
+  t.after(()=>handle.close())
+  await handle.ready
+  buttonByText(target,'去记录').click()
+  assert.match(target.textContent,/子页 32/)
+  assert.equal(handle.getState().remote.tasks,undefined)
+  const input=findAll(target,e=>e.tagName==='INPUT')[0]
+  input.value='新内容'
+  input.dispatch('input')
+  buttonByText(target,'概览').click()
+  assert.equal(handle.getState().local.name,'')
+  buttonByText(target,'随手记').click()
+  assert.equal(transport.calls.length,1)
+  page.state.remote.cpu=43
+  await handle.refresh()
+  assert.match(target.textContent,/子页 43/)
+  assert.equal(handle.getState().local.name,'新内容')
+  assert.equal(previews.length,0)
+  byClass(target,'re-companion')[0].click()
+  await flush()
+  assert.equal(previews.length,1)
+  assert.equal(transport.calls.at(-1).body.companion,true)
+  assert.equal(transport.calls.at(-1).body.pageId,page.pageId)
+})
+
 test('离线预览渲染布局、自定义组件、列表、条件、插值与缺失值，不发任何真实请求', async () => {
   const env = createRendererEnv()
   const snapshot = monitorSnapshot()
@@ -1912,6 +1956,17 @@ test('desktop loads Remote UI before the plugin menu and closing releases a live
   const requests = h.calls.filter(c => c.path === '/close')
   assert.equal(requests.length, 1)
   assert.deepEqual(clone(requests[0].body), { extensionId:snapshot.extensionId, pageId:snapshot.pageId })
+})
+
+test('tree credentials require an independent grant and never switch routes for a custom extension',async()=>{
+  const env=createExtensionsEnv(async ({endpoint})=>endpoint==='/list'
+    ? fetchResponse(403,{error:'independent-device-grant-required'}) : fetchResponse(200,pluginStateSnapshot()))
+  const target=env.doc.createElement('div')
+  env.api.mount(env.config,target,'pages')
+  await waitFor(()=>byClass(target,'re-catalog-note').length===1,1500,'grant restriction')
+  assert.match(byClass(target,'re-catalog-note')[0].textContent,/独立设备授权/)
+  assert.equal(env.state.fetched.filter(row=>row.url.includes('/extensions/')).length,1)
+  env.api.close()
 })
 
 test('an outdated basic relay explains the restriction without retrying on another route', async () => {

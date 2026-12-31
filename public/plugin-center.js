@@ -61,6 +61,11 @@ window.DshPluginCenter = (() => {
     control.hidden = tab !== 'installed'
     control.disabled = pending || !snapshot?.writable || snapshot.busy || snapshot.capabilities?.updateAll !== true
     control.title = snapshot?.capabilities?.updateAll ? '检查全部已安装的 registry 插件，确认后批量更新' : '需要升级主机端 Remote 插件以支持批量更新'
+    const check = dialog.querySelector('.pc-phone-check')
+    if (check) {
+      check.disabled = control.disabled
+      check.title = control.title
+    }
     for (const tab of dialog.querySelectorAll('[data-pc-tab]')) tab.disabled = pending
   }
   async function api(path, body) {
@@ -90,6 +95,44 @@ window.DshPluginCenter = (() => {
   }
   const experimentalPlugin = item => item.name?.startsWith('@deepseek-ai/dsh-experimental-') === true
   const installedPlugin = item => item.managed || item.name === 'dsh-remote-plugin' || experimentalPlugin(item)
+  const mobileText = (zh, en) => window.I18N?.lang === 'en' ? en : zh
+  function phonePluginRow(item, area, detail) {
+    const row = button('', () => installedDetails(item, area, detail))
+    row.className = 'pc-phone-row'
+    row.setAttribute('aria-controls', area.id)
+    const icon = node('span', '', 'pc-phone-icon')
+    const mark = item.name === 'dsh-remote-plugin' ? 'M11.5 16H4q-2 0-2-2V5q0-2 2-2h13q2 0 2 2v1M9 16v3m-3 0h6M16 9h5q1 0 1 1v10q0 1-1 1h-5q-1 0-1-1V10q0-1 1-1M18 18.4h1'
+      : item.name === 'dsh-cost-meter' ? 'M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 0 1 19 0M12 6v6l4 2'
+      : 'M7 3v5M17 3v5M5 8h14v3a7 7 0 0 1-14 0Zm7 10v4'
+    icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + mark + '"/></svg>'
+    const copy = node('span', item.displayName || item.name, 'pc-phone-copy')
+    const issues = item.runtime?.some(entry => entry.phase === 'failed') ? mobileText('运行异常', 'Failed')
+      : !item.enabled ? mobileText('已停用', 'Disabled') : ''
+    copy.append(node('small', [item.name, item.name === 'dsh-remote-plugin' && item.version, issues].filter(Boolean).join('　·　')))
+    row.append(icon, copy)
+    return row
+  }
+  function phonePluginControls(host) {
+    if (window.I18N?.lang === 'en') {
+      dialog.querySelector('.pc-title').querySelector('h2').textContent = 'Plugins'
+      const names = { installed: 'Installed', market: 'Add plugin', builtin: 'Built-in' }
+      for (const tab of dialog.querySelectorAll('[data-pc-tab]')) tab.textContent = names[tab.dataset.pcTab]
+    }
+    const title = button(host(), () => {
+      const expanded = dialog.classList.toggle('pc-show-tools')
+      title.setAttribute('aria-expanded', String(expanded))
+    })
+    title.className = 'pc-phone-host'
+    title.title = mobileText('显示筛选、运行状态与操作记录', 'Show filters, runtime and operation history')
+    title.setAttribute('aria-expanded', 'false')
+    const section = node('section', null, 'pc-phone-settings')
+    const check = button(mobileText('检查更新', 'Check for updates'), updateAll)
+    check.className = 'pc-phone-check'
+    check.disabled = true
+    section.append(node('h3', mobileText('插件设置', 'Plugin settings')), check,
+      node('p', mobileText('切换电脑后，这里会显示对应电脑上的插件。', 'Switch computers to view plugins on that host.')))
+    dialog.append(title, section)
+  }
   function renderInstalled() {
     const list = dialog.querySelector('.pc-list'), restore = preserveListPosition(list)
     experimentalExpanded = list.querySelector('.pc-experimental')?.open ?? experimentalExpanded
@@ -151,8 +194,9 @@ window.DshPluginCenter = (() => {
       }
       el.dataset.plugin = item.name
       detail.setAttribute('aria-controls', area.id)
-      renderInline(area, detail, item)
       el.append(actions, area)
+      if (connection.phoneHost) el.prepend(phonePluginRow(item, area, detail))
+      renderInline(area, detail, item)
       if (experimentalPlugin(item)) experimentalList.append(el)
       else list.append(el)
     }
@@ -189,6 +233,7 @@ window.DshPluginCenter = (() => {
     const entry = expandedDetails.get(area.dataset.key)
     control.textContent = entry ? '收起详情' : '查看详情'
     control.setAttribute('aria-expanded', String(!!entry))
+    if (connection.phoneHost) area.parentElement?.querySelector('.pc-phone-row')?.setAttribute('aria-expanded', String(!!entry))
     area.replaceChildren(); area.hidden = !entry
     if (!entry) return
     if (entry.loading) { area.append(node('p', '正在加载详情…', 'pc-detail-loading')); return }
@@ -231,6 +276,7 @@ window.DshPluginCenter = (() => {
     renderInline(area, control, item)
   }
   function renderTabs() {
+    dialog.dataset.tab = tab
     for (const button of dialog.querySelectorAll('[data-pc-tab]')) {
       button.classList.toggle('active', button.dataset.pcTab === tab)
       button.setAttribute('aria-pressed', String(button.dataset.pcTab === tab))
@@ -243,6 +289,15 @@ window.DshPluginCenter = (() => {
     if (sequence !== refreshSequence) return
     snapshot = data
     updateAllControl()
+    if (connection.phoneHost) {
+      const items = data.items.filter(tab === 'builtin' ? item => !installedPlugin(item) : installedPlugin)
+      const active = items.filter(item => item.enabled).length
+      const state = active && active === items.length ? mobileText('已启用', 'Enabled')
+        : items.length ? mobileText(active + ' 个已启用', active + ' enabled') : ''
+      const title = dialog.querySelector('.pc-phone-host')
+      title.textContent = [connection.phoneHost(), state].filter(Boolean).join(' · ')
+      title.setAttribute('aria-label', title.textContent + ' · ' + title.title)
+    }
     window.DshExtensions?.remember(connection, snapshot)
     const tracked = snapshot.operations.find(job => job.id === trackedOperation)
     if (tracked && !['queued', 'running'].includes(tracked.phase)) {
@@ -644,6 +699,7 @@ window.DshPluginCenter = (() => {
       const context = node('div', null, 'pc-context'); context.append(node('p', null, 'pc-profile'), node('div', null, 'pc-summary'))
       controls.append(toolbarRow, filters, market)
       dialog.append(heading, context, node('p', null, 'pc-status'), controls, alert, progress, node('div', null, 'pc-recovery'), node('div', null, 'pc-detail'), node('div', null, 'pc-list'), jobs)
+      if (config.phoneHost) phonePluginControls(config.phoneHost)
       const surface = dialog
       dialog.addEventListener('close', () => {
         if (dialog !== surface) return
@@ -655,6 +711,7 @@ window.DshPluginCenter = (() => {
     generation++; searchSequence++; detailSequence++; marketCompatibility.clear(); marketIndex = ''; marketCategory = ''; marketSort = ''; fetchedAt = null; offset = 0; connection = config; tab = 'installed'; pending = false; snapshot = null; filter = ''; statusFilter = 'all'; trackedOperation = ''; experimentalExpanded = false
     const current = generation
     renderedInstalled = ''; renderedJobs = ''
+    if (config.phoneHost) renderTabs()
     dialog.querySelector('.pc-market-tools').hidden = true
     dialog.querySelector('.pc-detail').replaceChildren(); dialog.querySelector('.pc-list').replaceChildren(); dialog.querySelector('.pc-jobs').replaceChildren()
     if (target) dialog.open = true

@@ -13,8 +13,29 @@ test('Client report excludes credentials, raw identity, payloads and arbitrary e
  const error=new TypeError('SECRET PRIVATE_MESSAGE C:/private/token.txt');error.stack='TypeError: SECRET\n at render (https://private.example/C:/private/history.js:123:4)\n at unknown (C:/private/token.txt:5:6)';h.handlers.error({error})
  h.d.record('arbitrary-secret',{message:'PRIVATE_MESSAGE'});h.d.flush()
  const text=h.d.text(),persisted=[...h.storage.values()].join('\n');assert.doesNotMatch(text+persisted,/PRIVATE|SECRET|TOKEN|private\.example|token\.txt/)
- const report=h.d.report();assert.equal(report.client.buildId,'a'.repeat(64));assert.match(report.snapshot.sessionRef,/^[a-f0-9]{16}$/);assert.equal(report.events.find(r=>r.kind==='history.load').sessionRef,report.snapshot.sessionRef)
+ const report=h.d.report();assert.equal(report.client.buildId,'a'.repeat(64));assert.match(report.snapshot.sessionRef,/^[a-f0-9]{16}$/);assert.notEqual(report.events.find(r=>r.kind==='history.load').sessionRef,report.snapshot.sessionRef)
  assert.deepEqual(report.events.at(-1).frames,[{file:'history.js',line:123,column:4}]);assert.equal(report.events.at(-1).errorName,'TypeError');assert.equal(report.events.filter(r=>r.traceId===op.traceId).length,2)
+})
+test('late diagnostic results retain the initiating host and route, including the same session ID on two hosts',()=>{
+ const {d}=fixture()
+ let owner={server:'http://a.private',host:'private-A',generation:1}
+ d.configure({surface:'mobile',owner:()=>owner})
+ const first=d.start('history.load',{sessionId:'same'})
+ owner={server:'http://b.private',host:'private-B',generation:2}
+ const b=d.record('history.load',{sessionId:'same'})
+ first.end({phase:'rendered'})
+ const [a,late]=d.report().events.filter(e=>e.traceId===first.traceId)
+ for(const key of ['hostRef','serverRef','sessionRef','connectionRef']){
+   assert.match(a[key],/^[0-9a-f]{16}$/)
+   assert.equal(a[key],late[key])
+   assert.notEqual(a[key],b[key])
+ }
+ owner={server:'https://relay.private',host:'private-A',generation:3}
+ const relay=d.record('history.load',{sessionId:'same'})
+ assert.equal(a.sessionRef,relay.sessionRef)
+ assert.equal(a.hostRef,relay.hostRef)
+ assert.notEqual(a.serverRef,relay.serverRef)
+ assert.doesNotMatch(d.text(),/private-A|private-B|\.private/)
 })
 test('Bounded persistent ring survives reload and quota errors; expired or poisoned storage is sanitized',()=>{
  const h=fixture();for(let i=0;i<1000;i++)h.d.record('rpc',{phase:'complete',method:'session.history',count:i});h.d.flush();assert.equal(h.d.report().events.length,160);assert.ok(h.d.text().length<48000)

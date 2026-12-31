@@ -222,24 +222,46 @@ test('两个会话重复 callId 的自动拒绝不互相覆盖，长 ID 持久�
   assert.deepEqual([...restored.keys()], [...records.keys()])
 })
 
-for (const file of ['public/app.js', 'public/desktop/desktop.js']) test(file + ': 换主机保存旧主机快照，清除全部数据取消延迟写回', () => {
+for (const file of ['public/app.js', 'public/desktop/desktop.js']) test(file + ': 审批历史隔离同地址不同凭据、取消已删除连接的延时写入', async () => {
   const source = fs.readFileSync(path.join(ROOT, file), 'utf8')
-  const start = source.indexOf("const APPROVAL_RECORDS_KEY ="), end = source.indexOf('function collectApprovalEvent', start)
-  const timers = new Map(), store = {}, api = load()
+  const start = source.indexOf('/* ---------------- 审批记录 ---------------- */'), end = source.indexOf('function collectApprovalFrame', start)
+  assert.ok(start>0 && end>start)
+  const timers = new Map(), store = {}
   let nextTimer = 0
-  const state = { server: 'old-host', approvalRecords: new Map(), approvalRecordsServer: '' }
-  const context = vm.createContext({ state, Map, window: { DshApprovalRecords: api }, LS: { get: (key, fallback) => store[key] || fallback, set: (key, value) => { store[key] = value } },
+  const state = { server: '', token:'credential-A', approvalRecords: new Map() }
+  const context = vm.createContext({ state, Map, window: {}, TextEncoder,location:{origin:'http://gateway.test'},
+    LS: { get: (key, fallback) => store[key] || fallback, set: (key, value) => { store[key] = value },del:key=>delete store[key] },
     setTimeout: fn => { const id = ++nextTimer; timers.set(id, fn); return id }, clearTimeout: id => timers.delete(id) })
+  vm.runInContext(SOURCE,context)
+  const api=context.window.DshApprovalRecords
+  vm.runInContext(fs.readFileSync(path.join(ROOT,'public/sha256.js'),'utf8'),context)
+  if(file==='public/app.js')vm.runInContext(source.slice(source.indexOf('function connectionCacheKey('),source.indexOf('function connectionCacheReadKeys(')),context)
+  vm.runInContext(source.match(/^function historyCacheScope\([^\n]*?\{[^}]*\}/m)[0],context)
   vm.runInContext(source.slice(start, end), context)
-  context.ensureApprovalRecords()
-  api.fromEvent(state.approvalRecords, 's', asked('old-record'))
-  context.saveApprovalRecords()
+  context.collectApprovalEvent('s',asked('shared-id'))
+  context.collectApprovalEvent('s',decided('shared-id','allowed-once'))
+  state.token='credential-B'
+  context.collectApprovalEvent('s',asked('shared-id'))
+  assert.equal(state.approvalRecords.get('shared-id').outcome,'pending')
+  const oldKey=Object.keys(store)[0]
+  assert.match(oldKey,/^dshApprovalRecordsV2:historyCacheV2:[a-f0-9]{64}$/)
+  assert.equal(api.restore(store[oldKey]).get('shared-id').outcome,'allowed-once')
+  store['dshApprovalRecordsV1:new-host']=store[oldKey]
   state.server = 'new-host'
   context.ensureApprovalRecords()
-  assert.equal(api.restore(store['dshApprovalRecordsV1:old-host']).size, 1)
   assert.equal(state.approvalRecords.size, 0)
-  api.fromEvent(state.approvalRecords, 's', asked('new-record'))
-  context.saveApprovalRecords()
+  state.server='';state.token='credential-A'
+  context.ensureApprovalRecords()
+  assert.equal(state.approvalRecords.get('shared-id').outcome,'allowed-once')
+  context.collectApprovalEvent('s',asked('late'))
+  state.approvalStore.remove(context.historyCacheScope())
+  assert.equal(timers.size,0)
+  assert.equal(state.approvalRecords.size,0)
+  assert.equal(store[oldKey],undefined)
+  state.token='credential-B'
+  context.collectApprovalEvent('s',asked('new-record'))
+  assert.equal(state.approvalRecords.get('shared-id').outcome,'pending')
+  assert.ok(!JSON.stringify(store).includes('credential-'))
   const storage = Object.assign(store, { unrelated: 'keep', 'dshApprovalRecordsV1:another-host': '[]' })
   Object.defineProperty(storage, 'removeItem', { value: key => delete storage[key] })
   const workflow = { clearApprovalRecords: context.resetApprovalRecords }
@@ -247,7 +269,8 @@ for (const file of ['public/app.js', 'public/desktop/desktop.js']) test(file + '
   vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'public/workflow.js'), 'utf8').replace('root.DshWorkflow={', 'config=window.testConfig;root.DshWorkflow={'), {
     window: Object.assign(root, { testConfig: workflow }), localStorage: storage, sessionStorage: { removeItem() {} },
   })
-  root.DshWorkflow.clearStorage()
+  for(const key of ['dshHostPrefsV1:a:workspaceFilterV1','dshRemoteFileInboxV1:a','dshRemoteFileInboxV2:b:device','dshTabletWorkspaceV1','dsh-relay-automatic-checkout-v1'])storage[key]='private'
+  await root.DshWorkflow.clearStorage()
   for (const fn of timers.values()) fn()
   assert.deepEqual(Object.keys(storage), ['unrelated'])
   assert.equal(timers.size, 0)
@@ -264,7 +287,7 @@ test('手机端与桌面端都把审批记录接入历史、实时帧与总览',
     assert.ok(source.includes('collectApprovalEvent('), name)
     assert.ok(source.includes('collectApprovalFrame('), name)
     assert.ok(source.includes('lineHtml('), name)
-    assert.ok(source.includes("APPROVAL_RECORDS_KEY = 'dshApprovalRecordsV1:'"), name)
+    assert.ok(source.includes('DshApprovalRecords?.createStore'), name)
     assert.ok(source.includes('approvalRecords: new Map()'), name)
   }
   assert.ok(html.indexOf('<script src="approval-records.js"></script>') < html.indexOf('<script src="app.js"></script>'))

@@ -34,6 +34,9 @@ test('installed DSH: isolated Web boot and Remote RPC compatibility', { skip: !p
   const hasJobRoster = releasedAtLeast([0, 2, 0])
   const hasCurrentDescriptor = releasedAtLeast([0, 2, 1])
   const hasIndependentFork = releasedAtLeast([0, 2, 2])
+  // The v4 durable log verifies one-based turns and closed step boundaries
+  // when the host reopens the source for session.fork.
+  const firstTurn = releasedAtLeast([0, 4, 0]) ? 1 : 0
   // DSH 0.3 moved the model catalog from the session-scoped route to a global one.
   const nativeModelCatalog = releasedAtLeast([0, 3, 0])
     ? { route: '/api/models/catalog', method: 'models/catalog' }
@@ -122,26 +125,36 @@ export const inject = ['sessions', 'attachments']
 export async function apply(ctx) {
   const { sessionFactory } = await import(${JSON.stringify(pathToFileURL(path.join(__dirname, 'fixtures/installed-session.mjs')).href)})
   const createSession = await sessionFactory(ctx)
+  const turn = ${firstTurn}, step = ${firstTurn}
   const parent = await createSession('compat-parent', { cwd: ${JSON.stringify(home)} })
-  parent.append('turn/start', { turn: 0 })
+  parent.append('turn/start', { turn })
   parent.append('user/message', { id: 'fixture-user', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Fixture question' }] }, { surfaceOp: 'append' })
-  parent.append('assistant/message', { turn: 0, step: 0, stream: [], usage: { inputTokens: 3, outputTokens: 5 }, message: { id: 'fixture-result', role: 'assistant', source: { kind: 'model', provider: 'fixture', model: 'fixture' }, content: [{ type: 'text', text: 'Fixture result' }] } }, { surfaceOp: 'append' })
-  parent.append('turn/end', { turn: 0, reason: { kind: 'completed' } })
-  parent.append('turn/start', { turn: 1 })
+  if (step) parent.append('step/start', { turn, step })
+  parent.append('assistant/message', { turn, step, stream: [], usage: { inputTokens: 3, outputTokens: 5 }, message: { id: 'fixture-result', role: 'assistant', source: { kind: 'model', provider: 'fixture', model: 'fixture' }, content: [{ type: 'text', text: 'Fixture result' }] } }, { surfaceOp: 'append' })
+  if (step) parent.append('step/end', { turn, step })
+  parent.append('turn/end', { turn, reason: { kind: 'completed' } })
+  parent.append('turn/start', { turn: turn+1 })
   parent.append('user/message', { id: 'fixture-later', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Later question excluded from fork' }] }, { surfaceOp: 'append' })
-  parent.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  parent.append('turn/end', { turn: turn+1, reason: { kind: 'completed' } })
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==', 'base64')
   const attachment = await ctx.get('attachments').saveImage({ data: png, mediaType: 'image/png' })
   parent.append('user/message', { id: 'fixture-image', role: 'user', source: { kind: 'user' }, content: [{ type: 'image', attachment }] }, { surfaceOp: 'append' })
   if (${releasedAtLeast([0, 3, 0])}) {
     const cua = await createSession('compat-cua', { cwd: ${JSON.stringify(home)} })
-    cua.append('turn/start', { turn: 0 })
-    cua.append('tool/call', { turn: 0, step: 0, name: 'cua_run_code', callId: 'fixture-cua', arguments: JSON.stringify({ description: 'Fixture window' }) })
-    cua.append('tool/result', { turn: 0, step: 0, message: {
+    cua.append('turn/start', { turn })
+    const tool = { name: 'cua_run_code', arguments: JSON.stringify({ description: 'Fixture window' }) }
+    if (step) {
+      cua.append('step/start', { turn, step })
+      cua.append('assistant/message', { turn, step, stream: [], message: { id:'fixture-call',role:'assistant',
+        source:{kind:'model',provider:'fixture',model:'fixture'}, content:[{type:'tool-call',id:'fixture-cua',...tool}] } }, { surfaceOp:'append' })
+    }
+    cua.append('tool/call', { turn, step, callId: 'fixture-cua', ...tool })
+    cua.append('tool/result', { turn, step, message: {
       id: 'cua-image', role: 'tool', source: { kind: 'tool', callId: 'fixture-cua' },
       toolCallId: 'fixture-cua', content: [{ type: 'image', attachment }], isError: false,
     } }, { surfaceOp: 'append' })
-    cua.append('turn/end', { turn: 0, reason: { kind: 'completed' } })
+    if (step) cua.append('step/end', { turn, step })
+    cua.append('turn/end', { turn, reason: { kind: 'completed' } })
     await ctx.sessions.flush(cua)
   }
   const child = await createSession('compat-child', { cwd: ${JSON.stringify(home)}, parentSession: parent.id, origin: 'subagent' })
@@ -155,10 +168,12 @@ export async function apply(ctx) {
     parent.append('team/task', { version: 2, teamId: parent.id, task: { id: 'task-1', revision: 1, subject: 'Fixture team work', description: '', status: 'in_progress', ownerId: child.id, ownerName: 'worker', blockedBy: [], writeScopes: [] } })
   }
   function appendFailure(session) {
-    session.append('turn/start', { turn: 0 })
+    session.append('turn/start', { turn })
     session.append('user/message', { id: 'fixture-admitted', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Fixture admitted work' }] }, { surfaceOp: 'append' })
-    session.append('assistant/attempt', { turn: 0, step: 0, stream: [{ type: 'reasoning-chunks', time0: Date.now(), index: 0, dt: [0], texts: ['Fixture preserved reasoning'] }, { type: 'chunk', time: Date.now(), chunk: { type: 'finish', reason: { kind: 'error', failure: { code: 'TIMEOUT', message: 'Fixture provider timeout', status: 504 } } } }] })
-    session.append('turn/end', { turn: 0, reason: { kind: 'error', error: { code: 'TIMEOUT', message: 'Fixture provider timeout', status: 504 } } })
+    if (step) session.append('step/start', { turn, step })
+    session.append('assistant/attempt', { turn, step, stream: [{ type: 'reasoning-chunks', time0: Date.now(), index: 0, dt: [0], texts: ['Fixture preserved reasoning'] }, { type: 'chunk', time: Date.now(), chunk: { type: 'finish', reason: { kind: 'error', failure: { code: 'TIMEOUT', message: 'Fixture provider timeout', status: 504 } } } }] })
+    if (step) session.append('step/end', { turn, step })
+    session.append('turn/end', { turn, reason: { kind: 'error', error: { code: 'TIMEOUT', message: 'Fixture provider timeout', status: 504 } } })
   }
   appendFailure(await createSession('compat-provider-failure', { cwd: ${JSON.stringify(home)} }))
   let releaseSteer
@@ -276,11 +291,23 @@ export async function apply(ctx) {
     assert.equal((await settings(phoneHeaders)).status, 401)
     assert.equal((await settings({ ...phoneHeaders, cookie, origin: 'https://untrusted.invalid' })).status, 403)
     assert.equal((await settings({ ...phoneHeaders, cookie })).status, 400)
+    // This test uses an explicit external gateway override. Never inspect
+    // host firewall rules, including when the owner is authenticated.
+    const diagnose = headers => fetch(phoneSettings, { method: 'POST', headers, body: '{"action":"lanCheck"}' })
+    assert.equal((await diagnose(phoneHeaders)).status, 401)
+    assert.equal((await diagnose({ ...phoneHeaders, cookie, 'x-forwarded-host': 'proxy.invalid' })).status, 403)
+    assert.deepEqual(await (await diagnose({ ...phoneHeaders, cookie })).json(), { ok: true, reason: 'external', adapters: [] })
   }
   for (const asset of ['account-tree.js', 'skins/custom/skill.json', 'skins/custom/pack.js', 'skins/custom/library.js', 'skins/custom/skin.css', 'remote-extensions.js', 'remote-extensions.css', 'genui.js', 'genui.css', 'md.js', 'subagents.js', 'subagents.css', 'turn-results.js', 'teams.js', 'announcement-forms.js', 'host-queue.js', 'host-schedule.js', 'host-state.css']) {
     const served = await fetch(new URL('/remote/' + asset, url), { headers: { cookie } })
     assert.equal(served.status, 200)
     assert.equal(await served.text(), fs.readFileSync(path.join(__dirname, '../public', asset), 'utf8'), 'DSH serves current ' + asset)
+  }
+  for (const asset of ['icon.svg', 'plugin-icon.svg']) {
+    const served = await fetch(new URL('/remote/' + asset, url), { headers: { cookie } })
+    assert.equal(served.status, 200)
+    assert.match(served.headers.get('content-type'), /^image\/svg\+xml\b/)
+    assert.equal(await served.text(), fs.readFileSync(path.join(__dirname, '../public', asset), 'utf8'))
   }
   assert.equal(fs.existsSync(cookieFile), false, 'fixture starts without a gateway credential')
   const exchanged = await fetch(new URL('/api/remote-compat-auth', url), { method: 'POST', headers: { cookie } })
@@ -414,7 +441,8 @@ export async function apply(ctx) {
   })
   const rawRpc = async (method, payload = {}) => {
     const res = await fetch(base + '/api/' + method, { method: 'POST', headers: remoteHeaders, body: JSON.stringify({ type: 'client-request', rpcId: 'smoke-' + method, method, payload }) })
-    return res.json()
+    try { return await res.json() }
+    catch { throw Error(`${method} returned HTTP ${res.status} without a JSON envelope`) }
   }
   const rpc = async (method, payload) => {
     const body = await rawRpc(method, payload)
@@ -847,7 +875,7 @@ export async function apply(ctx) {
     t.diagnostic('Verified real DSH durable provider failure and failed-attempt reasoning through the authenticated Remote history API; no model request')
     assert.ok((await rpc('session.list')).items.some(item => item.sessionId === 'compat-parent'), 'Durable fixture loaded: ' + logs.slice(-12000).replace(/(token[=:])[^\s&]+/gi, '$1[redacted]'))
     const source = await rpc('session.history', { sessionId: 'compat-parent', maxMessages: 60 })
-    const boundary = source.events.find(entry => entry.event?.type === 'turn/end' && entry.event.data.turn === 0)?.event.seq
+    const boundary = source.events.find(entry => entry.event?.type === 'turn/end' && entry.event.data.turn === firstTurn)?.event.seq
     assert.ok(Number.isSafeInteger(boundary))
     const result = await rpc('session.fork', { sessionId: 'compat-parent', atSeq: boundary })
     assert.ok(result.sessionId)

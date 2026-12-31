@@ -7,10 +7,13 @@ const { isIP } = require('node:net')
 const { Registry, fault, digest, live, issueInState, occupiedSlots, reserved, holdsSlot, renewalWindow, SPONSOR_ORDER_WINDOW, RENEW_WINDOW } = require('./registry.cjs')
 const { PRICE_CENTS, MONTHLY_STOCK, MAX_PERIODS, nextMonth, orderChoices, orderFor, checkStock, recordOrder } = require('./sponsor-orders.cjs')
 const { operationsSnapshot } = require('./operations.cjs')
+const { members, checkFree, binding } = require('./tree-access.cjs')
 
 const DEFAULT_USERS = 79
 const MAX_USERS = 85
-const MONTHLY_BYTES = 5_000_000_000
+function treeOrderToken(proof, id) {
+  return crypto.createHmac('sha256', proof).update('tree-application-v1:' + id).digest('base64url')
+}
 const SCREENSHOT_MAX = 2 * 1024 * 1024
 const MINUTE_MS = 60000
 const HOUR_MS = 60 * MINUTE_MS
@@ -63,6 +66,28 @@ function emailAddress(value) {
   if (typeof value !== 'string' || value.length > 254 || !/^[^\s@<>\x00-\x1f]+@[^\s@<>\x00-\x1f]+\.[^\s@<>\x00-\x1f]+$/.test(value)) throw fault('INVALID_EMAIL')
   return value.toLowerCase()
 }
+
+// A lost browser session can leave the payment on a different opening draft.
+// Snapshot only the payment window at submission. Email never authorizes access
+// to the other draft, and later edits or cleanup must not change this review.
+function previousPaymentDraft(applications, row) {
+  if (row.order?.kind !== 'open' || row.treeBinding) return
+  let earliest
+  for (const prior of applications) {
+    if (prior.contactSaved !== true || prior.email !== row.email || prior.treeBinding ||
+        prior.order?.kind !== 'open' || prior.submittedAt || !['draft', 'expired'].includes(prior.status)) continue
+    // The reservations must overlap directly. Never follow a chain of reopens.
+    if (prior.createdAt >= row.createdAt || prior.reservedUntil <= row.createdAt ||
+        row.createdAt - prior.createdAt >= DRAFT_MS) continue
+    if (prior.order.amountCents !== row.order.amountCents || prior.order.periods.length !== row.order.periods.length ||
+        !prior.order.periods.every((period, i) => period.packs === row.order.periods[i].packs)) continue
+    // Drafts from before contact timestamps were introduced only have createdAt.
+    const from = prior.contactSavedAt ?? prior.createdAt
+    if (from >= prior.createdAt && from < (earliest?.from ?? row.createdAt)) earliest = { id: prior.id, from }
+  }
+  return earliest
+}
+
 const renewalMatches = (grant, row) => grant?.plan === 'sponsor-basic' && !grant.revokedAt && row.status === 'approved' && grant.expiresAt === row.expiresAt && grant.periodStartsAt === row.approvedAt
 const renewalToken = (token, id) => crypto.createHmac('sha256', token).update('dsh-sponsor-renew-v1\0' + id).digest('base64url')
 
@@ -71,8 +96,17 @@ const renewalToken = (token, id) => crypto.createHmac('sha256', token).update('d
 const BOUND = Symbol('bound billing')
 const boundOrderToken = (source, id) => renewalToken(source.tokenHash, id)
 
+// An expired plan can still be renewed, but a computer may already have
+// moved to another service. Recheck inside the approval transaction too.
+function checkRenewalHosts(state, grant, now) {
+  for (const host of members(grant)) {
+    const fingerprint = host.treeFingerprint || (host.publicKey && digest(host.publicKey))
+    if (fingerprint) checkFree(state, fingerprint, now, grant)
+  }
+}
+
 class Sponsorship {
-  constructor({ file, adminToken, serviceOrders = false, packSales = true, maxUsers = serviceOrders ? 100 : DEFAULT_USERS, now = Date.now, contactEmail = '', accepting = true, mailEnabled = false, onSubmitted }) {
+  constructor({ file, adminToken, serviceOrders = true, packSales = false, maxUsers = serviceOrders ? 100 : DEFAULT_USERS, now = Date.now, contactEmail = '', accepting = true, mailEnabled = false, onSubmitted }) {
     if (typeof adminToken !== 'string' || adminToken.length < 32) throw fault('SPONSOR_ADMIN_TOKEN_REQUIRED')
     if (!Number.isInteger(maxUsers) || maxUsers < 1 || maxUsers > (serviceOrders ? 100 : MAX_USERS)) throw fault('INVALID_SPONSOR_CAPACITY')
     this.registry = new Registry(file, now); this.now = now
@@ -124,22 +158,52 @@ class Sponsorship {
     if (typeof input.accepting !== 'boolean') throw fault('INVALID_SPONSOR_SETTINGS')
     return this.change((state, service) => { service.accepting = input.accepting; return { accepting: service.accepting } })
   }
-  draft(previousId, previousToken, { kind = previousId ? 'renew' : 'open', packs } = {}) {
+  treeSource(state, service) {
+    return state.sponsorship.applications.findLast(a => a.grantId === service && this.orderGrant(state, a))
+  }
+  treeDraft({ proof, id, target, months }) {
+    const hash = binding(proof)
+    if (!this.serviceOrders || !Number.isInteger(months) || months < 1 || months > MAX_PERIODS || typeof id !== 'string') throw fault('INVALID_TARGET')
+    const state = this.registry.read()
+    let previous
+    if (id) {
+      if (!state.grants.some(g => g.id === id && g.treeBinding === hash && !g.revokedAt)) throw fault('UNKNOWN_TARGET', 409)
+      previous = this.treeSource(state, id)
+      if (!previous) throw fault('RENEWAL_UNAVAILABLE', 409)
+    } else checkFree(state, target, this.now())
+    return this.draft(previous?.id, null, { packs: Array(months).fill(0), tree: { hash, proof, target: id ? null : target } })
+  }
+  draft(previousId, previousToken, { kind = previousId ? 'renew' : 'open', packs, tree } = {}) {
     return this.change((state, service) => {
       const now = this.now()
       const reason = this.closedReason(service)
-      if (reason && (!this.serviceOrders || !previousId)) throw Object.assign(fault('CLOSED', 409), { reason })
+      if (reason && (!this.serviceOrders || !previousId) && !tree?.target) throw Object.assign(fault('CLOSED', 409), { reason })
       let previous, grant, order, deadline
       const draftResult = (row, token) => ({ id: row.id, token, reservedUntil: row.reservedUntil, ...(row.order ? { order: row.order } : {}) })
+      const resume = row => {
+        const token = treeOrderToken(tree.proof, row.id)
+        if (digest(token) !== row.tokenHash) throw fault('PRIVATE_ORDER_PENDING', 409)
+        if (row.order.periods.length !== packs.length) throw fault('SPONSOR_ORDER_PENDING', 409)
+        return draftResult(row, token)
+      }
+      if (tree?.target) {
+        checkFree(state, tree.target, now)
+        const existing = service.applications.find(row => row.treeBinding === tree.hash && row.treeFingerprint === tree.target && reserved(row, now))
+        if (existing) return resume(existing)
+        if (reason) throw Object.assign(fault('CLOSED', 409), { reason })
+      }
       if (previousId) {
         previous = this.find(state, previousId)
-        this.authorize(previous, previousToken, state)
         grant = state.grants.find(item => item.id === previous.grantId)
+        if (!tree) this.authorize(previous, previousToken, state)
+        else if (!tree.hash || tree.hash !== binding(tree.proof) || grant?.treeBinding !== tree.hash) throw fault('TREE_MISMATCH', 403)
         if (this.serviceOrders) {
           if (!this.orderGrant(state, previous)) throw fault('RENEWAL_UNAVAILABLE', 409)
           const existing = service.applications.find(row => reserved(row, now) &&
             (row.orderGrantId === grant.id && row.order.kind === kind || kind === 'renew' && row.renewalGrantId === grant.id))
           if (existing) {
+            if (tree) return resume(existing)
+            if (existing.treeBinding) throw fault('PRIVATE_ORDER_PENDING', 409)
             if (previousToken?.[BOUND]) {
               if (!existing.boundOrder) throw fault('PRIVATE_ORDER_PENDING', 409)
               return { id: existing.id }
@@ -156,6 +220,7 @@ class Sponsorship {
           if (now < grant.expiresAt || now > grant.expiresAt + RENEW_WINDOW) throw fault('RENEWAL_UNAVAILABLE', 409)
           if (service.applications.some(row => row.renewalGrantId === grant.id && reserved(row, now))) throw fault('RENEWAL_UNAVAILABLE', 409)
         }
+        if (kind === 'renew') checkRenewalHosts(state, grant, now)
       } else if (!this.capacity(state).remaining) throw fault('PILOT_FULL', 409)
       if (this.serviceOrders) {
         if (previous ? !['renew', 'packs'].includes(kind) : kind !== 'open') throw fault('INVALID_ORDER_KIND')
@@ -183,11 +248,12 @@ class Sponsorship {
       service.applications = contacts.slice(Math.max(0, contacts.length - limit)).concat(retained)
       const id = 'R' + crypto.randomBytes(8).toString('hex').toUpperCase()
       const boundOrder = !!previousToken?.[BOUND]
-      const token = boundOrder ? boundOrderToken(previous, id)
+      const token = tree ? treeOrderToken(tree.proof, id) : boundOrder ? boundOrderToken(previous, id)
         : previous ? renewalToken(previousToken, id) : crypto.randomBytes(32).toString('base64url')
       const row = {
         id, tokenHash: digest(token), status: 'draft', createdAt: now, reservedUntil: Math.min(now + DRAFT_MS, deadline ?? Infinity),
-        ...(boundOrder ? { boundOrder: true, email: '', emailVerifiedAt: 0 }
+        ...(tree ? { treeBinding: tree.hash, ...(tree.target ? { treeFingerprint: tree.target } : {}), email: '', emailVerifiedAt: 0 }
+          : boundOrder ? { boundOrder: true, email: '', emailVerifiedAt: 0 }
           : { email: previous?.email || '', emailVerifiedAt: previous?.emailVerifiedAt || 0 }),
         verifyCodeHash: '', verifyExpiresAt: 0, verifyLastSentAt: 0,
         ...(previous && kind === 'renew' ? { renewalOf: previous.id, renewalDeadline: deadline ?? grant.expiresAt + RENEW_WINDOW } : {}),
@@ -208,7 +274,8 @@ class Sponsorship {
     if (state && token?.[BOUND]) {
       const session = token[BOUND]
       const grant = state.grants.find(g => g.id === session.grantId)
-      if (!grant || grant.revokedAt || grant.publicKey !== session.key || grant.codeHash !== session.codeHash ||
+      const host = grant && members(grant).find(h => h.id === session.hostId)
+      if (!host || grant.revokedAt || host.publicKey !== session.key || host.codeHash !== session.hostCodeHash || grant.codeHash !== session.codeHash ||
           session.until <= this.now() || grant.plan !== 'sponsor-basic') throw fault('HOST_SESSION_EXPIRED', 403)
       const source = row.id === session.id && row.status === 'approved' && this.orderGrant(state, row)?.id === grant.id
       const child = row.boundOrder && row.orderGrantId === grant.id && this.sourceGrant(state, row)?.id === grant.id
@@ -217,9 +284,13 @@ class Sponsorship {
     }
     if (!token || !crypto.timingSafeEqual(Buffer.from(row.tokenHash, 'hex'), Buffer.from(digest(token), 'hex'))) throw fault('APPLICATION_UNAUTHORIZED', 403)
   }
-  status(id, token) {
+  status(id, token, { payment = false } = {}) {
     const state = this.registry.read(), row = this.find(state, id); this.authorize(row, token, state)
     const serverTime = this.now()
+    if (payment && row.status === 'draft' && row.renewalOf) {
+      const target = row.order ? this.sourceGrant(state, row) : this.renewalGrant(state, row)
+      if (target) checkRenewalHosts(state, target, serverTime)
+    }
     const grant = state.grants.find(item => item.id === row.grantId)
     const recovery = state.sponsorship.applications.some(item => item.renewalOf === id && reserved(item, serverTime))
     const accepting = !this.closedReason(state.sponsorship)
@@ -246,7 +317,9 @@ class Sponsorship {
     return {
       id: row.id, status: this.phase(state, row), reservedUntil: row.reservedUntil, submittedAt: row.submittedAt,
       approvedAt: row.approvedAt, expiresAt: row.expiresAt, deliveredAt: row.deliveredAt, note: row.note || '',
+      ...(row.treeBinding ? { treeOrder: true } : {}),
       ...(eligibleGrant ? { serviceExpiresAt: eligibleGrant.expiresAt } : {}),
+      ...(grant?.detachedAt && row.order?.kind !== 'packs' ? { activationAvailable: false } : {}),
       ...(row.status === 'draft' ? { contactSaved: row.contactSaved === true } : {}),
       email: row.email || '', emailVerified: !!row.emailVerifiedAt, verifyExpiresAt: row.verifyExpiresAt || 0,
       verifySent: row.verifySent === true, unreadMessages: this.unread(row, 'applicant'),
@@ -263,6 +336,7 @@ class Sponsorship {
       if (this.phase(state, row) !== 'draft') throw fault('APPLICATION_NOT_EDITABLE', 409)
       const email = emailAddress(input.email)
       if (this.emailTaken(state, row, email)) throw fault('EMAIL_ALREADY_ACTIVE', 409)
+      if (!row.contactSaved || email !== row.email) row.contactSavedAt = this.now()
       if (email !== row.email) {
         Object.assign(row, { email, emailVerifiedAt: 0, verifyCodeHash: '', verifyExpiresAt: 0, verifySent: false })
       }
@@ -410,7 +484,9 @@ class Sponsorship {
   }
   emailTaken(state, row, email) {
     const target = row.orderGrantId || row.renewalGrantId
-    return state.sponsorship.applications.some(item => item.id !== row.id && item.email === email &&
+    const treeOf = a => a.treeBinding || state.grants.find(g => g.id === (a.orderGrantId || a.grantId))?.treeBinding
+    const tree = treeOf(row)
+    return state.sponsorship.applications.some(item => item.id !== row.id && item.email === email && (!tree || tree !== treeOf(item)) &&
       (item.status === 'submitted' && (!row.order || !target || item.orderGrantId !== target) || item.status === 'approved' && item.grantId !== target &&
         state.grants.some(grant => grant.id === item.grantId && holdsSlot(grant, this.now(), renewalWindow(state, grant)))))
   }
@@ -442,6 +518,8 @@ class Sponsorship {
         fs.renameSync(temp, target)
       } finally { try { fs.unlinkSync(temp) } catch {} }
       Object.assign(row, { status: 'submitted', submittedAt: this.now(), email, amountCents: cents, proofType: proof.type, proofHash: digest(proof.bytes) })
+      const paymentDraft = previousPaymentDraft(service.applications, row)
+      if (paymentDraft) row.paymentDraft = paymentDraft
       created = true
       return { id, status: row.status, submittedAt: row.submittedAt }
     })
@@ -485,6 +563,7 @@ class Sponsorship {
       if (this.emailTaken(state, row, row.email)) throw fault('EMAIL_ALREADY_ACTIVE', 409)
       let code
       if (grant) {
+        checkRenewalHosts(state, grant, startsAt)
         code = `dsrp_${grant.id}.${crypto.randomBytes(32).toString('base64url')}`
         Object.assign(grant, { codeHash: digest(code), expiresAt })
       } else ({ code, grant } = issueInState(state, { label: id, expiresAt, plan: 'sponsor-basic' }))
@@ -496,7 +575,8 @@ class Sponsorship {
   approveOrder(state, service, row, { startsAt, receiptHash, paidAt, verifiedAmountCents }) {
     const { id, order } = row
     if (verifiedAmountCents !== order.amountCents) throw fault('ORDER_AMOUNT_MISMATCH', 409)
-    if (!Number.isSafeInteger(paidAt) || paidAt < Math.floor(row.createdAt / 1000) * 1000 || paidAt > row.submittedAt) {
+    const paymentFrom = row.paymentDraft?.from ?? row.createdAt
+    if (!Number.isSafeInteger(paidAt) || paidAt < Math.floor(paymentFrom / 1000) * 1000 || paidAt > row.submittedAt) {
       throw fault('ORDER_PAYMENT_OUTSIDE_WINDOW', 409)
     }
     if (this.emailTaken(state, row, row.email)) throw fault('EMAIL_ALREADY_ACTIVE', 409)
@@ -511,8 +591,17 @@ class Sponsorship {
       if (occupiedSlots(state, startsAt) > service.maxUsers) throw fault('PILOT_FULL', 409)
       const issued = issueInState(state, { label: id, expiresAt, plan: 'sponsor-basic', now: startsAt })
       grant = issued.grant
+      if (row.treeBinding) {
+        checkFree(state, row.treeFingerprint, startsAt, grant)
+        grant.treeBinding = row.treeBinding
+        grant.treeFingerprint = row.treeFingerprint
+        grant.treeIssued = true
+      }
       sealedCode = this.seal(issued.code)
-    } else if (order.kind === 'renew') sealedCode = this.find(state, row.sourceApplicationId).sealedCode
+    } else if (order.kind === 'renew') {
+      checkRenewalHosts(state, grant, startsAt)
+      sealedCode = this.find(state, row.sourceApplicationId).sealedCode
+    }
     recordOrder(grant, revised, id)
     Object.assign(row, { order: revised, status: 'approved', approvedAt: startsAt, expiresAt, grantId: grant.id, receiptHash, paidAt,
       ...(sealedCode ? { sealedCode } : {}) })
@@ -539,10 +628,14 @@ class Sponsorship {
           reservedUntil: a.reservedUntil, unreadMessages: this.unread(a, 'operator') }
       }
       const grant = state.grants.find(g => g.id === a.grantId)
+      const hosts = grant ? members(grant).filter(h => h.publicKey) : []
+      const domain = hosts[0]?.domain || (grant && !grant.detachedAt && grant.domain)
       const { id, email, amountCents, createdAt, reservedUntil, submittedAt, approvedAt, expiresAt, deliveredAt, reviewedAt, note, grantId } = a
       return { id, email, amountCents, createdAt, reservedUntil, submittedAt, approvedAt, expiresAt, deliveredAt, reviewedAt, note, grantId,
-        renewalOf: a.renewalOf, renewalDeadline: a.renewalDeadline, paidAt: a.paidAt, ...(a.order ? { order: a.order } : {}),
-        emailVerified: !!a.emailVerifiedAt, unreadMessages: this.unread(a, 'operator'), status: this.phase(state, a), bound: !!grant?.publicKey, publicUrl: grant ? `https://${grant.domain}` : '' }
+        ...(a.paymentDraft ? { paymentDraft: a.paymentDraft } : {}),
+        ...(a.treeBinding ? { treeOrder: true } : {}), renewalOf: a.renewalOf, renewalDeadline: a.renewalDeadline, paidAt: a.paidAt, ...(a.order ? { order: a.order } : {}),
+        emailVerified: !!a.emailVerifiedAt, unreadMessages: this.unread(a, 'operator'), status: this.phase(state, a),
+        bound: hosts.length > 0, boundHosts: hosts.length, publicUrl: domain ? `https://${domain}` : '' }
     }).reverse().sort((a, b) => quietDraft(a) - quietDraft(b))
   }
   revoke(id, note) {
@@ -563,11 +656,15 @@ class Sponsorship {
     if (!row.proofType) throw fault('NOT_FOUND', 404)
     return { bytes: fs.readFileSync(path.join(this.proofDir, row.id)), type: row.proofType }
   }
-  activeDelivery(state, row) {
+  activeDelivery(state, row, { noticeOnly = false } = {}) {
     const grant = state.grants.find(g => g.id === row.grantId)
     const now = this.now()
     if (row.status !== 'approved' || !row.sealedCode || !live(grant, now) || row.expiresAt <= now ||
         (!grant.sponsorPeriods && (grant.periodStartsAt !== row.approvedAt || grant.expiresAt !== row.expiresAt))) throw fault('DELIVERY_INACTIVE', 409)
+    if (grant.detachedAt) {
+      if (noticeOnly) return null
+      throw fault('DELIVERY_INACTIVE', 409)
+    }
     const code = this.unseal(row.sealedCode)
     if (grant.codeHash !== digest(code)) throw fault('DELIVERY_INACTIVE', 409)
     return code
@@ -631,9 +728,14 @@ class Sponsorship {
       return { email: row.email, subject: 'DSH Remote 流量包订单已审核',
         text: '你的流量包订单已通过人工审核。请在原申请页查看归属服务期和订单明细。' }
     }
-    this.activeDelivery(state, row)
-    return { email: row.email, subject: 'DSH Remote 基础中转申请已更新', activationAvailable: true,
-      text: row.renewalOf ? (row.order ? '你的基础中转续费已通过人工审核。请打开续费申请页查看服务期和流量包。' : '你的基础中转续费已通过人工审核。请打开续费申请页领取新密钥，在原网关重新激活。') : '你的基础中转申请已通过人工审核。请打开原申请页，用保存的私密查询凭证领取密钥。也可以在同一申请里留言联系我们。' }
+    if (!this.activeDelivery(state, row, { noticeOnly: true })) {
+      return { email: row.email, subject: 'DSH Remote 基础中转申请已更新', activationAvailable: false,
+        text: '本次申请已通过。原主机已移出中转，请在「我的设备」中管理这份资格和其他主机。' }
+    }
+    if (row.treeBinding) return { email: row.email, subject: 'DSH Remote 中转资格已更新', activationAvailable: false,
+      text: '申请 ' + id + ' 已通过人工审核。请在「云中转」刷新权益，核对已开启的主机与到期日。关闭云同步的电脑需在该机刷新。' }
+    return { email: row.email, subject: 'DSH Remote 云中转申请已更新', activationAvailable: true,
+      text: row.renewalOf ? (row.order ? '你的中转续费已通过人工审核。请打开续费申请页核对有效期，同一份资格下的主机将一起延期。' : '你的基础中转续费已通过人工审核。请打开续费申请页领取新密钥，在原网关重新激活。') : '你的基础中转申请已通过人工审核。请打开原申请页，用保存的私密查询凭证领取密钥。也可以在同一申请里留言联系我们。' }
   }
   delivered(id) {
     return this.change(state => {
@@ -641,7 +743,7 @@ class Sponsorship {
       if (row.status !== 'approved') throw fault('APPLICATION_NOT_APPROVED', 409)
       if (row.order?.kind === 'packs') {
         if (this.phase(state, row) !== 'approved') throw fault('DELIVERY_INACTIVE', 409)
-      } else this.activeDelivery(state, row)
+      } else this.activeDelivery(state, row, { noticeOnly: true })
       row.deliveredAt ||= this.now()
       return { id, deliveredAt: row.deliveredAt }
     })
@@ -654,7 +756,7 @@ function activationPayload(code, expiresAt) {
 
 function liveInboxActivation(grant, now) {
   const activation = grant?.inboxActivation
-  return activation && live(grant, now) && activation.expiresAt > now && activation.codeHash === grant.codeHash ? activation : null
+  return activation && !grant.detachedAt && live(grant, now) && activation.expiresAt > now && activation.codeHash === grant.codeHash ? activation : null
 }
 
 async function monitorFeedback(file, query, now) {
@@ -683,8 +785,8 @@ async function monitorFeedback(file, query, now) {
   }
 }
 
-function createSponsorPortal({ file, adminToken, maxUsers, serviceOrders, packSales = serviceOrders === true || process.env.DSH_RELAY_SPONSOR_PACK_SALES === '1', qrFile = path.join(__dirname, '../public/donate.png'), now, accepting = true, trustProxy = false, contactEmail = '', readUsage, readAlerts, readDiagnostics, readHost, readQuota, readTraffic, operationsToken, feedbackFile = process.env.DSH_RELAY_MONITOR_FEEDBACK, onSubmitted, alertChannel = null, sendMail, publicOrigin, afdian }) {
-  serviceOrders ??= process.env.DSH_RELAY_SPONSOR_SERVICE_ORDERS === 'base'
+function createSponsorPortal({ file, adminToken, maxUsers, serviceOrders, packSales = false, qrFile = path.join(__dirname, '../public/donate.png'), now, accepting = true, trustProxy = false, contactEmail = '', readUsage, readAlerts, readDiagnostics, readHost, readQuota, readTraffic, operationsToken, feedbackFile = process.env.DSH_RELAY_MONITOR_FEEDBACK, onSubmitted, alertChannel = null, sendMail, publicOrigin, afdian }) {
+  serviceOrders ??= !afdian
   if (contactEmail) contactEmail = emailAddress(contactEmail)
   const origin = typeof sendMail === 'function' && publicOrigin ? new URL(publicOrigin) : null
   const mailEnabled = origin?.protocol === 'https:' && !origin.username && !origin.password
@@ -740,24 +842,28 @@ function createSponsorPortal({ file, adminToken, maxUsers, serviceOrders, packSa
     if (map.size >= 2048) throw fault('TRY_LATER', 429)
   }
   function openBound(input) {
-    const { grantId, nonce, signature } = input
+    const { grantId: hostId, nonce, signature } = input
     const challenge = challenges.get(nonce)
     challenges.delete(nonce)
-    if (!challenge || challenge.until <= store.now() || challenge.grantId !== grantId ||
+    if (!challenge || challenge.until <= store.now() || challenge.grantId !== hostId ||
         typeof signature !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(signature)) throw fault('HOST_PROOF_INVALID', 403)
     const state = store.registry.read()
-    const grant = state.grants.find(g => g.id === grantId)
-    const proof = Buffer.from(JSON.stringify(['dsh-host-billing-v1', grantId, nonce]))
-    if (!grant?.publicKey || grant.revokedAt ||
-        !crypto.verify(null, proof, grant.publicKey, Buffer.from(signature, 'base64url'))) throw fault('HOST_PROOF_INVALID', 403)
+    // The signature identifies an individual computer. Orders and usage
+    // belong to its parent service even if the original computer has left.
+    const grant = state.grants.find(g => members(g).some(h => h.id === hostId))
+    const host = grant && members(grant).find(h => h.id === hostId)
+    const proof = Buffer.from(JSON.stringify(['dsh-host-billing-v1', hostId, nonce]))
+    if (!host?.publicKey || grant.revokedAt ||
+        !crypto.verify(null, proof, host.publicKey, Buffer.from(signature, 'base64url'))) throw fault('HOST_PROOF_INVALID', 403)
     if (!serviceOrders || grant.plan !== 'sponsor-basic') throw fault('HOST_APPLICATION_UNAVAILABLE', 409)
+    const grantId = grant.id
     // Use an approved service application, never a pack, email, label or domain.
     const source = state.sponsorship.applications.findLast(row => row.grantId === grantId &&
       row.status === 'approved' && row.order?.kind !== 'packs' && store.orderGrant(state, row)?.id === grantId)
     if (!source) throw fault('HOST_APPLICATION_UNAVAILABLE', 409)
     expire(sessions)
     const token = 'hr1.' + crypto.randomBytes(32).toString('base64url')
-    sessions.set(digest(token), { id: source.id, grantId, key: grant.publicKey, codeHash: grant.codeHash,
+    sessions.set(digest(token), { id: source.id, grantId, hostId, key: host.publicKey, hostCodeHash: host.codeHash, codeHash: grant.codeHash,
       until: store.now() + 30 * MINUTE_MS })
     return { id: source.id, token }
   }
@@ -778,7 +884,7 @@ function createSponsorPortal({ file, adminToken, maxUsers, serviceOrders, packSa
       return send(res, 201, { id: next.id, token: bearer })
     }
     if (action && action !== 'qr' && action !== 'contact') throw fault('APPLICATION_UNAUTHORIZED', 403)
-    const value = store.status(id, authority)
+    const value = store.status(id, authority, { payment: action === 'qr' })
     if (req.method === 'GET' && !action) {
       const { status, serverTime, serviceExpiresAt, renewable, renewal, renewalDeadline, orderOptions, reservedUntil, expiresAt } = value
       // Explicit projection: no contact details, applicant messages, claims or
@@ -800,11 +906,46 @@ function createSponsorPortal({ file, adminToken, maxUsers, serviceOrders, packSa
     }
     throw fault('METHOD_NOT_ALLOWED', 405)
   }
-  return { store, async handle(req, res) {
+  // The browser only receives a one-use handoff. No wallet, tree proof,
+  // host key or reusable applicant credential is placed in a link.
+  const tickets = new Map()
+  function checkout(input) {
+    expire(tickets)
+    const { id, token } = store.treeDraft(input)
+    const ticket = crypto.randomBytes(32).toString('base64url')
+    tickets.set(ticket, { id, token, until: store.now() + 2 * MINUTE_MS })
+    return { id, ticket }
+  }
+  function describe(result, proof) {
+    if (!serviceOrders || afdian) return
+    const hash = binding(proof), state = store.registry.read(), now = store.now()
+    result.manual = true
+    result.priceCents = PRICE_CENTS
+    result.closed = !!store.closedReason(state.sponsorship)
+    result.orders = state.sponsorship.applications.filter(a => a.treeBinding === hash && reserved(a, now))
+      .map(a => ({ id: a.id, service: a.orderGrantId || '', target: a.treeFingerprint, status: a.status, months: a.order.periods.length }))
+    for (const item of result.services) {
+      const grant = state.grants.find(g => g.id === item.id && g.treeBinding === hash)
+      if (!grant) continue
+      item.renewable = holdsSlot(grant, now, renewalWindow(state, grant)) && store.treeSource(state, item.id)
+        ? orderChoices(grant, now).renewalPeriods : 0
+      item.usedBytes = item.active ? readUsage?.(item.id)?.usedBytes ?? null : null
+    }
+  }
+  return { store, checkout, describe, async handle(req, res) {
     const url = new URL(req.url, 'http://sponsor.invalid'), route = url.pathname
     if (!route.startsWith('/sponsor')) return false
     try {
       const token = String(req.headers.authorization || '').replace(/^Bearer /, '')
+      if (req.method === 'POST' && route === '/sponsor/api/tree-order') {
+        limit(clientIp(req))
+        const { ticket } = await json(req, 160)
+        const order = tickets.get(ticket)
+        tickets.delete(ticket)
+        if (!order || order.until <= store.now()) throw fault('APPLICATION_EXPIRED', 409)
+        send(res, 200, { id: order.id, token: order.token })
+        return true
+      }
       if (route === '/sponsor' && req.method === 'GET') { res.writeHead(308, { location: '/sponsor/', 'cache-control': 'no-store' }); res.end(); return true }
       if (req.method === 'POST' && (route === '/sponsor/api/host/challenge' || route === '/sponsor/api/host/access')) {
         limit(clientIp(req))
@@ -843,7 +984,7 @@ function createSponsorPortal({ file, adminToken, maxUsers, serviceOrders, packSa
             if (row.status !== 'approved' || typeof readUsage !== 'function') return row
             try {
               const raw = readUsage(row.grantId), usage = { period: 'month', online: raw.online === true }
-              for (const name of ['usedBytes', 'limitBytes', 'remainingBytes', 'resetsAt']) usage[name] = Number.isSafeInteger(raw[name]) && raw[name] >= 0 ? raw[name] : null
+              for (const name of ['usedBytes', 'resetsAt']) usage[name] = Number.isSafeInteger(raw[name]) && raw[name] >= 0 ? raw[name] : null
               return { ...row, usage }
             } catch { return { ...row, usage: { unavailable: true } } }
           })
@@ -884,7 +1025,7 @@ function createSponsorPortal({ file, adminToken, maxUsers, serviceOrders, packSa
         const [name, type] = assets.get(route); send(res, 200, fs.readFileSync(path.join(__dirname, 'sponsor', name)), type)
       } else if (req.method === 'GET' && route === '/sponsor/api/config') {
         res.setHeader('access-control-allow-origin', '*') // Public capability only; no CORS for personal data/admin APIs.
-        send(res, 200, { enabled: true, ...store.config(), minimumYuan: serviceOrders ? PRICE_CENTS / 100 : 1, monthlyBytes: MONTHLY_BYTES, contactEmail, activationFiles: true,
+        send(res, 200, { enabled: true, ...store.config(), minimumYuan: serviceOrders ? PRICE_CENTS / 100 : 1, contactEmail, activationFiles: true,
           ...(afdian ? {afdian:afdian.closed?'closed':'open'} : {}) })
       } else if (req.method === 'POST' && route === '/sponsor/api/applications') {
         const { reason } = store.config()
@@ -925,7 +1066,7 @@ function createSponsorPortal({ file, adminToken, maxUsers, serviceOrders, packSa
           send(res, 200, store.receiveActivation(id, token, input.deliveryId))
         } else if (req.method === 'GET' && !action) send(res, 200, store.status(id, token))
         else if (req.method === 'GET' && action === 'qr') {
-          paymentQr(res, store.status(id, token))
+          paymentQr(res, store.status(id, token, { payment: true }))
         } else if (req.method === 'POST' && action === 'contact') {
           limit(clientIp(req))
           send(res, 200, store.saveContact(id, token, await json(req, 2048)))
@@ -953,4 +1094,4 @@ function createSponsorPortal({ file, adminToken, maxUsers, serviceOrders, packSa
     return true
   } }
 }
-module.exports = { Sponsorship, createSponsorPortal, resendMailer, nextMonth, screenshot, amountCents, MONTHLY_BYTES, MAX_USERS }
+module.exports = { Sponsorship, createSponsorPortal, resendMailer, nextMonth, screenshot, amountCents, MAX_USERS }

@@ -31,6 +31,8 @@ function environment(api = {}) {
   let timerId = 0
   const context = vm.createContext({
     I18n: { t: text => text }, Logger: { warn() {} }, Edge: { Bottom: 'bottom' },
+    RealtimeService: { getInstance: () => ({ stop() {} }) },
+    StorageService: { putString() {} },
     Constants: { STEER_HOLD_MS: 450, STEER_SLOW_MS: 3000 },
     TouchType: { Down: 0, Move: 1, Up: 2, Cancel: 3 },
     util: { generateRandomUUID: () => 'fixture-operation-id' },
@@ -48,7 +50,10 @@ function environment(api = {}) {
   })
   function run(code) { vm.runInContext(stripTypeScriptTypes(code), context) }
   run(`class Connection {
-    constructor() { this.server=null; this.servers=[]; this.connectionGeneration=0 }
+    constructor() {
+      this.server=null; this.servers=[]; this.connectionGeneration=0
+      this.projectionValues=new Map(); this.projectionSeq=new Map(); this.responding=new Set(); this.nextRequestId=0
+    }
     refreshHealth() {} refreshSessions() {} startRealtime() {}
     putHandoff() {} discardEmptySession() {}
     ${connectionMethods}

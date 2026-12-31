@@ -17,6 +17,19 @@ const context = vm.createContext({ fs, path, crypto, Buffer, URL })
 vm.runInContext(source.slice(source.indexOf('// BEGIN LINUX LOGIN VALIDATION'), source.indexOf('// END LINUX LOGIN VALIDATION')), context)
 vm.runInContext(source.slice(source.indexOf('// BEGIN LOGIN AUTOSTART'), source.indexOf('// END LOGIN AUTOSTART')), context)
 const create = context.createLoginAutostart
+test('custom profile login has a separate registration, bundle, and DSH home',async t=>{
+  const f=fixture(t),instance='p-'+'1a'.repeat(12),home=path.join(f.home,'lab')
+  const env={...f.options.env,DSH_HOME:home,DSH_REMOTE_INSTANCE:instance}
+  const manager=create({...f.options,env,port:18921})
+  assert.equal((await manager.change(true)).enabled,true)
+  const file=path.join(f.home,'.dsh-remote',instance,'autostart','launch.json')
+  const config=JSON.parse(fs.readFileSync(file,'utf8'))
+  assert.equal(config.env.DSH_HOME,home)
+  assert.equal(config.env.DSH_REMOTE_INSTANCE,instance)
+  assert.equal(config.env.PORT,'18921')
+  assert.ok(f.registry.calls.some(cmd=>cmd.includes('DSHRemoteGateway-'+instance)))
+  assert.throws(()=>create({...f.options,env:{...env,DSH_REMOTE_INSTANCE:'p-../invalid'}}),/Invalid DSH_REMOTE_INSTANCE/)
+})
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 function fixture(t, overrides = {}) {
@@ -77,6 +90,19 @@ test('Enable and disable verify registry state; bundle survives plugin removal a
   assert.ok(fs.existsSync(path.join(c.bundle, 'public', 'admin.html')))
   assert.equal((await f.manager.change(false)).enabled, false)
   assert.equal(f.registry.value, '')
+})
+
+test('separate Desktop login keeps the legacy registration and persists the instance', async t => {
+  const f=fixture(t)
+  f.options.env.DSH_REMOTE_INSTANCE='desktop'
+  const manager=create(f.options)
+  assert.equal((await manager.change(true)).enabled,true)
+  assert.ok(f.registry.calls.some(code=>code.includes('DSHRemoteGateway-desktop')))
+  const file=path.join(f.home,'.dsh-remote','desktop','autostart','launch.json')
+  assert.equal(JSON.parse(fs.readFileSync(file)).env.DSH_REMOTE_INSTANCE,'desktop')
+  assert.ok(!fs.existsSync(path.join(f.home,'.dsh-remote','autostart')))
+  f.options.env.DSH_REMOTE_INSTANCE='../desktop'
+  assert.throws(()=>create(f.options),/Invalid DSH_REMOTE_INSTANCE/)
 })
 
 test('Refresh follows port/config changes, refreshes changed bundles and honors disabling', async t => {

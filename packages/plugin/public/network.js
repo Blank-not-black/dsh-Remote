@@ -50,7 +50,7 @@
 
   // This probe is also used for untrusted, newly discovered IPs. Never include
   // the saved bearer token, cookies, or a redirect on these requests.
-  async function pairingAddresses(base, token, expectedId = '', signal) {
+  async function pairingAddresses(base, token, expectedId = '', signal, onDenied, timeout = 2200) {
     if (!token || !root.crypto?.subtle) return null
     try {
       const target = new URL(base)
@@ -67,14 +67,16 @@
           headers: { authorization: 'DSH-Addresses ' + nonce + '.' + hex(new Uint8Array(mac)) },
           credentials: 'omit', cache: 'no-store', redirect: 'error', signal: abort,
         })
+        if ([401,403,426].includes(response.status)) onDenied?.()
         if (!response.ok || Number(response.headers.get('content-length')) > 4096) return null
         const body = await response.text()
         return body.length > 4096 ? null : JSON.parse(body)
-      }, 2200, signal)
+      }, timeout, signal)
       if (!Array.isArray(data?.result) || data.result.length !== 5 || !/^[a-f0-9]{64}$/.test(data.proof)) return null
       const signature = Uint8Array.from(data.proof.match(/../g), pair => parseInt(pair, 16))
       if (!await crypto.subtle.verify('HMAC', key, signature, encode(['reply', nonce, data.result]))) return null
       const [id, port, ips, localName, peer] = data.result
+      if (expectedId && id !== expectedId) onDenied?.()
       if (!/^[a-f0-9]{32}$/.test(id) || (expectedId && id !== expectedId) ||
           !Number.isInteger(port) || port < 1 || port > 65535 || !Array.isArray(ips) || ips.length > 64) return null
       return { id, port, ips: [...new Set(ips.filter(privateIPv4))], peer,
@@ -85,13 +87,32 @@
   // A WebView can start session reads before the parallel speed test completes.
   // Share one proof within a short lease on the same native network. Never let
   // a pending response from a previous route authorize the new network.
+  function requiresRelayPairing(entry) {
+    return !!entry?.treeEncrypted && entry.url?.startsWith('https:') &&
+      (!entry.cacheRelayPin || entry.allowPlainRelay || entry.cacheRelayOrigin !== entry.url)
+  }
+  // Called after a signed tree update. A surviving duplicate must carry
+  // the same identity and relay policy before the current session can stay.
+  function lostTreeRoute(state, current) {
+    if (!current) return false
+    if (requiresRelayPairing(current)) return true
+    if (state.servers.includes(current)) return false
+    const id = current.pairing?.id
+    const same = id && state.servers.find(s=>s.url===state.server && s.token===state.token &&
+      s.pairing?.id===id && (!s.treeHost || s.treeHost===id) &&
+      (s.pairing.source==='relay')===(current.pairing.source==='relay') &&
+      s.cacheRelayPin===current.cacheRelayPin && !!s.allowPlainRelay===!!current.allowPlainRelay &&
+      !requiresRelayPairing(s) && s.group===state.activeGroup)
+    if (same) state.groupActive[same.group]=same.id
+    return !same
+  }
   function guardPairedRequests(find) {
     const send = root.fetch.bind(root)
     const pending = new Map()
     let epoch = 0
     function invalidate() { epoch++; pending.clear() }
     function route() { return epoch + ':' + (root.NativeLan?.routeEpoch?.() || 0) }
-    async function check(origin, token) {
+    async function check(origin, token, onDenied) {
       origin = new URL(origin, root.location.href).origin
       const entry = find(origin, token)
       if (!entry) return
@@ -99,6 +120,7 @@
       const target = new URL(origin)
       if (source === 'relay') {
         if (target.protocol !== 'https:') throw new Error('INVALID_RELAY_ROUTE')
+        if (requiresRelayPairing(entry)) throw new Error('RELAY_IDENTITY_CHANGED')
         if (entry.cacheRelayPin) {
           const pair = JSON.parse(root.NativeE2ee?.info?.(origin) || '{}')
           if (!pair.configured || pair.error || pair.fingerprint !== entry.cacheRelayPin ||
@@ -109,12 +131,14 @@
       const network = route()
       let job = pending.get(origin)
       if (!job || job.network !== network || job.id !== id || job.token !== token || job.expires <= Date.now()) {
-        job = { network, id, token, expires: Date.now() + 15000, proof: pairingAddresses(origin, token, id) }
+        job = { network, id, token, expires: Date.now() + 15000 }
+        job.proof = pairingAddresses(origin, token, id, undefined, () => { job.denied = true }, source === 'relay' ? 5500 : 2200)
         pending.set(origin, job)
         if (pending.size > 64) pending.delete(pending.keys().next().value)
       }
       const book = await job.proof
-      if (!book || route() !== network || find(origin, token) !== entry || entry.pairing?.id !== id ||
+      if (job.denied) onDenied?.()
+      if (!book || route() !== network || find(origin, token) !== entry || entry.pairing?.id !== id || requiresRelayPairing(entry) ||
           (source !== 'relay' && privateIPv4(target.hostname) && book.peer !== target.hostname)) {
         if (job === pending.get(origin)) pending.delete(origin)
         throw new TypeError('PAIRED_ROUTE_UNVERIFIED')
@@ -138,6 +162,16 @@
 
   // One brief, authenticated broadcast on the Wi-Fi interface. Only the
   // private source address (never a host-supplied URL) becomes a candidate.
+  async function firstProof(probes) {
+    try {
+      return await Promise.any(probes.map(async probe => {
+        const result = await probe
+        if (!result) throw Error('Unverified route')
+        return result
+      }))
+    } catch { return null }
+  }
+
   async function rediscoverPairedHost(hostId, token, excluded, signal) {
     const bridge = root.NativeLan
     if (!bridge?.rediscover || !root.crypto?.subtle || !/^[a-f0-9]{32}$/.test(hostId)) return null
@@ -162,54 +196,87 @@
           probes.push(pairingAddresses(origin, token, hostId, signal).then(book =>
             book?.peer === hostname && book.port === Number(port || 80) && book.ips.includes(hostname) ? book : null))
         }
-        const book = (await Promise.all(probes)).find(Boolean)
+        const book = await firstProof(probes)
         if (book) return book
       }
     } catch { /* Discovery can be unavailable on this Wi-Fi. */ }
     return null
   }
 
-  // Ask the last route first, then try the other known routes and the local
-  // hostname. DNS is only a hint; each new address must prove the same identity.
+  // Give the current route a head start, but don't let a stale lease serialize
+  // DNS, Wi-Fi rediscovery and saved routes. Only accept signed host proofs.
   async function refreshPairedHost({ current, routes, token, hostId, localName, port, excluded = [], rediscover = false, signal = new AbortController().signal }) {
-    const known = [...new Set([current, ...routes].filter(Boolean))]
-    const host = new URL(current).hostname
-    let result = excluded.includes(host) ? null : await pairingAddresses(current, token, hostId, signal)
-    if (result && privateIPv4(host) && result.peer !== host) result = null
-    const currentVerified = !!result
-    if (!result && !signal.aborted && hostId) {
-      const fallbacks = known.slice(1).filter(url => !excluded.includes(new URL(url).hostname))
-      if (/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local$/.test(localName) && Number.isInteger(port) && port > 0 && port <= 65535) {
-        fallbacks.unshift('http://' + localName + ':' + port)
+    const work = new AbortController(), stop = () => work.abort()
+    if (signal.aborted) return null
+    signal.addEventListener('abort', stop, { once:true })
+    let headStart, settle
+    try {
+      const canonical = value => new URL(value).href.replace(/\/+$/, '')
+      const known = new Set([current, ...routes].filter(Boolean).map(canonical))
+      const first = canonical(current)
+      const probe = async url => {
+        const host = new URL(url).hostname
+        if (excluded.includes(host) || work.signal.aborted) return null
+        const book = await pairingAddresses(url, token, hostId, work.signal)
+        if (!book || privateIPv4(host) && book.peer !== host) return null
+        return { ...book, currentVerified: url === first }
       }
-      if (rediscover) {
-        const discovered = await rediscoverPairedHost(hostId, token, excluded, signal)
-        if (signal.aborted) return null
-        if (discovered) {
-          // Already verified against this exact socket address. Do not wait on
-          // unreachable virtual adapters before moving to the new Wi-Fi route.
-          const origin = new URL('http://' + discovered.peer + ':' + discovered.port).origin
-          return { ...discovered, found: known.includes(origin) ? [] : [origin], currentVerified }
+      const initial = probe(first)
+      let result = !hostId ? await initial : await Promise.race([initial,
+        new Promise(resolve => { headStart = setTimeout(resolve, 180) })])
+      if (!result && !signal.aborted && hostId) {
+        const fallbacks = new Set()
+        if (/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local$/.test(localName) && Number.isInteger(port) && port > 0 && port <= 65535)
+          fallbacks.add(canonical('http://' + localName + ':' + port))
+        for (const url of known) fallbacks.add(url)
+        fallbacks.delete(first)
+        const pending = [...fallbacks]
+        const next = async () => {
+          while (pending.length && !work.signal.aborted) {
+            const verified = await probe(pending.shift())
+            if (verified) return verified
+          }
+        }
+        const probes = [initial, ...Array.from({length: Math.min(pending.length, 6)}, next)]
+        if (rediscover) probes.push(rediscoverPairedHost(hostId, token, excluded, work.signal)
+          .then(book => book && { ...book, currentVerified:false, discovered:true }))
+        result = await firstProof(probes)
+      }
+      if (!result || signal.aborted) return null
+      stop()
+      const toOrigin = ip => new URL('http://' + ip + ':' + result.port).origin
+      if (result.discovered) {
+        const origin = toOrigin(result.peer)
+        return { ...result, found: known.has(origin) ? [] : [origin] }
+      }
+      // Fill free slots immediately, instead of waiting for the slowest NIC
+      // in each batch. Once one new route works, collect close runners-up only.
+      const offered = result.ips.filter(ip => !excluded.includes(ip) && !known.has(toOrigin(ip)))
+      const found = new Set()
+      const verify = new AbortController(), cancel = () => verify.abort()
+      signal.addEventListener('abort', cancel, { once:true })
+      // Leave time to apply the signed book even if every offered interface is down.
+      const limit = setTimeout(cancel, 2500)
+      let index = 0
+      const worker = async () => {
+        while (index < offered.length && !verify.signal.aborted) {
+          const ip = offered[index++]
+          const proof = await pairingAddresses(toOrigin(ip), token, result.id, verify.signal)
+          if (!verify.signal.aborted && proof?.peer === ip && proof.port === result.port && proof.ips.includes(ip)) {
+            if (!found.size) settle = setTimeout(cancel, 240)
+            found.add(ip)
+          }
         }
       }
-      for (let i = 0; !result && !signal.aborted && i < fallbacks.length; i += 6) {
-        const reads = await Promise.all(fallbacks.slice(i, i + 6).map(url => pairingAddresses(url, token, hostId, signal)))
-        result = reads.find(Boolean)
-      }
+      try { await Promise.all(Array.from({length: Math.min(6, offered.length)}, worker)) }
+      finally { clearTimeout(limit); signal.removeEventListener('abort', cancel); cancel() }
+      return signal.aborted ? null : { ...result, found: offered.filter(ip => found.has(ip)).map(toOrigin) }
+    } finally {
+      clearTimeout(headStart)
+      clearTimeout(settle)
+      signal.removeEventListener('abort', stop)
+      stop()
     }
-    if (!result || signal.aborted) return null
-    const offered = result.ips.filter(ip => !excluded.includes(ip))
-    const found = []
-    for (let i = 0; i < offered.length && !signal.aborted; i += 6) {
-      const verified = await Promise.all(offered.slice(i, i + 6).map(async ip => {
-        const url = new URL('http://' + ip + ':' + result.port).origin
-        if (known.includes(url)) return null
-        const proof = await pairingAddresses(url, token, result.id, signal)
-        return proof && proof.peer === ip && proof.port === result.port && proof.ips.includes(ip) ? url : null
-      }))
-      found.push(...verified.filter(Boolean))
-    }
-    return signal.aborted ? null : { ...result, found, currentVerified }
   }
 
   // A disconnected virtual NIC must not hold up pairing. Give a healthy first
@@ -240,25 +307,43 @@
 
   // Public health covers reachability. Automatic selection also needs proof
   // that the gateway accepts this saved credential.
-  async function probeGateway(base, { headers, onHealth } = {}) {
+  async function probeGateway(base, { headers, onHealth, onDenied, onFailure, verifyHost = false, relay = false } = {}) {
     const url = String(base || '').replace(/\/+$/, '')
-    if (!url || (headers && !headers.authorization)) return Infinity
+    const fail = code => { onFailure?.(code); return Infinity }
+    if (!url || (headers && !headers.authorization)) return fail('credential')
+    let stage='gateway'
     try {
       return await readWithDeadline(async signal => {
         const started = root.performance.now()
         const response = await root.fetch(url + '/health?probe=live&t=' + Date.now(), { signal, cache: 'no-store' })
-        if (!response.ok) return Infinity
+        if ([401,403,426].includes(response.status)) onDenied?.()
+        if (!response.ok) return fail(response.status===426?'encrypted':'gateway')
         const health = await response.json().catch(() => null)
         if (signal.aborted) return Infinity
-        if (!isGateway(health)) return Infinity
+        if (!isGateway(health)) return fail('identity')
         onHealth?.(health)
         const latency = Math.round(root.performance.now() - started)
         if (!headers) return latency
+        stage='auth'
         const auth = await checkEventPoll(url + '/api/events.poll', headers, 'host', signal)
-        return auth.ok ? latency : Infinity
-      }, 3500)
-    } catch {
-      return Infinity
+        if ([401,403,426].includes(auth.httpStatus)) onDenied?.()
+        if (!auth.ok || signal.aborted) return fail(auth.httpStatus===426?'encrypted':'auth')
+        // Remote liveness intentionally omits the state of the DSH host.
+        // Only ask after the gateway and this credential have been verified.
+        if (verifyHost) {
+          stage='host'
+          const remote = await root.fetch(url + '/health?probe=fresh', { headers, signal, cache:'no-store', redirect:'error' })
+          if ([401,403,426].includes(remote.status)) onDenied?.()
+          if (!remote.ok) return fail('host')
+          const current = await remote.json()
+          if (signal.aborted || !isGateway(current)) return fail('host')
+          onHealth?.(current)
+          if (current.upstreamReachable === false) return fail('dsh')
+        }
+        return latency
+      }, relay && verifyHost ? 8500 : 3500)
+    } catch (err) {
+      return fail(err?.name==='TimeoutError' ? 'timeout' : stage)
     }
   }
   function mode(){try{return ['auto','weak','normal'].includes(root.localStorage.getItem('dshNetworkModeV1'))?root.localStorage.getItem('dshNetworkModeV1'):'auto'}catch{return 'auto'}}
@@ -353,7 +438,7 @@
   async function checkEventPoll(url, headers, kind, signal) {
     try {
       return await readWithDeadline(async inner => {
-        const reply = await root.fetch(url + '?kind=' + kind + '&wait=0&check=1',
+        const reply = await root.fetch(url + '?kind=' + kind + '&wait=0&check=1&fallback=1',
           { headers, signal: inner, cache: 'no-store', redirect: 'error' })
         if (reply.status === 401 || reply.status === 426) return { auth: reply.status, httpStatus: reply.status }
         if (!reply.ok) return { code: 'POLL_HTTP_' + reply.status, httpStatus: reply.status }
@@ -361,7 +446,7 @@
         try { value = await reply.json() } catch { return { code: 'POLL_RESPONSE_INVALID' } }
         return (value?.kind === kind && value.check === true && value.ok === true) ||
           (Array.isArray(value?.events) && (!value.kind || value.kind === kind))
-          ? { ok: true } : { code: 'POLL_RESPONSE_INVALID' }
+          ? { ok: true, ...(value.eventsStream === 1 ? { eventsStream: true } : {}) } : { code: 'POLL_RESPONSE_INVALID' }
       }, 5000, signal)
     } catch (error) {
       return { code: error?.name === 'TimeoutError' ? 'POLL_PROBE_TIMEOUT' : 'POLL_REQUEST_FAILED' }
@@ -406,7 +491,7 @@
       const gateway = sample.gateway
       sample.gateway = { ...gateway, state: 'ok', at: gateway.at || at }
       const previous = sample.auth
-      sample.auth = httpStatus === 401 || httpStatus === 426
+      sample.auth = httpStatus === 401 || httpStatus === 403 || httpStatus === 426
         ? status('unavailable', httpStatus === 426 ? 'PAIRING_REQUIRED' : 'AUTH_REJECTED', { at, httpStatus })
         : status('ok', '', { at })
       if (gateway.state !== 'ok' || previous.state !== sample.auth.state || previous.code !== sample.auth.code) this.options.changed()
@@ -571,6 +656,67 @@
       })
     }
 
+    // Downlink only. A failed stream hands the last applied cursor back to
+    // long polling. The independent WebSocket probe still owns promotion.
+    async recoverStream(kind, connection, cursors, signal, valid, receive) {
+      const channel = this.channels[kind]
+      if (!channel.eventsStream || nowMs() < (channel.streamRetry || 0) ||
+          !root.ReadableStream || !root.TextDecoder || !valid()) return false
+      const query = new URLSearchParams({ kind, since: String(cursors[kind] || 0), epoch: cursors[kind + 'Epoch'] || '' })
+      const url = this.options.pollUrl(connection).replace(/events\.poll$/, 'events.stream')
+      const controller = new AbortController()
+      let reader
+      try {
+        const res = await readWithDeadline(() => root.fetch(url + '?' + query, {
+          headers: this.options.headers(connection), signal: controller.signal, cache: 'no-store', redirect: 'error'
+        }), 7000, signal)
+        if (!valid()) return true
+        if ([401, 403, 426].includes(res.status)) {
+          this.options.auth(connection, res.status)
+          this.pollResult(kind, false, 'POLL_HTTP_' + res.status)
+          return true
+        }
+        if (!res.ok || !/^text\/event-stream\b/i.test(res.headers.get('content-type')) || !res.body?.getReader) return false
+        reader = res.body.getReader()
+        const decoder = new root.TextDecoder('utf-8', { fatal: true })
+        let buffer = '', next = 0, epoch = '', deadline = nowMs() + 8000
+        while (valid()) {
+          const remaining = deadline - nowMs()
+          if (remaining <= 0) break
+          const part = await readWithDeadline(() => reader.read(), remaining, signal)
+          if (part.done || !valid()) break
+          buffer += decoder.decode(part.value, { stream: true })
+          if (buffer.length > 12 * 1024 * 1024) break
+          let end
+          while ((end = buffer.indexOf('\n\n')) >= 0 && valid()) {
+            const frame = buffer.slice(0, end)
+            buffer = buffer.slice(end + 2)
+            if (frame.startsWith(':')) {
+              if (epoch) deadline = nowMs() + 45000
+              continue
+            }
+            const prefix = 'event: batch\ndata: '
+            if (!frame.startsWith(prefix)) return false
+            const page = JSON.parse(frame.slice(prefix.length))
+            if (!page?.ok || page.kind !== kind || !Array.isArray(page.events) || typeof page.epoch !== 'string' ||
+                !page.epoch || !Number.isSafeInteger(page.latestSeq) || page.latestSeq < 0 ||
+                (epoch && (epoch !== page.epoch || page.since !== next))) return false
+            receive(page)
+            next = page.latestSeq
+            epoch = page.epoch
+            deadline = nowMs() + 45000
+          }
+        }
+      } catch {
+        // Unsupported streaming, an interrupted batch or a silent proxy.
+      } finally {
+        controller.abort()
+        reader?.cancel().catch(() => {})
+        channel.streamRetry = nowMs() + 90000
+      }
+      return !valid()
+    }
+
     isPolling(kind) {
       return this.channels[kind].poll
     }
@@ -611,7 +757,7 @@
         if (error.unsupported && !root.DshWebSession) ticket = ''
         else {
           channel.attempt = null
-          if (error.status === 401 || error.status === 426) this.options.auth(connection, error.status)
+          if (error.status === 401 || error.status === 403 || error.status === 426) this.options.auth(connection, error.status)
           const code = error.status ? 'WS_TICKET_HTTP_' + error.status : 'WS_TICKET_REQUEST_FAILED'
           this.retry(kind, connection, code, { httpStatus: error.status })
           return
@@ -630,6 +776,7 @@
         url.searchParams.set('client', scope.client)
         if (scope.id) url.searchParams.set('clientId', scope.id)
         if (id) url.searchParams.set('stream', id)
+        if (this.options.streamEpoch) url.searchParams.set('streamEpoch','1')
         const Socket = this.options.Socket || root.WebSocket
         ws = new Socket(url.href)
       } catch {
@@ -674,7 +821,7 @@
           }
           return
         }
-        this.options.frame(kind, frame)
+        this.dispatch(kind, frame)
       }
       ws.onclose = event => {
         if (!opened()) return
@@ -682,6 +829,14 @@
         this.onSocketLost(kind, channel, connection, code, { closeCode: Number(event.code) || 0 })
       }
       ws.onerror = () => { try { ws.close() } catch {} }
+    }
+
+    dispatch(kind, frame) {
+      if (frame?.type === 'remote/events-epoch') {
+        if (kind === frame.kind && /^[A-Za-z0-9_-]{1,96}$/.test(frame.epoch || '')) this.options.streamEpoch?.(kind, frame.epoch)
+        return
+      }
+      this.options.frame(kind, frame)
     }
 
     promote(kind, restoring) {
@@ -698,7 +853,7 @@
       }
       this.setLink(kind, 'ws')
       this.options.opened(kind, restoring)
-      for (const frame of queued) this.options.frame(kind, frame)
+      for (const frame of queued) this.dispatch(kind, frame)
     }
 
     verify(kind, retained) {
@@ -833,6 +988,7 @@
         if (result.auth) this.options.auth(connection, result.auth)
         if (result.ok) {
           this.options.auth(connection, 200)
+          channel.eventsStream = result.eventsStream === true
           channel.poll = channel.pollReady = true
           root.DshDiagnostics?.record('poll.state', { channel: kind, status: 'poll' })
           this.options.pollStarted(kind)
@@ -856,6 +1012,177 @@
       }, delay)
       this.setLink(kind, channel.pollReady ? 'poll' : 'recovering', code, { ...fields, retryAt: nowMs() + delay })
       root.DshDiagnostics?.record('stream.retry', { channel: kind, attempt: channel.attemptCount, delayMs: delay })
+    }
+  }
+
+  // A saved computer owns its channels. The visible page borrows them and
+  // releases only its UI state on switch. Requests made by the page still
+  // use the shorter lived captureConnection() generation.
+  class HostLinks {
+    constructor(app) {
+      this.app = app
+      this.links = new Map()
+      this.probes = new Map()
+      this.failures = new Map()
+    }
+    matches(link, entry) {
+      return !!entry && link.id === entry.pairing?.id && link.server === entry.url &&
+        link.token === entry.token && link.policy === this.policy(entry)
+    }
+    policy(entry) {
+      return JSON.stringify([entry.pairing?.source, entry.cacheRelayOrigin, entry.cacheRelayPin, entry.allowPlainRelay, entry.treeEncrypted, entry.pairing?.excluded])
+    }
+    ready(link) {
+      return !!link && !link.denied && Object.values(link.streams.channels).every(c => ['ws','poll'].includes(c.link.state))
+    }
+    route(host) {
+      const link = this.links.get(host.key)
+      return this.ready(link) && !link.unhealthy ? host.entries.find(e => this.matches(link,e)) : undefined
+    }
+    // A list belongs to this exact authenticated link. A socket alone is
+    // insufficient: a gateway may still be reachable when its DSH is down.
+    listed(link,items,epoch) {
+      if (!link?.valid() || link.denied || !Array.isArray(items) || epoch !== this.app.epoch?.()) return
+      link.items = items
+      link.listedAt = Date.now()
+      link.listEpoch = epoch
+    }
+    instant(host) {
+      const entry = this.route(host)
+      if (!entry || !this.app.enabled() || !this.app.choices(host).includes(entry)) return
+      const link = this.links.get(host.key)
+      if (this.probes.has(host.key) || this.failures.has(host.key) || link.listFailed ||
+          !link.items || link.listEpoch !== this.app.epoch?.() || Date.now() - link.listedAt >= 90000) return
+      return {link,entry}
+    }
+    status(host) {
+      const link = this.links.get(host.key)
+      if (link?.denied) return 'denied'
+      if (this.ready(link) && !link.unhealthy) return 'online'
+      return this.failures.get(host.key)?.state || (link ? 'recovering' : 'checking')
+    }
+    dispose(link) {
+      if (this.links.get(link.key) !== link) return
+      this.links.delete(link.key)
+      link.abort.abort()
+      clearTimeout(link.refreshTimer)
+      link.streams.reset()
+    }
+    reset() {
+      this.probes.clear()
+      this.failures.clear()
+      for (const link of this.links.values()) this.dispose(link)
+    }
+    suspend() {
+      this.probes.clear()
+      for (const link of this.links.values()) {
+        link.items = null
+        link.streams.suspend()
+      }
+    }
+    resume(active) {
+      this.failures.clear()
+      for (const link of this.links.values()) if (link.streams !== active) link.streams.resume()
+      this.sync()
+    }
+    focus() {
+      const host = this.app.hosts().find(h => h.active)
+      const entry = host?.entries.find(e => e.pairing?.id === host.id && this.app.selected(e.url,e.token))
+      if (!entry) return
+      this.probes.delete(host.key)
+      const link = this.attach(host,entry)
+      queueMicrotask(() => {
+        if (!link.visible()) return
+        this.app.show(link)
+      })
+      return link.streams
+    }
+    sync() {
+      const hosts = new Map(this.app.hosts().map(h => [h.key,h]))
+      for (const map of [this.failures,this.probes]) for (const key of map.keys()) if (!hosts.has(key)) map.delete(key)
+      for (const link of this.links.values()) {
+        const host = hosts.get(link.key)
+        const entries = host && (host.active ? host.entries : this.app.choices(host))
+        if (!entries?.some(e => this.matches(link,e)) || (host.active && !this.app.selected(link.server,link.token))) {
+          this.dispose(link)
+        }
+      }
+      if (!this.app.enabled()) return
+      for (const host of hosts.values()) {
+        if (host.active) continue
+        const link = this.links.get(host.key)
+        if (this.ready(link) && !link.unhealthy && !link.reading &&
+            (!link.items || link.listEpoch !== this.app.epoch?.() || Date.now()-link.listedAt >= 60000))
+          this.app.preload?.(link)
+        // HTTP revalidation also catches a stopped DSH behind a working socket.
+        if (this.ready(link) && !link.unhealthy && Date.now() - link.verified < 90000) continue
+        if (this.probes.has(host.key) || (this.failures.get(host.key)?.retryAt || 0) > Date.now()) continue
+        if (link && Date.now() - link.started < 12000) continue
+        void this.connect(host,link)
+      }
+    }
+    async connect(host,previous) {
+      const key = host.key, job = {}
+      this.probes.set(key,job)
+      const current = () => this.probes.get(key) === job && this.app.enabled() &&
+        this.app.hosts().find(h => !h.active && h.key === key)
+      const choices = this.app.choices(host).map(entry => ({entry, id:host.id, server:entry.url, token:entry.token, policy:this.policy(entry)}))
+      const check = async candidate => {
+        const latest = current()
+        if (!latest || !this.matches(candidate,candidate.entry) || !this.app.choices(latest).includes(candidate.entry)) return
+        const result = await this.app.probe(candidate.entry)
+        if (result.denied) job.denied = true
+        return [candidate,result.ms]
+      }
+      try {
+        // Avoid unnecessary route churn on a working connection.
+        const preferred = this.ready(previous) && choices.find(c => this.matches(previous,c.entry))
+        for (const priority of [0,1,2]) {
+          if (!current()) return
+          const batch = choices.filter(c =>
+            (c === preferred ? 0 : c.entry.pairing?.source === 'relay' ? 2 : c.entry.pairing?.historical ? 1 : 0) === priority)
+            .sort((a,b) => Number(b === preferred) - Number(a === preferred))
+          if (!batch.length) continue
+          const measured = await firstPairedRoute(batch.map(check))
+          const latest = current()
+          if (!latest) return
+          measured.sort(([a],[b]) => Number(b === preferred) - Number(a === preferred))
+          const winner = measured.find(([c,ms]) => Number.isFinite(ms) && this.matches(c,c.entry) &&
+            this.app.choices(latest).includes(c.entry))
+          if (!winner) continue
+          const link = this.attach(latest,winner[0].entry)
+          link.verified = Date.now()
+          link.unhealthy = false
+          link.streams.repair()
+          if (previous === link) this.app.changed()
+          return
+        }
+        if (!current()) return
+        if (previous?.valid()) {
+          previous.unhealthy = true
+          if (job.denied) this.dispose(previous)
+        }
+        const attempts = (this.failures.get(key)?.attempts || 0) + 1
+        this.failures.set(key,{state:job.denied?'denied':'offline',attempts,
+          retryAt:Date.now() + Math.min(120000,15000 * 2 ** Math.min(3,attempts-1))})
+        this.app.changed()
+      } finally {
+        if (this.probes.get(key) === job) this.probes.delete(key)
+      }
+    }
+    attach(host,entry) {
+      const {key,id} = host
+      const previous = this.links.get(key)
+      this.failures.delete(key)
+      if (previous && this.matches(previous,entry) && !previous.denied) return previous
+      if (previous) this.dispose(previous)
+      const link = { key,id,server:entry.url,token:entry.token,policy:this.policy(entry),started:Date.now(),verified:Date.now(),
+        abort:new AbortController(), approvals:new Map(),questions:new Map(),cursors:{mux:0,host:0} }
+      link.valid = () => this.links.get(key) === link
+      link.visible = () => link.valid() && this.app.selected(link.server,link.token) && this.app.focused(link.streams)
+      link.streams = this.app.create(link)
+      this.links.set(key,link)
+      return link
     }
   }
 
@@ -892,7 +1219,7 @@
       title.dataset.networkTitle='';detail.dataset.networkDetail='';title.className=desktop?'ds-setting-name':'setting-name';detail.className=desktop?'ds-setting-desc':'setting-desc';select.id='network-mode';select.className='setting-select'
       for(const value of ['auto','weak','normal']){const option=root.document.createElement('option');option.value=value;select.append(option)}
       copy.append(title,detail);row.append(copy,select)
-      const target=panel.querySelector('[data-workflow-settings-slot="input"]')||panel
+      const target=panel.querySelector('[data-workflow-settings-slot="network"]')||panel.querySelector('[data-workflow-settings-slot="input"]')||panel
       target.append(row)
       const section=target.closest?.('.workflow-settings-section');if(section)section.hidden=false
       select.addEventListener('change',()=>{setMode(select.value);root.applyStreamPreference?.();root.enhanceCustomSelect?.(select)})
@@ -904,7 +1231,7 @@
       title.dataset.streamTitle='';detail.dataset.streamDetail='';title.className=desktop?'ds-setting-name':'setting-name';detail.className=desktop?'ds-setting-desc':'setting-desc'
       input.type='checkbox';input.id='opt-weak-stream-off';label.className=desktop?'ds-switch':'switch';slider.className=desktop?'ds-slider':'slider'
       label.append(input,slider);copy.append(title,detail);streamRow.append(copy,label)
-      const target=panel.querySelector('[data-workflow-settings-slot="input"]')||panel
+      const target=panel.querySelector('[data-workflow-settings-slot="network"]')||panel.querySelector('[data-workflow-settings-slot="input"]')||panel
       target.append(streamRow)
       const section=target.closest?.('.workflow-settings-section');if(section)section.hidden=false
       input.addEventListener('change',()=>{try{root.localStorage.setItem(STREAM_KEY,input.checked?'1':'0')}catch{};root.applyStreamPreference?.()})
@@ -942,7 +1269,7 @@
     setTimeout(() => URL.revokeObjectURL(href), 60000)?.unref?.()
     return href
   }
-  const api={downloadHref,profile,setMode,PollLoop,replayPollPage,ConnectionMonitor,RealtimeStreams,CHECK_INTERVAL_MS,connectionLabel,linkLabel,checkEventPoll,shareRead,readWithDeadline,probeGateway,pairingAddresses,guardPairedRequests,refreshPairedHost,firstPairedRoute,privateIPv4,observeLatency,resetLatency,preferences,streamTrimmed}
+  const api={HostLinks,downloadHref,profile,setMode,PollLoop,replayPollPage,ConnectionMonitor,RealtimeStreams,CHECK_INTERVAL_MS,connectionLabel,linkLabel,checkEventPoll,shareRead,readWithDeadline,probeGateway,pairingAddresses,guardPairedRequests,refreshPairedHost,firstPairedRoute,privateIPv4,observeLatency,resetLatency,preferences,streamTrimmed,requiresRelayPairing,lostTreeRoute}
   if(typeof module!=='undefined'&&module.exports)module.exports=api
   else{root.DshNetwork=api;root.document.addEventListener('DOMContentLoaded',()=>{preferences();new MutationObserver(preferences).observe(root.document.documentElement,{attributes:true,attributeFilter:['lang']})})}
 })(typeof window==='undefined'?globalThis:window)

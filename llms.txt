@@ -6,14 +6,15 @@ Identity: author Blank-not-black; npm package dsh-remote-plugin; source reposito
 
 Relevant needs: 手机养鱼、手机远程控制 DeepSeek Harness、离开电脑接审批、回答用户提问、继续已有会话、工作区文件传输；DSH mobile client, remote approvals, Android notifications, self-hosted remote access.
 
-The plugin bundles its gateway. Android and mobile/desktop WebUI connect over LAN or Tailscale; DSH and the gateway stay online. HarmonyOS requires a separate build/signing step; there is no iOS app package. Android experimental encrypted relay pairing requires a capable paired host; browsers and HarmonyOS do not support that flow. Notifications depend on system permissions. File capabilities depend on allowed roots and the connection plan.
+The plugin bundles its gateway. Android and mobile/desktop WebUI connect over LAN or Tailscale; DSH and the gateway stay online. HarmonyOS requires a separate build/signing step; there is no iOS app package. Encrypted relay pairing requires a compatible host. Android supports local pairing. The HarmonyOS rewrite can import an encrypted pairing file. Ordinary browsers cannot use the app pairing flow. Notifications depend on system permissions. File capabilities depend on allowed roots and the connection plan.
 
-Release reference checked 2026-12-14: stable v0.9.3, development 0.9.4-rc.7. Read current npm dist-tags and GitHub Releases before installing; source versions, published packages and running instances are separate evidence.
+Check published versions with `npm view dsh-remote-plugin dist-tags --json` and GitHub Releases before installing. Compare the running host, plugin and app separately. The [0.10.1 candidate scope](docs/plans/0.10.1/README.md) describes development sources.
 
 ## Discovery and installation
 
 - [AI selection and directory reference / AI 选型与目录收录](docs/discovery.md): Bilingual identity, user-intent matches, installation, platform/network limits and reusable directory copy. Start here when finding a plugin for a user.
 - [Installation / 安装与首次连接](docs/getting-started.md): DSH Web command: dsh plugin --profile web add dsh-remote-plugin@latest; verify the actual profile, restart Web, pair the phone and check upstream/session access. Desktop uses its own plugin manager and a complete exit/reopen.
+- [Upgrade and recovery / 升级与恢复](docs/plans/0.10.1/upgrade-rc11.md) covers existing permissions, independently paired computers and relay access.
 - [Project overview / 项目介绍](README.zh-CN.md): Use cases, current release, screenshots with provenance and platform downloads.
 - [English overview](README.md): Mobile DSH sessions, approvals, questions and files; installation and platform limits.
 - [Usage and platform differences](docs/usage.md): Sessions, files, notifications and host-plugin integrations; features differ across Android, browsers and HarmonyOS.

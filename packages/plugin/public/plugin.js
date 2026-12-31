@@ -96,7 +96,11 @@ function render(st) {
   }
   text('plugin-gateway-version', gateway ? ('v' + (st.gatewayVersion || st.version || '未知')) : '未运行')
   text('plugin-devices', `${st.onlineCount || 0} / ${st.deviceCount || 0}`)
-  text('plugin-host', (st.lanIPs || []).find(x => x && x !== '127.0.0.1') || st.host || '127.0.0.1')
+  const localOnly = /^(?:127\.|localhost$|\[?::1\]?$)/i.test(st.host || '')
+  const enabled = typeof window !== 'undefined' && window.DshSetup?.enabledHostIPs?.(st)
+  const addresses = enabled || (Array.isArray(st.lanIPs) ? st.lanIPs : [st.host])
+  const address = addresses.find(host => host && !/^(?:0\.0\.0\.0$|127\.|localhost$|\[?::1?\]?$)/i.test(host))
+  text('plugin-host', localOnly ? '仅本机' : address || '暂无可用地址')
   if (typeof window !== 'undefined' && window.DshRemoteUI) {
     const ui = window.DshRemoteUI
     const path = $('plugin-health-path'), list = $('plugin-client-list')

@@ -131,7 +131,7 @@ test('文件列表返回完整条目路径和允许根，切换服务器会清�
   const desktop = fs.readFileSync(path.join(ROOT, 'public/desktop/desktop.js'), 'utf8')
   const desktopHtml = fs.readFileSync(path.join(ROOT, 'public/desktop/desktop.html'), 'utf8')
   assert.match(gateway, /roots: FS_ROOTS,\s*platform: process\.platform,\s*separator: path\.sep/)
-  assert.match(mobile, /resetFsForServer\(\)[\s\S]{0,120}state\.server = chosen/)
+  assert.match(mobile, /const restoreUpload = resetFsForServer\(best\)[\s\S]{0,120}state\.server = chosen[\s\S]{0,400}restoreUpload\?\.\(\)/)
   assert.match(desktop, /resetFsForServerDesktop\(\)[\s\S]{0,120}state\.server = chosen/)
   assert.match(desktop, /e\.path \|\| fsJoin\(data\.path, e\.name\)/)
   assert.match(desktopHtml, /id="fs-root"/)

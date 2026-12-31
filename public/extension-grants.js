@@ -13,6 +13,9 @@ window.DshExtensionGrants = (() => {
     b.addEventListener('click', click)
     return b
   }
+  function displayVersion(item) {
+    return item.extensionId.startsWith('dshui:') ? item.version.replace(/\.[a-f0-9]{24}$/,'') : item.version
+  }
   function open(device, t, request) {
     const dialog = element('dialog',null,'eg')
     const heading = t('扩展授权','Extension access')
@@ -74,10 +77,13 @@ window.DshExtensionGrants = (() => {
         const ext = state.extensions.find(e=>e.extensionId===grant.extensionId && e.version===grant.version)
         const item = element('div',null,'eg-row'), info = element('div')
         const rights = Object.entries(grant.methods || {}).map(([id,effect])=>id+' ('+effect+')')
-        info.append(element('strong',(ext?.name || t('已停用或版本变更','Inactive or version changed'))+' · '+grant.version),
+        const label = element('strong',(ext?.name || t('已停用或版本变更','Inactive or version changed'))+' · '+displayVersion(grant))
+        label.title = grant.version
+        info.append(label,
           element('small',grant.extensionId),
           element('small',Object.entries(grant.context).map(([k,v])=>k+' = '+v).join(' · ') || t('不传递上下文','No context shared')),
-          element('small',[...rights,...(grant.resources || [])].join(' · ') || t('仅查看页面','Page only')))
+          element('small',ext?.skinName ? t('页面及配套皮肤 · ','Pages and optional skin · ')+ext.skinName
+            : [...rights,...(grant.resources || [])].join(' · ') || t('仅查看页面','Page only')))
         item.append(info)
         if (ext && state.enabled) item.append(button(t('编辑','Edit'),()=>editor(grant)))
         item.append(button(t('撤销','Revoke'),()=>{
@@ -88,7 +94,7 @@ window.DshExtensionGrants = (() => {
       }
       pane.append(rules)
       if (!state.enabled) pane.append(element('p',t('设备密钥模式已关闭或密钥已过期，只能撤销已有授权。','Key mode is off or the key expired. Only revocation is available.')))
-      else if (!state.extensions.length) pane.append(element('p',t('暂无已注册的第三方扩展。请先在 DSH 中启用支持远程界面的插件，再刷新。','Enable a plugin with Remote UI in DSH, then reload.')))
+      else if (!state.extensions.length) pane.append(element('p',t('请先在「管理页面包」中导入并启用页面包，或在 DSH 中启用支持远程界面的插件，再刷新。','Import and enable a package in Manage packages or enable a Remote UI plugin in DSH, then reload.')))
       else editor()
     }
     function editor(old) {
@@ -97,7 +103,9 @@ window.DshExtensionGrants = (() => {
       const select = element('select')
       select.setAttribute('aria-label',t('选择扩展','Choose extension'))
       state.extensions.forEach((ext,i)=>{
-        const option = element('option',ext.name+' · '+ext.version)
+        const display = displayVersion(ext)
+        const option = element('option',ext.name+' · '+display)
+        option.title = ext.version
         option.value = i
         option.selected = !!old && old.extensionId === ext.extensionId && old.version === ext.version
         select.append(option)
@@ -121,7 +129,12 @@ window.DshExtensionGrants = (() => {
           box.append(label)
           return input
         }
-        fields.append(element('p',t('授权后可打开此版本的页面。仅勾选需要的方法和资源。','Allow this version’s page. Select only the methods and resources needed.')))
+        if (ext.extensionId.startsWith('dshui:')) {
+          if (ext.pageTitles) fields.append(element('small',t('全部页面 · ','All pages · ')+ext.pageTitles.join(' / ')))
+          if (ext.skinName) fields.append(element('p',t('设备也可以获取配套皮肤「','The device can also download “')+
+            ext.skinName+t('」，需在设备上确认应用。','”. Applying it requires confirmation on the device.')))
+          fields.append(element('p',t('允许这台设备查看此版本的全部页面。保存后，在手机「自定义页面」刷新列表。','Allow all pages in this version. Save and reload Custom pages on the phone.')))
+        } else fields.append(element('p',t('授权后可打开此版本的页面。仅勾选需要的方法和资源。','Allow this version’s page. Select only the methods and resources needed.')))
         for (const method of ext.methods) {
           const write = method.effect === 'write'
           const effect = write ? t('写入','Write') : t('读取','Read')
@@ -172,12 +185,15 @@ window.DshExtensionGrants = (() => {
   }
   const PACKAGE_MAX_BYTES = 512 * 1024
   async function readArchive(file) {
-    if (!file || !/\.dshui$/i.test(String(file.name || '')))
+    if (!file || !/\.(dshui|dshpack)$/i.test(String(file.name || '')))
       throw { code: 'FILE_INVALID' }
-    if (typeof file.size === 'number' && file.size > PACKAGE_MAX_BYTES)
+    const suite = /\.dshpack$/i.test(file.name)
+    const limit = suite ? 3*1024*1024 : PACKAGE_MAX_BYTES
+    if (typeof file.size === 'number' && file.size > limit)
       throw { code: 'FILE_TOO_LARGE' }
     const bytes = new Uint8Array(await file.arrayBuffer())
-    if (bytes.length > PACKAGE_MAX_BYTES) throw { code: 'FILE_TOO_LARGE' }
+    if (bytes.length > limit) throw { code: 'FILE_TOO_LARGE' }
+    if (suite !== (bytes[0] === 0x7b)) throw { code:'FILE_INVALID' }
     let binary = ''
     for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i,i+8192))
     return btoa(binary)
@@ -190,14 +206,15 @@ window.DshExtensionGrants = (() => {
     const status = element('div', null, 'eg-status')
     status.setAttribute('role', 'status')
     const title = element('div')
-    title.append(element('h2', heading), element('small', t('本机 .dshui 包','Host .dshui packages')))
+    title.append(element('h2', heading), element('small', t('本机页面与组合包','Host pages and bundles')))
     let state = null, pending = null, busy = false, inspectToken = 0
+    const guide = window.DSHTheme?.authoringTools?.(t,'page',inspect)
     function setStatus(text, error) {
       status.textContent = text
       status.className = error ? 'eg-status eg-error' : 'eg-status'
     }
     const errors = {
-      PACKAGE_INVALID: t('包无效或不是受支持的声明式 .dshui 包。','Invalid or unsupported declarative .dshui package.'),
+      PACKAGE_INVALID: t('未通过检查。请在 Skill 目录运行 node scripts/dshui.mjs check 加上文件路径。','Invalid package. Run node scripts/dshui.mjs check with the file path in the unpacked skill.'),
       PACKAGE_CHANGED: t('包列表已变化，请刷新后重试。','Packages changed. Refresh before retrying.'),
       PACKAGE_CONFLICT: t('包 ID 冲突，无法写入。','Package ID conflict. Nothing was written.'),
       PACKAGE_LIMIT: t('包数量或体积超过限制。','Package count or size limit exceeded.'),
@@ -217,6 +234,11 @@ window.DshExtensionGrants = (() => {
       return source == null || source === '' ? '—' : String(source)
     }
     function clearImport() { pending = null; inspectToken++ }
+    function describePackage(info,pkg) {
+      if (pkg.titles?.length > 1) info.append(element('small',pkg.titles.length+t(' 页 · ',' pages · ')+pkg.titles.join(' / ')))
+      if (pkg.skin) info.append(element('small',t('可选皮肤 · ','Optional skin · ')+pkg.skin.name+' · '+pkg.skin.id+
+        t(' · 修订 ',' · Rev. ')+pkg.skin.revision+t('，授权设备可获取，需在设备上确认应用。',' · Devices with access can preview and apply it.')))
+    }
     function refresh() {
       if (busy) return
       clearImport()
@@ -273,6 +295,15 @@ window.DshExtensionGrants = (() => {
     }
     async function inspect(file) {
       if (!dialog.open || busy || !file) return
+      if (/\.dshskin\.json$/i.test(file.name) || /\.zip$/i.test(file.name)) {
+        ++inspectToken
+        pending = null
+        render()
+        setStatus(/\.zip$/i.test(file.name)
+          ? t('请解压 Skill 包，按 SKILL.md 生成 .dshui 或 .dshpack 后再导入。','Unzip the skill and follow SKILL.md to build a .dshui or .dshpack first.')
+          : t('这是皮肤包，请到「外观与输入 → 皮肤 → 我的皮肤」导入。','Import skins under Appearance → Skins → My skins.'), true)
+        return
+      }
       pending = null
       const token = ++inspectToken
       render()
@@ -280,8 +311,8 @@ window.DshExtensionGrants = (() => {
       try { archive = await readArchive(file) } catch (error) {
         if (!dialog.open || token !== inspectToken) return
         setStatus(error && error.code === 'FILE_TOO_LARGE'
-          ? t('.dshui 文件不能超过 512 KiB。','.dshui files must be 512 KiB or smaller.')
-          : t('请选择有效的 .dshui 文件。','Choose a valid .dshui file.'), true)
+          ? t('页面包上限 512 KiB，组合包上限 3 MiB。','Limit of 512 KiB per page package or 3 MiB per bundle.')
+          : t('请选择有效的 .dshui 或 .dshpack 文件。','Choose a valid .dshui or .dshpack file.'), true)
         render()
         return
       }
@@ -296,14 +327,59 @@ window.DshExtensionGrants = (() => {
           render()
           return
         }
-        pending = { archive, pkg: data.package || {} }
+        const pkg = data.package || {}
+        const existing = packages().find(row => row.extensionId === pkg.extensionId)
+        if (existing && pkg.hash && existing.hash === pkg.hash) {
+          pending = {archive,pkg,same:true}
+          render()
+          setStatus(existing.enabled
+            ? t('相同文件已安装。请核对目标设备的扩展授权，再刷新页面列表。','Already installed. Check device access and reload the page list.')
+            : t('相同文件已安装，当前已禁用。请先启用。','Already installed but disabled. Enable it first.'))
+          return
+        }
+        pending = { archive, pkg }
         render()
+        pane.scrollTop = 0
         setStatus(t('已检查，请确认导入。','Inspected. Confirm the import below.'))
       } catch {
         if (!dialog.open || token !== inspectToken) return
         setStatus(t('未确认结果，请刷新核对。','Result unknown. Reload to verify.'), true)
         render()
       }
+    }
+    function combination(item) {
+      const row = element('div',null,'eg-combine')
+      if (item.pkg.skin) {
+        row.append(button(t('下载组合包','Download bundle'), () => {
+          const bytes = Uint8Array.from(atob(item.archive),c=>c.charCodeAt(0))
+          const url = URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}))
+          const link = element('a')
+          link.download = item.pkg.extensionId.slice(6)+'.dshpack'
+          link.href = url
+          link.click()
+          setTimeout(()=>URL.revokeObjectURL(url),30000)
+        }))
+        return row
+      }
+      row.append(button(t('添加配套皮肤','Add a skin'), () => {
+        const input = element('input')
+        input.type = 'file'
+        input.accept = '.json,application/json'
+        input.onchange = async () => {
+          const file = input.files?.[0]
+          if (!file || busy || pending !== item) return
+          try {
+            const {skin} = await window.DshSkinLibrary.inspect(file)
+            if (!dialog.open || busy || pending !== item) return
+            const text = JSON.stringify({schema:'dsh-pack',version:1,archive:item.archive,skin})
+            await inspect(new File([text],'combined.dshpack'))
+          } catch {
+            if (pending === item) setStatus(t('请检查皮肤文件格式、图片和大小。','Check the skin format, artwork and file size.'),true)
+          }
+        }
+        input.click()
+      }),element('small',t('选择 .dshskin.json，检查后可直接下载组合包。','Choose a .dshskin.json to review and download the combined file.')))
+      return row
     }
     function render() {
       pane.replaceChildren()
@@ -312,53 +388,61 @@ window.DshExtensionGrants = (() => {
           'Declarative only, no scripts. After importing or updating, allow the matching version in Extension access on the device; on mobile reopen it from More → Custom pages → Refresh list.'),
         'eg-hint'))
       const importer = element('section', null, 'eg-import')
-      importer.append(element('h3', t('导入或更新 .dshui','Import or update .dshui')))
+      importer.append(element('h3', t('导入或更新','Import or update')))
       const input = element('input')
       input.type = 'file'
-      input.accept = '.dshui'
+      input.accept = '.dshui,.dshpack'
       input.disabled = !state
-      input.setAttribute('aria-label', t('选择 .dshui 文件','Choose a .dshui file'))
+      input.setAttribute('aria-label', t('选择 .dshui 或 .dshpack 文件','Choose a .dshui or .dshpack file'))
       input.addEventListener('change', () => {
         const file = input.files && input.files[0]
         return inspect(file)
       })
-      importer.append(input, element('small', t('仅支持 .dshui 文件，最大 512 KiB。','Only .dshui files, up to 512 KiB.')))
+      importer.append(input, element('small', t('页面包 .dshui 最大 512 KiB，组合包 .dshpack 最大 3 MiB。','Up to 512 KiB for .dshui and 3 MiB for .dshpack.')))
       if (pending) {
         const item = pending, pkg = item.pkg || {}
         const replacing = packages().some(p => p && p.extensionId === pkg.extensionId)
         const preview = element('div', null, 'eg-preview')
-        preview.append(element('h4', replacing ? t('将替换同 ID 包','Replaces a package with the same ID') : t('待导入包','Package to import')))
+        preview.append(element('h4', item.same ? t('已安装相同文件','Already installed') : replacing ? t('将替换同 ID 包','Replaces a package with the same ID') : t('待导入包','Package to import')))
         const info = element('div')
         info.append(element('strong', (pkg.name || '—') + ' · ' + (pkg.version || '—')),
           element('small', pkg.extensionId || '—'))
         const meta = element('div', null, 'eg-meta')
         meta.append(element('span', t('来源：','Source: ') + sourceLabel(pkg.source), 'eg-tag'))
-        meta.append(element('span', replacing ? t('将替换同 ID','Replaces same ID') : t('新包','New package'), 'eg-tag'))
+        if (!item.same) meta.append(element('span', replacing ? t('将替换同 ID','Replaces same ID') : t('新包','New package'), 'eg-tag'))
         info.append(meta)
+        describePackage(info,pkg)
         info.append(element('small', t('摘要：','SHA-256: ') + (pkg.hash || '—'), 'eg-hash'))
-        info.append(element('small', replacing
-          ? t('已存在相同 ID 的包，确认后将替换。','A package with this ID exists and will be replaced.')
+        if (!item.same) info.append(element('small', replacing
+          ? t('将替换同 ID 的包并保留上一版。即使版本号相同，替换后也需重新授权。','Keeps one backup. Grant access again after replacement, even if the version number is unchanged.')
           : t('同 ID 未安装。','No package with this ID is installed.')))
-        preview.append(info)
+        preview.append(info,combination(item))
         const actions = element('footer')
-        actions.append(button(replacing ? t('确认替换','Replace package') : t('确认导入','Confirm install'), () => {
+        actions.append(button(t('取消','Cancel'), () => {
+          pending = null
+          setStatus('')
+          render()
+          pane.querySelector('input[type=file]')?.focus()
+        }))
+        if (!item.same) actions.append(button(replacing ? t('确认替换','Replace package') : t('确认导入','Confirm install'), () => {
           if (busy || pending !== item) return
           if (!state) { setStatus(t('请先刷新列表。','Refresh the list first.'), true); return }
           return write({ action: 'packages.install', archive: item.archive, revision: state.revision },
             t('已导入。请在设备「扩展授权」中允许此版本，然后在手机上刷新列表并重新打开。',
               'Imported. Allow this version in Extension access, then refresh the list and reopen it on your phone.'))
         }, 'eg-primary'))
-        if (!packages().find(p => p.extensionId === pkg.extensionId)?.enabled && replacing) {
+        if (!item.same && !packages().find(p => p.extensionId === pkg.extensionId)?.enabled && replacing) {
           info.append(element('small', t('当前包已禁用，替换后需手动启用。','The replacement will remain disabled until enabled.')))
         }
         preview.append(actions)
         importer.append(preview)
       }
       pane.append(importer)
+      if (guide && !pending) pane.append(guide)
       const list = element('section', null, 'eg-list')
       const installed = packages()
       list.append(element('h3', t('已安装包','Installed packages') + '  ·  ' + installed.length))
-      if (!installed.length) list.append(element('small', t('尚未导入 .dshui 包。','No .dshui packages yet.')))
+      if (!installed.length) list.append(element('small', t('尚未导入页面包或组合包。','No page packages or bundles yet.')))
       for (const pkg of installed) {
         const row = element('div', null, 'eg-row eg-pkg'), info = element('div')
         info.append(element('strong', (pkg.name || '—') + ' · ' + (pkg.version || '—'), 'eg-pkg-name'),
@@ -368,6 +452,7 @@ window.DshExtensionGrants = (() => {
         meta.append(element('span', pkg.enabled ? t('已启用','Enabled') : t('已禁用','Disabled'),
           pkg.enabled ? 'eg-tag eg-on' : 'eg-tag'))
         info.append(meta)
+        describePackage(info,pkg)
         info.append(element('small', t('摘要：','SHA-256: ') + (pkg.hash || '—'), 'eg-hash'))
         if (pkg.previousVersion) info.append(element('small', t('可回滚至 ','Rollback to ') + pkg.previousVersion))
         row.append(info)

@@ -35,8 +35,10 @@ export class BackgroundService {
   private static lastRefreshAt: number = 0
   private static timer: number = -1
   private static ctx: common.UIAbilityContext | null = null
-  private static seqMux: number = 0
-  private static seqHost: number = 0
+  private static generation: number = 0
+  private static owner: string = ''
+  private static sequences: Map<string, number> = new Map()
+  private static epochs: Map<string, string> = new Map()
 
   static isRunning(): boolean {
     return BackgroundService.running
@@ -58,23 +60,25 @@ export class BackgroundService {
     BackgroundService.ctx = ctx
     BackgroundService.running = true
     BackgroundService.authFailures = 0
-    BackgroundService.seqMux = 0
-    BackgroundService.seqHost = 0
+    const generation = ++BackgroundService.generation
+    BackgroundService.owner = ''
     Logger.info('background poll start')
 
     BackgroundService.registerCancelListener()
-    BackgroundService.continuous = await BackgroundService.enterContinuous(ctx)
+    const active = await BackgroundService.enterContinuous(ctx)
+    if (!BackgroundService.running || generation !== BackgroundService.generation) return
+    BackgroundService.continuous = active
     // 落盘供设置页展示（长时任务是否获批只能在退后台时得知）
     StorageService.putString(Constants.KEY_CONTINUOUS_STATE,
       BackgroundService.continuous ? '1' : '0')
     Logger.info('continuous task active=' + (BackgroundService.continuous ? '1' : '0'))
 
-    BackgroundService.pollOnce()
-    // setTimeout 链：每轮完成后再排下一轮，间隔取设置页配置（对齐 Android intervalMin）
-    BackgroundService.scheduleNext()
+    void BackgroundService.pollOnce(generation).finally(() => BackgroundService.scheduleNext(generation))
   }
 
   static async stop(): Promise<void> {
+    BackgroundService.generation++
+    BackgroundService.owner = ''
     BackgroundService.running = false
     if (BackgroundService.timer >= 0) {
       clearTimeout(BackgroundService.timer)
@@ -85,13 +89,12 @@ export class BackgroundService {
   }
 
   /** 每轮完成后按配置间隔排下一轮（10s ~ 60min，默认 0.5 分钟） */
-  private static scheduleNext(): void {
-    if (!BackgroundService.running) {
+  private static scheduleNext(generation: number): void {
+    if (!BackgroundService.running || generation !== BackgroundService.generation) {
       return
     }
     BackgroundService.timer = setTimeout(() => {
-      BackgroundService.pollOnce()
-      BackgroundService.scheduleNext()
+      void BackgroundService.pollOnce(generation).finally(() => BackgroundService.scheduleNext(generation))
     }, BackgroundService.pollIntervalMs())
   }
 
@@ -193,20 +196,30 @@ export class BackgroundService {
 
   // ---------------- 轮询 ----------------
 
-  private static async pollOnce(): Promise<void> {
-    if (!BackgroundService.running) {
-      return
-    }
+  private static current(generation: number, owner: string): boolean {
+    return BackgroundService.running && generation === BackgroundService.generation &&
+      owner === AppState.instance.connectionContext()
+  }
+
+  private static async pollOnce(generation: number): Promise<void> {
+    const owner = AppState.instance.connectionContext()
     const s = AppState.instance.server
-    if (!s || s.token.length === 0) {
-      return
+    if (!BackgroundService.current(generation, owner) || !s || !s.token) return
+    if (owner !== BackgroundService.owner) {
+      BackgroundService.sequences.clear()
+      BackgroundService.epochs.clear()
+      BackgroundService.authFailures = 0
+      BackgroundService.owner = owner
     }
     await BackgroundService.refreshContinuous()
+    if (!BackgroundService.current(generation, owner)) return
     BackgroundService.writeFormSnapshot()
     const base = s.normalizedUrl()
     const token = s.token
-    await BackgroundService.pollKind('mux', base, token)
-    await BackgroundService.pollKind('host', base, token)
+    await BackgroundService.pollKind('mux', base, token, generation, owner)
+    if (BackgroundService.current(generation, owner)) {
+      await BackgroundService.pollKind('host', base, token, generation, owner)
+    }
   }
 
   /**
@@ -239,26 +252,29 @@ export class BackgroundService {
     }
   }
 
-  private static async pollKind(kind: string, base: string, token: string): Promise<void> {
+  private static async pollKind(kind: string, base: string, token: string, generation: number,
+    owner: string): Promise<void> {
     try {
-      const since = kind === 'mux' ? BackgroundService.seqMux : BackgroundService.seqHost
-      const data = await GatewayApi.pollEvents(base, token, kind, since)
+      let since = BackgroundService.sequences.get(kind) ?? 0
+      const previous = BackgroundService.epochs.get(kind) ?? ''
+      const data = await GatewayApi.pollEvents(base, token, kind, since, previous)
+      if (!BackgroundService.current(generation, owner)) return
       BackgroundService.authFailures = 0
+      const epoch = data['epoch'] as string ?? ''
+      if ((previous && epoch && previous !== epoch) || data['reset'] === true ||
+        data['truncated'] === true || Number(data['latestSeq'] ?? since) < since) since = 0
+      if (epoch) BackgroundService.epochs.set(kind, epoch)
       const events = data['events'] as Array<Record<string, Object>> ?? []
       for (const item of events) {
         const seq = Number(item['seq'] ?? 0)
         const ev = item['event'] as Record<string, Object>
-        if (seq <= since || !ev) {
-          continue
-        }
+        if (!Number.isSafeInteger(seq) || seq <= since || !ev) continue
         BackgroundService.handleFrame(ev)
-        if (kind === 'mux') {
-          BackgroundService.seqMux = seq
-        } else {
-          BackgroundService.seqHost = seq
-        }
+        since = seq
       }
+      BackgroundService.sequences.set(kind, since)
     } catch (e) {
+      if (!BackgroundService.current(generation, owner)) return
       const msg = (e as Error).message
       if (msg === 'AUTH') {
         // 连续 401：停止轮询并置位，由设置页提示重新配对

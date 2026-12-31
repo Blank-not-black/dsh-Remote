@@ -8,9 +8,10 @@ const http = require('node:http')
 const crypto = require('node:crypto')
 const { once } = require('node:events')
 const { spawnSync } = require('node:child_process')
-const { Registry } = require('../relay/registry.cjs')
+const { Registry, digest } = require('../relay/registry.cjs')
+const { treeAccess, binding } = require('../relay/tree-access.cjs')
 const { Sponsorship, createSponsorPortal, nextMonth, amountCents } = require('../relay/sponsorship.cjs')
-const { MonthlyQuota } = require('../relay/quota.cjs')
+const { MonthlyQuota, TrafficMeter } = require('../relay/quota.cjs')
 const { basicPolicy } = require('../relay/basic-policy.cjs')
 const ADMIN = 'isolated-sponsorship-admin-test-secret-123456'
 const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(20)])
@@ -23,7 +24,7 @@ function fixture(t, { start, ...options } = {}) {
   Registry.init(file, { origin: 'https://relay.example.test', baseDomain: 'users.example.test' })
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   let now = start ?? Date.now()
-  const store = new Sponsorship({ file, adminToken: ADMIN, now: () => now, mailEnabled: true, ...options })
+  const store = new Sponsorship({ file, serviceOrders: false, packSales: true, adminToken: ADMIN, now: () => now, mailEnabled: true, ...options })
   const registry = new Registry(file)
   return { root, file, store, registry, now: () => now, advance: ms => { now += ms }, setNow: ms => { now = ms } }
 }
@@ -183,7 +184,7 @@ test('single-host binding survives expiry and renewal, old code cannot bind anot
   const pair = crypto.generateKeyPairSync('ed25519'), key = pair.publicKey.export({ format: 'pem', type: 'spki' }).toString()
   const other = crypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'pem', type: 'spki' }).toString()
   const enrolled = f.registry.enroll(code, key)
-  assert.equal(enrolled.monthlyLimitBytes, 5e9); assert.equal(enrolled.fileTransfer, false)
+  assert.equal(enrolled.monthlyLimitBytes, undefined); assert.equal(enrolled.fileTransfer, true)
   assert.throws(() => f.registry.enroll(code, other), /HOST_ALREADY_BOUND/)
   f.advance(33 * 86400000)
   assert.equal(f.store.status(a.id, a.token).status, 'expired')
@@ -335,10 +336,10 @@ test('basic policy rejects file endpoints, encoded aliases and ranged images; al
 async function httpFixture(t, options = {}) {
   const { start, ...portalOptions } = options
   const sent = []
-  const f = fixture(t, { start })
+  const f = fixture(t, { start, serviceOrders: false })
   const qrFile = path.join(f.root, 'qr.png')
   fs.writeFileSync(qrFile, PNG)
-  const portal = createSponsorPortal({ file: f.file, adminToken: ADMIN, now: f.now, qrFile, publicOrigin: 'https://sponsor.example.test',
+  const portal = createSponsorPortal({ serviceOrders: process.env.DSH_RELAY_SPONSOR_SERVICE_ORDERS === 'base', packSales: !!options.serviceOrders, file: f.file, adminToken: ADMIN, now: f.now, qrFile, publicOrigin: 'https://sponsor.example.test',
     sendMail: async mail => { sent.push(mail) }, ...portalOptions })
   const server = http.createServer((req, res) => { void portal.handle(req, res).then(handled => { if (!handled) { res.writeHead(404); res.end() } }) })
   server.listen(0, '127.0.0.1'); await once(server, 'listening')
@@ -746,6 +747,293 @@ test('contract 13: legacy submitted and approved rows remain readable', async t 
 const serviceReview = (f, receipt, verifiedAmountCents) => ({ ...approval(receipt), verifiedAmountCents, paidAt: f.now() })
 const beijing = time => Date.parse(time + '+08:00')
 
+test('reopened checkout accepts the earlier draft payment without changing either creation time', async t => {
+  const start = beijing('2026-12-29T18:08:52.208'), paidAt = beijing('2026-12-29T18:09:33')
+  const f = await httpFixture(t, { serviceOrders: true, start })
+  const a = await f.draft()
+  const email = 'buyer@example.test'
+  assert.equal((await f.call(a.route + '/contact', a.token, { email: 'Buyer@example.test' })).status, 200)
+  assert.equal((await f.raw(a.route + '/qr', a.token)).status, 200)
+  const createdAt = beijing('2026-12-29T18:10:29.143')
+  f.setNow(createdAt)
+  const b = await f.draft()
+  assert.notEqual(a.id, b.id)
+  assert.equal((await f.call(a.route, b.token)).status, 403)
+  const submittedAt = beijing('2026-12-29T18:10:54.889')
+  f.setNow(submittedAt)
+  assert.equal((await f.call(b.route, b.token, { ...input('5'), email })).body.status, 'submitted')
+  const review = { ...serviceReview(f, 'wx-reopened-order', 500), paidAt }
+  const approve = data => f.call('api/admin/applications/' + b.id + '/approve', ADMIN, { ...review, ...data })
+  for (const invalid of [undefined, paidAt - 7 * DAY, Math.floor(start / 1000) * 1000 - 1, submittedAt + 1]) {
+    const result = await approve({ paidAt: invalid })
+    assert.equal(result.status, 409)
+    assert.equal(result.body.error, 'ORDER_PAYMENT_OUTSIDE_WINDOW')
+  }
+  assert.equal((await approve({ verifiedAmountCents: 1000 })).body.error, 'ORDER_AMOUNT_MISMATCH')
+  const accepted = await approve({})
+  assert.equal(accepted.status, 200, accepted.body.error)
+  assert.equal(accepted.body.status, 'approved')
+  assert.deepEqual((await approve({})).body, accepted.body)
+  const rows = (await f.call('api/admin/applications', ADMIN)).body.applications
+  assert.equal(rows.find(row => row.id === a.id).createdAt, start)
+  const row = rows.find(item => item.id === b.id)
+  assert.equal(row.createdAt, createdAt)
+  assert.equal(row.submittedAt, submittedAt)
+  assert.equal(row.paidAt, paidAt)
+  assert.deepEqual(row.paymentDraft, { id: a.id, from: start })
+  assert.ok(!JSON.stringify((await f.call(b.route, b.token)).body).includes(a.id))
+})
+
+test('reopened checkout cannot borrow unrelated, unconfirmed, expired or already submitted drafts', t => {
+  const f = fixture(t, { serviceOrders: true, start: at('10:00') })
+  const { store } = f, email = 'buyer@example.test'
+  const contact = (draft, value = email) => store.saveContact(draft.id, draft.token, { email: value })
+  const expired = store.draft()
+  contact(expired)
+  f.advance(90 * MINUTE)
+  const other = store.draft(), late = store.draft(), rejected = store.draft()
+  contact(other, 'other@example.test')
+  verifyEmail(store, store.draft(), email)
+  contact(rejected)
+  store.submit(rejected.id, rejected.token, input('5'))
+  store.reject(rejected.id, 'isolated test')
+  contact(store.draft(undefined, undefined, { packs: [1] }))
+  contact(store.treeDraft({ proof: 'e'.repeat(64), id: '', target: 'a'.repeat(64), months: 1 }))
+  const paidAt = f.now()
+  f.advance(MINUTE)
+  const b = store.draft()
+  f.advance(MINUTE)
+  contact(late)
+  contact(b, 'other@example.test')
+  store.submit(b.id, b.token, { ...input('5'), email, paymentDraft: { id: other.id, from: paidAt } })
+  const review = serviceReview(f, 'wx-unrelated-order', 500)
+  assert.throws(() => store.approve(b.id, { ...review, paidAt }), /ORDER_PAYMENT_OUTSIDE_WINDOW/)
+  assert.equal(store.approve(b.id, review).status, 'approved')
+})
+
+test('reopened checkout never backdates a changed contact and keeps an overlapping legacy draft eligible', t => {
+  const f = fixture(t, { serviceOrders: true, start: at('10:00') })
+  const { store } = f, email = 'buyer@example.test'
+  const a = store.draft(), changed = store.draft()
+  store.saveContact(a.id, a.token, { email })
+  store.saveContact(changed.id, changed.token, { email: 'other@example.test' })
+  f.registry.change(state => { delete state.sponsorship.applications[0].contactSavedAt })
+  const paidAt = f.now()
+  f.advance(89 * MINUTE)
+  store.saveContact(changed.id, changed.token, { email: 'replacement@example.test' })
+  const b = store.draft(), c = store.draft()
+  f.advance(2 * MINUTE) // A expired between B's creation and proof upload.
+  store.submit(b.id, b.token, { ...input('5'), email })
+  store.submit(c.id, c.token, { ...input('5'), email: 'replacement@example.test' })
+  const review = { ...serviceReview(f, 'wx-overlapping-draft', 500), paidAt }
+  assert.throws(() => store.approve(c.id, review), /ORDER_PAYMENT_OUTSIDE_WINDOW/)
+  assert.equal(store.approve(b.id, review).status, 'approved')
+  assert.throws(() => store.approve(c.id, { ...review, paidAt: f.now() }), /RECEIPT_ALREADY_USED/)
+})
+
+test('reopened checkout freezes the earliest matching quote at submission across cleanup and delayed review', t => {
+  const start = at('10:00') + 208, f = fixture(t, { serviceOrders: true, start })
+  const { store } = f, email = 'buyer@example.test'
+  const draft = packs => {
+    const d = store.draft(undefined, undefined, { packs })
+    store.saveContact(d.id, d.token, { email })
+    return d
+  }
+  draft([1]) // Same price as two months, different service.
+  f.advance(MINUTE)
+  const a = draft([0, 0])
+  const paidAt = Math.floor(f.now() / 1000) * 1000
+  f.advance(MINUTE)
+  store.saveContact(a.id, a.token, { email })
+  draft([0, 0])
+  f.advance(MINUTE)
+  const b = draft([0, 0])
+  store.submit(b.id, b.token, input('10'))
+  f.advance(8 * DAY)
+  store.draft()
+  const restarted = new Sponsorship({ file: f.file, adminToken: ADMIN, now: f.now })
+  assert.ok(!restarted.list().some(row => row.id === a.id))
+  const review = serviceReview(f, 'wx-delayed-review', 1000)
+  assert.throws(() => restarted.approve(b.id, { ...review, paidAt: paidAt - 1 }), /ORDER_PAYMENT_OUTSIDE_WINDOW/)
+  assert.equal(restarted.approve(b.id, { ...review, paidAt }).status, 'approved')
+})
+
+function sharedSponsor(f) {
+  const { store } = f
+  const app = store.draft()
+  store.submit(app.id, app.token, { ...input('5'), email: 'tree@example.test' })
+  const { grantId: id, expiresAt } = store.approve(app.id, serviceReview(f, 'test-tree-open', 500))
+  const proof = 'e'.repeat(64)
+  const action = (action, data) => treeAccess(store.registry, { action, proof, id, ...data }, () => {})
+  const enroll = (code, pair = crypto.generateKeyPairSync('ed25519')) => {
+    const pem = pair.publicKey.export({ format: 'pem', type: 'spki' }).toString()
+    const fingerprint = digest(pem)
+    if (!code) {
+      action('add', { target: fingerprint })
+      code = action('key', { target: fingerprint }).key
+    }
+    const host = store.registry.enroll(code, pem)
+    return { ...host, pair, pem, remove: () => action('remove', { seat: host.grantId, target: fingerprint }) }
+  }
+  const first = enroll(store.claim(app.id, app.token).code)
+  const bytes = Buffer.from(JSON.stringify(['dsh-relay-tree-v1', id, binding(proof)]))
+  action('link', { signature: crypto.sign(null, bytes, first.pair.privateKey).toString('base64url') })
+  return { app, first, second: enroll(), enroll, expiresAt }
+}
+
+test('upgrading an enrolled pilot order preserves its identity and usage across renewal, swap and extra service', t => {
+  const f = fixture(t)
+  const old = submitted(f)
+  const { grantId: id, expiresAt } = f.store.approve(old.id, approval('pilot-tree-existing'))
+  const pair = crypto.generateKeyPairSync('ed25519')
+  const key = pair.publicKey.export({ format: 'pem', type: 'spki' }).toString()
+  const first = f.store.registry.enroll(f.store.claim(old.id, old.token).code, key)
+  const oldQuota = new MonthlyQuota(path.join(f.root, 'monthly-quota.json'), f.store.registry)
+  oldQuota.consume(id, 3245)
+  oldQuota.checkpoint()
+  const store = new Sponsorship({ file: f.file, adminToken: ADMIN, now: f.now })
+  const proof = 'e'.repeat(64)
+  const action = (action, data) => treeAccess(store.registry, { action, proof, id, ...data }, () => {})
+  const signature = crypto.sign(null, Buffer.from(JSON.stringify(['dsh-relay-tree-v1', id, binding(proof)])), pair.privateKey).toString('base64url')
+  action('link', { signature })
+  action('link', { signature })
+  assert.equal(store.status(old.id, old.token).status, 'approved')
+  assert.equal(store.registry.get(id).expiresAt, expiresAt)
+  const add = target => action('add', { target })
+  const [a, b, c] = ['a','b','c'].map(ch => ch.repeat(64))
+  add(a)
+  add(b)
+  assert.throws(() => add(c), /TREE_HOST_LIMIT/)
+  const pay = (id, target, receipt) => {
+    const draft = store.treeDraft({ proof, id, target, months: 1 })
+    store.submit(draft.id, draft.token, { ...input('5'), email: 'tree@example.test' })
+    return store.approve(draft.id, serviceReview(f, receipt, 500))
+  }
+  const renewed = pay(id, null, 'pilot-tree-renew')
+  assert.equal(renewed.grantId, id)
+  assert.ok(renewed.expiresAt > expiresAt)
+  assert.equal(store.registry.byDomain(first.domain).publicKey, key)
+  const seats = () => action('list').services.find(s => s.id === id).seats
+  assert.equal(seats().length, 3)
+  action('remove', { seat: seats().find(s => s.fingerprint === b).id, target: b })
+  add(c)
+  assert.deepEqual(new Set(seats().map(s => s.fingerprint)), new Set([digest(key), a, c]))
+  const extra = pay('', b, 'pilot-tree-add')
+  assert.notEqual(extra.grantId, id)
+  assert.equal(action('list').services.length, 2)
+  assert.equal(store.registry.get(id).serviceExpiresAt, renewed.expiresAt)
+  const meter = new TrafficMeter(path.join(f.root, 'monthly-usage.json'), store.registry)
+  assert.equal(meter.view(id).usedBytes, 3245)
+  assert.equal(meter.consume(id, 80_000_000_000), true)
+  assert.equal(meter.view(id).usedBytes, 80_000_003_245)
+  assert.equal(meter.view(id).exhausted, false)
+})
+
+test('shared sponsor sessions follow the enrolled host, including after the original host leaves', async t => {
+  const f = await httpFixture(t, { serviceOrders: true })
+  const { app, first, second, enroll } = sharedSponsor(f)
+  const route = 'api/applications/' + app.id
+  async function sign({ grantId, pair }, key = pair.privateKey) {
+    const { nonce } = (await f.call('api/host/challenge', null, { grantId })).body
+    const bytes = Buffer.from(JSON.stringify(['dsh-host-billing-v1', grantId, nonce]))
+    return { grantId, nonce, signature: crypto.sign(null, bytes, key).toString('base64url') }
+  }
+  const access = proof => f.call('api/host/access', null, proof)
+  assert.equal((await access(await sign(second, first.pair.privateKey))).status, 403)
+  const a = (await access(await sign(first))).body
+  const b = (await access(await sign(second))).body
+  assert.equal(b.id, app.id)
+  assert.doesNotMatch(JSON.stringify((await f.call(route, b.token)).body), /tree@example|sealedCode|token/)
+  const draft = (await f.call(route + '/renew', a.token, { packs: [0] })).body
+  const stale = await sign(first)
+  const activation = f.store.sendActivation(app.id)
+  first.remove()
+  assert.equal((await access(stale)).body.error, 'HOST_PROOF_INVALID')
+  assert.equal((await access(await sign(first))).status, 403)
+  assert.equal((await f.call(route, a.token)).body.error, 'HOST_SESSION_EXPIRED')
+  assert.equal((await f.call('api/applications/' + draft.id, a.token)).status, 403)
+  assert.equal((await f.call(route + '/renew', b.token, { packs: [0] })).body.id, draft.id)
+  assert.equal((await f.call(route, app.token)).body.activationAvailable, false)
+  assert.throws(() => f.store.claim(app.id, app.token), /DELIVERY_INACTIVE/)
+  assert.throws(() => f.store.receiveActivation(app.id, app.token, activation.id), /DELIVERY_INACTIVE/)
+  assert.throws(() => f.store.activationFile(app.id, app.token), /DELIVERY_INACTIVE/)
+  assert.equal(f.store.delivery(app.id).activationAvailable, false)
+  assert.equal(f.store.delivered(app.id).id, app.id)
+  const row = f.store.list().find(r => r.id === app.id)
+  assert.equal(row.boundHosts, 1)
+  assert.equal(row.publicUrl, second.publicUrl)
+  second.remove()
+  const none = f.store.list().find(r => r.id === app.id)
+  assert.equal(none.bound, false)
+  assert.equal(none.publicUrl, '')
+  const rejoined = enroll(null, second.pair)
+  assert.notEqual(rejoined.grantId, second.grantId)
+  assert.equal((await f.call(route, b.token)).body.error, 'HOST_SESSION_EXPIRED')
+  assert.equal((await access(await sign(second))).status, 403)
+  const fresh = (await access(await sign(rejoined))).body
+  assert.equal(fresh.id, app.id)
+  assert.equal((await f.call(route + '/add-packs', fresh.token, { packs: [1] })).status, 201)
+  f.registry.revoke(first.grantId)
+  assert.equal((await f.call(route, fresh.token)).status, 403)
+  assert.equal((await access(await sign(rejoined))).status, 403)
+})
+
+for (const serviceOrders of [false, true]) test('sponsor renewal cannot restore a host that moved to another plan, serviceOrders=' + serviceOrders, async t => {
+  const f = await httpFixture(t, { serviceOrders })
+  const { app, first, second, expiresAt } = sharedSponsor(f)
+  f.setNow(expiresAt)
+  function moveHost(receipt) {
+    const other = f.store.draft()
+    f.store.submit(other.id, other.token, { ...input('5'), email: 'other@example.test' })
+    const next = f.store.approve(other.id, serviceReview(f, receipt, 500))
+    f.store.registry.enroll(f.store.claim(other.id, other.token).code, second.pem)
+    return next.grantId
+  }
+  const temporary = moveHost('test-temporary-host')
+  assert.throws(() => f.store.draft(app.id, app.token), /HOST_ALREADY_CONFIGURED/)
+  f.registry.revoke(temporary)
+  const next = f.store.draft(app.id, app.token)
+  f.store.saveContact(next.id, next.token, { email: 'tree@example.test' })
+  const otherId = moveHost('test-reassigned-host')
+  const qr = await f.call('api/applications/' + next.id + '/qr', next.token)
+  assert.equal(qr.body.error, 'HOST_ALREADY_CONFIGURED')
+  // Keep accepting proof of an already completed payment. Approval must
+  // stay atomic and retryable after the conflicting member is removed.
+  f.store.submit(next.id, next.token, input('5'))
+  const review = serviceReview(f, 'test-tree-renew', 500)
+  const before = f.registry.read()
+  assert.throws(() => f.store.approve(next.id, review), /HOST_ALREADY_CONFIGURED/)
+  assert.deepEqual(f.registry.read(), before)
+  second.remove()
+  assert.equal(f.store.approve(next.id, review).grantId, first.grantId)
+  assert.equal(f.store.registry.get(second.grantId), undefined)
+  assert.equal(f.store.registry.get(otherId).publicKey, second.pem)
+})
+
+test('operations counts enrolled computers separately and a shared sponsor quota only once', async t => {
+  const operationsToken = 'T'.repeat(43)
+  let online, quotaReads = 0
+  const f = await httpFixture(t, { serviceOrders: true, operationsToken,
+    readHost: host => host.id === online ? { online: true, pairedDevices: 4 } : { online: false },
+    readQuota() { quotaReads++; return { usedBytes: 45, limitBytes: 100, remainingBytes: 55 } }
+  })
+  const { first, second, enroll, expiresAt } = sharedSponsor(f)
+  online = second.grantId
+  const third = enroll()
+  const read = async () => (await f.call('api/operations', operationsToken)).body
+  const full = await read()
+  assert.deepEqual(full.hosts, { active: 1, bound: 3, online: 1, paired: 1, devices: 4, pairingUnknown: 2 })
+  assert.equal(full.quota.usedBytes, 45)
+  assert.equal(quotaReads, 1)
+  assert.ok(!JSON.stringify(full).includes(online))
+  first.remove()
+  third.remove()
+  assert.deepEqual((await read()).hosts, { active: 1, bound: 1, online: 1, paired: 1, devices: 4, pairingUnknown: 0 })
+  f.setNow(expiresAt)
+  assert.equal((await read()).hosts.active, 0)
+  assert.equal(quotaReads, 2)
+})
+
 test('an initial three-term order uses one slot and starts each term and quota in sequence', async t => {
   const f = await httpFixture(t, { serviceOrders: true, maxUsers: 1, start: beijing('2028-01-31T15:00:00') })
   assert.equal((await f.call('api/config')).body.maxInitialPeriods, 3)
@@ -1101,7 +1389,7 @@ test('DSH settings renew an approved service and recover the same add-on through
 
 test('the new checkout can submit proof and recover its review and activation over HTTP', async t => {
   const f = await httpFixture(t, { serviceOrders: true, start: beijing('2026-11-09T15:00:00') })
-  assert.match(await (await f.raw('')).text(), /确认套餐|加购流量包/)
+  assert.match(await (await f.raw('')).text(), /流量不限，支持文件传输/)
   const { body: draft, status } = await f.call('api/applications', null, { packs: [1] })
   assert.equal(status, 201)
   assert.equal(draft.order.amountCents, 1000)

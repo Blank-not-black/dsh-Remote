@@ -12,7 +12,7 @@ const crypto = require('node:crypto')
 
 const root = path.join(__dirname, '..')
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
-const apkSrc = path.join(root, 'android', 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk')
+const apkSrc = path.join(root, 'android', 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk')
 // 不放进 public/: 否则 cap sync 会把 APK 再打回 App assets, 体积递归膨胀
 const apkDst = path.join(root, 'apk', 'dsh-remote.apk')
 
@@ -27,7 +27,7 @@ const metadata = JSON.parse(fs.readFileSync(path.join(path.dirname(apkSrc), 'out
 const output = metadata.elements?.find(item => item.outputFile === path.basename(apkSrc))
 const { androidVersion } = require('./android-version.mjs')
 const expected = androidVersion(pkg.version, pkg.androidVersionCode)
-if (metadata.applicationId !== 'com.dshremote.app' || output?.versionName !== expected.versionName ||
+if (metadata.variantName !== 'release' || metadata.applicationId !== 'com.dshremote.app' || output?.versionName !== expected.versionName ||
     output.versionCode !== expected.versionCode) {
   throw new Error('APK 版本或包名与当前项目不符，请重新运行 npm run build-app')
 }

@@ -23,7 +23,7 @@
 
 云服务器只运行中转，不必在云端安装 DSH、配置模型 API Key 或复制会话文件。电脑仍要开机、联网，并运行 Remote；要处理会话时 DSH 也要可用。中转不能唤醒已关机或睡眠的电脑。
 
-自建时，你同时是服务运营者和使用者，可以自行签发中转邀请，无需申请公共试用。当前代码的限额仍然生效：最多同时 5 份有效授权，每份授权每日上传和下载合计 5GB，北京时间零点重置；文件接口全局最多 2 路，每路上传、下载分别约 100 KiB/s。**这些限制不会因为使用自己的服务器而自动取消，目前也没有对应的管理 CLI 调参选项。** 云厂商的带宽和流量账单另计。
+自建时可自行签发中转邀请。新版只统计用量，不按累计流量停用。主机授权、文件并发与带宽保护仍然生效。云厂商的带宽和流量账单另计。
 
 两段 TLS 在云端终止，云端技术上能够接触中转内容；这不属于端到端加密。主机私钥留在电脑上；手机继续通过 Remote 自己的鉴权访问会话和文件。
 
@@ -328,7 +328,7 @@ sudo -u dshrelay /usr/local/bin/node /opt/dsh-relay-pilot/app/admin.cjs list --s
 sudo -u dshrelay /usr/local/bin/node /opt/dsh-relay-pilot/app/admin.cjs usage --state /var/lib/dsh-relay-pilot/registry.json
 ```
 
-`usage` 是约每 5 秒写出的运行统计快照，重启后重新累计；每日额度以 `daily-quota.json` 的持久账本为准。不要删除账本来处理连接故障。示例 Nginx 访问日志使用不含查询串的 `$uri`；不要改成记录完整请求、Authorization 或 Cookie。分享排障信息前仍需去除凭证与个人内容。
+`usage` 是约每 5 秒写出的运行统计快照，重启后重新累计；用量分别保存在 daily-usage.json 和 monthly-usage.json。首次启动从旧计数文件迁入当期记录。旧文件包含预留块，历史用量可能略高于实际值。示例 Nginx 访问日志使用不含查询串的 `$uri`；不要改成记录完整请求、Authorization 或 Cookie。分享排障信息前仍需去除凭证与个人内容。
 
 ### 授权到期与换电脑
 
@@ -347,7 +347,7 @@ sudo -u dshrelay /usr/local/bin/node /opt/dsh-relay-pilot/app/admin.cjs revoke \
 
 ### 备份与升级
 
-云端备份 `registry.json`、`daily-quota.json`、Nginx 配置、systemd 配置及证书续期配置；电脑备份对应状态目录中的 `connection.json` 和 `host-private.pem`，限制访问权限。私钥丢失后原邀请码不能绑定新密钥，需要新授权与新域名。
+云端备份 `registry.json`、daily-usage.json、monthly-usage.json、设备树加密备份目录及旧版用量文件、Nginx 配置、systemd 配置及证书续期配置；电脑备份对应状态目录中的 `connection.json` 和 `host-private.pem`，限制访问权限。私钥丢失后原邀请码不能绑定新密钥，需要新授权与新域名。
 
 备份云端一致状态时可先停止 `dsh-relay-pilot`，复制状态后恢复服务，这会短暂中断中转。升级先备份，替换同一版本的一整组 CJS 文件，再重启该中转服务并重复验收；不要重新执行 `init`，不要用旧备份覆盖当前日额度来回补流量。
 
@@ -367,7 +367,7 @@ sudo -u dshrelay /usr/local/bin/node /opt/dsh-relay-pilot/app/admin.cjs revoke \
 | `DOMAIN_ALREADY_ASSIGNED` | 域名曾分配过，即使授权过期也不重用；换新域名并补齐 DNS、证书、Nginx |
 | `PILOT_FULL` | 已达 5 份有效授权；用 `list` 核对，撤销确认不再需要的授权 |
 | `REGISTRY_BUSY` | 先停止所有注册表写入进程，确认没有写入后再检查遗留 `.lock`；不能在运行中盲删锁 |
-| `DAILY_QUOTA_EXCEEDED` / 429 | 今日 5GB 已用完，等北京时间零点；`FILE_TRANSFER_BUSY` 则是全局文件并发满，稍后重试 |
+| FILE_TRANSFER_BUSY / 429 | 文件并发已满，稍后重试。若出现旧版流量耗尽错误，请核对中转服务端版本 |
 | `QUOTA_STORAGE_UNAVAILABLE` | 查状态目录权限、磁盘空间和账本完整性；存储不可用时会暂停传输，不应删除账本规避 |
 | 413 / 大文件失败 | Nginx 示例的请求上限为 20m；确认上传请求大小、网关限制、限速和超时，先用小文件验收 |
 | 网页能开但实时输出断续 | 检查 Upgrade/Connection、HTTP/1.1、缓冲/缓存和代理超时；确认控制域名没有经过不兼容的 CDN |
