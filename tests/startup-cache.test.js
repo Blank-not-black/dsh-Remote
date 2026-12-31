@@ -156,6 +156,33 @@ test('startup never replays a stale list tap after host changes, removal or noti
   }
 })
 
+test('only the foreground Android home queues its list before stream repair and workspace reads', async () => {
+  for (const mode of ['home', 'notification', 'hidden', 'handoff', 'web']) {
+    const { c } = androidStartup()
+    const log = []
+    c.state.token = 'fixture'
+    c.NativeBackground.getPendingNavigation = () => mode === 'notification' ? 'pending' : ''
+    for (const name of ['bindUi','syncBgConfig','renderAnnouncementBoard','renderLangBtn','bindNativeBack',
+      'bindNativeLinks','showView','updateConn','maybeWarnVersionMismatch','loadDshControl','initFeatureNotice',
+      'installedFeatures','startAnnouncementPolling','scheduleStartupNotices','renderPending','initTurnDiffSetting',
+      'openFloatingShortcut','dispatchEvent','selectFastestServer','refreshHostDescription']) c[name] = () => {}
+    Object.assign(c, {
+      Event, overviewStarting:true, doctorSessionHandoff:mode === 'handoff',
+      hostEnabled: () => mode !== 'hidden', loadLocalVersion: async () => {},
+      getRealtimeStreams: () => log.push('owner'), openStreams: () => log.push('streams'),
+      openPendingNavigation: async () => log.push('navigation'),
+      refreshAll: async source => log.push(source || 'normal'), refreshWorkbench: () => log.push('workspace'),
+    })
+    vm.runInContext(mobile.slice(mobile.indexOf('async function boot('), mobile.indexOf('let startupConnectionPrepared')), c)
+    await c.boot(mode !== 'web')
+    if (mode === 'home') assert.deepEqual(log, ['owner', 'startup', 'streams', 'workspace', 'navigation'])
+    else {
+      assert.deepEqual(log.filter(x => x !== 'navigation'), ['streams', 'normal'])
+      if (mode === 'notification') assert.equal(log[0], 'navigation')
+    }
+  }
+})
+
 test('native list restore can overlap route validation without depending on its success', async () => {
   for (const mode of ['normal', 'offline', 'hidden', 'notification', 'empty']) {
     const { c, renders, finish } = androidStartup(mode === 'empty' ? [] : undefined)

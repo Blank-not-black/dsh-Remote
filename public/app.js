@@ -205,6 +205,7 @@ for (const key of ['server', 'token']) {
       window.DshSlashSuggestions?.close()
       window.DshImagePreview?.reset?.()
       clearTimeout(state.refreshTimer); state.refreshTimer = null
+      state.startupList = null
       state.sessions = []; state.byId.clear(); state.pendingProjections.clear(); state.runtimeErrors = new Map()
       state.hostInfo = null
       resetRealtimeConnection()
@@ -2837,7 +2838,7 @@ function createHostStreams(link) {
         if (kind==='mux') refreshOtherSessions(link)
         return
       }
-      if (kind==='mux') { refreshAll(); resyncAfterStreamOpen() }
+      if (kind==='mux') { refreshAll('stream-open'); resyncAfterStreamOpen() }
       else if (state.streamsOk.mux) resyncAfterStreamOpen()
       if (state.streamsOk.mux && state.streamsOk.host) void refreshHostDescription()
     }
@@ -2936,7 +2937,7 @@ function getRealtimeStreams() {
     opened: (kind, restoring) => {
       if (kind === 'mux') {
         if (!restoring) { state.approvals = []; state.questions = []; renderPending() }
-        refreshAll()
+        refreshAll('stream-open')
         resyncAfterStreamOpen()
       } else if (state.streamsOk.mux) resyncAfterStreamOpen()
       if (state.streamsOk.mux && state.streamsOk.host) void refreshHostDescription()
@@ -3014,6 +3015,7 @@ function recoverRealtime() {
 }
 
 function invalidatePairedRoute() {
+  state.startupList = null
   pairedGuard?.invalidate()
   pairingRefresh?.abort()
   clearTimeout(pairingTimer); pairingTimer = null
@@ -3164,6 +3166,7 @@ setInterval(() => {
 function onMuxFrame(full, link) {
   const f = full.payload
   if (!f) return
+  if (f.type === 'session/event' || f.type === 'session/projection') state.startupList = null
   if (typeof planReviewController !== 'undefined') planReviewController?.handleFrame?.(full)
   if (f.type === 'session/reasoning') {
     if (f.sessionId === state.current) { applyReasoningBaseline(f.partialReasoning); scheduleReasoningRender() }
@@ -3213,6 +3216,7 @@ function onMuxFrame(full, link) {
 function onHostFrame(full) {
   const f = full.payload
   if (!f) return
+  if (f.sessionId || f.type === 'host/pinned-sessions-changed' || f.type === 'host/archived-sessions-changed') state.startupList = null
   if (f.type === 'host/relay-activation') { if (!globalThis.DshTablet?.embedded) void syncRelayActivation(f.activationId); return }
   if (f.type === 'schedule/changed') { void hostSchedule?.refresh(true); return }
   if (!globalThis.DshTablet?.embedded && ['host/session-status', 'host/agent-error'].includes(f.type) && typeof window !== 'undefined' && window.NativeBackground?.handleTaskEvent) window.NativeBackground.handleTaskEvent(bgBase(), state.token || '', JSON.stringify(full), f.replay === true)
@@ -3420,19 +3424,34 @@ function scheduleRefresh() {
   state.refreshTimer = setTimeout(() => { state.refreshTimer = null; if (connection.valid()) void refreshAll() }, 700)
 }
 
-async function refreshAll() {
-  await refreshSessions()
+async function refreshAll(source) {
+  await refreshSessions({ source, workbench: source !== 'startup' })
   if (state.current) { renderSessionCards(); renderSessionSub(); updateCancelBtn(); updateSessionStatus() }
   renderPending(); renderQueue(); renderJobs(); updateConn()
 }
 
-async function refreshSessions({ workbench = true } = {}) {
+async function refreshSessions({ workbench = true, source } = {}) {
   if(typeof restoreCachedSessionList==='function')restoreCachedSessionList()
   const connection = captureConnection(), request = ++sessionsRequest
   const owner = typeof realtimeStreams !== 'undefined' && realtimeStreams?.ownerLink
   const epoch = owner && hostLinks.app.epoch()
+  // The first mux open needs a fresh snapshot to close the subscription gap.
+  // While it is in flight, the startup read may replace the disk cache once.
+  // Any other refresh, live mutation or completed follow-up closes this window.
+  const opening = state.startupList
+  const startup = source === 'startup' ? { request, owner, epoch } : null
+  if (source === 'stream-open' && opening && opening.request + 1 === request &&
+      opening.owner === owner && opening.epoch === epoch) {
+    opening.followup = request
+  } else state.startupList = startup
   const update = safeRpc('session.list', {}, t('err.sessionList')).then(v => {
-    if (!connection.valid() || request !== sessionsRequest) return
+    const interim = startup && state.startupList === startup && startup.followup === sessionsRequest
+    if (state.startupList?.request === request || state.startupList?.followup === request) state.startupList = null
+    if (!connection.valid()) return
+    if (request !== sessionsRequest) {
+      if (!interim || !Array.isArray(v?.items) || !hostEnabled() || state.current ||
+          (owner && (!owner.valid() || !owner.visible() || owner.denied || hostLinks.app.epoch() !== epoch))) return
+    }
     if (!v || !Array.isArray(v.items)) {
       if (owner && owner.visible()) owner.listFailed=true
       globalThis.DshDeviceHub?.sessions(false)
@@ -3449,7 +3468,7 @@ async function refreshSessions({ workbench = true } = {}) {
       return
     }
     state.sessions = v.items || []
-    if (owner && owner.visible()) {
+    if (!interim && owner && owner.visible()) {
       owner.revision=(owner.revision || 0)+1
       owner.listFailed=false
       hostLinks.listed(owner,state.sessions,epoch)
@@ -3460,6 +3479,12 @@ async function refreshSessions({ workbench = true } = {}) {
       const merged = listed ? { ...child, ...listed, parentSessionId: child.parentSessionId, subagentMode: child.subagentMode, origin: 'subagent' } : child
       state.byId.set(id, merged)
       state.subagentSessions[id] = merged
+    }
+    if (interim) {
+      // Leave cache persistence, host readiness and deep links to the
+      // authoritative response. Never report an interim list as a reload.
+      renderSessions()
+      return
     }
     applyPendingProjections()
     writeSessionCache(state.sessions)
@@ -13357,12 +13382,18 @@ async function boot(connectionPrepared = false) {
   } else {
     // 多服务器: 启动时静默测速一次, 选最快的连接(同源页面也参与比较)
     overviewStarting=false
+    const homeStartup = connectionPrepared && !tapped && !doctorSessionHandoff && hostEnabled()
+    // Establish list ownership first. Queue the home read ahead of health,
+    // tickets and workspace metadata, all on the same guarded connection.
+    if (homeStartup) getRealtimeStreams()
+    const initialRefresh = homeStartup ? refreshAll('startup') : null
     openStreams()
+    if (homeStartup) void refreshWorkbench()
     if (!tapped && !doctorSessionHandoff) void selectFastestServer({ silent: true })
     // The version read is only for update prompts and announcements. Do not
     // hold streams or session refresh behind it; 1.5s is enforced inside.
     void versionReady.then(() => maybeWarnVersionMismatch({ probe: true })).catch(() => {})
-    await Promise.all([refreshAll(),refreshHostDescription()])
+    await Promise.all([initialRefresh || refreshAll(),refreshHostDescription()])
     loadDshControl()
   }
   // 网关从中央 HTTPS 公告源读取并在不可达时回退内置文件。前台每 30 秒检查，

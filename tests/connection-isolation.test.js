@@ -6,6 +6,80 @@ const path = require('node:path')
 const vm = require('node:vm')
 const sources = ['public/app.js', 'public/desktop/desktop.js']
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
+
+function openingLists() {
+  const { context: c, source } = fixture('public/app.js')
+  const reads = [], paints = [], writes = [], commits = []
+  let epoch = 1
+  c.realtimeStreams = { ownerLink: { valid: () => true, visible: () => true } }
+  c.hostLinks = { app: { epoch: () => epoch }, listed: (_, rows) => commits.push(rows[0].sessionId) }
+  c.queueHostSync = () => {}
+  c.applyProjection = () => {}
+  c.scheduleRefresh = () => {}
+  c.hostEnabled = () => true
+  c.safeRpc = () => { const read = deferred(); reads.push(read); return read.promise }
+  c.renderSessions = () => paints.push(c.state.sessions[0]?.sessionId)
+  c.writeSessionCache = rows => writes.push(rows[0].sessionId)
+  vm.runInContext(['async function refreshSessions(', 'function onMuxFrame(', 'function onHostFrame(']
+    .map(start => section(source, start)).join('\n'), c)
+  const start = c.refreshSessions({ source: 'startup' })
+  const stream = c.refreshSessions({ source: 'stream-open' })
+  return { c, reads, paints, writes, commits, start, stream, changeRoute: () => epoch++ }
+}
+const listing = sessionId => ({ items: [{sessionId}] })
+
+test('an opening stream keeps the first network list usable while awaiting reconciliation', async () => {
+  const { c, reads, paints, writes, commits, start, stream } = openingLists()
+  assert.equal(reads.length, 2)
+  reads[0].resolve(listing('first'))
+  assert.equal(await start, undefined)
+  assert.deepEqual(paints, ['first'])
+  assert.ok(c.state.byId.has('first'))
+  assert.deepEqual(writes, [])
+  assert.deepEqual(commits, [])
+  reads[1].resolve(listing('latest'))
+  assert.equal(await stream, true)
+  assert.deepEqual(paints, ['first', 'latest'])
+  assert.deepEqual(writes, ['latest'])
+  assert.deepEqual(commits, ['latest'])
+  assert.ok(!c.state.byId.has('first'))
+})
+
+test('the initial list cannot replace a settled stream result even if the latter fails', async () => {
+  for (const value of [listing('latest'), null]) {
+    const {c, reads, paints, start, stream} = openingLists()
+    c.state.sessions = [{sessionId:'cached'}]
+    reads[1].resolve(value)
+    await stream
+    reads[0].resolve(listing('late'))
+    await start
+    assert.deepEqual(paints, value ? ['latest'] : [])
+    assert.equal(c.state.sessions[0].sessionId, value ? 'latest' : 'cached')
+  }
+})
+
+test('a live event, switch, suspension, active conversation, denied route or third read cancels the opening preview', async () => {
+  for (const interrupt of [
+    ({c}) => { c.state.server = 'http://other'; c.state.server = 'http://A' },
+    ({c}) => { c.hostEnabled = () => false },
+    ({c}) => { c.state.current = 'selected' },
+    ({c}) => { c.realtimeStreams.ownerLink.denied = true },
+    ({c}) => { c.realtimeStreams.ownerLink.visible = () => false },
+    ({c}) => c.onMuxFrame({payload:{type:'session/projection', sessionId:'a', key:'title'}}),
+    ({c}) => c.onHostFrame({payload:{type:'host/session-removed', sessionId:'a'}}),
+    ({changeRoute}) => changeRoute(),
+    ({c}) => { void c.refreshSessions() },
+    ({c}) => { void c.refreshSessions({ source: 'stream-open' }) },
+  ]) {
+    const h = openingLists()
+    interrupt(h)
+    h.reads[0].resolve(listing('late'))
+    await h.start
+    assert.deepEqual(h.paints, [])
+    h.reads.slice(1).forEach(r => r.resolve(listing('latest')))
+    await Promise.all([h.stream, h.c.refreshSessions.latest])
+  }
+})
 function section(source, start, end = '\n}') {
   const a = source.indexOf(start); assert.ok(a >= 0, start)
   return source.slice(a, source.indexOf(end, a) + (end === '\n}' ? 2 : 0))
