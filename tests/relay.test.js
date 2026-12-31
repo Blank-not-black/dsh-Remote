@@ -1051,6 +1051,34 @@ test('WebUI burst loads every packaged page resource without consuming the inter
   assert.equal((await get('/host-schedule.js', 'POST')).status, 403)
 })
 
+for (const encrypted of [false, true]) test('basic relay serves the shipped page authoring kit over ' + (encrypted ? 'E2EE' : 'HTTPS'), async t => {
+  const f = await fixture(t, 1, { basicHost: 'alpha', e2ee: encrypted, basicE2ee: encrypted })
+  const [a] = f.hosts
+  const kit = fs.readFileSync(path.join(__dirname, '../public/page-skill.json'))
+  const forward = a.gateway.listeners('request')[0]
+  a.gateway.removeListener('request', forward)
+  a.gateway.on('request', (req, res) => {
+    if (!['/page-skill.json', '/remote/page-skill.json'].includes(req.url.split('?')[0])) return forward(req, res)
+    if (!['GET', 'HEAD'].includes(req.method)) { res.writeHead(405); return res.end() }
+    res.writeHead(200, { 'content-type': 'application/json', 'content-length': kit.length })
+    res.end(kit)
+  })
+  const send = async (url, method = 'GET') => encrypted
+    ? inner(await connectRelay(paired(f, a), { ca: cert, lookup: localLookup }), a, url, { method })
+    : request(f.port, a.domain, url, { method, token: a.token })
+  for (const prefix of ['/', '/remote/']) {
+    const url = prefix + 'page-skill.json?dsr-build=release'
+    const result = await send(url)
+    assert.equal(result.status, 200)
+    assert.deepEqual(result.body, kit)
+    assert.equal((await send(url, 'HEAD')).status, 200)
+    // Only the cleartext HTTP broker applies the static path allowlist.
+    // Encrypted requests reach the gateway, which must reject writes itself.
+    assert.equal((await send(url, 'POST')).status, encrypted ? 405 : 403)
+    if (!encrypted) assert.equal((await send(prefix + 'unknown-skill.json')).status, 403)
+  }
+})
+
 test('WebUI saturation preserves chat and approval slots and reclaims cancelled requests', async t => {
   const f = await fixture(t, 1, { basicHost: 'alpha', assetWaitLimit: 2 }), [a] = f.hosts
   const stats = () => f.broker.stats()[0]
