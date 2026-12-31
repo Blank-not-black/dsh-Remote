@@ -40,7 +40,15 @@ test('installed DSH: real dsh-context and cost-meter read through isolated Remot
   assert.equal(cost.status, 200); const text = await cost.text(), data = JSON.parse(text)
   assert.equal(data.available, true); assert.equal(data.today.apiCost, 0); assert.equal(data.source, 'dsh-cost-meter')
   assert.doesNotMatch(text, /apiKey|accessKey|headers|baseUrl|config|keySource/)
-  for (const file of ['insights.js', 'insights.css']) assert.equal((await fetch(base + '/' + file)).status, 200)
+  for (const file of ['insights.js', 'insights.css']) {
+    const asset = base + '/' + file
+    const anonymous = await fetch(asset)
+    assert.equal(anonymous.status, 404, 'anonymous ' + file)
+    await anonymous.body?.cancel()
+    const signed = await fetch(asset, { headers })
+    assert.equal(signed.status, 200, 'authenticated ' + file)
+    assert.deepEqual(Buffer.from(await signed.arrayBuffer()), fs.readFileSync(path.join(root, 'public', file)), file)
+  }
   const version = dir => JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version
   const pluginVersion = name => version(path.join(process.env.DSH_TEST_INSIGHTS_ROOT, name, 'package'))
   t.diagnostic('Isolated DSH ' + version(process.env.DSH_TEST_CLI_ROOT) + ', dsh-context ' + pluginVersion('dsh-context')

@@ -25,9 +25,9 @@ Remote 按探测到的接口与 `/health` 能力选择路径，不仅凭 DSH 版
 
 `tests/dsh-015-compat.test.js`、`dsh-020-compat.test.js` 等包含本地回归。V3 Zstandard 断言依赖运行时原生 zstd，缺少时会跳过；Node 版本和上游格式能力需同时核对。
 
-真实安装版测试需显式设置 `DSH_TEST_CLI_ROOT`，会在临时 HOME/profile 启动实际 DSH，再经 Remote 网关验证。费用插件测试另需 `DSH_TEST_INSIGHTS_ROOT`；Desktop 管理测试需同一安装的 `DSH_TEST_DESKTOP_EXE/DSH_TEST_DESKTOP_CLI`。没有设置时的跳过不算真实 DSH 已验收。
+真实安装版测试需显式设置 `DSH_TEST_CLI_ROOT`，会在临时 HOME/profile 启动实际 DSH，再经 Remote 网关验证。费用插件测试另需 `DSH_TEST_INSIGHTS_ROOT`，技能测试需将 `DSH_TEST_SKILL_EXPLORER_MODULE` 设为技能插件入口的文件 URL。Desktop 管理测试需同一安装的 `DSH_TEST_DESKTOP_EXE` 和 `DSH_TEST_DESKTOP_CLI`。没有设置时的跳过不算真实 DSH 已验收。
 
-[兼容性工作流](../.github/workflows/compat.yml)定期用 npm 已发布的 Remote 和最新 DSH 验证安装与挂载。面向 `dev` 的 PR 验证当前插件源码，宿主矩阵为 `0.2.1-rc.2`、`0.2.3-alpha.3`、`0.3.0-rc.2` 和 npm `latest`。后两项另用本地模型桩验证附件消息完成一轮、落入历史、字节一致下载和跨会话拒绝。
+[兼容性工作流](../.github/workflows/compat.yml)定期用 npm 已发布的 Remote 和最新 DSH 验证安装与挂载。面向 `dev` 的 PR 或手动运行可验证当前插件源码，宿主矩阵为 `0.2.1-rc.2`、`0.2.3-alpha.3`、`0.3.0-rc.2`、`0.4.0-rc.2` 和 npm `latest`。后三项另用本地模型桩验证附件消息完成一轮、落入历史、字节一致下载和跨会话拒绝。`0.4.0-rc.2` 使用 Node 24.22.3，另跑主机状态、队列和定时任务专项。
 
 ## 能力与平台限制
 
